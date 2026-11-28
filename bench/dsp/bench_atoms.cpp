@@ -96,9 +96,9 @@ float inputValue(Atom a, uint32_t i, uint32_t t, uint32_t l, bool isBool) {
   if (isBool) return pq::dsp::boolMask(((t + l) / 5) % 3 == 0);
   const float r = 0.1f + 0.8f * static_cast<float>((t * 37 + l * 11) % 101) / 100.0f;  // [0.1, 0.9]
   switch (a) {
-    case Atom::DelayLinear: case Atom::DelayCubic: case Atom::DelayAllpass:
+    case Atom::DelayLinear: case Atom::DelayCubic: case Atom::DelayAllpass: case Atom::DelayWhole:
       return i == 1 ? 10.0f + 40.0f * r : r;
-    case Atom::DelayReadLinear: case Atom::DelayReadCubic: case Atom::DelayReadAllpass:
+    case Atom::DelayReadLinear: case Atom::DelayReadCubic: case Atom::DelayReadAllpass: case Atom::DelayReadWhole:
       return 10.0f + 40.0f * r;
     // DT.2: delay_fade (x, delay, fade, crossfade) / its read (delay, fade, crossfade); fade 64 frames. A Blk delay
     // jumping per sample is the worst case (Crossfade: a fade every frame, both heads read; DT.4 Repitch: a new glide

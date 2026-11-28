@@ -166,6 +166,8 @@ TEST_CASE("value range: the rules — arithmetic, min / max / clip, muladd, lerp
   is("-p", -3.0f, -2.0f);
   is("abs(q)", 0.0f, 4.0f);
   is("abs(n)", 2.0f, 3.0f);
+  is("floor(q * 0.75)", -1.0f, 3.0f);  // FD.6: [−0.75, 3]
+  is("floor(p * 1.5 + 0.5)", 3.0f, 5.0f);
   is("min(p, q)", -1.0f, 3.0f);
   is("max(p, q)", 2.0f, 4.0f);
   is("max(x, 3)", 3.0f, kInf);  // a floor under an unknown signal
@@ -551,6 +553,10 @@ TEST_CASE("delay bounds: a bound exactly at the sub-block edge — one frame mor
       {"delay_cubic", "0.9999", 46},
       {"delay_allpass", "1", 47},   // fraction below 0.5: ⌊d⌋ − 1
       {"delay_allpass", "1.0105", 48},  // 48.504: fraction ≥ 0.5: ⌊d⌋
+      {"delay_whole", "1", 48},         // FD.6: ⌊d + 0.5⌋
+      {"delay_whole", "20.75", 996},    // 995.99994 reads 996
+      {"delay_whole", "1.0105", 49},    // 48.504
+      {"delay_whole", "1.01", 48},      // 48.48
   };
   for (const Case& c : cases) {
     INFO(c.atom << " " << c.ms << " ms");

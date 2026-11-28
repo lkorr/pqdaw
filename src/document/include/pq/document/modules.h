@@ -721,10 +721,14 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 //           s linearly over the block (schedule.h "Param ramps"): the pair runs along a chord of the unit circle, so the
 //           matrix is a rotation times a gain in [cos(Δθ / 2), 1] — it loses a little for that block and never gains.
 //   Smear   0 … kMatrixSmearMaxSeconds (default 8 ms; shown while Stages > 1). A "Delays k" group (k = 1 … S − 1): one
-//           `delay_allpass` on the lane cable whose time is per lane: matrixStageTime(N, k, lane) · Smear · 2^(k−1) (a
-//           `pack` of N constants — literals — times the control). The allpass read is lossless at any fractional time
-//           (|H| = 1), which a linear or cubic read is not, and a time in seconds cannot be made a whole number of
-//           samples at every sample rate (QUESTIONS Q?-FD.4-b); it reads ≥ 1.5 samples.
+//           `delay_whole` on the lane cable (FD.6; it was `delay_allpass`, 4× the cost) whose time is per lane:
+//           matrixStageTime(N, k, lane) · Smear · 2^(k−1) + (matrixStageCell(N, k, lane) + 1) / sr — a `pack` of N
+//           constants (literals) times the control, plus the lane's cell number in SAMPLES (constants over the `sr`
+//           block: folded). The read takes the nearest whole sample: no interpolation, so it is lossless at every
+//           frequency (a linear or cubic read at a fractional time is not), costs one tap, and the float32 rounding of
+//           seconds · sr (QUESTIONS Q?-FD.4-b) cannot matter. The cell term makes the rounded times rise by at least
+//           one sample from cell to cell: ≥ 1 sample and DISTINCT per lane at every Smear and sample rate (Smear 0:
+//           1, 2, … N samples). While Smear moves the times step whole samples (it is not a performance control).
 //           THE TIMES (velvet rule): stage k spans Smear · 2^(k−1) (doubling per stage); the span is cut into N equal
 //           cells, each lane gets ONE cell (a permutation of the lanes, another one per stage) and sits at a
 //           pseudo-random point inside it (a fixed hash of N, stage, lane: the same times in every project) — the
@@ -751,6 +755,10 @@ inline constexpr uint32_t kMatrixStagesElement = 7;  // the Stages chip's panel 
 MatrixRole matrixRole(const Device& d) noexcept;
 // Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
+// The cell of the span that fraction lies in, 0 … N − 1 (a permutation of the lanes per stage).
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
+// Room in a stage's delay line for the (cell + 1)-sample terms (16 samples down to 8 kHz).
+inline constexpr double kMatrixStageSlackSeconds = 0.002;
 // The Mix matrix at `mix` (the butterflies above, in double): out[i] = Σ_j m[i · lanes + j] · in[j]. The tests' reference.
 std::vector<double> matrixMixReference(uint32_t lanes, double mix);
 struct MatrixRoles {

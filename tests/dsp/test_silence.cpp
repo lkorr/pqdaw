@@ -52,6 +52,8 @@ float coefficient(Atom atom, uint32_t i, const pq::dsp::KernelInfo& info, std::m
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
     case Atom::DelayReadAllpass:
+    case Atom::DelayWhole:
+    case Atom::DelayReadWhole:
     case Atom::DelayFade:
     case Atom::DelayReadFade: return std::uniform_real_distribution<float>(1.0f, 40.0f)(rng);  // delay time (fade frames)
     case Atom::Svf:  // cutoff, q, gain, mode, stages, prewarp: a filter that decays in well under a second
@@ -184,6 +186,7 @@ TEST_CASE("dsp silence: every declaration holds for its kernel (T1.x-silence)") 
                                 : atom == Atom::DelayReadLinear ? Atom::DelayLinear
                                 : atom == Atom::DelayReadCubic ? Atom::DelayCubic
                                 : atom == Atom::DelayReadFade ? Atom::DelayFade
+                                : atom == Atom::DelayReadWhole ? Atom::DelayWhole
                                                                : Atom::DelayAllpass;
             const pq::dsp::KernelInfo& winfo = pq::dsp::kernelInfo(writer);
             const Kernel w{writer, lanes, winfo.splRequired, winfo.numIn, winfo.numOut};

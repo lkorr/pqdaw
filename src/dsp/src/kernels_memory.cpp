@@ -51,7 +51,7 @@ struct Z1Write {
   }
 };
 
-enum class Interp { Linear, Cubic, Allpass };
+enum class Interp { Linear, Cubic, Allpass, Whole };
 
 // Minimum delay per read type: every tap must be at least one sample old (so `x` is a delayed input and a
 // feedback loop through a delay line is legal): linear ≥ 1, cubic ≥ 1 (DT.2: in [1, 2) it reads linearly between
@@ -94,6 +94,10 @@ inline typename S::F delayTap(const float* ring, typename S::I pos, typename S::
   };
   // max(d, min) returns min for NaN.
   const auto d = S::min(S::max(dIn, S::set(kMinDelay<K>)), S::set(maxDelay));
+  // FD.6 delay_whole: the nearest whole sample (⌊d + 0.5⌋ ≥ 1; at most ⌊max⌋ + 1, the linear read's older tap), one tap.
+  if constexpr (K == Interp::Whole) {
+    return tap(S::truncToInt(S::floor(S::add(d, S::set(0.5f)))));
+  } else {
   const auto fl = S::floor(d);
   auto fr = S::sub(d, fl);
   auto n = S::truncToInt(fl);
@@ -121,6 +125,7 @@ inline typename S::F delayTap(const float* ring, typename S::I pos, typename S::
     const auto y = S::fma(c, S::sub(x0, y1), x1);
     y1 = y;
     return y;
+  }
   }
 }
 
@@ -585,6 +590,8 @@ KernelFn findMemoryKernel(Atom a, uint32_t lanes, uint32_t m) noexcept {
     case Atom::DelayLinear: return pick<Delay<Interp::Linear, true, true>>(lanes, m);
     case Atom::DelayCubic: return pick<Delay<Interp::Cubic, true, true>>(lanes, m);
     case Atom::DelayAllpass: return pick<Delay<Interp::Allpass, true, true>>(lanes, m);
+    case Atom::DelayWhole: return pick<Delay<Interp::Whole, true, true>>(lanes, m);
+    case Atom::DelayReadWhole: return pick<Delay<Interp::Whole, true, false>>(lanes, m);
     case Atom::DelayReadLinear: return pick<Delay<Interp::Linear, true, false>>(lanes, m);
     case Atom::DelayReadCubic: return pick<Delay<Interp::Cubic, true, false>>(lanes, m);
     case Atom::DelayReadAllpass: return pick<Delay<Interp::Allpass, true, false>>(lanes, m);

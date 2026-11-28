@@ -27,7 +27,7 @@
 // fdn8_stages (FD.1's networks with delay_fade taps and a Size that reaches 0), and tap_0 / fdn at size 0 (the tap at
 // its 1-sample floor: the loop runs per sample either way, the difference is what asking costs).
 // FD.4 (`fd4/`, filter "fd4"): the Matrix module's atoms (pq/document/modules.h "the Matrix": the rotation butterflies
-// with c, s from a Mix param, allpass stage delays whose times are constants × a Smear param, as the module lowers) in
+// with c, s from a Mix param, whole-sample stage delays (FD.6; allpass before) whose times are constants × a Smear param, as the module lowers) in
 // the same width-N loop: loop8 / loop16 (the loop alone: the baseline), matrix8 / matrix16 at 1, 2 and 4 stages; the
 // Matrix's own cost is the difference to the baseline.
 #include <cmath>
@@ -331,7 +331,7 @@ std::string matrixLoop(int n, int stages) {
         in += (i ? ", " : "") + id(cur, i);
         fr += (i ? ", " : "") + std::to_string((((i * 5 + 3 * k) % n) + 0.37 + 0.031 * i) / n);
       }
-      t += "  dl" + K + " = delay_allpass((" + in + "), (" + fr + ") * (smear * " + std::to_string(1 << (k - 2)) + "), " +
+      t += "  dl" + K + " = delay_whole((" + in + "), (" + fr + ") * (smear * " + std::to_string(1 << (k - 2)) + "), " +
            std::to_string(0.05 * (1 << (k - 2))) + "s)\n";
       cur = "v" + std::to_string(++level) + "_";
       for (int i = 0; i < n; ++i) t += "  " + id(cur, i) + " = dl" + K + "[" + std::to_string(i) + "]\n";

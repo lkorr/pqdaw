@@ -26,7 +26,7 @@
 // ---- What has a range ------------------------------------------------------------------------------------------------
 //   literals, `sr` (the sample rate times the node's oversample factor), a real param with a declared range
 //   (ValueRangeOptions::trustParamRanges: the engine clamps params to their ranges);
-//   add, sub, mul, div (a divisor range without 0), neg, abs, min, max, clip, muladd, lerp, select (the hull of its
+//   add, sub, mul, div (a divisor range without 0), neg, abs, floor, min, max, clip, muladd, lerp, select (the hull of its
 //   two sides), phasor and frac [0, 1], gate_to_real [0, 1], sign [−1, 1], the bounded sources above;
 //   PER CHANNEL through the structural atoms: channel c of `pack(a, b, …)` is the range of its c-th input channel,
 //   `channel(x, i)` that of x's channel i, a mono value read as channel c is its channel 0, an `in` with a driver is

@@ -135,7 +135,8 @@ inline void check(const ImageBuilder& b) {
   // (190.08, cubic ⌊d⌋ − 1); lerp's low end, 3 ms less its rounding allowance (143.998, cubic); the 2 ms ring, and the
   // allpass tap's own loop (48.504: ⌊d⌋); the 2.5 ms lane.
   const std::vector<std::pair<std::string, std::vector<uint32_t>>> want = {
-      {"FdnPack8", {148}}, {"Fdn8", {148}}, {"ModTap", {189}}, {"LerpTap", {142}}, {"ShortLong", {48, 96}}, {"PerLane", {120}}};
+      {"FdnPack8", {148}}, {"Fdn8", {148}}, {"ModTap", {189}}, {"LerpTap", {142}}, {"ShortLong", {48, 96}}, {"PerLane", {120}},
+      {"WholeTap", {125}}};  // FD.6: delay_whole ⌊124.8 + 0.5⌋
   REQUIRE(probes().size() == want.size());
   for (const auto& [name, sub] : want) {
     const Compiled& c = liveness_probes::probe(probes(), name);

@@ -25,6 +25,7 @@ ResponseKind identity(ResponseArgs& a) noexcept;  // every input to every output
 ResponseKind z1(ResponseArgs& a) noexcept;        // z
 ResponseKind delayLinear(ResponseArgs& a) noexcept;   // z^n ((1 − f) + f z), the kernel's clamps
 ResponseKind delayCubic(ResponseArgs& a) noexcept;    // the 4-point Hermite taps
+ResponseKind delayWhole(ResponseArgs& a) noexcept;    // z^round(d)
 ResponseKind delayAllpass(ResponseArgs& a) noexcept;  // z^n (c + z) / (1 + c z)
 ResponseKind latency(ResponseArgs& a) noexcept;       // T6.2: the delay line's linear read at `frames` (samples)
 ResponseKind gain(ResponseArgs& a) noexcept;      // x · g, settled

@@ -115,7 +115,7 @@ struct PendingState {
 
 bool isSplittable(dsp::Atom k) noexcept {
   return k == dsp::Atom::Z1 || k == dsp::Atom::DelayLinear || k == dsp::Atom::DelayCubic ||
-         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayFade;
+         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayWhole || k == dsp::Atom::DelayFade;
 }
 
 dsp::Atom readKernel(dsp::Atom k) noexcept {
@@ -124,6 +124,7 @@ dsp::Atom readKernel(dsp::Atom k) noexcept {
     case dsp::Atom::DelayLinear: return dsp::Atom::DelayReadLinear;
     case dsp::Atom::DelayCubic: return dsp::Atom::DelayReadCubic;
     case dsp::Atom::DelayFade: return dsp::Atom::DelayReadFade;
+    case dsp::Atom::DelayWhole: return dsp::Atom::DelayReadWhole;
     default: return dsp::Atom::DelayReadAllpass;
   }
 }
@@ -747,7 +748,7 @@ private:
   // sub-block. From the range of its time input (pq/graph/value_range.h: float32, the runtime's operations, never
   // optimistic), per channel, the smallest; evaluated exactly as the read kernel does (pq/dsp kernels_memory.cpp
   // delayTap: d = min(max(time, minimum), max frames); linear newest tap = ⌊d⌋, cubic ⌊d⌋ − 1 from 2 samples and
-  // ⌊d⌋ = 1 below (its linear read), allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
+  // ⌊d⌋ = 1 below (its linear read), whole ⌊d + 0.5⌋, allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
   // cubic, with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
   // `upper` (FD.1b): instead, the age its newest tap can reach (the range's high end; the ring's size when unknown), the
   // largest over the channels: above the guaranteed age, a bound taken while the loop runs can be longer than it.
@@ -765,7 +766,8 @@ private:
       float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
       d = std::min(d, maxD);
       const float fl = std::floor(d);
-      const float age = k == dsp::Atom::DelayLinear ? fl
+      const float age = k == dsp::Atom::DelayWhole    ? std::floor(d + 0.5f)  // its one tap (float, as the kernel)
+                        : k == dsp::Atom::DelayLinear ? fl
                         : cubic                     ? (fl >= 2.0f ? fl - 1.0f : fl)
                                                     : (d - fl < 0.5f ? fl - 1.0f : fl);
       const uint32_t a = !(age >= 1.0f) ? 1u : age > static_cast<float>(kMaxSubBlock) ? kMaxSubBlock
@@ -1892,7 +1894,7 @@ private:
         init.sampleRate = opt_.sampleRate * factor_[n];  // TMM.6: an oversample region's rate
         init.lanes = lanes;
         if (m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
-            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayFade) {
+            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade) {
           init.maxDelayFrames = maxDelayFramesOf(n);
           // A delay ring is at most dsp::kMaxDelayRingBytes (M1 review H3: a larger `max` overflowed the state
           // size and the kernel wrote out of bounds). Rejected here, never clamped silently.

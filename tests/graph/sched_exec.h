@@ -92,7 +92,7 @@ public:
       init.sampleRate = sr_;
       init.lanes = 1;
       if (k == dsp::Atom::DelayLinear || k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayAllpass ||
-          k == dsp::Atom::DelayFade) {
+          k == dsp::Atom::DelayWhole || k == dsp::Atom::DelayFade) {
         const WireIndex w = adj_.driver[p_.flatInput(v, 2)];
         const NodeIndex d = p_.wire(w).from.node;
         const Constant& c = p_.constant(d);
@@ -123,7 +123,7 @@ private:
     const KernelMapping& m = kernelMapping(nd.atom);
     return m.lowering == Lowering::Kernel &&
            (m.kernel == dsp::Atom::Z1 || m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
-            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayFade);
+            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade);
   }
   void order() {
     const uint32_t n = p_.nodeCount();
@@ -207,6 +207,7 @@ private:
           : k == dsp::Atom::DelayLinear ? dsp::Atom::DelayReadLinear
           : k == dsp::Atom::DelayCubic  ? dsp::Atom::DelayReadCubic
           : k == dsp::Atom::DelayFade   ? dsp::Atom::DelayReadFade
+          : k == dsp::Atom::DelayWhole  ? dsp::Atom::DelayReadWhole
                                         : dsp::Atom::DelayReadAllpass;
       for (size_t j = 0; j < regs.size(); ++j)
         if (regs[j] != 0) ip.push_back(&ins[j]);

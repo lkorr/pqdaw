@@ -3196,6 +3196,13 @@ double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
   return (static_cast<double>(cell[lane]) + 1.0 - u) / static_cast<double>(lanes);
 }
 
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 0;
+  // The fraction lies in (cell / N, (cell + 1) / N].
+  const double c = std::ceil(matrixStageTime(lanes, stage, lane) * static_cast<double>(lanes)) - 1.0;
+  return static_cast<uint32_t>(std::clamp(c, 0.0, static_cast<double>(lanes - 1)));
+}
+
 std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
   if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
   const double s = std::sin(mix * kQuarterTurn), c = std::sqrt(std::max(1.0 - s * s, 0.0));
@@ -3267,19 +3274,26 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
   stage = std::clamp<uint32_t>(stage, 1, kMaxMatrixStages - 1);
   Kit k(ids, stageGroup);
   // The lanes' fractions of the span (constants: literals), packed; × the span Smear · 2^(stage − 1).
-  std::vector<Sig> level;
-  for (uint32_t i = 0; i < lanes; ++i) {
+  // FD.6: plus (cell + 1) SAMPLES per lane (the lane's cell of the span, matrixStageCell: constants over `sr`, folded),
+  // read at whole samples (`delay_whole`): the lanes' rounded times rise by at least one sample from cell to cell, so
+  // they are ≥ 1 sample and distinct at every Smear and sample rate, down to Smear 0 (1, 2, … N samples).
+  std::vector<Sig> level, cells;
+  auto constant = [&](const char* format, double v) {
     char label[32];
-    std::snprintf(label, sizeof label, "%.4f", matrixStageTime(lanes, stage, i));
-    const double v = matrixStageTime(lanes, stage, i);
-    level.push_back(Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)});
+    std::snprintf(label, sizeof label, format, v);
+    return Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)};
+  };
+  for (uint32_t i = 0; i < lanes; ++i) {
+    level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+    cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
   }
   const double scale = static_cast<double>(1u << (stage - 1));
   Sig span{smear, std::string(kValueOutput)};
   if (stage > 1) span = k.op("mul", "span = Smear · " + std::to_string(1u << (stage - 1)), {{"a", span}, {"b", k.k(scale)}});
-  const Sig time = k.op("mul", "times", {{"a", packed(k, std::move(level))}, {"b", span}});
-  const DeviceId d = k.block("delay_allpass", "delays", {{"x", k.in()}, {"time", time}});
-  k.setting(d, "max", kMatrixSmearMaxSeconds * scale);
+  const Sig offset = k.op("div", "samples", {{"a", packed(k, std::move(cells))}, {"b", Sig{k.b.atom("sr", "sample rate"), "out"}}});
+  const Sig time = k.op("muladd", "times", {{"a", packed(k, std::move(level))}, {"b", span}, {"c", offset}});
+  const DeviceId d = k.block("delay_whole", "delays", {{"x", k.in()}, {"time", time}});
+  k.setting(d, "max", kMatrixSmearMaxSeconds * scale + kMatrixStageSlackSeconds);
   k.out(Sig{d, "out"});
   return insideOf(k);
 }

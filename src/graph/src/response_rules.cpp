@@ -162,6 +162,14 @@ ResponseKind latency(ResponseArgs& a) noexcept {
   return ResponseKind::Exact;
 }
 
+ResponseKind delayWhole(ResponseArgs& a) noexcept {
+  float d = 0.0f;
+  if (!delaySamples(a, 1.0f, d)) return ResponseKind::Unavailable;
+  g(a, 0, 0) = zPow(a.z, static_cast<uint32_t>(std::floor(d + 0.5f)));  // in float, as the kernel
+  a.dependsOnOmega = true;
+  return ResponseKind::Exact;
+}
+
 ResponseKind delayCubic(ResponseArgs& a) noexcept {
   float d = 0.0f;
   if (!delaySamples(a, 1.0f, d)) return ResponseKind::Unavailable;
