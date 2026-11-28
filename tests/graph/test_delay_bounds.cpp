@@ -85,6 +85,21 @@ ValueRange rangeOf(const Built& b, std::string_view name, uint32_t ch = 0, bool 
   return r.input(outNode(b, name), 0, ch);
 }
 
+// FD.1's schedule: compile-time bounds only (the cases below that are about the interval analysis itself).
+ScheduleOptions compileTimeOnly() {
+  ScheduleOptions so;
+  so.runtimeLoopBounds = false;
+  return so;
+}
+// FD.1b: per Loop region, how many delay lines bound it while it runs (0: a compile-time sub-block).
+std::vector<uint32_t> loopBounds(const Schedule& s) {
+  std::vector<uint32_t> v;
+  for (const Region& r : s.regions)
+    if (r.kind == RegionKind::Loop) v.push_back(r.numBounds);
+  return v;
+}
+constexpr uint32_t kNoCap = 1u << 20;  // Region::subBlock of a run-time bounded loop that no compile-time line caps
+
 std::vector<uint32_t> loopSubs(const Schedule& s) {
   std::vector<uint32_t> v;
   for (const Region& r : s.regions)
@@ -422,9 +437,9 @@ TEST_CASE("delay bounds: a tap whose time is lerp(time, min(sync, 5), mode) sub-
   build(p, b.text, per);
   CHECK(loopSubs(p.sched.schedule) == std::vector<uint32_t>{1});
   CHECK(worstVsOracle(p, p.sched.schedule) == 0.0);
-  // Without the floor (the Delay Tap as it is: Time 0 … 5 s, a sync time that depends on the tempo) there is no bound.
-  Built tap;
-  build(tap, R"(patch T {
+  // Without the floor (the Delay Tap as it is: Time 0 … 5 s, a sync time that depends on the tempo) there is no
+  // compile-time bound; FD.1b: the loop asks its delay line while it runs (the run-time cases are further down).
+  const char* const kTap = R"(patch T {
   in x : audio
   param time = 250ms [0s..5s]
   param beats = 0.5 [0.0104..6]
@@ -434,8 +449,15 @@ TEST_CASE("delay bounds: a tap whose time is lerp(time, min(sync, 5), mode) sub-
   d = delay_fade(x + 0.5 * d, lerp(time, synced, mode), 5s)
   y = d
 }
-)");
+)";
+  Built tap;
+  build(tap, kTap, compileTimeOnly());
   CHECK(loopSubs(tap.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(loopBounds(tap.sched.schedule) == std::vector<uint32_t>{0});
+  Built rt;
+  build(rt, kTap);
+  CHECK(loopSubs(rt.sched.schedule) == std::vector<uint32_t>{kNoCap});
+  CHECK(loopBounds(rt.sched.schedule) == std::vector<uint32_t>{1});
 }
 
 TEST_CASE("delay bounds: a modulated tap (time · (1 + 0.01 · sine)) keeps a sub-block") {
@@ -469,27 +491,40 @@ TEST_CASE("delay bounds: per-lane times through pack — the loop takes the smal
   CHECK(loopSubs(s) == std::vector<uint32_t>{static_cast<uint32_t>(std::floor(static_cast<float>(0.012) * 48000.0f))});
   CHECK(loopSubs(s).front() == 576);
   CHECK(kernels(s, dsp::Atom::DelayReadLinear) == 4);
-  // One lane's time unknown: that lane is per sample, so the loop is.
-  Built u;
-  build(u, R"(patch P {
+  // One lane's time unknown: that lane is per sample on compile-time bounds, so the loop is.
+  const char* const kUnknownLane = R"(patch P {
   in x : audio
   in t : audio
   out y : audio ch(3)
   d = delay(x + 0.5 * d, (30ms, t, 15ms), 1s)
   y = d
 }
-)");
+)";
+  Built u;
+  build(u, kUnknownLane, compileTimeOnly());
   CHECK(loopSubs(u.sched.schedule) == std::vector<uint32_t>{1});
+  // FD.1b: asked while it runs, every lane (the two literal lanes answer what the compiler knew). Rendered by the
+  // engine tests (the oracle here is mono).
+  Built urt;
+  build(urt, kUnknownLane);
+  CHECK(loopBounds(urt.sched.schedule) == std::vector<uint32_t>{3});
 }
 
 TEST_CASE("delay bounds: an unknown time stays per sample") {
   for (const char* time : {"t", "abs(t)", "p", "10ms * t", "max(t, 0)", "10ms + t"}) {
     INFO(time);
+    const std::string text = std::string("patch U {\n  in x : audio\n  in t : audio\n  param p = 0.1\n  out y : audio\n  d = delay(x + 0.5 * d, ") +
+                             time + ", 1s)\n  y = d\n}\n";
     Built b;
-    build(b, std::string("patch U {\n  in x : audio\n  in t : audio\n  param p = 0.1\n  out y : audio\n  d = delay(x + 0.5 * d, ") +
-                 time + ", 1s)\n  y = d\n}\n");
+    build(b, text, compileTimeOnly());
     CHECK(loopSubs(b.sched.schedule) == std::vector<uint32_t>{1});
+    CHECK(loopBounds(b.sched.schedule) == std::vector<uint32_t>{0});
     CHECK(worstVsOracle(b, b.sched.schedule, {64u, 1u}) == 0.0);
+    // FD.1b: unknown to the compiler, known to the loop when it runs (the time comes from outside the loop).
+    Built rt;
+    build(rt, text);
+    CHECK(loopBounds(rt.sched.schedule) == std::vector<uint32_t>{1});
+    CHECK(worstVsOracle(rt, rt.sched.schedule) == 0.0);
   }
   // A floor under the unknown is a bound.
   Built f;
@@ -519,9 +554,9 @@ TEST_CASE("delay bounds: a bound exactly at the sub-block edge — one frame mor
   };
   for (const Case& c : cases) {
     INFO(c.atom << " " << c.ms << " ms");
-    Built b;
+    Built b;  // (compile-time bounds: FD.1b would ask the 0.5 ms tap, below kSufficientSubBlock, while it runs)
     build(b, "patch E {\n  in x : audio\n  param t = " + c.ms + "ms [" + c.ms +
-                 "ms..1s]\n  out y : audio\n  d = " + c.atom + "(x + 0.5 * d, t, 1s)\n  y = d\n}\n");
+                 "ms..1s]\n  out y : audio\n  d = " + c.atom + "(x + 0.5 * d, t, 1s)\n  y = d\n}\n", compileTimeOnly());
     const Schedule& s = b.sched.schedule;
     REQUIRE(loopSubs(s) == std::vector<uint32_t>{c.sub});
     CHECK(worstVsOracle(b, s, {64u, 37u, 2048u}) == 0.0);
@@ -686,4 +721,248 @@ TEST_CASE("delay bounds: an 8-lane FDN (8 delays, add / sub butterflies, gain) r
     CHECK(loopSubs(p.sched.schedule) == std::vector<uint32_t>{shortest});
     CHECK(kernels(p.sched.schedule, dsp::Atom::DelayReadLinear) == static_cast<uint32_t>(n));
   }
+}
+
+// ---- FD.1b: run-time bounds ---------------------------------------------------------------------------------------
+
+namespace {
+
+// Runs `blocks` blocks of `frames` of the schedule and of the per-sample oracle, with `set(block, executor, naive)`
+// called before each block; returns the largest difference and the run-time sub-blocks the loop took.
+struct BoundRun {
+  double worst = 0.0;
+  uint32_t minBound = UINT32_MAX, maxBound = 0;
+};
+BoundRun runBounded(const Built& b, const Schedule& s, uint32_t frames, uint32_t blocks) {
+  BoundRun r;
+  r.worst = sched_exec::compare(b.typed, s, frames, blocks, 48000.0);
+  sched_exec::Executor ex(s, frames);
+  for (uint32_t k = 0; k < blocks; ++k) ex.block(static_cast<uint64_t>(k) * frames);
+  r.minBound = ex.minBound(), r.maxBound = ex.maxBound();
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("run-time bounds: a time knob that reaches 0 — the loop runs in sub-blocks of the tap's age now") {
+  // The three read kernels at 250 ms: linear ⌊d⌋, cubic ⌊d⌋ − 1, allpass ⌊d⌋ − 1 (fraction below 0.5).
+  struct Case {
+    const char* atom;
+    uint32_t age;
+  };
+  for (const Case& c : {Case{"delay", 12000}, Case{"delay_cubic", 11999}, Case{"delay_allpass", 11999}}) {
+    INFO(c.atom);
+    Built b;
+    build(b, std::string("patch T {\n  in x : audio\n  param time = 250ms [0s..5s]\n  out y : audio\n  d = ") + c.atom +
+                 "(x + 0.5 * d, time, 5s)\n  y = d\n}\n");
+    const Schedule& s = b.sched.schedule;
+    REQUIRE(loopBounds(s) == std::vector<uint32_t>{1});
+    CHECK(loopSubs(s) == std::vector<uint32_t>{kNoCap});
+    REQUIRE(s.loopBounds.size() == 1);
+    CHECK(dsp::findDelayAge(s.ops[s.loopBounds[0].op].kernel) != nullptr);
+    for (uint32_t frames : {1u, 37u, 64u, 4096u}) {
+      const BoundRun r = runBounded(b, s, frames, frames == 1 ? 300 : frames >= 1024 ? 8 : 40);
+      CHECK(r.worst == 0.0);
+      CHECK(r.minBound == c.age);
+      CHECK(r.maxBound == c.age);
+    }
+  }
+}
+
+TEST_CASE("run-time bounds: the bound is exact — one frame more reads an unwritten frame (mutation)") {
+  // 1 ms on a 0 … 1 s knob: the newest tap is 48 (linear), 47 (cubic, allpass) frames old; the loop runs in exactly
+  // those sub-blocks, and with LoopBound::bias = 1 the render differs from the oracle.
+  struct Case {
+    const char* atom;
+    const char* ms;
+    uint32_t age;
+  };
+  for (const Case& c : {Case{"delay", "1", 48}, Case{"delay", "20.75", 995}, Case{"delay_cubic", "1", 47},
+                        Case{"delay_allpass", "1", 47}, Case{"delay_allpass", "1.0105", 48}, Case{"delay", "0.03", 1}}) {
+    INFO(c.atom << " " << c.ms << " ms");
+    Built b;
+    build(b, std::string("patch E {\n  in x : audio\n  param t = ") + c.ms + "ms [0ms..1s]\n  out y : audio\n  d = " +
+                 c.atom + "(x + 0.5 * d, t, 1s)\n  y = d\n}\n");
+    const Schedule& s = b.sched.schedule;
+    REQUIRE(loopBounds(s) == std::vector<uint32_t>{1});
+    const BoundRun r = runBounded(b, s, 2048, 3);
+    CHECK(r.worst == 0.0);
+    CHECK(r.minBound == c.age);
+    CHECK(r.maxBound == c.age);
+    Schedule longer = s;
+    for (LoopBound& lb : longer.loopBounds) lb.bias = 1;
+    CHECK(sched_exec::compare(b.typed, longer, 2048, 3, 48000.0) > 0.0);
+  }
+}
+
+TEST_CASE("run-time bounds: an audio-rate time from outside the loop is bounded by the block's smallest value") {
+  // t is the test input (a signal around 0, so the tap sits at its 1-sample floor in places): scaled and offset it is a
+  // tap between 2 and 22 ms. The loop takes the smallest time of the frames left in the block, exactly.
+  Built b;
+  build(b, "patch A {\n  in x : audio\n  in t : audio\n  out y : audio\n  d = delay_cubic(x + 0.5 * d, 12ms + clip(t, -1, 1) * 10ms, 1s)\n  y = d\n}\n",
+        compileTimeOnly());
+  CHECK(loopSubs(b.sched.schedule) == std::vector<uint32_t>{95});  // 576 − 480 samples, cubic: the compile-time bound
+  build(b, b.text);
+  CHECK(loopBounds(b.sched.schedule) == std::vector<uint32_t>{0});  // (sufficient: kept, nothing asked)
+  Built u;
+  build(u, "patch A {\n  in x : audio\n  in t : audio\n  out y : audio\n  d = delay_cubic(x + 0.5 * d, abs(t) * 10ms, 1s)\n  y = d\n}\n");
+  REQUIRE(loopBounds(u.sched.schedule) == std::vector<uint32_t>{1});
+  for (uint32_t frames : {1u, 37u, 64u, 1024u}) {
+    const BoundRun r = runBounded(u, u.sched.schedule, frames, frames == 1 ? 300 : 12);
+    CHECK(r.worst == 0.0);
+    CHECK(r.minBound >= 1);
+  }
+  Schedule longer = u.sched.schedule;
+  for (LoopBound& lb : longer.loopBounds) lb.bias = 1;
+  CHECK(sched_exec::compare(u.typed, longer, 1024, 12, 48000.0) > 0.0);
+}
+
+TEST_CASE("run-time bounds: a time the loop itself computes has no run-time bound — per sample unless the compiler bounds it") {
+  // b has a cycle of its own, so it must be cut, and its time is the loop's own signal (a): nothing outside the loop
+  // knows it before the loop runs. a alone could be asked (its time is a knob), but that gains nothing.
+  Built b;
+  build(b, R"(patch F {
+  in x : audio
+  param t = 100ms [0s..1s]
+  out y : audio
+  a = delay(x + 0.5 * b, t, 1s)
+  b = delay(a + 0.3 * b, abs(a) * 100ms, 1s)
+  y = b
+}
+)");
+  CHECK(loopSubs(b.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(loopBounds(b.sched.schedule) == std::vector<uint32_t>{0});
+  CHECK(worstVsOracle(b, b.sched.schedule, {64u, 1u}) == 0.0);
+  // With a floor under b's time its compile-time 96 frames cap the loop; a (cut too: a's signal reaches b's time
+  // without passing b's cut) is asked.
+  Built f;
+  build(f, R"(patch F {
+  in x : audio
+  param t = 100ms [0s..1s]
+  out y : audio
+  a = delay(x + 0.5 * b, t, 1s)
+  b = delay(a + 0.3 * b, 2ms + abs(a) * 100ms, 1s)
+  y = b
+}
+)");
+  CHECK(loopSubs(f.sched.schedule) == std::vector<uint32_t>{96});
+  CHECK(loopBounds(f.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(worstVsOracle(f, f.sched.schedule) == 0.0);
+  CHECK(runBounded(f, f.sched.schedule, 4096, 3).maxBound == 96);
+  // Without b's own cycle, cutting a breaks every cycle: a is asked, b (whatever its time does) runs inside the
+  // sub-block as an ordinary delay line.
+  Built g;
+  build(g, R"(patch F {
+  in x : audio
+  param t = 100ms [0s..1s]
+  out y : audio
+  a = delay(x + 0.5 * b, t, 1s)
+  b = delay(a, abs(a) * 100ms, 1s)
+  y = b
+}
+)");
+  CHECK(loopBounds(g.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(kernels(g.sched.schedule, dsp::Atom::DelayReadLinear) == 1);
+  CHECK(worstVsOracle(g, g.sched.schedule) == 0.0);
+}
+
+TEST_CASE("run-time bounds: where the compile-time bound suffices nothing is asked; a literal time is never asked") {
+  // 10 ms floor: 480 ≥ kSufficientSubBlock, FD.1's schedule as it was.
+  Built a;
+  build(a, "patch K {\n  in x : audio\n  param t = 250ms [10ms..5s]\n  out y : audio\n  d = delay(x + 0.5 * d, t, 5s)\n  y = d\n}\n");
+  CHECK(loopSubs(a.sched.schedule) == std::vector<uint32_t>{480});
+  CHECK(loopBounds(a.sched.schedule) == std::vector<uint32_t>{0});
+  CHECK(a.sched.schedule.loopBounds.empty());
+  // A literal 5-sample delay: short, but a query could only say 5.
+  Built l;
+  build(l, "patch K {\n  in x : audio\n  out y : audio\n  d = delay(x + 0.5 * d, 5smp, 64smp)\n  y = d\n}\n");
+  CHECK(loopSubs(l.sched.schedule) == std::vector<uint32_t>{5});
+  CHECK(loopBounds(l.sched.schedule) == std::vector<uint32_t>{0});
+  // maxLoopSubBlock = 1 (the per-sample reference) asks nothing either.
+  ScheduleOptions per;
+  per.maxLoopSubBlock = 1;
+  Built p;
+  build(p, "patch K {\n  in x : audio\n  param t = 250ms [0s..5s]\n  out y : audio\n  d = delay(x + 0.5 * d, t, 5s)\n  y = d\n}\n", per);
+  CHECK(loopSubs(p.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(loopBounds(p.sched.schedule) == std::vector<uint32_t>{0});
+}
+
+TEST_CASE("run-time bounds: the cut choice — the taps asked at run time are cut first, short stage delays stay fused") {
+  // A tap with a 0 … 1 s knob and a 5-sample stage delay in series (an FDN lane with a diffuser stage). On compile-time
+  // bounds the 5-sample line was the better cut (sub-block 5); now the tap alone is cut and asked.
+  Built a;
+  build(a, R"(patch S {
+  in x : audio
+  param t = 100ms [0s..1s]
+  out y : audio
+  long = delay(x + 0.5 * short, t, 1s)
+  short = delay(long, 5smp, 64smp)
+  y = short
+}
+)");
+  const Schedule& s = a.sched.schedule;
+  CHECK(loopBounds(s) == std::vector<uint32_t>{1});
+  CHECK(loopSubs(s) == std::vector<uint32_t>{kNoCap});
+  CHECK(kernels(s, dsp::Atom::DelayReadLinear) == 1);
+  CHECK(kernels(s, dsp::Atom::DelayLinear) == 1);  // the short one, fused
+  const BoundRun r = runBounded(a, s, 8192, 3);
+  CHECK(r.worst == 0.0);
+  CHECK(r.minBound == 4800);
+  CHECK(worstVsOracle(a, s) == 0.0);
+  // The compile-time schedule of the same patch cut the short line.
+  Built ct;
+  build(ct, a.text, compileTimeOnly());
+  CHECK(loopSubs(ct.sched.schedule) == std::vector<uint32_t>{5});
+  // A cycle through the short line alone: it has to be cut whatever the tap says, so nothing is gained by asking.
+  Built b;
+  build(b, R"(patch S {
+  in x : audio
+  param t = 100ms [0s..1s]
+  out y : audio
+  long = delay(x + 0.5 * short, t, 1s)
+  short = delay(long + 0.3 * short, 5smp, 64smp)
+  y = short
+}
+)");
+  CHECK(loopSubs(b.sched.schedule) == std::vector<uint32_t>{5});
+  CHECK(loopBounds(b.sched.schedule) == std::vector<uint32_t>{0});
+  CHECK(worstVsOracle(b, b.sched.schedule) == 0.0);
+  // A compile-time line that has to be cut as well caps the asked one: both cut, at most its 12 frames per sub-block.
+  Built c;
+  build(c, R"(patch S {
+  in x : audio
+  param t = 100ms [0s..1s]
+  param u = 0.25ms [0.25ms..0.25ms]
+  out y : audio
+  mid = delay(long + 0.3 * mid, u, 1s)
+  long = delay(x + 0.5 * mid + 0.2 * long, t, 1s)
+  short = delay(mid, 5smp, 64smp)
+  y = short + long
+}
+)");
+  CHECK(loopSubs(c.sched.schedule) == std::vector<uint32_t>{12});
+  CHECK(loopBounds(c.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(kernels(c.sched.schedule, dsp::Atom::DelayReadLinear) == 2);  // long and mid; the 5-sample line stays fused
+  CHECK(worstVsOracle(c, c.sched.schedule) == 0.0);
+  const BoundRun rc = runBounded(c, c.sched.schedule, 4096, 3);
+  CHECK(rc.minBound == 12);
+  CHECK(rc.maxBound == 12);
+}
+
+TEST_CASE("run-time bounds: an FDN of taps with per-lane times from one Size knob that reaches 0") {
+  // FD.1's Fdn8 with a Size that goes down to 0: no compile-time bound; asked per lane, the loop runs in sub-blocks
+  // of the shortest lane's tap (12 ms · size).
+  Built b;
+  build(b, R"(patch P {
+  in x : audio
+  param size = 1 [0..4]
+  out y : audio ch(4)
+  d = delay(x + 0.5 * d, (30ms, 12ms, 15ms, 21ms) * size, 1s)
+  y = d
+}
+)");
+  const Schedule& s = b.sched.schedule;
+  REQUIRE(loopBounds(s) == std::vector<uint32_t>{4});  // (rendered by the engine tests: the oracle here is mono)
+  CHECK(loopSubs(s) == std::vector<uint32_t>{kNoCap});
+  CHECK(kernels(s, dsp::Atom::DelayReadLinear) == 4);
 }

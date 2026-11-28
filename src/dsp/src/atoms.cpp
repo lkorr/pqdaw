@@ -606,6 +606,8 @@ size_t stateBytes(Atom a, const StateInit& init) noexcept {
   return base + static_cast<size_t>(delayCapacity(maxDelay)) * lanes * sizeof(float);
 }
 
+DelayAgeFn findDelayAge(Atom readKernel) noexcept { return detail::findMemoryDelayAge(readKernel); }  // RT-safe
+
 uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
   const KernelInfo& ki = kernelInfo(a);
   const uint32_t all = numIn >= 32 ? 0xFFFFFFFFu : (1u << numIn) - 1u;

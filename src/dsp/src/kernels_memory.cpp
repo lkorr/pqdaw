@@ -439,6 +439,104 @@ struct DelayFade {
   }
 };
 
+// ---- FD.1b: the run-time tap age of a split delay read (pq/dsp/atoms.h findDelayAge has the contract) -------------
+// The smallest and largest delay a 1-lane read kernel would take from `frames` values of its time input (one value for
+// a Spl), clamped exactly as delayTap clamps them (NaN → the minimum delay).
+struct TimeSpan {
+  float lo, hi;
+};
+template <Interp K>
+inline TimeSpan timeSpan(const float* p, bool spl, uint32_t frames, float maxDelay) noexcept {  // RT-safe
+  const __m256 lo8 = _mm256_set1_ps(kMinDelay<K>), hi8 = _mm256_set1_ps(maxDelay);
+  auto clamp1 = [&](float v) noexcept {
+    return S1::f0(S1::min(S1::max(S1::set(v), S1::set(kMinDelay<K>)), S1::set(maxDelay)));
+  };
+  TimeSpan r{clamp1(p[0]), clamp1(p[0])};
+  if (spl) return r;
+  uint32_t f = 1;
+  if (frames >= 9) {
+    __m256 mn = _mm256_set1_ps(r.lo), mx = mn;
+    for (; f + 8 <= frames; f += 8) {
+      const __m256 d = _mm256_min_ps(_mm256_max_ps(_mm256_loadu_ps(p + f), lo8), hi8);
+      mn = _mm256_min_ps(mn, d);
+      mx = _mm256_max_ps(mx, d);
+    }
+    alignas(32) float a[8], b[8];
+    _mm256_store_ps(a, mn);
+    _mm256_store_ps(b, mx);
+    for (uint32_t k = 0; k < 8; ++k) r.lo = std::min(r.lo, a[k]), r.hi = std::max(r.hi, b[k]);
+  }
+  for (; f < frames; ++f) {
+    const float d = clamp1(p[f]);
+    r.lo = std::min(r.lo, d), r.hi = std::max(r.hi, d);
+  }
+  return r;
+}
+
+// The age, in frames, of the newest tap delayTap<K> reads at the (clamped) delay d: linear ⌊d⌋; cubic ⌊d⌋ − 1 from 2
+// samples and ⌊d⌋ = 1 below (its linear read); allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋. Each is
+// non-decreasing in d, so the age at the smallest delay bounds every read. At least 1 (d below 1 after a margin).
+template <Interp K>
+inline uint32_t newestTapAge(float d) noexcept {  // RT-safe
+  const float fl = S1::f0(S1::floor(S1::set(d)));
+  const float age = K == Interp::Linear  ? fl
+                    : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
+                                         : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
+  return !(age >= 1.0f) ? 1u : age >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(age);
+}
+
+template <Interp K>
+uint32_t delayAge(const KernelArgs& a) noexcept {  // RT-safe
+  const auto& st = *static_cast<const DelayState*>(a.state);
+  if (st.lanes != 1 || a.frames == 0) return 1;  // (an 8-lane state: the 1-lane kernel never touches the ring)
+  return newestTapAge<K>(timeSpan<K>(a.in[0], (a.splMask & 1u) != 0, a.frames, st.maxDelay).lo);
+}
+
+// delay_fade's read (inputs: time, fade, crossfade). Every head the kernel reads in the coming frames lies in the hull
+// of where its heads are now and of the times it will be given:
+//   - Crossfade lanes: a glide's head is end − inc·rem, between the head's position when the glide started and its
+//     target, exactly (inc = Δ / G with rem < G frames left: the exact value lies between them and the fma's one rounding
+//     is monotonic); a fade's old head is where the main head was; a new target is a value of the time input. So the
+//     smallest of {the main head now, the glide's end, the fading head, the smallest coming time} bounds every read,
+//     with no allowance.
+//   - Repitch lanes: the Hermite's head is monotonic between its start and its target in exact arithmetic; computed, it
+//     may leave that span by its rounding (below 17 · 2^−24 · maxDelay per glide: the coefficients, the two fmas and
+//     the square). A block starts at most one conversion and one new glide on top of the running one for a Spl time,
+//     so 2^−17 · maxDelay is subtracted while anything moves. With an audio-rate time every frame may start a glide
+//     from a computed head: no bound (1).
+uint32_t delayFadeAge(const KernelArgs& a) noexcept {  // RT-safe
+  using S = S1;
+  const auto& st = *static_cast<const DelayState*>(a.state);
+  if (st.lanes != 1 || a.frames == 0) return 1;
+  const bool splT = (a.splMask & 1u) != 0;
+  const float maxD = st.maxDelay;
+  const TimeSpan t = timeSpan<Interp::Cubic>(a.in[0], splT, a.frames, maxD);
+  const bool rp = a.in[2][0] < 0.5f, wasRp = st.fdRepitch[0] != 0.0f;  // as the kernel: NaN → Crossfade
+  if (st.fdStarted[0] == 0.0f) {
+    // The lane's first frame puts its head at its time; nothing glides or fades yet (a zeroed state).
+    if (st.fdRem[0] != 0.0f || st.fdFadeRem[0] != 0.0f) return 1;
+    if (!splT && (rp || wasRp)) return 1;
+    const bool still = t.lo == t.hi;
+    return newestTapAge<Interp::Cubic>(still || !rp ? t.lo : t.lo - maxD * 0x1p-17f);
+  }
+  const auto end = S::load(st.fdEnd), rem = S::load(st.fdRem);
+  // Where the main head is (the kernel's `cur`, the same operations): the Hermite's position in Repitch, else the
+  // linear glide's.
+  const auto u = S::mul(rem, S::load(st.fdInvLen));
+  const float hermite = S::f0(S::fma(S::mul(u, u), S::fma(u, S::load(st.fdD3), S::load(st.fdD2)), end));
+  const float linear = S::f0(S::fnma(S::load(st.fdInc), rem, end));
+  float h = std::min(std::min(wasRp ? hermite : linear, st.fdEnd[0]), t.lo);
+  if (st.fdFadeRem[0] > 0.0f) h = std::min(h, st.fdOld[0]);
+  if (!(h == h)) return 1;  // a NaN head (a broken state): no bound
+  const bool rest = st.fdRem[0] == 0.0f && st.fdFadeRem[0] == 0.0f && st.fdEnd[0] == st.fdTarget[0] &&
+                    t.lo == st.fdTarget[0] && t.hi == st.fdTarget[0];
+  if (rp || wasRp) {
+    if (!rest && !splT) return 1;
+    if (!rest) h -= maxD * 0x1p-17f;
+  }
+  return newestTapAge<Interp::Cubic>(h);
+}
+
 struct SampleHold {
   static constexpr uint32_t kSpec = 2;  // x, trig
   template <class S, uint32_t SM>
@@ -495,6 +593,16 @@ KernelFn findMemoryKernel(Atom a, uint32_t lanes, uint32_t m) noexcept {
     case Atom::DelayReadFade: return pick<DelayFade<false>>(lanes, m);
     case Atom::SampleHold: return pick<SampleHold>(lanes, m);
     case Atom::Latch: return pick<Latch>(lanes, m);
+    default: return nullptr;
+  }
+}
+
+DelayAgeFn findMemoryDelayAge(Atom readKernel) noexcept {
+  switch (readKernel) {
+    case Atom::DelayReadLinear: return &delayAge<Interp::Linear>;
+    case Atom::DelayReadCubic: return &delayAge<Interp::Cubic>;
+    case Atom::DelayReadAllpass: return &delayAge<Interp::Allpass>;
+    case Atom::DelayReadFade: return &delayFadeAge;
     default: return nullptr;
   }
 }

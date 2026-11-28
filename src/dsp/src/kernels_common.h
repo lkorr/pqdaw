@@ -195,6 +195,7 @@ KernelFn pick(uint32_t lanes, uint32_t specMask) noexcept {
 KernelFn findMathKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
 KernelFn findLogicKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
 KernelFn findMemoryKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
+DelayAgeFn findMemoryDelayAge(Atom readKernel) noexcept;  // FD.1b
 KernelFn findGeneratorKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
 KernelFn findTableKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
 KernelFn findGainKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;  // gain, gain_add (kernels_gain.cpp)

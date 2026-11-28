@@ -121,7 +121,7 @@ void putOperand(Stream& h, const g::Operand& o) {
 // generation cannot read it): a key that misses a field codegen reads gives wrong cache hits. The sizes make the
 // compiler stop here when a struct changes (MSVC x64 layout).
 static_assert(sizeof(g::Stage) == 24, "graph::Stage changed: update codegenDigest");
-static_assert(sizeof(g::Region) == 28, "graph::Region changed: update codegenDigest");
+static_assert(sizeof(g::Region) == 36, "graph::Region changed: update codegenDigest");
 static_assert(sizeof(g::Op) == 36, "graph::Op changed: update codegenDigest");
 static_assert(sizeof(g::Operand) == 8, "graph::Operand changed: update codegenDigest");
 static_assert(sizeof(g::SolveBlock) == 36, "graph::SolveBlock changed: update codegenDigest");
@@ -162,7 +162,10 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
     h.put(x.kind), h.put(x.poly), h.put(x.stage), h.put(x.firstOp), h.put(x.numOps), h.put(x.subBlock);
     h.put(x.factor);  // TMM.6: the loops run frames · factor
     h.put(x.firstSolve), h.put(x.numSolves);
+    h.put(x.firstBound), h.put(x.numBounds);  // FD.1b
   }
+  h.put(s.loopBounds.size());
+  for (const g::LoopBound& x : s.loopBounds) h.put(x.op), h.put(x.bias);
   h.put(s.ops.size());
   for (const g::Op& x : s.ops) {  // not `node` (an identity)
     h.put(x.kind), h.put(x.lanes), h.put(x.kernel), h.put(x.atom), h.put(x.numIn), h.put(x.numOut), h.put(x.channel);

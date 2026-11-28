@@ -230,8 +230,19 @@ struct Region {
   uint16_t factor = 1;
   uint32_t stage = 0;
   uint32_t firstOp = 0, numOps = 0;
-  uint32_t subBlock = 0;                 // Loop: frames per iteration (≥ 1); 0 for Control/Block
+  uint32_t subBlock = 0;                 // Loop: frames per iteration (≥ 1); 0 for Control/Block. With run-time
+                                         // bounds: the most frames per iteration, whatever the bounds give
   uint32_t firstSolve = 0, numSolves = 0; // into Schedule::solves
+  // FD.1b (see "Run-time bounds" above): numBounds > 0 marks a Loop region of a global stage whose frames per
+  // iteration are found while it runs, from the tap ages of these read ops (Schedule::loopBounds).
+  uint32_t firstBound = 0, numBounds = 0;
+};
+
+// FD.1b: one cut delay line of a run-time bounded Loop region.
+struct LoopBound {
+  uint32_t op = kNone;  // its split read op (a DelayRead* kernel of the region): dsp::findDelayAge(kernel) with the
+                        // op's own arguments gives the age
+  int32_t bias = 0;     // added to that age. 0 always; tests set 1 to prove the bound is tight (a mutation check)
 };
 
 struct Stage {
@@ -506,6 +517,7 @@ struct Schedule {
   // none), its guard: kNone (unconditional) or 2·b + side of branch b.
   std::vector<Branch> branches;
   std::vector<uint32_t> guardOf;
+  std::vector<LoopBound> loopBounds;         // FD.1b (see "Run-time bounds" above): per region, Region::firstBound
 
   std::span<const Operand> inputs(const Op& op) const noexcept { return {operands.data() + op.firstOperand, op.numIn}; }
   std::span<const Operand> outputsOf(const Op& op) const noexcept {
@@ -526,6 +538,9 @@ struct ScheduleOptions {
   // FD.1: > 0 caps every loop's sub-block and every delay line's tap age. 1: every loop runs per sample, cut as if no
   // delay time had a bound (references and A/B measurements of the sub-blocked schedule).
   uint32_t maxLoopSubBlock = 0;
+  // FD.1b: a loop whose compile-time sub-block is below kSufficientSubBlock may be cut at delay lines whose tap age is
+  // asked for while it runs (Region::numBounds). false: compile-time bounds only (FD.1's schedule, op for op).
+  bool runtimeLoopBounds = true;
   const StateLayout* previous = nullptr;  // keep the offsets of unchanged state (hot swap, T1.9)
   // false: every value gets its own buffer and nothing runs in place (buffer index = value identity). Everything
   // else is identical to the shared schedule, op for op. For checkers (tests/graph/sched_replay.h) and debugging.
@@ -542,6 +557,13 @@ struct ScheduleOptions {
   // (Schedule::branches). false: none (the schedule before TX.uniform-branch, op for op and buffer for buffer).
   bool uniformBranches = true;
 };
+
+// FD.1b: a loop with a compile-time sub-block of at least this many frames keeps it (no run-time work at all).
+inline constexpr uint32_t kSufficientSubBlock = 32;
+// FD.1b, how a backend runs a run-time bounded loop (both backends use these; "Run-time bounds" above): it asks for
+// the bound again after max(bound, kLoopBoundRequery, frames / 16) frames, so at most 16 times per block and delay
+// line beyond one per kLoopBoundRequery frames.
+inline constexpr uint32_t kLoopBoundRequery = 64;
 
 struct ScheduleResult {
   Schedule schedule;                    // complete only when diagnostics is empty
