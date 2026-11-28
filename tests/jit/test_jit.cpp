@@ -1305,6 +1305,17 @@ TEST_CASE("jit: FD.1 delay-bound probes: the same bits at every block size, and 
     }
 }
 
+TEST_CASE("jit: FD.1b run-time loop bounds: the per-sample schedule's bits at every block size, and the interpreter's") {
+  delay_bounds_probes::checkRuntime(jitBuilder());
+  for (const delay_bounds_probes::RtCase& k : delay_bounds_probes::rtCases()) {
+    INFO(k.name);
+    const Compiled sub = delay_bounds_probes::rtCompiled(k, false);
+    for (uint32_t block : {1024u, 64u, 37u})
+      CHECK(liveness_probes::bitEqual(delay_bounds_probes::runRt(sub, k, block, {}).streams,
+                                      delay_bounds_probes::runRt(sub, k, block, jitBuilder()).streams));
+  }
+}
+
 TEST_CASE("jit: M1 review liveness probes (solve operands, voice outputs, stereo feedback delay, delay sub-block)") {
   liveness_probes::check(jitBuilder());
   // The stereo feedback delay compiles (it was "op 6: wrong input count") and matches the interpreter bit for bit,

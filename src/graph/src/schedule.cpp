@@ -751,13 +751,15 @@ private:
   // cubic, with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
   // `upper` (FD.1b): instead, the age its newest tap can reach (the range's high end; the ring's size when unknown), the
   // largest over the channels: above the guaranteed age, a bound taken while the loop runs can be longer than it.
-  uint32_t tapAge(NodeIndex m, bool upper = false) {
+  // `only`: of that one channel.
+  uint32_t tapAge(NodeIndex m, bool upper = false, uint32_t only = kNone) {
     const dsp::Atom k = kernelMapping(P().node(m).atom).kernel;
     const bool cubic = k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayFade;
     const float minD = k == dsp::Atom::DelayAllpass ? 1.5f : 1.0f;
     const float maxD = static_cast<float>(maxDelayFramesOf(m));
     uint32_t best = upper ? 1u : kMaxSubBlock;
     for (uint32_t ch = 0; ch < width_[m]; ++ch) {
+      if (only != kNone && ch != only) continue;
       const ValueRange vr = ranges_->input(m, 1, ch);
       const float lb = upper ? (vr.hi < maxD ? vr.hi : maxD) : vr.lo;  // (a NaN or +inf high end: the ring's size)
       float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
@@ -804,7 +806,9 @@ private:
   // And only where that can give more than the compile-time age (a literal time, a param pinned by its range: never).
   bool runtimeBoundable(NodeIndex m, uint32_t c) {
     if (isZ1(m) || poly_[m] != Poly::Global) return false;
-    if (tapAge(m, true) <= cutKey_[m]) return false;
+    bool more = false;
+    for (uint32_t ch = 0; ch < width_[m] && !more; ++ch) more = tapAge(m, true, ch) > tapAge(m, false, ch);
+    if (!more) return false;
     const Node& nd = P().node(m);
     for (uint32_t i = 0; i < nd.numInputs; ++i) {
       if (edgeFlag(m, i) == kEdgeSplit) continue;

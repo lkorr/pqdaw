@@ -107,6 +107,14 @@ TEST_CASE("interpreter: FD.1 delay-bound probes (FDN, modulated / lerp / per-lan
   delay_bounds_probes::check({});
 }
 
+TEST_CASE("interpreter: FD.1b run-time loop bounds (the Delay Tap's circuit: steps, sweeps, mode / sync / tempo, a modulator, an FDN): the per-sample schedule's bits") {
+  delay_bounds_probes::checkRuntime({});
+}
+
+TEST_CASE("interpreter: FD.1b a run-time bounded loop runs block-wise at rest, per sample at the 1-sample tap, and recovers") {
+  delay_bounds_probes::checkSubBlockCounts();
+}
+
 TEST_CASE("interpreter: M1 review kernel edge probes (delay size, sample_read rates and loops, mod, timer, NaN hz, fast_sin)") {
   kernel_probes::check({});
 }

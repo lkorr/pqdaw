@@ -363,7 +363,9 @@ void InterpretedImage::runRegion(const RegionRun& r, uint32_t frames) noexcept {
 // queries per block, and one that recovers (a crossfade ended) is found within that many frames.
 void InterpretedImage::runBoundedLoop(const RegionRun& r, uint32_t frames) noexcept {  // RT-safe
   const uint32_t requery = std::max(g::kLoopBoundRequery, frames / 16);
+  uint64_t subBlocks = 0, queries = 0;
   for (uint32_t t = 0; t < frames;) {
+    ++queries;
     uint32_t sub = r.subBlock ? r.subBlock : 1u;
     for (uint32_t k = r.firstBound; k < r.firstBound + r.numBounds; ++k) {
       const BoundRun& b = bounds_[k];
@@ -375,8 +377,9 @@ void InterpretedImage::runBoundedLoop(const RegionRun& r, uint32_t frames) noexc
       sub = static_cast<uint32_t>(std::clamp<int64_t>(age, 1, sub));
     }
     const uint32_t end = t + std::min(frames - t, std::max(sub, requery));
-    for (; t < end; t += sub) {
-      const uint32_t n = std::min(sub, end - t);
+    for (uint32_t n = 0; t < end; t += n) {
+      n = std::min(sub, end - t);
+      ++subBlocks;
       for (uint32_t i = r.firstRec; i < r.firstRec + r.numRec; ++i) {
         Rec& rec = recs_[i];
         relocate(rec, t);
@@ -386,6 +389,7 @@ void InterpretedImage::runBoundedLoop(const RegionRun& r, uint32_t frames) noexc
       }
     }
   }
+  host_.countLoopSubBlocks(subBlocks, queries);
   for (uint32_t q = r.firstRampRec; q < r.firstRampRec + r.numRampRec; ++q) relocateRamps(recs_[rampRecs_[q]], 0);
 }
 

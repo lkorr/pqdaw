@@ -244,6 +244,10 @@ public:
   uint32_t numSegments() const noexcept { return static_cast<uint32_t>(segs_.size()); }
   bool segmentAsleep(uint32_t segment) const noexcept { return segment < segs_.size() && segs_[segment].asleep; }
   const SleepStats& sleepStats() const noexcept { return sleepStats_; }
+  void countLoopSubBlocks(uint64_t subBlocks, uint64_t queries) noexcept {  // RT-safe: FD.1b (the interpreter)
+    sleepStats_.loopSubBlocks += subBlocks;
+    sleepStats_.loopBoundQueries += queries;
+  }
 
   // ---- inspection (T4.5, pq/engine/inspect.h) ----
   // Not RT-safe: binds the probes by id and the cost meter (call before the image is published).
