@@ -51,7 +51,9 @@ RefFn delayRef(int kind, double maxDelay) {
       d = std::isnan(d) ? dMin : std::clamp(d, dMin, maxDelay);
       int64_t i = static_cast<int64_t>(std::floor(d));
       double f = d - std::floor(d);
-      if (kind == 0) {
+      if (kind == 3) {  // FD.6 delay_whole: the nearest whole sample (in float, as the kernel)
+        out[0][t] = at(n - static_cast<int64_t>(std::floor(static_cast<float>(d) + 0.5f)));
+      } else if (kind == 0) {
         out[0][t] = at(n - i) + f * (at(n - i - 1) - at(n - i));
       } else if (kind == 1) {
         out[0][t] = d < 2.0 ? at(n - 1) + f * (at(n - 2) - at(n - 1))
@@ -95,9 +97,9 @@ TEST_CASE("dsp atoms: z1, sample&hold, latch") {
   }));
 }
 
-TEST_CASE("dsp atoms: delay lines (linear, cubic, allpass)") {
-  for (int kind = 0; kind < 3; ++kind) {
-    const Atom a = kind == 0 ? Atom::DelayLinear : kind == 1 ? Atom::DelayCubic : Atom::DelayAllpass;
+TEST_CASE("dsp atoms: delay lines (linear, cubic, allpass, whole)") {
+  for (int kind = 0; kind < 4; ++kind) {
+    const Atom a = kind == 0 ? Atom::DelayLinear : kind == 1 ? Atom::DelayCubic : kind == 2 ? Atom::DelayAllpass : Atom::DelayWhole;
     AtomSpec s = spec(a, {uniform(-1, 1), uniform(-2, 110)}, delayRef(kind, 100.0), Tol{2e-6, 0});
     s.init.maxDelayFrames = 100;
     checkAtom(s, 10 + static_cast<uint32_t>(kind));
@@ -132,7 +134,7 @@ TEST_CASE("dsp atoms: delay state sizes are size_t and cover the ring the kernel
       // the frame being written.
       const uint64_t effective = std::min<uint64_t>(std::max<uint32_t>(maxDelay, 2u), limit);
       CHECK(bytes >= sizeof(pq::dsp::DelayState) + (effective + 3) * lanes * sizeof(float));
-      for (Atom a : {Atom::DelayCubic, Atom::DelayAllpass, Atom::DelayReadLinear, Atom::DelayWrite})
+      for (Atom a : {Atom::DelayCubic, Atom::DelayAllpass, Atom::DelayWhole, Atom::DelayReadWhole, Atom::DelayReadLinear, Atom::DelayWrite})
         CHECK(pq::dsp::stateBytes(a, init) == bytes);
       // initState's header describes a ring inside the block.
       if (bytes <= (size_t{1} << 22)) {
@@ -150,8 +152,8 @@ TEST_CASE("dsp atoms: delay state sizes are size_t and cover the ring the kernel
 
 TEST_CASE("dsp atoms: a delay ring with no slack (max = 2^k - 10) stays inside its state at the maximum delay") {
   // The harness checks canaries after the state block on every call; delays reach and pass the maximum.
-  for (int kind = 0; kind < 3; ++kind) {
-    const Atom a = kind == 0 ? Atom::DelayLinear : kind == 1 ? Atom::DelayCubic : Atom::DelayAllpass;
+  for (int kind = 0; kind < 4; ++kind) {
+    const Atom a = kind == 0 ? Atom::DelayLinear : kind == 1 ? Atom::DelayCubic : kind == 2 ? Atom::DelayAllpass : Atom::DelayWhole;
     AtomSpec s = spec(a, {uniform(-1, 1), uniform(100, 140)}, delayRef(kind, 118.0), Tol{2e-6, 0});
     s.init.maxDelayFrames = 118;  // + 10 frames of headroom = 128 = the ring, exactly
     checkAtom(s, 40 + static_cast<uint32_t>(kind));
@@ -488,8 +490,8 @@ void runBlock(Atom a, uint32_t lanes, void* state, std::vector<const float*> ins
 
 TEST_CASE("dsp atoms: delay and z1 split kernels (per-sample feedback) match the atoms bit for bit") {
   constexpr uint32_t T = 600;
-  const Atom atoms[] = {Atom::DelayLinear, Atom::DelayCubic, Atom::DelayAllpass};
-  const Atom reads[] = {Atom::DelayReadLinear, Atom::DelayReadCubic, Atom::DelayReadAllpass};
+  const Atom atoms[] = {Atom::DelayLinear, Atom::DelayCubic, Atom::DelayAllpass, Atom::DelayWhole};
+  const Atom reads[] = {Atom::DelayReadLinear, Atom::DelayReadCubic, Atom::DelayReadAllpass, Atom::DelayReadWhole};
   for (uint32_t lanes : {1u, 8u}) {
     std::mt19937 rng(90 + lanes);
     std::uniform_real_distribution<float> ux(-1, 1), ud(-1, 70);
@@ -501,7 +503,7 @@ TEST_CASE("dsp atoms: delay and z1 split kernels (per-sample feedback) match the
     init.maxDelayFrames = 64;
     const size_t bytes = pq::dsp::stateBytes(Atom::DelayLinear, init);
     CHECK(pq::dsp::stateBytes(Atom::DelayWrite, init) == bytes);
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
       pq::AlignedBuffer<float> s1(bytes / 4), s2(bytes / 4);
       pq::dsp::initState(atoms[k], s1.data(), init);
       pq::dsp::initState(reads[k], s2.data(), init);
@@ -557,8 +559,8 @@ TEST_CASE("dsp atoms: a feedback comb filter through the split delay kernels mat
   // y[n] = x[n] + g·delay(y)[n], delay modulated around 20.5 samples; per-sample read → math → write.
   constexpr uint32_t T = 3000;
   constexpr float g = 0.7f;
-  for (int k = 0; k < 3; ++k) {
-    const Atom read = k == 0 ? Atom::DelayReadLinear : k == 1 ? Atom::DelayReadCubic : Atom::DelayReadAllpass;
+  for (int k = 0; k < 4; ++k) {
+    const Atom read = k == 0 ? Atom::DelayReadLinear : k == 1 ? Atom::DelayReadCubic : k == 2 ? Atom::DelayReadAllpass : Atom::DelayReadWhole;
     pq::dsp::StateInit init;
     init.lanes = 1;
     init.maxDelayFrames = 32;
@@ -586,7 +588,9 @@ TEST_CASE("dsp atoms: a feedback comb filter through the split delay kernels mat
       int64_t i = static_cast<int64_t>(std::floor(dd));
       double f = dd - std::floor(dd);
       double r;
-      if (k == 0) {
+      if (k == 3) {
+        r = at(n - static_cast<int64_t>(std::floor(d[t] + 0.5f)));
+      } else if (k == 0) {
         r = at(n - i) + f * (at(n - i - 1) - at(n - i));
       } else if (k == 1) {
         r = hermiteRef(at(n - i + 1), at(n - i), at(n - i - 1), at(n - i - 2), f);
@@ -611,7 +615,7 @@ TEST_CASE("dsp atoms: a feedback comb filter through the split delay kernels mat
 // lanes are untouched, and the per-lane history stays bounded by the capacity (start is clamped) over many wraps.
 TEST_CASE("dsp atoms: 8-lane delay lines reset one lane through DelayState::start, bit for bit like a zeroed ring") {
   constexpr uint32_t kB = 37;  // block length (not a multiple of 8)
-  for (Atom a : {Atom::DelayLinear, Atom::DelayCubic, Atom::DelayAllpass}) {
+  for (Atom a : {Atom::DelayLinear, Atom::DelayCubic, Atom::DelayAllpass, Atom::DelayWhole}) {
     INFO("atom " << static_cast<int>(a));
     pq::dsp::StateInit init;
     init.lanes = 8;

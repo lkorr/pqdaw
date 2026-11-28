@@ -2612,3 +2612,80 @@ Per display (how it was drawn → what was wrong → what changed):
   here." No goldens moved (none of the scenes has such a dead end).
 - Look at: the "!" placement and size at your usual zoom; whether explicitly muted tracks should keep metering (they do
   now, as in Live); Q?-BR.K-a (a block leaving at the head while other blocks also read the group's In).
+## FD.2 · lane cables: Lanes / Merge / Unpack / Pack (2026-11-28) (👁)
+- Circuit, Tab: four new modules. **Lanes** fans a stereo signal out to 2 / 4 / 8 / 16 lanes (the chip on its face),
+  **Merge** sums them back to stereo, **Unpack** gives each lane its own output jack, **Pack** takes one input jack per
+  lane. Anything between Lanes and Merge runs once per lane: try Lanes 8 → Delay Tap → Merge with a Pack of eight
+  different values cabled into the tap's Time.
+- A lane cable is drawn as a wide ribbon with its lane count on a small badge. Goldens: `lanes-cable`,
+  `lanes-face-lanes`, `-merge`, `-unpack`, `-pack`, `-unpack16`.
+- A lane cable into a mixer, a Utility, a Noise / Sampler, or into a Merge / Unpack set to another N turns red; hover it for the reason ("8 lanes into a stereo input: merge the lanes first"). A stereo cable and a lane
+  cable into one block: the second one turns red.
+- Look at: whether the ribbon + badge read at your usual zoom (the badge hides on short cables); the faces' size and
+  the chip; Unpack / Pack at 16 (two rows of jacks). Known gaps (Q?-FD.2-b): an EQ in L/R or M/S mode and the
+  Compressor / Limiter read only the first two lanes; Noise on a lane cable is the same noise on every lane.
+
+## FD.3 · Spread: a different value per lane (2026-11-28) (👁)
+- Circuit, Tab, "spread": a source module whose one output is a lane cable (2 / 4 / 8 / 16 lanes, the same chip as
+  Lanes). Its face is a line with two handles, **Min** and **Max**, and one tick per lane between them; drag a handle
+  and the ticks follow. Cells under it pick the shape: **Even**, **Random** (a `#seed` cell appears: click it to
+  reshuffle) and **Scatter** (for delay lengths: no two lanes in a simple ratio). Golden: `spread-face`.
+- Try: Lanes 8 → Delay Tap → Merge, then drag a cable from the Spread's output onto the Tap's Time slider: eight
+  different delay times. The Spread takes the lane count of the cable it meets (cable it to a Tap on 4 lanes and it
+  becomes 4). Into an LFO's or a Phase Accumulator's Phase it gives a phase per lane.
+- Look at: whether the ticks and handles read at your usual zoom; the size next to the Delay Tap; whether Min / Max
+  as plain 0 … 1 numbers are what you want (a cable into the Tap's Time adds knob travel, not seconds: Q?-FD.3-c),
+  or whether the module should have a unit / range choice; whether the seed needs typing.
+## FD.4 · Matrix + Math "Soft Clip" (2026-11-28) (👁)
+- Circuit, Tab, "matrix": a small module for a lane cable (put it between Lanes and Merge). **Mix** 0 keeps the lanes
+  apart, 1 mixes them fully (Hadamard); every setting keeps the energy, so Lanes → Delay Tap → Matrix → VCA → back into
+  the Delay Tap is a reverb-like loop that cannot blow up while the VCA is ≤ 1.
+- **Stages** (chip 1 – 4) adds short per-lane delays between mixes; **Smear** (shown from 2 stages on) is their length.
+  Open the Matrix: the stages are blocks (Mix 1, Delays 1, Mix 2 …, Guard) and you can cable a module between
+  two of them. Changing N or Stages afterwards keeps what you cabled in (Q?-FD.4-a has the exact rule).
+- **Guard** (on by default): a soft clip at the output that does nothing below ±1 and never lets a lane past ±2 — try
+  the loop with the VCA at 1.5. The same curve is a new Math op, **Soft Clip** (under Range in its menu).
+- Goldens: `matrix-face`, `matrix-face-stages3`.
+- Look at: the face's size and layout next to Delay Tap / Lanes; the default Mix 1 and Smear 8 ms; how the stages read
+  when opened; whether Smear should go beyond 50 ms. Known gap: a loop through the Delay Tap still costs per-sample
+  CPU (Q?-FD.4-c) — matters for FD.6.
+
+## FD.5 · Lane mask: a module works on some lanes only (2026-11-28) (👁)
+- Circuit: Lanes 8 → Delay Tap → Merge. The Tap now has a row of 8 small dots above its top-left corner (filled =
+  that lane is processed). Click a dot: the lane passes through untouched. Drag across dots to paint; Ctrl+click a dot
+  for that lane only (again: all); double-click: all on. Each gesture is one undo step. The dots appear on any group
+  or block that sits on a lane cable, closed or opened; 16 lanes are two rows. Golden: `lane-mask-dots`.
+- Try: two EQ Bands in series on one 8-lane cable, an All Pass with lanes 5–8 off and a Low Pass with lanes 1–4 off:
+  two different filters on the halves of one cable. A lane that is off costs no CPU (Show CPU Cost on the module).
+  Toggle lanes while it plays: the lanes that stay on do not click.
+- Also new: a Compressor, a Limiter or an EQ in L/R or M/S mode on a lane cable now shows a red cable ("merge the
+  lanes first") instead of silently working on lanes 1–2; a Spread with the wrong lane count into a module's control
+  now turns the Spread's own cable red with the reason, also with the module closed.
+- Look at: whether the dots read at your usual zoom and whether above-the-corner is the right place (Q?-FD.5-d);
+  whether a lane switched back on should start silent (it does: Q?-FD.5-a).
+## FD.6 · Reverb: Room / Hall / Plate from the lane modules (2026-11-28) (👁)
+- Circuit, Tab, "reverb" (or the browser, under Meta Modules): a stock device that is a group of the FD modules. Panel:
+  the preset chip **Room | Hall | Plate**, the lane chip (8 by default; 16 is denser and about twice the CPU), and six
+  knobs — **Size** (the shortest delay line, 10 … 100 ms), **Decay** (seconds to −60 dB), **Damp** (how much faster the
+  highs die: 0 = like the rest, 100 % = 8 × as fast), **Mod** (a slow wobble of the delay lengths, up to ± 2 ms),
+  **Predelay**, **Mix**. Golden: `reverb-face`.
+- A preset is another patch inside, not just knob values: clicking one rebuilds the inside and sets five knobs; Mix
+  stays where you put it, and cables / automation on the knobs stay.
+- What to listen for (the values are from the literature; your ear decides):
+  - **Room** (14 ms, 0.6 s, 2 diffusion stages): short and close. Listen on drums for flutter or a "boing" (then the
+    Scatter's Max, inside, is the knob) and whether the first 20 ms are too grainy (Diffusion's Smear / Stages).
+  - **Hall** (34 ms, 2.4 s, 25 ms predelay, 4 diffusion stages): the default. Listen on a single snare hit for discrete
+    echoes in the first 100 ms and for a smooth, unpitched tail; on a held chord for the Mod (25 %): it should thicken,
+    not detune. Decay 10 s and more: any ringing note is a bug in my delay lengths, tell me the Size.
+  - **Plate** (20 ms, 1.6 s, no predelay, bright: Damp 10 % at 8 kHz): dense from the first instant, metallic is
+    wrong. Compare Mod 0 and 15 %.
+- Open it (double-click / the group's open gesture) to go deeper: Predelay → Lanes → **Diffusion** (a Matrix, not in
+  the loop) → the loop: **Tank** (one delay line per lane; its times are Size × the **Scatter** Spread, in whole
+  samples) → **Damping** (a shelf per lane; "Damp Freq" is its corner) → **Matrix** (Mix 1, 2 stages) → × the decay gain
+  → back; **Phases** and "Mod Rate" belong to the LFO; Merge and the dry / wet at the end. Everything is the ordinary
+  modules: change the Matrix's Mix or Stages, cable an EQ band into the loop, re-seed Phases.
+- Known limits: Size steps in whole samples while it moves (zipper; not for performing); the wet level grows with
+  Decay (Q?-FD.6-e); damping is a shelf, there is no low cut (Q?-FD.6-b); choosing a preset replaces what you patched
+  inside (Q?-FD.6-a); with Mod's LFO the device never goes fully idle, though its loop sleeps in silence (Q?-FD.6-c).
+- Also changed: the Matrix's stage delays are whole samples now (cheaper, still lossless) — its Smear steps while it
+  moves.

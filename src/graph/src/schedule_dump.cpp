@@ -142,7 +142,12 @@ private:
     const Region& rg = s_.regions[r];
     std::string t = "  region " + std::to_string(r) + " ";
     t += rg.kind == RegionKind::Control ? "control" : rg.kind == RegionKind::Block ? "block" : "loop";
-    if (rg.kind == RegionKind::Loop) t += ", sub-block " + std::to_string(rg.subBlock);
+    if (rg.kind == RegionKind::Loop && rg.numBounds == 0) t += ", sub-block " + std::to_string(rg.subBlock);
+    if (rg.numBounds != 0) {  // FD.1b
+      t += ", sub-block at run time (" + std::to_string(rg.numBounds) + (rg.numBounds == 1 ? " delay line" : " delay lines");
+      if (rg.subBlock < (1u << 20)) t += ", at most " + std::to_string(rg.subBlock);
+      t += ")";
+    }
     if (rg.factor > 1) t += ", oversampled x" + std::to_string(rg.factor);
     line(t);
     uint32_t nextSolve = rg.firstSolve;

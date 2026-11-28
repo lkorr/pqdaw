@@ -1,5 +1,6 @@
 // GU.9 v2: racks are parallel groups, derived from the wiring (pq/document/racks.h).
 #include "pq/document/racks.h"
+#include "pq/document/lanes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -295,12 +296,20 @@ bool rackValueSetting(std::string_view name) noexcept {
   if (name == kBandRoleSetting || name == kEqRoleSetting) return true;  // EQ.3 (modules.h)
   if (name == kDelayRoleSetting) return true;                           // DT.1 (modules.h)
   if (name == kMathRoleSetting) return true;                            // MX.2 (modules.h)
+  if (name == kValueRangedSetting || name == kSpreadRoleSetting) return true;  // FD.3 (model.h, modules.h)
+  if (name == kMatrixRoleSetting) return true;                          // FD.4 (modules.h)
+  if (name == kReverbRoleSetting) return true;                          // FD.6 (modules.h)
   return name.size() > kVariationPrefix.size() && name.substr(0, kVariationPrefix.size()) == kVariationPrefix;
 }
 bool rackGroupSetting(std::string_view name) noexcept {
   return name == kRoleSetting || name == kChainOnSetting || name == kChainSoloSetting || name == kKeyUnitSetting ||
          name == kBandChainSetting || name == kBandSoloSetting || name == kSoloRestoreSetting ||  // EQ.3 (modules.h)
-         name == kMathOpSetting || name == kMathRoleSetting;                                      // MX.2 (modules.h)
+         name == kMathOpSetting || name == kMathRoleSetting ||                                    // MX.2 (modules.h)
+         name == kLaneModuleSetting || name == kLaneCountSetting ||                               // FD.2 (modules.h)
+         name == kSpreadShapeSetting || name == kSpreadSeedSetting ||                               // FD.3 (modules.h)
+         name == kMatrixRoleSetting || name == kMatrixStagesSetting || name == kMatrixStageSetting ||  // FD.4 (modules.h)
+         name == kLaneMaskSetting || name == kStereoInputSetting ||                                 // FD.5 (lanes.h)
+         name == kReverbPresetSetting;                                                                // FD.6 (modules.h)
 }
 
 ZoneRange zoneRange(ZoneKind kind, KeyZoneUnit unit) noexcept {

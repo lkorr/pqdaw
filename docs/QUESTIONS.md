@@ -3026,3 +3026,337 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   its audio; (c) refuse the move.
 - Choice: (a). Nothing that played before stops playing, nothing is mixed into the In, and it is one undo step away.
 - Status: open
+
+## Q?-FD.1-a · The Delay Tap's own loop cannot sub-block on a compile-time bound
+- Context: FD.1 bounds a delay's time by interval analysis (pq/graph/value_range.h) and the loop runs in sub-blocks
+  of the smallest bound. The Delay Tap's time is `lerp(Time, min(beats · 60 / bpm, 5), Mode)`: Time's range is
+  0 … 5 s (`delayTimeCurve`, and "the minimum is 1 sample" is tested behaviour: Time at 0 is a 1-sample loop), and the
+  sync time divides by the tempo (an engine source, no range). Its true lower bound is 0, so its loop stays per sample
+  whatever the knob shows; the plan's "an existing Delay Tap → VCA loop now sub-blocks" cannot hold on any sound
+  compile-time analysis. The same goes for every module whose time knob reaches 0, and for a DRIVEN control (a `curve`
+  atom: its range is run-time data of its CurveSlot, a range drag never recompiles). What does sub-block now: times
+  from literals and from params / expressions whose range has a floor (10 ms → 479 frames), per lane through pack.
+- Options: (a) leave it: per sample, as before; (b) a floor in the module (Time from 1 ms: 47-frame sub-blocks at
+  best, and the 1-sample comb is gone); (c) a RUN-TIME bound: the schedule lists, per cut delay line of a loop, the
+  operand its time is read from; before the loop the backend takes the smallest time of this block (a pattern, or the
+  min over a block / ramp buffer) and, for delay_fade, its glide head from the state, and runs the loop in sub-blocks
+  of min(that age, frames). Needs: the time computed outside the loop (true for a knob), a dsp query for delay_fade's
+  youngest head, the interpreter's loop taking the sub-block per block (small), and in the JIT both forms of such a
+  region — the inline per-frame code for a small bound and slices of kernel calls otherwise — with the choice per
+  block (it cannot join a chain); (d) the FD modules declare useful minimums (Spread's min ≥ 1 ms or so, a Matrix
+  stage's delays are short and never cut anyway), which FD.1 already turns into sub-blocks.
+- Choice: (a) for the Delay Tap in FD.1 (no behaviour change), and (d) is free for FD.3 / FD.6. (c) is the only way a
+  250 ms echo on a 0 … 5 s knob runs block-wise; it is a backend change (schedule + interpreter + JIT), proposed as
+  its own task.
+- Status: closed by FD.1b (2026-11-28), option (c), as built (schedule.h "Run-time bounds"):
+  - the schedule marks the loop (`Region::numBounds`, `Schedule::loopBounds`: the split read ops of its cut lines) when
+    its compile-time sub-block is below 32 and a cut can be made at delay lines whose every input but the cut one comes
+    from outside the loop; those are cut first, the further-reaching time range first (an FDN's Delay Taps, not the
+    Matrix's stage delays);
+  - the bound is `dsp::findDelayAge(read kernel)` called with the read op's own arguments for the frames left: the
+    smallest time it will be given (a pattern's value, or one min pass over an audio-rate / ramped block — so an
+    audio-rate modulator from outside the loop is followed exactly, not held at its compile-time interval) and
+    delay_fade's heads from its state; never optimistic because those inputs are complete before the region starts
+    (checked on the buffers), and valid to the block's end, so it is asked again only every max(bound, 64, frames / 16)
+    frames;
+  - both backends; the JIT emits such a region in both forms (slices, and frame by frame for a 1-frame bound) and
+    picks per stretch. Bit-identical to the per-sample schedule in every test (graph oracle, dsp fuzz, engine probes on
+    both backends, the stock Delay Tap through the link at blocks 1 / 37 / 64 / 1024).
+  - Left as before (per sample unless the compiler bounds it): loops in voice stages; a delay time computed inside
+    the loop; delay_fade in Repitch while an audio-rate time moves it. Q?-FD.1b-a has the choices made on the way.
+
+## Q?-FD.1-b · The `curve` atom has no compile-time range
+- Context: the plan lists "the curve atom's output range" among the bounds. A driven control's curve reads its points,
+  bends AND range from its CurveSlot at run time (pq/dsp/curve.h: only the curve's class recompiles), so a range known
+  at compile time can be dragged away under a running program; the scheduler also has no access to the slots.
+- Options: (a) unknown (per sample); (b) the lowering passes each slot's range (ScheduleOptions) and a range edit
+  recompiles the unit; the kernel's output would also need a clamp to exactly [min, max] (its segments are computed
+  in float: fma(b, expm1(c·x), a) can pass an end by a rounding).
+- Choice: (a). Never optimistic; (b) only matters together with Q?-FD.1-a (a driven Time whose range has a floor).
+- Status: open
+
+## Q?-FD.1b-a · 2026-11-28 · FD.1b · Run-time loop bounds: the choices that were not in the brief
+- The bound reads values, it does not re-run the interval analysis. The brief suggested evaluating the time expression's
+  interval with run-time param values. Asking the read op for the smallest time in the buffers it is about to read is
+  exact (no interval slack), needs no expression evaluator on the audio thread, and covers what an interval cannot
+  (an audio-rate input, a curve, a tempo). Price: only a time that is complete before the loop starts can be asked,
+  i.e. one that does not depend on the loop's own signal. Options: (a) values only (built); (b) also a run-time
+  interval program for times computed inside the loop (params at their run-time values, in-loop sources at their
+  compile-time intervals). Choice: (a); (b) only if a real patch needs it (no stock module computes a delay time from
+  its own loop).
+- "An audio-rate unbounded modulator stays per sample" (brief) is therefore narrower: it stays per sample when it comes
+  from inside the loop; from outside (an input, an LFO) the loop takes the block's smallest value. Sound for the same
+  reason as a knob.
+- When is the compile-time bound "sufficient"? `kSufficientSubBlock` = 32 frames: at or above it nothing changes (no
+  run-time work, FD.1's schedule op for op). Below it the cut choice prefers the lines that can be asked. That is a
+  bet made at compile time: a loop with a 20-frame literal line and a Delay Tap in series is now cut at the Tap, and
+  with the Tap turned down to under 20 frames it runs in shorter sub-blocks than before (per sample at worst). Options:
+  a lower / higher threshold; cutting both and taking the larger at run time (not possible: the cut is structure).
+  Choice: 32 (below it the JIT's slices no longer beat frame-by-frame code by much, and typical engine blocks are 64).
+- Voice stages are not asked (the query is 1-lane; a voice loop would need the 8-lane age per group and the JIT's
+  pair functions): a Delay Tap in a per-voice feedback loop runs per sample as before. Ask if an instrument needs it.
+- Repitch (delay_fade's Hermite glide): its head can leave the span between start and target by its rounding, so the
+  bound subtracts 2^−17 · maxDelay samples (1.8 at 5 s) while a head moves; with an audio-rate time every frame may
+  start a new glide from a computed head, so there is no bound then (per sample until the time rests). FD.1's
+  compile-time bound makes the same "between two times it took" assumption without the allowance (schedule.cpp
+  tapAge): a head exactly on the range's low end can read one ulp-sized step past it. Not changed here (out of scope,
+  and the weight of that tap is ~1e-4 of a sample of interpolation); flagged.
+
+## Q?-FD.2-a · 2026-11-28 · FD.2 · A cable into a control: a lane cable is per lane, a stereo cable still gives its left
+- Context: the plan lists "a wire into a param carries channel 0 only" as a stereo assumption to remove ("a width-N
+  wire into a param makes that param per-lane"). With N = 2 that would change every existing stereo → control cable:
+  the control and all it feeds become stereo, and a Utility's output fed back into its own Gain becomes a 4-channel
+  error (tests/app/test_groups.cpp "groups-fix1: a feedback loop…" failed that way). The plan also says stereo
+  behaviour must not move.
+- Options: (A) every channel, always. (B) a lane cable (wider than stereo) carries every lane; a mono / stereo cable its
+  first channel as before. (C) a per-wire switch.
+- Choice: B. The lowering decides before inference, from the document's estimate (`lanes.h laneWidths`). A 2-lane
+  cable (Lanes at N = 2) is a stereo cable in every respect. Across tracks a cable into a control carries its first lane
+  (a control's bus is one channel). Reversible: A is one condition in `lowerSites` and one in `laneWidths`.
+
+## Q?-FD.2-b · 2026-11-28 · FD.2 · What refuses a lane cable, and what does not yet
+- Context: "stereo-only consumers refuse width > 2 with a readable reason". The mixer does (a `StereoOnly` bound per lane
+  cable into it). For modules I first put a setting on the stereo-by-nature groups; it moved two project fixtures and
+  the lowering text goldens (every Utility lowered as another callee), so I derived it instead: a group is bound to the
+  width it takes when every cable out of its In ends on a `channel` block or a declared-width engine
+  (`LaneWidths::bound`), and only while a cable of another width reaches it. That covers the Utility (pan, width, mid /
+  side), Lanes, a Merge / Unpack of another N and the fixed-width engines' modules (Noise, the Sampler; since BR.K the
+  Wavetable and the Envelope run per channel, so per lane) with no per-module rule, and leaves every stereo project's
+  IR as it was.
+- Not refused, and wrong on a lane cable: an EQ in L/R or M/S mode and the Compressor's / Limiter's detector read the
+  first two lanes (they also pass In on, so the rule does not bind them; the Limiter then does not limit lanes 2 …).
+  Noise is one mono instance: broadcast onto a lane cable it is the same noise on every lane — a per-lane Noise needs
+  a seed per channel inside the engine (a kernel change, out of FD.2's scope).
+- Options for those: (1) a "stereo only" setting on those three modules (document change, their fixtures re-recorded);
+  (2) build their detectors per lane (Limiter: max over all lanes); (3) leave. Choice: 3 for now — nothing in FD.3 – FD.6
+  puts them on a lane cable; (1) is a two-line change in `LaneWidths::bound` when wanted.
+
+## Q?-FD.2-c · 2026-11-28 · FD.2 · graph: a bound param takes any width; two widths at an atom are blamed
+- Context: `infer.cpp` bound a callee `param` connected at a call to mono (why the lowering took channel 0), so no
+  control could be per lane. And two widths meeting at an element-wise atom had no blame: a stereo cable and an 8-lane
+  cable into one Math module failed the whole unit (silence, a status line) instead of cutting a cable.
+- Options: keep the mono bound and lower a lane-driven value block as another patch (an `in` instead of a `param`); or
+  drop the bound.
+- Choice: dropped (infer.h rules): a signal of N channels into a param makes it per channel, as into any element-wise
+  input — one rule for every module. In the patch language `f(cutoff: stereoSignal)` now makes the callee stereo where
+  it was a width error. The meet error is blamed on the edges that brought every width but the atom's first wide
+  input's (input order), only with `InferOptions::blameDepth > 0` (the link's compile): the cable that brought the
+  second width is cut and says "8 lanes and a stereo signal meet here".
+
+## Q?-FD.3-a · 2026-11-28 · FD.3 · A value block's range was unknown to the compiler: ranged value blocks
+- Context: the plan has "value_i = min + (max − min) · t_i … so FD.1's interval analysis sees through it", and FD.6's
+  loop needs Spread times to sub-block. But every value block plays the one patch `Value` whose param declares no range
+  (GU.4: curves run anywhere, and the engine clamps a param to its declared range), so the analysis knew nothing about
+  Min or Max and a Spread-timed loop ran per sample.
+- Options: (A) declare every undriven value block's param with its curve's range — every project's IR and hashes
+  move, the sleep plans change, and every knob's range drag becomes a recompile; (B) an opt-in setting on the block
+  (`ranged`), lowered as a root param declared with the curve's range, a curve edit of such a block structural; (C) a
+  floor setting on the Spread (`max(value, floor)`): N more ops and a feature nobody asked for.
+- Choice: B (model.h `kValueRangedSetting`, lower.h "Ranged value blocks"). Min and Max carry it; any module's block
+  can. Only undriven blocks with a plain curve (no step, no output conversion, Clip mode) and outside remote instrument
+  groups are declared; never optimistic. Reversible: drop the setting from the two blocks and the lowering pass.
+- Consequences to know: the value form is `lerp(Min, Max, t)` (one fma per lane; FD.1 gives a lerp over t in [0, 1]
+  the hull of its ends), not mul + add. BOTH floors count: the bound is the smaller of Min's and Max's range floors.
+  The default curves are 0 … 1, so a default Spread into a raw delay has no bound until its ranges get a floor (FD.6's
+  preset should pass `SpreadOptions::minCurve / maxCurve`, e.g. 5 ms … 1 s). The Delay Tap's own loop still runs per
+  sample whatever drives it (Q?-FD.1-a): the sub-block test uses a `delay` atom block.
+
+## Q?-FD.3-b · 2026-11-28 · FD.3 · Scatter: what "no two lanes in a small-integer ratio" can mean
+- Context: the values are affine in t, so the ratio of two lanes depends on Max / Min: as it grows from 1 the ratio
+  moves continuously from 1 towards t_i / t_j and crosses every fraction between. No fixed set of t_i is clear of
+  small-integer ratios at every Min / Max.
+- Options: (A) logs of distinct primes (irrational ratios only at one Max / Min, and 3 : 2 is within 1 % anyway);
+  (B) a low-discrepancy sequence, unchecked; (C) tables searched so the property holds at a list of typical ratios.
+- Choice: C. Stratified (lane i in the middle 80 % of the i-th of N parts), greedy by a golden-ratio sequence, clear
+  by 0.05 % of every p : q with p, q ≤ 8 at Max / Min = 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20 and at Min = 0
+  (`tools/fixtures/spread_scatter.mjs`; 0.1 % has no solution for 16 lanes with this search). 0.05 % of a 50 ms delay
+  is 1.2 samples. Between the listed ratios a pair can still land on a fraction; with Max < Min the rule is not
+  checked. The lanes are ascending (lane 0 shortest), none on Min or Max.
+
+## Q?-FD.3-c · 2026-11-28 · FD.3 · Units, the wire laws and the seed
+- There is no "multiply" wire law: the laws are Add (every cable the views make), Travel and Units (legacy, tests and
+  old files). The renders cover all three into a Delay Tap's Time. An Add cable into a bent curve (the Tap's Time)
+  adds KNOB TRAVEL, so a default Spread 0 … 1 sweeps the Tap's whole range from its knob; seconds need a Units wire
+  or a raw delay input.
+- Min and Max are plain numbers on a linear 0 … 1 curve (phases, travel). Other ranges come from the builder
+  (`SpreadOptions`); on the face the range is not editable except through whatever the host's knob-curve menu offers on
+  a handle (not tested here). Option: a unit chip (0 … 1 | seconds | cents) if the user wants it.
+- The seed is 0 … 9999, shown as `#n`; a click takes the next one. No typed entry and no way back but undo.
+- A mismatch (a Spread of 4 into the Time of a Tap on 8 lanes) is refused by FD.2's rule, which cuts the cable where
+  the two widths meet: the Tap's INNER time → delay cable ("8 lanes and 4 lanes meet here"), not the Spread's cable.
+  On the closed Tap the user sees no red cable; the Tap's time falls to its default. N on connect avoids the case
+  when the lane cable is there first; a better blame (walk back to the cable that crossed a group's edge) is an
+  infer / link change, left for FD.5.
+## Q?-FD.4-a · 2026-11-28 · FD.4 · Matrix: what a later N / Stages change does to an inside the user has edited
+- Context: the Matrix's inside is an ordinary group (In → Mix 1 → Delays 1 → Mix 2 → … → Guard → Out, each a child
+  group) so that modules can be cabled in between the stages. N and Stages are structural: changing one has to rebuild
+  blocks. The lane modules' `setLaneCount` rebuilds the whole inside (and keeps only Unpack's / Pack's lane blocks).
+- Options: (1) rebuild the whole inside on every change (what the user put inside is lost; undo brings it back);
+  (2) refuse the change once the inside is edited; (3) keep the stage groups and rebuild only what depends on the
+  change.
+- Choice: 3 (`ops::setLaneCount` on a Matrix, `ops::setMatrixStages`; edit_ops.h "FD.4"). N rebuilds only the INSIDE
+  of each "Mix k" / "Delays k" group — the groups keep their ids, so every cable between stages and every module cabled
+  in between stays; an edit inside a Mix or Delays group is lost (it is N-specific). More stages are spliced in after
+  the last Mix (every cable that left it leaves the new last Mix). Fewer stages remove the trailing stage groups and
+  cable what fed the first removed Delays to what the removed last Mix fed; a module that sat between two removed stages
+  stays, uncabled there. If the chain is no longer all there (a stage group, a control or the Guard was deleted) or the
+  same shape is asked again, the whole inside is rebuilt as in (1) — only Mix, Smear and the Matrix's own cables are
+  kept. Reversible: (1) is one branch of the same op.
+
+## Q?-FD.4-b · 2026-11-28 · FD.4 · Matrix: stage delays are allpass-interpolated and follow a live Smear knob
+- Context: the plan asks for stage delays "constant per lane, ≥ 1 sample", spread over a Smear time in ms. Two things
+  do not fit the code. (a) A delay atom's time is in seconds and the compiler multiplies it by the sample rate in
+  float32: `fl(fl(n / sr) · sr)` is not n for a good share of n (e.g. no n from 48 to 56 at 48 kHz), and a time in ms is
+  a fraction of a sample at other rates anyway. `delay` (linear) and `delay_cubic` then low-pass a little on every pass —
+  not orthogonal, and in a loop at gain 1 the highs die. (b) A document block cannot give a compile-time range to a
+  knob: a value block is an unranged param (only an undriven CONSTANT block lowers as a literal).
+- Options: (1) `delay_allpass` (first-order allpass read, |H| = 1 at any fraction: lossless at every sample rate,
+  minimum 1.5 samples, one divide per lane and sample); (2) a new whole-sample delay atom (graph + dsp + JIT work, the
+  DSP verification row), Smear then counts samples of one rate; (3) linear read and accept the loss.
+- Choice: 1, with the per-lane FRACTIONS as constants (literals) and the span = the Smear control × 2^(k−1): Smear is a
+  live knob (automatable, a wire target — FD.6's Size can drive it), sample-rate independent. Measured: a loop through
+  two stages at gain 1 keeps 99.86 % of its energy after 60 s (tests/app/test_matrix.cpp, slow). For FD.1 the stage
+  delays need no bound: they are never the delay lines that cut a loop while a longer tap is on every cycle (bench
+  `fd4`: the loop keeps its main taps' sub-block with the stage delays fused inside). (2) stays open if the divide
+  shows up in FD.6's numbers (bench/RESULTS.md FD.4 has the cost per stage).
+- FD.6: it did (22 ns per stage against 5 for a plain read), so (2) is built: the atom `delay_whole` (the nearest whole
+  sample, one tap), the stage times + (cell + 1) samples per lane so that they stay distinct down to Smear 0. 4.4 ns per
+  stage at 8 lanes; the 60 s loop keeps 99.97 % of its energy (the rest is the Delay Tap's cubic read). Smear now steps
+  whole samples while it moves.
+- Also recorded here: Mix's c and s are computed per block and RAMPED by the engine while the knob moves (schedule.h
+  "Param ramps"), each linearly — the pair leaves the unit circle along a chord, so during a move the matrix is a
+  rotation × a gain in [cos(Δθ / 2), 1]: slightly lossy for that block, never a gain. A cable into Mix at audio rate
+  computes them per sample (exactly orthogonal; tested). Making knob moves exact too would cost a sin and a sqrt per
+  sample in every Mix stage at rest; not done.
+
+## Q?-FD.4-c · 2026-11-28 · FD.4 · A loop through the Delay Tap still runs per sample; the Matrix cannot change that
+- Context: FD.1 sub-blocks a loop when its cut delay lines have a compile-time lower bound. The Delay Tap's Time is a
+  control whose range reaches 0 (Q?-FD.1-a), and per-lane times arrive as a cable into that control, so every
+  document loop built as the plan describes (Lanes → Delay Tap → Matrix → VCA → back) is scheduled per sample; the
+  Matrix's atoms then run per frame inside it (the slow test renders five 60 s loops in ≈ 20 s on the
+  interpreter). The sub-blocked numbers in bench/RESULTS.md are the same atoms in patch text with ranged params.
+- Options: FD.6 needs one of: a floor on the Delay Tap's Time (a setting that clamps it: then FD.1's analysis has a
+  bound), or a run-time bound (Q?-FD.1-a's option).
+- Choice: nothing in FD.4 (out of scope); flagged for FD.6's CPU target.
+- FD.1b (2026-11-28): done by the run-time bound. Lanes → Delay Tap (a Spread into Time) → Matrix (2 stages) → VCA → back
+  is one loop with its 8 taps asked and the stage delays inside the sub-block (tests/app/test_loop_bounds.cpp).
+
+## Q?-FD.5-a · 2026-11-28 · FD.5 · The mask is not "run the module narrower": the module keeps its width, dead lanes are not scheduled
+- Context: the plan says pick the masked lanes → run the module at that narrower width → repack. State is keyed by
+  (node key, channel), so in a narrowed module lane 5 would be channel 2 with lanes 0–2 and 4 off and channel 3 once
+  lane 2 is switched on: every mask change would hand most lanes another lane's filter / delay state (a click, or
+  worse). A Spread into a control would also have to be picked lane by lane, and every inner cable would change width
+  (a 2-lane remainder falls under the "stereo cable into a control gives its left" rule).
+- Options: (A) narrow as planned, accept wrong state on a mask change; (B) keep the width, replace the module's main
+  output by pack(processed lane from the module, other lane from its input), and teach the scheduler not to emit the
+  channels nobody reads (graph `schedule.h` "Live channels": one worklist pass; pack / channel were aliases already).
+- Choice: B. A masked-out lane has no op and no state (tests/document/test_lane_mask.cpp counts both); the lanes that
+  stay keep their channel, so a mask change is bit-exact for them (tests/app/test_lane_mask.cpp); per-lane controls keep
+  their lane with no extra rule. The scheduler change is general: any channel of a wide signal that nothing reads is
+  no longer computed (no existing schedule test or golden moved). Reversible: the lowering is `maskDevice` /
+  `finishMasks`, the scheduler pass is `markLiveChannels`.
+- Consequences to know: a lane switched out loses its state (switched in again it starts from silence: a delay line is
+  empty); a group's side outputs and cables leaving it from an inner block are not masked; a panel tap / analyser
+  inside the module keeps the lanes it reads computed.
+
+## Q?-FD.5-b · 2026-11-28 · FD.5 · Which modules are stereo-only on a lane cable (Q?-FD.2-b closed)
+- Context: the Compressor's / Limiter's detector and an EQ in L/R or M/S mode read lanes 0–1 of a lane cable and
+  ignore the rest. Per lane was not small: a Compressor per lane is another detector design (linked? max over lanes?),
+  and L/R / M/S have no meaning on N lanes.
+- Tried first: deriving it from the cables as FD.2's rule is ("passes In on and a `channel` block reads In's channel
+  1"). Wrong both ways: the Compressor's detector reads In through its sidechain mux (not found), and an EQ in Stereo
+  mode still holds its unused L/R blocks behind a literal mux (found). Deciding it from the wires would mean evaluating
+  literal muxes and liveness in the document's estimate.
+- Choice: refuse by DECLARATION: the group setting `stereo_in` (any group may carry it) — set by the Compressor's and
+  Limiter's builders and kept by `ops::setEqMode` for L/R and M/S — binds the group to stereo while a lane cable
+  reaches it → "8 lanes into a stereo input: merge the lanes first (a Merge module)". An EQ in Stereo mode and the
+  Saturator run per lane (tested). Compressors / Limiters in projects saved before this have no setting (not refused;
+  no migration: CLAUDE.md rule 6). An EQ whose Mode value is changed other than through setEqMode would be out of step.
+- Still open from FD.2-b: Noise is one mono instance (the same noise on every lane).
+
+## Q?-FD.5-c · 2026-11-28 · FD.5 · A masked Delay Tap inside a feedback loop runs that loop per sample
+- What happens: the lanes that pass go from the Tap's input to its output with no delay, so a feedback cable around the
+  Tap closes a delay-free loop ON THOSE LANES. The cable gets the automatic z⁻¹ (as any delay-free loop; on every
+  lane: the processed lanes' loop time grows by one sample) and the loop's sub-block falls to 1.
+- Why (checked): not the pack of channel picks hiding the Tap's bound, and not FD.1's cut choice — the bound of the
+  delay line is still found. The passing lanes really are a one-sample loop, and the scheduler works on whole nodes
+  (schedule.h steps 1–4): one dependency edge per wire, one SCC per set of NODES, one Loop region with ONE sub-block
+  per SCC, every channel of a node emitted in its node's region. The sum, the gain and the z⁻¹ of the loop are single
+  N-wide nodes shared by the lanes that go through the delay line (bound: its time) and the lanes that pass (bound: 1),
+  so the region takes the smaller bound. The lowering cannot split it: those wide nodes are the user's own blocks.
+- What a fix needs (not local): SCCs, split choice and regions per (node, lane class) — a node's channels emitted in two
+  regions with two sub-blocks — in tarjan / checkCycles / markSplits / order / emit of schedule.cpp, or a graph pass
+  that clones a loop's wide nodes per lane class with state keyed by the original channel (StateEntry::channel is the
+  emitted channel today). Either is a scheduler task of its own; filed here rather than half-done.
+- Until then: mask the filter / Matrix / gain in the loop (no cost: the Tap still bounds the loop on every lane), or
+  give the lanes that should not echo a Spread / Pack time and leave the Tap unmasked. Masking a Tap outside a loop,
+  and masking any block that has a delay-free path anyway, costs nothing extra.
+
+## Q?-FD.5-d · 2026-11-28 · FD.5 · The dots: where, and the gestures
+- Where: a strip above the block's top-left corner, outside the block, eight to a row (16 lanes: two rows), drawn as
+  an overlay from the near zoom level. Inside the block would have meant room in every face / panel and moving
+  goldens; outside it nothing of a module's layout changes. It can sit over a cable or a neighbour placed right above.
+- Gestures: click toggles, press-drag paints the pressed dot's new state (one undo step), Ctrl+click solos a lane
+  (Ctrl+click on the soloed lane: every lane), double-click: every lane on. A double-click is two steps (the first
+  click toggles). No menu entry, no keyboard path yet.
+- Shown on every group whose In and Out carry the lanes and on every atom block on a lane cable (so on the blocks
+  inside an opened module too); not on Lanes / Merge / Unpack / Pack, value blocks or native engines (Wavetable,
+  Envelope: per lane, but no mask — their main input is not always their first, left out until asked).
+## Q?-FD.6-a · 2026-11-28 · FD.6 · Reverb: a preset replaces the inside; what it keeps
+- Context: "presets as saved inner patches behind the same panel". No stock device had presets on its panel (the
+  browser's `.pqpreset` files are whole groups, per user; the `presets` panel element only sets knob values).
+- Options: (1) three circuits inside behind a literal mux (all three shown when the group is opened); (2) knob values
+  only (then the diffusion stages, smears, ratios and seeds could not differ); (3) a group setting + an op that rebuilds
+  the inside (the Matrix's Stages pattern).
+- Choice: 3 (`reverbPreset` setting 1 … 3, `ops::setReverb`, the `reverbpreset` chip). It keeps the six panel knobs'
+  value blocks (ids, so automation and cables on them stay) and the Reverb's own cables; a preset CHANGE sets Size,
+  Decay, Damp, Mod and Predelay and leaves Mix; an N change (the N chip) moves no knob. Everything else inside is
+  REPLACED — a module the user cabled inside is gone (undo brings it back); clicking the lit preset does nothing, the
+  op called with the same preset restores a hand-edited inside. Reversible: finer keeping (as the Matrix does for its
+  stage groups) is the same op with more cases.
+
+## Q?-FD.6-b · 2026-11-28 · FD.6 · Reverb: damping is a high SHELF from an svf, Damp a decay ratio; no low cut
+- Context: the plan says "one-pole lowpass per lane". (a) A one-pole built from a `z1` is a cycle of its own inside
+  the loop, and then no set of delay lines breaks every cycle: the whole loop is scheduled per sample (schedule.h
+  "Loop"). There is no one-pole atom; `svf` is a kernel with its own state (no graph cycle). (b) A lowpass in the loop
+  also shortens the decay at 500 Hz, more the longer the Decay: the RT60 target cannot hold with it.
+- Choice: one `svf` high shelf per lane (Q 0.5, corner "Damp Freq" inside the group), its gain per lane
+  `gain_i^(Damp · 7)` — Jot's absorption filter: above the corner the tail decays 1 + 7 · Damp times as fast, at any
+  Size and Decay, and below it the Decay knob holds (measured: 250 Hz within 6 % at Damp 0.5 with the corner at 2 kHz).
+  A two-pole shelf reaches further down than a one-pole would; the user's ear decides. The optional low cut is NOT
+  built (a second svf per lane, about the shelf's cost again); say if it is wanted.
+
+## Q?-FD.6-c · 2026-11-28 · FD.6 · Sleep: a free-running LFO kept the whole Reverb awake; regions are split, the unit still is not idle
+- Context: the Mod LFO is a `phasor`, state that moves in silence, so its region never sleeps. On an audio track it
+  shared ONE Block region with the Reverb's input path (predelay, Lanes, Diffusion); that region then never slept, its
+  delay lines were outside every sleep segment, and so the loop's input was not provably silent: nothing of the
+  Reverb slept, ever (about 0.4 % of a core per idle instance). The same held for any effect next to an LFO module on
+  an audio track. On a MIDI track the LFO happened to land in an earlier stage and the loop did sleep.
+- Options: (1) leave it; (2) the LFO from `transport.beat` (stateless, but it stops with the transport and jumps at a
+  loop wrap: a click in the tail); (3) schedule: signal-independent ("free-running") Block items of a stage in a
+  region of their own; (4) sleep plan + image host: let a phasor sleep and fast-forward its phase on wake (uint32, so
+  exact) — then the unit could be idle as a whole.
+- Choice: 3 (schedule.cpp `markFreeRunning`, schedule.h "Order"): only the order of independent ops changes, and only
+  in stages that hold both a stateful free-running item and items that read a signal. One existing expectation moved
+  (tests/graph/test_sleep_plan.cpp "generators … keep a region awake": the tremolo's multiply now sleeps, its LFO does
+  not). What is still missing is 4: with Mod's LFO running, the Reverb's unit is never IDLE (`UnitStats::idleBlocks`
+  stays 0, `dormantCapable` false) — the LFO's region (a phasor, N sines, N muladd / max) keeps running, the rest
+  sleeps. Proposed as its own task if the idle cost shows up.
+
+## Q?-FD.6-d · 2026-11-28 · FD.6 · Reverb: what "RT60 within 10 %" is measured on; the Decay's two approximations
+- The test's number is the slope of the 500 Hz octave band's Schroeder curve by a least-squares line from −10 to
+  −60 dB. ISO 3382's T30 (−5 … −35 dB) is printed too and checked from Decay 1 s on: at Decay 0.3 s the Hall's lanes
+  (39 … 101 ms) put two round trips into T30's range, the curve is a staircase and T30 reads 0.39 s where the whole
+  decay's slope is 0.309 s. The knob sets the slope (every echo sits on 10^(−3 t / Decay) by construction).
+- Two approximations in the per-lane gain 10^(−3 (t_i + s) / Decay): (a) s, the loop Matrix's stage delay, is the MEAN
+  over the lanes (a lane's own stage delay cannot be matched: the Matrix mixes between the Tank and the stage), and (b)
+  it is a constant computed from the preset's loop Smear — turning the inner Matrix's Smear afterwards moves the
+  decay by up to Smear / (2 · lane time) (a few %). The Diffusion's delays (before the loop) are not attenuated: at a
+  very short Decay the first 20 ms are a little too loud. Measured error with these: within 4.7 % from 0.3 to 10 s.
+- Size steps the times in whole samples (so that Mod 0 reads without interpolation): zipper while the knob moves.
+
+## Q?-FD.6-e · 2026-11-28 · FD.6 · Reverb: levels — 12 dB of headroom in, a fixed wet gain out
+- The lanes run at a quarter of the input (the Guard is linear up to ±1: it only acts on a full-scale input with a
+  very long Decay — 60 s of full-scale noise at Decay 30 s peaks at 8 … 10 × full scale at the output, bounded) and the
+  wet signal is × 4 after Merge (steady noise: Room −5 dB, Hall +2 dB, Plate +4 dB against the dry signal). The wet level therefore grows with Decay (more energy in the tank); a
+  Decay-compensated wet gain (÷ √(energy gain)) is the alternative if the knob should not change loudness.

@@ -68,6 +68,10 @@
 //                                     NaN → the minimum. Every tap is ≥ 1 sample old, so x is a DELAYED input
 //                                     (a feedback loop through a delay line is legal). max =
 //                                     StateInit::maxDelayFrames.
+//   delay_whole (x, delay)            (FD.6) the same line read at a WHOLE number of samples: n = ⌊clamp(delay, 1, max)
+//                                     + 0.5⌋, out = x[−n] — one tap, no interpolation, so the read is lossless at
+//                                     every frequency (a time in seconds · sr that lands an ulp beside a whole number
+//                                     reads that number); a moving delay steps a sample at a time. NaN → 1.
 //   delay_fade (x, delay, fade, crossfade)  (DT.2) delay_cubic's line and read (the same clamp and taps) whose read
 //                                     head never jumps. `fade` in FRAMES (the compiler multiplies seconds by sr; Spl;
 //                                     whole, ≥ 1, NaN → 1). `crossfade` (DT.4; Spl, per lane): < 0.5 REPITCH: a change
@@ -88,7 +92,7 @@
 //                                     during a fade. Split read: delay_fade:read (delay, fade, crossfade) → out with delay:write.
 //   Split kernels for feedback loops scheduled per sample (same state block as the atom; not atoms):
 //     z1:read () → out, z1:write (x): read emits the stored value, write stores x (last frame).
-//     delay:read / delay_cubic:read / delay_allpass:read (delay) → out, delay_fade:read (delay, fade, crossfade) → out, and
+//     delay:read / delay_cubic:read / delay_allpass:read / delay_whole:read (delay) → out, delay_fade:read (delay, fade, crossfade) → out, and
 //     delay:write (x).
 //     Per sample: read at the start, write at the end; read(frames = k) requires delay ≥ k (it reads frames
 //     not yet written otherwise — memory-safe, but stale). Reading then writing frame by frame produces
@@ -414,6 +418,8 @@ enum class Atom : uint16_t {
   SamplerWarp,
   // SM.6: the Sampler's granulator (see "Tables" above; appended)
   Granular,
+  // FD.6: the whole-sample delay read and its split read (see "Memory" above; appended)
+  DelayWhole, DelayReadWhole,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);
@@ -460,6 +466,18 @@ InlineForm inlineForm(Atom a) noexcept;  // RT-safe
 // in KernelInfo::splRequired must have their bit set; for mux all inputs may be either (any mask). Returns
 // nullptr for an unsupported combination. RT-safe (table lookup), though callers normally do it off-thread.
 KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
+
+// FD.1b: the run-time tap age of a split delay read (DelayReadLinear / Cubic / Allpass / Fade, 1 lane; nullptr for
+// every other atom). Called with the KernelArgs of the read op's next call — `in` at the first of the coming frames,
+// `frames` the frames left in the block, `splMask` as the kernel will be called (a ramped time is a block), `state`
+// — it returns a lower bound (≥ 1) on the age, in frames, of the NEWEST tap the kernel reads in any of those frames,
+// however they are sliced into calls. A loop cut at that delay line may run that many frames between a read and its
+// write (pq/graph/schedule.h "Run-time bounds"). The bound is taken from what the kernel will read: the time values
+// themselves (every input must be complete for those frames) and, for delay_fade, where its gliding and fading heads
+// are (kernels_memory.cpp delayFadeAge has the argument). Never optimistic; cost O(1) for a Spl time, one min / max
+// pass over the frames for a block. Reads only: the state is not changed. RT-safe.
+using DelayAgeFn = uint32_t (*)(const KernelArgs&) noexcept;
+DelayAgeFn findDelayAge(Atom readKernel) noexcept;
 
 // gain / gain_add, 1 lane, param g (T4.x-fix-dsp): what a call does before its frames (prepare the coefficient for
 // `tau` samples, retarget to g, honour `start`), so that generated code can run the frames inline (the per-frame

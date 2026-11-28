@@ -428,6 +428,19 @@ bool ImageHost::validate(const g::Schedule& s) {
             break;
         }
       }
+      // FD.1b: a run-time bounded loop (global, no solves) and its read ops.
+      if (reg.numBounds != 0) {
+        if (reg.kind != g::RegionKind::Loop || reg.poly != g::Poly::Global || reg.numSolves != 0 || reg.subBlock == 0)
+          return fail("run-time loop bounds on a region that cannot have them");
+        if (reg.firstBound + reg.numBounds > s.loopBounds.size()) return fail("loop bound out of range");
+        for (uint32_t k = reg.firstBound; k < reg.firstBound + reg.numBounds; ++k) {
+          const uint32_t i = s.loopBounds[k].op;
+          if (i < reg.firstOp || i >= reg.firstOp + reg.numOps) return fail("loop bound outside its region");
+          const g::Op& op = s.ops[i];
+          if (op.kind != g::OpKind::Kernel || op.lanes != 1 || op.state == g::kNone || dsp::findDelayAge(op.kernel) == nullptr)
+            return fail("loop bound on an op that is not a delay read");
+        }
+      }
       for (uint32_t k = reg.firstSolve; k < reg.firstSolve + reg.numSolves; ++k) {
         if (k >= s.solves.size()) return fail("solve index out of range");
         const g::SolveBlock& sb = s.solves[k];

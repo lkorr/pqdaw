@@ -1,0 +1,370 @@
+// FD.1b (pq/graph/schedule.h "Run-time bounds"): feedback loops through the STOCK Delay Tap, built through the document
+// as the node menu builds them and played through the link. The Tap's Time reaches 0 and its sync time divides by the
+// tempo, so the compiler has no bound for it; the loop asks the Tap's delay line for its tap age while it runs.
+//   - Delay Tap → VCA → back: the unit's loop is run-time bounded, and renders bit for bit what the per-sample schedule
+//     of the same project renders (LinkConfig::maxLoopSubBlock = 1), on the interpreter and on the JIT, at blocks of
+//     1 / 37 / 64 / 1024, while Time is swept 500 ms → 0 → 500 ms, in both Glide modes;
+//   - a mode switch (ms ↔ sync), sync steps and tempo changes in sync mode, through delay_fade's crossfade and glide;
+//   - an 8-lane FDN: Lanes 8 → Delay Tap (a Spread into Time) → Matrix (2 stages) → VCA → back, its Spread, Time and
+//     Smear moved while it plays;
+//   - a slow modulator (an LFO-rate sine from outside the loop) on Time; a Time driven by the loop's own signal stays
+//     per sample.
+// Every block is processed inside RtScope (no allocation on the audio thread).
+#include <doctest/doctest.h>
+
+#include <cstring>
+#include <functional>
+#include <map>
+
+#include "lanes_fixture.h"
+#include "pq/document/lower.h"
+#include "pq/engine/project_compile.h"
+
+using namespace pq;
+using namespace pq::doc;
+using namespace lanes_fixture;
+
+namespace {
+
+// What a case's script moves.
+struct Roles {
+  DelayTapRoles tap;
+  VcaRoles vca;
+  SpreadRoles spread;
+  MatrixRoles matrix;
+};
+using Build = std::function<void(Circuit&, Roles&)>;
+// The fixture's song, and the names of the block set it was pasted from (by the set's ids).
+struct NamedSong : lanes_fixture::Song {
+  std::map<uint64_t, std::string> names;
+  void placeNamed(const BlockSet& set) {
+    for (const DevicePtr& d : set.devices) names[d->id.value] = d->name;
+    place(set);
+  }
+};
+struct Step {
+  size_t frame;  // applied before the first block that starts at or after it
+  std::function<void(NamedSong&, const Roles&)> edit;
+};
+
+// The pasted value block that `was` (a role of the case's block set) became: the one with its name (the cases have one
+// Delay Tap, VCA, Spread and Matrix each, so a role's name is unique among the value blocks).
+DeviceId pastedValue(const NamedSong& s, DeviceId was) {
+  REQUIRE(s.names.count(was.value) == 1);
+  const std::string& name = s.names.at(was.value);
+  DeviceId found;
+  uint32_t n = 0;
+  forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {
+    if (d.patch == kValueDevice && d.name == name) {
+      found = d.id;
+      ++n;
+    }
+  });
+  REQUIRE_MESSAGE(n == 1, name << ": " << n << " value blocks");
+  return found;
+}
+// Writes a value block's knob so that it gives `value` (its curve's units).
+void setValue(NamedSong& s, DeviceId was, double value) {
+  const DeviceId v = pastedValue(s, was);
+  const Device& d = *findDevice(*s.store.current(), v).device;
+  const dsp::Curve* c = d.curve(kValueParam);
+  REQUIRE(c != nullptr);
+  REQUIRE(s.store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(*c, dsp::curveOutput(*c, value), 0.0)}).ok());
+}
+void setKnob(NamedSong& s, DeviceId was, double position) {
+  REQUIRE(s.store.dispatch(SetDeviceParam{pastedValue(s, was), std::string(kValueParam), position}).ok());
+}
+void setTempo(NamedSong& s, double bpm) { REQUIRE(s.store.dispatch(SetTempoMap{{TempoPoint{0, bpm}}}).ok()); }
+
+struct Played {
+  std::vector<float> L, R;
+  app::JitStats jit;
+};
+
+// A fresh song of `build`, played `frames` in blocks of `block` with `steps` applied on the way.
+Played play(const Build& build, const std::vector<Step>& steps, size_t frames, uint32_t block, bool jit, bool perSample) {
+  NamedSong s;
+  IdSource ids;
+  Circuit c(ids);
+  Roles roles;
+  build(c, roles);
+  s.placeNamed(c.set);
+  setTempo(s, 120.0);
+  app::LinkConfig cfg;
+  cfg.compileThread = false;
+  cfg.sleepAfterMs = 0.0f;
+  cfg.jit = jit;
+  cfg.idleUnits = false;
+  cfg.sampleRate = kRate;
+  cfg.blockFrames = block;
+  cfg.maxLoopSubBlock = perSample ? 1u : 0u;
+  auto l = app::ProjectLink::create(cfg, s.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  std::unique_ptr<app::ProjectLink> link = std::move(*l);
+  const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  link->play(0);
+  if (jit) REQUIRE(link->waitForJit());
+  Played out;
+  std::vector<float> lb(block), rb(block);
+  size_t next = 0;
+  for (size_t t = 0; t < frames; t += block) {
+    bool edited = false;
+    for (; next < steps.size() && steps[next].frame <= t; ++next) {
+      steps[next].edit(s, roles);
+      edited = true;
+    }
+    if (edited) link->flush();
+    const auto n = static_cast<uint32_t>(std::min<size_t>(block, frames - t));
+    float* ch[2] = {lb.data(), rb.data()};
+    {
+      RtScope rt;
+      DenormalGuard dg;
+      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, n, static_cast<int64_t>(t)});
+    }
+    out.L.insert(out.L.end(), lb.begin(), lb.begin() + n);
+    out.R.insert(out.R.end(), rb.begin(), rb.begin() + n);
+  }
+  CHECK(link->lastError().empty());
+  out.jit = link->jitStats();
+  s.store.unsubscribe(sub);
+  return out;
+}
+
+bool sameBits(const Played& a, const Played& b) {
+  return a.L.size() == b.L.size() && std::memcmp(a.L.data(), b.L.data(), a.L.size() * sizeof(float)) == 0 &&
+         std::memcmp(a.R.data(), b.R.data(), a.R.size() * sizeof(float)) == 0;
+}
+double energy(const Played& p) {
+  double e = 0.0;
+  for (size_t i = 0; i < p.L.size(); ++i) e += static_cast<double>(p.L[i]) * p.L[i] + static_cast<double>(p.R[i]) * p.R[i];
+  return e;
+}
+
+// The Loop regions of every unit of `build`'s project as the link compiles it: (sub-block, delay lines asked).
+struct LoopInfo {
+  uint32_t subBlock = 0, bounds = 0;
+};
+std::vector<LoopInfo> loopsOf(const Build& build, bool runtimeBounds = true) {
+  NamedSong s;
+  IdSource ids;
+  Circuit c(ids);
+  Roles roles;
+  build(c, roles);
+  s.placeNamed(c.set);
+  LowerOptions lo;
+  lo.library = &playback_fixture::unitsLibrary().library();
+  lo.devices = &playback_fixture::unitsLibrary();
+  lo.slotOf = [](TrackId) { return 0u; };
+  lo.clipSlotOf = [](TrackId) { return 0u; };
+  auto low = lower(*s.store.current(), lo);
+  REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+  engine::ProjectCompileOptions co;
+  co.sampleRate = kRate;
+  co.maxBlockFrames = 1024;
+  co.runtimeLoopBounds = runtimeBounds;
+  engine::ProjectCompiler compiler(co);
+  auto built = compiler.build(low->graph);
+  REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
+  std::vector<LoopInfo> loops;
+  for (uint32_t u = 0; u < compiler.numUnits(); ++u)
+    for (const graph::Region& r : compiler.unit(u).schedule->regions)
+      if (r.kind == graph::RegionKind::Loop) loops.push_back({r.subBlock, r.numBounds});
+  return loops;
+}
+
+// The run-time bounded schedule against the per-sample one, on both backends, at every block size; the interpreter
+// against the JIT.
+void checkCase(const Build& build, const std::vector<Step>& steps, size_t frames, std::initializer_list<uint32_t> blocks = {1024u, 64u, 37u, 1u}) {
+  for (const uint32_t block : blocks) {
+    CAPTURE(block);
+    const Played ref = play(build, steps, frames, block, false, true);
+    REQUIRE(energy(ref) > 1e-3);
+    const Played interp = play(build, steps, frames, block, false, false);
+    CHECK(sameBits(ref, interp));
+    const Played jit = play(build, steps, frames, block, true, false);
+    CHECK(jit.jit.published >= 1);
+    CHECK(jit.jit.errors == 0);
+    CHECK(sameBits(ref, jit));
+    const Played jitRef = play(build, steps, frames, block, true, true);
+    CHECK(sameBits(ref, jitRef));
+  }
+}
+
+// A source: a 220 Hz sine plus a little noise.
+DeviceId source(Circuit& c) {
+  const DeviceId ph = c.atom("phasor"), sine = c.atom("sine"), noise = c.atom("noise"), quiet = c.atom("mul"), sum = c.atom("add");
+  const DeviceId level = c.atom("mul");
+  c.wire(c.konst(220.0), kValueOutput, ph, "hz");
+  c.wire(ph, "out", sine, "phase");
+  c.wire(noise, "out", quiet, "a");
+  c.wire(c.konst(0.2), kValueOutput, quiet, "b");
+  c.wire(sine, "out", sum, "a");
+  c.wire(quiet, "out", sum, "b");
+  c.wire(sum, "out", level, "a");
+  c.wire(c.konst(0.25), kValueOutput, level, "b");
+  return level;
+}
+
+// source → (+) → Delay Tap → out, Delay Tap → VCA (× 0.6) → back into the sum.
+Build tapLoop(uint32_t glide, double seconds = 0.5, uint32_t mode = 0) {
+  return [=](Circuit& c, Roles& r) {
+    const DeviceId sum = c.atom("add");
+    c.wire(source(c), "out", sum, "a");
+    DelayTapOptions to;
+    to.inGroup = c.group;
+    to.time = dsp::curvePosition(delayTimeCurve(), seconds, 0.0);
+    to.glide = glide;
+    to.mode = mode;
+    c.take(delayTapBlocks(c.ids, to, &r.tap));
+    c.wire(sum, "out", r.tap.group, kMainPort);
+    VcaOptions vo;
+    vo.inGroup = c.group;
+    vo.value = dsp::curvePosition(vcaCurve(), 0.6, 0.6);
+    c.take(vcaBlocks(c.ids, vo, &r.vca));
+    c.wire(r.tap.group, kMainPort, r.vca.group, kMainPort);
+    c.wire(r.vca.group, kMainPort, sum, "b");
+    c.out(r.tap.group, kMainPort);
+  };
+}
+
+constexpr size_t kSeg = 2048;
+
+}  // namespace
+
+TEST_CASE("loop bounds: the stock Delay Tap → VCA loop asks its delay line while it runs (no compile-time bound)") {
+  for (const uint32_t glide : {0u, 1u}) {
+    CAPTURE(glide);
+    const std::vector<LoopInfo> loops = loopsOf(tapLoop(glide));
+    REQUIRE(loops.size() == 1);
+    CHECK(loops[0].bounds == 1);
+    CHECK(loops[0].subBlock == (1u << 20));  // nothing known at compile time caps it
+    // On compile-time bounds alone (FD.1) it was a per-sample loop.
+    const std::vector<LoopInfo> before = loopsOf(tapLoop(glide), false);
+    REQUIRE(before.size() == 1);
+    CHECK(before[0].bounds == 0);
+    CHECK(before[0].subBlock == 1);
+  }
+}
+
+TEST_CASE("loop bounds: Delay Tap → VCA, Time swept 500 ms → 0 → 500 ms — the per-sample schedule's bits, interpreter and JIT, every block size") {
+  // 14 steps down to 0, four at 0 (the 1-sample loop), 14 back up: a new Time every 2048 frames.
+  std::vector<Step> steps;
+  for (size_t k = 0; k < 32; ++k) {
+    const double x = k < 14 ? 1.0 - static_cast<double>(k + 1) / 14.0 : k < 18 ? 0.0 : static_cast<double>(k - 17) / 14.0;
+    steps.push_back({(k + 1) * kSeg, [x](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.5 * x); }});
+  }
+  for (const uint32_t glide : {1u, 0u}) {  // Crossfade, Repitch
+    CAPTURE(glide);
+    checkCase(tapLoop(glide), steps, 34 * kSeg, glide == 1 ? std::initializer_list<uint32_t>{1024u, 64u, 37u, 1u} : std::initializer_list<uint32_t>{1024u, 37u});
+  }
+}
+
+TEST_CASE("loop bounds: Delay Tap → VCA — a mode switch, sync steps and tempo changes in sync mode go through the crossfade bit for bit") {
+  const std::vector<Step> steps = {
+      {2 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.mode, 1.0); }},                                // ms → sync (1/4 at 120: 0.5 s … the same time)
+      {3 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.sync, 10.0 / 20.0); }},                       // 1/8: 0.25 s (a jump: a crossfade)
+      {4 * kSeg, [](NamedSong& s, const Roles&) { setTempo(s, 90.0); }},                                            // 1/3 s
+      {5 * kSeg, [](NamedSong& s, const Roles&) { setTempo(s, 174.0); }},
+      {6 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.sync, 0.0); }},                                // 1/64T: 3.6 ms at 174
+      {7 * kSeg, [](NamedSong& s, const Roles&) { setTempo(s, 999.0); }},                                           // a few samples
+      {8 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.sync, 13.0 / 20.0); }},
+      {9 * kSeg, [](NamedSong& s, const Roles&) { setTempo(s, 60.0); }},
+      {10 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.004); setKnob(s, r.tap.mode, 0.0); }},  // back to ms: 4 ms
+      {11 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.glide, 0.0); setValue(s, r.tap.time, 0.03); }},  // Repitch, and a move
+      {12 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.mode, 1.0); }},
+      {12 * kSeg + 512, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.glide, 1.0); }},                        // mid-glide: back to Crossfade
+      {13 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.vca.value, 0.9); }},                             // (the feedback knob: its gain ramps)
+  };
+  checkCase(tapLoop(1), steps, 15 * kSeg, {1024u, 64u, 37u});
+}
+
+TEST_CASE("loop bounds: an 8-lane FDN of Delay Taps (a Spread into Time, a Matrix with two stages, a VCA) — the taps are asked, the stage delays stay inside") {
+  const Build fdn = [](Circuit& c, Roles& r) {
+    const LaneModuleRoles fan = c.lanes(LaneModule::Lanes, 8, source(c));
+    const DeviceId sum = c.atom("add");
+    c.wire(fan.group, kMainPort, sum, "a");
+    DelayTapOptions to;
+    to.inGroup = c.group;
+    to.time = 0.0;
+    to.glide = 1;
+    c.take(delayTapBlocks(c.ids, to, &r.tap));
+    c.wire(sum, "out", r.tap.group, kMainPort);
+    SpreadOptions so;  // seconds: 7 … 37 ms over the lanes
+    so.inGroup = c.group;
+    so.lanes = 8;
+    so.shape = SpreadShape::Scatter;
+    so.seed = 3;
+    so.minCurve = so.maxCurve = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 0.1);
+    so.min = 0.007;
+    so.max = 0.037;
+    c.take(spreadBlocks(c.ids, so, &r.spread));
+    c.wire(r.spread.group, "y", r.tap.time, kValueParam, WireLaw::Units);
+    MatrixOptions mo;
+    mo.inGroup = c.group;
+    mo.lanes = 8;
+    mo.stages = 2;
+    mo.guard = true;
+    c.take(matrixBlocks(c.ids, mo, &r.matrix));
+    c.wire(r.tap.group, kMainPort, r.matrix.group, kMainPort);
+    VcaOptions vo;
+    vo.inGroup = c.group;
+    vo.value = dsp::curvePosition(vcaCurve(), 0.7, 0.7);
+    c.take(vcaBlocks(c.ids, vo, &r.vca));
+    c.wire(r.matrix.group, kMainPort, r.vca.group, kMainPort);
+    c.wire(r.vca.group, kMainPort, sum, "b");
+    c.out(c.lanes(LaneModule::Merge, 8, r.tap.group, kMainPort).group, kMainPort);
+  };
+  // One loop, its eight taps asked; the Matrix's stage delays (a few samples, allpass) are not cut.
+  const std::vector<LoopInfo> loops = loopsOf(fdn);
+  REQUIRE(loops.size() == 1);
+  CHECK(loops[0].bounds == 8);
+  CHECK(loops[0].subBlock == (1u << 20));
+  const std::vector<LoopInfo> before = loopsOf(fdn, false);
+  REQUIRE(before.size() == 1);
+  CHECK(before[0].bounds == 0);
+  CHECK(before[0].subBlock == 1);
+  const std::vector<Step> steps = {
+      {2 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.spread.max, 0.6); }},     // the long lanes longer (crossfades)
+      {3 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.spread.min, 0.0); setKnob(s, r.spread.max, 0.0); }},  // every lane at 0: per sample
+      {4 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.012); setKnob(s, r.spread.max, 0.25); }},  // 12 … 37 ms: recovered
+      {5 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.matrix.smear, 0.9); }},
+      {6 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.glide, 0.0); setKnob(s, r.spread.max, 0.3); }},  // Repitch: every lane bends
+      {7 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.0); setKnob(s, r.spread.min, 0.05); }},
+  };
+  checkCase(fdn, steps, 9 * kSeg, {1024u, 64u, 37u});
+}
+
+TEST_CASE("loop bounds: a slow modulator on Time from outside the loop is followed block by block; a Time the loop drives itself stays per sample") {
+  // A 3 Hz sine × 1 ms into Time (a Units wire): an audio-rate time, complete before the loop runs.
+  const Build wobble = [](Circuit& c, Roles& r) {
+    tapLoop(1, 0.02)(c, r);
+    const DeviceId ph = c.atom("phasor"), sine = c.atom("sine"), depth = c.atom("mul");
+    c.wire(c.konst(3.0), kValueOutput, ph, "hz");
+    c.wire(ph, "out", sine, "phase");
+    c.wire(sine, "out", depth, "a");
+    c.wire(c.konst(0.001), kValueOutput, depth, "b");
+    c.wire(depth, "out", r.tap.time, kValueParam, WireLaw::Units);
+  };
+  const std::vector<LoopInfo> loops = loopsOf(wobble);
+  REQUIRE(loops.size() == 1);
+  CHECK(loops[0].bounds == 1);
+  const std::vector<Step> steps = {
+      {2 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.25); }},
+      {3 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.0005); }},   // the modulator takes it through the 1-sample floor
+      {4 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.05); }},
+      {5 * kSeg, [](NamedSong& s, const Roles& r) { setKnob(s, r.tap.glide, 0.0); }},      // Repitch with an audio-rate time: no bound while it moves
+  };
+  checkCase(wobble, steps, 7 * kSeg, {1024u, 64u, 37u});
+  // The VCA's output (the loop's own signal) into Time: nothing outside the loop knows that time before the loop runs.
+  const Build self = [](Circuit& c, Roles& r) {
+    tapLoop(1, 0.02)(c, r);
+    const DeviceId depth = c.atom("mul");
+    c.wire(r.vca.group, kMainPort, depth, "a");
+    c.wire(c.konst(0.001), kValueOutput, depth, "b");
+    c.wire(depth, "out", r.tap.time, kValueParam, WireLaw::Units);
+  };
+  const std::vector<LoopInfo> own = loopsOf(self);
+  REQUIRE(own.size() == 1);
+  CHECK(own[0].bounds == 0);
+  CHECK(own[0].subBlock == 1);
+}

@@ -142,11 +142,15 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     // SM.6 (kernels_granular.cpp): hz, reset, then 17 param-rate inputs → out, playing, right, pos.
     {"granular", 19, 4, false, false, kB1, kB1, kB0 | kB1, 0x7FFFCu, sizeof(GranularState), Resource::Sample, false,
      true},
+    // FD.6 (kernels_memory.cpp): delay's line read at the nearest whole sample; its split read (with delay:write).
+    st("delay_whole", 2, 0, 0, sizeof(DelayState), kB0 | kB1),
+    {"delay_whole:read", 1, 1, false, false, 0, 0, kB0, 0, sizeof(DelayState), Resource::None, false},
 };
 
 bool isDelay(Atom a) noexcept {
   switch (a) {
     case Atom::DelayLinear: case Atom::DelayCubic: case Atom::DelayAllpass: case Atom::DelayReadLinear:
+    case Atom::DelayWhole: case Atom::DelayReadWhole:
     case Atom::DelayReadCubic: case Atom::DelayReadAllpass: case Atom::DelayWrite: case Atom::DelayFade:
     case Atom::DelayReadFade:
       return true;
@@ -297,9 +301,11 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::DelayLinear:
     case Atom::DelayCubic:
     case Atom::DelayAllpass:
+    case Atom::DelayWhole:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
     case Atom::DelayReadAllpass:
+    case Atom::DelayReadWhole:
     case Atom::DelayWrite:
     case Atom::DelayFade:
     case Atom::DelayReadFade: return {LaneState::DelayLine, 0};
@@ -353,6 +359,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::DelayLinear:
     case Atom::DelayCubic:
     case Atom::DelayAllpass:
+    case Atom::DelayWhole:
     case Atom::DelayWrite:
     case Atom::DelayFade:
     case Atom::Svf:  // svf, follow, window: x; their state decays (hasDecayState)
@@ -363,6 +370,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
     case Atom::DelayReadAllpass:
+    case Atom::DelayReadWhole:
     case Atom::DelayReadFade: return {R::Memory, 0, 0};  // the history its write half stores
     case Atom::Gain: return {R::Smoother, i0, i1 | i2};
     case Atom::GainAdd: return {R::Smoother, i0 | i1, i2 | i3};
@@ -606,6 +614,8 @@ size_t stateBytes(Atom a, const StateInit& init) noexcept {
   return base + static_cast<size_t>(delayCapacity(maxDelay)) * lanes * sizeof(float);
 }
 
+DelayAgeFn findDelayAge(Atom readKernel) noexcept { return detail::findMemoryDelayAge(readKernel); }  // RT-safe
+
 uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
   const KernelInfo& ki = kernelInfo(a);
   const uint32_t all = numIn >= 32 ? 0xFFFFFFFFu : (1u << numIn) - 1u;
@@ -666,9 +676,11 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     case Atom::DelayLinear:
     case Atom::DelayCubic:
     case Atom::DelayAllpass:
+    case Atom::DelayWhole:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
     case Atom::DelayReadAllpass:
+    case Atom::DelayReadWhole:
     case Atom::DelayWrite:
     case Atom::DelayFade:
     case Atom::DelayReadFade: {

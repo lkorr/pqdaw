@@ -52,6 +52,7 @@ std::string_view keywordsOf(std::string_view key) noexcept {
       {"min", "minimum smaller lower"},      {"max", "maximum larger upper"},      {"clip", "clamp limit saturate"},
       {"wrap", "modulo wrap around"},        {"fold", "mirror reflect wavefold"},  {"atan2", "angle arctangent phase polar"},
       {"hypot", "magnitude length distance radius"},
+      {"softclip", "soft clip guard limit saturate knee"},  // FD.4
   };
   for (const K& k : kWords)
     if (k.key == key) return k.words;

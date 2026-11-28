@@ -7,6 +7,7 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 
 namespace pq::doc::ops {
@@ -202,6 +203,9 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
   Edit out = makeEdit("EQ Mode");
   Steps k(p);
   PQ_DOC_TRY(setUnits(k, e->mode, static_cast<double>(mode)));
+  // FD.5 (lanes.h kStereoInputSetting): L/R and M/S read the input as a stereo pair — refused on a lane cable.
+  if (const Device* g = findDevice(p, eq).device; g != nullptr && (g->setting(kStereoInputSetting) != nullptr) != (mode != EqMode::Stereo))
+    PQ_DOC_TRY(k.add(SetDeviceSetting{eq, std::string(kStereoInputSetting), mode != EqMode::Stereo ? std::optional<double>(1.0) : std::nullopt}));
   if (mode != EqMode::Stereo && e->bands[1].empty() && !e->bands[0].empty()) {
     // The first split: chain B starts as a copy of chain A.
     const Track* track = findDevice(p, eq).track;

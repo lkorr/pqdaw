@@ -171,6 +171,10 @@ struct SleepStats {
   // TX.smooth-fix1: stage runs (a global stage, or one voice group of a voice stage) in their param-ramp mode, i.e.
   // not the ramp-free code (pq/graph/schedule.h "Param ramps"). Constant while nothing changes.
   uint64_t rampRuns = 0;
+  // FD.1b: sub-blocks run by loops whose sub-block is found while they run (pq/graph/schedule.h "Run-time bounds"),
+  // and how often they asked. Counted by the interpreter only (generated code keeps no count): tests and diagnostics.
+  uint64_t loopSubBlocks = 0;
+  uint64_t loopBoundQueries = 0;
 };
 
 // One slot of the program's interface: a root `in`, `out` or `export` channel.

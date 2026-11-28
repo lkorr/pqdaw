@@ -108,8 +108,38 @@ patch Trem {
   y = x * (0.5 + 0.5 * sine(phasor(5Hz)))
 }
 )");
-    CHECK(sleepingRegions(c.sched) == 0);
+    // FD.6 (schedule.h "Order", free-running items): the LFO has a region of its own, which never sleeps (so the image
+    // is never dormant); the multiply that reads the input is the other region, and that one sleeps. Before FD.6 they
+    // shared a region and nothing slept (the check here was `sleepingRegions == 0`).
+    const Schedule& s = c.sched;
+    uint32_t lfo = kNone, rest = kNone;
+    for (uint32_t r = 0; r < s.regions.size(); ++r) {
+      if (s.regions[r].kind != RegionKind::Block) continue;
+      bool phasor = false;
+      for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i)
+        phasor = phasor || (s.ops[i].kind == OpKind::Kernel && s.ops[i].kernel == pq::dsp::Atom::Phasor);
+      (phasor ? lfo : rest) = r;
+    }
+    REQUIRE(lfo != kNone);
+    REQUIRE(rest != kNone);
+    CHECK(lfo < rest);
+    CHECK(s.sleep.regions[lfo].segment == kNone);
+    CHECK(s.sleep.regions[rest].segment != kNone);
+    CHECK(sleepingRegions(c.sched) == 1);
     CHECK_FALSE(c.sched.sleep.dormantCapable);
+  }
+  {
+    Compiled c;  // FD.6: a patch of generators only has no signal to wait for: one region, as before, awake
+    compile(c, R"(
+patch Lfo {
+  out   y : audio
+  y = 0.5 * sine(phasor(5Hz))
+}
+)");
+    uint32_t blocks = 0;
+    for (const Region& r : c.sched.regions) blocks += r.kind == RegionKind::Block;
+    CHECK(blocks == 1);
+    CHECK(sleepingRegions(c.sched) == 0);
   }
   {
     Compiled c;  // an output that is not 0 at silence

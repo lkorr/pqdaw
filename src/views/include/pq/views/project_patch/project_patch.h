@@ -176,6 +176,11 @@ struct Node {
   bool notesOut = false;
   bool declNotesIn = false, declNotesOut = false;
   bool expanded = false;       // Device: drawn opened to its atoms (LayoutOptions::expanded)
+  // FD.5 (doc lanes.h "Lane mask"): a module on a lane cable (doc::LaneWidths::on) — its cable's lane count (0: none: no
+  // dots) and the lanes it does not process (bits below that count). Set by the view per model build; drawn as a strip
+  // of dots over the block's top-left corner (ProjectCanvas::laneDotRect), never part of the layout.
+  uint8_t maskLanes = 0;
+  uint32_t lanesOff = 0;
   bool folded = false;         // TL.1: on a folded band (hidden: not drawn, not hit, its wires neither)
   // TX.all-free: off its track's main path (doc::mainPath): placed on the row under the path until a nudge moves it, and
   // listed in the Device view's free rack.
@@ -298,6 +303,9 @@ struct Edge {
   // WI.2: the playback link cut the wire from its compile (ViewContext::wireError; status Refused): drawn in the error
   // colour, the message in its readout. Any kind with a wire (a cut main-path link is a Chain edge).
   bool typeError = false;
+  // FD.2 (pq/document/lanes.h): the wire is a lane cable of this many lanes (> 2: the document's estimate); 0: not one.
+  // Drawn as a ribbon with its count (circuit::WireStyle::lanes), said in its readout.
+  uint8_t lanes = 0;
   bool silent = false;                  // Send: its level is −∞ (lowered, plays nothing); BR.patch-io: an input not monitored
   bool delayed = false;                 // an automatic 1-sample delay (a delayed send or wire)
   bool pre = false;                     // Send: pre-fader

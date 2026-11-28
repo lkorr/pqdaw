@@ -92,7 +92,7 @@ public:
       init.sampleRate = sr_;
       init.lanes = 1;
       if (k == dsp::Atom::DelayLinear || k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayAllpass ||
-          k == dsp::Atom::DelayFade) {
+          k == dsp::Atom::DelayWhole || k == dsp::Atom::DelayFade) {
         const WireIndex w = adj_.driver[p_.flatInput(v, 2)];
         const NodeIndex d = p_.wire(w).from.node;
         const Constant& c = p_.constant(d);
@@ -123,7 +123,7 @@ private:
     const KernelMapping& m = kernelMapping(nd.atom);
     return m.lowering == Lowering::Kernel &&
            (m.kernel == dsp::Atom::Z1 || m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
-            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayFade);
+            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade);
   }
   void order() {
     const uint32_t n = p_.nodeCount();
@@ -207,6 +207,7 @@ private:
           : k == dsp::Atom::DelayLinear ? dsp::Atom::DelayReadLinear
           : k == dsp::Atom::DelayCubic  ? dsp::Atom::DelayReadCubic
           : k == dsp::Atom::DelayFade   ? dsp::Atom::DelayReadFade
+          : k == dsp::Atom::DelayWhole  ? dsp::Atom::DelayReadWhole
                                         : dsp::Atom::DelayReadAllpass;
       for (size_t j = 0; j < regs.size(); ++j)
         if (regs[j] != 0) ip.push_back(&ins[j]);
@@ -269,6 +270,9 @@ public:
   // Sets param slot `slot` (its 8-float pattern) for the following blocks (bools: pass a mask).
   void setParam(uint32_t slot, float v) { std::fill(params_[slot].begin(), params_[slot].end(), v); }
   uint64_t skippedOps() const { return skipped_; }
+  // FD.1b: the smallest and largest run-time sub-block taken so far (UINT32_MAX / 0: none).
+  uint32_t minBound() const { return minBound_; }
+  uint32_t maxBound() const { return maxBound_; }
   uint64_t chosenSides() const { return chosen_; }
 
   // One block starting at sample t0; returns per output the block of values.
@@ -285,6 +289,10 @@ public:
         }
         for (uint32_t i = r.firstOp; i < r.firstOp + r.numOps; ++i) runOp(s_.ops[i], 0, frames_);
       } else {
+        if (r.numBounds != 0) {
+          runBounded(r);
+          continue;
+        }
         for (uint32_t t = 0; t < frames_; t += r.subBlock) {
           const uint32_t n = std::min(r.subBlock, frames_ - t);
           for (uint32_t i = r.firstOp; i < r.firstOp + r.numOps; ++i) runOp(s_.ops[i], t, n);
@@ -343,6 +351,34 @@ private:
     fn(a);
   }
 
+  // FD.1b: a loop with run-time bounds (schedule.h "Run-time bounds"): the bound is asked for before every sub-block
+  // (the plainest reading of the contract; the backends ask less often).
+  void runBounded(const Region& r) {
+    for (uint32_t t = 0; t < frames_;) {
+      uint32_t sub = std::max<uint32_t>(r.subBlock, 1);
+      for (uint32_t k = r.firstBound; k < r.firstBound + r.numBounds; ++k) {
+        const LoopBound& lb = s_.loopBounds[k];
+        const Op& op = s_.ops[lb.op];
+        std::vector<const float*> ip;
+        for (const Operand& o : s_.inputs(op)) ip.push_back(ptr(o, t, op.lanes));
+        dsp::KernelArgs a;
+        a.in = ip.data();
+        a.state = statePtr(s_.state.entries[op.state]);
+        a.frames = frames_ - t;
+        a.numIn = op.numIn;
+        a.splMask = op.splMask;
+        const dsp::DelayAgeFn age = dsp::findDelayAge(op.kernel);
+        if (!age) std::abort();
+        sub = static_cast<uint32_t>(std::clamp<int64_t>(static_cast<int64_t>(age(a)) + lb.bias, 1, sub));
+      }
+      minBound_ = std::min(minBound_, sub);
+      maxBound_ = std::max(maxBound_, sub);
+      const uint32_t n = std::min(sub, frames_ - t);
+      for (uint32_t i = r.firstOp; i < r.firstOp + r.numOps; ++i) runOp(s_.ops[i], t, n);
+      t += n;
+    }
+  }
+
   // TX.uniform-branch: a Block region with its branches taken (see the header).
   void runBranched(const Region& r) {
     std::vector<uint8_t> on(2 * s_.branches.size(), 0), state(s_.branches.size(), 0);
@@ -384,6 +420,7 @@ private:
   uint32_t frames_;
   bool branches_ = false;
   uint64_t skipped_ = 0, chosen_ = 0;
+  uint32_t minBound_ = UINT32_MAX, maxBound_ = 0;
   std::vector<std::vector<float>> bufs_, params_, consts_, ext_;
   std::unique_ptr<AlignedBlock> arena_, side_;
   char* statePtr(const StateEntry& e) const { return (e.side ? side_ : arena_)->p + e.offset; }

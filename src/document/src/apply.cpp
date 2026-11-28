@@ -2166,6 +2166,8 @@ Res apply_(const Snapshot& s, const SetParamCurve& c, ChangeSet& cs) {  // GU.1
     std::erase_if(after.curves, [&](const ControlCurve& x) { return x.param == c.param; });
     if (c.curve) after.curves.push_back(ControlCurve{c.param, *c.curve});
     structural = lowersAsLiteral(*s, *loc.device) || lowersAsLiteral(*s, after);
+    // FD.3 (model.h kValueRangedSetting): a ranged block's declared range is its curve's.
+    structural = structural || rangedValueBlock(*loc.device) || rangedValueBlock(after);
   }
   if (!structural) cs.params.push_back(ParamRef::device(c.device, c.param));
   return editDeviceAt(s, c.device, cs, structural ? kChangeStructural : kChangeParam, [&](Device& d) {

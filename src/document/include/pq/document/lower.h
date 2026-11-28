@@ -316,7 +316,8 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //   knob = param d<id>__<name> (the device's param, now a root param of the track patch: the same key and value as
 //          an unmodulated param, dev<id>:<name>);  pk = its knob position (param rate: once per block)
 //   s    = Σ w<wire>·src_i  (w<wire> = the wire's amount, a param "wire<id>:amount"; src = the source export's first
-//          channel, reduced over voices by the wire's reducer when a voice signal meets a global target, through a z1
+//          channel — FD.2: of a lane cable on its own track every lane, "Lane cables" below —, reduced over voices by
+//          the wire's reducer when a voice signal meets a global target, through a z1
 //          when delayed, arriving as the root `in m<wire>` / leaving as the root `export m<wire>` across tracks)
 //   p    = clip(pk + s, 0, 1);  value = lo + p·(hi − lo)  (Linear)  or  lo·e^(p·ln(hi/lo))  (Log: @curve(exp), dB
 //          gains with a positive floor), rounded for @steps params → the device's param pin
@@ -423,7 +424,8 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // value is the value). A free device nothing reads is dropped by the compiler (its face's voice tap keeps a meta one).
 // TX.groups-fix1: a SWITCHED-OFF free device passes what reaches its chain input (a meta module's chain input, else its
 // first non-const `in`) to its main output (its first `out`), as the chain passes a switched-off device by — called as
-// `pass__<in>__<out>` (in → out, any poly, up to stereo: no state, nothing computed; LDev::bypass), only while a wire
+// `pass__<in>__<out>` (in → out, any poly, any width — FD.2: on a lane cable it passes every lane —: no state, nothing
+// computed; LDev::bypass), only while a wire
 // reads that output. Its other ports' wires are Inactive (it plays nothing else), and so is it without a chain input
 // (unplugged) or an output. Before fix1 a switched-off free device was silent: a project with a wire both into its chain
 // input and out of its main output now hears the pass-through (QUESTIONS Q?-TX.groups-fix1-a).
@@ -449,6 +451,8 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // meta module whose `out` has a fixed width (Noise, the Sampler) arrives as its mid (l + r) / 2, as the chain gives it (effectCall);
 // on a mono signal that is the signal itself. BR.K: the others (Envelope, Wavetable, the analysers: `out` of the
 // inferred width) process every channel, so a stereo Sampler stays stereo through an instrument group.
+// (FD.2: no port of the group patches declares a width, so a lane cable passes a group; a lane cable gets no mid — it
+// reaches the engine as it is and a fixed-width one refuses it: "Lane cables" below.)
 // NZ.1: an UNFED group — a free one (off its track's path; not an instrument group, which its notes play) with no wire
 // into its main input, or only wires from the In of a group that is itself unfed — carries nothing at its In (a group on
 // the path is fed by the path, wired or not): a wire from that In into a native engine's input is Inactive (planWires), so the input
@@ -503,6 +507,65 @@ struct WireState {
   WireRefusal reason = WireRefusal::None;  // Refused only
   friend bool operator==(const WireState&, const WireState&) = default;
 };
+// ---- Lane cables (FD.2; docs/plans/FD.md; pq/document/lanes.h) -----------------------------------------------------
+// A LANE CABLE is a cable wider than stereo (N = 4, 8, 16 … channels: `pack` blocks make one — the Lanes and Pack
+// modules, modules.h). The compiler runs every block on it once per channel (state per channel), so the lowering has
+// only to let the lanes through and to say no where they cannot go. Widths are the compiler's (graph::infer, after the
+// lowering); the lowering reads the document's estimate (lanes.h laneWidths, kept with the main paths: nothing without
+// a pack block) and differs from the stereo rules above in four places only — a project without lane cables lowers to
+// the IR it always did:
+//   CONTROLS    a lane cable into a control ON ITS OWN TRACK carries every lane (no `channel(…, 0)`): the control's
+//               site (the position sum, the curve atom, the add / units stages: all element-wise) is per lane, and so is
+//               everything the control feeds — in every wire law. Its modulation tap (two channels: up, down) reads
+//               the first lane. A mono or stereo cable gives its first channel as before, and across tracks a wire
+//               into a control always does (a control's m<wire> bus is one channel). (graph: a callee `param` bound at
+//               the call takes any width, infer.h.)
+//   ENGINES     no mid: a lane cable into the input of a native engine with a fixed-width output (Noise, the Sampler:
+//               takesMid; the chain's link or a wire) arrives as it is, and that output refuses it, blamed on the cable.
+//               (The Wavetable, the Envelope and the analysers take their width from what they read: per lane.)
+//   MIXERS      a lane cable into a mixer — the main path's last link, a cable from a block, one from another track —
+//               goes through `StereoOnly` (devices.h: `in x : audio stereo; out y = x`; flattened: no op) before the
+//               mixer's sum, with a WireEnd on that call: the compiler's width error names exactly that cable.
+//   GROUPS      a group that reads its In terminal channel by channel, or only through engines (lanes.h
+//               LaneWidths::bound: the Utility, Lanes, a Merge / Unpack of another N, the Noise module), plays Group /
+//               GroupVoice with its main input bound to the width it takes (devices.h groupInWidthPatch) while a cable
+//               of another width reaches it: refused at the group's own input, where the user sees it.
+// Every refusal is the cut-wire path below: the cable is cut, drawn in the error colour, and says why in the document's
+// words (lanes.h laneRefusal: "8 lanes into a stereo input: merge the lanes first (a Merge module)"). Two widths meeting
+// at one block ("8 lanes and a stereo signal meet here") are blamed by the compiler too (infer.h TypeBlame): the cable
+// that brought the second width is cut.
+// A switched-off block's pass__ patch declares no width either; the chain's width bookkeeping treats what leaves it and
+// a group as "may be stereo", as while they declared it (lower.cpp chainWidthAfter).
+// FD.5: a group that declares its input a left / right pair (lanes.h kStereoInputSetting: the Compressor, the Limiter,
+// an EQ in L/R or M/S mode) is bound to stereo as well (LaneWidths::bound): refused, "merge the lanes first".
+// NOT COVERED: Noise is one mono instance (broadcast onto a lane cable it is the same noise on every lane); across
+// tracks a control gets a lane cable's first lane.
+// ---- Lane mask (FD.5; docs/plans/FD.md "FD.5"; pq/document/lanes.h "Lane mask") -------------------------------------
+// A module on a lane cable (lanes.h LaneWidths::on: a group whose In and Out carry the N lanes, an atom block) with the
+// setting kLaneMaskSetting processes only some lanes. The module itself is lowered as always — at the cable's width,
+// every control and every inner cable as without a mask —, and its MAIN OUTPUT is replaced for everything that reads it
+// (the chain, every wire: outOf) by
+//     pack(lane 0, …, lane N − 1),   lane i = channel(the module's output, i)        when lane i is processed
+//                                             channel(what drives its main input, i)  when it is not
+// — `channel` and `pack` are scheduler aliases, so this is no op, and a lane that passes is its input bit for bit. The
+// compiler then finds that nothing reads the module's other channels and emits NO op and NO state for them (graph
+// schedule.h "Live channels": per-channel liveness, through the module's inside, its feedback loops included). So:
+//   COST     a masked-out lane costs nothing, stateful or not; a lane that is processed costs what it cost.
+//   STATE    the lanes that stay processed keep their channel index, so their state keeps its (key, channel) and is
+//            carried over a mask change like any unchanged node's (a filter rings on, a delay line keeps its contents).
+//            A lane switched out loses its state; switched in again it starts from silence.
+//   CONTROLS a per-lane control (a lane cable into a control: a Spread into a Delay Tap's Time) keeps addressing its own
+//            lane: lane 5's value is lane 5's whatever lanes 0–4 do. Nothing is narrowed, so no width changes inside.
+//   EVERY LANE ON (no setting, or only bits at or above N): nothing is made — the IR without a mask.
+//   NO LANE  every lane passes: the module's output is its input; the optimiser removes the module (a bypass).
+//   SIDE OUTPUTS and cables that leave a group from a block inside it are not masked (they carry what the inside
+//            computes; reading one keeps those lanes computed).
+//   LOOPS    the passing lanes connect the module's main input to its main output without a delay, whatever is inside:
+//            a feedback cable around a masked Delay Tap gets the automatic z⁻¹ (planWires), and its loop then runs per
+//            sample — mask a filter in the loop instead and the Tap's own bound still sub-blocks it.
+// The nodes are stateless (ids from the literal pool); the pick of a lane that passes is connected last (finishMasks),
+// to whatever ended up driving the module's main input (the chain's signal, the sum of the wires into it; nothing:
+// silence). A switched-off module passes every lane already: its mask is not looked at.
 // ---- Cut wires (WI.2; docs/plans/RB.md D1) --------------------------------------------------------------------------
 // A wire whose signal the compiler refused (type inference blamed it: graph::TypeBlame, engine::UnitTypeFailure) is CUT
 // by the playback link: compile state, not document state. A cut wire (LowerOptions::cutWires) is lowered as if it were
@@ -514,7 +577,8 @@ struct WireState {
 // output the connection reads (the source device's output, the wire's own last node, or the sum several wires into one
 // input share), `to` the node it feeds (the target device's call). `entity`: the NodeRole::Wire entity whose nodes carry
 // the wire's value at its target — its own id, or for a wire into a param the site's (its first wire's id: kWTarget
-// slots), so a blame on a site node maps to every wire of that param.
+// slots), so a blame on a site node maps to every wire of that param. FD.2: a lane cable into a mixer has one on its
+// StereoOnly call ("Lane cables" above).
 struct WireEnd {
   WireId wire;
   uint32_t track = 0;          // index into graph.tracks of the patch holding the connection
@@ -675,6 +739,15 @@ dsp::Curve controlCurve(const Device& device, std::string_view param, const grap
 // The knob position of `device`'s param: the stored one, else the declared default's through the DECLARED curve
 // (dsp::curvePosition; a curve edit keeps the knob where it is).
 double paramPosition(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
+// FD.3: RANGED VALUE BLOCKS (model.h kValueRangedSetting, rangedValueBlock). An UNDRIVEN value block's `value` is a
+// runtime param the patch `Value` declares without a range (its curve may run anywhere), so the compiler knows nothing
+// of what it holds. A ranged one that nothing drives (no lowered wire into it, no automation lane) and that is no
+// literal is lowered instead as a ROOT param of the track patch — the same name d<id>__value, so lowerParams writes it
+// as before — declared [curve.min .. curve.max] and connected to the block's call (NodeRole::Device slot 8). The engine
+// clamps a runtime param to its declared range, so the range holds whatever is written; a curve edit of the block is a
+// structural change (apply: SetParamCurve), so the declaration never lags the curve. Driven, it is the `curve` atom as
+// any control (no compile-time range: QUESTIONS Q?-FD.1-b); inside an instrument group lowered in its host's patch
+// (remote) it stays unranged. Nothing changes for a block without the setting.
 // The param's value in its units: controlCurve at paramPosition (an undriven control's runtime value).
 double paramValue(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
 // GU.f4: STRUCTURAL VALUE BLOCKS. A value block whose control is stepped (its curve's step > 0: a menu, a switch) or a

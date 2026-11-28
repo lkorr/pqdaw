@@ -1,4 +1,5 @@
 // GU.4: the built-in modules (group presets): pq/document/modules.h.
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 30> kModules = {{
+constexpr std::array<ModuleInfo, 37> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -117,12 +118,40 @@ constexpr std::array<ModuleInfo, 30> kModules = {{
     {ModuleKind::Math, "math", "Math",
      "Two inputs, A and B, each plus a typed value, combined by one op you pick: compare (< > ≤ ≥ == ≠, giving a 0 / 1 "
      "gate), logic (and, or, xor, nand, nor, xnor, not), arithmetic (+ − × ÷ mod pow average |A − B|), range (min, "
-     "max, clip, wrap, fold) or geometry (atan2, hypot). Scopes show A, B and the output on one time base."},
+     "max, clip, wrap, fold, soft clip) or geometry (atan2, hypot). Scopes show A, B and the output on one time base."},
     // SM.3 (docs/plans/SM.md).
     {ModuleKind::Sampler, "sampler", "Sampler",
      "Plays one sample per note: Classic (looped while held), One-Shot or Slice (a slice per key from C1), at the note's "
      "pitch over the sample's root. A filter, an envelope and an LFO after it; open it to see and rewire the circuit.",
      true},
+    // FD.2: lane cables (docs/plans/FD.md).
+    {ModuleKind::Lanes, "lanes", "Lanes",
+     "Fans a stereo signal out to a lane cable of N lanes (2, 4, 8 or 16): left to the even lanes, right to the odd "
+     "ones, a mono signal to all. Every module on a lane cable runs once per lane (one Delay Tap is N delay lines)."},
+    {ModuleKind::Merge, "merge", "Merge",
+     "Sums a lane cable back to stereo: the even lanes to the left, the odd ones to the right, scaled so N lanes keep "
+     "their power. A lane cable must be merged before it reaches a mixer."},
+    {ModuleKind::Unpack, "unpack", "Unpack",
+     "Splits a lane cable into its N lanes, one mono output each, to patch them one by one."},
+    {ModuleKind::Pack, "lane_pack", "Pack",
+     "Joins N mono inputs into one lane cable (each input's first channel is one lane)."},
+    // FD.3 (docs/plans/FD.md).
+    {ModuleKind::Spread, "spread", "Spread",
+     "A source with a different value on each lane of a lane cable, spread between Min and Max: evenly, at random (a "
+     "seed) or scattered so that no two lanes are in a simple ratio. Into a Delay Tap's time it gives N delay lengths, "
+     "into a phase N phases."},
+    // FD.4 (docs/plans/FD.md).
+    {ModuleKind::Matrix, "matrix", "Matrix",
+     "Mixes the lanes of a lane cable into each other without changing their energy (an orthogonal matrix at every "
+     "setting), so a feedback loop through it never gains: Mix 0 keeps the lanes apart, Mix 1 is the Hadamard matrix. "
+     "Stages adds short per-lane delays between mixes (Smear): a dense diffuser. Guard is a soft clip that is exactly "
+     "linear up to ±1. Open it to see the stages and patch between them."},
+    // FD.6 (docs/plans/FD.md).
+    {ModuleKind::Reverb, "reverb", "Reverb",
+     "A reverb built from the lane modules: the input is smeared over 8 lanes (a Matrix), which circulate through "
+     "delays of scattered lengths, a damping shelf and a second Matrix. Size sets the delay lengths, Decay the time "
+     "the tail takes to fall 60 dB, Damp how much faster the highs die, Mod a slow wobble of the delay times. Room, "
+     "Hall and Plate are three patches behind the same panel; open the group to see and change the modules."},
 }};
 
 struct Builder {
@@ -170,6 +199,14 @@ DevicePtr groupDevice(DeviceId id, DeviceId inGroup, std::string name, bool acti
   return g;
 }
 
+// FD.5 (lanes.h kStereoInputSetting): `g` declared a module whose input is a left / right pair (a linked detector).
+DevicePtr stereoInput(DevicePtr g) {
+  auto c = std::make_shared<Device>(*g);
+  c->settings.push_back(DeviceValue{std::string(kStereoInputSetting), 1.0});
+  std::sort(c->settings.begin(), c->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  return c;
+}
+
 PanelElement element(uint32_t id, const char* kind, float x, float y, float w, float h, Binding b) {
   PanelElement e;
   e.id = id;
@@ -183,6 +220,7 @@ dsp::Curve withUnit(dsp::Curve c, dsp::CurveUnit u) {
   c.unit = u;
   return c;
 }
+
 
 }  // namespace
 
@@ -379,7 +417,14 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Compressor:
     case ModuleKind::Limiter:
     case ModuleKind::Math:
-    case ModuleKind::Sampler: break;
+    case ModuleKind::Sampler:
+    case ModuleKind::Lanes:
+    case ModuleKind::Merge:
+    case ModuleKind::Unpack:
+    case ModuleKind::Pack:
+    case ModuleKind::Spread:
+    case ModuleKind::Matrix:
+    case ModuleKind::Reverb: break;
   }
   return {};
 }
@@ -560,7 +605,14 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Compressor:
     case ModuleKind::Limiter:
     case ModuleKind::Math:
-    case ModuleKind::Sampler: break;
+    case ModuleKind::Sampler:
+    case ModuleKind::Lanes:
+    case ModuleKind::Merge:
+    case ModuleKind::Unpack:
+    case ModuleKind::Pack:
+    case ModuleKind::Spread:
+    case ModuleKind::Matrix:
+    case ModuleKind::Reverb: break;
   }
   return p;
 }
@@ -731,6 +783,13 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Limiter) return limiterBlocks(ids);
   if (k == ModuleKind::Math) return mathBlocks(ids);
   if (k == ModuleKind::Sampler) return samplerBlocks(ids);
+  if (k == ModuleKind::Lanes) return laneModuleBlocks(ids, LaneModule::Lanes);
+  if (k == ModuleKind::Merge) return laneModuleBlocks(ids, LaneModule::Merge);
+  if (k == ModuleKind::Unpack) return laneModuleBlocks(ids, LaneModule::Unpack);
+  if (k == ModuleKind::Pack) return laneModuleBlocks(ids, LaneModule::Pack);
+  if (k == ModuleKind::Spread) return spreadBlocks(ids);
+  if (k == ModuleKind::Matrix) return matrixBlocks(ids);
+  if (k == ModuleKind::Reverb) return reverbBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -1950,7 +2009,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(button(control(25, "toggle", kScX, 128, 40, 18, eqOn), "EQ"));
   p.elements.push_back(control(26, "number", kScX + 44, 128, 72, 18, eqFreq));
   p.elements.push_back(button(control(27, "toggle", kScX, 152, 116, 18, listen), "Listen"));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p)));
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p))));
 }
 
 // ---- DY.6: the Limiter (modules.h "the Limiter"; docs/plans/DY.md "DY.6") ------------------------------------------
@@ -2046,7 +2105,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(8, kX0, 90, 2 * kCol + 52, lookahead, "Lookahead", "1.5 ms|3 ms|6 ms");
   chips(10, kX0, 120, kCol + 52, link, "Link", "Stereo|L-R");
   chips(12, kX0 + 2 * kCol, 120, 52, truePeak, "True Peak", "Off|On");
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p)));
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p))));
 }
 
 }  // namespace pq::doc
@@ -2084,11 +2143,22 @@ constexpr MathOpInfo kMathOps[] = {
     {"clip", 32, MathCategory::Range, "clip", "clip A to ±|B|", 2, false, false, 1.0},
     {"wrap", 33, MathCategory::Range, "wrap", "wrap A into ±|B|", 2, false, false, 1.0},
     {"fold", 34, MathCategory::Range, "fold", "fold A into ±|B|", 2, false, false, 1.0},
+    {"softclip", 35, MathCategory::Range, "soft", "soft clip A (linear to ±1, bounded by ±2)", 1, false, false},  // FD.4
     {"atan2", 40, MathCategory::Geometry, "atan2", "atan2(A, B)", 2, false, false, 1.0},
     {"hypot", 41, MathCategory::Geometry, "hypot", "hypot(A, B)", 2, false, false},
 };
 
 constexpr double kFloatMax = 3.4028234663852886e38;
+
+// FD.4 (modules.h "soft clip"): c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c. Six atoms, element-wise (per lane on
+// a lane cable), no branch; |x| ≤ 1 gives d = 0 and x itself.
+Sig softClip(Kit& k, const Sig& x) {
+  const Sig c = k.op("clip", "clip to ±1", {{"x", x}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  const Sig d = k.op("sub", "over", {{"a", x}, {"b", c}});
+  const Sig den = k.op("add", "1 + |over|", {{"a", k.op("abs", "|over|", {{"x", d}})}, {"b", k.k(1.0)}});
+  return k.op("add", "soft clip", {{"a", c}, {"b", k.op("div", "over / (1 + |over|)", {{"a", d}, {"b", den}})}});
+}
+
 
 }  // namespace
 
@@ -2159,6 +2229,10 @@ double mathOpReference(std::string_view key, double a, double b, double toleranc
   if (key == "clip") return std::clamp(a, -m, m);
   if (key == "wrap") return m == 0.0 ? 0.0 : frac((a + m) / (2.0 * m)) * 2.0 * m - m;
   if (key == "fold") return m == 0.0 ? 0.0 : m - std::fabs(4.0 * m * frac((a + m) / (4.0 * m)) - 2.0 * m);
+  if (key == "softclip") {
+    const double c = std::clamp(a, -1.0, 1.0), d = a - c;
+    return c + d / (1.0 + std::fabs(d));
+  }
   if (key == "atan2") return std::atan2(a, b);
   if (key == "hypot") return std::sqrt(a * a + b * b);
   return 0.0;
@@ -2226,6 +2300,8 @@ BlockSet mathOpBlocks(IdSource& ids, const MathOpInfo& op, DeviceId group, Devic
     const Sig f = op1("frac", "frac", op2("div", "(A + |B|) / 4|B|", op2("add", "A + |B|", A, m), d));
     const Sig t = k.op("muladd", "tri", {{"a", f}, {"b", d}, {"c", op2("mul", "-2|B|", m, k.k(-2.0))}});
     out = op2("sub", "fold", m, op1("abs", "|tri|", t));
+  } else if (key == "softclip") {
+    out = softClip(k, A);
   } else if (key == "atan2") {
     out = k.op("atan2", "atan2", {{"y", A}, {"x", B}});
   } else if (key == "hypot") {
@@ -2722,6 +2798,850 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   }
   if (roles != nullptr) *roles = r;
   return out;
+}
+
+// ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (modules.h "lane cables") -----------------------------------------
+
+std::string_view laneModuleName(LaneModule m) noexcept {
+  switch (m) {
+    case LaneModule::Lanes: return "Lanes";
+    case LaneModule::Merge: return "Merge";
+    case LaneModule::Unpack: return "Unpack";
+    case LaneModule::Pack: return "Pack";
+    case LaneModule::None: break;
+  }
+  return {};
+}
+
+double laneMergeGain(uint32_t lanes) noexcept { return 1.0 / std::sqrt(std::max(1.0, static_cast<double>(lanes) * 0.5)); }
+
+BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> keep,
+                          LaneModuleRoles* roles) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  Kit k(ids, group);
+  LaneModuleRoles r;
+  r.group = group;
+  auto channel = [&](std::string name, const Sig& x, uint32_t index) {
+    const DeviceId c = k.block("channel", std::move(name), {{"x", x}});
+    if (index != 0) k.setting(c, "index", static_cast<double>(index));
+    return c;
+  };
+  auto out = [](DeviceId d) { return Sig{d, "out"}; };
+  switch (kind) {
+    case LaneModule::Lanes: {
+      // L and R (a mono input: both), side by side, then doubled: L R L R … — L on the even lanes, R on the odd ones.
+      Sig s = k.op("pack", "2 lanes", {{"in0", out(channel("L", k.in(), 0))}, {"in1", out(channel("R", k.in(), 1))}});
+      for (uint32_t n = 4; n <= lanes; n *= 2) s = k.op("pack", std::to_string(n) + " lanes", {{"in0", s}, {"in1", s}});
+      k.out(s);
+      break;
+    }
+    case LaneModule::Merge: {
+      Sig ear[2];
+      for (uint32_t i = 0; i < lanes; ++i) {
+        const Sig c = out(channel("lane " + std::to_string(i + 1), k.in(), i));
+        Sig& e = ear[i & 1u];
+        e = i < 2 ? c : k.op("add", i & 1u ? "R +" : "L +", {{"a", e}, {"b", c}});
+      }
+      if (lanes > 2) {  // (N = 2: × 1)
+        const Sig g = k.k(laneMergeGain(lanes));
+        ear[0] = k.op("mul", "L", {{"a", ear[0]}, {"b", g}});
+        ear[1] = k.op("mul", "R", {{"a", ear[1]}, {"b", g}});
+      }
+      k.out(k.op("pack", "stereo", {{"in0", ear[0]}, {"in1", ear[1]}}));
+      break;
+    }
+    case LaneModule::Unpack:
+      for (uint32_t i = 0; i < lanes; ++i)
+        r.lane.push_back(i < keep.size() ? keep[i] : channel(std::to_string(i + 1), k.in(), i));
+      break;
+    case LaneModule::Pack: {
+      // Each input's first channel (a stereo cable plugged in gives its left: the cable out is exactly N wide), packed
+      // pairwise up to the one lane cable.
+      std::vector<Sig> level;
+      for (uint32_t i = 0; i < lanes; ++i) {
+        r.lane.push_back(i < keep.size() ? keep[i] : k.b.atom("channel", std::to_string(i + 1)));
+        level.push_back(out(r.lane.back()));
+      }
+      for (uint32_t width = 2; level.size() > 1; width *= 2) {
+        std::vector<Sig> next;
+        for (size_t i = 0; i + 1 < level.size(); i += 2)
+          next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
+        level = std::move(next);
+      }
+      k.out(level.front());
+      break;
+    }
+    case LaneModule::None: break;
+  }
+  BlockSet set;
+  for (DevicePtr& d : k.b.set.devices) {
+    if (std::find(r.lane.begin(), r.lane.end(), d->id) == r.lane.end()) r.inner.push_back(d->id);
+    set.devices.push_back(std::move(d));
+  }
+  set.wires = std::move(k.b.set.wires);
+  std::sort(set.wires.begin(), set.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
+  if (roles != nullptr) *roles = std::move(r);
+  return set;
+}
+
+Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> laneBlocks) {
+  const bool jacks = kind == LaneModule::Unpack || kind == LaneModule::Pack;
+  Panel p;
+  auto chip = [&](float x, float y, float w) {
+    return element(kLaneChipElement, "lanecount", x, y, w, 14, settingBinding(group, std::string(kLaneCountSetting)));
+  };
+  const std::string name(laneModuleName(kind));
+  if (!jacks) {
+    p.width = 120.0f;
+    p.height = 46.0f;
+    p.elements.push_back(plate(p.width, p.height, 8.0));
+    p.elements.push_back(caption(2, 10, 7, 100, 12, name.c_str()));
+    p.elements.push_back(chip(10, 25, 100));
+    return p;
+  }
+  constexpr float kPitch = 17.0f, kRow = 24.0f;
+  constexpr uint32_t kPerRow = 8;
+  const uint32_t rows = (std::max(lanes, 1u) + kPerRow - 1) / kPerRow;
+  p.width = 16.0f + kPitch * kPerRow;
+  p.height = 30.0f + kRow * static_cast<float>(rows);
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  // The main jack (Unpack: the lane cable in, top left; Pack: the lane cable out, top right), the name, the chip.
+  const bool unpack = kind == LaneModule::Unpack;
+  const float jackX = unpack ? 8.0f : p.width - 18.0f;
+  p.elements.push_back(element(4, "jack", jackX, 7, 10, 10, unpack ? inputBinding(group) : signalBinding(group, "y")));
+  p.elements.push_back(caption(2, unpack ? 22.0f : 8.0f, 6, 44, 12, name.c_str()));
+  p.elements.push_back(chip(unpack ? p.width - 8.0f - 76.0f : 54.0f, 5, 76));
+  for (uint32_t i = 0; i < lanes && i < laneBlocks.size(); ++i) {
+    const float cx = 8.0f + kPitch * (static_cast<float>(i % kPerRow) + 0.5f);
+    const float cy = 36.0f + kRow * static_cast<float>(i / kPerRow);
+    p.elements.push_back(element(kLaneJackBase + i, "jack", cx - 5, cy - 5, 10, 10,
+                                 unpack ? signalBinding(laneBlocks[i], "out") : inputBinding(laneBlocks[i], "x")));
+    p.elements.push_back(
+        styled(caption(kLaneJackBase + kMaxLaneCount + i, cx - 8, cy + 6, 16, 9, std::to_string(i + 1).c_str()), {styleText("align", "centre")}));
+  }
+  return p;
+}
+
+BlockSet laneModuleBlocks(IdSource& ids, LaneModule kind, const LaneModuleOptions& o, LaneModuleRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  LaneModuleRoles r;
+  BlockSet inside = laneModuleInside(ids, kind, group, lanes, {}, &r);
+  DevicePtr g = groupDevice(group, o.inGroup, o.name.empty() ? std::string(laneModuleName(kind)) : o.name, o.active,
+                            laneModulePanel(kind, group, lanes, r.lane));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneModuleSetting), static_cast<double>(kind)});
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  BlockSet out;
+  out.devices.push_back(std::move(gd));
+  for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(inside.wires);
+  if (roles != nullptr) *roles = std::move(r);
+  return out;
+}
+
+std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* kind = loc.device->setting(kLaneModuleSetting);
+  const DeviceValue* count = loc.device->setting(kLaneCountSetting);
+  if (kind == nullptr || count == nullptr || !(kind->value >= 1.0 && kind->value <= 4.0) || kind->value != std::floor(kind->value))
+    return std::nullopt;
+  LaneModuleInfo info;
+  info.kind = static_cast<LaneModule>(static_cast<uint8_t>(kind->value));
+  info.lanes = count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  info.roles.group = group;
+  const std::vector<const Device*> members = groupMembers(loc.track->devices, group);
+  auto member = [&](DeviceId d) {
+    return std::any_of(members.begin(), members.end(), [&](const Device* m) { return m->id == d; });
+  };
+  // The lane blocks: what the panel's lane jacks name, lane 0 first, up to the first lane without one.
+  if (loc.device->hasPanel() && (info.kind == LaneModule::Unpack || info.kind == LaneModule::Pack))
+    for (uint32_t i = 0; i < kMaxLaneCount; ++i) {
+      const PanelElement* jack = nullptr;
+      for (const PanelElement& e : loc.device->panel->elements)
+        if (e.id == kLaneJackBase + i && e.kind == "jack") jack = &e;
+      const Binding* b = jack != nullptr ? jack->binding(0) : nullptr;
+      if (b == nullptr || !member(b->device) ||
+          std::find(info.roles.lane.begin(), info.roles.lane.end(), b->device) != info.roles.lane.end())
+        break;
+      info.roles.lane.push_back(b->device);
+    }
+  for (const Device* m : members)
+    if (std::find(info.roles.lane.begin(), info.roles.lane.end(), m->id) == info.roles.lane.end()) info.roles.inner.push_back(m->id);
+  return info;
+}
+
+// ---- FD.3: Spread (modules.h "Spread") ----------------------------------------------------------------------------------
+
+namespace {
+
+// tools/fixtures/spread_scatter.mjs (the rule: modules.h "Scatter"; tests/document/test_spread.cpp checks it).
+constexpr std::array<float, 2> kScatter2 = {{0.250000000f, 0.597213566f}};
+constexpr std::array<float, 4> kScatter4 = {{0.125000000f, 0.298606783f, 0.548606813f, 0.922213614f}};
+constexpr std::array<float, 8> kScatter8 = {{0.0625000000f, 0.211106792f, 0.274303406f, 0.399303406f, 0.586106777f, 0.649303377f,
+                                             0.774303377f, 0.899303377f}};
+constexpr std::array<float, 16> kScatter16 = {{0.0312500000f, 0.0746516958f, 0.137151703f, 0.199651703f, 0.281250000f, 0.324651688f,
+                                               0.410758495f, 0.449651688f, 0.512151718f, 0.574651718f, 0.641660213f, 0.699651718f,
+                                               0.797561884f, 0.860061884f, 0.887151718f, 0.973258495f}};
+
+// splitmix64's finaliser: a well-mixed 64-bit hash of x.
+constexpr uint64_t mix64(uint64_t x) noexcept {
+  x += 0x9E3779B97F4A7C15ull;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+  x = (x ^ (x >> 27)) * 0x94D2BB111EB27EB5ull;
+  return x ^ (x >> 31);
+}
+
+double spreadSetting(const Device& d, std::string_view name, double def) noexcept {
+  const DeviceValue* v = d.setting(name);
+  return v != nullptr ? v->value : def;
+}
+
+}  // namespace
+
+std::string_view spreadShapeName(SpreadShape s) noexcept {
+  switch (s) {
+    case SpreadShape::Even: return "Even";
+    case SpreadShape::Random: return "Random";
+    case SpreadShape::Scatter: return "Scatter";
+  }
+  return {};
+}
+
+std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed) {
+  std::vector<float> t;
+  if (!laneCountValid(lanes)) return t;
+  t.reserve(lanes);
+  switch (shape) {
+    case SpreadShape::Even:
+      for (uint32_t i = 0; i < lanes; ++i) t.push_back(static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1)));
+      break;
+    case SpreadShape::Random:
+      // 24 bits of a hash of (seed, lane): k / 2^24, exact in a float, in [0, 1).
+      for (uint32_t i = 0; i < lanes; ++i)
+        t.push_back(static_cast<float>(mix64((static_cast<uint64_t>(seed) << 32) | i) >> 40) * (1.0f / 16777216.0f));
+      break;
+    case SpreadShape::Scatter: {
+      const std::span<const float> table = lanes == 2   ? std::span<const float>(kScatter2)
+                                           : lanes == 4 ? std::span<const float>(kScatter4)
+                                           : lanes == 8 ? std::span<const float>(kScatter8)
+                                                        : std::span<const float>(kScatter16);
+      t.assign(table.begin(), table.end());
+      break;
+    }
+  }
+  return t;
+}
+
+SpreadRole spreadRole(const Device& d) noexcept {
+  const double v = settingOf(d, kSpreadRoleSetting);
+  return v == 1.0 ? SpreadRole::Min : v == 2.0 ? SpreadRole::Max : SpreadRole::None;
+}
+
+BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max, SpreadShape shape, uint32_t lanes, uint32_t seed,
+                      SpreadRoles* roles) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  Kit k(ids, group);
+  // The t_i (literals: an undriven constant lowers as its value), packed pairwise into the one lane cable.
+  std::vector<Sig> level;
+  for (const float t : spreadFractions(shape, lanes, seed)) level.push_back(k.k(static_cast<double>(t)));
+  for (uint32_t width = 2; level.size() > 1; width *= 2) {
+    std::vector<Sig> next;
+    for (size_t i = 0; i + 1 < level.size(); i += 2)
+      next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
+    level = std::move(next);
+  }
+  // value_i = Min + (Max − Min) · t_i: one lerp (graph/value_range.h: over a constant t in [0, 1] the hull of its ends).
+  const std::string y(kValueOutput);
+  const Sig out = k.op("lerp", "min .. max", {{"a", Sig{min, y}}, {"b", Sig{max, y}}, {"t", level.front()}});
+  k.out(out);
+  SpreadRoles r;
+  r.group = group, r.min = min, r.max = max, r.lerp = out.dev;
+  BlockSet set;
+  for (DevicePtr& d : k.b.set.devices) {
+    r.inner.push_back(d->id);
+    set.devices.push_back(std::move(d));
+  }
+  set.wires = std::move(k.b.set.wires);
+  std::sort(set.wires.begin(), set.wires.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
+  if (roles != nullptr) *roles = std::move(r);
+  return set;
+}
+
+Panel spreadPanel(DeviceId group, DeviceId min, DeviceId max) {
+  Panel p;
+  p.width = 168.0f;
+  p.height = 66.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 6, 60, 12, "Spread"));
+  p.elements.push_back(element(kLaneChipElement, "lanecount", p.width - 8.0f - 76.0f, 5, 76, 14,
+                               settingBinding(group, std::string(kLaneCountSetting))));
+  // The line: Min and Max (its handles), and the group's shape setting (what it reads the ticks by).
+  PanelElement line = element(kSpreadLineElement, "spread", 8, 22, p.width - 16.0f, 24, controlBinding(min, std::string(kValueParam)));
+  line.bindings.push_back(controlBinding(max, std::string(kValueParam)));
+  line.bindings.push_back(settingBinding(group, std::string(kSpreadShapeSetting)));
+  p.elements.push_back(std::move(line));
+  p.elements.push_back(element(kSpreadShapeElement, "spreadshape", 8, 48, p.width - 16.0f, 13,
+                               settingBinding(group, std::string(kSpreadShapeSetting))));
+  return p;
+}
+
+BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o, SpreadRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t seed = std::min(o.seed, kSpreadMaxSeed);
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  const dsp::Curve unit = linear(0.0, 1.0);
+  const Sig min = k.val("Min", o.minCurve ? *o.minCurve : unit, o.min);
+  const Sig max = k.val("Max", o.maxCurve ? *o.maxCurve : unit, o.max);
+  addRole(k, min, kSpreadRoleSetting, static_cast<double>(SpreadRole::Min));
+  addRole(k, max, kSpreadRoleSetting, static_cast<double>(SpreadRole::Max));
+  addRole(k, min, kValueRangedSetting, 1.0);
+  addRole(k, max, kValueRangedSetting, 1.0);
+  SpreadRoles r;
+  BlockSet inside = spreadInside(ids, group, min.dev, max.dev, o.shape, lanes, seed, &r);
+  DevicePtr g = groupDevice(group, o.inGroup, o.name.empty() ? std::string("Spread") : o.name, o.active, spreadPanel(group, min.dev, max.dev));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  gd->settings.push_back(DeviceValue{std::string(kSpreadShapeSetting), static_cast<double>(o.shape)});
+  gd->settings.push_back(DeviceValue{std::string(kSpreadSeedSetting), static_cast<double>(seed)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  BlockSet out;
+  out.devices.push_back(std::move(gd));
+  for (DevicePtr& d : k.b.set.devices) out.devices.push_back(std::move(d));  // Min, Max
+  for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(inside.wires);
+  if (roles != nullptr) *roles = std::move(r);
+  return out;
+}
+
+std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* shape = loc.device->setting(kSpreadShapeSetting);
+  if (shape == nullptr || !(shape->value >= 0.0 && shape->value <= 2.0) || shape->value != std::floor(shape->value)) return std::nullopt;
+  SpreadInfo info;
+  info.shape = static_cast<SpreadShape>(static_cast<uint8_t>(shape->value));
+  const double lanes = spreadSetting(*loc.device, kLaneCountSetting, 0.0), seed = spreadSetting(*loc.device, kSpreadSeedSetting, 0.0);
+  info.lanes = lanes >= 1.0 && lanes <= kMaxLaneCount ? static_cast<uint32_t>(lanes) : 0u;
+  info.seed = seed >= 0.0 && seed <= kSpreadMaxSeed ? static_cast<uint32_t>(seed) : 0u;
+  info.roles.group = group;
+  for (const Device* m : groupMembers(loc.track->devices, group)) {
+    if (m->group != group) continue;  // (direct members only)
+    const SpreadRole role = isValueDevice(*m) ? spreadRole(*m) : SpreadRole::None;
+    if (role == SpreadRole::Min && !info.roles.min.valid()) {
+      info.roles.min = m->id;
+    } else if (role == SpreadRole::Max && !info.roles.max.valid()) {
+      info.roles.max = m->id;
+    } else {
+      info.roles.inner.push_back(m->id);
+      if (isAtomDevice(*m) && atomDeviceName(*m) == "lerp") info.roles.lerp = m->id;
+    }
+  }
+  if (!info.roles.min.valid() || !info.roles.max.valid()) return std::nullopt;
+  return info;
+}
+
+// ---- FD.4: the Matrix (modules.h "the Matrix"; docs/plans/FD.md "FD.4") ------------------------------------------------
+
+namespace {
+
+constexpr double kQuarterTurn = std::numbers::pi / 4.0;  // Mix 1: 45°
+
+uint64_t matrixHash(uint64_t x) noexcept {  // splitmatrixHash's finaliser
+  x += 0x9E3779B97F4A7C15ull;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+  return x ^ (x >> 31);
+}
+
+// A block set's devices and wires moved out of a Kit (no group device), wires in id order.
+BlockSet insideOf(Kit& k) {
+  BlockSet set;
+  for (DevicePtr& d : k.b.set.devices) set.devices.push_back(std::move(d));
+  set.wires = std::move(k.b.set.wires);
+  std::sort(set.wires.begin(), set.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
+  return set;
+}
+
+// `level` packed pairwise into one cable (a power of two of them).
+Sig packed(Kit& k, std::vector<Sig> level) {
+  for (uint32_t width = 2; level.size() > 1; width *= 2) {
+    std::vector<Sig> next;
+    for (size_t i = 0; i + 1 < level.size(); i += 2)
+      next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
+    level = std::move(next);
+  }
+  return level.front();
+}
+
+const char* matrixStageName(MatrixRole role) noexcept {
+  return role == MatrixRole::MixStage ? "Mix" : role == MatrixRole::DelayStage ? "Delays" : "Guard";
+}
+
+}  // namespace
+
+MatrixRole matrixRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kMatrixRoleSetting);
+  if (v == nullptr || v->value < 1.0 || v->value > 6.0 || v->value != std::floor(v->value)) return MatrixRole::None;
+  return static_cast<MatrixRole>(static_cast<uint8_t>(v->value));
+}
+
+double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 1.0;
+  // The stage's permutation of the cells (Fisher–Yates on the hash stream of (N, stage)), then the lane's place in its
+  // cell: (cell + 1 − u) / N with u in [0, 1), so the value is in (cell / N, (cell + 1) / N] ⊂ (0, 1].
+  uint32_t cell[kMaxLaneCount];
+  for (uint32_t i = 0; i < lanes; ++i) cell[i] = i;
+  uint64_t s = matrixHash((static_cast<uint64_t>(lanes) << 32) | stage);
+  for (uint32_t i = lanes - 1; i > 0; --i) {
+    s = matrixHash(s);
+    std::swap(cell[i], cell[s % (i + 1)]);
+  }
+  const uint64_t r = matrixHash(s ^ (0x9E3779B97F4A7C15ull * (lane + 1)));
+  const double u = static_cast<double>(r >> 11) / 9007199254740992.0;
+  return (static_cast<double>(cell[lane]) + 1.0 - u) / static_cast<double>(lanes);
+}
+
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 0;
+  // The fraction lies in (cell / N, (cell + 1) / N].
+  const double c = std::ceil(matrixStageTime(lanes, stage, lane) * static_cast<double>(lanes)) - 1.0;
+  return static_cast<uint32_t>(std::clamp(c, 0.0, static_cast<double>(lanes - 1)));
+}
+
+std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  const double s = std::sin(mix * kQuarterTurn), c = std::sqrt(std::max(1.0 - s * s, 0.0));
+  std::vector<double> m(static_cast<size_t>(lanes) * lanes, 0.0);
+  for (uint32_t i = 0; i < lanes; ++i) m[static_cast<size_t>(i) * lanes + i] = 1.0;
+  for (uint32_t span = 1; span < lanes; span *= 2)
+    for (uint32_t i = 0; i < lanes; ++i) {
+      if ((i & span) != 0) continue;
+      double* a = &m[static_cast<size_t>(i) * lanes];
+      double* b = &m[static_cast<size_t>(i + span) * lanes];
+      for (uint32_t j = 0; j < lanes; ++j) {
+        const double x = a[j], y = b[j];
+        a[j] = c * x - s * y;
+        b[j] = s * x + c * y;
+      }
+    }
+  return m;
+}
+
+DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage) {
+  auto g = std::make_shared<Device>(*makeGroup(id));
+  g->name = role == MatrixRole::GuardStage ? std::string("Guard") : std::string(matrixStageName(role)) + " " + std::to_string(stage);
+  g->group = matrix;
+  // A name plate, so that the opened Matrix shows its stages as closed blocks (a group without a panel is drawn opened:
+  // 2·N·log2 N atoms per Mix).
+  Panel p;
+  p.width = 84.0f;
+  p.height = 28.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  p.elements.push_back(styled(caption(2, 6, 8, 72, 12, g->name.c_str()), {styleText("align", "centre")}));
+  g->panel = std::make_shared<const Panel>(std::move(p));
+  g->settings.push_back(DeviceValue{std::string(kMatrixRoleSetting), static_cast<double>(role)});
+  if (role != MatrixRole::GuardStage) g->settings.push_back(DeviceValue{std::string(kMatrixStageSetting), static_cast<double>(stage)});
+  std::sort(g->settings.begin(), g->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  return g;
+}
+
+BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, DeviceId mix) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  Kit k(ids, stageGroup);
+  // The rotation, once for every butterfly of the stage: s = sin(Mix · 45°), c = √(max(1 − s², 0)) (c² + s² = 1 whatever
+  // the sine's last bits; the max keeps a sine one ulp above 1 from a NaN), −s for the fused subtraction.
+  const Sig theta = k.op("mul", "angle = Mix · 45°", {{"a", Sig{mix, std::string(kValueOutput)}}, {"b", k.k(kQuarterTurn)}});
+  const Sig s = k.op("sin", "s", {{"x", theta}});
+  const Sig ns = k.op("neg", "-s", {{"x", s}});
+  const Sig c = k.op("sqrt", "c", {{"x", k.op("max", ">= 0", {{"a", k.op("muladd", "1 - s²", {{"a", ns}, {"b", s}, {"c", k.k(1.0)}})},
+                                                             {"b", k.k(0.0)}})}});
+  std::vector<Sig> x;
+  for (uint32_t i = 0; i < lanes; ++i) {
+    const DeviceId ch = k.block("channel", "lane " + std::to_string(i + 1), {{"x", k.in()}});
+    if (i != 0) k.setting(ch, "index", static_cast<double>(i));
+    x.push_back(Sig{ch, "out"});
+  }
+  // log2 N stages of butterflies on the pairs (i, i + span): a' = c·a − s·b, b' = s·a + c·b.
+  for (uint32_t span = 1; span < lanes; span *= 2)
+    for (uint32_t i = 0; i < lanes; ++i) {
+      if ((i & span) != 0) continue;
+      const Sig a = x[i], b = x[i + span];
+      const std::string pair = std::to_string(i + 1) + "·" + std::to_string(i + span + 1);
+      x[i] = k.op("muladd", pair + " a", {{"a", ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
+      x[i + span] = k.op("muladd", pair + " b", {{"a", s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
+    }
+  k.out(packed(k, std::move(x)));
+  return insideOf(k);
+}
+
+BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, uint32_t stage, DeviceId smear) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  stage = std::clamp<uint32_t>(stage, 1, kMaxMatrixStages - 1);
+  Kit k(ids, stageGroup);
+  // The lanes' fractions of the span (constants: literals), packed; × the span Smear · 2^(stage − 1).
+  // FD.6: plus (cell + 1) SAMPLES per lane (the lane's cell of the span, matrixStageCell: constants over `sr`, folded),
+  // read at whole samples (`delay_whole`): the lanes' rounded times rise by at least one sample from cell to cell, so
+  // they are ≥ 1 sample and distinct at every Smear and sample rate, down to Smear 0 (1, 2, … N samples).
+  std::vector<Sig> level, cells;
+  auto constant = [&](const char* format, double v) {
+    char label[32];
+    std::snprintf(label, sizeof label, format, v);
+    return Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)};
+  };
+  for (uint32_t i = 0; i < lanes; ++i) {
+    level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+    cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
+  }
+  const double scale = static_cast<double>(1u << (stage - 1));
+  Sig span{smear, std::string(kValueOutput)};
+  if (stage > 1) span = k.op("mul", "span = Smear · " + std::to_string(1u << (stage - 1)), {{"a", span}, {"b", k.k(scale)}});
+  const Sig offset = k.op("div", "samples", {{"a", packed(k, std::move(cells))}, {"b", Sig{k.b.atom("sr", "sample rate"), "out"}}});
+  const Sig time = k.op("muladd", "times", {{"a", packed(k, std::move(level))}, {"b", span}, {"c", offset}});
+  const DeviceId d = k.block("delay_whole", "delays", {{"x", k.in()}, {"time", time}});
+  k.setting(d, "max", kMatrixSmearMaxSeconds * scale + kMatrixStageSlackSeconds);
+  k.out(Sig{d, "out"});
+  return insideOf(k);
+}
+
+BlockSet matrixGuardInside(IdSource& ids, DeviceId stageGroup, bool on, DeviceId* guardSwitch) {
+  Kit k(ids, stageGroup);
+  const Sig sw{k.b.value("Guard", stepped(2.0), on ? 1.0 : 0.0), std::string(kValueOutput)};
+  k.setting(sw.dev, std::string(kMatrixRoleSetting), static_cast<double>(MatrixRole::Guard));
+  // A mux on the literal switch (lower.h "Structural value blocks"): off, the cable passes and nothing is scheduled.
+  k.out(k.op("mux", "Guard on", {{"index", sw}, {"in0", k.in()}, {"in1", softClip(k, k.in())}}));
+  if (guardSwitch != nullptr) *guardSwitch = sw.dev;
+  return insideOf(k);
+}
+
+Panel matrixPanel(const MatrixRoles& r) {
+  Panel p;
+  p.width = 176.0f;
+  p.height = 90.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 7, 60, 12, "Matrix"));
+  p.elements.push_back(element(kLaneChipElement, "lanecount", 68, 5, 100, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
+  const std::string y(kValueOutput);
+  p.elements.push_back(control(4, "knob", 8, 26, 52, 58, Sig{r.mix, y}));
+  p.elements.push_back(shownWhen(control(5, "knob", 62, 26, 52, 58, Sig{r.smear, y}), kMatrixStagesElement, {2.0, 3.0, 4.0}));
+  PanelElement cap = caption(6, 120, 26, 48, 10, "Stages");
+  cap.setField(styleNumber("size", 7.5));
+  p.elements.push_back(std::move(cap));
+  p.elements.push_back(element(kMatrixStagesElement, "stagecount", 120, 38, 48, 14, settingBinding(r.group, std::string(kMatrixStagesSetting))));
+  p.elements.push_back(button(control(8, "toggle", 120, 62, 48, 16, Sig{r.guard, y}), "Guard"));
+  return p;
+}
+
+BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o, MatrixRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t stages = std::clamp<uint32_t>(o.stages, 1, kMaxMatrixStages);
+  MatrixRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, r.group);
+  const Sig mix = k.val("Mix", linear(0.0, 1.0), std::clamp(o.mix, 0.0, 1.0));
+  const dsp::Curve smearCurve =
+      withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kMatrixSmearMaxSeconds, std::log2(81.0)), dsp::CurveUnit::Seconds);
+  const Sig smear = k.val("Smear", smearCurve, std::clamp(o.smearSeconds, 0.0, kMatrixSmearMaxSeconds));
+  k.setting(mix.dev, std::string(kMatrixRoleSetting), static_cast<double>(MatrixRole::Mix));
+  k.setting(smear.dev, std::string(kMatrixRoleSetting), static_cast<double>(MatrixRole::Smear));
+  r.mix = mix.dev, r.smear = smear.dev;
+  auto take = [&](BlockSet set) {
+    for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
+    for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
+  };
+  auto stageGroup = [&](MatrixRole role, uint32_t stage) {
+    const DeviceId g = ids.device();
+    k.b.set.devices.push_back(matrixStageGroup(g, r.group, role, stage));
+    return g;
+  };
+  const std::string main(kMainPort);
+  Sig at = k.in();
+  for (uint32_t s = 1; s <= stages; ++s) {
+    if (s > 1) {
+      const DeviceId d = stageGroup(MatrixRole::DelayStage, s - 1);
+      take(matrixDelayInside(ids, d, lanes, s - 1, r.smear));
+      k.b.wire(at.dev, at.port, d, kMainPort);
+      at = Sig{d, main};
+      r.delayStage.push_back(d);
+    }
+    const DeviceId m = stageGroup(MatrixRole::MixStage, s);
+    take(matrixMixInside(ids, m, lanes, r.mix));
+    k.b.wire(at.dev, at.port, m, kMainPort);
+    at = Sig{m, main};
+    r.mixStage.push_back(m);
+  }
+  r.guardGroup = stageGroup(MatrixRole::GuardStage, 0);
+  take(matrixGuardInside(ids, r.guardGroup, o.guard, &r.guard));
+  k.b.wire(at.dev, at.port, r.guardGroup, kMainPort);
+  k.out(Sig{r.guardGroup, main});
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Matrix") : o.name, o.active, matrixPanel(r));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  gd->settings.push_back(DeviceValue{std::string(kMatrixStagesSetting), static_cast<double>(stages)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  if (roles != nullptr) *roles = r;
+  return k.finish(std::move(gd));
+}
+
+std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* stages = loc.device->setting(kMatrixStagesSetting);
+  const DeviceValue* count = loc.device->setting(kLaneCountSetting);
+  if (stages == nullptr || count == nullptr || !(stages->value >= 1.0 && stages->value <= kMaxMatrixStages) ||
+      stages->value != std::floor(stages->value))
+    return std::nullopt;
+  MatrixInfo info;
+  info.stages = static_cast<uint32_t>(stages->value);
+  info.lanes = count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  MatrixRoles& r = info.roles;
+  r.group = group;
+  r.mixStage.assign(info.stages, DeviceId{});
+  r.delayStage.assign(info.stages - 1, DeviceId{});
+  const std::vector<DevicePtr>& list = loc.track->devices;
+  for (const Device* d : groupMembers(list, group)) {
+    const MatrixRole role = matrixRole(*d);
+    const DeviceValue* at = d->setting(kMatrixStageSetting);
+    const uint32_t n = at != nullptr && at->value >= 1.0 && at->value <= kMaxMatrixStages ? static_cast<uint32_t>(at->value) : 0u;
+    if (isValueDevice(*d)) {
+      if (role == MatrixRole::Mix && !r.mix.valid()) r.mix = d->id;
+      if (role == MatrixRole::Smear && !r.smear.valid()) r.smear = d->id;
+    } else if (isGroupDevice(*d)) {
+      if (role == MatrixRole::MixStage && n >= 1 && n <= r.mixStage.size() && !r.mixStage[n - 1].valid()) r.mixStage[n - 1] = d->id;
+      if (role == MatrixRole::DelayStage && n >= 1 && n <= r.delayStage.size() && !r.delayStage[n - 1].valid()) r.delayStage[n - 1] = d->id;
+      if (role == MatrixRole::GuardStage && !r.guardGroup.valid()) {
+        r.guardGroup = d->id;
+        for (const Device* x : groupMembers(list, d->id))
+          if (isValueDevice(*x) && matrixRole(*x) == MatrixRole::Guard && !r.guard.valid()) r.guard = x->id;
+      }
+    }
+  }
+  auto all = [](const std::vector<DeviceId>& v) { return std::all_of(v.begin(), v.end(), [](DeviceId d) { return d.valid(); }); };
+  info.complete = laneCountValid(info.lanes) && r.mix.valid() && r.smear.valid() && r.guardGroup.valid() && r.guard.valid() &&
+                  all(r.mixStage) && all(r.delayStage);
+  return info;
+}
+
+// ---- FD.6: the Reverb (modules.h "the Reverb"; docs/plans/FD.md "FD.6") ------------------------------------------------
+
+namespace {
+
+// Starting values, from the literature and to be set by ear (docs/REVIEW.md FD.6): delay lengths of tens of ms spread
+// over a ratio of 2.5 … 3.5 with no simple ratios between them (Schroeder 1962: 30 … 45 ms mutually prime combs; Jot &
+// Chaigne 1991: an FDN's total delay ≥ 0.15 · T60 for a dense modal tail — 8 lanes: Room 0.22 s, Hall 0.56 s, Plate
+// 0.26 s), frequency-dependent decay by an absorption filter per line (Jot), a diffuser before the tank (Dattorro 1997;
+// Luff, "Let's Write a Reverb", ADC 2021), slow modulation of well under a millisecond (Dattorro: ± 16 samples at about
+// 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
+constexpr ReverbPresetValues kReverbPresets[] = {
+    //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
+    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
+    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
+};
+
+}  // namespace
+
+const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept {
+  const auto i = static_cast<uint32_t>(p);
+  return kReverbPresets[i >= 1 && i <= std::size(kReverbPresets) ? i - 1 : 1];
+}
+
+ReverbRole reverbRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kReverbRoleSetting);
+  if (v == nullptr || v->value < 1.0 || v->value > 6.0 || v->value != std::floor(v->value)) return ReverbRole::None;
+  return static_cast<ReverbRole>(static_cast<uint8_t>(v->value));
+}
+
+dsp::Curve reverbCurve(ReverbRole role) {
+  switch (role) {
+    case ReverbRole::Size: return octave(kReverbSizeMin, kReverbSizeMax, dsp::CurveUnit::Seconds);
+    case ReverbRole::Decay: return octave(kReverbDecayMin, kReverbDecayMax, dsp::CurveUnit::Seconds);
+    case ReverbRole::Predelay:
+      return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kReverbPredelayMax, std::log2(81.0)), dsp::CurveUnit::Seconds);
+    case ReverbRole::Damp:
+    case ReverbRole::Mod:
+    case ReverbRole::Mix:
+    case ReverbRole::None: break;
+  }
+  return linear(0.0, 1.0, dsp::CurveUnit::Percent);
+}
+
+Panel reverbPanel(const ReverbRoles& r) {
+  Panel p;
+  p.width = 332.0f;
+  p.height = 92.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 7, 56, 12, "Reverb"));
+  p.elements.push_back(element(kReverbPresetElement, "reverbpreset", 70, 5, 138, 14, settingBinding(r.group, std::string(kReverbPresetSetting))));
+  p.elements.push_back(element(kLaneChipElement, "lanecount", 224, 5, 98, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
+  const std::string y(kValueOutput);
+  const DeviceId knobs[] = {r.size, r.decay, r.damp, r.mod, r.predelay, r.mix};
+  for (uint32_t i = 0; i < std::size(knobs); ++i)
+    p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
+  return p;
+}
+
+BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const auto presetIndex = static_cast<uint32_t>(o.preset);
+  const ReverbPreset preset = presetIndex >= 1 && presetIndex <= std::size(kReverbPresets) ? o.preset : ReverbPreset::Hall;
+  const ReverbPresetValues& pv = reverbPreset(preset);
+  ReverbRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, r.group);
+  auto knob = [&](const char* name, ReverbRole role, double value) {
+    const Sig s = k.val(name, reverbCurve(role), value);
+    addRole(k, s, kReverbRoleSetting, static_cast<double>(role));
+    return s;
+  };
+  const Sig size = knob("Size", ReverbRole::Size, pv.size), decay = knob("Decay", ReverbRole::Decay, pv.decay);
+  const Sig damp = knob("Damp", ReverbRole::Damp, pv.damp), mod = knob("Mod", ReverbRole::Mod, pv.mod);
+  const Sig predelay = knob("Predelay", ReverbRole::Predelay, pv.predelay), mix = knob("Mix", ReverbRole::Mix, pv.mix);
+  r.size = size.dev, r.decay = decay.dev, r.damp = damp.dev, r.mod = mod.dev, r.predelay = predelay.dev, r.mix = mix.dev;
+  auto take = [&](BlockSet set) {
+    for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
+    for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
+  };
+  const std::string main(kMainPort);
+  auto cable = [&](const Sig& from, DeviceId to, std::string_view param) { k.b.wire(from.dev, from.port, to, param); };
+
+  // In → Predelay (a jump of the time crossfades, as the Delay Tap's) → headroom → Lanes → Diffusion.
+  const DeviceId pre = k.block("delay_fade", "Predelay", {{"x", k.in()}, {"time", predelay}, {"crossfade", k.k(1.0)}});
+  k.setting(pre, "max", kReverbPredelayMax);
+  k.setting(pre, "fade", kDelayTapFadeSeconds);
+  const Sig quiet = k.op("mul", "headroom", {{"a", Sig{pre, "out"}}, {"b", k.k(kReverbInputGain)}});
+  LaneModuleOptions lo;
+  lo.inGroup = r.group;
+  lo.lanes = lanes;
+  LaneModuleRoles fan;
+  take(laneModuleBlocks(ids, LaneModule::Lanes, lo, &fan));
+  r.lanes = fan.group;
+  cable(quiet, r.lanes, kMainPort);
+  MatrixOptions dm;
+  dm.inGroup = r.group;
+  dm.name = "Diffusion";
+  dm.lanes = lanes;
+  dm.stages = pv.diffusionStages;
+  dm.smearSeconds = pv.diffusionSmear;
+  dm.guard = false;
+  MatrixRoles diffusion;
+  take(matrixBlocks(ids, dm, &diffusion));
+  r.diffusion = diffusion.group;
+  cable(Sig{r.lanes, main}, r.diffusion, kMainPort);
+  const DeviceId sum = k.b.atom("add", "+ feedback");
+  cable(Sig{r.diffusion, main}, sum, "a");
+
+  // The lanes' times: Size · the Scatter's ratios, not below 10 ms, on whole samples.
+  SpreadOptions so;
+  so.inGroup = r.group;
+  so.name = "Scatter";
+  so.lanes = lanes;
+  so.shape = SpreadShape::Scatter;
+  so.min = 1.0;
+  so.max = pv.ratio;
+  so.minCurve = linear(1.0, 2.0);
+  so.maxCurve = linear(1.5, kReverbRatioMax);
+  SpreadRoles scatter;
+  take(spreadBlocks(ids, so, &scatter));
+  r.scatter = scatter.group;
+  const Sig rate{k.b.atom("sr", "sample rate"), "out"};
+  const Sig base = k.op("max", ">= 10 ms", {{"a", k.op("mul", "Size · ratio", {{"a", size}, {"b", Sig{r.scatter, main}}})}, {"b", k.k(kReverbMinTime)}});
+  const Sig samples = k.op("floor", "whole samples", {{"x", k.op("muladd", "· sr + 0.5", {{"a", base}, {"b", rate}, {"c", k.k(0.5)}})}});
+  const Sig whole = k.op("div", "/ sr", {{"a", samples}, {"b", rate}});
+
+  // Mod: one slow phasor, a phase per lane (the Phases Spread), a sine each; never below 8 ms (the loop's sub-block).
+  const Sig modRate = k.val("Mod Rate", octave(0.05, 8.0, dsp::CurveUnit::Hz), pv.modHz);
+  SpreadOptions po;
+  po.inGroup = r.group;
+  po.name = "Phases";
+  po.lanes = lanes;
+  po.shape = SpreadShape::Random;
+  po.seed = pv.phaseSeed;
+  SpreadRoles phases;
+  take(spreadBlocks(ids, po, &phases));
+  r.phases = phases.group;
+  const Sig phase = k.op("add", "+ phase", {{"a", k.op("phasor", "lfo phase", {{"hz", modRate}})}, {"b", Sig{r.phases, main}}});
+  const Sig lfo = k.op("sine", "lfo", {{"phase", phase}});
+  const Sig depth = k.op("mul", "Mod · 2 ms", {{"a", mod}, {"b", k.k(kReverbModMax)}});
+  const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
+
+  // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
+  double meanFraction = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  const double stage = pv.loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
+  const Sig trip = k.op("add", "+ the Mix stage", {{"a", whole}, {"b", k.k(stage)}});
+  const Sig a = k.op("div", "/ Decay", {{"a", k.op("mul", "· -3 ln 10", {{"a", trip}, {"b", k.k(-3.0 * std::numbers::ln10)}})}, {"b", decay}});
+  const Sig gain = k.op("exp", "decay gain", {{"x", a}});
+  const Sig faster = k.op("mul", "Damp · 7", {{"a", damp}, {"b", k.k(kReverbDampMax)}});
+  const Sig shelf = k.op("exp", "shelf gain", {{"x", k.op("mul", "· Damp", {{"a", a}, {"b", faster}})}});
+
+  // The loop: (+) → Tank → Damping → Matrix → × decay → (+).
+  r.tank = k.block("delay_cubic", "Tank", {{"x", Sig{sum, "out"}}, {"time", time}});
+  k.setting(r.tank, "max", kReverbSizeMax * kReverbRatioMax + kReverbModMax + 0.01);
+  const Sig dampHz = k.val("Damp Freq", octave(500.0, 16000.0, dsp::CurveUnit::Hz), pv.dampHz);
+  r.damping = k.block("svf", "Damping", {{"x", Sig{r.tank, "out"}}, {"cutoff", dampHz}, {"q", k.k(0.5)}, {"gain", shelf}});
+  k.setting(r.damping, "mode", 6.0);  // high shelf
+  MatrixOptions lm;
+  lm.inGroup = r.group;
+  lm.name = "Matrix";
+  lm.lanes = lanes;
+  lm.stages = 2;
+  lm.smearSeconds = pv.loopSmear;
+  MatrixRoles loop;
+  take(matrixBlocks(ids, lm, &loop));
+  r.matrix = loop.group;
+  cable(Sig{r.damping, "out"}, r.matrix, kMainPort);
+  cable(k.op("mul", "x decay", {{"a", Sig{r.matrix, main}}, {"b", gain}}), sum, "b");
+
+  // Out: the loop's sum (the diffused input and the tail), merged, against the dry input.
+  LaneModuleRoles merge;
+  take(laneModuleBlocks(ids, LaneModule::Merge, lo, &merge));
+  r.merge = merge.group;
+  cable(Sig{sum, "out"}, r.merge, kMainPort);
+  const Sig wet = k.op("mul", "wet level", {{"a", Sig{r.merge, main}}, {"b", k.k(kReverbWetGain)}});
+  const DeviceId mixer = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - in", {{"a", wet}, {"b", k.in()}})}, {"g", mix}});
+  k.setting(mixer, "start", 1.0);
+  k.out(Sig{mixer, "out"});
+
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Reverb") : o.name, o.active, reverbPanel(r));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  gd->settings.push_back(DeviceValue{std::string(kReverbPresetSetting), static_cast<double>(preset)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  if (roles != nullptr) *roles = r;
+  return k.finish(std::move(gd));
+}
+
+std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* preset = loc.device->setting(kReverbPresetSetting);
+  if (preset == nullptr || !(preset->value >= 1.0 && preset->value <= 3.0) || preset->value != std::floor(preset->value)) return std::nullopt;
+  ReverbInfo info;
+  info.preset = static_cast<ReverbPreset>(static_cast<uint8_t>(preset->value));
+  const DeviceValue* count = loc.device->setting(kLaneCountSetting);
+  info.lanes = count != nullptr && count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  ReverbRoles& r = info.roles;
+  r.group = group;
+  for (const Device* d : groupMembers(loc.track->devices, group)) {
+    if (d->group != group || !isValueDevice(*d)) continue;  // (direct members only)
+    DeviceId* slot = nullptr;
+    switch (reverbRole(*d)) {
+      case ReverbRole::Size: slot = &r.size; break;
+      case ReverbRole::Decay: slot = &r.decay; break;
+      case ReverbRole::Damp: slot = &r.damp; break;
+      case ReverbRole::Mod: slot = &r.mod; break;
+      case ReverbRole::Predelay: slot = &r.predelay; break;
+      case ReverbRole::Mix: slot = &r.mix; break;
+      case ReverbRole::None: break;
+    }
+    if (slot != nullptr && !slot->valid()) *slot = d->id;
+  }
+  info.complete = r.size.valid() && r.decay.valid() && r.damp.valid() && r.mod.valid() && r.predelay.valid() && r.mix.valid();
+  return info;
 }
 
 }  // namespace pq::doc

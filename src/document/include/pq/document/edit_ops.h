@@ -1080,4 +1080,61 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // blocks. The same op again rebuilds it (a hand-edited circuit restored).
 EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string_view key);
 
+// ---- FD.2: lane cables (pq/document/modules.h "lane cables"; docs/plans/FD.md) -------------------------------------
+// The lane count of lane module `module` (a Lanes, Merge, Unpack or Pack group: laneModuleInfo) set to `lanes` (2, 4,
+// 8, 16): its inside rebuilt for that N (laneModuleInside), kLaneCountSetting and its panel set — one undo step, a
+// structural change (one recompile). Unpack's / Pack's lane blocks of the lanes that stay are kept, so the cables on
+// their jacks stay; the cables of the lanes that go go with them. The cables on the module's own In and Out stay.
+// The same N again rebuilds it (a hand-edited inside restored). Edit::devices: the new blocks.
+// FD.3: on a Spread (below) it is setSpread with that N.
+EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
+// FD.5 (pq/document/lanes.h "Lane mask"): the lane mask of `module` (a group or an atom block) set to the off bits
+// `off` (bit i: lane i is not processed; 0: every lane — the setting is removed). One command, Structural (one
+// recompile; the lanes that stay processed keep their state: lower.h "Lane mask"). Nothing when it is `off` already.
+EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off);
+
+// ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
+// What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …
+// kSpreadMaxSeed); nullopt: as it is. One undo step, a structural change (one recompile): the constants, the packs and
+// the lerp rebuilt (spreadInside) for the new values, the settings set. Min and Max, the cables into them and every
+// cable from the module's output stay; its panel is unchanged. With nothing to change it rebuilds the inside as it is
+// (a hand-edited inside restored). Edit::devices: the new blocks.
+// ops::addWire (connect, connectWire): a cable from a Spread's output into a target whose signal meets a lane cable of
+// N lanes (lanes.h laneWidthAhead) also sets the Spread to N, in the same step.
+struct SpreadChange {
+  std::optional<uint32_t> lanes;
+  std::optional<SpreadShape> shape;
+  std::optional<uint32_t> seed;
+};
+EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const SpreadChange& change);
+// ---- FD.4: the Matrix (pq/document/modules.h "the Matrix"; docs/plans/FD.md "FD.4"; QUESTIONS Q?-FD.4-a) -------------
+// setLaneCount on a Matrix group (matrixInfo) sets its N; setMatrixStages its stage count (1 … 4). One undo step each,
+// structural (one recompile). What they keep, so that what the user patched inside survives:
+//   - the Mix and Smear blocks (values, automation, cables), the Guard group, and every stage group that stays — so the
+//     cables between the stage groups and any module cabled in between them stay;
+//   - N: only the INSIDE of each "Mix k" / "Delays k" group is rebuilt (an edit inside one of those is lost);
+//   - more stages: "Delays S", "Mix S + 1" … are added after the last Mix, and every cable that left its main output
+//     leaves the new last Mix instead;
+//   - fewer stages: the stage groups past the new last Mix go with what is inside them and their cables; whatever fed
+//     the first removed Delays is cabled to whatever the removed last Mix fed (a module that sat between two removed
+//     stages stays in the Matrix, uncabled on those sides).
+// When the chain is no longer all there (a stage group, a control or the Guard was deleted), or the same N / stage
+// count is asked again, the WHOLE inside is rebuilt: everything in the Matrix but its Mix and Smear blocks is replaced
+// (the Guard switch keeps its state). The cables on the Matrix's own In and Out always stay. Edit::devices: the new
+// blocks.
+EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uint32_t stages);
+// ---- FD.6: the Reverb (pq/document/modules.h "the Reverb"; docs/plans/FD.md "FD.6"; QUESTIONS Q?-FD.6-a) -------------
+// Another preset (Room / Hall / Plate) and / or lane count for Reverb group `reverb` (reverbInfo): one undo step,
+// structural (one recompile). The INSIDE is rebuilt from reverbBlocks for that preset and N — whatever the user patched
+// inside is replaced (undo brings it back) — except the six panel knobs' value blocks that are still there: they keep
+// their ids, so automation and cables on them stay. A preset CHANGE sets Size, Decay, Damp, Mod and Predelay to the
+// preset's values and leaves Mix; an N change (also ops::setLaneCount on a Reverb) or the same preset again leaves every
+// knob where it is (the same preset again: the hand-edited inside restored). The cables on the Reverb's own In and Out
+// stay. Edit::devices: the new blocks.
+struct ReverbChange {
+  std::optional<ReverbPreset> preset;
+  std::optional<uint32_t> lanes;
+};
+EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const ReverbChange& change);
+
 }  // namespace pq::doc::ops

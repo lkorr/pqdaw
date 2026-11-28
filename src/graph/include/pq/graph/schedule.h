@@ -9,11 +9,15 @@
 //    its unknowns (the solution depends on the equations). Edges into DELAYED inputs (PortSpec::delayed: z1.x,
 //    delay*.x, phasor.hz, sine_hz.hz, sample_read rate) are marked.
 // 2. Tarjan SCCs. A strongly connected component with more than one node (or a self-loop) is feedback. Inside it:
-//    - edges into z1.x / delay*.x are CUT: the node becomes a split pair (z1:read … z1:write, delay*:read …
+//    - edges into z1.x / delay*.x can be CUT: the node becomes a split pair (z1:read … z1:write, delay*:read …
 //      delay:write, pq/dsp/atoms.h); the read runs where the node would, the write at the end of the iteration.
-//      Exception (T1b.3): when cutting the delay lines alone already leaves the SCC acyclic (and it has no solve
-//      block), its z1s are not split: they run as ordinary kernels inside the loop, so a loop whose every cycle
-//      passes through a delay line keeps its sub-blocks (e.g. an FIR of z1 taps inside a comb's feedback);
+//      WHICH are cut (FD.1): every cycle needs a cut, and the loop's sub-block is the smallest guaranteed tap age
+//      among its cut delay lines, so with T the largest age such that cutting every delay line of age ≥ T leaves the
+//      SCC acyclic, exactly those are cut. Delay lines shorter than T and the z1s are not split: they run as ordinary
+//      fused kernels inside the loop, in dependency order (an FDN whose main taps are tens of milliseconds and whose
+//      diffuser stages are a few samples runs in sub-blocks of its shortest MAIN tap; T1b.3: an FIR of z1 taps
+//      inside a comb's feedback keeps the comb's sub-blocks). When the delay lines alone cannot break every cycle
+//      (a z1 on a cycle of its own), or the SCC holds a solve block, everything is cut and the loop runs per sample;
 //    - what is left without the solve edges must be acyclic. Otherwise the cycle has no delay: an error (text,
 //      located at a node of the cycle) or, with ScheduleOptions::visualMode, a z1 is inserted on one of its wires
 //      and a warning is recorded (Schedule::warnings, insertedDelays). A cycle whose only delay is a delayed input
@@ -37,15 +41,22 @@
 //                 are 8-float patterns, kernel.h), then
 //      Block    — acyclic audio ops, block-wise, and
 //      Loop     — feedback SCCs and audio-rate solve blocks: for (t = 0; t < frames; t += subBlock) run the region's
-//                 ops on frames t … t + subBlock − 1. subBlock = 1 (per sample) unless every cut in the loop is a
-//                 delay line whose delay has a constant lower bound D, in which case subBlock = the smallest whole
-//                 number of samples that every tap is old (linear ⌊D⌋, cubic ⌊D⌋ − 1, allpass ⌊D − 0.5⌋): a 250 ms
-//                 echo then runs in sub-blocks of 12000 frames, i.e. block-wise. Lower bounds are evaluated in
-//                 float32 with the runtime's operations (a double bound can round above the runtime value and
-//                 make the tap read an unwritten frame). Lower bounds come from literals,
-//                 `sr`, products/sums of non-negative bounds, max, x − literal (T1b.3) and, with
-//                 ScheduleOptions::trustParamRanges, the
-//                 declared range minimum of a param (the engine must clamp params to their ranges).
+//                 ops on frames t … t + subBlock − 1. subBlock = 1 (per sample) with a cut z1 or a solve; else the
+//                 smallest guaranteed age of the taps its cut delay lines read: with D a lower bound of a delay
+//                 line's time in samples, linear ⌊D⌋, cubic ⌊D⌋ − 1, allpass ⌊D − 0.5⌋ (each at least 1: no bound is
+//                 per sample). A 250 ms echo then runs in sub-blocks of 12000 frames, i.e. block-wise.
+//                 FD.1: D is the low end of the time's value range (pq/graph/value_range.h), an interval analysis
+//                 of the expression that feeds the time input: literals, `sr`, a param's declared range (with
+//                 ScheduleOptions::trustParamRanges: the engine must clamp params to their ranges), add / sub / mul /
+//                 div / neg / abs / min / max / clip / muladd / lerp / select, the bounded sources (phasor, sine,
+//                 sine_hz, noise, noise_step, tanh, sin), per channel through pack / channel (a pack of N times is N
+//                 bounds, the loop takes the smallest). Evaluated in float32 with the runtime's operations, never
+//                 optimistic (a double bound can round above the runtime value and make the tap read a frame the
+//                 sub-block has not written yet). What has no compile-time range has no compile-time bound: an
+//                 engine source (transport.bpm), a `curve` (its range is run-time data), a range that reaches 0 —
+//                 so a time knob that goes down to 0 s (the Delay Tap's) cannot sub-block its loop on this analysis,
+//                 whatever its current value. FD.1b: such a loop's sub-block is found while it runs instead
+//                 ("Run-time bounds" below).
 //    Order. Within a stage and class, ready SCCs are taken depth-first (most recently readied first), so a value is
 //    read soon after it is written and few buffers are live; consecutive loops with the same subBlock share one
 //    region. OP.5: between a ready item that generated code runs inline, frame by frame (dsp::inlineForm: a
@@ -57,6 +68,15 @@
 //    one loop over frames, where the recursions overlap in the out-of-order window instead of each loop waiting on
 //    its own recurrence (pq/jit/codegen.h, chains). Only the order of independent items changes: every op computes
 //    what it computed, on both backends. The rule is a property of the graph and of the atoms, not of a device.
+//    FD.6, FREE-RUNNING items: a Block / Loop item of a global stage that reads no signal source (a root input, an
+//    engine audio input, a voice reducer — what a sleep segment assumes silent), directly or through any of its
+//    inputs: an LFO's phasor and what is computed from it, a noise source. A stateful one never sleeps (its state
+//    moves in silence), and a region that does not sleep takes along everything in it — and then whatever reads
+//    that region's delay lines (a reverb's loop behind an input path that shared a region with its modulation LFO).
+//    So in a stage that has a stateful free-running item AND items that read a signal, the free-running items are
+//    taken first (after the Control items: all their drivers are free-running, Control or of an earlier stage) and
+//    get regions of their own; the rest of the stage can then sleep ("Sleep plan" below). A stage without that mix
+//    is ordered as before. Again only the order of independent items changes.
 //    Solve blocks of param/const rate are solved once per block inside the Control region.
 // 5. Buffers. Every op output is a virtual value; values get physical buffers by interval reuse (linear scan in op
 //    order, LIFO free lists per class: 8-float pattern, block × 1 lane, block × 8 lanes). Element-wise ops
@@ -79,14 +99,22 @@
 //    offset; new entries fill holes first-fit, then append. So T1.9's state transfer is a copy of identical ranges
 //    (coalesced into a few memcpys), and an unchanged node's state never moves. When the holes make an arena more
 //    than twice its live size (+ 4 KiB), it is laid out afresh (StateLayout::compacted; transfer by key still works).
+// LIVE CHANNELS (FD.5): a kernel node is emitted as one op per channel, and op (n, ch) reads channel ch of each input
+//    (the one channel of a mono input); pack / channel are aliases. So the channels of a wide signal are independent
+//    through element-wise code, and a channel of a node that nothing reads — no `out`, `export`, send, tap, probe,
+//    reducer or solve block, directly or through other ops, feedback loops included — gets NO op and NO state entry
+//    (the lowering's lane mask, lower.h "Lane mask": the lanes a module does not process are not computed inside it).
+//    The channels that stay keep their index, so their state keeps its (key, channel) and transfers as before. A node
+//    with no channel read at all is emitted whole (optimise() removes those; unoptimised patches schedule as before).
+//    Cost: one worklist pass over (node, channel) pairs, skipped when no op node is wider than one channel.
 //
 // ---- How a backend runs a Schedule (T1.7 interpreter, T1b JIT) -------------------------------------------------
 //   for each stage: if global, run its regions once; if voice, for each active voice group g run its regions with
 //   the group's voice state (voice arena base + g · voiceStride), externals and per-group buffers. Before the group
 //   loop, every Reduce op's output is initialised (sum: 0, highest: −inf …); each group's run combines into it.
 //   Region: Control → each op with frames = 1, lanes = 8; Block → each op with the block's frames; Loop → slices of
-//   subBlock frames (Blk operands offset by t · lanes floats, Spl operands not offset); split writes come last in a
-//   loop's op list. TMM.6: a Block / Loop region with factor n runs everything above on frames · n (an oversample
+//   subBlock frames (Blk operands offset by t · lanes floats, Spl operands not offset; FD.1b, Region::numBounds > 0:
+//   of the frames its bounds give, "Run-time bounds" below); split writes come last in a loop's op list. TMM.6: a Block / Loop region with factor n runs everything above on frames · n (an oversample
 //   region's ops at n·sr; its rate converters read or write the base-rate side, pq/dsp/oversample.h). A SolveBlock inside a region: per frame (Loop) or once (Control) run Newton `iterations` times
 //   on its unknowns: write the guess into each unknown's value, run the body ops, residual_i = lhs_i − rhs_i, solve
 //   J·Δ = residual (J by finite differences or forward AD: a backend choice) and update; then run the body once more
@@ -98,6 +126,49 @@
 //   patterns for param rate, per group for voice externals). An op input is Spl (bit set in Op::splMask) when its
 //   operand is a pattern; kernel inputs that cannot be Spl get a Fill op (the dsp `const` kernel) in front of them.
 //   Outputs/exports: global ones are read after the last stage; voice ones at the end of OutputRef::stage, per group.
+//
+// ---- Run-time bounds (FD.1b: a loop whose delay times have no compile-time floor) -------------------------------
+// The stock Delay Tap's time is 0 … 5 s (and its sync time divides by the tempo), so the analysis above gives its
+// loop the sub-block 1 whatever the knob shows. A Loop region with Region::numBounds > 0 runs in sub-blocks that are
+// chosen while it runs, from the taps its cut delay lines are about to read.
+//   WHICH loops. A feedback SCC of a global stage, without a solve, whose compile-time sub-block is below
+//   kSufficientSubBlock (a loop that already runs 32 frames at a time is left exactly as FD.1 scheduled it: no
+//   run-time work), and that holds delay lines that can be ASKED: every input of the line but the cut one (its time;
+//   delay_fade's fade and mode) is driven from outside the SCC — a param, a value of a Control region, an engine
+//   source, an audio-rate signal of an earlier region — and the time's range allows a longer tap than the
+//   compile-time age (a literal time is never asked: the answer is known).
+//   WHICH cuts. As above (the largest threshold whose cuts break every cycle), with the lines that can be asked keyed
+//   above every compile-time age, the further-reaching range first: an FDN of Delay Taps (0 … 5 s) with a diffuser's
+//   stage delays (a few samples, literal or on a knob) is cut at the taps; the stage delays run as ordinary kernels
+//   inside the sub-block. Compile-time lines that still have to be cut cap the sub-block (Region::subBlock, the
+//   smallest of their ages; 2^20 when there is none); when a z1 would have to be cut, or the cap is no better than
+//   the compile-time schedule, the compile-time schedule stays. This is a choice made once, at compile time: with its
+//   taps turned down to a few samples such a loop runs in shorter sub-blocks than cutting the fixed short lines would
+//   have given (per sample at worst, as before FD.1b).
+//   THE BOUND (Schedule::loopBounds: the region's split READ ops of those lines). dsp::findDelayAge(kernel), called
+//   with the read op's own arguments for the frames LEFT in the block (inputs at frame t, the Spl mask the kernel will
+//   be called with — a ramped time is its ramp's block —, the state), returns a lower bound on the age of the newest
+//   tap the kernel reads in any of those frames: from the smallest time value it will be given (one value for a
+//   pattern; one min pass over the block for an audio-rate time) and, for delay_fade, from where its gliding and
+//   fading heads are (pq/dsp kernels_memory.cpp delayFadeAge: every head stays inside the hull of the heads now and
+//   the times to come; Repitch's Hermite gets an allowance for its rounding, and has no bound while an audio-rate
+//   time moves it). The region's sub-block is the smallest of these ages and of Region::subBlock.
+//   WHY IT CANNOT BE OPTIMISTIC. A tap can only move through the read op's inputs, and those are complete for the
+//   whole block before the region starts: schedule() only asks lines whose inputs come from outside the SCC, gives the
+//   loop a region of its own, and checks on the final buffers that no op of the region writes one of them (a region
+//   that fails the check runs per sample). So the bound is taken from the very values the kernel will read, not from
+//   a prediction of them: a param that changes arrives as the next block's value (or as this block's ramp buffer,
+//   which is read); a time that the loop itself computes is never asked. And a bound taken at frame t holds for every
+//   later frame of the block — the heads only move between positions the bound already covers — so asking again is
+//   an optimisation (the sub-block grows back once a crossfade from a short tap has ended), never a necessity.
+//   HOW A BACKEND RUNS IT (both; the output is the per-sample schedule's, bit for bit, whatever the sub-blocks):
+//     t = 0; while t < frames: sub = min(Region::subBlock, each bound's age + bias, at least 1); run the frames
+//     [t, t + max(sub, kLoopBoundRequery, frames / 16)) (to the block's end at most) in sub-blocks of `sub`; ask again.
+//   So a loop that has to run per sample asks at most 16 times a block beyond once per 64 frames, and one that can
+//   run block-wise asks once. The interpreter runs every sub-block with its records (1 frame or 1000); generated
+//   code has both forms of the region and picks per stretch (pq/jit/codegen.h). LoopBound::bias is 0; tests set 1 to
+//   prove that one frame more reads an unwritten frame.
+// ScheduleOptions::runtimeLoopBounds = false, or maxLoopSubBlock = 1, schedules none.
 //
 // ---- Param ramps (TX.smooth: every param is smooth when it changes, in every device, by one mechanism) ---------
 // A param-rate value (a param, a value a Control region computes from params, a param-rate engine signal such as
@@ -212,8 +283,19 @@ struct Region {
   uint16_t factor = 1;
   uint32_t stage = 0;
   uint32_t firstOp = 0, numOps = 0;
-  uint32_t subBlock = 0;                 // Loop: frames per iteration (≥ 1); 0 for Control/Block
+  uint32_t subBlock = 0;                 // Loop: frames per iteration (≥ 1); 0 for Control/Block. With run-time
+                                         // bounds: the most frames per iteration, whatever the bounds give
   uint32_t firstSolve = 0, numSolves = 0; // into Schedule::solves
+  // FD.1b (see "Run-time bounds" above): numBounds > 0 marks a Loop region of a global stage whose frames per
+  // iteration are found while it runs, from the tap ages of these read ops (Schedule::loopBounds).
+  uint32_t firstBound = 0, numBounds = 0;
+};
+
+// FD.1b: one cut delay line of a run-time bounded Loop region.
+struct LoopBound {
+  uint32_t op = kNone;  // its split read op (a DelayRead* kernel of the region): dsp::findDelayAge(kernel) with the
+                        // op's own arguments gives the age
+  int32_t bias = 0;     // added to that age. 0 always; tests set 1 to prove the bound is tight (a mutation check)
 };
 
 struct Stage {
@@ -488,6 +570,7 @@ struct Schedule {
   // none), its guard: kNone (unconditional) or 2·b + side of branch b.
   std::vector<Branch> branches;
   std::vector<uint32_t> guardOf;
+  std::vector<LoopBound> loopBounds;         // FD.1b (see "Run-time bounds" above): per region, Region::firstBound
 
   std::span<const Operand> inputs(const Op& op) const noexcept { return {operands.data() + op.firstOperand, op.numIn}; }
   std::span<const Operand> outputsOf(const Op& op) const noexcept {
@@ -504,7 +587,13 @@ void planSleep(Schedule& s);
 struct ScheduleOptions {
   double sampleRate = 48000.0;          // > 0: sizes delay rings, values `sr`, converts delay `max`
   bool visualMode = false;              // delay-free cycle: insert z1 + warning instead of an error
-  bool trustParamRanges = true;         // param range minimums bound delay times (loop sub-blocks)
+  bool trustParamRanges = true;         // param ranges bound delay times (loop sub-blocks; pq/graph/value_range.h)
+  // FD.1: > 0 caps every loop's sub-block and every delay line's tap age. 1: every loop runs per sample, cut as if no
+  // delay time had a bound (references and A/B measurements of the sub-blocked schedule).
+  uint32_t maxLoopSubBlock = 0;
+  // FD.1b: a loop whose compile-time sub-block is below kSufficientSubBlock may be cut at delay lines whose tap age is
+  // asked for while it runs (Region::numBounds). false: compile-time bounds only (FD.1's schedule, op for op).
+  bool runtimeLoopBounds = true;
   const StateLayout* previous = nullptr;  // keep the offsets of unchanged state (hot swap, T1.9)
   // false: every value gets its own buffer and nothing runs in place (buffer index = value identity). Everything
   // else is identical to the shared schedule, op for op. For checkers (tests/graph/sched_replay.h) and debugging.
@@ -521,6 +610,13 @@ struct ScheduleOptions {
   // (Schedule::branches). false: none (the schedule before TX.uniform-branch, op for op and buffer for buffer).
   bool uniformBranches = true;
 };
+
+// FD.1b: a loop with a compile-time sub-block of at least this many frames keeps it (no run-time work at all).
+inline constexpr uint32_t kSufficientSubBlock = 32;
+// FD.1b, how a backend runs a run-time bounded loop (both backends use these; "Run-time bounds" above): it asks for
+// the bound again after max(bound, kLoopBoundRequery, frames / 16) frames, so at most 16 times per block and delay
+// line beyond one per kLoopBoundRequery frames.
+inline constexpr uint32_t kLoopBoundRequery = 64;
 
 struct ScheduleResult {
   Schedule schedule;                    // complete only when diagnostics is empty

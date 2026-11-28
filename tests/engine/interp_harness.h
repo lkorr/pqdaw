@@ -235,6 +235,8 @@ struct Setup {
   // TX.smooth: when set, the value of param slot `slot` for the block starting at t0 (runInterp only; the reference
   // evaluator has no param motion), given the param set's value.
   std::function<float(uint32_t slot, const ParamSlot& p, uint64_t t0, float base)> paramAt;
+  // FD.1b: when set, the tempo of the block starting at t0 (else 120).
+  std::function<double(uint64_t t0)> bpmAt;
   // Per root input ordinal: bool kind, param rate.
   std::map<uint32_t, bool> inBool, inParam;
 
@@ -369,6 +371,7 @@ struct InterpRun {
   uint64_t rtViolations = 0;
   uint64_t rampRuns = 0;                   // TX.smooth-fix1: SleepStats::rampRuns at the end
   std::vector<uint64_t> rampRunsPerBlock;  // and per block
+  std::vector<uint64_t> loopSubBlocksPerBlock;  // FD.1b: SleepStats::loopSubBlocks per block (the interpreter counts)
   std::string error;
 };
 
@@ -455,6 +458,7 @@ inline InterpRun runInterp(const Setup& st, uint32_t frames, uint32_t block, uin
   const eng::TransportSnapshot tr0 = Setup::transport();
 
   const std::vector<float> baseParams = params;
+  uint64_t loopSubBlocksBefore = 0;
   for (uint32_t t0 = 0; t0 < frames; t0 += block) {
     const uint32_t n = std::min(block, frames - t0);
     if (st.paramAt)
@@ -509,6 +513,7 @@ inline InterpRun runInterp(const Setup& st, uint32_t frames, uint32_t block, uin
     ctx.sampleTime = t0;
     ctx.transport = tr0;
     ctx.transport.beat = tr0.beat + static_cast<double>(t0) * tr0.beatsPerFrame;
+    if (st.bpmAt) ctx.transport.bpm = st.bpmAt(t0);
     ctx.in = gInP.data();
     ctx.numIn = static_cast<uint32_t>(gInP.size());
     ctx.out = gOutP.data();
@@ -530,6 +535,9 @@ inline InterpRun runInterp(const Setup& st, uint32_t frames, uint32_t block, uin
     const uint64_t runs = img.sleepStats() ? img.sleepStats()->rampRuns : 0;
     res.rampRunsPerBlock.push_back(runs - res.rampRuns);
     res.rampRuns = runs;
+    const uint64_t subBlocks = img.sleepStats() ? img.sleepStats()->loopSubBlocks : 0;
+    res.loopSubBlocksPerBlock.push_back(subBlocks - (res.loopSubBlocksPerBlock.empty() ? 0 : loopSubBlocksBefore));
+    loopSubBlocksBefore = subBlocks;
     // Record.
     for (uint32_t s = 0; s < face.globalOut.size(); ++s) {
       const bool isBool = c.typed.inputType(face.globalOut[s].node, 0).kind == Kind::Bool;

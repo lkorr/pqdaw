@@ -276,6 +276,10 @@ struct LinkConfig {
   uint64_t chanceSeed = 0;
   // Skip idle units (pq/engine/project_program.h; bit-exact). false: run every unit (measurements, tests).
   bool idleUnits = true;
+  // FD.1 / FD.1b (engine::ProjectCompileOptions): 1 schedules every feedback loop per sample (the reference of the
+  // sub-blocked schedule: tests, A/B); false takes compile-time loop bounds only.
+  uint32_t maxLoopSubBlock = 0;
+  bool runtimeLoopBounds = true;
   // T1b.5: swap every unit to its JIT image once the background compile has it (false: interpreter images only).
   bool jit = true;
   // T1b.x-perf (the T4.12-fix1 follow-up): an edit of a unit that plays a JIT image keeps that image playing, instead

@@ -729,6 +729,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
   }
+  if (level == Lod::Near) paintLaneDots(ctx);  // FD.5
 
   // CPU cost labels (Show CPU Cost): ns per sample above each device block's right end.
   if (view_.showCosts() && level != Lod::Far && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
@@ -748,6 +749,124 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       paint::text(ctx, font, box, label, th.circuit.cost, ui::TextAlign::Center);
     }
   }
+}
+
+// ---- FD.5: the lane dots (project_patch_view.h "LANE DOTS") ----------------------------------------------------------
+
+namespace {
+constexpr float kLaneDotPx = 5.0f;    // a dot's side (UI px)
+constexpr float kLaneDotPitch = 7.0f; // dot to dot
+constexpr float kLaneDotGap = 3.0f;   // the strip's bottom above the block's top edge
+}  // namespace
+
+bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
+  const ProjectPatch& pp = view_.patch();
+  if (node >= pp.nodes.size()) return false;
+  const Node& n = pp.nodes[node];
+  if (lane >= n.maskLanes || !shownNode(n) || n.folded) return false;
+  const float us = tree() ? tree()->scale() : 1.0f;
+  const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
+  const float pitch = std::round(kLaneDotPitch * us);
+  const float x0 = std::round(nr.x0) + std::round(2.0f * us) + pitch * static_cast<float>(lane % kLaneDotsPerRow);
+  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - pitch * static_cast<float>(lane / kLaneDotsPerRow);
+  out = Rect{x0, y1 - pitch, x0 + pitch, y1};
+  return true;
+}
+
+ProjectCanvas::LaneDotHit ProjectCanvas::laneDotAt(Vec2 d) const {
+  const ProjectPatch& pp = view_.patch();
+  if (!scene() || lod() != Lod::Near) return {};
+  for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
+    const Node& n = pp.nodes[i];
+    if (n.maskLanes == 0) continue;
+    for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
+      Rect r;
+      if (laneDotRect(i, lane, r) && d.x >= r.x0 && d.x < r.x1 && d.y >= r.y0 && d.y < r.y1) return {i, lane};
+    }
+  }
+  return {};
+}
+
+void ProjectCanvas::paintLaneDots(ui::PaintContext& ctx) {
+  const ui::Theme& th = *ctx.res.theme;
+  const ProjectPatch& pp = view_.patch();
+  const ui::IRect clip = ui::intersect(ctx.clip, rect());
+  const float us = ctx.scale.factor;
+  const uint8_t layer = paintLayer();
+  const float side = std::round(kLaneDotPx * us), lw = std::max(1.0f, std::round(us));
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
+      Rect cell;
+      if (!laneDotRect(i, lane, cell) || !overlaps(cell, clip)) continue;
+      const Rect dot{cell.x0, cell.y0, cell.x0 + side, cell.y0 + side};
+      const bool on = (n.lanesOff >> lane & 1u) == 0;
+      // A processed lane: a filled dot in the cable's colour; a lane that passes: its outline.
+      if (on) ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.wireAudio);
+      else {
+        ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.background);
+        ctx.dl.addRoundedRectStroke(dot, side * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.7f), lw);
+      }
+    }
+  }
+}
+
+bool ProjectCanvas::laneDotPointer(const ui::PointerEvent& e) {
+  ProjectPatchView& v = view_;
+  doc::DocumentStore& st = v.context().store();
+  auto offOf = [&](uint32_t node) { return v.patch().nodes[node].lanesOff; };
+  if (drag_ == Drag::LaneMask) {
+    if (e.type == ui::PointerType::Move) {
+      last_ = e.pos;
+      // The dots the pointer crosses take the pressed dot's new state (its own module's only).
+      const LaneDotHit h = laneDotAt(e.pos);
+      if (h.valid() && v.patch().nodes[h.node].device == maskDevice_) {
+        const uint32_t off = offOf(h.node), bit = uint32_t{1} << h.lane;
+        const uint32_t want = maskPaintOn_ ? off & ~bit : off | bit;
+        if (want != off) (void)v.setLaneMask(maskDevice_, want);
+      }
+      markDirty();
+    } else if (e.type == ui::PointerType::Up) {
+      if (maskGesture_ && st.inGesture()) (void)st.commitGesture();
+      maskGesture_ = false;
+      maskDevice_ = {};
+      drag_ = Drag::None;
+      markDirty();
+    }
+    return e.type != ui::PointerType::Wheel;
+  }
+  if (e.type != ui::PointerType::Down || drag_ != Drag::None || e.button != ui::PointerButton::Left || (e.mods & ui::mod::kAlt) ||
+      v.embedded())
+    return false;
+  const LaneDotHit h = laneDotAt(e.pos);
+  if (!h.valid()) return false;
+  if (tree()) tree()->setFocus(this);
+  const Node& n = v.patch().nodes[h.node];
+  const doc::DeviceId device = n.device;
+  const uint32_t all = n.maskLanes >= 32 ? ~0u : (uint32_t{1} << n.maskLanes) - 1u;
+  const uint32_t off = n.lanesOff, bit = uint32_t{1} << h.lane;
+  swallowUp_ = false;
+  if (e.clickCount >= 2) {  // every lane on
+    (void)v.setLaneMask(device, 0);
+    swallowUp_ = true;
+    return true;
+  }
+  if (e.mods & ui::mod::kCtrl) {  // solo this lane; on the soloed lane: every lane again
+    const uint32_t solo = all & ~bit;
+    (void)v.setLaneMask(device, off == solo ? 0u : solo);
+    swallowUp_ = true;
+    return true;
+  }
+  // A click toggles the dot; the drag paints its new state: one store gesture, one undo step.
+  maskPaintOn_ = (off & bit) != 0;
+  maskDevice_ = device;
+  maskGesture_ = !st.inGesture() && st.beginGesture("Lane Mask").ok();
+  drag_ = Drag::LaneMask;
+  press_ = last_ = e.pos;
+  (void)v.setLaneMask(device, maskPaintOn_ ? off & ~bit : off | bit);
+  markDirty();
+  return true;
 }
 
 void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
@@ -904,6 +1023,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
     return taken || e.type == ui::PointerType::Move;
   }
+  // FD.5: the lane dots over a module on a lane cable (outside its block: before everything a block takes).
+  if ((drag_ == Drag::LaneMask || (drag_ == Drag::None && e.type == ui::PointerType::Down)) && laneDotPointer(e)) return true;
   // TX.resize: S + a left press on a block resizes it (before its face's controls: S-drag over a knob scales the block);
   // S + double-click gives it its own size again.
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left &&
@@ -1349,7 +1470,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         case Drag::Tap:
         case Drag::LaneRuler:  // TL.4: laneRulerPointer's
         case Drag::Cut:        // bug-wire-cut: (handled first)
-        case Drag::None: break;
+        case Drag::LaneMask:  // FD.5: laneDotPointer's
+    case Drag::None: break;
       }
       return true;
     }
@@ -1479,7 +1601,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         case Drag::Tap:
         case Drag::LaneRuler:  // TL.4: laneRulerPointer's
         case Drag::Cut:        // bug-wire-cut: (handled first)
-        case Drag::None: break;
+        case Drag::LaneMask:  // FD.5: laneDotPointer's
+    case Drag::None: break;
       }
       // TX.orbit-ports: the base canvas's press state ends too (a click's Down went to it to select: until its Up it
       // took the pointer's moves as a click's, and the hover — what Delete over a cable reads — stood still).
@@ -1723,6 +1846,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
     case Drag::LaneRuler: return ui::Cursor::ResizeNS;  // TL.4: a drag zooms (sideways: scrolls), as the ruler's
     case Drag::Stretch: return ui::Cursor::ResizeEW;  // DT.3
     case Drag::Cut: return ui::Cursor::Crosshair;     // bug-wire-cut
+    case Drag::LaneMask:  // FD.5: laneDotPointer's
     case Drag::None: break;
   }
   // TL.1: over a lane's edges (what a press there grabs).
@@ -2575,6 +2699,11 @@ void ProjectCanvas::onCaptureLost() {
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit (as the arrangement's lanes: no partial edit)
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: back to the width at the press
   if (drag_ == Drag::Tap) view_.endTapDrag(false);  // TL.1: the cable back where it left the lane
+  if (drag_ == Drag::LaneMask) {  // FD.5: the mask as it was at the press
+    if (maskGesture_ && view_.context().store().inGesture()) (void)view_.context().store().cancelGesture();
+    maskGesture_ = false;
+    maskDevice_ = {};
+  }
   if (drag_ == Drag::LaneSize && laneTrack_.valid()) restoreLaneSize();
   if (drag_ == Drag::LaneRuler && view_.laneRuler() != nullptr) cancelLaneRuler(*view_.laneRuler());  // TL.4
   laneStart_.reset();
@@ -2597,6 +2726,11 @@ void ProjectCanvas::onInteractionCancelled() {
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: Esc: back to the width at the press
   if (drag_ == Drag::Tap) view_.endTapDrag(false);  // TL.1: Esc: the cable back where it left the lane
+  if (drag_ == Drag::LaneMask) {  // FD.5: the mask as it was at the press
+    if (maskGesture_ && view_.context().store().inGesture()) (void)view_.context().store().cancelGesture();
+    maskGesture_ = false;
+    maskDevice_ = {};
+  }
   if (drag_ == Drag::LaneSize && laneTrack_.valid()) restoreLaneSize();
   if (drag_ == Drag::LaneRuler && view_.laneRuler() != nullptr) cancelLaneRuler(*view_.laneRuler());  // TL.4
   laneStart_.reset();
@@ -3257,6 +3391,12 @@ ui::InfoText ProjectCanvas::info() const {
             "S-drag scales the block (0.05x to 3x; Shift: steps of 25 %); everything on it in proportion, the blocks after it "
             "make room. S + double-click (or Reset Size in its menu) gives it its own size. On an opened group's frame: the "
             "group and everything in it. Esc cancels the drag."};
+  }
+  if (const LaneDotHit dot = drag_ == Drag::None || drag_ == Drag::LaneMask ? laneDotAt(pointer_) : LaneDotHit{}; dot.valid()) {  // FD.5
+    const Node& n = view_.patch().nodes[dot.node];
+    return {(n.lanesOff >> dot.lane & 1u) != 0 ? "Lane mask: this lane passes" : "Lane mask: this lane is processed",
+            "The lanes this module processes; the others pass through untouched and cost nothing. Click: this lane on / "
+            "off. Drag: paint. Ctrl+click: only this lane (again: every lane). Double-click: every lane."};
   }
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3
     return {"Stretch module",

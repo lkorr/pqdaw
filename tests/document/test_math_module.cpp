@@ -90,7 +90,7 @@ struct Doc {
 
 TEST_CASE("MX.2 Math ops: unique keys and codes, five categories in menu order, gates and arity as the plan lists") {
   const auto ops = mathOpInfos();
-  CHECK(ops.size() == 28);
+  CHECK(ops.size() == 29);  // FD.4: + soft clip
   std::set<std::string_view> keys;
   std::set<uint8_t> codes;
   uint8_t category = 0;
@@ -104,7 +104,7 @@ TEST_CASE("MX.2 Math ops: unique keys and codes, five categories in menu order, 
     CHECK(mathOpOfCode(o.code) == &o);
     CHECK(o.gate == (o.category == MathCategory::Compare || o.category == MathCategory::Logic));
     CHECK(o.tolerance == (o.key == "eq" || o.key == "ne"));
-    CHECK(o.arity == (o.key == "not" ? 1 : 2));
+    CHECK(o.arity == (o.key == "not" || o.key == "softclip" ? 1 : 2));  // FD.4: soft clip reads A only
     CHECK_FALSE(o.symbol.empty());
     CHECK_FALSE(o.name.empty());
   }

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <functional>
 #include <queue>
 #include <string>
@@ -28,6 +29,7 @@
 
 #include "pq/dsp/svf_design.h"
 #include "pq/graph/kernel_map.h"
+#include "pq/graph/value_range.h"
 
 namespace pq::graph {
 
@@ -113,7 +115,7 @@ struct PendingState {
 
 bool isSplittable(dsp::Atom k) noexcept {
   return k == dsp::Atom::Z1 || k == dsp::Atom::DelayLinear || k == dsp::Atom::DelayCubic ||
-         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayFade;
+         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayWhole || k == dsp::Atom::DelayFade;
 }
 
 dsp::Atom readKernel(dsp::Atom k) noexcept {
@@ -122,6 +124,7 @@ dsp::Atom readKernel(dsp::Atom k) noexcept {
     case dsp::Atom::DelayLinear: return dsp::Atom::DelayReadLinear;
     case dsp::Atom::DelayCubic: return dsp::Atom::DelayReadCubic;
     case dsp::Atom::DelayFade: return dsp::Atom::DelayReadFade;
+    case dsp::Atom::DelayWhole: return dsp::Atom::DelayReadWhole;
     default: return dsp::Atom::DelayReadAllpass;
   }
 }
@@ -186,6 +189,7 @@ public:
     assignTables();
     assignValues();
     if (!res_.ok()) return std::move(res_);
+    markLiveChannels();
     collectBroadcasts();
     emit();
     if (!res_.ok()) return std::move(res_);
@@ -195,6 +199,7 @@ public:
     if (!res_.ok()) return std::move(res_);
     uniformBranches();
     allocateBuffers();
+    loopBounds();
     layoutState();
     if (work_) S().rewritten = work_;
     return std::move(res_);
@@ -724,55 +729,176 @@ private:
     }
   }
 
-  // Which z1 / delay-line nodes of each feedback SCC are split (read … write). T1b.3: when cutting only the delay
-  // lines already leaves the SCC acyclic, its z1s stay ordinary (fused) kernels inside the loop: every cycle then
-  // passes through a delay line, so the loop runs in sub-blocks of the delay's lower bound instead of per sample
-  // (a z1 on such a cycle only adds age). E.g. a comb whose loop holds an FIR made of z1 taps. SCCs with solve
-  // blocks, or with a cycle made of z1s alone, split everything as before.
+  // ---- cuts (FD.1) ---------------------------------------------------------------------------------------------
+  // Which z1 / delay-line nodes of each feedback SCC are split (read … write): the CUTS. Every cycle must pass through
+  // a cut, and the loop's sub-block is the smallest guaranteed tap age among its cut delay lines (1 with a cut z1), so
+  // the cuts are chosen to make that as large as the graph allows: with T the largest age such that cutting every
+  // delay line of age ≥ T leaves the SCC acyclic, exactly those are cut. Shorter delay lines (a diffuser's stage delays
+  // of a few samples beside the main taps of an FDN) and the z1s (T1b.3: an FIR of z1 taps inside a comb's feedback)
+  // then run as ordinary fused kernels inside the loop, in dependency order, and the loop runs in sub-blocks of T.
+  // When no set of delay lines alone breaks every cycle (a z1 on a cycle of its own, a one-pole in the feedback), or
+  // with a solve block in the SCC, everything is cut and the loop runs per sample.
   bool isZ1(NodeIndex n) const noexcept {
     const Node& nd = P().node(n);
     return nd.kind == NodeKind::Atom && kernelMapping(nd.atom).lowering == Lowering::Kernel &&
            kernelMapping(nd.atom).kernel == dsp::Atom::Z1;
   }
-  bool acyclicCuttingDelayLinesOnly(uint32_t c) {
-    bool anyDelayCut = false;
+
+  // The guaranteed age, in frames, of the newest tap a delay line reads (≥ 1): what a loop cut there can run as one
+  // sub-block. From the range of its time input (pq/graph/value_range.h: float32, the runtime's operations, never
+  // optimistic), per channel, the smallest; evaluated exactly as the read kernel does (pq/dsp kernels_memory.cpp
+  // delayTap: d = min(max(time, minimum), max frames); linear newest tap = ⌊d⌋, cubic ⌊d⌋ − 1 from 2 samples and
+  // ⌊d⌋ = 1 below (its linear read), whole ⌊d + 0.5⌋, allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
+  // cubic, with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
+  // `upper` (FD.1b): instead, the age its newest tap can reach (the range's high end; the ring's size when unknown), the
+  // largest over the channels: above the guaranteed age, a bound taken while the loop runs can be longer than it.
+  // `only`: of that one channel.
+  uint32_t tapAge(NodeIndex m, bool upper = false, uint32_t only = kNone) {
+    const dsp::Atom k = kernelMapping(P().node(m).atom).kernel;
+    const bool cubic = k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayFade;
+    const float minD = k == dsp::Atom::DelayAllpass ? 1.5f : 1.0f;
+    const float maxD = static_cast<float>(maxDelayFramesOf(m));
+    uint32_t best = upper ? 1u : kMaxSubBlock;
+    for (uint32_t ch = 0; ch < width_[m]; ++ch) {
+      if (only != kNone && ch != only) continue;
+      const ValueRange vr = ranges_->input(m, 1, ch);
+      const float lb = upper ? (vr.hi < maxD ? vr.hi : maxD) : vr.lo;  // (a NaN or +inf high end: the ring's size)
+      float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
+      d = std::min(d, maxD);
+      const float fl = std::floor(d);
+      const float age = k == dsp::Atom::DelayWhole    ? std::floor(d + 0.5f)  // its one tap (float, as the kernel)
+                        : k == dsp::Atom::DelayLinear ? fl
+                        : cubic                     ? (fl >= 2.0f ? fl - 1.0f : fl)
+                                                    : (d - fl < 0.5f ? fl - 1.0f : fl);
+      const uint32_t a = !(age >= 1.0f) ? 1u : age > static_cast<float>(kMaxSubBlock) ? kMaxSubBlock
+                                                                                      : static_cast<uint32_t>(age);
+      best = upper ? std::max(best, a) : std::min(best, a);
+    }
+    if (opt_.maxLoopSubBlock > 0) best = std::min(best, opt_.maxLoopSubBlock);
+    return best;
+  }
+
+  // Whether SCC c is acyclic once the split inputs of its nodes with key ≥ threshold are removed.
+  bool acyclicCutting(uint32_t c, uint32_t threshold, const std::vector<uint32_t>& key) {
+    auto kept = [&](const Edge& e) {
+      return sccOf_[e.to] == c && !(e.flag == kEdgeSplit && key[e.to] >= threshold);
+    };
+    for (NodeIndex m : members(c)) itemDeg_[m] = 0;
     for (NodeIndex m : members(c))
-      if (nk_[m] == NK::Unknown || nk_[m] == NK::Equation) return false;
-    auto kept = [&](const Edge& e) { return sccOf_[e.to] == c && (e.flag != kEdgeSplit || isZ1(e.to)); };
-    std::vector<uint32_t> deg(P().nodeCount(), 0);
+      for (uint32_t e = succBegin_[m]; e < succBegin_[m + 1]; ++e)
+        if (kept(succ_[e])) ++itemDeg_[succ_[e].to];
+    std::vector<NodeIndex>& ready = cutReady_;
+    ready.clear();
     for (NodeIndex m : members(c))
-      for (uint32_t e = succBegin_[m]; e < succBegin_[m + 1]; ++e) {
-        const Edge& ed = succ_[e];
-        if (kept(ed)) ++deg[ed.to];
-        else if (sccOf_[ed.to] == c) anyDelayCut = true;
-      }
-    if (!anyDelayCut) return false;
-    std::vector<NodeIndex> ready;
-    for (NodeIndex m : members(c))
-      if (deg[m] == 0) ready.push_back(m);
+      if (itemDeg_[m] == 0) ready.push_back(m);
     size_t done = 0;
     while (!ready.empty()) {
       const NodeIndex m = ready.back();
       ready.pop_back();
       ++done;
       for (uint32_t e = succBegin_[m]; e < succBegin_[m + 1]; ++e)
-        if (kept(succ_[e]) && --deg[succ_[e].to] == 0) ready.push_back(succ_[e].to);
+        if (kept(succ_[e]) && --itemDeg_[succ_[e].to] == 0) ready.push_back(succ_[e].to);
     }
     return done == members(c).size();
   }
+
+  // FD.1b: whether delay line m of feedback SCC c can be bounded while the loop runs (dsp::findDelayAge): a global
+  // delay line whose every input but the cut one (its time; delay_fade's fade and mode) comes from outside the SCC, so
+  // those values are complete for the block before the loop starts and nothing the loop computes can move a tap.
+  // And only where that can give more than the compile-time age (a literal time, a param pinned by its range: never).
+  bool runtimeBoundable(NodeIndex m, uint32_t c) {
+    if (isZ1(m) || poly_[m] != Poly::Global) return false;
+    bool more = false;
+    for (uint32_t ch = 0; ch < width_[m] && !more; ++ch) more = tapAge(m, true, ch) > tapAge(m, false, ch);
+    if (!more) return false;
+    const Node& nd = P().node(m);
+    for (uint32_t i = 0; i < nd.numInputs; ++i) {
+      if (edgeFlag(m, i) == kEdgeSplit) continue;
+      const NodeIndex d = driverNode(m, i);
+      if (d != kNone && sccOf_[d] == c) return false;
+    }
+    return true;
+  }
+
+  // The largest threshold (a value of `key` among cand) such that cutting every candidate with key ≥ it leaves SCC c
+  // acyclic. Cutting more (a lower threshold) never closes a cycle; the lowest (every candidate) is acyclic:
+  // checkCycles left no delay-free cycle.
+  uint32_t cutThreshold(uint32_t c, const std::vector<NodeIndex>& cand, const std::vector<uint32_t>& key,
+                        std::vector<uint32_t>& keys) {
+    keys.clear();
+    for (NodeIndex m : cand) keys.push_back(key[m]);
+    std::sort(keys.begin(), keys.end(), std::greater<>());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    size_t lo = 0, hi = keys.size() - 1;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (acyclicCutting(c, keys[mid], key)) hi = mid;
+      else lo = mid + 1;
+    }
+    return keys[lo];
+  }
+
   void markSplits() {
-    split_.assign(P().nodeCount(), 0);
+    const uint32_t N = P().nodeCount();
+    split_.assign(N, 0);
+    rtCut_.assign(N, 0);
+    rtKey_.assign(N, 0);
+    // cutKey_: a z1 is 0, a delay line its tap age (≥ 1), for the nodes with a split input inside their feedback SCC.
+    cutKey_.assign(N, 0);
+    itemDeg_.assign(N + solves_.size(), 0);
+    ValueRangeOptions ro;
+    ro.sampleRate = opt_.sampleRate;
+    ro.trustParamRanges = opt_.trustParamRanges;
+    ranges_.emplace(*tp_, adj_, ro);
     const auto numScc = static_cast<uint32_t>(sccBegin_.size() - 1);
-    std::vector<uint8_t> delayOnly(numScc, 0);
-    for (uint32_t c = 0; c < numScc; ++c)
-      if (cyclic_[c]) delayOnly[c] = acyclicCuttingDelayLinesOnly(c) ? 1 : 0;
-    for (NodeIndex u = 0; u < P().nodeCount(); ++u)
-      for (uint32_t e = succBegin_[u]; e < succBegin_[u + 1]; ++e) {
-        const Edge& ed = succ_[e];
-        if (ed.flag == kEdgeSplit && sccOf_[u] == sccOf_[ed.to] && cyclic_[sccOf_[u]] &&
-            !(delayOnly[sccOf_[u]] && isZ1(ed.to)))
-          split_[ed.to] = 1;
+    std::vector<NodeIndex> cand;
+    std::vector<uint32_t> keys;
+    for (uint32_t c = 0; c < numScc; ++c) {
+      if (!cyclic_[c]) continue;
+      cand.clear();
+      bool solve = false;
+      for (NodeIndex m : members(c)) {
+        if (nk_[m] == NK::Unknown || nk_[m] == NK::Equation) solve = true;
+        for (uint32_t e = succBegin_[m]; e < succBegin_[m + 1]; ++e) {
+          const Edge& ed = succ_[e];
+          if (ed.flag != kEdgeSplit || sccOf_[ed.to] != c || split_[ed.to]) continue;
+          split_[ed.to] = 1;  // every candidate; the ones below the threshold are cleared again
+          cand.push_back(ed.to);
+        }
       }
+      for (NodeIndex m : cand) cutKey_[m] = isZ1(m) ? 0u : tapAge(m);
+      uint32_t threshold = 0;
+      if (!solve && !cand.empty()) threshold = cutThreshold(c, cand, cutKey_, keys);
+      // FD.1b: the compile-time sub-block (threshold; 1 with a cut z1) is short. The delay lines that can be bounded
+      // while the loop runs are then cut FIRST (keyed above every compile-time age), the longest-reaching of them
+      // before the others (by the age their range allows: what is known of them at compile time), the rest by their
+      // compile-time age as before. An FDN of Delay Taps (0 … 5 s) with a diffuser's stage delays (a few ms on a live
+      // knob, or literal) is cut at the taps alone. Taken when that needs no z1 cut and the compile-time lines it still
+      // cuts allow more frames than the threshold did.
+      if (opt_.runtimeLoopBounds && opt_.maxLoopSubBlock != 1 && !solve && !cand.empty() && threshold < kSufficientSubBlock) {
+        bool any = false;
+        for (NodeIndex m : cand) {
+          const bool rt = runtimeBoundable(m, c);
+          rtKey_[m] = rt ? kMaxSubBlock + 1 + tapAge(m, true) : cutKey_[m];
+          any = any || rt;
+        }
+        if (any) {
+          const uint32_t tb = cutThreshold(c, cand, rtKey_, keys);
+          uint32_t cap = kMaxSubBlock + 1;  // the smallest compile-time age among the other lines it cuts
+          for (NodeIndex m : cand)
+            if (rtKey_[m] >= tb && rtKey_[m] <= kMaxSubBlock) cap = std::min(cap, rtKey_[m]);
+          if (tb >= 1 && cap > std::max<uint32_t>(threshold, 1)) {
+            for (NodeIndex m : cand) {
+              split_[m] = rtKey_[m] >= tb ? 1 : 0;
+              rtCut_[m] = split_[m] && rtKey_[m] > kMaxSubBlock ? 1 : 0;
+            }
+            continue;
+          }
+        }
+      }
+      for (NodeIndex m : cand)
+        if (cutKey_[m] < threshold) split_[m] = 0;
+    }
   }
 
   // ---- solve blocks ---------------------------------------------------------------------------------------
@@ -867,8 +993,24 @@ private:
     sccStage_.assign(numScc, -1);
     sccClass_.assign(numScc, kItemFree);
     sccSub_.assign(numScc, 0);
+    sccRt_.assign(numScc, 0);
     outStage_.assign(N, -1);
     ctl_.assign(N, 0);
+    sccFree_.assign(numScc, 0);
+    // FD.6: the SCCs that read a signal source (below), directly or through any input (a delayed one too: to a fixpoint).
+    std::vector<uint8_t> signal(numScc, 0);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t c = numScc; c-- > 0;) {
+        if (signal[c]) continue;
+        for (NodeIndex m : members(c)) {
+          if (signalSource(m)) signal[c] = 1;
+          for (uint32_t i = 0; i < P().node(m).numInputs && !signal[c]; ++i)
+            if (const NodeIndex u = driverNode(m, i); u != kNone && signal[sccOf_[u]]) signal[c] = 1;
+        }
+        changed = changed || signal[c];
+      }
+    }
     // Tarjan emits SCCs in reverse topological order.
     for (uint32_t c = numScc; c-- > 0;) {
       const auto mem = members(c);
@@ -909,108 +1051,64 @@ private:
       else sccClass_[c] = kItemBlock;
       if (sccClass_[c] == kItemLoop) sccSub_[c] = subBlockOf(c);
     }
+    markFreeRunning(signal);
   }
 
-  // Lower bound of an output's value (−inf if unknown), for delay times (samples). Computed in float32 with the
-  // runtime's operations (constants and `sr` are float constants, params are clamped to float(rangeMin), mul/add
-  // round to nearest, muladd is an fma), so it is the smallest value the program can actually produce: a bound in
-  // double could round above it (M1 review M10: 20.75 ms · 48 kHz = 996 in double, 995.99994 at runtime). An add
-  // of a product may be contracted into an fma by the JIT; both roundings are considered.
-  float lowerBound(NodeIndex n, int depth) const {
-    constexpr float kUnknown = -std::numeric_limits<float>::infinity();
-    if (depth > 16) return kUnknown;
+  // FD.6 (schedule.h "Order", free-running items): whether node n is a SIGNAL SOURCE — what a sleep segment assumes
+  // silent (schedule.h "Sleep plan": root inputs, the engine's audio inputs, voice reducers). Params, constants, `sr`
+  // and the transport are not. A wrong answer only moves ops between two regions of a stage, never changes a result.
+  bool signalSource(NodeIndex n) const noexcept {
     const Node& nd = P().node(n);
-    switch (nd.kind) {
-      case NodeKind::Const: return static_cast<float>(P().constant(n).value());
-      case NodeKind::Param: {
-        const ParamDecl& d = P().paramDecl(n);
-        return opt_.trustParamRanges && d.kind == Kind::Real && d.hasRange ? static_cast<float>(d.rangeMin.value())
-                                                                          : kUnknown;
+    if (nd.kind == NodeKind::Input) return driverNode(n, 0) == kNone;  // (an `in` with a driver is an alias of it)
+    if (reducer_[n]) return true;
+    if (nd.kind != NodeKind::Atom) return false;
+    if (kernelMapping(nd.atom).lowering != Lowering::Engine) return false;
+    return atomSignature(nd.atom).category != AtomCategory::Transport;
+  }
+
+  // The FREE-RUNNING items: Block / Loop items of a global stage that read no signal source — an LFO's phasor and what
+  // is computed from it, a noise source. Their state moves in silence, so the region they are in never sleeps, and a
+  // region that does not sleep takes everything else in it along (a reverb's input path next to its modulation LFO:
+  // then its loop cannot sleep either, its input no longer being provably silent). So in a stage that has both a
+  // stateful free-running item and items that read a signal, the free-running ones are ordered first and get a Block /
+  // Loop region of their own (order(), emit()). Every driver of a free-running item is free-running, Control or of an
+  // earlier stage, so they are ready before anything that reads a signal. A stage without that mix is ordered as before.
+  void markFreeRunning(const std::vector<uint8_t>& signal) {
+    const auto numScc = static_cast<uint32_t>(sccBegin_.size() - 1);
+    std::unordered_map<int32_t, uint8_t> mix;  // stage → bit 0: a stateful free-running item, bit 1: a signal item
+    auto blockish = [&](uint32_t c) { return (sccClass_[c] == kItemBlock || sccClass_[c] == kItemLoop) && sccStage_[c] >= 0 && (sccStage_[c] & 1) == 0; };
+    for (uint32_t c = 0; c < numScc; ++c) {
+      if (!blockish(c)) continue;
+      if (signal[c]) {
+        mix[sccStage_[c]] |= 2;
+        continue;
       }
-      case NodeKind::Atom: break;
-      default: return kUnknown;
+      for (NodeIndex m : members(c))
+        if (nk_[m] == NK::Op && stateful_[m]) mix[sccStage_[c]] |= 1;
     }
-    const std::string_view name = atomSignature(nd.atom).name;
-    if (name == "sr") return static_cast<float>(opt_.sampleRate * factor_[n]);
-    auto driver = [&](uint32_t i) -> NodeIndex {
-      const WireIndex w = adj_.driver[P().flatInput(n, i)];
-      return w == kNone ? kNone : P().wire(w).from.node;
-    };
-    auto in = [&](uint32_t i) -> float {
-      const NodeIndex d = driver(i);
-      if (d == kNone) {
-        const AtomSignature& sig = atomSignature(nd.atom);
-        return static_cast<float>(sig.inputs[specIndex(sig, i)].defaultValue);
-      }
-      return lowerBound(d, depth + 1);
-    };
-    if (name == "mul") {
-      const float a = in(0), b = in(1);
-      return a >= 0 && b >= 0 ? a * b : kUnknown;
-    }
-    if (name == "add") {
-      const float a = in(0), b = in(1);
-      float r = a + b;
-      // The fma a contracted mul + add would compute instead (non-negative factors only, as for mul).
-      for (uint32_t i = 0; i < 2; ++i) {
-        const NodeIndex d = driver(i);
-        if (d == kNone || P().node(d).kind != NodeKind::Atom || atomSignature(P().node(d).atom).name != "mul") continue;
-        auto din = [&](uint32_t j) -> float {
-          const WireIndex w = adj_.driver[P().flatInput(d, j)];
-          if (w == kNone) {
-            const AtomSignature& sig = atomSignature(P().node(d).atom);
-            return static_cast<float>(sig.inputs[specIndex(sig, j)].defaultValue);
-          }
-          return lowerBound(P().wire(w).from.node, depth + 2);
-        };
-        const float x = din(0), y = din(1);
-        if (x >= 0 && y >= 0) r = std::min(r, std::fma(x, y, i == 0 ? b : a));
-      }
-      return std::isnan(r) ? kUnknown : r;
-    }
-    if (name == "max") return std::max(in(0), in(1));
-    // a − constant (T1b.3: `time − 1/sr`): the runtime's float subtraction is monotonic in a.
-    if (name == "sub") {
-      const NodeIndex d = driver(1);
-      if (d == kNone || P().node(d).kind != NodeKind::Const) return kUnknown;
-      const float r = in(0) - static_cast<float>(P().constant(d).value());
-      return std::isnan(r) ? kUnknown : r;
-    }
-    if (name == "muladd") {
-      const float a = in(0), b = in(1), c = in(2);
-      const float r = std::fma(a, b, c);
-      return a >= 0 && b >= 0 && !std::isnan(r) ? r : kUnknown;
-    }
-    return kUnknown;
+    for (uint32_t c = 0; c < numScc; ++c)
+      if (blockish(c) && !signal[c] && mix[sccStage_[c]] == 3) sccFree_[c] = 1;
   }
 
   // Frames per loop iteration: 1 with any split z1 or a solve; else the smallest guaranteed tap age of the split
-  // delay lines, evaluated exactly as the read kernel does in float32 (pq/dsp kernels_memory.cpp delayTap:
-  // d = min(max(time, minimum), max frames); linear newest tap = ⌊d⌋, cubic ⌊d⌋ − 1 from 2 samples and ⌊d⌋ = 1
-  // below (its linear read), allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as cubic,
-  // with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
-  uint32_t subBlockOf(uint32_t c) const {
+  // delay lines (tapAge; markSplits chose the cuts so that this is as large as the graph allows).
+  // FD.1b: with delay lines bounded while the loop runs (rtCut_; sccRt_ is set), the compile-time lines only cap it.
+  uint32_t subBlockOf(uint32_t c) {
     uint32_t sub = kMaxSubBlock;
+    bool rt = false;
     for (NodeIndex m : members(c)) {
       if (nk_[m] == NK::Unknown || nk_[m] == NK::Equation) return 1;
       if (!split_[m]) continue;
-      const Node& nd = P().node(m);
-      const dsp::Atom k = kernelMapping(nd.atom).kernel;
-      if (k == dsp::Atom::Z1) return 1;
-      const WireIndex tw = adj_.driver[P().flatInput(m, 1)];
-      float lb = -std::numeric_limits<float>::infinity();
-      if (tw != kNone) lb = lowerBound(P().wire(tw).from.node, 0);
-      const bool cubic = k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayFade;
-      const float minD = k == dsp::Atom::DelayAllpass ? 1.5f : 1.0f;
-      float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
-      d = std::min(d, static_cast<float>(maxDelayFramesOf(m)));
-      const float fl = std::floor(d);
-      const float age = k == dsp::Atom::DelayLinear ? fl
-                        : cubic                     ? (fl >= 2.0f ? fl - 1.0f : fl)
-                                                    : (d - fl < 0.5f ? fl - 1.0f : fl);
-      const uint32_t a = !(age >= 1.0f) ? 1u : age > static_cast<float>(kMaxSubBlock) ? kMaxSubBlock
-                                                                                      : static_cast<uint32_t>(age);
-      sub = std::min(sub, a);
+      if (rtCut_[m]) {
+        rt = true;
+        continue;
+      }
+      if (cutKey_[m] == 0) return 1;  // a z1
+      sub = std::min(sub, cutKey_[m]);
+    }
+    if (rt) {
+      sccRt_[c] = 1;
+      return opt_.maxLoopSubBlock > 0 ? std::min(sub, opt_.maxLoopSubBlock) : sub;
     }
     return sub == kMaxSubBlock ? 1 : sub;
   }
@@ -1046,7 +1144,7 @@ private:
   static constexpr uint8_t kFormNone = 0, kFormInline = 1, kFormCall = 2;
   uint8_t formOf(uint32_t c) const {
     if (sccClass_[c] == kItemFree || sccClass_[c] == kItemControl) return kFormNone;
-    if (sccClass_[c] == kItemLoop) return sccSub_[c] <= 1 ? kFormInline : kFormCall;
+    if (sccClass_[c] == kItemLoop) return sccSub_[c] <= 1 && !sccRt_[c] ? kFormInline : kFormCall;
     const NodeIndex n = members(c).front();
     if (nk_[n] != NK::Op) return kFormNone;
     const Node& nd = P().node(n);
@@ -1089,7 +1187,8 @@ private:
     std::vector<uint8_t> form(numScc, kFormNone);
     for (uint32_t c = 0; c < numScc; ++c) form[c] = formOf(c);
     auto push = [&](uint32_t c) {
-      ready[form[c] == kFormCall ? 1 : 0].push({sccStage_[c], std::min(sccClass_[c], kItemBlock), sccFactor(c), seq++, c});
+      // (FD.6: a stage's free-running items between its Control and its other Block / Loop items.)
+      ready[form[c] == kFormCall ? 1 : 0].push({sccStage_[c], 2 * std::min(sccClass_[c], kItemBlock) - sccFree_[c], sccFactor(c), seq++, c});
     };
     for (uint32_t c = numScc; c-- > 0;)
       if (indeg[c] == 0) push(c);
@@ -1142,7 +1241,7 @@ private:
   }
 
   // Kahn over the members of cyclic SCC c on same-sample edges (split and solve edges removed; the input edge of an
-  // unsplit z1 is an ordinary dependency), solve bodies
+  // unsplit z1 or delay line is an ordinary dependency), solve bodies
   // contracted to one item; then each body in its own Kahn order (its unknowns first). Min node index first.
   void internalOrder(uint32_t c) {
     const uint32_t N = P().nodeCount();
@@ -1159,7 +1258,7 @@ private:
     auto kahn = [&](bool withDelayed) {
       auto inLoop = [&](const Edge& e) {
         return sccOf_[e.to] == c && (e.flag == kEdgeNormal || (withDelayed && e.flag == kEdgeDelayed) ||
-                                     (e.flag == kEdgeSplit && !split_[e.to]));  // an unsplit z1 (markSplits)
+                                     (e.flag == kEdgeSplit && !split_[e.to]));  // an unsplit z1 / delay line (markSplits)
       };
       for (uint32_t it : items) itemDeg_[it] = 0;
       for (NodeIndex m : members(c))
@@ -1501,6 +1600,108 @@ private:
     return o.kind == Operand::Kind::Buffer && !vals_[o.index].pattern ? vals_[o.index].factor : uint16_t{1};
   }
 
+  // ---- live channels (FD.5; schedule.h "Live channels") ----------------------------------------------------
+  // The operand op (n, ch) reads through input i (the channel inputOperand gives it), without reporting: kind None
+  // when nothing computed drives it.
+  Operand readOperand(NodeIndex n, uint32_t i, uint32_t ch) const {
+    const WireIndex w = adj_.driver[P().flatInput(n, i)];
+    if (w == kNone) return {};
+    const PortRef from = P().wire(w).from;
+    const uint32_t fo = P().flatOutput(from.node, from.port);
+    const uint32_t base = outBase_[fo];
+    if (base == kNone) return {};
+    const uint32_t fw = std::max<uint32_t>(1, tp_->types[fo].width);
+    return outOps_[base + std::min(ch, fw - 1)];
+  }
+  bool liveChannel(NodeIndex n, uint32_t ch) const noexcept { return (chLive_[n] >> (ch & 63u) & 1u) != 0; }
+
+  // Which channels of every op node something reads. Op (n, ch) reads channel ch (or the one channel of a mono
+  // value) of each input, and pack / channel are aliases, so channels are independent through element-wise code:
+  // a channel nothing reads — no sink, send, tap, probe or solve block, directly or through other ops — is not
+  // emitted (no op, no state). A node none of whose channels is read is left whole (optimise() removes such nodes;
+  // an unoptimised patch is scheduled as before).
+  void markLiveChannels() {
+    const Patch& p = P();
+    const uint32_t nn = p.nodeCount();
+    chLive_.assign(nn, 0);
+    std::vector<std::pair<NodeIndex, uint16_t>> owner(vals_.size(), {kNone, uint16_t{0}});
+    bool wide = false;
+    for (NodeIndex n = 0; n < nn; ++n) {
+      if (nk_[n] != NK::Op) continue;
+      wide = wide || width_[n] > 1;
+      for (uint32_t o = 0; o < p.node(n).numOutputs; ++o) {
+        const uint32_t fo = p.flatOutput(n, o);
+        if (outBase_[fo] == kNone) continue;
+        const uint32_t ow = std::max<uint32_t>(1, tp_->types[fo].width);
+        for (uint32_t c = 0; c < ow; ++c)
+          if (const Operand& v = outOps_[outBase_[fo] + c]; v.kind == Operand::Kind::Buffer)
+            owner[v.index] = {n, static_cast<uint16_t>(std::min<uint32_t>(c, width_[n] ? width_[n] - 1u : 0u))};
+      }
+    }
+    auto all = [&](NodeIndex n) { return width_[n] >= 64 ? ~uint64_t{0} : (uint64_t{1} << std::max<uint16_t>(1, width_[n])) - 1; };
+    if (!wide) {  // nothing has a second channel: every op is its node
+      for (NodeIndex n = 0; n < nn; ++n)
+        if (nk_[n] == NK::Op) chLive_[n] = all(n);
+      return;
+    }
+    std::vector<std::pair<NodeIndex, uint16_t>> todo;
+    auto mark = [&](const Operand& v) {
+      if (v.kind != Operand::Kind::Buffer) return;
+      const auto [n, c] = owner[v.index];
+      if (n == kNone || liveChannel(n, c)) return;
+      chLive_[n] |= uint64_t{1} << c;
+      todo.emplace_back(n, c);
+    };
+    auto markNode = [&](NodeIndex n) {
+      for (uint32_t c = 0; c < std::max<uint16_t>(1, width_[n]); ++c)
+        if (!liveChannel(n, c)) {
+          chLive_[n] |= uint64_t{1} << c;
+          todo.emplace_back(n, static_cast<uint16_t>(c));
+        }
+    };
+    auto drain = [&] {
+      while (!todo.empty()) {
+        const auto [n, c] = todo.back();
+        todo.pop_back();
+        for (uint32_t i = 0; i < p.node(n).numInputs; ++i) mark(readOperand(n, i, c));
+      }
+    };
+    for (NodeIndex n = 0; n < nn; ++n) {
+      const Node& nd = p.node(n);
+      switch (nk_[n]) {
+        case NK::Sink:
+        case NK::Equation:
+        case NK::Unknown: {  // read by the engine / the solver: every channel of every input
+          uint32_t w = std::max<uint16_t>(1, width_[n]);
+          for (uint32_t i = 0; i < nd.numInputs; ++i) w = std::max<uint32_t>(w, tp_->inputType(n, i).width);
+          for (uint32_t i = 0; i < nd.numInputs; ++i)
+            for (uint32_t c = 0; c < w; ++c) mark(readOperand(n, i, c));
+          break;
+        }
+        case NK::Op:
+          if (bodyOf_[n] != kNone || nd.numOutputs == 0 || reducer_[n] ||
+              (nd.kind == NodeKind::Atom && (atomSignature(nd.atom).has(atom_flags::kSideEffect) ||
+                                             kernelMapping(nd.atom).lowering == Lowering::Engine)))
+            markNode(n);
+          break;
+        default: break;
+      }
+    }
+    for (const ProbePoint& pp : opt_.probes) {
+      if (pp.node == kNone || pp.node >= nn || pp.output >= p.node(pp.node).numOutputs) continue;
+      const uint32_t fo = p.flatOutput(pp.node, pp.output);
+      if (outBase_[fo] == kNone) continue;
+      const uint32_t fw = std::max<uint32_t>(1, tp_->types[fo].width);
+      mark(outOps_[outBase_[fo] + std::min<uint32_t>(pp.channel, fw - 1)]);
+    }
+    drain();
+    for (NodeIndex n = 0; n < nn; ++n)
+      if (nk_[n] == NK::Op && chLive_[n] == 0) {
+        markNode(n);
+        drain();
+      }
+  }
+
   // ---- broadcasts (global audio → voice ops) -------------------------------------------------------------
   bool isPatternLike(const Operand& o) const noexcept {
     switch (o.kind) {
@@ -1537,7 +1738,8 @@ private:
       const Node& nd = P().node(n);
       if (nk_[n] == NK::Op || nk_[n] == NK::Equation) {
         for (uint32_t i = 0; i < nd.numInputs; ++i)
-          for (uint32_t ch = 0; ch < width_[n]; ++ch) need(stage, inputOperand(n, i, ch));
+          for (uint32_t ch = 0; ch < width_[n]; ++ch)
+            if (nk_[n] != NK::Op || liveChannel(n, ch)) need(stage, inputOperand(n, i, ch));
       } else if (nk_[n] == NK::Unknown && driverNode(n, 0) != kNone) {
         for (uint32_t ch = 0; ch < width_[n]; ++ch) need(stage, inputOperand(n, 0, ch));
       }
@@ -1545,10 +1747,15 @@ private:
   }
 
   // ---- emission -----------------------------------------------------------------------------------------------
-  void openRegion(uint32_t stage, RegionKind kind, uint32_t sub, uint16_t factor = 1) {
+  // `runtime` (FD.1b): a loop with run-time bounds is a region of its own (its bounds read values that must be
+  // complete before the region starts, and it runs at its own pace).
+  void openRegion(uint32_t stage, RegionKind kind, uint32_t sub, uint16_t factor = 1, bool runtime = false) {
     Schedule& s = S();
     if (kind == RegionKind::Control) factor = 1;
-    if (!s.regions.empty()) {
+    const bool alone = runtime || regionRt_ || closeRegion_;  // (FD.6: or emit() asked for a region boundary here)
+    regionRt_ = runtime;
+    closeRegion_ = false;
+    if (!s.regions.empty() && !alone) {
       const Region& r = s.regions.back();
       if (r.stage == stage && r.kind == kind && r.subBlock == sub && r.factor == factor) return;
     }
@@ -1556,7 +1763,7 @@ private:
       if ((stage & 1) && !broadcastDone_.count(stage)) {
         broadcastDone_.insert({stage, uint8_t{1}});
         emitBroadcasts(stage);
-        if (!s.regions.empty()) {
+        if (!s.regions.empty() && !alone) {
           const Region& r = s.regions.back();
           if (r.stage == stage && r.kind == kind && r.subBlock == sub && r.factor == factor) return;
         }
@@ -1734,13 +1941,14 @@ private:
       for (const KIn& k : kins_)
         if (k.reg != 0) kreads_.push_back(k);
     for (uint32_t ch = 0; ch < width_[n]; ++ch) {
+      if (!liveChannel(n, ch)) continue;  // FD.5: nothing reads this channel (markLiveChannels)
       uint32_t stateIdx = kNone;
       if (info.stateSize > 0) {
         dsp::StateInit init;
         init.sampleRate = opt_.sampleRate * factor_[n];  // TMM.6: an oversample region's rate
         init.lanes = lanes;
         if (m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
-            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayFade) {
+            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade) {
           init.maxDelayFrames = maxDelayFramesOf(n);
           // A delay ring is at most dsp::kMaxDelayRingBytes (M1 review H3: a larger `max` overflowed the state
           // size and the kernel wrote out of bounds). Rejected here, never clamped silently.
@@ -2023,7 +2231,11 @@ private:
       const RegionKind kind = cls == kItemControl ? RegionKind::Control
                               : cls == kItemLoop  ? RegionKind::Loop
                                                   : RegionKind::Block;
-      openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c));
+      // FD.6: free-running items and the rest of the stage never share a region (markFreeRunning).
+      if (sccFree_[c] != regionFree_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
+      regionFree_ = sccFree_[c];
+      openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
+      if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
       for (size_t k = i; k < j; ++k) {
         const NodeIndex n = steps_[k].node;
@@ -2040,6 +2252,42 @@ private:
       emitWrites();
       if (!res_.ok()) return;
       i = j;
+    }
+  }
+
+  // FD.1b: the read ops a run-time bounded region asks for their tap age (after the ramps renumbered the ops and the
+  // buffers are physical). A bound reads its op's inputs for the whole block before the region runs, so none of them
+  // may be written inside it (true by construction: runtimeBoundable, a region of its own; checked on the buffers).
+  // A region that fails the check, or has no such read op left (dead channels), runs per sample.
+  void loopBounds() {
+    Schedule& s = S();
+    for (Region& reg : s.regions) {
+      if (reg.numBounds == 0) continue;
+      reg.firstBound = static_cast<uint32_t>(s.loopBounds.size());
+      reg.numBounds = 0;
+      bool ok = reg.kind == RegionKind::Loop && reg.poly == Poly::Global && reg.numSolves == 0;
+      std::unordered_set<uint32_t> written;
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
+        for (const Operand& o : s.outputsOf(s.ops[i]))
+          if (o.kind == Operand::Kind::Buffer) written.insert(o.index);
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) {
+        const Op& op = s.ops[i];
+        if (op.kind != OpKind::Kernel || op.node == kNone || !rtCut_[op.node] || dsp::findDelayAge(op.kernel) == nullptr) continue;
+        if (op.lanes != 1 || op.state == kNone) ok = false;
+        for (uint32_t j = 0; j < op.numIn && ok; ++j) {
+          const Operand& o = s.operands[op.firstOperand + j];
+          if (o.kind == Operand::Kind::Buffer && written.count(o.index)) ok = false;
+          const uint32_t r = s.rampOf.empty() ? kNone : s.rampOf[op.firstOperand + j];
+          if (r != kNone && s.ramps[r].out.kind == Operand::Kind::Buffer && written.count(s.ramps[r].out.index)) ok = false;
+        }
+        s.loopBounds.push_back({i, 0});
+      }
+      reg.numBounds = static_cast<uint32_t>(s.loopBounds.size()) - reg.firstBound;
+      if (!ok || reg.numBounds == 0) {
+        s.loopBounds.resize(reg.firstBound);
+        reg.firstBound = reg.numBounds = 0;
+        reg.subBlock = 1;
+      }
     }
   }
 
@@ -3055,6 +3303,9 @@ private:
   std::vector<Rate> rate_;
   std::vector<uint16_t> width_;
   std::vector<uint8_t> reducer_, stateful_, split_, color_, ctl_;
+  std::optional<ValueRanges> ranges_;  // FD.1: of the final patch (markSplits)
+  std::vector<uint32_t> cutKey_;       // FD.1 (markSplits): per cut candidate, 0 (a z1) or its delay line's tap age
+  std::vector<NodeIndex> cutReady_;
   // TMM.6: per node the oversample factor it runs at, and whether it is a rate converter (kConvUp: oversample_up /
   // _phase / _hold, output at its region's rate; kConvDown: oversample_down / _any, output at the base rate).
   std::vector<uint16_t> factor_;
@@ -3068,6 +3319,14 @@ private:
   std::vector<uint32_t> bodyOf_;
   std::vector<int32_t> sccStage_, outStage_;
   std::vector<uint32_t> sccClass_, sccSub_;
+  // FD.1b: per node, a delay line cut for a run-time bound (markSplits; rtKey_ its scratch); per SCC, a loop with such
+  // cuts (subBlockOf); while emitting, whether the open region is one (it takes no other loop).
+  std::vector<uint8_t> rtCut_, sccRt_;
+  std::vector<uint32_t> rtKey_;
+  bool regionRt_ = false;
+  std::vector<uint8_t> sccFree_;  // FD.6: a free-running item (markFreeRunning)
+  uint8_t regionFree_ = 0;        // … of the region emit() is filling
+  bool closeRegion_ = false;      // the next openRegion starts a new region
   std::vector<uint32_t> sccOrder_;
   std::vector<Step> steps_;
   std::vector<uint8_t> itemMark_;
@@ -3076,6 +3335,7 @@ private:
   std::unordered_map<uint64_t, uint32_t> constIndex_;
   std::vector<uint32_t> outBase_;
   std::vector<Operand> outOps_;
+  std::vector<uint64_t> chLive_;  // FD.5: per op node, the channels something reads (markLiveChannels)
   std::vector<Val> vals_;
   std::unordered_map<uint32_t, std::vector<Operand>> needs_;
   std::unordered_map<uint32_t, uint8_t> broadcastDone_;

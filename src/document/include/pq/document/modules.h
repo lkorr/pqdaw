@@ -52,7 +52,11 @@ enum class ModuleKind : uint8_t {
   BandLevels, Waveform,                    // VZ.6
   Waterfall, StereoSpectrogram,             // VZ.7: the 3D analysers
   Math,                                     // MX.2
-  Sampler                                   // SM.3
+  Sampler,                                  // SM.3
+  Lanes, Merge, Unpack, Pack,               // FD.2: lane cables
+  Spread,                                   // FD.3
+  Matrix,                                   // FD.4
+  Reverb                                    // FD.6
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -481,7 +485,8 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //   Logic       and, or, xor, nand, nor, xnor (of A > 0, B > 0), not A (A ≤ 0) — on reals: and = min(A, B) > 0, or =
 //               max(A, B) > 0 (a wire never carries a bool into a block), xor / xnor compare the two truths
 //   Arithmetic  A + B, A − B, A × B, A ÷ B, A mod B, A pow B, average lerp(A, B, ½), |A − B|
-//   Range       min, max, clip A to ±|B|, wrap A into [−|B|, |B|), fold A into [−|B|, |B|]
+//   Range       min, max, clip A to ±|B|, wrap A into [−|B|, |B|), fold A into [−|B|, |B|], FD.4 soft clip A (B unused:
+//               the Matrix's Guard — A inside ±1 exactly as it is, beyond it bent towards ±2: "soft clip" below)
 //   Geometry    atan2(A, B) (the atan2 atom: the angle of (x = B, y = A)), hypot(A, B) = sqrt(A² + B²)
 // NO NaN / INF OUT for finite inputs (an audio module must not blow up a mix):
 //   ÷        |B| < 1e-9 → 0, else A / B (finite while |A / B| fits a float)
@@ -492,6 +497,10 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //   fold     m − |4m·frac((A + m) / 4m) − 2m|: B = 0 → 0
 //   clip     clip(A, −|B|, |B|): B = 0 → 0
 //   atan2    never NaN (the atom); hypot, ×, +, − overflow only where float arithmetic does (|A|, |B| beyond ~1e19)
+//   soft clip  c + d / (1 + |d|), c = clip(A, −1, 1), d = A − c (six atoms, no branch): for |A| ≤ 1 d is 0 and the
+//            result is A bit for bit; beyond, sign(A)·(1 + e / (1 + e)) with e = |A| − 1 — continuous with slope 1 at
+//            ±1 (C1), monotonic, |out| < 2 (= sign(A)·(min(|A|, 1) + e / (1 + e)), e = max(|A| − 1, 0), written without
+//            the sign and the max)
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
 // SCOPES: the panel's "scope" element bound to THREE signals — A's, B's and the Math group's output (slots 0, 1, 2) — is
 // one trace tap (panel.h "Trace taps"): one ring, sample-aligned, so the face triggers and times all three from A.
@@ -518,6 +527,7 @@ struct MathOpInfo {
   // min / max, or / nor / xor / xnor, hypot, not A).
   double bDefault = 0.0;
 };
+inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 std::span<const MathOpInfo> mathOpInfos() noexcept;  // in menu order: by category, then as listed above
 const MathOpInfo* findMathOp(std::string_view key) noexcept;
 const MathOpInfo* mathOpOfCode(double code) noexcept;
@@ -556,6 +566,313 @@ struct MathInfo {
   const MathOpInfo* op = nullptr;  // the stored op (null: the setting names none)
 };
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
+
+// ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (docs/plans/FD.md "Design", "FD.2"; lanes.h; lower.h "Lane cables") --
+// A LANE CABLE is a cable N channels wide (N = 2, 4, 8, 16 in total, not per ear): every block on it runs once per lane
+// (one Delay Tap = N delay lines, one EQ Band = N filters; the compiler schedules one op per channel, state per
+// channel), and a lane cable into a control makes that control per lane. Four groups of `pack` / `channel` atom blocks
+// (aliases: no op of their own is scheduled) make and end one:
+//   Lanes    stereo → N lanes: L to the even lanes, R to the odd ones (a mono input to all): channel(In, 0),
+//            channel(In, 1) packed, then doubled (pack(s, s)) up to N. Costs nothing.
+//   Merge    N lanes → stereo: the even lanes summed to L, the odd ones to R, each × 1 / √(N / 2) (N incoherent lanes
+//            keep their power; Lanes → Merge is × √(N / 2), N = 2: the identity). N − 2 adds and 2 multiplies a sample.
+//   Unpack   a lane cable → N mono outputs (channel(In, i)): N output jacks on its face. Costs nothing.
+//   Pack     N mono inputs → a lane cable: N input jacks on its face (each takes the first channel of what is plugged
+//            in, so the cable is exactly N wide), packed pairwise. Costs nothing.
+// N is the group's setting kLaneCountSetting (which module it is: kLaneModuleSetting); the face's N chip (the views'
+// "lanecount" element on that setting) runs ops::setLaneCount, which rebuilds the inside (edit_ops.h "FD.2"). A Merge or
+// an Unpack whose N differs from its cable's, like a lane cable into Lanes, is refused at the module's input (lanes.h
+// LaneWidths::bound: they read In channel by channel): the cable is cut and says so.
+// Faces: Lanes / Merge 120 × 46 (the name, the N chip); Unpack / Pack 152 wide (the name, the chip, the main jack — In
+// for Unpack, Out for Pack — and the lane jacks eight to a row, numbered). Lane i's jack is panel element
+// kLaneJackBase + i, bound to lane i's block: ops::setLaneCount keeps the blocks (and so the cables) of the lanes that
+// stay.
+enum class LaneModule : uint8_t { None = 0, Lanes, Merge, Unpack, Pack };
+inline constexpr std::string_view kLaneModuleSetting = "laneModule", kLaneCountSetting = "lanes";
+inline constexpr uint32_t kLaneCounts[] = {2, 4, 8, 16};
+inline constexpr uint32_t kDefaultLaneCount = 8, kMaxLaneCount = 16;
+inline constexpr uint32_t kLaneJackBase = 100;  // the panel element id of lane 0's jack (Unpack, Pack)
+inline constexpr uint32_t kLaneChipElement = 3; // … of the N chip
+constexpr bool laneCountValid(uint32_t n) noexcept { return n == 2 || n == 4 || n == 8 || n == 16; }
+std::string_view laneModuleName(LaneModule m) noexcept;  // "Lanes", "Merge", "Unpack", "Pack"
+// Merge's gain on each ear: 1 / √(N / 2).
+double laneMergeGain(uint32_t lanes) noexcept;
+struct LaneModuleRoles {
+  DeviceId group;
+  // Unpack: lane i's channel block (its output "out" is lane i); Pack: lane i's input block (its input "x"). Else empty.
+  std::vector<DeviceId> lane;
+  std::vector<DeviceId> inner;  // every other block inside
+};
+struct LaneModuleOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = the module's name
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  bool active = true;
+};
+BlockSet laneModuleBlocks(IdSource& ids, LaneModule kind, const LaneModuleOptions& o = {}, LaneModuleRoles* roles = nullptr);
+// The inside of lane module `kind` in group `group` for `lanes` lanes: its blocks and wires (no group device). `keep`:
+// lane blocks that exist already (Unpack / Pack: the first min(keep.size(), lanes) lanes use them, made and wired
+// before; only the missing ones are made). What laneModuleBlocks and ops::setLaneCount place.
+BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> keep = {},
+                          LaneModuleRoles* roles = nullptr);
+// Its face (`laneBlocks`: Unpack / Pack's lane blocks, `lanes` of them).
+Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> laneBlocks);
+// The lane module `group` is (by its settings), nullopt: not one. `lane`: the blocks its panel's lane jacks name, in
+// lane order, as far as they are still its members; `inner`: its other members.
+struct LaneModuleInfo {
+  LaneModule kind = LaneModule::None;
+  uint32_t lanes = 0;
+  LaneModuleRoles roles;
+};
+std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group);
+
+// ---- FD.3: Spread — a source with a different value per lane (docs/plans/FD.md "Design", "FD.3") ------------------------
+// A group with ONE output, a lane cable of N lanes (2, 4, 8, 16; its setting kLaneCountSetting, the same N chip as the
+// lane modules: ops::setLaneCount):
+//     value_i = Min + (Max − Min) · t_i        one `lerp(Min, Max, t)` atom, t = the N constants t_i packed
+//   Min, Max   value blocks (role kSpreadRoleSetting; automatable, wire targets like any control). Their curve is
+//              linear 0 … 1 unless the builder gives another (SpreadOptions: seconds for delay lengths). Both are
+//              RANGED (model.h kValueRangedSetting): while nothing drives them the compiler knows their curve's range,
+//              so the output's range is known — every lane lies between Min's and Max's smallest and largest values —
+//              and a delay loop whose times are a Spread with both floors above 0 runs in sub-blocks (graph/
+//              value_range.h; `lerp` over a constant t in [0, 1] is the hull of its ends).
+//   t_i        constants per SHAPE (the setting kSpreadShapeSetting; spreadFractions), all in [0, 1]:
+//     Even     t_i = i / (N − 1): lane 0 is Min, the last lane Max.
+//     Random   t_i uniform in [0, 1) from the SEED (kSpreadSeedSetting, 0 … kSpreadMaxSeed) and i alone (a hash:
+//              the same seed gives the same values in every project, and a lane keeps its value when N changes).
+//              Reshuffle is the next seed (spreadNextSeed).
+//     Scatter  for delay lengths: fixed tables per N (tools/fixtures/spread_scatter.mjs) with this property —
+//              STRATIFIED: lane i lies in the middle 80 % of the i-th of N equal parts of [0, 1] (ascending, no two
+//              closer than 0.2 / N, none on Min or Max), and NO SMALL-INTEGER RATIO: at each typical ratio Max / Min
+//              of kScatterRatios, and at Min = 0, no two lanes' values are within kScatterTolerance (relative) of a
+//              ratio p : q of whole numbers up to kScatterMaxInt — two lanes' echoes do not land on the same sample
+//              for their first 8 rounds. It cannot hold at EVERY Min / Max: values are affine in t, so a pair's
+//              ratio moves continuously from 1 towards t_i / t_j as Max / Min grows and crosses the fractions
+//              between; the tables are clear at the listed ratios (and so near them).
+// The shape, the seed and N are STRUCTURAL: ops::setSpread (edit_ops.h "FD.3") rebuilds the constants, the packs and
+// the lerp in one undo step and keeps Min, Max and every cable. Cost: the constants and packs schedule nothing; the
+// lerp is N param-rate values, computed in the blocks in which Min or Max moves.
+// N ON CONNECT: a cable from a Spread's output takes the lane count of the lane cable its signal meets, when the
+// document can tell at the edit (ops::addWire: lanes.h laneWidthAhead), in the same undo step; else N stays as set
+// and a mismatch is the usual width refusal.
+// Its face (168 × 66): the name, the N chip, the "spread" element (the N values as ticks on a line over Min's travel,
+// between the draggable Min and Max handles; their readouts), the "spreadshape" cells Even | Random | Scatter and,
+// for Random, the seed cell (a click reshuffles).
+enum class SpreadShape : uint8_t { Even = 0, Random, Scatter };
+enum class SpreadRole : uint8_t { None = 0, Min, Max };
+inline constexpr std::string_view kSpreadShapeSetting = "spreadShape", kSpreadSeedSetting = "spreadSeed",
+                                  kSpreadRoleSetting = "spreadRole";
+inline constexpr uint32_t kSpreadMaxSeed = 9999;
+inline constexpr const char* kSpreadShapeItems = "Even|Random|Scatter";
+inline constexpr uint32_t kSpreadLineElement = 4, kSpreadShapeElement = 5;  // the panel element ids
+inline constexpr double kScatterRatios[] = {1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0};  // Max / Min (and Min = 0)
+inline constexpr uint32_t kScatterMaxInt = 8;
+inline constexpr double kScatterTolerance = 5e-4;
+std::string_view spreadShapeName(SpreadShape s) noexcept;  // "Even" …
+// The t_i of `shape` for `lanes` lanes (2, 4, 8, 16; anything else: empty) and `seed` (Random only), as the float32
+// constants the module holds.
+std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed);
+constexpr uint32_t spreadNextSeed(uint32_t seed) noexcept { return seed >= kSpreadMaxSeed ? 0u : seed + 1u; }
+SpreadRole spreadRole(const Device& d) noexcept;
+struct SpreadRoles {
+  DeviceId group, min, max;  // the group, the value blocks
+  DeviceId lerp;             // the lerp atom (its `out` is the group's output)
+  std::vector<DeviceId> inner;  // everything setSpread rebuilds: the constants, the packs, the lerp
+};
+struct SpreadOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Spread"
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  SpreadShape shape = SpreadShape::Even;
+  uint32_t seed = 1;
+  double min = 0.0, max = 1.0;                   // in the curves' units
+  std::optional<dsp::Curve> minCurve, maxCurve;  // none: linear 0 … 1
+  bool active = true;
+};
+BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o = {}, SpreadRoles* roles = nullptr);
+// The rebuilt part inside Spread group `group` reading value blocks `min` and `max`: the constants, the packs, the lerp
+// and its wire into the group's Out. What spreadBlocks and ops::setSpread place.
+BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max, SpreadShape shape, uint32_t lanes, uint32_t seed,
+                      SpreadRoles* roles = nullptr);
+Panel spreadPanel(DeviceId group, DeviceId min, DeviceId max);
+// The Spread group `group` (by its settings and role blocks), nullopt: not one.
+struct SpreadInfo {
+  SpreadRoles roles;
+  SpreadShape shape = SpreadShape::Even;
+  uint32_t lanes = 0, seed = 0;
+};
+std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
+
+// ---- FD.4: the Matrix (docs/plans/FD.md "Design", "FD.4"; SPEC §15 "lanes and the matrix") ---------------------------
+// Lanes in, lanes out, ORTHOGONAL at every setting: what leaves has the energy of what entered, so a feedback loop
+// through it (a cable back through a gain ≤ 1, as for the Delay Tap) never gains energy. A group on a lane cable of N
+// lanes (the group setting kLaneCountSetting; the face's N chip), built of atom and value blocks only:
+//   In → Mix 1 [→ Delays 1 → Mix 2 → … → Delays S−1 → Mix S] → Guard → Out      (S = Stages, kMatrixStagesSetting, 1 … 4)
+// Each of these is a CHILD GROUP, so the opened Matrix shows that chain and a module can be cabled in between two of
+// them. The controls are value blocks of the Matrix group (kMatrixRoleSetting), wired into the stage groups:
+//   Mix     0 … 1 (default 1). A "Mix k" group: θ = Mix · 45°, s = sin θ, c = √(max(1 − s², 0)) — c² + s² = 1 by
+//           construction, whatever the sine kernel's last bits — then log2 N stages of butterflies on `channel` pairs
+//           (i, i + span), span = 1, 2, … N / 2:  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`),
+//           repacked. Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the
+//           signs (every entry ±1 / √N). 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
+//           cost one evaluation per block in which Mix moves (a Control region), or per sample when a cable drives Mix
+//           at audio rate — then the matrix is orthogonal sample by sample. While the KNOB moves, the engine ramps c and
+//           s linearly over the block (schedule.h "Param ramps"): the pair runs along a chord of the unit circle, so the
+//           matrix is a rotation times a gain in [cos(Δθ / 2), 1] — it loses a little for that block and never gains.
+//   Smear   0 … kMatrixSmearMaxSeconds (default 8 ms; shown while Stages > 1). A "Delays k" group (k = 1 … S − 1): one
+//           `delay_whole` on the lane cable (FD.6; it was `delay_allpass`, 4× the cost) whose time is per lane:
+//           matrixStageTime(N, k, lane) · Smear · 2^(k−1) + (matrixStageCell(N, k, lane) + 1) / sr — a `pack` of N
+//           constants (literals) times the control, plus the lane's cell number in SAMPLES (constants over the `sr`
+//           block: folded). The read takes the nearest whole sample: no interpolation, so it is lossless at every
+//           frequency (a linear or cubic read at a fractional time is not), costs one tap, and the float32 rounding of
+//           seconds · sr (QUESTIONS Q?-FD.4-b) cannot matter. The cell term makes the rounded times rise by at least
+//           one sample from cell to cell: ≥ 1 sample and DISTINCT per lane at every Smear and sample rate (Smear 0:
+//           1, 2, … N samples). While Smear moves the times step whole samples (it is not a performance control).
+//           THE TIMES (velvet rule): stage k spans Smear · 2^(k−1) (doubling per stage); the span is cut into N equal
+//           cells, each lane gets ONE cell (a permutation of the lanes, another one per stage) and sits at a
+//           pseudo-random point inside it (a fixed hash of N, stage, lane: the same times in every project) — the
+//           placement of velvet noise (one impulse per grid cell at a random position in it), so the N·N paths through
+//           two stages land on distinct, irregular times instead of a comb. Source: the delay feedback matrix of
+//           Schlecht & Habets, "Scattering in Feedback Delay Networks" (arXiv 1912.08888: orthogonal mixing matrices
+//           alternating with per-channel delays stay paraunitary — lossless — for any delays; their dense choice is an
+//           even spacing (0 … N−1)·N^(k−1), their sparse one velvet-like), with the stage span doubling as the plan
+//           asks.
+//   (every stage group has a name plate as its panel, 84 × 28: opened, the Matrix shows them as closed blocks)
+//   Guard   a "Guard" group with its own stepped value block (default on): the Math module's soft clip on every lane,
+//           a `mux` on the literal switch (off: nothing is scheduled). Exactly the identity while |x| ≤ 1; beyond, bounded
+//           by ±kSoftClipBound. The matrix cannot gain; the guard bounds what a patch adds around it (a loop gain > 1).
+// N and Stages are structural: ops::setLaneCount / ops::setMatrixStages (edit_ops.h "FD.4") rebuild what depends on
+// them and keep the stage groups, so cables and modules between the stages stay.
+// A cable that is not N lanes wide (a mono signal broadcasts) is refused at the Matrix's input (lanes.h bound).
+// Face (176 × 90): the name, the N chip, the Mix and Smear knobs, the Stages chip (the views' "stagecount"), Guard.
+enum class MatrixRole : uint8_t { None = 0, Mix, Smear, Guard, MixStage, DelayStage, GuardStage };
+inline constexpr std::string_view kMatrixRoleSetting = "matrixRole", kMatrixStagesSetting = "matrixStages",
+                                  kMatrixStageSetting = "matrixStage";  // a stage group's number (1 …)
+inline constexpr uint32_t kMaxMatrixStages = 4;
+inline constexpr double kMatrixSmearMaxSeconds = 0.05, kMatrixDefaultSmearSeconds = 0.008;
+inline constexpr uint32_t kMatrixStagesElement = 7;  // the Stages chip's panel element id (the N chip: kLaneChipElement)
+MatrixRole matrixRole(const Device& d) noexcept;
+// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
+double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
+// The cell of the span that fraction lies in, 0 … N − 1 (a permutation of the lanes per stage).
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
+// Room in a stage's delay line for the (cell + 1)-sample terms (16 samples down to 8 kHz).
+inline constexpr double kMatrixStageSlackSeconds = 0.002;
+// The Mix matrix at `mix` (the butterflies above, in double): out[i] = Σ_j m[i · lanes + j] · in[j]. The tests' reference.
+std::vector<double> matrixMixReference(uint32_t lanes, double mix);
+struct MatrixRoles {
+  DeviceId group, mix, smear;            // the Matrix group, its value blocks
+  DeviceId guardGroup, guard;            // the Guard group and its switch (a value block inside it)
+  std::vector<DeviceId> mixStage;        // "Mix 1" … "Mix S" (groups)
+  std::vector<DeviceId> delayStage;      // "Delays 1" … "Delays S−1" (groups)
+};
+struct MatrixOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Matrix"
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  uint32_t stages = 1;                 // 1 … kMaxMatrixStages
+  double mix = 1.0;                    // 0 … 1
+  double smearSeconds = kMatrixDefaultSmearSeconds;
+  bool guard = true;
+  bool active = true;
+};
+BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
+// The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
+DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage);
+// … and what is inside it (no group device): "Mix k" reading the Matrix's Mix block `mix`, "Delays `stage`" reading
+// its Smear block `smear`, "Guard" (`guardSwitch`: its switch, a value block made with the rest).
+BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, DeviceId mix);
+BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, uint32_t stage, DeviceId smear);
+BlockSet matrixGuardInside(IdSource& ids, DeviceId stageGroup, bool on, DeviceId* guardSwitch = nullptr);
+Panel matrixPanel(const MatrixRoles& r);
+// The Matrix `group` is (by its settings and role blocks), nullopt: not one. `complete`: every piece of the chain for
+// its stage count was found (Mix, Smear, Mix 1 … S, Delays 1 … S−1, Guard and its switch).
+struct MatrixInfo {
+  MatrixRoles roles;
+  uint32_t lanes = 0, stages = 0;
+  bool complete = false;
+};
+std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
+
+// ---- FD.6: the Reverb (docs/plans/FD.md "FD.6"; SPEC §15 "lanes and the matrix") ---------------------------------------
+// A stock device that is a GROUP of the lane modules — no engine of its own. Opened, it shows (all in the Reverb group):
+//   In ─► Predelay (`delay_fade`, Crossfade) ─► × kReverbInputGain ─► Lanes(N) ─► "Diffusion" (a Matrix, Mix 1, Stages 2 – 3,
+//         Guard off: the input smeared into N decorrelated lanes, not in the loop) ─► (+) ◄── the feedback
+//   (+) ─► "Tank" (`delay_cubic` on the lane cable, time per lane) ─► "Damping" (`svf` high shelf per lane) ─►
+//         "Matrix" (Mix 1, Stages 2, Guard on) ─► × the per-lane decay gain ─► back into (+)
+//   (+) ─► Merge(N) ─► × kReverbWetGain ─► the dry / wet (`gain_add`: out = in + Mix · (wet − in)) ─► Out
+// THE TIMES, at param rate (N values, recomputed only in the blocks in which a knob moves):
+//   base_i  = Size · ratio_i, ratio_i the "Scatter" Spread (shape Scatter, Min 1 … Max = the preset's ratio);
+//   t_i     = ⌊max(base_i, kReverbMinTime) · sr + 0.5⌋ / sr — WHOLE samples, so the cubic read sits on a sample and loses
+//             nothing while Mod is 0 (a fractional static read would damp the highs by a different amount per lane);
+//   time_i  = max(t_i + Mod · kReverbModMax · sine(phasor(Mod Rate) + phase_i), kReverbTimeFloor), Mod 0 … 1 (shown in
+//             %), phase_i the "Phases" Spread (Random).
+//   The two `max` are what gives the loop its SUB-BLOCK: whatever drives Size or Mod (a knob, automation, a cable), the
+//   Tank's newest tap is at least kReverbTimeFloor old, so the scheduler (graph/value_range.h, schedule.h "Loop") cuts
+//   the loop there and runs it in sub-blocks of ⌊kReverbTimeFloor · sr⌋ − 1 frames (383 at 48 kHz) with the Matrix's
+//   stage delays, the shelf and the gains fused inside. (The Delay Tap has no compile-time floor: its loop runs on run-time
+//   bounds, schedule.h "Run-time bounds", FD.1b.)
+// DECAY (seconds, T60) and DAMP, at param rate: a lane's round trip is t_i plus the loop Matrix's stage delay, on
+//   average s = the preset's loop Smear · the mean stage fraction + (N + 1) / 2 samples (a constant of the patch), so
+//   a_i = −3 ln 10 · (t_i + s) / Decay,  gain_i = e^(a_i) = 10^(−3 (t_i + s) / Decay)   (−60 dB after Decay seconds),
+//   shelf_i = e^(a_i · Damp · kReverbDampMax): the high shelf's gain (corner "Damp Freq", Q 0.5), so above the corner the
+//   tail decays 1 + Damp · kReverbDampMax times as fast. Both ≤ 1 and the Matrix is orthogonal: the loop cannot gain.
+// The panel knobs are value blocks of the Reverb group (kReverbRoleSetting): Size, Decay, Damp, Mod, Predelay, Mix.
+// The other values are inside (open the group): the Scatter's Max (the ratio of the longest lane to the shortest), Mod
+// Rate, Damp Freq, the Diffusion's and the loop Matrix's Smear and Stages.
+// PRESETS (group setting kReverbPresetSetting 1 … 3 = Room, Hall, Plate; the face's chip) are different insides behind
+// the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the six knobs.
+// N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 2, 4, 8 (default) or 16.
+enum class ReverbPreset : uint8_t { Room = 1, Hall, Plate };
+enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix };
+inline constexpr std::string_view kReverbPresetSetting = "reverbPreset", kReverbRoleSetting = "reverbRole";
+inline constexpr uint32_t kReverbPresetElement = 10;  // the preset chip's panel element id (the N chip: kLaneChipElement)
+inline constexpr double kReverbMinTime = 0.010, kReverbTimeFloor = 0.008;  // seconds: the shortest lane, and with Mod
+inline constexpr double kReverbModMax = kReverbMinTime - kReverbTimeFloor;  // 2 ms
+inline constexpr double kReverbSizeMin = 0.010, kReverbSizeMax = 0.100;    // the shortest lane's delay
+inline constexpr double kReverbRatioMax = 4.0;                             // the Scatter's Max at most
+inline constexpr double kReverbDecayMin = 0.2, kReverbDecayMax = 30.0;
+inline constexpr double kReverbDampMax = 7.0;                              // Damp 1: the highs decay 8× as fast
+inline constexpr double kReverbPredelayMax = 0.25;
+inline constexpr double kReverbInputGain = 0.25, kReverbWetGain = 4.0;      // 12 dB of headroom below the Guard, given back
+struct ReverbPresetValues {
+  std::string_view name;
+  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, 0 … 1, Hz, seconds
+  uint32_t diffusionStages;                                        // the input Matrix's
+  double diffusionSmear, loopSmear;                                // seconds
+  uint32_t phaseSeed;
+  double mix;                                                      // the dry / wet a fresh Reverb starts with
+};
+const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept;
+ReverbRole reverbRole(const Device& d) noexcept;
+struct ReverbRoles {
+  DeviceId group;
+  DeviceId size, decay, damp, mod, predelay, mix;  // the panel's value blocks
+  DeviceId lanes, diffusion, scatter, phases, tank, damping, matrix, merge;  // Lanes, Matrices, Spreads (groups), the delay line, the shelf
+};
+struct ReverbOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Reverb"
+  ReverbPreset preset = ReverbPreset::Hall;
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  bool active = true;
+};
+BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o = {}, ReverbRoles* roles = nullptr);
+Panel reverbPanel(const ReverbRoles& r);
+// The curve of a panel knob (the builder's and ops::setReverb's, which sets a kept knob to a preset's value).
+dsp::Curve reverbCurve(ReverbRole role);
+// The Reverb `group` is (by its preset setting and role blocks), nullopt: not one. `complete`: all six knobs found.
+struct ReverbInfo {
+  ReverbRoles roles;  // group and the six knobs (the rest is not looked up)
+  ReverbPreset preset = ReverbPreset::Hall;
+  uint32_t lanes = 0;
+  bool complete = false;
+};
+std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).
