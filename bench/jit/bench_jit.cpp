@@ -36,7 +36,9 @@
 #include <tuple>
 #include <vector>
 
+#include "pq/core/aligned_buffer.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/dsp/atoms.h"
 #include "pq/engine/interpreter.h"
 #include "pq/graph/infer.h"
 #include "pq/graph/optimise.h"
@@ -712,6 +714,38 @@ int main(int argc, char** argv) {
         swap("d = delay((", "d = delay_fade((");
         return t;
       };
+      // What one question costs (dsp::findDelayAge on a line at rest): a pattern time, and a 64-frame audio-rate time.
+      if (gFilter.empty() || std::string("fd1b/query").find(gFilter) != std::string::npos) {
+        for (const dsp::Atom read : {dsp::Atom::DelayReadFade, dsp::Atom::DelayReadCubic}) {
+          dsp::StateInit init;
+          init.lanes = 1;
+          init.maxDelayFrames = 240000;
+          AlignedBuffer<float> st(dsp::stateBytes(read, init) / 4);
+          dsp::initState(read, st.data(), init);
+          std::vector<float> time(kBlock, 12000.0f);
+          const float fade = 1440.0f, xf = 1.0f;
+          const float* ins[3] = {time.data(), &fade, &xf};
+          const bool isFade = read == dsp::Atom::DelayReadFade;
+          const dsp::DelayAgeFn age = dsp::findDelayAge(read);
+          {  // one frame read: the line has started (delay_fade's head is at its time)
+            float y = 0.0f;
+            float* outs[1] = {&y};
+            const uint32_t m = 1u | (isFade ? 0b110u : 0u);
+            dsp::findKernel(read, 1, m)(dsp::KernelArgs{ins, outs, st.data(), nullptr, 1, static_cast<uint16_t>(isFade ? 3 : 1), 1, m});
+          }
+          for (const bool spl : {true, false}) {
+            const dsp::KernelArgs a{ins, nullptr, st.data(), nullptr, kBlock, static_cast<uint16_t>(isFade ? 3 : 1), 0,
+                                    (spl ? 1u : 0u) | (isFade ? 0b110u : 0u)};
+            uint32_t sum = 0;
+            const bench::Stats q = bench::measure([&] { sum += age(a); }, 1);
+            bench::doNotOptimize(sum);
+            char label[160];
+            std::snprintf(label, sizeof label, "fd1b/query %s, %s", isFade ? "delay_fade" : "delay_cubic",
+                          spl ? "pattern time" : "64-frame audio-rate time");
+            bench::report(label, {q.medianNs, q.minNs}, "ns/query");
+          }
+        }
+      }
       runFd1b("tap_250ms", rtTap(250.0));
       runFd1b("tap_20ms", rtTap(20.0));
       runFd1b("tap_0 (per sample: the overhead)", rtTap(0.0));
