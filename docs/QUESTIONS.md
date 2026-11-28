@@ -3219,6 +3219,10 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   delays need no bound: they are never the delay lines that cut a loop while a longer tap is on every cycle (bench
   `fd4`: the loop keeps its main taps' sub-block with the stage delays fused inside). (2) stays open if the divide
   shows up in FD.6's numbers (bench/RESULTS.md FD.4 has the cost per stage).
+- FD.6: it did (22 ns per stage against 5 for a plain read), so (2) is built: the atom `delay_whole` (the nearest whole
+  sample, one tap), the stage times + (cell + 1) samples per lane so that they stay distinct down to Smear 0. 4.4 ns per
+  stage at 8 lanes; the 60 s loop keeps 99.97 % of its energy (the rest is the Delay Tap's cubic read). Smear now steps
+  whole samples while it moves.
 - Also recorded here: Mix's c and s are computed per block and RAMPED by the engine while the knob moves (schedule.h
   "Param ramps"), each linearly — the pair leaves the unit circle along a chord, so during a move the matrix is a
   rotation × a gain in [cos(Δθ / 2), 1]: slightly lossy for that block, never a gain. A cable into Mix at audio rate
@@ -3298,3 +3302,61 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Shown on every group whose In and Out carry the lanes and on every atom block on a lane cable (so on the blocks
   inside an opened module too); not on Lanes / Merge / Unpack / Pack, value blocks or native engines (Wavetable,
   Envelope: per lane, but no mask — their main input is not always their first, left out until asked).
+## Q?-FD.6-a · 2026-11-28 · FD.6 · Reverb: a preset replaces the inside; what it keeps
+- Context: "presets as saved inner patches behind the same panel". No stock device had presets on its panel (the
+  browser's `.pqpreset` files are whole groups, per user; the `presets` panel element only sets knob values).
+- Options: (1) three circuits inside behind a literal mux (all three shown when the group is opened); (2) knob values
+  only (then the diffusion stages, smears, ratios and seeds could not differ); (3) a group setting + an op that rebuilds
+  the inside (the Matrix's Stages pattern).
+- Choice: 3 (`reverbPreset` setting 1 … 3, `ops::setReverb`, the `reverbpreset` chip). It keeps the six panel knobs'
+  value blocks (ids, so automation and cables on them stay) and the Reverb's own cables; a preset CHANGE sets Size,
+  Decay, Damp, Mod and Predelay and leaves Mix; an N change (the N chip) moves no knob. Everything else inside is
+  REPLACED — a module the user cabled inside is gone (undo brings it back); clicking the lit preset does nothing, the
+  op called with the same preset restores a hand-edited inside. Reversible: finer keeping (as the Matrix does for its
+  stage groups) is the same op with more cases.
+
+## Q?-FD.6-b · 2026-11-28 · FD.6 · Reverb: damping is a high SHELF from an svf, Damp a decay ratio; no low cut
+- Context: the plan says "one-pole lowpass per lane". (a) A one-pole built from a `z1` is a cycle of its own inside
+  the loop, and then no set of delay lines breaks every cycle: the whole loop is scheduled per sample (schedule.h
+  "Loop"). There is no one-pole atom; `svf` is a kernel with its own state (no graph cycle). (b) A lowpass in the loop
+  also shortens the decay at 500 Hz, more the longer the Decay: the RT60 target cannot hold with it.
+- Choice: one `svf` high shelf per lane (Q 0.5, corner "Damp Freq" inside the group), its gain per lane
+  `gain_i^(Damp · 7)` — Jot's absorption filter: above the corner the tail decays 1 + 7 · Damp times as fast, at any
+  Size and Decay, and below it the Decay knob holds (measured: 250 Hz within 6 % at Damp 0.5 with the corner at 2 kHz).
+  A two-pole shelf reaches further down than a one-pole would; the user's ear decides. The optional low cut is NOT
+  built (a second svf per lane, about the shelf's cost again); say if it is wanted.
+
+## Q?-FD.6-c · 2026-11-28 · FD.6 · Sleep: a free-running LFO kept the whole Reverb awake; regions are split, the unit still is not idle
+- Context: the Mod LFO is a `phasor`, state that moves in silence, so its region never sleeps. On an audio track it
+  shared ONE Block region with the Reverb's input path (predelay, Lanes, Diffusion); that region then never slept, its
+  delay lines were outside every sleep segment, and so the loop's input was not provably silent: nothing of the
+  Reverb slept, ever (about 0.4 % of a core per idle instance). The same held for any effect next to an LFO module on
+  an audio track. On a MIDI track the LFO happened to land in an earlier stage and the loop did sleep.
+- Options: (1) leave it; (2) the LFO from `transport.beat` (stateless, but it stops with the transport and jumps at a
+  loop wrap: a click in the tail); (3) schedule: signal-independent ("free-running") Block items of a stage in a
+  region of their own; (4) sleep plan + image host: let a phasor sleep and fast-forward its phase on wake (uint32, so
+  exact) — then the unit could be idle as a whole.
+- Choice: 3 (schedule.cpp `markFreeRunning`, schedule.h "Order"): only the order of independent ops changes, and only
+  in stages that hold both a stateful free-running item and items that read a signal. One existing expectation moved
+  (tests/graph/test_sleep_plan.cpp "generators … keep a region awake": the tremolo's multiply now sleeps, its LFO does
+  not). What is still missing is 4: with Mod's LFO running, the Reverb's unit is never IDLE (`UnitStats::idleBlocks`
+  stays 0, `dormantCapable` false) — the LFO's region (a phasor, N sines, N muladd / max) keeps running, the rest
+  sleeps. Proposed as its own task if the idle cost shows up.
+
+## Q?-FD.6-d · 2026-11-28 · FD.6 · Reverb: what "RT60 within 10 %" is measured on; the Decay's two approximations
+- The test's number is the slope of the 500 Hz octave band's Schroeder curve by a least-squares line from −10 to
+  −60 dB. ISO 3382's T30 (−5 … −35 dB) is printed too and checked from Decay 1 s on: at Decay 0.3 s the Hall's lanes
+  (39 … 101 ms) put two round trips into T30's range, the curve is a staircase and T30 reads 0.39 s where the whole
+  decay's slope is 0.309 s. The knob sets the slope (every echo sits on 10^(−3 t / Decay) by construction).
+- Two approximations in the per-lane gain 10^(−3 (t_i + s) / Decay): (a) s, the loop Matrix's stage delay, is the MEAN
+  over the lanes (a lane's own stage delay cannot be matched: the Matrix mixes between the Tank and the stage), and (b)
+  it is a constant computed from the preset's loop Smear — turning the inner Matrix's Smear afterwards moves the
+  decay by up to Smear / (2 · lane time) (a few %). The Diffusion's delays (before the loop) are not attenuated: at a
+  very short Decay the first 20 ms are a little too loud. Measured error with these: within 4.7 % from 0.3 to 10 s.
+- Size steps the times in whole samples (so that Mod 0 reads without interpolation): zipper while the knob moves.
+
+## Q?-FD.6-e · 2026-11-28 · FD.6 · Reverb: levels — 12 dB of headroom in, a fixed wet gain out
+- The lanes run at a quarter of the input (the Guard is linear up to ±1: it only acts on a full-scale input with a
+  very long Decay — 60 s of full-scale noise at Decay 30 s peaks at 8 … 10 × full scale at the output, bounded) and the
+  wet signal is × 4 after Merge (steady noise: Room −5 dB, Hall +2 dB, Plate +4 dB against the dry signal). The wet level therefore grows with Decay (more energy in the tank); a
+  Decay-compensated wet gain (÷ √(energy gain)) is the alternative if the knob should not change loudness.
