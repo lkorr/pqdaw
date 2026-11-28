@@ -68,9 +68,11 @@ constexpr uint32_t kMaxGlobalChainBlockCost = 96;
 // guards cost at least this (opCost units): below it, the stores and loads where the guarded ops leave the fused run
 // cost about what skipping them saves.
 constexpr uint32_t kMinBranchCost = 8;
-// FD.1b: a run-time bounded loop runs as slices from this many frames per sub-block, frame by frame below (a slice's
-// kernel calls and loop set-up are paid once per sub-block).
-constexpr uint32_t kMinBoundSlice = 8;
+// FD.1b: a run-time bounded loop runs as slices from this many frames per sub-block, frame by frame below. Such a loop
+// holds its delay lines' read and write calls, paid once per slice instead of once per frame, so slices win from two
+// frames on (measured, bench/RESULTS.md FD.1b: the Delay Tap's echo at a 2-frame sub-block 19 against 27 ns/sample
+// frame by frame, an 8-lane FDN at 6 frames 75 against 217).
+constexpr uint32_t kMinBoundSlice = 2;
 // ... and a global chain holds at most this many loop-invariant operands (params, constants, patterns: loaded once
 // before the loop) plus state words (carried from frame to frame). Past the register file they spill, and a spilled
 // state puts a store→load round trip on its recursion (measured: EQ Eight's 14 sections in one chain ran 2.3× slower
