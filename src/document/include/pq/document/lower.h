@@ -536,9 +536,36 @@ struct WireState {
 // that brought the second width is cut.
 // A switched-off block's pass__ patch declares no width either; the chain's width bookkeeping treats what leaves it and
 // a group as "may be stereo", as while they declared it (lower.cpp chainWidthAfter).
-// NOT COVERED (QUESTIONS Q?-FD.2-b): an EQ in L/R or M/S mode and a Compressor's / Limiter's detector read the first two
-// lanes of a lane cable (they also pass In on, so nothing binds them); Noise is one mono instance (broadcast onto a
-// lane cable it is the same noise on every lane); across tracks a control gets a lane cable's first lane.
+// FD.5: a group that declares its input a left / right pair (lanes.h kStereoInputSetting: the Compressor, the Limiter,
+// an EQ in L/R or M/S mode) is bound to stereo as well (LaneWidths::bound): refused, "merge the lanes first".
+// NOT COVERED: Noise is one mono instance (broadcast onto a lane cable it is the same noise on every lane); across
+// tracks a control gets a lane cable's first lane.
+// ---- Lane mask (FD.5; docs/plans/FD.md "FD.5"; pq/document/lanes.h "Lane mask") -------------------------------------
+// A module on a lane cable (lanes.h LaneWidths::on: a group whose In and Out carry the N lanes, an atom block) with the
+// setting kLaneMaskSetting processes only some lanes. The module itself is lowered as always — at the cable's width,
+// every control and every inner cable as without a mask —, and its MAIN OUTPUT is replaced for everything that reads it
+// (the chain, every wire: outOf) by
+//     pack(lane 0, …, lane N − 1),   lane i = channel(the module's output, i)        when lane i is processed
+//                                             channel(what drives its main input, i)  when it is not
+// — `channel` and `pack` are scheduler aliases, so this is no op, and a lane that passes is its input bit for bit. The
+// compiler then finds that nothing reads the module's other channels and emits NO op and NO state for them (graph
+// schedule.h "Live channels": per-channel liveness, through the module's inside, its feedback loops included). So:
+//   COST     a masked-out lane costs nothing, stateful or not; a lane that is processed costs what it cost.
+//   STATE    the lanes that stay processed keep their channel index, so their state keeps its (key, channel) and is
+//            carried over a mask change like any unchanged node's (a filter rings on, a delay line keeps its contents).
+//            A lane switched out loses its state; switched in again it starts from silence.
+//   CONTROLS a per-lane control (a lane cable into a control: a Spread into a Delay Tap's Time) keeps addressing its own
+//            lane: lane 5's value is lane 5's whatever lanes 0–4 do. Nothing is narrowed, so no width changes inside.
+//   EVERY LANE ON (no setting, or only bits at or above N): nothing is made — the IR without a mask.
+//   NO LANE  every lane passes: the module's output is its input; the optimiser removes the module (a bypass).
+//   SIDE OUTPUTS and cables that leave a group from a block inside it are not masked (they carry what the inside
+//            computes; reading one keeps those lanes computed).
+//   LOOPS    the passing lanes connect the module's main input to its main output without a delay, whatever is inside:
+//            a feedback cable around a masked Delay Tap gets the automatic z⁻¹ (planWires), and its loop then runs per
+//            sample — mask a filter in the loop instead and the Tap's own bound still sub-blocks it.
+// The nodes are stateless (ids from the literal pool); the pick of a lane that passes is connected last (finishMasks),
+// to whatever ended up driving the module's main input (the chain's signal, the sum of the wires into it; nothing:
+// silence). A switched-off module passes every lane already: its mask is not looked at.
 // ---- Cut wires (WI.2; docs/plans/RB.md D1) --------------------------------------------------------------------------
 // A wire whose signal the compiler refused (type inference blamed it: graph::TypeBlame, engine::UnitTypeFailure) is CUT
 // by the playback link: compile state, not document state. A cut wire (LowerOptions::cutWires) is lowered as if it were

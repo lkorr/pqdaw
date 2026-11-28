@@ -2649,3 +2649,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - Look at: the face's size and layout next to Delay Tap / Lanes; the default Mix 1 and Smear 8 ms; how the stages read
   when opened; whether Smear should go beyond 50 ms. Known gap: a loop through the Delay Tap still costs per-sample
   CPU (Q?-FD.4-c) — matters for FD.6.
+
+## FD.5 · Lane mask: a module works on some lanes only (2026-11-28) (👁)
+- Circuit: Lanes 8 → Delay Tap → Merge. The Tap now has a row of 8 small dots above its top-left corner (filled =
+  that lane is processed). Click a dot: the lane passes through untouched. Drag across dots to paint; Ctrl+click a dot
+  for that lane only (again: all); double-click: all on. Each gesture is one undo step. The dots appear on any group
+  or block that sits on a lane cable, closed or opened; 16 lanes are two rows. Golden: `lane-mask-dots`.
+- Try: two EQ Bands in series on one 8-lane cable, an All Pass with lanes 5–8 off and a Low Pass with lanes 1–4 off:
+  two different filters on the halves of one cable. A lane that is off costs no CPU (Show CPU Cost on the module).
+  Toggle lanes while it plays: the lanes that stay on do not click.
+- Also new: a Compressor, a Limiter or an EQ in L/R or M/S mode on a lane cable now shows a red cable ("merge the
+  lanes first") instead of silently working on lanes 1–2; a Spread with the wrong lane count into a module's control
+  now turns the Spread's own cable red with the reason, also with the module closed.
+- Look at: whether the dots read at your usual zoom and whether above-the-corner is the right place (Q?-FD.5-d);
+  whether a lane switched back on should start silent (it does: Q?-FD.5-a).

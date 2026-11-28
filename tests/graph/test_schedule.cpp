@@ -2301,3 +2301,67 @@ TEST_CASE("schedule: an svf's state is sized by the sections its mode / stages c
   CHECK(entryNamed(s, c.typed, "v")->size <= 3 * 1024);   // 2 sections of a voice group
   CHECK(bytes(64, 8) == sizeof(dsp::SvfState));           // the most a state holds
 }
+
+TEST_CASE("schedule: live channels — a channel of a wide signal that nothing reads has no op and no state (FD.5)") {
+  ScheduleOptions noRamps;  // (the scheduler's structure: no TX.smooth param ramps)
+  noRamps.paramRamps = false;
+  // Four lanes through a z1 and a gain; only lanes 1 and 3 reach the output.
+  {
+    Compiled c;
+    compile(c, R"(patch Lm {
+  in a : audio
+  in b : audio
+  in c : audio
+  in d : audio
+  param g = 0.5 [0..1]
+  out y : audio stereo
+  w = z1(pack(a, b, c, d)) * g
+  y = (w[1], w[3])
+}
+)", noRamps);
+    const Schedule& s = ok(c);
+    checkStructure(s, c.typed);
+    CHECK(s.ops.size() == 4);  // z1 and mul, twice
+    for (const Op& op : s.ops) CHECK((op.channel == 1 || op.channel == 3));
+    REQUIRE(s.state.entries.size() == 2);
+    CHECK(s.state.entries[0].channel == 1);  // the lanes keep their channel index: their state keeps its key
+    CHECK(s.state.entries[1].channel == 3);
+    CHECK(s.state.entries[0].key == s.state.entries[1].key);
+    CHECK(replay(c.typed).empty());
+  }
+  // The same through a feedback loop per lane: the loops of the lanes nobody reads are gone too.
+  {
+    Compiled c;
+    compile(c, R"(patch Lf {
+  in a : audio
+  in b : audio
+  in c : audio
+  in d : audio
+  param g = 0.5 [0..1]
+  out y : audio stereo
+  s = pack(a, b, c, d) + z1(s) * g
+  y = (s[1], s[3])
+}
+)", noRamps);
+    const Schedule& s = ok(c);
+    checkStructure(s, c.typed);
+    for (const Op& op : s.ops) CHECK((op.channel == 1 || op.channel == 3));
+    REQUIRE(s.state.entries.size() == 2);
+    CHECK(s.state.entries[0].channel == 1);
+    CHECK(s.state.entries[1].channel == 3);
+    CHECK(replay(c.typed).empty());
+  }
+  // Every lane read: every lane computed (and a mono patch is untouched: the dumps above).
+  {
+    Compiled c;
+    compile(c, R"(patch La {
+  in a : audio
+  in b : audio
+  out y : audio stereo
+  w = z1(pack(a, b))
+  y = (w[1], w[0])
+}
+)", noRamps);
+    CHECK(ok(c).state.entries.size() == 2);
+  }
+}

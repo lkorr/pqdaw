@@ -702,9 +702,20 @@ void ProjectPatchView::rebuild() {
         e.typeError = true;
       }
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
-  if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty())
+  if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
     for (Edge& e : patch_.edges)
       if (e.wire.valid()) e.lanes = static_cast<uint8_t>(std::min<uint16_t>(lanes.of(e.wire), 255));
+    // FD.5: the modules on a lane cable and their masks (the lane dots).
+    if (!lanes.on.empty())
+      for (Node& n : patch_.nodes) {
+        if (n.kind != NodeKind::Device || !n.device.valid()) continue;
+        const uint16_t count = lanes.onOf(n.device);
+        if (count == 0) continue;
+        const doc::Device* d = doc::findDevice(*snap, n.device).device;
+        n.maskLanes = static_cast<uint8_t>(std::min<uint16_t>(count, 255));
+        n.lanesOff = d != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*d), count) : 0u;
+      }
+  }
   tracksOf_ = nullptr;  // bandTrack's table follows the new bands
   // TL.2: the sub-lanes under their bands' lanes, top to bottom in the order shown (a band without a lane has none).
   subLanes_.clear();
@@ -1294,6 +1305,11 @@ bool ProjectPatchView::setCableTap(doc::WireId wire, std::optional<float> worldX
   const bool done = dispatch(doc::SetWireTap{wire, tap}, "Move Cable");
   tapOnly_ = false;
   return done;
+}
+
+// FD.5: a module's lane mask (the lane dots).
+bool ProjectPatchView::setLaneMask(doc::DeviceId module, uint32_t off) {
+  return apply(doc::ops::setLaneMask(*ctx_.doc(), module, off), "Lane Mask");
 }
 
 // A cable's lane end slid along the edge: one store gesture (each step shown at once, one undo step at the release).

@@ -982,6 +982,17 @@ public:
     return PortRef{take(p_.addConst(graph::Constant::real(v)), nextLiteral_++), 0};
   }
   bool literalOverflow() const noexcept { return overflow_; }
+  // FD.5: a stateless structural atom (`channel`, `pack`) with `inputs` inputs, its id from the same pool (the id only
+  // has to be unique in the patch); its inputs are connected by the caller.
+  NodeIndex pooled(std::string_view name, uint16_t inputs) {
+    const NodeIndex n = p_.addAtom(graph::atomId(name), inputs);
+    if (nextLiteral_ >= kEntityNodeBase) {
+      failed_ = true;
+      overflow_ = true;
+      return take(n, 0);
+    }
+    return take(n, nextLiteral_++);
+  }
   PortRef param(const std::string& name, double def, double lo, double hi, uint32_t id) {
     graph::ParamDecl d;
     d.defaultValue = graph::Constant::real(def);
@@ -1585,6 +1596,24 @@ uint32_t audioInIndex(const graph::Patch& callee) noexcept {
   return graph::kNone;
 }
 
+// FD.5 (lower.h "Lane mask"): the lane mask of lowered device `d`: its cable's lane count and the lanes it does NOT
+// process (bits below that count); lanes 0: no mask — not on a lane cable (lanes.h LaneWidths::on), every lane on,
+// switched off (it passes every lane already), or no main input to pass.
+struct LaneMask {
+  uint32_t lanes = 0, off = 0;
+};
+LaneMask laneMaskOf(const Callees* lib, const LDev& d) noexcept {
+  if (lib == nullptr || lib->cables == nullptr || lib->cables->lanes.on.empty() || d.device == nullptr || d.callee == nullptr ||
+      d.bypass || d.remote || d.plays)
+    return {};
+  const uint32_t off = laneMaskOff(*d.device);
+  if (off == 0) return {};
+  const uint32_t lanes = lib->cables->lanes.onOf(d.device->id);
+  const uint32_t on = laneMaskOn(off, lanes);
+  if (lanes == 0 || on == 0 || audioInIndex(*d.callee) == graph::kNone) return {};
+  return {lanes, on};
+}
+
 // A lowered wire.
 struct LWire {
   const Wire* wire = nullptr;
@@ -1759,6 +1788,10 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       for (uint32_t o = 0; o < m.outs.size(); ++o)
         for (uint32_t i = 0; i < m.ins; ++i)
           if (m.dep(o, i)) adj[devIn(n, k, i)].push_back(devOut(n, k, o));
+      // FD.5 (lower.h "Lane mask"): a masked module passes the lanes it does not process straight from its main input
+      // to its main output, whatever its inside delays.
+      if (laneMaskOf(lib, d).lanes != 0 && !m.outs.empty() && !m.dep(0, audioInIndex(*d.callee)))
+        adj[devIn(n, k, audioInIndex(*d.callee))].push_back(devOut(n, k, 0));
     }
     // The chain: the track's input → each effect's audio input → its first out → … → the track's output (as buildPatch
     // wires it); a voice context's block ignores the signal so far.
@@ -2461,6 +2494,16 @@ struct Build {
   const MainPath* path = nullptr;
   // FD.2 (lower.h "Lane cables"): whether wire `w` is a lane cable (estimated wider than stereo: pq/document/lanes.h).
   bool laneCable(WireId w) const noexcept;
+  // FD.5 (lower.h "Lane mask"): per lowered device, its main output behind its lane mask (kPending: no mask — its
+  // call's own output), and the masks' pass-through picks, wired to what reaches the module's main input once every
+  // wire is in (finishMasks).
+  struct MaskPass {
+    NodeIndex call = graph::kNone;
+    uint16_t pin = 0;              // the module's main input
+    std::vector<NodeIndex> picks;  // the `channel` atoms of the lanes that pass (their x unconnected until then)
+  };
+  std::vector<PortRef> maskOut;
+  std::vector<MaskPass> maskPass;
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
     if (wireEnds != nullptr && w.valid() && from.node != graph::kNone && to != graph::kNone)
       wireEnds->push_back(WireEnd{w, graphTrack, ir.idOf(from.node).value, ir.idOf(to).value, entity});
@@ -2501,10 +2544,50 @@ void finishDones(Build& b) {
     d = b.ir.atom("and", {d, b.dones[i].first}, nodeIdFor(NodeRole::Device, b.dones[i].second, kDDone));
   b.ir.output("done", kVoiceDone, d, kDone);
 }
+// The main output of device `k` (just called) behind its lane mask: pack(lane 0, …, lane N − 1), a processed lane the
+// call's output channel, any other lane the channel of what reaches the module's main input (connected in finishMasks).
+// All structural aliases: no op. No mask: nothing is made.
+void maskDevice(Build& b, uint32_t k) {
+  const LDev& d = b.td[k];
+  const LaneMask m = laneMaskOf(b.lib, d);
+  if (m.lanes == 0 || b.calls[k] == graph::kNone) return;
+  if (b.maskOut.empty()) b.maskOut.assign(b.td.size(), kPending);
+  graph::Patch& p = b.ir.patch();
+  Build::MaskPass pass;
+  pass.call = b.calls[k];
+  pass.pin = static_cast<uint16_t>(audioInIndex(*d.callee));
+  const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(m.lanes));
+  for (uint32_t i = 0; i < m.lanes; ++i) {
+    const NodeIndex ch = b.ir.pooled("channel", 0);
+    p.connect(b.ir.literal(static_cast<double>(i)), PortRef{ch, 1});
+    if ((m.off >> i & 1u) != 0) pass.picks.push_back(ch);
+    else p.connect(PortRef{b.calls[k], 0}, PortRef{ch, 0});
+    p.connect(PortRef{ch, 0}, PortRef{pack, static_cast<uint16_t>(i)});
+  }
+  b.maskOut[k] = PortRef{pack, 0};
+  b.maskPass.push_back(std::move(pass));
+}
+// Every wire is in: the lanes that pass read what drives each masked module's main input (nothing: silence).
+void finishMasks(Build& b) {
+  if (b.maskPass.empty()) return;
+  graph::Patch& p = b.ir.patch();
+  std::vector<PortRef> src(b.maskPass.size(), kPending);
+  for (graph::WireIndex x = 0; x < p.wireCount(); ++x) {
+    const graph::Wire& w = p.wire(x);
+    for (size_t i = 0; i < b.maskPass.size(); ++i)
+      if (w.to.node == b.maskPass[i].call && w.to.port == b.maskPass[i].pin) src[i] = w.from;
+  }
+  for (size_t i = 0; i < b.maskPass.size(); ++i)
+    if (src[i].node != graph::kNone)
+      for (const NodeIndex ch : b.maskPass[i].picks) p.connect(src[i], PortRef{ch, 0});
+}
+
 // A lowered device's output `port`. IG.1-2: a voice context's main output is its summed voices; a
-// remote placeholder's is the context's output imported from its host (`in v<device>`).
+// remote placeholder's is the context's output imported from its host (`in v<device>`). FD.5: a masked module's main
+// output is its mask's (maskDevice).
 PortRef outOf(Build& b, uint32_t k, uint16_t port) {
   const LDev& d = b.td[k];
+  if (port == 0 && k < b.maskOut.size() && b.maskOut[k].node != graph::kNone) return b.maskOut[k];
   if (d.remote) {
     if (b.ctxOut[k].node == graph::kNone) {
       constexpr graph::PortType kRoute = graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer);
@@ -2576,7 +2659,8 @@ PortRef effectCall(Build& b, uint32_t k, PortRef x, uint16_t& width) {
       if (const int32_t i = b.path->indexOf(d.device->id); i >= 0 && static_cast<size_t>(i) < b.path->links.size())
         b.wireEnd(b.path->links[static_cast<size_t>(i)], x, c, b.path->links[static_cast<size_t>(i)].value);
   }
-  x = PortRef{c, 0};
+  maskDevice(b, k);  // FD.5
+  x = outOf(b, k, 0);
   if (outW != graph::kWidthInfer) width = outW;
   else if (inWidth == graph::kWidthStereo) width = graph::kWidthStereo;
   return x;
@@ -3698,6 +3782,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
       if (b.freeZero.node == graph::kNone) b.freeZero = ir.konst(-0.0, kCFreeZero);
       ir.patch().connect(b.freeZero, PortRef{c, static_cast<uint16_t>(in)});
     }
+    maskDevice(b, k);  // FD.5
   }
   finishGroups(b);  // IG.1-2: the instrument groups' ends, their members called
   // IG.1-2: the contexts lowered here for another track's path send it their output (`export v<device>`).
@@ -3757,6 +3842,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   gainStages(ir, n.kind, n.track->mixer.panMode, x, o.smoothingMs);
   panelTapsOf(b);  // GU.7
   lowerSites(b, index, track, wp, taps, curves);  // T4.7; GU.1
+  finishMasks(b);  // FD.5: the masked modules' passing lanes
   if (ir.literalOverflow())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +
                                           std::to_string(kEntityNodeBase - kLiteralPool) + " device settings", {}};

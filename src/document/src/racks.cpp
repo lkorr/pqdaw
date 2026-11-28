@@ -1,5 +1,6 @@
 // GU.9 v2: racks are parallel groups, derived from the wiring (pq/document/racks.h).
 #include "pq/document/racks.h"
+#include "pq/document/lanes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -305,7 +306,8 @@ bool rackGroupSetting(std::string_view name) noexcept {
          name == kMathOpSetting || name == kMathRoleSetting ||                                    // MX.2 (modules.h)
          name == kLaneModuleSetting || name == kLaneCountSetting ||                               // FD.2 (modules.h)
          name == kSpreadShapeSetting || name == kSpreadSeedSetting ||                               // FD.3 (modules.h)
-         name == kMatrixRoleSetting || name == kMatrixStagesSetting || name == kMatrixStageSetting;  // FD.4 (modules.h)
+         name == kMatrixRoleSetting || name == kMatrixStagesSetting || name == kMatrixStageSetting ||  // FD.4 (modules.h)
+         name == kLaneMaskSetting || name == kStereoInputSetting;                                   // FD.5 (lanes.h)
 }
 
 ZoneRange zoneRange(ZoneKind kind, KeyZoneUnit unit) noexcept {

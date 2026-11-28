@@ -3192,3 +3192,65 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options: FD.6 needs one of: a floor on the Delay Tap's Time (a setting that clamps it: then FD.1's analysis has a
   bound), or a run-time bound (Q?-FD.1-a's option).
 - Choice: nothing in FD.4 (out of scope); flagged for FD.6's CPU target.
+
+## Q?-FD.5-a · 2026-11-28 · FD.5 · The mask is not "run the module narrower": the module keeps its width, dead lanes are not scheduled
+- Context: the plan says pick the masked lanes → run the module at that narrower width → repack. State is keyed by
+  (node key, channel), so in a narrowed module lane 5 would be channel 2 with lanes 0–2 and 4 off and channel 3 once
+  lane 2 is switched on: every mask change would hand most lanes another lane's filter / delay state (a click, or
+  worse). A Spread into a control would also have to be picked lane by lane, and every inner cable would change width
+  (a 2-lane remainder falls under the "stereo cable into a control gives its left" rule).
+- Options: (A) narrow as planned, accept wrong state on a mask change; (B) keep the width, replace the module's main
+  output by pack(processed lane from the module, other lane from its input), and teach the scheduler not to emit the
+  channels nobody reads (graph `schedule.h` "Live channels": one worklist pass; pack / channel were aliases already).
+- Choice: B. A masked-out lane has no op and no state (tests/document/test_lane_mask.cpp counts both); the lanes that
+  stay keep their channel, so a mask change is bit-exact for them (tests/app/test_lane_mask.cpp); per-lane controls keep
+  their lane with no extra rule. The scheduler change is general: any channel of a wide signal that nothing reads is
+  no longer computed (no existing schedule test or golden moved). Reversible: the lowering is `maskDevice` /
+  `finishMasks`, the scheduler pass is `markLiveChannels`.
+- Consequences to know: a lane switched out loses its state (switched in again it starts from silence: a delay line is
+  empty); a group's side outputs and cables leaving it from an inner block are not masked; a panel tap / analyser
+  inside the module keeps the lanes it reads computed.
+
+## Q?-FD.5-b · 2026-11-28 · FD.5 · Which modules are stereo-only on a lane cable (Q?-FD.2-b closed)
+- Context: the Compressor's / Limiter's detector and an EQ in L/R or M/S mode read lanes 0–1 of a lane cable and
+  ignore the rest. Per lane was not small: a Compressor per lane is another detector design (linked? max over lanes?),
+  and L/R / M/S have no meaning on N lanes.
+- Tried first: deriving it from the cables as FD.2's rule is ("passes In on and a `channel` block reads In's channel
+  1"). Wrong both ways: the Compressor's detector reads In through its sidechain mux (not found), and an EQ in Stereo
+  mode still holds its unused L/R blocks behind a literal mux (found). Deciding it from the wires would mean evaluating
+  literal muxes and liveness in the document's estimate.
+- Choice: refuse by DECLARATION: the group setting `stereo_in` (any group may carry it) — set by the Compressor's and
+  Limiter's builders and kept by `ops::setEqMode` for L/R and M/S — binds the group to stereo while a lane cable
+  reaches it → "8 lanes into a stereo input: merge the lanes first (a Merge module)". An EQ in Stereo mode and the
+  Saturator run per lane (tested). Compressors / Limiters in projects saved before this have no setting (not refused;
+  no migration: CLAUDE.md rule 6). An EQ whose Mode value is changed other than through setEqMode would be out of step.
+- Still open from FD.2-b: Noise is one mono instance (the same noise on every lane).
+
+## Q?-FD.5-c · 2026-11-28 · FD.5 · A masked Delay Tap inside a feedback loop runs that loop per sample
+- What happens: the lanes that pass go from the Tap's input to its output with no delay, so a feedback cable around the
+  Tap closes a delay-free loop ON THOSE LANES. The cable gets the automatic z⁻¹ (as any delay-free loop; on every
+  lane: the processed lanes' loop time grows by one sample) and the loop's sub-block falls to 1.
+- Why (checked): not the pack of channel picks hiding the Tap's bound, and not FD.1's cut choice — the bound of the
+  delay line is still found. The passing lanes really are a one-sample loop, and the scheduler works on whole nodes
+  (schedule.h steps 1–4): one dependency edge per wire, one SCC per set of NODES, one Loop region with ONE sub-block
+  per SCC, every channel of a node emitted in its node's region. The sum, the gain and the z⁻¹ of the loop are single
+  N-wide nodes shared by the lanes that go through the delay line (bound: its time) and the lanes that pass (bound: 1),
+  so the region takes the smaller bound. The lowering cannot split it: those wide nodes are the user's own blocks.
+- What a fix needs (not local): SCCs, split choice and regions per (node, lane class) — a node's channels emitted in two
+  regions with two sub-blocks — in tarjan / checkCycles / markSplits / order / emit of schedule.cpp, or a graph pass
+  that clones a loop's wide nodes per lane class with state keyed by the original channel (StateEntry::channel is the
+  emitted channel today). Either is a scheduler task of its own; filed here rather than half-done.
+- Until then: mask the filter / Matrix / gain in the loop (no cost: the Tap still bounds the loop on every lane), or
+  give the lanes that should not echo a Spread / Pack time and leave the Tap unmasked. Masking a Tap outside a loop,
+  and masking any block that has a delay-free path anyway, costs nothing extra.
+
+## Q?-FD.5-d · 2026-11-28 · FD.5 · The dots: where, and the gestures
+- Where: a strip above the block's top-left corner, outside the block, eight to a row (16 lanes: two rows), drawn as
+  an overlay from the near zoom level. Inside the block would have meant room in every face / panel and moving
+  goldens; outside it nothing of a module's layout changes. It can sit over a cable or a neighbour placed right above.
+- Gestures: click toggles, press-drag paints the pressed dot's new state (one undo step), Ctrl+click solos a lane
+  (Ctrl+click on the soloed lane: every lane), double-click: every lane on. A double-click is two steps (the first
+  click toggles). No menu entry, no keyboard path yet.
+- Shown on every group whose In and Out carry the lanes and on every atom block on a lane cable (so on the blocks
+  inside an opened module too); not on Lanes / Merge / Unpack / Pack, value blocks or native engines (Wavetable,
+  Envelope: per lane, but no mask — their main input is not always their first, left out until asked).

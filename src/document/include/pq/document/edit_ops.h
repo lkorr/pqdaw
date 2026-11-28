@@ -1088,6 +1088,10 @@ EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string
 // The same N again rebuilds it (a hand-edited inside restored). Edit::devices: the new blocks.
 // FD.3: on a Spread (below) it is setSpread with that N.
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
+// FD.5 (pq/document/lanes.h "Lane mask"): the lane mask of `module` (a group or an atom block) set to the off bits
+// `off` (bit i: lane i is not processed; 0: every lane — the setting is removed). One command, Structural (one
+// recompile; the lanes that stay processed keep their state: lower.h "Lane mask"). Nothing when it is `off` already.
+EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off);
 
 // ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
 // What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …

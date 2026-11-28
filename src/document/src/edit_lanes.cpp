@@ -7,6 +7,7 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 
 namespace pq::doc::ops {
@@ -175,6 +176,19 @@ EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uin
   if (!info) return invalid("not a Matrix module");
   if (stages < 1 || stages > kMaxMatrixStages) return invalid("a Matrix has 1 … 4 stages");
   return setMatrixShape(p, ids, *info, laneCountValid(info->lanes) ? info->lanes : kDefaultLaneCount, stages, "Matrix Stages");
+}
+
+EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off) {
+  const Device* d = findDevice(p, module).device;
+  if (d == nullptr) return notFound("device not found");
+  if (!isGroupDevice(*d) && !isAtomDevice(*d)) return invalid("a lane mask is a group's or an atom block's");
+  Edit out = makeEdit("Lane Mask");
+  Steps k(p);
+  // (no setting = every lane: a module whose mask was reset is the module that never had one)
+  if (off != laneMaskOff(*d))
+    PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneMaskSetting), off != 0 ? std::optional<double>(static_cast<double>(off)) : std::nullopt}));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
 }
 
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
