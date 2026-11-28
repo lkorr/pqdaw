@@ -927,6 +927,26 @@ TEST_CASE("run-time bounds: the cut choice — the taps asked at run time are cu
   CHECK(loopSubs(b.sched.schedule) == std::vector<uint32_t>{5});
   CHECK(loopBounds(b.sched.schedule) == std::vector<uint32_t>{0});
   CHECK(worstVsOracle(b, b.sched.schedule) == 0.0);
+  // Two lines that could both be asked, in series: a tap (0 … 1 s) and a stage delay on a live knob (0 … 5 ms). The one
+  // whose range reaches further is cut; the stage delay runs inside the sub-block (cutting both would give the
+  // shorter one's few samples).
+  Built two;
+  build(two, R"(patch S {
+  in x : audio
+  param t = 100ms [0s..1s]
+  param smear = 1ms [0ms..5ms]
+  out y : audio
+  long = delay(x + 0.5 * stage, t, 1s)
+  stage = delay_allpass(long, smear, 10ms)
+  y = stage
+}
+)");
+  CHECK(loopBounds(two.sched.schedule) == std::vector<uint32_t>{1});
+  CHECK(kernels(two.sched.schedule, dsp::Atom::DelayReadLinear) == 1);
+  CHECK(kernels(two.sched.schedule, dsp::Atom::DelayReadAllpass) == 0);
+  CHECK(kernels(two.sched.schedule, dsp::Atom::DelayAllpass) == 1);
+  CHECK(worstVsOracle(two, two.sched.schedule) == 0.0);
+  CHECK(runBounded(two, two.sched.schedule, 8192, 3).minBound == 4800);
   // A compile-time line that has to be cut as well caps the asked one: both cut, at most its 12 frames per sub-block.
   Built c;
   build(c, R"(patch S {

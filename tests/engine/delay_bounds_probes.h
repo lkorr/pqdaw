@@ -248,6 +248,20 @@ inline const char* const kRtFdn = R"(patch RtFdn8 {
 }
 )";
 
+// What generated code treats differently in the loop's two forms (pq/jit/codegen.h): a smoothed gain (the feedback
+// amount: inline with its prologue, and its g a param ramp's block while the knob moves), a z1 that is not a cut (an
+// FIR in the feedback: inline frame by frame, a kernel call in slices) and an exact transcendental.
+inline const char* const kRtRich = R"(patch RtRich {
+  param time = 5ms [0s..1s]
+  param fb = 0.6 [0..0.95]
+  out y : audio
+  src = noise() * 0.1
+  d = delay_fade(src + gain(f, fb, 5ms), time, 1s, 30ms, 1)
+  f = tanh(d + 0.5 * z1(d))
+  y = f
+}
+)";
+
 struct RtCase {
   std::string name;
   const char* text = nullptr;
@@ -315,6 +329,11 @@ inline const std::vector<RtCase>& rtCases() {
     static constexpr float kPlain[] = {0.005f, 0.005f, 0.0f, 0.25f, 0.0002f, 0.02f, 0.021f, 0.9f};
     v.push_back({"plain delay lines on a knob", kRtPlain, kSeg * 8, 3, [](const std::string& n, uint64_t t0) {
                    return n == "time" ? kPlain[(t0 / kSeg) % 8] : kNaN;
+                 }, {}});
+    // A smoothed gain, a fused z1 and tanh in the loop; the feedback knob moves too (at other times than the tap).
+    static constexpr float kFb[] = {0.6f, 0.3f, 0.9f, 0.9f, 0.0f, 0.8f, 0.6f, 0.6f, 0.2f, 0.7f, 0.7f, 0.5f, 0.6f, 0.6f, 0.1f, 0.6f};
+    v.push_back({"gain, z1 and tanh in the loop", kRtRich, kSeg * 8, 1, [](const std::string& n, uint64_t t0) {
+                   return n == "time" ? kPlain[(t0 / kSeg) % 8] : n == "fb" ? kFb[(t0 / (kSeg / 2)) % 16] : kNaN;
                  }, {}});
     // The FDN: Size steps (to 0 and back), a Glide switch.
     static constexpr float kSizes[] = {1.0f, 1.0f, 0.5f, 2.0f, 0.0f, 0.0f, 1.0f, 1.02f, 1.0f, 0.01f, 1.5f, 1.5f};

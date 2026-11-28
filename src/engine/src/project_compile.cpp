@@ -315,6 +315,8 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   so.previous = previous;
   so.sleep = opt_.sleep;
   so.paramRamps = opt_.paramRamps;
+  so.maxLoopSubBlock = opt_.maxLoopSubBlock;
+  so.runtimeLoopBounds = opt_.runtimeLoopBounds;
   ScheduleResult sr = scheduleDetailed(opt.value(), so);
   if (!sr.ok()) {
     // BR.A: a refused loop's nodes, as the track-patch NodeIds they come from (unit root → track call → its node).

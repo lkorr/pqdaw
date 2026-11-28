@@ -868,21 +868,23 @@ private:
       uint32_t threshold = 0;
       if (!solve && !cand.empty()) threshold = cutThreshold(c, cand, cutKey_, keys);
       // FD.1b: the compile-time sub-block (threshold; 1 with a cut z1) is short. The delay lines that can be bounded
-      // while the loop runs are then cut FIRST (keyed above every compile-time age), the others by their compile-time
-      // age as before: an FDN of Delay Taps with a diffuser's short stage delays is cut at the taps alone. Taken when
-      // that needs no z1 cut and the compile-time lines it still cuts allow more frames than the threshold did.
+      // while the loop runs are then cut FIRST (keyed above every compile-time age), the longest-reaching of them
+      // before the others (by the age their range allows: what is known of them at compile time), the rest by their
+      // compile-time age as before. An FDN of Delay Taps (0 … 5 s) with a diffuser's stage delays (a few ms on a live
+      // knob, or literal) is cut at the taps alone. Taken when that needs no z1 cut and the compile-time lines it still
+      // cuts allow more frames than the threshold did.
       if (opt_.runtimeLoopBounds && opt_.maxLoopSubBlock != 1 && !solve && !cand.empty() && threshold < kSufficientSubBlock) {
         bool any = false;
         for (NodeIndex m : cand) {
           const bool rt = runtimeBoundable(m, c);
-          rtKey_[m] = rt ? kMaxSubBlock + 1 : cutKey_[m];
+          rtKey_[m] = rt ? kMaxSubBlock + 1 + tapAge(m, true) : cutKey_[m];
           any = any || rt;
         }
         if (any) {
           const uint32_t tb = cutThreshold(c, cand, rtKey_, keys);
           uint32_t cap = kMaxSubBlock + 1;  // the smallest compile-time age among the other lines it cuts
           for (NodeIndex m : cand)
-            if (rtKey_[m] >= tb) cap = std::min(cap, rtKey_[m]);
+            if (rtKey_[m] >= tb && rtKey_[m] <= kMaxSubBlock) cap = std::min(cap, rtKey_[m]);
           if (tb >= 1 && cap > std::max<uint32_t>(threshold, 1)) {
             for (NodeIndex m : cand) {
               split_[m] = rtKey_[m] >= tb ? 1 : 0;
