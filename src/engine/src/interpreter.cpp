@@ -106,6 +106,14 @@ struct RegionRun {
   // SM.14: its records of kernels that read the group's occupied lanes (KernelInfo::readsLanes; into laneRecs_):
   // their KernelArgs::laneMask is rewritten before the region runs for a group (voice stages only).
   uint32_t firstLaneRec = 0, numLaneRec = 0;
+  uint32_t firstBound = 0, numBounds = 0;  // FD.1b: a run-time bounded loop's delay lines (into bounds_)
+};
+
+// FD.1b: one cut delay line of a run-time bounded loop (graph::LoopBound): its read record and the age query.
+struct BoundRun {
+  uint32_t rec = 0;
+  dsp::DelayAgeFn age = nullptr;
+  int32_t bias = 0;
 };
 
 struct OperandRef {  // element (frame t, lane l) = base[t·stride + l]; stride 0 = a pattern
@@ -179,6 +187,7 @@ public:
   std::vector<uint32_t> rampRecs_;   // TX.smooth: record indices, per region
   std::vector<uint32_t> rampChecked_;  // TX.smooth-fix1: the param_ramp records of non-static ramps, per region
   std::vector<uint32_t> laneRecs_;   // SM.14: per voice region, its records that read the occupied lanes
+  std::vector<BoundRun> bounds_;     // FD.1b
   std::vector<BranchRun> branches_;  // TX.uniform-branch
   std::vector<uint8_t> guardOn_;     // TX.uniform-branch: per guard (2 per branch), whether it runs this block
   bool rampMode_ = false;          // TX.smooth-fix1: the stage being run is in its ramp mode (ImageHost::run)
@@ -200,6 +209,7 @@ public:
 
 private:
   void runRegion(const RegionRun& r, uint32_t frames) noexcept;
+  void runBoundedLoop(const RegionRun& r, uint32_t frames) noexcept;
   void setLanes(const RegionRun& r, uint32_t mask) noexcept {  // RT-safe: SM.14
     for (uint32_t q = r.firstLaneRec; q < r.firstLaneRec + r.numLaneRec; ++q) recs_[laneRecs_[q]].args.laneMask = mask;
   }
@@ -309,6 +319,10 @@ void InterpretedImage::runRegion(const RegionRun& r, uint32_t frames) noexcept {
       }
       return;
     case g::RegionKind::Loop: {
+      if (r.numBounds != 0) {
+        runBoundedLoop(r, frames);
+        return;
+      }
       const uint32_t sub = r.subBlock ? r.subBlock : 1u;
       for (uint32_t t = 0; t < frames; t += sub) {
         const uint32_t n = std::min(sub, frames - t);
@@ -340,6 +354,43 @@ void InterpretedImage::runRegion(const RegionRun& r, uint32_t frames) noexcept {
       return;
     }
   }
+}
+
+// FD.1b (pq/graph/schedule.h "Run-time bounds"): a loop whose sub-block is the smallest tap age its cut delay lines
+// report for the frames left in the block (dsp::findDelayAge, with each read record's own arguments at frame t), capped
+// by the region's compile-time sub-block. A bound holds until the block ends; it is asked for again after
+// max(bound, kLoopBoundRequery, frames / 16) frames, so a loop that has to run per sample pays for at most 16 rounds of
+// queries per block, and one that recovers (a crossfade ended) is found within that many frames.
+void InterpretedImage::runBoundedLoop(const RegionRun& r, uint32_t frames) noexcept {  // RT-safe
+  const uint32_t requery = std::max(g::kLoopBoundRequery, frames / 16);
+  uint64_t subBlocks = 0, queries = 0;
+  for (uint32_t t = 0; t < frames;) {
+    ++queries;
+    uint32_t sub = r.subBlock ? r.subBlock : 1u;
+    for (uint32_t k = r.firstBound; k < r.firstBound + r.numBounds; ++k) {
+      const BoundRun& b = bounds_[k];
+      Rec& rec = recs_[b.rec];
+      relocate(rec, t);
+      relocateRamps(rec, t);
+      rec.args.frames = frames - t;
+      const int64_t age = static_cast<int64_t>(b.age(rec.args)) + b.bias;
+      sub = static_cast<uint32_t>(std::clamp<int64_t>(age, 1, sub));
+    }
+    const uint32_t end = t + std::min(frames - t, std::max(sub, requery));
+    for (uint32_t n = 0; t < end; t += n) {
+      n = std::min(sub, end - t);
+      ++subBlocks;
+      for (uint32_t i = r.firstRec; i < r.firstRec + r.numRec; ++i) {
+        Rec& rec = recs_[i];
+        relocate(rec, t);
+        relocateRamps(rec, t);
+        rec.args.frames = n;
+        rec.fn(rec.args);
+      }
+    }
+  }
+  host_.countLoopSubBlocks(subBlocks, queries);
+  for (uint32_t q = r.firstRampRec; q < r.firstRampRec + r.numRampRec; ++q) relocateRamps(recs_[rampRecs_[q]], 0);
 }
 
 // TX.uniform-branch (pq/graph/schedule.h "Uniform branches"): a Block region with branches. Each branch's state from
@@ -851,6 +902,12 @@ private:
           for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
             if (!makeRec(i, gi, loop, control)) return false;
           rr.numRec = static_cast<uint32_t>(im.recs_.size()) - rr.firstRec;
+          rr.firstBound = static_cast<uint32_t>(im.bounds_.size());
+          for (uint32_t k = reg.firstBound; k < reg.firstBound + reg.numBounds; ++k) {
+            const g::LoopBound& lb = s_.loopBounds[k];
+            im.bounds_.push_back({rr.firstRec + (lb.op - reg.firstOp), dsp::findDelayAge(s_.ops[lb.op].kernel), lb.bias});
+          }
+          rr.numBounds = reg.numBounds;
           if (!branches(ri, rr)) return false;
           rr.firstRampRec = static_cast<uint32_t>(im.rampRecs_.size());
           for (uint32_t q = rr.firstRec; q < rr.firstRec + rr.numRec; ++q)

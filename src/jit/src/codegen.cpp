@@ -68,6 +68,11 @@ constexpr uint32_t kMaxGlobalChainBlockCost = 96;
 // guards cost at least this (opCost units): below it, the stores and loads where the guarded ops leave the fused run
 // cost about what skipping them saves.
 constexpr uint32_t kMinBranchCost = 8;
+// FD.1b: a run-time bounded loop runs as slices from this many frames per sub-block, frame by frame below. Such a loop
+// holds its delay lines' read and write calls, paid once per slice instead of once per frame, so slices win from two
+// frames on (measured, bench/RESULTS.md FD.1b: the Delay Tap's echo at a 2-frame sub-block 19 against 27 ns/sample
+// frame by frame, an 8-lane FDN at 6 frames 75 against 217).
+constexpr uint32_t kMinBoundSlice = 2;
 // ... and a global chain holds at most this many loop-invariant operands (params, constants, patterns: loaded once
 // before the loop) plus state words (carried from frame to frame). Past the register file they spill, and a spilled
 // state puts a store→load round trip on its recursion (measured: EQ Eight's 14 sections in one chain ran 2.3× slower
@@ -278,9 +283,13 @@ private:
   // While emitting a frame loop's settled copy (emitGainBranch): inline gains take their settled form.
   bool gainsSettled_ = false;
   std::unordered_map<uint32_t, Value*> gainTarget_;  // op → its target, loaded after its prologue (before the loops)
+  // FD.1b: a run-time bounded loop (bounded()) is analysed as slices; analyse() also keeps its per-frame analysis
+  // (boundedPerFrame_ while that one is computed), for the frames it has to run one at a time.
   bool perFrame(const g::Region& r) const noexcept {
+    if (bounded(r)) return boundedPerFrame_;
     return r.kind == g::RegionKind::Control || (r.kind == g::RegionKind::Loop && (r.subBlock <= 1 || r.numSolves > 0));
   }
+  static bool bounded(const g::Region& r) noexcept { return r.kind == g::RegionKind::Loop && r.numBounds != 0; }
 
   // TX.uniform-branch (graph::Schedule::branches): which branches the slices take (taken_), and per op the guard it runs
   // under among those (guardEff_: its nearest taken guard, kNone: unconditional). A branch is taken when its select is
@@ -314,7 +323,30 @@ private:
   }
   bool branchSelect(uint32_t i) const noexcept { return i < branchOf_.size() && branchOf_[i] != g::kNone; }
 
+  // FD.1b: a run-time bounded loop has two forms (emitBoundedLoop): slices, and frame by frame. Each form has its own
+  // answers for the region's ops (which are inline, which values reach memory): the per-frame ones are computed first
+  // and kept aside (pfInline_ / pfGrp_ / pfStore_, swapped in while that form is emitted). Everything else is the
+  // same in both passes: such a region joins no chain, and a value that crosses its edge is stored either way.
   void analyse() {
+    bool any = false;
+    for (const g::Region& r : s_.regions) any = any || bounded(r);
+    if (any) {
+      boundedPerFrame_ = true;
+      analyseOnce();
+      boundedPerFrame_ = false;
+      pfInline_ = inline_;
+      pfGrp_ = grp_;
+      pfStore_ = store_;
+    }
+    analyseOnce();
+  }
+  void swapBoundedForm() {
+    inline_.swap(pfInline_);
+    grp_.swap(pfGrp_);
+    store_.swap(pfStore_);
+  }
+
+  void analyseOnce() {
     const auto n = static_cast<uint32_t>(s_.ops.size());
     inline_.assign(n, false);
     grp_.assign(n, -1);
@@ -432,7 +464,7 @@ private:
       };
       auto chainable = [&](uint32_t r) {
         const g::Region& reg = s_.regions[r];
-        if (reg.kind == g::RegionKind::Control) return false;
+        if (reg.kind == g::RegionKind::Control || bounded(reg)) return false;
         if (perFrame(reg)) return true;
         if (reg.kind != g::RegionKind::Block) return false;
         for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
@@ -1465,7 +1497,9 @@ private:
     B_.CreateBr(after);
     B_.SetInsertPoint(after);
   }
-  void emitCallHalfBody(uint32_t i, Value* t0, Value* n32, unsigned h) {
+  // `age` (FD.1b): instead of the kernel, its tap-age query (dsp::findDelayAge) with the very arguments the kernel
+  // would get (the same operands, ramps and Spl mask); *age is its i32 result.
+  void emitCallHalfBody(uint32_t i, Value* t0, Value* n32, unsigned h, Value** age = nullptr) {
     const g::Op& op = s_.ops[i];
     const auto ins = s_.inputs(op);
     const auto outs = s_.outputsOf(op);
@@ -1543,13 +1577,18 @@ private:
     B_.CreateStore(llvm::ConstantInt::get(i16_, op.numIn), B_.CreateStructGEP(kargsTy_, kargs_, 5));
     B_.CreateStore(llvm::ConstantInt::get(i16_, op.numOut), B_.CreateStructGEP(kargsTy_, kargs_, 6));
     Value* splV = c32(spl);
+    if (ramped != 0) splV = B_.CreateSelect(opActive, c32(op.splMask & ~ramped), splV);
+    B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, kargs_, 7));
+    if (age) {
+      llvm::FunctionType* ty = llvm::FunctionType::get(i32_, {ptr_}, false);
+      *age = callPtr(ty, tabLoad(reinterpret_cast<const void*>(dsp::findDelayAge(op.kernel))), {kargs_});
+      return;
+    }
     Value* fnV = tabLoad(fn);
     if (ramped != 0) {
       const void* fnRamp = reinterpret_cast<const void*>(dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped));
-      splV = B_.CreateSelect(opActive, c32(op.splMask & ~ramped), splV);
       fnV = B_.CreateSelect(opActive, tabLoad(fnRamp), fnV);
     }
-    B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, kargs_, 7));
     if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
       // SM.14: the group's occupied lanes, from the host's run record (ImageHost::runCtx; 0xFF outside a voice).
       Value* lanes = c32(0xFFu);
@@ -1915,6 +1954,7 @@ private:
     if (op.kind != g::OpKind::Kernel || op.kernel != Atom::WavetablePos) return false;
     if (op.state == g::kNone || body_[i]) return false;
     if (s_.regions[regionOf(i)].kind != g::RegionKind::Loop) return false;
+    if (bounded(s_.regions[regionOf(i)])) return false;  // FD.1b: its frames do not start at the block's first (the kernel's)
     return voice ? (vw == 8 || vw == 16) && op.lanes == 8 : op.lanes == 1;
   }
   void emitWavetableSine(uint32_t i, const Frame& fr) {
@@ -2020,6 +2060,8 @@ private:
       guardOn_.clear();
       branchAll_.clear();
       branchNone_.clear();
+    } else if (bounded(reg)) {
+      emitBoundedLoop(ri);
     } else if (perFrame(reg)) {
       emitGainBranch(voice_ ? nullptr : emitRegionGainPrologues(ri, ri), [&] {
         forLoop(c64(0), regionFrames(ri), 1, [&](Value* t) {
@@ -2036,6 +2078,78 @@ private:
     }
     hoistIP_ = nullptr;
     inv_.clear();
+  }
+
+  // FD.1b (graph/schedule.h "Run-time bounds"): a loop whose sub-block is found while it runs. At frame t the tap-age
+  // query of each cut delay line (dsp::findDelayAge, called with its read op's own arguments for the frames left)
+  // gives `sub`, capped by the region's compile-time sub-block; the next max(sub, kLoopBoundRequery, frames / 16)
+  // frames then run in one of the region's two forms, and the bound is asked for again:
+  //   - sub ≥ kMinBoundSlice: slices of `sub` frames (emitSlice: fused runs and block-wise kernel calls), as a
+  //     sub-blocked loop;
+  //   - below: frame by frame, every op inline or a one-frame call, values in registers within the frame (the region's
+  //     per-frame analysis, analyse()), as a per-sample loop. Its inline gains get their prologue per stretch (the
+  //     kernel's own slicing: a call per slice).
+  // Both forms compute what the per-sample schedule computes; which one runs only changes the cost.
+  void emitBoundedLoop(uint32_t ri) {
+    const g::Region& reg = s_.regions[ri];
+    Value* frames = regionFrames(ri);
+    Value* requery = B_.CreateBinaryIntrinsic(llvm::Intrinsic::umax, c64(g::kLoopBoundRequery), B_.CreateLShr(frames, c64(4)));
+    llvm::BasicBlock* pre = B_.GetInsertBlock();
+    llvm::BasicBlock* head = llvm::BasicBlock::Create(C_, "bound_head", F_);
+    llvm::BasicBlock* query = llvm::BasicBlock::Create(C_, "bound_query", F_);
+    llvm::BasicBlock* slices = llvm::BasicBlock::Create(C_, "bound_slices", F_);
+    llvm::BasicBlock* sliceBody = llvm::BasicBlock::Create(C_, "bound_slice", F_);
+    llvm::BasicBlock* perFrameBB = llvm::BasicBlock::Create(C_, "bound_frames", F_);
+    llvm::BasicBlock* latch = llvm::BasicBlock::Create(C_, "bound_next", F_);
+    llvm::BasicBlock* exit = llvm::BasicBlock::Create(C_, "bound_exit", F_);
+    B_.CreateBr(head);
+    B_.SetInsertPoint(head);
+    llvm::PHINode* t = B_.CreatePHI(i64_, 2);
+    t->addIncoming(c64(0), pre);
+    B_.CreateCondBr(B_.CreateICmpSLT(t, frames), query, exit);
+    // The bound for the frames left.
+    B_.SetInsertPoint(query);
+    Value* left = B_.CreateSub(frames, t, "", true, true);
+    Value* sub = c64(std::clamp<uint32_t>(reg.subBlock, 1u, 1u << 20));
+    for (uint32_t k = reg.firstBound; k < reg.firstBound + reg.numBounds; ++k) {
+      const g::LoopBound& lb = s_.loopBounds[k];
+      Value* age = nullptr;
+      emitCallHalfBody(lb.op, t, B_.CreateTrunc(left, i32_), 0, &age);
+      Value* a = B_.CreateAdd(B_.CreateZExt(age, i64_), llvm::ConstantInt::getSigned(i64_, lb.bias));
+      a = B_.CreateBinaryIntrinsic(llvm::Intrinsic::smax, a, c64(1));
+      sub = B_.CreateBinaryIntrinsic(llvm::Intrinsic::smin, sub, a);
+    }
+    Value* stretch = B_.CreateBinaryIntrinsic(llvm::Intrinsic::smin, left, B_.CreateBinaryIntrinsic(llvm::Intrinsic::smax, sub, requery));
+    Value* end = B_.CreateAdd(t, stretch, "", true, true);
+    B_.CreateCondBr(B_.CreateICmpSGE(sub, c64(kMinBoundSlice)), slices, perFrameBB);
+    // Slices of `sub` frames.
+    B_.SetInsertPoint(slices);
+    llvm::BasicBlock* sliceHead = llvm::BasicBlock::Create(C_, "bound_slice_head", F_);
+    B_.CreateBr(sliceHead);
+    B_.SetInsertPoint(sliceHead);
+    llvm::PHINode* u = B_.CreatePHI(i64_, 2);
+    u->addIncoming(t, slices);
+    B_.CreateCondBr(B_.CreateICmpSLT(u, end), sliceBody, latch);
+    B_.SetInsertPoint(sliceBody);
+    Value* n = B_.CreateBinaryIntrinsic(llvm::Intrinsic::smin, sub, B_.CreateSub(end, u, "", true, true));
+    emitSlice(reg.firstOp, reg.firstOp + reg.numOps, u, n);
+    u->addIncoming(B_.CreateAdd(u, n, "", true, true), B_.GetInsertBlock());
+    B_.CreateBr(sliceHead);
+    // Frame by frame.
+    B_.SetInsertPoint(perFrameBB);
+    swapBoundedForm();
+    emitGainBranch(emitGainPrologues(reg.firstOp, reg.firstOp + reg.numOps, t, B_.CreateSub(end, c64(1))), [&] {
+      forLoop(t, end, 1, [&](Value* f) {
+        Map m;
+        emitPerFrame(reg, f, 1u, m, true);
+      });
+    });
+    swapBoundedForm();
+    B_.CreateBr(latch);
+    B_.SetInsertPoint(latch);
+    t->addIncoming(end, latch);
+    B_.CreateBr(head);
+    B_.SetInsertPoint(exit);
   }
 
   // T1.x-silence: sleepable regions r0..r1 (one region, or a chain of one segment) behind their segment's flag (the
@@ -2816,6 +2930,10 @@ private:
   // analysis
   std::vector<bool> inline_, body_, store_;
   std::vector<int32_t> grp_;
+  // FD.1b (analyse()): the per-frame form's answers for the ops of run-time bounded loops.
+  std::vector<bool> pfInline_, pfStore_;
+  std::vector<int32_t> pfGrp_;
+  bool boundedPerFrame_ = false;
   std::vector<uint32_t> opRegion_;
   std::vector<int32_t> chainEnd_;  // per region: the last region of the chain it starts, or −1
   // OP.5 (joinEdges): per chain start, the inline ops it takes from the end of the region before it and from the

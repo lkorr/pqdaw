@@ -21,6 +21,11 @@
 // pack) and sub-blocked, on both backends: tap_lerp (a Delay-Tap-like echo: delay_fade, time = lerp(ms, sync, mode),
 // floor 10 ms, through a gain), tap_mod (time · (1 + 0.01 · sine)), fdn8 / fdn16 (one width-N delay line, a pack of N
 // times · size, add / sub butterflies, a loop gain), fdn8_stages (plus a 3 … 17-sample stage delay per lane).
+// FD.1b (`fd1b/`, filter "fd1b"): loops whose delay time has no compile-time floor (the stock Delay Tap: Time 0 … 5 s,
+// a tempo-synced time), per sample, on compile-time bounds only (FD.1: per sample too) and on run-time bounds
+// (pq/graph/schedule.h "Run-time bounds"): tap_250ms / tap_20ms (the Tap's echo loop through a gain), fdn8 / fdn16 /
+// fdn8_stages (FD.1's networks with delay_fade taps and a Size that reaches 0), and tap_0 / fdn at size 0 (the tap at
+// its 1-sample floor: the loop runs per sample either way, the difference is what asking costs).
 // FD.4 (`fd4/`, filter "fd4"): the Matrix module's atoms (pq/document/modules.h "the Matrix": the rotation butterflies
 // with c, s from a Mix param, allpass stage delays whose times are constants × a Smear param, as the module lowers) in
 // the same width-N loop: loop8 / loop16 (the loop alone: the baseline), matrix8 / matrix16 at 1, 2 and 4 stages; the
@@ -31,7 +36,9 @@
 #include <tuple>
 #include <vector>
 
+#include "pq/core/aligned_buffer.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/dsp/atoms.h"
 #include "pq/engine/interpreter.h"
 #include "pq/graph/infer.h"
 #include "pq/graph/optimise.h"
@@ -257,6 +264,48 @@ double runFd1(const char* name, const std::string& text, const char* family = "f
   return ns[1][1];
 }
 
+// FD.1b: one patch whose delay time has no compile-time floor, on three schedules — per sample (maxLoopSubBlock = 1),
+// compile-time bounds only (FD.1: ScheduleOptions::runtimeLoopBounds = false) and run-time bounds (the default) —
+// interpreter and JIT.
+void runFd1b(const char* name, const std::string& text) {
+  if (!gFilter.empty() && (std::string("fd1b/") + name).find(gFilter) == std::string::npos) return;
+  double ns[3][2] = {};
+  const char* const how[3] = {"per-sample", "compile-time bounds", "run-time bounds"};
+  for (int mode = 0; mode < 3; ++mode) {
+    g::ScheduleOptions so;
+    so.maxLoopSubBlock = mode == 0 ? 1u : 0u;
+    so.runtimeLoopBounds = mode == 2;
+    const g::Schedule sched = scheduleOf(text, so);
+    uint32_t sub = 0, bounds = 0;
+    for (const g::Region& r : sched.regions)
+      if (r.kind == g::RegionKind::Loop) sub = r.subBlock, bounds += r.numBounds;
+    e::InterpretOptions eo;
+    eo.maxBlockFrames = kBlock;
+    auto interp = e::buildInterpreted(sched, eo);
+    if (!interp) std::exit(5);
+    jit::CompileOptions jo;
+    jo.maxBlockFrames = kBlock;
+    auto img = compiler().compile(sched, jo);
+    if (!img) {
+      std::fprintf(stderr, "%s\n", img.error().message.c_str());
+      std::exit(7);
+    }
+    const bench::Stats si = runImage(**interp, 0);
+    const bench::Stats sj = runImage(**img, 0);
+    ns[mode][0] = si.medianNs, ns[mode][1] = sj.medianNs;
+    char what[64];
+    if (bounds != 0) std::snprintf(what, sizeof what, "%u delay line%s asked", bounds, bounds == 1 ? "" : "s");
+    else std::snprintf(what, sizeof what, "sub-block %u", sub);
+    char label[200];
+    std::snprintf(label, sizeof label, "interp/fd1b/%s %s (%s, %zu ops)", name, how[mode], what, sched.ops.size());
+    bench::report(label, {si.medianNs, si.minNs}, "ns/sample");
+    std::snprintf(label, sizeof label, "jit/fd1b/%s %s (%s)", name, how[mode], what);
+    bench::report(label, {sj.medianNs, sj.minNs}, "ns/sample");
+  }
+  std::printf("      run-time bounds vs per-sample: interpreter %.2fx, JIT %.2fx (%+.2f ns/sample on the JIT)\n",
+              ns[0][0] / ns[2][0], ns[0][1] / ns[2][1], ns[2][1] - ns[0][1]);
+}
+
 // FD.4: the Matrix module's atoms in an N-lane loop (one width-N main delay line, a pack of N times · size, a loop
 // gain): `stages` Mix stages of rotation butterflies (c, s from the Mix param, once per stage as the module computes
 // them) with an allpass stage delay line between two (times: constants · Smear · 2^(k − 1)). stages 0: the loop alone.
@@ -363,6 +412,16 @@ const char* const kTapMod = R"(patch Tap {
   y = d
 }
 )";
+
+// FD.1b: the stock Delay Tap's circuit (doc::delayTapBlocks: Time 0 … 5 s, a sync time that divides by the tempo,
+// lerp by Mode) through a smoothed gain. `ms`: where the Time knob sits (0: the 1-sample tap — the loop has to run per
+// sample, so the run-time schedule's cost over the per-sample one is the bound's overhead).
+std::string rtTap(double ms) {
+  return "patch Tap {\n  in x : audio\n  param time = " + std::to_string(ms) +
+         "ms [0s..5s]\n  param beats = 0.5 [0.0104..6]\n  param mode = 0 [0..1]\n  param fb = 0.5 [0..0.95]\n  out y : audio\n"
+         "  synced = min(beats * 60 / max(transport.bpm, 20), 5)\n  d = delay_fade(x + gain(d, fb), lerp(time, synced, mode), 5s)\n"
+         "  y = d\n}\n";
+}
 
 std::string chain32(bool fast) {
   std::string t = "patch Chain {\n  in x : audio\n  out y : audio\n  a0 = x\n";
@@ -640,6 +699,66 @@ int main(int argc, char** argv) {
     runFd1("fdn8", fdn(8, false));
     runFd1("fdn16", fdn(16, false));
     runFd1("fdn8_stages", fdn(8, true));
+    // FD.1b: run-time bounds. The Delay Tap's echo loop at 250 ms and 20 ms; N-lane FDNs of glided taps whose Size
+    // reaches 0 (FD.1's fdn with delay_fade taps and size 0 … 4), with and without stage delays; and the same loops
+    // with the tap at its 1-sample floor (they have to run per sample: the bound's overhead).
+    {
+      auto rtFdn = [](int n, bool stages, const char* size) {
+        std::string t = fdn(n, stages);
+        auto swap = [&t](const std::string& a, const std::string& b) {
+          const size_t at = t.find(a);
+          if (at == std::string::npos) std::exit(8);
+          t.replace(at, a.size(), b);
+        };
+        swap("param size = 1 [1..4]", std::string("param size = ") + size + " [0..4]");
+        swap("d = delay((", "d = delay_fade((");
+        return t;
+      };
+      // What one question costs (dsp::findDelayAge on a line at rest): a pattern time, and a 64-frame audio-rate time.
+      if (gFilter.empty() || std::string("fd1b/query").find(gFilter) != std::string::npos) {
+        for (const dsp::Atom read : {dsp::Atom::DelayReadFade, dsp::Atom::DelayReadCubic}) {
+          dsp::StateInit init;
+          init.lanes = 1;
+          init.maxDelayFrames = 240000;
+          AlignedBuffer<float> st(dsp::stateBytes(read, init) / 4);
+          dsp::initState(read, st.data(), init);
+          std::vector<float> time(kBlock, 12000.0f);
+          const float fade = 1440.0f, xf = 1.0f;
+          const float* ins[3] = {time.data(), &fade, &xf};
+          const bool isFade = read == dsp::Atom::DelayReadFade;
+          const dsp::DelayAgeFn age = dsp::findDelayAge(read);
+          {  // one frame read: the line has started (delay_fade's head is at its time)
+            float y = 0.0f;
+            float* outs[1] = {&y};
+            const uint32_t m = 1u | (isFade ? 0b110u : 0u);
+            dsp::findKernel(read, 1, m)(dsp::KernelArgs{ins, outs, st.data(), nullptr, 1, static_cast<uint16_t>(isFade ? 3 : 1), 1, m});
+          }
+          for (const bool spl : {true, false}) {
+            const dsp::KernelArgs a{ins, nullptr, st.data(), nullptr, kBlock, static_cast<uint16_t>(isFade ? 3 : 1), 0,
+                                    (spl ? 1u : 0u) | (isFade ? 0b110u : 0u)};
+            uint32_t sum = 0;
+            const bench::Stats q = bench::measure([&] { sum += age(a); }, 1);
+            bench::doNotOptimize(sum);
+            char label[160];
+            std::snprintf(label, sizeof label, "fd1b/query %s, %s", isFade ? "delay_fade" : "delay_cubic",
+                          spl ? "pattern time" : "64-frame audio-rate time");
+            bench::report(label, {q.medianNs, q.minNs}, "ns/query");
+          }
+        }
+      }
+      runFd1b("tap_250ms", rtTap(250.0));
+      runFd1b("tap_20ms", rtTap(20.0));
+      runFd1b("tap_0 (per sample: the overhead)", rtTap(0.0));
+      // Short taps: sub-blocks of a few frames (the JIT's slices from 2 frames on, pq/jit/codegen.h kMinBoundSlice).
+      runFd1b("tap_0.07ms (sub-block 2)", rtTap(0.07));
+      runFd1b("tap_0.2ms (sub-block 8)", rtTap(0.2));
+      runFd1b("fdn8 at size 0.005 (sub-block 6)", rtFdn(8, false, "0.005"));
+      runFd1b("fdn8", rtFdn(8, false, "1"));
+      runFd1b("fdn16", rtFdn(16, false, "1"));
+      runFd1b("fdn8_stages", rtFdn(8, true, "1"));
+      runFd1b("fdn8 at size 0 (per sample: the overhead)", rtFdn(8, false, "0"));
+      runFd1b("fdn16 at size 0 (per sample: the overhead)", rtFdn(16, false, "0"));
+    }
     // FD.4: the Matrix's atoms in a sub-blocked loop.
     for (const int n : {8, 16}) {
       const std::string N = std::to_string(n);

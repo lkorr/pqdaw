@@ -198,6 +198,7 @@ public:
     if (!res_.ok()) return std::move(res_);
     uniformBranches();
     allocateBuffers();
+    loopBounds();
     layoutState();
     if (work_) S().rewritten = work_;
     return std::move(res_);
@@ -748,14 +749,19 @@ private:
   // delayTap: d = min(max(time, minimum), max frames); linear newest tap = ⌊d⌋, cubic ⌊d⌋ − 1 from 2 samples and
   // ⌊d⌋ = 1 below (its linear read), allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
   // cubic, with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
-  uint32_t tapAge(NodeIndex m) {
+  // `upper` (FD.1b): instead, the age its newest tap can reach (the range's high end; the ring's size when unknown), the
+  // largest over the channels: above the guaranteed age, a bound taken while the loop runs can be longer than it.
+  // `only`: of that one channel.
+  uint32_t tapAge(NodeIndex m, bool upper = false, uint32_t only = kNone) {
     const dsp::Atom k = kernelMapping(P().node(m).atom).kernel;
     const bool cubic = k == dsp::Atom::DelayCubic || k == dsp::Atom::DelayFade;
     const float minD = k == dsp::Atom::DelayAllpass ? 1.5f : 1.0f;
     const float maxD = static_cast<float>(maxDelayFramesOf(m));
-    uint32_t best = kMaxSubBlock;
+    uint32_t best = upper ? 1u : kMaxSubBlock;
     for (uint32_t ch = 0; ch < width_[m]; ++ch) {
-      const float lb = ranges_->input(m, 1, ch).lo;
+      if (only != kNone && ch != only) continue;
+      const ValueRange vr = ranges_->input(m, 1, ch);
+      const float lb = upper ? (vr.hi < maxD ? vr.hi : maxD) : vr.lo;  // (a NaN or +inf high end: the ring's size)
       float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
       d = std::min(d, maxD);
       const float fl = std::floor(d);
@@ -764,16 +770,16 @@ private:
                                                     : (d - fl < 0.5f ? fl - 1.0f : fl);
       const uint32_t a = !(age >= 1.0f) ? 1u : age > static_cast<float>(kMaxSubBlock) ? kMaxSubBlock
                                                                                       : static_cast<uint32_t>(age);
-      best = std::min(best, a);
+      best = upper ? std::max(best, a) : std::min(best, a);
     }
     if (opt_.maxLoopSubBlock > 0) best = std::min(best, opt_.maxLoopSubBlock);
     return best;
   }
 
-  // Whether SCC c is acyclic once the split inputs of its nodes with cutKey_ ≥ threshold are removed.
-  bool acyclicCutting(uint32_t c, uint32_t threshold) {
+  // Whether SCC c is acyclic once the split inputs of its nodes with key ≥ threshold are removed.
+  bool acyclicCutting(uint32_t c, uint32_t threshold, const std::vector<uint32_t>& key) {
     auto kept = [&](const Edge& e) {
-      return sccOf_[e.to] == c && !(e.flag == kEdgeSplit && cutKey_[e.to] >= threshold);
+      return sccOf_[e.to] == c && !(e.flag == kEdgeSplit && key[e.to] >= threshold);
     };
     for (NodeIndex m : members(c)) itemDeg_[m] = 0;
     for (NodeIndex m : members(c))
@@ -794,9 +800,47 @@ private:
     return done == members(c).size();
   }
 
+  // FD.1b: whether delay line m of feedback SCC c can be bounded while the loop runs (dsp::findDelayAge): a global
+  // delay line whose every input but the cut one (its time; delay_fade's fade and mode) comes from outside the SCC, so
+  // those values are complete for the block before the loop starts and nothing the loop computes can move a tap.
+  // And only where that can give more than the compile-time age (a literal time, a param pinned by its range: never).
+  bool runtimeBoundable(NodeIndex m, uint32_t c) {
+    if (isZ1(m) || poly_[m] != Poly::Global) return false;
+    bool more = false;
+    for (uint32_t ch = 0; ch < width_[m] && !more; ++ch) more = tapAge(m, true, ch) > tapAge(m, false, ch);
+    if (!more) return false;
+    const Node& nd = P().node(m);
+    for (uint32_t i = 0; i < nd.numInputs; ++i) {
+      if (edgeFlag(m, i) == kEdgeSplit) continue;
+      const NodeIndex d = driverNode(m, i);
+      if (d != kNone && sccOf_[d] == c) return false;
+    }
+    return true;
+  }
+
+  // The largest threshold (a value of `key` among cand) such that cutting every candidate with key ≥ it leaves SCC c
+  // acyclic. Cutting more (a lower threshold) never closes a cycle; the lowest (every candidate) is acyclic:
+  // checkCycles left no delay-free cycle.
+  uint32_t cutThreshold(uint32_t c, const std::vector<NodeIndex>& cand, const std::vector<uint32_t>& key,
+                        std::vector<uint32_t>& keys) {
+    keys.clear();
+    for (NodeIndex m : cand) keys.push_back(key[m]);
+    std::sort(keys.begin(), keys.end(), std::greater<>());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    size_t lo = 0, hi = keys.size() - 1;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (acyclicCutting(c, keys[mid], key)) hi = mid;
+      else lo = mid + 1;
+    }
+    return keys[lo];
+  }
+
   void markSplits() {
     const uint32_t N = P().nodeCount();
     split_.assign(N, 0);
+    rtCut_.assign(N, 0);
+    rtKey_.assign(N, 0);
     // cutKey_: a z1 is 0, a delay line its tap age (≥ 1), for the nodes with a split input inside their feedback SCC.
     cutKey_.assign(N, 0);
     itemDeg_.assign(N + solves_.size(), 0);
@@ -822,20 +866,33 @@ private:
       }
       for (NodeIndex m : cand) cutKey_[m] = isZ1(m) ? 0u : tapAge(m);
       uint32_t threshold = 0;
-      if (!solve && !cand.empty()) {
-        keys.clear();
-        for (NodeIndex m : cand) keys.push_back(cutKey_[m]);
-        std::sort(keys.begin(), keys.end(), std::greater<>());
-        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        // Cutting more (a lower threshold) never closes a cycle: the first threshold, largest first, that is acyclic.
-        // The last one (every candidate) is: checkCycles left no delay-free cycle.
-        size_t lo = 0, hi = keys.size() - 1;
-        while (lo < hi) {
-          const size_t mid = lo + (hi - lo) / 2;
-          if (acyclicCutting(c, keys[mid])) hi = mid;
-          else lo = mid + 1;
+      if (!solve && !cand.empty()) threshold = cutThreshold(c, cand, cutKey_, keys);
+      // FD.1b: the compile-time sub-block (threshold; 1 with a cut z1) is short. The delay lines that can be bounded
+      // while the loop runs are then cut FIRST (keyed above every compile-time age), the longest-reaching of them
+      // before the others (by the age their range allows: what is known of them at compile time), the rest by their
+      // compile-time age as before. An FDN of Delay Taps (0 … 5 s) with a diffuser's stage delays (a few ms on a live
+      // knob, or literal) is cut at the taps alone. Taken when that needs no z1 cut and the compile-time lines it still
+      // cuts allow more frames than the threshold did.
+      if (opt_.runtimeLoopBounds && opt_.maxLoopSubBlock != 1 && !solve && !cand.empty() && threshold < kSufficientSubBlock) {
+        bool any = false;
+        for (NodeIndex m : cand) {
+          const bool rt = runtimeBoundable(m, c);
+          rtKey_[m] = rt ? kMaxSubBlock + 1 + tapAge(m, true) : cutKey_[m];
+          any = any || rt;
         }
-        threshold = keys[lo];
+        if (any) {
+          const uint32_t tb = cutThreshold(c, cand, rtKey_, keys);
+          uint32_t cap = kMaxSubBlock + 1;  // the smallest compile-time age among the other lines it cuts
+          for (NodeIndex m : cand)
+            if (rtKey_[m] >= tb && rtKey_[m] <= kMaxSubBlock) cap = std::min(cap, rtKey_[m]);
+          if (tb >= 1 && cap > std::max<uint32_t>(threshold, 1)) {
+            for (NodeIndex m : cand) {
+              split_[m] = rtKey_[m] >= tb ? 1 : 0;
+              rtCut_[m] = split_[m] && rtKey_[m] > kMaxSubBlock ? 1 : 0;
+            }
+            continue;
+          }
+        }
       }
       for (NodeIndex m : cand)
         if (cutKey_[m] < threshold) split_[m] = 0;
@@ -934,6 +991,7 @@ private:
     sccStage_.assign(numScc, -1);
     sccClass_.assign(numScc, kItemFree);
     sccSub_.assign(numScc, 0);
+    sccRt_.assign(numScc, 0);
     outStage_.assign(N, -1);
     ctl_.assign(N, 0);
     // Tarjan emits SCCs in reverse topological order.
@@ -980,13 +1038,23 @@ private:
 
   // Frames per loop iteration: 1 with any split z1 or a solve; else the smallest guaranteed tap age of the split
   // delay lines (tapAge; markSplits chose the cuts so that this is as large as the graph allows).
-  uint32_t subBlockOf(uint32_t c) const {
+  // FD.1b: with delay lines bounded while the loop runs (rtCut_; sccRt_ is set), the compile-time lines only cap it.
+  uint32_t subBlockOf(uint32_t c) {
     uint32_t sub = kMaxSubBlock;
+    bool rt = false;
     for (NodeIndex m : members(c)) {
       if (nk_[m] == NK::Unknown || nk_[m] == NK::Equation) return 1;
       if (!split_[m]) continue;
+      if (rtCut_[m]) {
+        rt = true;
+        continue;
+      }
       if (cutKey_[m] == 0) return 1;  // a z1
       sub = std::min(sub, cutKey_[m]);
+    }
+    if (rt) {
+      sccRt_[c] = 1;
+      return opt_.maxLoopSubBlock > 0 ? std::min(sub, opt_.maxLoopSubBlock) : sub;
     }
     return sub == kMaxSubBlock ? 1 : sub;
   }
@@ -1022,7 +1090,7 @@ private:
   static constexpr uint8_t kFormNone = 0, kFormInline = 1, kFormCall = 2;
   uint8_t formOf(uint32_t c) const {
     if (sccClass_[c] == kItemFree || sccClass_[c] == kItemControl) return kFormNone;
-    if (sccClass_[c] == kItemLoop) return sccSub_[c] <= 1 ? kFormInline : kFormCall;
+    if (sccClass_[c] == kItemLoop) return sccSub_[c] <= 1 && !sccRt_[c] ? kFormInline : kFormCall;
     const NodeIndex n = members(c).front();
     if (nk_[n] != NK::Op) return kFormNone;
     const Node& nd = P().node(n);
@@ -1624,10 +1692,14 @@ private:
   }
 
   // ---- emission -----------------------------------------------------------------------------------------------
-  void openRegion(uint32_t stage, RegionKind kind, uint32_t sub, uint16_t factor = 1) {
+  // `runtime` (FD.1b): a loop with run-time bounds is a region of its own (its bounds read values that must be
+  // complete before the region starts, and it runs at its own pace).
+  void openRegion(uint32_t stage, RegionKind kind, uint32_t sub, uint16_t factor = 1, bool runtime = false) {
     Schedule& s = S();
     if (kind == RegionKind::Control) factor = 1;
-    if (!s.regions.empty()) {
+    const bool alone = runtime || regionRt_;
+    regionRt_ = runtime;
+    if (!s.regions.empty() && !alone) {
       const Region& r = s.regions.back();
       if (r.stage == stage && r.kind == kind && r.subBlock == sub && r.factor == factor) return;
     }
@@ -1635,7 +1707,7 @@ private:
       if ((stage & 1) && !broadcastDone_.count(stage)) {
         broadcastDone_.insert({stage, uint8_t{1}});
         emitBroadcasts(stage);
-        if (!s.regions.empty()) {
+        if (!s.regions.empty() && !alone) {
           const Region& r = s.regions.back();
           if (r.stage == stage && r.kind == kind && r.subBlock == sub && r.factor == factor) return;
         }
@@ -2103,7 +2175,8 @@ private:
       const RegionKind kind = cls == kItemControl ? RegionKind::Control
                               : cls == kItemLoop  ? RegionKind::Loop
                                                   : RegionKind::Block;
-      openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c));
+      openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
+      if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
       for (size_t k = i; k < j; ++k) {
         const NodeIndex n = steps_[k].node;
@@ -2120,6 +2193,42 @@ private:
       emitWrites();
       if (!res_.ok()) return;
       i = j;
+    }
+  }
+
+  // FD.1b: the read ops a run-time bounded region asks for their tap age (after the ramps renumbered the ops and the
+  // buffers are physical). A bound reads its op's inputs for the whole block before the region runs, so none of them
+  // may be written inside it (true by construction: runtimeBoundable, a region of its own; checked on the buffers).
+  // A region that fails the check, or has no such read op left (dead channels), runs per sample.
+  void loopBounds() {
+    Schedule& s = S();
+    for (Region& reg : s.regions) {
+      if (reg.numBounds == 0) continue;
+      reg.firstBound = static_cast<uint32_t>(s.loopBounds.size());
+      reg.numBounds = 0;
+      bool ok = reg.kind == RegionKind::Loop && reg.poly == Poly::Global && reg.numSolves == 0;
+      std::unordered_set<uint32_t> written;
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
+        for (const Operand& o : s.outputsOf(s.ops[i]))
+          if (o.kind == Operand::Kind::Buffer) written.insert(o.index);
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) {
+        const Op& op = s.ops[i];
+        if (op.kind != OpKind::Kernel || op.node == kNone || !rtCut_[op.node] || dsp::findDelayAge(op.kernel) == nullptr) continue;
+        if (op.lanes != 1 || op.state == kNone) ok = false;
+        for (uint32_t j = 0; j < op.numIn && ok; ++j) {
+          const Operand& o = s.operands[op.firstOperand + j];
+          if (o.kind == Operand::Kind::Buffer && written.count(o.index)) ok = false;
+          const uint32_t r = s.rampOf.empty() ? kNone : s.rampOf[op.firstOperand + j];
+          if (r != kNone && s.ramps[r].out.kind == Operand::Kind::Buffer && written.count(s.ramps[r].out.index)) ok = false;
+        }
+        s.loopBounds.push_back({i, 0});
+      }
+      reg.numBounds = static_cast<uint32_t>(s.loopBounds.size()) - reg.firstBound;
+      if (!ok || reg.numBounds == 0) {
+        s.loopBounds.resize(reg.firstBound);
+        reg.firstBound = reg.numBounds = 0;
+        reg.subBlock = 1;
+      }
     }
   }
 
@@ -3151,6 +3260,11 @@ private:
   std::vector<uint32_t> bodyOf_;
   std::vector<int32_t> sccStage_, outStage_;
   std::vector<uint32_t> sccClass_, sccSub_;
+  // FD.1b: per node, a delay line cut for a run-time bound (markSplits; rtKey_ its scratch); per SCC, a loop with such
+  // cuts (subBlockOf); while emitting, whether the open region is one (it takes no other loop).
+  std::vector<uint8_t> rtCut_, sccRt_;
+  std::vector<uint32_t> rtKey_;
+  bool regionRt_ = false;
   std::vector<uint32_t> sccOrder_;
   std::vector<Step> steps_;
   std::vector<uint8_t> itemMark_;

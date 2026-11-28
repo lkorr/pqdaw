@@ -461,6 +461,18 @@ InlineForm inlineForm(Atom a) noexcept;  // RT-safe
 // nullptr for an unsupported combination. RT-safe (table lookup), though callers normally do it off-thread.
 KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
+// FD.1b: the run-time tap age of a split delay read (DelayReadLinear / Cubic / Allpass / Fade, 1 lane; nullptr for
+// every other atom). Called with the KernelArgs of the read op's next call — `in` at the first of the coming frames,
+// `frames` the frames left in the block, `splMask` as the kernel will be called (a ramped time is a block), `state`
+// — it returns a lower bound (≥ 1) on the age, in frames, of the NEWEST tap the kernel reads in any of those frames,
+// however they are sliced into calls. A loop cut at that delay line may run that many frames between a read and its
+// write (pq/graph/schedule.h "Run-time bounds"). The bound is taken from what the kernel will read: the time values
+// themselves (every input must be complete for those frames) and, for delay_fade, where its gliding and fading heads
+// are (kernels_memory.cpp delayFadeAge has the argument). Never optimistic; cost O(1) for a Spl time, one min / max
+// pass over the frames for a block. Reads only: the state is not changed. RT-safe.
+using DelayAgeFn = uint32_t (*)(const KernelArgs&) noexcept;
+DelayAgeFn findDelayAge(Atom readKernel) noexcept;
+
 // gain / gain_add, 1 lane, param g (T4.x-fix-dsp): what a call does before its frames (prepare the coefficient for
 // `tau` samples, retarget to g, honour `start`), so that generated code can run the frames inline (the per-frame
 // definition in kernels_gain.cpp: y = target + d; out = (d == 0 && target == 0) ? (acc or 0) : fma(x, y, acc or 0);

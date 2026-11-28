@@ -121,7 +121,7 @@ void putOperand(Stream& h, const g::Operand& o) {
 // generation cannot read it): a key that misses a field codegen reads gives wrong cache hits. The sizes make the
 // compiler stop here when a struct changes (MSVC x64 layout).
 static_assert(sizeof(g::Stage) == 24, "graph::Stage changed: update codegenDigest");
-static_assert(sizeof(g::Region) == 28, "graph::Region changed: update codegenDigest");
+static_assert(sizeof(g::Region) == 36, "graph::Region changed: update codegenDigest");
 static_assert(sizeof(g::Op) == 36, "graph::Op changed: update codegenDigest");
 static_assert(sizeof(g::Operand) == 8, "graph::Operand changed: update codegenDigest");
 static_assert(sizeof(g::SolveBlock) == 36, "graph::SolveBlock changed: update codegenDigest");
@@ -141,7 +141,8 @@ static_assert(sizeof(g::StateTag) == 8, "graph::StateTag changed: update codegen
 static_assert(sizeof(dsp::StateInit) == 40, "dsp::StateInit changed: update codegenDigest");
 static_assert(sizeof(g::StateEntry) == 80, "graph::StateEntry changed: update codegenDigest");
 static_assert(sizeof(g::StateLayout) == 48, "graph::StateLayout changed: update codegenDigest");
-static_assert(sizeof(g::Schedule) == 624 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::Schedule) == 648 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::LoopBound) == 8, "graph::LoopBound changed: update codegenDigest");  // FD.1b
 static_assert(sizeof(g::Branch) == 12, "graph::Branch changed: update codegenDigest");  // TX.uniform-branch
 static_assert(sizeof(g::Ramp) == 24, "graph::Ramp changed: update codegenDigest");
 static_assert(sizeof(g::ProbeRef) == 28, "graph::ProbeRef changed: update codegenDigest");
@@ -162,7 +163,10 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
     h.put(x.kind), h.put(x.poly), h.put(x.stage), h.put(x.firstOp), h.put(x.numOps), h.put(x.subBlock);
     h.put(x.factor);  // TMM.6: the loops run frames · factor
     h.put(x.firstSolve), h.put(x.numSolves);
+    h.put(x.firstBound), h.put(x.numBounds);  // FD.1b
   }
+  h.put(s.loopBounds.size());
+  for (const g::LoopBound& x : s.loopBounds) h.put(x.op), h.put(x.bias);
   h.put(s.ops.size());
   for (const g::Op& x : s.ops) {  // not `node` (an identity)
     h.put(x.kind), h.put(x.lanes), h.put(x.kernel), h.put(x.atom), h.put(x.numIn), h.put(x.numOut), h.put(x.channel);

@@ -3048,7 +3048,22 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: (a) for the Delay Tap in FD.1 (no behaviour change), and (d) is free for FD.3 / FD.6. (c) is the only way a
   250 ms echo on a 0 … 5 s knob runs block-wise; it is a backend change (schedule + interpreter + JIT), proposed as
   its own task.
-- Status: open
+- Status: closed by FD.1b (2026-11-28), option (c), as built (schedule.h "Run-time bounds"):
+  - the schedule marks the loop (`Region::numBounds`, `Schedule::loopBounds`: the split read ops of its cut lines) when
+    its compile-time sub-block is below 32 and a cut can be made at delay lines whose every input but the cut one comes
+    from outside the loop; those are cut first, the further-reaching time range first (an FDN's Delay Taps, not the
+    Matrix's stage delays);
+  - the bound is `dsp::findDelayAge(read kernel)` called with the read op's own arguments for the frames left: the
+    smallest time it will be given (a pattern's value, or one min pass over an audio-rate / ramped block — so an
+    audio-rate modulator from outside the loop is followed exactly, not held at its compile-time interval) and
+    delay_fade's heads from its state; never optimistic because those inputs are complete before the region starts
+    (checked on the buffers), and valid to the block's end, so it is asked again only every max(bound, 64, frames / 16)
+    frames;
+  - both backends; the JIT emits such a region in both forms (slices, and frame by frame for a 1-frame bound) and
+    picks per stretch. Bit-identical to the per-sample schedule in every test (graph oracle, dsp fuzz, engine probes on
+    both backends, the stock Delay Tap through the link at blocks 1 / 37 / 64 / 1024).
+  - Left as before (per sample unless the compiler bounds it): loops in voice stages; a delay time computed inside
+    the loop; delay_fade in Repitch while an audio-rate time moves it. Q?-FD.1b-a has the choices made on the way.
 
 ## Q?-FD.1-b · The `curve` atom has no compile-time range
 - Context: the plan lists "the curve atom's output range" among the bounds. A driven control's curve reads its points,
@@ -3059,6 +3074,33 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   in float: fma(b, expm1(c·x), a) can pass an end by a rounding).
 - Choice: (a). Never optimistic; (b) only matters together with Q?-FD.1-a (a driven Time whose range has a floor).
 - Status: open
+
+## Q?-FD.1b-a · 2026-11-28 · FD.1b · Run-time loop bounds: the choices that were not in the brief
+- The bound reads values, it does not re-run the interval analysis. The brief suggested evaluating the time expression's
+  interval with run-time param values. Asking the read op for the smallest time in the buffers it is about to read is
+  exact (no interval slack), needs no expression evaluator on the audio thread, and covers what an interval cannot
+  (an audio-rate input, a curve, a tempo). Price: only a time that is complete before the loop starts can be asked,
+  i.e. one that does not depend on the loop's own signal. Options: (a) values only (built); (b) also a run-time
+  interval program for times computed inside the loop (params at their run-time values, in-loop sources at their
+  compile-time intervals). Choice: (a); (b) only if a real patch needs it (no stock module computes a delay time from
+  its own loop).
+- "An audio-rate unbounded modulator stays per sample" (brief) is therefore narrower: it stays per sample when it comes
+  from inside the loop; from outside (an input, an LFO) the loop takes the block's smallest value. Sound for the same
+  reason as a knob.
+- When is the compile-time bound "sufficient"? `kSufficientSubBlock` = 32 frames: at or above it nothing changes (no
+  run-time work, FD.1's schedule op for op). Below it the cut choice prefers the lines that can be asked. That is a
+  bet made at compile time: a loop with a 20-frame literal line and a Delay Tap in series is now cut at the Tap, and
+  with the Tap turned down to under 20 frames it runs in shorter sub-blocks than before (per sample at worst). Options:
+  a lower / higher threshold; cutting both and taking the larger at run time (not possible: the cut is structure).
+  Choice: 32 (below it the JIT's slices no longer beat frame-by-frame code by much, and typical engine blocks are 64).
+- Voice stages are not asked (the query is 1-lane; a voice loop would need the 8-lane age per group and the JIT's
+  pair functions): a Delay Tap in a per-voice feedback loop runs per sample as before. Ask if an instrument needs it.
+- Repitch (delay_fade's Hermite glide): its head can leave the span between start and target by its rounding, so the
+  bound subtracts 2^−17 · maxDelay samples (1.8 at 5 s) while a head moves; with an audio-rate time every frame may
+  start a new glide from a computed head, so there is no bound then (per sample until the time rests). FD.1's
+  compile-time bound makes the same "between two times it took" assumption without the allowance (schedule.cpp
+  tapAge): a head exactly on the range's low end can read one ulp-sized step past it. Not changed here (out of scope,
+  and the weight of that tap is ~1e-4 of a sample of interpolation); flagged.
 
 ## Q?-FD.2-a · 2026-11-28 · FD.2 · A cable into a control: a lane cable is per lane, a stereo cable still gives its left
 - Context: the plan lists "a wire into a param carries channel 0 only" as a stereo assumption to remove ("a width-N
@@ -3192,6 +3234,8 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options: FD.6 needs one of: a floor on the Delay Tap's Time (a setting that clamps it: then FD.1's analysis has a
   bound), or a run-time bound (Q?-FD.1-a's option).
 - Choice: nothing in FD.4 (out of scope); flagged for FD.6's CPU target.
+- FD.1b (2026-11-28): done by the run-time bound. Lanes → Delay Tap (a Spread into Time) → Matrix (2 stages) → VCA → back
+  is one loop with its 8 taps asked and the stage delays inside the sub-block (tests/app/test_loop_bounds.cpp).
 
 ## Q?-FD.5-a · 2026-11-28 · FD.5 · The mask is not "run the module narrower": the module keeps its width, dead lanes are not scheduled
 - Context: the plan says pick the masked lanes → run the module at that narrower width → repack. State is keyed by
