@@ -24,7 +24,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 34> kModules = {{
+constexpr std::array<ModuleInfo, 35> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -134,6 +134,11 @@ constexpr std::array<ModuleInfo, 34> kModules = {{
      "Splits a lane cable into its N lanes, one mono output each, to patch them one by one."},
     {ModuleKind::Pack, "lane_pack", "Pack",
      "Joins N mono inputs into one lane cable (each input's first channel is one lane)."},
+    // FD.3 (docs/plans/FD.md).
+    {ModuleKind::Spread, "spread", "Spread",
+     "A source with a different value on each lane of a lane cable, spread between Min and Max: evenly, at random (a "
+     "seed) or scattered so that no two lanes are in a simple ratio. Into a Delay Tap's time it gives N delay lengths, "
+     "into a phase N phases."},
 }};
 
 struct Builder {
@@ -395,7 +400,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Lanes:
     case ModuleKind::Merge:
     case ModuleKind::Unpack:
-    case ModuleKind::Pack: break;
+    case ModuleKind::Pack:
+    case ModuleKind::Spread: break;
   }
   return {};
 }
@@ -580,7 +586,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Lanes:
     case ModuleKind::Merge:
     case ModuleKind::Unpack:
-    case ModuleKind::Pack: break;
+    case ModuleKind::Pack:
+    case ModuleKind::Spread: break;
   }
   return p;
 }
@@ -755,6 +762,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Merge) return laneModuleBlocks(ids, LaneModule::Merge);
   if (k == ModuleKind::Unpack) return laneModuleBlocks(ids, LaneModule::Unpack);
   if (k == ModuleKind::Pack) return laneModuleBlocks(ids, LaneModule::Pack);
+  if (k == ModuleKind::Spread) return spreadBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -2918,6 +2926,177 @@ std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group) {
     }
   for (const Device* m : members)
     if (std::find(info.roles.lane.begin(), info.roles.lane.end(), m->id) == info.roles.lane.end()) info.roles.inner.push_back(m->id);
+  return info;
+}
+
+// ---- FD.3: Spread (modules.h "Spread") ----------------------------------------------------------------------------------
+
+namespace {
+
+// tools/fixtures/spread_scatter.mjs (the rule: modules.h "Scatter"; tests/document/test_spread.cpp checks it).
+constexpr std::array<float, 2> kScatter2 = {{0.250000000f, 0.597213566f}};
+constexpr std::array<float, 4> kScatter4 = {{0.125000000f, 0.298606783f, 0.548606813f, 0.922213614f}};
+constexpr std::array<float, 8> kScatter8 = {{0.0625000000f, 0.211106792f, 0.274303406f, 0.399303406f, 0.586106777f, 0.649303377f,
+                                             0.774303377f, 0.899303377f}};
+constexpr std::array<float, 16> kScatter16 = {{0.0312500000f, 0.0746516958f, 0.137151703f, 0.199651703f, 0.281250000f, 0.324651688f,
+                                               0.410758495f, 0.449651688f, 0.512151718f, 0.574651718f, 0.641660213f, 0.699651718f,
+                                               0.797561884f, 0.860061884f, 0.887151718f, 0.973258495f}};
+
+// splitmix64's finaliser: a well-mixed 64-bit hash of x.
+constexpr uint64_t mix64(uint64_t x) noexcept {
+  x += 0x9E3779B97F4A7C15ull;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+  x = (x ^ (x >> 27)) * 0x94D2BB111EB27EB5ull;
+  return x ^ (x >> 31);
+}
+
+double spreadSetting(const Device& d, std::string_view name, double def) noexcept {
+  const DeviceValue* v = d.setting(name);
+  return v != nullptr ? v->value : def;
+}
+
+}  // namespace
+
+std::string_view spreadShapeName(SpreadShape s) noexcept {
+  switch (s) {
+    case SpreadShape::Even: return "Even";
+    case SpreadShape::Random: return "Random";
+    case SpreadShape::Scatter: return "Scatter";
+  }
+  return {};
+}
+
+std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed) {
+  std::vector<float> t;
+  if (!laneCountValid(lanes)) return t;
+  t.reserve(lanes);
+  switch (shape) {
+    case SpreadShape::Even:
+      for (uint32_t i = 0; i < lanes; ++i) t.push_back(static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1)));
+      break;
+    case SpreadShape::Random:
+      // 24 bits of a hash of (seed, lane): k / 2^24, exact in a float, in [0, 1).
+      for (uint32_t i = 0; i < lanes; ++i)
+        t.push_back(static_cast<float>(mix64((static_cast<uint64_t>(seed) << 32) | i) >> 40) * (1.0f / 16777216.0f));
+      break;
+    case SpreadShape::Scatter: {
+      const std::span<const float> table = lanes == 2   ? std::span<const float>(kScatter2)
+                                           : lanes == 4 ? std::span<const float>(kScatter4)
+                                           : lanes == 8 ? std::span<const float>(kScatter8)
+                                                        : std::span<const float>(kScatter16);
+      t.assign(table.begin(), table.end());
+      break;
+    }
+  }
+  return t;
+}
+
+SpreadRole spreadRole(const Device& d) noexcept {
+  const double v = settingOf(d, kSpreadRoleSetting);
+  return v == 1.0 ? SpreadRole::Min : v == 2.0 ? SpreadRole::Max : SpreadRole::None;
+}
+
+BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max, SpreadShape shape, uint32_t lanes, uint32_t seed,
+                      SpreadRoles* roles) {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  Kit k(ids, group);
+  // The t_i (literals: an undriven constant lowers as its value), packed pairwise into the one lane cable.
+  std::vector<Sig> level;
+  for (const float t : spreadFractions(shape, lanes, seed)) level.push_back(k.k(static_cast<double>(t)));
+  for (uint32_t width = 2; level.size() > 1; width *= 2) {
+    std::vector<Sig> next;
+    for (size_t i = 0; i + 1 < level.size(); i += 2)
+      next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
+    level = std::move(next);
+  }
+  // value_i = Min + (Max − Min) · t_i: one lerp (graph/value_range.h: over a constant t in [0, 1] the hull of its ends).
+  const std::string y(kValueOutput);
+  const Sig out = k.op("lerp", "min .. max", {{"a", Sig{min, y}}, {"b", Sig{max, y}}, {"t", level.front()}});
+  k.out(out);
+  SpreadRoles r;
+  r.group = group, r.min = min, r.max = max, r.lerp = out.dev;
+  BlockSet set;
+  for (DevicePtr& d : k.b.set.devices) {
+    r.inner.push_back(d->id);
+    set.devices.push_back(std::move(d));
+  }
+  set.wires = std::move(k.b.set.wires);
+  std::sort(set.wires.begin(), set.wires.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
+  if (roles != nullptr) *roles = std::move(r);
+  return set;
+}
+
+Panel spreadPanel(DeviceId group, DeviceId min, DeviceId max) {
+  Panel p;
+  p.width = 168.0f;
+  p.height = 66.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 6, 60, 12, "Spread"));
+  p.elements.push_back(element(kLaneChipElement, "lanecount", p.width - 8.0f - 76.0f, 5, 76, 14,
+                               settingBinding(group, std::string(kLaneCountSetting))));
+  // The line: Min and Max (its handles), and the group's shape setting (what it reads the ticks by).
+  PanelElement line = element(kSpreadLineElement, "spread", 8, 22, p.width - 16.0f, 24, controlBinding(min, std::string(kValueParam)));
+  line.bindings.push_back(controlBinding(max, std::string(kValueParam)));
+  line.bindings.push_back(settingBinding(group, std::string(kSpreadShapeSetting)));
+  p.elements.push_back(std::move(line));
+  p.elements.push_back(element(kSpreadShapeElement, "spreadshape", 8, 48, p.width - 16.0f, 13,
+                               settingBinding(group, std::string(kSpreadShapeSetting))));
+  return p;
+}
+
+BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o, SpreadRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t seed = std::min(o.seed, kSpreadMaxSeed);
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  const dsp::Curve unit = linear(0.0, 1.0);
+  const Sig min = k.val("Min", o.minCurve ? *o.minCurve : unit, o.min);
+  const Sig max = k.val("Max", o.maxCurve ? *o.maxCurve : unit, o.max);
+  addRole(k, min, kSpreadRoleSetting, static_cast<double>(SpreadRole::Min));
+  addRole(k, max, kSpreadRoleSetting, static_cast<double>(SpreadRole::Max));
+  addRole(k, min, kValueRangedSetting, 1.0);
+  addRole(k, max, kValueRangedSetting, 1.0);
+  SpreadRoles r;
+  BlockSet inside = spreadInside(ids, group, min.dev, max.dev, o.shape, lanes, seed, &r);
+  DevicePtr g = groupDevice(group, o.inGroup, o.name.empty() ? std::string("Spread") : o.name, o.active, spreadPanel(group, min.dev, max.dev));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  gd->settings.push_back(DeviceValue{std::string(kSpreadShapeSetting), static_cast<double>(o.shape)});
+  gd->settings.push_back(DeviceValue{std::string(kSpreadSeedSetting), static_cast<double>(seed)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  BlockSet out;
+  out.devices.push_back(std::move(gd));
+  for (DevicePtr& d : k.b.set.devices) out.devices.push_back(std::move(d));  // Min, Max
+  for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(inside.wires);
+  if (roles != nullptr) *roles = std::move(r);
+  return out;
+}
+
+std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* shape = loc.device->setting(kSpreadShapeSetting);
+  if (shape == nullptr || !(shape->value >= 0.0 && shape->value <= 2.0) || shape->value != std::floor(shape->value)) return std::nullopt;
+  SpreadInfo info;
+  info.shape = static_cast<SpreadShape>(static_cast<uint8_t>(shape->value));
+  const double lanes = spreadSetting(*loc.device, kLaneCountSetting, 0.0), seed = spreadSetting(*loc.device, kSpreadSeedSetting, 0.0);
+  info.lanes = lanes >= 1.0 && lanes <= kMaxLaneCount ? static_cast<uint32_t>(lanes) : 0u;
+  info.seed = seed >= 0.0 && seed <= kSpreadMaxSeed ? static_cast<uint32_t>(seed) : 0u;
+  info.roles.group = group;
+  for (const Device* m : groupMembers(loc.track->devices, group)) {
+    if (m->group != group) continue;  // (direct members only)
+    const SpreadRole role = isValueDevice(*m) ? spreadRole(*m) : SpreadRole::None;
+    if (role == SpreadRole::Min && !info.roles.min.valid()) {
+      info.roles.min = m->id;
+    } else if (role == SpreadRole::Max && !info.roles.max.valid()) {
+      info.roles.max = m->id;
+    } else {
+      info.roles.inner.push_back(m->id);
+      if (isAtomDevice(*m) && atomDeviceName(*m) == "lerp") info.roles.lerp = m->id;
+    }
+  }
+  if (!info.roles.min.valid() || !info.roles.max.valid()) return std::nullopt;
   return info;
 }
 

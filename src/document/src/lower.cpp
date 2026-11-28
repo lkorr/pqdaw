@@ -2493,7 +2493,7 @@ void voiceDone(Build& b, PortRef done, uint32_t device) {
 }
 // Device node slots of a voice context's block (NodeRole::Device, k 6 / 7: free slots): its voices summed for a remote
 // placeholder, its `done` in the AND of the track's.
-enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7 };
+enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8 };  // (kDRanged, FD.3: a ranged value block's root param)
 void finishDones(Build& b) {
   if (!b.multi || !b.allDone || b.dones.empty()) return;
   PortRef d = b.dones.front().first;
@@ -3277,6 +3277,21 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       if (it == made.end()) it = made.insert(made.end(), {v, ir.literal(v)});
       ir.patch().connect(it->second, PortRef{b.calls[k], pp->pin});
     }
+  }
+  // FD.3 (lower.h "Ranged value blocks"): an undriven ranged value block's param is a root param of the same name the
+  // flattener would give it (d<id>__value: lowerParams writes it as before), declared with its curve's range.
+  for (uint32_t k = 0; k < td.size(); ++k) {
+    const LDev& d = td[k];
+    if (d.callee == nullptr || d.remote || d.bypass || b.calls[k] == graph::kNone || !rangedValueBlock(*d.device)) continue;
+    if (b.pl != nullptr && b.pl->isLiteral(d.device->id)) continue;
+    if (std::any_of(sites.begin(), sites.end(), [&](const Site& s) { return s.dev == k && s.name == kValueParam; })) continue;  // driven
+    const auto pp = realParamPin(*d.callee, kValueParam);
+    if (!pp) continue;
+    const dsp::Curve* c = d.device->curve(kValueParam);
+    const double v = static_cast<float>(paramValue(*d.device, kValueParam, d.callee->paramDecl(pp->node)));
+    const PortRef root = ir.param("d" + std::to_string(d.device->id.value) + "__" + std::string(kValueParam), v, c->min, c->max,
+                                  nodeIdFor(NodeRole::Device, d.device->id.value, kDRanged));
+    ir.patch().connect(root, PortRef{b.calls[k], pp->pin});
   }
 }
 

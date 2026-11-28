@@ -3100,3 +3100,48 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   it was a width error. The meet error is blamed on the edges that brought every width but the atom's first wide
   input's (input order), only with `InferOptions::blameDepth > 0` (the link's compile): the cable that brought the
   second width is cut and says "8 lanes and a stereo signal meet here".
+
+## Q?-FD.3-a · 2026-11-28 · FD.3 · A value block's range was unknown to the compiler: ranged value blocks
+- Context: the plan has "value_i = min + (max − min) · t_i … so FD.1's interval analysis sees through it", and FD.6's
+  loop needs Spread times to sub-block. But every value block plays the one patch `Value` whose param declares no range
+  (GU.4: curves run anywhere, and the engine clamps a param to its declared range), so the analysis knew nothing about
+  Min or Max and a Spread-timed loop ran per sample.
+- Options: (A) declare every undriven value block's param with its curve's range — every project's IR and hashes
+  move, the sleep plans change, and every knob's range drag becomes a recompile; (B) an opt-in setting on the block
+  (`ranged`), lowered as a root param declared with the curve's range, a curve edit of such a block structural; (C) a
+  floor setting on the Spread (`max(value, floor)`): N more ops and a feature nobody asked for.
+- Choice: B (model.h `kValueRangedSetting`, lower.h "Ranged value blocks"). Min and Max carry it; any module's block
+  can. Only undriven blocks with a plain curve (no step, no output conversion, Clip mode) and outside remote instrument
+  groups are declared; never optimistic. Reversible: drop the setting from the two blocks and the lowering pass.
+- Consequences to know: the value form is `lerp(Min, Max, t)` (one fma per lane; FD.1 gives a lerp over t in [0, 1]
+  the hull of its ends), not mul + add. BOTH floors count: the bound is the smaller of Min's and Max's range floors.
+  The default curves are 0 … 1, so a default Spread into a raw delay has no bound until its ranges get a floor (FD.6's
+  preset should pass `SpreadOptions::minCurve / maxCurve`, e.g. 5 ms … 1 s). The Delay Tap's own loop still runs per
+  sample whatever drives it (Q?-FD.1-a): the sub-block test uses a `delay` atom block.
+
+## Q?-FD.3-b · 2026-11-28 · FD.3 · Scatter: what "no two lanes in a small-integer ratio" can mean
+- Context: the values are affine in t, so the ratio of two lanes depends on Max / Min: as it grows from 1 the ratio
+  moves continuously from 1 towards t_i / t_j and crosses every fraction between. No fixed set of t_i is clear of
+  small-integer ratios at every Min / Max.
+- Options: (A) logs of distinct primes (irrational ratios only at one Max / Min, and 3 : 2 is within 1 % anyway);
+  (B) a low-discrepancy sequence, unchecked; (C) tables searched so the property holds at a list of typical ratios.
+- Choice: C. Stratified (lane i in the middle 80 % of the i-th of N parts), greedy by a golden-ratio sequence, clear
+  by 0.05 % of every p : q with p, q ≤ 8 at Max / Min = 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20 and at Min = 0
+  (`tools/fixtures/spread_scatter.mjs`; 0.1 % has no solution for 16 lanes with this search). 0.05 % of a 50 ms delay
+  is 1.2 samples. Between the listed ratios a pair can still land on a fraction; with Max < Min the rule is not
+  checked. The lanes are ascending (lane 0 shortest), none on Min or Max.
+
+## Q?-FD.3-c · 2026-11-28 · FD.3 · Units, the wire laws and the seed
+- There is no "multiply" wire law: the laws are Add (every cable the views make), Travel and Units (legacy, tests and
+  old files). The renders cover all three into a Delay Tap's Time. An Add cable into a bent curve (the Tap's Time)
+  adds KNOB TRAVEL, so a default Spread 0 … 1 sweeps the Tap's whole range from its knob; seconds need a Units wire
+  or a raw delay input.
+- Min and Max are plain numbers on a linear 0 … 1 curve (phases, travel). Other ranges come from the builder
+  (`SpreadOptions`); on the face the range is not editable except through whatever the host's knob-curve menu offers on
+  a handle (not tested here). Option: a unit chip (0 … 1 | seconds | cents) if the user wants it.
+- The seed is 0 … 9999, shown as `#n`; a click takes the next one. No typed entry and no way back but undo.
+- A mismatch (a Spread of 4 into the Time of a Tap on 8 lanes) is refused by FD.2's rule, which cuts the cable where
+  the two widths meet: the Tap's INNER time → delay cable ("8 lanes and 4 lanes meet here"), not the Spread's cable.
+  On the closed Tap the user sees no red cable; the Tap's time falls to its default. N on connect avoids the case
+  when the lane cable is there first; a better blame (walk back to the cable that crossed a group's edge) is an
+  infer / link change, left for FD.5.

@@ -2624,3 +2624,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - Look at: whether the ribbon + badge read at your usual zoom (the badge hides on short cables); the faces' size and
   the chip; Unpack / Pack at 16 (two rows of jacks). Known gaps (Q?-FD.2-b): an EQ in L/R or M/S mode and the
   Compressor / Limiter read only the first two lanes; Noise on a lane cable is the same noise on every lane.
+
+## FD.3 · Spread: a different value per lane (2026-11-28) (👁)
+- Circuit, Tab, "spread": a source module whose one output is a lane cable (2 / 4 / 8 / 16 lanes, the same chip as
+  Lanes). Its face is a line with two handles, **Min** and **Max**, and one tick per lane between them; drag a handle
+  and the ticks follow. Cells under it pick the shape: **Even**, **Random** (a `#seed` cell appears: click it to
+  reshuffle) and **Scatter** (for delay lengths: no two lanes in a simple ratio). Golden: `spread-face`.
+- Try: Lanes 8 → Delay Tap → Merge, then drag a cable from the Spread's output onto the Tap's Time slider: eight
+  different delay times. The Spread takes the lane count of the cable it meets (cable it to a Tap on 4 lanes and it
+  becomes 4). Into an LFO's or a Phase Accumulator's Phase it gives a phase per lane.
+- Look at: whether the ticks and handles read at your usual zoom; the size next to the Delay Tap; whether Min / Max
+  as plain 0 … 1 numbers are what you want (a cable into the Tap's Time adds knob travel, not seconds: Q?-FD.3-c),
+  or whether the module should have a unit / range choice; whether the seed needs typing.

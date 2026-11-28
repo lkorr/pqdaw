@@ -9,6 +9,7 @@
 #include "edit_paths.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
+#include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
@@ -503,7 +504,27 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
   const WireId added = w.id;
   Edit e = makeEdit("Add Wire");
   e.wires.push_back(added);
+  // FD.3 (modules.h "Spread", N on connect): a cable from a Spread's output takes the lane count of the lane cable its
+  // signal meets, when the document can tell (lanes.h laneWidthAhead: what the target's signal joins, read before the
+  // cable is in).
+  std::optional<uint32_t> adopt;
+  if (from != nullptr && !w.toMixer() && isGroupDevice(*from) && w.port != kGroupInPort)
+    if (const std::optional<SpreadInfo> spread = spreadInfo(p, from->id)) {
+      const uint32_t n = laneWidthAhead(p, w.to, w.param);
+      if (laneCountValid(n) && n != spread->lanes) adopt = n;
+    }
+  const DeviceId source = w.from;
   batchOf(e).commands.push_back(AddWire{std::move(w)});
+  if (adopt) {
+    Steps k(p);
+    PQ_DOC_TRY(k.add(batchOf(e).commands.front()));
+    SpreadChange c;
+    c.lanes = *adopt;
+    EditResult set = setSpread(k.doc(), ids, source, c);
+    if (!set) return set.error();
+    for (Command& cmd : batchOf(*set).commands) batchOf(e).commands.push_back(std::move(cmd));
+    return e;
+  }
   if (!notesPort) return e;
   Steps k(p);
   PQ_DOC_TRY(k.add(batchOf(e).commands.front()));

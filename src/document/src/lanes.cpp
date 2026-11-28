@@ -87,10 +87,10 @@ struct Dev {
   uint32_t firstWire = 0, wireCount = 0;  // into `into`: the wires into it
 };
 
-}  // namespace
-
-LaneWidths laneWidths(const Project& p) {
+// The widths (laneWidths) and, with `ahead`, the lane count a signal into `aheadTo`.`aheadParam` meets (laneWidthAhead).
+LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam, uint32_t* ahead) {
   LaneWidths result;
+  if (ahead != nullptr) *ahead = 0;
   const WireList& wires = wiresOf(p);
   if (wires.empty()) return result;
   // Without a pack block nothing is wider than stereo, and without a channel block past the second channel no group
@@ -257,6 +257,42 @@ LaneWidths laneWidths(const Project& p) {
         todo.push_back(next);
       }
   }
+  if (ahead != nullptr) {
+    // Forward from the input asked about, a block at a time, to the first blocks that carry a lane cable. A group is
+    // two places: its inside's start (a signal into its main or any other input leaves its In terminal) and its
+    // output (a signal into its Out terminal leaves the group).
+    constexpr size_t kAheadDepth = 256;
+    std::vector<std::pair<uint32_t, bool>> todoAhead;  // (device, at a group's Out terminal)
+    std::vector<uint8_t> seen(devs.size() * 2, 0);
+    auto push = [&](uint32_t k, bool atOut) {
+      if (k == graph::kNone || seen[k * 2 + (atOut ? 1 : 0)] != 0) return;
+      seen[k * 2 + (atOut ? 1 : 0)] = 1;
+      todoAhead.emplace_back(k, atOut);
+    };
+    push(devOf(aheadTo), aheadParam == kGroupOutPort);
+    uint32_t found = 0;
+    bool clash = false;
+    for (size_t at = 0; at < todoAhead.size() && at < kAheadDepth; ++at) {
+      const auto [k, atOut] = todoAhead[at];
+      const Dev& d = devs[k];
+      if (d.rule == Rule::Fixed || d.rule == Rule::Pack) continue;  // a channel pick, a fixed-width block, a lane of a pack
+      const bool group = d.rule == Rule::Group;
+      if (!d.active && !group) continue;
+      const uint16_t width = group && !atOut ? d.in : d.out;
+      if (width > graph::kWidthStereo) {
+        clash = clash || (found != 0 && found != width);
+        found = width;
+        continue;
+      }
+      if (width == graph::kWidthStereo) continue;  // a stereo signal: no lane cable to follow
+      for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j) {
+        const Wire& w = wires[outOf[j]];
+        if (group && (w.port == kGroupInPort) == atOut) continue;  // (the other side of the group)
+        if (to[outOf[j]] != graph::kNone) push(to[outOf[j]], w.param == kGroupOutPort);
+      }
+    }
+    *ahead = clash ? 0u : found;
+  }
   for (uint32_t i = 0; i < nw; ++i)
     if (const uint16_t w = carried(i); w > graph::kWidthStereo) result.wide.emplace_back(wires[i].id, w);
   // (the wire list is sorted by id)
@@ -279,6 +315,16 @@ LaneWidths laneWidths(const Project& p) {
   }
   std::sort(result.bound.begin(), result.bound.end());
   return result;
+}
+
+}  // namespace
+
+LaneWidths laneWidths(const Project& p) { return solve(p, {}, {}, nullptr); }
+
+uint32_t laneWidthAhead(const Project& p, DeviceId to, std::string_view param) {
+  uint32_t ahead = 0;
+  (void)solve(p, to, param, &ahead);
+  return ahead;
 }
 
 }  // namespace pq::doc
