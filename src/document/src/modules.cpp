@@ -3434,12 +3434,12 @@ namespace {
 // Chaigne 1991: an FDN's total delay ≥ 0.15 · T60 for a dense modal tail — 8 lanes: Room 0.22 s, Hall 0.56 s, Plate
 // 0.26 s), frequency-dependent decay by an absorption filter per line (Jot), a diffuser before the tank (Dattorro 1997;
 // Luff, "Let's Write a Reverb", ADC 2021), slow modulation of well under a millisecond (Dattorro: ± 16 samples at about
-// 1 Hz), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
+// 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
 constexpr ReverbPresetValues kReverbPresets[] = {
     //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
-    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.0002, 0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
-    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.0005, 0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
-    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.0003, 1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
+    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
+    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
 };
 
 }  // namespace
@@ -3459,10 +3459,10 @@ dsp::Curve reverbCurve(ReverbRole role) {
   switch (role) {
     case ReverbRole::Size: return octave(kReverbSizeMin, kReverbSizeMax, dsp::CurveUnit::Seconds);
     case ReverbRole::Decay: return octave(kReverbDecayMin, kReverbDecayMax, dsp::CurveUnit::Seconds);
-    case ReverbRole::Mod: return linear(0.0, kReverbModMax, dsp::CurveUnit::Seconds);
     case ReverbRole::Predelay:
       return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kReverbPredelayMax, std::log2(81.0)), dsp::CurveUnit::Seconds);
     case ReverbRole::Damp:
+    case ReverbRole::Mod:
     case ReverbRole::Mix:
     case ReverbRole::None: break;
   }
@@ -3565,7 +3565,8 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   r.phases = phases.group;
   const Sig phase = k.op("add", "+ phase", {{"a", k.op("phasor", "lfo phase", {{"hz", modRate}})}, {"b", Sig{r.phases, main}}});
   const Sig lfo = k.op("sine", "lfo", {{"phase", phase}});
-  const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ Mod · lfo", {{"a", mod}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
+  const Sig depth = k.op("mul", "Mod · 2 ms", {{"a", mod}, {"b", k.k(kReverbModMax)}});
+  const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
 
   // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
   double meanFraction = 0.0;

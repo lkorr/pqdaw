@@ -808,7 +808,8 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
 //   base_i  = Size · ratio_i, ratio_i the "Scatter" Spread (shape Scatter, Min 1 … Max = the preset's ratio);
 //   t_i     = ⌊max(base_i, kReverbMinTime) · sr + 0.5⌋ / sr — WHOLE samples, so the cubic read sits on a sample and loses
 //             nothing while Mod is 0 (a fractional static read would damp the highs by a different amount per lane);
-//   time_i  = max(t_i + Mod · sine(phasor(Mod Rate) + phase_i), kReverbTimeFloor), phase_i the "Phases" Spread (Random).
+//   time_i  = max(t_i + Mod · kReverbModMax · sine(phasor(Mod Rate) + phase_i), kReverbTimeFloor), Mod 0 … 1 (shown in
+//             %), phase_i the "Phases" Spread (Random).
 //   The two `max` are what gives the loop its SUB-BLOCK: whatever drives Size or Mod (a knob, automation, a cable), the
 //   Tank's newest tap is at least kReverbTimeFloor old, so the scheduler (graph/value_range.h, schedule.h "Loop") cuts
 //   the loop there and runs it in sub-blocks of ⌊kReverbTimeFloor · sr⌋ − 1 frames (383 at 48 kHz) with the Matrix's
@@ -835,10 +836,10 @@ inline constexpr double kReverbRatioMax = 4.0;                             // th
 inline constexpr double kReverbDecayMin = 0.2, kReverbDecayMax = 30.0;
 inline constexpr double kReverbDampMax = 7.0;                              // Damp 1: the highs decay 8× as fast
 inline constexpr double kReverbPredelayMax = 0.25;
-inline constexpr double kReverbInputGain = 0.25, kReverbWetGain = 2.5;      // 12 dB of headroom below the Guard
+inline constexpr double kReverbInputGain = 0.25, kReverbWetGain = 4.0;      // 12 dB of headroom below the Guard, given back
 struct ReverbPresetValues {
   std::string_view name;
-  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, seconds, Hz, seconds
+  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, 0 … 1, Hz, seconds
   uint32_t diffusionStages;                                        // the input Matrix's
   double diffusionSmear, loopSmear;                                // seconds
   uint32_t phaseSeed;

@@ -271,6 +271,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden
     views/test_matrix_face.cpp  # FD.4: the Matrix placed by Tab / Enter, its N and Stages chips, Guard, the Mix and Smear knobs by real dispatch, opened to its stage groups; face goldens
     views/test_lane_mask_dots.cpp  # FD.5: the lane dots by real dispatch (click, drag-paint, Ctrl+click solo, double-click reset: one undo step each), golden lane-mask-dots
+    views/test_reverb_face.cpp  # FD.6: the Reverb placed by Tab / Enter, its preset chip, N chip and six knobs by real dispatch, opened it shows its modules; golden reverb-face
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)
     views/test_delay_tap_face.cpp  # DT.1: the Delay Tap's tempo slider (gravity, magnet, ms / note switch, sync steps) by real dispatch, goldens

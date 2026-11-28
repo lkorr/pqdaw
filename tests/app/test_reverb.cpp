@@ -455,6 +455,23 @@ TEST_CASE("reverb: mono compatible — the tail's L + R keeps the energy of two 
   }
 }
 
+TEST_CASE("reverb: the wet signal of steady noise is about as loud as the dry one at each preset's Decay") {
+  Song plain(Source::Noise, ReverbPreset::Hall, 8, false);
+  const Rendered dry = render(plain, 4.0);
+  const size_t from = kStart + static_cast<size_t>(3.0 * kRate);
+  const double dryRms = std::sqrt(energy(dry.L, from) / static_cast<double>(dry.L.size() - from));
+  REQUIRE(dryRms > 0.1);
+  for (const ReverbPreset preset : kPresets) {
+    Song s(Source::Noise, preset);
+    const Rendered wet = render(s, 4.0);
+    const double rms = std::sqrt(energy(wet.L, from) / static_cast<double>(wet.L.size() - from));
+    const double db = 20.0 * std::log10(rms / dryRms);
+    MESSAGE(nameOf(preset) << ": wet / dry level of steady noise " << db << " dB");
+    CHECK(db > -7.0);  // (the Room: a short Decay holds little energy)
+    CHECK(db < 9.0);
+  }
+}
+
 TEST_CASE("reverb: silence in, exactly silence out; a dry Mix passes the input") {
   {
     Song s(Source::Silence, ReverbPreset::Hall);
