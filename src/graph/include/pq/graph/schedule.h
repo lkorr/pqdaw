@@ -52,10 +52,11 @@
 //                 sine_hz, noise, noise_step, tanh, sin), per channel through pack / channel (a pack of N times is N
 //                 bounds, the loop takes the smallest). Evaluated in float32 with the runtime's operations, never
 //                 optimistic (a double bound can round above the runtime value and make the tap read a frame the
-//                 sub-block has not written yet). What has no compile-time range leaves the delay per sample: an
+//                 sub-block has not written yet). What has no compile-time range has no compile-time bound: an
 //                 engine source (transport.bpm), a `curve` (its range is run-time data), a range that reaches 0 —
 //                 so a time knob that goes down to 0 s (the Delay Tap's) cannot sub-block its loop on this analysis,
-//                 whatever its current value.
+//                 whatever its current value. FD.1b: such a loop's sub-block is found while it runs instead
+//                 ("Run-time bounds" below).
 //    Order. Within a stage and class, ready SCCs are taken depth-first (most recently readied first), so a value is
 //    read soon after it is written and few buffers are live; consecutive loops with the same subBlock share one
 //    region. OP.5: between a ready item that generated code runs inline, frame by frame (dsp::inlineForm: a
@@ -103,8 +104,8 @@
 //   the group's voice state (voice arena base + g · voiceStride), externals and per-group buffers. Before the group
 //   loop, every Reduce op's output is initialised (sum: 0, highest: −inf …); each group's run combines into it.
 //   Region: Control → each op with frames = 1, lanes = 8; Block → each op with the block's frames; Loop → slices of
-//   subBlock frames (Blk operands offset by t · lanes floats, Spl operands not offset); split writes come last in a
-//   loop's op list. TMM.6: a Block / Loop region with factor n runs everything above on frames · n (an oversample
+//   subBlock frames (Blk operands offset by t · lanes floats, Spl operands not offset; FD.1b, Region::numBounds > 0:
+//   of the frames its bounds give, "Run-time bounds" below); split writes come last in a loop's op list. TMM.6: a Block / Loop region with factor n runs everything above on frames · n (an oversample
 //   region's ops at n·sr; its rate converters read or write the base-rate side, pq/dsp/oversample.h). A SolveBlock inside a region: per frame (Loop) or once (Control) run Newton `iterations` times
 //   on its unknowns: write the guess into each unknown's value, run the body ops, residual_i = lhs_i − rhs_i, solve
 //   J·Δ = residual (J by finite differences or forward AD: a backend choice) and update; then run the body once more
@@ -116,6 +117,49 @@
 //   patterns for param rate, per group for voice externals). An op input is Spl (bit set in Op::splMask) when its
 //   operand is a pattern; kernel inputs that cannot be Spl get a Fill op (the dsp `const` kernel) in front of them.
 //   Outputs/exports: global ones are read after the last stage; voice ones at the end of OutputRef::stage, per group.
+//
+// ---- Run-time bounds (FD.1b: a loop whose delay times have no compile-time floor) -------------------------------
+// The stock Delay Tap's time is 0 … 5 s (and its sync time divides by the tempo), so the analysis above gives its
+// loop the sub-block 1 whatever the knob shows. A Loop region with Region::numBounds > 0 runs in sub-blocks that are
+// chosen while it runs, from the taps its cut delay lines are about to read.
+//   WHICH loops. A feedback SCC of a global stage, without a solve, whose compile-time sub-block is below
+//   kSufficientSubBlock (a loop that already runs 32 frames at a time is left exactly as FD.1 scheduled it: no
+//   run-time work), and that holds delay lines that can be ASKED: every input of the line but the cut one (its time;
+//   delay_fade's fade and mode) is driven from outside the SCC — a param, a value of a Control region, an engine
+//   source, an audio-rate signal of an earlier region — and the time's range allows a longer tap than the
+//   compile-time age (a literal time is never asked: the answer is known).
+//   WHICH cuts. As above (the largest threshold whose cuts break every cycle), with the lines that can be asked keyed
+//   above every compile-time age, the further-reaching range first: an FDN of Delay Taps (0 … 5 s) with a diffuser's
+//   stage delays (a few samples, literal or on a knob) is cut at the taps; the stage delays run as ordinary kernels
+//   inside the sub-block. Compile-time lines that still have to be cut cap the sub-block (Region::subBlock, the
+//   smallest of their ages; 2^20 when there is none); when a z1 would have to be cut, or the cap is no better than
+//   the compile-time schedule, the compile-time schedule stays. This is a choice made once, at compile time: with its
+//   taps turned down to a few samples such a loop runs in shorter sub-blocks than cutting the fixed short lines would
+//   have given (per sample at worst, as before FD.1b).
+//   THE BOUND (Schedule::loopBounds: the region's split READ ops of those lines). dsp::findDelayAge(kernel), called
+//   with the read op's own arguments for the frames LEFT in the block (inputs at frame t, the Spl mask the kernel will
+//   be called with — a ramped time is its ramp's block —, the state), returns a lower bound on the age of the newest
+//   tap the kernel reads in any of those frames: from the smallest time value it will be given (one value for a
+//   pattern; one min pass over the block for an audio-rate time) and, for delay_fade, from where its gliding and
+//   fading heads are (pq/dsp kernels_memory.cpp delayFadeAge: every head stays inside the hull of the heads now and
+//   the times to come; Repitch's Hermite gets an allowance for its rounding, and has no bound while an audio-rate
+//   time moves it). The region's sub-block is the smallest of these ages and of Region::subBlock.
+//   WHY IT CANNOT BE OPTIMISTIC. A tap can only move through the read op's inputs, and those are complete for the
+//   whole block before the region starts: schedule() only asks lines whose inputs come from outside the SCC, gives the
+//   loop a region of its own, and checks on the final buffers that no op of the region writes one of them (a region
+//   that fails the check runs per sample). So the bound is taken from the very values the kernel will read, not from
+//   a prediction of them: a param that changes arrives as the next block's value (or as this block's ramp buffer,
+//   which is read); a time that the loop itself computes is never asked. And a bound taken at frame t holds for every
+//   later frame of the block — the heads only move between positions the bound already covers — so asking again is
+//   an optimisation (the sub-block grows back once a crossfade from a short tap has ended), never a necessity.
+//   HOW A BACKEND RUNS IT (both; the output is the per-sample schedule's, bit for bit, whatever the sub-blocks):
+//     t = 0; while t < frames: sub = min(Region::subBlock, each bound's age + bias, at least 1); run the frames
+//     [t, t + max(sub, kLoopBoundRequery, frames / 16)) (to the block's end at most) in sub-blocks of `sub`; ask again.
+//   So a loop that has to run per sample asks at most 16 times a block beyond once per 64 frames, and one that can
+//   run block-wise asks once. The interpreter runs every sub-block with its records (1 frame or 1000); generated
+//   code has both forms of the region and picks per stretch (pq/jit/codegen.h). LoopBound::bias is 0; tests set 1 to
+//   prove that one frame more reads an unwritten frame.
+// ScheduleOptions::runtimeLoopBounds = false, or maxLoopSubBlock = 1, schedules none.
 //
 // ---- Param ramps (TX.smooth: every param is smooth when it changes, in every device, by one mechanism) ---------
 // A param-rate value (a param, a value a Control region computes from params, a param-rate engine signal such as

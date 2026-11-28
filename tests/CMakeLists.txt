@@ -490,6 +490,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_atoms_memory_gen.cpp
     dsp/test_sample_read.cpp  # SM.2: the sample atoms on live slots (references, generations, slices, scrub)
     dsp/test_delay_fade.cpp  # DT.2: delay_cubic from 1 sample; delay_fade glides within an octave, crossfades beyond
+    dsp/test_delay_age.cpp  # FD.1b: findDelayAge — a loop in chunks of the tap age it gives == per sample (fuzz: every read kernel, glides, crossfades, Repitch, audio-rate times); one frame more differs
     dsp/test_phasor_drift.cpp
     dsp/test_tables.cpp
     dsp/test_dsp_rt.cpp

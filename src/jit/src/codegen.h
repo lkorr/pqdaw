@@ -48,6 +48,13 @@
 //       are already vectorised per block; the call costs ~nothing per sample), except the simple stateful atoms
 //       of VOICE runs (T1b.2): one frame of voices per chunk, so they are inline like in a per-sample loop, their
 //       state carried in registers through the run's loop.
+//   Run-time bounded loops (FD.1b, graph::Region::numBounds; schedule.h "Run-time bounds"): a global Loop region whose
+//   sub-block is asked of its cut delay lines while it runs (a call of dsp::findDelayAge per line with the read op's
+//   own arguments, at most 16 times a block beyond once per 64 frames). The region is generated in BOTH forms — as
+//   slices (above: fused runs, block-wise kernel calls) and frame by frame (below: every op inline or a one-frame call,
+//   values in registers) — each with its own analysis of what is inline and what reaches memory; per stretch of frames
+//   the slices run when the bound is at least kMinBoundSlice (2: the delay lines' calls are paid once per slice), else
+//   the per-frame form. Such a region joins no chain. The output is the same bits either way.
 //   Memo Control regions (T1b.x-perf, QUESTIONS Q126): a global Control region that computes only from params and
 //   constants into buffers nothing else writes (the interpreter's memo rule) is behind one branch on a flag word
 //   (HostLayout::memoOff) that JitImage::process sets when the block's params equal the previous block's

@@ -262,6 +262,18 @@ inline const char* const kRtRich = R"(patch RtRich {
 }
 )";
 
+// The loop inside an oversampled region: its frames, the tap's age and the time are counted at 2 × the rate.
+inline const char* const kRtOver = R"(patch RtOver {
+  param time = 1ms [0s..1s]
+  out y : audio
+  src = noise() * 0.1
+  oversample(2) {
+    d = delay_fade(src + 0.6 * d, time, 1s, 30ms, 1)
+    y = d
+  }
+}
+)";
+
 struct RtCase {
   std::string name;
   const char* text = nullptr;
@@ -334,6 +346,9 @@ inline const std::vector<RtCase>& rtCases() {
     static constexpr float kFb[] = {0.6f, 0.3f, 0.9f, 0.9f, 0.0f, 0.8f, 0.6f, 0.6f, 0.2f, 0.7f, 0.7f, 0.5f, 0.6f, 0.6f, 0.1f, 0.6f};
     v.push_back({"gain, z1 and tanh in the loop", kRtRich, kSeg * 8, 1, [](const std::string& n, uint64_t t0) {
                    return n == "time" ? kPlain[(t0 / kSeg) % 8] : n == "fb" ? kFb[(t0 / (kSeg / 2)) % 16] : kNaN;
+                 }, {}});
+    v.push_back({"the loop in an oversample(2) region", kRtOver, kSeg * 8, 1, [](const std::string& n, uint64_t t0) {
+                   return n == "time" ? kPlain[(t0 / kSeg) % 8] : kNaN;
                  }, {}});
     // The FDN: Size steps (to 0 and back), a Glide switch.
     static constexpr float kSizes[] = {1.0f, 1.0f, 0.5f, 2.0f, 0.0f, 0.0f, 1.0f, 1.02f, 1.0f, 0.01f, 1.5f, 1.5f};
