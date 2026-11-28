@@ -2631,7 +2631,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     const float t = y;
     panel.elements.push_back(when(knob("envelope", "Envelope", 6, t), warp, {2.0}));
     panel.elements.push_back(when(text("Transient Loop", 64, t + 8, 90, 10), warp, {2.0}));
-    panel.elements.push_back(when(cells(id++, "beatsLoop", "Off|Forward|Back-Forth", 64, t + 20, 150), warp, {2.0}));
+    panel.elements.push_back(when(cells(id++, "beatsLoop", "→|→→|↔", 64, t + 20, 150), warp, {2.0}));
     panel.elements.push_back(when(knob("grain", "Grain Size", 6, t), warp, {3.0, 4.0}));
     panel.elements.push_back(when(knob("flux", "Flux", 54, t), warp, {4.0}));
     panel.elements.push_back(when(knob("formants", "Formants", 6, t), warp, {6.0}));

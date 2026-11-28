@@ -1701,8 +1701,8 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     for (size_t i = 0; i < 3; ++i) {
       Chip& c = chip(lr, kLoops[i], clip_edits::kBeatsLoopLabels[i]);
       c.setWidth(Length::flex(1));
-      c.setInfo("Transient Loop Mode", "Beats, slowed down: what a slice does when it ends before the next one — stop (Off), "
-                                       "loop forward (→), or loop back and forth (↔).");
+      c.setInfo("Transient Loop Mode", "Beats, slowed down: what a slice does when it ends before the next one — play once and stop (→), "
+                                       "repeat forward (→→), or loop back and forth (↔).");
       c.onPress = [this, i] {
         if (!clip_) return;
         doc::WarpParams p = clip_->warpParams;
@@ -1713,7 +1713,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
     }
   }
   beatsEnv_ = &knob(*mode_, "beats-env", "Envelope", clip_edits::beatsEnvelopeSpec(), 64);
-  beatsEnv_->setInfo("Transient Envelope", "Beats: how long each slice holds before it fades (100: the whole gap).");
+  beatsEnv_->setInfo("Transient Envelope", "Beats: gates each slice after its transient (100: the whole gap; 0: only the attack, about 10 ms).");
   paramGesture(*beatsEnv_, "Warp Settings", [](doc::WarpParams& p, double v) { p.beatsEnvelope = static_cast<float>(v); });
   grain_ = &knob(*mode_, "grain", "Grain Size", clip_edits::grainSpec(), 72);
   grain_->setInfo("Grain Size", "Tones / Texture: the length of the grains (short: tighter timing; long: smoother pitch).");

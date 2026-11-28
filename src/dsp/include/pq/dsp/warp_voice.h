@@ -40,7 +40,7 @@
 // a few frames per event, through the same scalar functions) — equal to evaluating every sample (the test
 // "SM.15: the Beats constant-step pieces equal the per-sample evaluation"), so a render does not depend on the block
 // size or on where a glide starts and stops. The clip player always takes it (its rate is constant); Envelope < 100
-// is a time ramp, so it stays on it.
+// is a time ramp, so it stays on it (warpEnvelopeFrames: a gate; the silent tail after it is not read).
 //
 // ---- WarpVoice (the Sampler's voice) ---------------------------------------------------------------------------------
 // One voice over a RESIDENT sample (a SampleSlot entry: its mip levels, slices = Beats' transients, markers), from a
@@ -281,6 +281,25 @@ void warpRenderGrains(H& h, WarpGrains& g, const WarpGrainParams& P, int64_t s, 
 
 // ---- Beats (see the top: one renderer, a constant-step fast path equal to the per-sample evaluation) -----------------
 
+// Beats' Envelope (e % in [0, 100)) over a slice's gap G (output frames to the next slice), X the crossfade: the slice
+// sounds for A = A0 + (G − A0)·(e / 100)² frames (A0 = min(G, 5X), 10 ms: at 0 only the transient's attack is left),
+// its last D = A·(1 − e / 100) a linear decay to silence; silent from A to the next slice — a gate, not a fade over the
+// whole gap. 100: no envelope (the slice holds the whole gap). RT-safe.
+struct WarpEnvelope {
+  int64_t audible = 0;  // A
+  float decay = 1.0f;   // D ≥ 1
+};
+inline WarpEnvelope warpEnvelopeFrames(float e, int64_t gap, int64_t X) noexcept {  // RT-safe
+  const double u = std::clamp(static_cast<double>(e) / 100.0, 0.0, 1.0);
+  const double g = static_cast<double>(std::max<int64_t>(gap, 1));
+  const double a0 = std::min(g, 5.0 * static_cast<double>(X));
+  const double a = a0 + (g - a0) * u * u;
+  WarpEnvelope r;
+  r.audible = std::max<int64_t>(1, static_cast<int64_t>(std::llround(a)));
+  r.decay = std::max(1.0f, static_cast<float>(a * (1.0 - u)));
+  return r;
+}
+
 // A pass's constants.
 struct WarpBeats {
   int64_t T = 0, next = 0, X = 1;
@@ -295,7 +314,8 @@ struct WarpBeats {
   bool loopsOk = false;  // the slice loops past its natural end
   bool fwd = false;      // … forward (declicked jumps); else back and forth
   bool outFade = false;  // the natural part fades into its end (Off, and Forward's first jump)
-  float envGd = 0.0f;    // > 0: Envelope's decay length (output frames before next)
+  float envGd = 0.0f;    // > 0: Envelope's decay length (output frames, ending at envEnd)
+  int64_t envEnd = INT64_MAX;  // Envelope < 100: the slice is silent from here on (warpEnvelopeFrames)
   float Xf = 1.0f;
   double invStep = 1.0, iX = 1.0;
 };
@@ -320,8 +340,11 @@ inline WarpBeats warpBeats(const WarpSliceParams& S, const WarpSlicePass& p) noe
   B.outFade = !B.loopsOk || B.fwd;
   B.zoneOut = (B.X + 1) * B.step0;
   B.zoneIn = B.X * B.step0;
-  B.envGd = S.envelope < 100.0f && B.hasNext ? std::max(1.0f, static_cast<float>(p.next - p.T) * (1.0f - S.envelope / 100.0f))
-                                             : 0.0f;
+  if (S.envelope < 100.0f && B.hasNext) {
+    const WarpEnvelope e = warpEnvelopeFrames(S.envelope, p.next - p.T, B.X);
+    B.envGd = e.decay;
+    B.envEnd = p.T + e.audible;
+  }
   B.Xf = static_cast<float>(B.X);
   B.invStep = 1.0 / static_cast<double>(B.step0);
   B.iX = 1.0 / static_cast<double>(B.X);
@@ -351,7 +374,7 @@ void warpBeatsPerSample(H& h, const WarpBeats& B, WarpSlicePass& p, int64_t s, i
     float gi = env != nullptr ? env[t - s] : gain;
     if (B.fadeIn) gi *= rampValue(inBase, inDg, warpRampIndex(t, B.T));
     if (B.hasNext) gi *= rampValue(outBase, outDg, warpRampIndex(t, B.next));
-    if (B.envGd > 0.0f) gi *= rampValue(0.0f, envDg, warpRampIndex(t, B.next));
+    if (B.envGd > 0.0f) gi *= rampValue(0.0f, envDg, warpRampIndex(t, B.envEnd));
     int64_t at = B.F32 + B.dir * d;
     if (d < B.L32) {
       const int64_t c = B.L32 - d;
@@ -409,7 +432,7 @@ void warpBeatsPieces(H& h, const WarpSliceParams& S, const WarpBeats& B, WarpSli
     bool audible = true;
     if (B.fadeIn) audible = audible && add({B.T, 0.5f / B.Xf, 1.0f / B.Xf});
     if (B.hasNext) audible = audible && add({B.next, (B.Xf - 0.5f) / B.Xf, -1.0f / B.Xf});
-    if (B.envGd > 0.0f) audible = audible && add({B.next, 0.0f, -1.0f / B.envGd});
+    if (B.envGd > 0.0f) audible = audible && add({B.envEnd, 0.0f, -1.0f / B.envGd});
     if (!audible) return;
     const auto at = static_cast<uint32_t>(a - s);
     const float* g = env != nullptr ? env + at : nullptr;
@@ -487,10 +510,15 @@ void warpRenderPass(H& h, const WarpSliceParams& S, WarpSlicePass& p, int64_t s,
                     const float* env, const WarpScratch& sc) noexcept {  // RT-safe
   if (p.terminal) return;
   const int64_t audEnd = p.next == INT64_MAX ? INT64_MAX : p.next + S.fade;
-  const int64_t a0 = std::max(s, p.T), b0 = std::min(s + n, audEnd);
+  const int64_t a0 = std::max(s, p.T);
+  int64_t b0 = std::min(s + n, audEnd);
   if (a0 >= b0) return;
   h.countPass();
   const WarpBeats B = warpBeats(S, p);
+  if (B.envGd > 0.0f && B.envEnd < b0) {  // the gated tail is silent: not read
+    if (a0 >= B.envEnd) return;
+    b0 = B.envEnd;
+  }
   int64_t st = 0;
   const bool pieces = h.constStep(&st) && st == B.step0;
   if constexpr (H::kClock) {

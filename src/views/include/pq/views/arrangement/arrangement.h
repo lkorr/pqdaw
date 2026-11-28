@@ -486,12 +486,15 @@ public:
   double audioDrawnFrameAt(const doc::ClipRef& clip, double t) const;
   // SX.6: the clip popup (pq/views/audio_clip/clip_menu.h): open while the selection is exactly one audio clip, around
   // it, centred on where it was pressed; it follows the clip, hides while a drag runs and while the clip is out of view,
-  // and is modeless (presses beside it and keys reach the arrangement). Esc dismisses it until the selected clips change
-  // (dismissClipPopup: false when it was not shown), Ctrl+Space (arrangement.clipMenu) toggles it. clipMenu: the open
-  // popup (hidden or shown), else nullptr; clipPopupShown: open and shown.
+  // and is modeless (presses beside it and keys reach the arrangement). It shows on the surface the clip was last
+  // pressed on — these lanes or the circuit view's band lanes (TX.lane-edit) — else on whichever of them shows the clip.
+  // Esc dismisses it until the selected clips change (dismissClipPopup: false when it was not shown), Ctrl+Space
+  // (arrangement.clipMenu) toggles it. clipMenu: the open popup (hidden or shown), else nullptr; clipPopupShown: open and
+  // shown; syncClipPopup: a surface's geometry moved outside a layout (the circuit view panned / zoomed).
   ui::RadialMenu* clipMenu() const noexcept;
   bool clipPopupShown() const noexcept;
   bool dismissClipPopup();
+  void syncClipPopup();
   // SX.6: a ruler loop / locator drag runs (the clip popup hides meanwhile).
   bool rulerEditing() const noexcept;
   // T4.16b: the clip part highlighted under the pointer (the one a press would grab): zone −1 / +1 an edge, 0 the

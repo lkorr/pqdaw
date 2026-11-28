@@ -208,18 +208,32 @@ void Editor::toggleClipPopup() {
   syncClipPopup();
 }
 
+// The surface the popup hugs its clip on: the one the clip was last pressed on while it is shown and has the clip's
+// row, else the first active one that has it (the arrangement's lanes first). Null: none shows the clip's track.
+EditSurface* Editor::popupSurface() const noexcept {
+  const doc::TrackId track = popupTarget().track;
+  EditSurface* first = nullptr;
+  for (EditSurface* s : view_.surfaces().all()) {
+    if (!s->active() || s->widget().tree() == nullptr || s->rowOf(track) < 0) continue;
+    if (s == popupSurface_) return s;
+    if (first == nullptr) first = s;
+  }
+  return first;
+}
+
 void Editor::syncClipPopup() {
   ui::RadialMenu* m = clipMenu();
   const doc::ClipRef ref = popupTarget();
-  UiTree* tr = view_.tree();
-  if (!ref.clip.valid() || popupDismissed_ || !tr || !view_.visible()) {
+  EditSurface* sp = ref.clip.valid() && !popupDismissed_ ? popupSurface() : nullptr;
+  UiTree* tr = sp != nullptr ? sp->widget().tree() : nullptr;
+  if (tr == nullptr) {
     popupDragHidden_ = false;
     if (m) m->close();
     return;
   }
   popupDragHidden_ = popupHiddenByDrag();
-  if (m && !(clipMenuRef_.clip == ref.clip && clipMenuRef_.track == ref.track)) {  // another clip: its own popup
-    m->close();
+  if (m && !(clipMenuRef_.clip == ref.clip && clipMenuRef_.track == ref.track && clipMenuSurface_ == sp)) {
+    m->close();  // another clip, or the clip shown on another surface: its own popup there
     m = nullptr;
   }
   if (hookTree_ != tr) {  // vertical scroll, track heights, the window: the popup follows after every layout
@@ -228,8 +242,8 @@ void Editor::syncClipPopup() {
     tr->addObserver(&layoutHook_);
   }
   // Where: the clip's part in the lanes' view, centred on the press (as a time in the clip: it follows the clip).
-  EditSurface& s = view_.surfaces().current();
-  const int32_t row = rowOf(ref.track);
+  EditSurface& s = *sp;
+  const int32_t row = s.rowOf(ref.track);
   const doc::ClipSlot* c = findClip(*ctx_.doc(), ref);
   IRect anchor{};
   if (row >= 0 && c) anchor = intersect(clipBox(s, row, c->start(), c->end()), s.viewport());
@@ -253,6 +267,7 @@ void Editor::syncClipPopup() {
   *flag = m;
   clipMenu_ = std::move(flag);
   clipMenuRef_ = ref;
+  clipMenuSurface_ = sp;
 }
 
 Grid Editor::grid() const noexcept { return Grid(ctx_.grid(), view_.shown()->timeline->sigMap, geo().gridPxPerTick()); }
@@ -715,6 +730,7 @@ void Editor::press(const PointerEvent& e) {
   // SX.6: the clip popup centres on where its clip was pressed (a time in the clip, so it follows the clip).
   if (h.clip) {
     popupPress_ = h.ref;
+    popupSurface_ = drag_.surface;
     popupPressDt_ = geo().axis(h.row).tick(e.pos.x) - static_cast<double>(h.clip->start());
   }
 

@@ -35,7 +35,7 @@
 //              at which it plays at the speed it played (it sounds the same)   ops::setWarpMode
 //   BPM, :2 ×2 the source tempo (halved / doubled)         ops::setAudioClipWarp
 //   Loop       lit chip                                    ops::setAudioClipLoop
-//   mode card  Beats: Preserve chips (Trans, 1/4 … 1/32), Transient Loop chips (Off, → forward, ↔ back and forth),
+//   mode card  Beats: Preserve chips (Trans, 1/4 … 1/32), Transient Loop chips (→ once, →→ repeat forward, ↔ back and forth),
 //              Envelope knob (%); Tones: Grain knob; Texture: Grain, Flux (%) knobs; Complex Pro: Formants (%),
 //              Envelope (bins) knobs                      ops::setAudioClipWarpParams
 //   Knobs as ui::Knob: drag (Shift fine), wheel, Up / Down, Delete / double-click = default, a digit types a value.

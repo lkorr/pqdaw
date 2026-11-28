@@ -23,6 +23,7 @@
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
+#include "pq/ui/radial_menu.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
@@ -435,6 +436,123 @@ TEST_CASE("lane edit: audio clips move and trim in their windows like MIDI clips
   CHECK(u.track("Loop").clips[0].end() == end);
   REQUIRE(u.ctx.undo());
   CHECK(u.track("Loop").clips[0].start() == 2 * u.bar);
+}
+
+TEST_CASE("lane edit (SX.6, real dispatch): the clip popup shows on a band's lane — around the clip, following a pan; "
+          "Esc / Ctrl+Space there; back in the arrangement it moves there") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, u.track("Mod").id, "Loop");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  const doc::TrackId loop = t->tracks.at(0);
+  doc::SampleRef sr;
+  sr.id = st.ids().sample();
+  sr.path = "loop.wav";
+  sr.rate = 48000.0;
+  sr.frames = 8 * 48000;
+  sr.channels = 2;
+  const doc::ops::NewAudioClip nc{loop, u.bar, sr.id, {}};
+  auto a = doc::ops::addAudioClips(*st.current(), st.ids(), std::span<const doc::SampleRef>(&sr, 1), std::span<const doc::ops::NewAudioClip>(&nc, 1));
+  REQUIRE_MESSAGE(a.ok(), (a.ok() ? "" : a.error().message));
+  REQUIRE(st.dispatch(a->command).ok());
+  u.show();
+  u.frame({"Loop"});
+  ArrangementView& arr = u.arrangement();
+  const doc::ClipSlot& c = u.track("Loop").clips.at(0);
+  const doc::ClipRef ref{loop, c.id};
+  auto settle = [&] {
+    u.d.advance(0.3);  // the open animation
+    u.d.tree().layoutNow();
+    u.d.step();
+  };
+  // The clip's box on the canvas (device px) and a check that both bands hug it: on screen, never over it.
+  auto clipBox = [&] {
+    const Rect b = u.body("Loop");
+    const doc::ClipSlot& k = u.track("Loop").clips.at(0);
+    return Rect{u.at("Loop", k.start()).x, b.y0, u.at("Loop", k.end()).x, b.y1};
+  };
+  auto checkAround = [&] {
+    RadialMenu* m = arr.clipMenu();
+    REQUIRE(m != nullptr);
+    const Rect box = clipBox();
+    const IRect win = u.d.root()->rect();
+    int32_t shown = 0;
+    for (int32_t k = 0; k < 2; ++k) {
+      const IRect band = m->bandRect(k);
+      if (band.empty()) continue;
+      ++shown;
+      CHECK(band.x >= win.x);
+      CHECK(band.right() <= win.right());
+      CHECK(band.y >= win.y);
+      CHECK(band.bottom() <= win.bottom());
+      // Beside the clip's row (above or below it), within reach of it.
+      CHECK((static_cast<float>(band.bottom()) <= box.y0 + 1.0f || static_cast<float>(band.y) >= box.y1 - 1.0f));
+      CHECK(std::min(std::abs(static_cast<float>(band.bottom()) - box.y0), std::abs(static_cast<float>(band.y) - box.y1)) < 40.0f);
+    }
+    CHECK(shown > 0);
+  };
+  auto bandCentre = [&](int32_t k) {
+    const IRect r = arr.clipMenu()->bandRect(k);
+    return 0.5f * static_cast<float>(r.x + r.right());
+  };
+
+  // The press point in the canvas's middle (the bands are centred on it, clear of the window's edges).
+  {
+    const IRect cr = u.view().canvas().rect();
+    circuit::CircuitCanvas::View v = u.view().canvas().view();
+    v.x += static_cast<double>(u.title("Loop", 2 * u.bar).x - (static_cast<float>(cr.x) + 0.5f * static_cast<float>(cr.w))) /
+           (v.zoom * static_cast<double>(u.d.tree().scale()));
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+  }
+  // A click on the clip in its lane selects it: the popup is there, on the canvas, centred on the press.
+  const Vec2 p0 = u.title("Loop", 2 * u.bar);
+  u.d.click(p0);
+  REQUIRE(arr.selection().clips.size() == 1);
+  CHECK(arr.selection().clips[0].clip == ref.clip);
+  REQUIRE(arr.clipPopupShown());
+  settle();
+  checkAround();
+  CHECK(std::abs(bandCentre(0) - p0.x) <= 1.0f);
+  CHECK_FALSE(arr.clipMenu()->focused());  // the keyboard stays with the lane
+
+  // A pan of the canvas (no layout of the arrangement): the popup follows the clip.
+  {
+    const float c0 = bandCentre(0), x0 = u.at("Loop", u.bar).x;
+    circuit::CircuitCanvas::View v = u.view().canvas().view();
+    v.x += 40.0 / v.zoom;
+    u.view().canvas().setView(v);
+    u.d.step();
+    const float dx = u.at("Loop", u.bar).x - x0;
+    REQUIRE(dx < -20.0f);
+    CHECK(bandCentre(0) == doctest::Approx(c0 + dx).epsilon(0.01));
+    checkAround();
+  }
+
+  // The arrangement's chords reach it from the lane: Esc dismisses it (the selection stays), Ctrl+Space brings it back.
+  // (The canvas takes them and runs them as the arrangement's: TX.lane-edit laneKey.)
+  CHECK(u.d.press("Escape") == KeyResult::Widget);
+  u.d.step();
+  CHECK(arr.clipMenu() == nullptr);
+  CHECK(arr.selection().clips.size() == 1);
+  CHECK(u.d.press("Ctrl+Space") == KeyResult::Widget);
+  REQUIRE(arr.clipPopupShown());
+  settle();
+  checkAround();
+
+  // Back in the arrangement (the circuit view hidden): the popup hugs the clip there.
+  u.view().setShown(false, false);
+  u.d.tree().layoutNow();
+  settle();
+  REQUIRE(arr.clipPopupShown());
+  const IRect box = arr.clipRect(ref);
+  REQUIRE_FALSE(box.empty());
+  for (int32_t k = 0; k < 2; ++k) {
+    const IRect band = arr.clipMenu()->bandRect(k);
+    if (band.empty()) continue;
+    CHECK((band.bottom() <= box.y + 1 || band.y >= box.bottom() - 1));
+  }
 }
 
 TEST_CASE("lane edit: automation mode draws, moves and deletes breakpoints over a window's clips — one undo step each") {

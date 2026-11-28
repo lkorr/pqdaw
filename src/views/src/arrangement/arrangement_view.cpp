@@ -364,6 +364,7 @@ double ArrangementView::audioDrawnFrameAt(const doc::ClipRef& ref, double t) con
 ui::RadialMenu* ArrangementView::clipMenu() const noexcept { return editor_->clipMenu(); }
 bool ArrangementView::clipPopupShown() const noexcept { return editor_->clipPopupShown(); }
 bool ArrangementView::dismissClipPopup() { return editor_->dismissClipPopup(); }
+void ArrangementView::syncClipPopup() { editor_->syncClipPopup(); }
 bool ArrangementView::rulerEditing() const noexcept { return ruler_ != nullptr && ruler_->editing(); }
 
 ArrangementView::ClipHover ArrangementView::clipHover() const noexcept {

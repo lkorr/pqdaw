@@ -86,7 +86,7 @@ std::string formatGain(double db);       // "-inf dB" at the floor, "-3.5 dB"
 // Beats' Preserve choices (granulations: Transients, 1/4 … 1/32) and Transient Loop choices.
 inline constexpr Ticks kGranulations[] = {0, kPpq, kPpq / 2, kPpq / 4, kPpq / 8};
 inline constexpr const char* kGranulationLabels[] = {"Trans", "1/4", "1/8", "1/16", "1/32"};
-inline constexpr const char* kBeatsLoopLabels[] = {"Off", "\xE2\x86\x92", "\xE2\x86\x94"};  // Off, →, ↔
+inline constexpr const char* kBeatsLoopLabels[] = {"\xE2\x86\x92", "\xE2\x86\x92\xE2\x86\x92", "\xE2\x86\x94"};  // → once, →→ repeat, ↔
 // The Preserve choice a granulation shows as (an unknown one reads as 1/16).
 int32_t granulationIndex(Ticks g) noexcept;
 

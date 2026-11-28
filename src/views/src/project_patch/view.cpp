@@ -69,6 +69,10 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   // TX.cables: the cables glow with their signal (polled by the canvas only while a source is live).
   canvas_->cableLevels = [this](std::span<const uint32_t> wires, std::span<float> levels) { cableLevels(wires, levels); };
   canvas_->cableSignalLive = [this] { return cableSignalLive(); };
+  // The arrangement's clip popup, shown on a band lane, follows a pan / zoom (an embedded view: overwritten, no lanes).
+  canvas_->onPinsMoved = [this] {
+    if (ArrangementView* arr = laneArrangement()) arr->syncClipPopup();
+  };
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state

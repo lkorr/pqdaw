@@ -628,8 +628,9 @@ public:
   bool hasClipboard() const noexcept { return !clipboard_.clips.empty(); }
   ui::Menu* openContextMenu(ui::Vec2 at);
   // SX.6: the clip popup (pq/views/audio_clip/clip_menu.h, a modeless ui::RadialMenu): open while the selection is
-  // exactly one audio clip (popupTarget; invalid: none), around that clip's part in the current surface's view, centred
-  // on where the clip was pressed (a time in the clip; else the part's centre). syncClipPopup puts it right and runs on
+  // exactly one audio clip (popupTarget; invalid: none), around that clip's part on the surface it was last pressed on
+  // (the arrangement's lanes or the circuit view's band lanes; that one hidden or the clip not on it: the first active
+  // surface that has the clip's row — switching views moves the popup), centred on where the clip was pressed (a time in the clip; else the part's centre). syncClipPopup puts it right and runs on
   // every selection, document and time-window change and after every layout (vertical scroll, track heights): it
   // follows the clip; it is hidden while the clip is out of view and while a drag runs (popupHiddenByDrag: an editor
   // drag once it moved, an automation or take gesture, a ruler loop / locator edit; dragStateChanged, from the pointer
@@ -771,6 +772,9 @@ private:
     void onLayout() override { ed.syncClipPopup(); }
   };
   doc::ClipRef clipMenuRef_{};      // the clip the open popup edits
+  const EditSurface* clipMenuSurface_ = nullptr;  // the surface it hugs the clip on
+  const EditSurface* popupSurface_ = nullptr;     // the surface the clip was last pressed on (the popup's first choice)
+  EditSurface* popupSurface() const noexcept;
   doc::ClipRef popupPress_{};       // the clip last pressed, and where in it (ticks from its start)
   double popupPressDt_ = 0.0;
   bool popupDismissed_ = false;     // Esc / Ctrl+Space, until the selected clips change

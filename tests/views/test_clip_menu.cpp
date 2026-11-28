@@ -471,7 +471,7 @@ TEST_CASE("clip menu (SX.2 / SX.5, real dispatch): its controls edit the clip, o
   CHECK(m.shown(f.item("beats-env")));
   CHECK_FALSE(m.shown(f.item("flux")));
   CHECK(f.at("preserve/1/8").y < f.at("warp-stretch/Beats").y);
-  CHECK(f.at("transient-loop/No Loop").y < f.at("warp-stretch/Beats").y);
+  CHECK(f.at("transient-loop/→").y < f.at("warp-stretch/Beats").y);
   f.d.click(f.at("preserve/1/8"));
   CHECK(f.get(beat).warpParams.beatsGranulation == kPpq / 2);
   CHECK(f.history() == h + 2);

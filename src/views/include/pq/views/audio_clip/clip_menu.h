@@ -12,9 +12,9 @@
 //   above   one row: the Warp toggle (lit while warped; on: Preferences' default warp mode, warped from the shape the
 //           clip has: clip_edits::setWarped), then the modes Re-Pitch | Beats, Tones, Texture, Complex, Pro (one choice:
 //           a shared binding; none lit while Off; a mode chosen on an Off clip warps it from its shape too); directly
-//           above them the chosen mode's settings: Beats Preserve chips, Transient Loop chips (No Loop / → / ↔),
-//           Envelope; Tones Grain; Texture Grain, Flux; Pro Formants, Envelope (sliders); nothing for Off / Re-Pitch /
-//           Complex
+//           above them the chosen mode's settings: Beats Preserve chips, Transient Loop chips (→ once / →→ repeat /
+//           ↔ back and forth), Envelope; Tones Grain; Texture Grain, Flux; Pro Formants, Envelope (sliders); nothing
+//           for Off / Re-Pitch / Complex
 //   below   the Transpose knob (its value the resolved cents; drag: steps of the clip's tuning, in Cents free cents to
 //           0.1, in Ratio the nearest ratio with a denominator <= 16; double-click types "7", "386.3c", "+7st", "5/4"),
 //           the unit chips beside it (stp / ¢ / n/d: the transpose re-expressed in that unit, clip_edits::inUnit), the

@@ -450,6 +450,44 @@ TEST_CASE("warp: Beats keeps a 120 BPM drum loop's hits within ±1 ms of the war
   }
 }
 
+TEST_CASE("warp: Beats' Envelope gates each slice — at 0 only ~10 ms of the transient sounds, the rest of the gap is silent") {
+  const e::ClipSample loop = makeSample(kHitFrames * kHits, 1, [](uint32_t, int64_t i) { return drum(i); });
+  std::vector<double> onsets;
+  for (int h = 0; h < kHits; ++h) onsets.push_back(static_cast<double>(h * kHitFrames));
+  const int64_t X = pq::dsp::warpFadeFrames(kSr);
+  // The mapping: 0 → 5X (10 ms), all decay; 100 → the whole gap; in between quadratic in the setting.
+  CHECK(pq::dsp::warpEnvelopeFrames(0.0f, kHitFrames, X).audible == 5 * X);
+  CHECK(pq::dsp::warpEnvelopeFrames(0.0f, kHitFrames, X).decay == doctest::Approx(5.0 * X));
+  CHECK(pq::dsp::warpEnvelopeFrames(50.0f, kHitFrames, X).audible == 5 * X + (kHitFrames - 5 * X) / 4);
+  CHECK(pq::dsp::warpEnvelopeFrames(0.0f, 100, X).audible == 100);  // a gap shorter than 10 ms: the whole gap
+  for (const float env : {0.0f, 50.0f, 100.0f}) {
+    CAPTURE(env);
+    Rig rig(256);
+    rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+    e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Beats, 1, 0, kPpq * 8, 120.0);
+    c.stretch.granulation = 0;
+    c.stretch.sliceLoop = pq::dsp::WarpSliceLoop::Off;
+    c.stretch.envelope = env;
+    c.transients = onsets;
+    rig.audio({{1, {c}}}, {loop});
+    rig.play(0);
+    const std::vector<float> out = rig.render(static_cast<uint64_t>(kHitFrames * kHits));
+    const int64_t A = env < 100.0f ? pq::dsp::warpEnvelopeFrames(env, kHitFrames, X).audible : kHitFrames;
+    double head = 0.0, body = 0.0, tail = 0.0;
+    for (int h = 0; h + 1 < kHits; ++h) {
+      const int64_t T = static_cast<int64_t>(h) * kHitFrames;
+      for (int64_t t = T; t < T + 5 * X; ++t) head += std::abs(out[static_cast<size_t>(t)]);
+      for (int64_t t = T + 5 * X; t < T + A; ++t) body += std::abs(out[static_cast<size_t>(t)]);
+      for (int64_t t = T + A; t < T + kHitFrames; ++t) tail += std::abs(out[static_cast<size_t>(t)]);
+    }
+    MESSAGE("Envelope ", env, ": audible ", A, " frames per slice, |head| ", head, ", |body| ", body, ", |tail| ", tail);
+    CHECK(head > 1.0);  // the transient itself always sounds
+    CHECK(tail == 0.0);  // gated: exactly silent from A to the next slice (100: A is the whole gap)
+    if (env == 0.0f) CHECK(body == 0.0);
+    else CHECK(body > 1.0);
+  }
+}
+
 TEST_CASE("warp: Tones keeps a 220 Hz sine at 220 Hz ±0.5 ¢ at 0.5× / 2× tempo; +3 steps of 31-EDO is 3·1200/31 ¢") {
   const e::ClipSample sine = makeSample(static_cast<int64_t>(kSr * 20.0), 1, [](uint32_t, int64_t i) {
     return static_cast<float>(0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / kSr));
@@ -1542,12 +1580,12 @@ TEST_CASE("SM.15: clip-player Beats / Tones / Texture renders are pinned (the un
   for (uint64_t x : got) list += std::to_string(x) + "ull, ";
   MESSAGE("hashes: ", list);
   const std::vector<uint64_t> want = {
-      6206821551932379371ull, 9561215612330997534ull, 5465651248702430293ull, 9260306898543244997ull,
+      6206821551932379371ull, 9561215612330997534ull, 5034239892005293371ull, 10067565212378688804ull,
       7361752640460143538ull, 2303909819983500404ull, 8525543786382301828ull, 2557884976587432538ull,
-      13237843331323705060ull, 4804409974389055079ull, 14956903473804657082ull, 14745678876713372941ull,
+      13237843331323705060ull, 4804409974389055079ull, 4880291945834386167ull, 11281089271503207507ull,
       42480860076646277ull, 17916843422693529066ull, 12744396353475487886ull, 3797839237123770861ull,
       12619082166495659721ull, 11952104424440661977ull, 3069216394029115078ull, 8453846467329063909ull,
-      11037291907190714745ull, 13577540894113758852ull};
+      6209463455402179531ull, 16959117394207452233ull};
   CHECK(got == want);
 }
 

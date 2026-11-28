@@ -51,7 +51,7 @@ struct WarpSettings {
   double pitchRatio = 1.0;       // the transpose × detune (a pitch shift; the duration follows the tempo)
   Ticks granulation = kPpq / 4;  // Beats: the slice grid in content ticks (0: the transients)
   WarpSliceLoop sliceLoop = WarpSliceLoop::Forward;
-  float envelope = 100.0f;       // Beats: % of each slice's gap at full gain before it fades to the next slice
+  float envelope = 100.0f;       // Beats: how much of each slice's gap sounds (warp_voice.h warpEnvelopeFrames: a gate)
   double grainSeconds = 0.03;    // Tones / Texture
   float flux = 0.0f;             // Texture: grain position jitter, % of the hop
   uint32_t seed = 0;             // Texture: the jitter's seed; Complex: the stretcher's (the app uses the clip id)

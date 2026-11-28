@@ -129,7 +129,7 @@ std::vector<RadialItem> buildItems(const StatePtr& s) {
     }
     {
       std::vector<RadialChoice> g;
-      for (int32_t i = 0; i < 3; ++i) g.push_back({i == 0 ? "No Loop" : ce::kBeatsLoopLabels[i], i, {}});  // "Off" sits beside the modes' Off
+      for (int32_t i = 0; i < 3; ++i) g.push_back({ce::kBeatsLoopLabels[i], i, {}});
       RadialBinding b;
       b.get = [s] {
         const doc::AudioClip* c = s->clip();
