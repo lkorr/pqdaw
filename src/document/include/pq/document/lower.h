@@ -712,6 +712,15 @@ dsp::Curve controlCurve(const Device& device, std::string_view param, const grap
 // The knob position of `device`'s param: the stored one, else the declared default's through the DECLARED curve
 // (dsp::curvePosition; a curve edit keeps the knob where it is).
 double paramPosition(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
+// FD.3: RANGED VALUE BLOCKS (model.h kValueRangedSetting, rangedValueBlock). An UNDRIVEN value block's `value` is a
+// runtime param the patch `Value` declares without a range (its curve may run anywhere), so the compiler knows nothing
+// of what it holds. A ranged one that nothing drives (no lowered wire into it, no automation lane) and that is no
+// literal is lowered instead as a ROOT param of the track patch — the same name d<id>__value, so lowerParams writes it
+// as before — declared [curve.min .. curve.max] and connected to the block's call (NodeRole::Device slot 8). The engine
+// clamps a runtime param to its declared range, so the range holds whatever is written; a curve edit of the block is a
+// structural change (apply: SetParamCurve), so the declaration never lags the curve. Driven, it is the `curve` atom as
+// any control (no compile-time range: QUESTIONS Q?-FD.1-b); inside an instrument group lowered in its host's patch
+// (remote) it stays unranged. Nothing changes for a block without the setting.
 // The param's value in its units: controlCurve at paramPosition (an undriven control's runtime value).
 double paramValue(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
 // GU.f4: STRUCTURAL VALUE BLOCKS. A value block whose control is stepped (its curve's step > 0: a menu, a switch) or a

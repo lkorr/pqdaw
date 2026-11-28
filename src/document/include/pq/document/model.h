@@ -914,6 +914,15 @@ inline constexpr std::string_view kValueOutput = "y";
 bool isAtomDevice(const Device& d) noexcept;
 std::string_view atomDeviceName(const Device& d) noexcept;  // "" when not an atom block
 bool isValueDevice(const Device& d) noexcept;
+// FD.3: a RANGED value block — the setting kValueRangedSetting = 1 on it — tells the compiler its curve's range: while
+// nothing drives it (no wire, no lane) and its curve is plain (rangedValueCurve), its runtime param is declared
+// [curve.min .. curve.max], so the interval analysis (graph/value_range.h) bounds everything computed from it (a
+// delay time with a floor: its loop runs in sub-blocks). The price: an edit of its curve recompiles (SetParamCurve on
+// it is structural), where any other knob's range drags without one. lower.h "Ranged value blocks".
+inline constexpr std::string_view kValueRangedSetting = "ranged";
+// Whether `d` is a value block with that setting whose curve has a range to declare: min < max, not stepped, Clip
+// mode, no output conversion (its output is then within [min, max] at every position).
+bool rangedValueBlock(const Device& d) noexcept;
 std::string_view valuePatchText() noexcept;  // the patch every value block plays (devices.h valuePatch)
 
 // ---- Instrument groups (IG.1-2; SPEC §15 2026-11-04 "instrument groups", 2026-11-06 "single-signal cables";

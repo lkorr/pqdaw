@@ -277,6 +277,13 @@ std::string_view atomDeviceName(const Device& d) noexcept {
   return isAtomDevice(d) ? std::string_view(d.patch).substr(kAtomDevicePrefix.size()) : std::string_view();
 }
 bool isValueDevice(const Device& d) noexcept { return d.patch == kValueDevice; }
+bool rangedValueBlock(const Device& d) noexcept {
+  if (!isValueDevice(d)) return false;
+  const DeviceValue* r = d.setting(kValueRangedSetting);
+  if (r == nullptr || r->value != 1.0) return false;
+  const dsp::Curve* c = d.curve(kValueParam);
+  return c != nullptr && c->min < c->max && c->step <= 0.0 && c->mode == dsp::CurveMode::Clip && c->output == dsp::CurveOutput::None;
+}
 
 std::string_view valuePatchText() noexcept {
   // GU.2: one control as a signal. The range and law are the control's curve (Device::curves; declared: linear 0 … 1).

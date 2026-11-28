@@ -63,6 +63,15 @@ struct LaneWidths {
 };
 LaneWidths laneWidths(const Project& p);
 
+// FD.3 (modules.h "Spread", N on connect): the lane count a signal wired into `to`.`param` MEETS — walking forward
+// from that input through value blocks, atom blocks and groups (into a group's main input: out of its In terminal;
+// into its Out terminal: out of the group) to the first blocks that carry a lane cable now (the estimate above, of the
+// project as it is: without the wire asked about). A Delay Tap's Time on a lane cable of 8: the control, the lerp
+// behind it, then the delay line, which carries 8 lanes: 8. 0 when the document cannot tell: nothing ahead is a lane
+// cable (a branch ends at a stereo signal, a mixer, a fixed-width block or after kAheadDepth blocks), or two branches
+// meet different counts. Cost: laneWidths plus a walk over the blocks reached. Not RT code.
+uint32_t laneWidthAhead(const Project& p, DeviceId to, std::string_view param);
+
 // The reason shown on a cable the compiler cut for its width (lower.h "Cut wires"), in the document's words, from the
 // compiler's diagnostic `message` (graph/infer.cpp: "width mismatch: ch(8) into stereo input 'x' of …", "… ch(4) into
 // ch(8) …", "… ch(8) and stereo meet at …"); "" when `message` is no width error (the caller keeps the diagnostic).

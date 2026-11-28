@@ -53,7 +53,8 @@ enum class ModuleKind : uint8_t {
   Waterfall, StereoSpectrogram,             // VZ.7: the 3D analysers
   Math,                                     // MX.2
   Sampler,                                  // SM.3
-  Lanes, Merge, Unpack, Pack                // FD.2: lane cables
+  Lanes, Merge, Unpack, Pack,               // FD.2: lane cables
+  Spread                                    // FD.3
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -617,6 +618,84 @@ struct LaneModuleInfo {
   LaneModuleRoles roles;
 };
 std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group);
+
+// ---- FD.3: Spread — a source with a different value per lane (docs/plans/FD.md "Design", "FD.3") ------------------------
+// A group with ONE output, a lane cable of N lanes (2, 4, 8, 16; its setting kLaneCountSetting, the same N chip as the
+// lane modules: ops::setLaneCount):
+//     value_i = Min + (Max − Min) · t_i        one `lerp(Min, Max, t)` atom, t = the N constants t_i packed
+//   Min, Max   value blocks (role kSpreadRoleSetting; automatable, wire targets like any control). Their curve is
+//              linear 0 … 1 unless the builder gives another (SpreadOptions: seconds for delay lengths). Both are
+//              RANGED (model.h kValueRangedSetting): while nothing drives them the compiler knows their curve's range,
+//              so the output's range is known — every lane lies between Min's and Max's smallest and largest values —
+//              and a delay loop whose times are a Spread with both floors above 0 runs in sub-blocks (graph/
+//              value_range.h; `lerp` over a constant t in [0, 1] is the hull of its ends).
+//   t_i        constants per SHAPE (the setting kSpreadShapeSetting; spreadFractions), all in [0, 1]:
+//     Even     t_i = i / (N − 1): lane 0 is Min, the last lane Max.
+//     Random   t_i uniform in [0, 1) from the SEED (kSpreadSeedSetting, 0 … kSpreadMaxSeed) and i alone (a hash:
+//              the same seed gives the same values in every project, and a lane keeps its value when N changes).
+//              Reshuffle is the next seed (spreadNextSeed).
+//     Scatter  for delay lengths: fixed tables per N (tools/fixtures/spread_scatter.mjs) with this property —
+//              STRATIFIED: lane i lies in the middle 80 % of the i-th of N equal parts of [0, 1] (ascending, no two
+//              closer than 0.2 / N, none on Min or Max), and NO SMALL-INTEGER RATIO: at each typical ratio Max / Min
+//              of kScatterRatios, and at Min = 0, no two lanes' values are within kScatterTolerance (relative) of a
+//              ratio p : q of whole numbers up to kScatterMaxInt — two lanes' echoes do not land on the same sample
+//              for their first 8 rounds. It cannot hold at EVERY Min / Max: values are affine in t, so a pair's
+//              ratio moves continuously from 1 towards t_i / t_j as Max / Min grows and crosses the fractions
+//              between; the tables are clear at the listed ratios (and so near them).
+// The shape, the seed and N are STRUCTURAL: ops::setSpread (edit_ops.h "FD.3") rebuilds the constants, the packs and
+// the lerp in one undo step and keeps Min, Max and every cable. Cost: the constants and packs schedule nothing; the
+// lerp is N param-rate values, computed in the blocks in which Min or Max moves.
+// N ON CONNECT: a cable from a Spread's output takes the lane count of the lane cable its signal meets, when the
+// document can tell at the edit (ops::addWire: lanes.h laneWidthAhead), in the same undo step; else N stays as set
+// and a mismatch is the usual width refusal.
+// Its face (168 × 66): the name, the N chip, the "spread" element (the N values as ticks on a line over Min's travel,
+// between the draggable Min and Max handles; their readouts), the "spreadshape" cells Even | Random | Scatter and,
+// for Random, the seed cell (a click reshuffles).
+enum class SpreadShape : uint8_t { Even = 0, Random, Scatter };
+enum class SpreadRole : uint8_t { None = 0, Min, Max };
+inline constexpr std::string_view kSpreadShapeSetting = "spreadShape", kSpreadSeedSetting = "spreadSeed",
+                                  kSpreadRoleSetting = "spreadRole";
+inline constexpr uint32_t kSpreadMaxSeed = 9999;
+inline constexpr const char* kSpreadShapeItems = "Even|Random|Scatter";
+inline constexpr uint32_t kSpreadLineElement = 4, kSpreadShapeElement = 5;  // the panel element ids
+inline constexpr double kScatterRatios[] = {1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0};  // Max / Min (and Min = 0)
+inline constexpr uint32_t kScatterMaxInt = 8;
+inline constexpr double kScatterTolerance = 5e-4;
+std::string_view spreadShapeName(SpreadShape s) noexcept;  // "Even" …
+// The t_i of `shape` for `lanes` lanes (2, 4, 8, 16; anything else: empty) and `seed` (Random only), as the float32
+// constants the module holds.
+std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed);
+constexpr uint32_t spreadNextSeed(uint32_t seed) noexcept { return seed >= kSpreadMaxSeed ? 0u : seed + 1u; }
+SpreadRole spreadRole(const Device& d) noexcept;
+struct SpreadRoles {
+  DeviceId group, min, max;  // the group, the value blocks
+  DeviceId lerp;             // the lerp atom (its `out` is the group's output)
+  std::vector<DeviceId> inner;  // everything setSpread rebuilds: the constants, the packs, the lerp
+};
+struct SpreadOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Spread"
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  SpreadShape shape = SpreadShape::Even;
+  uint32_t seed = 1;
+  double min = 0.0, max = 1.0;                   // in the curves' units
+  std::optional<dsp::Curve> minCurve, maxCurve;  // none: linear 0 … 1
+  bool active = true;
+};
+BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o = {}, SpreadRoles* roles = nullptr);
+// The rebuilt part inside Spread group `group` reading value blocks `min` and `max`: the constants, the packs, the lerp
+// and its wire into the group's Out. What spreadBlocks and ops::setSpread place.
+BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max, SpreadShape shape, uint32_t lanes, uint32_t seed,
+                      SpreadRoles* roles = nullptr);
+Panel spreadPanel(DeviceId group, DeviceId min, DeviceId max);
+// The Spread group `group` (by its settings and role blocks), nullopt: not one.
+struct SpreadInfo {
+  SpreadRoles roles;
+  SpreadShape shape = SpreadShape::Even;
+  uint32_t lanes = 0, seed = 0;
+};
+std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).

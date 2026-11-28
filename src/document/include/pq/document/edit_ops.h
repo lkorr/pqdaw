@@ -1086,6 +1086,22 @@ EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string
 // structural change (one recompile). Unpack's / Pack's lane blocks of the lanes that stay are kept, so the cables on
 // their jacks stay; the cables of the lanes that go go with them. The cables on the module's own In and Out stay.
 // The same N again rebuilds it (a hand-edited inside restored). Edit::devices: the new blocks.
+// FD.3: on a Spread (below) it is setSpread with that N.
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
+
+// ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
+// What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …
+// kSpreadMaxSeed); nullopt: as it is. One undo step, a structural change (one recompile): the constants, the packs and
+// the lerp rebuilt (spreadInside) for the new values, the settings set. Min and Max, the cables into them and every
+// cable from the module's output stay; its panel is unchanged. With nothing to change it rebuilds the inside as it is
+// (a hand-edited inside restored). Edit::devices: the new blocks.
+// ops::addWire (connect, connectWire): a cable from a Spread's output into a target whose signal meets a lane cable of
+// N lanes (lanes.h laneWidthAhead) also sets the Spread to N, in the same step.
+struct SpreadChange {
+  std::optional<uint32_t> lanes;
+  std::optional<SpreadShape> shape;
+  std::optional<uint32_t> seed;
+};
+EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const SpreadChange& change);
 
 }  // namespace pq::doc::ops

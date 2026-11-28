@@ -135,6 +135,9 @@ void registerMathElement(void (*reg)(std::string_view kind, std::string_view lab
 // FD.2: the lane modules' N chip (lane_element.cpp, kind "lanecount").
 void registerLaneElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+// FD.3: the Spread module's line and shape cells (spread_element.cpp, kinds "spread", "spreadshape").
+void registerSpreadElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                        std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // AP.6: the arpeggiator panel's kinds (arp_elements.cpp: presets, steplane, arppattern, arpbend, arppulse).
 void registerArpElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
