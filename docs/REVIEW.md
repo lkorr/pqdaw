@@ -2663,3 +2663,29 @@ Per display (how it was drawn → what was wrong → what changed):
   now turns the Spread's own cable red with the reason, also with the module closed.
 - Look at: whether the dots read at your usual zoom and whether above-the-corner is the right place (Q?-FD.5-d);
   whether a lane switched back on should start silent (it does: Q?-FD.5-a).
+## FD.6 · Reverb: Room / Hall / Plate from the lane modules (2026-11-28) (👁)
+- Circuit, Tab, "reverb" (or the browser, under Meta Modules): a stock device that is a group of the FD modules. Panel:
+  the preset chip **Room | Hall | Plate**, the lane chip (8 by default; 16 is denser and about twice the CPU), and six
+  knobs — **Size** (the shortest delay line, 10 … 100 ms), **Decay** (seconds to −60 dB), **Damp** (how much faster the
+  highs die: 0 = like the rest, 100 % = 8 × as fast), **Mod** (a slow wobble of the delay lengths, up to ± 2 ms),
+  **Predelay**, **Mix**. Golden: `reverb-face`.
+- A preset is another patch inside, not just knob values: clicking one rebuilds the inside and sets five knobs; Mix
+  stays where you put it, and cables / automation on the knobs stay.
+- What to listen for (the values are from the literature; your ear decides):
+  - **Room** (14 ms, 0.6 s, 2 diffusion stages): short and close. Listen on drums for flutter or a "boing" (then the
+    Scatter's Max, inside, is the knob) and whether the first 20 ms are too grainy (Diffusion's Smear / Stages).
+  - **Hall** (34 ms, 2.4 s, 25 ms predelay, 4 diffusion stages): the default. Listen on a single snare hit for discrete
+    echoes in the first 100 ms and for a smooth, unpitched tail; on a held chord for the Mod (25 %): it should thicken,
+    not detune. Decay 10 s and more: any ringing note is a bug in my delay lengths, tell me the Size.
+  - **Plate** (20 ms, 1.6 s, no predelay, bright: Damp 10 % at 8 kHz): dense from the first instant, metallic is
+    wrong. Compare Mod 0 and 15 %.
+- Open it (double-click / the group's open gesture) to go deeper: Predelay → Lanes → **Diffusion** (a Matrix, not in
+  the loop) → the loop: **Tank** (one delay line per lane; its times are Size × the **Scatter** Spread, in whole
+  samples) → **Damping** (a shelf per lane; "Damp Freq" is its corner) → **Matrix** (Mix 1, 2 stages) → × the decay gain
+  → back; **Phases** and "Mod Rate" belong to the LFO; Merge and the dry / wet at the end. Everything is the ordinary
+  modules: change the Matrix's Mix or Stages, cable an EQ band into the loop, re-seed Phases.
+- Known limits: Size steps in whole samples while it moves (zipper; not for performing); the wet level grows with
+  Decay (Q?-FD.6-e); damping is a shelf, there is no low cut (Q?-FD.6-b); choosing a preset replaces what you patched
+  inside (Q?-FD.6-a); with Mod's LFO the device never goes fully idle, though its loop sleeps in silence (Q?-FD.6-c).
+- Also changed: the Matrix's stage delays are whole samples now (cheaper, still lossless) — its Smear steps while it
+  moves.

@@ -68,6 +68,10 @@
 //                                     NaN → the minimum. Every tap is ≥ 1 sample old, so x is a DELAYED input
 //                                     (a feedback loop through a delay line is legal). max =
 //                                     StateInit::maxDelayFrames.
+//   delay_whole (x, delay)            (FD.6) the same line read at a WHOLE number of samples: n = ⌊clamp(delay, 1, max)
+//                                     + 0.5⌋, out = x[−n] — one tap, no interpolation, so the read is lossless at
+//                                     every frequency (a time in seconds · sr that lands an ulp beside a whole number
+//                                     reads that number); a moving delay steps a sample at a time. NaN → 1.
 //   delay_fade (x, delay, fade, crossfade)  (DT.2) delay_cubic's line and read (the same clamp and taps) whose read
 //                                     head never jumps. `fade` in FRAMES (the compiler multiplies seconds by sr; Spl;
 //                                     whole, ≥ 1, NaN → 1). `crossfade` (DT.4; Spl, per lane): < 0.5 REPITCH: a change
@@ -88,7 +92,7 @@
 //                                     during a fade. Split read: delay_fade:read (delay, fade, crossfade) → out with delay:write.
 //   Split kernels for feedback loops scheduled per sample (same state block as the atom; not atoms):
 //     z1:read () → out, z1:write (x): read emits the stored value, write stores x (last frame).
-//     delay:read / delay_cubic:read / delay_allpass:read (delay) → out, delay_fade:read (delay, fade, crossfade) → out, and
+//     delay:read / delay_cubic:read / delay_allpass:read / delay_whole:read (delay) → out, delay_fade:read (delay, fade, crossfade) → out, and
 //     delay:write (x).
 //     Per sample: read at the start, write at the end; read(frames = k) requires delay ≥ k (it reads frames
 //     not yet written otherwise — memory-safe, but stale). Reading then writing frame by frame produces
@@ -414,6 +418,8 @@ enum class Atom : uint16_t {
   SamplerWarp,
   // SM.6: the Sampler's granulator (see "Tables" above; appended)
   Granular,
+  // FD.6: the whole-sample delay read and its split read (see "Memory" above; appended)
+  DelayWhole, DelayReadWhole,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

@@ -92,6 +92,7 @@ float above(double v) noexcept {
 
 struct Ids {
   AtomId add = atomId("add"), sub = atomId("sub"), mul = atomId("mul"), div = atomId("div"), neg = atomId("neg");
+  AtomId floor = atomId("floor");
   AtomId abs = atomId("abs"), min = atomId("min"), max = atomId("max"), clip = atomId("clip");
   AtomId muladd = atomId("muladd"), lerp = atomId("lerp"), select = atomId("select");
   AtomId phasor = atomId("phasor"), frac = atomId("frac"), gateToReal = atomId("gate_to_real"), sign = atomId("sign");
@@ -268,6 +269,10 @@ ValueRange ValueRanges::eval(NodeIndex n, uint32_t port, uint32_t ch) {
   if (a == k.div) return divR(in(0), in(1));
   if (a == k.neg) return negR(in(0));
   if (a == k.abs) return absR(in(0));
+  if (a == k.floor) {  // exact and monotonic (FD.6: a time quantised to whole samples keeps its bound)
+    const R x = in(0);
+    return norm({std::floor(x.lo), std::floor(x.hi)});
+  }
   if (a == k.min) return minR(in(0), in(1));
   if (a == k.max) return maxR(in(0), in(1));
   if (a == k.clip) return minR(maxR(in(0), in(1)), in(2));  // min(max(x, lo), hi), as the kernel

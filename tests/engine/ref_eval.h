@@ -277,7 +277,7 @@ private:
         if (a == "clockdiv") s.i = -1;
         if (a.starts_with("sample_read")) s.active = false;  // SM.2: stopped until its first reset
       }
-      if (a == "delay" || a == "delay_cubic" || a == "delay_allpass") {
+      if (a == "delay" || a == "delay_cubic" || a == "delay_allpass" || a == "delay_whole") {
         const double maxSec = constIn(n, 2);
         double frames = std::ceil(maxSec * sr_);
         frames = frames < 2 ? 2 : frames > (1 << 30) ? (1 << 30) : frames;
@@ -640,7 +640,7 @@ private:
       if (s.i > 0) --s.i;
     } else if (a == "z1") {
       r = stateOf(n, ch, v).a;
-    } else if (a == "delay" || a == "delay_cubic" || a == "delay_allpass") {
+    } else if (a == "delay" || a == "delay_cubic" || a == "delay_allpass" || a == "delay_whole") {
       r = delayRead(n, a, ch, v, samplesOf(n, 1, ch, v));
     } else if (a == "samplehold") {
       St& s = stateOf(n, ch, v);
@@ -804,7 +804,7 @@ private:
 
   double delayRead(NodeIndex n, const AName& a, uint32_t ch, uint32_t v, double dIn) {
     St& s = stateOf(n, ch, v);
-    const double minD = a == "delay" ? 1.0 : a == "delay_cubic" ? 2.0 : 1.5;
+    const double minD = a == "delay" || a == "delay_whole" ? 1.0 : a == "delay_cubic" ? 2.0 : 1.5;
     const double maxD = maxDelay_[n];
     const float df = static_cast<float>(dIn);
     double d = std::isnan(df) ? minD : std::clamp<double>(df, minD, maxD);
@@ -813,6 +813,7 @@ private:
     auto nIdx = static_cast<int64_t>(fl);
     const auto t = static_cast<int64_t>(t_);
     auto x = [&](int64_t k) -> double { return k >= 0 && k < static_cast<int64_t>(s.hist.size()) ? s.hist[k] : 0.0; };
+    if (a == "delay_whole") return x(t - static_cast<int64_t>(std::floor(static_cast<float>(d) + 0.5f)));
     if (a == "delay") {
       const double x0 = x(t - nIdx), x1 = x(t - nIdx - 1);
       return x0 + fr * (x1 - x0);
@@ -860,7 +861,7 @@ private:
   void update(NodeIndex n) {
     if (p_.node(n).kind != NodeKind::Atom) return;
     const AName& a = name_[n];
-    const bool z = a == "z1", del = a == "delay" || a == "delay_cubic" || a == "delay_allpass";
+    const bool z = a == "z1", del = a == "delay" || a == "delay_cubic" || a == "delay_allpass" || a == "delay_whole";
     const bool ph = a == "phasor" || a == "sine_hz", sr = a.starts_with("sample_read");
     if (!z && !del && !ph && !sr) return;
     for (uint32_t v = 0; v < nodeVoices_[n]; ++v)

@@ -1,7 +1,7 @@
 // FD.4 (docs/plans/FD.md "FD.4"; pq/document/modules.h "the Matrix", edit_ops.h "FD.4"):
 //   blocks      the Matrix of every N and stage count: the chain In → Mix 1 [→ Delays k → Mix k + 1] → Guard → Out of
 //               child groups, the atoms of a Mix stage (2·N·log2 N for the butterflies) and of a Delays stage (one
-//               allpass delay line, N constants), its settings and face; pasted, everything lowers
+//               whole-sample delay line, 2 N constants), its settings and face; pasted, everything lowers
 //   times       matrixStageTime: one lane per cell of the span, at a point inside it, another permutation per stage
 //   reference   matrixMixReference: the identity at Mix 0, a Hadamard matrix (± 1 / √N, orthogonal) at Mix 1, orthogonal
 //               in between
@@ -183,15 +183,16 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
         CHECK(d.atomsIn(mi.roles.mixStage[s]) ==
               Counts{{"channel", n}, {"mul", fly + 1}, {"muladd", fly + 1}, {"sin", 1}, {"neg", 1}, {"max", 1}, {"sqrt", 1}, {"pack", n - 1}});
       }
-      // A Delays stage: one allpass delay line on the lane cable, its time the N constants × the span.
+      // A Delays stage: one whole-sample delay line on the lane cable, its time the N constants × the span.
       for (uint32_t s = 0; s + 1 < stages; ++s) {
         CAPTURE(s);
         CHECK(d.dev(mi.roles.delayStage[s]).name == "Delays " + std::to_string(s + 1));
-        CHECK(d.atomsIn(mi.roles.delayStage[s]) == Counts{{"delay_allpass", 1}, {"mul", s == 0 ? 1u : 2u}, {"pack", n - 1}});
+        CHECK(d.atomsIn(mi.roles.delayStage[s]) == (s == 0 ? Counts{{"delay_whole", 1}, {"muladd", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}}
+                                                           : Counts{{"delay_whole", 1}, {"muladd", 1}, {"mul", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}}));
         std::set<double> times;
         const Device* line = nullptr;
         for (const Device* x : groupMembers(findDevice(d.doc(), g).track->devices, mi.roles.delayStage[s])) {
-          if (isAtomDevice(*x) && atomDeviceName(*x) == "delay_allpass") line = x;
+          if (isAtomDevice(*x) && atomDeviceName(*x) == "delay_whole") line = x;
           if (!isValueDevice(*x)) continue;
           const pq::dsp::Curve* c = x->curve(kValueParam);
           REQUIRE(c != nullptr);
@@ -199,12 +200,22 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
           times.insert(c->min);
         }
         std::set<double> want;
-        for (uint32_t i = 0; i < n; ++i) want.insert(matrixStageTime(n, s + 1, i));
+        std::set<uint32_t> cells;
+        for (uint32_t i = 0; i < n; ++i) {
+          want.insert(matrixStageTime(n, s + 1, i));
+          // FD.6: the lane's cell + 1, in samples (a permutation: the rounded times are distinct at every Smear).
+          const uint32_t cell = matrixStageCell(n, s + 1, i);
+          CHECK(matrixStageTime(n, s + 1, i) * n > cell);
+          CHECK(matrixStageTime(n, s + 1, i) * n <= cell + 1);
+          cells.insert(cell);
+          want.insert(static_cast<double>(cell + 1));
+        }
+        CHECK(cells.size() == n);
         if (s > 0) want.insert(static_cast<double>(1u << s));  // the span's factor
         CHECK(times == want);
         REQUIRE(line != nullptr);
         REQUIRE(line->setting("max") != nullptr);
-        CHECK(line->setting("max")->value == doctest::Approx(kMatrixSmearMaxSeconds * (1u << s)));
+        CHECK(line->setting("max")->value == doctest::Approx(kMatrixSmearMaxSeconds * (1u << s) + kMatrixStageSlackSeconds));
       }
       // The Guard: the soft clip's six atoms behind a mux on its switch.
       CHECK(d.atomsIn(mi.roles.guardGroup) == Counts{{"clip", 1}, {"sub", 1}, {"abs", 1}, {"add", 2}, {"div", 1}, {"mux", 1}});
@@ -346,7 +357,7 @@ TEST_CASE("matrix: setLaneCount and setMatrixStages keep the stage groups, the c
   keptAll();
   CHECK(d.atomsIn(m0.roles.mixStage[0])["channel"] == 16);
   CHECK(d.atomsIn(m0.roles.mixStage[1])["muladd"] == 16 * 4 + 1);
-  CHECK(d.atomsIn(m0.roles.delayStage[0])["pack"] == 15);
+  CHECK(d.atomsIn(m0.roles.delayStage[0])["pack"] == 30);  // FD.6: the fractions and the cells, 15 packs each
   CHECK(d.dev(g).setting(kLaneCountSetting)->value == 16.0);
   d.allLowered();
 

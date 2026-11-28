@@ -137,3 +137,14 @@ patch PerLane {
   d = delay(src + 0.5 * d, (t, 3.3ms), 100ms)
   y = d
 }
+
+// FD.6: a whole-sample read (2.6 ms = 124.8 samples reads 125) with a per-lane floor through floor() (a time quantised
+// to whole samples: 3.3 ms → 158 samples; the loop takes the smaller, 125).
+patch WholeTap {
+  param t = 2.6ms [2.6ms..10ms]
+  param u = 3.3ms [3.3ms..10ms]
+  out y : audio stereo
+  src = (noise() * 0.1, noise(seed: 5) * 0.1)
+  d = delay_whole(src + 0.5 * d, (t, floor(u * sr + 0.5) / sr), 100ms)
+  y = d
+}

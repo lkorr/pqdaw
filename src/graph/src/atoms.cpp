@@ -337,6 +337,8 @@ const AtomSignature kAtoms[] = {
      "delay line, linear read (≥ 1 sample)", rules::delayLinear},
     {"delay_allpass", C::Memory, pDelay, pOutR, kDelayState, kStateful | kVariableState | kBroadcast, 0, {},
      "delay line, allpass-interpolated read (≥ 1.5 samples)", rules::delayAllpass},
+    {"delay_whole", C::Memory, pDelay, pOutR, kDelayState, kStateful | kVariableState | kBroadcast, 0, {},
+     "delay line read at the nearest whole sample (≥ 1 sample; no interpolation: lossless)", rules::delayWhole},
     {"delay_cubic", C::Memory, pDelay, pOutR, kDelayState, kStateful | kVariableState | kBroadcast, 0, {},
      "delay line, cubic read (≥ 1 sample; linear below 2)", rules::delayCubic},
     // DT.2: delay_cubic whose read head glides (within an octave of pitch) or crossfades over `fade` seconds when

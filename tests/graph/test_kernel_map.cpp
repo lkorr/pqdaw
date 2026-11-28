@@ -91,9 +91,9 @@ TEST_CASE("kernel map: every registry atom is lowered to a matching kernel or ex
     CHECK(dsp::findKernel(m.kernel, 8, info.splRequired) != nullptr);
   }
   CHECK(kernels + elsewhere == reg.size());
-  // Every kernel but the 7 split feedback kernels (DT.2: delay_fade:read), the block fill and param_ramp; T6.2: plus
-  // `latency`, an alias atom of the delay line's kernel.
-  CHECK(kernels == dsp::kAtomCount - 9 + 1);
+  // Every kernel but the 8 split feedback kernels (DT.2: delay_fade:read; FD.6: delay_whole:read), the block fill and
+  // param_ramp; T6.2: plus `latency`, an alias atom of the delay line's kernel.
+  CHECK(kernels == dsp::kAtomCount - 10 + 1);
 }
 
 TEST_CASE("kernel map: the atoms without a kernel are exactly the structural, engine and const ones") {
@@ -120,7 +120,7 @@ TEST_CASE("kernel map: the atoms without a kernel are exactly the structural, en
 TEST_CASE("kernel map: every dsp kernel except the split feedback kernels, block fill and param ramp comes from an atom") {
   // TX.smooth: param_ramp is inserted by schedule() (pq/graph/schedule.h "Param ramps"), never written in a patch.
   const std::set<dsp::Atom> internal = {dsp::Atom::Const,           dsp::Atom::Z1Read,          dsp::Atom::Z1Write,
-                                        dsp::Atom::DelayReadLinear, dsp::Atom::DelayReadCubic, dsp::Atom::DelayReadAllpass,
+                                        dsp::Atom::DelayReadLinear, dsp::Atom::DelayReadCubic, dsp::Atom::DelayReadAllpass, dsp::Atom::DelayReadWhole,
                                         dsp::Atom::DelayWrite,      dsp::Atom::ParamRamp,       dsp::Atom::DelayReadFade};
   for (uint32_t k = 0; k < dsp::kAtomCount; ++k) {
     const auto a = static_cast<dsp::Atom>(k);

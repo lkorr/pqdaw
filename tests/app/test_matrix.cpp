@@ -4,7 +4,7 @@
 //     sub-slot): the identity at Mix 0, a Hadamard matrix at Mix 1 (every entry ± 1 / √N, rows orthogonal), the rotation
 //     butterflies' reference (matrixMixReference) at Mix 0.3 — N = 2, 4, 8, 16
 //   - energy: N independent noise bursts in, Σ out² = Σ in² — sample by sample with one stage, over the whole response
-//     with 2 … 4 stages (the allpass stage delays ring out) — at Mix 0, 0.3, 1 and with Mix swept 0 … 1 at audio rate
+//     with 2 … 4 stages (the stage delays) — at Mix 0, 0.3, 1 and with Mix swept 0 … 1 at audio rate
 //     (a 997 Hz ramp), N = 2 … 16
 //   - Mix 0 (one stage) passes a lane cable bit for bit, the Guard on or off (signals inside ±1)
 //   - the loop Lanes → Delay Tap (per-lane times) → Matrix → VCA g → back: with g = 1 and the Guard off the circulating
@@ -464,8 +464,8 @@ void checkEnergy(uint32_t n) {
       CAPTURE(stages);
       CAPTURE(mix.mix);
       CAPTURE(mix.swept);
-      // The burst ends at kStart + 600; the stage delays are at most 8 ms · (1 + 2 + 4) = 2688 samples, and an allpass
-      // read's tail falls by at least 3× a sample.
+      // The burst ends at kStart + 600; the stage delays are at most 8 ms · (1 + 2 + 4) = 2688 samples plus
+      // (lane cell + 1) samples a stage (FD.6: whole-sample reads, no tail).
       const Rendered r = energies(n, stages, mix, kStart + 600 + 2688 + 1024);
       const double in = sum(r.L), out = sum(r.R);
       REQUIRE(in > 1.0);
@@ -554,7 +554,7 @@ TEST_CASE("matrix loop: the energy is constant over 60 s at gain 1 (8 and 16 lan
       CHECK(sum(r.L, at * kSecond, (at + 1) * kSecond) == doctest::Approx(early).epsilon(0.01));
     }
   }
-  // Two stages: the allpass stage delays in the loop lose nothing either.
+  // Two stages: the whole-sample stage delays in the loop lose nothing either.
   {
     const Rendered r = loop(8, 2, 1.0, false, 60.0);
     const double early = sum(r.L, kSecond, 2 * kSecond);

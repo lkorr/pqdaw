@@ -68,6 +68,15 @@
 //    one loop over frames, where the recursions overlap in the out-of-order window instead of each loop waiting on
 //    its own recurrence (pq/jit/codegen.h, chains). Only the order of independent items changes: every op computes
 //    what it computed, on both backends. The rule is a property of the graph and of the atoms, not of a device.
+//    FD.6, FREE-RUNNING items: a Block / Loop item of a global stage that reads no signal source (a root input, an
+//    engine audio input, a voice reducer — what a sleep segment assumes silent), directly or through any of its
+//    inputs: an LFO's phasor and what is computed from it, a noise source. A stateful one never sleeps (its state
+//    moves in silence), and a region that does not sleep takes along everything in it — and then whatever reads
+//    that region's delay lines (a reverb's loop behind an input path that shared a region with its modulation LFO).
+//    So in a stage that has a stateful free-running item AND items that read a signal, the free-running items are
+//    taken first (after the Control items: all their drivers are free-running, Control or of an earlier stage) and
+//    get regions of their own; the rest of the stage can then sleep ("Sleep plan" below). A stage without that mix
+//    is ordered as before. Again only the order of independent items changes.
 //    Solve blocks of param/const rate are solved once per block inside the Control region.
 // 5. Buffers. Every op output is a virtual value; values get physical buffers by interval reuse (linear scan in op
 //    order, LIFO free lists per class: 8-float pattern, block × 1 lane, block × 8 lanes). Element-wise ops

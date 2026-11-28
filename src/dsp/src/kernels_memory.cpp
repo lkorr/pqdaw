@@ -51,7 +51,7 @@ struct Z1Write {
   }
 };
 
-enum class Interp { Linear, Cubic, Allpass };
+enum class Interp { Linear, Cubic, Allpass, Whole };
 
 // Minimum delay per read type: every tap must be at least one sample old (so `x` is a delayed input and a
 // feedback loop through a delay line is legal): linear ≥ 1, cubic ≥ 1 (DT.2: in [1, 2) it reads linearly between
@@ -94,6 +94,10 @@ inline typename S::F delayTap(const float* ring, typename S::I pos, typename S::
   };
   // max(d, min) returns min for NaN.
   const auto d = S::min(S::max(dIn, S::set(kMinDelay<K>)), S::set(maxDelay));
+  // FD.6 delay_whole: the nearest whole sample (⌊d + 0.5⌋ ≥ 1; at most ⌊max⌋ + 1, the linear read's older tap), one tap.
+  if constexpr (K == Interp::Whole) {
+    return tap(S::truncToInt(S::floor(S::add(d, S::set(0.5f)))));
+  } else {
   const auto fl = S::floor(d);
   auto fr = S::sub(d, fl);
   auto n = S::truncToInt(fl);
@@ -121,6 +125,7 @@ inline typename S::F delayTap(const float* ring, typename S::I pos, typename S::
     const auto y = S::fma(c, S::sub(x0, y1), x1);
     y1 = y;
     return y;
+  }
   }
 }
 
@@ -474,15 +479,20 @@ inline TimeSpan timeSpan(const float* p, bool spl, uint32_t frames, float maxDel
 }
 
 // The age, in frames, of the newest tap delayTap<K> reads at the (clamped) delay d: linear ⌊d⌋; cubic ⌊d⌋ − 1 from 2
-// samples and ⌊d⌋ = 1 below (its linear read); allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋. Each is
+// samples and ⌊d⌋ = 1 below (its linear read); allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋; whole ⌊d + 0.5⌋. Each is
 // non-decreasing in d, so the age at the smallest delay bounds every read. At least 1 (d below 1 after a margin).
 template <Interp K>
 inline uint32_t newestTapAge(float d) noexcept {  // RT-safe
-  const float fl = S1::f0(S1::floor(S1::set(d)));
-  const float age = K == Interp::Linear  ? fl
-                    : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
-                                         : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
-  return !(age >= 1.0f) ? 1u : age >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(age);
+  if constexpr (K == Interp::Whole) {  // FD.6: its one tap, the nearest whole sample (as delayTap computes it)
+    const float n = S1::f0(S1::floor(S1::add(S1::set(d), S1::set(0.5f))));
+    return !(n >= 1.0f) ? 1u : n >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(n);
+  } else {
+    const float fl = S1::f0(S1::floor(S1::set(d)));
+    const float age = K == Interp::Linear  ? fl
+                      : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
+                                           : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
+    return !(age >= 1.0f) ? 1u : age >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(age);
+  }
 }
 
 template <Interp K>
@@ -585,6 +595,8 @@ KernelFn findMemoryKernel(Atom a, uint32_t lanes, uint32_t m) noexcept {
     case Atom::DelayLinear: return pick<Delay<Interp::Linear, true, true>>(lanes, m);
     case Atom::DelayCubic: return pick<Delay<Interp::Cubic, true, true>>(lanes, m);
     case Atom::DelayAllpass: return pick<Delay<Interp::Allpass, true, true>>(lanes, m);
+    case Atom::DelayWhole: return pick<Delay<Interp::Whole, true, true>>(lanes, m);
+    case Atom::DelayReadWhole: return pick<Delay<Interp::Whole, true, false>>(lanes, m);
     case Atom::DelayReadLinear: return pick<Delay<Interp::Linear, true, false>>(lanes, m);
     case Atom::DelayReadCubic: return pick<Delay<Interp::Cubic, true, false>>(lanes, m);
     case Atom::DelayReadAllpass: return pick<Delay<Interp::Allpass, true, false>>(lanes, m);
@@ -602,6 +614,7 @@ DelayAgeFn findMemoryDelayAge(Atom readKernel) noexcept {
     case Atom::DelayReadLinear: return &delayAge<Interp::Linear>;
     case Atom::DelayReadCubic: return &delayAge<Interp::Cubic>;
     case Atom::DelayReadAllpass: return &delayAge<Interp::Allpass>;
+    case Atom::DelayReadWhole: return &delayAge<Interp::Whole>;
     case Atom::DelayReadFade: return &delayFadeAge;
     default: return nullptr;
   }

@@ -58,6 +58,7 @@ Classified classifyAtom(std::string_view name, uint32_t requiredInputs) {
       {"mul", Symbol::Multiplier, Glyph::None, {}},   {"div", Symbol::Divider, Glyph::None, {}},
       {"z1", Symbol::Delay, Glyph::UnitDelay, {}},    {"delay", Symbol::Delay, Glyph::DelayLine, {}},
       {"delay_allpass", Symbol::Delay, Glyph::DelayLine, "allpass"},
+      {"delay_whole", Symbol::Delay, Glyph::DelayLine, "whole"},
       {"delay_cubic", Symbol::Delay, Glyph::DelayLine, "cubic"},
       {"delay_fade", Symbol::Delay, Glyph::DelayLine, "fade"},
       {"phasor", Symbol::Oscillator, Glyph::Saw, {}}, {"sine", Symbol::Oscillator, Glyph::Sine, {}},

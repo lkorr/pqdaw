@@ -80,6 +80,7 @@ constexpr Special kSpecial[] = {
     {"delay", kDelay},
     {"delay_cubic", kDelay},
     {"delay_allpass", kDelay},
+    {"delay_whole", kDelay},
     {"delay_fade", kDelayFade},
     {"latency", kLatency},
     {"wavetable", kWavetable},

@@ -115,7 +115,7 @@ struct PendingState {
 
 bool isSplittable(dsp::Atom k) noexcept {
   return k == dsp::Atom::Z1 || k == dsp::Atom::DelayLinear || k == dsp::Atom::DelayCubic ||
-         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayFade;
+         k == dsp::Atom::DelayAllpass || k == dsp::Atom::DelayWhole || k == dsp::Atom::DelayFade;
 }
 
 dsp::Atom readKernel(dsp::Atom k) noexcept {
@@ -124,6 +124,7 @@ dsp::Atom readKernel(dsp::Atom k) noexcept {
     case dsp::Atom::DelayLinear: return dsp::Atom::DelayReadLinear;
     case dsp::Atom::DelayCubic: return dsp::Atom::DelayReadCubic;
     case dsp::Atom::DelayFade: return dsp::Atom::DelayReadFade;
+    case dsp::Atom::DelayWhole: return dsp::Atom::DelayReadWhole;
     default: return dsp::Atom::DelayReadAllpass;
   }
 }
@@ -747,7 +748,7 @@ private:
   // sub-block. From the range of its time input (pq/graph/value_range.h: float32, the runtime's operations, never
   // optimistic), per channel, the smallest; evaluated exactly as the read kernel does (pq/dsp kernels_memory.cpp
   // delayTap: d = min(max(time, minimum), max frames); linear newest tap = ⌊d⌋, cubic ⌊d⌋ − 1 from 2 samples and
-  // ⌊d⌋ = 1 below (its linear read), allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
+  // ⌊d⌋ = 1 below (its linear read), whole ⌊d + 0.5⌋, allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋). delay_fade reads as
   // cubic, with every head between values its time took (a glide) or at one (a fade's old head): the same bound.
   // `upper` (FD.1b): instead, the age its newest tap can reach (the range's high end; the ring's size when unknown), the
   // largest over the channels: above the guaranteed age, a bound taken while the loop runs can be longer than it.
@@ -765,7 +766,8 @@ private:
       float d = std::isfinite(lb) ? std::max(lb, minD) : minD;
       d = std::min(d, maxD);
       const float fl = std::floor(d);
-      const float age = k == dsp::Atom::DelayLinear ? fl
+      const float age = k == dsp::Atom::DelayWhole    ? std::floor(d + 0.5f)  // its one tap (float, as the kernel)
+                        : k == dsp::Atom::DelayLinear ? fl
                         : cubic                     ? (fl >= 2.0f ? fl - 1.0f : fl)
                                                     : (d - fl < 0.5f ? fl - 1.0f : fl);
       const uint32_t a = !(age >= 1.0f) ? 1u : age > static_cast<float>(kMaxSubBlock) ? kMaxSubBlock
@@ -994,6 +996,21 @@ private:
     sccRt_.assign(numScc, 0);
     outStage_.assign(N, -1);
     ctl_.assign(N, 0);
+    sccFree_.assign(numScc, 0);
+    // FD.6: the SCCs that read a signal source (below), directly or through any input (a delayed one too: to a fixpoint).
+    std::vector<uint8_t> signal(numScc, 0);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t c = numScc; c-- > 0;) {
+        if (signal[c]) continue;
+        for (NodeIndex m : members(c)) {
+          if (signalSource(m)) signal[c] = 1;
+          for (uint32_t i = 0; i < P().node(m).numInputs && !signal[c]; ++i)
+            if (const NodeIndex u = driverNode(m, i); u != kNone && signal[sccOf_[u]]) signal[c] = 1;
+        }
+        changed = changed || signal[c];
+      }
+    }
     // Tarjan emits SCCs in reverse topological order.
     for (uint32_t c = numScc; c-- > 0;) {
       const auto mem = members(c);
@@ -1034,6 +1051,43 @@ private:
       else sccClass_[c] = kItemBlock;
       if (sccClass_[c] == kItemLoop) sccSub_[c] = subBlockOf(c);
     }
+    markFreeRunning(signal);
+  }
+
+  // FD.6 (schedule.h "Order", free-running items): whether node n is a SIGNAL SOURCE — what a sleep segment assumes
+  // silent (schedule.h "Sleep plan": root inputs, the engine's audio inputs, voice reducers). Params, constants, `sr`
+  // and the transport are not. A wrong answer only moves ops between two regions of a stage, never changes a result.
+  bool signalSource(NodeIndex n) const noexcept {
+    const Node& nd = P().node(n);
+    if (nd.kind == NodeKind::Input) return driverNode(n, 0) == kNone;  // (an `in` with a driver is an alias of it)
+    if (reducer_[n]) return true;
+    if (nd.kind != NodeKind::Atom) return false;
+    if (kernelMapping(nd.atom).lowering != Lowering::Engine) return false;
+    return atomSignature(nd.atom).category != AtomCategory::Transport;
+  }
+
+  // The FREE-RUNNING items: Block / Loop items of a global stage that read no signal source — an LFO's phasor and what
+  // is computed from it, a noise source. Their state moves in silence, so the region they are in never sleeps, and a
+  // region that does not sleep takes everything else in it along (a reverb's input path next to its modulation LFO:
+  // then its loop cannot sleep either, its input no longer being provably silent). So in a stage that has both a
+  // stateful free-running item and items that read a signal, the free-running ones are ordered first and get a Block /
+  // Loop region of their own (order(), emit()). Every driver of a free-running item is free-running, Control or of an
+  // earlier stage, so they are ready before anything that reads a signal. A stage without that mix is ordered as before.
+  void markFreeRunning(const std::vector<uint8_t>& signal) {
+    const auto numScc = static_cast<uint32_t>(sccBegin_.size() - 1);
+    std::unordered_map<int32_t, uint8_t> mix;  // stage → bit 0: a stateful free-running item, bit 1: a signal item
+    auto blockish = [&](uint32_t c) { return (sccClass_[c] == kItemBlock || sccClass_[c] == kItemLoop) && sccStage_[c] >= 0 && (sccStage_[c] & 1) == 0; };
+    for (uint32_t c = 0; c < numScc; ++c) {
+      if (!blockish(c)) continue;
+      if (signal[c]) {
+        mix[sccStage_[c]] |= 2;
+        continue;
+      }
+      for (NodeIndex m : members(c))
+        if (nk_[m] == NK::Op && stateful_[m]) mix[sccStage_[c]] |= 1;
+    }
+    for (uint32_t c = 0; c < numScc; ++c)
+      if (blockish(c) && !signal[c] && mix[sccStage_[c]] == 3) sccFree_[c] = 1;
   }
 
   // Frames per loop iteration: 1 with any split z1 or a solve; else the smallest guaranteed tap age of the split
@@ -1133,7 +1187,8 @@ private:
     std::vector<uint8_t> form(numScc, kFormNone);
     for (uint32_t c = 0; c < numScc; ++c) form[c] = formOf(c);
     auto push = [&](uint32_t c) {
-      ready[form[c] == kFormCall ? 1 : 0].push({sccStage_[c], std::min(sccClass_[c], kItemBlock), sccFactor(c), seq++, c});
+      // (FD.6: a stage's free-running items between its Control and its other Block / Loop items.)
+      ready[form[c] == kFormCall ? 1 : 0].push({sccStage_[c], 2 * std::min(sccClass_[c], kItemBlock) - sccFree_[c], sccFactor(c), seq++, c});
     };
     for (uint32_t c = numScc; c-- > 0;)
       if (indeg[c] == 0) push(c);
@@ -1697,8 +1752,9 @@ private:
   void openRegion(uint32_t stage, RegionKind kind, uint32_t sub, uint16_t factor = 1, bool runtime = false) {
     Schedule& s = S();
     if (kind == RegionKind::Control) factor = 1;
-    const bool alone = runtime || regionRt_;
+    const bool alone = runtime || regionRt_ || closeRegion_;  // (FD.6: or emit() asked for a region boundary here)
     regionRt_ = runtime;
+    closeRegion_ = false;
     if (!s.regions.empty() && !alone) {
       const Region& r = s.regions.back();
       if (r.stage == stage && r.kind == kind && r.subBlock == sub && r.factor == factor) return;
@@ -1892,7 +1948,7 @@ private:
         init.sampleRate = opt_.sampleRate * factor_[n];  // TMM.6: an oversample region's rate
         init.lanes = lanes;
         if (m.kernel == dsp::Atom::DelayLinear || m.kernel == dsp::Atom::DelayCubic ||
-            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayFade) {
+            m.kernel == dsp::Atom::DelayAllpass || m.kernel == dsp::Atom::DelayWhole || m.kernel == dsp::Atom::DelayFade) {
           init.maxDelayFrames = maxDelayFramesOf(n);
           // A delay ring is at most dsp::kMaxDelayRingBytes (M1 review H3: a larger `max` overflowed the state
           // size and the kernel wrote out of bounds). Rejected here, never clamped silently.
@@ -2175,6 +2231,9 @@ private:
       const RegionKind kind = cls == kItemControl ? RegionKind::Control
                               : cls == kItemLoop  ? RegionKind::Loop
                                                   : RegionKind::Block;
+      // FD.6: free-running items and the rest of the stage never share a region (markFreeRunning).
+      if (sccFree_[c] != regionFree_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
+      regionFree_ = sccFree_[c];
       openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
       if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
@@ -3265,6 +3324,9 @@ private:
   std::vector<uint8_t> rtCut_, sccRt_;
   std::vector<uint32_t> rtKey_;
   bool regionRt_ = false;
+  std::vector<uint8_t> sccFree_;  // FD.6: a free-running item (markFreeRunning)
+  uint8_t regionFree_ = 0;        // … of the region emit() is filling
+  bool closeRegion_ = false;      // the next openRegion starts a new region
   std::vector<uint32_t> sccOrder_;
   std::vector<Step> steps_;
   std::vector<uint8_t> itemMark_;

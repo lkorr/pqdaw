@@ -25,7 +25,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 36> kModules = {{
+constexpr std::array<ModuleInfo, 37> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -146,6 +146,12 @@ constexpr std::array<ModuleInfo, 36> kModules = {{
      "setting), so a feedback loop through it never gains: Mix 0 keeps the lanes apart, Mix 1 is the Hadamard matrix. "
      "Stages adds short per-lane delays between mixes (Smear): a dense diffuser. Guard is a soft clip that is exactly "
      "linear up to ±1. Open it to see the stages and patch between them."},
+    // FD.6 (docs/plans/FD.md).
+    {ModuleKind::Reverb, "reverb", "Reverb",
+     "A reverb built from the lane modules: the input is smeared over 8 lanes (a Matrix), which circulate through "
+     "delays of scattered lengths, a damping shelf and a second Matrix. Size sets the delay lengths, Decay the time "
+     "the tail takes to fall 60 dB, Damp how much faster the highs die, Mod a slow wobble of the delay times. Room, "
+     "Hall and Plate are three patches behind the same panel; open the group to see and change the modules."},
 }};
 
 struct Builder {
@@ -417,7 +423,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Unpack:
     case ModuleKind::Pack:
     case ModuleKind::Spread:
-    case ModuleKind::Matrix: break;
+    case ModuleKind::Matrix:
+    case ModuleKind::Reverb: break;
   }
   return {};
 }
@@ -604,7 +611,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Unpack:
     case ModuleKind::Pack:
     case ModuleKind::Spread:
-    case ModuleKind::Matrix: break;
+    case ModuleKind::Matrix:
+    case ModuleKind::Reverb: break;
   }
   return p;
 }
@@ -781,6 +789,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Pack) return laneModuleBlocks(ids, LaneModule::Pack);
   if (k == ModuleKind::Spread) return spreadBlocks(ids);
   if (k == ModuleKind::Matrix) return matrixBlocks(ids);
+  if (k == ModuleKind::Reverb) return reverbBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -3196,6 +3205,13 @@ double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
   return (static_cast<double>(cell[lane]) + 1.0 - u) / static_cast<double>(lanes);
 }
 
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 0;
+  // The fraction lies in (cell / N, (cell + 1) / N].
+  const double c = std::ceil(matrixStageTime(lanes, stage, lane) * static_cast<double>(lanes)) - 1.0;
+  return static_cast<uint32_t>(std::clamp(c, 0.0, static_cast<double>(lanes - 1)));
+}
+
 std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
   if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
   const double s = std::sin(mix * kQuarterTurn), c = std::sqrt(std::max(1.0 - s * s, 0.0));
@@ -3267,19 +3283,26 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
   stage = std::clamp<uint32_t>(stage, 1, kMaxMatrixStages - 1);
   Kit k(ids, stageGroup);
   // The lanes' fractions of the span (constants: literals), packed; × the span Smear · 2^(stage − 1).
-  std::vector<Sig> level;
-  for (uint32_t i = 0; i < lanes; ++i) {
+  // FD.6: plus (cell + 1) SAMPLES per lane (the lane's cell of the span, matrixStageCell: constants over `sr`, folded),
+  // read at whole samples (`delay_whole`): the lanes' rounded times rise by at least one sample from cell to cell, so
+  // they are ≥ 1 sample and distinct at every Smear and sample rate, down to Smear 0 (1, 2, … N samples).
+  std::vector<Sig> level, cells;
+  auto constant = [&](const char* format, double v) {
     char label[32];
-    std::snprintf(label, sizeof label, "%.4f", matrixStageTime(lanes, stage, i));
-    const double v = matrixStageTime(lanes, stage, i);
-    level.push_back(Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)});
+    std::snprintf(label, sizeof label, format, v);
+    return Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)};
+  };
+  for (uint32_t i = 0; i < lanes; ++i) {
+    level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+    cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
   }
   const double scale = static_cast<double>(1u << (stage - 1));
   Sig span{smear, std::string(kValueOutput)};
   if (stage > 1) span = k.op("mul", "span = Smear · " + std::to_string(1u << (stage - 1)), {{"a", span}, {"b", k.k(scale)}});
-  const Sig time = k.op("mul", "times", {{"a", packed(k, std::move(level))}, {"b", span}});
-  const DeviceId d = k.block("delay_allpass", "delays", {{"x", k.in()}, {"time", time}});
-  k.setting(d, "max", kMatrixSmearMaxSeconds * scale);
+  const Sig offset = k.op("div", "samples", {{"a", packed(k, std::move(cells))}, {"b", Sig{k.b.atom("sr", "sample rate"), "out"}}});
+  const Sig time = k.op("muladd", "times", {{"a", packed(k, std::move(level))}, {"b", span}, {"c", offset}});
+  const DeviceId d = k.block("delay_whole", "delays", {{"x", k.in()}, {"time", time}});
+  k.setting(d, "max", kMatrixSmearMaxSeconds * scale + kMatrixStageSlackSeconds);
   k.out(Sig{d, "out"});
   return insideOf(k);
 }
@@ -3399,6 +3422,225 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group) {
   auto all = [](const std::vector<DeviceId>& v) { return std::all_of(v.begin(), v.end(), [](DeviceId d) { return d.valid(); }); };
   info.complete = laneCountValid(info.lanes) && r.mix.valid() && r.smear.valid() && r.guardGroup.valid() && r.guard.valid() &&
                   all(r.mixStage) && all(r.delayStage);
+  return info;
+}
+
+// ---- FD.6: the Reverb (modules.h "the Reverb"; docs/plans/FD.md "FD.6") ------------------------------------------------
+
+namespace {
+
+// Starting values, from the literature and to be set by ear (docs/REVIEW.md FD.6): delay lengths of tens of ms spread
+// over a ratio of 2.5 … 3.5 with no simple ratios between them (Schroeder 1962: 30 … 45 ms mutually prime combs; Jot &
+// Chaigne 1991: an FDN's total delay ≥ 0.15 · T60 for a dense modal tail — 8 lanes: Room 0.22 s, Hall 0.56 s, Plate
+// 0.26 s), frequency-dependent decay by an absorption filter per line (Jot), a diffuser before the tank (Dattorro 1997;
+// Luff, "Let's Write a Reverb", ADC 2021), slow modulation of well under a millisecond (Dattorro: ± 16 samples at about
+// 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
+constexpr ReverbPresetValues kReverbPresets[] = {
+    //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
+    {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
+    {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
+};
+
+}  // namespace
+
+const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept {
+  const auto i = static_cast<uint32_t>(p);
+  return kReverbPresets[i >= 1 && i <= std::size(kReverbPresets) ? i - 1 : 1];
+}
+
+ReverbRole reverbRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kReverbRoleSetting);
+  if (v == nullptr || v->value < 1.0 || v->value > 6.0 || v->value != std::floor(v->value)) return ReverbRole::None;
+  return static_cast<ReverbRole>(static_cast<uint8_t>(v->value));
+}
+
+dsp::Curve reverbCurve(ReverbRole role) {
+  switch (role) {
+    case ReverbRole::Size: return octave(kReverbSizeMin, kReverbSizeMax, dsp::CurveUnit::Seconds);
+    case ReverbRole::Decay: return octave(kReverbDecayMin, kReverbDecayMax, dsp::CurveUnit::Seconds);
+    case ReverbRole::Predelay:
+      return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kReverbPredelayMax, std::log2(81.0)), dsp::CurveUnit::Seconds);
+    case ReverbRole::Damp:
+    case ReverbRole::Mod:
+    case ReverbRole::Mix:
+    case ReverbRole::None: break;
+  }
+  return linear(0.0, 1.0, dsp::CurveUnit::Percent);
+}
+
+Panel reverbPanel(const ReverbRoles& r) {
+  Panel p;
+  p.width = 332.0f;
+  p.height = 92.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 7, 56, 12, "Reverb"));
+  p.elements.push_back(element(kReverbPresetElement, "reverbpreset", 70, 5, 138, 14, settingBinding(r.group, std::string(kReverbPresetSetting))));
+  p.elements.push_back(element(kLaneChipElement, "lanecount", 224, 5, 98, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
+  const std::string y(kValueOutput);
+  const DeviceId knobs[] = {r.size, r.decay, r.damp, r.mod, r.predelay, r.mix};
+  for (uint32_t i = 0; i < std::size(knobs); ++i)
+    p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
+  return p;
+}
+
+BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles) {
+  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const auto presetIndex = static_cast<uint32_t>(o.preset);
+  const ReverbPreset preset = presetIndex >= 1 && presetIndex <= std::size(kReverbPresets) ? o.preset : ReverbPreset::Hall;
+  const ReverbPresetValues& pv = reverbPreset(preset);
+  ReverbRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, r.group);
+  auto knob = [&](const char* name, ReverbRole role, double value) {
+    const Sig s = k.val(name, reverbCurve(role), value);
+    addRole(k, s, kReverbRoleSetting, static_cast<double>(role));
+    return s;
+  };
+  const Sig size = knob("Size", ReverbRole::Size, pv.size), decay = knob("Decay", ReverbRole::Decay, pv.decay);
+  const Sig damp = knob("Damp", ReverbRole::Damp, pv.damp), mod = knob("Mod", ReverbRole::Mod, pv.mod);
+  const Sig predelay = knob("Predelay", ReverbRole::Predelay, pv.predelay), mix = knob("Mix", ReverbRole::Mix, pv.mix);
+  r.size = size.dev, r.decay = decay.dev, r.damp = damp.dev, r.mod = mod.dev, r.predelay = predelay.dev, r.mix = mix.dev;
+  auto take = [&](BlockSet set) {
+    for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
+    for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
+  };
+  const std::string main(kMainPort);
+  auto cable = [&](const Sig& from, DeviceId to, std::string_view param) { k.b.wire(from.dev, from.port, to, param); };
+
+  // In → Predelay (a jump of the time crossfades, as the Delay Tap's) → headroom → Lanes → Diffusion.
+  const DeviceId pre = k.block("delay_fade", "Predelay", {{"x", k.in()}, {"time", predelay}, {"crossfade", k.k(1.0)}});
+  k.setting(pre, "max", kReverbPredelayMax);
+  k.setting(pre, "fade", kDelayTapFadeSeconds);
+  const Sig quiet = k.op("mul", "headroom", {{"a", Sig{pre, "out"}}, {"b", k.k(kReverbInputGain)}});
+  LaneModuleOptions lo;
+  lo.inGroup = r.group;
+  lo.lanes = lanes;
+  LaneModuleRoles fan;
+  take(laneModuleBlocks(ids, LaneModule::Lanes, lo, &fan));
+  r.lanes = fan.group;
+  cable(quiet, r.lanes, kMainPort);
+  MatrixOptions dm;
+  dm.inGroup = r.group;
+  dm.name = "Diffusion";
+  dm.lanes = lanes;
+  dm.stages = pv.diffusionStages;
+  dm.smearSeconds = pv.diffusionSmear;
+  dm.guard = false;
+  MatrixRoles diffusion;
+  take(matrixBlocks(ids, dm, &diffusion));
+  r.diffusion = diffusion.group;
+  cable(Sig{r.lanes, main}, r.diffusion, kMainPort);
+  const DeviceId sum = k.b.atom("add", "+ feedback");
+  cable(Sig{r.diffusion, main}, sum, "a");
+
+  // The lanes' times: Size · the Scatter's ratios, not below 10 ms, on whole samples.
+  SpreadOptions so;
+  so.inGroup = r.group;
+  so.name = "Scatter";
+  so.lanes = lanes;
+  so.shape = SpreadShape::Scatter;
+  so.min = 1.0;
+  so.max = pv.ratio;
+  so.minCurve = linear(1.0, 2.0);
+  so.maxCurve = linear(1.5, kReverbRatioMax);
+  SpreadRoles scatter;
+  take(spreadBlocks(ids, so, &scatter));
+  r.scatter = scatter.group;
+  const Sig rate{k.b.atom("sr", "sample rate"), "out"};
+  const Sig base = k.op("max", ">= 10 ms", {{"a", k.op("mul", "Size · ratio", {{"a", size}, {"b", Sig{r.scatter, main}}})}, {"b", k.k(kReverbMinTime)}});
+  const Sig samples = k.op("floor", "whole samples", {{"x", k.op("muladd", "· sr + 0.5", {{"a", base}, {"b", rate}, {"c", k.k(0.5)}})}});
+  const Sig whole = k.op("div", "/ sr", {{"a", samples}, {"b", rate}});
+
+  // Mod: one slow phasor, a phase per lane (the Phases Spread), a sine each; never below 8 ms (the loop's sub-block).
+  const Sig modRate = k.val("Mod Rate", octave(0.05, 8.0, dsp::CurveUnit::Hz), pv.modHz);
+  SpreadOptions po;
+  po.inGroup = r.group;
+  po.name = "Phases";
+  po.lanes = lanes;
+  po.shape = SpreadShape::Random;
+  po.seed = pv.phaseSeed;
+  SpreadRoles phases;
+  take(spreadBlocks(ids, po, &phases));
+  r.phases = phases.group;
+  const Sig phase = k.op("add", "+ phase", {{"a", k.op("phasor", "lfo phase", {{"hz", modRate}})}, {"b", Sig{r.phases, main}}});
+  const Sig lfo = k.op("sine", "lfo", {{"phase", phase}});
+  const Sig depth = k.op("mul", "Mod · 2 ms", {{"a", mod}, {"b", k.k(kReverbModMax)}});
+  const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
+
+  // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
+  double meanFraction = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  const double stage = pv.loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
+  const Sig trip = k.op("add", "+ the Mix stage", {{"a", whole}, {"b", k.k(stage)}});
+  const Sig a = k.op("div", "/ Decay", {{"a", k.op("mul", "· -3 ln 10", {{"a", trip}, {"b", k.k(-3.0 * std::numbers::ln10)}})}, {"b", decay}});
+  const Sig gain = k.op("exp", "decay gain", {{"x", a}});
+  const Sig faster = k.op("mul", "Damp · 7", {{"a", damp}, {"b", k.k(kReverbDampMax)}});
+  const Sig shelf = k.op("exp", "shelf gain", {{"x", k.op("mul", "· Damp", {{"a", a}, {"b", faster}})}});
+
+  // The loop: (+) → Tank → Damping → Matrix → × decay → (+).
+  r.tank = k.block("delay_cubic", "Tank", {{"x", Sig{sum, "out"}}, {"time", time}});
+  k.setting(r.tank, "max", kReverbSizeMax * kReverbRatioMax + kReverbModMax + 0.01);
+  const Sig dampHz = k.val("Damp Freq", octave(500.0, 16000.0, dsp::CurveUnit::Hz), pv.dampHz);
+  r.damping = k.block("svf", "Damping", {{"x", Sig{r.tank, "out"}}, {"cutoff", dampHz}, {"q", k.k(0.5)}, {"gain", shelf}});
+  k.setting(r.damping, "mode", 6.0);  // high shelf
+  MatrixOptions lm;
+  lm.inGroup = r.group;
+  lm.name = "Matrix";
+  lm.lanes = lanes;
+  lm.stages = 2;
+  lm.smearSeconds = pv.loopSmear;
+  MatrixRoles loop;
+  take(matrixBlocks(ids, lm, &loop));
+  r.matrix = loop.group;
+  cable(Sig{r.damping, "out"}, r.matrix, kMainPort);
+  cable(k.op("mul", "x decay", {{"a", Sig{r.matrix, main}}, {"b", gain}}), sum, "b");
+
+  // Out: the loop's sum (the diffused input and the tail), merged, against the dry input.
+  LaneModuleRoles merge;
+  take(laneModuleBlocks(ids, LaneModule::Merge, lo, &merge));
+  r.merge = merge.group;
+  cable(Sig{sum, "out"}, r.merge, kMainPort);
+  const Sig wet = k.op("mul", "wet level", {{"a", Sig{r.merge, main}}, {"b", k.k(kReverbWetGain)}});
+  const DeviceId mixer = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - in", {{"a", wet}, {"b", k.in()}})}, {"g", mix}});
+  k.setting(mixer, "start", 1.0);
+  k.out(Sig{mixer, "out"});
+
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Reverb") : o.name, o.active, reverbPanel(r));
+  auto gd = std::make_shared<Device>(*g);
+  gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  gd->settings.push_back(DeviceValue{std::string(kReverbPresetSetting), static_cast<double>(preset)});
+  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  if (roles != nullptr) *roles = r;
+  return k.finish(std::move(gd));
+}
+
+std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* preset = loc.device->setting(kReverbPresetSetting);
+  if (preset == nullptr || !(preset->value >= 1.0 && preset->value <= 3.0) || preset->value != std::floor(preset->value)) return std::nullopt;
+  ReverbInfo info;
+  info.preset = static_cast<ReverbPreset>(static_cast<uint8_t>(preset->value));
+  const DeviceValue* count = loc.device->setting(kLaneCountSetting);
+  info.lanes = count != nullptr && count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  ReverbRoles& r = info.roles;
+  r.group = group;
+  for (const Device* d : groupMembers(loc.track->devices, group)) {
+    if (d->group != group || !isValueDevice(*d)) continue;  // (direct members only)
+    DeviceId* slot = nullptr;
+    switch (reverbRole(*d)) {
+      case ReverbRole::Size: slot = &r.size; break;
+      case ReverbRole::Decay: slot = &r.decay; break;
+      case ReverbRole::Damp: slot = &r.damp; break;
+      case ReverbRole::Mod: slot = &r.mod; break;
+      case ReverbRole::Predelay: slot = &r.predelay; break;
+      case ReverbRole::Mix: slot = &r.mix; break;
+      case ReverbRole::None: break;
+    }
+    if (slot != nullptr && !slot->valid()) *slot = d->id;
+  }
+  info.complete = r.size.valid() && r.decay.valid() && r.damp.valid() && r.mod.valid() && r.predelay.valid() && r.mix.valid();
   return info;
 }
 

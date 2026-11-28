@@ -186,7 +186,7 @@ void fuzz(Atom read, bool audioRate, int crossfadeMode, uint32_t seed0, uint32_t
 }  // namespace
 
 TEST_CASE("delay age: the plain read kernels in chunks of the age the query gives render the per-sample loop's bits") {
-  for (const Atom read : {Atom::DelayReadLinear, Atom::DelayReadCubic, Atom::DelayReadAllpass}) {
+  for (const Atom read : {Atom::DelayReadLinear, Atom::DelayReadCubic, Atom::DelayReadAllpass, Atom::DelayReadWhole}) {
     CAPTURE(static_cast<int>(read));
     for (const bool audioRate : {false, true}) {
       CAPTURE(audioRate);
@@ -243,6 +243,9 @@ TEST_CASE("delay age: the ages at rest — linear ⌊d⌋, cubic ⌊d⌋ − 1 f
   CHECK(ageOf(Atom::DelayReadAllpass, 48.0f) == 47);
   CHECK(ageOf(Atom::DelayReadAllpass, 48.5f) == 48);
   CHECK(ageOf(Atom::DelayReadAllpass, 0.0f) == 1);  // clamped to 1.5
+  CHECK(ageOf(Atom::DelayReadWhole, 48.4f) == 48);  // FD.6: the nearest whole sample
+  CHECK(ageOf(Atom::DelayReadWhole, 48.5f) == 49);
+  CHECK(ageOf(Atom::DelayReadWhole, 0.0f) == 1);
   CHECK(ageOf(Atom::DelayReadFade, 48.0f) == 47);   // a lane's first frame: its head starts at its time
   CHECK(ageOf(Atom::DelayReadFade, 0.0f) == 1);
   CHECK(pq::dsp::findDelayAge(Atom::DelayFade) == nullptr);  // only the split reads
