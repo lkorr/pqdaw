@@ -10,6 +10,8 @@
 //   value    selection() is N, so other elements can show by it (Visibility).
 // FD.4: "stagecount" is the same chip for the Matrix's Stages (1 | 2 | 3 | 4, a Setting binding on its
 // kMatrixStagesSetting; a click runs doc::ops::setMatrixStages).
+// FD.6: "reverbpreset" is the same chip with three named cells, Room | Hall | Plate (a Setting binding on the Reverb's
+// kReverbPresetSetting, 1 … 3; a click runs doc::ops::setReverb). On a Reverb the N chip runs setLaneCount as elsewhere.
 // UI thread only.
 
 #include <algorithm>
@@ -37,25 +39,30 @@ constexpr size_t kCells = std::size(doc::kLaneCounts);
 constexpr uint32_t kStageCounts[] = {1, 2, 3, 4};
 static_assert(std::size(kStageCounts) == kCells && kStageCounts[kCells - 1] == doc::kMaxMatrixStages);
 constexpr float kChipPx = 7.5f;
+// FD.6: the Reverb's presets (the setting holds doc::ReverbPreset: 1 … 3).
+constexpr uint32_t kPresetCells = 3;
+
+enum class Chip : uint8_t { Lanes, Stages, ReverbPreset };
 
 class LaneCount final : public Element {
 public:
-  LaneCount(const doc::PanelElement& d, bool stages) : Element(d), stages_(stages) {}
+  LaneCount(const doc::PanelElement& d, Chip chip)
+      : Element(d), stages_(chip == Chip::Stages), preset_(chip == Chip::ReverbPreset), cells_(preset_ ? kPresetCells : kCells) {}
 
   uint32_t staticLayerCount() const noexcept override { return 1; }
   Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return ui::lerp(th.face.body, th.face.track, 0.6f); }
   void paintStatic(ui::FacePainter& p, uint32_t) const override {
-    for (size_t k = 0; k < kCells; ++k) p.roundedRect(cell(k), 3.0f, ui::rgba(255, 255, 255));
+    for (size_t k = 0; k < cells_; ++k) p.roundedRect(cell(k), 3.0f, ui::rgba(255, 255, 255));
   }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
     const uint32_t n = env.target != nullptr ? lanesOf(*env.target) : 0u;
-    for (size_t k = 0; k < kCells; ++k) {
+    for (size_t k = 0; k < cells_; ++k) {
       const Rect c = cell(k);
       const bool on = count(k) == n;
       if (on) p.roundedRect(c, 3.0f, th.face.value);
       else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) p.roundedRect(c, 3.0f, ui::mulAlpha(th.face.hover, 0.35f));
-      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, std::to_string(count(k)), kChipPx, on ? th.face.body : th.face.ink);
+      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, cellText(k), kChipPx, on ? th.face.body : th.face.ink);
     }
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
@@ -79,12 +86,25 @@ public:
     const uint32_t n = count(static_cast<size_t>(k));
     if (n == lanesOf(t)) return true;
     const doc::DeviceId group = b->device;
-    if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
+    if (preset_) {
+      (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) {
+        doc::ops::ReverbChange c;
+        c.preset = static_cast<doc::ReverbPreset>(n);
+        return doc::ops::setReverb(p, ids, group, c);
+      });
+    } else if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
     else (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneCount(p, ids, group, n); });
     return true;
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    if (preset_) {
+      const uint32_t n = lanesOf(t);
+      title = "Preset: " + (n >= 1 && n <= kPresetCells ? cellText(n - 1) : std::string("-"));
+      body = "Three reverbs behind the same knobs: another patch inside (sizes, diffusion, damping, modulation). Click to "
+             "change; the knobs take the preset's values, Mix stays. Open the group to see and edit the modules.";
+      return;
+    }
     if (stages_) {
       title = "Stages: " + std::to_string(lanesOf(t));
       body = "How many times the lanes are mixed (1 to 4), with short per-lane delays (Smear) between the mixes. Click to change; "
@@ -100,14 +120,18 @@ public:
   }
 
 private:
-  uint32_t count(size_t k) const noexcept { return stages_ ? kStageCounts[k] : doc::kLaneCounts[k]; }
+  uint32_t count(size_t k) const noexcept { return preset_ ? static_cast<uint32_t>(k) + 1u : stages_ ? kStageCounts[k] : doc::kLaneCounts[k]; }
+  std::string cellText(size_t k) const {
+    if (preset_) return std::string(doc::reverbPreset(static_cast<doc::ReverbPreset>(k + 1)).name);
+    return std::to_string(count(k));
+  }
   Rect cell(size_t k) const noexcept {
-    const float gap = 2.0f, w = (desc_.w - gap * static_cast<float>(kCells - 1)) / static_cast<float>(kCells);
+    const float gap = 2.0f, w = (desc_.w - gap * static_cast<float>(cells_ - 1)) / static_cast<float>(cells_);
     const float x0 = static_cast<float>(k) * (w + gap);
     return {x0, 0.5f, x0 + w, desc_.h - 0.5f};
   }
   int32_t cellAt(Vec2 l) const noexcept {
-    for (size_t k = 0; k < kCells; ++k) {
+    for (size_t k = 0; k < cells_; ++k) {
       const Rect c = cell(k);
       if (l.x >= c.x0 && l.x <= c.x1 && l.y >= c.y0 && l.y <= c.y1) return static_cast<int32_t>(k);
     }
@@ -133,12 +157,17 @@ private:
   mutable uint32_t lanes_ = 0;
   int32_t hoverCell_ = -1;
   bool stages_ = false;  // FD.4: the Matrix's Stages chip
+  bool preset_ = false;  // FD.6: the Reverb's preset chip
+  size_t cells_ = kCells;
 };
 
 constexpr std::string_view kStageSlots[] = {"stages"};
 
-std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, false); }
-std::unique_ptr<Element> makeStageCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, true); }
+constexpr std::string_view kPresetSlots[] = {"preset"};
+
+std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Lanes); }
+std::unique_ptr<Element> makeStageCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Stages); }
+std::unique_ptr<Element> makeReverbPreset(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::ReverbPreset); }
 
 }  // namespace
 
@@ -146,6 +175,7 @@ void registerLaneElement(void (*reg)(std::string_view, std::string_view, std::sp
                                      float, float, ElementFactory)) {
   reg("lanecount", "Lane Count", {}, kSlots, 100, 14, &makeLaneCount);
   reg("stagecount", "Stage Count", {}, kStageSlots, 48, 14, &makeStageCount);  // FD.4
+  reg("reverbpreset", "Reverb Preset", {}, kPresetSlots, 138, 14, &makeReverbPreset);  // FD.6
 }
 
 }  // namespace pq::views::panel

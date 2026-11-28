@@ -55,7 +55,8 @@ enum class ModuleKind : uint8_t {
   Sampler,                                  // SM.3
   Lanes, Merge, Unpack, Pack,               // FD.2: lane cables
   Spread,                                   // FD.3
-  Matrix                                    // FD.4
+  Matrix,                                   // FD.4
+  Reverb                                    // FD.6
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -795,6 +796,81 @@ struct MatrixInfo {
   bool complete = false;
 };
 std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
+
+// ---- FD.6: the Reverb (docs/plans/FD.md "FD.6"; SPEC §15 "lanes and the matrix") ---------------------------------------
+// A stock device that is a GROUP of the lane modules — no engine of its own. Opened, it shows (all in the Reverb group):
+//   In ─► Predelay (`delay_fade`, Crossfade) ─► × kReverbInputGain ─► Lanes(N) ─► "Diffusion" (a Matrix, Mix 1, Stages 2 – 3,
+//         Guard off: the input smeared into N decorrelated lanes, not in the loop) ─► (+) ◄── the feedback
+//   (+) ─► "Tank" (`delay_cubic` on the lane cable, time per lane) ─► "Damping" (`svf` high shelf per lane) ─►
+//         "Matrix" (Mix 1, Stages 2, Guard on) ─► × the per-lane decay gain ─► back into (+)
+//   (+) ─► Merge(N) ─► × kReverbWetGain ─► the dry / wet (`gain_add`: out = in + Mix · (wet − in)) ─► Out
+// THE TIMES, at param rate (N values, recomputed only in the blocks in which a knob moves):
+//   base_i  = Size · ratio_i, ratio_i the "Scatter" Spread (shape Scatter, Min 1 … Max = the preset's ratio);
+//   t_i     = ⌊max(base_i, kReverbMinTime) · sr + 0.5⌋ / sr — WHOLE samples, so the cubic read sits on a sample and loses
+//             nothing while Mod is 0 (a fractional static read would damp the highs by a different amount per lane);
+//   time_i  = max(t_i + Mod · sine(phasor(Mod Rate) + phase_i), kReverbTimeFloor), phase_i the "Phases" Spread (Random).
+//   The two `max` are what gives the loop its SUB-BLOCK: whatever drives Size or Mod (a knob, automation, a cable), the
+//   Tank's newest tap is at least kReverbTimeFloor old, so the scheduler (graph/value_range.h, schedule.h "Loop") cuts
+//   the loop there and runs it in sub-blocks of ⌊kReverbTimeFloor · sr⌋ − 1 frames (383 at 48 kHz) with the Matrix's
+//   stage delays, the shelf and the gains fused inside. (The Delay Tap has no such floor: QUESTIONS Q?-FD.1-a.)
+// DECAY (seconds, T60) and DAMP, at param rate: a lane's round trip is t_i plus the loop Matrix's stage delay, on
+//   average s = the preset's loop Smear · the mean stage fraction + (N + 1) / 2 samples (a constant of the patch), so
+//   a_i = −3 ln 10 · (t_i + s) / Decay,  gain_i = e^(a_i) = 10^(−3 (t_i + s) / Decay)   (−60 dB after Decay seconds),
+//   shelf_i = e^(a_i · Damp · kReverbDampMax): the high shelf's gain (corner "Damp Freq", Q 0.5), so above the corner the
+//   tail decays 1 + Damp · kReverbDampMax times as fast. Both ≤ 1 and the Matrix is orthogonal: the loop cannot gain.
+// The panel knobs are value blocks of the Reverb group (kReverbRoleSetting): Size, Decay, Damp, Mod, Predelay, Mix.
+// The other values are inside (open the group): the Scatter's Max (the ratio of the longest lane to the shortest), Mod
+// Rate, Damp Freq, the Diffusion's and the loop Matrix's Smear and Stages.
+// PRESETS (group setting kReverbPresetSetting 1 … 3 = Room, Hall, Plate; the face's chip) are different insides behind
+// the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the six knobs.
+// N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 2, 4, 8 (default) or 16.
+enum class ReverbPreset : uint8_t { Room = 1, Hall, Plate };
+enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix };
+inline constexpr std::string_view kReverbPresetSetting = "reverbPreset", kReverbRoleSetting = "reverbRole";
+inline constexpr uint32_t kReverbPresetElement = 10;  // the preset chip's panel element id (the N chip: kLaneChipElement)
+inline constexpr double kReverbMinTime = 0.010, kReverbTimeFloor = 0.008;  // seconds: the shortest lane, and with Mod
+inline constexpr double kReverbModMax = kReverbMinTime - kReverbTimeFloor;  // 2 ms
+inline constexpr double kReverbSizeMin = 0.010, kReverbSizeMax = 0.100;    // the shortest lane's delay
+inline constexpr double kReverbRatioMax = 4.0;                             // the Scatter's Max at most
+inline constexpr double kReverbDecayMin = 0.2, kReverbDecayMax = 30.0;
+inline constexpr double kReverbDampMax = 7.0;                              // Damp 1: the highs decay 8× as fast
+inline constexpr double kReverbPredelayMax = 0.25;
+inline constexpr double kReverbInputGain = 0.25, kReverbWetGain = 2.5;      // 12 dB of headroom below the Guard
+struct ReverbPresetValues {
+  std::string_view name;
+  double size, ratio, decay, damp, dampHz, mod, modHz, predelay;  // seconds, ×, seconds, 0 … 1, Hz, seconds, Hz, seconds
+  uint32_t diffusionStages;                                        // the input Matrix's
+  double diffusionSmear, loopSmear;                                // seconds
+  uint32_t phaseSeed;
+  double mix;                                                      // the dry / wet a fresh Reverb starts with
+};
+const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept;
+ReverbRole reverbRole(const Device& d) noexcept;
+struct ReverbRoles {
+  DeviceId group;
+  DeviceId size, decay, damp, mod, predelay, mix;  // the panel's value blocks
+  DeviceId lanes, diffusion, scatter, phases, tank, damping, matrix, merge;  // Lanes, Matrices, Spreads (groups), the delay line, the shelf
+};
+struct ReverbOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Reverb"
+  ReverbPreset preset = ReverbPreset::Hall;
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  bool active = true;
+};
+BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o = {}, ReverbRoles* roles = nullptr);
+Panel reverbPanel(const ReverbRoles& r);
+// The curve of a panel knob (the builder's and ops::setReverb's, which sets a kept knob to a preset's value).
+dsp::Curve reverbCurve(ReverbRole role);
+// The Reverb `group` is (by its preset setting and role blocks), nullopt: not one. `complete`: all six knobs found.
+struct ReverbInfo {
+  ReverbRoles roles;  // group and the six knobs (the rest is not looked up)
+  ReverbPreset preset = ReverbPreset::Hall;
+  uint32_t lanes = 0;
+  bool complete = false;
+};
+std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).

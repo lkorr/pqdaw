@@ -191,7 +191,81 @@ EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off) {
   return out;
 }
 
+EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const ReverbChange& change) {
+  const std::optional<ReverbInfo> info = reverbInfo(p, reverb);
+  if (!info) return invalid("not a Reverb");
+  const uint32_t lanes = change.lanes.value_or(laneCountValid(info->lanes) ? info->lanes : kDefaultLaneCount);
+  const ReverbPreset preset = change.preset.value_or(info->preset);
+  if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (static_cast<uint8_t>(preset) < 1 || static_cast<uint8_t>(preset) > 3) return invalid("no such Reverb preset");
+  const DeviceLoc loc = findDevice(p, reverb);
+  const TrackId track = loc.track->id;
+  Edit out = makeEdit(change.preset ? "Reverb Preset" : "Lane Count");
+  Steps k(p);
+  const ReverbRoles& r = info->roles;
+  ReverbOptions o;
+  o.id = reverb;
+  o.preset = preset;
+  o.lanes = lanes;
+  ReverbRoles made;
+  BlockSet set = reverbBlocks(ids, o, &made);
+  // The six knobs that are still there stay (their values, automation and cables); everything else inside is replaced.
+  struct Knob {
+    ReverbRole role;
+    DeviceId kept, fresh;
+    double value;
+  };
+  const ReverbPresetValues& pv = reverbPreset(preset);
+  const Knob knobs[] = {{ReverbRole::Size, r.size, made.size, pv.size},       {ReverbRole::Decay, r.decay, made.decay, pv.decay},
+                        {ReverbRole::Damp, r.damp, made.damp, pv.damp},       {ReverbRole::Mod, r.mod, made.mod, pv.mod},
+                        {ReverbRole::Predelay, r.predelay, made.predelay, pv.predelay},
+                        {ReverbRole::Mix, r.mix, made.mix, pv.mix}};
+  auto keptOf = [&](DeviceId fresh) {
+    for (const Knob& x : knobs)
+      if (x.fresh == fresh && x.kept.valid()) return x.kept;
+    return DeviceId{};
+  };
+  auto isKept = [&](DeviceId d) {
+    return std::any_of(std::begin(knobs), std::end(knobs), [&](const Knob& x) { return x.kept == d; });
+  };
+  for (const Device* d : groupMembers(loc.track->devices, reverb))
+    if (!isKept(d->id)) PQ_DOC_TRY(k.add(RemoveDevice{d->id}));
+  BlockSet place;
+  for (DevicePtr& d : set.devices) {
+    if (d->id == reverb || keptOf(d->id).valid()) continue;
+    place.devices.push_back(std::move(d));
+  }
+  for (Wire& w : set.wires) {
+    if (const DeviceId kept = keptOf(w.from); kept.valid()) w.from = kept;
+    place.wires.push_back(std::move(w));
+  }
+  PQ_DOC_TRY(addBlocks(k, out, track, place));
+  // Another preset: its values on the kept knobs — but Mix, which is the user's send level, not the room.
+  if (preset != info->preset)
+    for (const Knob& x : knobs) {
+      if (!x.kept.valid() || x.role == ReverbRole::Mix) continue;
+      const dsp::Curve c = reverbCurve(x.role);
+      PQ_DOC_TRY(k.add(SetDeviceParam{x.kept, std::string(kValueParam), std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, x.value), 0.0), 0.0, 1.0)}));
+    }
+  if (r.size.valid()) made.size = r.size;
+  if (r.decay.valid()) made.decay = r.decay;
+  if (r.damp.valid()) made.damp = r.damp;
+  if (r.mod.valid()) made.mod = r.mod;
+  if (r.predelay.valid()) made.predelay = r.predelay;
+  if (r.mix.valid()) made.mix = r.mix;
+  PQ_DOC_TRY(k.add(SetDeviceSetting{reverb, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
+  PQ_DOC_TRY(k.add(SetDeviceSetting{reverb, std::string(kReverbPresetSetting), static_cast<double>(preset)}));
+  PQ_DOC_TRY(k.add(SetGroupPanel{reverb, std::make_shared<const Panel>(reverbPanel(made))}));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
+  if (reverbInfo(p, module)) {  // FD.6: the same N chip
+    ReverbChange c;
+    c.lanes = lanes;
+    return setReverb(p, ids, module, c);
+  }
   if (const std::optional<MatrixInfo> matrix = matrixInfo(p, module)) {  // FD.4
     if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
     return setMatrixShape(p, ids, *matrix, lanes, matrix->stages, "Lane Count");

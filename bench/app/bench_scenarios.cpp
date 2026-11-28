@@ -480,6 +480,20 @@ int main(int argc, char** argv) {
       if (bf == 256 && std::string(m) != "module:eq" && std::string(m) != "module:compressor") continue;
       scenario(runner, "fx/" + std::string(m).substr(7), [=](Proj& p) { (void)p.fx(fxBase(p), m); }, bf);
     }
+  // FD.6: the Reverb (a group of the lane modules; its loop runs in 383-frame sub-blocks: whole blocks here) at 8 and
+  // 16 lanes for each preset; its cost is the row less fx/none, against fx/delay_tap's.
+  for (const uint32_t lanes : {8u, 16u})
+    for (const ReverbPreset preset : {ReverbPreset::Room, ReverbPreset::Hall, ReverbPreset::Plate})
+      for (const uint32_t bf : {64u, 256u}) {
+        if (bf == 256 && preset != ReverbPreset::Hall) continue;
+        scenario(runner, "fx/reverb " + std::string(reverbPreset(preset).name) + " " + std::to_string(lanes) + " lanes", [=](Proj& p) {
+          const DeviceId g = p.fx(fxBase(p), "module:reverb");
+          ops::ReverbChange c;
+          c.preset = preset;
+          c.lanes = lanes;
+          (void)p.run(ops::setReverb(*p.store.current(), p.ids, g, c));
+        }, bf);
+      }
   scenario(runner, "fx/eq x8 in series", [=](Proj& p) {
     const TrackId id = fxBase(p);
     for (int i = 0; i < 8; ++i) (void)p.fx(id, "module:eq");

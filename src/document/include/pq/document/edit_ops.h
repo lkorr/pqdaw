@@ -1123,5 +1123,18 @@ EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const Spr
 // (the Guard switch keeps its state). The cables on the Matrix's own In and Out always stay. Edit::devices: the new
 // blocks.
 EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uint32_t stages);
+// ---- FD.6: the Reverb (pq/document/modules.h "the Reverb"; docs/plans/FD.md "FD.6"; QUESTIONS Q?-FD.6-a) -------------
+// Another preset (Room / Hall / Plate) and / or lane count for Reverb group `reverb` (reverbInfo): one undo step,
+// structural (one recompile). The INSIDE is rebuilt from reverbBlocks for that preset and N — whatever the user patched
+// inside is replaced (undo brings it back) — except the six panel knobs' value blocks that are still there: they keep
+// their ids, so automation and cables on them stay. A preset CHANGE sets Size, Decay, Damp, Mod and Predelay to the
+// preset's values and leaves Mix; an N change (also ops::setLaneCount on a Reverb) or the same preset again leaves every
+// knob where it is (the same preset again: the hand-edited inside restored). The cables on the Reverb's own In and Out
+// stay. Edit::devices: the new blocks.
+struct ReverbChange {
+  std::optional<ReverbPreset> preset;
+  std::optional<uint32_t> lanes;
+};
+EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const ReverbChange& change);
 
 }  // namespace pq::doc::ops
