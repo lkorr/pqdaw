@@ -157,6 +157,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_delay_tap.cpp  # DT.1: the Delay Tap renders (impulse at the time, half samples, stereo, sync at the tempo, a VCA feedback loop, a glide)
     app/test_lanes.cpp  # FD.2: lane cables render (8 per-lane delays after Merge, wide wires into controls, Unpack → Pack, a feedback loop, the refusals)
     app/test_spread.cpp  # FD.3: Spread renders (8 delay times through Units / Add / Travel wires for every shape, N phases into a Phase Accumulator and the LFO)
+    app/test_matrix.cpp  # FD.4: the Matrix renders (its entries at Mix 0 / 0.3 / 1, energy in = out for every N, stage count and a swept Mix, the feedback loop lossless / decaying / guarded, Soft Clip, the width refusal)
     app/test_eq_render.cpp  # EQ.3: a band == a plain svf bit for bit per type; the EQ's L/R and M/S == Stereo with equal chains; chain B costs nothing in Stereo
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost
@@ -265,6 +266,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_math_face.cpp  # MX.3: the Math face (op circle → radial menu → op swap, typed values, visibility, one tap consumer) by real dispatch, goldens
     views/test_lanes_face.cpp  # FD.2: the lane modules placed by Tab / Enter, the N chip, lane jacks and a lane cable by real dispatch; face and cable goldens
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden
+    views/test_matrix_face.cpp  # FD.4: the Matrix placed by Tab / Enter, its N and Stages chips, Guard, the Mix and Smear knobs by real dispatch, opened to its stage groups; face goldens
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)
     views/test_delay_tap_face.cpp  # DT.1: the Delay Tap's tempo slider (gravity, magnet, ms / note switch, sync steps) by real dispatch, goldens
@@ -572,6 +574,7 @@ pq_add_test(pq_tests_document
     document/test_math_module.cpp  # MX.2: the Math module (ops table, roles, op swap one undo step + save / load, the trace tap's lowering)
     document/test_lanes.cpp  # FD.2: lane cables (the lane modules, laneWidths' estimate and bound groups, setLaneCount, the lowering's rules, the refusal words)
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)
+    document/test_matrix.cpp  # FD.4: the Matrix (its chain and atoms per N / stage count, stage times, the Mix reference, setLaneCount / setMatrixStages, the input bound) and the soft clip reference
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)
     document/test_cut_wires.cpp  # WI.2: a cut wire lowers as the project without it (Refused / Type), a cut main link breaks the path, wire ends

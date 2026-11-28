@@ -296,22 +296,34 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   for (uint32_t i = 0; i < nw; ++i)
     if (const uint16_t w = carried(i); w > graph::kWidthStereo) result.wide.emplace_back(wires[i].id, w);
   // (the wire list is sorted by id)
-  // The bound groups: every cable out of the In terminal ends on a channel block or a declared-width engine, and what
-  // reaches the main input is neither mono nor that wide.
-  for (uint32_t k = 0; k < devs.size(); ++k) {
-    const Dev& g = devs[k];
-    if (g.rule != Rule::Group || !g.active || g.in <= graph::kWidthMono) continue;
+  // The bound groups: every cable out of the In terminal ends on a channel block, a declared-width engine or (FD.4) the
+  // main input of a group inside that is itself such a group (the Matrix: its In feeds its first Mix stage, whose In
+  // feeds only channel blocks), and what reaches the main input is neither mono nor that wide.
+  // What group k's In takes: 0 = any width, else the channel count its inside reads (memoised; nesting is a tree).
+  std::vector<uint16_t> takesIn(devs.size(), uint16_t{0xFFFE});  // 0xFFFE: not computed yet
+  auto groupTakes = [&](auto&& self, uint32_t k, uint32_t depth) -> uint16_t {
+    if (takesIn[k] != 0xFFFE) return takesIn[k];
+    takesIn[k] = 0;  // (a cycle of groups feeding each other's main input from their In: any width)
     uint16_t n = 0;
     bool all = true, anyOut = false;
     for (uint32_t j = outBegin[k]; j < outBegin[k + 1] && all; ++j) {
       const Wire& w = wires[outOf[j]];
       if (w.port != kGroupInPort) continue;
-      const uint16_t takes = to[outOf[j]] != graph::kNone ? devs[to[outOf[j]]].takes : uint16_t{0};
+      const uint32_t t = to[outOf[j]];
+      uint16_t takes = t != graph::kNone ? devs[t].takes : uint16_t{0};
+      if (t != graph::kNone && devs[t].rule == Rule::Group && devs[t].active && w.param == kMainPort && depth < 16)
+        takes = self(self, t, depth + 1);
       anyOut = true;
       if (takes == 0) all = false;
       else n = std::max<uint16_t>(n, takes == Dev::kEngine ? graph::kWidthStereo : takes);
     }
-    if (all && anyOut && n >= graph::kWidthStereo && g.in != n) result.bound.emplace_back(g.id, n);
+    return takesIn[k] = all && anyOut && n >= graph::kWidthStereo ? n : uint16_t{0};
+  };
+  for (uint32_t k = 0; k < devs.size(); ++k) {
+    const Dev& g = devs[k];
+    if (g.rule != Rule::Group || !g.active || g.in <= graph::kWidthMono) continue;
+    const uint16_t n = groupTakes(groupTakes, k, 0);
+    if (n != 0 && g.in != n) result.bound.emplace_back(g.id, n);
   }
   std::sort(result.bound.begin(), result.bound.end());
   return result;

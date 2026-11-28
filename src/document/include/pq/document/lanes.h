@@ -52,7 +52,9 @@ struct LaneWidths {
   //   - on a `channel` block (it reads In channel by channel: N = its highest index + 1 — the Utility's L and R: 2;
   //     Lanes: 2; a Merge / Unpack of N lanes: N), or
   //   - on an input of a native engine whose output width is declared (Noise, the Sampler: they take a mono or stereo
-  //     signal: 2),
+  //     signal: 2), or
+  //   - (FD.4) on the main input of an active group inside it that has an input width by this rule (the Matrix: its In
+  //     feeds its first Mix stage, a group whose In feeds N `channel` blocks),
   // and that N is ≥ 2; it is bound when what reaches its main input is wider than mono and not N wide. (A group that
   // also passes In on — an EQ in every mode, a Compressor —, or whose engine runs per channel — the Wavetable's and
   // the Envelope's modules —, has none: lanes pass.)

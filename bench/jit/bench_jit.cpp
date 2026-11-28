@@ -21,6 +21,10 @@
 // pack) and sub-blocked, on both backends: tap_lerp (a Delay-Tap-like echo: delay_fade, time = lerp(ms, sync, mode),
 // floor 10 ms, through a gain), tap_mod (time · (1 + 0.01 · sine)), fdn8 / fdn16 (one width-N delay line, a pack of N
 // times · size, add / sub butterflies, a loop gain), fdn8_stages (plus a 3 … 17-sample stage delay per lane).
+// FD.4 (`fd4/`, filter "fd4"): the Matrix module's atoms (pq/document/modules.h "the Matrix": the rotation butterflies
+// with c, s from a Mix param, allpass stage delays whose times are constants × a Smear param, as the module lowers) in
+// the same width-N loop: loop8 / loop16 (the loop alone: the baseline), matrix8 / matrix16 at 1, 2 and 4 stages; the
+// Matrix's own cost is the difference to the baseline.
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -216,9 +220,10 @@ void runBench(const char* name, const std::string& text, uint32_t voices, uint32
               si.medianNs / sj.medianNs, cs.totalMs, cs.codegenMs, cs.optimiseMs, cs.machineCodeMs, cs.inlinedOps, cs.calledOps);
 }
 
-// FD.1: one patch, per sample and sub-blocked, interpreter and JIT.
-void runFd1(const char* name, const std::string& text) {
-  if (!gFilter.empty() && (std::string("fd1/") + name).find(gFilter) == std::string::npos) return;
+// FD.1: one patch, per sample and sub-blocked, interpreter and JIT. Returns the sub-blocked JIT's ns/sample (0: filtered
+// out).
+double runFd1(const char* name, const std::string& text, const char* family = "fd1") {
+  if (!gFilter.empty() && (std::string(family) + "/" + name).find(gFilter) == std::string::npos) return 0.0;
   double ns[2][2] = {};
   uint32_t sub[2] = {};
   for (int mode = 0; mode < 2; ++mode) {
@@ -243,12 +248,61 @@ void runFd1(const char* name, const std::string& text) {
     ns[mode][0] = si.medianNs, ns[mode][1] = sj.medianNs;
     char label[160];
     const char* how = mode == 0 ? "per-sample" : "sub-blocked";
-    std::snprintf(label, sizeof label, "interp/fd1/%s %s (sub-block %u, %zu ops)", name, how, sub[mode], sched.ops.size());
+    std::snprintf(label, sizeof label, "interp/%s/%s %s (sub-block %u, %zu ops)", family, name, how, sub[mode], sched.ops.size());
     bench::report(label, {si.medianNs, si.minNs}, "ns/sample");
-    std::snprintf(label, sizeof label, "jit/fd1/%s %s (sub-block %u)", name, how, sub[mode]);
+    std::snprintf(label, sizeof label, "jit/%s/%s %s (sub-block %u)", family, name, how, sub[mode]);
     bench::report(label, {sj.medianNs, sj.minNs}, "ns/sample");
   }
   std::printf("      sub-blocked vs per-sample: interpreter %.1fx, JIT %.1fx\n", ns[0][0] / ns[1][0], ns[0][1] / ns[1][1]);
+  return ns[1][1];
+}
+
+// FD.4: the Matrix module's atoms in an N-lane loop (one width-N main delay line, a pack of N times · size, a loop
+// gain): `stages` Mix stages of rotation butterflies (c, s from the Mix param, once per stage as the module computes
+// them) with an allpass stage delay line between two (times: constants · Smear · 2^(k − 1)). stages 0: the loop alone.
+std::string matrixLoop(int n, int stages) {
+  const double ms[16] = {29.7, 37.1, 41.1, 43.7, 53.3, 59.9, 61.3, 67.1, 71.9, 73.3, 79.1, 83.9, 89.3, 97.7, 101.9, 107.3};
+  auto id = [](const std::string& p, int i) { return p + std::to_string(i); };
+  std::string t = "patch MatrixLoop {\n  in x : audio\n  param g = 0.4 [0..0.5]\n  param size = 1 [1..4]\n"
+                  "  param mix = 1 [0..1]\n  param smear = 8ms [0ms..50ms]\n  out y : audio\n";
+  std::string times, fb;
+  for (int i = 0; i < n; ++i) {
+    times += (i ? ", " : "") + std::to_string(ms[i]) + "ms";
+    fb += (i ? ", " : "") + id("m", i);
+  }
+  t += "  d = delay((" + fb + "), (" + times + ") * size, 0.5s)\n";
+  std::string cur = "v0_";
+  for (int i = 0; i < n; ++i) t += "  " + id(cur, i) + " = d[" + std::to_string(i) + "]\n";
+  int level = 0;
+  for (int k = 1; k <= stages; ++k) {
+    const std::string K = std::to_string(k);
+    if (k > 1) {
+      std::string in, fr;
+      for (int i = 0; i < n; ++i) {
+        in += (i ? ", " : "") + id(cur, i);
+        fr += (i ? ", " : "") + std::to_string((((i * 5 + 3 * k) % n) + 0.37 + 0.031 * i) / n);
+      }
+      t += "  dl" + K + " = delay_allpass((" + in + "), (" + fr + ") * (smear * " + std::to_string(1 << (k - 2)) + "), " +
+           std::to_string(0.05 * (1 << (k - 2))) + "s)\n";
+      cur = "v" + std::to_string(++level) + "_";
+      for (int i = 0; i < n; ++i) t += "  " + id(cur, i) + " = dl" + K + "[" + std::to_string(i) + "]\n";
+    }
+    t += "  s" + K + " = sin(mix * 0.7853981633974483)\n  ns" + K + " = -s" + K + "\n  c" + K + " = sqrt(max(muladd(ns" + K +
+         ", s" + K + ", 1), 0))\n";
+    for (int span = 1; span < n; span *= 2) {
+      const std::string out = "v" + std::to_string(++level) + "_";
+      for (int i = 0; i < n; ++i)
+        t += "  " + id(out, i) + " = " +
+             ((i & span) == 0 ? "muladd(ns" + K + ", " + id(cur, i + span) + ", c" + K + " * " + id(cur, i) + ")"
+                              : "muladd(s" + K + ", " + id(cur, i - span) + ", c" + K + " * " + id(cur, i) + ")") +
+             "\n";
+      cur = out;
+    }
+  }
+  for (int i = 0; i < n; ++i) t += "  " + id("m", i) + " = x + " + id(cur, i) + " * g\n";
+  t += "  y = v0_0";
+  for (int i = 1; i < n; ++i) t += " + " + id("v0_", i);
+  return t + "\n}\n";
 }
 
 // An N-lane feedback delay network on one width-N delay line (N a power of two ≤ 16): a pack of N times scaled by
@@ -586,6 +640,16 @@ int main(int argc, char** argv) {
     runFd1("fdn8", fdn(8, false));
     runFd1("fdn16", fdn(16, false));
     runFd1("fdn8_stages", fdn(8, true));
+    // FD.4: the Matrix's atoms in a sub-blocked loop.
+    for (const int n : {8, 16}) {
+      const std::string N = std::to_string(n);
+      const double loop = runFd1(("loop" + N).c_str(), matrixLoop(n, 0), "fd4");
+      for (const int stages : {1, 2, 4}) {
+        const double with = runFd1(("matrix" + N + "_s" + std::to_string(stages)).c_str(), matrixLoop(n, stages), "fd4");
+        if (loop > 0.0 && with > 0.0)
+          std::printf("      Matrix %d lanes, %d stage(s): %.2f ns/sample over the loop alone (JIT, sub-blocked)\n", n, stages, with - loop);
+      }
+    }
     // T1b.2: the voice codes.
     for (uint32_t voices : {8u, 64u}) {
       runVoiceCodes("osc_filter", kOscFilter, voices);
