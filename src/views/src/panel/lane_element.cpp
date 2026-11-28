@@ -8,6 +8,8 @@
 //            for that N (the scene rebuilds inside it: this element is gone by then, so the click touches only the
 //            target and the group id). The lit cell does nothing.
 //   value    selection() is N, so other elements can show by it (Visibility).
+// FD.4: "stagecount" is the same chip for the Matrix's Stages (1 | 2 | 3 | 4, a Setting binding on its
+// kMatrixStagesSetting; a click runs doc::ops::setMatrixStages).
 // UI thread only.
 
 #include <algorithm>
@@ -32,11 +34,13 @@ namespace {
 
 constexpr std::string_view kSlots[] = {"lanes"};
 constexpr size_t kCells = std::size(doc::kLaneCounts);
+constexpr uint32_t kStageCounts[] = {1, 2, 3, 4};
+static_assert(std::size(kStageCounts) == kCells && kStageCounts[kCells - 1] == doc::kMaxMatrixStages);
 constexpr float kChipPx = 7.5f;
 
 class LaneCount final : public Element {
 public:
-  using Element::Element;
+  LaneCount(const doc::PanelElement& d, bool stages) : Element(d), stages_(stages) {}
 
   uint32_t staticLayerCount() const noexcept override { return 1; }
   Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return ui::lerp(th.face.body, th.face.track, 0.6f); }
@@ -48,10 +52,10 @@ public:
     const uint32_t n = env.target != nullptr ? lanesOf(*env.target) : 0u;
     for (size_t k = 0; k < kCells; ++k) {
       const Rect c = cell(k);
-      const bool on = doc::kLaneCounts[k] == n;
+      const bool on = count(k) == n;
       if (on) p.roundedRect(c, 3.0f, th.face.value);
       else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) p.roundedRect(c, 3.0f, ui::mulAlpha(th.face.hover, 0.35f));
-      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, std::to_string(doc::kLaneCounts[k]), kChipPx, on ? th.face.body : th.face.ink);
+      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, std::to_string(count(k)), kChipPx, on ? th.face.body : th.face.ink);
     }
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
@@ -72,14 +76,21 @@ public:
     const int32_t k = cellAt(e.local);
     const doc::Binding* b = binding();
     if (k < 0 || b == nullptr) return k >= 0;
-    const uint32_t n = doc::kLaneCounts[static_cast<size_t>(k)];
+    const uint32_t n = count(static_cast<size_t>(k));
     if (n == lanesOf(t)) return true;
     const doc::DeviceId group = b->device;
-    (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneCount(p, ids, group, n); });
+    if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
+    else (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneCount(p, ids, group, n); });
     return true;
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    if (stages_) {
+      title = "Stages: " + std::to_string(lanesOf(t));
+      body = "How many times the lanes are mixed (1 to 4), with short per-lane delays (Smear) between the mixes. Click to change; "
+             "open the Matrix to patch between the stages.";
+      return;
+    }
     title = "Lanes: " + std::to_string(lanesOf(t));
     body = "How many lanes the cable has (2, 4, 8 or 16, in total). Click to change; the modules on a lane cable run once per lane.";
   }
@@ -89,6 +100,7 @@ public:
   }
 
 private:
+  uint32_t count(size_t k) const noexcept { return stages_ ? kStageCounts[k] : doc::kLaneCounts[k]; }
   Rect cell(size_t k) const noexcept {
     const float gap = 2.0f, w = (desc_.w - gap * static_cast<float>(kCells - 1)) / static_cast<float>(kCells);
     const float x0 = static_cast<float>(k) * (w + gap);
@@ -120,15 +132,20 @@ private:
   mutable uint64_t rev_ = 0;
   mutable uint32_t lanes_ = 0;
   int32_t hoverCell_ = -1;
+  bool stages_ = false;  // FD.4: the Matrix's Stages chip
 };
 
-std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d); }
+constexpr std::string_view kStageSlots[] = {"stages"};
+
+std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, false); }
+std::unique_ptr<Element> makeStageCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, true); }
 
 }  // namespace
 
 void registerLaneElement(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                      float, float, ElementFactory)) {
   reg("lanecount", "Lane Count", {}, kSlots, 100, 14, &makeLaneCount);
+  reg("stagecount", "Stage Count", {}, kStageSlots, 48, 14, &makeStageCount);  // FD.4
 }
 
 }  // namespace pq::views::panel

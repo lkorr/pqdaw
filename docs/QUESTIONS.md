@@ -3145,3 +3145,50 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   On the closed Tap the user sees no red cable; the Tap's time falls to its default. N on connect avoids the case
   when the lane cable is there first; a better blame (walk back to the cable that crossed a group's edge) is an
   infer / link change, left for FD.5.
+## Q?-FD.4-a · 2026-11-28 · FD.4 · Matrix: what a later N / Stages change does to an inside the user has edited
+- Context: the Matrix's inside is an ordinary group (In → Mix 1 → Delays 1 → Mix 2 → … → Guard → Out, each a child
+  group) so that modules can be cabled in between the stages. N and Stages are structural: changing one has to rebuild
+  blocks. The lane modules' `setLaneCount` rebuilds the whole inside (and keeps only Unpack's / Pack's lane blocks).
+- Options: (1) rebuild the whole inside on every change (what the user put inside is lost; undo brings it back);
+  (2) refuse the change once the inside is edited; (3) keep the stage groups and rebuild only what depends on the
+  change.
+- Choice: 3 (`ops::setLaneCount` on a Matrix, `ops::setMatrixStages`; edit_ops.h "FD.4"). N rebuilds only the INSIDE
+  of each "Mix k" / "Delays k" group — the groups keep their ids, so every cable between stages and every module cabled
+  in between stays; an edit inside a Mix or Delays group is lost (it is N-specific). More stages are spliced in after
+  the last Mix (every cable that left it leaves the new last Mix). Fewer stages remove the trailing stage groups and
+  cable what fed the first removed Delays to what the removed last Mix fed; a module that sat between two removed stages
+  stays, uncabled there. If the chain is no longer all there (a stage group, a control or the Guard was deleted) or the
+  same shape is asked again, the whole inside is rebuilt as in (1) — only Mix, Smear and the Matrix's own cables are
+  kept. Reversible: (1) is one branch of the same op.
+
+## Q?-FD.4-b · 2026-11-28 · FD.4 · Matrix: stage delays are allpass-interpolated and follow a live Smear knob
+- Context: the plan asks for stage delays "constant per lane, ≥ 1 sample", spread over a Smear time in ms. Two things
+  do not fit the code. (a) A delay atom's time is in seconds and the compiler multiplies it by the sample rate in
+  float32: `fl(fl(n / sr) · sr)` is not n for a good share of n (e.g. no n from 48 to 56 at 48 kHz), and a time in ms is
+  a fraction of a sample at other rates anyway. `delay` (linear) and `delay_cubic` then low-pass a little on every pass —
+  not orthogonal, and in a loop at gain 1 the highs die. (b) A document block cannot give a compile-time range to a
+  knob: a value block is an unranged param (only an undriven CONSTANT block lowers as a literal).
+- Options: (1) `delay_allpass` (first-order allpass read, |H| = 1 at any fraction: lossless at every sample rate,
+  minimum 1.5 samples, one divide per lane and sample); (2) a new whole-sample delay atom (graph + dsp + JIT work, the
+  DSP verification row), Smear then counts samples of one rate; (3) linear read and accept the loss.
+- Choice: 1, with the per-lane FRACTIONS as constants (literals) and the span = the Smear control × 2^(k−1): Smear is a
+  live knob (automatable, a wire target — FD.6's Size can drive it), sample-rate independent. Measured: a loop through
+  two stages at gain 1 keeps 99.86 % of its energy after 60 s (tests/app/test_matrix.cpp, slow). For FD.1 the stage
+  delays need no bound: they are never the delay lines that cut a loop while a longer tap is on every cycle (bench
+  `fd4`: the loop keeps its main taps' sub-block with the stage delays fused inside). (2) stays open if the divide
+  shows up in FD.6's numbers (bench/RESULTS.md FD.4 has the cost per stage).
+- Also recorded here: Mix's c and s are computed per block and RAMPED by the engine while the knob moves (schedule.h
+  "Param ramps"), each linearly — the pair leaves the unit circle along a chord, so during a move the matrix is a
+  rotation × a gain in [cos(Δθ / 2), 1]: slightly lossy for that block, never a gain. A cable into Mix at audio rate
+  computes them per sample (exactly orthogonal; tested). Making knob moves exact too would cost a sin and a sqrt per
+  sample in every Mix stage at rest; not done.
+
+## Q?-FD.4-c · 2026-11-28 · FD.4 · A loop through the Delay Tap still runs per sample; the Matrix cannot change that
+- Context: FD.1 sub-blocks a loop when its cut delay lines have a compile-time lower bound. The Delay Tap's Time is a
+  control whose range reaches 0 (Q?-FD.1-a), and per-lane times arrive as a cable into that control, so every
+  document loop built as the plan describes (Lanes → Delay Tap → Matrix → VCA → back) is scheduled per sample; the
+  Matrix's atoms then run per frame inside it (the slow test renders five 60 s loops in ≈ 20 s on the
+  interpreter). The sub-blocked numbers in bench/RESULTS.md are the same atoms in patch text with ranged params.
+- Options: FD.6 needs one of: a floor on the Delay Tap's Time (a setting that clamps it: then FD.1's analysis has a
+  bound), or a run-time bound (Q?-FD.1-a's option).
+- Choice: nothing in FD.4 (out of scope); flagged for FD.6's CPU target.

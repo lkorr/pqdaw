@@ -1103,5 +1103,21 @@ struct SpreadChange {
   std::optional<uint32_t> seed;
 };
 EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const SpreadChange& change);
+// ---- FD.4: the Matrix (pq/document/modules.h "the Matrix"; docs/plans/FD.md "FD.4"; QUESTIONS Q?-FD.4-a) -------------
+// setLaneCount on a Matrix group (matrixInfo) sets its N; setMatrixStages its stage count (1 … 4). One undo step each,
+// structural (one recompile). What they keep, so that what the user patched inside survives:
+//   - the Mix and Smear blocks (values, automation, cables), the Guard group, and every stage group that stays — so the
+//     cables between the stage groups and any module cabled in between them stay;
+//   - N: only the INSIDE of each "Mix k" / "Delays k" group is rebuilt (an edit inside one of those is lost);
+//   - more stages: "Delays S", "Mix S + 1" … are added after the last Mix, and every cable that left its main output
+//     leaves the new last Mix instead;
+//   - fewer stages: the stage groups past the new last Mix go with what is inside them and their cables; whatever fed
+//     the first removed Delays is cabled to whatever the removed last Mix fed (a module that sat between two removed
+//     stages stays in the Matrix, uncabled on those sides).
+// When the chain is no longer all there (a stage group, a control or the Guard was deleted), or the same N / stage
+// count is asked again, the WHOLE inside is rebuilt: everything in the Matrix but its Mix and Smear blocks is replaced
+// (the Guard switch keeps its state). The cables on the Matrix's own In and Out always stay. Edit::devices: the new
+// blocks.
+EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uint32_t stages);
 
 }  // namespace pq::doc::ops

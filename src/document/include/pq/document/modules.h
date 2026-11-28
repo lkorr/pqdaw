@@ -54,7 +54,8 @@ enum class ModuleKind : uint8_t {
   Math,                                     // MX.2
   Sampler,                                  // SM.3
   Lanes, Merge, Unpack, Pack,               // FD.2: lane cables
-  Spread                                    // FD.3
+  Spread,                                   // FD.3
+  Matrix                                    // FD.4
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -483,7 +484,8 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //   Logic       and, or, xor, nand, nor, xnor (of A > 0, B > 0), not A (A ≤ 0) — on reals: and = min(A, B) > 0, or =
 //               max(A, B) > 0 (a wire never carries a bool into a block), xor / xnor compare the two truths
 //   Arithmetic  A + B, A − B, A × B, A ÷ B, A mod B, A pow B, average lerp(A, B, ½), |A − B|
-//   Range       min, max, clip A to ±|B|, wrap A into [−|B|, |B|), fold A into [−|B|, |B|]
+//   Range       min, max, clip A to ±|B|, wrap A into [−|B|, |B|), fold A into [−|B|, |B|], FD.4 soft clip A (B unused:
+//               the Matrix's Guard — A inside ±1 exactly as it is, beyond it bent towards ±2: "soft clip" below)
 //   Geometry    atan2(A, B) (the atan2 atom: the angle of (x = B, y = A)), hypot(A, B) = sqrt(A² + B²)
 // NO NaN / INF OUT for finite inputs (an audio module must not blow up a mix):
 //   ÷        |B| < 1e-9 → 0, else A / B (finite while |A / B| fits a float)
@@ -494,6 +496,10 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //   fold     m − |4m·frac((A + m) / 4m) − 2m|: B = 0 → 0
 //   clip     clip(A, −|B|, |B|): B = 0 → 0
 //   atan2    never NaN (the atom); hypot, ×, +, − overflow only where float arithmetic does (|A|, |B| beyond ~1e19)
+//   soft clip  c + d / (1 + |d|), c = clip(A, −1, 1), d = A − c (six atoms, no branch): for |A| ≤ 1 d is 0 and the
+//            result is A bit for bit; beyond, sign(A)·(1 + e / (1 + e)) with e = |A| − 1 — continuous with slope 1 at
+//            ±1 (C1), monotonic, |out| < 2 (= sign(A)·(min(|A|, 1) + e / (1 + e)), e = max(|A| − 1, 0), written without
+//            the sign and the max)
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
 // SCOPES: the panel's "scope" element bound to THREE signals — A's, B's and the Math group's output (slots 0, 1, 2) — is
 // one trace tap (panel.h "Trace taps"): one ring, sample-aligned, so the face triggers and times all three from A.
@@ -520,6 +526,7 @@ struct MathOpInfo {
   // min / max, or / nor / xor / xnor, hypot, not A).
   double bDefault = 0.0;
 };
+inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 std::span<const MathOpInfo> mathOpInfos() noexcept;  // in menu order: by category, then as listed above
 const MathOpInfo* findMathOp(std::string_view key) noexcept;
 const MathOpInfo* mathOpOfCode(double code) noexcept;
@@ -696,6 +703,90 @@ struct SpreadInfo {
   uint32_t lanes = 0, seed = 0;
 };
 std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
+
+// ---- FD.4: the Matrix (docs/plans/FD.md "Design", "FD.4"; SPEC §15 "lanes and the matrix") ---------------------------
+// Lanes in, lanes out, ORTHOGONAL at every setting: what leaves has the energy of what entered, so a feedback loop
+// through it (a cable back through a gain ≤ 1, as for the Delay Tap) never gains energy. A group on a lane cable of N
+// lanes (the group setting kLaneCountSetting; the face's N chip), built of atom and value blocks only:
+//   In → Mix 1 [→ Delays 1 → Mix 2 → … → Delays S−1 → Mix S] → Guard → Out      (S = Stages, kMatrixStagesSetting, 1 … 4)
+// Each of these is a CHILD GROUP, so the opened Matrix shows that chain and a module can be cabled in between two of
+// them. The controls are value blocks of the Matrix group (kMatrixRoleSetting), wired into the stage groups:
+//   Mix     0 … 1 (default 1). A "Mix k" group: θ = Mix · 45°, s = sin θ, c = √(max(1 − s², 0)) — c² + s² = 1 by
+//           construction, whatever the sine kernel's last bits — then log2 N stages of butterflies on `channel` pairs
+//           (i, i + span), span = 1, 2, … N / 2:  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`),
+//           repacked. Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the
+//           signs (every entry ±1 / √N). 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
+//           cost one evaluation per block in which Mix moves (a Control region), or per sample when a cable drives Mix
+//           at audio rate — then the matrix is orthogonal sample by sample. While the KNOB moves, the engine ramps c and
+//           s linearly over the block (schedule.h "Param ramps"): the pair runs along a chord of the unit circle, so the
+//           matrix is a rotation times a gain in [cos(Δθ / 2), 1] — it loses a little for that block and never gains.
+//   Smear   0 … kMatrixSmearMaxSeconds (default 8 ms; shown while Stages > 1). A "Delays k" group (k = 1 … S − 1): one
+//           `delay_allpass` on the lane cable whose time is per lane: matrixStageTime(N, k, lane) · Smear · 2^(k−1) (a
+//           `pack` of N constants — literals — times the control). The allpass read is lossless at any fractional time
+//           (|H| = 1), which a linear or cubic read is not, and a time in seconds cannot be made a whole number of
+//           samples at every sample rate (QUESTIONS Q?-FD.4-b); it reads ≥ 1.5 samples.
+//           THE TIMES (velvet rule): stage k spans Smear · 2^(k−1) (doubling per stage); the span is cut into N equal
+//           cells, each lane gets ONE cell (a permutation of the lanes, another one per stage) and sits at a
+//           pseudo-random point inside it (a fixed hash of N, stage, lane: the same times in every project) — the
+//           placement of velvet noise (one impulse per grid cell at a random position in it), so the N·N paths through
+//           two stages land on distinct, irregular times instead of a comb. Source: the delay feedback matrix of
+//           Schlecht & Habets, "Scattering in Feedback Delay Networks" (arXiv 1912.08888: orthogonal mixing matrices
+//           alternating with per-channel delays stay paraunitary — lossless — for any delays; their dense choice is an
+//           even spacing (0 … N−1)·N^(k−1), their sparse one velvet-like), with the stage span doubling as the plan
+//           asks.
+//   (every stage group has a name plate as its panel, 84 × 28: opened, the Matrix shows them as closed blocks)
+//   Guard   a "Guard" group with its own stepped value block (default on): the Math module's soft clip on every lane,
+//           a `mux` on the literal switch (off: nothing is scheduled). Exactly the identity while |x| ≤ 1; beyond, bounded
+//           by ±kSoftClipBound. The matrix cannot gain; the guard bounds what a patch adds around it (a loop gain > 1).
+// N and Stages are structural: ops::setLaneCount / ops::setMatrixStages (edit_ops.h "FD.4") rebuild what depends on
+// them and keep the stage groups, so cables and modules between the stages stay.
+// A cable that is not N lanes wide (a mono signal broadcasts) is refused at the Matrix's input (lanes.h bound).
+// Face (176 × 90): the name, the N chip, the Mix and Smear knobs, the Stages chip (the views' "stagecount"), Guard.
+enum class MatrixRole : uint8_t { None = 0, Mix, Smear, Guard, MixStage, DelayStage, GuardStage };
+inline constexpr std::string_view kMatrixRoleSetting = "matrixRole", kMatrixStagesSetting = "matrixStages",
+                                  kMatrixStageSetting = "matrixStage";  // a stage group's number (1 …)
+inline constexpr uint32_t kMaxMatrixStages = 4;
+inline constexpr double kMatrixSmearMaxSeconds = 0.05, kMatrixDefaultSmearSeconds = 0.008;
+inline constexpr uint32_t kMatrixStagesElement = 7;  // the Stages chip's panel element id (the N chip: kLaneChipElement)
+MatrixRole matrixRole(const Device& d) noexcept;
+// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
+double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
+// The Mix matrix at `mix` (the butterflies above, in double): out[i] = Σ_j m[i · lanes + j] · in[j]. The tests' reference.
+std::vector<double> matrixMixReference(uint32_t lanes, double mix);
+struct MatrixRoles {
+  DeviceId group, mix, smear;            // the Matrix group, its value blocks
+  DeviceId guardGroup, guard;            // the Guard group and its switch (a value block inside it)
+  std::vector<DeviceId> mixStage;        // "Mix 1" … "Mix S" (groups)
+  std::vector<DeviceId> delayStage;      // "Delays 1" … "Delays S−1" (groups)
+};
+struct MatrixOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the group it sits in, or none
+  std::string name;  // "" = "Matrix"
+  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  uint32_t stages = 1;                 // 1 … kMaxMatrixStages
+  double mix = 1.0;                    // 0 … 1
+  double smearSeconds = kMatrixDefaultSmearSeconds;
+  bool guard = true;
+  bool active = true;
+};
+BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
+// The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
+DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage);
+// … and what is inside it (no group device): "Mix k" reading the Matrix's Mix block `mix`, "Delays `stage`" reading
+// its Smear block `smear`, "Guard" (`guardSwitch`: its switch, a value block made with the rest).
+BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, DeviceId mix);
+BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, uint32_t stage, DeviceId smear);
+BlockSet matrixGuardInside(IdSource& ids, DeviceId stageGroup, bool on, DeviceId* guardSwitch = nullptr);
+Panel matrixPanel(const MatrixRoles& r);
+// The Matrix `group` is (by its settings and role blocks), nullopt: not one. `complete`: every piece of the chain for
+// its stage count was found (Mix, Smear, Mix 1 … S, Delays 1 … S−1, Guard and its switch).
+struct MatrixInfo {
+  MatrixRoles roles;
+  uint32_t lanes = 0, stages = 0;
+  bool complete = false;
+};
+std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).

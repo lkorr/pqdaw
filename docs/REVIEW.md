@@ -2636,3 +2636,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - Look at: whether the ticks and handles read at your usual zoom; the size next to the Delay Tap; whether Min / Max
   as plain 0 … 1 numbers are what you want (a cable into the Tap's Time adds knob travel, not seconds: Q?-FD.3-c),
   or whether the module should have a unit / range choice; whether the seed needs typing.
+## FD.4 · Matrix + Math "Soft Clip" (2026-11-28) (👁)
+- Circuit, Tab, "matrix": a small module for a lane cable (put it between Lanes and Merge). **Mix** 0 keeps the lanes
+  apart, 1 mixes them fully (Hadamard); every setting keeps the energy, so Lanes → Delay Tap → Matrix → VCA → back into
+  the Delay Tap is a reverb-like loop that cannot blow up while the VCA is ≤ 1.
+- **Stages** (chip 1 – 4) adds short per-lane delays between mixes; **Smear** (shown from 2 stages on) is their length.
+  Open the Matrix: the stages are blocks (Mix 1, Delays 1, Mix 2 …, Guard) and you can cable a module between
+  two of them. Changing N or Stages afterwards keeps what you cabled in (Q?-FD.4-a has the exact rule).
+- **Guard** (on by default): a soft clip at the output that does nothing below ±1 and never lets a lane past ±2 — try
+  the loop with the VCA at 1.5. The same curve is a new Math op, **Soft Clip** (under Range in its menu).
+- Goldens: `matrix-face`, `matrix-face-stages3`.
+- Look at: the face's size and layout next to Delay Tap / Lanes; the default Mix 1 and Smear 8 ms; how the stages read
+  when opened; whether Smear should go beyond 50 ms. Known gap: a loop through the Delay Tap still costs per-sample
+  CPU (Q?-FD.4-c) — matters for FD.6.
