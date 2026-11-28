@@ -483,15 +483,16 @@ inline TimeSpan timeSpan(const float* p, bool spl, uint32_t frames, float maxDel
 // non-decreasing in d, so the age at the smallest delay bounds every read. At least 1 (d below 1 after a margin).
 template <Interp K>
 inline uint32_t newestTapAge(float d) noexcept {  // RT-safe
-  const float fl = S1::f0(S1::floor(S1::set(d)));
   if constexpr (K == Interp::Whole) {  // FD.6: its one tap, the nearest whole sample (as delayTap computes it)
     const float n = S1::f0(S1::floor(S1::add(S1::set(d), S1::set(0.5f))));
     return !(n >= 1.0f) ? 1u : n >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(n);
+  } else {
+    const float fl = S1::f0(S1::floor(S1::set(d)));
+    const float age = K == Interp::Linear  ? fl
+                      : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
+                                           : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
+    return !(age >= 1.0f) ? 1u : age >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(age);
   }
-  const float age = K == Interp::Linear  ? fl
-                    : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
-                                         : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
-  return !(age >= 1.0f) ? 1u : age >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(age);
 }
 
 template <Interp K>
