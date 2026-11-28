@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <optional>
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -843,7 +844,25 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
     paramsReported_ = true;
     ctx_->setStatus(lastError());
   }
-  const std::vector<doc::LoweredParam> params = doc::lowerParams(p, true, *devices_);
+  // FD.5: the params of the project AS COMPILED — without the cut wires (WI.2). A cut cable into a control leaves that
+  // control undriven in the patch (its runtime param is the curve's value, not the knob position a driven one reads):
+  // a Spread's cable refused at a Delay Tap's Time must leave the Tap at its own time.
+  doc::Project compiled;
+  const doc::Project* q = &p;
+  {
+    std::lock_guard lock(cutMutex_);
+    if (!cut_.empty()) {
+      doc::WireList rest;
+      for (const doc::Wire& w : doc::wiresOf(p))
+        if (cut_.count(w.id.value) == 0) rest.push_back(w);
+      if (rest.size() != doc::wiresOf(p).size()) {
+        compiled = p;
+        compiled.wires = rest.empty() ? nullptr : std::make_shared<const doc::WireList>(std::move(rest));
+        q = &compiled;
+      }
+    }
+  }
+  const std::vector<doc::LoweredParam> params = doc::lowerParams(*q, true, *devices_);
   drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
   for (const doc::LoweredParam& lp : params)
     if (lp.position) drivenKeys_.insert(lp.key.substr(0, lp.key.size() - doc::kPositionKeySuffix.size()));
@@ -2188,6 +2207,8 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
     any = true;
   }
   std::vector<doc::WireId> ws;
+  // FD.5 (lanes.h laneBlameOuter): the document's lane estimate, made at the first width refusal.
+  std::optional<doc::LaneWidths> widths;
   // FD.2: the failures that name a wire's own edge first (pass 0), then those found by a blamed node's entity (pass 1):
   // a lane cable refused at a mixer's bound keeps that reason, whatever its lanes also upset further on (the sum).
   for (const int pass : {0, 1})
@@ -2209,12 +2230,31 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
           if (e.entity == entity && std::find(ws.begin(), ws.end(), e.wire) == ws.end()) ws.push_back(e.wire);
       if (ws.empty() && doc::findWire(p, doc::WireId{entity}) != nullptr) ws.push_back(doc::WireId{entity});
     }
+    // FD.2: a lane cable's width error in the document's words ("8 lanes into a stereo input: merge the lanes first").
+    const std::string laneWords = doc::laneRefusal(f.message);
+    // FD.5: two lane counts meeting on a cable INSIDE a module are shown on the cable that brought one of them into it
+    // (a 4-lane Spread's cable into a Delay Tap on 8 lanes), where the user sees it with the module closed.
+    std::vector<std::pair<doc::WireId, std::string>> targets;
     for (const doc::WireId w : ws) {
+      std::vector<doc::WireId> outer;
+      if (!laneWords.empty()) {
+        if (!widths) widths = doc::laneWidths(p);
+        outer = doc::laneBlameOuter(p, *widths, w);
+      }
+      if (outer.empty()) {
+        targets.emplace_back(w, laneWords);
+        continue;
+      }
+      for (const doc::WireId o : outer) {
+        std::string words = doc::laneCountRefusal(f.message, widths->of(o));
+        targets.emplace_back(o, words.empty() ? laneWords : std::move(words));
+      }
+    }
+    for (const auto& [w, words] : targets) {
       const doc::Wire* x = doc::findWire(p, w);
       if (x == nullptr || cut.count(w.value) != 0) continue;
       CutWire c;
-      // FD.2: a lane cable's width error in the document's words ("8 lanes into a stereo input: merge the lanes first").
-      c.message = doc::laneRefusal(f.message);
+      c.message = words;
       if (c.message.empty()) c.message = cleaned(f.message);
       c.from = x->fromNoteSource() ? x->noteSource : trackOf(x->from);
       c.to = x->toMixer() ? x->mixer : trackOf(x->to);
@@ -2237,6 +2277,9 @@ void ProjectLink::handWireErrors(const CutSet& cut, std::string status) {
   errors.reserve(cut.size());
   for (const auto& [w, c] : cut) errors.emplace_back(doc::WireId{w}, c.message);
   auto give = [this, errors = std::move(errors), status = std::move(status)]() mutable {
+    // FD.5: the cut set changed: the controls a cut cable drove (or drives again) change between knob position and
+    // value (applyParams reads the project without the cut wires).
+    if (current_ != nullptr) applyParams(*current_, true);
     if (ctx_ == nullptr) return;
     ctx_->setWireErrors(std::move(errors));
     if (!status.empty()) ctx_->setStatus(status);

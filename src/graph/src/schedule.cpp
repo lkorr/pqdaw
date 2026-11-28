@@ -188,6 +188,7 @@ public:
     assignTables();
     assignValues();
     if (!res_.ok()) return std::move(res_);
+    markLiveChannels();
     collectBroadcasts();
     emit();
     if (!res_.ok()) return std::move(res_);
@@ -1476,6 +1477,108 @@ private:
     return o.kind == Operand::Kind::Buffer && !vals_[o.index].pattern ? vals_[o.index].factor : uint16_t{1};
   }
 
+  // ---- live channels (FD.5; schedule.h "Live channels") ----------------------------------------------------
+  // The operand op (n, ch) reads through input i (the channel inputOperand gives it), without reporting: kind None
+  // when nothing computed drives it.
+  Operand readOperand(NodeIndex n, uint32_t i, uint32_t ch) const {
+    const WireIndex w = adj_.driver[P().flatInput(n, i)];
+    if (w == kNone) return {};
+    const PortRef from = P().wire(w).from;
+    const uint32_t fo = P().flatOutput(from.node, from.port);
+    const uint32_t base = outBase_[fo];
+    if (base == kNone) return {};
+    const uint32_t fw = std::max<uint32_t>(1, tp_->types[fo].width);
+    return outOps_[base + std::min(ch, fw - 1)];
+  }
+  bool liveChannel(NodeIndex n, uint32_t ch) const noexcept { return (chLive_[n] >> (ch & 63u) & 1u) != 0; }
+
+  // Which channels of every op node something reads. Op (n, ch) reads channel ch (or the one channel of a mono
+  // value) of each input, and pack / channel are aliases, so channels are independent through element-wise code:
+  // a channel nothing reads — no sink, send, tap, probe or solve block, directly or through other ops — is not
+  // emitted (no op, no state). A node none of whose channels is read is left whole (optimise() removes such nodes;
+  // an unoptimised patch is scheduled as before).
+  void markLiveChannels() {
+    const Patch& p = P();
+    const uint32_t nn = p.nodeCount();
+    chLive_.assign(nn, 0);
+    std::vector<std::pair<NodeIndex, uint16_t>> owner(vals_.size(), {kNone, uint16_t{0}});
+    bool wide = false;
+    for (NodeIndex n = 0; n < nn; ++n) {
+      if (nk_[n] != NK::Op) continue;
+      wide = wide || width_[n] > 1;
+      for (uint32_t o = 0; o < p.node(n).numOutputs; ++o) {
+        const uint32_t fo = p.flatOutput(n, o);
+        if (outBase_[fo] == kNone) continue;
+        const uint32_t ow = std::max<uint32_t>(1, tp_->types[fo].width);
+        for (uint32_t c = 0; c < ow; ++c)
+          if (const Operand& v = outOps_[outBase_[fo] + c]; v.kind == Operand::Kind::Buffer)
+            owner[v.index] = {n, static_cast<uint16_t>(std::min<uint32_t>(c, width_[n] ? width_[n] - 1u : 0u))};
+      }
+    }
+    auto all = [&](NodeIndex n) { return width_[n] >= 64 ? ~uint64_t{0} : (uint64_t{1} << std::max<uint16_t>(1, width_[n])) - 1; };
+    if (!wide) {  // nothing has a second channel: every op is its node
+      for (NodeIndex n = 0; n < nn; ++n)
+        if (nk_[n] == NK::Op) chLive_[n] = all(n);
+      return;
+    }
+    std::vector<std::pair<NodeIndex, uint16_t>> todo;
+    auto mark = [&](const Operand& v) {
+      if (v.kind != Operand::Kind::Buffer) return;
+      const auto [n, c] = owner[v.index];
+      if (n == kNone || liveChannel(n, c)) return;
+      chLive_[n] |= uint64_t{1} << c;
+      todo.emplace_back(n, c);
+    };
+    auto markNode = [&](NodeIndex n) {
+      for (uint32_t c = 0; c < std::max<uint16_t>(1, width_[n]); ++c)
+        if (!liveChannel(n, c)) {
+          chLive_[n] |= uint64_t{1} << c;
+          todo.emplace_back(n, static_cast<uint16_t>(c));
+        }
+    };
+    auto drain = [&] {
+      while (!todo.empty()) {
+        const auto [n, c] = todo.back();
+        todo.pop_back();
+        for (uint32_t i = 0; i < p.node(n).numInputs; ++i) mark(readOperand(n, i, c));
+      }
+    };
+    for (NodeIndex n = 0; n < nn; ++n) {
+      const Node& nd = p.node(n);
+      switch (nk_[n]) {
+        case NK::Sink:
+        case NK::Equation:
+        case NK::Unknown: {  // read by the engine / the solver: every channel of every input
+          uint32_t w = std::max<uint16_t>(1, width_[n]);
+          for (uint32_t i = 0; i < nd.numInputs; ++i) w = std::max<uint32_t>(w, tp_->inputType(n, i).width);
+          for (uint32_t i = 0; i < nd.numInputs; ++i)
+            for (uint32_t c = 0; c < w; ++c) mark(readOperand(n, i, c));
+          break;
+        }
+        case NK::Op:
+          if (bodyOf_[n] != kNone || nd.numOutputs == 0 || reducer_[n] ||
+              (nd.kind == NodeKind::Atom && (atomSignature(nd.atom).has(atom_flags::kSideEffect) ||
+                                             kernelMapping(nd.atom).lowering == Lowering::Engine)))
+            markNode(n);
+          break;
+        default: break;
+      }
+    }
+    for (const ProbePoint& pp : opt_.probes) {
+      if (pp.node == kNone || pp.node >= nn || pp.output >= p.node(pp.node).numOutputs) continue;
+      const uint32_t fo = p.flatOutput(pp.node, pp.output);
+      if (outBase_[fo] == kNone) continue;
+      const uint32_t fw = std::max<uint32_t>(1, tp_->types[fo].width);
+      mark(outOps_[outBase_[fo] + std::min<uint32_t>(pp.channel, fw - 1)]);
+    }
+    drain();
+    for (NodeIndex n = 0; n < nn; ++n)
+      if (nk_[n] == NK::Op && chLive_[n] == 0) {
+        markNode(n);
+        drain();
+      }
+  }
+
   // ---- broadcasts (global audio → voice ops) -------------------------------------------------------------
   bool isPatternLike(const Operand& o) const noexcept {
     switch (o.kind) {
@@ -1512,7 +1615,8 @@ private:
       const Node& nd = P().node(n);
       if (nk_[n] == NK::Op || nk_[n] == NK::Equation) {
         for (uint32_t i = 0; i < nd.numInputs; ++i)
-          for (uint32_t ch = 0; ch < width_[n]; ++ch) need(stage, inputOperand(n, i, ch));
+          for (uint32_t ch = 0; ch < width_[n]; ++ch)
+            if (nk_[n] != NK::Op || liveChannel(n, ch)) need(stage, inputOperand(n, i, ch));
       } else if (nk_[n] == NK::Unknown && driverNode(n, 0) != kNone) {
         for (uint32_t ch = 0; ch < width_[n]; ++ch) need(stage, inputOperand(n, 0, ch));
       }
@@ -1709,6 +1813,7 @@ private:
       for (const KIn& k : kins_)
         if (k.reg != 0) kreads_.push_back(k);
     for (uint32_t ch = 0; ch < width_[n]; ++ch) {
+      if (!liveChannel(n, ch)) continue;  // FD.5: nothing reads this channel (markLiveChannels)
       uint32_t stateIdx = kNone;
       if (info.stateSize > 0) {
         dsp::StateInit init;
@@ -3054,6 +3159,7 @@ private:
   std::unordered_map<uint64_t, uint32_t> constIndex_;
   std::vector<uint32_t> outBase_;
   std::vector<Operand> outOps_;
+  std::vector<uint64_t> chLive_;  // FD.5: per op node, the channels something reads (markLiveChannels)
   std::vector<Val> vals_;
   std::unordered_map<uint32_t, std::vector<Operand>> needs_;
   std::unordered_map<uint32_t, uint8_t> broadcastDone_;

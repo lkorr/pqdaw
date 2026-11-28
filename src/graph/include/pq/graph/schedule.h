@@ -89,6 +89,14 @@
 //    offset; new entries fill holes first-fit, then append. So T1.9's state transfer is a copy of identical ranges
 //    (coalesced into a few memcpys), and an unchanged node's state never moves. When the holes make an arena more
 //    than twice its live size (+ 4 KiB), it is laid out afresh (StateLayout::compacted; transfer by key still works).
+// LIVE CHANNELS (FD.5): a kernel node is emitted as one op per channel, and op (n, ch) reads channel ch of each input
+//    (the one channel of a mono input); pack / channel are aliases. So the channels of a wide signal are independent
+//    through element-wise code, and a channel of a node that nothing reads — no `out`, `export`, send, tap, probe,
+//    reducer or solve block, directly or through other ops, feedback loops included — gets NO op and NO state entry
+//    (the lowering's lane mask, lower.h "Lane mask": the lanes a module does not process are not computed inside it).
+//    The channels that stay keep their index, so their state keeps its (key, channel) and transfers as before. A node
+//    with no channel read at all is emitted whole (optimise() removes those; unoptimised patches schedule as before).
+//    Cost: one worklist pass over (node, channel) pairs, skipped when no op node is wider than one channel.
 //
 // ---- How a backend runs a Schedule (T1.7 interpreter, T1b JIT) -------------------------------------------------
 //   for each stage: if global, run its regions once; if voice, for each active voice group g run its regions with

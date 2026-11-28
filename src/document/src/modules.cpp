@@ -1,4 +1,5 @@
 // GU.4: the built-in modules (group presets): pq/document/modules.h.
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 
 #include <algorithm>
@@ -190,6 +191,14 @@ DevicePtr groupDevice(DeviceId id, DeviceId inGroup, std::string name, bool acti
   g->active = active;
   g->panel = std::make_shared<const Panel>(std::move(panel));
   return g;
+}
+
+// FD.5 (lanes.h kStereoInputSetting): `g` declared a module whose input is a left / right pair (a linked detector).
+DevicePtr stereoInput(DevicePtr g) {
+  auto c = std::make_shared<Device>(*g);
+  c->settings.push_back(DeviceValue{std::string(kStereoInputSetting), 1.0});
+  std::sort(c->settings.begin(), c->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  return c;
 }
 
 PanelElement element(uint32_t id, const char* kind, float x, float y, float w, float h, Binding b) {
@@ -1991,7 +2000,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(button(control(25, "toggle", kScX, 128, 40, 18, eqOn), "EQ"));
   p.elements.push_back(control(26, "number", kScX + 44, 128, 72, 18, eqFreq));
   p.elements.push_back(button(control(27, "toggle", kScX, 152, 116, 18, listen), "Listen"));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p)));
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p))));
 }
 
 // ---- DY.6: the Limiter (modules.h "the Limiter"; docs/plans/DY.md "DY.6") ------------------------------------------
@@ -2087,7 +2096,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(8, kX0, 90, 2 * kCol + 52, lookahead, "Lookahead", "1.5 ms|3 ms|6 ms");
   chips(10, kX0, 120, kCol + 52, link, "Link", "Stereo|L-R");
   chips(12, kX0 + 2 * kCol, 120, 52, truePeak, "True Peak", "Off|On");
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p)));
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p))));
 }
 
 }  // namespace pq::doc

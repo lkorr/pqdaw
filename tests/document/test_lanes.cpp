@@ -377,7 +377,7 @@ TEST_CASE("FD.2 laneWidths: a feedback loop converges; a stereo loop through a p
     CHECK(lw.boundOf(un8) == 8);
     CHECK(lw.boundOf(merge4) == 0);  // its own N
     CHECK(lw.boundOf(eq) == 0);      // it also passes In on (Stereo mode): lanes pass
-    CHECK(lw.boundOf(comp) == 0);
+    CHECK(lw.boundOf(comp) == 2);    // FD.5: its detector links left and right (kStereoInputSetting): refused (it was 0: Q?-FD.2-b)
     CHECK(lw.boundOf(fan4) == 0);    // nothing reaches it
   }
   {  // a stereo cable into a Merge 8 / Unpack 8 with no pack block upstream is bound too (a channel past the second)

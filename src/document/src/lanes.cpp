@@ -17,6 +17,14 @@ uint16_t LaneWidths::of(WireId w) const noexcept {
   const auto it = std::lower_bound(wide.begin(), wide.end(), w, [](const auto& a, WireId b) { return a.first < b; });
   return it != wide.end() && it->first == w ? it->second : uint16_t{0};
 }
+uint16_t LaneWidths::onOf(DeviceId module) const noexcept {
+  const auto it = std::lower_bound(on.begin(), on.end(), module, [](const auto& a, DeviceId b) { return a.first < b; });
+  return it != on.end() && it->first == module ? it->second : uint16_t{0};
+}
+uint32_t laneMaskOff(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kLaneMaskSetting);
+  return v != nullptr && v->value >= 1.0 && v->value <= 4294967295.0 ? static_cast<uint32_t>(v->value) : 0u;
+}
 uint16_t LaneWidths::boundOf(DeviceId group) const noexcept {
   const auto it = std::lower_bound(bound.begin(), bound.end(), group, [](const auto& a, DeviceId b) { return a.first < b; });
   return it != bound.end() && it->first == group ? it->second : uint16_t{0};
@@ -69,6 +77,83 @@ std::string laneRefusal(std::string_view message) {
          (a > 2 ? "set its lane count to " + std::to_string(a) : std::string("fan the signal out first (Lanes), or set its lane count to 2"));
 }
 
+std::string laneCountRefusal(std::string_view message, uint32_t cable) {
+  constexpr std::string_view kHead = "width mismatch: ";
+  const size_t at = message.find(kHead);
+  if (at == std::string_view::npos || cable <= 2) return {};
+  std::string_view s = message.substr(at + kHead.size());
+  size_t used = 0;
+  const uint32_t a = parseWidth(s, used);
+  if (a == 0) return {};
+  s.remove_prefix(used);
+  if (!s.starts_with(" and ")) return {};
+  s.remove_prefix(5);
+  const uint32_t b = parseWidth(s, used);
+  if (b == 0 || (a != cable && b != cable) || a == b) return {};
+  const uint32_t other = a == cable ? b : a;
+  return std::to_string(cable) + " lanes into a module that runs " + (other > 2 ? std::to_string(other) + " lanes" : std::string("a stereo signal")) +
+         ": give both the same lane count (the N chip)";
+}
+
+std::vector<WireId> laneBlameOuter(const Project& p, const LaneWidths& widths, WireId inner) {
+  std::vector<WireId> found;
+  const uint16_t width = widths.of(inner);
+  const Wire* x = findWire(p, inner);
+  if (width == 0 || x == nullptr || x->fromNoteSource() || x->fromMixerOut() || !x->from.valid() || !x->to.valid()) return found;
+  const DeviceLoc from = findDevice(p, x->from), to = findDevice(p, x->to);
+  if (from.device == nullptr || to.device == nullptr || from.track != to.track) return found;
+  const std::vector<DevicePtr>& devices = from.track->devices;
+  auto parentOf = [&](DeviceId d) {
+    for (const DevicePtr& q : devices)
+      if (q->id == d) return q->group;
+    return DeviceId{};
+  };
+  // The innermost group holding both ends: a wire out of a group's In terminal or into its Out terminal is inside it.
+  auto homeOf = [&](DeviceId d, bool terminal) { return terminal ? d : parentOf(d); };
+  const DeviceId a = homeOf(x->from, isGroupDevice(*from.device) && x->port == kGroupInPort);
+  const DeviceId b = homeOf(x->to, isGroupDevice(*to.device) && x->param == kGroupOutPort);
+  DeviceId group;
+  for (DeviceId g = a; g.valid() && !group.valid(); g = parentOf(g))
+    for (DeviceId h = b; h.valid(); h = parentOf(h))
+      if (g == h) {
+        group = g;
+        break;
+      }
+  if (!group.valid()) return found;
+  auto inside = [&](DeviceId d) { return d.valid() && d != group && groupContains(devices, group, d); };
+  // Back along the cables of that width.
+  const WireList& wires = wiresOf(p);
+  std::vector<DeviceId> todo, seen;
+  auto push = [&](DeviceId d) {
+    if (std::find(seen.begin(), seen.end(), d) != seen.end()) return;
+    seen.push_back(d);
+    todo.push_back(d);
+  };
+  auto crossing = [&](const Wire& w) {
+    if (std::find(found.begin(), found.end(), w.id) == found.end()) found.push_back(w.id);
+  };
+  // Through the group's In terminal: the cables into its main input.
+  auto throughIn = [&] {
+    for (const Wire& o : wires)
+      if (o.to == group && o.param != kGroupOutPort && widths.of(o.id) == width) crossing(o);
+  };
+  if (x->from == group && x->port == kGroupInPort) throughIn();
+  else push(x->from);
+  constexpr size_t kDepth = 256;
+  for (size_t at = 0; at < todo.size() && at < kDepth; ++at) {
+    const DeviceId d = todo[at];
+    for (const Wire& w : wires) {
+      if (w.to != d || w.id == inner || widths.of(w.id) != width) continue;
+      if (w.fromNoteSource() || w.fromMixerOut() || !w.from.valid()) continue;
+      if (w.from == group && w.port == kGroupInPort) throughIn();
+      else if (w.from != group && !inside(w.from)) crossing(w);
+      else if (w.from != group) push(w.from);
+    }
+  }
+  std::sort(found.begin(), found.end());
+  return found;
+}
+
 namespace {
 
 enum class Rule : uint8_t { Join, Pack, Group, Fixed };
@@ -82,6 +167,8 @@ struct Dev {
   uint16_t takes = 0;
   DeviceId id;
   bool control = false;  // a value block: the wires into it drive its control (lower.h "Lane cables": the rule below)
+  bool atom = false;     // an atom block that joins what reaches it (FD.5: a lane mask applies)
+  bool stereoIn = false; // a group declaring its input a stereo pair (kStereoInputSetting)
   uint32_t track = 0;    // its track's id
   uint16_t in = 1, out = 1;  // Group: what reaches its main input / its Out terminal; the others: `out`
   uint32_t firstWire = 0, wireCount = 0;  // into `into`: the wires into it
@@ -120,6 +207,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       x.track = t.id.value;
       if (isGroupDevice(d)) {
         x.rule = Rule::Group;
+        if (const DeviceValue* v = d.setting(kStereoInputSetting)) x.stereoIn = v->value >= 0.5;
       } else if (isAtomDevice(d)) {
         const std::string_view atom = atomDeviceName(d);
         if (atom == "pack") {
@@ -127,6 +215,8 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         } else if (atom == "channel") {
           x.rule = Rule::Fixed;  // (1)
           x.takes = static_cast<uint16_t>(channelIndex(d) + 1);
+        } else {
+          x.atom = true;
         }
       } else if (isValueDevice(d)) {
         x.rule = Rule::Join;
@@ -306,7 +396,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     takesIn[k] = 0;  // (a cycle of groups feeding each other's main input from their In: any width)
     uint16_t n = 0;
     bool all = true, anyOut = false;
-    for (uint32_t j = outBegin[k]; j < outBegin[k + 1] && all; ++j) {
+    for (uint32_t j = outBegin[k]; j < outBegin[k + 1]; ++j) {
       const Wire& w = wires[outOf[j]];
       if (w.port != kGroupInPort) continue;
       const uint32_t t = to[outOf[j]];
@@ -324,8 +414,17 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     if (g.rule != Rule::Group || !g.active || g.in <= graph::kWidthMono) continue;
     const uint16_t n = groupTakes(groupTakes, k, 0);
     if (n != 0 && g.in != n) result.bound.emplace_back(g.id, n);
+    // FD.5: its input is a left / right pair by declaration: stereo only.
+    else if (n == 0 && g.stereoIn && g.in > graph::kWidthStereo) result.bound.emplace_back(g.id, graph::kWidthStereo);
   }
   std::sort(result.bound.begin(), result.bound.end());
+  // FD.5: the modules on a lane cable (a bound group refuses its cable: none).
+  for (const Dev& d : devs) {
+    if (!d.active || d.out <= graph::kWidthStereo) continue;
+    if (d.rule == Rule::Group ? d.in == d.out && result.boundOf(d.id) == 0 : d.rule == Rule::Join && d.atom)
+      result.on.emplace_back(d.id, d.out);
+  }
+  std::sort(result.on.begin(), result.on.end());
   return result;
 }
 
