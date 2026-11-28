@@ -174,19 +174,24 @@ const pq::graph::ParamDecl* rootParam(const LoweredProject& low, const std::stri
 }
 std::string valueParamName(DeviceId d) { return "d" + std::to_string(d.value) + "__" + std::string(kValueParam); }
 
-// The loop sub-blocks of every unit of the project as compiled.
-std::vector<uint32_t> loopSubs(const Doc& d) {
+// The loop sub-blocks of every unit of the project as compiled (`asked`: per loop, the delay lines that bound it while
+// it runs, FD.1b; `runtimeBounds` false: on compile-time bounds only, FD.1's schedule).
+std::vector<uint32_t> loopSubs(const Doc& d, std::vector<uint32_t>* asked = nullptr, bool runtimeBounds = true) {
   const LoweredProject low = d.lowered();
   pq::engine::ProjectCompileOptions co;
   co.sampleRate = 48000.0;
   co.maxBlockFrames = 1024;
+  co.runtimeLoopBounds = runtimeBounds;
   pq::engine::ProjectCompiler compiler(co);
   auto build = compiler.build(low.graph);
   REQUIRE_MESSAGE(build.ok(), (build.ok() ? std::string() : build.error().message));
   std::vector<uint32_t> subs;
   for (uint32_t u = 0; u < compiler.numUnits(); ++u)
     for (const pq::graph::Region& r : compiler.unit(u).schedule->regions)
-      if (r.kind == pq::graph::RegionKind::Loop) subs.push_back(r.subBlock);
+      if (r.kind == pq::graph::RegionKind::Loop) {
+        subs.push_back(r.subBlock);
+        if (asked) asked->push_back(r.numBounds);
+      }
   return subs;
 }
 
@@ -529,7 +534,7 @@ TEST_CASE("FD.3 ranged value blocks: Min and Max lower with their curves' ranges
 
 TEST_CASE("FD.3 schedule: a delay loop on a lane cable with Spread times runs in sub-blocks of the Spread's floor") {
   // Lanes 8 → (+) → delay(time ← Spread) → Merge 8, the delay's output × 0.5 back into the sum.
-  auto build = [](double floorSeconds, std::vector<uint32_t>& subs) {
+  auto build = [](double floorSeconds, std::vector<uint32_t>& subs, std::vector<uint32_t>* asked = nullptr, bool runtimeBounds = true) {
     Doc d;
     IdSource local;
     LaneModuleOptions lo;
@@ -564,16 +569,26 @@ TEST_CASE("FD.3 schedule: a delay loop on a lane cable with Spread times runs in
       CAPTURE(s.id.value);
       CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Delayed));
     }
-    subs = loopSubs(d);
+    if (asked) asked->clear();
+    subs = loopSubs(d, asked, runtimeBounds);
   };
-  std::vector<uint32_t> subs;
-  build(0.01, subs);
+  std::vector<uint32_t> subs, asked;
+  build(0.01, subs, &asked);
   // Every lane's time is lerp(Min, Max, t_i), t_i a constant in [0, 1]: at least the smaller floor, 10 ms = 480 frames,
-  // less lerp's rounding allowance (0.5 s · 2^-20 = 0.023 frames): a linear read's newest tap is frame 479.
+  // less lerp's rounding allowance (0.5 s · 2^-20 = 0.023 frames): a linear read's newest tap is frame 479. A
+  // compile-time bound: nothing is asked while it runs.
   REQUIRE(subs.size() == 1);
   CHECK(subs.front() == 479);
-  // With a floor of 0 (the default curves: Min may be 0) there is no bound: per sample.
-  build(0.0, subs);
+  CHECK(asked == std::vector<uint32_t>{0});
+  // With a floor of 0 (the default curves: Min may be 0) there is no compile-time bound: per sample on those alone
+  // (FD.1's schedule) …
+  build(0.0, subs, &asked, false);
   REQUIRE(subs.size() == 1);
   CHECK(subs.front() == 1);
+  CHECK(asked == std::vector<uint32_t>{0});
+  // … and (FD.1b) a loop that asks its 8 delay lines for their tap age while it runs, with no compile-time cap.
+  build(0.0, subs, &asked);
+  REQUIRE(subs.size() == 1);
+  CHECK(subs.front() == (1u << 20));
+  CHECK(asked == std::vector<uint32_t>{8});
 }
