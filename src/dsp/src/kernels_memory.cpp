@@ -479,11 +479,15 @@ inline TimeSpan timeSpan(const float* p, bool spl, uint32_t frames, float maxDel
 }
 
 // The age, in frames, of the newest tap delayTap<K> reads at the (clamped) delay d: linear ⌊d⌋; cubic ⌊d⌋ − 1 from 2
-// samples and ⌊d⌋ = 1 below (its linear read); allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋. Each is
+// samples and ⌊d⌋ = 1 below (its linear read); allpass ⌊d⌋ − 1 when the fraction is below 0.5, else ⌊d⌋; whole ⌊d + 0.5⌋. Each is
 // non-decreasing in d, so the age at the smallest delay bounds every read. At least 1 (d below 1 after a margin).
 template <Interp K>
 inline uint32_t newestTapAge(float d) noexcept {  // RT-safe
   const float fl = S1::f0(S1::floor(S1::set(d)));
+  if constexpr (K == Interp::Whole) {  // FD.6: its one tap, the nearest whole sample (as delayTap computes it)
+    const float n = S1::f0(S1::floor(S1::add(S1::set(d), S1::set(0.5f))));
+    return !(n >= 1.0f) ? 1u : n >= 1073741824.0f ? (1u << 30) : static_cast<uint32_t>(n);
+  }
   const float age = K == Interp::Linear  ? fl
                     : K == Interp::Cubic ? (d < 2.0f ? fl : fl - 1.0f)
                                          : (S1::f0(S1::sub(S1::set(d), S1::set(fl))) < 0.5f ? fl - 1.0f : fl);
@@ -609,6 +613,7 @@ DelayAgeFn findMemoryDelayAge(Atom readKernel) noexcept {
     case Atom::DelayReadLinear: return &delayAge<Interp::Linear>;
     case Atom::DelayReadCubic: return &delayAge<Interp::Cubic>;
     case Atom::DelayReadAllpass: return &delayAge<Interp::Allpass>;
+    case Atom::DelayReadWhole: return &delayAge<Interp::Whole>;
     case Atom::DelayReadFade: return &delayFadeAge;
     default: return nullptr;
   }

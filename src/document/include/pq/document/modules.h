@@ -813,7 +813,8 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group);
 //   The two `max` are what gives the loop its SUB-BLOCK: whatever drives Size or Mod (a knob, automation, a cable), the
 //   Tank's newest tap is at least kReverbTimeFloor old, so the scheduler (graph/value_range.h, schedule.h "Loop") cuts
 //   the loop there and runs it in sub-blocks of ⌊kReverbTimeFloor · sr⌋ − 1 frames (383 at 48 kHz) with the Matrix's
-//   stage delays, the shelf and the gains fused inside. (The Delay Tap has no such floor: QUESTIONS Q?-FD.1-a.)
+//   stage delays, the shelf and the gains fused inside. (The Delay Tap has no compile-time floor: its loop runs on run-time
+//   bounds, schedule.h "Run-time bounds", FD.1b.)
 // DECAY (seconds, T60) and DAMP, at param rate: a lane's round trip is t_i plus the loop Matrix's stage delay, on
 //   average s = the preset's loop Smear · the mean stage fraction + (N + 1) / 2 samples (a constant of the patch), so
 //   a_i = −3 ln 10 · (t_i + s) / Decay,  gain_i = e^(a_i) = 10^(−3 (t_i + s) / Decay)   (−60 dB after Decay seconds),
