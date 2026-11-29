@@ -2766,3 +2766,18 @@ Per display (how it was drawn → what was wrong → what changed):
   Set Pitch takes `61` or `61 +12c`. The hover readout shows the key, its name and what the track's note input plays.
 - Golden `tests/views/golden/pianoroll-midi.png`. Look at: does it read as a normal piano roll? Are the detune ticks
   (C4 +35 ¢, B3 −25 ¢) visible but quiet? Is the Mode row in the clip box in the right place?
+
+## FD.12 · Spread column: a live per-knob range (👁, 2026-11-29)
+- Left of every module on a lane cable, a column of cells hitched to its page: **Spread** (a fan: the tool), **Even**,
+  **Random**, **Scatter** (the shape), **Clear** (×) and, while Random, **Re-roll** (a circular arrow).
+- Click Spread (it lights): dragging one of the module's knobs now sets that control's RANGE around All instead of its
+  value — up widens, down narrows; **Ctrl**-drag moves only the end nearest the pointer (not Alt: Alt-drag pans the
+  canvas). One undo step per drag. Esc or Spread again: back to normal knob drags.
+- The knob draws the range as an arc band just outside its track and every lane as a tick; on a lane page the band is
+  faint and the hand sits on that lane; an off lane is a hollow dot. Turning All moves the whole range.
+- The shape cells change the last spread control's shape (and what the next spread gets); Re-roll gives Random new
+  places; Clear removes the last control's spread, Shift-Clear every control's.
+- Goldens: new `tests/views/golden/lane-spread-all.png` (Random spread, tool on, master page), `lane-spread-lane.png`
+  (lane 6's page); re-recorded `lane-tabs-all.png`, `lane-tabs-lane.png`, `lane-mask-dots.png`, `lanes-cable.png`
+  (the column appears; on the VCA dial the lane ticks are now the value colour, as on knobs). Look at: is the column
+  too tall beside short modules (it hangs below a Delay Tap)? is the band distinct enough from the dial's own ring?

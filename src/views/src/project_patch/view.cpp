@@ -1300,6 +1300,74 @@ bool ProjectPatchView::setLaneMask(doc::DeviceId module, uint32_t off) {
   return apply(doc::ops::setLaneMask(*ctx_.doc(), module, off), "Lane Mask");
 }
 
+// ---- FD.12: the spread column (project_patch_view.h "SPREAD COLUMN") ------------------------------------------------
+
+namespace {
+// The spread tool of `module` as it is (a fresh one, off, when the tool is another module's or none).
+ViewContext::LaneSpreadTool toolOf(const ViewContext& ctx, doc::DeviceId module) {
+  if (const std::optional<ViewContext::LaneSpreadTool> t = ctx.laneSpreadTool(); t && t->module == module) return *t;
+  ViewContext::LaneSpreadTool t;
+  t.module = module;
+  return t;
+}
+// The tool's last control, while it is still one of the module's controls (and, `withSpread`, has a spread).
+const doc::Device* lastControl(const doc::Project& p, const ViewContext::LaneSpreadTool& t, bool withSpread) {
+  if (!t.last.valid()) return nullptr;
+  for (const doc::Device* d : doc::laneTabBlocks(p, t.module))
+    if (d->id == t.last) return !withSpread || doc::laneSpread(*d).on ? d : nullptr;
+  return nullptr;
+}
+}  // namespace
+
+void ProjectPatchView::toggleSpreadTool(doc::DeviceId module) {
+  ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
+  t.on = !t.on;
+  ctx_.setLaneSpreadTool(t);
+  ctx_.setStatus(t.on ? "Spread: drag a knob of the module to set its range around All (Ctrl: one end; Esc: done)" : "");
+}
+
+bool ProjectPatchView::setSpreadShape(doc::DeviceId module, doc::SpreadShape shape) {
+  const doc::Project* p = ctx_.doc().get();
+  if (p == nullptr) return false;
+  ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
+  bool ok = true;
+  if (const doc::Device* d = lastControl(*p, t, true); d != nullptr && doc::laneSpread(*d).shape != shape) {
+    doc::ops::LaneSpreadChange c;
+    c.shape = shape;
+    if (shape == doc::SpreadShape::Random) c.seed = t.seed;
+    ok = apply(doc::ops::setLaneSpread(*p, d->id, c), "Spread Shape");
+  }
+  t.shape = shape;
+  ctx_.setLaneSpreadTool(t);
+  return ok;
+}
+
+bool ProjectPatchView::rerollSpread(doc::DeviceId module) {
+  const doc::Project* p = ctx_.doc().get();
+  if (p == nullptr) return false;
+  ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
+  const doc::Device* d = lastControl(*p, t, true);
+  const uint32_t next = doc::spreadNextSeed(d != nullptr ? doc::laneSpread(*d).seed : t.seed);
+  bool ok = true;
+  if (d != nullptr) {
+    doc::ops::LaneSpreadChange c;
+    c.shape = doc::SpreadShape::Random;
+    c.seed = next;
+    ok = apply(doc::ops::setLaneSpread(*p, d->id, c), "Re-roll Spread");
+  }
+  t.seed = next;
+  ctx_.setLaneSpreadTool(t);
+  return ok;
+}
+
+bool ProjectPatchView::clearSpread(doc::DeviceId module, bool every) {
+  const doc::Project* p = ctx_.doc().get();
+  if (p == nullptr) return false;
+  const ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
+  const doc::Device* d = every ? nullptr : lastControl(*p, t, true);
+  return apply(doc::ops::clearLaneSpread(*p, module, d != nullptr ? d->id : doc::DeviceId{}), "Clear Spread");
+}
+
 ui::Menu* ProjectPatchView::openLaneTabMenu(doc::DeviceId module, uint32_t lane, Vec2 at) {
   const doc::Project* p = ctx_.doc().get();
   if (p == nullptr) return nullptr;

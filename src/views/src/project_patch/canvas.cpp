@@ -10,6 +10,7 @@
 #include "../common/paint.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/ui/theme.h"
 #include "internal.h"
 #include "pq/ui/lines.h"
@@ -515,6 +516,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   const uint8_t layer = paintLayer();  // TX.drag-grow: the pass's layer (0 the scene, 1 lifted, ≥ 2 shifted)
   const bool liftPass = layer != 0;
   auto mine = [&](const Node& n) { return liftLayerOf(static_cast<uint32_t>(&n - pp.nodes.data())) == layer; };
+  // FD.12: the spread columns beside the front pages (over the cables that end on the module's left edge).
+  if (level == Lod::Near) paintSpreadColumns(ctx);
   // TX.groups: a closed group's miniature of its contents (its boxes and wires in the block's body, under the title).
   for (const Node& n : pp.nodes) {
     if (!n.group || n.groupOpen || n.mini.empty() || !mine(n) || n.folded) continue;
@@ -963,6 +966,139 @@ bool ProjectCanvas::laneTabPointer(const ui::PointerEvent& e) {
   return true;
 }
 
+// ---- FD.12: the spread column (project_patch_view.h "SPREAD COLUMN") -------------------------------------------------
+
+bool ProjectCanvas::spreadButtonRect(uint32_t node, SpreadButton button, Rect& out) const {
+  Rect page;
+  if (!lanePageRect(node, page)) return false;
+  const Node& n = view_.patch().nodes[node];
+  if (button == SpreadButton::Reroll && spreadShapeShown(n.device) != doc::SpreadShape::Random) return false;
+  const float us = tree() ? tree()->scale() : 1.0f;
+  const float cell = laneTabCell(deviceScale(), us), gap = std::max(1.0f, std::round(us));
+  // Hitched to the page's left edge from its top; Clear and Re-roll a little apart from the tool and the shapes.
+  const uint32_t i = static_cast<uint32_t>(button);
+  const float y0 = page.y0 + cell * static_cast<float>(i) + (i >= static_cast<uint32_t>(SpreadButton::Clear) ? 3.0f * gap : 0.0f);
+  out = Rect{page.x0 - cell - gap, y0, page.x0 - gap, y0 + cell};
+  return true;
+}
+
+ProjectCanvas::SpreadHit ProjectCanvas::spreadButtonAt(Vec2 d) const {
+  const ProjectPatch& pp = view_.patch();
+  if (!scene() || lod() != Lod::Near) return {};
+  auto in = [&](const Rect& r) { return d.x >= r.x0 && d.x < r.x1 && d.y >= r.y0 && d.y < r.y1; };
+  for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
+    if (pp.nodes[i].maskLanes == 0) continue;
+    Rect r;
+    for (uint32_t b = 0; b < kSpreadButtons; ++b)
+      if (spreadButtonRect(i, static_cast<SpreadButton>(b), r) && in(r)) return {i, static_cast<SpreadButton>(b)};
+  }
+  return {};
+}
+
+doc::SpreadShape ProjectCanvas::spreadShapeShown(doc::DeviceId module) const {
+  const std::optional<ViewContext::LaneSpreadTool> t = view_.context().laneSpreadTool();
+  if (!t || t->module != module) return doc::SpreadShape::Even;
+  if (t->last.valid())
+    if (const doc::Project* p = view_.context().doc().get())
+      if (const doc::Device* d = doc::findDevice(*p, t->last).device)
+        if (const doc::LaneSpread sp = doc::laneSpread(*d); sp.on) return sp.shape;
+  return t->shape;
+}
+
+void ProjectCanvas::paintSpreadColumns(ui::PaintContext& ctx) {
+  const ui::Theme& th = *ctx.res.theme;
+  const ProjectPatch& pp = view_.patch();
+  const ui::IRect clip = ui::intersect(ctx.clip, rect());
+  const float us = ctx.scale.factor;
+  const uint8_t layer = paintLayer();
+  const float lw = std::max(1.0f, std::round(us));
+  const float radius = std::round(3.0f * us);
+  const Rgba page = ui::lerp(th.surface.panel, th.surface.raised, 0.3f);
+  const Rgba edge = ui::lerp(th.surface.raised, th.circuit.symbolText, 0.25f);
+  const Rgba back = ui::lerp(page, th.circuit.background, 0.45f);
+  const Rgba accent = th.circuit.wireAudio;
+  const doc::Project* doc = view_.context().doc().get();
+  const std::optional<ViewContext::LaneSpreadTool> tool = view_.context().laneSpreadTool();
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    Rect first;
+    if (!spreadButtonRect(i, SpreadButton::Tool, first)) continue;
+    const Rect whole{first.x0 - 2.0f, first.y0 - 2.0f, first.x1 + 2.0f, first.y0 + (first.y1 - first.y0) * 7.0f};
+    if (!overlaps(whole, clip)) continue;
+    const bool on = tool && tool->on && tool->module == n.device;
+    const doc::SpreadShape shape = spreadShapeShown(n.device);
+    const bool any = doc != nullptr && doc::moduleHasSpread(*doc, n.device);
+    for (uint32_t b = 0; b < kSpreadButtons; ++b) {
+      const SpreadButton button = static_cast<SpreadButton>(b);
+      Rect r;
+      if (!spreadButtonRect(i, button, r)) continue;
+      const bool lit = (button == SpreadButton::Tool && on) ||
+                       (button >= SpreadButton::Even && button <= SpreadButton::Scatter &&
+                        static_cast<uint32_t>(shape) == b - static_cast<uint32_t>(SpreadButton::Even));
+      const bool dim = button == SpreadButton::Clear && !any;
+      const Rect cellR{r.x0 + lw, r.y0 + lw, r.x1 - lw, r.y1 - lw};
+      Rgba fill = lit ? page : back;
+      if (button == SpreadButton::Tool && on) fill = ui::lerp(page, accent, 0.35f);
+      ctx.dl.addRoundedRectFilled({cellR.x0, cellR.y0 + lw, cellR.x1 + lw, cellR.y1 + 2.0f * lw}, radius, ui::rgba(0, 0, 0, 40));
+      ctx.dl.addRoundedRectFilled(cellR, radius, fill);
+      ctx.dl.addRoundedRectStroke(cellR, radius, lit ? th.text.primary : ui::mulAlpha(edge, 0.7f), lw);
+      // The glyph, in the cell's middle 60 %.
+      const Rgba ink = dim ? ui::mulAlpha(th.circuit.pinText, 0.45f) : lit ? th.circuit.symbolText : th.circuit.pinText;
+      const float cx = (cellR.x0 + cellR.x1) * 0.5f, cy = (cellR.y0 + cellR.y1) * 0.5f;
+      const float h = (cellR.x1 - cellR.x0) * 0.3f, dot = std::max(1.2f, std::round(1.4f * us));
+      auto seg = [&](Vec2 a, Vec2 c) {
+        const Vec2 pts[] = {a, c};
+        ui::strokePolyline(ctx.dl, pts, ink, 1.2f * us);
+      };
+      auto dots = [&](const float (&x)[4], const float (&y)[4]) {
+        for (int k = 0; k < 4; ++k) ctx.dl.addCircleFilled({cx + x[k] * h, cy + y[k] * h}, dot, button == SpreadButton::Tool ? ink : (lit ? accent : ink));
+      };
+      switch (button) {
+        case SpreadButton::Tool:  // a fan: one point spread to a range
+          for (const float x : {-1.0f, 0.0f, 1.0f}) seg({cx, cy + h}, {cx + x * h, cy - h * 0.7f});
+          ctx.dl.addHLine(cx - h, cx + h, cy - h * 0.85f, on ? accent : ink, 1.2f * us);
+          break;
+        case SpreadButton::Even: dots({-1.0f, -0.333f, 0.333f, 1.0f}, {0.0f, 0.0f, 0.0f, 0.0f}); break;
+        case SpreadButton::Random: dots({-0.9f, -0.15f, 0.25f, 0.95f}, {0.45f, -0.6f, 0.7f, -0.2f}); break;
+        case SpreadButton::Scatter: dots({-0.85f, -0.45f, 0.3f, 0.75f}, {0.0f, 0.0f, 0.0f, 0.0f}); break;
+        case SpreadButton::Clear:
+          seg({cx - h * 0.7f, cy - h * 0.7f}, {cx + h * 0.7f, cy + h * 0.7f});
+          seg({cx - h * 0.7f, cy + h * 0.7f}, {cx + h * 0.7f, cy - h * 0.7f});
+          break;
+        case SpreadButton::Reroll: {  // a circular arrow
+          constexpr float kPi = 3.14159265f;
+          ctx.dl.addArcStroke({cx, cy}, h * 0.8f, -0.4f * kPi, 1.3f * kPi, ink, 1.2f * us);
+          const Vec2 tip{cx + h * 0.8f * std::cos(-0.4f * kPi), cy + h * 0.8f * std::sin(-0.4f * kPi)};
+          ctx.dl.addTriangleFilled({tip.x - h * 0.45f, tip.y - h * 0.15f}, {tip.x + h * 0.3f, tip.y - h * 0.45f}, {tip.x + h * 0.1f, tip.y + h * 0.35f}, ink);
+          break;
+        }
+      }
+    }
+  }
+}
+
+// FD.12: a left press on a cell of the spread column (Shift on Clear: every control of the module).
+bool ProjectCanvas::spreadColumnPointer(const ui::PointerEvent& e) {
+  ProjectPatchView& v = view_;
+  if (e.type != ui::PointerType::Down || drag_ != Drag::None || e.button != ui::PointerButton::Left || v.embedded()) return false;
+  const SpreadHit h = spreadButtonAt(e.pos);
+  if (!h.valid()) return false;
+  if (tree()) tree()->setFocus(this);
+  swallowUp_ = true;
+  const doc::DeviceId module = v.patch().nodes[h.node].device;
+  switch (h.button) {
+    case SpreadButton::Tool: v.toggleSpreadTool(module); break;
+    case SpreadButton::Even: (void)v.setSpreadShape(module, doc::SpreadShape::Even); break;
+    case SpreadButton::Random: (void)v.setSpreadShape(module, doc::SpreadShape::Random); break;
+    case SpreadButton::Scatter: (void)v.setSpreadShape(module, doc::SpreadShape::Scatter); break;
+    case SpreadButton::Clear: (void)v.clearSpread(module, (e.mods & ui::mod::kShift) != 0); break;
+    case SpreadButton::Reroll: (void)v.rerollSpread(module); break;
+  }
+  markDirty();
+  return true;
+}
+
 void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
@@ -1119,6 +1255,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   }
   // FD.5 / FD.11: the lane tabs over a module on a lane cable (outside its block: before everything a block takes).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && laneTabPointer(e)) return true;
+  if (drag_ == Drag::None && e.type == ui::PointerType::Down && spreadColumnPointer(e)) return true;  // FD.12
   // FD.10: a left press on empty canvas (no block, no face, no cable; a band's lane counts as empty) ends the lane tab:
   // the controls show All again. The press goes on to whatever it does there.
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && v.context().laneTab() &&
@@ -2447,6 +2584,12 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     view_.fitAll();
     return true;
   }
+  // FD.12: Esc leaves the spread tool first, then the lane page.
+  if (const std::optional<ViewContext::LaneSpreadTool> t = view_.context().laneSpreadTool();
+      mods == ui::mod::kNone && e.key == ui::key::kEscape && t && t->on) {
+    view_.toggleSpreadTool(t->module);
+    return true;
+  }
   if (mods == ui::mod::kNone && e.key == ui::key::kEscape && view_.context().laneTab()) {  // FD.10: back to All first
     view_.context().setLaneTab(std::nullopt);
     return true;
@@ -3488,6 +3631,22 @@ ui::InfoText ProjectCanvas::info() const {
             "S-drag scales the block (0.05x to 3x; Shift: steps of 25 %); everything on it in proportion, the blocks after it "
             "make room. S + double-click (or Reset Size in its menu) gives it its own size. On an opened group's frame: the "
             "group and everything in it. Esc cancels the drag."};
+  }
+  if (const SpreadHit sh = drag_ == Drag::None ? spreadButtonAt(pointer_) : SpreadHit{}; sh.valid()) {  // FD.12
+    switch (sh.button) {
+      case SpreadButton::Tool:
+        return {"Spread",
+                "While lit, a drag on one of the module's knobs sets that control's SPREAD instead of its value: a range "
+                "around All over which the lanes are placed (up: wider, down: narrower; Ctrl: only the end nearest the "
+                "pointer; Shift: fine). The range moves with All. Click again or Esc: done."};
+      case SpreadButton::Even: return {"Even", "The lanes evenly from the range's low end to its high end."};
+      case SpreadButton::Random: return {"Random", "Each lane at a random place in the range (the same each time: Re-roll for others)."};
+      case SpreadButton::Scatter:
+        return {"Scatter", "The lanes in order through the range, kept off simple ratios of each other (for delay times)."};
+      case SpreadButton::Clear:
+        return {"Clear spread", "Removes the spread of the control last spread (none: of every control). Shift: of every control of the module."};
+      case SpreadButton::Reroll: return {"Re-roll", "Random places again (the next seed)."};
+    }
   }
   if (const LaneTabHit dot = drag_ == Drag::None ? laneTabAt(pointer_) : LaneTabHit{}; dot.valid()) {  // FD.5, FD.10, FD.11
     const Node& n = view_.patch().nodes[dot.node];

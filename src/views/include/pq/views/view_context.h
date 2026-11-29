@@ -459,6 +459,36 @@ public:
     notify(view_change::kLaneTab);
   }
   uint64_t laneTabSerial() const noexcept { return laneTabSerial_; }
+  // FD.12 (docs/plans/FD.md "FD.12"; pq/document/lanes.h "Lane tabs"): the SPREAD TOOL — a module on a lane cable whose
+  // Spread column is in use. While `on`, a drag on a knob of that module (its closed face, its panel window, the Device
+  // view's panel) sets that control's spread range instead of its value (PanelTarget::spreadTool). `last`: the control
+  // (value block) last spread with it — what the column's shape buttons, re-roll and Clear act on; `shape` / `seed`:
+  // what a new spread gets. One for the whole view (the column of another module moves it); goes with its module. View
+  // state: not saved, not undoable; notifies kLaneTab and moves laneTabSerial (the panel targets compare it).
+  struct LaneSpreadTool {
+    doc::DeviceId module;
+    bool on = false;
+    doc::DeviceId last;
+    doc::SpreadShape shape = doc::SpreadShape::Even;
+    uint32_t seed = 1;  // (doc::kLaneSpreadSeed)
+    friend bool operator==(const LaneSpreadTool&, const LaneSpreadTool&) = default;
+  };
+  std::optional<LaneSpreadTool> laneSpreadTool() const noexcept { return spreadTool_; }
+  void setLaneSpreadTool(std::optional<LaneSpreadTool> t) {
+    if (t == spreadTool_) return;
+    spreadTool_ = t;
+    ++laneTabSerial_;
+    notify(view_change::kLaneTab);
+  }
+  bool spreadToolOn(doc::DeviceId module) const noexcept { return spreadTool_ && spreadTool_->on && spreadTool_->module == module; }
+  // FD.12: the module whose lanes block `block`'s control has and their count N (doc::laneTabsOwner over the document's
+  // lane-width estimate, made once per document snapshot and only when asked); N 0: none.
+  struct LaneOwner {
+    doc::DeviceId module;
+    uint16_t lanes = 0;
+    uint32_t off = 0;  // the module's lanes that are off (doc::laneMaskOn: bits below N)
+  };
+  LaneOwner laneOwner(doc::DeviceId block) const;
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }
@@ -973,6 +1003,9 @@ private:
   bool notePreviewOn_ = true;                   // AP.7
   std::optional<LaneTab> laneTab_;              // FD.10
   uint64_t laneTabSerial_ = 0;
+  std::optional<LaneSpreadTool> spreadTool_;    // FD.12
+  struct LaneOwners;                            // FD.12: laneOwner's estimate, per snapshot
+  mutable std::shared_ptr<LaneOwners> owners_;
   std::unique_ptr<Library> library_;      // T5.10
   SamplePreloader preload_;
   TonePort* tone_ = nullptr;

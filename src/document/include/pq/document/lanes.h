@@ -41,6 +41,7 @@ namespace pq::doc {
 
 struct Project;
 struct Device;
+enum class SpreadShape : uint8_t;  // modules.h (FD.3)
 
 struct LaneWidths {
   // The wires estimated wider than stereo with their width, sorted by wire id.
@@ -128,40 +129,72 @@ constexpr uint32_t laneMaskOn(uint32_t off, uint32_t lanes) noexcept {
   return lanes >= kMaxMaskLanes ? off : off & ((uint32_t{1} << lanes) - 1u);
 }
 
-// ---- Lane tabs (FD.10 / FD.11; docs/plans/FD.md "FD.11"; lower.h "Lane tabs"; edit_ops.h "FD.10") ------------------
-// A control of a module on a lane cable is one value — "All", the MASTER PAGE — plus optional per-lane OFFSETS: a value
-// block (the controls of every module are value blocks) stores lane i's offset from All, in normalised knob space
-// (−1 … 1), as the param kValueParam + "__l" + i ("value__l3"; laneParamName) beside its `value`, in Device::params
-// like any param (saved, pasted, undone with it). Lane i plays
+// ---- Lane tabs (FD.10 / FD.11 / FD.12; docs/plans/FD.md "FD.11", "FD.12"; lower.h "Lane tabs"; edit_ops.h "FD.10") --
+// A control of a module on a lane cable is one value — "All", the MASTER PAGE — plus optional per-lane OFFSETS and an
+// optional LIVE SPREAD: a value block (the controls of every module are value blocks) stores, beside its `value`, in
+// Device::params like any param (saved, pasted, undone, carried by presets with it):
+//   value__l<i>     lane i's own offset from All, in normalised knob space (−1 … 1; laneParamName)
+//   value__sp_lo    the spread's low end, an offset from All (−1 … 1; laneSpreadParamName)   } the spread is ON while
+//   value__sp_hi    its high end (−1 … 1; lo ≤ hi)                                          } either is stored
+//   value__sp_shape its shape, SpreadShape (Even / Random / Scatter: 0 … 2; none: Even)
+//   value__sp_seed  its seed, Random only (0 … kSpreadMaxSeed; none: kLaneSpreadSeed)
+// Lane i of N plays
 //     lane i = clamp01(All + spread i + offset i)      (knob position; then the control's curve, as All)
-// — spread i is FD.12's (0 until then). No offset: the lane is All. Editing All moves every lane by the same amount
-// (also under automation and macros); the clamp is at evaluation only, so All pushed to an edge and back gives the
-// lanes' shape back. Only a value block's `value` has lanes, and only lanes below kMaxLaneTabs; a lane at or above the
-// cable's N is ignored by the lowering (ops::setLaneCount drops those when N shrinks). Whether a block has lanes at all
-// is decided by its MODULE: the block itself, or the innermost group holding it, on a lane cable (LaneWidths::on) —
-// laneTabsWidth.
+//     spread i = lo + (hi − lo) · t i                  t i: the Spread module's fractions (modules.h spreadFraction)
+// — no spread: spread i = 0; no offset: offset i = 0. Editing All moves every lane and the whole range by the same
+// amount (also under automation and macros); the clamp is at evaluation only, so All pushed to an edge and back gives
+// the lanes' shape back. Only a value block's `value` has lanes, and only lanes below kMaxLaneTabs; a lane at or above
+// the cable's N is ignored by the lowering (ops::setLaneCount drops those offsets when N shrinks; a spread has no
+// per-lane state: its t i follow N). Whether a block has lanes at all is decided by its MODULE: the block itself, or
+// the innermost group holding it, on a lane cable (LaneWidths::on) — laneTabsWidth.
 inline constexpr std::string_view kLaneParamSeparator = "__l";
 inline constexpr uint32_t kMaxLaneTabs = 16;
 // "value__l3" for ("value", 3).
 std::string laneParamName(std::string_view param, uint32_t lane);
 // Whether `name` is a lane offset's param (then `base` and `lane` are its parts; lane < kMaxLaneTabs).
 bool parseLaneParam(std::string_view name, std::string_view& base, uint32_t& lane) noexcept;
-// `name` without a lane suffix (itself when it has none).
+// FD.12: the spread's params.
+enum class LaneSpreadPart : uint8_t { Lo = 0, Hi, Shape, Seed };
+inline constexpr uint32_t kLaneSpreadSeed = 1;  // a spread's seed when none is stored (the Spread module's first)
+// "value__sp_lo" … for ("value", part).
+std::string laneSpreadParamName(std::string_view param, LaneSpreadPart part);
+// Whether `name` is a spread's param (then `base` and `part` are its parts).
+bool parseLaneSpreadParam(std::string_view name, std::string_view& base, LaneSpreadPart& part) noexcept;
+// `name` without a lane offset's or a spread's suffix (itself when it has none).
 std::string_view laneParamBase(std::string_view name) noexcept;
 // The lanes of `d` that have an offset (bit i: lane i), any param.
 uint32_t laneOffsetMask(const Device& d) noexcept;
 // Lane `lane`'s offset of value block `d` (0: none).
 double laneOffset(const Device& d, uint32_t lane);
-// Lane `lane`'s knob position for All at `all`: clamp01(all + its offset).
-double lanePosition(const Device& d, uint32_t lane, double all);
+// FD.12: value block `d`'s spread (on: lo or hi stored; else lo = hi = 0).
+struct LaneSpread {
+  bool on = false;
+  double lo = 0.0, hi = 0.0;
+  SpreadShape shape{};  // (Even)
+  uint32_t seed = kLaneSpreadSeed;
+  // spread i on a cable of `lanes` lanes (0 when off, or for an N the Spread module has no fractions for).
+  double at(uint32_t lane, uint32_t lanes) const noexcept;
+};
+LaneSpread laneSpread(const Device& d) noexcept;
+// Lane `lane`'s knob position for All at `all` on a cable of `lanes` lanes: clamp01(all + spread + its offset).
+double lanePosition(const Device& d, uint32_t lane, double all, uint32_t lanes);
 // The lane count N the controls of block `d` (on track list `list`, its own track's blocks) have tabs for: the N of
 // `d` itself when it is on a lane cable (widths.on), else of the innermost group holding it that is; 0: none.
 uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<std::shared_ptr<const Device>>& list, const Device& d);
+// The same walk, with the module it found (`d` itself or that group; invalid with N 0): whose lane mask and tabs the
+// control's lanes are.
+struct LaneTabsOwner {
+  DeviceId module;
+  uint16_t lanes = 0;
+};
+LaneTabsOwner laneTabsOwner(const LaneWidths& widths, const std::vector<std::shared_ptr<const Device>>& list, const Device& d);
 // The value blocks whose controls belong to module `module` (lane tabs): the module itself when it is a value block,
 // else every value block inside it at any depth; in list order. Empty: not found.
 std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module);
 // The lanes (bit i: lane i) for which some control of `module` has an offset (the tabs' "own values" mark).
 uint32_t moduleLaneOffsets(const Project& p, DeviceId module);
+// FD.12: whether some control of `module` has a spread (the Spread column's Clear).
+bool moduleHasSpread(const Project& p, DeviceId module);
 
 // FD.5 (Q?-FD.3-c): where a width refusal INSIDE a module is shown. The compiler cuts the cable on which two lane counts
 // meet; when that cable lies inside a group (both its ends are the group's blocks) the user sees nothing on the closed

@@ -196,10 +196,29 @@ public:
   // selected); nullopt: All (the master page). The document's target reads and edits the lane's position then (its
   // offset from All); the response displays draw that lane's channel.
   virtual std::optional<uint32_t> laneShown() const { return std::nullopt; }
-  // FD.11: on the master page (laneShown() none), the knob positions of control `b`'s lanes that differ from All (its
-  // lane offsets: lanes.h "Lane tabs"), at most `cap` of them into `out`; their count. A knob draws them as ticks on
-  // its arc. 0: none (no lanes, a lane page, a ghost pass).
-  virtual uint32_t laneTicks(const doc::Binding& /*b*/, float* /*out*/, uint32_t /*cap*/) const { return 0; }
+  // FD.11 / FD.12: the LANE TICKS a knob draws on its arc — the knob positions of control `b`'s lanes (lanes.h "Lane
+  // tabs": clamp01(All + spread + offset)), at most `cap` of them into `out`; their count. With a spread: every lane, on
+  // the master page and on a lane page (that lane `shown`); without one: on the master page the lanes whose offset
+  // moves them off All, on a lane page none. A lane that is off (the module's lane mask) is `off` (a hollow tick). 0:
+  // none (no lanes, a ghost pass).
+  struct LaneTick {
+    float position = 0.0f;
+    bool off = false, shown = false;
+  };
+  virtual uint32_t laneTicks(const doc::Binding& /*b*/, LaneTick* /*out*/, uint32_t /*cap*/) const { return 0; }
+  // FD.12 (ViewContext::laneSpreadTool; docs/plans/FD.md "FD.12"): control `b`'s SPREAD on its face — All's knob
+  // position and the range's ends as knob positions (All + lo, All + hi; not clamped) — and whether a lane page shows
+  // (the band is faint there); nullopt: none (no spread, no lanes, a ghost pass).
+  struct SpreadBand {
+    double all = 0.0, lo = 0.0, hi = 0.0;
+    bool lanePage = false;
+  };
+  virtual std::optional<SpreadBand> spreadBand(const doc::Binding& /*b*/) const { return std::nullopt; }
+  // Whether the SPREAD TOOL is on for `b`'s module: a drag on the knob sets its range (setSpread) instead of its value.
+  virtual bool spreadTool(const doc::Binding& /*b*/) const { return false; }
+  // Inside a gesture (begin … end: one undo step): the spread's ends `lo` / `hi` (offsets from All; a new spread gets
+  // the tool's shape and seed). Outside one: one step of its own.
+  virtual void setSpread(const doc::Binding& /*b*/, double /*lo*/, double /*hi*/) {}
 
 private:
   doc::DeviceId selected_;

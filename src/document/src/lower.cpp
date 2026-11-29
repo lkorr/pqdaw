@@ -23,6 +23,7 @@
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
+#include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/panel.h"
 #include "pq/document/pitch_resolve.h"
@@ -1634,18 +1635,21 @@ LaneMask laneMaskOf(const Callees* lib, const LDev& d) noexcept {
   return {lanes, on};
 }
 
-// FD.10 (lower.h "Lane tabs"; lanes.h "Lane tabs"): the lane overrides lowered device `d` plays — its module's lane
-// count N and, per lane below N that has one, its override (lane order). lanes 0: none — not a value block, no override,
-// not on a lane cable (its module: lanes.h laneTabsWidth), a literal (lower.h "Structural value blocks": the value is
-// the patch's, one for all lanes), switched off or lowered in another patch.
+// FD.10 (lower.h "Lane tabs"; lanes.h "Lane tabs"): the lane offsets lowered device `d` plays — its module's lane
+// count N and, per lane below N that has one, its offset (lane order) — and (FD.12) its spread. lanes 0: none — not a
+// value block, no offset and no spread, not on a lane cable (its module: lanes.h laneTabsWidth), a literal (lower.h
+// "Structural value blocks": the value is the patch's, one for all lanes), switched off or lowered in another patch.
 struct LaneTabs {
   uint32_t lanes = 0;
   std::vector<std::pair<uint32_t, const DeviceValue*>> over;
+  LaneSpread spread;  // FD.12 (on: its ends are runtime params)
 };
 LaneTabs laneTabsOf(const Callees* lib, const Plan* pl, const LDev& d) {
   if (lib == nullptr || lib->cables == nullptr || lib->cables->lanes.on.empty() || d.device == nullptr || d.callee == nullptr ||
-      d.bypass || d.remote || !isValueDevice(*d.device) || laneOffsetMask(*d.device) == 0)
+      d.bypass || d.remote || !isValueDevice(*d.device))
     return {};
+  const LaneSpread spread = laneSpread(*d.device);
+  if (laneOffsetMask(*d.device) == 0 && !spread.on) return {};
   if (pl != nullptr && pl->isLiteral(d.device->id)) return {};
   const DeviceLoc l = findDevice(lib->cables->q, d.device->id);
   if (l.device == nullptr) return {};
@@ -1654,7 +1658,8 @@ LaneTabs laneTabsOf(const Callees* lib, const Plan* pl, const LDev& d) {
   LaneTabs t;
   for (uint32_t lane = 0; lane < n; ++lane)
     if (const DeviceValue* v = d.device->param(laneParamName(kValueParam, lane))) t.over.emplace_back(lane, v);
-  if (!t.over.empty()) t.lanes = n;
+  t.spread = spread;
+  if (!t.over.empty() || spread.on) t.lanes = n;
   return t;
 }
 
@@ -2514,6 +2519,14 @@ struct Build {
   PortRef sourceX = kPending;
   PortRef c0() { return ir.konst(0.0, kC0); }
   PortRef c1() { return ir.konst(1.0, kC1); }
+  // FD.12 (lower.h "Lane tabs"): the packs of a spread's fractions made in this patch (shared by every control with the
+  // same shape, seed and N: the literal pool is per track).
+  struct SpreadPack {
+    SpreadShape shape;
+    uint32_t seed, lanes;
+    PortRef pack;
+  };
+  std::vector<SpreadPack> spreadPacks;
   PortRef time() { return ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime); }
   const Track* track = nullptr;  // the track whose patch this is; null: none
   std::vector<LoweredProject::MetaResource>* resources = nullptr;  // TX.spectrum: the analysis taps' slots
@@ -2611,10 +2624,13 @@ void maskDevice(Build& b, uint32_t k) {
   b.maskOut[k] = PortRef{pack, 0};
   b.maskPass.push_back(std::move(pass));
 }
-// FD.11 (lower.h "Lane tabs"): `all` — a value block's knob position (param rate, 0 … 1) — as N lanes:
-// clip(all + pack(offset 0, …, offset N − 1), 0, 1), a lane with an offset its own root param d<id>__value__l<i>
-// (declared −1 … 1), any other lane 0. All broadcasts over the pack; the add and the clip run once per block on N
-// lanes. Nodes from the literal pool (stateless).
+// FD.11 / FD.12 (lower.h "Lane tabs"): `all` — a value block's knob position (param rate, 0 … 1) — as N lanes:
+//     clip(all + lerp(lo, hi, pack(t 0, …, t N − 1)) + pack(offset 0, …, offset N − 1), 0, 1)
+// the spread's term only with a spread (lo / hi its root params d<id>__value__sp_lo / _hi, declared −1 … 1; t i the
+// Spread module's fractions as constants, one pack per shape, seed and N shared by every control of the patch), the
+// offsets' only with an offset (a lane with one its own root param d<id>__value__l<i>, declared −1 … 1, any other 0).
+// All broadcasts over the packs; the lerp, the adds and the clip run once per block on N lanes. Nodes from the literal
+// pool (stateless).
 PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   graph::Patch& p = b.ir.patch();
   graph::ParamDecl decl;
@@ -2622,22 +2638,51 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   decl.hasRange = true;
   decl.rangeMin = graph::Constant::real(-1.0);
   decl.rangeMax = graph::Constant::real(1.0);
-  const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
   const std::string prefix = "d" + std::to_string(device.value) + "__";
-  size_t j = 0;
-  for (uint32_t lane = 0; lane < t.lanes; ++lane) {
-    PortRef src = b.c0();
-    if (j < t.over.size() && t.over[j].first == lane) {
-      src = b.ir.pooledParam(prefix + laneParamName(kValueParam, lane), decl);
-      ++j;
+  PortRef sum = all;
+  if (t.spread.on) {  // FD.12: the spread — lo + (hi − lo) · t i
+    const uint32_t seed = t.spread.shape == SpreadShape::Random ? t.spread.seed : 0u;  // (only Random reads it)
+    PortRef frac{graph::kNone, 0};
+    for (const Build::SpreadPack& sp : b.spreadPacks)
+      if (sp.shape == t.spread.shape && sp.seed == seed && sp.lanes == t.lanes) frac = sp.pack;
+    if (frac.node == graph::kNone) {
+      const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
+      for (uint32_t lane = 0; lane < t.lanes; ++lane) {
+        const float f = spreadFraction(t.spread.shape, t.lanes, seed, lane);
+        p.connect(f == 0.0f ? b.c0() : f == 1.0f ? b.c1() : b.ir.literal(static_cast<double>(f)), PortRef{pack, static_cast<uint16_t>(lane)});
+      }
+      frac = PortRef{pack, 0};
+      b.spreadPacks.push_back(Build::SpreadPack{t.spread.shape, seed, t.lanes, frac});
     }
-    p.connect(src, PortRef{pack, static_cast<uint16_t>(lane)});
+    const PortRef lo = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), decl);
+    const PortRef hi = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), decl);
+    const NodeIndex lerp = b.ir.pooled("lerp", 0);
+    p.connect(lo, PortRef{lerp, 0});
+    p.connect(hi, PortRef{lerp, 1});
+    p.connect(frac, PortRef{lerp, 2});
+    const NodeIndex add = b.ir.pooled("add", 0);
+    p.connect(sum, PortRef{add, 0});
+    p.connect(PortRef{lerp, 0}, PortRef{add, 1});
+    sum = PortRef{add, 0};
   }
-  const NodeIndex add = b.ir.pooled("add", 0);
-  p.connect(all, PortRef{add, 0});
-  p.connect(PortRef{pack, 0}, PortRef{add, 1});
+  if (!t.over.empty()) {
+    const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
+    size_t j = 0;
+    for (uint32_t lane = 0; lane < t.lanes; ++lane) {
+      PortRef src = b.c0();
+      if (j < t.over.size() && t.over[j].first == lane) {
+        src = b.ir.pooledParam(prefix + laneParamName(kValueParam, lane), decl);
+        ++j;
+      }
+      p.connect(src, PortRef{pack, static_cast<uint16_t>(lane)});
+    }
+    const NodeIndex add = b.ir.pooled("add", 0);
+    p.connect(sum, PortRef{add, 0});
+    p.connect(PortRef{pack, 0}, PortRef{add, 1});
+    sum = PortRef{add, 0};
+  }
   const NodeIndex clip = b.ir.pooled("clip", 0);
-  p.connect(PortRef{add, 0}, PortRef{clip, 0});
+  p.connect(sum, PortRef{clip, 0});
   p.connect(b.c0(), PortRef{clip, 1});
   p.connect(b.c1(), PortRef{clip, 2});
   return PortRef{clip, 0};
@@ -3989,11 +4034,15 @@ void addParams(const Plan& pl, uint32_t index, const AudibilityMap& aud, std::ve
         out.push_back(LoweredParam{"dev" + dev + ":" + name + (driven ? std::string(kPositionKeySuffix) : std::string()), index,
                                    "d" + dev + "__" + name, static_cast<float>(value), ParamRef::device(d.device->id, name),
                                    driven});
-        // FD.11: each lane offset its own runtime param (a position offset, −1 … 1).
-        for (const auto& over : tabs.over) {
-          const std::string ln = laneParamName(kValueParam, over.first);
+        // FD.11: each lane offset its own runtime param (a position offset, −1 … 1). FD.12: so is each end of a spread.
+        auto offsetParam = [&](const std::string& ln, double v) {
           out.push_back(LoweredParam{"dev" + dev + ":" + ln + std::string(kPositionKeySuffix), index, "d" + dev + "__" + ln,
-                                     static_cast<float>(over.second->value), ParamRef::device(d.device->id, ln), true});
+                                     static_cast<float>(v), ParamRef::device(d.device->id, ln), true});
+        };
+        for (const auto& over : tabs.over) offsetParam(laneParamName(kValueParam, over.first), over.second->value);
+        if (tabs.spread.on) {
+          offsetParam(laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), tabs.spread.lo);
+          offsetParam(laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), tabs.spread.hi);
         }
       }
     }

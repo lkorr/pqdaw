@@ -3010,28 +3010,27 @@ std::string_view spreadShapeName(SpreadShape s) noexcept {
   return {};
 }
 
+float spreadFraction(SpreadShape shape, uint32_t lanes, uint32_t seed, uint32_t i) noexcept {
+  if (!laneCountValid(lanes) || i >= lanes) return 0.0f;
+  switch (shape) {
+    case SpreadShape::Even: return static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1));
+    case SpreadShape::Random:
+      // 24 bits of a hash of (seed, lane): k / 2^24, exact in a float, in [0, 1).
+      return static_cast<float>(mix64((static_cast<uint64_t>(seed) << 32) | i) >> 40) * (1.0f / 16777216.0f);
+    case SpreadShape::Scatter:
+      return lanes == 2   ? kScatter2[i]
+             : lanes == 4 ? kScatter4[i]
+             : lanes == 8 ? kScatter8[i]
+                          : kScatter16[i];
+  }
+  return 0.0f;
+}
+
 std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed) {
   std::vector<float> t;
   if (!laneCountValid(lanes)) return t;
   t.reserve(lanes);
-  switch (shape) {
-    case SpreadShape::Even:
-      for (uint32_t i = 0; i < lanes; ++i) t.push_back(static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1)));
-      break;
-    case SpreadShape::Random:
-      // 24 bits of a hash of (seed, lane): k / 2^24, exact in a float, in [0, 1).
-      for (uint32_t i = 0; i < lanes; ++i)
-        t.push_back(static_cast<float>(mix64((static_cast<uint64_t>(seed) << 32) | i) >> 40) * (1.0f / 16777216.0f));
-      break;
-    case SpreadShape::Scatter: {
-      const std::span<const float> table = lanes == 2   ? std::span<const float>(kScatter2)
-                                           : lanes == 4 ? std::span<const float>(kScatter4)
-                                           : lanes == 8 ? std::span<const float>(kScatter8)
-                                                        : std::span<const float>(kScatter16);
-      t.assign(table.begin(), table.end());
-      break;
-    }
-  }
+  for (uint32_t i = 0; i < lanes; ++i) t.push_back(spreadFraction(shape, lanes, seed, i));
   return t;
 }
 

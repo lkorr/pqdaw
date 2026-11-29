@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "pq/document/commands.h"
+#include "pq/document/lanes.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
@@ -257,6 +258,12 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   if (laneTab_ && (e.kind == doc::StoreEventKind::Reset ||
                    (e.changes.structural() && (e.after == nullptr || doc::findDevice(*e.after, laneTab_->module).device == nullptr)))) {
     laneTab_.reset();
+    ++laneTabSerial_;
+  }
+  // FD.12: so does the spread tool.
+  if (spreadTool_ && (e.kind == doc::StoreEventKind::Reset ||
+                      (e.changes.structural() && (e.after == nullptr || doc::findDevice(*e.after, spreadTool_->module).device == nullptr)))) {
+    spreadTool_.reset();
     ++laneTabSerial_;
   }
   if (e.kind == doc::StoreEventKind::Reset || !(e.before->loop == e.after->loop)) syncLoop();
@@ -1654,6 +1661,29 @@ void ViewContext::registerGlobalActions() {
         if (dialogs_) dialogs_->chooseFolder([this](std::string folder) { (void)relinkMissingSamples(folder); });
       },
       [this] { return dialogs_ != nullptr && !missing_.empty(); });
+}
+
+}  // namespace pq::views
+
+// ---- FD.12: the lane owner of a control (view_context.h "SPREAD TOOL") ---------------------------------------------
+
+namespace pq::views {
+
+struct ViewContext::LaneOwners {
+  doc::Snapshot of;
+  doc::LaneWidths widths;
+};
+
+ViewContext::LaneOwner ViewContext::laneOwner(doc::DeviceId block) const {
+  const doc::Snapshot s = doc();
+  if (s == nullptr) return {};
+  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
+  const doc::DeviceLoc l = doc::findDevice(*s, block);
+  if (l.device == nullptr) return {};
+  const doc::LaneTabsOwner o = doc::laneTabsOwner(owners_->widths, l.list(), *l.device);
+  if (o.lanes == 0) return {};
+  const doc::Device* m = doc::findDevice(*s, o.module).device;
+  return {o.module, o.lanes, m != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*m), o.lanes) : 0u};
 }
 
 }  // namespace pq::views

@@ -149,8 +149,9 @@ public:
     const doc::Device& d = *r.device;
     switch (r.how) {
       case How::Param:
-        // FD.11: on a lane's page the lane's own position (All + its offset, clamped: lanes.h "Lane tabs").
-        if (lane_ && lanes(b, d)) return doc::lanePosition(d, *lane_, devices::storedPosition(r.param, d));
+        // FD.11 / FD.12: on a lane's page the lane's own position (All + its spread + its offset, clamped: lanes.h
+        // "Lane tabs").
+        if (lane_ && lanes(b, d)) return doc::lanePosition(d, *lane_, devices::storedPosition(r.param, d), spreadLanes(d));
         if (const Mapped* m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(*ctx_.doc(), m->block, 0), 0.0, 1.0);
         return devices::storedPosition(r.param, d);
       case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
@@ -462,19 +463,60 @@ public:
   uint64_t modulationSerial() override { return ctx_.liveModulation().refresh(); }
   bool modulationLive() const override { return ctx_.liveModulation().live(); }
   const doc::Project* project() const override { return ctx_.doc().get(); }  // DY.2
-  uint32_t laneTicks(const doc::Binding& b, float* out, uint32_t cap) const override {  // FD.11
-    if (lane_) return 0;
+  uint32_t laneTicks(const doc::Binding& b, LaneTick* out, uint32_t cap) const override {  // FD.11 / FD.12
+    sync();
     const Resolved& r = resolved(b);
     if (!r.info.valid || r.how != How::Param || r.device == nullptr || !lanes(b, *r.device) || mapped(b) != nullptr) return 0;
     const doc::Device& d = *r.device;
+    const doc::LaneSpread sp = doc::laneSpread(d);
     const uint32_t mask = doc::laneOffsetMask(d);
-    if (mask == 0) return 0;
+    if (!sp.on && (mask == 0 || lane_)) return 0;  // (FD.11: offsets alone tick on the master page only)
+    const ViewContext::LaneOwner o = ctx_.laneOwner(b.device);
+    if (o.lanes == 0) return 0;
     const double all = devices::storedPosition(r.param, d);
     uint32_t n = 0;
-    for (uint32_t i = 0; i < doc::kMaxLaneTabs && n < cap; ++i)
-      if ((mask >> i & 1u) != 0)
-        if (const double v = doc::lanePosition(d, i, all); v != all) out[n++] = static_cast<float>(v);
+    for (uint32_t i = 0; i < std::min<uint32_t>(o.lanes, doc::kMaxLaneTabs) && n < cap; ++i) {
+      if (!sp.on && (mask >> i & 1u) == 0) continue;
+      const double v = std::clamp(all + sp.at(i, o.lanes) + doc::laneOffset(d, i), 0.0, 1.0);
+      if (!sp.on && v == all) continue;
+      out[n++] = LaneTick{static_cast<float>(v), (o.off >> i & 1u) != 0, lane_ && *lane_ == i};
+    }
     return n;
+  }
+  std::optional<SpreadBand> spreadBand(const doc::Binding& b) const override {  // FD.12
+    sync();
+    const Resolved& r = resolved(b);
+    if (!r.info.valid || r.how != How::Param || r.device == nullptr || !lanes(b, *r.device) || mapped(b) != nullptr) return std::nullopt;
+    const doc::LaneSpread sp = doc::laneSpread(*r.device);
+    if (!sp.on || ctx_.laneOwner(b.device).lanes == 0) return std::nullopt;
+    const double all = devices::storedPosition(r.param, *r.device);
+    return SpreadBand{all, all + sp.lo, all + sp.hi, lane_.has_value()};
+  }
+  bool spreadTool(const doc::Binding& b) const override {  // FD.12
+    sync();
+    if (!spreadOn_) return false;
+    const Resolved& r = resolved(b);
+    return r.info.valid && r.how == How::Param && r.device != nullptr && lanes(b, *r.device) && mapped(b) == nullptr;
+  }
+  void setSpread(const doc::Binding& b, double lo, double hi) override {  // FD.12
+    if (!spreadTool(b) || ctx_.doc() == nullptr) return;
+    const std::optional<ViewContext::LaneSpreadTool> tool = ctx_.laneSpreadTool();
+    doc::ops::LaneSpreadChange c;
+    c.lo = lo;
+    c.hi = hi;
+    if (tool && !doc::laneSpread(*resolved(b).device).on) {  // a new spread: the tool's shape and seed
+      c.shape = tool->shape;
+      c.seed = tool->seed;
+    }
+    const bool own = !inGesture_;
+    if (own) begin(b, "Spread");
+    dispatch(doc::ops::setLaneSpread(*ctx_.doc(), b.device, c));
+    if (tool && tool->last != b.device) {  // the control the column's shape, re-roll and Clear act on now
+      ViewContext::LaneSpreadTool t = *tool;
+      t.last = b.device;
+      ctx_.setLaneSpreadTool(t);
+    }
+    if (own) end();
   }
   std::optional<uint32_t> laneShown() const override {  // FD.10
     sync();
@@ -601,19 +643,22 @@ private:
     }
     laneSerial_ = tabs;
     // FD.10: the selected lane applies when its module is this panel's group or holds it (a value block's knob, a band
-    // inside an EQ).
-    lane_.reset();
-    if (const std::optional<ViewContext::LaneTab> t = ctx_.laneTab()) {
+    // inside an EQ). FD.12: so does the spread tool.
+    auto holds = [&](doc::DeviceId module) {
       const doc::Device* d = device(group_);
       for (uint32_t depth = 0; d != nullptr && depth <= doc::kMaxGroupDepth; ++depth) {
-        if (d->id == t->module) {
-          lane_ = t->lane;
-          break;
-        }
+        if (d->id == module) return true;
         d = d->group.valid() ? device(d->group) : nullptr;
       }
-    }
+      return false;
+    };
+    lane_.reset();
+    if (const std::optional<ViewContext::LaneTab> t = ctx_.laneTab(); t && holds(t->module)) lane_ = t->lane;
+    const std::optional<ViewContext::LaneSpreadTool> tool = ctx_.laneSpreadTool();
+    spreadOn_ = tool && tool->on && holds(tool->module);
   }
+  // FD.12: the lane count a spread of `d` is placed over (0 without a spread: lanePosition then needs none).
+  uint32_t spreadLanes(const doc::Device& d) const { return doc::laneSpread(d).on ? ctx_.laneOwner(d.id).lanes : 0u; }
   // FD.10: whether control `b` of `d` has lanes (a value block's `value`).
   static bool lanes(const doc::Binding& b, const doc::Device& d) noexcept {
     return b.kind == doc::BindingKind::Control && b.meta.empty() && b.name == doc::kValueParam && doc::isValueDevice(d);
@@ -815,6 +860,7 @@ private:
   mutable uint64_t rev_ = 0;
   mutable uint64_t laneSerial_ = ~uint64_t{0};  // FD.10: ViewContext::laneTabSerial at the last sync
   mutable std::optional<uint32_t> lane_;        // the lane this panel shows (none: All)
+  mutable bool spreadOn_ = false;               // FD.12: the spread tool is on for this panel's module
   mutable std::unordered_map<uint32_t, const doc::DevicePtr*> devs_;  // into the held snapshot's list
   mutable uint64_t generation_ = 0;
   mutable const std::vector<doc::DevicePtr>* list_ = nullptr;

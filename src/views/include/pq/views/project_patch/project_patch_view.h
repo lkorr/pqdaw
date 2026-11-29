@@ -295,6 +295,24 @@ public:
     bool valid() const noexcept { return node != graph::kNone; }
   };
   LaneTabHit laneTabAt(ui::Vec2 device) const;
+  // FD.12 (docs/plans/FD.md "FD.12"): the SPREAD COLUMN — a narrow column of cells hitched to the left edge of the
+  // front page (the same cell size as the tabs), from its top down: SPREAD (the tool: ViewContext::laneSpreadTool — while
+  // it is lit a drag on one of the module's knobs sets that control's range instead of its value), EVEN, RANDOM,
+  // SCATTER (the shape: of the control last spread, else of the next spread; one undo step when it changes a spread),
+  // CLEAR (the spread of the control last spread — none: of every control; Shift: of every control of the module; one
+  // undo step) and, while the shape is Random, RE-ROLL (the next seed; one undo step). A click on Spread again or Esc
+  // leaves the tool. `button`'s cell (device px); false: no such cell (no tabs, Re-roll while not Random).
+  enum class SpreadButton : uint8_t { Tool = 0, Even, Random, Scatter, Clear, Reroll };
+  static constexpr uint32_t kSpreadButtons = 6;
+  bool spreadButtonRect(uint32_t node, SpreadButton button, ui::Rect& out) const;
+  struct SpreadHit {
+    uint32_t node = graph::kNone;
+    SpreadButton button = SpreadButton::Tool;
+    bool valid() const noexcept { return node != graph::kNone; }
+  };
+  SpreadHit spreadButtonAt(ui::Vec2 device) const;
+  // The shape the column shows lit for module `module`: its tool's last control's (with a spread), else the tool's.
+  doc::SpreadShape spreadShapeShown(doc::DeviceId module) const;
   // FD.11: the selected lane tab changed (ViewContext::laneTab): the front page of its module (or the one it left)
   // flips in.
   void startPageFlip();
@@ -470,6 +488,9 @@ private:
   // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
   bool laneTabPointer(const ui::PointerEvent& e);
   void paintLaneTabs(ui::PaintContext& ctx);
+  // FD.12: a press on a cell of the spread column; its cells.
+  bool spreadColumnPointer(const ui::PointerEvent& e);
+  void paintSpreadColumns(ui::PaintContext& ctx);
   doc::DeviceId flip_;           // FD.11: the module whose page flips in (none: no flip running)
   double flipT0_ = -1.0;         // its first frame's time (< 0: not started)
   float flipP_ = 1.0f;           // its progress, 0 … 1
@@ -711,6 +732,14 @@ public:
   // FD.10: a lane tab's menu — Reset Lane, Copy Lane to All, Reset All Lanes (doc::ops::resetLane …; one undo step each,
   // enabled while the module's controls have offsets there); the All tab's (lane kAllTab): Reset All Lanes.
   ui::Menu* openLaneTabMenu(doc::DeviceId module, uint32_t lane, ui::Vec2 at);
+  // FD.12: the spread column's actions on module `module` (doc::ops::setLaneSpread / clearLaneSpread; one undo step
+  // each; false: nothing to do or refused, with a status saying why). setSpreadShape also sets the tool's shape (what
+  // the next spread gets); rerollSpread moves Random's seed on (doc::spreadNextSeed); clearSpread: the last control's,
+  // or (`every`, or no last control) every control's.
+  void toggleSpreadTool(doc::DeviceId module);
+  bool setSpreadShape(doc::DeviceId module, doc::SpreadShape shape);
+  bool rerollSpread(doc::DeviceId module);
+  bool clearSpread(doc::DeviceId module, bool every);
   // The time ruler over the lanes (the arrangement's Ruler on the lanes' axis; null: none made).
   ui::Widget* ruler() const noexcept { return ruler_; }
   // TL.4: the compact ruler every lane's scrub strip is drawn with and pressed through (a hidden child of the canvas).

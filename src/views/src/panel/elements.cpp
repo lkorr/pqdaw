@@ -116,13 +116,97 @@ uint64_t Element::liveKey(const PanelTarget& t) const {
       for (const float x : {m->lo, m->hi, m->current, m->liveLo, m->liveHi}) h = mix(h, std::bit_cast<uint32_t>(x));
     if (b.kind == doc::BindingKind::Control) {  // bug-mod-ghost: a ghost that moved repaints the element
       if (const std::optional<double> g = t.ghostPosition(b)) h = mix(h, std::bit_cast<uint64_t>(*g));
-      float ticks[doc::kMaxLaneTabs];  // FD.11: the lanes' ticks on the master page
+      PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];  // FD.11 / FD.12: the lanes' ticks
       const uint32_t n = t.laneTicks(b, ticks, doc::kMaxLaneTabs);
-      for (uint32_t i = 0; i < n; ++i) h = mix(h, std::bit_cast<uint32_t>(ticks[i]));
+      for (uint32_t i = 0; i < n; ++i)
+        h = mix(h, std::bit_cast<uint32_t>(ticks[i].position) ^ (ticks[i].off ? 1ull << 32 : 0) ^ (ticks[i].shown ? 1ull << 33 : 0));
       if (n != 0) h = mix(h, n);
+      if (const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(b)) {  // FD.12: the spread's band
+        h = mix(h, std::bit_cast<uint64_t>(sb->lo));
+        h = mix(h, std::bit_cast<uint64_t>(sb->hi) ^ (sb->lanePage ? 1u : 0u));
+      }
+      if (t.spreadTool(b)) h = mix(h, 0x5350u);
     }
   }
   return h == kAnyChange ? h - 1 : h;
+}
+
+// ---- FD.12: the spread tool's drag, the band and the lane ticks (elements_internal.h "SPREAD") ------------------------
+
+bool ValueElement::spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a) {
+  const doc::Binding* b = binding();
+  if (b == nullptr || e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left || !t.spreadTool(*b)) return false;
+  const std::optional<PanelTarget::SpreadBand> band = t.spreadBand(*b);
+  const double all = band ? band->all : pos(t);
+  lo0_ = band ? band->lo - all : 0.0;
+  hi0_ = band ? band->hi - all : 0.0;
+  spreadEnd_ = 0;
+  if ((e.mods & ui::mod::kCtrl) != 0) {  // (Ctrl, not Alt: Alt + a press pans the canvas under every face)
+    // The end nearest the pointer's angle on the arc (both at one place: the one the drag goes towards, chosen then).
+    const double tau = 2.0 * std::numbers::pi;
+    double ang = std::atan2(static_cast<double>(e.local.y - a.c.y), static_cast<double>(e.local.x - a.c.x)) - a.a0;
+    ang = std::fmod(std::fmod(ang, tau) + tau, tau);
+    const double at = ang / std::max(1e-3, static_cast<double>(a.sweep));
+    const double p = at > 1.0 ? (at - 1.0 < (tau / a.sweep - at) ? 1.0 : 0.0) : at;  // past the travel: its nearer end
+    const double dLo = std::abs(p - std::clamp(all + lo0_, 0.0, 1.0)), dHi = std::abs(p - std::clamp(all + hi0_, 0.0, 1.0));
+    spreadEnd_ = hi0_ - lo0_ < 1e-9 ? 2 : dLo < dHi ? -1 : 1;
+  }
+  startDrag(t, e, "Spread");
+  spread_ = true;
+  return true;
+}
+
+bool ValueElement::spreadMove(const FacePointer& e, PanelTarget& t, float axisPx) {
+  if (!spread_ || !drag_ || e.kind != FacePointer::Kind::Move) return false;
+  const double axis = std::max(4.0, static_cast<double>(axisPx));
+  double d = -(static_cast<double>(e.device.y) - startDev_.y) / axis;  // up: wider (or that end up)
+  if ((e.mods & ui::mod::kShift) != 0) d *= 0.1;
+  int end = spreadEnd_;
+  if (end == 2) end = d >= 0.0 ? 1 : -1;  // (Ctrl on a zero-width range: the end the drag goes towards)
+  double lo = lo0_, hi = hi0_;
+  if (end == 0) {
+    lo = lo0_ - d;
+    hi = hi0_ + d;
+    if (lo > hi) lo = hi = 0.5 * (lo0_ + hi0_);  // narrowed past nothing: zero width at its middle
+  } else if (end > 0) {
+    hi = std::max(lo0_, hi0_ + d);
+  } else {
+    lo = std::min(hi0_, lo0_ + d);
+  }
+  t.setSpread(*binding(), std::clamp(lo, -1.0, 1.0), std::clamp(hi, -1.0, 1.0));
+  return true;
+}
+
+void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, Rgba accent, Rgba ink, float scale) const {
+  const doc::Binding* b = binding();
+  if (b == nullptr) return;
+  auto angle = [&](double v) { return a.a0 + a.sweep * static_cast<float>(std::clamp(v, 0.0, 1.0)); };
+  auto pt = [&](float r, float an) { return Vec2{a.c.x + r * std::cos(an), a.c.y + r * std::sin(an)}; };
+  const float outer = a.r + a.width * 0.5f;
+  // The spread tool is on: a thin dashed-looking ring outside the track says a drag sets the range.
+  if (t.spreadTool(*b)) p.ring(a.c, outer + 7.0f * scale, 1.0f * scale, ui::mulAlpha(accent, 0.45f));
+  // The range: an arc band just outside the track, lo .. hi around All (clamped to the travel); faint on a lane page.
+  if (const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(*b)) {
+    const float a0 = angle(sb->lo), a1 = angle(sb->hi);
+    const float rb = outer + 3.5f * scale;
+    const Rgba col = ui::mulAlpha(accent, sb->lanePage ? 0.3f : 0.85f);
+    if (a1 > a0 + 1e-4f) p.arc(a.c, rb, a0, a1, 2.6f * scale, col, ui::LineCap::Round);
+    for (const float an : {a0, a1}) p.line(pt(rb - 2.2f * scale, an), pt(rb + 2.2f * scale, an), 1.2f * scale, col);
+  }
+  // The lanes: a short tick across the track each (off: a hollow dot; the lane shown on its page: long and bright).
+  PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
+  const uint32_t n = t.laneTicks(*b, ticks, doc::kMaxLaneTabs);
+  const float r0 = a.r - a.width * 0.5f - 1.5f * scale, r1 = outer + 1.5f * scale;
+  for (uint32_t i = 0; i < n; ++i) {
+    const float an = angle(ticks[i].position);
+    if (ticks[i].off) {
+      p.ring(pt(a.r, an), 1.6f * scale, 0.9f * scale, ui::mulAlpha(ink, 0.7f));
+    } else if (ticks[i].shown) {
+      p.line(pt(r0 - 1.5f * scale, an), pt(r1 + 2.0f * scale, an), 2.0f * scale, ink);
+    } else {
+      p.line(pt(r0, an), pt(r1, an), 1.2f * scale, ui::mulAlpha(accent, 0.75f));
+    }
+  }
 }
 
 std::optional<double> PanelTarget::ghostPosition(const doc::Binding& b) const {
@@ -286,11 +370,13 @@ void ValueElement::startDrag(PanelTarget& t, const FacePointer& e, const char* l
 void ValueElement::endDrag(PanelTarget& t) {
   if (!drag_) return;
   drag_ = false;
+  spread_ = false;
   t.end();
 }
 void ValueElement::cancelDrag(PanelTarget& t) {
   if (!drag_) return;
   drag_ = false;
+  spread_ = false;
   t.cancel();
 }
 double ValueElement::quantise(const PanelTarget& t, double p, size_t slot) const {
@@ -478,16 +564,8 @@ public:
       if (!env.ghost) p.disc(g.c, std::max(1.0f, g.r - track() * 0.5f - 1.0f), ui::lerp(th.face.body, th.face.track, 0.45f));
       p.line(g.c, polar(g.c, g.r, a), std::max(1.2f, track() * 0.6f), accent);
     }
-    // FD.11: on the master page, each lane that differs from All (its offset) as a short tick across the track.
-    if (binding() != nullptr && !env.ghost && ptr != "pie") {
-      float ticks[doc::kMaxLaneTabs];
-      const uint32_t n = t.laneTicks(*binding(), ticks, doc::kMaxLaneTabs);
-      const float r0 = g.r - track() * 0.5f - 1.5f, r1 = g.r + track() * 0.5f + 1.5f;
-      for (uint32_t i = 0; i < n; ++i) {
-        const float at = g.a0 + g.sweep * std::clamp(ticks[i], 0.0f, 1.0f);
-        p.line(polar(g.c, r0, at), polar(g.c, r1, at), 1.2f, ui::mulAlpha(accent, 0.75f));
-      }
-    }
+    // FD.11 / FD.12: the lanes as ticks across the track, a spread's range as a band outside it (ValueElement::paintLanes).
+    if (!env.ghost && ptr != "pie") paintLanes(p, t, Arc{g.c, g.r, track(), g.a0, g.sweep}, accent, th.face.handle, 1.0f);
     // TX.knob-curves / GU.13: a knob switched off its declared curve shows that curve, boxed beside the arc's lower right.
     if (binding() != nullptr && g.r >= 8.0f && !env.ghost)
       if (const BoundInfo& bi = t.info(*binding()); bi.curveSwitched) paintCurveGlyph(p, g, bi.curve, th);
@@ -510,6 +588,7 @@ public:
     if (e.kind == K::Down) {
       if (typing_) commit(t);
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
+      if (const G g = geom(); spreadPress(e, t, Arc{g.c, g.r, track(), g.a0, g.sweep})) return true;  // FD.12
       if (e.clicks >= 2) {
         t.reset(*binding());
         return true;
@@ -517,6 +596,7 @@ public:
       startDrag(t, e, "Panel Knob");
       return true;
     }
+    if (spreadMove(e, t, 200.0f * e.uiScale)) return true;  // FD.12: the range, not the value
     if (e.kind == K::Move && drag_) {
       t.setPosition(*binding(), quantise(t, dragged(t, e, 0, 0.0f, 1.0f, 200.0f * e.uiScale)));
       return true;

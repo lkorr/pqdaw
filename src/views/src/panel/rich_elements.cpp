@@ -269,16 +269,8 @@ public:
     // GU.5: a cable drives it — the modulation ring just outside the body's rim.
     if (driven) p.ring(at(kO), (kBodyR - 3.0f) * s, 1.5f * s, ui::mulAlpha(th.face.valueDriven, 0.8f));
     if (env.ghost) return;  // (bug-mod-ghost: a ghost is the value's arc, wedge and hand)
-    // FD.11: on the master page, each lane that differs from All (its offset) as a short tick across the track.
-    if (binding() != nullptr) {
-      float ticks[doc::kMaxLaneTabs];
-      const uint32_t n = t.laneTicks(*binding(), ticks, doc::kMaxLaneTabs);
-      for (uint32_t i = 0; i < n; ++i) {
-        const float a = angleOf(std::clamp(static_cast<double>(ticks[i]), 0.0, 1.0));
-        p.line(polar(kRingR - kRingW * 0.5f - 1.5f, a), polar(kRingR + kRingW * 0.5f + 1.5f, a), 1.4f * s,
-               ui::mulAlpha(th.face.handle, 0.8f));
-      }
-    }
+    // FD.11 / FD.12: the lanes as ticks across the track, a spread's range as a band outside it (ValueElement::paintLanes).
+    paintLanes(p, t, arc(), accent, th.face.handle, s);
     // The readout (a marker's place being typed shows here while the popup is closed).
     const bool markTyping = isMark(edit_) && !open_, typing = edit_ == kValueText || markTyping;
     const bool readoutHot = hot_ == kValueText || edit_ == kValueText;
@@ -398,6 +390,7 @@ public:
     switch (e.kind) {
       case K::Down: return down(e, t);
       case K::Move:
+        if (spreadMove(e, t, spreadSpan(e))) return true;  // FD.12: the range, not the value
         if (dragPart_ == kNoPart) {
           const int32_t h = partAt(e.local, e.pxPerUnit);
           const bool changed = h != hot_;
@@ -407,6 +400,10 @@ public:
         move(e, t);
         return true;
       case K::Up:
+        if (spread_) {
+          endDrag(t);
+          return true;
+        }
         if (dragPart_ == kNoPart) return false;
         if (begun_) t.end();
         dragPart_ = kNoPart;
@@ -417,8 +414,9 @@ public:
     }
     return false;
   }
-  bool dragging() const noexcept override { return dragPart_ != kNoPart; }
+  bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_; }
   void cancelDrag(PanelTarget& t) override {
+    ValueElement::cancelDrag(t);  // FD.12: a range drag
     if (dragPart_ != kNoPart && begun_) t.cancel();
     dragPart_ = kNoPart;
     begun_ = false;
@@ -526,6 +524,8 @@ private:
     return {a.x, a.y, b.x, b.y};
   }
   static float angleOf(double p) noexcept { return deg(kA0 + 360.0f * static_cast<float>(std::clamp(p, 0.0, 1.0))); }
+  Arc arc() const noexcept { return Arc{at(kC), kRingR * k(), kRingW * k(), deg(kA0), deg(360.0f)}; }  // FD.12
+  float spreadSpan(const FacePointer& e) const noexcept { return std::max(2.0f * kRingR * k() * e.pxPerUnit, 150.0f * e.uiScale); }
   Vec2 polar(float r, float a) const noexcept {
     const Vec2 c = at(kC);
     return {c.x + r * k() * std::cos(a), c.y + r * k() * std::sin(a)};
@@ -770,6 +770,7 @@ private:
       return true;
     }
     if (!ok) return true;
+    if (part == kKnob && spreadPress(e, t, arc())) return true;  // FD.12: the spread tool's range drag
     dragPart_ = part;
     begun_ = false;
     last_ = e.device;
