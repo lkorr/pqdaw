@@ -1688,3 +1688,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected -Slow 66/66 after rebase (incl. MT.1 + .pqd oracles), MT.1* 12/12, trial test 8× stable, ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: paced-64 at 4t fixture30 2.0 → 2.26×, tracks64 → 2.45×; paced-1024 3.03× / 3.47× (b2b 3.21 / 3.63); voices16 0.81 → 0.99×; idle unchanged (0.007 %). Timed pre-wake rejected (timers 0.2–0.7 ms late; +143 % core).
 - Notes/blockers: 64-frame gap left is the woken core's C-state exit (~40 µs); closing it needs spinning across callbacks, which the idle-CPU rule rules out. 16 threads burns more worker CPU (late wakes); Auto stays 4.
+
+## 2026-11-29 · MT.5 · task/MT.5-review-fixes (merged)
+- Did: test builds run every Engine / ProjectProgram / AudioOutput on a 2-thread chaos pool at threshold 0 (pq/core/parallel_test.h; app never installs it) + JIT fixture oracle; ParallelGate (fresh serial reference before a trial, re-trial on graph / topology change and every 65536 blocks, overrun guard → serial back-off, load-jump re-rank); helpers leave at the graph tail; power throttling off; static-state lint (pq_lint_statics, in affected.ps1); L1–L6.
+- Verified: worker -Affected -Slow 92/92 after rebase (whole suite); 33/33 fixtures with JIT images; lint self-test 8/8; ship pq_bench_dsp links. Item 1 found no races.
+- Perf / CPU-efficiency check: 4t paced fixture30 190→173 µs, tracks64 177→157; worker CPU 33→30 / 29→25 %; idle unchanged (noise). Q316 re-decided with MMCSS neighbours: TIME_CRITICAL stays.
+- Notes/blockers: wait on a started task is unboundable (in-place state); guard limits recurrence. Suite cost: playback default +127 s, pq_tests_views 14→78 s from chaos delays (follow-up in MT.6: no injected delays outside engine/playback exes).
