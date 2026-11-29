@@ -215,34 +215,39 @@ EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::op
   if (position && lowersAsLiteral(p, *d))
     return invalid("'" + (d->name.empty() ? std::string("this control") : d->name) +
                    "' chooses what the module does: it is the same on every lane");
-  if (position) position = std::clamp(*position, 0.0, 1.0);
+  // FD.11: the lane's offset from All (lanes.h "Lane tabs": lane = clamp01(All + offset); FD.12's spread: 0).
+  std::optional<double> offset;
+  if (position) {
+    const DeviceValue* all = d->param(kValueParam);
+    offset = std::clamp(*position, 0.0, 1.0) - (all != nullptr ? all->value : 0.0);
+  }
   Edit out = makeEdit(position ? "Lane Value" : "Reset Lane Value");
   out.devices.push_back(block);
   Steps k(p);
   const std::string name = laneParamName(kValueParam, lane);
   const DeviceValue* now = d->param(name);
-  if ((now == nullptr) != !position || (now != nullptr && position && now->value != *position))
-    PQ_DOC_TRY(k.add(SetDeviceParam{block, name, position}));
+  if ((now == nullptr) != !offset || (now != nullptr && offset && now->value != *offset))
+    PQ_DOC_TRY(k.add(SetDeviceParam{block, name, offset}));
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
 
 namespace {
-// Removes the overrides of `module`'s controls for which `drop(lane)` holds; `all` (optional): sets each control that
-// had any override to All := that position first (copyLaneToAll).
+// Removes the offsets of `module`'s controls for which `drop(lane)` holds; `copyFrom` (optional): sets each control
+// with an offset on that lane to All := that lane's position first (copyLaneToAll).
 EditResult dropLanes(const Project& p, DeviceId module, const char* label, const std::function<bool(uint32_t)>& drop,
                      std::optional<uint32_t> copyFrom) {
   if (findDevice(p, module).device == nullptr) return notFound("device not found");
   Edit out = makeEdit(label);
   Steps k(p);
   for (const Device* d : laneTabBlocks(p, module)) {
-    const uint32_t mask = laneOverrideMask(*d);
+    const uint32_t mask = laneOffsetMask(*d);
     if (mask == 0) continue;
-    if (copyFrom) {
-      const DeviceValue* lv = d->param(laneParamName(kValueParam, *copyFrom));
+    if (copyFrom && (mask >> *copyFrom & 1u) != 0) {  // FD.11: All := the lane's position (All + its offset, clamped)
       const DeviceValue* all = d->param(kValueParam);
-      if (lv != nullptr && (all == nullptr || all->value != lv->value))
-        PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::string(kValueParam), lv->value}));
+      const double a = all != nullptr ? all->value : 0.0;  // (none stored: the Value patch's default, 0)
+      const double v = lanePosition(*d, *copyFrom, a);
+      if (all == nullptr || all->value != v) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::string(kValueParam), v}));
     }
     std::vector<std::string> names;
     for (const DeviceValue& v : d->params) {
@@ -408,7 +413,7 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
   std::vector<const Device*> laned;
   forEachTrack(p, [&](const Track& t, const Track*) {
     for (const DevicePtr& d : t.devices)
-      if (isValueDevice(*d) && laneOverrideMask(*d) != 0) laned.push_back(d.get());
+      if (isValueDevice(*d) && laneOffsetMask(*d) != 0) laned.push_back(d.get());
   });
   if (!laned.empty()) {
     const LaneWidths before = laneWidths(p), after = laneWidths(k.doc());

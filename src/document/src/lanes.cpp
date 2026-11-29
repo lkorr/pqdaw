@@ -127,7 +127,17 @@ std::string_view laneParamBase(std::string_view name) noexcept {
   return parseLaneParam(name, base, lane) ? base : name;
 }
 
-uint32_t laneOverrideMask(const Device& d) noexcept {
+double laneOffset(const Device& d, uint32_t lane) {
+  if (lane >= kMaxLaneTabs) return 0.0;
+  const DeviceValue* v = d.param(laneParamName(kValueParam, lane));
+  return v != nullptr ? v->value : 0.0;
+}
+
+double lanePosition(const Device& d, uint32_t lane, double all) {
+  return std::clamp(all + laneOffset(d, lane), 0.0, 1.0);
+}
+
+uint32_t laneOffsetMask(const Device& d) noexcept {
   uint32_t m = 0;
   for (const DeviceValue& v : d.params) {
     std::string_view base;
@@ -165,9 +175,9 @@ std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module) {
   return out;
 }
 
-uint32_t moduleLaneOverrides(const Project& p, DeviceId module) {
+uint32_t moduleLaneOffsets(const Project& p, DeviceId module) {
   uint32_t m = 0;
-  for (const Device* d : laneTabBlocks(p, module)) m |= laneOverrideMask(*d);
+  for (const Device* d : laneTabBlocks(p, module)) m |= laneOffsetMask(*d);
   return m;
 }
 

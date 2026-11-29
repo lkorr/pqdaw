@@ -40,6 +40,7 @@
 
 #include "../common/voice_colour.h"
 #include "elements_internal.h"
+#include "pq/document/lanes.h"
 #include "pq/ui/lines.h"
 
 namespace pq::views::panel {
@@ -268,6 +269,16 @@ public:
     // GU.5: a cable drives it — the modulation ring just outside the body's rim.
     if (driven) p.ring(at(kO), (kBodyR - 3.0f) * s, 1.5f * s, ui::mulAlpha(th.face.valueDriven, 0.8f));
     if (env.ghost) return;  // (bug-mod-ghost: a ghost is the value's arc, wedge and hand)
+    // FD.11: on the master page, each lane that differs from All (its offset) as a short tick across the track.
+    if (binding() != nullptr) {
+      float ticks[doc::kMaxLaneTabs];
+      const uint32_t n = t.laneTicks(*binding(), ticks, doc::kMaxLaneTabs);
+      for (uint32_t i = 0; i < n; ++i) {
+        const float a = angleOf(std::clamp(static_cast<double>(ticks[i]), 0.0, 1.0));
+        p.line(polar(kRingR - kRingW * 0.5f - 1.5f, a), polar(kRingR + kRingW * 0.5f + 1.5f, a), 1.4f * s,
+               ui::mulAlpha(th.face.handle, 0.8f));
+      }
+    }
     // The readout (a marker's place being typed shows here while the popup is closed).
     const bool markTyping = isMark(edit_) && !open_, typing = edit_ == kValueText || markTyping;
     const bool readoutHot = hot_ == kValueText || edit_ == kValueText;

@@ -384,6 +384,8 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // TL.1: the bands' lanes (the track's timeline; under the blocks and the cables).
   paintLanes(ctx, *this, view_);
   if (!liftPass) paintLanePorts(ctx);
+  // FD.11: the lane tabs' page stacks, under the blocks (and the cables) they belong to.
+  if (lod() == Lod::Near) paintLaneTabs(ctx);
   // Expanded devices: the frame their atoms are drawn in.
   for (const Node& n : pp.nodes) {
     if (n.kind != NodeKind::Device || !n.expanded || n.folded) continue;
@@ -714,7 +716,6 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         paint::text(ctx, ctx.res.uiFonts->small, box, "!", th.circuit.background, ui::TextAlign::Center);
       }
     }
-  if (level == Lod::Near) paintLaneDots(ctx);  // FD.5
 
   // CPU cost labels (Show CPU Cost): ns per sample above each device block's right end.
   if (view_.showCosts() && level != Lod::Far && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
@@ -736,106 +737,205 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   }
 }
 
-// ---- FD.5: the lane dots (project_patch_view.h "LANE DOTS") ----------------------------------------------------------
+// ---- FD.5 / FD.10 / FD.11: the lane tabs (project_patch_view.h "LANE TABS") -------------------------------------------
 
 namespace {
-// FD.9 (user 2026-11-28: "the clickable dots ... are too small and shrink as you zoom in"): a dot's CELL — what a click
-// hits — is kLaneDotCell UI px on screen at every zoom the dots are drawn at (the near level, zoom ≥ 0.75) and grows
-// with the zoom up to kLaneDotCellMax; it never gets smaller as the zoom grows. The dot fills the cell but a margin.
-constexpr float kLaneDotCell = 16.0f;
-constexpr float kLaneDotCellMax = 22.0f;
-constexpr float kLaneDotMargin = 3.0f;  // around the dot inside its cell
-constexpr float kLaneDotGap = 4.0f;     // the strip's bottom above the block's top edge
-// The cell's side (device px) on a canvas at `deviceScale` device px per world unit and UI scale `us`.
-float laneDotCell(float deviceScale, float us) noexcept {
+// FD.9 / FD.11 (user 2026-11-28: "the clickable dots ... are too small and shrink as you zoom in"; FD.11: never below
+// 22 px): a tab's CELL — what a click hits — is kLaneTabCell UI px on screen at every zoom the tabs are drawn at (the
+// near level, zoom >= 0.75) and grows with the zoom up to kLaneTabCellMax; it never gets smaller as the zoom grows.
+constexpr float kLaneTabCell = 22.0f;
+constexpr float kLaneTabCellMax = 28.0f;
+constexpr float kLanePagePad = 5.0f;    // the front page around the block (UI px)
+constexpr float kLaneTabInset = 4.0f;   // the strip's start from the page's left edge
+constexpr float kLaneCardStep = 4.0f;   // each card behind: this much further up-right
+constexpr uint32_t kLaneCards = 2;      // the card edges behind the front page
+constexpr float kLaneTabSink = 3.0f;    // an unselected tab sits this much lower (its foot behind the cards)
+constexpr float kAllTabWidth = 1.6f;    // the All tab, in cells
+float laneTabCell(float deviceScale, float us) noexcept {
   const float zoom = us > 0.0f ? deviceScale / us : 1.0f;
-  return std::round(us * std::clamp(kLaneDotCell * zoom, kLaneDotCell, kLaneDotCellMax));
+  return std::round(us * std::clamp(kLaneTabCell * zoom, kLaneTabCell, kLaneTabCellMax));
 }
 }  // namespace
 
-bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
+bool ProjectCanvas::lanePageRect(uint32_t node, Rect& out) const {
   const ProjectPatch& pp = view_.patch();
   if (node >= pp.nodes.size()) return false;
   const Node& n = pp.nodes[node];
-  if (lane >= n.maskLanes || !shownNode(n) || n.folded) return false;
+  if (n.maskLanes == 0 || !shownNode(n) || n.folded) return false;
   const float us = tree() ? tree()->scale() : 1.0f;
   const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
-  // Rows of eight from the block's top-left corner upwards, attached to that corner at every zoom.
-  const float cell = laneDotCell(deviceScale(), us);
-  const float x0 = std::round(nr.x0) + cell * static_cast<float>(lane % kLaneDotsPerRow);
-  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - cell * static_cast<float>(lane / kLaneDotsPerRow);
-  out = Rect{x0, y1 - cell, x0 + cell, y1};
+  const float pad = std::round(kLanePagePad * us);
+  out = Rect{std::round(nr.x0) - pad, std::round(nr.y0) - pad, std::round(nr.x1) + pad, std::round(nr.y1) + pad};
+  // At least as wide as its first row of tabs (each tab stands on the page: the selected one joins it).
+  const float cell = laneTabCell(deviceScale(), us);
+  const float strip = 2.0f * std::round(kLaneTabInset * us) + std::round(cell * kAllTabWidth) +
+                      cell * static_cast<float>(std::min<uint32_t>(n.maskLanes, kLaneTabsPerRow));
+  out.x1 = std::max(out.x1, out.x0 + strip);
   return true;
 }
 
-ProjectCanvas::LaneDotHit ProjectCanvas::laneDotAt(Vec2 d) const {
+bool ProjectCanvas::laneTabRect(uint32_t node, uint32_t lane, Rect& out) const {
+  Rect page;
+  if (!lanePageRect(node, page)) return false;
+  const Node& n = view_.patch().nodes[node];
+  if (lane != kAllTab && lane >= n.maskLanes) return false;
+  const float us = tree() ? tree()->scale() : 1.0f;
+  const float cell = laneTabCell(deviceScale(), us);
+  const float x0 = page.x0 + std::round(kLaneTabInset * us), allW = std::round(cell * kAllTabWidth);
+  if (lane == kAllTab) {
+    out = Rect{x0, page.y0 - cell, x0 + allW, page.y0};
+    return true;
+  }
+  // Rows of eight on the page's top edge, after the All tab; lanes 9–16 a row above, from lane 1's x.
+  const float lx = x0 + allW + cell * static_cast<float>(lane % kLaneTabsPerRow);
+  const float y1 = page.y0 - cell * static_cast<float>(lane / kLaneTabsPerRow);
+  out = Rect{lx, y1 - cell, lx + cell, y1};
+  return true;
+}
+
+ProjectCanvas::LaneTabHit ProjectCanvas::laneTabAt(Vec2 d) const {
   const ProjectPatch& pp = view_.patch();
   if (!scene() || lod() != Lod::Near) return {};
+  auto in = [&](const Rect& r) { return d.x >= r.x0 && d.x < r.x1 && d.y >= r.y0 && d.y < r.y1; };
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
     if (n.maskLanes == 0) continue;
-    for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
-      Rect r;
-      if (laneDotRect(i, lane, r) && d.x >= r.x0 && d.x < r.x1 && d.y >= r.y0 && d.y < r.y1) return {i, lane};
-    }
+    Rect r;
+    if (laneTabRect(i, kAllTab, r) && in(r)) return {i, kAllTab};
+    for (uint32_t lane = 0; lane < n.maskLanes; ++lane)
+      if (laneTabRect(i, lane, r) && in(r)) return {i, lane};
   }
   return {};
 }
 
-void ProjectCanvas::paintLaneDots(ui::PaintContext& ctx) {
+void ProjectCanvas::startPageFlip() {
+  const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
+  if (tab == flipSeen_) return;
+  // The page that flips in: the module whose lane is shown now, else (back to All) the one that showed one.
+  flip_ = tab ? tab->module : flipSeen_ ? flipSeen_->module : doc::DeviceId{};
+  flipSeen_ = tab;
+  flipT0_ = -1.0;
+  flipP_ = 0.0f;
+  markDirty();
+  if (flip_.valid()) requestFrame();
+}
+
+void ProjectCanvas::paintLaneTabs(ui::PaintContext& ctx) {
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
   const float us = ctx.scale.factor;
   const uint8_t layer = paintLayer();
-  const float margin = std::round(kLaneDotMargin * us), lw = std::max(1.0f, std::round(1.5f * us));
+  const float lw = std::max(1.0f, std::round(us));
+  const float step = std::round(kLaneCardStep * us), sink = std::round(kLaneTabSink * us);
+  const float radius = std::round(4.0f * us);
+  const Rgba page = ui::lerp(th.surface.panel, th.surface.raised, 0.3f);
+  const Rgba edge = ui::lerp(th.surface.raised, th.circuit.symbolText, 0.25f);
+  const Rgba back = ui::lerp(page, th.circuit.background, 0.55f);  // a tab that sits back
+  const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
+  const bool fonts = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr;
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
-    Rect first, last;
-    if (!laneDotRect(i, 0, first) || !laneDotRect(i, n.maskLanes - 1, last)) continue;
-    // The strip's plate (one per row), so the dots read over a cable or a neighbour; a module with a lane off shows
-    // the plate's edge in the cable's colour — recognisable before the single dots are.
-    const uint32_t rows = (n.maskLanes + kLaneDotsPerRow - 1) / kLaneDotsPerRow;
-    const float cell = first.x1 - first.x0;
-    const Rect plate{first.x0, first.y1 - cell * static_cast<float>(rows),
-                     first.x0 + cell * static_cast<float>(std::min<uint32_t>(n.maskLanes, kLaneDotsPerRow)), first.y1};
-    if (!overlaps(plate, clip)) continue;
-    ctx.dl.addRoundedRectFilled(plate, cell * 0.5f, ui::withAlpha(th.surface.sunken, 235));
-    if (n.lanesOff != 0) ctx.dl.addRoundedRectStroke(plate, cell * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.8f), std::max(1.0f, std::round(us)));
-    // FD.10: the selected lane tab (ViewContext::laneTab) of this module.
-    const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
-    const uint32_t selected = tab && tab->module == n.device ? tab->lane : kNone;
-    for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
-      Rect c;
-      if (!laneDotRect(i, lane, c)) continue;
-      const Rect dot{c.x0 + margin, c.y0 + margin, c.x1 - margin, c.y1 - margin};
-      const float r = (dot.x1 - dot.x0) * 0.5f;
-      const bool on = (n.lanesOff >> lane & 1u) == 0;
-      // FD.10: the selected lane: its cell outlined in the text colour (the tab the module's controls show).
-      if (lane == selected) ctx.dl.addRoundedRectStroke(c, (c.x1 - c.x0) * 0.5f, th.text.primary, lw);
-      // A processed lane: a filled dot in the cable's colour; a lane that passes: a dim ring.
-      if (on) ctx.dl.addRoundedRectFilled(dot, r, th.circuit.wireAudio);
-      else ctx.dl.addRoundedRectStroke(dot, r, ui::mulAlpha(th.circuit.wireAudio, 0.45f), lw);
-      // FD.10: a lane with its own values (an override on a control of the module): a pip in its centre, dark on a
-      // filled dot, in the cable's colour inside a ring.
-      if ((n.laneOverrides >> lane & 1u) != 0) {
-        const float pr = std::max(1.5f, std::round(r * 0.42f));
-        const float cx = (dot.x0 + dot.x1) * 0.5f, cy = (dot.y0 + dot.y1) * 0.5f;
-        ctx.dl.addRoundedRectFilled(Rect{cx - pr, cy - pr, cx + pr, cy + pr}, pr, on ? th.surface.sunken : th.circuit.wireAudio);
+    Rect front, all;
+    if (!lanePageRect(i, front) || !laneTabRect(i, kAllTab, all)) continue;
+    const uint32_t rows = (n.maskLanes + kLaneTabsPerRow - 1) / kLaneTabsPerRow;
+    const float cell = all.y1 - all.y0;
+    const Rect whole{front.x0 - 2.0f * step, front.y0 - cell * static_cast<float>(rows) - 2.0f * step,
+                     front.x1 + static_cast<float>(kLaneCards + 4) * step, front.y1 + 4.0f * step};
+    if (!overlaps(whole, clip)) continue;
+    const uint32_t selected = tab && tab->module == n.device ? tab->lane : kAllTab;
+    // A tab: its rounded top from `top` (its foot runs on under the page or the cards that cover it).
+    auto tabShape = [&](const Rect& r, float top, Rgba fill, Rgba stroke) {
+      const Rect t{r.x0 + lw, top, r.x1 - lw, r.y1 + radius};
+      ctx.dl.addRoundedRectFilled(t, radius, fill);
+      ctx.dl.addRoundedRectStroke(t, radius, stroke, lw);
+    };
+    // What a tab shows: All its label (a stack glyph without fonts); a lane its dot — filled in the cable's colour
+    // while processed, a dim ring while off — and a pip while it has its own values.
+    auto tabMark = [&](const Rect& r, float top, uint32_t lane, bool onFront) {
+      const Rect body{r.x0, top, r.x1, r.y1};
+      if (lane == kAllTab) {
+        const Rgba ink = onFront ? th.circuit.symbolText : th.circuit.pinText;
+        if (fonts) {
+          const ui::IRect box{static_cast<int32_t>(body.x0), static_cast<int32_t>(body.y0),
+                              static_cast<int32_t>(body.x1 - body.x0), static_cast<int32_t>(body.y1 - body.y0)};
+          paint::text(ctx, ctx.res.uiFonts->small, box, "All", ink, ui::TextAlign::Center);
+        } else {
+          const float cx = (body.x0 + body.x1) * 0.5f, cy = (body.y0 + body.y1) * 0.5f, hw = (body.y1 - body.y0) * 0.25f;
+          for (int k = -1; k <= 1; ++k) ctx.dl.addHLine(cx - hw, cx + hw, cy + static_cast<float>(k) * hw * 0.6f, ink, lw);
+        }
+        return;
       }
+      const bool on = (n.lanesOff >> lane & 1u) == 0;
+      const float side = std::min(body.x1 - body.x0, body.y1 - body.y0);
+      const float r0 = std::max(2.0f, std::round(side * 0.24f));
+      const Vec2 c{(body.x0 + body.x1) * 0.5f, (body.y0 + body.y1) * 0.5f};
+      if (on) ctx.dl.addCircleFilled(c, r0, onFront ? th.circuit.wireAudio : ui::mulAlpha(th.circuit.wireAudio, 0.75f));
+      else ctx.dl.addCircleStroke(c, r0, ui::mulAlpha(th.circuit.wireAudio, 0.45f), lw);
+      if ((n.laneOffsets >> lane & 1u) != 0) {
+        const float pr = std::max(1.5f, std::round(r0 * 0.45f));
+        ctx.dl.addCircleFilled(c, pr, on ? th.surface.sunken : th.circuit.wireAudio);
+      }
+    };
+    // 1. The tabs that sit back (lower, darker; a lane that is off dimmer still), behind the cards.
+    for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
+      if (lane == selected) continue;
+      Rect r;
+      if (!laneTabRect(i, lane, r)) continue;
+      const bool off = (n.lanesOff >> lane & 1u) != 0;
+      tabShape(r, r.y0 + sink, off ? ui::lerp(back, th.circuit.background, 0.5f) : back, ui::mulAlpha(edge, off ? 0.4f : 0.7f));
+      tabMark(r, r.y0 + sink, lane, false);
+    }
+    if (selected != kAllTab) {
+      tabShape(all, all.y0 + sink, back, ui::mulAlpha(edge, 0.7f));
+      tabMark(all, all.y0 + sink, kAllTab, false);
+    }
+    // 2. The cards behind the front page, farthest first: up-right, darker, each with a soft shadow.
+    for (uint32_t k = kLaneCards; k >= 1; --k) {
+      const float o = step * static_cast<float>(k);
+      const Rect c{front.x0 + o, front.y0 - o, front.x1 + o, front.y1 - o};
+      ctx.dl.addRoundedRectFilled({c.x0 - lw, c.y0 + lw, c.x1 + 2.0f * lw, c.y1 + 3.0f * lw}, radius + 2.0f * lw, ui::rgba(0, 0, 0, 40));
+      ctx.dl.addRoundedRectFilled(c, radius, ui::lerp(page, th.circuit.background, 0.2f + 0.2f * static_cast<float>(k)));
+      ctx.dl.addRoundedRectStroke(c, radius, ui::mulAlpha(edge, 0.75f - 0.15f * static_cast<float>(k)), lw);
+    }
+    // 3. The front page; on a flip (startPageFlip) it slides in from the card behind and fades up.
+    const float p = flip_ == n.device && flipT0_ >= 0.0 ? flipP_ : 1.0f;
+    const float ease = 1.0f - (1.0f - p) * (1.0f - p);
+    const float slide = std::round(step * (1.0f - ease));
+    const Rect f{front.x0 + slide, front.y0 - slide, front.x1 + slide, front.y1 - slide};
+    const float alpha = 0.55f + 0.45f * ease;
+    ctx.dl.addRoundedRectFilled({f.x0 - lw, f.y0 + lw, f.x1 + 2.0f * lw, f.y1 + 4.0f * lw}, radius + 2.0f * lw, ui::rgba(0, 0, 0, 60));
+    ctx.dl.addRoundedRectFilled(f, radius, ui::mulAlpha(page, alpha));
+    // (FD.9: a module with a lane off shows its page's edge in the cable's colour, recognisable before the tabs are.)
+    ctx.dl.addRoundedRectStroke(f, radius, n.lanesOff != 0 ? ui::mulAlpha(th.circuit.wireAudio, 0.8f) : edge, lw);
+    // 4. The selected tab, joined to the page: its fill, no edge between them.
+    Rect sr;
+    if (laneTabRect(i, selected, sr)) {
+      const Rect s{sr.x0 + slide, sr.y0 - slide, sr.x1 + slide, sr.y1 - slide};
+      if (selected == kAllTab || selected < kLaneTabsPerRow) {
+        const Rect t{s.x0 + lw, s.y0, s.x1 - lw, f.y0 + radius};
+        ctx.dl.addRoundedRectFilled(t, radius, ui::mulAlpha(page, alpha));
+        ctx.dl.addRoundedRectStroke(t, radius, edge, lw);
+        ctx.dl.addRectFilled({t.x0 + lw, f.y0 - lw, t.x1 - lw, f.y0 + radius + lw}, ui::mulAlpha(page, alpha));  // the join
+      } else {  // a lane in the row above: lit in the page's fill where it is (it would cover a tab of the first row)
+        const Rect t{s.x0 + lw, s.y0, s.x1 - lw, s.y1};
+        ctx.dl.addRoundedRectFilled(t, radius, ui::mulAlpha(page, alpha));
+        ctx.dl.addRoundedRectStroke(t, radius, th.text.primary, lw);
+      }
+      tabMark(s, s.y0, selected, true);
     }
   }
 }
 
-// FD.10 (user 2026-11-28): a click on a dot SELECTS that lane's tab (again: All), a double-click switches the lane on /
-// off (its first click's selection undone), a right-click opens the lane's menu (Reset Lane, Copy Lane to All, Reset
-// All Lanes). FD.5's toggle, drag-paint, Ctrl+click solo and double-click reset are gone.
-bool ProjectCanvas::laneDotPointer(const ui::PointerEvent& e) {
+// FD.10 / FD.11 (user 2026-11-28 / 29): a click on a lane tab shows that lane's page, on All the master page; a
+// double-click on a lane tab switches the lane on / off (its first click's selection undone); a right-click opens the
+// tab's menu (Reset Lane, Copy Lane to All, Reset All Lanes; All: Reset All Lanes).
+bool ProjectCanvas::laneTabPointer(const ui::PointerEvent& e) {
   ProjectPatchView& v = view_;
   if (e.type != ui::PointerType::Down || drag_ != Drag::None || (e.mods & ui::mod::kAlt) || v.embedded()) return false;
   if (e.button != ui::PointerButton::Left && e.button != ui::PointerButton::Right) return false;
-  const LaneDotHit h = laneDotAt(e.pos);
+  const LaneTabHit h = laneTabAt(e.pos);
   if (!h.valid()) return false;
   if (tree()) tree()->setFocus(this);
   const Node& n = v.patch().nodes[h.node];
@@ -843,18 +943,22 @@ bool ProjectCanvas::laneDotPointer(const ui::PointerEvent& e) {
   ViewContext& ctx = v.context();
   swallowUp_ = true;
   if (e.button == ui::PointerButton::Right) {
-    (void)v.openLaneDotMenu(device, h.lane, e.pos);
+    (void)v.openLaneTabMenu(device, h.lane, e.pos);
+    return true;
+  }
+  if (h.lane == kAllTab) {  // the master page (a double-click: the same)
+    ctx.setLaneTab(std::nullopt);
+    markDirty();
     return true;
   }
   if (e.clickCount >= 2) {  // on / off (FD.5's mask: one undo step); the selection as before the double-click
-    if (dotPress_.device == device && dotPress_.lane == h.lane) ctx.setLaneTab(dotPress_.before);
+    if (tabPress_.device == device && tabPress_.lane == h.lane) ctx.setLaneTab(tabPress_.before);
     (void)v.setLaneMask(device, n.lanesOff ^ (uint32_t{1} << h.lane));
     markDirty();
     return true;
   }
-  dotPress_ = {device, h.lane, ctx.laneTab()};
-  const ViewContext::LaneTab tab{device, h.lane};
-  ctx.setLaneTab(ctx.laneTab() == tab ? std::nullopt : std::optional<ViewContext::LaneTab>(tab));
+  tabPress_ = {device, h.lane, ctx.laneTab()};
+  ctx.setLaneTab(ViewContext::LaneTab{device, h.lane});
   markDirty();
   return true;
 }
@@ -1013,8 +1117,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
     return taken || e.type == ui::PointerType::Move;
   }
-  // FD.5: the lane dots over a module on a lane cable (outside its block: before everything a block takes).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && laneDotPointer(e)) return true;
+  // FD.5 / FD.11: the lane tabs over a module on a lane cable (outside its block: before everything a block takes).
+  if (drag_ == Drag::None && e.type == ui::PointerType::Down && laneTabPointer(e)) return true;
   // FD.10: a left press on empty canvas (no block, no face, no cable; a band's lane counts as empty) ends the lane tab:
   // the controls show All again. The press goes on to whatever it does there.
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && v.context().laneTab() &&
@@ -3348,6 +3452,13 @@ void ProjectCanvas::endCut(bool keep) {
 
 void ProjectCanvas::onFrame(double now) {
   CircuitCanvas::onFrame(now);
+  if (flip_.valid()) {  // FD.11: the page flip (frames only while it runs)
+    if (flipT0_ < 0.0) flipT0_ = now;
+    flipP_ = static_cast<float>(std::clamp((now - flipT0_) / kPageFlipSeconds, 0.0, 1.0));
+    markDirty();
+    if (flipP_ < 1.0f) requestFrame();
+    else flip_ = {};
+  }
   if (drag_ == Drag::Cut) {  // an orbiting port turns to its remaining cables after the cut: its half follows it
     cutResolve();
     updateCut(last_);
@@ -3378,18 +3489,22 @@ ui::InfoText ProjectCanvas::info() const {
             "make room. S + double-click (or Reset Size in its menu) gives it its own size. On an opened group's frame: the "
             "group and everything in it. Esc cancels the drag."};
   }
-  if (const LaneDotHit dot = drag_ == Drag::None ? laneDotAt(pointer_) : LaneDotHit{}; dot.valid()) {  // FD.5, FD.10
+  if (const LaneTabHit dot = drag_ == Drag::None ? laneTabAt(pointer_) : LaneTabHit{}; dot.valid()) {  // FD.5, FD.10, FD.11
     const Node& n = view_.patch().nodes[dot.node];
-    const bool off = (n.lanesOff >> dot.lane & 1u) != 0, own = (n.laneOverrides >> dot.lane & 1u) != 0;
     const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
+    if (dot.lane == kAllTab)
+      return {std::string("All lanes") + (tab && tab->module == n.device ? "" : " (shown)"),
+              "The master page: the module's controls show and edit All, and every lane moves with it (a lane keeps its "
+              "offset from All). Click, Esc or a click on empty canvas: back here. Right-click: Reset All Lanes."};
+    const bool off = (n.lanesOff >> dot.lane & 1u) != 0, own = (n.laneOffsets >> dot.lane & 1u) != 0;
     const bool selected = tab && tab->module == n.device && tab->lane == dot.lane;
     std::string title = "Lane " + std::to_string(dot.lane + 1) + (off ? ": passes" : ": processed");
     if (own) title += ", own values";
     if (selected) title += " (shown)";
     return {title,
-            "Click: show and edit this lane's values on the module's controls (an edit gives the lane its own value; the "
-            "others keep following All); click again, Esc or a click on empty canvas: back to All. Double-click: this lane "
-            "on / off (off: it passes through untouched and costs nothing). Right-click: Reset Lane, Copy Lane to All, "
+            "Click: this lane's page — the module's controls show and edit this lane (an edit gives it its own offset from "
+            "All; All still moves it). All, Esc or a click on empty canvas: back to the master page. Double-click: this "
+            "lane on / off (off: it passes through untouched and costs nothing). Right-click: Reset Lane, Copy Lane to All, "
             "Reset All Lanes."};
   }
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3

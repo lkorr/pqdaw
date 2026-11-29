@@ -2740,3 +2740,17 @@ Per display (how it was drawn → what was wrong → what changed):
   group member and band stays exactly where it was; only the dissolved block goes and its input joins its output.
   Undo / redo likewise move nothing else. Check on your bug project (arpeggiator between the notes and Basic Synth).
 - A reorder along a path (same blocks) still lays out as before; a block added to a band still makes room in the series.
+
+## FD.11 · lane pages: All is the master page, lanes are offsets, tabs on a page stack (👁, 2026-11-29)
+- A module on a lane cable now sits on a page (a plate around it) with two darker cards behind it, up-right; on top a
+  strip of tabs: **All** first (selected by default), then one tab per lane. The selected tab is joined to the page;
+  the others sit back behind the cards. A lane tab still shows its dot (off: a dim ring) and a pip when it has its own
+  values. A page change slides and fades the front page in (0.12 s).
+- Click a lane tab: that lane's page (the controls show and edit that lane). Click All, Esc or empty canvas: the master
+  page. Double-click a lane tab: lane on / off. Right-click: Reset Lane / Copy Lane to All / Reset All Lanes (All:
+  Reset All Lanes).
+- Turning a knob on All now moves every lane by the same amount (a lane keeps its offset; automation and macros on All
+  move every lane too). On All, a knob draws the lanes that differ as small ticks on its arc.
+- Goldens `tests/views/golden/lane-tabs-lane.png` (lane 6's page), `lane-tabs-all.png` (the master page, ticks on the
+  dial), `lane-mask-dots.png`, `lanes-cable.png` (re-recorded: tabs and page instead of dots). Look at: do the cards read as pages behind a round
+  dial? are the unselected tabs too dim? are the ticks visible enough?

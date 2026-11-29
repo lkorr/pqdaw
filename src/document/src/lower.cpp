@@ -1010,6 +1010,16 @@ public:
   PortRef paramDecl(const std::string& name, graph::ParamDecl decl, uint32_t id) {
     return PortRef{take(p_.addParam(name, std::move(decl)), id), 0};
   }
+  // FD.11: an id from the literal pool for a stateless node (unique in the patch is enough); 0 (a failed lowering) when
+  // the pool is spent.
+  uint32_t pooledId() {
+    if (nextLiteral_ >= kEntityNodeBase) {
+      failed_ = true;
+      overflow_ = true;
+      return 0;
+    }
+    return nextLiteral_++;
+  }
   // FD.10: a lane override's root param, its id from the literal pool (stateless: unique in the patch is enough).
   PortRef pooledParam(const std::string& name, graph::ParamDecl decl) {
     const NodeIndex n = p_.addParam(name, std::move(decl));
@@ -1634,7 +1644,7 @@ struct LaneTabs {
 };
 LaneTabs laneTabsOf(const Callees* lib, const Plan* pl, const LDev& d) {
   if (lib == nullptr || lib->cables == nullptr || lib->cables->lanes.on.empty() || d.device == nullptr || d.callee == nullptr ||
-      d.bypass || d.remote || !isValueDevice(*d.device) || laneOverrideMask(*d.device) == 0)
+      d.bypass || d.remote || !isValueDevice(*d.device) || laneOffsetMask(*d.device) == 0)
     return {};
   if (pl != nullptr && pl->isLiteral(d.device->id)) return {};
   const DeviceLoc l = findDevice(lib->cables->q, d.device->id);
@@ -2601,23 +2611,36 @@ void maskDevice(Build& b, uint32_t k) {
   b.maskOut[k] = PortRef{pack, 0};
   b.maskPass.push_back(std::move(pass));
 }
-// FD.10 (lower.h "Lane tabs"): `all` — a value block's root param (its knob position or its value) — as N lanes:
-// pack(lane 0, …, lane N − 1), a lane with an override its own root param d<id>__value__l<i> (declared as `decl`), any
-// other `all` itself. Structural aliases and params: no op.
-PortRef lanePack(Build& b, PortRef all, const LaneTabs& t, DeviceId device, const graph::ParamDecl& decl) {
+// FD.11 (lower.h "Lane tabs"): `all` — a value block's knob position (param rate, 0 … 1) — as N lanes:
+// clip(all + pack(offset 0, …, offset N − 1), 0, 1), a lane with an offset its own root param d<id>__value__l<i>
+// (declared −1 … 1), any other lane 0. All broadcasts over the pack; the add and the clip run once per block on N
+// lanes. Nodes from the literal pool (stateless).
+PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   graph::Patch& p = b.ir.patch();
+  graph::ParamDecl decl;
+  decl.defaultValue = graph::Constant::real(0.0);
+  decl.hasRange = true;
+  decl.rangeMin = graph::Constant::real(-1.0);
+  decl.rangeMax = graph::Constant::real(1.0);
   const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
   const std::string prefix = "d" + std::to_string(device.value) + "__";
   size_t j = 0;
   for (uint32_t lane = 0; lane < t.lanes; ++lane) {
-    PortRef src = all;
+    PortRef src = b.c0();
     if (j < t.over.size() && t.over[j].first == lane) {
       src = b.ir.pooledParam(prefix + laneParamName(kValueParam, lane), decl);
       ++j;
     }
     p.connect(src, PortRef{pack, static_cast<uint16_t>(lane)});
   }
-  return PortRef{pack, 0};
+  const NodeIndex add = b.ir.pooled("add", 0);
+  p.connect(all, PortRef{add, 0});
+  p.connect(PortRef{pack, 0}, PortRef{add, 1});
+  const NodeIndex clip = b.ir.pooled("clip", 0);
+  p.connect(PortRef{add, 0}, PortRef{clip, 0});
+  p.connect(b.c0(), PortRef{clip, 1});
+  p.connect(b.c1(), PortRef{clip, 2});
+  return PortRef{clip, 0};
 }
 
 // Every wire is in: the lanes that pass read what drives each masked module's main input (nothing: silence).
@@ -3263,6 +3286,13 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       for (const auto& [name, lane] : it->second)
         if (realParamPin(*d.callee, name)) (void)siteOf(k, name);
     }
+  // FD.11 (lower.h "Lane tabs"): a value block with lane offsets is a site too (its lanes: All + offset, in knob
+  // position, before its curve atom), wired or not.
+  for (uint32_t k = 0; k < td.size(); ++k) {
+    const LDev& d = td[k];
+    if (d.callee == nullptr || b.calls[k] == graph::kNone || !realParamPin(*d.callee, kValueParam)) continue;
+    if (laneTabsOf(b.lib, b.pl, d).lanes != 0) (void)siteOf(k, kValueParam);
+  }
   // A site's value.
   auto compute = [&](size_t si) -> PortRef {
     if (sites[si].resolved) return sites[si].value;
@@ -3275,7 +3305,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     // rounding); the tap is how far up / down the wires moved it (zero exactly when they do not move it).
     PortRef v;
     // FD.2 (lower.h "Lane cables"): a lane cable drives the control: its value is per lane (every atom below broadcasts).
-    // FD.10 (lower.h "Lane tabs"): a value block with lane overrides: its knob position is per lane (a pack) too.
+    // FD.11 (lower.h "Lane tabs"): a value block with lane offsets: its knob position is per lane (All + offset) too.
     const LaneTabs tabs = name == kValueParam ? laneTabsOf(b.lib, b.pl, d) : LaneTabs{};
     const bool laned = tabs.lanes != 0 ||
                        std::any_of(sites[si].wires.begin(), sites[si].wires.end(),
@@ -3328,19 +3358,13 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     const LWire* first = !sites[si].wires.empty() ? sites[si].wires.front() : nullptr;
     auto sid = [&](uint32_t k) {
       if (first != nullptr) return wid(*first, kWTarget + k);
-      return nodeIdFor(NodeRole::Wire, sites[si].lane, kWTarget + k);
+      if (sites[si].lane != 0) return nodeIdFor(NodeRole::Wire, sites[si].lane, kWTarget + k);
+      return ir.pooledId();  // FD.11: a site only for its lane offsets (stateless nodes: the literal pool)
     };
     // the knob position (param rate); its default the declared default's position
     const double knobDefault = dsp::curvePosition(declaredCurve(decl), decl.defaultValue.value(), 0.0);
     PortRef pk = ir.param("d" + devId + "__" + name, knobDefault, 0.0, 1.0, sid(kTKnob));
-    if (tabs.lanes != 0) {  // FD.10: every lane's knob position (All's where it has none)
-      graph::ParamDecl pd;
-      pd.defaultValue = graph::Constant::real(knobDefault);
-      pd.hasRange = true;
-      pd.rangeMin = graph::Constant::real(0.0);
-      pd.rangeMax = graph::Constant::real(1.0);
-      pk = lanePack(b, pk, tabs, d.device->id, pd);
-    }
+    if (tabs.lanes != 0) pk = laneOffsets(b, pk, tabs, d.device->id);  // FD.11: every lane's position, All + offset
     PortRef p = pk;
     if (!wires.empty()) {
       PortRef sum;
@@ -3363,7 +3387,10 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
                           : curves != nullptr ? static_cast<uint32_t>(curves->size() + 1)
                                               : 0u;
     const size_t siteIndex = curves != nullptr ? curves->size() : 0;
-    if (curves != nullptr) curves->push_back(CurveSite{b.track != nullptr ? b.track->id : TrackId{}, d.device->id, name, slot, curve});
+    if (curves != nullptr) {
+      curves->push_back(CurveSite{b.track != nullptr ? b.track->id : TrackId{}, d.device->id, name, slot, curve});
+      curves->back().held = !sites[si].wires.empty() || sites[si].lane != 0;  // FD.11: lane offsets only: not held
+    }
     const bool convertLater = !added.empty() && curve.output != dsp::CurveOutput::None;
     v = ir.atom("curve", {p, ir.literal(convertLater ? 0.0 : 1.0), ir.literal(static_cast<double>(slot))}, sid(kTCurve));
     if (!wires.empty() && added.empty() && units.empty()) {  // the tap in position (the views clamp the ring)
@@ -3439,31 +3466,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     const double v = static_cast<float>(paramValue(*d.device, kValueParam, d.callee->paramDecl(pp->node)));
     PortRef root = ir.param("d" + std::to_string(d.device->id.value) + "__" + std::string(kValueParam), v, c->min, c->max,
                             nodeIdFor(NodeRole::Device, d.device->id.value, kDRanged));
-    if (const LaneTabs tabs = laneTabsOf(b.lib, b.pl, d); tabs.lanes != 0) {  // FD.10: per lane, the same range
-      graph::ParamDecl pd;
-      pd.defaultValue = graph::Constant::real(v);
-      pd.hasRange = true;
-      pd.rangeMin = graph::Constant::real(c->min);
-      pd.rangeMax = graph::Constant::real(c->max);
-      root = lanePack(b, root, tabs, d.device->id, pd);
-    }
     ir.patch().connect(root, PortRef{b.calls[k], pp->pin});
-  }
-  // FD.10 (lower.h "Lane tabs"): an undriven, unranged value block with lane overrides: its `value` is a root param of
-  // the name the flattener would give it (d<id>__value, the callee's declaration) and one per overridden lane, packed.
-  // (Without overrides nothing is made: the flattener's param, the IR as before.)
-  for (uint32_t k = 0; k < td.size(); ++k) {
-    const LDev& d = td[k];
-    if (d.callee == nullptr || d.remote || d.bypass || b.calls[k] == graph::kNone || rangedValueBlock(*d.device)) continue;
-    const LaneTabs tabs = laneTabsOf(b.lib, b.pl, d);
-    if (tabs.lanes == 0) continue;
-    if (std::any_of(sites.begin(), sites.end(), [&](const Site& s) { return s.dev == k && s.name == kValueParam; })) continue;  // driven
-    const auto pp = realParamPin(*d.callee, kValueParam);
-    if (!pp) continue;
-    const graph::ParamDecl& decl = d.callee->paramDecl(pp->node);
-    const PortRef root = ir.paramDecl("d" + std::to_string(d.device->id.value) + "__" + std::string(kValueParam), decl,
-                                      nodeIdFor(NodeRole::Device, d.device->id.value, kDRanged));
-    ir.patch().connect(lanePack(b, root, tabs, d.device->id, decl), PortRef{b.calls[k], pp->pin});
   }
 }
 
@@ -3979,19 +3982,18 @@ void addParams(const Plan& pl, uint32_t index, const AudibilityMap& aud, std::ve
         // evaluated here (lower.h "Modulation wires": an undriven control has no op).
         const graph::ParamDecl& decl = d.callee->paramDecl(v);
         if (!d.bypass && pl.isLiteral(d.device->id)) continue;  // GU.f4: a literal of the patch, no runtime param
-        const bool driven = !d.bypass && paramDriven(pl, td, k, name, wp, index);
+        // FD.11 (lower.h "Lane tabs"): a value block with lane offsets is driven (its knob position, + each offset).
+        const LaneTabs tabs = name == kValueParam ? laneTabsOf(lib, &pl, d) : LaneTabs{};
+        const bool driven = !d.bypass && (tabs.lanes != 0 || paramDriven(pl, td, k, name, wp, index));
         const double value = driven ? paramPosition(*d.device, name, decl) : paramValue(*d.device, name, decl);
         out.push_back(LoweredParam{"dev" + dev + ":" + name + (driven ? std::string(kPositionKeySuffix) : std::string()), index,
                                    "d" + dev + "__" + name, static_cast<float>(value), ParamRef::device(d.device->id, name),
                                    driven});
-        // FD.10 (lower.h "Lane tabs"): each lane override its own runtime param (as All: a position when driven).
-        if (name != kValueParam) continue;
-        const LaneTabs tabs = laneTabsOf(lib, &pl, d);
+        // FD.11: each lane offset its own runtime param (a position offset, −1 … 1).
         for (const auto& over : tabs.over) {
           const std::string ln = laneParamName(kValueParam, over.first);
-          const double lv = driven ? paramPosition(*d.device, ln, decl) : paramValue(*d.device, ln, decl);
-          out.push_back(LoweredParam{"dev" + dev + ":" + ln + (driven ? std::string(kPositionKeySuffix) : std::string()), index,
-                                     "d" + dev + "__" + ln, static_cast<float>(lv), ParamRef::device(d.device->id, ln), driven});
+          out.push_back(LoweredParam{"dev" + dev + ":" + ln + std::string(kPositionKeySuffix), index, "d" + dev + "__" + ln,
+                                     static_cast<float>(over.second->value), ParamRef::device(d.device->id, ln), true});
         }
       }
     }
@@ -4090,8 +4092,7 @@ dsp::Curve controlCurve(const Device& device, std::string_view param, const grap
 
 double paramPosition(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept {
   if (const DeviceValue* v = device.param(param)) return v->value;
-  if (const std::string_view base = laneParamBase(param); base.size() != param.size())  // FD.10: no override: All's
-    if (const DeviceValue* v = device.param(base)) return v->value;
+  if (laneParamBase(param).size() != param.size()) return 0.0;  // FD.11: a lane without an offset: 0 (it is All)
   return dsp::curvePosition(declaredCurve(decl), decl.defaultValue.value(), 0.0);
 }
 

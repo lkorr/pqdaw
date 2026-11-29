@@ -1,15 +1,21 @@
-// FD.10 (docs/plans/FD.md "FD.10"; pq/document/lanes.h "Lane tabs"; lower.h "Lane tabs"): PER-LANE OVERRIDES of a
-// module's controls in the document.
-//   model     laneParamName / parseLaneParam; laneTabsWidth (the block's module on the cable); laneTabBlocks
-//   ops       setLaneParam (made / removed: Structural, changed: Param), resetLane, copyLaneToAll, resetAllLanes — one undo
-//             step each; refusals (no value block, lane 16, a literal: the EQ band's Type); saved and loaded
-//   N change  ops::setLaneCount keeps the overrides of the lanes that stay (8 → 4: lanes 0–3), drops the others; undo
+// FD.10 / FD.11 (docs/plans/FD.md "FD.11"; pq/document/lanes.h "Lane tabs"; lower.h "Lane tabs"): PER-LANE OFFSETS of
+// a module's controls in the document (a lane = clamp01(All + its offset), in knob position).
+//   model     laneParamName / parseLaneParam; laneTabsWidth (the block's module on the cable); laneTabBlocks; laneOffset /
+//             lanePosition
+//   ops       setLaneParam (an edit on a lane's page stores position − All; made / removed: Structural, changed:
+//             Param), resetLane, copyLaneToAll (All := the lane's position), resetAllLanes — one undo step each;
+//             refusals (no value block, lane 16, a literal: the EQ band's Type; an offset outside [−1, 1]); saved and
+//             loaded
+//   master    an edit of All is a param write that moves every lane (the offsets stay); All to an edge and back gives
+//             the lanes' shape back (the clamp is at evaluation)
+//   N change  ops::setLaneCount keeps the offsets of the lanes that stay (8 → 4: lanes 0–3), drops the others; undo
 //             brings them back
-//   lowering  no override = the IR without (patch hashes), a module off a lane cable too; an override = one 8-input pack
-//             of the block's param and its lane params; each override its own runtime param (lowerParams == lower());
-//             a Spread's lane cable into the control (a driven site): the knob positions are packed, the override a
-//             position param; the compiled unit builds
-//   responses an EQ band's analytic response per lane: an override moves only its channel, re-read by update()
+//   lowering  no offset = the IR without (patch hashes), a module off a lane cable too; an offset = the control a site
+//             (All's knob position + one 8-input pack of the offsets, clipped, then the curve atom); each offset its own
+//             position param (lowerParams == lower()); a change of one or of All the same IR; a Spread's lane cable
+//             into the control adds on top; the compiled unit builds
+//   responses an EQ band's analytic response per lane: an offset moves only its channel, an edit of All every channel,
+//             re-read by update()
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -87,6 +93,14 @@ struct Doc {
     return w.id;
   }
   void lane(DeviceId block, uint32_t lane, std::optional<double> pos) { (void)edit(ops::setLaneParam(doc(), block, lane, pos)); }
+  double all(DeviceId block) const {
+    const DeviceValue* v = dev(block).param(kValueParam);
+    return v != nullptr ? v->value : 0.0;
+  }
+  void setAll(DeviceId block, double pos) { (void)edit(ops::setDeviceParam(doc(), block, std::string(kValueParam), pos)); }
+  // Lane `lane`'s knob position now (All + its offset, clamped).
+  double at(DeviceId block, uint32_t lane) const { return lanePosition(dev(block), lane, all(block)); }
+  double offset(DeviceId block, uint32_t lane) const { return laneOffset(dev(block), lane); }
   LoweredProject lowered() const {
     LowerOptions lo;
     lo.library = &library().library();
@@ -177,7 +191,7 @@ TEST_CASE("FD.10 lane tabs: names, the module's N, the blocks of a module") {
   CHECK(std::find(blocks.begin(), blocks.end(), &c.d.dev(c.time)) != blocks.end());
   CHECK(std::all_of(blocks.begin(), blocks.end(), [](const Device* d) { return isValueDevice(*d); }));
   CHECK(laneTabBlocks(c.d.doc(), c.time).size() == 1);
-  CHECK(moduleLaneOverrides(c.d.doc(), c.tap) == 0);
+  CHECK(moduleLaneOffsets(c.d.doc(), c.tap) == 0);
   // A stereo project: no tabs.
   Doc plain;
   const DeviceId tap = plain.module("delay_tap", 0);
@@ -185,24 +199,27 @@ TEST_CASE("FD.10 lane tabs: names, the module's N, the blocks of a module") {
   CHECK(laneTabsWidth(laneWidths(plain.doc()), pl.list(), *pl.device) == 0);
 }
 
-TEST_CASE("FD.10 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: one undo step each, the classes, refusals, saved and loaded") {
+TEST_CASE("FD.11 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: offsets from All, one undo step each, the classes, refusals, saved and loaded") {
   Chain c;
   Doc& d = c.d;
   const Snapshot never = d.store.current();
-  const double all = d.dev(c.time).param(kValueParam)->value;
+  d.setAll(c.time, 0.5);
+  const double all = d.all(c.time);
   size_t cursor = d.store.history().cursor();
-  // Made: Structural (the lowering packs the lanes).
-  CHECK(d.classOf(SetDeviceParam{c.time, "value__l3", 0.2}).has(kChangeStructural));
+  // Made: Structural (the lowering adds the lanes' offsets). An edit on lane 4's page at 0.2 stores 0.2 − All.
+  CHECK(d.classOf(SetDeviceParam{c.time, "value__l3", -0.3}).has(kChangeStructural));
   d.lane(c.time, 3, 0.2);
   CHECK(d.store.history().cursor() == cursor + 1);
   REQUIRE(d.dev(c.time).param("value__l3") != nullptr);
-  CHECK(d.dev(c.time).param("value__l3")->value == 0.2);
-  CHECK(d.dev(c.time).param(kValueParam)->value == all);  // All stays
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0b1000u);
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0b1000u);
+  CHECK(d.dev(c.time).param("value__l3")->value == 0.2 - all);
+  CHECK(d.at(c.time, 3) == doctest::Approx(0.2));
+  CHECK(d.all(c.time) == all);    // All stays
+  CHECK(d.at(c.time, 2) == all);  // a lane without an offset is All
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0b1000u);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0b1000u);
   // Changed: a param write, no compile — as a knob turn on All.
   {
-    const ChangeSet cs = d.classOf(SetDeviceParam{c.time, "value__l3", 0.25});
+    const ChangeSet cs = d.classOf(SetDeviceParam{c.time, "value__l3", -0.25});
     CHECK_FALSE(cs.has(kChangeStructural));
     CHECK(cs.has(kChangeParam));
     REQUIRE(cs.params.size() == 1);
@@ -210,16 +227,18 @@ TEST_CASE("FD.10 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: one u
   }
   d.lane(c.time, 3, 0.25);
   CHECK(d.store.history().cursor() == cursor + 2);
+  CHECK(d.offset(c.time, 3) == 0.25 - all);
   // The same value again: nothing.
   CHECK(ops::setLaneParam(d.doc(), c.time, 3, 0.25)->empty());
-  // Editing All moves All only.
+  // Editing All changes All only — the offset stays, so the lane moves with it.
   (void)d.edit(ops::setDeviceParam(d.doc(), c.time, std::string(kValueParam), 0.7));
-  CHECK(d.dev(c.time).param("value__l3")->value == 0.25);
+  CHECK(d.offset(c.time, 3) == 0.25 - all);
+  CHECK(d.at(c.time, 3) == doctest::Approx(0.45));
   // Removed: Structural, the lane follows All again.
   CHECK(d.classOf(SetDeviceParam{c.time, "value__l3", std::nullopt}).has(kChangeStructural));
   d.lane(c.time, 3, std::nullopt);
   CHECK(d.dev(c.time).param("value__l3") == nullptr);
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0);
   // Refusals: an atom block, lane 16, a missing block; a menu that chooses a branch (the EQ band's Type: a literal).
   CHECK_FALSE(ops::setLaneParam(d.doc(), d.atomIn(c.tap, "delay_fade"), 1, 0.5).ok());
   CHECK_FALSE(ops::setLaneParam(d.doc(), c.time, kMaxLaneTabs, 0.5).ok());
@@ -230,15 +249,20 @@ TEST_CASE("FD.10 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: one u
     CHECK(ops::setLaneParam(d.doc(), d.member(band, "Frequency"), 1, 0.5).ok());
     REQUIRE(d.store.undo());
   }
-  // The store refuses a lane name on anything but a value block's value.
+  // The store refuses a lane name on anything but a value block's value, and an offset outside [−1, 1] (All's knob
+  // position stays in [0, 1]).
   CHECK_FALSE(d.store.dispatch(SetDeviceParam{d.atomIn(c.tap, "delay_fade"), "value__l1", 0.5}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, "value__l1", 1.5}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, "value__l1", -1.01}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, std::string(kValueParam), -0.1}).ok());
 
-  // Two controls, three lanes.
+  // Two controls, three lanes (Time's All is 0.7).
   cursor = d.store.history().cursor();
   d.lane(c.time, 1, 0.1);
   d.lane(c.time, 5, 0.5);
   d.lane(c.sync, 5, 0.3);
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0b100010u);
+  CHECK(d.at(c.sync, 5) == doctest::Approx(0.3));
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0b100010u);
   // Saved and loaded.
   {
     pq::Result<std::string> text = serializeProject(d.doc());
@@ -246,38 +270,38 @@ TEST_CASE("FD.10 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: one u
     pq::Result<LoadedProject> back = parseProject(*text);
     REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
     CHECK(*back->project == d.doc());
-    CHECK(findDevice(*back->project, c.time).device->param("value__l5")->value == 0.5);
+    CHECK(findDevice(*back->project, c.time).device->param("value__l5")->value == d.offset(c.time, 5));
   }
   // Reset Lane 5: both controls' lane 5, lane 1 stays. One step.
   size_t h = d.store.history().cursor();
   (void)d.edit(ops::resetLane(d.doc(), c.tap, 5));
   CHECK(d.store.history().cursor() == h + 1);
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0b10u);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0b10u);
   CHECK(d.dev(c.sync).param("value__l5") == nullptr);
   REQUIRE(d.store.undo());
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0b100010u);
-  // Copy Lane 5 to All: Time's All is 0.5, Sync's 0.3, no override left. One step.
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0b100010u);
+  // Copy Lane 5 to All: Time's All is lane 5's 0.5, Sync's 0.3, no offset left (every lane equals All). One step.
   (void)d.edit(ops::copyLaneToAll(d.doc(), c.tap, 5));
   CHECK(d.store.history().cursor() == h + 1);
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0);
-  CHECK(d.dev(c.time).param(kValueParam)->value == 0.5);
-  CHECK(d.dev(c.sync).param(kValueParam)->value == 0.3);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0);
+  CHECK(d.all(c.time) == doctest::Approx(0.5));
+  CHECK(d.all(c.sync) == doctest::Approx(0.3));
   REQUIRE(d.store.undo());
-  // Copy a lane without overrides to All: All stays, the overrides go (every lane is All).
+  // Copy a lane without offsets to All: All stays, the offsets go (every lane is All).
   (void)d.edit(ops::copyLaneToAll(d.doc(), c.tap, 2));
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0);
   CHECK(d.dev(c.time).param(kValueParam)->value == 0.7);
   REQUIRE(d.store.undo());
   // Reset All Lanes: one step, nothing left.
   (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
   CHECK(d.store.history().cursor() == h + 1);
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0);
   REQUIRE(d.store.undo());
-  CHECK(moduleLaneOverrides(d.doc(), c.tap) == 0b100010u);
+  CHECK(moduleLaneOffsets(d.doc(), c.tap) == 0b100010u);
   (void)never;
 }
 
-TEST_CASE("FD.10 N change: the overrides of the lanes that stay stay, the others go; one undo step") {
+TEST_CASE("FD.10 N change: the offsets of the lanes that stay stay, the others go; one undo step") {
   Chain c;
   Doc& d = c.d;
   d.lane(c.time, 0, 0.1);
@@ -288,21 +312,21 @@ TEST_CASE("FD.10 N change: the overrides of the lanes that stay stay, the others
   (void)d.edit(ops::setLaneCount(d.doc(), d.store.ids(), c.fan, 4));  // the whole cable (FD.9): Lanes and Merge
   CHECK(d.store.history().cursor() == h + 1);
   CHECK(laneWidths(d.doc()).onOf(c.tap) == 4);
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0b1001u);
-  CHECK(laneOverrideMask(d.dev(c.sync)) == 0);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0b1001u);
+  CHECK(laneOffsetMask(d.dev(c.sync)) == 0);
   // Growing again: the new lanes follow All.
   (void)d.edit(ops::setLaneCount(d.doc(), d.store.ids(), c.fan, 8));
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0b1001u);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0b1001u);
   REQUIRE(d.store.undo());
   REQUIRE(d.store.undo());
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0b101001u);
-  CHECK(laneOverrideMask(d.dev(c.sync)) == 0b10000000u);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0b101001u);
+  CHECK(laneOffsetMask(d.dev(c.sync)) == 0b10000000u);
   // 16 lanes: everything stays.
   (void)d.edit(ops::setLaneCount(d.doc(), d.store.ids(), c.fan, 16));
-  CHECK(laneOverrideMask(d.dev(c.time)) == 0b101001u);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0b101001u);
 }
 
-TEST_CASE("FD.10 lowering: no override is the IR without; an override is one pack of 8 and its own runtime param") {
+TEST_CASE("FD.11 lowering: no offset is the IR without; an offset makes the control a site — All + one pack of 8 offsets — each offset its own position param") {
   Chain c;
   Doc& d = c.d;
   const std::vector<uint64_t> plain = d.hashes();
@@ -311,35 +335,49 @@ TEST_CASE("FD.10 lowering: no override is the IR without; an override is one pac
   d.lane(c.time, 6, 0.6);
   CHECK(d.hashes() != plain);
   const LoweredProject low = d.lowered();
-  CHECK(packsOf(low, 8) == packs0 + 1);  // one pack: All on lanes 0–2, 4, 5, 7
+  CHECK(packsOf(low, 8) == packs0 + 1);  // one pack: the offsets (0 on lanes 0–2, 4, 5, 7)
   const std::string dev = "dev" + std::to_string(c.time.value) + ":";
-  const LoweredParam* l3 = paramOf(low.params, dev + "value__l3");
-  const LoweredParam* l6 = paramOf(low.params, dev + "value__l6");
-  const LoweredParam* a = paramOf(low.params, dev + "value");
+  const std::string pos(kPositionKeySuffix);
+  const LoweredParam* l3 = paramOf(low.params, dev + "value__l3" + pos);
+  const LoweredParam* l6 = paramOf(low.params, dev + "value__l6" + pos);
+  const LoweredParam* a = paramOf(low.params, dev + "value" + pos);  // All: its knob position (the site's)
   REQUIRE(l3 != nullptr);
   REQUIRE(l6 != nullptr);
   REQUIRE(a != nullptr);
-  CHECK(paramOf(low.params, dev + "value__l1") == nullptr);  // no override: no param (the lane reads All's)
-  const pq::dsp::Curve curve = *d.dev(c.time).curve(kValueParam);
-  CHECK(l3->value == doctest::Approx(static_cast<float>(pq::dsp::evalCurve(curve, 0.2))));
-  CHECK(l6->value == doctest::Approx(static_cast<float>(pq::dsp::evalCurve(curve, 0.6))));
+  CHECK(paramOf(low.params, dev + "value") == nullptr);
+  CHECK(paramOf(low.params, dev + "value__l1" + pos) == nullptr);  // no offset: no param (the lane is All)
+  CHECK(a->value == static_cast<float>(d.all(c.time)));
+  CHECK(l3->value == static_cast<float>(d.offset(c.time, 3)));
+  CHECK(l6->value == static_cast<float>(d.offset(c.time, 6)));
   CHECK(l3->name == "d" + std::to_string(c.time.value) + "__value__l3");
   REQUIRE(l3->ref.has_value());
   CHECK(*l3->ref == ParamRef::device(c.time, "value__l3"));
-  CHECK_FALSE(l3->position);
+  CHECK(l3->position);
+  CHECK(a->position);
+  // The control is a curve site (its curve atom after All + offsets), not held by the response displays.
+  {
+    const auto site = std::find_if(low.curves.begin(), low.curves.end(), [&](const CurveSite& s) { return s.device == c.time; });
+    REQUIRE(site != low.curves.end());
+    CHECK(site->param == kValueParam);
+    CHECK_FALSE(site->held);
+  }
   // The paramOnly fast path lists the same.
   {
     const std::vector<LoweredParam> fast = lowerParams(d.doc(), false, library());
-    const LoweredParam* f3 = paramOf(fast, dev + "value__l3");
+    const LoweredParam* f3 = paramOf(fast, dev + "value__l3" + pos);
     REQUIRE(f3 != nullptr);
     CHECK(f3->value == l3->value);
     CHECK(f3->name == l3->name);
+    REQUIRE(paramOf(fast, dev + "value" + pos) != nullptr);
   }
   d.compiles();
-  // A change of an override: the same IR (a param write).
+  // A change of an offset, or of All (the master page: every lane moves): the same IR (param writes).
   const std::vector<uint64_t> with = d.hashes();
   d.lane(c.time, 3, 0.4);
   CHECK(d.hashes() == with);
+  d.setAll(c.time, 0.9);
+  CHECK(d.hashes() == with);
+  CHECK(paramOf(d.lowered().params, dev + "value" + pos)->value == 0.9f);
   // Reset: the IR without again (the pack's nodes come from the literal pool: nothing left behind).
   (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
   CHECK(d.hashes() == plain);
@@ -359,9 +397,10 @@ TEST_CASE("FD.10 lowering: a module off a lane cable ignores its overrides (the 
   d.lane(time, 3, 0.2);
   CHECK(d.hashes() == plain);
   CHECK(paramOf(d.lowered().params, "dev" + std::to_string(time.value) + ":value__l3") == nullptr);
+  CHECK(paramOf(d.lowered().params, "dev" + std::to_string(time.value) + ":value__l3" + std::string(kPositionKeySuffix)) == nullptr);
 }
 
-TEST_CASE("FD.10 lowering: a Spread's lane cable into the control adds on top — knob positions packed, the override a position") {
+TEST_CASE("FD.11 lowering: a Spread's lane cable into the control adds on top — All + the offsets, the offset a position param") {
   Chain c;
   Doc& d = c.d;
   IdSource local;
@@ -377,7 +416,7 @@ TEST_CASE("FD.10 lowering: a Spread's lane cable into the control adds on top �
   const LoweredParam* l2 = paramOf(low.params, dev + "value__l2" + std::string(kPositionKeySuffix));
   REQUIRE(l2 != nullptr);
   CHECK(l2->position);
-  CHECK(l2->value == doctest::Approx(0.3f));
+  CHECK(l2->value == static_cast<float>(0.3 - d.all(c.time)));
   REQUIRE(paramOf(low.params, dev + "value" + std::string(kPositionKeySuffix)) != nullptr);
   for (const WireState& s : wireStates(d.doc(), library())) {
     CAPTURE(s.id.value);
@@ -386,7 +425,7 @@ TEST_CASE("FD.10 lowering: a Spread's lane cable into the control adds on top �
   d.compiles();
 }
 
-TEST_CASE("FD.10 responses: an EQ band's analytic response is per lane — a lane's override moves only its channel, re-read without preparing again") {
+TEST_CASE("FD.11 responses: an EQ band's analytic response is per lane — an offset moves only its channel, All every channel, re-read without preparing again") {
   Chain c;
   Doc& d = c.d;
   const DeviceId band = d.module("eq_band", 2);  // after the Tap, on the 8 lanes
@@ -416,5 +455,45 @@ TEST_CASE("FD.10 responses: an EQ band's analytic response is per lane — a lan
   r.update(d.doc());
   CHECK(r.stamp() != stamp);
   CHECK(mag(0) == a0);
-  CHECK(mag(3) != a3);
+  const std::vector<double> b3 = mag(3);
+  CHECK(b3 != a3);
+  // The master page: an edit of All moves every channel (the offset rides on it); still no prepare.
+  d.setAll(freq, std::min(1.0, d.all(freq) + 0.1));
+  r.update(d.doc());
+  CHECK(mag(0) != a0);
+  CHECK(mag(5) == mag(0));
+  CHECK(mag(3) != b3);
+}
+
+TEST_CASE("FD.11 master page: an edit of All moves every lane by the same amount; All to an edge and back gives the shape back") {
+  Chain c;
+  Doc& d = c.d;
+  d.setAll(c.time, 0.5);
+  d.lane(c.time, 1, 0.8);
+  d.lane(c.time, 4, 0.1);
+  const ChangeSet cs = d.classOf(SetDeviceParam{c.time, std::string(kValueParam), 0.6});
+  CHECK_FALSE(cs.has(kChangeStructural));  // a knob turn on All: a param write
+  d.setAll(c.time, 0.6);
+  CHECK(d.at(c.time, 1) == doctest::Approx(0.9));
+  CHECK(d.at(c.time, 4) == doctest::Approx(0.2));
+  CHECK(d.at(c.time, 2) == 0.6);
+  // All at the top: lane 2 is clamped at 1 (lane 5 below it); back at 0.5: the shape as it was.
+  d.setAll(c.time, 1.0);
+  CHECK(d.at(c.time, 1) == 1.0);
+  CHECK(d.at(c.time, 4) == doctest::Approx(0.6));
+  d.setAll(c.time, 0.0);
+  CHECK(d.at(c.time, 4) == 0.0);
+  CHECK(d.at(c.time, 1) == doctest::Approx(0.3));
+  d.setAll(c.time, 0.5);
+  CHECK(d.at(c.time, 1) == doctest::Approx(0.8));
+  CHECK(d.at(c.time, 4) == doctest::Approx(0.1));
+  // The offsets never moved.
+  CHECK(d.offset(c.time, 1) == doctest::Approx(0.3));
+  CHECK(d.offset(c.time, 4) == doctest::Approx(-0.4));
+  // Reset Lane: that lane is All again; Reset All Lanes: every lane.
+  (void)d.edit(ops::resetLane(d.doc(), c.tap, 1));
+  CHECK(d.at(c.time, 1) == 0.5);
+  CHECK(d.at(c.time, 4) == doctest::Approx(0.1));
+  (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
+  CHECK(d.at(c.time, 4) == 0.5);
 }

@@ -17,7 +17,7 @@ namespace {
 
 Vec2 dot(const Ui& u, doc::DeviceId g, uint32_t lane) {
   Rect r{};
-  REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(g), lane, r));
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(g), lane, r));
   return {(r.x0 + r.x1) * 0.5f - 1.0f, (r.y0 + r.y1) * 0.5f - 1.0f};
 }
 uint32_t offOf(const Ui& u, doc::DeviceId g) { return doc::laneMaskOff(*doc::findDevice(*u.ctx.doc(), g).device); }
@@ -60,18 +60,18 @@ TEST_CASE("lane mask: the dots of a module on a lane cable — double-click on /
   CHECK(u.node(r.fan).maskLanes == 0);    // stereo in
   CHECK(u.node(r.merge).maskLanes == 0);  // stereo out
   Rect none{};
-  CHECK_FALSE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.fan), 0, none));
-  CHECK_FALSE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.tap), 8, none));
+  CHECK_FALSE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.fan), 0, none));
+  CHECK_FALSE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.tap), 8, none));
   // The strip is over the block's top-left corner, outside it: the block's rect is what it was without lanes.
   {
     const Node& n = u.node(r.tap);
     const Vec2 topLeft = u.view().canvas().toDevice({n.x, n.y});
     for (uint32_t i = 0; i < 8; ++i) {
       Rect c{};
-      REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.tap), i, c));
+      REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.tap), i, c));
       CHECK(c.y1 <= topLeft.y);
       CHECK(c.x0 >= topLeft.x);
-      const ProjectCanvas::LaneDotHit h = u.view().canvas().laneDotAt({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f});
+      const ProjectCanvas::LaneTabHit h = u.view().canvas().laneTabAt({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f});
       CHECK(h.node == u.pp().nodeOf(r.tap));
       CHECK(h.lane == i);
     }
@@ -130,8 +130,8 @@ TEST_CASE("lane mask: the dots of a module on a lane cable — double-click on /
   CHECK(u.node(r.tap).maskLanes == 16);
   CHECK(u.node(r.tap).lanesOff == before);
   Rect first{}, ninth{};
-  REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.tap), 0, first));
-  REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.tap), 8, ninth));
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.tap), 0, first));
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.tap), 8, ninth));
   CHECK(ninth.x0 == first.x0);
   CHECK(ninth.y1 <= first.y0);
   u.d.doubleClick(dot(u, r.tap, 12));

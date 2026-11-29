@@ -193,9 +193,13 @@ public:
   virtual void setNotePreview(bool /*on*/) {}
   // ---- FD.10: lane tabs (ViewContext::laneTab; pq/document/lanes.h "Lane tabs") ----
   // The lane this panel's controls show and edit (its group's module, or a module holding it, has that lane's dot
-  // selected); nullopt: All. The document's target reads and edits the lane's overrides then; the response displays
-  // draw that lane's channel.
+  // selected); nullopt: All (the master page). The document's target reads and edits the lane's position then (its
+  // offset from All); the response displays draw that lane's channel.
   virtual std::optional<uint32_t> laneShown() const { return std::nullopt; }
+  // FD.11: on the master page (laneShown() none), the knob positions of control `b`'s lanes that differ from All (its
+  // lane offsets: lanes.h "Lane tabs"), at most `cap` of them into `out`; their count. A knob draws them as ticks on
+  // its arc. 0: none (no lanes, a lane page, a ghost pass).
+  virtual uint32_t laneTicks(const doc::Binding& /*b*/, float* /*out*/, uint32_t /*cap*/) const { return 0; }
 
 private:
   doc::DeviceId selected_;

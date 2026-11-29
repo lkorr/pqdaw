@@ -1,7 +1,7 @@
 // FD.9 (three reports from the release app, 2026-11-28), by real window events (the test driver's pointer and key
 // events through the tree to the project patch canvas):
-//   - the LANE DOTS are a comfortable target at every zoom they are drawn at: a cell of at least 14 px, never smaller
-//     as the zoom grows, attached to the block's top-left corner; the first, a middle and the last dot clicked by their
+//   - the LANE TABS are a comfortable target at every zoom they are drawn at: a cell of at least 22 px (FD.11), never smaller
+//     as the zoom grows, attached to the block's top-left corner; the first, a middle and the last tab clicked by their
 //     on-screen centres toggle their lanes (FD.10: a double-click) and select their tabs (a click), at three zoom levels
 //   - N is the CABLE's: a click on the N chip of Lanes, of the Matrix or of Merge sets all three (one undo step)
 //   - a Matrix of 8 lanes on a plain stereo cable: its cut cable marks the Matrix's input (Port::refused), the block
@@ -39,7 +39,7 @@ doc::WireId cable(Ui& u, doc::DeviceId from, doc::DeviceId to) {
 }
 Rect cellOf(const Ui& u, doc::DeviceId g, uint32_t lane) {
   Rect r{};
-  REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(g), lane, r));
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(g), lane, r));
   return r;
 }
 Vec2 centre(const Rect& r) { return {(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}; }
@@ -97,19 +97,23 @@ TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle
     const Node& n = u.node(tap);
     const Vec2 topLeft = u.view().canvas().toDevice({n.x, n.y});
     const Rect c0 = cellOf(u, tap, 0);
+    const Rect all = cellOf(u, tap, ProjectCanvas::kAllTab);
     const float side = c0.x1 - c0.x0;
-    // At least 14 px to hit, square, and never smaller than at the zoom before.
-    CHECK(side >= 14.0f);
+    // At least 22 px to hit (FD.11), square, and never smaller than at the zoom before.
+    CHECK(side >= 22.0f);
     CHECK(c0.y1 - c0.y0 == side);
     CHECK(side >= lastSide);
     lastSide = side;
-    // Attached to the block's top-left corner, above it; the dots side by side without overlap.
-    CHECK(std::fabs(c0.x0 - topLeft.x) <= 1.0f);
+    // Attached to the block's top-left corner, above it (on its page's top edge): All first, then the lanes side by
+    // side without overlap.
+    CHECK(std::fabs(all.x0 - topLeft.x) <= 8.0f);
+    CHECK(c0.x0 == all.x1);
+    CHECK(c0.y1 == all.y1);
     CHECK(c0.y1 <= topLeft.y);
     CHECK(topLeft.y - c0.y1 <= 8.0f);
     for (uint32_t i = 1; i < 8; ++i) CHECK(cellOf(u, tap, i).x0 == cellOf(u, tap, i - 1).x1);
-    // The first, a middle and the last dot, each by its centre (FD.10): a double-click switches that lane off, again
-    // on; a click selects its lane tab, again: All.
+    // The first, a middle and the last tab, each by its centre (FD.10): a double-click switches that lane off, again
+    // on; a click selects its lane tab, a click on All the master page.
     for (const uint32_t lane : {0u, 3u, 7u}) {
       CAPTURE(lane);
       const size_t h0 = u.history();
@@ -125,13 +129,13 @@ TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle
       REQUIRE(u.ctx.laneTab().has_value());
       CHECK(u.ctx.laneTab()->module == tap);
       CHECK(u.ctx.laneTab()->lane == lane);
-      u.d.click(centre(cellOf(u, tap, lane)));
+      u.d.click(centre(all));
       settle(u);
       CHECK_FALSE(u.ctx.laneTab().has_value());
       CHECK(u.history() == h0 + 2);
     }
   }
-  CHECK(lastSide >= 20.0f);  // zoomed in it has grown (to its cap)
+  CHECK(lastSide >= 26.0f);  // zoomed in it has grown (to its cap)
 }
 
 TEST_CASE("lane count: a click on any N chip of a lane cable sets every module on it — Lanes, Matrix, Merge; one undo step; real dispatch") {

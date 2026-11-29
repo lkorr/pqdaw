@@ -1104,19 +1104,21 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
 // `off` (bit i: lane i is not processed; 0: every lane — the setting is removed). One command, Structural (one
 // recompile; the lanes that stay processed keep their state: lower.h "Lane mask"). Nothing when it is `off` already.
 EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off);
-// FD.10 (pq/document/lanes.h "Lane tabs"; docs/plans/FD.md "FD.10"): PER-LANE OVERRIDES of a module's controls.
-// setLaneParam: value block `block`'s lane `lane` (< kMaxLaneTabs) at knob position `position` (nullopt: the override
-// removed — the lane follows All again). One SetDeviceParam on "value__l<lane>": making or removing an override is
-// Structural (one recompile: the lowering packs the lanes), changing one is a Param write (no compile), as a knob drag
-// on All. Refused for a block that is no value block or that lowers as a literal (a menu / switch choosing a branch,
-// a constant: lower.h "Structural value blocks" — one value for every lane).
+// FD.10 / FD.11 (pq/document/lanes.h "Lane tabs"; docs/plans/FD.md "FD.11"): PER-LANE OFFSETS of a module's controls.
+// setLaneParam: value block `block`'s lane `lane` (< kMaxLaneTabs) shown at knob position `position` (an edit on that
+// lane's page): its offset becomes position − All (nullopt: the offset removed — the lane is All again). One
+// SetDeviceParam on "value__l<lane>": making or removing an offset is Structural (one recompile: the lowering adds
+// the lanes' offsets), changing one is a Param write (no compile), as a knob drag on All. An edit of All
+// (setDeviceParam on `value`) changes All only, and so moves every lane. Refused for a block that is no value block or
+// that lowers as a literal (a menu / switch choosing a branch, a constant: lower.h "Structural value blocks" — one
+// value for every lane).
 EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::optional<double> position);
-// The overrides of lane `lane` of every control of `module` (lanes.h laneTabBlocks) removed: the lane follows All.
+// The offsets of lane `lane` of every control of `module` (lanes.h laneTabBlocks) removed: the lane is All again.
 EditResult resetLane(const Project& p, DeviceId module, uint32_t lane);
-// Every lane of `module` as lane `lane` is now: each control with an override takes lane `lane`'s position as All
-// (its override, else All's) and loses all its overrides. One undo step.
+// Every lane of `module` as lane `lane` is now: each control with an offset on that lane takes that lane's position as
+// All (clamp01(All + offset)), and every control loses all its offsets (every lane equals All). One undo step.
 EditResult copyLaneToAll(const Project& p, DeviceId module, uint32_t lane);
-// Every override of every control of `module` removed. One undo step.
+// Every offset of every control of `module` removed (each lane is All). One undo step.
 EditResult resetAllLanes(const Project& p, DeviceId module);
 
 // ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------

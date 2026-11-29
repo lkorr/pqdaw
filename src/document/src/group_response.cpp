@@ -136,7 +136,7 @@ Status GroupEvaluator::finish(const Project& project, const LoweredProject& lowe
   // value node, in whichever instance the control's nodes were lowered in).
   std::unordered_map<uint32_t, size_t> siteOf;  // CurveSite::value → index into lowered.curves
   for (size_t k = 0; k < lowered.curves.size(); ++k)
-    if (lowered.curves[k].value.valid()) siteOf.emplace(lowered.curves[k].value.value, k);
+    if (lowered.curves[k].value.valid() && lowered.curves[k].held) siteOf.emplace(lowered.curves[k].value.value, k);
   std::vector<uint32_t> settable;
   std::vector<size_t> settableSite;
   if (!siteOf.empty())
@@ -160,7 +160,7 @@ Status GroupEvaluator::finish(const Project& project, const LoweredProject& lowe
     const DeviceLoc l = findDevice(project, d);
     if (l.device == nullptr) return false;
     const graph::Patch* callee = devices.patchOf(*l.device);
-    // FD.10: a lane override's param ("value__l3") is declared as its control.
+    // FD.10 / FD.11: a lane's offset param ("value__l3") is looked up as its control (read as a position: the offset).
     const graph::ParamDecl* decl = callee != nullptr ? findAnyParamDecl(*callee, laneParamBase(name)) : nullptr;
     if (decl == nullptr) return false;
     out = *decl;

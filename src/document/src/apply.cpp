@@ -2105,14 +2105,17 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   const DeviceLoc loc = findDevice(*s, c.device);
   if (!loc.track) return notFound("device not found");
   PQ_DOC_TRY(checkDeviceValue(c.param, c.value));
-  if (c.value && !finiteIn(*c.value, 0.0, 1.0)) {  // GU.1: a knob position
+  // FD.11 (lanes.h "Lane tabs"): a lane's offset from All of `value` is a param of its own ("value__l3"), in [−1, 1].
+  const bool lane = laneParamBase(c.param) != c.param;
+  if (c.value && lane && !finiteIn(*c.value, -1.0, 1.0)) {
+    return invalid("'" + c.param + "': a lane stores its offset from All, in [-1, 1]");
+  }
+  if (c.value && !lane && !finiteIn(*c.value, 0.0, 1.0)) {  // GU.1: a knob position
     return invalid("'" + c.param + "': a param stores its knob position, in [0, 1]");
   }
   // GU.2 (model.h "Atom blocks and value blocks"): an atom block has no params, a value block only `value`.
   if (c.value && isAtomDevice(*loc.device)) return invalid("an atom block has no params (its inputs are wired)");
   if (c.value && isGroupDevice(*loc.device)) return invalid("a group has no params (its controls are its value blocks)");
-  // FD.10 (lanes.h "Lane tabs"): a lane's override of `value` is a param of its own ("value__l3").
-  const bool lane = laneParamBase(c.param) != c.param;
   if (c.value && isValueDevice(*loc.device) && c.param != kValueParam && !(lane && laneParamBase(c.param) == kValueParam))
     return invalid("a value block's one control is 'value' (and its lanes' overrides)");
   if (c.value && lane && !isValueDevice(*loc.device)) return invalid("only a value block's control has lane overrides");
