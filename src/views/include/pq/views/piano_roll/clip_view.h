@@ -112,6 +112,10 @@ public:
   float xOfTick(double contentTick) const noexcept;
   // Centre y of the row of an absolute degree (−1 when it is not shown).
   float yOfDegree(int64_t absoluteDegree) const noexcept;
+  // VP.2: whether the clip is a MIDI clip shown as the keyed 128-key roll, and the centre y of a key's row there (−1
+  // when not shown; row degree = key − roll::kKeyedRootKey).
+  bool keyed() const noexcept;
+  float yOfKey(int32_t key) const noexcept;
   // The note's rect as drawn (empty when it is not visible).
   ui::IRect noteRect(doc::NoteId id) const;
   // The head of the note's velocity (or chance) stem.

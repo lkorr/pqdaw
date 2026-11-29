@@ -244,6 +244,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_pen.cpp  # T7.6 / T7.14: derived bends between notes, Ctrl+G, pen strokes, breakpoints, detune, Clear Bends (real dispatch), goldens
     views/test_piano_roll_groups.cpp  # T7.14: JI groups (Tune to JI switch + chooser, frames, warps, walk, proportion tool, Add Note at Ratio; real dispatch), goldens
     views/test_curve_render.cpp  # bug-curve-render: moving notes drawn cleanly at every zoom (roll paths in device px, vibrato bands, AA clip previews), goldens
+    views/test_piano_roll_keyed.cpp  # VP.2: the keyed 128-key roll of a MIDI clip (Hz | MIDI switch, draw / move / detune by keys, undo; real dispatch), golden
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
     views/test_piano_roll_help.cpp  # KB.help: the ? button and the help panel (real dispatch: open / close, keys, scroll, keys from the loaded keymap), goldens

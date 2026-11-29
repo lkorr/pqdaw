@@ -177,7 +177,8 @@ const RollState::NotePath* RollState::pathOf(const doc::Note& n) const {
     out.usedIndex = index != nullptr;
     out.baseGen = tuningGen_;
     std::optional<double> base;
-    if (const std::optional<double> hz = index ? index->hz(n.id) : std::nullopt; hz && tuning_.referenceHz() > 0.0) base = 1200.0 * std::log2(*hz / tuning_.referenceHz());
+    // (VP.2: a keyed roll's notes sit at their keys' nominal pitch, not at what the key map makes them sound at.)
+    if (const std::optional<double> hz = index && !keyed_ ? index->hz(n.id) : std::nullopt; hz && tuning_.referenceHz() > 0.0) base = 1200.0 * std::log2(*hz / tuning_.referenceHz());
     else base = centsOf(n.pitch);
     if (!base || !std::isfinite(*base)) return;
     out.base = *base;
@@ -353,6 +354,7 @@ bool RollState::declareHarmonic(doc::NoteId note, uint32_t n, std::string* error
     if (error) *error = std::move(m);
     return false;
   };
+  if (keyed_) return fail(kKeyedRefusal);  // VP.2
   if (!clip_) return fail("no clip");
   const doc::Note* nt = findNote(note);
   if (!nt) return fail("no such note");
@@ -437,6 +439,7 @@ ui::TextEdit* RollState::openJiField(std::string_view name, std::string_view tit
 }
 
 ui::TextEdit* RollState::openHarmonicEntry(doc::NoteId note) {
+  if (refuseKeyed("Is Harmonic")) return nullptr;
   const doc::Note* n = findNote(note);
   if (!n) return nullptr;
   ui::IRect anchor = onPath(*n, n->pitch) ? pathBox(*n, n->start, n->length, n->pitch) : screenRectOf(n->start, n->length, n->pitch);

@@ -663,7 +663,7 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
   // T7.14: the proportion tool's mouse path: a typed chord from the cell under the pointer, one bar long, its lowest
   // note on this row.
   auto proportionItem = [&] {
-    if (s_.rows().empty()) return;
+    if (s_.rows().empty() || s_.keyed()) return;  // VP.2: no JI in a MIDI clip
     const TickRange cell = drawCell(s_.grid(), std::max<Ticks>(atTick, 0));
     const Ticks bar = kTicksPerWhole * s_.clip()->signature.numerator / std::max(1, static_cast<int>(s_.clip()->signature.denominator));
     const int64_t row = s_.rows().row(s_.rows().indexAtY(s_.contentY(at.y))).degree;
@@ -697,11 +697,16 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
       m.enabled = !(nKinds == 1 && kinds[static_cast<size_t>(k)]);
       return m;
     };
-    items.push_back(conv("Degree (moves with the tuning)", tuning::PitchKind::Degree));
-    items.push_back(conv("Ratio (stays at its just pitch)", tuning::PitchKind::Ratio));
-    items.push_back(conv("Cents (never moves)", tuning::PitchKind::Cents));
+    // VP.2: a MIDI clip's notes are keys (the clip box's Hz | MIDI switch converts the clip); no JI there.
+    const bool keyed = s_.keyed();
+    if (!keyed) {
+      items.push_back(conv("Degree (moves with the tuning)", tuning::PitchKind::Degree));
+      items.push_back(conv("Ratio (stays at its just pitch)", tuning::PitchKind::Ratio));
+      items.push_back(conv("Cents (never moves)", tuning::PitchKind::Cents));
+    }
     items.push_back(MenuItem::item("Set Pitch\xE2\x80\xA6", guarded([](RollState& st) { (void)st.openPitchEntry(); })));
     items.push_back(MenuItem::sep());
+    if (!keyed) {
     // T7.14: just intonation. Tune to JI is a switch: on notes that already are one tuned group it reads Back to
     // Tuning. "Is Harmonic…" declares a note (a member: it becomes its group's frozen note).
     const doc::JiGroup* active = s_.activeJiGroup();
@@ -736,6 +741,7 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
     unlock.enabled = active != nullptr;
     items.push_back(std::move(unlock));
     items.push_back(MenuItem::sep());
+    }  // !keyed
     // T7.6 / T7.14: bends. The bend of the note under the pointer (Alt + its edge made it) can be straight or an
     // S-curve; the selection glides, loses its bends and curves. (Vibrato has no menu: the ~ grip on the note.)
     bool anyCurve = false;
@@ -783,8 +789,10 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
       warpHere(g);
     }
   }
-  items.push_back(MenuItem::sep());
-  items.push_back(rowLabelsMenu(s_));
+  if (!s_.keyed()) {  // VP.2: a keyed roll's rows are always key names
+    items.push_back(MenuItem::sep());
+    items.push_back(rowLabelsMenu(s_));
+  }
   return openContextMenu(*this, at, std::move(items));
 }
 
@@ -818,6 +826,7 @@ bool KeysWidget::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
       if (e.button == PointerButton::Right) {
+        if (s_.keyed()) return true;  // VP.2: a keyed roll's labels are its key names (no choice)
         std::vector<MenuItem> items;
         items.push_back(rowLabelsMenu(s_));
         (void)openContextMenu(*this, e.pos, std::move(items));
@@ -1191,6 +1200,30 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
     w.add<Label>("label", text, FontRoleId::Small, TextTone::Secondary).setWidth(Length::flex(1));
     return w;
   };
+  // VP.2: Hz | MIDI. Hz: the tuning's rows, notes are pitches; MIDI: a 128-key piano roll, notes are keys played
+  // through the track's note input. Converting keeps every note's pitch (MIDI: the nearest key + its detune) and
+  // gives untouched notes their exact pitch back on the way to Hz.
+  modeRow_ = &row("mode-row", "Mode");
+  modeHz_ = &modeRow_->add<Toggle>("mode-hz", "Hz", ToggleStyle::Accent);
+  modeMidi_ = &modeRow_->add<Toggle>("mode-midi", "MIDI", ToggleStyle::Accent);
+  modeHz_->setWidth(Length::fixed(28));
+  modeMidi_->setWidth(Length::fixed(36));
+  for (Toggle* t : {modeHz_, modeMidi_}) t->setFocusable(false);
+  modeHz_->setInfo("Hz Clip", "The notes are pitches in the clip's tuning (degrees, ratios, cents), on the tuning's rows. "
+                              "Switching a MIDI clip back gives every note it did not edit its exact pitch again. One undo step.");
+  modeMidi_->setInfo("MIDI Clip", "A normal 128-key piano roll: each note is a MIDI key (with a detune in cents, drawn as a "
+                                  "tick), played through the track's note input. Switching puts every note on its nearest "
+                                  "key. One undo step.");
+  modeHz_->onToggle = [this](bool) {
+    (void)s_.setClipMode(doc::NoteClipMode::Hz);
+    refresh();  // (a click on the lit side changes nothing: it stays lit)
+    s_.focusNotes();
+  };
+  modeMidi_->onToggle = [this](bool) {
+    (void)s_.setClipMode(doc::NoteClipMode::Midi);
+    refresh();
+    s_.focusNotes();
+  };
   layoutRow_ = &row("layout-row", "Layout");
   layout_ = &layoutRow_->add<Button>("layout", "Proportional");
   layout_->setWidth(Length::fixed(84));
@@ -1315,6 +1348,9 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
 void ClipBoxPanel::refresh() {
   if (const doc::NoteClip* c = s_.clip()) loop_->setOn(c->loop.enabled);
   tuning_->setTarget(s_.hasClip() ? std::optional<TuningTarget>(TuningTarget::forClip(s_.clipRef())) : std::nullopt);
+  modeHz_->setOn(s_.hasClip() && !s_.keyed());
+  modeMidi_->setOn(s_.keyed());
+  if (labelsRow_->visible() == s_.keyed()) labelsRow_->setVisible(!s_.keyed());  // VP.2: a keyed roll names its keys
   const bool scale = s_.hasClip() && s_.rows().scaleLayout();
   const tuning::Mos* mos = scale ? s_.tuning().mos() : nullptr;
   if (layoutRow_->visible() != scale) layoutRow_->setVisible(scale);

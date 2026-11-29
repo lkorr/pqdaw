@@ -438,6 +438,7 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
     if (x1 <= vx0 || x0 >= vx1) return;
     NoteLine d{x0, x1, 0, 0, 0, 0, 0};
     const bool path = anyPath && s_.onPath(n, pitch);
+    float keyOff = 0.0f;  // VP.2: a Key note's detune (on its key's row)
     if (path) {
       // Its label sits at its start: the pitch there, the lane as its band.
       const std::optional<double> c0 = s_.pathCents(n, start, pitch, 0.0);
@@ -449,6 +450,7 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
     } else {
       const NotePlace pl = s_.place(pitch);
       if (!pl.ok) return;
+      keyOff = pl.offsetCents;
       d.y0 = static_cast<float>(s_.screenY(pl.top));
       d.y1 = static_cast<float>(s_.screenY(pl.bottom));
       if (d.y1 <= vy0 || d.y0 >= vy1) return;
@@ -468,6 +470,19 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
     if (path) curved.push_back({&n, start, length, pitch, sel});
     else if (zOrder) zNotes.push_back(d);
     else drawNoteLine(dl, style, d);
+    if (keyOff != 0.0f && !path) {
+      // VP.2: the detune as a tick at the note's start, from its line toward its pitch (a key = the row's height;
+      // at most half a row either way, at least 2 px past the line so a few cents still show), in the note's colour.
+      const float rowH = d.y1 - d.y0;
+      const float dy = std::clamp(keyOff / 100.0f, -0.5f, 0.5f) * rowH;  // (within the note's band: its damage rect)
+      // (Measured from the line's edge: the line's own thickness would hide a small detune.)
+      const float len = std::copysign(std::min(0.5f * rowH, 0.5f * style.thick + std::max(std::fabs(dy), 2.0f * ctx.scale.factor)), dy);
+      const float w = std::max(1.0f, std::round(2.0f * ctx.scale.factor));
+      const float tx = std::round(d.x0);
+      const float ya = std::round(d.yc - len), yb = d.yc;
+      dl.addRectFilled(frect(tx, std::min(ya, yb), tx + w, std::max(ya, yb)), d.fill);
+      dl.addRectFilled(frect(tx, ya - (len > 0 ? 0.0f : w), tx + 3.0f * w, ya + (len > 0 ? w : 0.0f)), d.fill);  // its cap
+    }
     // T7.14: a note of a JI group carries its harmonic number alone (the anchor's marked), in the group's colours.
     if (anyGroup && pitch == n.pitch)
       if (const int role = s_.groupRole(n); role != 0) {

@@ -824,6 +824,33 @@ Status setupPianoRollCurveNotes(Shell& shell) {
   return Ok{};
 }
 
+// VP.2: a MIDI clip in the keyed 128-key roll: a C major triad, a melody with two detuned keys (their ticks: +35 ¢ up,
+// −25 ¢ down), one note selected; the clip box's Hz | MIDI switch reads MIDI.
+Status setupPianoRollMidi(Shell& shell) {
+  const std::optional<JiScene> sc = buildJiScene(shell, "Keys", 14, 0);
+  if (!sc) return Error{ErrorCode::Unknown, "pianoroll-midi: building the clip failed", {}};
+  doc::DocumentStore& store = shell.context().store();
+  if (!runEdit(store, doc::ops::convertClipMode(*store.current(), sc->clip, doc::NoteClipMode::Midi)))
+    return Error{ErrorCode::Unknown, "pianoroll-midi: convertClipMode", {}};
+  using tuning::PitchId;
+  const Ticks q = kPpq;
+  const std::vector<doc::Note> notes = {
+      scnNote(0, 4 * q, PitchId::fromKey(60)),           scnNote(0, 4 * q, PitchId::fromKey(64)),
+      scnNote(0, 4 * q, PitchId::fromKey(67)),           scnNote(4 * q, q, PitchId::fromKey(72, 35.0f)),
+      scnNote(5 * q, q, PitchId::fromKey(71, -25.0f)),  scnNote(6 * q, 2 * q, PitchId::fromKey(69), 70.0f),
+      scnNote(4 * q, 4 * q, PitchId::fromKey(53), 90.0f)};
+  const auto added = runEdit(store, doc::ops::addNotes(*store.current(), store.ids(), sc->clip, notes));
+  if (!added || added->notes.size() != notes.size()) return Error{ErrorCode::Unknown, "pianoroll-midi: addNotes", {}};
+  if (!sc->view->keyed()) return Error{ErrorCode::Unknown, "pianoroll-midi: the roll is not keyed", {}};
+  const doc::Note* sel = sceneNote(shell.context(), *sc->view, PitchId::fromKey(69), 6 * q);
+  if (!sel) return Error{ErrorCode::NotFound, "pianoroll-midi: the selected note", {}};
+  const doc::NoteId id = sel->id;
+  sc->view->select(std::span<const doc::NoteId>(&id, 1));
+  sc->view->centreOnDegree(65 - roll::kKeyedRootKey);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // ---- AP.7: the Arpeggiator's roll preview (ghost notes with their glides) ---------------------------------------------
 
 namespace {
@@ -4575,6 +4602,7 @@ constexpr SceneEntry kScenes[] = {
     {"pianoroll-ratios", 1280, 800, setupPianoRollRatios},
     {"pianoroll-note-menu", 1280, 800, setupPianoRollNoteMenu},
     {"pianoroll-curve-notes", 1280, 800, setupPianoRollCurveNotes},
+    {"pianoroll-midi", 1280, 800, setupPianoRollMidi},  // VP.2
     {"pianoroll-arp-preview", 1280, 800, setupPianoRollArpPreview},  // AP.7
     {"pianoroll-fundamental-lock", 1280, 800, setupPianoRollFundamentalLock},
     {"pianoroll-bends", 1280, 800, setupPianoRollBends},

@@ -348,7 +348,7 @@ void RollState::forgetActiveGroup() noexcept {
 // --- Tune to JI -------------------------------------------------------------------------------------------------
 
 bool RollState::toggleTuneToJi(bool chooser) {
-  if (!clip_) return false;
+  if (!clip_ || refuseKeyed("Tune to JI")) return false;
   const std::vector<doc::NoteKey> keys = selectionKeys();
   if (keys.empty()) {
     ctx.setStatus("Tune to JI: select the notes of a chord first");
@@ -537,6 +537,7 @@ ui::Menu* RollState::openJiChooser(doc::JiGroupId id) {
 }
 
 bool RollState::walkActiveGroup(int32_t steps) {
+  if (refuseKeyed("Walk")) return false;
   const doc::JiGroup* g = activeJiGroup();
   if (!clip_ || !g) {
     ctx.setStatus("Walk: select a note of a JI group first");
@@ -766,7 +767,7 @@ doc::ops::EditResult RollState::warpEdit(const DragState& d) const {
 // --- proportions, ratios ------------------------------------------------------------------------------------------
 
 void RollState::armProportionTool(bool on) {
-  if (on == proportionArmed_) return;
+  if (on == proportionArmed_ || (on && refuseKeyed("Proportion"))) return;
   proportionArmed_ = on;
   if (on) ctx.setStatus("Proportion: drag a box where the chord goes (its bottom row is the lowest note), then type it, such as 8:9:10:12:15. Esc cancels");
   if (noteArea) noteArea->markDirty();
@@ -779,6 +780,7 @@ bool RollState::insertProportion(Ticks start, Ticks length, int64_t bottomDegree
     return false;
   };
   if (!clip_) return fail("no clip");
+  if (keyed_) return fail(kKeyedRefusal);  // VP.2
   const doc::ops::EditResult e =
       doc::ops::proportionNotes(*ctx.doc(), ctx.store().ids(), ref_, std::max<Ticks>(start, 0), std::max<Ticks>(length, 1), degreePitch(bottomDegree), terms);
   if (!e) return fail(e.error().message);
@@ -789,6 +791,7 @@ bool RollState::insertProportion(Ticks start, Ticks length, int64_t bottomDegree
 }
 
 ui::TextEdit* RollState::openProportionEntry(Ticks start, Ticks length, int64_t bottomDegree, ui::IRect anchor) {
+  if (refuseKeyed("Proportion")) return nullptr;
   return openJiField("proportion-entry", "Proportion, lowest note first:",
                      "Type a chord as whole numbers, such as 4:5:6:7 or 8:9:10:12:15, and press Enter: one note per number over "
                      "the box, the lowest on the box's bottom row, the others exact ratios to it. Esc closes.",
@@ -808,6 +811,7 @@ bool RollState::addNoteAtRatio(doc::NoteId note, std::string_view text, std::str
     if (error) *error = std::move(m);
     return false;
   };
+  if (keyed_) return fail(kKeyedRefusal);  // VP.2
   const doc::Note* n = clip_ ? findNote(note) : nullptr;
   if (!n) return fail("no such note");
   const doc::JiGroup* g = doc::jiGroupOfNote(*clip_, *n);
@@ -846,6 +850,7 @@ bool RollState::addNoteAtRatio(doc::NoteId note, std::string_view text, std::str
 }
 
 ui::TextEdit* RollState::openRatioEntry(doc::NoteId note) {
+  if (refuseKeyed("Add Note at Ratio")) return nullptr;
   const doc::Note* n = findNote(note);
   if (!n) return nullptr;
   const ui::IRect anchor = onPath(*n, n->pitch) ? pathBox(*n, n->start, n->length, n->pitch) : screenRectOf(n->start, n->length, n->pitch);

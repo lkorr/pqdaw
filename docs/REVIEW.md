@@ -2754,3 +2754,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - Goldens `tests/views/golden/lane-tabs-lane.png` (lane 6's page), `lane-tabs-all.png` (the master page, ticks on the
   dial), `lane-mask-dots.png`, `lanes-cable.png` (re-recorded: tabs and page instead of dots). Look at: do the cards read as pages behind a round
   dial? are the unselected tabs too dim? are the ticks visible enough?
+
+## VP.2 · keyed 128-key piano roll for MIDI clips, Hz | MIDI switch (👁, 2026-11-29)
+- Open any MIDI clip; the clip box (left of the roll) has a new **Mode** row: `Hz | MIDI`. MIDI converts the clip (one
+  undo step) and the roll becomes a plain 128-key piano roll: keys 0–127, C labels with octave (C3 = key 60, as Live),
+  white / black key strip and row shading, the 14 px Live key height. Hz converts back (untouched notes get their exact
+  pitch again).
+- In MIDI: draw, move (vertical drag = keys), resize, velocity, Up/Down (Shift: octave), curves work as in Hz. Shift-drag
+  detunes a key (it keeps its key); the detune shows as a small tick with a cap at the note's start (up = sharp, a
+  row = 100 ¢, at most half a row). Fold shows only the used keys. JI tools, identity conversions and the Row Labels choice are hidden;
+  Set Pitch takes `61` or `61 +12c`. The hover readout shows the key, its name and what the track's note input plays.
+- Golden `tests/views/golden/pianoroll-midi.png`. Look at: does it read as a normal piano roll? Are the detune ticks
+  (C4 +35 ¢, B3 −25 ¢) visible but quiet? Is the Mode row in the clip box in the right place?

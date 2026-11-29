@@ -702,7 +702,7 @@ doc::ops::EditResult RollState::detuneEdit(Ticks dt, double cents) const {
     doc::Note m = n;
     m.start = n.start + dt;
     if (cents != 0.0)
-      if (const std::optional<double> c = centsOf(n.pitch)) m.pitch = tuning::PitchId::fromCents(*c + cents);
+      if (const std::optional<tuning::PitchId> q = detuned(n.pitch, cents)) m.pitch = *q;
     if (m.start == n.start && m.pitch == n.pitch) {
       keys.push_back(doc::keyOf(n));
       continue;
