@@ -3612,3 +3612,17 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   the canvas page only, as the tabs are (FD.11); with the tool on, a drag on the module's knobs in any host (panel
   window, Device view) sets the range, since DocPanelTarget reads the tool. (4) stays at 0 / 0 (Clear removes it): no
   compile mid-drag. A shape / seed change is one recompile (constants), like making an offset; not timed separately.
+
+## Q?-VP.3-a · 2026-11-29 · VP.3 · Plugin layer: CLAP start/stop_processing threads, setParam timing, the scan cache's scope
+- Context: CLAP wants start_processing / stop_processing on the audio thread; deactivate runs on the main thread after
+  the audio thread stopped calling the instance. setParam(id, v) has to reach both a VST3 controller and its processor
+  (and a CLAP plugin that is active). The scanner cache is one file but scans can name different folder sets.
+- Options: (1) stop_processing from deactivate on the main thread, marked as audio (AudioThreadScope) vs a "stop" flag
+  the engine honours on its last block (VP.4 plumbing); (2) setParam: controller now + the processor at the next
+  block's offset 0 (a fixed MPSC, 1024) vs only through the engine's param inputs; inactive CLAP: params.flush now;
+  (3) the cache keeps only the entries of the latest scan's files vs a union across scans.
+- Choice: (1) main thread under AudioThreadScope (start_processing is lazy, in the first process call, on the audio
+  thread); VP.4 may move it to the last block if a plugin asserts. (2) as described; VST3 output parameter changes
+  arrive as ParamEdit::Output (no undo step), editor gestures as Begin / Value / End. (3) the latest scan only (the app
+  always scans the default + user folders together). Tests run the scanner child as `pq_plugin_scan_child` (the same
+  `scanChildMain` that `pqdaw --scan-plugin` runs) so pq_tests_plugins does not depend on building pqdaw.exe.

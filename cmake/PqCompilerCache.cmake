@@ -68,6 +68,8 @@ endforeach()
 #   pq_build_source_assets_dir  <source>/assets
 #   pq_build_alloc_trap_probe   the pq_alloc_trap_abort_probe executable (tests/CMakeLists.txt)
 #   pq_build_pqc_exe            the pqc executable (tools/pqc)
+#   pq_build_test_plugins_dir   <build>/test_plugins (VP.3: tests/plugins/test_plugins)
+#   pq_build_plugin_scan_exe    the pq_plugin_scan_child executable (VP.3: the scanner child for tests)
 function(pq_define_build_paths)
   set(_out "${CMAKE_BINARY_DIR}/pq_build_paths/pq_build_paths.cpp")
   file(GENERATE OUTPUT "${_out}" CONTENT
@@ -78,6 +80,8 @@ extern \"C\" const char pq_build_test_data_dir[] = \"${PQ_SOURCE_DIR}/tests\";
 extern \"C\" const char pq_build_source_assets_dir[] = \"${PQ_SOURCE_DIR}/assets\";
 extern \"C\" const char pq_build_alloc_trap_probe[] = \"$<TARGET_FILE:pq_alloc_trap_abort_probe>\";
 extern \"C\" const char pq_build_pqc_exe[] = \"$<TARGET_FILE:pqc>\";
+extern \"C\" const char pq_build_test_plugins_dir[] = \"${CMAKE_BINARY_DIR}/test_plugins\";
+extern \"C\" const char pq_build_plugin_scan_exe[] = \"$<TARGET_FILE:pq_plugin_scan_child>\";
 ")
   add_library(pq_build_paths STATIC "${_out}")
   target_include_directories(pq_build_paths PUBLIC "${PQ_SOURCE_DIR}/cmake")

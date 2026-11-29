@@ -22,6 +22,22 @@ struct RtScope {
   RtScope& operator=(const RtScope&) = delete;
 };
 
+// Suspends the allocation trap on this thread for exactly its lifetime, inside an RtScope (VP.3): the one exception
+// to the audio-thread rules, for a call into third-party code that may allocate or lock (a hosted plugin's process
+// call, ARCHITECTURE "2. Threads" → "The integration contract"). Wrap only that call; the depth is restored on
+// destruction, so everything after it is trapped again. Code called back from inside it that is pqdaw's own (host
+// callbacks) opens its own RtScope to be trapped. Not nestable across threads; nesting on one thread is fine.
+class RtTrapSuspend {
+public:
+  RtTrapSuspend() noexcept : saved_(detail::tRtDepth) { detail::tRtDepth = 0; }  // RT-safe
+  ~RtTrapSuspend() noexcept { detail::tRtDepth = saved_; }                        // RT-safe
+  RtTrapSuspend(const RtTrapSuspend&) = delete;
+  RtTrapSuspend& operator=(const RtTrapSuspend&) = delete;
+
+private:
+  uint32_t saved_;
+};
+
 // True while the calling thread is inside an RtScope. RT-safe.
 inline bool inRtScope() noexcept { return detail::tRtDepth != 0; }
 

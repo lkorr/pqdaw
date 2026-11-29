@@ -1,0 +1,212 @@
+// pq_test_fx (VP.3): stereo out = in · 2 · gain + sidechain, as a VST3 (PQ_FX_VST3) or a CLAP (PQ_FX_CLAP) from one
+// file. Param 1 "Gain", normalised 0 … 1 (default 0.5 = unity).
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+struct FxCore {
+  std::atomic<double> gain{0.5};
+  void run(const float* const* in, uint32_t nin, const float* const* sc, uint32_t nsc, float* const* out, uint32_t nout,
+           uint32_t frames) const {
+    const float g = float(2.0 * gain.load());
+    for (uint32_t c = 0; c < nout; ++c)
+      for (uint32_t i = 0; i < frames; ++i) {
+        const float x = c < nin && in ? in[c][i] : 0.0f;
+        const float s = c < nsc && sc ? sc[c][i] : 0.0f;
+        out[c][i] = x * g + s;
+      }
+  }
+};
+}  // namespace
+
+#ifdef PQ_FX_VST3
+#include "base/source/fstreamer.h"
+#include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "public.sdk/source/main/pluginfactory.h"
+#include "public.sdk/source/vst/vstsinglecomponenteffect.h"
+
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+
+namespace {
+class FxVst3 : public SingleComponentEffect {
+public:
+  static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new FxVst3()); }
+  tresult PLUGIN_API initialize(FUnknown* ctx) override {
+    if (SingleComponentEffect::initialize(ctx) != kResultOk) return kResultFalse;
+    addAudioInput(STR16("In"), SpeakerArr::kStereo);
+    addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux);
+    addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
+    parameters.addParameter(STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, 1);
+    return kResultOk;
+  }
+  tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
+  tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
+  tresult PLUGIN_API process(ProcessData& d) override {
+    if (IParameterChanges* pc = d.inputParameterChanges)
+      for (int32 i = 0; i < pc->getParameterCount(); ++i) {
+        IParamValueQueue* q = pc->getParameterData(i);
+        int32 off = 0;
+        ParamValue v = 0;
+        if (q && q->getParameterId() == 1 && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultOk)
+          core_.gain.store(v);
+      }
+    if (d.numOutputs < 1) return kResultOk;
+    const AudioBusBuffers* in = d.numInputs > 0 ? &d.inputs[0] : nullptr;
+    const AudioBusBuffers* sc = d.numInputs > 1 ? &d.inputs[1] : nullptr;
+    core_.run(in ? in->channelBuffers32 : nullptr, in ? uint32_t(in->numChannels) : 0,
+              sc ? sc->channelBuffers32 : nullptr, sc ? uint32_t(sc->numChannels) : 0, d.outputs[0].channelBuffers32,
+              uint32_t(d.outputs[0].numChannels), uint32_t(d.numSamples));
+    return kResultOk;
+  }
+  tresult PLUGIN_API getState(IBStream* s) override {
+    IBStreamer w(s, kLittleEndian);
+    w.writeDouble(core_.gain.load());
+    return kResultOk;
+  }
+  tresult PLUGIN_API setState(IBStream* s) override {
+    IBStreamer r(s, kLittleEndian);
+    double g = 0;
+    if (!r.readDouble(g)) return kResultFalse;
+    core_.gain.store(g);
+    SingleComponentEffect::setParamNormalized(1, g);
+    return kResultOk;
+  }
+
+private:
+  FxCore core_;
+};
+}  // namespace
+
+bool InitModule() { return true; }
+bool DeinitModule() { return true; }
+
+BEGIN_FACTORY_DEF("pqdaw tests", "https://example.invalid/pqdaw", "mailto:tests@example.invalid")
+DEF_CLASS2(INLINE_UID(0x7051D41A, 0x5E3C4B10, 0x9A7F2C11, 0x00000002), PClassInfo::kManyInstances,
+           kVstAudioEffectClass, "pq_test_fx", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString,
+           FxVst3::createInstance)
+END_FACTORY
+#endif
+
+#ifdef PQ_FX_CLAP
+#include <clap/clap.h>
+
+namespace {
+struct Fx {
+  clap_plugin_t plugin{};
+  FxCore core;
+};
+Fx* self(const clap_plugin_t* p) { return static_cast<Fx*>(p->plugin_data); }
+
+const char* const kFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, nullptr};
+const clap_plugin_descriptor_t kDesc = {CLAP_VERSION_INIT, "dev.pqdaw.tests.fx", "pq_test_fx", "pqdaw tests", "", "",
+                                        "", "1.0.0", "pqdaw test fx", kFeatures};
+
+const clap_plugin_audio_ports_t kPorts{
+    [](const clap_plugin_t*, bool isInput) -> uint32_t { return isInput ? 2 : 1; },
+    [](const clap_plugin_t*, uint32_t index, bool isInput, clap_audio_port_info_t* info) -> bool {
+      if (index > (isInput ? 1u : 0u)) return false;
+      info->id = index;
+      std::snprintf(info->name, sizeof info->name, "%s", isInput ? (index == 0 ? "In" : "Sidechain") : "Out");
+      info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
+      info->channel_count = 2;
+      info->port_type = CLAP_PORT_STEREO;
+      info->in_place_pair = CLAP_INVALID_ID;
+      return true;
+    }};
+
+void applyParams(Fx& f, const clap_input_events_t* in) {
+  const uint32_t n = in ? in->size(in) : 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const clap_event_header_t* h = in->get(in, i);
+    if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE) {
+      const auto* p = reinterpret_cast<const clap_event_param_value_t*>(h);
+      if (p->param_id == 1) f.core.gain.store(p->value);
+    }
+  }
+}
+
+const clap_plugin_params_t kParams{
+    [](const clap_plugin_t*) -> uint32_t { return 1; },
+    [](const clap_plugin_t*, uint32_t index, clap_param_info_t* info) -> bool {
+      if (index != 0) return false;
+      *info = clap_param_info_t{};
+      info->id = 1;
+      info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+      info->min_value = 0;
+      info->max_value = 1;
+      info->default_value = 0.5;
+      std::snprintf(info->name, sizeof info->name, "Gain");
+      return true;
+    },
+    [](const clap_plugin_t* p, clap_id id, double* out) -> bool {
+      if (id != 1) return false;
+      *out = self(p)->core.gain.load();
+      return true;
+    },
+    [](const clap_plugin_t*, clap_id, double v, char* out, uint32_t n) -> bool {
+      std::snprintf(out, n, "%.3f", v);
+      return true;
+    },
+    [](const clap_plugin_t*, clap_id, const char*, double*) -> bool { return false; },
+    [](const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*) { applyParams(*self(p), in); }};
+
+const clap_plugin_state_t kState{
+    [](const clap_plugin_t* p, const clap_ostream_t* os) -> bool {
+      const double g = self(p)->core.gain.load();
+      return os->write(os, &g, sizeof g) == int64_t(sizeof g);
+    },
+    [](const clap_plugin_t* p, const clap_istream_t* is) -> bool {
+      double g = 0;
+      if (is->read(is, &g, sizeof g) != int64_t(sizeof g)) return false;
+      self(p)->core.gain.store(g);
+      return true;
+    }};
+
+const clap_plugin_t* create(const clap_host_t*) {
+  auto* f = new Fx();
+  f->plugin.desc = &kDesc;
+  f->plugin.plugin_data = f;
+  f->plugin.init = [](const clap_plugin_t*) -> bool { return true; };
+  f->plugin.destroy = [](const clap_plugin_t* p) { delete self(p); };
+  f->plugin.activate = [](const clap_plugin_t*, double, uint32_t, uint32_t) -> bool { return true; };
+  f->plugin.deactivate = [](const clap_plugin_t*) {};
+  f->plugin.start_processing = [](const clap_plugin_t*) -> bool { return true; };
+  f->plugin.stop_processing = [](const clap_plugin_t*) {};
+  f->plugin.reset = [](const clap_plugin_t*) {};
+  f->plugin.process = [](const clap_plugin_t* p, const clap_process_t* pr) -> clap_process_status {
+    Fx& x = *self(p);
+    applyParams(x, pr->in_events);
+    if (pr->audio_outputs_count < 1) return CLAP_PROCESS_CONTINUE;
+    const clap_audio_buffer_t* in = pr->audio_inputs_count > 0 ? &pr->audio_inputs[0] : nullptr;
+    const clap_audio_buffer_t* sc = pr->audio_inputs_count > 1 ? &pr->audio_inputs[1] : nullptr;
+    x.core.run(in ? in->data32 : nullptr, in ? in->channel_count : 0, sc ? sc->data32 : nullptr,
+               sc ? sc->channel_count : 0, pr->audio_outputs[0].data32, pr->audio_outputs[0].channel_count,
+               pr->frames_count);
+    return CLAP_PROCESS_CONTINUE;
+  };
+  f->plugin.get_extension = [](const clap_plugin_t*, const char* id) -> const void* {
+    if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kPorts;
+    if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
+    if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+    return nullptr;
+  };
+  f->plugin.on_main_thread = [](const clap_plugin_t*) {};
+  return &f->plugin;
+}
+
+const clap_plugin_factory_t kFactory{
+    [](const clap_plugin_factory_t*) -> uint32_t { return 1; },
+    [](const clap_plugin_factory_t*, uint32_t i) -> const clap_plugin_descriptor_t* { return i == 0 ? &kDesc : nullptr; },
+    [](const clap_plugin_factory_t*, const clap_host_t* h, const char* id) -> const clap_plugin_t* {
+      return std::strcmp(id, kDesc.id) == 0 ? create(h) : nullptr;
+    }};
+}  // namespace
+
+extern "C" __declspec(dllexport) const clap_plugin_entry_t clap_entry = {
+    CLAP_VERSION_INIT, [](const char*) -> bool { return true; }, [] {},
+    [](const char* id) -> const void* { return std::strcmp(id, CLAP_PLUGIN_FACTORY_ID) == 0 ? &kFactory : nullptr; }};
+#endif

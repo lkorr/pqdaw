@@ -391,6 +391,19 @@ pq_add_test(pq_tests_graph PERF
 # WASAPI backend (conversion, underrun tracker, opt-in device runs with PQ_TEST_AUDIO_DEVICE=1), the ASIO host
 # (fake driver; opt-in real drivers), the interpreter
 # backend vs the reference evaluator (T1.7).
+# plugins (VP.3): VST3 + CLAP hosting against the test plugins (tests/plugins/test_plugins, built into
+# <build>/test_plugins), the scanner through its child executable (crash / hang isolation, the cache).
+add_subdirectory(plugins/test_plugins)
+add_executable(pq_plugin_scan_child plugins/scan_child.cpp)
+target_link_libraries(pq_plugin_scan_child PRIVATE pq_plugins)
+pq_target_defaults(pq_plugin_scan_child)
+pq_add_test(pq_tests_plugins
+  SOURCES plugins/test_scan.cpp plugins/test_instance.cpp
+  DEPS pq_plugins nlohmann_json::nlohmann_json user32)
+add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
+target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
+                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
+
 pq_add_test(pq_tests_engine PERF
   SOURCES
     engine/test_block_adapter.cpp

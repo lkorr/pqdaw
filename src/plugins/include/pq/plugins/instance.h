@@ -1,0 +1,125 @@
+#pragma once
+
+// One hosted plugin (VP.3, docs/plans/VP.md D3): a non-virtual facade over a Vst3Instance or a ClapInstance. The RT
+// entry point is process(): a switch on the format, then the format's own per-block call (one indirect call into the
+// plugin per block, never per sample). Everything else runs on the main thread unless marked.
+//
+// Threads: create / activate / deactivate / state / params / editor / pumpMainThread on the main thread; process()
+// on any one audio thread at a time (never concurrently for one instance; it may move between workers block to block).
+//
+// RT: process() is RT-safe in pqdaw's own code: the event and parameter tables are fixed-capacity, made at
+// activate. The plugin's own call is third-party code that may allocate or lock: it runs under pq::RtTrapSuspend
+// (ARCHITECTURE "2. Threads" → "The integration contract"), our host callbacks it makes during process re-enter an
+// RtScope. MXCSR (FTZ / DAZ, rounding) is restored after the call.
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "pq/core/result.h"
+#include "pq/plugins/descriptor.h"
+#include "pq/plugins/events.h"
+#include "pq/plugins/host_requests.h"
+
+namespace pq::plugins {
+
+class Vst3Instance;
+class ClapInstance;
+
+// Capacities fixed at activate (the RT translation tables). Events beyond them in one block are dropped and counted.
+inline constexpr uint32_t kMaxEventsPerBlock = 1024;
+inline constexpr uint32_t kMaxParamQueuesPerBlock = 256;  // distinct parameters changed in one block (VST3)
+inline constexpr uint32_t kMaxPointsPerParam = 64;        // points per parameter per block (VST3)
+
+struct EditorSize {
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
+class PluginInstance {
+public:
+  // Loads the file (shared per path), creates and initialises the class `d.uid` in it. Main thread.
+  static Result<std::unique_ptr<PluginInstance>> create(const PluginDescriptor& d);
+  ~PluginInstance();
+  PluginInstance(const PluginInstance&) = delete;
+  PluginInstance& operator=(const PluginInstance&) = delete;
+
+  PluginFormat format() const noexcept { return format_; }
+  const PluginDescriptor& descriptor() const noexcept { return desc_; }
+
+  // Main thread. Allocates the RT tables; the plugin is ready for process() after it returns ok. activate twice =
+  // deactivate first.
+  Status activate(double sampleRate, uint32_t maxBlockFrames);
+  void deactivate();
+  bool active() const noexcept { return active_; }
+
+  // RT-safe (see the header comment). Buses with fewer channels than the plugin's are padded with silence /
+  // scratch outputs; frames ≤ maxBlockFrames. Parameter values set with setParam since the last block are delivered
+  // first, at offset 0.
+  ProcessStatus process(const ProcessBlock& block) noexcept;  // RT-safe
+  uint64_t droppedEvents() const noexcept;
+
+  // State: the component + controller state (VST3) / state.save (CLAP) as one blob. Main thread.
+  Result<std::vector<uint8_t>> saveState();
+  Status loadState(std::span<const uint8_t> blob);
+
+  // Parameters, values normalised 0 … 1. Main thread. setParam updates the plugin's controller now and the audio
+  // processor at the start of the next block (or at once through CLAP params.flush while inactive).
+  uint32_t paramCount();
+  Result<ParamInfo> paramInfo(uint32_t index);
+  double getParam(uint32_t id);
+  void setParam(uint32_t id, double normalised);
+
+  // Latency and tail as the plugin reports them now (main thread; latency is valid while active).
+  uint32_t latency();
+  uint32_t tail();  // kInfiniteTail = never silent
+
+  // Requests the plugin made (any thread raises, the main thread drains).
+  HostRequests& requests() noexcept { return requests_; }
+  // Main thread: takes the pending request flags, runs what the instance can handle itself (CLAP on_main_thread for
+  // kCallback, params.flush for kParamFlush while inactive) and returns the flags taken, for the caller to act on the
+  // rest (restart, latency, gui resize, edits via requests().popEdit).
+  uint32_t pumpMainThread();
+
+  // Editor (the plugin's own GUI as a child of `parentHwnd`). Main thread.
+  bool hasEditor();
+  Status openEditor(void* parentHwnd);
+  void closeEditor();
+  bool editorOpen() const noexcept;
+  EditorSize editorSize();
+  bool editorCanResize();
+  // Asks the editor for w × h; returns the size it took (after its constraints).
+  EditorSize setEditorSize(uint32_t w, uint32_t h);
+
+  // The scanner: buses, note ports and note-expression tuning support into `d` (params, editor, latency and tail
+  // come from the calls above).
+  void describeInto(PluginDescriptor& d);
+
+private:
+  PluginInstance() = default;
+
+  PluginFormat format_ = PluginFormat::Vst3;
+  PluginDescriptor desc_;
+  HostRequests requests_;
+  std::unique_ptr<Vst3Instance> vst3_;
+  std::unique_ptr<ClapInstance> clap_;
+  bool active_ = false;
+};
+
+// RAII: marks the calling thread as an audio thread for CLAP's thread_check (process() opens one itself; an audio
+// worker may hold one for its lifetime). Nestable. RT-safe.
+class AudioThreadScope {
+public:
+  AudioThreadScope() noexcept;
+  ~AudioThreadScope() noexcept;
+  AudioThreadScope(const AudioThreadScope&) = delete;
+  AudioThreadScope& operator=(const AudioThreadScope&) = delete;
+};
+
+// The VST3 class id of a descriptor's uid (32 hex digits) and back. Exposed for tests and the scanner.
+bool parseVst3Uid(const std::string& hex, uint8_t out[16]) noexcept;
+std::string vst3UidHex(const uint8_t tuid[16]);
+
+}  // namespace pq::plugins

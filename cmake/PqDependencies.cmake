@@ -341,3 +341,81 @@ FetchContent_MakeAvailable(signalsmith_stretch signalsmith_linear)
 add_library(pq_signalsmith INTERFACE)
 target_include_directories(pq_signalsmith SYSTEM INTERFACE
   ${signalsmith_stretch_SOURCE_DIR}/include ${signalsmith_linear_SOURCE_DIR}/include)
+
+# --- VST3 SDK (MIT since 3.8.0) + CLAP (MIT): plugin hosting for pq_plugins (VP.3) ----------------------------------
+# VST3: the SDK repository is a set of git submodules, so its tag archive is empty; the three submodules we need are
+# pinned one by one, as GitHub tag archives of v3.8.1_build_84 (2026-08-11), SHA-256 pinned, each extracted into one
+# common root (<_deps>/vst3sdk/{pluginterfaces,base,public.sdk}) so the SDK's own include paths resolve. The LICENSE.txt
+# of all three in that tag is the MIT licence (© 2026 Steinberg Media Technologies GmbH). Populated only: the SDK's
+# CMake (vst3_cmake, VSTGUI, samples, validator) is not used. pqdaw compiles the hosting sources itself as the static
+# `pq_vst3sdk` (pluginterfaces + base + public.sdk hosting helpers; /MT via CMAKE_MSVC_RUNTIME_LIBRARY, warnings off)
+# and, for the test plugins only, `pq_vst3sdk_plugin` (SingleComponentEffect, buses, parameters, CPluginView) plus
+# the plug-in entry sources in PQ_VST3SDK_PLUGIN_MAIN (dllmain.cpp, pluginfactory.cpp: compiled into each test .vst3).
+set(_pq_vst3_root "${CMAKE_BINARY_DIR}/_deps/vst3sdk")
+pq_fetch_declare(vst3_pluginterfaces
+  URL      https://github.com/steinbergmedia/vst3_pluginterfaces/archive/refs/tags/v3.8.1_build_84.tar.gz
+  URL_HASH SHA256=19e88e225b6ecb4a3c429d3ff2fd511be9c6c8b8b1c7e86b05949b45c0553e2d
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_DIR     ${_pq_vst3_root}/pluginterfaces
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+pq_fetch_declare(vst3_base
+  URL      https://github.com/steinbergmedia/vst3_base/archive/refs/tags/v3.8.1_build_84.tar.gz
+  URL_HASH SHA256=3ac62b2e271b87863ce50399b40549c204fc21065134247f87d8b84381692ced
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_DIR     ${_pq_vst3_root}/base
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+pq_fetch_declare(vst3_public_sdk
+  URL      https://github.com/steinbergmedia/vst3_public_sdk/archive/refs/tags/v3.8.1_build_84.tar.gz
+  URL_HASH SHA256=f683db0c831dd6603a1bb8c7747a6e1dd223ac3423e288b08c5706cf30b76ae8
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_DIR     ${_pq_vst3_root}/public.sdk
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(vst3_pluginterfaces vst3_base vst3_public_sdk)
+set(_pq_vpi ${_pq_vst3_root}/pluginterfaces)
+set(_pq_vb ${_pq_vst3_root}/base)
+set(_pq_vps ${_pq_vst3_root}/public.sdk/source)
+add_library(pq_vst3sdk STATIC
+  ${_pq_vpi}/base/coreiids.cpp ${_pq_vpi}/base/funknown.cpp ${_pq_vpi}/base/ustring.cpp
+  ${_pq_vpi}/base/conststringtable.cpp
+  ${_pq_vb}/source/baseiids.cpp ${_pq_vb}/source/fbuffer.cpp ${_pq_vb}/source/fdebug.cpp ${_pq_vb}/source/fobject.cpp
+  ${_pq_vb}/source/fstreamer.cpp ${_pq_vb}/source/fstring.cpp ${_pq_vb}/source/updatehandler.cpp
+  ${_pq_vb}/thread/source/flock.cpp ${_pq_vb}/thread/source/fcondition.cpp
+  ${_pq_vps}/common/commoniids.cpp ${_pq_vps}/common/memorystream.cpp ${_pq_vps}/common/commonstringconvert.cpp
+  ${_pq_vps}/common/threadchecker_win32.cpp
+  ${_pq_vps}/vst/vstinitiids.cpp ${_pq_vps}/vst/utility/stringconvert.cpp
+  ${_pq_vps}/vst/hosting/connectionproxy.cpp ${_pq_vps}/vst/hosting/eventlist.cpp
+  ${_pq_vps}/vst/hosting/hostclasses.cpp ${_pq_vps}/vst/hosting/module.cpp ${_pq_vps}/vst/hosting/module_win32.cpp
+  ${_pq_vps}/vst/hosting/parameterchanges.cpp ${_pq_vps}/vst/hosting/pluginterfacesupport.cpp
+  ${_pq_vps}/vst/hosting/plugprovider.cpp ${_pq_vps}/vst/hosting/processdata.cpp)
+target_include_directories(pq_vst3sdk SYSTEM PUBLIC ${_pq_vst3_root})
+# RELEASE: the SDK's fdebug.h wants DEVELOPMENT or RELEASE (or _DEBUG / NDEBUG, which the check preset has neither of).
+target_compile_definitions(pq_vst3sdk PUBLIC RELEASE=1 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
+                           _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
+target_compile_options(pq_vst3sdk PRIVATE /W0 /utf-8 /arch:AVX2 /EHsc)
+target_link_libraries(pq_vst3sdk PUBLIC ole32 shell32)
+# C++17: module_win32.cpp passes std::filesystem::path::u8string() as std::string (char8_t in C++20).
+set_target_properties(pq_vst3sdk PROPERTIES CXX_STANDARD 17)
+# Plug-in side (test plugins only).
+add_library(pq_vst3sdk_plugin STATIC
+  ${_pq_vps}/vst/vstsinglecomponenteffect.cpp ${_pq_vps}/vst/vstcomponentbase.cpp ${_pq_vps}/vst/vstbus.cpp
+  ${_pq_vps}/vst/vstparameters.cpp ${_pq_vps}/vst/vstnoteexpressiontypes.cpp
+  ${_pq_vps}/common/pluginview.cpp)
+target_link_libraries(pq_vst3sdk_plugin PUBLIC pq_vst3sdk)
+target_compile_definitions(pq_vst3sdk_plugin PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(pq_vst3sdk_plugin PRIVATE /W0 /utf-8 /arch:AVX2 /EHsc)
+set_target_properties(pq_vst3sdk_plugin PROPERTIES CXX_STANDARD 17)
+set(PQ_VST3SDK_PLUGIN_MAIN ${_pq_vps}/main/dllmain.cpp ${_pq_vps}/main/pluginfactory.cpp CACHE INTERNAL "")
+
+# CLAP: headers only (the C ABI), GitHub tag archive of 1.2.10 (2026-07-13), SHA-256 pinned, populated only.
+pq_fetch_declare(clap
+  URL      https://github.com/free-audio/clap/archive/refs/tags/1.2.10.tar.gz
+  URL_HASH SHA256=58fdb977c6678859c15d57942378b651399178f49a3a8ecad1813b9f231dc096
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(clap)
+add_library(pq_clap INTERFACE)
+target_include_directories(pq_clap SYSTEM INTERFACE ${clap_SOURCE_DIR}/include)
