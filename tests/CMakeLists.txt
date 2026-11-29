@@ -542,7 +542,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
   DEPS pq_meta pq_pqc)
 
 # document: note sequence, every command kind's ChangeSet, history/gestures, structural sharing.
-pq_add_test(pq_tests_document
+pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
     document/test_commands.cpp
@@ -582,6 +582,7 @@ pq_add_test(pq_tests_document
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)
     document/test_matrix.cpp  # FD.4: the Matrix (its chain and atoms per N / stage count, stage times, the Mix reference, setLaneCount / setMatrixStages, the input bound) and the soft clip reference
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
+    document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)

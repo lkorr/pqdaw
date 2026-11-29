@@ -25,13 +25,14 @@ using namespace detail;
 namespace {
 
 // The depth of `d` inside the groups of `list` (0: a top-level block of it). Bounded by kMaxGroupDepth.
-uint32_t depthIn(const std::vector<DevicePtr>& list, const Device& d) {
+// (FD.8: `index` is the list's — a walk of the list per level and block was a million steps for a Reverb.)
+uint32_t depthIn(const DeviceIndex& index, const Device& d) {
   uint32_t depth = 0;
   const Device* at = &d;
   while (at->group.valid() && depth < kMaxGroupDepth) {
-    const auto g = std::find_if(list.begin(), list.end(), [&](const DevicePtr& x) { return x->id == at->group; });
-    if (g == list.end()) break;
-    at = g->get();
+    const Device* g = index.find(at->group);
+    if (g == nullptr) break;
+    at = g;
     ++depth;
   }
   return depth;
@@ -129,7 +130,8 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
   }
   // Groups before their members (each AddDevice is checked against the list so far): by depth inside the set.
   std::vector<std::pair<uint32_t, size_t>> order;
-  for (size_t i = 0; i < fresh.devices.size(); ++i) order.emplace_back(depthIn(fresh.devices, *fresh.devices[i]), i);
+  const DeviceIndex index(fresh.devices);
+  for (size_t i = 0; i < fresh.devices.size(); ++i) order.emplace_back(depthIn(index, *fresh.devices[i]), i);
   std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   Edit e = makeEdit(fresh.devices.size() == 1 ? "Paste Block" : "Paste Blocks");
   Batch& b = batchOf(e);

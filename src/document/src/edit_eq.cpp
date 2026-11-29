@@ -136,8 +136,7 @@ EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain,
   bo.name = "Band " + std::to_string(e->bands[0].size() + e->bands[1].size() + 1);
   const BlockSet set = eqBandBlocks(ids, bo);
   const DeviceId band = set.devices.front()->id;
-  for (const DevicePtr& d : set.devices) PQ_DOC_TRY(k.add(AddDevice{track->id, d, kAppend}));
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+  PQ_DOC_TRY(k.addBlocks(track->id, set));
   std::vector<DeviceId> order = groupsOf(e->bands[chain]);
   size_t at = 0;
   while (at < e->bands[chain].size() && frequencyOf(p, e->bands[chain][at]) <= bo.freqHz) ++at;
@@ -219,8 +218,7 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
       top->group = e->chain[1];
       fresh.devices.front() = std::move(top);
       copies.push_back(fresh.devices.front()->id);
-      for (const DevicePtr& d : fresh.devices) PQ_DOC_TRY(k.add(AddDevice{track->id, d, kAppend}));
-      for (const Wire& w : fresh.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+      PQ_DOC_TRY(k.addBlocks(track->id, fresh));
       out.devices.push_back(copies.back());
     }
     PQ_DOC_TRY(relaySeries(k, ids, e->chain[1], copies));

@@ -121,6 +121,7 @@ struct CompiledUnit {
   uint64_t key = 0;                // compile-cache key
   uint32_t ops = 0;                // schedule ops
   double frontEndMs = 0.0;         // compose + infer + optimise + schedule
+  double composeMs = 0.0, inferMs = 0.0, optimiseMs = 0.0, scheduleMs = 0.0;  // FD.8: … by stage (the rest: latency, hash)
   double buildMs = 0.0;            // backend
   std::vector<std::string> warnings;  // scheduler warnings (inserted z1s)
   std::vector<uint32_t> inBus;        // per root `in` ordinal (graph::UnitPatch::inBus)

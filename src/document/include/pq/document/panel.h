@@ -200,6 +200,8 @@ std::string bindingsProblem(const std::vector<DevicePtr>& list, DeviceId group, 
 // `panel` without the elements whose bindings fail `keep` (conditions naming a removed element dropped); the same
 // pointer when nothing goes, null when nothing is left.
 PanelPtr prunePanel(const PanelPtr& panel, const std::vector<DevicePtr>& list, DeviceId group);
+class DeviceIndex;  // model.h (FD.8): the same with `list`'s index, for callers pruning many panels of one list
+PanelPtr prunePanel(const PanelPtr& panel, const DeviceIndex& index, DeviceId group);
 // A copy with every binding's device mapped through `map` (old → new; an id not in it is kept as it is).
 Panel remapPanel(const Panel& p, std::span<const std::pair<DeviceId, DeviceId>> map);
 // ---- GU.6: embedded child panels ---------------------------------------------------------------------------------

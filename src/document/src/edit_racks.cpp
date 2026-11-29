@@ -263,11 +263,7 @@ Status parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain) {
   return ok();
 }
 
-Status addBlocks(Steps& k, TrackId track, const BlockSet& set) {
-  for (const DevicePtr& d : set.devices) PQ_DOC_TRY(k.add(AddDevice{track, d, kAppend}));
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
-  return ok();
-}
+Status addBlocks(Steps& k, TrackId track, const BlockSet& set) { return k.addBlocks(track, set); }
 
 // A macro's block (made when missing: "Macro <k>" at the rack's level, 0 … 1 at `position`).
 Result<DeviceId> macroBlock(Steps& k, IdSource& ids, const RackInfo& r, uint32_t macro, double position) {

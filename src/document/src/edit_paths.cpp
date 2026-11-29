@@ -29,8 +29,33 @@ Status Steps::add(const Command& c) {
 
 Status Steps::add(const EditResult& e) {
   if (!e) return e.error();
-  for (const Command& c : e->batch().commands) PQ_DOC_TRY(add(c));
+  return addAll(e->batch().commands);
+}
+
+Status Steps::addAll(std::span<const Command> steps) {
+  if (steps.empty()) return ok();
+  if (steps.size() == 1) return add(steps.front());
+  ChangeSet cs;
+  auto next = doc::detail::applyAll(snap_, steps, cs);
+  if (!next) return std::move(next).error();
+  snap_ = std::move(*next);
+  commands.insert(commands.end(), steps.begin(), steps.end());
   return ok();
+}
+
+Status Steps::addBlocks(TrackId track, const BlockSet& set) {
+  std::vector<Command> steps;
+  steps.reserve(set.devices.size() + set.wires.size());
+  for (const DevicePtr& d : set.devices) steps.push_back(AddDevice{track, d, kAppend});
+  for (const Wire& w : set.wires) steps.push_back(AddWire{w});
+  return addAll(steps);
+}
+
+Status Steps::removeAll(std::span<const DeviceId> devices) {
+  std::vector<Command> steps;
+  steps.reserve(devices.size());
+  for (const DeviceId d : devices) steps.push_back(RemoveDevice{d});
+  return addAll(steps);
 }
 
 Wire mainLink(IdSource& ids, const End& from, const End& to) {

@@ -4,12 +4,14 @@
 // project satisfies exactly the invariants the commands maintain. Private to pq_doc.
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "pq/core/result.h"
+#include "pq/document/commands.h"
 #include "pq/document/model.h"
 
 // Returns the error of a failed Status expression from the enclosing function.
@@ -93,6 +95,12 @@ enum class ListKind : uint8_t { MidiTrack, OtherTrack };
 ListKind listKindOf(TrackKind kind) noexcept;
 // A device list: checkChain's rules for that kind of list.
 Status checkList(ListKind kind, const std::vector<DevicePtr>& devices, std::vector<size_t>* where = nullptr);
+// FD.8 (apply.cpp "runs"): `commands` as the steps of ONE command — each applied to the snapshot the one before made
+// (runs of like steps in one pass), then what follows a whole command (apply()'s final passes), once. What a Batch of
+// them does, with the refusal's message as the step gave it (no "step i of …" prefix).
+Result<Snapshot> applyAll(const Snapshot& s, std::span<const Command> commands, ChangeSet& changes);
+// FD.8: what checkList asks of one device of a list, but its id being the list's only one; `index`: the list.
+Status checkListDevice(ListKind kind, const Device& device, const DeviceIndex& index);
 // TMM.13-fix1 L7: a chain link (Wire::chain, a grouped series' link) joins, on one track, a group's In terminal, its
 // members and its Out terminal, of one group that is in the series (not free). "" = fine (or not a chain link).
 std::string chainLinkProblem(const Project& p, const Wire& w);

@@ -4,6 +4,7 @@
 // track builders. Private to pq_doc.
 
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "pq/document/commands.h"
@@ -18,6 +19,12 @@ public:
   const Project& doc() const noexcept { return *snap_; }
   Status add(const Command& c);
   Status add(const EditResult& e);  // its batch's commands, in order
+  // FD.8: several steps at once — applied in turn like add() of each, but as the steps of one command (apply.cpp
+  // "runs": blocks appended, cables between blocks and blocks removed go in one pass each; what follows a command runs
+  // once, after the last). A module's inside is thousands of steps: this, not a loop of add().
+  Status addAll(std::span<const Command> steps);
+  Status addBlocks(TrackId track, const BlockSet& set);  // its devices appended to `track`, then its wires
+  Status removeAll(std::span<const DeviceId> devices);   // RemoveDevice of each
   std::vector<Command> commands;
 
 private:

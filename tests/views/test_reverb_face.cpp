@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -312,6 +313,34 @@ TEST_CASE("reverb: Tab, the name, Enter places it; the preset chip, the N chip a
     REQUIRE(u.pp().nodeOf(m) != kNone);
     CHECK_FALSE(u.view().groupOpen(m));
   }
+}
+
+// FD.8 (perf tier: wall-clock). A click on a chip is the edit op, its dispatch and the views' rebuild, all on the UI
+// thread: at 16 lanes the preset chip took 7 s and the N chip 12 s (release) — every block of the new inside was added
+// by a step that re-checked the track's whole list. Now the inside goes in runs (document apply.cpp "runs").
+TEST_CASE("reverb: a click on the preset chip or the N chip at 16 lanes returns within a few frames — real dispatch" *
+          doctest::test_suite("perf")) {
+  Ui u;
+  const doc::DeviceId g = u.place(u.spot(0, 0), "reverb", "Reverb");
+  auto click = [&](Vec2 cell) {
+    const size_t h0 = u.history();
+    const auto t0 = std::chrono::steady_clock::now();
+    u.d.click(u.at(g, cell));
+    u.settle();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(u.history() == h0 + 1);
+    CHECK(u.info(g).complete);
+    return ms;
+  };
+  const double to16 = click(lanesCell(16));
+  CHECK(u.info(g).lanes == 16);
+  const double plate = click(presetCell(doc::ReverbPreset::Plate));
+  CHECK(u.info(g).preset == doc::ReverbPreset::Plate);
+  const double room = click(presetCell(doc::ReverbPreset::Room));
+  const double to8 = click(lanesCell(8));
+  MESSAGE("click to settled view: N 8 -> 16 " << to16 << " ms, Hall -> Plate at 16 " << plate << " ms, Plate -> Room " << room
+                                             << " ms, N 16 -> 8 " << to8 << " ms");
+  for (const double ms : {to16, plate, room, to8}) CHECK(ms < 250.0);
 }
 
 TEST_CASE("render: the Reverb's face matches its golden") { checkImage("reverb-face", faceImage()); }

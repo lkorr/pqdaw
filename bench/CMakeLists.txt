@@ -159,3 +159,6 @@ target_compile_definitions(pq_bench_group_panel PRIVATE PQ_SOURCE_DIR=pq_build_s
 pq_add_bench(pq_bench_project_patch SOURCES views/bench_project_patch.cpp DEPS pq_views)
 pq_use_build_paths(pq_bench_project_patch)
 target_compile_definitions(pq_bench_project_patch PRIVATE PQ_SOURCE_DIR=pq_build_source_dir)
+# FD.8: what a click on a lane module's chip costs (the Matrix's Stages / N, the Reverb's preset / N): the compile
+# pipeline by stage, and the same clicks in a headless app (views + link + an engine thread).
+pq_add_bench(pq_bench_module_switch SOURCES app/bench_module_switch.cpp DEPS pq_app pq_views pq_ui)

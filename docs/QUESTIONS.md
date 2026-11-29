@@ -3360,3 +3360,45 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   very long Decay — 60 s of full-scale noise at Decay 30 s peaks at 8 … 10 × full scale at the output, bounded) and the
   wet signal is × 4 after Merge (steady noise: Room −5 dB, Hall +2 dB, Plate +4 dB against the dry signal). The wet level therefore grows with Decay (more energy in the tank); a
   Decay-compensated wet gain (÷ √(energy gain)) is the alternative if the knob should not change loudness.
+
+## Q?-FD.8-a · 2026-11-28 · FD.8 · A module's inside in one pass: runs inside a Batch, not a new bulk command
+- Context: a chip that rebuilds a module's inside (Reverb preset / N, Matrix Stages / N, Lanes / Merge / Unpack / Pack /
+  Spread N, a Math op, a paste, a module's first insertion) is a Batch of thousands of AddDevice / AddWire /
+  RemoveDevice steps. Each step copied and re-validated the whole track (checkList compared every pair of devices),
+  once while the op built the batch (ops::detail::Steps) and once more in the store: cubic in the module's size, 7 to
+  12 s on the UI thread for a 16-lane Reverb. The compile behind it was never the problem (lowering 5 ms, front end
+  3 ms, JIT 150 – 250 ms in the background).
+- Options: (a) new bulk commands (AddBlocks{devices, wires}, RemoveDevices) — a new entry in the command vocabulary,
+  the history, the labels and every test that reads a batch's steps; (b) keep the commands, apply runs of like steps
+  of a Batch in one pass with the same result and the same refusals; (c) only make each step cheaper (linear
+  checkList, indexed lookups) — still a copy of the device list and of the wire list per step: about 200 ms a click.
+- Choice: (b), plus (c)'s linear validators. Nothing that reads or writes commands changes; every Batch gets it
+  (paste, duplicate, undo of nothing — history holds snapshots). The equivalence is tested against the steps applied
+  one by one, refusals included. Reversible: the run functions sit behind `applySteps`.
+
+## Q?-FD.8-b · 2026-11-28 · FD.8 · What a click on a chip still costs on the UI thread, and what every edit pays
+- Measured (release, headless app with the views and the link attached, 16 lanes): op 3.5 – 4 ms, the store 1.2 – 1.6
+  ms, the playback link's onDocumentChange 6.5 – 8 ms (wire states of all 2800 cables, params), the project patch view's
+  rebuild 9 – 14 ms of which 4.4 – 7.7 ms its own lowering (PF.2: after an edit while shown the view lowers itself,
+  the link's lowering comes a debounce later) — each under a frame, together 25 – 37 ms: one hitch of two frames.
+  New program audible after about 0.3 s (50 ms debounce + 15 ms compile + the unit's JIT image, 180 – 250 ms; the old
+  image plays until then: holdForJit), 1 – 2 ms when the preset was chosen before (JIT cache hit).
+- The same O(blocks) work is paid by ANY structural edit in a project that holds a big module: the link's wire states
+  (8 ms with a 16-lane Reverb) and the view's lowering of the whole project.
+- Options: (a) leave it (under a frame per stage); (b) the view takes the link's lowering always and draws the old
+  graph for the debounce (PF.2 rejected that: model and graph would mismatch for 50 ms); (c) wire states and the
+  view's model per changed track only (both are whole-project today); (d) a JIT image per module instead of per unit,
+  so a preset switch compiles 1/2 of the code — the JIT is already off the UI thread, it would only shorten the 0.3 s.
+- Choice: (a) for FD.8. (c) is the next step if projects with several Reverbs make ordinary edits feel slow: it is
+  linear in the project today, not superlinear.
+
+## Q?-FD.8-c · 2026-11-28 · FD.8 · A preset chosen again is a JIT cache hit — except the freshly inserted one
+- Context: the JIT's key is the schedule's content (no names, no state keys), so Hall → Plate → Hall and 8 → 16 → 8
+  find the earlier image's code (1 ms instead of 150 – 250 ms; tests/app/test_reverb.cpp asserts it). The exception
+  is the Reverb as first inserted: after a chip rebuilt its inside the six kept knobs have older ids than everything
+  else, in the inserted one they do not, and the schedule's op order follows the ids — so the first switch back to
+  the preset it was inserted with compiles once more (the test reports it; afterwards every preset / N seen is a hit).
+- Options: (a) leave it (one background compile, once per Reverb); (b) make the lowered order independent of block
+  ids (e.g. by position in the group's circuit): then also two Reverbs of one preset in one project, or one loaded
+  from disk, would share code more often.
+- Choice: (a) for FD.8; (b) is a lowering change with its own risk (state keys, goldens).

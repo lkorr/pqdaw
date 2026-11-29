@@ -2689,3 +2689,15 @@ Per display (how it was drawn → what was wrong → what changed):
   inside (Q?-FD.6-a); with Mod's LFO the device never goes fully idle, though its loop sleeps in silence (Q?-FD.6-c).
 - Also changed: the Matrix's stage delays are whole samples now (cheaper, still lossless) — its Smear steps while it
   moves.
+
+## FD.8 · Reverb / Matrix chips no longer freeze the app (2026-11-28) (👁)
+- What was wrong: clicking Room / Hall / Plate, the Reverb's N, or the Matrix's Stages / N froze the whole window —
+  7 s for a preset at 16 lanes, 12 s for N 8 → 16, 1.5 – 3 s for a 4-stage Matrix at 16. Not the compile: the edit
+  itself (thousands of "add block" steps, each re-checking every block of the track against every other).
+- Now: the click returns in about two frames (30 – 40 ms at 16 lanes) and the new reverb is audible about 0.3 s later
+  (the old one keeps sounding until then); going back to a preset or N you had before is instant (cached code).
+- Try: a Reverb at 16 lanes, click through Room / Hall / Plate while a loop plays, and N 2 / 4 / 8 / 16; a Matrix on a
+  lane cable, Stages 1 → 4 and N 16; Ctrl+Z after each (one step). Pasting or duplicating a Reverb and inserting a
+  new one are faster by the same change.
+- Still there: one short hitch per click (two frames at 16 lanes), and every structural edit in a project with a big
+  module costs a few ms more than without it (Q?-FD.8-b).

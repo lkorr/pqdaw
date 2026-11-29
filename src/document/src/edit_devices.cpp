@@ -330,7 +330,7 @@ EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, std::spa
     const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), l->track));
     if (const int32_t i = path.indexOf(id); i >= 0) slot = static_cast<uint32_t>(i) + 1;
   }
-  for (Command& c : after) PQ_DOC_TRY(k.add(c));
+  PQ_DOC_TRY(k.addAll(after));  // (FD.8: a pasted group's inside in one pass)
   batchOf(e).commands = std::move(k.commands);
   return e;
 }
@@ -384,7 +384,7 @@ EditResult duplicateDevices(const Project& p, IdSource& ids, std::span<const Dev
         PQ_DOC_TRY(splice(k, ids, picks[i].track, id, slot++));
       }
     }
-    for (Command& c : after) PQ_DOC_TRY(k.add(c));
+    PQ_DOC_TRY(k.addAll(after));
     i = j;
   }
   batchOf(e).commands = std::move(k.commands);

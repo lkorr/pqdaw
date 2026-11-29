@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <unordered_set>
 
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
@@ -500,95 +501,106 @@ Status checkChain(TrackKind kind, const std::vector<DevicePtr>& devices, std::ve
 ListKind listKindOf(TrackKind kind) noexcept { return kind == TrackKind::Midi ? ListKind::MidiTrack : ListKind::OtherTrack; }
 
 // TMM.13-fix1 M8: a refusal says which device (`where`: its index, checks.h checkChain).
+// FD.8: everything checkList asks of one device but its id being its list's only one: `index` is the list (its group
+// chain is looked up there). Shared with the bulk AddDevice of a Batch (apply.cpp), which checks each added device
+// against the list before it.
+Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) {
+  const Device* d = &dev;
+  if (!dev.id.valid()) return invalid("device has no id");
+  if (dev.patch.empty()) return invalid("device has no patch");
+  // GU.11 (model.h Device): a block is a group, an atom block, a value block or a native engine — nothing else.
+  if (dev.patch == kAudioEffectRack || dev.patch == kInstrumentRack)
+    return invalid("'" + dev.patch + "' names a rack spawn, not a device patch (a rack is a group: ops::addRack)");
+  const NoteDeviceType* note = noteDeviceTypeOf(dev);
+  if (!isGroupDevice(dev) && !isValueDevice(dev) && !isMetaDevice(dev) && note == nullptr &&
+      !(isAtomDevice(dev) && atomBlockPatch(atomDeviceName(dev)) != nullptr))
+    return invalid("'" + dev.patch + "' is not a block (a group, an atom block, a value block, a native engine or a "
+                   "note device)");
+  if (note != nullptr) {  // AP.2 (note_devices.h): a note stage on a MIDI track's notes link
+    if (k != ListKind::MidiTrack) return invalid("a note device goes on a MIDI track (no notes reach it elsewhere)");
+    if (dev.kind != DeviceKind::AudioEffect) return invalid("a note device is an audio effect (its signals decide)");
+    if (dev.group.valid()) return invalid("a note device sits on a track's notes link, not in a group");
+    if (dev.meta) return invalid("a note device has no meta modules");
+    for (const DeviceValue& v : dev.params)
+      if (const NoteParamSpec* sp = note->param(v.name); sp == nullptr || !sp->runtime)
+        return invalid("'" + v.name + "' is not a param of " + note->name);
+    for (const DeviceValue& v : dev.settings)
+      if (const NoteParamSpec* sp = note->param(v.name); sp == nullptr || sp->runtime)
+        return invalid("'" + v.name + "' is not a setting of " + note->name);
+    if (!dev.curves.empty()) return invalid("a note device's knobs keep their declared curves");
+  }
+  // The notes exist only on MIDI tracks (an instrument plays where they reach it: lower.h "The main path").
+  if (dev.kind == DeviceKind::Instrument && k == ListKind::OtherTrack)
+    return invalid("instruments go on MIDI tracks (the notes are their main input)");
+  if (isGroupDevice(dev)) {  // TX.groups (model.h "Groups")
+    if (dev.kind != DeviceKind::AudioEffect) return invalid("a group is an audio effect");
+    if (!dev.params.empty() || dev.meta) return invalid("a group has no params or meta modules of its own");
+    // IG.1-2 (model.h "Instrument groups"): its settings are an instrument group's polyphony only.
+    for (const DeviceValue& v : dev.settings)
+      if (v.name != kGroupVoices && v.name != kGroupMono && v.name != kGroupLegato && v.name != kGroupGlide &&
+          v.name != kGroupSteal && v.name != kGroupOversample && !rackGroupSetting(v.name))
+        return invalid("a group's settings are its polyphony (voices, mono, legato, glide, steal) and its rack "
+                       "chain's on / solo / key unit, its role (racks.h)");
+  }
+  if (isAtomDevice(dev) || isValueDevice(dev)) {  // GU.2 (model.h "Atom blocks and value blocks")
+    if (dev.kind != DeviceKind::AudioEffect) return invalid("an atom or value block is an audio effect");
+    if (dev.meta) return invalid("an atom or value block has no meta modules");
+    if (isAtomDevice(dev) && !dev.params.empty()) return invalid("an atom block has no params (its inputs are wired)");
+    if (isValueDevice(dev)) {
+      for (const DeviceValue& v : dev.settings)  // GU.9: a macro's slot, variations and Rand exclusion (racks.h)
+        if (!rackValueSetting(v.name)) return invalid("a value block's settings are its rack macro's and its rack role (racks.h)");
+      for (const DeviceValue& v : dev.params)
+        if (v.name != kValueParam) return invalid("a value block's one control is 'value'");
+    }
+  }
+  if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
+    if (!isValueDevice(dev)) return invalid("only a value block has a default knob position");
+    if (!(*dev.defaultPosition >= 0.0 && *dev.defaultPosition <= 1.0))
+      return invalid("a value block's default knob position is in [0, 1]");
+  }
+  if (dev.group.valid()) {
+    // GU.2: groups nest (model.h "Groups"): the groups a member sits in, outward, end within kMaxGroupDepth and
+    // never come back to it.
+    const Device* at = d;
+    for (uint32_t depth = 0; at->group.valid(); ++depth) {
+      if (at->group == dev.id) return invalid("a group cannot be inside itself");
+      if (depth >= kMaxGroupDepth)
+        return invalid("groups nest at most " + std::to_string(kMaxGroupDepth) + " deep");
+      const Device* g = index.find(at->group);
+      if (g == nullptr) return invalid("a group member's group is not in its track");
+      if (!isGroupDevice(*g)) return invalid("a group member's group is not a group");
+      at = g;
+    }
+  }
+  PQ_DOC_TRY(checkValues(dev.params, "params"));
+  PQ_DOC_TRY(checkValues(dev.settings, "settings"));
+  PQ_DOC_TRY(checkParamCurves(dev));  // TX.knob-curves
+  if (dev.panel) {  // GU.3 (pq/document/panel.h); its bindings: SetGroupPanel, the reader, apply's final pass
+    if (!isGroupDevice(dev)) return invalid("only a group has a panel");
+    if (dev.panel->empty()) return invalid("an empty panel is no panel");
+    PQ_DOC_TRY(checkPanel(*dev.panel));
+  }
+  PQ_DOC_TRY(checkDeviceMeta(dev));  // TMM.3
+  return ok();
+}
+
+// FD.8: linear in the list (an index for the ids and the group chains; it compared every pair of devices, and walked
+// the list per group level).
 Status checkList(ListKind k, const std::vector<DevicePtr>& list, std::vector<size_t>* where) {
-  {
-    for (size_t i = 0; i < list.size(); ++i) {
-      const Status st = [&]() -> Status {
-        const DevicePtr& d = list[i];
-        if (!d) return invalid("null device");
-        if (!d->id.valid()) return invalid("device has no id");
-        if (d->patch.empty()) return invalid("device has no patch");
-        // GU.11 (model.h Device): a block is a group, an atom block, a value block or a native engine — nothing else.
-        if (d->patch == kAudioEffectRack || d->patch == kInstrumentRack)
-          return invalid("'" + d->patch + "' names a rack spawn, not a device patch (a rack is a group: ops::addRack)");
-        const NoteDeviceType* note = noteDeviceTypeOf(*d);
-        if (!isGroupDevice(*d) && !isValueDevice(*d) && !isMetaDevice(*d) && note == nullptr &&
-            !(isAtomDevice(*d) && atomBlockPatch(atomDeviceName(*d)) != nullptr))
-          return invalid("'" + d->patch + "' is not a block (a group, an atom block, a value block, a native engine or a "
-                         "note device)");
-        if (note != nullptr) {  // AP.2 (note_devices.h): a note stage on a MIDI track's notes link
-          if (k != ListKind::MidiTrack) return invalid("a note device goes on a MIDI track (no notes reach it elsewhere)");
-          if (d->kind != DeviceKind::AudioEffect) return invalid("a note device is an audio effect (its signals decide)");
-          if (d->group.valid()) return invalid("a note device sits on a track's notes link, not in a group");
-          if (d->meta) return invalid("a note device has no meta modules");
-          for (const DeviceValue& v : d->params)
-            if (const NoteParamSpec* sp = note->param(v.name); sp == nullptr || !sp->runtime)
-              return invalid("'" + v.name + "' is not a param of " + note->name);
-          for (const DeviceValue& v : d->settings)
-            if (const NoteParamSpec* sp = note->param(v.name); sp == nullptr || sp->runtime)
-              return invalid("'" + v.name + "' is not a setting of " + note->name);
-          if (!d->curves.empty()) return invalid("a note device's knobs keep their declared curves");
-        }
-        for (size_t j = 0; j < i; ++j)
-          if (list[j]->id == d->id) return invalid("device id twice in a chain");
-        // The notes exist only on MIDI tracks (an instrument plays where they reach it: lower.h "The main path").
-        if (d->kind == DeviceKind::Instrument && k == ListKind::OtherTrack)
-          return invalid("instruments go on MIDI tracks (the notes are their main input)");
-        if (isGroupDevice(*d)) {  // TX.groups (model.h "Groups")
-          if (d->kind != DeviceKind::AudioEffect) return invalid("a group is an audio effect");
-          if (!d->params.empty() || d->meta) return invalid("a group has no params or meta modules of its own");
-          // IG.1-2 (model.h "Instrument groups"): its settings are an instrument group's polyphony only.
-          for (const DeviceValue& v : d->settings)
-            if (v.name != kGroupVoices && v.name != kGroupMono && v.name != kGroupLegato && v.name != kGroupGlide &&
-                v.name != kGroupSteal && v.name != kGroupOversample && !rackGroupSetting(v.name))
-              return invalid("a group's settings are its polyphony (voices, mono, legato, glide, steal) and its rack "
-                             "chain's on / solo / key unit, its role (racks.h)");
-        }
-        if (isAtomDevice(*d) || isValueDevice(*d)) {  // GU.2 (model.h "Atom blocks and value blocks")
-          if (d->kind != DeviceKind::AudioEffect) return invalid("an atom or value block is an audio effect");
-          if (d->meta) return invalid("an atom or value block has no meta modules");
-          if (isAtomDevice(*d) && !d->params.empty()) return invalid("an atom block has no params (its inputs are wired)");
-          if (isValueDevice(*d)) {
-            for (const DeviceValue& v : d->settings)  // GU.9: a macro's slot, variations and Rand exclusion (racks.h)
-              if (!rackValueSetting(v.name)) return invalid("a value block's settings are its rack macro's and its rack role (racks.h)");
-            for (const DeviceValue& v : d->params)
-              if (v.name != kValueParam) return invalid("a value block's one control is 'value'");
-          }
-        }
-        if (d->defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
-          if (!isValueDevice(*d)) return invalid("only a value block has a default knob position");
-          if (!(*d->defaultPosition >= 0.0 && *d->defaultPosition <= 1.0))
-            return invalid("a value block's default knob position is in [0, 1]");
-        }
-        if (d->group.valid()) {
-          // GU.2: groups nest (model.h "Groups"): the groups a member sits in, outward, end within kMaxGroupDepth and
-          // never come back to it.
-          const Device* at = d.get();
-          for (uint32_t depth = 0; at->group.valid(); ++depth) {
-            if (at->group == d->id) return invalid("a group cannot be inside itself");
-            if (depth >= kMaxGroupDepth)
-              return invalid("groups nest at most " + std::to_string(kMaxGroupDepth) + " deep");
-            const auto g = std::find_if(list.begin(), list.end(), [&](const DevicePtr& x) { return x && x->id == at->group; });
-            if (g == list.end()) return invalid("a group member's group is not in its track");
-            if (!isGroupDevice(**g)) return invalid("a group member's group is not a group");
-            at = g->get();
-          }
-        }
-        PQ_DOC_TRY(checkValues(d->params, "params"));
-        PQ_DOC_TRY(checkValues(d->settings, "settings"));
-        PQ_DOC_TRY(checkParamCurves(*d));  // TX.knob-curves
-        if (d->panel) {  // GU.3 (pq/document/panel.h); its bindings: SetGroupPanel, the reader, apply's final pass
-          if (!isGroupDevice(*d)) return invalid("only a group has a panel");
-          if (d->panel->empty()) return invalid("an empty panel is no panel");
-          PQ_DOC_TRY(checkPanel(*d->panel));
-        }
-        PQ_DOC_TRY(checkDeviceMeta(*d));  // TMM.3
-        return ok();
-      }();
-      if (!st) {
-        if (where != nullptr) *where = {i};
-        return st;
-      }
+  const DeviceIndex index(list);
+  std::unordered_set<uint32_t> seen;
+  seen.reserve(list.size());
+  for (size_t i = 0; i < list.size(); ++i) {
+    const Status st = [&]() -> Status {
+      const DevicePtr& d = list[i];
+      if (!d) return invalid("null device");
+      if (!d->id.valid()) return invalid("device has no id");
+      if (!seen.insert(d->id.value).second) return invalid("device id twice in a chain");
+      return checkListDevice(k, *d, index);
+    }();
+    if (!st) {
+      if (where != nullptr) *where = {i};
+      return st;
     }
   }
   if (where != nullptr) where->clear();
