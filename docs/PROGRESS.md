@@ -1694,3 +1694,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected -Slow 92/92 after rebase (whole suite); 33/33 fixtures with JIT images; lint self-test 8/8; ship pq_bench_dsp links. Item 1 found no races.
 - Perf / CPU-efficiency check: 4t paced fixture30 190→173 µs, tracks64 177→157; worker CPU 33→30 / 29→25 %; idle unchanged (noise). Q316 re-decided with MMCSS neighbours: TIME_CRITICAL stays.
 - Notes/blockers: wait on a started task is unboundable (in-place state); guard limits recurrence. Suite cost: playback default +127 s, pq_tests_views 14→78 s from chaos delays (follow-up in MT.6: no injected delays outside engine/playback exes).
+
+## 2026-11-29 · MT.6 · task/MT.6-clip-tasks (merged)
+- Did: clip slots (Complex vocoders included) render in the task graph — inline at the start of an audio track's unit task, else their own task with edges to readers; lock-free shared voice / history / stretch pools, per-thread scratch + stats; per-unit event gathering (no events task; Q318 re-decided); chaos delays only in engine / project / timeline / playback test exes. Fixed: makeGraph reading a dead zombie's freed unit; timeline announcing reclamation before clip tasks finished reading.
+- Verified: worker -Affected -Slow 92/92 (whole suite, slow tier); Complex-clip oracle bit-identical at 1 / 2 / all threads; race proofs 4/4 (clip edges) + 7/7 (bus edges) fail as expected; ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: clips16 4t back-to-back 240→80 µs (2.99×), paced 64 247→131, paced 1024 245→85; 1t and fixture30 unchanged.
+- Notes/blockers: Q319 (pool-dry voice / stretcher allocation depends on task order; ≥3-voice sum order; auto-monitoring switches one block late). MT.5's "views 14→78 s" was mis-measured (71 s with or without the pool). No committed scenario of a slot read by two units; preview-player 2-thread test load-sensitive (6/15 under a build, 5/5 idle).

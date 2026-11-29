@@ -3548,7 +3548,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   (tests, benches) keep the single events task. Effect: no serial head before the instruments (arpeggiators / note
   stages run in their unit's task); one task less per graph.
 
-## Q?-MT.6-a · 2026-11-29 · MT.6 · What the clip-slot tasks change at the edges
+## Q319 · 2026-11-29 · MT.6 · What the clip-slot tasks change at the edges
 - Context: MT.6 renders each clip slot in its own task (ClipPlayer deferred mode). Three behaviours could not stay
   exactly as in the one-pass player: (1) the pools are shared and now lock-free, so when one runs dry within a block
   (voices 512, history buffers 64, stretchers beyond the image's demand) which slot gets the last one depends on task
