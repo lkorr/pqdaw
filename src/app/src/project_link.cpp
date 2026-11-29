@@ -511,6 +511,8 @@ Status ProjectLink::makeEngine() {
   ec.timeline.maxSoundingPerTrack = 128;
   ec.sleepAfterMs = cfg_.sleepAfterMs;
   ec.idleUnits = cfg_.idleUnits;
+  ec.offlineWorkers = cfg_.offlineWorkers;  // MT.1
+  ec.parallelMinMicros = cfg_.parallelMinMicros;
   ec.timeline.reportEveryFrames = cfg_.blockFrames;  // the playhead within one engine block
   ec.timeline.reportCapacity = 1024;               // > 1 s of reports between two UI polls
   // T5.4: the clip player streams through the pool; its demotions retire through the link's sample reclaimer.

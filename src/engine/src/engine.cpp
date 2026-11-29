@@ -97,12 +97,21 @@ ProjectConfig Engine::projectConfig() noexcept {
   pc.clipIn = timeline_->clipPlayer().channels();  // T5.4
   pc.clipActive = timeline_->clipPlayer().active();
   pc.numClipSlots = timeline_->clipPlayer().numSlots();
+  pc.parallelMinMicros = cfg_.parallelMinMicros;  // MT.1
   pc.eventSources.reserve(slots_.size());
   for (SlotSource& s : slots_) pc.eventSources.push_back({&Engine::onSlot, &s});
   return pc;
 }
 
-void Engine::setProgram(std::unique_ptr<ProjectProgram> program) { program_ = std::move(program); }
+void Engine::setProgram(std::unique_ptr<ProjectProgram> program) {
+  program_ = std::move(program);
+  if (program_) program_->setWorkers(workers_);  // MT.1
+}
+
+void Engine::setWorkers(AudioWorkers* workers) {  // MT.1, non-RT (the audio thread not running)
+  workers_ = workers;
+  if (program_) program_->setWorkers(workers);
+}
 
 bool Engine::post(const TransportCommand& c) noexcept {  // UI thread (wait-free push + wake hook)
   const bool ok = timeline_->post(c);
@@ -497,10 +506,24 @@ Result<RenderStats> Engine::renderOffline(uint64_t frames, AudioSink& sink, uint
       return Ok{};
     };
   }
+  // MT.1: the program's task graph on the offline pool (every core by default), the device's pool put back after.
+  AudioWorkers* const devicePool = workers_;
+  if (cfg_.offlineWorkers.threads != 1) {
+    if (!offlineWorkers_) {
+      AudioWorkers::Config wc = cfg_.offlineWorkers;
+      wc.threads = wc.threads == 0 ? AudioWorkers::logicalCores() : wc.threads;
+      wc.realtime = false;
+      if (auto w = AudioWorkers::create(wc); w.ok()) offlineWorkers_ = std::move(w.value());
+    }
+    if (program_ && offlineWorkers_) program_->setWorkers(offlineWorkers_.get());
+  } else if (program_) {
+    program_->setWorkers(nullptr);
+  }
   offline_ = true;  // T6.6: an offline render never clicks
   metronome_->clear();
   auto r = detail::runRenderLoop(loop, sink);
   offline_ = false;
+  if (program_) program_->setWorkers(devicePool);
   if (capture_ != nullptr) {
     program_->setCapture({});
     capture_ = nullptr;

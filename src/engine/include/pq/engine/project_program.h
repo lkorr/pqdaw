@@ -104,6 +104,8 @@
 // the new topology (M6 review L7), taken in the same block as the topology.
 // A voice unit's event delay (a ring of 4 · max(eventCapacity, 64) events) drops note-ons when full, never the off of a
 // note it holds (an off takes the newest held on's place; the off of a dropped on is dropped: M6 review L10).
+// M6 review L7: a delay of a bus that no image of its unit reads makes no line (nothing would read it, and the line
+// would read a bus outside the unit's edges); the topology switch prunes such lines likewise (below).
 // A project without latency publishes no plan (CompensationPlan::none()): no line exists and a unit's only cost is
 // one pointer compare per block (output bit-identical to a program that never heard of PDC).
 //
@@ -116,6 +118,27 @@
 // slot: the lowering uses the track's clip slot); one relaxed atomic word each (no compile: the channels are not part
 // of the image). The pointers of a unit's slots are set just before it runs and cleared after (a slot is only ever
 // read by its own unit). A unit with a bound input that the device has is never idle (its input is live audio).
+// MT.1: the pointers live in the table of the thread that runs the unit (one per worker), never in a shared one.
+//
+// ---- Parallel units (MT.1; pq/engine/audio_workers.h, ARCHITECTURE "2. Threads" → "The audio task graph") ----------
+// Every topology / image / compensation publish that changes what a unit may read builds a TASK GRAPH off the audio
+// thread (Graph: task 0 gathers the voice units' note events, task 1 + k runs slot k of the topology's run order; for
+// every bus, an edge orders its writer before every reader and every later writer, and a reader before a later writer,
+// by run order — exactly what the serial loop did; the events task precedes every voice unit, or every unit when the
+// config has no block hook). What a slot may read is the union of every not-yet-retired image of its unit and every
+// delay line of every plan not yet retired (M6 review L7 for parallel units: a stale line's bus is an edge too). A
+// packet or plan that needs a newer graph waits in its ring until the audio thread runs that graph (Packet::graphSeq,
+// Compensation::graphSeq), so no task ever reads a bus outside its edges. Graphs go through a ring and are retired by
+// the program's EpochReclaimer like topologies.
+// Per image block: a serial PREAMBLE (the block hook, the topology / graph / plan switches, the zombies' end, one
+// packet popped per unit — none while it fades —, a larger param block adopted when a popped image links past the
+// current one, the delay lines' history-copy shares), the GRAPH (serially in task order, or on the worker pool), a
+// serial POSTAMBLE (afterUnits, bus capture, bus values, the device output, stats). A slot's task also meters the
+// buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC, EWMA, written by the task into
+// its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
+// pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
+// it, waking the threads it can use (total / critical path). Output is
+// bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
 
 #include <array>
 #include <atomic>
@@ -142,6 +165,10 @@
 namespace pq {
 class TapRing;  // pq/core/tap_ring.h
 }  // namespace pq
+
+namespace pq::engine {
+class AudioWorkers;  // pq/engine/audio_workers.h
+}  // namespace pq::engine
 
 namespace pq::engine {
 
@@ -237,6 +264,10 @@ struct ProjectConfig {
   const float* const* clipIn = nullptr;
   const uint8_t* clipActive = nullptr;
   uint32_t numClipSlots = 0;
+  // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
+  // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
+  // — tests). Tunable.
+  uint32_t parallelMinMicros = 50;
 };
 
 struct UnitStats {
@@ -260,6 +291,7 @@ struct ProjectStats {
   uint64_t lineCopyFloats = 0;
   uint64_t lineCopyBlockMax = 0;
   uint64_t eventDelayDrops = 0;
+  uint64_t parallelBlocks = 0;  // MT.1: image blocks whose graph ran on the worker pool
 };
 
 inline constexpr uint32_t kNoUnit = 0xFFFFFFFFu;
@@ -401,6 +433,14 @@ public:
   // RT-safe: where in the destinations the next process() call's first frame goes.
   void setCaptureOffset(uint32_t frame) noexcept { captureAt_ = frame; }
 
+  // MT.1 (see "Parallel units"). Non-RT, while the audio thread does not run process(): the pool the blocks may run
+  // on (null: every block on the calling thread). The pool must outlive its use: set null before destroying it.
+  void setWorkers(AudioWorkers* workers);
+  AudioWorkers* workers() const noexcept { return workers_; }
+  // Audio thread (tests, benches): the last block ran on the pool; the tasks of the graph it runs.
+  bool ranParallel() const noexcept { return parallel_; }
+  uint32_t numTasks() const noexcept;
+
   // The audio thread stops / resumes calling process() (lets collect() free images meanwhile). RT-safe.
   void audioOffline() noexcept { reclaimer_.goOffline(reader_); }
   void audioOnline() noexcept { reclaimer_.goOnline(reader_); }
@@ -414,10 +454,14 @@ private:
   struct DelayLine;
   struct EventDelay;
   struct Compensation;
+  struct Graph;        // MT.1
+  struct WorkerLocal;  // MT.1: what each thread of a block has for itself (its ProcessContext, its track inputs)
   ProjectProgram(const ProjectConfig& config, ProjectLayout layout);
   static void onBlock(void* self, const AudioBlock& b) noexcept { static_cast<ProjectProgram*>(self)->process(b); }
-  void clearTrackIn(const Unit& U) noexcept;  // RT.2: its slots' input pointers back to null. RT-safe
+  // RT.2: its slots' input pointers (in the table of the thread that ran it) back to null. RT-safe
+  static void clearTrackIn(const Unit& U, std::vector<const float*>& trackIn) noexcept;
   void recordsOf(Topology& t, const ProjectLayout& layout) const;  // RT.2: t.records from layout.busRecord
+  static void ownStoresOf(Topology& t);                            // Slot::ownStores
 
   // Non-RT (mutex_ held).
   Result<std::unique_ptr<Packet>> makePacket(const Unit& U, uint32_t unitIndex, const ProjectLayout& layout,
@@ -427,8 +471,12 @@ private:
   std::unique_ptr<Unit> makeUnit(const UnitLayout& cfg);
   void collectLocked();
   bool readsLocked(const Unit& u, const BusStore* bus) const;  // an image of u not retired yet reads the bus (null: yes)
+  // MT.1 (mutex_ held): a graph for topology `t` from what every slot may read now (see "Parallel units").
+  std::unique_ptr<Graph> makeGraph(const Topology& t, const Compensation* extra = nullptr) const;
+  // MT.1 (mutex_ held): every bus in `reads` is one the last published graph lets unit `u` read.
+  bool coveredLocked(const Unit& u, std::span<const BusStore* const> reads) const;
+  Status pushGraphLocked(std::unique_ptr<Graph> g);  // to the audio thread (Overflow: the ring is full)
   // RT.
-  void trySwap(Unit& u, const Slot& s) noexcept;
   void install(Unit& u, const Slot& s, Packet* p) noexcept;
   void maybeSwitchTopology() noexcept;
   void maybeSwitchCompensation() noexcept;                      // T6.2
@@ -439,7 +487,17 @@ private:
   void delayEvents(Unit& u, EventDelay& d, uint32_t delay, uint32_t frames, int64_t time) noexcept;
   float unitPeak(const Slot& s) const noexcept;
   bool computeQuiet() const noexcept;
-  bool runUnit(Unit& u, const Slot& s, uint32_t frames, int64_t time) noexcept;  // true: it ran two images (a fade)
+  bool runUnit(Unit& u, const Slot& s, uint32_t frames, int64_t time, WorkerLocal& w) noexcept;  // true: a fade
+  // MT.1, RT.
+  void adoptGraphs() noexcept;
+  void preamble(uint32_t frames, int64_t time) noexcept;  // the serial part before the graph
+  void planCopies(uint32_t frames) noexcept;                // the delay lines' history-copy shares (M6 review M2)
+  void runTask(uint32_t task, uint32_t worker) noexcept;
+  void gatherEvents() noexcept;                             // the events task
+  void meter(BusStore& b, uint32_t frames) noexcept;
+  static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
+    static_cast<ProjectProgram*>(self)->runTask(task, worker);
+  }
 
   ProjectConfig cfg_;
   ProjectLayout layout_;                            // last published
@@ -492,11 +550,12 @@ private:
   Topology* topo_ = nullptr;
   Topology* topoPending_ = nullptr;                 // popped, waiting for fades / queued packets
   uint32_t lastFrames_ = 0;
-  // M6 review M2: the history copies of grown delay lines share this budget per image block.
+  // M6 review M2: the history copies of grown delay lines share this budget per image block (MT.1: divided among the
+  // lines in the preamble, in plan order, so a line's share does not depend on which thread runs first).
   static constexpr uint64_t kCopyFloatsPerFrame = 1024;
-  uint64_t copyBlockSeq_ = ~uint64_t{0};            // the block copyLeft_ belongs to (stats_.blocks)
-  uint64_t copyLeft_ = 0;
-  uint64_t copyThisBlock_ = 0;
+  // MT.1: tasks measure their cost in one block of kMeasureEvery; the graph is ranked every kRankEvery blocks.
+  static constexpr uint32_t kMeasureEvery = 4;
+  static constexpr uint32_t kRankEvery = 16;
   bool quiet_ = false;                              // computeQuiet() at the end of the last process()
   float silence_ = 0.0f;
   TransportSnapshot transport_;
@@ -504,7 +563,29 @@ private:
   // rest per unit (runUnit), instead of a fresh context per unit.
   ProcessContext unitCtx_;
   // RT.2: the input slots' channel pointers (2 per slot; ProcessContext::trackIn), set per unit while it runs.
+  // MT.1: worker 0's table (locals_[0] points at it); every other thread of a block has its own.
   std::vector<const float*> trackIn_;
+  // MT.1: the task graphs (non-RT side: mutex_; the ring hands them over; a topology's first graph goes with it).
+  std::vector<Graph*> graphInflight_;               // published and not retired (owned), in sequence order
+  Graph* graphLast_ = nullptr;                      // the last published (mutex_)
+  uint64_t nextGraphSeq_ = 1;
+  SpscRing<Graph*> graphRing_{16};
+  std::atomic<uint64_t> graphCurrent_{0};           // sequence of the graph the audio thread runs
+  AudioWorkers* workers_ = nullptr;                 // set while the audio thread does not run
+  std::vector<std::unique_ptr<WorkerLocal>> locals_;  // per thread of the pool (0: the caller of process())
+  // Audio thread.
+  Graph* graph_ = nullptr;
+  Graph* graphPending_ = nullptr;                   // popped, made for a topology not switched to yet
+  bool parallel_ = false;                           // this block runs on the pool
+  bool measure_ = false;                            // this block measures its tasks' costs
+  uint32_t rankIn_ = 0;                             // blocks until the next rank (0: rank this block)
+  uint32_t meterGenBlock_ = 0;                      // meterGen_ as of this block's preamble
+  uint64_t blockStamp_ = 0;                         // this block (a worker refreshes its context once per block)
+  uint32_t blockFrames_ = 0;
+  int64_t blockTime_ = 0;
+  uint64_t eventsCost_ = 0;                         // the events task's measured cost (TSC ticks, EWMA)
+  uint64_t parallelMinTicks_ = 0;                   // ProjectConfig::parallelMinMicros in TSC ticks
+  uint32_t fadingNow_ = 0;                          // units that faded this block (atomic_ref while parallel)
   ProjectStats stats_;
   std::vector<CaptureTap> capture_;                 // EX.1 (set while process() does not run)
   uint32_t captureAt_ = 0;

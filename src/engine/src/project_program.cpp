@@ -13,6 +13,8 @@
 #include "crossfade.h"
 #include "pq/core/tap_ring.h"
 #include "pq/core/rt_heap.h"
+#include "pq/engine/audio_workers.h"
+#include "pq/engine/callback_stats.h"
 #include "pq/engine/latency_plan.h"
 
 namespace pq::engine {
@@ -25,6 +27,7 @@ struct ProjectProgram::Packet : RtHeapObject {
   template <class T>
   using Table = RtTable<T>;
   uint64_t seq = 0;
+  uint64_t graphSeq = 0;  // MT.1: the first graph whose edges cover what it reads (it waits in the ring until then)
   Table<std::shared_ptr<const void>> keepAlive{rtHeap()};  // UnitImage::keepAlive (destroyed after the image)
   std::unique_ptr<ProgramImage> image;
   TransferPlan plan;                                      // from the unit's previous packet (empty for the first)
@@ -101,6 +104,7 @@ struct alignas(128) ProjectProgram::DelayLine {
   uint32_t mirror;                // frames mirrored after the ring (the program's stride)
   uint32_t write = 0;             // ring frame of the next block's frame 0 (< size)
   uint32_t delay = 0, from = 0;   // the tap, and the tap it fades from
+  uint32_t copyQuota = 0;         // MT.1: frames of history copySrc gives it this block (planCopies)
   uint32_t fadePos = 0, fadeLen = 0;
   uint32_t clip;                  // T6.2b: the clip slot (kNoSlot: a bus line)
   uint64_t silentRun = uint64_t{1} << 62;  // trailing frames of the ring known to be zero
@@ -167,6 +171,8 @@ struct ProjectProgram::EventDelay {
 struct ProjectProgram::Compensation {
   uint64_t seq = 0;
   uint64_t topoSeq = 0;  // the topology it was made for (the audio thread takes it once it runs that one)
+  uint64_t graphSeq = 0;  // MT.1: … and a graph at least this new (its lines' buses are edges of it)
+  bool copying = false;   // MT.1, audio thread: a line of it may still copy its history (planCopies)
   struct Line {
     DelayLine* line;
     uint32_t delay;      // its target tap (0: fade out, then bypass)
@@ -193,6 +199,8 @@ struct ProjectProgram::Unit {  // (128-aligned: its ring)
   // Audio thread, read by every block's runUnit (PF.4b: together, on the unit's first cache line).
   Packet* cur = nullptr;
   Packet* fadeFrom = nullptr;
+  Packet* next = nullptr;    // MT.1: popped by the block's preamble, made current by the unit's task
+  uint64_t cost = 0;         // MT.1: its task's measured cost (TSC ticks, EWMA; written by the task)
   std::unique_ptr<VoiceEngine> voices;
   // T6.2: its entry in the plan the audio thread runs (valid while compSeq is that plan's sequence).
   const Compensation::Entry* compEntry = nullptr;
@@ -265,6 +273,10 @@ struct ProjectProgram::Slot {
   std::vector<float*> own;                           // the bus channels the unit produces (audibility peak)
   bool zombie = false;
   std::vector<std::pair<Unit*, uint64_t>> waitFor;  // zombie: (reader, sequence it must make current, then not fade)
+  // The metered buses it produces (ProjectLayout::busMetered, fixed when the topology is made: the audio thread never
+  // reads BusStore::metered, which a later publishTopology() rewrites, M3 review L12). MT.1: its task meters them.
+  std::vector<BusStore*> metered;
+  std::vector<BusStore*> ownStores;  // the topology's buses holding `own` (idle units mark them silent)
 };
 
 struct ProjectProgram::Topology {
@@ -276,11 +288,30 @@ struct ProjectProgram::Topology {
   BusStore* output = nullptr;
   std::vector<std::pair<uint32_t, Packet*>> swaps;   // (order index, packet) made current at the switch
   std::vector<BusStore*> zeroAtSwitch;               // buses whose zombies were dropped
-  // The metered buses of this topology (ProjectLayout::busMetered), fixed when it is made: the audio thread reads
-  // only this list, never BusStore::metered, which a later publishTopology() rewrites (M3 review L12).
-  std::vector<BusStore*> metered;
+  Graph* graph = nullptr;  // MT.1: its first task graph (owned by graphInflight_), current from the switch
   std::vector<std::pair<BusStore*, uint32_t>> values;  // AP.2b: (bus, bus value index), ProjectLayout::busValue
   std::vector<BusStore*> records;                      // RT.2: per record source, its bus (ProjectLayout::busRecord)
+};
+
+// MT.1: a task graph for one topology (see the header's "Parallel units").
+struct ProjectProgram::Graph {
+  uint64_t seq = 0, topoSeq = 0;
+  bool viaRing = false;  // handed over through graphRing_ (a topology's first graph goes with the topology)
+  TaskGraph tasks;       // task 0: the events; task 1 + k: slot k of the topology's run order
+  std::vector<std::vector<const BusStore*>> reads;  // per slot (sorted): what its unit may read (coverage checks)
+  // Audio thread.
+  std::vector<uint64_t> cost;  // rank()'s input
+  uint64_t total = 0, critical = 0;  // the last rank's total work and critical path (TSC ticks)
+  uint32_t want = 1;                 // the threads it can use (the workers woken for it)
+  bool ranked = false;
+};
+
+// MT.1: what each thread of a block has for itself.
+struct alignas(64) ProjectProgram::WorkerLocal {
+  ProcessContext ctx;                     // the unit's context (the block's shared fields refreshed once per block)
+  uint64_t stamp = ~uint64_t{0};          // the block ctx was refreshed for
+  std::vector<const float*> ownTrackIn;   // workers ≥ 1: their track-input table
+  std::vector<const float*>* trackIn = nullptr;
 };
 
 namespace {
@@ -395,19 +426,29 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
   t->alive = std::make_unique<std::atomic<uint8_t>[]>(t->order.size());
   for (size_t i = 0; i < t->order.size(); ++i) t->alive[i].store(1, std::memory_order_relaxed);
   t->stores = stores_;
-  for (size_t b = 0; b < stores_.size(); ++b)
-    if (meteredBus(layout_, b)) t->metered.push_back(stores_[b].get());
+  for (size_t b = 0; b < stores_.size(); ++b)  // (the first topology's run order is the layout's)
+    if (meteredBus(layout_, b)) t->order[layout_.busProducer[b]].metered.push_back(stores_[b].get());
   for (size_t b = 0; b < layout_.busValue.size() && b < t->stores.size(); ++b)  // AP.2b
     if (layout_.busValue[b] < kMaxBusValues) t->values.emplace_back(t->stores[b].get(), layout_.busValue[b]);
   recordsOf(*t, layout_);  // RT.2
+  ownStoresOf(*t);
   t->output = layout_.outputBus != kNoBus ? stores_[layout_.outputBus].get() : nullptr;
   topoInflight_.push_back(t);
   topo_ = t;
+  locals_.push_back(std::make_unique<WorkerLocal>());  // MT.1: worker 0 (the caller of process())
+  locals_[0]->trackIn = &trackIn_;
+  std::unique_ptr<Graph> g = makeGraph(*t);
+  g->seq = nextGraphSeq_++;
+  t->graph = graph_ = graphLast_ = g.get();
+  graphInflight_.push_back(g.release());
+  graphCurrent_.store(graph_->seq, std::memory_order_relaxed);
 }
 
 ProjectProgram::~ProjectProgram() {
   for (Topology* t : topoInflight_) delete t;
   topoInflight_.clear();
+  for (Graph* g : graphInflight_) delete g;
+  graphInflight_.clear();
   for (Compensation* c : compInflight_) delete c;
   compInflight_.clear();
   units_.clear();    // each Unit frees its in-flight packets
@@ -560,6 +601,13 @@ Result<PublishInfo> ProjectProgram::publish(uint32_t unitIndex, UnitImage ui, co
   }
   Packet* raw = p.get();
   U.inflight.push_back(raw);
+  // MT.1: a bus the running graph does not let this unit read needs a new graph first (the packet waits for it).
+  if (!coveredLocked(U, std::span<const BusStore* const>(raw->inStores.data(), raw->inStores.size())))
+    if (Status st = pushGraphLocked(makeGraph(*topoInflight_.back())); !st.ok()) {
+      U.inflight.pop_back();
+      return st.error();
+    }
+  raw->graphSeq = graphLast_->seq;
   if (!U.ring.tryPush(raw)) {
     U.inflight.pop_back();
     return projectError(ErrorCode::Overflow, "unit '" + U.cfg.name + "': too many images pending; retry after the audio thread has taken some");
@@ -723,9 +771,11 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
       for (float* ch : ownChannels_[zombieOld[k]])
         if (BusStore* s = storeOf(ch)) t->zeroAtSwitch.push_back(s);
   }
+  std::vector<uint32_t> slotOf(n, kNoUnit);  // layout unit → its order index
   for (uint32_t node : order) {
     Slot s;
     if (node < n) {
+      slotOf[node] = static_cast<uint32_t>(t->order.size());
       s.unit = unitPtr[node];
       s.own = own[node];
       const UnitLayout& ul = layout.units[node];
@@ -755,7 +805,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
   for (size_t i = 0; i < t->order.size(); ++i) t->alive[i].store(1, std::memory_order_relaxed);
   t->stores = stores;
   for (size_t b = 0; b < stores.size(); ++b)
-    if (meteredBus(layout, b)) t->metered.push_back(stores[b].get());
+    if (meteredBus(layout, b)) t->order[slotOf[layout.busProducer[b]]].metered.push_back(stores[b].get());
   for (size_t b = 0; b < layout.busValue.size() && b < t->stores.size(); ++b)  // AP.2b
     if (layout.busValue[b] < kMaxBusValues) t->values.emplace_back(t->stores[b].get(), layout.busValue[b]);
   if (!info.zombiesDropped)
@@ -770,6 +820,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
               if (x.get() == s) t->extra.push_back(x);
         }
   recordsOf(*t, layout);  // RT.2
+  ownStoresOf(*t);
   t->output = layout.outputBus != kNoBus ? stores[layout.outputBus].get() : nullptr;
   t->seq = nextTopoSeq_;
   // M6 review L7: the running plan, for this topology, without the lines that read a bus no image of their unit reads
@@ -844,6 +895,16 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
   ownChannels_ = std::move(own);
   stores_ = std::move(stores);
   layout_ = std::move(layout);
+  // MT.1: the topology's first graph, from what its slots may read now (the packets above are in flight, and so is the
+  // pruned plan's every line): current from the switch, and the pruned plan needs nothing newer.
+  {
+    std::unique_ptr<Graph> g = makeGraph(*t, pruned.get());
+    g->seq = nextGraphSeq_++;
+    g->topoSeq = t->seq;
+    t->graph = graphLast_ = g.get();
+    graphInflight_.push_back(g.release());
+    if (pruned) pruned->graphSeq = t->graph->seq;
+  }
   if (pruned && compRing_.tryPush(pruned.get())) {  // before the topology: the audio thread takes both in one block
     compInflight_.push_back(pruned.get());
     compLast_ = pruned.release();
@@ -977,11 +1038,11 @@ void ProjectProgram::setUnitInputs(std::span<const std::vector<UnitInput>> perUn
   }
 }
 
-void ProjectProgram::clearTrackIn(const Unit& U) noexcept {  // RT-safe
+void ProjectProgram::clearTrackIn(const Unit& U, std::vector<const float*>& trackIn) noexcept {  // RT-safe
   const uint32_t inputs = U.inputs.load(std::memory_order_relaxed);
   for (uint32_t k = 0; k < inputs && k < kMaxUnitInputs; ++k) {
     const auto slot = static_cast<size_t>(U.input[k].load(std::memory_order_relaxed) >> 32);
-    if (2 * slot + 1 < trackIn_.size()) trackIn_[2 * slot] = trackIn_[2 * slot + 1] = nullptr;
+    if (2 * slot + 1 < trackIn.size()) trackIn[2 * slot] = trackIn[2 * slot + 1] = nullptr;
   }
 }
 
@@ -991,6 +1052,101 @@ bool ProjectProgram::readsLocked(const Unit& U, const BusStore* bus) const {
     if (std::find(p->inStores.begin(), p->inStores.end(), bus) != p->inStores.end()) return true;
   return false;
 }
+
+// MT.1: what each slot of `t` may read and write, and the edges that order them (see the header's "Parallel units").
+std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology& t, const Compensation* extra) const {
+  auto g = std::make_unique<Graph>();
+  const auto S = static_cast<uint32_t>(t.order.size());
+  g->topoSeq = t.seq;
+  g->reads.resize(S);
+  auto storeOf = [&](const float* ch) -> const BusStore* {
+    for (const auto& b : t.stores)
+      if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) return b.get();
+    for (const auto& b : t.extra)
+      if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) return b.get();
+    return nullptr;
+  };
+  auto linesOf = [&](const Compensation& c, const Unit* u, std::vector<const BusStore*>& out) {
+    for (const Compensation::Entry& e : c.entries)
+      if (e.unit == u)
+        for (const Compensation::Line& l : e.lines)
+          if (l.line->bus != nullptr) out.push_back(l.line->bus.get());  // (a line it copies from: the same bus)
+  };
+  // Every bus: its accessors in run order (slot, writes).
+  std::unordered_map<const BusStore*, std::vector<std::pair<uint32_t, bool>>> access;
+  for (uint32_t k = 0; k < S; ++k) {
+    const Unit& U = *t.order[k].unit;
+    std::vector<const BusStore*>& r = g->reads[k];
+    for (const Packet* p : U.inflight) r.insert(r.end(), p->inStores.begin(), p->inStores.end());
+    for (const Compensation* c : compInflight_) linesOf(*c, &U, r);
+    if (compLast_ != nullptr) linesOf(*compLast_, &U, r);
+    if (extra != nullptr) linesOf(*extra, &U, r);
+    std::sort(r.begin(), r.end());
+    r.erase(std::unique(r.begin(), r.end()), r.end());
+    std::vector<const BusStore*> w;
+    for (const float* ch : t.order[k].own)
+      if (const BusStore* b = storeOf(ch)) w.push_back(b);
+    std::sort(w.begin(), w.end());
+    w.erase(std::unique(w.begin(), w.end()), w.end());
+    for (const BusStore* b : w) access[b].emplace_back(k, true);
+    for (const BusStore* b : r)
+      if (!std::binary_search(w.begin(), w.end(), b)) access[b].emplace_back(k, false);
+  }
+  std::vector<std::pair<uint32_t, uint32_t>> edges;
+  for (const auto& [bus, list] : access)
+    for (const auto& [w, writes] : list) {
+      if (!writes) continue;
+      for (const auto& [x, xw] : list)  // the writer against every other accessor, in run order
+        if (x != w) edges.emplace_back(1 + std::min(w, x), 1 + std::max(w, x));
+    }
+  for (uint32_t k = 0; k < S; ++k)  // the events task: before the units it feeds (every unit without a hook)
+    if (t.order[k].events.fn != nullptr || cfg_.hook.fn == nullptr) edges.emplace_back(0, 1 + k);
+  g->tasks = TaskGraph::build(1 + S, std::move(edges));
+  g->cost.assign(1 + static_cast<size_t>(S), 0);
+  return g;
+}
+
+bool ProjectProgram::coveredLocked(const Unit& U, std::span<const BusStore* const> reads) const {
+  const Graph* g = graphLast_;
+  const Topology* t = topoInflight_.empty() ? nullptr : topoInflight_.back();
+  if (g == nullptr || t == nullptr || g->topoSeq != t->seq) return false;
+  for (size_t k = 0; k < t->order.size(); ++k) {
+    if (t->order[k].unit != &U) continue;
+    const std::vector<const BusStore*>& r = g->reads[k];
+    for (const BusStore* b : reads)
+      if (!std::binary_search(r.begin(), r.end(), b)) return false;
+    return true;
+  }
+  return false;
+}
+
+Status ProjectProgram::pushGraphLocked(std::unique_ptr<Graph> g) {
+  g->seq = nextGraphSeq_;
+  g->viaRing = true;
+  if (!graphRing_.tryPush(g.get()))
+    return projectError(ErrorCode::Overflow, "too many task graphs pending; retry after the audio thread has taken some");
+  ++nextGraphSeq_;
+  graphLast_ = g.get();
+  graphInflight_.push_back(g.release());
+  return Ok{};
+}
+
+void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio thread not running
+  std::lock_guard lock(mutex_);
+  workers_ = workers;
+  const uint32_t n = workers != nullptr ? workers->threads() : 1u;
+  while (locals_.size() < n) {
+    auto l = std::make_unique<WorkerLocal>();
+    l->ownTrackIn.assign(trackIn_.size(), nullptr);
+    l->trackIn = &l->ownTrackIn;
+    locals_.push_back(std::move(l));
+  }
+  parallelMinTicks_ = workers != nullptr ? static_cast<uint64_t>(cfg_.parallelMinMicros * 1e-6 * tscFrequencyHz()) : 0u;
+  rankIn_ = 0;
+  parallel_ = false;
+}
+
+uint32_t ProjectProgram::numTasks() const noexcept { return graph_ != nullptr ? graph_->tasks.numTasks : 0u; }
 
 Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
   std::lock_guard lock(mutex_);
@@ -1038,6 +1194,9 @@ Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
     };
     // A bus (store) or a clip slot (null store) delayed by `delay`.
     auto addLine = [&](const std::shared_ptr<BusStore>& store, uint32_t clip, uint16_t width, uint32_t delay) {
+      // M6 review L7: no line on a bus no image of the unit reads (nothing would read the line; it would read a bus
+      // outside the unit's edges — what the parallel units of PF.5 / MT.1 must never do). A clip line reads no bus.
+      if (!readsLocked(*U, store.get())) return;
       const Compensation::Line* pl = prevLine(store.get(), clip);
       const uint32_t need = delay + stride_;
       if (pl != nullptr && pl->line->size >= need) {  // the same line: its history and taps carry over
@@ -1091,6 +1250,18 @@ Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
     if (!e.lines.empty() || e.events != nullptr) c->entries.push_back(std::move(e));
   }
   if (c->entries.empty() && (last == nullptr || last->entries.empty())) return Ok{};  // nothing runs, nothing to stop
+  // MT.1: a line on a bus the running graph does not let its unit read needs a new graph first (the plan waits).
+  bool covered = true;
+  std::vector<const BusStore*> lineBuses;
+  for (const Compensation::Entry& e : c->entries) {
+    lineBuses.clear();
+    for (const Compensation::Line& l : e.lines)
+      if (l.line->bus != nullptr) lineBuses.push_back(l.line->bus.get());
+    covered = covered && coveredLocked(*e.unit, lineBuses);
+  }
+  if (!covered)
+    if (Status st = pushGraphLocked(makeGraph(*topoInflight_.back(), c.get())); !st.ok()) return st.error();
+  c->graphSeq = graphLast_->seq;
   Compensation* raw = c.get();
   compInflight_.push_back(raw);
   if (!compRing_.tryPush(raw)) {
@@ -1139,6 +1310,20 @@ void ProjectProgram::collectLocked() {
     ++k;
   }
   compInflight_.erase(compInflight_.begin(), compInflight_.begin() + static_cast<std::ptrdiff_t>(k));
+  // MT.1: graphs older than the one the audio thread runs, once it has popped them from the ring (a topology's first
+  // graph never was in it; one in the ring may be older than a topology's graph the audio thread switched to).
+  const uint64_t graphNow = graphCurrent_.load(std::memory_order_acquire);
+  const uint32_t inRing = graphRing_.sizeApprox();  // (the newest ring graphs, not popped yet)
+  uint32_t ringSeen = 0;
+  for (auto it = graphInflight_.end(); it != graphInflight_.begin();) {  // newest first: count the unpopped ring ones
+    --it;
+    Graph* g = *it;
+    const bool unpopped = g->viaRing && ringSeen++ < inRing;
+    if (!unpopped && g->seq < graphNow) {
+      reclaimer_.retire(g, [](void* q) noexcept { delete static_cast<Graph*>(q); });
+      it = graphInflight_.erase(it);
+    }
+  }
   // Zombies: gone once a later topology is current, or dead in the current one.
   const Topology* cur = nullptr;
   for (const Topology* t : topoInflight_)
@@ -1205,6 +1390,14 @@ const float* ProjectProgram::bus(uint32_t b, uint16_t channel) const noexcept { 
   return topo_->stores[b]->channel(channel);
 }
 
+void ProjectProgram::ownStoresOf(Topology& t) {  // non-RT: per slot, the topology's buses holding its channels
+  for (Slot& s : t.order)
+    for (const auto& b : t.stores)
+      if (std::any_of(s.own.begin(), s.own.end(),
+                      [&](const float* ch) { return ch >= b->data.data() && ch < b->data.data() + b->data.size(); }))
+        s.ownStores.push_back(b.get());
+}
+
 void ProjectProgram::recordsOf(Topology& t, const ProjectLayout& layout) const {  // non-RT (RT.2)
   if (layout.busRecord.empty()) return;
   t.records.assign(std::max(cfg_.numClipSlots, 1u), nullptr);
@@ -1227,8 +1420,9 @@ float ProjectProgram::unitPeak(const Slot& s) const noexcept {  // RT-safe
   return peak;
 }
 
+// MT.1: runs in the unit's task (or the preamble, at a topology switch); the param block it links is adopted by the
+// preamble first (M4: links reserved after the block's adoption check), never here (other units read params_).
 void ProjectProgram::install(Unit& U, const Slot& s, Packet* p) noexcept {  // RT-safe
-  if (p->paramsNeeded > numParams_) adoptProjectParams();  // M4: links reserved after this block's adoption check
   ++U.stats.swaps;
   U.quietBlocks = 0;  // a new image runs (idle units)
   U.idle = false;
@@ -1269,11 +1463,6 @@ void ProjectProgram::install(Unit& U, const Slot& s, Packet* p) noexcept {  // R
   }
 }
 
-void ProjectProgram::trySwap(Unit& U, const Slot& s) noexcept {  // RT-safe
-  Packet* p = nullptr;
-  if (U.ring.tryPop(p)) install(U, s, p);
-}
-
 void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   if (topoPending_ == nullptr && !topoRing_.tryPop(topoPending_)) return;
   Topology& t = *topoPending_;
@@ -1287,7 +1476,13 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   for (BusStore* b : t.zeroAtSwitch) std::memset(b->data.data(), 0, sizeof(float) * b->data.size());
   topo_ = topoPending_;
   topoPending_ = nullptr;
-  for (const auto& [idx, p] : t.swaps) install(*t.order[idx].unit, t.order[idx], p);
+  graph_ = t.graph;  // MT.1: its first graph (a later one comes through the ring)
+  graphCurrent_.store(graph_->seq, std::memory_order_release);
+  rankIn_ = 0;
+  for (const auto& [idx, p] : t.swaps) {
+    if (p->paramsNeeded > numParams_) adoptProjectParams();
+    install(*t.order[idx].unit, t.order[idx], p);
+  }
   ++stats_.topologySwitches;
   topoCurrent_.store(t.seq, std::memory_order_release);
 }
@@ -1297,6 +1492,7 @@ void ProjectProgram::maybeSwitchCompensation() noexcept {  // RT-safe
     if (compPending_ == nullptr && !compRing_.tryPop(compPending_)) return;
     Compensation& c = *compPending_;
     if (c.topoSeq > topo_->seq) return;  // made for a topology the audio thread has not switched to yet
+    if (c.topoSeq == topo_->seq && c.graphSeq > graph_->seq) return;  // MT.1: its lines' edges are not running yet
     if (c.topoSeq == topo_->seq) {
       for (const Compensation::Entry& e : c.entries) {
         e.unit->compEntry = &e;
@@ -1332,10 +1528,13 @@ void ProjectProgram::maybeSwitchCompensation() noexcept {  // RT-safe
           L.copySrc = P;
           L.copyFrom = P->write;
           L.copyDone = 0;
+          c.copying = true;
           L.silentRun = P->silentRun;
           L.setActive(P->active);  // (the reader reads P's block through L meanwhile)
         }
       }
+      for (const Compensation::Entry& e : c.entries)  // MT.1: a line carried over may still copy its history
+        for (const Compensation::Line& l : e.lines) c.copying = c.copying || l.line->copySrc != nullptr;
       comp_ = compPending_;
       compCurrent_.store(c.seq, std::memory_order_release);
     }
@@ -1400,15 +1599,8 @@ void ProjectProgram::pushLine(DelayLine& L, uint32_t frames) noexcept {  // RT-s
 // this block, L took the push, the reader reads copySrc's block through L.
 bool ProjectProgram::copyStep(DelayLine& L, uint32_t frames) noexcept {  // RT-safe
   DelayLine& P = *L.copySrc;
-  if (copyBlockSeq_ != stats_.blocks) {  // the first copy of this block
-    copyBlockSeq_ = stats_.blocks;
-    copyLeft_ = static_cast<uint64_t>(frames) * kCopyFloatsPerFrame;
-    copyThisBlock_ = 0;
-  }
   if (P.active) {
-    const uint32_t left = P.size - L.copyDone;
-    const uint64_t budget = copyLeft_ / std::max<uint16_t>(L.width, 1);
-    const auto n = static_cast<uint32_t>(std::min<uint64_t>(left, std::max<uint64_t>(2ull * frames, budget)));
+    const uint32_t n = L.copyQuota;  // MT.1: its share of the block's budget (planCopies; the stats are counted there)
     const uint32_t s0 = L.copyFrom + L.copyDone < P.size ? L.copyFrom + L.copyDone : L.copyFrom + L.copyDone - P.size;
     const uint32_t a = std::min(n, P.size - s0), b = n - a;  // two spans of P's ring
     const uint32_t d0 = L.size - P.size + L.copyDone;
@@ -1420,11 +1612,6 @@ bool ProjectProgram::copyStep(DelayLine& L, uint32_t frames) noexcept {  // RT-s
       if (d0 < L.mirror)  // (a history that starts inside the mirrored frames)
         std::memcpy(dst + L.size + d0, dst + d0, sizeof(float) * (std::min(d0 + n, L.mirror) - d0));
     }
-    const uint64_t floats = static_cast<uint64_t>(n) * L.width;
-    copyLeft_ -= std::min(copyLeft_, floats);
-    copyThisBlock_ += floats;
-    stats_.lineCopyFloats += floats;
-    stats_.lineCopyBlockMax = std::max(stats_.lineCopyBlockMax, copyThisBlock_);
     L.copyDone += n;
   }
   // Done (or copySrc was bypassed meanwhile: L is too, and its ring is cleared when it starts again).
@@ -1432,7 +1619,7 @@ bool ProjectProgram::copyStep(DelayLine& L, uint32_t frames) noexcept {  // RT-s
     adoptLine(L, P);
     L.copySrc = nullptr;
     L.copied.store(true, std::memory_order_release);
-    ++stats_.lineCopies;
+    std::atomic_ref<uint64_t>(stats_.lineCopies).fetch_add(1, std::memory_order_relaxed);  // (rare; any thread)
     return true;
   }
   runLine(P, P.delay, frames);  // (P copies nothing: it is the line that plays)
@@ -1516,7 +1703,7 @@ void ProjectProgram::delayEvents(Unit& U, EventDelay& d, uint32_t delay, uint32_
           break;
         }
       ++d.dropped;
-      ++stats_.eventDelayDrops;
+      std::atomic_ref<uint64_t>(stats_.eventDelayDrops).fetch_add(1, std::memory_order_relaxed);  // (rare; any thread)
       if (!room) {
         if (ev.kind == NoteEventKind::NoteOn) d.dropOn(ev.noteId);
         continue;
@@ -1539,8 +1726,11 @@ void ProjectProgram::delayEvents(Unit& U, EventDelay& d, uint32_t delay, uint32_
   }
 }
 
-bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t time) noexcept {  // RT-safe
-  if (U.fadeFrom == nullptr) trySwap(U, s);
+bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t time, WorkerLocal& w) noexcept {  // RT-safe
+  if (U.next != nullptr) {  // MT.1: popped by the preamble (only while the unit did not fade)
+    install(U, s, U.next);
+    U.next = nullptr;
+  }
   Packet* p = U.cur;
   if (p == nullptr) return false;  // no image yet: its buses keep reading zeros
   Packet* old = U.fadeFrom;
@@ -1549,8 +1739,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   if (ce != nullptr)
     for (const Compensation::Line& l : ce->lines) runLine(*l.line, l.delay, frames);
   if (U.voices) {
-    U.eventBuf.clear();
-    if (s.events.fn != nullptr) s.events.fn(s.events.user, time, frames, U.eventBuf);
+    if (s.events.fn == nullptr) U.eventBuf.clear();  // MT.1: else the events task filled it for this block
     if (ce != nullptr && ce->events != nullptr) delayEvents(U, *ce->events, ce->eventDelay, frames, time);
   }
   // T6.2: the packets' slot → delay line maps, rebuilt when the plan changed (O(slots · lines), once per plan): every
@@ -1578,16 +1767,17 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   // T6.7 / RT.2: the unit's track inputs (device channels of this block; null: silence), into its slots' pointers
   // (process() clears them again once it ran: clearTrackIn).
   bool liveInput = false;
+  std::vector<const float*>& trackIn = *w.trackIn;  // MT.1: this thread's table
   if (const uint32_t inputs = U.inputs.load(std::memory_order_relaxed); inputs != 0 && blockIn_ != nullptr)
     for (uint32_t k = 0; k < inputs && k < kMaxUnitInputs; ++k) {
       const uint64_t inp = U.input[k].load(std::memory_order_relaxed);
       const auto first = static_cast<uint32_t>(inp & 0xFFFFu), n = static_cast<uint32_t>(inp >> 16 & 0x3u);
       const auto slot = static_cast<size_t>(inp >> 32);
-      if (n == 0 || 2 * slot + 1 >= trackIn_.size()) continue;
+      if (n == 0 || 2 * slot + 1 >= trackIn.size()) continue;
       for (uint32_t c = 0; c < 2; ++c) {
         const uint32_t ch = first + std::min(c, n - 1);
         const float* x = ch < blockNumIn_ && blockIn_[ch] != nullptr ? blockIn_[ch] + blockInOff_ : nullptr;
-        trackIn_[2 * slot + c] = x;
+        trackIn[2 * slot + c] = x;
         liveInput = liveInput || x != nullptr;
       }
     }
@@ -1632,9 +1822,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       U.tailsDone = true;  // settled gains (idleAfterBlocks' proof), or every sleepable region asleep (dormant)
       if (!U.idle) {
         for (float* ch : s.own) std::memset(ch, 0, sizeof(float) * stride_);
-        for (const auto& b : topo_->stores)
-          for (float* ch : s.own)
-            if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) b->silent = true;
+        for (BusStore* b : s.ownStores) b->silent = true;  // (MT.0 §5: its own list, not a scan of every bus)
         U.idle = true;
       }
       if (U.voices) U.voices->advanceIdle(frames);
@@ -1646,9 +1834,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   }
   if (U.idle) {
     U.idle = false;
-    for (const auto& b : topo_->stores)
-      for (float* ch : s.own)
-        if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) b->silent = false;
+    for (BusStore* b : s.ownStores) b->silent = false;
   }
   // T5.x-perf-audio: no project param written since this packet's params were last refreshed (the same generation the
   // idle-unit scan uses): they are unchanged, and the image is told so (it skips its param pass).
@@ -1691,9 +1877,18 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       if (p->inLine[k]->active) p->inSilent[k] = p->inLine[k]->outSilent;
     }
   }
-  // PF.4b: the block's shared fields are in unitCtx_ already (process()); this unit's are set here, and every field an
-  // image or a voice engine writes is reset.
-  ProcessContext& ctx = unitCtx_;
+  // PF.4b: the block's shared fields are in unitCtx_ (process()); MT.1: each thread copies them into its own context
+  // once per block. This unit's are set here, and every field an image or a voice engine writes is reset.
+  ProcessContext& ctx = w.ctx;
+  if (w.stamp != blockStamp_) {
+    w.stamp = blockStamp_;
+    ctx.frames = unitCtx_.frames;
+    ctx.sampleRate = unitCtx_.sampleRate;
+    ctx.sampleTime = unitCtx_.sampleTime;
+    ctx.transport = unitCtx_.transport;
+    ctx.numClipSlots = unitCtx_.numClipSlots;
+    ctx.numTrackIn = unitCtx_.numTrackIn;
+  }
   ctx.inSilent = p->inSilent.data();
   ctx.outSilent = p->outSilent.data();
   ctx.in = ce != nullptr ? p->inLive.data() : p->inPtrs.data();
@@ -1706,7 +1901,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   // in every block it is given, so the image's previous block is this packet's previous run, as for any other unit.
   ctx.paramsUnchanged = paramsSame;
   ctx.clipIn = clipLines ? ce->clipIn.data() : cfg_.clipIn;  // T5.4 (T6.2b: delayed)
-  ctx.trackIn = trackIn_.data();  // T6.7 / RT.2
+  ctx.trackIn = trackIn.data();  // T6.7 / RT.2 (MT.1: this thread's)
   ctx.events = nullptr;
   ctx.voices = nullptr;
   ctx.tailsDone = false;
@@ -1759,6 +1954,199 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   return true;
 }
 
+// MT.1: takes the graphs the ring holds: the newest for the topology the audio thread runs (older ones, and ones of
+// a topology it has left, are dropped: collect() frees them); one for a topology not switched to yet waits.
+void ProjectProgram::adoptGraphs() noexcept {  // RT-safe
+  for (;;) {
+    if (graphPending_ == nullptr && !graphRing_.tryPop(graphPending_)) return;
+    Graph* g = graphPending_;
+    if (g->topoSeq > topo_->seq) return;
+    if (g->topoSeq == topo_->seq && g->seq > graph_->seq) {
+      graph_ = g;
+      graphCurrent_.store(g->seq, std::memory_order_release);
+      rankIn_ = 0;
+    }
+    graphPending_ = nullptr;
+  }
+}
+
+// M6 review M2 / MT.1: the block's history-copy budget, divided among the lines that copy, in plan order (what each
+// line's copyStep then copies), and the stats of it. A line's share does not depend on the order the units run in.
+void ProjectProgram::planCopies(uint32_t frames) noexcept {  // RT-safe
+  if (comp_ == nullptr || !comp_->copying) return;
+  uint64_t left = static_cast<uint64_t>(frames) * kCopyFloatsPerFrame, floats = 0;
+  bool any = false;
+  for (const Compensation::Entry& e : comp_->entries) {
+    const bool runs = e.unit->cur != nullptr || e.unit->next != nullptr;  // (its lines run only with an image)
+    for (const Compensation::Line& l : e.lines) {
+      DelayLine& L = *l.line;
+      if (L.copySrc == nullptr) continue;
+      any = true;
+      L.copyQuota = 0;
+      if (!runs || !L.copySrc->active) continue;
+      const uint32_t rest = L.copySrc->size - L.copyDone;
+      const uint64_t budget = left / std::max<uint16_t>(L.width, 1);
+      L.copyQuota = static_cast<uint32_t>(std::min<uint64_t>(rest, std::max<uint64_t>(2ull * frames, budget)));
+      const uint64_t f = static_cast<uint64_t>(L.copyQuota) * L.width;
+      left -= std::min(left, f);
+      floats += f;
+    }
+  }
+  stats_.lineCopyFloats += floats;
+  stats_.lineCopyBlockMax = std::max(stats_.lineCopyBlockMax, floats);
+  if (!any) comp_->copying = false;
+}
+
+// MT.1: the serial part of an image block before the graph runs (see the header's "Parallel units").
+void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
+  if (cfg_.hook.fn != nullptr) cfg_.hook.fn(cfg_.hook.user, time, n, transport_, std::span<float>(params_, numParams_));
+  // L1: this block's param generation (a hook without a counter may have written anything: a new generation).
+  const uint64_t hookWrites =
+      cfg_.hook.fn == nullptr ? 0 : cfg_.hook.paramWrites != nullptr ? *cfg_.hook.paramWrites : ++hookGen_;
+  blockGen_ = paramGen_ + hookWrites;
+  maybeSwitchTopology();
+  if (graphPending_ != nullptr || !graphRing_.emptyApprox()) adoptGraphs();  // MT.1
+  if (compPending_ != nullptr || !compRing_.emptyApprox()) maybeSwitchCompensation();  // T6.2
+  unitCtx_.frames = n;  // PF.4b: what every unit's context shares this block (runUnit sets the rest)
+  unitCtx_.sampleRate = cfg_.sampleRate;
+  unitCtx_.sampleTime = time;
+  unitCtx_.transport = transport_;
+  unitCtx_.numClipSlots = cfg_.clipIn != nullptr ? cfg_.numClipSlots : 0u;
+  unitCtx_.numTrackIn = static_cast<uint32_t>(trackIn_.size());
+  ++blockStamp_;
+  blockFrames_ = n;
+  blockTime_ = time;
+  meterGenBlock_ = meterGen_.load(std::memory_order_acquire);
+  Topology& t = *topo_;
+  for (size_t i = 0; i < t.order.size(); ++i) {
+    if (t.alive[i].load(std::memory_order_relaxed) == 0) continue;
+    const Slot& s = t.order[i];
+    if (s.zombie) {
+      // Its readers' state as of the last block: they run after it (an edge), so this is what the serial loop saw.
+      bool ready = true;
+      for (const auto& [r, seq] : s.waitFor) ready &= r->stats.sequence >= seq && r->fadeFrom == nullptr;
+      if (ready) {  // its readers no longer run an image that reads it
+        for (float* ch : s.own) std::memset(ch, 0, sizeof(float) * stride_);
+        t.alive[i].store(0, std::memory_order_release);
+        continue;
+      }
+      ++stats_.zombieRuns;
+    }
+    // At most one packet per unit (none while it fades, none whose graph is not running yet); its task installs it.
+    Unit& U = *s.unit;
+    if (U.fadeFrom == nullptr && U.next == nullptr)
+      if (Packet** f = U.ring.front(); f != nullptr && (*f)->graphSeq <= graph_->seq) {
+        U.next = *f;
+        U.ring.popFront();
+        if (U.next->paramsNeeded > numParams_) adoptProjectParams();  // M4: links reserved after the block's check
+      }
+  }
+  planCopies(n);
+  // The schedule: on the pool only while the measured work outside the critical path pays for the dispatch.
+  const uint32_t tasks = graph_->tasks.numTasks;
+  const bool pool = workers_ != nullptr && workers_->threads() > 1 && tasks > 1 && tasks <= workers_->maxTasks();
+  measure_ = pool && stats_.blocks % kMeasureEvery == 0;
+  if (!pool) {
+    parallel_ = false;
+    return;
+  }
+  if (rankIn_ == 0 || !graph_->ranked) {
+    Graph& g = *graph_;
+    g.cost[0] = eventsCost_;
+    for (uint32_t k = 0; k < t.order.size(); ++k)  // (a dead zombie's unit may be freed: not read)
+      g.cost[1 + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
+    const auto [total, critical] = g.tasks.rank(g.cost);
+    g.total = total;
+    g.critical = critical;
+    // The threads the block can use (MT.0 §5 asks for the P where the list-scheduled makespan stops improving by
+    // 10 %; total / critical path is that bound for a graph of independent chains, and costs nothing to compute).
+    const uint32_t threads = workers_->threads();
+    g.want = critical == 0 ? threads : std::clamp<uint32_t>(static_cast<uint32_t>((total + critical - 1) / critical), 2u, threads);
+    g.ranked = true;
+    rankIn_ = kRankEvery;
+  }
+  --rankIn_;
+  // MT.0 §5: parallel only when the work pays for the sync: total ≥ the threshold and a critical path ≤ 60 % of it
+  // (hysteresis: once parallel, it stays while the total is above half the threshold). Threshold 0: always (tests).
+  const Graph& g = *graph_;
+  parallel_ = parallelMinTicks_ == 0 ||
+              (g.total >= (parallel_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6);
+}
+
+// MT.1: the events task (task 0): every voice unit's note events of the block, in run order, on one thread — the
+// event sources share the engine's audition list, live input and note-stage retire ring (Engine::onSlot), so they
+// are one task, not one per unit. Only units that run an image this block pull theirs (as the serial loop did).
+void ProjectProgram::gatherEvents() noexcept {  // RT-safe
+  const Topology& t = *topo_;
+  for (size_t i = 0; i < t.order.size(); ++i) {
+    const Slot& s = t.order[i];
+    if (s.events.fn == nullptr || t.alive[i].load(std::memory_order_relaxed) == 0) continue;
+    Unit& U = *s.unit;
+    if (!U.voices || (U.cur == nullptr && U.next == nullptr)) continue;
+    U.eventBuf.clear();
+    s.events.fn(s.events.user, blockTime_, blockFrames_, U.eventBuf);
+  }
+}
+
+// A metered bus's levels of the block (its producer's task, right after the unit ran).
+void ProjectProgram::meter(BusStore& b, uint32_t n) noexcept {  // RT-safe
+  const uint32_t gen = meterGenBlock_;
+  if (b.seenGen != gen) {
+    b.seenGen = gen;
+    b.accPeak[0] = b.accPeak[1] = 0.0f;
+    b.accSq[0] = b.accSq[1] = 0.0;
+    b.accN = 0;
+  }
+  const uint16_t ch = std::min<uint16_t>(b.width, 2);
+  b.accN += n;
+  // OP.4: a silent bus (exactly ±0: an idle unit zeroed it, or its image reported it) adds nothing to the peak or the
+  // sum of squares, so it is not scanned; and once zeros are published for a window that held nothing else, it is not
+  // published again either (64 silent tracks: a fifth to a third of the engine's block). What a reader sees is
+  // unchanged: the window's levels with the silent blocks counted in accN, the decay of a window that still holds
+  // signal, zeros after it.
+  if (b.silent) {
+    if (b.zeroPublished) return;
+  } else {
+    for (uint16_t c = 0; c < ch; ++c) levelOf(b.channel(c), n, b.accPeak[c], b.accSq[c]);
+    b.zeroPublished = false;
+  }
+  const double inv = 1.0 / static_cast<double>(b.accN);
+  for (uint16_t c = 0; c < ch; ++c) {
+    b.pubPeak[c].store(b.accPeak[c], std::memory_order_relaxed);
+    b.pubMs[c].store(static_cast<float>(b.accSq[c] * inv), std::memory_order_relaxed);
+    if (n > 0) b.pubLast[c].store(b.channel(c)[n - 1], std::memory_order_relaxed);  // bug-mod-ghost
+  }
+  if (b.silent && n > 0)
+    b.zeroPublished = b.accPeak[0] == 0.0f && b.accPeak[1] == 0.0f && b.accSq[0] == 0.0 && b.accSq[1] == 0.0;
+}
+
+// MT.1: one task of the graph, on any thread (worker `w`: its context and track-input table).
+void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
+  const uint64_t t0 = measure_ ? readTsc() : 0;
+  auto ewma = [&](uint64_t& c) noexcept {
+    const uint64_t d = readTsc() - t0;
+    c = c == 0 ? d : c - c / 4 + d / 4;
+  };
+  if (task == 0) {
+    gatherEvents();
+    if (measure_) ewma(eventsCost_);
+    return;
+  }
+  const Topology& t = *topo_;
+  const uint32_t k = task - 1;
+  if (t.alive[k].load(std::memory_order_relaxed) == 0) return;  // (decided by the preamble)
+  const Slot& s = t.order[k];
+  Unit& U = *s.unit;
+  WorkerLocal& L = *locals_[w];
+  if (runUnit(U, s, blockFrames_, blockTime_, L)) {
+    if (parallel_) std::atomic_ref<uint32_t>(fadingNow_).fetch_add(1, std::memory_order_relaxed);
+    else ++fadingNow_;
+  }
+  clearTrackIn(U, *L.trackIn);  // RT.2
+  for (BusStore* b : s.metered) meter(*b, blockFrames_);
+  if (measure_) ewma(U.cost);
+}
+
 void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
   if (pendingParams_.load(std::memory_order_relaxed) != nullptr) adoptProjectParams();  // M4: a grown param block
   const uint32_t maxBlock = cfg_.maxBlockFrames;
@@ -1769,37 +2157,16 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     const uint32_t n = std::min(maxBlock, block.frames - off);
     const int64_t time = block.frameTime + off;
     blockInOff_ = off;
-    if (cfg_.hook.fn != nullptr) cfg_.hook.fn(cfg_.hook.user, time, n, transport_, std::span<float>(params_, numParams_));
-    // L1: this block's param generation (a hook without a counter may have written anything: a new generation).
-    const uint64_t hookWrites =
-        cfg_.hook.fn == nullptr ? 0 : cfg_.hook.paramWrites != nullptr ? *cfg_.hook.paramWrites : ++hookGen_;
-    blockGen_ = paramGen_ + hookWrites;
-    maybeSwitchTopology();
-    if (compPending_ != nullptr || !compRing_.emptyApprox()) maybeSwitchCompensation();  // T6.2
-    unitCtx_.frames = n;  // PF.4b: what every unit's context shares this block (runUnit sets the rest)
-    unitCtx_.sampleRate = cfg_.sampleRate;
-    unitCtx_.sampleTime = time;
-    unitCtx_.transport = transport_;
-    unitCtx_.numClipSlots = cfg_.clipIn != nullptr ? cfg_.numClipSlots : 0u;
-    unitCtx_.numTrackIn = static_cast<uint32_t>(trackIn_.size());
-    Topology& t = *topo_;
-    uint32_t fading = 0;
-    for (size_t i = 0; i < t.order.size(); ++i) {
-      if (t.alive[i].load(std::memory_order_relaxed) == 0) continue;
-      const Slot& s = t.order[i];
-      if (s.zombie) {
-        bool ready = true;
-        for (const auto& [r, seq] : s.waitFor) ready &= r->stats.sequence >= seq && r->fadeFrom == nullptr;
-        if (ready) {  // its readers no longer run an image that reads it
-          for (float* ch : s.own) std::memset(ch, 0, sizeof(float) * stride_);
-          t.alive[i].store(0, std::memory_order_release);
-          continue;
-        }
-        ++stats_.zombieRuns;
-      }
-      fading += runUnit(*s.unit, s, n, time) ? 1u : 0u;
-      clearTrackIn(*s.unit);  // RT.2
+    preamble(n, time);
+    // The graph: in task order on this thread, or on the pool (MT.1).
+    fadingNow_ = 0;
+    if (parallel_) {
+      workers_->run(graph_->tasks, {&ProjectProgram::onTask, this}, graph_->want, off + n < block.frames);
+    } else {
+      const uint32_t tasks = graph_->tasks.numTasks;
+      for (uint32_t k = 0; k < tasks; ++k) runTask(k, 0);
     }
+    Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture
       BusStore* b = tap.bus < t.stores.size() ? t.stores[tap.bus].get() : nullptr;
@@ -1808,37 +2175,6 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
         if (b != nullptr && c < b->width) std::memcpy(dst, b->channel(c), sizeof(float) * n);
         else std::memset(dst, 0, sizeof(float) * n);
       }
-    }
-    const uint32_t gen = meterGen_.load(std::memory_order_acquire);
-    for (BusStore* bp : t.metered) {
-      BusStore& b = *bp;
-      if (b.seenGen != gen) {
-        b.seenGen = gen;
-        b.accPeak[0] = b.accPeak[1] = 0.0f;
-        b.accSq[0] = b.accSq[1] = 0.0;
-        b.accN = 0;
-      }
-      const uint16_t ch = std::min<uint16_t>(b.width, 2);
-      b.accN += n;
-      // OP.4: a silent bus (exactly ±0: an idle unit zeroed it, or its image reported it) adds nothing to the peak
-      // or the sum of squares, so it is not scanned; and once zeros are published for a window that held nothing
-      // else, it is not published again either (64 silent tracks: a fifth to a third of the engine's block). What a
-      // reader sees is unchanged: the window's levels with the silent blocks counted in accN, the decay of a window
-      // that still holds signal, zeros after it.
-      if (b.silent) {
-        if (b.zeroPublished) continue;
-      } else {
-        for (uint16_t c = 0; c < ch; ++c) levelOf(b.channel(c), n, b.accPeak[c], b.accSq[c]);
-        b.zeroPublished = false;
-      }
-      const double inv = 1.0 / static_cast<double>(b.accN);
-      for (uint16_t c = 0; c < ch; ++c) {
-        b.pubPeak[c].store(b.accPeak[c], std::memory_order_relaxed);
-        b.pubMs[c].store(static_cast<float>(b.accSq[c] * inv), std::memory_order_relaxed);
-        if (n > 0) b.pubLast[c].store(b.channel(c)[n - 1], std::memory_order_relaxed);  // bug-mod-ghost
-      }
-      if (b.silent && n > 0)
-        b.zeroPublished = b.accPeak[0] == 0.0f && b.accPeak[1] == 0.0f && b.accSq[0] == 0.0 && b.accSq[1] == 0.0;
     }
     if (n > 0)  // AP.2b: the bus values the note stages read at the next block
       for (const auto& [bp, i] : t.values) busValues_[i] = bp->channel(0)[n - 1];
@@ -1852,8 +2188,9 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
       std::memcpy(dst, ob->channel(ob->width == 1 ? uint16_t{0} : static_cast<uint16_t>(c)), sizeof(float) * n);
     }
     ++stats_.blocks;
-    if (fading > 0) ++stats_.fadeBlocks;
-    stats_.maxFadingUnits = std::max(stats_.maxFadingUnits, fading);
+    if (parallel_) ++stats_.parallelBlocks;
+    if (fadingNow_ > 0) ++stats_.fadeBlocks;
+    stats_.maxFadingUnits = std::max(stats_.maxFadingUnits, fadingNow_);
     if (cfg_.hook.fn == nullptr && transport_.playing)
       transport_.beat += static_cast<double>(n) * transport_.beatsPerFrame;
     lastFrames_ = n;

@@ -1,0 +1,523 @@
+// MT.1: unit-level parallelism — the task graph (build, rank), the worker pool (every task once and after its
+// predecessors at every thread count, RtScope / FTZ on every worker, a stalled worker, shutdown and restart, no
+// allocation after start), and THE DETERMINISM ORACLE: project scenarios (the engine fixture, merges, a hot swap, a
+// topology swap with a zombie, PDC plans with growing lines, idle units, bus capture and an afterUnits reader, meters)
+// rendered at 1, 2 and every-core threads with a randomised ready order and injected delays must match bit for bit.
+// The app-level oracle over every project fixture is tests/app/test_parallel_playback.cpp.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "pq/core/alloc_trap.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/core/rt_scope.h"
+#include "pq/engine/audio_workers.h"
+#include "pq/engine/latency_plan.h"
+#include "pq/engine/note_list.h"
+#include "pq/engine/project_compile.h"
+#include "pq/engine/project_program.h"
+#include "pq/graph/project.h"
+#include "idle_project_fixture.h"
+#include "project_fixture.h"
+
+namespace graph = pq::graph;
+namespace eng = pq::engine;
+using project_fixture::Options;
+using project_fixture::Project;
+
+namespace {
+
+constexpr double kSr = 48000.0;
+constexpr uint32_t kBlock = 64;
+
+// ---- The pool on its own ------------------------------------------------------------------------------------------
+
+struct Probe {
+  const eng::TaskGraph* g = nullptr;
+  std::atomic<uint64_t> clock{0};
+  std::vector<uint64_t> start, end;
+  std::vector<uint32_t> runs;
+  std::atomic<uint32_t> badScope{0}, badFtz{0}, badOrder{0};
+  std::atomic<uint32_t> byWorker[64] = {};
+  uint32_t spin = 0;  // work per task (pause loops)
+};
+
+void probeTask(void* user, uint32_t t, uint32_t w) noexcept {
+  Probe& p = *static_cast<Probe*>(user);
+  p.start[t] = p.clock.fetch_add(1) + 1;
+  if (!pq::inRtScope()) p.badScope.fetch_add(1);
+  if (!pq::DenormalGuard::active()) p.badFtz.fetch_add(1);
+  // Every predecessor finished before this task started.
+  for (uint32_t s = 0; s < p.g->numTasks; ++s)
+    for (uint32_t k = p.g->succBegin[s]; k < p.g->succBegin[s + 1]; ++k)
+      if (p.g->succ[k] == t && (p.end[s] == 0 || p.end[s] > p.start[t])) p.badOrder.fetch_add(1);
+  for (uint32_t i = 0; i < p.spin; ++i) _mm_pause();
+  ++p.runs[t];
+  p.byWorker[w].fetch_add(1);
+  p.end[t] = p.clock.fetch_add(1) + 1;
+}
+
+eng::TaskGraph randomGraph(std::mt19937& rng, uint32_t n, double density) {
+  std::vector<std::pair<uint32_t, uint32_t>> e;
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  for (uint32_t a = 0; a < n; ++a)
+    for (uint32_t b = a + 1; b < n; ++b)
+      if (u(rng) < density) e.emplace_back(a, b);
+  return eng::TaskGraph::build(n, std::move(e));
+}
+
+std::unique_ptr<eng::AudioWorkers> pool(uint32_t threads, uint64_t chaos = 0, uint32_t delayUs = 0) {
+  eng::AudioWorkers::Config c;
+  c.threads = threads;
+  c.realtime = false;
+  c.chaosSeed = chaos;
+  c.chaosMaxDelayMicros = delayUs;
+  auto w = eng::AudioWorkers::create(c);
+  REQUIRE(w.ok());
+  return std::move(w.value());
+}
+
+}  // namespace
+
+TEST_CASE("MT.1 task graph: edges merge, every edge goes forward, rank puts the critical path first") {
+  const eng::TaskGraph g = eng::TaskGraph::build(5, {{0, 2}, {1, 2}, {0, 2}, {2, 4}, {3, 4}, {4, 1}, {2, 2}});
+  CHECK(g.succ.size() == 4);  // (0,2) once; (4,1) and (2,2) dropped
+  CHECK(g.pending == std::vector<uint32_t>{0, 0, 2, 0, 2});
+  eng::TaskGraph r = g;
+  const uint64_t cost[] = {1, 1, 1, 50, 1};
+  const auto [total, critical] = r.rank(cost);
+  CHECK(total == 54);
+  CHECK(critical == 51);           // 3 → 4
+  CHECK(r.rankTask[0] == 3);       // the longest remaining path first
+  for (uint32_t t = 0; t < 5; ++t) CHECK(r.rankTask[r.taskRank[t]] == t);
+}
+
+TEST_CASE("MT.1 worker pool: every task runs once, after its predecessors, under RtScope and FTZ, at every thread count") {
+  std::mt19937 rng(7);
+  const uint32_t maxThreads = eng::AudioWorkers::logicalCores();
+  for (const uint32_t threads : {1u, 2u, 3u, maxThreads}) {
+    for (const uint64_t chaos : {uint64_t{0}, uint64_t{11}}) {
+      CAPTURE(threads);
+      CAPTURE(chaos);
+      auto w = pool(threads, chaos, chaos ? 5 : 0);
+      uint64_t helped = 0;
+      for (int round = 0; round < 40; ++round) {
+        const uint32_t n = 1 + static_cast<uint32_t>(rng() % 120);
+        eng::TaskGraph g = randomGraph(rng, n, (rng() % 4) * 0.03);
+        if (round % 3 == 0) {
+          std::vector<uint64_t> cost(n);
+          for (auto& c : cost) c = rng() % 100;
+          (void)g.rank(cost);
+        }
+        Probe p;
+        p.g = &g;
+        p.start.assign(n, 0);
+        p.end.assign(n, 0);
+        p.runs.assign(n, 0);
+        p.spin = 200;
+        const uint64_t before = pq::alloc_trap::violationCount();
+        {
+          pq::RtScope rt;
+          pq::DenormalGuard dg;
+          w->run(g, {&probeTask, &p});
+        }
+        CHECK(pq::alloc_trap::violationCount() == before);  // no thread allocated
+        for (uint32_t t = 0; t < n; ++t) REQUIRE(p.runs[t] == 1);
+        CHECK(p.badOrder.load() == 0);
+        CHECK(p.badScope.load() == 0);
+        CHECK(p.badFtz.load() == 0);
+        for (uint32_t k = 1; k < threads; ++k) helped += p.byWorker[k].load();
+      }
+      if (threads > 1) CHECK(helped > 0);  // the workers took part
+      if (threads == 1) CHECK(w->stats().wakeCalls == 0);
+    }
+  }
+}
+
+TEST_CASE("MT.1 worker pool: a stalled worker delays only the task it holds; parked workers wake per block") {
+  eng::AudioWorkers::Config c;
+  c.threads = 4;
+  c.realtime = false;
+  c.stallWorker = 1;
+  c.stallMicros = 30000;
+  auto made = eng::AudioWorkers::create(c);
+  REQUIRE(made.ok());
+  auto& w = *made.value();
+  eng::TaskGraph g = eng::TaskGraph::build(64, {});
+  for (int block = 0; block < 3; ++block) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));  // the workers park
+    Probe p;
+    p.g = &g;
+    p.start.assign(64, 0);
+    p.end.assign(64, 0);
+    p.runs.assign(64, 0);
+    p.spin = 2000;
+    const auto t0 = std::chrono::steady_clock::now();
+    w.run(g, {&probeTask, &p});
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    for (uint32_t t = 0; t < 64; ++t) REQUIRE(p.runs[t] == 1);
+    // The block ends when the stalled worker's one task does (≥ 30 ms), not later: everything else ran meanwhile.
+    CHECK(ms < 30.0 + 250.0);
+  }
+  CHECK(w.stats().parks > 0);
+  CHECK(w.stats().wakeCalls > 0);
+}
+
+TEST_CASE("MT.1 worker pool: shutdown and restart, any number of times") {
+  eng::TaskGraph g = eng::TaskGraph::build(16, {{0, 5}, {1, 5}, {5, 9}});
+  for (int i = 0; i < 25; ++i) {
+    auto w = pool(1 + static_cast<uint32_t>(i % 6));
+    Probe p;
+    p.g = &g;
+    p.start.assign(16, 0);
+    p.end.assign(16, 0);
+    p.runs.assign(16, 0);
+    if (i % 2 == 0) w->run(g, {&probeTask, &p});
+    // destroyed here: parked or not, the threads join
+  }
+  CHECK(eng::AudioWorkers::autoThreads() >= 1);
+  CHECK(eng::AudioWorkers::resolveThreads(0) == eng::AudioWorkers::autoThreads());
+  CHECK(eng::AudioWorkers::resolveThreads(1000) == eng::AudioWorkers::logicalCores());
+}
+
+// ---- The determinism oracle ---------------------------------------------------------------------------------------
+
+namespace {
+
+eng::ProjectCompileOptions compileOptions(float silenceDb = -300.0f) {
+  eng::ProjectCompileOptions o;
+  o.sampleRate = kSr;
+  o.maxBlockFrames = kBlock;
+  o.voice.maxVoices = 8;
+  o.voice.silenceDb = silenceDb;
+  return o;
+}
+
+std::vector<eng::TimedNote> phrase(uint32_t k, bool shortNotes) {
+  std::vector<eng::TimedNote> n;
+  const float base = 110.0f * (1.0f + 0.125f * static_cast<float>(k % 8));
+  const int64_t len = shortNotes ? 900 : 6000;
+  n.push_back({0, len, base, 0.8f, 0.5f});
+  n.push_back({700 + 13 * static_cast<int64_t>(k), len / 2, base * 1.5f, 0.6f, 0.5f});
+  n.push_back({2500 + 7 * static_cast<int64_t>(k), len, base * 1.25f, 0.7f, 0.5f});
+  return n;
+}
+
+// One render of a scenario: the device output, every bus's channel 0 per block, the captured bus and what an
+// afterUnits reader saw; how many blocks ran on the pool.
+struct Result {
+  std::vector<float> out;
+  std::vector<float> buses;
+  std::vector<float> after;
+  std::vector<float> captured;
+  std::vector<eng::BusLevel> meters;
+  uint64_t parallelBlocks = 0, idleBlocks = 0, fades = 0, zombieRuns = 0, lineCopies = 0;
+  uint64_t violations = 0;
+};
+
+struct Rig {
+  std::unique_ptr<Project> proj;
+  std::unique_ptr<idle_fixture::Project> idleProj;
+  std::vector<std::unique_ptr<eng::NoteListSource>> notes;
+  std::unique_ptr<eng::ProjectCompiler> compiler;
+  std::unique_ptr<eng::ProjectProgram> program;
+  int64_t time = 0;
+  Result res;
+  std::vector<float> in;  // a device input (track inputs)
+};
+
+void afterUnits(void* user, int64_t, uint32_t frames) noexcept {  // RT-safe: the recorder's place (RT.2)
+  Rig& r = *static_cast<Rig*>(user);
+  const float* x = r.program->recordSource(0, 0);
+  for (uint32_t f = 0; f < frames; ++f) r.res.after.push_back(x != nullptr ? x[f] : -1.0f);  // (reserved)
+}
+
+// `idleTracks` > 0: the stdlib reverb/delay project (idle_project_fixture.h) instead, compiled to sleep.
+std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool shortNotes = false,
+                             float silenceDb = -300.0f, uint32_t idleTracks = 0) {
+  auto r = std::make_unique<Rig>();
+  eng::ProjectCompileOptions co = compileOptions(silenceDb);
+  const graph::ProjectGraph* pg = nullptr;
+  if (idleTracks > 0) {
+    r->idleProj = idle_fixture::makeProject(idleTracks);
+    REQUIRE(r->idleProj != nullptr);
+    co.voice.releaseTimeoutMs = 60.0f;
+    co.sleep = true;
+    pg = &r->idleProj->graph;
+  } else {
+    r->proj = project_fixture::makeProject(o);
+    REQUIRE(r->proj != nullptr);
+    pg = &r->proj->graph;
+  }
+  r->compiler = std::make_unique<eng::ProjectCompiler>(co);
+  auto b = r->compiler->build(*pg);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectBuild build = std::move(b.value());
+  // RT.2: record source 0 is the master's bus (what afterUnits reads), as a recording track's cable would be.
+  build.layout.busRecord.assign(build.layout.busWidth.size(), eng::kNoBusValue);
+  build.layout.busRecord[build.layout.outputBus] = 0;
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;  // every block on the pool
+  pc.afterUnits = {&afterUnits, r.get()};
+  pc.numClipSlots = 4;
+  for (uint32_t k = 0; k < (idleTracks > 0 ? idleTracks : o.numTracks); ++k) {
+    r->notes.push_back(std::make_unique<eng::NoteListSource>(idleTracks > 0 ? idle_fixture::chord(k) : phrase(k, shortNotes)));
+    pc.eventSources.push_back(r->notes.back()->source());
+  }
+  auto prog = eng::ProjectProgram::create(pc, build.layout);
+  REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
+  r->program = std::move(prog.value());
+  r->program->setWorkers(workers);
+  for (uint32_t u = 0; u < build.images.size(); ++u) {
+    auto pub = r->program->publish(u, std::move(build.images[u]));
+    REQUIRE_MESSAGE(pub.ok(), (pub.ok() ? "" : pub.error().message));
+  }
+  r->res.after.reserve(1 << 21);
+  r->in.resize(kBlock);
+  return r;
+}
+
+void render(Rig& r, uint32_t frames, bool capture = false) {
+  std::vector<float> l(kBlock), rr(kBlock), cap(frames + kBlock);
+  float* outs[2] = {l.data(), rr.data()};
+  float* capCh[1] = {cap.data()};
+  const eng::ProjectProgram::CaptureTap tap{r.program->layout().outputBus, 1, capCh};
+  if (capture) r.program->setCapture({&tap, 1});
+  const float* ins[1] = {r.in.data()};
+  uint32_t done = 0;
+  while (done < frames) {
+    const uint32_t n = std::min(kBlock, frames - done);
+    for (uint32_t f = 0; f < n; ++f) r.in[f] = 0.25f * static_cast<float>(((r.time + f) % 97) - 48) / 48.0f;
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.in = ins;
+    ab.numIn = 1;
+    ab.frames = n;
+    ab.frameTime = r.time;
+    if (capture) r.program->setCaptureOffset(done);
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      r.program->process(ab);
+    }
+    r.res.violations += pq::alloc_trap::violationCount() - before;
+    r.res.parallelBlocks += r.program->ranParallel() ? 1 : 0;
+    r.res.out.insert(r.res.out.end(), l.begin(), l.begin() + n);
+    r.res.out.insert(r.res.out.end(), rr.begin(), rr.begin() + n);
+    for (uint32_t b = 0; b < r.program->numBuses(); ++b) {
+      const float* x = r.program->bus(b, 0);
+      r.res.buses.insert(r.res.buses.end(), x, x + n);
+    }
+    r.time += n;
+    done += n;
+  }
+  if (capture) {
+    r.program->setCapture({});
+    r.res.captured.insert(r.res.captured.end(), cap.begin(), cap.begin() + frames);
+  }
+  r.program->collect();
+}
+
+void finish(Rig& r) {
+  std::vector<uint32_t> buses;
+  for (uint32_t b = 0; b < r.program->layout().busWidth.size(); ++b) buses.push_back(b);
+  r.res.meters.resize(buses.size());
+  r.program->readMeters(buses, r.res.meters);
+  for (uint32_t u = 0; u < r.program->numUnits(); ++u) {
+    r.res.idleBlocks += r.program->unitStats(u).idleBlocks;
+    r.res.fades += r.program->unitStats(u).crossfades;
+  }
+  r.res.zombieRuns = r.program->stats().zombieRuns;
+  r.res.lineCopies = r.program->stats().lineCopies;
+}
+
+bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), sizeof(float) * a.size()) == 0);
+}
+
+bool sameMeters(const std::vector<eng::BusLevel>& a, const std::vector<eng::BusLevel>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (std::memcmp(&a[i], &b[i], sizeof(eng::BusLevel)) != 0) return false;
+  return true;
+}
+
+// The oracle: `scenario(workers)` renders a project and returns its Result. Run at 1 thread (no pool), then at 2 and
+// every logical core, each with two chaos seeds (random ready order, 0 … 30 µs before each task): bit for bit equal.
+template <class F>
+Result oracle(F&& scenario) {
+  const Result ref = scenario(nullptr);
+  CHECK(ref.violations == 0);
+  CHECK(ref.parallelBlocks == 0);
+  CHECK_FALSE(ref.out.empty());
+  for (const uint32_t threads : {2u, eng::AudioWorkers::logicalCores()}) {
+    for (const uint64_t seed : {uint64_t{3}, uint64_t{1001}}) {
+      CAPTURE(threads);
+      CAPTURE(seed);
+      auto w = pool(threads, seed, 30);
+      const Result r = scenario(w.get());
+      CHECK(r.violations == 0);
+      CHECK(r.parallelBlocks > 0);
+      CHECK(sameBits(r.out, ref.out));
+      CHECK(sameBits(r.buses, ref.buses));
+      CHECK(sameBits(r.after, ref.after));
+      CHECK(sameBits(r.captured, ref.captured));
+      CHECK(sameMeters(r.meters, ref.meters));
+      CHECK(r.idleBlocks == ref.idleBlocks);
+      CHECK(r.fades == ref.fades);
+      CHECK(r.zombieRuns == ref.zombieRuns);
+      CHECK(r.lineCopies == ref.lineCopies);
+    }
+  }
+  return ref;
+}
+
+void editLevel(Project& p, uint32_t track, double level) {
+  graph::Patch& tp = *p.trackPatches[track];
+  bool done = false;
+  for (graph::NodeIndex n = 0; n < tp.nodeCount() && !done; ++n)
+    if (tp.node(n).kind == graph::NodeKind::Const && tp.constant(n).literal == 0.15) {
+      tp.constant(n) = graph::Constant::real(level);
+      done = true;
+    }
+  REQUIRE(done);
+}
+
+// Removes track k from the graph (its wires go; later indices shift down).
+void removeTrack(graph::ProjectGraph& g, uint32_t k) {
+  std::erase_if(g.wires, [k](const graph::ProjectWire& w) { return w.from.track == k || w.to.track == k; });
+  auto fix = [k](graph::ProjectPort& p) {
+    if (p.track != graph::kNone && p.track > k) --p.track;
+  };
+  for (graph::ProjectWire& w : g.wires) {
+    fix(w.from);
+    fix(w.to);
+  }
+  fix(g.output);
+  for (graph::ProjectPort& p : g.taps) fix(p);
+  g.tracks.erase(g.tracks.begin() + k);
+}
+
+void publishTopology(Rig& r) {
+  auto tb = r.compiler->rebuild(r.proj->graph, {});
+  REQUIRE_MESSAGE(tb.ok(), (tb.ok() ? "" : tb.error().message));
+  tb.value().layout.busRecord.assign(tb.value().layout.busWidth.size(), eng::kNoBusValue);
+  tb.value().layout.busRecord[tb.value().layout.outputBus] = 0;
+  auto st = r.program->publishTopology(tb.value().layout, std::move(tb.value().units));
+  REQUIRE_MESSAGE(st.ok(), (st.ok() ? "" : st.error().message));
+}
+
+void compensate(Rig& r, uint32_t track, int32_t delayFrames) {
+  const auto lat = r.compiler->latencies();
+  std::vector<int32_t> offset(r.program->numUnits(), 0);
+  offset[r.compiler->partition().unitOf[track]] = -delayFrames;  // Track Delay (ProjectLink's mapping)
+  REQUIRE(r.program->setCompensation(eng::planCompensation(r.program->layout(), lat, offset)).ok());
+}
+
+}  // namespace
+
+TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{8, 3, -1, -1}, w);
+    render(*r, 4000);
+    render(*r, 6000, true);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.captured.size() == 6000);
+}
+
+TEST_CASE("MT.1 oracle: sidechain and modulation merges") {
+  oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{8, 2, 5, 2}, w);
+    render(*r, 9000);
+    finish(*r);
+    return r->res;
+  });
+}
+
+TEST_CASE("MT.1 oracle: a hot swap while notes sound crossfades the same way at every thread count") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{6, 3, -1, -1}, w);
+    render(*r, 4000);
+    editLevel(*r->proj, 2, 0.6);
+    const uint32_t tracks[] = {2};
+    auto upd = r->compiler->update(r->proj->graph, tracks);
+    REQUIRE(upd.ok());
+    REQUIRE(upd.value().size() == 1);
+    REQUIRE(r->program->publish(upd.value()[0].unit, std::move(upd.value()[0].image)).ok());
+    render(*r, 6000);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.fades == 1);
+}
+
+TEST_CASE("MT.1 oracle: topology swaps (a re-route, a removed track fading out as a zombie)") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{6, 2, -1, -1}, w);
+    render(*r, 3000);
+    for (graph::ProjectWire& wire : r->proj->graph.wires)  // track 1: group A → group B
+      if (wire.from.track == 1 && wire.from.port == "out") wire.to.track = r->proj->groupB;
+    publishTopology(*r);
+    render(*r, 3000);
+    removeTrack(r->proj->graph, 4);
+    publishTopology(*r);
+    render(*r, 6000);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.zombieRuns > 0);
+}
+
+TEST_CASE("MT.1 oracle: PDC plans (Track Delay), a delay that outgrows its ring, lines fading out") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{6, 2, -1, -1}, w);
+    render(*r, 2000);
+    compensate(*r, 0, 200);
+    render(*r, 3000);
+    compensate(*r, 1, 9000);  // larger rings: the history copies over blocks (M6 review M2)
+    render(*r, 6000);
+    compensate(*r, 1, 0);
+    render(*r, 3000);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.lineCopies + 1 > 0);
+}
+
+TEST_CASE("MT.1 oracle: track inputs (each thread's own table); voices that end") {
+  oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{6, 2, -1, -1}, w, true, -90.0f);
+    std::vector<std::vector<eng::UnitInput>> inputs(r->program->numUnits());
+    inputs[r->compiler->partition().unitOf[1]].push_back({1, 0, 1});  // a live input keeps its unit awake
+    inputs[r->compiler->partition().unitOf[4]].push_back({0, 0, 1});
+    r->program->setUnitInputs(inputs);
+    render(*r, 24000);
+    finish(*r);
+    return r->res;
+  });
+}
+
+TEST_CASE("MT.1 oracle: the stdlib reverb/delay project falls asleep unit by unit the same way" * doctest::test_suite("slow")) {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{}, w, false, -90.0f, 3);
+    render(*r, 48000 * 9);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.idleBlocks > 0);
+}

@@ -3504,3 +3504,22 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options: (A) TIME_CRITICAL, no MMCSS; (B) MMCSS Pro Audio for workers; (C) A by default, B behind a setting.
 - Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
   thread is MMCSS'd) beside a real compile before settling it.
+
+## Q?-MT.1-a · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
+- Context: MT.0's recommendation landed while MT.1 was in review; MT.1 takes its numbers (Auto = min(4, physical − 2),
+  Preferences ≤ physical − 1, threshold 50 µs with a critical path ≤ 60 %, spin ≤ 50 µs only while the callback has more
+  blocks, one WakeByAddressSingle + a wake chain, time-critical priority, meters and host work in the producing task).
+- Two departures: (1) the ready queue is tagged 32-bit ready words in exact rank order instead of a Vyukov MPMC in
+  bottom-level order — the block tag makes a late worker unable to take the next block's task, and the pop is one CAS
+  at ≤ ~100 tasks (pq_bench_mt `mt/dispatch`); (2) `want` (the threads woken) is total / critical path, not the P
+  where a list-scheduled makespan stops improving by 10 % — the same for independent chains, no schedule simulation.
+- Choice: keep both (reversible: one function each). Revisit (2) if a project shows idle woken workers.
+
+## Q?-MT.1-b · 2026-11-29 · MT.1 · Note events are gathered by one task, not per unit
+- Context: `Engine::onSlot` (the event source of every slot) shares the audition list, `LiveInput`'s pending notes, the
+  note-stage retire ring (SPSC) and `stagesBusy_` across slots, so slots cannot run on different threads at once.
+- Options: make each per slot (an audition list per slot, a retire ring per slot or MPSC, `LiveInput::emit` that reads
+  only its slot's entries) and gather in each unit's task; or one events task (task 0) before every voice unit.
+- Choice: one events task (reversible: the graph takes per-slot event tasks as another task kind). Its cost is in the
+  graph like any task (effect units run beside it). Revisit when an arpeggiator-heavy project shows it on the critical
+  path (MT.2).

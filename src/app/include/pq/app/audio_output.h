@@ -73,6 +73,9 @@ struct OutputConfig {
   uint32_t inputChannels = 0;
   std::string inputDevice;  // T6.7b: WASAPI capture endpoint id
   uint32_t outputChannels = 2;  // the master plays on outputs 1/2, the rest get silence
+  // MT.1: the engine's audio threads (Preferences "Audio threads"; engine::AudioWorkers::resolveThreads: 0 = Auto,
+  // else 1 … logical cores). The pool is made when the stream starts and kept until the device closes.
+  uint32_t audioThreads = 0;
   bool operator==(const OutputConfig&) const = default;
 };
 
@@ -201,6 +204,7 @@ private:
   // Device (control thread; adapter_ also from AsioDevice's control thread in onStreamChanged, while the driver's
   // audio thread is stopped).
   std::unique_ptr<engine::AudioDevice> device_;
+  std::unique_ptr<engine::AudioWorkers> workers_;  // MT.1: the engine's audio worker pool (control thread)
   engine::BlockAdapter adapter_;
   uint32_t engineOuts_ = 2;  // channels the adapter / engine produce (≤ 2); the device's others are zeroed
   uint32_t engineIns_ = 0;   // T6.7: the device's input channels handed to the engine (≤ kMaxChannels)

@@ -138,6 +138,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_pass_through.cpp  # TX.scope-sound: an analyser (any pass-through) never changes the sound: chain, group, free
     app/test_free_instruments.cpp  # TX.all-free-fix1: instruments / racks anywhere play by their cables; cross-track mixer cables
     app/test_panel_link.cpp  # GU.3: a panel's edits through the link (a setting drag compiles once, a control / curve point never, a shape once)
+    app/test_parallel_playback.cpp  # MT.1: the determinism oracle over every project fixture (1 / 2 / every-core threads)
     app/test_nested_groups.cpp  # GU.2: nested groups / atom + value blocks / pasted block sets render as their references
     app/test_wire_isolation.cpp  # WI.2: one bad wire never fails a unit (cut wires, path breaks, retries)
     app/test_bool_real.cpp  # TX.bool-real: a bool into a real input converts (the user project, gate into gain / a control / a group terminal)
@@ -427,6 +428,7 @@ pq_add_test(pq_tests_project
     engine/test_project.cpp
     engine/test_project_silence.cpp  # T1.x-silence: dormant units, silent buses, the engine's gate waits for tails
     engine/test_pdc.cpp  # T6.2: plugin-delay compensation (reported latency, the plan, reader-owned delay lines)
+    engine/test_parallel.cpp  # MT.1: the task graph, the worker pool, the determinism oracle over project scenarios
   DEPS pq_engine)
 
 # T3.16: the engine timeline (transport, note sequencer, automation renderer), with the VoiceEngine and renderOffline.

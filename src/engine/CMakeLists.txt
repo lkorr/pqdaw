@@ -7,6 +7,7 @@ pq_add_module(pq_engine
     src/clip_player.cpp
     src/asio_device.cpp
     src/audio_device.cpp
+    src/audio_workers.cpp  # MT.1: the audio worker pool and the block task scheduler
     src/automation.cpp
     src/background_compile.cpp
     src/block_adapter.cpp
@@ -41,5 +42,5 @@ pq_add_module(pq_engine
     src/voices.cpp
     src/wasapi_device.cpp
   DEPS pq_core pq_dsp pq_media pq_graph pq_tuning
-  PRIVATE_DEPS rtaudio ole32 avrt advapi32 user32
+  PRIVATE_DEPS rtaudio ole32 avrt advapi32 user32 synchronization
 )

@@ -147,6 +147,22 @@ TEST_CASE("prefs: each chooser applies exactly its choice, once") {
   CHECK(w.statusText().find("128 samples") != std::string::npos);
 }
 
+TEST_CASE("prefs (MT.1): Audio Threads offers Auto (the port's count) and 1 … the most; a choice applies it, once") {
+  Prefs p;
+  PreferencesWindow& w = p.open();
+  REQUIRE(w.threadsChooser() != nullptr);
+  CHECK(p.itemIndex(w.threadsChooser(), "Auto (4)") == 0);
+  CHECK(p.itemIndex(w.threadsChooser(), "7") == 7);
+  p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "4"));
+  REQUIRE(p.port.applied.size() == 1);
+  CHECK(p.port.applied[0].audioThreads == 4);
+  p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "4"));  // the same again: nothing
+  CHECK(p.port.applied.size() == 1);
+  p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "Auto (4)"));
+  REQUIRE(p.port.applied.size() == 2);
+  CHECK(p.port.applied[1].audioThreads == 0);
+}
+
 TEST_CASE("prefs: a device that is not connected stays visible; device lists refresh on the port's listener") {
   Prefs p;
   p.port.current.outputDevice = "Old Interface ASIO";

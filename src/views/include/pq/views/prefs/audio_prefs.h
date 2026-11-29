@@ -142,7 +142,16 @@ struct AudioSettings {
   // T5.10: where the browser's preview plays ("Cue Out"): 0 = with the master on outputs 1/2; k >= 1 = outputs 2k+1 /
   // 2k+2 (when the stream opens that many outputs; else 1/2).
   uint32_t cueOutput = 0;
+  // MT.1: the engine's audio threads ("Audio Threads"): 0 = Auto (AudioThreadInfo::autoThreads), else 1 … maxThreads.
+  // Applied when the stream (re)starts.
+  uint32_t audioThreads = 0;
   bool operator==(const AudioSettings&) const = default;
+};
+
+// MT.1: what the "Audio Threads" chooser offers (the app: engine::AudioWorkers::autoThreads / maxThreads).
+struct AudioThreadInfo {
+  uint32_t autoThreads = 1;
+  uint32_t maxThreads = 1;
 };
 
 // T6.4: one MIDI input port (Preferences → MIDI).
@@ -196,6 +205,8 @@ public:
   virtual bool testTone() = 0;
   // ASIO "Hardware Setup": the driver's control panel.
   virtual bool openControlPanel() = 0;
+  // MT.1: the Auto thread count and the most threads the chooser offers.
+  virtual AudioThreadInfo audioThreads() { return {}; }
   // Called on the UI thread whenever status or device lists changed (null removes it).
   virtual void setListener(std::function<void()> fn) = 0;
   // T6.4: MIDI input ports (connected and remembered); the strip's MIDI From chooser lists them too.
@@ -223,6 +234,7 @@ public:
   float toneDb = -36.0f, toneHz = 440.0f;
   std::vector<AudioSettings> applied;  // every apply()
   std::vector<MidiPortEntry> midi;     // T6.4
+  AudioThreadInfo threads{4, 7};       // MT.1 (an 8-core machine)
   int panels = 0;
   std::function<void()> listener;
 
@@ -244,6 +256,7 @@ public:
     return d ? d->caps : AudioDeviceCaps{};
   }
   AudioSettings settings() override { return current; }
+  AudioThreadInfo audioThreads() override { return threads; }
   void apply(const AudioSettings& s) override {
     applied.push_back(s);
     current = s;
@@ -318,6 +331,7 @@ public:
   ui::Dropdown* bufferChooser() const noexcept { return buffer_; }
   ui::Dropdown* outputChannelsChooser() const noexcept { return outChannels_; }
   ui::Dropdown* cueChooser() const noexcept { return cue_; }  // T5.10
+  ui::Dropdown* threadsChooser() const noexcept { return threads_; }  // MT.1
   ui::Toggle* toneToggle() const noexcept { return tone_; }
   ui::DragBox* toneVolume() const noexcept { return toneDb_; }
   ui::DragBox* toneFrequency() const noexcept { return toneHz_; }
@@ -382,7 +396,7 @@ private:
   std::vector<AudioDeviceEntry> outputs_, inputs_;
   std::vector<uint32_t> rates_, buffers_, outCounts_;
   ui::Dropdown *driver_ = nullptr, *output_ = nullptr, *input_ = nullptr, *rate_ = nullptr, *buffer_ = nullptr,
-               *outChannels_ = nullptr, *cue_ = nullptr;
+               *outChannels_ = nullptr, *cue_ = nullptr, *threads_ = nullptr;
   ui::Widget *outputRow_ = nullptr, *inputRow_ = nullptr, *panelRow_ = nullptr;
   ui::Label *outputLabel_ = nullptr, *statusLabel_ = nullptr, *latency_ = nullptr, *cpu_ = nullptr;
   ui::Button* panel_ = nullptr;

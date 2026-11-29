@@ -393,6 +393,21 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
       choose(std::move(s));
     };
   }
+  {  // MT.1
+    auto& r = row(page, "threads", "Audio Threads");
+    threads_ = &r.add<Dropdown>("chooser", std::vector<std::string>{}, 0);
+    threads_->setWidth(Length::fixed(156));
+    threads_->setInfo("Audio Threads", "How many cores the engine's audio may use: tracks that do not feed each other "
+                                       "play on different cores. Auto: up to 4, keeping two cores for the window "
+                                       "and the compiler. Takes effect when the device restarts (choosing it "
+                                       "restarts it).");
+    threads_->onChange = [this](int32_t i) {
+      if (i < 0) return;
+      AudioSettings s = shown_;
+      s.audioThreads = static_cast<uint32_t>(i);  // 0: Auto, k: k threads
+      choose(std::move(s));
+    };
+  }
   {
     auto& r = row(page, "latency", "Input / Output / Overall");
     latency_ = &r.add<Label>("value", "", FontRoleId::Small, TextTone::Primary);
@@ -994,6 +1009,14 @@ void PreferencesWindow::rebuildChoosers() {
     std::vector<std::string> items;
     for (uint32_t b : buffers_) items.push_back(std::to_string(b) + " Samples");
     buffer_->setItems(std::move(items), indexOf(buffers_, shown_.bufferFrames));
+  }
+  {  // MT.1: Auto, then 1 … the most threads
+    const AudioThreadInfo ti = port_.audioThreads();
+    const uint32_t most = std::max(ti.maxThreads, std::max(shown_.audioThreads, 1u));
+    std::vector<std::string> items;
+    items.push_back("Auto (" + std::to_string(ti.autoThreads) + ")");
+    for (uint32_t n = 1; n <= most; ++n) items.push_back(std::to_string(n));
+    threads_->setItems(std::move(items), static_cast<int32_t>(shown_.audioThreads));
   }
   outCounts_.clear();
   const uint32_t maxOut = std::max<uint32_t>(caps_.maxOutputChannels, 1);

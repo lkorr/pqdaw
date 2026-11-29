@@ -94,6 +94,7 @@ public:
   void setTestTone(bool on, float levelDb, float hz) override;
   bool testTone() override { return output_->testTone(); }
   bool openControlPanel() override;
+  views::AudioThreadInfo audioThreads() override;  // MT.1
   void setListener(std::function<void()> fn) override { listener_ = std::move(fn); }
   // T6.4: MIDI input ports (Preferences → MIDI), through the app's MidiInputService (none: no ports). A hardware change
   // re-enumerates them too.

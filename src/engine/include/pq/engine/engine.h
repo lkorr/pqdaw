@@ -70,6 +70,7 @@
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/engine/audio_block.h"
+#include "pq/engine/audio_workers.h"
 #include "pq/engine/live_input.h"
 #include "pq/engine/metronome.h"
 #include "pq/engine/note_stage.h"
@@ -97,6 +98,11 @@ struct EngineConfig {
   // its own); live.sampleRate / maxSlots are set from the fields above.
   std::shared_ptr<LivePorts> livePorts;
   LiveInputConfig live;
+  // MT.1: renderOffline runs the program's task graph on a pool of its own (made at the first render, parked between
+  // renders, normal priority): threads 0 = every logical core, 1 = the render thread alone. The device's pool is the
+  // owner's (setWorkers).
+  AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
+  uint32_t parallelMinMicros = 50;  // ProjectConfig::parallelMinMicros of projectConfig()
 };
 
 struct EngineStats {
@@ -121,6 +127,10 @@ public:
   ProjectConfig projectConfig() noexcept;
   // Non-RT, while the audio thread does not call process(): the program to run (built with projectConfig()).
   void setProgram(std::unique_ptr<ProjectProgram> program);
+  // MT.1, non-RT, while the audio thread does not call process(): the device's worker pool (ProjectProgram::setWorkers;
+  // kept for every later program). Null: blocks run on the audio thread alone. The pool must outlive its use.
+  void setWorkers(AudioWorkers* workers);
+  AudioWorkers* workers() const noexcept { return workers_; }
   ProjectProgram* program() noexcept { return program_.get(); }
   Timeline& timeline() noexcept { return *timeline_; }
   const Timeline& timeline() const noexcept { return *timeline_; }
@@ -276,6 +286,8 @@ private:
   std::unique_ptr<LiveInput> live_;  // T6.4
   std::unique_ptr<Metronome> metronome_;  // T6.6
   std::unique_ptr<Recorder> recorder_;    // T6.7
+  AudioWorkers* workers_ = nullptr;       // MT.1: the device's pool (the owner's)
+  std::unique_ptr<AudioWorkers> offlineWorkers_;  // MT.1: renderOffline's (made at the first render)
   uint64_t hookWrites_ = 0;               // T6.7: the hook's param-write counter (the timeline's + monitor writes)
   uint64_t monitorWrites_ = 0;
   BlockHook timelineHook_{};              // T6.6: the timeline's own hook (onHook calls it)
