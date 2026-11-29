@@ -9,9 +9,11 @@
 //             of the block's param and its lane params; each override its own runtime param (lowerParams == lower());
 //             a Spread's lane cable into the control (a driven site): the knob positions are packed, the override a
 //             position param; the compiled unit builds
+//   responses an EQ band's analytic response per lane: an override moves only its channel, re-read by update()
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <complex>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +22,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/group_response.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/model.h"
@@ -381,4 +384,37 @@ TEST_CASE("FD.10 lowering: a Spread's lane cable into the control adds on top â€
     CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Delayed));
   }
   d.compiles();
+}
+
+TEST_CASE("FD.10 responses: an EQ band's analytic response is per lane â€” a lane's override moves only its channel, re-read without preparing again") {
+  Chain c;
+  Doc& d = c.d;
+  const DeviceId band = d.module("eq_band", 2);  // after the Tap, on the 8 lanes
+  const DeviceId freq = d.member(band, "Frequency");
+  const DeviceId gain = d.member(band, "Gain");
+  (void)d.edit(ops::setDeviceParamValue(d.doc(), library(), gain, std::string(kValueParam), 12.0));  // a Bell +12 dB
+  d.lane(freq, 3, 0.2);
+  const LoweredProject low = d.lowered();
+  GroupResponse r;
+  REQUIRE(r.prepare(d.doc(), low, library(), band).ok());
+  REQUIRE(r.inChannels() == 8);
+  REQUIRE(r.outChannels() == 8);
+  const std::vector<double> hz = {100.0, 300.0, 1000.0, 3000.0, 10000.0};
+  auto mag = [&](uint16_t ch) {
+    std::vector<std::complex<double>> h(hz.size() * 64);
+    REQUIRE(r.evaluate(hz, 48000.0, h) != pq::graph::ResponseKind::Unavailable);
+    std::vector<double> m;
+    for (size_t k = 0; k < hz.size(); ++k) m.push_back(std::abs(h[(k * 8 + ch) * 8 + ch]));
+    return m;
+  };
+  const std::vector<double> a0 = mag(0), a3 = mag(3), a5 = mag(5);
+  CHECK(a0 == a5);  // both follow All
+  CHECK(a0 != a3);
+  // A param write on lane 4's override: update() re-reads it (no prepare); lane 1 unchanged.
+  const uint64_t stamp = r.stamp();
+  d.lane(freq, 3, 0.8);
+  r.update(d.doc());
+  CHECK(r.stamp() != stamp);
+  CHECK(mag(0) == a0);
+  CHECK(mag(3) != a3);
 }
