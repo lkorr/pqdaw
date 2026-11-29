@@ -1706,3 +1706,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier passed after rebase; new real-dispatch Ctrl+Delete + ops::dissolveDevices tests (fail without the fix, up to 1000 world units).
 - Perf / CPU-efficiency check: UI-only, on document-change rebuilds, hash lookups linear in blocks.
 - Notes/blockers: if the dissolved block was the lowest in its band, the band shrinks and bands below move up.
+
+## 2026-11-29 · BR.L · task/BR.L-delay-in-group (merged)
+- Did: not an engine bug. Dropping VCA + Delay Tap into the instrument group moved them one at a time; joining the path around the VCA (VCA → Delay → VCA) wired the VCA onto itself (wire 163 in the report's project), loop gain 1.42 at Nyquist → ±1 then NaN. edit_paths.cpp: rewiring never makes a self-wire; new `ops::setDevicesGroup` joins a selection beside a group as one unit (fallback: per block, internal wires restored); project patch `moveIntoGroup` uses it.
+- Verified: worker -Affected after its rebase 24/24; on merged main pq_tests_views + pq_tests_document 2/2 (both branches touched project_patch/view.cpp).
+- Perf / CPU-efficiency check: document edit only; linear scan of wires per drop.
+- Notes/blockers: the bug's saved project keeps the self-wire (no load conversion).
