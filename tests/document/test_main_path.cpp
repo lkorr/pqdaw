@@ -440,3 +440,83 @@ TEST_CASE("BR.K into / out of a group at its head or tail: the wires go through 
   // Every wire lowers (or is inactive): none left crossing into a port it cannot reach.
   for (const WireState& s : lowered(d.doc()).wires) CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Inactive));
 }
+
+
+// BR.L (bug 2026-11-21_12-16-20: "this patch explodes when the delay line is inside the instrument group rather than
+// outside of it"): a VCA after the instrument with a Delay Tap looped through it (VCA → Delay → VCA), both dropped into
+// the instrument group together. Before the fix each went in on its own: the first one's path neighbours were joined
+// round it — the loop partner's output onto its own input (DLY → DLY, or VCA → VCA in the report's build), a feedback wire
+// nothing had — and the pair ended off the voices' path. Now the selection joins the group at its tail as one unit
+// (Envelope → VCA → Out, the loop kept), and no block is ever wired onto itself.
+TEST_CASE("BR.L a VCA ↔ Delay Tap loop dropped into the instrument together joins its tail; no self-wire is made") {
+  auto has = [](const Project& p, DeviceId from, std::string_view port, DeviceId to, std::string_view param) {
+    const WireList& ws = wiresOf(p);
+    return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) {
+      return !w.fromNoteSource() && w.from == from && w.port == port && !w.toMixer() && w.to == to && w.param == param;
+    });
+  };
+  auto selfWires = [](const Project& p) {
+    const WireList& ws = wiresOf(p);
+    return std::count_if(ws.begin(), ws.end(), [](const Wire& w) { return !w.fromNoteSource() && !w.toMixer() && w.from == w.to; });
+  };
+  for (const bool vcaFirst : {true, false}) {
+    CAPTURE(vcaFirst);
+    Doc d;
+    const DeviceId vca = d.add("vca");  // Keys: Basic Synth → VCA → mixer
+    const DeviceId dl = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.keys, std::string(kModuleItemPrefix) + "delay_tap",
+                                              DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    d.wire(link(vca, dl));
+    d.wire(link(dl, vca));
+    REQUIRE(d.path(d.keys) == std::vector<std::string>{"Basic Synth", "VCA"});
+    DeviceId env;  // what feeds the group's Out (the Envelope)
+    for (const Wire& w : wiresOf(d.doc()))
+      if (!w.toMixer() && w.to == d.inst && w.param == kGroupOutPort) env = w.from;
+    REQUIRE(env.valid());
+    const std::vector<DeviceId> sel = vcaFirst ? std::vector<DeviceId>{vca, dl} : std::vector<DeviceId>{dl, vca};
+    d.edit(ops::setDevicesGroup(d.doc(), d.store.ids(), &library(), sel, d.inst));
+    const Project& p = d.doc();
+    CHECK(findDevice(p, vca).device->group == d.inst);
+    CHECK(findDevice(p, dl).device->group == d.inst);
+    CHECK(has(p, env, kMainPort, vca, kMainPort));
+    CHECK(has(p, vca, kMainPort, d.inst, kGroupOutPort));
+    CHECK_FALSE(has(p, env, kMainPort, d.inst, kGroupOutPort));
+    CHECK(has(p, vca, kMainPort, dl, kMainPort));
+    CHECK(has(p, dl, kMainPort, vca, kMainPort));
+    CHECK(selfWires(p) == 0);
+    CHECK(d.path(d.keys) == std::vector<std::string>{"Basic Synth"});
+    CHECK(d.complete(d.keys));
+  }
+  // Where the selection cannot join as a unit (the instrument also plays straight to the mixer: g's output has two
+  // readers), each goes in on its own: their loop is put back and still no block is wired onto itself.
+  for (const bool vcaFirst : {true, false}) {
+    CAPTURE(vcaFirst);
+    Doc d;
+    const DeviceId vca = d.add("vca");
+    const DeviceId dl = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.keys, std::string(kModuleItemPrefix) + "delay_tap",
+                                              DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    d.wire(link(vca, dl));
+    d.wire(link(dl, vca));
+    d.wire(intoMixer(d.inst, d.keys));
+    const std::vector<DeviceId> sel = vcaFirst ? std::vector<DeviceId>{vca, dl} : std::vector<DeviceId>{dl, vca};
+    d.edit(ops::setDevicesGroup(d.doc(), d.store.ids(), &library(), sel, d.inst));
+    CHECK(findDevice(d.doc(), vca).device->group == d.inst);
+    CHECK(findDevice(d.doc(), dl).device->group == d.inst);
+    CHECK(has(d.doc(), vca, kMainPort, dl, kMainPort));
+    CHECK(has(d.doc(), dl, kMainPort, vca, kMainPort));
+    CHECK(selfWires(d.doc()) == 0);
+  }
+  // Taking a block of such a loop off the path joins its neighbours but not its partner onto itself.
+  {
+    Doc d;
+    const DeviceId vca = d.add("vca");
+    const DeviceId dl = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.keys, std::string(kModuleItemPrefix) + "delay_tap",
+                                              DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    d.wire(link(vca, dl));
+    d.wire(link(dl, vca));
+    const DeviceId one[] = {vca};
+    d.edit(ops::takeOffPath(d.doc(), d.store.ids(), &library(), one));
+    CHECK(selfWires(d.doc()) == 0);
+    CHECK(d.path(d.keys) == std::vector<std::string>{"Basic Synth"});
+    CHECK(d.complete(d.keys));
+  }
+}

@@ -180,6 +180,10 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
         if (src == nullptr || src->id != j.mixer) continue;
       }
       if (j.fromNoteSource() && !j.port.empty() && j.toMixer()) continue;  // a note output is not audio for a mixer
+      // BR.L (bug 2026-11-21_12-16-20): a loop through the block and one neighbour (A → device → A) is not joined into
+      // A's output onto its own input: that wire is a feedback loop of its own (a VCA at g on itself is a one-pole of
+      // gain g / (1 − g z⁻¹)) which nothing in the circuit had, and the report's patch ran away through it.
+      if (!j.fromNoteSource() && !j.toMixer() && j.from == j.to) continue;
       if (hasEnds(k.doc(), j)) continue;
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.
@@ -437,65 +441,140 @@ Status leaveGroup(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId d,
   return applyRewire(k, r);
 }
 
-// `d` (beside g: in the same group) joins g right before or after it. False (nothing done): it is neither.
-Result<bool> joinAtEnd(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId d, DeviceId g) {
+// `set` (blocks beside g: in g's group; one block, or a selection moved together) joins g right before or after it,
+// as one unit. Only the main-port wires crossing the set's edge count (wires among its blocks keep their ends):
+//   before g  one wire leaves the set (its `exit` block's main output → g's main input, g's only source), and every
+//             wire entering it goes into one `entry` block's main input: they feed g now, g's In feeds the entry, and
+//             the exit feeds what g's In fed;
+//   after g   one wire enters the set (g's main output → its `entry` block's main input, g's only reader), and every
+//             wire leaving it comes from one `exit` block's main output: what fed g's Out feeds the entry, the exit
+//             feeds g's Out, and g feeds what the exit fed.
+// False (nothing done): it is neither.
+Result<bool> joinAtEnd(Steps& k, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> set, DeviceId g) {
   const Project& p = k.doc();
-  const Device* dev = findDevice(p, d).device;
-  if (dev == nullptr) return notFound("device not found");
-  const MainPorts mp = mainPortsOf(*dev, lib);
+  if (set.empty()) return false;
+  std::vector<MainPorts> mps;
+  for (const DeviceId d : set) {
+    const Device* dev = findDevice(p, d).device;
+    if (dev == nullptr) return notFound("device not found");
+    mps.push_back(mainPortsOf(*dev, lib));
+  }
+  auto member = [&](DeviceId x) { return std::find(set.begin(), set.end(), x) != set.end(); };
+  // The member whose main input `w` enters from outside the set / whose main output `w` leaves it by (invalid: none).
+  auto entering = [&](const Wire& w) {
+    if (fromDevice(w) && member(w.from)) return DeviceId{};
+    for (size_t i = 0; i < set.size(); ++i)
+      if (intoMain(w, set[i], mps[i])) return set[i];
+    return DeviceId{};
+  };
+  auto leaving = [&](const Wire& w) {
+    if (toDevice(w) && member(w.to)) return DeviceId{};
+    for (size_t i = 0; i < set.size(); ++i)
+      if (outOfMain(w, set[i], mps[i])) return set[i];
+    return DeviceId{};
+  };
   const WireList& ws = wiresOf(p);
   auto count = [&](auto pred) { return std::count_if(ws.begin(), ws.end(), pred); };
-  const auto dToG = [&](const Wire& w) { return outOfMain(w, d, mp) && intoGroupMain(w, g); };
-  const auto gToD = [&](const Wire& w) { return outOfGroupMain(w, g) && intoMain(w, d, mp); };
+  // The one block every crossing wire of a kind touches: invalid when they touch several (a lone block when none do).
+  auto oneBlock = [&](auto end) {
+    DeviceId b;
+    for (const Wire& w : ws)
+      if (const DeviceId x = end(w); x.valid()) {
+        if (b.valid() && b != x) return DeviceId{};
+        b = x;
+      }
+    return b.valid() || set.size() > 1 ? b : set.front();
+  };
   Rewire r;
-  if (count(dToG) == 1 && count([&](const Wire& w) { return outOfMain(w, d, mp); }) == 1 &&
+  if (count([&](const Wire& w) { return leaving(w).valid(); }) == 1 &&
+      count([&](const Wire& w) { return leaving(w).valid() && intoGroupMain(w, g); }) == 1 &&
       count([&](const Wire& w) { return intoGroupMain(w, g); }) == 1) {
-    // Before g: its sources feed g, g's In feeds it, it feeds what g's In fed (the inverse of leaving at the head).
+    const DeviceId entry = oneBlock(entering);
+    if (!entry.valid()) return false;
+    DeviceId exit;
     for (const Wire& w : ws) {
-      if (dToG(w)) r.remove.push_back(w.id);
-      if (intoMain(w, d, mp)) {
+      if (const DeviceId x = leaving(w); x.valid()) {  // exit → g
+        exit = x;
+        r.remove.push_back(w.id);
+      }
+      if (entering(w).valid()) {
         r.remove.push_back(w.id);
         Wire x = again(ids, w);
         setTo(x, g, kMainPort);
         r.add.push_back(x);
       }
+    }
+    for (const Wire& w : ws)
       if (readsGroupIn(w, g)) {
         r.remove.push_back(w.id);
         Wire x = again(ids, w);
-        setFrom(x, d, kMainPort);
+        setFrom(x, exit, kMainPort);
         r.add.push_back(x);
       }
-    }
-    Wire link = mainLink(ids, End{g, {}}, End{d, {}});
+    Wire link = mainLink(ids, End{g, {}}, End{entry, {}});
     link.port = std::string(kGroupInPort);
     r.add.push_back(link);
-  } else if (count(gToD) == 1 && count([&](const Wire& w) { return intoMain(w, d, mp); }) == 1 &&
+  } else if (count([&](const Wire& w) { return entering(w).valid(); }) == 1 &&
+             count([&](const Wire& w) { return entering(w).valid() && outOfGroupMain(w, g); }) == 1 &&
              count([&](const Wire& w) { return outOfGroupMain(w, g); }) == 1) {
-    // After g: what fed g's Out feeds it, it feeds g's Out, g feeds what it fed (the inverse of leaving at the tail).
+    const DeviceId exit = oneBlock(leaving);
+    if (!exit.valid()) return false;
+    DeviceId entry;
     for (const Wire& w : ws) {
-      if (gToD(w)) r.remove.push_back(w.id);
-      if (feedsGroupOut(w, g)) {
+      if (const DeviceId x = entering(w); x.valid()) {  // g → entry
+        entry = x;
         r.remove.push_back(w.id);
-        Wire x = again(ids, w);
-        setTo(x, d, kMainPort);
-        r.add.push_back(x);
       }
-      if (outOfMain(w, d, mp)) {
+      if (leaving(w).valid()) {
         r.remove.push_back(w.id);
         Wire x = again(ids, w);
         setFrom(x, g, kMainPort);
         r.add.push_back(x);
       }
     }
-    Wire link = mainLink(ids, End{d, {}}, End{g, {}});
+    for (const Wire& w : ws)
+      if (feedsGroupOut(w, g)) {
+        r.remove.push_back(w.id);
+        Wire x = again(ids, w);
+        setTo(x, entry, kMainPort);
+        r.add.push_back(x);
+      }
+    Wire link = mainLink(ids, End{exit, {}}, End{g, {}});
     link.param = std::string(kGroupOutPort);
     r.add.push_back(link);
   } else {
     return false;
   }
-  PQ_DOC_TRY(k.add(SetDeviceGroup{d, g}));
+  for (const DeviceId d : set) PQ_DOC_TRY(k.add(SetDeviceGroup{d, g}));
   PQ_DOC_TRY(applyRewire(k, r));
   return true;
+}
+
+// `device` into `group` (setDeviceGroup's rule for one block).
+Status moveToGroup(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device, DeviceId group) {
+  const DeviceLoc l = findDevice(k.doc(), device);
+  if (l.device == nullptr) return notFound("device not found");
+  if (l.device->group == group) return ok();
+  // BR.K: out of its groups one level at a time (each boundary crossed through that group's ports) while `group` is not
+  // around it: up to `group`, or out of every group.
+  for (const Device* d = l.device; d != nullptr && d->group.valid() && d->group != group && !within(k.doc(), group, d->group);
+       d = findDevice(k.doc(), device).device)
+    PQ_DOC_TRY(leaveGroup(k, ids, lib, device, d->group));
+  if (const Device* d = findDevice(k.doc(), device).device; d != nullptr && d->group != group) {
+    bool joined = false;
+    if (const Device* g = group.valid() ? findDevice(k.doc(), group).device : nullptr; g != nullptr && g->group == d->group) {
+      Result<bool> j = joinAtEnd(k, ids, lib, std::span<const DeviceId>(&device, 1), group);
+      if (!j) return std::move(j).error();
+      joined = *j;
+    }
+    if (!joined) {
+      // A block of the main path leaves it first (a group has no order inside; its neighbours are joined).
+      if (group.valid() && mainPath(k.doc(), *findDevice(k.doc(), device).track).contains(device))
+        PQ_DOC_TRY(detach(k, ids, lib, device));
+      PQ_DOC_TRY(k.add(SetDeviceGroup{device, group}));
+    }
+  }
+  return ok();
 }
 
 }  // namespace
@@ -507,24 +586,43 @@ EditResult setDeviceGroup(const Project& p, IdSource& ids, const DeviceLibrary* 
   e.devices.push_back(device);
   if (l.device->group == group) return e;
   Steps k(p);
-  // BR.K: out of its groups one level at a time (each boundary crossed through that group's ports) while `group` is not
-  // around it: up to `group`, or out of every group.
-  for (const Device* d = l.device; d != nullptr && d->group.valid() && d->group != group && !within(k.doc(), group, d->group);
-       d = findDevice(k.doc(), device).device)
-    PQ_DOC_TRY(leaveGroup(k, ids, lib, device, d->group));
-  if (const Device* d = findDevice(k.doc(), device).device; d != nullptr && d->group != group) {
-    bool joined = false;
-    if (const Device* g = group.valid() ? findDevice(k.doc(), group).device : nullptr; g != nullptr && g->group == d->group) {
-      Result<bool> j = joinAtEnd(k, ids, lib, device, group);
-      if (!j) return std::move(j).error();
-      joined = *j;
-    }
-    if (!joined) {
-      // A block of the main path leaves it first (a group has no order inside; its neighbours are joined).
-      if (group.valid() && mainPath(k.doc(), *findDevice(k.doc(), device).track).contains(device))
-        PQ_DOC_TRY(detach(k, ids, lib, device));
-      PQ_DOC_TRY(k.add(SetDeviceGroup{device, group}));
-    }
+  PQ_DOC_TRY(moveToGroup(k, ids, lib, device, group));
+  batchOf(e).commands = std::move(k.commands);
+  return e;
+}
+
+EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                           DeviceId group) {
+  Edit e = makeEdit(group.valid() ? "Into Group" : "Out of Group");
+  for (const DeviceId d : devices) {
+    const DeviceLoc l = findDevice(p, d);
+    if (l.device == nullptr) return notFound("device not found");
+    if (l.device->group != group && d != group && std::find(e.devices.begin(), e.devices.end(), d) == e.devices.end())
+      e.devices.push_back(d);
+  }
+  if (e.devices.empty()) return e;
+  Steps k(p);
+  // BR.L (bug 2026-11-21_12-16-20): blocks beside the group moved in together join it as one unit, at its head or its
+  // tail, when their crossing wires allow it — a VCA ↔ Delay Tap loop after an instrument goes in before its Out (and
+  // runs per voice), its loop kept as it was.
+  bool joined = false;
+  if (const Device* g = group.valid() ? findDevice(p, group).device : nullptr; g != nullptr && e.devices.size() > 1 &&
+      std::all_of(e.devices.begin(), e.devices.end(), [&](DeviceId d) { return findDevice(p, d).device->group == g->group; })) {
+    Result<bool> j = joinAtEnd(k, ids, lib, e.devices, group);
+    if (!j) return std::move(j).error();
+    joined = *j;
+  }
+  if (!joined) {
+    // One at a time; then the wires among them that went (a path's link between two of them is joined round each as it
+    // leaves the path: put back).
+    std::vector<Wire> inner;
+    auto among = [&](DeviceId d) { return std::find(e.devices.begin(), e.devices.end(), d) != e.devices.end(); };
+    for (const Wire& w : wiresOf(p))
+      if (fromDevice(w) && toDevice(w) && among(w.from) && among(w.to)) inner.push_back(w);
+    for (const DeviceId d : e.devices) PQ_DOC_TRY(moveToGroup(k, ids, lib, d, group));
+    for (const Wire& w : inner)
+      if (findDevice(k.doc(), w.from).device != nullptr && findDevice(k.doc(), w.to).device != nullptr && !hasEnds(k.doc(), w))
+        PQ_DOC_TRY(k.add(AddWire{again(ids, w)}));
   }
   batchOf(e).commands = std::move(k.commands);
   return e;

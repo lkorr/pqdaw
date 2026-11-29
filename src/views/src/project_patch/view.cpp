@@ -1947,44 +1947,12 @@ bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc
     const graph::Point2 at = freeSpotRect(g.band * 65536u + std::min<uint32_t>(gi, 65534u), minY, {bx, by}, bw, bh, skip);
     bx = at.x, by = at.y;
   }
-  // The wires among them (a path's link between two of them is joined round them when they leave it: put back).
-  std::vector<doc::Wire> inner;
-  auto among = [&](doc::DeviceId d) {
-    return std::any_of(moved.begin(), moved.end(), [&](const Moved& m) { return m.d == d; });
-  };
-  for (const doc::Wire& w : doc::wiresOf(*ctx_.doc()))
-    if (!w.fromNoteSource() && !w.toMixer() && among(w.from) && among(w.to)) inner.push_back(w);
-  // One step: each into the group (a block of a path leaves it first), each applied to the scratch snapshot the next
-  // reads; then the wires among them that went.
-  std::vector<doc::Command> steps;
-  doc::Snapshot snap = ctx_.doc();
-  doc::ChangeSet cs;
-  auto step = [&](doc::ops::EditResult e) {
-    if (!e) {
-      (void)apply(e, "Into Group");
-      return false;
-    }
-    if (e->empty()) return true;
-    auto next = doc::apply(snap, e->command, cs);
-    if (!next) {
-      ctx_.setStatus("Into Group: " + next.error().message);
-      return false;
-    }
-    snap = *next;
-    steps.push_back(e->command);
-    return true;
-  };
-  for (const Moved& m : moved)
-    if (!step(doc::ops::setDeviceGroup(*snap, ctx_.store().ids(), ctx_.deviceLibrary(), m.d, group))) return false;
-  for (const doc::Wire& w : inner) {
-    const doc::WireList& now = doc::wiresOf(*snap);
-    if (std::none_of(now.begin(), now.end(), [&](const doc::Wire& x) {
-          return x.from == w.from && x.port == w.port && x.to == w.to && x.param == w.param;
-        }))
-      if (!step(doc::ops::connectWire(*snap, ctx_.store().ids(), w.from, w.port, w.to, w.param))) return false;
-  }
+  // One step (doc::ops::setDevicesGroup, BR.L): beside the group they join it as one unit at its head or tail when their
+  // wires allow it; otherwise each goes in on its own and the wires among them that went are put back.
+  std::vector<doc::DeviceId> ds;
+  for (const Moved& m : moved) ds.push_back(m.d);
   settleHeld_ = true;
-  if (!dispatchSteps("Into Group", std::move(steps))) {
+  if (!apply(doc::ops::setDevicesGroup(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), ds, group), "Into Group")) {
     settleHeld_ = false;
     return false;
   }

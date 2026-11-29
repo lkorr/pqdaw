@@ -699,6 +699,14 @@ EditResult takeOffPath(const Project& p, IdSource& ids, const DeviceLibrary* lib
 // exact inverse; otherwise a block of the main path leaves it first (joined there: takeOffPath). Out of nested groups
 // one level at a time. Other wires keep their ends. One step.
 EditResult setDeviceGroup(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, DeviceId group);
+// BR.L: several blocks into `group` at once (the circuit's drop of a selection into a group). Blocks beside the group
+// join it as ONE unit right before / after it when the main wires crossing the selection's edge allow it (after: g's
+// main output is its one way in and every way out leaves one block; before: the mirror) — what fed g's Out feeds the
+// selection, its exit feeds the Out, and g feeds what the exit fed; the wires among them keep their ends (a VCA ↔ Delay
+// loop after an instrument goes in before its Out, and runs per voice). Otherwise each goes in as setDeviceGroup takes
+// it and the wires among them that went are put back. Joining round a block never wires a block onto itself. One step.
+EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices,
+                           DeviceId group);
 
 // ---- Devices (T4.1; QUESTIONS Q129) -----------------------------------------------------------------------
 // Each builder is one Batch = one undo step. Device kinds come from the catalog entry (devices.h). TX.all-free: on a
