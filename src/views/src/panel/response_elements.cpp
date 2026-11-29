@@ -283,25 +283,33 @@ struct Shown {
 // A curve derived from an evaluation (kept until the evaluation is a new one).
 struct Derived {
   uint64_t version = 0, version2 = 0;  // the evaluation(s) it was derived from
+  uint16_t ch = 0;                     // FD.10: the lane (In ch -> Out ch) it was derived for
   graph::ResponseKind kind = graph::ResponseKind::Unavailable;
   std::vector<float> v;  // per grid point
   bool valid() const noexcept { return version != 0 && kind != graph::ResponseKind::Unavailable; }
   void clear() noexcept {
     version = version2 = 0;
+    ch = 0;
     kind = graph::ResponseKind::Unavailable;
   }
 };
 
-// |H| in dB (In 0 → Out 0).
-void deriveDb(const GroupResponses::Curve* c, Derived& d) {
+// FD.10: H at point k on lane `ch` (In ch → Out ch; a narrower response: its last channel).
+std::complex<double> laneAt(const GroupResponses::Curve& c, uint32_t k, uint16_t ch) noexcept {
+  return c.at(k, std::min<uint16_t>(ch, static_cast<uint16_t>(c.in - 1)), std::min<uint16_t>(ch, static_cast<uint16_t>(c.out - 1)));
+}
+
+// |H| in dB (In ch → Out ch; ch 0 unless a lane is shown).
+void deriveDb(const GroupResponses::Curve* c, Derived& d, uint16_t ch) {
   if (c == nullptr) return d.clear();
-  if (c->version == d.version) return;
+  if (c->version == d.version && d.ch == ch) return;
   d.version = c->version;
+  d.ch = ch;
   d.kind = c->kind;
   d.v.resize(kPoints);
   float last = 0.0f;
   for (uint32_t k = 0; k < kPoints; ++k) {
-    const double a = std::abs(c->at(k));
+    const double a = std::abs(laneAt(*c, k, ch));
     const float db = std::isfinite(a) ? static_cast<float>(20.0 * std::log10(std::max(a, 1e-9))) : last;  // (a singular point)
     d.v[k] = last = db;
   }
@@ -321,11 +329,12 @@ const std::vector<double>& shiftedGrid() {
 
 // Group delay in ms at each grid point: −arg(H(f + ε) / H(f)) / (2π·ε) (the principal arg: exact while 2π·ε·τ < π).
 // A point where H is 0 or not finite keeps the previous value.
-void deriveDelay(const GroupResponses::Curve* c, const GroupResponses::Curve* s, Derived& d) {
+void deriveDelay(const GroupResponses::Curve* c, const GroupResponses::Curve* s, Derived& d, uint16_t ch) {
   if (c == nullptr || s == nullptr || c->h.size() != s->h.size()) return d.clear();
-  if (c->version == d.version && s->version == d.version2) return;
+  if (c->version == d.version && s->version == d.version2 && d.ch == ch) return;
   d.version = c->version;
   d.version2 = s->version;
+  d.ch = ch;
   d.kind = c->kind == graph::ResponseKind::Unavailable || s->kind == graph::ResponseKind::Unavailable ? graph::ResponseKind::Unavailable
            : c->kind == graph::ResponseKind::Approximate || s->kind == graph::ResponseKind::Approximate ? graph::ResponseKind::Approximate
                                                                                                          : graph::ResponseKind::Exact;
@@ -334,7 +343,7 @@ void deriveDelay(const GroupResponses::Curve* c, const GroupResponses::Curve* s,
   const std::vector<double>& g = shiftedGrid();
   float last = 0.0f;
   for (uint32_t k = 0; k < kPoints; ++k) {
-    const std::complex<double> a = c->at(k), b = s->at(k);
+    const std::complex<double> a = laneAt(*c, k, ch), b = laneAt(*s, k, ch);
     const std::complex<double> r = b * std::conj(a);
     const double ms = -std::arg(r) / (2.0 * std::numbers::pi * (g[k] - f[k])) * 1000.0;
     d.v[k] = last = std::isfinite(ms) && std::norm(r) > 0.0 ? static_cast<float>(ms) : last;
@@ -344,24 +353,25 @@ void deriveDelay(const GroupResponses::Curve* c, const GroupResponses::Curve* s,
 // Phase in degrees: wrapped to (−180°, 180°], or unwrapped — each step's turn count from the group delay `tau` (ms per
 // grid point, trapezoid over the step; the phase step between neighbours can be many turns), or without `tau` the
 // principal step.
-void derivePhase(const GroupResponses::Curve* c, bool unwrap, const Derived* tau, Derived& d) {
+void derivePhase(const GroupResponses::Curve* c, bool unwrap, const Derived* tau, Derived& d, uint16_t ch) {
   if (c == nullptr || (unwrap && (tau == nullptr || !tau->valid()))) return d.clear();
   const uint64_t key = c->version * 2 + (unwrap ? 1 : 0), key2 = unwrap ? tau->version2 : 0;
-  if (key == d.version && key2 == d.version2) return;
+  if (key == d.version && key2 == d.version2 && d.ch == ch) return;
   d.version = key;
   d.version2 = key2;
+  d.ch = ch;
   d.kind = c->kind;
   d.v.resize(kPoints);
   constexpr double kPi = std::numbers::pi;
   if (!unwrap) {
-    for (uint32_t k = 0; k < kPoints; ++k) d.v[k] = static_cast<float>(std::arg(c->at(k)) * 180.0 / kPi);
+    for (uint32_t k = 0; k < kPoints; ++k) d.v[k] = static_cast<float>(std::arg(laneAt(*c, k, ch)) * 180.0 / kPi);
     return;
   }
   const std::vector<double>& f = grid();
-  double prev = std::arg(c->at(0)), acc = prev;
+  double prev = std::arg(laneAt(*c, 0, ch)), acc = prev;
   d.v[0] = static_cast<float>(acc * 180.0 / kPi);
   for (uint32_t k = 1; k < kPoints; ++k) {
-    const double a = std::arg(c->at(k));
+    const double a = std::arg(laneAt(*c, k, ch));
     const double principal = std::remainder(a - prev, 2.0 * kPi);
     const double predicted = -2.0 * kPi * (f[k] - f[k - 1]) * 0.5 * (tau->v[k - 1] + tau->v[k]) * 1e-3;
     const double turns = std::isfinite(predicted) ? std::round((predicted - principal) / (2.0 * kPi)) : 0.0;
@@ -465,12 +475,13 @@ public:
     PanelTarget& t = *env.target;
     GroupResponses* r = t.responses();
     if (r == nullptr || binding() == nullptr || env.theme == nullptr) return;
-    paintGhostStrips(p, *env.theme, *r);  // BR.A: the phase and delay areas follow the modulation too
+    const uint16_t lane = laneOf(t);
+    paintGhostStrips(p, *env.theme, *r, lane);  // BR.A: the phase and delay areas follow the modulation too
     if (!area_[kMag].open) return;
     const ui::Theme& th = *env.theme;
     const std::vector<double>& hz = grid();
     const uint32_t act = shown_.active;
-    deriveDb(shown_.total(*r, act, hz, kGridKey), ghostTotal_);
+    deriveDb(shown_.total(*r, act, hz, kGridKey), ghostTotal_, lane);
     const Span& A = area_[kMag];
     ui::DrawList& dl = p.drawList();
     dl.pushClip(devRect(p, A));
@@ -494,7 +505,7 @@ public:
       if (b.hasGain()) {
         y = yOf(dsp::evalCurveUnits(t.info(b.gain).curve, std::clamp(t.position(b.gain), 0.0, 1.0)));
       } else {  // on its own modulated curve, as the solid node on its own
-        deriveDb(r->curve(b.group, hz, kGridKey), ghostBand_[i]);
+        deriveDb(r->curve(b.group, hz, kGridKey), ghostBand_[i], lane);
         if (ghostBand_[i].valid()) {
           const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
           y = std::clamp(yOf(ghostBand_[i].v[static_cast<size_t>(std::lround(k))]), A.y0 + 4.0f, A.y1 - 4.0f);
@@ -510,13 +521,15 @@ public:
   // BR.A: the silhouette on the phase and delay areas — the active chain's total at the ghost positions, derived as the
   // solid ones are (the delay from the shifted grid's second evaluation, which also gives an unwrapped phase its turns)
   // and drawn translucent on the solid curves' scales (as laid out by the last live paint).
-  void paintGhostStrips(ui::FacePainter& p, const ui::Theme& th, GroupResponses& r) {
+  // FD.10: the lane the target's controls show (ViewContext::laneTab), 0 for All: the channel the curves are drawn of.
+  static uint16_t laneOf(const PanelTarget& t) noexcept { return static_cast<uint16_t>(t.laneShown().value_or(0)); }
+  void paintGhostStrips(ui::FacePainter& p, const ui::Theme& th, GroupResponses& r, uint16_t lane) {
     const bool phase = area_[kPhase].open, delay = area_[kDelay].open;
     if (!phase && !delay) return;
     const uint32_t act = shown_.active;
     const GroupResponses::Curve* tot = shown_.total(r, act, grid(), kGridKey);
-    if (delay || phase) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, shiftedGrid(), kShiftedKey) : nullptr, ghostDelay_);
-    if (phase) derivePhase(tot, unwrap_, &ghostDelay_, ghostPhase_);
+    if (delay || phase) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, shiftedGrid(), kShiftedKey) : nullptr, ghostDelay_, lane);
+    if (phase) derivePhase(tot, unwrap_, &ghostDelay_, ghostPhase_, lane);
     const Rgba m = th.device.response;
     auto draw = [&](int32_t a, const Derived& d) {
       if (!d.valid()) return;
@@ -901,16 +914,17 @@ private:
     shown_.sync(r->doc(), b->device);
     shown_.groups(want_, true);
     r->want(want_);
+    const uint16_t lane = laneOf(t);
     const std::vector<double>& hz = grid();
     const uint32_t act = shown_.active;
     // Only what an open area draws is derived (a closed area costs nothing).
     if (area_[kMag].open) {
-      deriveDb(shown_.total(*r, act, hz, kGridKey), total_[act]);
-      if (shown_.split()) deriveDb(shown_.total(*r, 1 - act, hz, kGridKey), total_[1 - act]);
+      deriveDb(shown_.total(*r, act, hz, kGridKey), total_[act], lane);
+      if (shown_.split()) deriveDb(shown_.total(*r, 1 - act, hz, kGridKey), total_[1 - act], lane);
       else total_[1 - act].clear();
       const auto& bands = shown_.bands[act];
       band_.resize(bands.size());
-      for (size_t i = 0; i < bands.size(); ++i) deriveDb(bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, kGridKey), band_[i]);
+      for (size_t i = 0; i < bands.size(); ++i) deriveDb(bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, kGridKey), band_[i], lane);
     }
     const bool phase = area_[kPhase].open, delay = area_[kDelay].open, unwrap = phase && unwrapOn(t);
     unwrap_ = unwrap;  // (BR.A: the ghost pass's target has no view state of its own)
@@ -926,12 +940,12 @@ private:
     // the second evaluation, on the shifted grid.
     if (delay || phase) {
       const std::vector<double>& sh = shiftedGrid();
-      deriveDelay(tot, tot != nullptr ? shown_.total(*r, act, sh, kShiftedKey) : nullptr, delayTotal_);
-      deriveDelay(one, one != nullptr ? r->curve(sel->group, sh, kShiftedKey) : nullptr, delaySel_);
+      deriveDelay(tot, tot != nullptr ? shown_.total(*r, act, sh, kShiftedKey) : nullptr, delayTotal_, lane);
+      deriveDelay(one, one != nullptr ? r->curve(sel->group, sh, kShiftedKey) : nullptr, delaySel_, lane);
     }
     if (phase) {
-      derivePhase(tot, unwrap, &delayTotal_, phaseTotal_);
-      derivePhase(one, unwrap, &delaySel_, phaseSel_);
+      derivePhase(tot, unwrap, &delayTotal_, phaseTotal_, lane);
+      derivePhase(one, unwrap, &delaySel_, phaseSel_, lane);
     }
   }
 

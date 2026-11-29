@@ -3460,3 +3460,38 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   too; kept because it cannot be hit while working inside, and reopening is one menu click).
 - Unchanged: a group made by Group (Ctrl+G) and any group without a panel starts open (it has no face to show);
   `setDeviceExpanded` remains for scenes and tests (no gesture calls it).
+
+## Q?-FD.10-a · 2026-11-28 · FD.10 · Lane overrides: where they live, which controls have them, what an edit costs
+- Context: the plan's "a param of a module … plus optional per-lane overrides, stored per param per lane index". A
+  module's controls are value blocks (atom blocks have no params; GU.2), so a "param of a module" is a value block's
+  `value`.
+- Choice: an override is a param of the value block itself, "value__l<i>" (lanes.h laneParamName), in Device::params —
+  so it is saved, pasted, preset-carried and undone like any param with no new command, and a change of one is the
+  existing SetDeviceParam path: a runtime param write (no compile), as a knob turn on All. Making or removing one is
+  Structural (the lowering's pack appears or goes: one recompile per new override, then param writes — the first step
+  of a drag on a lane without an override recompiles once; that cannot be avoided without lowering every control of
+  every module on a lane cable as a pack always, which costs N param values per control and moves every lane project's
+  IR). Whether a block has lanes is its module's: the innermost group holding it (or the block) on a lane cable.
+- Not covered: a native engine's meta params (the Wavetable, the Envelope on lanes) and a chain meta device's params
+  have no lanes; a LITERAL value block (a menu or switch that chooses a branch — the EQ band's Type, Stages; a
+  constant) is one value for every lane: ops::setLaneParam refuses it, and a lane-selected edit of such a control sets
+  All with the refusal in the status line. Reversible: overrides are plain params; a narrower rule is one condition
+  in laneTabsOf.
+
+## Q?-FD.10-b · 2026-11-28 · FD.10 · Lane tabs: automation, displays, Copy Lane to All, N changes, the selection
+- Automation (plan: "state it in a Q"): a lane edits only its override; automation and macros drive All (the
+  d<id>__value runtime param), and an automated control's overridden lanes keep their override — they do not follow
+  the automation. A lane-selected drag on an automated control edits the override (it does not override the lane).
+- Displays: the response displays (EQ, band, filter) draw the selected lane's channel (In i → Out i of the response
+  the app's compile prepared; its lane params are re-read per change like All's). A DRIVEN control (a cable or a lane on
+  it) is a set port of the response held at one value: its lanes are drawn at All's (not their overrides). All shows
+  lane 0's channel; overridden lanes are not ghosted (not cheap: one more evaluation per lane).
+- Copy Lane to All: every control of the module that has any override takes lane i's value (its override, else All's)
+  as All and loses its overrides — every lane equal to lane i. Reset Lane: that lane's overrides of every control.
+- N change (ops::setLaneCount): overrides of lanes below the new N stay, the others are removed in the same step (so
+  lanes a larger N brings back follow All, as the plan asks — unlike the mask's off bits, which wait).
+- The selection: ONE lane tab for the whole view (ViewContext::laneTab), not per module; it applies to the module and
+  to every panel whose group the module holds (a value block's knob inside it, a band inside an EQ). A double-click
+  (on / off) restores the tab as it was before its first click. Cleared by Esc, a press on empty canvas (no block, no
+  cable), a click on the selected dot, the module's deletion and a new / opened project. Not cleared by a click on
+  another block (its own controls show All anyway).

@@ -253,6 +253,12 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
     structuralSerial_ = docSerial_;
     freezeDirty_ = true;  // FZ.3: the frozen tracks may have changed (SetTrackFrozen is structural)
   }
+  // FD.10: the lane tab goes with its module (and with the project: ids restart).
+  if (laneTab_ && (e.kind == doc::StoreEventKind::Reset ||
+                   (e.changes.structural() && (e.after == nullptr || doc::findDevice(*e.after, laneTab_->module).device == nullptr)))) {
+    laneTab_.reset();
+    ++laneTabSerial_;
+  }
   if (e.kind == doc::StoreEventKind::Reset || !(e.before->loop == e.after->loop)) syncLoop();
   // T5.8: the sample table changed (a drop, undo / redo of one): resolve it again (cheap: a file check per entry).
   if (e.kind != doc::StoreEventKind::SamplesRelocated && e.kind != doc::StoreEventKind::Reset &&

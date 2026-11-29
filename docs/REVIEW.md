@@ -2717,3 +2717,14 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Opening modules**: only right-click → Open Group. The culprit was a double-click on the band's empty space (and
   every "Open in Circuit View"), which opened ALL modules of the track; that mechanism is gone — those now only frame.
   A double-click on an OPEN group's title strip still closes it (say if you want that gone too).
+
+## 2026-11-28 · FD.10 · Lane tabs (👁)
+- **Click a lane dot** = show and edit that lane: the module's face, its panel window, the Device view's panel, the
+  knobs inside it (opened) and the EQ / filter curve show lane N; the first edit gives the lane its own value, the
+  other lanes keep following All. Click the dot again, Esc, or click empty canvas = back to All.
+- **Double-click a dot** = lane on / off (the old click-toggle, drag-paint, Ctrl+click solo and double-click reset are
+  gone). **Right-click a dot**: Reset Lane, Copy Lane to All, Reset All Lanes.
+- The dots at a glance: filled = on, ring = off, an outline around the selected one, a small pip in a lane that has its
+  own values. Golden `lane-tabs-dots`. Look at: is the outline visible enough on the dark plate? is the pip readable?
+- Menus / switches that change what the module does (EQ band Type, Stages) stay one value for all lanes; editing one
+  with a lane selected changes All and says so in the status line. Automation drives All only.
