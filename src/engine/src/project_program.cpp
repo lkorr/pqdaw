@@ -1038,6 +1038,9 @@ Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
     };
     // A bus (store) or a clip slot (null store) delayed by `delay`.
     auto addLine = [&](const std::shared_ptr<BusStore>& store, uint32_t clip, uint16_t width, uint32_t delay) {
+      // M6 review L7: no line on a bus no image of the unit reads (nothing would read the line; it would read a bus
+      // outside the unit's edges — what the parallel units of PF.5 / MT.1 must never do). A clip line reads no bus.
+      if (!readsLocked(*U, store.get())) return;
       const Compensation::Line* pl = prevLine(store.get(), clip);
       const uint32_t need = delay + stride_;
       if (pl != nullptr && pl->line->size >= need) {  // the same line: its history and taps carry over

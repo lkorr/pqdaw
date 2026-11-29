@@ -1048,6 +1048,40 @@ TEST_CASE("pdc (M6 review L7): a topology switch drops the running plan's lines 
   CHECK(r->rtViolations == 0);
 }
 
+TEST_CASE("pdc (M6 review L7): a plan's delay of a bus its unit does not read makes no line") {
+  // c → k → master and a → master: the master reads k's and a's buses, not c's (k reads it). A plan that delays c's
+  // bus for the master would make a line reading a bus outside the master's edges; it is not made. Its delay of a's
+  // bus is.
+  G g;
+  const uint32_t a = g.add("Impulse"), c = g.add("Sine"), k = g.add("Sum"), m = g.add("Sum", graph::TrackRole::Master);
+  g.wire(a, "out", m, "in");
+  g.wire(c, "out", k, "in");
+  g.wire(k, "out", m, "in");
+  g.g.output = {m, "out"};
+  auto r = makeRig(g.g, false);
+  const graph::ProjectPartition& part = r->compiler->partition();
+  const uint32_t n = r->program->numUnits(), um = part.unitOf[m];
+  auto busOf = [&](uint32_t unit) {
+    uint32_t b = 0;
+    while (b < r->program->layout().busProducer.size() && r->program->layout().busProducer[b] != unit) ++b;
+    REQUIRE(b < r->program->layout().busProducer.size());
+    return b;
+  };
+  const uint32_t busA = busOf(part.unitOf[a]), busC = busOf(part.unitOf[c]);
+  eng::CompensationPlan p;
+  p.delays.resize(n);
+  p.clipDelays.resize(n);
+  p.eventDelay.assign(n, 0);
+  p.unitLatency.assign(n, 0);
+  p.delays[um] = {{busA, 64}, {busC, 64}};
+  p.total = 64;
+  REQUIRE(r->program->setCompensation(p).ok());
+  (void)render(*r, 256);
+  CHECK(r->program->compensating(um, busA));
+  CHECK_FALSE(r->program->compensating(um, busC));
+  CHECK(r->rtViolations == 0);
+}
+
 TEST_CASE("pdc (M6 review L10): a full event delay drops note-ons, never a held note's note-off") {
   // The instrument waits 4800 frames for a latent track; 400 overlapping notes (one every 4 frames, 2000 long)
   // overflow its 256-event delay. Before the fix the offs of held notes were dropped with the rest: voices stuck on.

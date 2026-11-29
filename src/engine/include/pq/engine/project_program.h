@@ -104,6 +104,8 @@
 // the new topology (M6 review L7), taken in the same block as the topology.
 // A voice unit's event delay (a ring of 4 · max(eventCapacity, 64) events) drops note-ons when full, never the off of a
 // note it holds (an off takes the newest held on's place; the off of a dropped on is dropped: M6 review L10).
+// M6 review L7: a delay of a bus that no image of its unit reads makes no line (nothing would read it, and the line
+// would read a bus outside the unit's edges); the topology switch prunes such lines likewise (below).
 // A project without latency publishes no plan (CompensationPlan::none()): no line exists and a unit's only cost is
 // one pointer compare per block (output bit-identical to a program that never heard of PDC).
 //
