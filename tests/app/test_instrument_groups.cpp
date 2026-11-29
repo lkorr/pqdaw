@@ -764,3 +764,41 @@ TEST_CASE("instrument groups: a monitoring cable from the note source (an Oscill
 
 // (GU.11: "an older file's stock instrument and meta voice run load into instrument groups" went with the all_free
 // fixtures and the stock instrument.)
+
+// BR.L (bug 2026-11-21_12-16-20: "this patch explodes when the delay line is inside the instrument group rather than
+// outside of it; i would expect this to just make a few parallel delay lines that dont explode"). The report's circuit:
+// the default instrument → VCA (−0.587) → mixer, a Delay Tap (31 ms) looped through the VCA (VCA → Delay → VCA: loop gain
+// 0.587), both dropped into the group together. The engine was not at fault: the drop wired the VCA onto its own input
+// (detach joined the loop partner round the block taken off the path), a hidden one-pole g / (1 − g z⁻¹) whose gain at
+// Nyquist, 0.587 / 0.413 = 1.42, made the delay loop's gain over 1 (measured on the report's project: × 1.42 per 31 ms,
+// alternating sign, inside the group and outside it alike). Now the pair joins the group's tail as one unit: each voice
+// has its own delay loop — the chord plays as the sum of its notes played alone — and it stays bounded.
+TEST_CASE("BR.L a VCA ↔ Delay Tap loop dropped into the instrument runs one delay line per voice, bounded") {
+  DocumentStore s;
+  const TrackId t = midi(s);
+  const DeviceId g = groupOf(s, t);
+  const DeviceId vca =
+      run(s, ops::addDevice(*s.current(), s.ids(), t, std::string(kModuleItemPrefix) + "vca", DeviceKind::AudioEffect, kAppend))
+          .devices.at(0);
+  const DeviceId dl = block(s, t, std::string(kModuleItemPrefix) + "delay_tap");
+  cable(s, link(vca, "", dl, ""));
+  cable(s, link(dl, "", vca, ""));
+  setControl(s, vca, kVcaValueName, -0.587);
+  setControl(s, dl, "Time", 0.031);
+  const DeviceId both[] = {vca, dl};
+  run(s, ops::setDevicesGroup(*s.current(), s.ids(), &library(), both, g));
+  for (const Wire& w : wiresOf(*s.current())) CHECK_FALSE((!w.fromNoteSource() && !w.toMixer() && w.from == w.to));
+  const Score score{{{t, chord()}}};
+  CHECK(polyOf(*s.current(), score, t, dl) == graph::Poly::Voice);
+  const golden::Channels a = played(*s.current(), score, "VCA ↔ Delay Tap inside the instrument");
+  const golden::Channels ref = perVoice(*s.current(), t, chord(), "VCA ↔ Delay Tap inside the instrument");
+  bool finite = true;
+  for (const auto& c : a)
+    for (const float v : c) finite = finite && std::isfinite(v);
+  CHECK(finite);
+  CHECK(peak(a) > 1e-2f);
+  CHECK(peak(a) < 2.0f);  // no runaway (the report's grew × 15 every 0.25 s)
+  const double d = maxDiff(a, ref);
+  MESSAGE("chord vs the sum of its notes alone: max |diff| = " << d);
+  CHECK(d < 1e-4);
+}
