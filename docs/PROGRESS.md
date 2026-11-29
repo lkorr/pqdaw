@@ -1730,3 +1730,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new test_piano_roll_keyed.cpp (3 cases, 219 assertions, real dispatch); pq_tests_views default 1106/1107 then the re-recorded 5L2s golden case 20/20; pqdaw compiles.
 - Perf / CPU-efficiency check: no RT code; Key note placement O(1); 128-row rebuild once per mode switch.
 - Notes: goldens: new pianoroll-midi; 37 re-recorded (the Mode row shifts the clip box contents; diffs confined to the box). Q322 (bends drawn on a nominal 100 ¢ grid for non-12-TET key maps). REVIEW.md entry.
+
+## 2026-11-29 · FD.12 · task/FD.12-spread-column (merged)
+- Did: live per-knob spread on lane modules (`value__sp_lo/hi/shape/seed`; lane = clamp01(All + lerp(lo, hi, t_i) + offset_i)), shared t packs per shape/seed/N, `spreadFraction` shared with the Spread module; setLaneSpread / clearLaneSpread; band + ticks on Knob / VCA Dial; Spread column beside the page; ARCHITECTURE "Lane tabs" updated.
+- Verified: worker pre-rebase document 12/12, views, playback 8/8 (8 mono EQ Bands within 4.2e-7, stored + automated All); after rebase -Affected -Slow 91/92 — only `pianoroll-arp-preview` golden in pq_tests_playback_s1, stale from VP.2 (not this branch; reported to its session); ship pq_bench_dsp links. Goldens: new lane-spread-all / -lane, re-recorded lane-tabs-all / -lane, lane-mask-dots, lanes-cable.
+- Perf / CPU-efficiency check: end drags are runtime param writes (no recompile); per control one lerp + add per lane per block; no spread = identical IR.
+- Notes/blockers: id pool: ~70 spread-only controls per track; column hangs below short modules; Q?-FD.12-a.
