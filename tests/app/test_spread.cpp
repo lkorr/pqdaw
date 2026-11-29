@@ -196,7 +196,11 @@ TEST_CASE("spread: the render follows setSpread (shape, then N with the lane mod
   // Its N alone to 4: 4 lanes meet the Tap's 8 — the usual width refusal: ONE cable is cut with a reason naming the
   // lanes. (FD.2's blame puts it where the two widths meet, which is inside the Tap — its time → delay cable — not on
   // the Spread's own cable: QUESTIONS Q?-FD.3-c.)
-  auto n4 = ops::setLaneCount(*st.current(), st.ids(), sp, 4);
+  // (FD.9: ops::setLaneCount — the N chip — now sets the whole lane cable, so it can no longer make this mismatch;
+  // setSpread is the one-module op, and a document that holds two counts is still refused like this.)
+  ops::SpreadChange four;
+  four.lanes = 4;
+  auto n4 = ops::setSpread(*st.current(), st.ids(), sp, four);
   REQUIRE(n4.ok());
   REQUIRE(st.dispatch(n4->command).ok());
   std::vector<WireId> all;
