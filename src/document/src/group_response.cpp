@@ -1,6 +1,7 @@
 // EQ.2: the analytic response of a group; DY.3: its static transfer (pq/document/group_response.h).
 
 #include "pq/document/group_response.h"
+#include "pq/document/lanes.h"
 
 #include <bit>
 
@@ -159,7 +160,8 @@ Status GroupEvaluator::finish(const Project& project, const LoweredProject& lowe
     const DeviceLoc l = findDevice(project, d);
     if (l.device == nullptr) return false;
     const graph::Patch* callee = devices.patchOf(*l.device);
-    const graph::ParamDecl* decl = callee != nullptr ? findAnyParamDecl(*callee, name) : nullptr;
+    // FD.10: a lane override's param ("value__l3") is declared as its control.
+    const graph::ParamDecl* decl = callee != nullptr ? findAnyParamDecl(*callee, laneParamBase(name)) : nullptr;
     if (decl == nullptr) return false;
     out = *decl;
     return true;

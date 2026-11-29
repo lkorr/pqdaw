@@ -905,7 +905,8 @@ DeviceChainView::DeviceChainView(ViewContext& ctx) : Widget("chain-view"), ctx_(
       wakeFaces();
       if (!ringsPolling()) pollRings();
     }
-    if (bits & view_change::kResponses) {  // EQ.4b: the compile of a new structure arrived: the response displays draw it
+    if (bits & (view_change::kResponses | view_change::kLaneTab)) {  // EQ.4b: a new structure's compile arrived: the
+      // response displays draw it; FD.10: a lane tab was selected: the panels show that lane
       std::vector<panel::PanelHost*> hs;
       for (const auto& [id, f] : impl_->all) f->hosts(hs);
       for (panel::PanelHost* h : hs) h->notifyChanged();

@@ -158,6 +158,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_lanes.cpp  # FD.2: lane cables render (8 per-lane delays after Merge, wide wires into controls, Unpack → Pack, a feedback loop, the refusals)
     app/test_spread.cpp  # FD.3: Spread renders (8 delay times through Units / Add / Travel wires for every shape, N phases into a Phase Accumulator and the LFO)
     app/test_matrix.cpp  # FD.4: the Matrix renders (its entries at Mix 0 / 0.3 / 1, energy in = out for every N, stage count and a swept Mix, the feedback loop lossless / decaying / guarded, Soft Clip, the width refusal)
+    app/test_lane_tabs.cpp  # FD.10: lane overrides render (an EQ Band on 8 lanes with 8 frequencies = 8 mono bands bit for bit, four hand-set lanes, a lane cable adds on top, an override edit while playing: no compile, only that lane)
     app/test_lane_mask.cpp  # FD.5: the lane mask renders (two filters on halves of one cable = 8 paths, passing lanes bit for bit, a mask change keeps state, per-lane controls keep their lane, the new refusals, Saturator per lane)
     app/test_loop_bounds.cpp  # FD.1b: loops through the stock Delay Tap run on run-time bounds (the per-sample schedule's bits: Time swept to 0 and back, mode / sync / tempo, an 8-lane FDN with a Spread and a Matrix, a modulator; interpreter and JIT, blocks 1 / 37 / 64 / 1024)
     app/test_matrix_loop.cpp  # FD.9: the Delay Tap → Matrix loop at every N / stage count (g² per round trip, sub-blocked == per sample == JIT), N set for the whole lane cable in one step, a Matrix off its cable's N refused and healed
@@ -271,7 +272,8 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_lanes_face.cpp  # FD.2: the lane modules placed by Tab / Enter, the N chip, lane jacks and a lane cable by real dispatch; face and cable goldens
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden
     views/test_matrix_face.cpp  # FD.4: the Matrix placed by Tab / Enter, its N and Stages chips, Guard, the Mix and Smear knobs by real dispatch, opened to its stage groups; face goldens
-    views/test_lane_mask_dots.cpp  # FD.5: the lane dots by real dispatch (click, drag-paint, Ctrl+click solo, double-click reset: one undo step each), golden lane-mask-dots
+    views/test_lane_mask_dots.cpp  # FD.5: the lane dots by real dispatch (FD.10: double-click on / off, one undo step; no drag-paint, no solo), golden lane-mask-dots
+    views/test_lane_tabs.cpp  # FD.10: lane tabs by real dispatch at three zooms (click select / again / Esc / empty canvas, double-click on / off, a dial drag edits only the lane, the dot menu), every host's panel target, golden lane-tabs-dots
     views/test_fd9.cpp  # FD.9: the lane dots at three zooms, an N chip sets its whole lane cable, a Matrix on a stereo cable (refusal on the module, Wrap in Lanes / Merge), groups open only from their menu; real dispatch
     views/test_reverb_face.cpp  # FD.6: the Reverb placed by Tab / Enter, its preset chip, N chip and six knobs by real dispatch, opened it shows its modules; golden reverb-face
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
@@ -583,6 +585,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_lanes.cpp  # FD.2: lane cables (the lane modules, laneWidths' estimate and bound groups, setLaneCount, the lowering's rules, the refusal words)
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)
     document/test_matrix.cpp  # FD.4: the Matrix (its chain and atoms per N / stage count, stage times, the Mix reference, setLaneCount / setMatrixStages, the input bound) and the soft clip reference
+    document/test_lane_tabs.cpp  # FD.10: lane tabs (names, ops + classes + undo, N change, save / load, lowering: no override = same IR, an override = one pack and its runtime param, a Spread on top)
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)

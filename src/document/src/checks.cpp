@@ -9,6 +9,7 @@
 
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
+#include "pq/document/lanes.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"
@@ -550,7 +551,8 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
       for (const DeviceValue& v : dev.settings)  // GU.9: a macro's slot, variations and Rand exclusion (racks.h)
         if (!rackValueSetting(v.name)) return invalid("a value block's settings are its rack macro's and its rack role (racks.h)");
       for (const DeviceValue& v : dev.params)
-        if (v.name != kValueParam) return invalid("a value block's one control is 'value'");
+        if (v.name != kValueParam && laneParamBase(v.name) != kValueParam)  // FD.10: and its lane overrides
+          return invalid("a value block's one control is 'value' (and its lanes' overrides, value__l<lane>)");
     }
   }
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)

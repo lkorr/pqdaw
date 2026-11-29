@@ -117,6 +117,7 @@ inline constexpr uint32_t kMacro = 1u << 25;          // T8.1: macro mode (on / 
 inline constexpr uint32_t kPanelFolds = 1u << 26;     // SM.9: a group panel's fold section opened or folded (view state)
 inline constexpr uint32_t kNotePreview = 1u << 27;    // AP.7: a roll preview arrived, or the preview switch flipped
 inline constexpr uint32_t kPrefs = 1u << 28;          // OP.2: the view preferences changed (ViewContext::setViewPrefs)
+inline constexpr uint32_t kLaneTab = 1u << 29;        // FD.10: the selected lane tab changed (ViewContext::setLaneTab)
 }  // namespace view_change
 
 // FZ.3 (docs/plans/RB.md FZ.3): what the views show of a frozen track's render (the playback link's FreezeStatus,
@@ -440,6 +441,24 @@ public:
     notify(view_change::kNotePreview);
   }
   void notePreviewsChanged() { notify(view_change::kNotePreview); }
+  // FD.10 (docs/plans/FD.md "FD.10"; pq/document/lanes.h "Lane tabs"): the SELECTED LANE TAB — a module on a lane cable
+  // and one of its lanes, chosen by a click on that lane's dot; none: All. While one is selected, every control of that
+  // module (its closed face, its panel window, the Device view's panel, the value blocks inside it, the response
+  // displays) shows and edits that lane. One for the whole view (a click on another module's dot moves it). View state:
+  // not saved, not undoable; notifies kLaneTab. `serial` moves on every change (the panel targets compare it).
+  struct LaneTab {
+    doc::DeviceId module;
+    uint32_t lane = 0;
+    friend bool operator==(const LaneTab&, const LaneTab&) = default;
+  };
+  std::optional<LaneTab> laneTab() const noexcept { return laneTab_; }
+  void setLaneTab(std::optional<LaneTab> t) {
+    if (t == laneTab_) return;
+    laneTab_ = t;
+    ++laneTabSerial_;
+    notify(view_change::kLaneTab);
+  }
+  uint64_t laneTabSerial() const noexcept { return laneTabSerial_; }
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }
@@ -952,6 +971,8 @@ private:
   std::unique_ptr<FileProbes> probes_;    // T5.7
   std::unique_ptr<NotePreviews> notePreviews_;  // AP.7
   bool notePreviewOn_ = true;                   // AP.7
+  std::optional<LaneTab> laneTab_;              // FD.10
+  uint64_t laneTabSerial_ = 0;
   std::unique_ptr<Library> library_;      // T5.10
   SamplePreloader preload_;
   TonePort* tone_ = nullptr;

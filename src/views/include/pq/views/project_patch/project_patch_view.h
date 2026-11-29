@@ -269,13 +269,15 @@ public:
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeSplice, Splice, Port,
-    LaneSize, Tap, LaneRuler, Stretch, Cut, LaneMask
+    LaneSize, Tap, LaneRuler, Stretch, Cut
   };
   // FD.5: the LANE DOTS of a module on a lane cable (Node::maskLanes): one dot per lane in rows of eight over the
   // block's top-left corner (the first lane bottom-left; a filled dot is a processed lane), drawn from the near level,
-  // on a closed and on an opened block alike. A click toggles a lane, a press-drag paints the pressed dot's new state
-  // over the dots it crosses (one undo step), Ctrl+click solos a lane (again: every lane), a double-click turns every
-  // lane on. `lane`'s cell (device px; what a click hits, the dot drawn inside it); false: no such dot.
+  // on a closed and on an opened block alike. FD.10 (LANE TABS): a click selects that lane's tab (ViewContext::laneTab:
+  // the module's controls show and edit that lane; again, Esc or a press on empty canvas: All), a double-click switches
+  // the lane on / off (one undo step), a right-click opens Reset Lane / Copy Lane to All / Reset All Lanes. The selected
+  // dot's cell is outlined, a lane with overrides (Node::laneOverrides) carries a pip. `lane`'s cell (device px; what a
+  // click hits, the dot drawn inside it); false: no such dot.
   // FD.9: a cell is 16 UI px on screen at the near level's lowest zoom and grows with the zoom to 22 — never smaller as
   // the zoom grows —, on a dark plate above the block's top-left corner (its edge lit while a lane is off).
   static constexpr uint32_t kLaneDotsPerRow = 8;
@@ -452,12 +454,15 @@ private:
   Face* stretchFace(uint32_t node) const;
   // BR.tuning-outside: a left press on an opened tuning block's Wheel button toggles its wheel (true: taken).
   bool tuningWheelPress(ui::Vec2 pos);
-  // FD.5: the lane dots' press, drag and release (Drag::LaneMask).
+  // FD.5 / FD.10: a press on a lane dot (select, on / off, its menu).
   bool laneDotPointer(const ui::PointerEvent& e);
   void paintLaneDots(ui::PaintContext& ctx);
-  doc::DeviceId maskDevice_;  // the module whose dots are being painted
-  bool maskPaintOn_ = false;  // what the gesture paints: on (processed) or off
-  bool maskGesture_ = false;  // a store gesture is open
+  struct DotPress {  // FD.10: the last single click on a dot and the lane tab before it (a double-click restores it)
+    doc::DeviceId device;
+    uint32_t lane = 0;
+    std::optional<ViewContext::LaneTab> before;
+  };
+  DotPress dotPress_;
   void stretchDrag(ui::Vec2 pos);
   void endStretch(bool commit);
   ui::Vec2 pointer_{0, 0};         // the last pointer position (the readout is drawn there)
@@ -684,8 +689,11 @@ public:
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);
   // FD.5 (doc lanes.h "Lane mask"): the lane mask of `module` (bit i of `off`: lane i is not processed; 0: every lane).
-  // One undo step (doc::ops::setLaneMask), or a step of the lane dots' gesture (ProjectCanvas, Drag::LaneMask).
+  // One undo step (doc::ops::setLaneMask): a double-click on a lane dot.
   bool setLaneMask(doc::DeviceId module, uint32_t off);
+  // FD.10: a lane dot's menu — Reset Lane, Copy Lane to All, Reset All Lanes (doc::ops::resetLane …; one undo step each,
+  // enabled while the module's controls have overrides there).
+  ui::Menu* openLaneDotMenu(doc::DeviceId module, uint32_t lane, ui::Vec2 at);
   // The time ruler over the lanes (the arrangement's Ruler on the lanes' axis; null: none made).
   ui::Widget* ruler() const noexcept { return ruler_; }
   // TL.4: the compact ruler every lane's scrub strip is drawn with and pressed through (a hidden child of the canvas).

@@ -191,6 +191,11 @@ public:
   // nullopt: none here (no context: a fixed panel, tests without one).
   virtual std::optional<bool> notePreview() const { return std::nullopt; }
   virtual void setNotePreview(bool /*on*/) {}
+  // ---- FD.10: lane tabs (ViewContext::laneTab; pq/document/lanes.h "Lane tabs") ----
+  // The lane this panel's controls show and edit (its group's module, or a module holding it, has that lane's dot
+  // selected); nullopt: All. The document's target reads and edits the lane's overrides then; the response displays
+  // draw that lane's channel.
+  virtual std::optional<uint32_t> laneShown() const { return std::nullopt; }
 
 private:
   doc::DeviceId selected_;

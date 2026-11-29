@@ -2,9 +2,8 @@
 // real window events (the test driver's pointer events through the tree to the project patch canvas):
 //   - a module on a lane cable shows one dot per lane (Node::maskLanes); a module on a stereo cable, and the lane
 //     modules whose input or output is stereo, show none
-//   - a click on a dot switches that lane off / on: one undo step, the document's mask (doc::laneMaskOff)
-//   - a press-drag paints the pressed dot's new state over the dots it crosses: ONE undo step
-//   - Ctrl+click solos a lane (again: every lane); a double-click turns every lane on (the setting is gone)
+//   - FD.10: a double-click on a dot switches that lane off / on: one undo step, the document's mask (doc::laneMaskOff);
+//     a drag or a Ctrl+click over the dots changes no mask (FD.5's paint and solo are gone; a click selects a lane tab)
 //   - the dots stay on the opened module; a 16-lane cable has two rows
 //   - golden lane-mask-dots: Lanes → Delay Tap (lanes 5, 6 and 8 off) → Merge
 #include <doctest/doctest.h>
@@ -52,7 +51,7 @@ struct Rig {
 
 }  // namespace
 
-TEST_CASE("lane mask: the dots of a module on a lane cable — click, drag-paint, Ctrl+click solo, double-click reset; real dispatch") {
+TEST_CASE("lane mask: the dots of a module on a lane cable — double-click on / off, nothing else changes the mask; real dispatch") {
   Rig r;
   Ui& u = r.u;
   // Who has dots.
@@ -78,58 +77,37 @@ TEST_CASE("lane mask: the dots of a module on a lane cable — click, drag-paint
     }
   }
 
-  // A click: lane 3 off; again: on (no setting left).
+  // FD.10: a double-click switches lane 3 off; again: on (no setting left). One undo step each. (A single click selects
+  // the lane's tab — tests/views/test_lane_tabs.cpp — and changes no mask: there is no drag-paint and no Ctrl+click solo.)
   size_t h0 = u.history();
-  u.d.click(dot(u, r.tap, 2));
+  u.d.doubleClick(dot(u, r.tap, 2));
   r.settle();
   CHECK(offOf(u, r.tap) == 0b100u);
   CHECK(u.node(r.tap).lanesOff == 0b100u);
   CHECK(u.history() == h0 + 1);
   CHECK(u.view().canvas().drag() == ProjectCanvas::Drag::None);
-  u.d.click(dot(u, r.tap, 2));
+  u.d.doubleClick(dot(u, r.tap, 2));
   r.settle();
   CHECK(offOf(u, r.tap) == 0);
   CHECK(doc::findDevice(*u.ctx.doc(), r.tap).device->setting(doc::kLaneMaskSetting) == nullptr);
   CHECK(u.history() == h0 + 2);
-
-  // A press-drag from lane 2 to lane 6 paints them off: one undo step.
-  h0 = u.history();
+  // A press-drag over the dots changes no mask; Ctrl+click neither.
   u.d.drag(dot(u, r.tap, 1), dot(u, r.tap, 5), 16);
   r.settle();
-  CHECK(offOf(u, r.tap) == 0b111110u);
-  CHECK(u.history() == h0 + 1);
-  // From an off dot the drag paints on: lanes 4, 3, 2 back.
-  u.d.drag(dot(u, r.tap, 3), dot(u, r.tap, 1), 12);
+  u.d.click(dot(u, r.tap, 6), mod::kCtrl);
   r.settle();
-  CHECK(offOf(u, r.tap) == 0b110000u);
+  CHECK(offOf(u, r.tap) == 0);
   CHECK(u.history() == h0 + 2);
+  // Undo / redo of the double-clicks.
   REQUIRE(u.ctx.undo());
   r.settle();
-  CHECK(offOf(u, r.tap) == 0b111110u);
-  CHECK(u.node(r.tap).lanesOff == 0b111110u);
+  CHECK(offOf(u, r.tap) == 0b100u);
+  CHECK(u.node(r.tap).lanesOff == 0b100u);
   REQUIRE(u.ctx.undo());
   r.settle();
   CHECK(offOf(u, r.tap) == 0);
   CHECK(u.history() == h0);
-
-  // Ctrl+click: only lane 7; on it again: every lane.
-  u.d.click(dot(u, r.tap, 6), mod::kCtrl);
-  r.settle();
-  CHECK(offOf(u, r.tap) == (0xFFu & ~0b1000000u));
-  CHECK(u.history() == h0 + 1);
-  u.d.click(dot(u, r.tap, 6), mod::kCtrl);
-  r.settle();
-  CHECK(offOf(u, r.tap) == 0);
-  CHECK(u.history() == h0 + 2);
-
-  // A double-click turns every lane on.
-  u.d.drag(dot(u, r.tap, 0), dot(u, r.tap, 3), 12);
-  r.settle();
-  CHECK(offOf(u, r.tap) == 0b1111u);
-  u.d.doubleClick(dot(u, r.tap, 6));
-  r.settle();
-  CHECK(offOf(u, r.tap) == 0);
-  CHECK(u.view().canvas().drag() == ProjectCanvas::Drag::None);
+  u.ctx.setLaneTab(std::nullopt);
 
   // The opened module keeps its dots, and they work.
   u.view().setGroupOpen(r.tap, true);
@@ -137,7 +115,7 @@ TEST_CASE("lane mask: the dots of a module on a lane cable — click, drag-paint
   CHECK(u.node(r.tap).groupOpen);
   CHECK(u.node(r.tap).maskLanes == 8);
   h0 = u.history();
-  u.d.click(dot(u, r.tap, 4));
+  u.d.doubleClick(dot(u, r.tap, 4));
   r.settle();
   CHECK(offOf(u, r.tap) == 0b10000u);
   CHECK(u.history() == h0 + 1);
@@ -156,7 +134,7 @@ TEST_CASE("lane mask: the dots of a module on a lane cable — click, drag-paint
   REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(r.tap), 8, ninth));
   CHECK(ninth.x0 == first.x0);
   CHECK(ninth.y1 <= first.y0);
-  u.d.click(dot(u, r.tap, 12));
+  u.d.doubleClick(dot(u, r.tap, 12));
   r.settle();
   CHECK(offOf(u, r.tap) == (before | (1u << 12)));
 }

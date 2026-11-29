@@ -186,6 +186,9 @@ struct Node {
   // of dots over the block's top-left corner (ProjectCanvas::laneDotRect), never part of the layout.
   uint8_t maskLanes = 0;
   uint32_t lanesOff = 0;
+  // FD.10 (doc lanes.h "Lane tabs"): the lanes (bits below maskLanes) for which a control of the module has an override
+  // (doc::moduleLaneOverrides): their dots carry a mark.
+  uint32_t laneOverrides = 0;
   bool folded = false;         // TL.1: on a folded band (hidden: not drawn, not hit, its wires neither)
   // TX.all-free: off its track's main path (doc::mainPath): placed on the row under the path until a nudge moves it, and
   // listed in the Device view's free rack.

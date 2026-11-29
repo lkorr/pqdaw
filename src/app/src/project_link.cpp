@@ -917,8 +917,18 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
     if (callee == nullptr) continue;  // bypassed (missing): nothing reads it
     for (graph::NodeIndex v = 0; v < callee->nodeCount(); ++v) {
       if (callee->node(v).kind != graph::NodeKind::Param) continue;
-      const std::string& name = callee->nodeName(v);
-      if (doc::deviceParamHash(name) != ref.target) continue;
+      std::string name = callee->nodeName(v);
+      if (doc::deviceParamHash(name) != ref.target) {
+        // FD.10 (lanes.h "Lane tabs"): a lane override of the param ("value__l3"): its own runtime param.
+        if (name != doc::kValueParam) continue;
+        bool lane = false;
+        for (uint32_t i = 0; i < doc::kMaxLaneTabs && !lane; ++i)
+          if (std::string ln = doc::laneParamName(name, i); doc::deviceParamHash(ln) == ref.target) {
+            name = std::move(ln);
+            lane = true;
+          }
+        if (!lane) continue;
+      }
       // GU.1: a driven control's knob position (its curve atom maps it; a curve edit of the same class publishes the
       // new curve into its slot: no compile), else its value — the curve at the position, evaluated here.
       const graph::ParamDecl& decl = callee->paramDecl(v);
@@ -926,7 +936,7 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       if (drivenKeys_.count(key) != 0) {
         const uint32_t s = slotForParam(key + std::string(doc::kPositionKeySuffix));
         if (s != kNone) (void)writeParam(s, static_cast<float>(doc::paramPosition(*d.device, name, decl)));
-        publishCurve(d.device->id, name, doc::controlCurve(*d.device, name, decl));
+        publishCurve(d.device->id, callee->nodeName(v), doc::controlCurve(*d.device, name, decl));  // (a lane: its control's)
       } else {
         const uint32_t s = slotForParam(key);
         if (s != kNone) (void)writeParam(s, static_cast<float>(doc::paramValue(*d.device, name, decl)));

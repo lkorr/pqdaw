@@ -30,6 +30,7 @@
 
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
@@ -148,6 +149,7 @@ public:
     const doc::Device& d = *r.device;
     switch (r.how) {
       case How::Param:
+        if (const doc::DeviceValue* v = laneValue(b, d)) return v->value;  // FD.10: the selected lane's override
         if (const Mapped* m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(*ctx_.doc(), m->block, 0), 0.0, 1.0);
         return devices::storedPosition(r.param, d);
       case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
@@ -301,7 +303,13 @@ public:
     if (!r.info.valid) return;
     const doc::Project& p = *ctx_.doc();
     switch (r.how) {
-      case How::Param: dispatch(doc::ops::setDeviceParam(p, b.device, b.name, std::nullopt)); break;
+      case How::Param:
+        if (lane_ && lanes(b, *r.device)) {  // FD.10: the lane follows All again
+          dispatch(doc::ops::setLaneParam(p, b.device, *lane_, std::nullopt));
+          break;
+        }
+        dispatch(doc::ops::setDeviceParam(p, b.device, b.name, std::nullopt));
+        break;
       case How::MetaParam: dispatch(doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, std::nullopt)); break;
       case How::GroupSetting:
       case How::Const: dispatch(doc::ops::setDeviceSetting(p, b.device, b.name, std::nullopt)); break;
@@ -453,6 +461,10 @@ public:
   uint64_t modulationSerial() override { return ctx_.liveModulation().refresh(); }
   bool modulationLive() const override { return ctx_.liveModulation().live(); }
   const doc::Project* project() const override { return ctx_.doc().get(); }  // DY.2
+  std::optional<uint32_t> laneShown() const override {  // FD.10
+    sync();
+    return lane_;
+  }
   const doc::DeviceLibrary* deviceLibrary() const override { return ctx_.deviceLibrary(); }
 
   bool run(const EditBuilder& build) override {
@@ -559,16 +571,42 @@ private:
 
   void sync() const {
     const doc::Snapshot& s = ctx_.doc();
-    if (s == seen_) return;
-    seen_ = s;
+    const uint64_t tabs = ctx_.laneTabSerial();
+    if (s == seen_ && tabs == laneSerial_) return;
     ++rev_;
-    devs_.clear();
-    list_ = nullptr;
-    const doc::DeviceLoc l = s ? doc::findDevice(*s, group_) : doc::DeviceLoc{};
-    if (l.track != nullptr) {
-      list_ = &l.track->devices;  // (the snapshot is held: seen_)
-      for (const doc::DevicePtr& d : l.track->devices) devs_.emplace(d->id.value, &d);
+    if (s != seen_) {
+      seen_ = s;
+      devs_.clear();
+      list_ = nullptr;
+      const doc::DeviceLoc l = s ? doc::findDevice(*s, group_) : doc::DeviceLoc{};
+      if (l.track != nullptr) {
+        list_ = &l.track->devices;  // (the snapshot is held: seen_)
+        for (const doc::DevicePtr& d : l.track->devices) devs_.emplace(d->id.value, &d);
+      }
     }
+    laneSerial_ = tabs;
+    // FD.10: the selected lane applies when its module is this panel's group or holds it (a value block's knob, a band
+    // inside an EQ).
+    lane_.reset();
+    if (const std::optional<ViewContext::LaneTab> t = ctx_.laneTab()) {
+      const doc::Device* d = device(group_);
+      for (uint32_t depth = 0; d != nullptr && depth <= doc::kMaxGroupDepth; ++depth) {
+        if (d->id == t->module) {
+          lane_ = t->lane;
+          break;
+        }
+        d = d->group.valid() ? device(d->group) : nullptr;
+      }
+    }
+  }
+  // FD.10: whether control `b` of `d` has lanes (a value block's `value`), and the selected lane's override (null: none
+  // selected, or the lane follows All).
+  static bool lanes(const doc::Binding& b, const doc::Device& d) noexcept {
+    return b.kind == doc::BindingKind::Control && b.meta.empty() && b.name == doc::kValueParam && doc::isValueDevice(d);
+  }
+  const doc::DeviceValue* laneValue(const doc::Binding& b, const doc::Device& d) const {
+    if (!lane_ || !lanes(b, d)) return nullptr;
+    return d.param(doc::laneParamName(doc::kValueParam, *lane_));
   }
   const doc::Device* device(doc::DeviceId id) const {
     const auto it = devs_.find(id.value);
@@ -720,6 +758,13 @@ private:
   doc::ops::EditResult paramEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
     if (r.how == How::MetaParam) return doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, position);
+    // FD.10: a lane selected: its override (made by the first edit). A control that chooses what the module does (a
+    // literal: one value for every lane) sets All, and says so.
+    if (lane_ && r.device != nullptr && lanes(b, *r.device)) {
+      doc::ops::EditResult e = doc::ops::setLaneParam(p, b.device, *lane_, position);
+      if (e) return e;
+      ctx_.setStatus(e.error().message);
+    }
     // EQ.3 / EQ.4: the EQ's Mode block (its eqRole) is set through ops::setEqMode — the first split copies chain A into
     // the empty chain B (one step) — whatever control shows it (the panel's Mode menu, a knob a user placed).
     if (r.device != nullptr && doc::isValueDevice(*r.device) && b.name == doc::kValueParam && doc::eqRole(*r.device) == doc::EqRole::Mode &&
@@ -758,6 +803,8 @@ private:
   std::function<ui::Widget*()> host_;
   mutable doc::Snapshot seen_;
   mutable uint64_t rev_ = 0;
+  mutable uint64_t laneSerial_ = ~uint64_t{0};  // FD.10: ViewContext::laneTabSerial at the last sync
+  mutable std::optional<uint32_t> lane_;        // the lane this panel shows (none: All)
   mutable std::unordered_map<uint32_t, const doc::DevicePtr*> devs_;  // into the held snapshot's list
   mutable uint64_t generation_ = 0;
   mutable const std::vector<doc::DevicePtr>* list_ = nullptr;

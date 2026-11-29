@@ -2,7 +2,7 @@
 // events through the tree to the project patch canvas):
 //   - the LANE DOTS are a comfortable target at every zoom they are drawn at: a cell of at least 14 px, never smaller
 //     as the zoom grows, attached to the block's top-left corner; the first, a middle and the last dot clicked by their
-//     on-screen centres toggle their lanes, a drag paints, at three zoom levels
+//     on-screen centres toggle their lanes (FD.10: a double-click) and select their tabs (a click), at three zoom levels
 //   - N is the CABLE's: a click on the N chip of Lanes, of the Matrix or of Merge sets all three (one undo step)
 //   - a Matrix of 8 lanes on a plain stereo cable: its cut cable marks the Matrix's input (Port::refused), the block
 //     says why on hover, and its menu's "Wrap in Lanes / Merge" puts a Lanes before it and a Merge after it (one step)
@@ -73,7 +73,7 @@ Vec2 matrixChip(uint32_t lanes) { return chipCell(68.0f, 5.0f, 100.0f, lanes); }
 
 }  // namespace
 
-TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle and the last dot by their on-screen centres, a drag; real dispatch") {
+TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle and the last dot by their on-screen centres; real dispatch") {
   Ui u;
   const doc::DeviceId fan = u.place(u.spot(0, 0), "lanes", "Lanes");
   const doc::DeviceId tap = u.place(u.spot(1, 0), "delay tap", "Delay Tap");
@@ -108,27 +108,28 @@ TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle
     CHECK(c0.y1 <= topLeft.y);
     CHECK(topLeft.y - c0.y1 <= 8.0f);
     for (uint32_t i = 1; i < 8; ++i) CHECK(cellOf(u, tap, i).x0 == cellOf(u, tap, i - 1).x1);
-    // The first, a middle and the last dot, each by its centre: that lane off, then on again.
+    // The first, a middle and the last dot, each by its centre (FD.10): a double-click switches that lane off, again
+    // on; a click selects its lane tab, again: All.
     for (const uint32_t lane : {0u, 3u, 7u}) {
       CAPTURE(lane);
       const size_t h0 = u.history();
-      u.d.click(centre(cellOf(u, tap, lane)));
+      u.d.doubleClick(centre(cellOf(u, tap, lane)));
       settle(u);
       CHECK(offOf(u, tap) == (1u << lane));
       CHECK(u.history() == h0 + 1);
-      u.d.click(centre(cellOf(u, tap, lane)));
+      u.d.doubleClick(centre(cellOf(u, tap, lane)));
       settle(u);
       CHECK(offOf(u, tap) == 0);
+      u.d.click(centre(cellOf(u, tap, lane)));
+      settle(u);
+      REQUIRE(u.ctx.laneTab().has_value());
+      CHECK(u.ctx.laneTab()->module == tap);
+      CHECK(u.ctx.laneTab()->lane == lane);
+      u.d.click(centre(cellOf(u, tap, lane)));
+      settle(u);
+      CHECK_FALSE(u.ctx.laneTab().has_value());
+      CHECK(u.history() == h0 + 2);
     }
-    // A press-drag from the second dot to the sixth paints them off: one undo step.
-    const size_t h0 = u.history();
-    u.d.drag(centre(cellOf(u, tap, 1)), centre(cellOf(u, tap, 5)), 16);
-    settle(u);
-    CHECK(offOf(u, tap) == 0b111110u);
-    CHECK(u.history() == h0 + 1);
-    REQUIRE(u.ctx.undo());
-    settle(u);
-    CHECK(offOf(u, tap) == 0);
   }
   CHECK(lastSide >= 20.0f);  // zoomed in it has grown (to its cap)
 }

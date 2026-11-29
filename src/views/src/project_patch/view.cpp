@@ -106,6 +106,11 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
       canvas_->markDirty();
       for (panel::PanelWindow* w : windows_) w->markDirty();
     }
+    if (bits & view_change::kLaneTab) {  // FD.10: the dots, and every face / panel window showing the module's lane
+      canvas_->markDirty();
+      wakeFaces();
+      for (panel::PanelWindow* w : windows_) w->markDirty();
+    }
   });
 }
 
@@ -719,6 +724,7 @@ void ProjectPatchView::rebuild() {
         const doc::Device* d = doc::findDevice(*snap, n.device).device;
         n.maskLanes = static_cast<uint8_t>(std::min<uint16_t>(count, 255));
         n.lanesOff = d != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*d), count) : 0u;
+        n.laneOverrides = doc::laneMaskOn(doc::moduleLaneOverrides(*snap, n.device), count);  // FD.10
       }
   }
   tracksOf_ = nullptr;  // bandTrack's table follows the new bands
@@ -1275,6 +1281,32 @@ bool ProjectPatchView::setCableTap(doc::WireId wire, std::optional<float> worldX
 // FD.5: a module's lane mask (the lane dots).
 bool ProjectPatchView::setLaneMask(doc::DeviceId module, uint32_t off) {
   return apply(doc::ops::setLaneMask(*ctx_.doc(), module, off), "Lane Mask");
+}
+
+ui::Menu* ProjectPatchView::openLaneDotMenu(doc::DeviceId module, uint32_t lane, Vec2 at) {
+  const doc::Project* p = ctx_.doc().get();
+  if (p == nullptr) return nullptr;
+  const uint32_t own = doc::moduleLaneOverrides(*p, module);
+  std::vector<ui::MenuItem> items;
+  ui::MenuItem head = ui::MenuItem::item("Lane " + std::to_string(lane + 1));
+  head.enabled = false;
+  items.push_back(std::move(head));
+  ui::MenuItem reset = ui::MenuItem::item("Reset Lane", [this, module, lane] {
+    (void)apply(doc::ops::resetLane(*ctx_.doc(), module, lane), "Reset Lane");
+  });
+  reset.enabled = (own >> lane & 1u) != 0;
+  items.push_back(std::move(reset));
+  ui::MenuItem copy = ui::MenuItem::item("Copy Lane to All", [this, module, lane] {
+    (void)apply(doc::ops::copyLaneToAll(*ctx_.doc(), module, lane), "Copy Lane to All");
+  });
+  copy.enabled = own != 0;
+  items.push_back(std::move(copy));
+  ui::MenuItem all = ui::MenuItem::item("Reset All Lanes", [this, module] {
+    (void)apply(doc::ops::resetAllLanes(*ctx_.doc(), module), "Reset All Lanes");
+  });
+  all.enabled = own != 0;
+  items.push_back(std::move(all));
+  return ui::openContextMenu(*canvas_, at, std::move(items));
 }
 
 // A cable's lane end slid along the edge: one store gesture (each step shown at once, one undo step at the release).

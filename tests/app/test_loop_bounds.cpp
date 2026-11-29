@@ -12,6 +12,7 @@
 // Every block is processed inside RtScope (no allocation on the audio thread).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -367,4 +368,68 @@ TEST_CASE("loop bounds: a slow modulator on Time from outside the loop is follow
   REQUIRE(own.size() == 1);
   CHECK(own[0].bounds == 0);
   CHECK(own[0].subBlock == 1);
+}
+
+// FD.10 (lanes.h "Lane tabs"): lane overrides on a block of the set (before it is placed): lane → knob position.
+void setLanes(Circuit& c, DeviceId block, const std::vector<std::pair<uint32_t, double>>& lanes) {
+  for (DevicePtr& d : c.set.devices) {
+    if (d->id != block) continue;
+    auto n = std::make_shared<Device>(*d);
+    for (const auto& [lane, pos] : lanes) n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), pos});
+    std::sort(n->params.begin(), n->params.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
+    d = std::move(n);
+    return;
+  }
+  FAIL("no such block in the set");
+}
+void setLane(NamedSong& s, DeviceId was, uint32_t lane, double seconds) {
+  const DeviceId v = pastedValue(s, was);
+  const dsp::Curve c = delayTimeCurve();
+  auto e = ops::setLaneParam(*s.store.current(), v, lane, dsp::curvePosition(c, dsp::curveOutput(c, seconds), 0.0));
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(s.store.dispatch(e->command).ok());
+}
+
+TEST_CASE("loop bounds: FD.10 an 8-lane FDN whose per-lane delay times are the Tap's own lane overrides still runs on run-time bounds") {
+  const Build fdn = [](Circuit& c, Roles& r) {
+    const LaneModuleRoles fan = c.lanes(LaneModule::Lanes, 8, source(c));
+    const DeviceId sum = c.atom("add");
+    c.wire(fan.group, kMainPort, sum, "a");
+    DelayTapOptions to;
+    to.inGroup = c.group;
+    to.time = dsp::curvePosition(delayTimeCurve(), 0.011, 0.0);
+    to.glide = 1;
+    c.take(delayTapBlocks(c.ids, to, &r.tap));
+    // Lanes 1 … 7 their own time (lane 0 follows All: 11 ms): 13 … 37 ms.
+    std::vector<std::pair<uint32_t, double>> lanes;
+    for (uint32_t i = 1; i < 8; ++i) lanes.emplace_back(i, dsp::curvePosition(delayTimeCurve(), 0.013 + 0.004 * (i - 1), 0.0));
+    setLanes(c, r.tap.time, lanes);
+    c.wire(sum, "out", r.tap.group, kMainPort);
+    MatrixOptions mo;
+    mo.inGroup = c.group;
+    mo.lanes = 8;
+    mo.stages = 1;
+    c.take(matrixBlocks(c.ids, mo, &r.matrix));
+    c.wire(r.tap.group, kMainPort, r.matrix.group, kMainPort);
+    VcaOptions vo;
+    vo.inGroup = c.group;
+    vo.value = dsp::curvePosition(vcaCurve(), 0.7, 0.7);
+    c.take(vcaBlocks(c.ids, vo, &r.vca));
+    c.wire(r.matrix.group, kMainPort, r.vca.group, kMainPort);
+    c.wire(r.vca.group, kMainPort, sum, "b");
+    c.out(c.lanes(LaneModule::Merge, 8, r.tap.group, kMainPort).group, kMainPort);
+  };
+  // The same loop as with one time for all: its eight taps asked, sub-blocked at run time (FD.1b).
+  const std::vector<LoopInfo> loops = loopsOf(fdn);
+  REQUIRE(loops.size() == 1);
+  CHECK(loops[0].bounds == 8);
+  CHECK(loops[0].subBlock == (1u << 20));
+  // An override and All moved while it plays (a param write each: no compile), a lane taken to 0 and back.
+  const std::vector<Step> steps = {
+      {2 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 5, 0.050); }},
+      {3 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.020); }},  // All: lane 0 only
+      {4 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 3, 0.0); }},  // lane 3 at 0: per sample
+      {5 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 3, 0.017); }},
+  };
+  checkCase(fdn, steps, 7 * kSeg, {1024u, 64u, 37u});
 }
