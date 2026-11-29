@@ -5,7 +5,8 @@ roll should basically just be a normal 128 piano roll but with MPE pitch bending
 functionality identical given the vst supports it … one would be able to interchange them cleanly … then add VST
 support … VSTs optionally able to be opened up in an external window like normally in DAWs or exist within the DAW as
 a node with it visually displayed and interactable as an individual node." Approved 2026-11-29: VST3 + CLAP behind one
-plugin-device layer; embedded editor = the plugin's real child HWND over its circuit node (no texture capture);
+plugin-device layer; embedded editor = the plugin's real editor open in a hidden host window, captured and drawn as a zoomable texture in
+its circuit node with input forwarded (user 2026-11-29, replacing the child-HWND answer);
 in-process hosting, scanning in a child process (cached); one `NoteClip` type with a Hz / Midi mode. Scope addition
 (same day): MTS-ESP master, MIDI/CC → param mapping, Scala export, MPE controller input (VP.8 – VP.11).
 SPEC: line 12 (MIDI / MPE / MTS-ESP / Scala are compatibility layers), 49, 53 ("sealed" plugins, block-rate
@@ -115,13 +116,32 @@ modulation, CLAP note-expression tuning), 89 (MTS-ESP 0BSD), 139 (external outpu
   request_callback / request_restart / request_process, param gestures, latency changes, gui resize requests, CLAP
   timers (timer-support via the loop's wake deadline). Win32 messages for plugin windows are pumped by SDL's loop.
 - **Editors** (VP.6): per device `editor` = Off | Window | Node. Window: a top-level HWND owned by the main window
-  (always above it, own title bar, remembers position per device in the document as meta). Node: the plugin view is
-  attached to a child HWND of the main window positioned over the node's face rect in the circuit view
-  (src/views/src/circuit/circuit_canvas.cpp / device_scene.cpp lay out nodes); shown only when the circuit zoom is
-  1:1 at the UI scale, the face is fully in view and no overlay (menu, popup, drag ghost) intersects it — else hidden
-  and the face draws a placeholder (name, "open editor"). It draws above cables (accepted). The node's size = the
-  editor's size; IPlugView::canResize/checkSizeConstraint/onSize and CLAP gui can_resize/adjust_size/set_size;
-  DPI: IPlugViewContentScaleSupport / CLAP gui set_scale from the window's display scale.
+  (always above it, own title bar, remembers position per device in the document as meta). **Node (projected)**: the
+  plugin view is attached to a hidden host window (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, not in the taskbar,
+  placed off the virtual desktop; NOT minimised / cloaked / alpha 0: Windows.Graphics.Capture delivers nothing for those —
+  measure which placement still captures, incl. GPU-rendered editors). Capture: WGC `GraphicsCaptureItem` for that HWND
+  (CreateForWindow via IGraphicsCaptureItemInterop), free-threaded frame pool on a D3D11 device, frames copied into a
+  shared NT-handle texture imported into Vulkan (VK_KHR_external_memory_win32 + a keyed mutex or timeline fence; zero
+  CPU copies), drawn as a textured quad in the node's face at any circuit zoom, in the normal draw order (cables,
+  overlays and other nodes layer over it like any face). Cost rule: a capture session runs only while the node is on
+  screen; WGC delivers frames only when the editor redraws; no frame → no upload. Border / cursor capture off
+  (IsBorderRequired / IsCursorCaptureEnabled false). Fallback when WGC is unavailable: PrintWindow(PW_RENDERFULLCONTENT)
+  at 30 Hz while visible.
+  **Input**: pointer events over the face are mapped through the inverse of the node's zoom transform to editor client
+  coords and delivered to the deepest child HWND at that point (ChildWindowFromPointEx descent) as WM_MOUSEMOVE /
+  button / wheel / WM_SETCURSOR messages, with drag capture kept by pqdaw until release; double-clicks synthesised from
+  pqdaw's own timing. Plugins that read the real cursor (GetCursorPos / raw input / SetCursorPos for endless knob
+  drags): during a press the host window is moved so that the mapped client point lies under the physical cursor
+  (still off-screen-equivalent: a 1-px-visible strip is not acceptable; measure — if a plugin still misbehaves it gets a
+  per-plugin "use window editor" flag, remembered in the scan cache). Keyboard: focus rule Q?-VP-l, keys posted as
+  WM_KEYDOWN / WM_CHAR to the focused editor child. **Popups**: menus / dialogs the plugin opens (new top-level windows
+  of the editor's thread, caught with SetWinEventHook EVENT_OBJECT_SHOW / EVENT_OBJECT_CREATE filtered by owner /
+  thread) are moved to the on-screen point the node maps them to, and shown normally (real windows, real input).
+  **Size and sharpness**: the node's aspect = the editor's; zoom scales the quad (mip-mapped, linear); after zoom
+  settles (debounced ~150 ms) the editor is asked to render at the zoomed scale when it supports it (CLAP gui set_scale;
+  VST3 IPlugViewContentScaleSupport::setContentScaleFactor), capped at 2× the display scale, so zooming in stays crisp.
+  IPlugView::canResize/checkSizeConstraint/onSize and CLAP gui can_resize/adjust_size/set_size for the node's resize
+  handle. DPI: the host window's display scale is pqdaw's main window's.
 
 ## Where it plugs in
 document: pitch_id.h (Key kind; every `switch (kind)` — 43 files, the compiler lists them), model.h (NoteClipMode,
@@ -184,11 +204,16 @@ sources only; LibMTS.dll loaded at runtime, never shipped).
   15 channels, oldest stolen, no stuck notes; Raw → keys only; RtScope allocation test of PitchOut; chaos-pool run.
 - Verify: `-Affected -Slow` + ship pq_bench_dsp link; bench: PitchOut for 64 held static and 16 moving notes per block.
 ### VP.6 Editors: window and node 👁 (lane B, after VP.4)
-- D3 "Editors": per-device toggle (title-bar button + device menu), owned top-level window, child HWND in the node
-  with the visibility rules, resize both ways, DPI scale, focus rule (Q?-VP-l), editor closed on device delete /
+- D3 "Editors": per-device toggle (title-bar button + device menu), owned top-level window, projected node editor
+  (hidden host window + WGC capture → Vulkan texture, input forwarding, popup relocation, scale-on-zoom), resize both
+  ways, DPI, focus rule (Q?-VP-l), editor closed on device delete /
   track delete / project close before the instance is destroyed. REVIEW.md entry.
-- Tests: pq_tests_app with pq_test_synth's editor: open in window/node, zoom ≠ 1 → hidden + placeholder, overlay over
-  it → hidden, plugin resize request → node resized, close on delete (no dangling HWND). Verify: app test exe.
+- Tests: pq_tests_app with pq_test_synth's editor (draws a known pattern, logs received mouse/key messages with
+  client coords, opens a popup menu on right-click): captured texture matches the pattern at zoom 0.5 / 1 / 2.3;
+  a click on the face at zoom 2.3 arrives at the right client coords; drag keeps capture; popup appears at the mapped
+  screen point; no capture session while off screen; resize request → node resized; close on delete (no dangling
+  HWND). Live check with real plugins (Surge XT, Vital, a JUCE and a VSTGUI plugin; workers drive only their own app
+  process) recorded in REVIEW.md, with which ones need the window-editor flag. Verify: app test exe.
 ### VP.7 Browser, library and UX (lane B or A, after VP.4)
 - Browser category "Plugins" (Instruments / Effects, by vendor, format badge; from the scan cache, through
   pq/library's index as a virtual place), drag/double-click to add, Rescan in Preferences + folders, failed list, device
@@ -259,8 +284,9 @@ the plugin path; VP.7 may move to lane A if A runs ahead. Orchestrator `-Full` a
 ## Risks
 - PitchKind::Key touches every pitch switch (43 files) and the resolver's hot path; VP.1 is larger than it looks.
 - VST3 SDK hosting sources under /MT and our warnings level; MSVC /LTCG with SDK code; SDK's CMake not used.
-- Child HWND over a Vulkan swapchain: z-order / flicker on resize, DPI changes across monitors, focus stealing from
-  SDL, plugins that assume a top-level parent; some editors ignore resize. Needs a real-plugin check (VP.12).
+- Projected editor: which hidden placement WGC still captures; plugins reading the real cursor / raw input, drag and
+  drop, IME text fields, tooltips positioned off-screen; capture latency (~1 frame); some editors ignore set_scale.
+  Fallback per plugin: the window editor. Needs a real-plugin check (VP.6, VP.12).
 - Third-party process calls are outside RT guarantees (allocate, lock, take ms): a bad plugin stalls its task and can
   push a block late; only the CPU meter shows it. Some plugins misbehave when called from varying threads (Q?-VP-m).
 - Determinism oracle holds only for the test plugins; real plugins are not bit-exact across runs.

@@ -1025,7 +1025,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **VP.3 Dependencies (VST3 SDK, CLAP), src/plugins layer, scanner child process + cache, test plugins** (plan VP.3; lane B)
 - [ ] **VP.4 Plugin device in the graph: sixth block kind, External::plugin, params, PDC, state, main-thread pump** (plan VP.4; after VP.3)
 - [ ] **VP.5 Pitch out: MPE / per-note tuning / raw keys; Hz and MIDI clips give identical streams** (plan VP.5; after VP.4 + VP.1)
-- [ ] **VP.6 Editors: owned window and child window in the circuit node** 👁 (plan VP.6; after VP.4)
+- [ ] **VP.6 Editors: owned window and the editor projected into its circuit node (hidden window, captured, zoomable, input forwarded)** 👁 (plan VP.6; after VP.4)
 - [ ] **VP.7 Browser, library and UX for plugins** 👁 (plan VP.7; after VP.4)
 - [ ] **VP.8 Scala export (.scl + .kbm)** (plan VP.8)
 - [ ] **VP.9 MIDI/CC → parameter mapping, MIDI learn** 👁 (plan VP.9)
