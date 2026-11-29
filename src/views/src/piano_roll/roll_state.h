@@ -274,11 +274,15 @@ struct NoteColours {
   uint32_t forRgb = 0xFFFFFFFFu;
 };
 
+// VP.2: why a JI operation does nothing in a MIDI clip (RollState::refuseKeyed).
+inline constexpr const char* kKeyedRefusal = "a MIDI clip holds keys: switch the clip to Hz (the clip box) for just intonation";
+
 // Where a note is drawn (content y; x is computed from ticks at paint).
 struct NotePlace {
   int32_t top = 0, bottom = 0;
   int32_t centre = 0;  // T7.12: the pitch itself (the row's pitch line; between rows for an off-grid pitch)
   int8_t offGrid = 0;  // 0 on its row; +1 above / −1 below the nearest row (marked)
+  float offsetCents = 0.0f;  // VP.2: a Key note's detune (on its key's row; the tick's height)
   bool ok = false;     // false: the pitch cannot be placed (a Ratio whose anchor note is missing)
   uint8_t z = 0;       // the row's z (scale layouts: notes on larger steps paint over smaller ones)
 };
@@ -357,6 +361,16 @@ public:
   const doc::NoteClip* clip() const noexcept { return clip_.get(); }
   const doc::ClipRef& clipRef() const noexcept { return ref_; }
   const tuning::Tuning& tuning() const noexcept { return tuning_; }
+  // VP.2 (docs/plans/VP.md D1): a MIDI clip is shown as a keyed roll: tuning_ is then the display tuning
+  // keyedTuningDef() (12-EDO, degree 0 = key kKeyedRootKey), so the rows are the 128 keys (row degree = key −
+  // kKeyedRootKey, C3-style names, white / black keys), a Key note sits on its key's row (its offset marked by a tick)
+  // and the roll's cents are the keys' nominal 100 ¢ per key (centsOf). What a key really sounds at comes from keyMap_
+  // (the track's note input map): the readout and the audition use it.
+  bool keyed() const noexcept { return keyed_; }
+  // Switches the clip between Hz and MIDI (ops::convertClipMode, one undo step; the status line counts clamped notes).
+  bool setClipMode(doc::NoteClipMode mode);
+  // VP.2: the status-line refusal of a JI operation in a MIDI clip (true: refused).
+  bool refuseKeyed(const char* what);
   const RowModel& rows() const noexcept { return rows_; }
   const TimeSigMap& sigs() const noexcept { return sigs_; }
   const std::string& tuningName() const noexcept { return tuningName_; }
@@ -1118,9 +1132,16 @@ private:
   mutable const doc::NoteClip* noteCacheFor_ = nullptr;
   mutable std::unordered_map<uint32_t, const doc::Note*> anchorIndex_;
   mutable bool anchorIndexValid_ = false;
-  // VP.1: a MIDI clip's key → pitch map (the track's note input in the clip's tuning), so Key notes are drawn at their
-  // resolved pitch until the keyed roll (VP.2); null for an Hz clip.
+  // VP.1: a MIDI clip's key → pitch map (the track's note input in the clip's tuning): what each key sounds at (the
+  // readout, the audition); null for an Hz clip.
   doc::InputPitchMapPtr keyMap_;
+  bool keyed_ = false;  // VP.2: the clip is a MIDI clip (see keyed())
+  // VP.2: what key `key` detuned by `offsetCents` sounds at (keyMap_); nullopt for an unmapped key.
+  std::optional<double> keyHz(int32_t key, double offsetCents) const;
+  // VP.2: the readout of a key ("MIDI key 61 C#3 +12.0 ¢ · 277.18 Hz": the Hz through keyMap_).
+  std::string keyReadout(int32_t key, double offsetCents) const;
+  // VP.2: `p` detuned by `cents` (a Shift-drag): a Key keeps its key (the offset grows), any other becomes Cents.
+  std::optional<tuning::PitchId> detuned(const tuning::PitchId& p, double cents) const;
 
   double pxPerTick_ = 0.0;
   double scrollTick_ = 0.0;

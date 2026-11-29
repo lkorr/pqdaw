@@ -3590,3 +3590,11 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: `ops::convertClipMode(p, clip, to, &clamped)` computes it and emits ONE command `SetClipMode{clip, mode,
   updates, converted}` (mode + keys + records atomically, so the invariant holds at every command). One undo step as
   planned. Consolidating clips of two modes is refused ("convert one first"), as clips of two tunings already are.
+
+## Q?-VP.2-a · 2026-11-29 · VP.2 · The keyed roll as a 12-EDO display tuning (nominal 100 ¢ per key)
+- Context: a MIDI clip's keys can map to any pitch (31edo Keys input, a .kbm), but the user asked for "a normal 128 piano
+  roll". The roll's geometry (rows, curves, Shift-detune, vibrato depth) works in cents.
+- Options: (a) rows = keys, positioned by what each key sounds at (uneven rows); (b) a 12-EDO display tuning (degree 0 =
+  key 60): uniform rows, a key's roll pitch = 100 ¢ per key + its detune; the real pitch only in the readout / audition.
+- Choice: (b). Pitch curves and bends draw on the nominal 100 ¢ grid (exact for 12-TET input; an approximation for other
+  key maps). Reversible: RollState::keyed() / centsOfImpl's Key case.

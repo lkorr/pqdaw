@@ -45,6 +45,10 @@ private:
   RollState& s_;
   ui::Toggle* loop_ = nullptr;
   TuningChip* tuning_ = nullptr;  // opens the MOS wheel for this clip (T3.14)
+  // VP.2: the clip's mode, Hz | MIDI (ops::convertClipMode: one undo step each way).
+  ui::Widget* modeRow_ = nullptr;
+  ui::Toggle* modeHz_ = nullptr;
+  ui::Toggle* modeMidi_ = nullptr;
   // T3.12 (scale / MOS tunings only): layout switch, background EDO, generator morph (MOS).
   ui::Widget* layoutRow_ = nullptr;
   ui::Button* layout_ = nullptr;

@@ -50,6 +50,11 @@
 
 namespace pq::views::roll {
 
+// VP.2: a MIDI clip's keyed roll is the 12-EDO roll whose degree 0 is this key (C3, as Live names key 60): row degree
+// = key − kKeyedRootKey, keys 0 … 127 = degrees −60 … 67.
+inline constexpr int32_t kKeyedRootKey = 60;
+inline constexpr int32_t kKeyCount = 128;
+
 // Row classification (bits of PitchRow::flags).
 enum RowFlags : uint8_t {
   kRowEquaveStart = 1u << 0,  // degree 0 of an equave: the strong equave marker runs along its bottom edge

@@ -44,6 +44,17 @@ constexpr size_t kMaxTrackedDragNotes = 256;
 
 ui::Rgba mix(ui::Rgba a, ui::Rgba b, float t) noexcept { return ui::lerp(a, b, t); }
 
+// VP.2: the keyed roll's display tuning: 12-EDO with degree 0 at key kKeyedRootKey's 12-TET pitch.
+const doc::TuningDef& keyedTuningDef() {
+  static const doc::TuningDef def = [] {  // lint-static-ok: immutable after its first use (UI thread)
+    doc::TuningDef d;
+    d.system = tuning::Edo::standard12();
+    d.referenceHz = 440.0 * std::exp2((kKeyedRootKey - 69) / 12.0);
+    return d;
+  }();
+  return def;
+}
+
 }  // namespace
 
 RollState::RollState(ViewContext& c) : ctx(c), self_(std::make_shared<RollState*>(this)) {}
@@ -96,6 +107,16 @@ bool RollState::refresh() {
         tuningId = e.main;
       }
     }
+  }
+  // VP.2: a MIDI clip's rows are its keys (keyed()); its real tuning still names the clip (tuningName_) and maps the
+  // keys (keyMap_ below).
+  const bool keyed = c && c->mode == doc::NoteClipMode::Midi;
+  if (keyed && def) def = &keyedTuningDef();
+  const bool modeFlipped = keyed != keyed_;
+  if (modeFlipped) {
+    keyed_ = keyed;
+    tuningValid_ = false;  // the row range and labels differ even when the tunings compare equal
+    changed = true;
   }
   const bool snapChanged = cur != snap_;
   snap_ = cur;
@@ -168,6 +189,7 @@ bool RollState::refresh() {
     keyMap_.reset();
   }
   if (rowsDirty || rows_.empty()) rebuildRows();
+  if (modeFlipped && sameClip && fitted_) centreOnDegree(densestDegree(area().h));  // VP.2: the other rows: back on the notes
   pitchOnlyChange_ = morphed && !changed;
   return changed || morphed;
 }
@@ -258,8 +280,8 @@ void RollState::rebuildUsed() {
   for (const doc::Note& note : clip_->notes) {
     if (note.pitch.kind() == tuning::PitchKind::Degree) {
       used_.push_back(static_cast<int64_t>(note.pitch.equave()) * n + note.pitch.degree());
-    } else if (const std::optional<double> c = centsOf(note.pitch)) {
-      used_.push_back(nearestDegree(*c));
+    } else if (const std::optional<int64_t> d = rowDegreeOf(note.pitch)) {
+      used_.push_back(*d);
     }
   }
   std::sort(used_.begin(), used_.end());
@@ -285,7 +307,11 @@ void RollState::rebuildRows() {
   o.rowPx = std::max(1, us.px(static_cast<float>(rowPxLogical_)));
   o.fold = fold_ ? (scale_ ? Fold::Scale : Fold::UsedNotes) : Fold::None;
   o.used = used_;
-  o.labels = rowLabels_;
+  o.labels = keyed_ ? RowLabels::Name : rowLabels_;  // VP.2: a keyed roll's rows are named keys (C3, …)
+  if (keyed_) {  // VP.2: exactly the 128 keys
+    o.lowCents = -100.0 * kKeyedRootKey;
+    o.highCents = 100.0 * (kKeyCount - 1 - kKeyedRootKey);
+  }
   if (scale_ || o.fold == Fold::Scale) o.scale = scaleMask_;
   rows_ = RowModel::build(tuning_, o);
   builtScale_ = scale;
@@ -454,6 +480,7 @@ double RollState::nearestOverlayCents(double cents) const noexcept {
 }
 
 tuning::PitchId RollState::drawnPitch(const DrawnNote& d) const noexcept {
+  if (keyed_) return degreePitch(d.degree);  // VP.2: a keyed roll draws keys (no ratios or EDO-grid cents)
   switch (d.mode) {
     case DrawPitch::Overlay: return tuning::PitchId::fromCents(d.cents);
     case DrawPitch::Ratio:
@@ -466,6 +493,26 @@ tuning::PitchId RollState::drawnPitch(const DrawnNote& d) const noexcept {
 }
 
 // --- identities, row labels, hover readout (T3.19) ----------------------------------------------------------------
+
+bool RollState::refuseKeyed(const char* what) {
+  if (!keyed_) return false;
+  ctx.setStatus(std::string(what) + ": " + kKeyedRefusal);
+  return true;
+}
+
+bool RollState::setClipMode(doc::NoteClipMode mode) {
+  if (!clip_ || clip_->mode == mode) return false;
+  uint32_t clamped = 0;
+  const char* what = mode == doc::NoteClipMode::Midi ? "Convert to MIDI Clip" : "Convert to Hz Clip";
+  std::vector<uint32_t> keep = sel_;  // (note ids do not change: the selection stays what it was)
+  if (!apply(doc::ops::convertClipMode(*ctx.doc(), ref_, mode, &clamped), what)) return false;
+  select(std::move(keep));
+  std::string msg = mode == doc::NoteClipMode::Midi ? "MIDI clip: every note is on its nearest key (the rest is its detune)"
+                                                    : "Hz clip: the notes are pitches again (unedited ones exactly as before)";
+  if (clamped) msg += "; " + std::to_string(clamped) + (clamped == 1 ? " note was" : " notes were") + " outside the keys, put on an edge key";
+  ctx.setStatus(msg);
+  return true;
+}
 
 void RollState::setRowLabels(RowLabels mode) {
   if (mode == rowLabels_) return;
@@ -501,6 +548,28 @@ std::optional<tuning::PitchId> RollState::parsePitch(std::string_view t) const {
     const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
     return r.ec == std::errc{} && r.ptr == s.data() + s.size();
   };
+  if (keyed_) {  // VP.2: a key "61", "key 61" or with a detune "61 +12.5c"
+    std::string_view k = t;
+    if (k.starts_with("key")) k.remove_prefix(3);
+    while (!k.empty() && k.front() == ' ') k.remove_prefix(1);
+    int64_t key = -1;
+    const auto r = std::from_chars(k.data(), k.data() + k.size(), key);
+    if (r.ec != std::errc{} || key < 0 || key >= kKeyCount) return std::nullopt;
+    std::string_view rest(r.ptr, static_cast<size_t>(k.data() + k.size() - r.ptr));
+    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+    double off = 0.0;
+    if (!rest.empty()) {
+      if (rest.ends_with("\xC2\xA2")) rest.remove_suffix(2);
+      else if (rest.ends_with('c') || rest.ends_with('C')) rest.remove_suffix(1);
+      while (!rest.empty() && rest.back() == ' ') rest.remove_suffix(1);
+      if (!rest.empty() && rest.front() == '+') rest.remove_prefix(1);
+      const auto o = std::from_chars(rest.data(), rest.data() + rest.size(), off);
+      if (o.ec != std::errc{} || o.ptr != rest.data() + rest.size() || !std::isfinite(off) ||
+          std::fabs(off) > static_cast<double>(doc::kMaxKeyOffsetCents))
+        return std::nullopt;
+    }
+    return tuning::PitchId::fromKey(static_cast<int32_t>(key), static_cast<float>(off));
+  }
   // Degree "k\n" or "k\n+e" / "k\n-e" (an equave offset).
   if (const size_t bs = t.find('\\'); bs != std::string_view::npos) {
     std::string_view rest = t.substr(bs + 1);
@@ -559,7 +628,11 @@ ui::TextEdit* RollState::openPitchEntry() {
   pop->setInfo("Set Pitch", "Type a pitch for the selected notes and press Enter: a ratio such as 7/4 (stays at that just "
                             "pitch), cents such as 386.3c (never moves) or a degree such as 4\\22 (moves with the tuning; "
                             "+1 for the next equave). Esc closes.");
-  pop->add<ui::Label>("title", "Pitch: 7/4 \xC2\xB7 386.3c \xC2\xB7 4\\n", ui::FontRoleId::Small, ui::TextTone::Secondary)
+  if (keyed_)  // VP.2
+    pop->setInfo("Set Key", "Type a MIDI key for the selected notes and press Enter: 61, or with a detune in cents, 61 +12c. "
+                            "Esc closes.");
+  pop->add<ui::Label>("title", keyed_ ? "Key: 61 \xC2\xB7 61 +12c" : "Pitch: 7/4 \xC2\xB7 386.3c \xC2\xB7 4\\n", ui::FontRoleId::Small,
+                      ui::TextTone::Secondary)
       .setHeight(ui::Length::fixed(16));
   auto& edit = pop->add<ui::TextEdit>("pitch");
   edit.setHeight(ui::Length::fixed(20));
@@ -584,7 +657,8 @@ ui::TextEdit* RollState::openPitchEntry() {
     if (!s) return;
     const std::optional<tuning::PitchId> p = s->parsePitch(text);
     if (!p) {
-      s->ctx.setStatus("Pitch: type a ratio (7/4), cents (386.3c) or a degree (4\\22)");
+      s->ctx.setStatus(s->keyed() ? "Pitch: type a key (61) with an optional detune (61 +12c)"
+                                  : "Pitch: type a ratio (7/4), cents (386.3c) or a degree (4\\22)");
       return;
     }
     if (layer->isOpen(*popPtr)) layer->close(*popPtr);
@@ -689,12 +763,19 @@ void RollState::hoverAt(ui::Vec2 p, bool keys) {
       case tuning::PitchKind::Key:  // VP.1
         len = std::snprintf(buf, sizeof buf, "Key Note %d", id.key());
         if (id.keyOffsetCents() != 0.0f)
-          len += std::snprintf(buf + len, sizeof buf - static_cast<size_t>(len), " %+.1f Â¢", id.keyOffsetCents());
+          len += std::snprintf(buf + len, sizeof buf - static_cast<size_t>(len), " %+.1f \xC2\xA2", id.keyOffsetCents());
         break;
       case tuning::PitchKind::Cents: len = std::snprintf(buf, sizeof buf, "Cents Note %.3f \xC2\xA2", id.cents()); break;
     }
     hoverTitle_.assign(buf, static_cast<size_t>(std::clamp(len, 0, static_cast<int>(sizeof buf) - 1)));
     const std::optional<double> c = centsOf(id);
+    if (id.kind() == tuning::PitchKind::Key) {  // VP.2: what the key sounds at through the track's note input
+      hoverBody_ = keyReadout(id.key(), id.keyOffsetCents());
+      hoverBody_ += ". Drag moves it by keys (Shift: detunes it); right-click: set its pitch. The clip box's Hz switch "
+                    "turns the clip back into pitches.";
+      ctx.infoChanged();
+      return;
+    }
     hoverBody_ = c ? pitchReadout(*c, id.kind() != tuning::PitchKind::Ratio) : std::string("Its pitch cannot be resolved (the note it is anchored to is missing).");
     if (const std::optional<uint64_t> k = harmonicOf(*n)) {
       const std::optional<tuning::Rational> F = doc::jiGroupOfNote(*clip_, *n) ? std::nullopt : virtualFundamental();
@@ -707,11 +788,34 @@ void RollState::hoverAt(ui::Vec2 p, bool keys) {
   } else {
     hoverTitle_ = label.empty() ? std::string("Row") : "Row " + label;
     if (const std::string& eq = rows_.equaveLabel(static_cast<size_t>(idx)); !eq.empty()) hoverTitle_ += " \xC2\xB7 equave " + eq;
+    if (keyed_) {  // VP.2
+      hoverTitle_ = "Key " + std::to_string(row.degree + kKeyedRootKey) + (label.empty() ? std::string() : " \xC2\xB7 " + label);
+      hoverBody_ = keyReadout(static_cast<int32_t>(row.degree + kKeyedRootKey), 0.0);
+      hoverBody_ += keys ? ". Click to hear it and select its notes." : ". Draw (B) or double-click adds a note on this key.";
+      ctx.infoChanged();
+      return;
+    }
     hoverBody_ = pitchReadout(row.cents);
     hoverBody_ += keys ? ". Click to hear it and select its notes; right-click for the row labels."
                        : ". Draw (B) or double-click adds a note; Shift draws ratios on the harmonics, Alt cents on the EDO grid.";
   }
   ctx.infoChanged();
+}
+
+std::string RollState::keyReadout(int32_t key, double offsetCents) const {
+  static constexpr const char* kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  char buf[96];
+  const int32_t k = std::clamp(key, 0, kKeyCount - 1);
+  int len = std::snprintf(buf, sizeof buf, "MIDI key %d %s%d", k, kNames[k % 12], k / 12 - 2);  // (60 = C3, as the rows)
+  if (offsetCents != 0.0) len += std::snprintf(buf + len, sizeof buf - static_cast<size_t>(len), " %+.1f \xC2\xA2", offsetCents);
+  std::string s(buf, static_cast<size_t>(std::clamp(len, 0, static_cast<int>(sizeof buf) - 1)));
+  if (const std::optional<double> hz = keyHz(key, offsetCents)) {
+    len = std::snprintf(buf, sizeof buf, " \xC2\xB7 %.2f Hz", *hz);
+    s.append(buf, static_cast<size_t>(std::max(0, len)));
+  } else {
+    s += " \xC2\xB7 not mapped by the track's note input";
+  }
+  return s;
 }
 
 void RollState::clearHover() {
@@ -1110,15 +1214,28 @@ bool RollState::flattenNoteDevices() {
 
 std::optional<double> RollState::centsOf(const tuning::PitchId& p) const { return centsOfImpl(p, true); }
 
+std::optional<double> RollState::keyHz(int32_t key, double offsetCents) const {
+  if (!keyMap_ || key < 0 || key >= kKeyCount) return std::nullopt;
+  const doc::InputPitch& k = keyMap_->at(static_cast<uint8_t>(key));
+  if (!k.mapped || !(k.hz > 0.0)) return std::nullopt;
+  return k.hz * std::exp2(offsetCents / 1200.0);
+}
+
+std::optional<tuning::PitchId> RollState::detuned(const tuning::PitchId& p, double cents) const {
+  if (p.kind() == tuning::PitchKind::Key)  // VP.2: the key stays, its detune grows (clamped to the document's range)
+    return tuning::PitchId::fromKey(p.key(), std::clamp(static_cast<float>(static_cast<double>(p.keyOffsetCents()) + cents),
+                                                        -doc::kMaxKeyOffsetCents, doc::kMaxKeyOffsetCents));
+  const std::optional<double> c = centsOf(p);
+  if (!c) return std::nullopt;
+  return tuning::PitchId::fromCents(*c + cents);
+}
+
 std::optional<double> RollState::centsOfImpl(const tuning::PitchId& p, bool shown) const {
   switch (p.kind()) {
     case tuning::PitchKind::Degree: return degreeCents(tuning_, absoluteDegree(tuning_, p.degree(), p.equave()));
     case tuning::PitchKind::Cents: return p.cents();
-    case tuning::PitchKind::Key: {  // VP.1: the key's pitch in the track's note input map, + its detune
-      const doc::InputPitch* k = keyMap_ ? &keyMap_->at(static_cast<uint8_t>(p.key())) : nullptr;
-      if (k == nullptr || !k->mapped || !(k->hz > 0.0) || !(tuning_.referenceHz() > 0.0)) return std::nullopt;
-      return 1200.0 * std::log2(k->hz / tuning_.referenceHz()) + static_cast<double>(p.keyOffsetCents());
-    }
+    case tuning::PitchKind::Key:  // VP.2: the keyed roll's nominal pitch: 100 ¢ per key from kKeyedRootKey + its detune
+      return 100.0 * (p.key() - kKeyedRootKey) + static_cast<double>(p.keyOffsetCents());
     case tuning::PitchKind::Ratio: {
       const double rc = tuning::cents(p.ratio());
       if (p.anchorKind() == tuning::AnchorKind::Reference) return rc;
@@ -1168,6 +1285,7 @@ int64_t RollState::nearestDegree(double cents) const noexcept {
 
 std::optional<int64_t> RollState::rowDegreeOf(const tuning::PitchId& p) const {
   if (p.kind() == tuning::PitchKind::Degree) return absoluteDegree(tuning_, p.degree(), p.equave());
+  if (p.kind() == tuning::PitchKind::Key) return int64_t{p.key()} - kKeyedRootKey;  // VP.2: its key's row, whatever its detune
   const std::optional<double> c = centsOf(p);
   if (!c) return std::nullopt;
   return nearestDegree(*c);
@@ -1177,6 +1295,20 @@ NotePlace RollState::place(const tuning::PitchId& p) const {
   NotePlace r;
   if (rows_.empty()) return r;
   double cents;
+  if (p.kind() == tuning::PitchKind::Key && keyed_) {
+    // VP.2: on its key's row (as a Degree note on its row); the detune is marked by a tick (roll_paint.cpp).
+    if (const PitchRow* row = rows_.rowOfDegree(int64_t{p.key()} - kKeyedRootKey)) {
+      r.top = row->top;
+      r.bottom = row->bottom;
+      r.centre = row->centre;
+      r.ok = true;
+      const float off = p.keyOffsetCents();
+      r.offsetCents = off;
+      if (std::fabs(off) > kOnGridToleranceCents) r.offGrid = off > 0.0f ? 1 : -1;
+      return r;
+    }
+    // (folded away: between its visible neighbours, below)
+  }
   if (p.kind() == tuning::PitchKind::Degree) {
     const int64_t d = absoluteDegree(tuning_, p.degree(), p.equave());
     if (const PitchRow* row = rows_.rowOfDegree(d)) {
@@ -1735,6 +1867,8 @@ void RollState::paste() {
 }
 
 tuning::PitchId RollState::degreePitch(int64_t degree) const noexcept {
+  if (keyed_)  // VP.2: the row's key
+    return tuning::PitchId::fromKey(static_cast<int32_t>(std::clamp<int64_t>(degree + kKeyedRootKey, 0, kKeyCount - 1)));
   const int32_t n = std::max(1, degreesPerEquave(tuning_));
   const int64_t e = floorDiv(degree, n);
   return tuning::PitchId::fromDegree(static_cast<int32_t>(degree - e * n), static_cast<int32_t>(e));
@@ -1846,7 +1980,7 @@ std::optional<RollState::Preview> RollState::previewOf(const DragState& d, const
     case DragKind::Copy:
       p.start = n.start + d.dt;
       if (d.cents != 0.0) {  // T7.6: Shift = free detune
-        if (const std::optional<double> c = centsOf(n.pitch)) p.pitch = tuning::PitchId::fromCents(*c + d.cents);
+        if (const std::optional<tuning::PitchId> q = detuned(n.pitch, d.cents)) p.pitch = *q;
       } else if (d.steps != 0) {
         // (Listed: a non-Degree note, or bug-ji-input's anchor dragged alone on the harmonics; else a Degree note on
         // the rows. An anchor dragged alone that cannot go to its harmonic stays, as the edit leaves it.)
@@ -1960,7 +2094,10 @@ void RollState::commitDrag() {
       if (d.cents != 0.0) {  // T7.6: Shift = free detune
         if (apply(detuneEdit(d.dt, d.cents), "Detune Notes")) {
           char buf[96];
-          std::snprintf(buf, sizeof buf, "Detuned %+.0f \xC2\xA2: %zu note%s now a fixed pitch (cents)", d.cents, sel_.size(), sel_.size() == 1 ? " is" : "s are");
+          if (keyed_)  // VP.2: keys keep their key; the detune is their offset
+            std::snprintf(buf, sizeof buf, "Detuned %+.0f \xC2\xA2: %zu key%s keep%s the key", d.cents, sel_.size(), sel_.size() == 1 ? "" : "s", sel_.size() == 1 ? "s" : "");
+          else
+            std::snprintf(buf, sizeof buf, "Detuned %+.0f \xC2\xA2: %zu note%s now a fixed pitch (cents)", d.cents, sel_.size(), sel_.size() == 1 ? " is" : "s are");
           ctx.setStatus(buf);
         }
       } else if (d.dt != 0 || d.steps != 0) {
@@ -2071,7 +2208,8 @@ void RollState::audition(const tuning::PitchId& p, float velocity, Ticks content
     ctx.audition(static_cast<float>(hz), velocity, 300.0f, ref_, auditionDegree(p));
     return;
   }
-  const std::optional<double> hz = tuning::resolveHzDouble(p, tuning_, rc);
+  // VP.2: a key sounds through the track's note input (tuning_ is then only the keyed roll's display tuning).
+  const std::optional<double> hz = p.kind() == tuning::PitchKind::Key ? keyHz(p.key(), p.keyOffsetCents()) : tuning::resolveHzDouble(p, tuning_, rc);
   if (!hz) return;
   // The note's own duration at the project tempo (where the clip plays it), 50 ms … 2 s.
   double ms = 300.0;
@@ -2087,6 +2225,12 @@ void RollState::audition(const tuning::PitchId& p, float velocity, Ticks content
 // else the nearest degree of what it resolves to (doc::resolvePitch's keyDegree); nullopt when it does not resolve.
 std::optional<int64_t> RollState::auditionDegree(const tuning::PitchId& p) const {
   if (p.kind() == tuning::PitchKind::Degree) return int64_t{p.equave()} * doc::degreesPerEquave(tuning_) + p.degree();
+  if (p.kind() == tuning::PitchKind::Key) {  // VP.2: the degree the track's note input maps the key to (if any)
+    if (!keyMap_ || p.key() < 0 || p.key() >= kKeyCount) return std::nullopt;
+    const float d = keyMap_->at(static_cast<uint8_t>(p.key())).noteDegree;
+    if (!std::isfinite(d)) return std::nullopt;
+    return static_cast<int64_t>(std::lround(d));
+  }
   const doc::NotePitch np = doc::resolvePitch(p, tuning_, doc::TuningId{});
   if (!np.keyDegree) return std::nullopt;
   return static_cast<int64_t>(std::llround(*np.keyDegree));
