@@ -96,7 +96,11 @@ Arrows point at dependencies. A module may only include headers from modules bel
   stats). MT.0 §5's threshold: a block goes to the pool only while its measured work is ≥ `ProjectConfig::parallelMinMicros`
   (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, waking the threads it can use (total / critical
   path, ≥ 2); otherwise the graph runs in task order on the audio thread: exactly the serial path, no wake, no atomics
-  beyond the old ones (every single-unit project). Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
+  beyond the old ones (every single-unit project). MT.1b: that estimate is only the gate (task costs measured on the
+  pool are cold, so a few heavy units can pass it and lose); the graph's wall time is measured every block (TSC, serial
+  path: EWMA) and the first `kTrialBlocks` (16) on the pool are a trial: not ≥ 10 % faster than a recent (≤ 512 blocks)
+  serial EWMA → serial for 1024 blocks, doubling per loss in a row up to 65536 (ended early by a new topology or a
+  serial path 50 % heavier than at the loss); `ProjectStats::parallelLosses`. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
   rank (critical path first) every 16 blocks.
 - **The scheduler** (`AudioWorkers::run`): reset the counters, publish the roots as tagged ready words (32 bits + the
   block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task
@@ -106,15 +110,20 @@ Arrows point at dependencies. A module may only include headers from modules bel
 - **The pool**: N − 1 threads (N: Preferences "Audio Threads: Auto / 1 … physical cores − 1",
   `AudioWorkers::resolveThreads`; Auto = min(4, physical cores − 2), MT.0 §5), made by `AudioOutput::startStream` before
   the device starts and destroyed with the device (`closeDevice`: the engine's pointer cleared first);
-  THREAD_PRIORITY_TIME_CRITICAL (not MMCSS: Q316); `RtScope`, FTZ / DAZ and their own `RtLog` for life; nothing
+  THREAD_PRIORITY_TIME_CRITICAL (not MMCSS: Q316, re-measured in MT.1b); `RtScope`, FTZ / DAZ and their own `RtLog` for life; nothing
   allocated after `create`. Offline renders (`Engine::renderOffline`: export, freeze, bounce, the
   render tests) use an engine-owned pool with every logical core at normal priority (`EngineConfig::offlineWorkers`;
   below normal, a helper preempted while it holds a task stalls the render). Workers spin for ≤ 50 µs only while the
   device callback has more engine blocks to come or the next block is expected within that window (back-to-back
   offline blocks), else park at once: a playing project's workers sleep between callbacks, a silent one's never wake.
-- **The one syscall on the audio thread**: one `WakeByAddressSingle` per parallel block when a worker is parked; each
-  woken worker wakes the next until the block's `want` threads run (a chain). The dispatch path, never a per-sample
-  loop. Cost: docs/reviews/MT-measure.md §4, bench/RESULTS.md `mt/dispatch` rows.
+- **The one syscall on the audio thread**: `WakeByAddressSingle`, at most twice per parallel block
+  (`AudioWorkers::kCallerWakes`) and only while a worker is parked; each woken worker wakes up to two more
+  (`kWakeFanout`, a tree) until the block's `want` threads run. The dispatch path, never a per-sample loop. Cost:
+  docs/reviews/MT-measure.md §4, bench/RESULTS.md `mt/…` rows (MT.1b: the second call costs the audio thread ≈ 1.4 µs
+  and wins 12–20 % paced at 64 frames, 4–16 threads; a woken worker joins ≈ 40 µs late on an idle machine — the core's
+  C-state exit — so a 64-frame device keeps ~2.3× at 4 threads, while a 1024-frame callback, woken once per 16 blocks,
+  gets within 5 % of back-to-back). Rejected: a timed pre-wake (high-resolution waitable timers fire 0.2–0.7 ms late
+  here, about a 64-frame period, so it spins the gap away: +48 % of a core per worker), MMCSS workers (Q316).
 
 ### The integration contract (MT.1; every future feature relies on it)
 1. A task touches only memory it owns — its unit's packets, state arena, VoiceEngine, delay lines, event buffer, the

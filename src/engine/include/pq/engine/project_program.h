@@ -137,7 +137,9 @@
 // buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC, EWMA, written by the task into
 // its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
 // pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
-// it, waking the threads it can use (total / critical path). Output is
+// it, waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
+// wall time at least 10 % below the serial path's (task costs measured on the pool are cold; a few heavy units woken
+// across parked workers can lose: voices16 paced). Output is
 // bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
 
 #include <array>
@@ -266,7 +268,9 @@ struct ProjectConfig {
   uint32_t numClipSlots = 0;
   // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
   // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
-  // — tests). Tunable.
+  // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
+  // pool, and the graph stays serial (for kLossBlocks, doubling up to kLossBlocksMax) when its measured wall time there
+  // is not at least 10 % below the serial path's.
   uint32_t parallelMinMicros = 50;
 };
 
@@ -292,6 +296,7 @@ struct ProjectStats {
   uint64_t lineCopyBlockMax = 0;
   uint64_t eventDelayDrops = 0;
   uint64_t parallelBlocks = 0;  // MT.1: image blocks whose graph ran on the worker pool
+  uint64_t parallelLosses = 0;  // MT.1b: trials on the pool that were not faster than the serial path (then serial)
 };
 
 inline constexpr uint32_t kNoUnit = 0xFFFFFFFFu;
@@ -438,6 +443,10 @@ public:
   void setWorkers(AudioWorkers* workers);
   AudioWorkers* workers() const noexcept { return workers_; }
   // Audio thread (tests, benches): the last block ran on the pool; the tasks of the graph it runs.
+  // MT.1b: the pool's trial (its first blocks after the gate opens), how long a lost trial keeps the graph serial
+  // (doubling per loss in a row), and how old the serial path's wall time may be to judge a trial against.
+  static constexpr uint32_t kTrialBlocks = 16;
+  static constexpr uint64_t kLossBlocks = 1024, kLossBlocksMax = 65536, kSerialFreshBlocks = 512;
   bool ranParallel() const noexcept { return parallel_; }
   uint32_t numTasks() const noexcept;
 
@@ -494,6 +503,7 @@ private:
   void planCopies(uint32_t frames) noexcept;                // the delay lines' history-copy shares (M6 review M2)
   void runTask(uint32_t task, uint32_t worker) noexcept;
   void gatherEvents() noexcept;                             // the events task
+  void judgeTrial(uint64_t ticks) noexcept;                 // MT.1b: the graph's wall time of the block
   void meter(BusStore& b, uint32_t frames) noexcept;
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
     static_cast<ProjectProgram*>(self)->runTask(task, worker);
@@ -578,6 +588,15 @@ private:
   Graph* graphPending_ = nullptr;                   // popped, made for a topology not switched to yet
   bool parallel_ = false;                           // this block runs on the pool
   bool measure_ = false;                            // this block measures its tasks' costs
+  bool poolable_ = false;                           // a pool is set and the graph fits it (wall times are measured)
+  bool gate_ = false;                               // the cost estimate's verdict (its hysteresis)
+  uint64_t serialWall_ = 0;                         // MT.1b: EWMA of the serial graph's wall time (TSC ticks)
+  uint64_t serialWallAt_ = 0;                       // stats_.blocks when serialWall_ was last updated
+  uint64_t trialSum_ = 0;                           // the current trial's wall times on the pool
+  uint32_t trialN_ = 0;                             // its blocks so far (kTrialBlocks: judged)
+  uint64_t serialUntil_ = 0;                        // a lost trial: serial until stats_.blocks reaches this
+  uint64_t lossBlocks_ = kLossBlocks;               // the next loss's serial stretch
+  uint64_t lossSerialWall_ = 0;                     // serialWall_ at the last loss
   uint32_t rankIn_ = 0;                             // blocks until the next rank (0: rank this block)
   uint32_t meterGenBlock_ = 0;                      // meterGen_ as of this block's preamble
   uint64_t blockStamp_ = 0;                         // this block (a worker refreshes its context once per block)

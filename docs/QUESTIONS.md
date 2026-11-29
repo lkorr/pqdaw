@@ -3504,6 +3504,14 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options: (A) TIME_CRITICAL, no MMCSS; (B) MMCSS Pro Audio for workers; (C) A by default, B behind a setting.
 - Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
   thread is MMCSS'd) beside a real compile before settling it.
+- Answer (MT.1b, 2026-11-29, pq_bench_mt --mmcss: the bench's audio thread in MMCSS "Pro Audio" as a driver's thread
+  is; fixture30 / tracks64, 4 threads, beside a process spinning on all 16 logical CPUs at normal priority, which is
+  harsher than a compile): MMCSS workers vs TIME_CRITICAL workers — idle 175.1 / 177.0 µs (paced 64) and 129.0 /
+  128.5 µs (paced 1024); busy 192.9 / 192.9 and 175.0 / 175.3 µs; busy without MMCSS on the audio thread 192.4 / 193.1
+  µs, p99 211 / 206 and 192 / 179 µs. No gain anywhere, p99 no better. The 2 ms p99 stalls seen busy come from MMCSS on
+  the AUDIO thread (they vanish without --mmcss: p99 2.1 ms → 0.2 ms), i.e. the driver's thread, not ours. **Keep A**
+  (TIME_CRITICAL, no MMCSS). Not measured in the app itself (the task forbids driving the user's pqdaw); the bench
+  reproduces the app's thread setup.
 
 ## Q317 · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
 - Context: MT.0's recommendation landed while MT.1 was in review; MT.1 takes its numbers (Auto = min(4, physical − 2),
