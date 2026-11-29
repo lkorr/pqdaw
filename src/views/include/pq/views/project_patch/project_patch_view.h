@@ -935,6 +935,18 @@ public:
   // stretched): every block of `before` still there back where it was relative to its holder, through its nudge (whole
   // units; view state), one re-layout (no overlap check in it). True: some moved back.
   bool keepPlaces(const std::vector<Place>& before);
+  // BR.M: a re-layout after a document change holds the top-level blocks shown before it where they were (rebuild: a
+  // dissolve, a delete, their undo / redo move no other block). A block is held only while it stays on the same band,
+  // top level, and on / off its path as it was, on a band that gained no block new to it (seenBlocks_) and whose blocks
+  // changed (one went or came back; the same blocks reordered lay out afresh).
+  struct Held {
+    uint32_t device = 0, track = 0;
+    bool offPath = false;
+    float x = 0.0f, y = 0.0f;  // from its band's top-left
+  };
+  std::vector<Held> heldPlaces() const;
+  bool holdPlaces(const std::vector<Held>& before);  // nudges the moved ones back (no re-layout); true: some moved
+  void noteSeenBlocks();  // seenBlocks_ += the top-level blocks of patch_
   // BR.H: how many world units one unit of block `entity`'s stored place is (Node::frameScale; 1 for a band or a block
   // outside any group), and a world move added to a stored place in those units.
   float placeUnit(uint32_t entity) const noexcept;
@@ -1326,6 +1338,13 @@ private:
   // a loaded project's) starts CLOSED — drawn as its panel —, any other opened; after that only the user opens or closes
   // it (a panel made later does not close an opened group).
   std::vector<uint32_t> seenGroups_;
+  // BR.M: every top-level block this view has shown, by device id: its band's track and whether it was off its path
+  // when last shown (ids are never reused: a block an undo brings back is known; cleared on a reset).
+  struct SeenBlock {
+    uint32_t track = 0;
+    bool offPath = false;
+  };
+  std::unordered_map<uint32_t, SeenBlock> seenBlocks_;
   doc::DeviceId selectedGroup_;
   // TX.mod-all: prototype faces (by meta type) for controlAnchorOf before a block is shown.
   std::unordered_map<const meta::Type*, std::unique_ptr<MetaFace>> anchorFaces_;

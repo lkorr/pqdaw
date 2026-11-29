@@ -660,6 +660,16 @@ void ProjectPatchView::rebuild() {
   // As BR.B: not when the group's blocks changed size (laid out afresh). A move, a push or a spawn's keepPlaces stores
   // every place shown first (commitPlaces).
   std::vector<ModelCache::Placed> shown = std::move(pendingPlaces_);
+  // BR.M (bug 2026-11-28_18-14-29): a top-level block's place is an offset from its slot (its place in its path's
+  // series, on the row under it), and a slot moves when a block before it goes. A DOCUMENT change that only takes
+  // blocks away from a band or brings back ones it showed before (a dissolve, a delete, their undo / redo; in any view)
+  // moves none of the band's other blocks: where the new layout would, a block's nudge takes the shift back (held). A
+  // band that gains a block new to it, or one of whose blocks went onto or off its path, or whose blocks are the same
+  // (a reorder along its path) lays out as before (the new block makes its room in the series; a spawn here keeps the
+  // others' places itself: keepPlaces). A group's members
+  // are BR.H's above. Not across a reset (another project: ids mean other blocks).
+  std::vector<Held> held;
+  if (!sameDoc && fitted_) held = heldPlaces();
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
     patch_ = buildProjectPatch(*snap, *lowered_, devlib, opt);
@@ -677,7 +687,12 @@ void ProjectPatchView::rebuild() {
       if (it->second.empty()) nudges.erase(it);
     }
     layoutCache_.placed.clear();
-    if (pass > 0 || sameDoc || shown.empty()) break;
+    if (pass > 0 || sameDoc) break;
+    bool kept = holdPlaces(held);  // BR.M (reads seenBlocks_ from before this change)
+    if (shown.empty()) {
+      if (!kept) break;
+      continue;
+    }
     auto was = [&](const ModelCache::Placed& now) -> const ModelCache::Placed* {
       for (const ModelCache::Placed& w : shown)
         if (w.device == now.device && w.group == now.group && w.pin == now.pin) return &w;
@@ -687,7 +702,6 @@ void ProjectPatchView::rebuild() {
     for (const ModelCache::Placed& now : pendingPlaces_)
       if (!now.pin)
         if (const ModelCache::Placed* w = was(now); w != nullptr && (w->w != now.w || w->h != now.h)) resized.push_back(now.group);
-    bool kept = false;
     for (const ModelCache::Placed& now : pendingPlaces_) {
       const ModelCache::Placed* w = was(now);
       if (w == nullptr || std::find(resized.begin(), resized.end(), now.group) != resized.end()) continue;
@@ -703,6 +717,7 @@ void ProjectPatchView::rebuild() {
     }
     if (!kept) break;
   }
+  if (!sameDoc) noteSeenBlocks();  // BR.M
   if (ctx_.anyWireErrors())  // WI.2: the wires the playback link cut from its compile
     for (Edge& e : patch_.edges)
       if (e.wire.valid() && ctx_.wireError(e.wire) != nullptr) {
@@ -794,6 +809,7 @@ void ProjectPatchView::rebuild() {
 void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   if (e.kind == doc::StoreEventKind::Reset) {
     expandedMixers_.clear();
+    seenBlocks_.clear();  // BR.M (another project)
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();
@@ -2269,6 +2285,67 @@ std::vector<ProjectPatchView::Place> ProjectPatchView::places() const {
     out.push_back({n.device.value, (capsule ? n.frameX0 : n.x) - o.x, (capsule ? n.frameY0 : n.y) - o.y});
   }
   return out;
+}
+
+std::vector<ProjectPatchView::Held> ProjectPatchView::heldPlaces() const {
+  std::vector<Held> out;
+  for (const Node& n : patch_.nodes) {
+    if (n.kind != NodeKind::Device || !n.device.valid() || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
+    const Band& b = patch_.bands[n.band];
+    const bool capsule = n.group && n.groupOpen;
+    out.push_back({n.device.value, b.track.value, n.offPath, (capsule ? n.frameX0 : n.x) - b.x0, (capsule ? n.frameY0 : n.y) - b.y});
+  }
+  return out;
+}
+
+void ProjectPatchView::noteSeenBlocks() {
+  for (const Node& n : patch_.nodes)
+    if (n.kind == NodeKind::Device && n.device.valid() && n.capsule == kNone && n.band < patch_.bands.size())
+      seenBlocks_[n.device.value] = {patch_.bands[n.band].track.value, n.offPath};
+}
+
+bool ProjectPatchView::holdPlaces(const std::vector<Held>& before) {
+  if (before.empty()) return false;
+  // The bands whose every top-level block was shown before on that band, on / off its path as now, and whose blocks
+  // changed (one went, or one it showed earlier came back): a band with the same blocks as before (a reorder along its
+  // path, a param change) lays out as it did.
+  std::vector<uint8_t> holds(patch_.bands.size(), 1), changed(patch_.bands.size(), 0);
+  std::vector<uint32_t> nowCount(patch_.bands.size(), 0);
+  std::unordered_map<uint32_t, uint32_t> wasOn, wasCount;  // device → its track before; track → its blocks before
+  wasOn.reserve(before.size());
+  for (const Held& h : before) wasOn[h.device] = h.track, ++wasCount[h.track];
+  for (const Node& n : patch_.nodes) {
+    if (n.kind != NodeKind::Device || !n.device.valid() || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
+    ++nowCount[n.band];
+    const auto it = seenBlocks_.find(n.device.value);
+    if (it == seenBlocks_.end() || it->second.track != patch_.bands[n.band].track.value || it->second.offPath != n.offPath)
+      holds[n.band] = 0;
+    if (const auto w = wasOn.find(n.device.value); w == wasOn.end() || w->second != patch_.bands[n.band].track.value)
+      changed[n.band] = 1;  // back (an undo): not on this band before
+  }
+  for (uint32_t b = 0; b < patch_.bands.size(); ++b) {
+    const auto w = wasCount.find(patch_.bands[b].track.value);
+    if ((w == wasCount.end() ? 0u : w->second) != nowCount[b]) changed[b] = 1;  // (no block new to it: one went)
+    holds[b] &= changed[b];
+  }
+  auto& nudges = ctx_.store().view().patchNudges;
+  bool moved = false;
+  for (const Held& h : before) {
+    const uint32_t i = patch_.nodeOf(doc::DeviceId{h.device});
+    if (i == kNone || i >= patch_.nodes.size()) continue;
+    const Node& n = patch_.nodes[i];
+    if (n.kind != NodeKind::Device || n.device.value != h.device || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
+    const Band& b = patch_.bands[n.band];
+    if (holds[n.band] == 0 || b.track.value != h.track || n.offPath != h.offPath) continue;
+    const bool capsule = n.group && n.groupOpen;
+    const float dx = h.x - ((capsule ? n.frameX0 : n.x) - b.x0), dy = h.y - ((capsule ? n.frameY0 : n.y) - b.y);
+    if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
+    if (const auto it = nudges.find(h.device); it != nudges.end() && it->second.placeIn != 0) continue;  // (BR.H's)
+    addPlace(nudges[h.device], dx, dy, n.frameScale > 0.0f ? n.frameScale : 1.0f);
+    moved = true;
+  }
+  if (moved) ctx_.viewStateChanged();
+  return moved;
 }
 
 bool ProjectPatchView::keepPlaces(const std::vector<Place>& before) {
