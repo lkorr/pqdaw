@@ -38,6 +38,7 @@ std::optional<int64_t> DegreeKeyMap::degreeOf(int64_t key) const noexcept {
 }
 
 int16_t midiKeyOf(const tuning::PitchId& id, std::optional<double> keyDegree, double hz, const DegreeKeyMap& keys) noexcept {
+  if (id.kind() == tuning::PitchKind::Key) return tuning::midiKeyOrNone(id.key());  // VP.1: its own key, exactly
   if (id.kind() == tuning::PitchKind::Degree) {
     if (!keyDegree || !(std::fabs(*keyDegree) < 1e9)) return tuning::kNoMidiKey;
     return tuning::midiKeyOrNone(keys.key(std::llround(*keyDegree)));

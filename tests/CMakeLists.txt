@@ -601,6 +601,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_midi_file.cpp  # MF.1: SMF reader / writer (running status, sysex, RMID, errors, fuzz, 10 MB), notes (pairing, RPN / MPE bends, MTS, sustain)
     document/test_midi_import.cpp  # MF.2: MIDI import (Keys / Hz pitch, bends, MTS, tracks, tempo / signatures, ticks, one undo step)
     document/test_midi_export.cpp  # MF.3: MIDI export (12edo keys, MPE bends within 0.3 ¢, Degrees / .kbm, loop unrolled, tempo / signatures, > 15 voices)
+    document/test_clip_mode.cpp  # VP.1: MIDI clip mode (Key identities, the invariant, lossless Hz <-> MIDI, key maps, the tuning signal, paste, file, import / export)
     document/test_midi_key.cpp  # SM.1: a note's MIDI key (Degree 60 + degree / lowest .kbm key, Cents / Ratio nearest 12-TET)
     document/test_sampler_module.cpp  # SM.3: the Sampler group preset (blocks, wires, panel, module:sampler), setSamplerSample (one step, round trip)
     document/test_flatten.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio ops (one undo step, clip placement, SetTrackKind, round trip)

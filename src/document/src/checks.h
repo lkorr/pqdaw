@@ -60,7 +60,13 @@ Status checkNoteVibrato(const NoteVibrato& v);
 Status checkNoteCurveRecord(const NoteCurves& c);
 // A clip's curve list: sorted by note id, unique, every record non-empty and valid.
 Status checkNoteCurves(const NoteCurveList& l);
-// Everything above for a whole clip (where a clip enters: AddClip, a track, a take lane, the loader).
+// VP.1 (model.h "MIDI clip mode"): a note's identity fits the clip's mode; a converted table sorted by note id, unique,
+// each record a valid non-Key original and a valid Key; the whole clip (mode, every note, the table only in Midi).
+Status checkNoteInMode(const Note& n, NoteClipMode m);
+Status checkNotesConverted(const NoteConvertedList& l);
+Status checkClipMode(const NoteClip& c);
+// Everything above for a whole clip (where a clip enters: AddClip, a track, a take lane, the loader), the mode
+// invariant included (checkClipMode).
 Status checkClipJi(const NoteClip& c);
 // T5.3: an audio clip's own fields and its sample (in the project's table); its Off length is not checked (commands
 // derive it: audio_clip.h syncedClip).

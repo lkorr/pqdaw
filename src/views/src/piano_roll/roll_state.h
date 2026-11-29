@@ -33,6 +33,7 @@
 
 #include "pq/core/grid.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/input_map.h"
 #include "pq/document/model.h"
 #include "pq/document/note_flatten.h"
 #include "pq/document/pitch_resolve.h"
@@ -1117,6 +1118,9 @@ private:
   mutable const doc::NoteClip* noteCacheFor_ = nullptr;
   mutable std::unordered_map<uint32_t, const doc::Note*> anchorIndex_;
   mutable bool anchorIndexValid_ = false;
+  // VP.1: a MIDI clip's key → pitch map (the track's note input in the clip's tuning), so Key notes are drawn at their
+  // resolved pitch until the keyed roll (VP.2); null for an Hz clip.
+  doc::InputPitchMapPtr keyMap_;
 
   double pxPerTick_ = 0.0;
   double scrollTick_ = 0.0;

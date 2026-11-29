@@ -152,6 +152,21 @@ bool RollState::refresh() {
       if (used_ != before) rowsDirty = true;
     }
   }
+  // VP.1: a MIDI clip's keys resolve through the track's note input map (rebuilt with the document: input or tuning).
+  if (clip_ && clip_->mode == doc::NoteClipMode::Midi) {
+    if (snapChanged || changed || morphed || !keyMap_) {
+      keyMap_.reset();
+      if (const doc::Track* track = doc::findTrackPtr(*cur, ref_.track))
+        if (auto m = doc::buildInputPitchMap(*cur, ref_.track, track->noteInput, nullptr, clip_.get())) keyMap_ = std::move(m.value());
+      if (fold_) {
+        const std::vector<int64_t> before = used_;
+        rebuildUsed();
+        if (used_ != before) rowsDirty = true;
+      }
+    }
+  } else {
+    keyMap_.reset();
+  }
   if (rowsDirty || rows_.empty()) rebuildRows();
   pitchOnlyChange_ = morphed && !changed;
   return changed || morphed;
@@ -555,6 +570,7 @@ ui::TextEdit* RollState::openPitchEntry() {
       case tuning::PitchKind::Ratio:
         std::snprintf(buf, sizeof buf, "%lld/%lld", static_cast<long long>(p.ratio().num()), static_cast<long long>(p.ratio().den()));
         break;
+      case tuning::PitchKind::Key: std::snprintf(buf, sizeof buf, "key %d %+.1fc", p.key(), p.keyOffsetCents()); break;  // VP.1
       case tuning::PitchKind::Cents: std::snprintf(buf, sizeof buf, "%.3fc", p.cents()); break;
       case tuning::PitchKind::Degree:
         std::snprintf(buf, sizeof buf, p.equave() ? "%d\\%d%+d" : "%d\\%d", p.degree(), degreesPerEquave(tuning_), p.equave());
@@ -669,6 +685,11 @@ void RollState::hoverAt(ui::Vec2 p, bool keys) {
         break;
       case tuning::PitchKind::Ratio:
         len = std::snprintf(buf, sizeof buf, "Ratio Note %lld/%lld", static_cast<long long>(id.ratio().num()), static_cast<long long>(id.ratio().den()));
+        break;
+      case tuning::PitchKind::Key:  // VP.1
+        len = std::snprintf(buf, sizeof buf, "Key Note %d", id.key());
+        if (id.keyOffsetCents() != 0.0f)
+          len += std::snprintf(buf + len, sizeof buf - static_cast<size_t>(len), " %+.1f Â¢", id.keyOffsetCents());
         break;
       case tuning::PitchKind::Cents: len = std::snprintf(buf, sizeof buf, "Cents Note %.3f \xC2\xA2", id.cents()); break;
     }
@@ -1093,6 +1114,11 @@ std::optional<double> RollState::centsOfImpl(const tuning::PitchId& p, bool show
   switch (p.kind()) {
     case tuning::PitchKind::Degree: return degreeCents(tuning_, absoluteDegree(tuning_, p.degree(), p.equave()));
     case tuning::PitchKind::Cents: return p.cents();
+    case tuning::PitchKind::Key: {  // VP.1: the key's pitch in the track's note input map, + its detune
+      const doc::InputPitch* k = keyMap_ ? &keyMap_->at(static_cast<uint8_t>(p.key())) : nullptr;
+      if (k == nullptr || !k->mapped || !(k->hz > 0.0) || !(tuning_.referenceHz() > 0.0)) return std::nullopt;
+      return 1200.0 * std::log2(k->hz / tuning_.referenceHz()) + static_cast<double>(p.keyOffsetCents());
+    }
     case tuning::PitchKind::Ratio: {
       const double rc = tuning::cents(p.ratio());
       if (p.anchorKind() == tuning::AnchorKind::Reference) return rc;

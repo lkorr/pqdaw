@@ -85,7 +85,8 @@ struct SetTrackMidiInput { TrackId track; MidiInput input; };
 // Track Delay in ms (Mixer::trackDelayMs). Meta: the link plans compensation again without a compile (T6.6). Not on
 // the master.
 struct SetTrackDelay { TrackId track; float ms = 0.0f; };
-// How incoming keys become notes (Track::noteInput). Meta (the input map is rebuilt off-thread). MIDI tracks.
+// How incoming keys become notes (Track::noteInput). Meta (the input map is rebuilt off-thread); VP.1: Sequence when the
+// track has a MIDI clip (main or take lane: its keys play through the note input). MIDI tracks.
 struct SetNoteInput { TrackId track; NoteInput input; };
 // Meta. The punch region (Project::punch) and the record settings (Project::record; T6.6: the link sets the engine's
 // metronome from them, Record reads the count-in).
@@ -169,8 +170,9 @@ struct SetNoteCurve { ClipRef clip; NoteKey note; std::vector<Breakpoint> pitch;
 struct SetNoteCurves { ClipRef clip; std::vector<NoteCurves> curves; };
 
 // ---- Notes (all Sequence) --------------------------------------------------------------------------------------
-// RemoveNotes drops the removed notes' curves and written identities, the bends to them and the JI groups they anchor
-// (the builders re-anchor the members first: ops::deleteNotes).
+// RemoveNotes drops the removed notes' curves, written and converted identities, the bends to them and the JI groups
+// they anchor (the builders re-anchor the members first: ops::deleteNotes). VP.1: a note added or changed must fit its
+// clip's mode (model.h pitchFitsMode).
 struct AddNotes { ClipRef clip; std::vector<Note> notes; };
 struct RemoveNotes { ClipRef clip; std::vector<NoteKey> notes; };
 // Replaces whole notes (matched by id; the new value may change any field but the id). Drags of many notes.
@@ -180,6 +182,11 @@ struct MoveNote { ClipRef clip; NoteKey note; Ticks start = 0; tuning::PitchId p
 struct ResizeNote { ClipRef clip; NoteKey note; Ticks length = 1; };
 enum class NoteProperty : uint8_t { Velocity, ReleaseVelocity, Chance, VelocityRange, Enabled /* value ≠ 0 */ };
 struct SetNoteProperty { ClipRef clip; std::vector<NoteKey> notes; NoteProperty property = NoteProperty::Velocity; float value = 0.0f; };
+// VP.1 (model.h "MIDI clip mode"; Sequence): sets the clip's mode, replaces the listed notes (UpdateNotes' rules: matched
+// by key, the id kept) and the WHOLE converted table (any order; stored sorted; empty: none) in one step, so the
+// invariant holds before and after. What ops::convertClipMode emits. Errors: a note that breaks the mode invariant
+// afterwards, a converted record in an Hz clip, of a note not in the clip, or invalid (checks.h checkNotesConverted).
+struct SetClipMode { ClipRef clip; NoteClipMode mode = NoteClipMode::Hz; std::vector<NoteUpdate> updates; std::vector<NoteConverted> converted; };
 
 // ---- Automation ------------------------------------------------------------------------------------------------
 // Structural (the parameter becomes an audio-rate automation signal, T3.16). At most one lane per ParamRef in the
@@ -314,7 +321,7 @@ using CommandVariant = std::variant<
     AddClip, RemoveClip, MoveClip, SetClipBounds, SetClipLoop, SetClipTuning, RenameClip, SetClipColour,
     SetClipSignature, SetClipActive, SetClipFundamental, SetAudioClip, AddSample, RemoveSample, SetSample,
     AddNotes, RemoveNotes, UpdateNotes, MoveNote, ResizeNote, SetNoteProperty,
-    SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves,
+    SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves, SetClipMode,
     AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
     SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,

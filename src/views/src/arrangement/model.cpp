@@ -71,7 +71,7 @@ namespace {
 
 // Pitch height in cents (any fixed origin): the identity resolved in the clip's tuning. Identities that need a
 // context the preview does not have (a Ratio anchored to another note, a Harmonic voice) fall back to their ratio
-// over the reference, or the reference itself.
+// over the reference, or the reference itself; a Key (VP.1) to its 12-TET pitch.
 double pitchCents(const tuning::PitchId& p, const tuning::Tuning* t, double refHz) {
   if (t) {
     if (auto hz = tuning::resolveHzDouble(p, *t, {}); hz && *hz > 0.0) return 1200.0 * std::log2(*hz);
@@ -80,8 +80,11 @@ double pitchCents(const tuning::PitchId& p, const tuning::Tuning* t, double refH
     case tuning::PitchKind::Ratio:
       return 1200.0 * std::log2(refHz * static_cast<double>(p.rawNum()) / static_cast<double>(p.rawDen()));
     case tuning::PitchKind::Cents: return 1200.0 * std::log2(refHz) + p.cents();
-    default: return 1200.0 * std::log2(refHz);
+    case tuning::PitchKind::Key:  // VP.1: a MIDI clip's key at its 12-TET height (the preview has no key map)
+      return 1200.0 * std::log2(440.0) + 100.0 * (p.key() - 69) + static_cast<double>(p.keyOffsetCents());
+    case tuning::PitchKind::Degree: break;
   }
+  return 1200.0 * std::log2(refHz);
 }
 
 }  // namespace

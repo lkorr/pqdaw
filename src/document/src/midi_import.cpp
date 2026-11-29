@@ -228,6 +228,7 @@ EditResult importMidi(const Project& p, IdSource& ids, const MidiNotes& notes, c
     c.track = d.track;
     c.start = opt.at;
     c.name = d.name;
+    c.mode = opt.asMidiClip ? NoteClipMode::Midi : NoteClipMode::Hz;
     c.notes.reserve(d.notes.size());
     Ticks end = 1;
     for (const uint32_t i : d.notes) {
@@ -240,7 +241,12 @@ EditResult importMidi(const Project& p, IdSource& ids, const MidiNotes& notes, c
       // AU.dsp (RB-DY M8, Q263 user 2026-11-13): one rule per FILE, no per-note test — a file with any bend, MTS or RPN
       // tuning is absolute pitch for every note; any other plays its keys through the track's key map.
       bool keyed = !notes.absolutePitch;
-      if (keyed) {
+      if (opt.asMidiClip) {  // VP.1: the key itself, an absolute-pitch file's cents as its offset
+        if (mn.cents != 0.0) ++rep.bentNotes;
+        const double off = std::clamp(mn.cents, -static_cast<double>(kMaxKeyOffsetCents), static_cast<double>(kMaxKeyOffsetCents));
+        n.pitch = tuning::PitchId::fromKey(mn.key & 127, notes.absolutePitch ? static_cast<float>(off) : 0.0f);
+        keyed = true;
+      } else if (keyed) {
         const InputPitch& k = m.at(mn.key);
         if (k.mapped) {
           n.pitch = k.id;

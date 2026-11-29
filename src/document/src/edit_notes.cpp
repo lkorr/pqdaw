@@ -6,6 +6,7 @@
 #include <numeric>
 
 #include "edit_common.h"
+#include "pq/document/clip_mode.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/tuning/ji.h"
 
@@ -266,6 +267,11 @@ std::optional<PitchId> stepPitch(const PitchId& pitch, int32_t steps, StepUnit u
       if (!out || !out->isPositive()) return std::nullopt;
       return PitchId::fromRatio(*out, pitch.anchorKind(), pitch.anchorId());
     }
+    case PitchKind::Key: {  // VP.1: a Midi clip's 12-key roll: one key, or an octave of 12 keys; the detune is kept
+      const int64_t k = int64_t{pitch.key()} + int64_t{steps} * (unit == StepUnit::Equave ? 12 : 1);
+      if (k < 0 || k > tuning::kMaxPitchKey) return std::nullopt;
+      return PitchId::fromKey(static_cast<int32_t>(k), pitch.keyOffsetCents());
+    }
   }
   return std::nullopt;
 }
@@ -284,6 +290,14 @@ EditResult addNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<con
   if (!f) return std::move(f).error();
   Edit e = makeEdit(notes.size() == 1 ? "Add Note" : "Add Notes");
   e.noteClip = clip;
+  // VP.1: notes of the other mode converted into the clip's (a copy when any needs it).
+  std::vector<Note> fitted;
+  if (!std::ranges::all_of(notes, [&](const Note& n) { return pitchFitsMode(n.pitch, f->clip->mode); })) {
+    Result<std::vector<Note>> conv = notesForClip(p, f->path, *f->clip, notes);
+    if (!conv) return std::move(conv).error();
+    fitted = std::move(conv.value());
+    notes = fitted;
+  }
   AddNotes a{clip, {}};
   a.notes.reserve(notes.size());
   std::vector<NoteId> sources;  // the ids the given notes carry (what `curves` and `ji` are matched by)
@@ -732,6 +746,7 @@ std::optional<Rational> simplestRatioNear(double cents, double toleranceCents) n
 }
 
 EditResult convertNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes, PitchKind to) {
+  if (to == PitchKind::Key) return invalid("notes become keys with their clip (Convert to MIDI Clip)");  // VP.1
   Result<ClipFound> f = findClip(p, clip);
   if (!f) return std::move(f).error();
   Result<tuning::Tuning> t = clipTuning(p, *f);
@@ -748,6 +763,7 @@ EditResult convertNotes(const Project& p, ClipRef clip, std::span<const NoteKey>
         if (id.anchorKind() != tuning::AnchorKind::Reference) return std::nullopt;
         return 1200.0 * std::log2(id.ratio().toDouble());
       case PitchKind::Cents: return id.cents();
+      case PitchKind::Key: return std::nullopt;  // VP.1: a Midi clip's notes stay keys (ops::convertClipMode)
     }
     return std::nullopt;
   };
@@ -770,6 +786,31 @@ EditResult convertNotes(const Project& p, ClipRef clip, std::span<const NoteKey>
     }
     return ok();
   });
+}
+
+EditResult convertClipMode(const Project& p, ClipRef clip, NoteClipMode to, uint32_t* clamped) {
+  Result<ClipFound> f = findClip(p, clip);
+  if (!f) return std::move(f).error();
+  Edit e = makeEdit(to == NoteClipMode::Midi ? "Convert to MIDI Clip" : "Convert to Hz Clip");
+  e.noteClip = clip;
+  const NoteClip& c = *f->clip;
+  if (c.mode == to) return e;
+  Result<ClipInMode> conv = clipInMode(p, f->path, c, to);
+  if (!conv) return std::move(conv).error();
+  if (clamped != nullptr) *clamped = conv->clamped;
+  SetClipMode set{clip, to, {}, {}};
+  set.updates.reserve(c.notes.size());
+  auto it = conv->clip.notes.begin();  // same notes, same order (starts and ids unchanged)
+  for (const Note& n : c.notes) {
+    const Note& m = *it;
+    ++it;
+    e.notes.push_back(keyOf(n));
+    if (!(m == n)) set.updates.push_back(NoteUpdate{keyOf(n), m});
+  }
+  const std::span<const NoteConverted> rec = notesConvertedOf(conv->clip);
+  set.converted.assign(rec.begin(), rec.end());
+  batchOf(e).commands.push_back(std::move(set));
+  return e;
 }
 
 namespace detail {

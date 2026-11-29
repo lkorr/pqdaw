@@ -21,6 +21,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/edit_ops.h"
 #include "pq/document/lower.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/serialize.h"
@@ -611,4 +612,74 @@ TEST_CASE("tuning playback: an Operator chain plays 31edo and a MOS at the tunin
   }
   MESSAGE("Operator in 5L2s at 696 c: max pitch error " << worst << " cents");
   CHECK(worst < 0.01);
+}
+
+TEST_CASE("tuning playback (VP.1): a MIDI clip's keys lower as the degrees they play — the same Hz, the tuning signal with "
+          "its degree / equave, voice.key the key itself; a moved key follows as its new degree") {
+  playback_fixture::Fixture f;
+  auto lowered = [](const Snapshot& s) {
+    auto link = makeLink(s);
+    (void)render(*link, 0.01);  // the published sequence is swapped in by the first blocks
+    std::vector<engine::SequenceImage::Note> out;
+    REQUIRE(link->engine().timeline().sequence() != nullptr);
+    for (const auto& n : link->engine().timeline().sequence()->notes()) out.push_back(n);
+    return out;
+  };
+  auto byId = [](const std::vector<engine::SequenceImage::Note>& v, uint32_t id) {
+    for (const auto& n : v)
+      if (n.id == id) return n;
+    FAIL("note not lowered");
+    return v.front();
+  };
+  const std::vector<engine::SequenceImage::Note> before = lowered(f.snap());
+  const ClipRef ref{f.mos, f.mosClip};
+  const auto conv = ops::convertClipMode(*f.snap(), ref, NoteClipMode::Midi);
+  REQUIRE(conv.ok());
+  REQUIRE(f.store.dispatch(conv->command).ok());
+  const Track* mos = findTrackPtr(*f.snap(), f.mos);
+  const NoteClip& clip = *mos->clips.front().clip;
+  REQUIRE(clip.mode == NoteClipMode::Midi);
+  const std::vector<engine::SequenceImage::Note> after = lowered(f.snap());
+  for (const doc::Note& n : clip.notes) {
+    CAPTURE(n.id.value);
+    const NoteConverted* w = findNoteConverted(clip, n.id);
+    REQUIRE(w != nullptr);
+    const auto b = byId(before, n.id.value), a = byId(after, n.id.value);
+    CHECK(a.hz == b.hz);
+    CHECK(a.pitch == b.pitch);  // the same tuning node, Degree follow, degree and equave
+    CHECK(a.pitch.tuning != 0);
+    CHECK(a.pitch.kind == engine::PitchFollowKind::Degree);
+    CHECK(a.pitch.degree == w->original.degree());
+    CHECK(a.pitch.equave == w->original.equave());
+    CHECK(a.key == n.pitch.key());
+    CHECK(a.key == b.key);  // 5L2s, consecutive keys: 60 + the absolute degree, as the Degree note's key
+  }
+  // Up one key: the next degree of the tuning.
+  const doc::Note first = *clip.notes.begin();
+  REQUIRE(f.store.dispatch(MoveNote{ref, keyOf(first), first.start, tuning::PitchId::fromKey(first.pitch.key() + 1)}).ok());
+  const auto moved = byId(lowered(f.snap()), first.id.value);
+  CHECK(moved.key == first.pitch.key() + 1);
+  CHECK(moved.pitch.degree == (first.pitch.key() + 1 - 60) % 7);
+  CHECK(moved.pitch.equave == (first.pitch.key() + 1 - 60) / 7);
+  // The track's note input decides what its keys play: a change is a Sequence edit, and a link that follows the store
+  // lowers the MIDI clip again (Hz input: the keys' frozen Hz follow the reference), exactly as a fresh link does.
+  auto live = makeLink(f.snap());
+  const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { live->onDocumentChange(e); });
+  REQUIRE(f.store.dispatch(SetNoteInput{f.mos, NoteInput{NoteInputMode::Hz, InputKeyMap::TwelveTetHz}}).ok());
+  CHECK((f.store.lastChanges().flags & kChangeSequence) != 0);
+  live->flush();
+  (void)render(*live, 0.01);  // a block or two: the new sequence is swapped in
+  REQUIRE(live->engine().timeline().sequence() != nullptr);
+  const std::vector<engine::SequenceImage::Note> fresh = lowered(f.snap());
+  std::vector<engine::SequenceImage::Note> followed;
+  for (const auto& n : live->engine().timeline().sequence()->notes()) followed.push_back(n);
+  for (const doc::Note& n : findTrackPtr(*f.snap(), f.mos)->clips.front().clip->notes) {
+    CAPTURE(n.id.value);
+    const auto a = byId(followed, n.id.value), b = byId(fresh, n.id.value);
+    CHECK(a.hz == b.hz);
+    CHECK(a.pitch == b.pitch);
+    CHECK(a.pitch.kind == engine::PitchFollowKind::Reference);
+    CHECK(a.hz == doctest::Approx(440.0 * std::exp2((n.pitch.key() - 69) / 12.0)).epsilon(1e-6));  // 12-TET keys
+  }
+  f.store.unsubscribe(sub);
 }

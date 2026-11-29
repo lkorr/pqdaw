@@ -189,3 +189,20 @@ TEST_CASE("resolve: float32 Hz within 0.001 cents of a double reference") {
   }
   MESSAGE("worst error vs double reference: float32 ", worstFloat, " cents, double ", worstDouble, " cents");
 }
+
+TEST_CASE("resolve (VP.1): a Key identity is its key's Hz (supplied by the caller) times its detune; layout unchanged") {
+  static_assert(sizeof(PitchId) == 24);
+  const PitchId k = PitchId::fromKey(60, 100.0f);
+  CHECK(k.kind() == PitchKind::Key);
+  CHECK(k.key() == 60);
+  CHECK(k.keyOffsetCents() == 100.0f);
+  CHECK(k == PitchId::fromKey(60, 100.0f));
+  CHECK_FALSE(k == PitchId::fromKey(60, 99.0f));
+  CHECK_FALSE(k == PitchId::fromDegree(60));
+  const Tuning t = tuningOf(31);
+  CHECK_FALSE(pq::tuning::resolveHzDouble(k, t, {}).has_value());  // no key Hz: unresolvable
+  ResolveContext rc;
+  rc.keyHz = 300.0;
+  CHECK(centsBetween(*pq::tuning::resolveHzDouble(k, t, rc), 300.0) == doctest::Approx(100.0).epsilon(1e-12));
+  CHECK(pq::tuning::resolveHz(PitchId::fromKey(60), t, rc) == 300.0f);  // the tuning's reference plays no part
+}

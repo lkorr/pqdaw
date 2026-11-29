@@ -75,7 +75,10 @@ struct NoteKey {
 };
 inline NoteKey keyOf(const Note& n) noexcept { return {n.start, n.id}; }
 
-// Checks one note's fields (length ≥ 1, bounded start, value ranges, finite floats, valid id).
+// VP.1: |offsetCents| of a Key identity (a conversion's residual reaches beyond ±1200 only below key 0 / above 127).
+inline constexpr float kMaxKeyOffsetCents = 12000.0f;
+// Checks one note's fields (length ≥ 1, bounded start, value ranges, finite floats, valid id; a Key pitch's key in
+// 0 … 127 and its offset within ±kMaxKeyOffsetCents).
 Status validateNote(const Note& n);
 
 class NoteSeq {

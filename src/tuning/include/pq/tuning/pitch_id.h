@@ -5,9 +5,11 @@
 //   Degree   (degree, equave) in the clip's tuning        moves with the tuning
 //   Ratio    exact n/d relative to an anchor               stays at true pitch
 //   Cents    absolute cents from the tuning's reference    never moves
+//   Key      MIDI key 0…127 + a detune in cents (VP.1)     the key's pitch in the track's note input map
+//            (document: pq/document/input_map.h) — a MIDI clip's notes; the caller supplies the key's Hz
 //
 // Layout: 24 bytes, 8-byte aligned, trivially copyable, so arrays of notes stay dense and copying is a memcpy.
-//   [ 0, 8)  head: ratio numerator | cents (double) | {degree, equave}
+//   [ 0, 8)  head: ratio numerator | cents (double) | {degree, equave} | {key, offsetCents (float)}
 //   [ 8,16)  ratio denominator (0 for other kinds)
 //   [16,20)  anchor id (Ratio only)
 //   [20]     kind, [21] anchor kind, [22,24) zero padding
@@ -27,7 +29,8 @@
 
 namespace pq::tuning {
 
-enum class PitchKind : uint8_t { Degree, Ratio, Cents };
+enum class PitchKind : uint8_t { Degree, Ratio, Cents, Key };
+inline constexpr int32_t kMaxPitchKey = 127;  // a Key identity's key is 0 … this
 
 // What a Ratio identity is relative to (SPEC §3.1).
 enum class AnchorKind : uint8_t {
@@ -74,6 +77,14 @@ public:
     return p;
   }
 
+  // VP.1: MIDI key `key` (0 … kMaxPitchKey; checked by the document's validateNote) detuned by `offsetCents`.
+  static constexpr PitchId fromKey(int32_t key, float offsetCents = 0.0f) noexcept {
+    PitchId p;
+    p.kind_ = PitchKind::Key;
+    p.head_.key = {key, offsetCents};
+    return p;
+  }
+
   constexpr PitchKind kind() const noexcept { return kind_; }
 
   // Accessors: valid only for the matching kind (asserted in dev builds).
@@ -86,6 +97,8 @@ public:
   constexpr AnchorKind anchorKind() const noexcept { assert(kind_ == PitchKind::Ratio); return anchorKind_; }
   constexpr uint32_t anchorId() const noexcept { assert(kind_ == PitchKind::Ratio); return anchorId_; }
   constexpr double cents() const noexcept { assert(kind_ == PitchKind::Cents); return head_.cents; }
+  constexpr int32_t key() const noexcept { assert(kind_ == PitchKind::Key); return head_.key.key; }
+  constexpr float keyOffsetCents() const noexcept { assert(kind_ == PitchKind::Key); return head_.key.offsetCents; }
 
   // Raw parts for the resolver's hot path (no asserts). RT-safe.
   constexpr int64_t rawNum() const noexcept { return head_.num; }
@@ -101,6 +114,8 @@ public:
                a.anchorId_ == b.anchorId_;
       case PitchKind::Cents:
         return a.head_.cents == b.head_.cents;
+      case PitchKind::Key:
+        return a.head_.key.key == b.head_.key.key && a.head_.key.offsetCents == b.head_.key.offsetCents;
     }
     return false;
   }
@@ -110,10 +125,15 @@ private:
     int32_t degree;
     int32_t equave;
   };
+  struct KeyParts {
+    int32_t key;
+    float offsetCents;
+  };
   union Head {
     int64_t num;
     double cents;
     DegreeParts degree;
+    KeyParts key;
   };
 
   Head head_{.degree = {0, 0}};

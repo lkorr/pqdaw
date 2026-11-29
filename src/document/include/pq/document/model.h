@@ -362,9 +362,31 @@ struct NoteCurves {
   bool empty() const noexcept { return pitch.empty() && !bendIn.set() && !bendOut.set() && !vibrato.set(); }
   friend bool operator==(const NoteCurves&, const NoteCurves&) noexcept = default;
 };
+// ---- MIDI clip mode (VP.1; docs/plans/VP.md D1) ---------------------------------------------------------------------
+// A note clip is in one of two modes:
+//   Hz    today's tuning roll: notes are Degree / Ratio / Cents identities (never Key);
+//   Midi  a 128-key roll for MIDI / MPE instruments: every note is a Key identity (tuning::PitchKind::Key: a MIDI key
+//         0 … 127 plus a detune in cents). A key's pitch is what the same key played live gives: the track's NoteInput
+//         through its InputPitchMap (input_map.h) in the clip's effective tuning — Keys input: it follows the tuning
+//         (signals, MOS morphs) like a Degree; Hz input: frozen Hz — times 2^(offsetCents / 1200).
+// The invariant (checks: the note commands, AddClip, the loader): a Midi clip holds only Key notes, an Hz clip none.
+// ops::convertClipMode switches a clip between them (one undo step): Hz → Midi puts every note on the key whose
+// mapped Hz is nearest in cents, with the residual as its offset, and keeps what it was in `converted`; Midi → Hz gives
+// a note that still has exactly that key and offset its original identity back (lossless: Ratio anchors included),
+// any other note the map's identity for its key (pq/document/clip_mode.h). Groups, written identities and curves are
+// kept untouched in both directions (the JI ones evaluate again once the clip is Hz).
+enum class NoteClipMode : uint8_t { Hz, Midi };
+struct NoteConverted {
+  NoteId note;
+  tuning::PitchId original;  // its identity before Hz → Midi (never Key)
+  tuning::PitchId asKey;     // the Key identity the conversion gave it (Key)
+  friend bool operator==(const NoteConverted&, const NoteConverted&) noexcept = default;
+};
+
 using JiGroupList = std::vector<JiGroup>;          // sorted by id, unique
 using NoteWrittenList = std::vector<NoteWritten>;  // sorted by note id, unique
 using NoteCurveList = std::vector<NoteCurves>;  // sorted by note id, unique
+using NoteConvertedList = std::vector<NoteConverted>;  // sorted by note id, unique
 
 struct NoteClip {
   ClipId id;
@@ -377,6 +399,7 @@ struct NoteClip {
   TimeSignature signature;  // display only (SPEC §9.4)
   TuningAssignment tuning;  // Inherit = the track's tuning
   bool active = true;       // deactivated clips are kept but not played
+  NoteClipMode mode = NoteClipMode::Hz;  // VP.1 (see "MIDI clip mode")
   ClipFundamental fundamental;  // T3.6-fix1: what the virtual fundamental is derived from (see above)
   NoteSeq notes;
   // Null = none (never an empty list). Shared between snapshots; a note edit does not copy them.
@@ -384,6 +407,9 @@ struct NoteClip {
   std::shared_ptr<const NoteWrittenList> written;  // (RemoveNotes drops it), and so is a record of a missing note
   std::shared_ptr<const NoteCurveList> curves;  // a curve whose note is not in `notes` is ignored (RemoveNotes drops it)
                                                 // and so is a bend whose `other` is not (NoteBend)
+  // VP.1: a Midi clip's record of what its notes were before Hz → Midi (null: none; an Hz clip has none). A record
+  // whose note is gone (RemoveNotes drops it) or whose pitch is no longer `asKey` is ignored.
+  std::shared_ptr<const NoteConvertedList> converted;
 };
 bool operator==(const NoteClip& a, const NoteClip& b) noexcept;
 using ClipPtr = std::shared_ptr<const NoteClip>;
@@ -399,6 +425,12 @@ const JiGroup* findJiGroup(const NoteClip& c, JiGroupId id) noexcept;
 const JiGroup* findJiGroupByAnchor(const NoteClip& c, NoteId anchor) noexcept;  // O(groups)
 const NoteWritten* findNoteWritten(const NoteClip& c, NoteId note) noexcept;
 const NoteCurves* findNoteCurves(const NoteClip& c, NoteId note) noexcept;
+std::span<const NoteConverted> notesConvertedOf(const NoteClip& c) noexcept;  // VP.1
+const NoteConverted* findNoteConverted(const NoteClip& c, NoteId note) noexcept;
+// VP.1: the identity kinds a clip of mode `m` holds (Midi: Key only; Hz: anything but Key).
+constexpr bool pitchFitsMode(const tuning::PitchId& p, NoteClipMode m) noexcept {
+  return (p.kind() == tuning::PitchKind::Key) == (m == NoteClipMode::Midi);
+}
 // The note a pitch is anchored to (a Ratio with AnchorKind::Note); invalid for every other identity.
 NoteId noteAnchorOf(const tuning::PitchId& p) noexcept;
 // The group a note belongs to: the one it anchors, else the one whose anchor it is anchored to; nullptr: none.

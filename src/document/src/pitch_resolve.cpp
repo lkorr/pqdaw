@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "pq/document/input_map.h"
 #include "pq/document/note_bend.h"
 #include "pq/tuning/mos.h"
 #include "pq/tuning/tuning.h"
@@ -35,6 +36,8 @@ PitchFollow ownFollow(const tuning::PitchId& p) noexcept {
     case tuning::PitchKind::Cents: return PitchFollow::Reference;
     case tuning::PitchKind::Ratio:
       return p.anchorKind() == tuning::AnchorKind::Reference ? PitchFollow::Reference : PitchFollow::Static;
+    case tuning::PitchKind::Key:  // VP.1: as its key's entry in the note input map (ClipResolver)
+      return PitchFollow::Static;
   }
   return PitchFollow::Static;
 }
@@ -58,7 +61,9 @@ public:
     int32_t degree = 0, equave = 0;
   };
 
-  ClipResolver(const NoteClip& clip, const tuning::Tuning& t, bool signal) : clip_(clip), t_(t), signal_(signal) {
+  // `keys`: VP.1, a Midi clip's key → pitch map (the track's note input in the clip's tuning); null for an Hz clip.
+  ClipResolver(const NoteClip& clip, const tuning::Tuning& t, bool signal, const InputPitchMap* keys)
+      : clip_(clip), t_(t), signal_(signal), keys_(keys) {
     notes_.reserve(clip.notes.size());
     for (const Note& n : clip.notes) notes_.push_back(&n);
     byId_.reserve(notes_.size());
@@ -135,6 +140,18 @@ private:
           }
         }
         break;
+      case tuning::PitchKind::Key: {  // VP.1: the key's pitch as the same key played live, detuned by its offset
+        const InputPitch* k = keys_ != nullptr ? &keys_->at(static_cast<uint8_t>(p.key())) : nullptr;
+        if (k == nullptr || !k->mapped) {
+          resolvable = false;
+          break;
+        }
+        rc.keyHz = k->hz;
+        r.follow = k->follow;
+        r.degree = k->degree;
+        r.equave = k->equave;
+        break;
+      }
     }
     if (resolvable) r.hz = playableHz(p, t_, rc);
     if (r.hz && !warpOf_.empty() && warpOf_[i] >= 0) applyWarp(i, r);
@@ -160,7 +177,7 @@ private:
   // T7.16a, a group Back to Tuning is written throughout, its anchor too when it has a written identity). Group ticks
   // count from the anchor's start. One lookup per anchor, one pass over the notes; nothing for a clip without warps.
   void findWarped() {
-    if (!clip_.written) return;
+    if (!clip_.written || clip_.mode == NoteClipMode::Midi) return;  // VP.1: a Midi clip's groups wait for Hz
     struct G {
       uint32_t anchor;
       const JiGroup* group;
@@ -283,6 +300,7 @@ private:
   const NoteClip& clip_;
   const tuning::Tuning& t_;
   bool signal_;
+  const InputPitchMap* keys_;
   std::vector<const Note*> notes_;
   std::vector<std::pair<uint32_t, uint32_t>> byId_;  // (note id, index), sorted
   static constexpr int kNoHit = 1 << 20;
@@ -346,6 +364,7 @@ std::optional<double> keyDegreeOf(const tuning::PitchId& p, double hz, const tun
 NotePitch resolvePitch(const tuning::PitchId& p, const tuning::Tuning& t, TuningId signal) {
   NotePitch np;
   if (p.kind() == tuning::PitchKind::Ratio && p.anchorKind() != tuning::AnchorKind::Reference) return np;  // needs anchors
+  if (p.kind() == tuning::PitchKind::Key) return np;  // VP.1: needs its track's note input map (ClipResolver)
   np.hz = playableHz(p, t, {});
   if (!np.hz) return np;
   np.follow = signal.valid() ? ownFollow(p) : PitchFollow::Static;
@@ -413,7 +432,27 @@ bool hasTuningSignal(const TuningDef& def) noexcept {
 
 namespace {
 
-using BuiltTunings = std::unordered_map<const TuningDef*, std::optional<tuning::Tuning>>;  // clips share their tuning
+// Clips share their tuning, and (VP.1) Midi clips in one tuning share their key map.
+struct BuiltTunings {
+  std::unordered_map<const TuningDef*, std::optional<tuning::Tuning>> tunings;
+  std::unordered_map<const TuningDef*, InputPitchMapPtr> keys;
+};
+
+// VP.1: the key map a Midi clip of the track at `path` resolves its Key notes through — the track's NoteInput in the
+// clip's effective tuning, its static Hz resolved in `t` (what the clip's other identities resolve in) — built once
+// per tuning per resolve; null if it does not build (then every Key note is unresolved).
+const InputPitchMap* keyMapFor(const Project& p, const TrackPath& path, const NoteClip& clip, const EffectiveTuning& eff,
+                               const tuning::Tuning& t, BuiltTunings& built) {
+  auto it = built.keys.find(eff.def);
+  if (it == built.keys.end()) {
+    const Track& track = trackAt(p, path);
+    // Non-owning: the map lives only for this resolve, `t` outlives it.
+    const std::shared_ptr<const tuning::Tuning> play(std::shared_ptr<const tuning::Tuning>{}, &t);
+    Result<InputPitchMapPtr> m = buildInputPitchMap(p, track.id, track.noteInput, play, &clip);
+    it = built.keys.emplace(eff.def, m ? std::move(m.value()) : nullptr).first;
+  }
+  return it->second.get();
+}
 
 // One note clip of the track at `path`, resolved in its effective tuning (resolveTrackPitches' per-clip work).
 ClipPitches resolveClip(const Project& p, const TrackPath& path, const NoteClip& clip, const ResolveOptions& options,
@@ -426,15 +465,17 @@ ClipPitches resolveClip(const Project& p, const TrackPath& path, const NoteClip&
   const tuning::Tuning* t = nullptr;
   if (signal && options.signalTuning) t = options.signalTuning(cp.tuning.main, *cp.tuning.def);
   if (!t && cp.tuning.def) {
-    auto it = built.find(cp.tuning.def);
-    if (it == built.end()) {
+    auto it = built.tunings.find(cp.tuning.def);
+    if (it == built.tunings.end()) {
       Result<tuning::Tuning> b = buildTuning(*cp.tuning.def);
-      it = built.emplace(cp.tuning.def, b.ok() ? std::optional<tuning::Tuning>(std::move(b.value())) : std::nullopt).first;
+      it = built.tunings.emplace(cp.tuning.def, b.ok() ? std::optional<tuning::Tuning>(std::move(b.value())) : std::nullopt).first;
     }
     if (it->second) t = &*it->second;
   }
   if (t) {
-    ClipResolver r(clip, *t, signal);
+    // VP.1: only a Midi clip builds a key map; an Hz clip's resolution is unchanged.
+    const InputPitchMap* keys = clip.mode == NoteClipMode::Midi ? keyMapFor(p, path, clip, cp.tuning, *t, built) : nullptr;
+    ClipResolver r(clip, *t, signal, keys);
     for (uint32_t i = 0; i < r.size(); ++i) {
       const ClipResolver::Resolved v = r.get(i);
       NotePitch np;
@@ -444,7 +485,14 @@ ClipPitches resolveClip(const Project& p, const TrackPath& path, const NoteClip&
       if (v.follow != PitchFollow::Static) np.signal = cp.tuning.main;
       np.degree = v.degree;
       np.equave = v.equave;
-      if (v.hz) np.keyDegree = keyDegreeOf(r.note(i).pitch, *v.hz, *t);
+      if (v.hz) {
+        const tuning::PitchId& id = r.note(i).pitch;
+        // VP.1: an undetuned key has its entry's absolute degree (exact for a Keys-input degree).
+        const float kd = keys != nullptr && id.kind() == tuning::PitchKind::Key && id.keyOffsetCents() == 0.0f
+                             ? keys->at(static_cast<uint8_t>(id.key())).noteDegree
+                             : std::numeric_limits<float>::quiet_NaN();
+        np.keyDegree = !std::isnan(kd) ? std::optional<double>(kd) : keyDegreeOf(id, *v.hz, *t);
+      }
       cp.notes.push_back(np);
     }
     cp.warped = r.takeWarped();

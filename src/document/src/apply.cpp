@@ -582,7 +582,14 @@ Res apply_(const Snapshot& s, const SetNoteInput& c, ChangeSet& cs) {
   if (!loc) return std::move(loc).error();
   if (loc->track->kind != TrackKind::Midi) return invalid("only MIDI tracks take note input");
   if (loc->track->noteInput == c.input) return s;
-  return editTrack(s, loc->path, cs, kChangeMeta, [&](Track& t) { t.noteInput = c.input; return ok(); });
+  // VP.1: a track with a MIDI clip (main or take lane) plays its keys through the note input: a Sequence change.
+  bool keyed = false;
+  auto scan = [&](const std::vector<ClipSlot>& clips) {
+    for (const ClipSlot& slot : clips) keyed = keyed || (slot.clip && slot.clip->mode == NoteClipMode::Midi);
+  };
+  scan(loc->track->clips);
+  for (const TakeLanePtr& lane : loc->track->takes) scan(lane->clips);
+  return editTrack(s, loc->path, cs, keyed ? kChangeSequence : kChangeMeta, [&](Track& t) { t.noteInput = c.input; return ok(); });
 }
 
 Res apply_(const Snapshot& s, const SetPunch& c, ChangeSet& cs) {
@@ -1246,6 +1253,7 @@ Res apply_(const Snapshot& s, const AddNotes& c, ChangeSet& cs) {
   Res r = editClip(s, c.clip, cs, kChangeSequence, [&](const NoteClip& old) -> Result<ClipPtr> {
     for (const Note& n : c.notes) {
       if (old.notes.find(keyOf(n))) return invalid("note already in the clip");
+      PQ_DOC_TRY(checkNoteInMode(n, old.mode));  // VP.1
     }
     return clipWith(old, old.notes.withInserted(c.notes));
   });
@@ -1268,7 +1276,7 @@ Res apply_(const Snapshot& s, const RemoveNotes& c, ChangeSet& cs) {
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     NoteClip n = withNotes(old, old.notes.withRemoved(keys));
     std::vector<NoteId> gone;
-    if (old.curves || old.groups || old.written) {
+    if (old.curves || old.groups || old.written || old.converted) {
       gone.reserve(keys.size());
       for (const NoteKey& k : keys) gone.push_back(k.id);
       std::sort(gone.begin(), gone.end());
@@ -1286,6 +1294,12 @@ Res apply_(const Snapshot& s, const RemoveNotes& c, ChangeSet& cs) {
       for (const NoteWritten& w : *old.written)
         if (!isGone(w.note)) kept.push_back(w);
       n.written = kept.empty() ? nullptr : std::make_shared<const NoteWrittenList>(std::move(kept));
+    }
+    if (old.converted && std::ranges::any_of(*old.converted, [&](const NoteConverted& w) { return isGone(w.note); })) {
+      NoteConvertedList kept;  // VP.1
+      for (const NoteConverted& w : *old.converted)
+        if (!isGone(w.note)) kept.push_back(w);
+      n.converted = kept.empty() ? nullptr : std::make_shared<const NoteConvertedList>(std::move(kept));
     }
     if (old.curves) {
       // A removed note's curves go with it; T7.11a: so does every bend to or from it (NoteBend: a bend never
@@ -1330,6 +1344,7 @@ Res editNotes(const Snapshot& s, const ClipRef& clip, std::span<const NoteKey> n
       if (*m == *n) continue;
       if (m->id != n->id) return invalid("a note's id cannot change");
       PQ_DOC_TRY(validateNote(*m));
+      PQ_DOC_TRY(checkNoteInMode(*m, old.mode));  // VP.1
       rem.push_back(keyOf(*n));
       ins.push_back(*m);
     }
@@ -1383,6 +1398,51 @@ Res apply_(const Snapshot& s, const SetNoteProperty& c, ChangeSet& cs) {
     }
     return m;
   });
+}
+
+// VP.1: the mode, the converted notes and the converted table in one step.
+Res apply_(const Snapshot& s, const SetClipMode& c, ChangeSet& cs) {
+  std::vector<NoteId> changed;
+  Res r = editClip(s, c.clip, cs, kChangeSequence, [&](const NoteClip& old) -> Result<ClipPtr> {
+    std::vector<NoteKey> rem;
+    std::vector<Note> ins;
+    rem.reserve(c.updates.size());
+    ins.reserve(c.updates.size());
+    for (const NoteUpdate& u : c.updates) {
+      const Note* n = old.notes.locate(u.key);
+      if (!n) return notFound("note not found");
+      if (u.note.id != n->id) return invalid("a note's id cannot change");
+      if (u.note == *n) continue;
+      PQ_DOC_TRY(validateNote(u.note));
+      rem.push_back(keyOf(*n));
+      ins.push_back(u.note);
+    }
+    std::vector<NoteKey> sorted = rem;
+    std::sort(sorted.begin(), sorted.end());
+    if (std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end()) return invalid("a note is listed twice");
+    NoteConvertedList list = c.converted;
+    std::sort(list.begin(), list.end(), [](const NoteConverted& a, const NoteConverted& b) { return a.note < b.note; });
+    for (size_t i = 1; i < list.size(); ++i)
+      if (list[i - 1].note == list[i].note) return invalid("two converted identities for one note");
+    if (old.mode == c.mode && rem.empty() && std::ranges::equal(list, notesConvertedOf(old))) return ClipPtr{};
+    NoteClip n = withNotes(old, rem.empty() ? old.notes : old.notes.edited(rem, ins));
+    n.mode = c.mode;
+    n.converted = list.empty() ? nullptr : std::make_shared<const NoteConvertedList>(std::move(list));
+    PQ_DOC_TRY(checkClipMode(n));  // every note fits the new mode; the table only in Midi, valid
+    if (n.converted) {
+      std::vector<NoteId> need;
+      need.reserve(n.converted->size());
+      for (const NoteConverted& w : *n.converted) need.push_back(w.note);  // sorted, unique
+      size_t found = 0;
+      for (const Note& x : n.notes) found += std::binary_search(need.begin(), need.end(), x.id) ? 1 : 0;
+      if (found != need.size()) return notFound("a converted identity's note is not in the clip");
+    }
+    for (const Note& x : ins) changed.push_back(x.id);
+    return ClipPtr(std::make_shared<const NoteClip>(std::move(n)));
+  });
+  if (r && *r != s)
+    for (const NoteId id : changed) cs.notes.push_back(id);
+  return r;
 }
 
 // ---- JI groups, written identities and note curves (T7.13) ---------------------------------------------------------
@@ -2753,7 +2813,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Clip Colour", "Clip Signature", "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
     "Delete Sample", "Edit Sample",
     "Add Notes", "Delete Notes", "Edit Notes", "Move Note", "Resize Note", "Note Property",
-    "JI Groups", "Written Pitches", "Note Curve", "Note Curves",
+    "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode",
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",

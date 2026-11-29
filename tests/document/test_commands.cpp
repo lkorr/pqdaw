@@ -433,6 +433,23 @@ std::vector<Case> cases() {
                  REQUIRE(findNoteCurves(f.clip(f.lead, f.clipA), f.notesA[5].id) != nullptr);
                  CHECK(findNoteCurves(f.clip(f.lead, f.clipA), f.notesA[5].id)->bendIn.other == f.notesA[4].id);
                }});
+  c.push_back({"SetClipMode", [](Fixture& f) -> Command {  // VP.1: mode, keys and their records in one step
+                 SetClipMode m{{f.lead, f.clipB}, NoteClipMode::Midi, {}, {}};
+                 for (const Note& n : f.clip(f.lead, f.clipB).notes) {
+                   Note k = n;
+                   k.pitch = pq::tuning::PitchId::fromKey(60 + n.pitch.degree());
+                   m.updates.push_back(NoteUpdate{keyOf(n), k});
+                   m.converted.push_back(NoteConverted{n.id, n.pitch, k.pitch});
+                 }
+                 return m;
+               }, Q, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.notes.size() == 3);
+                 CHECK(contains(cs.clips, f.clipB));
+                 const NoteClip& c = f.clip(f.lead, f.clipB);
+                 CHECK(c.mode == NoteClipMode::Midi);
+                 REQUIRE(c.converted);
+                 CHECK(c.converted->size() == 3);
+               }});
   // ---- automation
   c.push_back({"AddAutomationLane", [](Fixture& f) -> Command {
                  AutomationLane l;

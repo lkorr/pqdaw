@@ -68,6 +68,10 @@ Status validateNote(const Note& n) {
       break;
     case tuning::PitchKind::Degree:
       break;
+    case tuning::PitchKind::Key:  // VP.1
+      if (n.pitch.key() < 0 || n.pitch.key() > tuning::kMaxPitchKey) return invalid("a key pitch must be a MIDI key (0 to 127)");
+      if (!(std::fabs(n.pitch.keyOffsetCents()) <= kMaxKeyOffsetCents)) return invalid("a key's detune is out of range");
+      break;
   }
   return Ok{};
 }

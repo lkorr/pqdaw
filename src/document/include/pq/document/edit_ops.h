@@ -129,6 +129,7 @@ struct CapturedClip {
   bool loop = false;
   std::vector<Note> notes;
   std::string name;  // MF.2: the clip's name (empty: none)
+  NoteClipMode mode = NoteClipMode::Hz;  // VP.1: the clip's mode (its notes must fit it)
 };
 EditResult captureClip(const Project& p, IdSource& ids, std::span<const CapturedClip> clips,
                        std::optional<double> bpm = std::nullopt);
@@ -368,7 +369,9 @@ struct JiSource {
 // matched by the `id` each given note still carries (any order; the id is otherwise ignored): the new note gets a copy.
 // T7.13 `ji` (a paste): a given note anchored to another GIVEN note (by the ids they carry) is anchored to its copy; a
 // source group whose anchor and at least one member are among the given notes is copied (fresh id, same index and
-// warps; Edit::jiGroups), and a copied member keeps its written identity.
+// warps; Edit::jiGroups), and a copied member keeps its written identity. VP.1: a note that does not fit the clip's mode
+// (a paste from a clip of the other mode, a degree drawn in a MIDI clip) is converted to it first (clip_mode.h
+// notesForClip: into a MIDI clip the nearest key + residual, out of one the key's identity).
 EditResult addNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<const Note> notes,
                     std::span<const NoteCurves> curves = {}, const JiSource& ji = {});
 EditResult deleteNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes);
@@ -408,6 +411,7 @@ struct PitchStepContext {
 //            equave within 0.001 ¢ of a ratio p/q with p, q ≤ 64 uses that ratio; otherwise fails).
 //            A member of a JI group (anchored to its anchor; ctx.groups): F = the group's fundamental, so Up / Down is
 //            the next / previous harmonic of the group (4:5:6, Up on the 6 → 7).
+//   Key      (VP.1, a Midi clip) Grid: ±1 key; Equave: ±12 keys; the detune kept; fails outside 0 … 127.
 std::optional<tuning::PitchId> stepPitch(const tuning::PitchId& pitch, int32_t steps, StepUnit unit,
                                          const PitchStepContext& ctx);
 
@@ -458,6 +462,10 @@ EditResult duplicateNotes(const Project& p, IdSource& ids, ClipRef clip, std::sp
 // pitch, reference-anchored, so Degree → Ratio → Degree returns the same degree. Notes anchored to other notes (the
 // members of JI groups: ops::removeJiGroup / untuneJiGroup detach them) are left alone. Curves stay (ids do not change).
 EditResult convertNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes, tuning::PitchKind to);
+// VP.1 (model.h "MIDI clip mode"): switches a note clip between Hz and MIDI, one undo step (SetClipMode; nothing when
+// it already is in `to`): clip_mode.h clipInMode — Hz → MIDI the nearest key + residual, the originals kept; MIDI → Hz
+// the originals back for untouched notes. `clamped` (optional): the notes put on an edge key (for the status line).
+EditResult convertClipMode(const Project& p, ClipRef clip, NoteClipMode to, uint32_t* clamped = nullptr);
 // Sets every note's pitch identity to `pitch` (a type-in, T3.19). A Ratio must be positive. A note whose pitch changes
 // loses its written identity (T7.13).
 EditResult setNotesPitch(const Project& p, ClipRef clip, std::span<const NoteKey> notes, const tuning::PitchId& pitch);

@@ -104,6 +104,54 @@ InputPitch InputPitchMap::atHz(double hz, double snapCents) const {
   return hzPitch(hz);  // its id is set even when it resolves to nothing (resolvedIn)
 }
 
+std::optional<KeyPitch> InputPitchMap::nearestKey(double hz) const {
+  if (!(hz > 0.0) || !std::isfinite(hz) || mappedKeys_.empty()) return std::nullopt;
+  auto cents = [&](uint8_t k) { return 1200.0 * std::log2(hz / keys_[k].hz); };
+  uint8_t best = mappedKeys_.front();
+  if (rising_) {
+    // The first mapped key at or above hz, and the one below it.
+    const auto it = std::lower_bound(mappedKeys_.begin(), mappedKeys_.end(), hz,
+                                     [&](uint8_t k, double h) { return keys_[k].hz < h; });
+    if (it == mappedKeys_.end()) best = mappedKeys_.back();
+    else if (it == mappedKeys_.begin()) best = *it;
+    else best = std::fabs(cents(*(it - 1))) <= std::fabs(cents(*it)) ? *(it - 1) : *it;
+  } else {
+    double d = std::fabs(cents(best));
+    for (const uint8_t k : mappedKeys_)
+      if (const double c = std::fabs(cents(k)); c < d) {
+        d = c;
+        best = k;
+      }
+  }
+  KeyPitch out;
+  out.key = best;
+  double off = cents(best);
+  if (!std::isfinite(off)) return std::nullopt;
+  double lo = keys_[mappedKeys_.front()].hz, hi = lo;
+  for (const uint8_t k : {mappedKeys_.front(), mappedKeys_.back()}) {
+    lo = std::min(lo, keys_[k].hz);
+    hi = std::max(hi, keys_[k].hz);
+  }
+  out.clamped = rising_ ? (hz < lo || hz > hi) : std::fabs(off) > 600.0;
+  if (std::fabs(off) > kMaxKeyOffsetCents) {
+    off = std::copysign(static_cast<double>(kMaxKeyOffsetCents), off);
+    out.clamped = true;
+  }
+  out.offsetCents = static_cast<float>(off);
+  return out;
+}
+
+tuning::PitchId InputPitchMap::keyIdentity(int32_t key, float offsetCents) const {
+  const InputPitch& k = at(static_cast<uint8_t>(std::clamp(key, 0, 127)));
+  const double detune = std::exp2(static_cast<double>(offsetCents) / 1200.0);
+  if (!k.mapped) return freezeHz(twelveTetHz(static_cast<double>(key)) * detune, referenceHz_);
+  if (offsetCents == 0.0f) return k.id;
+  if (k.id.kind() == tuning::PitchKind::Cents) return tuning::PitchId::fromCents(k.id.cents() + static_cast<double>(offsetCents));
+  // A detuned degree: its pitch, frozen (a Degree has no detune). The degree's Hz in the document's tuning.
+  const InputPitch d = resolvedIn(*tuning_, k.id);
+  return freezeHz((d.mapped ? d.hz : k.hz) * detune, referenceHz_);
+}
+
 Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track, const NoteInput& input,
                                             std::shared_ptr<const tuning::Tuning> signalTuning, const NoteClip* clip) {
   const std::optional<TrackPath> path = findTrack(p, track);
@@ -139,6 +187,10 @@ Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track, con
       case InputKeyMap::TwelveTetHz:
         out = map->twelveTet(key, 0.0);
         break;
+    }
+    if (out.mapped) {  // VP.1: nearestKey's index
+      if (!map->mappedKeys_.empty() && !(map->keys_[map->mappedKeys_.back()].hz < out.hz)) map->rising_ = false;
+      map->mappedKeys_.push_back(static_cast<uint8_t>(k));
     }
   }
   return InputPitchMapPtr(std::move(map));
