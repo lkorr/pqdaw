@@ -29,6 +29,7 @@
 // a handful of rounds. Not RT code.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -126,6 +127,33 @@ uint32_t laneMaskOff(const Device& d) noexcept;
 constexpr uint32_t laneMaskOn(uint32_t off, uint32_t lanes) noexcept {
   return lanes >= kMaxMaskLanes ? off : off & ((uint32_t{1} << lanes) - 1u);
 }
+
+// ---- Lane tabs (FD.10; docs/plans/FD.md "FD.10"; lower.h "Lane tabs"; edit_ops.h "FD.10") --------------------------
+// A control of a module on a lane cable is one value — "All" — plus optional PER-LANE OVERRIDES: a value block (the
+// controls of every module are value blocks) stores lane i's own knob position as the param kValueParam + "__l" + i
+// ("value__l3"; laneParamName) beside its `value`, in Device::params like any param (saved, pasted, undone with it). No
+// override: the lane follows All. Only a value block's `value` has lanes, and only lanes below kMaxLaneTabs; a lane at
+// or above the cable's N is ignored by the lowering (ops::setLaneCount drops those when N shrinks). Whether a block
+// has lanes at all is decided by its MODULE: the block itself, or the innermost group holding it, on a lane cable
+// (LaneWidths::on) — laneTabsWidth.
+inline constexpr std::string_view kLaneParamSeparator = "__l";
+inline constexpr uint32_t kMaxLaneTabs = 16;
+// "value__l3" for ("value", 3).
+std::string laneParamName(std::string_view param, uint32_t lane);
+// Whether `name` is a lane override's param (then `base` and `lane` are its parts; lane < kMaxLaneTabs).
+bool parseLaneParam(std::string_view name, std::string_view& base, uint32_t& lane) noexcept;
+// `name` without a lane suffix (itself when it has none).
+std::string_view laneParamBase(std::string_view name) noexcept;
+// The lanes of `d` that have an override (bit i: lane i), any param.
+uint32_t laneOverrideMask(const Device& d) noexcept;
+// The lane count N the controls of block `d` (on track list `list`, its own track's blocks) have tabs for: the N of
+// `d` itself when it is on a lane cable (widths.on), else of the innermost group holding it that is; 0: none.
+uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<std::shared_ptr<const Device>>& list, const Device& d);
+// The value blocks whose controls belong to module `module` (lane tabs): the module itself when it is a value block,
+// else every value block inside it at any depth; in list order. Empty: not found.
+std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module);
+// The lanes (bit i: lane i) for which some control of `module` has an override (the dots' "has overrides" mark).
+uint32_t moduleLaneOverrides(const Project& p, DeviceId module);
 
 // FD.5 (Q?-FD.3-c): where a width refusal INSIDE a module is shown. The compiler cuts the cable on which two lane counts
 // meet; when that cable lies inside a group (both its ends are the group's blocks) the user sees nothing on the closed

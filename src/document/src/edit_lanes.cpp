@@ -1,6 +1,7 @@
 // FD.2: the lane modules' N (pq/document/edit_ops.h "FD.2"; pq/document/modules.h "lane cables"). FD.3: the Spread's
 // shape, seed and N (edit_ops.h "FD.3"). FD.4: the Matrix's N and stage count (edit_ops.h "FD.4").
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "edit_common.h"
 #include "edit_paths.h"
 #include "pq/document/lanes.h"
+#include "pq/document/lower.h"
 #include "pq/document/modules.h"
 
 namespace pq::doc::ops {
@@ -203,6 +205,70 @@ EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off) {
   return out;
 }
 
+// ---- FD.10: lane tabs (edit_ops.h "FD.10"; lanes.h "Lane tabs") ------------------------------------------------------
+
+EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::optional<double> position) {
+  const Device* d = findDevice(p, block).device;
+  if (d == nullptr) return notFound("device not found");
+  if (!isValueDevice(*d)) return invalid("only a value block's control has lane overrides");
+  if (lane >= kMaxLaneTabs) return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  if (position && lowersAsLiteral(p, *d))
+    return invalid("'" + (d->name.empty() ? std::string("this control") : d->name) +
+                   "' chooses what the module does: it is the same on every lane");
+  if (position) position = std::clamp(*position, 0.0, 1.0);
+  Edit out = makeEdit(position ? "Lane Value" : "Reset Lane Value");
+  out.devices.push_back(block);
+  Steps k(p);
+  const std::string name = laneParamName(kValueParam, lane);
+  const DeviceValue* now = d->param(name);
+  if ((now == nullptr) != !position || (now != nullptr && position && now->value != *position))
+    PQ_DOC_TRY(k.add(SetDeviceParam{block, name, position}));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+namespace {
+// Removes the overrides of `module`'s controls for which `drop(lane)` holds; `all` (optional): sets each control that
+// had any override to All := that position first (copyLaneToAll).
+EditResult dropLanes(const Project& p, DeviceId module, const char* label, const std::function<bool(uint32_t)>& drop,
+                     std::optional<uint32_t> copyFrom) {
+  if (findDevice(p, module).device == nullptr) return notFound("device not found");
+  Edit out = makeEdit(label);
+  Steps k(p);
+  for (const Device* d : laneTabBlocks(p, module)) {
+    const uint32_t mask = laneOverrideMask(*d);
+    if (mask == 0) continue;
+    if (copyFrom) {
+      const DeviceValue* lv = d->param(laneParamName(kValueParam, *copyFrom));
+      const DeviceValue* all = d->param(kValueParam);
+      if (lv != nullptr && (all == nullptr || all->value != lv->value))
+        PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::string(kValueParam), lv->value}));
+    }
+    std::vector<std::string> names;
+    for (const DeviceValue& v : d->params) {
+      std::string_view base;
+      uint32_t lane = 0;
+      if (parseLaneParam(v.name, base, lane) && drop(lane)) names.push_back(v.name);
+    }
+    for (std::string& n : names) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
+    out.devices.push_back(d->id);
+  }
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+}  // namespace
+
+EditResult resetLane(const Project& p, DeviceId module, uint32_t lane) {
+  return dropLanes(p, module, "Reset Lane", [lane](uint32_t l) { return l == lane; }, std::nullopt);
+}
+EditResult copyLaneToAll(const Project& p, DeviceId module, uint32_t lane) {
+  if (lane >= kMaxLaneTabs) return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  return dropLanes(p, module, "Copy Lane to All", [](uint32_t) { return true; }, lane);
+}
+EditResult resetAllLanes(const Project& p, DeviceId module) {
+  return dropLanes(p, module, "Reset All Lanes", [](uint32_t) { return true; }, std::nullopt);
+}
+
 EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const ReverbChange& change) {
   const std::optional<ReverbInfo> info = reverbInfo(p, reverb);
   if (!info) return invalid("not a Reverb");
@@ -336,6 +402,29 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
     if (!one) return one.error();
     PQ_DOC_TRY(k.add(one));
     out.devices.insert(out.devices.end(), one->devices.begin(), one->devices.end());
+  }
+  // FD.10 (lanes.h "Lane tabs"): the controls whose module's N changed keep the overrides of the lanes that stay; the
+  // others go (new lanes follow All). Only when some control has overrides (two width estimates otherwise not made).
+  std::vector<const Device*> laned;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices)
+      if (isValueDevice(*d) && laneOverrideMask(*d) != 0) laned.push_back(d.get());
+  });
+  if (!laned.empty()) {
+    const LaneWidths before = laneWidths(p), after = laneWidths(k.doc());
+    for (const Device* d : laned) {
+      const DeviceLoc l0 = findDevice(p, d->id), l1 = findDevice(k.doc(), d->id);
+      if (l1.device == nullptr) continue;
+      const uint32_t n0 = laneTabsWidth(before, l0.list(), *l0.device), n1 = laneTabsWidth(after, l1.list(), *l1.device);
+      if (n0 == 0 || n0 == n1) continue;
+      std::vector<std::string> gone;  // (named first: each step replaces k.doc())
+      for (const DeviceValue& v : l1.device->params) {
+        std::string_view base;
+        uint32_t lane = 0;
+        if (parseLaneParam(v.name, base, lane) && lane >= lanes) gone.push_back(v.name);
+      }
+      for (std::string& n : gone) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
+    }
   }
   batchOf(out).commands = std::move(k.commands);
   return out;

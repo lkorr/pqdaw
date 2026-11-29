@@ -96,6 +96,81 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable) {
          ": give both the same lane count (the N chip)";
 }
 
+// ---- FD.10: lane tabs ---------------------------------------------------------------------------------------------
+
+std::string laneParamName(std::string_view param, uint32_t lane) {
+  std::string s(param);
+  s += kLaneParamSeparator;
+  s += std::to_string(lane);
+  return s;
+}
+
+bool parseLaneParam(std::string_view name, std::string_view& base, uint32_t& lane) noexcept {
+  const size_t at = name.rfind(kLaneParamSeparator);
+  if (at == std::string_view::npos || at == 0) return false;
+  const std::string_view digits = name.substr(at + kLaneParamSeparator.size());
+  if (digits.empty() || digits.size() > 2 || (digits.size() == 2 && digits[0] == '0')) return false;
+  uint32_t v = 0;
+  for (const char c : digits) {
+    if (c < '0' || c > '9') return false;
+    v = v * 10 + static_cast<uint32_t>(c - '0');
+  }
+  if (v >= kMaxLaneTabs) return false;
+  base = name.substr(0, at);
+  lane = v;
+  return true;
+}
+
+std::string_view laneParamBase(std::string_view name) noexcept {
+  std::string_view base;
+  uint32_t lane = 0;
+  return parseLaneParam(name, base, lane) ? base : name;
+}
+
+uint32_t laneOverrideMask(const Device& d) noexcept {
+  uint32_t m = 0;
+  for (const DeviceValue& v : d.params) {
+    std::string_view base;
+    uint32_t lane = 0;
+    if (parseLaneParam(v.name, base, lane)) m |= uint32_t{1} << lane;
+  }
+  return m;
+}
+
+uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<DevicePtr>& list, const Device& d) {
+  if (widths.on.empty()) return 0;
+  const Device* at = &d;
+  for (uint32_t depth = 0; at != nullptr && depth <= kMaxGroupDepth; ++depth) {
+    if (const uint16_t n = widths.onOf(at->id); n != 0) return n;
+    if (!at->group.valid()) return 0;
+    const DeviceId g = at->group;
+    at = nullptr;
+    for (const DevicePtr& x : list)
+      if (x->id == g) {
+        at = x.get();
+        break;
+      }
+  }
+  return 0;
+}
+
+std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module) {
+  const DeviceLoc l = findDevice(p, module);
+  if (l.device == nullptr) return {};
+  if (isValueDevice(*l.device)) return {l.device};
+  std::vector<const Device*> out;
+  if (!isGroupDevice(*l.device)) return out;
+  for (const Device* d : groupMembersDeep(l.list(), module))
+    if (isValueDevice(*d)) out.push_back(d);
+  return out;
+}
+
+uint32_t moduleLaneOverrides(const Project& p, DeviceId module) {
+  uint32_t m = 0;
+  for (const Device* d : laneTabBlocks(p, module)) m |= laneOverrideMask(*d);
+  return m;
+}
+
 std::vector<WireId> laneBlameOuter(const Project& p, const LaneWidths& widths, WireId inner) {
   std::vector<WireId> found;
   const uint16_t width = widths.of(inner);
