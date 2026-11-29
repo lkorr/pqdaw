@@ -1,14 +1,19 @@
-// FD.10 (docs/plans/FD.md "FD.10"; project_patch_view.h "LANE DOTS"; ViewContext::laneTab): LANE TABS by real window
-// events (the test driver's pointer and key events through the tree to the project patch canvas), at three zoom levels:
-//   - a click on a dot selects that lane's tab (view state: no undo step), a click on it again, Esc, or a press on empty
-//     canvas goes back to All; a click on another dot moves the tab
+// FD.10 / FD.11 (docs/plans/FD.md "FD.11"; project_patch_view.h "LANE TABS"; ViewContext::laneTab): LANE TABS by real
+// window events (the test driver's pointer and key events through the tree to the project patch canvas), at three zoom
+// levels:
+//   - a click on a lane tab shows that lane's page (view state: no undo step; again: it stays), the All tab, Esc or a
+//     press on empty canvas the master page; a click on another tab moves the page; a page flip animates only while
+//     it runs
 //   - a double-click switches the lane on / off (one undo step each) and leaves the tab as it was before it
-//   - with a lane selected a drag on the VCA's dial edits only that lane (an override: one undo step; All and the other
-//     lanes unchanged; the face shows the lane); back on All the face shows All again
-//   - the dot's menu: Reset Lane, Copy Lane to All, Reset All Lanes (one undo step each; disabled without overrides)
+//   - with a lane selected a drag on the VCA's dial edits only that lane (its offset from All: one undo step; All and
+//     the other lanes unchanged; the face shows the lane); on All a drag edits All and every lane moves with it (the
+//     offsets stay); the face shows All, the knob the lanes that differ as ticks (PanelTarget::laneTicks)
+//   - the tab's menu: Reset Lane, Copy Lane to All, Reset All Lanes (one undo step each; disabled without offsets); the
+//     All tab's: Reset All Lanes
 //   - every host's panel target (makeDocPanelTarget: the Device view, panel windows, faces) shows the selected lane of
-//     the module or of a module holding the panel's group, and resets that lane's override
-//   - golden lane-tabs-dots: the three states at a glance (off, selected, has overrides)
+//     the module or of a module holding the panel's group, and resets that lane's offset
+//   - goldens lane-tabs-lane (lane 6's page: lane 2 off, lanes 2, 4 and 6 with their own values) and lane-tabs-all (the
+//     master page of the same module)
 #include <doctest/doctest.h>
 
 #include "lanes_face_fixture.h"
@@ -34,9 +39,9 @@ void cable(Ui& u, doc::DeviceId from, doc::DeviceId to) {
   w.to = to;
   REQUIRE(u.ctx.store().dispatch(doc::AddWire{w}).ok());
 }
-Vec2 dot(const Ui& u, doc::DeviceId g, uint32_t lane) {
+Vec2 tabAt(const Ui& u, doc::DeviceId g, uint32_t lane) {
   Rect r{};
-  REQUIRE(u.view().canvas().laneDotRect(u.pp().nodeOf(g), lane, r));
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(g), lane, r));
   return {(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
 }
 uint32_t offOf(const Ui& u, doc::DeviceId g) { return doc::laneMaskOff(*doc::findDevice(*u.ctx.doc(), g).device); }
@@ -52,6 +57,12 @@ double allOf(const Ui& u, doc::DeviceId block) {
   const doc::DeviceValue* v = doc::findDevice(*u.ctx.doc(), block).device->param(doc::kValueParam);
   return v != nullptr ? v->value : -1.0;
 }
+// FD.11: lane `lane`'s knob position (All + its offset, clamped).
+double posOf(const Ui& u, doc::DeviceId block, uint32_t lane) {
+  const doc::Device& d = *doc::findDevice(*u.ctx.doc(), block).device;
+  return doc::lanePosition(d, lane, allOf(u, block));
+}
+Vec2 allTab(const Ui& u, doc::DeviceId g) { return tabAt(u, g, ProjectCanvas::kAllTab); }
 Menu* openMenu(const Ui& u) {
   for (size_t i = u.shell->overlay().childCount(); i-- > 0;)
     if (auto* m = dynamic_cast<Menu*>(&u.shell->overlay().child(i))) return m;
@@ -110,7 +121,7 @@ struct Rig {
 
 }  // namespace
 
-TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, double-click is on / off, a drag edits only the lane, the menu — three zooms; real dispatch") {
+TEST_CASE("lane tabs: a click shows a lane's page, All / Esc / empty canvas the master page, double-click is on / off, a drag edits only the lane, on All every lane, the menu — three zooms; real dispatch") {
   Rig r;
   Ui& u = r.u;
   REQUIRE(u.node(r.vca).maskLanes == 8);
@@ -121,29 +132,43 @@ TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, d
     // All half way (the drags below have room both ways).
     REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), r.value, std::string(doc::kValueParam), 0.5)->command).ok());
     settle(u);
-    // A click selects lane 4's tab: view state, no undo step, the mask untouched.
+    // A click selects lane 4's tab: view state, no undo step, the mask untouched; the page flips in (frames only while
+    // the flip runs).
     size_t h0 = u.history();
-    u.d.click(dot(u, r.vca, 3));
+    u.d.click(tabAt(u, r.vca, 3));
     settle(u);
     CHECK(tabOf(u, r.vca) == 3u);
     CHECK(u.history() == h0);
     CHECK(offOf(u, r.vca) == 0);
-    // Again: All.
-    u.d.click(dot(u, r.vca, 3));
+    CHECK(u.view().canvas().pageFlipping());
+    u.d.advance(0.25);
+    u.d.step();
+    CHECK_FALSE(u.view().canvas().pageFlipping());
+    // Again: the page stays. The All tab: the master page.
+    u.d.click(tabAt(u, r.vca, 3));
+    settle(u);
+    CHECK(tabOf(u, r.vca) == 3u);
+    u.d.click(allTab(u, r.vca));
     settle(u);
     CHECK_FALSE(u.ctx.laneTab().has_value());
-    // Another dot moves it; Esc: All.
-    u.d.click(dot(u, r.vca, 0));
+    // A double-click on All: still the master page, no mask change.
+    u.d.doubleClick(allTab(u, r.vca));
+    settle(u);
+    CHECK_FALSE(u.ctx.laneTab().has_value());
+    CHECK(offOf(u, r.vca) == 0);
+    CHECK(u.history() == h0);
+    // Another tab moves it; Esc: All.
+    u.d.click(tabAt(u, r.vca, 0));
     settle(u);
     CHECK(tabOf(u, r.vca) == 0u);
-    u.d.click(dot(u, r.vca, 7));
+    u.d.click(tabAt(u, r.vca, 7));
     settle(u);
     CHECK(tabOf(u, r.vca) == 7u);
     u.d.press("Escape");
     settle(u);
     CHECK_FALSE(u.ctx.laneTab().has_value());
     // A press on empty canvas: All.
-    u.d.click(dot(u, r.vca, 5));
+    u.d.click(tabAt(u, r.vca, 5));
     settle(u);
     CHECK(tabOf(u, r.vca) == 5u);
     u.d.click(r.empty());
@@ -152,22 +177,22 @@ TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, d
 
     // A double-click: lane 3 off (one undo step), the tab as before (none); again: on.
     h0 = u.history();
-    u.d.doubleClick(dot(u, r.vca, 2));
+    u.d.doubleClick(tabAt(u, r.vca, 2));
     settle(u);
     CHECK(offOf(u, r.vca) == 0b100u);
     CHECK(u.node(r.vca).lanesOff == 0b100u);
     CHECK(u.history() == h0 + 1);
     CHECK_FALSE(u.ctx.laneTab().has_value());
     // With lane 6 selected, a double-click on lane 3 switches it on and keeps lane 6's tab.
-    u.d.click(dot(u, r.vca, 5));
+    u.d.click(tabAt(u, r.vca, 5));
     settle(u);
-    u.d.doubleClick(dot(u, r.vca, 2));
+    u.d.doubleClick(tabAt(u, r.vca, 2));
     settle(u);
     CHECK(offOf(u, r.vca) == 0);
     CHECK(u.history() == h0 + 2);
     CHECK(tabOf(u, r.vca) == 5u);
-    // A double-click on the selected dot itself: on / off, and still selected.
-    u.d.doubleClick(dot(u, r.vca, 5));
+    // A double-click on the selected tab itself: on / off, and still selected.
+    u.d.doubleClick(tabAt(u, r.vca, 5));
     settle(u);
     CHECK(offOf(u, r.vca) == 0b100000u);
     CHECK(tabOf(u, r.vca) == 5u);
@@ -175,50 +200,62 @@ TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, d
     settle(u);
     CHECK(offOf(u, r.vca) == 0);
 
-    // A drag on the dial with lane 6 selected: lane 6's override (one undo step), All untouched.
+    // A drag on the dial with lane 6 selected: lane 6's offset from All (one undo step), All untouched.
     const double all = allOf(u, r.value);
     h0 = u.history();
     u.d.drag(r.knob(), r.knobBy(-60.0f), 8);
     settle(u);
     CHECK(u.history() == h0 + 1);
     REQUIRE(laneOf(u, r.value, 5) != nullptr);
-    const double lane6 = laneOf(u, r.value, 5)->value;
+    const double lane6 = posOf(u, r.value, 5);
     CHECK(lane6 > all + 0.01);
+    CHECK(laneOf(u, r.value, 5)->value == doctest::Approx(lane6 - all));  // stored: the offset
     CHECK(allOf(u, r.value) == all);
-    CHECK(doc::laneOverrideMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0b100000u);
-    CHECK(u.node(r.vca).laneOverrides == 0b100000u);  // the dot's mark
-    // A second drag moves the same override (one more step); the face shows the lane.
+    CHECK(doc::laneOffsetMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0b100000u);
+    CHECK(u.node(r.vca).laneOffsets == 0b100000u);  // the tab's mark
+    // A second drag moves the same offset (one more step); the face shows the lane.
     u.d.drag(r.knob(), r.knobBy(20.0f), 6);
     settle(u);
     CHECK(u.history() == h0 + 2);
-    CHECK(laneOf(u, r.value, 5)->value < lane6);
+    CHECK(posOf(u, r.value, 5) < lane6);
     CHECK(allOf(u, r.value) == all);
+    const doc::Binding knob = doc::controlBinding(r.value, std::string(doc::kValueParam));
     {
       const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.vca, {});
       CHECK(t->laneShown() == 5u);
-      CHECK(t->position(doc::controlBinding(r.value, std::string(doc::kValueParam))) == laneOf(u, r.value, 5)->value);
+      CHECK(t->position(knob) == posOf(u, r.value, 5));
+      float ticks[16];
+      CHECK(t->laneTicks(knob, ticks, 16) == 0);  // (a lane's page: no ticks)
     }
-    // Back on All (Esc): a drag edits All; lane 6 keeps its override.
+    // Back on All (Esc): a drag edits All, and every lane moves with it — lane 6 keeps its offset, so its position
+    // moves by as much as All's.
     u.d.press("Escape");
     settle(u);
     const double kept = laneOf(u, r.value, 5)->value;
+    const double lane6Before = posOf(u, r.value, 5);
     u.d.drag(r.knob(), r.knobBy(-30.0f), 6);
     settle(u);
-    CHECK(allOf(u, r.value) != all);
+    const double moved = allOf(u, r.value) - all;
+    CHECK(moved > 0.01);
     CHECK(laneOf(u, r.value, 5)->value == kept);
+    CHECK(posOf(u, r.value, 5) == doctest::Approx(std::min(1.0, lane6Before + moved)));
     {
       const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.vca, {});
       CHECK_FALSE(t->laneShown().has_value());
-      CHECK(t->position(doc::controlBinding(r.value, std::string(doc::kValueParam))) == allOf(u, r.value));
+      CHECK(t->position(knob) == allOf(u, r.value));
+      // The master page's knob: lane 6 as a tick where it is.
+      float ticks[16];
+      REQUIRE(t->laneTicks(knob, ticks, 16) == 1);
+      CHECK(ticks[0] == doctest::Approx(posOf(u, r.value, 5)));
     }
 
-    // The menu (a right-click on a dot): lane 2 gets an override too, then Reset Lane on lane 6, Copy Lane to All
+    // The menu (a right-click on a tab): lane 2 gets an offset too, then Reset Lane on lane 6, Copy Lane to All
     // from lane 2, Reset All Lanes — one undo step each.
     REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneParam(*u.ctx.doc(), r.value, 1, 0.9)->command).ok());
     settle(u);
-    CHECK(u.node(r.vca).laneOverrides == 0b100010u);
+    CHECK(u.node(r.vca).laneOffsets == 0b100010u);
     h0 = u.history();
-    u.d.click(dot(u, r.vca, 5), mod::kNone, PointerButton::Right);
+    u.d.click(tabAt(u, r.vca, 5), mod::kNone, PointerButton::Right);
     u.d.step();
     Menu* m = openMenu(u);
     REQUIRE(m != nullptr);
@@ -232,7 +269,7 @@ TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, d
     CHECK(laneOf(u, r.value, 5) == nullptr);
     CHECK(laneOf(u, r.value, 1) != nullptr);
     // Lane 6 has none now: its Reset Lane is off, the others on.
-    u.d.click(dot(u, r.vca, 5), mod::kNone, PointerButton::Right);
+    u.d.click(tabAt(u, r.vca, 5), mod::kNone, PointerButton::Right);
     u.d.step();
     m = openMenu(u);
     REQUIRE(m != nullptr);
@@ -240,33 +277,51 @@ TEST_CASE("lane tabs: click selects a lane, again / Esc / empty canvas is All, d
     choose(u, *m, "Copy Lane to All");  // lane 6 follows All: every lane is All, the overrides go
     settle(u);
     CHECK(u.history() == h0 + 2);
-    CHECK(doc::laneOverrideMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
+    CHECK(doc::laneOffsetMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
     REQUIRE(u.ctx.undo());
     settle(u);
-    u.d.click(dot(u, r.vca, 1), mod::kNone, PointerButton::Right);
+    u.d.click(tabAt(u, r.vca, 1), mod::kNone, PointerButton::Right);
     u.d.step();
     m = openMenu(u);
     REQUIRE(m != nullptr);
     choose(u, *m, "Copy Lane to All");  // lane 2's 0.9 is All now
     settle(u);
-    CHECK(allOf(u, r.value) == 0.9);
-    CHECK(doc::laneOverrideMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
+    CHECK(allOf(u, r.value) == doctest::Approx(0.9));
+    CHECK(doc::laneOffsetMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
     REQUIRE(u.ctx.undo());
     settle(u);
-    u.d.click(dot(u, r.vca, 1), mod::kNone, PointerButton::Right);
+    u.d.click(tabAt(u, r.vca, 1), mod::kNone, PointerButton::Right);
     u.d.step();
     m = openMenu(u);
     REQUIRE(m != nullptr);
     choose(u, *m, "Reset All Lanes");
     settle(u);
-    CHECK(doc::laneOverrideMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
-    CHECK(u.node(r.vca).laneOverrides == 0);
-    u.d.click(dot(u, r.vca, 1), mod::kNone, PointerButton::Right);
+    CHECK(doc::laneOffsetMask(*doc::findDevice(*u.ctx.doc(), r.value).device) == 0);
+    CHECK(u.node(r.vca).laneOffsets == 0);
+    u.d.click(tabAt(u, r.vca, 1), mod::kNone, PointerButton::Right);
     u.d.step();
     m = openMenu(u);
     REQUIRE(m != nullptr);
     CHECK_FALSE(itemOf(*m, "Copy Lane to All")->enabled);
     CHECK_FALSE(itemOf(*m, "Reset All Lanes")->enabled);
+    u.d.press("Escape");
+    settle(u);
+    // The All tab's menu: Reset All Lanes only (one undo step).
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneParam(*u.ctx.doc(), r.value, 6, 0.1)->command).ok());
+    settle(u);
+    h0 = u.history();
+    u.d.click(allTab(u, r.vca), mod::kNone, PointerButton::Right);
+    u.d.step();
+    m = openMenu(u);
+    REQUIRE(m != nullptr);
+    CHECK(itemOf(*m, "Reset Lane") == nullptr);
+    CHECK(itemOf(*m, "Copy Lane to All") == nullptr);
+    REQUIRE(itemOf(*m, "Reset All Lanes") != nullptr);
+    CHECK(itemOf(*m, "Reset All Lanes")->enabled);
+    choose(u, *m, "Reset All Lanes");
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+    CHECK(u.node(r.vca).laneOffsets == 0);
     u.d.press("Escape");
     settle(u);
     u.ctx.setLaneTab(std::nullopt);
@@ -282,26 +337,28 @@ TEST_CASE("lane tabs: every host's panel target follows the module's lane — a 
   REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneParam(*u.ctx.doc(), r.value, 4, 0.2)->command).ok());
   const double all = allOf(u, r.value);
   CHECK(group->position(knob) == all);
+  CHECK(laneOf(u, r.value, 4)->value == 0.2 - all);  // stored: the offset
   const uint64_t rev = group->revision();
   u.ctx.setLaneTab(ViewContext::LaneTab{r.vca, 4});
   CHECK(group->revision() != rev);  // the faces repaint
   CHECK(group->laneShown() == 4u);
   CHECK(block->laneShown() == 4u);  // the knob inside the module
-  CHECK(group->position(knob) == 0.2);
-  CHECK(block->position(knob) == 0.2);
-  // A lane without an override shows All.
+  CHECK(group->position(knob) == doctest::Approx(0.2));
+  CHECK(block->position(knob) == doctest::Approx(0.2));
+  // A lane without an offset shows All.
   u.ctx.setLaneTab(ViewContext::LaneTab{r.vca, 2});
   CHECK(group->position(knob) == all);
   // Another module's tab: not this one's.
   u.ctx.setLaneTab(ViewContext::LaneTab{r.fan, 4});
   CHECK_FALSE(group->laneShown().has_value());
   CHECK(group->position(knob) == all);
-  // An edit through the target on lane 5 makes lane 5's override; its reset removes it (one step each).
+  // An edit through the target on lane 5 makes lane 5's offset; its reset removes it (one step each).
   u.ctx.setLaneTab(ViewContext::LaneTab{r.vca, 4});
   const size_t h0 = u.history();
   group->setOnce(knob, 0.35, "Knob");
   CHECK(u.history() == h0 + 1);
-  CHECK(laneOf(u, r.value, 4)->value == 0.35);
+  CHECK(posOf(u, r.value, 4) == doctest::Approx(0.35));
+  CHECK(group->position(knob) == doctest::Approx(0.35));
   CHECK(allOf(u, r.value) == all);
   group->reset(knob);
   CHECK(u.history() == h0 + 2);
@@ -312,13 +369,15 @@ TEST_CASE("lane tabs: every host's panel target follows the module's lane — a 
   CHECK_FALSE(u.ctx.laneTab().has_value());
 }
 
-TEST_CASE("render: lane-tabs-dots — a VCA on 8 lanes: lane 2 off, lanes 2, 4 and 6 with their own values, lane 6 selected") {
+namespace {
+// A VCA on 8 lanes: lane 2 off, lanes 2, 4 and 6 with their own values; `tab`: the lane shown (none: the master page).
+void renderTabs(std::optional<uint32_t> tab, const char* golden) {
   Rig r;
   Ui& u = r.u;
   REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneMask(*u.ctx.doc(), r.vca, 0b10u)->command).ok());
   for (const uint32_t lane : {1u, 3u, 5u})
     REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneParam(*u.ctx.doc(), r.value, lane, 0.25 + 0.1 * lane)->command).ok());
-  u.ctx.setLaneTab(ViewContext::LaneTab{r.vca, 5});
+  u.ctx.setLaneTab(tab ? std::optional<ViewContext::LaneTab>(ViewContext::LaneTab{r.vca, *tab}) : std::nullopt);
   settle(u);
   {
     const Node& n = u.node(r.fan);
@@ -330,12 +389,22 @@ TEST_CASE("render: lane-tabs-dots — a VCA on 8 lanes: lane 2 off, lanes 2, 4 a
     u.d.tree().layoutNow();
     u.d.step();
   }
-  CHECK(u.node(r.vca).laneOverrides == 0b101010u);
+  CHECK(u.node(r.vca).laneOffsets == 0b101010u);
   const double t0 = u.d.now();
   while (u.d.now() - t0 < 5.0 && (u.view().canvas().cablesMoving() || u.d.tree().needsFrame())) u.d.advance(1.0 / 144.0);
+  CHECK_FALSE(u.view().canvas().pageFlipping());
   REQUIRE(u.d.enableGpu().ok());
   u.d.advance(0.05);
   auto img = u.d.render();
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
-  checkImage("lane-tabs-dots", *img);
+  checkImage(golden, *img);
+}
+}  // namespace
+
+TEST_CASE("render: lane-tabs-lane — a VCA on 8 lanes: lane 2 off, lanes 2, 4 and 6 with their own values, lane 6's page") {
+  renderTabs(5u, "lane-tabs-lane");
+}
+
+TEST_CASE("render: lane-tabs-all — the same VCA on its master page (All): the knob shows the lanes that differ as ticks") {
+  renderTabs(std::nullopt, "lane-tabs-all");
 }

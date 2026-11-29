@@ -149,7 +149,8 @@ public:
     const doc::Device& d = *r.device;
     switch (r.how) {
       case How::Param:
-        if (const doc::DeviceValue* v = laneValue(b, d)) return v->value;  // FD.10: the selected lane's override
+        // FD.11: on a lane's page the lane's own position (All + its offset, clamped: lanes.h "Lane tabs").
+        if (lane_ && lanes(b, d)) return doc::lanePosition(d, *lane_, devices::storedPosition(r.param, d));
         if (const Mapped* m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(*ctx_.doc(), m->block, 0), 0.0, 1.0);
         return devices::storedPosition(r.param, d);
       case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
@@ -304,7 +305,7 @@ public:
     const doc::Project& p = *ctx_.doc();
     switch (r.how) {
       case How::Param:
-        if (lane_ && lanes(b, *r.device)) {  // FD.10: the lane follows All again
+        if (lane_ && lanes(b, *r.device)) {  // FD.11: the lane's offset goes: it is All again
           dispatch(doc::ops::setLaneParam(p, b.device, *lane_, std::nullopt));
           break;
         }
@@ -461,6 +462,20 @@ public:
   uint64_t modulationSerial() override { return ctx_.liveModulation().refresh(); }
   bool modulationLive() const override { return ctx_.liveModulation().live(); }
   const doc::Project* project() const override { return ctx_.doc().get(); }  // DY.2
+  uint32_t laneTicks(const doc::Binding& b, float* out, uint32_t cap) const override {  // FD.11
+    if (lane_) return 0;
+    const Resolved& r = resolved(b);
+    if (!r.info.valid || r.how != How::Param || r.device == nullptr || !lanes(b, *r.device) || mapped(b) != nullptr) return 0;
+    const doc::Device& d = *r.device;
+    const uint32_t mask = doc::laneOffsetMask(d);
+    if (mask == 0) return 0;
+    const double all = devices::storedPosition(r.param, d);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < doc::kMaxLaneTabs && n < cap; ++i)
+      if ((mask >> i & 1u) != 0)
+        if (const double v = doc::lanePosition(d, i, all); v != all) out[n++] = static_cast<float>(v);
+    return n;
+  }
   std::optional<uint32_t> laneShown() const override {  // FD.10
     sync();
     return lane_;
@@ -599,14 +614,9 @@ private:
       }
     }
   }
-  // FD.10: whether control `b` of `d` has lanes (a value block's `value`), and the selected lane's override (null: none
-  // selected, or the lane follows All).
+  // FD.10: whether control `b` of `d` has lanes (a value block's `value`).
   static bool lanes(const doc::Binding& b, const doc::Device& d) noexcept {
     return b.kind == doc::BindingKind::Control && b.meta.empty() && b.name == doc::kValueParam && doc::isValueDevice(d);
-  }
-  const doc::DeviceValue* laneValue(const doc::Binding& b, const doc::Device& d) const {
-    if (!lane_ || !lanes(b, d)) return nullptr;
-    return d.param(doc::laneParamName(doc::kValueParam, *lane_));
   }
   const doc::Device* device(doc::DeviceId id) const {
     const auto it = devs_.find(id.value);
@@ -758,8 +768,8 @@ private:
   doc::ops::EditResult paramEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
     if (r.how == How::MetaParam) return doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, position);
-    // FD.10: a lane selected: its override (made by the first edit). A control that chooses what the module does (a
-    // literal: one value for every lane) sets All, and says so.
+    // FD.11: a lane page: the lane's offset from All (made by the first edit). A control that chooses what the module
+    // does (a literal: one value for every lane) sets All, and says so.
     if (lane_ && r.device != nullptr && lanes(b, *r.device)) {
       doc::ops::EditResult e = doc::ops::setLaneParam(p, b.device, *lane_, position);
       if (e) return e;

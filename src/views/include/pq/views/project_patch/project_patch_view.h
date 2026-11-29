@@ -271,22 +271,35 @@ public:
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeSplice, Splice, Port,
     LaneSize, Tap, LaneRuler, Stretch, Cut
   };
-  // FD.5: the LANE DOTS of a module on a lane cable (Node::maskLanes): one dot per lane in rows of eight over the
-  // block's top-left corner (the first lane bottom-left; a filled dot is a processed lane), drawn from the near level,
-  // on a closed and on an opened block alike. FD.10 (LANE TABS): a click selects that lane's tab (ViewContext::laneTab:
-  // the module's controls show and edit that lane; again, Esc or a press on empty canvas: All), a double-click switches
-  // the lane on / off (one undo step), a right-click opens Reset Lane / Copy Lane to All / Reset All Lanes. The selected
-  // dot's cell is outlined, a lane with overrides (Node::laneOverrides) carries a pip. `lane`'s cell (device px; what a
-  // click hits, the dot drawn inside it); false: no such dot.
-  // FD.9: a cell is 16 UI px on screen at the near level's lowest zoom and grows with the zoom to 22 — never smaller as
-  // the zoom grows —, on a dark plate above the block's top-left corner (its edge lit while a lane is off).
-  static constexpr uint32_t kLaneDotsPerRow = 8;
-  bool laneDotRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
-  struct LaneDotHit {
-    uint32_t node = graph::kNone, lane = 0;
+  // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the near level on a
+  // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
+  // block, two card edges behind it offset up-right, darker, with a soft shadow), and on the page's top edge a strip of
+  // tabs — first ALL (the master page, selected while no lane is: its controls show and edit All, which moves every
+  // lane), then one tab per lane in rows of eight (lanes 9–16 a row above, from lane 1's x). The selected tab is joined
+  // to the page (its fill, no edge between); the others sit back (darker, lower, behind the cards). A lane tab shows on
+  // / off (a filled dot; off: a dim ring on a dimmer tab) and "own values" (Node::laneOffsets: a pip). A click on a lane
+  // tab shows that lane's page (ViewContext::laneTab: the module's controls show and edit that lane); a click on All, Esc
+  // or a press on empty canvas: the master page. A double-click on a lane tab switches the lane on / off (one undo step;
+  // the page as before the double-click). A right-click: Reset Lane / Copy Lane to All / Reset All Lanes (All: Reset All
+  // Lanes). A page flip slides and fades the front page in (kPageFlipSeconds; frames only while it runs). The cell is
+  // kLaneTabCell UI px on screen (never smaller), growing with the zoom to kLaneTabCellMax. `lane`'s tab (device px; what
+  // a click hits; kAllTab: the All tab); false: no such tab.
+  static constexpr uint32_t kLaneTabsPerRow = 8;
+  static constexpr uint32_t kAllTab = 0xFFu;
+  static constexpr double kPageFlipSeconds = 0.12;
+  bool laneTabRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
+  // The front page a module's tabs sit on (device px); false: none.
+  bool lanePageRect(uint32_t node, ui::Rect& out) const;
+  struct LaneTabHit {
+    uint32_t node = graph::kNone, lane = 0;  // lane: kAllTab for All
     bool valid() const noexcept { return node != graph::kNone; }
   };
-  LaneDotHit laneDotAt(ui::Vec2 device) const;
+  LaneTabHit laneTabAt(ui::Vec2 device) const;
+  // FD.11: the selected lane tab changed (ViewContext::laneTab): the front page of its module (or the one it left)
+  // flips in.
+  void startPageFlip();
+  // Whether a page flip is running (its frames).
+  bool pageFlipping() const noexcept { return flip_.valid(); }
   Drag drag() const noexcept { return drag_; }
   // TX.lane-edit: the last press was in a lane (the arrangement's edit chords act there: laneKey).
   bool laneFocused() const noexcept { return laneFocus_; }
@@ -454,15 +467,19 @@ private:
   Face* stretchFace(uint32_t node) const;
   // BR.tuning-outside: a left press on an opened tuning block's Wheel button toggles its wheel (true: taken).
   bool tuningWheelPress(ui::Vec2 pos);
-  // FD.5 / FD.10: a press on a lane dot (select, on / off, its menu).
-  bool laneDotPointer(const ui::PointerEvent& e);
-  void paintLaneDots(ui::PaintContext& ctx);
-  struct DotPress {  // FD.10: the last single click on a dot and the lane tab before it (a double-click restores it)
+  // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
+  bool laneTabPointer(const ui::PointerEvent& e);
+  void paintLaneTabs(ui::PaintContext& ctx);
+  doc::DeviceId flip_;           // FD.11: the module whose page flips in (none: no flip running)
+  double flipT0_ = -1.0;         // its first frame's time (< 0: not started)
+  float flipP_ = 1.0f;           // its progress, 0 … 1
+  std::optional<ViewContext::LaneTab> flipSeen_;  // the lane tab the last flip was started for
+  struct TabPress {  // FD.10: the last single click on a tab and the lane tab before it (a double-click restores it)
     doc::DeviceId device;
     uint32_t lane = 0;
     std::optional<ViewContext::LaneTab> before;
   };
-  DotPress dotPress_;
+  TabPress tabPress_;
   void stretchDrag(ui::Vec2 pos);
   void endStretch(bool commit);
   ui::Vec2 pointer_{0, 0};         // the last pointer position (the readout is drawn there)
@@ -689,11 +706,11 @@ public:
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);
   // FD.5 (doc lanes.h "Lane mask"): the lane mask of `module` (bit i of `off`: lane i is not processed; 0: every lane).
-  // One undo step (doc::ops::setLaneMask): a double-click on a lane dot.
+  // One undo step (doc::ops::setLaneMask): a double-click on a lane tab.
   bool setLaneMask(doc::DeviceId module, uint32_t off);
-  // FD.10: a lane dot's menu — Reset Lane, Copy Lane to All, Reset All Lanes (doc::ops::resetLane …; one undo step each,
-  // enabled while the module's controls have overrides there).
-  ui::Menu* openLaneDotMenu(doc::DeviceId module, uint32_t lane, ui::Vec2 at);
+  // FD.10: a lane tab's menu — Reset Lane, Copy Lane to All, Reset All Lanes (doc::ops::resetLane …; one undo step each,
+  // enabled while the module's controls have offsets there); the All tab's (lane kAllTab): Reset All Lanes.
+  ui::Menu* openLaneTabMenu(doc::DeviceId module, uint32_t lane, ui::Vec2 at);
   // The time ruler over the lanes (the arrangement's Ruler on the lanes' axis; null: none made).
   ui::Widget* ruler() const noexcept { return ruler_; }
   // TL.4: the compact ruler every lane's scrub strip is drawn with and pressed through (a hidden child of the canvas).

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "elements_internal.h"
+#include "pq/document/lanes.h"
 #include "pq/views/panel/response_display.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/radial_menu.h"
@@ -113,8 +114,13 @@ uint64_t Element::liveKey(const PanelTarget& t) const {
     h = mix(h, t.driven(b) ? 1u : 0u);
     if (const ui::ModulationRing* m = t.modulation(b))
       for (const float x : {m->lo, m->hi, m->current, m->liveLo, m->liveHi}) h = mix(h, std::bit_cast<uint32_t>(x));
-    if (b.kind == doc::BindingKind::Control)  // bug-mod-ghost: a ghost that moved repaints the element
+    if (b.kind == doc::BindingKind::Control) {  // bug-mod-ghost: a ghost that moved repaints the element
       if (const std::optional<double> g = t.ghostPosition(b)) h = mix(h, std::bit_cast<uint64_t>(*g));
+      float ticks[doc::kMaxLaneTabs];  // FD.11: the lanes' ticks on the master page
+      const uint32_t n = t.laneTicks(b, ticks, doc::kMaxLaneTabs);
+      for (uint32_t i = 0; i < n; ++i) h = mix(h, std::bit_cast<uint32_t>(ticks[i]));
+      if (n != 0) h = mix(h, n);
+    }
   }
   return h == kAnyChange ? h - 1 : h;
 }
@@ -471,6 +477,16 @@ public:
     } else {  // line
       if (!env.ghost) p.disc(g.c, std::max(1.0f, g.r - track() * 0.5f - 1.0f), ui::lerp(th.face.body, th.face.track, 0.45f));
       p.line(g.c, polar(g.c, g.r, a), std::max(1.2f, track() * 0.6f), accent);
+    }
+    // FD.11: on the master page, each lane that differs from All (its offset) as a short tick across the track.
+    if (binding() != nullptr && !env.ghost && ptr != "pie") {
+      float ticks[doc::kMaxLaneTabs];
+      const uint32_t n = t.laneTicks(*binding(), ticks, doc::kMaxLaneTabs);
+      const float r0 = g.r - track() * 0.5f - 1.5f, r1 = g.r + track() * 0.5f + 1.5f;
+      for (uint32_t i = 0; i < n; ++i) {
+        const float at = g.a0 + g.sweep * std::clamp(ticks[i], 0.0f, 1.0f);
+        p.line(polar(g.c, r0, at), polar(g.c, r1, at), 1.2f, ui::mulAlpha(accent, 0.75f));
+      }
     }
     // TX.knob-curves / GU.13: a knob switched off its declared curve shows that curve, boxed beside the arc's lower right.
     if (binding() != nullptr && g.r >= 8.0f && !env.ghost)

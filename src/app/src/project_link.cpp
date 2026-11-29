@@ -923,7 +923,7 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       if (callee->node(v).kind != graph::NodeKind::Param) continue;
       std::string name = callee->nodeName(v);
       if (doc::deviceParamHash(name) != ref.target) {
-        // FD.10 (lanes.h "Lane tabs"): a lane override of the param ("value__l3"): its own runtime param.
+        // FD.10 / FD.11 (lanes.h "Lane tabs"): a lane offset of the param ("value__l3"): its own runtime param (a position).
         if (name != doc::kValueParam) continue;
         bool lane = false;
         for (uint32_t i = 0; i < doc::kMaxLaneTabs && !lane; ++i)

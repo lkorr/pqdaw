@@ -1,12 +1,15 @@
-// FD.10 (docs/plans/FD.md "FD.10"; lanes.h "Lane tabs"; lower.h "Lane tabs"): PER-LANE OVERRIDES through the link (the
-// interpreter; every block inside RtScope):
-//   - an EQ Band on 8 lanes with 8 hand-set frequencies renders what 8 mono EQ Bands at those frequencies render, bit
-//     for bit (8 different signals: one per lane)
-//   - a Low Pass with four hand-set lanes (0–3) and four that follow All: each lane its own mono path, bit for bit
+// FD.10 / FD.11 (docs/plans/FD.md "FD.11"; lanes.h "Lane tabs"; lower.h "Lane tabs"): PER-LANE OFFSETS through the link
+// (the interpreter; every block inside RtScope; a lane = clamp01(All + its offset) through the control's curve atom):
+//   - an EQ Band on 8 lanes with 8 hand-set frequencies renders what 8 mono EQ Bands at those frequencies render, to
+//     float rounding (8 different signals: one per lane)
+//   - a Low Pass with four hand-set lanes (0–3) and four that follow All: each lane its own mono path, to float rounding
 //   - a lane cable into the control adds on top: a Delay Tap's Time with 8 lane overrides and a Pack of 8 times wired into
 //     it (Units): lane i is delayed by its override plus its cable's time
-//   - a change of an override while it plays is a param write: no compile; the edited lane changes, a neighbour is the
+//   - a change of an offset while it plays is a param write: no compile; the edited lane changes, a neighbour is the
 //     unedited render bit for bit
+//   - FD.11 the master page: All automated (a lane on the Frequency block) moves every lane — a Low Pass on 8 lanes with
+//     offsets renders what 8 mono Low Passes at clamp01(automated All + offset) render (one lane clamped at the top);
+//     an edit of All while it plays is a param write (no compile) that moves every lane
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -43,12 +46,15 @@ void takeLanes(Circuit& c, DeviceId from, std::string_view port, uint32_t a, uin
   c.out(p, "out");
 }
 
-// Lane overrides on a block of the set (before it is placed): lane → knob position.
+// Lanes of a block of the set (before it is placed) at knob positions (lane → position): each its offset from the
+// block's All (FD.11).
 void setLanes(Circuit& c, DeviceId block, const std::vector<std::pair<uint32_t, double>>& lanes) {
   for (DevicePtr& d : c.set.devices) {
     if (d->id != block) continue;
     auto n = std::make_shared<Device>(*d);
-    for (const auto& [lane, pos] : lanes) n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), pos});
+    const DeviceValue* all = d->param(kValueParam);
+    for (const auto& [lane, pos] : lanes)
+      n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), pos - (all != nullptr ? all->value : 0.0)});
     std::sort(n->params.begin(), n->params.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
     d = std::move(n);
     return;
@@ -135,18 +141,19 @@ void checkAgainstMono(uint32_t type, double all, const std::vector<std::pair<uin
     REQUIRE(peak(ref.L) > 0.01);
     REQUIRE(peak(ref.R) > 0.01);
     MESSAGE("lanes " << 2 * pair << ", " << 2 * pair + 1 << ": max |lane - mono| = " << std::max(maxDiff(got.L, ref.L), maxDiff(got.R, ref.R)));
-    CHECK(sameBits(got.L, ref.L));
-    CHECK(sameBits(got.R, ref.R));
+    // FD.11: a lane is float(All) + float(offset) through the control's curve atom, the mono band's value the curve
+    // evaluated off-thread: equal up to float rounding (QUESTIONS Q?-FD.11-a), not bit for bit.
+    CHECK(std::max(maxDiff(got.L, ref.L), maxDiff(got.R, ref.R)) < 1e-5);
   }
 }
 
 }  // namespace
 
-TEST_CASE("lane tabs: an EQ Band on 8 lanes with 8 hand-set frequencies is 8 mono EQ Bands, bit for bit") {
+TEST_CASE("lane tabs: an EQ Band on 8 lanes with 8 hand-set frequencies is 8 mono EQ Bands (to float rounding)") {
   checkAgainstMono(kLowPass, 1000.0, {{0, 180.0}, {1, 260.0}, {2, 410.0}, {3, 650.0}, {4, 1100.0}, {5, 1900.0}, {6, 3300.0}, {7, 5800.0}});
 }
 
-TEST_CASE("lane tabs: a Low Pass with four hand-set lanes and four that follow All is each lane's own mono path, bit for bit") {
+TEST_CASE("lane tabs: a Low Pass with four hand-set lanes and four that follow All is each lane's own mono path (to float rounding)") {
   checkAgainstMono(kLowPass, 700.0, {{0, 200.0}, {1, 3000.0}, {2, 450.0}, {3, 9000.0}});
 }
 
@@ -197,7 +204,7 @@ TEST_CASE("lane tabs: an override changed while it plays is a param write — no
     s.place(c.set);
     // The pasted Frequency block: the only value block with lane overrides.
     forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {
-      if (isValueDevice(d) && laneOverrideMask(d) != 0) freqOut = d.id;
+      if (isValueDevice(d) && laneOffsetMask(d) != 0) freqOut = d.id;
     });
     REQUIRE(freqOut.valid());
   };
@@ -246,4 +253,127 @@ TEST_CASE("lane tabs: an override changed while it plays is a param write — no
   double after = 0.0;
   for (size_t i = cut; i < L0.size(); ++i) after = std::max(after, std::fabs(static_cast<double>(L0[i]) - L1[i]));
   CHECK(after > 1e-3);
+}
+
+namespace {
+// FD.11: a Low Pass on the 8 ramps with lane offsets (lane → offset, from a stored All of `stored`), All driven to `all`
+// (an automation lane holding it, or an edit while it plays), against 8 mono Low Passes at clamp01(all + offset).
+struct MasterCase {
+  double stored = 0.2, all = 0.62;
+  std::vector<std::pair<uint32_t, double>> offsets = {{0, -0.3}, {2, 0.15}, {5, 0.5}, {7, -0.05}};  // lane 6: clamped at 1
+  double offsetOf(uint32_t lane) const {
+    for (const auto& [l, o] : offsets)
+      if (l == lane) return o;
+    return 0.0;
+  }
+};
+// The lanes song (lanes `a`, `b` out); `freq`: the pasted Frequency block.
+void lanesSong(Song& s, const MasterCase& mc, uint32_t a, uint32_t b, DeviceId& freq) {
+  IdSource ids;
+  Circuit c(ids);
+  DeviceId f;
+  const DeviceId g = band(c, ramps8(c), kMainPort, kLowPass, 1000.0, &f);
+  for (DevicePtr& d : c.set.devices) {
+    if (d->id != f) continue;
+    auto n = std::make_shared<Device>(*d);
+    for (DeviceValue& v : n->params)
+      if (v.name == kValueParam) v.value = mc.stored;
+    for (const auto& [lane, o] : mc.offsets) n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), o});
+    std::sort(n->params.begin(), n->params.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+    d = std::move(n);
+  }
+  takeLanes(c, g, kMainPort, a, b);
+  s.place(c.set);
+  forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {
+    if (isValueDevice(d) && laneOffsetMask(d) != 0) freq = d.id;
+  });
+  REQUIRE(freq.valid());
+}
+// Mono Low Passes for lanes `a`, `b` at clamp01(all + offset).
+Rendered monoRender(const MasterCase& mc, uint32_t a, uint32_t b, uint32_t blocks) {
+  Song mono;
+  IdSource ids;
+  Circuit c(ids);
+  const DeviceId p = c.atom("pack");
+  for (uint32_t k = 0; k < 2; ++k) {
+    const uint32_t lane = k == 0 ? a : b;
+    DeviceId f;
+    const DeviceId g = band(c, ramp(c, lane), "out", kLowPass, 1000.0, &f);
+    for (DevicePtr& d : c.set.devices) {
+      if (d->id != f) continue;
+      auto n = std::make_shared<Device>(*d);
+      for (DeviceValue& v : n->params)
+        if (v.name == kValueParam) v.value = std::clamp(mc.all + mc.offsetOf(lane), 0.0, 1.0);
+      d = std::move(n);
+    }
+    c.wire(g, kMainPort, p, k == 0 ? "in0" : "in1");
+  }
+  c.out(p, "out");
+  mono.place(c.set);
+  return render(mono, blocks);
+}
+double maxDiffFrom(const std::vector<float>& a, const std::vector<float>& b, size_t from) {
+  double d = 0.0;
+  for (size_t i = from; i < a.size() && i < b.size(); ++i) d = std::max(d, std::fabs(static_cast<double>(a[i]) - b[i]));
+  return d;
+}
+}  // namespace
+
+TEST_CASE("lane tabs (FD.11): All automated moves every lane — a Low Pass on 8 lanes with offsets is 8 mono Low Passes at All + offset") {
+  const MasterCase mc;
+  constexpr uint32_t kBlocks = 60;
+  for (uint32_t pair = 0; pair < 4; ++pair) {
+    CAPTURE(pair);
+    const uint32_t a = 2 * pair, b = 2 * pair + 1;
+    Song s;
+    DeviceId freq;
+    lanesSong(s, mc, a, b, freq);
+    // An automation lane on All holding mc.all (a lane holds knob positions, GU.1); the stored All is elsewhere.
+    auto lane = std::make_shared<AutomationLane>();
+    lane->id = s.store.ids().lane();
+    lane->param = ParamRef::device(freq, std::string(kValueParam));
+    lane->paramName = std::string(kValueParam);
+    lane->points = {Breakpoint{0, static_cast<float>(mc.all), 0.0f, s.store.ids().breakpoint()}};
+    REQUIRE(s.store.dispatch(AddAutomationLane{s.track, lane}).ok());
+    const Rendered got = render(s, kBlocks);
+    REQUIRE(got.error.empty());
+    const Rendered ref = monoRender(mc, a, b, kBlocks);
+    REQUIRE(ref.error.empty());
+    REQUIRE(peak(ref.L) > 0.01);
+    REQUIRE(peak(ref.R) > 0.01);
+    // (The second half: the first blocks may still ramp from the stored All to the automated one.)
+    const size_t from = got.L.size() / 2;
+    const double diff = std::max(maxDiffFrom(got.L, ref.L, from), maxDiffFrom(got.R, ref.R, from));
+    MESSAGE("lanes " << a << ", " << b << ": max |lane - mono| = " << diff);
+    CHECK(diff < 1e-5);
+  }
+}
+
+TEST_CASE("lane tabs (FD.11): an edit of All while it plays is a param write — no compile; every lane moves to All + offset") {
+  const MasterCase mc;
+  constexpr uint32_t kBefore = 20, kAfter = 60;
+  const uint32_t a = 4, b = 5;  // lane 5 (index 5) clamps at the top after the edit
+  Song s;
+  DeviceId freq;
+  lanesSong(s, mc, a, b, freq);
+  Player p(s.store.current());
+  const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { p.link->onDocumentChange(e); });
+  std::vector<float> L, R;
+  p.run(kBefore, L, R);
+  p.link->flush();
+  const uint64_t compiles = p.link->stats().compiles;
+  auto e = ops::setDeviceParam(*s.store.current(), freq, std::string(kValueParam), mc.all);
+  REQUIRE(e.ok());
+  REQUIRE(s.store.dispatch(e->command).ok());
+  p.link->flush();
+  CHECK(p.link->stats().compiles == compiles);  // a param write
+  p.run(kAfter, L, R);
+  CHECK(p.link->lastError().empty());
+  s.store.unsubscribe(sub);
+  const Rendered ref = monoRender(mc, a, b, kBefore + kAfter);
+  REQUIRE(ref.error.empty());
+  const size_t from = L.size() - static_cast<size_t>(kAfter / 2) * kBlock;
+  const double diff = std::max(maxDiffFrom(L, ref.L, from), maxDiffFrom(R, ref.R, from));
+  MESSAGE("lanes " << a << ", " << b << " after the edit: max |lane - mono| = " << diff);
+  CHECK(diff < 1e-5);
 }

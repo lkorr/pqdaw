@@ -566,26 +566,24 @@ struct WireState {
 // The nodes are stateless (ids from the literal pool); the pick of a lane that passes is connected last (finishMasks),
 // to whatever ended up driving the module's main input (the chain's signal, the sum of the wires into it; nothing:
 // silence). A switched-off module passes every lane already: its mask is not looked at.
-// ---- Lane tabs (FD.10; docs/plans/FD.md "FD.10"; pq/document/lanes.h "Lane tabs") ------------------------------------
-// A value block whose module is on a lane cable (lanes.h laneTabsWidth: N) and that has LANE OVERRIDES (params
-// "value__l<i>", i < N) plays N values instead of one: its `value` becomes
-//     pack(lane 0, …, lane N − 1),   lane i = d<id>__value__l<i>   when lane i has an override
-//                                             d<id>__value          (All) when it has none
-// — the form a lane cable into the control already gives, so the compiler's interval analysis, the scheduler and the
-// per-lane kernels see nothing new (pack is a scheduler alias; the lane params come from the literal pool). Where:
-//   UNDRIVEN   the pack goes into the block's call; All is a root param of the flattener's name (the callee's
-//              declaration; a ranged block's [min .. max], its lanes the same), each override a root param beside it.
-//   DRIVEN     (a wire or an automation lane on it: lower.h "Modulation wires") the KNOB POSITIONS are packed — All's
-//              d<id>__value and the lanes' — and everything after (the wires' sum, the `curve` atom, the add / units
-//              stages) is element-wise as for a lane cable into the control, which adds on top per lane; the modulation
-//              tap reads the first lane.
-// Each override is its own runtime param (LoweredParam "dev<id>:value__l<i>", a position "@pos" when driven): a change
-// of one is a param write (the link's applyDeviceParams), never a compile, exactly as a knob turn on All; making or
-// removing one is structural (apply.cpp: one recompile). Curves and units are the block's (controlCurve takes the
-// control's curve for a lane). Automation drives All only. Not applied: a literal block (lower.h "Structural value
-// blocks": one value for every lane — ops::setLaneParam refuses it), a switched-off block, one lowered in another
-// track's patch (an instrument group's remote run), lanes at or above N; a block with no override lowers to the IR it
-// always did. Cost: N − 1 param-rate values more for such a block only; nothing per sample.
+// ---- Lane tabs (FD.10 / FD.11; docs/plans/FD.md "FD.11"; pq/document/lanes.h "Lane tabs") ----------------------------
+// A value block whose module is on a lane cable (lanes.h laneTabsWidth: N) and that has LANE OFFSETS (params
+// "value__l<i>", i < N: lane i's offset from All in knob position) plays N values instead of one. It is lowered as a
+// DRIVEN control (a site, as a wire or an automation lane makes one: lower.h "Modulation wires"), wired or not:
+//     position = clip(d<id>__value + pack(o 0, …, o N − 1), 0, 1),   o i = d<id>__value__l<i>  (lane i's offset)
+//                                                                         0                    (none)
+// then everything after (the wires' sum, the `curve` atom, the add / units stages) element-wise as for a lane cable into
+// the control, which adds on top per lane; the modulation tap reads the first lane. All (d<id>__value, the knob
+// position: "@pos") broadcasts over the pack, so a knob turn on All, its automation and its macros move every lane by
+// the same amount; the clip is at evaluation only (All to an edge and back gives the lanes' shape back). FD.12's spread
+// will add its term in the same sum (0 until then). Each offset is its own runtime param (LoweredParam
+// "dev<id>:value__l<i>@pos", declared −1 … 1): a change of one is a param write (the link's applyDeviceParams), never a
+// compile, exactly as a knob turn on All; making or removing one is structural (apply.cpp: one recompile). The curve
+// atom's slot is the control's (CurveSite::held false: the response displays evaluate it from the params, per lane, and
+// do not hold it as a driven control). Not applied: a literal block (lower.h "Structural value blocks": one value for
+// every lane — ops::setLaneParam refuses it), a switched-off block, one lowered in another track's patch (an instrument
+// group's remote run), lanes at or above N; a block with no offset lowers to the IR it always did. Cost: per such
+// block one add and one clip on N lanes at param rate, plus its curve atom at param rate; nothing per sample.
 // ---- Cut wires (WI.2; docs/plans/RB.md D1) --------------------------------------------------------------------------
 // A wire whose signal the compiler refused (type inference blamed it: graph::TypeBlame, engine::UnitTypeFailure) is CUT
 // by the playback link: compile state, not document state. A cut wire (LowerOptions::cutWires) is lowered as if it were
@@ -660,6 +658,9 @@ struct CurveSite {
   // live modulated value (graph::LinearResponse "SET PORTS").
   graph::NodeId value;
   uint16_t valuePort = 0;
+  // FD.11: false for a control that is a site only for its lane offsets (lower.h "Lane tabs": no wire, no automation
+  // lane): nothing modulates it, so a response display evaluates it from its params (per lane) instead of holding it.
+  bool held = true;
 };
 
 // A send lowered with an automatic 1-sample delay because it closes a delay-free loop (see the file comment).
@@ -757,7 +758,8 @@ using graph::declaredCurve;  // dsp::Curve declaredCurve(const graph::ParamDecl&
 // The curve `device` plays for its param `param` declared by `decl`: its own (Device::curves), else the declared one.
 dsp::Curve controlCurve(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
 // The knob position of `device`'s param: the stored one, else the declared default's through the DECLARED curve
-// (dsp::curvePosition; a curve edit keeps the knob where it is).
+// (dsp::curvePosition; a curve edit keeps the knob where it is). FD.11: a lane's param ("value__l3") is the lane's
+// OFFSET from All (lanes.h "Lane tabs"), 0 when it has none.
 double paramPosition(const Device& device, std::string_view param, const graph::ParamDecl& decl) noexcept;
 // FD.3: RANGED VALUE BLOCKS (model.h kValueRangedSetting, rangedValueBlock). An UNDRIVEN value block's `value` is a
 // runtime param the patch `Value` declares without a range (its curve may run anywhere), so the compiler knows nothing

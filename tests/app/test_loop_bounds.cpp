@@ -370,12 +370,15 @@ TEST_CASE("loop bounds: a slow modulator on Time from outside the loop is follow
   CHECK(own[0].subBlock == 1);
 }
 
-// FD.10 (lanes.h "Lane tabs"): lane overrides on a block of the set (before it is placed): lane → knob position.
+// FD.10 / FD.11 (lanes.h "Lane tabs"): lanes of a block of the set (before it is placed) at knob positions (lane →
+// position), each stored as its offset from the block's All.
 void setLanes(Circuit& c, DeviceId block, const std::vector<std::pair<uint32_t, double>>& lanes) {
   for (DevicePtr& d : c.set.devices) {
     if (d->id != block) continue;
     auto n = std::make_shared<Device>(*d);
-    for (const auto& [lane, pos] : lanes) n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), pos});
+    const DeviceValue* all = d->param(kValueParam);
+    for (const auto& [lane, pos] : lanes)
+      n->params.push_back(DeviceValue{laneParamName(kValueParam, lane), pos - (all != nullptr ? all->value : 0.0)});
     std::sort(n->params.begin(), n->params.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
     d = std::move(n);
     return;
@@ -390,7 +393,7 @@ void setLane(NamedSong& s, DeviceId was, uint32_t lane, double seconds) {
   REQUIRE(s.store.dispatch(e->command).ok());
 }
 
-TEST_CASE("loop bounds: FD.10 an 8-lane FDN whose per-lane delay times are the Tap's own lane overrides still runs on run-time bounds") {
+TEST_CASE("loop bounds: FD.10 an 8-lane FDN whose per-lane delay times are the Tap's own lane offsets still runs on run-time bounds") {
   const Build fdn = [](Circuit& c, Roles& r) {
     const LaneModuleRoles fan = c.lanes(LaneModule::Lanes, 8, source(c));
     const DeviceId sum = c.atom("add");
@@ -424,10 +427,10 @@ TEST_CASE("loop bounds: FD.10 an 8-lane FDN whose per-lane delay times are the T
   REQUIRE(loops.size() == 1);
   CHECK(loops[0].bounds == 8);
   CHECK(loops[0].subBlock == (1u << 20));
-  // An override and All moved while it plays (a param write each: no compile), a lane taken to 0 and back.
+  // An offset and All moved while it plays (a param write each: no compile), a lane taken to 0 and back.
   const std::vector<Step> steps = {
       {2 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 5, 0.050); }},
-      {3 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.020); }},  // All: lane 0 only
+      {3 * kSeg, [](NamedSong& s, const Roles& r) { setValue(s, r.tap.time, 0.020); }},  // All: every lane moves (FD.11)
       {4 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 3, 0.0); }},  // lane 3 at 0: per sample
       {5 * kSeg, [](NamedSong& s, const Roles& r) { setLane(s, r.tap.time, 3, 0.017); }},
   };

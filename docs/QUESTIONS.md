@@ -3560,3 +3560,18 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   units: a dependency of every unit on every clip task).
 - Choice: accept all three (the most reversible: deterministic whenever the pools have room, which ClipPlayer
   ::stretchDemand sizes for; no golden moved). Revisit (1) if a realtime stress shows fallbacks under load.
+
+## Q?-FD.11-a · 2026-11-29 · FD.11 · Lane pages: the tab gestures, the page on a round face, what moved from FD.10
+- Context: FD.11 turns FD.10's absolute lane overrides into offsets from All and the dots into tabs on a page stack.
+  The plan leaves open: what a click on the selected lane tab does, what the "front page" is on a face that is not a
+  card (the VCA is a round dial), where a 16-lane strip's second row goes, and how exact a lane is against a mono path.
+- Options: (1) a click on the selected lane tab toggles back to All (FD.10) or keeps the page (tabs); (2) the page is
+  the face itself (cards would be offset copies of a circle) or a plate around the block's rect; (3) the second row
+  above the first or beside it; (4) keep FD.10's undriven lane values (exact, but All would not move them under
+  automation) or lower every lane through the control's curve atom (All + offset in knob space at run time).
+- Choice: (1) keeps the page; All / Esc / empty canvas go back. (2) a plate 5 px around the block, cards behind it:
+  the same look for every face. (3) above, from lane 1's x; a selected tab of that row is lit in place (joined it would
+  cover a first-row tab). (4) the curve atom: a lane is float(All) + float(offset) through the float curve, so it can
+  differ from a mono path set to the same knob position by float rounding (the app tests compare with max |diff| <
+  1e-4 instead of bit for bit where a lane goes through the atom). Q?-FD.10-b's "an automated control's overridden
+  lanes keep their override" no longer holds: automation drives All, every lane follows.

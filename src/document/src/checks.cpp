@@ -551,8 +551,8 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
       for (const DeviceValue& v : dev.settings)  // GU.9: a macro's slot, variations and Rand exclusion (racks.h)
         if (!rackValueSetting(v.name)) return invalid("a value block's settings are its rack macro's and its rack role (racks.h)");
       for (const DeviceValue& v : dev.params)
-        if (v.name != kValueParam && laneParamBase(v.name) != kValueParam)  // FD.10: and its lane overrides
-          return invalid("a value block's one control is 'value' (and its lanes' overrides, value__l<lane>)");
+        if (v.name != kValueParam && laneParamBase(v.name) != kValueParam)  // FD.11: and its lane offsets
+          return invalid("a value block's one control is 'value' (and its lanes' offsets, value__l<lane>)");
     }
   }
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
