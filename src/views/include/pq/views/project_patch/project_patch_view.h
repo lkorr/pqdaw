@@ -275,7 +275,9 @@ public:
   // block's top-left corner (the first lane bottom-left; a filled dot is a processed lane), drawn from the near level,
   // on a closed and on an opened block alike. A click toggles a lane, a press-drag paints the pressed dot's new state
   // over the dots it crosses (one undo step), Ctrl+click solos a lane (again: every lane), a double-click turns every
-  // lane on. `lane`'s cell (device px); false: no such dot.
+  // lane on. `lane`'s cell (device px; what a click hits, the dot drawn inside it); false: no such dot.
+  // FD.9: a cell is 16 UI px on screen at the near level's lowest zoom and grows with the zoom to 22 — never smaller as
+  // the zoom grows —, on a dark plate above the block's top-left corner (its edge lit while a lane is off).
   static constexpr uint32_t kLaneDotsPerRow = 8;
   bool laneDotRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
   struct LaneDotHit {
@@ -622,13 +624,14 @@ public:
   // ---- semantic zoom ------------------------------------------------------------------------------------------
   void fitAll(bool animate = true);
   void focusBand(doc::TrackId track, bool animate = true);
-  // T5.x-circuit-chain: the band opened (GU.11: every closed group of it opened as its capsule, then zoomed onto it); a
-  // band opened before closes its groups again (those the user did not open one by one). closeBand: they close again.
-  void openBand(doc::TrackId track, bool animate = true);
-  void closeBand();
-  doc::TrackId openedBand() const noexcept { return openBand_; }
-  // GU.11: a group opened as its capsule, or closed again (setGroupOpen); a leaf has no inside (a status line). View
-  // state of this session.
+  // FD.9 (user 2026-11-28: "you should only be able to open up modules by right-clicking and selecting the option
+  // specifically"): NOTHING here opens a group. A group's open / closed state changes only by its menu's Open Group /
+  // Close Group (setGroupOpen) and a double-click on an OPEN group's title strip (closes it); framing a band or a
+  // device (focusBand, openCircuit, a double-click on a band, fitAll) shows the groups as the user left them. The
+  // T5.x-circuit-chain "opened band" (every closed group of a band opened at once, closed again by the next fit) is
+  // gone.
+  // GU.11: a group opened as its capsule, or closed again (setGroupOpen) and framed; a leaf has no inside (a status
+  // line). View state of this session. For code that opens a group explicitly (scenes, tests): no gesture calls it.
   void setDeviceExpanded(doc::DeviceId device, bool expanded);
   bool deviceExpanded(doc::DeviceId device) const noexcept;
   void setMixerExpanded(doc::TrackId track, bool expanded);
@@ -637,8 +640,8 @@ public:
 
   // ---- the whole project as one circuit (T5.x-one-circuit) ------------------------------------------------------
   // "Open in Circuit View" (ViewContext::openProjectCircuit): the view shown (at once, without the morph, when it was
-  // hidden), `track`'s band opened and framed on `device` (its frame; a device inside an opened rack: its box), or on
-  // the band without one. The device is FOCUSED (its frame outlined) until the band closes or another opens.
+  // hidden), framed on `device` (its block, or its frame when the user has it open), or on `track`'s band without one.
+  // The device is FOCUSED (its frame outlined) until the next fitAll. FD.9: no group is opened or closed by it.
   bool openCircuit(doc::TrackId track, doc::DeviceId device, bool animate = true);
   doc::DeviceId focusedDevice() const noexcept { return focus_; }
   // Where a device is drawn (world units): its block or opened frame, inside an opened rack its box. False: not drawn.
@@ -1215,7 +1218,6 @@ private:
   void collectSubLanes(std::vector<SubLaneSpec>& out) const;
   void subLanesChanged();
   void frameDevice(doc::DeviceId device, bool animate);
-  void expandBand(doc::TrackId track);  // opens the band's devices (closing another opened band), without zooming
   bool apply(const doc::ops::EditResult& e, const char* what);
   bool dispatch(const doc::Command& c, const char* what);
   void beginMorph(bool in);
@@ -1248,9 +1250,6 @@ private:
   bool fitted_ = false;
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;
-  // T5.x-circuit-chain: the opened band and the groups it opened.
-  doc::TrackId openBand_;
-  std::vector<doc::DeviceId> bandExpanded_;
   doc::DeviceId focus_;           // T5.x-one-circuit: the device "Open in Circuit View" framed
   // The playhead the lanes show (TL.1: the time window is the context's).
   std::optional<Ticks> playhead_;

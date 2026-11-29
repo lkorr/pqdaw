@@ -274,12 +274,10 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
   return out;
 }
 
-EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
-  if (reverbInfo(p, module)) {  // FD.6: the same N chip
-    ReverbChange c;
-    c.lanes = lanes;
-    return setReverb(p, ids, module, c);
-  }
+namespace {
+
+// One module's N (edit_ops.h "FD.2"): what setLaneCount does to each module of the cable.
+EditResult setOneLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
   if (const std::optional<MatrixInfo> matrix = matrixInfo(p, module)) {  // FD.4
     if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
     return setMatrixShape(p, ids, *matrix, lanes, matrix->stages, "Lane Count");
@@ -309,6 +307,102 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
   PQ_DOC_TRY(addBlocks(k, out, track->id, set));
   PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
   PQ_DOC_TRY(k.add(SetGroupPanel{module, std::make_shared<const Panel>(laneModulePanel(info->kind, module, lanes, roles.lane))}));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+}  // namespace
+
+EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
+  if (reverbInfo(p, module)) {  // FD.6: the same N chip (its lane cables are inside it: the Reverb rebuilds them)
+    ReverbChange c;
+    c.lanes = lanes;
+    return setReverb(p, ids, module, c);
+  }
+  // FD.9: N is the cable's — every module with an N on the same lane cable takes it, in this one step. `module` itself
+  // is always rebuilt (the same N again restores a hand-edited inside); the others only when their N differs.
+  std::vector<DeviceId> cable = laneCableModules(p, module);
+  if (cable.empty()) return setOneLaneCount(p, ids, module, lanes);  // (not a lane module: its refusal)
+  Edit out = makeEdit("Lane Count");
+  Steps k(p);
+  auto countOf = [&](DeviceId d) {
+    const Device* dev = findDevice(k.doc(), d).device;
+    const DeviceValue* v = dev != nullptr ? dev->setting(kLaneCountSetting) : nullptr;
+    return v != nullptr ? static_cast<uint32_t>(v->value) : 0u;
+  };
+  for (const DeviceId d : cable) {
+    if (d != module && countOf(d) == lanes) continue;
+    EditResult one = setOneLaneCount(k.doc(), ids, d, lanes);
+    if (!one) return one.error();
+    PQ_DOC_TRY(k.add(one));
+    out.devices.insert(out.devices.end(), one->devices.begin(), one->devices.end());
+  }
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module) {
+  const Device* m = findDevice(p, module).device;
+  const DeviceValue* count = m != nullptr ? m->setting(kLaneCountSetting) : nullptr;
+  const uint32_t lanes = count != nullptr ? static_cast<uint32_t>(count->value) : 0u;
+  const LaneCableEdges edges = laneCableEdges(p, module);
+  if (!laneCountValid(lanes) || (edges.in.empty() && edges.out.empty()))
+    return invalid("Nothing to wrap: no stereo cable enters or leaves this module's lane cable");
+  Edit out = makeEdit("Wrap in Lanes / Merge");
+  Steps k(p);
+  // One Lanes per stereo source, one Merge per lane output (several cables from one port share it), each placed in
+  // the group its cable runs in.
+  struct Made {
+    DeviceId from;
+    std::string port;
+    TrackId noteSource;
+    DeviceId inGroup, group;
+  };
+  std::vector<Made> made;
+  auto moduleFor = [&](const Wire& w, bool entry, DeviceId inGroup, TrackId track, DeviceId& group) -> Status {
+    for (const Made& x : made)
+      if (x.from == w.from && x.port == w.port && x.noteSource == w.noteSource && x.inGroup == inGroup) {
+        group = x.group;
+        return ok();
+      }
+    LaneModuleOptions o;
+    o.inGroup = inGroup;
+    o.lanes = lanes;
+    LaneModuleRoles roles;
+    PQ_DOC_TRY(addBlocks(k, out, track, laneModuleBlocks(ids, entry ? LaneModule::Lanes : LaneModule::Merge, o, &roles)));
+    group = roles.group;
+    made.push_back({w.from, w.port, w.noteSource, inGroup, group});
+    // The module's own input: the source's cable (as it was: a track's source keeps where it leaves the lane).
+    Wire feed = entry ? w : Wire{};
+    feed.id = ids.wire();
+    if (!entry) feed.from = w.from, feed.port = w.port;
+    feed.to = group;
+    feed.param = std::string(kMainPort);
+    return k.add(AddWire{feed});
+  };
+  for (const bool entry : {true, false})
+    for (const WireId id : entry ? edges.in : edges.out) {
+      const Wire* at = findWire(p, id);
+      if (at == nullptr) continue;
+      const Wire w = *at;
+      // The group the cable runs in: inside a group when it starts at its In terminal or ends at its Out terminal,
+      // else where its block on the lane cable's side sits.
+      const DeviceId near = entry ? w.to : w.from;
+      const DeviceLoc loc = findDevice(p, near);
+      if (loc.device == nullptr || loc.track == nullptr) continue;
+      const bool inside = entry ? w.param == kGroupOutPort : w.port == kGroupInPort;
+      const DeviceId inGroup = inside && isGroupDevice(*loc.device) ? near : loc.device->group;
+      PQ_DOC_TRY(k.add(RemoveWire{w.id}));
+      DeviceId group;
+      PQ_DOC_TRY(moduleFor(w, entry, inGroup, loc.track->id, group));
+      Wire on = entry ? Wire{} : w;
+      on.id = ids.wire();
+      on.from = group;
+      on.port = std::string(kMainPort);
+      if (entry) on.to = w.to, on.param = w.param, on.law = w.law, on.amount = w.amount;
+      else on.noteSource = {};
+      PQ_DOC_TRY(k.add(AddWire{on}));
+    }
   batchOf(out).commands = std::move(k.commands);
   return out;
 }

@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "pq/document/model.h"
+#include "pq/document/modules.h"
 #include "pq/graph/infer.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
@@ -74,7 +75,7 @@ std::string laneRefusal(std::string_view message) {
   if (b == 2) return head + " into a stereo input: merge the lanes first (a Merge module)";
   if (b == 1) return head + " into a mono input: merge the lanes first (Merge), or take one lane (Unpack)";
   return head + " into a module set to " + std::to_string(b) + " lanes: " +
-         (a > 2 ? "set its lane count to " + std::to_string(a) : std::string("fan the signal out first (Lanes), or set its lane count to 2"));
+         (a > 2 ? "set its lane count to " + std::to_string(a) : std::string("add a Lanes module before it and a Merge after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2"));
 }
 
 std::string laneCountRefusal(std::string_view message, uint32_t cable) {
@@ -175,10 +176,12 @@ struct Dev {
 };
 
 // The widths (laneWidths) and, with `ahead`, the lane count a signal into `aheadTo`.`aheadParam` meets (laneWidthAhead).
-LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam, uint32_t* ahead) {
+// FD.9: with `all`, every wire's estimated width (wiresOf order; also without any pack block).
+LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam, uint32_t* ahead, std::vector<uint16_t>* all = nullptr) {
   LaneWidths result;
   if (ahead != nullptr) *ahead = 0;
   const WireList& wires = wiresOf(p);
+  if (all != nullptr) all->assign(wires.size(), uint16_t{0});
   if (wires.empty()) return result;
   // Without a pack block nothing is wider than stereo, and without a channel block past the second channel no group
   // takes more than stereo: nothing to find.
@@ -192,7 +195,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const std::string_view atom = atomDeviceName(d);
     any = atom == "pack" || (atom == "channel" && channelIndex(d) >= 2);
   });
-  if (!any) return result;
+  if (!any && all == nullptr) return result;
 
   std::vector<Dev> devs;
   std::unordered_map<uint32_t, uint32_t> indexOf;  // device id → devs
@@ -383,8 +386,11 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     }
     *ahead = clash ? 0u : found;
   }
-  for (uint32_t i = 0; i < nw; ++i)
-    if (const uint16_t w = carried(i); w > graph::kWidthStereo) result.wide.emplace_back(wires[i].id, w);
+  for (uint32_t i = 0; i < nw; ++i) {
+    const uint16_t w = carried(i);
+    if (all != nullptr) (*all)[i] = w;
+    if (w > graph::kWidthStereo) result.wide.emplace_back(wires[i].id, w);
+  }
   // (the wire list is sorted by id)
   // The bound groups: every cable out of the In terminal ends on a channel block, a declared-width engine or (FD.4) the
   // main input of a group inside that is itself such a group (the Matrix: its In feeds its first Mix stage, whose In
@@ -436,6 +442,211 @@ uint32_t laneWidthAhead(const Project& p, DeviceId to, std::string_view param) {
   uint32_t ahead = 0;
   (void)solve(p, to, param, &ahead);
   return ahead;
+}
+
+// ---- FD.9: the modules on one lane cable (lanes.h laneCableModules) --------------------------------------------------
+
+namespace {
+
+// Which sides of a module that has an N carry its N lanes.
+struct LaneSides {
+  bool in = false, out = false;
+  bool any() const noexcept { return in || out; }
+};
+LaneSides laneSidesOf(const Project& p, const Device& d) {
+  if (!isGroupDevice(d) || d.setting(kLaneCountSetting) == nullptr) return {};
+  if (const std::optional<LaneModuleInfo> lm = laneModuleInfo(p, d.id)) {
+    const bool makes = lm->kind == LaneModule::Lanes || lm->kind == LaneModule::Pack;
+    return {!makes, makes};
+  }
+  if (matrixInfo(p, d.id)) return {true, true};
+  if (spreadInfo(p, d.id)) return {false, true};
+  return {};
+}
+
+}  // namespace
+
+namespace {
+
+// The walk both laneCableModules and laneCableEdges read: every device's kind, every wire's two ends, and which lane
+// cable (a union-find class of the modules that have an N) reaches each place.
+struct CableWalk {
+  enum class Kind : uint8_t { Pass, Group, Module, End };
+  struct Dev {
+    Kind kind = Kind::Pass;
+    LaneSides sides;
+    bool active = true, control = false, hidden = false;  // hidden: inside a module that has an N
+    bool stereoOnly = false;                              // an End that takes a stereo signal (a stock device, an engine)
+    uint32_t track = 0, parent = graph::kNone, set = graph::kNone;  // set: the union-find parent (modules)
+    DeviceId id;
+  };
+  // A PLACE is where a signal is: a block (2k), a group's In side (2k) or its Out side (2k + 1). Each wire runs from a
+  // place, or from a module's lane output, to a place, or to a module's lane input; anything else ends a cable.
+  struct End {
+    uint32_t place = graph::kNone, module = graph::kNone;
+    bool none() const noexcept { return place == graph::kNone && module == graph::kNone; }
+  };
+  std::vector<Dev> devs;
+  std::unordered_map<uint32_t, uint32_t> indexOf;
+  std::vector<End> src, dst;             // per wire (wiresOf order)
+  std::vector<uint32_t> fromDev, toDev;  // per wire: its ends' devices (kNone: a track's source / a mixer / unknown)
+  std::vector<uint32_t> cable;           // per place: a module of the lane cable there (kNone: none)
+
+  uint32_t find(uint32_t m) const {
+    while (devs[m].set != graph::kNone) m = devs[m].set;
+    return m;
+  }
+  void unite(uint32_t a, uint32_t b) {
+    a = find(a), b = find(b);
+    if (a != b) devs[a].set = b;
+  }
+  // The class of the lane cable at a wire end (kNone: no lane cable).
+  uint32_t classOf(const End& e) const {
+    if (e.module != graph::kNone) return find(e.module);
+    return e.place != graph::kNone && cable[e.place] != graph::kNone ? find(cable[e.place]) : graph::kNone;
+  }
+
+  explicit CableWalk(const Project& p) {
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      const size_t first = devs.size();
+      for (const DevicePtr& dp : t.devices) {
+        const Device& d = *dp;
+        Dev x;
+        x.id = d.id;
+        x.active = d.active;
+        x.track = t.id.value;
+        if (isGroupDevice(d)) {
+          x.sides = laneSidesOf(p, d);
+          x.kind = x.sides.any() ? Kind::Module : Kind::Group;
+        } else if (isAtomDevice(d)) {
+          const std::string_view atom = atomDeviceName(d);
+          x.kind = atom == "pack" || atom == "channel" ? Kind::End : Kind::Pass;
+        } else if (isValueDevice(d)) {
+          x.control = true;
+        } else if (isMetaDevice(d)) {
+          const meta::Type* type = meta::findType(metaDeviceType(d));
+          const bool inferred = type != nullptr && !type->outputs.empty() && type->outputs.front().width == graph::kWidthInfer;
+          x.kind = inferred ? Kind::Pass : Kind::End;
+          x.stereoOnly = !inferred;
+        } else {
+          x.kind = Kind::End;
+          x.stereoOnly = true;
+        }
+        indexOf.emplace(d.id.value, static_cast<uint32_t>(devs.size()));
+        devs.push_back(x);
+      }
+      for (size_t k = first; k < devs.size(); ++k)
+        if (const DeviceId g = t.devices[k - first]->group; g.valid())
+          if (const auto it = indexOf.find(g.value); it != indexOf.end()) devs[k].parent = it->second;
+    });
+    // Inside a module that has an N (at any depth): not part of the walk.
+    for (Dev& d : devs)
+      for (uint32_t g = d.parent, depth = 0; g != graph::kNone && depth < 64; g = devs[g].parent, ++depth)
+        if (devs[g].kind == Kind::Module) {
+          d.hidden = true;
+          break;
+        }
+    const WireList& wires = wiresOf(p);
+    const uint32_t nw = static_cast<uint32_t>(wires.size());
+    src.resize(nw), dst.resize(nw);
+    fromDev.assign(nw, graph::kNone), toDev.assign(nw, graph::kNone);
+    std::vector<uint32_t> outBegin(devs.size() * 2 + 1, 0), outOf;
+    for (uint32_t i = 0; i < nw; ++i) {
+      const Wire& w = wires[i];
+      if (!w.fromNoteSource() && !w.fromMixerOut() && w.from.valid())
+        if (const auto it = indexOf.find(w.from.value); it != indexOf.end()) fromDev[i] = it->second;
+      if (!w.toMixer() && w.to.valid())
+        if (const auto it = indexOf.find(w.to.value); it != indexOf.end()) toDev[i] = it->second;
+      End a, b;
+      if (const uint32_t k = fromDev[i]; k != graph::kNone && !devs[k].hidden) {
+        const Dev& f = devs[k];
+        if (f.kind == Kind::Module) {
+          if (w.port != kGroupInPort && f.sides.out) a.module = k;
+        } else if (f.kind == Kind::Group) a.place = k * 2 + (w.port == kGroupInPort ? 0u : 1u);
+        else if (f.kind == Kind::Pass) a.place = k * 2;
+      }
+      if (const uint32_t k = toDev[i]; k != graph::kNone && !devs[k].hidden) {
+        const Dev& t = devs[k];
+        const bool across = fromDev[i] != graph::kNone && devs[fromDev[i]].track != t.track;
+        if (t.kind == Kind::Module) {
+          if (w.param != kGroupOutPort && t.sides.in) b.module = k;
+        } else if (t.kind == Kind::Group) b.place = k * 2 + (w.param == kGroupOutPort ? 1u : 0u);
+        else if (t.kind == Kind::Pass && !(t.control && across)) b.place = k * 2;  // (across tracks a control gets one lane)
+      }
+      src[i] = a, dst[i] = b;
+      if (a.place != graph::kNone && !b.none()) ++outBegin[a.place + 1];
+    }
+    for (size_t k = 1; k < outBegin.size(); ++k) outBegin[k] += outBegin[k - 1];
+    outOf.resize(outBegin.back());
+    {
+      std::vector<uint32_t> fill(outBegin.begin(), outBegin.end() - 1);
+      for (uint32_t i = 0; i < nw; ++i)
+        if (src[i].place != graph::kNone && !dst[i].none()) outOf[fill[src[i].place]++] = i;
+    }
+    cable.assign(devs.size() * 2, graph::kNone);
+    std::vector<uint32_t> todo;
+    auto arrive = [&](const End& at, uint32_t m) {
+      if (at.module != graph::kNone) unite(at.module, m);
+      else if (cable[at.place] != graph::kNone) unite(cable[at.place], m);
+      else {
+        cable[at.place] = m;
+        todo.push_back(at.place);
+      }
+    };
+    for (uint32_t i = 0; i < nw; ++i)
+      if (src[i].module != graph::kNone && !dst[i].none()) arrive(dst[i], src[i].module);
+    while (!todo.empty()) {
+      const uint32_t at = todo.back();
+      todo.pop_back();
+      for (uint32_t j = outBegin[at]; j < outBegin[at + 1]; ++j) arrive(dst[outOf[j]], cable[at]);
+      // A switched-off group passes what reaches it.
+      if (at % 2 == 0 && devs[at / 2].kind == Kind::Group && !devs[at / 2].active) arrive(End{at + 1, graph::kNone}, cable[at]);
+    }
+  }
+};
+
+}  // namespace
+
+std::vector<DeviceId> laneCableModules(const Project& p, DeviceId module) {
+  std::vector<DeviceId> result;
+  const Device* asked = findDevice(p, module).device;
+  if (asked == nullptr || !laneSidesOf(p, *asked).any()) return result;
+  const CableWalk walk(p);
+  const uint32_t mine = walk.find(walk.indexOf.at(module.value));
+  for (uint32_t k = 0; k < walk.devs.size(); ++k)
+    if (walk.devs[k].kind == CableWalk::Kind::Module && !walk.devs[k].hidden && walk.find(k) == mine) result.push_back(walk.devs[k].id);
+  if (std::find(result.begin(), result.end(), module) == result.end()) result.push_back(module);  // (inside another module)
+  std::sort(result.begin(), result.end());
+  return result;
+}
+
+LaneCableEdges laneCableEdges(const Project& p, DeviceId module) {
+  LaneCableEdges result;
+  const Device* asked = findDevice(p, module).device;
+  if (asked == nullptr || !laneSidesOf(p, *asked).any()) return result;
+  const CableWalk walk(p);
+  const uint32_t me = walk.indexOf.at(module.value);
+  if (walk.devs[me].hidden) return result;
+  const uint32_t mine = walk.find(me);
+  std::vector<uint16_t> widths;
+  (void)solve(p, {}, {}, nullptr, &widths);
+  const WireList& wires = wiresOf(p);
+  for (uint32_t i = 0; i < wires.size(); ++i) {
+    const Wire& w = wires[i];
+    const uint32_t from = walk.classOf(walk.src[i]), to = walk.classOf(walk.dst[i]);
+    const uint32_t f = walk.fromDev[i], t = walk.toDev[i];
+    if (to == mine && from == graph::kNone && !w.fromMixerOut()) {
+      // Into the cable from outside it: a STEREO signal (a mono one joins the lanes as it is; a control takes one
+      // channel), on the cable's own track.
+      if (widths[i] != graph::kWidthStereo || t == graph::kNone || walk.devs[t].control) continue;
+      if (f != graph::kNone && (walk.devs[f].hidden || walk.devs[f].track != walk.devs[t].track)) continue;
+      result.in.push_back(w.id);
+    } else if (from == mine && walk.dst[i].none()) {
+      // Out of the cable into something that takes a stereo signal: a mixer, a stock device, a fixed-width engine.
+      if (w.toMixer() || (t != graph::kNone && !walk.devs[t].hidden && walk.devs[t].stereoOnly)) result.out.push_back(w.id);
+    }
+  }
+  return result;
 }
 
 }  // namespace pq::doc

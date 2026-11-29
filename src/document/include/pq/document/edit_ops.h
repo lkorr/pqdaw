@@ -1087,6 +1087,10 @@ EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string
 // their jacks stay; the cables of the lanes that go go with them. The cables on the module's own In and Out stay.
 // The same N again rebuilds it (a hand-edited inside restored). Edit::devices: the new blocks.
 // FD.3: on a Spread (below) it is setSpread with that N.
+// FD.9: N is the CABLE's. Every module with an N on the same lane cable as `module` (lanes.h laneCableModules: through
+// the blocks in between and around a feedback loop, up to where the lane cable ends) is set to `lanes` in the same
+// undo step — `module` itself always (as above), the others when their N differs. On a Reverb only the Reverb (its lane
+// cables are inside it).
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
 // FD.5 (pq/document/lanes.h "Lane mask"): the lane mask of `module` (a group or an atom block) set to the off bits
 // `off` (bit i: lane i is not processed; 0: every lane — the setting is removed). One command, Structural (one
@@ -1123,6 +1127,14 @@ EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const Spr
 // (the Guard switch keeps its state). The cables on the Matrix's own In and Out always stay. Edit::devices: the new
 // blocks.
 EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uint32_t stages);
+// FD.9 (QUESTIONS Q?-FD.9-b): "Wrap in Lanes / Merge" — an explicit action for a module with an N that sits on a plain
+// stereo cable (a Matrix of 8 placed straight after a Delay Tap: its cable is refused, lanes.h laneRefusal). Every
+// cable that brings a stereo signal into the module's lane cable (lanes.h laneCableEdges: into the module, or into the
+// loop it sits in) gets a Lanes module of the module's N on it, every cable from that lane cable into a mixer or
+// another stereo-only input a Merge — one per source port, placed in the group the cable runs in. One undo step.
+// Refused when there is nothing to wrap (the cable already starts at a Lanes and ends at a Merge). Edit::devices: the
+// new blocks.
+EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module);
 // ---- FD.6: the Reverb (pq/document/modules.h "the Reverb"; docs/plans/FD.md "FD.6"; QUESTIONS Q?-FD.6-a) -------------
 // Another preset (Room / Hall / Plate) and / or lane count for Reverb group `reverb` (reverbInfo): one undo step,
 // structural (one recompile). The INSIDE is rebuilt from reverbBlocks for that preset and N — whatever the user patched

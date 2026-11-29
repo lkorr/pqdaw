@@ -96,23 +96,6 @@ const Port* wireTarget(const Node& n, uint32_t i) noexcept {
   return &n.inputs[i];
 }
 
-// T5.x-circuit-chain: the opened band's name pill (device px; empty when none is drawn: no opened band, or its title
-// strip is tall enough to hold the name). Drawn over its opened devices; their frames' title pills start right of it.
-Rect openedBandPill(const ProjectCanvas& c, const ProjectPatchView& v, const ui::PaintContext& ctx) {
-  const ProjectPatch& pp = v.patch();
-  const uint32_t ob = v.openedBand().valid() ? pp.bandOf(v.openedBand()) : kNone;
-  if (ob == kNone || ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return {};
-  const ui::FontId font = ctx.res.uiFonts->small;
-  const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
-  if (metrics::kTitle * c.deviceScale() >= px + 2.0f) return {};
-  const float us = ctx.scale.factor;
-  const Band& b = pp.bands[ob];
-  const Rect r = snapRect(c.deviceRect(b.x0, b.y, b.x1 - b.x0, b.h));
-  const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us), bar = std::max(2.0f, std::round(3.0f * us));
-  const float w = static_cast<float>(ctx.res.text->shape(font, b.name).advance) + 2.0f * pad + bar;
-  return {r.x0 + bar + 1.0f, r.y0 + 1.0f, r.x0 + bar + 1.0f + w, r.y0 + 1.0f + lh};
-}
-
 }  // namespace
 
 ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canvas"), view_(view) {
@@ -433,9 +416,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         }
       } else if (r.x1 - r.x0 >= 28.0f * us) {  // zoomed out: the name in a pill at the frame's corner
         const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us);
-        float x0 = r.x0 + bar + 1.0f;
-        if (const Rect bp = openedBandPill(*this, view_, ctx); bp.x1 > bp.x0 && bp.y1 > r.y0 && bp.y0 < r.y0 + lh && bp.x1 > x0 && bp.x0 < r.x1)
-          x0 = bp.x1 + std::round(4.0f * us);  // right of the band's name
+        const float x0 = r.x0 + bar + 1.0f;
         const ui::TextRun run = ctx.res.text->shapeTruncated(font, n.title, static_cast<int32_t>(r.x1 - x0 - 2.0f * pad - 4.0f));
         const Rect pb{x0, r.y0 + 1.0f, x0 + static_cast<float>(run.advance) + 2.0f * pad, r.y0 + 1.0f + lh};
         dl.addRoundedRectFilled(pb, 2.0f * us, ui::withAlpha(th.surface.sunken, 230));
@@ -582,19 +563,6 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   }
   (void)ps;
   const bool text = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && level == Lod::Near;
-  // The opened band's name over its opened devices when its strip is too thin to show it under them (zoomed out).
-  if (const Rect pb = openedBandPill(*this, view_, ctx); !liftPass && pb.x1 > pb.x0 && overlaps(pb, clip)) {
-    const Band& b = pp.bands[pp.bandOf(view_.openedBand())];
-    const ui::FontId font = ctx.res.uiFonts->small;
-    const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
-    const float pad = std::round(3.0f * us), bar = std::max(2.0f, std::round(3.0f * us));
-    dl.addRoundedRectFilled(pb, 2.0f * us, ui::withAlpha(th.surface.sunken, 235));
-    dl.addRectFilled({pb.x0, pb.y0, pb.x0 + bar, pb.y1}, ui::hex(b.colour));
-    ui::TextSystem::drawRun(dl, ctx.res.text->shape(font, b.name),
-                            {pb.x0 + bar + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(pb.y0), static_cast<int32_t>(pb.y1 - pb.y0), static_cast<uint32_t>(px)))},
-                            th.circuit.symbolText);
-  }
-
   paintFocus(ctx, *this, view_);
   if (level != Lod::Far) {
     for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
@@ -729,6 +697,23 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
   }
+  // FD.9: a "!" tag in the error colour at every input a cut cable ends on (Port::refused), from the middle level up:
+  // the refusal shows on the module itself, closed or open.
+  if (level != Lod::Far && !liftPass && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && view_.context().anyWireErrors())
+    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      const Node& n = pp.nodes[i];
+      if (!mine(n) || !shownNode(n)) continue;
+      for (uint32_t k = 0; k < n.inputs.size(); ++k) {
+        if (!n.inputs[k].refused) continue;
+        const Vec2 c = toDevice(portWorld(i, k, true));
+        const int32_t bw = static_cast<int32_t>(std::round(14.0f * us)), bh = static_cast<int32_t>(std::round(16.0f * us));
+        const int32_t gap = static_cast<int32_t>(std::round(4.0f * us));
+        const ui::IRect box{static_cast<int32_t>(c.x) - bw - gap, static_cast<int32_t>(c.y) - bh - gap, bw, bh};
+        if (!overlaps(box.toRect(), clip)) continue;
+        paint::box(dl, box, 3.0f * us, th.code.error, th.code.error);
+        paint::text(ctx, ctx.res.uiFonts->small, box, "!", th.circuit.background, ui::TextAlign::Center);
+      }
+    }
   if (level == Lod::Near) paintLaneDots(ctx);  // FD.5
 
   // CPU cost labels (Show CPU Cost): ns per sample above each device block's right end.
@@ -754,9 +739,18 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
 // ---- FD.5: the lane dots (project_patch_view.h "LANE DOTS") ----------------------------------------------------------
 
 namespace {
-constexpr float kLaneDotPx = 5.0f;    // a dot's side (UI px)
-constexpr float kLaneDotPitch = 7.0f; // dot to dot
-constexpr float kLaneDotGap = 3.0f;   // the strip's bottom above the block's top edge
+// FD.9 (user 2026-11-28: "the clickable dots ... are too small and shrink as you zoom in"): a dot's CELL — what a click
+// hits — is kLaneDotCell UI px on screen at every zoom the dots are drawn at (the near level, zoom ≥ 0.75) and grows
+// with the zoom up to kLaneDotCellMax; it never gets smaller as the zoom grows. The dot fills the cell but a margin.
+constexpr float kLaneDotCell = 16.0f;
+constexpr float kLaneDotCellMax = 22.0f;
+constexpr float kLaneDotMargin = 3.0f;  // around the dot inside its cell
+constexpr float kLaneDotGap = 4.0f;     // the strip's bottom above the block's top edge
+// The cell's side (device px) on a canvas at `deviceScale` device px per world unit and UI scale `us`.
+float laneDotCell(float deviceScale, float us) noexcept {
+  const float zoom = us > 0.0f ? deviceScale / us : 1.0f;
+  return std::round(us * std::clamp(kLaneDotCell * zoom, kLaneDotCell, kLaneDotCellMax));
+}
 }  // namespace
 
 bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
@@ -766,10 +760,11 @@ bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
   if (lane >= n.maskLanes || !shownNode(n) || n.folded) return false;
   const float us = tree() ? tree()->scale() : 1.0f;
   const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
-  const float pitch = std::round(kLaneDotPitch * us);
-  const float x0 = std::round(nr.x0) + std::round(2.0f * us) + pitch * static_cast<float>(lane % kLaneDotsPerRow);
-  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - pitch * static_cast<float>(lane / kLaneDotsPerRow);
-  out = Rect{x0, y1 - pitch, x0 + pitch, y1};
+  // Rows of eight from the block's top-left corner upwards, attached to that corner at every zoom.
+  const float cell = laneDotCell(deviceScale(), us);
+  const float x0 = std::round(nr.x0) + cell * static_cast<float>(lane % kLaneDotsPerRow);
+  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - cell * static_cast<float>(lane / kLaneDotsPerRow);
+  out = Rect{x0, y1 - cell, x0 + cell, y1};
   return true;
 }
 
@@ -793,21 +788,30 @@ void ProjectCanvas::paintLaneDots(ui::PaintContext& ctx) {
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
   const float us = ctx.scale.factor;
   const uint8_t layer = paintLayer();
-  const float side = std::round(kLaneDotPx * us), lw = std::max(1.0f, std::round(us));
+  const float margin = std::round(kLaneDotMargin * us), lw = std::max(1.0f, std::round(1.5f * us));
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    Rect first, last;
+    if (!laneDotRect(i, 0, first) || !laneDotRect(i, n.maskLanes - 1, last)) continue;
+    // The strip's plate (one per row), so the dots read over a cable or a neighbour; a module with a lane off shows
+    // the plate's edge in the cable's colour — recognisable before the single dots are.
+    const uint32_t rows = (n.maskLanes + kLaneDotsPerRow - 1) / kLaneDotsPerRow;
+    const float cell = first.x1 - first.x0;
+    const Rect plate{first.x0, first.y1 - cell * static_cast<float>(rows),
+                     first.x0 + cell * static_cast<float>(std::min<uint32_t>(n.maskLanes, kLaneDotsPerRow)), first.y1};
+    if (!overlaps(plate, clip)) continue;
+    ctx.dl.addRoundedRectFilled(plate, cell * 0.5f, ui::withAlpha(th.surface.sunken, 235));
+    if (n.lanesOff != 0) ctx.dl.addRoundedRectStroke(plate, cell * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.8f), std::max(1.0f, std::round(us)));
     for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
-      Rect cell;
-      if (!laneDotRect(i, lane, cell) || !overlaps(cell, clip)) continue;
-      const Rect dot{cell.x0, cell.y0, cell.x0 + side, cell.y0 + side};
+      Rect c;
+      if (!laneDotRect(i, lane, c)) continue;
+      const Rect dot{c.x0 + margin, c.y0 + margin, c.x1 - margin, c.y1 - margin};
+      const float r = (dot.x1 - dot.x0) * 0.5f;
       const bool on = (n.lanesOff >> lane & 1u) == 0;
-      // A processed lane: a filled dot in the cable's colour; a lane that passes: its outline.
-      if (on) ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.wireAudio);
-      else {
-        ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.background);
-        ctx.dl.addRoundedRectStroke(dot, side * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.7f), lw);
-      }
+      // A processed lane: a filled dot in the cable's colour; a lane that passes: a dim ring.
+      if (on) ctx.dl.addRoundedRectFilled(dot, r, th.circuit.wireAudio);
+      else ctx.dl.addRoundedRectStroke(dot, r, ui::mulAlpha(th.circuit.wireAudio, 0.45f), lw);
     }
   }
 }
@@ -1231,7 +1235,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         }
         if (node == kNone) {
           if (v.embedded()) v.fitAll();  // TX.groups / TX.free-rack: an embedded canvas has no band to open
-          else if (const uint32_t b = bandAt(e.pos); b != kNone) v.openBand(pp.bands[b].track);  // T5.x-circuit-chain
+          else if (const uint32_t b = bandAt(e.pos); b != kNone) v.focusBand(pp.bands[b].track);  // FD.9: framed, nothing opens
           else v.fitAll();
           return true;
         }
@@ -3402,7 +3406,28 @@ ui::InfoText ProjectCanvas::info() const {
     return {"Stretch module",
             "Drag the edge to widen the module (its height stays): a longer slider, more markings and labels. One undo step; "
             "Esc cancels the drag."};
-  if (ui::InfoText t; faceInfo(t)) return t;  // TMM.4
+  // FD.9: a block with a refused input (Port::refused) says why, over the pin and anywhere on the block that is not a
+  // control of its face (a control keeps its own text; the panel's general text gives way): the cut cable's reason.
+  auto refusal = [&]() -> ui::InfoText {
+    if (drag_ != Drag::None || !view_.context().anyWireErrors()) return {};
+    const ProjectPatch& pp = view_.patch();
+    uint32_t at = kNone;
+    if (const PinHit p = pinAt(pointer_); p.valid() && p.input) at = p.node;
+    else at = nodeAt(pointer_);
+    if (at != kNone && at < pp.nodes.size() && std::any_of(pp.nodes[at].inputs.begin(), pp.nodes[at].inputs.end(), [](const Port& q) { return q.refused; }))
+      for (const Edge& e : pp.edges)
+        if (e.to == at && e.typeError && e.wire.valid())
+          if (const std::string* why = view_.context().wireError(e.wire)) {
+            infoTitle_ = pp.nodes[at].title + ": input not played";
+            return {infoTitle_, *why};
+          }
+    return {};
+  };
+  if (ui::InfoText t; faceInfo(t)) {  // TMM.4
+    if (t.title == "Group panel")
+      if (ui::InfoText r = refusal(); !r.empty()) return r;
+    return t;
+  }
   const ProjectPatchView::Readout& ro = view_.readout();
   if (ro.edge != kNone) {
     // TX.node-menu-fix1: what the keys do on this cable (the hover halo shows which one).
@@ -3450,6 +3475,7 @@ ui::InfoText ProjectCanvas::info() const {
     if (p.port < ports.size() && ports[p.port].deadEnd)
       return {"Dead end", (n.kind == NodeKind::Terminal ? !p.input : p.input) ? kDeadEndInputText : kDeadEndOutputText};
   }
+  if (ui::InfoText t = refusal(); !t.empty()) return t;
   if (hovered().kind != circuit::CanvasHit::Kind::None) return CircuitCanvas::info();  // the node, pin or wire under the pointer
   return {"Project Patch",
           "The whole project as one circuit. Drag an export, or a note output from a track's lane (Hz, gate, velocity), onto a "

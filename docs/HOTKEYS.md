@@ -242,7 +242,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | Keys / gesture | Where | Effect |
 |---|---|---|
 | `F`, `Esc` (nothing selected), double-click outside the bands | canvas | zoom to the whole project (animated) |
-| double-click a band (its empty space or name) | canvas | open the band (T5.x-circuit-chain): zoom onto it with every device of its chain opened to its atoms in labelled frames (racks: nested frames, chains stacked); `F` / `Esc` close them again |
+| double-click a band (its empty space or name) | canvas | zoom onto the band (FD.9: it opens nothing — a group opens only from its menu's Open Group) |
 | double-click a device or rack block | canvas | open it to its atoms in place (a rack to its chains) |
 | double-click inside an opened device / on its title strip | canvas | edit its circuit (the circuit editor; in a rack: the device under the pointer) / close it (T5.x-one-circuit) |
 | wheel / `Ctrl`+wheel over a lane window (a MIDI / audio source) | canvas | scroll its time (⅛ of the span per notch) / zoom its time about the pointer (×1.25 per notch; zoomed out the windows widen, the chains move right). All windows share one time window (T5.x-one-circuit) |
@@ -264,11 +264,11 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | `Ctrl+Shift+G` | a selected group (or a device inside one) | TX.groups: ungroup — the exact inverse (the series from In to Out back into the chain at the group's place); refused when its wiring is not one series from In to Out |
 | click a capsule's frame / title strip; double-click its title strip; double-click a closed group | canvas | select the group (drag: move it in the chain, `Ctrl`+drag: nudge) / close it (one block with a miniature of its contents) / open it again (view state of the session) |
 | drag a block inside a capsule; out of it; a free block into a capsule | canvas | move it there (a nudge) / it leaves the group (stays free) / it joins that group (from the series: it leaves the series); one undo step each |
-| right-click a band / a block / a wire | canvas | Add Device ▸, Open Band, Zoom to Band / Project, Reset Layout; Group, Ungroup, Close / Open Group, Take Out of Group, Delete, Activate, Open to Atoms, Open in Circuit View (its band opened, framed on it), Edit Device Circuit, Reset Position, Reset Size, Output ▸; Delete Wire / Send to −inf / Sends Only |
+| right-click a band / a block / a wire | canvas | Add Device ▸, Zoom to Band / Project, Reset Layout; Group, Ungroup, Close / Open Group, Take Out of Group, Delete, Activate, Open to Atoms, Open in Circuit View (framed on it; nothing opens), Wrap in Lanes / Merge (a lane module on a stereo cable), Edit Device Circuit, Reset Position, Reset Size, Output ▸; Delete Wire / Send to −inf / Sends Only |
 
 ## Open in Circuit View (T5.x-one-circuit: one circuit view)
 
-A device's "Open in Circuit View" (its menu, a double-click on its title, the project patch view's block menu), the circuit editor's Track button and `Ctrl+Alt+C` (`view.trackCircuit`, View > Track Circuit, the track header's menu) open the project patch view with the track's band opened (every device to its atoms in a labelled frame), framed on the device (outlined) or the band; zooming out (`Ctrl`+wheel) continues to the rest of the project, `F` / `Esc` close the band. The separate Track-level view of T5.x-circuit-chain is gone.
+A device's "Open in Circuit View" (its menu, a double-click on its title, the project patch view's block menu), the circuit editor's Track button and `Ctrl+Alt+C` (`view.trackCircuit`, View > Track Circuit, the track header's menu) open the project patch view framed on that device or band (FD.9: no group is opened by it), framed on the device (outlined) or the band; zooming out (`Ctrl`+wheel) continues to the rest of the project, `F` / `Esc` close the band. The separate Track-level view of T5.x-circuit-chain is gone.
 
 | Keys / gesture | Where | Effect |
 |---|---|---|

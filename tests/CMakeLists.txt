@@ -160,6 +160,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_matrix.cpp  # FD.4: the Matrix renders (its entries at Mix 0 / 0.3 / 1, energy in = out for every N, stage count and a swept Mix, the feedback loop lossless / decaying / guarded, Soft Clip, the width refusal)
     app/test_lane_mask.cpp  # FD.5: the lane mask renders (two filters on halves of one cable = 8 paths, passing lanes bit for bit, a mask change keeps state, per-lane controls keep their lane, the new refusals, Saturator per lane)
     app/test_loop_bounds.cpp  # FD.1b: loops through the stock Delay Tap run on run-time bounds (the per-sample schedule's bits: Time swept to 0 and back, mode / sync / tempo, an 8-lane FDN with a Spread and a Matrix, a modulator; interpreter and JIT, blocks 1 / 37 / 64 / 1024)
+    app/test_matrix_loop.cpp  # FD.9: the Delay Tap → Matrix loop at every N / stage count (g² per round trip, sub-blocked == per sample == JIT), N set for the whole lane cable in one step, a Matrix off its cable's N refused and healed
     app/test_reverb.cpp  # FD.6: the Reverb renders (RT60 at 500 Hz vs Decay per preset, damping, no ringing mode, echo density, mono, silence + sleep, interp vs JIT, 60 s stability)
     app/test_eq_render.cpp  # EQ.3: a band == a plain svf bit for bit per type; the EQ's L/R and M/S == Stereo with equal chains; chain B costs nothing in Stereo
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
@@ -271,6 +272,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden
     views/test_matrix_face.cpp  # FD.4: the Matrix placed by Tab / Enter, its N and Stages chips, Guard, the Mix and Smear knobs by real dispatch, opened to its stage groups; face goldens
     views/test_lane_mask_dots.cpp  # FD.5: the lane dots by real dispatch (click, drag-paint, Ctrl+click solo, double-click reset: one undo step each), golden lane-mask-dots
+    views/test_fd9.cpp  # FD.9: the lane dots at three zooms, an N chip sets its whole lane cable, a Matrix on a stereo cable (refusal on the module, Wrap in Lanes / Merge), groups open only from their menu; real dispatch
     views/test_reverb_face.cpp  # FD.6: the Reverb placed by Tab / Enter, its preset chip, N chip and six knobs by real dispatch, opened it shows its modules; golden reverb-face
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)

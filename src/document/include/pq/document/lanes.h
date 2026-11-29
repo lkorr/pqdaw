@@ -84,6 +84,31 @@ LaneWidths laneWidths(const Project& p);
 // meet different counts. Cost: laneWidths plus a walk over the blocks reached. Not RT code.
 uint32_t laneWidthAhead(const Project& p, DeviceId to, std::string_view param);
 
+// FD.9: N BELONGS TO THE CABLE. The modules that have an N (a lane count the user sets: Lanes, Merge, Unpack, Pack,
+// Matrix, Spread — modules.h) and sit on the SAME LANE CABLE as `module`, `module` among them, sorted by id; empty when
+// `module` is none of those. Which lane cable a module is on does not depend on any N (two modules set to different
+// counts are exactly the case to find), so this is not the width estimate above but a walk of the same circuit by the
+// same rules: a lane cable STARTS at the output of Lanes, Pack, Matrix or Spread, runs forward through everything that
+// passes a width on (atom blocks, controls on their own track, groups from their main input to their In terminal and
+// from their Out terminal on, engines that run per channel) and ENDS at the main input of Merge, Unpack or Matrix, at a
+// `pack` / `channel` block, an engine or stock device of a fixed width, a mixer. Two cables that meet at one block are
+// one cable (the feedback of a loop joining the signal it came from; a Spread's cable into the Time of a Delay Tap on
+// the lanes). A mono or stereo signal joining a lane cable (an LFO into a control) is not a lane cable and joins
+// nothing. The inside of those six modules is theirs: not walked. Cost: linear in devices + wires. Not RT code.
+// ops::setLaneCount sets all of them in one step.
+std::vector<DeviceId> laneCableModules(const Project& p, DeviceId module);
+// FD.9: where the lane cable of `module` (as above) MEETS STEREO — what ops::wrapInLanes wraps. `in`: the cables that
+// bring a stereo signal (the width estimate above) from outside the lane cable into it — into a block on it or into
+// the main input of one of its modules — on its own track; not a mono signal and not a cable into a control (those join
+// the lanes as they are). `out`: the cables from the lane cable into something that takes a stereo signal — a mixer, a
+// stock device, an engine of a fixed width. Both sorted by id; empty when `module` has no N. A module set to N lanes
+// on a plain stereo cable (no Lanes before it): `in` is the cable(s) that feed it or the loop it sits in, `out` the
+// cable(s) on to the mixer.
+struct LaneCableEdges {
+  std::vector<WireId> in, out;
+};
+LaneCableEdges laneCableEdges(const Project& p, DeviceId module);
+
 // FD.5: a group whose main input is a left / right pair by nature (1: yes): bound to stereo on a lane cable (above).
 inline constexpr std::string_view kStereoInputSetting = "stereo_in";
 
@@ -120,6 +145,8 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable);
 //   N lanes into a stereo input   "8 lanes into a stereo input: merge the lanes first (a Merge module)"
 //   N lanes into a mono input     "8 lanes into a mono input: merge the lanes first (Merge), or take one lane (Unpack)"
 //   into a module set to M lanes  "4 lanes into a module set to 8 lanes: set its lane count to 4"
+//   stereo into such a module     "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge
+//                                  after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2"  (FD.9)
 //   two widths at one block       "8 lanes and a stereo signal meet here: only a mono signal joins a lane cable …"
 std::string laneRefusal(std::string_view message);
 

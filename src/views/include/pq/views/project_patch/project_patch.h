@@ -155,6 +155,11 @@ struct Port {
   // built (markDeadEnds), drawn as a small "!" next to the pin, explained on hover. Never a device's own port: a device
   // consumes its inputs, and its unwired output shows as such.
   bool deadEnd = false;
+  // FD.9: an INPUT a cut cable ends on (Edge::typeError: the playback link refused the cable from its compile — a
+  // stereo cable into a Matrix set to 8 lanes). Set by the view with the edges' errors; drawn as a "!" tag in the error
+  // colour beside the pin from the middle zoom level up, the reason on hover of the pin and of the block. Any block,
+  // any refusal: nothing here knows what a lane is.
+  bool refused = false;
 };
 
 struct Node {
