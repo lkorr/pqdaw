@@ -1700,3 +1700,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected -Slow 92/92 (whole suite, slow tier); Complex-clip oracle bit-identical at 1 / 2 / all threads; race proofs 4/4 (clip edges) + 7/7 (bus edges) fail as expected; ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: clips16 4t back-to-back 240→80 µs (2.99×), paced 64 247→131, paced 1024 245→85; 1t and fixture30 unchanged.
 - Notes/blockers: Q319 (pool-dry voice / stretcher allocation depends on task order; ≥3-voice sum order; auto-monitoring switches one block late). MT.5's "views 14→78 s" was mis-measured (71 s with or without the pool). No committed scenario of a slot read by two units; preview-player 2-thread test load-sensitive (6/15 under a build, 5/5 idle).
+
+## 2026-11-29 · BR.M · task/BR.M-dissolve-layout (merged 6bcead43)
+- Did: dissolve was right in the document; the project patch view laid blocks out as offsets from their path slot, so removing one shifted every later block. `ProjectPatchView::rebuild` now holds positions (nudges absorb the shift) when a band loses or regains blocks (dissolve, delete, undo/redo); bands with unchanged or new blocks lay out as before.
+- Verified: pq_tests_views default tier passed after rebase; new real-dispatch Ctrl+Delete + ops::dissolveDevices tests (fail without the fix, up to 1000 world units).
+- Perf / CPU-efficiency check: UI-only, on document-change rebuilds, hash lookups linear in blocks.
+- Notes/blockers: if the dissolved block was the lowest in its band, the band shrinks and bands below move up.
