@@ -119,3 +119,32 @@ check). 👁 REVIEW entry; the user's ear decides the presets.
 
 ## Lanes
 FD.1 ∥ FD.2 → FD.3 ∥ FD.4 → FD.5 → FD.6.
+
+## FD.10 Lane tabs: per-lane values on the module itself (user 2026-11-28; after FD.9, same files)
+"If I have an EQ with 8 dots on that's effectively 8 parallel EQs — couldn't we just tab through them and apply
+different values? Each dot is a tab you click through." Approved 2026-11-28 with: **click selects the lane, double-click
+turns it on / off; no mute state** ("mute is a VCA set to 0 applied to what you want").
+- **Model**: a param of a module on a lane cable is one value ("All") plus optional per-lane overrides. No override =
+  the lane follows All. Stored per param per lane index; an N change keeps the overrides of lanes that stay, new lanes
+  follow All. No migration (no user projects).
+- **Lowering**: a param with overrides lowers as `pack` of N values (All where there is none), the same form a lane
+  cable into a control already gives, so FD.1's interval analysis and the per-lane kernels see nothing new; a param
+  without overrides lowers exactly as today (same IR / hashes). Cables into the control still add per lane on top.
+  Value blocks' and knobs' curves / units apply per lane as for All. Cost: N param-rate values instead of one
+  broadcast, only for params that have overrides; nothing per sample.
+- **UI**: no lane selected = All: every control edits All, as today. **Click a dot** = select that lane: the module's
+  controls (closed face, opened panel, Device view panel, the EQ's curve / nodes, readouts) show and edit that lane's
+  value; an edit creates the override. Click the selected dot again (or Esc / click on empty canvas) = back to All.
+  **Double-click a dot** = lane on / off (FD.5's mask; replaces click-toggle, drag-paint, Ctrl+click solo and
+  double-click reset). Dots show three things at a glance: on / off, selected, has overrides. Editing All while lanes
+  have overrides moves All only (overridden lanes stay); a context menu on a dot: Reset Lane (drop its overrides), Copy
+  Lane to All, Reset All Lanes. One undo step per gesture. The selected lane is view state, not document state.
+- **Automation**: targets All only for now; an automated param's overridden lanes keep their override (state it in a Q).
+- **Displays**: the EQ / filter response and any face readout follow the selected lane; All shows the All curve
+  (optionally the overridden lanes ghosted, if cheap).
+- **Tests**: document ops (set / reset / copy, N change, undo); lowering (no overrides = identical IR; overrides =
+  pack; a Spread cable adds on top); render: an EQ Band on 8 lanes with 8 hand-set frequencies == 8 mono EQ Bands bit
+  for bit; an allpass / filter with four hand-set lanes; a delay loop whose per-lane times are overrides still
+  sub-blocks; every gesture through real window events at three zoom levels (click select, click again deselect,
+  double-click on / off, knob drag edits only the selected lane, context menu items); goldens for the dot states.
+- Verification row: document model / lowering (`-Affected`); `-Slow` + ship link only if graph / dsp is touched.
