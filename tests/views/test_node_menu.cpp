@@ -26,6 +26,7 @@
 #include "pq/graph/atoms.h"
 #include "pq/meta/registry.h"
 #include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
@@ -1441,6 +1442,105 @@ TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices 
   for (int i = 0; i < 2; ++i) REQUIRE(u.ctx.undo());
   CHECK(u.history() == h0);
   CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) != nullptr);
+}
+
+// BR.M (bug 2026-11-28_18-14-29): the user's shape — the notes → an Arpeggiator → the instrument group (opened) → more
+// blocks on the path, an off-path block, a second track under it; every block placed away from its slot.
+namespace {
+struct DissolveShape {
+  Ui u;
+  doc::DeviceId arp;
+  // Every block's world place (top-level blocks, group members, the other band's), by device id.
+  using Places = std::vector<std::pair<uint32_t, graph::Point2>>;
+  Places before;
+
+  DissolveShape() {
+    const auto e = doc::ops::addDevice(*u.ctx.doc(), u.ctx.store().ids(), u.keys, doc::noteDevicePatch("arpeggiator"),
+                                       doc::DeviceKind::AudioEffect);
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+    arp = u.newest();
+    REQUIRE(arp.valid());
+    REQUIRE(u.path(u.keys) == std::vector<doc::DeviceId>{arp, u.synth, u.util, u.sat});
+    u.view().sync();
+    const std::array<std::pair<doc::DeviceId, Vec2>, 5> moves{{{arp, {84, 53}}, {u.synth, {-40, 120}}, {u.util, {60, -30}},
+                                                              {u.sat, {200, 90}}, {u.lfo, {-30, 40}}}};
+    for (const auto& [id, by] : moves) {
+      const uint32_t one[1] = {id.value};
+      u.view().nudge(one, by.x, by.y);
+    }
+    u.view().sync();
+    before = shown();
+    REQUIRE(before.size() >= 6);
+  }
+  Places shown() const {
+    Places out;
+    for (const Node& n : u.pp().nodes)
+      if (n.kind == NodeKind::Device && n.device.valid()) out.push_back({n.device.value, {n.x, n.y}});
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    return out;
+  }
+  // Every block of `before` but the dissolved one shown exactly where it was (and nothing else).
+  void same(const char* when) const {
+    const bool gone = u.device(arp) == nullptr;
+    const Places now = shown();
+    for (const auto& [id, at] : before) {
+      if (id == arp.value && gone) continue;
+      const auto it = std::find_if(now.begin(), now.end(), [&](const auto& p) { return p.first == id; });
+      REQUIRE_MESSAGE(it != now.end(), when << ": block " << id << " not shown");
+      CHECK_MESSAGE(std::fabs(it->second.x - at.x) < 0.5f, when << ": block " << id << " x " << at.x << " -> " << it->second.x);
+      CHECK_MESSAGE(std::fabs(it->second.y - at.y) < 0.5f, when << ": block " << id << " y " << at.y << " -> " << it->second.y);
+    }
+    CHECK(now.size() == before.size() - (gone ? 1u : 0u));
+  }
+  // The dissolve's document result: the Arpeggiator gone, the notes run into the instrument, every other block there.
+  void dissolved(const char* when) const {
+    CHECK(u.device(arp) == nullptr);
+    CHECK(u.path(u.keys) == std::vector<doc::DeviceId>{u.synth, u.util, u.sat});
+    for (const doc::DeviceId d : {u.synth, u.util, u.sat, u.lfo}) CHECK_MESSAGE(u.device(d) != nullptr, when);
+    same(when);
+  }
+};
+}  // namespace
+
+// Dissolving the Arpeggiator through real dispatch (selected, Ctrl+Delete) removes it and joins the notes to the
+// instrument; no other block, group member or band moves, nor on undo / redo.
+TEST_CASE("node menu: dissolve keeps every other block where it was — the path's slots shift, the blocks do not") {
+  DissolveShape s;
+  Ui& u = s.u;
+  const size_t h0 = u.history();
+  const uint32_t sn = u.view().scene().sceneNode[u.node(s.arp)];
+  const uint32_t one[1] = {sn};
+  u.view().canvas().select(one, {});
+  u.d.tree().setFocus(&u.view().canvas());
+  u.d.press("Ctrl+Delete");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.history() == h0 + 1);
+  s.dissolved("dissolved");
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  REQUIRE(u.device(s.arp) != nullptr);
+  CHECK(u.path(u.keys) == std::vector<doc::DeviceId>{s.arp, u.synth, u.util, u.sat});
+  s.same("undone");
+  REQUIRE(u.ctx.redo());
+  u.view().sync();
+  s.dissolved("redone");
+}
+
+// The op itself (ops::dissolveDevices, as the Device view's Delete dispatches it — no circuit gesture): the same.
+TEST_CASE("node menu: ops::dissolveDevices from outside the circuit moves no other block either") {
+  DissolveShape s;
+  Ui& u = s.u;
+  const doc::DeviceId ids[1] = {s.arp};
+  const auto e = doc::ops::dissolveDevices(*u.ctx.doc(), u.ctx.store().ids(), &library(), ids);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.view().sync();
+  s.dissolved("dissolved");
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  s.same("undone");
 }
 
 TEST_CASE("node menu: a cable released with Ctrl held keeps a new one on the pointer — several targets, one step each") {

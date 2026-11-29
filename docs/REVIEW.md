@@ -2734,3 +2734,9 @@ Per display (how it was drawn → what was wrong → what changed):
   1 … physical cores − 1 (MT.0's recommendation). Choosing one restarts the device with that many audio threads (the engine's units of a block run on
   them; 1 = everything on the driver's thread, as before). Goldens `audio-prefs`, `audio-prefs-wasapi` moved by the row.
 - Look at: is "Audio Threads" findable under Latency, or would it read better in its own "Performance" section?
+
+## BR.M · dissolve keeps the layout (2026-11-29)
+- Dissolve (Ctrl+Delete / the block menu / the Device view's Delete) or Delete a block on a path: every other block,
+  group member and band stays exactly where it was; only the dissolved block goes and its input joins its output.
+  Undo / redo likewise move nothing else. Check on your bug project (arpeggiator between the notes and Basic Synth).
+- A reorder along a path (same blocks) still lays out as before; a block added to a band still makes room in the series.
