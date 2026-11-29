@@ -3496,7 +3496,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   cable), a click on the selected dot, the module's deletion and a new / opened project. Not cleared by a click on
   another block (its own controls show All anyway).
 
-## Q?-MT.0-a · Audio worker threads: MMCSS "Pro Audio" or plain TIME_CRITICAL?
+## Q316 · Audio worker threads: MMCSS "Pro Audio" or plain TIME_CRITICAL?
 - Context: docs/plans/MT.md says workers run MMCSS "Pro Audio" / time-critical. MT.0 (docs/reviews/MT-measure.md §4):
   idle, MMCSS cuts a parked worker's wake latency 40 → 10 µs median; beside a neighbour burning every CPU, MMCSS workers
   were throttled (spinning ones got 78–92 % of a core with 2 ms p99 stalls; parked pools woke so late the audio thread

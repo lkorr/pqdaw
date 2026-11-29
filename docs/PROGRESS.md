@@ -1670,3 +1670,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected 46/46 after the rebase (main unchanged); EQ Band 8 hand-set lanes == 8 mono bands (max diff 0), 4 hand-set + 4 All likewise; editing an override while playing does not recompile, neighbour lane bit-identical; an 8-lane loop with override times sub-blocks on run-time bounds, == per-sample on interpreter and JIT. Merged tree = tested tree.
 - Perf / CPU-efficiency check: N − 1 extra param-rate values only for blocks with overrides; nothing per sample; no graph / dsp / engine change.
 - Notes/blockers: mode switches and native-engine params have no lanes (a lane-selected edit changes All and says so); automation drives All; the first edit of a lane recompiles once; no ghost curves; no live-app check. test_lane_mask_dots / test_fd9 gestures follow the new spec. New golden lane-tabs-dots.
+
+## 2026-11-29 · MT.0 · task/MT.0-measure (merged)
+- Did: pq_bench_mt_units (per-unit / voice-group cost, list-scheduled ideal speedups at P = 2/4/7 for units, + voice groups, + regions) and pq_bench_mt_dispatch (WaitOnAddress / event / spin wake, counter reset, MPMC ops, fork-join overhead, idle and beside a busy process); docs/reviews/MT-measure.md; 6 bench rows.
+- Verified: ship bench runs; fixture units-only 3.10× / 4.48× at P = 4 / 7, 64 tracks 2.58× / 3.26×, Operator ×16 3.01× / 3.71×; single-unit projects (incl. bug_reports/2026-11-28_17-34-48, 86 % one per-sample feedback loop) stay below the threshold.
+- Perf / CPU-efficiency check: recommendation = audio thread + 3 workers, threshold ≈ 50 µs per block, WaitOnAddress once per callback with a bounded spin, TIME_CRITICAL (Q316), Vyukov MPMC; MT.2 deferred (≤ +0.3×), MT.3 dropped.
+- Notes/blockers: speedups are a model from measured costs (engine work outside unit images counted serial); relayed to MT.1 mid-task.

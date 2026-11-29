@@ -1008,8 +1008,8 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **FD.10 Lane tabs: click a dot = edit that lane's values on the module itself, double-click = lane on / off; per-lane param overrides** 👁 (plan FD.10; design approved by the user 2026-11-28; after FD.9) *(merged dda5e2bf; overrides as extra value-block params `value__l<i>` (saved / pasted / undone like any param); ops setLaneParam / resetLane / copyLaneToAll / resetAllLanes; lowers as pack of N runtime params, no-override blocks lower to identical IR; editing an existing override = param write, no recompile (the first one recompiles once); EQ Band 8 hand-set lanes == 8 mono bands bit for bit; open: mode switches (EQ band Type, Stages) and native-engine params have no lanes, automation drives All only, no ghosted lanes on the All curve; Q?-FD.10-a, -b)*
 
 ## MT: the multithreaded engine (PF.5, SPEC M12; plan docs/plans/MT.md; design approved by the user 2026-11-29)
-- [ ] **MT.0 Measure: per-unit / voice-group costs, ideal speedups, dispatch and wake costs; recommendation** (plan MT.0; w1)
+- [x] **MT.0 Measure: per-unit / voice-group costs, ideal speedups, dispatch and wake costs; recommendation** (plan MT.0; w1; docs/reviews/MT-measure.md; Q316)
 - [ ] **MT.1 Unit-level parallelism: L7, shared-state audit, worker pool, task graph, threshold, offline render, determinism oracle** (plan MT.1; w2)
-- [ ] **MT.2 Voice groups as tasks** (plan MT.2; after MT.1)
-- [ ] **MT.3 Intra-unit region tasks** (plan MT.3; scope from MT.0)
-- [ ] **MT.4 Milestone review + -Full** (after MT.1–MT.3)
+- [ ] **MT.2 Voice groups as tasks** (plan MT.2; DEFERRED by MT.0: ≤ +0.3× on the fixture only; revisit for an instrument unit with ≥ 3 occupied groups above the threshold)
+- [ ] **MT.3 Intra-unit region tasks** (plan MT.3; DROPPED by MT.0: series chains have no width, heavy single-unit projects are one atomic feedback loop; revisit only for wide parallel chains inside one unit)
+- [ ] **MT.4 Milestone review + -Full** (after MT.1)
