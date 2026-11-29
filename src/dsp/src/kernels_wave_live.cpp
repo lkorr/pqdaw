@@ -64,7 +64,7 @@ Residuals makeResiduals() noexcept {
     return 2.0 * kFc * (t == 0.0 ? 1.0 : std::sin(a) / a) * w;
   };
   // Simpson over each fine step (midpoint included): K(t) = ∫_{−D}^{t} k, then normalised so K(D) = 1.
-  static double K[kN + 1];  // static storage: built once, before main
+  static double K[kN + 1];  // static storage: built once, before main. lint-static-ok: makeResiduals runs once, before main
   K[0] = 0.0;
   double prev = kern(-static_cast<double>(kD));
   for (uint32_t i = 1; i <= kN; ++i) {
@@ -76,7 +76,7 @@ Residuals makeResiduals() noexcept {
   const double total = K[kN];
   for (uint32_t i = 0; i <= kN; ++i) K[i] /= total;
   // r1 = K − H (H(0) = 1: a sample at the event is after it); r2 = ∫ r1 (trapezoid; r1 is smooth on each side).
-  static double R2[kN + 1];
+  static double R2[kN + 1];  // lint-static-ok: as K
   R2[0] = 0.0;
   const uint32_t zero = kD * kP * kSub;  // index of t = 0
   for (uint32_t i = 1; i <= kN; ++i) {

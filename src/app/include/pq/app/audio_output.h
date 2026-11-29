@@ -188,6 +188,7 @@ private:
   void armPreroll(const engine::StreamInfo& si);  // control threads, the device stopped
   void fadeOut(bool deviceRunning);               // control threads; returns when faded (or at once: nothing sounds)
   void drainTrace(std::unique_lock<std::mutex>& lock);  // control thread: new notable trace events to stdout
+  void drainWorkerLogs();  // MT.5 (L5), control thread: the worker pool's RtLogs to stderr
   void controlMain();
   bool openDevice(const OutputConfig& c);  // control thread, lock not held
   void openFallback(const OutputConfig& c, std::string why);

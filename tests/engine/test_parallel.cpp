@@ -22,6 +22,7 @@
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/latency_plan.h"
 #include "pq/engine/note_list.h"
+#include "pq/engine/parallel_gate.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
 #include "pq/graph/project.h"
@@ -98,6 +99,135 @@ TEST_CASE("MT.1 task graph: edges merge, every edge goes forward, rank puts the 
   CHECK(critical == 51);           // 3 → 4
   CHECK(r.rankTask[0] == 3);       // the longest remaining path first
   for (uint32_t t = 0; t < 5; ++t) CHECK(r.rankTask[r.taskRank[t]] == t);
+}
+
+TEST_CASE("MT.5 task graph: the tail chain (helpers leave a block once only it is unfinished)") {
+  // 0..3 independent → 4 → 5 → 6: the chain 4, 5, 6 below the unique sink 6.
+  CHECK(eng::TaskGraph::build(7, {{0, 4}, {1, 4}, {2, 4}, {3, 4}, {4, 5}, {5, 6}}).tail == 3);
+  // 5 has two predecessors (4 and 3): the chain is 5, 6.
+  CHECK(eng::TaskGraph::build(7, {{0, 4}, {1, 4}, {2, 4}, {3, 5}, {4, 5}, {5, 6}}).tail == 2);
+  // Two sinks: no chain; the rule degenerates to "one task left".
+  CHECK(eng::TaskGraph::build(4, {{0, 2}, {1, 3}}).tail == 1);
+  CHECK(eng::TaskGraph::build(1, {}).tail == 1);
+  // A pure chain: the whole graph.
+  CHECK(eng::TaskGraph::build(4, {{0, 1}, {1, 2}, {2, 3}}).tail == 4);
+  // Helpers leave at the tail, the caller runs it: every task still runs once, in order, at every thread count.
+  for (const uint32_t threads : {2u, 4u}) {
+    auto w = pool(threads, 9, 5);
+    eng::TaskGraph g = eng::TaskGraph::build(12, {{0, 8}, {1, 8}, {2, 8}, {3, 8}, {4, 8}, {5, 8}, {6, 8}, {7, 8},
+                                                  {8, 9}, {9, 10}, {10, 11}});
+    REQUIRE(g.tail == 4);
+    for (int round = 0; round < 50; ++round) {
+      Probe p;
+      p.g = &g;
+      p.start.assign(12, 0);
+      p.end.assign(12, 0);
+      p.runs.assign(12, 0);
+      p.spin = 300;
+      w->run(g, {&probeTask, &p});
+      for (uint32_t t = 0; t < 12; ++t) REQUIRE(p.runs[t] == 1);
+      CHECK(p.badOrder.load() == 0);
+    }
+  }
+}
+
+// MT.5 (pq/engine/parallel_gate.h), with synthetic wall times: one block = one decide() + one judge().
+namespace {
+struct GateSim {
+  eng::ParallelGate g;
+  uint64_t block = 0;
+  bool step(uint64_t serialTicks, uint64_t poolTicks, bool gateOpen = true, uint64_t budget = 1000000) {
+    const bool pool = g.decide(block, gateOpen);
+    const bool jump = g.judge(block, pool ? poolTicks : serialTicks, budget, gateOpen, 50);
+    ++block;
+    lastJump = jump;
+    return pool;
+  }
+  uint32_t run(uint32_t blocks, uint64_t serialTicks, uint64_t poolTicks, bool gateOpen = true, uint64_t budget = 1000000) {
+    uint32_t pool = 0;
+    for (uint32_t i = 0; i < blocks; ++i) pool += step(serialTicks, poolTicks, gateOpen, budget) ? 1u : 0u;
+    return pool;
+  }
+  bool lastJump = false;
+};
+}  // namespace
+
+TEST_CASE("MT.5 parallel gate: trials, a fresh reference, re-trials, the overrun guard, load jumps") {
+  using G = eng::ParallelGate;
+  SUBCASE("a trial that wins stays on the pool; one that loses goes serial for the loss stretch") {
+    GateSim s;
+    CHECK(s.run(20, 1000, 0, false) == 0);    // gate closed: serial, the reference is measured
+    CHECK(s.run(100, 1000, 500) == 100);      // wins (500 < 900)
+    CHECK(s.g.stats().trials == 1);
+    CHECK(s.g.stats().losses == 0);
+    GateSim l;
+    l.run(20, 1000, 0, false);
+    CHECK(l.run(G::kTrialBlocks, 1000, 950) == G::kTrialBlocks);  // loses (950 > 900)
+    CHECK(l.g.stats().losses == 1);
+    CHECK(l.run(G::kLossBlocks, 1000, 950) == 0);
+    CHECK(l.run(G::kTrialBlocks, 1000, 950) == G::kTrialBlocks);  // the next trial
+    CHECK(l.g.stats().losses == 2);
+    CHECK(l.run(2 * G::kLossBlocks, 1000, 950) == 0);             // doubled
+  }
+  SUBCASE("no fresh serial reference: a trial does not pass by default, it measures one first") {
+    GateSim s;
+    CHECK(s.run(G::kTrialBlocks, 1000, 950) == G::kTrialBlocks);  // gate open from the start: nothing to judge by
+    CHECK(s.g.stats().trials == 0);
+    CHECK(s.run(G::kSampleBlocks, 1000, 950) == 0);               // the sample
+    CHECK(s.run(G::kTrialBlocks, 1000, 950) == G::kTrialBlocks);  // the trial, judged now: it loses
+    CHECK(s.g.stats().trials == 1);
+    CHECK(s.g.stats().losses == 1);
+  }
+  SUBCASE("a graph change and the period re-trial after a fresh sample") {
+    GateSim s;
+    s.run(20, 1000, 0, false);
+    s.run(100, 1000, 500);
+    s.g.retrial(s.block, false);  // a new graph: the load moved to the few-heavy-units shape
+    CHECK(s.run(G::kSampleBlocks, 1000, 950) == 0);
+    s.run(G::kTrialBlocks, 1000, 950);
+    CHECK(s.g.stats().losses == 1);
+    GateSim p;
+    p.run(20, 1000, 0, false);
+    p.run(G::kTrialBlocks, 1000, 500);
+    CHECK(p.run(static_cast<uint32_t>(G::kRetrialEvery), 1000, 500) == G::kRetrialEvery);
+    const uint64_t retrials = p.g.stats().retrials;
+    CHECK(p.run(G::kSampleBlocks + 1, 1000, 500) <= 1);  // the period ran out: a sample
+    CHECK(p.g.stats().retrials == retrials);
+    CHECK(p.run(G::kTrialBlocks, 1000, 500) == G::kTrialBlocks);
+    CHECK(p.g.stats().trials == 2);
+  }
+  SUBCASE("the overrun guard: late blocks on the pool send the graph serial for a back-off") {
+    GateSim s;
+    s.run(20, 1000, 0, false);
+    s.run(G::kTrialBlocks, 1000, 500, true, 1500);
+    CHECK(s.run(G::kLateBlocks - 1, 1000, 2500, true, 1500) == G::kLateBlocks - 1);  // late (> 2000 and > 1500)
+    CHECK(s.g.stats().late == G::kLateBlocks - 1);
+    CHECK(s.g.stats().backoffs == 0);
+    CHECK(s.run(G::kLateWindow + 1, 1000, 500, true, 1500) == G::kLateWindow + 1);  // the window passes
+    CHECK(s.run(G::kLateBlocks, 1000, 2500, true, 1500) == G::kLateBlocks);
+    CHECK(s.g.stats().backoffs == 1);
+    CHECK(s.run(G::kLossBlocks, 1000, 500, true, 1500) == 0);  // serial for the stretch
+    CHECK(s.run(G::kTrialBlocks, 1000, 500, true, 1500) == G::kTrialBlocks);  // then a trial again
+    // Within the budget, nothing is late (a slow but on-time pool block is no overrun).
+    GateSim b;
+    b.run(20, 1000, 0, false);
+    b.run(G::kTrialBlocks, 1000, 500, true, 5000);
+    b.run(100, 1000, 2500, true, 5000);
+    CHECK(b.g.stats().late == 0);
+  }
+  SUBCASE("a serial block's load jump while the gate is closed asks for an immediate re-measure") {
+    GateSim s;
+    s.run(20, 40, 0, false);
+    CHECK_FALSE(s.lastJump);
+    s.step(45, 0, false);
+    CHECK_FALSE(s.lastJump);  // not over twice the EWMA
+    s.step(400, 0, false);
+    CHECK(s.lastJump);
+    GateSim q;
+    q.run(20, 10, 0, false);
+    q.step(30, 0, false);
+    CHECK_FALSE(q.lastJump);  // twice the EWMA but under the threshold (50)
+  }
 }
 
 TEST_CASE("MT.1 worker pool: every task runs once, after its predecessors, under RtScope and FTZ, at every thread count") {
@@ -530,7 +660,7 @@ TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the 
   auto r = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1);  // a 1 µs threshold: the gate opens
   render(*r, kBlock * 1600);
   const eng::ProjectStats& st = r->program->stats();
-  constexpr uint64_t kTrial = eng::ProjectProgram::kTrialBlocks;
+  constexpr uint64_t kTrial = eng::ParallelGate::kTrialBlocks;
   CHECK(r->res.violations == 0);
   CHECK(st.parallelLosses == 2);         // after the first trial, and again after the first 1024-block serial stretch
   CHECK(st.parallelBlocks == 2 * kTrial);  // only the two trials ran on the pool

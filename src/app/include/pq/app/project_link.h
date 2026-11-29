@@ -300,7 +300,7 @@ struct LinkConfig {
   // MT.1: offline renders' worker pool (engine::EngineConfig::offlineWorkers: threads 0 = every logical core, 1 = the
   // render thread alone; tests: the determinism oracle's chaos) and the engine's parallel threshold (µs).
   engine::AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
-  uint32_t parallelMinMicros = 50;
+  uint32_t parallelMinMicros = engine::ProjectConfig::kDefaultParallelMinMicros;
   // Test hook (the "simulated slow compile"): called on a JIT worker before each compile; may block.
   void (*jitBeforeCompile)(void* user) = nullptr;
   void* jitUser = nullptr;

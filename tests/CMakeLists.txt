@@ -628,3 +628,10 @@ include(ui/pqmeter_diff.cmake)
 add_test(NAME pqdaw_window_selftest_perf COMMAND pqdaw --window-selftest --scene lines-playhead)
 set_tests_properties(pqdaw_window_selftest_perf PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS perf RUN_SERIAL TRUE
   ENVIRONMENT PQ_PERF_CHECKS=1)
+
+# MT.5 (docs/reviews/MT.md M6): no mutable static state in the code audio tasks run (src/dsp, src/engine, the JIT
+# runtime): scripts/lint_statics.ps1, its self-test first. scripts/affected.ps1 runs it for changes there.
+find_program(PQ_PWSH NAMES pwsh powershell REQUIRED)
+add_test(NAME pq_lint_statics_selftest COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -SelfTest)
+add_test(NAME pq_lint_statics COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -Root ${PROJECT_SOURCE_DIR})
+set_tests_properties(pq_lint_statics_selftest pq_lint_statics PROPERTIES TIMEOUT 120)

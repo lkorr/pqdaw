@@ -17,7 +17,11 @@
 //                                    the threshold never wakes them)
 // N: 1, 2, 4 and every logical core. Release / ship build. Usage: pq_bench_mt [--blocks N] [--only <name part>]
 //   [--modes 012] (back-to-back, paced, paced 1024) [--threads 1,4,…] [--mmcss] (the audio thread joins MMCSS "Pro
-//   Audio" as a driver's thread does: Q316)
+//   Audio" as a driver's thread does: Q316) [--worker-mmcss] (the pool threads join MMCSS "Pro Audio" instead of
+//   time-critical: AudioWorkers::Config::mmcss) [--neighbours N [--duty P]] (MT.5, review H1: a child process of N
+//   MMCSS "Pro Audio" threads, each busy P % (default 100) of every 1.333 ms — another DAW's audio and worker threads
+//   — for the whole run; killed with the bench through a kill-on-close job). Project rows also print the overrun
+//   guard's late blocks / back-offs (ProjectStats::parallelLate, parallelBackoffs).
 #include <immintrin.h>
 
 #include <windows.h>
@@ -29,6 +33,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../../tests/engine/idle_project_fixture.h"
@@ -57,6 +62,7 @@ std::string gOnly;
 bool gMmcss = false;  // --mmcss: the audio thread joins MMCSS "Pro Audio" (as an ASIO / WASAPI driver thread does)
 std::string gModes;  // --modes 012: back-to-back, paced, paced 1024 (default all)
 std::vector<uint32_t> gThreads;  // --threads 1,2,4 (default 1, 2, 4, every logical core)
+bool gWorkerMmcss = false;       // --worker-mmcss
 
 struct Rig {
   std::unique_ptr<project_fixture::Project> busy;
@@ -133,6 +139,7 @@ std::unique_ptr<e::AudioWorkers> pool(uint32_t threads) {
   e::AudioWorkers::Config c;
   c.threads = threads;
   c.realtime = true;
+  c.mmcss = gWorkerMmcss;
   auto w = e::AudioWorkers::create(c);
   if (!w.ok()) std::exit(5);
   return std::move(w.value());
@@ -146,6 +153,7 @@ struct Timing {
   bench::Stats perBlock;
   double workerCpuPercent = 0;  // of one core
   double parallelShare = 0;     // blocks that ran on the pool
+  uint64_t late = 0, backoffs = 0;  // MT.5: the overrun guard during the timed blocks
 };
 
 template <class F>
@@ -159,6 +167,8 @@ Timing timeBlocks(F&& block, e::AudioWorkers* w, bool paced, uint32_t blocks, co
   ns.reserve(blocks);
   const uint64_t cpu0 = w != nullptr ? w->cpuNanos() : 0;
   const uint64_t par0 = prog != nullptr ? prog->stats().parallelBlocks : 0;
+  const uint64_t late0 = prog != nullptr ? prog->stats().parallelLate : 0;
+  const uint64_t back0 = prog != nullptr ? prog->stats().parallelBackoffs : 0;
   const uint64_t start = e::readTsc();
   uint64_t next = start;
   for (uint32_t i = 0; i < blocks; ++i) {
@@ -173,7 +183,11 @@ Timing timeBlocks(F&& block, e::AudioWorkers* w, bool paced, uint32_t blocks, co
   Timing t;
   t.perBlock = bench::summarize(std::move(ns));
   if (w != nullptr) t.workerCpuPercent = 100.0 * static_cast<double>(w->cpuNanos() - cpu0) / wallNs;
-  if (prog != nullptr) t.parallelShare = static_cast<double>(prog->stats().parallelBlocks - par0) / (blocks * perCall);
+  if (prog != nullptr) {
+    t.parallelShare = static_cast<double>(prog->stats().parallelBlocks - par0) / (blocks * perCall);
+    t.late = prog->stats().parallelLate - late0;
+    t.backoffs = prog->stats().parallelBackoffs - back0;
+  }
   return t;
 }
 
@@ -199,9 +213,10 @@ void projectRows(const char* label, const project_fixture::Options* o, uint32_t 
       if (threads == 1) base[mode] = t.perBlock.medianNs;
       bench::reportStats(name.c_str(), t.perBlock, "ns/block");
       std::printf("    %.2fx of 1 thread, %.1f %% of a core on the audio thread, workers %.1f %% of a core, %.0f %% of "
-                  "blocks on the pool\n",
+                  "blocks on the pool, %llu late, %llu back-offs\n",
                   base[mode] / t.perBlock.medianNs, 100.0 * t.perBlock.medianNs / kPeriodNs, t.workerCpuPercent,
-                  100.0 * t.parallelShare);
+                  100.0 * t.parallelShare, static_cast<unsigned long long>(t.late),
+                  static_cast<unsigned long long>(t.backoffs));
     }
     rig->program->setWorkers(nullptr);
   }
@@ -249,13 +264,69 @@ void idleRows() {
   }
 }
 
+// MT.5: the MMCSS neighbour (another process, as Ableton's threads would be): `threads` "Pro Audio" threads at high
+// MMCSS priority, each busy `duty` % of every 1.333 ms period and waiting the rest on a high-resolution timer.
+[[noreturn]] void neighbourChild(uint32_t threads, uint32_t duty) {
+  std::vector<std::thread> ts;
+  for (uint32_t k = 0; k < threads; ++k)
+    ts.emplace_back([duty] {
+      DWORD index = 0;
+      if (HANDLE h = AvSetMmThreadCharacteristicsW(L"Pro Audio", &index)) AvSetMmThreadPriority(h, AVRT_PRIORITY_HIGH);
+      HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+      const double ticksPerNs = e::tscFrequencyHz() * 1e-9;
+      const auto period = static_cast<uint64_t>(kPeriodNs * ticksPerNs);
+      const uint64_t busy = period * std::min(duty, 100u) / 100;
+      for (;;) {
+        const uint64_t t0 = e::readTsc();
+        while (e::readTsc() - t0 < busy) _mm_pause();
+        if (duty >= 100) continue;
+        const uint64_t rest = period - std::min(period, e::readTsc() - t0);
+        LARGE_INTEGER due{};
+        due.QuadPart = -std::max<int64_t>(1, static_cast<int64_t>(static_cast<double>(rest) / ticksPerNs / 100.0));
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
+      }
+    });
+  for (std::thread& t : ts) t.join();
+  std::exit(0);
+}
+
+// Starts the neighbour process in a kill-on-close job (it dies with the bench, however the bench ends).
+void startNeighbours(const char* self, uint32_t threads, uint32_t duty) {
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+  li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
+  std::string cmd = std::string("\"") + self + "\" --neighbour-child " + std::to_string(threads) + " " + std::to_string(duty);
+  STARTUPINFOA si{};
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+    std::fprintf(stderr, "neighbours: CreateProcess failed (%lu)\n", GetLastError());
+    std::exit(6);
+  }
+  AssignProcessToJobObject(job, pi.hProcess);
+  ResumeThread(pi.hThread);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  // `job` stays open until the bench exits: closing it kills the child.
+  std::printf("neighbours: %u MMCSS Pro Audio threads busy %u %% of 1.333 ms (pid %lu)\n", threads, duty, pi.dwProcessId);
+  Sleep(200);  // the child's threads are running
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  uint32_t neighbours = 0, duty = 100;
+  for (int i = 1; i < argc; ++i)
+    if (std::strcmp(argv[i], "--neighbour-child") == 0 && i + 2 < argc)
+      neighbourChild(static_cast<uint32_t>(std::atoi(argv[i + 1])), static_cast<uint32_t>(std::atoi(argv[i + 2])));
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--blocks") == 0 && i + 1 < argc) gBlocks = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (std::strcmp(argv[i], "--only") == 0 && i + 1 < argc) gOnly = argv[++i];
     else if (std::strcmp(argv[i], "--mmcss") == 0) gMmcss = true;
+    else if (std::strcmp(argv[i], "--worker-mmcss") == 0) gWorkerMmcss = true;
+    else if (std::strcmp(argv[i], "--neighbours") == 0 && i + 1 < argc) neighbours = static_cast<uint32_t>(std::atoi(argv[++i]));
+    else if (std::strcmp(argv[i], "--duty") == 0 && i + 1 < argc) duty = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (std::strcmp(argv[i], "--modes") == 0 && i + 1 < argc) gModes = argv[++i];
     else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc)
       for (const char* p = argv[++i]; *p != 0;) {
@@ -264,6 +335,7 @@ int main(int argc, char** argv) {
         else break;
       }
   }
+  if (neighbours > 0) startNeighbours(argv[0], neighbours, duty);
   DenormalGuard dg;
   bench::pinCurrentThread(bench::cpuTopology().coreMask(1));
   bench::raisePriority();

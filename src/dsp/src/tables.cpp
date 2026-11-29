@@ -181,7 +181,7 @@ Wavetable buildBuiltin(uint32_t k) {
 const WavetableView* builtinWavetable(uint32_t k) {
   if (k >= kBuiltinWaveCount) return nullptr;
   // One function-local static per table (thread-safe initialisation), built only when a program first reads it.
-  static Wavetable tables[kBuiltinWaveCount];
+  static Wavetable tables[kBuiltinWaveCount];  // lint-static-ok: call_once; read through resourceFor at image binding (off the audio thread)
   static std::once_flag once[kBuiltinWaveCount];
   std::call_once(once[k], [k] { tables[k] = buildBuiltin(k); });
   return &tables[k].view();

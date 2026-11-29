@@ -13,7 +13,7 @@
 namespace pq::engine {
 
 StreamTrace& streamTrace() noexcept {
-  static StreamTrace t;
+  static StreamTrace t;  // lint-static-ok: the device threads' lossy trace (lock-free ring), never written by a task
   return t;
 }
 

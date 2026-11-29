@@ -93,7 +93,7 @@ struct HostState {
   std::atomic<uint64_t> resetRequests{0}, bufferSizeChanges{0}, resyncRequests{0}, latencyChanges{0}, rateChanges{0},
       overloads{0};
 };
-HostState g_host;
+HostState g_host;  // lint-static-ok: the ASIO driver's C callbacks (one driver per process): the device thread, not tasks
 
 // --- Control thread: STA + hidden window + message pump + a job queue --------------------------------------------
 

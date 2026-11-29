@@ -63,6 +63,17 @@ Engine::Engine(const EngineConfig& config)
   sleepFrames_ = cfg_.sleepAfterMs > 0.0f
                      ? static_cast<uint64_t>(std::ceil(static_cast<double>(cfg_.sleepAfterMs) * 1e-3 * cfg_.sampleRate))
                      : 0;
+  // MT.5: the test builds' parallel default (pq/core/parallel_test.h) for an engine with the ship defaults: renders on
+  // a chaos pool at threshold 0, and device-less blocks (tests driving process()) on a chaos pool of their own.
+  if (cfg_.offlineWorkers.threads == 0 && cfg_.offlineWorkers.chaosSeed == 0 &&
+      cfg_.parallelMinMicros == ProjectConfig::kDefaultParallelMinMicros &&
+      AudioWorkers::applyTestDefault(cfg_.offlineWorkers)) {
+    cfg_.parallelMinMicros = 0;
+    AudioWorkers::Config wc = cfg_.offlineWorkers;
+    (void)AudioWorkers::applyTestDefault(wc);  // (its own seed)
+    if (auto w = AudioWorkers::create(wc); w.ok() && w.value()->threads() > 1) testWorkers_ = std::move(w.value());
+    workers_ = testWorkers_.get();
+  }
 }
 
 Engine::~Engine() {
@@ -109,7 +120,7 @@ void Engine::setProgram(std::unique_ptr<ProjectProgram> program) {
 }
 
 void Engine::setWorkers(AudioWorkers* workers) {  // MT.1, non-RT (the audio thread not running)
-  workers_ = workers;
+  workers_ = workers != nullptr ? workers : testWorkers_.get();
   if (program_) program_->setWorkers(workers);
 }
 
@@ -506,24 +517,12 @@ Result<RenderStats> Engine::renderOffline(uint64_t frames, AudioSink& sink, uint
       return Ok{};
     };
   }
-  // MT.1: the program's task graph on the offline pool (every core by default), the device's pool put back after.
-  AudioWorkers* const devicePool = workers_;
-  if (cfg_.offlineWorkers.threads != 1) {
-    if (!offlineWorkers_) {
-      AudioWorkers::Config wc = cfg_.offlineWorkers;
-      wc.threads = wc.threads == 0 ? AudioWorkers::logicalCores() : wc.threads;
-      wc.realtime = false;
-      if (auto w = AudioWorkers::create(wc); w.ok()) offlineWorkers_ = std::move(w.value());
-    }
-    if (program_ && offlineWorkers_) program_->setWorkers(offlineWorkers_.get());
-  } else if (program_) {
-    program_->setWorkers(nullptr);
-  }
+  beginOffline();
   offline_ = true;  // T6.6: an offline render never clicks
   metronome_->clear();
   auto r = detail::runRenderLoop(loop, sink);
   offline_ = false;
-  if (program_) program_->setWorkers(devicePool);
+  endOffline();
   if (capture_ != nullptr) {
     program_->setCapture({});
     capture_ = nullptr;
@@ -532,6 +531,29 @@ Result<RenderStats> Engine::renderOffline(uint64_t frames, AudioSink& sink, uint
         if (auto e = s->end(); !e) return e.error();
   }
   return r;
+}
+
+// MT.1 / MT.5 (L3): the program's task graph on the offline pool (every core but the reserved ones by default) for a
+// run of renders, the device's pool put back after the outermost.
+void Engine::beginOffline() {  // non-RT
+  if (offlineDepth_++ != 0) return;
+  if (cfg_.offlineWorkers.threads != 1) {
+    if (!offlineWorkers_) {
+      AudioWorkers::Config wc = cfg_.offlineWorkers;
+      const uint32_t logical = AudioWorkers::logicalCores();
+      if (wc.threads == 0) wc.threads = logical > AudioWorkers::kReservedCores ? logical - AudioWorkers::kReservedCores : 1u;
+      wc.realtime = false;
+      if (auto w = AudioWorkers::create(wc); w.ok()) offlineWorkers_ = std::move(w.value());
+    }
+    if (program_ && offlineWorkers_) program_->setWorkers(offlineWorkers_.get());
+  } else if (program_) {
+    program_->setWorkers(nullptr);
+  }
+}
+
+void Engine::endOffline() {  // non-RT
+  if (offlineDepth_ == 0 || --offlineDepth_ != 0) return;
+  if (program_) program_->setWorkers(workers_);
 }
 
 }  // namespace pq::engine

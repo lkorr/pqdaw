@@ -99,10 +99,14 @@ struct EngineConfig {
   std::shared_ptr<LivePorts> livePorts;
   LiveInputConfig live;
   // MT.1: renderOffline runs the program's task graph on a pool of its own (made at the first render, parked between
-  // renders, normal priority): threads 0 = every logical core, 1 = the render thread alone. The device's pool is the
-  // owner's (setWorkers).
+  // renders, normal priority): threads 0 = every logical core but AudioWorkers::kReservedCores (MT.5, review L4: an
+  // offline render beside a playing device leaves the UI and the compiler room), 1 = the render thread alone. The
+  // device's pool is the owner's (setWorkers).
+  // MT.5: while the test builds' parallel default is installed (pq/core/parallel_test.h), an engine made with these
+  // defaults (threads 0 without a chaos seed; the default threshold) renders on its chaos pool at threshold 0, and its
+  // blocks run on a chaos pool of its own while no device pool is set.
   AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
-  uint32_t parallelMinMicros = 50;  // ProjectConfig::parallelMinMicros of projectConfig()
+  uint32_t parallelMinMicros = ProjectConfig::kDefaultParallelMinMicros;  // ProjectConfig::parallelMinMicros
 };
 
 struct EngineStats {
@@ -128,7 +132,8 @@ public:
   // Non-RT, while the audio thread does not call process(): the program to run (built with projectConfig()).
   void setProgram(std::unique_ptr<ProjectProgram> program);
   // MT.1, non-RT, while the audio thread does not call process(): the device's worker pool (ProjectProgram::setWorkers;
-  // kept for every later program). Null: blocks run on the audio thread alone. The pool must outlive its use.
+  // kept for every later program). Null: blocks run on the audio thread alone (MT.5, test builds: on the engine's
+  // chaos pool, EngineConfig::offlineWorkers). The pool must outlive its use.
   void setWorkers(AudioWorkers* workers);
   AudioWorkers* workers() const noexcept { return workers_; }
   ProjectProgram* program() noexcept { return program_.get(); }
@@ -239,6 +244,10 @@ public:
   // not have, a null sink, buses / sinks of different counts.
   Result<RenderStats> renderOffline(uint64_t frames, AudioSink& sink, uint32_t blockFrames = 0,
                                     uint32_t chunkFrames = 8192, const BusCapture* capture = nullptr);
+  // MT.5 (review L3), non-RT, nestable: a run of renderOffline calls (ProjectLink::settleOffline's 10 ms chunks) puts
+  // the program on the offline pool once, not twice per call (each switch resets the program's rank and trial).
+  void beginOffline();
+  void endOffline();
 
 private:
   struct Audition {
@@ -288,6 +297,8 @@ private:
   std::unique_ptr<Recorder> recorder_;    // T6.7
   AudioWorkers* workers_ = nullptr;       // MT.1: the device's pool (the owner's)
   std::unique_ptr<AudioWorkers> offlineWorkers_;  // MT.1: renderOffline's (made at the first render)
+  std::unique_ptr<AudioWorkers> testWorkers_;     // MT.5: the test builds' device stand-in (pq/core/parallel_test.h)
+  uint32_t offlineDepth_ = 0;                     // MT.5: beginOffline nesting
   uint64_t hookWrites_ = 0;               // T6.7: the hook's param-write counter (the timeline's + monitor writes)
   uint64_t monitorWrites_ = 0;
   BlockHook timelineHook_{};              // T6.6: the timeline's own hook (onHook calls it)

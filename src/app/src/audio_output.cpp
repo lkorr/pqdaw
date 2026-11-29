@@ -700,6 +700,7 @@ void AudioOutput::closeDevice() {
   running_.store(false, std::memory_order_release);
   if (workers_) {  // MT.1: the pool goes with the device (a reopen makes one with the configured thread count)
     engine_.load()->setWorkers(nullptr);
+    drainWorkerLogs();
     workers_.reset();
   }
   d->close();
@@ -717,6 +718,9 @@ bool AudioOutput::startStream(bool notifyUi) {
     engine::AudioWorkers::Config wc;
     wc.threads = threads;
     wc.realtime = true;
+    // MT.5: test builds (pq/core/parallel_test.h): the device pool is a chaos pool too (every block on it: the engine's
+    // threshold is 0 there), with the configured thread count.
+    if (engine::AudioWorkers::applyTestDefault(wc)) wc.threads = threads;
     if (threads > 1)
       if (auto w = engine::AudioWorkers::create(wc); w.ok()) workers_ = std::move(w.value());
   }
@@ -845,6 +849,7 @@ void AudioOutput::controlMain() {
     cv_.wait_for(lock, std::chrono::milliseconds(200),
                  [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_; });
     drainTrace(lock);
+    drainWorkerLogs();
     if (quit_ || closeRequest_ || pending_ || panelRequest_) continue;
     // The stream stopped on its own: the device was removed (WASAPI: the audio thread ended with an error) or an ASIO
     // driver's reset failed (AsioDevice closes the stream; during a successful reset it stays open).
@@ -910,6 +915,15 @@ void AudioOutput::controlMain() {
   lock.unlock();
   closeDevice();
   notifier.stop();
+}
+
+// MT.5 (review L5): the worker pool's RtLogs (a thread without time-critical priority, MMCSS or the power-throttling
+// opt-out says so once at its start) to stderr, as the app's other audio messages. Control thread only (the logs'
+// single consumer), every 200 ms while the stream runs and before the pool goes.
+void AudioOutput::drainWorkerLogs() {
+  if (!workers_) return;
+  for (uint32_t w = 0; w < workers_->threads(); ++w)
+    workers_->log(w).drain([](const RtLogRecord& r) { std::fprintf(stderr, "pqdaw: %s\n", formatRtLogRecord(r).c_str()); });
 }
 
 void AudioOutput::drainTrace(std::unique_lock<std::mutex>& lock) {

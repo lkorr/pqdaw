@@ -22,8 +22,10 @@ re-sent with every later turn, so a big read at the start multiplies the cost of
    The one syscall allowed: `AudioWorkers::run`'s `WakeByAddressSingle` (≤ 2 per block, on the dispatch path; MT.1b). **Units
    run in parallel** on the audio workers (MT.1): what a task runs touches only its unit's memory and the buses its
    graph edges declare, shared data (params, transport, tables, samples) is read-only during a block, per-thread state
-   (context, scratch, RtLog, FTZ) stays per worker — ARCHITECTURE "2. Threads" → "The integration contract". A new
-   engine feature adds a scenario to the determinism oracle (tests/engine/test_parallel.cpp).
+   (context, scratch, RtLog, FTZ) stays per worker — ARCHITECTURE "2. Threads" → "The integration contract". Every
+   render / playback test runs on a 2-thread chaos pool at threshold 0 (MT.5, `pq/core/parallel_test.h`), so its own
+   checks are the oracle; a feature the existing tests do not render adds a scenario to tests/engine/test_parallel.cpp.
+   No mutable statics in src/dsp, src/engine, the JIT runtime (`pq_lint_statics`; `// lint-static-ok: why` if off-thread).
 3. **Numbers.** Pitch ends as float32 Hz; pitch identities stay exact (integer ratios). Oscillator phase is uint32
    fixed point. Timeline positions are int64 ticks (derive from `pq::kPpq`, never literal ticks) or samples. Denormals
    flushed on audio threads.
