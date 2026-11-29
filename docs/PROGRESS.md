@@ -1712,3 +1712,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected after its rebase 24/24; on merged main pq_tests_views + pq_tests_document 2/2 (both branches touched project_patch/view.cpp).
 - Perf / CPU-efficiency check: document edit only; linear scan of wires per drop.
 - Notes/blockers: the bug's saved project keeps the self-wire (no load conversion).
+
+## 2026-11-29 · FD.11 · task/FD.11-lane-pages (merged 6d92f5b2)
+- Did: lane overrides are offsets from All (`clamp01(All + offset)`, knob position); master edits move every lane incl. automation/macros; Copy Lane to All / Reset semantics; lowering All + offset pack → clip → curve atom (no offsets = same IR); stacked-page tab strip with All tab, 0.12 s flip, ticks of differing lanes on Knob / VCA Dial; ARCHITECTURE "Lane tabs" rewritten.
+- Verified: worker -Affected -Slow after rebase 91/92, pq_tests_project MT thread-pool timing checks failed under load, 58/58 standalone (diff doesn't touch engine); ship pq_bench_dsp links; renders vs 8 mono Low Passes within 3e-7. Goldens: new lane-tabs-lane / -all, re-recorded lane-mask-dots / lanes-cable, deleted lane-tabs-dots.
+- Perf / CPU-efficiency check: offset / All edits are param writes, no recompile; per control one add + clip per lane per block.
+- Notes/blockers: per-track id pool can run out (~30 controls with 16-lane offsets); Q?-FD.11-a.
