@@ -2689,3 +2689,18 @@ Per display (how it was drawn → what was wrong → what changed):
   inside (Q?-FD.6-a); with Mod's LFO the device never goes fully idle, though its loop sleeps in silence (Q?-FD.6-c).
 - Also changed: the Matrix's stage delays are whole samples now (cheaper, still lossless) — its Smear steps while it
   moves.
+## FD.9 · Matrix on a stereo cable, lane dots, groups open only from the menu (2026-11-28) (👁)
+- **"Loop into the Matrix does nothing unless N = 2"**: it was a refusal, not an engine bug — your cable was stereo
+  (no Lanes / Merge) and the Matrix wanted 8 lanes, so its input cable was cut and only the dry signal played. Now:
+  the Matrix's input gets a red **!** tag (also on the closed module), hovering the module or the red cable says
+  "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge after it …", and the
+  module's right-click menu has **Wrap in Lanes / Merge**: one click puts a Lanes(8) on the stereo cable into the loop
+  and a Merge(8) on the way out. Try it on your patch; tell me if the new blocks land somewhere silly.
+- **N is the cable's**: click 2 / 4 / 8 / 16 on any of Lanes, Merge, Matrix, Spread (Unpack, Pack) and every module on
+  that lane cable follows, around a feedback loop too. One undo step.
+- **Lane dots**: 16 px targets (up to 22 px zoomed in) on a dark plate above the block's corner; lit = processed, dim
+  ring = passes; the plate's edge lights when any lane is off. Golden: `lane-mask-dots`. Look at: big enough? in the
+  way of anything above the block?
+- **Opening modules**: only right-click → Open Group. The culprit was a double-click on the band's empty space (and
+  every "Open in Circuit View"), which opened ALL modules of the track; that mechanism is gone — those now only frame.
+  A double-click on an OPEN group's title strip still closes it (say if you want that gone too).

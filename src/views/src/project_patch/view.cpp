@@ -703,6 +703,8 @@ void ProjectPatchView::rebuild() {
       if (e.wire.valid() && ctx_.wireError(e.wire) != nullptr) {
         e.status = doc::WireStatus::Refused;
         e.typeError = true;
+        // FD.9: the input it ends on says so too (Port::refused): seen on the closed module, not only along the cable.
+        if (e.to < patch_.nodes.size() && e.toPort < patch_.nodes[e.to].inputs.size()) patch_.nodes[e.to].inputs[e.toPort].refused = true;
       }
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
   if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
@@ -2518,6 +2520,12 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         const bool open = groupOpen(grp);
         items.push_back(ui::MenuItem::item(open ? "Close Group" : "Open Group", [this, grp, open] { setGroupOpen(grp, !open); }));
       }
+      // FD.9: a module with an N on a plain stereo cable (its cable is refused): Lanes before, Merge after, one step.
+      if (const doc::Device* dev = doc::findDevice(*ctx_.doc(), d).device; dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr)
+        if (const doc::LaneCableEdges edges = doc::laneCableEdges(*ctx_.doc(), d); !edges.in.empty() || !edges.out.empty())
+          items.push_back(ui::MenuItem::item("Wrap in Lanes / Merge", [this, d] {
+            (void)apply(doc::ops::wrapInLanes(*ctx_.doc(), ctx_.store().ids(), d), "Wrap in Lanes / Merge");
+          }));
       if (n.capsule != kNone) {  // GU.2: out into the group around its capsule (or out of every group)
         const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), patch_.nodes[n.capsule].device);
         const doc::DeviceId outer = l.device != nullptr ? l.device->group : doc::DeviceId{};

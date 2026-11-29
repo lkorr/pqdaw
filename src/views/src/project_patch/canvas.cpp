@@ -697,6 +697,23 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
   }
+  // FD.9: a "!" tag in the error colour at every input a cut cable ends on (Port::refused), from the middle level up:
+  // the refusal shows on the module itself, closed or open.
+  if (level != Lod::Far && !liftPass && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && view_.context().anyWireErrors())
+    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      const Node& n = pp.nodes[i];
+      if (!mine(n) || !shownNode(n)) continue;
+      for (uint32_t k = 0; k < n.inputs.size(); ++k) {
+        if (!n.inputs[k].refused) continue;
+        const Vec2 c = toDevice(portWorld(i, k, true));
+        const int32_t bw = static_cast<int32_t>(std::round(14.0f * us)), bh = static_cast<int32_t>(std::round(16.0f * us));
+        const int32_t gap = static_cast<int32_t>(std::round(4.0f * us));
+        const ui::IRect box{static_cast<int32_t>(c.x) - bw - gap, static_cast<int32_t>(c.y) - bh - gap, bw, bh};
+        if (!overlaps(box.toRect(), clip)) continue;
+        paint::box(dl, box, 3.0f * us, th.code.error, th.code.error);
+        paint::text(ctx, ctx.res.uiFonts->small, box, "!", th.circuit.background, ui::TextAlign::Center);
+      }
+    }
   if (level == Lod::Near) paintLaneDots(ctx);  // FD.5
 
   // CPU cost labels (Show CPU Cost): ns per sample above each device block's right end.
@@ -3389,7 +3406,28 @@ ui::InfoText ProjectCanvas::info() const {
     return {"Stretch module",
             "Drag the edge to widen the module (its height stays): a longer slider, more markings and labels. One undo step; "
             "Esc cancels the drag."};
-  if (ui::InfoText t; faceInfo(t)) return t;  // TMM.4
+  // FD.9: a block with a refused input (Port::refused) says why, over the pin and anywhere on the block that is not a
+  // control of its face (a control keeps its own text; the panel's general text gives way): the cut cable's reason.
+  auto refusal = [&]() -> ui::InfoText {
+    if (drag_ != Drag::None || !view_.context().anyWireErrors()) return {};
+    const ProjectPatch& pp = view_.patch();
+    uint32_t at = kNone;
+    if (const PinHit p = pinAt(pointer_); p.valid() && p.input) at = p.node;
+    else at = nodeAt(pointer_);
+    if (at != kNone && at < pp.nodes.size() && std::any_of(pp.nodes[at].inputs.begin(), pp.nodes[at].inputs.end(), [](const Port& q) { return q.refused; }))
+      for (const Edge& e : pp.edges)
+        if (e.to == at && e.typeError && e.wire.valid())
+          if (const std::string* why = view_.context().wireError(e.wire)) {
+            infoTitle_ = pp.nodes[at].title + ": input not played";
+            return {infoTitle_, *why};
+          }
+    return {};
+  };
+  if (ui::InfoText t; faceInfo(t)) {  // TMM.4
+    if (t.title == "Group panel")
+      if (ui::InfoText r = refusal(); !r.empty()) return r;
+    return t;
+  }
   const ProjectPatchView::Readout& ro = view_.readout();
   if (ro.edge != kNone) {
     // TX.node-menu-fix1: what the keys do on this cable (the hover halo shows which one).
@@ -3437,6 +3475,7 @@ ui::InfoText ProjectCanvas::info() const {
     if (p.port < ports.size() && ports[p.port].deadEnd)
       return {"Dead end", (n.kind == NodeKind::Terminal ? !p.input : p.input) ? kDeadEndInputText : kDeadEndOutputText};
   }
+  if (ui::InfoText t = refusal(); !t.empty()) return t;
   if (hovered().kind != circuit::CanvasHit::Kind::None) return CircuitCanvas::info();  // the node, pin or wire under the pointer
   return {"Project Patch",
           "The whole project as one circuit. Drag an export, or a note output from a track's lane (Hz, gate, velocity), onto a "
