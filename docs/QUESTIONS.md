@@ -3495,3 +3495,12 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   (on / off) restores the tab as it was before its first click. Cleared by Esc, a press on empty canvas (no block, no
   cable), a click on the selected dot, the module's deletion and a new / opened project. Not cleared by a click on
   another block (its own controls show All anyway).
+
+## Q?-MT.0-a · Audio worker threads: MMCSS "Pro Audio" or plain TIME_CRITICAL?
+- Context: docs/plans/MT.md says workers run MMCSS "Pro Audio" / time-critical. MT.0 (docs/reviews/MT-measure.md §4):
+  idle, MMCSS cuts a parked worker's wake latency 40 → 10 µs median; beside a neighbour burning every CPU, MMCSS workers
+  were throttled (spinning ones got 78–92 % of a core with 2 ms p99 stalls; parked pools woke so late the audio thread
+  did nearly all tasks), while THREAD_PRIORITY_TIME_CRITICAL behaved well idle and busy.
+- Options: (A) TIME_CRITICAL, no MMCSS; (B) MMCSS Pro Audio for workers; (C) A by default, B behind a setting.
+- Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
+  thread is MMCSS'd) beside a real compile before settling it.

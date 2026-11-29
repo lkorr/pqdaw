@@ -118,6 +118,13 @@ target_link_options(pq_bench_scenarios PRIVATE /MAP)
 # OP.0: the same kind of profile of a RUNNING pqdaw (its UI thread, the device's audio thread): pq_sample_process <pid>
 # <seconds> <out file>; resolve with pqdaw's linker map (link pqdaw with /MAP for that run).
 pq_add_bench(pq_sample_process SOURCES support/sample_process.cpp)
+# MT.0 (docs/plans/MT.md, docs/reviews/MT-measure.md): what the multithreaded engine could gain. pq_bench_mt_units: per
+# unit / voice group / region costs of a project, the unit and region dependency graphs, the list-scheduled speedups at
+# 2/4/7 workers (no engine change: every image is wrapped through the UnitBackend). pq_bench_mt_dispatch: wake latencies
+# (WaitOnAddress, events, semaphores, spinning; MMCSS), queue / counter costs and a fork-join pool, idle and beside a busy
+# neighbour process (standalone: MT.1 reuses it).
+pq_add_bench(pq_bench_mt_units SOURCES mt/bench_mt_units.cpp DEPS pq_app)
+pq_add_bench(pq_bench_mt_dispatch SOURCES mt/bench_mt_dispatch.cpp)
 pq_add_bench(pq_bench_arrangement SOURCES views/bench_arrangement.cpp DEPS pq_views)
 # T5.6: the arrangement over 64 audio tracks × 200 clips (waveform tiles; scroll / zoom / playhead frames, memory, idle).
 pq_add_bench(pq_bench_arrangement_audio SOURCES views/bench_arrangement_audio.cpp DEPS pq_views)
