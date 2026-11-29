@@ -22,13 +22,10 @@ EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string
   Edit out = makeEdit("Math Op");
   Steps k(p);
   // The old op's blocks go (their wires with them: into the group's Out, from A / B / Tolerance), the new op's come.
-  for (const DeviceId d : info->roles.op) PQ_DOC_TRY(k.add(RemoveDevice{d}));
+  PQ_DOC_TRY(k.removeAll(info->roles.op));
   const BlockSet set = mathOpBlocks(ids, *op, math, info->roles.inA, info->roles.inB, info->roles.tolerance);
-  for (const DevicePtr& d : set.devices) {
-    PQ_DOC_TRY(k.add(AddDevice{track->id, d, kAppend}));
-    out.devices.push_back(d->id);
-  }
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+  PQ_DOC_TRY(k.addBlocks(track->id, set));
+  for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
   PQ_DOC_TRY(k.add(SetDeviceSetting{math, std::string(kMathOpSetting), static_cast<double>(op->code)}));
   // MX.4 (Q?-BR.B-b): B's typed value follows the op's default while it is still the old op's (a value the user set is
   // kept). Compared in units, to a hair (a position round trip through the curve is not exact).

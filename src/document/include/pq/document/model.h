@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -879,6 +880,23 @@ inline constexpr uint32_t kMaxGroupDepth = 16;
 std::vector<const Device*> groupMembersDeep(const std::vector<DevicePtr>& list, DeviceId group);
 // Whether device `d` sits inside group `group` at any depth (false for the group itself, or when `d` is in no group).
 bool groupContains(const std::vector<DevicePtr>& list, DeviceId group, DeviceId d) noexcept;
+// FD.8: one device list by id. groupContains, groupMembersDeep and findDevice walk the list for every lookup, so code
+// that asks about many devices of one list (a validator, a bulk edit, a panel's bindings) builds this once — O(n) —
+// and asks it: O(1) a lookup, O(depth) a containment. It points into the list: valid while the list's devices live.
+class DeviceIndex {
+public:
+  DeviceIndex() = default;
+  explicit DeviceIndex(const std::vector<DevicePtr>& list);
+  void add(const Device& d);  // a device appended to the list (a second device with an id is ignored)
+  const Device* find(DeviceId id) const noexcept;
+  bool has(DeviceId id) const noexcept { return find(id) != nullptr; }
+  size_t size() const noexcept { return map_.size(); }
+  // groupContains: whether `d` sits inside group `group` at any depth.
+  bool contains(DeviceId group, const Device& d) const noexcept;
+
+private:
+  std::unordered_map<uint32_t, const Device*> map_;
+};
 // The outermost group `d` sits in (`d` itself is not counted; invalid: `d` is in no group). Follows Device::group up to
 // kMaxGroupDepth steps (a cycle, refused by checkList, stops there).
 DeviceId outermostGroup(const std::vector<DevicePtr>& list, DeviceId d) noexcept;

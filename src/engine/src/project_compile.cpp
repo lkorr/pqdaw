@@ -213,19 +213,27 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   using namespace graph;
   const auto t0 = std::chrono::steady_clock::now();
   const std::string who = "unit '" + partition_.units[u].name + "': ";
+  double composeMs = 0.0, inferMs = 0.0, optimiseMs = 0.0;  // FD.8: the front end by stage (CompiledUnit)
   // compose → infer → optimise; `probes` (optional) locates values in the result (T6.2: the internal wires' sources).
   // The unit patch stays at one address while its typed patch is used (TypedPatch::instances point into it).
   auto front = [&](std::span<const double> wireDelay, std::span<const ProbeTarget> probes,
                    std::vector<ProbePoint>* points) -> Result<std::pair<std::unique_ptr<UnitPatch>, TypedPatch>> {
+    auto ts = std::chrono::steady_clock::now();
+    auto lap = [&](double& into) {
+      into += msSince(ts);
+      ts = std::chrono::steady_clock::now();
+    };
     auto composed = composeUnit(g, partition_, u, busTypes_, wireDelay);
     if (!composed.ok()) return composed.error();
     auto up = std::make_unique<UnitPatch>(std::move(composed.value()));
+    lap(composeMs);
     InferOptions io;
     io.library = &up->library;
     io.voiceContext = up->voices;
     io.probes = probes;
     io.blameDepth = 2;  // WI.1: unit root → track call (NodeId = track id) → track-patch node; work only on errors
     auto infd = inferDetailed(up->patch, io);
+    lap(inferMs);
     if (!infd.ok()) {
       for (size_t i = 0; i < infd.blames.size() && i < infd.diagnostics.size(); ++i)
         for (const TypeBlame& tb : infd.blames[i]) {
@@ -250,6 +258,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
     auto opt = optimise(std::move(infd.typed), oo);
     if (!opt.ok()) return compileError(opt.error().code, who + opt.error().message);
     if (points != nullptr) *points = probePoints(opt.value().patch, infd.probeSources, valueMap);
+    lap(optimiseMs);
     return std::pair<std::unique_ptr<UnitPatch>, TypedPatch>(std::move(up), std::move(opt.value()));
   };
   // T6.2 (PDC inside a merged unit): the audio wires into each member track arrive aligned. Each Audio / Sidechain
@@ -317,7 +326,9 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   so.paramRamps = opt_.paramRamps;
   so.maxLoopSubBlock = opt_.maxLoopSubBlock;
   so.runtimeLoopBounds = opt_.runtimeLoopBounds;
+  const auto tSchedule = std::chrono::steady_clock::now();
   ScheduleResult sr = scheduleDetailed(opt.value(), so);
+  const double scheduleMs = msSince(tSchedule);
   if (!sr.ok()) {
     // BR.A: a refused loop's nodes, as the track-patch NodeIds they come from (unit root → track call → its node).
     const TypedPatch& tp = opt.value();
@@ -430,6 +441,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   cu.typed = std::make_shared<const TypedPatch>(std::move(opt.value()));
   cu.schedule = std::make_shared<const Schedule>(std::move(sr.schedule));
   cu.frontEndMs = msSince(t0);
+  cu.composeMs = composeMs, cu.inferMs = inferMs, cu.optimiseMs = optimiseMs, cu.scheduleMs = scheduleMs;
   return cu;
 }
 

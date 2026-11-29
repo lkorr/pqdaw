@@ -413,6 +413,8 @@ public:
   engine::AudioCallback callback() noexcept { return engine_->callback(); }
   engine::Engine& engine() noexcept { return *engine_; }
   const LinkStats& stats() const noexcept { return stats_; }  // read after flush() (written by the compile path)
+  // FD.8: structural compiles whose results were handed to the program (any thread; stats() is the compile path's).
+  uint64_t compilesPublished() const noexcept { return compilesPublished_.load(std::memory_order_acquire); }
   // T6.2: how late the output is behind the transport (the master's compensated latency, frames). Any thread.
   uint32_t outputLatency() const noexcept;
   // The last error any path reported (compile, sequence build, tuning tables). Any thread (T3.17-fix1, M3 review
@@ -1184,6 +1186,7 @@ private:
   std::vector<FrozenPub> retiring_;
   std::vector<uint64_t> frozenKey_;  // (slot, clip, sample) of the published frozen clips
   std::atomic<uint64_t> compileStarts_{0}, compiledFrom_{0};  // compiles begun; the one whose publish ran last
+  std::atomic<uint64_t> compilesPublished_{0};  // FD.8: compileNow calls that ended well (compilesPublished())
   std::vector<uint32_t> frozenDevices_;  // compile path: the blocks of the frozen tracks it lowers from renders (sorted)
   mutable std::mutex cutMutex_;  // WI.2: cut_, cutTouched_, cutReset_, cutPosted_
   CutSet cut_;

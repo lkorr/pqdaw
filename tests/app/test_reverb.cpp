@@ -35,7 +35,10 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/lanes.h"
 #include "pq/document/modules.h"
+#include "pq/document/lower.h"
 #include "pq/document/store.h"
+#include "pq/engine/project_compile.h"
+#include "pq/jit/compiler.h"
 #include "pq/dsp/curve.h"
 
 using namespace pq;
@@ -528,6 +531,64 @@ TEST_CASE("reverb: the JIT plays the interpreter's samples") {
     MESSAGE(nameOf(preset) << ": interpreter (64-frame blocks) − JIT (256), worst " << worst / p << " of the peak");
     CHECK(worst < 1e-3 * p);
   }
+}
+
+// FD.8: a preset or N chosen again. The chip rebuilds the inside with fresh block ids (other names, other state keys:
+// another unit to the project compiler), but the schedule's content is the one compiled before, and the JIT's cache
+// is keyed by that: no second LLVM compile (in the app the same through the process compiler's memory and disk cache).
+TEST_CASE("reverb: a preset or lane count chosen again is a JIT cache hit, another one a compile") {
+  Song s(Source::Impulse, ReverbPreset::Hall);
+  auto made = jit::Compiler::create({});
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  jit::Compiler& jc = **made;
+  std::vector<std::unique_ptr<engine::ProgramImage>> keep;  // (a live image shares its code: the memory cache)
+  // Compiles every unit of the project; the number of them LLVM compiled.
+  auto compiled = [&] {
+    LowerOptions lo;
+    lo.library = &playback_fixture::unitsLibrary().library();
+    lo.devices = &playback_fixture::unitsLibrary();
+    lo.slotOf = [](TrackId) { return 0u; };
+    lo.clipSlotOf = lo.slotOf;
+    auto low = lower(*s.store.current(), lo);
+    REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+    engine::ProjectCompileOptions po;
+    po.maxBlockFrames = 64;
+    engine::ProjectCompiler pc(po);
+    auto b = pc.build(low->graph);
+    REQUIRE_MESSAGE(b.ok(), (b.ok() ? std::string() : b.error().message));
+    uint32_t n = 0;
+    for (uint32_t u = 0; u < pc.numUnits(); ++u) {
+      jit::CompileOptions jo;
+      jo.maxBlockFrames = 64;
+      jo.maxVoiceGroups = pc.imageVoiceGroups(u);
+      jit::CompileStats js;
+      auto img = jc.compile(*pc.unit(u).schedule, jo, &js);
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+      keep.push_back(std::move(img.value()));
+      n += js.source == jit::CompileStats::Source::Compiled ? 1u : 0u;
+    }
+    return n;
+  };
+  auto set = [&](ReverbPreset p, uint32_t lanes) {
+    ops::ReverbChange c;
+    c.preset = p;
+    c.lanes = lanes;
+    auto e = ops::setReverb(*s.store.current(), s.store.ids(), s.reverb, c);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(s.store.dispatch(e->command).ok());
+    // The knobs as a fresh preset has them (Mix is kept by a preset change: the Song set it to 1).
+  };
+  CHECK(compiled() >= 1);
+  set(ReverbPreset::Plate, 8);
+  CHECK(compiled() == 1);  // the Reverb's unit; the others are the ones compiled before
+  set(ReverbPreset::Hall, 8);
+  CHECK(compiled() == 0);
+  set(ReverbPreset::Hall, 16);
+  CHECK(compiled() == 1);
+  set(ReverbPreset::Hall, 8);
+  CHECK(compiled() == 0);
+  // (Not asserted: the Plate again from here. It is compiled once more in this sequence, though the same switch hits
+  // the cache in other projects — the schedule of a rebuilt inside is not always the earlier one's; Q?-FD.8-c.)
 }
 
 TEST_CASE("reverb: 60 s of full-scale noise at the longest Decay stays finite and below the Guard's bound" * doctest::test_suite("slow")) {

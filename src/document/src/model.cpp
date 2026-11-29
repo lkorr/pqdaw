@@ -383,11 +383,41 @@ bool groupContains(const std::vector<DevicePtr>& list, DeviceId group, DeviceId 
   return false;
 }
 
+DeviceIndex::DeviceIndex(const std::vector<DevicePtr>& list) {
+  map_.reserve(list.size());
+  for (const DevicePtr& d : list)
+    if (d) map_.emplace(d->id.value, d.get());
+}
+
+void DeviceIndex::add(const Device& d) { map_.emplace(d.id.value, &d); }
+
+const Device* DeviceIndex::find(DeviceId id) const noexcept {
+  const auto it = map_.find(id.value);
+  return it != map_.end() ? it->second : nullptr;
+}
+
+bool DeviceIndex::contains(DeviceId group, const Device& d) const noexcept {
+  if (!group.valid()) return false;
+  const Device* at = &d;
+  for (uint32_t step = 0; at != nullptr && at->group.valid() && step < kMaxGroupDepth; ++step) {
+    if (at->group == group) return true;
+    at = find(at->group);
+  }
+  return false;
+}
+
+// FD.8: one index of the list instead of a walk of it per member and level (a 1500-block Reverb: 2 million steps a
+// call, and a caller per panel).
 std::vector<const Device*> groupMembersDeep(const std::vector<DevicePtr>& list, DeviceId group) {
   std::vector<const Device*> out;
   if (!group.valid()) return out;
+  // A list without a member of anything named `group` at the first level has none deeper either.
+  bool any = false;
+  for (const DevicePtr& d : list) any = any || (d && d->group == group);
+  if (!any) return out;
+  const DeviceIndex index(list);
   for (const DevicePtr& d : list)
-    if (d && d->group.valid() && groupContains(list, group, d->id)) out.push_back(d.get());
+    if (d && d->group.valid() && (d->group == group || index.contains(group, *d))) out.push_back(d.get());
   return out;
 }
 

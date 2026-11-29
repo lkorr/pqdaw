@@ -25,13 +25,10 @@ EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const Spr
   const Track* track = findDevice(p, module).track;
   Edit out = makeEdit("Spread");
   Steps k(p);
-  for (const DeviceId d : info->roles.inner) PQ_DOC_TRY(k.add(RemoveDevice{d}));
+  PQ_DOC_TRY(k.removeAll(info->roles.inner));
   const BlockSet set = spreadInside(ids, module, info->roles.min, info->roles.max, shape, lanes, seed);
-  for (const DevicePtr& d : set.devices) {
-    PQ_DOC_TRY(k.add(AddDevice{track->id, d, kAppend}));
-    out.devices.push_back(d->id);
-  }
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+  PQ_DOC_TRY(k.addBlocks(track->id, set));
+  for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
   if (lanes != info->lanes) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
   if (shape != info->shape) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kSpreadShapeSetting), static_cast<double>(shape)}));
   if (seed != info->seed) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kSpreadSeedSetting), static_cast<double>(seed)}));
@@ -52,12 +49,23 @@ Wire rewired(IdSource& ids, Wire w, DeviceId from, std::string_view port, Device
 }
 
 Status addBlocks(Steps& k, Edit& out, TrackId track, const BlockSet& set) {
-  for (const DevicePtr& d : set.devices) {
-    PQ_DOC_TRY(k.add(AddDevice{track, d, kAppend}));
-    out.devices.push_back(d->id);
-  }
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+  PQ_DOC_TRY(k.addBlocks(track, set));
+  for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
   return ok();
+}
+
+// The ids of `devices` but `keep`'s.
+std::vector<DeviceId> idsOf(const std::vector<const Device*>& devices, std::initializer_list<DeviceId> keep = {}) {
+  std::vector<DeviceId> out;
+  for (const Device* d : devices)
+    if (std::find(keep.begin(), keep.end(), d->id) == keep.end()) out.push_back(d->id);
+  return out;
+}
+
+// Several block sets as one (FD.8: placed in one pass: Steps::addBlocks).
+void append(BlockSet& to, BlockSet from) {
+  to.devices.insert(to.devices.end(), std::make_move_iterator(from.devices.begin()), std::make_move_iterator(from.devices.end()));
+  to.wires.insert(to.wires.end(), std::make_move_iterator(from.wires.begin()), std::make_move_iterator(from.wires.end()));
 }
 
 // FD.4: the Matrix `info` given `lanes` lanes and `stages` stages (edit_ops.h "FD.4").
@@ -75,8 +83,7 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
     bool guardOn = true;
     if (const Device* g = r.guard.valid() ? findDevice(p, r.guard).device : nullptr)
       if (const DeviceValue* v = g->param(kValueParam)) guardOn = v->value >= 0.5;
-    for (const Device* d : groupMembers(list, matrix))
-      if (d->id != r.mix && d->id != r.smear) PQ_DOC_TRY(k.add(RemoveDevice{d->id}));
+    PQ_DOC_TRY(k.removeAll(idsOf(groupMembers(list, matrix), {r.mix, r.smear})));
     MatrixOptions o;
     o.id = matrix;
     o.lanes = lanes;
@@ -106,14 +113,19 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
   }
   // N: the inside of every Mix and Delays stage again (their groups, and so the cables between the stages, stay).
   if (lanes != info.lanes) {
+    // (FD.8: every stage's old inside out, then every new inside in — two passes over the track, not two per stage)
+    std::vector<DeviceId> old;
+    BlockSet fresh;
     for (uint32_t s = 0; s < info.stages; ++s) {
-      for (const Device* d : groupMembers(list, r.mixStage[s])) PQ_DOC_TRY(k.add(RemoveDevice{d->id}));
-      if (s < stages) PQ_DOC_TRY(addBlocks(k, out, track, matrixMixInside(ids, r.mixStage[s], lanes, r.mix)));
+      for (const Device* d : groupMembers(list, r.mixStage[s])) old.push_back(d->id);
+      if (s < stages) append(fresh, matrixMixInside(ids, r.mixStage[s], lanes, r.mix));
     }
     for (uint32_t s = 0; s + 1 < info.stages; ++s) {
-      for (const Device* d : groupMembers(list, r.delayStage[s])) PQ_DOC_TRY(k.add(RemoveDevice{d->id}));
-      if (s + 1 < stages) PQ_DOC_TRY(addBlocks(k, out, track, matrixDelayInside(ids, r.delayStage[s], lanes, s + 1, r.smear)));
+      for (const Device* d : groupMembers(list, r.delayStage[s])) old.push_back(d->id);
+      if (s + 1 < stages) append(fresh, matrixDelayInside(ids, r.delayStage[s], lanes, s + 1, r.smear));
     }
+    PQ_DOC_TRY(k.removeAll(old));
+    PQ_DOC_TRY(addBlocks(k, out, track, fresh));
     PQ_DOC_TRY(k.add(SetDeviceSetting{matrix, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
   }
   if (stages > info.stages) {
@@ -124,19 +136,19 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
       if (w.from == last && w.port == kMainPort && !w.fromNoteSource() && !w.fromMixerOut()) onward.push_back(w);
     for (const Wire& w : onward) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
     DeviceId at = last;
+    BlockSet fresh;
     for (uint32_t s = info.stages + 1; s <= stages; ++s) {
       const DeviceId d = ids.device(), m = ids.device();
-      BlockSet groups;
-      groups.devices.push_back(matrixStageGroup(d, matrix, MatrixRole::DelayStage, s - 1));
-      groups.devices.push_back(matrixStageGroup(m, matrix, MatrixRole::MixStage, s));
-      PQ_DOC_TRY(addBlocks(k, out, track, groups));
-      PQ_DOC_TRY(addBlocks(k, out, track, matrixDelayInside(ids, d, lanes, s - 1, r.smear)));
-      PQ_DOC_TRY(addBlocks(k, out, track, matrixMixInside(ids, m, lanes, r.mix)));
-      PQ_DOC_TRY(k.add(AddWire{rewired(ids, Wire{}, at, kMainPort, d, kMainPort)}));
-      PQ_DOC_TRY(k.add(AddWire{rewired(ids, Wire{}, d, kMainPort, m, kMainPort)}));
+      fresh.devices.push_back(matrixStageGroup(d, matrix, MatrixRole::DelayStage, s - 1));
+      fresh.devices.push_back(matrixStageGroup(m, matrix, MatrixRole::MixStage, s));
+      append(fresh, matrixDelayInside(ids, d, lanes, s - 1, r.smear));
+      append(fresh, matrixMixInside(ids, m, lanes, r.mix));
+      fresh.wires.push_back(rewired(ids, Wire{}, at, kMainPort, d, kMainPort));
+      fresh.wires.push_back(rewired(ids, Wire{}, d, kMainPort, m, kMainPort));
       at = m;
     }
-    for (const Wire& w : onward) PQ_DOC_TRY(k.add(AddWire{rewired(ids, w, at, kMainPort, w.to, w.param)}));
+    for (const Wire& w : onward) fresh.wires.push_back(rewired(ids, w, at, kMainPort, w.to, w.param));
+    PQ_DOC_TRY(addBlocks(k, out, track, fresh));  // (FD.8: the new stages in one pass)
   } else if (stages < info.stages) {
     // The stages past the new last Mix go (Delays `stages` … and Mix `stages + 1` …); what the removed last Mix fed is
     // fed by what reached the first removed Delays.
@@ -228,8 +240,10 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
   auto isKept = [&](DeviceId d) {
     return std::any_of(std::begin(knobs), std::end(knobs), [&](const Knob& x) { return x.kept == d; });
   };
+  std::vector<DeviceId> old;
   for (const Device* d : groupMembers(loc.track->devices, reverb))
-    if (!isKept(d->id)) PQ_DOC_TRY(k.add(RemoveDevice{d->id}));
+    if (!isKept(d->id)) old.push_back(d->id);
+  PQ_DOC_TRY(k.removeAll(old));
   BlockSet place;
   for (DevicePtr& d : set.devices) {
     if (d->id == reverb || keptOf(d->id).valid()) continue;
@@ -285,16 +299,14 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
   const bool jacks = info->kind == LaneModule::Unpack || info->kind == LaneModule::Pack;
   std::vector<DeviceId> keep;
   if (jacks) keep.assign(info->roles.lane.begin(), info->roles.lane.begin() + std::min<size_t>(info->roles.lane.size(), lanes));
+  std::vector<DeviceId> old;
   for (const DeviceId d : info->roles.lane)
-    if (std::find(keep.begin(), keep.end(), d) == keep.end()) PQ_DOC_TRY(k.add(RemoveDevice{d}));
-  for (const DeviceId d : info->roles.inner) PQ_DOC_TRY(k.add(RemoveDevice{d}));
+    if (std::find(keep.begin(), keep.end(), d) == keep.end()) old.push_back(d);
+  old.insert(old.end(), info->roles.inner.begin(), info->roles.inner.end());
+  PQ_DOC_TRY(k.removeAll(old));
   LaneModuleRoles roles;
   const BlockSet set = laneModuleInside(ids, info->kind, module, lanes, keep, &roles);
-  for (const DevicePtr& d : set.devices) {
-    PQ_DOC_TRY(k.add(AddDevice{track->id, d, kAppend}));
-    out.devices.push_back(d->id);
-  }
-  for (const Wire& w : set.wires) PQ_DOC_TRY(k.add(AddWire{w}));
+  PQ_DOC_TRY(addBlocks(k, out, track->id, set));
   PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
   PQ_DOC_TRY(k.add(SetGroupPanel{module, std::make_shared<const Panel>(laneModulePanel(info->kind, module, lanes, roles.lane))}));
   batchOf(out).commands = std::move(k.commands);

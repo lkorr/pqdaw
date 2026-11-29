@@ -2615,6 +2615,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   lowered_ = shared;
   endJob.ok = true;
   compiledFrom_.store(compileStart, std::memory_order_release);  // FZ.2: retiring renders may go
+  compilesPublished_.fetch_add(1, std::memory_order_acq_rel);
   {  // WI.2: keep this compile's cuts unless an edit since it began touched their tracks (that edit's compile re-tries)
     std::string status;
     CutSet post;

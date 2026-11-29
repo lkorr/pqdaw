@@ -2003,8 +2003,8 @@ Res apply_(const Snapshot& s, const RemoveDevice& c, ChangeSet& cs) {
   gone.insert(gone.end(), members.begin(), members.end());
   std::sort(gone.begin(), gone.end());
   Res r = editTrack(s, loc->path, cs, kChangeStructural, [&](Track& t) {
-    (void)takeFromTree(t.devices, c.device);
-    for (const DeviceId m : members) (void)takeFromTree(t.devices, m);
+    // (one pass: a group's members went one erase each, a 1000-block group a million moves)
+    std::erase_if(t.devices, [&](const DevicePtr& d) { return std::binary_search(gone.begin(), gone.end(), d->id); });
     return ok();
   });
   if (!r) return r;
@@ -2511,21 +2511,224 @@ Res apply_(const Snapshot& s, const SetMetaData& c, ChangeSet& cs) {
 
 Res applyAny(const Snapshot& s, const Command& c, ChangeSet& cs);
 
-Res apply_(const Snapshot& s, const Batch& c, ChangeSet& cs) {
+// ---- FD.8: runs ------------------------------------------------------------------------------------------------------
+// The steps of one command (a Batch's, an edit builder's: ops::detail::Steps) are applied in turn, each to the snapshot
+// the one before made. A RUN of like steps — blocks appended to one track, cables between blocks, blocks removed — is
+// applied in ONE pass instead: the same snapshot, the same ChangeSet and the same refusal (of the same step, with the
+// same message) as one by one, but one copy of the track's list or of the wire list and one index of the devices,
+// where each step copied the list and walked it. A module's inside is thousands of such steps (a 16-lane Reverb: 1500
+// blocks, 2800 cables), and one by one they cost seconds.
+
+// Blocks appended to track `track`: commands [0, n) are AddDevice{track, non-null, kAppend}.
+Res addDevicesRun(const Snapshot& s, std::span<const Command> run, ChangeSet& cs, size_t& failed) {
+  failed = 0;
+  const TrackId track = std::get<AddDevice>(run.front().v).track;
+  Result<ListAt> at = locateList(*s, track);
+  if (!at) return std::move(at).error();
+  std::unordered_set<uint32_t> ids;  // every device of the project (checkNewDeviceIds), then the run's
+  forEachDevice(*s, [&](const Device& d, const Track&) { ids.insert(d.id.value); });
+  ids.reserve(ids.size() + run.size());
+  DeviceIndex index(*at->list);
+  std::vector<DevicePtr> chain;
+  chain.reserve(at->list->size() + run.size());
+  chain.assign(at->list->begin(), at->list->end());
+  for (size_t k = 0; k < run.size(); ++k) {
+    failed = k;
+    const DevicePtr& d = std::get<AddDevice>(run[k].v).device;
+    if (ids.count(d->id.value) != 0) return invalid("device id already in use");
+    index.add(*d);
+    PQ_DOC_TRY(checkListDevice(at->kind, *d, index));
+    ids.insert(d->id.value);
+    chain.push_back(d);
+    cs.devices.push_back(d->id);
+  }
+  return editTrack(s, at->path, cs, kChangeStructural, [&](Track& t) {
+    t.devices = std::move(chain);
+    return ok();
+  });
+}
+
+// Cables between blocks: commands [0, n) are AddWire of wires from a device to a device.
+Res addWiresRun(const Snapshot& s, std::span<const Command> run, ChangeSet& cs, size_t& failed) {
+  failed = 0;
+  struct At {
+    const Track* track;
+    const Device* device;
+  };
+  std::unordered_map<uint32_t, At> devices;  // findDevice: the first track holding the id
+  forEachDevice(*s, [&](const Device& d, const Track& t) { devices.emplace(d.id.value, At{&t, &d}); });
+  const WireList& cur = wiresOf(*s);
+  struct EndsHash {
+    size_t operator()(const Wire* w) const noexcept {
+      uint64_t h = std::hash<std::string_view>()(w->port) * 31u + std::hash<std::string_view>()(w->param);
+      for (const uint32_t v : {w->from.value, w->to.value, w->noteSource.value, w->mixer.value, w->recordInput.value, w->mixerOut.value})
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+      return static_cast<size_t>(h ^ (h >> 32));
+    }
+  };
+  struct EndsEq {
+    bool operator()(const Wire* a, const Wire* b) const noexcept { return a->sameEnds(*b); }
+  };
+  std::unordered_set<const Wire*, EndsHash, EndsEq> ends;  // of `cur`, then of the run (the first wire with its ends)
+  ends.reserve(cur.size() + run.size());
+  for (const Wire& w : cur) ends.insert(&w);
+  std::unordered_set<uint32_t> idsUsed;
+  idsUsed.reserve(cur.size() + run.size());
+  for (const Wire& w : cur) idsUsed.insert(w.id.value);
+  for (size_t k = 0; k < run.size(); ++k) {
+    failed = k;
+    const Wire& w = std::get<AddWire>(run[k].v).wire;
+    PQ_DOC_TRY(checkWire(w));
+    if (devices.find(w.from.value) == devices.end()) return notFound("wire source device not found");
+    const auto to = devices.find(w.to.value);
+    if (to == devices.end()) return notFound("wire target device not found");
+    if (!w.param.empty())  // TMM.5: a baked meta param is not a modulation target
+      if (std::string why = metaParamBakedOnly(*to->second.device, w.param); !why.empty()) return invalid(why);
+    if (w.chain)  // TMM.13-fix1 L7 (the devices are the snapshot's: a run adds none)
+      if (std::string why = chainLinkProblem(*s, w); !why.empty()) return invalid(why);
+    // As the walk of the wire list (by id) finds them: the first wire with this id or with these ends.
+    const bool idUsed = idsUsed.count(w.id.value) != 0;
+    const auto same = ends.find(&w);
+    if (idUsed && (same == ends.end() || !((*same)->id < w.id))) return invalid("wire id already in use");
+    if (same != ends.end()) return invalid("these two ports are already wired");
+    idsUsed.insert(w.id.value);
+    ends.insert(&w);
+    cs.wires.push_back(w.id);
+  }
+  WireList added;
+  added.reserve(run.size());
+  for (const Command& c : run) added.push_back(std::get<AddWire>(c.v).wire);
+  const auto byId = [](const Wire& a, const Wire& b) { return a.id < b.id; };
+  std::sort(added.begin(), added.end(), byId);
+  WireList list;
+  list.reserve(cur.size() + added.size());
+  std::merge(cur.begin(), cur.end(), std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()), std::back_inserter(list),
+             byId);
+  auto np = copyOf(s);
+  np->wires = std::make_shared<const WireList>(std::move(list));
+  cs.mark(kChangeStructural);
+  return Snapshot(std::move(np));
+}
+
+// Blocks removed (each with what is inside it, and their cables): commands [0, n) are RemoveDevice.
+Res removeDevicesRun(const Snapshot& s, std::span<const Command> run, ChangeSet& cs, size_t& failed) {
+  failed = 0;
+  struct At {
+    const Track* track;
+    const Device* device;
+  };
+  std::unordered_map<uint32_t, At> devices;
+  forEachDevice(*s, [&](const Device& d, const Track& t) { devices.emplace(d.id.value, At{&t, &d}); });
+  struct PerTrack {
+    const Track* track;
+    std::unordered_map<uint32_t, std::vector<const Device*>> members;  // group → its own members (list order)
+  };
+  std::deque<PerTrack> tracks;
+  auto of = [&](const Track* t) -> PerTrack& {
+    for (PerTrack& x : tracks)
+      if (x.track == t) return x;
+    tracks.push_back({t, {}});
+    for (const DevicePtr& d : t->devices)
+      if (d->group.valid()) tracks.back().members[d->group.value].push_back(d.get());
+    return tracks.back();
+  };
+  std::unordered_set<uint32_t> gone;
+  std::vector<const Device*> level, next;
+  for (size_t k = 0; k < run.size(); ++k) {
+    failed = k;
+    const DeviceId id = std::get<RemoveDevice>(run[k].v).device;
+    const auto at = devices.find(id.value);
+    if (!id.valid() || at == devices.end() || gone.count(id.value) != 0) return notFound("device not found");
+    PerTrack& pt = of(at->second.track);
+    // TX.groups: a group goes with its members (GU.2: at any depth; kMaxGroupDepth levels, as groupContains walks).
+    level.assign(1, at->second.device);
+    for (uint32_t depth = 0; !level.empty() && depth <= kMaxGroupDepth; ++depth) {
+      next.clear();
+      for (const Device* d : level) {
+        if (!gone.insert(d->id.value).second) continue;
+        cs.devices.push_back(d->id);
+        if (!isGroupDevice(*d)) continue;
+        if (const auto m = pt.members.find(d->id.value); m != pt.members.end()) next.insert(next.end(), m->second.begin(), m->second.end());
+      }
+      level.swap(next);
+    }
+  }
+  auto np = copyOf(s);
+  for (const PerTrack& pt : tracks) {
+    Track& t = mutableTrack(*np, *findTrack(*np, pt.track->id));
+    std::erase_if(t.devices, [&](const DevicePtr& d) { return gone.count(d->id.value) != 0; });
+    cs.tracks.push_back(t.id);
+  }
+  cs.mark(kChangeStructural);
+  std::vector<DeviceId> sorted;
+  sorted.reserve(gone.size());
+  for (const uint32_t g : gone) sorted.push_back(DeviceId{g});
+  std::sort(sorted.begin(), sorted.end());
+  dropWiresOf(*np, sorted, cs);  // T4.7: their wires go with them
+  return Snapshot(std::move(np));
+}
+
+enum class RunKind : uint8_t { None, AddDevices, AddWires, RemoveDevices };
+RunKind runKindOf(const Command& c, TrackId& track) {
+  if (const AddDevice* a = std::get_if<AddDevice>(&c.v)) {
+    if (!a->device || a->index != kAppend) return RunKind::None;
+    track = a->track;
+    return RunKind::AddDevices;
+  }
+  if (const AddWire* a = std::get_if<AddWire>(&c.v)) {
+    const Wire& w = a->wire;
+    const bool blocks = w.from.valid() && w.to.valid() && !w.fromNoteSource() && !w.toMixer() && !w.toRecordInput() && !w.fromMixerOut();
+    return blocks ? RunKind::AddWires : RunKind::None;
+  }
+  return std::holds_alternative<RemoveDevice>(c.v) ? RunKind::RemoveDevices : RunKind::None;
+}
+// Shorter runs go one by one (a run's indices cost more than a few steps).
+constexpr size_t kMinRun = 4;
+
+// The commands in turn, each on the snapshot the one before made, runs in one pass. On a refusal `failed` is the step.
+Res applySteps(const Snapshot& s, std::span<const Command> commands, ChangeSet& cs, size_t& failed) {
   Snapshot cur = s;
-  ChangeSet acc;
-  for (size_t i = 0; i < c.commands.size(); ++i) {
-    Res r = applyAny(cur, c.commands[i], acc);
+  for (size_t i = 0; i < commands.size();) {
+    TrackId track, next;
+    const RunKind kind = runKindOf(commands[i], track);
+    size_t j = i + 1;
+    if (kind != RunKind::None)
+      while (j < commands.size() && runKindOf(commands[j], next) == kind && (kind != RunKind::AddDevices || next == track)) ++j;
+    if (j - i < kMinRun) {
+      failed = i;
+      Res r = applyAny(cur, commands[i], cs);
+      if (!r) return r;
+      cur = std::move(r).value();
+      ++i;
+      continue;
+    }
+    const std::span<const Command> run = commands.subspan(i, j - i);
+    size_t at = 0;
+    Res r = kind == RunKind::AddDevices ? addDevicesRun(cur, run, cs, at)
+            : kind == RunKind::AddWires ? addWiresRun(cur, run, cs, at)
+                                        : removeDevicesRun(cur, run, cs, at);
     if (!r) {
-      Error e = std::move(r).error();
-      e.message = std::string(label(c.commands[i])) + " (step " + std::to_string(i + 1) + " of " + c.label +
-                  "): " + e.message;
-      return e;
+      failed = i + at;
+      return r;
     }
     cur = std::move(r).value();
+    i = j;
   }
-  if (cur != s) cs.merge(acc);
   return cur;
+}
+
+Res apply_(const Snapshot& s, const Batch& c, ChangeSet& cs) {
+  ChangeSet acc;
+  size_t i = 0;
+  Res r = applySteps(s, c.commands, acc, i);
+  if (!r) {
+    Error e = std::move(r).error();
+    e.message = std::string(label(c.commands[i])) + " (step " + std::to_string(i + 1) + " of " + c.label +
+                "): " + e.message;
+    return e;
+  }
+  if (*r != s) cs.merge(acc);
+  return r;
 }
 
 Res applyAny(const Snapshot& s, const Command& c, ChangeSet& cs) {
@@ -2629,9 +2832,11 @@ Snapshot finishPanels(const Snapshot& s, ChangeSet& cs) {
     if (!path) continue;
     const Track& t = trackAt(np ? *np : *s, *path);
     std::vector<std::pair<DeviceId, PanelPtr>> pruned;
+    std::optional<DeviceIndex> index;  // FD.8: one for the track's panels (made at its first panel)
     for (const DevicePtr& d : t.devices)
       if (d->panel) {
-        PanelPtr p = prunePanel(d->panel, t.devices, d->id);
+        if (!index) index.emplace(t.devices);
+        PanelPtr p = prunePanel(d->panel, *index, d->id);
         if (p != d->panel) pruned.emplace_back(d->id, std::move(p));
       }
     if (pruned.empty()) continue;
@@ -2704,11 +2909,31 @@ TrackId frozenConflict(const Project& before, const Project& after) {
   return {};
 }
 
+namespace {
+// What follows a whole command (its follow-ups, and the rules checked once after it).
+Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& changes);
+}  // namespace
+
 Result<Snapshot> apply(const Snapshot& s, const Command& c, ChangeSet& changes) {
   Res r = applyAny(s, c, changes);
   if (!r) return r;
+  return finishCommand(s, std::move(r).value(), changes);
+}
+
+namespace detail {
+Result<Snapshot> applyAll(const Snapshot& s, std::span<const Command> commands, ChangeSet& changes) {
+  size_t failed = 0;
+  ChangeSet acc;
+  Res r = applySteps(s, commands, acc, failed);
+  if (!r) return r;
+  if (*r != s) changes.merge(acc);
+  return finishCommand(s, std::move(r).value(), changes);
+}
+}  // namespace detail
+
+namespace {
+Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& changes) {
   changes.normalize();
-  Snapshot cur = std::move(r).value();
   if (cur != s && changes.structural()) {  // T4.18: device lanes follow their devices (after the whole command)
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
@@ -2729,5 +2954,6 @@ Result<Snapshot> apply(const Snapshot& s, const Command& c, ChangeSet& changes) 
     PQ_DOC_TRY(checkAudioIns(*cur));
   return cur;
 }
+}  // namespace
 
 }  // namespace pq::doc
