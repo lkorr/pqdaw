@@ -778,7 +778,7 @@ TEST_CASE("BR.L a VCA ↔ Delay Tap loop dropped into the instrument runs one de
   const TrackId t = midi(s);
   const DeviceId g = groupOf(s, t);
   const DeviceId vca =
-      run(s, ops::addDevice(*s.current(), s.ids(), t, std::string(kModuleItemPrefix) + "vca", DeviceKind::AudioEffect, ops::kAppend))
+      run(s, ops::addDevice(*s.current(), s.ids(), t, std::string(kModuleItemPrefix) + "vca", DeviceKind::AudioEffect, kAppend))
           .devices.at(0);
   const DeviceId dl = block(s, t, std::string(kModuleItemPrefix) + "delay_tap");
   cable(s, link(vca, "", dl, ""));
