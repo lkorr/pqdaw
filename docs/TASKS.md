@@ -1010,7 +1010,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## MT: the multithreaded engine (PF.5, SPEC M12; plan docs/plans/MT.md; design approved by the user 2026-11-29)
 - [x] **MT.0 Measure: per-unit / voice-group costs, ideal speedups, dispatch and wake costs; recommendation** (plan MT.0; w1; docs/reviews/MT-measure.md; Q316)
 - [x] **MT.1 Unit-level parallelism: L7, shared-state audit, worker pool, task graph, threshold, offline render, determinism oracle** (plan MT.1; w2; Q317, Q318)
-- [ ] **MT.1b Paced wake latency: paced speedup stalls at ~2× (serial wake chain); tree wake, predictive timed pre-wake, or two audio-thread wakes, measured; threshold cold-cache miss (voices16 6 % slower); Q316 in-app MMCSS check** (w2)
+- [x] **MT.1b Paced wake latency: paced speedup stalls at ~2× (serial wake chain); tree wake, predictive timed pre-wake, or two audio-thread wakes, measured; threshold cold-cache miss (voices16 6 % slower); Q316 in-app MMCSS check** (w2)
 - [ ] **MT.2 Voice groups as tasks** (plan MT.2; DEFERRED by MT.0: ≤ +0.3× on the fixture only; revisit for an instrument unit with ≥ 3 occupied groups above the threshold)
 - [ ] **MT.3 Intra-unit region tasks** (plan MT.3; DROPPED by MT.0: series chains have no width, heavy single-unit projects are one atomic feedback loop; revisit only for wide parallel chains inside one unit)
 - [ ] **MT.4 Milestone review + -Full** (after MT.1)

@@ -1682,3 +1682,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected -Slow 90/90 after rebase; determinism oracle 11/11 ×3 at 1 / 2 / 16 threads with chaos order + injected delays (6/6 fail with bus edges removed); 33 .pqd fixtures bit-identical on the pool; stall / create-destroy / RtScope pool tests; ship pq_bench_dsp links. Merge clean (main differed by docs only).
 - Perf / CPU-efficiency check: back-to-back fixture30 3.14× @4, 4.46× @16; tracks64 3.61× / 7.66×; paced only ~1.9–2.1× (serial wake chain, MT.1b); idle project workers 0.007 % of a core, never woken.
 - Notes/blockers: goldens audio-prefs, audio-prefs-wasapi re-recorded (new row); voices16 paced 6 % slower (cold-cache cost estimate); Q316 in-app check not done.
+
+## 2026-11-29 · MT.1b · task/MT.1b-paced-wake (merged)
+- Did: ≤ 2 WakeByAddressSingle per block from the audio thread + a wake tree (each woken worker wakes ≤ 2); parallel trial gate (16-block trial must beat a recent serial measurement by ≥ 10 %, else serial for 1024 blocks, doubling per loss, `parallelLosses`); bench paced-1024 mode, --mmcss; CLAUDE.md rule 2 "≤ 2 wakes per block"; Q316 answered (TIME_CRITICAL).
+- Verified: worker -Affected -Slow 66/66 after rebase (incl. MT.1 + .pqd oracles), MT.1* 12/12, trial test 8× stable, ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: paced-64 at 4t fixture30 2.0 → 2.26×, tracks64 → 2.45×; paced-1024 3.03× / 3.47× (b2b 3.21 / 3.63); voices16 0.81 → 0.99×; idle unchanged (0.007 %). Timed pre-wake rejected (timers 0.2–0.7 ms late; +143 % core).
+- Notes/blockers: 64-frame gap left is the woken core's C-state exit (~40 µs); closing it needs spinning across callbacks, which the idle-CPU rule rules out. 16 threads burns more worker CPU (late wakes); Auto stays 4.
