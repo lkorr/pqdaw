@@ -1022,7 +1022,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MT.6 Clip-slot render tasks (Complex stretch off the serial preamble), then per-slot event tasks (Q318); test-time cost of the chaos pool (views 14→78 s: no injected delays outside engine / playback / project exes)** (after MT.5)
 
 ## VP: MIDI clips, plugin hosting (VST3 + CLAP), external pitch + M11 interop (user 2026-11-29; plan docs/plans/VP.md; design approved by the user 2026-11-29)
-- [ ] **VP.1 MIDI clip mode: PitchKind::Key, NoteClipMode, lossless Hz ↔ MIDI conversion, lowering, import / export** (plan VP.1; lane A)
+- [x] **VP.1 MIDI clip mode: PitchKind::Key, NoteClipMode, lossless Hz ↔ MIDI conversion, lowering, import / export** (plan VP.1; lane A) *(merged 17bc9262; Q320, Q321; MIDI clips draw at resolved pitch until VP.2)*
 - [ ] **VP.2 Keyed 128-row piano roll, Hz | MIDI toggle** 👁 (plan VP.2; after VP.1)
 - [ ] **VP.3 Dependencies (VST3 SDK, CLAP), src/plugins layer, scanner child process + cache, test plugins** (plan VP.3; lane B)
 - [ ] **VP.4 Plugin device in the graph: sixth block kind, External::plugin, params, PDC, state, main-thread pump** (plan VP.4; after VP.3)
