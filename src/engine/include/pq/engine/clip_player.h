@@ -15,6 +15,8 @@
 //   idle(frames)                    the transport is stopped: releasing voices finish their fade
 //   endBlock()                      publishes which slots have audio: active()[k], channels()[k · 2 + c] (a slot without
 //                                   audio points at shared zeros)
+// MT.6: each call is a step that acts on every slot on its own; in deferred mode (the engine's timeline) the steps are
+// recorded and each slot replays them in its own task of the program's graph (see "clip-slot tasks" below).
 // A VOICE is one clip playing (or about to: a streamed clip's voice is created `lookaheadSeconds` before it starts and
 // claims its stream then, so the disk thread has filled it when the clip begins). A slot has at most two audible
 // voices in normal playback (a crossfade), plus releasing ones after a swap or a locate.
@@ -105,6 +107,7 @@
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
+#include "pq/core/index_stack.h"
 #include "pq/core/time.h"
 #include "pq/dsp/complex_stream.h"
 #include "pq/dsp/warp_voice.h"
@@ -175,11 +178,13 @@ public:
   // ---- audio thread (all RT-safe) ----
   void beginBlock(uint32_t frames) noexcept;
   // A voice of the previous image still fades: take no newer image yet.
-  bool swapping() const noexcept { return prevUsers_ != 0; }
+  bool swapping() const noexcept { return prevUsers_.load(std::memory_order_relaxed) != 0; }
   // The image to play from this block on (null: none). `s` = the song sample at frame 0, `playing` the transport.
   void setImage(const AudioSequenceImage* next, SampleTime s, bool playing) noexcept;
   const AudioSequenceImage* image() const noexcept { return img_; }
-  const AudioSequenceImage* previousImage() const noexcept { return prevUsers_ != 0 ? prev_ : nullptr; }
+  // The image voices may still read besides image() (deferred mode: from a swap of this block on, until a block start
+  // finds no voice of it left).
+  const AudioSequenceImage* previousImage() const noexcept { return swapping() || swapPending_ ? prev_ : nullptr; }
   void play(uint32_t frame, SampleTime s0, uint32_t len) noexcept;
   void releaseAll(uint32_t frame) noexcept;
   // A seek to a cue() position adopts the cue voices (they then play primed); any other position drops them.
@@ -193,11 +198,29 @@ public:
   SampleTime cueLead() const noexcept { return lookahead_; }  // how long before a wrap the loop start is cued
   void endBlock() noexcept;
 
+  // ---- MT.6: clip-slot tasks (ARCHITECTURE "2. Threads", the audio task graph) ----
+  // Every call above acts on each slot on its own: slots share nothing but the pools (voices, history buffers,
+  // stretchers, streams: all lock-free). Immediate mode (the default: tests, the preview, offline bounces): each call
+  // renders at once. Deferred mode (the engine's timeline under a ProjectProgram): the calls of a block only RECORD
+  // what to do (a script of at most kMaxOps steps; a longer block replays what it has so far first, serially); after
+  // endBlock, renderSlot(k) replays the script for slot k (each slot in its own task, any thread, slots in parallel),
+  // renderRest the slots no task renders, and finishBlock (serial, after all of them) folds the threads' stats. Slot
+  // k's channels() / active() are this block's from the end of its renderSlot on (the last block's before it), so a
+  // reader runs after the slot's task (the graph's edge). Every slot must be rendered once per recorded block.
+  // Non-RT, the audio thread not running. setThreads: the most threads that render slots at once (each has its own
+  // scratch; renderSlot's worker < threads; it only grows).
+  void setDeferred(bool deferred);
+  void setThreads(uint32_t threads);
+  bool deferred() const noexcept { return deferred_; }
+  void renderSlot(uint32_t slot, uint32_t worker) noexcept;      // RT-safe (deferred mode, after endBlock)
+  void renderRest(const uint8_t* hasTask, uint32_t n) noexcept;  // RT-safe, serial: every slot k ≥ n or !hasTask[k]
+  void finishBlock() noexcept;                                   // RT-safe, serial
+
   const float* const* channels() const noexcept { return ptrs_.data(); }  // [slot · kClipChannels + c]
   const uint8_t* active() const noexcept { return active_.data(); }       // per slot: audio this block
   uint32_t numSlots() const noexcept { return cfg_.slots; }
-  uint32_t liveVoices() const noexcept { return static_cast<uint32_t>(live_.size()); }
-  bool anyActive() const noexcept { return !touched_.empty(); }
+  uint32_t liveVoices() const noexcept { return liveCount_.load(std::memory_order_relaxed); }
+  // Folded at the end of each block (finishBlock, or an immediate endBlock). MT.6: `scans` counts slots.
   const ClipPlayerStats& stats() const noexcept { return stats_; }
   // T6.5: the Complex / Complex Pro stretchers (null with stretchCapacity 0): free count, latency, memory.
   const dsp::StretchPool* stretchPool() const noexcept { return stretch_.get(); }
@@ -270,6 +293,8 @@ private:
     // T6.x-fix-warp (H2): a Complex voice playing as Tones that got a stretcher later: `takeover` is the voice index
     // that will replace it (it fades out where that one starts); the replacement's `replaces` points back. kNone: none.
     uint32_t takeover = 0xFFFFFFFFu, replaces = 0xFFFFFFFFu;
+    uint32_t prevLive = 0xFFFFFFFFu, nextLive = 0xFFFFFFFFu;  // MT.6: its slot's live list (start order)
+    bool countsPrev = false;           // MT.6: counted in prevUsers_ (it reads the previous image)
     Reader reader;
     Reader reader2;                    // T6.3 Beats: the other slice's stream
     dsp::WarpGrains grains;            // T6.3 Tones / Texture: the last grains positioned (SM.4: pq/dsp/warp_voice.h)
@@ -297,10 +322,63 @@ private:
     bool wrap;            // RePitch: the piece starts at a loop wrap
   };
 
+  // MT.6: one step of a block, as recorded (deferred mode) or applied at once; replayed slot by slot.
+  enum class OpKind : uint8_t { Begin, Image, Release, Seek, Play, Idle, Cue, End };
+  struct Op {
+    OpKind kind = OpKind::Begin;
+    bool a = false, b = false;  // Seek: a cue was set / the seek is to it. Cue: a new position (drop the old cue) / scan
+    uint32_t frame = 0, len = 0;
+    SampleTime s = 0;
+    SampleTime cueFrames = 0;  // Cue: song samples cued at this position before this call (M10's stagger)
+    const AudioSequenceImage* img = nullptr;   // the image from this step on (Image: the new one)
+    const AudioSequenceImage* prev = nullptr;  // Image: the one before
+  };
+  static constexpr uint32_t kMaxOps = 96;  // per block (a run is ≤ 4 steps; Timeline::kMaxRuns = 16)
+  // Per-thread scratch and stats (MT.6: slots render in parallel; one Work per thread).
+  struct Work {
+    AlignedBuffer<float> scratch;       // 2 × historyFrames: gathered resident reads
+    AlignedBuffer<float> env;           // maxBlockFrames
+    AlignedBuffer<float> gain;          // maxBlockFrames: a slice's / grain's gains (T6.3)
+    AlignedBuffer<float> corrA, corrB;  // Tones' alignment: the previous grain's and the candidates' mono frames
+    AlignedBuffer<float> stretchIn;     // 2 × stretchInCap_: a cell's (or a seek's) input, gathered
+    ClipPlayerStats st;                 // this block's counts (folded by finishBlock)
+    uint64_t cells = 0;                 // vocoder chunks this block
+    bool dirty = false;
+  };
+  // Per slot (MT.6): written only by the thread rendering the slot (or serially between blocks).
+  struct alignas(64) SlotState {
+    uint32_t head = 0xFFFFFFFFu, tail = 0xFFFFFFFFu;  // live voices (Voice::prevLive / nextLive), in start order
+    uint32_t cursor = 0;                    // the first clip of `img` not yet started
+    SampleTime nextStart = INT64_MIN;       // the cursor's playStart (INT64_MIN: scan at the next run)
+    const AudioSequenceImage* img = nullptr;  // the image as far as the slot's replay has come
+    Work* work = nullptr;                   // the thread rendering it now
+    SampleTime cueFrames = 0;               // the current Cue step's
+    uint64_t block = 0;                     // the block `pos` counts in
+    uint32_t pos = 0;                       // steps of the block's script replayed
+    uint8_t touched = 0, touchedPrev = 0;   // audio written this block / the last one
+  };
+
+  Work& W(const Voice& v) noexcept { return *slots_[v.slot].work; }
+  void record(const Op& op) noexcept;
+  void applyAll(const Op& op) noexcept;          // immediate mode: one step on every slot that it concerns
+  void apply(uint32_t slot, const Op& op) noexcept;
+  void replay(uint32_t slot, Work& w) noexcept;  // the rest of the block's script for one slot
+  bool concerns(uint32_t slot, const Op& op) const noexcept;
+  void fold() noexcept;                          // the threads' stats into stats_
+  void link(uint32_t slot, uint32_t idx) noexcept;
+  void unlink(uint32_t idx) noexcept;
+  void slotSetImage(uint32_t slot, const Op& op) noexcept;
+  void slotReleaseAll(uint32_t slot) noexcept;
+  void slotSeek(uint32_t slot, const Op& op) noexcept;
+  void slotPlay(uint32_t slot, uint32_t frame, SampleTime s0, uint32_t len) noexcept;
+  void slotIdle(uint32_t slot, uint32_t frames) noexcept;
+  void slotCue(uint32_t slot, const Op& op) noexcept;
+  void slotEnd(uint32_t slot) noexcept;
   bool hasVoice(uint32_t slot, const AudioSequenceImage::Clip* c) const noexcept;
-  void startDue(SampleTime s0, SampleTime s1) noexcept;
-  void startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, SampleTime s0) noexcept;
-  void endVoice(uint32_t liveIndex) noexcept;
+  void startDue(uint32_t slot, SampleTime s0, SampleTime s1) noexcept;
+  uint32_t startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, SampleTime s0) noexcept;  // kNone: refused
+  void countPrev(Voice& v) noexcept;
+  void endVoice(uint32_t idx) noexcept;
   void releaseVoice(Voice& v) noexcept;
   // Renders [frame, frame + n) of the block from the voice's clock; false when the voice is over.
   bool renderVoice(Voice& v, uint32_t frame, uint32_t len) noexcept;
@@ -341,50 +419,53 @@ private:
   // A pending voice due to sound at v.vs: primes it if needed and moves v.vs to where its schedule allows (faded in).
   void gateComplex(Voice& v, const media::SampleView& view) noexcept;
   int64_t complexFirstFrame(const AudioSequenceImage::Clip& c) const noexcept;  // ys: where its priming starts
-  void endCues() noexcept;
+  void endCues(uint32_t slot) noexcept;
   // The vocoder frames [.., last) in the voice's buffer (frames below keepFrom may be dropped to make room).
   void complexEnsure(Voice& v, const media::SampleView& view, int64_t keepFrom, int64_t last) noexcept;
   struct ComplexHost;  // the clip as dsp::ComplexStream's host (its law at (t − tA)·r, its source through source())
-  dsp::ComplexIn complexIn() noexcept { return {{stretchIn_.data(), stretchIn_.data() + stretchInCap_}, stretchInCap_}; }
+  dsp::ComplexIn complexIn(Work& w) noexcept { return {{w.stretchIn.data(), w.stretchIn.data() + stretchInCap_}, stretchInCap_}; }
   void retryStretch(Voice& v, SampleTime s0) noexcept;      // H2: a fallen-back voice claims again
   bool handOver(Voice& v, const AudioSequenceImage::Clip* match, SampleTime s) noexcept;  // AC.fix: a swapped law
   SampleTime takeoverAt(Voice& v, SampleTime s1) noexcept;  // where its replacement starts (INT64_MAX: not before s1)
   void unlinkTakeover(Voice& v) noexcept;
   float* touch(uint32_t slot) noexcept;  // the slot's channel 0 (channel 1 follows), cleared on its first write
-  void seekCursors(SampleTime s) noexcept;
+  void seekCursors(uint32_t slot, SampleTime s) noexcept;
 
   ClipPlayerConfig cfg_;
   uint32_t declick_ = 0;
   SampleTime lookahead_ = 0;
-  const AudioSequenceImage* img_ = nullptr;
+  const AudioSequenceImage* img_ = nullptr;   // as of the last recorded step
   const AudioSequenceImage* prev_ = nullptr;
-  uint32_t prevUsers_ = 0;              // live voices still reading prev_
+  std::atomic<uint32_t> prevUsers_{0};        // live voices still reading prev_ (any slot)
+  bool swapPending_ = false;                  // deferred: a swap recorded this block (its users not counted yet)
   std::vector<Voice> voices_;
-  std::vector<uint32_t> free_;          // voice indices
-  std::vector<uint32_t> live_;          // voice indices, in start order
-  std::vector<uint32_t> freeBuffers_;   // history buffers
+  IndexStack freeVoices_;                     // MT.6: lock-free (slots claim in parallel)
+  IndexStack freeBuffers_;                    // history buffers
+  std::atomic<uint32_t> liveCount_{0};
   AlignedBuffer<float> history_;        // streamBuffers × 2 × historyFrames
-  AlignedBuffer<float> scratch_;        // 2 × historyFrames: gathered resident reads
   AlignedBuffer<float> out_;            // slots × 2 × maxBlockFrames
-  AlignedBuffer<float> env_;            // maxBlockFrames
-  AlignedBuffer<float> gain_;           // maxBlockFrames: a slice's / grain's gains (T6.3)
-  AlignedBuffer<float> corrA_, corrB_;  // Tones' alignment: the previous grain's and the candidates' mono frames
   AlignedBuffer<float> zeros_;          // maxBlockFrames
   std::unique_ptr<dsp::StretchPool> stretch_;  // T6.5 (null: stretchCapacity 0); each stretcher's recent output in it
   dsp::StretchPool::Slot* stretchSpill_ = nullptr;  // adopted beyond the capacity: freed with the player
   std::atomic<uint64_t> fallbacksShared_{0};
-  AlignedBuffer<float> stretchIn_;      // 2 × stretchInCap_: a cell's (or a seek's) input, gathered
   uint32_t stretchInCap_ = 0;
-  SampleTime cueAt_ = INT64_MIN;        // T6.5b: the cue position (INT64_MIN: none)
+  std::vector<std::unique_ptr<Work>> work_;  // per thread (work_[0]: immediate mode and serial replays)
+  std::vector<SlotState> slots_;
+  std::vector<uint8_t> busy_;           // per slot: a voice, or audio now or in the block before (its replay sets it)
+  std::vector<uint8_t> imgMask_;        // per slot: a clip in maskImg_[0] or [1] (renderRest)
+  const AudioSequenceImage* maskImg_[2] = {nullptr, nullptr};
+  Op ops_[kMaxOps];                     // deferred: the block's script
+  uint32_t numOps_ = 0;
+  uint32_t opsTotal_ = 0, opsFlushed_ = 0;  // steps recorded this block; replayed by every slot (a full script)
+  uint64_t block_ = 0;
+  bool deferred_ = false;
+  bool open_ = false;                   // deferred: a block is recorded and not finished
+  // T6.5b: the cue as recorded (the steps carry what each slot needs of it).
+  SampleTime cueAt_ = INT64_MIN;        // the cue position (INT64_MIN: none)
   bool cueScanned_ = false;             // ... its voices are made
   SampleTime cueFrames_ = 0;            // M10: song samples cued at this position so far (staggers the voices' starts)
-  uint64_t blockCells_ = 0;             // vocoder chunks this block
   std::vector<const float*> ptrs_;      // slots × 2
   std::vector<uint8_t> active_;         // slots
-  std::vector<uint8_t> touchedFlag_;    // slots
-  std::vector<uint32_t> touched_, touchedBefore_;
-  std::vector<uint32_t> cursor_;        // per slot of img_: the first clip not yet started
-  SampleTime nextStart_ = INT64_MIN;    // min over slots of the cursor's playStart (INT64_MIN: scan at the next run)
   uint32_t frames_ = 0;
   StreamFill fill_ = nullptr;
   void* fillUser_ = nullptr;

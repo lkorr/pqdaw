@@ -109,6 +109,9 @@ ProjectConfig Engine::projectConfig() noexcept {
   pc.clipActive = timeline_->clipPlayer().active();
   pc.numClipSlots = timeline_->clipPlayer().numSlots();
   pc.parallelMinMicros = cfg_.parallelMinMicros;  // MT.1
+  if (cfg_.clipTasks)  // MT.6
+    pc.clipTasks = {&Engine::onClipSlot, &Engine::onClipRest, &Engine::onClipFinish, &Engine::onClipThreads, this};
+  pc.slotEvents = cfg_.slotEvents;  // MT.6 (Q318): onSlot touches only its slot's state
   pc.eventSources.reserve(slots_.size());
   for (SlotSource& s : slots_) pc.eventSources.push_back({&Engine::onSlot, &s});
   return pc;
@@ -116,7 +119,27 @@ ProjectConfig Engine::projectConfig() noexcept {
 
 void Engine::setProgram(std::unique_ptr<ProjectProgram> program) {
   program_ = std::move(program);
+  // MT.6: a program made with projectConfig() renders the clip slots in its graph; the hook's player only records.
+  timeline_->clipPlayer().setDeferred(program_ != nullptr && program_->clipTasks());
   if (program_) program_->setWorkers(workers_);  // MT.1
+}
+
+void Engine::onClipSlot(void* self, uint32_t slot, uint32_t worker) noexcept {  // RT-safe (any thread)
+  static_cast<Engine*>(self)->timeline_->clipPlayer().renderSlot(slot, worker);
+}
+
+void Engine::onClipRest(void* self, const uint8_t* hasTask, uint32_t n) noexcept {  // RT-safe
+  static_cast<Engine*>(self)->timeline_->clipPlayer().renderRest(hasTask, n);
+}
+
+void Engine::onClipFinish(void* self) noexcept {  // RT-safe
+  Engine& e = *static_cast<Engine*>(self);
+  e.timeline_->clipPlayer().finishBlock();
+  e.timeline_->quiescent();  // (the slots' tasks have stopped reading the timeline's images and samples)
+}
+
+void Engine::onClipThreads(void* self, uint32_t threads) {  // non-RT, the audio thread not running
+  static_cast<Engine*>(self)->timeline_->clipPlayer().setThreads(threads);
 }
 
 void Engine::setWorkers(AudioWorkers* workers) {  // MT.1, non-RT (the audio thread not running)
@@ -177,7 +200,10 @@ void Engine::collect() {
   recorder_->collect(audioStopped());
   if (program_) program_->collect();
   NoteStageChain* c = nullptr;  // AP.1: chains the audio thread replaced
-  while (retiredStages_.tryPop(c)) delete c;
+  while (retiredStages_.tryPop(c)) {
+    delete c;
+    retireHeld_.fetch_sub(1, std::memory_order_relaxed);
+  }
 }
 
 void Engine::audioOffline() noexcept {  // RT-safe
@@ -217,8 +243,13 @@ void Engine::onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer
     return;
   // AP.1: the slot's note stages. A new chain is taken at the block start (when the retire ring has room); the old
   // one ends its notes at frame 0 and hands its key-held source notes on (note_stage.h "Handover").
-  if (st.next.load(std::memory_order_relaxed) != nullptr &&
-      e.retiredStages_.sizeApprox() + 2 <= e.retiredStages_.capacity()) {
+  // MT.6: room for the 2 chains it may retire is reserved first (other slots' tasks push at the same time).
+  auto reserve = [&e]() noexcept {
+    if (e.retireHeld_.fetch_add(2, std::memory_order_relaxed) + 2 <= e.retiredStages_.capacity()) return true;
+    e.retireHeld_.fetch_sub(2, std::memory_order_relaxed);
+    return false;
+  };
+  if (st.next.load(std::memory_order_relaxed) != nullptr && reserve()) {
     NoteStageChain* next = st.next.exchange(nullptr, std::memory_order_acq_rel);
     NoteStageChain* old = st.cur;
     st.cur = next->size() > 0 ? next : nullptr;
@@ -227,8 +258,10 @@ void Engine::onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer
       if (st.cur != nullptr) st.cur->takeOver(*old, 0, out, st.cur->input());
       else old->flush(0, out, out);
     }
-    if (old != nullptr) e.retiredStages_.tryPush(old);
-    if (st.cur == nullptr) e.retiredStages_.tryPush(next);
+    uint32_t unused = 2;
+    if (old != nullptr && e.retiredStages_.tryPush(old)) --unused;
+    if (st.cur == nullptr && e.retiredStages_.tryPush(next)) --unused;
+    e.retireHeld_.fetch_sub(unused, std::memory_order_relaxed);
   } else if (st.cur != nullptr) {
     st.cur->input().clear();
   }
@@ -241,25 +274,22 @@ void Engine::onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer
   }
   const EventSource tl = e.timeline_->eventSource(s.slot);
   tl.fn(tl.user, sampleTime, frames, merge);
-  // Auditions of this slot: the note-on at the first block after the request, the note-off at its time.
+  // Auditions of this slot: the note-on at the first block after the request, the note-off at its time. MT.6: other
+  // slots' tasks read the list at the same time, so an ended one is only flagged (Engine::process removes it after
+  // the block, keeping the order) and nothing but this slot's entries is touched.
   const int64_t end = sampleTime + frames;
-  for (uint32_t i = 0; i < e.numAuditions_;) {
+  for (uint32_t i = 0; i < e.numAuditions_; ++i) {
     Audition& a = e.auditions_[i];
-    if (a.slot != s.slot) {
-      ++i;
-      continue;
-    }
+    if (a.slot != s.slot || a.ended) continue;
     if (!a.started) {
       merge.push(noteOn(0, a.id, a.hz, a.velocity * (1.0f / 127.0f)));
       a.started = true;
     }
     if (a.offTime < end) {
       merge.push(noteOff(static_cast<uint32_t>(std::max<int64_t>(0, a.offTime - sampleTime)), a.id));
-      a = e.auditions_[--e.numAuditions_];  // unordered removal
-      ++e.stats_.auditionOffs;
-      continue;
+      a.ended = true;
+      std::atomic_ref<uint64_t>(e.stats_.auditionOffs).fetch_add(1, std::memory_order_relaxed);
     }
-    ++i;
   }
   e.live_->emit(s.slot, sampleTime, frames, merge);  // T6.4: live notes routed to this slot
   if (cur != nullptr) e.runStages(*cur, sampleTime, frames, out);
@@ -292,7 +322,7 @@ void Engine::runStages(NoteStageChain& chain, int64_t sampleTime, uint32_t frame
     b.params = program_->projectParamsView();
     b.mods = program_->busValuesView();  // AP.2b: cables into note-device params, one block late
   }
-  if (chain.run(b, out)) stagesBusy_ = true;
+  if (chain.run(b, out)) std::atomic_ref<bool>(stagesBusy_).store(true, std::memory_order_relaxed);  // (MT.6: any task)
 }
 
 void Engine::onHook(void* self, int64_t sampleTime, uint32_t frames, TransportSnapshot& transport,
@@ -390,7 +420,7 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
     if (numAuditions_ < auditions_.size()) {
       nextAuditionId_ = (nextAuditionId_ + 1) & 0x0FFFFFFFu;
       auditions_[numAuditions_++] =
-          Audition{ar.slot, 0xF0000000u | nextAuditionId_, ar.hz, ar.velocity, block.frameTime + ar.frames, false, block.frameTime};
+          Audition{ar.slot, 0xF0000000u | nextAuditionId_, ar.hz, ar.velocity, block.frameTime + ar.frames, false, block.frameTime, false};
     }
   }
   {  // T6.4: live input (MIDI ports, the computer keyboard)
@@ -426,6 +456,11 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
     main.numOut = std::min(block.numOut, cfg_.numOut);
     stagesBusy_ = false;  // AP.1: set by the slots' chains during the program
     program_->process(main);
+    // MT.6: the auditions whose note-off went out this block (flagged by their slots' tasks), in order.
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < numAuditions_; ++i)
+      if (!auditions_[i].ended) auditions_[kept++] = auditions_[i];
+    numAuditions_ = kept;
   }
   if (clickPair_ || metronome_->pending()) mixClicks(block);  // T6.6
   if (sleepFrames_ == 0) return;

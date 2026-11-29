@@ -20,7 +20,7 @@ namespace pq {
 
 struct ParallelTestDefault {
   uint32_t threads = 2;               // audio threads per pool, the caller included
-  uint32_t chaosMaxDelayMicros = 20;  // injected before each task
+  uint32_t chaosMaxDelayMicros = 20;  // injected before each task (MT.6: the test main sets 0 outside the engine exes)
 };
 
 // Non-RT: the installed default, or null.

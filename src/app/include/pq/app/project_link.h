@@ -301,6 +301,7 @@ struct LinkConfig {
   // render thread alone; tests: the determinism oracle's chaos) and the engine's parallel threshold (µs).
   engine::AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
   uint32_t parallelMinMicros = engine::ProjectConfig::kDefaultParallelMinMicros;
+  bool clipTasks = true, slotEvents = true;  // MT.6: engine::EngineConfig::clipTasks / slotEvents (false: A/B)
   // Test hook (the "simulated slow compile"): called on a JIT worker before each compile; may block.
   void (*jitBeforeCompile)(void* user) = nullptr;
   void* jitUser = nullptr;

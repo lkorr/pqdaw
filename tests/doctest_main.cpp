@@ -73,7 +73,13 @@ int main(int argc, char** argv) {
   pq::alloc_trap::setHandler(&failRunningTest);
   // MT.5 (ARCHITECTURE "2. Threads", the integration contract 6): every engine render of every test runs on a
   // 2-thread chaos pool at parallel threshold 0, so each test's own checks are an oracle of the parallel path.
-  static const pq::ParallelTestDefault kParallel{};
+  // MT.6: the random ready order everywhere; the injected delays (which widen race windows, and cost wall time: views
+  // 14 → 78 s) only in the executables whose tests render the engine itself (PQ_TEST_CHAOS_DELAY_US,
+  // tests/CMakeLists.txt: engine, project, timeline, playback).
+#ifndef PQ_TEST_CHAOS_DELAY_US
+#define PQ_TEST_CHAOS_DELAY_US 0
+#endif
+  static const pq::ParallelTestDefault kParallel{2u, static_cast<uint32_t>(PQ_TEST_CHAOS_DELAY_US)};
   pq::setParallelTestDefault(&kParallel);
   const std::filesystem::path tempDir = isolateTempDir();
   keepShard(argc, argv);

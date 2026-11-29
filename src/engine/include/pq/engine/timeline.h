@@ -334,6 +334,10 @@ public:
   // One engine block starting at engine time `sampleTime` (frames ≤ maxBlockFrames). A second call with the same
   // sampleTime does nothing (several hooks may trigger it). RT-safe.
   void process(int64_t sampleTime, uint32_t frames) noexcept;
+  // MT.6: the end of the block for the reclaimers (images, pooled samples): at the end of process(), or, while the clip
+  // player is deferred (ClipPlayer::setDeferred), after the clip slots' tasks rendered (the engine's clip finish).
+  // RT-safe.
+  void quiescent() noexcept;
   // Applies a command now (audio thread, or any thread while process() is not running: tests, offline). It acts at
   // frame 0 of the next block. RT-safe.
   void apply(const TransportCommand& command) noexcept;

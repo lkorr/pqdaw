@@ -635,3 +635,10 @@ find_program(PQ_PWSH NAMES pwsh powershell REQUIRED)
 add_test(NAME pq_lint_statics_selftest COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -SelfTest)
 add_test(NAME pq_lint_statics COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -Root ${PROJECT_SOURCE_DIR})
 set_tests_properties(pq_lint_statics_selftest pq_lint_statics PROPERTIES TIMEOUT 120)
+
+# MT.6: the test main's 2-thread chaos pool (pq/core/parallel_test.h) injects 0 … 20 µs before each task only in the
+# executables whose tests render the engine itself; elsewhere it keeps the random ready order without the delays
+# (they cost pq_tests_views 14 → 78 s). The determinism oracle (test_parallel*.cpp) sets its own delays.
+foreach(_t pq_tests_engine pq_tests_project pq_tests_timeline pq_tests_playback)
+  target_compile_definitions(${_t} PRIVATE PQ_TEST_CHAOS_DELAY_US=20)
+endforeach()

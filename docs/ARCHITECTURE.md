@@ -81,14 +81,36 @@ Arrows point at dependencies. A module may only include headers from modules bel
   plan line reads a bus the running graph does not let its unit read), as plain arrays (`engine::TaskGraph`: successors,
   dependency counts, rank order), handed over through a ring like topologies and retired by the program's
   `EpochReclaimer`. A packet / plan that needs a newer graph waits (`Packet::graphSeq`, `Compensation::graphSeq`).
-- **Tasks of MT.1**: task 0 gathers every voice unit's note events (the event sources share the engine's audition
-  list, live input and note-stage retire ring: one task, in run order); task 1 + k runs slot k of the topology's run
-  order (its delay lines, its image(s) — both images of a crossfade —, its idle check, its silence flags, the meters of
-  the buses it produces). MT.2 (voice groups) and MT.3 (regions) add task kinds; the scheduler knows nothing of units.
+- **Tasks** (`Graph`: [events task] [clip tasks] [unit tasks, `unitBase + k`]): the unit task k runs slot k of the
+  topology's run order (its delay lines, its image(s) — both images of a crossfade —, its idle check, its silence flags,
+  the meters of the buses it produces). MT.6 (review M3): the graph renders every clip slot some unit reads
+  (`ProjectConfig::clipTasks`; the engine's timeline): that slot's clip voices for the block, Complex / Complex Pro
+  vocoders included (`ClipPlayer::renderSlot`), its channels / activity published at the end. A slot whose only reader
+  waits for no other task (an audio track) renders at the start of that unit's task (`Graph::inlineClips`: no task, no
+  edge, its output still in that core's cache), any other in a **clip task** of its own. MT.6
+  (review M4, Q318): with `ProjectConfig::slotEvents` (the engine: `Engine::onSlot` touches only its slot's state) each
+  voice unit gathers its note events at the start of its own task and there is no events task; otherwise task 0 gathers
+  every voice unit's events in run order (any `EventSource`). MT.2 (voice groups) and MT.3 (regions) add task kinds; the
+  scheduler knows nothing of units.
 - **Edges**: for every bus store, its writer before every reader and every later writer, and a reader before a later
-  writer, by run order (what the serial loop did, so outputs are bit-identical); the events task before every voice
-  unit (every unit when the config has no block hook). What a slot may read = every not-yet-retired image of its unit
-  plus every delay line of every plan not yet retired (M6 review L7 under parallel units).
+  writer, by run order (what the serial loop did, so outputs are bit-identical); a clip task before every unit whose
+  images or plan lines read its slot (`Graph::clipReads`; a publish or plan that reads a slot the running graph has no
+  edge for waits for a new graph, as for buses); units whose event sources share a `user` in run order (slotEvents), or
+  the events task before every voice unit (every unit when the config has no block hook). What a slot may read = every
+  not-yet-retired image of its unit plus every delay line of every plan not yet retired (M6 review L7 under parallel
+  units). A dead zombie slot (its unit may be freed) reads and writes nothing (MT.6: a graph built after it died skips
+  it).
+- **The clip player in the graph** (MT.6, `pq/engine/clip_player.h` "clip-slot tasks"): the hook's `Timeline::process`
+  only RECORDS the block's clip steps (begin, swap, release, seek, run, idle, cue, end: ≤ `ClipPlayer::kMaxOps`, a
+  longer block replays what it has first, serially); each slot replays them on its own (per-slot live list, cursor, cue
+  state; per-thread scratch and stats folded by `finishBlock`); slots no task renders are rendered serially in the
+  preamble after the graph is adopted (`renderRest`, which skips empty slots in a load or two). The pools the slots share
+  — voices, history buffers (`pq/core/index_stack.h`), stretchers (`dsp::StretchPool`'s free lists), streams
+  (`media::StreamPool`, already MPMC) — are lock-free, so a claim from one slot's task never waits; which slot gets the
+  last free one when a pool runs dry depends on task order (realtime-only: the pools are sized to the image's demand,
+  ClipPlayer::stretchDemand). The timeline announces its reclaimers' quiescent state after the clip tasks
+  (`Timeline::quiescent` from the engine's clip finish), since they read its images and pooled samples. Recorder
+  monitoring (Auto) reads the slots' activity in the hook, so one engine block late.
 - **Per image block** (`ProjectProgram::process`): a serial preamble (the block hook: transport, automation, the
   recorder's capture and the metronome's scheduling; the topology / graph / plan switches; zombies ending; one packet
   popped per unit and the param block adopted if it needs a larger one; the delay lines' history-copy shares), the
@@ -147,21 +169,25 @@ Arrows point at dependencies. A module may only include headers from modules bel
 
 ### The integration contract (MT.1; every future feature relies on it)
 1. A task touches only memory it owns — its unit's packets, state arena, VoiceEngine, delay lines, event buffer, the
-   buses it produces and their meters / silence flags — and reads only the buses its edges declare (`Graph::reads`:
-   its images' `inStores`, its plan lines). Nothing else is mutable during a block.
+   buses it produces and their meters / silence flags; MT.6: a clip task, its slot's voices, output and activity —
+   and reads only the buses and clip slots its edges declare (`Graph::reads` / `clipReads`: its images' `inStores` /
+   `clipSlots`, its plan lines). Nothing else is mutable during a block but the lock-free pools (MT.6: the clip
+   player's voices, history buffers, stretchers, streams).
 2. Anything that crosses units goes through a declared bus (the compiler binds it; `makeGraph` adds the edge). No
    side channels: no globals, no statics with state, no caches written during a block (MT.5: `pq_lint_statics`,
    scripts/lint_statics.ps1, rejects mutable namespace-scope, static-member and function-static state in src/dsp,
    src/engine and the JIT runtime unless constexpr / const / thread_local / atomic or marked `// lint-static-ok: why`). Per-instance resources
    (`SampleSlot`, `StretchPool`, `SamplerStretch`, CostMeters, TapRings) belong to one instance in one unit, so to one
    task; an old and a new image of a crossfade run in the same task.
-3. Shared data — the project param block (`params_`), the transport snapshot, clip-player channels, tables, samples,
+3. Shared data — the project param block (`params_`), the transport snapshot, tables, samples,
    curves, tuning tables, bus values of the last block — is read-only during the graph; it changes only in the
    preamble / postamble or between blocks through the existing publish mechanisms.
 4. Per-thread things exist per worker: `ProcessContext` and the track-input table (`WorkerLocal`), `RtScope`,
    FTZ / DAZ, `RtLog`, `tTapWritesMuted`. A meter or tap is written by the task that owns its bus.
 5. Engine-level side effects that are not one unit's are the preamble / postamble or an explicit task with explicit
-   edges (the events task); a program-wide counter written by tasks is a relaxed `std::atomic_ref` increment on a rare
+   edges (the events task, the clip tasks; MT.6: `Engine::onSlot` keeps to its slot — auditions are flagged, not
+   removed, until the block ends; live notes are matched by slot first; retired note-stage chains go into an MPSC
+   queue with reserved room); a program-wide counter written by tasks is a relaxed `std::atomic_ref` increment on a rare
    path (`lineCopies`, `eventDelayDrops`, fading units), never a plain `++`.
 6. **The determinism oracle** (tests/engine/test_parallel.cpp: the engine fixture, merges, a hot swap, topology swaps
    with a zombie, PDC plans with growing lines, idle units, track inputs, bus capture, an afterUnits reader, meters;
@@ -172,7 +198,9 @@ Arrows point at dependencies. A module may only include headers from modules bel
    `pq/core/parallel_test.h`'s default, so every `Engine` (its offline pool and a device stand-in pool), every
    `ProjectProgram` nobody gives a pool and `AudioOutput`'s device pool made with the ship defaults run every block on a
    2-thread chaos pool (random ready order, 0 … 20 µs before each task, threshold 0): each test's own expectations are
-   the oracle. The app never installs it. A new feature that breaks the contract fails it, whoever writes it; one the
+   the oracle. MT.6: the delays only in the executables that render the engine itself (engine, project, timeline,
+   playback: `PQ_TEST_CHAOS_DELAY_US`), the random order alone elsewhere; and the clip-slot tasks' own oracle (8
+   Complex-clip tracks, tests/app/test_parallel_playback.cpp: fails with the clip edges removed). The app never installs it. A new feature that breaks the contract fails it, whoever writes it; one the
    existing tests do not render adds its scenario to tests/engine/test_parallel.cpp.
 
 ## 3. Key interfaces (sketches; the real headers are authoritative once written)
