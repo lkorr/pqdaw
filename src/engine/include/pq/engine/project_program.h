@@ -610,7 +610,9 @@ private:
   std::vector<Graph*> graphInflight_;               // published and not retired (owned), in sequence order
   Graph* graphLast_ = nullptr;                      // the last published (mutex_)
   uint64_t nextGraphSeq_ = 1;
-  SpscRing<Graph*> graphRing_{16};
+  // MT.6: room for a graph per unit published before the audio thread takes any (a first publish of a unit that reads
+  // buses or a clip slot needs a graph that lets it: an initial compile of many audio tracks, offline).
+  SpscRing<Graph*> graphRing_;
   std::atomic<uint64_t> graphCurrent_{0};           // sequence of the graph the audio thread runs
   AudioWorkers* workers_ = nullptr;                 // set while the audio thread does not run
   std::vector<std::unique_ptr<WorkerLocal>> locals_;  // per thread of the pool (0: the caller of process())

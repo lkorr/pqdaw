@@ -427,7 +427,9 @@ std::unique_ptr<ProjectProgram::Unit> ProjectProgram::makeUnit(const UnitLayout&
 }
 
 ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout)
-    : cfg_(config), layout_(std::move(layout)) {
+    : cfg_(config),
+      layout_(std::move(layout)),
+      graphRing_(std::bit_ceil(std::max<uint32_t>(64u, 2u * (config.numClipSlots + static_cast<uint32_t>(layout_.units.size())) + 16u))) {
   cfg_.maxBlockFrames = std::max(cfg_.maxBlockFrames, 1u);
   stride_ = (cfg_.maxBlockFrames + 15u) & ~15u;
   zeros_ = AlignedBuffer<float>(stride_);
