@@ -122,7 +122,8 @@
 //
 // ---- Parallel units (MT.1; pq/engine/audio_workers.h, ARCHITECTURE "2. Threads" → "The audio task graph") ----------
 // Every topology / image / compensation publish that changes what a unit may read builds a TASK GRAPH off the audio
-// thread (Graph: task 0 gathers the voice units' note events, task 1 + k runs slot k of the topology's run order; for
+// thread (Graph: [the events task: the voice units' note events, unless ProjectConfig::slotEvents] [MT.6: one task per
+// clip slot a unit reads: ProjectConfig::clipTasks, edges to its readers] [unitBase + k: slot k of the run order]; for
 // every bus, an edge orders its writer before every reader and every later writer, and a reader before a later writer,
 // by run order — exactly what the serial loop did; the events task precedes every voice unit, or every unit when the
 // config has no block hook). What a slot may read is the union of every not-yet-retired image of its unit and every
@@ -270,6 +271,25 @@ struct ProjectConfig {
   const float* const* clipIn = nullptr;
   const uint8_t* clipActive = nullptr;
   uint32_t numClipSlots = 0;
+  // MT.6 (review M3): the clip slots render in the graph instead of inside the block hook — a slot whose only reader
+  // waits for no other task at the start of that unit's task, any other in a task of its own with edges to its
+  // readers; the hook's clip player only records the block (ClipPlayer deferred mode). `slot` renders slot k on the
+  // task's thread (worker < the pool's threads), `rest` renders, serially in the preamble after the hook, every slot
+  // the graph does not render (hasTask[k] == 0 or k ≥ n), `finish` ends the block
+  // in the postamble; `threads` (non-RT, the audio thread not running) tells the renderer how many threads may run
+  // slot tasks at once. Null `slot`: no clip tasks (the hook renders the clips).
+  struct ClipTasks {
+    void (*slot)(void* user, uint32_t slot, uint32_t worker) noexcept = nullptr;   // RT-safe, any thread
+    void (*rest)(void* user, const uint8_t* hasTask, uint32_t n) noexcept = nullptr;  // RT-safe, serial
+    void (*finish)(void* user) noexcept = nullptr;                                 // RT-safe, serial
+    void (*threads)(void* user, uint32_t threads) = nullptr;                       // non-RT
+    void* user = nullptr;
+  } clipTasks;
+  // MT.6 (review M4, Q318): the event sources read and write only what belongs to their slot (the engine's onSlot:
+  // per-slot auditions, live notes, note-stage chains), so each voice unit gathers its events at the start of its own
+  // task (units whose sources share a `user` are ordered by run order) and there is no events task. False: one
+  // events task gathers every unit's events in run order before the voice units (any EventSource).
+  bool slotEvents = false;
   // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
   // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
   // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
@@ -459,6 +479,7 @@ public:
   // Audio thread (tests, benches): the last block ran on the pool; the tasks of the graph it runs.
   bool ranParallel() const noexcept { return parallel_; }
   uint32_t numTasks() const noexcept;
+  bool clipTasks() const noexcept { return cfg_.clipTasks.slot != nullptr; }  // MT.6: the graph renders the clips
 
   // The audio thread stops / resumes calling process() (lets collect() free images meanwhile). RT-safe.
   void audioOffline() noexcept { reclaimer_.goOffline(reader_); }
@@ -493,7 +514,7 @@ private:
   // MT.1 (mutex_ held): a graph for topology `t` from what every slot may read now (see "Parallel units").
   std::unique_ptr<Graph> makeGraph(const Topology& t, const Compensation* extra = nullptr) const;
   // MT.1 (mutex_ held): every bus in `reads` is one the last published graph lets unit `u` read.
-  bool coveredLocked(const Unit& u, std::span<const BusStore* const> reads) const;
+  bool coveredLocked(const Unit& u, std::span<const BusStore* const> reads, std::span<const uint32_t> clips = {}) const;
   Status pushGraphLocked(std::unique_ptr<Graph> g);  // to the audio thread (Overflow: the ring is full)
   // RT.
   void install(Unit& u, const Slot& s, Packet* p) noexcept;
@@ -611,6 +632,8 @@ private:
   uint32_t blockFrames_ = 0;
   int64_t blockTime_ = 0;
   uint64_t eventsCost_ = 0;                         // the events task's measured cost (TSC ticks, EWMA)
+  std::vector<uint64_t> clipCost_;                  // MT.6: per clip slot, its task's (numClipSlots)
+  void gatherUnitEvents(Unit& U, const Slot& s) noexcept;  // MT.6 (slotEvents): one unit's, in its task
   uint64_t parallelMinTicks_ = 0;                   // ProjectConfig::parallelMinMicros in TSC ticks
   uint32_t fadingNow_ = 0;                          // units that faded this block (atomic_ref while parallel)
   ProjectStats stats_;

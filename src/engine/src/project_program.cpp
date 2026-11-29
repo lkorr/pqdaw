@@ -301,8 +301,15 @@ struct ProjectProgram::Topology {
 struct ProjectProgram::Graph {
   uint64_t seq = 0, topoSeq = 0;
   bool viaRing = false;  // handed over through graphRing_ (a topology's first graph goes with the topology)
-  TaskGraph tasks;       // task 0: the events; task 1 + k: slot k of the topology's run order
+  // [the events task (unless slotEvents)] [clip tasks: clipBase + j renders clip slot clipSlot[j]] [unitBase + k: slot k
+  // of the topology's run order]
+  TaskGraph tasks;
+  uint32_t clipBase = 0, unitBase = 0;
   std::vector<std::vector<const BusStore*>> reads;  // per slot (sorted): what its unit may read (coverage checks)
+  std::vector<std::vector<uint32_t>> clipReads;     // MT.6: per slot (sorted): the clip slots its unit may read
+  std::vector<uint32_t> clipSlot;                   // MT.6: per clip task, its clip slot
+  std::vector<std::vector<uint32_t>> inlineClips;   // MT.6: per slot, the clip slots its task renders first
+  std::vector<uint8_t> clipMask;                    // MT.6: per clip slot (numClipSlots): 1 = the graph renders it
   // Audio thread.
   std::vector<uint64_t> cost;  // rank()'s input
   uint64_t total = 0, critical = 0;  // the last rank's total work and critical path (TSC ticks)
@@ -425,6 +432,8 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
   stride_ = (cfg_.maxBlockFrames + 15u) & ~15u;
   zeros_ = AlignedBuffer<float>(stride_);
   trackIn_.assign(2 * static_cast<size_t>(std::max(cfg_.numClipSlots, 1u)), nullptr);  // RT.2
+  clipCost_.assign(cfg_.numClipSlots, 0);  // MT.6
+  if (cfg_.hook.fn == nullptr) cfg_.slotEvents = false;  // (without a hook an event source may run the timeline)
   {
     auto b = std::make_unique<ParamBlock>();
     b->size = cfg_.numProjectParams;
@@ -636,7 +645,8 @@ Result<PublishInfo> ProjectProgram::publish(uint32_t unitIndex, UnitImage ui, co
   Packet* raw = p.get();
   U.inflight.push_back(raw);
   // MT.1: a bus the running graph does not let this unit read needs a new graph first (the packet waits for it).
-  if (!coveredLocked(U, std::span<const BusStore* const>(raw->inStores.data(), raw->inStores.size())))
+  if (!coveredLocked(U, std::span<const BusStore* const>(raw->inStores.data(), raw->inStores.size()),
+                     std::span<const uint32_t>(raw->clipSlots.data(), raw->clipSlots.size())))
     if (Status st = pushGraphLocked(makeGraph(*topoInflight_.back())); !st.ok()) {
       U.inflight.pop_back();
       return st.error();
@@ -1096,27 +1106,41 @@ bool ProjectProgram::readsLocked(const Unit& U, const BusStore* bus) const {
 std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology& t, const Compensation* extra) const {
   auto g = std::make_unique<Graph>();
   const auto S = static_cast<uint32_t>(t.order.size());
+  const bool clipTasks = cfg_.clipTasks.slot != nullptr && cfg_.numClipSlots != 0;
   g->topoSeq = t.seq;
   g->reads.resize(S);
+  g->clipReads.resize(S);
   const size_t B = t.index.size();  // MT.5 (L6): buses by their position in the topology's index
   auto posOf = [&](const float* ch) { return storePos(t.index, ch); };
-  auto linesOf = [&](const Compensation& c, const Unit* u, std::vector<const BusStore*>& out) {
+  auto linesOf = [&](const Compensation& c, const Unit* u, std::vector<const BusStore*>& out, std::vector<uint32_t>& clips) {
     for (const Compensation::Entry& e : c.entries)
       if (e.unit == u)
-        for (const Compensation::Line& l : e.lines)
+        for (const Compensation::Line& l : e.lines) {
           if (l.line->bus != nullptr) out.push_back(l.line->bus.get());  // (a line it copies from: the same bus)
+          else clips.push_back(l.line->clip);                             // T6.2b: a clip slot's line (MT.6)
+        }
   };
   // Every bus: its accessors in run order (slot, writes).
   std::vector<std::vector<std::pair<uint32_t, bool>>> access(B);
   for (uint32_t k = 0; k < S; ++k) {
+    // MT.6: a dead zombie's unit may be freed already (collectLocked, under this mutex): it reads and writes nothing
+    // (its task returns at once), and a graph built after it died (a publish's coverage) must not touch it.
+    if (t.alive[k].load(std::memory_order_acquire) == 0) continue;
     const Unit& U = *t.order[k].unit;
     std::vector<const BusStore*>& r = g->reads[k];
-    for (const Packet* p : U.inflight) r.insert(r.end(), p->inStores.begin(), p->inStores.end());
-    for (const Compensation* c : compInflight_) linesOf(*c, &U, r);
-    if (compLast_ != nullptr) linesOf(*compLast_, &U, r);
-    if (extra != nullptr) linesOf(*extra, &U, r);
+    std::vector<uint32_t>& cr = g->clipReads[k];
+    for (const Packet* p : U.inflight) {
+      r.insert(r.end(), p->inStores.begin(), p->inStores.end());
+      cr.insert(cr.end(), p->clipSlots.begin(), p->clipSlots.end());
+    }
+    for (const Compensation* c : compInflight_) linesOf(*c, &U, r, cr);
+    if (compLast_ != nullptr) linesOf(*compLast_, &U, r, cr);
+    if (extra != nullptr) linesOf(*extra, &U, r, cr);
     std::sort(r.begin(), r.end());
     r.erase(std::unique(r.begin(), r.end()), r.end());
+    std::erase_if(cr, [&](uint32_t c) { return c >= cfg_.numClipSlots; });
+    std::sort(cr.begin(), cr.end());
+    cr.erase(std::unique(cr.begin(), cr.end()), cr.end());
     std::vector<size_t> w;
     for (const float* ch : t.order[k].own)
       if (const size_t b = posOf(ch); b < B) w.push_back(b);
@@ -1127,21 +1151,68 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
       if (const size_t b = posOf(rb->data.data()); b < B && !std::binary_search(w.begin(), w.end(), b))
         access[b].emplace_back(k, false);
   }
-  std::vector<std::pair<uint32_t, uint32_t>> edges;
+  // Unit-to-unit edges (slot indices; offset below): buses, and (slotEvents) units sharing an event source.
+  std::vector<std::pair<uint32_t, uint32_t>> unitEdges;
   for (const auto& list : access)
     for (const auto& [w, writes] : list) {
       if (!writes) continue;
       for (const auto& [x, xw] : list)  // the writer against every other accessor, in run order
-        if (x != w) edges.emplace_back(1 + std::min(w, x), 1 + std::max(w, x));
+        if (x != w) unitEdges.emplace_back(std::min(w, x), std::max(w, x));
     }
-  for (uint32_t k = 0; k < S; ++k)  // the events task: before the units it feeds (every unit without a hook)
-    if (t.order[k].events.fn != nullptr || cfg_.hook.fn == nullptr) edges.emplace_back(0, 1 + k);
-  g->tasks = TaskGraph::build(1 + S, std::move(edges));
-  g->cost.assign(1 + static_cast<size_t>(S), 0);
+  if (cfg_.slotEvents) {
+    // MT.6 (Q318): each unit gathers its own events; units whose event sources share a `user` (one slot's source,
+    // e.g. a zombie and its successor) gather in run order, as the events task did.
+    std::vector<std::pair<const void*, uint32_t>> users;
+    for (uint32_t k = 0; k < S; ++k)
+      if (t.order[k].events.fn != nullptr && t.alive[k].load(std::memory_order_acquire) != 0)
+        users.emplace_back(t.order[k].events.user, k);
+    std::sort(users.begin(), users.end());
+    for (size_t i = 1; i < users.size(); ++i)
+      if (users[i].first == users[i - 1].first) unitEdges.emplace_back(users[i - 1].second, users[i].second);
+  }
+  // MT.6: who renders each clip slot some unit reads. Its only reader, when that unit waits for no other task (an audio
+  // track): at the start of its own task (Graph::inlineClips: no task, no edge, the slot's output hot in its cache);
+  // otherwise a task of its own, before every reader.
+  g->clipMask.assign(clipTasks ? cfg_.numClipSlots : 0u, 0);
+  g->inlineClips.resize(S);
+  if (clipTasks) {
+    std::vector<uint32_t> readers(cfg_.numClipSlots, 0), reader(cfg_.numClipSlots, 0);
+    for (uint32_t k = 0; k < S; ++k)
+      for (const uint32_t c : g->clipReads[k]) {
+        ++readers[c];
+        reader[c] = k;
+      }
+    std::vector<uint8_t> waits(S, 0);
+    for (const auto& [from, to] : unitEdges) waits[to] = 1;
+    if (!cfg_.slotEvents)
+      for (uint32_t k = 0; k < S; ++k) waits[k] |= t.order[k].events.fn != nullptr || cfg_.hook.fn == nullptr ? 1u : 0u;
+    for (uint32_t c = 0; c < cfg_.numClipSlots; ++c) {
+      if (readers[c] == 0) continue;
+      g->clipMask[c] = 1;
+      if (readers[c] == 1 && waits[reader[c]] == 0) g->inlineClips[reader[c]].push_back(c);
+      else g->clipSlot.push_back(c);
+    }
+  }
+  const auto C = static_cast<uint32_t>(g->clipSlot.size());
+  g->clipBase = cfg_.slotEvents ? 0u : 1u;
+  g->unitBase = g->clipBase + C;
+  const uint32_t U0 = g->unitBase;
+  std::vector<std::pair<uint32_t, uint32_t>> edges;
+  edges.reserve(unitEdges.size() + S);
+  for (const auto& [from, to] : unitEdges) edges.emplace_back(U0 + from, U0 + to);
+  for (uint32_t k = 0; k < S; ++k)  // a clip slot's task before every unit reading it
+    for (const uint32_t c : g->clipReads[k])
+      if (const auto it = std::lower_bound(g->clipSlot.begin(), g->clipSlot.end(), c); it != g->clipSlot.end() && *it == c)
+        edges.emplace_back(g->clipBase + static_cast<uint32_t>(it - g->clipSlot.begin()), U0 + k);
+  if (!cfg_.slotEvents)
+    for (uint32_t k = 0; k < S; ++k)  // the events task: before the units it feeds (every unit without a hook)
+      if (t.order[k].events.fn != nullptr || cfg_.hook.fn == nullptr) edges.emplace_back(0, U0 + k);
+  g->tasks = TaskGraph::build(U0 + S, std::move(edges));
+  g->cost.assign(static_cast<size_t>(U0) + S, 0);
   return g;
 }
 
-bool ProjectProgram::coveredLocked(const Unit& U, std::span<const BusStore* const> reads) const {
+bool ProjectProgram::coveredLocked(const Unit& U, std::span<const BusStore* const> reads, std::span<const uint32_t> clips) const {
   const Graph* g = graphLast_;
   const Topology* t = topoInflight_.empty() ? nullptr : topoInflight_.back();
   if (g == nullptr || t == nullptr || g->topoSeq != t->seq) return false;
@@ -1150,6 +1221,11 @@ bool ProjectProgram::coveredLocked(const Unit& U, std::span<const BusStore* cons
     const std::vector<const BusStore*>& r = g->reads[k];
     for (const BusStore* b : reads)
       if (!std::binary_search(r.begin(), r.end(), b)) return false;
+    if (cfg_.clipTasks.slot != nullptr) {  // MT.6: and every clip slot it reads has a task with an edge to it
+      const std::vector<uint32_t>& cr = g->clipReads[k];
+      for (const uint32_t c : clips)
+        if (c < cfg_.numClipSlots && !std::binary_search(cr.begin(), cr.end(), c)) return false;
+    }
     return true;
   }
   return false;
@@ -1168,6 +1244,8 @@ Status ProjectProgram::pushGraphLocked(std::unique_ptr<Graph> g) {
 
 void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio thread not running
   std::lock_guard lock(mutex_);
+  if (cfg_.clipTasks.threads != nullptr)  // MT.6: the clip tasks' scratch, per thread
+    cfg_.clipTasks.threads(cfg_.clipTasks.user, workers != nullptr ? workers->threads() : 1u);
   if (workers == workers_) return;  // MT.5 (L3): the same pool keeps its gate state
   if (ownWorkers_ && workers != ownWorkers_.get()) ownWorkers_.reset();  // (its owner took over)
   workers_ = workers;
@@ -1292,11 +1370,14 @@ Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
   // MT.1: a line on a bus the running graph does not let its unit read needs a new graph first (the plan waits).
   bool covered = true;
   std::vector<const BusStore*> lineBuses;
+  std::vector<uint32_t> lineClips;
   for (const Compensation::Entry& e : c->entries) {
     lineBuses.clear();
+    lineClips.clear();
     for (const Compensation::Line& l : e.lines)
       if (l.line->bus != nullptr) lineBuses.push_back(l.line->bus.get());
-    covered = covered && coveredLocked(*e.unit, lineBuses);
+      else lineClips.push_back(l.line->clip);  // MT.6
+    covered = covered && coveredLocked(*e.unit, lineBuses, lineClips);
   }
   if (!covered)
     if (Status st = pushGraphLocked(makeGraph(*topoInflight_.back(), c.get())); !st.ok()) return st.error();
@@ -2092,6 +2173,8 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
       }
   }
   planCopies(n);
+  if (cfg_.clipTasks.slot != nullptr)  // MT.6: the clip slots no task of this graph renders
+    cfg_.clipTasks.rest(cfg_.clipTasks.user, graph_->clipMask.data(), static_cast<uint32_t>(graph_->clipMask.size()));
   // The schedule: on the pool only while the measured work outside the critical path pays for the dispatch.
   const uint32_t tasks = graph_->tasks.numTasks;
   const bool pool = workers_ != nullptr && workers_->threads() > 1 && tasks > 1 && tasks <= workers_->maxTasks();
@@ -2105,9 +2188,10 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   }
   if (rankIn_ == 0 || !graph_->ranked) {
     Graph& g = *graph_;
-    g.cost[0] = eventsCost_;
+    if (g.clipBase != 0) g.cost[0] = eventsCost_;
+    for (uint32_t j = 0; j < g.clipSlot.size(); ++j) g.cost[g.clipBase + j] = clipCost_[g.clipSlot[j]];  // MT.6
     for (uint32_t k = 0; k < t.order.size(); ++k)  // (a dead zombie's unit may be freed: not read)
-      g.cost[1 + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
+      g.cost[g.unitBase + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
     const auto [total, critical] = g.tasks.rank(g.cost);
     g.total = total;
     g.critical = critical;
@@ -2154,14 +2238,15 @@ void ProjectProgram::judgeTrial(uint64_t ticks, uint32_t frames) noexcept {  // 
 // are one task, not one per unit. Only units that run an image this block pull theirs (as the serial loop did).
 void ProjectProgram::gatherEvents() noexcept {  // RT-safe
   const Topology& t = *topo_;
-  for (size_t i = 0; i < t.order.size(); ++i) {
-    const Slot& s = t.order[i];
-    if (s.events.fn == nullptr || t.alive[i].load(std::memory_order_relaxed) == 0) continue;
-    Unit& U = *s.unit;
-    if (!U.voices || (U.cur == nullptr && U.next == nullptr)) continue;
-    U.eventBuf.clear();
-    s.events.fn(s.events.user, blockTime_, blockFrames_, U.eventBuf);
-  }
+  for (size_t i = 0; i < t.order.size(); ++i)
+    if (t.alive[i].load(std::memory_order_relaxed) != 0) gatherUnitEvents(*t.order[i].unit, t.order[i]);
+}
+
+// One unit's note events of the block (the events task, or MT.6 with slotEvents: the unit's own task, first).
+void ProjectProgram::gatherUnitEvents(Unit& U, const Slot& s) noexcept {  // RT-safe
+  if (s.events.fn == nullptr || !U.voices || (U.cur == nullptr && U.next == nullptr)) return;
+  U.eventBuf.clear();
+  s.events.fn(s.events.user, blockTime_, blockFrames_, U.eventBuf);
 }
 
 // A metered bus's levels of the block (its producer's task, right after the unit ran).
@@ -2203,17 +2288,26 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
     const uint64_t d = readTsc() - t0;
     c = c == 0 || measureFresh_ ? d : c - c / 4 + d / 4;
   };
-  if (task == 0) {
+  const Graph& g = *graph_;
+  if (task < g.clipBase) {
     gatherEvents();
     if (measure_) ewma(eventsCost_);
     return;
   }
+  if (task < g.unitBase) {  // MT.6: a clip slot
+    const uint32_t slot = g.clipSlot[task - g.clipBase];
+    cfg_.clipTasks.slot(cfg_.clipTasks.user, slot, w);
+    if (measure_) ewma(clipCost_[slot]);
+    return;
+  }
   const Topology& t = *topo_;
-  const uint32_t k = task - 1;
+  const uint32_t k = task - g.unitBase;
+  for (const uint32_t c : g.inlineClips[k]) cfg_.clipTasks.slot(cfg_.clipTasks.user, c, w);  // MT.6 (even a dead zombie's)
   if (t.alive[k].load(std::memory_order_relaxed) == 0) return;  // (decided by the preamble)
   const Slot& s = t.order[k];
   Unit& U = *s.unit;
   WorkerLocal& L = *locals_[w];
+  if (cfg_.slotEvents) gatherUnitEvents(U, s);  // MT.6 (Q318)
   if (runUnit(U, s, blockFrames_, blockTime_, L)) {
     if (parallel_) std::atomic_ref<uint32_t>(fadingNow_).fetch_add(1, std::memory_order_relaxed);
     else ++fadingNow_;
@@ -2244,6 +2338,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
       for (uint32_t k = 0; k < tasks; ++k) runTask(k, 0);
     }
     if (poolable_) judgeTrial(readTsc() - g0, n);
+    if (cfg_.clipTasks.finish != nullptr) cfg_.clipTasks.finish(cfg_.clipTasks.user);  // MT.6
     Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture

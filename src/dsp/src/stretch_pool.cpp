@@ -117,8 +117,8 @@ void StretchPool::push(std::atomic<Slot*>& head, Slot* list) noexcept {
 StretchPool::StretchPool(uint32_t voices, double sampleRate, uint32_t monoVoices, uint32_t capacity, uint32_t outFrames)
     : capacity_(std::max(capacity, voices + monoVoices)) {
   slots_.reserve(capacity_);
-  free_.reserve(capacity_);
-  freeMono_.reserve(capacity_);
+  free_.reset(capacity_);
+  freeMono_.reset(capacity_);
   Stretch probe{0};
   probe.presetDefault(2, rateOf(sampleRate), true);
   latency_ = {probe.inputLatency(), probe.outputLatency(), probe.seekLength(), probe.blockSamples(), probe.intervalSamples()};
@@ -143,8 +143,7 @@ StretchPool::Slot* StretchPool::adopt(Slot* list) noexcept {  // RT-safe
     memory_ += list->bytes;
     // Claims pop from the back: the stretchers adopted first are claimed first. Within the reserved capacity, so
     // neither the insert nor the emplace allocates.
-    std::vector<uint32_t>& f = list->channels == 1 ? freeMono_ : free_;
-    f.insert(f.begin(), i);
+    (list->channels == 1 ? freeMono_ : free_).pushBottom(i);  // (serial: the block start)
     slots_.emplace_back(list);
     list = next;
   }
@@ -156,10 +155,9 @@ uint32_t StretchPool::channels(uint32_t i) const noexcept { return slots_[i]->ch
 float* StretchPool::output(uint32_t i) noexcept { return slots_[i]->out.data(); }  // RT-safe
 
 uint32_t StretchPool::claim(uint32_t seed, uint32_t channels) noexcept {  // RT-safe
-  std::vector<uint32_t>& list = channels == 1 && !freeMono_.empty() ? freeMono_ : free_;
-  if (list.empty()) return kNone;
-  const uint32_t i = list.back();
-  list.pop_back();
+  uint32_t i = channels == 1 ? freeMono_.pop() : kNone;
+  if (i == kNone) i = free_.pop();
+  if (i == kNone) return kNone;
   reset(i, seed);
   return i;
 }
@@ -175,7 +173,7 @@ void StretchPool::reset(uint32_t i, uint32_t seed) noexcept {  // RT-safe
 }
 
 void StretchPool::release(uint32_t i) noexcept {  // RT-safe
-  if (i < slots_.size()) (slots_[i]->channels == 1 ? freeMono_ : free_).push_back(i);  // reserved: no allocation
+  if (i < slots_.size()) (slots_[i]->channels == 1 ? freeMono_ : free_).push(i);  // lock-free, no allocation
 }
 
 void StretchPool::setParams(uint32_t i, const StretchParams& p) noexcept {  // RT-safe

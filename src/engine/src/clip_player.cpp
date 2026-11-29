@@ -2,6 +2,7 @@
 #include "pq/engine/clip_player.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -236,40 +237,34 @@ ClipPlayer::ClipPlayer(const ClipPlayerConfig& config) : cfg_(config) {
   declick_ = static_cast<uint32_t>(std::lround(std::max(cfg_.declickSeconds, 0.0) * cfg_.sampleRate));
   lookahead_ = static_cast<SampleTime>(std::llround(std::max(cfg_.lookaheadSeconds, 0.0) * cfg_.sampleRate));
   voices_.resize(cfg_.maxVoices);
-  free_.reserve(cfg_.maxVoices);
-  for (uint32_t i = cfg_.maxVoices; i-- > 0;) free_.push_back(i);
-  live_.reserve(cfg_.maxVoices);
-  freeBuffers_.reserve(cfg_.streamBuffers);
-  for (uint32_t i = cfg_.streamBuffers; i-- > 0;) freeBuffers_.push_back(i);
+  freeVoices_.reset(cfg_.maxVoices);
+  for (uint32_t i = cfg_.maxVoices; i-- > 0;) freeVoices_.push(i);  // (voice 0 on top)
+  freeBuffers_.reset(cfg_.streamBuffers);
+  for (uint32_t i = cfg_.streamBuffers; i-- > 0;) freeBuffers_.push(i);
   history_ = AlignedBuffer<float>(std::max<size_t>(static_cast<size_t>(cfg_.streamBuffers) * 2 * cfg_.historyFrames, 16));
-  scratch_ = AlignedBuffer<float>(static_cast<size_t>(2) * cfg_.historyFrames);
   out_ = AlignedBuffer<float>(static_cast<size_t>(cfg_.slots) * kClipChannels * cfg_.maxBlockFrames);
-  env_ = AlignedBuffer<float>(cfg_.maxBlockFrames);
-  gain_ = AlignedBuffer<float>(static_cast<size_t>(cfg_.maxBlockFrames) + 16);
-  corrA_ = AlignedBuffer<float>(dsp::kWarpMaxAlignLen + 64);
-  corrB_ = AlignedBuffer<float>(dsp::kWarpMaxAlignLen + 2 * dsp::kWarpMaxAlignLags + 64);
   zeros_ = AlignedBuffer<float>(static_cast<size_t>(cfg_.maxBlockFrames) + 16);
   std::memset(zeros_.data(), 0, sizeof(float) * zeros_.size());
   if (cfg_.stretchCapacity + cfg_.stretchVoices + cfg_.stretchMonoVoices > 0) {  // T6.5 (T6.x-fix-warp: grows)
     stretch_ = std::make_unique<dsp::StretchPool>(cfg_.stretchVoices, cfg_.sampleRate, cfg_.stretchMonoVoices,
                                              cfg_.stretchCapacity, dsp::kComplexFrames);
     stretchInCap_ = dsp::complexInFrames(stretch_->latency());
-    stretchIn_ = AlignedBuffer<float>(static_cast<size_t>(2) * stretchInCap_);
   }
   ptrs_.assign(static_cast<size_t>(cfg_.slots) * kClipChannels, zeros_.data());
   active_.assign(cfg_.slots, 0);
-  touchedFlag_.assign(cfg_.slots, 0);
-  touched_.reserve(cfg_.slots);
-  touchedBefore_.reserve(cfg_.slots);
-  cursor_.assign(cfg_.slots, 0);
+  slots_.resize(cfg_.slots);
+  busy_.assign(cfg_.slots, 0);
+  imgMask_.assign(cfg_.slots, 0);
+  setThreads(1);
   (void)dsp::prepareSincTable(dsp::ResampleQuality::High, 256);
 }
 
 ClipPlayer::~ClipPlayer() {
-  for (uint32_t idx : live_) {
-    stopReader(voices_[idx].reader);
-    stopReader(voices_[idx].reader2);
-  }
+  for (const SlotState& ss : slots_)
+    for (uint32_t i = ss.head; i != kNone; i = voices_[i].nextLive) {
+      stopReader(voices_[i].reader);
+      stopReader(voices_[i].reader2);
+    }
   dsp::StretchPool::destroy(stretchSpill_);
 }
 
@@ -300,60 +295,278 @@ void ClipPlayer::stopReader(Reader& r) noexcept {  // RT-safe
   r.aheadValid = false;
 }
 
+// ---- MT.6: the block's steps, slot by slot ------------------------------------------------------------------------
+
+void ClipPlayer::setDeferred(bool deferred) {  // non-RT, the audio thread not running
+  if (open_) {  // a recorded block nobody rendered
+    renderRest(nullptr, 0);
+    finishBlock();
+  }
+  deferred_ = deferred;
+  for (uint32_t k = 0; k < cfg_.slots; ++k) {  // (immediate steps do not keep busy_)
+    const SlotState& ss = slots_[k];
+    busy_[k] = ss.head != kNone || ss.touched != 0 || ss.touchedPrev != 0 ? 1u : 0u;
+  }
+}
+
+void ClipPlayer::setThreads(uint32_t threads) {  // non-RT, the audio thread not running
+  while (work_.size() < std::max(threads, 1u)) {
+    auto w = std::make_unique<Work>();
+    w->scratch = AlignedBuffer<float>(static_cast<size_t>(2) * cfg_.historyFrames);
+    w->env = AlignedBuffer<float>(cfg_.maxBlockFrames);
+    w->gain = AlignedBuffer<float>(static_cast<size_t>(cfg_.maxBlockFrames) + 16);
+    w->corrA = AlignedBuffer<float>(dsp::kWarpMaxAlignLen + 64);
+    w->corrB = AlignedBuffer<float>(dsp::kWarpMaxAlignLen + 2 * dsp::kWarpMaxAlignLags + 64);
+    if (stretchInCap_ != 0) w->stretchIn = AlignedBuffer<float>(static_cast<size_t>(2) * stretchInCap_);
+    work_.push_back(std::move(w));
+  }
+  for (SlotState& ss : slots_) ss.work = work_[0].get();
+}
+
+void ClipPlayer::record(const Op& op) noexcept {  // RT-safe
+  if (!deferred_) {
+    applyAll(op);
+    return;
+  }
+  if (numOps_ == kMaxOps) {  // a very busy block (a loop much shorter than it): what it has so far, here
+    renderRest(nullptr, 0);
+    opsFlushed_ = opsTotal_;
+    numOps_ = 0;
+  }
+  ops_[numOps_++] = op;
+  ++opsTotal_;
+}
+
+// A slot with no voice, no audio now or in the block before, and no clip in the images of the step: the step changes
+// nothing but its image and cursor (what apply() would do there, without the scan).
+bool ClipPlayer::concerns(uint32_t slot, const Op& op) const noexcept {  // RT-safe
+  const SlotState& ss = slots_[slot];
+  if (ss.head != kNone || ss.touched != 0 || ss.touchedPrev != 0) return true;
+  auto has = [slot](const AudioSequenceImage* im) noexcept { return im != nullptr && slot < im->numSlots() && !im->clips(slot).empty(); };
+  return has(ss.img) || has(op.img);
+}
+
+void ClipPlayer::applyAll(const Op& op) noexcept {  // RT-safe (immediate mode: the caller's thread)
+  Work& w = *work_[0];
+  w.dirty = true;
+  for (uint32_t k = 0; k < cfg_.slots; ++k) {
+    SlotState& ss = slots_[k];
+    ss.work = &w;
+    if (concerns(k, op)) {
+      apply(k, op);
+    } else {
+      ss.img = op.img;
+      if (op.kind == OpKind::Image || op.kind == OpKind::Seek) {
+        ss.cursor = 0;
+        ss.nextStart = INT64_MIN;
+      }
+    }
+  }
+  if (op.kind == OpKind::End) fold();
+}
+
+void ClipPlayer::apply(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  ss.img = op.img;
+  switch (op.kind) {
+    case OpKind::Begin:
+      ss.touchedPrev = ss.touched;
+      ss.touched = 0;
+      break;
+    case OpKind::Image: slotSetImage(slot, op); break;
+    case OpKind::Release: slotReleaseAll(slot); break;
+    case OpKind::Seek: slotSeek(slot, op); break;
+    case OpKind::Play: slotPlay(slot, op.frame, op.s, op.len); break;
+    case OpKind::Idle: slotIdle(slot, op.len); break;
+    case OpKind::Cue: slotCue(slot, op); break;
+    case OpKind::End: slotEnd(slot); break;
+  }
+}
+
+void ClipPlayer::replay(uint32_t slot, Work& w) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  if (ss.block != block_) {
+    ss.block = block_;
+    ss.pos = 0;
+  }
+  // (Steps a full script replayed before this slot mattered: renderRest skipped it then, they changed nothing here.)
+  ss.pos = std::max(ss.pos, opsFlushed_);
+  if (ss.pos >= opsTotal_) return;
+  ss.work = &w;
+  w.dirty = true;
+  for (; ss.pos < opsTotal_; ++ss.pos) apply(slot, ops_[ss.pos - opsFlushed_]);
+  const uint8_t busy = ss.head != kNone || ss.touched != 0 || ss.touchedPrev != 0 ? 1u : 0u;
+  if (busy_[slot] != busy) busy_[slot] = busy;  // (a byte per slot, shared lines: written on a change only)
+}
+
+void ClipPlayer::renderSlot(uint32_t slot, uint32_t worker) noexcept {  // RT-safe (any thread, one per slot)
+  if (slot < cfg_.slots) replay(slot, *work_[std::min<size_t>(worker, work_.size() - 1)]);
+}
+
+void ClipPlayer::renderRest(const uint8_t* hasTask, uint32_t n) noexcept {  // RT-safe, serial
+  if (!open_) return;
+  // The slots a step can concern: those with a voice or audio now or in the block before (busy_), or with a clip in
+  // an image of the block (the one it began with, the one it ends with: masks cached per image pair). Any other slot
+  // is left as it is: nothing in the script changes it (a later image with clips on it replays its block from the
+  // start, and its swap step resets the cursor). Three bytes per slot, no slot state touched.
+  const AudioSequenceImage* first = numOps_ != 0 && opsFlushed_ == 0 ? ops_[0].img : img_;
+  if (first != maskImg_[0] || img_ != maskImg_[1]) {
+    maskImg_[0] = first;
+    maskImg_[1] = img_;
+    for (uint32_t k = 0; k < cfg_.slots; ++k) {
+      auto has = [k](const AudioSequenceImage* im) noexcept { return im != nullptr && k < im->numSlots() && !im->clips(k).empty(); };
+      imgMask_[k] = has(first) || has(img_) ? 1u : 0u;
+    }
+  }
+  Work& w = *work_[0];
+  for (uint32_t k = 0; k < cfg_.slots; ++k) {
+    if ((k < n && hasTask[k] != 0) || (busy_[k] == 0 && imgMask_[k] == 0)) continue;
+    replay(k, w);
+  }
+}
+
+void ClipPlayer::finishBlock() noexcept {  // RT-safe, serial
+  if (!open_) return;
+#ifndef NDEBUG
+  for (uint32_t k = 0; k < cfg_.slots; ++k)  // every slot a step concerns rendered (its task, or the rest)
+    assert((busy_[k] == 0 && imgMask_[k] == 0) || (slots_[k].block == block_ && slots_[k].pos == opsTotal_));
+#endif
+  open_ = false;
+  fold();
+}
+
+void ClipPlayer::fold() noexcept {  // RT-safe, serial
+  uint64_t cells = 0;
+  for (const std::unique_ptr<Work>& wp : work_) {
+    Work& w = *wp;
+    if (!w.dirty) continue;
+    w.dirty = false;
+    ClipPlayerStats& a = stats_;
+    const ClipPlayerStats& d = w.st;
+    a.voicesStarted += d.voicesStarted;
+    a.voicesEnded += d.voicesEnded;
+    a.voicesRefused += d.voicesRefused;
+    a.noHistory += d.noHistory;
+    a.missingFrames += d.missingFrames;
+    a.kept += d.kept;
+    a.faded += d.faded;
+    a.copyFrames += d.copyFrames;
+    a.sincFrames += d.sincFrames;
+    a.scans += d.scans;
+    a.loopClaims += d.loopClaims;
+    a.loopAdopts += d.loopAdopts;
+    a.mipFrames += d.mipFrames;
+    a.grains += d.grains;
+    a.slicePasses += d.slicePasses;
+    a.sliceClaims += d.sliceClaims;
+    a.streamRestarts += d.streamRestarts;
+    a.stretchClaims += d.stretchClaims;
+    a.stretchFallbacks += d.stretchFallbacks;
+    a.stretchRetries += d.stretchRetries;
+    a.handovers += d.handovers;
+    a.stretchCells += d.stretchCells;
+    a.stretchMonoClaims += d.stretchMonoClaims;
+    a.stretchLateStarts += d.stretchLateStarts;
+    a.stretchCues += d.stretchCues;
+    a.stretchCuesAdopted += d.stretchCuesAdopted;
+    w.st = {};
+    cells += w.cells;
+    w.cells = 0;
+  }
+  stats_.stretchCellsBlockMax = std::max(stats_.stretchCellsBlockMax, cells);
+}
+
 // ---- block framing ----------------------------------------------------------------------------------------------
 
 void ClipPlayer::beginBlock(uint32_t frames) noexcept {  // RT-safe
   frames_ = std::min(frames, cfg_.maxBlockFrames);
-  blockCells_ = 0;
-  std::swap(touched_, touchedBefore_);
-  touched_.clear();
-  for (uint32_t k : touchedBefore_) touchedFlag_[k] = 0;
+  if (deferred_) {
+    if (open_) {  // the block before was recorded but not rendered (no program ran it): render it now
+      renderRest(nullptr, 0);
+      finishBlock();
+    }
+    ++block_;
+    numOps_ = 0;
+    opsTotal_ = opsFlushed_ = 0;
+    swapPending_ = false;
+    open_ = true;
+  }
+  Op op;
+  op.kind = OpKind::Begin;
+  op.img = img_;
+  record(op);
 }
 
 float* ClipPlayer::touch(uint32_t slot) noexcept {  // RT-safe
   float* ch0 = out_.data() + static_cast<size_t>(slot) * kClipChannels * cfg_.maxBlockFrames;
-  if (touchedFlag_[slot] == 0) {
-    touchedFlag_[slot] = 1;
-    touched_.push_back(slot);
+  SlotState& ss = slots_[slot];
+  if (ss.touched == 0) {
+    ss.touched = 1;
     std::memset(ch0, 0, sizeof(float) * kClipChannels * cfg_.maxBlockFrames);
   }
   return ch0;
 }
 
 void ClipPlayer::endBlock() noexcept {  // RT-safe
-  stats_.stretchCellsBlockMax = std::max(stats_.stretchCellsBlockMax, blockCells_);
-  for (uint32_t k : touchedBefore_)
-    if (touchedFlag_[k] == 0) {
-      active_[k] = 0;
-      for (uint32_t c = 0; c < kClipChannels; ++c) ptrs_[static_cast<size_t>(k) * kClipChannels + c] = zeros_.data();
-    }
-  for (uint32_t k : touched_) {
-    active_[k] = 1;
-    const float* ch0 = out_.data() + static_cast<size_t>(k) * kClipChannels * cfg_.maxBlockFrames;
-    for (uint32_t c = 0; c < kClipChannels; ++c)
-      ptrs_[static_cast<size_t>(k) * kClipChannels + c] = ch0 + static_cast<size_t>(c) * cfg_.maxBlockFrames;
-  }
+  Op op;
+  op.kind = OpKind::End;
+  op.img = img_;
+  record(op);
+}
+
+// The slot's channels and activity of the block (written only when they change: other slots' tasks share the lines).
+void ClipPlayer::slotEnd(uint32_t slot) noexcept {  // RT-safe
+  const SlotState& ss = slots_[slot];
+  const uint8_t on = ss.touched != 0 ? 1u : 0u;
+  if (active_[slot] == on && (on != 0 || ss.touchedPrev == 0)) return;
+  active_[slot] = on;
+  const size_t b = static_cast<size_t>(slot) * kClipChannels;
+  const float* ch0 = out_.data() + b * cfg_.maxBlockFrames;
+  for (uint32_t c = 0; c < kClipChannels; ++c)
+    ptrs_[b + c] = on != 0 ? ch0 + static_cast<size_t>(c) * cfg_.maxBlockFrames : zeros_.data();
 }
 
 // ---- voices -----------------------------------------------------------------------------------------------------
 
+void ClipPlayer::link(uint32_t slot, uint32_t idx) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  Voice& v = voices_[idx];
+  v.prevLive = ss.tail;
+  v.nextLive = kNone;
+  if (ss.tail != kNone) voices_[ss.tail].nextLive = idx;
+  else ss.head = idx;
+  ss.tail = idx;
+}
+
+void ClipPlayer::unlink(uint32_t idx) noexcept {  // RT-safe
+  Voice& v = voices_[idx];
+  SlotState& ss = slots_[v.slot];
+  if (v.prevLive != kNone) voices_[v.prevLive].nextLive = v.nextLive;
+  else ss.head = v.nextLive;
+  if (v.nextLive != kNone) voices_[v.nextLive].prevLive = v.prevLive;
+  else ss.tail = v.prevLive;
+  v.prevLive = v.nextLive = kNone;
+}
+
 bool ClipPlayer::hasVoice(uint32_t slot, const AudioSequenceImage::Clip* c) const noexcept {  // RT-safe
-  for (uint32_t idx : live_) {
-    const Voice& v = voices_[idx];
-    if (v.slot == slot && v.clip == c && v.state != State::Releasing && !v.cue) return true;
+  for (uint32_t i = slots_[slot].head; i != kNone; i = voices_[i].nextLive) {
+    const Voice& v = voices_[i];
+    if (v.clip == c && v.state != State::Releasing && !v.cue) return true;
   }
   return false;
 }
 
-void ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, SampleTime s0) noexcept {  // RT-safe
-  if (free_.empty()) {
-    ++stats_.voicesRefused;
-    return;
+uint32_t ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, SampleTime s0) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  Work& w = *ss.work;
+  const uint32_t idx = freeVoices_.pop();
+  if (idx == kNone) {
+    ++w.st.voicesRefused;
+    return kNone;
   }
-  const uint32_t idx = free_.back();
-  free_.pop_back();
+  const AudioSequenceImage* img = ss.img;
   Voice& v = voices_[idx];
-  v.img = img_;
+  v.img = img;
   v.clip = &c;
   v.slot = slot;
   v.inPos = v.inLen = 0;
@@ -376,16 +589,18 @@ void ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, Sa
   v.soundFrom = 0;
   v.cx = {};
   v.cue = false;
+  v.countsPrev = false;
   if (dsp::warpComplex(c.warp)) {  // T6.5: a stretcher, or Tones when none is free (T6.5b: a mono one for a mono source)
-    if (stretch_ != nullptr) v.stretch = stretch_->claim(c.seed, img_->sample(c.sample).view().channels == 1 ? 1u : 2u);
+    if (stretch_ != nullptr) v.stretch = stretch_->claim(c.seed, img->sample(c.sample).view().channels == 1 ? 1u : 2u);
     if (v.stretch != dsp::StretchPool::kNone) {
-      ++stats_.stretchClaims;
-      if (stretch_->channels(v.stretch) == 1) ++stats_.stretchMonoClaims;
+      ++w.st.stretchClaims;
+      if (stretch_->channels(v.stretch) == 1) ++w.st.stretchMonoClaims;
       // T6.5b: its priming schedule starts at its look-ahead (or now, when that has passed: Play, a locate).
       v.primeFrom = std::max(s0, c.playStart - lookahead_);
       v.primeBase = complexFirstFrame(c);
     } else {
-      fallbacksShared_.store(++stats_.stretchFallbacks, std::memory_order_relaxed);
+      ++w.st.stretchFallbacks;
+      fallbacksShared_.fetch_add(1, std::memory_order_relaxed);
     }
   }
   if (c.playStart >= s0) {
@@ -401,38 +616,40 @@ void ClipPlayer::startVoice(uint32_t slot, const AudioSequenceImage::Clip& c, Sa
     v.inLen = declick_;
   }
   // A streamed sample's voice claims its stream now (up to the look-ahead early), without reading yet.
-  const ClipSample& cs = img_->sample(c.sample);
-  if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && !freeBuffers_.empty()) {
+  const ClipSample& cs = img->sample(c.sample);
+  if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed()) {
     std::optional<StreamStart> st;
     if (dsp::warpComplex(c.warp)) {  // where this voice reads first: its stretcher's priming, or the Tones fallback's grains
       bool fwd = true;
-      st = StreamStart{stretchStreamFrame(*img_, c, v.vs, &fwd, v.stretch != dsp::StretchPool::kNone),
+      st = StreamStart{stretchStreamFrame(*img, c, v.vs, &fwd, v.stretch != dsp::StretchPool::kNone),
                        fwd ? media::Direction::Forward : media::Direction::Reverse};
     } else {
-      st = streamStart(*img_, c, v.vs, cfg_.maxBlockFrames);
+      st = streamStart(*img, c, v.vs, cfg_.maxBlockFrames);
     }
     if (st) {
-      Reader& r = v.reader;
-      r.buf = freeBuffers_.back();
-      freeBuffers_.pop_back();
-      r.cursor.start(*cfg_.streams, *cs.pooled, st->frame, st->dir);
-      r.dir = st->dir;
-      r.lo = r.hi = st->frame;
-      r.off = st->dir == media::Direction::Forward ? 0u : cfg_.historyFrames;
-      r.started = true;
-      if (c.warp == dsp::AudioWarp::Beats) r.pass = passAt(*img_, c, v.vs).T;  // the slice the claim is for
+      if (const uint32_t buf = freeBuffers_.pop(); buf != kNone) {
+        Reader& r = v.reader;
+        r.buf = buf;
+        r.cursor.start(*cfg_.streams, *cs.pooled, st->frame, st->dir);
+        r.dir = st->dir;
+        r.lo = r.hi = st->frame;
+        r.off = st->dir == media::Direction::Forward ? 0u : cfg_.historyFrames;
+        r.started = true;
+        if (c.warp == dsp::AudioWarp::Beats) r.pass = passAt(*img, c, v.vs).T;  // the slice the claim is for
+      }
     }
   }
-  live_.push_back(idx);
-  ++stats_.voicesStarted;
+  link(slot, idx);
+  liveCount_.fetch_add(1, std::memory_order_relaxed);
+  ++w.st.voicesStarted;
+  return idx;
 }
 
-void ClipPlayer::endVoice(uint32_t i) noexcept {  // RT-safe
-  const uint32_t idx = live_[i];
+void ClipPlayer::endVoice(uint32_t idx) noexcept {  // RT-safe
   Voice& v = voices_[idx];
   for (Reader* r : {&v.reader, &v.reader2}) {
     stopReader(*r);
-    if (r->buf != kNone) freeBuffers_.push_back(r->buf);
+    if (r->buf != kNone) freeBuffers_.push(r->buf);
     r->buf = kNone;
     r->started = false;
     r->pass = INT64_MIN;
@@ -442,28 +659,38 @@ void ClipPlayer::endVoice(uint32_t i) noexcept {  // RT-safe
     v.stretch = dsp::StretchPool::kNone;
   }
   unlinkTakeover(v);
-  if (prevUsers_ != 0 && v.img == prev_ && v.img != img_) --prevUsers_;
+  if (v.countsPrev) {  // it read the previous image
+    v.countsPrev = false;
+    prevUsers_.fetch_sub(1, std::memory_order_relaxed);
+  }
+  ++W(v).st.voicesEnded;
   v.img = nullptr;
   v.clip = nullptr;
-  live_[i] = live_.back();
-  live_.pop_back();
-  free_.push_back(idx);
-  ++stats_.voicesEnded;
+  unlink(idx);
+  liveCount_.fetch_sub(1, std::memory_order_relaxed);
+  freeVoices_.push(idx);
+}
+
+void ClipPlayer::countPrev(Voice& v) noexcept {  // RT-safe
+  if (v.countsPrev) return;
+  v.countsPrev = true;
+  prevUsers_.fetch_add(1, std::memory_order_relaxed);
 }
 
 // T6.x-fix-warp (H2). A Complex voice playing as Tones (no stretcher was free at its start): when one is free now,
 // a second voice of the clip starts here like a locate's start (pending, primed on its schedule, late, faded in) and
 // takes over (takeoverAt). Streamed samples also need a free history buffer for it.
 void ClipPlayer::retryStretch(Voice& v, SampleTime s0) noexcept {  // RT-safe
-  if (v.img != img_ || v.clip->sample == AudioSequenceImage::kNoSample || free_.empty()) return;
-  const ClipSample& cs = img_->sample(v.clip->sample);
+  const AudioSequenceImage* img = slots_[v.slot].img;
+  if (v.img != img || v.clip->sample == AudioSequenceImage::kNoSample || freeVoices_.empty()) return;
+  const ClipSample& cs = img->sample(v.clip->sample);
   if (!stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u)) return;
   if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && freeBuffers_.empty()) return;
   const auto self = static_cast<uint32_t>(&v - voices_.data());
-  startVoice(v.slot, *v.clip, s0);
-  const uint32_t r = live_.back();
-  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // not expected (canClaim): drop it, retry next block
-    endVoice(static_cast<uint32_t>(live_.size() - 1));
+  const uint32_t r = startVoice(v.slot, *v.clip, s0);
+  if (r == kNone) return;
+  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // (another slot took it since canClaim): retry next block
+    endVoice(r);
     return;
   }
   voices_[r].replaces = self;
@@ -475,16 +702,16 @@ void ClipPlayer::retryStretch(Voice& v, SampleTime s0) noexcept {  // RT-safe
 // stretcher free for it, and the clip still under the playhead; false: the caller fades the voice out.
 bool ClipPlayer::handOver(Voice& v, const AudioSequenceImage::Clip* match, SampleTime s) noexcept {  // RT-safe
   if (match == nullptr || v.stretch == dsp::StretchPool::kNone || v.takeover != kNone || !dsp::warpComplex(match->warp) ||
-      match->sample == AudioSequenceImage::kNoSample || match->playStart > s || match->playEnd <= s || free_.empty())
+      match->sample == AudioSequenceImage::kNoSample || match->playStart > s || match->playEnd <= s || freeVoices_.empty())
     return false;
-  const ClipSample& cs = img_->sample(match->sample);
+  const ClipSample& cs = slots_[v.slot].img->sample(match->sample);
   if (!stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u)) return false;
   if (cs.pooled != nullptr && cfg_.streams != nullptr && cs.view().streamed() && freeBuffers_.empty()) return false;
   const auto self = static_cast<uint32_t>(&v - voices_.data());
-  startVoice(v.slot, *match, s);
-  const uint32_t r = live_.back();
-  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // not expected (canClaim)
-    endVoice(static_cast<uint32_t>(live_.size() - 1));
+  const uint32_t r = startVoice(v.slot, *match, s);
+  if (r == kNone) return false;
+  if (voices_[r].stretch == dsp::StretchPool::kNone) {  // (another slot took it since canClaim)
+    endVoice(r);
     return false;
   }
   voices_[r].replaces = self;
@@ -514,134 +741,177 @@ void ClipPlayer::releaseVoice(Voice& v) noexcept {  // RT-safe
   v.relLen = declick_;
 }
 
-void ClipPlayer::releaseAll(uint32_t /*frame*/) noexcept {  // RT-safe
-  for (uint32_t i = 0; i < live_.size();) {
-    Voice& v = voices_[live_[i]];
+// ---- the steps (recorded or applied at once), each on one slot ------------------------------------------------------
+
+void ClipPlayer::releaseAll(uint32_t frame) noexcept {  // RT-safe
+  Op op;
+  op.kind = OpKind::Release;
+  op.frame = frame;
+  op.img = img_;
+  record(op);
+}
+
+void ClipPlayer::slotReleaseAll(uint32_t slot) noexcept {  // RT-safe
+  for (uint32_t i = slots_[slot].head; i != kNone;) {
+    Voice& v = voices_[i];
+    const uint32_t nx = v.nextLive;
     if (v.cue) {  // T6.5b: a cue waits for its seek (a loop wrap releases, then seeks to the cue)
-      ++i;
+      i = nx;
       continue;
     }
     if (v.state == State::Pending || (v.state == State::Playing && declick_ == 0)) {
       endVoice(i);
+      i = nx;
       continue;
     }
     if (v.state == State::Playing) releaseVoice(v);
-    ++i;
+    i = nx;
   }
 }
 
-void ClipPlayer::seekCursors(SampleTime s) noexcept {  // RT-safe
-  nextStart_ = INT64_MIN;
-  if (img_ == nullptr) return;
-  const uint32_t n = std::min(img_->numSlots(), cfg_.slots);
-  for (uint32_t slot = 0; slot < n; ++slot) {
-    const std::span<const AudioSequenceImage::Clip> cl = img_->clips(slot);
-    auto it = std::upper_bound(cl.begin(), cl.end(), s,
-                               [](SampleTime v, const AudioSequenceImage::Clip& c) noexcept { return v < c.playStart; });
-    auto i = static_cast<uint32_t>(it - cl.begin());
-    while (i > 0 && cl[i - 1].playEnd > s) --i;  // clips under s (a crossfade: two)
-    cursor_[slot] = i;
-  }
+void ClipPlayer::seekCursors(uint32_t slot, SampleTime s) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  ss.nextStart = INT64_MIN;
+  const AudioSequenceImage* img = ss.img;
+  if (img == nullptr || slot >= std::min(img->numSlots(), cfg_.slots)) return;
+  const std::span<const AudioSequenceImage::Clip> cl = img->clips(slot);
+  auto it = std::upper_bound(cl.begin(), cl.end(), s,
+                             [](SampleTime v, const AudioSequenceImage::Clip& c) noexcept { return v < c.playStart; });
+  auto i = static_cast<uint32_t>(it - cl.begin());
+  while (i > 0 && cl[i - 1].playEnd > s) --i;  // clips under s (a crossfade: two)
+  ss.cursor = i;
 }
 
 void ClipPlayer::seek(SampleTime s) noexcept {  // RT-safe
-  if (cueAt_ != INT64_MIN) {  // T6.5b
-    if (s == cueAt_) {
-      // The cue replaces any other voice of its clip that still waits or plays (one made before the cue was primed).
-      for (uint32_t i = 0; i < live_.size();) {
-        const Voice& v = voices_[live_[i]];
-        bool dup = false;
-        if (!v.cue && v.state != State::Releasing)
-          for (uint32_t idx : live_) {
-            const Voice& q = voices_[idx];
-            if (q.cue && q.slot == v.slot && q.clip == v.clip) {
-              dup = true;
-              break;
-            }
-          }
-        if (dup) endVoice(i);
-        else ++i;
-      }
-      for (uint32_t idx : live_) {
-        Voice& v = voices_[idx];
-        if (!v.cue) continue;
-        v.cue = false;
-        v.primeFrom = s;
-        v.primeBase = v.cx.primed() ? v.cx.vHi : complexFirstFrame(*v.clip);
-        ++stats_.stretchCuesAdopted;
-      }
-    } else {
-      endCues();
-    }
+  Op op;
+  op.kind = OpKind::Seek;
+  op.s = s;
+  op.img = img_;
+  op.a = cueAt_ != INT64_MIN;  // T6.5b
+  op.b = s == cueAt_;
+  if (op.a) {
     cueAt_ = INT64_MIN;
     cueScanned_ = false;
   }
-  seekCursors(s);
+  record(op);
 }
 
-void ClipPlayer::endCues() noexcept {  // RT-safe
-  for (uint32_t i = 0; i < live_.size();) {
-    if (voices_[live_[i]].cue) endVoice(i);
-    else ++i;
+void ClipPlayer::slotSeek(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  if (op.a) {
+    if (op.b) {
+      // The cue replaces any other voice of its clip that still waits or plays (one made before the cue was primed).
+      for (uint32_t i = ss.head; i != kNone;) {
+        const Voice& v = voices_[i];
+        const uint32_t nx = v.nextLive;
+        bool dup = false;
+        if (!v.cue && v.state != State::Releasing)
+          for (uint32_t q = ss.head; q != kNone && !dup; q = voices_[q].nextLive) dup = voices_[q].cue && voices_[q].clip == v.clip;
+        if (dup) endVoice(i);
+        i = nx;
+      }
+      for (uint32_t i = ss.head; i != kNone; i = voices_[i].nextLive) {
+        Voice& v = voices_[i];
+        if (!v.cue) continue;
+        v.cue = false;
+        v.primeFrom = op.s;
+        v.primeBase = v.cx.primed() ? v.cx.vHi : complexFirstFrame(*v.clip);
+        ++ss.work->st.stretchCuesAdopted;
+      }
+    } else {
+      endCues(slot);
+    }
+  }
+  seekCursors(slot, op.s);
+}
+
+void ClipPlayer::endCues(uint32_t slot) noexcept {  // RT-safe
+  for (uint32_t i = slots_[slot].head; i != kNone;) {
+    const uint32_t nx = voices_[i].nextLive;
+    if (voices_[i].cue) endVoice(i);
+    i = nx;
   }
 }
 
 void ClipPlayer::cue(SampleTime at, uint32_t frames) noexcept {  // RT-safe
   if (stretch_ == nullptr || img_ == nullptr) return;
-  if (at != cueAt_) {
-    endCues();
+  Op op;
+  op.kind = OpKind::Cue;
+  op.s = at;
+  op.len = frames;
+  op.img = img_;
+  op.a = at != cueAt_;  // a new position: the old cue's voices end
+  if (op.a) {
     cueAt_ = at;
     cueScanned_ = false;
     cueFrames_ = 0;
   }
-  if (!cueScanned_) {  // once per position (and after a swap): the Complex clips a playback from `at` starts soon
-    cueScanned_ = true;
-    const uint32_t n = std::min(img_->numSlots(), cfg_.slots);
-    for (uint32_t slot = 0; slot < n; ++slot) {
-      const std::span<const AudioSequenceImage::Clip> cl = img_->clips(slot);
-      auto it = std::upper_bound(cl.begin(), cl.end(), at,
-                                 [](SampleTime v, const AudioSequenceImage::Clip& c) noexcept { return v < c.playStart; });
-      auto i = static_cast<size_t>(it - cl.begin());
-      while (i > 0 && cl[i - 1].playEnd > at) --i;
-      for (; i < cl.size() && cl[i].playStart < at + lookahead_; ++i) {
-        const AudioSequenceImage::Clip& c = cl[i];
-        if (!dsp::warpComplex(c.warp) || c.sample == AudioSequenceImage::kNoSample || c.playEnd <= at) continue;
-        bool cued = false;
-        for (uint32_t idx : live_) {
-          const Voice& q = voices_[idx];
-          cued = cued || (q.cue && q.slot == slot && q.clip == &c);
-        }
-        if (cued || free_.empty()) continue;
-        const bool mono = img_->sample(c.sample).view().channels == 1;
-        if (!stretch_->canClaim(mono ? 1u : 2u)) continue;
-        startVoice(slot, c, at);
-        voices_[live_.back()].cue = true;
-        ++stats_.stretchCues;
-      }
+  op.b = !cueScanned_;  // once per position (and after a swap): the Complex clips a playback from `at` starts soon
+  cueScanned_ = true;
+  op.cueFrames = cueFrames_;
+  cueFrames_ += frames;
+  record(op);
+}
+
+void ClipPlayer::slotCue(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  const SampleTime at = op.s;
+  if (op.a) endCues(slot);
+  if (op.b && ss.img != nullptr && slot < std::min(ss.img->numSlots(), cfg_.slots)) {
+    const std::span<const AudioSequenceImage::Clip> cl = ss.img->clips(slot);
+    auto it = std::upper_bound(cl.begin(), cl.end(), at,
+                               [](SampleTime v, const AudioSequenceImage::Clip& c) noexcept { return v < c.playStart; });
+    auto i = static_cast<size_t>(it - cl.begin());
+    while (i > 0 && cl[i - 1].playEnd > at) --i;
+    for (; i < cl.size() && cl[i].playStart < at + lookahead_; ++i) {
+      const AudioSequenceImage::Clip& c = cl[i];
+      if (!dsp::warpComplex(c.warp) || c.sample == AudioSequenceImage::kNoSample || c.playEnd <= at) continue;
+      bool cued = false;
+      for (uint32_t q = ss.head; q != kNone && !cued; q = voices_[q].nextLive) cued = voices_[q].cue && voices_[q].clip == &c;
+      if (cued || freeVoices_.empty()) continue;
+      const bool mono = ss.img->sample(c.sample).view().channels == 1;
+      if (!stretch_->canClaim(mono ? 1u : 2u)) continue;
+      const uint32_t idx = startVoice(slot, c, at);
+      if (idx == kNone) continue;
+      voices_[idx].cue = true;
+      ++ss.work->st.stretchCues;
     }
   }
-  for (uint32_t idx : live_) {
-    Voice& v = voices_[idx];
-    if (v.cue) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, frames);
+  ss.cueFrames = op.cueFrames;
+  for (uint32_t i = ss.head; i != kNone; i = voices_[i].nextLive) {
+    Voice& v = voices_[i];
+    if (v.cue) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, op.len);
   }
-  cueFrames_ += frames;
 }
 
 void ClipPlayer::setImage(const AudioSequenceImage* next, SampleTime s, bool /*playing*/) noexcept {  // RT-safe
-  const AudioSequenceImage* prev = img_;
+  Op op;
+  op.kind = OpKind::Image;
+  op.s = s;
+  op.img = next;
+  op.prev = img_;
+  prev_ = img_;
   img_ = next;
-  prev_ = prev;
-  prevUsers_ = 0;
   ++stats_.swaps;
-  for (uint32_t i = 0; i < live_.size();) {
-    Voice& v = voices_[live_[i]];
+  cueScanned_ = false;  // T6.5b: a cue looks for the new image's clips
+  if (deferred_) swapPending_ = op.prev != next;  // (its voices are counted when the slots replay it)
+  record(op);
+}
+
+void ClipPlayer::slotSetImage(uint32_t slot, const Op& op) noexcept {  // RT-safe
+  const AudioSequenceImage* prev = op.prev;
+  const AudioSequenceImage* next = op.img;
+  const SampleTime s = op.s;
+  Work& w = *slots_[slot].work;
+  for (uint32_t i = slots_[slot].head; i != kNone;) {
+    Voice& v = voices_[i];
     if (v.state == State::Releasing) {
-      if (v.img == prev && prev != next) ++prevUsers_;
-      ++i;
+      if (v.img == prev && prev != next) countPrev(v);
+      i = v.nextLive;
       continue;
     }
     if (v.replaces != kNone && v.img == next && prev != next) {  // a handover's new voice, started by this swap
-      ++i;
+      i = v.nextLive;
       continue;
     }
     const AudioSequenceImage::Clip* match = nullptr;
@@ -668,54 +938,67 @@ void ClipPlayer::setImage(const AudioSequenceImage* next, SampleTime s, bool /*p
         stretch_->setParams(v.stretch, dsp::StretchParams{1.0, match->formantFactor, false, match->formantBase});
       v.clip = match;
       v.img = next;
-      ++stats_.kept;
-      ++i;
+      ++w.st.kept;
+      i = v.nextLive;
       continue;
     }
     if (v.state == State::Pending || declick_ == 0) {
+      const uint32_t nx = v.nextLive;
       endVoice(i);
+      i = nx;
       continue;
     }
     if (handOver(v, match, s)) {
-      if (prev != next) ++prevUsers_;
-      ++stats_.handovers;
-      ++i;
+      if (prev != next) countPrev(v);
+      ++w.st.handovers;
+      i = v.nextLive;
       continue;
     }
     releaseVoice(v);
-    ++stats_.faded;
-    if (prev != next) ++prevUsers_;
-    ++i;
+    ++w.st.faded;
+    if (prev != next) countPrev(v);
+    i = v.nextLive;
   }
-  cueScanned_ = false;  // T6.5b: a cue looks for the new image's clips
-  seekCursors(s);
+  seekCursors(slot, s);
 }
 
-void ClipPlayer::startDue(SampleTime s0, SampleTime s1) noexcept {  // RT-safe
-  ++stats_.scans;
-  SampleTime next = INT64_MAX;
-  const uint32_t n = std::min(img_->numSlots(), cfg_.slots);
-  for (uint32_t slot = 0; slot < n; ++slot) {
-    const std::span<const AudioSequenceImage::Clip> cl = img_->clips(slot);
-    uint32_t i = cursor_[slot];
-    while (i < cl.size() && cl[i].playStart < s1 + lookahead_) {
-      const AudioSequenceImage::Clip& c = cl[i];
-      if (c.sample != AudioSequenceImage::kNoSample && c.playEnd > s0 && !hasVoice(slot, &c)) startVoice(slot, c, s0);
-      ++i;
-    }
-    cursor_[slot] = i;
-    if (i < cl.size()) next = std::min(next, cl[i].playStart);
+void ClipPlayer::startDue(uint32_t slot, SampleTime s0, SampleTime s1) noexcept {  // RT-safe
+  SlotState& ss = slots_[slot];
+  ++ss.work->st.scans;
+  const AudioSequenceImage& img = *ss.img;
+  if (slot >= std::min(img.numSlots(), cfg_.slots)) {
+    ss.nextStart = INT64_MAX;
+    return;
   }
-  nextStart_ = next;
+  const std::span<const AudioSequenceImage::Clip> cl = img.clips(slot);
+  uint32_t i = ss.cursor;
+  while (i < cl.size() && cl[i].playStart < s1 + lookahead_) {
+    const AudioSequenceImage::Clip& c = cl[i];
+    if (c.sample != AudioSequenceImage::kNoSample && c.playEnd > s0 && !hasVoice(slot, &c)) (void)startVoice(slot, c, s0);
+    ++i;
+  }
+  ss.cursor = i;
+  ss.nextStart = i < cl.size() ? cl[i].playStart : INT64_MAX;
 }
 
 void ClipPlayer::play(uint32_t frame, SampleTime s0, uint32_t len) noexcept {  // RT-safe
+  Op op;
+  op.kind = OpKind::Play;
+  op.frame = frame;
+  op.s = s0;
+  op.len = len;
+  op.img = img_;
+  record(op);
+}
+
+void ClipPlayer::slotPlay(uint32_t slot, uint32_t frame, SampleTime s0, uint32_t len) noexcept {  // RT-safe
   const SampleTime s1 = s0 + len;
-  if (img_ != nullptr && (nextStart_ == INT64_MIN || s1 + lookahead_ > nextStart_)) startDue(s0, s1);
-  for (uint32_t i = 0; i < live_.size();) {
-    Voice& v = voices_[live_[i]];
+  SlotState& ss = slots_[slot];
+  if (ss.img != nullptr && (ss.nextStart == INT64_MIN || s1 + lookahead_ > ss.nextStart)) startDue(slot, s0, s1);
+  for (uint32_t i = ss.head; i != kNone;) {
+    Voice& v = voices_[i];
     if (v.cue) {  // T6.5b: a cue sounds only once a seek adopts it
-      ++i;
+      i = v.nextLive;
       continue;
     }
     bool alive = true;
@@ -747,7 +1030,7 @@ void ClipPlayer::play(uint32_t frame, SampleTime s0, uint32_t len) noexcept {  /
           const auto cut = static_cast<uint32_t>(std::clamp<SampleTime>(h - v.vs, 0, len - off));
           alive = cut == 0 || renderVoice(v, frame + off, cut);
           unlinkTakeover(v);
-          if (v.stretch == dsp::StretchPool::kNone) ++stats_.stretchRetries;
+          if (v.stretch == dsp::StretchPool::kNone) ++ss.work->st.stretchRetries;
           if (alive && declick_ != 0) {
             releaseVoice(v);
             alive = renderVoice(v, frame + off + cut, len - off - cut);
@@ -761,21 +1044,31 @@ void ClipPlayer::play(uint32_t frame, SampleTime s0, uint32_t len) noexcept {  /
         advanceComplex(v, v.img->sample(v.clip->sample).view(), s1, len);
       }
     }
+    const uint32_t nx = v.nextLive;  // (after the voice's turn: a voice it started is after it)
     if (!alive) endVoice(i);
-    else ++i;
+    i = nx;
   }
 }
 
 void ClipPlayer::idle(uint32_t frames) noexcept {  // RT-safe
-  for (uint32_t i = 0; i < live_.size();) {
-    Voice& v = voices_[live_[i]];
+  Op op;
+  op.kind = OpKind::Idle;
+  op.len = frames;
+  op.img = img_;
+  record(op);
+}
+
+void ClipPlayer::slotIdle(uint32_t slot, uint32_t frames) noexcept {  // RT-safe
+  for (uint32_t i = slots_[slot].head; i != kNone;) {
+    Voice& v = voices_[i];
+    const uint32_t nx = v.nextLive;
     if (v.cue) {  // T6.5b: cues wait
-      ++i;
+      i = nx;
       continue;
     }
     const bool alive = v.state == State::Releasing && renderVoice(v, 0, frames);
     if (!alive) endVoice(i);
-    else ++i;
+    i = nx;
   }
 }
 
@@ -828,7 +1121,7 @@ void ClipPlayer::renderRun(Voice& v, uint32_t frame, SampleTime s, uint32_t n) n
                     v.rampLen == 0 && !wrapNear;
   const float* env = nullptr;
   if (!flat) {
-    float* e = env_.data();
+    float* e = W(v).env.data();
     SampleTime lastWrap = v.lastWrap;
     for (uint32_t k = 0; k < np; ++k) {
       if (pc[k].wrap) lastWrap = s + pc[k].at;
@@ -895,7 +1188,7 @@ void ClipPlayer::read(Voice& v, Reader& r, const media::SampleView& sampleView, 
         vp = &m->level[L - 1];
         p.pos >>= L;  // arithmetic: positions may be negative (a reverse read near the start)
         p.step >>= L;
-        stats_.mipFrames += p.frames;
+        W(v).st.mipFrames += p.frames;
       }
   }
   const media::SampleView& view = *vp;
@@ -928,8 +1221,8 @@ void ClipPlayer::read(Voice& v, Reader& r, const media::SampleView& sampleView, 
     const float* e = env != nullptr ? env + done : nullptr;
     done += n;
     if (last <= 0 || first >= view.frames) continue;  // entirely outside the file: silence
-    if (copy) stats_.copyFrames += n;
-    else stats_.sincFrames += n;
+    if (copy) W(v).st.copyFrames += n;
+    else W(v).st.sincFrames += n;
     const float* base[2] = {nullptr, nullptr};
     int64_t baseFrame = 0;
     if (!source(v, r, view, first, last, p.step > 0, keep, base, &baseFrame)) continue;
@@ -957,26 +1250,27 @@ bool ClipPlayer::source(Voice& v, Reader& r, const media::SampleView& view, int6
   if (last - first > static_cast<int64_t>(cfg_.historyFrames)) return false;
   const int64_t avail = view.streamed() ? view.residentFrames : view.frames;
   const int64_t a = std::max<int64_t>(first, 0), b = std::min<int64_t>(last, avail);
+  float* const scratch = W(v).scratch.data();
   for (uint32_t c = 0; c < ch; ++c) {
-    float* dst = scratch_.data() + static_cast<size_t>(c) * cfg_.historyFrames;
+    float* dst = scratch + static_cast<size_t>(c) * cfg_.historyFrames;
     std::memset(dst, 0, sizeof(float) * static_cast<size_t>(last - first));
     if (b > a) std::memcpy(dst + (a - first), view.data[c] + a, sizeof(float) * static_cast<size_t>(b - a));
   }
-  base[0] = scratch_.data();
-  base[1] = scratch_.data() + (ch == 2 ? cfg_.historyFrames : 0u);
+  base[0] = scratch;
+  base[1] = scratch + (ch == 2 ? cfg_.historyFrames : 0u);
   *baseFrame = first;
   return true;
 }
 
 bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int64_t first, int64_t last, bool forward,
                         int64_t keep, const float** base, int64_t* baseFrame) noexcept {  // RT-safe
+  ClipPlayerStats& st = W(v).st;
   if (r.buf == kNone) {
-    if (freeBuffers_.empty()) {
-      ++stats_.noHistory;
+    r.buf = freeBuffers_.pop();
+    if (r.buf == kNone) {
+      ++st.noHistory;
       return false;
     }
-    r.buf = freeBuffers_.back();
-    freeBuffers_.pop_back();
     r.started = false;
   }
   const media::PooledSample& sample = *v.img->sample(v.clip->sample).pooled;
@@ -1004,7 +1298,7 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
       for (uint32_t c = 0; c < ch; ++c) std::memcpy(dst[c] + w, sp.piece[i].ch[c], sizeof(float) * sp.piece[i].frames);
       w += sp.piece[i].frames;
     }
-    stats_.missingFrames += sp.missing;
+    st.missingFrames += sp.missing;
   };
   // A jump (a loop wrap) that lands where the claimed next pass starts: adopt it (its frames are being fetched since
   // the claim), reading from its first frame (the few frames before `first` are read and kept).
@@ -1014,13 +1308,13 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
     r.ahead.stop();
     r.aheadValid = false;
     r.lo = r.hi = r.aheadFrame;
-    ++stats_.loopAdopts;
+    ++st.loopAdopts;
     return true;
   };
   if (forward) {
     if (!r.started || r.dir != media::Direction::Forward || first < r.lo || first > r.hi + gap) {
       if (!adopt(media::Direction::Forward, first >= r.aheadFrame && first - r.aheadFrame <= cap / 2)) {
-        if (r.started) ++stats_.streamRestarts;
+        if (r.started) ++st.streamRestarts;
         r.cursor.start(*cfg_.streams, sample, first, media::Direction::Forward);
         r.lo = r.hi = first;
       }
@@ -1049,7 +1343,7 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
   } else {
     if (!r.started || r.dir != media::Direction::Reverse || last > r.hi || last < r.lo - gap) {
       if (!adopt(media::Direction::Reverse, last <= r.aheadFrame && r.aheadFrame - last <= cap / 2)) {
-        if (r.started) ++stats_.streamRestarts;
+        if (r.started) ++st.streamRestarts;
         r.cursor.start(*cfg_.streams, sample, last, media::Direction::Reverse);
         r.lo = r.hi = last;
       }
@@ -1108,7 +1402,7 @@ void ClipPlayer::claimAhead(Voice& v, const media::SampleView& view, int64_t ste
   r.aheadFrame = frame;
   r.aheadDir = dir;
   r.aheadValid = true;
-  ++stats_.loopClaims;
+  ++W(v).st.loopClaims;
 }
 
 std::optional<ClipPlayer::StreamStart> ClipPlayer::streamStart(const AudioSequenceImage& img,
@@ -1158,7 +1452,7 @@ const float* ClipPlayer::stretchEnvelope(Voice& v, SampleTime s, uint32_t n) noe
   const bool flat = s >= c.flatStart && s + n <= c.flatEnd && v.inLen == 0 && v.state != State::Releasing && v.rampLen == 0;
   const float* env = nullptr;
   if (!flat) {
-    float* e = env_.data();
+    float* e = W(v).env.data();
     for (uint32_t i = 0; i < n; ++i) {
       float g = staticShape(c, s + i);
       g *= v.rampLen != 0 ? v.gainFrom + (c.gain - v.gainFrom) *
@@ -1215,8 +1509,8 @@ struct ClipPlayer::WarpHost {
     q.wrap = false;
     pl.read(v, r, view, q, out, env, gain, keep);
   }
-  void countGrain() noexcept { ++pl.stats_.grains; }
-  void countPass() noexcept { ++pl.stats_.slicePasses; }
+  void countGrain() noexcept { ++pl.W(v).st.grains; }
+  void countPass() noexcept { ++pl.W(v).st.slicePasses; }
   // Beats: the pitch rate is the clip's, constant: a pass's clock at t is (t − T)·step.
   int64_t clock(const SlicePass& p, SampleTime t) const noexcept { return (t - p.T) * v.clip->pitchStep; }
   bool constStep(int64_t* st) const noexcept {
@@ -1236,10 +1530,11 @@ void ClipPlayer::renderStretch(Voice& v, uint32_t frame, SampleTime s, uint32_t 
   float* ch0 = touch(v.slot);
   float* out[2] = {ch0 + frame, ch0 + cfg_.maxBlockFrames + frame};
   WarpHost h{*this, v, view};
+  Work& w = W(v);
   dsp::WarpScratch sc;
-  sc.gain = gain_.data();
-  sc.corrA = corrA_.data();
-  sc.corrB = corrB_.data();
+  sc.gain = w.gain.data();
+  sc.corrA = w.corrA.data();
+  sc.corrB = w.corrB.data();
   if (c.warp == dsp::AudioWarp::Beats) {
     if (c.sliceCount == 0) return;
     dsp::WarpSliceParams S;
@@ -1415,9 +1710,8 @@ void ClipPlayer::claimSlice(Voice& v, const media::SampleView& view, const Slice
   if (v.reader.pass == np.T || v.reader2.pass == np.T) return;
   Reader& r = v.reader.pass == cur.T ? v.reader2 : v.reader;
   if (r.buf == kNone) {
-    if (freeBuffers_.empty()) return;
-    r.buf = freeBuffers_.back();
-    freeBuffers_.pop_back();
+    r.buf = freeBuffers_.pop();
+    if (r.buf == kNone) return;
   }
   const dsp::SincTable& tb = dsp::sincTableAtLeast(dsp::ResampleQuality::High, dsp::sincStretchQ(c.pitchRate));
   const int64_t reach = static_cast<int64_t>(tb.taps) + 2 * kSlack;
@@ -1432,7 +1726,7 @@ void ClipPlayer::claimSlice(Voice& v, const media::SampleView& view, const Slice
   r.off = fwd ? 0u : cfg_.historyFrames;
   r.started = true;
   r.pass = np.T;
-  ++stats_.sliceClaims;
+  ++W(v).st.sliceClaims;
 }
 
 // ---- T6.5: Complex / Complex Pro (audio_sequence.h "Complex") ----------------------------------------------------------
@@ -1532,7 +1826,7 @@ void ClipPlayer::primeComplex(Voice& v, const media::SampleView& view, SampleTim
   const AudioSequenceImage::Clip& c = *v.clip;
   v.tA = t0;
   ComplexHost h{this, &v, *v.img, c, view, t0};
-  v.cx.prime(h, *stretch_, v.stretch, complexIn(), primeStart(c, stretch_->latency()), c.seed,
+  v.cx.prime(h, *stretch_, v.stretch, complexIn(W(v)), primeStart(c, stretch_->latency()), c.seed,
              dsp::StretchParams{1.0, c.formantFactor, false, c.formantBase});
 }
 
@@ -1554,7 +1848,7 @@ void ClipPlayer::advanceComplex(Voice& v, const media::SampleView& view, SampleT
     const int64_t ys = complexFirstFrame(c);
     // M10: voices that would start priming on the same sample (a cue's, clips starting together) are staggered by
     // their lead, so their stretchers' seeks and first chunks do not land in one block.
-    if (v.cue ? cueFrames_ < lead
+    if (v.cue ? slots_[v.slot].cueFrames < lead
               : static_cast<double>(upTo) < static_cast<double>(v.vs) + static_cast<double>(ys + kChunk - lead) / r)
       return;
     primeComplex(v, view, v.vs);
@@ -1602,14 +1896,15 @@ void ClipPlayer::gateComplex(Voice& v, const media::SampleView& view) noexcept {
   v.vs = std::max(v.vs + 1, static_cast<SampleTime>(std::ceil(t)));
   v.inLen = declick_;
   v.inPos = 0;
-  ++stats_.stretchLateStarts;
+  ++W(v).st.stretchLateStarts;
 }
 
 void ClipPlayer::complexEnsure(Voice& v, const media::SampleView& view, int64_t keepFrom, int64_t last) noexcept {  // RT-safe
   ComplexHost h{this, &v, *v.img, *v.clip, view, v.tA};
-  const uint32_t n = v.cx.ensure(h, *stretch_, v.stretch, complexIn(), keepFrom, last);
-  stats_.stretchCells += n;
-  blockCells_ += n;
+  const uint32_t n = v.cx.ensure(h, *stretch_, v.stretch, complexIn(W(v)), keepFrom, last);
+  Work& w = W(v);
+  w.st.stretchCells += n;
+  w.cells += n;
 }
 
 // Song samples [s, s + n): the vocoder output read at rate r from (s − tA) · r (a copy at r = 1).

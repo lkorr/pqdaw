@@ -15,8 +15,9 @@
 // has no stretcher. The pool never shrinks while its clip player lives; a rate change makes a new clip player and so a
 // new pool.
 //
-// The audio thread claims a stretcher for a voice (a free-list pop per channel count: the pool belongs to the clip
-// player, which only the audio thread drives, so the claim needs no atomics) and releases it when the voice ends; a
+// The audio threads claim a stretcher for a voice (a free-list pop per channel count; MT.6: lock-free, since the clip
+// player's slots render in parallel tasks: pq/core/index_stack.h; adopt() stays serial) and release it when the voice
+// ends; a
 // mono claim takes a stereo stretcher when no mono one is free (fed the one channel twice); none free: the clip player
 // plays the voice as Tones meanwhile (counted) and retries the claim every block. Everything in the "audio thread"
 // section is allocation-free (the T6.5 spike, tests/engine/test_stretch_pool.cpp: RtScope over 10k blocks of varying
@@ -36,6 +37,8 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+
+#include "pq/core/index_stack.h"
 
 namespace pq::dsp {
 
@@ -78,10 +81,12 @@ public:
 
   uint32_t size() const noexcept { return static_cast<uint32_t>(slots_.size()); }
   uint32_t capacity() const noexcept { return capacity_; }
-  uint32_t available() const noexcept { return static_cast<uint32_t>(free_.size() + freeMono_.size()); }  // RT-safe
-  uint32_t availableMono() const noexcept { return static_cast<uint32_t>(freeMono_.size()); }             // RT-safe
+  uint32_t available() const noexcept { return free_.size() + freeMono_.size(); }  // RT-safe
+  uint32_t availableMono() const noexcept { return freeMono_.size(); }             // RT-safe
   uint32_t channels(uint32_t i) const noexcept;                                                         // RT-safe
   // Whether claim(·, channels) would find a stretcher. RT-safe.
+  // MT.6: claim / release / canClaim may run on several threads at once (the clip slots' tasks; lock-free free lists),
+  // so canClaim is a hint there (a claim after it can still find none).
   bool canClaim(uint32_t channels) const noexcept { return !free_.empty() || (channels == 1 && !freeMono_.empty()); }
   size_t memoryBytes() const noexcept { return memory_; }  // estimated bytes of the stretchers it holds
   const Latency& latency() const noexcept { return latency_; }  // measured from a configured stretcher
@@ -110,7 +115,7 @@ public:
 
 private:
   std::vector<std::unique_ptr<Slot>> slots_;
-  std::vector<uint32_t> free_, freeMono_;
+  IndexStack free_, freeMono_;  // MT.6: lock-free (claims from the clip slots' tasks)
   uint32_t capacity_ = 0;
   size_t memory_ = 0;
   Latency latency_;

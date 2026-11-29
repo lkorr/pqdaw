@@ -1156,7 +1156,10 @@ TEST_CASE("T6.5b: Play inside 8 Complex clips never primes in a burst; uncued it
     b.time += 256;
   }
   CHECK(b.tl->clipPlayer().stats().stretchCues == kN);
-  CHECK(b.tl->clipPlayer().anyActive() == false);  // cues are silent
+  {  // cues are silent (MT.6: ClipPlayer::anyActive is gone; the slots' activity says it)
+    const e::ClipPlayer& cp = b.tl->clipPlayer();
+    CHECK(std::none_of(cp.active(), cp.active() + cp.numSlots(), [](uint8_t a) { return a != 0; }));
+  }
   b.play(at);
   std::vector<std::vector<float>> cued(kN);
   for (uint64_t done = 0; done < frames; done += 256) {

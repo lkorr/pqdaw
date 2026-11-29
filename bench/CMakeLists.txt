@@ -108,7 +108,7 @@ pq_use_build_paths(pq_bench_silence)
 target_compile_definitions(pq_bench_silence PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 # MT.1: unit-level parallelism: the fixture, 64 tracks and 16 voices at 1 / 2 / 4 / every-core threads (back-to-back and
 # paced like a device), the dispatch cost per block, the idle project's worker CPU.
-pq_add_bench(pq_bench_mt SOURCES engine/bench_parallel.cpp DEPS pq_compile)
+pq_add_bench(pq_bench_mt SOURCES engine/bench_parallel.cpp DEPS pq_compile pq_app)  # MT.6: clips16 through the link
 pq_use_build_paths(pq_bench_mt)
 target_compile_definitions(pq_bench_mt PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 target_link_libraries(pq_bench_mt PRIVATE avrt)  # --mmcss

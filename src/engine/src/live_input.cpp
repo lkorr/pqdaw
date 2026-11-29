@@ -474,7 +474,7 @@ void LiveInput::emit(uint32_t slot, int64_t sampleTime, uint32_t frames, EventBu
   const int64_t end = sampleTime + frames;
   for (uint32_t i = 0; i < numPending_; ++i) {
     Pending& p = pending_[i];
-    if (p.done != 0 || p.slot != slot || p.time >= end) continue;
+    if (p.slot != slot || p.done != 0 || p.time >= end) continue;  // MT.6: other slots' tasks emit at once: theirs only
     NoteEvent e = p.e;
     e.frame = static_cast<uint32_t>(std::clamp<int64_t>(p.time - sampleTime, 0, static_cast<int64_t>(frames) - 1));
     out.push(e);

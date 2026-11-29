@@ -8,7 +8,10 @@
 //                                    the workers spin between the callback's blocks and park after it; ns per block
 //     projects: fixture30 (tests/engine/project_fixture.h: 30 FM tracks × 28 effects, a sidechain and a modulation
 //     merge; the PERF-2026-11-09 §11 engine fixture), tracks64 (64 tracks × 8 effects), voices16 (4 tracks × 8
-//     effects, 16-note chords at 16 voices: few, heavy units)
+//     effects, 16-note chords at 16 voices: few, heavy units), clips16 (MT.6: 16 audio tracks, each a Complex clip
+//     transposed 1 … 5 semitones + Utility + Saturator, through the playback link's engine — the clip slots render in
+//     tasks of the graph, tests/app/clip_project_fixture.h; --clips N: N tracks; --before: "clips16 hook", the clips
+//     rendered in the block hook and one events task, as before MT.6)
 //   mt/dispatch <T> tasks <N>t <mode>  AudioWorkers::run of T empty tasks without edges against the same loop on the
 //                                    caller: what a block pays for the dispatch (back-to-back: the workers spin; paced:
 //                                    they park, so this includes the wake call)
@@ -36,8 +39,10 @@
 #include <thread>
 #include <vector>
 
+#include "../../tests/app/clip_project_fixture.h"
 #include "../../tests/engine/idle_project_fixture.h"
 #include "../../tests/engine/project_fixture.h"
+#include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/engine/audio_workers.h"
@@ -222,6 +227,82 @@ void projectRows(const char* label, const project_fixture::Options* o, uint32_t 
   }
 }
 
+// MT.6: the clip project through the playback link's engine (Engine::process as a device calls it, the transport
+// playing), JIT images, the ship threshold (the gate decides).
+struct ClipRig {
+  std::unique_ptr<clip_fixture::Project> proj;
+  std::unique_ptr<app::ProjectLink> link;
+  std::vector<float> l = std::vector<float>(kCallback), r = std::vector<float>(kCallback);
+  void block(uint32_t frames) {
+    float* ch[2] = {l.data(), r.data()};
+    link->engine().process(e::AudioBlock{nullptr, 0, ch, 2, frames, 0});
+  }
+};
+
+uint32_t gClipTracks = 16;
+bool gBefore = false;  // --before: the clips in the block hook and one events task (MT.6 off: the A/B reference)
+
+std::unique_ptr<ClipRig> makeClipRig() {
+  auto rig = std::make_unique<ClipRig>();
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "pq_bench_mt_clips";
+  std::string err;
+  rig->proj = clip_fixture::make(dir, gClipTracks, doc::AudioWarp::Complex, 40.0, &err);
+  if (!rig->proj) {
+    std::fprintf(stderr, "clips: %s\n", err.c_str());
+    std::exit(6);
+  }
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = true;
+  c.jitBackend = compile::jitUnitBackend(false);
+  c.projectDir = clip_fixture::utf8(dir);
+  c.blockFrames = kBlock;
+  c.clipTasks = c.slotEvents = !gBefore;
+  auto link = app::ProjectLink::create(c, rig->proj->store.current());
+  if (!link.ok()) {
+    std::fprintf(stderr, "clips: %s\n", link.error().message.c_str());
+    std::exit(7);
+  }
+  rig->link = std::move(link.value());
+  if (!rig->link->waitForJit(180.0) || !rig->link->waitForSamples()) std::exit(8);
+  rig->link->play(0);
+  for (uint64_t t = 0; t < 48000 / 2; t += kBlock) rig->block(kBlock);  // past the clips' start (primed, playing)
+  return rig;
+}
+
+void clipRows() {
+  const std::string label = "clips" + std::to_string(gClipTracks) + (gBefore ? " hook" : "");
+  if (!wanted("mt/" + label)) return;
+  const uint32_t maxThreads = e::AudioWorkers::logicalCores();
+  double base[3] = {0, 0, 0};
+  std::vector<uint32_t> list = gThreads.empty() ? std::vector<uint32_t>{1u, 2u, 4u, maxThreads} : gThreads;
+  for (uint32_t& n : list) n = std::min(n, maxThreads);
+  for (const uint32_t threads : list) {
+    auto rig = makeClipRig();
+    auto w = pool(threads);
+    rig->link->engine().setWorkers(w.get());
+    for (const uint32_t mode : {0u, 1u, 2u}) {
+      if (!gModes.empty() && gModes.find(static_cast<char>('0' + mode)) == std::string::npos) continue;
+      const uint32_t perCall = mode == 2 ? kCallback / kBlock : 1u;
+      const Timing t = timeBlocks([&] { rig->block(perCall * kBlock); }, w.get(), mode != 0, gBlocks,
+                                  rig->link->engine().program(), perCall);
+      static const char* const kMode[] = {" back-to-back", " paced", " paced 1024"};
+      const std::string name = "mt/" + label + " " + std::to_string(threads) + "t" + kMode[mode];
+      if (threads == 1) base[mode] = t.perBlock.medianNs;
+      bench::reportStats(name.c_str(), t.perBlock, "ns/block");
+      const e::ProjectProgram* prog = rig->link->engine().program();
+      std::printf("    %.2fx of 1 thread, %.1f %% of a core on the audio thread, workers %.1f %% of a core, %.0f %% of "
+                  "blocks on the pool, %llu late, %llu back-offs, %u tasks, %llu stretch chunks\n",
+                  base[mode] / t.perBlock.medianNs, 100.0 * t.perBlock.medianNs / kPeriodNs, t.workerCpuPercent,
+                  100.0 * t.parallelShare, static_cast<unsigned long long>(t.late),
+                  static_cast<unsigned long long>(t.backoffs), prog != nullptr ? prog->numTasks() : 0u,
+                  static_cast<unsigned long long>(rig->link->engine().timeline().clipPlayer().stats().stretchCells));
+    }
+    rig->link->engine().setWorkers(nullptr);
+  }
+}
+
 struct Empty {
   static void task(void*, uint32_t, uint32_t) noexcept {}
 };
@@ -328,6 +409,8 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--neighbours") == 0 && i + 1 < argc) neighbours = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (std::strcmp(argv[i], "--duty") == 0 && i + 1 < argc) duty = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (std::strcmp(argv[i], "--modes") == 0 && i + 1 < argc) gModes = argv[++i];
+    else if (std::strcmp(argv[i], "--clips") == 0 && i + 1 < argc) gClipTracks = static_cast<uint32_t>(std::atoi(argv[++i]));
+    else if (std::strcmp(argv[i], "--before") == 0) gBefore = true;
     else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc)
       for (const char* p = argv[++i]; *p != 0;) {
         gThreads.push_back(static_cast<uint32_t>(std::strtoul(p, const_cast<char**>(&p), 10)));
@@ -351,6 +434,7 @@ int main(int argc, char** argv) {
   projectRows("fixture30", &fixture30, 0);
   projectRows("tracks64", &tracks64, 0);
   projectRows("voices16", &voices16, 16);
+  clipRows();
   idleRows();
   return 0;
 }

@@ -3540,3 +3540,23 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: one events task (reversible: the graph takes per-slot event tasks as another task kind). Its cost is in the
   graph like any task (effect units run beside it). Revisit when an arpeggiator-heavy project shows it on the critical
   path (MT.2).
+- MT.6 re-decided (review M4): per unit. `Engine::onSlot` now touches only its slot's state (auditions flagged when
+  they end and removed in order after the block; `LiveInput::emit` matches the slot before anything else; retired
+  chains go into an MPSC queue whose room a slot reserves before it takes a new chain), so with
+  `ProjectConfig::slotEvents` (the engine) each voice unit gathers its events at the start of its own task; units whose
+  sources share a `user` (a zombie and its successor) are ordered by run order; no events task. Generic event sources
+  (tests, benches) keep the single events task. Effect: no serial head before the instruments (arpeggiators / note
+  stages run in their unit's task); one task less per graph.
+
+## Q?-MT.6-a · 2026-11-29 · MT.6 · What the clip-slot tasks change at the edges
+- Context: MT.6 renders each clip slot in its own task (ClipPlayer deferred mode). Three behaviours could not stay
+  exactly as in the one-pass player: (1) the pools are shared and now lock-free, so when one runs dry within a block
+  (voices 512, history buffers 64, stretchers beyond the image's demand) which slot gets the last one depends on task
+  order; (2) a slot's voices are kept in their start order (a list per slot) instead of the global list's swap-removal
+  order, so three or more voices summed on one slot may add in another order than before (bits only); (3) Recorder's
+  Auto monitoring reads the slots' activity in the block hook, before the clip tasks: one engine block (1.3 ms) late.
+- Options: (1) serialise claims (a lock: no) or give each slot a quota (a demand-sized partition, complex); (2) keep a
+  global order (impossible across tasks); (3) move monitoring after the clip tasks (its param write must precede the
+  units: a dependency of every unit on every clip task).
+- Choice: accept all three (the most reversible: deterministic whenever the pools have room, which ClipPlayer
+  ::stretchDemand sizes for; no golden moved). Revisit (1) if a realtime stress shows fallbacks under load.

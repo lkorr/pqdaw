@@ -67,6 +67,7 @@
 #include <memory>
 #include <vector>
 
+#include "pq/core/mpsc_queue.h"
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/engine/audio_block.h"
@@ -107,6 +108,10 @@ struct EngineConfig {
   // blocks run on a chaos pool of its own while no device pool is set.
   AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
   uint32_t parallelMinMicros = ProjectConfig::kDefaultParallelMinMicros;  // ProjectConfig::parallelMinMicros
+  // MT.6: the clip slots as tasks of the graph (ProjectConfig::clipTasks) and each voice unit gathering its own events
+  // (ProjectConfig::slotEvents). false: the block hook renders the clips / one events task (measurements, A/B).
+  bool clipTasks = true;
+  bool slotEvents = true;
 };
 
 struct EngineStats {
@@ -256,6 +261,7 @@ private:
     int64_t offTime;  // engine sample time of the note-off
     bool started;
     int64_t onTime;   // engine sample time of the note-on (AU.voices: the earliest release is kAuditionMinMs after it)
+    bool ended;       // MT.6: its note-off went out (its slot's task); removed after the block, in order
   };
   static constexpr uint32_t kReleaseAuditions = 0xFFFFFFFFu;  // AuditionRequest::slot of a releaseAuditions()
   struct AuditionRequest {
@@ -281,6 +287,11 @@ private:
   struct CaptureRun;  // EX.1: renderOffline's bus capture
   static void onCaptureBlock(void* self, const AudioBlock& b) noexcept;  // RT-safe
   static void onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept;
+  // MT.6: the timeline's clip slots as tasks of the program's graph (ProjectConfig::clipTasks).
+  static void onClipSlot(void* self, uint32_t slot, uint32_t worker) noexcept;
+  static void onClipRest(void* self, const uint8_t* hasTask, uint32_t n) noexcept;
+  static void onClipFinish(void* self) noexcept;
+  static void onClipThreads(void* self, uint32_t threads);
   void probe(EventProbe& p, const EventList& l, int64_t sampleTime) noexcept;  // AP.7
   void runStages(NoteStageChain& chain, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept;  // AP.1
   static void onAfterUnits(void* self, int64_t sampleTime, uint32_t frames) noexcept;            // RT.2
@@ -320,8 +331,11 @@ private:
   std::vector<SlotSource> slots_;
   std::unique_ptr<SlotStages[]> stages_;              // AP.1: per slot
   std::unique_ptr<std::atomic<EventProbe*>[]> probes_;  // AP.7: per slot (tests)
-  SpscRing<NoteStageChain*> retiredStages_;           // AP.1: audio thread → collect()
-  bool stagesBusy_ = false;                           // AP.1: audio thread: a chain held / sounded notes this block
+  // AP.1: audio threads → collect(). MT.6: the slots' event gathering runs in the units' tasks, so several threads push
+  // (MPSC); retireHeld_ counts the chains in it plus the room a slot reserved before taking a new chain (2).
+  MpscQueue<NoteStageChain*> retiredStages_;
+  std::atomic<uint32_t> retireHeld_{0};
+  bool stagesBusy_ = false;  // AP.1: a chain held / sounded notes this block (MT.6: set by any task, relaxed atomic_ref)
   std::atomic<uint32_t> wake_{0};
   std::atomic<void (*)(void*)> wakeHook_{nullptr};
   std::atomic<void*> wakeUser_{nullptr};

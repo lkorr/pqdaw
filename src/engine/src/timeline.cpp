@@ -1396,6 +1396,10 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
   clips_->endBlock();
   framesSinceReport_ += frames;
   ++stats_.blocks;
+  if (!clips_->deferred()) quiescent();  // MT.6: deferred, the clip slots' tasks still read images and samples
+}
+
+void Timeline::quiescent() noexcept {  // RT-safe
   reclaimer_.quiescent(reader_);
   if (sampleReclaimer_ != nullptr) sampleReclaimer_->quiescent(sampleReader_);
 }

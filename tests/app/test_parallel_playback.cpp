@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "clip_project_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
 #include "pq/core/alloc_trap.h"
@@ -34,6 +35,8 @@ constexpr double kRate = 48000.0;
 struct Render {
   std::vector<std::vector<float>> channels;
   uint64_t parallelBlocks = 0;
+  uint32_t tasks = 0;  // the graph's tasks at the end
+  uint64_t stretchCells = 0, stretchFallbacks = 0;  // MT.6: the clip player's vocoder chunks, Complex voices as Tones
   uint64_t jitPublished = 0;
   bool ok = false;
 };
@@ -65,7 +68,13 @@ Render render(const fs::path& dir, const doc::Snapshot& snap, uint32_t threads, 
   REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
   CHECK(alloc_trap::violationCount() == before);  // no thread of the render allocated
   out.channels = std::move(sink.channels);
-  if (const engine::ProjectProgram* p = (*link)->engine().program()) out.parallelBlocks = p->stats().parallelBlocks;
+  if (const engine::ProjectProgram* p = (*link)->engine().program()) {
+    out.parallelBlocks = p->stats().parallelBlocks;
+    out.tasks = p->numTasks();
+  }
+  const engine::ClipPlayerStats& cs = (*link)->engine().timeline().clipPlayer().stats();
+  out.stretchCells = cs.stretchCells;
+  out.stretchFallbacks = cs.stretchFallbacks;
   out.ok = true;
   return out;
 }
@@ -91,6 +100,7 @@ bool oracle(const fs::path& dir, double seconds) {
   const Render ref = render(dir, loaded->project, 1, 0, seconds);
   CHECK(ref.parallelBlocks == 0);
   bool parallel = false;
+  uint32_t tasks = 0;
   for (const uint32_t threads : {2u, 0u}) {  // 0: every logical core
     for (const uint64_t seed : {uint64_t{5}, uint64_t{77}}) {
       CAPTURE(threads);
@@ -98,10 +108,13 @@ bool oracle(const fs::path& dir, double seconds) {
       const Render r = render(dir, loaded->project, threads, seed, seconds);
       CHECK(same(r, ref));
       parallel = parallel || r.parallelBlocks > 0;
+      tasks = std::max(tasks, r.tasks);
     }
   }
-  // (a project of one unit has nothing to run in parallel: its graph is the events task and that unit, in a chain)
-  CHECK_MESSAGE(parallel, "no block ran on the pool");  // (every fixture has more than one unit)
+  // A graph of one task has nothing to run on the pool (MT.6: a project of one unit, whose events it now gathers
+  // itself and which reads no clip slot: the minimal / empty fixtures); every other one must have used it.
+  CAPTURE(tasks);
+  if (tasks > 1) CHECK_MESSAGE(parallel, "no block ran on the pool");
   return true;
 }
 
@@ -118,6 +131,40 @@ TEST_CASE("MT.1 oracle: every project fixture renders bit-identically at 1, 2 an
   for (const fs::path& d : dirs) rendered += oracle(d, 1.0) ? 1u : 0u;
   MESSAGE(rendered << " of " << dirs.size() << " project fixtures rendered through the oracle");
   CHECK(rendered >= 25);
+}
+
+// MT.6 (review M3): the clip slots render in the graph (a slot whose only reader waits for nothing else: at the start
+// of that unit's task; any other: a task of its own with edges to its readers), the Complex vocoder included: 8 audio tracks of Complex clips transposed 1 … 5 semitones, each with Utility + Saturator,
+// 2.5 s (the clips' look-ahead start, priming, the stretch, their streams past the resident head) at 1 thread, then
+// on 2 and every-core chaos pools: bit for bit the same.
+TEST_CASE("MT.6 oracle: Complex clips on 8 tracks render bit-identically with the clip slots as tasks") {
+  const fs::path dir = fs::temp_directory_path() / "pq_mt6_clips";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  std::string err;
+  auto proj = clip_fixture::make(dir, 8, doc::AudioWarp::Complex, 4.0, &err);
+  REQUIRE_MESSAGE(proj != nullptr, err);
+  const Render ref = render(dir, proj->store.current(), 1, 0, 2.5);
+  CHECK(ref.parallelBlocks == 0);
+  CHECK(ref.stretchCells > 0);
+  CHECK(ref.stretchFallbacks == 0);
+  CHECK(ref.tasks >= 8);  // a task per unit (each audio track's clip slot renders at the start of its own task)
+  double rms = 0.0;
+  for (const float x : ref.channels.at(0)) rms += static_cast<double>(x) * x;
+  CHECK(rms > 0.0);
+  for (const uint32_t threads : {2u, 0u}) {
+    for (const uint64_t seed : {uint64_t{9}, uint64_t{4242}}) {
+      CAPTURE(threads);
+      CAPTURE(seed);
+      const Render r = render(dir, proj->store.current(), threads, seed, 2.5);
+      CHECK(r.parallelBlocks > 0);
+      CHECK(r.stretchCells == ref.stretchCells);
+      CHECK(r.stretchFallbacks == 0);
+      CHECK(same(r, ref));
+    }
+  }
+  proj.reset();
+  fs::remove_all(dir, ec);
 }
 
 // MT.5 (review H2): the JIT images and their runtime helpers on the pool. One chaos seed at 2 threads per fixture.
@@ -138,7 +185,8 @@ TEST_CASE("MT.5 oracle: every project fixture's JIT images render bit-identicall
     const Render r = render(d, loaded->project, 2, 31, 0.5, true);
     CHECK(r.jitPublished == ref.jitPublished);
     CHECK(same(r, ref));
-    CHECK(r.parallelBlocks > 0);
+    CAPTURE(r.tasks);
+    if (r.tasks > 1) CHECK(r.parallelBlocks > 0);  // (MT.6: a one-task graph has nothing to run on the pool)
     ++rendered;
     jitted += ref.jitPublished > 0 ? 1u : 0u;
   }
