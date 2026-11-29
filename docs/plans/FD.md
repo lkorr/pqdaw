@@ -148,3 +148,65 @@ turns it on / off; no mute state** ("mute is a VCA set to 0 applied to what you 
   sub-blocks; every gesture through real window events at three zoom levels (click select, click again deselect,
   double-click on / off, knob drag edits only the selected lane, context menu items); goldens for the dot states.
 - Verification row: document model / lowering (`-Affected`); `-Slow` + ship link only if graph / dsp is touched.
+
+## FD.11 / FD.12 Lane pages: tab look, master page, live spread (user 2026-11-29; after FD.10, same files)
+"When there's N dots above a module and you flip between them, they [should] actually have a tab look … make it look 3d a
+bit like pages stacked on each other … there should be a master page that controls every single one simultaneously that
+you're on by default … to the left of the node a small column hitched to the side of it [with] buttons to apply spread
+… declaring a max and min." Answers 2026-11-29: master edit = **relative shift** (every lane moves by the same amount);
+spread = **live per-knob range** (min / max / shape stay editable, like a modulation range in a VST); shapes = the Spread
+module's Even / Random / Scatter (no smear, no extra shapes for now). Runs before VP.
+
+### FD.11 Model: lanes are offsets from All; the master page moves every lane; the tab strip (document + lowering + views)
+- **Model** (replaces FD.10's absolute overrides; no migration): a lane's value is
+  `lane_i = clamp01(All + spread_i + delta_i)` in the control's **normalised knob space** (0..1, before the value
+  block's curve / unit), then mapped through the curve as All is. `delta_i` is the lane's own tweak (FD.10's
+  `value__l<i>` param now stores this offset); `spread_i` comes from FD.12 (0 until then). Editing All moves All only and
+  therefore every lane (relative shift for free, also under automation and macros; this removes Q?-FD.10-b's "an
+  automated control's overridden lanes keep their override"). Editing on a lane page sets `delta_i = v − All − spread_i`.
+  Clamping happens at evaluation only, so pushing All to an edge and back restores the shape. Reset Lane = its delta 0;
+  Copy Lane to All = All := that lane's value, every delta and the spread cleared (all lanes equal it); Reset All Lanes =
+  every delta 0 (the spread stays; FD.12's Clear removes it).
+- **Lowering**: a control with any delta lowers as the All runtime param (broadcast) + a pack of N per-lane offset
+  params, added and clamped in normalised space before the curve; no deltas (and no spread) = today's IR exactly
+  (same hashes). Editing a delta stays a runtime param write (no recompile; the first one may compile once, as FD.10).
+  Cost: N param-rate adds + clamps per such control per block, nothing per sample; state it in PROGRESS.
+- **Tab strip (look)**: above the module, an **All** tab first (selected by default: the master page), then the N lane
+  tabs (FD.10's dots become tabs). The module body reads as the front page of a stack: 2–3 card edges drawn behind it,
+  each offset up-right by a few px with a soft shadow, slightly darker; the selected tab is joined to the body (same
+  fill, no border between them), unselected tabs sit back (darker, lower, behind the top card). On a page flip the
+  front card does a short slide + fade (~120 ms, animating only during the flip; no idle redraw). Each tab still shows
+  on / off (double-click toggles; off = dimmed / hollow) and "has own values" (a mark on the tab). All carries an "All"
+  label / glyph. Click a lane tab = that page; click All (or Esc / empty canvas) = master. Never below FD.9's 22 px on
+  screen. The same strip wherever FD.10 shows lane dots (opened panel, Device view).
+- **Displays**: on All, lanes that differ are drawn as ticks on the knob arc (and ghosted on the EQ curve if FD.10's
+  display path makes it cheap); on a lane page the controls show that lane's absolute value.
+- **Tests**: document ops (delta set / reset / copy, N change keeps deltas, one undo step per gesture); lowering (no
+  deltas = identical IR; deltas = All + pack); automation of All moves every lane (render: EQ Band on 4 lanes with deltas
+  while All is automated == 4 mono bands with the offset automation); clamp-and-return keeps the shape; gestures through
+  real window events at three zooms (tab click, All click, Esc, double-click on / off, knob drag on All moves all lanes,
+  on a lane page only that lane); goldens for the tab strip (All selected, lane selected, lanes off, has-values).
+- Verification row: document model / lowering + views → `-Affected`; add `-Slow` + the ship `pq_bench_dsp` link if
+  graph / dsp / JIT is touched. 👁: REVIEW.md entry with the golden paths.
+
+### FD.12 Spread column: live per-knob range (views + document; after FD.11)
+- **Model**: per control, optional spread params beside `value`: `value__sp_lo`, `value__sp_hi` (normalised offsets from
+  All, lo ≤ hi, default 0 / 0 = no spread), `value__sp_shape` (Even / Random / Scatter), `value__sp_seed`.
+  `spread_i = lo + (hi − lo) · t_i` with the **same t_i as the Spread module** (FD.3; share the function, don't copy
+  it). Params, so saved / pasted / undone / preset-carried; lo / hi are runtime param writes (no recompile); shape / seed
+  change the packed constants (a recompile is acceptable; measure it). Moving All moves the whole range.
+- **Column**: a narrow column hitched to the module's left edge, shown only when the module is on a lane cable with
+  N > 1 (and its panel / Device view equivalent): **Spread** (tool toggle), the shape (Even / Random / Scatter; Random has
+  a re-roll that bumps the seed), **Clear** (removes the spread of the last-spread / hovered control; Shift = every
+  control of the module). With Spread on, dragging a knob sets its range instead of its value: vertical drag widens
+  symmetrically around All, Alt-drag moves only the end nearest the pointer (if another gesture reads better in use,
+  choose it and state it in a Q); Esc or clicking Spread again leaves the tool. One undo step per drag.
+- **Knob face**: a control with a spread draws its range as an arc band (lo..hi around All's angle, clamped) with the N
+  lane values as ticks, always visible on the master page; on a lane page the band is faint and that lane's tick is
+  highlighted. Lanes that are off are hollow ticks.
+- **Tests**: spread_i per shape (shared with FD.3); lowering (spread only = All + pack); automation of All moves the
+  range; spread + a lane delta add; column gestures through real window events at three zooms (toggle tool, knob drag
+  sets lo / hi not value, Alt-drag one end, shape buttons, re-roll, Clear, Esc); one render check (EQ Band on 8 lanes,
+  Even spread on frequency == 8 mono bands at those frequencies); goldens for the column and a spread knob on All and on
+  a lane page.
+- Verification row: as FD.11. 👁: REVIEW.md entry.
