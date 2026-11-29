@@ -118,6 +118,7 @@ inline constexpr uint32_t kPanelFolds = 1u << 26;     // SM.9: a group panel's f
 inline constexpr uint32_t kNotePreview = 1u << 27;    // AP.7: a roll preview arrived, or the preview switch flipped
 inline constexpr uint32_t kPrefs = 1u << 28;          // OP.2: the view preferences changed (ViewContext::setViewPrefs)
 inline constexpr uint32_t kLaneTab = 1u << 29;        // FD.10: the selected lane tab changed (ViewContext::setLaneTab)
+inline constexpr uint32_t kMidiMap = 1u << 30;       // VP.9: MIDI Map mode on / off, its picked control, a learn
 }  // namespace view_change
 
 // FZ.3 (docs/plans/RB.md FZ.3): what the views show of a frozen track's render (the playback link's FreezeStatus,
@@ -683,6 +684,31 @@ public:
   bool drawMode() const noexcept { return drawMode_; }
   void setDrawMode(bool on);
 
+  // --- VP.9: MIDI Map mode (SPEC §9.7; pq/document/model.h "Control mappings") ---
+  // Ctrl+M (mapping.toggleMidiMap) toggles it (view_change::kMidiMap; TransportPort::setMidiLearn follows it). While
+  // on, the Device view tints every control a controller can move (mapped ones show their source) and a click picks one
+  // (setMidiMapTarget); the next controller message (midiLearned, from the app's MIDI feed) maps the picked control:
+  // SetControlMapping, one undo step (a remapped control keeps its range and takeover). Off clears the pick.
+  struct MidiMapTarget {
+    doc::DeviceId device;
+    std::string param;
+    friend bool operator==(const MidiMapTarget&, const MidiMapTarget&) = default;
+  };
+  struct LearnedControl {
+    std::string port;     // the port's name
+    uint8_t channel = 1;  // 1 … 16
+    doc::ControlSourceKind source = doc::ControlSourceKind::Cc;
+    uint8_t number = 0;   // CC / key (0: bend, pressure)
+  };
+  bool midiMapMode() const noexcept { return midiMapMode_; }
+  void setMidiMapMode(bool on);
+  const std::optional<MidiMapTarget>& midiMapTarget() const noexcept { return midiMapTarget_; }
+  void setMidiMapTarget(std::optional<MidiMapTarget> t);
+  // UI thread. False (nothing mapped): map mode off or no control picked.
+  bool midiLearned(const LearnedControl& c);
+  // The picked control's mapping removed (Delete in map mode); false: none.
+  bool removePickedMapping();
+
   // --- the clip in the clip view (T3.11) ---
   // The note clip the detail view's clip view edits (an invalid ClipRef: none). The arrangement (T3.8) sets it when
   // a clip is selected; the clip view shows "No clip selected" when it is unset or the clip no longer exists.
@@ -888,7 +914,7 @@ public:
       "file.open",          "file.save",          "file.saveAs", "view.toggleClipDevice", "view.toggleDetail",
       "edit.toggleDrawMode", "grid.narrow",        "grid.widen",  "grid.toggleTriplet", "grid.toggleSnap",
       "grid.toggleFixed",   "view.toggleTunings", "file.collectAllAndSave", "file.relinkSamples",
-      "view.toggleBrowser", "macro.toggle", "view.toggleFollow"};
+      "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap"};
 
 private:
   void notify(uint32_t bits);
@@ -975,6 +1001,8 @@ private:
   bool browserVisible_ = false;
   bool tuningsVisible_ = false;
   bool drawMode_ = false;
+  bool midiMapMode_ = false;                         // VP.9
+  std::optional<MidiMapTarget> midiMapTarget_;
   doc::ClipRef detailClip_{};
   std::vector<doc::ParamRef> overrides_;  // sorted (T3.15)
   // AR.1: one per parameter touched while recording.

@@ -110,7 +110,9 @@ struct DeviceChainView::Impl {
   doc::DeviceId mapRack;
   int32_t mapMacro = -1;
   ui::Widget* mapOverlay = nullptr;
+  ui::Widget* midiOverlay = nullptr;  // VP.9: MIDI Map mode's overlay (midi_map.cpp), over the macro map overlay
   device_chain::FrozenVeil* frozenVeil = nullptr;  // FZ.3: over the frames while the shown track is frozen (last child)
+  void syncMidiMap();  // VP.9: the overlay shown while ViewContext::midiMapMode() (midi_map.cpp)
 
   explicit Impl(DeviceChainView& v) : view(v) {}
   ViewContext& ctx() const noexcept { return view.ctx_; }

@@ -50,6 +50,22 @@
 // stamps its end into the same slot, whatever was re-routed between: a held note keeps its ring while the current image
 // still routes its (source, channel) to its slot, else it ends uncaptured). The ring is overwritten oldest first; the
 // reader copies a range and drops what the writer overwrote meanwhile (sequence numbers, seqlock style).
+//
+// ---- Control mappings (VP.9; pq/document/model.h "Control mappings") -----------------------------------------------
+// A route image also holds the project's control mappings, sorted by (source kind, number): a CC, the pitch wheel,
+// channel pressure or a key's note-on (velocity) from the mapping's sources (bit s: port s; never the keyboard) and
+// channel (0: any) moves a project param. process() (the engine preamble, before the graph: ARCHITECTURE "The
+// integration contract" item 3) turns the controller's value x ∈ [0, 1] into a knob position in [min, max] by the
+// mapping's takeover (Pickup: only once the controller crossed the param's position; Scale: Live's Value Scaling — the
+// param moves toward the controller's end in proportion until they meet; None: jumps), keeps it in the mapping's
+// ControlState, and queues a param write (the position, or the control's curve at it for an undriven control:
+// `curved`); the Engine writes the queued values into the project param block right after process() (controlWrites:
+// the last value per param of the block; a binary search per message, no allocation). Each applied position goes to
+// the UI through the control ring (popControl: the document follows, one undo step per gesture). The ControlState is
+// shared with the UI thread (std::shared_ptr, kept by the images that route it): the UI stores the param's position when
+// it changed elsewhere (a mouse drag, undo, automation) and bumps `gen`; the audio thread then takes it as the new
+// position and Pickup waits for the controller again. A mapping without a param slot (`param` = kNoControlParam: a
+// control that compiles as a literal) only reports its position.
 
 #include <array>
 #include <atomic>
@@ -61,6 +77,7 @@
 
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
+#include "pq/dsp/curve.h"
 #include "pq/engine/note_events.h"
 #include "pq/tuning/pitch_id.h"
 
@@ -176,6 +193,43 @@ private:
   std::atomic<uint64_t> begun_{0};  // notes whose writing started (written_ + 1 while one is being written)
 };
 
+// ---- Control mappings (VP.9; see "Control mappings" above) ----
+enum class ControlSource : uint8_t { Cc, PitchBend, ChannelPressure, NoteVelocity };  // doc::ControlSourceKind's order
+enum class ControlTakeover : uint8_t { Pickup, Scale, None };                         // doc::ControlTakeover's order
+inline constexpr uint32_t kNoControlParam = 0xFFFFFFFFu;
+
+// One mapping's position, shared by the UI thread and the audio thread (lock-free).
+struct ControlState {
+  std::atomic<float> external{0.0f};  // UI: the param's position when it moved elsewhere …
+  std::atomic<uint32_t> gen{0};       // … bumped (release) after `external`
+  // Audio thread only.
+  uint32_t seenGen = ~0u;  // the first block takes `external` as the position
+  float position = 0.0f;   // the param's knob position as the mapping last left it
+  float lastIn = -1.0f;    // the controller's previous value (< 0: none yet)
+  bool picked = false;     // Pickup: the controller has met the param
+};
+
+struct LiveControlDesc {
+  uint32_t sources = 0;   // bit s: port s (kLiveKeyboard's bit is ignored)
+  uint8_t channel = 0;    // 0: any; 1 … 16
+  ControlSource kind = ControlSource::Cc;
+  uint8_t number = 0;     // CC number / key (0 for pitch bend / pressure)
+  uint32_t param = kNoControlParam;  // project param slot
+  float min = 0.0f, max = 1.0f;      // the knob-position range the controller sweeps
+  ControlTakeover takeover = ControlTakeover::Pickup;
+  bool curved = false;    // the slot holds curve(position) (an undriven control), else the position itself
+  dsp::Curve curve;
+  uint32_t tag = 0;       // the UI's index of the mapping (ControlFeedback::tag)
+  std::shared_ptr<ControlState> state;  // required
+};
+
+// Audio → UI: a mapping moved its param (to `position`; `value` = what the slot got).
+struct ControlFeedback {
+  uint32_t tag = 0;
+  float position = 0.0f;
+  float value = 0.0f;
+};
+
 struct LiveTrackDesc {
   uint32_t slot = 0;                   // instrument event slot
   bool hzMode = false;                 // doc::NoteInputMode::Hz (informational: the table already holds the mode)
@@ -187,6 +241,7 @@ struct LiveTrackDesc {
 };
 struct LiveRouteDesc {
   std::vector<LiveTrackDesc> tracks;
+  std::vector<LiveControlDesc> controls;  // VP.9
   std::array<float, kLiveSources> bendSemitones{};  // per source: the pitch bend range (0: default 2 semitones)
 };
 
@@ -207,6 +262,9 @@ public:
     return {targetList_.data() + r.begin, r.end - r.begin};
   }
   float bendCents(uint32_t source) const noexcept { return bendCents_[source]; }  // full-scale bend in cents
+  // VP.9: the mappings of (kind, number) (sorted by that key). RT-safe.
+  std::span<const LiveControlDesc> controls(ControlSource kind, uint8_t number) const noexcept;
+  uint32_t numControls() const noexcept { return static_cast<uint32_t>(controls_.size()); }
   uint32_t numTracks() const noexcept { return static_cast<uint32_t>(tables_.size()); }
 
 private:
@@ -218,6 +276,8 @@ private:
   std::vector<Target> targetList_;
   std::array<Range, kLiveSources * kLiveChannels> ranges_{};
   std::array<float, kLiveSources> bendCents_{};
+  std::vector<LiveControlDesc> controls_;  // VP.9: sorted by controlKey
+  std::vector<uint32_t> controlKeys_;      // controlKey of each, for the search
 };
 
 // A note the live input played, for recording (T6.7): written only while setRecording(true). (Capture MIDI, T6.9, has
@@ -243,6 +303,8 @@ struct LiveInputConfig {
   uint32_t recordRing = 4096;  // LiveNoteRecords in flight (power of two)
   double staleSeconds = 1.0;   // events older than this when drained: note-offs only
   double bendRampMs = 2.0;     // a pitch-bend step glides over this (no zipper noise)
+  uint32_t controlRing = 1024;  // VP.9: ControlFeedback in flight (power of two)
+  uint32_t maxControlWrites = 256;  // VP.9: distinct params a block's mappings may write
 };
 
 struct LiveInputStats {
@@ -253,6 +315,8 @@ struct LiveInputStats {
   uint64_t overflowReleases = 0;  // held notes released because their port's ring overflowed
   uint64_t recordDrops = 0;   // LiveNoteRecords lost to a full record ring
   uint64_t retuned = 0;       // TU.1: held notes moved to a new route image's pitch (a tuning that needed a new table)
+  uint64_t controls = 0;      // VP.9: mapped messages that moved a param
+  uint64_t controlDrops = 0;  // VP.9: feedback lost to a full ring / writes beyond maxControlWrites
 };
 
 class LiveInput {
@@ -273,6 +337,8 @@ public:
   // Recording tap (audio → UI): written only while on.
   void setRecording(bool on) noexcept { recording_.store(on, std::memory_order_release); }
   bool popRecord(LiveNoteRecord& out) noexcept { return record_.tryPop(out); }
+  // VP.9: what the mappings moved (audio → UI; one reader).
+  bool popControl(ControlFeedback& out) noexcept { return control_.tryPop(out); }
   LivePorts& ports() noexcept { return *ports_; }
   const std::shared_ptr<LivePorts>& sharedPorts() const noexcept { return ports_; }
   // M6 review L16: at the next process() every held note is released (note-offs; capture notes end) and every
@@ -292,6 +358,12 @@ public:
   bool process(const Block& b) noexcept;
   // Pushes slot `slot`'s events due in [sampleTime, sampleTime + frames) into `out`. RT-safe.
   void emit(uint32_t slot, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept;
+  // VP.9: the param writes of the last process() (the last value per param), for the Engine to apply. RT-safe.
+  struct ParamWrite {
+    uint32_t index;
+    float value;
+  };
+  std::span<const ParamWrite> controlWrites() const noexcept { return {controlWrites_.data(), numControlWrites_}; }
   // Nothing held, nothing queued (the engine may sleep). RT-safe.
   bool idle() const noexcept { return numHeld_ == 0 && numPending_ == 0; }
   bool anyPending() const noexcept { return numPending_ != 0; }  // OP.4: emit() would look at something. RT-safe.
@@ -330,6 +402,8 @@ private:
               const RawMidi& m, const Block& b) noexcept;
   void updateClock(const Block& b) noexcept;
   void retuneHeld(const LiveRouteImage& img, const Block& b) noexcept;
+  void control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
+               const LiveRouteImage& img) noexcept;
   void recaptureHeld(const LiveRouteImage* img, int64_t time) noexcept;
 
   LiveInputConfig cfg_;
@@ -351,6 +425,9 @@ private:
   std::atomic<uint32_t> panicReq_{0};  // L16
   uint32_t panicSeen_ = 0;             // audio thread
   SpscRing<LiveNoteRecord> record_;
+  SpscRing<ControlFeedback> control_;  // VP.9
+  std::vector<ParamWrite> controlWrites_;  // VP.9: audio thread
+  uint32_t numControlWrites_ = 0;
   // Audio thread.
   std::vector<Held> held_;
   uint32_t numHeld_ = 0;

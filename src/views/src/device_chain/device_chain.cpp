@@ -521,6 +521,7 @@ public:
     // after this layout pass).
     if (impl_.view.neededChainHeight() != impl_.fitNeed) impl_.fitPending = true;
     if (impl_.mapOverlay != nullptr) pass.place(*impl_.mapOverlay, r);  // T4.8: over everything while it is shown
+    if (impl_.midiOverlay != nullptr) pass.place(*impl_.midiOverlay, r);  // VP.9
     if (impl_.frozenVeil != nullptr) pass.place(*impl_.frozenVeil, r);  // FZ.3: over the map overlay too
   }
   void paintOver(ui::PaintContext& ctx) override {
@@ -886,6 +887,7 @@ DeviceChainView::DeviceChainView(ViewContext& ctx) : Widget("chain-view"), ctx_(
   auto& bar = add<ui::Scrollbar>("hscroll", scroll, ui::Scrollbar::Axis::Horizontal);
   bar.setHeight(ui::Length::fixed(10.0f));
   sub_ = ctx.subscribe([this](const doc::StoreEvent& e) { onStore(e); });
+  if (ctx.midiMapMode()) impl_->syncMidiMap();  // VP.9: opened while MIDI Map mode is on
   observer_ = ctx.observe([this](uint32_t bits) {
     if (bits & view_change::kDevices) {
       impl_->templates.clear();  // another library: other signatures
@@ -897,6 +899,7 @@ DeviceChainView::DeviceChainView(ViewContext& ctx) : Widget("chain-view"), ctx_(
       for (auto& [id, f] : impl_->all)
         if (panel::BlockFrame* panel = f->panel(); panel != nullptr && !f->isRack())
           panel->setPresetName(ctx_.library().presetName(doc::DeviceId{id}));
+    if (bits & view_change::kMidiMap) impl_->syncMidiMap();  // VP.9
     if (bits & view_change::kModulation) refreshRings();
     if (bits & view_change::kWaveforms) markDirty();  // WF.1: a panel that draws a sample (a Sampler): its waveform arrived
     if (bits & view_change::kAnalysis)  // TX.spectrum: a device's analysis tap appeared: its displays and face look again
@@ -990,6 +993,10 @@ void DeviceChainView::sync(bool force) {
     std::unique_ptr<ui::Widget> o = m.content->removeChild(*m.mapOverlay);
     m.mapOverlay = &m.content->addChild(std::move(o));
   }
+  if (m.midiOverlay != nullptr) {  // VP.9: likewise, over the macro map overlay
+    std::unique_ptr<ui::Widget> o = m.content->removeChild(*m.midiOverlay);
+    m.midiOverlay = &m.content->addChild(std::move(o));
+  }
   // FZ.3: a frozen track's blocks under the veil (the last child: over the map overlay too); its kept blocks marked.
   const bool frozen = t != nullptr && t->frozen;
   const std::vector<doc::DeviceId> kept = frozen ? doc::frozenKeep(*ctx_.doc(), *t).blocks : std::vector<doc::DeviceId>{};
@@ -1043,6 +1050,7 @@ void DeviceChainView::sync(bool force) {
 void DeviceChainView::onStore(const doc::StoreEvent& e) {
   Impl& m = *impl_;
   if (e.kind == doc::StoreEventKind::GestureCommit) return;  // already shown live
+  if (m.midiOverlay != nullptr) m.midiOverlay->markDirty();  // VP.9: a mapping changed (its pill)
   const doc::ChangeSet& c = e.changes;
   const bool deviceParamsOnly =
       e.kind != doc::StoreEventKind::Reset && c.paramOnly() && !c.params.empty() &&
@@ -1572,7 +1580,14 @@ DeviceChainView& installDeviceChain(Shell& shell) {
   auto& v = shell.slot(ShellSlot::DeviceDetail).add<DeviceChainView>(ctx);
   DeviceChainView* p = &v;
   auto has = [p] { return !p->selection().empty(); };
-  ctx.setViewAction("device.delete", [p] { p->deleteSelected(); }, has);
+  // VP.9: in MIDI Map mode Delete removes the picked control's mapping (never a block).
+  ctx.setViewAction(
+      "device.delete",
+      [p, c = &ctx] {
+        if (c->midiMapMode()) (void)c->removePickedMapping();
+        else p->deleteSelected();
+      },
+      [p, c = &ctx] { return c->midiMapMode() ? c->midiMapTarget().has_value() : !p->selection().empty(); });
   ctx.setViewAction("device.copy", [p] { p->copySelected(); }, has);
   ctx.setViewAction("device.cut", [p] { p->cutSelected(); }, has);
   ctx.setViewAction("device.paste", [p] { p->paste(); }, [p] { return p->track().valid(); });

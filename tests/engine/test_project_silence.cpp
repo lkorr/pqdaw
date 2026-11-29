@@ -16,6 +16,7 @@
 
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/core/rt_scope.h"
 #include "pq/engine/engine.h"
 #include "pq/engine/note_list.h"
 #include "pq/engine/project_compile.h"
@@ -462,6 +463,35 @@ TEST_CASE("engine: the project param block and the param ring grow while running
   };
   CHECK(e.setParam(2, 0.25f));
   run(4);
+  CHECK(program.projectParams()[2] == 0.25f);
+  {  // VP.9: a control mapping's CC writes the param block in the block that drains it (RtScope on the block)
+    eng::LiveRouteDesc d;
+    eng::LiveControlDesc c;
+    c.sources = 1u;
+    c.kind = eng::ControlSource::Cc;
+    c.number = 74;
+    c.param = 2;
+    c.takeover = eng::ControlTakeover::None;
+    c.state = std::make_shared<eng::ControlState>();
+    d.controls.push_back(c);
+    auto img = eng::LiveRouteImage::build(d);
+    REQUIRE(img.ok());
+    e.liveInput().publish(std::move(img.value()));
+    eng::RawMidi m;
+    m.status = 0xB0;
+    m.d1 = 74;
+    m.d2 = 127;
+    REQUIRE(e.liveInput().ports().push(0, m));
+    {
+      pq::RtScope rt;
+      run(1);
+    }
+    CHECK(program.projectParams()[2] == 1.0f);
+    e.liveInput().publish(nullptr);
+    e.liveInput().collect(true);
+  }
+  CHECK(e.setParam(2, 0.25f));
+  run(2);
   CHECK(program.projectParams()[2] == 0.25f);
   // More writes than the ring holds would be dropped: grow it (and the block) first, as ProjectLink does.
   CHECK(e.setParam(1, 1.0f));  // into the old ring

@@ -43,7 +43,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `tuning.openMosWheel` | `Ctrl+Shift+W` | global | — (pqdaw; Q15 provisional) | implemented (T3.14; the MOS wheel for the clip in the clip view, else the project's default tuning (TU.3: it edits the named tuning the clip resolves to); pressed again: closes it, keeping the change) |
 | `app.preferences` | `Ctrl+,` | global | Accessing Menus (Options → Preferences) | implemented (T3.18; the preferences window: Audio tab, and the Library tab (T5.x-library-prefs); pressed again: closes it) |
 | `macro.toggle` | `Ctrl+CapsLock` | global | — (pqdaw; SPEC §6.2) | implemented (T8.1: macro mode, also the control bar's MACRO lamp; Caps Lock pressed with Ctrl / Alt / Super is a chord key, alone it is not) |
-| `mapping.toggleMidiMap` | `Ctrl+M` | global | Key/MIDI Map Commands | M8 |
+| `mapping.toggleMidiMap` | `Ctrl+M` | global | Key/MIDI Map Commands | VP.9 (implemented) |
 | `mapping.toggleKeyMap` | `Ctrl+K` | global | Key/MIDI Map Commands | M8 |
 | `arrangement.zoomToSelection` | `Z` | arrangement | Arrangement View Commands | implemented (T3.8; the time selection, T3.9, else the whole arrangement) |
 | `arrangement.zoomBack` | `X` | arrangement | Arrangement View Commands | implemented (T3.8) |

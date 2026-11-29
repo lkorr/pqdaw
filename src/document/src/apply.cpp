@@ -611,6 +611,35 @@ Res apply_(const Snapshot& s, const SetRecordSettings& c, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
+// ---- Control mappings (VP.9) --------------------------------------------------------------------------------------
+
+Res apply_(const Snapshot& s, const SetControlMapping& c, ChangeSet& cs) {
+  const ControlMapping& m = c.mapping;
+  PQ_DOC_TRY(checkControlMapping(*s, m));
+  ControlMappingList v = controlMappingsOf(*s);
+  auto it = std::lower_bound(v.begin(), v.end(), m.target, [](const ControlMapping& x, const ParamRef& t) { return x.target < t; });
+  if (it != v.end() && it->target == m.target) {
+    if (*it == m) return s;
+    *it = m;
+  } else {
+    v.insert(it, m);
+  }
+  auto np = copyOf(s);
+  np->controlMappings = std::make_shared<const ControlMappingList>(std::move(v));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
+Res apply_(const Snapshot& s, const RemoveControlMapping& c, ChangeSet& cs) {
+  if (findControlMapping(*s, c.target) == nullptr) return s;
+  ControlMappingList v = controlMappingsOf(*s);
+  std::erase_if(v, [&](const ControlMapping& x) { return x.target == c.target; });
+  auto np = copyOf(s);
+  np->controlMappings = v.empty() ? nullptr : std::make_shared<const ControlMappingList>(std::move(v));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
 // ---- Take lanes (T6.1) ---------------------------------------------------------------------------------------------
 
 Res apply_(const Snapshot& s, const AddTakeLane& c, ChangeSet& cs) {
@@ -2826,6 +2855,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Pan Law", "Mute", "Solo", "Arm", "Set Send", "Send Pre/Post", "Set Output", "Activate Track", "Track Tuning",
     "Group Tracks", "Ungroup Tracks", "Freeze Track", "Track Kind",
     "Monitor", "Audio Input", "MIDI Input", "Track Delay", "Note Input", "Punch", "Record Settings",
+    "MIDI Mapping", "Remove MIDI Mapping",
     "Add Take Lane", "Delete Take Lane", "Rename Take Lane", "Audition Take", "Promote Take",
     "Add Clip", "Delete Clip", "Move Clip", "Resize Clip", "Clip Loop", "Clip Tuning", "Rename Clip",
     "Clip Colour", "Clip Signature", "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
@@ -2903,6 +2933,21 @@ Snapshot finishDeviceLanes(const Snapshot& s, ChangeSet& cs) {
   }
   if (!np) return s;
   cs.mark(kChangeStructural);
+  return Snapshot(std::move(np));
+}
+
+// VP.9: after a structural command, a control mapping whose device is gone leaves with it (one undo step brings both
+// back). Free while the project has no mapping.
+Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
+  const ControlMappingList& v = controlMappingsOf(*s);
+  if (v.empty()) return s;
+  ControlMappingList kept;
+  for (const ControlMapping& m : v)
+    if (findDevice(*s, DeviceId{m.target.owner}).device != nullptr) kept.push_back(m);
+  if (kept.size() == v.size()) return s;
+  auto np = copyOf(s);
+  np->controlMappings = kept.empty() ? nullptr : std::make_shared<const ControlMappingList>(std::move(kept));
+  cs.mark(kChangeMeta);
   return Snapshot(std::move(np));
 }
 
@@ -3022,6 +3067,7 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
   if (cur != s && changes.structural()) {  // T4.18: device lanes follow their devices (after the whole command)
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
+    cur = finishControlMappings(cur, changes);  // VP.9
     changes.normalize();
   }
   if (cur != s && changes.has(kChangeSequence)) {

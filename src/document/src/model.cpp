@@ -952,7 +952,46 @@ bool operator==(const Project& a, const Project& b) noexcept {
          a.defaultTuning == b.defaultTuning &&
          deepEqList(a.tracks, b.tracks) && deepEqList(a.returns, b.returns) && deepEq(a.master, b.master) &&
          (a.wires == b.wires || wiresOf(a) == wiresOf(b)) && (a.samples == b.samples || samplesOf(a) == samplesOf(b)) &&
-         a.punch == b.punch && a.record == b.record;
+         a.punch == b.punch && a.record == b.record &&
+         (a.controlMappings == b.controlMappings || controlMappingsOf(a) == controlMappingsOf(b));
+}
+
+const ControlMappingList& controlMappingsOf(const Project& p) noexcept {  // VP.9
+  static const ControlMappingList kNone;  // lint-static-ok: immutable empty list
+  return p.controlMappings ? *p.controlMappings : kNone;
+}
+
+const ControlMapping* findControlMapping(const Project& p, const ParamRef& target) noexcept {
+  const ControlMappingList& v = controlMappingsOf(p);
+  const auto it = std::lower_bound(v.begin(), v.end(), target, [](const ControlMapping& m, const ParamRef& t) { return m.target < t; });
+  return it != v.end() && it->target == target ? &*it : nullptr;
+}
+
+ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::string port, uint8_t channel,
+                                 ControlSourceKind source, uint8_t number) {
+  ControlMapping m;
+  m.port = std::move(port);
+  m.channel = channel;
+  m.source = source;
+  m.number = source == ControlSourceKind::Cc || source == ControlSourceKind::NoteVelocity ? number : 0;
+  m.target = ParamRef::device(device, param);
+  m.param = std::string(param);
+  return m;
+}
+
+std::string controlSourceLabel(const ControlMapping& m) {
+  static constexpr const char* kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  std::string s;
+  switch (m.source) {
+    case ControlSourceKind::Cc: s = "CC " + std::to_string(m.number); break;
+    case ControlSourceKind::PitchBend: s = "Pitch Bend"; break;
+    case ControlSourceKind::ChannelPressure: s = "Pressure"; break;
+    case ControlSourceKind::NoteVelocity:  // Ableton naming: key 60 = C3
+      s = "Note " + std::string(kNames[m.number % 12]) + std::to_string(m.number / 12 - 2) + " (" + std::to_string(m.number) + ")";
+      break;
+  }
+  if (m.channel != 0) s += " · ch " + std::to_string(m.channel);
+  return s;
 }
 
 const SampleList& samplesOf(const Project& p) noexcept {

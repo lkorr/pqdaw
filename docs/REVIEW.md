@@ -2781,3 +2781,9 @@ Per display (how it was drawn → what was wrong → what changed):
   (lane 6's page); re-recorded `lane-tabs-all.png`, `lane-tabs-lane.png`, `lane-mask-dots.png`, `lanes-cable.png`
   (the column appears; on the VCA dial the lane ticks are now the value colour, as on knobs). Look at: is the column
   too tall beside short modules (it hangs below a Delay Tap)? is the band distinct enough from the dial's own ring?
+
+## 2026-11-29 · VP.9 · MIDI Map mode (Ctrl+M)
+- Open a MIDI track's Device view, press **Ctrl+M**: every knob of the shown panels gets a blue tint. Click one (it is outlined), turn a knob on a MIDI controller (any enabled port in Preferences → MIDI): the knob is mapped and shows its source ("CC 21 · ch 1") on a pill.
+- Ctrl+M again, then turn the controller: the knob follows with Pickup (nothing moves until the controller passes the knob's value); undo takes back a whole turn at once.
+- In map mode, right-click a mapped knob: Takeover (Pickup / Value Scaling / None), Set Min / Max to Current, Invert, Full Range, Remove Mapping; Delete removes the picked knob's mapping (never the device).
+- Check: the tint / pill legibility on small knobs, the status-line texts, that a mapped knob moved with the mouse is picked up again correctly. Not mappable yet: mixer faders, the project patch's faces, native engines' inner params; Ctrl+K (Key Map) not done.

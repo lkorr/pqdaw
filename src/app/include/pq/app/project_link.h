@@ -666,6 +666,17 @@ public:
     midiNotify_.store(fn, std::memory_order_release);
   }
   void drainMidiNotes();
+  // ---- VP.9: control mappings (see "Control mappings" in the file comment) ----
+  void setMidiLearn(bool on) override;  // UI thread
+  // UI thread: the mappings' applied positions (engine::LiveInput::popControl) into the document — SetDeviceParam per
+  // moved control, coalesced (one undo step per controller gesture: messages less than kControlGestureGap apart).
+  // drainMidiNotes calls it; tests too. True when the document changed.
+  bool pollControls();
+  static constexpr double kControlGestureGap = 0.5;
+  // Called (UI thread) with a delay in seconds: the shell runs drainMidiNotes then (a one-shot timer), so the document
+  // follows a controller whose last message the engine had not processed yet when the feed was drained. Null: none.
+  void setControlPollTimer(std::function<void(double)> fn) { controlTimer_ = std::move(fn); }
+  uint32_t controlMappingsRouted() const noexcept { return static_cast<uint32_t>(controls_.size()); }  // tests
 
   // ---- views::MeterSource (UI thread) ----
   // True while the engine runs (it never sleeps while playing), and afterwards until every meter the views read has decayed
@@ -992,6 +1003,29 @@ private:
   int32_t midiListeners_ = 0;                              // UI thread
   std::array<uint64_t, engine::kLivePorts> midiOverflow_{};  // UI thread: the rings' overflow counts seen
   std::vector<views::LiveMidiNote> midiHeld_;              // UI thread
+  // VP.9: control mappings (project_link_input.cpp). The route image's mappings (tag = ControlEntry::tag), their shared
+  // states by target, and the UI side of following them.
+  struct ControlEntry {
+    doc::ParamRef target;
+    std::string param;
+    uint32_t slot = 0xFFFFFFFFu;
+    uint32_t tag = 0;
+    float lastSeen = std::numeric_limits<float>::quiet_NaN();  // the document's position at the last sync
+    float followed = std::numeric_limits<float>::quiet_NaN();  // the position the controller last put there
+    std::shared_ptr<engine::ControlState> state;
+  };
+  void controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out);  // also fills controls_
+  void syncControlPositions(const doc::Project& p);  // a position that moved elsewhere re-arms takeover
+  std::vector<ControlEntry> controls_;
+  std::vector<engine::LiveControlDesc> publishedControls_;  // what the image holds (compared for a republish)
+  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> controlStates_;
+  uint32_t nextControlTag_ = 1;
+  std::atomic<bool> midiLearn_{false};
+  std::atomic<bool> controlsMapped_{false};  // a mapping is routed: the feed wakes the UI for controller messages
+  double controlLastMsg_ = -1e9, controlLastFollow_ = -1e9;
+  uint64_t controlGesture_ = 0;
+  double controlTimerDue_ = -1e9;
+  std::function<void(double)> controlTimer_;
   struct CaptureState {  // T6.9: a track's capture ring and how far Capture MIDI took its notes
     std::shared_ptr<engine::CaptureRing> ring;
     uint64_t mark = 0;

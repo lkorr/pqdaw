@@ -78,6 +78,7 @@ Status checkRecordInputs(TrackKind kind, const Mixer& m);  // arm, monitor, audi
 Status checkNoteInput(const NoteInput& n);
 Status checkPunch(const PunchRegion& r);
 Status checkRecordSettings(const RecordSettings& r);
+Status checkControlMapping(const Project& p, const ControlMapping& m);  // VP.9 (the target device must exist in p)
 // T5.3: a sample table entry's own fields (id, non-empty path, frames >= 1, rate in (0, 10 MHz], 1 to 1024 channels).
 Status checkSampleRef(const SampleRef& r);
 // Breakpoint ids valid and unique, ticks bounded, values in the parameter's range, curves in [-1, 1].

@@ -187,6 +187,23 @@ Status checkRecordSettings(const RecordSettings& r) {
   return ok();
 }
 
+Status checkControlMapping(const Project& p, const ControlMapping& m) {  // VP.9
+  if (m.target.kind != ParamKind::DeviceParam) return invalid("a control mapping targets a device param");
+  if (m.param.empty() || m.target != ParamRef::device(DeviceId{m.target.owner}, m.param))
+    return invalid("a control mapping's target must name its param");
+  if (findDevice(p, DeviceId{m.target.owner}).device == nullptr) return notFound("device not found");
+  if (m.channel > 16) return invalid("a MIDI channel is 1 to 16 (0: any)");
+  if (m.number > 127) return invalid("a controller or key number is 0 to 127");
+  if ((m.source == ControlSourceKind::PitchBend || m.source == ControlSourceKind::ChannelPressure) && m.number != 0)
+    return invalid("pitch bend and pressure have no number");
+  if (!finiteIn(m.min, 0.0, 1.0) || !finiteIn(m.max, 0.0, 1.0)) return invalid("a mapping's range is in [0, 1]");
+  if (m.port.find_first_of("\r\n") != std::string::npos) return invalid("a port name is one line");
+  if (static_cast<uint8_t>(m.source) > static_cast<uint8_t>(ControlSourceKind::NoteVelocity) ||
+      static_cast<uint8_t>(m.takeover) > static_cast<uint8_t>(ControlTakeover::None))
+    return invalid("unknown control source or takeover");
+  return ok();
+}
+
 Status checkSampleRef(const SampleRef& r) {
   if (!r.id.valid()) return invalid("sample has no id");
   if (r.path.empty()) return invalid("sample path is empty");

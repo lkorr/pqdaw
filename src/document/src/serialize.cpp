@@ -53,6 +53,8 @@ constexpr std::array<std::string_view, 3> kCurveModeNames = {"clip", "wrap", "si
 constexpr std::array<std::string_view, 2> kCurveOutputNames = {"none", "dbToGain"};
 constexpr std::array<std::string_view, 7> kCurvePresetNames = {"custom", "linear", "octave", "exponential", "logarithmic", "exp0", "vca"};
 // Schema 16 … 19's knob curve names (TX.knob-curves; migration 19 → 20 resolves them against the library).
+constexpr std::array<std::string_view, 4> kControlSourceNames = {"cc", "pitchBend", "pressure", "note"};  // VP.9
+constexpr std::array<std::string_view, 3> kTakeoverNames = {"pickup", "scale", "none"};
 constexpr std::array<std::string_view, 5> kKnobCurveNames = {"default", "linear", "octave", "exponential", "logarithmic"};
 constexpr std::array<std::string_view, 2> kDeviceKindNames = {"instrument", "audioEffect"};
 constexpr std::array<std::string_view, 2> kTempoCurveNames = {"step", "linear"};
@@ -243,9 +245,44 @@ public:
       }
       w_.endObject();
     }
+    controlMappings(PathSeg(&root, "controlMappings"), controlMappingsOf(p));  // VP.9
     viewState(p, view);
     w_.endObject();
     out_ += "\n";
+  }
+
+  // VP.9: [{port?, channel, source, number, device, param, min, max, takeover}, …] (absent: none).
+  void controlMappings(const PathSeg& at, const ControlMappingList& v) {
+    if (v.empty()) return;
+    w_.key("controlMappings");
+    w_.beginArray(true);
+    for (size_t i = 0; i < v.size(); ++i) {
+      const ControlMapping& m = v[i];
+      const PathSeg el(&at, i);
+      w_.beginObject(false);
+      if (!m.port.empty()) {
+        w_.key("port");
+        w_.string(PathSeg(&el, "port"), m.port);
+      }
+      w_.key("channel");
+      w_.integer(m.channel);
+      w_.key("source");
+      w_.string(el, kControlSourceNames[static_cast<size_t>(m.source)]);
+      w_.key("number");
+      w_.integer(m.number);
+      w_.key("device");
+      w_.integer(m.target.owner);
+      w_.key("param");
+      w_.string(PathSeg(&el, "param"), m.param);
+      w_.key("min");
+      w_.number(PathSeg(&el, "min"), m.min);
+      w_.key("max");
+      w_.number(PathSeg(&el, "max"), m.max);
+      w_.key("takeover");
+      w_.string(el, kTakeoverNames[static_cast<size_t>(m.takeover)]);
+      w_.endObject();
+    }
+    w_.endArray();
   }
 
   // ---- T5.11: user-library files (library_files.h) ----
@@ -1694,12 +1731,14 @@ public:
     // GU.1: "valuesInUnits" and "legacyCurves" exist only in what migration 19 → 20 hands the decoder (never written).
     static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",    "locators", "tunings",
                                              "tracks",        "returns",  "master",  "view",     "wires", "samples",
-                                             "valuesInUnits", "legacyCurves", "punch", "record", "defaultTuning"};
+                                             "valuesInUnits", "legacyCurves", "punch", "record", "defaultTuning",
+                                             "controlMappings"};
     enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kUnits, kLegacy,
-           kPunch, kRecord, kDefaultTuning };
+           kPunch, kRecord, kDefaultTuning, kControlMappings };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
+    ControlMappingList mappings;
     RawView rawView;
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg at(&root, K[static_cast<size_t>(k)]);
@@ -1723,6 +1762,7 @@ public:
         case kPunch: np->punch = punch(at); break;      // T6.1
         case kRecord: np->record = record(at); break;  // T6.1
         case kDefaultTuning: np->defaultTuning = TuningId{ref(at)}; break;  // TU.3
+        case kControlMappings: mappings = controlMappingList(at); break;  // VP.9
         case kLegacy: {
           r_.beginArray(at);
           for (size_t i = 0; r_.nextElement(at); ++i) {
@@ -1753,6 +1793,13 @@ public:
       for (TrackPtr& t : *list) t = syncedTrack(*np->timeline, t);
 
     validate(root, *np);
+    const PathSeg cmAt(&root, "controlMappings");
+    for (size_t i = 0; i < mappings.size(); ++i)  // VP.9: against the whole project (the target's device)
+      check(PathSeg(&cmAt, i), detail::checkControlMapping(*np, mappings[i]));
+    std::sort(mappings.begin(), mappings.end(), [](const ControlMapping& a, const ControlMapping& b) { return a.target < b.target; });
+    for (size_t i = 1; i < mappings.size(); ++i)
+      if (mappings[i].target == mappings[i - 1].target) json::fail(cmAt, "two mappings of one param");
+    if (!mappings.empty()) np->controlMappings = std::make_shared<const ControlMappingList>(std::move(mappings));
     out.project = np;
     out.view = resolveView(PathSeg(&root, "view"), rawView, *np);
     return out;
@@ -3013,6 +3060,35 @@ private:
     m.require({0, 1, 2, 3, 4});
     checkAt(at, m.start(), detail::checkRecordSettings(r));
     return r;
+  }
+
+  ControlMappingList controlMappingList(const PathSeg& at) {  // VP.9 (checked against the project after the load)
+    ControlMappingList v;
+    r_.beginArray(at);
+    for (size_t i = 0; r_.nextElement(at); ++i) {
+      const PathSeg el(&at, i);
+      static constexpr std::string_view K[] = {"port", "channel", "source", "number", "device", "param", "min", "max", "takeover"};
+      ControlMapping cm;
+      Members m(r_, el, K);
+      for (int k; (k = m.next()) >= 0;) {
+        const PathSeg f(&el, K[static_cast<size_t>(k)]);
+        switch (k) {
+          case 0: cm.port = str(f); break;
+          case 1: cm.channel = static_cast<uint8_t>(std::clamp<int64_t>(r_.readInt(f), 0, 255)); break;
+          case 2: cm.source = static_cast<ControlSourceKind>(name(f, kControlSourceNames, "a control source")); break;
+          case 3: cm.number = static_cast<uint8_t>(std::clamp<int64_t>(r_.readInt(f), 0, 255)); break;
+          case 4: cm.target.owner = static_cast<uint32_t>(r_.readInt(f)); break;
+          case 5: cm.param = str(f); break;
+          case 6: cm.min = r_.readDouble(f); break;
+          case 7: cm.max = r_.readDouble(f); break;
+          case 8: cm.takeover = static_cast<ControlTakeover>(name(f, kTakeoverNames, "a takeover mode")); break;
+        }
+      }
+      m.require({1, 2, 3, 4, 5, 6, 7, 8});
+      cm.target = ParamRef::device(DeviceId{cm.target.owner}, cm.param);
+      v.push_back(std::move(cm));
+    }
+    return v;
   }
 
   // [[sourceFrame, contentTick], …]
