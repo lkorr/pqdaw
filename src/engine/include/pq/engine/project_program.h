@@ -136,7 +136,8 @@
 // serial POSTAMBLE (afterUnits, bus capture, bus values, the device output, stats). A slot's task also meters the
 // buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC, EWMA, written by the task into
 // its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
-// pool only while the work outside its critical path is at least ProjectConfig::parallelMinMicros. Output is
+// pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
+// it, waking the threads it can use (total / critical path). Output is
 // bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
 
 #include <array>
@@ -263,9 +264,10 @@ struct ProjectConfig {
   const float* const* clipIn = nullptr;
   const uint8_t* clipActive = nullptr;
   uint32_t numClipSlots = 0;
-  // MT.1: a block runs on the worker pool (setWorkers) only while the measured work of its graph outside the critical
-  // path is at least this (µs; 0: whenever a pool is set and the graph has more than one task — tests). Tunable.
-  uint32_t parallelMinMicros = 20;
+  // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
+  // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
+  // — tests). Tunable.
+  uint32_t parallelMinMicros = 50;
 };
 
 struct UnitStats {
@@ -459,6 +461,7 @@ private:
   // RT.2: its slots' input pointers (in the table of the thread that ran it) back to null. RT-safe
   static void clearTrackIn(const Unit& U, std::vector<const float*>& trackIn) noexcept;
   void recordsOf(Topology& t, const ProjectLayout& layout) const;  // RT.2: t.records from layout.busRecord
+  static void ownStoresOf(Topology& t);                            // Slot::ownStores
 
   // Non-RT (mutex_ held).
   Result<std::unique_ptr<Packet>> makePacket(const Unit& U, uint32_t unitIndex, const ProjectLayout& layout,

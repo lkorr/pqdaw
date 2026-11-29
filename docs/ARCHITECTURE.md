@@ -93,23 +93,28 @@ Arrows point at dependencies. A module may only include headers from modules bel
   recorder's capture and the metronome's scheduling; the topology / graph / plan switches; zombies ending; one packet
   popped per unit and the param block adopted if it needs a larger one; the delay lines' history-copy shares), the
   graph, a serial postamble (`afterUnits`: the recorder's internal sources; bus capture; bus values; the device output;
-  stats). A block whose measured work outside the critical path is below `ProjectConfig::parallelMinMicros` (20 µs,
-  tunable; hysteresis ½) runs the graph in task order on the audio thread: exactly the serial path, no wake, no atomics
-  beyond the old ones. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
+  stats). MT.0 §5's threshold: a block goes to the pool only while its measured work is ≥ `ProjectConfig::parallelMinMicros`
+  (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, waking the threads it can use (total / critical
+  path, ≥ 2); otherwise the graph runs in task order on the audio thread: exactly the serial path, no wake, no atomics
+  beyond the old ones (every single-unit project). Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
   rank (critical path first) every 16 blocks.
 - **The scheduler** (`AudioWorkers::run`): reset the counters, publish the roots as tagged ready words (32 bits + the
-  block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task;
-  the audio thread is worker 0 and waits only while every unfinished task runs elsewhere or depends on one that does.
-- **The pool**: N − 1 threads (N: Preferences "Audio threads: Auto / 1 … cores", `AudioWorkers::resolveThreads`; Auto =
-  physical cores − 2), made by `AudioOutput::startStream` before the device starts and destroyed with the device
-  (`closeDevice`: the engine's pointer cleared first); MMCSS "Pro Audio"; `RtScope`, FTZ / DAZ and their own `RtLog`
-  for life; nothing allocated after `create`. Offline renders (`Engine::renderOffline`: export, freeze, bounce, the
+  block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task
+  (exact critical-path-first, not MT.0's Vyukov queue in bottom-level order: same O(1) per pop at ≤ ~100 tasks, see
+  `mt/dispatch`); the audio thread is worker 0 and waits only while every unfinished task runs elsewhere or depends on
+  one that does.
+- **The pool**: N − 1 threads (N: Preferences "Audio Threads: Auto / 1 … physical cores − 1",
+  `AudioWorkers::resolveThreads`; Auto = min(4, physical cores − 2), MT.0 §5), made by `AudioOutput::startStream` before
+  the device starts and destroyed with the device (`closeDevice`: the engine's pointer cleared first);
+  THREAD_PRIORITY_TIME_CRITICAL (not MMCSS: Q316); `RtScope`, FTZ / DAZ and their own `RtLog` for life; nothing
+  allocated after `create`. Offline renders (`Engine::renderOffline`: export, freeze, bounce, the
   render tests) use an engine-owned pool with every logical core at normal priority (`EngineConfig::offlineWorkers`;
-  below normal, a helper preempted while it holds a task stalls the render). Workers spin for ≤ 40 µs only when the
-  next block is expected within that window (back-to-back offline blocks), else park at once: a playing project's
-  workers sleep between blocks, a silent one's never wake.
-- **The one syscall on the audio thread**: `WakeByAddressAll`, at most once per parallel block, only when a worker is
-  parked (the dispatch path; never in a per-sample loop). Cost: bench/RESULTS.md `mt/dispatch` rows.
+  below normal, a helper preempted while it holds a task stalls the render). Workers spin for ≤ 50 µs only while the
+  device callback has more engine blocks to come or the next block is expected within that window (back-to-back
+  offline blocks), else park at once: a playing project's workers sleep between callbacks, a silent one's never wake.
+- **The one syscall on the audio thread**: one `WakeByAddressSingle` per parallel block when a worker is parked; each
+  woken worker wakes the next until the block's `want` threads run (a chain). The dispatch path, never a per-sample
+  loop. Cost: docs/reviews/MT-measure.md §4, bench/RESULTS.md `mt/dispatch` rows.
 
 ### The integration contract (MT.1; every future feature relies on it)
 1. A task touches only memory it owns — its unit's packets, state arena, VoiceEngine, delay lines, event buffer, the

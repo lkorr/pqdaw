@@ -8,7 +8,6 @@
 #include <immintrin.h>
 
 #include <windows.h>
-#include <avrt.h>
 
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
@@ -78,10 +77,12 @@ uint32_t AudioWorkers::physicalCores() {
   return std::max(1u, cores);
 }
 
-uint32_t AudioWorkers::autoThreads() {
+uint32_t AudioWorkers::autoThreads() {  // MT.0 §5: min(4, physical − 2)
   const uint32_t p = physicalCores();
-  return p > kReservedCores ? p - kReservedCores : 1u;
+  return std::min(kAutoMaxThreads, p > kReservedCores ? p - kReservedCores : 1u);
 }
+
+uint32_t AudioWorkers::maxThreads() { return std::max(1u, physicalCores() - 1); }
 
 uint32_t AudioWorkers::resolveThreads(uint32_t setting) {
   return setting == 0 ? autoThreads() : std::clamp(setting, 1u, logicalCores());
@@ -225,7 +226,7 @@ void AudioWorkers::work(uint32_t w, uint32_t tag, bool caller, uint64_t& rng) no
   }
 }
 
-void AudioWorkers::run(const TaskGraph& g, TaskRunner runner) noexcept {  // RT-safe
+void AudioWorkers::run(const TaskGraph& g, TaskRunner runner, uint32_t want, bool more) noexcept {  // RT-safe
   const uint32_t n = g.numTasks;
   if (n == 0) return;
   const uint64_t now = readTsc();
@@ -254,9 +255,13 @@ void AudioWorkers::run(const TaskGraph& g, TaskRunner runner) noexcept {  // RT-
   graph_ = &g;
   runner_ = runner;
   words_.store(words, std::memory_order_relaxed);
+  more_.store(more, std::memory_order_relaxed);
+  // MT.0 §5: wake only the workers the block can use, one from here, the rest in a chain (each woken worker wakes
+  // the next), so the audio thread's call stays one WakeByAddressSingle.
+  wakeLeft_.store(static_cast<int32_t>(std::min(std::max(want, 1u), threads_) - 1), std::memory_order_relaxed);
   blockSeq_.store(seq, std::memory_order_seq_cst);  // publishes the block (release) — and the Dekker half of the wake
-  if (parked_.load(std::memory_order_seq_cst) != 0) {
-    WakeByAddressAll(&blockSeq_);  // the one syscall (the file comment)
+  if (parked_.load(std::memory_order_seq_cst) != 0 && wakeLeft_.fetch_sub(1, std::memory_order_relaxed) > 0) {
+    WakeByAddressSingle(&blockSeq_);  // the one syscall (the file comment)
     wakeCalls_.fetch_add(1, std::memory_order_relaxed);
   }
   work(0, tag, true, callerRng_);
@@ -266,42 +271,48 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
   wchar_t name[48];
   swprintf_s(name, L"pqdaw audio worker %u", w);
   SetThreadDescription(GetCurrentThread(), name);
-  HANDLE mmcss = nullptr;
-  if (cfg_.realtime) {
-    DWORD taskIndex = 0;
-    mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
-    if (mmcss == nullptr) logs_[w]->log(1, "audio worker {}: no MMCSS (error {})", w, static_cast<uint32_t>(GetLastError()));
-  }  // offline renders: normal priority, as the render thread (below normal, a helper preempted by any normal thread
-     // while it holds a task stalls the render: measured, seconds under a parallel build); still above the compiler
+  // MT.0 §5 / Q316: time-critical, not MMCSS (MMCSS stalled a worker 2 ms beside a busy process there). Offline
+  // renders: normal priority, as the render thread (below normal, a helper preempted by any normal thread while it
+  // holds a task stalls the render: measured, seconds under a parallel build); still above the compiler.
+  if (cfg_.realtime && !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
+    logs_[w]->log(1, "audio worker {}: no time-critical priority (error {})", w, static_cast<uint32_t>(GetLastError()));
   {
     DenormalGuard denormals;
     RtScope rt;  // everything a task does here is realtime: the allocation trap watches it
     uint64_t rng = (cfg_.chaosSeed + w) * 0x9E3779B97F4A7C15ull + 1;
     uint64_t seen = blockSeq_.load(std::memory_order_acquire);
     const uint64_t spinTicks = static_cast<uint64_t>(cfg_.spinMicros) * ticksPerMicro_;
+    uint64_t idleFrom = 0;
+    bool woke = false;
     for (;;) {
       const uint64_t s = blockSeq_.load(std::memory_order_acquire);
       if (stop_.load(std::memory_order_relaxed)) break;
       if (s != seen) {
         seen = s;
+        if (woke && parked_.load(std::memory_order_relaxed) != 0 && wakeLeft_.fetch_sub(1, std::memory_order_relaxed) > 0)
+          WakeByAddressSingle(&blockSeq_);  // the chain: the next worker
+        woke = false;
         work(w, static_cast<uint32_t>(s), false, rng);
+        idleFrom = readTsc();
         continue;
       }
-      // Idle. Spin only while the next block is expected within the window (back-to-back offline blocks), else park.
+      // Idle. Spin (≤ spinMicros) only while the audio thread's callback has more engine blocks to come, or the next
+      // block is expected within the window (back-to-back offline blocks); else park at once.
       const uint64_t next = nextBlockAt_.load(std::memory_order_relaxed);
       const uint64_t now = readTsc();
-      if (spinTicks != 0 && next != 0 && now + spinTicks >= next && now <= next + spinTicks) {
+      const bool soon = more_.load(std::memory_order_relaxed) ? now - idleFrom <= spinTicks
+                                                               : next != 0 && now + spinTicks >= next && now <= next + spinTicks;
+      if (spinTicks != 0 && soon) {
         _mm_pause();
         continue;
       }
       parked_.fetch_add(1, std::memory_order_seq_cst);
       parks_.fetch_add(1, std::memory_order_relaxed);
       if (blockSeq_.load(std::memory_order_seq_cst) == seen && !stop_.load(std::memory_order_seq_cst))
-        WaitOnAddress(&blockSeq_, &seen, sizeof(seen), INFINITE);
+        woke = WaitOnAddress(&blockSeq_, &seen, sizeof(seen), INFINITE) != FALSE;
       parked_.fetch_sub(1, std::memory_order_seq_cst);
     }
   }
-  if (mmcss != nullptr) AvRevertMmThreadCharacteristics(mmcss);
 }
 
 }  // namespace pq::engine

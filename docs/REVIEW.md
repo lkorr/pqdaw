@@ -2730,7 +2730,7 @@ Per display (how it was drawn → what was wrong → what changed):
   with a lane selected changes All and says so in the status line. Automation drives All only.
 
 ## 2026-11-29 · MT.1 · Preferences → Audio → Audio Threads (👁)
-- A new row under Latency: **Audio Threads** — "Auto (N)" (N = physical cores − 2, 6 on this machine), then 1 … every
-  logical core. Choosing one restarts the device with that many audio threads (the engine's units of a block run on
+- A new row under Latency: **Audio Threads** — "Auto (N)" (N = min(4, physical cores − 2): 4 on this machine), then
+  1 … physical cores − 1 (MT.0's recommendation). Choosing one restarts the device with that many audio threads (the engine's units of a block run on
   them; 1 = everything on the driver's thread, as before). Goldens `audio-prefs`, `audio-prefs-wasapi` moved by the row.
 - Look at: is "Audio Threads" findable under Latency, or would it read better in its own "Performance" section?

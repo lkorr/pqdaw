@@ -398,8 +398,9 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
     threads_ = &r.add<Dropdown>("chooser", std::vector<std::string>{}, 0);
     threads_->setWidth(Length::fixed(156));
     threads_->setInfo("Audio Threads", "How many cores the engine's audio may use: tracks that do not feed each other "
-                                       "play on different cores. Auto keeps two cores for the window and the "
-                                       "compiler. Takes effect when the device restarts (choosing it restarts it).");
+                                       "play on different cores. Auto: up to 4, keeping two cores for the window "
+                                       "and the compiler. Takes effect when the device restarts (choosing it "
+                                       "restarts it).");
     threads_->onChange = [this](int32_t i) {
       if (i < 0) return;
       AudioSettings s = shown_;

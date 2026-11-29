@@ -20,15 +20,18 @@
 // ---- Threads and idle cost ------------------------------------------------------------------------------------
 // - N − 1 std::threads made by create() (off the audio thread; nothing is allocated after it returns). Each runs under
 //   an RtScope for its whole life (the allocation trap covers every task it runs), with FTZ / DAZ set, its own RtLog,
-//   and (Config::realtime) MMCSS "Pro Audio" on Windows; offline pools run at normal priority (below normal, a helper
-//   preempted while it holds a task stalls the render thread: seconds under a parallel build), above the background
-//   compiler's below-normal threads.
-// - After a block a worker spins for at most Config::spinMicros, and only when the next block is expected within that
-//   window (measured interval between run() calls: offline renders call back to back); otherwise it parks at once on
-//   the block counter (WaitOnAddress). A silent project with the workers parked costs no CPU.
-// - The ONE syscall on the audio thread (the documented exception to CLAUDE.md rule 2): run() calls WakeByAddressAll
-//   once per block when at least one worker is parked. It is on the dispatch path, never inside a per-sample loop;
-//   the measured cost is in bench/RESULTS.md (`mt/dispatch`). Blocks below the program's threshold never call run().
+//   and (Config::realtime) THREAD_PRIORITY_TIME_CRITICAL (MT.0 §5, Q316: not MMCSS, which stalled a worker 2 ms beside
+//   a busy process); offline pools run at normal priority (below normal, a helper preempted while it holds a task
+//   stalls the render thread: seconds under a parallel build), above the background compiler's below-normal threads.
+// - After a block a worker spins for at most Config::spinMicros (_mm_pause), and only while the caller's device
+//   callback has more engine blocks to come (run()'s `more`) or the next run() is expected within that window (the
+//   measured interval: offline renders call back to back); otherwise it parks at once on the block counter
+//   (WaitOnAddress). A silent project with the workers parked costs no CPU.
+// - The ONE syscall on the audio thread (the documented exception to CLAUDE.md rule 2): run() calls
+//   WakeByAddressSingle once when a worker is parked and the block wants more than one thread; each woken worker wakes
+//   the next (a chain) until `want` threads take part. On the dispatch path, never inside a per-sample loop; measured
+//   in docs/reviews/MT-measure.md §4 (2–4 µs) and bench/RESULTS.md (`mt/dispatch`). Blocks below the program's
+//   threshold never call run().
 //
 // ---- Tests --------------------------------------------------------------------------------------------------------
 // Config::chaosSeed (the determinism oracle) makes every thread pick a RANDOM ready task instead of the best one and
@@ -77,14 +80,15 @@ class AudioWorkers {
 public:
   // Tunable constants (MT.0 measures them; bench/RESULTS.md `mt/…` rows): how long a worker spins for an expected
   // block before it parks, and the most tasks one graph may have for this pool (more: the program runs it serially).
-  static constexpr uint32_t kDefaultSpinMicros = 40;
+  static constexpr uint32_t kDefaultSpinMicros = 50;  // MT.0 §5
+  static constexpr uint32_t kAutoMaxThreads = 4;     // MT.0 §5: Auto = the audio thread + 3 workers at most
   static constexpr uint32_t kDefaultMaxTasks = 4096;
   // Cores kept for the UI and the compiler when the thread count is Auto.
   static constexpr uint32_t kReservedCores = 2;
 
   struct Config {
     uint32_t threads = 1;    // N: audio threads including the caller of run() (N − 1 pool threads); ≥ 1
-    bool realtime = true;    // MMCSS "Pro Audio" (the device); false: normal priority (offline renders)
+    bool realtime = true;    // time-critical threads (the device); false: normal priority (offline renders)
     uint32_t spinMicros = kDefaultSpinMicros;
     uint32_t maxTasks = kDefaultMaxTasks;
     uint32_t logCapacity = 256;  // each worker's RtLog (power of two)
@@ -96,7 +100,7 @@ public:
   };
   struct Stats {
     uint64_t blocks = 0;        // run() calls
-    uint64_t wakeCalls = 0;     // WakeByAddressAll calls (the one syscall)
+    uint64_t wakeCalls = 0;     // WakeByAddressSingle calls by the caller (the one syscall)
     uint64_t helperTasks = 0;   // tasks run by pool threads (not the caller)
     uint64_t callerWaitTicks = 0;  // TSC ticks the caller spent waiting for running tasks
     uint64_t parks = 0;         // a pool thread went to sleep
@@ -115,8 +119,10 @@ public:
 
   // RT-safe. Runs every task of `g` exactly once, a task only after all its predecessors finished, on the calling
   // thread (worker 0) and the pool threads (workers 1 … N − 1), and returns once all have finished. One caller at a
-  // time. A graph with more than maxTasks() tasks runs on the caller alone, in index order.
-  void run(const TaskGraph& g, TaskRunner runner) noexcept;
+  // time. A graph with more than maxTasks() tasks runs on the caller alone, in index order. `want`: the threads the
+  // block can use (parked workers beyond it are not woken; spinning ones still help); `more`: the caller runs another
+  // block right after this one (the same device callback), so the workers spin for it instead of parking.
+  void run(const TaskGraph& g, TaskRunner runner, uint32_t want = 64, bool more = false) noexcept;
 
   // Any thread (approximate while blocks run).
   Stats stats() const noexcept;
@@ -125,10 +131,12 @@ public:
   // Worker `w`'s log (0: the caller of run(); its records come from run()). For an RtLogger (non-RT).
   RtLog& log(uint32_t w) noexcept { return *logs_[w]; }
 
-  // Non-RT: cores of this machine (physical, logical) and the Auto thread count (physical − kReservedCores, ≥ 1).
+  // Non-RT: cores of this machine (physical, logical), the Auto thread count (min(kAutoMaxThreads, physical −
+  // kReservedCores), ≥ 1) and the most the Preferences offer (physical − 1).
   static uint32_t physicalCores();
   static uint32_t logicalCores();
   static uint32_t autoThreads();
+  static uint32_t maxThreads();
   // A Preferences value (0 = Auto, else 1 … logicalCores()) as a thread count.
   static uint32_t resolveThreads(uint32_t setting);
 
@@ -160,6 +168,8 @@ private:
   alignas(64) std::atomic<uint32_t> parked_{0};       // pool threads asleep on blockSeq_
   std::atomic<uint64_t> nextBlockAt_{0};              // TSC of the expected next run() (0: unknown)
   std::atomic<bool> stop_{false};
+  std::atomic<bool> more_{false};                     // the last block's `more`
+  std::atomic<int32_t> wakeLeft_{0};                  // wakes left in the block's chain
   uint64_t lastRunAt_ = 0;                            // caller
   uint64_t interval_ = 0;                             // caller: EWMA of the run() interval (ticks)
   uint64_t callerRng_ = 0;

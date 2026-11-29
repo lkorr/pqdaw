@@ -3505,13 +3505,15 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
   thread is MMCSS'd) beside a real compile before settling it.
 
-## Q?-MT.1-a · 2026-11-29 · MT.1 · Threshold, spin window and wake: chosen before MT.0's numbers
-- Context: MT.0 (measuring dispatch / wake latencies) runs beside MT.1; MT.1 needed values to ship.
-- Options: wait for MT.0; or pick by MT.1's own bench (pq_bench_mt `mt/dispatch`) and keep them one constant each.
-- Choice: `ProjectConfig::parallelMinMicros` = 20 µs of measured work outside the critical path (hysteresis ½),
-  `AudioWorkers::kDefaultSpinMicros` = 40 (a worker spins only when the next block is due within it, else parks at once),
-  `WaitOnAddress` / one `WakeByAddressAll` per parallel block, Auto = physical cores − 2. Retune from MT.0's
-  docs/reviews/MT-measure.md: each is a single constant (`Config` fields for tests and the bench).
+## Q?-MT.1-a · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
+- Context: MT.0's recommendation landed while MT.1 was in review; MT.1 takes its numbers (Auto = min(4, physical − 2),
+  Preferences ≤ physical − 1, threshold 50 µs with a critical path ≤ 60 %, spin ≤ 50 µs only while the callback has more
+  blocks, one WakeByAddressSingle + a wake chain, time-critical priority, meters and host work in the producing task).
+- Two departures: (1) the ready queue is tagged 32-bit ready words in exact rank order instead of a Vyukov MPMC in
+  bottom-level order — the block tag makes a late worker unable to take the next block's task, and the pop is one CAS
+  at ≤ ~100 tasks (pq_bench_mt `mt/dispatch`); (2) `want` (the threads woken) is total / critical path, not the P
+  where a list-scheduled makespan stops improving by 10 % — the same for independent chains, no schedule simulation.
+- Choice: keep both (reversible: one function each). Revisit (2) if a project shows idle woken workers.
 
 ## Q?-MT.1-b · 2026-11-29 · MT.1 · Note events are gathered by one task, not per unit
 - Context: `Engine::onSlot` (the event source of every slot) shares the audition list, `LiveInput`'s pending notes, the

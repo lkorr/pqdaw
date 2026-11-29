@@ -148,7 +148,7 @@ struct AudioSettings {
   bool operator==(const AudioSettings&) const = default;
 };
 
-// MT.1: what the "Audio Threads" chooser offers (the app: engine::AudioWorkers::autoThreads / logicalCores).
+// MT.1: what the "Audio Threads" chooser offers (the app: engine::AudioWorkers::autoThreads / maxThreads).
 struct AudioThreadInfo {
   uint32_t autoThreads = 1;
   uint32_t maxThreads = 1;
@@ -234,7 +234,7 @@ public:
   float toneDb = -36.0f, toneHz = 440.0f;
   std::vector<AudioSettings> applied;  // every apply()
   std::vector<MidiPortEntry> midi;     // T6.4
-  AudioThreadInfo threads{6, 16};      // MT.1
+  AudioThreadInfo threads{4, 7};       // MT.1 (an 8-core machine)
   int panels = 0;
   std::function<void()> listener;
 

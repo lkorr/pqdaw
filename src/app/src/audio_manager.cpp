@@ -400,7 +400,7 @@ void AudioDeviceManager::setTestTone(bool on, float levelDb, float hz) { output_
 bool AudioDeviceManager::openControlPanel() { return output_->controlPanel().ok(); }
 
 views::AudioThreadInfo AudioDeviceManager::audioThreads() {  // MT.1 (UI thread; the core counts are asked once)
-  static const views::AudioThreadInfo info{engine::AudioWorkers::autoThreads(), engine::AudioWorkers::logicalCores()};
+  static const views::AudioThreadInfo info{engine::AudioWorkers::autoThreads(), engine::AudioWorkers::maxThreads()};
   return info;
 }
 

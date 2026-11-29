@@ -151,14 +151,14 @@ TEST_CASE("prefs (MT.1): Audio Threads offers Auto (the port's count) and 1 … 
   Prefs p;
   PreferencesWindow& w = p.open();
   REQUIRE(w.threadsChooser() != nullptr);
-  CHECK(p.itemIndex(w.threadsChooser(), "Auto (6)") == 0);
-  CHECK(p.itemIndex(w.threadsChooser(), "16") == 16);
+  CHECK(p.itemIndex(w.threadsChooser(), "Auto (4)") == 0);
+  CHECK(p.itemIndex(w.threadsChooser(), "7") == 7);
   p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "4"));
   REQUIRE(p.port.applied.size() == 1);
   CHECK(p.port.applied[0].audioThreads == 4);
   p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "4"));  // the same again: nothing
   CHECK(p.port.applied.size() == 1);
-  p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "Auto (6)"));
+  p.pick(w.threadsChooser(), p.itemIndex(w.threadsChooser(), "Auto (4)"));
   REQUIRE(p.port.applied.size() == 2);
   CHECK(p.port.applied[1].audioThreads == 0);
 }

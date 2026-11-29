@@ -276,6 +276,7 @@ struct ProjectProgram::Slot {
   // The metered buses it produces (ProjectLayout::busMetered, fixed when the topology is made: the audio thread never
   // reads BusStore::metered, which a later publishTopology() rewrites, M3 review L12). MT.1: its task meters them.
   std::vector<BusStore*> metered;
+  std::vector<BusStore*> ownStores;  // the topology's buses holding `own` (idle units mark them silent)
 };
 
 struct ProjectProgram::Topology {
@@ -300,7 +301,8 @@ struct ProjectProgram::Graph {
   std::vector<std::vector<const BusStore*>> reads;  // per slot (sorted): what its unit may read (coverage checks)
   // Audio thread.
   std::vector<uint64_t> cost;  // rank()'s input
-  uint64_t offload = 0;        // the last rank's total − critical path (TSC ticks)
+  uint64_t total = 0, critical = 0;  // the last rank's total work and critical path (TSC ticks)
+  uint32_t want = 1;                 // the threads it can use (the workers woken for it)
   bool ranked = false;
 };
 
@@ -429,6 +431,7 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
   for (size_t b = 0; b < layout_.busValue.size() && b < t->stores.size(); ++b)  // AP.2b
     if (layout_.busValue[b] < kMaxBusValues) t->values.emplace_back(t->stores[b].get(), layout_.busValue[b]);
   recordsOf(*t, layout_);  // RT.2
+  ownStoresOf(*t);
   t->output = layout_.outputBus != kNoBus ? stores_[layout_.outputBus].get() : nullptr;
   topoInflight_.push_back(t);
   topo_ = t;
@@ -817,6 +820,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
               if (x.get() == s) t->extra.push_back(x);
         }
   recordsOf(*t, layout);  // RT.2
+  ownStoresOf(*t);
   t->output = layout.outputBus != kNoBus ? stores[layout.outputBus].get() : nullptr;
   t->seq = nextTopoSeq_;
   // M6 review L7: the running plan, for this topology, without the lines that read a bus no image of their unit reads
@@ -1386,6 +1390,14 @@ const float* ProjectProgram::bus(uint32_t b, uint16_t channel) const noexcept { 
   return topo_->stores[b]->channel(channel);
 }
 
+void ProjectProgram::ownStoresOf(Topology& t) {  // non-RT: per slot, the topology's buses holding its channels
+  for (Slot& s : t.order)
+    for (const auto& b : t.stores)
+      if (std::any_of(s.own.begin(), s.own.end(),
+                      [&](const float* ch) { return ch >= b->data.data() && ch < b->data.data() + b->data.size(); }))
+        s.ownStores.push_back(b.get());
+}
+
 void ProjectProgram::recordsOf(Topology& t, const ProjectLayout& layout) const {  // non-RT (RT.2)
   if (layout.busRecord.empty()) return;
   t.records.assign(std::max(cfg_.numClipSlots, 1u), nullptr);
@@ -1810,9 +1822,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       U.tailsDone = true;  // settled gains (idleAfterBlocks' proof), or every sleepable region asleep (dormant)
       if (!U.idle) {
         for (float* ch : s.own) std::memset(ch, 0, sizeof(float) * stride_);
-        for (const auto& b : topo_->stores)
-          for (float* ch : s.own)
-            if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) b->silent = true;
+        for (BusStore* b : s.ownStores) b->silent = true;  // (MT.0 §5: its own list, not a scan of every bus)
         U.idle = true;
       }
       if (U.voices) U.voices->advanceIdle(frames);
@@ -1824,9 +1834,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   }
   if (U.idle) {
     U.idle = false;
-    for (const auto& b : topo_->stores)
-      for (float* ch : s.own)
-        if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) b->silent = false;
+    for (BusStore* b : s.ownStores) b->silent = false;
   }
   // T5.x-perf-audio: no project param written since this packet's params were last refreshed (the same generation the
   // idle-unit scan uses): they are unchanged, and the image is told so (it skips its param pass).
@@ -2048,13 +2056,21 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
     for (uint32_t k = 0; k < t.order.size(); ++k)  // (a dead zombie's unit may be freed: not read)
       g.cost[1 + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
     const auto [total, critical] = g.tasks.rank(g.cost);
-    g.offload = total - critical;
+    g.total = total;
+    g.critical = critical;
+    // The threads the block can use (MT.0 §5 asks for the P where the list-scheduled makespan stops improving by
+    // 10 %; total / critical path is that bound for a graph of independent chains, and costs nothing to compute).
+    const uint32_t threads = workers_->threads();
+    g.want = critical == 0 ? threads : std::clamp<uint32_t>(static_cast<uint32_t>((total + critical - 1) / critical), 2u, threads);
     g.ranked = true;
     rankIn_ = kRankEvery;
   }
   --rankIn_;
-  // (hysteresis: once parallel, it stays while the offload is above half the threshold)
-  parallel_ = graph_->offload >= (parallel_ ? parallelMinTicks_ / 2 : parallelMinTicks_);
+  // MT.0 §5: parallel only when the work pays for the sync: total ≥ the threshold and a critical path ≤ 60 % of it
+  // (hysteresis: once parallel, it stays while the total is above half the threshold). Threshold 0: always (tests).
+  const Graph& g = *graph_;
+  parallel_ = parallelMinTicks_ == 0 ||
+              (g.total >= (parallel_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6);
 }
 
 // MT.1: the events task (task 0): every voice unit's note events of the block, in run order, on one thread — the
@@ -2145,7 +2161,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     // The graph: in task order on this thread, or on the pool (MT.1).
     fadingNow_ = 0;
     if (parallel_) {
-      workers_->run(graph_->tasks, {&ProjectProgram::onTask, this});
+      workers_->run(graph_->tasks, {&ProjectProgram::onTask, this}, graph_->want, off + n < block.frames);
     } else {
       const uint32_t tasks = graph_->tasks.numTasks;
       for (uint32_t k = 0; k < tasks; ++k) runTask(k, 0);

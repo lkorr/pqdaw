@@ -19,7 +19,7 @@ re-sent with every later turn, so a big read at the start multiplies the cost of
 2. **Realtime safety** (audio thread and everything it calls): no allocation, locks, syscalls, I/O, exceptions,
    unbounded loops, `std::function`, or virtual calls in per-sample loops. Preallocate off-thread, hand over lock-free.
    RT-safe functions are `noexcept` with `// RT-safe`, and RT entry points get an `RtScope` allocation-trap test.
-   The one syscall allowed: `AudioWorkers::run`'s `WakeByAddressAll` (≤ 1 per block, on the dispatch path). **Units
+   The one syscall allowed: `AudioWorkers::run`'s `WakeByAddressSingle` (≤ 1 per block, on the dispatch path). **Units
    run in parallel** on the audio workers (MT.1): what a task runs touches only its unit's memory and the buses its
    graph edges declare, shared data (params, transport, tables, samples) is read-only during a block, per-thread state
    (context, scratch, RtLog, FTZ) stays per worker — ARCHITECTURE "2. Threads" → "The integration contract". A new

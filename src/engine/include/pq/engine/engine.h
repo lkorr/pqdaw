@@ -102,7 +102,7 @@ struct EngineConfig {
   // renders, normal priority): threads 0 = every logical core, 1 = the render thread alone. The device's pool is the
   // owner's (setWorkers).
   AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
-  uint32_t parallelMinMicros = 20;  // ProjectConfig::parallelMinMicros of projectConfig()
+  uint32_t parallelMinMicros = 50;  // ProjectConfig::parallelMinMicros of projectConfig()
 };
 
 struct EngineStats {
