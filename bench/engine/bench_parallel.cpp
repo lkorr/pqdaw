@@ -1,9 +1,11 @@
 // MT.1: unit-level parallelism (pq/engine/audio_workers.h, ProjectProgram "Parallel units"). Per 64-frame block at
 // 48 kHz, JIT images, notes held:
 //   mt/<project> <N>t back-to-back   blocks one after the other (an offline render): ns per block, median / p99
-//   mt/<project> <N>t paced          one block per 1.333 ms (a device): the workers park between blocks and are woken
-//                                    per block (the one WakeByAddressAll); ns per block, and the workers' CPU in % of
-//                                    one core
+//   mt/<project> <N>t paced          one block per 1.333 ms (a 64-frame device): the workers park between blocks and
+//                                    are woken per block (≤ 2 wake calls + the wake tree); ns per block, and the
+//                                    workers' CPU in % of one core
+//   mt/<project> <N>t paced 1024     one 1024-frame callback (16 engine blocks) per 21.33 ms (the user's ASIO buffer):
+//                                    the workers spin between the callback's blocks and park after it; ns per block
 //     projects: fixture30 (tests/engine/project_fixture.h: 30 FM tracks × 28 effects, a sidechain and a modulation
 //     merge; the PERF-2026-11-09 §11 engine fixture), tracks64 (64 tracks × 8 effects), voices16 (4 tracks × 8
 //     effects, 16-note chords at 16 voices: few, heavy units)
@@ -14,7 +16,12 @@
 //                                    tails, paced for 3 s: ns per block, the workers' CPU (expected ≈ 0: a block under
 //                                    the threshold never wakes them)
 // N: 1, 2, 4 and every logical core. Release / ship build. Usage: pq_bench_mt [--blocks N] [--only <name part>]
+//   [--modes 012] (back-to-back, paced, paced 1024) [--threads 1,4,…] [--mmcss] (the audio thread joins MMCSS "Pro
+//   Audio" as a driver's thread does: Q316)
 #include <immintrin.h>
+
+#include <windows.h>
+#include <avrt.h>
 
 #include <algorithm>
 #include <chrono>
@@ -42,23 +49,27 @@ namespace {
 
 constexpr double kSr = 48000.0;
 constexpr uint32_t kBlock = 64;
+constexpr uint32_t kCallback = 1024;  // the user's ASIO buffer
 constexpr double kPeriodNs = 1e9 * kBlock / kSr;
 
 uint32_t gBlocks = 3000;
 std::string gOnly;
+bool gMmcss = false;  // --mmcss: the audio thread joins MMCSS "Pro Audio" (as an ASIO / WASAPI driver thread does)
+std::string gModes;  // --modes 012: back-to-back, paced, paced 1024 (default all)
+std::vector<uint32_t> gThreads;  // --threads 1,2,4 (default 1, 2, 4, every logical core)
 
 struct Rig {
   std::unique_ptr<project_fixture::Project> busy;
   std::unique_ptr<idle_fixture::Project> idle;
   std::vector<std::unique_ptr<e::NoteListSource>> notes;
   std::unique_ptr<e::ProjectProgram> program;
-  std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
+  std::vector<float> l = std::vector<float>(kCallback), r = std::vector<float>(kCallback);
   int64_t time = 0;
-  void block() {
+  void block(uint32_t frames = kBlock) {  // frames > kBlock: one device callback of frames / kBlock engine blocks
     float* ch[2] = {l.data(), r.data()};
-    e::AudioBlock ab{nullptr, 0, ch, 2, kBlock, time};
+    e::AudioBlock ab{nullptr, 0, ch, 2, frames, time};
     program->process(ab);
-    time += kBlock;
+    time += frames;
   }
 };
 
@@ -138,9 +149,11 @@ struct Timing {
 };
 
 template <class F>
-Timing timeBlocks(F&& block, e::AudioWorkers* w, bool paced, uint32_t blocks, const e::ProjectProgram* prog) {
+Timing timeBlocks(F&& block, e::AudioWorkers* w, bool paced, uint32_t blocks, const e::ProjectProgram* prog,
+                  uint32_t perCall = 1) {
   const double ticksPerNs = e::tscFrequencyHz() * 1e-9;
-  const auto period = static_cast<uint64_t>(kPeriodNs * ticksPerNs);
+  const auto period = static_cast<uint64_t>(kPeriodNs * perCall * ticksPerNs);
+  blocks = std::max(1u, blocks / perCall);
   for (int i = 0; i < 200; ++i) block();  // warm up (and rank the graph)
   std::vector<double> ns;
   ns.reserve(blocks);
@@ -153,14 +166,14 @@ Timing timeBlocks(F&& block, e::AudioWorkers* w, bool paced, uint32_t blocks, co
     const uint64_t t0 = e::readTsc();
     block();
     const uint64_t t1 = e::readTsc();
-    ns.push_back(static_cast<double>(t1 - t0) / ticksPerNs);
+    ns.push_back(static_cast<double>(t1 - t0) / ticksPerNs / perCall);
     next += period;
   }
   const double wallNs = static_cast<double>(e::readTsc() - start) / ticksPerNs;
   Timing t;
   t.perBlock = bench::summarize(std::move(ns));
   if (w != nullptr) t.workerCpuPercent = 100.0 * static_cast<double>(w->cpuNanos() - cpu0) / wallNs;
-  if (prog != nullptr) t.parallelShare = static_cast<double>(prog->stats().parallelBlocks - par0) / blocks;
+  if (prog != nullptr) t.parallelShare = static_cast<double>(prog->stats().parallelBlocks - par0) / (blocks * perCall);
   return t;
 }
 
@@ -169,19 +182,25 @@ bool wanted(const std::string& name) { return gOnly.empty() || name.find(gOnly) 
 void projectRows(const char* label, const project_fixture::Options* o, uint32_t voices) {
   if (!wanted(std::string("mt/") + label)) return;
   const uint32_t maxThreads = e::AudioWorkers::logicalCores();
-  double base[2] = {0, 0};
-  for (const uint32_t threads : {1u, 2u, 4u, maxThreads}) {
+  double base[3] = {0, 0, 0};
+  std::vector<uint32_t> list = gThreads.empty() ? std::vector<uint32_t>{1u, 2u, 4u, maxThreads} : gThreads;
+  for (uint32_t& n : list) n = std::min(n, maxThreads);
+  for (const uint32_t threads : list) {
     auto rig = makeRig(o, voices, true);
     auto w = pool(threads);
     rig->program->setWorkers(w.get());
-    for (const bool paced : {false, true}) {
-      const Timing t = timeBlocks([&] { rig->block(); }, w.get(), paced, gBlocks, rig->program.get());
-      const std::string name = std::string("mt/") + label + " " + std::to_string(threads) + "t" + (paced ? " paced" : " back-to-back");
-      if (threads == 1) base[paced] = t.perBlock.medianNs;
+    for (const uint32_t mode : {0u, 1u, 2u}) {  // back-to-back, paced (64-frame device), paced 1024 (ASIO 1024)
+      if (!gModes.empty() && gModes.find(static_cast<char>('0' + mode)) == std::string::npos) continue;
+      const uint32_t perCall = mode == 2 ? kCallback / kBlock : 1u;
+      const Timing t = timeBlocks([&] { rig->block(perCall * kBlock); }, w.get(), mode != 0, gBlocks, rig->program.get(),
+                                  perCall);
+      static const char* const kMode[] = {" back-to-back", " paced", " paced 1024"};
+      const std::string name = std::string("mt/") + label + " " + std::to_string(threads) + "t" + kMode[mode];
+      if (threads == 1) base[mode] = t.perBlock.medianNs;
       bench::reportStats(name.c_str(), t.perBlock, "ns/block");
       std::printf("    %.2fx of 1 thread, %.1f %% of a core on the audio thread, workers %.1f %% of a core, %.0f %% of "
                   "blocks on the pool\n",
-                  base[paced] / t.perBlock.medianNs, 100.0 * t.perBlock.medianNs / kPeriodNs, t.workerCpuPercent,
+                  base[mode] / t.perBlock.medianNs, 100.0 * t.perBlock.medianNs / kPeriodNs, t.workerCpuPercent,
                   100.0 * t.parallelShare);
     }
     rig->program->setWorkers(nullptr);
@@ -236,10 +255,22 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--blocks") == 0 && i + 1 < argc) gBlocks = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (std::strcmp(argv[i], "--only") == 0 && i + 1 < argc) gOnly = argv[++i];
+    else if (std::strcmp(argv[i], "--mmcss") == 0) gMmcss = true;
+    else if (std::strcmp(argv[i], "--modes") == 0 && i + 1 < argc) gModes = argv[++i];
+    else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc)
+      for (const char* p = argv[++i]; *p != 0;) {
+        gThreads.push_back(static_cast<uint32_t>(std::strtoul(p, const_cast<char**>(&p), 10)));
+        if (*p == ',') ++p;
+        else break;
+      }
   }
   DenormalGuard dg;
   bench::pinCurrentThread(bench::cpuTopology().coreMask(1));
   bench::raisePriority();
+  if (gMmcss) {
+    DWORD task = 0;
+    if (AvSetMmThreadCharacteristicsW(L"Pro Audio", &task) == nullptr) std::printf("MMCSS unavailable\n");
+  }
   std::printf("pq_bench_mt (%s, %s): %u logical / %u physical cores, Auto = %u threads\n", bench::presetName(),
               bench::cpuBrand().c_str(), e::AudioWorkers::logicalCores(), e::AudioWorkers::physicalCores(),
               e::AudioWorkers::autoThreads());

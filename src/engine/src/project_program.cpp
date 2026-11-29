@@ -1143,7 +1143,10 @@ void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio t
   }
   parallelMinTicks_ = workers != nullptr ? static_cast<uint64_t>(cfg_.parallelMinMicros * 1e-6 * tscFrequencyHz()) : 0u;
   rankIn_ = 0;
-  parallel_ = false;
+  parallel_ = gate_ = false;
+  serialWall_ = serialWallAt_ = trialSum_ = serialUntil_ = 0;
+  trialN_ = 0;
+  lossBlocks_ = kLossBlocks;
 }
 
 uint32_t ProjectProgram::numTasks() const noexcept { return graph_ != nullptr ? graph_->tasks.numTasks : 0u; }
@@ -1479,6 +1482,8 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   graph_ = t.graph;  // MT.1: its first graph (a later one comes through the ring)
   graphCurrent_.store(graph_->seq, std::memory_order_release);
   rankIn_ = 0;
+  serialUntil_ = 0;  // MT.1b: a new topology gets a new trial
+  lossBlocks_ = kLossBlocks;
   for (const auto& [idx, p] : t.swaps) {
     if (p->paramsNeeded > numParams_) adoptProjectParams();
     install(*t.order[idx].unit, t.order[idx], p);
@@ -2046,8 +2051,9 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   const uint32_t tasks = graph_->tasks.numTasks;
   const bool pool = workers_ != nullptr && workers_->threads() > 1 && tasks > 1 && tasks <= workers_->maxTasks();
   measure_ = pool && stats_.blocks % kMeasureEvery == 0;
+  poolable_ = pool;
   if (!pool) {
-    parallel_ = false;
+    parallel_ = gate_ = false;
     return;
   }
   if (rankIn_ == 0 || !graph_->ranked) {
@@ -2069,8 +2075,47 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   // MT.0 §5: parallel only when the work pays for the sync: total ≥ the threshold and a critical path ≤ 60 % of it
   // (hysteresis: once parallel, it stays while the total is above half the threshold). Threshold 0: always (tests).
   const Graph& g = *graph_;
-  parallel_ = parallelMinTicks_ == 0 ||
-              (g.total >= (parallel_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6);
+  if (parallelMinTicks_ == 0) {
+    parallel_ = true;
+    return;
+  }
+  gate_ = g.total >= (gate_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6;
+  // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the
+  // measured wall times decide (judgeTrial). A new run on the pool starts a trial.
+  const bool was = parallel_;
+  // A lost trial's serial stretch ends early when the serial path got 50 % heavier than at the loss (more notes,
+  // more units): the pool may win now, and a heavy serial graph is the one that would miss the device's deadline.
+  if (stats_.blocks < serialUntil_ && serialWall_ > lossSerialWall_ + lossSerialWall_ / 2) {
+    serialUntil_ = 0;
+    lossBlocks_ = kLossBlocks;
+  }
+  parallel_ = gate_ && stats_.blocks >= serialUntil_;
+  if (parallel_ && !was) trialSum_ = trialN_ = 0;
+}
+
+// MT.1b: the graph's wall time of this block (`ticks`), on the pool or serial. A trial (the first kTrialBlocks on the
+// pool) is judged against the serial path's EWMA if that is recent: not ≥ 10 % faster → serial for lossBlocks_
+// (doubled per loss in a row: a project that loses pays kTrialBlocks per ≥ 1024 … 65536 blocks); faster → it stays on
+// the pool (and the next loss starts at kLossBlocks again).
+void ProjectProgram::judgeTrial(uint64_t ticks) noexcept {  // RT-safe
+  if (!poolable_ || parallelMinTicks_ == 0) return;
+  if (!parallel_) {
+    serialWall_ = serialWall_ == 0 ? ticks : serialWall_ - serialWall_ / 8 + ticks / 8;
+    serialWallAt_ = stats_.blocks;
+    return;
+  }
+  if (trialN_ >= kTrialBlocks) return;
+  trialSum_ += ticks;
+  if (++trialN_ < kTrialBlocks) return;
+  if (serialWall_ == 0 || stats_.blocks - serialWallAt_ > kSerialFreshBlocks) return;  // nothing recent to judge by
+  if (trialSum_ * 10 > serialWall_ * 9 * kTrialBlocks) {
+    serialUntil_ = stats_.blocks + lossBlocks_;
+    lossSerialWall_ = serialWall_;
+    lossBlocks_ = std::min(lossBlocks_ * 2, kLossBlocksMax);
+    ++stats_.parallelLosses;
+  } else {
+    lossBlocks_ = kLossBlocks;
+  }
 }
 
 // MT.1: the events task (task 0): every voice unit's note events of the block, in run order, on one thread — the
@@ -2160,12 +2205,14 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     preamble(n, time);
     // The graph: in task order on this thread, or on the pool (MT.1).
     fadingNow_ = 0;
+    const uint64_t g0 = poolable_ ? readTsc() : 0;
     if (parallel_) {
       workers_->run(graph_->tasks, {&ProjectProgram::onTask, this}, graph_->want, off + n < block.frames);
     } else {
       const uint32_t tasks = graph_->tasks.numTasks;
       for (uint32_t k = 0; k < tasks; ++k) runTask(k, 0);
     }
+    if (poolable_) judgeTrial(readTsc() - g0);
     Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture

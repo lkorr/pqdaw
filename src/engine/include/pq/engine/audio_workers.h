@@ -27,11 +27,13 @@
 //   callback has more engine blocks to come (run()'s `more`) or the next run() is expected within that window (the
 //   measured interval: offline renders call back to back); otherwise it parks at once on the block counter
 //   (WaitOnAddress). A silent project with the workers parked costs no CPU.
-// - The ONE syscall on the audio thread (the documented exception to CLAUDE.md rule 2): run() calls
-//   WakeByAddressSingle once when a worker is parked and the block wants more than one thread; each woken worker wakes
-//   the next (a chain) until `want` threads take part. On the dispatch path, never inside a per-sample loop; measured
-//   in docs/reviews/MT-measure.md §4 (2–4 µs) and bench/RESULTS.md (`mt/dispatch`). Blocks below the program's
-//   threshold never call run().
+// - The syscalls on the audio thread (the documented exception to CLAUDE.md rule 2): run() calls WakeByAddressSingle
+//   at most kCallerWakes (2) times, only while a worker is parked and the block wants more threads; each woken worker
+//   wakes up to kWakeFanout (2) more (a tree) until `want` threads take part. On the dispatch path, never inside a
+//   per-sample loop; measured in docs/reviews/MT-measure.md §4 (2–4 µs per call) and bench/RESULTS.md (`mt/…`: MT.1b,
+//   two wakes from the caller + the tree beat one + a chain by 10–20 % paced at 4–16 threads). Blocks below the
+//   program's threshold never call run(). (MT.1b rejected a timed pre-wake: this machine's high-resolution waitable
+//   timers fire 0.2–0.7 ms late, as long as a 64-frame period, so it degenerates into spinning across the gap.)
 //
 // ---- Tests --------------------------------------------------------------------------------------------------------
 // Config::chaosSeed (the determinism oracle) makes every thread pick a RANDOM ready task instead of the best one and
@@ -81,6 +83,8 @@ public:
   // Tunable constants (MT.0 measures them; bench/RESULTS.md `mt/…` rows): how long a worker spins for an expected
   // block before it parks, and the most tasks one graph may have for this pool (more: the program runs it serially).
   static constexpr uint32_t kDefaultSpinMicros = 50;  // MT.0 §5
+  static constexpr uint32_t kCallerWakes = 2;         // MT.1b: wake calls by the caller of run() per block, at most
+  static constexpr uint32_t kWakeFanout = 2;          // MT.1b: wake calls by each woken worker, at most
   static constexpr uint32_t kAutoMaxThreads = 4;     // MT.0 §5: Auto = the audio thread + 3 workers at most
   static constexpr uint32_t kDefaultMaxTasks = 4096;
   // Cores kept for the UI and the compiler when the thread count is Auto.
@@ -100,7 +104,7 @@ public:
   };
   struct Stats {
     uint64_t blocks = 0;        // run() calls
-    uint64_t wakeCalls = 0;     // WakeByAddressSingle calls by the caller (the one syscall)
+    uint64_t wakeCalls = 0;     // WakeByAddressSingle calls by the caller (≤ kCallerWakes per block)
     uint64_t helperTasks = 0;   // tasks run by pool threads (not the caller)
     uint64_t callerWaitTicks = 0;  // TSC ticks the caller spent waiting for running tasks
     uint64_t parks = 0;         // a pool thread went to sleep
@@ -169,7 +173,7 @@ private:
   std::atomic<uint64_t> nextBlockAt_{0};              // TSC of the expected next run() (0: unknown)
   std::atomic<bool> stop_{false};
   std::atomic<bool> more_{false};                     // the last block's `more`
-  std::atomic<int32_t> wakeLeft_{0};                  // wakes left in the block's chain
+  std::atomic<int32_t> wakeLeft_{0};                  // wakes left in the block's wake tree
   uint64_t lastRunAt_ = 0;                            // caller
   uint64_t interval_ = 0;                             // caller: EWMA of the run() interval (ticks)
   uint64_t callerRng_ = 0;

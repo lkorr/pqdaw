@@ -242,7 +242,7 @@ void afterUnits(void* user, int64_t, uint32_t frames) noexcept {  // RT-safe: th
 
 // `idleTracks` > 0: the stdlib reverb/delay project (idle_project_fixture.h) instead, compiled to sleep.
 std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool shortNotes = false,
-                             float silenceDb = -300.0f, uint32_t idleTracks = 0) {
+                             float silenceDb = -300.0f, uint32_t idleTracks = 0, uint32_t parallelMinMicros = 0) {
   auto r = std::make_unique<Rig>();
   eng::ProjectCompileOptions co = compileOptions(silenceDb);
   const graph::ProjectGraph* pg = nullptr;
@@ -268,7 +268,7 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
   pc.sampleRate = kSr;
   pc.maxBlockFrames = kBlock;
   pc.numOut = 2;
-  pc.parallelMinMicros = 0;  // every block on the pool
+  pc.parallelMinMicros = parallelMinMicros;  // 0: every block on the pool
   pc.afterUnits = {&afterUnits, r.get()};
   pc.numClipSlots = 4;
   for (uint32_t k = 0; k < (idleTracks > 0 ? idleTracks : o.numTracks); ++k) {
@@ -520,4 +520,19 @@ TEST_CASE("MT.1 oracle: the stdlib reverb/delay project falls asleep unit by uni
     return r->res;
   });
   CHECK(ref.idleBlocks > 0);
+}
+
+// MT.1b: the cost estimate only opens the gate; a trial on the pool that is not ≥ 10 % faster than the serial path
+// sends the graph back to the serial path (1024 blocks, then 2048, …). Here every pool task waits a random
+// 0 … 300 µs first (the oracle's injected delay) while the serial path runs undisturbed: every trial must lose.
+TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial") {
+  auto w = pool(4, 5, 300);
+  auto r = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1);  // a 1 µs threshold: the gate opens
+  render(*r, kBlock * 1600);
+  const eng::ProjectStats& st = r->program->stats();
+  constexpr uint64_t kTrial = eng::ProjectProgram::kTrialBlocks;
+  CHECK(r->res.violations == 0);
+  CHECK(st.parallelLosses == 2);         // after the first trial, and again after the first 1024-block serial stretch
+  CHECK(st.parallelBlocks == 2 * kTrial);  // only the two trials ran on the pool
+  CHECK(r->res.parallelBlocks == 2 * kTrial);
 }

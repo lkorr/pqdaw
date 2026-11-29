@@ -256,12 +256,14 @@ void AudioWorkers::run(const TaskGraph& g, TaskRunner runner, uint32_t want, boo
   runner_ = runner;
   words_.store(words, std::memory_order_relaxed);
   more_.store(more, std::memory_order_relaxed);
-  // MT.0 §5: wake only the workers the block can use, one from here, the rest in a chain (each woken worker wakes
-  // the next), so the audio thread's call stays one WakeByAddressSingle.
+  // MT.0 §5 / MT.1b: wake only the workers the block can use, up to kCallerWakes from here, the rest in a tree (each
+  // woken worker wakes up to kWakeFanout more): the wake latency (≈ 40 µs per hop on an idle machine) is paid
+  // log-deep, not once per worker.
   wakeLeft_.store(static_cast<int32_t>(std::min(std::max(want, 1u), threads_) - 1), std::memory_order_relaxed);
   blockSeq_.store(seq, std::memory_order_seq_cst);  // publishes the block (release) — and the Dekker half of the wake
-  if (parked_.load(std::memory_order_seq_cst) != 0 && wakeLeft_.fetch_sub(1, std::memory_order_relaxed) > 0) {
-    WakeByAddressSingle(&blockSeq_);  // the one syscall (the file comment)
+  for (uint32_t i = 0; i < kCallerWakes; ++i) {
+    if (parked_.load(std::memory_order_seq_cst) == 0 || wakeLeft_.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
+    WakeByAddressSingle(&blockSeq_);  // the syscall exception (the file comment)
     wakeCalls_.fetch_add(1, std::memory_order_relaxed);
   }
   work(0, tag, true, callerRng_);
@@ -271,7 +273,8 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
   wchar_t name[48];
   swprintf_s(name, L"pqdaw audio worker %u", w);
   SetThreadDescription(GetCurrentThread(), name);
-  // MT.0 §5 / Q316: time-critical, not MMCSS (MMCSS stalled a worker 2 ms beside a busy process there). Offline
+  // MT.0 §5 / Q316: time-critical, not MMCSS (MT.0: MMCSS stalled a worker 2 ms beside a busy process; MT.1b, an
+  // MMCSS audio thread as in the app: MMCSS workers no faster idle or busy, p99 slightly worse). Offline
   // renders: normal priority, as the render thread (below normal, a helper preempted by any normal thread while it
   // holds a task stalls the render: measured, seconds under a parallel build); still above the compiler.
   if (cfg_.realtime && !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
@@ -289,8 +292,11 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
       if (stop_.load(std::memory_order_relaxed)) break;
       if (s != seen) {
         seen = s;
-        if (woke && parked_.load(std::memory_order_relaxed) != 0 && wakeLeft_.fetch_sub(1, std::memory_order_relaxed) > 0)
-          WakeByAddressSingle(&blockSeq_);  // the chain: the next worker
+        if (woke)  // the wake tree: up to kWakeFanout more workers
+          for (uint32_t i = 0; i < kWakeFanout; ++i) {
+            if (parked_.load(std::memory_order_relaxed) == 0 || wakeLeft_.fetch_sub(1, std::memory_order_relaxed) <= 0) break;
+            WakeByAddressSingle(&blockSeq_);
+          }
         woke = false;
         work(w, static_cast<uint32_t>(s), false, rng);
         idleFrom = readTsc();
