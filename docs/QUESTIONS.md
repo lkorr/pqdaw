@@ -3591,7 +3591,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   updates, converted}` (mode + keys + records atomically, so the invariant holds at every command). One undo step as
   planned. Consolidating clips of two modes is refused ("convert one first"), as clips of two tunings already are.
 
-## Q?-VP.2-a · 2026-11-29 · VP.2 · The keyed roll as a 12-EDO display tuning (nominal 100 ¢ per key)
+## Q322 · 2026-11-29 · VP.2 · The keyed roll as a 12-EDO display tuning (nominal 100 ¢ per key)
 - Context: a MIDI clip's keys can map to any pitch (31edo Keys input, a .kbm), but the user asked for "a normal 128 piano
   roll". The roll's geometry (rows, curves, Shift-detune, vibrato depth) works in cents.
 - Options: (a) rows = keys, positioned by what each key sounds at (uneven rows); (b) a 12-EDO display tuning (degree 0 =

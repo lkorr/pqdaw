@@ -1724,3 +1724,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 383/383, pq_tests_tuning 90/90 (new test_clip_mode.cpp, 8 cases; playback lowering + link re-lowering case); -Affected 47/48 (pq_tests_timeline preview-player two-thread wait, known load-sensitive since MT.6, passes alone 38/38); after merging with FD.11: pq_tests_document passes.
 - Perf / CPU-efficiency check: Hz-clip resolver unchanged except a clip-level mode branch; MIDI clips build one 128-key map per clip tuning per resolve off-thread; conversion O(n log 128); no RT code changed.
 - Notes: Q320 (detuned key with no original → frozen Cents), Q321 (builder + SetClipMode instead of a ConvertClipMode command; mixing modes in consolidate refused). Vertical drags / JI ops in a MIDI clip refused until VP.2's keyed roll.
+
+## 2026-11-29 · VP.2 · task/VP.2-keyed-roll (merged)
+- Did: MIDI clips show as a normal 128-key roll (C3 = key 60, Live labels) via a 12-EDO display tuning (rows, fold, key strip reused); detune shown as a tick; draw / vertical drag / Up-Down move keys, Shift-drag detunes; Set Pitch `61 +12c`; readout + audition use the track's note input; clip box Mode row Hz | MIDI (one undo step via ops::convertClipMode); JI tools / identity conversions hidden in MIDI clips (refused with a message); VP.1's "Â¢" mojibake fixed.
+- Verified: new test_piano_roll_keyed.cpp (3 cases, 219 assertions, real dispatch); pq_tests_views default 1106/1107 then the re-recorded 5L2s golden case 20/20; pqdaw compiles.
+- Perf / CPU-efficiency check: no RT code; Key note placement O(1); 128-row rebuild once per mode switch.
+- Notes: goldens: new pianoroll-midi; 37 re-recorded (the Mode row shifts the clip box contents; diffs confined to the box). Q322 (bends drawn on a nominal 100 ¢ grid for non-12-TET key maps). REVIEW.md entry.
