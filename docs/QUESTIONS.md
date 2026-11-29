@@ -3512,6 +3512,15 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   the AUDIO thread (they vanish without --mmcss: p99 2.1 ms → 0.2 ms), i.e. the driver's thread, not ours. **Keep A**
   (TIME_CRITICAL, no MMCSS). Not measured in the app itself (the task forbids driving the user's pqdaw); the bench
   reproduces the app's thread setup.
+- MT.5 (review H1, 2026-11-29): MT.1b's "busy" neighbour ran at normal priority, so it never tested preemption by
+  realtime-band threads. pq_bench_mt --neighbours (a child process of MMCSS "Pro Audio" threads at high priority,
+  killed with the bench) with --mmcss on the audio thread, 4 threads (bench/RESULTS.md MT.5 rows): 2 spinners or 4
+  threads at 50 % duty (another DAW) cost 2–4 % median and no p99 beyond noise with either worker priority; 12 spinners
+  on 16 logical CPUs preempt workers (single 8–10 ms stalls), and MMCSS workers are worse there (p99 578 vs 314 µs at
+  64 frames, a back-off). **Still A** (TIME_CRITICAL), now also opted out of power throttling; MMCSS workers stay a
+  bench option (`AudioWorkers::Config::mmcss`). What bounds the damage of a preempted worker is the program's overrun
+  guard (pq/engine/parallel_gate.h: 4 late blocks within 1024 → serial back-off); a single stall cannot be avoided by
+  any priority choice short of not using workers.
 
 ## Q317 · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
 - Context: MT.0's recommendation landed while MT.1 was in review; MT.1 takes its numbers (Auto = min(4, physical − 2),
