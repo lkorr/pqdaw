@@ -3505,7 +3505,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
   thread is MMCSS'd) beside a real compile before settling it.
 
-## Q?-MT.1-a · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
+## Q317 · 2026-11-29 · MT.1 · Where MT.1 departs from MT.0 §5
 - Context: MT.0's recommendation landed while MT.1 was in review; MT.1 takes its numbers (Auto = min(4, physical − 2),
   Preferences ≤ physical − 1, threshold 50 µs with a critical path ≤ 60 %, spin ≤ 50 µs only while the callback has more
   blocks, one WakeByAddressSingle + a wake chain, time-critical priority, meters and host work in the producing task).
@@ -3515,7 +3515,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   where a list-scheduled makespan stops improving by 10 % — the same for independent chains, no schedule simulation.
 - Choice: keep both (reversible: one function each). Revisit (2) if a project shows idle woken workers.
 
-## Q?-MT.1-b · 2026-11-29 · MT.1 · Note events are gathered by one task, not per unit
+## Q318 · 2026-11-29 · MT.1 · Note events are gathered by one task, not per unit
 - Context: `Engine::onSlot` (the event source of every slot) shares the audition list, `LiveInput`'s pending notes, the
   note-stage retire ring (SPSC) and `stagesBusy_` across slots, so slots cannot run on different threads at once.
 - Options: make each per slot (an audition list per slot, a retire ring per slot or MPSC, `LiveInput::emit` that reads
