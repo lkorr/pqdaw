@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "pq/core/result.h"
 #include "pq/document/model.h"
@@ -47,6 +48,13 @@ inline tuning::PitchId playedIdentity(const tuning::PitchId& id, double bendCent
   return tuning::PitchId::fromCents(id.cents() + bendCents);
 }
 
+// VP.1: a pitch as a Key identity of a map: the key whose pitch is nearest in cents and the residual.
+struct KeyPitch {
+  int32_t key = 0;
+  float offsetCents = 0.0f;
+  bool clamped = false;  // the pitch lies outside the mapped keys' range (or its residual was clamped)
+};
+
 class InputPitchMap {
 public:
   static constexpr uint32_t kKeys = 128;
@@ -66,6 +74,15 @@ public:
   // `id` is always set (unmapped only when `hz` is not a positive finite number). Not RT code (as atNoteOn).
   InputPitch atHz(double hz, double snapCents) const;
 
+  // VP.1 (model.h "MIDI clip mode"): the mapped key whose Hz is nearest `hz` in cents, + the residual offset (clamped
+  // to ±kMaxKeyOffsetCents). Binary search when the mapped keys' Hz rise with the key (every built-in map; a .kbm
+  // may not), else linear. nullopt: `hz` not a positive finite number, or no key is mapped. Not RT code.
+  std::optional<KeyPitch> nearestKey(double hz) const;
+  // VP.1: the tuning identity a Key note becomes in an Hz clip when it has no original: the key's own identity in
+  // this map (Keys: its Degree; Hz: its frozen Cents) when undetuned; detuned, its pitch frozen (Cents). An unmapped
+  // key: its 12-TET pitch frozen. Not RT code.
+  tuning::PitchId keyIdentity(int32_t key, float offsetCents) const;
+
   const NoteInput& input() const noexcept { return input_; }
   int64_t degreesPerEquave() const noexcept { return size_; }
 
@@ -81,6 +98,8 @@ private:
   InputPitch twelveTet(int64_t key, double bendCents) const;
 
   std::array<InputPitch, kKeys> keys_{};
+  std::vector<uint8_t> mappedKeys_;  // VP.1: the mapped keys, ascending (nearestKey)
+  bool rising_ = true;               // their Hz rise strictly with the key
   NoteInput input_;
   std::shared_ptr<const tuning::Tuning> tuning_;  // the document's definition: the keys' Hz
   std::shared_ptr<const tuning::Tuning> play_;    // where the static Hz is resolved (T6.4: the playback link's node table)

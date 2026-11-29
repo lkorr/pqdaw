@@ -232,7 +232,8 @@ bool ProjectLink::lowerTrack(const doc::Project& p, const doc::TrackPath& path, 
 // whose notes follow the node are not re-lowered.
 // T7.16b (review H5): and, per clip whose lowering reads the tempo map (ClipCurveLowering::readsTempo: a Hz vibrato's
 // period in ticks, the 1 ms thinning, the cuts inside tempo ramps), the timeline node: a tempo or signature change lowers
-// exactly those clips again (other clips play ticks the engine converts itself).
+// exactly those clips again (other clips play ticks the engine converts itself). VP.1: and, per MIDI clip, the track's
+// note input (SeqClipKey::keys; the track node changes with it): a SetNoteInput lowers exactly its MIDI clips again.
 std::vector<const void*> ProjectLink::sequenceKey(const doc::Project& p, const doc::TrackPath& path,
                                                   const doc::Track& t, std::vector<EntryPtr>* tables,
                                                   std::vector<SeqClipKey>* clipKeys) const {
@@ -252,7 +253,8 @@ std::vector<const void*> ProjectLink::sequenceKey(const doc::Project& p, const d
     key.push_back(k);
     const void* tempo = c.clip && ClipCurveLowering::readsTempo(*c.clip) ? static_cast<const void*>(p.timeline.get()) : nullptr;
     key.push_back(tempo);
-    if (clipKeys) clipKeys->push_back(SeqClipKey{c.clip.get(), k, tempo});
+    const doc::NoteInput keys = c.clip && c.clip->mode == doc::NoteClipMode::Midi ? t.noteInput : doc::NoteInput{};
+    if (clipKeys) clipKeys->push_back(SeqClipKey{c.clip.get(), k, tempo, keys});
   }
   return key;
 }

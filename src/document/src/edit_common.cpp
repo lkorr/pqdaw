@@ -385,7 +385,7 @@ NoteClip cloneClip(const NoteClip& c, IdSource& ids, bool onlyPlaying) {
   JiGroupList groups;
   NoteWrittenList written;
   ClipFundamental fundamental = c.fundamental;
-  if (c.curves || c.groups || c.written || anchored || !fundamental.empty()) noteMap = noteIdMap(sources, notes);
+  if (c.curves || c.groups || c.written || c.converted || anchored || !fundamental.empty()) noteMap = noteIdMap(sources, notes);
   if (anchored)
     for (Note& m : notes)
       if (const NoteId to = remapNote(noteAnchorOf(m.pitch), noteMap); to.valid())
@@ -411,12 +411,22 @@ NoteClip cloneClip(const NoteClip& c, IdSource& ids, bool onlyPlaying) {
   for (const NoteWritten& w : notesWrittenOf(c))
     if (const NoteId to = remapNote(w.note, noteMap); to.valid()) written.push_back(NoteWritten{to, w.written});
   std::sort(written.begin(), written.end(), [](const NoteWritten& x, const NoteWritten& y) { return x.note < y.note; });
+  NoteConvertedList converted;  // VP.1: a copy converts back as its source would (an original's anchor re-pointed)
+  for (const NoteConverted& w : notesConvertedOf(c))
+    if (const NoteId to = remapNote(w.note, noteMap); to.valid()) {
+      NoteConverted copy{to, w.original, w.asKey};
+      if (const NoteId a = remapNote(noteAnchorOf(w.original), noteMap); a.valid())
+        copy.original = tuning::PitchId::fromRatio(w.original.ratio(), tuning::AnchorKind::Note, a.value);
+      converted.push_back(copy);
+    }
+  std::sort(converted.begin(), converted.end(), [](const NoteConverted& x, const NoteConverted& y) { return x.note < y.note; });
   NoteClip n = withNotes(c, seqOf(std::move(notes)));
   n.id = ids.clip();
   n.fundamental = std::move(fundamental);
   n.curves = curves.empty() ? nullptr : std::make_shared<const NoteCurveList>(std::move(curves));  // ids ascend
   n.groups = groups.empty() ? nullptr : std::make_shared<const JiGroupList>(std::move(groups));
   n.written = written.empty() ? nullptr : std::make_shared<const NoteWrittenList>(std::move(written));
+  n.converted = converted.empty() ? nullptr : std::make_shared<const NoteConvertedList>(std::move(converted));
   return n;
 }
 

@@ -682,7 +682,7 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
   };
   if (!sel.empty()) {
     // Which identities the selection holds.
-    bool kinds[3] = {false, false, false};
+    bool kinds[4] = {false, false, false, false};  // by PitchKind (VP.1: Key last)
     const doc::Note* single = nullptr;
     for (const doc::Note& n : s_.clip()->notes)
       if (s_.selected(n.id)) {
@@ -690,7 +690,7 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
         single = &n;
       }
     if (sel.size() != 1) single = nullptr;
-    const int nKinds = kinds[0] + kinds[1] + kinds[2];
+    const int nKinds = kinds[0] + kinds[1] + kinds[2] + kinds[3];
     auto conv = [&](const char* label, tuning::PitchKind k) {
       MenuItem m = MenuItem::item(label, guarded([k](RollState& st) { (void)st.convertSelection(k); }));
       m.checked = nKinds == 1 && kinds[static_cast<size_t>(k)];

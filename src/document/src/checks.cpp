@@ -272,6 +272,8 @@ Status checkWrittenPitch(const tuning::PitchId& p) {
     case tuning::PitchKind::Ratio:
       if (p.anchorKind() == tuning::AnchorKind::Reference && p.rawNum() > 0 && p.rawDen() > 0) return ok();
       break;
+    case tuning::PitchKind::Key:  // VP.1: a Midi clip's key is never a written identity
+      break;
   }
   return invalid("a written identity is a degree, cents or a ratio to the reference");
 }
@@ -337,7 +339,40 @@ Status checkJiNotes(const NoteClip& c, std::span<const JiGroup> groups, std::spa
   return ok();
 }
 
+Status checkNoteInMode(const Note& n, NoteClipMode m) {
+  if (pitchFitsMode(n.pitch, m)) return ok();
+  return invalid(m == NoteClipMode::Midi ? "a MIDI clip holds only key notes" : "a key note belongs in a MIDI clip");
+}
+
+Status checkNotesConverted(const NoteConvertedList& l) {
+  for (size_t i = 0; i < l.size(); ++i) {
+    if (!l[i].note.valid()) return invalid("a converted identity without a note");
+    if (i > 0 && !(l[i - 1].note < l[i].note)) return invalid("converted identities must be sorted by note id");
+    if (l[i].original.kind() == tuning::PitchKind::Key || l[i].asKey.kind() != tuning::PitchKind::Key)
+      return invalid("a converted identity maps a tuning identity to a key");
+    Note probe;
+    probe.id = l[i].note;
+    probe.pitch = l[i].original;
+    PQ_DOC_TRY(validateNote(probe));
+    probe.pitch = l[i].asKey;
+    PQ_DOC_TRY(validateNote(probe));
+  }
+  return ok();
+}
+
+Status checkClipMode(const NoteClip& c) {
+  if (c.mode != NoteClipMode::Hz && c.mode != NoteClipMode::Midi) return invalid("unknown clip mode");
+  for (const Note& n : c.notes) PQ_DOC_TRY(checkNoteInMode(n, c.mode));
+  if (c.converted) {
+    if (c.converted->empty()) return invalid("an empty converted-identity list is not stored");
+    if (c.mode != NoteClipMode::Midi) return invalid("only a MIDI clip keeps converted identities");
+    PQ_DOC_TRY(checkNotesConverted(*c.converted));
+  }
+  return ok();
+}
+
 Status checkClipJi(const NoteClip& c) {
+  PQ_DOC_TRY(checkClipMode(c));  // VP.1
   if (c.groups) {
     if (c.groups->empty()) return invalid("an empty JI group list is not stored");
     PQ_DOC_TRY(checkJiGroups(*c.groups));

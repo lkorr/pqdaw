@@ -50,6 +50,10 @@ std::optional<double> resolveHzDouble(const PitchId& pitch, const Tuning& tuning
     case PitchKind::Cents:
       hz = tuning.referenceHz() * std::exp2(pitch.cents() * (1.0 / 1200.0));
       break;
+    case PitchKind::Key:
+      if (!(ctx.keyHz > 0.0)) return std::nullopt;
+      hz = ctx.keyHz * std::exp2(static_cast<double>(pitch.keyOffsetCents()) * (1.0 / 1200.0));
+      break;
   }
   // Must survive the float32 conversion as a finite, positive, normal frequency (also rejects NaN).
   if (!(hz >= static_cast<double>(FLT_MIN) && hz <= static_cast<double>(FLT_MAX))) return std::nullopt;

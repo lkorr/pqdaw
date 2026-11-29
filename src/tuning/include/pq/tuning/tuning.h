@@ -56,9 +56,10 @@ private:
 };
 
 // Values that live outside the note and its tuning. The caller (document/engine) fills in whatever the identity
-// refers to: the resolved Hz of a Ratio's anchor note.
+// refers to: the resolved Hz of a Ratio's anchor note, the Hz of a Key identity's key.
 struct ResolveContext {
   double anchorHz = 0.0;  // for Ratio with AnchorKind::Note
+  double keyHz = 0.0;     // VP.1: for Key, the key's Hz (the track's note input map, pq/document/input_map.h)
 };
 
 // Pitch in Hz as double, or nullopt if it cannot be resolved: a Ratio anchor missing from the context, or a
@@ -69,6 +70,7 @@ struct ResolveContext {
 //            Scale: referenceHz · 2^(Scale::centsOfDegree(equave·size + degree) / 1200)
 //   Ratio    anchorHz · n/d, where anchorHz = referenceHz for AnchorKind::Reference
 //   Cents    referenceHz · 2^(cents/1200)
+//   Key      keyHz · 2^(offsetCents/1200) (nullopt without keyHz)
 // RT-safe: no allocation, no locks, bounded.
 std::optional<double> resolveHzDouble(const PitchId& pitch, const Tuning& tuning, const ResolveContext& ctx) noexcept;
 

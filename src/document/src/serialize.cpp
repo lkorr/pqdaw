@@ -57,6 +57,7 @@ constexpr std::array<std::string_view, 5> kKnobCurveNames = {"default", "linear"
 constexpr std::array<std::string_view, 2> kDeviceKindNames = {"instrument", "audioEffect"};
 constexpr std::array<std::string_view, 2> kTempoCurveNames = {"step", "linear"};
 constexpr std::array<std::string_view, 2> kAnchorNames = {"reference", "note"};
+constexpr std::array<std::string_view, 2> kClipModeNames = {"hz", "midi"};  // VP.1: NoteClipMode
 constexpr std::array<std::string_view, 3> kGlideShapeNames = {"linear", "s", "bezier"};  // GlideShape::Kind
 constexpr std::array<std::string_view, 2> kVibratoUnitNames = {"hz", "beats"};          // NoteVibrato::RateUnit
 constexpr std::array<std::string_view, 7> kWarpNames = {"off",     "rePitch", "beats",     "tones",  // T5.3, T6.1
@@ -1090,6 +1091,10 @@ private:
     assignment(PathSeg(&at, "tuning"), c.tuning);
     w_.key("active");
     w_.boolean(c.active);
+    if (c.mode != NoteClipMode::Hz) {  // VP.1: written only when not the default
+      w_.key("mode");
+      w_.string(at, kClipModeNames[static_cast<size_t>(c.mode)]);
+    }
     if (!c.fundamental.empty()) {  // T3.6-fix1: written only when set, so older files and goldens are unchanged
       const PathSeg fp(&at, "fundamental");
       w_.key("fundamental");
@@ -1121,6 +1126,7 @@ private:
     if (c.groups && !c.groups->empty()) jiGroups(PathSeg(&at, "groups"), *c.groups);
     if (c.written && !c.written->empty()) notesWritten(PathSeg(&at, "written"), *c.written);
     if (c.curves && !c.curves->empty()) noteCurves(PathSeg(&at, "curves"), *c.curves);
+    if (c.converted && !c.converted->empty()) notesConverted(PathSeg(&at, "converted"), *c.converted);  // VP.1
     w_.endObject();
   }
 
@@ -1303,6 +1309,14 @@ private:
         w_.key("cents");
         w_.number(PathSeg(&at, "pitch"), p.cents());
         break;
+      case tuning::PitchKind::Key:  // VP.1: {"key": k, "offset": cents}, offset only when set
+        w_.key("key");
+        w_.integer(p.key());
+        if (p.keyOffsetCents() != 0.0f || std::signbit(p.keyOffsetCents())) {
+          w_.key("offset");
+          w_.number(PathSeg(&at, "offset"), p.keyOffsetCents());
+        }
+        break;
     }
     w_.endObject();
   }
@@ -1367,6 +1381,21 @@ private:
         }
         w_.endArray();
       }
+      w_.endObject();
+    }
+    w_.endArray();
+  }
+  void notesConverted(const PathSeg& at, const NoteConvertedList& list) {
+    w_.key("converted");
+    w_.beginArray(true);
+    for (size_t i = 0; i < list.size(); ++i) {
+      w_.beginObject(false);
+      w_.key("note");
+      w_.integer(list[i].note.value);
+      w_.key("original");
+      pitch(PathSeg(&at, i), list[i].original);
+      w_.key("key");
+      pitch(PathSeg(&at, i), list[i].asKey);
       w_.endObject();
     }
     w_.endArray();
@@ -3178,9 +3207,9 @@ private:
         "active", "notes",   "fundamental",
         "kind",   "sample",  "warp",   "contentStartFrame", "seconds", "sourceBpm", "gainDb", "transpose",
         "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "markers", "warpParams", "take", "noEdgeFade",
-        "groups", "written", "curves"};
+        "groups", "written", "curves", "mode", "converted"};
     enum { kKind = 12, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune, kReverse, kFadeIn, kFadeOut, kXfade,
-           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves };
+           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted };
     size_t jiStart = 0;
     LaneId take;  // T6.1: the slot's provenance (either kind)
     NoteClip note;  // the fields both kinds have are read into it (T5.x-perf-audio: on the stack, not the heap)
@@ -3225,6 +3254,14 @@ private:
           NoteWrittenList list = notesWritten(f);
           checkAt(f, start, detail::checkNotesWritten(list));
           c->written = list.empty() ? nullptr : std::make_shared<const NoteWrittenList>(std::move(list));
+          break;
+        }
+        case kMode: c->mode = static_cast<NoteClipMode>(name(f, kClipModeNames, "clip mode")); break;  // VP.1
+        case kConverted: {  // VP.1
+          const size_t start = r_.pos();
+          NoteConvertedList list = notesConverted(f);
+          checkAt(f, start, detail::checkNotesConverted(list));
+          c->converted = list.empty() ? nullptr : std::make_shared<const NoteConvertedList>(std::move(list));
           break;
         }
         case kCurves: {
@@ -3286,7 +3323,8 @@ private:
       const ClipId id = note.id;
       return ClipSlot{id, std::make_shared<const NoteClip>(std::move(note)), nullptr, take};
     }
-    for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves)})
+    for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves),
+                  static_cast<int>(kMode), static_cast<int>(kConverted)})
       if (m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only note clips have this key");
     m.require({0, 1, 2, 3, 4, 5, 6, 8, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
                kReverse, kFadeIn, kFadeOut, kXfade});
@@ -3457,6 +3495,26 @@ private:
     }
     return list;
   }
+  // VP.1: [{"note": id, "original": {pitch}, "key": {pitch}}].
+  NoteConvertedList notesConverted(const PathSeg& at) {
+    static constexpr std::string_view K[] = {"note", "original", "key"};
+    NoteConvertedList list;
+    r_.beginArray(at);
+    for (size_t i = 0; r_.nextElement(at); ++i) {
+      const PathSeg el(&at, i);
+      NoteConverted w;
+      Members m(r_, el, K);
+      for (int k; (k = m.next()) >= 0;) {
+        const PathSeg f(&el, K[static_cast<size_t>(k)]);
+        if (k == 0) w.note = NoteId{ref(f)};
+        if (k == 1) w.original = pitch(f);
+        if (k == 2) w.asKey = pitch(f);
+      }
+      m.require({0, 1, 2});
+      list.push_back(w);
+    }
+    return list;
+  }
   // [{"note": id, "pitch": {pitch}}].
   NoteWrittenList notesWritten(const PathSeg& at) {
     static constexpr std::string_view K[] = {"note", "pitch"};
@@ -3576,8 +3634,10 @@ private:
   }
 
   tuning::PitchId pitch(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"degree", "equave", "ratio", "anchor", "anchorId", "cents"};
-    enum { kDegree, kEquave, kRatio, kAnchor, kAnchorId, kCents };
+    static constexpr std::string_view K[] = {"degree", "equave", "ratio", "anchor", "anchorId", "cents", "key", "offset"};
+    enum { kDegree, kEquave, kRatio, kAnchor, kAnchorId, kCents, kKey, kOffset };
+    int32_t key = 0;
+    float offset = 0.0f;
     int32_t degree = 0, equave = 0;
     std::optional<tuning::Rational> ratio;
     int anchor = 0;
@@ -3599,11 +3659,13 @@ private:
         case kAnchor: anchor = name(f, kAnchorNames, "anchor"); break;
         case kAnchorId: anchorId = u32(f); break;
         case kCents: cents = r_.readDouble(f); break;
+        case kKey: key = i32(f); break;            // VP.1
+        case kOffset: offset = r_.readFloat(f); break;
       }
     }
-    const int kinds = int(m.has(kDegree)) + int(m.has(kRatio)) + int(m.has(kCents));
+    const int kinds = int(m.has(kDegree)) + int(m.has(kRatio)) + int(m.has(kCents)) + int(m.has(kKey));
     if (kinds != 1)
-      json::fail(at, "a pitch needs exactly one of \"degree\", \"ratio\" and \"cents\"",
+      json::fail(at, "a pitch needs exactly one of \"degree\", \"ratio\", \"cents\" and \"key\"",
                  ErrorCode::InvalidArgument, m.start());
     auto only = [&](int key, bool allowed, const char* owner) {
       if (m.has(key) && !allowed)
@@ -3613,6 +3675,8 @@ private:
     only(kEquave, m.has(kDegree), "degree");
     only(kAnchor, m.has(kRatio), "ratio");
     only(kAnchorId, m.has(kRatio), "ratio");
+    only(kOffset, m.has(kKey), "key");
+    if (m.has(kKey)) return tuning::PitchId::fromKey(key, offset);  // range: validateNote / checkNotesConverted
     if (m.has(kDegree)) return tuning::PitchId::fromDegree(degree, equave);
     if (m.has(kRatio)) return tuning::PitchId::fromRatio(*ratio, static_cast<tuning::AnchorKind>(anchor), anchorId);
     return tuning::PitchId::fromCents(cents);

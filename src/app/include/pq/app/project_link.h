@@ -746,6 +746,7 @@ private:
     const doc::NoteClip* clip = nullptr;
     const void* tuning = nullptr;  // sequenceKey's per-clip definition / node table
     const void* tempo = nullptr;   // the timeline node when the clip's lowering reads the tempo map (H5); else null
+    doc::NoteInput keys;           // VP.1: a MIDI clip's: the track's note input (its keys' pitches); else the default
     friend bool operator==(const SeqClipKey&, const SeqClipKey&) noexcept = default;
   };
   struct SeqCacheEntry {

@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include "edit_common.h"
+#include "pq/document/clip_mode.h"
 #include "pq/document/note_devices.h"
 
 namespace pq::doc::ops {
@@ -88,6 +89,11 @@ EditResult flattenNoteStages(const Project& p, IdSource& ids, TrackId track, std
         nc.pitch = g.curve;
         curves.push_back(std::move(nc));
       }
+    }
+    if (c.mode != NoteClipMode::Hz && !add.empty()) {  // VP.1: a MIDI clip gets keys (anchors resolve on its notes)
+      Result<std::vector<Note>> keyed = notesForClip(p, f->path, c, add);
+      if (!keyed) return std::move(keyed).error();
+      add = std::move(keyed.value());
     }
     if (!add.empty()) b.commands.push_back(AddNotes{ref, std::move(add)});
     if (!curves.empty()) {

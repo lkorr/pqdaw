@@ -16,6 +16,10 @@
 //           Cents (frozen against the track's reference). Any other file plays each key as live input on that track
 //           would (its InputPitchMap: Keys → a Degree, Hz → a frozen Cents); a key the track's .kbm leaves unmapped is
 //           imported at its 12-TET pitch the same way.
+//           VP.1 `asMidiClip`: MIDI clips instead (model.h "MIDI clip mode"): every note keeps its key (a Key identity,
+//           which plays through the track's key map as live input would), an absolute-pitch file's bend / MTS / RPN
+//           tuning becoming the key's offset in cents (so the key plays 2^(cents / 1200) above its mapped pitch: a
+//           12-TET key map in Hz mode gives back the file's exact pitch). No key is unmapped-counted.
 //   Tempo   the file's tempo map and time signatures replace the project's from `at` on, only when the project has no
 //   & sigs  clip (main or take lane: projectHasClips, the Capture MIDI bpm rule). A signature change off a bar line
 //           moves to the next bar line (counted). Signatures the model cannot hold (denominator > 256) are skipped.
@@ -40,6 +44,7 @@ struct ImportMidiOptions {
   Ticks at = 0;                 // where file tick 0 lands (≥ 0)
   TrackId newTracksAfter;       // new tracks follow it (invalid: at the end of the top level)
   std::string name;             // the file's name: new tracks / clips without a Track Name take it
+  bool asMidiClip = false;      // VP.1: import as MIDI clips (keys kept, see "Pitch")
 };
 
 // What the import did and what it could not keep (the status line's).

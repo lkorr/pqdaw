@@ -3575,3 +3575,18 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   differ from a mono path set to the same knob position by float rounding (the app tests compare with max |diff| <
   1e-4 instead of bit for bit where a lane goes through the atom). Q?-FD.10-b's "an automated control's overridden
   lanes keep their override" no longer holds: automation drives All, every lane follows.
+
+## Q320 · 2026-11-29 · VP.1 · What a detuned key becomes when its MIDI clip goes back to Hz (no original)
+- Context: Midi → Hz gives a note without a valid conversion record (drawn, moved or detuned while MIDI) "the map's
+  identity for its key". With Keys input that is a Degree, which cannot hold the key's offset in cents.
+- Options: (a) Degree, dropping the offset (it keeps following the tuning, the detune is lost); (b) Cents frozen at the
+  detuned pitch (the pitch is kept, it no longer follows the tuning); (c) a Degree plus a free-curve constant.
+- Choice: (b) for offset ≠ 0, the Degree for offset 0 (InputPitchMap::keyIdentity). (c) conflates detune with
+  expression (the plan rejected curves for the offset). Reversible: one function.
+
+## Q321 · 2026-11-29 · VP.1 · The conversion as a builder + SetClipMode instead of a ConvertClipMode{clip, to} command
+- Context: the plan names a command ConvertClipMode{clip, to}. Commands are pure data applied to a snapshot; the
+  conversion resolves the clip and builds the key map, and the status line needs the clamp count.
+- Choice: `ops::convertClipMode(p, clip, to, &clamped)` computes it and emits ONE command `SetClipMode{clip, mode,
+  updates, converted}` (mode + keys + records atomically, so the invariant holds at every command). One undo step as
+  planned. Consolidating clips of two modes is refused ("convert one first"), as clips of two tunings already are.

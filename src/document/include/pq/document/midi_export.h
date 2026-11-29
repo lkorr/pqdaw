@@ -22,6 +22,8 @@
 //                      lowest key the tuning's .kbm maps to that degree when it carries one; channel 1. A note between
 //                      degrees takes the nearest one (counted: `snapped`). Round-trips with a Keys import (MF.2) into a
 //                      track of the same tuning (key map Tuning / Consecutive). Keys: pq/document/midi_key.h (SM.1).
+//   VP.1: a MIDI clip's note (a Key identity) is written on its own key in every mode (MPE: with the bend to its
+//   resolved pitch, so a detuned or retuned key still sounds right; 12edo / Degrees: the key alone).
 //   A note whose key falls outside 0 … 127 (or a degree no .kbm key plays) is skipped (`outOfRange`); an unresolvable
 //   pitch (pitch_resolve.h: a missing anchor, a cycle of anchors) is skipped (`unresolved`). A note whose pitch moves
 //   (vibrato, a drawn curve, bends, a JI warp's glide) is written at its start pitch and counted (`curvesDropped`; the

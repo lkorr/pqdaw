@@ -4,6 +4,7 @@
 // computer keyboard and MIDI export (pq/document/midi_export.h, Degrees / 12edo modes).
 //   Degree identity   60 + its absolute degree in its tuning (equave · size + degree), or, when the tuning carries a
 //                     .kbm, the lowest key the .kbm maps to that degree (none: no key);
+//   Key identity      its own key (VP.1: a Midi clip's note; never re-derived from its Hz);
 //   any other pitch   the nearest 12-TET key of its Hz (key 69 = 440 Hz).
 //   Live MIDI input   the raw key (not this function).
 // voice.key carries 0 … 127; anything outside (or no key) is tuning::kNoMidiKey (−1). Not RT code.

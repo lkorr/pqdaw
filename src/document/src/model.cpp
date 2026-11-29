@@ -596,10 +596,12 @@ bool operator==(const AutomationLane& a, const AutomationLane& b) noexcept {
 bool operator==(const NoteClip& a, const NoteClip& b) noexcept {
   return a.id == b.id && a.name == b.name && a.colour == b.colour && a.start == b.start && a.length == b.length &&
          a.contentStart == b.contentStart && a.loop == b.loop && a.signature == b.signature &&
-         a.tuning == b.tuning && a.active == b.active && a.fundamental == b.fundamental && a.notes == b.notes &&
+         a.tuning == b.tuning && a.active == b.active && a.mode == b.mode && a.fundamental == b.fundamental &&
+         a.notes == b.notes &&
          (a.groups == b.groups || std::ranges::equal(jiGroupsOf(a), jiGroupsOf(b))) &&
          (a.written == b.written || std::ranges::equal(notesWrittenOf(a), notesWrittenOf(b))) &&
-         (a.curves == b.curves || std::ranges::equal(noteCurvesOf(a), noteCurvesOf(b)));
+         (a.curves == b.curves || std::ranges::equal(noteCurvesOf(a), noteCurvesOf(b))) &&
+         (a.converted == b.converted || std::ranges::equal(notesConvertedOf(a), notesConvertedOf(b)));
 }
 
 std::span<const JiGroup> jiGroupsOf(const NoteClip& c) noexcept {
@@ -625,6 +627,14 @@ const JiGroup* findJiGroupByAnchor(const NoteClip& c, NoteId anchor) noexcept {
 const NoteWritten* findNoteWritten(const NoteClip& c, NoteId note) noexcept {
   const std::span<const NoteWritten> v = notesWrittenOf(c);
   const auto it = std::lower_bound(v.begin(), v.end(), note, [](const NoteWritten& o, NoteId x) { return o.note < x; });
+  return it != v.end() && it->note == note ? &*it : nullptr;
+}
+std::span<const NoteConverted> notesConvertedOf(const NoteClip& c) noexcept {
+  return c.converted ? std::span<const NoteConverted>(*c.converted) : std::span<const NoteConverted>();
+}
+const NoteConverted* findNoteConverted(const NoteClip& c, NoteId note) noexcept {
+  const std::span<const NoteConverted> v = notesConvertedOf(c);
+  const auto it = std::lower_bound(v.begin(), v.end(), note, [](const NoteConverted& o, NoteId x) { return o.note < x; });
   return it != v.end() && it->note == note ? &*it : nullptr;
 }
 const NoteCurves* findNoteCurves(const NoteClip& c, NoteId note) noexcept {
@@ -657,11 +667,13 @@ NoteClip withNotes(const NoteClip& c, NoteSeq notes) {
   n.signature = c.signature;
   n.tuning = c.tuning;
   n.active = c.active;
+  n.mode = c.mode;
   n.fundamental = c.fundamental;
   n.notes = std::move(notes);
   n.groups = c.groups;
   n.written = c.written;
   n.curves = c.curves;
+  n.converted = c.converted;
   return n;
 }
 

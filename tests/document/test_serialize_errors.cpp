@@ -174,7 +174,7 @@ TEST_CASE("serialize errors: tracks, clips, notes, lanes and references") {
   expectDomError([](json& d) { d["tracks"][0]["clips"][0]["notes"][5]["length"] = 0; },
                  "$.tracks[0].clips[0].notes[5]: note length must be at least one tick");
   expectDomError([](json& d) { d["tracks"][0]["clips"][0]["notes"][5]["pitch"]["cents"] = 1.0; },
-                 "$.tracks[0].clips[0].notes[5].pitch: a pitch needs exactly one of \"degree\", \"ratio\" and \"cents\"");
+                 "$.tracks[0].clips[0].notes[5].pitch: a pitch needs exactly one of \"degree\", \"ratio\", \"cents\" and \"key\"");
   expectDomError([](json& d) { d["tracks"][0]["clips"][0]["notes"][5]["pitch"] = {{"ratio", "0/1"}}; },
                  "$.tracks[0].clips[0].notes[5].pitch.ratio: ratio must be \"n/d\" with positive integers n, d");
   expectDomError([](json& d) { d["tracks"][0]["clips"][0]["notes"][5]["pitch"] = {{"degree", 1}, {"anchor", "note"}}; },

@@ -128,6 +128,7 @@ EditResult captureClip(const Project& p, IdSource& ids, std::span<const Captured
     c.start = cc.start;
     c.length = cc.length;
     c.loop = ClipLoop{cc.loop, 0, cc.length};
+    c.mode = cc.mode;
     c.notes = std::move(*seq);
     (*te)->clearRange(cc.start, cc.start + cc.length, ids);
     (*te)->add(ClipSlot{c.id, std::make_shared<const NoteClip>(std::move(c)), nullptr});
@@ -353,12 +354,15 @@ EditResult consolidateClips(const Project& p, IdSource& ids, std::span<const Cli
     for (const ClipSlot& s : g.track->clips)
       if (s.clip->start >= g.start && clipEnd(*s.clip) <= g.end) merge.push_back(s.clip.get());
     const NoteClip& first = *merge.front();
-    for (const NoteClip* c : merge)
+    for (const NoteClip* c : merge) {
       if (!(c->tuning == first.tuning)) return invalid("the clips use different tunings");
+      if (c->mode != first.mode) return invalid("the clips are in different modes (Hz and MIDI): convert one first");
+    }
     std::vector<Note> notes;
     NoteCurveList curves;
     JiGroupList jiGroups;     // T7.13
     NoteWrittenList written;
+    NoteConvertedList converted;  // VP.1
     const std::optional<TrackPath> path = findTrack(p, g.track->id);
     for (const NoteClip* clip : merge) {
       bool anchored = false;  // a note of the clip is anchored to another note
@@ -409,6 +413,10 @@ EditResult consolidateClips(const Project& p, IdSource& ids, std::span<const Cli
             }
           if (c->written)
             if (const NoteWritten* w = findNoteWritten(*c, it->id)) written.push_back(NoteWritten{m.id, w->written});
+          // VP.1: its conversion record (an original anchored to a note names the source note; Midi -> Hz restores it
+          // only while that note is in the merged clip, else the key's identity).
+          if (c->converted)
+            if (const NoteConverted* w = findNoteConverted(*c, it->id)) converted.push_back(NoteConverted{m.id, w->original, w->asKey});
           if (c->groups) pass.push_back(it->id);
           notes.push_back(m);
         }
@@ -445,6 +453,8 @@ EditResult consolidateClips(const Project& p, IdSource& ids, std::span<const Cli
     c.curves = curves.empty() ? nullptr : std::make_shared<const NoteCurveList>(std::move(curves));
     c.groups = jiGroups.empty() ? nullptr : std::make_shared<const JiGroupList>(std::move(jiGroups));
     c.written = written.empty() ? nullptr : std::make_shared<const NoteWrittenList>(std::move(written));
+    std::sort(converted.begin(), converted.end(), [](const NoteConverted& a, const NoteConverted& b) { return a.note < b.note; });
+    c.converted = converted.empty() ? nullptr : std::make_shared<const NoteConvertedList>(std::move(converted));
     pruneCurves(c);
     pruneJi(c);
     c.id = ids.clip();
