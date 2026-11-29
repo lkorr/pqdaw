@@ -425,7 +425,18 @@ TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay ke
   for (size_t i = 4; i < 8; ++i) CHECK(findDevice(d.doc(), u0.roles.lane[i]).device == nullptr);
   for (size_t i = 0; i < 8; ++i) CHECK(has(lane[i]) == (i < 4));
   CHECK(has(intoUnpack));
-  CHECK(e.devices.empty());  // nothing new: four channel blocks fewer
+  // Nothing new in the Unpack: four channel blocks fewer. FD.9: N is the cable's — the Lanes that feeds it follows
+  // in the same step (its inside rebuilt: those are the edit's new blocks).
+  auto inside = [&](const ops::Edit& edit, DeviceId group) {
+    size_t n = 0;
+    for (const DeviceId x : edit.devices) n += d.dev(x).group == group ? 1u : 0u;
+    return n;
+  };
+  CHECK(inside(e, un) == 0);
+  CHECK(inside(e, fan) == e.devices.size());
+  CHECK(d.info(fan).lanes == 4);
+  CHECK(laneCableModules(d.doc(), un) == laneCableModules(d.doc(), fan));
+  CHECK(laneCableModules(d.doc(), un).size() == 2);
   CHECK(d.dev(un).setting(kLaneCountSetting)->value == 4.0);
   uint32_t jacks = 0;
   for (const PanelElement& x : d.dev(un).panel->elements) jacks += x.kind == "jack" && x.id >= kLaneJackBase ? 1u : 0u;
@@ -440,7 +451,8 @@ TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay ke
   const LaneModuleInfo u2 = d.info(un);
   REQUIRE(u2.roles.lane.size() == 16);
   for (size_t i = 0; i < 4; ++i) CHECK(u2.roles.lane[i] == u0.roles.lane[i]);
-  CHECK(grow.devices.size() == 12);
+  CHECK(inside(grow, un) == 12);
+  CHECK(d.info(fan).lanes == 16);
   for (size_t i = 0; i < 4; ++i) CHECK(has(lane[i]));
   CHECK(d.dev(u2.roles.lane[0]).setting("index") == nullptr);  // (channel 0: the block's default)
   for (size_t i = 1; i < 16; ++i) {
@@ -552,7 +564,7 @@ TEST_CASE("FD.2 laneRefusal: the compiler's width errors in the document's words
         "4 lanes into a mono input: merge the lanes first (Merge), or take one lane (Unpack)");
   CHECK(laneRefusal("width mismatch: ch(4) into ch(8) input 'x' of 'd3'") == "4 lanes into a module set to 8 lanes: set its lane count to 4");
   CHECK(laneRefusal("width mismatch: stereo into ch(8) input 'x' of 'd3'") ==
-        "A stereo signal into a module set to 8 lanes: fan the signal out first (Lanes), or set its lane count to 2");
+        "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2");
   CHECK(laneRefusal("width mismatch: ch(8) and stereo meet at (atom add, #4) (only mono broadcasts)") ==
         "8 lanes and a stereo signal meet here: only a mono signal joins a lane cable (fan the other out with Lanes, or merge the lanes first)");
   CHECK(laneRefusal("width mismatch: stereo and ch(16) meet at (atom add, #4)").starts_with("16 lanes and a stereo signal meet here"));

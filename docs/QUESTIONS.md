@@ -3130,6 +3130,8 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options for those: (1) a "stereo only" setting on those three modules (document change, their fixtures re-recorded);
   (2) build their detectors per lane (Limiter: max over all lanes); (3) leave. Choice: 3 for now — nothing in FD.3 – FD.6
   puts them on a lane cable; (1) is a two-line change in `LaneWidths::bound` when wanted.
+- FD.9 (2026-11-28): a module set to N on a plain stereo cable — the refusal names the remedy and marks the module's
+  input, and the module's menu has Wrap in Lanes / Merge (Q?-FD.9-b); N is set per cable (Q?-FD.9-a).
 
 ## Q?-FD.2-c · 2026-11-28 · FD.2 · graph: a bound param takes any width; two widths at an atom are blamed
 - Context: `infer.cpp` bound a callee `param` connected at a call to mono (why the lowering took channel 0), so no
@@ -3360,3 +3362,56 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   very long Decay — 60 s of full-scale noise at Decay 30 s peaks at 8 … 10 × full scale at the output, bounded) and the
   wet signal is × 4 after Merge (steady noise: Room −5 dB, Hall +2 dB, Plate +4 dB against the dry signal). The wet level therefore grows with Decay (more energy in the tank); a
   Decay-compensated wet gain (÷ √(energy gain)) is the alternative if the knob should not change loudness.
+
+## Q?-FD.9-a · 2026-11-28 · FD.9 · N belongs to the cable: one chip sets every module on the lane cable
+- Context: the user's report ("a feedback loop with a delay into the matrix does nothing when N is anything but 2").
+  Reproduced through the document and the link: with every module of the cable at one N the loop plays at every N and
+  stage count (g² per round trip; sub-blocked == per sample == JIT). It "does nothing" exactly when the Matrix's N is
+  not its cable's: its input cable is refused (cut) and only the dry signal plays — (a) a plain stereo cable into a
+  Matrix of 4 / 8 / 16 (what the user had: no Lanes / Merge at all; the Matrix is placed at 8), (b) Lanes 8 with the
+  Matrix's chip clicked to 4 or 16. Going back to the matching N restores the loop (cut set, z⁻¹): no engine bug.
+- Options for (b): (1) leave N per module and rely on the refusal; (2) one click sets the whole cable.
+- Choice: 2. `laneCableModules` finds the modules with an N on the same lane cable from the circuit alone (not from the
+  widths: two counts on one cable is the case to find) — forward from the lane outputs of Lanes / Pack / Matrix /
+  Spread through whatever passes a width on, to the lane inputs of Merge / Unpack / Matrix, cables that meet at a block
+  united (a loop's feedback, a Spread into a Tap's Time); a mono or stereo signal that joins (an LFO) joins nothing.
+  `ops::setLaneCount` sets them all in one undo step. The only per-type knowledge is which side of each of the six
+  modules carries its N (at N = 2 a Lanes and a Merge are the same circuit, so it cannot be derived).
+- Not covered: an Unpack / Pack on the cable follows too (its jacks past the new N go with their cables: one undo
+  brings them back). A Reverb's N stays its own (its lane cables are inside it; a chip clicked on a module INSIDE an
+  opened Reverb sets the modules of that inner cable but not the Reverb's own setting or its per-lane constants — as
+  before FD.9 for a single module). Lane masks need nothing (bits past N are ignored and come back).
+
+## Q?-FD.9-b · 2026-11-28 · FD.9 · A module set to N lanes on a plain stereo cable: visible refusal + an explicit wrap, no silent fan-out
+- Context: case (a) above. Before: the cable into the Matrix turned red and said "A stereo signal into a module set to
+  8 lanes: fan the signal out first (Lanes), or set its lane count to 2" in its hover readout; nothing on the module.
+- Options: (1) AUTO-FAN-OUT: the lowering reads a stereo cable into a lane module as "Lanes(N) here" and a lane cable
+  into a mixer / stereo input as "Merge here" — it just plays; but the circuit then does things no block shows (which
+  lane gets L, the 1/√(N/2) at the merge, where the loop's lanes end), a Delay Tap in the loop silently becomes N delay
+  lines, and a real mistake (a forgotten Merge) no longer shows. (2) VISIBLE REFUSAL only. (3) refusal + a ONE-CLICK,
+  explicit "Wrap in Lanes / Merge" on the module's menu that inserts the real blocks.
+- Choice: 3. Refusal: the reason now names the remedy ("… add a Lanes module before it and a Merge after it (its menu:
+  Wrap in Lanes / Merge), or set its lane count to 2"), and the input a cut cable ends on gets a "!" tag in the error
+  colour (any cut cable, any block; from the middle zoom level; the reason on hover of the pin and of the block, closed
+  or open). Wrap (`ops::wrapInLanes`, from `laneCableEdges`): a Lanes(N) on every cable that brings a STEREO signal
+  into the module's lane cable — into the module, or into the loop it sits in — and a Merge(N) on every cable from that
+  lane cable into a mixer, a stock device or a fixed-width engine; one per source port, placed in the group the cable
+  runs in; one undo step; offered only while there is something to wrap. Mono signals and cables into controls are left
+  (they join lanes as they are).
+- Open: the new blocks land where the layout puts free blocks (not ON the cable they split); a lane cable into a group
+  that declares a stereo input (Compressor, Limiter) is not given a Merge by the wrap (still refused with "merge the
+  lanes first"). (1) stays possible later as a property of the cable; ask if the wrap is not enough.
+
+## Q?-FD.9-c · 2026-11-28 · FD.9 · Groups open only from their menu; what still closes one
+- Context: the user kept opening every meta module of a track at once. Cause: `expandBand` — a double-click on a
+  band's EMPTY space (a near miss beside a module is enough), the band menu's Open Band, and every "Open in Circuit
+  View" (the Device view's title double-click and menu, Ctrl+Alt+C, a block's menu) opened ALL closed groups of the
+  band and closed them again on the next fit. Nothing else opened a group (no key, no zoom level, no click on a module).
+- Choice: the opened-band mechanism is deleted (`expandBand`, `openBand`, `closeBand`, `bandExpanded_`, the band's name
+  pill, the menu item). A double-click on a band's empty space and Open in Circuit View only FRAME (the band / the
+  device). Open Group / Close Group in the block's menu are the only way to change a group's state — plus, kept, a
+  double-click on an OPEN group's title strip, which closes it: the strip is the 20-unit bar above everything inside
+  the group, nothing inside is edited by double-clicking there, and closing never loses anything (Options: remove it
+  too; kept because it cannot be hit while working inside, and reopening is one menu click).
+- Unchanged: a group made by Group (Ctrl+G) and any group without a panel starts open (it has no face to show);
+  `setDeviceExpanded` remains for scenes and tests (no gesture calls it).
