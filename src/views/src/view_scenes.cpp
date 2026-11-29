@@ -2445,7 +2445,7 @@ Status setupProjectPatchZoom(Shell& shell) {
   shell.tree().layoutNow();
   const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
   if (keys == nullptr) return Error{ErrorCode::NotFound, "project-patch-zoom: no Keys track", {}};
-  v->openBand(keys->id, false);
+  v->focusBand(keys->id, false);
   shell.tree().layoutNow();
   return Ok{};
 }

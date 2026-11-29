@@ -777,13 +777,10 @@ TEST_CASE("project patch (TX.mixer-look): the mixer is its band's top-right bloc
   v.nudge(sat.value, 400.0f, 0.0f);
   checkMixersTopRight(u.pp());
   v.resetLayout();
-  // Opened (the band's devices to their atoms), still its top right.
-  v.openBand(keys, false);
+  // Framed on its band (FD.9: framing opens nothing), still its top right.
+  v.focusBand(keys, false);
   u.d.tree().layoutNow();
   checkMixersTopRight(u.pp());
-  v.closeBand();
-  u.d.tree().layoutNow();
-  REQUIRE_FALSE(v.openedBand().valid());
 
   // The drag (window → canvas): a press on the face's frame (not a control), moved, released in its band.
   u.zoomTo("Keys");
@@ -831,11 +828,9 @@ TEST_CASE("project patch (TX.mixer-look): the mixer is its band's top-right bloc
   v.setShown(true, false);
   u.d.tree().layoutNow();
   placedStill();
-  v.openBand(keys, false);
+  v.focusBand(keys, false);
   u.d.tree().layoutNow();
   placedStill();
-  v.closeBand();
-  u.d.tree().layoutNow();
   // Saved and loaded with the project ("mixerX" / "mixerY" on the track's entry), laid out where it was put.
   auto text = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
   REQUIRE(text.ok());
@@ -1405,7 +1400,6 @@ TEST_CASE("project patch: semantic zoom — the whole project, one band, a devic
   u.choose(*m, "Open in Circuit View");
   u.d.advance(0.5);
   CHECK(v.focusedDevice() == sat);
-  CHECK(v.openedBand() == u.track("Keys").id);
   CHECK(u.shell->overlay().childCount() == 0);
   // (GU.11: no device-level circuit editor: a module opens in place as a group.)
   CHECK(u.editor() == nullptr);
@@ -1417,7 +1411,6 @@ TEST_CASE("project patch: semantic zoom — the whole project, one band, a devic
   const Band& pad = v.patch().bands[v.patch().bandOf(u.track("Pad").id)];
   u.d.doubleClick(u.dev(pad.x1 - 6.0f, pad.y + pad.h - 4.0f));
   u.d.advance(0.5);
-  CHECK(v.openedBand() == u.track("Pad").id);
   {
     const Band& opened = v.patch().bands[v.patch().bandOf(u.track("Pad").id)];
     const Vec2 a = u.dev(opened.x0, opened.y), b = u.dev(opened.x1, opened.y + opened.h);
@@ -1782,7 +1775,6 @@ TEST_CASE("one circuit: from a device's opened band, zooming out alone reaches e
   ProjectPatchView& v = u.view();
   CHECK(v.shown());
   CHECK(v.focusedDevice() == sat);
-  CHECK(v.openedBand() == u.track("Keys").id);
   // Ctrl+wheel out at the canvas centre (on the device, not on a lane window) until the zoom stops changing; no pan.
   const IRect cr = v.canvas().rect();
   const Vec2 c{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f};
@@ -1805,8 +1797,8 @@ TEST_CASE("one circuit: from a device's opened band, zooming out alone reaches e
   REQUIRE(pp.master != kNone);
   const Node& out = pp.nodes[pp.bands[pp.master].output];
   CHECK((out.x >= w0.x && out.x + out.w <= w1.x));
-  // The opened band stays open while zooming out (the focus too): the circuit is one continuous view.
-  CHECK(v.openedBand() == u.track("Keys").id);
+  // The focus stays while zooming out: the circuit is one continuous view.
+  CHECK(v.focusedDevice() == sat);
 }
 
 TEST_CASE("lanes (TL.1): every band ends in its lane, over one x range, showing its clips over the shared time window") {
@@ -3712,10 +3704,8 @@ TEST_CASE("KB.1: with the computer keyboard on, every note key plays whichever m
   // The circuit editor (a band opened in place): F would go back to the project.
   REQUIRE(v.openCircuit(keys, u.onPath("Keys", 0), false));
   u.d.advance(0.5);
-  REQUIRE(v.openedBand() == keys);
   const circuit::CircuitCanvas::View inBand = v.canvas().view();
   playAll("circuit editor", &v.canvas());
-  CHECK(v.openedBand() == keys);
   CHECK(v.canvas().view() == inBand);
   v.setShown(false, false);
   u.d.tree().layoutNow();

@@ -599,10 +599,9 @@ void ProjectPatchView::rebuild() {
   // GU.11: only a group has an inside (it opens as its capsule: closedGroups_); no block expands to a scene of its own.
   std::vector<ExpandedSize> sizes;
   std::vector<InnerScene> inner;
-  // A group gone from the document keeps its open / closed state here (bandExpanded_, closedGroups_): ids are never
+  // A group gone from the document keeps its open / closed state here (closedGroups_): ids are never
   // reused, and an undo brings it back with the same id, as the user left it (not opened: it is not new to seenGroups_).
   if (!sameDoc) {
-    if (openBand_.valid() && doc::findTrackPtr(*snap, openBand_) == nullptr) openBand_ = {};
     if (focus_.valid() && doc::findDevice(*snap, focus_).device == nullptr) focus_ = {};
   }
   LayoutOptions opt;
@@ -787,8 +786,6 @@ void ProjectPatchView::rebuild() {
 void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   if (e.kind == doc::StoreEventKind::Reset) {
     expandedMixers_.clear();
-    bandExpanded_.clear();
-    openBand_ = {};
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();
@@ -896,7 +893,7 @@ void ProjectPatchView::fitAll(bool animate) {
     if (canvas_->scene()) fitEmbedded();
     return;
   }
-  closeBand();  // T5.x-circuit-chain: the whole project again (an opened band's devices close)
+  focus_ = {};  // (FD.9: the groups stay as the user left them)
   sync();
   if (!canvas_->scene()) return;
   const circuit::CircuitScene& s = *canvas_->scene();
@@ -917,42 +914,6 @@ void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
   else canvas_->setView(v);
 }
 
-void ProjectPatchView::openBand(doc::TrackId track, bool animate) {
-  sync();
-  if (doc::findTrackPtr(*ctx_.doc(), track) == nullptr) return;
-  expandBand(track);
-  focusBand(track, animate);
-}
-
-void ProjectPatchView::expandBand(doc::TrackId track) {
-  const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track);
-  if (t == nullptr) return;
-  if (openBand_ != track) closeBand();
-  openBand_ = track;
-  // GU.11: the band's closed groups (its modules, its instrument group) open as their capsules.
-  bool opened = false;
-  for (const doc::DevicePtr& d : t->devices)
-    if (doc::isGroupDevice(*d) && !d->group.valid() && !groupOpen(d->id)) {
-      std::erase(closedGroups_, d->id);
-      bandExpanded_.push_back(d->id);
-      opened = true;
-    }
-  if (opened) stale_ = true;
-  sync();
-}
-
-void ProjectPatchView::closeBand() {
-  focus_ = {};
-  if (!openBand_.valid() && bandExpanded_.empty()) return;
-  openBand_ = {};
-  if (bandExpanded_.empty()) return;
-  for (const doc::DeviceId g : bandExpanded_)
-    if (groupOpen(g)) closedGroups_.push_back(g);
-  bandExpanded_.clear();
-  stale_ = true;
-  if (shown()) sync();
-}
-
 void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
   // GU.11 (docs/plans/GU.md "One hierarchy"): opening a block that has an inside is opening a group; a leaf (a native
   // engine, an atom or value block) has none.
@@ -964,7 +925,6 @@ void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
   }
   if (on == groupOpen(device)) return;
   setGroupOpen(device, on);
-  if (!on) std::erase(bandExpanded_, device);
   stale_ = true;
   sync();
   // Zoomed onto the opened device (semantic zoom: band → atoms); closing goes back to its band.
@@ -1039,13 +999,12 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
   }
   sync();
   viewAnim_.active = false;
-  expandBand(track);
   focus_ = device.valid() ? device : doc::DeviceId{};
   if (focus_.valid()) frameDevice(focus_, animate);
   else focusBand(track, animate);
   canvas_->markDirty();
   if (tree()) tree()->setFocus(canvas_);
-  ctx_.setStatus("Double-click inside a device to edit its circuit; Ctrl+wheel out (or F) for the whole project");
+  ctx_.setStatus("Right-click a module and choose Open Group to see inside it; Ctrl+wheel out (or F) for the whole project");
   return true;
 }
 
@@ -2505,7 +2464,6 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
   items.push_back(std::move(freeSub));
   items.push_back(ui::MenuItem::sep());
   const doc::TrackId track = b.track;
-  items.push_back(ui::MenuItem::item("Open Band", [this, track] { openBand(track); }));  // T5.x-circuit-chain
   items.push_back(ui::MenuItem::item("Zoom to Band", [this, track] { focusBand(track); }));
   items.push_back(ui::MenuItem::item("Zoom to Project", [this] { fitAll(); }, "F"));
   // TL.1: a band's circuit folded to its title strip and its lane (all of them: the view reads as the arrangement).

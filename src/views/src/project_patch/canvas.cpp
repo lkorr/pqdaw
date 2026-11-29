@@ -96,23 +96,6 @@ const Port* wireTarget(const Node& n, uint32_t i) noexcept {
   return &n.inputs[i];
 }
 
-// T5.x-circuit-chain: the opened band's name pill (device px; empty when none is drawn: no opened band, or its title
-// strip is tall enough to hold the name). Drawn over its opened devices; their frames' title pills start right of it.
-Rect openedBandPill(const ProjectCanvas& c, const ProjectPatchView& v, const ui::PaintContext& ctx) {
-  const ProjectPatch& pp = v.patch();
-  const uint32_t ob = v.openedBand().valid() ? pp.bandOf(v.openedBand()) : kNone;
-  if (ob == kNone || ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return {};
-  const ui::FontId font = ctx.res.uiFonts->small;
-  const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
-  if (metrics::kTitle * c.deviceScale() >= px + 2.0f) return {};
-  const float us = ctx.scale.factor;
-  const Band& b = pp.bands[ob];
-  const Rect r = snapRect(c.deviceRect(b.x0, b.y, b.x1 - b.x0, b.h));
-  const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us), bar = std::max(2.0f, std::round(3.0f * us));
-  const float w = static_cast<float>(ctx.res.text->shape(font, b.name).advance) + 2.0f * pad + bar;
-  return {r.x0 + bar + 1.0f, r.y0 + 1.0f, r.x0 + bar + 1.0f + w, r.y0 + 1.0f + lh};
-}
-
 }  // namespace
 
 ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canvas"), view_(view) {
@@ -433,9 +416,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         }
       } else if (r.x1 - r.x0 >= 28.0f * us) {  // zoomed out: the name in a pill at the frame's corner
         const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us);
-        float x0 = r.x0 + bar + 1.0f;
-        if (const Rect bp = openedBandPill(*this, view_, ctx); bp.x1 > bp.x0 && bp.y1 > r.y0 && bp.y0 < r.y0 + lh && bp.x1 > x0 && bp.x0 < r.x1)
-          x0 = bp.x1 + std::round(4.0f * us);  // right of the band's name
+        const float x0 = r.x0 + bar + 1.0f;
         const ui::TextRun run = ctx.res.text->shapeTruncated(font, n.title, static_cast<int32_t>(r.x1 - x0 - 2.0f * pad - 4.0f));
         const Rect pb{x0, r.y0 + 1.0f, x0 + static_cast<float>(run.advance) + 2.0f * pad, r.y0 + 1.0f + lh};
         dl.addRoundedRectFilled(pb, 2.0f * us, ui::withAlpha(th.surface.sunken, 230));
@@ -582,19 +563,6 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   }
   (void)ps;
   const bool text = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && level == Lod::Near;
-  // The opened band's name over its opened devices when its strip is too thin to show it under them (zoomed out).
-  if (const Rect pb = openedBandPill(*this, view_, ctx); !liftPass && pb.x1 > pb.x0 && overlaps(pb, clip)) {
-    const Band& b = pp.bands[pp.bandOf(view_.openedBand())];
-    const ui::FontId font = ctx.res.uiFonts->small;
-    const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
-    const float pad = std::round(3.0f * us), bar = std::max(2.0f, std::round(3.0f * us));
-    dl.addRoundedRectFilled(pb, 2.0f * us, ui::withAlpha(th.surface.sunken, 235));
-    dl.addRectFilled({pb.x0, pb.y0, pb.x0 + bar, pb.y1}, ui::hex(b.colour));
-    ui::TextSystem::drawRun(dl, ctx.res.text->shape(font, b.name),
-                            {pb.x0 + bar + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(pb.y0), static_cast<int32_t>(pb.y1 - pb.y0), static_cast<uint32_t>(px)))},
-                            th.circuit.symbolText);
-  }
-
   paintFocus(ctx, *this, view_);
   if (level != Lod::Far) {
     for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
@@ -1250,7 +1218,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         }
         if (node == kNone) {
           if (v.embedded()) v.fitAll();  // TX.groups / TX.free-rack: an embedded canvas has no band to open
-          else if (const uint32_t b = bandAt(e.pos); b != kNone) v.openBand(pp.bands[b].track);  // T5.x-circuit-chain
+          else if (const uint32_t b = bandAt(e.pos); b != kNone) v.focusBand(pp.bands[b].track);  // FD.9: framed, nothing opens
           else v.fitAll();
           return true;
         }
