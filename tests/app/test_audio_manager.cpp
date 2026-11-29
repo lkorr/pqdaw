@@ -725,6 +725,46 @@ TEST_CASE("audio output: the test tone is RT-safe, clamped to -12 dBFS and phase
   CHECK(peakOf(5) == 0.0f);
 }
 
+TEST_CASE("MT.1 output: the stream start makes the engine's worker pool of the configured size; a reconfigure (device "
+          "restart) replaces it; closing the device frees it") {
+  FakeHardware hw;
+  hw.manual = true;
+  auto link = makeLink(48000.0, 0.0f);
+  OutputConfig c;
+  c.bufferFrames = 256;
+  c.audioThreads = 3;
+  AudioOutput out(link->engine(), c, hw.factory());
+  auto waitRunning = [&](uint64_t after) {
+    const auto end = clock_t_::now() + std::chrono::seconds(10);
+    while (!(out.status().state == OutputStatus::State::Running && out.status().revision > after) && clock_t_::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    REQUIRE(out.status().state == OutputStatus::State::Running);
+    std::lock_guard lock(hw.m);
+    REQUIRE(hw.current != nullptr);
+    return hw.current;
+  };
+  FakeDevice* dev = waitRunning(0);
+  REQUIRE(link->engine().workers() != nullptr);
+  CHECK(link->engine().workers()->threads() == 3);
+  CHECK(link->engine().workers()->config().realtime);
+  CHECK(throughPreroll(out, [&] { dev->null().processBlock(); }) > 0);
+  for (int b = 0; b < 20; ++b) CHECK(alloc_trap::countRtViolations([&] { dev->null().processBlock(); }) == 0);
+  for (const uint32_t threads : {1u, 2u, 0u}) {  // 0: Auto
+    CAPTURE(threads);
+    c.audioThreads = threads;
+    const uint64_t rev = out.status().revision;
+    out.reconfigure(c);
+    dev = waitRunning(rev);
+    const uint32_t want = engine::AudioWorkers::resolveThreads(threads);
+    if (want == 1) CHECK(link->engine().workers() == nullptr);  // one thread: no pool at all
+    else REQUIRE((link->engine().workers() != nullptr && link->engine().workers()->threads() == want));
+    CHECK(throughPreroll(out, [&] { dev->null().processBlock(); }) > 0);
+    for (int b = 0; b < 20; ++b) CHECK(alloc_trap::countRtViolations([&] { dev->null().processBlock(); }) == 0);
+  }
+  out.close();
+  CHECK(link->engine().workers() == nullptr);
+}
+
 TEST_CASE("manager: the stream keeps running while the app is in the foreground; it suspends only after the "
           "background idle (the CPU meter then reads 0); the foreground restarts it") {
   FakeHardware hw;

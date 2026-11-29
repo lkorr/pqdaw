@@ -3504,3 +3504,20 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Options: (A) TIME_CRITICAL, no MMCSS; (B) MMCSS Pro Audio for workers; (C) A by default, B behind a setting.
 - Choice: A for MT.1 (most reversible, measured fine under load); MT.1 re-measures inside the app (the ASIO driver's
   thread is MMCSS'd) beside a real compile before settling it.
+
+## Q?-MT.1-a · 2026-11-29 · MT.1 · Threshold, spin window and wake: chosen before MT.0's numbers
+- Context: MT.0 (measuring dispatch / wake latencies) runs beside MT.1; MT.1 needed values to ship.
+- Options: wait for MT.0; or pick by MT.1's own bench (pq_bench_mt `mt/dispatch`) and keep them one constant each.
+- Choice: `ProjectConfig::parallelMinMicros` = 20 µs of measured work outside the critical path (hysteresis ½),
+  `AudioWorkers::kDefaultSpinMicros` = 40 (a worker spins only when the next block is due within it, else parks at once),
+  `WaitOnAddress` / one `WakeByAddressAll` per parallel block, Auto = physical cores − 2. Retune from MT.0's
+  docs/reviews/MT-measure.md: each is a single constant (`Config` fields for tests and the bench).
+
+## Q?-MT.1-b · 2026-11-29 · MT.1 · Note events are gathered by one task, not per unit
+- Context: `Engine::onSlot` (the event source of every slot) shares the audition list, `LiveInput`'s pending notes, the
+  note-stage retire ring (SPSC) and `stagesBusy_` across slots, so slots cannot run on different threads at once.
+- Options: make each per slot (an audition list per slot, a retire ring per slot or MPSC, `LiveInput::emit` that reads
+  only its slot's entries) and gather in each unit's task; or one events task (task 0) before every voice unit.
+- Choice: one events task (reversible: the graph takes per-slot event tasks as another task kind). Its cost is in the
+  graph like any task (effect units run beside it). Revisit when an arpeggiator-heavy project shows it on the critical
+  path (MT.2).

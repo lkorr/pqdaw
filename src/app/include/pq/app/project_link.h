@@ -297,6 +297,10 @@ struct LinkConfig {
   engine::UnitBackend jitBackend;
   // PF.4: the background compiler's worker threads (0: engine::defaultCompileThreads(), min(6, cores − 2)).
   uint32_t jitThreads = 0;
+  // MT.1: offline renders' worker pool (engine::EngineConfig::offlineWorkers: threads 0 = every logical core, 1 = the
+  // render thread alone; tests: the determinism oracle's chaos) and the engine's parallel threshold (µs).
+  engine::AudioWorkers::Config offlineWorkers{.threads = 0, .realtime = false};
+  uint32_t parallelMinMicros = 20;
   // Test hook (the "simulated slow compile"): called on a JIT worker before each compile; may block.
   void (*jitBeforeCompile)(void* user) = nullptr;
   void* jitUser = nullptr;

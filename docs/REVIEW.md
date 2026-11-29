@@ -2728,3 +2728,9 @@ Per display (how it was drawn → what was wrong → what changed):
   own values. Golden `lane-tabs-dots`. Look at: is the outline visible enough on the dark plate? is the pip readable?
 - Menus / switches that change what the module does (EQ band Type, Stages) stay one value for all lanes; editing one
   with a lane selected changes All and says so in the status line. Automation drives All only.
+
+## 2026-11-29 · MT.1 · Preferences → Audio → Audio Threads (👁)
+- A new row under Latency: **Audio Threads** — "Auto (N)" (N = physical cores − 2, 6 on this machine), then 1 … every
+  logical core. Choosing one restarts the device with that many audio threads (the engine's units of a block run on
+  them; 1 = everything on the driver's thread, as before). Goldens `audio-prefs`, `audio-prefs-wasapi` moved by the row.
+- Look at: is "Audio Threads" findable under Latency, or would it read better in its own "Performance" section?

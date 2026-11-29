@@ -68,6 +68,10 @@ AudioOutput::~AudioOutput() {
   }
   cv_.notify_all();
   if (control_.joinable()) control_.join();
+  if (workers_) {  // MT.1 (the device is closed: nothing runs the engine)
+    engine_.load()->setWorkers(nullptr);
+    workers_.reset();
+  }
 }
 
 // ---- Requests (any thread) --------------------------------------------------------------------------------------
@@ -694,6 +698,10 @@ void AudioOutput::closeDevice() {
   }
   streamRunning_.store(false, std::memory_order_relaxed);
   running_.store(false, std::memory_order_release);
+  if (workers_) {  // MT.1: the pool goes with the device (a reopen makes one with the configured thread count)
+    engine_.load()->setWorkers(nullptr);
+    workers_.reset();
+  }
   d->close();
   devStats_.store(nullptr, std::memory_order_relaxed);
 }
@@ -701,6 +709,18 @@ void AudioOutput::closeDevice() {
 bool AudioOutput::startStream(bool notifyUi) {
   if (!device_ || streamRunning_.load(std::memory_order_relaxed)) return streamRunning_.load(std::memory_order_relaxed);
   engine::Engine& eng = *engine_.load();
+  // MT.1: the engine's worker pool, made before the stream starts (the audio thread is not running yet).
+  if (const uint32_t threads = engine::AudioWorkers::resolveThreads(config_.audioThreads);
+      !workers_ || workers_->threads() != threads) {
+    eng.setWorkers(nullptr);
+    workers_.reset();
+    engine::AudioWorkers::Config wc;
+    wc.threads = threads;
+    wc.realtime = true;
+    if (threads > 1)
+      if (auto w = engine::AudioWorkers::create(wc); w.ok()) workers_ = std::move(w.value());
+  }
+  eng.setWorkers(workers_.get());
   if (fallback_) {  // the null device has no driver to settle
     fade_.store(kFadeNone, std::memory_order_relaxed);
     eng.audioOnline();

@@ -83,6 +83,7 @@ OutputConfig AudioDeviceManager::outputConfigFor(const views::AudioSettings& s, 
   c.inputDevice = asio ? std::string() : s.inputDevice;
   c.inputChannels = asio || !s.inputDevice.empty() ? inputs : 0;
   c.outputChannels = std::max(s.outputChannels, 1u);
+  c.audioThreads = s.audioThreads;  // MT.1
   return c;
 }
 
@@ -397,5 +398,10 @@ double AudioDeviceManager::cpuLoad() {
 void AudioDeviceManager::setTestTone(bool on, float levelDb, float hz) { output_->setTestTone(on, levelDb, hz); }
 
 bool AudioDeviceManager::openControlPanel() { return output_->controlPanel().ok(); }
+
+views::AudioThreadInfo AudioDeviceManager::audioThreads() {  // MT.1 (UI thread; the core counts are asked once)
+  static const views::AudioThreadInfo info{engine::AudioWorkers::autoThreads(), engine::AudioWorkers::logicalCores()};
+  return info;
+}
 
 }  // namespace pq::app

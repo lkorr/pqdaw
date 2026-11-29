@@ -106,6 +106,11 @@ pq_add_bench(pq_bench_jit_cache SOURCES engine/bench_jit_cache.cpp DEPS pq_compi
 pq_add_bench(pq_bench_silence SOURCES engine/bench_silence.cpp DEPS pq_compile)
 pq_use_build_paths(pq_bench_silence)
 target_compile_definitions(pq_bench_silence PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
+# MT.1: unit-level parallelism: the fixture, 64 tracks and 16 voices at 1 / 2 / 4 / every-core threads (back-to-back and
+# paced like a device), the dispatch cost per block, the idle project's worker CPU.
+pq_add_bench(pq_bench_mt SOURCES engine/bench_parallel.cpp DEPS pq_compile)
+pq_use_build_paths(pq_bench_mt)
+target_compile_definitions(pq_bench_mt PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 # T3.17-fix2: the lowered mixer through the whole playback path (64 tracks x R returns, silent / notes, interp / JIT).
 pq_add_bench(pq_bench_playback SOURCES app/bench_playback.cpp DEPS pq_app)
 pq_use_build_paths(pq_bench_playback)  # GU.4: the gu4_modules fixture projects
