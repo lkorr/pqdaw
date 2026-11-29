@@ -3392,14 +3392,13 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Choice: (a) for FD.8. (c) is the next step if projects with several Reverbs make ordinary edits feel slow: it is
   linear in the project today, not superlinear.
 
-## Q?-FD.8-c · 2026-11-28 · FD.8 · A preset chosen again is not always a JIT cache hit
+## Q?-FD.8-c · 2026-11-28 · FD.8 · A preset chosen again is a JIT cache hit — except the freshly inserted one
 - Context: the JIT's key is the schedule's content (no names, no state keys), so Hall → Plate → Hall and 8 → 16 → 8
-  find the first image's code (1 ms instead of 150 – 250 ms; tests/app/test_reverb.cpp asserts those). But in that
-  test's project the sequence Hall, Plate, Hall, Hall 16, Hall 8, Plate compiles the second Plate again, every run,
-  while `pq_bench_module_switch back` (a MIDI track, the same switches) hits the cache every time.
-- Not investigated further. A guess, unverified: something on the way from the document to the schedule orders nodes
-  by a name that contains a block or wire id as text, so the order changes when the fresh ids gain a digit (the test's
-  ids pass 10000 about there). The audio is the same either way; the cost is one background compile.
-- Options: (a) leave it; (b) find the ordering and make it numeric (then every rebuilt inside is a cache hit, and the
-  disk cache serves presets across sessions more often).
-- Choice: (a) for FD.8, (b) worth a small task: it would make most preset clicks audible in ~70 ms.
+  find the earlier image's code (1 ms instead of 150 – 250 ms; tests/app/test_reverb.cpp asserts it). The exception
+  is the Reverb as first inserted: after a chip rebuilt its inside the six kept knobs have older ids than everything
+  else, in the inserted one they do not, and the schedule's op order follows the ids — so the first switch back to
+  the preset it was inserted with compiles once more (the test reports it; afterwards every preset / N seen is a hit).
+- Options: (a) leave it (one background compile, once per Reverb); (b) make the lowered order independent of block
+  ids (e.g. by position in the group's circuit): then also two Reverbs of one preset in one project, or one loaded
+  from disk, would share code more often.
+- Choice: (a) for FD.8; (b) is a lowering change with its own risk (state keys, goldens).

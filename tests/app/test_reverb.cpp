@@ -576,9 +576,15 @@ TEST_CASE("reverb: a preset or lane count chosen again is a JIT cache hit, anoth
     auto e = ops::setReverb(*s.store.current(), s.store.ids(), s.reverb, c);
     REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
     REQUIRE(s.store.dispatch(e->command).ok());
-    // The knobs as a fresh preset has them (Mix is kept by a preset change: the Song set it to 1).
   };
   CHECK(compiled() >= 1);
+  // The inside as the chip builds it (the six knobs kept, everything else fresh: the kept knobs' ids are older than
+  // the rest, in a freshly inserted Reverb they are not — the lowering follows the ids, so that one schedule orders
+  // its ops differently and is compiled on its own: Q?-FD.8-c).
+  set(ReverbPreset::Hall, 8);
+  const uint32_t rebuilt = compiled();
+  MESSAGE("the freshly inserted Hall rebuilt by the chip: " << rebuilt << " unit(s) compiled again");
+  CHECK(rebuilt <= 1);
   set(ReverbPreset::Plate, 8);
   CHECK(compiled() == 1);  // the Reverb's unit; the others are the ones compiled before
   set(ReverbPreset::Hall, 8);
@@ -587,8 +593,8 @@ TEST_CASE("reverb: a preset or lane count chosen again is a JIT cache hit, anoth
   CHECK(compiled() == 1);
   set(ReverbPreset::Hall, 8);
   CHECK(compiled() == 0);
-  // (Not asserted: the Plate again from here. It is compiled once more in this sequence, though the same switch hits
-  // the cache in other projects — the schedule of a rebuilt inside is not always the earlier one's; Q?-FD.8-c.)
+  set(ReverbPreset::Plate, 8);
+  CHECK(compiled() == 0);
 }
 
 TEST_CASE("reverb: 60 s of full-scale noise at the longest Decay stays finite and below the Guard's bound" * doctest::test_suite("slow")) {
