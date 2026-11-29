@@ -245,7 +245,7 @@ void Spectrogram::analyseChain(Chain& c, const float* x, double centre, float fL
   // the block maxima up to ~2^l bins away with the deduction max(58, 36 + 20·log10 2^l) dB (power).
   {
     static const float* const kAttn = [] {
-      static float a[24];
+      static float a[24];  // lint-static-ok: filled once by kAttn's thread-safe initialiser (the analysis thread)
       for (int l = 0; l < 24; ++l) {
         const float ded = std::max(58.0f, 36.0f + 20.0f * std::log10(static_cast<float>(1u << l)));
         a[l] = std::pow(10.0f, -ded / 10.0f);

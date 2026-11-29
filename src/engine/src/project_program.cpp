@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -291,6 +292,9 @@ struct ProjectProgram::Topology {
   Graph* graph = nullptr;  // MT.1: its first task graph (owned by graphInflight_), current from the switch
   std::vector<std::pair<BusStore*, uint32_t>> values;  // AP.2b: (bus, bus value index), ProjectLayout::busValue
   std::vector<BusStore*> records;                      // RT.2: per record source, its bus (ProjectLayout::busRecord)
+  // MT.5 (review L6): every store of `stores` and `extra` by the start of its data, sorted (storeIndexOf): a channel's
+  // store is a binary search, not a scan of every bus per channel. (start, store, an `extra` store)
+  std::vector<std::tuple<const float*, BusStore*, bool>> index;
 };
 
 // MT.1: a task graph for one topology (see the header's "Parallel units").
@@ -319,6 +323,23 @@ namespace {
 Error projectError(ErrorCode code, const std::string& m) { return Error{code, "project: " + m, {}}; }
 
 bool meteredBus(const ProjectLayout& l, size_t b) { return !l.busMetered.empty() && l.busMetered[b] != 0; }
+
+// MT.5 (review L6): channel → bus store over ranges sorted by their start (Topology::index and publishTopology's).
+template <class Index>
+void sortStoreIndex(Index& ix) {
+  std::stable_sort(ix.begin(), ix.end(),
+                   [](const auto& a, const auto& b) { return std::less<const float*>{}(std::get<0>(a), std::get<0>(b)); });
+}
+// The position in `ix` of the store holding `ch`, or ix.size().
+template <class Index>
+size_t storePos(const Index& ix, const float* ch) {
+  auto it = std::upper_bound(ix.begin(), ix.end(), ch,
+                             [](const float* c, const auto& e) { return std::less<const float*>{}(c, std::get<0>(e)); });
+  if (it == ix.begin()) return ix.size();
+  --it;
+  const auto* st = std::get<1>(*it);
+  return std::less<const float*>{}(ch, st->data.data() + st->data.size()) ? static_cast<size_t>(it - ix.begin()) : ix.size();
+}
 
 
 // Peak |x| and Σ x² of n samples (AVX2). RT-safe.
@@ -372,7 +393,20 @@ Status validateLayout(const ProjectConfig& config, const ProjectLayout& layout) 
 
 Result<std::unique_ptr<ProjectProgram>> ProjectProgram::create(const ProjectConfig& config, ProjectLayout layout) {
   if (Status st = validateLayout(config, layout); !st.ok()) return st.error();
-  return std::unique_ptr<ProjectProgram>(new ProjectProgram(config, std::move(layout)));
+  // MT.5: the test builds' parallel default (pq/core/parallel_test.h): a program with the ship threshold runs every
+  // block on a chaos pool of its own until its owner sets one (an Engine always does).
+  ProjectConfig c = config;
+  AudioWorkers::Config wc;
+  wc.realtime = false;
+  const bool test = c.parallelMinMicros == ProjectConfig::kDefaultParallelMinMicros && AudioWorkers::applyTestDefault(wc);
+  if (test) c.parallelMinMicros = 0;
+  std::unique_ptr<ProjectProgram> p(new ProjectProgram(c, std::move(layout)));
+  if (test && wc.threads > 1)
+    if (auto w = AudioWorkers::create(wc); w.ok()) {
+      p->setWorkers(w.value().get());
+      p->ownWorkers_ = std::move(w.value());
+    }
+  return p;
 }
 
 std::unique_ptr<ProjectProgram::Unit> ProjectProgram::makeUnit(const UnitLayout& cfg) {
@@ -704,12 +738,17 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
     if (!taken[o]) zombieOld.push_back(o);
   const auto z = static_cast<uint32_t>(zombieOld.size());
   const uint32_t total = n + z;
+  std::vector<std::tuple<const float*, BusStore*, bool>> storeIx;  // MT.5 (L6): the new stores, then the old ones
+  storeIx.reserve(stores.size() + stores_.size());
+  for (const auto& s : stores) storeIx.emplace_back(s->data.data(), s.get(), false);
+  for (const auto& s : stores_) storeIx.emplace_back(s->data.data(), s.get(), true);
+  sortStoreIndex(storeIx);  // (stable: a store in both lists keeps its first entry)
+  storeIx.erase(std::unique(storeIx.begin(), storeIx.end(),
+                            [](const auto& x, const auto& y) { return std::get<1>(x) == std::get<1>(y); }),
+                storeIx.end());
   auto storeOf = [&](const float* ch) -> BusStore* {
-    for (const auto& s : stores)
-      if (ch >= s->data.data() && ch < s->data.data() + s->data.size()) return s.get();
-    for (const auto& s : stores_)
-      if (ch >= s->data.data() && ch < s->data.data() + s->data.size()) return s.get();
-    return nullptr;
+    const size_t k = storePos(storeIx, ch);
+    return k < storeIx.size() ? std::get<1>(storeIx[k]) : nullptr;
   };
   std::vector<std::unordered_set<const BusStore*>> reads(total), writes(total);
   auto addPacket = [&](uint32_t node, const Packet* p) {
@@ -1059,13 +1098,8 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
   const auto S = static_cast<uint32_t>(t.order.size());
   g->topoSeq = t.seq;
   g->reads.resize(S);
-  auto storeOf = [&](const float* ch) -> const BusStore* {
-    for (const auto& b : t.stores)
-      if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) return b.get();
-    for (const auto& b : t.extra)
-      if (ch >= b->data.data() && ch < b->data.data() + b->data.size()) return b.get();
-    return nullptr;
-  };
+  const size_t B = t.index.size();  // MT.5 (L6): buses by their position in the topology's index
+  auto posOf = [&](const float* ch) { return storePos(t.index, ch); };
   auto linesOf = [&](const Compensation& c, const Unit* u, std::vector<const BusStore*>& out) {
     for (const Compensation::Entry& e : c.entries)
       if (e.unit == u)
@@ -1073,7 +1107,7 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
           if (l.line->bus != nullptr) out.push_back(l.line->bus.get());  // (a line it copies from: the same bus)
   };
   // Every bus: its accessors in run order (slot, writes).
-  std::unordered_map<const BusStore*, std::vector<std::pair<uint32_t, bool>>> access;
+  std::vector<std::vector<std::pair<uint32_t, bool>>> access(B);
   for (uint32_t k = 0; k < S; ++k) {
     const Unit& U = *t.order[k].unit;
     std::vector<const BusStore*>& r = g->reads[k];
@@ -1083,17 +1117,18 @@ std::unique_ptr<ProjectProgram::Graph> ProjectProgram::makeGraph(const Topology&
     if (extra != nullptr) linesOf(*extra, &U, r);
     std::sort(r.begin(), r.end());
     r.erase(std::unique(r.begin(), r.end()), r.end());
-    std::vector<const BusStore*> w;
+    std::vector<size_t> w;
     for (const float* ch : t.order[k].own)
-      if (const BusStore* b = storeOf(ch)) w.push_back(b);
+      if (const size_t b = posOf(ch); b < B) w.push_back(b);
     std::sort(w.begin(), w.end());
     w.erase(std::unique(w.begin(), w.end()), w.end());
-    for (const BusStore* b : w) access[b].emplace_back(k, true);
-    for (const BusStore* b : r)
-      if (!std::binary_search(w.begin(), w.end(), b)) access[b].emplace_back(k, false);
+    for (const size_t b : w) access[b].emplace_back(k, true);
+    for (const BusStore* rb : r)
+      if (const size_t b = posOf(rb->data.data()); b < B && !std::binary_search(w.begin(), w.end(), b))
+        access[b].emplace_back(k, false);
   }
   std::vector<std::pair<uint32_t, uint32_t>> edges;
-  for (const auto& [bus, list] : access)
+  for (const auto& list : access)
     for (const auto& [w, writes] : list) {
       if (!writes) continue;
       for (const auto& [x, xw] : list)  // the writer against every other accessor, in run order
@@ -1133,6 +1168,8 @@ Status ProjectProgram::pushGraphLocked(std::unique_ptr<Graph> g) {
 
 void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio thread not running
   std::lock_guard lock(mutex_);
+  if (workers == workers_) return;  // MT.5 (L3): the same pool keeps its gate state
+  if (ownWorkers_ && workers != ownWorkers_.get()) ownWorkers_.reset();  // (its owner took over)
   workers_ = workers;
   const uint32_t n = workers != nullptr ? workers->threads() : 1u;
   while (locals_.size() < n) {
@@ -1142,11 +1179,10 @@ void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio t
     locals_.push_back(std::move(l));
   }
   parallelMinTicks_ = workers != nullptr ? static_cast<uint64_t>(cfg_.parallelMinMicros * 1e-6 * tscFrequencyHz()) : 0u;
+  ticksPerFrame_ = tscFrequencyHz() / cfg_.sampleRate;
   rankIn_ = 0;
-  parallel_ = gate_ = false;
-  serialWall_ = serialWallAt_ = trialSum_ = serialUntil_ = 0;
-  trialN_ = 0;
-  lossBlocks_ = kLossBlocks;
+  parallel_ = gate_ = measureNow_ = false;
+  trial_.reset();
 }
 
 uint32_t ProjectProgram::numTasks() const noexcept { return graph_ != nullptr ? graph_->tasks.numTasks : 0u; }
@@ -1393,12 +1429,21 @@ const float* ProjectProgram::bus(uint32_t b, uint16_t channel) const noexcept { 
   return topo_->stores[b]->channel(channel);
 }
 
-void ProjectProgram::ownStoresOf(Topology& t) {  // non-RT: per slot, the topology's buses holding its channels
-  for (Slot& s : t.order)
-    for (const auto& b : t.stores)
-      if (std::any_of(s.own.begin(), s.own.end(),
-                      [&](const float* ch) { return ch >= b->data.data() && ch < b->data.data() + b->data.size(); }))
-        s.ownStores.push_back(b.get());
+// Non-RT: the topology's store index (Topology::index), then per slot the buses of `stores` holding its channels.
+void ProjectProgram::ownStoresOf(Topology& t) {
+  t.index.clear();
+  t.index.reserve(t.stores.size() + t.extra.size());
+  for (const auto& b : t.stores) t.index.emplace_back(b->data.data(), b.get(), false);
+  for (const auto& b : t.extra) t.index.emplace_back(b->data.data(), b.get(), true);
+  sortStoreIndex(t.index);
+  for (Slot& s : t.order) {
+    s.ownStores.clear();
+    for (const float* ch : s.own)
+      if (const size_t k = storePos(t.index, ch); k < t.index.size() && !std::get<2>(t.index[k]))
+        s.ownStores.push_back(std::get<1>(t.index[k]));
+    std::sort(s.ownStores.begin(), s.ownStores.end());
+    s.ownStores.erase(std::unique(s.ownStores.begin(), s.ownStores.end()), s.ownStores.end());
+  }
 }
 
 void ProjectProgram::recordsOf(Topology& t, const ProjectLayout& layout) const {  // non-RT (RT.2)
@@ -1482,8 +1527,7 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   graph_ = t.graph;  // MT.1: its first graph (a later one comes through the ring)
   graphCurrent_.store(graph_->seq, std::memory_order_release);
   rankIn_ = 0;
-  serialUntil_ = 0;  // MT.1b: a new topology gets a new trial
-  lossBlocks_ = kLossBlocks;
+  trial_.retrial(stats_.blocks, true);  // MT.1b / MT.5: a new topology: a fresh serial sample, then a new trial
   for (const auto& [idx, p] : t.swaps) {
     if (p->paramsNeeded > numParams_) adoptProjectParams();
     install(*t.order[idx].unit, t.order[idx], p);
@@ -1970,6 +2014,7 @@ void ProjectProgram::adoptGraphs() noexcept {  // RT-safe
       graph_ = g;
       graphCurrent_.store(g->seq, std::memory_order_release);
       rankIn_ = 0;
+      trial_.retrial(stats_.blocks, false);  // MT.5 (M2): a new graph is judged again
     }
     graphPending_ = nullptr;
   }
@@ -2050,7 +2095,9 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   // The schedule: on the pool only while the measured work outside the critical path pays for the dispatch.
   const uint32_t tasks = graph_->tasks.numTasks;
   const bool pool = workers_ != nullptr && workers_->threads() > 1 && tasks > 1 && tasks <= workers_->maxTasks();
-  measure_ = pool && stats_.blocks % kMeasureEvery == 0;
+  measureFresh_ = pool && measureNow_;  // MT.5 (M5): a load jump's measurement replaces the costs
+  measure_ = pool && (stats_.blocks % kMeasureEvery == 0 || measureNow_);
+  measureNow_ = false;
   poolable_ = pool;
   if (!pool) {
     parallel_ = gate_ = false;
@@ -2081,41 +2128,25 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   }
   gate_ = g.total >= (gate_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6;
   // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the
-  // measured wall times decide (judgeTrial). A new run on the pool starts a trial.
-  const bool was = parallel_;
-  // A lost trial's serial stretch ends early when the serial path got 50 % heavier than at the loss (more notes,
-  // more units): the pool may win now, and a heavy serial graph is the one that would miss the device's deadline.
-  if (stats_.blocks < serialUntil_ && serialWall_ > lossSerialWall_ + lossSerialWall_ / 2) {
-    serialUntil_ = 0;
-    lossBlocks_ = kLossBlocks;
-  }
-  parallel_ = gate_ && stats_.blocks >= serialUntil_;
-  if (parallel_ && !was) trialSum_ = trialN_ = 0;
+  // measured wall times decide (ParallelGate: trials, re-trials, the overrun guard).
+  parallel_ = trial_.decide(stats_.blocks, gate_);
 }
 
-// MT.1b: the graph's wall time of this block (`ticks`), on the pool or serial. A trial (the first kTrialBlocks on the
-// pool) is judged against the serial path's EWMA if that is recent: not ≥ 10 % faster → serial for lossBlocks_
-// (doubled per loss in a row: a project that loses pays kTrialBlocks per ≥ 1024 … 65536 blocks); faster → it stays on
-// the pool (and the next loss starts at kLossBlocks again).
-void ProjectProgram::judgeTrial(uint64_t ticks) noexcept {  // RT-safe
+// MT.1b / MT.5: the graph's wall time of this block (`ticks`), on the pool or serial, to the gate (see
+// pq/engine/parallel_gate.h); a load jump re-measures the costs in the next block and ranks right after it.
+void ProjectProgram::judgeTrial(uint64_t ticks, uint32_t frames) noexcept {  // RT-safe
   if (!poolable_ || parallelMinTicks_ == 0) return;
-  if (!parallel_) {
-    serialWall_ = serialWall_ == 0 ? ticks : serialWall_ - serialWall_ / 8 + ticks / 8;
-    serialWallAt_ = stats_.blocks;
-    return;
+  const auto budget = static_cast<uint64_t>(ticksPerFrame_ * frames);
+  if (trial_.judge(stats_.blocks, ticks, budget, gate_, parallelMinTicks_)) {
+    measureNow_ = true;
+    rankIn_ = 1;  // (the next block measures; the one after it ranks with those costs)
   }
-  if (trialN_ >= kTrialBlocks) return;
-  trialSum_ += ticks;
-  if (++trialN_ < kTrialBlocks) return;
-  if (serialWall_ == 0 || stats_.blocks - serialWallAt_ > kSerialFreshBlocks) return;  // nothing recent to judge by
-  if (trialSum_ * 10 > serialWall_ * 9 * kTrialBlocks) {
-    serialUntil_ = stats_.blocks + lossBlocks_;
-    lossSerialWall_ = serialWall_;
-    lossBlocks_ = std::min(lossBlocks_ * 2, kLossBlocksMax);
-    ++stats_.parallelLosses;
-  } else {
-    lossBlocks_ = kLossBlocks;
-  }
+  const ParallelGate::Stats& gs = trial_.stats();
+  stats_.parallelTrials = gs.trials;
+  stats_.parallelLosses = gs.losses;
+  stats_.parallelLate = gs.late;
+  stats_.parallelBackoffs = gs.backoffs;
+  stats_.parallelRetrials = gs.retrials;
 }
 
 // MT.1: the events task (task 0): every voice unit's note events of the block, in run order, on one thread — the
@@ -2170,7 +2201,7 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   const uint64_t t0 = measure_ ? readTsc() : 0;
   auto ewma = [&](uint64_t& c) noexcept {
     const uint64_t d = readTsc() - t0;
-    c = c == 0 ? d : c - c / 4 + d / 4;
+    c = c == 0 || measureFresh_ ? d : c - c / 4 + d / 4;
   };
   if (task == 0) {
     gatherEvents();
@@ -2212,7 +2243,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
       const uint32_t tasks = graph_->tasks.numTasks;
       for (uint32_t k = 0; k < tasks; ++k) runTask(k, 0);
     }
-    if (poolable_) judgeTrial(readTsc() - g0);
+    if (poolable_) judgeTrial(readTsc() - g0, n);
     Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture

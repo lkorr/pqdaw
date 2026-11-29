@@ -1,0 +1,139 @@
+#pragma once
+
+// MT.1b / MT.5: whether a graph that passes the cost estimate (ProjectProgram, "Parallel units") runs on the worker
+// pool, decided from measured wall times. Plain integers, no clock of its own (the program passes TSC ticks), so
+// tests drive it with synthetic times (tests/engine/test_parallel.cpp).
+//
+// - Trial (MT.1b): the first kTrialBlocks on the pool are judged against the serial path's EWMA: not ≥ 10 % faster
+//   → serial for the loss stretch (kLossBlocks, doubling per loss in a row up to kLossBlocksMax; ended early by a
+//   serial path 50 % heavier than at the loss).
+// - Fresh reference (MT.5, review M2): a trial is only judged against a serial measurement of the same graph that is
+//   at most kSerialFreshBlocks old. Without one it does not pass by default: the graph goes serial for kSampleBlocks
+//   to measure one, then trials again.
+// - Re-trial (MT.5, review M2): every graph or topology change (retrial()) and every kRetrialEvery blocks on the pool
+//   take a fresh serial sample, then a new trial: a project whose load shifted is judged again.
+// - Overrun guard (MT.5, review H1): after the trial, a block on the pool whose wall time exceeds max(2 × the serial
+//   EWMA, the block's real-time budget) is late (a worker preempted while it held a task the audio thread waited
+//   for); kLateBlocks of them within kLateWindow blocks send the graph serial for the loss stretch, as a lost trial.
+// - Load jump (MT.5, review M5): a serial block over the threshold and over twice the serial EWMA while the cost
+//   gate is closed asks the program to re-measure the task costs at once and re-rank (judge() returns true), instead
+//   of waiting up to kMeasureEvery + kRankEvery blocks.
+
+#include <algorithm>
+#include <cstdint>
+
+namespace pq::engine {
+
+class ParallelGate {
+public:
+  static constexpr uint32_t kTrialBlocks = 16;
+  static constexpr uint64_t kLossBlocks = 1024, kLossBlocksMax = 65536, kSerialFreshBlocks = 512;
+  static constexpr uint32_t kSampleBlocks = 8;
+  static constexpr uint64_t kRetrialEvery = 65536;  // ≈ 87 s of 64-frame blocks at 48 kHz
+  static constexpr uint32_t kLateBlocks = 4;
+  static constexpr uint64_t kLateWindow = 1024;
+
+  struct Stats {
+    uint64_t trials = 0;    // trials judged
+    uint64_t losses = 0;    // trials that were not faster (then serial)
+    uint64_t late = 0;      // blocks on the pool over the overrun bound
+    uint64_t backoffs = 0;  // the guard sent the graph serial
+    uint64_t retrials = 0;  // fresh samples started (a graph change, the period, a trial without a reference)
+  };
+
+  void reset() noexcept { *this = ParallelGate{}; }  // RT-safe
+
+  // RT-safe, before the graph of block `block` (a running count): whether it runs on the pool, given the cost gate's
+  // verdict. A block that starts a run on the pool starts a trial.
+  bool decide(uint64_t block, bool gateOpen) noexcept {
+    if (block < serialUntil_ && serialWall_ != 0 && lossSerialWall_ != 0 &&
+        serialWall_ > lossSerialWall_ + lossSerialWall_ / 2) {  // the serial path got 50 % heavier than at the loss
+      serialUntil_ = 0;
+      lossBlocks_ = kLossBlocks;
+    }
+    const bool pool = gateOpen && block >= serialUntil_;
+    if (pool && !pool_) trialN_ = 0, trialSum_ = 0;
+    pool_ = pool;
+    return pool;
+  }
+
+  // RT-safe, after that block's graph: its wall time and real-time budget (ticks), whether the gate was open, the
+  // threshold (ticks). True: re-measure the task costs and re-rank now (a load jump).
+  bool judge(uint64_t block, uint64_t ticks, uint64_t budget, bool gateOpen, uint64_t minTicks) noexcept {
+    if (!pool_) {
+      const bool jump = !gateOpen && serialWall_ != 0 && ticks > minTicks && ticks > 2 * serialWall_;
+      serialWall_ = serialWall_ == 0 ? ticks : serialWall_ - serialWall_ / 8 + ticks / 8;
+      serialWallAt_ = block;
+      return jump;
+    }
+    if (trialN_ < kTrialBlocks) {
+      trialSum_ += ticks;
+      if (++trialN_ < kTrialBlocks) return false;
+      if (serialWall_ == 0 || block - serialWallAt_ > kSerialFreshBlocks) {  // nothing recent to judge by: measure
+        sample(block + 1);
+        return false;
+      }
+      ++stats_.trials;
+      if (trialSum_ * 10 > serialWall_ * 9 * kTrialBlocks) {
+        lose(block);
+        ++stats_.losses;
+      } else {
+        lossBlocks_ = kLossBlocks;
+        retrialAt_ = block + kRetrialEvery;
+        lateN_ = 0;
+      }
+      return false;
+    }
+    if (ticks > std::max(2 * serialWall_, budget)) {
+      ++stats_.late;
+      if (block - lateFrom_ > kLateWindow) lateFrom_ = block, lateN_ = 0;
+      if (++lateN_ >= kLateBlocks) {
+        lose(block);
+        ++stats_.backoffs;
+        return false;
+      }
+    }
+    if (block >= retrialAt_) sample(block + 1);
+    return false;
+  }
+
+  // RT-safe, before decide() of block `block`: the graph or the topology changed (`topology`: a new topology also
+  // forgets the losses in a row).
+  void retrial(uint64_t block, bool topology) noexcept {
+    sample(block);
+    if (topology) lossBlocks_ = kLossBlocks;
+  }
+
+  const Stats& stats() const noexcept { return stats_; }
+  bool trialDone() const noexcept { return pool_ && trialN_ >= kTrialBlocks; }
+
+private:
+  void sample(uint64_t from) noexcept {  // blocks from … from + kSampleBlocks − 1 serial with a fresh EWMA, then a trial
+    serialWall_ = 0;
+    lossSerialWall_ = 0;
+    serialUntil_ = from + kSampleBlocks;
+    trialN_ = kTrialBlocks;  // (no trial in progress until the next run on the pool)
+    ++stats_.retrials;
+  }
+  void lose(uint64_t block) noexcept {
+    serialUntil_ = block + 1 + lossBlocks_;
+    lossSerialWall_ = serialWall_;
+    lossBlocks_ = std::min(lossBlocks_ * 2, kLossBlocksMax);
+    lateN_ = 0;
+  }
+
+  bool pool_ = false;          // the last decide()
+  uint64_t serialWall_ = 0;    // EWMA of the serial graph's wall time (ticks)
+  uint64_t serialWallAt_ = 0;  // the block it was last updated
+  uint64_t trialSum_ = 0;
+  uint32_t trialN_ = 0;
+  uint64_t serialUntil_ = 0;   // serial until the block count reaches this
+  uint64_t lossBlocks_ = kLossBlocks;
+  uint64_t lossSerialWall_ = 0;
+  uint64_t retrialAt_ = ~uint64_t{0};
+  uint64_t lateFrom_ = 0;
+  uint32_t lateN_ = 0;
+  Stats stats_;
+};
+
+}  // namespace pq::engine

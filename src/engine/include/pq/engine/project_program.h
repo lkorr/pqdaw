@@ -139,7 +139,10 @@
 // pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
 // it, waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
 // wall time at least 10 % below the serial path's (task costs measured on the pool are cold; a few heavy units woken
-// across parked workers can lose: voices16 paced). Output is
+// across parked workers can lose: voices16 paced). MT.5 (pq/engine/parallel_gate.h): every graph / topology change and
+// every ParallelGate::kRetrialEvery blocks re-trial after a fresh serial sample; an overrun guard sends a graph whose
+// blocks on the pool keep running late (a preempted worker) back to the serial path; a serial block whose wall time
+// jumps while the gate is closed re-measures and re-ranks at once. Output is
 // bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
 
 #include <array>
@@ -159,6 +162,7 @@
 #include "pq/engine/audio_block.h"
 #include "pq/engine/image_runner.h"
 #include "pq/engine/note_events.h"
+#include "pq/engine/parallel_gate.h"
 #include "pq/engine/program_host.h"
 #include "pq/engine/program_image.h"
 #include "pq/engine/state_transfer.h"
@@ -270,8 +274,11 @@ struct ProjectConfig {
   // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
   // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
   // pool, and the graph stays serial (for kLossBlocks, doubling up to kLossBlocksMax) when its measured wall time there
-  // is not at least 10 % below the serial path's.
-  uint32_t parallelMinMicros = 50;
+  // is not at least 10 % below the serial path's (pq/engine/parallel_gate.h). MT.5: while the test builds' parallel
+  // default is installed (pq/core/parallel_test.h), a program made with this default runs every block on a chaos pool
+  // of its own (threshold 0) until setWorkers is called.
+  static constexpr uint32_t kDefaultParallelMinMicros = 50;
+  uint32_t parallelMinMicros = kDefaultParallelMinMicros;
 };
 
 struct UnitStats {
@@ -297,6 +304,12 @@ struct ProjectStats {
   uint64_t eventDelayDrops = 0;
   uint64_t parallelBlocks = 0;  // MT.1: image blocks whose graph ran on the worker pool
   uint64_t parallelLosses = 0;  // MT.1b: trials on the pool that were not faster than the serial path (then serial)
+  // MT.5 (ParallelGate::Stats): trials judged, blocks on the pool over the overrun bound, back-offs to the serial path
+  // they caused, fresh serial samples taken (graph / topology changes, the re-trial period, a trial with no reference).
+  uint64_t parallelTrials = 0;
+  uint64_t parallelLate = 0;
+  uint64_t parallelBackoffs = 0;
+  uint64_t parallelRetrials = 0;
 };
 
 inline constexpr uint32_t kNoUnit = 0xFFFFFFFFu;
@@ -440,13 +453,10 @@ public:
 
   // MT.1 (see "Parallel units"). Non-RT, while the audio thread does not run process(): the pool the blocks may run
   // on (null: every block on the calling thread). The pool must outlive its use: set null before destroying it.
+  // Setting the pool it already has changes nothing (MT.5, review L3: the gate's state is kept).
   void setWorkers(AudioWorkers* workers);
   AudioWorkers* workers() const noexcept { return workers_; }
   // Audio thread (tests, benches): the last block ran on the pool; the tasks of the graph it runs.
-  // MT.1b: the pool's trial (its first blocks after the gate opens), how long a lost trial keeps the graph serial
-  // (doubling per loss in a row), and how old the serial path's wall time may be to judge a trial against.
-  static constexpr uint32_t kTrialBlocks = 16;
-  static constexpr uint64_t kLossBlocks = 1024, kLossBlocksMax = 65536, kSerialFreshBlocks = 512;
   bool ranParallel() const noexcept { return parallel_; }
   uint32_t numTasks() const noexcept;
 
@@ -503,7 +513,7 @@ private:
   void planCopies(uint32_t frames) noexcept;                // the delay lines' history-copy shares (M6 review M2)
   void runTask(uint32_t task, uint32_t worker) noexcept;
   void gatherEvents() noexcept;                             // the events task
-  void judgeTrial(uint64_t ticks) noexcept;                 // MT.1b: the graph's wall time of the block
+  void judgeTrial(uint64_t ticks, uint32_t frames) noexcept;  // MT.1b / MT.5: the graph's wall time of the block
   void meter(BusStore& b, uint32_t frames) noexcept;
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
     static_cast<ProjectProgram*>(self)->runTask(task, worker);
@@ -590,13 +600,11 @@ private:
   bool measure_ = false;                            // this block measures its tasks' costs
   bool poolable_ = false;                           // a pool is set and the graph fits it (wall times are measured)
   bool gate_ = false;                               // the cost estimate's verdict (its hysteresis)
-  uint64_t serialWall_ = 0;                         // MT.1b: EWMA of the serial graph's wall time (TSC ticks)
-  uint64_t serialWallAt_ = 0;                       // stats_.blocks when serialWall_ was last updated
-  uint64_t trialSum_ = 0;                           // the current trial's wall times on the pool
-  uint32_t trialN_ = 0;                             // its blocks so far (kTrialBlocks: judged)
-  uint64_t serialUntil_ = 0;                        // a lost trial: serial until stats_.blocks reaches this
-  uint64_t lossBlocks_ = kLossBlocks;               // the next loss's serial stretch
-  uint64_t lossSerialWall_ = 0;                     // serialWall_ at the last loss
+  bool measureNow_ = false;                         // MT.5 (M5): a load jump: measure the next block's costs
+  bool measureFresh_ = false;                       // this block's measurement replaces the costs (no EWMA)
+  ParallelGate trial_;                              // MT.1b / MT.5: the wall-time verdicts (pq/engine/parallel_gate.h)
+  double ticksPerFrame_ = 0;                        // TSC ticks per frame at the sample rate (a block's budget)
+  std::unique_ptr<AudioWorkers> ownWorkers_;        // MT.5: the test builds' chaos pool (pq/core/parallel_test.h)
   uint32_t rankIn_ = 0;                             // blocks until the next rank (0: rank this block)
   uint32_t meterGenBlock_ = 0;                      // meterGen_ as of this block's preamble
   uint64_t blockStamp_ = 0;                         // this block (a worker refreshes its context once per block)

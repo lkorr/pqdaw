@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include "pq/core/alloc_trap.h"
+#include "pq/core/parallel_test.h"
 
 namespace {
 
@@ -70,6 +71,10 @@ TEST_CASE("alloc trap is linked into this test executable") {
 
 int main(int argc, char** argv) {
   pq::alloc_trap::setHandler(&failRunningTest);
+  // MT.5 (ARCHITECTURE "2. Threads", the integration contract 6): every engine render of every test runs on a
+  // 2-thread chaos pool at parallel threshold 0, so each test's own checks are an oracle of the parallel path.
+  static const pq::ParallelTestDefault kParallel{};
+  pq::setParallelTestDefault(&kParallel);
   const std::filesystem::path tempDir = isolateTempDir();
   keepShard(argc, argv);
   doctest::Context context;

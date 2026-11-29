@@ -100,22 +100,42 @@ Arrows point at dependencies. A module may only include headers from modules bel
   pool are cold, so a few heavy units can pass it and lose); the graph's wall time is measured every block (TSC, serial
   path: EWMA) and the first `kTrialBlocks` (16) on the pool are a trial: not ≥ 10 % faster than a recent (≤ 512 blocks)
   serial EWMA → serial for 1024 blocks, doubling per loss in a row up to 65536 (ended early by a new topology or a
-  serial path 50 % heavier than at the loss); `ProjectStats::parallelLosses`. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
+  serial path 50 % heavier than at the loss); `ProjectStats::parallelLosses`. MT.5 (`pq/engine/parallel_gate.h`,
+  docs/reviews/MT.md H1 / M2 / M5): a trial without a fresh serial reference never passes by default (8 serial blocks
+  measure one first, then it runs again); every graph or topology adoption and every 65536 blocks on the pool take
+  such a sample and trial again; the **overrun guard**: after a won trial, a pool block whose graph took longer than
+  max(2 × the serial EWMA, the block's real-time budget) is late (`parallelLate`), and 4 late blocks within 1024 send
+  the graph serial for the loss stretch (`parallelBackoffs`); a serial block over the threshold and over 2 × the serial
+  EWMA while the cost gate is closed re-measures the task costs in the next block (replacing the EWMA) and ranks right
+  after, instead of up to 4 + 16 blocks later. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`);
   rank (critical path first) every 16 blocks.
 - **The scheduler** (`AudioWorkers::run`): reset the counters, publish the roots as tagged ready words (32 bits + the
   block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task
   (exact critical-path-first, not MT.0's Vyukov queue in bottom-level order: same O(1) per pop at ≤ ~100 tasks, see
   `mt/dispatch`); the audio thread is worker 0 and waits only while every unfinished task runs elsewhere or depends on
-  one that does.
+  one that does. That wait has no bound of its own: a started task cannot be taken back (tasks write their unit's
+  state in place), so it lasts as long as the OS keeps the worker holding it off a core; the overrun guard above bounds
+  how often a graph pays it, and the workers' priority (time-critical, never power-throttled) leaves only
+  realtime-band (MMCSS) threads of other processes able to preempt one (Q316, MT.5's neighbour bench). MT.5 (review
+  M1): a helper leaves the block as soon as nothing is ready for it and only the graph's tail chain is unfinished
+  (`TaskGraph::tail`: the unique sink and its unique-predecessor chain; then at most one task can be ready at a time and
+  the caller runs it), so helpers do not spin through the serial end (groups → master → output).
 - **The pool**: N − 1 threads (N: Preferences "Audio Threads: Auto / 1 … physical cores − 1",
   `AudioWorkers::resolveThreads`; Auto = min(4, physical cores − 2), MT.0 §5), made by `AudioOutput::startStream` before
   the device starts and destroyed with the device (`closeDevice`: the engine's pointer cleared first);
-  THREAD_PRIORITY_TIME_CRITICAL (not MMCSS: Q316, re-measured in MT.1b); `RtScope`, FTZ / DAZ and their own `RtLog` for life; nothing
-  allocated after `create`. Offline renders (`Engine::renderOffline`: export, freeze, bounce, the
-  render tests) use an engine-owned pool with every logical core at normal priority (`EngineConfig::offlineWorkers`;
-  below normal, a helper preempted while it holds a task stalls the render). Workers spin for ≤ 50 µs only while the
+  THREAD_PRIORITY_TIME_CRITICAL (not MMCSS: Q316, re-measured in MT.1b and MT.5 beside MMCSS neighbours;
+  `AudioWorkers::Config::mmcss` for benches) and opted out of power throttling (EcoQoS, MT.5); `RtScope`, FTZ / DAZ and
+  their own `RtLog` for life (MT.5: `AudioOutput`'s control thread drains them to stderr every 200 ms and before the
+  pool goes); nothing allocated after `create`. Offline renders (`Engine::renderOffline`: export, freeze, bounce, the
+  render tests) use an engine-owned pool with every logical core but 2 (MT.5, review L4: room for the UI and the
+  compiler beside a playing device) at normal priority (`EngineConfig::offlineWorkers`; below normal, a helper
+  preempted while it holds a task stalls the render); a run of renders (`ProjectLink::settleOffline`'s 10 ms chunks)
+  switches the program to it once (`Engine::beginOffline` / `endOffline`; setting the pool a program already has keeps
+  its gate state). Workers spin for ≤ 50 µs only while the
   device callback has more engine blocks to come or the next block is expected within that window (back-to-back
-  offline blocks), else park at once: a playing project's workers sleep between callbacks, a silent one's never wake.
+  offline blocks; MT.5, review L2: the expected start of the next callback comes from the interval between callbacks'
+  first blocks, not from the gaps inside one), else park at once: a playing project's workers sleep between callbacks,
+  a silent one's never wake.
 - **The one syscall on the audio thread**: `WakeByAddressSingle`, at most twice per parallel block
   (`AudioWorkers::kCallerWakes`) and only while a worker is parked; each woken worker wakes up to two more
   (`kWakeFanout`, a tree) until the block's `want` threads run. The dispatch path, never a per-sample loop. Cost:
@@ -130,7 +150,9 @@ Arrows point at dependencies. A module may only include headers from modules bel
    buses it produces and their meters / silence flags — and reads only the buses its edges declare (`Graph::reads`:
    its images' `inStores`, its plan lines). Nothing else is mutable during a block.
 2. Anything that crosses units goes through a declared bus (the compiler binds it; `makeGraph` adds the edge). No
-   side channels: no globals, no statics with state, no caches written during a block. Per-instance resources
+   side channels: no globals, no statics with state, no caches written during a block (MT.5: `pq_lint_statics`,
+   scripts/lint_statics.ps1, rejects mutable namespace-scope, static-member and function-static state in src/dsp,
+   src/engine and the JIT runtime unless constexpr / const / thread_local / atomic or marked `// lint-static-ok: why`). Per-instance resources
    (`SampleSlot`, `StretchPool`, `SamplerStretch`, CostMeters, TapRings) belong to one instance in one unit, so to one
    task; an old and a new image of a crossfade run in the same task.
 3. Shared data — the project param block (`params_`), the transport snapshot, clip-player channels, tables, samples,
@@ -145,8 +167,13 @@ Arrows point at dependencies. A module may only include headers from modules bel
    with a zombie, PDC plans with growing lines, idle units, track inputs, bus capture, an afterUnits reader, meters;
    tests/app/test_parallel_playback.cpp: every project fixture through the playback link): each scenario at 1, 2 and
    every-core threads with a random ready order and 0 … 30 µs injected before each task must match bit for bit
-   (`AudioWorkers::Config::chaosSeed`). A new feature that breaks the contract fails it, whoever writes it: add its
-   scenario there.
+   (`AudioWorkers::Config::chaosSeed`). MT.5: also the fixtures with JIT images (compiled and published first; slow
+   tier), and **every other render / playback / golden test of the suite**: the test main installs
+   `pq/core/parallel_test.h`'s default, so every `Engine` (its offline pool and a device stand-in pool), every
+   `ProjectProgram` nobody gives a pool and `AudioOutput`'s device pool made with the ship defaults run every block on a
+   2-thread chaos pool (random ready order, 0 … 20 µs before each task, threshold 0): each test's own expectations are
+   the oracle. The app never installs it. A new feature that breaks the contract fails it, whoever writes it; one the
+   existing tests do not render adds its scenario to tests/engine/test_parallel.cpp.
 
 ## 3. Key interfaces (sketches; the real headers are authoritative once written)
 

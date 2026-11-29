@@ -1170,6 +1170,12 @@ Result<uint64_t> ProjectLink::settleOffline(Ticks atTick, double minSeconds, dou
   PeakSink sink;
   sink.channels = engine_->config().numOut;
   uint64_t done = 0, from = 0;  // `from`: where the last work taken started settling
+  // MT.5 (review L3): one switch to the offline pool for the whole settle, not two per 10 ms chunk.
+  engine_->beginOffline();
+  struct EndOffline {
+    engine::Engine& e;
+    ~EndOffline() { e.endOffline(); }
+  } endOffline{*engine_};
   while (done < maxFrames) {
     auto r = engine_->renderOffline(chunk, sink, block, chunk);
     if (!r) return r.error();

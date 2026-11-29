@@ -110,8 +110,9 @@ const dsp::SampleSlot& defaultSample() {  // SM.2: a slot that stays silent (not
 // TMM.2: the frame-table slot a wavetable_pos without one reads: one frame of a sine, built once per sample rate (the
 // mip levels depend on it). Its tap is never read.
 const dsp::FrameTableSlot* defaultFrameTableSlot(double sampleRate) {
+  // lint-static-ok: (both) resourceFor runs when an image is bound, off the audio thread; a slot is never freed.
   static std::mutex m;
-  static std::map<double, std::unique_ptr<dsp::FrameTableSlot>> slots;
+  static std::map<double, std::unique_ptr<dsp::FrameTableSlot>> slots;  // lint-static-ok: as m
   std::lock_guard lock(m);
   auto& slot = slots[sampleRate];
   if (!slot) {

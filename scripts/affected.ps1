@@ -19,6 +19,8 @@
                                                              (grep), plus the pqdaw app tests
     assets/...                                               everything that links pq_ui
     bench/<dir>/...                                          build that dir's benches; bench/support: all benches
+    src/dsp, src/engine, src/jit/src/runtime.*,              + the static-state lint (pq_lint_statics*, MT.5)
+      scripts/lint_statics.ps1
 
   Judgment (compartmentalisation): the DSP kernels (src/dsp/src/kernels_*, tables, simd.h) only run through the
   engine's interpreter, the JIT and graph constant folding. Changes there run the tests of executables that link
@@ -95,10 +97,13 @@ $all = $false
 $run = [Collections.Generic.SortedSet[string]]::new()      # executables whose tests run
 $build = [Collections.Generic.SortedSet[string]]::new()    # extra targets built without running tests
 $stdlibReaders = $null
+$lint = $false  # MT.5: the static-state lint (scripts/lint_statics.ps1) over the code audio tasks run
 
 foreach ($f in $Files) {
   $why = ''
   $lower = $f.ToLowerInvariant()
+  if ($lower -match '^(src/(dsp|engine)/|src/jit/src/runtime\.|scripts/lint_statics\.ps1$)') { $lint = $true }
+  if ($lower -eq 'scripts/lint_statics.ps1') { Say "  $f -> the static-state lint"; continue }
   if ($lower -match '\.md$' -or $lower -match '^(docs|reference|\.claude)/' -or $lower -match '^(license|\.gitignore|\.gitattributes)' -or
       $lower -match '^scripts/(get-sccache|clean-sccache)\.ps1$' -or $lower -match '^tools/(fixtures|fit|size|theme)/') {
     Say "  $f -> nothing (not part of the build or the tests)"; continue
@@ -165,6 +170,7 @@ if ($testExes) { $patterns += "($($testExes -join '|'))(_.*)?" }
 if ($tests -contains 'pqdaw') { $patterns += 'pqdaw_.*' }
 if ($build -contains 'pq_tools_append_results') { $patterns += 'pq_tools_append_results' }
 if ($build -contains 'pq_bench_dsp') { $patterns += 'pq_bench_runner_smoke' }
+if ($lint) { $patterns += 'pq_lint_statics(_selftest)?' }
 # Only executables with CTest entries are worth building for their tests (pqc is built by the tests that need it).
 $targets = @($tests | Where-Object { $graph[$_].kind -eq 'test' -or $_ -eq 'pqdaw' }) +
            @($build | Where-Object { $graph.ContainsKey($_) -and $graph[$_].kind -in 'test', 'bench' -or $_ -eq 'pqdaw' })

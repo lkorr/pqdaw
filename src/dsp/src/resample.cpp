@@ -25,13 +25,13 @@ struct Built {
   AlignedBuffer<float> rows;
 };
 
-std::mutex gMutex;
+std::mutex gMutex;  // lint-static-ok: guards the lazy tables below; taken only off the audio thread (prepareSincTable)
 // Constant-initialised (atomics of null), so the RT readers never run a magic-static guard.
 std::array<std::atomic<const SincTable*>, 257> gTables[kQualities]{};
 
 // Owners (never freed before exit).
 std::vector<std::unique_ptr<Built>>& owners() {
-  static std::vector<std::unique_ptr<Built>> v;
+  static std::vector<std::unique_ptr<Built>> v;  // lint-static-ok: under gMutex, off the audio thread
   return v;
 }
 
@@ -67,7 +67,7 @@ uint32_t roundUp(uint32_t v, uint32_t m) { return (v + m - 1) / m * m; }
 const SincTable& build(ResampleQuality quality, uint32_t q) {  // gMutex held
   const auto qi = static_cast<uint32_t>(quality);
   if (const SincTable* t = gTables[qi][q].load(std::memory_order_acquire)) return *t;
-  static std::array<std::vector<float>, kQualities> protos;
+  static std::array<std::vector<float>, kQualities> protos;  // lint-static-ok: under gMutex, off the audio thread
   const SincPrototype pr = sincPrototype(quality);
   if (protos[qi].empty()) protos[qi] = buildPrototype(pr);
   const std::vector<float>& f = protos[qi];
@@ -331,7 +331,7 @@ void decimate2(const float* x, int64_t xFirst, int64_t xLast, float* y, int64_t 
 const float* sincPrototypeTable(ResampleQuality quality) noexcept {
   (void)prepareSincTable(quality, 256);
   // The prototype is held by build()'s static; rebuild a copy for tests through a static of our own.
-  static std::array<std::vector<float>, kQualities> copies;
+  static std::array<std::vector<float>, kQualities> copies;  // lint-static-ok: tests only, under gMutex
   const auto qi = static_cast<uint32_t>(quality);
   std::lock_guard lock(gMutex);
   if (copies[qi].empty()) copies[qi] = buildPrototype(sincPrototype(quality));

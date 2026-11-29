@@ -14,6 +14,17 @@
 //   waits (spins) only while every unfinished task is running on another thread or depends on one that is. A parked,
 //   preempted or stalled worker therefore never stalls a block for longer than the task it holds; a worker that never
 //   wakes costs nothing but its share of the help (worst case: the caller runs everything, i.e. the serial speed).
+// - MT.5 (review H1), the bound of that wait: a started task cannot be taken back (tasks write their unit's state in
+//   place; running one twice is wrong), so the caller's wait on it lasts as long as the OS keeps its thread off a
+//   core: the task's own time plus any preemption of the worker. Nothing here can cut that short. What bounds the
+//   damage is the program's overrun guard (ProjectProgram, "Parallel units": a block whose graph took longer than
+//   max(2 × the serial path's wall time, the block's real-time budget) counts as late, and kLateBlocks of them within
+//   kLateWindow send the graph to the serial path for a back-off, as a lost trial does), plus the workers' priority:
+//   time-critical (15, above every normal thread) and out of power throttling (EcoQoS), so only realtime-band (MMCSS)
+//   threads of other processes can preempt one (Q316: measured with MMCSS neighbours in MT.5).
+// - MT.5 (review M1): a pool thread leaves a block as soon as nothing is ready for it and only the graph's tail chain
+//   is unfinished (TaskGraph::tail: at most one of those tasks can be ready at a time, and the caller stays to run
+//   them), so helpers do not spin through the serial end of a block (groups → master → output).
 // - Bit-identical output does not depend on this scheduler: tasks are deterministic and every buffer has one writer
 //   per block (the integration contract, ARCHITECTURE "2. Threads"); only the order of independent tasks varies.
 //
@@ -65,6 +76,10 @@ struct TaskGraph {
   std::vector<uint32_t> rankTask;   // rank → task (critical path first); identity until rank() runs
   std::vector<uint32_t> taskRank;   // task → rank
   std::vector<uint64_t> path;       // scratch of rank(): the longest remaining cost from each task
+  // MT.5: the length of the tail chain — the unique sink and its unique-predecessor chain upward (every other task is
+  // an ancestor of the chain's head) — or 1 without a unique sink. While at most `tail` tasks are unfinished, every
+  // one of them is in that chain, so at most one is ready at a time: helpers leave (run()).
+  uint32_t tail = 1;
 
   // Non-RT. `edges` are (from, to) with from < to < n (others are ignored); duplicates are merged.
   static TaskGraph build(uint32_t n, std::vector<std::pair<uint32_t, uint32_t>> edges);
@@ -101,6 +116,9 @@ public:
     uint32_t chaosMaxDelayMicros = 0;
     uint32_t stallWorker = 0;  // 0: none; k ≥ 1: pool thread k
     uint32_t stallMicros = 0;
+    // MT.5 (Q316): pool threads join MMCSS "Pro Audio" (AvSetMmThreadCharacteristics, priority high) instead of
+    // THREAD_PRIORITY_TIME_CRITICAL (benches: pq_bench_mt --worker-mmcss). Off by default (Q316).
+    bool mmcss = false;
   };
   struct Stats {
     uint64_t blocks = 0;        // run() calls
@@ -143,6 +161,10 @@ public:
   static uint32_t maxThreads();
   // A Preferences value (0 = Auto, else 1 … logicalCores()) as a thread count.
   static uint32_t resolveThreads(uint32_t setting);
+  // MT.5, non-RT: `c` turned into the test builds' chaos pool (pq/core/parallel_test.h: its thread count, a fresh
+  // chaos seed, its injected delay) when a test default is installed; true if it was. Callers apply it only to a
+  // config with the ship defaults (no chaos seed of its own).
+  static bool applyTestDefault(Config& c);
 
 private:
   explicit AudioWorkers(const Config& config);
@@ -165,6 +187,7 @@ private:
   const TaskGraph* graph_ = nullptr;
   TaskRunner runner_;
   std::atomic<uint32_t> words_{0};  // (a late worker may read the next block's value: atomic, relaxed)
+  std::atomic<uint32_t> tail_{1};   // the graph's TaskGraph::tail (likewise; leaving early is always safe)
   std::unique_ptr<std::atomic<uint64_t>[]> ready_;    // maxTasks / 32 words: tag << 32 | ready bits (by rank)
   std::unique_ptr<std::atomic<uint32_t>[]> pending_;  // per task
   alignas(64) std::atomic<uint32_t> remaining_{0};    // tasks of the block not finished yet
@@ -174,8 +197,9 @@ private:
   std::atomic<bool> stop_{false};
   std::atomic<bool> more_{false};                     // the last block's `more`
   std::atomic<int32_t> wakeLeft_{0};                  // wakes left in the block's wake tree
-  uint64_t lastRunAt_ = 0;                            // caller
-  uint64_t interval_ = 0;                             // caller: EWMA of the run() interval (ticks)
+  uint64_t firstAt_ = 0;                              // caller: when the current callback's first run() came
+  uint64_t interval_ = 0;                             // caller: EWMA of the interval between callbacks (ticks)
+  bool lastMore_ = false;                             // caller: the last run()'s `more`
   uint64_t callerRng_ = 0;
   // Stats (relaxed).
   std::atomic<uint64_t> blocks_{0}, wakeCalls_{0}, helperTasks_{0}, callerWait_{0}, parks_{0};

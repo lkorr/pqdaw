@@ -8,8 +8,10 @@
 #include <immintrin.h>
 
 #include <windows.h>
+#include <avrt.h>
 
 #include "pq/core/denormal_guard.h"
+#include "pq/core/parallel_test.h"
 #include "pq/core/rt_scope.h"
 #include "pq/engine/callback_stats.h"
 
@@ -37,6 +39,17 @@ TaskGraph TaskGraph::build(uint32_t n, std::vector<std::pair<uint32_t, uint32_t>
   g.taskRank.resize(n);
   for (uint32_t t = 0; t < n; ++t) g.rankTask[t] = g.taskRank[t] = t;
   g.path.assign(n, 0);
+  // MT.5: the tail chain (TaskGraph::tail): from the unique sink up while the head has exactly one predecessor.
+  uint32_t sinks = 0, sink = 0;
+  for (uint32_t t = 0; t < n; ++t)
+    if (g.succBegin[t + 1] == g.succBegin[t]) ++sinks, sink = t;
+  g.tail = 1;
+  if (sinks == 1)
+    for (uint32_t h = sink; g.pending[h] == 1; ++g.tail) {
+      uint32_t p = 0;
+      while (!std::binary_search(g.succ.begin() + g.succBegin[p], g.succ.begin() + g.succBegin[p + 1], h)) ++p;
+      h = p;
+    }
   return g;
 }
 
@@ -86,6 +99,15 @@ uint32_t AudioWorkers::maxThreads() { return std::max(1u, physicalCores() - 1); 
 
 uint32_t AudioWorkers::resolveThreads(uint32_t setting) {
   return setting == 0 ? autoThreads() : std::clamp(setting, 1u, logicalCores());
+}
+
+bool AudioWorkers::applyTestDefault(Config& c) {  // MT.5 (pq/core/parallel_test.h)
+  const ParallelTestDefault* d = parallelTestDefault();
+  if (d == nullptr) return false;
+  c.threads = std::max(d->threads, 1u);
+  c.chaosSeed = nextParallelTestSeed();
+  c.chaosMaxDelayMicros = d->chaosMaxDelayMicros;
+  return true;
 }
 
 // ---- The pool -----------------------------------------------------------------------------------------------------
@@ -197,8 +219,14 @@ void AudioWorkers::work(uint32_t w, uint32_t tag, bool caller, uint64_t& rng) no
     const uint32_t r = take(tag, chaos ? &rng : nullptr);
     if (r == kStale) break;
     if (r == kNone) {
-      if (remaining_.load(std::memory_order_acquire) == 0) break;
-      if (!caller && static_cast<uint32_t>(blockSeq_.load(std::memory_order_relaxed)) != tag) break;
+      const uint32_t left = remaining_.load(std::memory_order_acquire);
+      if (left == 0) break;
+      if (!caller) {
+        if (static_cast<uint32_t>(blockSeq_.load(std::memory_order_relaxed)) != tag) break;
+        // MT.5 (review M1): only the tail chain is unfinished; nothing more can become ready for a second thread (the
+        // caller runs the rest). Leaving early is always safe: the caller alone completes any block.
+        if (left <= tail_.load(std::memory_order_relaxed)) break;
+      }
       if (caller && waitFrom == 0) waitFrom = readTsc();
       _mm_pause();
       continue;
@@ -229,13 +257,18 @@ void AudioWorkers::work(uint32_t w, uint32_t tag, bool caller, uint64_t& rng) no
 void AudioWorkers::run(const TaskGraph& g, TaskRunner runner, uint32_t want, bool more) noexcept {  // RT-safe
   const uint32_t n = g.numTasks;
   if (n == 0) return;
-  const uint64_t now = readTsc();
-  if (lastRunAt_ != 0) {
-    const uint64_t d = now - lastRunAt_;
-    interval_ = interval_ == 0 ? d : interval_ - interval_ / 8 + d / 8;
-    nextBlockAt_.store(now + interval_, std::memory_order_relaxed);
+  // MT.5 (review L2): the expected start of the next callback, from the interval between callbacks' first blocks (the
+  // gaps inside a multi-block callback are not averaged in: within one, `more` keeps the workers spinning anyway).
+  if (!lastMore_) {
+    const uint64_t now = readTsc();
+    if (firstAt_ != 0) {
+      const uint64_t d = now - firstAt_;
+      interval_ = interval_ == 0 ? d : interval_ - interval_ / 8 + d / 8;
+    }
+    firstAt_ = now;
   }
-  lastRunAt_ = now;
+  lastMore_ = more;
+  if (!more && interval_ != 0) nextBlockAt_.store(firstAt_ + interval_, std::memory_order_relaxed);
   blocks_.fetch_add(1, std::memory_order_relaxed);
   if (n > maxTasks_ || threads_ == 1) {  // the caller alone, in index order (a topological order)
     for (uint32_t t = 0; t < n; ++t) runner.fn(runner.user, t, 0);
@@ -255,6 +288,7 @@ void AudioWorkers::run(const TaskGraph& g, TaskRunner runner, uint32_t want, boo
   graph_ = &g;
   runner_ = runner;
   words_.store(words, std::memory_order_relaxed);
+  tail_.store(g.tail, std::memory_order_relaxed);
   more_.store(more, std::memory_order_relaxed);
   // MT.0 §5 / MT.1b: wake only the workers the block can use, up to kCallerWakes from here, the rest in a tree (each
   // woken worker wakes up to kWakeFanout more): the wake latency (≈ 40 µs per hop on an idle machine) is paid
@@ -277,8 +311,23 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
   // MMCSS audio thread as in the app: MMCSS workers no faster idle or busy, p99 slightly worse). Offline
   // renders: normal priority, as the render thread (below normal, a helper preempted by any normal thread while it
   // holds a task stalls the render: measured, seconds under a parallel build); still above the compiler.
-  if (cfg_.realtime && !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
+  HANDLE mmcss = nullptr;
+  if (cfg_.realtime && cfg_.mmcss) {  // MT.5 option (Q316)
+    DWORD index = 0;
+    mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &index);
+    if (mmcss != nullptr) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH);
+    else logs_[w]->log(1, "audio worker {}: no MMCSS (error {})", w, static_cast<uint32_t>(GetLastError()));
+  }
+  if (cfg_.realtime && mmcss == nullptr && !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
     logs_[w]->log(1, "audio worker {}: no time-critical priority (error {})", w, static_cast<uint32_t>(GetLastError()));
+  // MT.5 (review H1 d): never power-throttled (EcoQoS would run a worker of a background / occluded window's process
+  // on an efficiency schedule while it holds a task the audio thread waits for). Once per thread; harmless offline.
+  THREAD_POWER_THROTTLING_STATE throttling{};
+  throttling.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+  throttling.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+  throttling.StateMask = 0;
+  if (!SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof throttling))
+    logs_[w]->log(1, "audio worker {}: power throttling not opted out (error {})", w, static_cast<uint32_t>(GetLastError()));
   {
     DenormalGuard denormals;
     RtScope rt;  // everything a task does here is realtime: the allocation trap watches it
@@ -315,10 +364,15 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
       parked_.fetch_add(1, std::memory_order_seq_cst);
       parks_.fetch_add(1, std::memory_order_relaxed);
       if (blockSeq_.load(std::memory_order_seq_cst) == seen && !stop_.load(std::memory_order_seq_cst))
-        woke = WaitOnAddress(&blockSeq_, &seen, sizeof(seen), INFINITE) != FALSE;
+        WaitOnAddress(&blockSeq_, &seen, sizeof(seen), INFINITE);
       parked_.fetch_sub(1, std::memory_order_seq_cst);
+      // MT.5 (review L1): a parked thread that finds a new block fans the wake out, whether a wake call woke it, it
+      // never slept (the block came between parked_++ and WaitOnAddress: a wake call may have been spent on it), or
+      // it returned spuriously (then the block has not changed: no fan-out, it parks again).
+      woke = blockSeq_.load(std::memory_order_acquire) != seen;
     }
   }
+  if (mmcss != nullptr) AvRevertMmThreadCharacteristics(mmcss);
 }
 
 }  // namespace pq::engine

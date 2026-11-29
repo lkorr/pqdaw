@@ -42,6 +42,7 @@
 #include "pq/app/user_settings.h"
 #include "pq/meta/user_defaults.h"
 #include "pq/core/alloc_trap.h"
+#include "pq/core/parallel_test.h"
 #include "pq/engine/asio_device.h"
 #include "pq/engine/null_device.h"
 #include "pq/engine/stream_trace.h"
@@ -727,6 +728,8 @@ TEST_CASE("audio output: the test tone is RT-safe, clamped to -12 dBFS and phase
 
 TEST_CASE("MT.1 output: the stream start makes the engine's worker pool of the configured size; a reconfigure (device "
           "restart) replaces it; closing the device frees it") {
+  // MT.5: this checks which pool the engine holds, so no test-build stand-in pool (pq/core/parallel_test.h).
+  pq::ScopedParallelTestDefault shipPools(nullptr);
   FakeHardware hw;
   hw.manual = true;
   auto link = makeLink(48000.0, 0.0f);
