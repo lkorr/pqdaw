@@ -275,7 +275,9 @@ public:
   // block's top-left corner (the first lane bottom-left; a filled dot is a processed lane), drawn from the near level,
   // on a closed and on an opened block alike. A click toggles a lane, a press-drag paints the pressed dot's new state
   // over the dots it crosses (one undo step), Ctrl+click solos a lane (again: every lane), a double-click turns every
-  // lane on. `lane`'s cell (device px); false: no such dot.
+  // lane on. `lane`'s cell (device px; what a click hits, the dot drawn inside it); false: no such dot.
+  // FD.9: a cell is 16 UI px on screen at the near level's lowest zoom and grows with the zoom to 22 — never smaller as
+  // the zoom grows —, on a dark plate above the block's top-left corner (its edge lit while a lane is off).
   static constexpr uint32_t kLaneDotsPerRow = 8;
   bool laneDotRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
   struct LaneDotHit {

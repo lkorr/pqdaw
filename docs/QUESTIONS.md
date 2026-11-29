@@ -3304,6 +3304,9 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
 - Shown on every group whose In and Out carry the lanes and on every atom block on a lane cable (so on the blocks
   inside an opened module too); not on Lanes / Merge / Unpack / Pack, value blocks or native engines (Wavetable,
   Envelope: per lane, but no mask — their main input is not always their first, left out until asked).
+- FD.9 (2026-11-28, user: "too small and shrink as you zoom in"): a dot's cell is 16 px on screen (22 zoomed in, never
+  smaller as the zoom grows) on a dark plate; still above the top-left corner. See ARCHITECTURE "LANE DOTS".
+
 ## Q?-FD.6-a · 2026-11-28 · FD.6 · Reverb: a preset replaces the inside; what it keeps
 - Context: "presets as saved inner patches behind the same panel". No stock device had presets on its panel (the
   browser's `.pqpreset` files are whole groups, per user; the `presets` panel element only sets knob values).

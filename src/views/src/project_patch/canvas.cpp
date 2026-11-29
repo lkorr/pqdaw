@@ -754,9 +754,18 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
 // ---- FD.5: the lane dots (project_patch_view.h "LANE DOTS") ----------------------------------------------------------
 
 namespace {
-constexpr float kLaneDotPx = 5.0f;    // a dot's side (UI px)
-constexpr float kLaneDotPitch = 7.0f; // dot to dot
-constexpr float kLaneDotGap = 3.0f;   // the strip's bottom above the block's top edge
+// FD.9 (user 2026-11-28: "the clickable dots ... are too small and shrink as you zoom in"): a dot's CELL — what a click
+// hits — is kLaneDotCell UI px on screen at every zoom the dots are drawn at (the near level, zoom ≥ 0.75) and grows
+// with the zoom up to kLaneDotCellMax; it never gets smaller as the zoom grows. The dot fills the cell but a margin.
+constexpr float kLaneDotCell = 16.0f;
+constexpr float kLaneDotCellMax = 22.0f;
+constexpr float kLaneDotMargin = 3.0f;  // around the dot inside its cell
+constexpr float kLaneDotGap = 4.0f;     // the strip's bottom above the block's top edge
+// The cell's side (device px) on a canvas at `deviceScale` device px per world unit and UI scale `us`.
+float laneDotCell(float deviceScale, float us) noexcept {
+  const float zoom = us > 0.0f ? deviceScale / us : 1.0f;
+  return std::round(us * std::clamp(kLaneDotCell * zoom, kLaneDotCell, kLaneDotCellMax));
+}
 }  // namespace
 
 bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
@@ -766,10 +775,11 @@ bool ProjectCanvas::laneDotRect(uint32_t node, uint32_t lane, Rect& out) const {
   if (lane >= n.maskLanes || !shownNode(n) || n.folded) return false;
   const float us = tree() ? tree()->scale() : 1.0f;
   const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
-  const float pitch = std::round(kLaneDotPitch * us);
-  const float x0 = std::round(nr.x0) + std::round(2.0f * us) + pitch * static_cast<float>(lane % kLaneDotsPerRow);
-  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - pitch * static_cast<float>(lane / kLaneDotsPerRow);
-  out = Rect{x0, y1 - pitch, x0 + pitch, y1};
+  // Rows of eight from the block's top-left corner upwards, attached to that corner at every zoom.
+  const float cell = laneDotCell(deviceScale(), us);
+  const float x0 = std::round(nr.x0) + cell * static_cast<float>(lane % kLaneDotsPerRow);
+  const float y1 = std::round(nr.y0) - std::round(kLaneDotGap * us) - cell * static_cast<float>(lane / kLaneDotsPerRow);
+  out = Rect{x0, y1 - cell, x0 + cell, y1};
   return true;
 }
 
@@ -793,21 +803,30 @@ void ProjectCanvas::paintLaneDots(ui::PaintContext& ctx) {
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
   const float us = ctx.scale.factor;
   const uint8_t layer = paintLayer();
-  const float side = std::round(kLaneDotPx * us), lw = std::max(1.0f, std::round(us));
+  const float margin = std::round(kLaneDotMargin * us), lw = std::max(1.0f, std::round(1.5f * us));
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    Rect first, last;
+    if (!laneDotRect(i, 0, first) || !laneDotRect(i, n.maskLanes - 1, last)) continue;
+    // The strip's plate (one per row), so the dots read over a cable or a neighbour; a module with a lane off shows
+    // the plate's edge in the cable's colour — recognisable before the single dots are.
+    const uint32_t rows = (n.maskLanes + kLaneDotsPerRow - 1) / kLaneDotsPerRow;
+    const float cell = first.x1 - first.x0;
+    const Rect plate{first.x0, first.y1 - cell * static_cast<float>(rows),
+                     first.x0 + cell * static_cast<float>(std::min<uint32_t>(n.maskLanes, kLaneDotsPerRow)), first.y1};
+    if (!overlaps(plate, clip)) continue;
+    ctx.dl.addRoundedRectFilled(plate, cell * 0.5f, ui::withAlpha(th.surface.sunken, 235));
+    if (n.lanesOff != 0) ctx.dl.addRoundedRectStroke(plate, cell * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.8f), std::max(1.0f, std::round(us)));
     for (uint32_t lane = 0; lane < n.maskLanes; ++lane) {
-      Rect cell;
-      if (!laneDotRect(i, lane, cell) || !overlaps(cell, clip)) continue;
-      const Rect dot{cell.x0, cell.y0, cell.x0 + side, cell.y0 + side};
+      Rect c;
+      if (!laneDotRect(i, lane, c)) continue;
+      const Rect dot{c.x0 + margin, c.y0 + margin, c.x1 - margin, c.y1 - margin};
+      const float r = (dot.x1 - dot.x0) * 0.5f;
       const bool on = (n.lanesOff >> lane & 1u) == 0;
-      // A processed lane: a filled dot in the cable's colour; a lane that passes: its outline.
-      if (on) ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.wireAudio);
-      else {
-        ctx.dl.addRoundedRectFilled(dot, side * 0.5f, th.circuit.background);
-        ctx.dl.addRoundedRectStroke(dot, side * 0.5f, ui::mulAlpha(th.circuit.wireAudio, 0.7f), lw);
-      }
+      // A processed lane: a filled dot in the cable's colour; a lane that passes: a dim ring.
+      if (on) ctx.dl.addRoundedRectFilled(dot, r, th.circuit.wireAudio);
+      else ctx.dl.addRoundedRectStroke(dot, r, ui::mulAlpha(th.circuit.wireAudio, 0.45f), lw);
     }
   }
 }
