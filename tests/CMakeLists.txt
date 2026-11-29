@@ -562,6 +562,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_edit_time.cpp
     document/test_audibility.cpp
     document/test_main_tunings.cpp
+    document/test_scala_export.cpp  # VP.8: every tuning kind as .scl + .kbm, read back
     document/test_virtual_fundamental.cpp
     document/test_ji.cpp  # T7.13: JI groups, written identities, warps (commands, resolution, ops, file), note curves
     document/test_note_bends.cpp  # T7.11a: derived bends between notes, SetNoteCurves (M13)

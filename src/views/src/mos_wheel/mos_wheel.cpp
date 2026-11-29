@@ -22,6 +22,8 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/library_files.h"
+#include "pq/document/scala_export.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/views/tunings/tunings_panel.h"
 
@@ -387,6 +389,11 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   scala.setFocusable(false);
   scala.setInfo("Scala File", "Imports a Scala scale (.scl) as this tuning.");
   scala.onClick = [this] { requestScalaFile(); };
+  auto& exp = header.add<Button>("export-scala", "Export…");
+  exp.setSize(Length::fixed(60), Length::fixed(20));
+  exp.setFocusable(false);
+  exp.setInfo("Export Scala", "Saves this tuning as a Scala scale (.scl) and keyboard mapping (.kbm) beside it.");
+  exp.onClick = [this] { exportScalaTuning(ctx_, target_); };
   search_ = &header.add<TextEdit>("temperament");
   search_->setSize(Length::fixed(150), Length::fixed(20));
   search_->setPlaceholder("Temperament\xE2\x80\xA6");
@@ -571,6 +578,51 @@ Result<doc::TuningDef> readScalaTuning(ViewContext& ctx, std::string_view pathUt
   Result<doc::TuningDef> def = doc::makeScaleDef(std::move(*scl), std::nullopt, referenceHz);
   if (!def) ctx.setStatus("Scala: " + def.error().message);
   return def;
+}
+
+Result<std::string> writeScalaTuning(const doc::TuningDef& def, std::string_view description, std::string_view pathUtf8) {
+  std::filesystem::path path(std::u8string(reinterpret_cast<const char8_t*>(pathUtf8.data()), pathUtf8.size()));
+  if (path.extension().empty()) path += ".scl";
+  std::filesystem::path kbmPath = path;
+  kbmPath.replace_extension(".kbm");
+  const std::u8string leaf = path.filename().u8string();
+  const std::string_view leafView(reinterpret_cast<const char*>(leaf.data()), leaf.size());
+  Result<doc::ScalaFiles> files = doc::writeScalaFiles(def, description, leafView);
+  if (!files) return std::move(files).error();
+  auto utf8 = [](const std::filesystem::path& p) {
+    const std::u8string u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+  };
+  if (Status s = doc::writeTextFileAtomic(utf8(path), files->scl); !s) return std::move(s).error();
+  if (Status s = doc::writeTextFileAtomic(utf8(kbmPath), files->kbm); !s) return std::move(s).error();
+  const std::u8string kbmLeaf = kbmPath.filename().u8string();
+  return "Exported " + std::string(leafView) + " + " + std::string(reinterpret_cast<const char*>(kbmLeaf.data()), kbmLeaf.size());
+}
+
+void exportScalaTuning(ViewContext& ctx, const TuningTarget& target) {
+  const doc::TuningId id = targetTuningId(*ctx.doc(), target);
+  const doc::TuningSlot* slot = doc::findTuning(*ctx.doc(), id);
+  if (slot == nullptr) {
+    ctx.setStatus("Export Scala: no tuning");
+    return;
+  }
+  FileDialogs* d = ctx.fileDialogs();
+  if (d == nullptr) {
+    ctx.setStatus("Export Scala: no file dialog available");
+    return;
+  }
+  const std::string name = slot->name.empty() ? std::string("Tuning") : slot->name;
+  d->chooseScalaFileToSave(name + ".scl", [&ctx, id](std::string path) {
+    if (path.empty()) return;  // cancelled
+    const doc::TuningSlot* now = doc::findTuning(*ctx.doc(), id);
+    if (now == nullptr) {
+      ctx.setStatus("Export Scala: the tuning is gone");
+      return;
+    }
+    const std::string desc = now->name.empty() ? tuningSummary(now->def) : now->name + " · " + tuningSummary(now->def);
+    Result<std::string> r = writeScalaTuning(now->def, desc, path);
+    ctx.setStatus(r ? *r : "Export Scala: " + r.error().message);
+  });
 }
 
 Status MosWheelPopover::chooseScalaFile(std::string_view pathUtf8) {

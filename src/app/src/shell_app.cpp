@@ -111,6 +111,12 @@ public:
     SDL_ShowOpenFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kScalaFilter, 1, nullptr,
                            false);
   }
+  void chooseScalaFileToSave(std::string_view suggestedName, PathCallback done) override {  // VP.8: Export .scl/.kbm
+    pending_ = std::move(done);
+    const std::string where(suggestedName);
+    SDL_ShowSaveFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kScalaFilter, 1,
+                           where.empty() ? nullptr : where.c_str());
+  }
   void chooseMidiFileToSave(std::string_view suggestedName, PathCallback done) override {  // MF.3: Export MIDI
     pending_ = std::move(done);
     const std::string where(suggestedName);

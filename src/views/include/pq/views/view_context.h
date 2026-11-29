@@ -180,6 +180,9 @@ public:
   virtual SaveChoice askSaveChanges(std::string_view projectName) = 0;
   // A Scala scale file (.scl) to import as a tuning (T3.14). The default implementation cancels (no dialogs).
   virtual void chooseScalaFile(PathCallback done) { done(std::string()); }
+  // VP.8: where to save a Scala export (the .scl; the .kbm goes beside it; `suggestedName` e.g. "Main.scl"). The default
+  // cancels.
+  virtual void chooseScalaFileToSave(std::string_view /*suggestedName*/, PathCallback done) { done(std::string()); }
   // A patch file (.pqp) to open in the circuit view (T4.2). The default implementation cancels (no dialogs).
   virtual void choosePatchFile(PathCallback done) { done(std::string()); }
   // T5.8: a folder to search for missing samples (Relink). The default implementation cancels (no dialogs).

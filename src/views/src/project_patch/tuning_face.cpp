@@ -150,6 +150,11 @@ public:
       scala.setFocusable(false);
       scala.setInfo("Scala File", "Imports a Scala scale (.scl) as this track's tuning.");
       scala.onClick = [this] { requestScalaFile(); };
+      auto& exp = wh.add<ui::Button>("export-scala", "Export…");
+      exp.setSize(ui::Length::fixed(52), ui::Length::fixed(18));
+      exp.setFocusable(false);
+      exp.setInfo("Export Scala", "Saves this tuning as a Scala scale (.scl) and keyboard mapping (.kbm) beside it.");
+      exp.onClick = [this] { exportScalaTuning(ctx_, target_); };
       search_ = &wh.add<ui::TextEdit>("temperament");
       search_->setSize(ui::Length::flex(1), ui::Length::fixed(18));
       search_->setPlaceholder("Temperament\xE2\x80\xA6");

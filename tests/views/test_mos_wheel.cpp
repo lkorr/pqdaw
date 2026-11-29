@@ -22,6 +22,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <string>
@@ -31,6 +34,7 @@
 #include "pq/tuning/mos.h"
 #include "pq/tuning/mos_data.h"
 #include "pq/tuning/mos_regions.h"
+#include "pq/tuning/scala.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
@@ -869,6 +873,46 @@ TEST_CASE("mos wheel: EDO entry, Scala file, the temperament search (no dropdown
     CHECK_FALSE(p.chooseScalaFile("no/such/file.scl").ok());
     CHECK(p.draft() == d0);
     CHECK(w.history() == h0 + 1);
+    w.d.press("Escape");
+  }
+  SUBCASE("Export .scl/.kbm through the save dialog (VP.8): the files read back as the same tuning") {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "pq_vp8_export";
+    std::filesystem::create_directories(dir);
+    std::filesystem::remove(dir / "out.scl");
+    std::filesystem::remove(dir / "out.kbm");
+    MosWheelPopover& p = w.openFromChip();
+    w.d.click(w.d.center("overlay/mos-wheel/header/edo"));
+    w.d.press("Ctrl+A");
+    w.d.type("19");
+    w.d.press("Return");
+    REQUIRE(p.draft().edo() != nullptr);
+    const size_t h1 = w.history();
+    w.dialogs.scalaSavePath = (dir / "out").string();  // no extension: .scl appended
+    w.d.click(w.d.center("overlay/mos-wheel/header/export-scala"));
+    CHECK(w.dialogs.scalaSaves == 1);
+    CHECK(w.dialogs.scalaSuggested.ends_with(".scl"));
+    CHECK(w.history() == h1);  // exporting edits nothing
+    auto slurp = [](const std::filesystem::path& f) {
+      std::ifstream in(f, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    Result<tu::ScalaScale> scl = tu::parseScl(slurp(dir / "out.scl"));
+    Result<tu::KeyboardMapping> kbm = tu::parseKbm(slurp(dir / "out.kbm"));
+    REQUIRE(scl);
+    REQUIRE(kbm);
+    CHECK(scl->pitches.size() == 19u);
+    CHECK(scl->pitches.back().ratio == tu::Rational(2));
+    CHECK(kbm->middleKey == 60);
+    CHECK(kbm->referenceKey == 60);
+    CHECK(kbm->referenceHz == doctest::Approx(p.draft().referenceHz));
+    CHECK(w.ctx.status().find("Exported out.scl + out.kbm") != std::string::npos);
+    // Cancelled: nothing written, nothing said.
+    std::filesystem::remove(dir / "out.scl");
+    w.dialogs.scalaSavePath.clear();
+    w.d.click(w.d.center("overlay/mos-wheel/header/export-scala"));
+    CHECK(w.dialogs.scalaSaves == 2);
+    CHECK_FALSE(std::filesystem::exists(dir / "out.scl"));
+    std::filesystem::remove_all(dir);
     w.d.press("Escape");
   }
   SUBCASE("temperaments: typed and found; several matches open a short menu; every preset still reachable") {

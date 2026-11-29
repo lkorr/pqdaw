@@ -124,6 +124,12 @@ bool selectTemperament(ViewContext& ctx, MosChart& chart, MosCircle& circle, int
 bool findTemperament(ui::Widget& field, std::string_view text, std::function<void(int32_t)> choose);
 // A Scala file (.scl, UTF-8 path) read and parsed as a tuning at `referenceHz`; the reason on the status line on failure.
 Result<doc::TuningDef> readScalaTuning(ViewContext& ctx, std::string_view pathUtf8, double referenceHz);
+// VP.8: `def` as "<path>.scl" + "<path stem>.kbm" (doc::writeScalaFiles; ".scl" appended when the path has no
+// extension). Returns the status line ("Exported X.scl + X.kbm"). Errors: an invalid tuning, a file that cannot be written.
+Result<std::string> writeScalaTuning(const doc::TuningDef& def, std::string_view description, std::string_view pathUtf8);
+// VP.8: Export .scl/.kbm of the target's named tuning: asks where (FileDialogs::chooseScalaFileToSave, "<name>.scl")
+// and writes it then (the tuning as it is when the dialog answers); the result on the status line.
+void exportScalaTuning(ViewContext& ctx, const TuningTarget& target);
 
 class MosWheelPopover : public ui::Popover {
 public:

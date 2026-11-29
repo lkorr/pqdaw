@@ -23,6 +23,7 @@
 #include "pq/views/devices/analysis.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/macro/macro_mode.h"
+#include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/live_modulation.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/render_edit_port.h"
@@ -1656,6 +1657,8 @@ void ViewContext::registerGlobalActions() {
         else (void)collectAllAndSave();
       },
       [this] { return !collecting() && (dialogs_ != nullptr || !projectDir_.empty()); });
+  add("file.exportScala", [this] { exportScalaTuning(*this, TuningTarget::forProject()); },
+      [this] { return dialogs_ != nullptr; });  // VP.8
   add("file.relinkSamples",
       [this] {
         if (dialogs_) dialogs_->chooseFolder([this](std::string folder) { (void)relinkMissingSamples(folder); });

@@ -48,9 +48,14 @@ inline void clickMenuItem(ui::TestDriver& d, ui::OverlayLayer& layer, std::strin
 
 // Dialogs that answer immediately with preset values (as if the user picked them).
 struct ScriptedDialogs final : FileDialogs {
-  std::string openPath, savePath, scalaPath, midiPath, midiSuggested;
+  std::string openPath, savePath, scalaPath, midiPath, midiSuggested, scalaSavePath, scalaSuggested;
   SaveChoice choice = SaveChoice::Discard;
-  int opens = 0, saves = 0, asks = 0, scalas = 0, midis = 0;
+  int opens = 0, saves = 0, asks = 0, scalas = 0, midis = 0, scalaSaves = 0;
+  void chooseScalaFileToSave(std::string_view suggested, PathCallback done) override {  // VP.8
+    ++scalaSaves;
+    scalaSuggested = suggested;
+    done(scalaSavePath);
+  }
   void chooseMidiFileToSave(std::string_view suggested, PathCallback done) override {  // MF.3
     ++midis;
     midiSuggested = suggested;
