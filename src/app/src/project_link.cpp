@@ -926,10 +926,16 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       std::string name = callee->nodeName(v);
       if (doc::deviceParamHash(name) != ref.target) {
         // FD.10 / FD.11 (lanes.h "Lane tabs"): a lane offset of the param ("value__l3"): its own runtime param (a position).
+        // FD.12: so is each end of its spread ("value__sp_lo" / "value__sp_hi").
         if (name != doc::kValueParam) continue;
         bool lane = false;
         for (uint32_t i = 0; i < doc::kMaxLaneTabs && !lane; ++i)
           if (std::string ln = doc::laneParamName(name, i); doc::deviceParamHash(ln) == ref.target) {
+            name = std::move(ln);
+            lane = true;
+          }
+        for (const doc::LaneSpreadPart part : {doc::LaneSpreadPart::Lo, doc::LaneSpreadPart::Hi})
+          if (std::string ln = doc::laneSpreadParamName(name, part); !lane && doc::deviceParamHash(ln) == ref.target) {
             name = std::move(ln);
             lane = true;
           }

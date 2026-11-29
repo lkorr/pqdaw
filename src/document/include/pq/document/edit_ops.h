@@ -1114,7 +1114,8 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
 EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off);
 // FD.10 / FD.11 (pq/document/lanes.h "Lane tabs"; docs/plans/FD.md "FD.11"): PER-LANE OFFSETS of a module's controls.
 // setLaneParam: value block `block`'s lane `lane` (< kMaxLaneTabs) shown at knob position `position` (an edit on that
-// lane's page): its offset becomes position − All (nullopt: the offset removed — the lane is All again). One
+// lane's page): its offset becomes position − All − spread i (FD.12; nullopt: the offset removed — the lane is All
+// plus its spread again). One
 // SetDeviceParam on "value__l<lane>": making or removing an offset is Structural (one recompile: the lowering adds
 // the lanes' offsets), changing one is a Param write (no compile), as a knob drag on All. An edit of All
 // (setDeviceParam on `value`) changes All only, and so moves every lane. Refused for a block that is no value block or
@@ -1123,11 +1124,28 @@ EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off);
 EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::optional<double> position);
 // The offsets of lane `lane` of every control of `module` (lanes.h laneTabBlocks) removed: the lane is All again.
 EditResult resetLane(const Project& p, DeviceId module, uint32_t lane);
-// Every lane of `module` as lane `lane` is now: each control with an offset on that lane takes that lane's position as
-// All (clamp01(All + offset)), and every control loses all its offsets (every lane equals All). One undo step.
+// Every lane of `module` as lane `lane` is now: each control with an offset or a spread takes that lane's position as
+// All (clamp01(All + spread + offset)), and every control loses all its offsets and its spread (every lane equals
+// All). One undo step.
 EditResult copyLaneToAll(const Project& p, DeviceId module, uint32_t lane);
-// Every offset of every control of `module` removed (each lane is All). One undo step.
+// Every offset of every control of `module` removed (each lane is All plus its spread: the spread stays). One undo step.
 EditResult resetAllLanes(const Project& p, DeviceId module);
+// FD.12 (pq/document/lanes.h "Lane tabs"; docs/plans/FD.md "FD.12"): the LIVE SPREAD of a control.
+// setLaneSpread: value block `block`'s spread ends set to `lo` / `hi` (offsets from All, clamped to −1 … 1, swapped
+// when lo > hi) — 0 / 0 keeps the spread on at zero width (a drag back to the middle; clearLaneSpread removes it).
+// `shape` / `seed` (nullopt: as stored) set its shape and Random's seed (0 … kSpreadMaxSeed). One step: making the
+// spread (its first end stored) and a shape or seed change are Structural (one recompile: the lowering's constants),
+// moving an end is a Param write (no compile), as a knob drag on All. Refused for a block that is no value block or
+// lowers as a literal (as setLaneParam).
+struct LaneSpreadChange {
+  std::optional<double> lo, hi;
+  std::optional<SpreadShape> shape;
+  std::optional<uint32_t> seed;
+};
+EditResult setLaneSpread(const Project& p, DeviceId block, const LaneSpreadChange& change);
+// The spread of `block` removed (lo, hi, shape, seed; nothing when it has none) — or, with `block` invalid, of every
+// control of module `module`. One undo step, Structural.
+EditResult clearLaneSpread(const Project& p, DeviceId module, DeviceId block = {});
 
 // ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
 // What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …

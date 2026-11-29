@@ -3598,3 +3598,17 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   key 60): uniform rows, a key's roll pitch = 100 ¢ per key + its detune; the real pitch only in the readout / audition.
 - Choice: (b). Pitch curves and bends draw on the nominal 100 ¢ grid (exact for 12-TET input; an approximation for other
   key maps). Reversible: RollState::keyed() / centsOfImpl's Key case.
+
+## Q?-FD.12-a · 2026-11-29 · FD.12 · Spread column: the one-end gesture, what Clear and the shapes act on, where it lives
+- Context: the plan asks for Alt-drag to move the end nearest the pointer, Clear on "the last-spread / hovered
+  control", the column on the module "and its panel / Device view equivalent", and lo / hi as runtime params.
+- Options: (1) Alt-drag as planned (but Alt + a press pans the circuit canvas under every face) or Ctrl-drag; (2) Clear
+  and the shape cells act on the last control spread, on the hovered one, or on every control; (3) a column in the
+  panel window / Device view too, or only beside the canvas page (the tool is view state every host reads); (4) a
+  spread dragged back to zero width stays stored at 0 / 0 or is removed (a recompile mid-drag).
+- Choice: (1) Ctrl-drag (Alt keeps panning; a zero-width range picks the end the drag goes towards). (2) the last
+  control spread with the tool (ViewContext::LaneSpreadTool::last); none yet: every control; Shift: every control. The
+  hover is not tracked (a face's hovered control is not exposed to the canvas column). (3) the column is drawn beside
+  the canvas page only, as the tabs are (FD.11); with the tool on, a drag on the module's knobs in any host (panel
+  window, Device view) sets the range, since DocPanelTarget reads the tool. (4) stays at 0 / 0 (Clear removes it): no
+  compile mid-drag. A shape / seed change is one recompile (constants), like making an offset; not timed separately.

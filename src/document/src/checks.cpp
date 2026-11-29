@@ -10,6 +10,7 @@
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
 #include "pq/document/lanes.h"
+#include "pq/document/modules.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"
@@ -585,9 +586,16 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
     if (isValueDevice(dev)) {
       for (const DeviceValue& v : dev.settings)  // GU.9: a macro's slot, variations and Rand exclusion (racks.h)
         if (!rackValueSetting(v.name)) return invalid("a value block's settings are its rack macro's and its rack role (racks.h)");
-      for (const DeviceValue& v : dev.params)
-        if (v.name != kValueParam && laneParamBase(v.name) != kValueParam)  // FD.11: and its lane offsets
-          return invalid("a value block's one control is 'value' (and its lanes' offsets, value__l<lane>)");
+      for (const DeviceValue& v : dev.params) {
+        if (v.name != kValueParam && laneParamBase(v.name) != kValueParam)  // FD.11 / FD.12: its lane offsets, its spread
+          return invalid("a value block's one control is 'value' (and its lanes' offsets value__l<lane>, its spread value__sp_*)");
+        std::string_view base;
+        LaneSpreadPart part{};
+        if (parseLaneSpreadParam(v.name, base, part) && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed) &&
+            !(v.value >= 0.0 && std::floor(v.value) == v.value &&
+              v.value <= (part == LaneSpreadPart::Shape ? static_cast<double>(SpreadShape::Scatter) : static_cast<double>(kSpreadMaxSeed))))
+          return invalid("a spread's shape is 0 … 2 and its seed a whole number 0 … " + std::to_string(kSpreadMaxSeed));
+      }
     }
   }
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)

@@ -673,6 +673,9 @@ std::string_view spreadShapeName(SpreadShape s) noexcept;  // "Even" …
 // The t_i of `shape` for `lanes` lanes (2, 4, 8, 16; anything else: empty) and `seed` (Random only), as the float32
 // constants the module holds.
 std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed);
+// Its lane `i` alone (0 for an invalid N or lane): what spreadFractions packs, and what a control's live spread (FD.12,
+// lanes.h "Lane spread") places its lanes by, without allocating.
+float spreadFraction(SpreadShape shape, uint32_t lanes, uint32_t seed, uint32_t i) noexcept;
 constexpr uint32_t spreadNextSeed(uint32_t seed) noexcept { return seed >= kSpreadMaxSeed ? 0u : seed + 1u; }
 SpreadRole spreadRole(const Device& d) noexcept;
 struct SpreadRoles {

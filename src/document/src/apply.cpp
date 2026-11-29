@@ -21,6 +21,7 @@
 #include "pq/document/lower.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules.h"
 #include "pq/meta/registry.h"
 #include "checks.h"
 #include "pq/document/racks.h"
@@ -2166,10 +2167,21 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   if (!loc.track) return notFound("device not found");
   PQ_DOC_TRY(checkDeviceValue(c.param, c.value));
   // FD.11 (lanes.h "Lane tabs"): a lane's offset from All of `value` is a param of its own ("value__l3"), in [−1, 1].
+  // FD.12: so are the spread's ends ("value__sp_lo" / "value__sp_hi"); its shape is 0 … 2, its seed 0 … kSpreadMaxSeed.
+  std::string_view spreadBase;
+  LaneSpreadPart part{};
+  const bool spread = parseLaneSpreadParam(c.param, spreadBase, part);
   const bool lane = laneParamBase(c.param) != c.param;
-  if (c.value && lane && !finiteIn(*c.value, -1.0, 1.0)) {
+  const bool offsetLike = lane && (!spread || part == LaneSpreadPart::Lo || part == LaneSpreadPart::Hi);
+  if (c.value && offsetLike && !finiteIn(*c.value, -1.0, 1.0)) {
     return invalid("'" + c.param + "': a lane stores its offset from All, in [-1, 1]");
   }
+  if (c.value && spread && part == LaneSpreadPart::Shape &&
+      !(*c.value >= 0.0 && *c.value <= static_cast<double>(SpreadShape::Scatter) && std::floor(*c.value) == *c.value))
+    return invalid("'" + c.param + "': a spread's shape is 0 … 2 (Even, Random, Scatter)");
+  if (c.value && spread && part == LaneSpreadPart::Seed &&
+      !(*c.value >= 0.0 && *c.value <= static_cast<double>(kSpreadMaxSeed) && std::floor(*c.value) == *c.value))
+    return invalid("'" + c.param + "': a spread's seed is a whole number 0 … " + std::to_string(kSpreadMaxSeed));
   if (c.value && !lane && !finiteIn(*c.value, 0.0, 1.0)) {  // GU.1: a knob position
     return invalid("'" + c.param + "': a param stores its knob position, in [0, 1]");
   }
@@ -2177,15 +2189,18 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   if (c.value && isAtomDevice(*loc.device)) return invalid("an atom block has no params (its inputs are wired)");
   if (c.value && isGroupDevice(*loc.device)) return invalid("a group has no params (its controls are its value blocks)");
   if (c.value && isValueDevice(*loc.device) && c.param != kValueParam && !(lane && laneParamBase(c.param) == kValueParam))
-    return invalid("a value block's one control is 'value' (and its lanes' overrides)");
-  if (c.value && lane && !isValueDevice(*loc.device)) return invalid("only a value block's control has lane overrides");
+    return invalid("a value block's one control is 'value' (and its lanes' offsets and spread)");
+  if (c.value && lane && !isValueDevice(*loc.device)) return invalid("only a value block's control has lane offsets or a spread");
   std::vector<DeviceValue> params = loc.device->params;
   const bool had = loc.device->param(c.param) != nullptr;
   if (!setValue(params, c.param, c.value)) return s;
   cs.params.push_back(ParamRef::device(c.device, c.param));
   // GU.f4 (lower.h "Structural value blocks"): a value block lowered as a literal recompiles. FD.10: so does a lane
-  // override made or removed (the lowering packs the lanes, lower.h "Lane tabs"); a change of one is a param write.
-  const ChangeFlag cls = lowersAsLiteral(*s, *loc.device) || (lane && had != c.value.has_value()) ? kChangeStructural : kChangeParam;
+  // offset made or removed (the lowering packs the lanes, lower.h "Lane tabs"); a change of one is a param write.
+  // FD.12: the same for a spread's end; its shape and seed are the lowering's constants (any change recompiles).
+  const bool constants = spread && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed);
+  const ChangeFlag cls =
+      lowersAsLiteral(*s, *loc.device) || constants || (lane && had != c.value.has_value()) ? kChangeStructural : kChangeParam;
   return editDeviceAt(s, c.device, cs, cls, [&](Device& d) {
     d.params = std::move(params);
     return ok();

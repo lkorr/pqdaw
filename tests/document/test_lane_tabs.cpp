@@ -1,5 +1,7 @@
-// FD.10 / FD.11 (docs/plans/FD.md "FD.11"; pq/document/lanes.h "Lane tabs"; lower.h "Lane tabs"): PER-LANE OFFSETS of
-// a module's controls in the document (a lane = clamp01(All + its offset), in knob position).
+// FD.10 / FD.11 / FD.12 (docs/plans/FD.md "FD.11", "FD.12"; pq/document/lanes.h "Lane tabs"; lower.h "Lane tabs"):
+// PER-LANE OFFSETS and the LIVE SPREAD of a module's controls in the document (a lane = clamp01(All + spread + its
+// offset), in knob position; FD.12 at the end: spreadFraction shared with the Spread, setLaneSpread / clearLaneSpread,
+// the lowering All + lerp(lo, hi, pack(t)), the responses).
 //   model     laneParamName / parseLaneParam; laneTabsWidth (the block's module on the cable); laneTabBlocks; laneOffset /
 //             lanePosition
 //   ops       setLaneParam (an edit on a lane's page stores position − All; made / removed: Structural, changed:
@@ -99,7 +101,7 @@ struct Doc {
   }
   void setAll(DeviceId block, double pos) { (void)edit(ops::setDeviceParam(doc(), block, std::string(kValueParam), pos)); }
   // Lane `lane`'s knob position now (All + its offset, clamped).
-  double at(DeviceId block, uint32_t lane) const { return lanePosition(dev(block), lane, all(block)); }
+  double at(DeviceId block, uint32_t lane, uint32_t lanes = 8) const { return lanePosition(dev(block), lane, all(block), lanes); }
   double offset(DeviceId block, uint32_t lane) const { return laneOffset(dev(block), lane); }
   LoweredProject lowered() const {
     LowerOptions lo;
@@ -496,4 +498,276 @@ TEST_CASE("FD.11 master page: an edit of All moves every lane by the same amount
   CHECK(d.at(c.time, 4) == doctest::Approx(0.1));
   (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
   CHECK(d.at(c.time, 4) == 0.5);
+}
+
+// ---- FD.12: a control's live spread (lanes.h "Lane tabs"; edit_ops.h "FD.12"; lower.h "Lane tabs") -------------------
+
+namespace {
+void spread(Doc& d, DeviceId block, double lo, double hi, std::optional<SpreadShape> shape = std::nullopt,
+            std::optional<uint32_t> seed = std::nullopt) {
+  ops::LaneSpreadChange c;
+  c.lo = lo;
+  c.hi = hi;
+  c.shape = shape;
+  c.seed = seed;
+  (void)d.edit(ops::setLaneSpread(d.doc(), block, c));
+}
+ops::LaneSpreadChange ends(double lo, double hi) {
+  ops::LaneSpreadChange c;
+  c.lo = lo;
+  c.hi = hi;
+  return c;
+}
+uint32_t atomsOf(const LoweredProject& low, std::string_view name) {
+  uint32_t count = 0;
+  for (const auto& lp : low.patches)
+    for (pq::graph::NodeIndex n = 0; n < lp->patch.nodeCount(); ++n)
+      if (lp->patch.node(n).kind == pq::graph::NodeKind::Atom && pq::graph::atomSignature(lp->patch.node(n).atom).name == name) ++count;
+  return count;
+}
+}  // namespace
+
+TEST_CASE("FD.12 spread: the lanes' fractions are the Spread module's (one function), spread i = lo + (hi - lo) * t i; the names") {
+  for (const SpreadShape shape : {SpreadShape::Even, SpreadShape::Random, SpreadShape::Scatter})
+    for (const uint32_t n : {2u, 4u, 8u, 16u}) {
+      CAPTURE(n);
+      const std::vector<float> t = spreadFractions(shape, n, 7);
+      REQUIRE(t.size() == n);
+      for (uint32_t i = 0; i < n; ++i) CHECK(spreadFraction(shape, n, 7, i) == t[i]);
+      CHECK(spreadFraction(shape, n, 7, n) == 0.0f);  // past the last lane
+    }
+  CHECK(spreadFraction(SpreadShape::Even, 3, 1, 1) == 0.0f);  // no fractions for an N the Spread has none for
+  LaneSpread s;
+  s.on = true;
+  s.lo = -0.2;
+  s.hi = 0.4;
+  CHECK(s.at(0, 8) == doctest::Approx(-0.2));
+  CHECK(s.at(7, 8) == doctest::Approx(0.4));
+  CHECK(s.at(3, 8) == doctest::Approx(-0.2 + 0.6 * 3.0 / 7.0));
+  s.shape = SpreadShape::Random;
+  s.seed = 5;
+  CHECK(s.at(2, 4) == doctest::Approx(-0.2 + 0.6 * spreadFraction(SpreadShape::Random, 4, 5, 2)));
+  s.on = false;
+  CHECK(s.at(7, 8) == 0.0);
+  // Names: they are the control's (laneParamBase), not lane offsets.
+  std::string_view base;
+  LaneSpreadPart part{};
+  CHECK(laneSpreadParamName(kValueParam, LaneSpreadPart::Lo) == "value__sp_lo");
+  CHECK(laneSpreadParamName(kValueParam, LaneSpreadPart::Seed) == "value__sp_seed");
+  CHECK(parseLaneSpreadParam("value__sp_hi", base, part));
+  CHECK(base == "value");
+  CHECK(part == LaneSpreadPart::Hi);
+  CHECK_FALSE(parseLaneSpreadParam("__sp_hi", base, part));
+  CHECK_FALSE(parseLaneSpreadParam("value", base, part));
+  uint32_t lane = 0;
+  CHECK_FALSE(parseLaneParam("value__sp_lo", base, lane));
+  CHECK(laneParamBase("value__sp_shape") == "value");
+}
+
+TEST_CASE("FD.12 setLaneSpread / clearLaneSpread: the params, the classes, one undo step each, every lane's position, with a lane offset, Copy / Reset, refusals, saved and loaded") {
+  Chain c;
+  Doc& d = c.d;
+  d.setAll(c.time, 0.5);
+  size_t cursor = d.store.history().cursor();
+  // Made: both ends stored (Structural: the lowering adds the spread); Even is the default shape (not stored).
+  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_lo", -0.1}).has(kChangeStructural));
+  spread(d, c.time, -0.2, 0.2);
+  CHECK(d.store.history().cursor() == cursor + 1);
+  REQUIRE(d.dev(c.time).param("value__sp_lo") != nullptr);
+  CHECK(d.dev(c.time).param("value__sp_lo")->value == -0.2);
+  CHECK(d.dev(c.time).param("value__sp_hi")->value == 0.2);
+  CHECK(d.dev(c.time).param("value__sp_shape") == nullptr);
+  CHECK(laneSpread(d.dev(c.time)).on);
+  CHECK(moduleHasSpread(d.doc(), c.tap));
+  CHECK_FALSE(laneSpread(d.dev(c.sync)).on);
+  // Every lane: All + lo + (hi - lo) * i / 7 (Even on 8 lanes).
+  for (uint32_t i = 0; i < 8; ++i) CHECK(d.at(c.time, i) == doctest::Approx(0.5 - 0.2 + 0.4 * i / 7.0));
+  // A change of an end: a param write (no compile), as a knob turn on All.
+  {
+    const ChangeSet cs = d.classOf(SetDeviceParam{c.time, "value__sp_hi", 0.3});
+    CHECK_FALSE(cs.has(kChangeStructural));
+    CHECK(cs.has(kChangeParam));
+  }
+  spread(d, c.time, -0.1, 0.3);
+  CHECK(d.store.history().cursor() == cursor + 2);
+  // lo > hi: swapped. The same again: nothing.
+  spread(d, c.time, 0.3, -0.1);
+  CHECK(d.dev(c.time).param("value__sp_lo")->value == -0.1);
+  CHECK(d.dev(c.time).param("value__sp_hi")->value == 0.3);
+  CHECK(ops::setLaneSpread(d.doc(), c.time, ends(-0.1, 0.3))->empty());
+  // The shape and the seed: Structural (the lowering's constants).
+  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_shape", 1.0}).has(kChangeStructural));
+  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_seed", 3.0}).has(kChangeStructural));
+  spread(d, c.time, -0.1, 0.3, SpreadShape::Random, 4);
+  CHECK(d.dev(c.time).param("value__sp_shape")->value == 1.0);
+  CHECK(d.dev(c.time).param("value__sp_seed")->value == 4.0);
+  CHECK(d.at(c.time, 2) == doctest::Approx(0.5 - 0.1 + 0.4 * spreadFraction(SpreadShape::Random, 8, 4, 2)));
+  spread(d, c.time, -0.1, 0.3, SpreadShape::Even);  // back to Even: neither stored
+  CHECK(d.dev(c.time).param("value__sp_shape") == nullptr);
+  CHECK(d.dev(c.time).param("value__sp_seed") == nullptr);
+  // Moving All moves the whole range.
+  d.setAll(c.time, 0.6);
+  CHECK(d.at(c.time, 0) == doctest::Approx(0.5));
+  CHECK(d.at(c.time, 7) == doctest::Approx(0.9));
+  // A lane offset adds on top; an edit on a lane's page stores position - All - spread i.
+  d.lane(c.time, 7, 0.95);
+  CHECK(d.offset(c.time, 7) == doctest::Approx(0.95 - 0.6 - 0.3));
+  CHECK(d.at(c.time, 7) == doctest::Approx(0.95));
+  CHECK(d.at(c.time, 0) == doctest::Approx(0.5));
+  // Reset All Lanes: the offsets go, the spread stays.
+  cursor = d.store.history().cursor();
+  (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
+  CHECK(d.offset(c.time, 7) == 0.0);
+  CHECK(laneSpread(d.dev(c.time)).on);
+  CHECK(d.at(c.time, 7) == doctest::Approx(0.9));
+  REQUIRE(d.store.undo());
+  // Copy Lane 4 to All: All := lane 4's position (its spread and offset), the spread and the offsets go. One step.
+  const double lane4 = d.at(c.time, 3);
+  (void)d.edit(ops::copyLaneToAll(d.doc(), c.tap, 3));
+  CHECK(d.store.history().cursor() == cursor + 1);
+  CHECK(d.all(c.time) == doctest::Approx(lane4));
+  CHECK_FALSE(laneSpread(d.dev(c.time)).on);
+  CHECK(laneOffsetMask(d.dev(c.time)) == 0);
+  REQUIRE(d.store.undo());
+  CHECK(laneSpread(d.dev(c.time)).on);
+  // Saved and loaded.
+  spread(d, c.sync, 0.0, 0.5, SpreadShape::Scatter);
+  {
+    pq::Result<std::string> text = serializeProject(d.doc());
+    REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+    pq::Result<LoadedProject> back = parseProject(*text);
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(*back->project == d.doc());
+    CHECK(laneSpread(*findDevice(*back->project, c.sync).device).shape == SpreadShape::Scatter);
+  }
+  // Clear: the one control (Structural, one step), then (no block) every control of the module.
+  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_lo", std::nullopt}).has(kChangeStructural));
+  cursor = d.store.history().cursor();
+  (void)d.edit(ops::clearLaneSpread(d.doc(), c.tap, c.time));
+  CHECK(d.store.history().cursor() == cursor + 1);
+  CHECK_FALSE(laneSpread(d.dev(c.time)).on);
+  CHECK(laneSpread(d.dev(c.sync)).on);
+  CHECK(d.dev(c.time).param("value__sp_hi") == nullptr);
+  REQUIRE(d.store.undo());
+  (void)d.edit(ops::clearLaneSpread(d.doc(), c.tap));
+  CHECK(d.store.history().cursor() == cursor + 1);
+  CHECK_FALSE(moduleHasSpread(d.doc(), c.tap));
+  CHECK(d.dev(c.sync).param("value__sp_shape") == nullptr);
+  CHECK(ops::clearLaneSpread(d.doc(), c.tap)->empty());
+  // Refusals: an atom block, a literal (the EQ band's Type), a missing block, a seed past the last; the store: an end
+  // outside [-1, 1], a shape past Scatter or a fractional seed, a spread on anything but a value block.
+  CHECK_FALSE(ops::setLaneSpread(d.doc(), d.atomIn(c.tap, "delay_fade"), ends(0.0, 0.1)).ok());
+  {
+    const DeviceId band = d.module("eq_band", 2);
+    CHECK_FALSE(ops::setLaneSpread(d.doc(), d.member(band, "Type"), ends(0.0, 0.1)).ok());
+  }
+  CHECK_FALSE(ops::setLaneSpread(d.doc(), DeviceId{99999}, ends(0.0, 0.1)).ok());
+  {
+    ops::LaneSpreadChange bad = ends(0.0, 0.1);
+    bad.shape = SpreadShape::Random;
+    bad.seed = kSpreadMaxSeed + 1;
+    CHECK_FALSE(ops::setLaneSpread(d.doc(), c.time, bad).ok());
+  }
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, "value__sp_lo", -1.5}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, "value__sp_shape", 3.0}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{c.time, "value__sp_seed", 1.5}).ok());
+  CHECK_FALSE(d.store.dispatch(SetDeviceParam{d.atomIn(c.tap, "delay_fade"), "value__sp_lo", 0.1}).ok());
+}
+
+TEST_CASE("FD.12 lowering: no spread is the IR without; a spread is All + lerp(lo, hi, the fractions' pack), lo / hi position params; an end or All moves no IR, the shape does; packs shared; with an offset") {
+  Chain c;
+  Doc& d = c.d;
+  const std::vector<uint64_t> plain = d.hashes();
+  const LoweredProject low0 = d.lowered();
+  const uint32_t packs0 = packsOf(low0, 8), lerps0 = atomsOf(low0, "lerp");
+  spread(d, c.time, -0.2, 0.2);
+  CHECK(d.hashes() != plain);
+  const LoweredProject low = d.lowered();
+  CHECK(packsOf(low, 8) == packs0 + 1);  // the fractions (no offsets: no offsets' pack)
+  CHECK(atomsOf(low, "lerp") == lerps0 + 1);
+  const std::string dev = "dev" + std::to_string(c.time.value) + ":";
+  const std::string pos(kPositionKeySuffix);
+  const LoweredParam* lo = paramOf(low.params, dev + "value__sp_lo" + pos);
+  const LoweredParam* hi = paramOf(low.params, dev + "value__sp_hi" + pos);
+  REQUIRE(lo != nullptr);
+  REQUIRE(hi != nullptr);
+  CHECK(lo->value == -0.2f);
+  CHECK(hi->value == 0.2f);
+  CHECK(lo->name == "d" + std::to_string(c.time.value) + "__value__sp_lo");
+  REQUIRE(lo->ref.has_value());
+  CHECK(*lo->ref == ParamRef::device(c.time, "value__sp_lo"));
+  CHECK(lo->position);
+  REQUIRE(paramOf(low.params, dev + "value" + pos) != nullptr);  // All: a site's knob position
+  {
+    const auto site = std::find_if(low.curves.begin(), low.curves.end(), [&](const CurveSite& s) { return s.device == c.time; });
+    REQUIRE(site != low.curves.end());
+    CHECK_FALSE(site->held);
+  }
+  {
+    const std::vector<LoweredParam> fast = lowerParams(d.doc(), false, library());
+    REQUIRE(paramOf(fast, dev + "value__sp_hi" + pos) != nullptr);
+    CHECK(paramOf(fast, dev + "value__sp_hi" + pos)->value == hi->value);
+  }
+  d.compiles();
+  // An end, or All: the same IR (param writes).
+  const std::vector<uint64_t> with = d.hashes();
+  spread(d, c.time, -0.3, 0.1);
+  CHECK(d.hashes() == with);
+  d.setAll(c.time, 0.8);
+  CHECK(d.hashes() == with);
+  // The shape: other constants (a recompile); a second control spread alike shares the fractions' pack.
+  spread(d, c.time, -0.3, 0.1, SpreadShape::Scatter);
+  CHECK(d.hashes() != with);
+  spread(d, c.sync, 0.0, 0.2, SpreadShape::Scatter);
+  CHECK(packsOf(d.lowered(), 8) == packs0 + 1);
+  CHECK(atomsOf(d.lowered(), "lerp") == lerps0 + 2);
+  spread(d, c.sync, 0.0, 0.2, SpreadShape::Even);
+  CHECK(packsOf(d.lowered(), 8) == packs0 + 2);
+  // With a lane offset: both packs; it compiles.
+  d.lane(c.time, 2, 0.5);
+  CHECK(packsOf(d.lowered(), 8) == packs0 + 3);
+  REQUIRE(paramOf(d.lowered().params, dev + "value__l2" + pos) != nullptr);
+  d.compiles();
+  // Clear and Reset: the IR without again.
+  (void)d.edit(ops::clearLaneSpread(d.doc(), c.tap));
+  (void)d.edit(ops::resetAllLanes(d.doc(), c.tap));
+  CHECK(paramOf(d.lowered().params, dev + "value__sp_lo" + pos) == nullptr);
+  CHECK(packsOf(d.lowered(), 8) == packs0);
+  CHECK(atomsOf(d.lowered(), "lerp") == lerps0);
+}
+
+TEST_CASE("FD.12 responses: an EQ band's response per lane follows its spread - an end moves its lanes, All every lane, re-read without preparing again") {
+  Chain c;
+  Doc& d = c.d;
+  const DeviceId band = d.module("eq_band", 2);
+  const DeviceId freq = d.member(band, "Frequency");
+  const DeviceId gain = d.member(band, "Gain");
+  (void)d.edit(ops::setDeviceParamValue(d.doc(), library(), gain, std::string(kValueParam), 12.0));
+  d.setAll(freq, 0.5);
+  spread(d, freq, -0.3, 0.3);
+  const LoweredProject low = d.lowered();
+  GroupResponse r;
+  REQUIRE(r.prepare(d.doc(), low, library(), band).ok());
+  REQUIRE(r.inChannels() == 8);
+  const std::vector<double> hz = {100.0, 300.0, 1000.0, 3000.0, 10000.0};
+  auto mag = [&](uint16_t ch) {
+    std::vector<std::complex<double>> h(hz.size() * 64);
+    REQUIRE(r.evaluate(hz, 48000.0, h) != pq::graph::ResponseKind::Unavailable);
+    std::vector<double> m;
+    for (size_t k = 0; k < hz.size(); ++k) m.push_back(std::abs(h[(k * 8 + ch) * 8 + ch]));
+    return m;
+  };
+  const std::vector<double> a0 = mag(0), a7 = mag(7);
+  CHECK(a0 != a7);  // the ends of the range
+  // The low end moved: lane 1 moves, lane 8 (the high end) stays; no prepare.
+  const uint64_t stamp = r.stamp();
+  spread(d, freq, -0.1, 0.3);
+  r.update(d.doc());
+  CHECK(r.stamp() != stamp);
+  CHECK(mag(0) != a0);
+  CHECK(mag(7) == a7);
+  // All: every lane.
+  d.setAll(freq, 0.45);
+  r.update(d.doc());
+  CHECK(mag(7) != a7);
 }

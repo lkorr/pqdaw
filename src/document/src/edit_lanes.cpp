@@ -215,11 +215,16 @@ EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::op
   if (position && lowersAsLiteral(p, *d))
     return invalid("'" + (d->name.empty() ? std::string("this control") : d->name) +
                    "' chooses what the module does: it is the same on every lane");
-  // FD.11: the lane's offset from All (lanes.h "Lane tabs": lane = clamp01(All + offset); FD.12's spread: 0).
+  // FD.11 / FD.12: the lane's offset from All and its spread (lanes.h "Lane tabs": lane = clamp01(All + spread + offset)).
   std::optional<double> offset;
   if (position) {
     const DeviceValue* all = d->param(kValueParam);
-    offset = std::clamp(*position, 0.0, 1.0) - (all != nullptr ? all->value : 0.0);
+    double spread = 0.0;
+    if (const LaneSpread sp = laneSpread(*d); sp.on) {  // (its lane's share needs the cable's N: one estimate, only then)
+      const DeviceLoc l = findDevice(p, block);
+      spread = sp.at(lane, laneTabsWidth(laneWidths(p), l.list(), *l.device));
+    }
+    offset = std::clamp(std::clamp(*position, 0.0, 1.0) - (all != nullptr ? all->value : 0.0) - spread, -1.0, 1.0);
   }
   Edit out = makeEdit(position ? "Lane Value" : "Reset Lane Value");
   out.devices.push_back(block);
@@ -234,26 +239,35 @@ EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::op
 
 namespace {
 // Removes the offsets of `module`'s controls for which `drop(lane)` holds; `copyFrom` (optional): sets each control
-// with an offset on that lane to All := that lane's position first (copyLaneToAll).
+// with an offset or a spread to All := that lane's position first and removes its spread too (copyLaneToAll).
 EditResult dropLanes(const Project& p, DeviceId module, const char* label, const std::function<bool(uint32_t)>& drop,
                      std::optional<uint32_t> copyFrom) {
   if (findDevice(p, module).device == nullptr) return notFound("device not found");
   Edit out = makeEdit(label);
   Steps k(p);
+  std::optional<LaneWidths> widths;  // (copyLaneToAll of a spread: its lane's share needs the cable's N)
   for (const Device* d : laneTabBlocks(p, module)) {
     const uint32_t mask = laneOffsetMask(*d);
-    if (mask == 0) continue;
-    if (copyFrom && (mask >> *copyFrom & 1u) != 0) {  // FD.11: All := the lane's position (All + its offset, clamped)
+    const bool spread = copyFrom && laneSpread(*d).on;
+    if (mask == 0 && !spread) continue;
+    if (copyFrom && ((mask >> *copyFrom & 1u) != 0 || spread)) {  // FD.11: All := the lane's position (clamped)
       const DeviceValue* all = d->param(kValueParam);
       const double a = all != nullptr ? all->value : 0.0;  // (none stored: the Value patch's default, 0)
-      const double v = lanePosition(*d, *copyFrom, a);
+      uint32_t lanes = 0;
+      if (spread) {
+        if (!widths) widths = laneWidths(p);
+        lanes = laneTabsWidth(*widths, findDevice(p, d->id).list(), *d);
+      }
+      const double v = lanePosition(*d, *copyFrom, a, lanes);
       if (all == nullptr || all->value != v) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::string(kValueParam), v}));
     }
     std::vector<std::string> names;
     for (const DeviceValue& v : d->params) {
       std::string_view base;
       uint32_t lane = 0;
+      LaneSpreadPart part{};
       if (parseLaneParam(v.name, base, lane) && drop(lane)) names.push_back(v.name);
+      else if (spread && parseLaneSpreadParam(v.name, base, part)) names.push_back(v.name);  // FD.12: copy: the spread goes
     }
     for (std::string& n : names) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
     out.devices.push_back(d->id);
@@ -272,6 +286,69 @@ EditResult copyLaneToAll(const Project& p, DeviceId module, uint32_t lane) {
 }
 EditResult resetAllLanes(const Project& p, DeviceId module) {
   return dropLanes(p, module, "Reset All Lanes", [](uint32_t) { return true; }, std::nullopt);
+}
+
+// ---- FD.12: a control's live spread (edit_ops.h "FD.12"; lanes.h "Lane tabs") ---------------------------------------
+
+EditResult setLaneSpread(const Project& p, DeviceId block, const LaneSpreadChange& change) {
+  const Device* d = findDevice(p, block).device;
+  if (d == nullptr) return notFound("device not found");
+  if (!isValueDevice(*d)) return invalid("only a value block's control has a spread");
+  if (lowersAsLiteral(p, *d))
+    return invalid("'" + (d->name.empty() ? std::string("this control") : d->name) +
+                   "' chooses what the module does: it is the same on every lane");
+  if (change.shape && static_cast<uint8_t>(*change.shape) > static_cast<uint8_t>(SpreadShape::Scatter))
+    return invalid("no such Spread shape");
+  if (change.seed && *change.seed > kSpreadMaxSeed) return invalid("a spread's seed is 0 ... " + std::to_string(kSpreadMaxSeed));
+  const LaneSpread now = laneSpread(*d);
+  double lo = std::clamp(change.lo.value_or(now.lo), -1.0, 1.0), hi = std::clamp(change.hi.value_or(now.hi), -1.0, 1.0);
+  if (lo > hi) std::swap(lo, hi);
+  Edit out = makeEdit("Spread");
+  out.devices.push_back(block);
+  Steps k(p);
+  std::vector<SetDeviceParam> sets;
+  auto set = [&](LaneSpreadPart part, std::optional<double> v) {
+    std::string name = laneSpreadParamName(kValueParam, part);
+    const DeviceValue* x = d->param(name);
+    if ((x == nullptr) == !v.has_value() && (x == nullptr || x->value == *v)) return;
+    sets.push_back(SetDeviceParam{block, std::move(name), v});
+  };
+  // The ends: both stored once the spread is on (or made by this change); its shape only when not Even, its seed only
+  // for Random (the defaults otherwise: one document for one spread).
+  if (now.on || change.lo || change.hi) {
+    set(LaneSpreadPart::Lo, lo);
+    set(LaneSpreadPart::Hi, hi);
+  }
+  const SpreadShape shape = change.shape.value_or(now.shape);
+  const uint32_t seed = change.seed.value_or(now.seed);
+  set(LaneSpreadPart::Shape, shape != SpreadShape::Even ? std::optional<double>(static_cast<double>(shape)) : std::nullopt);
+  set(LaneSpreadPart::Seed, shape == SpreadShape::Random && seed != kLaneSpreadSeed ? std::optional<double>(static_cast<double>(seed))
+                                                                                      : std::nullopt);
+  for (SetDeviceParam& c : sets) PQ_DOC_TRY(k.add(std::move(c)));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult clearLaneSpread(const Project& p, DeviceId module, DeviceId block) {
+  if (findDevice(p, block.valid() ? block : module).device == nullptr) return notFound("device not found");
+  Edit out = makeEdit("Clear Spread");
+  Steps k(p);
+  std::vector<const Device*> blocks;
+  if (block.valid()) blocks.push_back(findDevice(p, block).device);
+  else blocks = laneTabBlocks(p, module);
+  for (const Device* d : blocks) {
+    std::vector<std::string> names;
+    for (const DeviceValue& v : d->params) {
+      std::string_view base;
+      LaneSpreadPart part{};
+      if (parseLaneSpreadParam(v.name, base, part)) names.push_back(v.name);
+    }
+    if (names.empty()) continue;
+    for (std::string& n : names) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
+    out.devices.push_back(d->id);
+  }
+  batchOf(out).commands = std::move(k.commands);
+  return out;
 }
 
 EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const ReverbChange& change) {

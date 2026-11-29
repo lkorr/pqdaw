@@ -93,6 +93,23 @@ protected:
   // Called first by a kind's onPointer: notes whether its host allows the gestures (a press) and ends a wheel run.
   void noteGestures(const FacePointer& e, PanelTarget& t);
 
+  // ---- FD.12: the SPREAD TOOL (PanelTarget::spreadTool / spreadBand / laneTicks) on a round control: one at angle
+  // a0 + sweep · position about `c`, its track of radius `r` and `width` ----
+  struct Arc {
+    ui::Vec2 c;
+    float r, width, a0, sweep;
+  };
+  // A press with the tool on starts the RANGE DRAG (true: taken; one gesture, one undo step): a vertical drag moves both
+  // ends out (up) or in (down) by the same amount around All; with Ctrl only the end nearest the pointer's angle (on a
+  // zero-width range: the one the drag goes towards). Shift: fine. spreadMove: a move of it (true: taken).
+  bool spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a);
+  bool spreadMove(const FacePointer& e, PanelTarget& t, float axisPx);
+  // The band of the range outside the track and the lanes' ticks across it; the tool's ring while it is on.
+  void paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, ui::Rgba accent, ui::Rgba ink, float scale) const;
+  bool spread_ = false;  // the drag sets the range
+  int spreadEnd_ = 0;    // 0 both ends; −1 lo, +1 hi (Ctrl); 2: Ctrl, not chosen yet
+  double lo0_ = 0.0, hi0_ = 0.0;
+
   bool drag_ = false;
   bool wheel_ = false, keys_ = false;
   double wheelPos_ = 0.0;

@@ -121,10 +121,32 @@ bool parseLaneParam(std::string_view name, std::string_view& base, uint32_t& lan
   return true;
 }
 
+namespace {
+constexpr std::string_view kSpreadSuffix[] = {"__sp_lo", "__sp_hi", "__sp_shape", "__sp_seed"};  // LaneSpreadPart order
+}  // namespace
+
+std::string laneSpreadParamName(std::string_view param, LaneSpreadPart part) {
+  std::string s(param);
+  s += kSpreadSuffix[static_cast<size_t>(part)];
+  return s;
+}
+
+bool parseLaneSpreadParam(std::string_view name, std::string_view& base, LaneSpreadPart& part) noexcept {
+  for (size_t i = 0; i < std::size(kSpreadSuffix); ++i)
+    if (name.size() > kSpreadSuffix[i].size() && name.ends_with(kSpreadSuffix[i])) {
+      base = name.substr(0, name.size() - kSpreadSuffix[i].size());
+      part = static_cast<LaneSpreadPart>(i);
+      return true;
+    }
+  return false;
+}
+
 std::string_view laneParamBase(std::string_view name) noexcept {
   std::string_view base;
   uint32_t lane = 0;
-  return parseLaneParam(name, base, lane) ? base : name;
+  LaneSpreadPart part{};
+  if (parseLaneParam(name, base, lane) || parseLaneSpreadParam(name, base, part)) return base;
+  return name;
 }
 
 double laneOffset(const Device& d, uint32_t lane) {
@@ -133,8 +155,29 @@ double laneOffset(const Device& d, uint32_t lane) {
   return v != nullptr ? v->value : 0.0;
 }
 
-double lanePosition(const Device& d, uint32_t lane, double all) {
-  return std::clamp(all + laneOffset(d, lane), 0.0, 1.0);
+double LaneSpread::at(uint32_t lane, uint32_t lanes) const noexcept {
+  if (!on) return 0.0;
+  return lo + (hi - lo) * static_cast<double>(spreadFraction(shape, lanes, seed, lane));
+}
+
+LaneSpread laneSpread(const Device& d) noexcept {
+  LaneSpread s;
+  for (const DeviceValue& v : d.params) {  // (sorted by name: the four sit together; a scan is as cheap)
+    std::string_view base;
+    LaneSpreadPart part{};
+    if (!parseLaneSpreadParam(v.name, base, part) || base != kValueParam) continue;
+    switch (part) {
+      case LaneSpreadPart::Lo: s.on = true, s.lo = v.value; break;
+      case LaneSpreadPart::Hi: s.on = true, s.hi = v.value; break;
+      case LaneSpreadPart::Shape: s.shape = static_cast<SpreadShape>(std::clamp(static_cast<int>(v.value), 0, 2)); break;
+      case LaneSpreadPart::Seed: s.seed = static_cast<uint32_t>(std::max(0.0, v.value)); break;
+    }
+  }
+  return s;
+}
+
+double lanePosition(const Device& d, uint32_t lane, double all, uint32_t lanes) {
+  return std::clamp(all + laneSpread(d).at(lane, lanes) + laneOffset(d, lane), 0.0, 1.0);
 }
 
 uint32_t laneOffsetMask(const Device& d) noexcept {
@@ -147,12 +190,12 @@ uint32_t laneOffsetMask(const Device& d) noexcept {
   return m;
 }
 
-uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<DevicePtr>& list, const Device& d) {
-  if (widths.on.empty()) return 0;
+LaneTabsOwner laneTabsOwner(const LaneWidths& widths, const std::vector<DevicePtr>& list, const Device& d) {
+  if (widths.on.empty()) return {};
   const Device* at = &d;
   for (uint32_t depth = 0; at != nullptr && depth <= kMaxGroupDepth; ++depth) {
-    if (const uint16_t n = widths.onOf(at->id); n != 0) return n;
-    if (!at->group.valid()) return 0;
+    if (const uint16_t n = widths.onOf(at->id); n != 0) return {at->id, n};
+    if (!at->group.valid()) return {};
     const DeviceId g = at->group;
     at = nullptr;
     for (const DevicePtr& x : list)
@@ -161,7 +204,11 @@ uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<DevicePtr>& l
         break;
       }
   }
-  return 0;
+  return {};
+}
+
+uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<DevicePtr>& list, const Device& d) {
+  return laneTabsOwner(widths, list, d).lanes;
 }
 
 std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module) {
@@ -179,6 +226,12 @@ uint32_t moduleLaneOffsets(const Project& p, DeviceId module) {
   uint32_t m = 0;
   for (const Device* d : laneTabBlocks(p, module)) m |= laneOffsetMask(*d);
   return m;
+}
+
+bool moduleHasSpread(const Project& p, DeviceId module) {
+  for (const Device* d : laneTabBlocks(p, module))
+    if (laneSpread(*d).on) return true;
+  return false;
 }
 
 std::vector<WireId> laneBlameOuter(const Project& p, const LaneWidths& widths, WireId inner) {

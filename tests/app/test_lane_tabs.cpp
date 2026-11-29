@@ -10,6 +10,9 @@
 //   - FD.11 the master page: All automated (a lane on the Frequency block) moves every lane — a Low Pass on 8 lanes with
 //     offsets renders what 8 mono Low Passes at clamp01(automated All + offset) render (one lane clamped at the top);
 //     an edit of All while it plays is a param write (no compile) that moves every lane
+//   - FD.12 a live spread: an EQ Band on 8 lanes with an Even spread on its frequency renders what 8 mono bands at
+//     clamp01(All + lo + (hi - lo) * i / 7) render (All stored, and All automated: the range moves with it); an end moved
+//     while it plays is a param write (no compile): the other end's lane is the unedited render bit for bit
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -376,4 +379,143 @@ TEST_CASE("lane tabs (FD.11): an edit of All while it plays is a param write —
   const double diff = std::max(maxDiffFrom(L, ref.L, from), maxDiffFrom(R, ref.R, from));
   MESSAGE("lanes " << a << ", " << b << " after the edit: max |lane - mono| = " << diff);
   CHECK(diff < 1e-5);
+}
+
+// ---- FD.12: a control's live spread through the link (lanes.h "Lane tabs"; lower.h "Lane tabs") ----------------------
+
+namespace {
+// An EQ Band (`type`) on the 8 ramps whose Frequency has a spread lo .. hi (shape Even) around a stored All of
+// `stored` (knob positions), lanes `a`, `b` out; `freq`: the pasted Frequency block.
+struct SpreadCase {
+  uint32_t type = kLowPass;
+  double stored = 0.3, lo = -0.25, hi = 0.3;
+  double lane(double all, uint32_t i) const { return std::clamp(all + lo + (hi - lo) * static_cast<double>(i) / 7.0, 0.0, 1.0); }
+};
+void spreadSong(Song& s, const SpreadCase& sc, uint32_t a, uint32_t b, DeviceId& freq) {
+  IdSource ids;
+  Circuit c(ids);
+  DeviceId f;
+  const DeviceId g = band(c, ramps8(c), kMainPort, sc.type, 1000.0, &f);
+  for (DevicePtr& d : c.set.devices) {
+    if (d->id != f) continue;
+    auto n = std::make_shared<Device>(*d);
+    for (DeviceValue& v : n->params)
+      if (v.name == kValueParam) v.value = sc.stored;
+    n->params.push_back(DeviceValue{laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), sc.lo});
+    n->params.push_back(DeviceValue{laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), sc.hi});
+    std::sort(n->params.begin(), n->params.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+    d = std::move(n);
+  }
+  takeLanes(c, g, kMainPort, a, b);
+  s.place(c.set);
+  forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {
+    if (isValueDevice(d) && laneSpread(d).on) freq = d.id;
+  });
+  REQUIRE(freq.valid());
+}
+// Mono bands for lanes `a`, `b`, their Frequency at knob position pos(lane).
+Rendered monoAt(uint32_t type, uint32_t a, uint32_t b, uint32_t blocks, const std::function<double(uint32_t)>& pos) {
+  Song mono;
+  IdSource ids;
+  Circuit c(ids);
+  const DeviceId p = c.atom("pack");
+  for (uint32_t k = 0; k < 2; ++k) {
+    const uint32_t lane = k == 0 ? a : b;
+    DeviceId f;
+    const DeviceId g = band(c, ramp(c, lane), "out", type, 1000.0, &f);
+    for (DevicePtr& d : c.set.devices) {
+      if (d->id != f) continue;
+      auto n = std::make_shared<Device>(*d);
+      for (DeviceValue& v : n->params)
+        if (v.name == kValueParam) v.value = pos(lane);
+      d = std::move(n);
+    }
+    c.wire(g, kMainPort, p, k == 0 ? "in0" : "in1");
+  }
+  c.out(p, "out");
+  mono.place(c.set);
+  return render(mono, blocks);
+}
+}  // namespace
+
+TEST_CASE("lane spread (FD.12): an EQ Band on 8 lanes with an Even spread on its frequency is 8 mono EQ Bands at those frequencies; All automated moves the range") {
+  const SpreadCase sc;
+  constexpr uint32_t kBlocks = 60;
+  for (const bool automated : {false, true}) {
+    CAPTURE(automated);
+    const double all = automated ? 0.55 : sc.stored;  // automated: lane 8 (0.55 + 0.3) stays below the top
+    for (uint32_t pair = 0; pair < 4; ++pair) {
+      CAPTURE(pair);
+      const uint32_t a = 2 * pair, b = 2 * pair + 1;
+      Song s;
+      DeviceId freq;
+      spreadSong(s, sc, a, b, freq);
+      if (automated) {  // an automation lane on All holding `all` (knob positions, GU.1); the stored All is elsewhere
+        auto lane = std::make_shared<AutomationLane>();
+        lane->id = s.store.ids().lane();
+        lane->param = ParamRef::device(freq, std::string(kValueParam));
+        lane->paramName = std::string(kValueParam);
+        lane->points = {Breakpoint{0, static_cast<float>(all), 0.0f, s.store.ids().breakpoint()}};
+        REQUIRE(s.store.dispatch(AddAutomationLane{s.track, lane}).ok());
+      }
+      const Rendered got = render(s, kBlocks);
+      REQUIRE(got.error.empty());
+      const Rendered ref = monoAt(sc.type, a, b, kBlocks, [&](uint32_t i) { return sc.lane(all, i); });
+      REQUIRE(ref.error.empty());
+      REQUIRE(peak(ref.L) > 0.01);
+      REQUIRE(peak(ref.R) > 0.01);
+      // (Automated: the second half — the first blocks may still ramp from the stored All.)
+      const size_t from = automated ? got.L.size() / 2 : 0;
+      const double diff = std::max(maxDiffFrom(got.L, ref.L, from), maxDiffFrom(got.R, ref.R, from));
+      MESSAGE("lanes " << a << ", " << b << ": max |lane - mono| = " << diff);
+      // (float(All) + float(spread) through the curve atom against the curve evaluated off-thread: Q?-FD.11-a.)
+      CHECK(diff < 1e-5);
+    }
+  }
+}
+
+TEST_CASE("lane spread (FD.12): an end moved while it plays is a param write - no compile; lane 8 (the high end) moves, lane 1 (the low end: lo + (hi - lo) * 0) is the unedited render bit for bit") {
+  constexpr uint32_t kBefore = 20, kAfter = 40;
+  SpreadCase sc;
+  sc.type = kBell;
+  auto play = [&](bool edit, uint64_t& before, uint64_t& after) {
+    Song s;
+    DeviceId freq;
+    spreadSong(s, sc, 0, 7, freq);
+    forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {  // a Bell needs gain to be heard
+      if (isValueDevice(d) && bandRole(d) == BandRole::Gain) {
+        const dsp::Curve* c = d.curve(kValueParam);
+        REQUIRE(c != nullptr);
+        REQUIRE(s.store.dispatch(SetDeviceParam{d.id, std::string(kValueParam), dsp::curvePosition(*c, dsp::curveOutput(*c, 12.0), 0.0)}).ok());
+      }
+    });
+    Player p(s.store.current());
+    const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { p.link->onDocumentChange(e); });
+    std::vector<float> L, R;
+    p.run(kBefore, L, R);
+    p.link->flush();
+    before = p.link->stats().compiles;
+    if (edit) {
+      ops::LaneSpreadChange c;
+      c.hi = sc.hi + 0.15;  // the high end up; the low end as it is
+      auto e = ops::setLaneSpread(*s.store.current(), freq, c);
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(s.store.dispatch(e->command).ok());
+      p.link->flush();
+    }
+    after = p.link->stats().compiles;
+    p.run(kAfter, L, R);
+    CHECK(p.link->lastError().empty());
+    s.store.unsubscribe(sub);
+    return std::make_pair(L, R);
+  };
+  uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+  const auto [L0, R0] = play(false, a0, a1);
+  const auto [L1, R1] = play(true, b0, b1);
+  CHECK(b1 == b0);  // no compile for the edit
+  REQUIRE(peak(L0) > 0.01);
+  CHECK(sameBits(L0, L1));  // lane 1: the low end, unmoved
+  const size_t cut = static_cast<size_t>(kBefore) * kBlock;
+  CHECK(std::memcmp(R0.data(), R1.data(), cut * sizeof(float)) == 0);
+  CHECK(maxDiffFrom(R0, R1, cut) > 1e-3);
 }
