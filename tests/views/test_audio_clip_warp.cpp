@@ -290,9 +290,9 @@ TEST_CASE("AC.look: the transpose knob - Up / Down one step of the clip's tuning
   CHECK(f.clip().transpose.unit == doc::TransposeUnit::Ratio);
   CHECK(f.clip().transpose.ratio == tuning::Rational(5, 2));
 
-  // Double-click opens the type-in with the current value selected; "386.3c" stores cents.
+  // Ctrl+click opens the type-in with the current value selected (SW.7: a double-click resets); "386.3c" stores cents.
   h = f.history();
-  f.d.doubleClick(mid(knob->dialRect()));
+  f.d.click(mid(knob->dialRect()), mod::kCtrl);
   REQUIRE(knob->typingIn());
   CHECK(knob->typeInBuffer().text() == "5/2");
   f.d.type("386.3c");
@@ -315,6 +315,14 @@ TEST_CASE("AC.look: the transpose knob - Up / Down one step of the clip's tuning
   f.d.press("Delete");
   CHECK(knob->value() == 0.0);
   CHECK(f.history() == h + 1);
+  // SW.7 (SW-A-14): a double-click is 0 too, no type-in.
+  f.d.click(mid(knob->dialRect()), mod::kCtrl);
+  f.d.type("3");
+  f.d.press("Enter");
+  REQUIRE(knob->value() != 0.0);
+  f.d.doubleClick(mid(knob->dialRect()));
+  CHECK(knob->value() == 0.0);
+  CHECK_FALSE(knob->typingIn());
 
   // The wheel: one step per notch, a run of notches one undo step.
   h = f.history();
@@ -591,6 +599,41 @@ TEST_CASE("audio clip warp: markers through real dispatch — add at a transient
   CHECK(f.clip().markers.size() == 2);
 }
 
+TEST_CASE("audio clip warp (SW.7 SW-A-12, real dispatch): a warp marker drag snaps to the user's grid (not a fixed 1/16); "
+          "Shift held mid-drag moves it off the grid") {
+  Fixture f;
+  f.pick("Beats");
+  AudioClipView& v = f.view();
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 1;  // 1/2 note: kPpq * 2
+  f.ctx.setGrid(g);
+  constexpr Ticks kCell = kPpq * 2;
+  const doc::SampleRef* smp = doc::findSample(*f.ctx.doc(), f.clip().sample);
+  REQUIRE(smp != nullptr);
+  f.d.doubleClick(f.wave(doc::warpContentAt(f.clip(), smp->rate, 0.6 * smp->rate)));
+  REQUIRE(f.clip().markers.size() == 1);
+  const doc::WarpMarker m0 = f.clip().markers[0];
+  const float x0 = v.warpMarkerX(0);
+  const float dx = v.xOfContent(static_cast<double>(m0.content) + 1.3 * static_cast<double>(kPpq)) - x0;  // 1.3 quarters
+  REQUIRE(dx > 8.0f);
+  f.d.drag(f.stripAt(x0), f.stripAt(x0 + dx), 6);
+  REQUIRE(f.clip().markers.size() == 1);
+  CHECK(f.clip().markers[0].content % kCell == 0);  // on the half-note grid, not 1/16
+  CHECK(f.clip().markers[0].content != m0.content);
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.clip().markers[0].content == m0.content);
+  // Shift held from mid-drag: exactly where the pointer went (a tick's rounding).
+  f.d.move(f.stripAt(x0));
+  f.d.down(f.stripAt(x0));
+  f.d.move(f.stripAt(x0 + dx * 0.5f));
+  f.d.move(f.stripAt(x0 + dx), mod::kShift);
+  f.d.up(f.stripAt(x0 + dx), PointerButton::Left, mod::kShift);
+  const Ticks moved = f.clip().markers[0].content - m0.content;
+  CHECK(moved % (kPpq / 4) != 0);  // neither the grid nor the old fixed 1/16
+  CHECK(std::abs(static_cast<double>(moved) - 1.3 * static_cast<double>(kPpq)) < 0.05 * static_cast<double>(kPpq));
+}
+
 TEST_CASE("audio clip warp: right-click — Warp From Here, Warp as N-Bar Loop (an Off clip in the default mode), "
           "Delete Warp Marker; each one undo step") {
   Fixture f;
@@ -709,7 +752,7 @@ TEST_CASE("T6.7b: the Record preferences tab sets ViewPrefs::recordOffsetMs (typ
   REQUIRE(box != nullptr);
   CHECK(box->value() == 0.0);
   auto type = [&](const char* text) {
-    f.d.doubleClick(mid(box->rect()));
+    f.d.click(mid(box->rect()), mod::kCtrl);  // SW.7: Ctrl+click types (a double-click resets)
     REQUIRE(box->editing());
     f.d.type(text);  // the type-in opens with its text selected
     f.d.press("Enter");

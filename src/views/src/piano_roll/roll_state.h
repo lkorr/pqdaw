@@ -406,6 +406,11 @@ public:
   void setRowHeight(int32_t logicalPx);   // rebuilds the rows, keeps the centre pitch
   // bug-roll-vzoom: the same, but pitch `anchorCents` lands at device y `anchorScreenY` (the zoom strip's press).
   void setRowHeight(int32_t logicalPx, double anchorCents, float anchorScreenY);
+  // SW.7 (SW-A-13): the wheel's row zoom: kRowZoomStep per notch (proportional), fractional notches (precision touchpads)
+  // accumulate in a fractional height, and the pitch under device y `screenY` stays there (the anchor is kept for a run
+  // of notches at the same y, so rounding to whole px never walks it).
+  static constexpr double kRowZoomStep = 1.15;
+  void zoomRows(double notches, float screenY);
   // bug-roll-vzoom (the zoom strip's double-click): rows as tall as fits the span of the clip's notes, centred on it;
   // no notes: the default row height (fitToClip's).
   void fitRows();
@@ -1150,6 +1155,10 @@ private:
   double scrollTick_ = 0.0;
   int32_t scrollY_ = 0;
   int32_t rowPxLogical_ = 14;
+  double rowZoom_ = 0.0;  // SW.7: zoomRows' fractional height (resynced when rowPxLogical_ changes elsewhere)
+  double rowZoomCents_ = 0.0;
+  float rowZoomY_ = -1.0f;
+  int32_t rowZoomPx_ = -1, rowZoomScroll_ = 0;
   float builtScale_ = 0.0f;
   bool fold_ = false;
   bool scale_ = false;

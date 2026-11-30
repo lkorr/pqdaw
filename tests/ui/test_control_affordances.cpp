@@ -103,7 +103,7 @@ TEST_CASE("affordances: each control shows the cursor for what a press does") {
   button.setEnabled(false);
   CHECK(f.at(centre(button.rect())) == Cursor::Arrow);
   // The number box's type-in is a text field.
-  f.d.doubleClick(centre(box.rect()));
+  f.d.click(centre(box.rect()), mod::kCtrl);  // SW.7: Ctrl+click types (a double-click resets)
   REQUIRE(box.editing());
   CHECK(f.at(centre(box.rect())) == Cursor::Text);
   f.d.press("Escape");

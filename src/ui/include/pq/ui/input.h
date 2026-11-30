@@ -32,6 +32,17 @@ inline constexpr Mods kSuper = 1u << 3;     // Windows key
 inline constexpr Mods kCapsLock = 1u << 4;  // lock state, never part of a chord
 // The modifiers a chord is made of (left/right variants are merged by the adapter).
 inline constexpr Mods kChordMask = kShift | kCtrl | kAlt | kSuper;
+// SW.7 (SW-A-12): the one held key that bypasses the time grid while it is down, in every time view (clip / note /
+// breakpoint / marker / loop drags, ruler clicks). Shift: Alt copies at a drag's press (and mid-drag) and Ctrl toggles
+// the selection at a press, so neither can be read during a drag without a collision.
+inline constexpr Mods kSnapFree = kShift;
+constexpr bool snapFree(Mods m) noexcept { return (m & kSnapFree) != 0; }
+// Shift is also "add to the selection" at a press: a move that has gone less than this far sideways (logical px) from
+// the press stays on the grid, so a Shift+click whose hand slips moves nothing.
+inline constexpr float kSnapFreeDeadZonePx = 6.0f;
+constexpr bool snapFree(Mods m, float dxDevice, float uiScale) noexcept {
+  return snapFree(m) && (dxDevice < 0.0f ? -dxDevice : dxDevice) > kSnapFreeDeadZonePx * uiScale;
+}
 }  // namespace mod
 
 // --- keys -----------------------------------------------------------------------------------------------

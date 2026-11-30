@@ -3876,3 +3876,12 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   came onto its page; it stays while the pointer goes over to it), on its lane page or with its Spread tool on.
 - Choice: (c), the review's suggestion. Reversible: `ProjectCanvas::spreadColumnShown`. Goldens lane-tabs-all,
   lane-mask-dots and lanes-cable lost the column (and show the port it hid).
+
+## Q?-SW.7-a · 2026-11-30 · SW.7 · Double-click = default: number boxes, and the VCA dial's ticks / range ends
+- **Context:** SW-A-14 asks for double-click = default on every continuous control. Number boxes (ui::DragBox, panel
+  Number) used double-click to type (Live's boxes). The VCA dial's ticks and range ends type on a double-click and
+  have no default of their own (they are points of the curve, whose preset chips are the reset).
+- **Options:** (a) boxes reset on a double-click, type on Ctrl+click / Enter / a digit; (b) boxes keep double-click
+  typing as an exception. Ticks / range ends: keep typing, or reset to the active preset's point.
+- **Choice:** (a) for boxes (one rule); ticks and range ends keep double-click typing (no default to go to). Reversible
+  in `DragBox::onPointer` / `NumberElement::onPointer`.

@@ -821,7 +821,7 @@ PreviewStrip::PreviewStrip(BrowserPanel& panel) : Widget("preview"), panel_(pane
   volume_->setWidth(Length::fixed(56));
   volume_->setHeight(Length::fixed(18));
   volume_->setValue(-6.0);
-  volume_->setInfo("Preview Volume", "The level of the browser's preview (drag, or double-click to type).");
+  volume_->setInfo("Preview Volume", "The level of the browser's preview (drag; Ctrl+click to type; double-click: the default).");
   volume_->onChange = [this](double db) {
     if (PreviewPort* p = panel_.context().library().preview()) p->setVolumeDb(static_cast<float>(db));
   };

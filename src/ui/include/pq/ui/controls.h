@@ -309,9 +309,9 @@ protected:
   TextBuffer typeIn_;
 };
 
-// Live's numeric box: vertical drag (Shift fine), double-click (or Enter, or a digit / '.' / '-' typed while focused:
-// the type-in starts with it) to type a value (Enter commits, Esc cancels, focus loss commits), Delete = default,
-// Up/Down step, wheel (see ValueControl).
+// Live's numeric box: vertical drag (Shift fine), Ctrl+click (or Enter, or a digit / '.' / '-' typed while focused:
+// the type-in starts with it) to type a value (Enter commits, Esc cancels, focus loss commits), double-click or Delete
+// = default (SW.7: double-click resets on every value control), Up/Down step, wheel (see ValueControl).
 class DragBox : public ValueControl {
 public:
   DragBox(std::string name, ValueSpec spec, TextAlign align = TextAlign::Center);

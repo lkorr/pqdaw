@@ -5,7 +5,8 @@
 //               note under it) and a drag adds one per cell crossed. Alt draws Cents notes on the background EDO,
 //               Shift draws Ratio notes on the virtual fundamental's harmonics (T3.19). Right-click: the note menu
 //               (convert identity, set pitch, Is Harmonic…, row labels). Wheel scrolls (Shift: horizontally),
-//               Ctrl+wheel zooms time, Ctrl+Alt+wheel zooms rows. Esc cancels a drag. Hover: the pitch readout.
+//               Ctrl+wheel zooms time, Ctrl+Alt+wheel zooms rows (SW.7: ×1.15 per notch, about the pointer). Shift
+//               held during a move / resize / marker drag: off the grid (SW.7). Esc cancels a drag. Hover: the pitch readout.
 //               T7.13: "Is Harmonic…" declares the note the anchor of a JI group; with an active group the plain
 //               draw puts members on its harmonics (Shift: the rows).
 //               T7.6 (roll_pen.cpp): Alt + a note's left / right edge bends it in from the previous note / out to
@@ -201,7 +202,7 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
   switch (d.kind) {
     case DragKind::Move:
     case DragKind::Copy: {
-      d.dt = g.snapping() ? g.snapDelta(d.originTick, raw) : raw;
+      d.dt = g.snapping() && !mod::snapFree(mods, p.x - d.press.x, scale) ? g.snapDelta(d.originTick, raw) : raw;  // SW.7
       d.cents = 0.0;
       if (d.kind == DragKind::Move && (mods & mod::kShift) && !s_.rows().empty()) {
         // T7.6: Shift = free detune: cents instead of rows (the notes become Cents notes). T7.14 (M7 review H5): only
@@ -227,7 +228,7 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
     }
     case DragKind::ResizeEnd:
     case DragKind::ResizeStart:
-      d.dt = g.snapping() ? g.snapDelta(d.originTick, raw) : raw;
+      d.dt = g.snapping() && !mod::snapFree(mods, p.x - d.press.x, scale) ? g.snapDelta(d.originTick, raw) : raw;
       // T7.6 (A3): with Alt the edge stays and the note glides in from the previous note / out to the next one over
       // the dragged length (previewed from the edit the release dispatches).
       d.bend = (mods & mod::kAlt) != 0;
@@ -530,7 +531,7 @@ bool NoteAreaWidget::onPointer(const PointerEvent& e) {
       const float scale = tree() ? tree()->scale() : 1.0f;
       const float dy = e.wheel.y;
       if ((e.mods & mod::kCtrl) && (e.mods & mod::kAlt)) {
-        s_.setRowHeight(s_.rowPx() + static_cast<int32_t>(std::lround(dy)));
+        s_.zoomRows(static_cast<double>(dy), e.pos.y);  // SW.7 (SW-A-13): proportional, anchored, touchpad-smooth
       } else if (e.mods & mod::kCtrl) {
         s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(dy)), s_.tickAtX(e.pos.x), e.pos.x);
       } else if (e.mods & mod::kShift) {
@@ -859,7 +860,7 @@ bool KeysWidget::onPointer(const PointerEvent& e) {
       s_.releaseAudition();
       return true;
     case PointerType::Wheel:
-      if (e.mods & mod::kCtrl) s_.setRowHeight(s_.rowPx() + static_cast<int32_t>(std::lround(e.wheel.y)));
+      if (e.mods & mod::kCtrl) s_.zoomRows(static_cast<double>(e.wheel.y), e.pos.y);
       else s_.scrollByPx(0.0f, -e.wheel.y * 3.0f * static_cast<float>(s_.rows().laneHeight()));
       return true;
     default: return false;
@@ -925,7 +926,7 @@ bool RowZoomStrip::onPointer(const PointerEvent& e) {
       setPressed(false);
       return true;
     case PointerType::Wheel:  // as on the keys
-      if (e.mods & mod::kCtrl) s_.setRowHeight(s_.rowPx() + static_cast<int32_t>(std::lround(e.wheel.y)));
+      if (e.mods & mod::kCtrl) s_.zoomRows(static_cast<double>(e.wheel.y), e.pos.y);
       else s_.scrollByPx(0.0f, -e.wheel.y * 3.0f * static_cast<float>(s_.rows().laneHeight()));
       return true;
     default: return false;
@@ -945,9 +946,10 @@ Cursor RowZoomStrip::cursorAt(Vec2) const {
 
 RulerWidget::RulerWidget(RollState& s) : Control("ruler"), s_(s) {
   setInfo("Clip Ruler", "The thin strip above the bar numbers: click to play from there (while playing: jump there), "
-                        "snapped to the grid, Alt: exactly where you click; drag to scrub. The numbers: drag up or "
-                        "down to zoom, sideways to scroll. Drag the loop brace or its ends to move or resize the "
-                        "loop (a start flag on the loop's start moves with it), the flags to move the clip's start and end.");
+                        "snapped to the grid, Shift: exactly where you click; drag to scrub. The numbers: drag up or "
+                        "down to zoom, sideways to scroll; the wheel zooms about the pointer, Shift+wheel scrolls. "
+                        "Drag the loop brace or its ends to move or resize the loop (a start flag on the loop's start "
+                        "moves with it), the flags to move the clip's start and end (hold Shift: off the grid).");
 }
 
 RulerWidget::Hit RulerWidget::hitAt(Vec2 p) const {
@@ -1052,7 +1054,7 @@ bool RulerWidget::onPointer(const PointerEvent& e) {
       }
       const Grid g = s_.grid();
       const Ticks raw = roundTicks(s_.tickAtX(e.pos.x) - s_.tickAtX(d.press.x));
-      d.dt = g.snapping() ? g.snapDelta(d.originTick, raw) : raw;
+      d.dt = g.snapping() && !mod::snapFree(e.mods) ? g.snapDelta(d.originTick, raw) : raw;
       if (d.kind == DragKind::EndMarker) d.dt = std::max(d.dt, 1 - s_.clip()->length);
       markDirty();
       s_.markNotesDirty();
@@ -1068,8 +1070,13 @@ bool RulerWidget::onPointer(const PointerEvent& e) {
       s_.commitDrag();
       return true;
     }
-    case PointerType::Wheel:
-      s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(e.wheel.y)), s_.tickAtX(e.pos.x), e.pos.x);
+    case PointerType::Wheel:  // SW.7 (SW-A-11): every time ruler's rule (arrangement Ruler::pointerImpl)
+      if ((e.mods & mod::kShift) || e.wheel.x != 0.0f) {
+        const float notches = e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y;  // Shift + wheel up = left (ScrollView's rule)
+        s_.scrollByPx(notches * 48.0f * (tree() ? tree()->scale() : 1.0f), 0.0f);
+      } else {
+        s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(e.wheel.y)), s_.tickAtX(e.pos.x), e.pos.x);
+      }
       return true;
     default: return false;
   }

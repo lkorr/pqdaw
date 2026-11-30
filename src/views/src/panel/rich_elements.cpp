@@ -3,7 +3,8 @@
 //
 //   dial    a round 360° knob filling a circle (the VCA's face, TMM.14 / TX.vca-knob): min at 6 o'clock clockwise round
 //           to max, a pie wedge from the value's zero (or the end nearest it) to the pointer, the value inside on a dark
-//           pill (double-click: type one), and the MARKERS: every interior point of the bound control's curve is a tick
+//           pill (Ctrl+click: type one; double-click: x1, as on the dial), and the MARKERS: every interior point of
+//           the bound control's curve is a tick
 //           outside the track (the VCA preset's ±1 / ±10 / ±100, dsp::CurvePreset::Vca; the ±1 pair longer, the fine
 //           zone between them a brighter band). A tick dragged round the track moves that point of the curve — with
 //           the point of the opposite value mirrored (Ctrl: alone) —, one undo step, a curve edit inside its class (no
@@ -772,15 +773,22 @@ private:
       return true;
     }
     if (part == edit_) return true;
+    if (part == kValueText && ok && (e.mods & ui::mod::kCtrl) != 0) {  // SW.7: Ctrl+click on the pill types the value
+      edit_ = part;
+      editText_.start();
+      return true;
+    }
     if (e.clicks >= 2) {
       if (!ok) return true;
-      if (part == kValueText || part == kMinText || part == kMaxText || isMark(part)) {
+      // SW.7 (SW-A-14): on the dial and its value pill a double-click is the default (x1); the range ends and the ticks
+      // (curve points with no default of their own: Q?-SW.7-a) still type on a double-click.
+      if (part == kMinText || part == kMaxText || isMark(part)) {
         edit_ = part;
         pair_ = (e.mods & ui::mod::kCtrl) == 0;
         editText_.start();
         return true;
       }
-      if (part == kKnob) t.setOnce(*b, dsp::curvePosition(curve_, std::clamp(1.0, std::min(curve_.min, curve_.max), std::max(curve_.min, curve_.max)), pos_), "Value x1");
+      if (part == kKnob || part == kValueText) t.setOnce(*b, dsp::curvePosition(curve_, std::clamp(1.0, std::min(curve_.min, curve_.max), std::max(curve_.min, curve_.max)), pos_), "Value x1");
       return true;
     }
     if (!ok) return true;
@@ -796,7 +804,7 @@ private:
     else if (part == kMaxText) dragT_ = dsp::curvePosition(endScale(), curve_.max, 0.5);
     else if (part == kCurveBox) dragT_ = 0.0;
     else if (isMark(part)) dragT_ = static_cast<size_t>(markOf(part)) < marks_.size() ? marks_[static_cast<size_t>(markOf(part))].t : 0.0;
-    else dragPart_ = kNoPart;  // the readout: a double-click types
+    else dragPart_ = kNoPart;  // the readout: Ctrl+click types, a double-click is x1
     return true;
   }
 

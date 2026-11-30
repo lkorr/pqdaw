@@ -54,7 +54,7 @@ Ticks scrubAt(RollState& s, double contentTick, Mods mods, Ticks last) {
   if (!c) return last;
   Ticks t = static_cast<Ticks>(std::floor(contentTick));
   const Grid g = s.grid();
-  if (!(mods & mod::kAlt) && g.snapping()) t = g.snap(t);
+  if (!mod::snapFree(mods) && g.snapping()) t = g.snap(t);  // SW.7: Shift exactly where clicked
   const PlayheadSnapshot ph = s.ctx.transport().playhead();
   const Ticks song = std::max<Ticks>(0, songAtContent(*c, t, ph.playing ? std::optional<Ticks>(ph.tick) : std::nullopt));
   if (song == last) return last;

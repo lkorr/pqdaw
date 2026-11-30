@@ -363,7 +363,7 @@ TEST_CASE("math face: a value typed into the A box is one undo step, a param wri
   MathUi u;
   const doc::DeviceId a = doc::mathInfo(*u.ctx.doc(), u.g)->roles.a;
   const size_t h0 = u.history();
-  u.d.doubleClick(u.at(kValueA));
+  u.d.click(u.at(kValueA), mod::kCtrl);  // SW.7: Ctrl+click types (a double-click resets)
   u.d.type("0.5");
   u.d.press("Enter");
   u.d.step();
@@ -375,6 +375,15 @@ TEST_CASE("math face: a value typed into the A box is one undo step, a param wri
   const dsp::Curve* c = dev.curve(doc::kValueParam);
   REQUIRE(c != nullptr);
   CHECK(dsp::evalCurveUnits(*c, v->value) == doctest::Approx(0.5).epsilon(1e-3));
+  // SW.7 (SW-A-14): a double-click on the box is its default (as a knob's), not a type-in.
+  const double def = doc::findDevice(*u.ctx.doc(), a).device->param(doc::kValueParam)->value;
+  u.d.doubleClick(u.at(kValueA));
+  u.d.step();
+  const doc::Snapshot snap = u.ctx.doc();
+  const doc::Device& dev2 = *doc::findDevice(*snap, a).device;
+  CHECK(dev2.param(doc::kValueParam)->value != def);
+  CHECK(dsp::evalCurveUnits(*dev2.curve(doc::kValueParam), dev2.param(doc::kValueParam)->value) !=
+        doctest::Approx(0.5).epsilon(1e-3));
 }
 
 TEST_CASE("math face: Tolerance only while == or ≠; the output scope draws a gate while the op gives one") {

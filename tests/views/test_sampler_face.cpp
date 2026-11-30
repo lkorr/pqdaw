@@ -527,6 +527,17 @@ TEST_CASE("sampler editor (SM.11, real dispatch): Start / End / loop drags, slic
   u.d.step();
   CHECK(u.cursor() == h + 1);
   CHECK(meta::samplerSlices(u.data().get()).size() == before);
+  // SW.7 (SW-A-14): a click picks a slice and Delete removes it (one step).
+  u.d.doubleClick(u.ed(0.3, kWaveMidY));
+  u.d.step();
+  REQUIRE(meta::samplerSlices(u.data().get()).size() == before + 1);
+  h = u.cursor();
+  u.d.click(u.ed(0.3, kWaveMidY));
+  u.d.step();
+  (void)u.d.press("Delete");
+  u.d.step();
+  CHECK(u.cursor() == h + 1);
+  CHECK(meta::samplerSlices(u.data().get()).size() == before);
   // Classic + Beats: a double-click on the ruler adds a warp marker at the beat it reads there (one step); a drag along
   // the ruler moves its frame, its beat stays (one step).
   setSetting(u.ctx.store(), u.ids.engine, "mode", 0.0);

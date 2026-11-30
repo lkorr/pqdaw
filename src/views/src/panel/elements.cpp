@@ -917,9 +917,12 @@ public:
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
       if (typing_) return true;
-      if (e.clicks >= 2) {  // type a value
-        typing_ = true;
-        text_.start();
+      if (e.clicks >= 2) {  // SW.7 (SW-A-14): the default, as every value control (the first click's drag has ended)
+        t.reset(*binding());
+        return true;
+      }
+      if ((e.mods & ui::mod::kCtrl) != 0) {  // SW.7: Ctrl+click types a value (as Enter or a digit key)
+        startTyping("");
         return true;
       }
       startDrag(t, e, "Panel Number");
@@ -945,7 +948,22 @@ public:
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
-    if (!typing_) return valueKey(e, t);
+    if (!typing_) {
+      // SW.7: Enter or a digit types a value (the digit starts it), as the knob's type-in and ui::DragBox.
+      if (keys_ && e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == 0 && editable(t) && !drag_) {
+        if (e.key == ui::key::kReturn) {
+          endWheel(t);
+          startTyping("");
+          return true;
+        }
+        if ((e.key >= '0' && e.key <= '9') || e.key == '.' || e.key == '-') {
+          endWheel(t);
+          startTyping(std::string(1, static_cast<char>(e.key)));
+          return true;
+        }
+      }
+      return valueKey(e, t);
+    }
     if (!e.down) return false;
     if (e.key == ui::key::kEscape) {
       typing_ = false;
@@ -977,7 +995,13 @@ private:
     if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, *p, "Panel Value");
     else t.notice("'" + text_.text() + "' is not a value");
   }
-  std::string hint() const override { return " Drag up / down (Shift: fine), double-click: type a value."; }
+  std::string hint() const override {
+    return " Drag up / down (Shift: fine), double-click: the default, Ctrl+click or Enter: type a value.";
+  }
+  void startTyping(std::string first) {
+    typing_ = true;
+    text_.start(std::move(first));
+  }
   bool typing_ = false;
   FaceTypeIn text_;  // SW-A-27
 };

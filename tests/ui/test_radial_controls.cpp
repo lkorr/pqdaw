@@ -457,7 +457,7 @@ TEST_CASE("radial controls: the wheel nudges a knob (Shift fine) in one gesture 
   CHECK(u.overlay->isOpen(m));
 }
 
-TEST_CASE("radial controls: Alt-click resets to the default; a slider's double-click resets") {
+TEST_CASE("radial controls: Alt-click resets to the default; a slider's and a knob's double-click resets") {
   Ui u;
   RadialMenu& m = u.open();
   u.model.doc->transpose = 7;
@@ -473,13 +473,20 @@ TEST_CASE("radial controls: Alt-click resets to the default; a slider's double-c
   CHECK(u.model.ends == 3);
   CHECK(m.typingIn() == -1);
   CHECK(u.balanced());
+  // SW.7 (SW-A-14): a knob's double-click resets too (typing is Ctrl+click / Enter).
+  u.model.doc->transpose = 5;
+  u.opener->documentChanged();
+  u.d.doubleClick(u.at("transpose"));
+  CHECK(u.model.doc->transpose == 0.0);
+  CHECK(m.typingIn() == -1);
+  CHECK(u.balanced());
 }
 
-TEST_CASE("radial controls: typed entry on a knob: double-click or Enter, Enter commits, Esc cancels, junk reverts") {
+TEST_CASE("radial controls: typed entry on a knob: Ctrl+click or Enter, Enter commits, Esc cancels, junk reverts") {
   Ui u;
   RadialMenu& m = u.open();
   const int32_t tr = u.item("transpose");
-  u.d.doubleClick(u.at("transpose"));
+  u.d.click(u.at("transpose"), mod::kCtrl);
   REQUIRE(m.typingIn() == tr);
   CHECK(m.typeInBuffer().text() == "0");
   CHECK(m.typeInBuffer().hasSelection());
@@ -494,17 +501,17 @@ TEST_CASE("radial controls: typed entry on a knob: double-click or Enter, Enter 
   CHECK(u.model.ends == 1);
   CHECK(u.overlay->isOpen(m));
   // Out of range clamps; the unit may be typed.
-  u.d.doubleClick(u.at("transpose"));
+  u.d.click(u.at("transpose"), mod::kCtrl);
   u.d.type("60 st");
   u.d.press("Return");
   CHECK(u.model.doc->transpose == 48.0);
   // Junk reverts, Esc cancels (the menu stays open); typing never reaches the filter meanwhile.
-  u.d.doubleClick(u.at("transpose"));
+  u.d.click(u.at("transpose"), mod::kCtrl);
   u.d.type("abc");
   CHECK(m.filter().empty());
   u.d.press("Return");
   CHECK(u.model.doc->transpose == 48.0);
-  u.d.doubleClick(u.at("transpose"));
+  u.d.click(u.at("transpose"), mod::kCtrl);
   u.d.type("5");
   u.d.press("Escape");
   CHECK(m.typingIn() == -1);
@@ -559,7 +566,7 @@ TEST_CASE("radial controls: Esc and a press outside mid-gesture end it (one undo
   SUBCASE("a press outside during a typed entry commits it") {
     Ui u;
     RadialMenu& m = u.open();
-    u.d.doubleClick(u.at("transpose"));
+    u.d.click(u.at("transpose"), mod::kCtrl);
     REQUIRE(m.typingIn() >= 0);
     u.d.type("9");
     u.d.click({6.0f, 6.0f});
@@ -683,7 +690,7 @@ void checkControlsGolden(const char* name, float scale, bool typing) {
   u.model.doc->reverse = true;  // Detune drawn disabled
   u.open();
   if (typing) {
-    u.d.doubleClick(u.at("transpose"));
+    u.d.click(u.at("transpose"), mod::kCtrl);
     u.d.type("12");
   } else {
     u.d.move(u.at("mode/Beats"));

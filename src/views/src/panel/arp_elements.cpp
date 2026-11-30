@@ -23,8 +23,8 @@
 //               A press on a step sets it from the pointer's height (a grid: the row under it; the rows are held
 //               while the drag runs and go on past the edge) and a drag PAINTS across steps (cells: the state the
 //               first press gave) — one store gesture, one undo step, param writes only (runtime params: no
-//               compile). Alt+press / drag: the default. Double-click: TYPE the value (bars: percent; a grid:
-//               steps). Wheel over a step: 1 % (Shift: 10 %), a grid 1 step (Shift: an equave), cells the next state;
+//               compile). Alt+press / drag, or a double-click: the default. Ctrl+click: TYPE the value (bars: percent;
+//               a grid: steps). Wheel over a step: 1 % (Shift: 10 %), a grid 1 step (Shift: an equave), cells the next state;
 //               a run of notches is one undo step. The LENGTH HANDLE, a grip after the last step in play, drags the
 //               length (a setting: committed once at the end) and shows its number; steps past it dim. The MENU (the
 //               dots, or a right-click on the name column; a right-click on a step stays the host's): Reset,
@@ -553,7 +553,11 @@ public:
       const doc::Binding* b = step(i);
       if (b == nullptr || !t.info(*b).valid || !t.info(*b).editable) return false;
       const bool cells = txt("look", "bars") == "cells";
-      if (e.clicks >= 2 && !cells && (e.mods & ui::mod::kAlt) == 0) {  // type its value
+      if (e.clicks >= 2 && !cells) {  // SW.7 (SW-A-14): the step's default, as every value control
+        t.reset(*b);
+        return true;
+      }
+      if (!cells && (e.mods & ui::mod::kCtrl) != 0) {  // SW.7: Ctrl+click types its value
         typing_ = true;
         typeStep_ = i;
         text_.start();
@@ -627,10 +631,10 @@ public:
     else if (look == "grid")
       body += "A row per step of the pitch unit, 0 in the middle (Degrees: the equaves ruled); the rows fit the values in "
               "use. Click or drag a step to the row it plays, sideways to paint; wheel: one step, Shift+wheel: an equave; "
-              "double-click: type it.";
+              "double-click: the default; Ctrl+click: type it.";
     else
       body += "Drag a step up / down to set it, sideways to paint across steps; wheel: 1 %, Shift+wheel: 10 %; "
-              "double-click: type it (percent).";
+              "double-click: the default; Ctrl+click: type it (percent).";
     body += " Alt+click or Alt+drag: the default. The grip after the last step is the lane's length (steps past it do not "
             "play). The dots or a right-click on the name: Reset, Randomize, Shift, Reverse, Copy. The lit step is playing.";
   }

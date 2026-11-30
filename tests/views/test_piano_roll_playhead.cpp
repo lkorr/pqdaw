@@ -1,5 +1,5 @@
 // bug-roll-playhead: the transport's playhead in the clip view (clip time: the clip's start, its start marker, the
-// loop's wrap), the ruler as Live's scrub area (click plays / jumps, sideways drag scrubs, snapped, Alt unsnapped),
+// loop's wrap), the ruler as Live's scrub area (click plays / jumps, sideways drag scrubs, snapped, Shift unsnapped),
 // Follow paging, through the real window dispatch with FakeTransport; the golden.
 
 #include "piano_roll_fix.h"
@@ -135,7 +135,7 @@ TEST_CASE("pianoroll playhead: stopped, it follows where the start marker is pla
   CHECK_FALSE(r.view->playheadTick().has_value());
 }
 
-TEST_CASE("pianoroll ruler: a click plays from there when stopped, jumps there when playing; snapped, Alt unsnapped") {
+TEST_CASE("pianoroll ruler: a click plays from there when stopped, jumps there when playing; snapped, Shift unsnapped (SW.7)") {
   Roll r;
   moveClip(r, 2 * kBar);
   r.port.calls.clear();  // opening the project located
@@ -148,9 +148,9 @@ TEST_CASE("pianoroll ruler: a click plays from there when stopped, jumps there w
   r.d.advance(0.2);
   CHECK(r.view->playheadTick() == std::optional<Ticks>(kQ));
 
-  // Playing: a click jumps (no second Play); with Alt exactly where it was clicked.
+  // Playing: a click jumps (no second Play); with Shift exactly where it was clicked.
   const double raw = 3.0 * static_cast<double>(kQ) + 0.3 * static_cast<double>(kQ);
-  r.d.click(scrubPoint(r, raw), mod::kAlt);
+  r.d.click(scrubPoint(r, raw), mod::kShift);
   CHECK(r.port.count(Call::Play) == 1);
   REQUIRE(r.port.count(Call::Locate) == 1);
   const double tol = 1.0 / r.view->pxPerTick() + 1.0;
@@ -163,7 +163,7 @@ TEST_CASE("pianoroll ruler: a click plays from there when stopped, jumps there w
   // Past the clip's end (an unlooped clip): clamped to its last tick, so the line stays in the clip.
   r.view->setZoom(30.0 / static_cast<double>(kQ), 0.0);  // the whole clip and more in view
   r.d.step();
-  r.d.click(scrubPoint(r, static_cast<double>(4 * kBar + 2 * kQ)), mod::kAlt);
+  r.d.click(scrubPoint(r, static_cast<double>(4 * kBar + 2 * kQ)), mod::kShift);
   CHECK(r.port.last(Call::Locate)->tick == 6 * kBar - 1);
 
   // Looped: in the pass the transport is in. Loop bar 2; the transport in the second repeat (song bar 6).

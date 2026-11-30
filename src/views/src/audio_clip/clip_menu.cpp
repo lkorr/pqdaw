@@ -244,7 +244,7 @@ std::vector<RadialItem> buildItems(const StatePtr& s) {
     items.push_back(RadialItem::knob("detune", "Detune", ce::detuneSpec(), std::move(b), RadialPlace::below()));
   }
 
-  // ---- then the tempo: the BPM knob (typed on double-click), :2 / ×2 (momentary: nothing lit), Loop
+  // ---- then the tempo: the BPM knob (no default: typed on a double-click or Ctrl+click), :2 / ×2 (momentary: nothing lit), Loop
   {
     RadialBinding b;
     b.get = [s] {

@@ -353,7 +353,7 @@ TEST_CASE("clip popup (SX.6): a typed entry takes the keyboard and gives it back
   Widget* had = f.d.tree().focus();
   REQUIRE(had != nullptr);
   CHECK(had != &m);
-  f.d.doubleClick(f.at("transpose"));
+  f.d.click(f.at("transpose"), mod::kCtrl);  // SW.7: Ctrl+click types
   REQUIRE(m.typingIn() == f.item("transpose"));
   CHECK(m.focused());
   f.d.type("5/4");
@@ -362,7 +362,7 @@ TEST_CASE("clip popup (SX.6): a typed entry takes the keyboard and gives it back
   CHECK(m.typingIn() < 0);
   CHECK(f.d.tree().focus() == had);  // back to the arrangement: its keys work again
   // Opened again, then a press on the arrangement: the entry commits there, the press does what it does.
-  f.d.doubleClick(f.at("transpose"));
+  f.d.click(f.at("transpose"), mod::kCtrl);  // SW.7: Ctrl+click types
   REQUIRE(m.typingIn() >= 0);
   f.d.type("3/2");
   const doc::ClipRef vox = f.clip("Vox", 0);
@@ -421,7 +421,7 @@ TEST_CASE("clip menu (SX.2 / SX.5, real dispatch): its controls edit the clip, o
 
   // Transpose: typed "5/4" (exact ratio), then the ¢ chip re-expresses it in cents, the same pitch.
   h = f.history();
-  f.d.doubleClick(f.at("transpose"));
+  f.d.click(f.at("transpose"), mod::kCtrl);  // SW.7: Ctrl+click types
   REQUIRE(m.typingIn() == f.item("transpose"));
   f.d.type("5/4");  // the entry opens selected: typing replaces it
   f.d.press("Enter");

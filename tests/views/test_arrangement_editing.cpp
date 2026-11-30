@@ -441,6 +441,35 @@ TEST_CASE("arrangement editing: drag-move with snap on a 7-tuplet grid lands on 
   CHECK(f.ctx.doc() == snap1);
 }
 
+TEST_CASE("arrangement editing (SW.7 SW-A-12, real dispatch): Shift held during a clip move bypasses the grid; let go, "
+          "it snaps again") {
+  Fixture f;
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 2;  // 1/4: a cell = kPpq
+  f.ctx.setGrid(g);
+  const doc::ClipRef bassB = f.clip("Bass", 1);
+  const Ticks start0 = f.get(bassB).start;
+  f.arr->setTimeView(static_cast<double>(start0 - 2000), 40.0 / static_cast<double>(kPpq));  // a quarter = 40 px
+  f.d.step();
+  const Vec2 from = f.title(bassB, 500);
+  const Vec2 to{from.x + 57.0f, from.y};  // 1.425 quarters: off the grid
+  const auto raw = static_cast<Ticks>(std::llround(f.arr->tickAtX(to.x) - f.arr->tickAtX(from.x)));
+  REQUIRE(raw % kPpq != 0);
+  // Shift pressed after the press (the press's Shift would add to the selection): read live during the drag.
+  f.d.move(from);
+  f.d.down(from);
+  f.d.move({from.x + 20.0f, from.y});
+  f.d.move(to, mod::kShift);
+  f.d.up(to, PointerButton::Left, mod::kShift);
+  CHECK(f.get(bassB).start == start0 + raw);  // exactly where the pointer went
+  REQUIRE(f.ctx.undo());
+  // Without Shift the same drag lands on the grid.
+  f.d.drag(from, to, 4);
+  CHECK(f.get(bassB).start % kPpq == 0);
+  CHECK(f.get(bassB).start != start0 + raw);
+}
+
 TEST_CASE("arrangement editing: Alt-drag copies, a vertical drag moves across tracks, edges resize (one undo step each)") {
   Fixture f;
   // Alt-drag copy of Bass A to bar 17 (empty), zoomed out to 40 px per bar (1-bar adaptive cells).

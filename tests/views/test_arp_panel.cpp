@@ -671,7 +671,8 @@ TEST_CASE("arp panel: a lane bar dragged is one undo step and a param write (no 
   CHECK(valueOf(u.ctx, u.pr.arp, "velStep4") == doctest::Approx(1.0));
 }
 
-TEST_CASE("arp panel (AR.4): a drag across steps paints them in one undo step; double-click types a value; Alt+click resets; "
+TEST_CASE("arp panel (AR.4): a drag across steps paints them in one undo step; Ctrl+click types a value; Alt+click and "
+          "double-click (SW.7) reset; "
           "the wheel fine-adjusts (a run: one undo step)") {
   Ui u;
   u.clickFold("Glide");
@@ -686,8 +687,8 @@ TEST_CASE("arp panel (AR.4): a drag across steps paints them in one undo step; d
   CHECK(u.history() == h0 + 1);
   for (int i = 1; i <= 8; ++i) CHECK(valueOf(u.ctx, u.pr.arp, "gateStep" + std::to_string(i)) == doctest::Approx(0.5).epsilon(0.1));
   CHECK(valueOf(u.ctx, u.pr.arp, "gateStep9") == doctest::Approx(1.0));
-  // A double-click on step 2 types its value in percent; Enter sets it.
-  u.d.doubleClick(u.cell(lane, 1, 0.75f));
+  // A Ctrl+click on step 2 types its value in percent; Enter sets it.
+  u.d.click(u.cell(lane, 1, 0.75f), mod::kCtrl);
   u.d.step();
   REQUIRE(panel::test::stepLaneTyping(u.face().element(static_cast<size_t>(lane))));
   CHECK(u.d.type("150"));
@@ -697,7 +698,7 @@ TEST_CASE("arp panel (AR.4): a drag across steps paints them in one undo step; d
   CHECK(valueOf(u.ctx, u.pr.arp, "gateStep2") == doctest::Approx(1.5));
   CHECK(valueOf(u.ctx, u.pr.arp, "gateStep3") == doctest::Approx(0.5).epsilon(0.1));
   // Escape leaves the value.
-  u.d.doubleClick(u.cell(lane, 1, 0.25f));
+  u.d.click(u.cell(lane, 1, 0.25f), mod::kCtrl);
   u.d.step();
   CHECK(u.d.type("20"));
   (void)u.d.press("Escape");
@@ -707,6 +708,11 @@ TEST_CASE("arp panel (AR.4): a drag across steps paints them in one undo step; d
   u.d.click(u.cell(lane, 1, 0.9f), mod::kAlt);
   u.d.step();
   CHECK(valueOf(u.ctx, u.pr.arp, "gateStep2") == doctest::Approx(1.0));
+  // SW.7 (SW-A-14): a double-click is the default too (step 3, painted to ~0.5 above).
+  u.d.doubleClick(u.cell(lane, 2, 0.25f));
+  u.d.step();
+  CHECK_FALSE(panel::test::stepLaneTyping(u.face().element(static_cast<size_t>(lane))));
+  CHECK(valueOf(u.ctx, u.pr.arp, "gateStep3") == doctest::Approx(1.0));
   // The wheel over step 2: 1 % a notch, Shift: 10 %; the run is one undo step.
   const size_t h1 = u.history();
   CHECK(u.d.wheel(u.cell(lane, 1, 0.5f), 1.0f));
@@ -795,7 +801,7 @@ TEST_CASE("arp panel (AR.4): the Transpose lane is a grid — a row per step of 
   CHECK(u.history() == h1 + 1);
   CHECK(panel::test::stepLaneRange(el(), u.face().target()) == 12);
   // A typed value (beyond the rows shown): the grid grows to hold it.
-  u.d.doubleClick(row(9, 0));
+  u.d.click(row(9, 0), mod::kCtrl);
   u.d.step();
   REQUIRE(panel::test::stepLaneTyping(el()));
   CHECK(u.d.type("-19"));

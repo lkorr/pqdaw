@@ -264,8 +264,8 @@ LiveBox::LiveBox(std::string name, Kind kind, std::string letter)
   setSpec(s);
   setValue(s.def);
   switch (kind) {
-    case Kind::Volume: setInfo("Track Volume", "Drag up / down (Shift: fine), double-click to type a value, Delete for 0 dB."); break;
-    case Kind::Pan: setInfo("Track Panning", "Drag up / down (Shift: fine), double-click to type (e.g. 25L), Delete for centre."); break;
+    case Kind::Volume: setInfo("Track Volume", "Drag up / down (Shift: fine), Ctrl+click (or Enter) to type a value, double-click or Delete for 0 dB."); break;
+    case Kind::Pan: setInfo("Track Panning", "Drag up / down (Shift: fine), Ctrl+click (or Enter) to type (e.g. 25L), double-click or Delete for centre."); break;
     case Kind::Send: setInfo("Send", "How much of this track goes to the return track. Delete for -inf."); break;
     case Kind::Delay:
       setInfo("Track Delay", "Shifts this track in time against the others, in milliseconds (-1000 to 1000). Positive "
