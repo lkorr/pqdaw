@@ -469,18 +469,18 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
               std::bit_cast<uint32_t>(n->harmonic) != std::bit_cast<uint32_t>(o->harmonic) ||
               n->unisonCount != o->unisonCount || n->unisonIndex != o->unisonIndex;
           const SequenceImage::NoteCurves nc = next->curvesOf(*n);
-          const bool hadPitch = s.pitchCount != 0, hasPitch = nc.pitchCount != 0;
-          const bool hadGain = s.gainCount != 0, hasGain = nc.gainCount != 0;
+          const bool hadPitch = s.cnt[0] != 0, hasPitch = nc.pitchCount != 0;
+          const bool hadGain = s.cnt[1] != 0, hasGain = nc.gainCount != 0;
           const bool hadExpr = s.anyExpression(), hasExpr = (nc.pressureCount | nc.timbreCount) != 0;  // VP.10b
           const bool curvesChanged =
-              s.pitchCount != nc.pitchCount || s.gainCount != nc.gainCount || s.pressureCount != nc.pressureCount ||
-              s.timbreCount != nc.timbreCount ||
+              s.cnt[0] != nc.pitchCount || s.cnt[1] != nc.gainCount || s.cnt[2] != nc.pressureCount ||
+              s.cnt[3] != nc.timbreCount ||
               (s.anyCurve() && static_cast<uint64_t>(seq_->curves()[s.curve].tick) != next->curveHash(nc));
           s.curve = nc.begin;
-          s.pitchCount = nc.pitchCount;
-          s.gainCount = nc.gainCount;
-          s.pressureCount = nc.pressureCount;
-          s.timbreCount = nc.timbreCount;
+          s.cnt[0] = nc.pitchCount;
+          s.cnt[1] = nc.gainCount;
+          s.cnt[2] = nc.pressureCount;
+          s.cnt[3] = nc.timbreCount;
           const CurveOut out{next, j, 0, src.heapSize, pos_, src.heap, src.heapSize};
           const bool syncPitch = retune ? hasPitch : curvesChanged && (hadPitch || hasPitch);
           const bool syncGain = curvesChanged && (hadGain || hasGain);
@@ -506,7 +506,7 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
     dst.heapSize = kept;
     dst.nextCurve = nextCurve;
     std::make_heap(dst.heap, dst.heap + kept, [](const Sounding& a, const Sounding& b) noexcept {
-      return a.off != b.off ? a.off > b.off : a.order > b.order;
+      return a.off != b.off ? a.off > b.off : laterOrder(a.order, b.order);
     });
   };
 
@@ -696,8 +696,8 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
     setIdentity(e, n);
     const float release = std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f);
     const SequenceImage::NoteCurves nc = seq_->curvesOf(n);
-    const Sounding s{off, ts.order++, on, on - n.start, nextInstance_, n.id, n.hz, release, nc.begin,
-                     nc.pitchCount, nc.gainCount, 0, 0, nc.pressureCount, nc.timbreCount, 0, 0};
+    const Sounding s{off, static_cast<uint32_t>(ts.order++), nextInstance_, on, on - n.start, n.id, n.hz, release, nc.begin,
+                     {nc.pitchCount, nc.gainCount, nc.pressureCount, nc.timbreCount}, {}};
     if (!nc.any()) {
       pushEvent(track, e);
       heapPush(ts, s);
@@ -716,7 +716,7 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
     const CurveOut o{seq_, track, frame, ts.heapSize, sample};
     for (uint32_t i = 0; i < ts.heapSize; ++i) {
       const Sounding& s = ts.heap[i];
-      if (s.gainCount == 0 || s.instance - firstInstance >= nextInstance_ - firstInstance) continue;
+      if (s.cnt[1] == 0 || s.instance - firstInstance >= nextInstance_ - firstInstance) continue;
       const SyncAt sy = syncAt(*seq_, s);
       if (sy.key == 0 || sy.copy == 0) continue;
       const uint32_t src = instanceOf(o, sy.copy);
@@ -737,7 +737,7 @@ namespace {
 struct LaterOff {
   template <class S>
   bool operator()(const S& a, const S& b) const noexcept {
-    return a.off != b.off ? a.off > b.off : a.order > b.order;
+    return a.off != b.off ? a.off > b.off : static_cast<int32_t>(a.order - b.order) > 0;  // (Timeline::laterOrder)
   }
 };
 }  // namespace
@@ -817,11 +817,11 @@ NoteEvent Timeline::curveEvent(CurveKind kind, uint32_t frame, const Sounding& s
 }
 
 Timeline::SyncAt Timeline::syncAt(const SequenceImage& image, const Sounding& s) const noexcept {  // RT-safe
-  if (s.gainNext == 0) return {};
-  const CurvePoint* p = image.curves().data() + s.curve + 1 + s.pitchCount + (s.gainNext - 1u);
+  if (s.nxt[1] == 0) return {};
+  const CurvePoint* p = image.curves().data() + s.curve + 1 + s.cnt[0] + (s.nxt[1] - 1u);
   SyncAt out;
   out.key = p->sync;
-  if (s.gainNext >= 2 && p[-1].tick == p->tick) out.copy = p[-1].sync;
+  if (s.nxt[1] >= 2 && p[-1].tick == p->tick) out.copy = p[-1].sync;
   return out;
 }
 
@@ -829,9 +829,9 @@ uint32_t Timeline::instanceOf(const CurveOut& o, uint32_t noteId) const noexcept
   const Sounding* heap = o.heap != nullptr ? o.heap : tracks_[o.track].heap;
   const uint32_t n = o.heap != nullptr ? o.heapSize : tracks_[o.track].heapSize;
   uint32_t best = 0;
-  uint64_t order = 0;
+  uint32_t order = 0;
   for (uint32_t i = 0; i < n; ++i)
-    if (heap[i].noteId == noteId && (best == 0 || heap[i].order > order)) {
+    if (heap[i].noteId == noteId && (best == 0 || laterOrder(heap[i].order, order))) {
       best = heap[i].instance;
       order = heap[i].order;
     }
@@ -869,10 +869,10 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
   const uint32_t room = blockFrames_ > 1 ? blockFrames_ - 1 : 0;
   SampleTime g = std::min<SampleTime>(static_cast<SampleTime>(cfg_.sampleRate * kSwapGlideSeconds), room);
   (void)curveLocate(*o.image, s, CurveKind::Pitch, at, INT64_MIN);  // the cursor: pitchNext = the first point after `at`
-  const bool point = s.pitchNext < s.pitchCount;
+  const bool point = s.nxt[0] < s.cnt[0];
   SampleTime toNext = INT64_MAX;
   if (point) {
-    const CurvePoint& p = o.image->curves()[s.curve + 1 + s.pitchNext];
+    const CurvePoint& p = o.image->curves()[s.curve + 1 + s.nxt[0]];
     toNext = tempo_->tempo().ticksToSamples(p.tick + s.shift, cfg_.sampleRate) - o.sample;
   }
   g = std::clamp<SampleTime>(std::min(g, toNext), 0, g);
@@ -881,7 +881,7 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
   if (point && g < toNext && deferredCount_ >= kMaxDeferred) g = 0;
   // Where the new curve is when the glide ends (the note's own Hz without a curve).
   const float cents =
-      s.pitchCount != 0
+      s.cnt[0] != 0
           ? SequenceImage::curveValueAt(o.image->pitchCurve(n),
                                         tempo_->tempo().samplesToTicks(o.sample + g, cfg_.sampleRate) - static_cast<double>(s.shift), 0.0f)
           : 0.0f;
@@ -902,7 +902,7 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
     curveRamp(o, s, CurveKind::Pitch, cents);
     return;
   }
-  const CurvePoint& p = o.image->curves()[s.curve + 1 + s.pitchNext];
+  const CurvePoint& p = o.image->curves()[s.curve + 1 + s.nxt[0]];
   if (std::bit_cast<uint32_t>(p.value) == std::bit_cast<uint32_t>(cents)) return;  // flat from there: the glide holds it
   const SampleTime d = tempo_->tempo().ticksToSamples(p.tick + s.shift, cfg_.sampleRate) - (o.sample + g);
   deferred_[deferredCount_++] = {o.track, notePitch(o.frame + static_cast<uint32_t>(g), s.instance, curveHz(s.hz, p.value),
@@ -965,13 +965,13 @@ __declspec(noinline) void Timeline::playCurves(uint32_t track, Ticks at, uint32_
     Sounding& s = tr.heap[i];  // the cursor is not part of the heap order
     if (!s.anyCurve()) continue;
     const CurvePoint* p = curves + s.curve + 1;
-    if (s.pitchNext < s.pitchCount && p[s.pitchNext].tick + s.shift <= at) curveSync(o, s, CurveKind::Pitch, mode, at);
-    if (s.gainNext < s.gainCount && p[s.pitchCount + s.gainNext].tick + s.shift <= at) curveSync(o, s, CurveKind::Gain, mode, at);
+    if (s.nxt[0] < s.cnt[0] && p[s.nxt[0]].tick + s.shift <= at) curveSync(o, s, CurveKind::Pitch, mode, at);
+    if (s.nxt[1] < s.cnt[1] && p[s.cnt[0] + s.nxt[1]].tick + s.shift <= at) curveSync(o, s, CurveKind::Gain, mode, at);
     if (s.anyExpression()) {  // VP.10b
-      const CurvePoint* q = p + s.pitchCount + s.gainCount;
-      if (s.pressureNext < s.pressureCount && q[s.pressureNext].tick + s.shift <= at)
+      const CurvePoint* q = p + s.cnt[0] + s.cnt[1];
+      if (s.nxt[2] < s.cnt[2] && q[s.nxt[2]].tick + s.shift <= at)
         curveSync(o, s, CurveKind::Pressure, mode, at);
-      if (s.timbreNext < s.timbreCount && q[s.pressureCount + s.timbreNext].tick + s.shift <= at)
+      if (s.nxt[3] < s.cnt[3] && q[s.cnt[2] + s.nxt[3]].tick + s.shift <= at)
         curveSync(o, s, CurveKind::Timbre, mode, at);
     }
     mn = std::min(mn, nextCurveTick(*seq_, s));
@@ -1141,17 +1141,16 @@ void Timeline::playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint
         if (nc.any()) [[unlikely]] {
           curved = true;
           startCurvedNote(track, e,
-                          Sounding{offTick(on, std::min(on + n.length, c.passEnd)), tr.order++, on, on - n.start,
-                                   nextInstance_, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f),
-                                   nc.begin, nc.pitchCount, nc.gainCount, 0, 0, nc.pressureCount, nc.timbreCount, 0, 0},
+                          Sounding{offTick(on, std::min(on + n.length, c.passEnd)), static_cast<uint32_t>(tr.order++),
+                                   nextInstance_, on, on - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f),
+                                   nc.begin, {nc.pitchCount, nc.gainCount, nc.pressureCount, nc.timbreCount}, {}},
                           f, s0 + (f - frame), on);
         }
       }
       if (!curved) {
         pushEvent(track, e);
-        heapPush(tr, Sounding{offTick(on, std::min(on + n.length, c.passEnd)), tr.order++, on, on - n.start, nextInstance_,
-                              n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f), 0, 0, 0, 0, 0,
-                              0, 0, 0, 0});
+        heapPush(tr, Sounding{offTick(on, std::min(on + n.length, c.passEnd)), static_cast<uint32_t>(tr.order++),
+                              nextInstance_, on, on - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f), 0, {}, {}});
       }
       ++stats_.noteOns;
       if (noteLog_ != nullptr) [[unlikely]] noteLog_->push_back({nextInstance_, n.id});  // AP.7: offline only

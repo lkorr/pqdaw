@@ -411,40 +411,36 @@ private:
   static constexpr uint32_t kCurveKinds = 4;
   struct Sounding {
     Ticks off;
-    uint64_t order;       // tie-break: earlier note-ons end first at equal ticks
+    // Tie-break: earlier note-ons end first at equal ticks. The low 32 bits of the track's note-on count, compared
+    // with wrap-around (earlier(a, b)): sounding notes are never 2^31 note-ons apart. (VP.10b: 32 bits keep 64 bytes.)
+    uint32_t order;
+    uint32_t instance;    // the event note id
     Ticks on;
     // T7.1: arrangement tick of one of the note's curve points = its content tick + shift (= on − the note's start).
     Ticks shift;
-    uint32_t instance;    // the event note id
     uint32_t noteId;      // the document note id
     float hz;             // the note's Hz (its curve's 0 ¢); an image swap retunes it when the image's note changed
     float releaseVelocity;
     // T7.1: the curve cursor. `curve` is the note's block in the image's curves() (NoteCurves::begin); *Next = the
     // first point not yet played (tick > the playhead).
     uint32_t curve;
-    uint16_t pitchCount, gainCount, pitchNext, gainNext;
-    uint16_t pressureCount, timbreCount, pressureNext, timbreNext;  // VP.10b
-    uint16_t count(CurveKind k) const noexcept {
-      const uint16_t c[kCurveKinds] = {pitchCount, gainCount, pressureCount, timbreCount};
-      return c[static_cast<uint32_t>(k)];
-    }
-    uint16_t& next(CurveKind k) noexcept {
-      uint16_t* const n[kCurveKinds] = {&pitchNext, &gainNext, &pressureNext, &timbreNext};
-      return *n[static_cast<uint32_t>(k)];
-    }
-    uint16_t next(CurveKind k) const noexcept { return const_cast<Sounding*>(this)->next(k); }
+    // Per CurveKind (Pitch, Gain, Pressure, Timbre; VP.10b the last two): points, and the next one not yet played.
+    uint16_t cnt[kCurveKinds], nxt[kCurveKinds];
+    uint16_t count(CurveKind k) const noexcept { return cnt[static_cast<uint32_t>(k)]; }
+    uint16_t& next(CurveKind k) noexcept { return nxt[static_cast<uint32_t>(k)]; }
+    uint16_t next(CurveKind k) const noexcept { return nxt[static_cast<uint32_t>(k)]; }
     // Where the curve of kind k starts in the image's curves(), relative to `curve` (the header is at 0).
     uint32_t offset(CurveKind k) const noexcept {
-      uint32_t o = 1;
-      for (uint32_t i = 0; i < static_cast<uint32_t>(k); ++i) o += count(static_cast<CurveKind>(i));
-      return o;
+      const auto i = static_cast<uint32_t>(k);  // branch-free: 1 + the counts before kind k
+      return 1u + (i > 0 ? cnt[0] : 0u) + (i > 1 ? cnt[1] : 0u) + (i > 2 ? cnt[2] : 0u);
     }
-    bool anyCurve() const noexcept { return (pitchCount | gainCount | pressureCount | timbreCount) != 0; }
-    bool anyExpression() const noexcept { return (pressureCount | timbreCount) != 0; }
+    bool anyCurve() const noexcept { return (cnt[0] | cnt[1] | cnt[2] | cnt[3]) != 0; }
+    bool anyExpression() const noexcept { return (cnt[2] | cnt[3]) != 0; }
   };
-  // 72 bytes: one cache line until VP.10b added the pressure / timbre cursors (8 bytes). The identity a note sounds
-  // with (ratio, harmonic, PitchSource) is not copied here; a swap reads it from the image the note sounds from.
-  static_assert(sizeof(Sounding) == 72);
+  // One cache line (VP.10b's pressure / timbre cursors fit with a 32-bit `order`). The identity a note sounds with
+  // (ratio, harmonic, PitchSource) is not copied here; a swap reads it from the image the note sounds from.
+  static_assert(sizeof(Sounding) == 64);
+  static bool laterOrder(uint32_t a, uint32_t b) noexcept { return static_cast<int32_t>(a - b) > 0; }
   struct Cursor {
     uint32_t clip = 0, clipEnd = 0;  // into the image's clips
     int64_t pass = 0;
