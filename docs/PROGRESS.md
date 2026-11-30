@@ -1849,3 +1849,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: before 1/40 quiet, 8/22 under a debug loop crashed; after 0/40 quiet, 0/40 with 14 CPU burners, 0/40 audio fixture; pqdaw_startup_repeat (slow, 40 starts) 40/40; pqdaw_idle_shell ×20; -Affected 50/50.
 - Perf / CPU-efficiency check: SDL no longer loads and enumerates the Vulkan loader a second time; startup parallelism kept.
 - Notes: WER writes no dump (an in-process unhandled-exception filter, probably LLVM's; unconfirmed).
+
+## 2026-11-30 · SW.4 · task/SW.4-input-undo (merged deab6b4c)
+- Did: all 11 findings: a focused text field keeps its keys (UiTree::dispatchKey; only Esc, Enter, F-keys, Ctrl+S, Ctrl+Shift+S, Ctrl+Shift+Space reach the keymap); wheel runs end on the next press / key; locator drag by id (crash); clip drag survives unrelated document changes; Esc cancels circuit wire / node drags and puts a range drag's start marker back; Alt mid-drag copies at once; one undo step per multi-device drop; Shift+Backspace / Delete; Shift+Tab; face type-ins share one TextBuffer helper.
+- Verified: pq_tests_ui 253 cases, pq_tests_views 1139 cases, default tier, all pass; each fix has a real-dispatch test. Two tests updated to the new routing (Ctrl+D / Ctrl+Z no longer leak from a text field).
+- Perf / CPU-efficiency check: no allocation in key dispatch; the clip-drag check runs only during a drag.
+- Notes: piano roll keeps Alt at press (Alt mid-drag = finer harmonic series there); TuningFace's inner wheel runs aren't ended by outer keys.
