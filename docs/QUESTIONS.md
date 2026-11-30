@@ -3785,7 +3785,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   - Tables are computed in the engine's block hook: a publish wakes the engine (Engine::wake) and its next block
     writes them; with no stream at all (no device and no null device running) nothing is pushed.
 
-## Q?-VP.6b-a · 2026-11-29 · VP.6b · OpenGL editors cannot be shown in a node
+## Q341 · 2026-11-29 · VP.6b · OpenGL editors cannot be shown in a node
 - Context: Q339 asked why Squash / Poly Flanger draw black. Evidence (live check): every editor that stays black has a
   child window with a pixel format (WGL) — all MeldaProduction, Addictive Drums 2, Squash, Poly Flanger, Swarm Reverb,
   LHI st1b / st4b; Pigments draws its frame with GDI and the rest black. Tried hosts: layered alpha 0 off screen, a
