@@ -3699,3 +3699,16 @@ per-note on every port; (b) reset the voice to 0 at the note-off (an audible dro
 (c) channel pressure on a non-MPE channel moves every held note of the channel (mono-aftertouch keyboards).
 Choice: (a) — the release tail keeps its level (the controller's own pressure decay before the note-off is recorded
 and played), nothing is invented, and (c) can be added as a per-port option if wanted.
+
+## Q332 · 2026-11-29 · VP.4b · When plugin state is captured outside a Save (revisits Q330)
+- Context: Q330 left autosave and renders on the last saved state. VP.4b captures the live state (main-thread saveState).
+- Options: capture at every autosave write and at Export Audio's start vs also a timer that autosaves after a plugin-only
+  change (no document edit) vs capture for freeze / render edits too.
+- Choice: autosave writes and Export Audio only. A plugin edit that changes no document value starts no autosave write
+  by itself (an editor's param edit does change the document: VP.4's pump). Freeze and Flatten / Bounce keep the saved
+  state and make their instances on their worker (their renders start without a main-thread turn); revisit with VP.6.
+
+## Q333 · 2026-11-29 · VP.4b · A plugin inside an instrument group: refused everywhere, also on load
+- Context: Q?-VP-g's default (refused per voice). Checks run after every structural command; a file could hold one.
+- Options: refuse the file (a load error naming the plugin) vs load it with the plugin moved after the group.
+- Choice: refuse (no compatibility code; no such files exist: no edit can make one).

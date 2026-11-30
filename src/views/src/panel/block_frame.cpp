@@ -149,7 +149,11 @@ public:
     if (f) {
       const ui::IRect t{fr.right() + ctx.scale.px(4), r.y, std::max(0, (p.w > 0 ? p.x : r.right()) - fr.right() - ctx.scale.px(8)), r.h};
       if (rename_ == nullptr)
-        paint::text(ctx, f->bodyStrong, t, title_, frame_.active() ? th->device.titleText : th->device.titleTextOff, ui::TextAlign::Left);
+        paint::text(ctx, f->bodyStrong, t, title_,
+                    !frame_.error().empty() ? th->code.error  // VP.4b: a missing plugin
+                    : frame_.active()       ? th->device.titleText
+                                            : th->device.titleTextOff,
+                    ui::TextAlign::Left);
       if (p.w > 0) {  // T5.11: the preset name; a click hot-swaps (the host's onPresetClick)
         const bool live = static_cast<bool>(frame_.onPresetClick);
         paint::box(ctx.dl, p, 0.0f, hoverPreset_ && live ? th->surface.raised : th->field.fill, th->device.border);
@@ -201,6 +205,7 @@ public:
   }
   ui::IRect presetSlot() const { return presetRect(); }
   ui::InfoText info() const override {
+    if (!frame_.error().empty()) return {title_, frame_.error()};  // VP.4b
     return {title_, "Device title bar: the square switches the device on or off; the triangle (or a double-click) folds it."};
   }
 
@@ -307,7 +312,24 @@ float BlockFrame::logicalWidth() const noexcept {
 }
 
 float BlockFrame::logicalHeight() const noexcept {
-  return (jacks_.empty() ? 0.0f : kJackStripH) + kTitleH + (folded_ ? 0.0f : panelHeight() + 2.0f * kPad);
+  return (jacks_.empty() ? 0.0f : kJackStripH) + kTitleH +
+         (folded_ ? 0.0f : panelHeight() + 2.0f * kPad + (error_.empty() ? 0.0f : kErrorH));
+}
+
+void BlockFrame::setError(std::string message) {
+  if (message == error_) return;
+  error_ = std::move(message);
+  invalidateLayout();
+  markDirty();
+  title_->markDirty();
+  if (onSizeChanged) onSizeChanged();
+}
+
+ui::IRect BlockFrame::errorRect() const noexcept {
+  if (error_.empty() || folded_) return {};
+  const float sc = tree() ? tree()->scale() : 1.0f;
+  const ui::IRect t = title_->rect();
+  return {rect().x, t.bottom(), rect().w, static_cast<int32_t>(std::lround(kErrorH * sc))};
 }
 
 void BlockFrame::setPresetName(std::string name) {
@@ -343,6 +365,7 @@ void BlockFrame::arrange(ui::LayoutPass& pass) {
   }
   pass.place(*title_, {r.x, y, r.w, pass.px(kTitleH)});
   y += pass.px(kTitleH);
+  if (!error_.empty() && !folded_) y += pass.px(kErrorH);  // VP.4b: the error line
   // BR.I: the panel at 1:1 from the body's top-left padding (PanelHost centres it across): whole device px rounded up,
   // so the host's fit never lands a hair under 1.
   const float ph = panelHeight();
@@ -359,6 +382,9 @@ void BlockFrame::paint(ui::PaintContext& ctx) {
   const int32_t top = title_->rect().bottom();
   if (!folded_ && top < rect().bottom())  // the body: the device background, down to the frame's bottom
     ctx.dl.addRectFilled(ui::IRect{rect().x, top, rect().w, rect().bottom() - top}.toRect(), th->device.background);
+  if (const ui::IRect er = errorRect(); er.w > 0 && ctx.res.uiFonts)  // VP.4b
+    paint::text(ctx, ctx.res.uiFonts->small, er, error_, th->code.errorText, ui::TextAlign::Left, ctx.scale.px(kPad),
+                ctx.scale.px(kPad));
 }
 
 void BlockFrame::paintOver(ui::PaintContext& ctx) {

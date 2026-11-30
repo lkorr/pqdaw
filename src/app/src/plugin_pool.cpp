@@ -1,6 +1,7 @@
 // VP.4: the playback link's plugin instances (pq/app/plugin_pool.h).
 #include "pq/app/plugin_pool.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -95,8 +96,17 @@ std::string stateKey(std::span<const uint8_t> blob) {
 PluginPool::PluginPool(const Config& c) : cfg_(c), slots_(new engine::PluginSlot*[kMaxPluginSlots]()) {}
 
 PluginPool::~PluginPool() {
-  for (auto& [id, e] : live_)
-    if (e.plugin) e.plugin->shutdown();
+  onMain([this] {  // VP.4b: an offline render's instances are destroyed on the main thread
+    for (auto& [id, e] : live_)
+      if (e.plugin) e.plugin->shutdown();
+    for (auto& g : graveyard_) g.reset();
+    live_.clear();
+  });
+}
+
+void PluginPool::seedStates(const PluginStates& states) {
+  for (const auto& [id, blob] : states)
+    if (!blob.empty()) stateCache_[id.value] = blob;
 }
 
 void PluginPool::setWaker(plugins::HostRequests::Waker w, void* user) noexcept {
@@ -119,32 +129,44 @@ uint32_t PluginPool::takeSlot() {
 
 std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   const plugins::PluginDescriptor desc = descriptorOf(*d.plugin);
-  auto h = plugins::HostedPlugin::create(desc, cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline);
+  // The state: a removed instance's (an undo) or a seeded one (an offline render: the live state), else the project's
+  // saved one (VP.4b: else the fallback folder's).
+  std::vector<uint8_t> blob;
+  if (auto it = stateCache_.find(d.id.value); it != stateCache_.end()) {
+    blob = std::move(it->second);
+    stateCache_.erase(it);
+  } else if (!d.plugin->state.empty() && (!projectDir_.empty() || !fallbackDir_.empty())) {
+    bool found = false;
+    for (const std::string* dir : {&projectDir_, &fallbackDir_}) {
+      if (dir->empty()) continue;
+      std::ifstream f(u8Path(*dir) / "plugins" / (d.plugin->state + ".bin"), std::ios::binary);
+      if (!f) continue;
+      blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+      found = true;
+      break;
+    }
+    if (!found)
+      std::fprintf(stderr, "pqdaw: plugin '%s': its saved state %s.bin is missing\n", desc.name.c_str(), d.plugin->state.c_str());
+  }
+  // VP.4b: state and values before the first activation, so a latency they set is reported from the start.
+  auto prepare = [&](plugins::PluginInstance& inst) {
+    if (!blob.empty())
+      if (Status s = inst.loadState(blob); !s.ok())
+        std::fprintf(stderr, "pqdaw: plugin '%s': its state did not load: %s\n", desc.name.c_str(), s.error().message.c_str());
+    // The document's values (its exposed params) win over the state's.
+    for (const doc::DeviceValue& v : d.params)
+      if (const auto id = doc::pluginParamId(v.name)) inst.setParam(*id, v.value);
+  };
+  auto h = plugins::HostedPlugin::create(desc, cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline, prepare);
   if (!h) {
     std::fprintf(stderr, "pqdaw: plugin '%s' (%s) is missing: %s\n", desc.name.c_str(), desc.path.c_str(),
                  h.error().message.c_str());
+    if (!blob.empty()) stateCache_[d.id.value] = std::move(blob);  // kept for when it loads again
     return plugins::HostedPlugin::missing(desc, cfg_.maxBlockFrames);
   }
   std::unique_ptr<plugins::HostedPlugin> p = std::move(*h);
   plugins::PluginInstance& inst = *p->instance();
   inst.requests().setWaker(waker_, wakerUser_);
-  // The state: a removed instance's (an undo), else the project's saved one.
-  std::vector<uint8_t> blob;
-  if (auto it = stateCache_.find(d.id.value); it != stateCache_.end()) {
-    blob = std::move(it->second);
-    stateCache_.erase(it);
-  } else if (!d.plugin->state.empty() && !projectDir_.empty()) {
-    std::ifstream f(u8Path(projectDir_) / "plugins" / (d.plugin->state + ".bin"), std::ios::binary);
-    if (f) blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    else std::fprintf(stderr, "pqdaw: plugin '%s': its saved state %s.bin is missing\n", desc.name.c_str(), d.plugin->state.c_str());
-  }
-  if (!blob.empty()) {
-    if (Status s = inst.loadState(blob); !s.ok())
-      std::fprintf(stderr, "pqdaw: plugin '%s': its state did not load: %s\n", desc.name.c_str(), s.error().message.c_str());
-  }
-  // The document's values (its exposed params) win over the state's.
-  for (const doc::DeviceValue& v : d.params)
-    if (const auto id = doc::pluginParamId(v.name)) inst.setParam(*id, v.value);
   p->refreshLatencyAndTail();
   (void)inst.pumpMainThread();  // what loading raised (a latency change) is what refresh just read
   return p;
@@ -161,6 +183,12 @@ void PluginPool::retire(uint32_t device, Entry& e) {
 }
 
 bool PluginPool::sync(const doc::Project& p) {
+  bool changed = false;
+  onMain([&] { changed = syncHere(p); });
+  return changed;
+}
+
+bool PluginPool::syncHere(const doc::Project& p) {
   bool changed = false;
   std::map<uint32_t, const doc::Device*> want;
   doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
@@ -195,6 +223,10 @@ bool PluginPool::sync(const doc::Project& p) {
 }
 
 void PluginPool::reset() {
+  onMain([this] { resetHere(); });
+}
+
+void PluginPool::resetHere() {
   for (auto& [id, e] : live_) {
     if (e.plugin) {
       e.plugin->shutdown();
@@ -213,9 +245,11 @@ Status PluginPool::restart(double sampleRate, uint32_t maxBlockFrames) {
   cfg_.sampleRate = sampleRate;
   cfg_.maxBlockFrames = maxBlockFrames;
   Status all = Ok{};
-  for (auto& [id, e] : live_)
-    if (e.plugin && !e.plugin->isMissing())
-      if (Status s = e.plugin->restart(sampleRate, maxBlockFrames, cfg_.offline); !s.ok()) all = s;
+  onMain([&] {
+    for (auto& [id, e] : live_)
+      if (e.plugin && !e.plugin->isMissing())
+        if (Status s = e.plugin->restart(sampleRate, maxBlockFrames, cfg_.offline); !s.ok()) all = s;
+  });
   std::lock_guard lock(mu_);
   for (auto& [id, e] : live_) lookup_[id] = {e.slot, e.plugin->latency()};
   return all;
@@ -261,15 +295,29 @@ PluginPool::PumpResult PluginPool::pump() {
   return r;
 }
 
-Result<std::vector<std::pair<doc::DeviceId, std::string>>> PluginPool::saveStates(const std::string& dir) {
-  std::vector<std::pair<doc::DeviceId, std::string>> out;
-  const fs::path folder = u8Path(dir) / "plugins";
+PluginStates PluginPool::captureStates() {
+  PluginStates out;
   for (auto& [id, e] : live_) {
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;
     auto st = inst->saveState();
     if (!st.ok() || st->empty()) continue;
-    const std::string key = stateKey(*st);
+    out.emplace_back(doc::DeviceId{id}, std::move(*st));
+  }
+  return out;
+}
+
+Result<std::vector<std::pair<doc::DeviceId, std::string>>> PluginPool::saveStates(const std::string& dir) {
+  return writePluginStates(dir, captureStates());
+}
+
+Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,
+                                                                             const PluginStates& states, bool prune) {
+  std::vector<std::pair<doc::DeviceId, std::string>> out;
+  const fs::path folder = u8Path(dir) / "plugins";
+  for (const auto& [id, blob] : states) {
+    if (blob.empty()) continue;
+    const std::string key = stateKey(blob);
     std::error_code ec;
     fs::create_directories(folder, ec);
     const fs::path file = folder / (key + ".bin");
@@ -277,13 +325,25 @@ Result<std::vector<std::pair<doc::DeviceId, std::string>>> PluginPool::saveState
       const fs::path tmp = folder / (key + ".bin.tmp");
       {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(st->data()), static_cast<std::streamsize>(st->size()));
+        f.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
         if (!f) return Error{ErrorCode::Io, "could not write the plugin state " + key + ".bin", {}};
       }
       fs::rename(tmp, file, ec);
       if (ec) return Error{ErrorCode::Io, "could not write the plugin state " + key + ".bin: " + ec.message(), {}};
     }
-    out.emplace_back(doc::DeviceId{id}, key);
+    out.emplace_back(id, key);
+  }
+  if (prune) {
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+      const fs::path& f = it->path();
+      if (f.extension() != ".bin") continue;
+      const std::string stem = f.stem().string();
+      if (std::none_of(out.begin(), out.end(), [&](const auto& k) { return k.second == stem; })) {
+        std::error_code rm;
+        fs::remove(f, rm);
+      }
+    }
   }
   return out;
 }

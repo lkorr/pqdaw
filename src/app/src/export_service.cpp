@@ -59,6 +59,9 @@ ExportService::ExportService(std::function<uint32_t()> engineRate, bool jit)
 
 ExportService::~ExportService() {
   cancel_.store(true, std::memory_order_relaxed);
+  // VP.4b: the worker may be waiting for the main thread (its plugins' lifecycle calls): keep serving them.
+  if (mainThread_ != nullptr && mainThread_->onOwnerThread())
+    mainThread_->drainWhile([this] { return running_.load(std::memory_order_acquire); });
   if (worker_.joinable()) worker_.join();
 }
 
@@ -74,7 +77,12 @@ bool ExportService::start(const views::ExportJob& job) {
   if (worker_.joinable()) worker_.join();  // the previous job's thread has ended (its result is in)
   progress_.store(0.0f, std::memory_order_relaxed);
   cancel_.store(false, std::memory_order_relaxed);
-  worker_ = std::thread([this, request = exportRequestOf(job, jit_)] {
+  ExportRequest request = exportRequestOf(job, jit_);
+  // VP.4b (Q330): the plugins as they sound now, not as last saved; their instances made on the main thread.
+  if (capture_) request.plugins.states = std::make_shared<const PluginStates>(capture_());
+  request.plugins.mainThread = mainThread_;
+  running_.store(true, std::memory_order_release);
+  worker_ = std::thread([this, request = std::move(request)] {
     auto rep = runExport(request, &progress_, &cancel_);
     views::ExportStatus end;
     if (!rep) {
@@ -87,8 +95,11 @@ bool ExportService::start(const views::ExportJob& job) {
       end.progress = 1.0f;
       for (const ExportedFile& f : rep->files) end.files.push_back(utf8Of(f.path));
     }
-    std::lock_guard lock(mutex_);
-    result_ = std::move(end);
+    {
+      std::lock_guard lock(mutex_);
+      result_ = std::move(end);
+    }
+    running_.store(false, std::memory_order_release);
   });
   return true;
 }

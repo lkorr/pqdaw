@@ -6,7 +6,8 @@
 // offset 0, the block's note events (key = the nearest 12-TET key of the note-on's Hz; pitch out modes are VP.5),
 // the transport. Owned by the app's PluginPool (pq/app/plugin_pool.h), outside every compiled image.
 //
-// Idle by tail: with silent input, no events, no held note and a silent output, the instance is not called once the
+// Idle by tail: with silent input, no events, no held note, no param value set on the instance since its last block
+// (VP.4b: an editor's or the host's setParam wakes it) and a silent output, the instance is not called once the
 // input has been silent for its tail + latency + one block (an infinite tail: always called; CLAP_PROCESS_SLEEP:
 // skipped from that block on); its outputs are zero meanwhile.
 //
@@ -15,6 +16,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "pq/core/result.h"
@@ -28,8 +30,12 @@ namespace pq::plugins {
 class HostedPlugin {
 public:
   // Creates and activates the instance (main thread). Errors: the instance's (the plugin is missing or fails).
+  // VP.4b: `prepare` runs on the created instance before it is activated (its state and the document's values: a
+  // latency they set is reported from the first activation on, also by a CLAP, which applies params at once while
+  // inactive and asks for a restart while active).
   static Result<std::unique_ptr<HostedPlugin>> create(const PluginDescriptor& d, double sampleRate,
-                                                      uint32_t maxBlockFrames, bool offline = false);
+                                                      uint32_t maxBlockFrames, bool offline = false,
+                                                      const std::function<void(PluginInstance&)>& prepare = {});
   // A plugin that is not there: a slot that passes the main input through (an effect) or gives silence (an
   // instrument), never blocking a project from loading.
   static std::unique_ptr<HostedPlugin> missing(const PluginDescriptor& d, uint32_t maxBlockFrames);

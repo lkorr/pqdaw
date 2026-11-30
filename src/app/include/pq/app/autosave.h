@@ -9,7 +9,11 @@
 // A crash leaves the session folder of a dead process behind (pq/app/recording.h findStaleUnsaved); AS.2 offers its
 // autosave back at the next start (views::RecoverRecordingsPopover's Recover mode, ViewContext::recoverAutosave). Relative sample paths in the autosave are relative to AutosaveMeta::originDir (the
 // project's folder), not to the autosave folder; an untitled document's recordings are referenced by their absolute
-// paths inside its Unsaved recordings folder (AutosaveMeta::recordingsDir). Undo history is not kept.
+// paths inside its Unsaved recordings folder (AutosaveMeta::recordingsDir). Undo history is not kept. VP.4b (Q330): the
+// plugin instances' states as they are at the write (ViewContext::capturePluginStates, taken on the UI thread) go into
+// autosave/plugins/<key>.bin (only those: older ones are pruned) and the autosaved project names them
+// (doc::withPluginStates); recovering it reads them from there (ViewContext::pluginStateFallbackDir). A plugin edit
+// that changes no document value does not by itself start a write.
 //
 // Policy (tick(), polled by the shell after every presented frame and when its wake timer fires): the current snapshot
 // is written when it differs from the last one written and from the saved one (ViewContext::savedSnapshot), no gesture
@@ -39,6 +43,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "pq/core/result.h"
 #include "pq/document/model.h"
@@ -94,8 +100,10 @@ public:
   // once in the status line.
   double tick(views::ViewContext& ctx, double now);
 
-  // UI thread: queues a write of `p` + `view` with `meta` (savedAt and originMtime are filled in by the worker).
-  void submit(doc::Snapshot p, doc::ViewState view, AutosaveMeta meta);
+  // UI thread: queues a write of `p` + `view` with `meta` (savedAt and originMtime are filled in by the worker) and the
+  // plugin states `plugins` (VP.4b).
+  using PluginStates = std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>;
+  void submit(doc::Snapshot p, doc::ViewState view, AutosaveMeta meta, PluginStates plugins = {});
   // UI thread: queues the autosave's delete.
   void discard();
   // UI thread, a clean quit: deletes the autosave, then `root` when empty; waits for it.
@@ -116,6 +124,7 @@ private:
     doc::Snapshot project;
     doc::ViewState view;
     AutosaveMeta meta;
+    PluginStates plugins;   // VP.4b
     uint64_t recovery = 0;  // H1: ViewContext::heldRecovery() when it was submitted
     uint64_t seq = 0;       // L1: submit()'s count
   };

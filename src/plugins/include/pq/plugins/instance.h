@@ -61,6 +61,8 @@ public:
   // first, at offset 0.
   ProcessStatus process(const ProcessBlock& block) noexcept;  // RT-safe
   uint64_t droppedEvents() const noexcept;
+  // VP.4b: a setParam value waits for the next block (the audio thread that calls process). RT-safe.
+  bool hasPendingParams() const noexcept;  // RT-safe
 
   // State: the component + controller state (VST3) / state.save (CLAP) as one blob. Main thread.
   Result<std::vector<uint8_t>> saveState();

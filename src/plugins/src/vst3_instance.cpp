@@ -486,6 +486,7 @@ void Vst3Instance::deactivate() {
 uint64_t Vst3Instance::droppedEvents() const noexcept {
   return impl_->inEvents.dropped() + impl_->inParams.dropped() + impl_->droppedPending;
 }
+bool Vst3Instance::hasPendingParams() const noexcept { return impl_->pending.ready(); }  // RT-safe
 
 ProcessStatus Vst3Instance::process(const ProcessBlock& b) noexcept {  // RT-safe
   Impl& m = *impl_;

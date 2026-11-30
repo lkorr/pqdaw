@@ -16,12 +16,14 @@ int16_t nearestKey(float hz) noexcept {  // RT-safe
 }
 
 Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescriptor& d, double sampleRate,
-                                                           uint32_t maxBlockFrames, bool offline) {
+                                                           uint32_t maxBlockFrames, bool offline,
+                                                           const std::function<void(PluginInstance&)>& prepare) {
   auto inst = PluginInstance::create(d);
   if (!inst) return std::move(inst).error();
   std::unique_ptr<HostedPlugin> h(new HostedPlugin());
   h->desc_ = d;
   h->inst_ = std::move(*inst);
+  if (prepare) prepare(*h->inst_);  // VP.4b: state and values before the first activation
   if (Status s = h->inst_->activate(sampleRate, maxBlockFrames, offline); !s.ok()) return s.error();
   h->slot_ = std::make_unique<engine::PluginSlot>(maxBlockFrames, &HostedPlugin::processFn, h.get(),
                                                   d.category == PluginCategory::Effect);
@@ -144,7 +146,7 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
   }
   // Idle by tail (header comment).
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
-  const bool quietIn = c.inSilent && n == 0 && numHeld_ == 0 && tail != kInfiniteTail;
+  const bool quietIn = c.inSilent && n == 0 && numHeld_ == 0 && tail != kInfiniteTail && !inst_->hasPendingParams();
   if (!quietIn) {
     quietFrames_ = 0;
     sleeping_ = false;

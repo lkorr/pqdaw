@@ -149,5 +149,8 @@ std::string_view audioInLoop(const AudioFeeds& f, uint32_t track, const Wire& st
 // Every Audio In of the project: on an audio track, one source (one cable, or Ext. In), audio (library-free:
 // wire_types.h carriesAudio), no loop. Cheap when the project has no Audio In cable (one pass over the wires).
 Status checkAudioIns(const Project& p);
+// VP.4b (plugin_devices.h, Q?-VP-g): no plugin device is a member of an instrument group (it would run per voice).
+// Free while the project has no plugin device.
+Status checkPluginsOutsideVoices(const Project& p);
 
 }  // namespace pq::doc::detail

@@ -27,6 +27,7 @@ public:
   void deactivate();
   ProcessStatus process(const ProcessBlock& block) noexcept;  // RT-safe
   uint64_t droppedEvents() const noexcept;
+  bool hasPendingParams() const noexcept;  // VP.4b, RT-safe
 
   Result<std::vector<uint8_t>> saveState();
   Status loadState(std::span<const uint8_t> blob);

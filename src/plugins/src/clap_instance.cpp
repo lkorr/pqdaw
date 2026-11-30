@@ -452,6 +452,7 @@ void ClapInstance::deactivate() {
 }
 
 uint64_t ClapInstance::droppedEvents() const noexcept { return impl_->dropped; }
+bool ClapInstance::hasPendingParams() const noexcept { return impl_->pending.ready(); }  // RT-safe
 
 ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-safe
   Impl& m = *impl_;

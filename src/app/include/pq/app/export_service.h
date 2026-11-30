@@ -30,6 +30,13 @@ public:
   ExportService(const ExportService&) = delete;
   ExportService& operator=(const ExportService&) = delete;
 
+  // VP.4b: at start (UI thread) the export takes the live plugin states from `capture` and makes and destroys its
+  // plugin instances through `mainThread` (the playback link's; the destructor drains it while it joins the worker).
+  void setPlugins(std::function<PluginStates()> capture, MainThreadCalls* mainThread) {
+    capture_ = std::move(capture);
+    mainThread_ = mainThread;
+  }
+
   uint32_t engineSampleRate() override;
   bool start(const views::ExportJob& job) override;
   views::ExportStatus status() override;
@@ -39,7 +46,10 @@ public:
 private:
   std::function<uint32_t()> engineRate_;
   bool jit_;
+  std::function<PluginStates()> capture_;  // VP.4b
+  MainThreadCalls* mainThread_ = nullptr;
   std::thread worker_;
+  std::atomic<bool> running_{false};  // the worker has not returned yet (VP.4b: the destructor drains meanwhile)
   std::atomic<float> progress_{0.0f};
   std::atomic<bool> cancel_{false};
   std::mutex mutex_;

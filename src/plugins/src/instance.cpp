@@ -82,6 +82,7 @@ ProcessStatus PluginInstance::process(const ProcessBlock& block) noexcept {  // 
 }
 
 uint64_t PluginInstance::droppedEvents() const noexcept { return PQ_PLUGIN_DISPATCH(droppedEvents()); }
+bool PluginInstance::hasPendingParams() const noexcept { return PQ_PLUGIN_DISPATCH(hasPendingParams()); }  // RT-safe
 Result<std::vector<uint8_t>> PluginInstance::saveState() { return PQ_PLUGIN_DISPATCH(saveState()); }
 Status PluginInstance::loadState(std::span<const uint8_t> blob) { return PQ_PLUGIN_DISPATCH(loadState(blob)); }
 uint32_t PluginInstance::paramCount() { return PQ_PLUGIN_DISPATCH(paramCount()); }

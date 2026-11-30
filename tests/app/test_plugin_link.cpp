@@ -2,27 +2,38 @@
 // test plugins (tests/plugins/test_plugins): pq_test_fx in a chain and in a rack, PDC against a parallel dry track,
 // automation as param points, a crossfade and a topology swap with one call per block and the same instance, state
 // saved and loaded, a CC mapping on a plugin param, a missing plugin as a pass-through, an instrument plugin's notes.
+// VP.4b: exports and autosaves take the live state (Q330); Export Audio's instances live on the main thread (the test
+// plugin's lifecycle log) in offline mode; plugins refused per voice; a sidechain cable into `sc`; an instrument
+// plugin's notes delayed by PDC; a sample-rate change re-activates; idle by tail.
 // Every render runs on the test builds' 2-thread chaos pool (pq/core/parallel_test.h).
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../plugins/plugin_test_util.h"
 #include "../support/blocks.h"
 #include "playback_fixture.h"
+#include "pq/app/autosave.h"
 #include "pq/app/export_render.h"
+#include "pq/app/export_service.h"
 #include "pq/app/plugin_pool.h"
+#include "pq/app/sim_transport.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/instrument_groups.h"
+#include "pq/document/main_path.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/document/serialize.h"
 #include "pq/engine/offline_render.h"
+#include "pq/media/wav_file.h"
 #include "pq/plugins/hosted_plugin.h"
 #include "pq/views/view_context.h"
 
@@ -64,8 +75,9 @@ struct Doc {
   }
 };
 
-std::vector<std::vector<float>> render(const Snapshot& s, const std::string& dir = "", uint32_t* latency = nullptr) {
-  auto link = app::makeOfflineLink(s, 48000.0, dir, 0, false);
+std::vector<std::vector<float>> render(const Snapshot& s, const std::string& dir = "", uint32_t* latency = nullptr,
+                                       app::OfflinePlugins plugins = {}) {
+  auto link = app::makeOfflineLink(s, 48000.0, dir, 0, false, {}, std::move(plugins));
   REQUIRE_MESSAGE(link.ok(), (link.ok() ? std::string() : link.error().message));
   REQUIRE((*link)->settleOffline(0, app::kSettleMinSeconds, app::kSettleMaxSeconds).ok());
   engine::BufferSink sink;
@@ -101,6 +113,44 @@ struct KeepLoaded {
   explicit KeepLoaded(const std::string& path) : m(LoadLibraryW(pqt::binaryPath(path).wstring().c_str())) { REQUIRE(m != nullptr); }
   ~KeepLoaded() { FreeLibrary(m); }
 };
+
+// VP.4b: pq_test_fx's lifecycle log (tests/plugins/pq_test_plugin_api.h), drained.
+std::vector<PqTestFxLife> fxLife(PluginFormat f) {
+  std::vector<PqTestFxLife> out;
+  auto fn = pqt::pluginFn<PqTestFxLifeFn>(pqt::fxPath(f), "pq_test_fx_lifecycle");
+  REQUIRE(fn != nullptr);
+  PqTestFxLife buf[64];
+  for (uint32_t n; (n = fn(buf, 64)) > 0;) out.insert(out.end(), buf, buf + n);
+  return out;
+}
+
+// A link the test drives block by block (no device), stopped.
+std::unique_ptr<app::ProjectLink> liveLink(const Snapshot& s, uint32_t block = 512) {
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.blockFrames = block;
+  auto made = app::ProjectLink::create(c, s);
+  REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+  return std::move(made.value());
+}
+
+// As an edit in the plugin's own editor would: the instance's param, not the document's; a few blocks of the link so
+// the processor takes it (VP.3 setParam).
+void tweak(app::ProjectLink& link, DeviceId d, uint32_t param, double v) {
+  plugins::HostedPlugin* h = link.pluginPool()->find(d);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  h->instance()->setParam(param, v);
+  const uint32_t n = link.engine().config().blockFrames;
+  std::vector<float> l(n), r(n);
+  for (int k = 0; k < 4; ++k) {
+    float* ch[2] = {l.data(), r.data()};
+    RtScope rt;
+    link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, n, int64_t(k) * n});
+  }
+}
 
 uint64_t fxProcessCount(PluginFormat f) {
   auto fn = pqt::pluginFn<PqTestCounterFn>(pqt::fxPath(f), "pq_test_fx_process_count");
@@ -421,4 +471,309 @@ TEST_CASE("VP.4 plugins: the main-thread pump (editor edits as one undo step per
   CHECK(link.pluginPool()->latencyOf(fx) == 128);
   CHECK(link.outputLatency() == 128);
   CHECK(link.pluginPool()->find(fx) == h);
+}
+
+// ---- VP.4b ----------------------------------------------------------------------------------------------------------
+
+TEST_CASE("VP.4b plugins: an offline render and an autosave take the live instance's state, not the last save (Q330)") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    Doc dry;
+    (void)dry.midi("Synth");
+    const auto ref = render(dry.store.current());
+
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(f)));
+    auto link = liveLink(d.store.current());
+    tweak(*link, fx, 1, 0.25);  // x0.5 in the instance; the document still says nothing (the plugin's default)
+    const app::PluginStates live = link->capturePluginStates();
+    REQUIRE(live.size() == 1);
+    CHECK(live[0].first == fx);
+    CHECK(diff(render(d.store.current()), ref) < 1e-6f);  // from the document alone: unity
+    app::OfflinePlugins op;
+    op.states = std::make_shared<const app::PluginStates>(live);
+    CHECK(diff(render(d.store.current(), "", nullptr, op), ref, 0.5f) < 1e-6f);  // the live state
+
+    // The autosave: its tick captures the states (ViewContext::capturePluginStates, set by the link's attach) and
+    // writes them into autosave/plugins/; the autosaved project names them and plays them from that folder.
+    pqt::TempDir session(f == PluginFormat::Vst3 ? "vp4b_as_vst3" : "vp4b_as_clap");
+    app::SimulatedTransport transport{[] { return 0.0; }};
+    views::ViewContext ctx{transport};
+    ctx.store().setDeviceLibrary(&playback_fixture::unitsLibrary());
+    ctx.store().reset(d.store.current());
+    ctx.setPluginStateCapture([&] { return link->capturePluginStates(); });
+    const std::filesystem::path dir = session.path / "autosave";
+    app::Autosaver saver{dir, session.path, false};
+    (void)saver.tick(ctx, 0.0);
+    REQUIRE(ctx.store().dispatch(RenameTrack{t, "Synth 2"}).ok());  // an edit: the document differs from the saved one
+    (void)saver.tick(ctx, 0.0);
+    (void)saver.tick(ctx, 100.0);
+    REQUIRE(saver.pump());
+    CHECK(saver.lastError().empty());
+    const std::string key = app::stateKey(live[0].second);
+    CHECK(std::filesystem::exists(dir / "plugins" / (key + ".bin")));
+    auto loaded = loadProject(dir.string());
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+    const Device* ld = findDevice(*loaded->project, fx).device;
+    REQUIRE(ld != nullptr);
+    REQUIRE(ld->plugin != nullptr);
+    CHECK(ld->plugin->state == key);
+    CHECK(diff(render(loaded->project, dir.string()), ref, 0.5f) < 1e-6f);
+    // A later tweak and write: only the new state is kept beside it.
+    tweak(*link, fx, 1, 0.125);
+    REQUIRE(ctx.store().dispatch(RenameTrack{t, "Synth 3"}).ok());
+    (void)saver.tick(ctx, 100.0);
+    (void)saver.tick(ctx, 200.0);
+    REQUIRE(saver.pump());
+    const std::string key2 = app::stateKey(link->capturePluginStates().at(0).second);
+    CHECK(key2 != key);
+    CHECK(std::filesystem::exists(dir / "plugins" / (key2 + ".bin")));
+    CHECK_FALSE(std::filesystem::exists(dir / "plugins" / (key + ".bin")));
+    // The recovery path: a pool without a project folder reads the state from its fallback (the autosave's).
+    auto again = loadProject(dir.string());
+    REQUIRE(again.ok());
+    app::PluginPool pool(app::PluginPool::Config{});
+    pool.setFallbackDir(dir.string());
+    (void)pool.sync(*again->project);
+    plugins::HostedPlugin* h = pool.find(fx);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->instance() != nullptr);
+    CHECK(h->instance()->getParam(1) == doctest::Approx(0.125));
+  }
+}
+
+TEST_CASE("VP.4b plugins: Export Audio makes its plugin instances on the main thread, offline, with the live state") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    KeepLoaded keep(pqt::fxPath(f));
+    Doc dry;
+    (void)dry.midi("Synth");
+    const auto ref = render(dry.store.current());
+
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(f)));
+    (void)fxLife(f);
+    auto link = liveLink(d.store.current());
+    const uint32_t mainThread = GetCurrentThreadId();
+    {  // the live instance: made here, realtime
+      bool activated = false;
+      for (const PqTestFxLife& e : fxLife(f))
+        if (e.kind == kPqFxActivate) {
+          activated = true;
+          CHECK(e.offline == 0);
+          CHECK(e.thread == mainThread);
+        }
+      CHECK(activated);
+    }
+    tweak(*link, fx, 1, 0.25);
+    (void)fxLife(f);
+
+    pqt::TempDir out(f == PluginFormat::Vst3 ? "vp4b_export_vst3" : "vp4b_export_clap");
+    app::ExportService service([] { return 48000u; }, false);
+    service.setPlugins([&] { return link->capturePluginStates(); }, &link->pluginMainThread());
+    views::ExportJob job;
+    job.snapshot = d.store.current();
+    job.from = 0;
+    job.to = 2 * kPpq;
+    job.bits = views::ExportBitDepth::Float32;
+    job.dither = views::ExportDither::None;
+    job.folder = out.str();
+    job.baseName = "mix";
+    REQUIRE(service.start(job));
+    // This thread is the main thread: it serves the export's plugin calls (as the app's kPluginPump does).
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (service.status().state == views::ExportStatus::State::Running && std::chrono::steady_clock::now() < until) {
+      (void)link->pumpPlugins();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    (void)link->pumpPlugins();
+    const views::ExportStatus st = service.status();
+    REQUIRE_MESSAGE(st.state == views::ExportStatus::State::Done, st.message);
+    REQUIRE(st.files.size() == 1);
+    auto wav = media::readWav(out.path / "mix.wav");
+    REQUIRE(wav.ok());
+    REQUIRE(wav->numChannels() == 2);
+    REQUIRE(wav->frames() >= kFrames);
+    for (auto& c : wav->channels) c.resize(kFrames);
+    CHECK(diff(wav->channels, ref, 0.5f) < 1e-6f);  // the live gain, not the document's (unity)
+
+    // The export's instance: created, activated (offline, at the export's rate), deactivated and destroyed on this
+    // thread; processed on the render's threads.
+    uint32_t creates = 0, activates = 0, deactivates = 0, destroys = 0, processes = 0, offMain = 0;
+    for (const PqTestFxLife& e : fxLife(f)) {
+      if (e.kind == kPqFxFirstProcess) {
+        ++processes;
+        CHECK(e.thread != mainThread);
+        continue;
+      }
+      creates += e.kind == kPqFxCreate ? 1u : 0u;
+      deactivates += e.kind == kPqFxDeactivate ? 1u : 0u;
+      destroys += e.kind == kPqFxDestroy ? 1u : 0u;
+      if (e.kind == kPqFxActivate) {
+        ++activates;
+        CHECK(e.offline == 1);
+        CHECK(e.sampleRate == 48000.0);
+      }
+      offMain += e.thread != mainThread ? 1u : 0u;
+    }
+    CHECK(creates == 1);
+    CHECK(activates == 1);
+    CHECK(deactivates == 1);
+    CHECK(destroys == 1);
+    CHECK(processes == 1);
+    CHECK(offMain == 0);
+  }
+}
+
+TEST_CASE("VP.4b plugins: a plugin inside an instrument group is refused (it would run per voice)") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const DeviceId group = mainPath(*d.store.current(), *findTrackPtr(*d.store.current(), t)).blocks.at(0)->id;
+  REQUIRE(isInstrumentGroup(*d.store.current(), group));
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  const Snapshot before = d.store.current();
+  auto refused = [&](const ops::EditResult& e) {
+    if (!e.ok()) {
+      MESSAGE(e.error().message);
+      return e.error().message.find(kPluginPerVoiceRefusal) != std::string::npos;
+    }
+    const Status s = d.store.dispatch(e->command);
+    if (s.ok()) return false;
+    MESSAGE(s.error().message);
+    return s.error().message.find(kPluginPerVoiceRefusal) != std::string::npos;
+  };
+  // Moved into the instrument group (the patch view's drop into a group).
+  CHECK(refused(ops::setDeviceGroup(*d.store.current(), d.store.ids(), &playback_fixture::unitsLibrary(), fx, group)));
+  CHECK(d.store.current() == before);
+  // Grouped with the instrument (Ctrl+G: an Instrument Rack, i.e. a group fed notes).
+  const DeviceId both[] = {group, fx};
+  CHECK(refused(ops::groupDevices(*d.store.current(), d.store.ids(), both)));
+  CHECK(d.store.current() == before);
+  // After the group (on the path) it plays (the other VP.4 cases).
+  CHECK(playback_fixture::onPath(*d.store.current(), fx));
+}
+
+TEST_CASE("VP.4b plugins: a cross-track cable into the plugin's sc feeds its sidechain, latency-compensated") {
+  // DY.2's case with the plugin as the sidechained device: Kick -> latency(480) -> a cable into Bass's pq_test_fx `sc`;
+  // Bass = -(its own note) through the fx (unity) + the sidechain. Compensated, Bass is silent: the master is Kick.
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    Doc d;
+    const TrackId kick = d.midi("Kick");
+    const TrackId bass = d.midi("Bass");
+    const DeviceId lat = test_blocks::appendAfter(d.store, kick, "atom:latency");
+    test_blocks::dispatchEdit(d.store, ops::setDeviceSetting(*d.store.current(), lat, "frames", 480.0));
+    (void)test_blocks::appendAfter(d.store, bass, "atom:neg");
+    const DeviceId fx = d.plugin(bass, refOf(pqt::fxPath(f)));
+    Snapshot kickOnly;
+    {
+      DocumentStore copy{d.store.current()};
+      const TrackId del[] = {bass};
+      test_blocks::dispatchEdit(copy, ops::deleteTracks(*copy.current(), del));
+      kickOnly = copy.current();
+    }
+    uint32_t latency = 0;
+    const auto ref = render(kickOnly, "", &latency);
+    CHECK(latency == 480);
+    REQUIRE(peak(ref) > 0.01f);
+    // Without the cable Bass is -Kick, unaligned: the master is not Kick alone.
+    CHECK(diff(render(d.store.current()), ref) > 0.01f);
+    Wire w;
+    w.from = lat;
+    w.to = fx;
+    w.param = "sc";
+    auto e = ops::connect(*d.store.current(), d.store.ids(), w);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    test_blocks::dispatchEdit(d.store, e);
+    const auto both = render(d.store.current(), "", &latency);
+    CHECK(latency == 480);
+    CHECK(diff(both, ref) < 1e-6f);
+  }
+}
+
+TEST_CASE("VP.4b plugins: an instrument plugin's notes are delayed by PDC (sample exact)") {
+  // Lead: pq_test_synth with a 64-frame latency; Pad: pq_test_synth (no latency) -> neg. Compensated, Pad's notes reach
+  // its plugin 64 frames late (its unit's event delay) and the master is silent.
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    Doc d;
+    const TrackId lead = d.midi("Lead");
+    const TrackId pad = d.midi("Pad");
+    const DeviceId s1 = d.plugin(lead, refOf(pqt::synthPath(f)), true);
+    d.param(s1, 2, 64.0 / 4096.0);
+    (void)d.plugin(pad, refOf(pqt::synthPath(f)), true);
+    (void)test_blocks::appendAfter(d.store, pad, "atom:neg");
+    uint32_t latency = 0;
+    const auto out = render(d.store.current(), "", &latency);
+    CHECK(latency == 64);
+    CHECK(peak(out) < 1e-6f);
+    // (The lead alone sounds: the null is not two silences.)
+    Doc solo;
+    const TrackId l2 = solo.midi("Lead");
+    const DeviceId s2 = solo.plugin(l2, refOf(pqt::synthPath(f)), true);
+    solo.param(s2, 2, 64.0 / 4096.0);
+    CHECK(peak(render(solo.store.current())) > 0.01f);
+  }
+}
+
+TEST_CASE("VP.4b plugins: a sample-rate change re-activates the instance at the new rate") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    KeepLoaded keep(pqt::fxPath(f));
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(f)));
+    (void)fxLife(f);
+    auto link = liveLink(d.store.current());
+    plugins::HostedPlugin* h = link->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    (void)fxLife(f);
+    REQUIRE(link->setSampleRate(44100.0).ok());
+    CHECK(link->pluginPool()->find(fx) == h);  // the same instance
+    uint32_t deactivates = 0, activates = 0;
+    double rate = 0.0;
+    for (const PqTestFxLife& e : fxLife(f)) {
+      deactivates += e.kind == kPqFxDeactivate ? 1u : 0u;
+      if (e.kind == kPqFxActivate) {
+        ++activates;
+        rate = e.sampleRate;
+      }
+    }
+    CHECK(deactivates == 1);
+    CHECK(activates == 1);
+    CHECK(rate == 44100.0);
+  }
+}
+
+TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls at once with tail 0, after the tail with one") {
+  // The note (a beat) and its release end well before 2 s; pq_test_fx (VST3) reports its Tail param (v x 48000 frames).
+  auto idleBlocks = [](double tailParam, uint64_t* calls) {
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+    if (tailParam > 0.0) d.param(fx, 3, tailParam);
+    auto link = app::makeOfflineLink(d.store.current(), 48000.0, "", 0, false);
+    REQUIRE(link.ok());
+    REQUIRE((*link)->settleOffline(0, app::kSettleMinSeconds, app::kSettleMaxSeconds).ok());
+    plugins::HostedPlugin* h = (*link)->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    const uint64_t i0 = h->idleBlocks(), c0 = h->slot().calls();
+    engine::BufferSink sink;
+    REQUIRE((*link)->renderOffline(0, 96000, sink).ok());
+    *calls = h->slot().calls() - c0;
+    return h->idleBlocks() - i0;
+  };
+  uint64_t calls0 = 0, callsT = 0;
+  const uint64_t idle0 = idleBlocks(0.0, &calls0);
+  const uint64_t idleT = idleBlocks(0.25, &callsT);  // 12000 frames
+  MESSAGE("idle blocks: tail 0 -> " << idle0 << " of " << calls0 << ", tail 12000 -> " << idleT << " of " << callsT);
+  CHECK(calls0 == callsT);  // the slot is called every block; the plugin itself is skipped while idle
+  CHECK(idleT > 0);         // the tail ends: the plugin stops being called
+  REQUIRE(idle0 > idleT);
+  const uint64_t block = 64;  // the image block (LinkConfig::blockFrames default) the op runs at
+  const uint64_t extra = (idle0 - idleT) * block;
+  CHECK(extra + block >= 12000);
+  CHECK(extra <= 12000 + 2 * block);
 }

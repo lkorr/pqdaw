@@ -64,6 +64,11 @@ public:
     return true;
   }
 
+  // Single consumer thread: whether tryPop would return an item now. RT-safe.
+  bool ready() const noexcept {
+    return cells_[dequeuePos_ & mask_].seq.load(std::memory_order_acquire) == dequeuePos_ + 1;
+  }
+
   uint32_t capacity() const noexcept { return static_cast<uint32_t>(mask_ + 1); }
 
 private:

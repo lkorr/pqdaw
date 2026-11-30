@@ -11,17 +11,23 @@
 //              still fading may call it); its index is reused only kSlotReuseSeconds later.
 //   missing    a plugin that is not installed (or fails to load) gets a missing slot: a pass-through effect, a silent
 //              instrument; the device keeps its description and state (the status line names it: missing()).
-//   state      created from the stateCache (undo of a delete), else `<projectDir>/plugins/<PluginRef::state>.bin`;
-//              saveStates() writes every live instance's state there (content-addressed: FNV-1a 64) for a save.
+//   state      created from the stateCache (undo of a delete; VP.4b: an offline render's seedStates, the live instances'
+//              states when it started), else `<projectDir>/plugins/<PluginRef::state>.bin` (else the fallback folder's:
+//              a recovered autosave's); saveStates() writes every live instance's state there (content-addressed:
+//              FNV-1a 64) for a save; captureStates() takes them in memory (an autosave, an export's start).
 //   params     on creation the document's exposed values are set (setParam: the controller now, the processor at the
 //              first block), so a latency param is reported before the first lowering reads it.
 //   pump()     the main thread's turn (the app loop's kPluginPump event, a 50 ms poll while plugins exist): every
 //              instance's requests — restart (deactivate → activate), latency changed (relower: a new PDC plan), param
 //              edits from its editor (returned for the link to dispatch as SetDeviceParam, one undo step per gesture).
 //
-// Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker).
+// Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker). VP.4b: a
+// pool with Config::mainThread (an offline render's, on a worker) runs sync / reset / restart and its destruction —
+// every plugin create, activate, state and destroy call — through it, on the main thread; only process() runs on the
+// render's threads.
 
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -30,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "pq/app/main_thread_calls.h"
 #include "pq/core/result.h"
 #include "pq/document/model.h"
 #include "pq/engine/plugin_slot.h"
@@ -51,12 +58,21 @@ plugins::PluginDescriptor descriptorOf(const doc::PluginRef& r);
 // FNV-1a 64 as 16 lower-case hex digits (PluginRef::state).
 std::string stateKey(std::span<const uint8_t> blob);
 
+// VP.4b: plugin states in memory, by device (PluginPool::captureStates).
+using PluginStates = std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>;
+// Any thread (file I/O): each state written to `<dir>/plugins/<key>.bin` (an existing file is kept: content-addressed);
+// the keys by device. `prune`: every other .bin in that folder is deleted (an autosave folder holds only its states).
+Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,
+                                                                             const PluginStates& states,
+                                                                             bool prune = false);
+
 class PluginPool {
 public:
   struct Config {
     double sampleRate = 48000.0;
     uint32_t maxBlockFrames = 512;
     bool offline = false;  // an offline render's pool (VST3 kOffline, CLAP render offline)
+    MainThreadCalls* mainThread = nullptr;  // VP.4b: the plugins' lifecycle calls go through it (header comment)
   };
   explicit PluginPool(const Config& c);
   ~PluginPool();
@@ -67,6 +83,10 @@ public:
   void setWaker(plugins::HostRequests::Waker w, void* user) noexcept;  // (the live instances' too)
   // Main thread: where saved states are read from (the project's folder; "" none).
   void setProjectDir(std::string dir) { projectDir_ = std::move(dir); }
+  // Main thread (VP.4b): where a state the project folder lacks is looked for (a recovered autosave's folder; "" none).
+  void setFallbackDir(std::string dir) { fallbackDir_ = std::move(dir); }
+  // Before the first sync (VP.4b): the states instances are created with (an offline render: the live ones).
+  void seedStates(const PluginStates& states);
   // Main thread: instances for the plugin devices of `p`, removed ones shut down. True: a slot or a latency the
   // lowering reads changed.
   bool sync(const doc::Project& p);
@@ -96,6 +116,9 @@ public:
   // Main thread: every live instance's state written to `<dir>/plugins/<key>.bin` (existing files are kept); the keys
   // by device. Instances that save nothing are left out.
   Result<std::vector<std::pair<doc::DeviceId, std::string>>> saveStates(const std::string& dir);
+  // Main thread (VP.4b): every live instance's state as it is now (autosave, an export's start); none for those that
+  // save nothing.
+  PluginStates captureStates();
 
   // Main thread (tests, the status line).
   plugins::HostedPlugin* find(doc::DeviceId d);
@@ -111,9 +134,16 @@ private:
   void retire(uint32_t device, Entry& e);
   std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d);
   uint32_t takeSlot();
+  template <class F>
+  void onMain(F&& f) {  // the lifecycle calls (Config::mainThread)
+    if (cfg_.mainThread != nullptr) cfg_.mainThread->call(std::function<void()>(std::forward<F>(f)));
+    else f();
+  }
+  bool syncHere(const doc::Project& p);
+  void resetHere();
 
   Config cfg_;
-  std::string projectDir_;
+  std::string projectDir_, fallbackDir_;
   plugins::HostRequests::Waker waker_ = nullptr;
   void* wakerUser_ = nullptr;
   std::unique_ptr<engine::PluginSlot*[]> slots_;  // kMaxPluginSlots (fixed: Resources::plugins points into it)

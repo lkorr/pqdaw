@@ -10,6 +10,7 @@
 
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 #include "pq/document/meta.h"
@@ -926,6 +927,21 @@ Status checkAudioIns(const Project& p) {
     if (const std::string_view why = audioInLoop(f, t->id.value, w); !why.empty()) return invalid(std::string(why));
   }
   return ok();
+}
+
+Status checkPluginsOutsideVoices(const Project& p) {  // VP.4b
+  bool any = false;
+  forEachDevice(p, [&](const Device& d, const Track&) { any = any || isPluginDevice(d); });
+  if (!any) return ok();
+  const VoiceContexts vc = voiceContexts(p);
+  if (vc.empty()) return ok();
+  std::string bad;
+  forEachDevice(p, [&](const Device& d, const Track&) {
+    if (bad.empty() && isPluginDevice(d) && vc.memberOf(d.id) != nullptr)
+      bad = d.plugin ? d.plugin->name : std::string("a plugin");
+  });
+  if (bad.empty()) return ok();
+  return invalid("'" + bad + "': " + std::string(kPluginPerVoiceRefusal));
 }
 
 }  // namespace pq::doc::detail

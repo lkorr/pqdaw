@@ -311,6 +311,11 @@ struct LinkConfig {
   std::string projectDir;            // without a ViewContext (--render): resolves the project's sample paths
   // VP.4: an offline render's link: its plugin instances run in offline mode (VST3 kOffline, CLAP render offline).
   bool offlinePlugins = false;
+  // VP.4b: an offline render's plugin instances start from these states (the live instances' when it began) before the
+  // project's saved ones, and their lifecycle calls run on the main thread through `pluginMainThread` (null: on the
+  // calling thread). makeOfflineLink's OfflinePlugins.
+  std::shared_ptr<const PluginStates> pluginStates;
+  MainThreadCalls* pluginMainThread = nullptr;
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
   media::PoolConfig pool;            // the sample pool (its reclaimer is the link's)
@@ -756,11 +761,17 @@ public:
   void setPluginWaker(plugins::HostRequests::Waker w, void* user) noexcept {
     pluginWaker_ = w;
     pluginWakerUser_ = user;
+    pluginMain_.setWaker(w, user);  // VP.4b: an offline render's call wakes the pump too
     if (plugins_) plugins_->setWaker(w, user);
     if (plugins_ && plugins_->size() > 0 && w != nullptr) w(user);  // (a project opened with plugins: start the poll)
   }
   // UI thread: every plugin's state written into `<dir>/plugins/` (a save), the keys by device.
   Result<std::vector<std::pair<doc::DeviceId, std::string>>> savePluginStates(const std::string& dir);
+  // VP.4b, UI thread: every live plugin's state as it is now (an autosave, an export's start: Q330).
+  PluginStates capturePluginStates() { return plugins_ ? plugins_->captureStates() : PluginStates{}; }
+  // VP.4b: the main-thread queue offline renders' plugin pools call through (LinkConfig::pluginMainThread); drained by
+  // pumpPlugins, woken by the plugin waker. Made on the thread that creates the link (the app's main thread).
+  MainThreadCalls& pluginMainThread() noexcept { return pluginMain_; }
   PluginPool* pluginPool() noexcept { return plugins_.get(); }  // tests
 
 private:
@@ -1069,6 +1080,7 @@ private:
   std::unique_ptr<PluginPool> plugins_;
   plugins::HostRequests::Waker pluginWaker_ = nullptr;
   void* pluginWakerUser_ = nullptr;
+  MainThreadCalls pluginMain_;  // VP.4b
   uint64_t pluginGesture_ = 0;
   std::string pluginDir() const;  // the project's folder (the plugins' saved states)
   std::unique_ptr<engine::Engine> engine_;

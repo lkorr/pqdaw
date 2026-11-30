@@ -230,7 +230,7 @@ struct Ditherer {
 
 Result<std::unique_ptr<ProjectLink>> makeOfflineLink(const doc::Snapshot& snapshot, double rate,
                                                      const std::string& projectDir, uint64_t chanceSeed, bool jit,
-                                                     std::vector<doc::TrackId> captureOwn) {
+                                                     std::vector<doc::TrackId> captureOwn, OfflinePlugins plugins) {
   if (!snapshot) return bad("no document");
   if (!(rate >= 8000.0 && rate <= 768000.0)) return bad("sample rate outside 8 kHz … 768 kHz");
   LinkConfig cfg;
@@ -241,6 +241,8 @@ Result<std::unique_ptr<ProjectLink>> makeOfflineLink(const doc::Snapshot& snapsh
   cfg.chanceSeed = chanceSeed;
   cfg.projectDir = projectDir;
   cfg.offlinePlugins = true;  // VP.4: VST3 kOffline / CLAP render offline
+  cfg.pluginStates = std::move(plugins.states);  // VP.4b: the live states (Q330)
+  cfg.pluginMainThread = plugins.mainThread;     // VP.4b: instances made and destroyed on the main thread
   cfg.captureOwn = std::move(captureOwn);  // FZ.2
   auto link = ProjectLink::create(cfg, snapshot);
   if (!link) return link.error();
@@ -421,7 +423,8 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
   uint64_t rangeFrames = 0;
   std::unique_ptr<ProjectLink> link;
   {
-    auto made = makeOfflineLink(store.current(), static_cast<double>(rq.rate), rq.projectDir, rq.chanceSeed, rq.jit);
+    auto made = makeOfflineLink(store.current(), static_cast<double>(rq.rate), rq.projectDir, rq.chanceSeed, rq.jit, {},
+                                rq.plugins);
     if (!made) {
       cleanup();
       return made.error();

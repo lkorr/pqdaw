@@ -352,6 +352,7 @@ void ViewContext::afterLoad() {
 void ViewContext::newProject() {
   const bool wasUntitled = projectDir_.empty();
   const std::string oldUnsaved = unsavedRecordingDir_;
+  pluginStateFallback_.clear();  // VP.4b
   store_.reset(doc::makeDefaultProject(store_.ids()));
   store_.view() = {};
   projectDir_.clear();
@@ -368,8 +369,10 @@ Status ViewContext::openProject(std::string_view dirUtf8) {
   const bool wasUntitled = projectDir_.empty();
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
   std::string before = std::exchange(projectDir_, std::string(dirUtf8));
+  std::string beforeFallback = std::exchange(pluginStateFallback_, std::string());  // VP.4b
   if (Status s = doc::openProject(dirUtf8, store_, lo); !s) {
     projectDir_ = std::move(before);
+    pluginStateFallback_ = std::move(beforeFallback);
     setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }
@@ -570,9 +573,12 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   }
   const bool wasUntitled = projectDir_.empty();
   const std::string oldUnsaved = unsavedRecordingDir_;
+  // VP.4b: the folders the playback link reads plugin states from while the Reset is announced: the project's, then
+  // the autosave's own (its plugins/ holds the states autosaved since the last save).
+  projectDir_ = a.originDir;
+  pluginStateFallback_ = a.dir;
   store_.reset(loaded->project);  // D6: the history is not kept
   store_.view() = std::move(loaded->view);
-  projectDir_ = a.originDir;
   if (wasUntitled) discardUnsaved(oldUnsaved, true);  // T6.7b: the document it replaces
   std::vector<std::string> unreferenced;
   if (projectDir_.empty()) {

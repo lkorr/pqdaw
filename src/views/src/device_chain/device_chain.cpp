@@ -26,6 +26,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/graph/patch_file.h"
 #include "pq/meta/registry.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -411,8 +412,21 @@ public:
       // T5.11: the preset slot names the last preset loaded here; a click hot-swaps the device's presets in the browser.
       panel_->setPresetName(ctx.library().presetName(d.id));
       panel_->onPresetClick = [this] { impl_.view.hotSwap(id_); };
+      plugin_ = doc::isPluginDevice(d);
+      refreshProblem();
     }
     if (tpl == nullptr) missing_ = "'" + d.patch + "' is not available: bypassed";
+  }
+
+  // VP.4b: a plugin's instance problem (a missing plugin: red title, the message below it). Asked again at the next
+  // frame: the playback link makes the instance in its own listener of the same edit, maybe after this view's.
+  void refreshProblem() {
+    if (!plugin_ || panel_ == nullptr) return;
+    panel_->setError(ctx_.pluginProblem(id_));
+    requestFrame();
+  }
+  void onFrame(double) override {
+    if (plugin_ && panel_ != nullptr) panel_->setError(ctx_.pluginProblem(id_));
   }
 
   bool keeps(const doc::Device& d) const override {
@@ -427,6 +441,7 @@ public:
     panel_->setTitle(d.name.empty() ? title_ : d.name);  // T4.17
     panel_->setActive(d.active);
     panel_->setPresetName(ctx_.library().presetName(d.id));
+    refreshProblem();  // VP.4b
     panel_->host().notifyChanged();
   }
   void paramsChanged(const doc::Device&, std::span<const doc::ParamRef>) override {
@@ -467,6 +482,7 @@ private:
   std::string title_;
   panel::BlockFrame* panel_ = nullptr;
   std::string missing_;
+  bool plugin_ = false;  // VP.4b: a plugin device (its instance's problem shown)
 };
 
 // ---- The chain: frames left → right, then the add slot ---------------------------------------------------------

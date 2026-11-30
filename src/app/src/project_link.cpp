@@ -552,8 +552,10 @@ Status ProjectLink::makeEngine() {
     pc.sampleRate = cfg_.sampleRate;
     pc.maxBlockFrames = cfg_.blockFrames;
     pc.offline = cfg_.offlinePlugins;
+    pc.mainThread = cfg_.pluginMainThread;  // VP.4b
     plugins_ = std::make_unique<PluginPool>(pc);
     plugins_->setWaker(pluginWaker_, pluginWakerUser_);
+    if (cfg_.pluginStates) plugins_->seedStates(*cfg_.pluginStates);  // VP.4b: the live states (Q330)
   }
   resources_.plugins = plugins_->slots();
   co.resources = &resources_;
@@ -703,6 +705,19 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   ctx_ = &ctx;
   // VP.4: a save writes the plugins' states first (pq/app/plugin_pool.h).
   ctx.setPluginStateSaver([this](const std::string& dir) { return savePluginStates(dir); });
+  ctx.setPluginStateCapture([this] { return capturePluginStates(); });  // VP.4b: autosave (Q330)
+  // VP.4b: a missing plugin's frame says so (the Device view's red title).
+  ctx.setPluginProblem([this](doc::DeviceId d) -> std::string {
+    const PluginPool* pool = plugins_.get();
+    if (pool == nullptr) return {};
+    for (const doc::DeviceId m : pool->missing())
+      if (m == d) {
+        plugins::HostedPlugin* h = plugins_->find(d);
+        const std::string path = h != nullptr ? h->descriptor().path : std::string();
+        return "Not installed or did not load" + (path.empty() ? std::string() : " (" + path + ")") + ": bypassed";
+      }
+    return {};
+  });
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);
   // T6.7 / M6 review C1: the untitled document's recordings folder (moved into the project on its first save), a fresh
@@ -765,12 +780,15 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
   if (ctx_ != nullptr) ctx_->setUnsavedRecordings({});  // T6.7b
   if (ctx_ != nullptr) ctx_->setPluginStateSaver({});    // VP.4
+  if (ctx_ != nullptr) ctx_->setPluginStateCapture({});  // VP.4b
+  if (ctx_ != nullptr) ctx_->setPluginProblem({});       // VP.4b
   ctx_ = nullptr;
 }
 
 // ---- VP.4: plugins ------------------------------------------------------------------------------------------------
 
 bool ProjectLink::pumpPlugins() {  // UI thread
+  (void)pluginMain_.drain();  // VP.4b: an offline render's plugin calls
   if (!plugins_) return false;
   PluginPool::PumpResult r = plugins_->pump();
   bool changed = false;
@@ -1329,6 +1347,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   if (plugins_ && (reset || structural)) {  // VP.4: instances for new plugin devices before the compile names them
     if (reset) plugins_->reset();
     plugins_->setProjectDir(pluginDir());
+    plugins_->setFallbackDir(ctx_ != nullptr ? ctx_->pluginStateFallbackDir() : std::string());  // VP.4b
     (void)plugins_->sync(p);
     if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
   }

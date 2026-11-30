@@ -13,7 +13,10 @@
 // Editor: 400 × 300 by default, resizable (minimum 200 × 150). Draws four quadrants (pq_test_plugin_pattern_rgb),
 // logs mouse / key messages with client coordinates, opens a popup window (a real top-level WS_POPUP owned by the
 // editor's root window) at the pointer on right-click; a click in the popup is logged and closes it.
-// pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). pq_test_crash: crashes in its
+// pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.4b: its lifecycle log
+// (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
+// the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
+// its tail. pq_test_crash: crashes in its
 // factory (VST3 GetPluginFactory, CLAP clap_entry.init). pq_test_hang (CLAP): never returns from init.
 
 #include <cstdint>
@@ -55,6 +58,25 @@ typedef uint32_t (*PqTestLogFn)(PqTestLogEntry* out, uint32_t max);
 typedef uint64_t (*PqTestCounterFn)();
 typedef void* (*PqTestHwndFn)();
 typedef uint32_t (*PqTestPatternFn)(int32_t x, int32_t y, int32_t w, int32_t h);  // 0xRRGGBB
+}
+
+// VP.4b: pq_test_fx's lifecycle log ("pq_test_fx_lifecycle", same drain contract as the log above; 1024 entries).
+enum PqTestFxLifeKind : uint32_t {
+  kPqFxCreate = 1,
+  kPqFxActivate,      // sampleRate, offline, maxBlock as set up
+  kPqFxDeactivate,
+  kPqFxDestroy,
+  kPqFxFirstProcess,  // the first process call after an activation
+};
+struct PqTestFxLife {
+  uint32_t kind = 0;
+  uint32_t thread = 0;  // GetCurrentThreadId() of the call
+  double sampleRate = 0;
+  uint32_t offline = 0;
+  uint32_t maxBlock = 0;
+};
+extern "C" {
+typedef uint32_t (*PqTestFxLifeFn)(PqTestFxLife* out, uint32_t max);
 }
 // Export names: "pq_test_plugin_log", "pq_test_plugin_log_dropped", "pq_test_plugin_counter" (note-ons of the most
 // recently created instance's state), "pq_test_plugin_editor_hwnd", "pq_test_plugin_popup_hwnd",
