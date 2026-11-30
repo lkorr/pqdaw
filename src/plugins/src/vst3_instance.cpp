@@ -4,6 +4,7 @@
 #include "vst3_instance.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -70,12 +71,15 @@ public:
   void reserve(uint32_t n) { events_.assign(n, Event{}); count_ = 0; }
   void clear() noexcept { count_ = 0; }
   bool push(const Event& e) noexcept {  // RT-safe
-    if (count_ >= events_.size()) { ++dropped_; return false; }
+    if (count_ >= events_.size()) {
+      dropped_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     events_[count_++] = e;
     return true;
   }
   uint32_t count() const noexcept { return count_; }
-  uint64_t dropped() const noexcept { return dropped_; }
+  uint64_t dropped() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
   int32 PLUGIN_API getEventCount() override { return int32(count_); }
   tresult PLUGIN_API getEvent(int32 index, Event& e) override {
@@ -92,7 +96,7 @@ public:
 private:
   std::vector<Event> events_;
   uint32_t count_ = 0;
-  uint64_t dropped_ = 0;
+  std::atomic<uint64_t> dropped_{0};  // VP.13a (review L3): read on the main thread
 };
 
 class ParamQueueImpl final : public U::ImplementsNonDestroyable<U::Directly<IParamValueQueue>> {
@@ -136,12 +140,15 @@ public:
   void clear() noexcept { used_ = 0; }
   uint32_t used() const noexcept { return used_; }
   ParamQueueImpl& queue(uint32_t i) noexcept { return queues_[i]; }
-  uint64_t dropped() const noexcept { return dropped_; }
+  uint64_t dropped() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
   bool addPoint(ParamID id, int32 offset, ParamValue v) noexcept {  // RT-safe
     int32 qi = 0, pi = 0;
     ParamQueueImpl* q = find(id, qi);
-    if (!q || !q->add(offset, v, pi)) { ++dropped_; return false; }
+    if (!q || !q->add(offset, v, pi)) {
+      dropped_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     return true;
   }
 
@@ -168,7 +175,7 @@ private:
   }
   std::unique_ptr<ParamQueueImpl[]> queues_;
   uint32_t cap_ = 0, used_ = 0;
-  uint64_t dropped_ = 0;
+  std::atomic<uint64_t> dropped_{0};  // VP.13a (review L3)
 };
 
 class ComponentHandlerImpl final
@@ -301,7 +308,9 @@ struct Vst3Instance::Impl {
     double value = 0;
   };
   MpscQueue<PendingParam> pending;  // setParam → the next block
-  uint64_t droppedPending = 0;
+  std::atomic<uint64_t> droppedPending{0};  // main thread; read anywhere (VP.13a, review L3)
+
+  void readBuses();  // VP.13a (review L5): create, rescanBuses
 
   ParamID midiParam(int channel, int slot) const noexcept {
     if (midiMap.empty() || channel < 0 || channel > 15) return kNoParam;
@@ -356,27 +365,36 @@ Result<std::unique_ptr<Vst3Instance>> Vst3Instance::create(const std::string& pa
   if (!impl->processor) return Error{ErrorCode::Unsupported, "VST3: " + found->name() + " is not an audio processor"};
   impl->singleComponent = U::cast<IEditController>(impl->component) != nullptr;
   if (impl->controller) impl->controller->setComponentHandler(&impl->handler);
+  impl->readBuses();
+  return std::unique_ptr<Vst3Instance>(new Vst3Instance(std::move(impl)));
+}
 
-  // Buses.
+void Vst3Instance::Impl::readBuses() {
+  inBuses.clear();
+  outBuses.clear();
+  mainIn = sideIn = mainOut = -1;
   for (int dir = 0; dir < 2; ++dir) {
     const auto d = dir == 0 ? kInput : kOutput;
-    auto& buses = dir == 0 ? impl->inBuses : impl->outBuses;
-    const int32 n = impl->component->getBusCount(kAudio, d);
+    auto& buses = dir == 0 ? inBuses : outBuses;
+    const int32 n = component->getBusCount(kAudio, d);
     for (int32 i = 0; i < n; ++i) {
       BusInfo bi{};
-      if (impl->component->getBusInfo(kAudio, d, i, bi) != kResultOk) bi.channelCount = 0;
+      if (component->getBusInfo(kAudio, d, i, bi) != kResultOk) bi.channelCount = 0;
       buses.push_back({bi.channelCount, BusType(bi.busType)});
     }
   }
-  for (int32 i = 0; i < int32(impl->inBuses.size()); ++i) {
-    if (impl->inBuses[size_t(i)].type == kMain && impl->mainIn < 0) impl->mainIn = i;
-    else if (impl->inBuses[size_t(i)].type == kAux && impl->sideIn < 0) impl->sideIn = i;
+  for (int32 i = 0; i < int32(inBuses.size()); ++i) {
+    if (inBuses[size_t(i)].type == kMain && mainIn < 0) mainIn = i;
+    else if (inBuses[size_t(i)].type == kAux && sideIn < 0) sideIn = i;
   }
-  for (int32 i = 0; i < int32(impl->outBuses.size()); ++i)
-    if (impl->outBuses[size_t(i)].type == kMain && impl->mainOut < 0) impl->mainOut = i;
-  if (impl->mainOut < 0 && !impl->outBuses.empty()) impl->mainOut = 0;
-  impl->eventIns = impl->component->getBusCount(kEvent, kInput);
-  return std::unique_ptr<Vst3Instance>(new Vst3Instance(std::move(impl)));
+  for (int32 i = 0; i < int32(outBuses.size()); ++i)
+    if (outBuses[size_t(i)].type == kMain && mainOut < 0) mainOut = i;
+  if (mainOut < 0 && !outBuses.empty()) mainOut = 0;
+  eventIns = component->getBusCount(kEvent, kInput);
+}
+
+void Vst3Instance::rescanBuses() {
+  if (!impl_->active) impl_->readBuses();
 }
 
 void Vst3Instance::describeInto(PluginDescriptor& d) {
@@ -488,7 +506,7 @@ void Vst3Instance::deactivate() {
 }
 
 uint64_t Vst3Instance::droppedEvents() const noexcept {
-  return impl_->inEvents.dropped() + impl_->inParams.dropped() + impl_->droppedPending;
+  return impl_->inEvents.dropped() + impl_->inParams.dropped() + impl_->droppedPending.load(std::memory_order_relaxed);
 }
 bool Vst3Instance::hasPendingParams() const noexcept { return impl_->pending.ready(); }  // RT-safe
 
@@ -691,7 +709,11 @@ double Vst3Instance::getParam(uint32_t id) {
 void Vst3Instance::setParam(uint32_t id, double v) {
   v = std::clamp(v, 0.0, 1.0);
   if (impl_->controller) impl_->controller->setParamNormalized(id, v);
-  if (!impl_->pending.tryPush({id, v})) ++impl_->droppedPending;
+  if (!impl_->pending.tryPush({id, v})) impl_->droppedPending.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Vst3Instance::setControllerParam(uint32_t id, double v) {  // VP.13a (review M3): the controller only
+  if (impl_->controller) impl_->controller->setParamNormalized(id, std::clamp(v, 0.0, 1.0));
 }
 
 uint32_t Vst3Instance::latency() { return impl_->processor->getLatencySamples(); }

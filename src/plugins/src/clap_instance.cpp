@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -120,7 +121,10 @@ struct ClapInstance::Impl {
   bool clapDialect = false;
 
   // RT tables.
-  bool active = false, processing = false;
+  bool active = false;
+  // start_processing ran (audio thread) and stop_processing did not since; VP.13a (review L1): stopReq - the next
+  // process call stops instead (requestStop), cleared by activate / deactivate.
+  std::atomic<bool> processing{false}, stopReq{false};
   uint32_t maxBlock = 0;
   double sampleRate = 48000;
   int64_t steadyTime = 0;
@@ -131,7 +135,7 @@ struct ClapInstance::Impl {
   std::vector<float*> mainOutScratch;
   std::vector<ClapEvent> events;
   uint32_t eventCount = 0;
-  uint64_t dropped = 0;
+  std::atomic<uint64_t> dropped{0};  // VP.13a (review L3): counted on the audio and the main thread
   std::vector<ParamEntry> paramTable;  // sorted by id
   clap_input_events_t inEvents{};
   clap_output_events_t outEvents{};
@@ -162,8 +166,12 @@ struct ClapInstance::Impl {
     return p && p->max > p->min ? std::clamp((v - p->min) / (p->max - p->min), 0.0, 1.0) : v;
   }
   void buildParamTable();
+  void readPorts();  // VP.13a (review L5): audio and note ports (create, rescanBuses)
   bool pushEvent(const ClapEvent& e) noexcept {
-    if (eventCount >= events.size()) { ++dropped; return false; }
+    if (eventCount >= events.size()) {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     events[eventCount++] = e;
     return true;
   }
@@ -193,7 +201,10 @@ const clap_host_thread_check_t kThreadCheck{
     [](const clap_host_t*) -> bool { return onAudioThread(); }};
 const clap_host_log_t kLog{[](const clap_host_t*, clap_log_severity, const char*) {}};
 const clap_host_params_t kParams{
-    [](const clap_host_t* h, clap_param_rescan_flags) { self(h).requests.raise(request::kParamsChanged); },
+    [](const clap_host_t* h, clap_param_rescan_flags f) {  // VP.13a (review M4): INFO / ALL rebuild the table
+      self(h).requests.raise(request::kParamsChanged |
+                             ((f & (CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_ALL)) != 0 ? request::kParamInfoChanged : 0u));
+    },
     [](const clap_host_t*, clap_id, clap_param_clear_flags) {},
     [](const clap_host_t* h) { self(h).requests.raise(request::kParamFlush); }};
 const clap_host_latency_t kLatency{[](const clap_host_t* h) { self(h).requests.raise(request::kLatencyChanged); }};
@@ -360,35 +371,67 @@ Result<std::unique_ptr<ClapInstance>> ClapInstance::create(const std::string& pa
   m.gui = static_cast<const clap_plugin_gui_t*>(ext(CLAP_EXT_GUI));
   m.timer = static_cast<const clap_plugin_timer_support_t*>(ext(CLAP_EXT_TIMER_SUPPORT));
 
-  if (m.audioPorts) {
+  m.readPorts();
+  m.buildParamTable();  // VP.13a (review L4): built here and at activate, never lazily while active
+  return inst;
+}
+
+void ClapInstance::Impl::readPorts() {
+  ins.clear();
+  outs.clear();
+  mainIn = sideIn = mainOut = -1;
+  noteIns = 0;
+  clapDialect = false;
+  if (audioPorts) {
     for (int dir = 0; dir < 2; ++dir) {
       const bool isIn = dir == 0;
-      auto& ports = isIn ? m.ins : m.outs;
-      const uint32_t n = m.audioPorts->count(m.plugin, isIn);
+      auto& ports = isIn ? ins : outs;
+      const uint32_t n = audioPorts->count(plugin, isIn);
       for (uint32_t i = 0; i < n; ++i) {
         clap_audio_port_info_t info{};
-        if (!m.audioPorts->get(m.plugin, i, isIn, &info)) info.channel_count = 0;
+        if (!audioPorts->get(plugin, i, isIn, &info)) info.channel_count = 0;
         ports.push_back({info.channel_count, (info.flags & CLAP_AUDIO_PORT_IS_MAIN) != 0});
       }
     }
   }
-  for (int32_t i = 0; i < int32_t(m.ins.size()); ++i) {
-    if (m.ins[size_t(i)].main && m.mainIn < 0) m.mainIn = i;
-    else if (!m.ins[size_t(i)].main && m.sideIn < 0) m.sideIn = i;
+  for (int32_t i = 0; i < int32_t(ins.size()); ++i) {
+    if (ins[size_t(i)].main && mainIn < 0) mainIn = i;
+    else if (!ins[size_t(i)].main && sideIn < 0) sideIn = i;
   }
-  if (m.mainIn < 0 && m.sideIn == 0 && m.ins.size() == 1) std::swap(m.mainIn, m.sideIn);  // a lone unflagged input
-  for (int32_t i = 0; i < int32_t(m.outs.size()); ++i)
-    if (m.outs[size_t(i)].main && m.mainOut < 0) m.mainOut = i;
-  if (m.mainOut < 0 && !m.outs.empty()) m.mainOut = 0;
-  if (m.notePorts) {
-    m.noteIns = m.notePorts->count(m.plugin, true);
-    for (uint32_t i = 0; i < m.noteIns; ++i) {
+  if (mainIn < 0 && sideIn == 0 && ins.size() == 1) std::swap(mainIn, sideIn);  // a lone unflagged input
+  for (int32_t i = 0; i < int32_t(outs.size()); ++i)
+    if (outs[size_t(i)].main && mainOut < 0) mainOut = i;
+  if (mainOut < 0 && !outs.empty()) mainOut = 0;
+  if (notePorts) {
+    noteIns = notePorts->count(plugin, true);
+    for (uint32_t i = 0; i < noteIns; ++i) {
       clap_note_port_info_t info{};
-      if (m.notePorts->get(m.plugin, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP))
-        m.clapDialect = true;
+      if (notePorts->get(plugin, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP)) clapDialect = true;
     }
   }
-  return inst;
+}
+
+void ClapInstance::rescanBuses() {
+  if (!impl_->active) impl_->readPorts();
+}
+
+void ClapInstance::rebuildParams() { impl_->buildParamTable(); }
+
+void ClapInstance::requestStop() noexcept {
+  if (impl_->active) impl_->stopReq.store(true, std::memory_order_release);
+}
+bool ClapInstance::stopPending() const noexcept { return impl_->stopReq.load(std::memory_order_acquire); }  // RT-safe
+bool ClapInstance::processingStarted() const noexcept {  // RT-safe
+  return impl_->processing.load(std::memory_order_acquire);
+}
+void ClapInstance::stopOnAudioThread() noexcept {  // RT-safe
+  Impl& m = *impl_;
+  if (!m.processing.load(std::memory_order_relaxed)) return;
+  {
+    detail::PluginCallGuard guard;
+    m.plugin->stop_processing(m.plugin);
+  }
+  m.processing.store(false, std::memory_order_release);
 }
 
 void ClapInstance::describeInto(PluginDescriptor& d) {
@@ -397,7 +440,9 @@ void ClapInstance::describeInto(PluginDescriptor& d) {
   d.sidechainIn = m.sideIn >= 0 ? m.ins[size_t(m.sideIn)].channels : 0;
   d.mainOut = m.mainOut >= 0 ? m.outs[size_t(m.mainOut)].channels : 0;
   d.noteIn = m.noteIns;
-  d.noteExpressionTuning = m.clapDialect;  // the CLAP note dialect carries CLAP_NOTE_EXPRESSION_TUNING
+  // The CLAP note dialect can carry CLAP_NOTE_EXPRESSION_TUNING; whether the plugin honours it is what the scanner
+  // hears (VP.13a, review M2: PluginDescriptor::noteTuningVerified).
+  d.noteExpressionTuning = m.clapDialect;
 }
 
 Status ClapInstance::activate(double sampleRate, uint32_t maxBlockFrames, bool offline) {
@@ -435,24 +480,27 @@ Status ClapInstance::activate(double sampleRate, uint32_t maxBlockFrames, bool o
   if (!m.plugin->activate(m.plugin, sampleRate, 1, maxBlockFrames))
     return Error{ErrorCode::Device, "CLAP: activate failed"};
   m.active = true;
-  m.processing = false;  // start_processing on the audio thread, at the first block
+  m.processing.store(false, std::memory_order_relaxed);  // start_processing on the audio thread, at the first block
+  m.stopReq.store(false, std::memory_order_release);
   return Ok{};
 }
 
 void ClapInstance::deactivate() {
   Impl& m = *impl_;
   if (!m.active) return;
-  if (m.processing) {
-    // The audio thread no longer calls this instance (the caller's contract): stop it from here, marked as audio.
+  if (m.processing.load(std::memory_order_acquire)) {
+    // No audio call stopped it (requestStop, review L1: the device is closed, an offline render) and the audio thread
+    // no longer calls this instance (the caller's contract): stop it from here, marked as audio.
     AudioThreadScope audio;
     m.plugin->stop_processing(m.plugin);
-    m.processing = false;
+    m.processing.store(false, std::memory_order_relaxed);
   }
+  m.stopReq.store(false, std::memory_order_relaxed);
   m.plugin->deactivate(m.plugin);
   m.active = false;
 }
 
-uint64_t ClapInstance::droppedEvents() const noexcept { return impl_->dropped; }
+uint64_t ClapInstance::droppedEvents() const noexcept { return impl_->dropped.load(std::memory_order_relaxed); }
 bool ClapInstance::hasPendingParams() const noexcept { return impl_->pending.ready(); }  // RT-safe
 
 ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-safe
@@ -461,6 +509,11 @@ ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-saf
     for (uint32_t c = 0; c < b.outChannels; ++c) std::memset(b.out[c], 0, sizeof(float) * b.frames);
   };
   if (!m.active || b.frames > m.maxBlock) {
+    clearOut();
+    return ProcessStatus::NotActive;
+  }
+  if (m.stopReq.load(std::memory_order_acquire)) {  // VP.13a (review L1): stop here, on the audio thread
+    stopOnAudioThread();
     clearOut();
     return ProcessStatus::NotActive;
   }
@@ -578,8 +631,12 @@ ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-saf
   clap_process_status st;
   {
     detail::PluginCallGuard guard;
-    if (!m.processing) m.processing = m.plugin->start_processing(m.plugin);
-    st = m.processing ? m.plugin->process(m.plugin, &proc) : CLAP_PROCESS_ERROR;
+    bool running = m.processing.load(std::memory_order_relaxed);
+    if (!running) {
+      running = m.plugin->start_processing(m.plugin);
+      m.processing.store(running, std::memory_order_release);
+    }
+    st = running ? m.plugin->process(m.plugin, &proc) : CLAP_PROCESS_ERROR;
   }
   // Output channels the plugin does not have (a mono plugin on a stereo bus) are silent.
   for (uint32_t ch = m.mainOut >= 0 ? uint32_t(m.outPtrs[size_t(m.mainOut)].size()) : 0; ch < b.outChannels; ++ch)
@@ -652,7 +709,6 @@ double ClapInstance::getParam(uint32_t id) {
   Impl& m = *impl_;
   double v = 0;
   if (!m.params || !m.params->get_value(m.plugin, id, &v)) return 0;
-  if (m.paramTable.empty()) m.buildParamTable();
   return m.toNorm(m.findParam(id), v);
 }
 
@@ -660,12 +716,11 @@ void ClapInstance::setParam(uint32_t id, double v) {
   Impl& m = *impl_;
   v = std::clamp(v, 0.0, 1.0);
   if (m.active) {
-    if (!m.pending.tryPush({id, v})) ++m.dropped;
+    if (!m.pending.tryPush({id, v})) m.dropped.fetch_add(1, std::memory_order_relaxed);
     return;
   }
   // Inactive: flush on the main thread now.
   if (!m.params) return;
-  if (m.paramTable.empty()) m.buildParamTable();
   if (m.events.empty()) m.events.assign(16, ClapEvent{});
   m.eventCount = 0;
   m.pushParamValue(0, id, v);

@@ -61,6 +61,7 @@ void readEvents(Synth& s, const clap_input_events_t* in) {
         e.key = x->key;
         e.channel = x->channel;
         e.value = x->value;
+        if (x->expression_id == CLAP_NOTE_EXPRESSION_TUNING && (pqtest::mode() & kPqModeIgnoreTuning) != 0) continue;
         if (x->expression_id == CLAP_NOTE_EXPRESSION_TUNING) e.kind = pqtest::SynthEvent::Tuning;
         else if (x->expression_id == CLAP_NOTE_EXPRESSION_PRESSURE) e.kind = pqtest::SynthEvent::Pressure;
         else {
@@ -302,6 +303,11 @@ const clap_plugin_t* create(const clap_host_t* host) {
     x.sampleRate = sr;
     x.core.activate(sr, maxFrames);
     x.reportedLatency = x.core.latencyFrames();
+    PqTestLogEntry l;
+    l.kind = kPqLogActivate;
+    pqtest::logEvent(l);
+    // VP.13a: CLAP allows latency.changed during activate; this mode does it every time (the host must not restart).
+    if ((pqtest::mode() & kPqModeLatencyEveryActivate) != 0 && x.hostLatency != nullptr) x.hostLatency->changed(x.host);
     x.active = true;
     return true;
   };

@@ -60,7 +60,7 @@ PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
     (clap ? it->clap : it->vst3) = static_cast<int32_t>(k.ref);
   }
   for (PluginItem& it : out.items) {
-    if (it.both()) it.preferred = out.refs[static_cast<size_t>(it.clap)].noteTuning ? it.clap : it.vst3;
+    if (it.both()) it.preferred = out.refs[static_cast<size_t>(it.clap)].noteTuningVerified ? it.clap : it.vst3;
     else it.preferred = it.vst3 >= 0 ? it.vst3 : it.clap;
   }
   return out;

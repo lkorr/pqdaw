@@ -5,6 +5,8 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
+
 #include <cmath>
 #include <memory>
 #include <string>
@@ -156,7 +158,7 @@ TEST_CASE("plugin op: one call per block, params as points at offset 0, in place
     Fake fake;
     fake.points.resize(64);
     eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
-    eng::PluginSlot* slots[] = {&slot};
+    std::atomic<eng::PluginSlot*> slots[] = {&slot};
     eng::Resources res;
     res.plugins = slots;
     auto img = build(s, res, b);
@@ -191,7 +193,7 @@ TEST_CASE("plugin op: a crossfade's second image reuses the first call's output;
     Fake fake;
     fake.points.resize(64);
     eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
-    eng::PluginSlot* slots[] = {&slot};
+    std::atomic<eng::PluginSlot*> slots[] = {&slot};
     eng::Resources res;
     res.plugins = slots;
     auto a = build(compiled.sched, res, b);
@@ -260,7 +262,7 @@ TEST_CASE("plugin op: pq_test_fx (VST3, CLAP) through a HostedPlugin, under RtSc
     REQUIRE(!d.uid.empty());
     auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
     REQUIRE(h.ok());
-    eng::PluginSlot* slots[] = {&h.value()->slot()};
+    std::atomic<eng::PluginSlot*> slots[] = {&h.value()->slot()};
     eng::Resources res;
     res.plugins = slots;
     auto img = build(compiled.sched, res, Backend::Jit);
@@ -299,7 +301,7 @@ patch S {
   y = plugin(0, 0)
 }
 )");
-    eng::PluginSlot* slots[] = {&h.value()->slot()};
+    std::atomic<eng::PluginSlot*> slots[] = {&h.value()->slot()};
     eng::Resources res;
     res.plugins = slots;
     auto img = build(compiled.sched, res, Backend::Interp);
@@ -330,5 +332,142 @@ patch S {
     CHECK(on == 69);
     CHECK(onOffset == 10);
     CHECK(off == 69);
+  }
+}
+
+namespace {
+
+// A bare slot call of one block (no image): silent stereo in, the given points, the block's context at `block`.
+struct SlotCall {
+  std::vector<float> zeros = std::vector<float>(kBlock, 0.0f);
+  std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
+  eng::ProcessContext ctx;
+  eng::PluginCall call(int64_t block, const eng::PluginParamPoint* pts = nullptr, uint32_t n = 0, bool silent = true) {
+    ctx = eng::ProcessContext{};
+    ctx.frames = kBlock;
+    ctx.sampleRate = 48000;
+    ctx.sampleTime = block * kBlock;
+    eng::PluginCall c;
+    c.frames = kBlock;
+    c.in[0] = c.in[1] = zeros.data();
+    c.sc[0] = c.sc[1] = zeros.data();
+    c.out[0] = l.data();
+    c.out[1] = r.data();
+    c.numOut = 2;
+    c.params = pts;
+    c.numParams = n;
+    c.ctx = &ctx;
+    c.inSilent = silent;
+    return c;
+  }
+};
+
+}  // namespace
+
+// VP.13a (review L7): the slot processes a block at most once: a second call for the same block that is not a
+// crossfade twin (the old unit's fading image of a device moved to another track) passes through, under RtScope.
+TEST_CASE("VP.13a plugin slot: a second caller of a processed block passes through (a moved device's fade)") {
+  Fake fake;
+  fake.points.resize(8);
+  eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
+  SlotCall a, b;
+  pq::alloc_trap::ExpectViolations expect;
+  {
+    pq::RtScope rt;
+    for (int64_t k = 0; k < 4; ++k) {
+      slot.process(a.call(k));  // the new unit's image
+      slot.process(b.call(k));  // the old unit's fading image, the same block
+    }
+  }
+  CHECK(expect.count() == 0);
+  CHECK(fake.calls == 4);
+  CHECK(slot.calls() == 4);
+  CHECK(slot.repeated() == 4);
+  CHECK(slot.contended() == 0);
+}
+
+// VP.13a (review M5): a wake request (the pump's answer to a CLAP request_process / params.request_flush) calls an
+// idle plugin in the next block; the idle rule takes it again after.
+TEST_CASE("VP.13a HostedPlugin: wake() calls an idle plugin in the next block") {
+  pq::plugins::PluginDescriptor d = pqt::describeOne(pqt::fxPath(PluginFormat::Clap));
+  REQUIRE(!d.uid.empty());
+  auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
+  REQUIRE(h.ok());
+  pq::plugins::HostedPlugin& hp = **h;
+  SlotCall s;
+  int64_t k = 0;
+  pq::alloc_trap::ExpectViolations expect;
+  {
+    pq::RtScope rt;
+    for (; k < 6; ++k) hp.slot().process(s.call(k));
+  }
+  const uint64_t idle = hp.idleBlocks();
+  CHECK(idle >= 4);  // silent in, tail 0: skipped from the second block on
+  hp.wake();
+  {
+    pq::RtScope rt;
+    hp.slot().process(s.call(k++));
+  }
+  CHECK(hp.idleBlocks() == idle);  // called
+  {
+    pq::RtScope rt;
+    for (int i = 0; i < 3; ++i) hp.slot().process(s.call(k++));
+  }
+  CHECK(expect.count() == 0);
+  CHECK(hp.idleBlocks() > idle);  // idle again
+}
+
+// VP.13a (review M3): the values the processor was given reach a VST3 edit controller at UI rate (syncController);
+// a CLAP has one object (nothing to sync).
+TEST_CASE("VP.13a HostedPlugin: a VST3 controller hears the param values the processor was given") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(int(f));
+    pq::plugins::PluginDescriptor d = pqt::describeOne(pqt::fxPath(f));
+    REQUIRE(!d.uid.empty());
+    auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
+    REQUIRE(h.ok());
+    pq::plugins::HostedPlugin& hp = **h;
+    SlotCall s;
+    const eng::PluginParamPoint gain[] = {{1, 0.8f}};
+    pq::alloc_trap::ExpectViolations expect;
+    {
+      pq::RtScope rt;
+      hp.slot().process(s.call(0, gain, 1, false));
+      hp.slot().process(s.call(1, nullptr, 0, false));
+    }
+    CHECK(expect.count() == 0);
+    if (f == PluginFormat::Vst3) {
+      CHECK(hp.instance()->getParam(1) == doctest::Approx(0.5));  // the controller has not heard it yet
+      CHECK(hp.syncController() == 1);
+      CHECK(hp.instance()->getParam(1) == doctest::Approx(0.8));
+      CHECK(hp.syncController() == 0);  // told once
+    } else {
+      CHECK(hp.syncController() == 0);
+      CHECK(hp.instance()->getParam(1) == doctest::Approx(0.8));  // (CLAP: the plugin's own value)
+    }
+  }
+}
+
+// VP.13a (review M1): a plugin that announces its latency in every activation (CLAP latency.changed in activate, VST3
+// restartComponent(kLatencyChanged) in setActive) leaves nothing raised after a restart: the pump does not restart it
+// again.
+TEST_CASE("VP.13a HostedPlugin: a restart takes what its own activation announced") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(int(f));
+    const std::string path = pqt::synthPath(f);
+    pq::plugins::PluginDescriptor d = pqt::describeOne(path);
+    REQUIRE(!d.uid.empty());
+    auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
+    REQUIRE(h.ok());
+    pq::plugins::HostedPlugin& hp = **h;
+    auto setMode = pqt::pluginFn<PqTestSetModeFn>(path, "pq_test_plugin_set_mode");
+    REQUIRE(setMode != nullptr);
+    setMode(kPqModeLatencyEveryActivate);
+    (void)hp.instance()->pumpMainThread();
+    REQUIRE(hp.restart(48000, kBlock).ok());
+    const uint32_t flags = hp.instance()->requests().peekFlags();
+    setMode(0);
+    CHECK((flags & pq::plugins::request::kLatencyChanged) == 0);
+    CHECK((flags & pq::plugins::request::kRestart) == 0);
   }
 }

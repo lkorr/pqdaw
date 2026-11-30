@@ -63,6 +63,8 @@ struct BoundInfo {
   std::string label;      // the param's @label / the setting's label
   dsp::Curve curve;       // knob position → value (a setting: linear over its range with its step)
   std::vector<std::string> choices;  // a choice (value = index); empty: none
+  // VP.13a (review L10): per choice, why it cannot be picked ("" or missing: it can); a menu shows it disabled with it.
+  std::vector<std::string> unavailable;
   bool isSwitch = false;  // a bool param / a 0 … 1 step-1 setting
   int32_t steps = 0;      // discrete positions (≥ 2), 0: continuous
   bool curveSwitched = false;  // GU.13: a control switched off its declared curve (Knob Curve): the knob shows its glyph

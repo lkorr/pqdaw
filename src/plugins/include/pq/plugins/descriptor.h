@@ -46,6 +46,10 @@ struct PluginDescriptor {
   uint32_t noteIn = 0;      // note / event input ports
   bool hasEditor = false;
   bool noteExpressionTuning = false;  // VST3 kTuningTypeID offered / CLAP note dialect (tuning expression)
+  // VP.13a (review M2): the plugin is known to follow the tuning expression, so pitch out Tuning is its default: a
+  // VST3 that offers kTuningTypeID; a CLAP the scanner heard move its pitch by one (scanner.cpp
+  // hearsTuningExpression). An unverified CLAP note-dialect plugin defaults to MPE (Tuning stays selectable).
+  bool noteTuningVerified = false;
   // VP.6: the user's "always in a window" flag (an editor that misbehaves projected into its node): not scanned, set
   // through setWindowEditor and kept when the file is scanned again.
   bool windowEditor = false;

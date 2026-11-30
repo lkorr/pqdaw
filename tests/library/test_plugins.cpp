@@ -22,6 +22,7 @@ doc::PluginRef ref(std::string format, std::string uid, std::string name, std::s
   r.mainOut = 2;
   r.noteIn = instrument ? 1 : 0;
   r.noteTuning = tuning;
+  r.noteTuningVerified = tuning;  // VP.13a: the default format follows the verified tuning
   return r;
 }
 }  // namespace

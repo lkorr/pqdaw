@@ -1,6 +1,8 @@
 // VP.11: MTS-ESP tables, engine side (pq/engine/mts_tables.h).
 #include "pq/engine/mts_tables.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -27,7 +29,10 @@ void MtsOutput::read(uint32_t k, Table& out) const noexcept {  // RT-safe
   const Slot& s = t_[k & (kMtsTables - 1)];
   for (;;) {
     const uint32_t a = s.seq.load(std::memory_order_acquire);
-    if ((a & 1u) != 0) continue;  // a write is in flight
+    if ((a & 1u) != 0) {  // a write is in flight
+      _mm_pause();        // VP.13a (review L16): spin politely
+      continue;
+    }
     out.used = s.used.load(std::memory_order_relaxed);
     out.version = s.version.load(std::memory_order_relaxed);
     out.mapped[0] = s.mapped[0].load(std::memory_order_relaxed);
@@ -35,6 +40,7 @@ void MtsOutput::read(uint32_t k, Table& out) const noexcept {  // RT-safe
     for (uint32_t i = 0; i < kMtsKeys; ++i) out.hz[i] = s.hz[i].load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (s.seq.load(std::memory_order_relaxed) == a) return;
+    _mm_pause();
   }
 }
 
@@ -66,7 +72,11 @@ struct MtsTables::State {
 };
 
 MtsTables::MtsTables(std::shared_ptr<MtsOutput> out) : out_(std::move(out)) {
-  if (out_) state_.reset(new State[kMtsTables]);
+  if (!out_) return;
+  state_.reset(new State[kMtsTables]);
+  // VP.13a (review L14): a new engine (a rate change) on the same output: the tables the previous one left used are
+  // cleared by the first block unless the new image lists them.
+  for (uint32_t k = 0; k < kMtsTables; ++k) state_[k].used = out_->used(k);
 }
 
 MtsTables::~MtsTables() = default;
@@ -139,6 +149,12 @@ void MtsTables::compute(const MtsTableDesc& d, State& st, const float p[4], bool
   }
   double hz[kMtsKeys];
   uint64_t mapped[2] = {0, 0};
+  // VP.13a (review M12): the moved Degree keys' exp2 four at a time (SVML, as the tuning kernel's cents → Hz): their
+  // exponent and factor are gathered first, the Hz written after one vector pass.
+  alignas(32) double expo[kMtsKeys + 3];
+  alignas(32) double factor[kMtsKeys + 3];
+  uint8_t keyOf[kMtsKeys];
+  uint32_t nDeg = 0;
   for (uint32_t k = 0; k < kMtsKeys; ++k) {
     const MtsKey& key = d.keys[k];
     double h = key.hz;
@@ -159,13 +175,24 @@ void MtsTables::compute(const MtsTableDesc& d, State& st, const float p[4], bool
         const double tc = std::fma(c.K, g + c.nudge, -(c.M * P)) * (1200.0 + stretch) / 1200.0;
         double e = h * st.invHz0[k];
         if (std::fabs(e - 1.0) < kSnap) e = 1.0;
-        out = r * std::exp2(tc / 1200.0) * e;
+        expo[nDeg] = tc / 1200.0;
+        factor[nDeg] = r * e;
+        keyOf[nDeg++] = static_cast<uint8_t>(k);
       } else if (key.follow == MtsFollow::Reference) {
         out = h * (r / v->referenceHz);
       }
       if (finitePositive(out)) h = out;
     }
     hz[k] = h;
+  }
+  if (nDeg > 0) {
+    for (uint32_t i = nDeg; i < ((nDeg + 3u) & ~3u); ++i) expo[i] = factor[i] = 0.0;  // (the tail lanes)
+    for (uint32_t i = 0; i < nDeg; i += 4) {
+      const __m256d x = _mm256_exp2_pd(_mm256_load_pd(expo + i));
+      _mm256_store_pd(expo + i, _mm256_mul_pd(x, _mm256_load_pd(factor + i)));
+    }
+    for (uint32_t i = 0; i < nDeg; ++i)
+      if (finitePositive(expo[i])) hz[keyOf[i]] = expo[i];
   }
   // Unmapped keys: the nearest lower mapped key's Hz, else the nearest higher's (none mapped: 12-TET).
   int32_t lastMapped = -1;

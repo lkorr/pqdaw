@@ -620,8 +620,8 @@ patch M {
     REQUIRE(h.ok());
     hosts.push_back(std::move(*h));
   }
-  std::vector<eng::PluginSlot*> slots;
-  for (auto& h : hosts) slots.push_back(&h->slot());
+  std::vector<std::atomic<eng::PluginSlot*>> slots(hosts.size());  // (Resources::plugins: atomics, VP.13a)
+  for (size_t i = 0; i < hosts.size(); ++i) slots[i].store(&hosts[i]->slot());
   eng::Resources res;
   res.plugins = slots;
   std::vector<std::unique_ptr<graph::Patch>> patches;
@@ -744,8 +744,8 @@ patch M {
     (*h)->setPitchOut(m);
     hosts.push_back(std::move(*h));
   }
-  std::vector<eng::PluginSlot*> slots;
-  for (auto& h : hosts) slots.push_back(&h->slot());
+  std::vector<std::atomic<eng::PluginSlot*>> slots(hosts.size());  // (Resources::plugins: atomics, VP.13a)
+  for (size_t i = 0; i < hosts.size(); ++i) slots[i].store(&hosts[i]->slot());
   eng::Resources res;
   res.plugins = slots;
   std::vector<std::unique_ptr<graph::Patch>> patches;

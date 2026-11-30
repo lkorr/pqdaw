@@ -52,6 +52,15 @@ public:
   bool setEditorScale(double scale);
 
   void describeInto(PluginDescriptor& d);
+  void rescanBuses();  // VP.13a (review L5): deactivated
+
+  // VP.13a (review M4): the id -> cookie / range table read again (no process call running).
+  void rebuildParams();
+  // VP.13a (review L1): stop_processing on the audio thread (PluginInstance::requestStop).
+  void requestStop() noexcept;
+  bool stopPending() const noexcept;        // RT-safe
+  bool processingStarted() const noexcept;  // RT-safe
+  void stopOnAudioThread() noexcept;        // RT-safe
 
   struct Impl;
 

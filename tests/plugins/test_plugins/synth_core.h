@@ -60,6 +60,9 @@ private:
   uint32_t delayPos_ = 0;
 };
 
+// VP.13a: the test modes (pq_test_plugin_set_mode, pq_test_plugin_api.h kPqMode*).
+uint32_t mode();
+
 // VP.6b: like Serum 2 / Lucid / LHI st1b, the synth needs an OLE single-threaded apartment on the thread that
 // initialises it (initialize / init refuse otherwise; a real plugin crashes there).
 bool onOleSta();

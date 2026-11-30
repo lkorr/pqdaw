@@ -3834,3 +3834,18 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   with an OpenGL child.
 - Choice: (a) for every node editor (GDI JUCE editors are vblank-driven too; off-screen nodes still cost nothing).
   Reversible: one function (`restOf`, editor_host.cpp).
+
+## Q?-VP.13a-a · 2026-11-30 · VP.13a · Plugin values, MTS-ESP in offline renders, moved-plugin fades
+- Context: the VP.12 review fixes M4 (values changed inside a plugin), M13 (offline renders with MtsEsp plugins) and
+  L7 (a plugin device moved to another track is called by two units in the fade) each had more than one fix.
+- Choices (each reversible):
+  - M4: values a plugin changes itself are written by `DocumentStore::amendPluginValues` into the current document AND
+    every history snapshot that plays the same plugin with that param set (no undo step; no undo brings the old value
+    back: they are plugin state, which undo never restores, Q?-VP-e). Alternative: a coalesced undo step ("Plugin
+    Values") — rejected: its undo would send the old values back to the plugin, half-reverting its preset.
+  - M13: the master does NOT push the render's tables during an export / freeze (a freeze runs in the background while
+    playing: the live session would hear the render's tuning). Instead Export Audio's done line warns when the
+    render's own MTS-ESP tables moved (an automated / modulated tuning) while MtsEsp plugins played; freeze and bounce
+    do not warn yet. A static tuning renders exactly (live table = render table).
+  - L7: a slot processes a block at most once; any later call for the same block (`sampleTime`) that is not the same
+    unit's crossfade twin passes through (the old unit fades out with the dry input / silence for a moved device).

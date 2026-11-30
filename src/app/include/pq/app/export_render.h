@@ -155,6 +155,7 @@ struct ExportReport {
   uint64_t frames = 0;              // per file
   uint32_t passes = 0;
   bool cancelled = false;
+  std::vector<std::string> warnings;  // VP.13a: what the files may not have as the project plays (MTS-ESP, review M13)
 };
 
 // The export job (see the file comment). `progress` (0 … 1) and `cancel` may be null; the caller's thread runs it.

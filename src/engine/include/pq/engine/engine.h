@@ -259,6 +259,13 @@ public:
   // the program on the offline pool once, not twice per call (each switch resets the program's rank and trial).
   void beginOffline();
   void endOffline();
+  // VP.13a (review M13): called on the render thread between renderOffline's chunks (outside the RtScope, after
+  // collect): the offline link pumps its plugin pool there. Null: none. Set while no render runs.
+  // `nextFrame`: the engine time the next chunk starts at.
+  void setOfflineBetween(void (*fn)(void* user, int64_t nextFrame), void* user) noexcept {
+    offlineBetween_ = fn;
+    offlineBetweenUser_ = user;
+  }
 
 private:
   struct Audition {
@@ -323,6 +330,8 @@ private:
   bool clickPair_ = false;                // T6.6: audio thread
   bool offline_ = false;                  // T6.6: renderOffline is running (no clicks)
   CaptureRun* capture_ = nullptr;         // EX.1: renderOffline's bus capture (while it runs)
+  void (*offlineBetween_)(void*, int64_t) = nullptr;  // VP.13a: setOfflineBetween
+  void* offlineBetweenUser_ = nullptr;
   // Param writes (UI → audio). M4: a chain of rings; the producer pushes to the newest, the audio thread drains each
   // ring before following its `next`. collect() frees the rings the audio thread has left.
   struct ParamRing {

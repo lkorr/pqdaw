@@ -192,6 +192,8 @@ TEST_CASE("VP.11 MtsOutput: the reader never sees a half-written table") {
   });
   eng::MtsOutput::Table t;
   int torn = 0, seen = 0;
+  // VP.13a: the reads start once the writer has run (under load the thread could start after 20000 reads: seen 0).
+  while (out->changes() == 0) std::this_thread::yield();
   for (int r = 0; r < 20000; ++r) {
     out->read(5, t);
     if (!t.used) continue;

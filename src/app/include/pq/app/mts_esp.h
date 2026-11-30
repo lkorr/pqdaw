@@ -13,8 +13,9 @@
 //                 canReinitialise when LibMTS shares its tables between processes (MTS_HasIPC: a crashed master may
 //                 have left the registration behind; reinitialise() resets LibMTS and registers) — else registers and
 //                 starts the push thread.
-//   push thread   below normal priority, wakes every 1 ms (a high-resolution waitable timer): when the output's
-//                 changes() moved, every table whose version moved goes to LibMTS — table 0 by MTS_SetNoteTunings, table
+//   push thread   below normal priority, wakes every 1 ms while the tables move, every 5 ms after 100 ms without a
+//                 change (VP.13a, review L15; a high-resolution waitable timer, else the stop event's timeout): when
+//                 the output's changes() moved, every table whose version moved goes to LibMTS — table 0 by MTS_SetNoteTunings, table
 //                 k by MTS_SetMultiChannel(true, k) + MTS_SetMultiChannelNoteTunings (an unused one:
 //                 MTS_SetMultiChannel(false, k)), unmapped keys filtered (MTS_FilterNote / ...MultiChannel) when the
 //                 mapping changed; the scale name (setScaleName) when it changed. The audio thread never calls LibMTS

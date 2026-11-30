@@ -129,13 +129,19 @@ MtsEspMaster::Status MtsEspMaster::enable(std::shared_ptr<const engine::MtsOutpu
                           : "Another MTS-ESP master is active (another host or plugin): close it first.";
     return status();
   }
+  // VP.13a (review L15): the push thread's stop event first; without it the thread could not be stopped.
+  stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (stopEvent_ == nullptr) {
+    refusal_ = "MTS-ESP: could not create the push thread's event (error " + std::to_string(GetLastError()) + ")";
+    canReinit_ = false;
+    return status();
+  }
   refusal_.clear();
   canReinit_ = false;
   api_->RegisterMaster(nullptr);
   registered_ = true;
   out_ = std::move(out);
   pushed_.store(0, std::memory_order_release);
-  stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   thread_ = std::thread([this] { run(); });
   return status();
 }
@@ -172,10 +178,20 @@ void MtsEspMaster::run() {  // the push thread
   SetThreadDescription(GetCurrentThread(), L"pqdaw MTS-ESP");
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   if (timer == nullptr) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);  // older Windows: ~1 tick resolution
-  LARGE_INTEGER due;
-  due.QuadPart = -10000;  // 1 ms, then every 1 ms
-  SetWaitableTimer(timer, &due, 1, nullptr, nullptr, FALSE);
-  const HANDLE waits[2] = {static_cast<HANDLE>(stopEvent_), timer};
+  const HANDLE stop = static_cast<HANDLE>(stopEvent_);
+  const HANDLE waits[2] = {stop, timer};
+  // VP.13a (review L15): 1 ms while the tables move (within 100 ms of the last change), 5 ms when nothing changes
+  // (the thread no longer wakes 1000 times a second for nothing); no timer: the stop event's own timeout.
+  auto wait = [&](DWORD ms) -> bool {  // false: stop (or a failed wait: stopping is the safe answer)
+    if (timer != nullptr) {
+      LARGE_INTEGER due;
+      due.QuadPart = -10000LL * ms;
+      if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+        return WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
+    }
+    return WaitForSingleObject(stop, ms) == WAIT_TIMEOUT;
+  };
+  ULONGLONG lastChange = GetTickCount64();
   const Api& api = *api_;
   uint64_t versions[engine::kMtsTables] = {};
   bool used[engine::kMtsTables] = {};
@@ -231,13 +247,16 @@ void MtsEspMaster::run() {  // the push thread
       first = false;
       seenChanges = changes;
       pushed_.store(changes, std::memory_order_release);
+      lastChange = GetTickCount64();
     }
-    if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) break;
+    if (!wait(GetTickCount64() - lastChange < 100 ? 1u : 5u)) break;
   }
   for (uint32_t k = 1; k < engine::kMtsTables; ++k)  // leave the multi-channel system
     if (used[k] && api.SetMultiChannel != nullptr) api.SetMultiChannel(false, static_cast<signed char>(k));
-  CancelWaitableTimer(timer);
-  CloseHandle(timer);
+  if (timer != nullptr) {
+    CancelWaitableTimer(timer);
+    CloseHandle(timer);
+  }
 }
 
 }  // namespace pq::app

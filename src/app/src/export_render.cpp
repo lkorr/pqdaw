@@ -499,6 +499,7 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
       inPass[i]->pass = p;
     }
   }
+  const bool mtsMoved = link->mtsTuningMoved();  // VP.13a (review M13)
   link.reset();  // the second link's compile memory goes now (RB "Risks")
   if (rangeFrames == 0) {  // every track was silent: the range at the export rate
     const TempoMap& tempo = store.current()->timeline->tempoMap;
@@ -518,6 +519,9 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
   ExportReport out;
   out.frames = length;
   out.passes = passes;
+  if (mtsMoved)
+    out.warnings.push_back("MTS-ESP plugins played the live tuning, not the render's moving one (their table is the "
+                           "session's, not the export's)");
   constexpr uint32_t kChunk = 8192;
   for (size_t ji = 0; ji < jobs.size(); ++ji) {
     Job& j = jobs[ji];

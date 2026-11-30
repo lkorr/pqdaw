@@ -175,6 +175,7 @@ enum class StoreEventKind : uint8_t {
   GestureCancel,  // the document went back to the pre-gesture snapshot; `changes` = what the gesture had touched
   Reset,          // a new document was loaded; `changes` is empty (listeners rebuild everything)
   SamplesRelocated,  // T5.8: sample paths changed outside the history (relocateSamples); `changes`: Meta + samples
+  PluginValues,      // VP.13a: a plugin's own values written outside the history (amendPluginValues); `changes`: params
 };
 
 struct StoreEvent {
@@ -243,6 +244,14 @@ public:
   // path back (samples.h). Entries a snapshot does not hold are skipped there. No history entry; listeners hear
   // SamplesRelocated. Snapshots shared between entries stay shared.
   void relocateSamples(std::span<const SampleRef> updated);
+
+  // VP.13a (review M4): values a plugin changed itself (a preset picked in its own editor, a state it loaded), as the
+  // plugin device's params: written into the current document AND into every snapshot of the history (and an open
+  // gesture's) where device `device` plays the same plugin (`patch`) and has that param set — no history entry, and no
+  // undo brings the old values back (they are the plugin's state, which undo never restores; Q?-VP-e). Only params a
+  // snapshot already sets are written (the exposed ones); a snapshot where the edit is refused (a frozen track) is
+  // left as it is. Listeners hear PluginValues (the params changed in the current document).
+  void amendPluginValues(DeviceId device, std::string_view patch, std::span<const DeviceValue> values);
 
   ListenerId subscribe(Listener l);
   void unsubscribe(ListenerId id) noexcept;

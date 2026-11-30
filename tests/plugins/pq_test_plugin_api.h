@@ -23,7 +23,10 @@
 // 30 ms (4) or on demand — sized, painted (5): the child's upper half yellow | magenta, lower half cyan | orange
 // (pq_test_plugin_gl_pattern_rgb in the child's coordinates); swaps counted (pq_test_plugin_gl_frames), GL state not
 // restored by a capture around SwapBuffers counted (pq_test_plugin_gl_state_errors). (7) like (4) over the whole editor.
-// pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.4b: its lifecycle log
+// pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.13a: its state starts with the
+// magic "PQFX"; a state without it (another plugin's) is refused and logged (kPqFxForeignState), a good one logged
+// (kPqFxLoadState); (VST3) param 4 "Peak", read-only: the processor reports its output's block peak as an output
+// parameter change, so the edit controller knows it only through the host. VP.4b: its lifecycle log
 // (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
 // the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
 // its tail. pq_test_crash: crashes in its
@@ -44,6 +47,15 @@ enum PqTestLogKind : uint32_t {
   kPqLogPopupOpen,    // x / y: screen position of the popup
   kPqLogPopupClick,   // x / y: popup client coordinates
   kPqLogMainThread,   // CLAP on_main_thread ran (after request_callback from a note-on)
+  kPqLogActivate,     // VP.13a: activated (CLAP activate / VST3 setActive(true))
+};
+
+// VP.13a: pq_test_synth's test modes ("pq_test_plugin_set_mode", PqTestSetModeFn; a bit set, 0 = none, per file):
+enum PqTestMode : uint32_t {
+  kPqModeLatencyEveryActivate = 1,  // announces its latency in every activation (CLAP latency.changed in activate, as
+                                    // CLAP allows; VST3 restartComponent(kLatencyChanged) in setActive)
+  kPqModeIgnoreTuning = 2,          // CLAP: ignores CLAP_NOTE_EXPRESSION_TUNING (a note-dialect synth that does not
+                                    // follow it)
 };
 
 struct PqTestLogEntry {
@@ -78,6 +90,8 @@ enum PqTestFxLifeKind : uint32_t {
   kPqFxDeactivate,
   kPqFxDestroy,
   kPqFxFirstProcess,  // the first process call after an activation
+  kPqFxLoadState,     // VP.13a: its own state loaded (VST3 setState / CLAP state.load)
+  kPqFxForeignState,  // VP.13a: a state that is not pq_test_fx's was offered (and refused)
 };
 struct PqTestFxLife {
   uint32_t kind = 0;

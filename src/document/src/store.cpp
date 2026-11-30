@@ -242,6 +242,43 @@ void DocumentStore::relocateSamples(std::span<const SampleRef> updated) {
   notify(StoreEventKind::SamplesRelocated, before, current_, cs);
 }
 
+void DocumentStore::amendPluginValues(DeviceId device, std::string_view patch, std::span<const DeviceValue> values) {
+  if (values.empty()) return;
+  std::unordered_map<const Project*, Snapshot> done;
+  ChangeSet now;  // what the current document's amendment touched
+  auto amend = [&](const Snapshot& s, ChangeSet& cs) -> Snapshot {
+    const Device* d = s ? findDevice(*s, device).device : nullptr;
+    if (d == nullptr || d->patch != patch) return s;
+    Batch b{"Plugin Values", {}};
+    for (const DeviceValue& v : values)
+      if (const DeviceValue* cur = d->param(v.name); cur != nullptr && cur->value != v.value)
+        b.commands.push_back(Command{SetDeviceParam{device, v.name, v.value}});
+    if (b.commands.empty()) return s;
+    Result<Snapshot> r = apply(s, Command{std::move(b)}, cs);
+    return r ? std::move(r).value() : s;
+  };
+  auto remap = [&](const Snapshot& s) -> Snapshot {
+    if (!s) return s;
+    if (const auto it = done.find(s.get()); it != done.end()) return it->second;
+    ChangeSet scratch;
+    Snapshot out = amend(s, scratch);
+    done.emplace(s.get(), out);
+    return out;
+  };
+  Snapshot before = current_;
+  current_ = amend(current_, now);
+  done.emplace(before.get(), current_);
+  history_.remap(remap);
+  if (gesture_) {
+    gesture_->base = remap(gesture_->base);
+    gesture_->stepBase = remap(gesture_->stepBase);
+    gesture_->stepResult = remap(gesture_->stepResult);
+  }
+  if (current_ == before) return;
+  now.normalize();
+  notify(StoreEventKind::PluginValues, before, current_, now);
+}
+
 ListenerId DocumentStore::subscribe(Listener l) {
   const ListenerId id = nextListener_++;
   listeners_.push_back({id, std::make_unique<Listener>(std::move(l)), true});

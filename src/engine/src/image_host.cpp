@@ -867,7 +867,8 @@ void ImageHost::specialOps(const g::Schedule& s) {
     } else if (op.kind == g::OpKind::Plugin) {  // VP.4
       PluginInfo pi;
       pi.run = &run_;
-      if (resources_ != nullptr && op.resource < resources_->plugins.size()) pi.slot = resources_->plugins[op.resource];
+      if (resources_ != nullptr && op.resource < resources_->plugins.size())
+        pi.slot = resources_->plugins[op.resource].load(std::memory_order_acquire);
       pi.numOut = op.numOut;
       const auto ins = s.inputs(op);
       for (uint32_t k = 0; k < 4 && k < ins.size(); ++k)

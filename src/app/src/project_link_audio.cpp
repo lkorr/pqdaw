@@ -1093,6 +1093,25 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
   return result;
 }
 
+// VP.13a (review M13): an offline link's plugin pool pumped between render chunks (at most every 50 ms of RENDERED
+// audio, as the live poll per real time; a render's 8192-frame chunks: each): a CLAP's request_callback / timers /
+// restart requests are served during an export or a freeze.
+ProjectLink::OfflinePump::OfflinePump(ProjectLink& l) : link(l) {
+  if (!l.plugins_ || !l.cfg_.offlinePlugins || l.plugins_->size() == 0) return;
+  l.engine_->setOfflineBetween(
+      [](void* self, int64_t next) {
+        ProjectLink& k = *static_cast<ProjectLink*>(self);
+        if (next - k.offlinePumped_ < static_cast<int64_t>(k.engine_->config().sampleRate * 0.05)) return;
+        k.offlinePumped_ = next;
+        k.plugins_->pumpOffline();
+      },
+      &l);
+  set = true;
+}
+ProjectLink::OfflinePump::~OfflinePump() {
+  if (set) link.engine_->setOfflineBetween(nullptr, nullptr);
+}
+
 Result<engine::RenderStats> ProjectLink::renderOffline(Ticks fromTick, uint64_t frames, engine::AudioSink& sink,
                                                         uint32_t blockFrames) {
   return renderOffline(fromTick, frames, sink, blockFrames, nullptr);
@@ -1115,7 +1134,12 @@ Result<engine::RenderStats> ProjectLink::renderOffline(Ticks fromTick, uint64_t 
     return Error{ErrorCode::Overflow, "playback link: transport ring full", {}};
   }
   ++commandsPosted_;
+  const uint64_t mtsWritten = engine_->mtsTables().written();  // VP.13a (review M13)
+  OfflinePump pump(*this);
   auto r = engine_->renderOffline(frames, sink, blockFrames != 0 ? blockFrames : cfg_.blockFrames, 8192, capture);
+  // VP.13a (review M13): an MtsEsp plugin reads the system-wide table — the live master's —, not the render's. When the
+  // render's tables moved (a tuning automated / modulated during it: more writes than the first block's), it is said.
+  if (!mtsDevices_.empty() && engine_->mtsTables().written() - mtsWritten > mtsTableCount_) mtsMoved_ = true;
   engine::TransportCommand stopCmd{engine::TransportCommandKind::Stop, false, 0, 0, 0};
   if (engine_->post(stopCmd)) ++commandsPosted_;
   clips.setStreamFill(nullptr, nullptr);
@@ -1175,6 +1199,7 @@ Result<uint64_t> ProjectLink::settleOffline(Ticks atTick, double minSeconds, dou
   sink.channels = engine_->config().numOut;
   uint64_t done = 0, from = 0;  // `from`: where the last work taken started settling
   // MT.5 (review L3): one switch to the offline pool for the whole settle, not two per 10 ms chunk.
+  OfflinePump pump(*this);  // VP.13a (review M13)
   engine_->beginOffline();
   struct EndOffline {
     engine::Engine& e;

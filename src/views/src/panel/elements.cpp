@@ -1196,6 +1196,7 @@ public:
       std::vector<ui::RadialItem> ring;
       std::vector<std::pair<std::string, double>> at;
       for (size_t k = 0; k < items.size(); ++k) {
+        if (k < info.unavailable.size() && !info.unavailable[k].empty()) continue;  // VP.13a (review L10)
         const std::string_view name = itemName(items[k]);
         ui::RadialItem leaf = ui::RadialItem::leaf(items[k], std::string(name));
         at.emplace_back(items[k], itemPosition(info, k, items.size()));
@@ -1235,6 +1236,10 @@ public:
     for (size_t k = 0; k < items.size(); ++k) {
       ui::MenuItem m = ui::MenuItem::item(items[k], [target, bound, p = itemPosition(info, k, items.size())] { target->setOnce(bound, p, "Panel Menu"); });
       m.checked = k == now;
+      if (k < info.unavailable.size() && !info.unavailable[k].empty()) {  // VP.13a (review L10): greyed, with why
+        m.enabled = false;
+        m.label += " (" + info.unavailable[k] + ")";
+      }
       menu.push_back(std::move(m));
     }
     (void)ui::openContextMenu(*host, e.device, std::move(menu));

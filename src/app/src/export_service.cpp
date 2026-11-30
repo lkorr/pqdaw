@@ -94,6 +94,7 @@ bool ExportService::start(const views::ExportJob& job) {
       end.state = views::ExportStatus::State::Done;
       end.progress = 1.0f;
       for (const ExportedFile& f : rep->files) end.files.push_back(utf8Of(f.path));
+      for (const std::string& w : rep->warnings) end.message += (end.message.empty() ? "" : "; ") + w;  // VP.13a
     }
     {
       std::lock_guard lock(mutex_);

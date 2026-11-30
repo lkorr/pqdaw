@@ -21,6 +21,7 @@
 // Cost: one indirect call per op per block (Block regions), per sub-block (Loop) or per Newton evaluation (solve
 // bodies), never a virtual call; see bench/RESULTS.md (T1.7).
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -55,7 +56,8 @@ struct Resources {
   std::span<VoiceTap* const> voiceTaps;                     // TMM.2
   std::span<TapRing* const> signalTaps;                     // TX.spectrum (signal_tap: analysis taps)
   std::span<const dsp::CurveSlot* const> curves;            // GU.1 (curve: a driven control's curve)
-  std::span<PluginSlot* const> plugins;                     // VP.4 (plugin: by its `slot`; missing: pass-through)
+  // VP.4 (plugin: by its `slot`; missing: pass-through). VP.13a (review L3): atomics, the app's pool writes them.
+  std::span<const std::atomic<PluginSlot*>> plugins;
 };
 
 struct InterpretOptions {

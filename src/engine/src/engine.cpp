@@ -528,7 +528,11 @@ Result<RenderStats> Engine::renderOffline(uint64_t frames, AudioSink& sink, uint
   loop.blockFrames = blockFrames != 0 ? blockFrames : cfg_.blockFrames;
   loop.chunkFrames = chunkFrames;
   loop.startFrame = nextTime_;  // informational: process() keeps its own time base (engine time continues)
-  loop.between = [](void* self, int64_t) { static_cast<Engine*>(self)->collect(); };
+  loop.between = [](void* self, int64_t next) {
+    Engine& e = *static_cast<Engine*>(self);
+    e.collect();
+    if (e.offlineBetween_ != nullptr) e.offlineBetween_(e.offlineBetweenUser_, next);  // VP.13a: the plugin pool's pump
+  };
   loop.user = this;
   CaptureRun run;
   const auto rate = static_cast<uint32_t>(std::lround(cfg_.sampleRate));

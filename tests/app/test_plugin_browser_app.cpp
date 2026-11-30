@@ -310,3 +310,107 @@ TEST_CASE("VP.7 app: Preferences → Plugins over a real scan: pq_test_crash fai
   REQUIRE(w->pluginsShown().failed.size() == 2);
   CHECK(w->pluginsShown().failed[0].path == first);
 }
+
+// VP.13a (review H1, L9): a hot-swap keeps the device id, so the pool's state cache is keyed by (device, plugin). A
+// pq_test_synth (VST3, as an effect) with its note counter at 7 is hot-swapped to the pq_test_fx ROW (VST3, no default
+// preset: the PluginRef is built from the scan, L9), then to an fx preset, and the swaps are undone and redone: the
+// fx's own check never sees the synth's bytes (no foreign setState), and the synth comes back with its own counter.
+TEST_CASE("VP.13a app: hot-swap and its undo / redo keep each plugin's own state") {
+  App a;
+  pqt::TempDir lib("vp13a_hotswap");
+  a.ctx->library().setUserLibrary(lib.str());
+  const doc::PluginRef* synthRef = nullptr;
+  const doc::PluginRef* fxRef = nullptr;
+  for (const doc::PluginRef& r : a.catalog) {
+    if (r.format != "vst3") continue;
+    if (r.name == "pq_test_synth") synthRef = &r;
+    if (r.name == "pq_test_fx") fxRef = &r;
+  }
+  REQUIRE(synthRef != nullptr);
+  REQUIRE(fxRef != nullptr);
+  doc::DocumentStore& st = a.ctx->store();
+  auto add = doc::ops::addPluginDevice(*a.ctx->doc(), st.ids(), a.keys, *synthRef, false, doc::kAppend);
+  REQUIRE(add.ok());
+  REQUIRE(st.dispatch(add->command).ok());
+  a.link->flush();
+  const doc::DeviceId id = add->devices.at(0);
+  plugins::HostedPlugin* h = a.link->pluginPool()->find(id);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  const std::string synthPath = h->descriptor().path;
+  HMODULE keepSynth = LoadLibraryW(pqt::binaryPath(synthPath).wstring().c_str());  // (counter() outlives instances)
+  REQUIRE(keepSynth != nullptr);
+  auto counter = pqt::pluginFn<PqTestCounterFn>(synthPath, "pq_test_plugin_counter");
+  REQUIRE(counter != nullptr);
+  {  // the synth's component state ends with its note-on counter (then the VST3 blob's empty controller part, a u32
+     // length): 7, as 7 note-ons would leave it
+    auto st0 = h->instance()->saveState();
+    REQUIRE(st0.ok());
+    std::vector<uint8_t> blob = *st0;
+    const uint64_t seven = 7;
+    std::memcpy(blob.data() + blob.size() - sizeof(uint32_t) - sizeof seven, &seven, sizeof seven);
+    REQUIRE(h->loadState(blob).ok());
+    REQUIRE(counter() == 7);
+  }
+  const std::string fxPath = pqt::fxPath(plugins::PluginFormat::Vst3);
+  HMODULE keepFx = LoadLibraryW(pqt::binaryPath(fxPath).wstring().c_str());  // its lifecycle log outlives instances
+  REQUIRE(keepFx != nullptr);
+  auto life = pqt::pluginFn<PqTestFxLifeFn>(fxPath, "pq_test_fx_lifecycle");
+  REQUIRE(life != nullptr);
+  auto drainLife = [&] {
+    std::vector<PqTestFxLife> out;
+    PqTestFxLife buf[64];
+    for (uint32_t n; (n = life(buf, 64)) > 0;) out.insert(out.end(), buf, buf + n);
+    return out;
+  };
+  auto count = [](const std::vector<PqTestFxLife>& l, uint32_t kind) {
+    return static_cast<uint32_t>(std::count_if(l.begin(), l.end(), [&](const PqTestFxLife& e) { return e.kind == kind; }));
+  };
+  (void)drainLife();
+  const std::string fxRow = std::string(views::kCatalogScheme) + doc::pluginDevicePatch(fxRef->format, fxRef->uid);
+  // L9: the row without a default preset (before VP.13a: refused, "a plugin device keeps its plugin's description").
+  const Status swapped = views::hotSwapDevice(*a.ctx, id, fxRow);
+  REQUIRE_MESSAGE(swapped.ok(), (swapped.ok() ? std::string() : swapped.error().message));
+  a.link->flush();
+  const doc::Device* now = doc::findDevice(*a.ctx->doc(), id).device;
+  REQUIRE(now != nullptr);
+  REQUIRE(now->plugin != nullptr);
+  CHECK(now->plugin->name == "pq_test_fx");
+  h = a.link->pluginPool()->find(id);
+  REQUIRE(h != nullptr);
+  CHECK(h->descriptor().name == "pq_test_fx");
+  std::vector<PqTestFxLife> l = drainLife();
+  CHECK(count(l, kPqFxCreate) == 1);
+  CHECK(count(l, kPqFxForeignState) == 0);  // H1: the synth's blob never reached the fx
+  CHECK(count(l, kPqFxLoadState) == 0);     // (no fx state of its own yet)
+
+  // An fx preset (with its state) hot-swapped in, then undone / redone three ways.
+  auto saved = views::saveDevicePreset(*a.ctx, id, false);
+  REQUIRE_MESSAGE(saved.ok(), (saved.ok() ? std::string() : saved.error().message));
+  REQUIRE(a.ctx->undo());  // back to the synth
+  a.link->flush();
+  h = a.link->pluginPool()->find(id);
+  REQUIRE(h != nullptr);
+  CHECK(h->descriptor().name == "pq_test_synth");
+  CHECK(counter() == 7);  // its own state, not the fx's
+  CHECK(count(drainLife(), kPqFxForeignState) == 0);
+  const Status preset = views::hotSwapDevice(*a.ctx, id, *saved);  // synth → the fx preset
+  REQUIRE_MESSAGE(preset.ok(), (preset.ok() ? std::string() : preset.error().message));
+  a.link->flush();
+  l = drainLife();
+  CHECK(count(l, kPqFxForeignState) == 0);
+  CHECK(count(l, kPqFxLoadState) >= 1);  // the preset's state, the fx's own
+  REQUIRE(a.ctx->undo());  // synth again
+  a.link->flush();
+  CHECK(counter() == 7);
+  REQUIRE(a.ctx->redo());  // the fx again: its own cached state
+  a.link->flush();
+  l = drainLife();
+  CHECK(count(l, kPqFxForeignState) == 0);
+  CHECK(count(l, kPqFxLoadState) == 1);
+  h = a.link->pluginPool()->find(id);
+  REQUIRE(h != nullptr);
+  CHECK(h->descriptor().name == "pq_test_fx");
+  FreeLibrary(keepFx);
+  FreeLibrary(keepSynth);
+}

@@ -51,6 +51,8 @@ using detail::widen;
 
 namespace {
 
+constexpr int kCacheVersion = 2;  // VP.13a: + noteTuningVerified
+
 std::string lowerExt(const fs::path& p) {
   std::string e = narrow(p.extension().wstring());
   std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -80,6 +82,60 @@ std::string knownFolder(REFKNOWNFOLDERID id) {
   return out;
 }
 
+// VP.13a (review M2): whether a CLAP instrument follows CLAP_NOTE_EXPRESSION_TUNING, by ear. Key 69 is played for 16
+// blocks of 512 frames at 48 kHz, plain and then with a +12 semitone tuning expression at its note-on; the rising zero
+// crossings of the last 12 blocks (the attack left out) must be about twice as many (1.7 … 2.3) the second time. A
+// plugin that ignores the expression (or makes no periodic sound) is left unverified: its default pitch out is MPE.
+uint32_t risingCrossings(PluginInstance& p, bool tuned, int32_t noteId) {
+  constexpr uint32_t kBlock = 512, kBlocks = 16, kSkip = 4;
+  if (!p.activate(48000, kBlock).ok()) return 0;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* out[2] = {l.data(), r.data()};
+  uint32_t n = 0;
+  float last = 0.0f;
+  for (uint32_t b = 0; b < kBlocks; ++b) {
+    PluginEvent ev[2];
+    uint32_t ne = 0;
+    if (b == 0) {
+      ev[ne].kind = PluginEvent::Kind::NoteOn;
+      ev[ne].key = 69;
+      ev[ne].noteId = noteId;
+      ev[ne++].value = 0.8;
+      if (tuned) {
+        ev[ne].kind = PluginEvent::Kind::NoteExpression;
+        ev[ne].expr = NoteExpr::Tuning;
+        ev[ne].key = 69;
+        ev[ne].noteId = noteId;
+        ev[ne++].value = 12.0;
+      }
+    }
+    ProcessBlock pb;
+    pb.frames = kBlock;
+    pb.out = out;
+    pb.outChannels = 2;
+    pb.events = ev;
+    pb.eventCount = ne;
+    (void)p.process(pb);
+    if (b < kSkip) {
+      last = l[kBlock - 1];
+      continue;
+    }
+    for (uint32_t f = 0; f < kBlock; ++f) {
+      if (last <= 0.0f && l[f] > 0.0f) ++n;
+      last = l[f];
+    }
+  }
+  p.deactivate();
+  return n;
+}
+
+bool hearsTuningExpression(PluginInstance& p) {
+  const uint32_t plain = risingCrossings(p, false, 1);
+  if (plain < 16) return false;  // no periodic sound to compare
+  const double ratio = double(risingCrossings(p, true, 2)) / double(plain);
+  return ratio >= 1.7 && ratio <= 2.3;
+}
+
 void describeInstance(PluginDescriptor& d) {
   auto inst = PluginInstance::create(d);
   if (!inst) throw std::runtime_error(inst.error().message);
@@ -99,6 +155,11 @@ void describeInstance(PluginDescriptor& d) {
     d.tail = p.tail();
     p.deactivate();
   }
+  // VP.13a (review M2): a VST3 that offers kTuningTypeID is taken at its word; a CLAP's note dialect only says it can
+  // carry the expression, so it is heard (hearsTuningExpression).
+  d.noteTuningVerified = d.format == PluginFormat::Vst3
+                             ? d.noteExpressionTuning
+                             : d.noteExpressionTuning && d.noteIn > 0 && d.mainOut > 0 && hearsTuningExpression(p);
 }
 
 LONG WINAPI exitOnCrash(EXCEPTION_POINTERS* e) {
@@ -339,7 +400,8 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
 std::vector<ScanEntry> loadCache(const std::string& file) {
   std::vector<ScanEntry> out;
   const json j = json::parse(readFile(fs::path(widen(file))), nullptr, false);
-  if (j.is_discarded() || !j.is_object() || j.value("version", 0) != 1) return out;
+  // VP.13a: version 2 has the CLAP tuning verdict (noteTuningVerified): a version-1 cache is scanned again.
+  if (j.is_discarded() || !j.is_object() || j.value("version", 0) != kCacheVersion) return out;
   const auto it = j.find("entries");
   if (it == j.end() || !it->is_array()) return out;
   for (const json& v : *it) {
@@ -369,7 +431,7 @@ Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries)
     a.push_back({{"path", e.path}, {"size", e.size}, {"mtime", e.mtime}, {"status", statusName(e.status)},
                  {"reason", e.reason}, {"plugins", std::move(plugins)}});
   }
-  const json root = {{"version", 1}, {"entries", std::move(a)}};
+  const json root = {{"version", kCacheVersion}, {"entries", std::move(a)}};
   const fs::path p(widen(file));
   std::error_code ec;
   fs::create_directories(p.parent_path(), ec);

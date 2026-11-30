@@ -47,7 +47,8 @@ Status enterPluginApartment() {
 }  // namespace detail
 
 void HostRequests::wake() noexcept {
-  if (waker_ && !onAudioThread()) waker_(wakerUser_);
+  if (onAudioThread()) return;
+  if (const Wake* w = wake_.load(std::memory_order_acquire); w != nullptr && w->fn != nullptr) w->fn(w->user);
 }
 
 bool parseVst3Uid(const std::string& hex, uint8_t out[16]) noexcept {
@@ -114,8 +115,45 @@ ProcessStatus PluginInstance::process(const ProcessBlock& block) noexcept {  // 
 
 uint64_t PluginInstance::droppedEvents() const noexcept { return PQ_PLUGIN_DISPATCH(droppedEvents()); }
 bool PluginInstance::hasPendingParams() const noexcept { return PQ_PLUGIN_DISPATCH(hasPendingParams()); }  // RT-safe
-Result<std::vector<uint8_t>> PluginInstance::saveState() { return PQ_PLUGIN_DISPATCH(saveState()); }
-Status PluginInstance::loadState(std::span<const uint8_t> blob) { return PQ_PLUGIN_DISPATCH(loadState(blob)); }
+// VP.13a (review H1): every blob names the plugin it is from ("PQPS", u32 length, "<format>:<uid>", the format's own
+// blob): a state never reaches another plugin's setState / state.load, whichever path brought it (an undo's cache, a
+// preset, a project file).
+namespace {
+constexpr uint32_t kStateMagic = 0x53505150;  // "PQPS"
+void putU32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i)));
+}
+uint32_t getU32(std::span<const uint8_t> b, size_t at) {
+  return uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24;
+}
+}  // namespace
+
+std::string stateIdentity(std::span<const uint8_t> blob) {
+  if (blob.size() < 8 || getU32(blob, 0) != kStateMagic) return {};
+  const uint32_t n = getU32(blob, 4);
+  if (n > blob.size() - 8) return {};
+  return std::string(reinterpret_cast<const char*>(blob.data() + 8), n);
+}
+
+Result<std::vector<uint8_t>> PluginInstance::saveState() {
+  auto inner = PQ_PLUGIN_DISPATCH(saveState());
+  if (!inner) return std::move(inner).error();
+  const std::string id = desc_.key();
+  std::vector<uint8_t> blob;
+  blob.reserve(8 + id.size() + inner->size());
+  putU32(blob, kStateMagic);
+  putU32(blob, uint32_t(id.size()));
+  blob.insert(blob.end(), id.begin(), id.end());
+  blob.insert(blob.end(), inner->begin(), inner->end());
+  return blob;
+}
+
+Status PluginInstance::loadState(std::span<const uint8_t> blob) {
+  const std::string id = stateIdentity(blob);
+  if (id.empty()) return Error{ErrorCode::Parse, "not a pqdaw plugin state"};
+  if (id != desc_.key()) return Error{ErrorCode::InvalidArgument, "the state is another plugin's (" + id + ")"};
+  return PQ_PLUGIN_DISPATCH(loadState(blob.subspan(8 + id.size())));
+}
 uint32_t PluginInstance::paramCount() { return PQ_PLUGIN_DISPATCH(paramCount()); }
 Result<ParamInfo> PluginInstance::paramInfo(uint32_t index) { return PQ_PLUGIN_DISPATCH(paramInfo(index)); }
 double PluginInstance::getParam(uint32_t id) { return PQ_PLUGIN_DISPATCH(getParam(id)); }
@@ -139,6 +177,24 @@ EditorSize PluginInstance::setEditorSize(uint32_t w, uint32_t h) { return PQ_PLU
 bool PluginInstance::setEditorScale(double scale) { return PQ_PLUGIN_DISPATCH(setEditorScale(scale)); }
 
 void PluginInstance::describeInto(PluginDescriptor& d) { PQ_PLUGIN_DISPATCH(describeInto(d)); }
+void PluginInstance::rescanBuses() { PQ_PLUGIN_DISPATCH(rescanBuses()); }
+
+void PluginInstance::setControllerParam(uint32_t id, double v) {
+  if (vst3_) vst3_->setControllerParam(id, v);
+}
+void PluginInstance::rebuildParams() {
+  if (clap_) clap_->rebuildParams();
+}
+void PluginInstance::requestStop() noexcept {
+  if (clap_) clap_->requestStop();
+}
+bool PluginInstance::stopPending() const noexcept { return clap_ && clap_->stopPending(); }        // RT-safe
+bool PluginInstance::processingStarted() const noexcept { return clap_ && clap_->processingStarted(); }  // RT-safe
+void PluginInstance::stopOnAudioThread() noexcept {  // RT-safe
+  if (!clap_) return;
+  AudioThreadScope audio;
+  clap_->stopOnAudioThread();
+}
 
 #undef PQ_PLUGIN_DISPATCH
 

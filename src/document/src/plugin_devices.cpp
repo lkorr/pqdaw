@@ -18,7 +18,7 @@ std::string pluginDevicePatch(std::string_view format, std::string_view uid) {
 }
 
 PluginPitchOut defaultPitchOut(const PluginRef& r) noexcept {
-  return r.noteTuning ? PluginPitchOut::Tuning : PluginPitchOut::Mpe;
+  return r.noteTuning && r.noteTuningVerified ? PluginPitchOut::Tuning : PluginPitchOut::Mpe;  // VP.13a (review M2)
 }
 
 PluginPitchOut pluginPitchOut(const Device& d) noexcept {

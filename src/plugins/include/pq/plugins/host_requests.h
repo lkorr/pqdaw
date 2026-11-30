@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
 #include "pq/core/mpsc_queue.h"
 
@@ -25,6 +27,9 @@ inline constexpr uint32_t kGuiClosed = 1u << 7;        // CLAP gui.closed (float
 inline constexpr uint32_t kStateDirty = 1u << 8;       // VST3 IComponentHandler2::setDirty, CLAP state.mark_dirty
 inline constexpr uint32_t kTailChanged = 1u << 9;      // CLAP tail.changed
 inline constexpr uint32_t kNoteNamesChanged = 1u << 10;
+// VP.13a (review M4): CLAP params.rescan with CLAP_PARAM_RESCAN_INFO / _ALL — the param list or ranges changed (the
+// host's id → cookie / range table is rebuilt with the slot suspended); kParamsChanged comes with it.
+inline constexpr uint32_t kParamInfoChanged = 1u << 11;
 }  // namespace request
 
 // Begin / Value / End: a user gesture in the plugin's editor (one undo step per Begin … End, Q?-VP-e). Output: a
@@ -61,6 +66,8 @@ public:
 
   // Main thread.
   uint32_t takeFlags() noexcept { return flags_.exchange(0, std::memory_order_acq_rel); }
+  // VP.13a (review M1): only the flags in `mask` (what a call the host just made raised, e.g. an activate's latency).
+  uint32_t takeFlags(uint32_t mask) noexcept { return flags_.fetch_and(~mask, std::memory_order_acq_rel) & mask; }
   uint32_t peekFlags() const noexcept { return flags_.load(std::memory_order_acquire); }
   bool popEdit(ParamEdit& out) noexcept { return edits_.tryPop(out); }
   uint32_t guiWidth() const noexcept { return uint32_t(guiSize_.load(std::memory_order_relaxed) >> 32); }
@@ -71,12 +78,13 @@ public:
   uint32_t guiResizeSerial() const noexcept { return guiSerial_.load(std::memory_order_acquire); }
 
   // The main loop's wake-up (VP.4: an SDL user event). Called after a raise / push from a thread that is not an
-  // audio thread (an audio-thread raise is seen at the next loop turn instead: waking may lock). Set before any
-  // plugin call; the function must be thread-safe.
+  // audio thread (an audio-thread raise is seen at the next loop turn instead: waking may lock); the function must be
+  // thread-safe. Main thread; any time (VP.13a, review L3: the pair is one immutable record behind an atomic pointer,
+  // so a plugin thread raising meanwhile reads either the old pair or the new one; records live as long as this).
   using Waker = void (*)(void* user) noexcept;
-  void setWaker(Waker w, void* user) noexcept {
-    wakerUser_ = user;
-    waker_ = w;
+  void setWaker(Waker w, void* user) {
+    wakes_.push_back(std::make_unique<const Wake>(Wake{w, user}));
+    wake_.store(wakes_.back().get(), std::memory_order_release);
   }
 
 private:
@@ -87,8 +95,12 @@ private:
   std::atomic<uint32_t> guiSerial_{0};
   std::atomic<uint64_t> dropped_{0};
   MpscQueue<ParamEdit> edits_;
-  Waker waker_ = nullptr;
-  void* wakerUser_ = nullptr;
+  struct Wake {
+    Waker fn = nullptr;
+    void* user = nullptr;
+  };
+  std::atomic<const Wake*> wake_{nullptr};
+  std::vector<std::unique_ptr<const Wake>> wakes_;  // main thread (setWaker)
 };
 
 // True on a thread inside PluginInstance::process (CLAP thread_check.is_audio_thread). RT-safe.

@@ -789,6 +789,8 @@ private:
         i.label = "Pitch out";
         i.curve = linearOver(1.0, 4.0, 1.0);
         i.choices = {"MPE", "Tuning", "Raw", "MTS-ESP"};  // VP.11: MTS-ESP
+        // VP.13a (review L10): Tuning is offered only to a plugin that takes a tuning expression (checkPluginPitchOut).
+        if (!(d->plugin && d->plugin->noteTuning)) i.unavailable = {"", "no tuning expression", "", ""};
         i.steps = 4;
       } else if (const doc::NoteParamSpec* ns = noteSetting(*d, b.name)) {  // AP.6: a note device's declared setting
         r.how = How::Const;

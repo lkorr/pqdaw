@@ -24,6 +24,7 @@
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/tuning_table.h"
 #include "pq/engine/interpreter.h"
+#include "pq/engine/mts_tables.h"
 #include "pq/engine/note_events.h"
 #include "pq/engine/tuning_signal.h"
 #include "pq/engine/voices.h"
@@ -222,6 +223,47 @@ void benchVoices(pq::bench::Context& ctx, const char* text, bool sweep) {
   ctx.measure(run, 8, "ns/voice-block(64 frames)");
 }
 
+// VP.13a (review M12): the engine's MTS-ESP tables with 16 tables of 128 Degree keys whose generator moves every block
+// (the worst case: every key recomputed and written each block) — the cost on the serial block preamble.
+void benchMtsTables(pq::bench::Context& ctx) {
+  pq::tuning::MosParams mp;
+  mp.n = 7;
+  mp.period = 1200.0;
+  mp.periodsPerEquave = 1;
+  mp.generator = 700.0;
+  auto mos = pq::tuning::Mos::make(mp);
+  auto t = pq::tuning::Tuning::make(mos.value(), 261.626);
+  auto table = pq::engine::makeTuningTable(t.value());
+  const pq::dsp::TuningTableView& v = table->view();
+  auto out = std::make_shared<pq::engine::MtsOutput>();
+  pq::engine::MtsTables m(out);
+  auto img = std::make_unique<pq::engine::MtsTableImage>();
+  for (uint32_t k = 0; k < pq::engine::kMtsTables; ++k) {
+    pq::engine::MtsTableDesc d;
+    d.table = k;
+    d.view = &v;
+    d.generator = 0;
+    d.period = 1;
+    d.stretch = 2;
+    d.reference = 3;
+    for (int key = 0; key < 128; ++key) {
+      d.keys[key].hz = 261.626 * std::exp2((key - 60) / 7.0);  // (any mapped Hz: the moved pitch is computed)
+      d.keys[key].follow = pq::engine::MtsFollow::Degree;
+      d.keys[key].degree = key - 60 + static_cast<int>(k);
+    }
+    img->tables.push_back(d);
+  }
+  m.publish(std::move(img));
+  std::vector<float> params = {v.generatorF, v.periodF, v.stretchF, v.referenceF};
+  uint32_t block = 0;
+  auto run = [&] {
+    params[0] = v.generatorF + 0.001f * static_cast<float>(1 + (block++ & 1023));  // a new generator every block
+    m.process(params);
+  };
+  run();
+  ctx.measure(run, 1, "ns/block (16 moving tables)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -244,5 +286,6 @@ int main(int argc, char** argv) {
   runner.add("voices/static voice.hz (no tuning node)", [](pq::bench::Context& c) { benchVoices(c, kPlain, false); });
   runner.add("voices/tuning node, param generator", [](pq::bench::Context& c) { benchVoices(c, kTunedStatic, false); });
   runner.add("voices/tuning node, audio-rate generator", [](pq::bench::Context& c) { benchVoices(c, kTuned, true); });
+  runner.add("mts/16 moving tables", [](pq::bench::Context& c) { benchMtsTables(c); });  // VP.13a (review M12)
   return runner.main(argc, argv);
 }
