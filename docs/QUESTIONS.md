@@ -3861,3 +3861,8 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   key 78 with ~−1100 ¢ of offset), which breaks the keyed roll's meaning and the clamp range; drum maps are better served
   by converting with the map the drum plugin expects. Documented in VP.md D1 ("What lossless covers") and ARCHITECTURE
   "Pitch out". Reversible: `keysOf` in clip_mode.cpp.
+
+## Q?-SW-a · 2026-11-30 · SW.A · Should S-resize of a block be undoable? (SW-A-25)
+- Context: stretching a group panel's edge is an undo step; resizing a block with S is not (it is view state).
+- Options: (a) make S-resize a document edit with undo, like the panel edge; (b) keep it view state.
+- Choice: nothing built while the user is away (a document-model question); asking the user.
