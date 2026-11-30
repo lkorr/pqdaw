@@ -227,7 +227,8 @@ const clap_plugin_gui_t kGui{
       *floating = false;
       return true;
     },
-    [](const clap_plugin_t*, const char* api, bool floating) -> bool {
+    [](const clap_plugin_t*, const char* api, bool floating) -> bool {  // create
+      pqtest::useEditorStack();  // VP.6b
       return !floating && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
     },
     [](const clap_plugin_t* p) {
@@ -286,6 +287,7 @@ const clap_plugin_t* create(const clap_host_t* host) {
   s->plugin.desc = &kDesc;
   s->plugin.plugin_data = s;
   s->plugin.init = [](const clap_plugin_t* p) -> bool {
+    if (!pqtest::onOleSta()) return false;  // VP.6b
     Synth& x = *self(p);
     x.hostLatency = static_cast<const clap_host_latency_t*>(x.host->get_extension(x.host, CLAP_EXT_LATENCY));
     return true;

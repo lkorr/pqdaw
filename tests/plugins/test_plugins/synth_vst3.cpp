@@ -59,6 +59,7 @@ public:
   static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new SynthVst3()); }
 
   tresult PLUGIN_API initialize(FUnknown* context) override {
+    if (!pqtest::onOleSta()) return kResultFalse;  // VP.6b
     if (SingleComponentEffect::initialize(context) != kResultOk) return kResultFalse;
     addEventInput(STR16("Notes"), 16);
     addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
@@ -202,7 +203,9 @@ public:
   }
 
   IPlugView* PLUGIN_API createView(FIDString name) override {
-    return std::strcmp(name, ViewType::kEditor) == 0 ? new SynthView() : nullptr;
+    if (std::strcmp(name, ViewType::kEditor) != 0) return nullptr;
+    pqtest::useEditorStack();  // VP.6b
+    return new SynthView();
   }
 
   // INoteExpressionController: tuning on every channel.

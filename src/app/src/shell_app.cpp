@@ -448,6 +448,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       ec.setWindowOnly = [](const std::string& key, bool on) {
         if (Status s = plugins::setWindowEditor("", key, on); !s) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
       };
+      // VP.6b: the status line for a node editor that never drew (it opens in a Window).
+      ec.status = [raw](const std::string& m) { raw->ctx_->setStatus(m); };
       app->editors_ = std::make_unique<EditorHost>(app->ctx_->store(), *app->link_->pluginPool(), std::move(ec));
       app->ctx_->setPluginEditors(app->editors_.get());
     }

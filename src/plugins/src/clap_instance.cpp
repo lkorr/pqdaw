@@ -35,6 +35,7 @@ std::mutex gClapMutex;
 std::map<std::string, ClapModule> gClapModules;
 
 Result<ClapModule*> acquireModule(const std::string& path) {
+  if (Status ole = detail::enterPluginApartment(); !ole) return std::move(ole).error();
   std::lock_guard lock(gClapMutex);
   ClapModule& m = gClapModules[path];
   if (m.refs == 0) {

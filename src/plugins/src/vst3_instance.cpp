@@ -11,6 +11,7 @@
 #include "call_guard.h"
 #include "pq/core/mpsc_queue.h"
 #include "pq/core/rt_scope.h"
+#include "win_util.h"
 
 #include "base/source/fobject.h"
 #include "pluginterfaces/base/funknownimpl.h"
@@ -45,6 +46,7 @@ HostApplication* gHostApp = nullptr;
 std::map<std::string, std::weak_ptr<VST3::Hosting::Module>> gModules;
 
 Result<VST3::Hosting::Module::Ptr> loadModule(const std::string& path) {
+  if (Status ole = detail::enterPluginApartment(); !ole) return std::move(ole).error();
   std::lock_guard lock(gModulesMutex);
   if (!gHostApp) {
     gHostApp = new HostApplication();  // lives for the process: plugins may keep their host context
@@ -268,6 +270,7 @@ struct Vst3Instance::Impl {
   ComponentHandlerImpl handler;
   PlugFrameImpl frame;
   IPtr<IPlugView> view;
+  int8_t hasEditor = -1;  // VP.6b: asked once (createView builds the whole editor in some plugins); -1 not yet
 
   // Buses (counts from getBusInfo).
   struct Bus {
@@ -698,10 +701,13 @@ uint32_t Vst3Instance::tail() {
 }
 
 bool Vst3Instance::hasEditor() {
-  if (impl_->view) return true;
-  if (!impl_->controller) return false;
-  IPtr<IPlugView> v = owned(impl_->controller->createView(ViewType::kEditor));
-  return v && v->isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue;
+  Impl& m = *impl_;
+  if (m.view) return true;
+  if (m.hasEditor < 0) {
+    IPtr<IPlugView> v = m.controller ? owned(m.controller->createView(ViewType::kEditor)) : nullptr;
+    m.hasEditor = v && v->isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue ? 1 : 0;
+  }
+  return m.hasEditor == 1;
 }
 
 Status Vst3Instance::openEditor(void* parent) {

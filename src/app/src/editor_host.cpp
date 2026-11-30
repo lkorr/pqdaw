@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -157,6 +158,36 @@ ui::Cursor cursorOf(HCURSOR h) noexcept {
   return ui::Cursor::Arrow;
 }
 
+// VP.6b: a captured frame that is one flat colour (a 24 x 24 grid of samples within 2 per channel): an editor that
+// drew nothing into the host (OpenGL: black), nothing yet, or a flat picture.
+bool flatFrame(const CapturedFrame& f) noexcept {
+  if (f.width == 0 || f.height == 0 || f.rgba.size() < size_t(f.pitch) * f.height) return true;
+  const uint8_t* first = f.rgba.data();
+  for (uint32_t gy = 0; gy < 24; ++gy)
+    for (uint32_t gx = 0; gx < 24; ++gx) {
+      const uint32_t x = (2 * gx + 1) * f.width / 48, y = (2 * gy + 1) * f.height / 48;
+      const uint8_t* p = f.rgba.data() + size_t(y) * f.pitch + size_t(x) * 4;
+      for (int c = 0; c < 3; ++c)
+        if (std::abs(int(p[c]) - int(first[c])) > 2) return false;
+    }
+  return true;
+}
+
+// VP.6b: a descendant window with a pixel format set: an OpenGL surface (WGL), whose drawing never reaches a hidden
+// host (measured: layered, cloaked or plain under other windows, WGC and PrintWindow alike).
+bool hasOpenGlChild(HWND root) noexcept {
+  bool found = false;
+  EnumChildWindows(root, [](HWND c, LPARAM p) -> BOOL {
+    HDC dc = GetDC(c);
+    if (dc == nullptr) return TRUE;
+    const bool gl = GetPixelFormat(dc) != 0;
+    ReleaseDC(c, dc);
+    if (gl) *reinterpret_cast<bool*>(p) = true;
+    return gl ? FALSE : TRUE;
+  }, reinterpret_cast<LPARAM>(&found));
+  return found;
+}
+
 }  // namespace
 
 struct EditorHost::Entry {
@@ -172,6 +203,10 @@ struct EditorHost::Entry {
   bool scaleSupported = true, resizable = false, internalSize = false;
   uint32_t resizeSerial = 0;
   POINT home{0, 0};              // the host window's place off the desktop
+  double probeSince = 0.0;       // VP.6b: the capture of an editor not drawn yet started (0: no probe running)
+  double glCheckUntil = 0.0;     // OpenGL children looked for until then (from the first capture, probeSeconds)
+  double lastGlCheck = 0.0;
+  bool drawn = false;            // a frame not one flat colour (or kLiveFrames frames) came from the editor
   // node
   bool shown = false, placed = false;
   ui::Rect placement{};
@@ -515,6 +550,20 @@ void EditorHost::pump() {
   if (modesDirty_) applyModes();
   const double now = nowSeconds();
   for (auto& [id, ep] : entries_) {
+    // VP.6b: a node editor whose capture showed nothing drawn for probeSeconds: a Window.
+    if (ep->mode == doc::PluginEditorMode::Node && ep->hwnd != nullptr && !ep->drawn && ep->probeSince > 0.0 &&
+        now - ep->probeSince >= cfg_.probeSeconds) {
+      if (ep->capture && ep->capture->arrived() >= kLiveFrames) {  // flat, but redrawn: a live editor (its next frame shows)
+        ep->drawn = true;
+        ep->probeSince = 0.0;
+      } else {
+        probeFailed(id, *ep, false);
+      }
+    }
+    if (ep->mode == doc::PluginEditorMode::Node && ep->hwnd != nullptr && now < ep->glCheckUntil && now - ep->lastGlCheck >= 0.1) {
+      ep->lastGlCheck = now;
+      if (hasOpenGlChild(ep->hwnd)) probeFailed(id, *ep, true);
+    }
     Entry& e = *ep;
     if (e.inst == nullptr || e.hwnd == nullptr) continue;
     // The editor's resize requests (VST3 resizeView, CLAP request_resize): its window and node follow.
@@ -547,7 +596,8 @@ void EditorHost::pump() {
 
 bool EditorHost::wantsTick() const noexcept {
   for (const auto& [id, e] : entries_)
-    if (e->followed || (e->capture && e->capture->printing() && e->shown)) return true;
+    if (e->followed || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
+        (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil)) return true;
   return false;
 }
 
@@ -586,11 +636,38 @@ void EditorHost::startCapture(Entry& e) {
     return;
   }
   e.capture = std::move(*c);
+  if (!e.drawn) e.probeSince = nowSeconds();  // VP.6b: it must show a picture within probeSeconds (shown time only)
+  if (e.glCheckUntil == 0.0) e.glCheckUntil = nowSeconds() + cfg_.probeSeconds;
   e.arrived->store(true);  // the first frame: whatever the window shows now
   if (cfg_.wake) cfg_.wake();
 }
 
-void EditorHost::stopCapture(Entry& e) { e.capture.reset(); }
+void EditorHost::stopCapture(Entry& e) {
+  e.capture.reset();
+  e.probeSince = 0.0;
+}
+
+void EditorHost::probeFailed(uint32_t device, Entry& e, bool openGl) {
+  ++stats_.probesFailed;
+  if (openGl) ++stats_.openGlFound;
+  close(device, e);
+  e.glCheckUntil = -1.0;  // (no more checks: the entry is replaced by its Window)
+  // Nothing of the editor reached the hidden host: this plugin opens in a Window from now on (its flag; the user can
+  // clear it in the Editor menu).
+  const std::string k = keyOf(doc::DeviceId{device});
+  if (!k.empty() && cfg_.setWindowOnly) cfg_.setWindowOnly(k, true);
+  if (cfg_.status) {
+    std::string name = "The plugin";
+    if (const doc::Snapshot& s = store_.current())
+      if (const doc::Device* d = doc::findDevice(*s, doc::DeviceId{device}).device)
+        name = !d->name.empty() ? d->name : d->plugin ? d->plugin->name : name;
+    cfg_.status(name + (openGl ? " draws with OpenGL, which a node cannot show" : " draws nothing inside a node") +
+                ": its editor opens in a window");
+  }
+  store_.view().pluginEditors[device].mode = doc::PluginEditorMode::Window;
+  modesDirty_ = true;
+  if (cfg_.wake) cfg_.wake();
+}
 
 void EditorHost::dropTexture(Entry& e) {
   if (e.tex != 0 && e.pool && e.pool->attached()) e.pool->destroy(e.tex);
@@ -628,7 +705,8 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
   }
   if (e.capture && e.capture->pending() && pool.attached()) {
     uint8_t luid[8];
-    const bool gpu = cfg_.gpuPath && !e.capture->printing() && pool.adapterLuid(luid) && device_ && device_->onAdapter(luid);
+    // VP.6b: until the editor showed a picture its frames are looked at on the CPU (one readback each while probing).
+    const bool gpu = e.drawn && cfg_.gpuPath && !e.capture->printing() && pool.adapterLuid(luid) && device_ && device_->onAdapter(luid);
     CapturedFrame f;
     for (int attempt = 0; attempt < 3; ++attempt) {  // (a new shared texture: imported, then written)
       if (!e.capture->into(gpu ? EditorCapture::Path::Gpu : EditorCapture::Path::Cpu, f)) {
@@ -661,6 +739,13 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
         (void)pool.sharedWritten(e.tex);
         ++stats_.gpuFrames;
       } else {
+        if (!e.drawn) {
+          ++stats_.probeFrames;
+          // A flat frame is not shown (the face keeps saying "Opening editor…") unless the editor keeps sending them.
+          if (flatFrame(f) && e.capture->arrived() < kLiveFrames) break;
+          e.drawn = true;
+          e.probeSince = 0.0;
+        }
         if (e.tex == 0 || e.texShared || e.texW != f.width || e.texH != f.height) {
           dropTexture(e);
           auto t = pool.create(f.width, f.height, ui::TextureFilter::Linear);
@@ -927,6 +1012,11 @@ void* EditorHost::hostWindow(doc::DeviceId d) const {
 bool EditorHost::capturing(doc::DeviceId d) const {
   const auto it = entries_.find(d.value);
   return it != entries_.end() && it->second->capture != nullptr;
+}
+
+bool EditorHost::drawn(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() && it->second->drawn;
 }
 
 float EditorHost::editorScale(doc::DeviceId d) const {

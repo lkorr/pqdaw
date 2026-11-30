@@ -12,5 +12,10 @@ pq_add_module(pq_plugins
     src/pitch_out.cpp  # VP.5: notes → MPE / tuning expressions / raw keys
   DEPS pq_core pq_engine pq_tuning
   PRIVATE_DEPS pq_vst3sdk pq_clap nlohmann_json::nlohmann_json ole32 shell32)
+# VP.6b: every executable that hosts plugins (pqdaw, the scanner child, the test executables) reserves 8 MB for its
+# threads' stacks (the main thread's: plugins are created there). Lucid's createView needs more than 2 MB (measured:
+# a stack overflow at 1 and 2 MB, fine at 4); hosts commonly give plugins several MB. A reservation: memory is committed
+# only as a stack grows.
+target_link_options(pq_plugins INTERFACE /STACK:8388608)
 # The SDK headers are third-party: no /W4 /WX for them.
 target_compile_options(pq_plugins PRIVATE /external:W0)

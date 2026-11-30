@@ -45,7 +45,6 @@ struct PluginDescriptor {
   uint32_t sidechainIn = 0; // channels of the first non-main audio input
   uint32_t noteIn = 0;      // note / event input ports
   bool hasEditor = false;
-  bool editorResizable = false;
   bool noteExpressionTuning = false;  // VST3 kTuningTypeID offered / CLAP note dialect (tuning expression)
   // VP.6: the user's "always in a window" flag (an editor that misbehaves projected into its node): not scanned, set
   // through setWindowEditor and kept when the file is scanned again.

@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -67,8 +69,9 @@ struct EditorApp {
   doc::TrackId track;
   doc::DeviceId dev;
 
-  explicit EditorApp(PluginFormat f) : EditorApp(pqt::synthPath(f)) {}
-  explicit EditorApp(std::string pluginPath) : path(std::move(pluginPath)) {
+  using Tweak = std::function<void(app::EditorHost::Config&)>;
+  explicit EditorApp(PluginFormat f, const Tweak& tweak = {}) : EditorApp(pqt::synthPath(f), tweak) {}
+  explicit EditorApp(std::string pluginPath, const Tweak& tweak = {}) : path(std::move(pluginPath)) {
     app::LinkConfig c;
     c.compileThread = false;
     c.sleepAfterMs = 0.0f;
@@ -102,6 +105,7 @@ struct EditorApp {
     ec.toScreen = [o](ui::Vec2 p) { return ui::Vec2{o.x + p.x, o.y + p.y}; };
     ec.pressFollow = false;
     ec.printWindow = std::getenv("PQ_EDITOR_PRINT") != nullptr;  // the live check: the PrintWindow fallback
+    if (tweak) tweak(ec);
     host = std::make_unique<app::EditorHost>(st, *link->pluginPool(), std::move(ec));
     ctx->setPluginEditors(host.get());
 
@@ -269,7 +273,6 @@ TEST_CASE("VP.6 editors: a node editor is captured, drawn at zoom 0.5 / 1 / 2.3,
     REQUIRE(a.waitPicture(0));
     checkPattern(a, 400.0f, 300.0f);
     const bool interop = a.d.resources().images != nullptr && a.d.resources().images->sharedSupported();
-    if (interop) CHECK(a.host->stats().gpuFrames > 0);  // zero CPU copies on this machine's GPU
     a.zoomTo(0.5);
     checkPattern(a, 400.0f, 300.0f);
 
@@ -284,6 +287,8 @@ TEST_CASE("VP.6 editors: a node editor is captured, drawn at zoom 0.5 / 1 / 2.3,
     CHECK(a.node().editorH == doctest::Approx(350.0f));
     REQUIRE(a.waitPicture(taken));
     checkPattern(a, 500.0f, 350.0f);
+    // (VP.6b: the first frame was looked at on the CPU (the probe); every later one is copied on the GPU)
+    if (interop) CHECK(a.host->stats().gpuFrames > 0);
     // ... and the node's corner resizes the editor (by real dispatch: a drag of the grip).
     {
       const views::project_patch::Node& n = a.node();
@@ -456,6 +461,97 @@ TEST_CASE("VP.6 editors: Window mode — an owned top-level window at its saved 
   CHECK(a.ctx->store().view().pluginEditors.at(a.dev.value).placed);  // its place kept for the next time
 }
 
+// VP.6b (Q339): OpenGL editors (MeldaProduction, Addictive Drums 2, Squash, Poly Flanger, LHI st1b / st4b) send nothing
+// to a hidden host — layered, cloaked or plain on the screen alike (measured, REVIEW). Until a node editor shows it
+// draws (a frame not one flat colour, or kLiveFrames frames arriving: a meter drawing a flat picture) its frames are
+// looked at on the CPU and not shown; probeSeconds without that → a Window, the plugin's "always in a window" flag and
+// a status message; so does an editor with an OpenGL child (a pixel format set; Pigments draws its frame with GDI, the
+// rest with OpenGL). The test synth draws (0), draws nothing (2), draws one flat colour over and over (3), or draws
+// with an OpenGL child over half of it (4).
+TEST_CASE("VP.6b editors: a node editor that draws nothing opens in a Window; a flat but live one stays") {
+  for (PluginFormat f : {PluginFormat::Clap, PluginFormat::Vst3}) {
+    const char* fmt = f == PluginFormat::Vst3 ? "vst3" : "clap";
+    CAPTURE(fmt);
+    std::map<std::string, bool> windowOnly;
+    std::vector<std::string> status;
+    const auto tweak = [&](app::EditorHost::Config& c) {
+      c.probeSeconds = 0.5;
+      c.windowOnly = [&](const std::string& k) { return windowOnly[k]; };
+      c.setWindowOnly = [&](const std::string& k, bool on) { windowOnly[k] = on; };
+      c.status = [&](const std::string& m) { status.push_back(m); };
+    };
+    const auto settle = [](EditorApp& a, double seconds) {
+      const auto t0 = std::chrono::steady_clock::now();
+      while (std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(seconds)) {
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    };
+    const uint32_t windowsBefore = app::EditorHost::liveWindows();
+    for (uint32_t mode : {0u, 3u, 2u, 4u}) {
+      CAPTURE(mode);
+      windowOnly.clear();
+      status.clear();
+      EditorApp a(f, tweak);
+      auto draw = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_editor_draw");
+      REQUIRE(draw != nullptr);
+      draw(mode);
+      // (a Window placed off the virtual desktop: nothing shows on the user's screen)
+      doc::PluginEditorView v;
+      v.placed = true;
+      v.x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 3000;
+      v.y = GetSystemMetrics(SM_YVIRTUALSCREEN) + 100;
+      a.ctx->store().view().pluginEditors[a.dev.value] = v;
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.zoomTo(1.0);
+      const std::string key = std::string(fmt) + ":" + pqt::describeOne(a.path).uid;
+      if (mode == 0) {  // draws: shown from its first frame (looked at on the CPU once), the GPU path after
+        REQUIRE(a.waitPicture(0));
+        CHECK(a.host->drawn(a.dev));
+        CHECK(a.host->stats().probeFrames == 1);
+        settle(a, 0.7);
+        CHECK(a.host->stats().probesFailed == 0);
+        CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
+      } else if (mode == 3) {  // flat, but redrawn all the time: drawn, it stays in its node
+        settle(a, 0.9);
+        CHECK(a.host->drawn(a.dev));
+        CHECK(a.host->stats().probesFailed == 0);
+        CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
+        CHECK_FALSE(windowOnly[key]);
+      } else {  // nothing (2) / an OpenGL child (4): a Window with the flag and a message
+        if (mode == 2) {  // nothing shown while probing
+          settle(a, 0.2);
+          CHECK_FALSE(a.host->drawn(a.dev));
+          CHECK(a.host->stats().framesTaken == 0);
+          CHECK(a.host->nodeSize(a.dev).has_value());
+        }
+        settle(a, 0.6);
+        CHECK(a.host->stats().openGlFound == (mode == 4 ? 1u : 0u));
+        CHECK(a.host->stats().probesFailed == 1);
+        CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
+        HWND w = static_cast<HWND>(a.host->hostWindow(a.dev));
+        REQUIRE(w != nullptr);
+        CHECK((GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION) != 0);
+        CHECK(GetParent(a.editorHwnd()) == w);
+        CHECK(windowOnly[key]);
+        REQUIRE(status.size() == 1);
+        CHECK(status[0].find("opens in a window") != std::string::npos);
+        CHECK((status[0].find("OpenGL") != std::string::npos) == (mode == 4));
+        // The flag holds: In Node opens a Window.
+        a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+        a.frames(2);
+        a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+        CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
+      }
+      a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+      a.frames(2);
+      draw(0);
+    }
+    CHECK(app::EditorHost::liveWindows() == windowsBefore);
+  }
+}
+
 // Cost (recorded in PROGRESS / REVIEW): an 800 × 600 editor redrawn every frame — the CPU time of taking a captured
 // frame onto the GPU (EditorCapture::into + the renderer's queueing; the copy and the mips run on the GPU) on the GPU
 // path and on the CPU readback path — and a static editor: no frames arrive, nothing is taken, nothing uploaded.
@@ -499,10 +595,20 @@ TEST_CASE("VP.6 editors: capture cost of an 800 x 600 editor; a static editor co
   CHECK(a.host->stats().framesTaken - taken <= 1);
 }
 
-// The live check with the machine's own plugins (not in any tier: PQ_REAL_PLUGINS="<file>;<file>…", pictures into
-// PQ_REAL_DUMP/<name>.png): each opened as a node editor in this test process — opened, its size, frames captured,
-// how much of the picture is not black, whether a click into it makes it take the mouse capture (an editor that then
-// reads real mouse input: the press-follow serves it) or opens windows.
+
+// The live check with the machine's own plugins (VP.6, VP.6b; not in any tier: PQ_REAL_PLUGINS="<file>;<file>…",
+// pictures into PQ_REAL_DUMP/<name>.png). Each file: described and inserted in this process (a crash here is a host
+// bug to find), an instrument played (a note on key 60 for 0.5 s on the calling thread, the output's peak), its editor
+// as a node — the placement that drew, how much of it is lit, a click in the middle, a drag from 40 % to 60 % width, a
+// right-click (a popup or menu: counted, then closed), a zoom to 1.5 (the editor's scale) — and as a Window. One line
+// per plugin.
+namespace {
+VOID CALLBACK closeMenus(HWND, UINT, UINT_PTR id, DWORD) {
+  KillTimer(nullptr, id);
+  EndMenu();  // a context menu's modal loop (TrackPopupMenu) started by the right-click
+}
+}  // namespace
+
 TEST_CASE("VP.6 editors: live check with installed plugins (PQ_REAL_PLUGINS)" * doctest::skip(std::getenv("PQ_REAL_PLUGINS") == nullptr)) {
   std::string list = std::getenv("PQ_REAL_PLUGINS");
   const char* dump = std::getenv("PQ_REAL_DUMP");
@@ -513,62 +619,149 @@ TEST_CASE("VP.6 editors: live check with installed plugins (PQ_REAL_PLUGINS)" * 
     at = end + 1;
     if (file.empty()) continue;
     CAPTURE(file);
-    if (pqt::describeOne(file).uid.empty()) {
+    const plugins::PluginDescriptor desc = pqt::describeOne(file);
+    if (desc.uid.empty()) {
       MESSAGE(file << ": not described (not loadable here)");
       continue;
     }
-    std::fputs("live: described\n", stderr);
-    EditorApp a(file);
-    std::fputs("live: device added\n", stderr);
-    const std::string name = pqt::describeOne(file).name;
+    std::vector<std::string> status;
+    EditorApp a(file, [&](app::EditorHost::Config& c) { c.status = [&](const std::string& m) { status.push_back(m); }; });
+    const std::string name = desc.name;
+    std::string line = name + ":";
+    // ---- notes (an instrument): key 60 for 0.5 s, the peak of its output ----
+    if (desc.category == plugins::PluginCategory::Instrument) {
+      std::vector<float> l(64), r(64);
+      float* out[2] = {l.data(), r.data()};
+      float peak = 0.0f;
+      plugins::ProcessStatus st = plugins::ProcessStatus::Ok;
+      for (int b = 0; b < 750; ++b) {  // 1 s at 48 kHz / 64 (within any engine block)
+        plugins::PluginEvent ev;
+        ev.key = 60;
+        ev.value = 0.8;
+        ev.kind = b == 0 ? plugins::PluginEvent::Kind::NoteOn : plugins::PluginEvent::Kind::NoteOff;
+        plugins::ProcessBlock blk;
+        blk.frames = 64;
+        blk.out = out;
+        blk.outChannels = 2;
+        blk.events = &ev;
+        blk.eventCount = (b == 0 || b == 375) ? 1 : 0;
+        blk.transport.playing = true;
+        blk.transport.tempo = 120.0;
+        const plugins::ProcessStatus got = a.inst().process(blk);
+        if (got != plugins::ProcessStatus::Ok) st = got;
+        for (float s : l) peak = std::max(peak, std::fabs(s));
+        if (b % 64 == 0) a.frames(1);  // plugins that load samples on their main thread
+      }
+      char buf[64];
+      std::snprintf(buf, sizeof buf, " note peak %.3f%s", peak, st == plugins::ProcessStatus::Ok ? "" : " (a block not Ok)");
+      line += buf;
+    }
     if (!a.host->hasEditor(a.dev)) {
-      MESSAGE(name << ": no editor");
+      MESSAGE(line << ", no editor");
       continue;
     }
-    std::fputs("live: opening the editor\n", stderr);
+    std::fprintf(stderr, "live: %s: node\n", name.c_str());  // (where a plugin hangs)
+    // ---- node ----
     a.host->setMode(a.dev, doc::PluginEditorMode::Node);
-    std::fputs("live: opened\n", stderr);
     a.frames(3);
-    const auto size = a.host->nodeSize(a.dev);
-    if (!size) {
-      MESSAGE(name << ": the editor did not open");
+    if (!a.host->nodeSize(a.dev)) {
+      MESSAGE(line << ", the node editor did not open");
       continue;
     }
+    std::fprintf(stderr, "live: %s: zoom\n", name.c_str());  // (where a plugin hangs)
     a.zoomTo(0.75);
-    const bool pic = a.waitPicture(0);
-    for (int i = 0; i < 150; ++i) {  // 3 s: editors that draw late (GPU, async loading)
-      a.frames(1);
+    for (int i = 0; i < 400 && !a.host->drawn(a.dev) && a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node; ++i) {
+      a.frames(1);  // ≤ 8 s: the probe tries every placement
       (void)a.d.render();
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    auto img = a.d.render();
-    REQUIRE(img.ok());
-    uint32_t lit = 0, total = 0;
-    for (float y = 0.05f; y < 1.0f; y += 0.05f)
-      for (float x = 0.05f; x < 1.0f; x += 0.05f) {
-        ++total;
-        if (rgbAt(*img, a.at(x * size->x, y * size->y)) > 0x101010u) ++lit;
+    if (a.ctx->store().view().editorMode(a.dev.value) != doc::PluginEditorMode::Node) {
+      line += " node: nothing drawn, a Window (" + (status.empty() ? std::string("no message") : status[0]) + ")";
+    } else {
+      const auto size = *a.host->nodeSize(a.dev);
+      for (int i = 0; i < 50; ++i) {  // 1 s more: editors that draw late
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
-    if (dump != nullptr) {
-      const std::vector<uint8_t> png = ui::encodePng(*img);
-      std::string out = std::string(dump) + "/" + name + ".png";
-      if (FILE* fp = std::fopen(out.c_str(), "wb")) {
-        std::fwrite(png.data(), 1, png.size(), fp);
-        std::fclose(fp);
+      auto img = a.d.render();
+      REQUIRE(img.ok());
+      uint32_t lit = 0, total = 0;
+      for (float y = 0.05f; y < 1.0f; y += 0.05f)
+        for (float x = 0.05f; x < 1.0f; x += 0.05f) {
+          ++total;
+          if (rgbAt(*img, a.at(x * size.x, y * size.y)) > 0x101010u) ++lit;
+        }
+      if (dump != nullptr) {
+        const std::vector<uint8_t> png = ui::encodePng(*img);
+        if (FILE* fp = std::fopen((std::string(dump) + "/" + name + ".png").c_str(), "wb")) {
+          std::fwrite(png.data(), 1, png.size(), fp);
+          std::fclose(fp);
+        }
       }
+      line += std::string(" node ") + std::to_string(int(size.x)) + "x" + std::to_string(int(size.y)) + " " +
+              (a.host->drawn(a.dev) ? "drawn" : "NOT drawn") +
+              ", lit " + std::to_string(100 * lit / total) + " %";
+    std::fprintf(stderr, "live: %s: input\n", name.c_str());  // (where a plugin hangs)
+      // input: a click in the middle, a drag across, a right-click (a popup / menu closed after 0.6 s)
+      const uint64_t taken = a.host->stats().framesTaken;
+      a.d.click(a.at(size.x * 0.5f, size.y * 0.5f));
+      a.frames(2);
+      a.d.drag(a.at(size.x * 0.4f, size.y * 0.5f), a.at(size.x * 0.6f, size.y * 0.45f), 6);
+      a.frames(2);
+      const uint64_t popups = a.host->stats().popupsMoved;
+      SetTimer(nullptr, 0, 600, closeMenus);
+      a.d.click(a.at(size.x * 0.5f, size.y * 0.5f), ui::mod::kNone, ui::PointerButton::Right);
+      a.frames(3);
+      for (HWND w = GetTopWindow(nullptr); w != nullptr; w = GetWindow(w, GW_HWNDNEXT))  // popups left open
+        if (GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId() && IsWindowVisible(w) &&
+            GetWindow(w, GW_OWNER) != nullptr && GetAncestor(GetWindow(w, GW_OWNER), GA_ROOT) == static_cast<HWND>(a.host->hostWindow(a.dev)))
+          PostMessageW(w, WM_CLOSE, 0, 0);
+      a.frames(2);
+      const HWND cap = GetCapture();
+      if (cap != nullptr) ReleaseCapture();
+      line += ", input redrew " + std::string(a.host->stats().framesTaken > taken ? "yes" : "no") + ", popups moved " +
+              std::to_string(a.host->stats().popupsMoved - popups);
+    std::fprintf(stderr, "live: %s: zoom 1.5\n", name.c_str());  // (where a plugin hangs)
+      // zoom: the editor asked to draw at 1.5
+      a.zoomTo(1.5);
+      a.frames(5);
+      char buf[48];
+      std::snprintf(buf, sizeof buf, ", scale at zoom 1.5: %.2f", a.host->editorScale(a.dev));
+      line += buf;
     }
-    // A click in the middle: does the editor take the mouse capture or open windows?
-    const uint64_t popups = a.host->stats().popupsMoved;
-    a.d.click(a.at(size->x * 0.5f, size->y * 0.5f));
-    a.frames(2);
-    const HWND cap = GetCapture();
-    const bool took = cap != nullptr && IsChild(static_cast<HWND>(a.host->hostWindow(a.dev)), cap);
-    if (cap != nullptr) ReleaseCapture();
-    MESSAGE(name << ": editor " << size->x << " x " << size->y << ", frames taken " << a.host->stats().framesTaken
-                 << " (gpu " << a.host->stats().gpuFrames << "), picture " << std::string(pic ? "yes" : "NO") << ", lit "
-                 << (100 * lit / total) << " %, scale settable " << (a.host->editorScale(a.dev)) << ", capture on click "
-                 << std::string(took ? "YES" : "no") << ", popups moved " << a.host->stats().popupsMoved - popups);
+    std::fprintf(stderr, "live: %s: window\n", name.c_str());  // (where a plugin hangs)
+    // ---- window (off the virtual desktop) ----
     a.host->setMode(a.dev, doc::PluginEditorMode::Off);
     a.frames(2);
+    doc::PluginEditorView v;
+    v.placed = true;
+    v.x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 4000;
+    v.y = GetSystemMetrics(SM_YVIRTUALSCREEN) + 100;
+    a.ctx->store().view().pluginEditors[a.dev.value] = v;
+    a.host->setMode(a.dev, doc::PluginEditorMode::Window);
+    a.frames(5);
+    HWND w = static_cast<HWND>(a.host->hostWindow(a.dev));
+    RECT rc{};
+    if (w != nullptr) GetClientRect(w, &rc);
+    if (w != nullptr) {
+      // Evidence for a black node: a child window with a pixel format set (an OpenGL surface) in the editor.
+      struct Gl {
+        int windows = 0;
+      } gl;
+      EnumChildWindows(w, [](HWND c, LPARAM p) -> BOOL {
+        HDC dc = GetDC(c);
+        if (dc != nullptr && GetPixelFormat(dc) != 0) ++reinterpret_cast<Gl*>(p)->windows;
+        if (dc != nullptr) ReleaseDC(c, dc);
+        return TRUE;
+      }, reinterpret_cast<LPARAM>(&gl));
+      line += gl.windows > 0 ? " [OpenGL child]" : "";
+    }
+    line += ", window " + (w != nullptr && IsWindowVisible(w) ? std::to_string(rc.right) + "x" + std::to_string(rc.bottom) : std::string("NOT opened"));
+    std::fprintf(stderr, "live: %s: off\n", name.c_str());
+    a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+    a.frames(2);
+    std::fprintf(stderr, "live: %s: closing\n", name.c_str());
+    MESSAGE(line);
   }
 }

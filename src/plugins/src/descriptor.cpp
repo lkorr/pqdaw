@@ -23,8 +23,8 @@ json toJsonValue(const PluginDescriptor& d) {
           {"version", d.version}, {"path", d.path},
           {"category", d.category == PluginCategory::Instrument ? "instrument" : "effect"},
           {"mainIn", d.mainIn}, {"mainOut", d.mainOut}, {"sidechainIn", d.sidechainIn}, {"noteIn", d.noteIn},
-          {"hasEditor", d.hasEditor}, {"editorResizable", d.editorResizable},
-          {"noteExpressionTuning", d.noteExpressionTuning}, {"latency", d.latency}, {"tail", d.tail},
+          {"hasEditor", d.hasEditor}, {"noteExpressionTuning", d.noteExpressionTuning}, {"latency", d.latency},
+          {"tail", d.tail},
           {"params", std::move(params)}, {"windowEditor", d.windowEditor}};
 }
 
@@ -46,7 +46,6 @@ bool fromJsonValue(const json& j, PluginDescriptor& d) {
   d.sidechainIn = j.value("sidechainIn", 0u);
   d.noteIn = j.value("noteIn", 0u);
   d.hasEditor = j.value("hasEditor", false);
-  d.editorResizable = j.value("editorResizable", false);
   d.noteExpressionTuning = j.value("noteExpressionTuning", false);
   d.windowEditor = j.value("windowEditor", false);
   d.latency = j.value("latency", 0u);

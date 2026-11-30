@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include <objbase.h>
+#include <malloc.h>
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +11,18 @@
 #include <mutex>
 
 namespace pqtest {
+
+__declspec(noinline) void useEditorStack() {
+  // _alloca probes every page (__chkstk): a stack overflow when the thread's reservation is too small.
+  auto* p = static_cast<volatile char*>(_alloca(kEditorStackBytes));
+  for (size_t i = 0; i < kEditorStackBytes; i += 4096) p[i] = 0;
+}
+
+bool onOleSta() {
+  APTTYPE t{};
+  APTTYPEQUALIFIER q{};
+  return SUCCEEDED(CoGetApartmentType(&t, &q)) && (t == APTTYPE_STA || t == APTTYPE_MAINSTA);
+}
 
 namespace {
 
@@ -19,6 +33,8 @@ uint32_t gLogHead = 0, gLogCount = 0;
 uint64_t gLogDropped = 0;
 std::atomic<SynthCore*> gLastCore{nullptr};
 std::atomic<HWND> gEditor{nullptr}, gPopup{nullptr};
+std::atomic<uint64_t> gEditorsCreated{0};
+std::atomic<uint32_t> gEditorDraw{0};
 
 HINSTANCE thisModule() {
   HMODULE m = nullptr;
@@ -84,9 +100,26 @@ void openPopup(HWND editor, int clientX, int clientY) {
 
 LRESULT CALLBACK editorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_TIMER:  // VP.6b: draw mode 3 repaints all the time
+      if (wp == 1 && gEditorDraw.load() == 3) InvalidateRect(h, nullptr, FALSE);
+      return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(h, &ps);
+      // VP.6b (pq_test_plugin_set_editor_draw): like an OpenGL editor in a hidden host, draw nothing (2); like a meter
+      // with no signal, one flat colour, repainted every 30 ms (3).
+      const uint32_t draw = gEditorDraw.load();
+      if (draw == 2) {
+        EndPaint(h, &ps);
+        return 0;
+      }
+      if (draw == 3) {
+        RECT all;
+        GetClientRect(h, &all);
+        FillRect(dc, &all, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        EndPaint(h, &ps);
+        return 0;
+      }
       RECT r;
       GetClientRect(h, &r);
       const int w = r.right, ht = r.bottom;
@@ -291,6 +324,24 @@ void* createEditor(void* parent, int w, int h) {
                            0, w, h, static_cast<HWND>(parent), nullptr, thisModule(), nullptr);
   if (!e) unregisterClasses();
   gEditor.store(e);
+  if (e) {
+    gEditorsCreated.fetch_add(1);
+    SetTimer(e, 1, 30, nullptr);
+  }
+  if (e && gEditorDraw.load() == 4) {  // VP.6b: an OpenGL surface (a child with a pixel format) over the bottom half
+    HWND gl = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, h / 2, w, h - h / 2, e, nullptr, thisModule(), nullptr);
+    if (HDC dc = gl ? GetDC(gl) : nullptr) {
+      PIXELFORMATDESCRIPTOR pfd{};
+      pfd.nSize = sizeof pfd;
+      pfd.nVersion = 1;
+      pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+      pfd.iPixelType = PFD_TYPE_RGBA;
+      pfd.cColorBits = 32;
+      const int pf = ChoosePixelFormat(dc, &pfd);
+      if (pf != 0) SetPixelFormat(dc, pf, &pfd);
+      ReleaseDC(gl, dc);
+    }
+  }
   return e;
 }
 
@@ -326,6 +377,8 @@ extern "C" __declspec(dllexport) uint64_t pq_test_plugin_counter() {
   return c ? c->counter() : 0;
 }
 extern "C" __declspec(dllexport) void* pq_test_plugin_editor_hwnd() { return pqtest::gEditor.load(); }
+extern "C" __declspec(dllexport) void pq_test_plugin_set_editor_draw(uint32_t mode) { pqtest::gEditorDraw.store(mode); }
+extern "C" __declspec(dllexport) uint64_t pq_test_plugin_editors_created() { return pqtest::gEditorsCreated.load(); }
 extern "C" __declspec(dllexport) void* pq_test_plugin_popup_hwnd() { return pqtest::gPopup.load(); }
 extern "C" __declspec(dllexport) uint32_t pq_test_plugin_pattern_rgb(int32_t x, int32_t y, int32_t w, int32_t h) {
   return pqtest::patternRgb(x, y, w, h);

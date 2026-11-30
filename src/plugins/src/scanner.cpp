@@ -80,23 +80,6 @@ std::string knownFolder(REFKNOWNFOLDERID id) {
   return out;
 }
 
-// A hidden top-level window to attach an editor to (the scanner asks whether it can resize).
-struct HiddenWindow {
-  HWND hwnd = nullptr;
-  HiddenWindow() {
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"pqdaw-scan-editor";
-    RegisterClassW(&wc);  // fails harmlessly when already registered
-    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, -32000, -32000, 400, 300, nullptr,
-                           nullptr, wc.hInstance, nullptr);
-  }
-  ~HiddenWindow() {
-    if (hwnd) DestroyWindow(hwnd);
-  }
-};
-
 void describeInstance(PluginDescriptor& d) {
   auto inst = PluginInstance::create(d);
   if (!inst) throw std::runtime_error(inst.error().message);
@@ -107,14 +90,10 @@ void describeInstance(PluginDescriptor& d) {
   d.params.reserve(n);
   for (uint32_t i = 0; i < n; ++i)
     if (auto pi = p.paramInfo(i)) d.params.push_back(std::move(*pi));
+  // VP.6b: whether it has an editor, never opening one: an editor created and destroyed with no message pumped in
+  // between crashes LHI st1b / st4b (their GUI finishes initialising in a posted message; destroyed before it, it
+  // dereferences null). Resizability is asked when the editor host opens it.
   d.hasEditor = p.hasEditor();
-  if (d.hasEditor) {
-    HiddenWindow w;
-    if (w.hwnd && p.openEditor(w.hwnd).ok()) {
-      d.editorResizable = p.editorCanResize();
-      p.closeEditor();
-    }
-  }
   if (p.activate(48000, 512).ok()) {
     d.latency = p.latency();
     d.tail = p.tail();
@@ -205,7 +184,6 @@ int scanChildMain(const std::string& path, const std::string& outFile) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   SetUnhandledExceptionFilter(exitOnCrash);
-  OleInitialize(nullptr);  // plugins may use COM / OLE on the main thread
   json result;
   auto r = describeFile(path);
   if (r) {

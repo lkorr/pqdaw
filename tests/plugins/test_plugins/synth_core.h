@@ -60,6 +60,14 @@ private:
   uint32_t delayPos_ = 0;
 };
 
+// VP.6b: like Serum 2 / Lucid / LHI st1b, the synth needs an OLE single-threaded apartment on the thread that
+// initialises it (initialize / init refuse otherwise; a real plugin crashes there).
+bool onOleSta();
+// VP.6b: like Lucid's createView, making the editor (VST3 createView, CLAP gui.create) uses 3 MB of stack: a host whose
+// main thread has the default 1 MB overflows there.
+void useEditorStack();
+inline constexpr size_t kEditorStackBytes = size_t(3) << 20;
+
 // The editor: a child window of `parent`, w × h client size.
 void* createEditor(void* parent, int w, int h);
 void destroyEditor(void* hwnd);
