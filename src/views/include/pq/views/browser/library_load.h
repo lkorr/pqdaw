@@ -6,7 +6,12 @@
 //
 // Items are named by path: a library file (.pqpreset, .pqtuning, .scl, .pqclip) or a built-in item ("pqdaw-device:<id>",
 // catalogItemPath: a module "module:<key>", a native engine "meta:<type>", a rack spawn — what the browser lists under
-// Instruments / Audio Effects / Meta Modules).
+// Instruments / Audio Effects / Meta Modules; VP.7: a scanned plugin "plugin:<format>:<uid>", from the Plugins category,
+// added as the Device view's + menu adds it, ops::addPluginDevice, or from its default preset).
+//
+// VP.7: a plugin device's preset holds its instance's state (PresetFile::pluginState: ViewContext::pluginStateOf at the
+// save); loading it pastes the device and hands the state to its instance (ViewContext::seedPluginState), hot-swap
+// too.
 //
 // UI thread only.
 

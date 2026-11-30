@@ -65,6 +65,10 @@ std::string pluginDevicePatch(std::string_view format, std::string_view uid);  /
 std::string pluginParamName(uint32_t id);
 std::optional<uint32_t> pluginParamId(std::string_view name) noexcept;
 
+// VP.7: whether a scanned plugin is added as an instrument (note input, no main audio input), as the Device view's +
+// menu and the browser's Plugins category decide it.
+inline bool pluginRefIsInstrument(const PluginRef& r) noexcept { return r.noteIn > 0 && r.mainIn == 0; }
+
 // A new plugin device (no id: the commands give it one): patch, kind (Instrument when `instrument`), description.
 Device makePluginDevice(PluginRef ref, bool instrument);
 

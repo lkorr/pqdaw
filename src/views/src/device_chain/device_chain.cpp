@@ -21,6 +21,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/theme.h"
 #include "pq/views/device_chain/wiring.h"
+#include "pq/views/device_chain/plugin_param_picker.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/devices/knob_curve_menu.h"
 #include "pq/document/modules.h"
@@ -193,31 +194,20 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
     rack.enabled = !instrumentRack || instruments;
     items.push_back(std::move(rack));
   }
-  // VP.4 (pq/document/plugin_devices.h): the scanned plugins (instruments replace the instrument heading the path), on a
-  // track's path only (not in a rack chain yet: VP.7).
+  // VP.4 (pq/document/plugin_devices.h): the scanned plugins (instruments replace the instrument heading the path).
+  // VP.7: the browser's op (addCatalogDevice: its default preset, a rack chain too; effects only there).
   if (const std::vector<doc::PluginRef> plugins = view.ctx_.pluginCatalog(); !plugins.empty()) {
     items.push_back(ui::MenuItem::sep());
     ui::MenuItem head = ui::MenuItem::item("Plugins");
     head.enabled = false;
     items.push_back(std::move(head));
     for (const doc::PluginRef& r : plugins) {
-      const bool inst = r.noteIn > 0 && r.mainIn == 0;
+      const bool inst = doc::pluginRefIsInstrument(r);
       const std::string label = "   " + r.name + (r.format == "clap" ? "  (CLAP)" : "  (VST3)");
-      ui::MenuItem it = ui::MenuItem::item(label, [v, trackId, index, r, inst] {
-        doc::DocumentStore& st = v->ctx_.store();
-        auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), trackId, r, inst, index);
-        if (!e) {
-          v->ctx_.setStatus("Add Plugin: " + e.error().message);
-          return;
-        }
-        if (Status s = st.dispatch(e->command); !s) {
-          v->ctx_.setStatus("Add Plugin: " + s.error().message);
-          return;
-        }
-        const doc::DeviceId one[1] = {e->devices.at(0)};
-        v->select(one);
+      ui::MenuItem it = ui::MenuItem::item(label, [add, r, inst] {
+        add(doc::pluginDevicePatch(r.format, r.uid), inst ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect);
       });
-      it.enabled = !chain.valid() && (!inst || instruments);
+      it.enabled = inst ? (!chain.valid() && instruments) : true;
       items.push_back(std::move(it));
     }
   }
@@ -382,7 +372,8 @@ public:
     setLayout(ui::LayoutKind::Custom);
     if (tpl != nullptr) {
       bool face = false;
-      auto p = std::make_shared<const doc::Panel>(panel::leafPanel(tpl->sig, d, &face));
+      exposed_ = exposedOf(ctx, d);  // VP.7: a plugin's knobs are its exposed params
+      auto p = std::make_shared<const doc::Panel>(panel::leafPanel(tpl->sig, d, &face, exposed_));
       auto gf = std::make_unique<panel::GroupPanelFace>([p]() -> doc::PanelPtr { return p; },
                                                          panel::makeDocPanelTarget(ctx, d.id, [this]() -> ui::Widget* {
                                                            return panel_ != nullptr ? &panel_->host() : nullptr;
@@ -392,6 +383,7 @@ public:
       o.title = tpl->title;
       o.exports = tpl->sig.exports;
       if (face) o.minWidth = 212.0f;  // the title bar keeps room for a module's name (BR.I: the face at 1:1)
+      if (doc::isPluginDevice(d)) o.minWidth = 212.0f;  // VP.7: its name, "+", ED and the preset slot
       panel_ = &add<panel::BlockFrame>("panel", std::move(gf), std::move(o));
       panel_->setActive(d.active);
       panel_->onActivate = [this](bool on) {
@@ -433,7 +425,8 @@ public:
 
   bool keeps(const doc::Device& d) const override {
     // Its template key (TMM.10-fix1: a native engine's key carries its position, so its face's socket follows it).
-    return DeviceChainView::Impl::templateKey(ctx_.deviceLibrary(), d) == key_;
+    // VP.7: a plugin's exposed params (a knob more or less: a new panel).
+    return DeviceChainView::Impl::templateKey(ctx_.deviceLibrary(), d) == key_ && (!plugin_ || exposedOf(ctx_, d) == exposed_);
   }
 
   panel::BlockFrame* panel() const noexcept override { return panel_; }
@@ -485,6 +478,22 @@ private:
   panel::BlockFrame* panel_ = nullptr;
   std::string missing_;
   bool plugin_ = false;  // VP.4b: a plugin device (its instance's problem shown)
+  std::vector<uint32_t> exposed_;  // VP.7: the exposed params the panel shows
+
+  static std::vector<uint32_t> exposedOf(const ViewContext& ctx, const doc::Device& d) {
+    if (!doc::isPluginDevice(d) || ctx.doc() == nullptr) return {};
+    const doc::DeviceLoc loc = doc::findDevice(*ctx.doc(), d.id);
+    return loc.track != nullptr ? doc::exposedPluginParams(*ctx.doc(), *loc.track, d) : std::vector<uint32_t>{};
+  }
+  void paintOver(ui::PaintContext& ctx) override {
+    FrameBase::paintOver(ctx);
+    // VP.7: nothing exposed yet: where to start.
+    if (plugin_ && exposed_.empty() && panel_ != nullptr && !panel_->folded() && ctx.res.theme && ctx.res.uiFonts) {
+      const ui::IRect r = panel_->host().rect();  // the (empty) panel, two columns wide for this line
+      paint::text(ctx, ctx.res.uiFonts->small, r, "Click + to add knobs", ctx.res.theme->text.secondary,
+                  ui::TextAlign::Center, ctx.scale.px(4.0f), ctx.scale.px(4.0f));
+    }
+  }
 };
 
 // ---- The chain: frames left → right, then the add slot ---------------------------------------------------------
@@ -680,6 +689,7 @@ ui::InfoText FrozenVeil::info() const {
 // ---- FrameBase ---------------------------------------------------------------------------------------------------
 
 static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id);  // VP.6 (below)
+static ui::IRect exposeButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id);  // VP.7 (below)
 
 bool FrameBase::inTitle(ui::Vec2 p) const {
   const ui::IRect r = rect();
@@ -724,6 +734,12 @@ void FrameBase::paintOver(ui::PaintContext& ctx) {
     if (ctx.res.uiFonts)
       paint::text(ctx, ctx.res.uiFonts->small, eb, m == doc::PluginEditorMode::Window ? "WIN" : "ED",
                   on ? th->text.primary : th->text.secondary, ui::TextAlign::Center);
+  }
+  if (const ui::IRect xb = exposeButtonRect(*this, ctx_, id_); xb.w > 0) {  // VP.7: "+": the exposed-params picker
+    const ui::Theme* th = ctx.res.theme;
+    paint::box(ctx.dl, xb, ctx.scale.exact(2.0f), th->surface.sunken, th->device.border);
+    if (ctx.res.uiFonts)
+      paint::text(ctx, ctx.res.uiFonts->small, xb, "+", th->text.primary, ui::TextAlign::Center);
   }
   if (!selected_) return;
   // The selected device: an outline in the focus colour (Live highlights the selected device).
@@ -782,8 +798,29 @@ static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, do
   return {right - w, t.y + (t.h - h) / 2, w, h};
 }
 
+// VP.7: a plugin device's "+" (left of the editor button, else of the preset slot): opens the exposed-params picker.
+static ui::IRect exposeButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id) {
+  panel::BlockFrame* b = f.panel();
+  if (b == nullptr || b->folded()) return {};
+  const doc::Device* d = ctx.doc() != nullptr ? doc::findDevice(*ctx.doc(), id).device : nullptr;
+  if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) return {};
+  const ui::IRect t = b->titleRect(), p = b->presetSlotRect(), eb = editorButtonRect(f, ctx, id);
+  const float us = f.tree() ? f.tree()->scale() : 1.0f;
+  const int32_t w = static_cast<int32_t>(std::lround(18.0f * us)), h = static_cast<int32_t>(std::lround(14.0f * us));
+  const int32_t right = (eb.w > 0 ? eb.x : p.w > 0 ? p.x : t.right()) - static_cast<int32_t>(std::lround(4.0f * us));
+  if (right - w < t.x + static_cast<int32_t>(std::lround(48.0f * us))) return {};
+  return {right - w, t.y + (t.h - h) / 2, w, h};
+}
+
+ui::IRect FrameBase::exposeButton() const { return exposeButtonRect(*this, ctx_, id_); }
+
 bool FrameBase::onPointer(const ui::PointerEvent& e) {
   DeviceChainView& view = impl_.view;
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left)
+    if (const ui::IRect xb = exposeButtonRect(*this, ctx_, id_); xb.w > 0 && xb.contains(e.pos)) {  // VP.7
+      (void)openPluginParamPicker(*this, xb, ctx_, id_);
+      return true;
+    }
   if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left)
     if (const ui::IRect eb = editorButtonRect(*this, ctx_, id_); eb.w > 0 && eb.contains(e.pos)) {
       if (PluginEditors* pe = ctx_.pluginEditors(); pe != nullptr && pe->hasEditor(id_))
@@ -1594,6 +1631,11 @@ ui::Widget* DeviceChainView::frameOf(doc::DeviceId device) const noexcept { retu
 panel::BlockFrame* DeviceChainView::panelOf(doc::DeviceId device) const noexcept {
   FrameBase* f = impl_->frameOf(device);
   return f != nullptr ? f->panel() : nullptr;
+}
+
+ui::IRect DeviceChainView::exposeButtonOf(doc::DeviceId device) const noexcept {
+  FrameBase* f = impl_->frameOf(device);
+  return f != nullptr ? f->exposeButton() : ui::IRect{};
 }
 
 std::optional<ui::IRect> DeviceChainView::controlRect(doc::DeviceId device, std::string_view param) const {

@@ -9,6 +9,7 @@ pq_add_module(pq_library
     src/indexer.cpp
     src/search.cpp
     src/tags.cpp
+    src/plugins.cpp  # VP.7: the Plugins category
   DEPS pq_media pq_doc
   PRIVATE_DEPS shell32 ole32
 )

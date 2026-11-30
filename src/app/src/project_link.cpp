@@ -713,6 +713,23 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   // VP.4: a save writes the plugins' states first (pq/app/plugin_pool.h).
   ctx.setPluginStateSaver([this](const std::string& dir) { return savePluginStates(dir); });
   ctx.setPluginStateCapture([this] { return capturePluginStates(); });  // VP.4b: autosave (Q330)
+  // VP.7: device presets — one instance's state now, and a preset's state handed to a (new or hot-swapped) device's
+  // instance: the live one when the edit already made it (onDocumentChange syncs the pool), else the pool's cache.
+  ctx.setPluginStateHooks(
+      [this](doc::DeviceId d) -> std::vector<uint8_t> {
+        plugins::HostedPlugin* h = plugins_ ? plugins_->find(d) : nullptr;
+        if (h == nullptr || h->instance() == nullptr) return {};
+        auto s = h->instance()->saveState();
+        return s ? std::move(*s) : std::vector<uint8_t>{};
+      },
+      [this](doc::DeviceId d, std::vector<uint8_t> blob) {
+        if (!plugins_) return;
+        if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->instance() != nullptr) {
+          if (Status s = h->instance()->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
+          return;
+        }
+        plugins_->seedStates(PluginStates{{d, std::move(blob)}});
+      });
   // VP.4b: a missing plugin's frame says so (the Device view's red title).
   ctx.setPluginProblem([this](doc::DeviceId d) -> std::string {
     const PluginPool* pool = plugins_.get();
@@ -788,6 +805,7 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setUnsavedRecordings({});  // T6.7b
   if (ctx_ != nullptr) ctx_->setPluginStateSaver({});    // VP.4
   if (ctx_ != nullptr) ctx_->setPluginStateCapture({});  // VP.4b
+  if (ctx_ != nullptr) ctx_->setPluginStateHooks({}, {});  // VP.7
   if (ctx_ != nullptr) ctx_->setPluginProblem({});       // VP.4b
   ctx_ = nullptr;
 }

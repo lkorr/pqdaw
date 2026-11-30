@@ -130,13 +130,14 @@ std::string Library::uniqueFile(std::string_view dir, std::string_view stem, std
   }
 }
 
-Result<std::string> Library::savePreset(const doc::Device& d, std::string_view deviceName, std::string_view name) {
+Result<std::string> Library::savePreset(const doc::Device& d, std::string_view deviceName, std::string_view name,
+                                        std::span<const uint8_t> pluginState) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string dir = userPath("Presets\\" + safeStem(deviceName));
   const std::string stem(name.empty() ? deviceName : name);
   const std::string path = uniqueFile(dir, stem, doc::kPresetExtension);
   const std::string shown = utf8Of(pathOf(path).stem());
-  auto text = doc::serializePreset(d, shown);
+  auto text = doc::serializePreset(d, shown, pluginState);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   return path;
@@ -151,10 +152,16 @@ Result<std::string> Library::saveGroupPreset(const doc::BlockSet& blocks, std::s
   return path;
 }
 
-Result<std::string> Library::saveDefaultPreset(const doc::Device& d, std::string_view deviceName) {
+std::string Library::defaultPresetPath(std::string_view deviceName) const {
+  if (userLibrary_.empty()) return {};
+  return userPath("Defaults\\" + safeStem(deviceName) + std::string(doc::kPresetExtension));
+}
+
+Result<std::string> Library::saveDefaultPreset(const doc::Device& d, std::string_view deviceName,
+                                               std::span<const uint8_t> pluginState) {
   if (userLibrary_.empty()) return noLibrary();
-  const std::string path = userPath("Defaults\\" + safeStem(deviceName) + std::string(doc::kPresetExtension));
-  auto text = doc::serializePreset(d, deviceName);
+  const std::string path = defaultPresetPath(deviceName);
+  auto text = doc::serializePreset(d, deviceName, pluginState);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   presetCache_.erase(library::foldedPathKey(path));

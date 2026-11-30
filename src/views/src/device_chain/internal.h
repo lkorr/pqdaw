@@ -240,6 +240,8 @@ public:
   virtual bool dropAt(ui::Vec2 /*p*/, DropTarget& /*out*/) { return false; }
   // The title-bar band a reorder drag starts from.
   virtual bool inTitle(ui::Vec2 p) const;
+  // VP.7: a plugin device's "+" in the title bar (device px; empty: none).
+  ui::IRect exposeButton() const;
   void setSelected(bool s);
   bool selected() const noexcept { return selected_; }
 

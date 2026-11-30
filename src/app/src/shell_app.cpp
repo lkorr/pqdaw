@@ -400,22 +400,21 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     const bool off = (noScan != nullptr && *noScan != '\0' && *noScan != '0') ||
                      (noMidiRun != nullptr && *noMidiRun != '\0' && *noMidiRun != '0');
     if (!off) {
-      plugins::ScanConfig sc;
+      PluginScanner::Config sc;
       const char* base = SDL_GetBasePath();  // UTF-8, ends with a separator
       sc.childExe = std::string(base != nullptr ? base : "") + "pqdaw.exe";
-      sc.folders = plugins::defaultScanFolders();
-      for (const std::string& f : loadPluginFolders(userSettingsPath())) sc.folders.push_back(f);
-      app->pluginScan_ = std::make_unique<plugins::ScanService>();
-      app->pluginScan_->start(std::move(sc));
-      plugins::ScanService* scan = app->pluginScan_.get();
-      app->ctx_->setPluginCatalog([scan] {
-        std::vector<doc::PluginRef> out;
-        if (scan->running()) return out;  // the result of a finished scan only
-        for (const plugins::ScanEntry& e : scan->result().entries)
-          if (e.status == plugins::ScanStatus::Ok)
-            for (const plugins::PluginDescriptor& d : e.plugins) out.push_back(pluginRefOf(d));
-        return out;
-      });
+      sc.settingsFile = userSettingsPath();
+      sc.defaultFolders = plugins::defaultScanFolders();
+      sc.folders = loadPluginFolders(sc.settingsFile);
+      // VP.7: a finished scan reaches the views on the UI thread (the browser's Plugins category, the + menu).
+      sc.onFinished = [type = app->userEvent_, raw] {
+        pushUser(type, kRunOnUi, new std::function<void()>([raw] { raw->ctx_->pluginCatalogChanged(); }));
+      };
+      app->pluginScan_ = std::make_unique<PluginScanner>(std::move(sc));
+      PluginScanner* scan = app->pluginScan_.get();
+      app->ctx_->setPluginCatalog([scan] { return scan->catalog(); });  // the last finished scan's
+      app->ctx_->setPluginScanPort(scan);  // VP.7: Preferences → Plugins
+      scan->start();
     }
     // T5.7: files a drag brings in start loading into the link's pool while they hover.
     ProjectLink* link = app->link_.get();

@@ -2844,3 +2844,18 @@ Per display (how it was drawn → what was wrong → what changed):
 
   Note peaks (key 60, 1 s, direct process): Serum 2 0.28, Pigments 0.21, Current 0.19; Zebra3 / Phase Plant / Kontakt /
   BBC / UVI / AD2 silent (init patches / no library loaded — not a host signal).
+
+## 2026-11-30 · VP.7 · Plugins in the browser, the "+" knob picker, Preferences → Plugins 👁
+- Browser → Categories → **Plugins**: Instruments / Effects, by vendor; one row per plugin with format badges (the
+  default format first, filled: CLAP when it takes per-note tuning, else VST3). Type to search (names, vendors).
+  Double-click adds it to the selected track; drag it onto the Device view or onto a track's lane in the arrangement;
+  right-click → "Add as VST3 / CLAP". Goldens `browser-plugins` (and `browser-panel`, `browser-search`,
+  `browser-hotswap` re-recorded: the sidebar gained "Plugins").
+- A plugin device's panel shows only the params you expose: the **+** in its title bar opens a searchable list; click a
+  param to add its knob, again to remove it. An empty plugin panel says "Click + to add knobs". Golden `plugin-panel`.
+- Save Preset on a plugin device keeps the plugin's own state (its sounds), and loading / hot-swapping restores it.
+- Preferences → **Plugins**: folders (standard ones greyed; Add Folder… / Remove), Rescan (runs in the background with
+  "Scanning n / m…"), the files that failed with their reason and Retry, "Always in a Window" per plugin. Golden
+  `plugin-prefs`.
+- Check: the badge look (is the filled default clear?), whether the "+" next to ED / the preset slot reads well, the
+  picker's size for a 2000-param synth, and a real Rescan with your plugin folders (not run against real plugins by me).

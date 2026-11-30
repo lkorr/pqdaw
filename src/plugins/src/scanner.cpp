@@ -400,7 +400,8 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
     uint64_t size = 0, mtime = 0;
     statFile(fs::path(widen(files[i])), size, mtime);
     auto it = cached.find(files[i]);
-    if (it != cached.end() && it->second.size == size && it->second.mtime == mtime &&
+    const bool retry = std::find(cfg.retry.begin(), cfg.retry.end(), files[i]) != cfg.retry.end();  // VP.7
+    if (it != cached.end() && !retry && it->second.size == size && it->second.mtime == mtime &&
         (it->second.status == ScanStatus::Ok || !cfg.rescanFailed)) {
       res.entries[i] = std::move(it->second);
     } else {
@@ -470,13 +471,13 @@ ScanService::~ScanService() {
   if (thread_.joinable()) thread_.join();
 }
 
-void ScanService::start(ScanConfig cfg) {
-  if (running()) return;
+bool ScanService::start(ScanConfig cfg, std::function<void()> finished) {
+  if (running()) return false;
   if (thread_.joinable()) thread_.join();
   running_.store(true, std::memory_order_release);
   done_.store(0);
   total_.store(0);
-  thread_ = std::thread([this, cfg = std::move(cfg)] {
+  thread_ = std::thread([this, cfg = std::move(cfg), finished = std::move(finished)] {
     ScanResult r = scan(cfg, [this](uint32_t d, uint32_t t) {
       done_.store(d, std::memory_order_relaxed);
       total_.store(t, std::memory_order_relaxed);
@@ -486,7 +487,9 @@ void ScanService::start(ScanConfig cfg) {
       result_ = std::move(r);
     }
     running_.store(false, std::memory_order_release);
+    if (finished) finished();
   });
+  return true;
 }
 
 void ScanService::wait() {

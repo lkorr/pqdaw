@@ -144,6 +144,9 @@ public:
   // A device's frame and a leaf's (or a rack's) framed panel (tests).
   ui::Widget* frameOf(doc::DeviceId device) const noexcept;
   panel::BlockFrame* panelOf(doc::DeviceId device) const noexcept;
+  // VP.7: a plugin device's "+" (the exposed-params picker, pq/views/device_chain/plugin_param_picker.h) in its frame's
+  // title bar, device px (empty: none shown).
+  ui::IRect exposeButtonOf(doc::DeviceId device) const noexcept;
   // GU.13: the device-px rect of the control of `device`.`param` shown now — on a leaf's panel, a group's panel (a
   // member's control), a rack's macro panel ("macro<k>" of the rack) — and the panel host it is on; nullopt / null: not
   // shown.

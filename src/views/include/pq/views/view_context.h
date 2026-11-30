@@ -57,6 +57,7 @@ namespace pq::views {
 class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
 
 class AudioPrefsPort;  // pq/views/prefs/audio_prefs.h
+class PluginScanPort;  // pq/views/prefs/plugin_prefs.h (VP.7)
 class MacroMode;       // pq/views/macro/macro_mode.h (T8.1)
 class RenderEditPort;  // pq/views/render_edit_port.h (FZ.4)
 struct RenderEditJob;
@@ -362,8 +363,29 @@ public:
   // VP.4: the scanned plugins the Device view's + menu offers (the app's background scan; VP.7 adds the browser).
   // Unset / empty: none listed.
   using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
-  void setPluginCatalog(PluginCatalog c) { pluginCatalog_ = std::move(c); }
+  void setPluginCatalog(PluginCatalog c) {
+    pluginCatalog_ = std::move(c);
+    ++pluginCatalogGen_;  // VP.7
+  }
   std::vector<doc::PluginRef> pluginCatalog() const { return pluginCatalog_ ? pluginCatalog_() : std::vector<doc::PluginRef>{}; }
+  // VP.7: the catalog changed (a scan finished): the browser's Plugins category rebuilds (kLibrary). UI thread.
+  void pluginCatalogChanged() {
+    ++pluginCatalogGen_;
+    notify(view_change::kLibrary);
+  }
+  uint64_t pluginCatalogGeneration() const noexcept { return pluginCatalogGen_; }
+  // VP.7: one live instance's state now (a device preset's save; empty: none, or it saves nothing), and a state a new
+  // device's instance is created with (a device preset's load: called before the edit that adds the device).
+  using PluginStateOf = std::function<std::vector<uint8_t>(doc::DeviceId)>;
+  using PluginStateSeed = std::function<void(doc::DeviceId, std::vector<uint8_t>)>;
+  void setPluginStateHooks(PluginStateOf of, PluginStateSeed seed) {
+    pluginStateOf_ = std::move(of);
+    pluginStateSeed_ = std::move(seed);
+  }
+  std::vector<uint8_t> pluginStateOf(doc::DeviceId d) const { return pluginStateOf_ ? pluginStateOf_(d) : std::vector<uint8_t>{}; }
+  void seedPluginState(doc::DeviceId d, std::vector<uint8_t> blob) const {
+    if (pluginStateSeed_ && !blob.empty()) pluginStateSeed_(d, std::move(blob));
+  }
   // VP.6: the plugin devices' editors (pq/views/plugin_editors.h; the app's editor host). Null: none.
   void setPluginEditors(PluginEditors* e) noexcept { pluginEditors_ = e; }
   PluginEditors* pluginEditors() const noexcept { return pluginEditors_; }
@@ -409,6 +431,10 @@ public:
   void setFileDialogs(FileDialogs* d) noexcept { dialogs_ = d; }
   FileDialogs* fileDialogs() const noexcept { return dialogs_; }
   // T3.18: the app's audio device manager, for the preferences window (Ctrl+,); null in tests and scenes without one.
+  // VP.7: Preferences → Plugins (the app's plugin scan: folders, Rescan, failed files, the window-editor flags). Null:
+  // no Plugins tab.
+  void setPluginScanPort(PluginScanPort* p) noexcept { pluginScan_ = p; }
+  PluginScanPort* pluginScanPort() const noexcept { return pluginScan_; }
   void setAudioPrefs(AudioPrefsPort* p) noexcept { audioPrefs_ = p; }
   AudioPrefsPort* audioPrefs() const noexcept { return audioPrefs_; }
   // EX.2: the app's export job, for the Export Audio window (Ctrl+Shift+R); null in tests and scenes without one.
@@ -975,6 +1001,9 @@ private:
   PluginProblem pluginProblem_;            // VP.4b
   std::string pluginStateFallback_;        // VP.4b: recoverAutosave's folder
   PluginCatalog pluginCatalog_;        // VP.4
+  uint64_t pluginCatalogGen_ = 0;      // VP.7
+  PluginStateOf pluginStateOf_;        // VP.7
+  PluginStateSeed pluginStateSeed_;
   PluginEditors* pluginEditors_ = nullptr;  // VP.6
   std::string unsavedRecordingDir_;  // T6.7 / C1: the current untitled document's folder
   UnsavedRecordings unsaved_;        // T6.7b / C1
@@ -987,6 +1016,7 @@ private:
 
   FileDialogs* dialogs_ = nullptr;
   AudioPrefsPort* audioPrefs_ = nullptr;
+  PluginScanPort* pluginScan_ = nullptr;  // VP.7
   ExportPort* exportPort_ = nullptr;  // EX.2
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;

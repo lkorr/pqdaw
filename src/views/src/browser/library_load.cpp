@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <functional>
+#include <optional>
 
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/meta/registry.h"
 #include "pq/library/index.h"
 #include "pq/tuning/scala.h"
@@ -54,13 +56,33 @@ Result<doc::DeviceId> firstDevice(ViewContext& ctx, const doc::ops::EditResult& 
   return e->devices.front();
 }
 
-// The device a preset file holds (its own ids: cloned on load).
-Result<doc::DevicePtr> deviceOfFile(std::string_view path) {
+// A preset file read.
+Result<doc::PresetFile> presetOfFile(std::string_view path) {
   auto text = doc::readTextFile(path);
   if (!text) return std::move(text).error();
-  auto f = doc::parsePreset(*text, path);
+  return doc::parsePreset(*text, path);
+}
+
+// The device a preset file holds (its own ids: cloned on load).
+Result<doc::DevicePtr> deviceOfFile(std::string_view path) {
+  auto f = presetOfFile(path);
   if (!f) return std::move(f).error();
   return std::move(f->device);
+}
+
+// VP.7: the scanned plugin of a "plugin:<format>:<uid>" patch (the app's catalog), or null.
+std::optional<doc::PluginRef> catalogPlugin(const ViewContext& ctx, std::string_view patch) {
+  for (doc::PluginRef& r : ctx.pluginCatalog())
+    if (doc::pluginDevicePatch(r.format, r.uid) == patch) return std::move(r);
+  return std::nullopt;
+}
+
+// VP.7: a plugin device's preset (one device, its state): pasted at the slot, the state handed to its instance.
+Result<doc::DeviceId> pastePluginPreset(ViewContext& ctx, doc::DevicePtr d, std::vector<uint8_t> state, DeviceSlot at) {
+  auto e = doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, std::span<const doc::DevicePtr>(&d, 1), at.index);
+  auto id = firstDevice(ctx, e);
+  if (id) ctx.seedPluginState(*id, std::move(state));
+  return id;
 }
 
 }  // namespace
@@ -100,6 +122,8 @@ std::vector<const meta::Type*> metaModuleTypes(bool project) {
 }
 
 std::string deviceDisplayName(const ViewContext& ctx, std::string_view patch) {
+  if (doc::isPluginDevicePatch(patch))  // VP.7: a scanned plugin: its name
+    if (std::optional<doc::PluginRef> r = catalogPlugin(ctx, patch)) return r->name;
   if (patch == doc::kAudioEffectRack) return "Audio Effect Rack";  // GU.9: a rack (a group preset made in code)
   if (patch.starts_with(doc::kModuleItemPrefix))  // GU.4: a built-in module
     if (const doc::ModuleInfo* m = doc::findModule(patch.substr(doc::kModuleItemPrefix.size()))) return std::string(m->name);
@@ -108,11 +132,13 @@ std::string deviceDisplayName(const ViewContext& ctx, std::string_view patch) {
   if (patch == doc::kInstrumentRack) return "Instrument Rack";
   if (patch.starts_with(doc::kNoteDevicePrefix))  // AP.2: a note device: its type's name
     if (const doc::NoteDeviceType* t = doc::findNoteDeviceType(patch.substr(doc::kNoteDevicePrefix.size()))) return t->name;
-  (void)ctx;
   return std::string(patch);
 }
 
-std::string deviceDisplayName(const ViewContext& ctx, const doc::Device& d) { return deviceDisplayName(ctx, d.patch); }
+std::string deviceDisplayName(const ViewContext& ctx, const doc::Device& d) {
+  if (doc::isPluginDevice(d) && d.plugin && !d.plugin->name.empty()) return d.plugin->name;  // VP.7
+  return deviceDisplayName(ctx, d.patch);
+}
 
 std::vector<std::string> deviceParamNames(const ViewContext& ctx, const doc::Device& d) {
   std::vector<std::string> out;
@@ -146,6 +172,34 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
   if (at.chain.valid())
     return intoChain(ctx, at, [&](DeviceSlot off) { return addCatalogDevice(ctx, patch, kind, off); });
   const doc::Project& p = *ctx.doc();
+  if (doc::isPluginDevicePatch(patch)) {  // VP.7: a scanned plugin (the Device view's + menu's op), its default preset
+    std::optional<doc::PluginRef> ref = catalogPlugin(ctx, patch);
+    if (!ref) return Error{ErrorCode::NotFound, "the plugin '" + std::string(patch) + "' is not in the plugin scan", {}};
+    const bool inst = doc::pluginRefIsInstrument(*ref);
+    if (inst)
+      if (const doc::Track* t = doc::findTrackPtr(p, at.track); t == nullptr || t->kind != doc::TrackKind::Midi)
+        return Error{ErrorCode::InvalidArgument, "instrument plugins go on MIDI tracks", {}};
+    if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathOf(def)))
+      if (auto f = presetOfFile(def); f && f->device && f->device->patch == patch && f->blocks.devices.size() <= 1) {
+        if (!inst) return pastePluginPreset(ctx, f->device, std::move(f->pluginState), at);
+        // An instrument takes the instrument's place (addPluginDevice), then the default's values (one undo step).
+        doc::DocumentStore& store = ctx.store();
+        const bool own = !store.inGesture() && store.beginGesture("Add Device").ok();
+        auto id = firstDevice(ctx, doc::ops::addPluginDevice(p, store.ids(), at.track, *ref, true, at.index));
+        if (id) {
+          Status st = dispatchEdit(ctx, doc::ops::replaceDevice(*ctx.doc(), store.ids(), *id, *f->device,
+                                                                deviceParamNames(ctx, *f->device)));
+          if (!st) id = std::move(st).error();
+        }
+        if (own) {
+          if (id) (void)store.commitGesture();
+          else (void)store.cancelGesture();
+        }
+        if (id) ctx.seedPluginState(*id, std::move(f->pluginState));
+        return id;
+      }
+    return firstDevice(ctx, doc::ops::addPluginDevice(p, ctx.store().ids(), at.track, std::move(*ref), inst, at.index));
+  }
   if (patch.starts_with(doc::kModuleItemPrefix)) {  // GU.4: a built-in module: its group preset
     const doc::ModuleInfo* m = doc::findModule(patch.substr(doc::kModuleItemPrefix.size()));
     if (m == nullptr) return Error{ErrorCode::NotFound, "unknown module '" + std::string(patch) + "'", {}};
@@ -190,8 +244,14 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
   if (auto blocks = libraryBlocksOf(path); blocks && !blocks->empty()) {
     return firstDevice(ctx, doc::ops::pasteBlocks(*ctx.doc(), ctx.store().ids(), at.track, *blocks));
   }
-  auto d = deviceOfFile(path);
-  if (!d) return std::move(d).error();
+  auto pf = presetOfFile(path);
+  if (!pf) return std::move(pf).error();
+  if (doc::isPluginDevice(*pf->device)) {  // VP.7: its state goes to the new instance
+    auto id = pastePluginPreset(ctx, pf->device, std::move(pf->pluginState), at);
+    if (id) ctx.library().setPresetName(*id, stemOf(path));
+    return id;
+  }
+  Result<doc::DevicePtr> d = std::move(pf->device);
   if (doc::isMetaDevice(**d))  // TMM.10: a meta device's preset takes the kind its slot gives (an instrument, a voice)
     if (const meta::Type* t = meta::findType(doc::metaDeviceType(**d))) {
       auto k = doc::ops::metaDeviceKindAt(*ctx.doc(), *t, at.track, at.index);
@@ -208,6 +268,7 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
 
 Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path) {
   doc::DevicePtr with;
+  std::vector<uint8_t> pluginState;
   if (const std::string_view patch = catalogPatchOf(path); !patch.empty()) {
     if (patch.starts_with(doc::kModuleItemPrefix))  // GU.4: a module is a group of blocks, not one device
       return Error{ErrorCode::InvalidArgument, "a module cannot replace a device (drop it into the track instead)", {}};
@@ -223,12 +284,14 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
     }
     if (!with) with = doc::makeDevice(doc::DeviceId{1}, std::string(patch), cur->kind);
   } else {
-    auto d = deviceOfFile(path);
-    if (!d) return std::move(d).error();
-    with = std::move(*d);
+    auto f = presetOfFile(path);
+    if (!f) return std::move(f).error();
+    with = std::move(f->device);
+    pluginState = std::move(f->pluginState);
   }
   const std::vector<std::string> params = deviceParamNames(ctx, *with);
   Status s = dispatchEdit(ctx, doc::ops::replaceDevice(*ctx.doc(), ctx.store().ids(), target, *with, params));
+  if (s) ctx.seedPluginState(target, std::move(pluginState));  // VP.7: a plugin preset's state, to the live instance
   if (s) ctx.library().setPresetName(target, catalogPatchOf(path).empty() ? stemOf(path) : std::string("Default"));
   return s;
 }
@@ -344,10 +407,19 @@ Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, boo
   if (d == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
   const std::string name = deviceDisplayName(ctx, *d);
   Library& lib = ctx.library();
-  if (asDefault) {
-    return lib.saveDefaultPreset(*d, name);
+  // VP.7: a plugin device's preset holds its instance's state (and no project state file name).
+  std::vector<uint8_t> state;
+  doc::Device copy = *d;
+  if (doc::isPluginDevice(*d) && d->plugin) {
+    state = ctx.pluginStateOf(device);
+    auto ref = std::make_shared<doc::PluginRef>(*d->plugin);
+    ref->state.clear();
+    copy.plugin = std::move(ref);
   }
-  auto path = lib.savePreset(*d, name);
+  if (asDefault) {
+    return lib.saveDefaultPreset(copy, name, state);
+  }
+  auto path = lib.savePreset(copy, name, {}, state);
   if (path) lib.pendingRename = *path;
   return path;
 }

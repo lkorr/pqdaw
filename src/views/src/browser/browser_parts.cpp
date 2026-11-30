@@ -508,17 +508,37 @@ void List::paint(PaintContext& ctx) {
     if (!f) continue;
     const Rgba tc = isSel ? th->selection.text : th->text.primary;
     const int32_t ind = pad + row.depth * indent;
-    if (row.dir || row.device) {  // fold triangle + folder (T5.11: or device) name
+    // VP.7: a plugin's format badges at the end of its row (the default format first, filled); a plugin row has no other columns.
+    int32_t badgeW = 0;
+    if (row.plugin) {
+      const std::vector<std::string> badges = panel_.pluginBadges(row);
+      const int32_t bh = std::min(h - ctx.scale.px(4.0f), ctx.scale.px(13.0f)), gap = ctx.scale.px(3.0f);
+      int32_t right = x1[4] - pad;
+      for (size_t b = badges.size(); b-- > 0;) {
+        const int32_t tw = ctx.res.text ? ctx.res.text->measure(f->small, badges[b]) : ctx.scale.px(6.5f * static_cast<float>(badges[b].size()));
+        const int32_t bw = tw + ctx.scale.px(8.0f);
+        const IRect br{right - bw, rr.y + (h - bh) / 2, bw, bh};
+        const bool lead = b == 0;
+        paint::box(ctx.dl, br, static_cast<float>(ctx.scale.px(3.0f)), lead ? th->control.fill : Rgba{},
+                   isSel ? th->selection.text : th->control.border);
+        paint::text(ctx, f->small, br, badges[b], lead ? tc : (isSel ? th->selection.text : th->text.secondary),
+                    TextAlign::Center, 0, 0);
+        right = br.x - gap;
+        badgeW = x1[4] - right;
+      }
+    }
+    if (row.dir || row.device || panel_.rowFoldable(row)) {  // fold triangle + folder (T5.11: or device) name
       const bool open = panel_.rowOpen(row);
       const float cx = static_cast<float>(rr.x + ind + ctx.scale.px(4.0f)), cy = static_cast<float>(rr.y + h / 2);
       const float a = 3.5f * ctx.scale.factor;
       if (open) ctx.dl.addTriangleFilled({cx - a, cy - a * 0.6f}, {cx + a, cy - a * 0.6f}, {cx, cy + a * 0.8f}, th->text.secondary);
       else ctx.dl.addTriangleFilled({cx - a * 0.6f, cy - a}, {cx - a * 0.6f, cy + a}, {cx + a * 0.8f, cy}, th->text.secondary);
-      paint::text(ctx, f->small, {x0[0], rr.y, x1[4] - x0[0], h}, panel_.cellText(row, BrowserColumn::Name), tc,
+      const int32_t right = badgeW > 0 ? x1[4] - badgeW : x1[4];
+      paint::text(ctx, f->small, {x0[0], rr.y, right - x0[0], h}, panel_.cellText(row, BrowserColumn::Name), tc,
                   TextAlign::Left, ind + ctx.scale.px(12.0f), pad);
       continue;
     }
-    paint::text(ctx, f->small, {x0[0], rr.y, x1[0] - x0[0], h}, panel_.cellText(row, BrowserColumn::Name), tc,
+    paint::text(ctx, f->small, {x0[0], rr.y, (row.plugin ? x1[4] : x1[0]) - badgeW - x0[0], h}, panel_.cellText(row, BrowserColumn::Name), tc,
                 TextAlign::Left, ind + ctx.scale.px(12.0f), pad);
     const Rgba sc = isSel ? th->selection.text : th->text.secondary;
     for (int k = 1; k < 5; ++k)
@@ -542,7 +562,7 @@ bool List::onPointer(const PointerEvent& e) {
       if (e.button != PointerButton::Left) return false;
       if (row < 0) return true;
       const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
-      if (br.dir || br.device) {
+      if (br.dir || br.device || panel_.rowFoldable(br)) {
         // The triangle (or a double-click on a folder) folds; a click elsewhere selects. T5.11: a device row folds its
         // presets with the triangle; a double-click on it loads the device.
         const int32_t ind = static_cast<int32_t>(std::lround((6.0f + bm::kIndent * br.depth) * (tree() ? tree()->scale() : 1.0f)));
@@ -628,7 +648,7 @@ void List::endRename(bool commit) {
     std::string tag = text;
     while (!tag.empty() && (tag.back() == ' ' || tag.back() == '#')) tag.pop_back();
     while (!tag.empty() && (tag.front() == ' ' || tag.front() == '#')) tag.erase(tag.begin());
-    if (!tag.empty() && !br.dir && !br.device) {
+    if (!tag.empty() && !br.dir && !br.virtualRow()) {
       Library& lib = panel_.context().library();
       lib.tags().addTag(library::tagKeyOf(*panel_.index(), br.id), tag);
       lib.tagsChanged();

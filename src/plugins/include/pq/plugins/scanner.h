@@ -50,6 +50,7 @@ struct ScanConfig {
   uint32_t timeoutMs = 20000;    // per file
   uint32_t maxParallel = 4;      // children at once
   bool rescanFailed = false;     // Rescan: retry files cached as failed / timed out
+  std::vector<std::string> retry;  // VP.7: files scanned again even when cached (Preferences → Plugins "Retry")
 };
 
 struct ScanStats {
@@ -95,7 +96,8 @@ public:
   ScanService(const ScanService&) = delete;
   ScanService& operator=(const ScanService&) = delete;
 
-  void start(ScanConfig cfg);  // no-op while one runs
+  // No-op while one runs (false). VP.7: `finished` (optional) is called on the scan's thread once result() holds it.
+  bool start(ScanConfig cfg, std::function<void()> finished = {});
   bool running() const noexcept { return running_.load(std::memory_order_acquire); }
   void wait();
   // The last finished result (empty before the first).

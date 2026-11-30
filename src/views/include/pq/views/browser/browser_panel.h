@@ -42,6 +42,7 @@
 
 #include "pq/document/model.h"
 #include "pq/library/index.h"
+#include "pq/library/plugins.h"
 #include "pq/library/search.h"
 #include "pq/media/waveform.h"
 #include "pq/ui/controls.h"
@@ -69,6 +70,18 @@ struct BrowserRow {
   uint16_t depth = 0;  // tree indent
   bool dir = false;
   bool device = false;  // T5.11: a catalog device (Instruments / Audio Effects list its presets under it)
+  bool plugin = false;  // VP.7: a row of the Plugins category (id: pluginRows())
+  bool virtualRow() const noexcept { return device || plugin; }  // no file of the index
+};
+
+// VP.7: a row of the Plugins category's tree — Instruments / Effects, a vendor in it, a plugin (its presets under it).
+struct BrowserPluginRow {
+  enum class Kind : uint8_t { Section, Vendor, Plugin };
+  Kind kind = Kind::Plugin;
+  std::string label;
+  int32_t item = -1;  // Plugin: its library::PluginList item
+  std::string key;    // what the fold state and the selection remember ("plugins:i", "plugins:i/<vendor>", the item path)
+  bool foldable = false;  // a section, a vendor, a plugin with presets
 };
 
 // T5.11: a catalog device as a row of the Instruments / Audio Effects tree.
@@ -126,7 +139,17 @@ public:
   // T5.11: a foldable row (a folder, or a catalog device with its presets) open / closed.
   bool rowOpen(const BrowserRow& r) const noexcept;
   void setRowOpen(const BrowserRow& r, bool open);
+  bool rowFoldable(const BrowserRow& r) const noexcept;  // a folder, a catalog device, a foldable plugin row
   const std::vector<BrowserDeviceRow>& deviceRows() const noexcept { return deviceRows_; }
+  // VP.7: the Plugins category (pq/library/plugins.h): the catalog as listed, the rows of its tree, a plugin row's
+  // badges ("CLAP", "VST3": the default format first) and the item path of a plugin in one format (ref: a PluginList
+  // ref index; −1 = its default format). Both formats: the row's menu adds it as the other one.
+  const library::PluginList& plugins() const noexcept { return plugins_; }
+  const std::vector<BrowserPluginRow>& pluginRows() const noexcept { return pluginRows_; }
+  std::vector<std::string> pluginBadges(const BrowserRow& r) const;
+  std::string pluginItemPath(const library::PluginItem& it, int32_t ref = -1) const;
+  // Adds the plugin of row `row` in format `ref` (−1 default) to the selected track (as loadSelection does).
+  bool loadPlugin(int32_t row, int32_t ref = -1);
   // The row of a path (an entry's, or a catalog item path), −1 when not shown.
   int32_t rowOf(std::string_view path) const;
 
@@ -210,6 +233,12 @@ public:
 
 private:
   void buildDeviceTree();
+  void buildPluginTree();  // VP.7
+  void openPluginMenu(int32_t row, ui::Vec2 at);
+  bool pluginMode() const noexcept;
+  void syncPlugins();      // the catalog again when its generation moved
+  std::string rowPath(const BrowserRow& r) const;
+  int32_t findRow(const std::string& key) const;
   void buildHotSwap();
   bool deviceTreeMode() const noexcept;
   void takePendingRename();
@@ -242,6 +271,10 @@ private:
   uint32_t indexTimer_ = 0;
   std::vector<BrowserDeviceRow> deviceRows_;
   std::vector<std::string> openDevices_;  // patches of the unfolded device rows
+  library::PluginList plugins_;                 // VP.7
+  uint64_t pluginsGen_ = ~0ull;
+  std::vector<BrowserPluginRow> pluginRows_;
+  std::vector<std::string> pluginFolds_;        // keys whose fold state is not the default (sections / vendors open)
   HotSwapTarget hotSwap_;
   std::string hotSwapLoaded_;  // the item hot-swap last loaded (Enter does not load it again: M5 review M10)
   BrowserFilters filters_;

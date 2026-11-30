@@ -114,6 +114,7 @@ pq_add_test(pq_tests_app
     app/test_clip_midi_export.cpp  # MF.3: MIDI clips dragged out as .mid files (dragOutClips: the mode, free names, refusals)
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
     app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
+    app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
   DEPS pq_app pq_ui)
 # VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
 add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
@@ -228,6 +229,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_view_context.cpp
     views/test_note_preview.cpp  # AP.7: the roll preview (ghosts off the UI thread, debounced, Ghosts switch), Flatten (Ctrl+Alt+F), golden
     views/test_note_device_drop.cpp  # AP.2: the Arpeggiator dragged from the browser onto a notes cable (real dispatch)
+    views/test_plugin_browser.cpp  # VP.7: the browser's Plugins, drag / double-click, the + picker, Preferences → Plugins, goldens
     views/test_arp_placement.cpp  # AR.1: the Arpeggiator from the Tab node menu, notes cables only (real dispatch), golden
     views/test_sample_place.cpp  # SM.8: audio files dropped on the circuit place / replace Samplers (real dispatch)
     views/test_sampler_face.cpp  # SM.10: the closed Sampler face (goldens, a hidden face's tap unread, the chevron)
@@ -659,6 +661,7 @@ pq_add_test(pq_tests_library PERF SLOW_SHARDS 4
     library/test_progressive.cpp
     library/test_search.cpp
     library/test_tags.cpp
+    library/test_plugins.cpp  # VP.7: the Plugins category list (merge, order, default format, search)
   DEPS pq_library)
 
 # T0.9-fix1: pq::ui's line primitives vs PQ Meter's own code, compiled from the PQ Meter source tree when it

@@ -14,6 +14,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/library_files.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/tuning/scala.h"
@@ -226,4 +227,49 @@ TEST_CASE("library: a clip placed from the library gets fresh ids and overwrites
   CHECK(at.clips[0].audio->sample == s.id);
   CHECK(at.clips[0].audio->length == pq::kPpq);  // 0.5 s at 120 BPM, re-derived at its new start
   CHECK_FALSE(ops::placeClip(l.doc(), l.store.ids(), l.midi, as, 0, s).ok());
+}
+
+TEST_CASE("library files: VP.7 a plugin device preset carries its state blob (base64); other presets refuse one") {
+  PluginRef r;
+  r.format = "clap";
+  r.uid = "org.pqdaw.test.synth";
+  r.name = "pq_test_synth";
+  r.mainOut = 2;
+  r.noteIn = 1;
+  PluginParamRef g;
+  g.id = 1;
+  g.name = "gain";
+  g.defaultValue = 0.5;
+  r.params.push_back(g);
+  Device d = makePluginDevice(r, true);
+  d.id = DeviceId{7};
+  d.params = {DeviceValue{"p1", 0.25}};
+  const std::vector<uint8_t> state = {0, 1, 2, 3, 250, 255, 128, 7, 42};  // 9 bytes: no padding … 1, 2 cover the rest
+  for (size_t n : {size_t{9}, size_t{8}, size_t{7}}) {
+    const std::span<const uint8_t> blob(state.data(), n);
+    auto text = serializePreset(d, "Synth", blob);
+    REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+    CHECK(text->find("\"pluginState\"") > text->find("\"devices\""));  // after the devices: the browser sniffs the head
+    auto back = parsePreset(*text, "Synth.pqpreset");
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(back->pluginState == std::vector<uint8_t>(blob.begin(), blob.end()));
+    REQUIRE(back->device != nullptr);
+    CHECK(back->device->patch == d.patch);
+    CHECK(back->device->params == d.params);
+  }
+  auto none = serializePreset(d, "Synth");
+  REQUIRE(none.ok());
+  CHECK(none->find("pluginState") == std::string::npos);
+  CHECK(parsePreset(*none)->pluginState.empty());
+  // Not base64: refused.
+  std::string bad = *serializePreset(d, "Synth", std::span<const uint8_t>(state.data(), 3));
+  const size_t q = bad.find('"', bad.find(':', bad.find("\"pluginState\"")));
+  REQUIRE(q != std::string::npos);
+  bad[q + 1] = '*';
+  CHECK_FALSE(parsePreset(bad).ok());
+  // A device that is not a plugin holds no plugin state.
+  Device other;
+  other.id = DeviceId{3};
+  other.patch = "atom:gain";
+  CHECK_FALSE(serializePreset(other, "Gain", std::span<const uint8_t>(state.data(), 3)).ok());
 }

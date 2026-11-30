@@ -17,6 +17,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/edit_ops.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
@@ -158,6 +159,7 @@ void BrowserPanel::onLibrary() {
   updateIndexing();
   if (idx == index_ && tags == tags_) {
     sidebar_->rebuild();
+    if (pluginMode() && ctx_.pluginCatalogGeneration() != pluginsGen_) refresh();  // VP.7: a plugin scan finished
     takePendingRename();
     return;
   }
@@ -309,10 +311,13 @@ void BrowserPanel::setHotSwap(HotSwapTarget t) {
 }
 
 int32_t BrowserPanel::rowOf(std::string_view path) const {
+  for (size_t i = 0; i < rows_.size(); ++i)  // VP.7: a plugin row's path
+    if (rows_[i].plugin && rowPath(rows_[i]) == path) return static_cast<int32_t>(i);
   if (!index_) return -1;
   const std::string key = library::foldedPathKey(path);
   for (size_t i = 0; i < rows_.size(); ++i) {
     const BrowserRow& r = rows_[i];
+    if (r.plugin) continue;
     if (r.device) {
       if (r.id < deviceRows_.size() && catalogItemPath(deviceRows_[r.id].patch) == path) return static_cast<int32_t>(i);
       continue;
@@ -356,6 +361,10 @@ library::SearchQuery BrowserPanel::currentQuery() const {
 
 void BrowserPanel::refresh(bool keepSelection) {
   if (!keepSelection) selectedKey_.clear();
+  if (pluginMode()) {  // VP.7: the plugin catalog (and the presets the index has for them)
+    buildPluginTree();
+    return;
+  }
   if (!index_) {
     rows_.clear();
     selected_ = -1;
@@ -391,7 +400,7 @@ void BrowserPanel::waitForSearch() {
 }
 
 void BrowserPanel::applyResult(std::shared_ptr<const library::SearchResult> r) {
-  if (!r || r->index != index_) return;
+  if (!r || r->index != index_ || pluginMode()) return;  // VP.7: a search sent before the Plugins category was shown
   result_ = std::move(r);
   rows_.clear();
   if (!query_.empty()) {  // best matches first (the top kMaxResults)
@@ -571,6 +580,139 @@ void BrowserPanel::buildDeviceTree() {
   list_->markDirty();
 }
 
+// ---- VP.7: the Plugins category ------------------------------------------------------------------------------------------
+
+bool BrowserPanel::pluginMode() const noexcept {
+  return hotSwap_.kind == HotSwapTarget::Kind::None && source_.kind == BrowserSource::Kind::Category &&
+         source_.index == static_cast<uint32_t>(library::Category::Plugins);
+}
+
+void BrowserPanel::syncPlugins() {
+  if (ctx_.pluginCatalogGeneration() == pluginsGen_) return;
+  pluginsGen_ = ctx_.pluginCatalogGeneration();
+  plugins_ = library::buildPluginList(ctx_.pluginCatalog());
+}
+
+std::string BrowserPanel::pluginItemPath(const library::PluginItem& it, int32_t ref) const {
+  const int32_t r = ref >= 0 ? ref : it.preferred;
+  if (r < 0 || static_cast<size_t>(r) >= plugins_.refs.size()) return {};
+  const doc::PluginRef& pr = plugins_.refs[static_cast<size_t>(r)];
+  return catalogItemPath(doc::pluginDevicePatch(pr.format, pr.uid));
+}
+
+std::vector<std::string> BrowserPanel::pluginBadges(const BrowserRow& r) const {
+  std::vector<std::string> out;
+  if (!r.plugin || r.id >= pluginRows_.size() || pluginRows_[r.id].item < 0) return out;
+  const library::PluginItem& it = plugins_.items[static_cast<size_t>(pluginRows_[r.id].item)];
+  const bool clapFirst = it.preferred == it.clap;
+  if (clapFirst) out.emplace_back("CLAP");
+  if (it.vst3 >= 0) out.emplace_back("VST3");
+  if (!clapFirst && it.clap >= 0) out.emplace_back("CLAP");
+  return out;
+}
+
+// Instruments / Effects → vendors → plugins (→ their presets in the index); with a search text, the matching plugins.
+void BrowserPanel::buildPluginTree() {
+  syncPlugins();
+  rows_.clear();
+  deviceRows_.clear();
+  pluginRows_.clear();
+  auto addRow = [&](BrowserPluginRow pr, uint16_t depth) {
+    rows_.push_back({static_cast<uint32_t>(pluginRows_.size()), depth, false, false, true});
+    pluginRows_.push_back(std::move(pr));
+    return rows_.back();
+  };
+  if (!query_.empty()) {
+    for (const uint32_t i : library::searchPlugins(plugins_, query_)) {
+      const library::PluginItem& it = plugins_.items[i];
+      (void)addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), false}, 0);
+    }
+  } else {
+    // The presets of the plugins (the index's Plugins presets, by the patch they are for).
+    std::vector<std::pair<std::string, uint32_t>> presets;  // (patch, entry)
+    if (index_)
+      for (uint32_t e = 0; e < index_->entryCount(); ++e)
+        if (index_->kind(e) == library::ItemKind::Preset && index_->category(e) == library::Category::Plugins)
+          if (std::string patch = lib_.presetPatch(index_->path(e)); !patch.empty()) presets.emplace_back(std::move(patch), e);
+    std::sort(presets.begin(), presets.end(), [&](const auto& a, const auto& b) {
+      return a.first != b.first ? a.first < b.first : library::compareFolded(index_->name(a.second), index_->name(b.second)) < 0;
+    });
+    auto presetsOf = [&](const library::PluginItem& it) {
+      std::vector<uint32_t> out;
+      for (const int32_t ref : {it.vst3, it.clap}) {
+        if (ref < 0) continue;
+        const doc::PluginRef& pr = plugins_.refs[static_cast<size_t>(ref)];
+        const std::string patch = doc::pluginDevicePatch(pr.format, pr.uid);
+        auto lo = std::lower_bound(presets.begin(), presets.end(), patch, [](const auto& p, const std::string& k) { return p.first < k; });
+        for (; lo != presets.end() && lo->first == patch; ++lo) out.push_back(lo->second);
+      }
+      return out;
+    };
+    for (const bool inst : {true, false}) {
+      const std::string sectionKey = inst ? "plugins:i" : "plugins:e";
+      bool any = false;
+      for (const library::PluginItem& it : plugins_.items) any = any || it.instrument == inst;
+      if (!any) continue;
+      const BrowserRow section = addRow({BrowserPluginRow::Kind::Section, inst ? "Instruments" : "Effects", -1, sectionKey, true}, 0);
+      const bool sectionOpen = rowOpen(section);
+      std::string vendor;
+      bool vendorOpen = false, first = true;
+      for (size_t i = 0; i < plugins_.items.size(); ++i) {
+        const library::PluginItem& it = plugins_.items[i];
+        if (it.instrument != inst || !sectionOpen) continue;
+        std::string v = it.vendor.empty() ? std::string(library::kUnknownVendor) : it.vendor;
+        std::string folded = v;
+        for (char& c : folded) c = library::foldChar(c);
+        if (first || folded != vendor) {
+          first = false;
+          vendor = folded;
+          vendorOpen = rowOpen(addRow({BrowserPluginRow::Kind::Vendor, std::move(v), -1, sectionKey + "/" + folded, true}, 1));
+        }
+        if (!vendorOpen) continue;
+        const std::vector<uint32_t> own = presetsOf(it);
+        const BrowserRow pr = addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), !own.empty()}, 2);
+        if (rowOpen(pr))
+          for (const uint32_t e : own) rows_.push_back({e, 3, false, false, false});
+      }
+    }
+  }
+  ++stats_.rebuilds;
+  selected_ = findRow(selectedKey_);
+  list_->invalidateLayout();
+  list_->markDirty();
+}
+
+bool BrowserPanel::loadPlugin(int32_t row, int32_t ref) {
+  if (row < 0 || static_cast<size_t>(row) >= rows_.size() || !rows_[static_cast<size_t>(row)].plugin) return false;
+  const BrowserPluginRow& pr = pluginRows_[rows_[static_cast<size_t>(row)].id];
+  if (pr.item < 0) return false;
+  const library::PluginItem& it = plugins_.items[static_cast<size_t>(pr.item)];
+  const std::string name = pr.label;
+  const doc::TrackId track = ctx_.selectedTrack();
+  if (!track.valid()) {
+    ctx_.setStatus("Select a track to load " + name + " into");
+    return false;
+  }
+  auto d = loadDeviceItem(ctx_, pluginItemPath(it, ref), DeviceSlot{track, doc::kAppend});
+  ctx_.setStatus(d ? name + " loaded" : "Could not load " + name + ": " + d.error().message);
+  return d.ok();
+}
+
+void BrowserPanel::openPluginMenu(int32_t row, Vec2 at) {
+  const BrowserPluginRow& pr = pluginRows_[rows_[static_cast<size_t>(row)].id];
+  if (pr.item < 0) return;
+  const library::PluginItem& it = plugins_.items[static_cast<size_t>(pr.item)];
+  std::vector<MenuItem> items;
+  for (const int32_t ref : {it.clap, it.vst3}) {
+    if (ref < 0) continue;
+    const bool clap = ref == it.clap;
+    MenuItem mi = MenuItem::item(clap ? "Add as CLAP" : "Add as VST3", [this, row, ref] { (void)loadPlugin(row, ref); });
+    mi.checked = ref == it.preferred;  // the default (double-click, drag)
+    items.push_back(std::move(mi));
+  }
+  (void)ui::openContextMenu(*list_, at, std::move(items));
+}
+
 void BrowserPanel::buildHotSwap() {
   rows_.clear();
   deviceRows_.clear();
@@ -599,7 +741,18 @@ void BrowserPanel::buildHotSwap() {
   list_->markDirty();
 }
 
+bool BrowserPanel::rowFoldable(const BrowserRow& r) const noexcept {
+  if (r.plugin) return r.id < pluginRows_.size() && pluginRows_[r.id].foldable;
+  return r.dir || r.device;
+}
+
 bool BrowserPanel::rowOpen(const BrowserRow& r) const noexcept {
+  if (r.plugin) {  // VP.7: sections and vendors open, plugins (their presets) closed, unless folded the other way
+    if (r.id >= pluginRows_.size() || !pluginRows_[r.id].foldable) return false;
+    const BrowserPluginRow& pr = pluginRows_[r.id];
+    const bool flipped = std::find(pluginFolds_.begin(), pluginFolds_.end(), pr.key) != pluginFolds_.end();
+    return (pr.kind != BrowserPluginRow::Kind::Plugin) != flipped;
+  }
   if (r.device)
     return r.id < deviceRows_.size() &&
            std::find(openDevices_.begin(), openDevices_.end(), deviceRows_[r.id].patch) != openDevices_.end();
@@ -609,6 +762,14 @@ bool BrowserPanel::rowOpen(const BrowserRow& r) const noexcept {
 void BrowserPanel::setRowOpen(const BrowserRow& r, bool open) {
   if (r.dir) {
     setFolderOpen(r.id, open);
+    return;
+  }
+  if (r.plugin) {  // VP.7
+    if (!rowFoldable(r) || rowOpen(r) == open) return;
+    const std::string key = pluginRows_[r.id].key;
+    if (const auto it = std::find(pluginFolds_.begin(), pluginFolds_.end(), key); it != pluginFolds_.end()) pluginFolds_.erase(it);
+    else pluginFolds_.push_back(key);
+    if (pluginMode()) buildPluginTree();
     return;
   }
   if (!r.device || r.id >= deviceRows_.size() || rowOpen(r) == open) return;
@@ -630,10 +791,22 @@ void BrowserPanel::setFolderOpen(uint32_t dir, bool open) {
 }
 
 std::string BrowserPanel::selectedPath() const {
-  if (selected_ < 0 || static_cast<size_t>(selected_) >= rows_.size() || !index_) return {};
-  const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
+  if (selected_ < 0 || static_cast<size_t>(selected_) >= rows_.size()) return {};
+  return rowPath(rows_[static_cast<size_t>(selected_)]);
+}
+
+std::string BrowserPanel::rowPath(const BrowserRow& r) const {
+  if (r.plugin) return r.id < pluginRows_.size() ? pluginRows_[r.id].key : std::string();  // VP.7
   if (r.device) return r.id < deviceRows_.size() ? catalogItemPath(deviceRows_[r.id].patch) : std::string();
+  if (!index_) return {};
   return r.dir ? index_->dirPath(r.id) : index_->path(r.id);
+}
+
+int32_t BrowserPanel::findRow(const std::string& key) const {
+  if (key.empty()) return -1;
+  for (size_t i = 0; i < rows_.size(); ++i)
+    if (rowPath(rows_[i]) == key) return static_cast<int32_t>(i);
+  return -1;
 }
 
 void BrowserPanel::select(int32_t row, bool preview) {
@@ -673,7 +846,7 @@ void BrowserPanel::selectionChanged(bool preview) {
     return;
   }
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
-  if (r.dir || r.device || !isSample(*index_, r.id)) {
+  if (r.dir || r.virtualRow() || !isSample(*index_, r.id)) {
     if (port && previewOn_ && port->playing()) port->stop();
     strip_->markDirty();
     return;
@@ -726,14 +899,14 @@ void BrowserPanel::requestOverview() {
 double BrowserPanel::previewLength() const noexcept {
   if (selected_ < 0 || !index_) return 0.0;
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
-  return r.dir || r.device ? 0.0 : index_->seconds(r.id);
+  return r.dir || r.virtualRow() ? 0.0 : index_->seconds(r.id);
 }
 
 void BrowserPanel::startPreview(double from) {
   PreviewPort* port = lib_.preview();
   if (!port || selected_ < 0 || !index_) return;
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
-  if (r.dir || r.device || !isSample(*index_, r.id)) return;
+  if (r.dir || r.virtualRow() || !isSample(*index_, r.id)) return;
   PreviewRequest req;
   req.path = index_->path(r.id);
   req.startSeconds = from;
@@ -807,8 +980,17 @@ void BrowserPanel::focusSearch() {
 DragPayload BrowserPanel::selectionPayload() const {
   DragPayload p;
   p.kind = DragKind::BrowserItems;
-  if (selected_ < 0 || !index_) return p;
+  if (selected_ < 0) return p;
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
+  if (r.plugin) {  // VP.7: a plugin (its default format) onto a device chain or a track
+    if (r.id < pluginRows_.size() && pluginRows_[r.id].kind == BrowserPluginRow::Kind::Plugin) {
+      p.paths.push_back(pluginRows_[r.id].key);
+      p.ids.push_back(r.id);
+      p.label = pluginRows_[r.id].label;
+    }
+    return p;
+  }
+  if (!index_) return p;
   if (r.device) {  // T5.11: a catalog device (drag it onto a device chain)
     p.paths.push_back(selectedPath());
     p.ids.push_back(r.id);
@@ -822,6 +1004,7 @@ DragPayload BrowserPanel::selectionPayload() const {
 }
 
 std::string BrowserPanel::cellText(const BrowserRow& r, BrowserColumn c) const {
+  if (r.plugin) return c == BrowserColumn::Name && r.id < pluginRows_.size() ? pluginRows_[r.id].label : std::string();
   if (!index_) return {};
   const library::Index& ix = *index_;
   if (r.device) {
@@ -865,8 +1048,17 @@ std::string BrowserPanel::cellText(const BrowserRow& r, BrowserColumn c) const {
 // --- loading ---------------------------------------------------------------------------------------------------------
 
 bool BrowserPanel::loadSelection() {
-  if (selected_ < 0 || !index_) return false;
+  if (selected_ < 0) return false;
   const BrowserRow r = rows_[static_cast<size_t>(selected_)];
+  if (r.plugin) {  // VP.7: a section / vendor folds; a plugin is added
+    if (r.id >= pluginRows_.size()) return false;
+    if (pluginRows_[r.id].kind != BrowserPluginRow::Kind::Plugin) {
+      setRowOpen(r, !rowOpen(r));
+      return true;
+    }
+    return loadPlugin(selected_);
+  }
+  if (!index_) return false;
   if (r.dir) {
     setFolderOpen(r.id, !folderOpen(r.id));
     return true;
@@ -910,7 +1102,7 @@ bool BrowserPanel::loadSelection() {
     }
     case LibraryItem::None: break;
   }
-  if (r.device) return false;
+  if (r.virtualRow()) return false;
   const library::ItemKind k = index_->kind(r.id);
   if (k != library::ItemKind::Sample) {
     ctx_.setStatus("This kind of file does not load from the browser yet");
@@ -960,7 +1152,7 @@ bool BrowserPanel::onKey(const KeyEvent& e) {
       if (tree() && tree()->focus() == search_) return false;  // the caret moves in the field
       if (selected_ < 0) return true;
       const BrowserRow r = rows_[static_cast<size_t>(selected_)];
-      const bool foldable = r.dir || r.device;
+      const bool foldable = rowFoldable(r);
       if (e.key == key::kRight) {
         if (foldable && !rowOpen(r)) setRowOpen(r, true);
         else if (foldable && static_cast<size_t>(selected_) + 1 < rows_.size()) select(selected_ + 1);
@@ -969,7 +1161,7 @@ bool BrowserPanel::onKey(const KeyEvent& e) {
           setRowOpen(r, false);
         } else {  // to the containing folder (and fold it)
           for (int32_t i = selected_; i-- > 0;)
-            if ((rows_[static_cast<size_t>(i)].dir || rows_[static_cast<size_t>(i)].device) &&
+            if (rowFoldable(rows_[static_cast<size_t>(i)]) &&
                 rows_[static_cast<size_t>(i)].depth + 1 == r.depth) {
               select(i, false);
               break;
@@ -1046,7 +1238,7 @@ std::string BrowserPanel::dropFolderAt(Vec2 pos, bool render) const {
     if (row >= 0) {
       const BrowserRow& r = rows_[static_cast<size_t>(row)];
       if (r.dir) return index_->dirPath(r.id);
-      if (!r.device) return index_->dirPath(index_->entries.dir[r.id]);
+      if (!r.virtualRow()) return index_->dirPath(index_->entries.dir[r.id]);
     } else if (source_.kind == BrowserSource::Kind::Place && source_.index < index_->places.size()) {
       return index_->places[source_.index].root;  // empty space below a place's tree: its root
     }
@@ -1092,6 +1284,10 @@ void BrowserPanel::openContextMenu(int32_t row, Vec2 at) {
   if (row < 0 || !index_) return;
   select(row, false);
   const BrowserRow r = rows_[static_cast<size_t>(row)];
+  if (r.plugin) {  // VP.7: add it in either format
+    openPluginMenu(row, at);
+    return;
+  }
   if (r.device) return;  // T5.11: a catalog device has no file
   std::vector<MenuItem> items;
   const std::string path = r.dir ? index_->dirPath(r.id) : index_->path(r.id);

@@ -25,7 +25,7 @@
 #include "pq/app/tone_service.h"
 #include "pq/library/indexer.h"
 #include "pq/app/project_link.h"
-#include "pq/plugins/scanner.h"
+#include "pq/app/plugin_scanner.h"
 #include "pq/app/sim_transport.h"
 #include "pq/app/startup.h"
 #include "pq/core/result.h"
@@ -90,7 +90,7 @@ private:
   // Declared before ctx_ (the context holds a reference to the port); audio_ after link_ (it calls the engine).
   std::unique_ptr<SimulatedTransport> transport_;
   std::unique_ptr<ProjectLink> link_;
-  std::unique_ptr<plugins::ScanService> pluginScan_;  // VP.4: the background plugin scan (cache first)
+  std::unique_ptr<PluginScanner> pluginScan_;  // VP.4: the background plugin scan (cache first); VP.7: its prefs port
   // TMM.5: the meta faces' voice readers over the link's taps (after link_; before the views that bind them).
   std::unique_ptr<FaceVoiceHub> faceVoices_;
   views::project_patch::ProjectPatchView* faceView_ = nullptr;  // the view whose faces it feeds (owned by shell_)
