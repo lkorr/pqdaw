@@ -4,11 +4,13 @@
 #include <windowsx.h>
 #include <objbase.h>
 #include <malloc.h>
+#include <GL/gl.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 namespace pqtest {
 
@@ -35,6 +37,92 @@ std::atomic<SynthCore*> gLastCore{nullptr};
 std::atomic<HWND> gEditor{nullptr}, gPopup{nullptr};
 std::atomic<uint64_t> gEditorsCreated{0};
 std::atomic<uint32_t> gEditorDraw{0};
+std::atomic<uint64_t> gGlFrames{0}, gGlStateErrors{0};
+
+// VP.6c: the OpenGL child of draw modes 4 (rendered every 30 ms) and 5 (on demand: when sized or painted), on its own
+// thread as JUCE's OpenGLContext does. Its pattern (pq_test_plugin_gl_pattern_rgb): the upper half of the child
+// yellow | magenta, the lower half cyan | orange. Around every SwapBuffers it checks that the GL state it left is
+// still there (scissor box and test, pack alignment, clear colour, read buffer): a capture that does not restore it
+// counts an error (pq_test_plugin_gl_state_errors).
+struct GlView {
+  HWND wnd = nullptr;
+  bool continuous = true;
+  HANDLE ev = nullptr;
+  std::atomic<bool> stop{false};
+  std::thread th;
+};
+GlView* gGl = nullptr;  // main thread (one editor's child at a time)
+
+uint32_t glPatternRgb(int x, int y, int w, int h) {
+  const bool right = x >= w / 2, lower = y >= h / 2;
+  if (!lower) return right ? 0xFF00FFu : 0xFFFF00u;
+  return right ? 0xFF8000u : 0x00FFFFu;
+}
+
+void glRender(GlView* v) {
+  HDC dc = GetDC(v->wnd);
+  HGLRC rc = dc ? wglCreateContext(dc) : nullptr;
+  if (rc == nullptr || !wglMakeCurrent(dc, rc)) {
+    if (rc) wglDeleteContext(rc);
+    if (dc) ReleaseDC(v->wnd, dc);
+    return;
+  }
+  while (!v->stop.load()) {
+    RECT r{};
+    GetClientRect(v->wnd, &r);
+    const int w = r.right, h = r.bottom;
+    if (w > 0 && h > 0) {
+      glViewport(0, 0, w, h);
+      glEnable(GL_SCISSOR_TEST);
+      const int upper = h / 2;  // window rows [0, upper) are GL rows [h - upper, h)
+      const struct { int x, y, cw, ch, px, py; } q[4] = {
+          {0, h - upper, w / 2, upper, 0, 0}, {w / 2, h - upper, w - w / 2, upper, w / 2, 0},
+          {0, 0, w / 2, h - upper, 0, upper}, {w / 2, 0, w - w / 2, h - upper, w / 2, upper}};
+      for (const auto& c : q) {
+        const uint32_t rgb = glPatternRgb(c.px, c.py, w, h);
+        glScissor(c.x, c.y, c.cw, c.ch);
+        glClearColor(float(rgb >> 16) / 255.0f, float((rgb >> 8) & 0xFF) / 255.0f, float(rgb & 0xFF) / 255.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+      // The state a capture must leave alone.
+      glScissor(1, 2, 3, 4);
+      glPixelStorei(GL_PACK_ALIGNMENT, 2);
+      glClearColor(0.25f, 0.5f, 0.75f, 0.0f);
+      GLint readBuf = 0;
+      glGetIntegerv(GL_READ_BUFFER, &readBuf);
+      SwapBuffers(dc);
+      GLint box[4] = {}, align = 0, readAfter = 0;
+      GLfloat cc[4] = {};
+      glGetIntegerv(GL_SCISSOR_BOX, box);
+      glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+      glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+      glGetIntegerv(GL_READ_BUFFER, &readAfter);
+      if (!glIsEnabled(GL_SCISSOR_TEST) || box[0] != 1 || box[1] != 2 || box[2] != 3 || box[3] != 4 || align != 2 ||
+          cc[0] != 0.25f || cc[1] != 0.5f || cc[2] != 0.75f || readAfter != readBuf || glGetError() != GL_NO_ERROR)
+        gGlStateErrors.fetch_add(1);
+      glDisable(GL_SCISSOR_TEST);
+      gGlFrames.fetch_add(1);
+    }
+    WaitForSingleObject(v->ev, v->continuous ? 30 : INFINITE);
+  }
+  wglMakeCurrent(nullptr, nullptr);
+  wglDeleteContext(rc);
+  ReleaseDC(v->wnd, dc);
+}
+
+LRESULT CALLBACK glProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT:
+      ValidateRect(h, nullptr);
+      if (gGl && gGl->wnd == h) SetEvent(gGl->ev);
+      return 0;
+    case WM_SIZE:
+      if (gGl && gGl->wnd == h) SetEvent(gGl->ev);
+      return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
 
 HINSTANCE thisModule() {
   HMODULE m = nullptr;
@@ -166,6 +254,13 @@ LRESULT CALLBACK editorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
+    case WM_SIZE:
+      if (HWND gl = FindWindowExW(h, nullptr, L"pq_test_synth_gl", nullptr)) {
+        const int w = LOWORD(lp), ht = HIWORD(lp);
+        const bool full = gEditorDraw.load() == 7;  // (7: the whole editor)
+        SetWindowPos(gl, nullptr, 0, full ? 0 : ht / 2, w, full ? ht : ht - ht / 2, SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      return 0;
     case WM_DESTROY:
       if (gEditor.load() == h) gEditor.store(nullptr);
       return 0;
@@ -192,12 +287,19 @@ void registerClasses() {
   pc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
   pc.lpszClassName = L"pq_test_synth_popup";
   RegisterClassW(&pc);
+  WNDCLASSW gc{};
+  gc.style = CS_OWNDC;
+  gc.lpfnWndProc = glProc;
+  gc.hInstance = thisModule();
+  gc.lpszClassName = L"pq_test_synth_gl";
+  RegisterClassW(&gc);
 }
 
 void unregisterClasses() {
   if (--gEditors > 0) return;
   UnregisterClassW(L"pq_test_synth_editor", thisModule());
   UnregisterClassW(L"pq_test_synth_popup", thisModule());
+  UnregisterClassW(L"pq_test_synth_gl", thisModule());
 }
 
 }  // namespace
@@ -328,8 +430,12 @@ void* createEditor(void* parent, int w, int h) {
     gEditorsCreated.fetch_add(1);
     SetTimer(e, 1, 30, nullptr);
   }
-  if (e && gEditorDraw.load() == 4) {  // VP.6b: an OpenGL surface (a child with a pixel format) over the bottom half
-    HWND gl = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, h / 2, w, h - h / 2, e, nullptr, thisModule(), nullptr);
+  const uint32_t draw = gEditorDraw.load();
+  if (e && draw >= 4 && draw <= 7) {  // an OpenGL child over the bottom half: rendered (4, 5: VP.6c), or only a pixel format
+    // (6: VP.6b); (7) rendered every 30 ms over the whole editor (VP.6c measurements)
+    const bool full = draw == 7;
+    HWND gl = CreateWindowExW(0, L"pq_test_synth_gl", L"", WS_CHILD | WS_VISIBLE, 0, full ? 0 : h / 2, w, full ? h : h - h / 2, e, nullptr,
+                              thisModule(), nullptr);
     if (HDC dc = gl ? GetDC(gl) : nullptr) {
       PIXELFORMATDESCRIPTOR pfd{};
       pfd.nSize = sizeof pfd;
@@ -341,6 +447,13 @@ void* createEditor(void* parent, int w, int h) {
       if (pf != 0) SetPixelFormat(dc, pf, &pfd);
       ReleaseDC(gl, dc);
     }
+    if (gl && draw != 6 && gGl == nullptr) {
+      gGl = new GlView();
+      gGl->wnd = gl;
+      gGl->continuous = draw != 5;
+      gGl->ev = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+      gGl->th = std::thread(glRender, gGl);
+    }
   }
   return e;
 }
@@ -348,6 +461,14 @@ void* createEditor(void* parent, int w, int h) {
 void destroyEditor(void* hwnd) {
   if (!hwnd) return;
   if (HWND p = gPopup.load()) DestroyWindow(p);
+  if (gGl && IsChild(static_cast<HWND>(hwnd), gGl->wnd)) {  // the GL thread ends (its context deleted) before the windows go
+    gGl->stop.store(true);
+    SetEvent(gGl->ev);
+    gGl->th.join();
+    CloseHandle(gGl->ev);
+    delete gGl;
+    gGl = nullptr;
+  }
   DestroyWindow(static_cast<HWND>(hwnd));
   unregisterClasses();
 }
@@ -379,6 +500,11 @@ extern "C" __declspec(dllexport) uint64_t pq_test_plugin_counter() {
 extern "C" __declspec(dllexport) void* pq_test_plugin_editor_hwnd() { return pqtest::gEditor.load(); }
 extern "C" __declspec(dllexport) void pq_test_plugin_set_editor_draw(uint32_t mode) { pqtest::gEditorDraw.store(mode); }
 extern "C" __declspec(dllexport) uint64_t pq_test_plugin_editors_created() { return pqtest::gEditorsCreated.load(); }
+extern "C" __declspec(dllexport) uint64_t pq_test_plugin_gl_frames() { return pqtest::gGlFrames.load(); }
+extern "C" __declspec(dllexport) uint64_t pq_test_plugin_gl_state_errors() { return pqtest::gGlStateErrors.load(); }
+extern "C" __declspec(dllexport) uint32_t pq_test_plugin_gl_pattern_rgb(int32_t x, int32_t y, int32_t w, int32_t h) {
+  return pqtest::glPatternRgb(x, y, w, h);
+}
 extern "C" __declspec(dllexport) void* pq_test_plugin_popup_hwnd() { return pqtest::gPopup.load(); }
 extern "C" __declspec(dllexport) uint32_t pq_test_plugin_pattern_rgb(int32_t x, int32_t y, int32_t w, int32_t h) {
   return pqtest::patternRgb(x, y, w, h);

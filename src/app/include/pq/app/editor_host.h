@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "pq/app/editor_capture.h"
+#include "pq/app/gl_capture.h"
 #include "pq/views/plugin_editors.h"
 
 namespace pq::doc {
@@ -116,7 +117,8 @@ public:
   bool canResize(doc::DeviceId d) override;
 
   // ---- tests, stats ----
-  void setGpuPath(bool on) noexcept { cfg_.gpuPath = on; }  // measurements: the CPU readback path even with interop
+  void setGpuPath(bool on) noexcept;  // measurements: the CPU readback path even with interop (OpenGL frames too)
+  std::optional<GlTap::Stats> glStats(doc::DeviceId d) const;  // VP.6c: the node editor's OpenGL tap (none: no tap)
   void* hostWindow(doc::DeviceId d) const;  // Node: the hidden host; Window: the owned window; null: none
   bool capturing(doc::DeviceId d) const;    // a capture session runs
   float editorScale(doc::DeviceId d) const;  // the scale the editor draws at (physical px per world unit)
@@ -131,7 +133,8 @@ public:
     uint64_t popupsMoved = 0;
     uint64_t probeFrames = 0;     // VP.6b: frames looked at on the CPU while probing
     uint64_t probesFailed = 0;    // node editors sent to a Window
-    uint64_t openGlFound = 0;     // ... of them because of an OpenGL child
+    uint64_t openGlFound = 0;     // ... of them because of an OpenGL child (VP.6c: no hooks, or no frame from it)
+    uint64_t glEditors = 0;       // VP.6c: node editors found with an OpenGL child
     double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
   };
   const Stats& stats() const noexcept { return stats_; }
@@ -154,6 +157,7 @@ private:
   void saveWindowPlace(uint32_t device, Entry& e);
   bool ensureDevice();
   void startCapture(Entry& e);
+  void startTap(Entry& e);
   void stopCapture(Entry& e);
   void dropTexture(Entry& e);
   void relocatePopup(void* hwnd);

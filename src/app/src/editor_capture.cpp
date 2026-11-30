@@ -23,6 +23,7 @@
 #include <cstring>
 
 #include "pq/app/editor_capture.h"
+#include "pq/app/gl_capture.h"
 
 namespace pq::app {
 
@@ -81,10 +82,14 @@ Result<std::unique_ptr<CaptureDevice>> CaptureDevice::create(const uint8_t* luid
   if (HRESULT h2 = CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), insp.put()); FAILED(h2))
     return hrError("CreateDirect3D11DeviceFromDXGIDevice", h2);
   m.winrtDevice = insp.as<wdx::Direct3D11::IDirect3DDevice>();
+  // VP.6c: the OpenGL taps create and register textures on this device from plugins' GL threads.
+  if (auto mt = m.context.try_as<ID3D11Multithread>()) mt->SetMultithreadProtected(TRUE);
   return d;
 }
 
 CaptureDevice::~CaptureDevice() = default;
+
+void* CaptureDevice::d3d11() const noexcept { return impl_->device.get(); }
 
 bool CaptureDevice::onAdapter(const uint8_t luid[8]) const noexcept { return std::memcmp(&impl_->luid, luid, sizeof(LUID)) == 0; }
 
@@ -127,6 +132,106 @@ struct EditorCapture::Impl {
   HBITMAP dib = nullptr;
   void* bits = nullptr;
   uint32_t dw = 0, dh = 0;
+  // VP.6c: OpenGL overlays
+  GlTap* tap = nullptr;
+  uint32_t lastW = 0, lastH = 0;  // the last frame's size (a GL frame alone composes into it)
+  bool baseMissing = false;       // the shared texture is new: nothing captured in it yet
+  std::vector<uint8_t> ovRows;    // a readback overlay as BGRA rows, top-down (the GPU path)
+  winrt::com_ptr<ID3D11Texture2D> ovStaging;  // a GPU overlay read back (the CPU path)
+  uint32_t osw = 0, osh = 0;
+
+  // The overlay's place in the window's client area, clipped: false if nothing of it shows.
+  bool place(const GlTap::Overlay& o, uint32_t w, uint32_t h, D3D11_BOX& src, uint32_t& dx, uint32_t& dy) const {
+    HWND ow = static_cast<HWND>(o.window);
+    if (!IsWindow(ow) || !IsWindowVisible(ow)) return false;
+    POINT p{0, 0};
+    MapWindowPoints(ow, hwnd, &p, 1);
+    int sx = 0, sy = 0, x = p.x, y = p.y;
+    if (x < 0) sx = -x, x = 0;
+    if (y < 0) sy = -y, y = 0;
+    const int cw = std::min(static_cast<int>(o.width) - sx, static_cast<int>(w) - x);
+    const int ch = std::min(static_cast<int>(o.height) - sy, static_cast<int>(h) - y);
+    if (cw <= 0 || ch <= 0) return false;
+    src = D3D11_BOX{static_cast<UINT>(sx), static_cast<UINT>(sy), 0, static_cast<UINT>(sx + cw), static_cast<UINT>(sy + ch), 1};
+    dx = static_cast<uint32_t>(x);
+    dy = static_cast<uint32_t>(y);
+    return true;
+  }
+  // GPU path: the overlays into the shared texture (its mutex held).
+  void composeGpu(const GlTap::Overlay* ov, uint32_t n, uint32_t w, uint32_t h) {
+    for (uint32_t i = 0; i < n; ++i) {
+      const GlTap::Overlay& o = ov[i];
+      D3D11_BOX b{};
+      uint32_t dx = 0, dy = 0;
+      if (!place(o, w, h, b, dx, dy)) continue;
+      if (o.texture != nullptr) {
+        dev->context->CopySubresourceRegion(shared.get(), 0, dx, dy, 0, static_cast<ID3D11Texture2D*>(o.texture), 0, &b);
+        continue;
+      }
+      const uint32_t cw = b.right - b.left, ch = b.bottom - b.top;
+      ovRows.resize(size_t(cw) * ch * 4);
+      for (uint32_t y = 0; y < ch; ++y) {  // bottom-up RGBA → top-down BGRA, alpha 1
+        const uint8_t* s = o.rgba + size_t(o.height - 1 - (b.top + y)) * o.pitch + size_t(b.left) * 4;
+        uint8_t* d = ovRows.data() + size_t(y) * cw * 4;
+        for (uint32_t x = 0; x < cw; ++x) {
+          d[x * 4 + 0] = s[x * 4 + 2];
+          d[x * 4 + 1] = s[x * 4 + 1];
+          d[x * 4 + 2] = s[x * 4 + 0];
+          d[x * 4 + 3] = 255;
+        }
+      }
+      const D3D11_BOX db{dx, dy, 0, dx + cw, dy + ch, 1};
+      dev->context->UpdateSubresource(shared.get(), 0, &db, ovRows.data(), cw * 4, 0);
+    }
+  }
+  // CPU path: the overlays into `rgba` (w × h, RGBA, top-down).
+  void composeCpu(const GlTap::Overlay* ov, uint32_t n, uint32_t w, uint32_t h) {
+    for (uint32_t i = 0; i < n; ++i) {
+      const GlTap::Overlay& o = ov[i];
+      D3D11_BOX b{};
+      uint32_t dx = 0, dy = 0;
+      if (!place(o, w, h, b, dx, dy)) continue;
+      const uint32_t cw = b.right - b.left, ch = b.bottom - b.top;
+      if (o.texture != nullptr) {
+        if (!ovStaging || osw != o.width || osh != o.height) {
+          D3D11_TEXTURE2D_DESC d{};
+          d.Width = o.width;
+          d.Height = o.height;
+          d.MipLevels = 1;
+          d.ArraySize = 1;
+          d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+          d.SampleDesc.Count = 1;
+          d.Usage = D3D11_USAGE_STAGING;
+          d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          ovStaging = nullptr;
+          if (FAILED(dev->device->CreateTexture2D(&d, nullptr, ovStaging.put()))) continue;
+          osw = o.width;
+          osh = o.height;
+        }
+        dev->context->CopyResource(ovStaging.get(), static_cast<ID3D11Texture2D*>(o.texture));
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (FAILED(dev->context->Map(ovStaging.get(), 0, D3D11_MAP_READ, 0, &map))) continue;
+        for (uint32_t y = 0; y < ch; ++y) {
+          const uint8_t* s = static_cast<const uint8_t*>(map.pData) + size_t(map.RowPitch) * (b.top + y) + size_t(b.left) * 4;
+          uint8_t* d = rgba.data() + (size_t(dy + y) * w + dx) * 4;
+          for (uint32_t x = 0; x < cw; ++x) {
+            d[x * 4 + 0] = s[x * 4 + 2];
+            d[x * 4 + 1] = s[x * 4 + 1];
+            d[x * 4 + 2] = s[x * 4 + 0];
+            d[x * 4 + 3] = 255;
+          }
+        }
+        dev->context->Unmap(ovStaging.get(), 0);
+        continue;
+      }
+      for (uint32_t y = 0; y < ch; ++y) {
+        const uint8_t* s = o.rgba + size_t(o.height - 1 - (b.top + y)) * o.pitch + size_t(b.left) * 4;
+        uint8_t* d = rgba.data() + (size_t(dy + y) * w + dx) * 4;
+        std::memcpy(d, s, size_t(cw) * 4);
+        for (uint32_t x = 0; x < cw; ++x) d[x * 4 + 3] = 255;
+      }
+    }
+  }
 
   ~Impl() {
     try {
@@ -169,6 +274,7 @@ struct EditorCapture::Impl {
     sh = h;
     made = true;
     sharedFresh = true;
+    baseMissing = true;
     return true;
   }
 };
@@ -215,7 +321,10 @@ EditorCapture::~EditorCapture() = default;
 
 bool EditorCapture::printing() const noexcept { return impl_->print; }
 void EditorCapture::sharedImported() noexcept { impl_->sharedFresh = false; }
-bool EditorCapture::pending() const noexcept { return impl_->print || impl_->pend.load(std::memory_order_acquire) || impl_->held; }
+void EditorCapture::setOverlay(GlTap* tap) noexcept { impl_->tap = tap; }
+bool EditorCapture::pending() const noexcept {
+  return impl_->print || impl_->pend.load(std::memory_order_acquire) || impl_->held || (impl_->tap && impl_->tap->pending());
+}
 uint64_t EditorCapture::arrived() const noexcept { return impl_->arrived.load(std::memory_order_relaxed); }
 uint64_t EditorCapture::taken() const noexcept { return impl_->taken; }
 double EditorCapture::lastIntoMicros() const noexcept { return impl_->lastUs; }
@@ -259,6 +368,10 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
       m.rgba[i * 4 + 2] = src[i * 4 + 0];
       m.rgba[i * 4 + 3] = 255;
     }
+    if (m.tap) {
+      GlTap::Overlay ov[GlTap::kMaxWindows];
+      m.composeCpu(ov, m.tap->take(ov, GlTap::kMaxWindows), w, h);
+    }
     out.width = w;
     out.height = h;
     out.rgba = m.rgba;
@@ -274,26 +387,33 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
       if (m.held) m.held.Close();
       m.held = frame;
     }
-    if (!m.held) return done(false);
-    const winrt::Windows::Graphics::SizeInt32 cs = m.held.ContentSize();
-    auto access = m.held.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+    // VP.6c: a GL frame alone is composed into the last picture (the GL windows changed, the rest did not).
+    const bool glNew = m.tap != nullptr && m.tap->pending();
+    if (!m.held && !(glNew && m.lastW != 0)) return done(false);
     winrt::com_ptr<ID3D11Texture2D> tex;
-    if (FAILED(access->GetInterface(winrt::guid_of<ID3D11Texture2D>(), tex.put_void()))) return done(false);
-    D3D11_TEXTURE2D_DESC td{};
-    tex->GetDesc(&td);
-    if (static_cast<uint32_t>(cs.Width) > td.Width || static_cast<uint32_t>(cs.Height) > td.Height) {
-      // The window grew: this frame holds only the part that fits the old buffers (measured: a zoomed-in quadrant
-      // otherwise). Dropped; buffers of the new size, and a repaint for a whole frame in them.
-      m.held.Close();
-      m.held = nullptr;
-      m.poolSize = cs;
-      m.pool.Recreate(m.dev->winrtDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs);
-      RedrawWindow(m.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-      return done(false);
+    winrt::Windows::Graphics::SizeInt32 cs{static_cast<int32_t>(m.lastW), static_cast<int32_t>(m.lastH)};
+    uint32_t w = m.lastW, h = m.lastH;
+    if (m.held) {
+      cs = m.held.ContentSize();
+      auto access = m.held.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+      if (FAILED(access->GetInterface(winrt::guid_of<ID3D11Texture2D>(), tex.put_void()))) return done(false);
+      D3D11_TEXTURE2D_DESC td{};
+      tex->GetDesc(&td);
+      if (static_cast<uint32_t>(cs.Width) > td.Width || static_cast<uint32_t>(cs.Height) > td.Height) {
+        // The window grew: this frame holds only the part that fits the old buffers (measured: a zoomed-in quadrant
+        // otherwise). Dropped; buffers of the new size, and a repaint for a whole frame in them.
+        m.held.Close();
+        m.held = nullptr;
+        m.poolSize = cs;
+        m.pool.Recreate(m.dev->winrtDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs);
+        RedrawWindow(m.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return done(false);
+      }
+      w = std::min<uint32_t>(static_cast<uint32_t>(std::max(1, cs.Width)), td.Width);
+      h = std::min<uint32_t>(static_cast<uint32_t>(std::max(1, cs.Height)), td.Height);
     }
-    const uint32_t w = std::min<uint32_t>(static_cast<uint32_t>(std::max(1, cs.Width)), td.Width);
-    const uint32_t h = std::min<uint32_t>(static_cast<uint32_t>(std::max(1, cs.Height)), td.Height);
     const D3D11_BOX box{0, 0, 0, w, h, 1};
+    GlTap::Overlay ov[GlTap::kMaxWindows];
     out.width = w;
     out.height = h;
     if (path == Path::Gpu) {
@@ -311,46 +431,77 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
         m.pend.store(true, std::memory_order_release);
         return done(false);
       }
-      m.dev->context->CopySubresourceRegion(m.shared.get(), 0, 0, 0, 0, tex.get(), 0, &box);
+      if (tex) {
+        m.dev->context->CopySubresourceRegion(m.shared.get(), 0, 0, 0, 0, tex.get(), 0, &box);
+      } else if (m.baseMissing) {
+        // A GL frame first on a new shared texture (the last captured frame went by the CPU path, the probe): that
+        // frame is its base, or the window repaints for one.
+        if (m.rgba.size() == size_t(w) * h * 4) {
+          m.ovRows.resize(m.rgba.size());
+          for (size_t i = 0; i < m.rgba.size(); i += 4) {
+            m.ovRows[i + 0] = m.rgba[i + 2];
+            m.ovRows[i + 1] = m.rgba[i + 1];
+            m.ovRows[i + 2] = m.rgba[i + 0];
+            m.ovRows[i + 3] = 255;
+          }
+          const D3D11_BOX db{0, 0, 0, w, h, 1};
+          m.dev->context->UpdateSubresource(m.shared.get(), 0, &db, m.ovRows.data(), w * 4, 0);
+        } else {
+          RedrawWindow(m.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+      }
+      m.baseMissing = false;
+      if (m.tap) m.composeGpu(ov, m.tap->take(ov, GlTap::kMaxWindows), w, h);
       m.mutex->ReleaseSync(1);
       m.dev->context->Flush();
     } else {
-      if (!m.staging || m.stw != w || m.sth != h) {
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width = w;
-        d.Height = h;
-        d.MipLevels = 1;
-        d.ArraySize = 1;
-        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_STAGING;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        m.staging = nullptr;
-        if (FAILED(m.dev->device->CreateTexture2D(&d, nullptr, m.staging.put()))) return done(false);
-        m.stw = w;
-        m.sth = h;
-      }
-      m.dev->context->CopySubresourceRegion(m.staging.get(), 0, 0, 0, 0, tex.get(), 0, &box);
-      D3D11_MAPPED_SUBRESOURCE map{};
-      if (FAILED(m.dev->context->Map(m.staging.get(), 0, D3D11_MAP_READ, 0, &map))) return done(false);
-      m.rgba.resize(size_t(w) * h * 4);
-      for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t* s = static_cast<const uint8_t*>(map.pData) + size_t(map.RowPitch) * y;
-        uint8_t* d = m.rgba.data() + size_t(w) * 4 * y;
-        for (uint32_t x = 0; x < w; ++x) {
-          d[x * 4 + 0] = s[x * 4 + 2];
-          d[x * 4 + 1] = s[x * 4 + 1];
-          d[x * 4 + 2] = s[x * 4 + 0];
-          d[x * 4 + 3] = 255;
+      if (tex) {
+        if (!m.staging || m.stw != w || m.sth != h) {
+          D3D11_TEXTURE2D_DESC d{};
+          d.Width = w;
+          d.Height = h;
+          d.MipLevels = 1;
+          d.ArraySize = 1;
+          d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+          d.SampleDesc.Count = 1;
+          d.Usage = D3D11_USAGE_STAGING;
+          d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          m.staging = nullptr;
+          if (FAILED(m.dev->device->CreateTexture2D(&d, nullptr, m.staging.put()))) return done(false);
+          m.stw = w;
+          m.sth = h;
         }
+        m.dev->context->CopySubresourceRegion(m.staging.get(), 0, 0, 0, 0, tex.get(), 0, &box);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (FAILED(m.dev->context->Map(m.staging.get(), 0, D3D11_MAP_READ, 0, &map))) return done(false);
+        m.rgba.resize(size_t(w) * h * 4);
+        for (uint32_t y = 0; y < h; ++y) {
+          const uint8_t* s = static_cast<const uint8_t*>(map.pData) + size_t(map.RowPitch) * y;
+          uint8_t* d = m.rgba.data() + size_t(w) * 4 * y;
+          for (uint32_t x = 0; x < w; ++x) {
+            d[x * 4 + 0] = s[x * 4 + 2];
+            d[x * 4 + 1] = s[x * 4 + 1];
+            d[x * 4 + 2] = s[x * 4 + 0];
+            d[x * 4 + 3] = 255;
+          }
+        }
+        m.dev->context->Unmap(m.staging.get(), 0);
+      } else if (m.rgba.size() != size_t(w) * h * 4) {
+        // (the last captured frame went by the GPU path, or had another size: black under the GL frames until the
+        // window, repainted, is captured again)
+        m.rgba.assign(size_t(w) * h * 4, 0);
+        RedrawWindow(m.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
       }
-      m.dev->context->Unmap(m.staging.get(), 0);
+      if (m.tap) m.composeCpu(ov, m.tap->take(ov, GlTap::kMaxWindows), w, h);
       out.rgba = m.rgba;
       out.pitch = w * 4;
     }
+    m.lastW = w;
+    m.lastH = h;
+    ++m.taken;
+    if (!m.held) return done(true);
     m.held.Close();
     m.held = nullptr;
-    ++m.taken;
     // The window was resized: buffers of its size from the next frame on (only now: a frame of the old buffers is not
     // used after the pool is recreated).
     if (cs.Width != m.poolSize.Width || cs.Height != m.poolSize.Height) {

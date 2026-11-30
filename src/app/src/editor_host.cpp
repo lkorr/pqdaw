@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "pq/app/editor_host.h"
+#include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/document/model.h"
 #include "pq/document/store.h"
@@ -132,6 +133,14 @@ HWND deepest(HWND root, POINT& p) noexcept {
       GetWindowRect(ch, &r);
       MapWindowPoints(nullptr, cur, reinterpret_cast<POINT*>(&r), 2);
       if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
+        // VP.6c: a child that answers HTTRANSPARENT lets the mouse through to what lies under it, as the system's own
+        // hit test does (JUCE's OpenGL child window: its events belong to the editor's window under it).
+        POINT s = p;
+        ClientToScreen(cur, &s);
+        DWORD_PTR ht = 0;
+        if (SendMessageTimeoutW(ch, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y), SMTO_ABORTIFHUNG, 100, &ht) != 0 &&
+            static_cast<LRESULT>(ht) == HTTRANSPARENT)
+          continue;
         hit = ch;
         break;
       }
@@ -202,10 +211,12 @@ struct EditorHost::Entry {
   ui::Vec2 world{0.0f, 0.0f};
   bool scaleSupported = true, resizable = false, internalSize = false;
   uint32_t resizeSerial = 0;
-  POINT home{0, 0};              // the host window's place off the desktop
+  POINT home{0, 0};              // the host window's place off the desktop (its node not shown)
   double probeSince = 0.0;       // VP.6b: the capture of an editor not drawn yet started (0: no probe running)
   double glCheckUntil = 0.0;     // OpenGL children looked for until then (from the first capture, probeSeconds)
   double lastGlCheck = 0.0;
+  bool glChild = false;          // VP.6c: a child with a pixel format was found (its frames come from the tap)
+  std::unique_ptr<GlTap> tap;    // VP.6c: the OpenGL presents into the host's windows (null: the hooks are unavailable)
   bool drawn = false;            // a frame not one flat colour (or kLiveFrames frames) came from the editor
   // node
   bool shown = false, placed = false;
@@ -346,6 +357,8 @@ EditorHost::~EditorHost() {
   entries_.clear();
   if (winEventHook_ != nullptr) UnhookWinEvent(static_cast<HWINEVENTHOOK>(winEventHook_));
   std::erase(gHosts, this);
+  GlTap::collect();
+  if (gHosts.empty()) GlTap::shutdown();  // VP.6c: no hooks left behind the last host
 }
 
 uint32_t EditorHost::liveWindows() noexcept { return gLiveWindows.load(std::memory_order_relaxed); }
@@ -454,6 +467,7 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
     }
     SetLayeredWindowAttributes(e.hwnd, 0, 0, LWA_ALPHA);  // invisible, still captured (editor_capture.h)
     ShowWindow(e.hwnd, SW_SHOWNOACTIVATE);
+    startTap(e);  // VP.6c: before the editor opens (an editor drawing on demand may present only once)
   } else {
     const doc::ViewState& v = store_.view();
     const auto it = v.pluginEditors.find(device);
@@ -509,6 +523,42 @@ void EditorHost::close(uint32_t /*device*/, Entry& e) {
     DestroyWindow(e.hwnd);
     e.hwnd = nullptr;
   }
+  // VP.6c: the tap ends after the editor (its context's deletion frees our objects in it); the hooks go with the last.
+  if (e.tap) {
+    e.tap.reset();
+    GlTap::collect();
+  }
+}
+
+void EditorHost::startTap(Entry& e) {
+  e.tap.reset();
+  if (e.hwnd == nullptr) return;
+  std::shared_ptr<std::atomic<bool>> flag = e.arrived;
+  std::function<void()> wake = cfg_.wake;
+  auto t = GlTap::start(e.hwnd, ensureDevice() ? device_->d3d11() : nullptr, [flag, wake] {
+    flag->store(true, std::memory_order_release);
+    if (wake) wake();
+  });
+  if (!t) {
+    std::fprintf(stderr, "pqdaw: OpenGL editors cannot be captured: %s\n", t.error().message.c_str());
+    return;
+  }
+  e.tap = std::move(*t);
+  e.tap->setGpu(cfg_.gpuPath);
+  e.tap->setActive(e.capture != nullptr);
+  if (e.capture) e.capture->setOverlay(e.tap.get());
+}
+
+void EditorHost::setGpuPath(bool on) noexcept {
+  cfg_.gpuPath = on;
+  for (auto& [id, e] : entries_)
+    if (e->tap) e->tap->setGpu(on);
+}
+
+std::optional<GlTap::Stats> EditorHost::glStats(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || !it->second->tap) return std::nullopt;
+  return it->second->tap->stats();
 }
 
 void EditorHost::applyResize(uint32_t /*device*/, Entry& e, uint32_t w, uint32_t h, bool fromEditor) {
@@ -523,6 +573,7 @@ void EditorHost::applyResize(uint32_t /*device*/, Entry& e, uint32_t w, uint32_t
       SetWindowPos(e.hwnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     } else {
       SetWindowPos(e.hwnd, nullptr, 0, 0, static_cast<int>(w), static_cast<int>(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      if (!e.followed) placeHost(e, false);  // (its rest depends on its width)
     }
     e.internalSize = false;
   }
@@ -560,9 +611,29 @@ void EditorHost::pump() {
         probeFailed(id, *ep, false);
       }
     }
-    if (ep->mode == doc::PluginEditorMode::Node && ep->hwnd != nullptr && now < ep->glCheckUntil && now - ep->lastGlCheck >= 0.1) {
-      ep->lastGlCheck = now;
-      if (hasOpenGlChild(ep->hwnd)) probeFailed(id, *ep, true);
+    if (ep->mode == doc::PluginEditorMode::Node && ep->hwnd != nullptr) {
+      // VP.6c: a node editor's OpenGL child is shown by the tap; it falls back to a Window when the hooks are
+      // unavailable or when no frame came from it within probeSeconds of the first capture.
+      if (!ep->glChild && now < ep->glCheckUntil && now - ep->lastGlCheck >= 0.1) {
+        ep->lastGlCheck = now;
+        if (hasOpenGlChild(ep->hwnd)) {
+          ep->glChild = true;
+          ++stats_.glEditors;
+          if (!ep->tap) {
+            probeFailed(id, *ep, true);
+            continue;
+          }
+        }
+      }
+      const uint64_t glFrames = ep->tap ? ep->tap->stats().frames : 0;
+      if (glFrames > 0 && !ep->drawn) {
+        ep->drawn = true;
+        ep->probeSince = 0.0;
+      }
+      if (ep->glChild && glFrames == 0 && ep->glCheckUntil > 0.0 && now >= ep->glCheckUntil) {
+        probeFailed(id, *ep, true);
+        continue;
+      }
     }
     Entry& e = *ep;
     if (e.inst == nullptr || e.hwnd == nullptr) continue;
@@ -636,6 +707,10 @@ void EditorHost::startCapture(Entry& e) {
     return;
   }
   e.capture = std::move(*c);
+  if (e.tap) {
+    e.capture->setOverlay(e.tap.get());
+    e.tap->setActive(true);  // (a present missed while off screen: the editor is asked to draw again)
+  }
   if (!e.drawn) e.probeSince = nowSeconds();  // VP.6b: it must show a picture within probeSeconds (shown time only)
   if (e.glCheckUntil == 0.0) e.glCheckUntil = nowSeconds() + cfg_.probeSeconds;
   e.arrived->store(true);  // the first frame: whatever the window shows now
@@ -644,12 +719,14 @@ void EditorHost::startCapture(Entry& e) {
 
 void EditorHost::stopCapture(Entry& e) {
   e.capture.reset();
+  if (e.tap) e.tap->setActive(false);  // VP.6c: no copies while the node is off screen
   e.probeSince = 0.0;
 }
 
 void EditorHost::probeFailed(uint32_t device, Entry& e, bool openGl) {
   ++stats_.probesFailed;
   if (openGl) ++stats_.openGlFound;
+  const bool tapped = e.tap != nullptr;
   close(device, e);
   e.glCheckUntil = -1.0;  // (no more checks: the entry is replaced by its Window)
   // Nothing of the editor reached the hidden host: this plugin opens in a Window from now on (its flag; the user can
@@ -661,8 +738,10 @@ void EditorHost::probeFailed(uint32_t device, Entry& e, bool openGl) {
     if (const doc::Snapshot& s = store_.current())
       if (const doc::Device* d = doc::findDevice(*s, doc::DeviceId{device}).device)
         name = !d->name.empty() ? d->name : d->plugin ? d->plugin->name : name;
-    cfg_.status(name + (openGl ? " draws with OpenGL, which a node cannot show" : " draws nothing inside a node") +
-                ": its editor opens in a window");
+    const char* why = !openGl ? " draws nothing inside a node"
+                      : tapped  ? " draws with OpenGL but sent its node no frame"
+                                : " draws with OpenGL, which this system cannot show in a node";
+    cfg_.status(name + why + ": its editor opens in a window");
   }
   store_.view().pluginEditors[device].mode = doc::PluginEditorMode::Window;
   modesDirty_ = true;
@@ -700,6 +779,11 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
       }
       device_.reset();
       deviceFailed_ = false;
+      for (auto& [id, x] : entries_)  // VP.6c: the taps write into textures of the new device (a redraw for a frame)
+        if (x->tap) {
+          startTap(*x);
+          if (x->hwnd) RedrawWindow(x->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
       for (Entry* x : restart) startCapture(*x);
     }
   }
@@ -771,9 +855,11 @@ void EditorHost::setShown(doc::DeviceId d, bool shown) {
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
   Entry& e = *it->second;
+  const bool was = e.shown;
   e.shown = shown;
   if (shown) startCapture(e);
   else stopCapture(e);
+  if (was != shown && !e.followed) placeHost(e, false);
 }
 
 void EditorHost::setPlacement(doc::DeviceId d, ui::Rect windowPx) {
@@ -795,9 +881,23 @@ bool EditorHost::framePending(doc::DeviceId d) {
   return it != entries_.end() && it->second->capture && it->second->capture->pending();
 }
 
+// VP.6c: where a node editor's host rests. Shown: its rightmost pixel column over the left edge of the main window's
+// monitor — still invisible (alpha 0) and click-through — because editors that draw on the monitor's vertical blank
+// (JUCE 7 / 8: a window on no monitor gets no repaint, measured: Squash presented once and never again, input included)
+// draw only on a monitor. Not shown: off the virtual desktop (they stop drawing: nothing is spent on them).
+static POINT restOf(const EditorHost::Entry& e, void* mainWindow) {
+  if (!e.shown) return e.home;
+  HMONITOR mon = mainWindow != nullptr ? MonitorFromWindow(static_cast<HWND>(mainWindow), MONITOR_DEFAULTTOPRIMARY)
+                                            : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof mi;
+  if (!GetMonitorInfoW(mon, &mi)) return e.home;
+  return {mi.rcMonitor.left - static_cast<LONG>(std::max<uint32_t>(e.pw, 1)) + 1, mi.rcMonitor.top};
+}
+
 void EditorHost::placeHost(Entry& e, bool follow) {
   if (e.hwnd == nullptr || e.mode != doc::PluginEditorMode::Node) return;
-  POINT at = e.home;
+  POINT at = restOf(e, cfg_.mainWindow);
   if (follow) {
     ui::Vec2 c{0.0f, 0.0f};
     if (cfg_.cursor) {
