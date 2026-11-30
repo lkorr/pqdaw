@@ -1212,7 +1212,7 @@ void DeviceChainView::onStore(const doc::StoreEvent& e) {
     const doc::WireList& ws = doc::wiresOf(*e.after);
     if (std::any_of(ws.begin(), ws.end(), [](const doc::Wire& w) { return !w.mainLink(); }) ||
         std::any_of(m.all.begin(), m.all.end(), [](const auto& f) { return f.second->isRack(); }))
-      refreshRings();
+      applyRings();  // SW.6: a device param edit moves no wire: the targets stay, the positions move
     if (!m.autoShown.empty()) refreshAutomation();  // T4.18: an automated knob shows its envelope, not the new value
     return;
   }
@@ -2171,36 +2171,70 @@ void DeviceChainView::refreshRings() {
   m.ringTargets.clear();
   m.ringSpan.clear();
   m.ringUnits.clear();
-  for (const doc::Wire& w : doc::wiresOf(p)) {
-    if (m.frameFor(w.to) == nullptr) continue;  // GU.13: a group member's control is on its group's panel
-    // GU.9: a macro mapping (a Travel wire from a macro's value block) is drawn as the mapping's range, not a ring.
-    if (w.travels() && !w.fromNoteSource())
-      if (const doc::Device* src = doc::findDevice(p, w.from).device;
-          src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr)
-        continue;
-    // TX.patching: an added wire has no amount: no static span (its reach is its signal's), only the live sweep.
-    const float span = w.travels() ? std::fabs(static_cast<float>(w.amount)) : 0.0f;
-    bool found = false;
-    for (size_t i = 0; i < m.ringTargets.size(); ++i)
-      if (m.ringTargets[i].device == w.to && m.ringTargets[i].param == w.param) {
-        m.ringSpan[i] += span;
-        m.ringUnits[i] = std::max(m.ringUnits[i], ringLaw(w));
-        found = true;
-      }
-    if (!found) {
-      m.ringTargets.push_back({w.to, w.param});
-      m.ringSpan.push_back(span);
-      m.ringUnits.push_back(ringLaw(w));
-    }
+  m.ringByDevice.clear();
+  m.mappedByDevice.clear();
+  // SW.6 (SW-A-19): only a wire into one of the shown track's devices can reach a frame. One index of that track's
+  // devices (a group's members are in its list) replaces a project-wide findDevice per wire and per group level, and the
+  // other tracks' wires are skipped at a lookup each (was O(wires × devices) per sync, poll and knob-drag step).
+  std::unordered_map<uint32_t, const doc::Device*> local;
+  if (const doc::Track* t = m.track()) {
+    local.reserve(t->devices.size());
+    for (const doc::DevicePtr& d : t->devices) local.emplace(d->id.value, d.get());
   }
+  auto localDevice = [&](doc::DeviceId id) -> const doc::Device* {
+    const auto it = local.find(id.value);
+    return it != local.end() ? it->second : nullptr;
+  };
+  auto frameFor = [&](doc::DeviceId id) -> device_chain::FrameBase* {  // Impl::frameFor over the index
+    if (device_chain::FrameBase* f = m.frameOf(id)) return f;
+    const doc::Device* d = localDevice(id);
+    for (uint32_t depth = 0; d != nullptr && d->group.valid() && depth < 64; ++depth) {
+      if (device_chain::FrameBase* f = m.frameOf(d->group)) return f->isRack() ? nullptr : f;
+      d = localDevice(d->group);
+    }
+    return nullptr;
+  };
+  // GU.9: a Travel wire from a macro's value block (usually on this track; else found in the project).
+  auto fromMacro = [&](const doc::Wire& w) {
+    if (!w.travels() || w.fromNoteSource()) return false;
+    const doc::Device* src = localDevice(w.from);
+    if (src == nullptr) src = doc::findDevice(p, w.from).device;
+    return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
+  };
+  if (!local.empty())
+    for (const doc::Wire& w : doc::wiresOf(p)) {
+      if (!local.contains(w.to.value)) continue;  // another track's (or the mixer's)
+      const bool macro = fromMacro(w);
+      // T4.8: the controls a macro drives (resolved in applyRings).
+      if (macro && !w.toMixer() && !w.param.empty()) m.mappedByDevice[w.to.value].push_back(w.param);
+      if (frameFor(w.to) == nullptr) continue;  // GU.13: a group member's control is on its group's panel
+      if (macro) continue;  // GU.9: a macro mapping is drawn as the mapping's range, not a ring
+      // TX.patching: an added wire has no amount: no static span (its reach is its signal's), only the live sweep.
+      const float span = w.travels() ? std::fabs(static_cast<float>(w.amount)) : 0.0f;
+      std::vector<uint32_t>& same = m.ringByDevice[w.to.value];
+      bool found = false;
+      for (const uint32_t i : same)
+        if (m.ringTargets[i].param == w.param) {
+          m.ringSpan[i] += span;
+          m.ringUnits[i] = std::max(m.ringUnits[i], ringLaw(w));
+          found = true;
+        }
+      if (!found) {
+        same.push_back(static_cast<uint32_t>(m.ringTargets.size()));
+        m.ringTargets.push_back({w.to, w.param});
+        m.ringSpan.push_back(span);
+        m.ringUnits.push_back(ringLaw(w));
+      }
+    }
   m.ringSweeps.resize(m.ringTargets.size());
-  // The controls a macro drives (a Travel wire from a macro's value block): found once here, resolved below.
-  std::vector<std::pair<doc::DeviceId, std::string>> mappedCtl;
-  for (const doc::Wire& w : doc::wiresOf(p))
-    if (!w.toMixer() && !w.param.empty() && w.travels() && !w.fromNoteSource())
-      if (const doc::Device* src = doc::findDevice(p, w.from).device;
-          src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr)
-        mappedCtl.emplace_back(w.to, w.param);
+  applyRings();
+}
+
+void DeviceChainView::applyRings() {
+  Impl& m = *impl_;
+  const doc::Project& p = *ctx_.doc();
+  const std::vector<uint32_t> kNoTargets;
+  const std::vector<std::string> kNoParams;
   // GU.13: every control of every frame's panels (a leaf's, a group's members') — one ring law for all.
   std::vector<panel::PanelHost*> moved;  // the panels whose rings changed (each repaints those controls only)
   for (auto& [id, f] : m.all) {
@@ -2209,8 +2243,11 @@ void DeviceChainView::refreshRings() {
       panel::PanelTarget& t = c.host->panelFace()->target();
       ui::ModulationRing ring;
       bool modulated = false, isMapped = false;
-      for (const ModTarget& rt : m.ringTargets) modulated = modulated || (rt.device == c.device && rt.param == c.param);
-      for (const auto& [d, prm] : mappedCtl) isMapped = isMapped || (d == c.device && prm == c.param);
+      const auto rt = m.ringByDevice.find(c.device.value);
+      const std::vector<uint32_t>& targets = rt != m.ringByDevice.end() ? rt->second : kNoTargets;
+      for (const uint32_t i : targets) modulated = modulated || m.ringTargets[i].param == c.param;
+      const auto mt = m.mappedByDevice.find(c.device.value);
+      for (const std::string& prm : mt != m.mappedByDevice.end() ? mt->second : kNoParams) isMapped = isMapped || prm == c.param;
       if (modulated || isMapped) {
         const devices::ParamInfo* infoP = m.paramInfo(c.device, c.param);
         if (infoP == nullptr) return false;
@@ -2226,8 +2263,8 @@ void DeviceChainView::refreshRings() {
           ring.hi = static_cast<float>(std::max(mm.min, mm.max));
           ring.current = pk;
         }
-        for (size_t i = 0; i < m.ringTargets.size(); ++i) {
-          if (m.ringTargets[i].device != c.device || m.ringTargets[i].param != c.param) continue;
+        for (const uint32_t i : targets) {
+          if (m.ringTargets[i].param != c.param) continue;
           if (mapped && m.ringSpan[i] <= 0.0f && m.ringUnits[i] == 0) continue;  // (only its mapping: shown above)
           ring.active = true;
           ring.lo = std::clamp(pk - m.ringSpan[i], 0.0f, 1.0f);
@@ -2400,7 +2437,7 @@ void DeviceChainView::pollRings() {
   src->readModulation(m.ringTargets, m.ringSweeps);
   m.ringsLit = false;
   for (const ModSweep& s : m.ringSweeps) m.ringsLit = m.ringsLit || s.up > 0.0f || s.down > 0.0f;
-  refreshRings();  // repaints only the knobs whose ring moved; re-arms the timer while live
+  applyRings();  // repaints only the knobs whose ring moved; re-arms the timer while live (SW.6: the targets stay)
 }
 
 DeviceChainView* findDeviceChain(Shell& shell) noexcept {

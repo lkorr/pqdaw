@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 #include <optional>
 #include <memory>
@@ -155,6 +156,10 @@ struct DeviceChainView::Impl {
   std::vector<float> ringSpan;
   std::vector<uint8_t> ringUnits;  // TX.knob-curves: what the sweep is in (device_chain.cpp ringLaw: 0 travel, 1 Add, 2 Units)
   std::vector<ModSweep> ringSweeps;
+  // SW.6 (SW-A-19): ringTargets by device (indices), and the controls a macro drives (by device: their params), built
+  // with the targets so a poll or a knob-drag step only looks them up.
+  std::unordered_map<uint32_t, std::vector<uint32_t>> ringByDevice;
+  std::unordered_map<uint32_t, std::vector<std::string>> mappedByDevice;
   uint32_t ringTimer = 0;
   bool ringsLit = false;
   // T4.18 / TL.6: the automated params of the shown track (pq/views/arrangement/automation_follow.h: shared with the
