@@ -16,6 +16,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/cpu.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/core/tap_ring.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/atom_state.h"
 #include "pq/dsp/sample_slot.h"
@@ -315,6 +316,20 @@ int main(int argc, char** argv) {
                  Atom::DbToGain, Atom::GainToDb})
     runner.add(std::string("atom/") + pq::dsp::kernelInfo(a).name + " (1-lane tail)",
                [&fx, a](pq::bench::Context& c) { benchScalarTail(c, fx, a); });
+  // SW.2 (SW-B-12): signal_tap with a reader (a face watching): L1 copies the block, L8 sums the group's lanes first.
+  runner.add("atom/signal_tap (watched)", [](pq::bench::Context& c) {
+    pq::TapRing ring(pq::dsp::kSignalTapChannels, 8192, 1024);
+    ring.addReader();
+    pq::AlignedBuffer<float> in(pq::dsp::kSignalTapChannels * kFrames * 8);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = std::sin(0.01f * static_cast<float>(i));
+    for (uint32_t lanes : {1u, 8u}) {
+      const float* ins[pq::dsp::kSignalTapChannels];
+      for (uint32_t ch = 0; ch < pq::dsp::kSignalTapChannels; ++ch) ins[ch] = in.data() + ch * kFrames * 8;
+      const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::SignalTap, lanes, 0);
+      const pq::dsp::KernelArgs a{ins, nullptr, nullptr, &ring, kFrames, pq::dsp::kSignalTapChannels, 0, 0};
+      c.measure([&] { fn(a); }, kFrames, lanes == 1 ? "ns/sample" : "ns/frame(8 voices)", lanes == 1 ? "L1" : "L8");
+    }
+  });
   addResampleBenches(runner);
   addWarpBenches(runner);
   addFrameTableBenches(runner);
