@@ -441,3 +441,59 @@ TEST_CASE("M6 review M4 / M5: captured notes keep their played identity across a
     }
   }
 }
+
+TEST_CASE("VP.10b capture: Capture MIDI keeps an MPE note's bend, pressure and timbre as its curves (playing and stopped)") {
+  for (const bool playing : {true, false}) {
+    CAPTURE(playing);
+    Rig r;
+    const TrackId t = midiTrack(r.store, World::Edo31, NoteInputMode::Keys);
+    r.start();
+    r.link->setLivePorts({"Port"}, {2.0f}, {engine::LiveMpe::On});  // the lower zone (members bend 48 semitones)
+    r.link->flush();
+    r.run(10);
+    if (playing) {
+      r.link->play(0);
+      r.run(20);
+    }
+    r.push(midi(0xD1, 40, 0));    // member channel 2: pressure and CC 74 before the note-on (its start values)
+    r.push(midi(0xB1, 74, 90));
+    r.push(midi(0x91, 69, 100));
+    r.run(5);
+    const uint8_t sweep[] = {50, 60, 75, 90, 110, 127, 120, 100, 80};
+    for (const uint8_t v : sweep) {  // one pressure step every 10 blocks (13 ms)
+      r.push(midi(0xD1, v, 0));
+      r.run(10);
+    }
+    r.push(midi(0xB1, 74, 30));
+    r.push(midi(0xE1, 0, 0x48));  // a bend: +1024 / 8192 of 48 semitones = +600 cents
+    r.run(40);
+    r.push(midi(0x81, 69, 64));
+    r.run(10);
+    REQUIRE(r.link->captureMidi(0));
+    const Track& tr = r.track(t);
+    REQUIRE(tr.clips.size() == 1);
+    const NoteClip& c = *tr.clips[0].clip;
+    const std::vector<Note> notes = r.notesOf(tr.clips[0]);
+    REQUIRE(notes.size() == 1);
+    const NoteCurves* nc = findNoteCurves(c, notes[0].id);
+    REQUIRE(nc != nullptr);
+    REQUIRE_FALSE(nc->pressure.empty());
+    CHECK(nc->pressure.front().tick == 0);
+    CHECK(nc->pressure.front().value == doctest::Approx(40.0f / 127.0f));
+    CHECK(nc->pressure.back().value == doctest::Approx(80.0f / 127.0f));
+    float top = 0.0f;
+    for (const Breakpoint& b : nc->pressure) top = std::max(top, b.value);
+    CHECK(top == doctest::Approx(1.0f));  // the sweep's peak is kept (within half a step: it is a point here)
+    REQUIRE_FALSE(nc->timbre.empty());
+    CHECK(nc->timbre.front().value == doctest::Approx(90.0f / 127.0f));
+    CHECK(nc->timbre.back().value == doctest::Approx(30.0f / 127.0f));
+    REQUIRE_FALSE(nc->pitch.empty());
+    CHECK(nc->pitch.back().value == doctest::Approx(600.0f).epsilon(1e-4));
+    // The steps lie inside the note.
+    Ticks lastStep = 0;
+    for (size_t i = 1; i < nc->pressure.size(); ++i)
+      if (nc->pressure[i].value != nc->pressure[i - 1].value) lastStep = nc->pressure[i].tick;
+    CHECK(lastStep > 0);
+    CHECK(lastStep < notes[0].length);
+  }
+}

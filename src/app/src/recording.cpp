@@ -12,6 +12,28 @@
 
 namespace pq::app {
 
+void movesToCurves(const NoteMoves& m, Ticks onTick, const std::function<Ticks(int64_t)>& ticksOf, int64_t rampFrames,
+                   int64_t minSpacing, doc::NoteCurves& out) {
+  // 2 % of each tolerance left for the points' rounding to ticks.
+  const auto curve = [&](float start, std::span<const BendPoint> steps, double tolerance, float rest, float lo, float hi,
+                         std::vector<doc::Breakpoint>& dst) {
+    dst.clear();
+    if (steps.empty() && start == rest) return;
+    const std::vector<BendPoint> pts = bendCurve(m.start, start, steps, m.end, rampFrames, minSpacing, 0.98 * tolerance);
+    if (pts.size() == 1 && pts[0].cents == rest) return;
+    for (const BendPoint& b : pts) {
+      if (dst.size() >= doc::kMaxCurvePoints) break;
+      doc::Breakpoint bp;
+      bp.tick = std::max<Ticks>(dst.empty() ? 0 : dst.back().tick, std::max<Ticks>(0, ticksOf(b.sample) - onTick));
+      bp.value = std::clamp(b.cents, lo, hi);
+      dst.push_back(bp);
+    }
+  };
+  curve(m.startCents, m.bend, kBendCurveToleranceCents, 0.0f, -doc::kMaxCurveCents, doc::kMaxCurveCents, out.pitch);
+  curve(m.startPressure, m.pressure, kExpressionCurveTolerance, 0.0f, 0.0f, 1.0f, out.pressure);
+  curve(m.startTimbre, m.timbre, kExpressionCurveTolerance, engine::kDefaultTimbre, 0.0f, 1.0f, out.timbre);
+}
+
 // T6.7b: the guarded delete of an unsaved recordings folder (see the header).
 std::vector<BendPoint> bendCurve(int64_t start, float startCents, std::span<const BendPoint> steps, int64_t end,
                                  int64_t rampFrames, int64_t minSpacing, double tolerance) {

@@ -76,7 +76,8 @@ bool sameNote(const engine::NoteDesc& a, const engine::NoteDesc& b) {
          std::bit_cast<uint32_t>(a.keyDegree) == std::bit_cast<uint32_t>(b.keyDegree) &&  // NaN: unknown
          a.key == b.key &&  // SM.1
          a.unisonCount == b.unisonCount && a.unisonIndex == b.unisonIndex && a.pitchCurve == b.pitchCurve &&
-         a.gainCurve == b.gainCurve;  // T7.3
+         a.gainCurve == b.gainCurve &&  // T7.3
+         a.pressureCurve == b.pressureCurve && a.timbreCurve == b.timbreCurve;  // VP.10b
 }
 
 bool sameClipDesc(const engine::ClipDesc& x, const engine::ClipDesc& y) {

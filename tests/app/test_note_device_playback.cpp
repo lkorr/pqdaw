@@ -589,3 +589,71 @@ TEST_CASE("note device playback (AR.2): the live keyboard path — held keys thr
   const double mid = mean(out, kStep + 4800 - 24, kStep + 4800 + 24);
   CHECK(mid / lo == doctest::Approx(std::exp2(2.0 / 12.0)).epsilon(2e-3));  // half way there: the voice glides
 }
+
+// VP.10b: drawn pressure / timbre curves through the real path (the lowering → the timeline's Pressure / Timbre ramps →
+// the voices' param-rate signals → the schedule's param ramps): the probe's Out is voice.pressure / voice.timbre, so
+// the rendered level is K · the curve. The interpreter and the JIT render the same samples.
+TEST_CASE("note device playback (VP.10b): pressure / timbre curves drive voice.pressure / voice.timbre (interp == JIT)") {
+  for (const char* atom : {"voice.pressure", "voice.timbre"}) {
+    const std::string name(atom);
+    CAPTURE(name);
+    const bool pressure = std::string_view(atom) == "voice.pressure";
+    DocumentStore store{playback_fixture::unwiredDefaultProject()};
+    IdSource& ids = store.ids();
+    const TrackId track = ids.track();
+    Batch b{"expression fixture", {}};
+    b.commands.push_back(AddTrack{playback_fixture::track(track, TrackKind::Midi, "Expr"), {}, kAppend});
+    // Two notes of 4 beats (2 s at 120 BPM): the first with a curve (0.2 for a beat, a ramp to 0.8 over the second,
+    // held), the second without (its default: pressure 0, timbre 0.5).
+    std::vector<Note> notes{playback_fixture::note(ids, 0, 4 * kQ, 0), playback_fixture::note(ids, 4 * kQ, 4 * kQ, 0)};
+    const NoteId curved = notes[0].id;
+    ClipPtr cp = playback_fixture::clip(ids, 0, 8 * kQ, std::move(notes), "Expr");
+    NoteClip c = *cp;
+    NoteCurves nc;
+    nc.note = curved;
+    std::vector<Breakpoint> pts(3);
+    pts[0].tick = 0, pts[0].value = 0.2f;
+    pts[1].tick = kQ, pts[1].value = 0.2f;
+    pts[2].tick = 2 * kQ, pts[2].value = 0.8f;
+    (pressure ? nc.pressure : nc.timbre) = pts;
+    c.curves = std::make_shared<const NoteCurveList>(NoteCurveList{nc});
+    b.commands.push_back(AddClip{track, std::make_shared<const NoteClip>(std::move(c))});
+    REQUIRE(store.dispatch(b).ok());
+    playback_fixture::wireSeries(store);
+    (void)test_blocks::addProbeInstrument(store, track, atom);
+
+    std::vector<float> out[2];
+    for (const bool jit : {false, true}) {
+      LinkConfig lc;
+      lc.compileThread = false;
+      lc.sleepAfterMs = 0.0f;
+      lc.jit = jit;
+      auto made = ProjectLink::create(lc, store.current());
+      REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+      if (jit) REQUIRE(made.value()->waitForJit(120.0));
+      out[jit ? 1 : 0] = render(*made.value(), 4.0);
+    }
+    const std::vector<float>& x = out[0];
+    const size_t beat = 24000;
+    const double low = mean(x, beat / 2, beat - 200), high = mean(x, 2 * beat + 2000, 4 * beat - 2000);
+    REQUIRE(low > 0.0);
+    CHECK(high / low == doctest::Approx(4.0).epsilon(1e-3));  // 0.8 / 0.2
+    const double K = low / 0.2;
+    // Mid-ramp (1.5 beats): 0.5, behind by at most the param ramp's 20 ms lag (0.6 per beat: ≤ 0.024).
+    const double mid = mean(x, beat + beat / 2 - 48, beat + beat / 2 + 48) / K;
+    CHECK(mid <= 0.5 + 1e-3);
+    CHECK(mid >= 0.5 - 0.03);
+    // The second note: its default.
+    CHECK(mean(x, 4 * beat + 4000, 8 * beat - 2000) / K == doctest::Approx(pressure ? 0.0 : 0.5).epsilon(1e-3));
+    // No zipper: sample to sample the level moves by at most the ramp's slope (0.6 per beat), never a step.
+    double jump = 0.0;
+    for (size_t i = beat + 200; i < 2 * beat + 2000; ++i) jump = std::max(jump, std::fabs(static_cast<double>(x[i] - x[i - 1])));
+    CHECK(jump / K <= 4.0 * 0.6 / static_cast<double>(beat));
+    // Interpreter == JIT.
+    REQUIRE(out[1].size() == x.size());
+    double diff = 0.0;
+    for (size_t i = 0; i < x.size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(x[i] - out[1][i])));
+    MESSAGE(std::string(atom) << ": interp vs JIT max |diff| " << diff << " (scale " << K << ")");
+    CHECK(diff <= 1e-5 * K);
+  }
+}

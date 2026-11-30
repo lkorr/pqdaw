@@ -454,6 +454,12 @@ const AtomSignature kAtoms[] = {
     // SM.1: a Sampler's Slice mode picks its slice by it (slice n = key 36 + n).
     {"voice.key", C::Voice, kNoPorts, pVoiceRP, 0, kNeedsVoice, 0, {},
      "the note's MIDI key at its note-on (drawn notes: 60 + degree, the .kbm key or the nearest 12-TET key; -1 if none)"},
+    // VP.10b: per-note expression (MPE pressure / poly aftertouch, CC 74; recorded / drawn note curves). Param rate:
+    // the latest value of the block, smoothed per lane by the schedule's param ramps wherever audio reads it.
+    {"voice.pressure", C::Voice, kNoPorts, pVoiceRP, 0, kNeedsVoice, 0, {},
+     "the note's pressure 0..1 (MPE channel pressure, poly aftertouch, its pressure curve; 0 at note-on)"},
+    {"voice.timbre", C::Voice, kNoPorts, pVoiceRP, 0, kNeedsVoice, 0, {},
+     "the note's timbre 0..1 (MPE CC 74, its timbre curve; 0.5 at note-on)"},
     // Tuning as a signal (T2.6). infer() consumes tune_voices: within every subcircuit the calling patch
     // instantiates, voice.hz reads `hz` and (when connected) voice.cents reads `cents`.
     {"tuning_hz", C::Math, pTuningHz, pTuningHzOut, 0, 0, 0, {},

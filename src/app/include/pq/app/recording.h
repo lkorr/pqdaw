@@ -91,6 +91,19 @@ std::vector<BendPoint> bendCurve(int64_t start, float startCents, std::span<cons
                                  int64_t rampFrames, int64_t minSpacing, double tolerance);
 inline constexpr double kBendCurveSpacingSeconds = 0.001;  // VP.10: the closest two points may be (jumps) …
 inline constexpr double kBendCurveToleranceCents = 1.0;    // … for the line to stay within 1 cent
+// VP.10b: pressure / timbre curves (bendCurve on values 0 … 1, the same rule): within half a MIDI step of what played.
+inline constexpr double kExpressionCurveTolerance = 0.5 / 127.0;
+// VP.10b: a recorded / captured note's pitch, pressure and timbre movements (the steps as the live input played them,
+// each gliding over `rampFrames`), from its note-on at `start` (where it had startCents / startPressure /
+// startTimbre) to `end`, as NoteCurves (ticks from the note-on's tick `onTick`; `ticksOf` maps a sample to a tick).
+// Empty curves for what never left its default (0 ¢, pressure 0, timbre kDefaultTimbre). Not RT code.
+struct NoteMoves {
+  int64_t start = 0, end = 0;
+  float startCents = 0.0f, startPressure = 0.0f, startTimbre = engine::kDefaultTimbre;
+  std::vector<BendPoint> bend, pressure, timbre;  // BendPoint::cents holds the value for pressure / timbre
+};
+void movesToCurves(const NoteMoves& m, Ticks onTick, const std::function<Ticks(int64_t)>& ticksOf, int64_t rampFrames,
+                   int64_t minSpacing, doc::NoteCurves& out);
 
 // T6.7b: deletes `target` and everything under it, but only when it is safe: `root` and `target` absolute, `target`
 // strictly inside `root` (lexically, after normalisation: no "..", not `root` itself), `root` at least two levels below

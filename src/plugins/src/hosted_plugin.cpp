@@ -136,7 +136,9 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
         }
         case engine::NoteEventKind::Pitch:
         case engine::NoteEventKind::Gain:
-        case engine::NoteEventKind::Sync: break;  // VP.5 (pitch out)
+        case engine::NoteEventKind::Sync:
+        case engine::NoteEventKind::Pressure:  // VP.10b: per-note expression goes out with VP.5 (pitch out)
+        case engine::NoteEventKind::Timbre: break;  // VP.5 (pitch out)
       }
     }
   }

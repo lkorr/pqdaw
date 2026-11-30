@@ -32,6 +32,7 @@ struct Options {
   uint32_t effects = 28;          // effect devices per track after the filter (28: ≈ 680 schedule ops per track)
   int sidechainFrom = -1;         // track index, or −1
   int modFrom = -1;               // track index, or −1
+  bool expression = false;        // VP.10b: each synth's voices × (0.25 + voice.pressure) · (0.5 + voice.timbre)
 };
 
 struct Project {
@@ -234,7 +235,7 @@ patch MasterClip {
 }
 
 // One track's patch text: FmSynth → Svf → effects… → vol; `export send`, `export lfo` (a slow LFO, for modulation).
-inline std::string trackText(uint32_t k, uint32_t effects) {
+inline std::string trackText(uint32_t k, uint32_t effects, bool expression = false) {
   char buf[512];
   std::string s = "patch Track" + std::to_string(k) + " {\n";
   std::snprintf(buf, sizeof buf, "  param vol = %.3f [0..1]\n  param sendAmt = %.3f [0..1]\n  out out : audio global mono\n",
@@ -244,7 +245,9 @@ inline std::string trackText(uint32_t k, uint32_t effects) {
                 "  syn = FmSynth(ratio1: %.3f, ratio2: %.3f, index1: %.3f, index2: %.3f, release: %.0fms, level: 0.15)\n",
                 1.0 + 0.25 * (k % 8), 2.0 + 0.5 * (k % 5), 0.5 + 0.1 * (k % 9), 0.2 + 0.05 * (k % 6), 80.0 + 10.0 * (k % 5));
   s += buf;
-  std::snprintf(buf, sizeof buf, "  f = Svf(syn, cutoff: %.0fHz, res: %.2f)\n", 800.0 + 150.0 * (k % 12), 0.1 + 0.05 * (k % 10));
+  if (expression) s += "  sx = syn * (0.25 + voice.pressure) * (0.5 + voice.timbre)\n";  // VP.10b
+  std::snprintf(buf, sizeof buf, "  f = Svf(%s, cutoff: %.0fHz, res: %.2f)\n", expression ? "sx" : "syn", 800.0 + 150.0 * (k % 12),
+                0.1 + 0.05 * (k % 10));
   s += buf;
   std::string prev = "f";
   for (uint32_t e = 0; e < effects; ++e) {
@@ -339,7 +342,7 @@ inline std::unique_ptr<Project> makeProject(const Options& o) {
   graph::ProjectGraph& g = p->graph;
   g.library = &p->library;
   for (uint32_t k = 0; k < o.numTracks; ++k) {
-    const graph::Patch* tp = parseInto(*p, trackText(k, o.effects), "track" + std::to_string(k) + ".pqp", nullptr);
+    const graph::Patch* tp = parseInto(*p, trackText(k, o.effects, o.expression), "track" + std::to_string(k) + ".pqp", nullptr);
     if (tp == nullptr) return nullptr;
     g.tracks.push_back({k + 1, "Track" + std::to_string(k), tp, graph::TrackRole::Instrument, k});
   }

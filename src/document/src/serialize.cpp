@@ -1505,6 +1505,14 @@ private:
       if (list[i].bendIn.set()) noteBend(PathSeg(&at, i), "in", list[i].bendIn);    // T7.11a
       if (list[i].bendOut.set()) noteBend(PathSeg(&at, i), "out", list[i].bendOut);
       if (list[i].vibrato.set()) noteVibrato(PathSeg(&at, i), list[i].vibrato);  // T7.14
+      if (!list[i].pressure.empty()) {  // VP.10b
+        w_.key("pressure");
+        curvePoints(PathSeg(&at, i), list[i].pressure);
+      }
+      if (!list[i].timbre.empty()) {
+        w_.key("timbre");
+        curvePoints(PathSeg(&at, i), list[i].timbre);
+      }
       w_.endObject();
     }
     w_.endArray();
@@ -3709,10 +3717,10 @@ private:
     }
     return list;
   }
-  // [{"note": id, "pitch": [points], "in": bend, "out": bend, "vibrato": vibrato}]; pitch, the bends (T7.11a) and
-  // the vibrato (T7.14) optional.
+  // [{"note": id, "pitch": [points], "in": bend, "out": bend, "vibrato": vibrato, "pressure": [points], "timbre":
+  // [points]}]; pitch, the bends (T7.11a), the vibrato (T7.14), pressure and timbre (VP.10b) optional.
   NoteCurveList noteCurves(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"note", "pitch", "in", "out", "vibrato"};
+    static constexpr std::string_view K[] = {"note", "pitch", "in", "out", "vibrato", "pressure", "timbre"};
     NoteCurveList list;
     r_.beginArray(at);
     for (size_t i = 0; r_.nextElement(at); ++i) {
@@ -3726,6 +3734,8 @@ private:
         if (k == 2) nc.bendIn = noteBend(f);
         if (k == 3) nc.bendOut = noteBend(f);
         if (k == 4) nc.vibrato = noteVibrato(f);
+        if (k == 5) nc.pressure = curvePoints(f);
+        if (k == 6) nc.timbre = curvePoints(f);
       }
       m.require({0});
       list.push_back(std::move(nc));

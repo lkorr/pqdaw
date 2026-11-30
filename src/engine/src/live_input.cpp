@@ -37,10 +37,12 @@ CaptureRing::CaptureRing(uint32_t capacity) {
   const uint32_t cap = std::bit_ceil(std::max(capacity, 2u));
   slots_ = std::make_unique<Slot[]>(cap);
   mask_ = cap - 1;
+  points_ = std::make_unique<CapturedPoint[]>(kCapturePoints);
+  pointMask_ = kCapturePoints - 1;
 }
 
 uint64_t CaptureRing::begin(int64_t engineTime, int64_t songSample, float velocity, float bendCents,
-                            const tuning::PitchId& id, const RawMidi& raw) noexcept {  // RT-safe
+                            const tuning::PitchId& id, const RawMidi& raw, float pressure, float timbre) noexcept {  // RT-safe
   const uint64_t seq = written_.load(std::memory_order_relaxed);  // the only writer
   begun_.store(seq + 1, std::memory_order_relaxed);  // seqlock: a reader that sees what follows sees this
   std::atomic_thread_fence(std::memory_order_release);
@@ -49,6 +51,8 @@ uint64_t CaptureRing::begin(int64_t engineTime, int64_t songSample, float veloci
   s.songSample = songSample;
   s.velocity = velocity;
   s.bendCents = bendCents;
+  s.pressure = pressure;
+  s.timbre = timbre;
   s.id = id;
   s.raw = raw;
   s.release.store(0.0f, std::memory_order_relaxed);
@@ -81,6 +85,8 @@ void CaptureRing::read(uint64_t from, std::vector<CapturedNote>& out) const {
     n.songSample = s.songSample;
     n.velocity = s.velocity;
     n.bendCents = s.bendCents;
+    n.pressure = s.pressure;
+    n.timbre = s.timbre;
     n.id = s.id;
     n.raw = s.raw;
     out.push_back(n);
@@ -92,6 +98,34 @@ void CaptureRing::read(uint64_t from, std::vector<CapturedNote>& out) const {
   const uint64_t keep = b > cap ? b - cap : 0;
   size_t drop = 0;
   while (first + drop < out.size() && out[first + drop].seq < keep) ++drop;
+  out.erase(out.begin() + static_cast<std::ptrdiff_t>(first), out.begin() + static_cast<std::ptrdiff_t>(first + drop));
+}
+
+void CaptureRing::point(uint64_t seq, int64_t engineTime, CaptureMove kind, float value) noexcept {  // RT-safe
+  const uint64_t q = pointsWritten_.load(std::memory_order_relaxed);  // the only writer
+  pointsBegun_.store(q + 1, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+  points_[q & pointMask_] = CapturedPoint{seq, engineTime, value, kind};
+  pointsWritten_.store(q + 1, std::memory_order_release);
+}
+
+void CaptureRing::readPoints(uint64_t fromNote, std::vector<CapturedPoint>& out) const {
+  const uint64_t cap = uint64_t{pointMask_} + 1;
+  const uint64_t w = pointsWritten_.load(std::memory_order_acquire);
+  const uint64_t lo = w > cap ? w - cap : 0;
+  const size_t first = out.size();
+  std::vector<uint64_t> at;  // each copied point's sequence number (for the validation below)
+  for (uint64_t q = lo; q < w; ++q) {
+    const CapturedPoint p = points_[q & pointMask_];
+    if (p.note < fromNote) continue;
+    out.push_back(p);
+    at.push_back(q);
+  }
+  std::atomic_thread_fence(std::memory_order_acquire);
+  const uint64_t b = pointsBegun_.load(std::memory_order_relaxed);
+  const uint64_t keep = b > cap ? b - cap : 0;
+  size_t drop = 0;
+  while (drop < at.size() && at[drop] < keep) ++drop;
   out.erase(out.begin() + static_cast<std::ptrdiff_t>(first), out.begin() + static_cast<std::ptrdiff_t>(first + drop));
 }
 
@@ -179,6 +213,7 @@ LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> p
   seenActivity_ = ports_->activity();
   portCents_.fill(200.0f);
   rpn_.fill(kNullRpn);
+  chanTimbre_.fill(kDefaultTimbre);  // VP.10b
   mpe_[kLiveKeyboard].mode = LiveMpe::Off;
 }
 
@@ -231,7 +266,7 @@ bool LiveInput::queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off)
 }
 
 void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
-                       const RawMidi& m, const Block& b) noexcept {  // RT-safe
+                       const RawMidi& m, const Block& b, float pressure, float timbre) noexcept {  // RT-safe
   if (!recording_.load(std::memory_order_relaxed)) return;
   LiveNoteRecord r;
   r.kind = kind;
@@ -241,6 +276,8 @@ void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, f
   r.velocity = velocity;
   const uint32_t src = m.port < kLiveSources ? m.port : 0;
   r.bendCents = channelBend(src, m.status & 15u);
+  r.pressure = pressure;
+  r.timbre = timbre;
   if (pitch != nullptr) r.pitch = *pitch;
   r.raw = m;
   if (!record_.tryPush(r)) ++stats_.recordDrops;
@@ -277,6 +314,8 @@ void LiveInput::releaseSource(uint32_t source, int64_t time, const Block& b) noe
     sustain_[source * kLiveChannels + c] = 0;
     bendPos_[source * kLiveChannels + c] = 0.0f;
     rpn_[source * kLiveChannels + c] = kNullRpn;  // VP.10: a half-sent RPN may have been lost (the zones stay)
+    chanPressure_[source * kLiveChannels + c] = 0.0f;  // VP.10b
+    chanTimbre_[source * kLiveChannels + c] = kDefaultTimbre;
   }
 }
 
@@ -284,6 +323,10 @@ void LiveInput::onNoteOn(const RawMidi& m, int64_t time, const LiveRouteImage& i
   const uint32_t src = m.port, ch = m.status & 15u, key = m.d1;
   const float bend = channelBend(src, ch);  // VP.10: an MPE member's own bend + its master's
   const float bendRatio = bend != 0.0f ? std::exp2(bend * (1.0f / 1200.0f)) : 1.0f;
+  // VP.10b: a member channel's note starts at the channel's latest pressure / CC 74.
+  const bool mpeMember = member(src, ch);
+  const float pressure = mpeMember ? chanPressure_[src * kLiveChannels + ch] : 0.0f;
+  const float timbre = mpeMember ? chanTimbre_[src * kLiveChannels + ch] : kDefaultTimbre;
   for (const LiveRouteImage::Target& t : img.targets(src, ch)) {
     const LivePitch* p = nullptr;
     if (src == kLiveKeyboard) {
@@ -306,14 +349,17 @@ void LiveInput::onNoteOn(const RawMidi& m, int64_t time, const LiveRouteImage& i
     e.noteDegree = p->noteDegree;
     e.key = p->key;
     (void)queue(time, t.slot, e, false);
+    // VP.10b: its start expression right after it (the voice starts at 0 / 0.5); a full queue loses only these.
+    if (pressure != 0.0f) (void)queue(time, t.slot, noteExpression(NoteEventKind::Pressure, 0, id, pressure), false);
+    if (timbre != kDefaultTimbre) (void)queue(time, t.slot, noteExpression(NoteEventKind::Timbre, 0, id, timbre), false);
     // T6.9: Capture MIDI: always, into the track's ring.
     const uint64_t seq = t.capture != nullptr ? t.capture->begin(time, b.playing ? b.songSample + (time - b.start) : -1,
-                                                                 static_cast<float>(m.d2), bend, p->id, m)
+                                                                 static_cast<float>(m.d2), bend, p->id, m, pressure, timbre)
                                               : 0;
     held_[numHeld_++] = Held{static_cast<uint8_t>(src), static_cast<uint8_t>(ch), static_cast<uint8_t>(key), false,
                              p->id.kind() != tuning::PitchKind::Degree, t.slot, id, p->hz, t.capture, seq};
     ++stats_.noteOns;
-    record(LiveNoteRecord::Kind::On, t.slot, time, static_cast<float>(m.d2), p, m, b);
+    record(LiveNoteRecord::Kind::On, t.slot, time, static_cast<float>(m.d2), p, m, b, pressure, timbre);
   }
 }
 
@@ -457,6 +503,7 @@ void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t 
     const float cents = channelBend(source, h.channel);
     if (queue(time, h.slot, engine::notePitch(0, h.noteId, h.hz * std::exp2(cents * (1.0f / 1200.0f)), bendRamp_), false))
       ++stats_.bends;
+    if (h.capture != nullptr) h.capture->point(h.captureSeq, time, CaptureMove::Bend, cents);  // VP.10b
     if (rec) {  // VP.10: the note's pitch movement, for its recorded curve
       LiveNoteRecord n;
       n.kind = LiveNoteRecord::Kind::Bend;
@@ -466,6 +513,32 @@ void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t 
       n.bendCents = cents;
       n.raw.port = static_cast<uint8_t>(source);
       n.raw.status = static_cast<uint8_t>(0xE0u | h.channel);
+      n.raw.d1 = h.key;
+      if (!record_.tryPush(n)) ++stats_.recordDrops;
+    }
+  }
+}
+
+// VP.10b (see "Per-note expression" in the header).
+void LiveInput::expression(NoteEventKind kind, uint32_t source, uint32_t channel, uint32_t key, float value, int64_t time,
+                           const Block& b) noexcept {  // RT-safe
+  const bool rec = recording_.load(std::memory_order_relaxed);
+  const bool pressure = kind == NoteEventKind::Pressure;
+  for (uint32_t i = 0; i < numHeld_; ++i) {
+    const Held& h = held_[i];
+    if (h.source != source || h.channel != channel || (key < 128 && h.key != key)) continue;
+    if (queue(time, h.slot, noteExpression(kind, 0, h.noteId, value, bendRamp_), false)) ++stats_.expressions;
+    if (h.capture != nullptr)
+      h.capture->point(h.captureSeq, time, pressure ? CaptureMove::Pressure : CaptureMove::Timbre, value);
+    if (rec) {
+      LiveNoteRecord n;
+      n.kind = pressure ? LiveNoteRecord::Kind::Pressure : LiveNoteRecord::Kind::Timbre;
+      n.slot = h.slot;
+      n.engineTime = time;
+      n.songSample = b.playing ? b.songSample + (time - b.start) : -1;
+      (pressure ? n.pressure : n.timbre) = value;
+      n.raw.port = static_cast<uint8_t>(source);
+      n.raw.status = static_cast<uint8_t>((pressure ? 0xD0u : 0xB0u) | h.channel);
       n.raw.d1 = h.key;
       if (!record_.tryPush(n)) ++stats_.recordDrops;
     }
@@ -491,9 +564,14 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
         return;
       }
       onNoteOff(src, ch, m.d1, 64.0f / 127.0f, time, m, b);  // note-on with velocity 0 = note-off
+      if (member(src, ch)) resetChannelExpression(src, ch);  // VP.10b
       return;
     case 0x80:
       onNoteOff(src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), time, m, b);
+      if (member(src, ch)) resetChannelExpression(src, ch);  // VP.10b
+      return;
+    case 0xA0:  // VP.10b: poly aftertouch, on any port: that key's held notes
+      expression(NoteEventKind::Pressure, src, ch, m.d1 & 127u, static_cast<float>(m.d2 & 127u) * (1.0f / 127.0f), time, b);
       return;
     case 0xE0: {
       const int32_t v = (static_cast<int32_t>(m.d2 & 127u) << 7) | (m.d1 & 127u);
@@ -506,11 +584,23 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
       if (img != nullptr && img->numControls() != 0)
         control(ControlSource::ChannelPressure, src, ch, 0, static_cast<float>(m.d1) * (1.0f / 127.0f), *img,
                 member(src, ch));
+      if (member(src, ch)) {  // VP.10b: per-note pressure
+        const float v = static_cast<float>(m.d1 & 127u) * (1.0f / 127.0f);
+        float& cur = chanPressure_[src * kLiveChannels + ch];
+        if (cur != v) expression(NoteEventKind::Pressure, src, ch, 128, v, time, b);  // a repeat moves nothing (as bend)
+        cur = v;
+      }
       return;
     case 0xB0:
       if (img != nullptr && img->numControls() != 0)  // VP.9: a mapped CC (64 / 120 / 121 / 123 keep their meaning too)
         control(ControlSource::Cc, src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), *img,
                 m.d1 == 74 && member(src, ch));
+      if (m.d1 == 74 && member(src, ch)) {  // VP.10b: per-note timbre
+        const float v = static_cast<float>(m.d2 & 127u) * (1.0f / 127.0f);
+        float& cur = chanTimbre_[src * kLiveChannels + ch];
+        if (cur != v) expression(NoteEventKind::Timbre, src, ch, 128, v, time, b);
+        cur = v;
+      }
       // VP.10: RPNs (101 / 100 select, 6 / 38 data entry): MPE Configuration and the zones' bend ranges.
       if (m.d1 == 101 || m.d1 == 100) {
         uint16_t& rpn = rpn_[src * kLiveChannels + ch];
@@ -540,7 +630,7 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
       }
       return;
     default:
-      return;  // aftertouch, program change: not used yet
+      return;  // program change: not used
   }
 }
 
@@ -629,6 +719,8 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
     for (uint32_t i = numHeld_; i-- > 0;) releaseHeld(i, 0.5f, b.start, nullptr, b);
     sustain_.fill(0);
     bendPos_.fill(0.0f);
+    chanPressure_.fill(0.0f);  // VP.10b
+    chanTimbre_.fill(kDefaultTimbre);
   }
   // TU.1: a new route image gives a held Keys note its key's new pitch: the note moves there at the block start (a
   // Pitch event that also carries the new identity, as the timeline retunes a sounding drawn note on a sequence swap),

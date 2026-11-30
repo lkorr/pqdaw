@@ -1311,6 +1311,23 @@ struct ArpCore::State {
           if (gens[g].src == e.noteId) pushExpression(noteGain(frame, gens[g].id, h.g1 * gens[g].level, e.rampFrames));
         return;
       }
+      case NoteEventKind::Pressure:  // VP.10b: a passing note's expression passes; a held note's moves its sounding steps
+      case NoteEventKind::Timbre: {
+        if (find(e.noteId) == kNone) {
+          NoteEvent o = e;
+          o.frame = frame;
+          out->push(o);
+          return;
+        }
+        for (uint32_t g = 0; g < numGens; ++g)
+          if (gens[g].src == e.noteId) {
+            NoteEvent o = e;
+            o.frame = frame;
+            o.noteId = gens[g].id;
+            pushExpression(o);
+          }
+        return;
+      }
       case NoteEventKind::Sync: {
         if (find(e.noteId) != kNone || find(e.sourceNoteId) != kNone) return;
         NoteEvent o = e;

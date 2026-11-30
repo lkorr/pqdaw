@@ -3688,3 +3688,14 @@ message rate (and the 1 ms floor). Capture MIDI (T6.9) still stores only the not
   only at Save.
 - Choice: only at Save for now: autosave and renders use the last saved state (an editor tweak since then is missing
   from them). Revisit with VP.6 (editors make unsaved plugin state common).
+
+## Q?-VP.10b-a · 2026-11-29 · VP.10b · MPE pressure / timbre: start, release and which messages are per-note
+Context: MPE controllers send channel pressure and CC 74 on a note's member channel, usually just before its note-on;
+what a voice reads before any message, after its key is released, and whether non-member messages count is open.
+Options: (a) a note starts at its member channel's latest values (0 / 0.5 when none: MPE's CC 74 default 64), the
+voice HOLDS its last values through its release (no events after a note-off), a key release on a member channel resets
+that channel to 0 / 0.5; channel pressure / CC 74 on a master or non-MPE channel stay mapping-only; poly aftertouch is
+per-note on every port; (b) reset the voice to 0 at the note-off (an audible drop in a pressure-scaled release tail);
+(c) channel pressure on a non-MPE channel moves every held note of the channel (mono-aftertouch keyboards).
+Choice: (a) — the release tail keeps its level (the controller's own pressure decay before the note-off is recorded
+and played), nothing is invented, and (c) can be added as a per-port option if wanted.

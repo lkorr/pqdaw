@@ -31,12 +31,14 @@
 #include "pq/document/model.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/engine/note_events.h"
 #include "pq/engine/sequence.h"
 
 namespace pq::app {
 
 inline constexpr double kJiPitchTolerance = 1.0;  // cents
 inline constexpr double kJiMinSpacingSeconds = 0.001;
+inline constexpr double kExpressionTolerance = 0.001;  // VP.10b: pressure / timbre (0 … 1) chords of shaped segments
 
 // One note clip's curve lowering. Not RT code.
 class ClipCurveLowering {
@@ -59,8 +61,8 @@ public:
   // bucketed by their anchor; the numbers are doc::groupHarmonics', group by group).
   ClipCurveLowering(const doc::NoteClip& clip, const TempoMap& tempo, bool tempoMoves, const doc::ClipPitches& pitches);
 
-  // The effective pitch curve of clip note `n` into nd.pitchCurve (nd.start must be set), and for a note of a JI
-  // group nd.harmonic (and nd.ratio for a member).
+  // The effective pitch curve of clip note `n` into nd.pitchCurve (nd.start must be set), VP.10b its pressure / timbre
+  // curves into nd.pressureCurve / nd.timbreCurve, and for a note of a JI group nd.harmonic (and nd.ratio for a member).
   void note(const doc::Note& n, engine::NoteDesc& nd);
 
   struct Point {
@@ -71,8 +73,9 @@ public:
 private:
   double bpmAt(Ticks contentTick) const noexcept;
   Ticks ticksOf(double seconds, Ticks contentTick) const noexcept;
-  // Points (content ticks, cents relative to the note's Hz) → the note's curve (empty when it never leaves 0).
-  void emit(const std::vector<Point>& pts, std::vector<engine::CurvePoint>& out) const;
+  // Points (content ticks, cents relative to the note's Hz; VP.10b: pressure / timbre) → the note's curve, values
+  // clamped to [lo, hi] (empty when it never leaves `rest`).
+  void emit(const std::vector<Point>& pts, std::vector<engine::CurvePoint>& out, double lo, double hi, double rest) const;
 
   const doc::NoteClip& clip_;
   const TempoMap& tempo_;

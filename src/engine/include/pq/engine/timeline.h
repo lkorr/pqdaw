@@ -77,7 +77,10 @@
 // ---- Note curves (T7.1; sequence.h "Per-note curves") -------------------------------------------------------------
 // A note with a pitch / gain curve starts at the curve's value at its note-on tick (NoteOn hz = hz · 2^(cents / 1200),
 // NoteOn gain), wherever that tick lies in the curve, followed at the same frame by a Pitch / Gain ramp to the next
-// breakpoint. Every later breakpoint inside the note emits, at its exact sample (ticksToSamples of its tick), a ramp
+// breakpoint. VP.10b: pressure / timbre curves (voice.pressure / voice.timbre) work the same way with Pressure / Timbre
+// events, except that the note-on carries no value: a curve whose value at the note-on is not the default (0 / 0.5)
+// sends a step at the note-on's frame right after it; a changed curve on a swap steps to the new value (like gain).
+// Every later breakpoint inside the note emits, at its exact sample (ticksToSamples of its tick), a ramp
 // to the breakpoint after it — rampFrames = the samples between the two under the current tempo map — and a step
 // first when the breakpoint is a jump; flat segments emit nothing. So the work is per breakpoint: the voice
 // interpolates per sample (voices.h), and each ramp ends exactly on its breakpoint's value, so nothing accumulates.
@@ -403,24 +406,41 @@ private:
   static constexpr Ticks kNever = INT64_MAX;
   std::vector<std::pair<uint32_t, uint32_t>>* noteLog_ = nullptr;  // AP.7
 
+  // T7.1: note curves (see "Note curves"); VP.10b: Pressure / Timbre (voice.pressure / voice.timbre).
+  enum class CurveKind : uint8_t { Pitch, Gain, Pressure, Timbre };
+  static constexpr uint32_t kCurveKinds = 4;
   struct Sounding {
     Ticks off;
-    uint64_t order;       // tie-break: earlier note-ons end first at equal ticks
+    // Tie-break: earlier note-ons end first at equal ticks. The low 32 bits of the track's note-on count, compared
+    // with wrap-around (earlier(a, b)): sounding notes are never 2^31 note-ons apart. (VP.10b: 32 bits keep 64 bytes.)
+    uint32_t order;
+    uint32_t instance;    // the event note id
     Ticks on;
     // T7.1: arrangement tick of one of the note's curve points = its content tick + shift (= on − the note's start).
     Ticks shift;
-    uint32_t instance;    // the event note id
     uint32_t noteId;      // the document note id
     float hz;             // the note's Hz (its curve's 0 ¢); an image swap retunes it when the image's note changed
     float releaseVelocity;
     // T7.1: the curve cursor. `curve` is the note's block in the image's curves() (NoteCurves::begin); *Next = the
     // first point not yet played (tick > the playhead).
     uint32_t curve;
-    uint16_t pitchCount, gainCount, pitchNext, gainNext;
+    // Per CurveKind (Pitch, Gain, Pressure, Timbre; VP.10b the last two): points, and the next one not yet played.
+    uint16_t cnt[kCurveKinds], nxt[kCurveKinds];
+    uint16_t count(CurveKind k) const noexcept { return cnt[static_cast<uint32_t>(k)]; }
+    uint16_t& next(CurveKind k) noexcept { return nxt[static_cast<uint32_t>(k)]; }
+    uint16_t next(CurveKind k) const noexcept { return nxt[static_cast<uint32_t>(k)]; }
+    // Where the curve of kind k starts in the image's curves(), relative to `curve` (the header is at 0).
+    uint32_t offset(CurveKind k) const noexcept {
+      const auto i = static_cast<uint32_t>(k);  // branch-free: 1 + the counts before kind k
+      return 1u + (i > 0 ? cnt[0] : 0u) + (i > 1 ? cnt[1] : 0u) + (i > 2 ? cnt[2] : 0u);
+    }
+    bool anyCurve() const noexcept { return (cnt[0] | cnt[1] | cnt[2] | cnt[3]) != 0; }
+    bool anyExpression() const noexcept { return (cnt[2] | cnt[3]) != 0; }
   };
-  // One cache line, as before T7.1: the identity a note sounds with (ratio, harmonic, PitchSource) is no longer
-  // copied here; a swap reads it from the image the note sounds from (always the current one).
+  // One cache line (VP.10b's pressure / timbre cursors fit with a 32-bit `order`). The identity a note sounds with
+  // (ratio, harmonic, PitchSource) is not copied here; a swap reads it from the image the note sounds from.
   static_assert(sizeof(Sounding) == 64);
+  static bool laterOrder(uint32_t a, uint32_t b) noexcept { return static_cast<int32_t>(a - b) > 0; }
   struct Cursor {
     uint32_t clip = 0, clipEnd = 0;  // into the image's clips
     int64_t pass = 0;
@@ -475,8 +495,6 @@ private:
   bool roomForNoteOn(uint32_t track, uint32_t sounding) noexcept;
   void emitOff(uint32_t track, const Sounding& s, uint32_t frame) noexcept;
   static void setIdentity(NoteEvent& e, const SequenceImage::Note& n) noexcept;  // ratio, harmonic, tuning identity
-  // T7.1: note curves (see "Note curves").
-  enum class CurveKind : uint8_t { Pitch, Gain };
   enum class CurveSync : uint8_t {
     Breakpoint,  // the playhead is on the cursor's breakpoint: a step only at a jump, then the ramp to the next
     Step,        // a step to the curve's value at the playhead, then the ramp (a changed curve, a collapsed block)
@@ -500,6 +518,8 @@ private:
   // The ramp from `value` (the curve at the playhead) to the cursor's breakpoint, if there is one and it differs.
   void curveRamp(const CurveOut& o, const Sounding& s, CurveKind kind, float value) noexcept;
   void curveSync(const CurveOut& o, Sounding& s, CurveKind kind, CurveSync mode, Ticks at) noexcept;
+  // The event that moves note `s` to `value` of a curve of `kind` (a step: ramp 0).
+  static NoteEvent curveEvent(CurveKind kind, uint32_t frame, const Sounding& s, float value, uint32_t ramp) noexcept;
   // bug-live-shape (see "Image swap"): a kept note's new pitch — a changed pitch curve, a retune (`retune`: the event
   // also carries `n`'s identity) — as a glide from where the voice is to the new curve at the glide's end, then the
   // curve's ramp from there. `at`: the playhead tick.

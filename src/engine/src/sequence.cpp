@@ -188,6 +188,10 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
         for (const CurvePoint& p : nd.gainCurve)
           if (!std::isfinite(p.value) || p.value < 0.0f)
             return invalid("note " + std::to_string(nd.id) + " has a bad gain-curve value");
+        for (const auto* cv : {&nd.pressureCurve, &nd.timbreCurve})  // VP.10b
+          for (const CurvePoint& p : *cv)
+            if (!(p.value >= 0.0f && p.value <= 1.0f))
+              return invalid("note " + std::to_string(nd.id) + " has a bad pressure / timbre value");
         if (!nd.enabled || !(nd.chance > 0.0f) || !playable(nd.start)) continue;
         play.push_back(ni);
       }
@@ -215,21 +219,28 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
         n.key = nd.key;
         n.unisonCount = nd.unisonCount;
         n.unisonIndex = nd.unisonIndex;
-        if (!nd.pitchCurve.empty() || !nd.gainCurve.empty()) {  // T7.1: header (hash), pitch points, gain points
+        // T7.1: header (hash), pitch points, gain points; VP.10b: pressure points, timbre points.
+        if (!nd.pitchCurve.empty() || !nd.gainCurve.empty() || !nd.pressureCurve.empty() || !nd.timbreCurve.empty()) {
           std::vector<CurvePoint>& cv = img->curves_;
-          if (cv.size() + 1 + nd.pitchCurve.size() + nd.gainCurve.size() >= 0xFFFFFFFFull)
+          if (cv.size() + 1 + nd.pitchCurve.size() + nd.gainCurve.size() + nd.pressureCurve.size() +
+                  nd.timbreCurve.size() >= 0xFFFFFFFFull)
             return invalid("too many curve points");
           NoteCurves ref;
           ref.begin = static_cast<uint32_t>(cv.size());
           cv.push_back(CurvePoint{});
           const size_t np = appendCurve(nd.pitchCurve, cv);
           const size_t ng = appendCurve(nd.gainCurve, cv);
-          if (np > kMaxCurvePoints || ng > kMaxCurvePoints)
+          const size_t nr = appendCurve(nd.pressureCurve, cv);
+          const size_t nt = appendCurve(nd.timbreCurve, cv);
+          if (np > kMaxCurvePoints || ng > kMaxCurvePoints || nr > kMaxCurvePoints || nt > kMaxCurvePoints)
             return invalid("note " + std::to_string(nd.id) + " has a curve with more than " +
                            std::to_string(kMaxCurvePoints) + " points");
           ref.pitchCount = static_cast<uint16_t>(np);
           ref.gainCount = static_cast<uint16_t>(ng);
-          uint64_t h = splitmix64((static_cast<uint64_t>(np) << 32) | ng);
+          ref.pressureCount = static_cast<uint16_t>(nr);
+          ref.timbreCount = static_cast<uint16_t>(nt);
+          uint64_t h = splitmix64((static_cast<uint64_t>(np) << 48) ^ (static_cast<uint64_t>(ng) << 32) ^
+                                  (static_cast<uint64_t>(nr) << 16) ^ nt);
           for (size_t i = ref.begin + 1; i < cv.size(); ++i)
             h = splitmix64(h ^ splitmix64(static_cast<uint64_t>(cv[i].tick - nd.start)) ^
                            (static_cast<uint64_t>(std::bit_cast<uint32_t>(cv[i].value)) << 17) ^

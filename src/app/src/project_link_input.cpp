@@ -516,20 +516,22 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
     uint32_t id;
     uint64_t written;
     std::vector<engine::CapturedNote> notes;
+    std::vector<engine::CapturedPoint> points;  // VP.10b
   };
   std::vector<Read> reads;
   for (const auto& [id, entry] : liveCache_) {
     const auto it = capture_.find(id);
     const doc::Track* t = doc::findTrackPtr(p, doc::TrackId{id});
     if (it == capture_.end() || !it->second.ring || t == nullptr) continue;
-    Read r{id, it->second.ring->written(), {}};
+    Read r{id, it->second.ring->written(), {}, {}};
     it->second.ring->read(it->second.mark, r.notes);
     if (r.notes.empty()) continue;
+    it->second.ring->readPoints(r.notes.front().seq, r.points);
     reads.push_back(std::move(r));
   }
   std::sort(reads.begin(), reads.end(), [](const Read& a, const Read& b) { return a.id < b.id; });  // a stable order
   std::vector<CaptureTrack> tracks;
-  for (const Read& r : reads) tracks.push_back({doc::TrackId{r.id}, r.notes});
+  for (const Read& r : reads) tracks.push_back({doc::TrackId{r.id}, r.notes, r.points});
   CaptureTiming timing;
   timing.sampleRate = cfg_.sampleRate;
   timing.now = engine_->liveInput().engineNow();
@@ -537,6 +539,7 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
   timing.pdc = outputLatency();
   timing.playing = playing;
   timing.insertMarker = insertMarker;
+  timing.rampFrames = engine_->liveInput().bendRampFrames();  // VP.10b
   timing.loop = loopSent_ && loop_.enabled;
   timing.loopStart = loop_.start;
   timing.loopEnd = loop_.end;

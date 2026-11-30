@@ -19,7 +19,8 @@
 //   (round((last onset − first onset + one beat) / bar), at least 1).
 // Identities: what the ring kept at the note-on (doc::playedIdentity: Keys the key's Degree; Hz its frozen Cents plus
 // the note-on bend, as Record does; never the tuning or the track's mode as they are at Capture). A note still held
-// ends at `now`.
+// ends at `now`. VP.10b: the notes' movements the ring kept (its points: bends, MPE pressure / poly aftertouch, CC 74)
+// become their NoteCurves pitch / pressure / timbre by Record's rule (app::movesToCurves), on the notes' own ticks.
 
 #include <cstdint>
 #include <optional>
@@ -42,11 +43,13 @@ struct CaptureTiming {
   Ticks insertMarker = 0;    // stopped: the clip goes to this tick's bar
   bool loop = false;         // the arrangement loop is on (its wrap is unwound)
   Ticks loopStart = 0, loopEnd = 0;
+  int64_t rampFrames = 0;    // VP.10b: the live input's bend / expression glide (LiveInput::bendRampFrames)
 };
 
 struct CaptureTrack {
   doc::TrackId track;
   std::span<const engine::CapturedNote> notes;  // in sequence order (CaptureRing::read)
+  std::span<const engine::CapturedPoint> points;  // VP.10b: their movements (CaptureRing::readPoints), in order
 };
 
 struct CapturePlan {

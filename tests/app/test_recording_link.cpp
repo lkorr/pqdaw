@@ -1083,3 +1083,154 @@ TEST_CASE("VP.10 recording: MPE notes bent after their note-on record pitch curv
     CHECK(std::fabs(1200.0 * std::log2(playHz / liveHz)) < 1.0);
   }
 }
+
+// ---- VP.10b: per-note pressure / timbre ---------------------------------------------------------------------------
+
+namespace {
+
+// A MIDI track (12-EDO, Keys) whose instrument plays one of its voice signals as DC (test_blocks' probe: the track's
+// output is K · Σ `atom` over the sounding voices), armed.
+TrackId probeTrack(Rig& r, std::string_view atom) {
+  IdSource& ids = r.store.ids();
+  const TrackId track = ids.track();
+  Batch b{"probe", {}};
+  b.commands.push_back(AddTrack{playback_fixture::track(track, TrackKind::Midi, "Probe"), {}, kAppend});
+  r.dispatch(b);
+  playback_fixture::wireSeries(r.store);
+  (void)test_blocks::addProbeInstrument(r.store, track, atom);
+  r.arm(track);
+  return track;
+}
+
+double meanOf(const std::vector<float>& x, size_t from, size_t to) {
+  double s = 0.0;
+  for (size_t i = from; i < to; ++i) s += x[i];
+  return s / static_cast<double>(to - from);
+}
+
+// The voice's value per sample from live steps (each a target reached by a linear glide over `ramp` samples from
+// wherever it was): what the live input played (VP.10b: Pressure / Timbre events gliding over bendRampMs).
+std::vector<double> playedSteps(double start, const std::vector<std::pair<int64_t, double>>& steps, int64_t s0, int64_t s1,
+                                double ramp) {
+  std::vector<double> out;
+  double cur = start, from = start, to = start;
+  int64_t at = s0;
+  size_t next = 0;
+  for (int64_t s = s0; s < s1; ++s) {
+    cur = from + (to - from) * std::min(1.0, static_cast<double>(s - at) / ramp);
+    if (next < steps.size() && steps[next].first == s) {
+      from = cur;
+      to = steps[next++].second;
+      at = s;
+    }
+    out.push_back(cur);
+  }
+  return out;
+}
+
+// A note curve's value at a fractional tick (linear, held outside).
+double curveAt(const std::vector<Breakpoint>& p, double tick) {
+  if (p.empty()) return 0.0;
+  if (tick <= static_cast<double>(p.front().tick)) return p.front().value;
+  for (size_t i = 1; i < p.size(); ++i)
+    if (tick < static_cast<double>(p[i].tick))
+      return p[i - 1].value + (p[i].value - p[i - 1].value) * (tick - static_cast<double>(p[i - 1].tick)) /
+                                  static_cast<double>(p[i].tick - p[i - 1].tick);
+  return p.back().value;
+}
+
+}  // namespace
+
+TEST_CASE("VP.10b recording: MPE pressure / CC 74 record as curves within half a step; playback = the live level") {
+  for (const char* atom : {"voice.pressure", "voice.timbre"}) {
+    const std::string name(atom);
+    CAPTURE(name);
+    const bool pressure = std::string_view(atom) == "voice.pressure";
+    Rig r;
+    const TrackId t = probeTrack(r, atom);
+    r.start();
+    r.link->setLivePorts({"Port"}, {2.0f}, {engine::LiveMpe::On});
+    r.link->flush();
+    r.silentInput = true;
+    r.run(10);
+    engine::LivePorts& ports = *r.link->livePorts();
+    auto expr = [&](uint8_t v) { return pressure ? midi(0xD1, v, 0) : midi(0xB1, 74, v); };
+    std::vector<std::pair<int64_t, double>> steps;  // (song sample from the record start, value)
+    const uint8_t onValue = 40;
+    std::vector<float> live;
+    r.link->record(0);
+    const uint32_t kOn = 10, kHold = 400, kOff = 800;
+    const uint8_t kHeld = 100;
+    uint8_t last = onValue;
+    for (uint32_t b = 0; b < 850; ++b) {
+      if (b == kOn - 1) REQUIRE(ports.push(0, expr(onValue)));  // before the note-on: its start value (MPE)
+      if (b == kOn) REQUIRE(ports.push(0, midi(0x91, 69, 100)));
+      if (b >= 20 && b < kHold) {  // a 2 Hz swell, one message per block (most of them repeats: nothing moves then)
+        const auto v = static_cast<uint8_t>(std::lround(64.0 + 60.0 * std::sin(2.0 * 3.14159265358979 * 2.0 * (b - 20) * kBlock / kRate)));
+        REQUIRE(ports.push(0, expr(v)));
+        if (v != last) steps.push_back({static_cast<int64_t>(b) * kBlock, v / 127.0});
+        last = v;
+      }
+      if (b == kHold) {
+        REQUIRE(ports.push(0, expr(kHeld)));
+        steps.push_back({static_cast<int64_t>(b) * kBlock, kHeld / 127.0});
+      }
+      if (b == kOff) REQUIRE(ports.push(0, midi(0x81, 69, 64)));
+      r.run(1, &live);
+    }
+    r.link->stop();
+    r.run(4);
+    REQUIRE(r.link->recordCommits() == 1);
+    const Track& tr = r.track(t);
+    REQUIRE(tr.clips.size() == 1);
+    const NoteClip& c = *tr.clips[0].clip;
+    const std::vector<Note> notes(c.notes.begin(), c.notes.end());
+    REQUIRE(notes.size() == 1);
+    const NoteCurves* nc = findNoteCurves(c, notes[0].id);
+    REQUIRE(nc != nullptr);
+    const std::vector<Breakpoint>& curve = pressure ? nc->pressure : nc->timbre;
+    CHECK((pressure ? nc->timbre : nc->pressure).empty());  // the other never moved
+    CHECK(nc->pitch.empty());
+    REQUIRE_FALSE(curve.empty());
+    CHECK(curve.front().tick == 0);
+    CHECK(curve.front().value == doctest::Approx(onValue / 127.0));
+    CHECK(curve.back().value == doctest::Approx(kHeld / 127.0));
+    // Decimated by the error (Q327's rule): fewer points than steps, none closer than 1 ms.
+    const TempoMap& tm = r.store.current()->timeline->tempoMap;
+    const Ticks oneMs = static_cast<Ticks>(std::floor(tm.samplesToTicks(48, kRate))) - 1;
+    for (size_t i = 1; i < curve.size(); ++i) CHECK(curve[i].tick - curve[i - 1].tick >= oneMs);
+    CHECK(curve.size() < steps.size());
+    // The curve against the live value per sample (2-ms glides): within half a MIDI step.
+    const Ticks n0 = c.start + notes[0].start;
+    const int64_t s0 = tm.ticksToSamples(n0, kRate), s1 = tm.ticksToSamples(n0 + notes[0].length, kRate);
+    const std::vector<double> want = playedSteps(onValue / 127.0, steps, s0, s1, 96.0);
+    double worst = 0.0;
+    for (int64_t s = s0; s < s1; ++s)
+      worst = std::max(worst, std::fabs(curveAt(curve, tm.samplesToTicks(s, kRate) - static_cast<double>(n0)) -
+                                        want[static_cast<size_t>(s - s0)]));
+    MESSAGE(std::string(atom) << ": " << curve.size() << " points for " << steps.size() << " steps, worst " << worst * 127.0
+                 << " MIDI steps from the live value");
+    CHECK(worst <= 0.5 / 127.0 + 1e-6);
+    // Playback: the probe's level follows the recorded curve as it followed the live messages.
+    r.dispatch(SetTrackMonitor{t, MonitorMode::Off});
+    r.run(20);
+    r.link->play(0);
+    std::vector<float> played;
+    r.run(850, &played);
+    r.link->stop();
+    r.run(2);
+    const auto at = [](uint32_t block) { return static_cast<size_t>(block) * kBlock; };
+    const double liveHeld = meanOf(live, at(kHold + 30), at(kOff - 10));
+    const double playHeld = meanOf(played, at(kHold + 30), at(kOff - 10));
+    REQUIRE(std::fabs(liveHeld) > 1e-4);
+    MESSAGE("held: live " << liveHeld << ", playback " << playHeld);
+    CHECK(std::fabs(playHeld - liveHeld) <= 1e-4 * std::fabs(liveHeld));
+    // Through the swell: the same level within ~1.5 % of its scale (half a step of the curve plus the playhead's
+    // sub-block offset against the live notes).
+    const double K = liveHeld / (kHeld / 127.0);
+    double swell = 0.0;
+    for (size_t i = at(60); i < at(kHold - 20); ++i) swell = std::max(swell, std::fabs(static_cast<double>(played[i] - live[i])));
+    MESSAGE("swell: worst " << swell / K * 127.0 << " MIDI steps between live and playback");
+    CHECK(swell <= 0.015 * std::fabs(K));
+  }
+}
