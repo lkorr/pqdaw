@@ -693,8 +693,10 @@ void MixerStrip::arrangeHeader(LayoutPass& pass) {
       if (audioChannel_) audioChannel_->setVisible(false);
     } else {
       name(audioIn_, 4, 2 * L + T, 64);
-      name(audioChannel_, 72, 2 * L + T, 88);
-      if (audioChannel_ && !audioChannelShown_) audioChannel_->setVisible(false);
+      // SW.6: showing then hiding the chooser in one pass re-dirtied the layout every frame (an idle audio track
+      // redrew at the display rate); a hidden chooser is only ever hidden.
+      if (audioChannelShown_) name(audioChannel_, 72, 2 * L + T, 88);
+      else if (audioChannel_) audioChannel_->setVisible(false);
     }
     right(monitor_, 4, 2 * L + T, 88);
   }
@@ -733,8 +735,12 @@ void MixerStrip::arrangeVertical(LayoutPass& pass) {
   const MixerController::VerticalRows& plan = ctl_->rows;
   row(midiIn_);  // T6.4: the input section first (Live's In/Out), then the output
   row(audioIn_);  // T6.7
-  row(audioChannel_);  // RT.3 (its cell stays when hidden: the rows line up across strips)
-  if (audioChannel_ && !audioChannelShown_) audioChannel_->setVisible(false);
+  if (audioChannel_ && !audioChannelShown_) {  // RT.3: its cell stays when hidden (the rows line up across strips)
+    audioChannel_->setVisible(false);  // SW.6: never shown first (that re-dirtied the layout every frame)
+    y += B + G;
+  } else {
+    row(audioChannel_);
+  }
   row(channel_);
   row(noteInput_);
   row(monitor_);

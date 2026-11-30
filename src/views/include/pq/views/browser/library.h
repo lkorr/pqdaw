@@ -204,4 +204,9 @@ private:
 // Folded comparison key of a place root ('/' → '\\', lower case, no trailing separator).
 std::string placeKey(std::string_view root);
 
+// A file-name stem Windows accepts: reserved characters → '_', no trailing dots or spaces, capped at 120 bytes, never a
+// reserved device name (CON, NUL, COM1 …), "Untitled" when empty. SW.6: a name typed for a rename is valid when this
+// leaves it unchanged.
+std::string safeStem(std::string_view name);
+
 }  // namespace pq::views

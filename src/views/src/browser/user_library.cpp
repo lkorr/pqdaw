@@ -51,7 +51,30 @@ std::string join(std::string_view dir, std::string_view name) {
   return s;
 }
 
-// A file-name stem Windows accepts (reserved characters → '_', no trailing dots or spaces, not empty).
+int64_t writeTime(std::string_view path) {
+  std::error_code ec;
+  const auto t = fs::last_write_time(pathOf(path), ec);
+  return ec ? -1 : static_cast<int64_t>(t.time_since_epoch().count());
+}
+
+Error noLibrary() { return Error{ErrorCode::NotFound, "no User Library folder", {}}; }
+
+// The device's "patch" value in a preset's first bytes ("" when not found).
+std::string sniffPatch(std::string_view head) {
+  const size_t k = head.find("\"patch\"");
+  if (k == std::string_view::npos) return {};
+  size_t q = head.find(':', k + 7);
+  if (q == std::string_view::npos) return {};
+  q = head.find('"', q + 1);
+  if (q == std::string_view::npos) return {};
+  const size_t e = head.find('"', q + 1);
+  if (e == std::string_view::npos) return {};
+  return std::string(head.substr(q + 1, e - q - 1));
+}
+
+}  // namespace
+
+// pq/views/browser/library.h
 std::string safeStem(std::string_view name) {
   std::string s;
   for (const char c : name) s += (c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' ||
@@ -77,29 +100,6 @@ std::string safeStem(std::string_view name) {
     }
   return s.empty() ? std::string("Untitled") : s;
 }
-
-int64_t writeTime(std::string_view path) {
-  std::error_code ec;
-  const auto t = fs::last_write_time(pathOf(path), ec);
-  return ec ? -1 : static_cast<int64_t>(t.time_since_epoch().count());
-}
-
-Error noLibrary() { return Error{ErrorCode::NotFound, "no User Library folder", {}}; }
-
-// The device's "patch" value in a preset's first bytes ("" when not found).
-std::string sniffPatch(std::string_view head) {
-  const size_t k = head.find("\"patch\"");
-  if (k == std::string_view::npos) return {};
-  size_t q = head.find(':', k + 7);
-  if (q == std::string_view::npos) return {};
-  q = head.find('"', q + 1);
-  if (q == std::string_view::npos) return {};
-  const size_t e = head.find('"', q + 1);
-  if (e == std::string_view::npos) return {};
-  return std::string(head.substr(q + 1, e - q - 1));
-}
-
-}  // namespace
 
 const std::string& Library::presetName(doc::DeviceId d) const {
   static const std::string kNone;

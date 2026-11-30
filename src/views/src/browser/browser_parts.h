@@ -159,6 +159,11 @@ public:
   // T5.11: a new free tag for the row's file, typed in the same kind of field (Enter adds it).
   void beginTagEdit(int32_t row);
   bool renaming() const noexcept { return rename_ != nullptr; }
+  // The panel's rows were rebuilt: the content height, and an open rename field's row (SW.6), are laid out again.
+  void rowsChanged() noexcept {
+    invalidateLayout();
+    if (rename_) invalidateArrange();
+  }
   ui::TextEdit* renameField() const noexcept { return rename_; }
 
 private:
@@ -169,7 +174,12 @@ private:
   bool dragStarted_ = false;
   ui::TextEdit* rename_ = nullptr;
   ui::Widget* doomed_ = nullptr;  // a finished rename field, removed on the next timer
-  int32_t renameRow_ = -1;
+  // SW.6 (SW-A-18): the renamed / tagged file by its path (a search result or a rescan re-sorts the rows under the
+  // field): its row is found again at each layout, and the field is cancelled when the file is no longer listed.
+  std::string renamePath_;
+  int32_t renameRow_ = -1;  // the row it was found at last
+  bool renameLost_ = false;  // not listed any more: cancelled on the next timer
+  int32_t findRenameRow() const;
   bool tagEdit_ = false;  // the field adds a tag instead of renaming
 };
 

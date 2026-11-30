@@ -17,6 +17,7 @@
 
 # local caches
 /cache/
+/tests/views/fixtures/*/cache/
 .vs/
 .vscode/
 .idea/

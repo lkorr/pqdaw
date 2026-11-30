@@ -369,7 +369,7 @@ void BrowserPanel::refresh(bool keepSelection) {
   if (!index_) {
     rows_.clear();
     selected_ = -1;
-    list_->invalidateLayout();
+    list_->rowsChanged();
     list_->markDirty();
     return;
   }
@@ -423,7 +423,7 @@ void BrowserPanel::applyResult(std::shared_ptr<const library::SearchResult> r) {
         break;
       }
   }
-  list_->invalidateLayout();
+  list_->rowsChanged();
   list_->markDirty();
 }
 
@@ -468,7 +468,7 @@ void BrowserPanel::buildTree() {
   }
   if (root == library::Index::kNone) {
     selected_ = -1;
-    list_->invalidateLayout();
+    list_->rowsChanged();
     list_->markDirty();
     return;
   }
@@ -500,7 +500,7 @@ void BrowserPanel::buildTree() {
         break;
       }
     }
-  list_->invalidateLayout();
+  list_->rowsChanged();
   list_->markDirty();
 }
 
@@ -577,7 +577,7 @@ void BrowserPanel::buildDeviceTree() {
   rows_.insert(rows_.end(), rest.begin(), rest.end());
   ++stats_.rebuilds;
   selected_ = findKey(ix, rows_, deviceRows_, selectedKey_);
-  list_->invalidateLayout();
+  list_->rowsChanged();
   list_->markDirty();
 }
 
@@ -684,7 +684,7 @@ void BrowserPanel::buildPluginTree() {
   }
   ++stats_.rebuilds;
   selected_ = findRow(selectedKey_);
-  list_->invalidateLayout();
+  list_->rowsChanged();
   list_->markDirty();
 }
 
@@ -743,7 +743,7 @@ void BrowserPanel::buildHotSwap() {
                    [&](const BrowserRow& a, const BrowserRow& b) { return library::compareFolded(ix.name(a.id), ix.name(b.id)) < 0; });
   ++stats_.rebuilds;
   selected_ = findKey(ix, rows_, deviceRows_, selectedKey_);
-  list_->invalidateLayout();
+  list_->rowsChanged();
   list_->markDirty();
 }
 

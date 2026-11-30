@@ -157,6 +157,29 @@ TEST_CASE("arrangement audio: clips draw waveforms (or the missing overlay); the
   CHECK_FALSE(f.view().visible());
 }
 
+// SW.6 (SW-A-01): an idle project with an audio track draws nothing. The track header's mixer strip used to show and then
+// hide its Audio From channel chooser in every layout pass (the default Audio From has no channel), which damaged and
+// re-dirtied the layout, so the app redrew at the display rate forever.
+TEST_CASE("arrangement audio (SW.6): an idle project with audio tracks settles and draws no frames") {
+  Fixture f;
+  int settle = 0;
+  while ((f.d.tree().needsFrame() || settle < 2) && settle < 200) {
+    f.d.advance(1.0 / 100.0);
+    ++settle;
+  }
+  CHECK(settle < 200);
+  Widget* channel = nullptr;  // the first audio track's header strip
+  for (int i = 0; i < 8 && !channel; ++i)
+    channel = f.d.find(std::string(kArr) + "/tracks/track[" + std::to_string(i) + "]/mixer/strip/audio-channel");
+  REQUIRE(channel != nullptr);  // the input section is laid out (the header is tall enough)
+  CHECK_FALSE(channel->visible());
+  CHECK_FALSE(f.d.tree().needsFrame());
+  const uint64_t before = f.d.framesDrawn();
+  f.d.advance(1.0);
+  CHECK(f.d.framesDrawn() == before);
+  CHECK_FALSE(f.d.tree().needsFrame());
+}
+
 // BR.J (bug 2026-11-27_18-05-14: "when clicking on top of a sample it selects it but doesn't move the playhead there"):
 // the click did locate the transport, but stopped the arrangement drew no playhead, and the ruler's start-marker triangle
 // was under the clip popup (SX.6) — nothing on screen moved. A click on an audio clip — its body or its title strip,

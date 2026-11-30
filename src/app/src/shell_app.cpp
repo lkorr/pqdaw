@@ -708,8 +708,10 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kIdleStart:
         // Settle: on a loaded machine the show/expose/focus events of a new window can arrive well after the first
         // frame. Measure only once a whole second passed without a frame or an event (other than this timer's),
-        // checked for up to 30 s.
-        if ((frames_ != settleFrames_ || events_ != settleEvents_ + 1) && ++settleTries_ < 30) {
+        // checked for up to 30 s. SW.6 (SW-A-36): and no UI timer due within a second: after a load the meters poll for
+        // kSignalWakeSeconds while the engine is awake, then stop; that is settling, not an idle leak.
+        if ((frames_ != settleFrames_ || events_ != settleEvents_ + 1 || tree_.nextWakeTime() <= tree_.now() + 1.0) &&
+            ++settleTries_ < 30) {
           settleFrames_ = frames_;
           settleEvents_ = events_;
           startTimer(userEvent_, kIdleStart, 1.0);
