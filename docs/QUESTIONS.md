@@ -3796,7 +3796,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   (c) hook the plugin's SwapBuffers to read its back buffer (invasive, per-driver).
 - Choice: (a). The cloaked placement helped no installed plugin, so it is not kept. (b) is a possible later task.
 
-## Q?-VP.7-a · 2026-11-30 · VP.7 · Plugins in the browser: one row per plugin, which format, what is "an instrument"
+## Q342 · 2026-11-30 · VP.7 · Plugins in the browser: one row per plugin, which format, what is "an instrument"
 - Context: the plan asks for a plugin found in both formats to show once with a format choice, and the browser to sort
   plugins into Instruments / Effects; the scan cache's refs carry no category the document keeps.
 - Choices (each reversible):
@@ -3811,7 +3811,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   - Drops of devices (plugins, modules, presets) on an arrangement lane add them at the end of that track's chain
     (before: refused there, "drop presets onto a device chain"). A drop below the tracks is refused (no new track).
 
-## Q?-VP.7-b · 2026-11-30 · VP.7 · A plugin device's panel and presets
+## Q343 · 2026-11-30 · VP.7 · A plugin device's panel and presets
 - Context: a plugin device used to show a knob for every param (thousands for big synths); the plan: exposed params as
   knobs with a "+ expose" picker; presets must carry the plugin's state.
 - Choices (each reversible):
