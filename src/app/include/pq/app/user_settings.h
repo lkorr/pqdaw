@@ -19,6 +19,7 @@
 //                            "dither": "none" | "tpdf" | "shaped", "normalize": false, "folder": "D:\Exports" } },  (EX.2)
 //     "library": { "folders": ["C:\\Samples"], "userLibrary": "D:\\pqdaw User Library",   (T5.10, T5.x-library-prefs)
 //                  "samplesFolder": "E:\\Samples" }                                         (T5.x-samples-folder)
+//     "plugins": { "folders": ["D:\\VST3"] } (VP.3: scanned besides the default VST3 / CLAP folders)
 //     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "enabled": true, "bend": 2 } ] }     (T6.4)
 //   }
 //
@@ -69,6 +70,10 @@ Status saveLibraryFolders(const std::string& path, const std::vector<std::string
 // section); "" = none chosen.
 std::string loadUserLibrarySetting(const std::string& path);
 Status saveUserLibrarySetting(const std::string& path, const std::string& rootUtf8);
+// VP.3: the plugin folders the user added ({"plugins": {"folders": [...]}}), scanned besides
+// pq::plugins::defaultScanFolders().
+std::vector<std::string> loadPluginFolders(const std::string& path);
+Status savePluginFolders(const std::string& path, const std::vector<std::string>& folders);
 // T5.x-samples-folder: the Samples folder chosen in Preferences → Library ({"samplesFolder": "E:\\…"}); "" = none.
 std::string loadSamplesFolderSetting(const std::string& path);
 Status saveSamplesFolderSetting(const std::string& path, const std::string& rootUtf8);

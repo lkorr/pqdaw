@@ -1,0 +1,110 @@
+#pragma once
+
+// Plugin scanning (VP.3, docs/plans/VP.md D3 "Scanner"). Each plugin file is opened in a child process
+// (`pqdaw --scan-plugin <path> --out <file>`), so a plugin that crashes or hangs while loading marks its file failed
+// and never takes the app down. Results are cached keyed by (path, size, mtime): a rescan only starts children for
+// new or changed files. Not RT-safe; the app runs scan() on a background thread (ScanService).
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "pq/core/result.h"
+#include "pq/plugins/descriptor.h"
+
+namespace pq::plugins {
+
+// ---- the child side ------------------------------------------------------------------------------------------------
+
+// Opens `path` (a .vst3 bundle / file or a .clap file) in this process and describes every plugin class in it
+// (instantiates each to read its buses, params, editor, note-expression support, latency and tail). Only ever called
+// in the scanner child: the plugin may crash.
+Result<std::vector<PluginDescriptor>> describeFile(const std::string& path);
+
+// The child's whole job: silent crash handling (no WER dialog, no abort message), describeFile, write the result
+// JSON ({"ok":true,"plugins":[…]} or {"ok":false,"error":"…"}) to `outFile`. Returns the process exit code:
+// 0 described, 1 the file could not be loaded (the JSON says why). A crash ends the process with its exception code.
+int scanChildMain(const std::string& path, const std::string& outFile);
+
+// ---- the parent side -----------------------------------------------------------------------------------------------
+
+enum class ScanStatus : uint8_t { Ok, Failed, TimedOut };
+
+struct ScanEntry {
+  std::string path;   // the file or .vst3 bundle, UTF-8
+  uint64_t size = 0;  // of the binary (a bundle's Contents/x86_64-win/<name>.vst3)
+  uint64_t mtime = 0; // FILETIME of the binary
+  ScanStatus status = ScanStatus::Ok;
+  std::string reason; // why it failed
+  std::vector<PluginDescriptor> plugins;
+};
+
+struct ScanConfig {
+  std::string childExe;          // pqdaw.exe (the app passes its own path)
+  std::string cacheFile;         // "" = defaultCacheFile()
+  std::vector<std::string> folders;  // "" = defaultScanFolders() + the user's folders
+  uint32_t timeoutMs = 20000;    // per file
+  uint32_t maxParallel = 4;      // children at once
+  bool rescanFailed = false;     // Rescan: retry files cached as failed / timed out
+};
+
+struct ScanStats {
+  uint32_t files = 0;             // plugin files found
+  uint32_t childrenLaunched = 0;  // files scanned now (the rest came from the cache)
+  uint32_t failed = 0;
+};
+
+struct ScanResult {
+  std::vector<ScanEntry> entries;  // sorted by path
+  ScanStats stats;
+  std::string cacheError;          // the cache could not be written (the scan itself is still valid)
+};
+
+// %LOCALAPPDATA%\pqdaw\plugins\cache.json
+std::string defaultCacheFile();
+// %CommonProgramFiles%\VST3, %CommonProgramFiles%\CLAP, %LOCALAPPDATA%\Programs\Common\CLAP (existing ones only).
+std::vector<std::string> defaultScanFolders();
+
+// Every .vst3 bundle / file and .clap file under the folders (recursive; a bundle is not entered), sorted, unique.
+std::vector<std::string> findPluginFiles(const std::vector<std::string>& folders);
+
+// Scans the folders (cache first, children for the rest), writes the cache and returns everything. Blocking.
+// `progress` (optional) is called after each file with (done, total), from the calling thread.
+ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32_t)>& progress = {});
+
+// Scans one file in a child process now (no cache). For tests and Rescan of one entry.
+ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs);
+
+// Cache file I/O (the parent; also for tests).
+std::vector<ScanEntry> loadCache(const std::string& file);
+Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries);
+
+// scan() on a background thread (the app starts one at startup and on Rescan). Main thread API.
+class ScanService {
+public:
+  ScanService() = default;
+  ~ScanService();  // joins
+  ScanService(const ScanService&) = delete;
+  ScanService& operator=(const ScanService&) = delete;
+
+  void start(ScanConfig cfg);  // no-op while one runs
+  bool running() const noexcept { return running_.load(std::memory_order_acquire); }
+  void wait();
+  // The last finished result (empty before the first).
+  ScanResult result() const;
+  uint32_t done() const noexcept { return done_.load(std::memory_order_relaxed); }
+  uint32_t total() const noexcept { return total_.load(std::memory_order_relaxed); }
+
+private:
+  std::thread thread_;
+  std::atomic<bool> running_{false};
+  std::atomic<uint32_t> done_{0}, total_{0};
+  mutable std::mutex mutex_;
+  ScanResult result_;
+};
+
+}  // namespace pq::plugins

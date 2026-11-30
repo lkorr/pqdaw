@@ -279,19 +279,33 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
 
 namespace {
 // The "library" section's `field` (null when the file, the section or the field is missing).
-json libraryField(const std::string& path, const char* field) {
+json sectionField(const std::string& path, const char* section, const char* field) {
   std::ifstream in(utf8Path(path), std::ios::binary);
   if (!in) return nullptr;
   std::ostringstream ss;
   ss << in.rdbuf();
   const json root = json::parse(ss.str(), nullptr, false);
   if (root.is_discarded() || !root.is_object()) return nullptr;
-  const auto it = root.find("library");
+  const auto it = root.find(section);
   if (it == root.end() || !it->is_object()) return nullptr;
   const auto f = it->find(field);
   return f == it->end() ? json(nullptr) : *f;
 }
+json libraryField(const std::string& path, const char* field) { return sectionField(path, "library", field); }
 }  // namespace
+
+std::vector<std::string> loadPluginFolders(const std::string& path) {  // VP.3
+  std::vector<std::string> out;
+  const json f = sectionField(path, "plugins", "folders");
+  if (!f.is_array()) return out;
+  for (const json& v : f)
+    if (v.is_string() && !v.get<std::string>().empty()) out.push_back(v.get<std::string>());
+  return out;
+}
+
+Status savePluginFolders(const std::string& path, const std::vector<std::string>& folders) {
+  return saveSection(path, "plugins", json(folders), "folders");
+}
 
 std::vector<std::string> loadLibraryFolders(const std::string& path) {
   std::vector<std::string> out;

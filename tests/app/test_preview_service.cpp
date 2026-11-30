@@ -251,6 +251,10 @@ TEST_CASE("user settings: Cue Out and the browser's folders round-trip; the libr
   REQUIRE(loaded.ok());
   CHECK(loaded->settings.cueOutput == 1);
   CHECK(loadLibraryFolders(path) == std::vector<std::string>{"C:\\Samples", "D:\\Kits"});
+  // VP.3: the plugin folders are their own section and keep the others.
+  REQUIRE(savePluginFolders(path, {"D:\\VST3", "E:\\CLAP"}).ok());
+  CHECK(loadPluginFolders(path) == std::vector<std::string>{"D:\\VST3", "E:\\CLAP"});
+  CHECK(loadLibraryFolders(path) == std::vector<std::string>{"C:\\Samples", "D:\\Kits"});
   // Under $PQ_SETTINGS_DIR (how the exe is tested) the index and tags live there, and no User Library is made.
   const std::string d = dir.string();
   _putenv_s("PQ_SETTINGS_DIR", d.c_str());

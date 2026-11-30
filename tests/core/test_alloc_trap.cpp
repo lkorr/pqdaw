@@ -167,6 +167,33 @@ TEST_CASE("alloc trap: violations on other threads reach the handler") {
   CHECK(gHandlerThread.load() != 0);
 }
 
+// VP.3: RtTrapSuspend lifts the trap for exactly its scope (a plugin's process call); the trap is active again after.
+TEST_CASE("alloc trap: RtTrapSuspend suspends the trap for its scope only") {
+  REQUIRE(pq::alloc_trap::installed());
+  ExpectViolations expect;
+  {
+    pq::RtScope rt;
+    {
+      pq::RtTrapSuspend suspend;
+      CHECK_FALSE(pq::inRtScope());
+      std::vector<int> v(256, 1);  // third-party code may allocate here
+      gSink = v.data();
+      {
+        pq::RtScope callback;  // a host callback from inside the suspended call is trapped again
+        CHECK(pq::inRtScope());
+      }
+      CHECK_FALSE(pq::inRtScope());
+    }
+    CHECK(expect.count() == 0);
+    CHECK(pq::inRtScope());
+    auto* p = new int(3);  // trapped again after the call
+    gSink = p;
+    delete p;
+  }
+  CHECK(expect.count() == 2);
+  CHECK_FALSE(pq::inRtScope());
+}
+
 #ifdef PQ_ALLOC_TRAP_PROBE
 // The default handler (used by the app) must print the violation and a stack trace, then abort.
 // Runs the probe executable, which allocates inside an RtScope without installing a handler.

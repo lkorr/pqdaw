@@ -41,7 +41,7 @@ pq_add_module(pq_app
     src/tone_service.cpp
     src/bug_reporter.cpp
     src/build_info.cpp
-  DEPS pq_core pq_ui pq_ui_scenes pq_views pq_doc pq_engine pq_compile nlohmann_json::nlohmann_json
+  DEPS pq_core pq_ui pq_ui_scenes pq_views pq_doc pq_engine pq_compile pq_plugins nlohmann_json::nlohmann_json
   PRIVATE_DEPS SDL3::SDL3-static ole32 shell32 pq_rtmidi)
 target_compile_options(pq_app PRIVATE /external:W0)
 
@@ -71,7 +71,7 @@ target_compile_definitions(pq_app PRIVATE PQ_SOURCE_DIR=pq_build_source_dir)
 
 pq_add_executable(pqdaw
   SOURCES src/main.cpp
-  DEPS pq_app)
+  DEPS pq_app shell32)
 
 # T1b.4: the AOT seed (pq/app/jit_cache.h, QUESTIONS Q116). Right after every link, the new executable compiles
 # the stock units (a new project, default-instrument tracks; 44.1/48/88.2/96 kHz) for the baseline CPU into

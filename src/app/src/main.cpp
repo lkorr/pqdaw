@@ -1,4 +1,8 @@
+#include <windows.h>
+#include <shellapi.h>
+
 #include <cstdio>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -6,8 +10,29 @@
 #include "pq/app/commands.h"
 #include "pq/app/jit_cache.h"
 #include "pq/app/startup.h"
+#include "pq/plugins/scanner.h"
+
+namespace {
+std::string utf8(const wchar_t* w) {
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
+  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  return s;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
+  // VP.3: `pqdaw --scan-plugin <path> --out <file>` is the plugin scanner's child process (pq/plugins/scanner.h): it
+  // loads one plugin file, which may crash or hang it, and nothing else of the app runs. Paths from the wide command
+  // line (UTF-8), not argv's code page.
+  if (argc == 5 && std::string_view(argv[1]) == "--scan-plugin" && std::string_view(argv[3]) == "--out") {
+    int wargc = 0;
+    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv || wargc != 5) return 2;
+    const int rc = pq::plugins::scanChildMain(utf8(wargv[2]), utf8(wargv[4]));
+    LocalFree(wargv);
+    return rc;
+  }
   pq::app::markProcessStart();  // first-frame timing (T3.7)
   pq::app::markStartupPhase("main() entered (exe load + CRT start)");
   const std::vector<std::string_view> args(argv + 1, argv + argc);
