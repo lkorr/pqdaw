@@ -27,6 +27,7 @@ pq_add_test(pq_tests_core
     core/test_rt_log.cpp
     core/test_tap_ring.cpp
     core/test_voice_tap.cpp  # TMM.2: voice taps (records, stride sampling, lossy reads, the reader)
+    core/test_clip_envelope.cpp  # SW.2: ClipEnvelopeRun against the exact clip envelope law
   DEPS pq_core)
 
 pq_add_test(pq_tests_tuning

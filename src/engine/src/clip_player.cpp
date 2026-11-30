@@ -76,6 +76,7 @@ float staticShape(const AudioSequenceImage::Clip& c, SampleTime t) noexcept {
   return static_cast<float>(clipEnvelopeShape(c, t, 0.5));
 }
 
+
 // RePitch content positions are linear on a fixed grid of kRePitchGrid song samples (M5 review M3): each cell
 // [g, g + G) of the song gets the law through its two ends, whatever the engine block or run boundaries are, so a
 // render is bit-identical across block sizes. Inside a cell the position is base + j · step − m · span (32.32,
@@ -1143,9 +1144,11 @@ void ClipPlayer::renderRun(Voice& v, uint32_t frame, SampleTime s, uint32_t n) n
           nextWrap = s + pc[q].at;
           break;
         }
+      ClipEnvelopeRun run;
+      const bool stepped = run.begin(c, s + pc[k].at, pc[k].frames);
       for (uint32_t i = pc[k].at; i < pc[k].at + pc[k].frames; ++i) {
         const SampleTime t = s + i;
-        float g = staticShape(c, t);
+        float g = stepped ? run.next() : staticShape(c, t);
         g *= v.rampLen != 0 ? v.gainFrom + (c.gain - v.gainFrom) *
                                                std::min(1.0f, static_cast<float>(v.rampPos + i + 1) / static_cast<float>(v.rampLen))
                             : c.gain;
@@ -1465,8 +1468,10 @@ const float* ClipPlayer::stretchEnvelope(Voice& v, SampleTime s, uint32_t n) noe
   const float* env = nullptr;
   if (!flat) {
     float* e = W(v).env.data();
+    ClipEnvelopeRun run;
+    const bool stepped = run.begin(c, s, n);
     for (uint32_t i = 0; i < n; ++i) {
-      float g = staticShape(c, s + i);
+      float g = stepped ? run.next() : staticShape(c, s + i);
       g *= v.rampLen != 0 ? v.gainFrom + (c.gain - v.gainFrom) *
                                              std::min(1.0f, static_cast<float>(v.rampPos + i + 1) / static_cast<float>(v.rampLen))
                           : c.gain;
