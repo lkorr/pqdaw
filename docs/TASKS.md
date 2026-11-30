@@ -1033,6 +1033,6 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **VP.8 Scala export (.scl + .kbm)** (plan VP.8) *(merged dafbea34; Q323)*
 - [x] **VP.9 MIDI/CC → parameter mapping, MIDI learn** 👁 (plan VP.9) *(merged dafbea34; Q324; NOT done: Ctrl+K, mixer / patch-face / native-engine params, typed min/max)*
 - [x] **VP.10a MPE controller input: zones, per-note bend, recorded pitch curves** (plan VP.10) *(merged 0923a901; Q326, Q327)*
-- [ ] **VP.10b MPE pressure / timbre: voice.pressure / voice.timbre, curve lists, poly aftertouch, Capture MIDI curves** (plan VP.10; after VP.10a)
+- [x] **VP.10b MPE pressure / timbre: voice.pressure / voice.timbre, curve lists, poly aftertouch, Capture MIDI curves** (plan VP.10; after VP.10a) *(merged; Q331; not drawn in the roll, not in MIDI export)*
 - [ ] **VP.11 MTS-ESP master + MTS-ESP pitch out** (plan VP.11; after VP.5)
 - [ ] **VP.12 Review + live check with a real VST3 and CLAP synth** (plan VP.12)
