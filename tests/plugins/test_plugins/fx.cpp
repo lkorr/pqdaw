@@ -1,26 +1,46 @@
 // pq_test_fx (VP.3): stereo out = in · 2 · gain + sidechain, as a VST3 (PQ_FX_VST3) or a CLAP (PQ_FX_CLAP) from one
-// file. Param 1 "Gain", normalised 0 … 1 (default 0.5 = unity).
+// file. Param 1 "Gain", normalised 0 … 1 (default 0.5 = unity). VP.4 (VST3 only): param 2 "Latency", 4096 steps,
+// frames = round(v · 4096): the output is delayed by that many frames and reported as the latency (a change restarts
+// the component, kLatencyChanged). `pq_test_fx_process_count()` counts process calls (of every instance in the file).
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace {
+std::atomic<uint64_t> gProcessCount{0};
+
 struct FxCore {
+  static constexpr uint32_t kRing = 8192;  // > the largest latency (4096) + a block
   std::atomic<double> gain{0.5};
+  std::atomic<double> latency{0.0};
+  std::vector<float> ring[2] = {std::vector<float>(kRing, 0.0f), std::vector<float>(kRing, 0.0f)};
+  uint32_t pos = 0;
+  uint32_t latencyFrames() const { return uint32_t(std::lround(std::clamp(latency.load(), 0.0, 1.0) * 4096.0)); }
   void run(const float* const* in, uint32_t nin, const float* const* sc, uint32_t nsc, float* const* out, uint32_t nout,
-           uint32_t frames) const {
+           uint32_t frames) {
+    gProcessCount.fetch_add(1, std::memory_order_relaxed);
     const float g = float(2.0 * gain.load());
-    for (uint32_t c = 0; c < nout; ++c)
-      for (uint32_t i = 0; i < frames; ++i) {
+    const uint32_t lat = latencyFrames();
+    for (uint32_t i = 0; i < frames; ++i) {
+      const uint32_t w = (pos + i) & (kRing - 1), r = (pos + i + kRing - lat) & (kRing - 1);
+      for (uint32_t c = 0; c < 2; ++c) {
         const float x = c < nin && in ? in[c][i] : 0.0f;
         const float s = c < nsc && sc ? sc[c][i] : 0.0f;
-        out[c][i] = x * g + s;
+        ring[c][w] = x * g + s;
+        if (c < nout) out[c][i] = ring[c][r];
       }
+    }
+    pos = (pos + frames) & (kRing - 1);
   }
 };
 }  // namespace
+
+extern "C" __declspec(dllexport) uint64_t pq_test_fx_process_count() { return gProcessCount.load(); }
 
 #ifdef PQ_FX_VST3
 #include "base/source/fstreamer.h"
@@ -41,7 +61,19 @@ public:
     addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux);
     addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
     parameters.addParameter(STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, 1);
+    parameters.addParameter(STR16("Latency"), STR16("frames"), 4096, 0.0, ParameterInfo::kCanAutomate, 2);
     return kResultOk;
+  }
+  uint32 PLUGIN_API getLatencySamples() override { return core_.latencyFrames(); }
+  // Controller side (main thread): a latency change is reported at once and restarts the component.
+  tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) override {
+    const bool latencyChanged = id == 2 && getParamNormalized(id) != v;
+    tresult r = SingleComponentEffect::setParamNormalized(id, v);
+    if (latencyChanged) {
+      core_.latency.store(v);
+      if (componentHandler) componentHandler->restartComponent(kLatencyChanged);
+    }
+    return r;
   }
   tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
   tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
@@ -51,8 +83,10 @@ public:
         IParamValueQueue* q = pc->getParameterData(i);
         int32 off = 0;
         ParamValue v = 0;
-        if (q && q->getParameterId() == 1 && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultOk)
-          core_.gain.store(v);
+        if (q && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultOk) {
+          if (q->getParameterId() == 1) core_.gain.store(v);
+          if (q->getParameterId() == 2) core_.latency.store(v);
+        }
       }
     if (d.numOutputs < 1) return kResultOk;
     const AudioBusBuffers* in = d.numInputs > 0 ? &d.inputs[0] : nullptr;
@@ -65,6 +99,7 @@ public:
   tresult PLUGIN_API getState(IBStream* s) override {
     IBStreamer w(s, kLittleEndian);
     w.writeDouble(core_.gain.load());
+    w.writeDouble(core_.latency.load());
     return kResultOk;
   }
   tresult PLUGIN_API setState(IBStream* s) override {
@@ -73,6 +108,11 @@ public:
     if (!r.readDouble(g)) return kResultFalse;
     core_.gain.store(g);
     SingleComponentEffect::setParamNormalized(1, g);
+    double lat = 0;
+    if (r.readDouble(lat)) {
+      core_.latency.store(lat);
+      SingleComponentEffect::setParamNormalized(2, lat);
+    }
     return kResultOk;
   }
 

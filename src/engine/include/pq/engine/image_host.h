@@ -93,6 +93,7 @@ struct RunCtx {
   const float* gain = nullptr;     // the group's per-sample lane gain (VoiceGroupIO::gain), or null
   const SendBus* sends = nullptr;
   uint32_t numSends = 0;
+  const ProcessContext* ctx = nullptr;  // VP.4: the block's context (plugin ops: transport, events, crossfade flags)
 };
 
 enum class ReduceMode : uint8_t { Sum, Last, Highest, Lowest, Loudest };
@@ -113,10 +114,25 @@ struct SendInfo {
   bool inPattern = false;
 };
 
+// VP.4: a Plugin op's record (operands: main in L, R, sidechain L, R, then (id hi, id lo, value) per exposed param).
+struct PluginInfo {
+  const RunCtx* run = nullptr;
+  PluginSlot* slot = nullptr;   // null: no plugin behind the slot (missing): main in passes through
+  uint32_t numOut = 0;
+  uint32_t numParams = 0;
+  const uint32_t* paramIds = nullptr;  // [numParams]
+  float* last = nullptr;               // [numParams] the value last sent (NaN: never)
+  PluginParamPoint* points = nullptr;  // [numParams] scratch
+  float* splat = nullptr;              // [4 · maxBlock] a constant audio input written out as a block
+  const float* zeros = nullptr;        // a block of zeros (maxBlock)
+  uint32_t audioPattern = 0;           // bit k: audio input k is an 8-float pattern (a constant)
+};
+
 // The special ops as kernels (same calling convention as dsp kernels; info record in KernelArgs::state).
 void broadcastKernel(const dsp::KernelArgs& a) noexcept;  // RT-safe: 1-lane block → 8-lane block
 void reduceKernel(const dsp::KernelArgs& a) noexcept;     // RT-safe: one voice group into the global accumulator
 void sendKernel(const dsp::KernelArgs& a) noexcept;       // RT-safe: adds into a send bus channel
+void pluginKernel(const dsp::KernelArgs& a) noexcept;     // RT-safe: one plugin slot call (VP.4)
 
 // ---- Operands ---------------------------------------------------------------------------------------------------
 bool isPatternOperand(const graph::Schedule& s, const graph::Operand& o) noexcept;  // an 8-float pattern
@@ -195,6 +211,7 @@ public:
   }
   const ReduceInfo* reduceInfo(uint32_t op) const noexcept;  // null unless op is a Reduce
   const SendInfo* sendInfo(uint32_t op) const noexcept;      // null unless op is a Send
+  PluginInfo* pluginInfo(uint32_t op) const noexcept;         // null unless op is a Plugin (VP.4)
   // Pairs (T1b.2; build time, not RT-safe): pairableStages[k] marks voice stages run(…, pair) may pair (stages with
   // sends are refused: false is stored); alt(k, buffer) is where the second group of a pair keeps a stage-local
   // voice value of stage k (null: in the buffer itself, i.e. per-group or not written in the stage).
@@ -486,6 +503,10 @@ private:
   Table<ReduceInfo> reduceInfos_{rtHeap()};  // fixed addresses (reserved once): records point at them
   Table<ReduceInfo> reduceInfosB_{rtHeap()}; // per reducer, reading runB_ (fixed addresses, reserved once)
   Table<SendInfo> sendInfos_{rtHeap()};
+  Table<PluginInfo> pluginInfos_{rtHeap()};  // VP.4 (fixed addresses, reserved once)
+  std::vector<uint32_t> pluginIds_;          // VP.4: the records' param ids, last values, points and splat blocks
+  std::vector<float> pluginLast_, pluginSplat_;
+  std::vector<PluginParamPoint> pluginPoints_;
   Table<uint32_t> opInfo_{rtHeap()};         // per op: index into reduceInfos_ / sendInfos_, or kNone
   Table<graph::OpKind> opKind_{rtHeap()};
   Table<uint8_t> bufPerGroup_{rtHeap()};     // per buffer: Buffer::perGroup

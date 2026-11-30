@@ -211,6 +211,16 @@ constexpr PortSpec pMulAdd[] = {{"a", kR}, {"b", kR}, {"c", kR}};
 constexpr PortSpec pSend[] = {{"x", kR}, {"bus", kRConst}};
 constexpr PortSpec pClipPlayer[] = {{"clip", kRConst}};
 constexpr PortSpec pTrackInput[] = {{"slot", kRConst}};
+// VP.4 (docs/plans/VP.md D3 "Graph"; ARCHITECTURE "Plugin hosting"): a hosted plugin. `slot` is the plugin slot the
+// engine calls (Resources::plugins), `latency` the frames it reports (PDC), `in` / `sc` its main and sidechain input
+// (up to stereo), then its exposed params as triples (id >> 16, id & 0xFFFF, value): the ids are consts, the value is
+// read once per block (block-rate, a param point at offset 0 when it changed).
+constexpr PortSpec pPlugin[] = {{"slot", kRConst},
+                                {"latency", kRConst, true, 0.0f},
+                                {"in", kGlobalAudioN, true, 0.0f},
+                                {"sc", kGlobalAudioN, true, 0.0f},
+                                {"p", kR, true, 0.0f}};
+constexpr PortSpec pPluginOut[] = {{"out", kGlobalAudioN}};
 // Tuning as a signal (T2.6, SPEC §3.3; pq/dsp/tuning_table.h). `table` names the tuning table resource.
 constexpr PortSpec pTuningHz[] = {{"degree", kR},
                                   {"equave", kR, true, 0.0f},
@@ -492,6 +502,10 @@ const AtomSignature kAtoms[] = {
      "copies a device's input and output into an analysis tap (spectrum, response); costs nothing unwatched"},
     {"clipPlayer", C::Io, pClipPlayer, pGlobalAudioN, 0, kStateful | kVariableState | kNeedsTransport, 0, {},
      "native warp-engine playback of clip (SPEC §9.4)"},
+    // VP.4: one call per block into the plugin slot (engine-owned instance; never per voice, never in a loop).
+    {"plugin", C::Io, pPlugin, pPluginOut, 0, kStateful | kSideEffect | kNeedsTransport | kVariadicInputs, 0, {},
+     "a hosted VST3 / CLAP plugin: main + sidechain in, exposed params (id hi, id lo, value) → main out", nullptr, 0,
+     latency_rules::frames},
 
     // Oversample region converters (TMM.6; compiler-inserted, never written in text).
     {"oversample_up", C::Structure, pOversampleR, pOutRAudio, sizeof(dsp::OversampleState), kStateful | kInternal, 0, {},

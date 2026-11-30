@@ -1,0 +1,83 @@
+#pragma once
+
+// A plugin as the engine plays it (VP.4, docs/plans/VP.md D3; ARCHITECTURE "Plugin hosting"): one PluginInstance (or
+// none: a missing plugin) behind one engine::PluginSlot, the slot's ProcessFn translating a `plugin` op's call into
+// the instance's ProcessBlock: the bus buffers as they are (planar, in place), the changed params as Param events at
+// offset 0, the block's note events (key = the nearest 12-TET key of the note-on's Hz; pitch out modes are VP.5),
+// the transport. Owned by the app's PluginPool (pq/app/plugin_pool.h), outside every compiled image.
+//
+// Idle by tail: with silent input, no events, no held note and a silent output, the instance is not called once the
+// input has been silent for its tail + latency + one block (an infinite tail: always called; CLAP_PROCESS_SLEEP:
+// skipped from that block on); its outputs are zero meanwhile.
+//
+// Threads: create / restart / setTail / setLatency on the main thread; process (through the slot) on any one audio
+// worker. RT: the ProcessFn is RT-safe in our code; the plugin call runs under RtTrapSuspend (instance.h).
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+
+#include "pq/core/result.h"
+#include "pq/engine/plugin_slot.h"
+#include "pq/plugins/descriptor.h"
+#include "pq/plugins/events.h"
+#include "pq/plugins/instance.h"
+
+namespace pq::plugins {
+
+class HostedPlugin {
+public:
+  // Creates and activates the instance (main thread). Errors: the instance's (the plugin is missing or fails).
+  static Result<std::unique_ptr<HostedPlugin>> create(const PluginDescriptor& d, double sampleRate,
+                                                      uint32_t maxBlockFrames, bool offline = false);
+  // A plugin that is not there: a slot that passes the main input through (an effect) or gives silence (an
+  // instrument), never blocking a project from loading.
+  static std::unique_ptr<HostedPlugin> missing(const PluginDescriptor& d, uint32_t maxBlockFrames);
+  ~HostedPlugin();
+  HostedPlugin(const HostedPlugin&) = delete;
+  HostedPlugin& operator=(const HostedPlugin&) = delete;
+
+  engine::PluginSlot& slot() noexcept { return *slot_; }
+  PluginInstance* instance() noexcept { return inst_.get(); }
+  const PluginDescriptor& descriptor() const noexcept { return desc_; }
+  bool isMissing() const noexcept { return inst_ == nullptr; }
+
+  // Main thread: deactivate → activate at a new rate / block / mode (a device restart, an offline render, a VST3
+  // restartComponent). The slot passes through meanwhile.
+  Status restart(double sampleRate, uint32_t maxBlockFrames, bool offline = false);
+  // Main thread: what the plugin reports now (also refreshed by restart()).
+  uint32_t latency() const noexcept { return latency_.load(std::memory_order_relaxed); }
+  void refreshLatencyAndTail();
+
+  // Statistics (relaxed): blocks skipped by the idle rule, note events dropped (the block's table was full).
+  uint64_t idleBlocks() const noexcept { return idleBlocks_.load(std::memory_order_relaxed); }
+
+private:
+  HostedPlugin() = default;
+  static bool processFn(void* user, const engine::PluginCall& c) noexcept;  // RT-safe
+  bool run(const engine::PluginCall& c) noexcept;                           // RT-safe
+
+  struct Held {
+    uint32_t id = 0;
+    int16_t key = -1;
+  };
+  static constexpr uint32_t kHeld = 256;  // notes held at once (more: the oldest's key is forgotten → its off drops)
+
+  PluginDescriptor desc_;
+  std::unique_ptr<PluginInstance> inst_;
+  std::unique_ptr<engine::PluginSlot> slot_;
+  std::atomic<uint32_t> latency_{0};
+  std::atomic<uint32_t> tail_{0};
+  std::atomic<uint64_t> idleBlocks_{0};
+  // Audio-thread state.
+  PluginEvent events_[kMaxEventsPerBlock];
+  Held held_[kHeld];
+  uint32_t numHeld_ = 0;
+  uint64_t quietFrames_ = 0;
+  bool sleeping_ = false;
+};
+
+// The nearest 12-TET MIDI key of `hz` (A4 = 440 Hz = key 69), clamped to 0 … 127. RT-safe.
+int16_t nearestKey(float hz) noexcept;
+
+}  // namespace pq::plugins

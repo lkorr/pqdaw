@@ -1,0 +1,334 @@
+// VP.4: the `plugin` op in both backends (interpreter, JIT): one slot call per block with the op's buffers in place,
+// changed params as points at offset 0, the crossfade's second image served from the first call's output, the
+// reported latency on the path (PDC), RtScope on the slot path; and a real pq_test_fx / pq_test_synth behind a
+// HostedPlugin.
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "plugin_test_util.h"
+#include "pq/core/alloc_trap.h"
+#include "pq/core/rt_scope.h"
+#include "pq/engine/interpreter.h"
+#include "pq/engine/note_events.h"
+#include "pq/engine/plugin_slot.h"
+#include "pq/graph/infer.h"
+#include "pq/graph/latency.h"
+#include "pq/graph/optimise.h"
+#include "pq/graph/parse.h"
+#include "pq/graph/schedule.h"
+#include "pq/jit/compiler.h"
+#include "pq/plugins/hosted_plugin.h"
+
+namespace {
+
+namespace eng = pq::engine;
+namespace g = pq::graph;
+using pq::plugins::PluginFormat;
+
+constexpr uint32_t kBlock = 256;
+
+struct Compiled {
+  g::TypedPatch typed;
+  g::Schedule sched;
+};
+Compiled compileText(const std::string& text) {
+  g::ParseResult pr = g::parseDetailed(text, "test.pqp");
+  REQUIRE(pr.ok());
+  g::PatchLibrary lib;
+  lib.add(pr.file);
+  g::InferOptions io;
+  io.library = &lib;
+  auto inf = g::infer(pr.file.patches[0], io);
+  REQUIRE(inf.ok());
+  g::OptimiseOptions oo;
+  oo.sampleRate = 48000;
+  auto opt = g::optimise(std::move(inf.value()), oo);
+  REQUIRE(opt.ok());
+  g::ScheduleOptions so;
+  so.sampleRate = 48000;
+  auto s = g::schedule(opt.value(), so);
+  if (!s.ok()) MESSAGE(s.error().message);
+  REQUIRE(s.ok());
+  Compiled c;
+  c.typed = std::move(opt.value());
+  c.sched = std::move(s.value());
+  return c;
+}
+
+// A plugin stand-in: out = in · (1 + gain) where gain is the last param 7 point; counts calls, logs points.
+struct Fake {
+  uint32_t calls = 0;
+  float gain = 0.0f;
+  std::vector<eng::PluginParamPoint> points;  // reserved: no allocation on the audio path
+  uint32_t numPoints = 0;
+  static bool fn(void* user, const eng::PluginCall& c) noexcept {
+    auto& f = *static_cast<Fake*>(user);
+    ++f.calls;
+    for (uint32_t k = 0; k < c.numParams; ++k) {
+      if (f.numPoints < f.points.size()) f.points[f.numPoints++] = c.params[k];
+      if (c.params[k].id == 7) f.gain = c.params[k].value;
+    }
+    for (uint32_t ch = 0; ch < c.numOut; ++ch)
+      for (uint32_t i = 0; i < c.frames; ++i) c.out[ch][i] = c.in[ch][i] * (1.0f + f.gain) + c.sc[ch][i];
+    return true;
+  }
+};
+
+const char* kPatch = R"(
+patch P {
+  in x : audio stereo
+  param g = 0.25 [0..1]
+  out y : audio stereo
+  y = plugin(0, 0, x, 0, 0, 7, g)
+}
+)";
+
+enum class Backend { Interp, Jit };
+
+std::unique_ptr<eng::ProgramImage> build(const g::Schedule& s, const eng::Resources& res, Backend b) {
+  if (b == Backend::Interp) {
+    eng::InterpretOptions o;
+    o.maxBlockFrames = kBlock;
+    o.resources = &res;
+    auto r = eng::buildInterpreted(s, o);
+    REQUIRE(r.ok());
+    return std::move(r.value());
+  }
+  static std::unique_ptr<pq::jit::Compiler> jit = [] {
+    auto c = pq::jit::Compiler::create();
+    REQUIRE(c.ok());
+    return std::move(c.value());
+  }();
+  pq::jit::CompileOptions o;
+  o.maxBlockFrames = kBlock;
+  o.resources = &res;
+  auto r = jit->compile(s, o);
+  REQUIRE(r.ok());
+  return std::move(r.value());
+}
+
+struct Io {
+  std::vector<float> inL = std::vector<float>(kBlock), inR = std::vector<float>(kBlock);
+  std::vector<float> outL = std::vector<float>(kBlock), outR = std::vector<float>(kBlock);
+  const float* in[2];
+  float* out[2];
+  float params[1] = {0.25f};
+  Io() {
+    in[0] = inL.data();
+    in[1] = inR.data();
+    out[0] = outL.data();
+    out[1] = outR.data();
+    for (uint32_t i = 0; i < kBlock; ++i) {
+      inL[i] = std::sin(0.01f * float(i));
+      inR[i] = 0.5f;
+    }
+  }
+  eng::ProcessContext ctx(int64_t block) {
+    eng::ProcessContext c;
+    c.frames = kBlock;
+    c.sampleRate = 48000;
+    c.sampleTime = block * kBlock;
+    c.in = in;
+    c.numIn = 2;
+    c.out = out;
+    c.numOut = 2;
+    c.params = params;
+    c.numParams = 1;
+    return c;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("plugin op: one call per block, params as points at offset 0, in place, both backends") {
+  const auto compiled = compileText(kPatch);
+  const g::Schedule& s = compiled.sched;
+  uint32_t pluginOps = 0;
+  for (const g::Op& op : s.ops) pluginOps += op.kind == g::OpKind::Plugin;
+  CHECK(pluginOps == 1);
+  for (Backend b : {Backend::Interp, Backend::Jit}) {
+    CAPTURE(int(b));
+    Fake fake;
+    fake.points.resize(64);
+    eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
+    eng::PluginSlot* slots[] = {&slot};
+    eng::Resources res;
+    res.plugins = slots;
+    auto img = build(s, res, b);
+    Io io;
+    pq::alloc_trap::ExpectViolations expect;
+    {
+      pq::RtScope rt;
+      for (int64_t k = 0; k < 10; ++k) {
+        if (k == 5) io.params[0] = 0.5f;
+        eng::ProcessContext c = io.ctx(k);
+        img->process(c);
+      }
+    }
+    CHECK(expect.count() == 0);
+    CHECK(fake.calls == 10);
+    REQUIRE(fake.numPoints == 2);  // the first block's value, then the change in block 5
+    CHECK(fake.points[0].id == 7);
+    CHECK(fake.points[0].value == doctest::Approx(0.25));
+    CHECK(fake.points[1].value == doctest::Approx(0.5));
+    for (uint32_t i = 0; i < kBlock; ++i) {
+      CHECK(io.outL[i] == doctest::Approx(io.inL[i] * 1.5f));
+      CHECK(io.outR[i] == doctest::Approx(0.75f));
+      if (io.outL[i] != doctest::Approx(io.inL[i] * 1.5f)) break;
+    }
+  }
+}
+
+TEST_CASE("plugin op: a crossfade's second image reuses the first call's output; a missing slot passes through") {
+  const auto compiled = compileText(kPatch);
+  for (Backend b : {Backend::Interp, Backend::Jit}) {
+    CAPTURE(int(b));
+    Fake fake;
+    fake.points.resize(64);
+    eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
+    eng::PluginSlot* slots[] = {&slot};
+    eng::Resources res;
+    res.plugins = slots;
+    auto a = build(compiled.sched, res, b);
+    auto bimg = build(compiled.sched, res, b);
+    Io io, io2;
+    for (int64_t k = 0; k < 8; ++k) {
+      eng::ProcessContext c = io.ctx(k), c2 = io2.ctx(k);
+      c.pluginCache = true;
+      c2.pluginTwin = true;
+      a->process(c);
+      bimg->process(c2);
+    }
+    CHECK(fake.calls == 8);  // processed once per block
+    CHECK(slot.reused() == 8);
+    CHECK(io.outL == io2.outL);
+    CHECK(io.outR == io2.outR);
+
+    eng::Resources none;  // no slot behind index 0: a pass-through
+    auto c = build(compiled.sched, none, b);
+    Io io3;
+    eng::ProcessContext ctx = io3.ctx(0);
+    c->process(ctx);
+    CHECK(io3.outL == io3.inL);
+    CHECK(io3.outR == io3.inR);
+  }
+}
+
+TEST_CASE("plugin op: the reported latency is the path's (PDC); global even when a voice signal reaches it") {
+  {
+    const auto c = compileText(R"(
+patch L {
+  in x : audio stereo
+  out y : audio stereo
+  y = plugin(0, 64, x)
+}
+)");
+    const std::vector<double> lat = g::pathLatency(c.typed);
+    double maxLat = 0;
+    for (double v : lat) maxLat = std::max(maxLat, v);
+    CHECK(maxLat == 64.0);
+  }
+  {  // a voice signal into it is summed into the global input (the declared poly): the plugin still runs once
+    const auto c = compileText(R"(
+patch V {
+  out y : audio stereo
+  y = plugin(0, 0, sine(phasor(voice.hz)))
+}
+)");
+    uint32_t ops = 0;
+    for (const g::Stage& st : c.sched.stages)
+      for (uint32_t i = st.firstOp; i < st.firstOp + st.numOps; ++i)
+        if (c.sched.ops[i].kind == g::OpKind::Plugin) {
+          ++ops;
+          CHECK(st.poly == g::Poly::Global);
+          CHECK(c.sched.ops[i].lanes == 1);
+        }
+    CHECK(ops == 1);
+  }
+}
+
+TEST_CASE("plugin op: pq_test_fx (VST3, CLAP) through a HostedPlugin, under RtScope") {
+  const auto compiled = compileText(kPatch);
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(int(f));
+    pq::plugins::PluginDescriptor d = pqt::describeOne(pqt::fxPath(f));
+    REQUIRE(!d.uid.empty());
+    auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
+    REQUIRE(h.ok());
+    eng::PluginSlot* slots[] = {&h.value()->slot()};
+    eng::Resources res;
+    res.plugins = slots;
+    auto img = build(compiled.sched, res, Backend::Jit);
+    Io io;
+    // param 7 does not exist in pq_test_fx (ignored); gain stays 0.5 = unity: out = in.
+    pq::alloc_trap::ExpectViolations expect;
+    {
+      pq::RtScope rt;
+      for (int64_t k = 0; k < 20; ++k) {
+        eng::ProcessContext c = io.ctx(k);
+        img->process(c);
+      }
+    }
+    CHECK(expect.count() == 0);
+    CHECK(h.value()->slot().calls() == 20);
+    for (uint32_t i = 0; i < kBlock; ++i)
+      if (io.outL[i] != doctest::Approx(io.inL[i]).epsilon(1e-6)) {
+        CHECK(io.outL[i] == doctest::Approx(io.inL[i]));
+        break;
+      }
+  }
+}
+
+TEST_CASE("plugin op: notes reach an instrument plugin as on / off at the nearest 12-TET key") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(int(f));
+    const std::string path = pqt::synthPath(f);
+    pq::plugins::PluginDescriptor d = pqt::describeOne(path);
+    REQUIRE(!d.uid.empty());
+    auto h = pq::plugins::HostedPlugin::create(d, 48000, kBlock);
+    REQUIRE(h.ok());
+    pqt::drainLog(path);
+    const auto compiled = compileText(R"(
+patch S {
+  out y : audio stereo
+  y = plugin(0, 0)
+}
+)");
+    eng::PluginSlot* slots[] = {&h.value()->slot()};
+    eng::Resources res;
+    res.plugins = slots;
+    auto img = build(compiled.sched, res, Backend::Interp);
+    Io io;
+    eng::NoteEvent evs[2] = {eng::noteOn(10, 5, 440.0f * std::pow(2.0f, 0.3f / 12.0f), 0.8f), eng::noteOff(20, 5)};
+    double energy = 0;
+    for (int64_t k = 0; k < 6; ++k) {
+      eng::ProcessContext c = io.ctx(k);
+      eng::EventList list;
+      if (k == 0) list = {evs, 1};
+      if (k == 4) list = {evs + 1, 1};
+      c.events = &list;
+      img->process(c);
+      if (k < 4)
+        for (float v : io.outL) energy += double(v) * v;
+    }
+    CHECK(energy > 1.0);
+    const auto log = pqt::drainLog(path);
+    int on = -1, off = -1;
+    uint32_t onOffset = 0;
+    for (const PqTestLogEntry& e : log) {
+      if (e.kind == kPqLogNoteOn) {
+        on = e.key;
+        onOffset = e.offset;
+      }
+      if (e.kind == kPqLogNoteOff) off = e.key;
+    }
+    CHECK(on == 69);
+    CHECK(onOffset == 10);
+    CHECK(off == 69);
+  }
+}

@@ -1527,6 +1527,10 @@ private:
         fn = reinterpret_cast<const void*>(&engine::host::sendKernel);
         state = tabSlot(L_.opInfo[i]);
         break;
+      case g::OpKind::Plugin:  // VP.4: the record (its slot, ids, last values) through the pointer table
+        fn = reinterpret_cast<const void*>(&engine::host::pluginKernel);
+        state = tabSlot(L_.opInfo[i]);
+        break;
     }
     auto ptrOf = [&](const g::Operand& o) { return voice_ ? voicePtr(o, t0, h, B_) : framePtr(o, t0); };
     // TX.smooth: a call whose own ramps move reads every one of them as a block (a resting one's block filled with its

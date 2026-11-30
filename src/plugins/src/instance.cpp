@@ -63,10 +63,10 @@ Result<std::unique_ptr<PluginInstance>> PluginInstance::create(const PluginDescr
 
 PluginInstance::~PluginInstance() = default;  // the format object deactivates, closes its editor and unloads
 
-Status PluginInstance::activate(double sampleRate, uint32_t maxBlockFrames) {
+Status PluginInstance::activate(double sampleRate, uint32_t maxBlockFrames, bool offline) {
   if (sampleRate <= 0 || maxBlockFrames == 0) return Error{ErrorCode::InvalidArgument, "activate: bad rate or block"};
   active_ = false;
-  Status s = PQ_PLUGIN_DISPATCH(activate(sampleRate, maxBlockFrames));
+  Status s = PQ_PLUGIN_DISPATCH(activate(sampleRate, maxBlockFrames, offline));
   active_ = s.ok();
   return s;
 }

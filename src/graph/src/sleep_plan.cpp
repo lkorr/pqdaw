@@ -78,7 +78,8 @@ public:
       // TMM.6: an oversample region never sleeps (its buffers hold n samples per frame; its converters ring on).
       if (reg.kind == RegionKind::Control || reg.numSolves > 0 || !global_[r] || reg.numOps == 0 || reg.factor > 1) continue;
       bool ok = true;
-      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i) ok = s_.ops[i].kind != OpKind::Reduce;
+      for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps && ok; ++i)  // VP.4: a plugin's region never sleeps
+        ok = s_.ops[i].kind != OpKind::Reduce && s_.ops[i].kind != OpKind::Plugin;
       cand_[r] = ok ? 1 : 0;
     }
     // Refine until stable: Z under the current candidates, ops whose state H keeps, live-outs Z. Every round that
@@ -302,7 +303,7 @@ private:
     const Region& reg = s_.regions[regionOf_[i]];
     if (reg.kind == RegionKind::Control || reg.numSolves > 0 || reg.factor > 1) return false;
     const Op& op = s_.ops[i];
-    if (op.kind == OpKind::Reduce) return false;
+    if (op.kind == OpKind::Reduce || op.kind == OpKind::Plugin) return false;
     if (op.kind == OpKind::Kernel && dsp::kernelInfo(op.kernel).stateSize != 0) return cand_[regionOf_[i]] != 0;
     return true;
   }
@@ -551,6 +552,7 @@ private:
       case OpKind::Broadcast: return true;
       case OpKind::Send: return Z_[i] != 0;
       case OpKind::Reduce: return false;
+      case OpKind::Plugin: return false;  // VP.4: the plugin's own state (its tail: the slot's idle rule)
       case OpKind::Kernel: {
         if (dsp::kernelInfo(op.kernel).stateSize == 0) return true;
         SleepStateKind k{};
@@ -811,7 +813,7 @@ private:
       if (!global(i)) continue;
       const Op& op = s_.ops[i];
       if (cand_[regionOf_[i]]) continue;
-      if (op.kind == OpKind::Send) dormant = false;
+      if (op.kind == OpKind::Send || op.kind == OpKind::Plugin) dormant = false;  // VP.4: a plugin keeps state
       // TX.smooth: a param ramp's state only settles (the host checks it is settled before it reports dormant).
       if (op.kind == OpKind::Kernel && dsp::kernelInfo(op.kernel).stateSize != 0 && op.kernel != dsp::Atom::ParamRamp)
         dormant = false;

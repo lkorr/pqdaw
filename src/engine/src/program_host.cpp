@@ -269,7 +269,11 @@ void ProgramHost::process(const AudioBlock& block) noexcept {  // RT-safe
       Packet* old = fadeFrom_;
       ProcessContext ctx, fctx;
       prepareContext(ctx, *cur_, in, numIn, n, time);
-      if (old != nullptr) prepareContext(fctx, *old, in, numIn, n, time);
+      if (old != nullptr) {
+        prepareContext(fctx, *old, in, numIn, n, time);
+        ctx.pluginCache = true;  // VP.4: the old image's plugin calls get the new one's output (plugin_slot.h)
+        fctx.pluginTwin = true;
+      }
       if (cfg_.voices) {
         events_.clear();
         if (cfg_.events.fn != nullptr) cfg_.events.fn(cfg_.events.user, time, n, events_);

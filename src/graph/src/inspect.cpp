@@ -39,6 +39,7 @@ float opCostWeight(const Schedule& s, uint32_t op) noexcept {
     case OpKind::Broadcast: return 1.0f;
     case OpKind::Reduce: return 2.0f;
     case OpKind::Send: return 1.0f;
+    case OpKind::Plugin: return 1.0f;  // VP.4: the slot's own share (the plugin's cost is its own)
     case OpKind::Kernel: break;
   }
   using dsp::Atom;

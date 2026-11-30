@@ -2038,6 +2038,8 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   ctx.voices = nullptr;
   ctx.tailsDone = false;
   ctx.dormant = false;
+  ctx.pluginCache = old != nullptr;  // VP.4: the old image runs after this one: plugin slots keep their output
+  ctx.pluginTwin = false;
   if (old == nullptr) {  // PF.4b: no fade context to build (a ProcessContext is ~4 cache lines of stores)
     if (U.voices) {
       ctx.events = &U.eventBuf.list();
@@ -2057,6 +2059,8 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     fctx.paramsUnchanged = false;
     fctx.inSilent = nullptr;
     fctx.outSilent = nullptr;
+    fctx.pluginCache = false;
+    fctx.pluginTwin = true;  // VP.4: its plugin calls get the new image's output of this block (Q?-VP-f)
     if (U.voices) {
       ctx.events = &U.eventBuf.list();
       U.voices->process(ctx, &fctx);

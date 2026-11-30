@@ -26,6 +26,7 @@ pq_add_module(pq_engine
     src/offline_render.cpp
     src/preview_player.cpp
     src/program_host.cpp
+    src/plugin_slot.cpp  # VP.4: plugin slots (the plugin op's engine side)
     src/project_program.cpp
     src/project_compile.cpp
     src/recorder.cpp
