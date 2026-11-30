@@ -18,7 +18,7 @@
 //           the nearest 12-TET key), channel 1, no retune, no expression (drum samplers, key-switches).
 //
 // Either clip mode feeds it the same way: a MIDI clip's Key notes and an Hz clip's notes are NoteEvents with a resolved
-// Hz and a key, so a clip and its convertClipMode copy give the same stream (tests/app/test_pitch_out.cpp).
+// Hz and a key, so a clip and its convertClipMode copy give the same stream (tests/app/test_pitch_out_link.cpp).
 //
 // Moving notes: a Pitch event with rampFrames (curves, bends, vibrato, JI glides as the sequencer lowers them; its shape
 // as note_events.h's rampShapeAt) and Pressure / Timbre / Gain ramps make a note MOVING until its ramps end: it sends
