@@ -340,6 +340,34 @@ TEST_CASE("AC.look: the transpose knob - Up / Down one step of the clip's tuning
   CHECK(f.history() == h + 2);
 }
 
+TEST_CASE("SW-A-03 (real dispatch): Ctrl+Z right after a wheel undoes the run; a drag right after it is its own step") {
+  Fixture f;
+  auto* knob = dynamic_cast<audio_clip::ClipKnob*>(f.box("clip/transpose"));
+  REQUIRE(knob != nullptr);
+  f.d.tree().layoutNow();
+  const Vec2 c = mid(knob->dialRect());
+  f.d.move(c);
+  const size_t h = f.history();
+  f.d.wheel(c, 1.0f);
+  f.d.wheel(c, 1.0f);
+  CHECK(f.ctx.store().inGesture());  // the run is open (its timer has not fired)
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);  // the key commits the run, then undoes it
+  CHECK_FALSE(f.ctx.store().inGesture());
+  CHECK(f.history() == h);
+  CHECK(knob->value() == 0.0);
+  CHECK(f.d.tree().wheelRun() == nullptr);
+  f.d.advance(1.0);  // the old run's timer is gone: nothing more happens
+  CHECK(f.history() == h);
+  // A wheel run, then a drag within the run's 0.4 s: two undo steps.
+  f.d.wheel(c, 1.0f);
+  f.d.drag(c, {c.x, c.y - 40.0f}, 8);
+  CHECK(f.history() == h + 2);
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  CHECK(f.clip().transpose.steps == 1);  // the drag undone, the wheel's notch kept
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  CHECK(knob->value() == 0.0);
+}
+
 TEST_CASE("AC.fix: Shift+Up / Down is an octave whatever the tuning (31-EDO: 31 steps; Bohlen-Pierce: +1200 c)") {
   Fixture f;
   auto* knob = dynamic_cast<audio_clip::ClipKnob*>(f.box("clip/transpose"));
@@ -643,6 +671,27 @@ TEST_CASE("audio clip warp: the Warp preferences tab sets ViewPrefs through its 
   f.d.click(mid(menu->itemRect(complexItem)));
   f.d.step();
   CHECK(f.ctx.viewPrefs().defaultWarpMode == doc::AudioWarp::Complex);
+}
+
+TEST_CASE("SW-A-16 (real dispatch): Shift+Tab in the preferences window moves the focus back, not the detail view") {
+  Fixture f;
+  FakeAudioPrefsPort port = FakeAudioPrefsPort::studio();
+  PreferencesWindow* w = openPreferences(f.shell->overlay(), port, &f.ctx);
+  REQUIRE(w != nullptr);
+  f.d.tree().layoutNow();
+  Widget* tab = w->find("body/tabs/warp");
+  REQUIRE(tab != nullptr);
+  f.d.click(mid(tab->rect()));
+  f.d.tree().layoutNow();
+  Dropdown* dd = w->defaultWarpChooser();
+  REQUIRE(dd != nullptr);
+  f.d.tree().setFocus(dd, true);
+  const DetailMode mode = f.ctx.detailMode();
+  CHECK(f.d.press("Shift+Tab") == KeyResult::Focus);
+  CHECK(f.ctx.detailMode() == mode);
+  CHECK(f.d.tree().focus() != dd);
+  CHECK(f.d.press("Tab") == KeyResult::Focus);
+  CHECK(f.d.tree().focus() == dd);
 }
 
 TEST_CASE("T6.7b: the Record preferences tab sets ViewPrefs::recordOffsetMs (typed, clamped to +-100 ms)") {

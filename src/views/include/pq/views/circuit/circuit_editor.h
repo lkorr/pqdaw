@@ -91,6 +91,9 @@ public:
   std::function<void(uint32_t node)> onRename;
 
   bool onPointer(const ui::PointerEvent& e) override;
+  // SW-A-08: Esc during a wire or node drag cancels it (nothing connects or moves) and goes no further (the editor
+  // does not close under it).
+  bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;
   // T4.16c (what a press would do): a pin Crosshair (drag a wire), a node Move, panning Move; while a wire is dragged
   // Crosshair, while nodes are moved Move. Read-only or stale: the canvas's (Arrow, Move while panning).

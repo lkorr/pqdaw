@@ -251,6 +251,7 @@ public:
   bool onText(const TextEvent& e) override;
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
+  void finishWheelRun() override { finishWheel(); }  // SW-A-03
   void onFocusChanged(bool focused) override;
   void onCaptureLost() override;
   void onHoverChanged(bool hovered) override;

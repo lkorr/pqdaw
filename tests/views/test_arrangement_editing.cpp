@@ -255,16 +255,85 @@ TEST_CASE("arrangement editing: capture loss cancels an automation drag; Esc dur
   REQUIRE(f.selected(bassA));
   const ArrangementView::Selection sel0 = f.arr->selection();
   const Vec2 a = f.lane("Strings", kBar / 2), b = f.lane("Strings", 3 * kBar);  // empty lane space
+  const Ticks start0 = f.ctx.startMarker();
   f.d.move(a);
   f.d.down(a);
+  CHECK(f.ctx.startMarker() != start0);  // the press puts the start marker there
   f.d.move({(a.x + b.x) / 2, (a.y + b.y) / 2});
   f.d.move(b);
   REQUIRE(f.arr->selection().range);
   CHECK(f.d.press("Escape") == KeyResult::Widget);
+  CHECK(f.ctx.startMarker() == start0);  // SW-A-22: Esc puts it back with the selection
   f.d.up(b);
+  CHECK(f.ctx.startMarker() == start0);
   CHECK(f.selected(bassA));
   CHECK_FALSE(f.arr->selection().range);
   CHECK(f.arr->selection().clips.size() == sel0.clips.size());
+}
+
+TEST_CASE("arrangement editing (SW-A-21, real dispatch): a clip move survives a change elsewhere; a change to the dragged "
+          "clip ends it with a status") {
+  Fixture f;
+  const doc::ClipRef bassA = f.clip("Bass", 0);
+  const Ticks s0 = f.get(bassA).start;
+  const doc::TrackId strings = f.track("Strings").id;
+  const float bar = f.arr->xOfTick(static_cast<double>(kBar)) - f.arr->xOfTick(0.0);
+  size_t h = f.history();
+  Vec2 from = f.title(bassA, kBar / 2);
+  f.d.move(from);
+  f.d.down(from);
+  f.d.move({from.x + bar * 0.5f, from.y});
+  // Another view's edit (a track rename: not a mixer value) mid-drag.
+  REQUIRE(f.ctx.store().dispatch(doc::RenameTrack{strings, "Pads"}).ok());
+  f.d.step();
+  f.d.move({from.x + bar + 2.0f, from.y});
+  f.d.up({from.x + bar + 2.0f, from.y});
+  CHECK(f.history() == h + 2);  // the rename and the move
+  CHECK(f.get(bassA).start == s0 + kBar);
+  // A change to the dragged clip itself: the drag ends (no move on release) and the status says so.
+  h = f.history();
+  from = f.title(bassA, kBar / 2);
+  f.d.move(from);
+  f.d.down(from);
+  f.d.move({from.x + bar * 0.5f, from.y});
+  REQUIRE(f.ctx.store().dispatch(doc::RenameClip{bassA, "Renamed"}).ok());
+  f.d.step();
+  CHECK(f.ctx.status().find("stopped") != std::string::npos);
+  f.d.move({from.x + bar + 2.0f, from.y});
+  f.d.up({from.x + bar + 2.0f, from.y});
+  CHECK(f.history() == h + 1);  // only the rename
+  CHECK(f.get(bassA).start == s0 + kBar);
+}
+
+TEST_CASE("arrangement editing (SW-A-23, real dispatch): Alt pressed mid-drag copies at once, without another move") {
+  Fixture f;
+  const doc::ClipRef bassA = f.clip("Bass", 0);
+  const Ticks s0 = f.get(bassA).start;
+  const size_t clips0 = f.track("Bass").clips.size();
+  f.arr->setTimeView(0.0, 40.0 / static_cast<double>(kBar));
+  f.d.step();
+  const size_t h = f.history();
+  const Vec2 from = f.title(bassA, kBar / 2), to{from.x + 16.0f * 40.0f, from.y};
+  f.d.move(from);
+  f.d.down(from);
+  f.d.move({(from.x + to.x) * 0.5f, from.y});
+  f.d.move(to);
+  (void)f.d.keyDown(key::kLAlt, mod::kAlt);  // no pointer move after it
+  f.d.up(to, PointerButton::Left, mod::kAlt);
+  f.d.keyUp(key::kLAlt);
+  CHECK(f.history() == h + 1);
+  CHECK(f.track("Bass").clips.size() == clips0 + 1);  // a copy
+  CHECK(f.get(bassA).start == s0);                    // the original stays
+  // And Alt let go mid-drag is a move again.
+  REQUIRE(f.ctx.undo());
+  f.d.move(from);
+  f.d.down(from, PointerButton::Left, mod::kAlt);
+  f.d.move({(from.x + to.x) * 0.5f, from.y}, mod::kAlt);
+  f.d.move(to, mod::kAlt);
+  f.d.keyUp(key::kLAlt);
+  f.d.up(to);
+  CHECK(f.track("Bass").clips.size() == clips0);
+  CHECK(f.get(bassA).start == s0 + 16 * kBar);
 }
 
 TEST_CASE("arrangement editing: view-state changes (fold, track and lane heights, lane visibility) mark the project dirty") {

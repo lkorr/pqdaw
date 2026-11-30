@@ -1291,10 +1291,12 @@ bool PanelHost::onPointer(const ui::PointerEvent& e) {
     endWheel();
     if (tree() != nullptr) tree()->setFocus(this);
   }
+  if (e.type == ui::PointerType::Wheel && tree() != nullptr && tree()->wheelRun() != this) tree()->finishWheelRun();  // SW-A-03
   const bool used = face_->onPointer(f);
   if (e.type == ui::PointerType::Wheel && used) {  // GU.13: the run's end, re-armed by every notch
     if (wheelTimer_ != 0) cancelTimer(wheelTimer_);
     wheelTimer_ = requestTimer(kWheelRunSeconds);
+    if (tree() != nullptr) tree()->setWheelRun(this);  // SW-A-03: the next press or key ends it first
   }
   if (e.type == ui::PointerType::Down) captured_ = used && face_->dragging();
   if (e.type == ui::PointerType::Up) captured_ = false;

@@ -433,6 +433,7 @@ void ValueControl::resetToDefault() {
 bool ValueControl::handleWheel(const PointerEvent& e) {
   if (e.type != PointerType::Wheel || !wheelAdjusts_ || dragging_) return false;
   if ((e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) != 0 || e.wheel.y == 0.0f) return false;
+  if (UiTree* t = tree(); t && t->wheelRun() != this) t->finishWheelRun();  // another widget's run ends first
   if (!wheelTimer_) wheelRaw_ = value_;  // a new run
   double d = keyStep() * ((e.mods & mod::kShift) ? spec_.fineFactor : 1.0);
   if (spec_.step > 0.0) d = std::max(d, spec_.step);
@@ -442,6 +443,7 @@ bool ValueControl::handleWheel(const PointerEvent& e) {
   if (gesture_) {  // (re)arm the run's end; nothing to end while the value has not moved (at a limit)
     if (wheelTimer_) cancelTimer(wheelTimer_);
     wheelTimer_ = requestTimer(kWheelGestureSeconds);
+    if (UiTree* t = tree()) t->setWheelRun(this);  // SW-A-03: the next press or key ends it first
   }
   return true;  // consumed even at a limit: the view under the control does not scroll instead
 }

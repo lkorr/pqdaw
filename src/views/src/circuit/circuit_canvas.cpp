@@ -3772,6 +3772,12 @@ float CircuitCanvas::cableGlow(uint32_t wire) const noexcept {
 }
 bool CircuitCanvas::cableGlowPolling() const noexcept { return impl_->glowTimer != 0; }
 
+void CircuitCanvas::finishWheelRun() {
+  Impl& m = *impl_;
+  if (m.faceWheel >= 0 && static_cast<size_t>(m.faceWheel) < m.faces.size()) m.faces[static_cast<size_t>(m.faceWheel)].face->endWheel();
+  m.faceWheel = -1;
+}
+
 bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
   Impl& m = *impl_;
   if (!m.facesShown || m.faces.empty() || !m.scene) return false;
@@ -3859,8 +3865,10 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       const int32_t i = m.faceUnder(e.pos);
       if (m.faceWheel >= 0 && m.faceWheel != i && static_cast<size_t>(m.faceWheel) < m.faces.size())
         m.faces[static_cast<size_t>(m.faceWheel)].face->endWheel();
+      if (ui::UiTree* t = tree(); t && t->wheelRun() != this) t->finishWheelRun();  // SW-A-03: another run ends first
       const bool used = i >= 0 && m.faces[static_cast<size_t>(i)].face->onPointer(m.pointerOf(i, e, K::Wheel));
       m.faceWheel = used ? i : -1;
+      if (used && tree() != nullptr) tree()->setWheelRun(this);  // the next press or key ends it
       return used;
     }
     case ui::PointerType::Leave: {

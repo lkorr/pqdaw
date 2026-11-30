@@ -213,14 +213,20 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
   hovering_ = false;
   damageGhosts();
   ViewContext& ctx = view_.context();
-  if (deviceItems(p)) {  // VP.7: each item at the end of the track's chain (one undo step each)
+  if (deviceItems(p)) {  // VP.7: each item at the end of the track's chain; SW-A-26: all of them one undo step
     if (fb.effect == DropEffect::None) return DropEffect::None;
     uint32_t added = 0;
     std::string status;
+    doc::DocumentStore& store = ctx.store();
+    const bool own = p.paths.size() > 1 && !store.inGesture() && store.beginGesture("Add Devices").ok();
     for (const std::string& item : p.paths) {
       auto r = loadDeviceItem(ctx, item, DeviceSlot{spot_.track, doc::kAppend, {}});
       if (r) ++added;
       else status = "Could not add " + (p.label.empty() ? item : p.label) + ": " + r.error().message;
+    }
+    if (own) {
+      if (added > 0) (void)store.commitGesture();
+      else (void)store.cancelGesture();
     }
     if (added > 0) {
       ctx.setSelectedTrack(spot_.track);

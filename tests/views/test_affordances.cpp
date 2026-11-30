@@ -546,6 +546,49 @@ TEST_CASE("affordances: the arrangement ruler's loop brace and locators drag (on
   CHECK(f.ctx.startMarker() == 2 * kBar);
 }
 
+TEST_CASE("affordances (SW-A-09, real dispatch): Ctrl+Z during a locator drag removes the locator; the drag ends") {
+  Arr f;
+  namespace am = arrangement_metrics;
+  const IRect ruler = f.d.rect(std::string(kArr) + "/ruler");
+  const float yMark = static_cast<float>(ruler.y) + am::kRulerNumberRow + am::kRulerLoopRow + 5.0f;
+  const float bar = f.x(kBar) - f.x(0);
+  // A new locator, last in the list: undoing it leaves the drag's index past the end.
+  REQUIRE(f.ctx.store().dispatch(doc::AddLocator{doc::Locator{f.ctx.store().ids().locator(), 12 * kBar, "Outro"}}));
+  f.d.step();
+  const size_t n = f.ctx.doc()->locators->size();
+  const size_t h = f.history();
+  const Vec2 p0{f.x(12 * kBar) + 3.0f, yMark};
+  f.d.move(p0);
+  f.d.down(p0);
+  f.d.move({p0.x + bar, yMark});
+  f.d.move({p0.x + bar + 2.0f, yMark});
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  CHECK(f.ctx.doc()->locators->size() == n - 1);
+  f.d.step();  // paints the ruler against the new list
+  f.d.move({p0.x + 2.0f * bar, yMark});
+  f.d.up({p0.x + 2.0f * bar, yMark});
+  f.d.step();
+  CHECK(f.ctx.doc()->locators->size() == n - 1);
+  CHECK(f.history() == h - 1);  // nothing dispatched by the dropped drag
+  // Undo of an earlier locator mid-drag of a later one: the dragged one keeps its identity (re-found by id).
+  REQUIRE(f.ctx.store().dispatch(doc::AddLocator{doc::Locator{f.ctx.store().ids().locator(), 1 * kBar, "Pickup"}}));
+  f.d.step();
+  const Vec2 c0{f.x(8 * kBar) + 3.0f, yMark};  // Chorus
+  f.d.move(c0);
+  f.d.down(c0);
+  f.d.move({c0.x + bar, yMark});
+  f.d.move({c0.x + bar + 2.0f, yMark});
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);  // removes Pickup (before Chorus in the list)
+  f.d.move({c0.x + bar + 2.0f, yMark + 1.0f});
+  f.d.up({c0.x + bar + 2.0f, yMark + 1.0f});
+  bool chorusMoved = false;
+  for (const doc::Locator& l : *f.ctx.doc()->locators) {
+    CHECK(l.name != "Pickup");
+    if (l.name == "Chorus") chorusMoved = l.tick == 9 * kBar;
+  }
+  CHECK(chorusMoved);
+}
+
 TEST_CASE("affordances: track and lane header edges resize (↕); header buttons are pointers") {
   Arr f;
   const TrackHeader* bass = f.arr->header(f.track("Bass").id);

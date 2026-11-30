@@ -52,6 +52,7 @@
 #include <string>
 
 #include "elements_internal.h"
+#include "pq/views/face_type_in.h"
 #include "pq/document/modules.h"
 #include "pq/views/panel/tempo_marks.h"
 
@@ -308,7 +309,7 @@ public:
     h = mix(h, std::bit_cast<uint64_t>(t.tempoBpm()));
     h = mix(h, drag_ ? 1u : 0u);
     h = mix(h, std::bit_cast<uint64_t>(t.sampleRate()));
-    h = mix(h, typing_ ? std::hash<std::string>{}(text_) | 1u : 0u);
+    h = mix(h, typing_ ? (std::hash<std::string>{}(text_.text()) ^ (static_cast<uint64_t>(text_.caret()) << 1)) | 1u : 0u);
     return h == kAnyChange ? h - 1 : h;
   }
 
@@ -339,7 +340,7 @@ public:
       if (microOpen() && hasMicro(t) && inside(boxRect(), e.local)) {
         if (editable(t, kTime)) {
           typing_ = true;
-          text_.clear();
+          text_.start();
         }
         return true;
       }
@@ -443,8 +444,7 @@ public:
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
-    for (const char c : e.text())
-      if ((c >= '0' && c <= '9') || c == '.') text_ += c;
+    text_.insert(e.text());  // digits and '.' (FaceTypeIn's filter)
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
@@ -452,7 +452,7 @@ public:
       if (!e.down) return true;
       if (e.key == ui::key::kReturn) commitTyping(t);
       else if (e.key == ui::key::kEscape) typing_ = false;
-      else if (e.key == ui::key::kBackspace && !text_.empty()) text_.pop_back();
+      else (void)text_.key(e, FaceTypeIn::clipboardOf(t.menuHost()));  // SW-A-27: caret, arrows, paste
       return true;
     }
     return !syncMode(t) && valueKey(e, t);
@@ -598,8 +598,9 @@ private:
   void commitTyping(PanelTarget& t) {
     typing_ = false;
     double n = 0.0;
-    const auto [end, ec] = std::from_chars(text_.data(), text_.data() + text_.size(), n);
-    if (ec != std::errc() || end == text_.data() || binding(kTime) == nullptr || !editable(t, kTime)) return;
+    const std::string& in = text_.text();
+    const auto [end, ec] = std::from_chars(in.data(), in.data() + in.size(), n);
+    if (ec != std::errc() || end == in.data() || binding(kTime) == nullptr || !editable(t, kTime)) return;
     const BoundInfo& i = bound(t, kTime);
     const double most = std::max(1.0, std::floor(std::max(i.curve.min, i.curve.max) * t.sampleRate()));
     t.setOnce(*binding(kTime), placeOfSamples(t, std::clamp(std::round(n), 1.0, most)), "Delay Samples");
@@ -631,7 +632,7 @@ private:
     const Rect box = boxRect();
     p.roundedRect(box, 2.5f, ui::lerp(th.face.body, th.face.track, 0.6f));
     if (typing_) outlineRect(p, box, 2.5f, 1.0f, th.circuit.selected);
-    const std::string text = typing_ ? text_ + "|" : samplesText(n) + " smp";
+    const std::string text = typing_ ? text_.shown() : samplesText(n) + " smp";
     p.text({(box.x0 + box.x1) * 0.5f, (box.y0 + box.y1) * 0.5f}, text, kMarkTextPx, typing_ ? th.face.ink : (ok ? accent : th.face.ink));
   }
   static bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
@@ -823,7 +824,7 @@ private:
   double lastSamples_ = 0.0;
   uint32_t lastSync_ = 0;
   bool typing_ = false;  // DT.4: the micro bar's type-in is open
-  std::string text_;
+  FaceTypeIn text_{[](char c, std::string_view) { return (c >= '0' && c <= '9') || c == '.'; }};  // SW-A-27
 };
 
 }  // namespace

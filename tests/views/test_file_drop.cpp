@@ -23,6 +23,7 @@
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/browser/library_load.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/sample_drop.h"
@@ -314,6 +315,19 @@ TEST_CASE("file drop: browser items drop like files") {
   const std::string a = makeWav(f.dir, "Snare.wav", 0.5);
   CHECK(f.dropFiles({a}, f.at(f.audio, 0), 0, DragKind::BrowserItems) == DropEffect::Copy);
   CHECK(f.clip(f.track(f.audio), 0).name == "Snare");
+}
+
+TEST_CASE("file drop (SW-A-26, real dispatch): several devices dropped on a track are one undo step") {
+  Fixture f("devices");
+  const std::string vca = catalogItemPath(std::string(doc::kModuleItemPrefix) + "vca");
+  const size_t n0 = f.track(f.audio).devices.size();
+  const size_t h0 = f.history();
+  CHECK(f.dropFiles({vca, vca, vca}, f.at(f.audio, 0), 0, DragKind::BrowserItems) == DropEffect::Copy);
+  CHECK(f.track(f.audio).devices.size() >= n0 + 3);
+  CHECK(f.history() == h0 + 1);
+  CHECK(f.ctx.store().history().entries()[h0].label == "Add Devices");
+  REQUIRE(f.ctx.undo());
+  CHECK(f.track(f.audio).devices.size() == n0);
 }
 
 TEST_CASE("file drop: ghosts show the probed lengths while hovering; leaving removes them without an edit") {

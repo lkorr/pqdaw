@@ -316,6 +316,7 @@ public:
   void onTimer(uint32_t id) override;
   void onCaptureLost() override;
   void onInteractionCancelled() override;
+  void finishWheelRun() override;  // SW-A-03: a face's wheel run ends (its undo step)
   ui::InfoText info() const override;
   // T4.16c: Move while panning; otherwise inherited (the read-only viewer: Arrow). The hovered pin is ringed, the
   // hovered node and wire drawn in the hover colour.

@@ -61,6 +61,7 @@
 
 #include "../common/waveform_data.h"
 #include "faces.h"
+#include "pq/views/face_type_in.h"
 #include "pq/dsp/grain_schedule.h"
 #include "pq/dsp/granular.h"
 #include "pq/dsp/warp_voice.h"
@@ -317,15 +318,15 @@ public:
   }
   bool onKey(const ui::KeyEvent& e) override;
   bool onText(const ui::TextEvent& e) override {
-    if (harmEdit_ >= 0) {  // SM.13: a ratio takes digits and one '/'
-      for (const char c : e.text())
-        if ((c >= '0' && c <= '9') || (c == '/' && harmTyped_.find('/') == std::string::npos)) harmTyped_.push_back(c);
+    if (harmEdit_ >= 0) {  // SM.13: a ratio takes digits and one '/' (harmTyped_'s filter)
+      harmTyped_.insert(e.text());
       return true;
     }
     if (!typing_) return false;
-    typed_ += e.text();
+    typed_.insert(e.text());
     return true;
   }
+  void attach(FaceHost* host) override { host_ = host; }  // SW-A-27: the clipboard of the host's tree
   bool wantsText() const noexcept override { return typing_ || harmEdit_ >= 0; }
   void focusLost() override {
     if (typing_) commitRoot();
@@ -763,7 +764,9 @@ private:
   bool dragWell_ = false;            // SM.13: the grain drag began on the closed well (its lane), else on the editor
   double grainGrab_ = 0.0;           // SM.13: the pointer's offset from the region's start (a body drag)
   int32_t harmEdit_ = -1;            // SM.13: the ratio being typed (its index)
-  std::string harmTyped_;
+  FaceTypeIn harmTyped_{[](char c, std::string_view so) {  // SW-A-27
+    return (c >= '0' && c <= '9') || (c == '/' && so.find('/') == std::string_view::npos);
+  }};
   // WF.1: the editor's view (view state: not undoable, not saved; another sample fits again).
   mutable double viewA_ = 0.0, viewB_ = 1.0;
   mutable uint32_t viewSample_ = 0;
@@ -779,7 +782,8 @@ private:
   double dragAmount_ = 0.0, lastAmount_ = 0.0;
   int dragBy_ = 1;
   bool typing_ = false;    // the root field takes the keys
-  std::string typed_;
+  FaceTypeIn typed_;  // SW-A-27
+  FaceHost* host_ = nullptr;
   mutable std::string rootCache_;
   mutable uint64_t rootKey_ = 0;
   mutable Source smp_;
@@ -1006,7 +1010,7 @@ bool SamplerFace::onPointer(const FacePointer& e) {
   }
   if (part >= kPHarm0 && part < kPHarm0 + static_cast<int32_t>(kHarmMax)) {  // type a ratio in its place
     harmEdit_ = part - kPHarm0;
-    harmTyped_.clear();
+    harmTyped_.start();
     return true;
   }
   if (part >= kPHarmX0 && part < kPHarmX0 + static_cast<int32_t>(kHarmMax)) {  // remove it (one step; one stays)
@@ -1056,7 +1060,7 @@ bool SamplerFace::onPointer(const FacePointer& e) {
     case kPRootText:
       if (!typing_) {
         typing_ = true;
-        typed_.clear();
+        typed_.start();
       }
       return true;
     case kPRootHz:
@@ -1221,7 +1225,7 @@ std::string SamplerFace::rootLabel() const {
 void SamplerFace::commitRoot() {
   typing_ = false;
   MetaTarget& t = target();
-  const std::string in = lowerTrim(typed_);
+  const std::string in = lowerTrim(typed_.text());
   typed_.clear();
   if (in.empty()) return;
   const meta::DataPtr d = t.data();
@@ -1273,14 +1277,15 @@ void SamplerFace::commitRoot() {
 }
 
 bool SamplerFace::onKey(const ui::KeyEvent& e) {
+  ui::Clipboard* cb = FaceTypeIn::clipboardOf(host_ != nullptr ? host_->hostWidget() : nullptr);
   if (harmEdit_ >= 0 && e.down) {  // SM.13: a ratio being typed
     if (e.key == ui::key::kEscape) {
       harmEdit_ = -1;
       harmTyped_.clear();
-    } else if (e.key == ui::key::kBackspace) {
-      if (!harmTyped_.empty()) harmTyped_.pop_back();
     } else if (e.key == ui::key::kReturn) {
       commitHarm();
+    } else {
+      (void)harmTyped_.key(e, cb);  // SW-A-27: caret, arrows, paste (filtered), Backspace / Delete
     }
     return true;
   }
@@ -1288,10 +1293,10 @@ bool SamplerFace::onKey(const ui::KeyEvent& e) {
   if (e.key == ui::key::kEscape) {
     typing_ = false;
     typed_.clear();
-  } else if (e.key == ui::key::kBackspace) {
-    if (!typed_.empty()) typed_.pop_back();
   } else if (e.key == ui::key::kReturn) {
     commitRoot();
+  } else {
+    (void)typed_.key(e, cb);  // SW-A-27: UTF-8 (a tuning's pitch names), caret, arrows, paste
   }
   return true;  // the field holds the keys while typing
 }
@@ -2012,7 +2017,7 @@ void SamplerFace::paintHarm(ui::FacePainter& p, const ui::Theme& th) {
       const Vec2 ring[5] = {{r.x0, r.y0}, {r.x1, r.y0}, {r.x1, r.y1}, {r.x0, r.y1}, {r.x0, r.y0}};
       p.polyline(ring, 0.8f, th.circuit.selected);
     }
-    std::string text = editing ? harmTyped_ + "|"
+    std::string text = editing ? harmTyped_.shown()
                                : std::to_string(h[i].first) + (h[i].second != 1 ? "/" + std::to_string(h[i].second) : std::string());
     p.text({(r.x0 + r.x1 - kHarmX) * 0.5f + 1.0f, (r.y0 + r.y1) * 0.5f}, text, 6.0f,
            editing ? th.face.ink : ui::mulAlpha(th.face.value, dim));
@@ -2033,7 +2038,7 @@ void SamplerFace::paintHarm(ui::FacePainter& p, const ui::Theme& th) {
 void SamplerFace::commitHarm() {
   const int32_t i = harmEdit_;
   harmEdit_ = -1;
-  const std::string in = std::move(harmTyped_);
+  const std::string in = harmTyped_.text();
   harmTyped_.clear();
   if (in.empty() || i < 0) return;
   const size_t slash = in.find('/');
@@ -2122,7 +2127,7 @@ void SamplerFace::paintRoot(ui::FacePainter& p, const ui::Theme& th) {
                         {kRootText.x0, kRootText.y1}, {kRootText.x0, kRootText.y0}};
   p.polyline(ring, 0.8f, frame);
   const Vec2 c{(kRootText.x0 + kRootText.x1) * 0.5f, (kRootText.y0 + kRootText.y1) * 0.5f};
-  if (typing_) p.text(c, typed_ + "|", 7.0f, th.face.ink);
+  if (typing_) p.text(c, typed_.shown(), 7.0f, th.face.ink);
   else p.text(c, rootLabel(), 7.0f, th.face.value);
   struct Cell {
     Rect r;

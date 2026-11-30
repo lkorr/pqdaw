@@ -1274,7 +1274,7 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
                         : drag_ == Drag::WarpMove  ? "Move Warp Marker"
                         : drag_ == Drag::WarpSlide ? "Slide Warp Marker"
                                                    : "Clip Loop";
-    (void)v_.ctx_.store().beginGesture(label);
+    if (const Status st = v_.ctx_.store().beginGesture(label); !st) v_.ctx_.setStatus(std::string(label) + ": " + st.error().message);  // SW-A-03
     gestureOpen_ = true;
   }
   const bool free = (e.mods & mod::kShift) != 0;
@@ -1479,6 +1479,7 @@ private:
   bool wheel(const PointerEvent& e) {
     if (!wheelAdjusts() || dragging() || !enabled()) return false;
     if ((e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) != 0 || e.wheel.y == 0.0f) return false;
+    if (ui::UiTree* t = tree(); t && t->wheelRun() != this) t->finishWheelRun();  // SW-A-03: another run ends first
     if (!wheelTimer_) wheelRaw_ = 0.0;  // a new run: the notch accumulator (trackpads send fractions)
     wheelRaw_ += static_cast<double>(e.wheel.y);
     const auto n = static_cast<int>(std::trunc(wheelRaw_));
@@ -1489,6 +1490,7 @@ private:
     }
     if (wheelTimer_) cancelTimer(wheelTimer_);
     wheelTimer_ = requestTimer(kWheelGestureSeconds);  // ends the run (and its gesture, if one began)
+    if (ui::UiTree* t = tree()) t->setWheelRun(this);  // SW-A-03: the next press or key ends it first
     return true;
   }
 
@@ -1742,7 +1744,9 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
 AudioClipView::~AudioClipView() = default;
 
 void AudioClipView::bindGesture(ValueControl& c, std::string label, std::function<void(double)> apply) {
-  c.onGestureBegin = [this, label] { (void)ctx_.store().beginGesture(label); };
+  c.onGestureBegin = [this, label] {
+    if (const Status st = ctx_.store().beginGesture(label); !st) ctx_.setStatus(label + ": " + st.error().message);  // SW-A-03
+  };
   c.onChange = std::move(apply);
   c.onGestureEnd = [this] {
     if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();

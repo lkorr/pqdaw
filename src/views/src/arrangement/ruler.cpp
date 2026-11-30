@@ -99,6 +99,7 @@ Ruler::Hit Ruler::hitAt(Vec2 p) const {
       if (p.x >= x - 2.0f && p.x <= x + w) {
         h.grab = Grab::Locator;
         h.locator = static_cast<uint32_t>(i);
+        h.locatorId = (*pr.locators)[i].id;
       }
     }
   }
@@ -129,8 +130,21 @@ doc::LoopRegion Ruler::shownLoop() const noexcept {
 
 Ticks Ruler::shownLocator(uint32_t index) const noexcept {
   const doc::Project& p = ax_->project();
-  const Ticks t = (*p.locators)[index].tick;
-  return pressed_ && dragging_ && grab_.grab == Grab::Locator && grab_.locator == index ? t + dt_ : t;
+  const doc::Locator& l = (*p.locators)[index];
+  return pressed_ && dragging_ && grab_.grab == Grab::Locator && grab_.locatorId == l.id ? l.tick + dt_ : l.tick;
+}
+
+bool Ruler::resolveLocatorGrab() {
+  if (grab_.grab != Grab::Locator) return true;
+  const doc::Project& p = ax_->project();
+  if (p.locators)
+    for (size_t i = 0; i < p.locators->size(); ++i)
+      if ((*p.locators)[i].id == grab_.locatorId) {
+        grab_.locator = static_cast<uint32_t>(i);
+        return true;
+      }
+  cancelDrag();  // undone or deleted under the pointer: the gesture ends; the rest of it is ignored
+  return false;
 }
 
 Cursor Ruler::cursorAt(Vec2 p) const {
@@ -404,6 +418,7 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
       return true;
     case PointerType::Move: {
       if (!pressed_) return false;
+      if (!resolveLocatorGrab()) return true;
       const float dx = e.pos.x - pressPos_.x, dy = e.pos.y - pressPos_.y;
       if (!dragging_) {
         if (std::max(std::abs(dx), std::abs(dy)) < kClickSlop * scale) return true;
@@ -475,6 +490,7 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
     }
     case PointerType::Up: {
       if (!pressed_ || e.button != PointerButton::Left) return false;
+      if (!resolveLocatorGrab()) return true;
       const doc::Project& p = ax_->project();
       if (dragging_ && grab_.grab != Grab::Zoom) {
         // One command, one undo step; the preview stays drawn until the document change repaints the ruler.

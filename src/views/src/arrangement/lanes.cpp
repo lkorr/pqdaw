@@ -538,6 +538,7 @@ void LaneCanvas::modsChanged(Mods m) {
   m = static_cast<Mods>(m & mod::kChordMask);
   if (m == mods_) return;
   mods_ = m;
+  view_.editor().modsChanged(m);  // SW-A-23: Alt mid-drag copies at once
   updateHover();
 }
 

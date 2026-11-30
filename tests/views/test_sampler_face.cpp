@@ -599,6 +599,49 @@ TEST_CASE("sampler root field (SM.11, real dispatch): typed as Hz and as an iden
   CHECK(meta::samplerRootText(u.data().get()).empty());
 }
 
+TEST_CASE("sampler root field (SW-A-27 / SW-A-02, real dispatch): UTF-8-safe Backspace, a caret, Home / Delete, paste; "
+          "Ctrl+Z stays in the field") {
+  Expanded u;
+  const uint32_t root = u.idOf("sampleroot");
+  const Vec2 field = u.at(root, 0.3f, 0.5f);
+  const auto commit = [&] {
+    (void)u.d.keyDown(ui::key::kReturn);
+    u.d.step();
+  };
+  // Home, then Delete: the character after the caret.
+  size_t h = u.cursor();
+  u.d.click(field);
+  u.d.type("x440");
+  u.d.press("Home");
+  u.d.press("Delete");
+  commit();
+  CHECK(u.cursor() == h + 1);
+  CHECK(u.value(meta::kSmpRoot) == doctest::Approx(440.0));
+  // Backspace takes a whole code point (a 3-byte sharp), not its last byte.
+  h = u.cursor();
+  u.d.click(field);
+  u.d.type("33");
+  u.d.type("\xE2\x99\xAF");
+  u.d.press("Backspace");
+  u.d.type("0");
+  CHECK(u.d.press("Ctrl+Z") != KeyResult::Action);  // SW-A-02: the field keeps it, no undo behind it
+  u.d.step();
+  CHECK(u.cursor() == h);
+  commit();
+  CHECK(u.cursor() == h + 1);
+  CHECK(u.value(meta::kSmpRoot) == doctest::Approx(330.0));
+  // A paste replaces the selection.
+  h = u.cursor();
+  u.d.click(field);
+  u.d.type("1");
+  u.d.tree().clipboard().setText("220");
+  u.d.press("Ctrl+A");
+  u.d.press("Ctrl+V");
+  commit();
+  CHECK(u.cursor() == h + 1);
+  CHECK(u.value(meta::kSmpRoot) == doctest::Approx(220.0));
+}
+
 TEST_CASE("sampler panel (SM.11, real dispatch): the Filter's and the LFO's switches beside their headers turn the blocks "
           "on and off (one undo step each; Q?-SM.10-a)") {
   Expanded u;

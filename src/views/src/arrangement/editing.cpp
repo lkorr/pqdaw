@@ -476,7 +476,13 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
     syncClipPopup();
     return;
   }
-  if (drag_.kind == DragKind::Move || drag_.kind == DragKind::Resize) drag_ = {};  // the clips changed under it
+  // SW-A-21: a clip move / resize survives a change elsewhere (a mapped knob, a recording, another view's edit); it
+  // ends, with a word on the status line, only when a dragged clip changed or went, or the rows it indexes changed.
+  if ((drag_.kind == DragKind::Move || drag_.kind == DragKind::Resize) && !clipDragHolds()) {
+    const bool move = drag_.kind == DragKind::Move;
+    cancelDrag();
+    ctx_.setStatus(move ? "Move stopped: the clips changed under it" : "Resize stopped: the clips changed under it");
+  }
   // T5.6: an audio handle drag edits the document itself (its own gesture); anything else ending the gesture (undo)
   // ends the drag.
   if ((drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) && !ctx_.store().inGesture()) drag_ = {};
@@ -494,6 +500,22 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
     setSelection(std::move(s), false);
   }
   syncClipPopup();  // SX.6: the clip moved, resized or went (and its popup with it)
+}
+
+bool Editor::clipDragHolds() const {
+  const auto rows = geo().rows();
+  if (rows.size() != drag_.rowIds.size()) return false;
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (rows[i].id != drag_.rowIds[i]) return false;
+  const doc::Project& p = *ctx_.doc();
+  for (const DragClip& c : drag_.clips) {  // the snapshot is immutable: the same pointers mean the same clip
+    const doc::Track* t = doc::findTrackPtr(p, c.ref.track);
+    const int32_t i = t ? doc::findClipIndex(*t, c.ref.clip) : -1;
+    if (i < 0) return false;
+    const doc::ClipSlot& now = t->clips[static_cast<size_t>(i)];
+    if (now.clip != c.clip.clip || now.audio != c.clip.audio) return false;
+  }
+  return true;
 }
 
 void Editor::selectTrack(doc::TrackId id, Mods mods) {
@@ -745,6 +767,7 @@ void Editor::press(const PointerEvent& e) {
   if (UiTree* t = view_.tree()) t->setFocus(&geo().widget());
   clearHover();  // the gesture shows its own preview
   pressSel_ = sel_;
+  pressStart_ = ctx_.startMarker();
   drag_ = {};
   drag_.surface = &view_.surfaces().current();  // TX.lane-edit: the gesture stays on this surface
   drag_.press = e.pos;
@@ -903,6 +926,8 @@ void Editor::beginClipDrag(DragKind kind, const Hit& h) {
     drag_.kind = DragKind::None;
     return;
   }
+  drag_.rowIds.clear();
+  for (const ArrangementRow& r : geo().rows()) drag_.rowIds.push_back(r.id);  // SW-A-21
   const Ticks far = doc::kMaxTicks / 2;
   if (kind == DragKind::Move) {
     drag_.minDt = -minStart;
@@ -961,7 +986,8 @@ void Editor::beginAudioDrag(const Hit& h, Mods mods) {
   drag_.curve = (mods & mod::kAlt) != 0 && h.zone != kZoneGain;
   drag_.pressed = h.ref;
   drag_.pressRow = h.row;
-  (void)ctx_.store().beginGesture(h.zone == kZoneGain ? "Clip Gain" : "Clip Fade");
+  const char* label = h.zone == kZoneGain ? "Clip Gain" : "Clip Fade";
+  if (const Status st = ctx_.store().beginGesture(label); !st) ctx_.setStatus(std::string(label) + ": " + st.error().message);  // SW-A-03
 }
 
 void Editor::audioDragTo(const PointerEvent& e) {
@@ -1037,6 +1063,7 @@ void Editor::audioDragTo(const PointerEvent& e) {
 void Editor::dragTo(const PointerEvent& e) {
   const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
   if (!drag_.moved && !drag::beyondSlop(e.pos, drag_.press, scale)) return;  // shared click slop (M17)
+  drag_.last = e.pos;
   const bool first = !drag_.moved;
   drag_.moved = true;
   if (drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) {
@@ -1080,6 +1107,15 @@ void Editor::dragTo(const PointerEvent& e) {
   drag_.drow = drow;
   drag_.copy = copy;
   damageDragPreview();
+}
+
+void Editor::modsChanged(Mods m) {
+  if (drag_.kind != DragKind::Move || !drag_.moved) return;
+  ui::PointerEvent e;
+  e.type = PointerType::Move;
+  e.mods = m;
+  e.pos = drag_.last;
+  dragTo(e);
 }
 
 bool Editor::preview(const DragClip& c, int32_t& row, ClipGeom& g) const noexcept {
@@ -1212,7 +1248,9 @@ void Editor::cancelDrag() {
 void Editor::abortDrag() {
   const bool range = drag_.kind == DragKind::Range;
   cancelDrag();
-  if (range) setSelection(pressSel_, false);
+  if (!range) return;
+  setSelection(pressSel_, false);
+  if (ctx_.startMarker() != pressStart_) placeStart(pressStart_);  // SW-A-22: the press's marker move goes too
 }
 
 void Editor::commitDrag() {

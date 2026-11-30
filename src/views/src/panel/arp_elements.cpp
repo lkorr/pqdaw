@@ -69,6 +69,7 @@
 #include <vector>
 
 #include "elements_internal.h"
+#include "pq/views/face_type_in.h"
 #include "pq/ui/lines.h"
 #include "pq/core/note_stage_status.h"
 #include "pq/document/note_devices.h"
@@ -497,7 +498,7 @@ public:
       const Rect box{c.x0 - 3.0f, cy - 7.0f, c.x1 + 3.0f, cy + 7.0f};
       p.roundedRect(box, 2.5f, th.face.body);
       outlineRect(p, box, 2.5f, 1.25f, th.circuit.selected);
-      p.text({(box.x0 + box.x1) * 0.5f, cy}, text_ + "|", 8.0f, th.face.ink);
+      p.text({(box.x0 + box.x1) * 0.5f, cy}, text_.shown(), 8.0f, th.face.ink);
     }
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
@@ -555,7 +556,7 @@ public:
       if (e.clicks >= 2 && !cells && (e.mods & ui::mod::kAlt) == 0) {  // type its value
         typing_ = true;
         typeStep_ = i;
-        text_.clear();
+        text_.start();
         return true;
       }
       drag_ = true;
@@ -598,14 +599,14 @@ public:
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
-    text_ += e.text();
+    text_.insert(e.text());
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
     if (!typing_ || !e.down) return false;
     if (e.key == ui::key::kEscape) typing_ = false;
-    else if (e.key == ui::key::kBackspace && !text_.empty()) text_.pop_back();
     else if (e.key == ui::key::kReturn) commit(t);
+    else (void)text_.key(e, FaceTypeIn::clipboardOf(t.menuHost()));  // SW-A-27: caret, arrows, paste, UTF-8
     return true;  // the step holds the keys while typing
   }
   void focusLost(PanelTarget& t) override {
@@ -646,7 +647,7 @@ public:
     h = hmix(h, static_cast<uint64_t>(lit_ + 1) | (static_cast<uint64_t>(hoverStep_ + 1) << 16) |
                     (static_cast<uint64_t>(hover_) << 32) | (lengthDrag_ ? 1ull << 40 : 0u) | (typing_ ? 1ull << 41 : 0u) |
                     (static_cast<uint64_t>(typeStep_ + 1) << 48));
-    h = hmix(h, std::hash<std::string>{}(text_));
+    h = hmix(h, std::hash<std::string>{}(text_.text()) ^ (static_cast<uint64_t>(text_.caret()) << 1));
     h = hmix(h, std::bit_cast<uint32_t>(desc_.h));
     if (open() && txt("look", "bars") == "grid") h = hmix(h, static_cast<uint64_t>(equave(t)));
     return h == kAnyChange ? h - 1 : h;
@@ -871,9 +872,10 @@ private:
     const doc::Binding* b = step(typeStep_);
     if (b == nullptr || text_.empty() || !t.info(*b).valid) return;
     char* end = nullptr;
-    const double v = std::strtod(text_.c_str(), &end);
-    if (end == text_.c_str() || !std::isfinite(v)) {
-      t.notice("'" + text_ + "' is not a value");
+    const std::string& in = text_.text();
+    const double v = std::strtod(in.c_str(), &end);
+    if (end == in.c_str() || !std::isfinite(v)) {
+      t.notice("'" + in + "' is not a value");
       return;
     }
     const double units = txt("look", "bars") == "grid" ? std::round(v) : v / 100.0;
@@ -1009,7 +1011,7 @@ private:
   int32_t lit_ = -1, last_ = -1, cellValue_ = -1, hoverStep_ = -1, typeStep_ = -1, range_ = kMinRange;
   Part hover_ = Part::None;
   bool lengthDrag_ = false, reset_ = false, playing_ = false, typing_ = false;
-  std::string text_;
+  FaceTypeIn text_;  // SW-A-27
   mutable const doc::TuningDef* tuning_ = nullptr;
   mutable int32_t equave_ = 0;
 };
