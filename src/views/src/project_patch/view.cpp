@@ -516,7 +516,7 @@ void ProjectPatchView::paint(ui::PaintContext& ctx) {
       if (r.x1 < static_cast<float>(ctx.clip.x) || r.x0 > static_cast<float>(ctx.clip.right()) || r.y1 < static_cast<float>(ctx.clip.y) ||
           r.y0 > static_cast<float>(ctx.clip.bottom()))
         continue;
-      if (patch_.nodes[g.node].folded) continue;  // TL.1: hidden on a folded band
+      if (g.node >= patch_.nodes.size() || patch_.nodes[g.node].folded) continue;  // TL.1: hidden on a folded band
       const bool source = patch_.nodes[g.node].kind == NodeKind::Lane;
       if (source) {  // TL.1: the band's lane (the arrangement's lane colour all along: it is the same lane)
         dl.addRectFilled(r, th->arrangement.lane);
@@ -528,9 +528,9 @@ void ProjectPatchView::paint(ui::PaintContext& ctx) {
     }
   // Clips: from their place in the arrangement's lane into the band's lane (TL.1: the same time window).
   for (const Morph::ClipGeom& c : morph_.clips) {
-    if (c.band >= now.size()) continue;
+    if (c.band >= now.size() || c.band >= patch_.bands.size()) continue;  // (SW-A-10: the model's own indices only)
     const Band& band = patch_.bands[c.band];
-    if (band.source == kNone) continue;
+    if (band.source == kNone || band.source >= morph_.nodes.size()) continue;
     const Rect& br = morph_.bands[c.band].band;
     const float dx = now[c.band].x0 - br.x0, dy = now[c.band].y0 - br.y0;
     const Rect strip = morph_.nodes[band.source].end;
@@ -578,11 +578,12 @@ void ProjectPatchView::rebuild() {
   doc::Snapshot sharedFrom;
   std::shared_ptr<const doc::LoweredProject> shared =
       ctx_.loweringProvided() ? ctx_.currentLowering(&sharedFrom) : nullptr;
-  const bool needLower = !lowered_ || (built_ != snap && !tapOnly_) || loweredWith_ != devlib;
+  const bool needLower = !lowered_ || loweredFor_ != snap || loweredWith_ != devlib;
   stats_.lastLowerMs = 0.0;
   if (needLower && shared && sharedFrom == snap) {
     lowered_ = std::move(shared);
     loweredWith_ = devlib;
+    loweredFor_ = snap;
     ++stats_.sharedLowerings;
   } else if (needLower) {
     auto low = doc::lower(*snap, lo, lowered_.get());
@@ -593,11 +594,15 @@ void ProjectPatchView::rebuild() {
       lowered_ = std::make_shared<doc::LoweredProject>(std::move(*low));
     }
     loweredWith_ = devlib;
+    loweredFor_ = snap;
     stats_.lastLowerMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   }
   // PF.2: a re-layout of the same document (a resize, a nudge, a fold) skips what only a document change can change
   // (the song's end, ids gone, groups seen for the first time).
   const bool sameDoc = built_ == snap;
+  // SW-A-10: a document change during the morph (an undo, a recording landing) ends it: its geometry is the old model's
+  // (node and band indices), which the new one replaces now.
+  if (!sameDoc && morph_.active) finishMorph();
   built_ = snap;
   if (!sameDoc) {
     songEnd_ = 8 * kTicksPerWhole;
@@ -617,6 +622,7 @@ void ProjectPatchView::rebuild() {
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;
+  opt.metaOnly = !sameDoc && !needLower;  // SW-A-04: a view-only change (the lowering kept: loweredFor_)
   opt.expanded = sizes;
   opt.expandedMixers = expandedMixers_;
   opt.nudges = &ctx_.store().view().patchNudges;
@@ -839,6 +845,9 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     return;
   }
   const doc::ChangeSet& c = e.changes;
+  // SW-A-04: a view-only change (Meta alone: nothing the lowering reads; TL.1: a cable's tap) keeps the lowering of the
+  // snapshot it was made from.
+  if (lowered_ && (tapOnly_ || (e.before == loweredFor_ && c.metaOnly()))) loweredFor_ = e.after;
   bool rebuildNeeded = c.structural() || c.has(doc::kChangeMeta);
   if (!rebuildNeeded && c.has(doc::kChangeParam)) {
     // A send turned on or off changes its wire's look (dim at −∞): a rebuild; any other value only repaints.

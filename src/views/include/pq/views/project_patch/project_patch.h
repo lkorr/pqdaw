@@ -498,6 +498,10 @@ struct LayoutOptions {
   // snapshot and lowering; null: not kept).
   ModelCache* layoutCache = nullptr;
   std::shared_ptr<const void> snapshot, lowering;
+  // SW-A-04: `snapshot` differs from the cache's last one by view-only (Meta) edits alone (a rename, a colour, a panel's
+  // look; the same lowering): the build keeps what the document's structure decides (graph indices, wire states, closed
+  // groups' crossings, dead ends) and the per-track paths of the tracks it shares with the last snapshot.
+  bool metaOnly = false;
   std::span<const ExpandedSize> expanded;
   std::span<const doc::TrackId> expandedMixers;  // mixer strips shown expanded (one row per send)
   const std::unordered_map<uint32_t, doc::PatchNudge>* nudges = nullptr;  // ViewState::patchNudges

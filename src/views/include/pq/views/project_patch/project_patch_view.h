@@ -295,6 +295,7 @@ public:
     uint32_t node = graph::kNone, lane = 0;  // lane: kAllTab for All
     bool valid() const noexcept { return node != graph::kNone; }
   };
+  // SW-A-06: a tab under a block, a face or a pin (drawn over it) is not hit: they take the press.
   LaneTabHit laneTabAt(ui::Vec2 device) const;
   // FD.12 (docs/plans/FD.md "FD.12"): the SPREAD COLUMN — a narrow column of cells hitched to the left edge of the
   // front page (the same cell size as the tabs), from its top down: SPREAD (the tool: ViewContext::laneSpreadTool — while
@@ -305,7 +306,11 @@ public:
   // leaves the tool. `button`'s cell (device px); false: no such cell (no tabs, Re-roll while not Random).
   enum class SpreadButton : uint8_t { Tool = 0, Even, Random, Scatter, Clear, Reroll };
   static constexpr uint32_t kSpreadButtons = 6;
+  // SW-A-06: the column is shown only for the module it is about to be used on — selected, hovered (the pointer came onto
+  // its page; it stays while over the page or the column), its lane page shown or its tool on — so it never covers the
+  // ports and cables beside a module nobody is working on. false: no such cell, or the column not shown.
   bool spreadButtonRect(uint32_t node, SpreadButton button, ui::Rect& out) const;
+  bool spreadColumnShown(uint32_t node) const;
   struct SpreadHit {
     uint32_t node = graph::kNone;
     SpreadButton button = SpreadButton::Tool;
@@ -492,6 +497,9 @@ private:
   // FD.12: a press on a cell of the spread column; its cells.
   bool spreadColumnPointer(const ui::PointerEvent& e);
   void paintSpreadColumns(ui::PaintContext& ctx);
+  bool spreadCellRect(uint32_t node, SpreadButton button, ui::Rect& out) const;  // (shown or not)
+  void hoverSpreadColumn(ui::Vec2 pos);  // SW-A-06: the module whose column the pointer shows (columnHover_)
+  doc::DeviceId columnHover_;
   doc::DeviceId flip_;           // FD.11: the module whose page flips in (none: no flip running)
   double flipT0_ = -1.0;         // its first frame's time (< 0: not started)
   float flipP_ = 1.0f;           // its progress, 0 … 1
@@ -1308,6 +1316,9 @@ private:
   doc::Snapshot built_;               // the snapshot the model was built from
   std::shared_ptr<const doc::LoweredProject> lowered_;  // ours, or (PF.2) the playback link's of the same snapshot
   const doc::DeviceLibrary* loweredWith_ = nullptr;
+  // SW-A-04: the snapshot lowered_ stands for: the one lowered, carried on to each later one a view-only change (Meta: a
+  // rename, a colour, a panel's look; a cable's tap) made from it, so those never lower again.
+  doc::Snapshot loweredFor_;
   ModelCache layoutCache_;  // PF.2
   std::vector<ModelCache::Placed> pendingPlaces_;  // BR.H: commitPlaces
   bool rebuildDeferred_ = false;  // BR.B: a rebuild was asked for during the canvas's paint (onFrame does it)

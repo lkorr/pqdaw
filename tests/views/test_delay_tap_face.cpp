@@ -414,8 +414,10 @@ TEST_CASE("delay tap face: an edge drag stretches it (one undo step); at a wide 
   u.d.move(u.at({166.5f, 12.0f}));
   u.d.step();
   CHECK(u.view().canvas().cursorAt(u.at({166.5f, 12.0f})) == Cursor::ResizeEW);
+  const doc::LoweredProject* low0 = u.view().lowered();
   u.d.drag(u.at({166.5f, 12.0f}), u.at({166.5f + 632.0f, 12.0f}), 8);
   u.d.step();
+  CHECK(u.view().lowered() == low0);  // SW-A-04: a panel stretch is Meta: the view lowers nothing (per move or at the end)
   CHECK(width() == 800.0f);
   CHECK(slider() == 800.0f);
   CHECK(plate() == 800.0f);  // the plate spans the panel: it widens with it

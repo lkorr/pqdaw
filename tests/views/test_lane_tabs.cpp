@@ -28,6 +28,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/lanes.h"
 #include "pq/ui/overlay.h"
+#include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/group_panel_face.h"
 
 using namespace lanes_face_fixture;
@@ -421,11 +422,21 @@ TEST_CASE("render: lane-tabs-all — the same VCA on its master page (All): the 
 
 namespace {
 using SB = ProjectCanvas::SpreadButton;
-bool hasCell(const Ui& u, doc::DeviceId g, SB b) {
+// SW-A-06: the column shows for the module the pointer came onto (its page): the pointer goes there first, as a hand
+// would on its way to the column.
+void hover(Ui& u, doc::DeviceId g) {
+  Rect page{};
+  REQUIRE(u.view().canvas().lanePageRect(u.pp().nodeOf(g), page));
+  u.d.move({(page.x0 + page.x1) * 0.5f, page.y1 - 4.0f});
+  u.d.step();
+}
+bool hasCell(Ui& u, doc::DeviceId g, SB b) {
+  hover(u, g);
   Rect r{};
   return u.view().canvas().spreadButtonRect(u.pp().nodeOf(g), b, r);
 }
-Vec2 cellAt(const Ui& u, doc::DeviceId g, SB b) {
+Vec2 cellAt(Ui& u, doc::DeviceId g, SB b) {
+  hover(u, g);
   Rect r{};
   REQUIRE(u.view().canvas().spreadButtonRect(u.pp().nodeOf(g), b, r));
   return {(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
@@ -455,6 +466,7 @@ TEST_CASE("spread column: Spread toggles the tool (Esc / again: off), a knob dra
     CHECK_FALSE(hasCell(u, r.vca, SB::Reroll));
     {
       Rect cell{}, tab{};
+      hover(u, r.vca);
       REQUIRE(u.view().canvas().spreadButtonRect(u.pp().nodeOf(r.vca), SB::Tool, cell));
       REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.vca), 0, tab));
       CHECK(cell.x1 - cell.x0 == doctest::Approx(tab.x1 - tab.x0));
@@ -667,4 +679,180 @@ TEST_CASE("render: lane-spread-all — a VCA on 8 lanes with a Random spread (la
 
 TEST_CASE("render: lane-spread-lane — the same on lane 6's page: the band faint, lane 6's tick the shown one") {
   renderSpread(5u, "lane-spread-lane");
+}
+
+// ---- SW.5 (docs/reviews/SW-A.md SW-A-05, -06, -07, -24): the tabs and the column, real dispatch ---------------------
+
+TEST_CASE("lane tabs (SW-A-05): a lane tab goes when the cable narrows below its lane (then a knob drag edits All); a lane the cable keeps stays") {
+  Rig r;
+  Ui& u = r.u;
+  r.zoom(1.0);
+  REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), r.value, std::string(doc::kValueParam), 0.5)->command).ok());
+  settle(u);
+  auto lanes = [&](uint32_t n) {
+    auto e = doc::ops::setLaneCount(*u.ctx.doc(), u.ctx.store().ids(), r.fan, n);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+    settle(u);
+  };
+  // Lane 3 on 8 lanes, then 4: lane 3 stays.
+  u.d.click(tabAt(u, r.vca, 2));
+  settle(u);
+  REQUIRE(tabOf(u, r.vca) == 2u);
+  lanes(4);
+  REQUIRE(u.node(r.vca).maskLanes == 4);
+  CHECK(tabOf(u, r.vca) == 2u);
+  // Lane 6 of 8, then 4: the tab goes (All); a knob drag edits All, no lane offset is written.
+  lanes(8);
+  u.d.click(tabAt(u, r.vca, 5));
+  settle(u);
+  REQUIRE(tabOf(u, r.vca) == 5u);
+  lanes(4);
+  REQUIRE(u.node(r.vca).maskLanes == 4);
+  CHECK_FALSE(u.ctx.laneTab().has_value());
+  u.d.drag(r.knob(), r.knobBy(-30.0f), 6);
+  settle(u);
+  CHECK(allOf(u, r.value) > 0.5);
+  for (uint32_t lane = 0; lane < doc::kMaxLaneTabs; ++lane) CHECK(laneOf(u, r.value, lane) == nullptr);
+  // The module off its lane cable altogether (the cable into it removed): its tab goes too.
+  lanes(8);
+  u.d.click(tabAt(u, r.vca, 1));
+  settle(u);
+  REQUIRE(tabOf(u, r.vca) == 1u);
+  const doc::Wire* in = u.wireFromTo(r.fan, r.vca);
+  REQUIRE(in != nullptr);
+  REQUIRE(u.ctx.store().dispatch(doc::RemoveWire{in->id}).ok());
+  settle(u);
+  CHECK_FALSE(u.ctx.laneTab().has_value());
+}
+
+TEST_CASE("lane tabs (SW-A-06): a block drawn over a tab takes the press (and shows its cursor); the tab elsewhere still works; the Spread column shows for the module the pointer is on, never over what it would cover otherwise") {
+  Rig r;
+  Ui& u = r.u;
+  r.zoom(1.0);
+  // A second VCA placed just above the first, its bottom edge over the first one's tab strip (the tabs are no block:
+  // nothing makes room for them).
+  const graph::Point2 above{u.node(r.vca).x + 30.0f, u.node(r.vca).y - 8.0f - u.node(r.vca).h};
+  const doc::DeviceId over = u.place(above, "vca", "VCA");
+  settle(u);
+  // A tab whose top the block covers: a point there, and one on its visible lower part.
+  const uint32_t vcaNode = u.pp().nodeOf(r.vca), overNode = u.pp().nodeOf(over);
+  std::optional<Vec2> covered, clear;
+  for (uint32_t lane = 0; lane < 8 && !covered; ++lane) {
+    Rect t{};
+    REQUIRE(u.view().canvas().laneTabRect(vcaNode, lane, t));
+    const Vec2 top{(t.x0 + t.x1) * 0.5f, t.y0 + 2.0f}, low{(t.x0 + t.x1) * 0.5f, t.y1 - 3.0f};
+    if (u.view().canvas().nodeAt(top) == overNode && u.view().canvas().nodeAt(low) == kNone) covered = top, clear = low;
+  }
+  REQUIRE_MESSAGE(covered.has_value(), "the block placed covers no tab's top");
+  REQUIRE(clear.has_value());
+  CHECK_FALSE(u.view().canvas().laneTabAt(*covered).valid());
+  CHECK(u.view().canvas().laneTabAt(*clear).valid());
+  u.d.move(*clear);
+  u.d.step();
+  CHECK(u.view().canvas().cursorAt(*clear) == Cursor::Arrow);  // a tab's (not the block's move cursor)
+  u.d.click(*covered);
+  settle(u);
+  CHECK_FALSE(u.ctx.laneTab().has_value());
+  CHECK(u.view().canvas().nodeSelected(u.view().scene().sceneNode[u.pp().nodeOf(over)]));
+  u.d.click(*clear);
+  settle(u);
+  CHECK(tabOf(u, r.vca).has_value());
+  u.ctx.setLaneTab(std::nullopt);
+  u.view().canvas().clearSelection();
+  settle(u);
+
+  // The column: not shown while the pointer is elsewhere (a press where it would be is not the tool's); on the module's
+  // page it shows, and stays while the pointer goes over to it; it goes when the pointer leaves both.
+  const uint32_t vn = u.pp().nodeOf(r.vca);
+  Rect page{}, tab{};
+  REQUIRE(u.view().canvas().lanePageRect(vn, page));
+  REQUIRE(u.view().canvas().laneTabRect(vn, 0, tab));
+  const float cell = tab.x1 - tab.x0;
+  const Vec2 toolSpot{page.x0 - cell * 0.5f - 1.0f, page.y0 + cell * 0.5f};
+  u.d.move(r.empty());
+  u.d.step();
+  CHECK_FALSE(u.view().canvas().spreadColumnShown(vn));
+  CHECK_FALSE(u.view().canvas().spreadButtonAt(toolSpot).valid());
+  u.d.move(toolSpot);  // straight onto its place: still not shown (what is under it stays reachable)
+  u.d.step();
+  CHECK_FALSE(u.view().canvas().spreadColumnShown(vn));
+  u.d.click(toolSpot);
+  settle(u);
+  CHECK_FALSE(toolOn(u, r.vca));
+  u.d.move(r.empty());
+  u.d.step();
+  u.d.move({(page.x0 + page.x1) * 0.5f, page.y1 - 4.0f});  // onto the page: shown
+  u.d.step();
+  CHECK(u.view().canvas().spreadColumnShown(vn));
+  u.d.click(toolSpot);  // over to the column: still shown, its Spread cell
+  settle(u);
+  CHECK(toolOn(u, r.vca));
+  u.d.move(r.empty());
+  u.d.step();
+  CHECK(u.view().canvas().spreadColumnShown(vn));  // (the tool is on: shown wherever the pointer is)
+  u.ctx.setLaneSpreadTool(std::nullopt);
+  settle(u);
+  CHECK_FALSE(u.view().canvas().spreadColumnShown(vn));
+  // Selected: shown.
+  u.d.click(u.at(r.vca, {60.0f, 6.0f}));
+  settle(u);
+  u.d.move(r.empty());
+  u.d.step();
+  CHECK(u.view().canvas().spreadColumnShown(vn));
+}
+
+TEST_CASE("lane tabs (SW-A-24): an Alt-drag pan on empty canvas keeps the lane page; a plain press there goes back to All") {
+  Rig r;
+  Ui& u = r.u;
+  r.zoom(1.0);
+  u.d.click(tabAt(u, r.vca, 4));
+  settle(u);
+  REQUIRE(tabOf(u, r.vca) == 4u);
+  const circuit::CircuitCanvas::View v0 = u.view().canvas().view();
+  u.d.drag(r.empty(), {r.empty().x + 60.0f, r.empty().y + 30.0f}, 6, mod::kAlt);
+  settle(u);
+  CHECK(u.view().canvas().view().x != v0.x);  // panned
+  CHECK(tabOf(u, r.vca) == 4u);
+  u.d.click(r.empty());
+  settle(u);
+  CHECK_FALSE(u.ctx.laneTab().has_value());
+}
+
+TEST_CASE("lane tabs (SW-A-07): in the Device view's free rack (an embedded patch canvas) a tab click shows the lane's page and a Spread click turns the tool on") {
+  Rig r;
+  Ui& u = r.u;
+  u.view().setShown(false, false);
+  u.ctx.setSelectedTrack(u.track);
+  u.ctx.setDetailVisible(true);
+  u.ctx.setDetailMode(DetailMode::Device);
+  u.d.tree().layoutNow();
+  u.d.step();
+  DeviceChainView* chain = findDeviceChain(*u.shell);
+  REQUIRE(chain != nullptr);
+  chain->setFreeRackOpen(true);
+  u.d.tree().layoutNow();
+  u.d.step();
+  ProjectPatchView* rack = chain->freeRackView();
+  REQUIRE(rack != nullptr);
+  REQUIRE(rack->shown());
+  REQUIRE(rack->embedded());
+  rack->sync();
+  u.d.tree().layoutNow();
+  u.d.step();
+  const uint32_t n = rack->patch().nodeOf(r.vca);
+  REQUIRE(n != kNone);
+  REQUIRE(rack->patch().nodes[n].maskLanes == 8);
+  Rect t{};
+  REQUIRE(rack->canvas().laneTabRect(n, 2, t));
+  REQUIRE(rack->canvas().rect().contains(Vec2{(t.x0 + t.x1) * 0.5f, (t.y0 + t.y1) * 0.5f}));
+  u.d.click({(t.x0 + t.x1) * 0.5f, (t.y0 + t.y1) * 0.5f});
+  u.d.step();
+  CHECK(tabOf(u, r.vca) == 2u);
+  // The page is shown: so is the column; its Spread cell.
+  Rect cell{};
+  REQUIRE(rack->canvas().spreadButtonRect(n, SB::Tool, cell));
+  u.d.click({(cell.x0 + cell.x1) * 0.5f, (cell.y0 + cell.y1) * 0.5f});
+  u.d.step();
+  CHECK(toolOn(u, r.vca));
 }

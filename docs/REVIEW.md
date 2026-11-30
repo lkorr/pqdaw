@@ -2940,3 +2940,15 @@ Per display (how it was drawn → what was wrong → what changed):
   you can move (Left / Right / Home / End), Backspace that never splits a ♯ / ¢, Delete, Ctrl+A / C / X / V. The caret
   is drawn as "|" in the text.
 - **Please check:** the caret bar inside the face type-ins at your UI scale.
+
+## 2026-11-30 · SW.5 · 👁 Patch view and lane tabs
+- **Spread column:** shown only for the module you are on — selected, under the pointer (come onto its page; it stays
+  while you move over to the column), on a lane page, or with Spread on. Elsewhere it no longer covers the module's input
+  port (goldens lane-tabs-all, lane-mask-dots, lanes-cable). Q?-SW.5-a.
+- **Lane tabs:** a block drawn over a tab takes the click there (the visible part of the tab still works); tabs and the
+  column work inside group panels and the free rack; a lane tab goes back to All when the cable is set below its lane
+  (or the module leaves the cable); Alt-drag panning keeps the lane page.
+- **Speed:** renaming / recolouring a track or stretching a panel no longer re-lowers the project (64 tracks: 54 → 10 ms
+  per rename); an S-drag step at 64 tracks is just under the 120 Hz budget (8.3 ms).
+- **Morph:** Ctrl+Z (or a recording landing) during the arrangement ↔ patch animation ends it at once.
+- **Please check:** the column appearing when you move onto a lane module — does it feel discoverable enough?

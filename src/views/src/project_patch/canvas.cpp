@@ -661,17 +661,22 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   {
     // z⁻¹ on wires with an automatic 1-sample delay (SPEC §15 2026-10-24).
     // TX.cables: on a cable, halfway along it as it hangs now (it rides the swing).
+    // SW-A-31: a delayed cable's scene wire from one pass over the wires, made at the first such cable (not one search
+    // of every wire per delayed cable per paint).
+    std::vector<uint32_t> wireOfEdge;
     if (text && !liftPass)
       for (uint32_t k = 0; k < pp.edges.size(); ++k) {
         const Edge& e = pp.edges[k];
         if (!e.delayed || e.points.size() < 2) continue;
         graph::Point2 a = e.points[e.points.size() / 2 - (e.points.size() % 2 == 0 ? 1 : 0)];
-        if (e.cable)
-          for (uint32_t w = 0; w < ps.modelEdge.size(); ++w)
-            if (ps.modelEdge[w] == k) {
-              a = cableMidpoint(w);
-              break;
-            }
+        if (e.cable) {
+          if (wireOfEdge.empty()) {
+            wireOfEdge.assign(pp.edges.size(), kNone);
+            for (uint32_t w = static_cast<uint32_t>(ps.modelEdge.size()); w-- > 0;)  // (the first wire of an edge, as the search found)
+              if (ps.modelEdge[w] < wireOfEdge.size()) wireOfEdge[ps.modelEdge[w]] = w;
+          }
+          if (wireOfEdge[k] != kNone) a = cableMidpoint(wireOfEdge[k]);
+        }
         const Vec2 c = toDevice(a);
         const ui::IRect box{static_cast<int32_t>(c.x) - static_cast<int32_t>(14.0f * us), static_cast<int32_t>(c.y) - static_cast<int32_t>(7.0f * us),
                             static_cast<int32_t>(28.0f * us), static_cast<int32_t>(14.0f * us)};
@@ -804,9 +809,17 @@ ProjectCanvas::LaneTabHit ProjectCanvas::laneTabAt(Vec2 d) const {
     const Node& n = pp.nodes[i];
     if (n.maskLanes == 0) continue;
     Rect r;
-    if (laneTabRect(i, kAllTab, r) && in(r)) return {i, kAllTab};
-    for (uint32_t lane = 0; lane < n.maskLanes; ++lane)
-      if (laneTabRect(i, lane, r) && in(r)) return {i, lane};
+    LaneTabHit hit;
+    if (laneTabRect(i, kAllTab, r) && in(r)) hit = {i, kAllTab};
+    for (uint32_t lane = 0; lane < n.maskLanes && !hit.valid(); ++lane)
+      if (laneTabRect(i, lane, r) && in(r)) hit = {i, lane};
+    if (!hit.valid()) continue;
+    // SW-A-06: the tabs are drawn under the blocks and their pins (paintUnderlay): what is drawn over them takes the
+    // press (a lane strip and an opened group's frame are drawn under them too).
+    if (const uint32_t over = nodeAt(d); over != kNone)
+      if (const Node& o = pp.nodes[over]; o.kind != NodeKind::Lane && !(o.group && o.groupOpen)) return {};
+    if (pinAt(d).valid()) return {};
+    return hit;
   }
   return {};
 }
@@ -936,7 +949,8 @@ void ProjectCanvas::paintLaneTabs(ui::PaintContext& ctx) {
 // tab's menu (Reset Lane, Copy Lane to All, Reset All Lanes; All: Reset All Lanes).
 bool ProjectCanvas::laneTabPointer(const ui::PointerEvent& e) {
   ProjectPatchView& v = view_;
-  if (e.type != ui::PointerType::Down || drag_ != Drag::None || (e.mods & ui::mod::kAlt) || v.embedded()) return false;
+  // (SW-A-07: in a group panel and the free rack too: their tabs are drawn there.)
+  if (e.type != ui::PointerType::Down || drag_ != Drag::None || (e.mods & ui::mod::kAlt)) return false;
   if (e.button != ui::PointerButton::Left && e.button != ui::PointerButton::Right) return false;
   const LaneTabHit h = laneTabAt(e.pos);
   if (!h.valid()) return false;
@@ -969,6 +983,54 @@ bool ProjectCanvas::laneTabPointer(const ui::PointerEvent& e) {
 // ---- FD.12: the spread column (project_patch_view.h "SPREAD COLUMN") -------------------------------------------------
 
 bool ProjectCanvas::spreadButtonRect(uint32_t node, SpreadButton button, Rect& out) const {
+  return spreadColumnShown(node) && spreadCellRect(node, button, out);
+}
+
+bool ProjectCanvas::spreadColumnShown(uint32_t node) const {
+  const ProjectPatch& pp = view_.patch();
+  if (node >= pp.nodes.size() || pp.nodes[node].maskLanes == 0) return false;
+  const doc::DeviceId module = pp.nodes[node].device;
+  if (columnHover_.valid() && columnHover_ == module) return true;
+  const ViewContext& ctx = view_.context();
+  if (const std::optional<ViewContext::LaneSpreadTool> t = ctx.laneSpreadTool(); t && t->on && t->module == module) return true;
+  if (const std::optional<ViewContext::LaneTab> t = ctx.laneTab(); t && t->module == module) return true;
+  const std::vector<uint32_t>& sn = view_.scene().sceneNode;
+  return node < sn.size() && sn[node] != kNone && nodeSelected(sn[node]);
+}
+
+void ProjectCanvas::hoverSpreadColumn(Vec2 pos) {
+  const ProjectPatch& pp = view_.patch();
+  auto in = [&](const Rect& r) { return pos.x >= r.x0 && pos.x < r.x1 && pos.y >= r.y0 && pos.y < r.y1; };
+  doc::DeviceId now;
+  if (scene() && lod() == Lod::Near) {
+    // Kept while over the page or the column (and the gap between them) of the module it shows.
+    if (columnHover_.valid())
+      if (const uint32_t n = pp.nodeOf(columnHover_); n != kNone) {
+        Rect page, cell;
+        if (lanePageRect(n, page) && spreadCellRect(n, SpreadButton::Tool, cell)) {
+          const float x0 = cell.x0;
+          float y1 = page.y1;
+          for (uint32_t b = 0; b < kSpreadButtons; ++b)
+            if (spreadCellRect(n, static_cast<SpreadButton>(b), cell)) y1 = std::max(y1, cell.y1);
+          if (in(Rect{x0, page.y0, page.x1, y1})) now = columnHover_;
+        }
+      }
+    // Shown by coming onto a module's page (never by the column's place alone: what it would cover stays reachable).
+    if (!now.valid())
+      for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
+        Rect page;
+        if (pp.nodes[i].maskLanes != 0 && lanePageRect(i, page) && in(page)) {
+          now = pp.nodes[i].device;
+          break;
+        }
+      }
+  }
+  if (now == columnHover_) return;
+  columnHover_ = now;
+  markDirty();
+}
+
+bool ProjectCanvas::spreadCellRect(uint32_t node, SpreadButton button, Rect& out) const {
   Rect page;
   if (!lanePageRect(node, page)) return false;
   const Node& n = view_.patch().nodes[node];
@@ -1081,7 +1143,8 @@ void ProjectCanvas::paintSpreadColumns(ui::PaintContext& ctx) {
 // FD.12: a left press on a cell of the spread column (Shift on Clear: every control of the module).
 bool ProjectCanvas::spreadColumnPointer(const ui::PointerEvent& e) {
   ProjectPatchView& v = view_;
-  if (e.type != ui::PointerType::Down || drag_ != Drag::None || e.button != ui::PointerButton::Left || v.embedded()) return false;
+  // (SW-A-07: in a group panel and the free rack too.)
+  if (e.type != ui::PointerType::Down || drag_ != Drag::None || e.button != ui::PointerButton::Left || (e.mods & ui::mod::kAlt)) return false;
   const SpreadHit h = spreadButtonAt(e.pos);
   if (!h.valid()) return false;
   if (tree()) tree()->setFocus(this);
@@ -1229,6 +1292,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) {
     if (v.readout().edge != kNone && (e.pos.x != pointer_.x || e.pos.y != pointer_.y)) markDirty();
     pointer_ = e.pos;
+    if (drag_ == Drag::None) hoverSpreadColumn(e.pos);  // SW-A-06
   }
   if (!scene()) return CircuitCanvas::onPointer(e);
   // bug-wire-cut: a cut cable's halves hang on the pointer (no button held): a left click connects one (or, on empty
@@ -1258,8 +1322,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && spreadColumnPointer(e)) return true;  // FD.12
   // FD.10: a left press on empty canvas (no block, no face, no cable; a band's lane counts as empty) ends the lane tab:
   // the controls show All again. The press goes on to whatever it does there.
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && v.context().laneTab() &&
-      nodeAt(e.pos) == kNone && !faceTakes(e.pos) && hitTest(e.pos).kind != circuit::CanvasHit::Kind::Wire)
+  // SW-A-24: not an Alt press (a pan: the page stays).
+  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+      v.context().laneTab() && nodeAt(e.pos) == kNone && !faceTakes(e.pos) && hitTest(e.pos).kind != circuit::CanvasHit::Kind::Wire)
     v.context().setLaneTab(std::nullopt);
   // TX.resize: S + a left press on a block resizes it (before its face's controls: S-drag over a knob scales the block);
   // S + double-click gives it its own size again.
@@ -1852,6 +1917,10 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     case ui::PointerType::Leave:
       view_.updateReadout(kNone);
       hoverCursor_ = ui::Cursor::Arrow;
+      if (columnHover_.valid()) {  // SW-A-06
+        columnHover_ = {};
+        markDirty();
+      }
       return CircuitCanvas::onPointer(e);
     default: return CircuitCanvas::onPointer(e);
   }
@@ -2099,6 +2168,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
 
 ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   // The order of onPointer's left press (Alt and the middle button pan: the canvas's).
+  if (laneTabAt(pos).valid() || spreadButtonAt(pos).valid()) return ui::Cursor::Arrow;  // SW-A-06: a lane tab, a column cell
   if (stretchEdgeAt(pos) != kNone) return ui::Cursor::ResizeEW;  // DT.3: a stretching face's edge
   if (const ui::Cursor c = faceCursor(pos); c != ui::Cursor::Inherit) return c;  // TMM.4: a face's control
   const ProjectPatch& pp = view_.patch();

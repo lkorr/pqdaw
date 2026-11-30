@@ -110,6 +110,7 @@ struct DocDerived {
   std::unordered_map<uint32_t, uint32_t> groupOf;  // a grouped device's group (device ids)
   struct PerTrack {
     bool made = false;
+    const doc::Track* of = nullptr;        // the track it was made from (SW-A-04: kept while the snapshot shares it)
     doc::MainPath path;                    // TX.all-free: its main path (doc::mainPath)
     std::vector<doc::ChainStage> stages;   // TMM.10-fix1: doc::trackStages (empty without a meta block or group)
     std::vector<doc::RackInfo> racks;      // GU.9: doc::findRacks
@@ -124,6 +125,12 @@ struct DocDerived {
     std::string added;
   };
   std::unordered_map<uint32_t, Closed> closed;
+  // BR.K: what the document's wires say of each device's group ports (markDeadEnds), keyed by device id; made once.
+  struct DeadEndFlags {
+    bool audioIn = false, inRead = false, outFed = false, outRead = false;
+  };
+  std::optional<std::unordered_map<uint32_t, DeadEndFlags>> deadEnds;
+  bool structureKept = false;  // SW-A-04 (carryDerived): only the pointer tables are made by prepare
   std::optional<doc::MainLinks> mainLinks;      // made once (one pass over the wires)
   std::optional<doc::VoiceContexts> contexts;  // GU.2: made at the first nested group (is it an instrument group?)
 };
@@ -131,16 +138,18 @@ struct DocDerived {
 struct Builder {
   Builder(const doc::Project& project, const doc::LoweredProject& lowered, const doc::DeviceLibrary* lib,
           const LayoutOptions& options)
-      : p(project), low(lowered), devices(lib), opt(options), derived(pickDerived(options)), graphIndex(derived->graphIndex),
+      : p(project), low(lowered), devices(lib), opt(options), derived(pickDerived(options, project)), graphIndex(derived->graphIndex),
         returnIndex(derived->returnIndex), modulatedParams(derived->modulatedParams), wireStatus(derived->wireStatus),
         modGraphWire(derived->modGraphWire), trackById(derived->trackById), paramsOf(derived->paramsOf) {}
   // PF.2: the document-derived tables of the last build when the snapshot and the lowering are the same ones; the
   // cache keeps this build's for the next.
-  static std::shared_ptr<DocDerived> pickDerived(const LayoutOptions& o) {
+  static std::shared_ptr<DocDerived> pickDerived(const LayoutOptions& o, const doc::Project& p) {
     ModelCache* mc = o.layoutCache;
     std::shared_ptr<DocDerived> d;
     if (mc != nullptr && o.snapshot && o.lowering && mc->snapshot == o.snapshot && mc->lowering == o.lowering && mc->derived)
       d = std::static_pointer_cast<DocDerived>(mc->derived);
+    else if (mc != nullptr && o.metaOnly && o.snapshot && o.lowering && mc->snapshot && mc->lowering == o.lowering && mc->derived)
+      d = carryDerived(*std::static_pointer_cast<DocDerived>(mc->derived), p);  // (the last snapshot is alive till below)
     else
       d = std::make_shared<DocDerived>();
     if (mc != nullptr) {
@@ -148,6 +157,30 @@ struct Builder {
       mc->lowering = o.lowering;
       mc->derived = o.snapshot && o.lowering ? d : nullptr;
     }
+    return d;
+  }
+
+  // SW-A-04: the tables of `last` that only the document's structure and the lowering decide, for a snapshot `p` that
+  // differs from last's by Meta edits alone; the pointer tables are made again (prepare), and a track's path, stages and
+  // racks are kept where `p` holds the very track object they were made from (unchanged: its devices are the same
+  // objects). The caller keeps last's snapshot alive meanwhile, so a kept pointer can't be a new object's address.
+  static std::shared_ptr<DocDerived> carryDerived(DocDerived& last, const doc::Project& p) {
+    auto d = std::make_shared<DocDerived>();
+    if (!last.indexed) return d;
+    d->graphIndex = std::move(last.graphIndex);
+    d->returnIndex = std::move(last.returnIndex);
+    d->modulatedParams = std::move(last.modulatedParams);
+    d->wireStatus = std::move(last.wireStatus);
+    d->modGraphWire = std::move(last.modGraphWire);
+    d->paramsOf = std::move(last.paramsOf);
+    d->groupOf = std::move(last.groupOf);
+    d->closed = std::move(last.closed);
+    d->deadEnds = std::move(last.deadEnds);
+    d->structureKept = true;
+    doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+      const auto it = last.tracks.find(t.id.value);
+      if (it != last.tracks.end() && it->second.made && it->second.of == &t) d->tracks.emplace(t.id.value, std::move(it->second));
+    });
     return d;
   }
 
@@ -222,17 +255,20 @@ struct Builder {
     if (derived->indexed) return;  // PF.2: the same snapshot and lowering as the last build
     derived->indexed = true;
     doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) { trackById.emplace(t.id.value, &t); });
-    for (size_t i = 0; i < low.trackIds.size() && i < ownTracksOf(low); ++i)  // (RT.2: not a shadow)
-      graphIndex[low.trackIds[i].value] = static_cast<uint32_t>(i);
-    for (size_t i = 0; i < p.returns.size(); ++i) returnIndex[p.returns[i]->id.value] = i;
-    for (const doc::WireState& s : low.wires) wireStatus[s.id.value] = s.status;
+    const bool kept = derived->structureKept;  // SW-A-04: the tables below but the pointer ones are the last build's
+    if (!kept) {
+      for (size_t i = 0; i < low.trackIds.size() && i < ownTracksOf(low); ++i)  // (RT.2: not a shadow)
+        graphIndex[low.trackIds[i].value] = static_cast<uint32_t>(i);
+      for (size_t i = 0; i < p.returns.size(); ++i) returnIndex[p.returns[i]->id.value] = i;
+      for (const doc::WireState& s : low.wires) wireStatus[s.id.value] = s.status;
+    }
     {
       auto& trackWires = derived->trackWires;
       std::unordered_map<uint32_t, uint32_t> trackOf;  // device id → track id
       for (const auto& [id, t] : trackById)
         for (const doc::DevicePtr& d : t->devices) {
           trackOf.emplace(d->id.value, id);
-          if (d->group.valid()) derived->groupOf.emplace(d->id.value, d->group.value);
+          if (d->group.valid() && !kept) derived->groupOf.emplace(d->id.value, d->group.value);
         }
       auto find = [&](doc::DeviceId d) -> uint32_t {
         if (!d.valid()) return 0xFFFFFFFFu;
@@ -245,6 +281,7 @@ struct Builder {
         if (b != 0xFFFFFFFFu && b != a) trackWires[b].push_back(&w);
       }
     }
+    if (kept) return;
     for (const doc::Wire& w : doc::wiresOf(p)) {
       if (statusOf(w.id) == doc::WireStatus::Invalid) continue;
       if (w.toMixer() || w.param.empty()) continue;  // TX.all-free: a main input (kMainPort) or a mixer: no param pin
@@ -1238,6 +1275,7 @@ struct Builder {
     DocDerived::PerTrack& td = derived->tracks[t.id.value];
     if (!td.made) {  // PF.2: once per document (DocDerived)
       td.made = true;
+      td.of = &t;
       if (!derived->mainLinks) derived->mainLinks.emplace(p);
       td.path = doc::mainPath(t, *derived->mainLinks);
       // (Only a meta block, a group or (AP.2) a note device reads its stage: a track without one skips the walk.)
@@ -2533,42 +2571,46 @@ struct Builder {
 
 namespace {
 
-// BR.K: the groups' dead-end ports (Port::deadEnd), from the document's wires: one pass over them, then one over the
-// nodes (O(wires + nodes), with the model, never per frame).
-void markDeadEnds(ProjectPatch& pp, const doc::Project& project) {
-  struct Flags {
-    bool audioIn = false, inRead = false, outFed = false, outRead = false;
-  };
-  std::unordered_map<uint32_t, Flags> groups;
-  for (const Node& n : pp.nodes)
-    if (n.group && n.kind == NodeKind::Device) groups.emplace(n.device.value, Flags{});
-  if (groups.empty()) return;
-  auto flags = [&](doc::DeviceId d) -> Flags* {
-    const auto it = groups.find(d.value);
-    return it != groups.end() ? &it->second : nullptr;
-  };
-  for (const doc::Wire& w : doc::wiresOf(project)) {
-    const bool fromDevice = !w.fromNoteSource() && !w.fromMixerOut();
-    if (fromDevice)
-      if (Flags* f = flags(w.from)) {
-        if (w.port == doc::kGroupInPort) f->inRead = true;
-        else if (w.port.empty()) f->outRead = true;
+// BR.K: the groups' dead-end ports (Port::deadEnd), from the document's wires: one pass over them and the devices,
+// made once per document (DocDerived::deadEnds: a re-layout reuses it; SW-A-31: no device search per wire), then one
+// over the nodes.
+void markDeadEnds(ProjectPatch& pp, const doc::Project& project, DocDerived& derived) {
+  using Flags = DocDerived::DeadEndFlags;
+  if (!derived.deadEnds) {
+    auto& map = derived.deadEnds.emplace();
+    std::unordered_set<uint32_t> groups, notes;
+    doc::forEachTrack(project, [&](const doc::Track& t, const doc::Track*) {
+      for (const doc::DevicePtr& d : t.devices) {
+        if (doc::isGroupDevice(*d)) groups.insert(d->id.value);
+        else if (doc::isNoteDevice(*d)) notes.insert(d->id.value);
       }
-    if (w.toMixer() || w.toRecordInput()) continue;
-    Flags* f = flags(w.to);
-    if (f == nullptr) continue;
-    if (w.param == doc::kGroupOutPort) f->outFed = true;
-    if (!w.param.empty()) continue;
-    // Audio into its main input: not the notes (a track's note source, a note device's notes).
-    if (w.fromNoteSource()) continue;
-    if (fromDevice)
-      if (const doc::Device* src = doc::findDevice(project, w.from).device; src != nullptr && doc::isNoteDevice(*src)) continue;
-    f->audioIn = true;
+    });
+    auto flags = [&](doc::DeviceId d) -> Flags* { return groups.count(d.value) != 0 ? &map[d.value] : nullptr; };
+    for (const doc::Wire& w : doc::wiresOf(project)) {
+      const bool fromDevice = !w.fromNoteSource() && !w.fromMixerOut();
+      if (fromDevice)
+        if (Flags* f = flags(w.from)) {
+          if (w.port == doc::kGroupInPort) f->inRead = true;
+          else if (w.port.empty()) f->outRead = true;
+        }
+      if (w.toMixer() || w.toRecordInput()) continue;
+      Flags* f = flags(w.to);
+      if (f == nullptr) continue;
+      if (w.param == doc::kGroupOutPort) f->outFed = true;
+      if (!w.param.empty()) continue;
+      // Audio into its main input: not the notes (a track's note source, a note device's notes).
+      if (w.fromNoteSource() || (fromDevice && notes.count(w.from.value) != 0)) continue;
+      f->audioIn = true;
+    }
   }
+  const auto& map = *derived.deadEnds;
+  if (map.empty()) return;
   for (Node& n : pp.nodes) {
-    const Flags* f = (n.group && n.kind == NodeKind::Device) || n.kind == NodeKind::Terminal ? flags(n.device) : nullptr;
-    if (f == nullptr) continue;
-    const bool in = f->audioIn && !f->inRead, out = f->outFed && !f->outRead;
+    if (!((n.group && n.kind == NodeKind::Device) || n.kind == NodeKind::Terminal)) continue;
+    const auto it = map.find(n.device.value);
+    if (it == map.end()) continue;
+    const Flags& f = it->second;
+    const bool in = f.audioIn && !f.inRead, out = f.outFed && !f.outRead;
     if (n.kind == NodeKind::Terminal) {
       if (!n.outputs.empty()) n.outputs[0].deadEnd = in;  // In: its port is the group's In
       if (!n.inputs.empty()) n.inputs[0].deadEnd = out;   // Out
@@ -2585,7 +2627,7 @@ ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredPr
                                const doc::DeviceLibrary* devices, const LayoutOptions& options) {
   Builder b{project, lowered, devices, options};
   b.run();
-  markDeadEnds(b.out, project);
+  markDeadEnds(b.out, project, *b.derived);
   return std::move(b.out);
 }
 
