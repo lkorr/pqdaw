@@ -686,6 +686,13 @@ private:
     viewA_ = std::clamp(a, 0.0, 1.0 - span);
     viewB_ = viewA_ + span;
   }
+  // SW.6 (SW-A-33): the face's scale as a paint or a pointer event sees it; when it changed, the zoomed view is
+  // clamped to the deepest zoom at it at once (a press hit-tests the same view the next paint shows).
+  void syncScale(float pxPerUnit) {
+    if (pxPerUnit == edPpu_) return;
+    edPpu_ = pxPerUnit;
+    if (viewB_ - viewA_ < 1.0) setView(viewA_, viewB_ - viewA_);
+  }
   bool inView(Vec2 l) const noexcept { return l.x >= kEditor.x0 && l.x <= kEditor.x1 && l.y >= kRulerY0 && l.y <= kFlagY1 + 1.0f; }
   bool wheelView(const FacePointer& e);
   // A handle of the editor is dragged with the pointer past the editor's side: the view scrolls under it.
@@ -876,6 +883,7 @@ static const PitchGuide* nearestGuide(const MetaTarget& t, double hz, std::vecto
 bool SamplerFace::onPointer(const FacePointer& e) {
   using K = FacePointer::Kind;
   MetaTarget& t = target();
+  syncScale(e.pxPerUnit);
   if (e.kind == K::Wheel) return wheelView(e);  // WF.1
   if (e.kind == K::Move && drag_ == kPRuler) {  // WF.1: sideways scrolls, up / down zooms about the press (down: in)
     edPpu_ = e.pxPerUnit;
@@ -1291,8 +1299,7 @@ bool SamplerFace::onKey(const ui::KeyEvent& e) {
 void SamplerFace::paintEditor(ui::FacePainter& p, const ui::Theme& th, double now) {
   const Geometry g = geometry();
   const ui::FaceTransform& tf = p.transform();
-  edPpu_ = tf.scale;
-  if (viewB_ - viewA_ < 1.0) setView(viewA_, viewB_ - viewA_);  // (the scale changed: the deepest zoom with it)
+  syncScale(tf.scale);  // (a no-op after a pointer event at this scale)
   const Rgba white = ui::rgba(255, 255, 255);
   // The wells: the ruler's and the waveform's.
   p.roundedRect({kEdX0 - 4.0f, kRulerY0, kEdX1 + 4.0f, kRulerY1}, 3.0f, ui::mulAlpha(th.face.track, 0.55f));

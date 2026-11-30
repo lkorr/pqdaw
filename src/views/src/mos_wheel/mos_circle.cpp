@@ -1181,6 +1181,8 @@ bool MosCircle::stepGlows(double now) {
       g.releaseLevel = g.lastEnv > 0.0f ? g.lastEnv : kGlowSustain;
     }
   }
+  bool moving = false;
+  glowWake_ = -1.0;
   std::erase_if(glows_, [&](Glow& g) {
     const double el = now - g.start;
     float env;
@@ -1195,6 +1197,12 @@ bool MosCircle::stepGlows(double now) {
     }
     if (g.held) g.lastEnv = env;
     if (!g.held && env < 0.005f) return true;
+    if (!g.held || el < kGlowAttack + kGlowDecay) {
+      moving = true;
+    } else if (g.hold > 0.0) {
+      const double left = g.start + g.hold - now;
+      if (glowWake_ < 0.0 || left < glowWake_) glowWake_ = left;
+    }
     if (n > 0) {
       const size_t d = static_cast<size_t>(((g.rawDegree % n) + n) % n);
       if (env > glowLevel_[d]) {
@@ -1204,7 +1212,7 @@ bool MosCircle::stepGlows(double now) {
     }
     return false;
   });
-  return !glows_.empty();
+  return moving;
 }
 
 void MosCircle::onFrame(double now) {
@@ -1218,8 +1226,13 @@ void MosCircle::onFrame(double now) {
   if (easing || glowing) {
     requestFrame();
   } else {
-    animating_ = false;  // settled: this frame's damage draws the final state, no more frames
+    animating_ = false;  // settled (held notes at their sustain too): this frame's damage draws the final state
+    if (glowWake_ >= 0.0) (void)requestTimer(glowWake_);  // a timed hold releases then
   }
+}
+
+void MosCircle::onTimer(uint32_t) {
+  if (!glows_.empty()) kick();
 }
 
 // --- paint ---------------------------------------------------------------------------------------------------------
