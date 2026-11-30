@@ -394,6 +394,16 @@ engine::RawMidi midi(uint8_t status, uint8_t d1, uint8_t d2) {
   return m;  // no stamp: it plays at the start of the block that drains it
 }
 
+// Frequency of a steady stretch [from, to) seconds: upward zero crossings, linearly interpolated (VP.10).
+double hzOf(const std::vector<float>& x, double from, double to) {
+  std::vector<double> at;
+  const auto i0 = static_cast<size_t>(from * kRate), i1 = std::min(x.size(), static_cast<size_t>(to * kRate));
+  for (size_t i = std::max<size_t>(i0, 1); i < i1; ++i)
+    if (x[i - 1] < 0.0f && x[i] >= 0.0f) at.push_back(static_cast<double>(i - 1) + x[i - 1] / (x[i - 1] - x[i]));
+  REQUIRE(at.size() > 4);
+  return (static_cast<double>(at.size()) - 1.0) / ((at.back() - at.front()) / kRate);
+}
+
 }  // namespace
 
 TEST_CASE("T6.7 recording: notes in Keys and Hz on 31-EDO and a MOS store the map's identities (Hz within 0.001 cent)") {
@@ -902,5 +912,174 @@ TEST_CASE("M6 review M4 / M5: recorded notes keep their played identity across a
       const double want = 1200.0 * std::log2(played.hz * std::exp2(50.0 / 1200.0) / worldDef(World::Edo31).referenceHz);
       CHECK(std::fabs(notes[0].pitch.cents() - want) < 0.001);
     }
+  }
+}
+
+// ---- VP.10: MPE bends recorded as note pitch curves -------------------------------------------------------------------
+
+TEST_CASE("VP.10 recording: bendCurve keeps the played pitch within 1 cent at most one point per 5 ms") {
+  using app::BendPoint;
+  // A held pitch: one point.
+  auto c = app::bendCurve(100, 25.0f, {}, 9000, 96, 240, 1.0);
+  REQUIRE(c.size() == 1);
+  CHECK(c[0].sample == 100);
+  CHECK(c[0].cents == 25.0f);
+  // A jump: held, the played 96-frame glide exactly, then held (the curve holds its last point).
+  const std::vector<BendPoint> jump{{1000, 100.0f}};
+  c = app::bendCurve(0, 0.0f, jump, 5000, 96, 48, 1.0);
+  REQUIRE(c.size() == 3);
+  CHECK(c[1].sample == 1000);
+  CHECK(c[1].cents == 0.0f);
+  CHECK(c[2].sample == 1096);
+  CHECK(c[2].cents == 100.0f);
+  // Never closer than the floor: the glide's end then falls on the played pitch 1 ms later.
+  c = app::bendCurve(0, 0.0f, jump, 5000, 96, 240, 1.0);
+  REQUIRE(c.size() == 3);
+  CHECK(c[2].sample == 1240);
+  // A dense, smooth movement (a step every 32 frames, a 6 Hz sine of 150 cents): within 1 cent of the played pitch,
+  // gliding as the live input glides, fewer than one point per 5 ms.
+  std::vector<BendPoint> steps;
+  for (int64_t s = 32; s < 48000; s += 32)
+    steps.push_back({s, static_cast<float>(150.0 * std::sin(2.0 * 3.14159265358979 * 6.0 * static_cast<double>(s) / 48000.0))});
+  c = app::bendCurve(0, 0.0f, steps, 48000, 96, 48, 1.0);
+  CHECK(c.size() < 48000 / 240);
+  CHECK(c.size() > 20);
+  for (size_t i = 1; i < c.size(); ++i) CHECK(c[i].sample - c[i - 1].sample >= 48);
+  // The played pitch, simulated per sample (each step glides linearly in cents over 96 frames from where it was).
+  double cur = 0.0, from = 0.0, to = 0.0;
+  int64_t at = 0;
+  size_t next = 0, seg = 0;
+  double worst = 0.0;
+  for (int64_t s = 0; s < 48000; ++s) {
+    cur = from + (to - from) * std::min(1.0, static_cast<double>(s - at) / 96.0);  // a new glide starts from here
+    if (next < steps.size() && steps[next].sample == s) {
+      from = cur;
+      to = steps[next++].cents;
+      at = s;
+    }
+    while (seg + 1 < c.size() && c[seg + 1].sample <= s) ++seg;
+    const double v = seg + 1 < c.size()
+                         ? c[seg].cents + (c[seg + 1].cents - c[seg].cents) * static_cast<double>(s - c[seg].sample) /
+                                              static_cast<double>(c[seg + 1].sample - c[seg].sample)
+                         : c[seg].cents;
+    worst = std::max(worst, std::fabs(v - cur));
+  }
+  MESSAGE("bendCurve: " << c.size() << " points for 1 s, worst " << worst << " cents");
+  CHECK(worst <= 1.0 + 1e-4);
+}
+
+TEST_CASE("VP.10 recording: MPE notes bent after their note-on record pitch curves; playback = the live pitch (1 cent)") {
+  for (const NoteInputMode mode : {NoteInputMode::Keys, NoteInputMode::Hz}) {
+    CAPTURE(static_cast<int>(mode));
+    Rig r;
+    const TrackId t = midiTrack(r, World::Edo31, mode);
+    r.start();
+    r.link->setLivePorts({"Port"}, {2.0f}, {engine::LiveMpe::On});  // the lower zone, members bend 48 semitones
+    r.link->flush();
+    r.silentInput = true;
+    r.run(10);
+    engine::LivePorts& ports = *r.link->livePorts();
+    // The wheel of channel index `ch` at `cents` of the 48-semitone member range, as the engine reads it (14 bits).
+    auto wheel = [](uint8_t ch, double cents) {
+      const int32_t v = std::clamp(static_cast<int32_t>(std::lround(8192.0 + cents / 4800.0 * 8192.0)), 0, 16383);
+      return std::pair<engine::RawMidi, double>{midi(static_cast<uint8_t>(0xE0 | ch), static_cast<uint8_t>(v & 127),
+                                                     static_cast<uint8_t>(v >> 7)),
+                                                (v - 8192) / 8192.0 * 4800.0};
+    };
+    std::vector<std::pair<int64_t, double>> steps;  // note 1's bends (song sample relative to the record start, cents)
+    double onBend = 0.0;
+    std::vector<float> live;
+    r.link->record(0);
+    const uint32_t kOn = 10, kHold = 400, kOff = 800;
+    const double kHeld = 73.0;
+    for (uint32_t b = 0; b < 850; ++b) {
+      if (b == 9) {  // before the note-on: frozen in by Hz mode, the curve's start in Keys mode
+        const auto [m, c] = wheel(1, 30.0);
+        REQUIRE(ports.push(0, m));
+        onBend = c;
+      }
+      if (b == kOn) {
+        REQUIRE(ports.push(0, midi(0x91, 69, 100)));  // member channel 2
+        REQUIRE(ports.push(0, midi(0x92, 64, 100)));  // member channel 3: its own, short bend
+      }
+      if (b == kOn + 2) REQUIRE(ports.push(0, wheel(2, -40.0).first));
+      if (b == kOn + 5) REQUIRE(ports.push(0, midi(0x82, 64, 64)));
+      if (b >= 20 && b < kHold) {  // a 4 Hz vibrato of 100 cents around the note-on bend, one message per block
+        const double x = 30.0 + 100.0 * std::sin(2.0 * 3.14159265358979 * 4.0 * (b - 20) * kBlock / kRate);
+        const auto [m, c] = wheel(1, x);
+        REQUIRE(ports.push(0, m));
+        if (c != (steps.empty() ? onBend : steps.back().second))  // the wheel where it was moves nothing
+          steps.push_back({static_cast<int64_t>(b) * kBlock, c});
+      }
+      if (b == kHold) {
+        const auto [m, c] = wheel(1, kHeld);
+        REQUIRE(ports.push(0, m));
+        steps.push_back({static_cast<int64_t>(b) * kBlock, c});
+      }
+      if (b == kOff) REQUIRE(ports.push(0, midi(0x81, 69, 64)));
+      r.run(1, &live);
+    }
+    r.link->stop();
+    r.run(4);
+    REQUIRE(r.link->recordCommits() == 1);
+    const Track& tr = r.track(t);
+    REQUIRE(tr.clips.size() == 1);
+    const NoteClip& c = *tr.clips[0].clip;
+    const std::vector<Note> notes(c.notes.begin(), c.notes.end());
+    REQUIRE(notes.size() == 2);
+    const Note& n1 = notes[0].start + notes[0].length > notes[1].start + notes[1].length ? notes[0] : notes[1];
+    const Note& n2 = &n1 == &notes[0] ? notes[1] : notes[0];
+    const NoteCurves* c1 = findNoteCurves(c, n1.id);
+    const NoteCurves* c2 = findNoteCurves(c, n2.id);
+    REQUIRE(c1 != nullptr);
+    REQUIRE(c2 != nullptr);
+    REQUIRE_FALSE(c2->pitch.empty());
+    CHECK(c2->pitch.back().value == doctest::Approx(wheel(2, -40.0).second).epsilon(1e-4));  // relative to 0 (no on-bend)
+    const double base = mode == NoteInputMode::Hz ? onBend : 0.0;  // Hz: the note-on bend is in the identity
+    REQUIRE_FALSE(c1->pitch.empty());
+    CHECK(c1->pitch.front().tick == 0);
+    CHECK(c1->pitch.front().value == doctest::Approx(onBend - base).epsilon(1e-4));
+    const TempoMap& tm = r.store.current()->timeline->tempoMap;
+    // Decimated: fewer than one point per 5 ms of the note, none closer than 1 ms.
+    const Ticks oneMs = static_cast<Ticks>(std::floor(tm.samplesToTicks(48, kRate))) - 1;
+    for (size_t i = 1; i < c1->pitch.size(); ++i) CHECK(c1->pitch[i].tick - c1->pitch[i - 1].tick >= oneMs);
+    CHECK(static_cast<double>(c1->pitch.size()) < tm.ticksToSeconds(n1.length) / 0.005);
+    // The curve against the live pitch, simulated per sample from the messages (2-ms glides, as the engine plays them).
+    const Ticks n1Start = c.start + n1.start;
+    const int64_t s0 = tm.ticksToSamples(n1Start, kRate), s1 = tm.ticksToSamples(n1Start + n1.length, kRate);
+    double cur = onBend, from = onBend, to = onBend, worst = 0.0;
+    int64_t at = 0;
+    size_t next = 0, seg = 0;
+    for (int64_t s = s0; s < s1; ++s) {
+      cur = from + (to - from) * std::min(1.0, static_cast<double>(s - at) / 96.0);  // a new glide starts from here
+      if (next < steps.size() && steps[next].first == s) {
+        from = cur;
+        to = steps[next++].second;
+        at = s;
+      }
+      const double tick = tm.samplesToTicks(s, kRate) - static_cast<double>(n1Start);
+      const auto& p = c1->pitch;
+      while (seg + 1 < p.size() && static_cast<double>(p[seg + 1].tick) <= tick) ++seg;
+      const double v = seg + 1 < p.size() && tick > static_cast<double>(p[seg].tick)
+                           ? p[seg].value + (p[seg + 1].value - p[seg].value) * (tick - static_cast<double>(p[seg].tick)) /
+                                                static_cast<double>(p[seg + 1].tick - p[seg].tick)
+                           : p[seg].value;
+      worst = std::max(worst, std::fabs(v - (cur - base)));
+    }
+    MESSAGE("recorded curve: " << c1->pitch.size() << " points, worst " << worst << " cents from the live pitch");
+    CHECK(worst <= 1.0);
+    // Playback: the held stretch sounds at the live pitch (the vibrato's points within 1 cent by the check above).
+    r.dispatch(SetTrackMonitor{t, MonitorMode::Off});
+    r.run(20);
+    r.link->play(0);
+    std::vector<float> played;
+    r.run(850, &played);
+    r.link->stop();
+    r.run(2);
+    const double hold0 = (kHold + 30) * kBlock / kRate, hold1 = (kOff - 10) * kBlock / kRate;
+    const double liveHz = hzOf(live, hold0, hold1);
+    const double playHz = hzOf(played, hold0, hold1);
+    MESSAGE("held bend: live " << liveHz << " Hz, playback " << playHz << " Hz");
+    CHECK(std::fabs(1200.0 * std::log2(playHz / liveHz)) < 1.0);
   }
 }

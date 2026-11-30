@@ -68,10 +68,14 @@ void eachMidi(const std::vector<doc::TrackPtr>& list, doc::TrackPath path, F& f)
 
 }  // namespace
 
-void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones) {  // UI thread
+void ProjectLink::setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
+                               std::vector<engine::LiveMpe> mpe) {  // UI thread
   for (uint32_t i = 0; i < engine::kLivePorts; ++i) {
-    livePortNames_[i] = i < names.size() ? std::move(names[i]) : std::string();
+    std::string name = i < names.size() ? std::move(names[i]) : std::string();
+    if (name != livePortNames_[i]) ++livePortSerial_[i];  // VP.10: another device: its MPE zones start again
+    livePortNames_[i] = std::move(name);
     liveBend_[i] = i < bendSemitones.size() ? bendSemitones[i] : 0.0f;
+    liveMpe_[i] = i < mpe.size() ? mpe[i] : engine::LiveMpe::Auto;
   }
   liveRouteKey_.clear();  // the port indices may mean other ports now
   publishLiveRoutes(*current_, true);
@@ -194,7 +198,10 @@ void ProjectLink::publishLiveRoutes(const doc::Project& p, bool force) {  // UI 
   std::erase_if(capture_, [&](const auto& kv) { return doc::findTrackPtr(p, doc::TrackId{kv.first}) == nullptr; });
   for (uint32_t i = 0; i < engine::kLiveSources; ++i) {
     desc.bendSemitones[i] = liveBend_[i];
+    desc.mpe[i] = liveMpe_[i];
+    desc.portSerial[i] = livePortSerial_[i];
     key.push_back(static_cast<uint64_t>(std::lround(liveBend_[i] * 1000.0f)));
+    key.push_back((static_cast<uint64_t>(livePortSerial_[i]) << 8) | static_cast<uint64_t>(liveMpe_[i]));
   }
   liveCache_ = std::move(next);
   liveEdited_ = edited;

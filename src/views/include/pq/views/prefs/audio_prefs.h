@@ -154,12 +154,17 @@ struct AudioThreadInfo {
   uint32_t maxThreads = 1;
 };
 
+// VP.10: a port's MPE mode (engine/live_input.h "MPE"): Auto (zones once the controller sends its MPE Configuration
+// Message), Off, On (the lower zone with 15 member channels).
+enum class MidiMpe : uint8_t { Auto, Off, On };
+
 // T6.4: one MIDI input port (Preferences → MIDI).
 struct MidiPortEntry {
   std::string name;
   bool connected = false;        // the system shows it now (else: remembered from the settings)
   bool enabled = false;          // "Track": its notes reach the tracks
   float bendSemitones = 2.0f;    // pitch-bend range
+  MidiMpe mpe = MidiMpe::Auto;   // VP.10
   bool operator==(const MidiPortEntry&) const = default;
 };
 
@@ -211,8 +216,8 @@ public:
   virtual void setListener(std::function<void()> fn) = 0;
   // T6.4: MIDI input ports (connected and remembered); the strip's MIDI From chooser lists them too.
   virtual std::vector<MidiPortEntry> midiInputs() { return {}; }
-  virtual void setMidiInput(const std::string& name, bool enabled, float bendSemitones) {
-    (void)name, (void)enabled, (void)bendSemitones;
+  virtual void setMidiInput(const std::string& name, bool enabled, float bendSemitones, MidiMpe mpe) {
+    (void)name, (void)enabled, (void)bendSemitones, (void)mpe;
   }
 };
 
@@ -281,11 +286,12 @@ public:
   }
   void setListener(std::function<void()> fn) override { listener = std::move(fn); }
   std::vector<MidiPortEntry> midiInputs() override { return midi; }
-  void setMidiInput(const std::string& name, bool enabled, float bendSemitones) override {
+  void setMidiInput(const std::string& name, bool enabled, float bendSemitones, MidiMpe mpe) override {
     for (MidiPortEntry& m : midi)
       if (m.name == name) {
         m.enabled = enabled;
         m.bendSemitones = bendSemitones;
+        m.mpe = mpe;
       }
     if (listener) listener();
   }
@@ -354,6 +360,7 @@ public:
     std::string name;
     ui::Toggle* track = nullptr;
     ui::Dropdown* bend = nullptr;
+    ui::Dropdown* mpe = nullptr;  // VP.10: Auto | Off | On
   };
   const std::vector<MidiRow>& midiRows() const noexcept { return midiRows_; }
   // T6.8: the Warp tab's controls (null without a context).

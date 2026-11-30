@@ -649,8 +649,9 @@ public:
 
   // ---- Live input (T6.4; see the file comment) ----
   // UI thread: the MIDI service's open ports (index = engine::LivePorts port, at most kLivePorts; "" = unused) and
-  // their pitch-bend ranges in semitones (0: 2). The routes are rebuilt.
-  void setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones);
+  // their pitch-bend ranges in semitones (0: 2) and (VP.10) MPE modes (missing: Auto). The routes are rebuilt.
+  void setLivePorts(std::vector<std::string> names, std::vector<float> bendSemitones,
+                    std::vector<engine::LiveMpe> mpe = {});
   const std::shared_ptr<engine::LivePorts>& livePorts() const noexcept { return livePorts_; }
   // The tracks the last published route image listens with (tests).
   uint32_t liveRouteTracks() const noexcept { return liveTracks_; }
@@ -980,6 +981,8 @@ private:
   std::shared_ptr<engine::LivePorts> livePorts_ = std::make_shared<engine::LivePorts>();
   std::array<std::string, engine::kLivePorts> livePortNames_;
   std::array<float, engine::kLiveSources> liveBend_{};
+  std::array<engine::LiveMpe, engine::kLiveSources> liveMpe_{};  // VP.10
+  std::array<uint32_t, engine::kLiveSources> livePortSerial_{};  // VP.10: bumped when an index gets another port
   struct LiveCacheEntry {
     const void* def = nullptr;    // the effective TuningDef (keeps its address: `from` holds it)
     const void* table = nullptr;  // the node table entry its static Hz resolve in (null: none)

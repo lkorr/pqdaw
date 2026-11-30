@@ -3644,3 +3644,21 @@ param: automation wins at the engine (it writes later in the block), the documen
   arrive as ParamEdit::Output (no undo step), editor gestures as Begin / Value / End. (3) the latest scan only (the app
   always scans the default + user folders together). Tests run the scanner child as `pq_plugin_scan_child` (the same
   `scanChildMain` that `pqdaw --scan-plugin` runs) so pq_tests_plugins does not depend on building pqdaw.exe.
+
+## Q?-VP.10-a · 2026-11-29 · VP.10 · MPE: where zones come from, channel filters, and controller mappings on member channels
+Context: MPE controllers announce zones with an MCM; some never do; VP.9 maps CCs / bend / pressure to params.
+Choices (most reversible): (1) a per-port mode in Preferences → MIDI: Auto (zones only after an MCM) / Off / On (lower
+zone, 15 members, an MCM may still reshape it); the master's bend range is the port's Preferences range, members 48 st,
+RPN 0 honoured only inside a zone (non-MPE input unchanged); (2) a track's MIDI From channel filter is applied as is
+(an MPE controller needs "All channels"; a filter = the zone's master channel does not widen to its members) —
+alternative: a channel filter on a master channel takes the whole zone; (3) on a member channel pitch bend, channel
+pressure and CC 74 are per-note expression and move only mappings that name that channel; other CCs (mod wheel,
+sustain) map as anywhere; on the master channel everything maps as before.
+
+## Q?-VP.10-b · 2026-11-29 · VP.10 · Recorded bend curves: 1 ¢ before 1 point / 5 ms
+Context: the plan asks for curves decimated to ≤ 1 point / 5 ms with an error ≤ 1 ¢; at a jump or a sharp turn
+(a bend message after a hold, a vibrato's start) both cannot hold — the live glide is 2 ms. Options: (a) 5 ms hard,
+error up to the turn's size for a few ms; (b) the error first: the greedy longest line within 1 ¢ (smooth motion gets
+fewer than 1 point / 5 ms — a 4 Hz vibrato of ±100 ¢ ~ 1 / 12 ms), turns get points as close as needed, floor 1 ms.
+Choice: (b) — playback equals the live pitch within 1 ¢ everywhere; the event volume stays bounded by the controller's
+message rate (and the 1 ms floor). Capture MIDI (T6.9) still stores only the note-on bend (no curves).

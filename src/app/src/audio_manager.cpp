@@ -181,9 +181,9 @@ std::vector<views::MidiPortEntry> AudioDeviceManager::midiInputs() {  // T6.4
   return midi_ != nullptr ? midi_->ports() : std::vector<views::MidiPortEntry>{};
 }
 
-void AudioDeviceManager::setMidiInput(const std::string& name, bool enabled, float bendSemitones) {
+void AudioDeviceManager::setMidiInput(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) {
   if (midi_ == nullptr) return;
-  midi_->setPort(name, enabled, bendSemitones);
+  midi_->setPort(name, enabled, bendSemitones, mpe);
   if (listener_) listener_();
 }
 

@@ -13,6 +13,73 @@
 namespace pq::app {
 
 // T6.7b: the guarded delete of an unsaved recordings folder (see the header).
+std::vector<BendPoint> bendCurve(int64_t start, float startCents, std::span<const BendPoint> steps, int64_t end,
+                                 int64_t rampFrames, int64_t minSpacing, double tolerance) {
+  std::vector<BendPoint> out{{start, startCents}};
+  if (end <= start) return out;
+  // The played pitch: vertices (sample, cents) of a polyline, strictly increasing in time.
+  struct V {
+    double t, c;
+  };
+  const auto ramp = static_cast<double>(std::max<int64_t>(rampFrames, 1));
+  std::vector<V> v{{static_cast<double>(start), static_cast<double>(startCents)}};
+  v.reserve(2 * steps.size() + 2);
+  auto cutAt = [&](double t) {  // the polyline ends at t (a glide still running there is cut where it is)
+    while (v.back().t > t) {
+      const V a = v[v.size() - 2], b = v.back();
+      const double c = a.c + (b.c - a.c) * (t - a.t) / (b.t - a.t);
+      v.pop_back();
+      if (v.back().t < t) v.push_back({t, c});
+    }
+    if (v.back().t < t) v.push_back({t, v.back().c});
+  };
+  for (const BendPoint& s : steps) {
+    if (s.sample < start || s.sample >= end || !std::isfinite(s.cents)) continue;
+    const auto t = static_cast<double>(s.sample);
+    if (t < v.back().t && v.size() >= 2 && v[v.size() - 2].t > t) continue;  // out of order: ignored
+    cutAt(t);
+    v.push_back({t + ramp, static_cast<double>(s.cents)});
+  }
+  const auto tEnd = static_cast<double>(end);
+  cutAt(tEnd);
+  auto at = [&](double t) {
+    const auto it = std::upper_bound(v.begin(), v.end(), t, [](double x, const V& p) { return x < p.t; });
+    if (it == v.begin()) return v.front().c;
+    if (it == v.end()) return v.back().c;
+    const V& a = *(it - 1);
+    const V& b = *it;
+    return a.c + (b.c - a.c) * (t - a.t) / (b.t - a.t);
+  };
+  // Greedy: from the last point, the farthest vertex whose line keeps every vertex between within `tolerance` (the
+  // error of a line against a polyline is largest at a vertex); closer than minSpacing: the played pitch there.
+  constexpr size_t kWindow = 512;  // vertices one line may span (bounds the work; a longer line just gets a point)
+  const auto spacing = static_cast<double>(std::max<int64_t>(minSpacing, 1));
+  double kt = v.front().t, kc = v.front().c;
+  size_t j = 0;
+  while (kt < tEnd) {
+    while (j < v.size() && v[j].t <= kt) ++j;
+    if (j == v.size()) break;
+    size_t best = j;
+    for (size_t q = j + 1; q < v.size() && q - j < kWindow; ++q) {
+      bool ok = true;
+      for (size_t m = j; m < q && ok; ++m)
+        ok = std::fabs(kc + (v[q].c - kc) * (v[m].t - kt) / (v[q].t - kt) - v[m].c) <= tolerance;
+      if (!ok) break;
+      best = q;
+    }
+    double qt = v[best].t, qc = v[best].c;
+    if (qt - kt < spacing && qt < tEnd) {
+      qt = std::min(kt + spacing, tEnd);
+      qc = at(qt);
+    }
+    out.push_back({static_cast<int64_t>(std::llround(qt)), static_cast<float>(qc)});
+    kt = qt;
+    kc = qc;
+  }
+  while (out.size() > 1 && out.back().cents == out[out.size() - 2].cents) out.pop_back();  // the curve holds its last
+  return out;
+}
+
 uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root, std::string* why) {
   namespace fs = std::filesystem;
   auto refuse = [why](std::string r) {

@@ -782,6 +782,7 @@ void PreferencesWindow::buildMidiTab(Widget& body) {
     t.setWidth(Length::flex());
     head.add<Label>("track", "Track", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(48));
     head.add<Label>("bend", "Bend", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(84));
+    head.add<Label>("mpe", "MPE", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(64));  // VP.10
     w.add<Divider>();
   }
   auto& list = page.add<Widget>("ports");
@@ -838,6 +839,7 @@ void PreferencesWindow::updateMidi() {
       for (int32_t k = 0; k < static_cast<int32_t>(std::size(kBendChoices)); ++k)
         if (kBendChoices[k] == ports[i].bendSemitones) sel = k;
       midiRows_[i].bend->setIndex(sel);
+      midiRows_[i].mpe->setIndex(static_cast<int32_t>(ports[i].mpe));
     }
     return;
   }
@@ -872,22 +874,35 @@ void PreferencesWindow::updateMidi() {
     auto& b = r.add<Dropdown>("bend", std::move(items), sel);
     b.setWidth(Length::fixed(84));
     b.setInfo("Pitch Bend Range", "How far the pitch wheel bends a held note, in semitones each way (match the controller).");
+    auto& mp = r.add<Dropdown>("mpe", std::vector<std::string>{"Auto", "Off", "On"}, static_cast<int32_t>(m.mpe));
+    mp.setWidth(Length::fixed(64));
+    mp.setInfo("MPE", "Auto: per-note pitch bend once the controller announces its MPE zones. Off: an ordinary "
+                      "controller. On: every channel but 1 is a note channel (bend range 48), channel 1 bends them all.");
     const std::string name = m.name;
     // The port's listener refreshes the tab (a rebuild may destroy these controls): read first, then apply.
-    t.onToggle = [this, name](bool on) {
-      float bend = 2.0f;
+    auto apply = [this, name](const bool* on, const float* bend, const MidiMpe* mpe) {
+      bool o = false;
+      float be = 2.0f;
+      MidiMpe mo = MidiMpe::Auto;
       for (const MidiRow& row : midiRows_)
-        if (row.name == name) bend = kBendChoices[std::max(0, row.bend->index())];
-      port_.setMidiInput(name, on, bend);
+        if (row.name == name) {
+          o = row.track->on();
+          be = kBendChoices[std::max(0, row.bend->index())];
+          mo = static_cast<MidiMpe>(std::clamp(row.mpe->index(), 0, 2));
+        }
+      port_.setMidiInput(name, on ? *on : o, bend ? *bend : be, mpe ? *mpe : mo);
     };
-    b.onChange = [this, name](int32_t k) {
+    t.onToggle = [apply](bool on) { apply(&on, nullptr, nullptr); };
+    b.onChange = [apply](int32_t k) {
       if (k < 0 || k >= static_cast<int32_t>(std::size(kBendChoices))) return;
-      bool on = false;
-      for (const MidiRow& row : midiRows_)
-        if (row.name == name) on = row.track->on();
-      port_.setMidiInput(name, on, kBendChoices[k]);
+      apply(nullptr, &kBendChoices[k], nullptr);
     };
-    midiRows_.push_back({m.name, &t, &b});
+    mp.onChange = [apply](int32_t k) {
+      if (k < 0 || k > 2) return;
+      const auto mo = static_cast<MidiMpe>(k);
+      apply(nullptr, nullptr, &mo);
+    };
+    midiRows_.push_back({m.name, &t, &b, &mp});
   }
   markDirty();
 }

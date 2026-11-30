@@ -100,7 +100,7 @@ public:
   // re-enumerates them too.
   void setMidi(MidiInputService* midi) noexcept { midi_ = midi; }
   std::vector<views::MidiPortEntry> midiInputs() override;
-  void setMidiInput(const std::string& name, bool enabled, float bendSemitones) override;
+  void setMidiInput(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) override;
 
   // T6.7b: the inputs the stream should open now (the link's used count, bounded by the device when it is known), and
   // the device's input channels (0 unknown / none).

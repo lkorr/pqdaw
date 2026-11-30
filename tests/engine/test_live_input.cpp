@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -845,4 +846,203 @@ TEST_CASE("live input: control takeover: Pickup waits for the controller, Scale 
   CHECK(send(2, 127).value() == doctest::Approx(1.0f));
   CHECK(send(2, 0).value() == doctest::Approx(0.0f));
   CHECK(send(2, 64).value() == doctest::Approx(64.0f / 127.0f));
+}
+
+// ---- VP.10: MPE ----------------------------------------------------------------------------------------------------
+
+namespace {
+
+// An MPE Configuration Message: RPN 6 = `members` on channel index `ch` (0: the lower zone, 15: the upper).
+void pushMcm(Rig& r, uint8_t port, uint8_t ch, uint8_t members) {
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 101, 0));
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 100, 6));
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 6, members));
+}
+// RPN 0 (pitch bend range) on channel index `ch`.
+void pushBendRange(Rig& r, uint8_t port, uint8_t ch, uint8_t semis, uint8_t cents = 0) {
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 101, 0));
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 100, 0));
+  r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 6, semis));
+  if (cents != 0) r.push(msg(port, static_cast<uint8_t>(0xB0 | ch), 38, cents));
+}
+// The wheel of channel index `ch` at `pos` (-1 … 1, 14-bit).
+RawMidi wheel(uint8_t port, uint8_t ch, double pos) {
+  const int32_t v = std::clamp(static_cast<int32_t>(std::lround(8192.0 + pos * 8192.0)), 0, 16383);
+  return msg(port, static_cast<uint8_t>(0xE0 | ch), static_cast<uint8_t>(v & 127), static_cast<uint8_t>(v >> 7));
+}
+std::unique_ptr<const e::LiveRouteImage> mpeImage(std::vector<e::LiveTrackDesc> tracks, e::LiveMpe mode,
+                                                  uint32_t serial = 0, float bendSemitones = 2.0f,
+                                                  std::vector<e::LiveControlDesc> controls = {}) {
+  e::LiveRouteDesc d;
+  d.tracks = std::move(tracks);
+  d.controls = std::move(controls);
+  d.mpe.fill(mode);
+  d.portSerial.fill(serial);
+  d.bendSemitones.fill(bendSemitones);
+  auto r = e::LiveRouteImage::build(d);
+  REQUIRE(r.ok());
+  return std::move(r.value());
+}
+double centsOf(double hz, double ref) { return 1200.0 * std::log2(hz / ref); }
+
+}  // namespace
+
+TEST_CASE("live input (VP.10): MPE zones from the MCM (Auto), the port's mode (On / Off), RPN 0 ranges, reset on a new port") {
+  Rig r;
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::Auto));
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{0, 0});  // Auto: no zones before an MCM
+  pushMcm(r, 0, 0, 15);
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{15, 0});
+  CHECK(r.in->mpeZones(1) == e::MpeZones{0, 0});  // per port
+  pushMcm(r, 0, 15, 3);                           // an upper zone shrinks the lower one
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{11, 3});
+  pushMcm(r, 0, 0, 0);  // the lower zone removed
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{0, 3});
+  CHECK(r.in->stats().mpeConfigs == 3);
+  pushMcm(r, 0, 3, 7);  // RPN 6 on another channel is no MCM
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{0, 3});
+
+  // Off: an MCM is ignored. On: the lower zone with 15 members from the start (and a new port index owner resets).
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::Off));
+  pushMcm(r, 0, 0, 15);
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{0, 0});
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On));
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{15, 0});
+  CHECK(r.in->mpeZones(e::kLiveKeyboard) == e::MpeZones{0, 0});  // the computer keyboard never
+  pushMcm(r, 0, 0, 5);
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{5, 0});
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On));  // the same mode and port: the zones stay
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{5, 0});
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On, 1));  // another device on the index
+  r.block(64, {1});
+  CHECK(r.in->mpeZones(0) == e::MpeZones{15, 0});
+
+  // Member range: 48 semitones by default; RPN 0 on a member sets every member's, on the master the master's.
+  r.push(msg(0, 0x91, 69, 100));  // member channel 2
+  r.push(wheel(0, 1, 0.5));
+  auto ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 2);
+  CHECK(centsOf(ev[1][1].hz, 440.0) == doctest::Approx(2400.0).epsilon(1e-4));
+  pushBendRange(r, 0, 5, 24, 50);  // on member channel 6: 24 semitones 50 cents for every member
+  r.push(wheel(0, 1, 0.25));
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 1);
+  CHECK(centsOf(ev[1][0].hz, 440.0) == doctest::Approx(0.25 * 2450.0).epsilon(1e-4));
+  pushBendRange(r, 0, 0, 12);  // the master's range
+  r.push(wheel(0, 0, 0.5));    // the master wheel adds to the member's
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 1);
+  CHECK(centsOf(ev[1][0].hz, 440.0) == doctest::Approx(0.25 * 2450.0 + 600.0).epsilon(1e-4));
+}
+
+TEST_CASE("live input (VP.10): MPE member bends move only their channel's note; the master bend moves the zone (RtScope)") {
+  for (const bool hz : {false, true}) {
+    CAPTURE(hz);
+    Rig r;
+    e::LiveTrackDesc t = track(1, 1u);
+    if (hz)  // Hz input: every key a frozen Cents identity (a raw pitch: never retuned while held)
+      for (LivePitch& p : t.keys) {
+        p.id = pq::tuning::PitchId::fromCents(1200.0 * std::log2(p.hz / 261.6255653));
+        p.degree = p.equave = p.noteDegree = std::numeric_limits<float>::quiet_NaN();
+      }
+    r.in->publish(mpeImage({t}, e::LiveMpe::Auto));
+    r.in->setRecording(true);
+    pushMcm(r, 0, 0, 15);
+    r.push(msg(0, 0x91, 69, 100));  // A4 on member channel 2
+    r.push(msg(0, 0x92, 64, 100));  // E4 on member channel 3
+    r.push(msg(0, 0x95, 69, 100));  // A4 again, on channel 6 (a second voice of the same key)
+    auto ev = r.block(64, {1});
+    REQUIRE(ev[1].size() == 3);
+    const uint32_t a = ev[1][0].noteId, e4 = ev[1][1].noteId, a2 = ev[1][2].noteId;
+    // A bend AFTER the note-on on channel 2 moves only that note (+100 cents of 48 semitones).
+    r.push(wheel(0, 1, 100.0 / 4800.0));
+    ev = r.block(64, {1});
+    REQUIRE(ev[1].size() == 1);
+    CHECK(ev[1][0].kind == e::NoteEventKind::Pitch);
+    CHECK(ev[1][0].noteId == a);
+    CHECK(centsOf(ev[1][0].hz, 440.0) == doctest::Approx(100.0).epsilon(2e-3));
+    r.push(wheel(0, 2, -200.0 / 4800.0));  // channel 3 down 200 cents: E4 only
+    ev = r.block(64, {1});
+    REQUIRE(ev[1].size() == 1);
+    CHECK(ev[1][0].noteId == e4);
+    CHECK(centsOf(ev[1][0].hz, 329.6276) == doctest::Approx(-200.0).epsilon(2e-3));
+    // The master channel's bend (2 semitones: the port's range) moves every note of the zone, on top of its own.
+    r.push(wheel(0, 0, 0.5));
+    ev = r.block(64, {1});
+    REQUIRE(ev[1].size() == 3);
+    std::map<uint32_t, double> cents;
+    for (const e::NoteEvent& x : ev[1]) cents[x.noteId] = centsOf(x.hz, x.noteId == e4 ? 329.6276 : 440.0);
+    CHECK(cents[a] == doctest::Approx(200.0).epsilon(2e-3));
+    CHECK(cents[e4] == doctest::Approx(-100.0).epsilon(2e-3));
+    CHECK(cents[a2] == doctest::Approx(100.0).epsilon(2e-3));
+    // A note-on on a bent member starts at its whole bend.
+    r.push(msg(0, 0x91, 57, 100));
+    ev = r.block(64, {1});
+    REQUIRE(ev[1].size() == 1);
+    CHECK(centsOf(ev[1][0].hz, 220.0) == doctest::Approx(200.0).epsilon(2e-3));
+    // The record tap: On records carry the whole bend at the note-on, Bend records every movement of each note.
+    std::vector<e::LiveNoteRecord> recs;
+    e::LiveNoteRecord rec;
+    while (r.in->popRecord(rec)) recs.push_back(rec);
+    REQUIRE(recs.size() == 3 + 1 + 1 + 3 + 1);
+    CHECK(recs[3].kind == e::LiveNoteRecord::Kind::Bend);
+    CHECK(recs[3].raw.status == 0xE1);
+    CHECK(recs[3].raw.d1 == 69);
+    CHECK(recs[3].bendCents == doctest::Approx(100.0f).epsilon(2e-3));
+    CHECK(recs[8].kind == e::LiveNoteRecord::Kind::On);
+    CHECK(recs[8].bendCents == doctest::Approx(200.0f).epsilon(2e-3));
+  }
+}
+
+TEST_CASE("live input (VP.10): without MPE nothing changes: the port's range, RPN 0 ignored, a channel's bend is its own") {
+  Rig r;
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::Auto, 0, 2.0f));
+  r.push(msg(0, 0x90, 69, 100));
+  r.push(msg(0, 0x91, 64, 100));
+  pushBendRange(r, 0, 0, 48);  // ignored outside an MPE zone
+  r.push(wheel(0, 0, 0.5));
+  auto ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 3);
+  CHECK(ev[1][2].kind == e::NoteEventKind::Pitch);
+  CHECK(ev[1][2].noteId == ev[1][0].noteId);
+  CHECK(centsOf(ev[1][2].hz, 440.0) == doctest::Approx(100.0).epsilon(2e-3));
+  CHECK(r.in->mpeZones(0) == e::MpeZones{0, 0});
+}
+
+TEST_CASE("live input (VP.10): on an MPE member channel bend / pressure / CC 74 move only mappings naming that channel") {
+  Rig r;
+  auto anyBend = controlDesc(1u, 0, e::ControlSource::PitchBend, 0, 1, e::ControlTakeover::None, 0.0f, 1);
+  auto any74 = controlDesc(1u, 0, e::ControlSource::Cc, 74, 2, e::ControlTakeover::None, 0.0f, 2);
+  auto ch3_74 = controlDesc(1u, 3, e::ControlSource::Cc, 74, 3, e::ControlTakeover::None, 0.0f, 3);
+  auto anyPress = controlDesc(1u, 0, e::ControlSource::ChannelPressure, 0, 4, e::ControlTakeover::None, 0.0f, 4);
+  auto any1 = controlDesc(1u, 0, e::ControlSource::Cc, 1, 5, e::ControlTakeover::None, 0.0f, 5);
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On, 0, 2.0f, {anyBend, any74, ch3_74, anyPress, any1}));
+  r.block(64, {1});
+  r.push(wheel(0, 2, 1.0));       // member channel 3
+  r.push(msg(0, 0xB2, 74, 127));  // CC 74 on it: only the channel-3 mapping
+  r.push(msg(0, 0xD2, 100, 0));   // pressure on it: none
+  r.push(msg(0, 0xB2, 1, 127));   // CC 1 maps as anywhere
+  r.block(64, {1});
+  auto w = writesOf(*r.in);
+  CHECK(w.size() == 2);
+  CHECK(w.count(3) == 1);
+  CHECK(w.count(5) == 1);
+  r.push(wheel(0, 0, 1.0));  // the master channel is no member: maps as before
+  r.push(msg(0, 0xB0, 74, 127));
+  r.push(msg(0, 0xD0, 100, 0));
+  r.block(64, {1});
+  w = writesOf(*r.in);
+  CHECK(w.size() == 3);
+  CHECK(w.count(1) == 1);
+  CHECK(w.count(2) == 1);
+  CHECK(w.count(4) == 1);
 }

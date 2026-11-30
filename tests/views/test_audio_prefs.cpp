@@ -309,7 +309,7 @@ TEST_CASE("render: library-prefs (the Library tab: location, three Places, one s
   checkGolden("library-prefs");
 }
 
-TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track and Bend apply at once") {
+TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track, Bend and MPE apply at once") {
   Prefs p;
   PreferencesWindow& w = p.open();
   w.showTab(PreferencesWindow::Tab::Midi);
@@ -326,6 +326,12 @@ TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track
   CHECK(w.midiRows()[1].track->on());
   // The bend range: ±12 st on the first port.
   p.pick(w.midiRows()[0].bend, p.itemIndex(w.midiRows()[0].bend, "\xC2\xB1" "12 st"));
+  CHECK(p.port.midi[0].bendSemitones == 12.0f);
+  CHECK(p.port.midi[0].enabled);
+  // VP.10: the MPE mode, keeping the rest.
+  CHECK(p.port.midi[0].mpe == MidiMpe::Auto);
+  p.pick(w.midiRows()[0].mpe, p.itemIndex(w.midiRows()[0].mpe, "On"));
+  CHECK(p.port.midi[0].mpe == MidiMpe::On);
   CHECK(p.port.midi[0].bendSemitones == 12.0f);
   CHECK(p.port.midi[0].enabled);
   // A port that went away disappears on the next refresh (the listener).
