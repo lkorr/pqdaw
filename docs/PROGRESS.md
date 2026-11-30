@@ -1867,3 +1867,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected default 25/25; release perf: S-drag 8.26 ms (budget 8.33), new 64-track rename check passes. Goldens re-recorded: lane-tabs-all, lane-mask-dots, lanes-cable (Spread column gone when not in use).
 - Perf / CPU-efficiency check (release, 64 tracks): rename + frame 54 → 10.1 ms (lowering 26 → 0); S-drag 9.10 → 8.26 ms (markDeadEnds 1.1 → 0.01 ms).
 - Notes: S-drag margin ~1% (may flake under load); the real fix is a band-by-band relayout in buildProjectPatch, not done.
+
+## 2026-11-30 · SW.3 · task/SW.3-recompiles (merged 93a6d143)
+- Did: SW-B-06 cable amounts / ranged value blocks no longer patch defaults (a knob move leaves the patch alone); -07 JIT cache key keeps only each param's kind (kFormat 7); -08 quick-first only when paired voice stages hold > ½ of the unit's ops; -09 spread fractions are runtime params (shape / seed = param writes); -14 thread-local gate mark instead of try_lock; -15 dead paths removed, legato / glide / pitch-out as Meta edits.
+- Verified: -Affected -Slow 69/71, pq_tests_app and the JI lowering timing check passed on re-run; ship link OK. Two FD.12 document tests updated to the new rule (shape / seed move no IR). Lowering hashes moved on purpose (wire default 0, ranged default = range low, spread fraction params).
+- Perf / CPU-efficiency check (ship): knob move + structural edit elsewhere 2 → 1 unit compiles; spread shape / seed 1 → 0; JIT work per edit Reverb Hall→Plate@16 281 → 138 ms, Reverb N 8→16 300 → 153, Matrix 2→4@16 181 → 95, default instrument 94 → 43.
+- Notes: a spread costs N param loads per block.
