@@ -37,15 +37,29 @@ modulation, CLAP note-expression tuning), 89 (MTS-ESP 0BSD), 139 (external outpu
   `groups` / `written` (JI) are kept untouched while Midi and evaluate again after Midi→Hz; curves (free curve,
   bends, vibrato) are kept and play in both modes. Converting clears `converted` on the way back.
 - Lowering (lower.h): unchanged events (`NoteEvent.key` = the note's key, hz from the map). MIDI export (midi_export.h):
-  a Midi clip writes its keys (Degrees / 12edo modes) or key + bend (MPE); MIDI import gets "as MIDI clip" (keys kept,
+  a Midi clip writes its keys (Degrees / 12edo modes); MPE writes every note (either mode) at the 12-TET key nearest its
+  pitch + the bend to it (VP.13b, review M7: as pitch out, Q334); MIDI import gets "as MIDI clip" (keys kept,
   absolute-pitch files → key + offset).
+- **What "lossless" covers (VP.13b, review L21 / M8)**: the identities round-trip exactly (Hz → Midi → Hz, split /
+  consolidate / overdub in between), and a plugin in Mpe / Tuning hears the same stream at note-on from an Hz clip and
+  its MIDI copy (tests/app/test_pitch_out_link.cpp, the widened oracle). Not covered, by design: (a) internal
+  instruments — a Key note takes its map key's follow (Keys input: the degree's tuning signal; Hz input: static) and a
+  MIDI clip's JI groups do not warp (`findWarped` waits for Hz), so a group warping into JI or a note following a moving
+  tuning signal through a non-consecutive map plays its MIDI copy at the key's pitch; (b) **Raw** pitch out and
+  `voice.key` — an Hz clip's key is `midiKeyOf` (60 + absolute degree, the .kbm key, nearest 12-TET for Ratio / Cents),
+  a MIDI copy's is the key the conversion picked (nearest in the track's input map). They agree for the consecutive and
+  .kbm maps of Degree notes; a TwelveTetNearest map or a Cents / Ratio note can differ (drum maps: convert with the map
+  the drum plugin expects, or keep the clip in Hz). Picking the Raw key on conversion would put notes at keys whose
+  pitch is far from theirs (31-EDO degree 18 → key 78, ~1100 ¢ of offset), so the nearest key stays.
 ### D2 Pitch out per plugin device
 - Per plugin instrument device a setting `pitchOut` = **Mpe** (lower zone, members 2–16, ±48 st, MCM/RPN sent at
   activate) | **Tuning** (VST3 note expression `kTuningTypeID` when `INoteExpressionController` lists it, CLAP
   `CLAP_NOTE_EXPRESSION_TUNING` when the plugin's note-ports dialect / docs claim it; offered only when available) |
   **Raw** (keys only, no retune: drum samplers) | **MtsEsp** (VP.11: plain keys; the plugin retunes from the master).
   Default: Tuning if offered, else Mpe.
-- Key sent: a Key note's own key; an Hz-clip note's `midiKeyOf` (nearest 12-TET for non-Degree). Retune = exact Hz −
+- Key sent (Q334): Mpe / Tuning the 12-TET key nearest the note's pitch (either clip mode); MtsEsp the key of the
+  channel's table nearest it; Raw a Key note's own key, an Hz-clip note's `midiKeyOf` (nearest 12-TET for non-Degree;
+  Raw can differ between the modes, see D1). Retune = exact Hz −
   12-TET(key) (Mpe: 14-bit at ±48 → ≤ 0.293 ¢; Tuning: semitones double). Either clip mode drives either a plugin or an
   internal instrument: internal instruments keep reading voice.hz / voice.key as today.
 - **RT translator** `pq::plugins::PitchOut` (src/plugins): consumes the unit's NoteEvents (NoteOn/Off/Pitch with
@@ -53,7 +67,8 @@ modulation, CLAP note-expression tuning), 89 (MTS-ESP 0BSD), 139 (external outpu
   whose pitch moves (Pitch ramps from per-note curves, tuning-signal follow), bend / tuning expression points every
   `kPitchOutStride` = 32 frames inside the block (sub-block timed; values from the ramp formula `rampValue`
   note_events.h, tuning signals read at block start: SPEC line 139). Static notes cost nothing per block. MPE member
-  allocation: a fixed 15-slot table, least-recently-released free channel, steal the oldest note (the rule of
+  allocation: a fixed 15-slot table, a free member round-robin from after the last one taken (`MpeChannels`,
+  pq/tuning/mpe.h), steal the oldest note (the rule of
   midi_export.h; the shared bend math moves to `pq/tuning/mpe.h`, used by both). Gain events → poly pressure / CLAP
   volume expression; velocity on note-on.
 - MTS-ESP is a separate output (VP.11), not part of the translator.

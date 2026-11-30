@@ -34,6 +34,7 @@
 #include "pq/document/serialize.h"
 #include "pq/engine/offline_render.h"
 #include "pq/media/wav_file.h"
+#include "pq/tuning/scala.h"
 #include "pq/plugins/hosted_plugin.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/views/view_context.h"
@@ -207,6 +208,188 @@ TEST_CASE("VP.5 pitch out: an Hz clip in 31-EDO and its MIDI-clip copy give the 
       }
     }
   }
+}
+
+namespace {
+
+// VP.13b (VP review M6): the oracle where the two clip modes compute differently. A MIDI track playing pq_test_synth
+// with one Hz clip in tuning `def`, its note input `in`.
+struct Wide {
+  DocumentStore store;
+  TrackId t;
+  ClipId clip;
+  DeviceId synth;
+  Wide(PluginFormat f, TuningDef def, NoteInput in) {
+    store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    auto e = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Lead");
+    test_blocks::dispatchEdit(store, e);
+    t = e->tracks.at(0);
+    REQUIRE(store.dispatch(SetTrackTuning{t, TuningAssignment::mainTuning(addTuning(std::move(def)))}).ok());
+    REQUIRE(store.dispatch(SetNoteInput{t, in}).ok());
+    const ClipPtr c = playback_fixture::clip(store.ids(), 0, 4 * kPpq, {}, "Lead");
+    clip = c->id;
+    REQUIRE(store.dispatch(AddClip{t, c}).ok());
+    auto p = ops::addPluginDevice(*store.current(), store.ids(), t, refOf(pqt::synthPath(f)), true, kAppend);
+    REQUIRE_MESSAGE(p.ok(), (p.ok() ? std::string() : p.error().message));
+    test_blocks::dispatchEdit(store, p);
+    synth = p->devices.at(0);
+  }
+  TuningId addTuning(TuningDef def) {
+    const TuningId id = store.ids().tuning();
+    REQUIRE(store.dispatch(AddTuning{TuningSlot{id, "T", Colour{0x22AA44}, std::move(def)}}).ok());
+    return id;
+  }
+  ClipRef ref() const { return ClipRef{t, clip}; }
+  NoteId add(Ticks start, tuning::PitchId pitch, Ticks length = kPpq / 2) {
+    Note n;
+    n.id = store.ids().note();
+    n.start = start;
+    n.length = length;
+    n.pitch = pitch;
+    n.velocity = 100.0f;
+    REQUIRE(store.dispatch(AddNotes{ref(), {n}}).ok());
+    return n.id;
+  }
+  void mode(PluginPitchOut m) {
+    REQUIRE(store.dispatch(SetDeviceSetting{synth, std::string(kPluginPitchOutSetting), double(int(m))}).ok());
+  }
+  void toMidi() {
+    const auto conv = ops::convertClipMode(*store.current(), ref(), NoteClipMode::Midi);
+    REQUIRE_MESSAGE(conv.ok(), (conv.ok() ? std::string() : conv.error().message));
+    REQUIRE(store.dispatch(conv->command).ok());
+  }
+  // The notes' Hz (clip order).
+  std::vector<double> hz() const {
+    auto cp = resolveClipPitches(*store.current(), t, clip);
+    REQUIRE(cp.ok());
+    std::vector<double> out;
+    for (const NotePitch& np : cp->notes) {
+      REQUIRE(np.hz.has_value());
+      out.push_back(*np.hz);
+    }
+    return out;
+  }
+  // The rich clip: Degree, Ratio (reference and note anchored), Cents, a JI group with a written member, a note with a
+  // pitch curve and pressure / timbre, a high degree. Starts a quarter beat apart.
+  void rich() {
+    const NoteId a = add(0, tuning::PitchId::fromDegree(4, -1), kPpq);
+    const NoteId m = add(kPpq / 4, tuning::PitchId::fromRatio(tuning::Rational(3, 2), tuning::AnchorKind::Note, a.value));
+    add(2 * kPpq / 4, tuning::PitchId::fromRatio(tuning::Rational(7, 4)));
+    add(3 * kPpq / 4, tuning::PitchId::fromCents(386.3137));
+    const NoteId c = add(4 * kPpq / 4, tuning::PitchId::fromDegree(2), kPpq);
+    add(5 * kPpq / 4, tuning::PitchId::fromDegree(11, 1));
+    const JiGroupId g = store.ids().jiGroup();
+    REQUIRE(store.dispatch(SetJiGroups{ref(), {JiGroup{g, a, 4, {}, true}}}).ok());
+    REQUIRE(store.dispatch(SetNotesWritten{ref(), {NoteWritten{m, tuning::PitchId::fromDegree(7, -1)}}}).ok());
+    NoteCurves nc;
+    nc.note = c;
+    nc.pitch = {Breakpoint{0, 0.0f, 0.0f, {}}, Breakpoint{kPpq / 2, 70.0f, 0.0f, {}}};
+    nc.pressure = {Breakpoint{0, 0.2f, 0.0f, {}}, Breakpoint{kPpq / 2, 0.9f, 0.0f, {}}};
+    nc.timbre = {Breakpoint{0, 0.5f, 0.0f, {}}, Breakpoint{kPpq / 2, 0.1f, 0.0f, {}}};
+    REQUIRE(store.dispatch(SetNoteCurves{ref(), {nc}}).ok());
+  }
+};
+
+TuningDef edoDef(int n) {
+  TuningDef d;
+  d.system = tuning::Edo::make(n).value();
+  return d;
+}
+
+// A just major scale on the white keys (.kbm: the black keys unmapped).
+TuningDef kbmDef() {
+  auto scl = tuning::parseScl("! just.scl\nJust major\n 7\n 9/8\n 5/4\n 4/3\n 3/2\n 5/3\n 15/8\n 2/1\n");
+  REQUIRE(scl.ok());
+  auto kbm = tuning::parseKbm("12\n0\n127\n60\n69\n440.0\n7\n0\nx\n1\nx\n2\n3\nx\n4\nx\n5\nx\n6\n");
+  REQUIRE(kbm.ok());
+  auto d = makeScaleDef(std::move(scl).value(), std::move(kbm).value());
+  REQUIRE_MESSAGE(d.ok(), (d.ok() ? std::string() : d.error().message));
+  return std::move(d).value();
+}
+
+// The entries of two streams that differ: the same entries in the same order, values within one 14-bit bend step
+// (MPE) / 1e-6 st (tuning expression), everything else exact.
+size_t differing(const std::vector<PqTestLogEntry>& a, const std::vector<PqTestLogEntry>& b) {
+  if (a.size() != b.size()) return std::max(a.size(), b.size());
+  size_t n = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const PqTestLogEntry& x = a[i];
+    const PqTestLogEntry& y = b[i];
+    const double tol = x.kind == kPqLogBend ? 1.0 / 8192.0 : x.kind == kPqLogExpression ? 1e-6 : 0.0;
+    const bool same = x.kind == y.kind && x.offset == y.offset && x.block == y.block && x.key == y.key &&
+                      x.channel == y.channel && x.noteId == y.noteId && x.expr == y.expr &&
+                      std::fabs(double(x.value) - double(y.value)) <= tol;
+    n += same ? 0 : 1;
+  }
+  return n;
+}
+
+}  // namespace
+
+TEST_CASE("VP.13b pitch out: the interchange oracle widened — Ratio / Cents / a JI group / curves / pressure + timbre "
+          "under the Tuning, TwelveTetNearest, .kbm and Hz-input maps give the same stream from both clip modes") {
+  struct Case {
+    const char* name;
+    TuningDef def;
+    NoteInput in;
+  };
+  const std::vector<Case> cases{
+      {"31-EDO, Keys, Tuning map", edoDef(31), NoteInput{NoteInputMode::Keys, InputKeyMap::Tuning}},
+      {"31-EDO, Keys, TwelveTetNearest", edoDef(31), NoteInput{NoteInputMode::Keys, InputKeyMap::TwelveTetNearest}},
+      {"just major .kbm, Keys", kbmDef(), NoteInput{NoteInputMode::Keys, InputKeyMap::Tuning}},
+      {"31-EDO, Hz input", edoDef(31), NoteInput{NoteInputMode::Hz, InputKeyMap::Tuning}},
+  };
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    KeepLoaded keep(pqt::synthPath(f));
+    for (const Case& k : cases)
+      for (PluginPitchOut m : {PluginPitchOut::Mpe, PluginPitchOut::Tuning}) {
+        CAPTURE(fmt(f));
+        CAPTURE(k.name);
+        CAPTURE(int(m));
+        Wide w(f, k.def, k.in);
+        w.rich();
+        w.mode(m);
+        const std::vector<double> hzBefore = w.hz();
+        const auto hz = notesOf(renderLog(w.store.current(), f).log);
+        w.toMidi();
+        // The notes' Hz first (float32, as a voice gets them), then the plugin's stream.
+        const std::vector<double> hzMidi = w.hz();
+        REQUIRE(hzMidi.size() == hzBefore.size());
+        for (size_t i = 0; i < hzBefore.size(); ++i)
+          CHECK(std::fabs(1200.0 * std::log2(double(float(hzMidi[i])) / double(float(hzBefore[i])))) < 1e-4);
+        const auto midi = notesOf(renderLog(w.store.current(), f).log);
+        size_t ons = 0;
+        for (const PqTestLogEntry& e : hz) ons += e.kind == kPqLogNoteOn ? 1 : 0;
+        CHECK(ons == hzBefore.size());
+        CHECK(differing(hz, midi) == 0);
+      }
+  }
+}
+
+TEST_CASE("VP.13b pitch out: a tuning change after conversion — a degree follows it in both clip modes; a Cents note "
+          "became a key, which follows the new tuning (by design, VP.md D1)") {
+  const PluginFormat f = PluginFormat::Clap;
+  KeepLoaded keep(pqt::synthPath(f));
+  Wide w(f, edoDef(31), NoteInput{NoteInputMode::Keys, InputKeyMap::Tuning});
+  w.add(0, tuning::PitchId::fromDegree(10));
+  w.add(kPpq / 2, tuning::PitchId::fromCents(386.3137));
+  w.mode(PluginPitchOut::Tuning);
+  const TuningId t22 = w.addTuning(edoDef(22));
+  // The Hz clip under 22-EDO.
+  REQUIRE(w.store.dispatch(SetTrackTuning{w.t, TuningAssignment::mainTuning(t22)}).ok());
+  const std::vector<double> hzClip = playedKeys(notesOf(renderLog(w.store.current(), f).log));
+  // Converted under 31-EDO, then 22-EDO.
+  REQUIRE(w.store.undo());
+  w.toMidi();
+  REQUIRE(w.store.dispatch(SetTrackTuning{w.t, TuningAssignment::mainTuning(t22)}).ok());
+  const std::vector<double> midiClip = playedKeys(notesOf(renderLog(w.store.current(), f).log));
+  REQUIRE(hzClip.size() == 2);
+  REQUIRE(midiClip.size() == 2);
+  const double c3 = keyOf(tuning::kDefaultReferenceHz);
+  CHECK(std::fabs(hzClip[0] - (c3 + 12.0 * 10.0 / 22.0)) < 1e-3);  // degree 10 of 22-EDO either way (key 70)
+  CHECK(std::fabs(midiClip[0] - hzClip[0]) < 1e-4);
+  CHECK(std::fabs(hzClip[1] - (c3 + 3.863137)) < 1e-3);  // the Hz clip's Cents note stays where it was
+  CHECK(std::fabs(midiClip[1] - hzClip[1]) > 0.1);       // its key (degree 10 of 31 + residual) moved with the tuning
 }
 
 TEST_CASE("VP.5 pitch out: a drawn curve with a vibrato -> points every 32 frames matching effectiveNoteCurve") {

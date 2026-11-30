@@ -147,14 +147,16 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
         }
         OutNote o;
         int64_t key = kNoKey;
-        // VP.1: a MIDI clip's note writes its own key (12edo, Degrees), and in MPE its key with the bend to its pitch.
+        // VP.1: a MIDI clip's note writes its own key (12edo, Degrees). MPE writes every note at the 12-TET key nearest
+        // its pitch with the bend to it (VP.13b, VP review M7: as pitch out, Q334 — a Key note's own key can lie far
+        // from its pitch in a non-12 map, beyond the ±48 st bend), so an Hz clip and its MIDI copy export alike.
         const bool keyed = n.pitch.kind() == tuning::PitchKind::Key;
         switch (opt.mode) {
           case MidiExportMode::TwelveEdo:
             key = keyed ? n.pitch.key() : tuning::nearestMidiKey(*np.hz);
             break;
           case MidiExportMode::Mpe: {
-            key = keyed ? n.pitch.key() : tuning::nearestMidiKey(*np.hz);
+            key = tuning::nearestMidiKey(*np.hz);
             const double semis = 12.0 * std::log2(*np.hz / twelveTetHz(static_cast<double>(key)));
             o.bend = tuning::mpeBend(semis);
             break;

@@ -381,8 +381,9 @@ TEST_CASE("clip mode (VP.1): MIDI import as MIDI clips keeps the keys (an absolu
   CHECK(got[0].pitch == PitchId::fromKey(61));
   CHECK(got[1].pitch.key() == 64);
   CHECK(got[1].pitch.keyOffsetCents() == doctest::Approx(50.0).epsilon(1e-3));
-  // Export: every mode writes keys 61 and 64; MPE bends the second +50 ¢ above key 64's pitch in the track's map
-  // (31-EDO, Keys: key 64 = degree 4 = 154.8 ¢ above C3, so the bend reaches 154.8 + 50 ¢ above key 60's 12-TET).
+  // Export: 12edo / Degrees write keys 61 and 64. MPE (VP.13b, VP review M7) writes each note at the 12-TET key
+  // nearest its pitch with the bend to it, as pitch out does (Q334): in the track's map (31-EDO, Keys) key 61 =
+  // degree 1 = 38.7 ¢ above C3 → key 60; key 64 = degree 4 + 50 ¢ = 204.8 ¢ → key 62.
   const ClipRef ref{f.lead, imported->id};
   for (const MidiExportMode mode : {MidiExportMode::TwelveEdo, MidiExportMode::Degrees, MidiExportMode::Mpe}) {
     CAPTURE(static_cast<int>(mode));
@@ -394,13 +395,18 @@ TEST_CASE("clip mode (VP.1): MIDI import as MIDI clips keeps the keys (an absolu
     REQUIRE(back.ok());
     const MidiNotes out = resolveNotes(*back);
     REQUIRE(out.notes.size() == 2);
-    CHECK(out.notes[0].key == 61);
-    CHECK(out.notes[1].key == 64);
-    if (mode == MidiExportMode::Mpe) {
-      auto cp = resolveClipPitches(f.doc(), f.lead, imported->id);
-      REQUIRE(cp.ok());
-      const double want = centsBetween(twelveTetHz(64.0), *cp->notes[1].hz);
-      CHECK(std::fabs(out.notes[1].cents - want) < 0.3);  // 14 bits at ±48 semitones
+    if (mode != MidiExportMode::Mpe) {
+      CHECK(out.notes[0].key == 61);
+      CHECK(out.notes[1].key == 64);
+      continue;
+    }
+    auto cp = resolveClipPitches(f.doc(), f.lead, imported->id);
+    REQUIRE(cp.ok());
+    CHECK(out.notes[0].key == 60);
+    CHECK(out.notes[1].key == 62);
+    for (size_t i = 0; i < 2; ++i) {
+      const double want = centsBetween(twelveTetHz(static_cast<double>(out.notes[i].key)), *cp->notes[i].hz);
+      CHECK(std::fabs(out.notes[i].cents - want) < 0.3);  // 14 bits at ±48 semitones
     }
   }
 }
