@@ -3713,7 +3713,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Options: refuse the file (a load error naming the plugin) vs load it with the plugin moved after the group.
 - Choice: refuse (no compatibility code; no such files exist: no edit can make one).
 
-## Q?-VP.5-a · 2026-11-29 · VP.5 · Pitch out: which key MPE / Tuning send, and tuning-signal follow
+## Q334 · 2026-11-29 · VP.5 · Pitch out: which key MPE / Tuning send, and tuning-signal follow
 - Context: D2 says "a Key note's own key" for every mode; a 31-EDO MIDI clip's keys are 60 + degree (key 91 = one
   octave up), so MPE would bend −19 st and a plugin's key zones / key tracking would see the wrong key; the Hz clip and its
   MIDI copy must also give the same stream. A note following a modulated tuning signal moves per sample in the voice
@@ -3725,7 +3725,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   Tuning modulation is not followed by plugins for now (a held note keeps its note-on Hz plus its curves); following it
   needs the unit's tuning tables on the plugin's unit — a later task if wanted.
 
-## Q?-VP.5-b · 2026-11-29 · VP.5 · Note gain (Gain events) in MPE
+## Q335 · 2026-11-29 · VP.5 · Note gain (Gain events) in MPE
 - Context: D2 says "Gain events → poly pressure / CLAP volume expression"; VP.10b made pressure its own per-note signal,
   which MPE sends as channel pressure, so poly pressure for gain would fight it (and MPE synths read poly pressure as
   pressure).
@@ -3733,7 +3733,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: Tuning mode sends it as the volume expression (VST3 kVolumeTypeID, CLAP VOLUME); MPE and Raw do not send it
   (a note gain curve is inaudible through an MPE plugin). Revisit if a mapping (e.g. CC 7 per member) is wanted.
 
-## Q?-VP.5-c · 2026-11-29 · VP.5 · Freeze / Bounce with live plugin state (revisits Q332)
+## Q336 · 2026-11-29 · VP.5 · Freeze / Bounce with live plugin state (revisits Q332)
 - Context: Q332 left Freeze / Flatten / Bounce on the saved state with instances on their worker.
 - Options: capture at the render's start (Freeze: on the service thread through the main-thread queue; Bounce: in start())
   vs at every edit that queues a freeze job; the freeze key with or without the plugin states.

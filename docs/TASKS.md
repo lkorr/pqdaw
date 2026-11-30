@@ -1027,7 +1027,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **VP.3 Dependencies (VST3 SDK, CLAP), src/plugins layer, scanner child process + cache, test plugins** (plan VP.3; lane B) *(merged; VST3 SDK 3.8.1 + CLAP 1.2.10, both MIT; Q325)*
 - [x] **VP.4 Plugin device in the graph: sixth block kind, External::plugin, params, PDC, state, main-thread pump** (plan VP.4; after VP.3) *(merged 5ef44777; Q328–Q330; gaps → VP.4b)*
 - [x] **VP.4b Plugin device gaps: state captured live for autosave / export (main thread), export instances created on the main thread, plugins refused per voice (instrument groups), sidechain cable routed + tested, instrument-note PDC / offline / sample-rate restart / idle-by-tail tests, missing-plugin red title, + menu insert through views** (after VP.4; before VP.5) *(merged dbc17009; Q332, Q333; Freeze / Flatten / Bounce state → VP.5)*
-- [ ] **VP.5 Pitch out: MPE / per-note tuning / raw keys; Hz and MIDI clips give identical streams** (plan VP.5; after VP.4 + VP.1)
+- [x] **VP.5 Pitch out: MPE / per-note tuning / raw keys; Hz and MIDI clips give identical streams** (plan VP.5; after VP.4 + VP.1) *(merged 0fdc442f; Q334–Q336; Hz and MIDI clips bit-identical streams in all 3 modes)*
 - [ ] **VP.6 Editors: owned window and the editor projected into its circuit node (hidden window, captured, zoomable, input forwarded)** 👁 (plan VP.6; after VP.4)
 - [ ] **VP.7 Browser, library and UX for plugins** 👁 (plan VP.7; after VP.4)
 - [x] **VP.8 Scala export (.scl + .kbm)** (plan VP.8) *(merged dafbea34; Q323)*
