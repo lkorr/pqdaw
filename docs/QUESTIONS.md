@@ -3663,7 +3663,7 @@ fewer than 1 point / 5 ms — a 4 Hz vibrato of ±100 ¢ ~ 1 / 12 ms), turns get
 Choice: (b) — playback equals the live pitch within 1 ¢ everywhere; the event volume stays bounded by the controller's
 message rate (and the 1 ms floor). Capture MIDI (T6.9) still stores only the note-on bend (no curves).
 
-## Q?-VP.4-a · 2026-11-29 · VP.4 · Plugin op: how param ids reach the op; the state key; which params are exposed
+## Q328 · 2026-11-29 · VP.4 · Plugin op: how param ids reach the op; the state key; which params are exposed
 - Context: the `plugin` op needs each exposed param's plugin id (VST3 ParamIDs are full 32-bit, often hashes; a float
   const holds 24 bits exactly). The plan names xxh3 for the state files; the tree has no xxh3. The plan's "exposed" set
   (automated, modulated, mapped, pinned) needs a stored "pinned" list.
@@ -3675,13 +3675,13 @@ message rate (and the 1 ms floor). Capture MIDI (T6.9) still stores only the not
   becomes exposed when anything stores or drives it (an editor edit stores its value, so it stays exposed). VP.7's
   "+ expose" picker writes the param's current value.
 
-## Q?-VP.4-b · 2026-11-29 · VP.4 · Notes into an instrument plugin before pitch out (VP.5)
+## Q329 · 2026-11-29 · VP.4 · Notes into an instrument plugin before pitch out (VP.5)
 - Context: VP.5 adds the pitch-out translator (MPE / tuning / raw). VP.4 needs notes to reach instrument plugins at all.
 - Options: plain on / off at the nearest 12-TET key of the note-on's Hz (no bend, no expression) vs NoteEvent::key.
 - Choice: nearest 12-TET key of the Hz (C3 261.6 Hz → 60; a 31-EDO note plays its nearest key, out of tune). Pitch /
   Gain / Sync events are dropped until VP.5. AllNotesOff / AllSoundOff release every held key.
 
-## Q?-VP.4-c · 2026-11-29 · VP.4 · Plugin state outside a Save
+## Q330 · 2026-11-29 · VP.4 · Plugin state outside a Save
 - Context: state is captured by ProjectLink::savePluginStates on File > Save; autosave writes the document only; an
   offline render (export, freeze) makes its own instances from the document.
 - Options: capture in autosave and copy live state into render links (main-thread saveState per autosave / render) vs
