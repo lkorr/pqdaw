@@ -4924,6 +4924,7 @@ std::vector<doc::PluginRef> demoPluginCatalog() {
     doc::PluginRef s = ref(f, std::string(f) == "clap" ? "org.pqdaw.test.synth" : "5051D41A5E3C4B109A7F2C1100000001",
                            "pq_test_synth", "pqdaw tests", true);
     s.noteTuning = std::string(f) == "clap";
+    s.noteTuningVerified = s.noteTuning;
     s.params = {param(1, "gain", 0.5), param(2, "latency", 0.0, 4096), param(3, "state", 0.0, 0, 4)};
     out.push_back(std::move(s));
     doc::PluginRef x = ref(f, std::string(f) == "clap" ? "org.pqdaw.test.fx" : "5051D41A5E3C4B109A7F2C1100000002", "pq_test_fx",

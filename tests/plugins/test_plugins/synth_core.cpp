@@ -37,6 +37,7 @@ std::atomic<SynthCore*> gLastCore{nullptr};
 std::atomic<HWND> gEditor{nullptr}, gPopup{nullptr};
 std::atomic<uint64_t> gEditorsCreated{0};
 std::atomic<uint32_t> gEditorDraw{0};
+std::atomic<uint32_t> gMode{0};  // VP.13a: pq_test_plugin_set_mode
 std::atomic<uint64_t> gGlFrames{0}, gGlStateErrors{0};
 
 // VP.6c: the OpenGL child of draw modes 4 (rendered every 30 ms) and 5 (on demand: when sized or painted), on its own
@@ -479,6 +480,10 @@ void resizeEditor(void* hwnd, int w, int h) {
 
 }  // namespace pqtest
 
+namespace pqtest {
+uint32_t mode() { return gMode.load(); }
+}  // namespace pqtest
+
 // ---- exports ----------------------------------------------------------------------------------------------------------
 
 extern "C" __declspec(dllexport) uint32_t pq_test_plugin_log(PqTestLogEntry* out, uint32_t max) {
@@ -500,6 +505,7 @@ extern "C" __declspec(dllexport) uint64_t pq_test_plugin_counter() {
 extern "C" __declspec(dllexport) void* pq_test_plugin_editor_hwnd() { return pqtest::gEditor.load(); }
 extern "C" __declspec(dllexport) void pq_test_plugin_set_editor_draw(uint32_t mode) { pqtest::gEditorDraw.store(mode); }
 extern "C" __declspec(dllexport) uint64_t pq_test_plugin_editors_created() { return pqtest::gEditorsCreated.load(); }
+extern "C" __declspec(dllexport) void pq_test_plugin_set_mode(uint32_t mode) { pqtest::gMode.store(mode); }
 extern "C" __declspec(dllexport) uint64_t pq_test_plugin_gl_frames() { return pqtest::gGlFrames.load(); }
 extern "C" __declspec(dllexport) uint64_t pq_test_plugin_gl_state_errors() { return pqtest::gGlStateErrors.load(); }
 extern "C" __declspec(dllexport) uint32_t pq_test_plugin_gl_pattern_rgb(int32_t x, int32_t y, int32_t w, int32_t h) {

@@ -11,7 +11,9 @@
 // modulation, SPEC 53) and the block's ProcessContext (transport, note events). The slot forwards to its ProcessFn —
 // one indirect call per block, never per sample. During a crossfade the unit runs two images in the same block: the
 // first call (ProcessContext::pluginCache) keeps a copy of its output, the second (ProcessContext::pluginTwin) gets
-// that copy instead of processing again (Q?-VP-f): the plugin is never processed twice per block.
+// that copy instead of processing again (Q?-VP-f): the plugin is never processed twice per block. VP.13a (review L7):
+// the slot remembers the block (ProcessContext::sampleTime) it last processed; any later call for that block that is
+// not such a twin — the old unit's fading image of a device moved to another track — passes through (repeated()).
 //
 // Threads: process() on any one audio worker at a time (MT: one instance is one task's; a second concurrent caller —
 // never in a correct graph — gets silence and is counted). suspend() / resume() on the main thread: suspend waits for
@@ -74,6 +76,7 @@ public:
   uint64_t reused() const noexcept { return reused_.load(std::memory_order_relaxed); }     // twin calls served
   uint64_t passed() const noexcept { return passed_.load(std::memory_order_relaxed); }     // passed through
   uint64_t contended() const noexcept { return contended_.load(std::memory_order_relaxed); }
+  uint64_t repeated() const noexcept { return repeated_.load(std::memory_order_relaxed); }  // VP.13a: passed, block done
 
   // Writes the pass-through of `call` (main in → out, or zeros). RT-safe.
   static void passThrough(const PluginCall& call, bool through) noexcept;  // RT-safe
@@ -88,7 +91,8 @@ private:
   std::vector<float> cache_;  // kPluginChannels · maxFrames: the first call's output during a crossfade
   uint32_t cacheFrames_ = 0, cacheOut_ = 0;
   int64_t cacheTime_ = -1;  // the cached block's ProcessContext::sampleTime
-  std::atomic<uint64_t> calls_{0}, reused_{0}, passed_{0}, contended_{0};
+  int64_t doneTime_ = -1;   // VP.13a: the block the plugin last processed (under busy_, as the cache)
+  std::atomic<uint64_t> calls_{0}, reused_{0}, passed_{0}, contended_{0}, repeated_{0};
 };
 
 }  // namespace pq::engine

@@ -157,6 +157,12 @@ TEST_CASE("VP.5 Device view: an instrument plugin's panel carries its pitch-out 
   auto target = panel::makeDocPanelTarget(ui.ctx, id, [] { return nullptr; });
   const panel::BoundInfo& info = target->info(b);
   REQUIRE(info.choices == std::vector<std::string>{"MPE", "Tuning", "Raw", "MTS-ESP"});  // VP.11: MTS-ESP
+  // VP.13a (review L10): Tuning is shown disabled, with why, for a plugin without a tuning expression.
+  REQUIRE(info.unavailable.size() == 4);
+  CHECK(info.unavailable[0].empty());
+  CHECK(info.unavailable[1] == "no tuning expression");
+  CHECK(info.unavailable[2].empty());
+  CHECK(info.unavailable[3].empty());
   CHECK(target->format(b, target->position(b)) == "MPE");
   target->setOnce(b, 1.0, "Panel Menu");  // the last item: MTS-ESP
   d = doc::findDevice(*ui.ctx.doc(), id).device;
@@ -168,4 +174,15 @@ TEST_CASE("VP.5 Device view: an instrument plugin's panel carries its pitch-out 
   CHECK(target->format(b, target->position(b)) == "Raw");
   target->setOnce(b, 1.0 / 3.0, "Panel Menu");  // Tuning: this plugin takes no tuning expression (refused, unchanged)
   CHECK(doc::pluginPitchOut(*doc::findDevice(*ui.ctx.doc(), id).device) == doc::PluginPitchOut::Raw);
+  // VP.13a: a plugin that takes the expression has every item available.
+  doc::PluginRef tuned = synth;
+  tuned.uid = "7051D41A5E3C4B109A7F2C1100000004";
+  tuned.noteTuning = true;
+  auto e2 = doc::ops::addPluginDevice(*st.current(), st.ids(), ui.keys, tuned, true, doc::kAppend);
+  REQUIRE(e2.ok());
+  REQUIRE(st.dispatch(e2->command).ok());
+  auto target2 = panel::makeDocPanelTarget(ui.ctx, e2->devices.at(0), [] { return nullptr; });
+  doc::Binding b2 = b;
+  b2.device = e2->devices.at(0);
+  CHECK(target2->info(b2).unavailable.empty());
 }

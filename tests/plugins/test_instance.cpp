@@ -98,6 +98,7 @@ TEST_CASE("plugins: describe the test synth and fx in both formats") {
     CHECK(s.noteIn == 1);
     CHECK(s.hasEditor);
     CHECK(s.noteExpressionTuning);
+    CHECK(s.noteTuningVerified);  // VP.13a: VST3 kTuningTypeID; the CLAP heard following the expression (review M2)
     CHECK(s.latency == 0);
     CHECK(s.tail == 0);
     bool gain = false, latency = false, state = false;
@@ -118,8 +119,9 @@ TEST_CASE("plugins: describe the test synth and fx in both formats") {
     CHECK(x.mainOut == 2);
     CHECK(x.noteIn == 0);
     CHECK_FALSE(x.hasEditor);
-    // VP.4: the VST3 fx also has a Latency param (2) for the PDC tests; VP.4b a Tail param (3) for the idle tests.
-    REQUIRE(x.params.size() == (f == PluginFormat::Vst3 ? 3u : 1u));
+    // VP.4: the VST3 fx also has a Latency param (2) for the PDC tests; VP.4b a Tail param (3) for the idle tests;
+    // VP.13a a read-only Peak (4) it reports as an output parameter change (the controller-sync test).
+    REQUIRE(x.params.size() == (f == PluginFormat::Vst3 ? 4u : 1u));
     CHECK(x.params[0].id == 1);
   }
 }
@@ -484,4 +486,85 @@ TEST_CASE("plugins: the test synth's editor attaches, resizes, logs input and op
     CHECK_FALSE(p->editorOpen());
     CHECK(editorHwnd() == nullptr);
   }
+}
+
+// VP.13a (review M2): a CLAP note-dialect plugin is Tuning by default only when the scan heard it follow the tuning
+// expression: pq_test_synth in its "ignore tuning" mode still offers the note dialect but is left unverified (MPE).
+TEST_CASE("VP.13a plugins: the scan hears whether a CLAP follows the tuning expression") {
+  const std::string path = pqt::synthPath(PluginFormat::Clap);
+  HMODULE keep = LoadLibraryW(pqt::binaryPath(path).wstring().c_str());  // (the mode lives in the loaded file)
+  REQUIRE(keep != nullptr);
+  auto setMode = pqt::pluginFn<PqTestSetModeFn>(path, "pq_test_plugin_set_mode");
+  REQUIRE(setMode != nullptr);
+  setMode(kPqModeIgnoreTuning);
+  const PluginDescriptor deaf = pqt::describeOne(path);
+  setMode(0);
+  const PluginDescriptor hears = pqt::describeOne(path);
+  FreeLibrary(keep);
+  CHECK(deaf.noteExpressionTuning);  // it still takes CLAP note events
+  CHECK_FALSE(deaf.noteTuningVerified);
+  CHECK(hears.noteTuningVerified);
+}
+
+// VP.13a (review H1): a state blob names its plugin; another plugin's blob is refused before that plugin sees it (the
+// fx's own check never fires), whatever the format; the plugin's own blob still loads.
+TEST_CASE("VP.13a plugins: a state blob is refused by any other plugin") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    const std::string fmt = fmtName(f);
+    CAPTURE(fmt);
+    auto synth = make(pqt::synthPath(f));
+    auto fx = make(pqt::fxPath(f));
+    auto life = pqt::pluginFn<PqTestFxLifeFn>(pqt::fxPath(f), "pq_test_fx_lifecycle");
+    REQUIRE(life != nullptr);
+    PqTestFxLife buf[64];
+    while (life(buf, 64) > 0) {
+    }
+    auto synthState = synth->saveState();
+    auto fxState = fx->saveState();
+    REQUIRE(synthState.ok());
+    REQUIRE(fxState.ok());
+    CHECK(stateIdentity(*synthState) == synth->descriptor().key());
+    CHECK(stateIdentity(*fxState) == fx->descriptor().key());
+    const pq::Status foreign = fx->loadState(*synthState);
+    CHECK_FALSE(foreign.ok());
+    CHECK(foreign.error().message.find("another plugin") != std::string::npos);
+    CHECK(fx->loadState(*fxState).ok());
+    uint32_t loads = 0, foreignSeen = 0;
+    for (uint32_t n; (n = life(buf, 64)) > 0;)
+      for (uint32_t i = 0; i < n; ++i) {
+        loads += buf[i].kind == kPqFxLoadState ? 1u : 0u;
+        foreignSeen += buf[i].kind == kPqFxForeignState ? 1u : 0u;
+      }
+    CHECK(loads == 1);
+    CHECK(foreignSeen == 0);  // the synth's bytes never reached the fx
+    // A blob of the same plugin in the other format is refused as well.
+    auto other = make(pqt::fxPath(f == PluginFormat::Vst3 ? PluginFormat::Clap : PluginFormat::Vst3));
+    CHECK_FALSE(other->loadState(*fxState).ok());
+  }
+}
+
+// VP.13a (review L1): CLAP stop_processing on the audio thread — requestStop makes the next process call stop the
+// plugin (marked as an audio thread) instead of processing; deactivate then has nothing to stop.
+TEST_CASE("VP.13a plugins: a CLAP is stopped by its next process call after requestStop") {
+  auto p = make(pqt::synthPath(PluginFormat::Clap));
+  REQUIRE(p->activate(kRate, kBlock).ok());
+  Stereo out;
+  CHECK(p->process(block(out)) == ProcessStatus::Ok);
+  CHECK(p->processingStarted());
+  p->requestStop();
+  CHECK(p->stopPending());
+  {
+    pq::alloc_trap::ExpectViolations expect;
+    {
+      pq::RtScope rt;
+      CHECK(p->process(block(out)) == ProcessStatus::NotActive);
+    }
+    CHECK(expect.count() == 0);
+  }
+  CHECK_FALSE(p->processingStarted());
+  p->deactivate();
+  REQUIRE(p->activate(kRate, kBlock).ok());
+  CHECK_FALSE(p->stopPending());
+  CHECK(p->process(block(out)) == ProcessStatus::Ok);  // a new activation processes again
+  p->deactivate();
 }

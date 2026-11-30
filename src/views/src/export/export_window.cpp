@@ -77,10 +77,12 @@ std::string summary(const ExportStatus& s) {
     case ExportStatus::State::Running: return {};
     case ExportStatus::State::Cancelled: return "Export cancelled: no files written.";
     case ExportStatus::State::Failed: return "Export failed: " + s.message;
-    case ExportStatus::State::Done:
-      if (s.files.empty()) return "Export done: no files written.";
-      if (s.files.size() == 1) return "Exported " + fileNameOf(s.files[0]) + " to " + folderOf(s.files[0]);
-      return "Exported " + std::to_string(s.files.size()) + " files to " + folderOf(s.files[0]);
+    case ExportStatus::State::Done: {
+      const std::string warning = s.message.empty() ? std::string() : " Â· " + s.message;  // VP.13a
+      if (s.files.empty()) return "Export done: no files written." + warning;
+      if (s.files.size() == 1) return "Exported " + fileNameOf(s.files[0]) + " to " + folderOf(s.files[0]) + warning;
+      return "Exported " + std::to_string(s.files.size()) + " files to " + folderOf(s.files[0]) + warning;
+    }
   }
   return {};
 }

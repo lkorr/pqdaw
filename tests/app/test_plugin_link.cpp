@@ -777,3 +777,155 @@ TEST_CASE("VP.4b plugins: idle by tail - silent input stops the calls at once wi
   CHECK(extra + block >= 12000);
   CHECK(extra <= 12000 + 2 * block);
 }
+
+// ---- VP.13a ---------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// A live link over `d`'s document, following it, its plugin requests dispatched into `d`'s store.
+struct Live {
+  std::unique_ptr<app::ProjectLink> link;
+  ListenerId sub = 0;
+  DocumentStore* store = nullptr;
+  explicit Live(Doc& d) : store(&d.store) {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    auto made = app::ProjectLink::create(c, d.store.current());
+    REQUIRE(made.ok());
+    link = std::move(*made);
+    sub = d.store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+    link->setRecordStore(&d.store);
+  }
+  ~Live() { store->unsubscribe(sub); }
+  void blocks(int n) {
+    const uint32_t frames = link->engine().config().blockFrames;
+    std::vector<float> l(frames), r(frames);
+    for (int k = 0; k < n; ++k) {
+      float* ch[2] = {l.data(), r.data()};
+      RtScope rt;
+      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, frames, int64_t(k) * frames});
+    }
+  }
+};
+
+}  // namespace
+
+// Review M1: a plugin that announces its latency in every activation (as CLAP allows) is restarted once for a restart
+// request and then left alone — before VP.13a every 50 ms pump restarted it again (a dropout each time).
+TEST_CASE("VP.13a plugins: a latency announced in every activate does not restart the plugin at every pump") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    const std::string path = pqt::synthPath(f);
+    KeepLoaded keep(path);
+    auto setMode = pqt::pluginFn<PqTestSetModeFn>(path, "pq_test_plugin_set_mode");
+    REQUIRE(setMode != nullptr);
+    setMode(kPqModeLatencyEveryActivate);
+    {
+      Doc d;
+      const TrackId t = d.midi("Synth");
+      const DeviceId syn = d.plugin(t, refOf(path), true);
+      Live live(d);
+      plugins::HostedPlugin* h = live.link->pluginPool()->find(syn);
+      REQUIRE(h != nullptr);
+      REQUIRE(h->instance() != nullptr);
+      (void)live.link->pumpPlugins();
+      pqt::drainLog(path);
+      h->instance()->requests().raise(plugins::request::kRestart);  // (as CLAP request_restart / VST3 kIoChanged)
+      for (int i = 0; i < 6; ++i) (void)live.link->pumpPlugins();
+      uint32_t activations = 0;
+      for (const PqTestLogEntry& e : pqt::drainLog(path)) activations += e.kind == kPqLogActivate ? 1u : 0u;
+      CHECK(activations == 1);
+    }
+    setMode(0);
+  }
+}
+
+// Review M3: an output value the processor reports (pq_test_fx's Peak, VST3) reaches the edit controller through the
+// pump, and a host-side value (the document's knob, a param point to the processor) does too.
+TEST_CASE("VP.13a plugins: the VST3 controller hears output values and the host's values through the pump") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  d.param(fx, 1, 0.25);
+  Live live(d);
+  plugins::HostedPlugin* h = live.link->pluginPool()->find(fx);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  live.link->flush();
+  live.link->play(0);  // the note: the fx sees signal
+  live.blocks(40);
+  (void)live.link->pumpPlugins();
+  CHECK(h->instance()->getParam(4) > 0.0);  // Peak: only the host tells the controller
+  d.param(fx, 1, 0.75);                     // a knob: a param point to the processor
+  live.link->flush();
+  live.blocks(4);
+  (void)live.link->pumpPlugins();
+  CHECK(h->instance()->getParam(1) == doctest::Approx(0.75));
+}
+
+// Review M4: values that change inside the plugin (its own preset browser) are read back into the document for the
+// exposed params, without an undo step, and no undo brings the old value back.
+TEST_CASE("VP.13a plugins: params changed in the plugin are written into the document outside the history") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(f)));
+    d.param(fx, 1, 0.25);
+    REQUIRE(d.store.dispatch(RenameTrack{t, "Renamed"}).ok());  // a later step to undo
+    Live live(d);
+    plugins::HostedPlugin* h = live.link->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->instance() != nullptr);
+    live.blocks(2);                   // (the document's 0.25 reaches the processor first)
+    h->instance()->setParam(1, 0.9);  // as the plugin's own preset would set it
+    live.blocks(2);
+    const size_t entries = d.store.history().entries().size();
+    h->instance()->requests().raise(plugins::request::kParamsChanged);  // VST3 kParamValuesChanged / CLAP rescan
+    CHECK(live.link->pumpPlugins());
+    const Device* dev = findDevice(*d.store.current(), fx).device;
+    REQUIRE(dev != nullptr);
+    REQUIRE(dev->param(pluginParamName(1)) != nullptr);
+    CHECK(dev->param(pluginParamName(1))->value == doctest::Approx(0.9).epsilon(1e-6));
+    CHECK(d.store.history().entries().size() == entries);  // no undo step
+    REQUIRE(d.store.undo());                               // the rename
+    dev = findDevice(*d.store.current(), fx).device;
+    CHECK(dev->param(pluginParamName(1))->value == doctest::Approx(0.9).epsilon(1e-6));
+  }
+}
+
+// Review M5: a CLAP request_process (or params.request_flush) while the plugin is idle calls it in the next block.
+TEST_CASE("VP.13a plugins: request_process wakes an idle plugin at the next block") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Clap)));
+  Live live(d);
+  plugins::HostedPlugin* h = live.link->pluginPool()->find(fx);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  live.blocks(20);  // stopped: silent in, tail 0 → idle
+  const uint64_t idle = h->idleBlocks();
+  REQUIRE(idle > 0);
+  h->instance()->requests().raise(plugins::request::kProcess);
+  (void)live.link->pumpPlugins();
+  live.blocks(1);
+  CHECK(h->idleBlocks() == idle);  // called in that block
+}
+
+// Review M13: an offline render's pool is pumped between chunks: the CLAP synth's request_callback (from its note-on)
+// reaches on_main_thread during the render (before VP.13a offline pools were never pumped).
+TEST_CASE("VP.13a plugins: an offline render pumps its plugin pool (CLAP on_main_thread)") {
+  const std::string path = pqt::synthPath(PluginFormat::Clap);
+  KeepLoaded keep(path);
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  (void)d.plugin(t, refOf(path), true);
+  pqt::drainLog(path);
+  const auto out = render(d.store.current());
+  CHECK(peak(out) > 0.01f);
+  bool ran = false;
+  for (const PqTestLogEntry& e : pqt::drainLog(path)) ran = ran || e.kind == kPqLogMainThread;
+  CHECK(ran);
+}

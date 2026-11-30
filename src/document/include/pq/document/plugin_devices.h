@@ -10,7 +10,8 @@
 //                modules, no knob curves (its values are normalised 0 … 1); one setting, an instrument's pitch out.
 //   pitch out    VP.5 (pq/plugins/pitch_out.h): setting kPluginPitchOutSetting = 1 MPE | 2 Tuning (only a plugin that
 //                takes a tuning expression: PluginRef::noteTuning) | 3 Raw | 4 MTS-ESP (VP.11: plain keys of the MTS-ESP
-//                table the plugin reads itself; ARCHITECTURE "Plugin hosting" → MTS-ESP); none: Tuning when offered, else MPE.
+//                table the plugin reads itself; ARCHITECTURE "Plugin hosting" → MTS-ESP); none: Tuning when the plugin is
+//                known to follow it (VP.13a, review M2: PluginRef::noteTuningVerified), else MPE.
 //                Saved with the device, shown as a menu on its panel; a change ends the plugin's held notes.
 //   params       every plugin param is addressable as the device param `p<id>` (pluginParamName; VST3 ParamID / clap_id,
 //                stable across versions). Only the EXPOSED ones — with a value in Device::params, an automation lane,

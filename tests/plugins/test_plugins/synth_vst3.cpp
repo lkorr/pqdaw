@@ -78,7 +78,15 @@ public:
     return SingleComponentEffect::setupProcessing(s);
   }
   tresult PLUGIN_API setActive(TBool state) override {
-    if (state) core_.activate(sampleRate_, maxBlock_);
+    if (state) {
+      core_.activate(sampleRate_, maxBlock_);
+      PqTestLogEntry l;
+      l.kind = kPqLogActivate;
+      pqtest::logEvent(l);
+      // VP.13a: announces its (unchanged) latency in every activation (the host must not restart for it).
+      if ((pqtest::mode() & kPqModeLatencyEveryActivate) != 0 && componentHandler)
+        componentHandler->restartComponent(kLatencyChanged);
+    }
     return kResultOk;
   }
   tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }

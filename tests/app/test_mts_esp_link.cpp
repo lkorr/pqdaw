@@ -328,6 +328,7 @@ TEST_CASE("VP.11 MTS-ESP: a plugin on a track in another tuning gets its own cha
     return d;
   };
   const DeviceId synthLead = synth(lead), synthBass = synth(bass);
+  (void)pqt::drainLog(path);  // VP.13a: describing it (refOf) plays a note with a tuning expression (the scan's check)
   Live live(store);
   // Without the master the plugins still get their tables (their key choice) and the line says the master is off.
   CHECK(live.link->mtsTablesPublished() == 2);

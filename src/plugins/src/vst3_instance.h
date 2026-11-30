@@ -36,6 +36,7 @@ public:
   Result<ParamInfo> paramInfo(uint32_t index);
   double getParam(uint32_t id);
   void setParam(uint32_t id, double v);
+  void setControllerParam(uint32_t id, double v);  // VP.13a (review M3): the edit controller only
 
   uint32_t latency();
   uint32_t tail();
@@ -51,6 +52,7 @@ public:
 
   // The scanner's view (buses, tuning support; params / latency / tail through the calls above).
   void describeInto(PluginDescriptor& d);
+  void rescanBuses();  // VP.13a (review L5): deactivated
 
   struct Impl;
 

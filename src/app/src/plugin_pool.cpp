@@ -50,6 +50,7 @@ doc::PluginRef pluginRefOf(const plugins::PluginDescriptor& d) {
   r.latency = d.latency;
   r.tail = d.tail;
   r.noteTuning = d.noteExpressionTuning;
+  r.noteTuningVerified = d.noteTuningVerified;
   for (const plugins::ParamInfo& p : d.params) {
     doc::PluginParamRef q;
     q.id = p.id;
@@ -78,6 +79,7 @@ plugins::PluginDescriptor descriptorOf(const doc::PluginRef& r) {
   d.latency = r.latency;
   d.tail = r.tail;
   d.noteExpressionTuning = r.noteTuning;
+  d.noteTuningVerified = r.noteTuningVerified;
   for (const doc::PluginParamRef& p : r.params) {
     plugins::ParamInfo q;
     q.id = p.id;
@@ -101,26 +103,38 @@ std::string stateKey(std::span<const uint8_t> blob) {
   return hex;
 }
 
-PluginPool::PluginPool(const Config& c) : cfg_(c), slots_(new engine::PluginSlot*[kMaxPluginSlots]()) {}
+PluginPool::PluginPool(const Config& c) : cfg_(c), slots_(new std::atomic<engine::PluginSlot*>[kMaxPluginSlots]()) {}
 
 PluginPool::~PluginPool() {
   onMain([this] {  // VP.4b: an offline render's instances are destroyed on the main thread
+    stopAll([](uint32_t, const Entry&) { return true; });
     for (auto& [id, e] : live_)
       if (e.plugin) {
         if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});  // VP.6: its editor closed first
         e.plugin->shutdown();
       }
-    for (auto& g : graveyard_) g.reset();
+    graveyard_.clear();
     live_.clear();
   });
 }
 
-void PluginPool::seedStates(const PluginStates& states) {
-  for (const auto& [id, blob] : states)
-    if (!blob.empty()) stateCache_[id.value] = blob;
+void PluginPool::stopAll(const std::function<bool(uint32_t, const Entry&)>& which) {  // VP.13a (review L1)
+  std::vector<plugins::HostedPlugin*> batch;
+  for (auto& [id, e] : live_)
+    if (e.plugin && which(id, e)) {
+      e.plugin->requestStop();
+      batch.push_back(e.plugin.get());
+    }
+  if (!batch.empty()) plugins::HostedPlugin::awaitStops(batch);
 }
 
-void PluginPool::setWaker(plugins::HostRequests::Waker w, void* user) noexcept {
+void PluginPool::seedStates(const PluginStates& states) {
+  // VP.13a (review H1): under the plugin the blob names (plugins::stateIdentity), never under the device alone.
+  for (const auto& [id, blob] : states)
+    if (const std::string who = plugins::stateIdentity(blob); !who.empty()) stateCache_[{id.value, who}] = blob;
+}
+
+void PluginPool::setWaker(plugins::HostRequests::Waker w, void* user) {
   waker_ = w;
   wakerUser_ = user;
   for (auto& [id, e] : live_)
@@ -138,12 +152,19 @@ uint32_t PluginPool::takeSlot() {
   return nextSlot_ < kMaxPluginSlots ? nextSlot_++ : doc::kNoPluginSlot;
 }
 
+void PluginPool::buryOld() {  // VP.13a (review L6)
+  const double now = nowSeconds();
+  std::erase_if(graveyard_, [&](const Buried& b) { return now - b.since >= kGraveyardSeconds; });
+}
+
 std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   const plugins::PluginDescriptor desc = descriptorOf(*d.plugin);
+  const std::string who = identity(*d.plugin);
   // The state: a removed instance's (an undo) or a seeded one (an offline render: the live state), else the project's
-  // saved one (VP.4b: else the fallback folder's).
+  // saved one (VP.4b: else the fallback folder's). VP.13a (review H1): the cache is keyed by device AND plugin, so a
+  // hot-swap's (or its undo's) new plugin never gets the old one's state, and each keeps its own across undo / redo.
   std::vector<uint8_t> blob;
-  if (auto it = stateCache_.find(d.id.value); it != stateCache_.end()) {
+  if (auto it = stateCache_.find({d.id.value, who}); it != stateCache_.end()) {
     blob = std::move(it->second);
     stateCache_.erase(it);
   } else if (!d.plugin->state.empty() && (!projectDir_.empty() || !fallbackDir_.empty())) {
@@ -161,6 +182,7 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   }
   // VP.4b: state and values before the first activation, so a latency they set is reported from the start.
   auto prepare = [&](plugins::PluginInstance& inst) {
+    inst.requests().setWaker(waker_, wakerUser_);  // (VP.13a, review L3: before it is active)
     if (!blob.empty())
       if (Status s = inst.loadState(blob); !s.ok())
         std::fprintf(stderr, "pqdaw: plugin '%s': its state did not load: %s\n", desc.name.c_str(), s.error().message.c_str());
@@ -172,12 +194,11 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   if (!h) {
     std::fprintf(stderr, "pqdaw: plugin '%s' (%s) is missing: %s\n", desc.name.c_str(), desc.path.c_str(),
                  h.error().message.c_str());
-    if (!blob.empty()) stateCache_[d.id.value] = std::move(blob);  // kept for when it loads again
+    if (!blob.empty()) stateCache_[{d.id.value, who}] = std::move(blob);  // kept for when it loads again
     return plugins::HostedPlugin::missing(desc, cfg_.maxBlockFrames);
   }
   std::unique_ptr<plugins::HostedPlugin> p = std::move(*h);
   plugins::PluginInstance& inst = *p->instance();
-  inst.requests().setWaker(waker_, wakerUser_);
   p->refreshLatencyAndTail();
   (void)inst.pumpMainThread();  // what loading raised (a latency change) is what refresh just read
   return p;
@@ -187,9 +208,9 @@ void PluginPool::retire(uint32_t device, Entry& e) {
   if (e.plugin) {
     if (beforeShutdown_) beforeShutdown_(doc::DeviceId{device});  // VP.6: its editor closed, its windows gone
     if (plugins::PluginInstance* inst = e.plugin->instance())
-      if (auto st = inst->saveState(); st.ok() && !st->empty()) stateCache_[device] = std::move(*st);
+      if (auto st = inst->saveState(); st.ok() && !st->empty()) stateCache_[{device, e.key}] = std::move(*st);
     e.plugin->shutdown();
-    graveyard_.push_back(std::move(e.plugin));
+    graveyard_.push_back({std::move(e.plugin), nowSeconds()});
   }
   if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, nowSeconds());
 }
@@ -206,9 +227,13 @@ bool PluginPool::syncHere(const doc::Project& p) {
   doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
     if (doc::isPluginDevice(d) && d.plugin) want.emplace(d.id.value, &d);
   });
+  auto goes = [&](uint32_t id, const Entry& e) {
+    const auto w = want.find(id);
+    return w == want.end() || identity(*w->second->plugin) != e.key;
+  };
+  stopAll(goes);  // VP.13a (review L1): their stop_processing on the audio thread, all at once
   for (auto it = live_.begin(); it != live_.end();) {
-    const auto w = want.find(it->first);
-    if (w == want.end() || identity(*w->second->plugin) != it->second.key) {
+    if (goes(it->first, it->second)) {
       retire(it->first, it->second);
       it = live_.erase(it);
       changed = true;
@@ -222,7 +247,7 @@ bool PluginPool::syncHere(const doc::Project& p) {
     e.slot = takeSlot();
     e.key = identity(*d->plugin);
     e.plugin = make(*d);
-    if (e.slot != doc::kNoPluginSlot) slots_[e.slot] = &e.plugin->slot();
+    if (e.slot != doc::kNoPluginSlot) slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
     live_.emplace(id, std::move(e));
     changed = true;
   }
@@ -232,6 +257,7 @@ bool PluginPool::syncHere(const doc::Project& p) {
       const auto ch = mtsChannels_.find(id);  // VP.11
       it->second.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
     }
+  buryOld();
   std::lock_guard lock(mu_);
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> next;
   for (const auto& [id, e] : live_) next[id] = {e.slot, e.plugin->latency()};
@@ -255,11 +281,12 @@ void PluginPool::reset() {
 }
 
 void PluginPool::resetHere() {
+  stopAll([](uint32_t, const Entry&) { return true; });
   for (auto& [id, e] : live_) {
     if (e.plugin) {
       if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});
       e.plugin->shutdown();
-      graveyard_.push_back(std::move(e.plugin));
+      graveyard_.push_back({std::move(e.plugin), nowSeconds()});
     }
     if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, nowSeconds());
   }
@@ -275,6 +302,7 @@ Status PluginPool::restart(double sampleRate, uint32_t maxBlockFrames) {
   cfg_.maxBlockFrames = maxBlockFrames;
   Status all = Ok{};
   onMain([&] {
+    stopAll([](uint32_t, const Entry&) { return true; });
     for (auto& [id, e] : live_)
       if (e.plugin && !e.plugin->isMissing())
         if (Status s = e.plugin->restart(sampleRate, maxBlockFrames, cfg_.offline); !s.ok()) all = s;
@@ -297,31 +325,54 @@ uint32_t PluginPool::latencyOf(doc::DeviceId d) const {
 }
 
 PluginPool::PumpResult PluginPool::pump() {
+  namespace rq = plugins::request;
   PumpResult r;
   for (auto& [id, e] : live_) {
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;
     const uint32_t flags = inst->pumpMainThread();
-    if (flags & plugins::request::kRestart) {
-      (void)e.plugin->restart(cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline);
-      r.relower = true;
+    const uint32_t before = e.plugin->latency();
+    // VP.13a (review M1): at most one restart per instance per pump. kRestart (VST3 kReloadComponent / kIoChanged,
+    // CLAP request_restart / ports rescan) restarts and reads the buses again (review L5). A VST3 kLatencyChanged
+    // restarts only when the latency it reports really differs (the new value takes effect at the restart); a CLAP
+    // latency.changed is legal only while inactive (in activate): the value is just read again. What a restart's own
+    // activation announces is taken by restart() itself, so a plugin announcing its latency in every activate does not
+    // restart forever.
+    const bool latencyMoved = (flags & rq::kLatencyChanged) != 0 && inst->format() == plugins::PluginFormat::Vst3 &&
+                              inst->latency() != before;
+    if ((flags & rq::kRestart) != 0 || latencyMoved) {
+      (void)e.plugin->restart(cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline, (flags & rq::kRestart) != 0);
+      r.relower = r.relower || (flags & rq::kRestart) != 0;
     }
-    if (flags & (plugins::request::kLatencyChanged | plugins::request::kTailChanged)) {
-      const uint32_t before = e.plugin->latency();
-      // VST3: a latency change takes effect at a restart (deactivate → activate); CLAP reports it while inactive.
-      if (flags & plugins::request::kLatencyChanged)
-        (void)e.plugin->restart(cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline);
-      e.plugin->refreshLatencyAndTail();
-      r.relower = r.relower || e.plugin->latency() != before;
+    if ((flags & (rq::kLatencyChanged | rq::kTailChanged)) != 0) e.plugin->refreshLatencyAndTail();
+    r.relower = r.relower || e.plugin->latency() != before;
+    // Review M4: a param list that changed is read again (CLAP rescan INFO); values that changed in the plugin (its own
+    // preset browser, a state load) are re-read by the link into the document.
+    if ((flags & rq::kParamInfoChanged) != 0) e.plugin->rebuildParams();
+    if ((flags & rq::kParamsChanged) != 0) {
+      r.paramsChanged.push_back(doc::DeviceId{id});
+      e.plugin->controllerHeard();  // its own values win over what the host sent before
     }
+    // Review M5: CLAP request_process / params.request_flush while active: the next block calls it even when idle.
+    if ((flags & (rq::kProcess | rq::kParamFlush)) != 0) e.plugin->wake();
     plugins::ParamEdit pe;
-    while (inst->requests().popEdit(pe)) r.edits.push_back(Edit{doc::DeviceId{id}, pe.paramId, pe.value, pe.kind});
+    while (inst->requests().popEdit(pe)) {
+      // Review M3: what the processor reported, told to the VST3 edit controller (its editor shows it).
+      if (pe.kind == plugins::ParamEdit::Kind::Output) inst->setControllerParam(pe.paramId, pe.value);
+      r.edits.push_back(Edit{doc::DeviceId{id}, pe.paramId, pe.value, pe.kind});
+    }
+    (void)e.plugin->syncController();  // review M3: the host's values the processor was given
   }
+  buryOld();
   if (r.relower) {
     std::lock_guard lock(mu_);
     for (auto& [id, e] : live_) lookup_[id] = {e.slot, e.plugin->latency()};
   }
   return r;
+}
+
+void PluginPool::pumpOffline() {  // VP.13a (review M13)
+  onMain([this] { (void)pump(); });
 }
 
 PluginStates PluginPool::captureStates() {

@@ -4,7 +4,9 @@
 // the component, kLatencyChanged). `pq_test_fx_process_count()` counts process calls (of every instance in the file).
 // VP.4b: param 3 "Tail" (VST3 only): frames = round(v · 48000), its reported tail; the lifecycle log
 // (pq_test_fx_lifecycle, tests/plugins/pq_test_plugin_api.h): which thread created, activated (at which rate, offline or
-// not), deactivated and destroyed an instance, and which ran its first process call after each activation.
+// not), deactivated and destroyed an instance, and which ran its first process call after each activation. VP.13a: its
+// state starts with "PQFX" (another plugin's state is refused and logged: kPqFxForeignState); VST3 param 4 "Peak", the
+// output's block peak reported by the processor as an output parameter change.
 
 #include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
@@ -21,6 +23,7 @@
 
 namespace {
 std::atomic<uint64_t> gProcessCount{0};
+constexpr uint32_t kFxStateMagic = 0x58465150;  // "PQFX" (VP.13a)
 
 // The lifecycle log (a test plugin: a lock is fine, also in process — once per activation).
 std::mutex gLifeMu;
@@ -36,6 +39,7 @@ struct FxCore {
   std::atomic<double> latency{0.0};
   std::atomic<double> tail{0.0};
   std::atomic<bool> fresh{false};  // activated, no process call since (the lifecycle log's first-process entry)
+  float peak = 0.0f;               // VP.13a: the last block's output peak (VST3 param 4)
   std::vector<float> ring[2] = {std::vector<float>(kRing, 0.0f), std::vector<float>(kRing, 0.0f)};
   uint32_t pos = 0;
   uint32_t latencyFrames() const { return uint32_t(std::lround(std::clamp(latency.load(), 0.0, 1.0) * 4096.0)); }
@@ -46,6 +50,7 @@ struct FxCore {
     if (fresh.exchange(false)) life(kPqFxFirstProcess);
     const float g = float(2.0 * gain.load());
     const uint32_t lat = latencyFrames();
+    peak = 0.0f;
     for (uint32_t i = 0; i < frames; ++i) {
       const uint32_t w = (pos + i) & (kRing - 1), r = (pos + i + kRing - lat) & (kRing - 1);
       for (uint32_t c = 0; c < 2; ++c) {
@@ -53,6 +58,7 @@ struct FxCore {
         const float s = c < nsc && sc ? sc[c][i] : 0.0f;
         ring[c][w] = x * g + s;
         if (c < nout) out[c][i] = ring[c][r];
+        peak = std::max(peak, std::fabs(ring[c][r]));
       }
     }
     pos = (pos + frames) & (kRing - 1);
@@ -92,6 +98,7 @@ public:
     parameters.addParameter(STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, 1);
     parameters.addParameter(STR16("Latency"), STR16("frames"), 4096, 0.0, ParameterInfo::kCanAutomate, 2);
     parameters.addParameter(STR16("Tail"), STR16("frames"), 0, 0.0, ParameterInfo::kCanAutomate, 3);
+    parameters.addParameter(STR16("Peak"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, 4);  // VP.13a: an output
     return kResultOk;
   }
   uint32 PLUGIN_API getLatencySamples() override { return core_.latencyFrames(); }
@@ -139,16 +146,30 @@ public:
     core_.run(in ? in->channelBuffers32 : nullptr, in ? uint32_t(in->numChannels) : 0,
               sc ? sc->channelBuffers32 : nullptr, sc ? uint32_t(sc->numChannels) : 0, d.outputs[0].channelBuffers32,
               uint32_t(d.outputs[0].numChannels), uint32_t(d.numSamples));
+    // VP.13a: the peak as an output parameter change (when it moved): the controller learns it only from the host.
+    const ParamValue pk = std::min(1.0, double(core_.peak));
+    if (IParameterChanges* oc = d.outputParameterChanges; oc != nullptr && pk != reportedPeak_) {
+      int32 qi = 0, pi = 0;
+      if (IParamValueQueue* q = oc->addParameterData(4, qi)) q->addPoint(0, pk, pi);
+      reportedPeak_ = pk;
+    }
     return kResultOk;
   }
   tresult PLUGIN_API getState(IBStream* s) override {
     IBStreamer w(s, kLittleEndian);
+    w.writeInt32u(kFxStateMagic);
     w.writeDouble(core_.gain.load());
     w.writeDouble(core_.latency.load());
     return kResultOk;
   }
   tresult PLUGIN_API setState(IBStream* s) override {
     IBStreamer r(s, kLittleEndian);
+    uint32 magic = 0;
+    if (!r.readInt32u(magic) || magic != kFxStateMagic) {  // VP.13a: another plugin's state
+      life(kPqFxForeignState);
+      return kResultFalse;
+    }
+    life(kPqFxLoadState);
     double g = 0;
     if (!r.readDouble(g)) return kResultFalse;
     core_.gain.store(g);
@@ -164,6 +185,7 @@ public:
 private:
   FxCore core_;
   ProcessSetup setup_{};
+  ParamValue reportedPeak_ = -1.0;
 };
 }  // namespace
 
@@ -244,9 +266,16 @@ const clap_plugin_params_t kParams{
 const clap_plugin_state_t kState{
     [](const clap_plugin_t* p, const clap_ostream_t* os) -> bool {
       const double g = self(p)->core.gain.load();
-      return os->write(os, &g, sizeof g) == int64_t(sizeof g);
+      return os->write(os, &kFxStateMagic, sizeof kFxStateMagic) == int64_t(sizeof kFxStateMagic) &&
+             os->write(os, &g, sizeof g) == int64_t(sizeof g);
     },
     [](const clap_plugin_t* p, const clap_istream_t* is) -> bool {
+      uint32_t magic = 0;
+      if (is->read(is, &magic, sizeof magic) != int64_t(sizeof magic) || magic != kFxStateMagic) {  // VP.13a
+        life(kPqFxForeignState);
+        return false;
+      }
+      life(kPqFxLoadState);
       double g = 0;
       if (is->read(is, &g, sizeof g) != int64_t(sizeof g)) return false;
       self(p)->core.gain.store(g);

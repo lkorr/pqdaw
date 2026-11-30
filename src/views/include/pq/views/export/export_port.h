@@ -64,7 +64,7 @@ struct ExportStatus {
   State state = State::Idle;
   float progress = 0.0f;           // 0 … 1 while Running
   std::vector<std::string> files;  // Done: the files written (UTF-8 paths)
-  std::string message;             // Failed: why
+  std::string message;             // Failed: why; Done: a warning, or "" (VP.13a)
   bool operator==(const ExportStatus&) const = default;
 };
 

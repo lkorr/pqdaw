@@ -185,6 +185,7 @@
 // (doc::ops::captureClip, to the attached ViewContext's store or setRecordStore's) and marks the notes captured.
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -792,6 +793,9 @@ public:
   // whether it fell back to 0 for want of a free channel; the tables the last image published.
   uint8_t mtsChannelOf(doc::DeviceId d) const;
   uint32_t mtsTablesPublished() const noexcept { return mtsTableCount_; }
+  // VP.13a (review M13): an offline render of this link played MtsEsp plugins while its MTS-ESP tables moved: those
+  // plugins heard the live master's (system-wide) table, not the render's. Export Audio says so.
+  bool mtsTuningMoved() const noexcept { return mtsMoved_; }
   uint64_t mtsPublishes() const noexcept { return mtsPublishes_; }
   // What the device's line says about plugin `d` in MtsEsp mode ("" nothing).
   std::string mtsProblem(doc::DeviceId d);
@@ -1052,6 +1056,17 @@ private:
   bool mtsHasImage_ = false;
   std::map<uint32_t, std::pair<uint8_t, bool>> mtsDevices_;  // MtsEsp plugin device → (channel, fell back)
   uint32_t mtsTableCount_ = 0;
+  bool mtsMoved_ = false;  // VP.13a: mtsTuningMoved
+  // VP.13a (review M13): renderOffline / settleOffline pump an offline link's plugin pool between chunks.
+  struct OfflinePump {
+    explicit OfflinePump(ProjectLink& l);
+    ~OfflinePump();
+    OfflinePump(const OfflinePump&) = delete;
+    OfflinePump& operator=(const OfflinePump&) = delete;
+    ProjectLink& link;
+    bool set = false;
+  };
+  int64_t offlinePumped_ = std::numeric_limits<int64_t>::min() / 2;  // the engine frame of the last offline pump
   uint64_t mtsPublishes_ = 0;
   const MtsCacheEntry* mtsEntry(const doc::Project& p, const doc::Track* t, const doc::Snapshot& snap);
   std::array<std::string, engine::kLivePorts> livePortNames_;

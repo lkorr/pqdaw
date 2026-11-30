@@ -274,7 +274,17 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
       return Error{ErrorCode::InvalidArgument, "a module cannot replace a device (drop it into the track instead)", {}};
     const doc::Device* cur = doc::findDevice(*ctx.doc(), target).device;
     if (cur == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
-    with = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch);
+    if (doc::isPluginDevicePatch(patch)) {  // VP.13a (review L9): a scanned plugin — its description, its default preset
+      std::optional<doc::PluginRef> ref = catalogPlugin(ctx, patch);
+      if (!ref) return Error{ErrorCode::NotFound, "the plugin '" + std::string(patch) + "' is not in the plugin scan", {}};
+      if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathOf(def)))
+        if (auto f = presetOfFile(def); f && f->device && f->device->patch == patch && f->blocks.devices.size() <= 1) {
+          with = std::move(f->device);
+          pluginState = std::move(f->pluginState);
+        }
+      if (!with) with = std::make_shared<const doc::Device>(doc::makePluginDevice(std::move(*ref), cur->kind == doc::DeviceKind::Instrument));
+    }
+    if (!with) with = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch);
     if (!with && patch.starts_with(doc::kMetaDevicePrefix)) {  // TMM.10: a fresh meta device: the type's default state
       const meta::Type* t = meta::findType(patch.substr(doc::kMetaDevicePrefix.size()));
       if (t == nullptr) return Error{ErrorCode::NotFound, "unknown meta module '" + std::string(patch) + "'", {}};

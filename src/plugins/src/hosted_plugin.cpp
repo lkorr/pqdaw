@@ -1,13 +1,20 @@
 #include "pq/plugins/hosted_plugin.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <thread>
 
 #include "pq/engine/note_events.h"
 #include "pq/engine/program_image.h"
 
 namespace pq::plugins {
+
+namespace {
+constexpr uint32_t kNoId = 0xFFFFFFFFu;
+}
 
 Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescriptor& d, double sampleRate,
                                                            uint32_t maxBlockFrames, bool offline,
@@ -16,12 +23,19 @@ Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescripto
   if (!inst) return std::move(inst).error();
   std::unique_ptr<HostedPlugin> h(new HostedPlugin());
   h->desc_ = d;
+  h->offline_ = offline;
   h->inst_ = std::move(*inst);
   if (prepare) prepare(*h->inst_);  // VP.4b: state and values before the first activation
   if (Status s = h->inst_->activate(sampleRate, maxBlockFrames, offline); !s.ok()) return s.error();
   h->slot_ = std::make_unique<engine::PluginSlot>(maxBlockFrames, &HostedPlugin::processFn, h.get(),
                                                   d.category == PluginCategory::Effect);
-  h->pitchMode_.store(d.noteExpressionTuning ? PitchOutMode::Tuning : PitchOutMode::Mpe, std::memory_order_relaxed);
+  // VP.13a (review M2): Tuning only when the plugin is known to follow the tuning expression.
+  h->pitchMode_.store(d.noteTuningVerified ? PitchOutMode::Tuning : PitchOutMode::Mpe, std::memory_order_relaxed);
+  if (d.format == PluginFormat::Vst3) {  // review M3: what the processor is given, for the edit controller
+    h->sent_ = std::make_unique<Sent[]>(kSent);
+    h->heard_ = std::make_unique<float[]>(kSent);
+    std::fill_n(h->heard_.get(), kSent, std::numeric_limits<float>::quiet_NaN());
+  }
   h->refreshLatencyAndTail();
   return h;
 }
@@ -36,20 +50,68 @@ std::unique_ptr<HostedPlugin> HostedPlugin::missing(const PluginDescriptor& d, u
 }
 
 HostedPlugin::~HostedPlugin() {
+  if (inst_) awaitStop();
   if (slot_) slot_->suspend();
   inst_.reset();  // deactivates, closes its editor, unloads
 }
 
+void HostedPlugin::requestStop() noexcept {
+  if (inst_ && !offline_ && inst_->active() && inst_->processingStarted()) inst_->requestStop();
+}
+
+void HostedPlugin::awaitStops(std::span<HostedPlugin* const> plugins) {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  auto quietSince = start;
+  auto runs = [&] {
+    uint64_t n = 0;
+    for (const HostedPlugin* p : plugins) n += p->runs_.load(std::memory_order_relaxed);
+    return n;
+  };
+  uint64_t seen = runs();
+  for (;;) {
+    bool waiting = false;
+    for (const HostedPlugin* p : plugins)
+      waiting = waiting || (p->inst_ && p->inst_->stopPending() && p->inst_->processingStarted());
+    if (!waiting) return;
+    const auto now = Clock::now();
+    // No call for ~12 ms (more than a 512-frame block at 44.1 kHz): the audio is not running them; deactivate stops
+    // them on this thread instead. A hard limit besides.
+    if (now - quietSince > std::chrono::milliseconds(12) || now - start > std::chrono::milliseconds(100)) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (const uint64_t n = runs(); n != seen) {
+      seen = n;
+      quietSince = Clock::now();
+    }
+  }
+}
+
+void HostedPlugin::awaitStop() {
+  requestStop();
+  HostedPlugin* self = this;
+  awaitStops({&self, 1});
+}
+
 void HostedPlugin::shutdown() {
+  if (inst_) awaitStop();
   slot_->suspend();
   inst_.reset();
 }
 
-Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool offline) {
+Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool offline, bool rescan) {
   if (!inst_) return Ok{};
+  awaitStop();
   slot_->suspend();
   inst_->deactivate();
+  if (rescan) {  // VP.13a (review L5): the buses as the plugin has them now (run() reads desc_ while not suspended)
+    inst_->rescanBuses();
+    inst_->describeInto(desc_);
+  }
+  offline_ = offline;
   Status s = inst_->activate(sampleRate, maxBlockFrames, offline);
+  // VP.13a (review M1): what the activation announced is read just below (refresh); left raised, the pump would
+  // restart again — forever for a plugin that announces its latency in every activate.
+  (void)inst_->requests().takeFlags(request::kLatencyChanged | request::kTailChanged);
   // The audio thread's note table and idle state describe the old activation.
   pitch_.reset();
   quietFrames_ = 0;
@@ -59,10 +121,66 @@ Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool of
   return s;
 }
 
+Status HostedPlugin::loadState(std::span<const uint8_t> blob) {
+  if (!inst_) return Error{ErrorCode::NotFound, "the plugin is not loaded"};
+  slot_->suspend();
+  Status s = inst_->loadState(blob);
+  quietFrames_ = 0;  // (the state may make it sound)
+  sleeping_ = false;
+  slot_->resume();
+  return s;
+}
+
+void HostedPlugin::rebuildParams() {
+  if (!inst_) return;
+  slot_->suspend();
+  inst_->rebuildParams();
+  slot_->resume();
+}
+
 void HostedPlugin::refreshLatencyAndTail() {
   if (!inst_ || !inst_->active()) return;
   latency_.store(inst_->latency(), std::memory_order_relaxed);
   tail_.store(inst_->tail(), std::memory_order_relaxed);
+}
+
+uint32_t HostedPlugin::syncController() {
+  if (!inst_ || !sent_) return 0;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < kSent; ++i) {
+    const uint32_t id = sent_[i].id.load(std::memory_order_acquire);
+    if (id == kNoId) continue;
+    const float v = sent_[i].value.load(std::memory_order_relaxed);
+    if (v == heard_[i]) continue;
+    heard_[i] = v;
+    inst_->setControllerParam(id, v);
+    ++n;
+  }
+  return n;
+}
+
+void HostedPlugin::controllerHeard() {
+  if (!sent_) return;
+  for (uint32_t i = 0; i < kSent; ++i)
+    if (sent_[i].id.load(std::memory_order_acquire) != kNoId) heard_[i] = sent_[i].value.load(std::memory_order_relaxed);
+}
+
+void HostedPlugin::delivered(uint32_t id, float value) noexcept {  // RT-safe
+  // Open addressing, linear probe; an id keeps its entry (the audio thread is the one writer of ids).
+  uint32_t h = (id * 2654435761u) >> 24;  // 8 bits: kSent = 256
+  for (uint32_t probe = 0; probe < kSent; ++probe, h = (h + 1) & (kSent - 1)) {
+    Sent& s = sent_[h];
+    const uint32_t cur = s.id.load(std::memory_order_relaxed);
+    if (cur == id) {
+      s.value.store(value, std::memory_order_relaxed);
+      return;
+    }
+    if (cur == kNoId) {
+      s.value.store(value, std::memory_order_relaxed);
+      s.id.store(id, std::memory_order_release);  // the value first: the reader loads the id with acquire
+      return;
+    }
+  }
 }
 
 bool HostedPlugin::processFn(void* user, const engine::PluginCall& c) noexcept {  // RT-safe
@@ -70,7 +188,12 @@ bool HostedPlugin::processFn(void* user, const engine::PluginCall& c) noexcept {
 }
 
 bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
+  runs_.fetch_add(1, std::memory_order_relaxed);
   if (!inst_ || !inst_->active()) return false;
+  if (inst_->stopPending()) {  // VP.13a (review L1): stop_processing here, on the audio thread
+    inst_->stopOnAudioThread();
+    return false;
+  }
   uint32_t n = 0;
   for (uint32_t k = 0; k < c.numParams && n < kMaxEventsPerBlock; ++k) {
     PluginEvent& e = events_[n++];
@@ -79,6 +202,7 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     e.kind = PluginEvent::Kind::Param;
     e.paramId = c.params[k].id;
     e.value = c.params[k].value;
+    if (sent_) delivered(c.params[k].id, c.params[k].value);  // review M3
   }
   // Notes (VP.5): the pitch-out translator (pitch_out.h).
   if (desc_.noteIn > 0) {
@@ -87,9 +211,11 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     n = pitch_.run(mode, c.ctx != nullptr ? c.ctx->events : nullptr, c.frames, events_, n, kMaxEventsPerBlock);
     if (mode == PitchOutMode::MtsEsp) offTable_.store(pitch_.offTable(), std::memory_order_relaxed);
   }
-  // Idle by tail (header comment).
+  // Idle by tail (header comment). VP.13a (review M5): a wake request calls it this block.
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
-  const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && tail != kInfiniteTail && !inst_->hasPendingParams();
+  const bool woken = wake_.load(std::memory_order_relaxed) && wake_.exchange(false, std::memory_order_acq_rel);
+  const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && tail != kInfiniteTail && !inst_->hasPendingParams() &&
+                       !woken;
   if (!quietIn) {
     quietFrames_ = 0;
     sleeping_ = false;
@@ -122,12 +248,14 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
   if (st == ProcessStatus::Error || st == ProcessStatus::NotActive) return false;
   if (quietIn) {
     bool outSilent = true;
-    for (uint32_t ch = 0; ch < c.numOut && outSilent; ++ch)
+    for (uint32_t ch = 0; ch < c.numOut && outSilent; ++ch) {
+      if (c.out[ch] == nullptr) continue;  // VP.13a (review L8): as the idle path above
       for (uint32_t f = 0; f < c.frames; ++f)
         if (c.out[ch][f] != 0.0f) {
           outSilent = false;
           break;
         }
+    }
     quietFrames_ = outSilent ? quietFrames_ + c.frames : 0;
     sleeping_ = outSilent && st == ProcessStatus::Sleep;
   }

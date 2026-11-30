@@ -724,8 +724,10 @@ void ProjectLink::attach(views::ViewContext& ctx) {
       },
       [this](doc::DeviceId d, std::vector<uint8_t> blob) {
         if (!plugins_) return;
+        // VP.13a: the blob names its plugin (review H1: another plugin's is refused before that plugin sees it); it
+        // loads with the slot suspended (review L2: not beside a process call).
         if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->instance() != nullptr) {
-          if (Status s = h->instance()->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
+          if (Status s = h->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
           return;
         }
         plugins_->seedStates(PluginStates{{d, std::move(blob)}});
@@ -823,11 +825,28 @@ bool ProjectLink::pumpPlugins() {  // UI thread
   }
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;
+  // VP.13a (review M4): values that changed inside the plugin (its own preset browser, a state it loaded) are read
+  // again for the exposed params and written into the document without an undo step (amendPluginValues), so the panel
+  // shows them and a reload does not put the old values over the plugin's restored state.
+  for (const doc::DeviceId id : r.paramsChanged) {
+    const doc::Device* d = doc::findDevice(*store->current(), id).device;
+    plugins::HostedPlugin* h = plugins_->find(id);
+    if (d == nullptr || !d->plugin || h == nullptr || h->instance() == nullptr) continue;
+    std::vector<doc::DeviceValue> now;
+    for (const doc::DeviceValue& v : d->params)
+      if (const auto pid = doc::pluginParamId(v.name)) {
+        const double x = std::clamp(h->instance()->getParam(*pid), 0.0, 1.0);
+        if (x != v.value) now.push_back(doc::DeviceValue{v.name, x});
+      }
+    if (now.empty()) continue;
+    store->amendPluginValues(id, d->patch, now);
+    changed = true;
+  }
   for (const PluginPool::Edit& e : r.edits) {
     switch (e.kind) {
       case plugins::ParamEdit::Kind::Begin: ++pluginGesture_; break;  // one undo step per gesture (Q?-VP-e)
       case plugins::ParamEdit::Kind::End: ++pluginGesture_; break;
-      case plugins::ParamEdit::Kind::Output: break;  // the processor's own value: not the user's edit
+      case plugins::ParamEdit::Kind::Output: break;  // the processor's own value (the pool told the controller)
       case plugins::ParamEdit::Kind::Value: {
         const doc::Device* d = doc::findDevice(*store->current(), e.device).device;
         if (d == nullptr || !d->plugin || d->plugin->param(e.param) == nullptr) break;

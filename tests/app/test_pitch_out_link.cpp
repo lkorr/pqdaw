@@ -303,6 +303,7 @@ TEST_CASE("VP.5 pitch out: the device setting (default Tuning when offered, save
   REQUIRE(d != nullptr);
   REQUIRE(d->plugin != nullptr);
   CHECK(d->plugin->noteTuning);
+  CHECK(d->plugin->noteTuningVerified);  // VP.13a (review M2): the scan heard the CLAP synth follow the expression
   CHECK(pluginPitchOut(*d) == PluginPitchOut::Tuning);
   s.mode(PluginPitchOut::Raw);
   d = findDevice(*s.store.current(), s.synth).device;
@@ -333,6 +334,16 @@ TEST_CASE("VP.5 pitch out: the device setting (default Tuning when offered, save
   (void)pool.sync(*s.store.current());
   REQUIRE(pool.find(p2) != nullptr);
   CHECK(pool.find(p2)->pitchOutMode() == plugins::PitchOutMode::Raw);
+  // VP.13a (review M2): a note-dialect plugin the scan did not hear follow the expression: MPE by default, Tuning
+  // still selectable by hand.
+  PluginRef unheard = *d->plugin;
+  unheard.noteTuningVerified = false;
+  auto e3 = ops::addPluginDevice(*s.store.current(), s.store.ids(), s.t, unheard, true, kAppend);
+  REQUIRE(e3.ok());
+  test_blocks::dispatchEdit(s.store, e3);
+  const DeviceId p3 = e3->devices.at(0);
+  CHECK(pluginPitchOut(*findDevice(*s.store.current(), p3).device) == PluginPitchOut::Mpe);
+  CHECK(s.store.dispatch(SetDeviceSetting{p3, std::string(kPluginPitchOutSetting), 2.0}).ok());
 }
 
 TEST_CASE("VP.5 (VP.4b leftover): Bounce renders the plugin's live state, its instances made on the main thread") {

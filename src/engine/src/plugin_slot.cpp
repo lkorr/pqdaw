@@ -26,18 +26,28 @@ void PluginSlot::passThrough(const PluginCall& c, bool through) noexcept {  // R
 void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
   const uint32_t frames = std::min(c.frames, maxFrames_);
   const uint32_t nOut = std::min(c.numOut, kPluginChannels);
-  // A second caller in the same block of a crossfade: the first call's output.
-  if (c.ctx != nullptr && c.ctx->pluginTwin && cacheFrames_ == frames && cacheTime_ == c.ctx->sampleTime) {
-    for (uint32_t ch = 0; ch < nOut; ++ch)
-      if (c.out[ch] != nullptr)
-        std::memcpy(c.out[ch], cache_.data() + static_cast<size_t>(ch) * maxFrames_, sizeof(float) * frames);
-    reused_.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  if (busy_.exchange(true, std::memory_order_seq_cst)) {  // never in a correct task graph (one unit, one task)
+  // Everything below under busy_ (VP.13a, review L7: the cache fields are read by whichever task calls, also another
+  // unit's during a moved device's fade).
+  if (busy_.exchange(true, std::memory_order_seq_cst)) {  // two tasks at once: a moved device's fade (review L7)
     PluginCall z = c;
     passThrough(z, false);
     contended_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  // This block was processed already (the plugin runs at most once per block): a crossfade's second image in the same
+  // unit gets the first call's output (pluginTwin); any other second caller — the old unit's fading image of a device
+  // moved to another track (review L7) — passes through.
+  if (c.ctx != nullptr && doneTime_ == c.ctx->sampleTime) {
+    if (c.ctx->pluginTwin && cacheFrames_ == frames && cacheTime_ == c.ctx->sampleTime) {
+      for (uint32_t ch = 0; ch < nOut; ++ch)
+        if (c.out[ch] != nullptr)
+          std::memcpy(c.out[ch], cache_.data() + static_cast<size_t>(ch) * maxFrames_, sizeof(float) * frames);
+      reused_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      passThrough(c, passThrough_.load(std::memory_order_relaxed));
+      repeated_.fetch_add(1, std::memory_order_relaxed);
+    }
+    busy_.store(false, std::memory_order_seq_cst);
     return;
   }
   bool ok = false;
@@ -45,6 +55,7 @@ void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
     ok = fn_(user_, c);
     if (ok) calls_.fetch_add(1, std::memory_order_relaxed);
   }
+  if (ok && c.ctx != nullptr) doneTime_ = c.ctx->sampleTime;
   if (!ok) {
     passThrough(c, passThrough_.load(std::memory_order_relaxed));
     passed_.fetch_add(1, std::memory_order_relaxed);

@@ -64,7 +64,9 @@ public:
   // VP.4b: a setParam value waits for the next block (the audio thread that calls process). RT-safe.
   bool hasPendingParams() const noexcept;  // RT-safe
 
-  // State: the component + controller state (VST3) / state.save (CLAP) as one blob. Main thread.
+  // State: the component + controller state (VST3) / state.save (CLAP) as one blob that names its plugin
+  // (stateIdentity; VP.13a, review H1): loadState refuses another plugin's blob before the plugin sees a byte of it.
+  // Main thread.
   Result<std::vector<uint8_t>> saveState();
   Status loadState(std::span<const uint8_t> blob);
 
@@ -74,6 +76,12 @@ public:
   Result<ParamInfo> paramInfo(uint32_t index);
   double getParam(uint32_t id);
   void setParam(uint32_t id, double normalised);
+  // VP.13a (review M3): a value the processor already has (a param point it was given, an output value it reported)
+  // told to the VST3 edit controller only, so its editor shows it (CLAP: nothing, one object). Main thread.
+  void setControllerParam(uint32_t id, double normalised);
+  // VP.13a (review M4): CLAP params.rescan(INFO / ALL): the id → cookie / range table read again. Main thread, with
+  // no process() call running (the caller suspends the slot). VST3: nothing.
+  void rebuildParams();
 
   // Latency and tail as the plugin reports them now (main thread; latency is valid while active).
   uint32_t latency();
@@ -102,6 +110,17 @@ public:
   // The scanner: buses, note ports and note-expression tuning support into `d` (params, editor, latency and tail
   // come from the calls above).
   void describeInto(PluginDescriptor& d);
+  // VP.13a (review L5): the buses / ports read again from the plugin (VST3 kReloadComponent / kIoChanged, CLAP
+  // audio-ports / note-ports rescan, request_restart). Main thread, deactivated.
+  void rescanBuses();
+
+  // VP.13a (review L1, CLAP): stop_processing belongs on the audio thread. requestStop() asks the next process() to
+  // stop instead of processing (stopPending until it did); deactivate() still stops from the main thread when no
+  // audio call came (the device closed, an offline render). RT-safe but requestStop (main thread).
+  void requestStop() noexcept;
+  bool stopPending() const noexcept;      // RT-safe
+  bool processingStarted() const noexcept;  // RT-safe: start_processing ran and stop_processing did not since
+  void stopOnAudioThread() noexcept;      // RT-safe: honours a requestStop now (process() does it itself)
 
 private:
   PluginInstance() = default;
@@ -123,6 +142,9 @@ public:
   AudioThreadScope(const AudioThreadScope&) = delete;
   AudioThreadScope& operator=(const AudioThreadScope&) = delete;
 };
+
+// VP.13a (review H1): the "<format>:<uid>" a state blob of PluginInstance::saveState names ("" when it is not one).
+std::string stateIdentity(std::span<const uint8_t> blob);
 
 // The VST3 class id of a descriptor's uid (32 hex digits) and back. Exposed for tests and the scanner.
 bool parseVst3Uid(const std::string& hex, uint8_t out[16]) noexcept;

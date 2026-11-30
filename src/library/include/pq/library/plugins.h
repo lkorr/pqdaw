@@ -6,8 +6,9 @@
 //
 //   items     one per plugin: a plugin found in both formats (same vendor, name and kind, case-folded) is ONE item with
 //             both refs; sorted instruments first, then by vendor, then by name (case-folded).
-//   format    an item's default format: CLAP when its CLAP version takes a per-note tuning expression (PluginRef::
-//             noteTuning: pitch out Tuning, exact per-note pitch), else VST3 (the more widely tested hosting path);
+//   format    an item's default format: CLAP when its CLAP version follows a per-note tuning expression (PluginRef::
+//             noteTuningVerified, VP.13a: pitch out Tuning, exact per-note pitch), else VST3 (the more widely tested
+//             hosting path);
 //             the browser's context menu offers the other one.
 //   search    a fuzzy subsequence score (search.h fuzzyScore) of the query against the name, else (lower) the vendor;
 //             best first, ties in list order.

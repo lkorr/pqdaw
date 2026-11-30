@@ -1004,7 +1004,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11, VP.13a; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.6b, what real plugins need of the host: plugin code runs only on a thread that is an
@@ -1018,7 +1018,14 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   plugin) behind one `engine::PluginSlot`, its ProcessFn translating the op's call — the bus buffers as they are (planar,
   in place), the changed params as Param events at offset 0, the block's note events through its PitchOut ("Pitch out"
   below), the transport. `activate(…, offline)`: VST3 kOffline / CLAP render
-  offline for an offline render's link (`LinkConfig::offlinePlugins`, `makeOfflineLink`).
+  offline for an offline render's link (`LinkConfig::offlinePlugins`, `makeOfflineLink`). VP.13a: a CLAP's
+  stop_processing runs on the audio thread — `HostedPlugin::restart` / `shutdown` (and the pool, a whole batch at once)
+  `requestStop`, the next block's call stops the plugin instead of processing, `awaitStops` waits for it (at once when
+  no call came for ~12 ms: the device is closed; an offline pool skips it) and `deactivate` stops it on the main thread
+  only then. The waker is one immutable record behind an atomic pointer (set before activation), the drop counters
+  atomics. A VST3 edit controller hears what the processor was given: `run` keeps the delivered param values in a fixed
+  open-addressed table (≤ 256 ids, VST3 only), `syncController` (each pump) calls `setParamNormalized` for the changed
+  ones, and output values the processor reports go to it too (`PluginInstance::setControllerParam`).
 - **Block** (`pq/document/plugin_devices.h`): `Device::patch` "plugin:<format>:<uid>" + `Device::plugin` (model.h
   `PluginRef`: format, uid, names, path, bus counts, latency / tail as scanned, every param's id / name / default / steps
   / flags, `state`). The project lowers and shows the device without the plugin installed. Params `p<id>` (VST3 ParamID /
@@ -1044,10 +1051,13 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Instances** (`pq/app/plugin_pool.h`): the link's `PluginPool` owns them by DeviceId, created on the main thread by
   `sync` (init, every structural change; a Reset drops all), never by a compile: they survive recompiles, topology swaps
   and hot swaps. `LowerOptions::pluginSlotOf / pluginLatencyOf` (the live instance's latency) name them in the lowering.
-  A removed device's instance is shut down at once (its state kept for an undo), its slot object kept until the pool
-  goes (an image may still fade), its index reused only 10 s later. A missing plugin is a pass-through effect / a
+  A removed device's instance is shut down at once (its state kept for an undo), its slot object kept 30 s
+  (`kGraveyardSeconds`, VP.13a: an image may still fade), its index reused only 10 s later; the slot table is atomics
+  (the compile worker reads it). A missing plugin is a pass-through effect / a
   silent instrument (`missing()`); loading never fails on it. Crossfades: `ProcessContext::pluginCache` on the new
   image, `pluginTwin` on the old one (ProjectProgram, ProgramHost): the second call copies the first's output (Q?-VP-f).
+  VP.13a: the slot remembers the block it processed (`sampleTime`, under its busy flag with the cache); any other call
+  for that block — the old unit's fading image of a device moved to another track — passes through (`repeated()`).
   VP.4b: an offline render's pool (`PluginPool::Config::mainThread`, from `LinkConfig::pluginMainThread` /
   makeOfflineLink's `OfflinePlugins`) runs sync / reset / restart / its destruction — every create, activate, state and
   destroy call — through `app::MainThreadCalls` (`pq/app/main_thread_calls.h`: the worker queues and waits, the waker
@@ -1058,15 +1068,24 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   destructors) drain the queue. Flatten copies the freeze render.
 - **Notes**: an active instrument plugin on a MIDI track makes the track an Instrument with an event slot whose unit
   runs no voices (`CompiledUnit::eventSlotted`, a plain unit with events: `ProcessContext::events` = its block's events).
-- **Latency**: a runtime change (VST3 kLatencyChanged, CLAP latency.changed) → `PluginPool::pump` restarts the instance
-  and reports it → `ProjectLink::pumpPlugins` compiles again (the atom's const, a new PDC plan; a glitch accepted).
+- **Latency**: a runtime change → `PluginPool::pump` → `ProjectLink::pumpPlugins` compiles again (the atom's const, a new
+  PDC plan; a glitch accepted). VP.13a (review M1): a VST3 kLatencyChanged restarts the instance only when the latency it
+  reports differs (the new value applies at the restart); a CLAP latency.changed is legal only while inactive, so it is
+  just read again; at most one restart per instance per pump; what a restart's own activation raises (latency / tail) is
+  taken by `HostedPlugin::restart`, so a plugin announcing its latency in every activate is not restarted forever.
 - **Idle**: `HostedPlugin` skips the plugin's call (zeros out) once its input has been silent, no event or held note
   arrived, no setParam value waits for it (VP.4b: `PluginInstance::hasPendingParams`, so an editor or host edit
   reaches an idle processor) and its output was silent for its tail + latency + one block (infinite tail: never;
-  CLAP_PROCESS_SLEEP: from that block on).
+  CLAP_PROCESS_SLEEP: from that block on). VP.13a: a CLAP request_process / params.request_flush → `HostedPlugin::wake`
+  (the pump): the next block calls it whatever the rule says.
 - **State**: a save (`ViewContext::setPluginStateSaver` → `ProjectLink::savePluginStates`) writes every live instance's
   state to `<project>/plugins/<FNV-1a 64>.bin` and saves the project with each device's `PluginRef::state` set
-  (`doc::withPluginStates`; the history is not touched: undo never restores plugin state, Q?-VP-e). An instance is
+  (`doc::withPluginStates`; the history is not touched: undo never restores plugin state, Q?-VP-e). VP.13a (review H1):
+  a blob names its plugin ("PQPS", length, "<format>:<uid>", the format's blob: `plugins::stateIdentity`) and
+  `PluginInstance::loadState` refuses another plugin's before the plugin sees it; the pool's cache is keyed by (device,
+  identity) — a hot-swap keeps the device id, so its new plugin gets ITS cached state or none, and an undo / redo of
+  A ↔ B gives each its own; `seedStates` keys by the blob's identity. A state loaded into a live instance (a preset)
+  goes through `HostedPlugin::loadState`: the slot suspended for it. An instance is
   created from a removed instance's state (undo of a delete) or a seeded one (`seedStates`: an offline render's), else
   that file in the project folder, else in the fallback folder (`setFallbackDir` = `ViewContext::
   pluginStateFallbackDir`, a recovered autosave's); the state and then the document's exposed values are applied before
@@ -1077,7 +1096,15 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Export Audio's start (`ExportService::setPlugins` → `ExportRequest::plugins.states` → the render's seeded states).
 - **Main thread**: `ProjectLink::pumpPlugins` (the shell's kPluginPump user event from the instances' waker, and a
   50 ms kPluginPoll while plugins exist): restarts, latency changes, editor edits as `SetDeviceParam` coalesced per
-  Begin … End gesture (one undo step).
+  Begin … End gesture (one undo step). VP.13a: a restart request (VST3 kReloadComponent / kIoChanged, CLAP
+  request_restart / ports rescan) reads the buses again while inactive (`rescanBuses` + `describeInto`; the document's
+  `PluginRef` keeps the scanned layout); params changed in the plugin (VST3 kParamValuesChanged / kParamTitlesChanged,
+  CLAP params.rescan) → the exposed params' values read back and written by `DocumentStore::amendPluginValues` into
+  the document and every history snapshot that plays the same plugin there (no undo step, no undo brings the old value
+  back; listeners hear `StoreEventKind::PluginValues`); a CLAP rescan INFO / ALL rebuilds its id → cookie / range table
+  (`rebuildParams`, slot suspended; never lazily while active); request_process / request_flush wake it; the VST3
+  controller sync above. Offline pools (an export, a freeze, a bounce) are pumped too: `Engine::setOfflineBetween` →
+  `PluginPool::pumpOffline` between render chunks (≤ every 50 ms; settle and render), through their `MainThreadCalls`.
 - **Device view** (VP.4b): a plugin whose instance is missing (`ViewContext::pluginProblem`, the link's) shows its frame's
   title in the theme's error colour and the message on a line below it (`BlockFrame::setError`).
 - **Browser, panel, presets, scan UI** (VP.7; Q?-VP.7-a, Q?-VP.7-b): the scan runs in `app::PluginScanner`
@@ -1086,8 +1113,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (a rescan keeps listing them); a finished scan reaches the UI thread as `ViewContext::pluginCatalogChanged` (a
   catalog generation + kLibrary). The browser's category **Plugins** (`library::Category::Plugins`, a virtual place:
   `pq/library/plugins.h` builds one item per plugin across formats — same kind / vendor / name — sorted instruments
-  first, by vendor, by name, searched with the index's fuzzy scorer; default format CLAP when it takes a tuning
-  expression, else VST3) is a tree Instruments / Effects → vendor → plugin → its presets (index entries whose sniffed
+  first, by vendor, by name, searched with the index's fuzzy scorer; default format CLAP when it follows a tuning
+  expression (VP.13a: `noteTuningVerified`), else VST3) is a tree Instruments / Effects → vendor → plugin → its
+  presets (index entries whose sniffed
   category is Plugins: a preset's "patch" "plugin:…"). A plugin is the catalog item `pqdaw-device:plugin:<format>:<uid>`:
   `addCatalogDevice` adds it (`ops::addPluginDevice`, a rack chain via intoChain, its Defaults/<name> preset), so the
   browser's double-click, drops on the Device view's chain or on an arrangement lane (FileDrop: catalog devices and
@@ -1103,8 +1131,12 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Pitch out** (VP.5, `pq/plugins/pitch_out.h`, D2): each HostedPlugin's `PitchOut` turns the unit's block of
   NoteEvents (after its note stages) into the format's events, in the device's mode — the setting `pitchOut`
   (`doc::kPluginPitchOutSetting`, plugin_devices.h: 1 MPE, 2 Tuning (only with `PluginRef::noteTuning`: VST3
-  kTuningTypeID listed / the CLAP note dialect), 3 Raw; default Tuning when offered, else MPE; a menu on the device's
-  panel), set by `PluginPool::sync` (`HostedPlugin::setPitchOut`, read per block; a change ends the held notes first).
+  kTuningTypeID listed / the CLAP note dialect), 3 Raw; a menu on the device's
+  panel; VP.13a: Tuning is the default only with `PluginRef::noteTuningVerified` — a VST3's kTuningTypeID, a CLAP the
+  scanner HEARD follow the expression: key 69 played plain and with a +12 st expression, its rising zero crossings
+  compared, ratio 1.7 … 2.3; `scanner.cpp hearsTuningExpression`, cached, cache version 2 —, else MPE; Tuning stays
+  selectable for any `noteTuning` plugin and is shown disabled with the reason for the others), set by `PluginPool::sync`
+  (`HostedPlugin::setPitchOut`, read per block; a change ends the held notes first).
   MPE: the lower zone of `pq/tuning/mpe.h` (shared with MIDI export: the ±48 st bend math and `MpeChannels`, round-robin,
   the oldest stolen beyond 15 with its note-off), MCM + RPN 0 at the first block / after a mode change or restart, the
   nearest 12-TET key, bend / CC 74 / channel pressure before the note-on when the channel's differ; pressure → channel
@@ -1202,11 +1234,20 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   re-derived out of range; the definition's values give the static Hz exactly), unmapped keys get their lower neighbour's
   Hz (else the higher's) and are not mapped; a changed table goes into `engine::MtsOutput` (shared by every engine of
   the link: a seqlock per table, a version, a global change count). RT-safe, no allocation (RtScope in the tests);
-  nothing moved: four compares per table. Not followed: an audio-rate modulator wire into a tuning param inside a unit
-  (only the param block). **The master** (`app::MtsEspMaster`, the loader adapted from the SDK's Master/libMTSMaster.cpp,
+  nothing moved: four compares per table; VP.13a (review M12): the moved Degree keys' exp2 runs four at a time (SVML
+  `_mm256_exp2_pd`
+  over the gathered exponents; `pq_bench_tuning_signal` "mts/16 moving tables"); a new engine on the same output takes
+  the tables the old one left used (cleared unless listed, review L14); the seqlock reader spins with `_mm_pause`. Not
+  followed: an audio-rate modulator wire into a tuning param inside a unit (only the param block). Offline renders
+  (VP.13a, review M13): an MtsEsp plugin reads the system-wide table — the live master's —, not the render's; when the
+  render's own tables moved (an automated / modulated tuning) Export Audio says so in its done line
+  (`ProjectLink::mtsTuningMoved`, `ExportReport::warnings`); freeze and bounce do not say it yet.
+  **The master** (`app::MtsEspMaster`, the loader adapted from the SDK's Master/libMTSMaster.cpp,
   0BSD): LIBMTS.dll from %CommonProgramFiles%\MTS-ESP loaded on first use (absent: not available, the reason shown,
   the Preferences switch greyed); `MTS_HasMaster` → refused (with Reinitialise when `MTS_HasIPC`); registered, a
-  below-normal thread wakes every 1 ms (high-resolution waitable timer), pushes every table whose version moved
+  below-normal thread wakes every 1 ms while the tables move and every 5 ms after 100 ms without a change (VP.13a; a
+  high-resolution waitable timer, else the stop event's timeout; no stop event: enable refuses; a failed wait stops it),
+  pushes every table whose version moved
   (SetNoteTunings / SetMultiChannel + SetMultiChannelNoteTunings / SetMultiChannel(false)), the unmapped keys as note
   filters, the source's tuning name as the scale name; LibMTS is never called on the audio thread. Disabled / app close:
   leaves the multi-channel tables, deregisters. The switch is the user setting `"mtsEsp": {"master"}`

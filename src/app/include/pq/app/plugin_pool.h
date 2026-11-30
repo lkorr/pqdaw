@@ -15,11 +15,19 @@
 //              states when it started), else `<projectDir>/plugins/<PluginRef::state>.bin` (else the fallback folder's:
 //              a recovered autosave's); saveStates() writes every live instance's state there (content-addressed:
 //              FNV-1a 64) for a save; captureStates() takes them in memory (an autosave, an export's start).
+//              VP.13a (review H1): the cache is keyed by (device, plugin identity "<format>:<uid>"): a hot-swap keeps the
+//              device id, so its new plugin is made from ITS cached state or none, and an undo / redo of A <-> B gives
+//              each its own; a blob names its plugin (plugins::stateIdentity) and loadState refuses another's.
 //   params     on creation the document's exposed values are set (setParam: the controller now, the processor at the
 //              first block), so a latency param is reported before the first lowering reads it.
 //   pump()     the main thread's turn (the app loop's kPluginPump event, a 50 ms poll while plugins exist): every
-//              instance's requests — restart (deactivate → activate), latency changed (relower: a new PDC plan), param
-//              edits from its editor (returned for the link to dispatch as SetDeviceParam, one undo step per gesture).
+//              instance's requests — restart (deactivate → activate, the buses read again; at most one per pump),
+//              latency changed (VST3: a restart when the reported latency differs; relower: a new PDC plan), param edits
+//              from its editor (returned for the link to dispatch as SetDeviceParam, one undo step per gesture), params
+//              changed in the plugin (returned: the link re-reads the exposed values into the document, no undo step),
+//              a CLAP param-info rescan (its table rebuilt, slot suspended), request_process / request_flush (wake:
+//              the next block calls it), output values and the values the processor was given → the VST3 edit
+//              controller (VP.13a, review M1 / M3 / M4 / M5 / L5). Offline pools: pumpOffline, between render chunks.
 //
 // Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker). VP.4b: a
 // pool with Config::mainThread (an offline render's, on a worker) runs sync / reset / restart and its destruction —
@@ -53,6 +61,9 @@ namespace pq::app {
 
 inline constexpr uint32_t kMaxPluginSlots = 1024;
 inline constexpr double kSlotReuseSeconds = 10.0;
+// VP.13a (review L6): a retired instance (its slot object) is freed this long after it was shut down: past every image
+// that could still name it (a slot index is reused after kSlotReuseSeconds; images are rebuilt by then).
+inline constexpr double kGraveyardSeconds = 30.0;
 
 // PluginRef (the document's) ↔ PluginDescriptor (the scanner's).
 doc::PluginRef pluginRefOf(const plugins::PluginDescriptor& d);
@@ -82,7 +93,7 @@ public:
   PluginPool& operator=(const PluginPool&) = delete;
 
   // Main thread. The wake-up every instance's requests call (HostRequests::setWaker), set before sync().
-  void setWaker(plugins::HostRequests::Waker w, void* user) noexcept;  // (the live instances' too)
+  void setWaker(plugins::HostRequests::Waker w, void* user);  // (the live instances' too)
   // VP.6: called on the main thread right before an instance is shut down (its device removed, a Reset, the pool
   // destroyed): the editor host closes the device's editor and destroys its windows while the instance still lives.
   void setBeforeShutdown(std::function<void(doc::DeviceId)> f) { beforeShutdown_ = std::move(f); }
@@ -106,7 +117,8 @@ public:
   // Any thread.
   uint32_t slotOf(doc::DeviceId d) const;     // doc::kNoPluginSlot: none
   uint32_t latencyOf(doc::DeviceId d) const;  // the live instance's (0 for a missing one)
-  std::span<engine::PluginSlot* const> slots() const noexcept { return {slots_.get(), kMaxPluginSlots}; }
+  // VP.13a (review L3): atomics — written on the main thread (sync), read by the compile worker (image builds).
+  std::span<const std::atomic<engine::PluginSlot*>> slots() const noexcept { return {slots_.get(), kMaxPluginSlots}; }
 
   struct Edit {
     doc::DeviceId device;
@@ -117,9 +129,13 @@ public:
   struct PumpResult {
     bool relower = false;      // a latency changed: the link compiles again (a new PDC plan)
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
+    std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
   };
   // Main thread (the header comment).
   PumpResult pump();
+  // Any thread (VP.13a, review M13): an offline render's pool pumped through Config::mainThread (between chunks): its
+  // instances' restarts, CLAP callbacks and timers run as a live pool's do; edits are dropped (no editor, no document).
+  void pumpOffline();
 
   // Main thread: every live instance's state written to `<dir>/plugins/<key>.bin` (existing files are kept); the keys
   // by device. Instances that save nothing are left out.
@@ -140,6 +156,8 @@ private:
     std::unique_ptr<plugins::HostedPlugin> plugin;
   };
   void retire(uint32_t device, Entry& e);
+  void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
+  void buryOld();                                                           // VP.13a (review L6)
   std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d);
   uint32_t takeSlot();
   template <class F>
@@ -154,12 +172,19 @@ private:
   std::string projectDir_, fallbackDir_;
   plugins::HostRequests::Waker waker_ = nullptr;
   void* wakerUser_ = nullptr;
-  std::unique_ptr<engine::PluginSlot*[]> slots_;  // kMaxPluginSlots (fixed: Resources::plugins points into it)
-  std::map<uint32_t, Entry> live_;                // by device id
-  std::vector<std::unique_ptr<plugins::HostedPlugin>> graveyard_;  // shut down; slots kept alive
+  // kMaxPluginSlots (fixed: Resources::plugins points into it).
+  std::unique_ptr<std::atomic<engine::PluginSlot*>[]> slots_;
+  std::map<uint32_t, Entry> live_;                              // by device id
+  // Shut down; their slots kept alive (an image still fading may call one) for kGraveyardSeconds (VP.13a, review L6).
+  struct Buried {
+    std::unique_ptr<plugins::HostedPlugin> plugin;
+    double since = 0.0;
+  };
+  std::vector<Buried> graveyard_;
   std::vector<std::pair<uint32_t, double>> freed_;                 // slot index, time it was freed
   uint32_t nextSlot_ = 0;
-  std::map<uint32_t, std::vector<uint8_t>> stateCache_;  // by device id: a removed instance's state (undo)
+  // (device id, "<format>:<uid>") → a removed instance's state (undo; VP.13a, review H1: never another plugin's).
+  std::map<std::pair<uint32_t, std::string>, std::vector<uint8_t>> stateCache_;
   mutable std::mutex mu_;                                // slotOf / latencyOf vs sync
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> lookup_;  // device → (slot, latency), what the lowering reads
   std::map<uint32_t, uint32_t> gesture_;                       // device → open editor gestures
