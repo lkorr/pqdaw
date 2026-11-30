@@ -150,6 +150,8 @@ public:
   void choose(int32_t i);
   // Device-px rect of item i inside the menu (from the last layout).
   IRect itemRect(int32_t i) const noexcept;
+  int32_t scroll() const noexcept { return scroll_; }  // SW.6: device px the items are scrolled up by
+  bool scrollable() const noexcept { return maxScroll() > 0; }
   bool selectable(int32_t i) const noexcept;
   // At least this wide (device px), e.g. a dropdown's width.
   void setMinWidthPx(int32_t w);
@@ -159,13 +161,26 @@ public:
   bool onPointer(const PointerEvent& e) override;
   bool onKey(const KeyEvent& e) override;
   void onTimer(uint32_t id) override;
+  void arrange(LayoutPass& pass) override;
 
 private:
   int32_t itemAt(Vec2 p) const noexcept;
   int32_t step(int32_t from, int32_t dir) const noexcept;
   Menu* root() noexcept;
   int32_t itemHeight(int32_t i) const noexcept;  // device px
+  // SW.6 (SW-A-32): item i's top from the content's top (device px; offsets_[n]: the items' total), kept per scale
+  // (was a sum over the items before i, per item, per paint and pointer move).
+  const std::vector<int32_t>& offsets() const noexcept;
+  // SW.6: a menu taller than the window (placed at most the window's height) scrolls: wheel, and the highlight kept in
+  // view (arrow keys). Device px from the top.
+  int32_t maxScroll() const noexcept;
+  void setScroll(int32_t px);
+  void reveal(int32_t i);
   std::vector<MenuItem> items_;
+  mutable std::vector<int32_t> offsets_;
+  mutable float offsetsScale_ = 0.0f;
+  mutable int32_t offsetsItem_ = 0;  // (the theme's item height they were summed with)
+  int32_t scroll_ = 0;
   int32_t hi_ = -1;
   Menu* parent_ = nullptr;
   Menu* child_ = nullptr;

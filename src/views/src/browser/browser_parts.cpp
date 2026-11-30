@@ -461,7 +461,29 @@ ISize List::contentExtent(ISize viewport) const {
 }
 
 void List::arrange(LayoutPass& pass) {
-  if (rename_ && renameRow_ >= 0) pass.place(*rename_, rowRect(renameRow_));
+  if (!rename_) return;
+  renameRow_ = findRenameRow();
+  if (renameRow_ >= 0) {
+    pass.place(*rename_, rowRect(renameRow_));
+  } else if (!renameLost_) {  // the file left the list: cancel (not from inside layout)
+    renameLost_ = true;
+    (void)requestTimer(0.0);
+  }
+}
+
+int32_t List::findRenameRow() const {
+  const library::Index* ix = panel_.index();
+  if (!ix || renamePath_.empty()) return -1;
+  const uint32_t e = ix->findPath(renamePath_);
+  if (e == library::Index::kNone) return -1;
+  const std::span<const BrowserRow> rows = panel_.rows();
+  if (renameRow_ >= 0 && static_cast<size_t>(renameRow_) < rows.size()) {  // usually where it was
+    const BrowserRow& r = rows[static_cast<size_t>(renameRow_)];
+    if (!r.dir && !r.virtualRow() && r.id == e) return renameRow_;
+  }
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (!rows[i].dir && !rows[i].virtualRow() && rows[i].id == e) return static_cast<int32_t>(i);
+  return -1;
 }
 
 int32_t List::rowAt(Vec2 p) const noexcept {
@@ -607,8 +629,12 @@ bool List::onPointer(const PointerEvent& e) {
 }
 
 void List::beginTagEdit(int32_t row) {
-  if (rename_ || row < 0) return;
+  if (rename_ || row < 0 || static_cast<size_t>(row) >= panel_.rows().size() || !panel_.index()) return;
+  const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
+  if (br.dir || br.virtualRow()) return;
+  renamePath_ = panel_.index()->path(br.id);
   renameRow_ = row;
+  renameLost_ = false;
   tagEdit_ = true;
   rename_ = &add<TextEdit>("tag", "");
   rename_->setPlaceholder("New tag");
@@ -622,10 +648,13 @@ void List::beginTagEdit(int32_t row) {
 }
 
 void List::beginRename(int32_t row) {
-  if (rename_ || row < 0) return;
-  renameRow_ = row;
-  tagEdit_ = false;
+  if (rename_ || row < 0 || static_cast<size_t>(row) >= panel_.rows().size() || !panel_.index()) return;
   const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
+  if (br.dir || br.virtualRow()) return;
+  renamePath_ = panel_.index()->path(br.id);
+  renameRow_ = row;
+  renameLost_ = false;
+  tagEdit_ = false;
   std::string name = panel_.cellText(br, BrowserColumn::Name);
   rename_ = &add<TextEdit>("rename", name);
   rename_->onCommit = [this](const std::string&) { endRename(true); };
@@ -644,37 +673,49 @@ void List::beginRename(int32_t row) {
 void List::endRename(bool commit) {
   if (!rename_) return;
   const std::string text = rename_->text();
-  const int32_t row = renameRow_;
+  const std::string from = std::move(renamePath_);
   TextEdit* field = rename_;
   rename_ = nullptr;
+  renamePath_.clear();
   renameRow_ = -1;
-  if (tagEdit_ && commit && row >= 0 && static_cast<size_t>(row) < panel_.rows().size() && panel_.index()) {
+  renameLost_ = false;
+  // SW.6 (SW-A-18): the file the field was opened on, by path (rows may have moved since), if it is still listed.
+  const library::Index* ix = panel_.index();
+  const uint32_t entry = ix && !from.empty() ? ix->findPath(from) : library::Index::kNone;
+  if (entry == library::Index::kNone && commit) {
+    panel_.context().setStatus("The file is no longer in the list: nothing renamed");
+    commit = false;
+  }
+  if (tagEdit_ && commit) {
     // T5.11: a free tag for the row's file (trimmed; empty: nothing).
-    const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
     std::string tag = text;
     while (!tag.empty() && (tag.back() == ' ' || tag.back() == '#')) tag.pop_back();
     while (!tag.empty() && (tag.front() == ' ' || tag.front() == '#')) tag.erase(tag.begin());
-    if (!tag.empty() && !br.dir && !br.virtualRow()) {
+    if (!tag.empty()) {
       Library& lib = panel_.context().library();
-      lib.tags().addTag(library::tagKeyOf(*panel_.index(), br.id), tag);
+      lib.tags().addTag(library::tagKeyOf(*ix, entry), tag);
       lib.tagsChanged();
       panel_.context().setStatus("Tagged \"" + tag + "\"");
     }
     commit = false;
   }
   tagEdit_ = false;
-  if (commit && row >= 0 && static_cast<size_t>(row) < panel_.rows().size() && panel_.index()) {
-    const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
-    const std::string from = panel_.index()->path(br.id);
+  if (commit && !text.empty()) {
     namespace fs = std::filesystem;
     const fs::path src(std::u8string(from.begin(), from.end()));
-    const fs::path dst = src.parent_path() / fs::path(std::u8string(text.begin(), text.end()));
-    std::error_code ec;
-    if (!text.empty() && dst != src) {
-      if (fs::exists(dst, ec)) panel_.context().setStatus("Rename: a file named \"" + text + "\" exists already");
-      else {
-        fs::rename(src, dst, ec);
-        panel_.context().setStatus(ec ? "Rename failed: " + ec.message() : "Renamed to \"" + text + "\"");
+    // SW.6: a name, not a path: no separators, reserved characters, trailing dots or spaces, reserved device names
+    // ("..\x.wav" moved the file out of its folder).
+    if (safeStem(text) != text || text == "." || text == "..") {
+      panel_.context().setStatus("Rename: \"" + text + "\" is not a valid file name");
+    } else {
+      const fs::path dst = src.parent_path() / fs::path(std::u8string(text.begin(), text.end()));
+      std::error_code ec;
+      if (dst != src) {
+        if (fs::exists(dst, ec)) panel_.context().setStatus("Rename: a file named \"" + text + "\" exists already");
+        else {
+          fs::rename(src, dst, ec);
+          panel_.context().setStatus(ec ? "Rename failed: " + ec.message() : "Renamed to \"" + text + "\"");
+        }
       }
     }
   }
@@ -687,6 +728,8 @@ void List::endRename(bool commit) {
 }
 
 void List::onTimer(uint32_t) {
+  if (renameLost_ && rename_ && findRenameRow() < 0) endRename(false);  // (endRename requests the removal timer)
+  renameLost_ = false;
   if (!doomed_) return;
   Widget* w = doomed_;
   doomed_ = nullptr;

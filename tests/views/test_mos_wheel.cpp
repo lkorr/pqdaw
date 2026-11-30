@@ -477,10 +477,17 @@ TEST_CASE("mos circle (TU.2): a note-on lights its degree in its frequency's col
   CHECK(t.c->glowColourOf(2) == hex(0xFCDC40));  // ≥ 1050 Hz: yellow (the Phase Accumulator's colours)
   CHECK(t.c->glowColourOf(4) == hex(0xE83434));  // ≤ 30 Hz: red
   CHECK(t.c->noteHeld(7));
-  // Held: it stays lit (sustain 1) and keeps animating.
+  // Held: it stays lit (sustain 1). SW.6 (SW-A-28): a steady glow needs no frames (it used to redraw every frame for
+  // as long as a note was held, or forever after a lost note-off).
   t.d.advance(1.0);
   CHECK(t.c->glowOf(2) == doctest::Approx(1.0f));
-  CHECK(t.c->animating());
+  CHECK_FALSE(t.c->animating());
+  {
+    const uint64_t held = t.d.framesDrawn();
+    t.d.advance(1.0);
+    CHECK(t.d.framesDrawn() == held);
+    CHECK_FALSE(t.d.tree().needsFrame());
+  }
 
   // Release: the explorer's 1.5 s fade (the audio's perceptual decay, tapered), only on that degree.
   t.c->noteOff(7);
@@ -501,6 +508,26 @@ TEST_CASE("mos circle (TU.2): a note-on lights its degree in its frequency's col
   t.d.advance(1.0);
   CHECK(t.d.framesDrawn() == frames);
   CHECK_FALSE(t.d.tree().needsFrame());
+}
+
+TEST_CASE("mos circle (SW.6): a timed hold (an audition) settles while held and wakes by itself to fade") {
+  Circle t;
+  t.set(selectionFor({5, 2}, 696.0));
+  t.d.advance(0.5);
+  t.c->noteOn(1, 3, 440.0, 1.0);  // releases 1 s after its onset
+  t.d.advance(0.5);
+  CHECK(t.c->glowOf(3) == doctest::Approx(1.0f));
+  CHECK_FALSE(t.c->animating());  // steady: no frames while held
+  const uint64_t frames = t.d.framesDrawn();
+  t.d.advance(0.3);
+  CHECK(t.d.framesDrawn() == frames);
+  t.d.advance(0.5);  // past the hold: the timer woke it, the fade runs
+  CHECK_FALSE(t.c->noteHeld(1));
+  CHECK(t.c->glowOf(3) < 1.0f);
+  CHECK(t.c->glowOf(3) > 0.0f);
+  t.d.advance(2.0);
+  CHECK(t.c->glowOf(3) == 0.0f);
+  CHECK_FALSE(t.c->animating());
 }
 
 TEST_CASE("mos chart (TU.2b): a region's band colour is the circle's L colour (one explorer palette)") {

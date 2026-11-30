@@ -388,21 +388,80 @@ ISize Menu::contentExtent(ISize) const {
   return {std::max(w, minWidth_), h};
 }
 
+const std::vector<int32_t>& Menu::offsets() const noexcept {
+  const UiScale s = tree() ? tree()->uiScale() : UiScale{};
+  const PaintResources* res = tree() ? tree()->resources() : nullptr;
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  if (offsetsScale_ != s.factor || offsetsItem_ != m.item || offsets_.size() != items_.size() + 1) {
+    offsetsItem_ = m.item;
+    offsets_.resize(items_.size() + 1);
+    int32_t y = 0;
+    for (size_t k = 0; k < items_.size(); ++k) {
+      offsets_[k] = y;
+      y += items_[k].separator ? m.sep : m.item;
+    }
+    offsets_[items_.size()] = y;
+    offsetsScale_ = s.factor;
+  }
+  return offsets_;
+}
+
 IRect Menu::itemRect(int32_t i) const noexcept {
   if (i < 0 || i >= static_cast<int32_t>(items_.size())) return {};
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
   const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
   const IRect r = rect();
-  int32_t y = r.y + m.pad;
-  for (int32_t k = 0; k < i; ++k) y += items_[static_cast<size_t>(k)].separator ? m.sep : m.item;
-  return {r.x + 1, y, std::max(0, r.w - 2), itemHeight(i)};
+  const std::vector<int32_t>& off = offsets();
+  const auto k = static_cast<size_t>(i);
+  return {r.x + 1, r.y + m.pad + off[k] - scroll_, std::max(0, r.w - 2), off[k + 1] - off[k]};
 }
 
 int32_t Menu::itemAt(Vec2 p) const noexcept {
-  for (int32_t i = 0; i < static_cast<int32_t>(items_.size()); ++i)
-    if (itemRect(i).contains(p)) return i;
-  return -1;
+  const IRect r = rect();
+  if (items_.empty() || !r.contains(p)) return -1;  // (scrolled-away items are outside the menu)
+  const UiScale s = tree() ? tree()->uiScale() : UiScale{};
+  const PaintResources* res = tree() ? tree()->resources() : nullptr;
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const std::vector<int32_t>& off = offsets();
+  const auto y = static_cast<int32_t>(std::floor(p.y)) - r.y - m.pad + scroll_;
+  if (y < 0 || y >= off.back()) return -1;
+  const auto it = std::upper_bound(off.begin(), off.end(), y);  // the first top below y: the item before it
+  const auto i = static_cast<int32_t>(it - off.begin()) - 1;
+  return i >= 0 && i < static_cast<int32_t>(items_.size()) && itemRect(i).contains(p) ? i : -1;
+}
+
+int32_t Menu::maxScroll() const noexcept {
+  const UiScale s = tree() ? tree()->uiScale() : UiScale{};
+  const PaintResources* res = tree() ? tree()->resources() : nullptr;
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  if (rect().h <= 0) return 0;  // not placed yet (arrange reveals the highlight once it is)
+  return std::max(0, offsets().back() + 2 * m.pad - rect().h);
+}
+
+void Menu::arrange(LayoutPass&) {  // placed (or moved / resized): the scroll stays in range, the highlight in view
+  scroll_ = std::min(scroll_, maxScroll());
+  reveal(hi_);
+}
+
+void Menu::setScroll(int32_t px) {
+  const int32_t v = std::clamp(px, 0, maxScroll());
+  if (v == scroll_) return;
+  scroll_ = v;
+  if (child_) closeSubmenu();  // (it was placed beside its item)
+  markDirty();
+}
+
+void Menu::reveal(int32_t i) {
+  if (i < 0 || i >= static_cast<int32_t>(items_.size()) || maxScroll() == 0) return;
+  const UiScale s = tree() ? tree()->uiScale() : UiScale{};
+  const PaintResources* res = tree() ? tree()->resources() : nullptr;
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const std::vector<int32_t>& off = offsets();
+  const auto k = static_cast<size_t>(i);
+  const int32_t view = rect().h - 2 * m.pad;
+  if (off[k] < scroll_) setScroll(off[k]);
+  else if (off[k + 1] > scroll_ + view) setScroll(off[k + 1] - view);
 }
 
 bool Menu::selectable(int32_t i) const noexcept {
@@ -430,6 +489,7 @@ int32_t Menu::step(int32_t from, int32_t dir) const noexcept {
 void Menu::setHighlighted(int32_t i) {
   if (i == hi_) return;
   hi_ = i;
+  reveal(i);
   if (child_) closeSubmenu();
   markDirty();
 }
@@ -507,6 +567,13 @@ bool Menu::onPointer(const PointerEvent& e) {
       if (i >= 0 && selectable(i)) choose(i);
       return true;
     }
+    case PointerType::Wheel: {  // SW.6: a menu taller than the window scrolls (three items a notch)
+      if (maxScroll() == 0) return true;
+      const UiScale s = tree() ? tree()->uiScale() : UiScale{};
+      const MenuMetrics m = menuMetrics(s, tree() && tree()->resources() ? tree()->resources()->theme : nullptr);
+      setScroll(scroll_ - static_cast<int32_t>(std::lround(e.wheel.y * 3.0f * static_cast<float>(m.item))));
+      return true;
+    }
     default: return false;
   }
 }
@@ -555,9 +622,13 @@ void Menu::paint(PaintContext& ctx) {
   popupFrame(ctx, r, *th, th->menu.fill, th->menu.border);
   const MenuMetrics m = menuMetrics(ctx.scale, th);
   const ThemeFonts* f = ctx.res.uiFonts;
+  const bool scrolls = maxScroll() > 0;
+  const IRect inner{r.x, r.y + m.pad, r.w, std::max(0, r.h - 2 * m.pad)};
+  if (scrolls) ctx.dl.pushClip(inner.toRect());  // SW.6: the items scrolled under the frame's padding are cut
   for (int32_t i = 0; i < static_cast<int32_t>(items_.size()); ++i) {
     const MenuItem& it = items_[static_cast<size_t>(i)];
     const IRect ir = itemRect(i);
+    if (ir.bottom() <= inner.y || ir.y >= inner.bottom()) continue;  // scrolled out of view
     if (it.separator) {
       ctx.dl.addHLine(static_cast<float>(ir.x + m.pad + 2), static_cast<float>(ir.right() - m.pad - 2), static_cast<float>(ir.y + ir.h / 2),
                       th->menu.separator);
@@ -596,6 +667,20 @@ void Menu::paint(PaintContext& ctx) {
       const float ax = static_cast<float>(ir.right()) - ctx.scale.exact(10.0f), ay = static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h);
       const float hw = ctx.scale.exact(2.5f), hh = ctx.scale.exact(4.0f);
       ctx.dl.addTriangleFilled({ax - hw, ay - hh}, {ax + hw, ay}, {ax - hw, ay + hh}, ink);
+    }
+  }
+  if (scrolls) {
+    ctx.dl.popClip();
+    // More above / below: a small arrow in the padding, centred.
+    const float cx = static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w);
+    const float hw = ctx.scale.exact(4.0f), hh = std::min(ctx.scale.exact(3.0f), 0.8f * static_cast<float>(m.pad));
+    if (scroll_ > 0) {
+      const float y = static_cast<float>(r.y) + 0.5f * static_cast<float>(m.pad);
+      ctx.dl.addTriangleFilled({cx - hw, y + 0.5f * hh}, {cx, y - 0.5f * hh}, {cx + hw, y + 0.5f * hh}, th->text.secondary);
+    }
+    if (scroll_ < maxScroll()) {
+      const float y = static_cast<float>(r.bottom()) - 0.5f * static_cast<float>(m.pad);
+      ctx.dl.addTriangleFilled({cx - hw, y - 0.5f * hh}, {cx, y + 0.5f * hh}, {cx + hw, y - 0.5f * hh}, th->text.secondary);
     }
   }
 }

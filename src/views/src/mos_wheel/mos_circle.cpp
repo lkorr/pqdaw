@@ -1085,6 +1085,7 @@ InfoText MosCircle::info() const {
 void MosCircle::kick() {
   if (!animating_) lastFrame_ = -1.0;  // the first frame only takes the time: easing starts from what is on screen
   animating_ = true;
+  settling_ = false;
   requestFrame();  // once per frame however often it is asked (the tree dedups); none outside a tree
 }
 
@@ -1181,6 +1182,8 @@ bool MosCircle::stepGlows(double now) {
       g.releaseLevel = g.lastEnv > 0.0f ? g.lastEnv : kGlowSustain;
     }
   }
+  bool moving = false;
+  glowWake_ = -1.0;
   std::erase_if(glows_, [&](Glow& g) {
     const double el = now - g.start;
     float env;
@@ -1195,6 +1198,12 @@ bool MosCircle::stepGlows(double now) {
     }
     if (g.held) g.lastEnv = env;
     if (!g.held && env < 0.005f) return true;
+    if (!g.held || el < kGlowAttack + kGlowDecay) {
+      moving = true;
+    } else if (g.hold > 0.0) {
+      const double left = g.start + g.hold - now;
+      if (glowWake_ < 0.0 || left < glowWake_) glowWake_ = left;
+    }
     if (n > 0) {
       const size_t d = static_cast<size_t>(((g.rawDegree % n) + n) % n);
       if (env > glowLevel_[d]) {
@@ -1204,7 +1213,7 @@ bool MosCircle::stepGlows(double now) {
     }
     return false;
   });
-  return !glows_.empty();
+  return moving;
 }
 
 void MosCircle::onFrame(double now) {
@@ -1216,10 +1225,22 @@ void MosCircle::onFrame(double now) {
   const bool glowing = stepGlows(now);
   if (easing || glowing || hadGlow) markDirty();
   if (easing || glowing) {
+    settling_ = false;
+    requestFrame();
+  } else if (!settling_) {
+    // Settled (held notes at their sustain too). One more frame still animating: a host that repaints a face's live
+    // layer only while it animates (the project patch's tuning block) draws this final state.
+    settling_ = true;
     requestFrame();
   } else {
-    animating_ = false;  // settled: this frame's damage draws the final state, no more frames
+    settling_ = false;
+    animating_ = false;
+    if (glowWake_ >= 0.0) (void)requestTimer(glowWake_);  // a timed hold releases then
   }
+}
+
+void MosCircle::onTimer(uint32_t) {
+  if (!glows_.empty()) kick();
 }
 
 // --- paint ---------------------------------------------------------------------------------------------------------

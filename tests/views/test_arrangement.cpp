@@ -5,6 +5,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -589,4 +591,85 @@ TEST_CASE("render: arrangement-basic over tests/views/fixtures/arrangement match
 
 TEST_CASE("render: arrangement-zoomed-out over tests/views/fixtures/arrangement matches the golden image") {
   checkGolden("arrangement-zoomed-out", "arrangement");
+}
+
+// SW.6 (SW-A-30): a clip-content edit (a roll live-drag frame, a clip trim, a fade drag) keeps the rows: the view
+// repoints the edited tracks' rows instead of rebuilding every row and re-syncing every header. Timed at 256 tracks.
+TEST_CASE("arrangement (SW.6): a clip-content edit at 256 tracks repoints the rows instead of rebuilding them" *
+          doctest::test_suite("perf")) {
+  Fixture f(false, 1920, 1080);
+  constexpr int kTracksN = 256;
+  views::test::buildLargeArrangement(f.ctx.store(), kTracksN, 8, 16);
+  f.d.tree().layoutNow();
+  f.d.step();
+  doc::ClipRef ref{};
+  int seen = 0;
+  doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (seen++ == 3) ref = {t.id, t.clips[1].id};
+  });
+  REQUIRE(ref.clip.value != 0);
+  const uint64_t rebuilds = f.arr->stats().rowRebuilds;
+  std::vector<double> us, dispatchUs;
+  for (int i = 0; i < 60; ++i) {
+    const Ticks len = (i % 2 == 0) ? kTicksPerWhole - kTicksPerWhole / 16 : kTicksPerWhole;
+    const auto t0 = std::chrono::steady_clock::now();
+    REQUIRE(f.ctx.store().dispatch(doc::SetClipBounds{ref, 2 * kTicksPerWhole, len, 0}).ok());
+    const auto t1 = std::chrono::steady_clock::now();
+    f.d.step();
+    us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+    dispatchUs.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+  }
+  std::sort(us.begin(), us.end());
+  std::sort(dispatchUs.begin(), dispatchUs.end());
+  MESSAGE("clip-content edit + frame at " << kTracksN << " tracks: median " << us[us.size() / 2] << " us (dispatch and "
+                                          << "the views' notifications " << dispatchUs[dispatchUs.size() / 2] << " us), p90 "
+                                          << us[us.size() * 9 / 10] << " us; row rebuilds " << f.arr->stats().rowRebuilds - rebuilds);
+  CHECK(f.arr->stats().rowRebuilds == rebuilds);
+  CHECK(us[us.size() / 2] < 2000.0);  // (51 ms before SW.6: the Device view's ring scan, then the row rebuild)
+  // SW-A-34: the same edits with every clip selected (2048): the selection re-finds its clips per change; and Select
+  // All itself (a track already selected: the Device view shows its chain before, not because of Select All).
+  f.ctx.setSelectedTrack(f.arr->rows()[0].id);  // (Select All selects the first row's track)
+  f.d.step();
+  const auto s0 = std::chrono::steady_clock::now();
+  f.arr->selectAll();
+  const double selectMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+  REQUIRE(f.arr->selection().clips.size() == static_cast<size_t>(kTracksN) * 8);
+  f.d.step();
+  std::vector<double> sel;
+  for (int i = 0; i < 30; ++i) {
+    const Ticks len = (i % 2 == 0) ? kTicksPerWhole - kTicksPerWhole / 16 : kTicksPerWhole;
+    const auto t0 = std::chrono::steady_clock::now();
+    REQUIRE(f.ctx.store().dispatch(doc::SetClipBounds{ref, 2 * kTicksPerWhole, len, 0}).ok());
+    f.d.step();
+    sel.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+  }
+  std::sort(sel.begin(), sel.end());
+  MESSAGE("with 2048 clips selected: Select All " << selectMs << " ms; clip edit + frame median " << sel[sel.size() / 2] << " us");
+  CHECK(f.arr->selection().clips.size() == static_cast<size_t>(kTracksN) * 8);
+}
+
+TEST_CASE("arrangement (SW.6): a clip edit repoints the rows (the clip is drawn at its new size); a new track rebuilds them") {
+  Fixture f(false, 1280, 800);
+  views::test::buildLargeArrangement(f.ctx.store(), 6, 4, 8);
+  f.d.tree().layoutNow();
+  f.d.step();
+  doc::ClipRef ref{};
+  int seen = 0;
+  doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (seen++ == 2) ref = {t.id, t.clips[0].id};
+  });
+  const IRect before = f.arr->clipRect(ref);
+  REQUIRE(before.w > 0);
+  const uint64_t rebuilds = f.arr->stats().rowRebuilds, repoints = f.arr->stats().rowRepoints;
+  REQUIRE(f.ctx.store().dispatch(doc::SetClipBounds{ref, 0, kTicksPerWhole / 2, 0}).ok());
+  f.d.step();
+  CHECK(f.arr->stats().rowRebuilds == rebuilds);
+  CHECK(f.arr->stats().rowRepoints == repoints + 1);
+  const IRect after = f.arr->clipRect(ref);
+  CHECK(after.w < before.w * 3 / 4);
+  CHECK(f.arr->rows()[2].track == doc::findTrackPtr(*f.ctx.doc(), ref.track));  // the row points at the new node
+  // A structural change (a track added) still rebuilds the rows.
+  views::test::buildLargeArrangement(f.ctx.store(), 1, 1, 1);
+  f.d.step();
+  CHECK(f.arr->stats().rowRebuilds > rebuilds);
 }

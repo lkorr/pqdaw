@@ -536,6 +536,84 @@ TEST_CASE("browser: filter chips, tag chips and tag editing") {
   CHECK(l.names() == std::vector<std::string>{"beat.wav"});
 }
 
+// SW.6 (SW-A-18): the rename field belongs to a file, not a row: a rescan that re-sorts the list moves the field with
+// its file and Enter renames that file; a name with a path in it is refused; a file that leaves the list cancels it.
+TEST_CASE("browser (SW.6, real dispatch): rename follows its file across a re-sort, refuses paths, cancels when gone") {
+  Lib l("rename");
+  const std::string src = views::test::fixtureDir("audio") + "/samples/beat.wav";
+  std::error_code ec;
+  const std::string samplesDir = l.path("Samples");
+  fs::create_directories(fs::path(std::u8string(samplesDir.begin(), samplesDir.end())), ec);
+  constexpr char kSep = '\\';
+  auto in = [&](const char* name) { return std::string("Samples") + kSep + name; };
+  auto copyAs = [&](const char* name) {
+    const std::string to = l.path(std::string("Samples\\") + name);
+    fs::copy_file(fs::path(std::u8string(src.begin(), src.end())), fs::path(std::u8string(to.begin(), to.end())), ec);
+    REQUIRE_FALSE(ec);
+  };
+  copyAs("m.wav");
+  copyAs("z.wav");
+  l.reindex();
+  BrowserPanel& b = l.browser();
+  b.setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Samples)});
+  REQUIRE(l.names() == std::vector<std::string>{"m.wav", "z.wav"});
+  auto rename = [&](const char* file) {  // right-click the row → Rename
+    l.d.tree().layoutNow();
+    const int32_t row = b.rowOf(l.path(std::string("Samples\\") + file));
+    REQUIRE(row >= 0);
+    const IRect r = b.rowRect(row);
+    const Vec2 at{static_cast<float>(r.x + 30), static_cast<float>(r.y + r.h / 2)};
+    l.d.down(at, PointerButton::Right);
+    l.d.up(at, PointerButton::Right);
+    views::test::clickMenuItem(l.d, l.shell->overlay(), "Rename");
+    REQUIRE(b.list().renaming());
+  };
+  rename("z.wav");
+  CHECK(b.rowOf(l.path(in("z.wav"))) == 1);
+  // A rescan lands while the field is open: a new file sorts first, z.wav moves to row 2. The field moves with it.
+  copyAs("a.wav");
+  l.reindex();
+  l.d.step();
+  REQUIRE(b.list().renaming());
+  const int32_t zRow = b.rowOf(l.path(in("z.wav")));
+  CHECK(zRow == 2);
+  CHECK(b.list().renameField()->rect().y == b.rowRect(zRow).y);
+  CHECK(l.d.type("renamed"));  // replaces the selected stem
+  l.d.press("Enter");
+  l.d.step();
+  CHECK_FALSE(b.list().renaming());
+  CHECK(l.exists(in("renamed.wav")));
+  CHECK_FALSE(l.exists(in("z.wav")));
+  CHECK(l.exists(in("m.wav")));  // (the file now at z's old row is untouched)
+  // A name with a path in it is refused: the file stays where it is.
+  l.reindex();
+  l.d.step();
+  rename("m.wav");
+  l.d.press("Ctrl+A");
+  CHECK(l.d.type(std::string("..") + kSep + "escaped.wav"));
+  l.d.press("Enter");
+  l.d.step();
+  CHECK(l.exists(in("m.wav")));
+  CHECK_FALSE(l.exists("escaped.wav"));
+  CHECK(l.ctx.status().find("not a valid file name") != std::string::npos);
+  rename("m.wav");
+  l.d.press("Ctrl+A");
+  CHECK(l.d.type("CON.wav"));
+  l.d.press("Enter");
+  l.d.step();
+  CHECK(l.exists(in("m.wav")));
+  // The file leaves the list while the field is open: the field is cancelled; nothing else is renamed.
+  rename("m.wav");
+  const std::string m = l.path(in("m.wav"));
+  fs::remove(fs::path(std::u8string(m.begin(), m.end())), ec);
+  l.reindex();
+  l.d.step();
+  l.d.step();
+  CHECK_FALSE(b.list().renaming());
+  CHECK(l.exists(in("a.wav")));
+  CHECK(l.exists(in("renamed.wav")));
+}
+
 TEST_CASE("browser: the right edge resizes the browser (the width is a view preference)") {
   Lib l("width");
   l.d.tree().layoutNow();

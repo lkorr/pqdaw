@@ -210,6 +210,7 @@ public:
   void onInteractionCancelled() override;  // a drag ends as Esc ends it (Cancel)
   void onHoverChanged(bool hovered) override;
   void onFrame(double now) override;
+  void onTimer(uint32_t id) override;
   ui::InfoText info() const override;
   // T4.16a: the mode / step buttons, the parent / child arrows, the toggles and the tonic (audition) Pointer; the
   // hardness slider ResizeEW; a degree's dot Move (drags its MODMOS alteration); during a drag the drag's cursor.
@@ -303,9 +304,13 @@ private:
   std::vector<Glow> glows_;
   std::vector<float> glowLevel_;  // per displayed degree, from the last frame
   std::vector<ui::Rgba> glowColour_;
-  bool stepGlows(double now);     // envelopes at `now`; true while a glow is alive
+  // Envelopes at `now`; true while one still moves (an onset or a release). SW.6 (SW-A-28): a held note at its sustain
+  // is steady and needs no frames; a timed hold (an audition) wakes the circle by a timer when it releases.
+  bool stepGlows(double now);
+  double glowWake_ = -1.0;  // > 0: seconds until the next timed hold releases (set by stepGlows)
   void kick();                    // requests frames (no-op while animating)
   bool animating_ = false;
+  bool settling_ = false;  // SW.6: settled for one frame (the next one stops)
   double lastFrame_ = -1.0;
 };
 

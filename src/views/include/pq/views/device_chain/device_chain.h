@@ -272,6 +272,8 @@ public:
   // The knobs' modulation rings: static ranges from the document's wires, live sweeps from the context's
   // ModulationSource (polled at 30 Hz only while it is live and a modulated knob is shown).
   void refreshRings();
+  // SW.6: the rings from the targets refreshRings found (the sweeps, the knobs' positions): a poll, a param-only edit.
+  void applyRings();
   bool ringsPolling() const noexcept;
   // Reads the sweeps once and updates the rings (the 30 Hz timer's work; tests and scenes call it directly).
   void pollRings();

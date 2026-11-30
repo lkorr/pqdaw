@@ -432,6 +432,16 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
     return;
   }
   automation_->afterDocumentChange(e);
+  // SW.6 (SW-A-30): a clip-content change (a roll live-drag frame, a trim, a fade or gain drag, a clip added or moved)
+  // keeps every row, take lane and automation lane: repoint the edited tracks' rows and repaint the lanes, instead of
+  // rebuilding every row and re-syncing every header (O(tracks) and a layout pass per drag frame).
+  if (e.kind != doc::StoreEventKind::Reset && e.changes.sequenceOnly() && !e.changes.clips.empty() &&
+      e.changes.lanes.empty() && e.changes.tunings.empty() && e.changes.locators.empty() && e.changes.devices.empty() &&
+      e.changes.wires.empty() && repointClipRows()) {
+    editor_->afterDocumentChange(e);
+    comper_->afterDocumentChange();
+    return;
+  }
   // T3.10: mixer edits (volume, pan, sends, solo: Param) and header-only Meta edits (track names, colours, arm) do
   // not change what the lanes, ruler or overview show: rebind the rows and headers (whose widgets repaint what
   // changed) without repainting the view. A mute changes the clips' look (muted tracks draw inactive): full repaint.
@@ -684,6 +694,61 @@ void ArrangementView::rebindTrackNodes() {
   for (const doc::TrackPtr& t : p.returns) bottom(*t);
   if (p.master) bottom(*p.master);
   if (!shapeOk || i != m.rows.size() || b != m.bottomRows.size()) rebuildRows(true);  // not expected: be safe
+}
+
+bool ArrangementView::repointClipRows() {
+  Model& m = *model_;
+  const doc::Project& p = *ctx_.doc();
+  // Same walk as rebindTrackNodes, but nothing is changed until the shape is known to hold: the same tracks in the
+  // same order, and an edited track with take lanes falls back (its take rows point into the old node).
+  size_t i = 0;
+  bool shapeOk = true;
+  auto check = [&](auto&& self, const std::vector<doc::TrackPtr>& list) -> void {
+    for (const doc::TrackPtr& t : list) {
+      if (!shapeOk) return;
+      if (i >= m.rows.size() || m.rows[i].id != t->id ||
+          (m.rows[i].track != t.get() && (!t->takes.empty() || m.rows[i].takeCount != 0))) {
+        shapeOk = false;
+        return;
+      }
+      const ArrangementRow& r = m.rows[i++];
+      if (r.group && !r.folded) self(self, t->children);
+    }
+  };
+  check(check, p.tracks);
+  if (!shapeOk || i != m.rows.size()) return false;
+  size_t b = 0;
+  auto checkBottom = [&](const doc::Track& t) {
+    if (b >= m.bottomRows.size() || m.bottomRows[b].id != t.id) shapeOk = false;
+    ++b;
+  };
+  for (const doc::TrackPtr& t : p.returns) checkBottom(*t);
+  if (p.master) checkBottom(*p.master);
+  if (!shapeOk || b != m.bottomRows.size()) return false;
+  rebindTrackNodes();  // repoints the rows and rebinds the edited tracks' headers (the shape holds)
+  // What rebuildRows does for a new snapshot: the song's end (clips moved or resized), the model's caches.
+  size_t clipCount = 0;
+  Ticks end = 8 * kTicksPerWhole;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    clipCount += t.clips.size();
+    if (!t.clips.empty()) end = std::max(end, m.clips(t).maxEnd.back());
+    for (const doc::TakeLanePtr& l : t.takes) {
+      clipCount += l->clips.size();
+      if (!l->clips.empty()) end = std::max(end, m.clips(*l).maxEnd.back());
+    }
+  });
+  end = std::max(end, p.loop.end);
+  if (p.locators && !p.locators->empty()) end = std::max(end, p.locators->back().tick);
+  if (end != m.songEnd) {
+    m.songEnd = end;
+    invalidateArrange();  // (the scroll range)
+  }
+  m.afterDocumentChange(clipCount);
+  ++m.stats.rowRepoints;
+  overview_->invalidateCache();
+  overview_->markDirty();  // (the song overview draws the clips)
+  lanes_->markDirty();
+  return true;
 }
 
 void ArrangementView::syncHeaders() {

@@ -559,6 +559,7 @@ public:
   // ---- diagnostics (tests, benchmarks) -------------------------------------------------------------------------
   struct Stats {
     uint64_t rowRebuilds = 0;
+    uint64_t rowRepoints = 0;        // SW.6: clip-content changes that kept the rows (repointed, no rebuild)
     uint64_t previewBuilds = 0;      // note previews built (cache misses)
     uint32_t rowsPainted = 0;        // last lanes paint
     uint32_t clipsPainted = 0;
@@ -636,6 +637,7 @@ private:
   void rebuildRows(bool lanesUnchanged = false);
   void syncHeaders();
   void rebindTrackNodes();  // a mixer Param change: new track nodes, same rows (T3.x-fix-paint)
+  bool repointClipRows();   // SW.6: a clip-content change: new track nodes, same rows; false when the shape moved
   void refreshTransport();
   void schedulePlayhead();
   void readPlayhead();

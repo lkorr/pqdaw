@@ -968,6 +968,68 @@ TEST_CASE("context menu: mouse hover opens a submenu after a rest; a click choos
   f.d.press("Escape");
 }
 
+// SW.6 (SW-A-32): a menu taller than the window is placed at the window's height and scrolls: the wheel, and the arrow
+// keys keep the highlight in view; a click chooses the item under the pointer after a scroll.
+TEST_CASE("context menu (SW.6): taller than the window it scrolls by wheel and keys; a click picks what is under it") {
+  Fixture f;
+  auto& host = f.add<Widget>(300, 220, "host");
+  int chosen = -1;
+  std::vector<MenuItem> items;
+  for (int i = 0; i < 40; ++i) {
+    if (i == 10) items.push_back(MenuItem::sep());
+    items.push_back(MenuItem::item("Item " + std::to_string(i), [&chosen, i] { chosen = i; }));
+  }
+  Menu* m = openContextMenu(host, {20, 20}, std::move(items));
+  REQUIRE(m);
+  f.d.tree().layoutNow();
+  CHECK(m->rect().y >= 0);
+  CHECK(m->rect().bottom() <= 300);
+  REQUIRE(m->scrollable());
+  CHECK(m->scroll() == 0);
+  const Vec2 mid{static_cast<float>(m->rect().x + 20), static_cast<float>(m->rect().y + m->rect().h / 2)};
+  // The wheel scrolls down (and not past the end).
+  f.d.wheel(mid, -2.0f);
+  CHECK(m->scroll() > 0);
+  for (int i = 0; i < 40; ++i) f.d.wheel(mid, -2.0f);
+  const int32_t end = m->scroll();
+  const auto last = static_cast<int32_t>(m->items().size()) - 1;
+  CHECK(m->itemRect(last).bottom() <= m->rect().bottom());
+  CHECK(m->itemRect(last).bottom() >= m->rect().bottom() - 8);
+  f.d.wheel(mid, -2.0f);
+  CHECK(m->scroll() == end);
+  // A click chooses the item drawn under the pointer: the last one.
+  f.d.move(centre(m->itemRect(last)));
+  CHECK(m->highlighted() == last);
+  f.d.click(centre(m->itemRect(last)));
+  CHECK(chosen == 39);
+  // Keys: Home scrolls back to the top, End to the bottom (the highlight stays in view).
+  m = openContextMenu(host, {20, 20}, [&] {
+    std::vector<MenuItem> v;
+    for (int i = 0; i < 40; ++i) v.push_back(MenuItem::item("Item " + std::to_string(i), [&chosen, i] { chosen = i; }));
+    return v;
+  }());
+  f.d.tree().layoutNow();
+  f.d.press("End");
+  CHECK(m->highlighted() == 39);
+  CHECK(m->scroll() > 0);
+  CHECK(m->itemRect(39).bottom() <= m->rect().bottom());
+  f.d.press("Home");
+  CHECK(m->highlighted() == 0);
+  CHECK(m->scroll() == 0);
+  f.d.press("Up");  // wraps to the last: scrolled into view again
+  CHECK(m->highlighted() == 39);
+  CHECK(m->itemRect(39).y >= m->rect().y);
+  f.d.press("Return");
+  CHECK(chosen == 39);
+  // A short menu never scrolls.
+  m = openContextMenu(host, {20, 20}, {MenuItem::item("One"), MenuItem::item("Two")});
+  f.d.tree().layoutNow();
+  CHECK_FALSE(m->scrollable());
+  f.d.wheel(centre(m->itemRect(0)), -3.0f);
+  CHECK(m->scroll() == 0);
+  f.d.press("Escape");
+}
+
 TEST_CASE("dropdown: click opens a menu below it, keyboard chooses; Up/Down change it directly") {
   Fixture f;
   auto& dd = f.add<Dropdown>(120, 18, "grid", std::vector<std::string>{"Adaptive", "1/16", "1/8", "Off"}, 0);
