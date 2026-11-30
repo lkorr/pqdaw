@@ -12,7 +12,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "pq/app/plugin_pool.h"
 #include "pq/app/recording.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/serialize.h"
 #include "pq/views/view_context.h"
 
@@ -169,17 +171,17 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   m.originDir = ctx.projectDir();
   if (m.originDir.empty()) m.recordingsDir = ctx.unsavedRecordingDir();
   m.name = ctx.projectName();
-  submit(cur, ctx.store().view(), std::move(m));
+  submit(cur, ctx.store().view(), std::move(m), ctx.capturePluginStates());  // VP.4b: the plugins' states now
   return kOutcomePollSeconds;  // L1: back for its outcome
 }
 
-void Autosaver::submit(doc::Snapshot p, doc::ViewState view, AutosaveMeta meta) {
+void Autosaver::submit(doc::Snapshot p, doc::ViewState view, AutosaveMeta meta, PluginStates plugins) {
   written_ = p;
   exists_ = true;
   dirtySince_ = -1.0;
   retryAt_ = -1.0;
   inFlight_ = true;
-  post(Job{JobKind::Write, std::move(p), std::move(view), std::move(meta), recovery_, ++submitted_});
+  post(Job{JobKind::Write, std::move(p), std::move(view), std::move(meta), std::move(plugins), recovery_, ++submitted_});
 }
 
 void Autosaver::discard() {
@@ -263,7 +265,14 @@ void Autosaver::run(Job& j) {
     case JobKind::Write: {
       std::error_code ec;
       fs::create_directories(dir_, ec);
-      s = doc::saveProject(utf8(dir_), *j.project, j.view);
+      // VP.4b: the plugins' states beside it (only this write's: older ones pruned), named by the autosaved project.
+      auto keys = writePluginStates(utf8(dir_), j.plugins, true);
+      if (!keys) {
+        s = keys.error();
+      } else {
+        s = keys->empty() ? doc::saveProject(utf8(dir_), *j.project, j.view)
+                          : doc::saveProject(utf8(dir_), doc::withPluginStates(*j.project, *keys), j.view);
+      }
       if (s) {
         j.meta.savedAt = static_cast<int64_t>(std::time(nullptr));
         j.meta.originMtime =

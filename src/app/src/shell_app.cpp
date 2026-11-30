@@ -237,6 +237,10 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
   app->export_ = std::make_unique<ExportService>([link = app->link_.get()] {
     return link != nullptr ? static_cast<uint32_t>(link->engine().config().sampleRate) : 48000u;
   });
+  if (app->link_) {  // VP.4b: the live plugin states at the export's start; its instances made on this (main) thread
+    ProjectLink* lk = app->link_.get();
+    app->export_->setPlugins([lk] { return lk->capturePluginStates(); }, &lk->pluginMainThread());
+  }
   app->ctx_->setExportPort(app->export_.get());
   // VZ.1: the display modules' saved defaults (SAVE DEFAULT on their sheets): new instances start from them.
   loadMetaDefaults(userSettingsPath());

@@ -3097,6 +3097,9 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
                      return r.kind == ParamKind::TrackSend;
                    })))
     PQ_DOC_TRY(checkAudioIns(*cur));
+  // VP.4b (plugin_devices.h kPluginPerVoiceRefusal): no edit puts a plugin inside an instrument group — an insert, a
+  // move into a group, a notes cable that makes its group one. Free while the project has no plugin device.
+  if (cur != s && changes.structural()) PQ_DOC_TRY(checkPluginsOutsideVoices(*cur));
   return cur;
 }
 }  // namespace

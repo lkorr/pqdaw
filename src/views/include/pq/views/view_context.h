@@ -344,6 +344,19 @@ public:
   using PluginStateSaver =
       std::function<Result<std::vector<std::pair<doc::DeviceId, std::string>>>(const std::string& dir)>;
   void setPluginStateSaver(PluginStateSaver s) { pluginStateSaver_ = std::move(s); }
+  // VP.4b (Q330): the plugin instances' states as they are now, by device (the autosave writes them beside its
+  // project). Unset: none.
+  using PluginStateCapture = std::function<std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>()>;
+  void setPluginStateCapture(PluginStateCapture c) { pluginStateCapture_ = std::move(c); }
+  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> capturePluginStates() const {
+    return pluginStateCapture_ ? pluginStateCapture_() : std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>{};
+  }
+  // VP.4b: what is wrong with plugin device `d`'s instance ("" nothing; a missing plugin: the Device view's red title).
+  using PluginProblem = std::function<std::string(doc::DeviceId)>;
+  void setPluginProblem(PluginProblem p) { pluginProblem_ = std::move(p); }
+  std::string pluginProblem(doc::DeviceId d) const { return pluginProblem_ ? pluginProblem_(d) : std::string(); }
+  // VP.4b: a recovered autosave's folder (its plugins/ holds the states the recovered document names); "" otherwise.
+  const std::string& pluginStateFallbackDir() const noexcept { return pluginStateFallback_; }
   // VP.4: the scanned plugins the Device view's + menu offers (the app's background scan; VP.7 adds the browser).
   // Unset / empty: none listed.
   using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
@@ -953,6 +966,9 @@ private:
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
   PluginStateSaver pluginStateSaver_;  // VP.4
+  PluginStateCapture pluginStateCapture_;  // VP.4b
+  PluginProblem pluginProblem_;            // VP.4b
+  std::string pluginStateFallback_;        // VP.4b: recoverAutosave's folder
   PluginCatalog pluginCatalog_;        // VP.4
   std::string unsavedRecordingDir_;  // T6.7 / C1: the current untitled document's folder
   UnsavedRecordings unsaved_;        // T6.7b / C1

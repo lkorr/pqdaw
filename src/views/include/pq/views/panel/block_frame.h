@@ -67,6 +67,12 @@ public:
   bool renaming() const noexcept;
   // The title bar's band (device px, below the jack strip).
   ui::IRect titleRect() const noexcept;
+  // VP.4b: what is wrong with the block (a plugin that is not installed): the title in the theme's error colour and
+  // the message on a line of its own below the title bar, in its error text colour. "" clears it.
+  void setError(std::string message);
+  const std::string& error() const noexcept { return error_; }
+  ui::IRect errorRect() const noexcept;  // device px (empty: no error, or folded)
+  static constexpr float kErrorH = 16.0f;
 
   // ---- T4.7: the export jacks ----
   struct Jack {
@@ -90,6 +96,7 @@ private:
   mutable std::vector<Jack> jacks_;
   bool active_ = true, folded_ = false, foldable_ = true;
   std::string presetName_;
+  std::string error_;  // VP.4b
 };
 
 // The synthetic panel of a LEAF block `d` with signature `sig` (its patch's): a native engine with a module panel

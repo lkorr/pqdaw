@@ -72,9 +72,17 @@ inline constexpr double kTailQuietSeconds = 1.0;
 // only — tests, where the JIT's compile time dominates a short render). `projectDir` resolves project-relative sample
 // paths; `chanceSeed` as LinkConfig. FZ.2: `captureOwn` (LinkConfig::captureOwn): tracks lowered live whose own
 // contribution is the bus "<id>:own" (the freeze render's capture point).
+// VP.4b (Q330): `plugins` — the states its plugin instances start from (the live instances', taken on the main thread
+// when the render was asked for; else the project's saved ones) and the main-thread queue their lifecycle calls run
+// through (LinkConfig::pluginStates / pluginMainThread; null: the calling thread).
+struct OfflinePlugins {
+  std::shared_ptr<const PluginStates> states;
+  MainThreadCalls* mainThread = nullptr;
+};
 Result<std::unique_ptr<ProjectLink>> makeOfflineLink(const doc::Snapshot& snapshot, double rate,
                                                      const std::string& projectDir, uint64_t chanceSeed = 0,
-                                                     bool jit = true, std::vector<doc::TrackId> captureOwn = {});
+                                                     bool jit = true, std::vector<doc::TrackId> captureOwn = {},
+                                                     OfflinePlugins plugins = {});
 
 struct PassTarget {
   uint32_t bus = engine::kNoBus;  // a bus of the link's layout (e.g. trackOutBus(id)); kNoBus: the master output
@@ -132,6 +140,7 @@ struct ExportRequest {
   std::string projectDir;            // resolves project-relative sample paths
   uint64_t chanceSeed = 0;
   bool jit = true;                   // makeOfflineLink's `jit` (false: tests)
+  OfflinePlugins plugins;            // VP.4b: the live plugin states, the main-thread queue (makeOfflineLink)
 };
 
 struct ExportedFile {

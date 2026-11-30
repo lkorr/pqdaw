@@ -997,7 +997,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4; docs/plans/VP.md D3)
+### Plugin hosting (VP.3, VP.4, VP.4b; docs/plans/VP.md D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.4 adds `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
@@ -1017,7 +1017,11 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (id >> 16, id & 0xFFFF, p<id>)…)` → `out y`, stereo. The `plugin` atom (Io, Engine lowering, stateful + side effect,
   latency rule = its `latency` const: the graph's PDC aligns it) schedules as ONE `OpKind::Plugin` op (operands: main L,
   R, sidechain L, R, the param triples → the output channels), global stages only, refused in a Loop region (a
-  delay-free cycle through a plugin); a voice signal into it is summed (the input's declared poly). Its region never
+  delay-free cycle through a plugin); a voice signal into it is summed (the input's declared poly). VP.4b: a plugin
+  device inside an instrument group (it would run per voice) is refused by the document after every structural command
+  (an insert, a move into the group, Ctrl+G with the instrument, a notes cable that makes its group one) and on load
+  (`checks.cpp checkPluginsOutsideVoices`, `kPluginPerVoiceRefusal`; Q?-VP-g). A cable into the device's `sc` (any
+  track, ops::connect) feeds the plugin's aux input, PDC-aligned like every sidechain. Its region never
   sleeps and its image is never dormant (the plugin keeps state; its tail is the slot's idle rule). Both backends call
   `engine::host::pluginKernel` with the image's `PluginInfo` record (slot pointer from `Resources::plugins[slot]`
   resolved at build, param ids decoded from the const operands, the last values sent): the JIT reads the record through
@@ -1030,24 +1034,38 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   goes (an image may still fade), its index reused only 10 s later. A missing plugin is a pass-through effect / a
   silent instrument (`missing()`); loading never fails on it. Crossfades: `ProcessContext::pluginCache` on the new
   image, `pluginTwin` on the old one (ProjectProgram, ProgramHost): the second call copies the first's output (Q?-VP-f).
+  VP.4b: an offline render's pool (`PluginPool::Config::mainThread`, from `LinkConfig::pluginMainThread` /
+  makeOfflineLink's `OfflinePlugins`) runs sync / reset / restart / its destruction — every create, activate, state and
+  destroy call — through `app::MainThreadCalls` (`pq/app/main_thread_calls.h`: the worker queues and waits, the waker
+  posts kPluginPump, `ProjectLink::pumpPlugins` drains the playback link's queue first; ExportService's destructor
+  drains while it joins); only process runs on the render's threads. Freeze and render edits still make theirs on their
+  workers.
 - **Notes**: an active instrument plugin on a MIDI track makes the track an Instrument with an event slot whose unit
   runs no voices (`CompiledUnit::eventSlotted`, a plain unit with events: `ProcessContext::events` = its block's events).
 - **Latency**: a runtime change (VST3 kLatencyChanged, CLAP latency.changed) → `PluginPool::pump` restarts the instance
   and reports it → `ProjectLink::pumpPlugins` compiles again (the atom's const, a new PDC plan; a glitch accepted).
 - **Idle**: `HostedPlugin` skips the plugin's call (zeros out) once its input has been silent, no event or held note
-  arrived and its output was silent for its tail + latency + one block (infinite tail: never; CLAP_PROCESS_SLEEP: from
-  that block on).
+  arrived, no setParam value waits for it (VP.4b: `PluginInstance::hasPendingParams`, so an editor or host edit
+  reaches an idle processor) and its output was silent for its tail + latency + one block (infinite tail: never;
+  CLAP_PROCESS_SLEEP: from that block on).
 - **State**: a save (`ViewContext::setPluginStateSaver` → `ProjectLink::savePluginStates`) writes every live instance's
   state to `<project>/plugins/<FNV-1a 64>.bin` and saves the project with each device's `PluginRef::state` set
   (`doc::withPluginStates`; the history is not touched: undo never restores plugin state, Q?-VP-e). An instance is
-  created from a removed instance's state (undo of a delete), else that file; the document's exposed values are set
-  after it (setParam: the controller now, the processor at the first block).
+  created from a removed instance's state (undo of a delete) or a seeded one (`seedStates`: an offline render's), else
+  that file in the project folder, else in the fallback folder (`setFallbackDir` = `ViewContext::
+  pluginStateFallbackDir`, a recovered autosave's); the state and then the document's exposed values are applied before
+  the first activation (`HostedPlugin::create`'s `prepare`: a latency they set is reported from the start, also by a
+  CLAP). VP.4b (Q330): `ProjectLink::capturePluginStates` (main thread) takes every live state in memory — at an
+  autosave write (`ViewContext::capturePluginStates` → `Autosaver`: `autosave/plugins/<key>.bin`, older ones pruned,
+  the autosaved project names them; a plugin edit that changes no document value starts no write by itself) and at
+  Export Audio's start (`ExportService::setPlugins` → `ExportRequest::plugins.states` → the render's seeded states).
 - **Main thread**: `ProjectLink::pumpPlugins` (the shell's kPluginPump user event from the instances' waker, and a
   50 ms kPluginPoll while plugins exist): restarts, latency changes, editor edits as `SetDeviceParam` coalesced per
   Begin … End gesture (one undo step).
-- **Not yet** (VP.4): sidechain cables into a plugin (`sc` exists on the patch, no routing UI), editors (VP.6), the
-  browser / panel (VP.7), pitch out (VP.5), PDC of an instrument plugin's notes (a plain unit's event delay), plugin state
-  in autosave, offline renders copying the live instances' unsaved state.
+- **Device view** (VP.4b): a plugin whose instance is missing (`ViewContext::pluginProblem`, the link's) shows its frame's
+  title in the theme's error colour and the message on a line below it (`BlockFrame::setError`).
+- **Not yet**: editors (VP.6), the browser / panel (VP.7), pitch out (VP.5); freeze / render-edit renders take the
+  saved plugin state and make their instances on their own worker (not the main thread).
 
 ## 4. Data and file formats
 - **Project**: a directory: `project.pqd` (JSON, UTF-8, `"schemaVersion"` first, currently 7 (3 = device chains (T4.1: every track's `"devices"`; 2 → 3 gives every MIDI track the default instrument with new ids); 4 = modulation wires (T4.7); 5 = user devices (T4.4-fix1: a device's own patch text, `"source"`); 6 = racks (T4.8: a device's `"rack"`); 7 = audio (T5.3: `"kind": "audio"` tracks, audio clips tagged `"kind": "audio"`, the top-level `"samples"` table; golden `tests/document/fixtures/audio/project.pqd`)) and ticks at PPQ 221,760, older files migrate on load (1 → 2 multiplies every tick by 8; `tools/fixtures/migrate_pqd_schema1.py` does the same to fixture text); layout in `pq/document/serialize.h` and the golden `tests/document/fixtures/full/project.pqd`: ticks and ids as integers, rationals as `"n/d"`, floating point as shortest round-trip numbers, embedded tuning definitions), `patches/*.pqp`, `samples/` (T5.8: samples are referenced where they are; Collect All and Save copies the used ones into `samples/imported/`), `cache/`.

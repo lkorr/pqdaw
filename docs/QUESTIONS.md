@@ -3688,3 +3688,16 @@ message rate (and the 1 ms floor). Capture MIDI (T6.9) still stores only the not
   only at Save.
 - Choice: only at Save for now: autosave and renders use the last saved state (an editor tweak since then is missing
   from them). Revisit with VP.6 (editors make unsaved plugin state common).
+
+## Q?-VP.4b-a · 2026-11-29 · VP.4b · When plugin state is captured outside a Save (revisits Q330)
+- Context: Q330 left autosave and renders on the last saved state. VP.4b captures the live state (main-thread saveState).
+- Options: capture at every autosave write and at Export Audio's start vs also a timer that autosaves after a plugin-only
+  change (no document edit) vs capture for freeze / render edits too.
+- Choice: autosave writes and Export Audio only. A plugin edit that changes no document value starts no autosave write
+  by itself (an editor's param edit does change the document: VP.4's pump). Freeze and Flatten / Bounce keep the saved
+  state and make their instances on their worker (their renders start without a main-thread turn); revisit with VP.6.
+
+## Q?-VP.4b-b · 2026-11-29 · VP.4b · A plugin inside an instrument group: refused everywhere, also on load
+- Context: Q?-VP-g's default (refused per voice). Checks run after every structural command; a file could hold one.
+- Options: refuse the file (a load error naming the plugin) vs load it with the plugin moved after the group.
+- Choice: refuse (no compatibility code; no such files exist: no edit can make one).

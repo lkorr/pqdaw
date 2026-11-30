@@ -2787,3 +2787,9 @@ Per display (how it was drawn → what was wrong → what changed):
 - Ctrl+M again, then turn the controller: the knob follows with Pickup (nothing moves until the controller passes the knob's value); undo takes back a whole turn at once.
 - In map mode, right-click a mapped knob: Takeover (Pickup / Value Scaling / None), Set Min / Max to Current, Invert, Full Range, Remove Mapping; Delete removes the picked knob's mapping (never the device).
 - Check: the tint / pill legibility on small knobs, the status-line texts, that a mapped knob moved with the mouse is picked up again correctly. Not mappable yet: mixer faders, the project patch's faces, native engines' inner params; Ctrl+K (Key Map) not done.
+
+## 2026-11-29 · VP.4b · Missing plugin in the Device view
+- Open a project whose plugin is not installed (or rename the plugin's file, then open it): the device's title is red and
+  a line below the title bar says "Not installed or did not load (<path>): bypassed"; the sound passes through.
+- The + menu's Plugins section inserts a scanned plugin after the selected device (one undo step).
+- Check: is the red title + message line legible on the device background, and is "bypassed" clear enough?

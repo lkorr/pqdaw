@@ -37,6 +37,10 @@ namespace pq::doc {
 inline constexpr std::string_view kPluginDevicePrefix = "plugin:";
 inline constexpr uint32_t kMaxExposedPluginParams = 256;
 inline constexpr uint32_t kNoPluginSlot = 0xFFFFFFFFu;
+// VP.4b (Q?-VP-g): the refusal of an edit (or a file) that puts a plugin inside an instrument group, where it would run
+// per voice (checks.cpp: after every structural command and on load).
+inline constexpr std::string_view kPluginPerVoiceRefusal =
+    "a plugin cannot run per voice: put it after the instrument group, not inside it";
 
 bool isPluginDevicePatch(std::string_view patch) noexcept;
 bool isPluginDevice(const Device& d) noexcept;

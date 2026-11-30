@@ -3900,6 +3900,8 @@ private:
     }
     // RT.1 (audio_in.h): every Audio In on an audio track, one source, audio, no loop.
     if (Status s = detail::checkAudioIns(p); !s) json::fail(wiresAt, s.error().message);
+    // VP.4b: no plugin inside an instrument group (it would run per voice).
+    if (Status s = detail::checkPluginsOutsideVoices(p); !s) json::fail(wiresAt, s.error().message);
 
     std::sort(ids_.begin(), ids_.end());
     const auto dup = std::adjacent_find(ids_.begin(), ids_.end());

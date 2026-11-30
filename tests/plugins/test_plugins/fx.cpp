@@ -2,6 +2,11 @@
 // file. Param 1 "Gain", normalised 0 … 1 (default 0.5 = unity). VP.4 (VST3 only): param 2 "Latency", 4096 steps,
 // frames = round(v · 4096): the output is delayed by that many frames and reported as the latency (a change restarts
 // the component, kLatencyChanged). `pq_test_fx_process_count()` counts process calls (of every instance in the file).
+// VP.4b: param 3 "Tail" (VST3 only): frames = round(v · 48000), its reported tail; the lifecycle log
+// (pq_test_fx_lifecycle, tests/plugins/pq_test_plugin_api.h): which thread created, activated (at which rate, offline or
+// not), deactivated and destroyed an instance, and which ran its first process call after each activation.
+
+#include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
 #include <algorithm>
 #include <atomic>
@@ -9,21 +14,36 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
+
+#include "../pq_test_plugin_api.h"
 
 namespace {
 std::atomic<uint64_t> gProcessCount{0};
+
+// The lifecycle log (a test plugin: a lock is fine, also in process — once per activation).
+std::mutex gLifeMu;
+std::vector<PqTestFxLife> gLife;
+void life(uint32_t kind, double rate = 0, bool offline = false, uint32_t maxBlock = 0) {
+  std::lock_guard lock(gLifeMu);
+  if (gLife.size() < 1024) gLife.push_back(PqTestFxLife{kind, uint32_t(GetCurrentThreadId()), rate, offline ? 1u : 0u, maxBlock});
+}
 
 struct FxCore {
   static constexpr uint32_t kRing = 8192;  // > the largest latency (4096) + a block
   std::atomic<double> gain{0.5};
   std::atomic<double> latency{0.0};
+  std::atomic<double> tail{0.0};
+  std::atomic<bool> fresh{false};  // activated, no process call since (the lifecycle log's first-process entry)
   std::vector<float> ring[2] = {std::vector<float>(kRing, 0.0f), std::vector<float>(kRing, 0.0f)};
   uint32_t pos = 0;
   uint32_t latencyFrames() const { return uint32_t(std::lround(std::clamp(latency.load(), 0.0, 1.0) * 4096.0)); }
+  uint32_t tailFrames() const { return uint32_t(std::lround(std::clamp(tail.load(), 0.0, 1.0) * 48000.0)); }
   void run(const float* const* in, uint32_t nin, const float* const* sc, uint32_t nsc, float* const* out, uint32_t nout,
            uint32_t frames) {
     gProcessCount.fetch_add(1, std::memory_order_relaxed);
+    if (fresh.exchange(false)) life(kPqFxFirstProcess);
     const float g = float(2.0 * gain.load());
     const uint32_t lat = latencyFrames();
     for (uint32_t i = 0; i < frames; ++i) {
@@ -41,6 +61,13 @@ struct FxCore {
 }  // namespace
 
 extern "C" __declspec(dllexport) uint64_t pq_test_fx_process_count() { return gProcessCount.load(); }
+extern "C" __declspec(dllexport) uint32_t pq_test_fx_lifecycle(PqTestFxLife* out, uint32_t max) {
+  std::lock_guard lock(gLifeMu);
+  const uint32_t n = std::min<uint32_t>(max, uint32_t(gLife.size()));
+  std::copy(gLife.begin(), gLife.begin() + n, out);
+  gLife.erase(gLife.begin(), gLife.begin() + n);
+  return n;
+}
 
 #ifdef PQ_FX_VST3
 #include "base/source/fstreamer.h"
@@ -54,6 +81,8 @@ using namespace Steinberg::Vst;
 namespace {
 class FxVst3 : public SingleComponentEffect {
 public:
+  FxVst3() { life(kPqFxCreate); }
+  ~FxVst3() override { life(kPqFxDestroy); }
   static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new FxVst3()); }
   tresult PLUGIN_API initialize(FUnknown* ctx) override {
     if (SingleComponentEffect::initialize(ctx) != kResultOk) return kResultFalse;
@@ -62,9 +91,11 @@ public:
     addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
     parameters.addParameter(STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, 1);
     parameters.addParameter(STR16("Latency"), STR16("frames"), 4096, 0.0, ParameterInfo::kCanAutomate, 2);
+    parameters.addParameter(STR16("Tail"), STR16("frames"), 0, 0.0, ParameterInfo::kCanAutomate, 3);
     return kResultOk;
   }
   uint32 PLUGIN_API getLatencySamples() override { return core_.latencyFrames(); }
+  uint32 PLUGIN_API getTailSamples() override { return core_.tailFrames(); }
   // Controller side (main thread): a latency change is reported at once and restarts the component.
   tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) override {
     const bool latencyChanged = id == 2 && getParamNormalized(id) != v;
@@ -73,9 +104,22 @@ public:
       core_.latency.store(v);
       if (componentHandler) componentHandler->restartComponent(kLatencyChanged);
     }
+    if (id == 3) core_.tail.store(v);
     return r;
   }
-  tresult PLUGIN_API setActive(TBool) override { return kResultOk; }
+  tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override {
+    setup_ = setup;
+    return SingleComponentEffect::setupProcessing(setup);
+  }
+  tresult PLUGIN_API setActive(TBool on) override {
+    if (on) {
+      life(kPqFxActivate, setup_.sampleRate, setup_.processMode == kOffline, uint32_t(setup_.maxSamplesPerBlock));
+      core_.fresh.store(true);
+    } else {
+      life(kPqFxDeactivate);
+    }
+    return kResultOk;
+  }
   tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
   tresult PLUGIN_API process(ProcessData& d) override {
     if (IParameterChanges* pc = d.inputParameterChanges)
@@ -86,6 +130,7 @@ public:
         if (q && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultOk) {
           if (q->getParameterId() == 1) core_.gain.store(v);
           if (q->getParameterId() == 2) core_.latency.store(v);
+          if (q->getParameterId() == 3) core_.tail.store(v);
         }
       }
     if (d.numOutputs < 1) return kResultOk;
@@ -118,6 +163,7 @@ public:
 
 private:
   FxCore core_;
+  ProcessSetup setup_{};
 };
 }  // namespace
 
@@ -138,6 +184,7 @@ namespace {
 struct Fx {
   clap_plugin_t plugin{};
   FxCore core;
+  bool offline = false;  // CLAP render extension
 };
 Fx* self(const clap_plugin_t* p) { return static_cast<Fx*>(p->plugin_data); }
 
@@ -206,14 +253,29 @@ const clap_plugin_state_t kState{
       return true;
     }};
 
+const clap_plugin_render_t kRender{
+    [](const clap_plugin_t*) -> bool { return false; },
+    [](const clap_plugin_t* p, clap_plugin_render_mode mode) -> bool {
+      self(p)->offline = mode == CLAP_RENDER_OFFLINE;
+      return true;
+    }};
+
 const clap_plugin_t* create(const clap_host_t*) {
   auto* f = new Fx();
+  life(kPqFxCreate);
   f->plugin.desc = &kDesc;
   f->plugin.plugin_data = f;
   f->plugin.init = [](const clap_plugin_t*) -> bool { return true; };
-  f->plugin.destroy = [](const clap_plugin_t* p) { delete self(p); };
-  f->plugin.activate = [](const clap_plugin_t*, double, uint32_t, uint32_t) -> bool { return true; };
-  f->plugin.deactivate = [](const clap_plugin_t*) {};
+  f->plugin.destroy = [](const clap_plugin_t* p) {
+    life(kPqFxDestroy);
+    delete self(p);
+  };
+  f->plugin.activate = [](const clap_plugin_t* p, double rate, uint32_t, uint32_t maxFrames) -> bool {
+    life(kPqFxActivate, rate, self(p)->offline, maxFrames);
+    self(p)->core.fresh.store(true);
+    return true;
+  };
+  f->plugin.deactivate = [](const clap_plugin_t*) { life(kPqFxDeactivate); };
   f->plugin.start_processing = [](const clap_plugin_t*) -> bool { return true; };
   f->plugin.stop_processing = [](const clap_plugin_t*) {};
   f->plugin.reset = [](const clap_plugin_t*) {};
@@ -232,6 +294,7 @@ const clap_plugin_t* create(const clap_host_t*) {
     if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kPorts;
     if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+    if (!std::strcmp(id, CLAP_EXT_RENDER)) return &kRender;
     return nullptr;
   };
   f->plugin.on_main_thread = [](const clap_plugin_t*) {};
