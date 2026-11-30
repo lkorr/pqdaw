@@ -1004,7 +1004,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.7, VP.11; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.6b, what real plugins need of the host: plugin code runs only on a thread that is an
@@ -1159,10 +1159,33 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the others (and PrintWindow) — so the host probes: until a node editor has shown a frame that is not one flat colour
   (24 × 24 samples within 2), or kLiveFrames (4) frames arrived (a flat picture redrawn: a meter with no signal), its
   frames are taken on the CPU path, looked at and not shown (the face says "Opening editor…"). `probeSeconds` (3 s) of
-  capture while shown without that, or a descendant window with a pixel format within those 3 s (checked every 0.1 s:
-  Pigments draws its frame with GDI and the rest with OpenGL) → the editor opens in a Window, the plugin's "Always in a
-  Window" flag is set and the status line says so. Afterwards the GPU path as before (an editor that draws costs one
-  CPU readback at open).
+  capture while shown without that → the editor opens in a Window, the plugin's "Always in a Window" flag is set and
+  the status line says so. Afterwards the GPU path as before (an editor that draws costs one CPU readback at open).
+  VP.6c, **OpenGL editors in a node** (`pq/app/gl_capture.h`, Q341): the plugin runs in our process, so its presents
+  are copied where it makes them. `GlTap::start(host)` (each node editor, before `openEditor`: an editor drawing on
+  demand may present once) installs, with the first tap, inline detours on gdi32full!SwapBuffers,
+  opengl32!wglSwapBuffers / wglSwapLayerBuffers and opengl32!wglDeleteContext (a 5-byte jmp to a relay near the
+  function; the displaced prologue — a whitelist of instructions — runs from a trampoline kept for the process's
+  lifetime; installed and removed with every other thread suspended and instruction pointers in the patched bytes
+  moved; any unrecognised prologue → no hooks). A present whose DC's window has a tap's host as its root
+  (WindowFromDC → GA_ROOT; one atomic load when no tap exists; only the outermost present per thread) is copied before
+  the original runs, on the plugin's GL thread with its context current, the touched GL state saved and restored:
+  WGL_NV_DX_interop2 (a B8G8R8A8 D3D11 texture on the capture device, which is multithread-protected, registered in the
+  plugin's context; lock → blit the back buffer flipped, a multisampled one resolved first → alpha set to 1 → unlock),
+  else glReadPixels into memory. Per GL window a triple buffer (writer / middle / reader slot indices exchanged
+  atomically) hands frames to the main thread; a GL frame wakes the loop like a WGC frame. `EditorCapture::into`
+  composites each GL window's newest frame over the captured picture at the window's offset in the host (GPU path:
+  CopySubresourceRegion into the shared texture under its mutex; CPU path: into the RGBA rows); a GL frame alone
+  composes into the last picture. Copies only while the node is shown (`setActive`); a present missed off screen makes
+  the next activation invalidate the editor's windows. Our objects in a context go at its deletion (the hook, with it
+  current), or at its next present when the tap ended; the hooks are removed when no tap is left and no context holds
+  our objects (`collect`, after every close) and at the last EditorHost's end. The probe: a GL frame counts as drawn;
+  a descendant with a pixel format (checked every 0.1 s for `probeSeconds` from the first capture) falls back to a
+  Window only if the hooks are unavailable or no frame came from it within those seconds. Where a host rests
+  (Q?-VP.6c-a): editors that repaint on a monitor's vertical blank (JUCE) paint only on a monitor, so a SHOWN node's
+  host rests with its last pixel column over the left edge of the main window's monitor (alpha 0, click-through: still
+  invisible), a hidden node's host off the virtual desktop (they stop drawing). Input hit-testing skips a child that
+  answers WM_NCHITTEST with HTTRANSPARENT (JUCE's OpenGL child: its events belong to the editor window under it).
 - **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
   Q?-VP-i, Q?-VP.11-a): pqdaw is the session's MTS-ESP master. **Tables**: 16 × 128 Hz (0 = the default table,
   MTS_SetNoteTunings; k = MIDI channel k's multi-channel table). The link builds an `engine::MtsTableImage` while the

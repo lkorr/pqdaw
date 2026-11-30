@@ -17,8 +17,12 @@
 // VP.6b: initialisation (VST3 initialize, CLAP init) fails unless the thread is an OLE STA (as Serum 2 needs it);
 // making the editor (VST3 createView, CLAP gui.create) uses 3 MB of stack (as Lucid's does); editor windows made are
 // counted (pq_test_plugin_editors_created); pq_test_plugin_set_editor_draw(2) makes the editor draw nothing (as
-// OpenGL editors in a hidden host), (3) one flat colour repainted every 30 ms (a meter with no signal), (4) its pattern
-// with an OpenGL surface (a child window with a pixel format) over the bottom half, (0) its pattern (the default).
+// OpenGL editors in a hidden host), (3) one flat colour repainted every 30 ms (a meter with no signal), (6) its pattern
+// with an OpenGL surface (a child window with a pixel format, never drawn into) over the bottom half, (0) its pattern
+// (the default). VP.6c: (4) / (5) its pattern with an OpenGL child over the bottom half rendered by its own thread every
+// 30 ms (4) or on demand — sized, painted (5): the child's upper half yellow | magenta, lower half cyan | orange
+// (pq_test_plugin_gl_pattern_rgb in the child's coordinates); swaps counted (pq_test_plugin_gl_frames), GL state not
+// restored by a capture around SwapBuffers counted (pq_test_plugin_gl_state_errors). (7) like (4) over the whole editor.
 // pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.4b: its lifecycle log
 // (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
 // the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
@@ -88,4 +92,5 @@ typedef uint32_t (*PqTestFxLifeFn)(PqTestFxLife* out, uint32_t max);
 // Export names: "pq_test_plugin_log", "pq_test_plugin_log_dropped", "pq_test_plugin_counter" (note-ons of the most
 // recently created instance's state), "pq_test_plugin_editor_hwnd", "pq_test_plugin_popup_hwnd",
 // "pq_test_plugin_editors_created" (PqTestCounterFn),
-// "pq_test_plugin_pattern_rgb".
+// "pq_test_plugin_pattern_rgb", "pq_test_plugin_gl_frames", "pq_test_plugin_gl_state_errors" (PqTestCounterFn),
+// "pq_test_plugin_gl_pattern_rgb" (PqTestPatternFn).

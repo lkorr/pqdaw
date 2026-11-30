@@ -32,6 +32,8 @@
 
 namespace pq::app {
 
+class GlTap;
+
 class CaptureDevice {
 public:
   // `luid`: the adapter to create the device on (null or not found: the default hardware adapter).
@@ -41,6 +43,7 @@ public:
   CaptureDevice& operator=(const CaptureDevice&) = delete;
   bool onAdapter(const uint8_t luid[8]) const noexcept;  // the device's adapter is `luid`
   static bool wgcSupported() noexcept;                   // GraphicsCaptureSession::IsSupported
+  void* d3d11() const noexcept;                          // ID3D11Device* (multithread-protected: GL threads use it, VP.6c)
 
   struct Impl;
   Impl& impl() const noexcept { return *impl_; }
@@ -79,6 +82,9 @@ public:
   // Main thread: the newest frame into `out` by `path`. False: nothing new (or the renderer still holds the shared
   // texture's mutex from the last frame: the frame stays pending).
   bool into(Path path, CapturedFrame& out);
+  // VP.6c: the OpenGL frames of the window's GL children (pq/app/gl_capture.h), composited over the captured picture at
+  // their windows' offsets (where the capture shows black); a GL frame alone makes a frame due. Null: none.
+  void setOverlay(GlTap* tap) noexcept;
   // The caller imported the shared texture into() reported as new (sharedNew): from now on frames are written to it.
   // Until then every call reports it as new again and writes nothing (an import must come before the first write).
   void sharedImported() noexcept;

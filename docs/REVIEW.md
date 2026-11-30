@@ -2859,3 +2859,34 @@ Per display (how it was drawn → what was wrong → what changed):
   `plugin-prefs`.
 - Check: the badge look (is the filled default clear?), whether the "+" next to ED / the preset slot reads well, the
   picker's size for a 2000-param synth, and a real Rescan with your plugin folders (not run against real plugins by me).
+## 2026-11-30 · VP.6c · OpenGL editors in their node
+- **What changed:** editors that draw with OpenGL (all MeldaProduction, Squash, Poly Flanger, Swarm Reverb, Pigments,
+  Addictive Drums 2) now stay **in their node**, zoomable, instead of going to a Window. pqdaw catches each frame the
+  plugin presents (an in-process hook on SwapBuffers, as OBS's game capture does) and puts it into the node's picture
+  on the GPU (NVIDIA's WGL_NV_DX_interop2, present on this RTX 3060 Ti; other GPUs: a CPU readback). GDI parts of a
+  mixed editor (Pigments' frame) still come from the window capture; both are combined.
+- **Also found:** JUCE editors repaint only while their window is on a monitor (they paint on the monitor's refresh):
+  off the desktop Squash presented one frame and never again, even on clicks. A shown node's hidden editor window now
+  rests with **one pixel column over the left edge of the main window's monitor** — still invisible (alpha 0) and
+  click-through; off-screen nodes move it back off the desktop, so hidden editors stop drawing and cost nothing.
+- **Your scan cache:** VP.6b set "Always in a Window" on the OpenGL plugins you opened in a node. That flag is still
+  set — untick it in the device's Editor menu (once per plugin) to get them in the node.
+- Live check (test process, each plugin in a node at zoom 0.75 for 1 s, then click / drag; pictures checked by eye for
+  Squash, MSaturator, Poly Flanger — correct, right way up):
+
+| Plugin | Node | GL presents while shown | Notes |
+|---|---|---|---|
+| Squash | draws | 35 / s | click/drag → new frames |
+| Poly Flanger | draws | 1–37 / s (varies run to run) | its update dialog shown; click on "Ignore" did not dismiss it in the test (no press-follow there) |
+| MSaturator (MeldaProduction) | draws | 30 / s | click/drag → new frames; its right-click menu has its own modal loop the test cannot end (skipped) |
+| Pigments | draws (GDI frame + GL) | ~0–1 / s | presents on change only; no new frame after the test's click |
+| Swarm Reverb | draws | 1 / s | as Pigments |
+| Addictive Drums 2 | draws (90 % lit) | 27 / s | |
+| Zebra3, kHs Gain, Rift, bloom | draws (no GL) | — | unchanged |
+
+  After closing every one: hooks removed, no GL context holds our objects.
+- **Cost** (800 × 600 GL editor presenting every 30 ms, test synth): GPU path 0.40–0.48 ms per present on the
+  plugin's GL thread (≈ 0.3 ms of it CPU: the interop lock / unlock spin in the driver) + 0.12–0.14 ms on our main
+  thread per picture; readback path 0.6–1.1 ms on the GL thread + 0.35–1.4 ms main. Nothing while the node is off screen.
+- **Please check in the app:** knob drags and menus in Squash / MSaturator / Pigments with the real mouse
+  (press-follow), and that nothing of the hidden window shows at the left edge of your main monitor.

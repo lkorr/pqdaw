@@ -115,7 +115,7 @@ pq_add_test(pq_tests_app
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
     app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
     app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
-  DEPS pq_app pq_ui)
+  DEPS pq_app pq_ui opengl32)  # (VP.6c: a GL window of the test's own)
 # VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
 add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_app PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
