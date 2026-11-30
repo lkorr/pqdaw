@@ -319,8 +319,9 @@ TEST_CASE("code editor: typing, Enter keeps the indent, word moves, selection, c
   d.press("End");
   d.press("Ctrl+V");
   CHECK(ed.text().find("y = 12y = 12") != std::string::npos);
-  // Undo is the owner's: the key is not handled here.
-  CHECK(d.press("Ctrl+Z") == KeyResult::Unhandled);
+  // Undo is the owner's: the editor does not handle it, its ancestors get it (none here), and it goes no further than
+  // the focused text field (SW-A-02: TextSwallowed, not on to the keymap).
+  CHECK(d.press("Ctrl+Z") == KeyResult::TextSwallowed);
   // Up / Down keep the column.
   ed.setCaret(static_cast<uint32_t>(ed.text().find("patch") + 3));
   d.press("Down");
