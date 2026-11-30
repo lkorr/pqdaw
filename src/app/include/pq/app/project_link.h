@@ -757,6 +757,7 @@ public:
     pluginWaker_ = w;
     pluginWakerUser_ = user;
     if (plugins_) plugins_->setWaker(w, user);
+    if (plugins_ && plugins_->size() > 0 && w != nullptr) w(user);  // (a project opened with plugins: start the poll)
   }
   // UI thread: every plugin's state written into `<dir>/plugins/` (a save), the keys by device.
   Result<std::vector<std::pair<doc::DeviceId, std::string>>> savePluginStates(const std::string& dir);

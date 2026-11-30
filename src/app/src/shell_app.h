@@ -123,7 +123,8 @@ private:
   bool quitConfirmed_ = false;  // AS.1: confirmQuit let a quit go ahead (a clean quit deletes the autosave)
   // AS.1: the autosave of this run's session folder (null without the playback link: no session folder).
   std::unique_ptr<Autosaver> autosave_;
-  bool autosaveTimer_ = false;  // its wake timer is armed
+  bool autosaveTimer_ = false;
+  bool pluginPollArmed_ = false;  // VP.4: the kPluginPoll timer is armed  // its wake timer is armed
   void pollAutosave();
 
   // First frame + --idle-check.

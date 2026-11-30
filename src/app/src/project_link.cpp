@@ -1329,6 +1329,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     if (reset) plugins_->reset();
     plugins_->setProjectDir(pluginDir());
     (void)plugins_->sync(p);
+    if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
   }
   {
     std::lock_guard lock(mutex_);

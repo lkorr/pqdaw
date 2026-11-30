@@ -288,7 +288,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     // audio-thread request raised (that one cannot wake the loop).
     app->link_->setPluginWaker([](void* self) noexcept { pushUser(static_cast<ShellApp*>(self)->userEvent_, kPluginPump); },
                                app.get());
-    startTimer(app->userEvent_, kPluginPoll, 1.0);
+    // (the poll is armed by the first kPluginPump: the link wakes it when its first plugin instance exists, so an app
+    // without plugins never wakes for it)
     app->ctx_->setDeviceLibrary(&app->link_->devices());  // T4.1: the device view's catalog (one load per process)
     app->ctx_->setModulationSource(app->link_.get());  // T4.7: the modulated knobs' live rings
     {  // TX.spectrum: the device displays' spectra and measured responses read the link's analysis taps
@@ -624,13 +625,20 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
         if (link_) link_->drainMidiNotes();
         break;
       case kPluginPump:  // VP.4
-        if (link_) (void)link_->pumpPlugins();
-        break;
-      case kPluginPoll:  // VP.4: one timer, re-armed here
         if (link_) {
-          const double next = link_->pluginPollSeconds();
-          if (next > 0.0) (void)link_->pumpPlugins();
-          startTimer(userEvent_, kPluginPoll, next > 0.0 ? next : 1.0);
+          (void)link_->pumpPlugins();
+          if (!pluginPollArmed_ && link_->pluginPollSeconds() > 0.0) {
+            pluginPollArmed_ = true;
+            startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
+          }
+        }
+        break;
+      case kPluginPoll:  // VP.4: one timer, re-armed while plugins exist
+        pluginPollArmed_ = false;
+        if (link_ && link_->pluginPollSeconds() > 0.0) {
+          (void)link_->pumpPlugins();
+          pluginPollArmed_ = true;
+          startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
         }
         break;
       case kAutosave:
