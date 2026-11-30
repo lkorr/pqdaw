@@ -1046,7 +1046,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **SW.A UI / UX audit** → docs/reviews/SW-A.md *(36 findings: 2 rare crash, 13 bug, 10 perf, 6 ux, 5 polish; views/ui default tiers pass)*
 - [x] **SW.B Engine / JIT / DSP audit** → docs/reviews/SW-B.md *(-Full 94/94; 1 crash, 1 bug, 10 perf, 3 cleanup)*
 - [x] **SW.1 Plugin hosting fixes (SW-B-01, -02, -10)** (plan SW.1) *(merged 85939ede)*
-- [ ] **SW.2 Engine / DSP hot paths (SW-B-03, -04, -05, -11, -12, -13)** (plan SW.2)
+- [x] **SW.2 Engine / DSP hot paths (SW-B-03, -04, -05, -11, -12, -13)** (plan SW.2) *(merged 7e664ae1; Reverb Hall 16 227 → 134 ns/frame; ~120 ns/block of the MT.6 fixed cost left)*
 - [ ] **SW.3 Lowering / JIT recompiles (SW-B-06 … -09, -14, -15)** (plan SW.3)
 - [x] **SW.4 Input, text fields and undo (SW-A-02 … -27)** (plan SW.4) *(merged deab6b4c; all 11)*
 - [ ] **SW.5 Patch view and lane tabs (SW-A-04 … -31)** (plan SW.5)

@@ -1855,3 +1855,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_ui 253 cases, pq_tests_views 1139 cases, default tier, all pass; each fix has a real-dispatch test. Two tests updated to the new routing (Ctrl+D / Ctrl+Z no longer leak from a text field).
 - Perf / CPU-efficiency check: no allocation in key dispatch; the clip-drag check runs only during a drag.
 - Notes: piano roll keeps Alt at press (Alt mid-drag = finer harmonic series there); TuningFace's inner wheel runs aren't ended by outer keys.
+
+## 2026-11-30 · SW.2 · task/SW.2-dsp-hot-paths (merged 7e664ae1)
+- Did: SW-B-03 renderRest scans slot masks by 64-bit words; -05 mono split delay reads on the 8-frame path; -13 constant-time delay hoists clamp / fraction; -04 JIT fuses runs of 1-lane svf calls into dsp::svfChain (one frame loop, L/R packed, bands skewed a frame); -12 watched voice-group tap transposed sum; -11 ClipEnvelopeRun fades by recurrences.
+- Verified: -Affected -Slow 92/94, the 2 timing checks (JI lowering 27.5 ms > 25, wavetable save) passed on re-run; ship pq_bench_dsp links; svfChain bit-exact vs separate calls.
+- Perf / CPU-efficiency check (ship ns/frame): fx/none 36.0 → 29.8, EQ 21.1 → 12.8, EQ ×8 190 → 114, Reverb Room 8 118 → 71, Hall 16 227 → 134, session 1068 → 1035; long fades 82 → 35 µs/block.
+- Notes: fx/none still ~120 ns/block above pre-MT.6 (27.9), cause not found; EQ fusion short of OP.7's 6.1 because band outputs are still stored.
