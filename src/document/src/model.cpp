@@ -544,12 +544,19 @@ bool shallowDeviceEq(const Device& a, const Device& b) noexcept {
          a.group == b.group &&            // TX.groups
          a.curves == b.curves &&          // GU.1
          deepEq(a.panel, b.panel) &&      // GU.3
-         a.defaultPosition == b.defaultPosition;  // TX.reset-default
+         a.defaultPosition == b.defaultPosition &&  // TX.reset-default
+         deepEq(a.plugin, b.plugin);                // VP.4
 }
 
 }  // namespace
 
 bool operator==(const Device& a, const Device& b) noexcept { return shallowDeviceEq(a, b); }
+
+const PluginParamRef* PluginRef::param(uint32_t id) const noexcept {
+  for (const PluginParamRef& p : params)
+    if (p.id == id) return &p;
+  return nullptr;
+}
 
 const std::vector<DevicePtr>& DeviceLoc::list() const noexcept {
   static const std::vector<DevicePtr> kNone;

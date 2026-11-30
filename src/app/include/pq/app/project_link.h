@@ -222,6 +222,7 @@
 #include "pq/engine/project_compile.h"
 #include "pq/engine/sequence.h"
 #include "pq/app/freeze_service.h"
+#include "pq/app/plugin_pool.h"
 #include "pq/app/meter_ballistics.h"
 #include "pq/app/recording.h"
 #include "pq/media/sample_pool.h"
@@ -308,6 +309,8 @@ struct LinkConfig {
   // T5.4: audio clips.
   bool edgeDeclick = true;           // 2 ms fades at clip edges without a longer fade or a crossfade (plan "Decisions")
   std::string projectDir;            // without a ViewContext (--render): resolves the project's sample paths
+  // VP.4: an offline render's link: its plugin instances run in offline mode (VST3 kOffline, CLAP render offline).
+  bool offlinePlugins = false;
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
   media::PoolConfig pool;            // the sample pool (its reclaimer is the link's)
@@ -743,6 +746,22 @@ public:
   // The last compile's lowering (tests, tools). Takes the compile lock.
   std::shared_ptr<const doc::LoweredProject> lastLowering();
 
+  // ---- VP.4: plugins (pq/app/plugin_pool.h; ARCHITECTURE "Plugin hosting") ----
+  // UI thread: the plugins' main-thread turn — restarts, latency changes (a compile: a new PDC plan), editor edits
+  // into the document (SetDeviceParam, one undo step per gesture). True: something changed. The app calls it on the
+  // waker's event and on a 50 ms poll while plugins exist (pluginPollSeconds).
+  bool pumpPlugins();
+  double pluginPollSeconds() const noexcept { return plugins_ && plugins_->size() > 0 ? 0.05 : 0.0; }
+  // Any thread: called by a plugin's request (HostRequests::Waker); set before the first document.
+  void setPluginWaker(plugins::HostRequests::Waker w, void* user) noexcept {
+    pluginWaker_ = w;
+    pluginWakerUser_ = user;
+    if (plugins_) plugins_->setWaker(w, user);
+  }
+  // UI thread: every plugin's state written into `<dir>/plugins/` (a save), the keys by device.
+  Result<std::vector<std::pair<doc::DeviceId, std::string>>> savePluginStates(const std::string& dir);
+  PluginPool* pluginPool() noexcept { return plugins_.get(); }  // tests
+
 private:
   struct TuningTableEntry {
     doc::TuningId id;
@@ -1045,6 +1064,12 @@ private:
   Ticks liveClipAt() const noexcept;  // the playhead while playing, else the start marker (ViewContext::liveClipAt)
   void followLiveClips();             // re-publishes when the clip view's clip or the position left the span
   uint64_t livePublishes_ = 0;
+  // VP.4: the plugin instances (declared before the engine: destroyed after it, so no block calls a gone slot).
+  std::unique_ptr<PluginPool> plugins_;
+  plugins::HostRequests::Waker pluginWaker_ = nullptr;
+  void* pluginWakerUser_ = nullptr;
+  uint64_t pluginGesture_ = 0;
+  std::string pluginDir() const;  // the project's folder (the plugins' saved states)
   std::unique_ptr<engine::Engine> engine_;
   // AP.2: the note chains the engine plays (publishNoteStages) and the event slot each went to. UI thread.
   struct PublishedNotes {

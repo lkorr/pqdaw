@@ -45,6 +45,9 @@ public:
   // Main thread: deactivate → activate at a new rate / block / mode (a device restart, an offline render, a VST3
   // restartComponent). The slot passes through meanwhile.
   Status restart(double sampleRate, uint32_t maxBlockFrames, bool offline = false);
+  // Main thread: the instance destroyed (deactivated, unloaded); the slot passes through from now on and stays valid
+  // (an image may still call it).
+  void shutdown();
   // Main thread: what the plugin reports now (also refreshed by restart()).
   uint32_t latency() const noexcept { return latency_.load(std::memory_order_relaxed); }
   void refreshLatencyAndTail();

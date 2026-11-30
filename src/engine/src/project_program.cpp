@@ -391,7 +391,7 @@ Status validateLayout(const ProjectConfig& config, const ProjectLayout& layout) 
     return projectError(ErrorCode::InvalidArgument, "the output bus does not exist");
   if (config.numOut > kMaxChannels) return projectError(ErrorCode::InvalidArgument, "too many device channels");
   for (const UnitLayout& u : layout.units)
-    if (u.voices && u.eventSlot != kNoSlot && u.eventSlot >= config.eventSources.size())
+    if (u.eventSlot != kNoSlot && u.eventSlot >= config.eventSources.size())
       return projectError(ErrorCode::InvalidArgument, "unit '" + u.name + "': event slot out of range");
   return Ok{};
 }
@@ -419,10 +419,9 @@ Result<std::unique_ptr<ProjectProgram>> ProjectProgram::create(const ProjectConf
 std::unique_ptr<ProjectProgram::Unit> ProjectProgram::makeUnit(const UnitLayout& cfg) {
   auto u = std::make_unique<Unit>(std::bit_ceil(std::max(2u, cfg_.maxPendingPerUnit)));
   u->cfg = cfg;
-  if (u->cfg.voices) {
-    u->voices = std::make_unique<VoiceEngine>();
-    u->eventBuf = EventBuffer(std::max(cfg_.eventCapacity, 1u));
-  }
+  if (u->cfg.voices) u->voices = std::make_unique<VoiceEngine>();
+  // VP.4: a plain unit with an event slot (an instrument plugin) gets its notes as the block's events.
+  if (u->cfg.voices || u->cfg.eventSlot != kNoSlot) u->eventBuf = EventBuffer(std::max(cfg_.eventCapacity, 1u));
   return u;
 }
 
@@ -465,7 +464,7 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
     s.unit = units_.back().get();
     s.own = std::move(own);
     const UnitLayout& ul = layout_.units[i];
-    if (ul.voices && ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];
+    if (ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];  // VP.4: plain units too
     t->order.push_back(std::move(s));
   }
   t->alive = std::make_unique<std::atomic<uint8_t>[]>(t->order.size());
@@ -830,7 +829,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
       s.unit = unitPtr[node];
       s.own = own[node];
       const UnitLayout& ul = layout.units[node];
-      if (ul.voices && ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];
+      if (ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];  // VP.4: plain units too
       if (packets[node]) t->swaps.emplace_back(static_cast<uint32_t>(t->order.size()), packets[node].get());
     } else {
       const uint32_t o = zombieOld[node - n];
@@ -839,7 +838,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
       s.own = ownChannels_[o];
       s.zombie = true;
       const UnitLayout& ul = Z.cfg;
-      if (ul.voices && ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];
+      if (ul.eventSlot != kNoSlot) s.events = cfg_.eventSources[ul.eventSlot];  // VP.4: plain units too
       // Readers of the zombie's buses (through the image they run now) wait for their new image and its fade.
       for (uint32_t r = 0; r < n; ++r) {
         bool reads0 = false;
@@ -1354,7 +1353,7 @@ Status ProjectProgram::setCompensation(const CompensationPlan& plan) {
     if (std::any_of(e.lines.begin(), e.lines.end(), [](const Compensation::Line& l) { return l.line->bus == nullptr; }))
       e.clipIn.assign(static_cast<size_t>(cfg_.numClipSlots) * kClipChannels, nullptr);
     // A unit's event delay stays once made (events it holds must still come out, note-offs above all).
-    if (U->cfg.voices && (plan.eventDelay[u] > 0 || (prev != nullptr && prev->events != nullptr))) {
+    if ((U->cfg.voices || U->cfg.eventSlot != kNoSlot) && (plan.eventDelay[u] > 0 || (prev != nullptr && prev->events != nullptr))) {
       e.eventDelay = plan.eventDelay[u];
       if (prev != nullptr && prev->events != nullptr) {
         e.events = prev->events;
@@ -1870,7 +1869,8 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
   const Compensation::Entry* ce = comp_ != nullptr && U.compSeq == comp_->seq ? U.compEntry : nullptr;
   if (ce != nullptr)
     for (const Compensation::Line& l : ce->lines) runLine(*l.line, l.delay, frames);
-  if (U.voices) {
+  const bool plainEvents = !U.voices && U.cfg.eventSlot != kNoSlot;  // VP.4: an instrument plugin's unit
+  if (U.voices || plainEvents) {
     if (s.events.fn == nullptr) U.eventBuf.clear();  // MT.1: else the events task filled it for this block
     if (ce != nullptr && ce->events != nullptr) delayEvents(U, *ce->events, ce->eventDelay, frames, time);
   }
@@ -2045,6 +2045,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       ctx.events = &U.eventBuf.list();
       U.voices->process(ctx, nullptr);
     } else {
+      if (plainEvents) ctx.events = &U.eventBuf.list();
       p->image->process(ctx);
     }
   } else {
@@ -2065,6 +2066,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
       ctx.events = &U.eventBuf.list();
       U.voices->process(ctx, &fctx);
     } else {
+      if (plainEvents) ctx.events = fctx.events = &U.eventBuf.list();
       p->image->process(ctx);
       TapWriteMute mute;  // TMM.13-fix1 L3: only the incoming image writes analysis taps during the fade
       old->image->process(fctx);
@@ -2250,7 +2252,7 @@ void ProjectProgram::gatherEvents() noexcept {  // RT-safe
 
 // One unit's note events of the block (the events task, or MT.6 with slotEvents: the unit's own task, first).
 void ProjectProgram::gatherUnitEvents(Unit& U, const Slot& s) noexcept {  // RT-safe
-  if (s.events.fn == nullptr || !U.voices || (U.cur == nullptr && U.next == nullptr)) return;
+  if (s.events.fn == nullptr || (!U.voices && U.cfg.eventSlot == kNoSlot) || (U.cur == nullptr && U.next == nullptr)) return;
   U.eventBuf.clear();
   s.events.fn(s.events.user, blockTime_, blockFrames_, U.eventBuf);
 }

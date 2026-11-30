@@ -1,6 +1,7 @@
 // Validation helpers shared by command application (apply.cpp) and the project loader (serialize.cpp).
 
 #include "checks.h"
+#include "pq/document/plugin_devices.h"
 
 #include <algorithm>
 #include <cmath>
@@ -566,10 +567,27 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
   if (dev.patch == kAudioEffectRack || dev.patch == kInstrumentRack)
     return invalid("'" + dev.patch + "' names a rack spawn, not a device patch (a rack is a group: ops::addRack)");
   const NoteDeviceType* note = noteDeviceTypeOf(dev);
-  if (!isGroupDevice(dev) && !isValueDevice(dev) && !isMetaDevice(dev) && note == nullptr &&
+  if (!isGroupDevice(dev) && !isValueDevice(dev) && !isMetaDevice(dev) && note == nullptr && !isPluginDevice(dev) &&
       !(isAtomDevice(dev) && atomBlockPatch(atomDeviceName(dev)) != nullptr))
-    return invalid("'" + dev.patch + "' is not a block (a group, an atom block, a value block, a native engine or a "
-                   "note device)");
+    return invalid("'" + dev.patch + "' is not a block (a group, an atom block, a value block, a native engine, a "
+                   "note device or a plugin)");
+  if (dev.plugin && !isPluginDevice(dev)) return invalid("only a plugin device has a plugin description");
+  if (isPluginDevice(dev)) {  // VP.4 (plugin_devices.h)
+    if (!dev.plugin) return invalid("a plugin device keeps its plugin's description");
+    const PluginRef& r = *dev.plugin;
+    if (dev.patch != pluginDevicePatch(r.format, r.uid)) return invalid("a plugin device's patch names its plugin");
+    if (r.format != "vst3" && r.format != "clap") return invalid("a plugin is a VST3 or a CLAP");
+    if (!dev.settings.empty() || dev.meta || !dev.curves.empty())
+      return invalid("a plugin device has no settings, meta modules or knob curves");
+    if (dev.kind == DeviceKind::Instrument && r.noteIn == 0) return invalid("an instrument plugin takes notes");
+    for (const DeviceValue& v : dev.params) {
+      const auto id = pluginParamId(v.name);
+      if (!id) return invalid("'" + v.name + "' is not a plugin param (p<id>)");
+      if (!(v.value >= 0.0 && v.value <= 1.0)) return invalid("a plugin param's value is normalised (0 … 1)");
+    }
+    if (!r.state.empty() && (r.state.size() != 16 || r.state.find_first_not_of("0123456789abcdef") != std::string::npos))
+      return invalid("a plugin's state is named by 16 lower-case hex digits");
+  }
   if (note != nullptr) {  // AP.2 (note_devices.h): a note stage on a MIDI track's notes link
     if (k != ListKind::MidiTrack) return invalid("a note device goes on a MIDI track (no notes reach it elsewhere)");
     if (dev.kind != DeviceKind::AudioEffect) return invalid("a note device is an audio effect (its signals decide)");

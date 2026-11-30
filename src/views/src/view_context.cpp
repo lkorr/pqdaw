@@ -1,4 +1,6 @@
 #include "pq/views/view_context.h"
+
+#include "pq/document/plugin_devices.h"
 #include "pq/views/note_preview.h"
 
 #include <algorithm>
@@ -363,12 +365,14 @@ void ViewContext::newProject() {
 Status ViewContext::openProject(std::string_view dirUtf8) {
   doc::LoadOptions lo;
   lo.devices = devices_;  // GU.1: an older file's values become knob positions through the library's curves
+  const bool wasUntitled = projectDir_.empty();
+  // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
+  std::string before = std::exchange(projectDir_, std::string(dirUtf8));
   if (Status s = doc::openProject(dirUtf8, store_, lo); !s) {
+    projectDir_ = std::move(before);
     setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }
-  const bool wasUntitled = projectDir_.empty();
-  projectDir_ = std::string(dirUtf8);
   afterLoad();
   if (wasUntitled) discardUnsaved(unsavedRecordingDir_, true);  // T6.7b
   releaseRecovery(heldRecovery());  // H1: a recovered document replaced (the user chose not to keep it)
@@ -702,7 +706,19 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     store_.relocateSamples(abs);
   }
   if (projectDir_.empty() && !unsavedRecordingDir_.empty()) moveUnsavedRecordings(dirUtf8);  // T6.7
-  if (Status s = doc::saveProject(dirUtf8, store_); !s) {
+  std::vector<std::pair<doc::DeviceId, std::string>> pluginStates;  // VP.4: the plugins' states first
+  if (pluginStateSaver_) {
+    auto st = pluginStateSaver_(std::string(dirUtf8));
+    if (!st) {
+      setStatus("Could not save " + std::string(dirUtf8) + ": " + st.error().message);
+      return st.error();
+    }
+    pluginStates = std::move(*st);
+  }
+  const Status saved = pluginStates.empty()
+                           ? doc::saveProject(dirUtf8, store_)
+                           : doc::saveProject(dirUtf8, doc::withPluginStates(*store_.current(), pluginStates), store_.view());
+  if (Status s = saved; !s) {
     setStatus("Could not save " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }

@@ -48,7 +48,9 @@ enum : int32_t {
   kDialogResult = 1, kIdleStart = 2, kIdleEnd = 3, kAudioChanged = 4, kRunOnUi = 5, kOsDrag = 6, kBugScript = 7,
   kSignalWake = 8,  // KB.3: ProjectLink::setSignalNotify (any thread) → ViewContext::signalWaking
   kMidiNotes = 9,   // TU.2b: ProjectLink::setMidiNoteNotify (the MIDI callback) → ProjectLink::drainMidiNotes
-  kAutosave = 10    // AS.1: the autosave policy's wake timer
+  kAutosave = 10,   // AS.1: the autosave policy's wake timer
+  kPluginPump = 11,  // VP.4: a plugin's request (HostRequests waker) → ProjectLink::pumpPlugins
+  kPluginPoll = 12   // VP.4: the poll (50 ms while plugins exist, else 1 s): what an audio-thread request raised
 };
 
 // File dialogs run their callback on another thread on some platforms: results are posted to the UI thread as a
@@ -282,6 +284,11 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     app->link_->setControlPollTimer([type = app->userEvent_](double seconds) { startTimer(type, kMidiNotes, seconds); });
     app->link_->setMidiNoteNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kMidiNotes); },
                                   app.get());
+    // VP.4: plugins ask for the main thread (restart, latency, editor edits); a poll while any exist sees what an
+    // audio-thread request raised (that one cannot wake the loop).
+    app->link_->setPluginWaker([](void* self) noexcept { pushUser(static_cast<ShellApp*>(self)->userEvent_, kPluginPump); },
+                               app.get());
+    startTimer(app->userEvent_, kPluginPoll, 1.0);
     app->ctx_->setDeviceLibrary(&app->link_->devices());  // T4.1: the device view's catalog (one load per process)
     app->ctx_->setModulationSource(app->link_.get());  // T4.7: the modulated knobs' live rings
     {  // TX.spectrum: the device displays' spectra and measured responses read the link's analysis taps
@@ -591,6 +598,16 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kSignalWake: ctx_->signalWaking(); break;
       case kMidiNotes:
         if (link_) link_->drainMidiNotes();
+        break;
+      case kPluginPump:  // VP.4
+        if (link_) (void)link_->pumpPlugins();
+        break;
+      case kPluginPoll:  // VP.4: one timer, re-armed here
+        if (link_) {
+          const double next = link_->pluginPollSeconds();
+          if (next > 0.0) (void)link_->pumpPlugins();
+          startTimer(userEvent_, kPluginPoll, next > 0.0 ? next : 1.0);
+        }
         break;
       case kAutosave:
         autosaveTimer_ = false;

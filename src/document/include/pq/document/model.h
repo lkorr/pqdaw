@@ -803,13 +803,41 @@ struct MetaEntry {
 using MetaMap = std::vector<MetaEntry>;  // sorted by path, unique
 using MetaMapPtr = std::shared_ptr<const MetaMap>;
 
-// One BLOCK of a track's circuit (GU.11, docs/plans/GU.md "One hierarchy"): `patch` says which of exactly five it is —
+// VP.4 (docs/plans/VP.md D3; pq/document/plugin_devices.h): a PLUGIN device's description, cached in the document so a
+// project lowers and shows the device without the plugin installed (a missing plugin plays as a pass-through effect /
+// a silent instrument and keeps all of this). Copied from the scanner's descriptor when the device is made; `state`
+// names the plugin's saved state, `<project>/plugins/<state>.bin` (content-addressed by FNV-1a 64; "" none). Params are the
+// plugin's own (VST3 ParamID / clap_id), values normalised 0 … 1; the device param `p<id>` is param `id`.
+struct PluginParamRef {
+  uint32_t id = 0;
+  std::string name;
+  double defaultValue = 0.0;  // normalised
+  int32_t steps = 0;          // 0: continuous; n: n + 1 values
+  uint32_t flags = 0;         // plugins::ParamInfo::Flags (Automatable 1, Hidden 2, ReadOnly 4, Bypass 8)
+  friend bool operator==(const PluginParamRef&, const PluginParamRef&) = default;
+};
+struct PluginRef {
+  std::string format;  // "vst3" | "clap"
+  std::string uid;     // VST3 class id (32 hex digits) / CLAP plugin id
+  std::string name, vendor, version, path;
+  uint32_t mainIn = 0, mainOut = 0, sidechainIn = 0, noteIn = 0;
+  uint32_t latency = 0, tail = 0;  // as scanned (the live instance's latency wins while it runs)
+  std::vector<PluginParamRef> params;  // the plugin's order
+  std::string state;                   // "" or the FNV-1a 64 (16 hex digits) of the saved state blob
+  const PluginParamRef* param(uint32_t id) const noexcept;
+  friend bool operator==(const PluginRef&, const PluginRef&) = default;
+};
+using PluginRefPtr = std::shared_ptr<const PluginRef>;
+
+// One BLOCK of a track's circuit (GU.11, docs/plans/GU.md "One hierarchy"): `patch` says which of exactly six it is —
 //   a GROUP          kGroupDevice: the one container (its members name it in Device::group; "Groups" below)
 //   an ATOM BLOCK    "atom:<name>": one atom of the graph's registry ("Atom blocks and value blocks" below)
 //   a VALUE BLOCK    kValueDevice: one control
 //   a NATIVE ENGINE  "meta:<type>": a meta type whose expansion is real DSP (the wavetable oscillator, the envelope, the
 //                    analysers' taps): a leaf with a face and no inside ("Meta modules" above)
 //   AP.2: a NOTE DEVICE    "note:<type>": a note stage on a MIDI track's notes link (the arpeggiator; note_devices.h)
+//   VP.4: a PLUGIN         "plugin:<format>:<uid>": a hosted VST3 / CLAP plugin (Device::plugin; plugin_devices.h), an
+//                    instrument (a MIDI track's, its notes as events) or an audio effect, never inside an instrument group
 // Nothing else is a block (checks.cpp refuses any other patch: no stock patch, no patch text of the instance's own).
 // Ports are the block's fixed patch's signature and are not stored; params / settings not listed play the defaults.
 struct Device {
@@ -844,6 +872,9 @@ struct Device {
   // was made at; nullopt (a value block the user places, made at 0): the declaration's default, 0. Value blocks only.
   // Meta (it changes no sound).
   std::optional<double> defaultPosition;
+  // VP.4: a plugin device's description (PluginRef above); null for every other block. Shared: a param edit copies the
+  // Device, never the description.
+  PluginRefPtr plugin;
   bool hasPanel() const noexcept { return panel != nullptr && !panel->empty(); }
   const dsp::Curve* curve(std::string_view param) const noexcept;  // null: the declared curve
   const MetaInstance* metaAt(std::string_view path) const noexcept;  // nullptr: no entry

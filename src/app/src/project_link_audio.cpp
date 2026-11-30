@@ -710,6 +710,10 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
 
 // ---- FZ.2: frozen tracks ("Frozen tracks" in project_link.h) ---------------------------------------------------------
 
+std::string ProjectLink::pluginDir() const {  // VP.4
+  return ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
+}
+
 std::string ProjectLink::freezeCacheDir() {
   std::string dir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
   if (dir.empty()) dir = unsavedDir_.empty() ? freshUnsavedDir() : unsavedDir_;  // untitled: its own folder

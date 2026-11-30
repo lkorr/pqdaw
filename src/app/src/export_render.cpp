@@ -240,6 +240,7 @@ Result<std::unique_ptr<ProjectLink>> makeOfflineLink(const doc::Snapshot& snapsh
   cfg.jit = jit;
   cfg.chanceSeed = chanceSeed;
   cfg.projectDir = projectDir;
+  cfg.offlinePlugins = true;  // VP.4: VST3 kOffline / CLAP render offline
   cfg.captureOwn = std::move(captureOwn);  // FZ.2
   auto link = ProjectLink::create(cfg, snapshot);
   if (!link) return link.error();

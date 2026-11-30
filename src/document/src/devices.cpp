@@ -1,5 +1,6 @@
 // The block library (T4.1; GU.11): pq/document/devices.h.
 #include "pq/document/devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/graph/param_curve.h"
 
 #include <algorithm>
@@ -538,7 +539,38 @@ const graph::Patch* builtinBlockPatch(const Device& d) {
   return nullptr;
 }
 
+// VP.4: a plugin device's patch with EVERY param of its description (the views, the edit builders, the param-name
+// lookups; the lowering plays only the exposed ones: plugin_devices.h) and its description. Made once per (plugin,
+// kind, params) and kept for the library's life.
+const DeviceLibrary::PluginEntry* DeviceLibrary::pluginEntry(const Device& d) const {
+  if (!d.plugin) return nullptr;
+  std::string key = d.patch + (d.kind == DeviceKind::Instrument ? "|i|" : "|e|") + std::to_string(d.plugin->sidechainIn);
+  for (const PluginParamRef& p : d.plugin->params)
+    key += "|" + std::to_string(p.id) + ":" + p.name + ":" + std::to_string(p.defaultValue) + ":" + std::to_string(p.steps);
+  std::lock_guard<std::mutex> lock(pluginMu_);
+  auto it = plugins_.find(key);
+  if (it != plugins_.end()) return it->second.get();
+  auto e = std::make_unique<PluginEntry>();
+  Device shown = d;
+  shown.id = DeviceId{};
+  std::vector<uint32_t> ids;
+  for (const PluginParamRef& p : d.plugin->params) ids.push_back(p.id);
+  e->patch = pluginCalleePatch(shown, ids, kNoPluginSlot, 0);
+  e->info.patch = d.patch;
+  e->info.name = d.plugin->name;
+  e->info.kind = d.kind;
+  e->info.inWidth = d.kind == DeviceKind::Instrument ? 0 : 2;
+  e->info.outWidth = 2;
+  for (graph::NodeIndex n = 0; n < e->patch.nodeCount(); ++n)
+    if (e->patch.node(n).kind == graph::NodeKind::Param) e->info.params.push_back(paramInfo(e->patch, n));
+  return plugins_.emplace(std::move(key), std::move(e)).first->second.get();
+}
+
 const graph::Patch* DeviceLibrary::patchOf(const Device& d) const {
+  if (isPluginDevice(d)) {  // VP.4
+    const PluginEntry* e = pluginEntry(d);
+    return e != nullptr ? &e->patch : nullptr;
+  }
   if (isGroupDevice(d)) return &groupPatch();  // TX.groups
   if (isAtomDevice(d)) return atomBlockPatch(atomDeviceName(d));  // GU.2
   if (isValueDevice(d)) return &valuePatch();                     // GU.2
@@ -554,6 +586,10 @@ const graph::Patch* DeviceLibrary::patchOf(const Device& d) const {
 }
 
 const DeviceInfo* DeviceLibrary::infoOf(const Device& d) const {
+  if (isPluginDevice(d)) {  // VP.4
+    const PluginEntry* e = pluginEntry(d);
+    return e != nullptr ? &e->info : nullptr;
+  }
   if (isGroupDevice(d)) return &groupDeviceInfo();  // TX.groups
   if (isAtomDevice(d)) return atomBlockInfo(atomDeviceName(d));  // GU.2
   if (isValueDevice(d)) return &valueDeviceInfo();               // GU.2

@@ -17,6 +17,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <map>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -159,6 +161,13 @@ public:
   const std::shared_ptr<const meta::Prelude>& metaPrelude() const noexcept { return prelude_; }
 
 private:
+  struct PluginEntry {  // VP.4: a plugin device's patch (every param) and description
+    graph::Patch patch{""};
+    DeviceInfo info;
+  };
+  const PluginEntry* pluginEntry(const Device& d) const;
+  mutable std::mutex pluginMu_;
+  mutable std::map<std::string, std::unique_ptr<PluginEntry>> plugins_;
   friend Result<std::unique_ptr<DeviceLibrary>> loadDeviceLibrary(std::string_view stdlibDirUtf8);
   std::shared_ptr<const meta::Prelude> prelude_;   // TMM.3
   std::vector<DeviceInfo> metaInfos_;              // TMM.3: per prelude entry: instrument, effect (kind order)

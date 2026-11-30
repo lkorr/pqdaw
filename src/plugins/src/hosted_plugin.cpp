@@ -43,6 +43,11 @@ HostedPlugin::~HostedPlugin() {
   inst_.reset();  // deactivates, closes its editor, unloads
 }
 
+void HostedPlugin::shutdown() {
+  slot_->suspend();
+  inst_.reset();
+}
+
 Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool offline) {
   if (!inst_) return Ok{};
   slot_->suspend();
