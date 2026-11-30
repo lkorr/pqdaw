@@ -2907,3 +2907,18 @@ Per display (how it was drawn → what was wrong → what changed):
   mode, one knob mapped, one picked). Moved: `plugin-panel`, `pianoroll-midi` (detune tick), `browser-plugins`, `midi-prefs` (MTS-ESP row). The empty plugin
   panel's hint now reads "Add knobs: the sliders above".
 - **Please check:** whether the glyphs read at your UI scale, and the hatching on a .kbm tuning with unmapped keys.
+
+## 2026-11-30 · SW.6 · 👁 UI CPU and small UI bugs
+- **Idle with an audio track:** the app no longer redraws at the display rate (a project with any audio track drew
+  100 frames a second, forever). Leave a project with audio idle: Task Manager should show pqdaw near 0 %.
+- **Arpeggiator / MOS circle:** a held note's glow on the MOS circle no longer repaints every frame (it fades as before
+  on release). The arp step lane: nothing changed (the engine already clears it on Stop; see the PROGRESS note).
+- **Browser rename:** the field stays on its file if the list re-sorts (a search result or a rescan landing); a name
+  with `\`, `/`, `..`, reserved characters or CON / NUL is refused with a status line; a file that leaves the list
+  cancels the field.
+- **Menus:** a menu taller than the window (try a 1280 × 500 window at 125 %, the arrangement's Edit menu) now fits the
+  window and scrolls with the wheel; small arrows in the top / bottom padding say there is more; arrow keys, Home / End
+  scroll the highlight into view.
+- **Big projects:** editing clips at 256 tracks no longer stalls (~50 ms per edit before, from the Device view); Select
+  All of 2000 clips is instant.
+- **Please check:** the menu scroll arrows' look; that a held note on the MOS circle still looks right.
