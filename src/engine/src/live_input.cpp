@@ -103,6 +103,10 @@ void CaptureRing::read(uint64_t from, std::vector<CapturedNote>& out) const {
 
 void CaptureRing::point(uint64_t seq, int64_t engineTime, CaptureMove kind, float value) noexcept {  // RT-safe
   const uint64_t q = pointsWritten_.load(std::memory_order_relaxed);  // the only writer
+  if (q > pointMask_) {  // L17: overwriting the oldest point: its note's curve is no longer whole
+    const uint64_t lost = points_[q & pointMask_].note + 1;
+    if (lost > lostBefore_.load(std::memory_order_relaxed)) lostBefore_.store(lost, std::memory_order_release);
+  }
   pointsBegun_.store(q + 1, std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_release);
   points_[q & pointMask_] = CapturedPoint{seq, engineTime, value, kind};
@@ -183,6 +187,18 @@ Result<std::unique_ptr<const LiveRouteImage>> LiveRouteImage::build(const LiveRo
   });
   img->controlKeys_.reserve(img->controls_.size());
   for (const LiveControlDesc& c : img->controls_) img->controlKeys_.push_back(controlKey(c.kind, c.number));
+  // VP.13b (L13 / L11): dense indices for the audio thread's per-block dedup.
+  std::vector<uint32_t> params;
+  for (const LiveControlDesc& c : img->controls_)
+    if (c.param != kNoControlParam) params.push_back(c.param);
+  std::sort(params.begin(), params.end());
+  params.erase(std::unique(params.begin(), params.end()), params.end());
+  for (size_t i = 0; i < img->controls_.size(); ++i) {
+    LiveControlDesc& c = img->controls_[i];
+    c.feedIndex = static_cast<uint32_t>(i);
+    c.writeIndex = c.param == kNoControlParam ? 0xFFFFFFFFu
+        : static_cast<uint32_t>(std::lower_bound(params.begin(), params.end(), c.param) - params.begin());
+  }
   return std::unique_ptr<const LiveRouteImage>(std::move(img));
 }
 
@@ -201,6 +217,11 @@ LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> p
       record_(std::bit_ceil(std::max(config.recordRing, 2u))),
       control_(std::bit_ceil(std::max(config.controlRing, 2u))) {
   controlWrites_.resize(std::max(config.maxControlWrites, 1u));
+  writeStamp_.assign(controlWrites_.size(), 0);
+  writeAt_.assign(controlWrites_.size(), 0);
+  feedStamp_.assign(controlWrites_.size(), 0);
+  feedAt_.assign(controlWrites_.size(), 0);
+  feed_.resize(controlWrites_.size());
   cfg_.maxHeld = std::max(cfg_.maxHeld, 1u);
   cfg_.maxPending = std::max(cfg_.maxPending, 1u);
   held_.resize(cfg_.maxHeld);
@@ -209,6 +230,7 @@ LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> p
   framesPerTick_ = cfg_.sampleRate / cfg_.clockHz;
   bendRamp_ = static_cast<uint32_t>(std::lround(cfg_.bendRampMs * 1e-3 * cfg_.sampleRate));
   staleFrames_ = static_cast<int64_t>(cfg_.staleSeconds * cfg_.sampleRate);
+  captureSpacing_ = std::max<int64_t>(1, std::llround(kCapturePointSpacing * cfg_.sampleRate));
   for (uint32_t s = 0; s < kLiveSources; ++s) seenOverflow_[s] = ports_->overflows(s);
   seenActivity_ = ports_->activity();
   portCents_.fill(200.0f);
@@ -265,6 +287,55 @@ bool LiveInput::queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off)
   return true;
 }
 
+// VP.13b (M10): see "MPE rates" in the header.
+bool LiveInput::queueMove(Held& h, uint32_t k, int64_t time, const NoteEvent& e) noexcept {  // RT-safe
+  if (const uint32_t at = h.moved[k]; at < numPending_) {
+    Pending& p = pending_[at];
+    if (p.done == 0 && p.slot == h.slot && p.e.kind == e.kind && p.e.noteId == e.noteId && time >= p.time &&
+        (p.time - blockStart_) / blockFrames_ == (time - blockStart_) / blockFrames_ &&
+        (e.kind != NoteEventKind::Pitch || time - p.time <= static_cast<int64_t>(bendRamp_))) {
+      p.e = e;  // the newest value, gliding from the replaced event's time
+      ++stats_.coalesced;
+      return true;
+    }
+  }
+  if (!queue(time, h.slot, e, false)) return false;
+  h.moved[k] = numPending_ - 1;
+  return true;
+}
+
+// VP.13b (M11): a movement record only below 3/4 of the ring: the rest is kept for On / Off.
+void LiveInput::pushMove(const LiveNoteRecord& r) noexcept {  // RT-safe
+  if (record_.sizeApprox() >= record_.capacity() - record_.capacity() / 4 || !record_.tryPush(r)) ++stats_.recordDrops;
+}
+
+// VP.13b (L17): a capture point, thinned to one per (note, kind) per captureSpacing_ (newest value wins).
+void LiveInput::capturePoint(Held& h, uint32_t k, int64_t time, float value) noexcept {  // RT-safe
+  if (h.capture == nullptr) return;
+  const auto bit = static_cast<uint8_t>(1u << k);
+  if (time - h.capLast[k] >= captureSpacing_) {
+    h.capture->point(h.captureSeq, time, static_cast<CaptureMove>(k), value);
+    h.capLast[k] = time;
+    h.capDirty = static_cast<uint8_t>(h.capDirty & ~bit);
+    return;
+  }
+  h.capAt[k] = time;
+  h.capVal[k] = value;
+  h.capDirty = static_cast<uint8_t>(h.capDirty | bit);
+  captureDirty_ = true;
+}
+
+void LiveInput::flushCapture(Held& h) noexcept {  // RT-safe
+  if (h.capDirty == 0) return;
+  if (h.capture != nullptr)
+    for (uint32_t k = 0; k < 3; ++k)
+      if ((h.capDirty & (1u << k)) != 0) {
+        h.capture->point(h.captureSeq, h.capAt[k], static_cast<CaptureMove>(k), h.capVal[k]);
+        h.capLast[k] = h.capAt[k];
+      }
+  h.capDirty = 0;
+}
+
 void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
                        const RawMidi& m, const Block& b, float pressure, float timbre) noexcept {  // RT-safe
   if (!recording_.load(std::memory_order_relaxed)) return;
@@ -284,6 +355,7 @@ void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, f
 }
 
 void LiveInput::releaseHeld(uint32_t i, float releaseVelocity, int64_t time, const RawMidi* m, const Block& b) noexcept {  // RT-safe
+  flushCapture(held_[i]);  // VP.13b (L17): its last movement before its end
   const Held h = held_[i];
   if (queue(time, h.slot, engine::noteOff(0, h.noteId, releaseVelocity), true)) ++stats_.noteOffs;
   if (m != nullptr) record(LiveNoteRecord::Kind::Off, h.slot, time, releaseVelocity * 127.0f, nullptr, *m, b);
@@ -399,6 +471,7 @@ void LiveInput::recaptureHeld(const LiveRouteImage* img, int64_t time) noexcept 
   for (uint32_t i = 0; i < numHeld_; ++i) {
     Held& h = held_[i];
     if (h.capture == nullptr) continue;
+    flushCapture(h);
     CaptureRing* keep = nullptr;
     if (img != nullptr)
       for (const LiveRouteImage::Target& t : img->targets(h.source, h.channel))
@@ -493,7 +566,7 @@ void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t 
   const bool master = r.zone >= 0 && r.master;
   const bool rec = recording_.load(std::memory_order_relaxed);
   for (uint32_t i = 0; i < numHeld_; ++i) {
-    const Held& h = held_[i];
+    Held& h = held_[i];
     if (h.source != source) continue;
     if (h.channel != channel) {
       if (!master) continue;
@@ -501,9 +574,9 @@ void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t 
       if (hr.zone != r.zone || hr.master) continue;
     }
     const float cents = channelBend(source, h.channel);
-    if (queue(time, h.slot, engine::notePitch(0, h.noteId, h.hz * std::exp2(cents * (1.0f / 1200.0f)), bendRamp_), false))
+    if (queueMove(h, 0, time, engine::notePitch(0, h.noteId, h.hz * std::exp2(cents * (1.0f / 1200.0f)), bendRamp_)))
       ++stats_.bends;
-    if (h.capture != nullptr) h.capture->point(h.captureSeq, time, CaptureMove::Bend, cents);  // VP.10b
+    capturePoint(h, static_cast<uint32_t>(CaptureMove::Bend), time, cents);  // VP.10b
     if (rec) {  // VP.10: the note's pitch movement, for its recorded curve
       LiveNoteRecord n;
       n.kind = LiveNoteRecord::Kind::Bend;
@@ -514,7 +587,7 @@ void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t 
       n.raw.port = static_cast<uint8_t>(source);
       n.raw.status = static_cast<uint8_t>(0xE0u | h.channel);
       n.raw.d1 = h.key;
-      if (!record_.tryPush(n)) ++stats_.recordDrops;
+      pushMove(n);
     }
   }
 }
@@ -524,12 +597,12 @@ void LiveInput::expression(NoteEventKind kind, uint32_t source, uint32_t channel
                            const Block& b) noexcept {  // RT-safe
   const bool rec = recording_.load(std::memory_order_relaxed);
   const bool pressure = kind == NoteEventKind::Pressure;
+  const uint32_t k = static_cast<uint32_t>(pressure ? CaptureMove::Pressure : CaptureMove::Timbre);
   for (uint32_t i = 0; i < numHeld_; ++i) {
-    const Held& h = held_[i];
+    Held& h = held_[i];
     if (h.source != source || h.channel != channel || (key < 128 && h.key != key)) continue;
-    if (queue(time, h.slot, noteExpression(kind, 0, h.noteId, value, bendRamp_), false)) ++stats_.expressions;
-    if (h.capture != nullptr)
-      h.capture->point(h.captureSeq, time, pressure ? CaptureMove::Pressure : CaptureMove::Timbre, value);
+    if (queueMove(h, k, time, noteExpression(kind, 0, h.noteId, value, bendRamp_))) ++stats_.expressions;
+    capturePoint(h, k, time, value);
     if (rec) {
       LiveNoteRecord n;
       n.kind = pressure ? LiveNoteRecord::Kind::Pressure : LiveNoteRecord::Kind::Timbre;
@@ -540,7 +613,7 @@ void LiveInput::expression(NoteEventKind kind, uint32_t source, uint32_t channel
       n.raw.port = static_cast<uint8_t>(source);
       n.raw.status = static_cast<uint8_t>((pressure ? 0xD0u : 0xB0u) | h.channel);
       n.raw.d1 = h.key;
-      if (!record_.tryPush(n)) ++stats_.recordDrops;
+      pushMove(n);
     }
   }
 }
@@ -634,6 +707,15 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
   }
 }
 
+// VP.13b (L11): the block's feedback into the ring, oldest first; what does not fit waits for the next block.
+void LiveInput::flushFeedback() noexcept {  // RT-safe
+  uint32_t i = 0;
+  while (i < numFeed_ && control_.tryPush(feed_[i])) ++i;
+  if (i == 0) return;
+  for (uint32_t j = i; j < numFeed_; ++j) feed_[j - i] = feed_[j];
+  numFeed_ -= i;
+}
+
 // VP.9: one controller message through the mappings of its (kind, number) (see "Control mappings" in the header).
 // VP.10: `explicitOnly` (per-note expression on an MPE member channel): only mappings that name the channel.
 void LiveInput::control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
@@ -682,14 +764,33 @@ void LiveInput::control(ControlSource kind, uint32_t source, uint32_t channel, u
     st.position = pos;
     ++stats_.controls;
     const float value = c.curved ? static_cast<float>(dsp::evalCurve(c.curve, pos)) : pos;
-    if (c.param != kNoControlParam) {
-      uint32_t i = 0;
-      while (i < numControlWrites_ && controlWrites_[i].index != c.param) ++i;
-      if (i < numControlWrites_) controlWrites_[i].value = value;
-      else if (numControlWrites_ < controlWrites_.size()) controlWrites_[numControlWrites_++] = {c.param, value};
+    if (const uint32_t wi = c.writeIndex; c.param != kNoControlParam) {  // VP.13b (L13): stamped, O(1)
+      if (wi < writeStamp_.size() && writeStamp_[wi] == controlSerial_) {
+        controlWrites_[writeAt_[wi]].value = value;
+      } else if (wi < writeStamp_.size() && numControlWrites_ < controlWrites_.size()) {
+        writeStamp_[wi] = controlSerial_;
+        writeAt_[wi] = numControlWrites_;
+        controlWrites_[numControlWrites_++] = {c.param, value};
+      } else {
+        ++stats_.controlDrops;
+      }
+    }
+    // VP.13b (L11): the mapping's newest feedback of this block (pushed by flushFeedback).
+    const ControlFeedback fb{c.tag, pos, value};
+    if (const uint32_t fi = c.feedIndex; fi < feedStamp_.size() && feedStamp_[fi] == controlSerial_) {
+      feed_[feedAt_[fi]] = fb;
+    } else if (numFeed_ < feed_.size()) {
+      if (fi < feedStamp_.size()) {
+        feedStamp_[fi] = controlSerial_;
+        feedAt_[fi] = numFeed_;
+      }
+      feed_[numFeed_++] = fb;
+    } else {
+      uint32_t j = 0;  // full (a long-stalled UI): replace this mapping's waiting entry, else drop
+      while (j < numFeed_ && feed_[j].tag != c.tag) ++j;
+      if (j < numFeed_) feed_[j] = fb;
       else ++stats_.controlDrops;
     }
-    if (!control_.tryPush(ControlFeedback{c.tag, pos, value})) ++stats_.controlDrops;
   }
 }
 
@@ -697,7 +798,13 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   const uint64_t epoch = epoch_.load(std::memory_order_acquire);
   const LiveRouteImage* img = current_.load(std::memory_order_acquire);
   blockStart_ = b.start;
-  numControlWrites_ = 0;  // VP.9: last block's writes were applied
+  blockFrames_ = std::max<int64_t>(1, b.frames);
+  numControlWrites_ = 0;
+  if (++controlSerial_ == 0) {  // VP.13b: the stamps' serial wrapped (every 2^32 blocks): no stale stamp may match
+    std::fill(writeStamp_.begin(), writeStamp_.end(), 0u);
+    std::fill(feedStamp_.begin(), feedStamp_.end(), 0u);
+    controlSerial_ = 1;
+  }  // VP.9: last block's writes were applied
   now_.store(b.start + static_cast<int64_t>(b.frames), std::memory_order_relaxed);  // T6.9
   // Events emitted, or due before this block and never asked for (no unit ran their slot), are done.
   if (numPending_ != 0) {
@@ -749,6 +856,7 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   // Nothing pushed since the last drain: one load, no ring touched (the idle cost of live input per block).
   const uint64_t activity = ports_->activity();
   if (activity == seenActivity_) {
+    if (numFeed_ != 0) flushFeedback();  // VP.13b (L11): what the ring refused before
     done_.store(epoch, std::memory_order_release);
     return retuned || panicked;
   }
@@ -779,6 +887,11 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
       handle(m, t, stale, img, b);
     }
   }
+  if (captureDirty_) {  // VP.13b (L17): the movements held back this block
+    captureDirty_ = false;
+    for (uint32_t i = 0; i < numHeld_; ++i) flushCapture(held_[i]);
+  }
+  if (numFeed_ != 0) flushFeedback();  // VP.13b (L11)
   done_.store(epoch, std::memory_order_release);
   return any;
 }

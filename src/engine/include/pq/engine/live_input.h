@@ -95,6 +95,16 @@
 // cents: its channel's + its master's), every expression movement one of kind Pressure / Timbre; the app turns them
 // into the note's NoteCurves::pitch / pressure / timbre (app::bendCurve). Capture MIDI keeps them too: the ring's
 // point list (CaptureRing::point).
+// VP.13b (VP review M10 / M11 / L17) — MPE rates (~1 message / ms / dimension / finger):
+//   queue    a note's Pressure / Timbre movement replaces its own still-queued one of the same block (voice.pressure /
+//            voice.timbre are block-rate: only the last counts), a Pitch movement its own queued one less than a glide
+//            (bendRampMs) earlier; the replaced event keeps its time and glides to the newest value. Ten fingers ×
+//            three dimensions stay far under the track's event buffer and emit()'s scan.
+//   record   Bend / Pressure / Timbre records are dropped (counted in recordDrops) once the record ring is 3/4 full:
+//            the rest is headroom for On / Off, so a UI stall never loses a note's end.
+//   capture  a note's movement of one kind less than kCapturePointSpacing after its last captured point is held back
+//            and written at the end of the block (or at a later point / the note's end), newest value wins: what the
+//            capture curves' own spacing (app::kBendCurveSpacingSeconds) would merge anyway.
 
 #include <array>
 #include <atomic>
@@ -174,7 +184,12 @@ struct LivePitch {
 
 // ---- Capture MIDI (T6.9; see "Capture MIDI" above) ----
 inline constexpr uint32_t kCaptureNotes = 32768;   // per track: 64k events (each note's on and off), …
-inline constexpr uint32_t kCapturePoints = 65536;  // VP.10b: per track, the notes' bend / pressure / timbre movements
+// VP.10b: per track, the notes' bend / pressure / timbre movements (24 B each, 1.5 MB). VP.13b (L17): thinned to one per
+// (note, kind) per kCapturePointSpacing (and block), that is ≥ 20 s of ten fingers moving all three dimensions without
+// pause, far more for normal playing; a Capture whose notes are older than the points kept says so (CaptureRing::
+// pointsLostBefore, the app's status line).
+inline constexpr uint32_t kCapturePoints = 65536;
+inline constexpr double kCapturePointSpacing = 0.001;  // seconds (app::kBendCurveSpacingSeconds)
 inline constexpr double kCaptureSeconds = 600.0;   // … of which the reader keeps the last 10 minutes
 inline constexpr int64_t kCaptureOpen = std::numeric_limits<int64_t>::max();  // the end of a note still held
 
@@ -222,6 +237,9 @@ public:
   void read(uint64_t from, std::vector<CapturedNote>& out) const;
   // VP.10b, the reader: appends the points still in the ring whose note is ≥ `fromNote`, in order (seqlock as read()).
   void readPoints(uint64_t fromNote, std::vector<CapturedPoint>& out) const;
+  // VP.13b (L17), any thread: notes with a sequence number below this may have lost points (the ring overwrote them);
+  // 0: none lost.
+  uint64_t pointsLostBefore() const noexcept { return lostBefore_.load(std::memory_order_acquire); }
 
 private:
   struct Slot {
@@ -237,6 +255,7 @@ private:
   std::unique_ptr<CapturedPoint[]> points_;  // VP.10b: kCapturePoints (a power of two)
   uint32_t pointMask_ = 0;
   std::atomic<uint64_t> pointsWritten_{0}, pointsBegun_{0};
+  std::atomic<uint64_t> lostBefore_{0};  // L17: 1 + the newest note an overwritten point belonged to
   std::atomic<uint64_t> written_{0};
   std::atomic<uint64_t> begun_{0};  // notes whose writing started (written_ + 1 while one is being written)
 };
@@ -278,6 +297,9 @@ struct LiveControlDesc {
   dsp::Curve curve;
   uint32_t tag = 0;       // the UI's index of the mapping (ControlFeedback::tag)
   std::shared_ptr<ControlState> state;  // required
+  // VP.13b (L13 / L11): set by LiveRouteImage::build (ignored in a desc): the dense index of `param` among the image's
+  // distinct params and of this mapping among its mappings (O(1) per-block dedup of writes and feedback).
+  uint32_t writeIndex = 0xFFFFFFFFu, feedIndex = 0xFFFFFFFFu;
 };
 
 // Audio → UI: a mapping moved its param (to `position`; `value` = what the slot got).
@@ -374,7 +396,8 @@ struct LiveInputConfig {
   double staleSeconds = 1.0;   // events older than this when drained: note-offs only
   double bendRampMs = 2.0;     // a pitch-bend (VP.10b: pressure / timbre) step glides over this (no zipper noise)
   uint32_t controlRing = 1024;  // VP.9: ControlFeedback in flight (power of two)
-  uint32_t maxControlWrites = 256;  // VP.9: distinct params a block's mappings may write
+  uint32_t maxControlWrites = 256;  // VP.9: distinct params a block's mappings may write (VP.13b: and mappings whose
+                                    // feedback a block keeps; beyond them writes / feedback are dropped, counted)
 };
 
 struct LiveInputStats {
@@ -389,6 +412,7 @@ struct LiveInputStats {
   uint64_t controls = 0;      // VP.9: mapped messages that moved a param
   uint64_t controlDrops = 0;  // VP.9: feedback lost to a full ring / writes beyond maxControlWrites
   uint64_t mpeConfigs = 0;    // VP.10: MPE Configuration Messages applied
+  uint64_t coalesced = 0;     // VP.13b (M10): movements that replaced a queued one of their note
 };
 
 class LiveInput {
@@ -409,7 +433,9 @@ public:
   // Recording tap (audio → UI): written only while on.
   void setRecording(bool on) noexcept { recording_.store(on, std::memory_order_release); }
   bool popRecord(LiveNoteRecord& out) noexcept { return record_.tryPop(out); }
-  // VP.9: what the mappings moved (audio → UI; one reader).
+  // VP.9: what the mappings moved (audio → UI; one reader). VP.13b (L11): at most one entry per mapping per block (its
+  // newest), pushed at the block's end; what a full ring refuses waits for the next block (newer values replacing it),
+  // so the newest position always arrives.
   bool popControl(ControlFeedback& out) noexcept { return control_.tryPop(out); }
   LivePorts& ports() noexcept { return *ports_; }
   const std::shared_ptr<LivePorts>& sharedPorts() const noexcept { return ports_; }
@@ -459,6 +485,14 @@ private:
     float hz;        // the key's unbent static Hz (a bend moves the voice from it)
     CaptureRing* capture;  // T6.9: the ring its note-on went to (null: none), and its sequence number there
     uint64_t captureSeq;
+    // VP.13b, per movement kind (Pitch / Bend, Pressure, Timbre): M10 the pending_ index of its latest queued movement
+    // (checked before use: pending_ is compacted every block); L17 its last captured point's time and the one held
+    // back (capDirty bit k).
+    std::array<uint32_t, 3> moved{};
+    std::array<int64_t, 3> capLast{};
+    std::array<int64_t, 3> capAt{};
+    std::array<float, 3> capVal{};
+    uint8_t capDirty = 0;
   };
   struct Pending {
     int64_t time;
@@ -497,6 +531,12 @@ private:
     chanTimbre_[source * kLiveChannels + channel] = kDefaultTimbre;
   }
   bool queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off) noexcept;
+  // VP.13b: a held note's movement `e` (kind k: 0 Pitch, 1 Pressure, 2 Timbre), coalesced (M10); its record (M11, the
+  // ring's headroom); its capture point, thinned (L17).
+  bool queueMove(Held& h, uint32_t k, int64_t time, const NoteEvent& e) noexcept;
+  void pushMove(const LiveNoteRecord& r) noexcept;
+  void capturePoint(Held& h, uint32_t k, int64_t time, float value) noexcept;
+  void flushCapture(Held& h) noexcept;
   void record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
               const RawMidi& m, const Block& b, float pressure = 0.0f, float timbre = kDefaultTimbre) noexcept;
   void updateClock(const Block& b) noexcept;
@@ -527,6 +567,12 @@ private:
   SpscRing<ControlFeedback> control_;  // VP.9
   std::vector<ParamWrite> controlWrites_;  // VP.9: audio thread
   uint32_t numControlWrites_ = 0;
+  // VP.13b (L11 / L13), audio thread: per-block stamps by LiveControlDesc::writeIndex / feedIndex (the entry's index
+  // when stamped this block), the block's feedback (plus what the ring refused before), the block serial.
+  std::vector<uint32_t> writeStamp_, writeAt_, feedStamp_, feedAt_;
+  std::vector<ControlFeedback> feed_;
+  uint32_t numFeed_ = 0, controlSerial_ = 0;
+  void flushFeedback() noexcept;
   // Audio thread.
   std::vector<Held> held_;
   uint32_t numHeld_ = 0;
@@ -558,6 +604,9 @@ private:
   int64_t lastHost_ = 0;
   double ticksPerFrame_ = 0.0, framesPerTick_ = 0.0;
   int64_t blockStart_ = 0;
+  int64_t blockFrames_ = 1;     // VP.13b: the current block's length (M10's "same block")
+  int64_t captureSpacing_ = 1;  // VP.13b: kCapturePointSpacing in frames
+  bool captureDirty_ = false;   // a held note holds back a capture point
   uint32_t bendRamp_ = 0;
   int64_t staleFrames_ = 0;
   LiveInputStats stats_;

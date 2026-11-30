@@ -222,3 +222,36 @@ TEST_CASE("MIDI Map: Ctrl+M, click a control, move a controller = mapped; the co
   CHECK(doc::controlMappingsOf(*a.ctx->doc()).empty());
   std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("VP.13b MIDI Map (VP review L12): takeover state is per mapping — the same param remapped to another "
+          "controller picks up afresh") {
+  MapApp a;
+  doc::DocumentStore& st = a.ctx->store();
+  doc::ControlMapping m = doc::controlMappingFor(a.control.device, a.control.name, "Ctl", 0, doc::ControlSourceKind::Cc, 21);
+  REQUIRE(st.dispatch(doc::SetControlMapping{m}).ok());  // Pickup
+  a.frame();
+  REQUIRE(a.link->controlMappingsRouted() == 1);
+  const double p0 = a.position();
+  // CC 21 sweeps through the param's position: picked up, then it follows.
+  const auto at = static_cast<uint8_t>(std::lround(std::clamp(p0, 0.0, 1.0) * 127.0));
+  a.send(midi(0xB0, 21, at));
+  a.block();
+  a.send(midi(0xB0, 21, 127));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(a.position() == doctest::Approx(1.0));
+  // Remapped to CC 22: a new mapping, not picked up yet — a far value does not jump the param.
+  m.number = 22;
+  REQUIRE(st.dispatch(doc::SetControlMapping{m}).ok());
+  a.frame();
+  a.send(midi(0xB0, 22, 0));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(a.position() == doctest::Approx(1.0));
+  a.send(midi(0xB0, 22, 127));  // meets it: picked up from here
+  a.block();
+  a.send(midi(0xB0, 22, 64));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(a.position() == doctest::Approx(64.0 / 127.0));
+}

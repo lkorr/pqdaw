@@ -245,11 +245,13 @@ double controlNow() {
 }  // namespace
 
 // Each mapping of a device param whose patch declares it: its slot (a driven control's knob position, else its value
-// with the control's curve), its sources (by port name; "": every open port), its shared state (kept per target).
+// with the control's curve), its sources (by port name; "": every open port), its shared state — VP.13b (L12): kept per
+// MAPPING (its target, param and controller), so two mappings never mix Pickup / Scale state and a remapped
+// controller starts afresh.
 void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out) {
   out.clear();
   controls_.clear();
-  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> states;
+  std::map<std::string, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> states;
   for (const doc::ControlMapping& m : doc::controlMappingsOf(p)) {
     const doc::Device* d = doc::findDevice(p, doc::DeviceId{m.target.owner}).device;
     const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
@@ -261,7 +263,9 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
     uint32_t sources = 0;
     for (uint32_t i = 0; i < engine::kLivePorts; ++i)
       if (!livePortNames_[i].empty() && (m.port.empty() || livePortNames_[i] == m.port)) sources |= 1u << i;
-    const std::pair<uint32_t, uint32_t> id{m.target.owner, m.target.target};
+    const std::string id = std::to_string(static_cast<int>(m.target.kind)) + ":" + std::to_string(m.target.owner) + ":" +
+                           std::to_string(m.target.target) + ":" + m.param + "|" + m.port + "|" + std::to_string(m.channel) +
+                           ":" + std::to_string(static_cast<int>(m.source)) + ":" + std::to_string(m.number);
     auto it = controlStates_.find(id);
     std::pair<uint32_t, std::shared_ptr<engine::ControlState>> st;
     if (it != controlStates_.end()) {
@@ -517,13 +521,14 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
     uint64_t written;
     std::vector<engine::CapturedNote> notes;
     std::vector<engine::CapturedPoint> points;  // VP.10b
+    uint64_t lostBefore = 0;                    // VP.13b (L17)
   };
   std::vector<Read> reads;
   for (const auto& [id, entry] : liveCache_) {
     const auto it = capture_.find(id);
     const doc::Track* t = doc::findTrackPtr(p, doc::TrackId{id});
     if (it == capture_.end() || !it->second.ring || t == nullptr) continue;
-    Read r{id, it->second.ring->written(), {}, {}};
+    Read r{id, it->second.ring->written(), {}, {}, it->second.ring->pointsLostBefore()};
     it->second.ring->read(it->second.mark, r.notes);
     if (r.notes.empty()) continue;
     it->second.ring->readPoints(r.notes.front().seq, r.points);
@@ -531,7 +536,7 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
   }
   std::sort(reads.begin(), reads.end(), [](const Read& a, const Read& b) { return a.id < b.id; });  // a stable order
   std::vector<CaptureTrack> tracks;
-  for (const Read& r : reads) tracks.push_back({doc::TrackId{r.id}, r.notes, r.points});
+  for (const Read& r : reads) tracks.push_back({doc::TrackId{r.id}, r.notes, r.points, r.lostBefore});
   CaptureTiming timing;
   timing.sampleRate = cfg_.sampleRate;
   timing.now = engine_->liveInput().engineNow();
@@ -555,6 +560,9 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
     return false;
   }
   for (const Read& r : reads) capture_[r.id].mark = r.written;  // "since the last capture"
+  if (plan.curvesLost != 0)  // VP.13b (L17): the clip is there; say what it may lack
+    setError("capture: " + std::to_string(plan.curvesLost) +
+             " older notes may lack their bends / pressure / timbre (the capture's movement history was full)");
   return true;
 }
 
