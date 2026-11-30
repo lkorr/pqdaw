@@ -16,9 +16,9 @@
 //           ↔ back and forth), Envelope; Tones Grain; Texture Grain, Flux; Pro Formants, Envelope (sliders); nothing
 //           for Off / Re-Pitch / Complex
 //   below   the Transpose knob (its value the resolved cents; drag: steps of the clip's tuning, in Cents free cents to
-//           0.1, in Ratio the nearest ratio with a denominator <= 16; double-click types "7", "386.3c", "+7st", "5/4"),
+//           0.1, in Ratio the nearest ratio with a denominator <= 16; Ctrl+click types "7", "386.3c", "+7st", "5/4"),
 //           the unit chips beside it (stp / ¢ / n/d: the transpose re-expressed in that unit, clip_edits::inUnit), the
-//           Detune knob; then the BPM knob (typed on double-click), :2 / ×2, Loop
+//           Detune knob; then the BPM knob (no default: typed on a double-click or Ctrl+click), :2 / ×2, Loop
 // A control the clip's mode ignores is drawn disabled (transpose / detune in Re-Pitch; BPM, :2, ×2, Loop for Off).
 // Reverse is not here (R, and the clip panel). Knob / slider drags and wheel runs are one undo step; a chip or toggle
 // is one. The menu edits the clip it was opened for only (a multi-selection: the clicked clip, as the panel). It

@@ -1080,7 +1080,8 @@ void Editor::dragTo(const PointerEvent& e) {
   const TimeAxis ax = geo().axis(drag_.pressRow);
   const Ticks raw = static_cast<Ticks>(std::llround(ax.tick(e.pos.x) - ax.tick(drag_.press.x)));
   const Grid g = grid();
-  const Ticks dt = std::clamp(g.snapping() ? g.snapDelta(drag_.origin, raw) : raw, drag_.minDt, drag_.maxDt);
+  // SW.7 (SW-A-12): Shift held = off the grid (read live: it can come and go during the drag).
+  const Ticks dt = std::clamp(g.snapping() && !mod::snapFree(e.mods, e.pos.x - drag_.press.x, scale) ? g.snapDelta(drag_.origin, raw) : raw, drag_.minDt, drag_.maxDt);
   int32_t drow = drag_.drow;
   bool copy = false;
   if (drag_.kind == DragKind::Move) {

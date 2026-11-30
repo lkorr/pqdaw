@@ -429,12 +429,12 @@ public:
     }
     if (part >= kPMarker0) {
       title = "Warp Marker";
-      body = "Drag along the ruler: this beat falls there in the sample. Double-click: remove it.";
+      body = "Drag along the ruler: this beat falls there in the sample. Double-click (or click, then Delete): remove it.";
       return;
     }
     if (part >= kPSlice0) {
       title = "Slice " + std::to_string(part - kPSlice0 + 1);
-      body = "Drag: move the slice. Double-click: remove it.";
+      body = "Drag: move the slice. Double-click (or click, then Delete): remove it.";
       return;
     }
     MetaFace::describe(part, title, body);
@@ -731,6 +731,7 @@ private:
   std::string rootLabel() const;
   void commitRoot();
   void editFloats(const char* field, std::vector<float> v);
+  bool removePicked();
   void dragTo(float x);
 
   std::vector<Shown> shown_v_;
@@ -782,6 +783,7 @@ private:
   double dragAmount_ = 0.0, lastAmount_ = 0.0;
   int dragBy_ = 1;
   bool typing_ = false;    // the root field takes the keys
+  int32_t picked_ = -1;    // SW.7: the slice / warp marker part last pressed (Delete removes it), else -1
   FaceTypeIn typed_;  // SW-A-27
   FaceHost* host_ = nullptr;
   mutable std::string rootCache_;
@@ -868,6 +870,21 @@ int32_t SamplerFace::editorPart(Vec2 l, float ppu) const noexcept {
     return kPWave;
   }
   return kPEditor;
+}
+
+// SW.7 (SW-A-14): Delete / Backspace removes the picked slice or warp marker (one step).
+bool SamplerFace::removePicked() {
+  if (picked_ < kPSlice0 || !target().editable()) return false;
+  const Geometry g = geometry();
+  const bool marker = picked_ >= kPMarker0;
+  std::vector<float> v = marker ? g.markers : g.slices;
+  const auto i = static_cast<size_t>(picked_ - (marker ? kPMarker0 : kPSlice0));
+  picked_ = -1;
+  if (marker && 2 * i + 1 < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(2 * i), v.begin() + static_cast<std::ptrdiff_t>(2 * i + 2));
+  else if (!marker && i < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
+  else return false;
+  editFloats(marker ? "markers" : "slices", std::move(v));
+  return true;
 }
 
 void SamplerFace::editFloats(const char* field, std::vector<float> v) {
@@ -966,6 +983,8 @@ bool SamplerFace::onPointer(const FacePointer& e) {
   }
   if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
   const int32_t part = hitTest(e.local, e.pxPerUnit);
+  // SW.7 (SW-A-14): the slice / warp marker last pressed is picked (Delete removes it); a press elsewhere drops it.
+  picked_ = part >= kPSlice0 ? part : -1;
   if (part != kPRootText && typing_) commitRoot();
   if (harmEdit_ >= 0 && part != kPHarm0 + harmEdit_) commitHarm();
   if (part == kFrame || part == kNone) return false;
@@ -1110,13 +1129,9 @@ bool SamplerFace::onPointer(const FacePointer& e) {
       return true;
     default: break;
   }
-  if (part >= kPSlice0 && e.clicks >= 2) {  // a slice / marker removed (one step)
-    const bool marker = part >= kPMarker0;
-    std::vector<float> v = marker ? g.markers : g.slices;
-    const auto i = static_cast<size_t>(part - (marker ? kPMarker0 : kPSlice0));
-    if (marker && 2 * i + 1 < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(2 * i), v.begin() + static_cast<std::ptrdiff_t>(2 * i + 2));
-    else if (!marker && i < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
-    editFloats(marker ? "markers" : "slices", std::move(v));
+  if (part >= kPSlice0 && e.clicks >= 2) {  // a slice / marker removed (one step), as a breakpoint or warp marker
+    picked_ = part;                         // anywhere (SW.7: Delete does too: removePicked)
+    (void)removePicked();
     return true;
   }
   static constexpr const char* kLabels[] = {"Sample Start", "Sample End", "Loop Start", "Loop End", "Move Loop"};
@@ -1289,6 +1304,9 @@ bool SamplerFace::onKey(const ui::KeyEvent& e) {
     }
     return true;
   }
+  if (!typing_ && e.down && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace) &&
+      (e.mods & ui::mod::kChordMask) == 0 && drag_ == kNone && picked_ >= kPSlice0)
+    return removePicked();
   if (!typing_ || !e.down) return false;
   if (e.key == ui::key::kEscape) {
     typing_ = false;
@@ -1393,7 +1411,7 @@ void SamplerFace::paintEditor(ui::FacePainter& p, const ui::Theme& th, double no
           if (u < viewA_ - span * 0.05 || u > viewB_ + span * 0.05) continue;
           const float x = edX(u);
           const int32_t part = kPMarker0 + static_cast<int32_t>(i / 2);
-          const bool hot = hovered_ == part || drag_ == part;
+          const bool hot = hovered_ == part || drag_ == part || picked_ == part;
           p.line({x, kWaveY0}, {x, kWaveY1}, 0.6f, ui::mulAlpha(th.face.value, 0.35f));
           p.triangle({x - 3.5f, kRulerY0 + 1.0f}, {x + 3.5f, kRulerY0 + 1.0f}, {x, kRulerY1 - 1.0f}, hot ? th.face.hover : th.face.value);
         }
@@ -1442,7 +1460,7 @@ void SamplerFace::paintEditor(ui::FacePainter& p, const ui::Theme& th, double no
       if (!edIn(u)) continue;
       const float x = edX(u);
       const int32_t part = kPSlice0 + static_cast<int32_t>(i);
-      const bool hot = hovered_ == part || drag_ == part;
+      const bool hot = hovered_ == part || drag_ == part || picked_ == part;
       p.line({x, kWaveY0 + 1.0f}, {x, kWaveY1 - 1.0f}, hot ? 1.3f : 0.9f, hot ? th.face.hover : ui::mulAlpha(white, 0.75f));
       const float nx = i + 1 < g.slices.size() ? std::min(kEdX1, edX(static_cast<double>(g.slices[i + 1]) / g.frames)) : kEdX1;
       if (nx - x >= 9.0f) p.textAligned({x + 1.5f, kWaveY1 - 5.0f}, std::to_string(i + 1), 5.5f, ui::mulAlpha(th.face.ink, 0.8f), 0.0f);

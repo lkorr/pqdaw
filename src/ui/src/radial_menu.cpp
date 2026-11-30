@@ -1413,9 +1413,13 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
             resetControl(node);
             return true;
           }
-          if (e.clickCount >= 2) {
-            if (n.kind == RadialKind::Knob) beginTypeIn(node);
+          if (e.clickCount >= 2) {  // SW.7 (SW-A-14): the default on every value control (one with none: types)
+            if (n.kind == RadialKind::Knob && !n.resettable) beginTypeIn(node);
             else resetControl(node);
+            return true;
+          }
+          if (n.kind == RadialKind::Knob && (e.mods & mod::kCtrl) != 0) {  // SW.7: Ctrl+click (or Enter) types a value
+            beginTypeIn(node);
             return true;
           }
           drag_ = node;

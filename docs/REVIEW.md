@@ -2952,3 +2952,24 @@ Per display (how it was drawn → what was wrong → what changed):
   per rename); an S-drag step at 64 tracks is just under the 120 Hz budget (8.3 ms).
 - **Morph:** Ctrl+Z (or a recording landing) during the arrangement ↔ patch animation ends it at once.
 - **Please check:** the column appearing when you move onto a lane module — does it feel discoverable enough?
+
+## 2026-11-30 · SW.7 · 👁 One wheel rule, one snap-bypass key, row zoom, double-click = default
+- **Time rulers** (arrangement, lanes, piano roll, sample display): the wheel zooms about the pointer, Shift+wheel (or a
+  sideways wheel) scrolls; Ctrl+wheel zooms there too. Only the arrangement / lanes ruler changed (it used to scroll).
+  Over the content nothing changed: the wheel scrolls, Ctrl+wheel zooms.
+- **Hold Shift to leave the grid** while dragging clips, notes, breakpoints, warp markers, the loop brace / locators /
+  clip flags, and on a ruler click (it used to be Alt there; Alt copies in drags). Shift can be pressed mid-drag; a
+  Shift+click (add to selection) that slips under 6 px still moves nothing. In the
+  piano roll a Shift note move is now free in time as well as detuned in pitch. The clip view's sample display snaps
+  to your grid (it was always 1/16).
+- **Piano-roll row zoom** (Ctrl+wheel on the keys, Ctrl+Alt+wheel on the notes): ×1.15 a notch about the pointer
+  (3 → 160 px in ~30 notches instead of ~157), smooth on a touchpad, back exactly where it was when you wheel back.
+- **Double-click = default** on every value control. Moved: number boxes (mixer volume / pan / sends, tempo, panel
+  Number, Math A / B, Preferences boxes), the radial menu's knobs (clip transpose / detune), the clip transpose knob, the
+  arp step lanes, the VCA dial's value pill. Typing is now **Ctrl+click** (or Enter / a digit while focused). The
+  clip BPM knob has no default, so its double-click still types.
+- **Kept:** a double-click on a point (breakpoint, warp marker, slice, curve / wavetable node) still adds / removes it —
+  that is the rule of every point editor here (and Live's). Sampler slices and warp markers can now also be removed
+  with a click then Delete. A double-click on a ruler still shows the whole sample.
+- **Please check:** Ctrl+click to type on the number boxes — natural enough, or would you rather keep double-click
+  typing on boxes only? (Q?-SW.7-a)

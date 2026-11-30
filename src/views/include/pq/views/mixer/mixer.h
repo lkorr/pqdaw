@@ -29,8 +29,8 @@
 //
 // Behaviour (Ableton): the activator is the track's mute (Q15: a Param, no recompile; clicking it toggles every
 // selected track when its own track is selected, like `0`); Solo is exclusive, Ctrl-click adds (doc::ops::soloTrack);
-// arm likewise. Volume, pan and send boxes are Live number boxes (vertical drag, Shift fine, double-click to type,
-// Delete = default) and the mixer view's fader; each drag / type-in / key is one store gesture = one undo step whose
+// arm likewise. Volume, pan and send boxes are Live number boxes (vertical drag, Shift fine, Ctrl+click or Enter to type,
+// double-click / Delete = default) and the mixer view's fader; each drag / type-in / key is one store gesture = one undo step whose
 // ChangeSet is paramOnly. The output chooser lists Master, the groups the track may feed, and Sends Only
 // (Structural). The tuning chip is T3.14's TuningChip for the track (its main tuning's colour; a click opens the MOS
 // wheel popover for the track); a right-click opens the assignment menu (Inherit / a main tuning / MOS Wheel…).

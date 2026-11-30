@@ -493,7 +493,7 @@ TEST_CASE("drag box: quantised steps and keys") {
   CHECK(g.ends == ends + 1);
 }
 
-TEST_CASE("drag box: double-click type-in commits with Enter, cancels with Esc, rejects junk") {
+TEST_CASE("drag box: Ctrl+click type-in commits with Enter, cancels with Esc, rejects junk; double-click resets (SW.7)") {
   Fixture f;
   ValueSpec s = spec0to100(50);
   s.unit = "Hz";
@@ -501,12 +501,12 @@ TEST_CASE("drag box: double-click type-in commits with Enter, cancels with Esc, 
   GestureLog g;
   g.attach(box);
   const Vec2 c = centre(box.rect());
-  f.d.doubleClick(c);
+  f.d.click(c, mod::kCtrl);
   REQUIRE(box.editing());
   CHECK(box.editBuffer().text() == "50.0");  // the number, no unit
   CHECK(box.editBuffer().selBegin() == 0);
   CHECK(box.editBuffer().selEnd() == 4);
-  CHECK(g.begins == 0);  // the first click of the double-click changed nothing
+  CHECK(g.begins == 0);  // the Ctrl+click changed nothing
   CHECK(f.d.press("B") == KeyResult::TextSwallowed);  // printable keys stay in the field
   f.d.type("42.5 hz");
   f.d.press("Enter");
@@ -516,23 +516,23 @@ TEST_CASE("drag box: double-click type-in commits with Enter, cancels with Esc, 
   CHECK(g.begins == 1);
   CHECK(g.ends == 1);
 
-  f.d.doubleClick(c);
+  f.d.click(c, mod::kCtrl);
   f.d.type("7");
   f.d.press("Escape");
   CHECK_FALSE(box.editing());
   CHECK(box.value() == doctest::Approx(42.5));
 
-  f.d.doubleClick(c);
+  f.d.click(c, mod::kCtrl);
   f.d.type("abc");
   f.d.press("Enter");
   CHECK(box.value() == doctest::Approx(42.5));  // unparsable: reverted
-  f.d.doubleClick(c);
+  f.d.click(c, mod::kCtrl);
   f.d.type("250");
   f.d.press("Enter");
   CHECK(box.value() == 100.0);  // clamped
 
   // Focus loss commits (clicking elsewhere).
-  f.d.doubleClick(c);
+  f.d.click(c, mod::kCtrl);
   f.d.type("12");
   f.d.click({390, 290});
   CHECK_FALSE(box.editing());
@@ -542,6 +542,14 @@ TEST_CASE("drag box: double-click type-in commits with Enter, cancels with Esc, 
   f.d.press("Enter");
   CHECK(box.editing());
   f.d.press("Escape");
+
+  // SW.7 (SW-A-14): a double-click is the default (50), one gesture; no type-in.
+  REQUIRE(box.value() != 50.0);
+  const int ends = g.ends;
+  f.d.doubleClick(c);
+  CHECK_FALSE(box.editing());
+  CHECK(box.value() == 50.0);
+  CHECK(g.ends > ends);
 }
 
 TEST_CASE("drag box: a drag frame allocates nothing") {

@@ -337,8 +337,8 @@ TEST_CASE("group panels: knob, slider and number drags edit the bound control in
     u.d.step();
     CHECK(u.position(u.ids.cutoff) > p0);
     CHECK(u.history() == h0 + 1);
-    // Double-click: type 440, Enter → 440 Hz (one more step).
-    u.d.doubleClick(c);
+    // Ctrl+click (SW.7; a double-click is the default): type 440, Enter → 440 Hz (one more step).
+    u.d.click(c, mod::kCtrl);
     u.d.step();
     CHECK(u.face().wantsText());
     REQUIRE(u.d.type("440"));

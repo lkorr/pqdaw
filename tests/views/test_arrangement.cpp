@@ -223,10 +223,10 @@ TEST_CASE("arrangement: a ruler click plays from there (snapped; playing: jumps 
   CHECK(f.port.count(FakeTransport::Call::Play) == 1);
   CHECK(std::abs(f.port.calls.back().tick - t) <= static_cast<Ticks>(1.0 / f.arr->devicePxPerTick()) + 1);
   CHECK(f.ctx.startMarker() == f.port.calls.back().tick);
-  // Alt with snapping on: unsnapped too.
+  // Shift (SW.7) with snapping on: unsnapped too.
   g.snap = true;
   f.ctx.setGrid(g);
-  f.d.click({f.arr->xOfTick(static_cast<double>(t)) + 0.5f, static_cast<float>(ruler.y + 5)}, mod::kAlt);
+  f.d.click({f.arr->xOfTick(static_cast<double>(t)) + 0.5f, static_cast<float>(ruler.y + 5)}, mod::kShift);
   CHECK(std::abs(f.port.calls.back().tick - t) <= static_cast<Ticks>(1.0 / f.arr->devicePxPerTick()) + 1);
   // Space stops; Space then plays from the start marker the click left.
   f.d.press("Space");
@@ -281,6 +281,25 @@ TEST_CASE("arrangement: wheel scrolls the tracks vertically, Shift+wheel scrolls
   CHECK(f.arr->originTick() > o0);
   f.d.wheel(p, 10.0f, 0.0f, mod::kShift);
   CHECK(f.arr->originTick() == 0.0);  // clamped at the start
+}
+
+TEST_CASE("SW.7 (SW-A-11, real dispatch): on the ruler the plain wheel zooms about the pointer, Shift+wheel scrolls") {
+  Fixture f;
+  f.arr->setTimeView(4.0 * kBar, f.arr->pxPerTick());
+  const IRect ruler = f.d.rect(kRuler);
+  const Vec2 p{static_cast<float>(ruler.x + 300), static_cast<float>(ruler.y + ruler.h / 2)};
+  const double t0 = f.arr->tickAtX(p.x), z0 = f.arr->pxPerTick();
+  CHECK(f.d.wheel(p, 1.0f));
+  CHECK(f.arr->pxPerTick() > z0 * 1.2);  // a 1.25 step, as Ctrl+wheel
+  CHECK(std::abs(f.arr->xOfTick(t0) - p.x) <= 1.0f);
+  const double z1 = f.arr->pxPerTick(), o1 = f.arr->originTick();
+  CHECK(f.d.wheel(p, -1.0f, 0.0f, mod::kShift));  // Shift + wheel down: later, the zoom kept
+  CHECK(f.arr->originTick() > o1);
+  CHECK(f.arr->pxPerTick() == doctest::Approx(z1));
+  const double o2 = f.arr->originTick();
+  CHECK(f.d.wheel(p, 0.0f, 1.0f));  // a sideways wheel scrolls too
+  CHECK(f.arr->originTick() > o2);
+  CHECK(f.arr->pxPerTick() == doctest::Approx(z1));
 }
 
 TEST_CASE("arrangement: the overview moves the view") {

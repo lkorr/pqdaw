@@ -23,8 +23,8 @@
 // SX.1 controls: an item may be a CONTROL instead of a pick leaf. It edits a value through its RadialBinding and the
 // menu stays open:
 //   knob    a rotary disc (2× a bubble): label, value arc, value text. Vertical drag sweeps spec.dragPixels (Shift:
-//           fine); a double-click (or Enter while highlighted) types a value: Enter commits, Esc cancels, a press
-//           elsewhere commits, an unparsable entry reverts
+//           fine); a double-click resets (SW.7); Ctrl+click (or Enter while highlighted) types a value: Enter commits,
+//           Esc cancels, a press elsewhere commits, an unparsable entry reverts
 //   slider  a capsule with a short bar: a press jumps to the pointer and drags along the bar (Shift: fine, relative);
 //           a double-click resets; Enter types a value
 //   chips   2–7 exclusive choices laid out together, the chosen one lit; a click chooses. A chip may have children: it

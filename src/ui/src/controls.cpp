@@ -676,8 +676,12 @@ bool DragBox::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down:
       if (e.button != PointerButton::Left) return false;
-      if (e.clickCount >= 2) {
+      if (e.clickCount >= 2) {  // SW.7 (SW-A-14): the default, as every value control (the first click's drag has ended)
         dragEnd();
+        resetToDefault();
+        return true;
+      }
+      if ((e.mods & mod::kCtrl) != 0) {  // SW.7: Ctrl+click types a value (as Enter or a digit key when focused)
         beginEdit();
         return true;
       }

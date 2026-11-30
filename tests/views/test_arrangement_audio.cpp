@@ -492,10 +492,14 @@ TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), revers
   CHECK(f.get(vox).gainDb > -3.0f);
   CHECK(f.history() == h + 1);
 
-  // The loop brace's end, dragged left: the loop shrinks (1/16 notes), one undo step. (Switching warps left the loop
-  // off: on again first. WB: warped from its shape the clip plays the whole file, so its end is the file's: no room
+  // The loop brace's end, dragged left: the loop shrinks (on the user's grid, SW.7: here 1/32), one undo step.
+  // (Switching warps left the loop off: on again first. WB: warped from its shape the clip plays the whole file, so its end is the file's: no room
   // to the right.)
   CHECK(v.setLoopEnabled(true));
+  GridSpec g8;
+  g8.mode = GridMode::Fixed;
+  g8.fixedExp = 5;  // 1/32
+  f.ctx.setGrid(g8);
   h = f.history();
   const doc::AudioClip& a = f.get(vox);
   const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), a.sample);
@@ -506,7 +510,7 @@ TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), revers
   const float ex = std::min(v.xOfFrame(static_cast<double>(end0) * fpt), static_cast<float>(ru.right() - 2));  // at the file's end: the ruler's edge
   f.d.drag({ex, static_cast<float>(ru.y + ru.h / 2)}, {ex - 60.0f, static_cast<float>(ru.y + ru.h / 2)}, 6);
   CHECK(f.get(vox).loop.end < end0);
-  CHECK(f.get(vox).loop.end % (kPpq / 4) == 0);
+  CHECK(f.get(vox).loop.end % (kPpq / 8) == 0);
   CHECK(f.history() == h + 1);
 
   // The start marker of a warp-Off clip, dragged right: the source window moves, the clip stays where it is.

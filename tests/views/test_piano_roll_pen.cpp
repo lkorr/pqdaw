@@ -685,11 +685,11 @@ TEST_CASE("roll pen: Shift + a note's body detunes it freely past a dead zone, w
   CHECK(r.history() == h);
   CHECK(r.note(ids[1]).pitch == PitchId::fromDegree(4, 0));
   CHECK(r.note(ids[0]).pitch.cents() == doctest::Approx(100.0));
-  // A Shift drag along the time moves the notes on the grid and detunes nothing.
+  // A Shift drag along the time moves the notes off the grid (SW.7: Shift bypasses the grid) and detunes nothing.
   r.d.drag(q, {q.x + kBeat, q.y + 4.0f}, 5, mod::kShift);
   r.d.step();
   CHECK(r.history() == h + 1);
-  CHECK(r.note(ids[1]).start == 3 * kQ);
+  CHECK(std::abs(static_cast<double>(r.note(ids[1]).start - 3 * kQ)) <= 1.5 * static_cast<double>(kQ) / kBeat);
   CHECK(r.note(ids[1]).pitch == PitchId::fromDegree(4, 0));
 }
 

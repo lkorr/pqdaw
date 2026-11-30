@@ -1,7 +1,7 @@
 // The arrangement's ruler (T3.8): loop brace, bar numbers and ticks, locators, tempo / time-signature markers, the
 // start marker and the playhead. bug-roll-playhead: a click plays from there (Live's scrub area; playing: jumps there),
 // a drag that starts sideways scrubs; one that starts up or down zooms (vertical) and scrolls (horizontal) around the
-// pressed tick, like Live's beat-time ruler. Snapped to the grid, Alt unsnapped. T4.16b: the loop brace's ends, the brace itself and the locators drag
+// pressed tick, like Live's beat-time ruler. Snapped to the grid, Shift unsnapped (SW.7). T4.16b: the loop brace's ends, the brace itself and the locators drag
 // (relative to the grid; previewed in the ruler, one SetLoop / UpdateLocator on release; a click on a locator jumps
 // there); the cursor shows which.
 
@@ -64,10 +64,10 @@ Ruler::Ruler(ArrangementView& view) : Ruler(std::make_unique<ArrangementAxis>(vi
 
 Ruler::Ruler(std::unique_ptr<RulerAxis> axis, std::string name) : Control(std::move(name)), ax_(std::move(axis)) {
   setInfo("Beat Time Ruler",
-          "Click to play from there (while playing: jump there), snapped to the grid; Alt: exactly where you click. "
+          "Click to play from there (while playing: jump there), snapped to the grid; Shift: exactly where you click. "
           "Drag sideways to scrub. Drag up or down to zoom around the pressed position, then sideways to scroll. Drag "
-          "the loop brace or its ends to move or resize the loop, a locator to move it. Ctrl+wheel zooms, the wheel "
-          "scrolls. Z zooms to the selection, X zooms back.");
+          "the loop brace or its ends to move or resize the loop, a locator to move it (hold Shift: off the grid). The "
+          "wheel zooms about the pointer, Shift+wheel scrolls. Z zooms to the selection, X zooms back.");
 }
 
 Ruler::Hit Ruler::hitAt(Vec2 p) const {
@@ -172,11 +172,11 @@ bool Ruler::cancelDrag() {
   return was;
 }
 
-// bug-roll-playhead: the scrub area's click and drag: play from `tick` (snapped to the grid unless Alt), once per new
-// position while a scrub runs.
+// bug-roll-playhead: the scrub area's click and drag: play from `tick` (snapped to the grid unless Shift), once per new
+// position while a scrub runs. SW.7: Shift (mod::kSnapFree) bypasses the grid, as in every time view.
 void Ruler::scrubAt(double tick, Mods mods) {
   Ticks t = std::max<Ticks>(0, static_cast<Ticks>(std::floor(tick)));
-  if (!(mods & mod::kAlt)) t = std::max<Ticks>(0, Grid(ax_->context().grid(), ax_->project().timeline->sigMap, ax_->pxPerTick()).snap(t));
+  if (!mod::snapFree(mods)) t = std::max<Ticks>(0, Grid(ax_->context().grid(), ax_->project().timeline->sigMap, ax_->pxPerTick()).snap(t));
   if (scrubbing_ && t == scrubTick_) return;
   scrubTick_ = t;
   ax_->context().playFrom(t);
@@ -439,7 +439,7 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
           const double a = std::max(0.0, std::min(pressTick_, tickAt(e.pos.x)));
           const double b = std::max(0.0, std::max(pressTick_, tickAt(e.pos.x)));
           Ticks lo = static_cast<Ticks>(std::floor(a)), hi = static_cast<Ticks>(std::ceil(b));
-          if (g.snapping()) {
+          if (g.snapping() && !mod::snapFree(e.mods)) {
             lo = g.snap(lo);
             hi = std::max(g.snap(hi), lo + 1);
           }
@@ -474,7 +474,7 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
           case Grab::Zoom:
           case Grab::LoopNew: break;
         }
-        const Ticks dt = std::clamp(g.snapping() ? g.snapDelta(origin, raw) : raw, lo, hi);
+        const Ticks dt = std::clamp(g.snapping() && !mod::snapFree(e.mods) ? g.snapDelta(origin, raw) : raw, lo, hi);
         if (dt != dt_) {
           dt_ = dt;
           markDirty();
@@ -521,11 +521,13 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
       return true;
     }
     case PointerType::Wheel:
-      if (e.mods & mod::kCtrl) {
-        ax_->zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
-      } else {
-        const float notches = e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y;
+      // SW.7 (SW-A-11): the rule of every time ruler (arrangement, lanes, piano roll, sample display): the wheel zooms
+      // about the pointer (Ctrl too: the content's zoom key), Shift or a sideways wheel scrolls.
+      if ((e.mods & mod::kShift) || e.wheel.x != 0.0f) {
+        const float notches = e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y;  // Shift + wheel up = left (ScrollView's rule)
         ax_->scrollByPx(static_cast<double>(notches * 48.0f * scale));
+      } else {
+        ax_->zoomAt(e.pos.x, std::pow(1.25, static_cast<double>(e.wheel.y)));
       }
       return true;
     default: return false;

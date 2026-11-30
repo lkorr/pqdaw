@@ -753,6 +753,113 @@ TEST_CASE("clip view: the row zoom strip zooms the rows around the press; double
   CHECK(r.view->rowHeight() == before + 6);
 }
 
+// SW.7 (SW-A-13): the wheel's row zoom is proportional (x1.15 a notch), keeps the pitch under the pointer, adds up
+// fractional (touchpad) notches, and a run in and back out returns exactly.
+TEST_CASE("clip view (SW.7, real dispatch): Ctrl+wheel row zoom is proportional, anchored, touchpad-smooth and does not drift") {
+  Roll r("pianoroll-12edo");
+  const std::string cv = "main/body/bottom/detail/clip/clip-view";
+  const IRect keys = r.d.rect(cv + "/keys"), notes = r.d.rect(cv + "/notes");
+  REQUIRE_FALSE(keys.empty());
+  REQUIRE_FALSE(notes.empty());
+  r.view->setRowHeight(14);
+  r.d.step();
+  // The row nearest the middle; the pointer on it.
+  const float mid = static_cast<float>(keys.y) + static_cast<float>(keys.h) * 0.5f;
+  int64_t deg = 0;
+  float best = 1e9f;
+  for (const roll::PitchRow& row : r.view->rows().rows())
+    if (std::abs(r.view->yOfDegree(row.degree) - mid) < best) {
+      best = std::abs(r.view->yOfDegree(row.degree) - mid);
+      deg = row.degree;
+    }
+  const Vec2 k{static_cast<float>(keys.x) + 8.0f, r.view->yOfDegree(deg)};
+  const float y0 = k.y;
+
+  // One notch over the keys: 14 * 1.15 = 16.1 -> 16 px, the pitch still under the pointer.
+  CHECK(r.d.wheel(k, 1.0f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == 16);
+  CHECK(std::abs(r.view->yOfDegree(deg) - y0) <= 1.0f);
+  // Back out: 14 again, exactly where it was (the anchor is kept for the run).
+  CHECK(r.d.wheel(k, -1.0f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == 14);
+  CHECK(r.view->yOfDegree(deg) == doctest::Approx(y0));
+
+  // Ten touchpad tenths: the same as one notch (each alone rounds to no change).
+  for (int i = 0; i < 10; ++i) CHECK(r.d.wheel(k, 0.1f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == 16);
+  CHECK(std::abs(r.view->yOfDegree(deg) - y0) <= 1.0f);
+  for (int i = 0; i < 10; ++i) CHECK(r.d.wheel(k, -0.1f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == 14);
+
+  // A long run in and out (no clamping): no drift.
+  for (int i = 0; i < 9; ++i) CHECK(r.d.wheel(k, 1.0f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == static_cast<int32_t>(std::lround(14.0 * std::pow(1.15, 9.0))));
+  CHECK(std::abs(r.view->yOfDegree(deg) - y0) <= 1.0f);
+  for (int i = 0; i < 9; ++i) CHECK(r.d.wheel(k, -1.0f, 0.0f, mod::kCtrl));
+  CHECK(r.view->rowHeight() == 14);
+  CHECK(r.view->yOfDegree(deg) == doctest::Approx(y0));
+
+  // End to end in about 30 notches (was ~157 at 1 px a notch).
+  for (int i = 0; i < 30; ++i) (void)r.d.wheel(k, 1.0f, 0.0f, mod::kCtrl);
+  CHECK(r.view->rowHeight() == 160);
+  for (int i = 0; i < 30; ++i) (void)r.d.wheel(k, -1.0f, 0.0f, mod::kCtrl);
+  CHECK(r.view->rowHeight() == 3);
+
+  // The note area's Ctrl+Alt+wheel: the same zoom, anchored at the pointer.
+  r.view->setRowHeight(14);
+  r.view->centreOnDegree(deg);
+  r.d.step();
+  const Vec2 n{static_cast<float>(notes.x + notes.w / 2), r.view->yOfDegree(deg)};
+  CHECK(r.d.wheel(n, 1.0f, 0.0f, mod::kCtrl | mod::kAlt));
+  CHECK(r.view->rowHeight() == 16);
+  CHECK(std::abs(r.view->yOfDegree(deg) - n.y) <= 1.0f);
+}
+
+// SW.7 (SW-A-11): the clip ruler's wheel is every time ruler's: plain zooms about the pointer, Shift scrolls.
+TEST_CASE("clip view (SW.7, real dispatch): on the ruler the wheel zooms about the pointer, Shift+wheel scrolls") {
+  Roll r("pianoroll-12edo");
+  const IRect ruler = r.d.rect("main/body/bottom/detail/clip/clip-view/ruler");
+  REQUIRE_FALSE(ruler.empty());
+  const Vec2 p{static_cast<float>(ruler.x + ruler.w / 2), static_cast<float>(ruler.y + ruler.h - 4)};
+  const double z0 = r.view->pxPerTick();
+  const float x0 = p.x;
+  // The tick under the pointer before the zoom.
+  const double t0 = r.view->scrollTick() + (static_cast<double>(x0) - r.view->xOfTick(r.view->scrollTick())) / z0;
+  CHECK(r.d.wheel(p, 1.0f));
+  CHECK(r.view->pxPerTick() == doctest::Approx(z0 * 1.25));
+  CHECK(std::abs(r.view->xOfTick(t0) - x0) <= 1.0f);
+  const double z1 = r.view->pxPerTick(), s1 = r.view->scrollTick();
+  CHECK(r.d.wheel(p, -1.0f, 0.0f, mod::kShift));  // Shift + wheel down: later
+  CHECK(r.view->scrollTick() > s1);
+  CHECK(r.view->pxPerTick() == doctest::Approx(z1));
+}
+
+// SW.7 (SW-A-12): Shift held mid-drag moves / resizes notes off the grid; without it they snap.
+TEST_CASE("clip view (SW.7, real dispatch): Shift held during a note move bypasses the grid") {
+  Roll r("pianoroll-12edo");
+  r.setGrid(2, 1);  // 1/4
+  r.d.step();
+  const doc::Note n0 = r.notes().front();
+  const Vec2 c = r.centreOf(n0.id.value);
+  const float dx = static_cast<float>(0.37 * static_cast<double>(kQ) * r.view->pxPerTick());
+  r.d.move(c);
+  r.d.down(c);
+  r.d.move({c.x + dx * 0.5f, c.y});
+  r.d.move({c.x + dx, c.y}, mod::kShift);
+  r.d.up({c.x + dx, c.y}, PointerButton::Left, mod::kShift);
+  const doc::Note* moved = r.note(n0.id.value);
+  REQUIRE(moved != nullptr);
+  CHECK(moved->pitch == n0.pitch);  // a sideways Shift drag detunes nothing (the dead zone)
+  CHECK(std::abs(static_cast<double>(moved->start - n0.start) - 0.37 * static_cast<double>(kQ)) <= 2.0 / r.view->pxPerTick());
+  CHECK((moved->start - n0.start) % kQ != 0);
+  REQUIRE(r.ctx.undo());
+  // Without Shift: whole quarters.
+  r.d.drag(c, {c.x + dx, c.y}, 4);
+  moved = r.note(n0.id.value);
+  REQUIRE(moved != nullptr);
+  CHECK((moved->start - n0.start) % kQ == 0);
+}
+
 TEST_CASE("clip view: a note drag damages only the note area and the velocity lane; idle draws nothing") {
   Roll r("pianoroll-12edo");
   r.d.advance(0.1);

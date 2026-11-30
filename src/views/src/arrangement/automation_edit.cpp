@@ -885,7 +885,8 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
       const arrangement::TimeAxis ax = geo().axis(b.row);
       const auto raw = static_cast<Ticks>(std::llround(ax.tick(e.pos.x) - ax.tick(drag_.press.x)));
       const Grid g = grid();
-      const Ticks dt = std::clamp(g.snapping() ? g.snapDelta(drag_.pressed.tick, raw) : raw, drag_.minDt, drag_.maxDt);
+      const Ticks dt = std::clamp(g.snapping() && !mod::snapFree(e.mods, e.pos.x - drag_.press.x, scale) ? g.snapDelta(drag_.pressed.tick, raw) : raw, drag_.minDt,
+                                  drag_.maxDt);  // SW.7: Shift off the grid
       // The value moves in the lane's display scale (Live drags volume in fader positions).
       const ParamDisplay d = paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary());
       const double span = std::max(1.0, static_cast<double>(b.bottom - b.top));

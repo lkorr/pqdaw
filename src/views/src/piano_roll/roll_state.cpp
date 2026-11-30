@@ -1011,6 +1011,20 @@ void RollState::setRowHeight(int32_t logicalPx, double anchorCents, float anchor
   markNotesDirty();
 }
 
+void RollState::zoomRows(double notches, float screenY) {
+  if (rows_.empty() || !std::isfinite(notches) || notches == 0.0) return;
+  if (!(rowZoom_ > 0.0) || std::lround(rowZoom_) != rowPxLogical_) rowZoom_ = static_cast<double>(rowPxLogical_);
+  // The anchor pitch: kept while the run goes on at the same y with nothing else moving the rows in between.
+  if (screenY != rowZoomY_ || rowPxLogical_ != rowZoomPx_ || scrollY_ != rowZoomScroll_) {
+    rowZoomCents_ = centsAtScreenY(screenY);
+    rowZoomY_ = screenY;
+  }
+  rowZoom_ = std::clamp(rowZoom_ * std::pow(kRowZoomStep, notches), static_cast<double>(kMinRowPx), static_cast<double>(kMaxRowPx));
+  setRowHeight(static_cast<int32_t>(std::lround(rowZoom_)), rowZoomCents_, screenY);
+  rowZoomPx_ = rowPxLogical_;
+  rowZoomScroll_ = scrollY_;
+}
+
 void RollState::fitRows() {
   const ui::IRect a = area();
   if (!clip_ || a.h <= 0 || rows_.empty()) return;

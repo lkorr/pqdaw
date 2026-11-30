@@ -428,6 +428,17 @@ TEST_CASE("automation: dragging a breakpoint moves it (relative snap, value read
   CHECK_FALSE(f.au().dragging());
   f.d.up({r.x + 60.0f, r.y + 6.0f});
   CHECK(f.history() == h0 + 2);
+  // SW.7 (SW-A-12): Shift held mid-drag moves it off the grid, exactly with the pointer (120 px a bar here).
+  const doc::BreakpointId id2 = std::find_if(before.begin(), before.end(), [](const doc::Breakpoint& x) { return x.tick == 2 * kBar; })->id;
+  f.d.move(r);
+  f.d.down(r);
+  f.d.move({r.x + 10.0f, r.y});
+  f.d.move({r.x + 37.0f, r.y}, mod::kShift);
+  f.d.up({r.x + 37.0f, r.y}, PointerButton::Left, mod::kShift);
+  CHECK(f.history() == h0 + 3);
+  const auto freed = f.points(b.param);
+  const Ticks t2 = std::find_if(freed.begin(), freed.end(), [&](const doc::Breakpoint& x) { return x.id == id2; })->tick;
+  CHECK(std::abs(static_cast<double>(t2 - 2 * kBar) - 37.0 * static_cast<double>(kBar) / 120.0) <= static_cast<double>(kBar) / 120.0);
 }
 
 TEST_CASE("automation: double-click deletes, Shift-click and a time selection multi-select, Delete removes the selection") {

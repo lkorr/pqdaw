@@ -194,7 +194,7 @@ public:
   explicit SampleDisplay(AudioClipView& v) : Control("sample"), v_(v) {
     setFocusable(true);  // a press focuses it, so Esc / Delete reach it (M5 review M8)
     setInfo("Sample", "The sample, the part this clip plays lit. Drag the start marker in the strip above it to choose "
-                      "where the clip starts; drag the loop brace or its ends (1/16 notes; Shift: free). Warped clips: "
+                      "where the clip starts; drag the loop brace or its ends (on the grid; hold Shift: off it). Warped clips: "
                       "double-click to add a warp marker, drag one to stretch the audio around it, Ctrl-drag to slide "
                       "the audio under it, double-click or Delete removes it; right-click for Warp From Here and Warp "
                       "as Loop. Each edit is one undo step. The wheel zooms about the pointer, down to single samples "
@@ -335,6 +335,15 @@ public:
     double a0 = 0, a1 = 1;
     axis(a0, a1);
     return static_cast<float>(w.x) + static_cast<float>((t - a0) / (a1 - a0) * static_cast<double>(w.w));
+  }
+  // SW.7 (SW-A-12): the user's grid on the content's ticks, adaptive at the view's zoom (logical px per tick).
+  Grid contentGrid(const doc::Project& p) const noexcept {
+    const IRect w = wave();
+    double a0 = 0, a1 = 1;
+    axis(a0, a1);
+    const double scale = tree() ? static_cast<double>(tree()->scale()) : 1.0;
+    const double ppt = a1 > a0 && w.w > 0 ? static_cast<double>(w.w) / (a1 - a0) / scale : 0.0;
+    return Grid(v_.ctx_.grid(), p.timeline->sigMap, ppt);
   }
   double contentAtX(float x) const noexcept {
     const IRect w = wave();
@@ -1277,13 +1286,16 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
     if (const Status st = v_.ctx_.store().beginGesture(label); !st) v_.ctx_.setStatus(std::string(label) + ": " + st.error().message);  // SW-A-03
     gestureOpen_ = true;
   }
-  const bool free = (e.mods & mod::kShift) != 0;
-  const Ticks grid = kPpq / 4;  // 1/16 note of content
+  // SW.7 (SW-A-12): the user's grid (adaptive at this view's zoom), on the clip's content ticks; Shift held
+  // (mod::kSnapFree) = off it, as in every time view.
+  const doc::Snapshot snap = v_.ctx_.doc();
+  const Grid g = contentGrid(*snap);
+  const bool free = mod::snapFree(e.mods) || !g.snapping();
   auto snapTicks = [&](double t) {
     const auto v = static_cast<Ticks>(std::llround(t));
-    return free ? v : (v + (v >= 0 ? grid / 2 : -grid / 2)) / grid * grid;
+    if (free) return v;
+    return v >= 0 ? g.snap(v) : -g.snap(-v);  // (content before the clip's origin: mirrored, as the grid starts at 0)
   };
-  const doc::Snapshot snap = v_.ctx_.doc();
   const double r = rate();
   const double dContent = contentAtX(e.pos.x) - pressContent_;  // warped: ticks the pointer moved (WF.2: from the press's content)
   if (drag_ == Drag::WarpMove || drag_ == Drag::WarpSlide) {
@@ -1323,7 +1335,9 @@ void SampleDisplay::dragTo(const PointerEvent& e) {
   }
   const auto dt = static_cast<Ticks>(std::llround(dContent));
   doc::ClipLoop loop = c0.loop;
-  const Ticks minLen = free ? 1 : grid;
+  // A snapped loop is at least one grid cell long (the cell at its start).
+  const TickRange cell = g.cellAt(std::max<Ticks>(0, c0.loop.start));
+  const Ticks minLen = free ? 1 : std::max<Ticks>(1, cell.end - cell.start);
   // L12: bounds ordered (a Shift-made loop can be shorter than minLen), and nothing past the file's end.
   const auto fileTicks = std::max<Ticks>(minLen, static_cast<Ticks>(std::floor(doc::warpContentAt(c0, r, static_cast<double>(s->frames)))));
   if (drag_ == Drag::LoopStart) {
@@ -1387,12 +1401,17 @@ public:
     switch (e.type) {
       case PointerType::Down:
         if (e.button != PointerButton::Left) return false;
-        if (e.clickCount >= 2) {  // the type-in (Delete returns to 0)
+        if (e.clickCount >= 2) {  // SW.7 (SW-A-14): 0, as Delete and every value control's double-click
           dragEnd();
-          beginTypeIn();
+          pending = doc::AudioTranspose{};
+          resetToDefault();
           return true;
         }
         if (typingIn()) commitTypeIn();
+        if ((e.mods & mod::kCtrl) != 0) {  // SW.7: Ctrl+click (or a digit) types a value
+          beginTypeIn();
+          return true;
+        }
         dragStart(e.pos);
         return true;
       case PointerType::Move: {
