@@ -1879,3 +1879,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier (1151 cases) and pq_tests_ui pass after rebase; real-dispatch tests per change; tests updated to the new gestures.
 - Perf / CPU-efficiency check: per-event paths, no allocation; one pow per row-zoom wheel event.
 - Notes: Q?-SW.7-a (number boxes reset vs type on double-click; VCA ticks / range ends).
+
+## 2026-11-30 · SW (sweep close) · main ef0c79ab
+- Did: the sweep's audits (SW.A UI / UX, SW.B engine / JIT) and fixes SW.1–SW.8 merged; open: SW-A-20 band-by-band relayout (S-drag at 8.26 / 8.33 ms), ~120 ns/block of MT.6's fixed cost, Q?-SW-a (S-resize undo), Q?-SW.5-a (Spread column only on the module in use), Q?-SW.7-a (number-box double-click).
+- Verified: ./scripts/build.ps1 -Full on ef0c79ab: 96/96 (721 s). The user's build/release pqdaw.exe rebuilt from ef0c79ab.
+- Perf / CPU-efficiency check: see SW.2 / SW.3 / SW.5 / SW.6 entries.
