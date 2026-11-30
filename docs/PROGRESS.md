@@ -1861,3 +1861,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 92/94, the 2 timing checks (JI lowering 27.5 ms > 25, wavetable save) passed on re-run; ship pq_bench_dsp links; svfChain bit-exact vs separate calls.
 - Perf / CPU-efficiency check (ship ns/frame): fx/none 36.0 → 29.8, EQ 21.1 → 12.8, EQ ×8 190 → 114, Reverb Room 8 118 → 71, Hall 16 227 → 134, session 1068 → 1035; long fades 82 → 35 µs/block.
 - Notes: fx/none still ~120 ns/block above pre-MT.6 (27.9), cause not found; EQ fusion short of OP.7's 6.1 because band outputs are still stored.
+
+## 2026-11-30 · SW.5 · task/SW.5-patch-lanes (merged 2022c2ea)
+- Did: view-only edits (rename, colour, panel stretch, cable-tap move) no longer re-lower: the model reuses structure-only tables and untouched tracks' paths; markDeadEnds once per document. Lane tab falls back to All when its lane goes; setLaneParam refuses a lane past N; blocks / pins over a tab take the click; Spread column only on the module in use (Q?-SW.5-a); tabs + column work in group panels / free rack; Alt-pan keeps the lane page; a document change ends the morph.
+- Verified: -Affected default 25/25; release perf: S-drag 8.26 ms (budget 8.33), new 64-track rename check passes. Goldens re-recorded: lane-tabs-all, lane-mask-dots, lanes-cable (Spread column gone when not in use).
+- Perf / CPU-efficiency check (release, 64 tracks): rename + frame 54 → 10.1 ms (lowering 26 → 0); S-drag 9.10 → 8.26 ms (markDeadEnds 1.1 → 0.01 ms).
+- Notes: S-drag margin ~1% (may flake under load); the real fix is a band-by-band relayout in buildProjectPatch, not done.
