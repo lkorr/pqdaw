@@ -285,6 +285,7 @@ void stagesRow(const Case& c, jit::Compiler& jc) {
     jit::CompileOptions jo;
     jo.maxBlockFrames = 64;
     jo.maxVoiceGroups = pc.imageVoiceGroups(u);
+    std::printf("      paired voice ops %.1f %% (SW-B-08: a quick first image only above 50 %%)\n", 100.0 * jc.pairedOpShare(s, jo));
     for (const bool quick : {true, false}) {
       jo.quickFirst = quick;
       jit::CompileStats js;

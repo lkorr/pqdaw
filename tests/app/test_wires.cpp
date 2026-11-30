@@ -629,3 +629,39 @@ TEST_CASE("wires (TMM.10-fix2): the note source's outputs wired per voice and th
   MESSAGE("note-source wires, interpreter vs JIT: max |diff| = " << dj);
   CHECK(dj == 0.0);
 }
+
+// SW-B-06: a wire's amount is never its patch param's default, so moving it leaves its unit's patch as it was: a
+// structural edit on another track afterwards recompiles only that track's unit (it used to recompile the moved wire's
+// unit too: a new interpreted image, a crossfade and a JIT compile that missed the cache).
+TEST_CASE("wires (SW.3): an amount moved, then a structural edit on another track: only that track's unit recompiles") {
+  ThreeTracks f;
+  auto link = makeLink(f.store.current());
+  [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  link->play(0);
+  d.run(20);
+  auto e = ops::connectTravelWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
+  REQUIRE(e.ok());
+  REQUIRE(f.store.dispatch(e->command).ok());
+  link->flush();
+  REQUIRE(link->lastError().empty());
+  d.run(20);
+  const WireId w = drawnWires(*f.store.current()).at(0).id;
+  for (const double amount : {0.25, -0.4}) {
+    CAPTURE(amount);
+    const app::LinkStats s0 = link->stats();
+    REQUIRE(f.store.dispatch(ops::setWireAmount(*f.store.current(), w, amount)->command).ok());
+    link->flush();
+    CHECK(link->stats().compiles == s0.compiles);  // a param write
+    d.run(10);
+    // The Pad's polyphony: a structural edit of track 2 alone.
+    auto v = ops::setDeviceSetting(*f.store.current(), f.inst2, std::string(kGroupVoices), amount > 0 ? 4.0 : 6.0);
+    REQUIRE(v.ok());
+    REQUIRE(f.store.dispatch(v->command).ok());
+    link->flush();
+    CHECK(link->lastError().empty());
+    CHECK(link->stats().compiles == s0.compiles + 1);
+    CHECK(link->stats().unitCompiles == s0.unitCompiles + 1);  // the Pad's unit; not the LFO → Keys unit
+    d.run(10);
+  }
+}

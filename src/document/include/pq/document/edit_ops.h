@@ -1143,8 +1143,8 @@ EditResult resetAllLanes(const Project& p, DeviceId module);
 // setLaneSpread: value block `block`'s spread ends set to `lo` / `hi` (offsets from All, clamped to −1 … 1, swapped
 // when lo > hi) — 0 / 0 keeps the spread on at zero width (a drag back to the middle; clearLaneSpread removes it).
 // `shape` / `seed` (nullopt: as stored) set its shape and Random's seed (0 … kSpreadMaxSeed). One step: making the
-// spread (its first end stored) and a shape or seed change are Structural (one recompile: the lowering's constants),
-// moving an end is a Param write (no compile), as a knob drag on All. Refused for a block that is no value block or
+// spread (its first end stored) is Structural (one recompile); moving an end, and (SW-B-09) a shape or seed change
+// (its fractions are runtime params), are Param writes (no compile), as a knob drag on All. Refused for a block that is no value block or
 // lowers as a literal (as setLaneParam).
 struct LaneSpreadChange {
   std::optional<double> lo, hi;

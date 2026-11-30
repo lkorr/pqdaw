@@ -42,12 +42,6 @@ BackgroundCompiler::~BackgroundCompiler() {
     if (w.joinable()) w.join();
 }
 
-bool BackgroundCompiler::isRunning(const graph::Schedule* s) const noexcept {
-  for (const Running& r : running_)
-    if (r.schedule == s) return true;
-  return false;
-}
-
 void BackgroundCompiler::want(std::vector<BackgroundJob> jobs) {
   {
     std::lock_guard lock(mutex_);

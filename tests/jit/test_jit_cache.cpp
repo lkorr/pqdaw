@@ -276,6 +276,37 @@ TEST_CASE("jit cache: units that differ only in their clip slot share code and r
   // A constant an operand does read is still in the key (the next test: other constants miss).
 }
 
+// SW-B-07: a param's default and range are the host's (it fills the pattern and clamps from the requesting schedule);
+// the code only loads the pattern. Units that differ only there (a cable amount, a knob's default) share their code,
+// and each image starts from, and clamps to, its own schedule's values.
+TEST_CASE("jit cache: param defaults and ranges are not in the key: equal code is shared, each image keeps its own") {
+  const Compiled a = compileText("patch P { in x : audio\n param g = 0.5 [0..1]\n out y : audio\n y = tanh(x * 3) * g }");
+  const Compiled b = compileText("patch P { in x : audio\n param g = 0.25 [-2..2]\n out y : audio\n y = tanh(x * 3) * g }");
+  REQUIRE(a.sched.params.size() == 1);
+  REQUIRE(b.sched.params.size() == 1);
+  REQUIRE(a.sched.params[0].defaultValue != b.sched.params[0].defaultValue);
+  REQUIRE(a.sched.params[0].rangeMin != b.sched.params[0].rangeMin);
+  auto c = makeCompiler(jit::CacheConfig{});  // memory only
+  jit::CompileStats sa, sb;
+  const jit::CompileOptions o = optionsFor(a);
+  auto ia = c->compile(a.sched, o, &sa);
+  auto ib = c->compile(b.sched, o, &sb);
+  REQUIRE(ia.ok());
+  REQUIRE(ib.ok());
+  CHECK(sa.source == jit::CompileStats::Source::Compiled);
+  CHECK(sb.source == jit::CompileStats::Source::Memory);
+  CHECK(c->counters().compiles == 1);
+  // Each plays its own default (and range), bit for bit what the interpreter plays for its schedule.
+  checkAgainstInterpreter(a, *c);
+  checkAgainstInterpreter(b, *c);
+  const Setup sta(a, 0, 0), stb(b, 0, 0);
+  CHECK(bitDifferences(runInterp(sta, kFrames, kBlock).streams, runInterp(stb, kFrames, kBlock).streams) > 0);
+  // The kind still is in the key (a bool param's pattern is a lane mask).
+  const Compiled k = compileText("patch P { in x : audio\n param g = true\n out y : audio\n y = g ? tanh(x * 3) : x }");
+  REQUIRE(c->compile(k.sched, o).ok());
+  CHECK(c->counters().compiles == 2);
+}
+
 TEST_CASE("jit cache: whatever code generation reads is in the key: other constants, layouts and options miss") {
   TempDir dir("key");
   const char* text = "patch P { in x : audio\n param g = 0.5 [0..1]\n out y : audio\n y = tanh(x * %s) * g }";
@@ -688,6 +719,26 @@ TEST_CASE("jit: quickFirst compiles voice groups first, the final pair image lat
     jit::CompileStats gs;
     REQUIRE(a->compile(g.sched, gq, &gs).ok());
     CHECK_FALSE(gs.refine);
+    CHECK(a->pairedOpShare(fm.sched, optionsFor(fm)) > 0.5);
+    // SW-B-08: a small voice stage beside a big global one (a default instrument before a Reverb): the first image
+    // would cost what the final one does, so quickFirst compiles the final (paired) image directly.
+    std::string text = "patch M {\n in x : audio\n out v : audio voice mono\n out y : audio\n v = sine(phasor(voice.hz))\n"
+                       " a0 = tanh(x * 1.5)\n";
+    for (int i = 1; i <= 48; ++i)
+      text += " a" + std::to_string(i) + " = tanh(a" + std::to_string(i - 1) + " * 1." + std::to_string(i % 10) + " + z1(a" +
+              std::to_string(i - 1) + ") * 0.25)\n";
+    text += " y = a48\n}\n";
+    const Compiled m = compileText(text);
+    REQUIRE(voicesFor(m) > 0);
+    const double share = a->pairedOpShare(m.sched, optionsFor(m));
+    CHECK(share > 0.0);
+    CHECK(share <= 0.5);
+    jit::CompileOptions mq = optionsFor(m);
+    mq.quickFirst = true;
+    jit::CompileStats ms;
+    checkAgainstInterpreter(m, *a, &ms, mq);
+    CHECK_FALSE(ms.refine);
+    CHECK(ms.pairedStages > 0);
   }
   auto b = makeCompiler(cacheIn(dir.path));
   jit::CompileStats st;

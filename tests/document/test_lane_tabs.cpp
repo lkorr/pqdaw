@@ -600,9 +600,13 @@ TEST_CASE("FD.12 setLaneSpread / clearLaneSpread: the params, the classes, one u
   CHECK(d.dev(c.time).param("value__sp_lo")->value == -0.1);
   CHECK(d.dev(c.time).param("value__sp_hi")->value == 0.3);
   CHECK(ops::setLaneSpread(d.doc(), c.time, ends(-0.1, 0.3))->empty());
-  // The shape and the seed: Structural (the lowering's constants).
-  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_shape", 1.0}).has(kChangeStructural));
-  CHECK(d.classOf(SetDeviceParam{c.time, "value__sp_seed", 3.0}).has(kChangeStructural));
+  // The shape and the seed: param writes (SW-B-09: the fractions are the lowering's runtime params), stored or not.
+  for (const char* name : {"value__sp_shape", "value__sp_seed"}) {
+    CAPTURE(name);
+    const ChangeSet cs = d.classOf(SetDeviceParam{c.time, name, 1.0});
+    CHECK_FALSE(cs.has(kChangeStructural));
+    CHECK(cs.has(kChangeParam));
+  }
   spread(d, c.time, -0.1, 0.3, SpreadShape::Random, 4);
   CHECK(d.dev(c.time).param("value__sp_shape")->value == 1.0);
   CHECK(d.dev(c.time).param("value__sp_seed")->value == 4.0);
@@ -679,7 +683,7 @@ TEST_CASE("FD.12 setLaneSpread / clearLaneSpread: the params, the classes, one u
   CHECK_FALSE(d.store.dispatch(SetDeviceParam{d.atomIn(c.tap, "delay_fade"), "value__sp_lo", 0.1}).ok());
 }
 
-TEST_CASE("FD.12 lowering: no spread is the IR without; a spread is All + lerp(lo, hi, the fractions' pack), lo / hi position params; an end or All moves no IR, the shape does; packs shared; with an offset") {
+TEST_CASE("FD.12 lowering: no spread is the IR without; a spread is All + lerp(lo, hi, the fractions' pack), lo / hi position params; an end, All, the shape or the seed moves no IR; with an offset") {
   Chain c;
   Doc& d = c.d;
   const std::vector<uint64_t> plain = d.hashes();
@@ -720,11 +724,27 @@ TEST_CASE("FD.12 lowering: no spread is the IR without; a spread is All + lerp(l
   CHECK(d.hashes() == with);
   d.setAll(c.time, 0.8);
   CHECK(d.hashes() == with);
-  // The shape: other constants (a recompile); a second control spread alike shares the fractions' pack.
+  // The fractions: runtime params d<id>__value__sp_t<i> (values, no ref), Even's i / 7 here.
+  const LoweredProject fractions = d.lowered();
+  for (uint32_t i = 0; i < 8; ++i) {
+    const LoweredParam* t = paramOf(fractions.params, dev + "value__sp_t" + std::to_string(i));
+    REQUIRE(t != nullptr);
+    CHECK(t->name == "d" + std::to_string(c.time.value) + "__value__sp_t" + std::to_string(i));
+    CHECK(t->value == spreadFraction(SpreadShape::Even, 8, 0, i));
+    CHECK_FALSE(t->position);
+    CHECK_FALSE(t->ref.has_value());
+  }
+  // SW-B-09: the shape and the seed: the same IR too (their fractions are params the link writes).
   spread(d, c.time, -0.3, 0.1, SpreadShape::Scatter);
-  CHECK(d.hashes() != with);
+  CHECK(d.hashes() == with);
+  spread(d, c.time, -0.3, 0.1, SpreadShape::Random, 7);
+  CHECK(d.hashes() == with);
+  const LoweredProject random = d.lowered();
+  for (uint32_t i = 0; i < 8; ++i)
+    CHECK(paramOf(random.params, dev + "value__sp_t" + std::to_string(i))->value == spreadFraction(SpreadShape::Random, 8, 7, i));
+  // A second control spread: its own fractions' pack (whatever the shape).
   spread(d, c.sync, 0.0, 0.2, SpreadShape::Scatter);
-  CHECK(packsOf(d.lowered(), 8) == packs0 + 1);
+  CHECK(packsOf(d.lowered(), 8) == packs0 + 2);
   CHECK(atomsOf(d.lowered(), "lerp") == lerps0 + 2);
   spread(d, c.sync, 0.0, 0.2, SpreadShape::Even);
   CHECK(packsOf(d.lowered(), 8) == packs0 + 2);

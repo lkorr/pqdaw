@@ -173,6 +173,9 @@ TEST_CASE("devices: commands keep the chain rule and classify their changes") {
     ChangeSet cs2;
     r = apply1(*r, SetDeviceSetting{g, std::string(kGroupGlide), 0.25}, cs2);
     REQUIRE(r.ok());
+    // SW-B-15: legato and glide are stored only (IG.4): Meta, no lowering.
+    CHECK_FALSE(cs2.structural());
+    CHECK(cs2.has(kChangeMeta));
     const Device& d = *findDevice(**r, g).device;
     REQUIRE(d.settings.size() == 2);
     CHECK(d.settings[0].name < d.settings[1].name);

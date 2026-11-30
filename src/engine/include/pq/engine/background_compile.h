@@ -108,7 +108,6 @@ private:
     bool wanted = true;  // no want() since the job started left its schedule out
   };
   void run();
-  bool isRunning(const graph::Schedule* s) const noexcept;
 
   BackgroundCompilerConfig cfg_;
   mutable std::mutex mutex_;

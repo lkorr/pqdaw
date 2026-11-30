@@ -1390,7 +1390,13 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool structural = reset || c.structural();
   current_ = next;
   const doc::Project& p = *current_;
-  if (plugins_ && (reset || structural)) {  // VP.4: instances for new plugin devices before the compile names them
+  // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
+  const bool pluginMeta = !structural && c.has(doc::kChangeMeta) &&
+                          std::any_of(c.devices.begin(), c.devices.end(), [&](doc::DeviceId id) {
+                            const doc::Device* d = doc::findDevice(p, id).device;
+                            return d != nullptr && doc::isPluginDevice(*d);
+                          });
+  if (plugins_ && (reset || structural || pluginMeta)) {  // VP.4: instances for new plugin devices before the compile names them
     if (reset) plugins_->reset();
     plugins_->setProjectDir(pluginDir());
     plugins_->setFallbackDir(ctx_ != nullptr ? ctx_->pluginStateFallbackDir() : std::string());  // VP.4b
@@ -1483,11 +1489,14 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   // is lowered only while it is stored (lower.h).
   // T4.1: device params only (a device knob drag): write just those; nothing else depends on them. T4.7: a wire's
   // amount (a badge drag) the same way.
+  // SW-B-09: a spread's shape or seed moves its fractions (lower.h "Lane tabs"): the full param pass writes them.
+  static const uint32_t kShape = doc::deviceParamHash(doc::laneSpreadParamName(doc::kValueParam, doc::LaneSpreadPart::Shape));
+  static const uint32_t kSeed = doc::deviceParamHash(doc::laneSpreadParamName(doc::kValueParam, doc::LaneSpreadPart::Seed));
   const bool deviceParamsOnly =
       !reset && !structural && c.paramOnly() && !c.params.empty() &&
       std::all_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) {
-        return r.kind == doc::ParamKind::DeviceParam || r.kind == doc::ParamKind::WireAmount ||
-               r.kind == doc::ParamKind::MetaParam;     // TMM.3
+        if (r.kind == doc::ParamKind::DeviceParam) return r.target != kShape && r.target != kSeed;
+        return r.kind == doc::ParamKind::WireAmount || r.kind == doc::ParamKind::MetaParam;  // TMM.3
       });
   if (deviceParamsOnly) {
     applyDeviceParams(p, c.params);

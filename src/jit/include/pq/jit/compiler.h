@@ -76,6 +76,8 @@ struct CompileOptions {
   // (roughly half the compile of a big voice stage) and not stored on disk, and CompileStats::refine says so: compiling
   // again without quickFirst gives the final image, bit-identical in output (so an Instant swap replaces the first).
   // A cache hit, or options without pairs to add, give the final image at once (refine = false). Not in the key.
+  // SW-B-08: so does a unit whose paired voice stages hold at most half of its ops (pairedOpShare ≤ ½: a small
+  // instrument before a big global effect), where the first image would cost about as much as the final one.
   bool quickFirst = false;
 };
 
@@ -137,6 +139,10 @@ public:
   Result<std::unique_ptr<engine::ProgramImage>> compile(const graph::Schedule& schedule, const CompileOptions& options = {},
                                                         CompileStats* stats = nullptr);
 
+  // SW-B-08: the share of the schedule's ops in the voice stages the voice code of `options` would pair (0 … 1; 0 when
+  // nothing pairs), what CompileOptions::quickFirst weighs. Not RT-safe (builds a host layout).
+  double pairedOpShare(const graph::Schedule& schedule, const CompileOptions& options) const;
+
   // The CPU the machine code is for: the host's name and features (e.g. "rocketlake", "+avx2,+fma,…"), or
   // kBaselineCpu and no extra features with Target::Baseline.
   const std::string& hostCpu() const noexcept;
@@ -157,7 +163,6 @@ private:
   // false keeps a compiled image off the disk cache.
   Result<std::unique_ptr<engine::ProgramImage>> compileImpl(const graph::Schedule& schedule, const CompileOptions& options,
                                                             CompileStats* stats, bool cacheOnly, bool store);
-  bool pairsPlanned(const graph::Schedule& schedule, const CompileOptions& options) const;
   std::shared_ptr<Session> session_;
 };
 

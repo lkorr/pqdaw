@@ -2538,14 +2538,6 @@ struct Build {
   PortRef sourceX = kPending;
   PortRef c0() { return ir.konst(0.0, kC0); }
   PortRef c1() { return ir.konst(1.0, kC1); }
-  // FD.12 (lower.h "Lane tabs"): the packs of a spread's fractions made in this patch (shared by every control with the
-  // same shape, seed and N: the literal pool is per track).
-  struct SpreadPack {
-    SpreadShape shape;
-    uint32_t seed, lanes;
-    PortRef pack;
-  };
-  std::vector<SpreadPack> spreadPacks;
   PortRef time() { return ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime); }
   const Track* track = nullptr;  // the track whose patch this is; null: none
   std::vector<LoweredProject::MetaResource>* resources = nullptr;  // TX.spectrum: the analysis taps' slots
@@ -2646,10 +2638,10 @@ void maskDevice(Build& b, uint32_t k) {
 // FD.11 / FD.12 (lower.h "Lane tabs"): `all` — a value block's knob position (param rate, 0 … 1) — as N lanes:
 //     clip(all + lerp(lo, hi, pack(t 0, …, t N − 1)) + pack(offset 0, …, offset N − 1), 0, 1)
 // the spread's term only with a spread (lo / hi its root params d<id>__value__sp_lo / _hi, declared −1 … 1; t i the
-// Spread module's fractions as constants, one pack per shape, seed and N shared by every control of the patch), the
-// offsets' only with an offset (a lane with one its own root param d<id>__value__l<i>, declared −1 … 1, any other 0).
-// All broadcasts over the packs; the lerp, the adds and the clip run once per block on N lanes. Nodes from the literal
-// pool (stateless).
+// Spread module's fractions, root params d<id>__value__sp_t<i> declared 0 … 1, SW-B-09), the offsets' only with an
+// offset (a lane with one its own root param d<id>__value__l<i>, declared −1 … 1, any other 0). All broadcasts over the
+// packs; the lerp, the adds and the clip run once per block on N lanes. Nodes from the literal pool (stateless), but
+// the t i and their pack (the device id's own slots).
 PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   graph::Patch& p = b.ir.patch();
   graph::ParamDecl decl;
@@ -2660,19 +2652,18 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   const std::string prefix = "d" + std::to_string(device.value) + "__";
   PortRef sum = all;
   if (t.spread.on) {  // FD.12: the spread — lo + (hi − lo) · t i
-    const uint32_t seed = t.spread.shape == SpreadShape::Random ? t.spread.seed : 0u;  // (only Random reads it)
-    PortRef frac{graph::kNone, 0};
-    for (const Build::SpreadPack& sp : b.spreadPacks)
-      if (sp.shape == t.spread.shape && sp.seed == seed && sp.lanes == t.lanes) frac = sp.pack;
-    if (frac.node == graph::kNone) {
-      const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
-      for (uint32_t lane = 0; lane < t.lanes; ++lane) {
-        const float f = spreadFraction(t.spread.shape, t.lanes, seed, lane);
-        p.connect(f == 0.0f ? b.c0() : f == 1.0f ? b.c1() : b.ir.literal(static_cast<double>(f)), PortRef{pack, static_cast<uint16_t>(lane)});
-      }
-      frac = PortRef{pack, 0};
-      b.spreadPacks.push_back(Build::SpreadPack{t.spread.shape, seed, t.lanes, frac});
-    }
+    // SW-B-09: the t i are root params d<id>__value__sp_t<i> (declared 0 … 1; addParams writes spreadFraction), so a
+    // shape or seed change is a param write. Their node ids: the device id's TuningNode slots (lane) and its SendInput
+    // slot 0 (the pack): a device id is never a tuning's or a track's (one IdSource), so the literal pool is not spent.
+    graph::ParamDecl fd;
+    fd.defaultValue = graph::Constant::real(0.0);
+    fd.hasRange = true;
+    fd.rangeMin = graph::Constant::real(0.0);
+    fd.rangeMax = graph::Constant::real(1.0);
+    const PortRef frac = b.ir.atom("pack", {}, nodeIdFor(NodeRole::SendInput, device.value, 0), static_cast<uint16_t>(t.lanes));
+    for (uint32_t lane = 0; lane < t.lanes; ++lane)
+      p.connect(b.ir.paramDecl(prefix + laneSpreadFractionName(kValueParam, lane), fd, nodeIdFor(NodeRole::TuningNode, device.value, lane)),
+                PortRef{frac.node, static_cast<uint16_t>(lane)});
     const PortRef lo = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), decl);
     const PortRef hi = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), decl);
     const NodeIndex lerp = b.ir.pooled("lerp", 0);
@@ -3437,7 +3428,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
         PortRef term;
         if (w.wire->travels()) {
           const std::string id = std::to_string(w.wire->id.value);
-          const PortRef amt = ir.param("w" + id, w.wire->amount, -1.0, 1.0, wid(w, kWAmount));
+          // SW-B-06: a fixed default (the amount arrives as its runtime param, addParams), so a moved amount leaves the
+          // patch, its unit hash and its JIT key as they were: a later structural edit elsewhere does not recompile it.
+          const PortRef amt = ir.param("w" + id, 0.0, -1.0, 1.0, wid(w, kWAmount));
           term = ir.atom("mul", {amt, arriving(w)}, wid(w, kWTerm));
         } else {
           term = arriving(w);  // an Add wire into a curved control: its signal is the position it adds
@@ -3526,9 +3519,10 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     if (std::any_of(sites.begin(), sites.end(), [&](const Site& s) { return s.dev == k && s.name == kValueParam; })) continue;  // driven
     const auto pp = realParamPin(*d.callee, kValueParam);
     if (!pp) continue;
+    // SW-B-06: its default is the range's low end, not the knob's value (that arrives as the runtime param: a knob move
+    // leaves the patch as it was). The range is the curve's: an edit of it is structural (apply.cpp SetParamCurve).
     const dsp::Curve* c = d.device->curve(kValueParam);
-    const double v = static_cast<float>(paramValue(*d.device, kValueParam, d.callee->paramDecl(pp->node)));
-    PortRef root = ir.param("d" + std::to_string(d.device->id.value) + "__" + std::string(kValueParam), v, c->min, c->max,
+    PortRef root = ir.param("d" + std::to_string(d.device->id.value) + "__" + std::string(kValueParam), c->min, c->min, c->max,
                             nodeIdFor(NodeRole::Device, d.device->id.value, kDRanged));
     ir.patch().connect(root, PortRef{b.calls[k], pp->pin});
   }
@@ -4062,6 +4056,13 @@ void addParams(const Plan& pl, uint32_t index, const AudibilityMap& aud, std::ve
         if (tabs.spread.on) {
           offsetParam(laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), tabs.spread.lo);
           offsetParam(laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), tabs.spread.hi);
+          // SW-B-09: its fractions t i (values, not positions; the shape and seed edits that move them write them).
+          const uint32_t seed = tabs.spread.shape == SpreadShape::Random ? tabs.spread.seed : 0u;  // (only Random reads it)
+          for (uint32_t lane = 0; lane < tabs.lanes; ++lane) {
+            const std::string ln = laneSpreadFractionName(kValueParam, lane);
+            out.push_back(LoweredParam{"dev" + dev + ":" + ln, index, "d" + dev + "__" + ln,
+                                       spreadFraction(tabs.spread.shape, tabs.lanes, seed, lane), std::nullopt});
+          }
         }
       }
     }
