@@ -1843,3 +1843,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: views default tier 1127/1130, the 3 fixed and passing on re-run; pq_tests_ui 1/1; pqdaw_idle_shell pass; release perf suite: SW-A-20's 3 checks still over budget.
 - Perf / CPU-efficiency check (release): idle with audio 300 frames / 3 s → 0; clip edit + frame at 256 tracks 51 ms → ~40 µs; 2048-clip select 1.06 → 0.36 ms.
 - Notes: SW-A-17 not reproducible (dropped); SW-A-20 needs a band-by-band relayout in buildProjectPatch (open); SW-A-35 startup crash/hang reproduced 3 of 15 launches → SW.8.
+
+## 2026-11-30 · SW.8 · task/SW.8-startup-crash (merged 720bd79e)
+- Did: startup crash root cause: SDL_CreateWindow(SDL_WINDOW_VULKAN) on the main thread loaded the Vulkan loader while the startup worker ran vkCreateInstance, so the implicit layers ran on two threads at once; RivaTuner's RTSSVkLayer64 crashed there. The window no longer has SDL_WINDOW_VULKAN; the surface comes from vkCreateWin32SurfaceKHR; one Window::instanceExtensions(). Startup stays parallel.
+- Verified: before 1/40 quiet, 8/22 under a debug loop crashed; after 0/40 quiet, 0/40 with 14 CPU burners, 0/40 audio fixture; pqdaw_startup_repeat (slow, 40 starts) 40/40; pqdaw_idle_shell ×20; -Affected 50/50.
+- Perf / CPU-efficiency check: SDL no longer loads and enumerates the Vulkan loader a second time; startup parallelism kept.
+- Notes: WER writes no dump (an in-process unhandled-exception filter, probably LLVM's; unconfirmed).
