@@ -14,6 +14,11 @@
 // the size). Draws four quadrants (pq_test_plugin_pattern_rgb),
 // logs mouse / key messages with client coordinates, opens a popup window (a real top-level WS_POPUP owned by the
 // editor's root window) at the pointer on right-click; a click in the popup is logged and closes it.
+// VP.6b: initialisation (VST3 initialize, CLAP init) fails unless the thread is an OLE STA (as Serum 2 needs it);
+// making the editor (VST3 createView, CLAP gui.create) uses 3 MB of stack (as Lucid's does); editor windows made are
+// counted (pq_test_plugin_editors_created); pq_test_plugin_set_editor_draw(2) makes the editor draw nothing (as
+// OpenGL editors in a hidden host), (3) one flat colour repainted every 30 ms (a meter with no signal), (4) its pattern
+// with an OpenGL surface (a child window with a pixel format) over the bottom half, (0) its pattern (the default).
 // pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.4b: its lifecycle log
 // (pq_test_fx_lifecycle: create / activate / deactivate / destroy / the first process call after each activation, with
 // the calling thread, the rate and the offline mode) and (VST3) param 3 "Tail": frames = round(v · 48000), reported as
@@ -59,6 +64,7 @@ typedef uint32_t (*PqTestLogFn)(PqTestLogEntry* out, uint32_t max);
 typedef uint64_t (*PqTestCounterFn)();
 typedef void* (*PqTestHwndFn)();
 typedef uint32_t (*PqTestPatternFn)(int32_t x, int32_t y, int32_t w, int32_t h);  // 0xRRGGBB
+typedef void (*PqTestSetModeFn)(uint32_t mode);
 }
 
 // VP.4b: pq_test_fx's lifecycle log ("pq_test_fx_lifecycle", same drain contract as the log above; 1024 entries).
@@ -81,4 +87,5 @@ typedef uint32_t (*PqTestFxLifeFn)(PqTestFxLife* out, uint32_t max);
 }
 // Export names: "pq_test_plugin_log", "pq_test_plugin_log_dropped", "pq_test_plugin_counter" (note-ons of the most
 // recently created instance's state), "pq_test_plugin_editor_hwnd", "pq_test_plugin_popup_hwnd",
+// "pq_test_plugin_editors_created" (PqTestCounterFn),
 // "pq_test_plugin_pattern_rgb".

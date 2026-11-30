@@ -4,7 +4,11 @@
 
 #include <doctest/doctest.h>
 
+#include <windows.h>
+#include <objbase.h>
+
 #include <cmath>
+#include <thread>
 #include <vector>
 
 #include "plugin_test_util.h"
@@ -93,7 +97,6 @@ TEST_CASE("plugins: describe the test synth and fx in both formats") {
     CHECK(s.mainOut == 2);
     CHECK(s.noteIn == 1);
     CHECK(s.hasEditor);
-    CHECK(s.editorResizable);
     CHECK(s.noteExpressionTuning);
     CHECK(s.latency == 0);
     CHECK(s.tail == 0);
@@ -118,6 +121,68 @@ TEST_CASE("plugins: describe the test synth and fx in both formats") {
     // VP.4: the VST3 fx also has a Latency param (2) for the PDC tests; VP.4b a Tail param (3) for the idle tests.
     REQUIRE(x.params.size() == (f == PluginFormat::Vst3 ? 3u : 1u));
     CHECK(x.params[0].id == 1);
+  }
+}
+
+// VP.6b: Serum 2, Lucid and LHI st1b crashed loading in a process whose thread had no OLE (the test exe; any thread
+// without SDL's OleInitialize). The host enters an OLE STA before plugin code runs on a thread; the test synth refuses
+// to initialise without one. A thread already in the MTA gets a clear refusal instead of a plugin crash.
+TEST_CASE("plugins: loading on a thread without OLE enters an STA; an MTA thread is refused") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    const std::string fmt = fmtName(f);
+    CAPTURE(fmt);
+    bool described = false, created = false, sta = false;
+    std::string error;
+    std::thread([&] {
+      const PluginDescriptor d = pqt::describeOne(pqt::synthPath(f));
+      described = !d.uid.empty();
+      if (!described) return;
+      auto r = PluginInstance::create(d);
+      created = r.ok();
+      if (!r) error = r.error().message;
+      APTTYPE t{};
+      APTTYPEQUALIFIER q{};
+      sta = SUCCEEDED(CoGetApartmentType(&t, &q)) && (t == APTTYPE_STA || t == APTTYPE_MAINSTA);
+    }).join();
+    CHECK(described);
+    CHECK_MESSAGE(created, error);
+    CHECK(sta);
+
+    const PluginDescriptor d = pqt::describeOne(pqt::synthPath(f));
+    REQUIRE(!d.uid.empty());
+    bool mta = false;
+    std::thread([&] {
+      mta = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+      auto r = PluginInstance::create(d);  // nothing of the plugin's code runs on an MTA thread
+      created = r.ok();
+      error = r ? std::string() : r.error().message;
+      if (mta) CoUninitialize();
+    }).join();
+    REQUIRE(mta);
+    CHECK_FALSE(created);
+    CHECK(error.find("single-threaded apartment") != std::string::npos);
+  }
+}
+
+// VP.6b: LHI st1b / st4b crashed in the scanner: it opened an editor and destroyed it with no message pumped in
+// between (their GUI finishes initialising in a posted message). Describing now never opens one. Lucid's createView
+// overflowed the default 1 MB main-thread stack: plugin hosts link with an 8 MB reservation (the test synth's editor
+// takes 3 MB of stack, so describing it here — createView for hasEditor — and every editor test depend on it).
+TEST_CASE("plugins: describing opens no editor window; plugin hosts reserve 8 MB of stack") {
+  ULONG_PTR lo = 0, hi = 0;
+  GetCurrentThreadStackLimits(&lo, &hi);
+  CHECK(hi - lo >= (ULONG_PTR(8) << 20));
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    const std::string fmt = fmtName(f);
+    CAPTURE(fmt);
+    auto keep = make(pqt::synthPath(f));  // the file stays loaded: its counter is readable across the describe
+    auto created = pqt::pluginFn<PqTestCounterFn>(pqt::synthPath(f), "pq_test_plugin_editors_created");
+    REQUIRE(created != nullptr);
+    const uint64_t before = created();
+    const PluginDescriptor d = pqt::describeOne(pqt::synthPath(f));
+    CHECK(d.hasEditor);
+    CHECK(keep->hasEditor());
+    CHECK(created() == before);
   }
 }
 

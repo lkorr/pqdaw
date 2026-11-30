@@ -2816,3 +2816,31 @@ Per display (how it was drawn → what was wrong → what changed):
   `midi-prefs` re-recorded. Check with ODDSound's MTS-ESP installed and an MTS-ESP client (e.g. Surge XT, Vital).
 - A plugin's Pitch out menu has "MTS-ESP"; its frame's error line names "MTS-ESP master is off", "may follow the
   default tuning" (another track's tuning on its own channel) and notes off the table.
+
+## 2026-11-29 · VP.6b · Real plugins: loading, black node editors, live check
+- **Crashes fixed (host bugs):** plugins now load on an OLE single-threaded apartment the host sets up (Serum 2, Lucid,
+  LHI st1b crashed without it outside the app's UI thread); the app reserves 8 MB of stack per thread (Lucid's editor
+  overflowed the 1 MB default — in the app that was a crash on opening or even listing its editor); the scanner no
+  longer opens editors (LHI st1b / st4b crashed in the scan and never appeared in the + menu).
+- **Black node editors:** these draw with OpenGL, which never reaches a hidden window (measured: layered, DWM-cloaked
+  or plain under other windows, Windows.Graphics.Capture and PrintWindow alike). The node now shows "Opening editor…"
+  until the editor has drawn; if it draws nothing within 3 s, or has an OpenGL child window, it opens in a **Window**,
+  the plugin gets "Always in a Window" and the status line says why. Untick the flag in the Editor menu to retry.
+- Checked in my own pqdaw.exe (project with the plugins, In Node, real input through the app's event queue): Serum 2
+  (node, click on the FX tab switches page, dragging Env 1 Attack changes it and marks the project edited), Lucid
+  (node; trial dialog), Zebra3, MiniMeters Oscilloscope, kHs Gain / Phaser (node); ST1b, MCompressor, Pigments, Squash
+  → their Window with the status message. Not checked by me in the app: sound (no audio device in my runs), real
+  right-click menus, real-mouse knob drags with press-follow.
+- Every installed plugin in the test process (described, inserted, a note for instruments, node, click, drag,
+  right-click, zoom 1.5, Window):
+
+| Plugin(s) | Node | Notes |
+|---|---|---|
+| Serum 2, Lucid, Zebra3, Rift, bloom, Current, Carve EQ, Phase Plant, Kontakt, BBC SO, UVI Workstation, XYZPan, iZotope Trash 2, Bertom Denoiser, MiniMetersServer, all 18 kHs effects | draws | input reaches it; kHs popups placed at the node; scale follows zoom (≤ 1.5) except Zebra3, Kontakt, Trash 2, MiniMeters (stay 1.0) |
+| MiniMeters (all 9 views, VST3 + CLAP) | draws | black with no signal (a meter); CLAP Audio-Server hangs when its editor is reopened as a Window in the same process (not investigated: plugin-side, VST3 fine) |
+| all 37 MeldaProduction, Addictive Drums 2, Squash, Poly Flanger, Swarm Reverb, LHI st1b / st4b (VST3 + CLAP), Pigments | → Window | OpenGL child (pixel format) in every one; their Window opens at the editor size |
+| Blackhole Immersive, dearVR MICRO | — | broken installs: the bundles' x86_64-win folders are empty |
+| PQ Meter Server | — | no editor |
+
+  Note peaks (key 60, 1 s, direct process): Serum 2 0.28, Pigments 0.21, Current 0.19; Zebra3 / Phase Plant / Kontakt /
+  BBC / UVI / AD2 silent (init patches / no library loaded — not a host signal).

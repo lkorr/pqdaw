@@ -1004,10 +1004,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.11; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.11; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
-  process per file, a cache). VP.4 adds `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
+  process per file, a cache). VP.6b, what real plugins need of the host: plugin code runs only on a thread that is an
+  OLE single-threaded apartment — the first module load / instance on a thread runs OleInitialize there (`detail::
+  enterPluginApartment`, thread-local; an MTA thread is refused with an error; Serum 2 / LHI / Lucid dereference null
+  in their initialisation without it: the test executables and any thread SDL did not initialise); every executable
+  linking `pq_plugins` reserves 8 MB of stack per thread (`/STACK`, an INTERFACE link option: Lucid's createView
+  overflows 2 MB); describing a plugin never opens its editor (st1b / st4b crash when an editor is destroyed before a
+  posted message finished creating it; VST3 `hasEditor` creates its view once and caches the answer). VP.4 adds
+  `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
   plugin) behind one `engine::PluginSlot`, its ProcessFn translating the op's call — the bus buffers as they are (planar,
   in place), the changed params as Param events at offset 0, the block's note events through its PitchOut ("Pitch out"
   below), the transport. `activate(…, offline)`: VST3 kOffline / CLAP render
@@ -1126,6 +1133,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   `PluginPool::setBeforeShutdown` closes an editor and destroys its windows before its instance goes (device / track
   deleted, project closed); an undo reopens it. Per plugin "Always in a Window" (`PluginDescriptor::windowEditor` in
   the scan cache, kept across rescans; `plugins::setWindowEditor`): Node opens a Window (Q?-VP.6-c).
+  VP.6b, **editors that draw nothing in a node**: OpenGL editors (a child window with a pixel format: MeldaProduction,
+  Addictive Drums 2, Squash, Poly Flanger, Swarm Reverb, LHI st1b / st4b, Pigments' main area) send nothing to a
+  hidden host — measured black in a layered host, a DWM-cloaked plain window on the screen and a plain window under
+  the others (and PrintWindow) — so the host probes: until a node editor has shown a frame that is not one flat colour
+  (24 × 24 samples within 2), or kLiveFrames (4) frames arrived (a flat picture redrawn: a meter with no signal), its
+  frames are taken on the CPU path, looked at and not shown (the face says "Opening editor…"). `probeSeconds` (3 s) of
+  capture while shown without that, or a descendant window with a pixel format within those 3 s (checked every 0.1 s:
+  Pigments draws its frame with GDI and the rest with OpenGL) → the editor opens in a Window, the plugin's "Always in a
+  Window" flag is set and the status line says so. Afterwards the GPU path as before (an editor that draws costs one
+  CPU readback at open).
 - **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
   Q?-VP-i, Q?-VP.11-a): pqdaw is the session's MTS-ESP master. **Tables**: 16 × 128 Hz (0 = the default table,
   MTS_SetNoteTunings; k = MIDI channel k's multi-channel table). The link builds an `engine::MtsTableImage` while the

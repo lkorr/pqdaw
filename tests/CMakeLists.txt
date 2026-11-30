@@ -419,7 +419,7 @@ pq_add_test(pq_tests_plugins
   SOURCES plugins/test_scan.cpp plugins/test_instance.cpp
     plugins/test_plugin_graph.cpp  # VP.4: the plugin op in both backends, HostedPlugin
     plugins/test_pitch_out.cpp  # VP.5: the pitch-out translator (MPE / Tuning / Raw, points, stealing, RtScope; VP.11 MtsEsp)
-  DEPS pq_plugins pq_jit pq_graph nlohmann_json::nlohmann_json user32)
+  DEPS pq_plugins pq_jit pq_graph nlohmann_json::nlohmann_json user32 ole32)
 add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)

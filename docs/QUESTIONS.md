@@ -3784,3 +3784,14 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   - Off-table: a note more than 0.5 ¢ from its key's table Hz counts (it plays the table's pitch).
   - Tables are computed in the engine's block hook: a publish wakes the engine (Engine::wake) and its next block
     writes them; with no stream at all (no device and no null device running) nothing is pushed.
+
+## Q?-VP.6b-a · 2026-11-29 · VP.6b · OpenGL editors cannot be shown in a node
+- Context: Q339 asked why Squash / Poly Flanger draw black. Evidence (live check): every editor that stays black has a
+  child window with a pixel format (WGL) — all MeldaProduction, Addictive Drums 2, Squash, Poly Flanger, Swarm Reverb,
+  LHI st1b / st4b; Pigments draws its frame with GDI and the rest black. Tried hosts: layered alpha 0 off screen, a
+  DWM-cloaked plain popup on screen, a plain popup on screen under the other windows; capture by WGC and
+  PrintWindow(PW_RENDERFULLCONTENT) of a visible Window: all black for them, fine for GDI / D3D editors.
+- Options: (a) Window fallback, automatic (probe + OpenGL-child check, the plugin's window flag); (b) show such an
+  editor in an on-screen window placed exactly over the node (not a capture: no zoom / overlap with canvas content);
+  (c) hook the plugin's SwapBuffers to read its back buffer (invasive, per-driver).
+- Choice: (a). The cloaked placement helped no installed plugin, so it is not kept. (b) is a possible later task.

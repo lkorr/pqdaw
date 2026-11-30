@@ -1,9 +1,13 @@
 #include "pq/plugins/instance.h"
 
+#include <windows.h>
+#include <ole2.h>
+
 #include <cstdio>
 
 #include "clap_instance.h"
 #include "vst3_instance.h"
+#include "win_util.h"
 
 namespace pq::plugins {
 
@@ -14,6 +18,33 @@ thread_local uint32_t tAudioDepth = 0;  // AudioThreadScope nesting (constant-in
 AudioThreadScope::AudioThreadScope() noexcept { ++tAudioDepth; }
 AudioThreadScope::~AudioThreadScope() noexcept { --tAudioDepth; }
 bool onAudioThread() noexcept { return tAudioDepth != 0; }
+
+namespace detail {
+
+namespace {
+// The calling thread's OLE state for plugins (enterPluginApartment): set on the first call, OleUninitialize at the
+// thread's end when this initialised it.
+struct ThreadApartment {
+  HRESULT hr = E_PENDING;
+  ThreadApartment() : hr(OleInitialize(nullptr)) {}
+  ~ThreadApartment() {
+    if (SUCCEEDED(hr)) OleUninitialize();
+  }
+  ThreadApartment(const ThreadApartment&) = delete;
+  ThreadApartment& operator=(const ThreadApartment&) = delete;
+};
+}  // namespace
+
+Status enterPluginApartment() {
+  thread_local ThreadApartment apartment;  // lint-static-ok: main thread only, per thread by design
+  if (SUCCEEDED(apartment.hr)) return Ok{};
+  char msg[160];
+  std::snprintf(msg, sizeof msg, "plugins need an OLE single-threaded apartment on the loading thread (OleInitialize: 0x%08lx)",
+                static_cast<unsigned long>(apartment.hr));
+  return Error{ErrorCode::Unsupported, msg};
+}
+
+}  // namespace detail
 
 void HostRequests::wake() noexcept {
   if (waker_ && !onAudioThread()) waker_(wakerUser_);

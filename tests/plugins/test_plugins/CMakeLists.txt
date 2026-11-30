@@ -17,7 +17,7 @@ endfunction()
 # OBJECT: its exported functions go into each DLL whole.
 add_library(pq_test_synth_core OBJECT synth_core.cpp)
 pq_target_defaults(pq_test_synth_core)
-target_link_libraries(pq_test_synth_core PUBLIC user32 gdi32)
+target_link_libraries(pq_test_synth_core PUBLIC user32 gdi32 ole32)
 
 # pq_test_synth.vst3 as a bundle (Contents/x86_64-win/), the rest as single files.
 pq_test_plugin(pq_test_synth_vst3 SUFFIX .vst3 OUTPUT_NAME pq_test_synth

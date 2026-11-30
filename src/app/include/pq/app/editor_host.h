@@ -73,6 +73,13 @@ public:
     std::function<bool(const std::string& key)> windowOnly;
     std::function<void(const std::string& key, bool on)> setWindowOnly;
     const uint8_t* adapterLuid = nullptr;  // the renderer's adapter (8 bytes; null: the default adapter)
+    // VP.6b: a node editor must show it draws within `probeSeconds` of capture (while shown): a frame that is not one
+    // flat colour, or kLiveFrames frames arriving (an editor redrawing a flat picture: a meter with no signal); and
+    // within that time no child window of it may have a pixel format (OpenGL: nothing drawn with it reaches a hidden
+    // host). Else it opens in a Window, the plugin's "always in a window" flag is set (setWindowOnly) and `status`
+    // gets a short message.
+    double probeSeconds = 3.0;
+    std::function<void(const std::string& message)> status;
     bool pressFollow = true;  // tests: off (no window under the user's cursor)
     bool printWindow = false; // capture by PrintWindow instead of WGC (the fallback; tests)
     bool gpuPath = true;      // false: the CPU readback path even with interop (tests, measurements)
@@ -113,12 +120,18 @@ public:
   void* hostWindow(doc::DeviceId d) const;  // Node: the hidden host; Window: the owned window; null: none
   bool capturing(doc::DeviceId d) const;    // a capture session runs
   float editorScale(doc::DeviceId d) const;  // the scale the editor draws at (physical px per world unit)
+  // VP.6b: whether the node editor showed that it draws (the probe passed).
+  bool drawn(doc::DeviceId d) const;
+  static constexpr uint64_t kLiveFrames = 4;
   static uint32_t liveWindows() noexcept;    // host / editor windows that exist (every EditorHost)
   struct Stats {
     uint64_t framesTaken = 0;     // frames copied for a picture
     uint64_t gpuFrames = 0;       // ... on the GPU (shared texture)
     uint64_t cpuBytes = 0;        // ... bytes uploaded on the CPU path
     uint64_t popupsMoved = 0;
+    uint64_t probeFrames = 0;     // VP.6b: frames looked at on the CPU while probing
+    uint64_t probesFailed = 0;    // node editors sent to a Window
+    uint64_t openGlFound = 0;     // ... of them because of an OpenGL child
     double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
   };
   const Stats& stats() const noexcept { return stats_; }
@@ -131,6 +144,7 @@ private:
   plugins::PluginInstance* instanceOf(doc::DeviceId d) const;
   std::string keyOf(doc::DeviceId d) const;  // the plugin's descriptor key ("" not a plugin device)
   void open(uint32_t device, Entry& e, doc::PluginEditorMode m);
+  void probeFailed(uint32_t device, Entry& e, bool openGl);
   void close(uint32_t device, Entry& e);
   void applyModes();
   void notifyLayout();
