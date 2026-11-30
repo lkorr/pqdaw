@@ -190,6 +190,34 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
     rack.enabled = !instrumentRack || instruments;
     items.push_back(std::move(rack));
   }
+  // VP.4 (pq/document/plugin_devices.h): the scanned plugins (instruments replace the instrument heading the path), on a
+  // track's path only (not in a rack chain yet: VP.7).
+  if (const std::vector<doc::PluginRef> plugins = view.ctx_.pluginCatalog(); !plugins.empty()) {
+    items.push_back(ui::MenuItem::sep());
+    ui::MenuItem head = ui::MenuItem::item("Plugins");
+    head.enabled = false;
+    items.push_back(std::move(head));
+    for (const doc::PluginRef& r : plugins) {
+      const bool inst = r.noteIn > 0 && r.mainIn == 0;
+      const std::string label = "   " + r.name + (r.format == "clap" ? "  (CLAP)" : "  (VST3)");
+      ui::MenuItem it = ui::MenuItem::item(label, [v, trackId, index, r, inst] {
+        doc::DocumentStore& st = v->ctx_.store();
+        auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), trackId, r, inst, index);
+        if (!e) {
+          v->ctx_.setStatus("Add Plugin: " + e.error().message);
+          return;
+        }
+        if (Status s = st.dispatch(e->command); !s) {
+          v->ctx_.setStatus("Add Plugin: " + s.error().message);
+          return;
+        }
+        const doc::DeviceId one[1] = {e->devices.at(0)};
+        v->select(one);
+      });
+      it.enabled = !chain.valid() && (!inst || instruments);
+      items.push_back(std::move(it));
+    }
+  }
   // TMM.10: the meta modules — a chain meta device (its panel is its face). TMM.10-fix1: every one fits every slot of
   // every track; what it plays follows from what its chain input receives there (the note source first on a MIDI track,
   // else the previous device's signal); it replaces nothing (ops::addMetaDevice).

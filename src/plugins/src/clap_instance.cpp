@@ -399,9 +399,12 @@ void ClapInstance::describeInto(PluginDescriptor& d) {
   d.noteExpressionTuning = m.clapDialect;  // the CLAP note dialect carries CLAP_NOTE_EXPRESSION_TUNING
 }
 
-Status ClapInstance::activate(double sampleRate, uint32_t maxBlockFrames) {
+Status ClapInstance::activate(double sampleRate, uint32_t maxBlockFrames, bool offline) {
   Impl& m = *impl_;
   if (m.active) deactivate();
+  // VP.4: an offline render (CLAP render extension; a plugin without it renders as in realtime).
+  if (const auto* render = static_cast<const clap_plugin_render_t*>(m.plugin->get_extension(m.plugin, CLAP_EXT_RENDER)))
+    render->set(m.plugin, offline ? CLAP_RENDER_OFFLINE : CLAP_RENDER_REALTIME);
   m.buildParamTable();
   m.maxBlock = maxBlockFrames;
   m.sampleRate = sampleRate;

@@ -2121,6 +2121,10 @@ private:
       }
       return;
     }
+    if (kernelMapping(nd.atom).lowering == Lowering::Engine && nd.atom == atomPlugin_) {  // VP.4
+      emitPlugin(n);
+      return;
+    }
     if (kernelMapping(nd.atom).lowering == Lowering::Engine) {  // send
       double bus = 0;
       if (nd.numInputs > 1 && !constInput(n, 1, bus)) return;
@@ -2139,6 +2143,47 @@ private:
       return;
     }
     emitKernel(n, control);
+  }
+
+  // VP.4: one Plugin op for the whole node: operands = main in (2 channels) + sidechain (2) + the exposed params'
+  // triples (id hi, id lo, value) → the output's channels. Global, outside loops: the plugin runs once per block.
+  void emitPlugin(NodeIndex n) {
+    const Node& nd = P().node(n);
+    const Region& reg = S().regions.back();
+    bool voiceIn = false;
+    for (uint32_t i = 0; i < nd.numInputs; ++i) voiceIn = voiceIn || tp_->inputType(n, i).poly == Poly::Voice;
+    if (voiceIn || poly_[n] == Poly::Voice || reg.poly == Poly::Voice) {
+      report(n, ErrorCode::Unsupported, label(n) + ": a plugin cannot run per voice");
+      return;
+    }
+    if (reg.kind == RegionKind::Loop || bodyOf_[n] != kNone) {
+      report(n, ErrorCode::Unsupported, label(n) + ": a plugin cannot run inside a delay-free feedback loop");
+      return;
+    }
+    double slot = 0;
+    if (!constInput(n, 0, slot)) return;
+    for (uint32_t i = 4; i < nd.numInputs; i += 3) {
+      double hi = 0, lo = 0;
+      if (i + 2 >= nd.numInputs || !constInput(n, i, hi) || !constInput(n, i + 1, lo)) {
+        report(n, ErrorCode::InvalidArgument, label(n) + ": plugin params come as (id hi, id lo, value) with const ids");
+        return;
+      }
+    }
+    std::vector<Operand> ins, outs;
+    for (uint32_t ch = 0; ch < 2; ++ch) ins.push_back(inputOperand(n, 2, ch));
+    for (uint32_t ch = 0; ch < 2; ++ch) ins.push_back(inputOperand(n, 3, ch));
+    for (uint32_t i = 4; i < nd.numInputs; ++i) ins.push_back(inputOperand(n, i, 0));
+    const uint32_t w = std::max<uint32_t>(1, width_[n]);
+    for (uint32_t ch = 0; ch < w; ++ch) outs.push_back(outOperand(n, 0, ch));
+    Op op;
+    op.kind = OpKind::Plugin;
+    op.atom = nd.atom;
+    op.lanes = 1;
+    for (uint32_t k = 0; k < ins.size() && k < 32; ++k)
+      if (isPatternLike(ins[k])) op.splMask |= 1u << k;
+    op.resource = slot >= 0 && slot < 4294967295.0 ? static_cast<uint32_t>(slot) : kNone;
+    op.node = n;
+    pushOp(op, ins, outs);
   }
 
   void emitSolve(uint32_t s, bool control) {
@@ -3298,6 +3343,7 @@ private:
   ScheduleResult res_;
 
   Adjacency adj_;
+  const AtomId atomPlugin_ = atomId("plugin");  // VP.4
   std::vector<NK> nk_;
   std::vector<Poly> poly_;
   std::vector<Rate> rate_;

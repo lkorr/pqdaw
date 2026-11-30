@@ -50,8 +50,9 @@ public:
   const PluginDescriptor& descriptor() const noexcept { return desc_; }
 
   // Main thread. Allocates the RT tables; the plugin is ready for process() after it returns ok. activate twice =
-  // deactivate first.
-  Status activate(double sampleRate, uint32_t maxBlockFrames);
+  // deactivate first. `offline` (VP.4): an offline render (VST3 kOffline, CLAP render offline): the plugin may take
+  // as long as it needs per block.
+  Status activate(double sampleRate, uint32_t maxBlockFrames, bool offline = false);
   void deactivate();
   bool active() const noexcept { return active_; }
 

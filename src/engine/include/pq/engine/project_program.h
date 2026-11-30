@@ -190,7 +190,8 @@ struct BusRef {
 struct UnitLayout {
   std::string name;
   bool voices = false;          // run the unit's images through its own VoiceEngine
-  uint32_t eventSlot = kNoSlot; // index into ProjectConfig::eventSources (voices only), or kNoSlot: no events
+  uint32_t eventSlot = kNoSlot; // index into ProjectConfig::eventSources, or kNoSlot: no events (VP.4: a plain unit
+                                // with a slot, an instrument plugin's, gets them as ProcessContext::events)
   VoiceConfig voice;            // doneSlot / monitorMask are per image (UnitImage::voiceSlots)
 };
 

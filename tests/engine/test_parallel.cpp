@@ -26,6 +26,9 @@
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
 #include "pq/graph/project.h"
+#include "pq/graph/parse.h"
+#include "pq/plugins/hosted_plugin.h"
+#include "../plugins/plugin_test_util.h"
 #include "idle_project_fixture.h"
 #include "project_fixture.h"
 
@@ -558,6 +561,109 @@ void compensate(Rig& r, uint32_t track, int32_t delayFrames) {
 }
 
 }  // namespace
+
+// VP.4: plugin slots on the pool. Two tracks each through a pq_test_fx (VST3, CLAP), a third reading both through
+// another (VST3), the master. Each scenario run makes its own instances (fresh state), so every thread count renders the
+// same plugin history: bit for bit, never two calls of one instance at once (contended), once per block (calls).
+Result pluginScenario(eng::AudioWorkers* w) {
+  using pq::plugins::PluginFormat;
+  const char* text = R"(
+patch PA {
+  param g = 0.3 [0..1]
+  out out : audio global stereo
+  out = plugin(0, 0, sine(phasor(220Hz)) * g, 0, 0, 1, g)
+}
+patch PB {
+  out out : audio global stereo
+  out = plugin(1, 0, sine(phasor(331Hz)) * 0.25)
+}
+patch PC {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = plugin(2, 0, in)
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "plugins.pqp");
+  REQUIRE(pr.ok());
+  std::vector<std::unique_ptr<pq::plugins::HostedPlugin>> hosts;
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst3}) {
+    auto h = pq::plugins::HostedPlugin::create(pqt::describeOne(pqt::fxPath(f)), kSr, kBlock);
+    REQUIRE(h.ok());
+    hosts.push_back(std::move(*h));
+  }
+  std::vector<eng::PluginSlot*> slots;
+  for (auto& h : hosts) slots.push_back(&h->slot());
+  eng::Resources res;
+  res.plugins = slots;
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "PA", patches[0].get(), graph::TrackRole::Audio, graph::kNone});
+  g.tracks.push_back({2, "PB", patches[1].get(), graph::TrackRole::Audio, graph::kNone});
+  g.tracks.push_back({3, "PC", patches[2].get(), graph::TrackRole::Group, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  using W = graph::WireKind;
+  g.wires.push_back({{0, "out"}, {2, "in"}, W::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, W::Audio});
+  g.wires.push_back({{2, "out"}, {3, "in"}, W::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompileOptions co = compileOptions();
+  co.resources = &res;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result res2;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  int64_t time = 0;
+  constexpr uint32_t kBlocks = 150;
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = time;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    res2.violations += pq::alloc_trap::violationCount() - before;
+    res2.parallelBlocks += program.ranParallel() ? 1 : 0;
+    res2.out.insert(res2.out.end(), l.begin(), l.end());
+    res2.out.insert(res2.out.end(), r.begin(), r.end());
+    time += kBlock;
+  }
+  program.collect();
+  for (auto& h : hosts) {
+    CHECK(h->slot().calls() == kBlocks);
+    CHECK(h->slot().contended() == 0);
+  }
+  float peak = 0.0f;
+  for (float v : res2.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.1f);
+  return res2;
+}
+
+TEST_CASE("VP.4 oracle: two plugin tracks and one reading both, on the pool") { oracle(pluginScenario); }
 
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {

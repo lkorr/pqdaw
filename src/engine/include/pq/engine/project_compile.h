@@ -128,6 +128,7 @@ struct CompiledUnit {
   std::vector<std::pair<std::string, uint32_t>> links;  // flattened param name → project param
   uint32_t idleAfterBlocks = 0;   // UnitImage::idleAfterBlocks (idleAfterBlocks())
   bool voices = false;
+  bool eventSlotted = false;      // VP.4: its voice track has an event slot (a voice unit, or an instrument plugin's)
   uint32_t maxVoices = 0;         // voice units: the polyphony its images and VoiceEngine are built for (0: none)
   int32_t steal = -1;             // IG.1-2: its voice stealing (ProjectTrack::steal; −1: ProjectCompileOptions::voice's)
   // Identity across topology edits (rebuild).

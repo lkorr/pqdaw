@@ -25,6 +25,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/panel.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/graph/atoms.h"
@@ -143,7 +144,7 @@ struct Cables {
 // `x` / `y`, a device patch's first non-const `in` (what a chain feeds: effectCall) and first `out`. Instruments and racks
 // have no named main input.
 MainPorts lowerPortsOf(const Device& d, const graph::PatchLibrary* lib, const DeviceLibrary* devices) {
-  if (isGroupDevice(d) || isMetaDevice(d)) return mainPortsOf(d, devices);
+  if (isGroupDevice(d) || isMetaDevice(d) || isPluginDevice(d)) return mainPortsOf(d, devices);
   (void)lib;
   const graph::Patch* callee = builtinBlockPatch(d);  // GU.2: an atom / value block
   if (callee == nullptr) return {};
@@ -391,6 +392,11 @@ struct UserCallees {
 };
 
 using MetaSlotOf = std::function<uint32_t(DeviceId, std::string_view, uint32_t)>;
+// VP.4: the plugin slots and live latencies (LowerOptions::pluginSlotOf / pluginLatencyOf).
+struct PluginLower {
+  const std::function<uint32_t(DeviceId)>* slotOf = nullptr;
+  const std::function<uint32_t(DeviceId)>* latencyOf = nullptr;
+};
 
 
 bool addsAfterLaw(const Wire& w, const Device& d);  // TX.knob-curves (below)
@@ -520,7 +526,7 @@ private:
 
 // TX.all-free: `p` is the project as lowered (Cables::q), `cables` its main paths.
 UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, const graph::PatchLibrary* base,
-                        bool combined, const MetaSlotOf* metaSlotOf = nullptr) {
+                        bool combined, const MetaSlotOf* metaSlotOf = nullptr, PluginLower plugins = {}) {
   UserCallees u;
   u.callees.lib = base;
   u.callees.cables = std::move(cables);
@@ -608,6 +614,19 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
       }
   });
   forEachDevice(p, [&](const Device& d, const Track& t) {
+    if (isPluginDevice(d)) {  // VP.4 (lower.h "Plugins"): its own patch, the exposed params only (both paths alike)
+      const uint32_t slot = plugins.slotOf != nullptr && *plugins.slotOf ? (*plugins.slotOf)(d.id) : kNoPluginSlot;
+      const uint32_t lat = plugins.latencyOf != nullptr && *plugins.latencyOf ? (*plugins.latencyOf)(d.id)
+                           : d.plugin                                         ? d.plugin->latency
+                                                                              : 0u;
+      if (!u.meta) {
+        u.meta = std::make_shared<MetaPatches>();
+        u.meta->prelude = meta::prelude();
+      }
+      u.callees.userRoot[d.id.value] =
+          &u.meta->patches.emplace_back(pluginCalleePatch(d, exposedPluginParams(p, t, d), slot, lat));
+      return;
+    }
     if (isMetaDevice(d)) {
       if (!staged) {
         staged = true;
@@ -4593,7 +4612,8 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
   // TX.all-free: the main paths, and the project as lowered (its other wires by name; lower.h "The main path").
 std::shared_ptr<const Cables> cables = cablesOf(p, o.library, o.devices);
   const Project& q = cables->q;
-UserCallees uc = makeCallees(q, cables, o.library, true, &o.metaSlotOf);  // TMM.3 meta modules
+UserCallees uc = makeCallees(q, cables, o.library, true, &o.metaSlotOf,
+                               PluginLower{&o.pluginSlotOf, &o.pluginLatencyOf});  // TMM.3 meta modules, VP.4 plugins
   const Callees* lib = &uc.callees;
 const Plan pl = plan(q, &o.tuningTableOf, lib);
 const AudibilityMap aud = computeAudibility(q, AudibilityOptions{true});
@@ -4656,9 +4676,14 @@ out.wires = withLinks(wp.states, *cables, pl);
     pt.id = n.track->id.value;
     pt.name = n.track->name;
     pt.patch = &out.patches.back()->patch;
+    // VP.4 (lower.h "Plugins"): an active instrument plugin on a MIDI track takes its notes as events (no voices).
+    bool pluginNotes = false;
+    if (n.kind == Kind::Midi)
+      for (const DevicePtr& d : n.track->devices)
+        pluginNotes = pluginNotes || (d->active && isPluginDevice(*d) && d->kind == DeviceKind::Instrument);
     // T4.1: a MIDI track without an active instrument is a plain audio track (no voices, no notes).
-    pt.role = n.kind == Kind::Midi && !voices ? graph::TrackRole::Audio : roleOf(n.kind);
-    pt.eventSlot = voices && o.slotOf ? o.slotOf(n.track->id) : graph::kNone;
+    pt.role = n.kind == Kind::Midi && !voices && !pluginNotes ? graph::TrackRole::Audio : roleOf(n.kind);
+    pt.eventSlot = (voices || pluginNotes) && o.slotOf ? o.slotOf(n.track->id) : graph::kNone;
     pt.maxVoices = polyphony;  // T4.12-fix1 / IG.1-2: the voice contexts' voice count (0: the link's default)
     pt.steal = steal;          // IG.1-2: an instrument group's stealing (−1: the link's)
     if (voices && pt.eventSlot == graph::kNone) out.withoutSlot.push_back(n.track->id);

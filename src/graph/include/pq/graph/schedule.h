@@ -253,6 +253,10 @@ enum class OpKind : uint8_t {
   Broadcast,  // in[0]: a 1-lane block → out[0]: the same value in all 8 lanes of a voice-group block (once per block)
   Reduce,     // voice reducer `atom` (voice_sum …): combines in[0] (voice) of every group into out[0] (global)
   Send,       // engine sink `atom` (send): in[0] → bus `resource`
+  // VP.4: a hosted plugin (`plugin` atom), ONE op for the node: in = main L, R, sidechain L, R, then the exposed params'
+  // triples (id hi const, id lo const, value); out = its main output's channels; `resource` = the plugin slot
+  // (Resources::plugins). Global stages only, never in a Loop region; engine::host::pluginKernel runs it.
+  Plugin,
 };
 
 struct Op {

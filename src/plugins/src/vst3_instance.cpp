@@ -392,10 +392,10 @@ void Vst3Instance::describeInto(PluginDescriptor& d) {
   }
 }
 
-Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames) {
+Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames, bool offline) {
   Impl& m = *impl_;
   if (m.active) deactivate();
-  ProcessSetup setup{kRealtime, kSample32, int32(maxBlockFrames), sampleRate};
+  ProcessSetup setup{offline ? kOffline : kRealtime, kSample32, int32(maxBlockFrames), sampleRate};
   if (m.processor->canProcessSampleSize(kSample32) != kResultTrue)
     return Error{ErrorCode::Unsupported, "VST3: no 32-bit float processing"};
   if (m.processor->setupProcessing(setup) != kResultOk)
@@ -455,7 +455,7 @@ Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames) {
   }
 
   m.data = ProcessData{};
-  m.data.processMode = kRealtime;
+  m.data.processMode = offline ? kOffline : kRealtime;  // VP.4: an offline render
   m.data.symbolicSampleSize = kSample32;
   m.data.numInputs = int32(m.inBufs.size());
   m.data.numOutputs = int32(m.outBufs.size());

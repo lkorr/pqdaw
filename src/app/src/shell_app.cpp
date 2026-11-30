@@ -48,7 +48,9 @@ enum : int32_t {
   kDialogResult = 1, kIdleStart = 2, kIdleEnd = 3, kAudioChanged = 4, kRunOnUi = 5, kOsDrag = 6, kBugScript = 7,
   kSignalWake = 8,  // KB.3: ProjectLink::setSignalNotify (any thread) → ViewContext::signalWaking
   kMidiNotes = 9,   // TU.2b: ProjectLink::setMidiNoteNotify (the MIDI callback) → ProjectLink::drainMidiNotes
-  kAutosave = 10    // AS.1: the autosave policy's wake timer
+  kAutosave = 10,   // AS.1: the autosave policy's wake timer
+  kPluginPump = 11,  // VP.4: a plugin's request (HostRequests waker) → ProjectLink::pumpPlugins
+  kPluginPoll = 12   // VP.4: the poll (50 ms while plugins exist, else 1 s): what an audio-thread request raised
 };
 
 // File dialogs run their callback on another thread on some platforms: results are posted to the UI thread as a
@@ -282,6 +284,12 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     app->link_->setControlPollTimer([type = app->userEvent_](double seconds) { startTimer(type, kMidiNotes, seconds); });
     app->link_->setMidiNoteNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kMidiNotes); },
                                   app.get());
+    // VP.4: plugins ask for the main thread (restart, latency, editor edits); a poll while any exist sees what an
+    // audio-thread request raised (that one cannot wake the loop).
+    app->link_->setPluginWaker([](void* self) noexcept { pushUser(static_cast<ShellApp*>(self)->userEvent_, kPluginPump); },
+                               app.get());
+    // (the poll is armed by the first kPluginPump: the link wakes it when its first plugin instance exists, so an app
+    // without plugins never wakes for it)
     app->ctx_->setDeviceLibrary(&app->link_->devices());  // T4.1: the device view's catalog (one load per process)
     app->ctx_->setModulationSource(app->link_.get());  // T4.7: the modulated knobs' live rings
     {  // TX.spectrum: the device displays' spectra and measured responses read the link's analysis taps
@@ -365,6 +373,30 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     // VZ.3: the Spectrum's / Spectrogram's tone preview, out of the output's monitor pair (never the project).
     app->tone_ = std::make_unique<ToneService>(app->audio_->output());
     app->ctx_->setTonePort(app->tone_.get());
+    // VP.4: the plugin scan in the background (the cache first; children only for new or changed files), so the
+    // Device view's + menu lists the plugins. $PQ_NO_PLUGIN_SCAN=1 (and test runs of the exe, $PQ_NO_MIDI=1) skip it.
+    const char* noScan = std::getenv("PQ_NO_PLUGIN_SCAN");
+    const char* noMidiRun = std::getenv("PQ_NO_MIDI");
+    const bool off = (noScan != nullptr && *noScan != '\0' && *noScan != '0') ||
+                     (noMidiRun != nullptr && *noMidiRun != '\0' && *noMidiRun != '0');
+    if (!off) {
+      plugins::ScanConfig sc;
+      const char* base = SDL_GetBasePath();  // UTF-8, ends with a separator
+      sc.childExe = std::string(base != nullptr ? base : "") + "pqdaw.exe";
+      sc.folders = plugins::defaultScanFolders();
+      for (const std::string& f : loadPluginFolders(userSettingsPath())) sc.folders.push_back(f);
+      app->pluginScan_ = std::make_unique<plugins::ScanService>();
+      app->pluginScan_->start(std::move(sc));
+      plugins::ScanService* scan = app->pluginScan_.get();
+      app->ctx_->setPluginCatalog([scan] {
+        std::vector<doc::PluginRef> out;
+        if (scan->running()) return out;  // the result of a finished scan only
+        for (const plugins::ScanEntry& e : scan->result().entries)
+          if (e.status == plugins::ScanStatus::Ok)
+            for (const plugins::PluginDescriptor& d : e.plugins) out.push_back(pluginRefOf(d));
+        return out;
+      });
+    }
     // T5.7: files a drag brings in start loading into the link's pool while they hover.
     ProjectLink* link = app->link_.get();
     app->ctx_->setSamplePreloader([link](const std::string& path) { link->preloadSample(path); });
@@ -591,6 +623,23 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kSignalWake: ctx_->signalWaking(); break;
       case kMidiNotes:
         if (link_) link_->drainMidiNotes();
+        break;
+      case kPluginPump:  // VP.4
+        if (link_) {
+          (void)link_->pumpPlugins();
+          if (!pluginPollArmed_ && link_->pluginPollSeconds() > 0.0) {
+            pluginPollArmed_ = true;
+            startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
+          }
+        }
+        break;
+      case kPluginPoll:  // VP.4: one timer, re-armed while plugins exist
+        pluginPollArmed_ = false;
+        if (link_ && link_->pluginPollSeconds() > 0.0) {
+          (void)link_->pumpPlugins();
+          pluginPollArmed_ = true;
+          startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
+        }
         break;
       case kAutosave:
         autosaveTimer_ = false;

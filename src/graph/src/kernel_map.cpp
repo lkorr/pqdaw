@@ -141,6 +141,7 @@ constexpr NoKernel kNoKernel[] = {
     {"sidechain.in", Lowering::Engine, "the device's sidechain buffers"},
     {"send", Lowering::Engine, "accumulates into a bus buffer owned by the engine"},
     {"clipPlayer", Lowering::Engine, "native warp-engine playback (SPEC §9.4), engine-owned state"},
+    {"plugin", Lowering::Engine, "one call per block into an engine-owned plugin slot (VP.4)"},
     {"voice_", Lowering::Engine, "reduces across all voice groups of the voice table (T1.8)"},
 };
 

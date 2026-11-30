@@ -339,6 +339,16 @@ public:
                                                               // AS.2: only its autosave folder (<session>/autosave)
   };
   void setUnsavedRecordings(UnsavedRecordings u);
+  // VP.4: writes the plugin instances' states into `<dir>/plugins/` before a save and gives their keys by device (the
+  // saved project names them: doc::withPluginStates). Unset: plugin devices keep the state their description names.
+  using PluginStateSaver =
+      std::function<Result<std::vector<std::pair<doc::DeviceId, std::string>>>(const std::string& dir)>;
+  void setPluginStateSaver(PluginStateSaver s) { pluginStateSaver_ = std::move(s); }
+  // VP.4: the scanned plugins the Device view's + menu offers (the app's background scan; VP.7 adds the browser).
+  // Unset / empty: none listed.
+  using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
+  void setPluginCatalog(PluginCatalog c) { pluginCatalog_ = std::move(c); }
+  std::vector<doc::PluginRef> pluginCatalog() const { return pluginCatalog_ ? pluginCatalog_() : std::vector<doc::PluginRef>{}; }
   // M6 review L13: earlier runs' recordings, offered at start (views::offerRecordingRecovery). Nothing is deleted
   // unless the user chooses Discard. recoverStaleRecordings moves the takes into a new untitled document's own folder
   // (so its first save moves them into the project, as any recording) and places them one after another on a new
@@ -942,6 +952,8 @@ private:
   doc::DocumentStore store_;
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
+  PluginStateSaver pluginStateSaver_;  // VP.4
+  PluginCatalog pluginCatalog_;        // VP.4
   std::string unsavedRecordingDir_;  // T6.7 / C1: the current untitled document's folder
   UnsavedRecordings unsaved_;        // T6.7b / C1
   std::vector<std::string> savedUnsavedRefs_;  // C1: absolute paths inside unsaved_.root that a save wrote

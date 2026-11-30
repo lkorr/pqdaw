@@ -75,6 +75,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "sampler_warp",
       // SM.6: the Sampler's granulator.
       "granular",
+      // VP.4: a hosted plugin (one engine call per block into its plugin slot).
+      "plugin",
   };
   for (const char* n : names) {
     CAPTURE(n);
@@ -112,7 +114,8 @@ TEST_CASE("atoms: signatures are well-formed") {
       if (p.optional && p.type.kind == Kind::Bool) CHECK((p.defaultValue == 0.0f || p.defaultValue == 1.0f));
     if (s.has(atom_flags::kVariadicInputs)) {
       CHECK(!s.inputs.empty());
-      CHECK(s.minRepeat >= 1);
+      // VP.4: a repeated port may be absent altogether only when it is optional (plugin: no exposed params).
+      CHECK((s.minRepeat >= 1 || s.inputs.back().optional));
     }
     if (s.has(atom_flags::kVariadicOutputs)) {
       CHECK(!s.outputs.empty());
@@ -140,7 +143,8 @@ TEST_CASE("atoms: signatures are well-formed") {
       CHECK(s.has(atom_flags::kNeedsVoice));
       CHECK(s.outputs[0].type.poly == Poly::Voice);
     }
-    if (s.has(atom_flags::kSideEffect)) CHECK(s.outputs.empty());
+    // VP.4: `plugin` is the one sink with outputs (it writes outside the patch — the plugin's state — and returns audio).
+    if (s.has(atom_flags::kSideEffect)) CHECK((s.outputs.empty() || s.name == "plugin"));
     else CHECK(!s.outputs.empty());
   }
 }

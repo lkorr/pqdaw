@@ -135,6 +135,11 @@ struct ProcessContext {
   // T5.x-perf-audio: the caller knows `params` holds bit for bit the values of this image's previous block (a project
   // with no param written since): the image may skip reading them. False: it reads them (always correct).
   bool paramsUnchanged = false;
+  // VP.4 (pq/engine/plugin_slot.h): the unit runs a second image after this one in this block (a crossfade): its
+  // plugin slots keep a copy of their output (pluginCache), and that second image's plugin calls get the copy
+  // (pluginTwin) instead of processing again. Both false outside a crossfade.
+  bool pluginCache = false;
+  bool pluginTwin = false;
   const EventList* events = nullptr;
   const VoiceTable* voices = nullptr;   // null or 0 groups: voice stages do not run (voice reducers read 0)
   const SendBus* sends = nullptr;       // indexed by bus number

@@ -44,6 +44,7 @@ pq_add_module(pq_doc
     src/meta.cpp
     src/main_path.cpp
     src/note_flatten.cpp  # AP.7: Flatten to clip (the generated notes of a track's note devices)
+    src/plugin_devices.cpp  # VP.4: plugin devices (the sixth block kind)
     src/note_devices.cpp  # AP.2: note devices (the arpeggiator): its params from pq/engine/arp.h's table
     src/note_pattern.cpp  # AP.10: the resolved pattern of a note device (engine sketchArp over its values)
     src/audio_in.cpp  # RT.1: Audio In (record from a track): AudioFrom, the menus' filter, setAudioFrom

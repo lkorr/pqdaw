@@ -209,6 +209,9 @@ Result<std::unique_ptr<JitImage>> buildHost(const g::Schedule& s, uint32_t maxBl
       case g::OpKind::Send:
         if (const auto* si = host.sendInfo(i)) L.opInfo[i] = tab.slot(si);
         break;
+      case g::OpKind::Plugin:  // VP.4
+        if (auto* pi = host.pluginInfo(i)) L.opInfo[i] = tab.slot(pi);
+        break;
       case g::OpKind::Broadcast: break;
     }
   }

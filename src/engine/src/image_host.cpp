@@ -216,6 +216,59 @@ void sendKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
   for (uint32_t f = 0; f < a.frames; ++f) dst[f] += horizontalSum(_mm256_and_ps(_mm256_loadu_ps(in + f * stride), m));
 }
 
+// VP.4: one plugin call. The audio inputs are passed as they are (a constant one as a block: zeros, or the splat of
+// its value), the params that changed since this image's previous block as points at offset 0.
+void pluginKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
+  PluginInfo& pi = *static_cast<PluginInfo*>(a.state);
+  PluginCall c;
+  c.frames = a.frames;
+  c.ctx = pi.run->ctx;
+  bool silent = true;
+  const float* audio[4];
+  for (uint32_t k = 0; k < 4; ++k) {
+    const float* x = a.in[k];
+    if ((pi.audioPattern >> k) & 1u) {
+      const float v = x[0];
+      if (v == 0.0f) {
+        x = pi.zeros;
+      } else {
+        float* dst = pi.splat + static_cast<size_t>(k) * (a.frames > 0 ? a.frames : 1);
+        for (uint32_t f = 0; f < a.frames; ++f) dst[f] = v;
+        x = dst;
+        silent = false;
+      }
+    } else if (silent) {
+      for (uint32_t f = 0; f < a.frames; ++f)
+        if (x[f] != 0.0f) {
+          silent = false;
+          break;
+        }
+    }
+    audio[k] = x;
+  }
+  c.in[0] = audio[0];
+  c.in[1] = audio[1];
+  c.sc[0] = audio[2];
+  c.sc[1] = audio[3];
+  c.inSilent = silent;
+  c.numOut = pi.numOut;
+  for (uint32_t ch = 0; ch < pi.numOut && ch < kPluginChannels; ++ch) c.out[ch] = a.out[ch];
+  uint32_t n = 0;
+  for (uint32_t k = 0; k < pi.numParams; ++k) {
+    const float v = a.in[4 + 3 * k + 2][0];
+    if (v == pi.last[k] || v != v) continue;  // unchanged (or NaN: nothing to send)
+    pi.last[k] = v;
+    pi.points[n++] = PluginParamPoint{pi.paramIds[k], v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v};
+  }
+  c.params = pi.points;
+  c.numParams = n;
+  if (pi.slot != nullptr) {
+    pi.slot->process(c);
+  } else {
+    PluginSlot::passThrough(c, true);
+  }
+}
+
 // ---- operands, resources ----------------------------------------------------------------------------------------
 
 bool isPatternOperand(const g::Schedule& s, const g::Operand& o) noexcept {
@@ -426,6 +479,13 @@ bool ImageHost::validate(const g::Schedule& s) {
           }
           case g::OpKind::Send:
             if (op.numIn != 1) return fail("send with wrong arity");
+            break;
+          case g::OpKind::Plugin:  // VP.4
+            if (op.numIn < 4 || (op.numIn - 4u) % 3u != 0 || op.numOut < 1 || op.numOut > kPluginChannels)
+              return fail("plugin with wrong arity");
+            if (st.poly == g::Poly::Voice || reg.kind == g::RegionKind::Loop) return fail("a plugin op per voice or in a loop");
+            for (const g::Operand& x : outs)
+              if (isPatternOperand(s, x) || lanesOfOperand(s, x) != 1) return fail("plugin output is not a global block");
             break;
         }
       }
@@ -757,8 +817,20 @@ void ImageHost::specialOps(const g::Schedule& s) {
     numReduce += op.kind == g::OpKind::Reduce;
     numSend += op.kind == g::OpKind::Send;
   }
+  uint32_t numPlugin = 0, numPluginParams = 0;  // VP.4
+  for (const g::Op& op : s.ops)
+    if (op.kind == g::OpKind::Plugin) {
+      ++numPlugin;
+      numPluginParams += op.numIn > 4 ? (op.numIn - 4u) / 3u : 0u;
+    }
   reduceInfos_.reserve(numReduce);  // records keep their addresses: no reallocation below
   sendInfos_.reserve(numSend);
+  pluginInfos_.reserve(numPlugin);
+  pluginIds_.assign(numPluginParams, 0);
+  pluginLast_.assign(numPluginParams, std::numeric_limits<float>::quiet_NaN());
+  pluginPoints_.assign(numPluginParams, PluginParamPoint{});
+  pluginSplat_.assign(static_cast<size_t>(numPlugin) * 4 * maxFrames_, 0.0f);
+  uint32_t pluginParam = 0;
   opInfo_.assign(s.ops.size(), g::kNone);
   opKind_.resize(s.ops.size());
   opStage_.assign(s.ops.size(), g::kNone);
@@ -792,6 +864,31 @@ void ImageHost::specialOps(const g::Schedule& s) {
       si.run = &run_;
       opInfo_[i] = static_cast<uint32_t>(sendInfos_.size());
       sendInfos_.push_back(si);
+    } else if (op.kind == g::OpKind::Plugin) {  // VP.4
+      PluginInfo pi;
+      pi.run = &run_;
+      if (resources_ != nullptr && op.resource < resources_->plugins.size()) pi.slot = resources_->plugins[op.resource];
+      pi.numOut = op.numOut;
+      const auto ins = s.inputs(op);
+      for (uint32_t k = 0; k < 4 && k < ins.size(); ++k)
+        if (isPatternOperand(s, ins[k])) pi.audioPattern |= 1u << k;
+      pi.numParams = op.numIn > 4 ? (op.numIn - 4u) / 3u : 0u;
+      pi.paramIds = pluginIds_.data() + pluginParam;
+      pi.last = pluginLast_.data() + pluginParam;
+      pi.points = pluginPoints_.data() + pluginParam;
+      for (uint32_t k = 0; k < pi.numParams; ++k) {
+        auto constOf = [&](const g::Operand& o) -> uint32_t {
+          if (o.kind != g::Operand::Kind::Const || o.index >= s.constants.size()) return 0;
+          const float v = s.constants[o.index].value;
+          return v >= 0.0f && v < 65536.0f ? static_cast<uint32_t>(v) : 0u;
+        };
+        pluginIds_[pluginParam + k] = (constOf(ins[4 + 3 * k]) << 16) | constOf(ins[4 + 3 * k + 1]);
+      }
+      pluginParam += pi.numParams;
+      pi.splat = pluginSplat_.data() + static_cast<size_t>(pluginInfos_.size()) * 4 * maxFrames_;
+      pi.zeros = zeros_;
+      opInfo_[i] = static_cast<uint32_t>(pluginInfos_.size());
+      pluginInfos_.push_back(pi);
     }
   }
   // The records of a pair's second group (T1b.2): the same, reading runB_ (one allocation, fixed addresses).
@@ -802,6 +899,11 @@ void ImageHost::specialOps(const g::Schedule& s) {
 const ReduceInfo* ImageHost::reduceInfo(uint32_t op) const noexcept {
   if (op >= opKind_.size() || opKind_[op] != g::OpKind::Reduce || opInfo_[op] == g::kNone) return nullptr;
   return &reduceInfos_[opInfo_[op]];
+}
+
+PluginInfo* ImageHost::pluginInfo(uint32_t op) const noexcept {
+  if (op >= opKind_.size() || opKind_[op] != g::OpKind::Plugin || opInfo_[op] == g::kNone) return nullptr;
+  return const_cast<PluginInfo*>(&pluginInfos_[opInfo_[op]]);  // the kernel's record (it keeps the last values)
 }
 
 const SendInfo* ImageHost::sendInfo(uint32_t op) const noexcept {
@@ -1566,6 +1668,7 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
   *meterFlag_ = metering_ ? 1u : 0u;
   run_.sends = ctx.sends;
   run_.numSends = ctx.sends ? ctx.numSends : 0;
+  run_.ctx = &ctx;  // VP.4
   // Params: clamped to the declared range (Q44), NaN (AU.dsp: and ±inf, so a param is always finite, which the sleep
   // plan's ranges rely on) → default, splatted once per block. Sleep (T1.x-silence): which
   // of them changed since the previous block.

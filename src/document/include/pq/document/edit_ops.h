@@ -732,6 +732,11 @@ EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary*
 // the notes (slot 0), replacing the instrument group heading the path. The Edit's first device is the group.
 EditResult addDevice(const Project& p, IdSource& ids, TrackId track, std::string patch, DeviceKind kind,
                      uint32_t index = kAppend);
+// VP.4 (plugin_devices.h): a plugin device of `ref`. An effect goes onto the path at `index` (kOffPath: unwired); an
+// instrument (a MIDI track's) replaces the instrument group heading the path, after its note devices, as an instrument
+// module does. One undo step.
+EditResult addPluginDevice(const Project& p, IdSource& ids, TrackId track, PluginRef ref, bool instrument,
+                           uint32_t index = kAppend);
 // Removes the devices (any tracks). T4.18: their automation lanes (and those of the wires that go with them) go in the
 // same step.
 EditResult deleteDevices(const Project& p, std::span<const DeviceId> devices);

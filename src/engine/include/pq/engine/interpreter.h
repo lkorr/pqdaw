@@ -33,6 +33,7 @@
 #include "pq/dsp/sample_slot.h"
 #include "pq/dsp/tables.h"
 #include "pq/dsp/tuning_table.h"
+#include "pq/engine/plugin_slot.h"
 #include "pq/engine/program_image.h"
 #include "pq/graph/schedule.h"
 
@@ -54,6 +55,7 @@ struct Resources {
   std::span<VoiceTap* const> voiceTaps;                     // TMM.2
   std::span<TapRing* const> signalTaps;                     // TX.spectrum (signal_tap: analysis taps)
   std::span<const dsp::CurveSlot* const> curves;            // GU.1 (curve: a driven control's curve)
+  std::span<PluginSlot* const> plugins;                     // VP.4 (plugin: by its `slot`; missing: pass-through)
 };
 
 struct InterpretOptions {

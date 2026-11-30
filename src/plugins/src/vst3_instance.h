@@ -23,7 +23,7 @@ public:
                                                       HostRequests& requests);
   ~Vst3Instance();
 
-  Status activate(double sampleRate, uint32_t maxBlockFrames);
+  Status activate(double sampleRate, uint32_t maxBlockFrames, bool offline = false);
   void deactivate();
   ProcessStatus process(const ProcessBlock& block) noexcept;  // RT-safe
   uint64_t droppedEvents() const noexcept;

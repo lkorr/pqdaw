@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "pq/document/plugin_devices.h"
 #include "pq/document/samples.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_in.h"
@@ -627,6 +628,8 @@ Res apply_(const Snapshot& s, const SetControlMapping& c, ChangeSet& cs) {
   auto np = copyOf(s);
   np->controlMappings = std::make_shared<const ControlMappingList>(std::move(v));
   cs.mark(kChangeMeta);
+  // VP.4 (plugin_devices.h): a mapping exposes a plugin param (a new param of its patch): a recompile.
+  if (const Device* d = findDevice(*s, DeviceId{m.target.owner}).device; d != nullptr && isPluginDevice(*d)) cs.mark(kChangeStructural);
   return Snapshot(std::move(np));
 }
 
@@ -637,6 +640,7 @@ Res apply_(const Snapshot& s, const RemoveControlMapping& c, ChangeSet& cs) {
   auto np = copyOf(s);
   np->controlMappings = v.empty() ? nullptr : std::make_shared<const ControlMappingList>(std::move(v));
   cs.mark(kChangeMeta);
+  if (const Device* d = findDevice(*s, DeviceId{c.target.owner}).device; d != nullptr && isPluginDevice(*d)) cs.mark(kChangeStructural);  // VP.4
   return Snapshot(std::move(np));
 }
 
@@ -2220,6 +2224,13 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   if (c.value && isValueDevice(*loc.device) && c.param != kValueParam && !(lane && laneParamBase(c.param) == kValueParam))
     return invalid("a value block's one control is 'value' (and its lanes' offsets and spread)");
   if (c.value && lane && !isValueDevice(*loc.device)) return invalid("only a value block's control has lane offsets or a spread");
+  // VP.4 (plugin_devices.h): a plugin's params are p<id> of its description.
+  const bool plugin = isPluginDevice(*loc.device);
+  if (c.value && plugin) {
+    const auto id = pluginParamId(c.param);
+    if (!id || loc.device->plugin == nullptr || loc.device->plugin->param(*id) == nullptr)
+      return invalid("'" + c.param + "' is not a param of this plugin");
+  }
   std::vector<DeviceValue> params = loc.device->params;
   const bool had = loc.device->param(c.param) != nullptr;
   if (!setValue(params, c.param, c.value)) return s;
@@ -2229,7 +2240,10 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   // FD.12: the same for a spread's end; its shape and seed are the lowering's constants (any change recompiles).
   const bool constants = spread && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed);
   const ChangeFlag cls =
-      lowersAsLiteral(*s, *loc.device) || constants || (lane && had != c.value.has_value()) ? kChangeStructural : kChangeParam;
+      lowersAsLiteral(*s, *loc.device) || constants || (lane && had != c.value.has_value()) ||
+              (plugin && had != c.value.has_value())  // VP.4: a plugin param exposed or no longer: its patch changes
+          ? kChangeStructural
+          : kChangeParam;
   return editDeviceAt(s, c.device, cs, cls, [&](Device& d) {
     d.params = std::move(params);
     return ok();

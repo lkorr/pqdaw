@@ -7,6 +7,7 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
 #include "pq/document/lanes.h"
@@ -159,6 +160,38 @@ EditResult addDevice(const Project& p, IdSource& ids, TrackId track, std::string
     else PQ_DOC_TRY(placeOnPath(k, ids, l->track, id, false, index));
   }
   batchOf(e).commands = std::move(k.commands);
+  return e;
+}
+
+EditResult addPluginDevice(const Project& p, IdSource& ids, TrackId track, PluginRef ref, bool instrument, uint32_t index) {
+  Result<ListView> l = listOf(p, track);
+  if (!l) return std::move(l).error();
+  if (instrument && !l->instrumentAllowed) return invalid("instruments go on MIDI tracks");
+  if (instrument && ref.noteIn == 0) return invalid("'" + ref.name + "' takes no notes: it is not an instrument");
+  Edit e = makeEdit(instrument ? "Add Instrument" : "Add Device");
+  const std::string name = ref.name;
+  Device dev = makePluginDevice(std::move(ref), instrument);
+  dev.id = ids.device();
+  const DeviceId id = dev.id;
+  e.devices.push_back(id);
+  e.tracks.push_back(l->track);
+  Steps k(p);
+  PQ_DOC_TRY(k.add(AddDevice{l->track, std::make_shared<const Device>(std::move(dev)), kAppend}));
+  if (instrument) {
+    const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), l->track));
+    const uint32_t run = noteRun(path);
+    if (path.blocks.size() > run && path.blocks[run]->id != id &&
+        (isGroupDevice(*path.blocks[run]) || path.blocks[run]->kind == DeviceKind::Instrument)) {
+      const DeviceId gone = path.blocks[run]->id;
+      PQ_DOC_TRY(detach(k, ids, nullptr, gone));
+      PQ_DOC_TRY(k.add(RemoveDevice{gone}));
+    }
+    PQ_DOC_TRY(splice(k, ids, l->track, id, 0));
+  } else if (index != kOffPath) {
+    PQ_DOC_TRY(placeOnPath(k, ids, l->track, id, false, index));
+  }
+  batchOf(e).commands = std::move(k.commands);
+  (void)name;
   return e;
 }
 

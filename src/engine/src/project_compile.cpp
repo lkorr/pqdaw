@@ -372,6 +372,10 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   cu.voices = upv.voices && std::any_of(sr.schedule.stages.begin(), sr.schedule.stages.end(),
                                                [](const graph::Stage& st) { return st.poly == graph::Poly::Voice; });
   cu.maxVoices = cu.voices ? polyphonyOf(opt_, g, partition_.units[u]) : 0u;
+  {  // VP.4: whether the unit takes note events (a voice unit, or a plain one: an instrument plugin)
+    const uint32_t vt = partition_.units[u].voiceTrack;
+    cu.eventSlotted = vt != graph::kNone && g.tracks[vt].eventSlot != graph::kNone;
+  }
   cu.steal = cu.voices ? stealOf(g, partition_.units[u]) : -1;
   for (uint32_t t : partition_.units[u].tracks) cu.memberIds.push_back(g.tracks[t].id);
   std::sort(cu.memberIds.begin(), cu.memberIds.end());
@@ -647,6 +651,7 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
     uint32_t from = kNoUnit;
     for (uint32_t o = 0; o < oldUnits.size() && from == kNoUnit; ++o)
       if (!oldTaken[o] && oldUnits[o].memberIds == members && oldUnits[o].maxVoices == poly &&
+          oldUnits[o].eventSlotted == (pu.voiceTrack != graph::kNone && g.tracks[pu.voiceTrack].eventSlot != graph::kNone) &&
           oldUnits[o].steal == (pu.voiceTrack == graph::kNone ? -1 : stealOf(g, pu)))
         from = o;
     bool reuse = from != kNoUnit && oldUnits[from].readKeys == reads && oldUnits[from].writeKeys == writes;

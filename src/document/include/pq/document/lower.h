@@ -84,6 +84,13 @@
 //             that crosses a voice sum — out of a group (or through a single-signal cable) and back into per-note
 //             blocks — or that would put two instrument tracks into one unit is Refused (VoiceLoop: IG.3).
 //
+// ---- Plugins (VP.4; pq/document/plugin_devices.h, ARCHITECTURE "Plugin hosting") -----------------------------------
+// A plugin device calls its own patch (pluginCalleePatch: x → plugin(slot, latency, x, sc, exposed params) → y), so it
+// is wired, automated, mapped and modulated as every device is; its exposed params are its runtime params
+// d<id>__p<pid> / dev<id>:p<pid>. It is global: on a main path a single-signal block; an instrument plugin heading a MIDI
+// track's path makes that track an Instrument with an event slot whose unit runs no voices (its notes reach the plugin
+// as the block's events: ProcessContext::events). Its latency is the `plugin` atom's const: the graph's PDC aligns it.
+//
 // ---- Audio In (RT.2; docs/plans/RT.md, pq/document/audio_in.h) ---------------------------------------------------------
 // An audio track B's Audio In cable (Wire::recordInput; cablesOf keeps them apart from every other wire) lowers as an
 // AUDIO ROUTE into B's monitor mix (Signal flow: Audio): B's patch reads `in m<wire>` (every channel) where Ext. In reads
@@ -257,6 +264,11 @@ struct LowerOptions {
   // FZ.1: the tracks whose OWN mixer contribution is exported as `export own` (the freeze render's capture point; such a
   // track is lowered live, frozen or not). Set only by the freeze render's private link, never in playback. Unset: none.
   std::function<bool(TrackId)> captureOwn;
+  // VP.4 ("Plugins" below; pq/document/plugin_devices.h): the plugin slot (engine Resources::plugins index) of plugin
+  // device `id` and the latency its instance reports now. Unset / kNoPluginSlot: no slot (the device plays as a
+  // pass-through effect, a silent instrument); unset latency: the description's.
+  std::function<uint32_t(DeviceId)> pluginSlotOf;
+  std::function<uint32_t(DeviceId)> pluginLatencyOf;
 };
 
 // One track's patch (immutable once made; shared between lowerings while its IR is equal, so the link sees which

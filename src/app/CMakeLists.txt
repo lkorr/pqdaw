@@ -11,6 +11,7 @@ pq_add_module(pq_app
     src/pipeline_cache.cpp
     src/file_watch.cpp
     src/project_link.cpp
+    src/plugin_pool.cpp  # VP.4: the link's plugin instances (slots, states, the main-thread pump)
     src/project_link_cost.cpp
     src/project_link_ji.cpp
     src/note_stage_render.cpp  # AP.7: the note devices offline (the roll preview, Flatten to clip)

@@ -199,8 +199,13 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_note_stage_render.cpp  # AP.7: the offline note-stage render == the engine's events; Flatten round trip, undo
     app/test_note_device_playback.cpp  # AP.2: a chord through an Arpeggiator renders stepped notes; a knob drag republishes nothing
     app/test_arp_retune.cpp  # AP.8a: the arp plays on through every tuning change (drag, definition, clip / track switch), structural edits, tempo, reset
+    app/test_plugin_link.cpp  # VP.4: plugin devices through the link (chain, rack, PDC, automation, fade / topology, state, CC, missing)
     golden/golden_audio.cpp
   DEPS pq_app)
+# VP.4: the test plugins (tests/plugins/test_plugins) for test_plugin_link.cpp.
+add_dependencies(pq_tests_playback pq_test_plugins pq_plugin_scan_child)
+target_compile_definitions(pq_tests_playback PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
+                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
 # T3.18: the audio device manager (settings file, startup settings, device switching / hot-plug / ASIO driver resets
 # over scripted devices, test tone, CPU meter). Real devices only with PQ_TEST_AUDIO_DEVICE=1.
@@ -400,7 +405,8 @@ target_link_libraries(pq_plugin_scan_child PRIVATE pq_plugins)
 pq_target_defaults(pq_plugin_scan_child)
 pq_add_test(pq_tests_plugins
   SOURCES plugins/test_scan.cpp plugins/test_instance.cpp
-  DEPS pq_plugins nlohmann_json::nlohmann_json user32)
+    plugins/test_plugin_graph.cpp  # VP.4: the plugin op in both backends, HostedPlugin
+  DEPS pq_plugins pq_jit pq_graph nlohmann_json::nlohmann_json user32)
 add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
@@ -444,7 +450,11 @@ pq_add_test(pq_tests_project
     engine/test_project_silence.cpp  # T1.x-silence: dormant units, silent buses, the engine's gate waits for tails
     engine/test_pdc.cpp  # T6.2: plugin-delay compensation (reported latency, the plan, reader-owned delay lines)
     engine/test_parallel.cpp  # MT.1: the task graph, the worker pool, the determinism oracle over project scenarios
-  DEPS pq_engine)
+  DEPS pq_engine pq_plugins)
+# VP.4: test_parallel.cpp's plugin scenario plays the test plugins.
+add_dependencies(pq_tests_project pq_test_plugins pq_plugin_scan_child)
+target_compile_definitions(pq_tests_project PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
+                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
 # T3.16: the engine timeline (transport, note sequencer, automation renderer), with the VoiceEngine and renderOffline.
 pq_add_test(pq_tests_timeline

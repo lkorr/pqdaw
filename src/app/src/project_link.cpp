@@ -1,6 +1,9 @@
 // The playback link (T3.17): pq/app/project_link.h describes it.
 #include "pq/app/project_link.h"
 
+#include "pq/document/plugin_devices.h"
+#include "pq/plugins/hosted_plugin.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -457,6 +460,8 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
   updateTuningTables(*current_);  // T2.6-fix1: before the first lowering names their indices
   applyParams(*current_, true);
   syncRecording(*current_);  // T6.6: before the first plan (Track Delay)
+  plugins_->setProjectDir(pluginDir());
+  (void)plugins_->sync(*current_);  // VP.4: the instances before the first lowering names their slots
   if (Status s = compileNow(current_); !s.ok()) return s;
   publishTempo(*current_);
   publishSequences(*current_);
@@ -541,6 +546,15 @@ Status ProjectLink::makeEngine() {
   resources_.signalTaps = signalTapViews_;  // TX.spectrum
   resources_.curves = curveViews_;          // GU.1: the control curves' slots
   resources_.samples = sampleViews_;        // SM.2: the Samplers' sample slots
+  if (!plugins_) {  // VP.4: made once per link (the instances outlive engines: a rate change restarts them)
+    PluginPool::Config pc;
+    pc.sampleRate = cfg_.sampleRate;
+    pc.maxBlockFrames = cfg_.blockFrames;
+    pc.offline = cfg_.offlinePlugins;
+    plugins_ = std::make_unique<PluginPool>(pc);
+    plugins_->setWaker(pluginWaker_, pluginWakerUser_);
+  }
+  resources_.plugins = plugins_->slots();
   co.resources = &resources_;
   // T2.6-fix4: every image holds the tuning tables it reads (the ones its compile named: compileHeld_). TMM.2: and the
   // meta-module slots it reads.
@@ -595,6 +609,7 @@ Status ProjectLink::setSampleRate(double rate) {
       compiler_ = std::move(oldCompiler);
       return s;
     }
+    if (plugins_) (void)plugins_->restart(rate, cfg_.blockFrames);  // VP.4: deactivate → activate at the new rate
     jitDone_.clear();
     jitFirst_.clear();
     jitLive_.clear();
@@ -685,6 +700,8 @@ ProjectLink::~ProjectLink() {
 void ProjectLink::attach(views::ViewContext& ctx) {
   detach();
   ctx_ = &ctx;
+  // VP.4: a save writes the plugins' states first (pq/app/plugin_pool.h).
+  ctx.setPluginStateSaver([this](const std::string& dir) { return savePluginStates(dir); });
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);
   // T6.7 / M6 review C1: the untitled document's recordings folder (moved into the project on its first save), a fresh
@@ -746,7 +763,45 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setLoweringProvided(false);
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
   if (ctx_ != nullptr) ctx_->setUnsavedRecordings({});  // T6.7b
+  if (ctx_ != nullptr) ctx_->setPluginStateSaver({});    // VP.4
   ctx_ = nullptr;
+}
+
+// ---- VP.4: plugins ------------------------------------------------------------------------------------------------
+
+bool ProjectLink::pumpPlugins() {  // UI thread
+  if (!plugins_) return false;
+  PluginPool::PumpResult r = plugins_->pump();
+  bool changed = false;
+  if (r.relower) {  // a latency changed: a new lowering (the atom's const) and PDC plan
+    requestCompile();
+    changed = true;
+  }
+  doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
+  if (store == nullptr) return changed;
+  for (const PluginPool::Edit& e : r.edits) {
+    switch (e.kind) {
+      case plugins::ParamEdit::Kind::Begin: ++pluginGesture_; break;  // one undo step per gesture (Q?-VP-e)
+      case plugins::ParamEdit::Kind::End: ++pluginGesture_; break;
+      case plugins::ParamEdit::Kind::Output: break;  // the processor's own value: not the user's edit
+      case plugins::ParamEdit::Kind::Value: {
+        const doc::Device* d = doc::findDevice(*store->current(), e.device).device;
+        if (d == nullptr || !d->plugin || d->plugin->param(e.param) == nullptr) break;
+        const Status st = store->dispatchCoalescing(
+            doc::SetDeviceParam{e.device, doc::pluginParamName(e.param), std::clamp(e.value, 0.0, 1.0)},
+            0x5650340000000000ull | (pluginGesture_ & 0xFFFFFFFFFFull));
+        changed |= st.ok();
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
+Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
+  if (!plugins_) return std::vector<std::pair<doc::DeviceId, std::string>>{};
+  plugins_->setProjectDir(dir);
+  return plugins_->saveStates(dir);
 }
 
 // ---- Slots ------------------------------------------------------------------------------------------------------
@@ -1270,6 +1325,12 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool structural = reset || c.structural();
   current_ = next;
   const doc::Project& p = *current_;
+  if (plugins_ && (reset || structural)) {  // VP.4: instances for new plugin devices before the compile names them
+    if (reset) plugins_->reset();
+    plugins_->setProjectDir(pluginDir());
+    (void)plugins_->sync(p);
+    if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
+  }
   {
     std::lock_guard lock(mutex_);
     metaDoc_ = next;
@@ -2358,6 +2419,11 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   }
   lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
   lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
+  // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
+  if (plugins_) {
+    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
+    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+  }
   // FZ.2: the frozen tracks whose current render is in the published audio image play it (one clip player); the freeze
   // render's private link exports its tracks' own contribution.
   const uint64_t compileStart = compileStarts_.fetch_add(1, std::memory_order_acq_rel) + 1;

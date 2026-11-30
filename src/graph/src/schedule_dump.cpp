@@ -165,7 +165,8 @@ private:
       case OpKind::Kernel: name = dsp::kernelInfo(o.kernel).name; break;
       case OpKind::Broadcast: name = "broadcast"; break;
       case OpKind::Reduce:
-      case OpKind::Send: name = std::string(atomSignature(o.atom).name); break;
+      case OpKind::Send:
+      case OpKind::Plugin: name = std::string(atomSignature(o.atom).name); break;
     }
     std::string t = "    #" + std::to_string(i) + " " + name + "/" + std::to_string(o.lanes) + " (";
     const auto ins = s_.inputs(o);

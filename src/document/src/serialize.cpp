@@ -813,7 +813,7 @@ private:
   }
 
   void deviceHead(const PathSeg& at, const Device& d) {
-    w_.beginObject(d.meta != nullptr || d.panel != nullptr);
+    w_.beginObject(d.meta != nullptr || d.panel != nullptr || d.plugin != nullptr);
     w_.key("id");
     w_.integer(d.id.value);
     w_.key("patch");
@@ -860,6 +860,7 @@ private:
       w_.endObject();
     }
     if (d.panel) panelObject(PathSeg(&at, "panel"), *d.panel);  // GU.3 (schema 21)
+    if (d.plugin) pluginObject(PathSeg(&at, "plugin"), *d.plugin);  // VP.4
     if (d.meta) {  // TMM.3 (schema 10): one line per instance, by path
       const PathSeg mat(&at, "meta");
       w_.key("meta");
@@ -870,6 +871,46 @@ private:
       }
       w_.endObject();
     }
+  }
+
+  // VP.4 (model.h PluginRef): "plugin": {"format", "uid", "name", "vendor", "version", "path", "io": [main in, main
+  // out, sidechain in, note in], "latency", "tail", "state"?, "params": [[id, name, default, steps, flags], …]}.
+  void pluginObject(const PathSeg& at, const PluginRef& r) {
+    w_.key("plugin");
+    w_.beginObject(true);
+    auto text = [&](const char* k, const std::string& v) {
+      w_.key(k);
+      w_.string(PathSeg(&at, k), v);
+    };
+    text("format", r.format);
+    text("uid", r.uid);
+    text("name", r.name);
+    text("vendor", r.vendor);
+    text("version", r.version);
+    text("path", r.path);
+    w_.key("io");
+    w_.beginArray(false);
+    for (uint32_t v : {r.mainIn, r.mainOut, r.sidechainIn, r.noteIn}) w_.integer(v);
+    w_.endArray();
+    w_.key("latency");
+    w_.integer(r.latency);
+    w_.key("tail");
+    w_.integer(r.tail);
+    if (!r.state.empty()) text("state", r.state);
+    const PathSeg pat(&at, "params");
+    w_.key("params");
+    w_.beginArray(true);
+    for (const PluginParamRef& p : r.params) {
+      w_.beginArray(false);
+      w_.integer(p.id);
+      w_.string(pat, p.name);
+      w_.number(pat, p.defaultValue);
+      w_.integer(p.steps);
+      w_.integer(p.flags);
+      w_.endArray();
+    }
+    w_.endArray();
+    w_.endObject();
   }
 
   // GU.1 (schema 20): {"min", "max", "unit"?, "digits"?, "step"?, "mode"?, "output"?, "preset", "presetArg"?,
@@ -2398,7 +2439,7 @@ private:
   // own patch text) and "chainInput" (11: a native engine's main input is its type's).
   static constexpr std::string_view kDeviceKeys[] = {"id",       "patch",  "kind", "active", "params",
                                                      "settings", "source", "crlf", "rack", "name", "meta",
-                                                     "chainInput", "group", "curves", "panel", "default"};
+                                                     "chainInput", "group", "curves", "panel", "default", "plugin"};
 
   std::vector<DevicePtr> devices(const PathSeg& listAt) {
     std::vector<DevicePtr> list;
@@ -2438,7 +2479,65 @@ private:
       case 13: d.curves = paramCurves(f); break;  // GU.1 (schema 20; TX.knob-curves' names: schema 16 … 19)
       case 14: d.panel = panelObject(f); break;  // GU.3 (schema 21)
       case 15: d.defaultPosition = r_.readDouble(f); break;  // TX.reset-default (checkList: value blocks, [0, 1])
+      case 16: d.plugin = pluginObject(f); break;  // VP.4 (checkList: plugin devices only)
     }
+  }
+
+  // VP.4: the writer's pluginObject.
+  PluginRefPtr pluginObject(const PathSeg& at) {
+    static constexpr std::string_view kKeys[] = {"format", "uid", "name", "vendor", "version", "path",
+                                                 "io",     "latency", "tail", "state", "params"};
+    PluginRef r;
+    Members m(r_, at, kKeys);
+    for (int k; (k = m.next()) >= 0;) {
+      const PathSeg f(&at, kKeys[static_cast<size_t>(k)]);
+      switch (k) {
+        case 0: r.format = str(f); break;
+        case 1: r.uid = str(f); break;
+        case 2: r.name = str(f); break;
+        case 3: r.vendor = str(f); break;
+        case 4: r.version = str(f); break;
+        case 5: r.path = str(f); break;
+        case 6: {
+          uint32_t* io[] = {&r.mainIn, &r.mainOut, &r.sidechainIn, &r.noteIn};
+          r_.beginArray(f);
+          size_t i = 0;
+          for (; r_.nextElement(f); ++i) {
+            const uint32_t v = u32(f);
+            if (i < 4) *io[i] = v;
+          }
+          if (i != 4) r_.failValue(f, "four channel / port counts");
+          break;
+        }
+        case 7: r.latency = u32(f); break;
+        case 8: r.tail = u32(f); break;
+        case 9: r.state = str(f); break;
+        case 10: {
+          r_.beginArray(f);
+          for (size_t i = 0; r_.nextElement(f); ++i) {
+            const PathSeg el(&f, i);
+            PluginParamRef p;
+            r_.beginArray(el);
+            size_t j = 0;
+            for (; r_.nextElement(el); ++j) {
+              switch (j) {
+                case 0: p.id = u32(el); break;
+                case 1: p.name = str(el); break;
+                case 2: p.defaultValue = r_.readDouble(el); break;
+                case 3: p.steps = i32(el); break;
+                case 4: p.flags = u32(el); break;
+                default: r_.failValue(el, "a plugin param is [id, name, default, steps, flags]");
+              }
+            }
+            if (j != 5) r_.failValue(el, "a plugin param is [id, name, default, steps, flags]");
+            r.params.push_back(std::move(p));
+          }
+          break;
+        }
+      }
+    }
+    m.require({0, 1, 6, 10});
+    return std::make_shared<const PluginRef>(std::move(r));
   }
 
   // ---- Meta modules (TMM.3, schema 10) ----

@@ -779,6 +779,10 @@ private:
         rec.fn = &host::sendKernel;
         rec.args.state = const_cast<host::SendInfo*>(host().sendInfo(i));
         break;
+      case g::OpKind::Plugin:  // VP.4
+        rec.fn = &host::pluginKernel;
+        rec.args.state = host().pluginInfo(i);
+        break;
     }
     if (voiceStage_ && op.kind == g::OpKind::Kernel && op.lanes == 8 && dsp::kernelInfo(op.kernel).readsLanes)
       im.laneRecs_.push_back(static_cast<uint32_t>(im.recs_.size()));  // SM.14 (a solve body's records too)

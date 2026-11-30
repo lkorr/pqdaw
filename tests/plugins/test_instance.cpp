@@ -115,7 +115,8 @@ TEST_CASE("plugins: describe the test synth and fx in both formats") {
     CHECK(x.mainOut == 2);
     CHECK(x.noteIn == 0);
     CHECK_FALSE(x.hasEditor);
-    REQUIRE(x.params.size() == 1);
+    // VP.4: the VST3 fx also has a Latency param (2) for the PDC tests.
+    REQUIRE(x.params.size() == (f == PluginFormat::Vst3 ? 2u : 1u));
     CHECK(x.params[0].id == 1);
   }
 }
