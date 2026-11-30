@@ -506,8 +506,18 @@ TEST_CASE("FD.3 ranged value blocks: Min and Max lower with their curves' ranges
     CHECK(rootParam(low, valueParamName(test_blocks::member(d.doc(), plain, std::string(kVcaValueName)))) == nullptr);
   }
   // A knob move is a param write; an edit of the curve recompiles (the declared range is the curve's).
+  // SW-B-06: the root param's default is its range's low end, not the knob's value, so the move leaves every patch as
+  // it was (a later structural edit elsewhere recompiles nothing of this track).
+  auto hashes = [&] {
+    std::vector<uint64_t> h;
+    for (const auto& lp : d.lowered().patches) h.push_back(lp->hash);
+    return h;
+  };
+  CHECK(rootParam(d.lowered(), valueParamName(si.roles.min))->defaultValue.value() == 0.01);
+  const std::vector<uint64_t> before = hashes();
   d.edit(ops::setDeviceParam(d.doc(), si.roles.min, std::string(kValueParam), 0.5));
   CHECK_FALSE(d.store.lastChanges().structural());
+  CHECK(hashes() == before);
   pq::dsp::Curve wider = *d.dev(si.roles.min).curve(kValueParam);
   wider.max = 1.0;
   REQUIRE(d.store.dispatch(SetParamCurve{si.roles.min, std::string(kValueParam), wider, false}).ok());

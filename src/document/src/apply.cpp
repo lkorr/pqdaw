@@ -2250,10 +2250,11 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   cs.params.push_back(ParamRef::device(c.device, c.param));
   // GU.f4 (lower.h "Structural value blocks"): a value block lowered as a literal recompiles. FD.10: so does a lane
   // offset made or removed (the lowering packs the lanes, lower.h "Lane tabs"); a change of one is a param write.
-  // FD.12: the same for a spread's end; its shape and seed are the lowering's constants (any change recompiles).
-  const bool constants = spread && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed);
+  // FD.12: the same for a spread's end. SW-B-09: its shape and seed set the fractions, runtime params of the lowering
+  // (lower.h "Lane tabs"): a change of either, stored or cleared, is a param write (the spread is on by its ends).
+  const bool fractions = spread && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed);
   const ChangeFlag cls =
-      lowersAsLiteral(*s, *loc.device) || constants || (lane && had != c.value.has_value()) ||
+      lowersAsLiteral(*s, *loc.device) || (lane && !fractions && had != c.value.has_value()) ||
               (plugin && had != c.value.has_value())  // VP.4: a plugin param exposed or no longer: its patch changes
           ? kChangeStructural
           : kChangeParam;
@@ -2283,7 +2284,11 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
   }
   std::vector<DeviceValue> settings = loc.device->settings;
   if (!setValue(settings, c.setting, c.value)) return s;
-  return editDeviceAt(s, c.device, cs, kChangeStructural, [&](Device& d) {
+  // SW-B-15: settings nothing compiles are Meta: a group's legato and glide (stored only, IG.4) and a plugin's pitch out
+  // (PluginPool::sync applies it; the link syncs the pool on a Meta change of a plugin device).
+  const bool meta = (isGroupDevice(*loc.device) && (c.setting == kGroupLegato || c.setting == kGroupGlide)) ||
+                    (isPluginDevice(*loc.device) && c.setting == kPluginPitchOutSetting);
+  return editDeviceAt(s, c.device, cs, meta ? kChangeMeta : kChangeStructural, [&](Device& d) {
     d.settings = std::move(settings);
     return ok();
   });

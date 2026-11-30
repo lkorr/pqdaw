@@ -625,3 +625,35 @@ TEST_CASE("VP.5 (VP.4b leftover): Bounce renders the plugin's live state, its in
   std::error_code ec;
   fs::remove_all(dir, ec);
 }
+
+// SW-B-15: the pitch out is a Meta edit (nothing the engine compiles reads it): no lowering, no compile; the link syncs
+// its plugin pool on a Meta change of a plugin device, so the running instance plays the new mode at once.
+TEST_CASE("VP.5 pitch out (SW.3): a change while the link runs is applied without a compile") {
+  const PluginFormat f = PluginFormat::Clap;
+  const std::string path = pqt::synthPath(f);
+  KeepLoaded keep(path);
+  Song s(f, {0, 5, 6, 10, 18, 31, 37, -4});
+  s.mode(PluginPitchOut::Raw);
+  auto link = app::makeOfflineLink(s.store.current(), kRate, "", 0, false);
+  REQUIRE_MESSAGE(link.ok(), (link.ok() ? std::string() : link.error().message));
+  const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { (*link)->onDocumentChange(e); });
+  REQUIRE((*link)->settleOffline(0, app::kSettleMinSeconds, app::kSettleMaxSeconds).ok());
+  (void)pqt::drainLog(path);
+  const uint64_t compiles = (*link)->stats().compiles;
+  s.mode(PluginPitchOut::Mpe);
+  CHECK_FALSE(s.store.lastChanges().structural());
+  CHECK(s.store.lastChanges().has(kChangeMeta));
+  (*link)->flush();
+  CHECK((*link)->stats().compiles == compiles);
+  engine::BufferSink sink;
+  REQUIRE((*link)->renderOffline(0, kFrames, sink).ok());
+  s.store.unsubscribe(sub);
+  link->reset();
+  uint32_t ons = 0;
+  for (const PqTestLogEntry& e : notesOf(pqt::drainLog(path)))
+    if (e.kind == kPqLogNoteOn) {
+      ++ons;
+      CHECK((e.channel >= 1 && e.channel <= 15));  // MPE: every note on a member channel
+    }
+  CHECK(ons == 8);
+}

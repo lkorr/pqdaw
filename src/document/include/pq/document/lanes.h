@@ -158,6 +158,9 @@ enum class LaneSpreadPart : uint8_t { Lo = 0, Hi, Shape, Seed };
 inline constexpr uint32_t kLaneSpreadSeed = 1;  // a spread's seed when none is stored (the Spread module's first)
 // "value__sp_lo" … for ("value", part).
 std::string laneSpreadParamName(std::string_view param, LaneSpreadPart part);
+// SW-B-09: "value__sp_t3" for ("value", 3): lane 3's fraction t 3 of a spread, a runtime param of the lowering only
+// (lower.h "Lane tabs"; never stored in the document).
+std::string laneSpreadFractionName(std::string_view param, uint32_t lane);
 // Whether `name` is a spread's param (then `base` and `part` are its parts).
 bool parseLaneSpreadParam(std::string_view name, std::string_view& base, LaneSpreadPart& part) noexcept;
 // `name` without a lane offset's or a spread's suffix (itself when it has none).

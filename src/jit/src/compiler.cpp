@@ -239,17 +239,26 @@ struct Compiler::Session {
       llvmGate.unlock();
     }
   }
-  // RAII: the gate, shared, for one compile.
+  // RAII: the gate, shared, for one compile. SW-B-14: it also marks this thread as holding the gate of this session
+  // (heldBy), so a release on this thread (a dropped live code, a rejected disk entry) parks its code instead of
+  // try_lock-ing a shared_mutex the same thread holds shared (undefined behaviour; MSVC's SRWLOCK merely says no).
+  static const Session*& heldBy() noexcept {
+    thread_local const Session* s = nullptr;
+    return s;
+  }
   struct Compiling {
     Session& s;
-    explicit Compiling(Session& session) : s(session) {
+    const Session* outer;
+    explicit Compiling(Session& session) : s(session), outer(heldBy()) {
       s.llvmGate.lock_shared();
       s.active.fetch_add(1);
+      heldBy() = &s;
     }
     ~Compiling() {
+      heldBy() = outer;
       s.active.fetch_sub(1);
       s.llvmGate.unlock_shared();
-      s.drainIfIdle();
+      if (outer != &s) s.drainIfIdle();  // (nested in another compile of this session on this thread: it drains)
     }
     Compiling(const Compiling&) = delete;
     Compiling& operator=(const Compiling&) = delete;
@@ -306,7 +315,7 @@ namespace {
 struct CodeReleaser {
   Compiler::Session* s = nullptr;
   void operator()(SharedCode* c) const noexcept {
-    if (s->llvmGate.try_lock()) {
+    if (Compiler::Session::heldBy() != s && s->llvmGate.try_lock()) {  // (held shared by this thread: park it)
       s->freeCode(c);
       s->drainReleased();
       s->llvmGate.unlock();
@@ -318,7 +327,7 @@ struct CodeReleaser {
       s->pendingRelease.store(true);
     }
     s->releasesDeferred.fetch_add(1);
-    s->drainIfIdle();  // the compiles may have left between our two looks
+    if (Compiler::Session::heldBy() != s) s->drainIfIdle();  // the compiles may have left between our two looks
   }
 };
 
@@ -489,8 +498,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileGuarded(const gra
   // Q111 C: the final image if the cache has it (memory, disk, AOT seed: about a millisecond) …
   auto cached = compileImpl(schedule, o, stats, true, true);
   if (cached.ok() || cached.error().code != ErrorCode::NotFound) return cached;
-  // … else voice groups only, when pairs would add anything (else the final image is no slower to compile).
-  if (!pairsPlanned(schedule, o)) return compileImpl(schedule, o, stats, false, true);
+  // … else voice groups only, when the paired stages are most of the unit (SW-B-08: else the first image costs about
+  // what the final one does, and the final one would come twice as late: a small instrument before a big Reverb).
+  if (pairedOpShare(schedule, o) <= 0.5) return compileImpl(schedule, o, stats, false, true);
   CompileOptions q = o;
   q.voiceCode = VoiceCode::Groups;
   auto first = compileImpl(schedule, q, stats, false, false);
@@ -498,18 +508,22 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileGuarded(const gra
   return first;
 }
 
-bool Compiler::pairsPlanned(const graph::Schedule& schedule, const CompileOptions& options) const {
+double Compiler::pairedOpShare(const graph::Schedule& schedule, const CompileOptions& options) const {
+  const VoiceCode vc = resolveVoiceCode(options.voiceCode, session_->features.find("+avx512f") != std::string::npos);
+  if ((vc != VoiceCode::Pairs256 && vc != VoiceCode::Pairs512) || schedule.ops.empty()) return 0.0;
   detail::PtrTable tab;
   auto host = detail::buildHost(schedule, options.maxBlockFrames, options.maxVoiceGroups, options.resources, true, tab,
                                 options.sleep);
-  if (!host) return false;
+  if (!host) return 0.0;
   detail::GenOptions go;
   go.cpu = session_->cpu;
   go.features = session_->features;
   go.pairs = true;
-  for (uint8_t p : detail::pairPlan(schedule, (*host)->layout_, go))
-    if (p) return true;
-  return false;
+  const std::vector<uint8_t> plan = detail::pairPlan(schedule, (*host)->layout_, go);
+  size_t paired = 0;
+  for (size_t k = 0; k < plan.size() && k < schedule.stages.size(); ++k)
+    if (plan[k]) paired += schedule.stages[k].numOps;
+  return static_cast<double>(paired) / static_cast<double>(schedule.ops.size());
 }
 
 Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph::Schedule& schedule, const CompileOptions& options,

@@ -131,6 +131,13 @@ std::string laneSpreadParamName(std::string_view param, LaneSpreadPart part) {
   return s;
 }
 
+std::string laneSpreadFractionName(std::string_view param, uint32_t lane) {
+  std::string s(param);
+  s += "__sp_t";
+  s += std::to_string(lane);
+  return s;
+}
+
 bool parseLaneSpreadParam(std::string_view name, std::string_view& base, LaneSpreadPart& part) noexcept {
   for (size_t i = 0; i < std::size(kSpreadSuffix); ++i)
     if (name.size() > kSpreadSuffix[i].size() && name.ends_with(kSpreadSuffix[i])) {

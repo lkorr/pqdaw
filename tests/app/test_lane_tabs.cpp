@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#include <optional>
 
 #include "lanes_fixture.h"
 
@@ -518,4 +519,58 @@ TEST_CASE("lane spread (FD.12): an end moved while it plays is a param write - n
   const size_t cut = static_cast<size_t>(kBefore) * kBlock;
   CHECK(std::memcmp(R0.data(), R1.data(), cut * sizeof(float)) == 0);
   CHECK(maxDiffFrom(R0, R1, cut) > 1e-3);
+}
+
+// SW-B-09: a spread's shape and seed set its fractions, runtime params of the lowering: a change while it plays is a
+// param write (no compile), and the lanes then sound as a spread made with that shape and seed from the start.
+TEST_CASE("lane spread (SW.3): a shape or seed change while it plays is a param write - no compile; the lanes then play the new fractions") {
+  constexpr uint32_t kBefore = 20, kAfter = 120;
+  const SpreadCase sc;
+  auto play = [&](std::optional<ops::LaneSpreadChange> atStart, std::optional<ops::LaneSpreadChange> edit, uint64_t& compiles) {
+    Song s;
+    DeviceId freq;
+    spreadSong(s, sc, 0, 7, freq);
+    if (atStart) REQUIRE(s.store.dispatch(ops::setLaneSpread(*s.store.current(), freq, *atStart)->command).ok());
+    Player p(s.store.current());
+    const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { p.link->onDocumentChange(e); });
+    std::vector<float> L, R;
+    p.run(kBefore, L, R);
+    p.link->flush();
+    const uint64_t before = p.link->stats().compiles;
+    if (edit) {
+      auto e = ops::setLaneSpread(*s.store.current(), freq, *edit);
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(s.store.dispatch(e->command).ok());
+      p.link->flush();
+    }
+    compiles = p.link->stats().compiles - before;
+    p.run(kAfter, L, R);
+    CHECK(p.link->lastError().empty());
+    s.store.unsubscribe(sub);
+    return std::make_pair(L, R);
+  };
+  ops::LaneSpreadChange random;
+  random.shape = SpreadShape::Random;
+  random.seed = 5;
+  ops::LaneSpreadChange seed9;
+  seed9.seed = 9;
+  ops::LaneSpreadChange random9 = random;
+  random9.seed = 9;
+  uint64_t n = 0;
+  const auto [L0, R0] = play(std::nullopt, std::nullopt, n);                // Even throughout
+  const auto [L1, R1] = play(std::nullopt, random, n);                      // Even, then Random seed 5
+  CHECK(n == 0);
+  const auto [L2, R2] = play(random, std::nullopt, n);                      // Random seed 5 from the start
+  const auto [L3, R3] = play(random, seed9, n);                             // then seed 9
+  CHECK(n == 0);
+  const auto [L4, R4] = play(random9, std::nullopt, n);                     // seed 9 from the start
+  const size_t cut = static_cast<size_t>(kBefore) * kBlock, settled = cut + 80 * kBlock;  // (the 20 ms glide; the bands' memory of it)
+  REQUIRE(peak(R0) > 0.01);
+  CHECK(std::memcmp(R0.data(), R1.data(), cut * sizeof(float)) == 0);  // the same until the edit
+  CHECK(maxDiffFrom(R0, R1, settled) > 1e-3);                           // Even and Random differ on lane 8 …
+  CHECK(maxDiffFrom(R1, R2, settled) < 1e-4);                           // … and then play what Random plays
+  CHECK(maxDiffFrom(L1, L2, settled) < 1e-4);
+  CHECK(maxDiffFrom(R2, R3, settled) + maxDiffFrom(L2, L3, settled) > 1e-3);  // another seed: other fractions
+  CHECK(maxDiffFrom(R3, R4, settled) < 1e-4);
+  CHECK(maxDiffFrom(L3, L4, settled) < 1e-4);
 }

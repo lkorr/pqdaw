@@ -52,8 +52,8 @@ namespace g = pq::graph;
 
 // Entry format: bump kFormat whenever the payload layout or the meaning of a key field changes.
 constexpr char kMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'C', 'C', 'H'};
-constexpr uint32_t kFormat = 6;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
-                                 // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5)
+constexpr uint32_t kFormat = 7;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
+                                 // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3)
 constexpr uint32_t kHeaderBytes = 64;
 constexpr uint64_t kMaxPayload = uint64_t{256} << 20;
 constexpr const wchar_t* kExt = L".pqjit";
@@ -221,9 +221,10 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
     if (constRead[i]) h.put(x.value), h.put(x.kind);  // the bits (−0, NaN payloads)
   }
   h.put(s.params.size());
-  for (const g::ParamSlot& x : s.params) {  // not `key` / `node`
-    h.put(x.kind), h.put(x.defaultValue), h.put(x.hasRange), h.put(x.rangeMin), h.put(x.rangeMax);
-  }
+  // Params: only the kind (a bool param's pattern is a lane mask). SW-B-07: the code loads every param's pattern from
+  // aux memory; its default and its clamp are the host's (ImageHost fills and clamps from the requesting schedule), so
+  // units that differ only in defaults or ranges (a cable amount, a value block's knob) share their code.
+  for (const g::ParamSlot& x : s.params) h.put(x.kind);  // not `key` / `node` / `defaultValue` / the range
   h.put(s.outputs.size());
   for (const g::OutputRef& x : s.outputs) {
     h.put(x.isExport), h.put(x.channel);

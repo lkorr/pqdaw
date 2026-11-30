@@ -189,7 +189,10 @@
 // tuning node's params "tuning:<tuning id>:reference", ":equave", ":generator", ":period", ":stretch" (patch names
 // tref<i>, tper<i>, tgen<i>, tst<i> for node i), one entry per track that follows the tuning, all with the same key)
 // that the app maps to a project param slot that never moves, and the current value; `ref` is the document ParamRef
-// where there is one (automation lanes target it; gates are derived).
+// where there is one (automation lanes target it; gates are derived). SW-B-06: a value that a Param-class edit moves
+// (a wire's amount, a ranged value block's value, the tuning params) is never the patch param's DEFAULT (the defaults
+// are fixed), so such an edit leaves the patch, its unit hash and its JIT key as they were, and a later structural edit
+// elsewhere recompiles only the units it changes.
 //
 // Not RT code.
 
@@ -289,6 +292,8 @@ enum class NodeRole : uint8_t {
   TuningNode = 0,  // entity: the tuning id; k: its params, the tuning_hz node, its table / node constants
   SendInput = 1,   // entity: the sending track's id; k: its input port, level param, dB → gain, gain_add, z1
   Device = 2,      // T4.1: entity: a device id; k = 0: the device's call node, k = 1: its mono → stereo adapter
+                   // (SW-B-09: a spread value block's fraction params also take ITS id's TuningNode and SendInput slots:
+                   // a device id is no tuning's or track's, as with wires below; "Lane tabs")
   // T4.7: entity: a wire id; k < kWireNodeSlots. Every entity kind draws its id from the one IdSource, so a wire id is
   // never a tuning, track or device id: a wire's nodes take the k slots of all three role spaces (k / 16 picks it).
   // k 0–15: the wire's own nodes; k 16–47: the nodes of the param it modulates (keyed by its lowest wire id).
@@ -584,7 +589,7 @@ struct WireState {
 // its ends as offsets from All; "_shape", "_seed") plays N values instead of one. It is lowered as a DRIVEN control (a
 // site, as a wire or an automation lane makes one: lower.h "Modulation wires"), wired or not:
 //     position = clip(d<id>__value + lerp(lo, hi, pack(t 0, …, t N − 1)) + pack(o 0, …, o N − 1), 0, 1)
-//       lo / hi = d<id>__value__sp_lo / _hi;  t i = spreadFraction(shape, N, seed, i)   (the spread's term: with one)
+//       lo / hi = d<id>__value__sp_lo / _hi;  t i = d<id>__value__sp_t<i>               (the spread's term: with one)
 //       o i     = d<id>__value__l<i>  (lane i's offset), 0 (none)                          (the offsets': with one)
 // then everything after (the wires' sum, the `curve` atom, the add / units stages) element-wise as for a lane cable into
 // the control, which adds on top per lane; the modulation tap reads the first lane. All (d<id>__value, the knob
@@ -592,16 +597,18 @@ struct WireState {
 // the whole spread by the same amount; the clip is at evaluation only (All to an edge and back gives the lanes' shape
 // back). Each offset and each end of a spread is its own runtime param (LoweredParam "dev<id>:value__l<i>@pos",
 // "dev<id>:value__sp_lo@pos", declared −1 … 1): a change of one is a param write (the link's applyDeviceParams), never a
-// compile, exactly as a knob turn on All; making or removing one, and a spread's shape or seed (its constants), is
-// structural (apply.cpp: one recompile). The t i are constants in one pack per (shape, seed, N) per track patch, shared
-// by every control that spreads alike. The curve atom's slot is the control's (CurveSite::held false: the response
+// compile, exactly as a knob turn on All; making or removing one is structural (apply.cpp: one recompile). SW-B-09: so
+// are the fractions t i = spreadFraction(shape, N, seed, i) (LoweredParam "dev<id>:value__sp_t<i>", lanes.h
+// laneSpreadFractionName, declared 0 … 1): a shape or seed change is a Param edit whose new t i the link writes (its
+// full param pass), never a compile. Their N param nodes and their pack take the device id's TuningNode slots 0 … 15
+// and its SendInput slot 0 (a device id is never a tuning's or a track's), not the literal pool. The curve atom's slot is the control's (CurveSite::held false: the response
 // displays evaluate it from the params, per lane, and do not hold it as a driven control). Not applied: a literal block
 // (lower.h "Structural value blocks": one value for every lane — ops::setLaneParam / setLaneSpread refuse it), a
 // switched-off block, one lowered in another track's patch (an instrument group's remote run), lanes at or above N; a
 // block with neither lowers to the IR it always did. Cost: per such block one add per term and one clip on N lanes at
-// param rate (a spread: one lerp more), plus its curve atom at param rate; nothing per sample. Node ids come from the
-// track's literal pool (kEntityNodeBase − 256 = 768 per track): offsets take up to N + 3 per control, a spread 4 more
-// (5 alone) plus N + 1 once per distinct shape and N, beside the site's own few; a track runs out near 30 controls with
+// param rate (a spread: one lerp and N param loads more), plus its curve atom at param rate; nothing per sample. Node
+// ids come from the track's literal pool (kEntityNodeBase − 256 = 768 per track): offsets take up to N + 3 per control,
+// a spread 4 more (5 alone), beside the site's own few; a track runs out near 30 controls with
 // offsets on all 16 lanes, about 70 with a spread only (the lowering then fails with the literal-pool error).
 // ---- Cut wires (WI.2; docs/plans/RB.md D1) --------------------------------------------------------------------------
 // A wire whose signal the compiler refused (type inference blamed it: graph::TypeBlame, engine::UnitTypeFailure) is CUT
@@ -784,7 +791,7 @@ double paramPosition(const Device& device, std::string_view param, const graph::
 // runtime param the patch `Value` declares without a range (its curve may run anywhere), so the compiler knows nothing
 // of what it holds. A ranged one that nothing drives (no lowered wire into it, no automation lane) and that is no
 // literal is lowered instead as a ROOT param of the track patch — the same name d<id>__value, so lowerParams writes it
-// as before — declared [curve.min .. curve.max] and connected to the block's call (NodeRole::Device slot 8). The engine
+// as before — declared [curve.min .. curve.max] (its default curve.min, SW-B-06: never the knob's value) and connected to the block's call (NodeRole::Device slot 8). The engine
 // clamps a runtime param to its declared range, so the range holds whatever is written; a curve edit of the block is a
 // structural change (apply: SetParamCurve), so the declaration never lags the curve. Driven, it is the `curve` atom as
 // any control (no compile-time range: QUESTIONS Q?-FD.1-b); inside an instrument group lowered in its host's patch
