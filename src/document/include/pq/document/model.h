@@ -827,6 +827,7 @@ struct PluginRef {
   std::string name, vendor, version, path;
   uint32_t mainIn = 0, mainOut = 0, sidechainIn = 0, noteIn = 0;
   uint32_t latency = 0, tail = 0;  // as scanned (the live instance's latency wins while it runs)
+  bool noteTuning = false;  // VP.5: it takes a per-note tuning expression (VST3 kTuningTypeID / CLAP note dialect)
   std::vector<PluginParamRef> params;  // the plugin's order
   std::string state;                   // "" or the FNV-1a 64 (16 hex digits) of the saved state blob
   const PluginParamRef* param(uint32_t id) const noexcept;

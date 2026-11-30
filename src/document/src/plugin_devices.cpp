@@ -17,6 +17,24 @@ std::string pluginDevicePatch(std::string_view format, std::string_view uid) {
   return std::string(kPluginDevicePrefix) + std::string(format) + ":" + std::string(uid);
 }
 
+PluginPitchOut defaultPitchOut(const PluginRef& r) noexcept {
+  return r.noteTuning ? PluginPitchOut::Tuning : PluginPitchOut::Mpe;
+}
+
+PluginPitchOut pluginPitchOut(const Device& d) noexcept {
+  if (const DeviceValue* v = d.setting(kPluginPitchOutSetting))
+    if (v->value == 1.0 || v->value == 2.0 || v->value == 3.0) return static_cast<PluginPitchOut>(static_cast<int>(v->value));
+  return d.plugin ? defaultPitchOut(*d.plugin) : PluginPitchOut::Mpe;
+}
+
+Status checkPluginPitchOut(const Device& d, double value) {
+  auto bad = [](std::string m) { return Status(Error{ErrorCode::InvalidArgument, std::move(m), {}}); };
+  if (d.kind != DeviceKind::Instrument) return bad("only an instrument plugin has a pitch out");
+  if (value != 1.0 && value != 2.0 && value != 3.0) return bad("a plugin's pitch out is 1 (MPE), 2 (Tuning) or 3 (Raw)");
+  if (value == 2.0 && !(d.plugin && d.plugin->noteTuning)) return bad("this plugin takes no tuning expression (use MPE)");
+  return Ok{};
+}
+
 std::string pluginParamName(uint32_t id) { return "p" + std::to_string(id); }
 
 std::optional<uint32_t> pluginParamId(std::string_view name) noexcept {

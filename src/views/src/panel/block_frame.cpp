@@ -9,6 +9,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/meta/registry.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/theme.h"
@@ -418,6 +419,8 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
   // per column for up to eight controls (wider, Live-like), else three.
   size_t count = sig.consts.size();
   for (const devices::ParamInfo& prm : sig.params) count += prm.hidden ? 0u : 1u;
+  const bool pitchOut = doc::isPluginDevice(d) && d.kind == doc::DeviceKind::Instrument;  // VP.5: its pitch out menu
+  count += pitchOut ? 1u : 0u;
   constexpr float kCol = 64.0f, kKnobH = 56.0f, kSmallH = 28.0f, kGap = 6.0f, kW = 56.0f;
   const float colH = static_cast<float>(count <= 8 ? 2 : 3) * (kKnobH + kGap) - kGap;
   float x = 0.0f, y = 0.0f;
@@ -446,6 +449,7 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
     else place("knob", kKnobH, doc::controlBinding(d.id, prm.name), label);
   }
   for (const devices::ConstInfo& c : sig.consts) place("number", kSmallH, doc::settingBinding(d.id, c.name), titleCase(c.name));
+  if (pitchOut) place("menu", kSmallH, doc::settingBinding(d.id, std::string(doc::kPluginPitchOutSetting)), "Pitch out");
   p.width = std::max(kW, x + kW);
   p.height = count == 0 ? 0.0f : colH;
   return p;

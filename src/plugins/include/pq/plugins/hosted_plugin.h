@@ -3,8 +3,8 @@
 // A plugin as the engine plays it (VP.4, docs/plans/VP.md D3; ARCHITECTURE "Plugin hosting"): one PluginInstance (or
 // none: a missing plugin) behind one engine::PluginSlot, the slot's ProcessFn translating a `plugin` op's call into
 // the instance's ProcessBlock: the bus buffers as they are (planar, in place), the changed params as Param events at
-// offset 0, the block's note events (key = the nearest 12-TET key of the note-on's Hz; pitch out modes are VP.5),
-// the transport. Owned by the app's PluginPool (pq/app/plugin_pool.h), outside every compiled image.
+// offset 0, the block's note events through its PitchOut (VP.5, pq/plugins/pitch_out.h: Mpe / Tuning / Raw), the
+// transport. Owned by the app's PluginPool (pq/app/plugin_pool.h), outside every compiled image.
 //
 // Idle by tail: with silent input, no events, no held note, no param value set on the instance since its last block
 // (VP.4b: an editor's or the host's setParam wakes it) and a silent output, the instance is not called once the
@@ -24,6 +24,7 @@
 #include "pq/plugins/descriptor.h"
 #include "pq/plugins/events.h"
 #include "pq/plugins/instance.h"
+#include "pq/plugins/pitch_out.h"
 
 namespace pq::plugins {
 
@@ -61,16 +62,17 @@ public:
   // Statistics (relaxed): blocks skipped by the idle rule, note events dropped (the block's table was full).
   uint64_t idleBlocks() const noexcept { return idleBlocks_.load(std::memory_order_relaxed); }
 
+  // VP.5: the pitch-out mode the next block plays (any thread; the document's setting through PluginPool::sync). A
+  // change ends every held note in the old mode first.
+  void setPitchOut(PitchOutMode m) noexcept { pitchMode_.store(m, std::memory_order_relaxed); }
+  PitchOutMode pitchOutMode() const noexcept { return pitchMode_.load(std::memory_order_relaxed); }
+  // Tests: the audio thread's translator (read between blocks).
+  const PitchOut& pitchOut() const noexcept { return pitch_; }
+
 private:
   HostedPlugin() = default;
   static bool processFn(void* user, const engine::PluginCall& c) noexcept;  // RT-safe
   bool run(const engine::PluginCall& c) noexcept;                           // RT-safe
-
-  struct Held {
-    uint32_t id = 0;
-    int16_t key = -1;
-  };
-  static constexpr uint32_t kHeld = 256;  // notes held at once (more: the oldest's key is forgotten → its off drops)
 
   PluginDescriptor desc_;
   std::unique_ptr<PluginInstance> inst_;
@@ -78,15 +80,12 @@ private:
   std::atomic<uint32_t> latency_{0};
   std::atomic<uint32_t> tail_{0};
   std::atomic<uint64_t> idleBlocks_{0};
+  std::atomic<PitchOutMode> pitchMode_{PitchOutMode::Mpe};
   // Audio-thread state.
   PluginEvent events_[kMaxEventsPerBlock];
-  Held held_[kHeld];
-  uint32_t numHeld_ = 0;
+  PitchOut pitch_;  // VP.5
   uint64_t quietFrames_ = 0;
   bool sleeping_ = false;
 };
-
-// The nearest 12-TET MIDI key of `hz` (A4 = 440 Hz = key 69), clamped to 0 … 127. RT-safe.
-int16_t nearestKey(float hz) noexcept;
 
 }  // namespace pq::plugins

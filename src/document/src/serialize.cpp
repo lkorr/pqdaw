@@ -896,6 +896,10 @@ private:
     w_.integer(r.latency);
     w_.key("tail");
     w_.integer(r.tail);
+    if (r.noteTuning) {  // VP.5
+      w_.key("noteTuning");
+      w_.boolean(true);
+    }
     if (!r.state.empty()) text("state", r.state);
     const PathSeg pat(&at, "params");
     w_.key("params");
@@ -2494,7 +2498,7 @@ private:
   // VP.4: the writer's pluginObject.
   PluginRefPtr pluginObject(const PathSeg& at) {
     static constexpr std::string_view kKeys[] = {"format", "uid", "name", "vendor", "version", "path",
-                                                 "io",     "latency", "tail", "state", "params"};
+                                                 "io",     "latency", "tail", "state", "params", "noteTuning"};
     PluginRef r;
     Members m(r_, at, kKeys);
     for (int k; (k = m.next()) >= 0;) {
@@ -2520,6 +2524,7 @@ private:
         case 7: r.latency = u32(f); break;
         case 8: r.tail = u32(f); break;
         case 9: r.state = str(f); break;
+        case 11: r.noteTuning = r_.readBool(f); break;  // VP.5
         case 10: {
           r_.beginArray(f);
           for (size_t i = 0; r_.nextElement(f); ++i) {

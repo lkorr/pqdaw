@@ -71,6 +71,8 @@
 #include <thread>
 #include <vector>
 
+#include "pq/app/main_thread_calls.h"
+#include "pq/app/plugin_pool.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
 #include "pq/document/model.h"
@@ -118,6 +120,10 @@ struct OwnRenderRequest {
   bool jit = true;             // makeOfflineLink's
   const std::atomic<bool>* cancel = nullptr;
   std::atomic<float>* progress = nullptr;  // 0 … 1 (the range and the tail's maximum)
+  // VP.5 (Q332): the plugin states the render's instances start from (the live ones, taken on the main thread; null:
+  // the saved ones) and the main-thread queue their lifecycle calls run through (makeOfflineLink's OfflinePlugins).
+  std::shared_ptr<const PluginStates> pluginStates;
+  MainThreadCalls* pluginMainThread = nullptr;
 };
 struct OwnRender {
   uint64_t frames = 0;   // in the file
@@ -149,6 +155,12 @@ public:
     uint64_t chanceSeed = 0;
     // Called on the render thread when a result waits for takeResults() (the link posts it to the UI thread). May be null.
     std::function<void()> notify;
+    // VP.5 (Q332): a render whose document has plugin devices takes the live plugin states (`capturePlugins`, run on
+    // the main thread through `pluginMainThread` when the render starts) and makes its instances there. Null: the
+    // saved states, instances on the service thread. With a queue, the main thread drains it while it waits for the
+    // service (waitIdle, the destructor).
+    MainThreadCalls* pluginMainThread = nullptr;
+    std::function<PluginStates()> capturePlugins;
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -245,6 +257,7 @@ private:
   bool quit_ = false;
   std::vector<std::filesystem::path> swept_;  // the folders swept (service thread)
   std::thread worker_;  // started with the first job
+  std::atomic<bool> workerDone_{false};  // VP.5: workerMain returned (the destructor drains the main-thread queue until)
   std::atomic<uint64_t> gen_{1};
 };
 
