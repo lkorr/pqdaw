@@ -87,6 +87,7 @@ private:
   std::atomic<bool> suspended_{false};
   std::vector<float> cache_;  // kPluginChannels · maxFrames: the first call's output during a crossfade
   uint32_t cacheFrames_ = 0, cacheOut_ = 0;
+  int64_t cacheTime_ = -1;  // the cached block's ProcessContext::sampleTime
   std::atomic<uint64_t> calls_{0}, reused_{0}, passed_{0}, contended_{0};
 };
 

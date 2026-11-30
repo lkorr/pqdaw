@@ -372,6 +372,30 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     // VZ.3: the Spectrum's / Spectrogram's tone preview, out of the output's monitor pair (never the project).
     app->tone_ = std::make_unique<ToneService>(app->audio_->output());
     app->ctx_->setTonePort(app->tone_.get());
+    // VP.4: the plugin scan in the background (the cache first; children only for new or changed files), so the
+    // Device view's + menu lists the plugins. $PQ_NO_PLUGIN_SCAN=1 (and test runs of the exe, $PQ_NO_MIDI=1) skip it.
+    const char* noScan = std::getenv("PQ_NO_PLUGIN_SCAN");
+    const char* noMidiRun = std::getenv("PQ_NO_MIDI");
+    const bool off = (noScan != nullptr && *noScan != '\0' && *noScan != '0') ||
+                     (noMidiRun != nullptr && *noMidiRun != '\0' && *noMidiRun != '0');
+    if (!off) {
+      plugins::ScanConfig sc;
+      const char* base = SDL_GetBasePath();  // UTF-8, ends with a separator
+      sc.childExe = std::string(base != nullptr ? base : "") + "pqdaw.exe";
+      sc.folders = plugins::defaultScanFolders();
+      for (const std::string& f : loadPluginFolders(userSettingsPath())) sc.folders.push_back(f);
+      app->pluginScan_ = std::make_unique<plugins::ScanService>();
+      app->pluginScan_->start(std::move(sc));
+      plugins::ScanService* scan = app->pluginScan_.get();
+      app->ctx_->setPluginCatalog([scan] {
+        std::vector<doc::PluginRef> out;
+        if (scan->running()) return out;  // the result of a finished scan only
+        for (const plugins::ScanEntry& e : scan->result().entries)
+          if (e.status == plugins::ScanStatus::Ok)
+            for (const plugins::PluginDescriptor& d : e.plugins) out.push_back(pluginRefOf(d));
+        return out;
+      });
+    }
     // T5.7: files a drag brings in start loading into the link's pool while they hover.
     ProjectLink* link = app->link_.get();
     app->ctx_->setSamplePreloader([link](const std::string& path) { link->preloadSample(path); });

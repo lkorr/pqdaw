@@ -160,8 +160,7 @@ graph::Patch pluginCalleePatch(const Device& d, std::span<const uint32_t> expose
     decl.rangeMax = graph::Constant::real(1.0);
     if (pr != nullptr && !pr->name.empty())
       decl.attrs.push_back(graph::Attr{"label", {graph::AttrArg{"", graph::AttrValue::string(pr->name)}}});
-    if (pr != nullptr && pr->steps > 0)
-      decl.attrs.push_back(graph::Attr{"steps", {graph::AttrArg{"", graph::AttrValue::num(double(pr->steps) + 1.0)}}});
+    // (No @steps: a stepped param's value stays normalised, the plugin quantises it; @steps would make it an integer.)
     const graph::NodeIndex pn = p.addParam(pluginParamName(pid), std::move(decl));
     id();
     p.connect(pn, atom, static_cast<uint16_t>(in + 2));

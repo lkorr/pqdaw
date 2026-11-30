@@ -27,7 +27,7 @@ void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
   const uint32_t frames = std::min(c.frames, maxFrames_);
   const uint32_t nOut = std::min(c.numOut, kPluginChannels);
   // A second caller in the same block of a crossfade: the first call's output.
-  if (c.ctx != nullptr && c.ctx->pluginTwin && cacheFrames_ == frames) {
+  if (c.ctx != nullptr && c.ctx->pluginTwin && cacheFrames_ == frames && cacheTime_ == c.ctx->sampleTime) {
     for (uint32_t ch = 0; ch < nOut; ++ch)
       if (c.out[ch] != nullptr)
         std::memcpy(c.out[ch], cache_.data() + static_cast<size_t>(ch) * maxFrames_, sizeof(float) * frames);
@@ -55,6 +55,7 @@ void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
         std::memcpy(cache_.data() + static_cast<size_t>(ch) * maxFrames_, c.out[ch], sizeof(float) * frames);
     cacheFrames_ = frames;
     cacheOut_ = nOut;
+    cacheTime_ = c.ctx->sampleTime;
   } else {
     cacheFrames_ = 0;
   }

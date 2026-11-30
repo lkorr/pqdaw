@@ -210,7 +210,11 @@ Arrows point at dependencies. A module may only include headers from modules bel
    before and after it in the task stays trapped, and our host callbacks the plugin makes from inside it (event lists,
    parameter queues, output events) open their own `RtScope`. One instance is never called concurrently (one task);
    it may run on different workers block to block (`AudioThreadScope` answers CLAP's `is_audio_thread`). A plugin that
-   blocks stalls its own task only.
+   blocks stalls its own task only. VP.4: a plugin is called from its unit's task only, through the `plugin` op
+   (`engine::PluginSlot`, "Plugin hosting" below): the slot's busy flag makes a second concurrent caller (never in a
+   correct graph) get silence instead of a second call, and a crossfade's old image gets the new image's output of the
+   block (one plugin call per block). Instances are created, restarted and destroyed on the main thread only
+   (`PluginSlot::suspend` waits for a running call).
 
 ## 3. Key interfaces (sketches; the real headers are authoritative once written)
 
@@ -772,6 +776,10 @@ The project is tracks of BLOCKS (`model.h` Device; checks.cpp refuses anything e
 - **native engine** (`meta:<type>`) — a meta type whose expansion is real DSP (Wavetable, Envelope, Oscilloscope,
   Spectrum, Spectrogram): a leaf with a face, state in `Device::meta` (path "" only), its main input its type's chain
   input. No inside.
+- **note device** (`note:<type>`, AP.2) — a note stage on a MIDI track's notes link (the arpeggiator); never in the graph.
+- **plugin** (`plugin:<format>:<uid>`, VP.4) — a hosted VST3 / CLAP plugin, its description in `Device::plugin`
+  (`PluginRef`), an instrument (a MIDI track's) or an audio effect, global (never per voice). No inside; its params
+  are `p<id>` ("Plugin hosting").
 Everything else is built from these: the modules (`modules.h`: Phase Accumulator, VCA, the engines' groups, Utility,
 Saturator, LFO, Operator, the Basic Synth default instrument, the Wavetable Synth — group presets made in code, pasted by
 `ops::addDevice("module:<key>")` onto the path or `pasteBlocks` off it), racks (parallel groups derived from wiring,
@@ -988,6 +996,58 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Tile atlas (T3.8-fix1, `pq/ui/tile_atlas.h`)**: cached raster tiles that a widget rasterises once on the CPU (off its paint path) and draws as one textured quad per frame instead of re-emitting the geometry. `Renderer::tiles()` owns one `TileAtlas` (also `SceneTextures::tiles`, `PaintResources::tiles`; null without a GPU, so CPU-only paints draw directly): up to `kMaxTilePages` = 4 R8 pages of 2048² (16 MiB GPU, the bound; no CPU copy of the pages), sampled like glyph pages through the (1, 1, 1, R) swizzle, so a coverage mask drawn with vertex colour c works for any colour. Page texture ids are the table's last four (`tilePageTexture(p)`; user ids end below them). `allocate(w, h)` = shelves (heights rounded to 4) with a transparent one-texel border all round; per-page LRU eviction by frame stamp, never a page touched in the current frame; a cleared page's generation goes up and its tiles read `!valid()`. `write(tile)` returns the zeroed texels (incl. border) queued for upload; `upload()` creates newly opened pages' images, stages the queue in one copy, then `clearUploads()` + `beginFrame()` (`TestDriver::step` calls `beginFrame()` only). A tile drawn 1:1 with uv on texel boundaries is texel-exact. Users: clip note previews (T3.8-fix1), automation envelopes (T3.x-fix-paint) and circuit symbol bodies (T4.2). **CPU coverage rasteriser (T4.2, `pq/ui/raster.h`)**: `rasterizeCoverage(dl, dst, w, h, pitch, origin)` renders untextured draw-list triangles into an R8 tile as the GPU would (pixel centres, vertex alpha interpolated, positions snapped to 1/256 px with exact integer edge functions and the top-left rule, coverage accumulated as alpha over), so a tile drawn in colour k equals the geometry drawn directly in k (tested to 1/255 at 1×/1.5×/2×).
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
+
+### Plugin hosting (VP.3, VP.4; docs/plans/VP.md D3)
+- **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
+  `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
+  process per file, a cache). VP.4 adds `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
+  plugin) behind one `engine::PluginSlot`, its ProcessFn translating the op's call — the bus buffers as they are (planar,
+  in place), the changed params as Param events at offset 0, the block's note events (on / off at the nearest 12-TET key
+  of the note-on's Hz; the pitch-out modes are VP.5), the transport. `activate(…, offline)`: VST3 kOffline / CLAP render
+  offline for an offline render's link (`LinkConfig::offlinePlugins`, `makeOfflineLink`).
+- **Block** (`pq/document/plugin_devices.h`): `Device::patch` "plugin:<format>:<uid>" + `Device::plugin` (model.h
+  `PluginRef`: format, uid, names, path, bus counts, latency / tail as scanned, every param's id / name / default / steps
+  / flags, `state`). The project lowers and shows the device without the plugin installed. Params `p<id>` (VST3 ParamID /
+  clap_id), values normalised 0 … 1 (knob positions on a linear curve). EXPOSED params — a value in `Device::params`,
+  an automation lane, a wire, a control mapping (VP.9) — are the lowered patch's params (≤ 256, lowest ids first);
+  exposing one is structural (SetDeviceParam on a new name, SetControlMapping on a plugin param). `ops::addPluginDevice`
+  (an instrument replaces the instrument group heading the path). `DeviceLibrary::patchOf / infoOf` give the patch with
+  every param (views, edit builders).
+- **Graph**: the device calls its own patch (`pluginCalleePatch`): `in x` (effects) → `plugin(slot, latency, x, sc,
+  (id >> 16, id & 0xFFFF, p<id>)…)` → `out y`, stereo. The `plugin` atom (Io, Engine lowering, stateful + side effect,
+  latency rule = its `latency` const: the graph's PDC aligns it) schedules as ONE `OpKind::Plugin` op (operands: main L,
+  R, sidechain L, R, the param triples → the output channels), global stages only, refused in a Loop region (a
+  delay-free cycle through a plugin); a voice signal into it is summed (the input's declared poly). Its region never
+  sleeps and its image is never dormant (the plugin keeps state; its tail is the slot's idle rule). Both backends call
+  `engine::host::pluginKernel` with the image's `PluginInfo` record (slot pointer from `Resources::plugins[slot]`
+  resolved at build, param ids decoded from the const operands, the last values sent): the JIT reads the record through
+  its pointer table, so the slot never reaches the code. A changed param value becomes one point at offset 0 of the next
+  block (block-rate modulation, SPEC 53). No slot behind the index: the main input passes through.
+- **Instances** (`pq/app/plugin_pool.h`): the link's `PluginPool` owns them by DeviceId, created on the main thread by
+  `sync` (init, every structural change; a Reset drops all), never by a compile: they survive recompiles, topology swaps
+  and hot swaps. `LowerOptions::pluginSlotOf / pluginLatencyOf` (the live instance's latency) name them in the lowering.
+  A removed device's instance is shut down at once (its state kept for an undo), its slot object kept until the pool
+  goes (an image may still fade), its index reused only 10 s later. A missing plugin is a pass-through effect / a
+  silent instrument (`missing()`); loading never fails on it. Crossfades: `ProcessContext::pluginCache` on the new
+  image, `pluginTwin` on the old one (ProjectProgram, ProgramHost): the second call copies the first's output (Q?-VP-f).
+- **Notes**: an active instrument plugin on a MIDI track makes the track an Instrument with an event slot whose unit
+  runs no voices (`CompiledUnit::eventSlotted`, a plain unit with events: `ProcessContext::events` = its block's events).
+- **Latency**: a runtime change (VST3 kLatencyChanged, CLAP latency.changed) → `PluginPool::pump` restarts the instance
+  and reports it → `ProjectLink::pumpPlugins` compiles again (the atom's const, a new PDC plan; a glitch accepted).
+- **Idle**: `HostedPlugin` skips the plugin's call (zeros out) once its input has been silent, no event or held note
+  arrived and its output was silent for its tail + latency + one block (infinite tail: never; CLAP_PROCESS_SLEEP: from
+  that block on).
+- **State**: a save (`ViewContext::setPluginStateSaver` → `ProjectLink::savePluginStates`) writes every live instance's
+  state to `<project>/plugins/<FNV-1a 64>.bin` and saves the project with each device's `PluginRef::state` set
+  (`doc::withPluginStates`; the history is not touched: undo never restores plugin state, Q?-VP-e). An instance is
+  created from a removed instance's state (undo of a delete), else that file; the document's exposed values are set
+  after it (setParam: the controller now, the processor at the first block).
+- **Main thread**: `ProjectLink::pumpPlugins` (the shell's kPluginPump user event from the instances' waker, and a
+  50 ms kPluginPoll while plugins exist): restarts, latency changes, editor edits as `SetDeviceParam` coalesced per
+  Begin … End gesture (one undo step).
+- **Not yet** (VP.4): sidechain cables into a plugin (`sc` exists on the patch, no routing UI), editors (VP.6), the
+  browser / panel (VP.7), pitch out (VP.5), PDC of an instrument plugin's notes (a plain unit's event delay), plugin state
+  in autosave, offline renders copying the live instances' unsaved state.
 
 ## 4. Data and file formats
 - **Project**: a directory: `project.pqd` (JSON, UTF-8, `"schemaVersion"` first, currently 7 (3 = device chains (T4.1: every track's `"devices"`; 2 → 3 gives every MIDI track the default instrument with new ids); 4 = modulation wires (T4.7); 5 = user devices (T4.4-fix1: a device's own patch text, `"source"`); 6 = racks (T4.8: a device's `"rack"`); 7 = audio (T5.3: `"kind": "audio"` tracks, audio clips tagged `"kind": "audio"`, the top-level `"samples"` table; golden `tests/document/fixtures/audio/project.pqd`)) and ticks at PPQ 221,760, older files migrate on load (1 → 2 multiplies every tick by 8; `tools/fixtures/migrate_pqd_schema1.py` does the same to fixture text); layout in `pq/document/serialize.h` and the golden `tests/document/fixtures/full/project.pqd`: ticks and ids as integers, rationals as `"n/d"`, floating point as shortest round-trip numbers, embedded tuning definitions), `patches/*.pqp`, `samples/` (T5.8: samples are referenced where they are; Collect All and Save copies the used ones into `samples/imported/`), `cache/`.
