@@ -1339,6 +1339,12 @@ void Timeline::computeSnapshot() noexcept {  // RT-safe
   }
   s.beatsPerBar = beatsPerBar_;
   s.barStartBeat = static_cast<double>(barStartTick_) / static_cast<double>(kPpq);
+  s.songSample = pos_;  // SW.1 (review SW-B-02): frame 0's song sample (locate and loop wraps set pos_)
+  s.loopActive = loopOn_;
+  s.loopStartBeat = static_cast<double>(loopStart_) / static_cast<double>(kPpq);
+  s.loopEndBeat = static_cast<double>(loopEnd_) / static_cast<double>(kPpq);
+  s.loopStartSample = loopStartSample_;
+  s.loopEndSample = loopEndSample_;
 }
 
 void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-safe

@@ -7,8 +7,13 @@
 //
 //   slots      a fixed table of kMaxPluginSlots engine::PluginSlot pointers (Resources::plugins): a device keeps its
 //              index while it exists. A removed device's instance is shut down at once (its slot passes through), its
-//              state kept for an undo (stateCache), and its slot object lives until the pool is destroyed (an image
-//              still fading may call it); its index is reused only kSlotReuseSeconds later.
+//              state kept for an undo (stateCache); its index is reused only kSlotReuseSeconds later. SW.1 (review
+//              SW-B-01): the slot object lives while anything can still call it: every image whose ops name the index
+//              holds the index's hold token (holdOf → UnitImage::keepAlive, released off the audio thread by the
+//              program's reclaimer), and so does the table itself until the index is reused (an image built from it
+//              gets the same slot). The retired instance waits in the graveyard and is freed on the main thread (sync /
+//              pump) once its token has no holder — not on a clock: a failed compile or a stopped device can keep an
+//              old image alive for any time.
 //   missing    a plugin that is not installed (or fails to load) gets a missing slot: a pass-through effect, a silent
 //              instrument; the device keeps its description and state (the status line names it: missing()).
 //   state      created from the stateCache (undo of a delete; VP.4b: an offline render's seedStates, the live instances'
@@ -61,9 +66,6 @@ namespace pq::app {
 
 inline constexpr uint32_t kMaxPluginSlots = 1024;
 inline constexpr double kSlotReuseSeconds = 10.0;
-// VP.13a (review L6): a retired instance (its slot object) is freed this long after it was shut down: past every image
-// that could still name it (a slot index is reused after kSlotReuseSeconds; images are rebuilt by then).
-inline constexpr double kGraveyardSeconds = 30.0;
 
 // PluginRef (the document's) ↔ PluginDescriptor (the scanner's).
 doc::PluginRef pluginRefOf(const plugins::PluginDescriptor& d);
@@ -86,6 +88,7 @@ public:
     uint32_t maxBlockFrames = 512;
     bool offline = false;  // an offline render's pool (VST3 kOffline, CLAP render offline)
     MainThreadCalls* mainThread = nullptr;  // VP.4b: the plugins' lifecycle calls go through it (header comment)
+    double (*clock)() = nullptr;            // SW.1: seconds for the slot-reuse delay (tests; null: steady_clock)
   };
   explicit PluginPool(const Config& c);
   ~PluginPool();
@@ -119,6 +122,9 @@ public:
   uint32_t latencyOf(doc::DeviceId d) const;  // the live instance's (0 for a missing one)
   // VP.13a (review L3): atomics — written on the main thread (sync), read by the compile worker (image builds).
   std::span<const std::atomic<engine::PluginSlot*>> slots() const noexcept { return {slots_.get(), kMaxPluginSlots}; }
+  // Any thread (the compile worker's bind, SW.1): what keeps slot `index`'s object alive for an image that names it
+  // (UnitImage::keepAlive); null: no slot there.
+  std::shared_ptr<const void> holdOf(uint32_t index) const;
 
   struct Edit {
     doc::DeviceId device;
@@ -148,6 +154,7 @@ public:
   plugins::HostedPlugin* find(doc::DeviceId d);
   std::vector<doc::DeviceId> missing() const;
   size_t size() const noexcept { return live_.size(); }
+  size_t buried() const noexcept { return graveyard_.size(); }  // SW.1: retired instances an image may still call
 
 private:
   struct Entry {
@@ -157,7 +164,8 @@ private:
   };
   void retire(uint32_t device, Entry& e);
   void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
-  void buryOld();                                                           // VP.13a (review L6)
+  void buryOld();  // SW.1: frees the graveyard's instances nothing holds any more (main thread)
+  double now() const;
   std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d);
   uint32_t takeSlot();
   template <class F>
@@ -175,17 +183,19 @@ private:
   // kMaxPluginSlots (fixed: Resources::plugins points into it).
   std::unique_ptr<std::atomic<engine::PluginSlot*>[]> slots_;
   std::map<uint32_t, Entry> live_;                              // by device id
-  // Shut down; their slots kept alive (an image still fading may call one) for kGraveyardSeconds (VP.13a, review L6).
+  // Shut down; each kept until its slot's hold token has no holder (SW.1; header comment).
   struct Buried {
     std::unique_ptr<plugins::HostedPlugin> plugin;
-    double since = 0.0;
+    std::weak_ptr<const void> hold;
   };
   std::vector<Buried> graveyard_;
   std::vector<std::pair<uint32_t, double>> freed_;                 // slot index, time it was freed
   uint32_t nextSlot_ = 0;
   // (device id, "<format>:<uid>") → a removed instance's state (undo; VP.13a, review H1: never another plugin's).
   std::map<std::pair<uint32_t, std::string>, std::vector<uint8_t>> stateCache_;
-  mutable std::mutex mu_;                                // slotOf / latencyOf vs sync
+  mutable std::mutex mu_;                                // slotOf / latencyOf / holdOf vs sync
+  // SW.1: per slot index, the token images hold (UnitImage::keepAlive); replaced when the index is reused. Under mu_.
+  std::unique_ptr<std::shared_ptr<const void>[]> holds_;
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> lookup_;  // device → (slot, latency), what the lowering reads
   std::map<uint32_t, uint32_t> gesture_;                       // device → open editor gestures
   std::function<void(doc::DeviceId)> beforeShutdown_;          // VP.6

@@ -314,6 +314,19 @@ void logEvent(const PqTestLogEntry& e) {
   gLog[(gLogHead + gLogCount++) % kLogCap] = e;
 }
 
+namespace {
+constexpr uint32_t kTransportCap = 4096;  // SW.1
+std::mutex gTransportMutex;
+PqTestTransport gTransport[kTransportCap];
+uint32_t gTransportHead = 0, gTransportCount = 0;
+}  // namespace
+
+void logTransport(const PqTestTransport& t) {
+  std::lock_guard lock(gTransportMutex);
+  if (gTransportCount >= kTransportCap) return;
+  gTransport[(gTransportHead + gTransportCount++) % kTransportCap] = t;
+}
+
 // ---- synth ----------------------------------------------------------------------------------------------------------
 
 SynthCore::~SynthCore() {
@@ -492,6 +505,14 @@ extern "C" __declspec(dllexport) uint32_t pq_test_plugin_log(PqTestLogEntry* out
   for (uint32_t i = 0; i < n; ++i) out[i] = pqtest::gLog[(pqtest::gLogHead + i) % pqtest::kLogCap];
   pqtest::gLogHead = (pqtest::gLogHead + n) % pqtest::kLogCap;
   pqtest::gLogCount -= n;
+  return n;
+}
+extern "C" __declspec(dllexport) uint32_t pq_test_plugin_transport(PqTestTransport* out, uint32_t max) {  // SW.1
+  std::lock_guard lock(pqtest::gTransportMutex);
+  const uint32_t n = std::min(max, pqtest::gTransportCount);
+  for (uint32_t i = 0; i < n; ++i) out[i] = pqtest::gTransport[(pqtest::gTransportHead + i) % pqtest::kTransportCap];
+  pqtest::gTransportHead = (pqtest::gTransportHead + n) % pqtest::kTransportCap;
+  pqtest::gTransportCount -= n;
   return n;
 }
 extern "C" __declspec(dllexport) uint64_t pq_test_plugin_log_dropped() {

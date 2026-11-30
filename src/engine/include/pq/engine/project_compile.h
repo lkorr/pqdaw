@@ -103,7 +103,7 @@ struct ProjectCompileOptions {
   UnitBackend backend;
   std::vector<ProjectParamLink> paramLinks;
   // T2.6-fix4 (optional): the owner of resource `index` of `kind` (Tuning, and TMM.2's FrameTable / VoiceTap slots are
-  // asked), kept alive by every image
+  // asked; SW.1: Plugin for a plugin op's slot index), kept alive by every image
   // that reads it (UnitImage::keepAlive), so a table can be freed once no image uses it. Called by bind() (every
   // image goes through it), on whichever thread binds: the compile thread, or a background image's (T1b.5), so the
   // owner must still know the resources of every schedule that may be bound.

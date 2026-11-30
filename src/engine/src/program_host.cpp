@@ -306,8 +306,10 @@ void ProgramHost::process(const AudioBlock& block) noexcept {  // RT-safe
       }
       ++stats_.blocks;
     }
-    if (cfg_.hook.fn == nullptr && transport_.playing)
+    if (cfg_.hook.fn == nullptr && transport_.playing) {
       transport_.beat += static_cast<double>(n) * transport_.beatsPerFrame;
+      transport_.songSample += n;  // SW.1
+    }
     lastFrames_ = n;
   }
   reclaimer_.quiescent(reader_);

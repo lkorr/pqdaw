@@ -5,6 +5,8 @@
 // VP.4b: exports and autosaves take the live state (Q330); Export Audio's instances live on the main thread (the test
 // plugin's lifecycle log) in offline mode; plugins refused per voice; a sidechain cable into `sc`; an instrument
 // plugin's notes delayed by PDC; a sample-rate change re-activates; idle by tail.
+// SW.1: a removed plugin's slot lives as long as an image that calls it (a failed compile, a stopped device with a swap
+// queued); VST3 / CLAP song position from the timeline (locate, loop).
 // Every render runs on the test builds' 2-thread chaos pool (pq/core/parallel_test.h).
 #include <doctest/doctest.h>
 
@@ -928,4 +930,230 @@ TEST_CASE("VP.13a plugins: an offline render pumps its plugin pool (CLAP on_main
   bool ran = false;
   for (const PqTestLogEntry& e : pqt::drainLog(path)) ran = ran || e.kind == kPqLogMainThread;
   CHECK(ran);
+}
+
+// ---- SW.1 (docs/reviews/SW-B.md SW-B-01, SW-B-02) ------------------------------------------------------------------
+
+namespace {
+
+double gPoolClock = 0.0;  // the plugin pools' clock in these tests (LinkConfig::pluginClock)
+double poolClock() { return gPoolClock; }
+
+// A link driven block by block from a large engine time (as after minutes of uptime), its pool on gPoolClock.
+struct Driven {
+  std::unique_ptr<app::ProjectLink> link;
+  ListenerId sub = 0;
+  DocumentStore* store = nullptr;
+  int64_t time = int64_t(1) << 32;
+  explicit Driven(Doc& d) : store(&d.store) {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.sampleRate = 48000.0;
+    c.blockFrames = kBlock;
+    c.pluginClock = &poolClock;
+    auto made = app::ProjectLink::create(c, d.store.current());
+    REQUIRE(made.ok());
+    link = std::move(*made);
+    sub = d.store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+  }
+  ~Driven() { store->unsubscribe(sub); }
+  void blocks(int n) {
+    std::vector<float> l(kBlock), r(kBlock);
+    for (int k = 0; k < n; ++k) {
+      float* ch[2] = {l.data(), r.data()};
+      RtScope rt;  // the audio thread's path, the old images' calls into retired slots included: no allocation
+      DenormalGuard dg;
+      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, time});
+      time += kBlock;
+    }
+  }
+  // Blocks and collects until the images the last compile replaced are freed (the program's reclaimer).
+  void settle() {
+    for (int k = 0; k < 8; ++k) {
+      blocks(4);
+      link->collect();
+    }
+  }
+};
+
+}  // namespace
+
+// Review SW-B-01 (a): a compile after a plugin's removal fails, so the earlier compile's image keeps calling the
+// removed plugin's slot. Before SW.1 the slot was freed 30 s after the removal (a clock), whatever still called it.
+TEST_CASE("SW.1 plugins: a failed compile after a removal keeps the old image's slot alive past 30 s") {
+  gPoolClock = 1000.0;
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const PluginRef fxRef = refOf(pqt::fxPath(PluginFormat::Vst3));
+  const DeviceId fx = d.plugin(t, fxRef);
+  Driven run(d);
+  app::PluginPool& pool = *run.link->pluginPool();
+  run.link->play(0);
+  run.blocks(10);
+  plugins::HostedPlugin* h = pool.find(fx);
+  REQUIRE(h != nullptr);
+  engine::PluginSlot* slot = &h->slot();
+  REQUIRE(slot->calls() > 0);
+
+  run.link->failNextCompile();
+  REQUIRE(d.store.dispatch(RemoveDevice{fx}).ok());
+  run.link->flush();
+  CHECK(run.link->lastError().find("failNextCompile") != std::string::npos);
+  CHECK(pool.find(fx) == nullptr);  // shut down at once
+  CHECK(pool.buried() == 1);
+
+  gPoolClock += 31.0;
+  (void)run.link->pumpPlugins();
+  REQUIRE(pool.buried() == 1);  // the running image holds it (before SW.1: freed here)
+  const uint64_t passed = slot->passed();
+  run.blocks(10);  // under RtScope: the old image calls the retired slot (it passes through)
+  CHECK(slot->passed() - passed == 10);
+  run.settle();
+  (void)run.link->pumpPlugins();
+  CHECK(pool.buried() == 1);  // the failed compile published nothing: the old image still runs
+
+  // A compile that succeeds replaces the image; a new plugin takes the freed index (its 10 s are over), so nothing
+  // holds the retired slot any more: freed on the main thread's next turn.
+  const uint64_t errors = run.link->stats().compileErrors;
+  const DeviceId fx2 = d.plugin(t, fxRef);
+  run.link->flush();
+  CHECK(run.link->stats().compileErrors == errors);
+  REQUIRE(pool.find(fx2) != nullptr);
+  run.settle();
+  (void)run.link->pumpPlugins();
+  CHECK(pool.buried() == 0);
+  run.link->stop();
+}
+
+// Review SW-B-01 (b): the device stops for more than 30 s with a swap queued (the removal's compile published, no block
+// ran since); on resume the outgoing image's fade still calls the removed plugin's slot.
+TEST_CASE("SW.1 plugins: a stopped device with a swap queued keeps the outgoing image's slot alive past 30 s") {
+  gPoolClock = 1000.0;
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const PluginRef fxRef = refOf(pqt::fxPath(PluginFormat::Clap));
+  const DeviceId fx = d.plugin(t, fxRef);
+  Driven run(d);
+  app::PluginPool& pool = *run.link->pluginPool();
+  run.link->play(0);
+  run.blocks(10);
+  plugins::HostedPlugin* h = pool.find(fx);
+  REQUIRE(h != nullptr);
+  engine::PluginSlot* slot = &h->slot();
+
+  REQUIRE(d.store.dispatch(RemoveDevice{fx}).ok());
+  run.link->flush();
+  REQUIRE(run.link->lastError().empty());
+  CHECK(pool.buried() == 1);
+  gPoolClock += 31.0;  // the device is stopped: no block runs
+  for (int k = 0; k < 3; ++k) {
+    run.link->collect();
+    (void)run.link->pumpPlugins();
+  }
+  REQUIRE(pool.buried() == 1);  // the queued swap's outgoing image holds it (before SW.1: freed here)
+  const uint64_t before = slot->passed() + slot->repeated();
+  run.blocks(1);  // resume: the swap's first block, the outgoing image fades and calls the slot
+  CHECK(slot->passed() + slot->repeated() > before);
+  run.settle();
+
+  const DeviceId fx2 = d.plugin(t, fxRef);  // takes the freed index: the table lets go too
+  run.link->flush();
+  REQUIRE(pool.find(fx2) != nullptr);
+  run.settle();
+  (void)run.link->pumpPlugins();
+  CHECK(pool.buried() == 0);
+  run.link->stop();
+}
+
+namespace {
+
+std::vector<PqTestTransport> drainTransport(const std::string& path) {
+  std::vector<PqTestTransport> out;
+  auto fn = pqt::pluginFn<PqTestTransportFn>(path, "pq_test_plugin_transport");
+  REQUIRE(fn != nullptr);
+  PqTestTransport buf[256];
+  for (uint32_t n; (n = fn(buf, 256)) > 0;) out.insert(out.end(), buf, buf + n);
+  return out;
+}
+
+}  // namespace
+
+// Review SW-B-02: a hosted plugin's song position is the timeline's (0 at the song start, moved by a locate and a loop
+// wrap), not the engine's running sample count; VST3 and CLAP get the same position, bar and loop.
+TEST_CASE("SW.1 plugins: VST3 and CLAP get the song position: 0 at the start, reset by a locate and a loop wrap") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(std::string(fmt(f)));
+    const std::string path = pqt::synthPath(f);
+    KeepLoaded keep(path);
+    Doc d;
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Midi, {}, "Synth");
+    test_blocks::dispatchEdit(d.store, e);
+    const TrackId t = e->tracks.at(0);
+    std::vector<Note> n{playback_fixture::note(d.store.ids(), 0, 32 * kPpq, 0, 0, 100.0f)};  // sounds throughout
+    REQUIRE(d.store.dispatch(AddClip{t, playback_fixture::clip(d.store.ids(), 0, 32 * kPpq, std::move(n), "c")}).ok());
+    (void)d.plugin(t, refOf(path), true);
+    Driven run(d);
+    (void)drainTransport(path);
+
+    run.link->play(0);
+    run.blocks(8);
+    std::vector<PqTestTransport> a = drainTransport(path);
+    REQUIRE(a.size() >= 8);
+    CHECK(a[0].samplePos == 0);
+    CHECK(a[0].ppq == 0.0);
+    CHECK((a[0].flags & kPqTrPlaying) != 0);
+    CHECK((a[0].flags & kPqTrSamplePos) != 0);
+    CHECK((a[0].flags & kPqTrLoop) == 0);
+    const double framesPerBeat = double(kBlock) / (a[1].ppq - a[0].ppq);
+    for (size_t i = 0; i < a.size(); ++i) {
+      CAPTURE(i);
+      CHECK(a[i].samplePos == int64_t(i) * kBlock);  // not the engine's 2^32 + …
+      CHECK(std::fabs(double(a[i].samplePos) - a[i].ppq * framesPerBeat) < 1e-3);  // (CLAP beats: 2^-31 steps)
+      if (f == PluginFormat::Vst3) CHECK(a[i].steadyPos - a[0].steadyPos == int64_t(i) * kBlock);  // continuous time
+    }
+
+    // A locate while playing: the next block starts at the new position.
+    run.link->locate(4 * kPpq);
+    run.blocks(4);
+    std::vector<PqTestTransport> b = drainTransport(path);
+    REQUIRE(!b.empty());
+    const int64_t beat4 = std::llround(4.0 * framesPerBeat);
+    CHECK(b[0].samplePos == beat4);
+    CHECK(b[0].ppq == doctest::Approx(4.0));
+    CHECK(b[0].barStartPpq == doctest::Approx(4.0));  // 4/4: bar 2 starts at beat 4
+    CHECK((b[0].flags & kPqTrBar) != 0);
+
+    // A loop [4, 6) beats: after the wrap the position is back near beat 4, and the loop is reported.
+    views::TransportLoop loop;
+    loop.start = 4 * kPpq;
+    loop.end = 6 * kPpq;
+    loop.enabled = true;
+    run.link->setLoop(loop);
+    run.blocks(int(std::ceil(3.0 * framesPerBeat / kBlock)));
+    std::vector<PqTestTransport> c = drainTransport(path);
+    REQUIRE(c.size() > 2);
+    const int64_t beat6 = std::llround(6.0 * framesPerBeat);
+    bool wrapped = false;
+    for (size_t i = 1; i < c.size(); ++i) {
+      CAPTURE(i);
+      CHECK((c[i].flags & kPqTrLoop) != 0);
+      CHECK(c[i].loopStartPpq == doctest::Approx(4.0));
+      CHECK(c[i].loopEndPpq == doctest::Approx(6.0));
+      if (f == PluginFormat::Clap) {
+        CHECK(c[i].loopStartSample == beat4);
+        CHECK(c[i].loopEndSample == beat6);
+      }
+      CHECK(c[i].samplePos >= beat4);
+      CHECK(c[i].samplePos < beat6);
+      if (c[i].samplePos < c[i - 1].samplePos) {
+        wrapped = true;
+        // frame 0 of the block after the wrap: the loop start plus what the previous block played past the end
+        CHECK(c[i].samplePos == beat4 + (c[i - 1].samplePos + kBlock - beat6));
+      }
+    }
+    CHECK(wrapped);
+    run.link->stop();
+  }
 }

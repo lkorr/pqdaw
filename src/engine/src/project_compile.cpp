@@ -491,10 +491,12 @@ Result<UnitImage> ProjectCompiler::bind(uint32_t u, std::unique_ptr<ProgramImage
   if (opt_.keepAlive) {  // T2.6-fix4: the owners of the tuning tables this unit's ops read; TMM.2: frame-table slots, taps
     std::vector<std::pair<dsp::Resource, uint32_t>> seen;
     for (const graph::Op& op : cu.schedule->ops) {
-      if (op.kind != graph::OpKind::Kernel || op.resource == graph::kNone) continue;
-      const dsp::Resource kind = dsp::kernelInfo(op.kernel).resource;
+      if ((op.kind != graph::OpKind::Kernel && op.kind != graph::OpKind::Plugin) || op.resource == graph::kNone) continue;
+      // SW.1 (review SW-B-01): a plugin op's slot lives while an image that calls it does.
+      const dsp::Resource kind =
+          op.kind == graph::OpKind::Plugin ? dsp::Resource::Plugin : dsp::kernelInfo(op.kernel).resource;
       if (kind != dsp::Resource::Tuning && kind != dsp::Resource::FrameTable && kind != dsp::Resource::VoiceTap &&
-          kind != dsp::Resource::SignalTap && kind != dsp::Resource::Curve)  // TX.spectrum; GU.1
+          kind != dsp::Resource::SignalTap && kind != dsp::Resource::Curve && kind != dsp::Resource::Plugin)
         continue;
       if (std::find(seen.begin(), seen.end(), std::pair(kind, op.resource)) != seen.end()) continue;
       seen.emplace_back(kind, op.resource);

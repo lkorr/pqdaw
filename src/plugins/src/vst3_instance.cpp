@@ -611,10 +611,18 @@ ProcessStatus Vst3Instance::process(const ProcessBlock& b) noexcept {  // RT-saf
 
   // Transport.
   ProcessContext& c = m.context;
-  c.state = ProcessContext::kTempoValid | ProcessContext::kTimeSigValid | ProcessContext::kProjectTimeMusicValid;
+  c.state = ProcessContext::kTempoValid | ProcessContext::kTimeSigValid | ProcessContext::kProjectTimeMusicValid |
+            ProcessContext::kBarPositionValid | ProcessContext::kContTimeValid;
   if (b.transport.playing) c.state |= ProcessContext::kPlaying;
   c.sampleRate = m.sampleRate;
-  c.projectTimeSamples = b.transport.samplePos;
+  c.projectTimeSamples = b.transport.samplePos;  // SW.1: the song position (CLAP: song_pos_seconds)
+  c.continousTimeSamples = b.transport.steadyPos;
+  c.barPositionMusic = b.transport.barStartPpq;
+  if (b.transport.loopActive) {
+    c.state |= ProcessContext::kCycleActive;
+    c.cycleStartMusic = b.transport.loopStartPpq;
+    c.cycleEndMusic = b.transport.loopEndPpq;
+  }
   c.tempo = b.transport.tempo;
   c.projectTimeMusic = b.transport.ppqPos;
   c.timeSigNumerator = b.transport.timeSigNum;

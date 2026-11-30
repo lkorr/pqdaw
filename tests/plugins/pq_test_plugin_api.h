@@ -103,6 +103,25 @@ struct PqTestFxLife {
 extern "C" {
 typedef uint32_t (*PqTestFxLifeFn)(PqTestFxLife* out, uint32_t max);
 }
+// SW.1: pq_test_synth's transport log ("pq_test_plugin_transport", same drain contract; 4096 entries): what each process
+// call was given. VST3: ProcessContext (samplePos = projectTimeSamples); CLAP: clap_event_transport_t (samplePos =
+// song_pos_seconds · the activation's rate, rounded; steadyPos = steady_time).
+enum PqTestTransportFlag : uint32_t {
+  kPqTrPlaying = 1,
+  kPqTrLoop = 2,      // VST3 kCycleActive / CLAP IS_LOOP_ACTIVE
+  kPqTrSamplePos = 4, // CLAP HAS_SECONDS_TIMELINE (VST3 has no flag: always set)
+  kPqTrBar = 8,       // VST3 kBarPositionValid (CLAP: with HAS_BEATS_TIMELINE)
+};
+struct PqTestTransport {
+  uint32_t flags = 0;
+  int64_t samplePos = 0;
+  int64_t steadyPos = 0;
+  double ppq = 0, barStartPpq = 0, loopStartPpq = 0, loopEndPpq = 0;
+  int64_t loopStartSample = 0, loopEndSample = 0;  // CLAP loop_*_seconds · rate (VST3: none)
+};
+extern "C" {
+typedef uint32_t (*PqTestTransportFn)(PqTestTransport* out, uint32_t max);
+}
 // Export names: "pq_test_plugin_log", "pq_test_plugin_log_dropped", "pq_test_plugin_counter" (note-ons of the most
 // recently created instance's state), "pq_test_plugin_editor_hwnd", "pq_test_plugin_popup_hwnd",
 // "pq_test_plugin_editors_created" (PqTestCounterFn),

@@ -164,6 +164,19 @@ public:
         events_.push_back(e);
       }
     }
+    if (const ProcessContext* c = data.processContext) {  // SW.1: what the host says the transport is
+      PqTestTransport t;
+      t.flags = kPqTrSamplePos | ((c->state & ProcessContext::kPlaying) ? kPqTrPlaying : 0u) |
+                ((c->state & ProcessContext::kCycleActive) ? kPqTrLoop : 0u) |
+                ((c->state & ProcessContext::kBarPositionValid) ? kPqTrBar : 0u);
+      t.samplePos = c->projectTimeSamples;
+      t.steadyPos = (c->state & ProcessContext::kContTimeValid) ? c->continousTimeSamples : -1;
+      t.ppq = c->projectTimeMusic;
+      t.barStartPpq = c->barPositionMusic;
+      t.loopStartPpq = c->cycleStartMusic;
+      t.loopEndPpq = c->cycleEndMusic;
+      pqtest::logTransport(t);
+    }
     std::stable_sort(events_.begin(), events_.end(),
                      [](const pqtest::SynthEvent& a, const pqtest::SynthEvent& b) { return a.offset < b.offset; });
     float* const* out = data.numOutputs > 0 ? data.outputs[0].channelBuffers32 : nullptr;

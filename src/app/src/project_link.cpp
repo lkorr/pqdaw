@@ -559,6 +559,7 @@ Status ProjectLink::makeEngine() {
     pc.maxBlockFrames = cfg_.blockFrames;
     pc.offline = cfg_.offlinePlugins;
     pc.mainThread = cfg_.pluginMainThread;  // VP.4b
+    pc.clock = cfg_.pluginClock;            // SW.1
     plugins_ = std::make_unique<PluginPool>(pc);
     plugins_->setWaker(pluginWaker_, pluginWakerUser_);
     if (cfg_.pluginStates) plugins_->seedStates(*cfg_.pluginStates);  // VP.4b: the live states (Q330)
@@ -582,6 +583,7 @@ Status ProjectLink::makeEngine() {
       std::lock_guard lock(mutex_);
       return index < kCurveSlots ? curveSlots_[index].slot : nullptr;
     }
+    if (kind == dsp::Resource::Plugin) return plugins_->holdOf(index);  // SW.1 (review SW-B-01)
     if (kind != dsp::Resource::Tuning) return nullptr;
     std::lock_guard lock(mutex_);
     const auto it = compileHeld_.find(index);
@@ -2529,6 +2531,8 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
     std::fprintf(stderr, "pqdaw: %s\n", e.message.c_str());
     return Status(e);
   };
+  if (failNextCompile_.exchange(false, std::memory_order_relaxed))  // SW.1 (tests)
+    return fail(linkError(ErrorCode::Unknown, "failNextCompile (a test)"));
   // WI.2 (ARCHITECTURE "Cut wires"): the wires earlier compiles cut (their signal failed type inference) stay out; a
   // compile that fails with type errors blamed on wires not cut yet cuts them and runs again (at most kCutRounds rounds,
   // while each finds a new wire), else it fails as before (nothing published; this compile's cuts are dropped). With no

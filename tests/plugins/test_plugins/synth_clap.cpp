@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -318,6 +319,24 @@ const clap_plugin_t* create(const clap_host_t* host) {
   s->plugin.process = [](const clap_plugin_t* p, const clap_process_t* proc) -> clap_process_status {
     Synth& x = *self(p);
     readEvents(x, proc->in_events);
+    if (const clap_event_transport_t* tr = proc->transport) {  // SW.1: what the host says the transport is
+      auto q = [](clap_beattime b) { return double(b) / double(CLAP_BEATTIME_FACTOR); };
+      auto smp = [&](clap_sectime s) { return int64_t(std::llround(double(s) / double(CLAP_SECTIME_FACTOR) * x.sampleRate)); };
+      PqTestTransport t;
+      t.flags = ((tr->flags & CLAP_TRANSPORT_IS_PLAYING) ? kPqTrPlaying : 0u) |
+                ((tr->flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) ? kPqTrLoop : 0u) |
+                ((tr->flags & CLAP_TRANSPORT_HAS_SECONDS_TIMELINE) ? kPqTrSamplePos : 0u) |
+                ((tr->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) ? kPqTrBar : 0u);
+      t.samplePos = smp(tr->song_pos_seconds);
+      t.steadyPos = proc->steady_time;
+      t.ppq = q(tr->song_pos_beats);
+      t.barStartPpq = q(tr->bar_start);
+      t.loopStartPpq = q(tr->loop_start_beats);
+      t.loopEndPpq = q(tr->loop_end_beats);
+      t.loopStartSample = smp(tr->loop_start_seconds);
+      t.loopEndSample = smp(tr->loop_end_seconds);
+      pqtest::logTransport(t);
+    }
     const uint32_t before = x.core.latencyFrames();
     if (proc->audio_outputs_count > 0)
       x.core.process(x.events.data(), uint32_t(x.events.size()), proc->audio_outputs[0].data32,
