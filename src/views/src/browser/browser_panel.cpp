@@ -361,6 +361,7 @@ library::SearchQuery BrowserPanel::currentQuery() const {
 
 void BrowserPanel::refresh(bool keepSelection) {
   if (!keepSelection) selectedKey_.clear();
+  filterChips_->setVisible(!pluginMode());  // VP.13b (L22a): the sample filters mean nothing for plugins
   if (pluginMode()) {  // VP.7: the plugin catalog (and the presets the index has for them)
     buildPluginTree();
     return;
@@ -604,11 +605,16 @@ std::vector<std::string> BrowserPanel::pluginBadges(const BrowserRow& r) const {
   std::vector<std::string> out;
   if (!r.plugin || r.id >= pluginRows_.size() || pluginRows_[r.id].item < 0) return out;
   const library::PluginItem& it = plugins_.items[static_cast<size_t>(pluginRows_[r.id].item)];
-  const bool clapFirst = it.preferred == it.clap;
-  if (clapFirst) out.emplace_back("CLAP");
-  if (it.vst3 >= 0) out.emplace_back("VST3");
-  if (!clapFirst && it.clap >= 0) out.emplace_back("CLAP");
+  if (it.vst3 >= 0) out.emplace_back("VST3");  // VP.13b (L22a): one order on every row; the default is highlighted
+  if (it.clap >= 0) out.emplace_back("CLAP");
   return out;
+}
+
+int32_t BrowserPanel::pluginDefaultBadge(const BrowserRow& r) const {
+  if (!r.plugin || r.id >= pluginRows_.size() || pluginRows_[r.id].item < 0) return -1;
+  const library::PluginItem& it = plugins_.items[static_cast<size_t>(pluginRows_[r.id].item)];
+  if (it.preferred < 0) return -1;
+  return it.preferred == it.vst3 ? 0 : (it.vst3 >= 0 ? 1 : 0);
 }
 
 // Instruments / Effects → vendors → plugins (→ their presets in the index); with a search text, the matching plugins.

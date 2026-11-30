@@ -2890,3 +2890,20 @@ Per display (how it was drawn → what was wrong → what changed):
   thread per picture; readback path 0.6–1.1 ms on the GL thread + 0.35–1.4 ms main. Nothing while the node is off screen.
 - **Please check in the app:** knob drags and menus in Squash / MSaturator / Pigments with the real mouse
   (press-follow), and that nothing of the hidden window shows at the left edge of your main monitor.
+
+## 2026-11-30 · VP.13b · 👁 Plugin UI pass (VP review L22 / L23)
+- **Browser → Plugins:** the format badges are always **VST3 then CLAP** on every row, the default format filled;
+  the column header reads **Name … Format** (no Type / Dur / BPM / Rate over the badges); the Dur / BPM / Rate / Ch
+  filter chips are hidden in the Plugins category.
+- **Plugin device panel:** **Pitch out** is a full-width row at the top of the panel, the knobs in columns under it.
+  The title bar's **"+"** (which read as "add device") is now a small **sliders** glyph (the exposed-params picker); the
+  **"ED" / "WIN"** button is a **window** glyph (lit when the editor is open; with an outward arrow when it is in its
+  own window).
+- **Preferences → MIDI → MTS-ESP:** the status sits beside the switch; no "Off" line under an "On" button (the unlit
+  switch says it).
+- **MIDI clip roll:** the detune tick is at least 4 px long and 2 px wide; keys the track's note input does not map (a
+  .kbm "x") have their rows **darkened and hatched** (notes there are silent).
+- New goldens: `plugin-node-editor` (the synth's node editor face over the test synth's picture), `midi-map` (MIDI Map
+  mode, one knob mapped, one picked). Moved: `plugin-panel`, `pianoroll-midi` (detune tick), `browser-plugins`, `midi-prefs` (MTS-ESP row). The empty plugin
+  panel's hint now reads "Add knobs: the sliders above".
+- **Please check:** whether the glyphs read at your UI scale, and the hatching on a .kbm tuning with unmapped keys.

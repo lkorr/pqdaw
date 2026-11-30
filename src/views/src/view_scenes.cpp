@@ -19,6 +19,7 @@
 #include "pq/ui/offscreen.h"
 #include "pq/ui/renderer.h"
 #include "pq/ui/scene_textures.h"
+#include "pq/ui/texture_pool.h"
 #include "pq/media/probe.h"
 #include "pq/meta/band_wave.h"
 #include "pq/meta/envelope.h"
@@ -50,6 +51,7 @@
 #include "pq/views/mos_wheel/mos_chart.h"
 #include "pq/views/mos_wheel/mos_circle.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
+#include "pq/views/plugin_editors.h"
 #include "pq/views/prefs/audio_prefs.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "project_patch/internal.h"
@@ -1798,6 +1800,75 @@ Status setupBrowserPlugins(Shell& shell) {
   return Ok{};
 }
 
+// VP.13b (VP review L23): the app's editor host stands in for the plugin scenes: every plugin has an editor; one in
+// Node mode is kSceneEditor world units and its picture is pq_test_synth's editor (its quadrants: red | green over
+// blue | white, synth_core.cpp patternRgb) as a texture of the canvas's pool.
+class ScenePluginEditors final : public PluginEditors {
+public:
+  static constexpr ui::Vec2 kSceneEditor{240.0f, 150.0f};
+  void reset(ViewContext& ctx) {
+    ctx_ = &ctx;
+    pool_ = nullptr;
+    tex_ = 0;
+  }
+  bool hasEditor(doc::DeviceId) override { return true; }
+  void setMode(doc::DeviceId d, doc::PluginEditorMode m) override { ctx_->store().view().pluginEditors[d.value].mode = m; }
+  bool windowOnly(doc::DeviceId) override { return false; }
+  void setWindowOnly(doc::DeviceId, bool) override {}
+  std::optional<ui::Vec2> nodeSize(doc::DeviceId d) override {
+    if (ctx_->store().view().editorMode(d.value) != doc::PluginEditorMode::Node) return std::nullopt;
+    return kSceneEditor;
+  }
+  void setLayoutListener(const void*, std::function<void()>) override {}
+  std::optional<Picture> picture(doc::DeviceId, ui::TexturePool& pool) override {
+    if (pool_ != &pool || tex_ == 0) {
+      const auto w = static_cast<uint32_t>(kSceneEditor.x), h = static_cast<uint32_t>(kSceneEditor.y);
+      Result<ui::TextureId> t = pool.create(w, h, ui::TextureFilter::Linear);
+      if (!t) return std::nullopt;
+      std::vector<uint8_t> px(size_t{w} * h * 4);
+      for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+          const bool right = x >= w / 2, bottom = y >= h / 2;
+          const uint32_t rgb = !bottom ? (right ? 0x00FF00u : 0xFF0000u) : (right ? 0xFFFFFFu : 0x0000FFu);
+          uint8_t* p = &px[(size_t{y} * w + x) * 4];
+          p[0] = static_cast<uint8_t>(rgb >> 16), p[1] = static_cast<uint8_t>(rgb >> 8), p[2] = static_cast<uint8_t>(rgb), p[3] = 255;
+        }
+      if (!pool.update(*t, ui::TextureRect{0, 0, w, h}, px)) return std::nullopt;
+      pool_ = &pool;
+      tex_ = *t;
+    }
+    return Picture{tex_, {1.0f, 1.0f}};
+  }
+  void setShown(doc::DeviceId, bool) override {}
+  void setPlacement(doc::DeviceId, ui::Rect) override {}
+  void setFrameListener(doc::DeviceId, const void*, std::function<void()>) override {}
+  bool framePending(doc::DeviceId) override { return false; }
+  bool pointer(doc::DeviceId, const Pointer&) override { return false; }
+  ui::Cursor cursor(doc::DeviceId) override { return ui::Cursor::Arrow; }
+  bool key(doc::DeviceId, const ui::KeyEvent&) override { return false; }
+  bool text(doc::DeviceId, std::string_view) override { return false; }
+  void focus(doc::DeviceId, bool) override {}
+  void zoomSettled(doc::DeviceId, float) override {}
+  ui::Vec2 resize(doc::DeviceId, ui::Vec2 world, bool) override { return world; }
+  bool canResize(doc::DeviceId) override { return true; }
+
+private:
+  ViewContext* ctx_ = nullptr;
+  ui::TexturePool* pool_ = nullptr;
+  ui::TextureId tex_ = 0;
+};
+const doc::Device* scenePlugin(const doc::Track& t, std::string_view name) {
+  for (const doc::DevicePtr& d : t.devices)
+    if (d->plugin != nullptr && d->plugin->name == name) return d.get();
+  return nullptr;
+}
+ScenePluginEditors& sceneEditors(ViewContext& ctx) {
+  static ScenePluginEditors e;  // lint-static-ok: the scene renderer's UI thread (as the scenes' fixed meter sources)
+  e.reset(ctx);
+  ctx.setPluginEditors(&e);
+  return e;
+}
+
 // VP.7: plugin devices in the Device view: pq_test_synth (CLAP, its gain and latency exposed: two knobs, then its pitch
 // out) and pq_test_fx (VST3, gain exposed), and Tape Echo with nothing exposed (the hint where its knobs would be).
 Status setupPluginPanel(Shell& shell) {
@@ -1836,6 +1907,50 @@ Status setupPluginPanel(Shell& shell) {
   if (v == nullptr) return Error{ErrorCode::NotFound, "plugin-panel: the Device view is not installed", {}};
   const doc::DeviceId one[1] = {fid};
   v->select(one);
+  // VP.13b (L23): an editor host, so the title bars carry the editor buttons: the synth's open in a node (lit), the fx's
+  // in its window (the window glyph with its arrow), Tape Echo's closed.
+  sceneEditors(ctx);
+  ctx.store().view().pluginEditors[sid.value].mode = doc::PluginEditorMode::Node;
+  ctx.store().view().pluginEditors[fid.value].mode = doc::PluginEditorMode::Window;
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+// VP.13b (L23): the synth of plugin-panel as a node editor in the project patch view (its title strip, pop-out, close
+// and resize grip over the test synth's editor picture).
+Status setupPluginNodeEditor(Shell& shell) {
+  if (Status s = setupPluginPanel(shell); !s) return s;
+  ViewContext& ctx = shell.context();
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  const doc::Device* synth = keys != nullptr ? scenePlugin(*keys, "pq_test_synth") : nullptr;
+  if (synth == nullptr) return Error{ErrorCode::NotFound, "plugin-node-editor: no synth", {}};
+  ctx.pluginEditors()->setMode(synth->id, doc::PluginEditorMode::Node);
+  ctx.setDetailVisible(false);
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  if (v == nullptr) return Error{ErrorCode::NotFound, "plugin-node-editor: the view is not installed", {}};
+  shell.tree().layoutNow();
+  v->setShown(true, false);
+  shell.tree().layoutNow();
+  v->focusBand(keys->id, false);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+// VP.13b (L23): MIDI Map mode over the Device view: the plugin panel's synth with its gain mapped to CC 21 and its fx's
+// gain picked (waiting for a controller).
+Status setupMidiMap(Shell& shell) {
+  if (Status s = setupPluginPanel(shell); !s) return s;
+  ViewContext& ctx = shell.context();
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  const doc::Device* s = keys != nullptr ? scenePlugin(*keys, "pq_test_synth") : nullptr;
+  const doc::Device* f = keys != nullptr ? scenePlugin(*keys, "pq_test_fx") : nullptr;
+  if (s == nullptr || f == nullptr) return Error{ErrorCode::NotFound, "midi-map: the plugins", {}};
+  const doc::DeviceId synth = s->id, fx = f->id;
+  const doc::ControlMapping m =
+      doc::controlMappingFor(synth, doc::pluginParamName(1), "Controller", 0, doc::ControlSourceKind::Cc, 21);
+  if (!ctx.store().dispatch(doc::SetControlMapping{m}).ok()) return Error{ErrorCode::Unknown, "midi-map: mapping failed", {}};
+  ctx.setMidiMapMode(true);
+  ctx.setMidiMapTarget(ViewContext::MidiMapTarget{fx, doc::pluginParamName(1)});
   shell.tree().layoutNow();
   return Ok{};
 }
@@ -4799,6 +4914,8 @@ constexpr SceneEntry kScenes[] = {
     {"browser-hotswap", 1280, 800, setupBrowserHotSwap},       // T5.11: the same --project
     {"browser-plugins", 1280, 800, setupBrowserPlugins},       // VP.7: the same --project (its index; the demo plugins)
     {"plugin-panel", 1280, 800, setupPluginPanel},             // VP.7 (an empty project)
+    {"plugin-node-editor", 1280, 800, setupPluginNodeEditor},  // VP.13b
+    {"midi-map", 1280, 800, setupMidiMap},                     // VP.13b
 };
 
 std::string_view kNames[std::size(kScenes)] = {};

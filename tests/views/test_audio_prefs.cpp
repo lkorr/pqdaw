@@ -367,7 +367,13 @@ TEST_CASE("prefs (VP.11): the MTS-ESP master switch, its refusal and Reinitialis
   p.port.mts.message.clear();
   p.port.listener();
   CHECK(w.mtsMasterToggle()->enabled());
-  CHECK(w.mtsStatusText() == "Off");
+  CHECK(w.mtsStatusText().empty());  // VP.13b (L22c): off is the unlit switch, no "Off" beside an "On" button
+  p.d.tree().layoutNow();
+  CHECK(w.mtsMasterToggle()->parent() != nullptr);
+  bool besideIt = false;  // the status sits in the switch's row
+  for (size_t i = 0; i < w.mtsMasterToggle()->parent()->childCount(); ++i)
+    besideIt |= w.mtsMasterToggle()->parent()->child(i).name() == "mts-status";
+  CHECK(besideIt);
   click(w.mtsMasterToggle());
   CHECK(p.port.mts.enabled);
   CHECK(w.mtsMasterToggle()->on());

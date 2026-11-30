@@ -415,7 +415,11 @@ void ColumnHeader::paint(PaintContext& ctx) {
   columns(r, ctx.scale.factor, x0, x1);
   static constexpr const char* kNames[5] = {"Name", "Type", "Dur", "BPM", "Rate"};
   const int32_t pad = ctx.scale.px(6.0f);
-  for (int i = 0; i < 5; ++i) {
+  if (panel_.showingPlugins()) {  // VP.13b (L22a): a plugin row has a name and its formats, nothing else
+    paint::text(ctx, f->small, {x0[0], r.y, x1[0] - x0[0], r.h}, "Name", th->text.secondary, TextAlign::Left, pad, pad);
+    paint::text(ctx, f->small, {x0[1], r.y, x1[4] - x0[1], r.h}, "Format", th->text.secondary, TextAlign::Right, pad, pad);
+  }
+  for (int i = 0; i < 5 && !panel_.showingPlugins(); ++i) {
     const IRect cr{x0[i], r.y, x1[i] - x0[i], r.h};
     std::string label = kNames[i];
     if (panel_.sortColumn() == static_cast<BrowserColumn>(i)) label += panel_.sortDescending() ? " \xE2\x96\xBE" : " \xE2\x96\xB4";
@@ -428,6 +432,7 @@ void ColumnHeader::paint(PaintContext& ctx) {
 
 bool ColumnHeader::onPointer(const PointerEvent& e) {
   if (e.type != PointerType::Down || e.button != PointerButton::Left) return false;
+  if (panel_.showingPlugins()) return true;  // VP.13b: the plugin tree has its own order
   for (int i = 0; i < 5; ++i) {
     const auto c = static_cast<BrowserColumn>(i);
     if (columnRect(c).contains(e.pos)) {
@@ -512,16 +517,17 @@ void List::paint(PaintContext& ctx) {
     int32_t badgeW = 0;
     if (row.plugin) {
       const std::vector<std::string> badges = panel_.pluginBadges(row);
+      const int32_t lead = panel_.pluginDefaultBadge(row);
       const int32_t bh = std::min(h - ctx.scale.px(4.0f), ctx.scale.px(13.0f)), gap = ctx.scale.px(3.0f);
       int32_t right = x1[4] - pad;
       for (size_t b = badges.size(); b-- > 0;) {
         const int32_t tw = ctx.res.text ? ctx.res.text->measure(f->small, badges[b]) : ctx.scale.px(6.5f * static_cast<float>(badges[b].size()));
         const int32_t bw = tw + ctx.scale.px(8.0f);
         const IRect br{right - bw, rr.y + (h - bh) / 2, bw, bh};
-        const bool lead = b == 0;
-        paint::box(ctx.dl, br, static_cast<float>(ctx.scale.px(3.0f)), lead ? th->control.fill : Rgba{},
-                   isSel ? th->selection.text : th->control.border);
-        paint::text(ctx, f->small, br, badges[b], lead ? tc : (isSel ? th->selection.text : th->text.secondary),
+        const bool def = static_cast<int32_t>(b) == lead;  // the default format: lit (accent)
+        paint::box(ctx.dl, br, static_cast<float>(ctx.scale.px(3.0f)), def ? th->accent.primary : Rgba{},
+                   def ? th->accent.primary : (isSel ? th->selection.text : th->control.border));
+        paint::text(ctx, f->small, br, badges[b], def ? th->text.onAccent : (isSel ? th->selection.text : th->text.secondary),
                     TextAlign::Center, 0, 0);
         right = br.x - gap;
         badgeW = x1[4] - right;

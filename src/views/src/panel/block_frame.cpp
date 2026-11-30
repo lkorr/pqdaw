@@ -429,9 +429,10 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
   size_t count = sig.consts.size();
   for (const devices::ParamInfo& prm : sig.params) count += shown(prm) ? 1u : 0u;
   const bool pitchOut = plugin && d.kind == doc::DeviceKind::Instrument;  // VP.5: its pitch out menu
-  count += pitchOut ? 1u : 0u;
   constexpr float kCol = 64.0f, kKnobH = 56.0f, kSmallH = 28.0f, kGap = 6.0f, kW = 56.0f;
   const float colH = static_cast<float>(count <= 8 ? 2 : 3) * (kKnobH + kGap) - kGap;
+  // VP.13b (L22b): the pitch out menu is a row of its own across the panel's top; the controls' columns below it.
+  const float top = pitchOut ? kSmallH + kGap : 0.0f;
   float x = 0.0f, y = 0.0f;
   uint32_t id = 1;
   auto place = [&](std::string kind, float h, doc::Binding b, const std::string& label) {
@@ -442,7 +443,7 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
     doc::PanelElement e;
     e.id = id++;
     e.kind = std::move(kind);
-    e.x = x, e.y = y, e.w = kW, e.h = h;
+    e.x = x, e.y = top + y, e.w = kW, e.h = h;
     e.bindings = {std::move(b)};
     if (!label.empty()) e.setField(doc::styleText(e.kind == "toggle" ? "text" : "label", label));
     p.elements.push_back(std::move(e));
@@ -458,10 +459,19 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
     else place("knob", kKnobH, doc::controlBinding(d.id, prm.name), label);
   }
   for (const devices::ConstInfo& c : sig.consts) place("number", kSmallH, doc::settingBinding(d.id, c.name), titleCase(c.name));
-  if (pitchOut) place("menu", kSmallH, doc::settingBinding(d.id, std::string(doc::kPluginPitchOutSetting)), "Pitch out");
   p.width = std::max(kW, x + kW);
   if (plugin && count == 0) p.width = 2.0f * kCol + kW;  // VP.7: room for the frame's hint (no knobs yet)
-  p.height = count == 0 && !plugin ? 0.0f : colH;
+  p.height = count == 0 && !plugin ? 0.0f : top + (count == 0 ? 0.0f : colH);
+  if (pitchOut) {
+    p.width = std::max(p.width, kCol + kW);  // room for "Pitch out" and the mode's name
+    doc::PanelElement e;
+    e.id = id++;
+    e.kind = "menu";
+    e.x = 0.0f, e.y = 0.0f, e.w = p.width, e.h = kSmallH;
+    e.bindings = {doc::settingBinding(d.id, std::string(doc::kPluginPitchOutSetting))};
+    e.setField(doc::styleText("label", "Pitch out"));
+    p.elements.push_back(std::move(e));
+  }
   return p;
 }
 

@@ -88,6 +88,7 @@ public:
 
 private:
   friend Result<std::shared_ptr<const InputPitchMap>> buildInputPitchMap(const EffectiveTuning&, const NoteInput&,
+                                                                          std::shared_ptr<const tuning::Tuning>,
                                                                           std::shared_ptr<const tuning::Tuning>);
   InputPitch resolved(const tuning::PitchId& id) const;                          // in play_ (what sounds)
   InputPitch resolvedIn(const tuning::Tuning& t, const tuning::PitchId& id) const;
@@ -125,9 +126,11 @@ Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track);
 // `input`, with no track (the MTS-ESP master's default table: the project's default tuning). Errors: NotFound.
 Result<InputPitchMapPtr> buildTuningInputMap(const Project& p, TuningId tuning, const NoteInput& input = {},
                                              std::shared_ptr<const tuning::Tuning> signalTuning = nullptr);
-// The map of effective tuning `eff` (both forms above end here).
+// The map of effective tuning `eff` (both forms above end here). VP.13b (VP review L20): `built` (optional) = eff.def
+// already built by the caller (pitch_resolve's per-resolve cache): not built again.
 Result<InputPitchMapPtr> buildInputPitchMap(const EffectiveTuning& eff, const NoteInput& input,
-                                            std::shared_ptr<const tuning::Tuning> signalTuning = nullptr);
+                                            std::shared_ptr<const tuning::Tuning> signalTuning = nullptr,
+                                            std::shared_ptr<const tuning::Tuning> built = nullptr);
 
 // A frequency as an exact Cents identity of tuning `def` (cents above its reference pitch): the Hz world's notes.
 tuning::PitchId freezeHz(double hz, const TuningDef& def) noexcept;

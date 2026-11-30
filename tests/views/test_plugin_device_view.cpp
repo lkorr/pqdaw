@@ -152,6 +152,12 @@ TEST_CASE("VP.5 Device view: an instrument plugin's panel carries its pitch-out 
   for (const doc::PanelElement& el : p.elements)
     if (el.kind == "menu" && !el.bindings.empty() && el.bindings[0].name == doc::kPluginPitchOutSetting) menu = &el;
   REQUIRE(menu != nullptr);
+  // VP.13b (L22b): a row of its own across the panel's top, the controls below it.
+  CHECK(menu->x == 0.0f);
+  CHECK(menu->y == 0.0f);
+  CHECK(menu->w == p.width);
+  for (const doc::PanelElement& el : p.elements)
+    if (&el != menu) CHECK(el.y >= menu->y + menu->h);
   const doc::Binding b = menu->bindings[0];
   CHECK(b.kind == doc::BindingKind::Setting);
   auto target = panel::makeDocPanelTarget(ui.ctx, id, [] { return nullptr; });

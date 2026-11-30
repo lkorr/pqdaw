@@ -28,7 +28,10 @@ Result<ClipInMode> clipInMode(const Project& p, const TrackPath& path, const Not
 
 // `notes` (carrying ids of their own: a note anchored to another of them resolves through it) as notes for `target`, a
 // clip of the track at `path`: each that does not fit the target's mode converted as above (no record is kept: the
-// copies are new notes). `clamped` (optional) counts the Hz → Midi clamps.
+// copies are new notes). `clamped` (optional) counts the Hz → Midi clamps. Known limit (VP review L18, by design for
+// now): the given notes are resolved with the TARGET's curves and groups only — a given note anchored to another given
+// note whose own curve / warp moves its start takes its key from that anchor's plain start pitch (what a paste carries
+// is notes, not their source clip's curve and group records).
 Result<std::vector<Note>> notesForClip(const Project& p, const TrackPath& path, const NoteClip& target,
                                        std::span<const Note> notes, uint32_t* clamped = nullptr);
 

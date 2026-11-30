@@ -3849,3 +3849,15 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
     do not warn yet. A static tuning renders exactly (live table = render table).
   - L7: a slot processes a block at most once; any later call for the same block (`sampleTime`) that is not the same
     unit's crossfade twin passes through (the old unit fades out with the dry input / silence for a moved device).
+
+## Q?-VP.13b-a · 2026-11-30 · VP.13b · Raw pitch out of an Hz clip vs its MIDI copy (VP review M8)
+- Context: Raw (and `voice.key`) sends an Hz clip's `midiKeyOf` (60 + absolute degree, the .kbm key, nearest 12-TET
+  for Ratio / Cents) but a MIDI copy's key is the one Hz → Midi picked (the key of the track's input map nearest the
+  pitch). They agree for Degree notes on the consecutive / .kbm maps; a TwelveTetNearest map or a Cents / Ratio note can
+  differ (31-EDO degree 18: key 78 vs 67).
+- Options: (a) Hz → Midi picks the `midiKeyOf` key when it is mapped, the residual as its offset; (b) keep the nearest
+  key and document Raw as mode-dependent.
+- Choice: (b). (a) puts notes at keys whose pitch is far from theirs (degree 18 of 31 on the TwelveTetNearest map:
+  key 78 with ~−1100 ¢ of offset), which breaks the keyed roll's meaning and the clamp range; drum maps are better served
+  by converting with the map the drum plugin expects. Documented in VP.md D1 ("What lossless covers") and ARCHITECTURE
+  "Pitch out". Reversible: `keysOf` in clip_mode.cpp.

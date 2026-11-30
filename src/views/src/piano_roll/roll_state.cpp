@@ -1221,6 +1221,10 @@ std::optional<double> RollState::keyHz(int32_t key, double offsetCents) const {
   return k.hz * std::exp2(offsetCents / 1200.0);
 }
 
+bool RollState::keyUnmapped(int32_t key) const noexcept {
+  return keyed_ && keyMap_ && key >= 0 && key < kKeyCount && !keyMap_->at(static_cast<uint8_t>(key)).mapped;
+}
+
 std::optional<tuning::PitchId> RollState::detuned(const tuning::PitchId& p, double cents) const {
   if (p.kind() == tuning::PitchKind::Key)  // VP.2: the key stays, its detune grows (clamped to the document's range)
     return tuning::PitchId::fromKey(p.key(), std::clamp(static_cast<float>(static_cast<double>(p.keyOffsetCents()) + cents),

@@ -160,6 +160,17 @@ void paintRowsBackground(PaintContext& ctx, const RollState& s, const IRect& r) 
     if (s.scaleHighlight()) c = (row.flags & kRowInScale) ? th.roll.rowScale : th.roll.rowAccidental;
     else c = (row.flags & kRowNatural) ? th.roll.rowNatural : th.roll.rowAccidental;
     if (c != th.roll.rowAccidental && y1 > y0) ctx.dl.addRectFilled(frect(x0, y0, x1, y1), c);
+    if (s.keyed() && y1 > y0 && s.keyUnmapped(static_cast<int32_t>(row.degree) + kKeyedRootKey)) {
+      // VP.13b (L19 / L22d): a key the note input does not map plays nothing: its row hatched (diagonal steps).
+      ctx.dl.addRectFilled(frect(x0, y0, x1, y1), withAlpha(th.roll.keyBlack, 110));
+      const float step = std::max(6.0f, std::round(10.0f * ctx.scale.factor)), h = y1 - y0, lw = std::max(1.0f, ctx.scale.factor);
+      for (float x = std::floor((x0 - h) / step) * step; x < x1; x += step) {  // one parallelogram per 45° stroke
+        const float s0 = std::max(x, x0), s1 = std::min(x + h, x1 - lw);
+        if (s1 <= s0) continue;
+        const Vec2 pts[4] = {{s0, y1 - (s0 - x)}, {s0 + lw, y1 - (s0 - x)}, {s1 + lw, y1 - (s1 - x)}, {s1, y1 - (s1 - x)}};
+        ctx.dl.addConvexPolyFilled(pts, withAlpha(th.roll.rowLine, 200));
+      }
+    }
     if (proportional) {
       const float yc = static_cast<float>(s.screenY(row.centre));
       if (row.flags & kRowEquaveStart) ctx.dl.addRectFilled(frect(x0, yc, x1, yc + 1), th.roll.equave);
@@ -476,8 +487,9 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
       const float rowH = d.y1 - d.y0;
       const float dy = std::clamp(keyOff / 100.0f, -0.5f, 0.5f) * rowH;  // (within the note's band: its damage rect)
       // (Measured from the line's edge: the line's own thickness would hide a small detune.)
-      const float len = std::copysign(std::min(0.5f * rowH, 0.5f * style.thick + std::max(std::fabs(dy), 2.0f * ctx.scale.factor)), dy);
-      const float w = std::max(1.0f, std::round(2.0f * ctx.scale.factor));
+      // VP.13b (L22d): at least 4 px and 2 px wide, so a detune reads at 100 %.
+      const float len = std::copysign(std::min(0.5f * rowH, 0.5f * style.thick + std::max(std::fabs(dy), 4.0f * ctx.scale.factor)), dy);
+      const float w = std::max(2.0f, std::round(2.0f * ctx.scale.factor));
       const float tx = std::round(d.x0);
       const float ya = std::round(d.yc - len), yb = d.yc;
       dl.addRectFilled(frect(tx, std::min(ya, yb), tx + w, std::max(ya, yb)), d.fill);

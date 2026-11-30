@@ -170,12 +170,17 @@ Result<InputPitchMapPtr> buildTuningInputMap(const Project& p, TuningId tuning, 
 }
 
 Result<InputPitchMapPtr> buildInputPitchMap(const EffectiveTuning& eff, const NoteInput& input,
-                                            std::shared_ptr<const tuning::Tuning> signalTuning) {
-  Result<tuning::Tuning> built = buildTuning(*eff.def);
-  if (!built) return std::move(built).error();
+                                            std::shared_ptr<const tuning::Tuning> signalTuning,
+                                            std::shared_ptr<const tuning::Tuning> built) {
   auto map = std::make_shared<InputPitchMap>();
+  if (built) {
+    map->tuning_ = std::move(built);
+  } else {
+    Result<tuning::Tuning> b = buildTuning(*eff.def);
+    if (!b) return std::move(b).error();
+    map->tuning_ = std::make_shared<const tuning::Tuning>(std::move(b.value()));
+  }
   map->input_ = input;
-  map->tuning_ = std::make_shared<const tuning::Tuning>(std::move(built.value()));
   map->referenceHz_ = eff.def->referenceHz;
   map->signal_ = eff.main.valid() && hasTuningSignal(*eff.def) ? eff.main : TuningId{};  // as resolveTrackPitches
   map->play_ = map->signal_.valid() && signalTuning ? std::move(signalTuning) : map->tuning_;
