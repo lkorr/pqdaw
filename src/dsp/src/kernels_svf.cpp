@@ -49,6 +49,7 @@
 #include <type_traits>
 
 #include "kernels_common.h"
+#include "pq/core/tap_ring.h"
 #include "pq/dsp/svf_design.h"
 
 namespace pq::dsp::detail {
@@ -777,6 +778,167 @@ bool stateFlush(SvfState& st) noexcept {
   return any != 0;
 }
 
+// ---- SW.2 (SW-B-04): consecutive param-rate calls in one frame loop (atoms.h svfChain) ------------------------------
+// A unit: one call, or two independent neighbours as lanes 0 and 1 of an SSE vector (lane 1 of a single call is zero
+// input, zero coefficients and zero states: it stays zero). step<S1> is element-wise, so each lane computes what the
+// call's own kernel computes.
+struct ChainUnit {
+  const float* x[2];
+  uint32_t xs[2];  // floats per frame of x: 1 (Blk) or 0 (Spl)
+  float* out[2];
+  SvfState* st[2];
+  bool pair;
+};
+
+// The units skewed: in iteration T unit k runs frame T − k, so a unit reads what the unit before it wrote one iteration
+// earlier and the units of an iteration are independent (their recursions and forward paths overlap). Every access is
+// to its own frame (x, out: Blk at frame t, or a Spl pattern no unit writes), and a frame is still visited by the
+// units in their order, so this computes what the calls in order compute.
+template <uint32_t U>
+void chainLoop(const ChainUnit* units, uint32_t frames) noexcept {
+  using Ly = Layout<1>;
+  __m128 ic1[U], ic2[U];
+  Coefs<S1> c[U];
+  const float* xa[U];
+  const float* xb[U];
+  float* oa[U];
+  float* ob[U];
+  uint32_t sa[U], sb[U];
+  bool pair[U];
+  for (uint32_t k = 0; k < U; ++k) {
+    const ChainUnit& u = units[k];
+    auto ld = [&](uint32_t f) noexcept {
+      return _mm_setr_ps(*Ly::at(*u.st[0], 0, f, 0), u.pair ? *Ly::at(*u.st[1], 0, f, 0) : 0.0f, 0.0f, 0.0f);
+    };
+    ic1[k] = ld(kIc1);
+    ic2[k] = ld(kIc2);
+    c[k] = {ld(kD1), ld(kB1), ld(kB2), ld(kM0), ld(kH1), ld(kH2)};
+    pair[k] = u.pair;
+    xa[k] = u.x[0], sa[k] = u.xs[0], oa[k] = u.out[0];
+    xb[k] = u.pair ? u.x[1] : u.x[0], sb[k] = u.pair ? u.xs[1] : 0u, ob[k] = u.pair ? u.out[1] : u.out[0];
+  }
+#define PQ_CHAIN_UNIT(k, t)                                                                                             {                                                                                                                       __m128 x = _mm_load_ss(xa[k] + static_cast<size_t>(t) * sa[k]);                                                      if (pair[k]) x = _mm_unpacklo_ps(x, _mm_load_ss(xb[k] + static_cast<size_t>(t) * sb[k]));                             const __m128 y = step<S1>(x, ic1[k], ic2[k], c[k]);                                                                   _mm_store_ss(oa[k] + (t), y);                                                                                         if (pair[k]) _mm_store_ss(ob[k] + (t), _mm_movehdup_ps(y));                                                         }
+  // T: the iteration; unit k runs frame T − k when that is in [0, frames).
+  const uint32_t last = frames + U - 1;
+  uint32_t T = 0;
+  for (; T < last && (T < U - 1 || T >= frames); ++T)
+    for (uint32_t k = 0; k < U; ++k)
+      if (T >= k && T - k < frames) PQ_CHAIN_UNIT(k, T - k)
+  for (; T < frames; ++T)  // every unit in range (T ≥ U − 1)
+    for (uint32_t k = 0; k < U; ++k) PQ_CHAIN_UNIT(k, T - k)
+  for (; T < last; ++T)
+    for (uint32_t k = 0; k < U; ++k)
+      if (T >= k && T - k < frames) PQ_CHAIN_UNIT(k, T - k)
+#undef PQ_CHAIN_UNIT
+  for (uint32_t k = 0; k < U; ++k) {
+    const ChainUnit& u = units[k];
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc1, 0), ic1[k]);
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc2, 0), ic2[k]);
+    if (u.pair) {
+      _mm_store_ss(Ly::at(*u.st[1], 0, kIc1, 0), _mm_movehdup_ps(ic1[k]));
+      _mm_store_ss(Ly::at(*u.st[1], 0, kIc2, 0), _mm_movehdup_ps(ic2[k]));
+    }
+  }
+}
+
+// The common case (a stereo EQ): every unit a pair reading Blk x, no branch in the frame loop (a unit's x written by
+// the unit before it was written an iteration earlier, so the load does not wait on it). The units are a recursive
+// struct of named members, not arrays indexed in a loop, so that MSVC keeps each state in a register (it neither
+// unrolls the unit loop fully nor promotes the arrays).
+template <uint32_t K, uint32_t U>
+struct PairUnits {
+  __m128 ic1, ic2;
+  Coefs<S1> c;
+  const float *xa, *xb;
+  float *oa, *ob;
+  PairUnits<K + 1, U> next;
+
+  __forceinline void load(const ChainUnit* units) noexcept {
+    using Ly = Layout<1>;
+    const ChainUnit& u = units[K];
+    auto ld = [&](uint32_t f) noexcept {
+      return _mm_setr_ps(*Ly::at(*u.st[0], 0, f, 0), *Ly::at(*u.st[1], 0, f, 0), 0.0f, 0.0f);
+    };
+    ic1 = ld(kIc1);
+    ic2 = ld(kIc2);
+    c = {ld(kD1), ld(kB1), ld(kB2), ld(kM0), ld(kH1), ld(kH2)};
+    xa = u.x[0] + (U - 1 - K), xb = u.x[1] + (U - 1 - K);  // (rebased: at offset j of iteration T unit K runs frame T − K)
+    oa = u.out[0] + (U - 1 - K), ob = u.out[1] + (U - 1 - K);
+    next.load(units);
+  }
+  __forceinline void store(const ChainUnit* units) const noexcept {
+    using Ly = Layout<1>;
+    const ChainUnit& u = units[K];
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc1, 0), ic1);
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc2, 0), ic2);
+    _mm_store_ss(Ly::at(*u.st[1], 0, kIc1, 0), _mm_movehdup_ps(ic1));
+    _mm_store_ss(Ly::at(*u.st[1], 0, kIc2, 0), _mm_movehdup_ps(ic2));
+    next.store(units);
+  }
+  __forceinline void one(ptrdiff_t j) noexcept {
+    const __m128 x = _mm_unpacklo_ps(_mm_load_ss(xa + j), _mm_load_ss(xb + j));
+    const __m128 y = step<S1>(x, ic1, ic2, c);
+    _mm_store_ss(oa + j, y);
+    _mm_store_ss(ob + j, _mm_movehdup_ps(y));
+  }
+  // Iteration T (offset j = T − (U − 1)): every unit, or (`edge`) those whose frame T − K is in [0, frames).
+  template <bool kEdge>
+  __forceinline void iter(uint32_t T, uint32_t frames) noexcept {
+    const ptrdiff_t j = static_cast<ptrdiff_t>(T) - static_cast<ptrdiff_t>(U - 1);
+    if constexpr (kEdge) {
+      if (T >= K && T - K < frames) one(j);
+    } else {
+      one(j);
+    }
+    next.template iter<kEdge>(T, frames);
+  }
+};
+template <uint32_t U>
+struct PairUnits<U, U> {
+  __forceinline void load(const ChainUnit*) noexcept {}
+  __forceinline void store(const ChainUnit*) const noexcept {}
+  template <bool kEdge>
+  __forceinline void iter(uint32_t, uint32_t) noexcept {}
+};
+
+template <uint32_t U>
+void chainLoopPairs(const ChainUnit* units, uint32_t frames) noexcept {
+  PairUnits<0, U> p;
+  p.load(units);
+  const uint32_t last = frames + U - 1;
+  uint32_t T = 0;
+  for (; T < last && (T < U - 1 || T >= frames); ++T) p.template iter<true>(T, frames);
+  for (; T < frames; ++T) p.template iter<false>(T, frames);
+  for (; T < last; ++T) p.template iter<true>(T, frames);
+  p.store(units);
+}
+
+using ChainLoopFn = void (*)(const ChainUnit*, uint32_t) noexcept;
+constexpr ChainLoopFn kChainLoops[] = {&chainLoop<1>, &chainLoop<2>, &chainLoop<3>, &chainLoop<4>,
+                                       &chainLoop<5>, &chainLoop<6>, &chainLoop<7>, &chainLoop<8>};
+constexpr ChainLoopFn kChainLoopsPairs[] = {&chainLoopPairs<1>, &chainLoopPairs<2>, &chainLoopPairs<3>, &chainLoopPairs<4>,
+                                            &chainLoopPairs<5>, &chainLoopPairs<6>, &chainLoopPairs<7>, &chainLoopPairs<8>};
+constexpr uint32_t kChainUnitsMax = 8;
+
+// Whether call `a` runs as one float section at param rate (what its kernel's run decides, without changing state).
+bool chainable(const KernelArgs& a, uint32_t frames) noexcept {
+  if (a.frames != frames || (a.splMask & 0xEu) != 0xEu) return false;  // cutoff, q, gain Spl
+  const SvfState& st = *static_cast<const SvfState*>(a.state);
+  if (st.lanes[0] != 1) return false;
+  const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
+  return laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap).count <= 1;
+}
+
+// Svf::run's param-rate prologue for one float section (1 lane, cutoff / q / gain Spl): precision, the design.
+void chainPrologue(const KernelArgs& a) noexcept {
+  SvfState& st = *static_cast<SvfState*>(a.state);
+  const uint32_t cap = st.sections[0] < 1 ? 1u : st.sections[0] > kSvfStateSections ? kSvfStateSections : st.sections[0];
+  const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
+  if (st.precision[0] != 0) Svf::switchPrecision<1>(st, 1, false);
+  st.precision[0] = 0;
+  Svf::settle<1>(st, 0, k, Svf::inputsAt<true, true, true>(a, k, 0, 0), a.frames);
+}
+
 }  // namespace
 
 KernelFn findSvfKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
@@ -794,3 +956,78 @@ bool svfStateFlush(void* state) noexcept {  // RT-safe
 }
 
 }  // namespace pq::dsp::detail
+
+namespace pq::dsp {
+
+namespace {
+
+// The kernel a call would run (findKernel's lookup, for the two atoms a chain holds).
+KernelFn chainKernel(bool sink, uint32_t splMask) noexcept {
+  const Atom a = sink ? Atom::SignalTap : Atom::Svf;
+  const uint32_t spec = splMask & kernelInfo(a).splSpecMask;
+  return sink ? detail::findSignalTapKernel(a, 1, spec) : detail::findSvfKernel(a, 1, spec);
+}
+
+// Chainable svf calls [0, n) in one frame loop (n ≥ 2): their prologues, the units, the loops, their guards.
+void runChain(const KernelArgs* const* calls, uint32_t n) noexcept {
+  using namespace detail;
+  ChainUnit units[kSvfChainMax];
+  uint32_t u = 0;
+  bool pairs = true;
+  for (uint32_t k = 0; k < n; ++k) {
+    const KernelArgs& a = *calls[k];
+    chainPrologue(a);
+    const float* x = a.in[0];
+    const uint32_t xs = (a.splMask & 1u) != 0 ? 0u : 1u;
+    pairs = pairs && xs == 1;
+    // The call before, alone in its unit, takes this one as its lane 1 unless this one reads its output.
+    if (u != 0 && !units[u - 1].pair && x != units[u - 1].out[0]) {
+      ChainUnit& q = units[u - 1];
+      q.x[1] = x, q.xs[1] = xs, q.out[1] = a.out[0], q.st[1] = static_cast<SvfState*>(a.state), q.pair = true;
+      continue;
+    }
+    units[u++] = ChainUnit{{x, nullptr}, {xs, 0u}, {a.out[0], nullptr}, {static_cast<SvfState*>(a.state), nullptr}, false};
+  }
+  for (uint32_t i = 0; i < u; ++i) pairs = pairs && units[i].pair;
+  const uint32_t frames = calls[0]->frames;
+  for (uint32_t u0 = 0; u0 < u; u0 += kChainUnitsMax) {
+    const uint32_t m = u - u0 < kChainUnitsMax ? u - u0 : kChainUnitsMax;
+    (pairs ? kChainLoopsPairs : kChainLoops)[m - 1](units + u0, frames);
+  }
+  for (uint32_t k = 0; k < n; ++k) Svf::guard<S1>(*static_cast<SvfState*>(calls[k]->state), 1);
+}
+
+}  // namespace
+
+void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexcept {  // RT-safe
+  using namespace detail;
+  if (n == 0 || n > kSvfChainMax) return;
+  const uint32_t frames = calls[0]->frames;
+  // Runs of chainable svf calls go through one frame loop; a watched tap (one that would copy the block) and an svf
+  // call that is not chainable (a ramp, more sections) run where they are, between runs; an unwatched tap does nothing
+  // (its kernel's own test).
+  const KernelArgs* run[kSvfChainMax];
+  uint32_t r = 0;
+  auto flush = [&]() noexcept {
+    if (r == 1) chainKernel(false, run[0]->splMask)(*run[0]);
+    else if (r > 1) runChain(run, r);
+    r = 0;
+  };
+  for (uint32_t k = 0; k < n; ++k) {
+    const KernelArgs& a = *calls[k];
+    if (((sinks >> k) & 1u) != 0) {
+      const auto* tap = static_cast<const TapRing*>(a.resource);
+      if (a.frames == 0 || tap == nullptr || !tap->wanted()) continue;
+      flush();
+      chainKernel(true, a.splMask)(a);
+    } else if (frames != 0 && chainable(a, frames)) {
+      run[r++] = &a;
+    } else {
+      flush();
+      chainKernel(false, a.splMask)(a);
+    }
+  }
+  flush();
+}
+
+}  // namespace pq::dsp

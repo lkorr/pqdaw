@@ -978,6 +978,7 @@ private:
                                                       llvm::Align(4)),
                                  c32(0));
       kargs_ = eb.CreateAlloca(kargsTy_);
+      chainArgs_ = chainIn_ = chainOut_ = chainList_ = nullptr;  // (emitSvfChain: on first use)
       inArr_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, maxOperands));
       outArr_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, maxOperands));
       slot_ = eb.CreateAlloca(llvm::ArrayType::get(f32_, 16));
@@ -1499,7 +1500,13 @@ private:
   }
   // `age` (FD.1b): instead of the kernel, its tap-age query (dsp::findDelayAge) with the very arguments the kernel
   // would get (the same operands, ramps and Spl mask); *age is its i32 result.
-  void emitCallHalfBody(uint32_t i, Value* t0, Value* n32, unsigned h, Value** age = nullptr) {
+  // `at` (SW.2, emitSvfChain): only the KernelArgs, written there (its own pointer arrays), no call.
+  struct ArgsAt {
+    Value* kargs;
+    Value* in;
+    Value* out;
+  };
+  void emitCallHalfBody(uint32_t i, Value* t0, Value* n32, unsigned h, Value** age = nullptr, const ArgsAt* at = nullptr) {
     const g::Op& op = s_.ops[i];
     const auto ins = s_.inputs(op);
     const auto outs = s_.outputsOf(op);
@@ -1567,22 +1574,25 @@ private:
       inArr = B_.CreateConstInBoundsGEP1_64(f32_, buf_, L_.callOff);
       outArr = B_.CreateConstInBoundsGEP1_64(ptr_, inArr, ins.size());
     }
+    if (at) inArr = at->in, outArr = at->out;
+    Value* ka = at ? at->kargs : kargs_;
     for (uint32_t j = 0; j < ins.size(); ++j) {
       Value* p = ptrOf(ins[j]);
       if (j < 32 && ((ramped >> j) & 1u) != 0) p = B_.CreateSelect(opActive, ptrOf(s_.ramps[rampIndexOf(ins[j])].out), p);
       B_.CreateStore(p, B_.CreateConstInBoundsGEP1_64(ptr_, inArr, j));
     }
     for (uint32_t k = 0; k < outs.size(); ++k) B_.CreateStore(ptrOf(outs[k]), B_.CreateConstInBoundsGEP1_64(ptr_, outArr, k));
-    B_.CreateStore(inArr, B_.CreateStructGEP(kargsTy_, kargs_, 0));
-    B_.CreateStore(outArr, B_.CreateStructGEP(kargsTy_, kargs_, 1));
-    B_.CreateStore(state, B_.CreateStructGEP(kargsTy_, kargs_, 2));
-    B_.CreateStore(resource, B_.CreateStructGEP(kargsTy_, kargs_, 3));
-    B_.CreateStore(n32, B_.CreateStructGEP(kargsTy_, kargs_, 4));
-    B_.CreateStore(llvm::ConstantInt::get(i16_, op.numIn), B_.CreateStructGEP(kargsTy_, kargs_, 5));
-    B_.CreateStore(llvm::ConstantInt::get(i16_, op.numOut), B_.CreateStructGEP(kargsTy_, kargs_, 6));
+    B_.CreateStore(inArr, B_.CreateStructGEP(kargsTy_, ka, 0));
+    B_.CreateStore(outArr, B_.CreateStructGEP(kargsTy_, ka, 1));
+    B_.CreateStore(state, B_.CreateStructGEP(kargsTy_, ka, 2));
+    B_.CreateStore(resource, B_.CreateStructGEP(kargsTy_, ka, 3));
+    B_.CreateStore(n32, B_.CreateStructGEP(kargsTy_, ka, 4));
+    B_.CreateStore(llvm::ConstantInt::get(i16_, op.numIn), B_.CreateStructGEP(kargsTy_, ka, 5));
+    B_.CreateStore(llvm::ConstantInt::get(i16_, op.numOut), B_.CreateStructGEP(kargsTy_, ka, 6));
     Value* splV = c32(spl);
     if (ramped != 0) splV = B_.CreateSelect(opActive, c32(op.splMask & ~ramped), splV);
-    B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, kargs_, 7));
+    B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, ka, 7));
+    if (at) return;
     if (age) {
       llvm::FunctionType* ty = llvm::FunctionType::get(i32_, {ptr_}, false);
       *age = callPtr(ty, tabLoad(reinterpret_cast<const void*>(dsp::findDelayAge(op.kernel))), {kargs_});
@@ -2407,12 +2417,65 @@ private:
     B_.SetInsertPoint(done);
   }
 
+  // SW.2 (SW-B-04): consecutive 1-lane svf calls of a global slice (an EQ's bands, both channels, with the signal taps
+  // between them) as one dsp::svfChain call: each member's KernelArgs as its own call would get them (ramps included),
+  // in per-function arrays. 1: an svf member, 2: a signal_tap (a sink), 0: neither.
+  uint32_t chainMember(uint32_t i) const {
+    const g::Op& op = s_.ops[i];
+    if (voice_ || inline_[i] || op.kind != g::OpKind::Kernel || op.lanes != 1 || op.numIn > kChainOperands) return 0;
+    if (s_.regions[regionOf(i)].kind == g::RegionKind::Control) return 0;
+    if (op.kernel == Atom::Svf && op.state != g::kNone && op.numOut == 1) return 1;
+    if (op.kernel == Atom::SignalTap && op.numOut == 0) return 2;
+    return 0;
+  }
+  // The end of the chain starting at op i (< b), or i when it is not one: at least two svf calls, ending at one.
+  uint32_t chainEnd(uint32_t i, uint32_t b) const {
+    if (chainMember(i) != 1) return i;
+    uint32_t end = i, svfs = 0;
+    for (uint32_t j = i; j < b && j - i < dsp::kSvfChainMax; ++j) {
+      const uint32_t m = chainMember(j);
+      if (m == 0) break;
+      if (m == 1) ++svfs, end = j + 1;
+    }
+    return svfs >= 2 ? end : i;
+  }
+  static constexpr uint32_t kChainOperands = 8;  // pointer cells per member's input array
+  void emitSvfChain(uint32_t a, uint32_t b, Value* t0, Value* n32) {
+    if (chainArgs_ == nullptr) {
+      llvm::IRBuilder<> eb(entryTerm_);
+      chainArgs_ = eb.CreateAlloca(llvm::ArrayType::get(kargsTy_, dsp::kSvfChainMax));
+      chainIn_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, dsp::kSvfChainMax * kChainOperands));
+      chainOut_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, dsp::kSvfChainMax));
+      chainList_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, dsp::kSvfChainMax));
+      for (uint32_t k = 0; k < dsp::kSvfChainMax; ++k)
+        eb.CreateStore(eb.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
+                       eb.CreateConstInBoundsGEP1_64(ptr_, chainList_, k));
+    }
+    uint32_t sinks = 0;
+    for (uint32_t i = a; i < b; ++i) {
+      const uint32_t k = i - a;
+      if (chainMember(i) == 2) sinks |= 1u << k;
+      const ArgsAt at{B_.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
+                      B_.CreateConstInBoundsGEP1_64(ptr_, chainIn_, static_cast<uint64_t>(k) * kChainOperands),
+                      B_.CreateConstInBoundsGEP1_64(ptr_, chainOut_, k)};
+      emitCallHalfBody(i, t0, n32, 0, nullptr, &at);
+    }
+    llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, i32_, i32_}, false);
+    callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::svfChain)), {chainList_, c32(b - a), c32(sinks)});
+  }
+
   void emitSliceOps(uint32_t a, uint32_t b, Value* t0, Value* n) {
     uint32_t i = a;
     while (i < b) {
       if (!inline_[i]) {
-        emitCall(i, t0, B_.CreateTrunc(n, i32_));
-        ++i;
+        uint32_t j = chainEnd(i, b);
+        if (j > i) {
+          emitSvfChain(i, j, t0, B_.CreateTrunc(n, i32_));
+        } else {
+          emitCall(i, t0, B_.CreateTrunc(n, i32_));
+          j = i + 1;
+        }
+        i = j;
         continue;
       }
       uint32_t j = i;
@@ -2972,6 +3035,7 @@ private:
   std::map<uint32_t, Value*> framesF_;  // TMM.6: regionFrames(), per oversample factor
   Value* meterOn_ = nullptr;  // i1: this block is metered (T4.5)
   llvm::AllocaInst *kargs_ = nullptr, *inArr_ = nullptr, *outArr_ = nullptr, *slot_ = nullptr;
+  llvm::AllocaInst *chainArgs_ = nullptr, *chainIn_ = nullptr, *chainOut_ = nullptr, *chainList_ = nullptr;  // SW.2
   std::unordered_map<uint32_t, Value*> bufBase_, extPtr_, tabLoad_, statePtr_;
   Value* sideBase_[3] = {nullptr, nullptr, nullptr};  // TX.smooth-fix1: the ramp side table (global, half 0, half 1)
   llvm::Instruction* hoistIP_ = nullptr;

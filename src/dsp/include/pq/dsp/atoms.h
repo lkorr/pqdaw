@@ -468,6 +468,17 @@ InlineForm inlineForm(Atom a) noexcept;  // RT-safe
 // nullptr for an unsupported combination. RT-safe (table lookup), though callers normally do it off-thread.
 KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
+// SW.2 (SW-B-04): `n` consecutive 1-lane calls of one slice (calls[k] the KernelArgs its kernel would get, the same
+// frames): `svf` calls, and `signal_tap` sinks where bit k of `sinks` is set, with exactly their results. Where every
+// svf call is param rate (cutoff, q and gain Spl) with one float section, they run in one frame loop in their order,
+// two independent neighbours (the later one's x is not the earlier one's output: a stereo node's channels) as the two
+// lanes of one vector, the units skewed by a frame each so that their recursions overlap: the same arithmetic per
+// lane, so the same bits. The sinks then run on the block, which needs no later svf call to write what a sink reads.
+// Otherwise every call runs its kernel, in order. Generated code calls it for such runs (pq/jit codegen
+// emitSvfChain). RT-safe.
+void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexcept;
+inline constexpr uint32_t kSvfChainMax = 32;  // calls per svfChain call (codegen splits longer runs)
+
 // FD.1b: the run-time tap age of a split delay read (DelayReadLinear / Cubic / Allpass / Fade, 1 lane; nullptr for
 // every other atom). Called with the KernelArgs of the read op's next call — `in` at the first of the coming frames,
 // `frames` the frames left in the block, `splMask` as the kernel will be called (a ramped time is a block), `state`

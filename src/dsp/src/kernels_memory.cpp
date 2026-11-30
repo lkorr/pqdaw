@@ -172,21 +172,60 @@ struct Delay {
     } else {
       float* out = a.out[0];
       auto y1 = S::load(st.apY1);
-      if constexpr (S::kW == 1 && kWrite && K != Interp::Allpass) {
-        // Mono linear/cubic reads have no recurrence and every tap is ≥ 1 sample old, so a chunk of 8 inputs
+      if constexpr (S::kW == 1 && K != Interp::Allpass) {
+        // Mono linear/cubic/whole reads have no recurrence and every tap is ≥ 1 sample old, so a chunk of 8 inputs
         // can be written first and the 8 outputs read with gathers, one frame per AVX2 lane (the ring has 10
-        // frames of headroom for the samples written ahead). Allpass keeps its per-sample recurrence (y1).
+        // frames of headroom for the samples written ahead). Allpass keeps its per-sample recurrence (y1). SW.2: a
+        // split read (no write; a sub-blocked feedback loop's taps are at least its sub-block old) reads the same way.
         const auto mask8 = S8::seti(static_cast<int32_t>(st.mask));
         const auto rix8 = [mask8](S8::I p) noexcept { return S8::andi(p, mask8); };
         S8::F unusedY1 = S8::zero();
-        for (; f + 8 <= a.frames; f += 8, w += 8) {
-          const uint32_t wpos = w & st.mask;
-          if constexpr (splBit(SM, 0)) {
-            if (wpos + 8 <= st.capacity) S8::store(ring + wpos, S8::set(a.in[0][0]));
-            else for (uint32_t k = 0; k < 8; ++k) ring[(w + k) & st.mask] = a.in[0][0];
+        // SW.2 (SW-B-13): a Spl time is block-invariant: its clamp, whole part and fraction once per call, and the
+        // taps of 8 consecutive frames are consecutive ring floats, so each is one plain load instead of a gather
+        // (a chunk whose taps straddle the ring's end gathers). The same arithmetic as delayTap, so the same bits.
+        [[maybe_unused]] uint32_t back = 0, span = 0, nTap = 0;
+        [[maybe_unused]] S8::F frV = S8::zero();
+        [[maybe_unused]] bool linearOnly = false;
+        if constexpr (splBit(SM, kD)) {
+          const auto d = S8::min(S8::max(S8::set(a.in[kD][0]), S8::set(kMinDelay<K>)), S8::set(st.maxDelay));
+          if constexpr (K == Interp::Whole) {
+            nTap = static_cast<uint32_t>(_mm256_cvtsi256_si32(S8::truncToInt(S8::floor(S8::add(d, S8::set(0.5f))))));
           } else {
-            if (wpos + 8 <= st.capacity) S8::store(ring + wpos, S8::load(a.in[0] + f));
-            else for (uint32_t k = 0; k < 8; ++k) ring[(w + k) & st.mask] = a.in[0][f + k];
+            const auto fl = S8::floor(d);
+            frV = S8::sub(d, fl);
+            nTap = static_cast<uint32_t>(_mm256_cvtsi256_si32(S8::truncToInt(fl)));
+            back = K == Interp::Linear ? 1 : 2;  // the oldest tap: n + back
+            linearOnly = K == Interp::Cubic && _mm256_cvtss_f32(d) < 2.0f;
+          }
+          span = 8 + back + (K == Interp::Cubic ? 1 : 0);  // floats the chunk's taps cover
+        }
+        for (; f + 8 <= a.frames; f += 8, w += 8) {
+          if constexpr (kWrite) {
+            const uint32_t wpos = w & st.mask;
+            if constexpr (splBit(SM, 0)) {
+              if (wpos + 8 <= st.capacity) S8::store(ring + wpos, S8::set(a.in[0][0]));
+              else for (uint32_t k = 0; k < 8; ++k) ring[(w + k) & st.mask] = a.in[0][0];
+            } else {
+              if (wpos + 8 <= st.capacity) S8::store(ring + wpos, S8::load(a.in[0] + f));
+              else for (uint32_t k = 0; k < 8; ++k) ring[(w + k) & st.mask] = a.in[0][f + k];
+            }
+          }
+          if constexpr (splBit(SM, kD)) {
+            const uint32_t s0 = (w - nTap - back) & st.mask;  // the oldest tap of the chunk's first frame
+            if (s0 + span <= st.capacity) {
+              const float* r = ring + s0;
+              if constexpr (K == Interp::Whole) {
+                S8::store(out + f, S8::load(r));
+              } else if constexpr (K == Interp::Linear) {
+                const auto x1 = S8::load(r), x0 = S8::load(r + 1);
+                S8::store(out + f, S8::fma(frV, S8::sub(x1, x0), x0));
+              } else {
+                const auto x2 = S8::load(r), x1 = S8::load(r + 1), x0 = S8::load(r + 2);
+                S8::store(out + f, linearOnly ? S8::fma(frV, S8::sub(x1, x0), x0)
+                                              : hermite<S8>(S8::load(r + 3), x0, x1, x2, frV));
+              }
+              continue;
+            }
           }
           const auto dIn = splBit(SM, kD) ? S8::set(a.in[kD][0]) : S8::load(a.in[kD] + f);
           const auto pos = S8::addi(S8::seti(static_cast<int32_t>(w)), S8::laneIndex());

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "pq/core/aligned_buffer.h"
 #include "pq/dsp/atoms.h"
@@ -86,6 +87,58 @@ void benchSvf(pq::bench::Runner& runner, uint32_t mode, uint32_t stages, uint32_
   });
 }
 
+// SW.2 (SW-B-04): a 4-band stereo EQ's passes (lowshelf, 2 bells, highshelf; one section each, param rate, each
+// band's L / R as neighbouring calls, the bands in series): the 8 kernel calls, against dsp::svfChain on the same calls.
+void benchEqChain(pq::bench::Runner& runner) {
+  runner.add("svf/eq 4 bands stereo", [=](pq::bench::Context& ctx) {
+    constexpr uint32_t kSecs = 8;
+    const uint32_t modes[4] = {5, 4, 4, 6};
+    const float hz[4] = {100.0f, 400.0f, 2500.0f, 8000.0f};
+    pq::AlignedBuffer<float> x[2], buf[kSecs], pat[kSecs][6];
+    std::vector<pq::AlignedBuffer<float>> states;
+    std::mt19937 rng(1);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    for (auto& b : x) {
+      b = pq::AlignedBuffer<float>(kFrames);
+      for (uint32_t i = 0; i < kFrames; ++i) b[i] = u(rng);
+    }
+    const uint32_t mask = 0x7Eu;
+    const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::Svf, 1, mask);
+    const float* ins[kSecs][7];
+    float* outs[kSecs][1];
+    std::vector<pq::dsp::KernelArgs> args;
+    for (uint32_t s = 0; s < kSecs; ++s) {
+      const uint32_t band = s / 2, ch = s % 2;
+      states.emplace_back(sizeof(pq::dsp::SvfState) / sizeof(float));
+      pq::dsp::StateInit init;
+      init.lanes = 1;
+      init.svfSections = 1;
+      pq::dsp::initState(Atom::Svf, states.back().data(), init);
+      buf[s] = pq::AlignedBuffer<float>(kFrames);
+      const float v[6] = {hz[band], 0.9f, 2.0f, static_cast<float>(modes[band]), 1.0f, 0.0f};
+      for (uint32_t i = 0; i < 6; ++i) {
+        pat[s][i] = pq::AlignedBuffer<float>(8);
+        for (uint32_t l = 0; l < 8; ++l) pat[s][i][l] = v[i];
+        ins[s][i + 1] = pat[s][i].data();
+      }
+      ins[s][0] = band == 0 ? x[ch].data() : buf[s - 2].data();
+      outs[s][0] = buf[s].data();
+    }
+    for (uint32_t s = 0; s < kSecs; ++s) args.push_back({ins[s], outs[s], states[s].data(), nullptr, kFrames, 7, 1, mask});
+    const pq::dsp::KernelArgs* list[kSecs];
+    for (uint32_t s = 0; s < kSecs; ++s) list[s] = &args[s];
+    for (const pq::dsp::KernelArgs& a : args) fn(a);  // designs outside the timed calls
+    ctx.measure([&] {
+      for (const pq::dsp::KernelArgs& a : args) fn(a);
+      pq::bench::doNotOptimize(buf[7][0]);
+    }, kFrames, "ns/frame", "8 kernel calls");
+    ctx.measure([&] {
+      pq::dsp::svfChain(list, kSecs, 0);
+      pq::bench::doNotOptimize(buf[7][0]);
+    }, kFrames, "ns/frame", "svfChain");
+  });
+}
+
 }  // namespace
 
 void addSvfBenches(pq::bench::Runner& runner) {
@@ -104,4 +157,5 @@ void addSvfBenches(pq::bench::Runner& runner) {
   for (uint32_t mode : {0u, 4u, 5u}) benchSvf(runner, mode, 1, 0, Drive::Ramp);
   benchSvf(runner, 0, 8, 0, Drive::Ramp);
   benchSvf(runner, 5, 8, 0, Drive::Ramp);
+  benchEqChain(runner);
 }

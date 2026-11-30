@@ -13,6 +13,8 @@
 //   audio/64 transposed    every clip +3 semitones: the stretched sinc resampler (plan: ≤ 6 % of a core)
 //   audio/64 no clip yet   every clip starts 10 min in: nothing under the playhead (plan: the cost of 64 empty tracks)
 //   audio/64 empty         64 audio tracks without clips (the reference for the row above)
+//   audio/64 long fades    SW.2 (SW-B-11): rate 1, each clip's fade in (curve 0.5) over the whole 30 s loop and its fade
+//                          out (curve −0.5) after it: every frame inside a curved fade (the cost over "rate 1")
 // The transport loops over the first 30 s (a wrap every 30 s fades the clips over: negligible).
 // T4.18: device automation, 16 MIDI tracks (BasicSynth with a held note -> Auto Filter -> Utility), JIT images:
 //   device automation/16x0 moving   no lanes (the reference)
@@ -157,7 +159,7 @@ struct AudioRig {
   std::unique_ptr<app::ProjectLink> link;
   std::vector<float> l = std::vector<float>(kBlock), r = std::vector<float>(kBlock);
   int64_t time = 0;
-  // mode: 0 rate 1, 1 transposed, 2 clips 10 min in, 3 no clips
+  // mode: 0 rate 1, 1 transposed, 2 clips 10 min in, 3 no clips, 4 rate 1 with long curved fades
   AudioRig(uint32_t tracks, int mode) {
     IdSource& ids = store.ids();
     SampleRef s;
@@ -181,6 +183,11 @@ struct AudioRig {
                                              AudioTranspose{TransposeUnit::Cents, 300.0, 0, {1}});
         if (!tp.ok() || !store.dispatch(tp->command).ok()) std::exit(7);
       }
+      if (mode == 4)
+        for (const ClipRef& cr : add->clips) {
+          auto fd = ops::setAudioClipFades(*store.current(), cr, AudioFade{60 * kPpq, 0.5f}, AudioFade{40 * kPpq, -0.5f});
+          if (!fd.ok() || !store.dispatch(fd->command).ok()) std::exit(8);
+        }
     }
     app::LinkConfig c;
     c.compileThread = false;
@@ -502,8 +509,9 @@ int main(int argc, char** argv) {
       std::printf("  %s: %.2f %% of a core (median)\n", name.c_str(), 100.0 * s.medianNs / (1e9 * kBlock / kRate));
     });
   }
-  const char* audioNames[] = {"audio/64 rate 1", "audio/64 transposed", "audio/64 no clip yet", "audio/64 empty"};
-  for (int mode = 0; mode < 4; ++mode) {
+  const char* audioNames[] = {"audio/64 rate 1", "audio/64 transposed", "audio/64 no clip yet", "audio/64 empty",
+                              "audio/64 long fades"};
+  for (int mode = 0; mode < 5; ++mode) {
     const std::string name = audioNames[mode];
     runner.add(name, [mode, name](bench::Context& c) {
       AudioRig rig(64, mode);
