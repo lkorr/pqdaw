@@ -275,8 +275,10 @@ EditResult compRegion(const Project& p, IdSource& ids, TrackId track, LaneId lan
 // becomes a take lane ("Take <n>", after the track's others) and the LAST pass is also copied into the main lane
 // (overwriting what lies under it; ClipSlot::take = its lane). `overdub` (MIDI tracks): no take lanes — every note goes
 // into the main-lane clip under its start (content ticks), and notes under no clip into a new clip per gap between the
-// main lane's clips (spanning the recorded passes' range within the gap, and those notes). AR.1: `automation` (below) is
-// written in the same step. Errors: unknown tracks, clips of the wrong kind, a parameter that cannot have a lane.
+// main lane's clips (spanning the recorded passes' range within the gap, and those notes). VP.10: a pass's note curves
+// (NoteClip::curves: the recorded pitch bends) go with their notes either way. AR.1: `automation` (below) is written in
+// the same step. Errors: unknown tracks, clips of the wrong kind, invalid note curves, a parameter that cannot have a
+// lane.
 struct RecordedTrack {
   TrackId track;
   std::vector<ClipSlot> passes;

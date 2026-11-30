@@ -456,8 +456,17 @@ void ProjectLink::finishRecording() {  // UI thread
       if (out.passes.empty()) continue;
       commit.samples.push_back(std::move(ref.value()));
     } else {
-      // Notes: per pass, the On / Off records of the track's slot paired by (port, channel, key).
+      // Notes: per pass, the On / Off records of the track's slot paired by (port, channel, key); VP.10: the Bend
+      // records between them become the note's pitch curve.
       std::vector<std::vector<doc::Note>> notes(np);
+      struct Played {
+        int64_t on = 0, end = -1;  // song samples: the note-on, its note-off (-1: held to the pass end)
+        Ticks onTick = 0;          // the note-on's own tick (the curve's origin, before snapping / quantising)
+        float onCents = 0.0f;      // its bend at the note-on, relative to `base`
+        float base = 0.0f;         // what the identity already holds (Hz mode: the note-on bend, frozen in)
+        std::vector<BendPoint> steps;
+      };
+      std::vector<std::vector<Played>> played(np);
       struct Held {
         size_t pass, index;
       };
@@ -481,6 +490,13 @@ void ProjectLink::finishRecording() {  // UI thread
         const auto [song, k] = songAt(r.passes, n.engineTime - noteBack);
         const auto tick = static_cast<Ticks>(std::llround(tm.samplesToTicks(song - pdc, sr)));
         const auto id = std::make_tuple(n.raw.port, static_cast<uint8_t>(n.raw.status & 15u), n.raw.d1);
+        if (n.kind == engine::LiveNoteRecord::Kind::Bend) {
+          if (const auto it = held.find(id); it != held.end() && it->second.pass == k) {
+            Played& pl = played[k][it->second.index];
+            pl.steps.push_back({song, n.bendCents - pl.base});
+          }
+          continue;
+        }
         if (n.kind == engine::LiveNoteRecord::Kind::On) {
           if (!n.pitch.mapped() || inside[k] == 0) continue;
           Ticks start = tick;
@@ -499,12 +515,19 @@ void ProjectLink::finishRecording() {  // UI thread
           note.velocity = std::clamp(n.velocity, 1.0f, 127.0f);
           held[id] = {k, notes[k].size()};
           notes[k].push_back(note);
+          Played pl;
+          pl.on = song;
+          pl.onTick = tick;
+          pl.base = pitch.kind() == tuning::PitchKind::Cents && pitch != n.pitch.id ? n.bendCents : 0.0f;
+          pl.onCents = n.bendCents - pl.base;
+          played[k].push_back(std::move(pl));
         } else if (auto it = held.find(id); it != held.end()) {
           doc::Note& note = notes[it->second.pass][it->second.index];
           const size_t hk = it->second.pass;
           const Ticks end = k == hk ? std::min(tick, passEnd[hk]) : passEnd[hk];
           note.length = std::max<Ticks>(1, end - (passStart[hk] + note.start));
           note.releaseVelocity = std::clamp(n.velocity, 0.0f, 127.0f);
+          played[hk][it->second.index].end = k == hk ? song : r.passes[hk].songEnd;
           held.erase(it);
         }
       }
@@ -516,6 +539,32 @@ void ProjectLink::finishRecording() {  // UI thread
         c.start = passStart[k];
         c.length = passEnd[k] - passStart[k];
         for (doc::Note& n : notes[k]) n.id = store->ids().note();
+        // VP.10: the notes' pitch movements (bendCurve: within 1 cent, the longest lines), ticks from each note-on.
+        auto curves = std::make_shared<doc::NoteCurveList>();
+        const auto spacing = static_cast<int64_t>(std::llround(kBendCurveSpacingSeconds * sr));
+        const auto ramp = static_cast<int64_t>(engine_->liveInput().bendRampFrames());
+        for (size_t i = 0; i < notes[k].size(); ++i) {
+          const Played& pl = played[k][i];
+          if (pl.steps.empty() && pl.onCents == 0.0f) continue;
+          const int64_t end = pl.end >= 0 ? pl.end : r.passes[k].songEnd;
+          // 2 % of the tolerance left for the points' rounding to ticks.
+          const std::vector<BendPoint> pts =
+              bendCurve(pl.on, pl.onCents, pl.steps, end, ramp, spacing, 0.98 * kBendCurveToleranceCents);
+          if (pts.size() == 1 && pts[0].cents == 0.0f) continue;
+          doc::NoteCurves nc;
+          nc.note = notes[k][i].id;
+          for (const BendPoint& b : pts) {
+            if (nc.pitch.size() >= doc::kMaxCurvePoints) break;
+            const auto at = static_cast<Ticks>(std::llround(tm.samplesToTicks(b.sample - pdc, sr))) - pl.onTick;
+            doc::Breakpoint bp;
+            bp.tick = std::max<Ticks>(nc.pitch.empty() ? 0 : nc.pitch.back().tick, std::max<Ticks>(0, at));
+            bp.value = std::clamp(b.cents, -doc::kMaxCurveCents, doc::kMaxCurveCents);
+            nc.pitch.push_back(bp);
+          }
+          curves->push_back(std::move(nc));
+        }
+        std::sort(curves->begin(), curves->end(), [](const doc::NoteCurves& a, const doc::NoteCurves& b) { return a.note < b.note; });
+        if (!curves->empty()) c.curves = std::move(curves);
         auto seq = doc::NoteSeq::fromNotes(std::move(notes[k]));
         if (!seq.ok()) {
           setError("recording: " + seq.error().message);
@@ -611,6 +660,7 @@ bool ProjectLink::recordingOverlay(views::RecordingOverlay& out) {  // UI thread
     if (it == slotTrack.end()) continue;
     const Ticks tick = ticks(songAt(recLive_.passes, n.engineTime - noteBack).first - outputLatency());
     const auto key = std::make_tuple(n.slot, n.raw.port, static_cast<uint8_t>(n.raw.status & 15u), n.raw.d1);
+    if (n.kind == engine::LiveNoteRecord::Kind::Bend) continue;  // VP.10: a pitch movement (the overlay draws notes)
     if (n.kind == engine::LiveNoteRecord::Kind::On) {
       if (!n.pitch.mapped()) continue;
       held[key] = out.notes.size();

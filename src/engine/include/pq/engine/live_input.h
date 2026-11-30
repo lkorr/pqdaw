@@ -66,6 +66,26 @@
 // it changed elsewhere (a mouse drag, undo, automation) and bumps `gen`; the audio thread then takes it as the new
 // position and Pickup waits for the controller again. A mapping without a param slot (`param` = kNoControlParam: a
 // control that compiles as a literal) only reports its position.
+//
+// ---- MPE (VP.10; docs/plans/VP.md "### VP.10") ------------------------------------------------------------------------
+// Each MIDI port has an MPE mode (LiveRouteDesc::mpe; Preferences -> MIDI): Auto (zones only once the controller sends
+// an MPE Configuration Message), Off (never: every channel is an ordinary channel) or On (the lower zone with 15 member
+// channels from the start; an MCM may still reshape it). An MCM is RPN 6 (CC 101 = 0, CC 100 = 6, CC 6 = n) on channel
+// 1 (the lower zone: master channel 1, members 2 … n + 1) or 16 (the upper zone: master 16, members 16 − n … 15);
+// n = 0 removes that zone, and a zone that would overlap the other shrinks the other (MPE 1.0). An MCM resets the
+// zone's member bend range to 48 semitones and its master's to the port's range (Preferences); RPN 0 (CC 6 semitones,
+// CC 38 cents) on a member channel then sets every member's range, on the master channel the master's. Outside a zone
+// RPN 0 is ignored (the port's range, as before VP.10). A note on a member channel follows that channel's pitch bend —
+// notes on other channels do not move — plus its zone's master-channel bend, which moves every note of the zone (a
+// note on the master channel itself: the master bend only). Keys mode: the voice moves from the key's Degree pitch;
+// Hz mode: from its frozen Hz (the bend at the note-on is frozen into a recording's identity, as before). Zones are
+// per port, audio-thread state; a port whose mode or owner (LiveRouteDesc::portSerial: another device took its ring
+// index) changed starts again from its mode's default.
+// Control mappings (VP.9) on a member channel: pitch bend, channel pressure and CC 74 are per-note expression there,
+// so they move only mappings that name that channel explicitly (QUESTIONS Q?-VP.10-a); other CCs map as everywhere.
+// Pressure (channel pressure / poly aftertouch) and CC 74 timbre are not per-note voice signals yet (VP.10b).
+// Recording (T6.7): every pitch movement of a held note is a LiveNoteRecord of kind Bend (the note's whole bend in
+// cents: its channel's + its master's); the app turns them into the note's NoteCurves::pitch (app::bendCurve).
 
 #include <array>
 #include <atomic>
@@ -198,6 +218,15 @@ enum class ControlSource : uint8_t { Cc, PitchBend, ChannelPressure, NoteVelocit
 enum class ControlTakeover : uint8_t { Pickup, Scale, None };                         // doc::ControlTakeover's order
 inline constexpr uint32_t kNoControlParam = 0xFFFFFFFFu;
 
+// ---- MPE (VP.10; see "MPE" above) ----
+enum class LiveMpe : uint8_t { Auto, Off, On };
+// A port's MPE zones: member channel counts (0: no zone) of the lower zone (master channel index 0, members 1 … lower)
+// and the upper zone (master 15, members 15 − upper … 14).
+struct MpeZones {
+  uint8_t lower = 0, upper = 0;
+  friend bool operator==(const MpeZones&, const MpeZones&) = default;
+};
+
 // One mapping's position, shared by the UI thread and the audio thread (lock-free).
 struct ControlState {
   std::atomic<float> external{0.0f};  // UI: the param's position when it moved elsewhere …
@@ -243,6 +272,8 @@ struct LiveRouteDesc {
   std::vector<LiveTrackDesc> tracks;
   std::vector<LiveControlDesc> controls;  // VP.9
   std::array<float, kLiveSources> bendSemitones{};  // per source: the pitch bend range (0: default 2 semitones)
+  std::array<LiveMpe, kLiveSources> mpe{};          // VP.10: per port (the computer keyboard: always Off)
+  std::array<uint32_t, kLiveSources> portSerial{};  // VP.10: changes when another device takes the port's index
 };
 
 class LiveRouteImage {
@@ -262,6 +293,8 @@ public:
     return {targetList_.data() + r.begin, r.end - r.begin};
   }
   float bendCents(uint32_t source) const noexcept { return bendCents_[source]; }  // full-scale bend in cents
+  LiveMpe mpe(uint32_t source) const noexcept { return mpe_[source]; }  // VP.10
+  uint32_t portSerial(uint32_t source) const noexcept { return portSerial_[source]; }
   // VP.9: the mappings of (kind, number) (sorted by that key). RT-safe.
   std::span<const LiveControlDesc> controls(ControlSource kind, uint8_t number) const noexcept;
   uint32_t numControls() const noexcept { return static_cast<uint32_t>(controls_.size()); }
@@ -276,20 +309,24 @@ private:
   std::vector<Target> targetList_;
   std::array<Range, kLiveSources * kLiveChannels> ranges_{};
   std::array<float, kLiveSources> bendCents_{};
+  std::array<LiveMpe, kLiveSources> mpe_{};
+  std::array<uint32_t, kLiveSources> portSerial_{};
   std::vector<LiveControlDesc> controls_;  // VP.9: sorted by controlKey
   std::vector<uint32_t> controlKeys_;      // controlKey of each, for the search
 };
 
 // A note the live input played, for recording (T6.7): written only while setRecording(true). (Capture MIDI, T6.9, has
 // its own always-on per-track rings: CaptureRing.)
+// VP.10: a Bend record is one pitch movement of a held note (raw: the port, 0xE0 | the note's channel, its key; the slot
+// and pairing as its On's), bendCents its whole bend from then on (it glides there over LiveInputConfig::bendRampMs).
 struct LiveNoteRecord {
-  enum class Kind : uint8_t { On, Off };
+  enum class Kind : uint8_t { On, Off, Bend };
   Kind kind = Kind::On;
   uint32_t slot = 0;
   int64_t engineTime = 0;    // when it plays (engine samples)
   int64_t songSample = -1;   // the transport's song sample then (-1: stopped); block-accurate across a loop wrap
   float velocity = 0.0f;     // 1 … 127 (note-off: release velocity 0 … 127)
-  float bendCents = 0.0f;    // the source's pitch bend at the event
+  float bendCents = 0.0f;    // the note's pitch bend at the event (its channel's + an MPE master's), in cents
   LivePitch pitch;           // On: the key's pitch on that track (Hz mode: freeze the bend with InputPitchMap::atNoteOn)
   RawMidi raw;               // the message as received (port, status, key, velocity, stamp)
 };
@@ -317,6 +354,7 @@ struct LiveInputStats {
   uint64_t retuned = 0;       // TU.1: held notes moved to a new route image's pitch (a tuning that needed a new table)
   uint64_t controls = 0;      // VP.9: mapped messages that moved a param
   uint64_t controlDrops = 0;  // VP.9: feedback lost to a full ring / writes beyond maxControlWrites
+  uint64_t mpeConfigs = 0;    // VP.10: MPE Configuration Messages applied
 };
 
 class LiveInput {
@@ -368,6 +406,10 @@ public:
   bool idle() const noexcept { return numHeld_ == 0 && numPending_ == 0; }
   bool anyPending() const noexcept { return numPending_ != 0; }  // OP.4: emit() would look at something. RT-safe.
   uint32_t heldNotes() const noexcept { return numHeld_; }
+  // VP.10: port `source`'s MPE zones now (audio thread, or after it).
+  MpeZones mpeZones(uint32_t source) const noexcept { return mpe_[source].zones; }
+  // VP.10: how long a bend step glides (LiveInputConfig::bendRampMs), in frames. Any thread.
+  uint32_t bendRampFrames() const noexcept { return bendRamp_; }
   const LiveInputStats& stats() const noexcept { return stats_; }  // audio thread (or after it)
   // Engine time of host time `stamp` (the filter's current map; before any host time: blockStart). Audio thread.
   int64_t engineTimeOf(int64_t stamp) const noexcept;
@@ -396,14 +438,29 @@ private:
                const Block& b) noexcept;
   void releaseHeld(uint32_t i, float releaseVelocity, int64_t time, const RawMidi* m, const Block& b) noexcept;
   void releaseSource(uint32_t source, int64_t time, const Block& b) noexcept;
-  void bend(uint32_t source, uint32_t channel, float cents, int64_t time) noexcept;
+  void bend(uint32_t source, uint32_t channel, float position, int64_t time, const Block& b) noexcept;
+  // VP.10: MPE (see "MPE" above).
+  struct Role {
+    int8_t zone;  // 0 lower, 1 upper, -1: not in a zone
+    bool master;
+  };
+  Role role(uint32_t source, uint32_t channel) const noexcept;
+  bool member(uint32_t source, uint32_t channel) const noexcept {  // an MPE member channel
+    const Role r = role(source, channel);
+    return r.zone >= 0 && !r.master;
+  }
+  float rangeCents(uint32_t source, uint32_t channel, Role r) const noexcept;
+  float channelBend(uint32_t source, uint32_t channel) const noexcept;  // a note's whole bend on that channel, cents
+  void dataEntry(uint32_t source, uint32_t channel, uint8_t value, bool fine) noexcept;
+  void setZone(uint32_t source, uint32_t zone, uint32_t members) noexcept;
+  void resetMpe(uint32_t source, LiveMpe mode, uint32_t serial) noexcept;
   bool queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off) noexcept;
   void record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
               const RawMidi& m, const Block& b) noexcept;
   void updateClock(const Block& b) noexcept;
   void retuneHeld(const LiveRouteImage& img, const Block& b) noexcept;
   void control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
-               const LiveRouteImage& img) noexcept;
+               const LiveRouteImage& img, bool explicitOnly = false) noexcept;
   void recaptureHeld(const LiveRouteImage* img, int64_t time) noexcept;
 
   LiveInputConfig cfg_;
@@ -433,7 +490,18 @@ private:
   uint32_t numHeld_ = 0;
   std::vector<Pending> pending_;
   uint32_t numPending_ = 0, numPendingOffs_ = 0;
-  std::array<float, kLiveSources * kLiveChannels> bendCents_{};  // current bend per (source, channel), in cents
+  std::array<float, kLiveSources * kLiveChannels> bendPos_{};  // the wheel per (source, channel), -1 … 1
+  // VP.10: MPE per port.
+  struct MpeState {
+    MpeZones zones;
+    std::array<float, 2> memberCents{4800.0f, 4800.0f};  // per zone: the member channels' bend range
+    std::array<float, 2> masterCents{-1.0f, -1.0f};      // per zone: the master's (< 0: the port's range)
+    LiveMpe mode = LiveMpe::Auto;
+    uint32_t serial = 0;
+  };
+  std::array<MpeState, kLiveSources> mpe_{};
+  std::array<float, kLiveSources> portCents_{};  // the port's bend range (the current route image's), in cents
+  std::array<uint16_t, kLiveSources * kLiveChannels> rpn_{};  // the selected RPN per (source, channel): MSB << 7 | LSB
   std::array<uint8_t, kLiveSources * kLiveChannels> sustain_{};  // pedal down per (source, channel)
   std::array<uint64_t, kLiveSources> seenOverflow_{};
   uint64_t seenActivity_ = 0;

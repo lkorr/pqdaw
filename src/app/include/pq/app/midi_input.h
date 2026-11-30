@@ -60,6 +60,7 @@ struct MidiPortSetting {
   std::string name;
   bool enabled = true;          // Live's "Track" switch: its notes reach the tracks that listen
   float bendSemitones = 2.0f;   // pitch-bend range
+  views::MidiMpe mpe = views::MidiMpe::Auto;  // VP.10 (engine/live_input.h "MPE")
   friend bool operator==(const MidiPortSetting&, const MidiPortSetting&) = default;
 };
 
@@ -76,7 +77,7 @@ public:
   void refresh();
   // Preferences → MIDI: every port connected or remembered, in the source's order (remembered ones after).
   std::vector<views::MidiPortEntry> ports();
-  void setPort(const std::string& name, bool enabled, float bendSemitones);
+  void setPort(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe = views::MidiMpe::Auto);
   // Called with true when the first port opens and false when the last closes (AudioOutput::setKeepRunning).
   void setOpenListener(std::function<void(bool)> fn) { onOpen_ = std::move(fn); }
 

@@ -185,11 +185,16 @@ void MidiInputService::refresh() {
 void MidiInputService::publish() {
   std::vector<std::string> names(engine::kLivePorts);
   std::vector<float> bends(engine::kLivePorts, 0.0f);
+  std::vector<engine::LiveMpe> mpe(engine::kLivePorts, engine::LiveMpe::Auto);
   for (const Open& o : open_) {
     names[o.index] = o.name;
-    bends[o.index] = settingFor(o.name).bendSemitones;
+    const MidiPortSetting& s = settingFor(o.name);
+    bends[o.index] = s.bendSemitones;
+    mpe[o.index] = s.mpe == views::MidiMpe::Off ? engine::LiveMpe::Off
+                   : s.mpe == views::MidiMpe::On ? engine::LiveMpe::On
+                                                 : engine::LiveMpe::Auto;
   }
-  link_.setLivePorts(std::move(names), std::move(bends));
+  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe));
   const bool any = !open_.empty();
   if (any != anyOpen_) {
     anyOpen_ = any;
@@ -202,18 +207,19 @@ std::vector<views::MidiPortEntry> MidiInputService::ports() {
   std::vector<views::MidiPortEntry> out;
   for (const std::string& name : present_) {
     const MidiPortSetting& s = settingFor(name);
-    out.push_back({name, true, s.enabled, s.bendSemitones});
+    out.push_back({name, true, s.enabled, s.bendSemitones, s.mpe});
   }
   for (const MidiPortSetting& s : settings_)
     if (std::find(present_.begin(), present_.end(), s.name) == present_.end())
-      out.push_back({s.name, false, s.enabled, s.bendSemitones});
+      out.push_back({s.name, false, s.enabled, s.bendSemitones, s.mpe});
   return out;
 }
 
-void MidiInputService::setPort(const std::string& name, bool enabled, float bendSemitones) {
+void MidiInputService::setPort(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) {
   MidiPortSetting& s = settingFor(name);
-  if (s.enabled == enabled && s.bendSemitones == bendSemitones) return;
+  if (s.enabled == enabled && s.bendSemitones == bendSemitones && s.mpe == mpe) return;
   s.enabled = enabled;
+  s.mpe = mpe;
   s.bendSemitones = bendSemitones > 0.0f ? bendSemitones : 2.0f;
   if (save_) save_(settings_);
   refresh();

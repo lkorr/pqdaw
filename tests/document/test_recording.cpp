@@ -950,3 +950,64 @@ TEST_CASE("AR.1 recording: thinning keeps the fewest points within the tolerance
   CHECK(l->points.size() <= 4);
   CHECK(automationValueAt(l->points, kBar + 1000) == doctest::Approx(-5.0).epsilon(0.01));
 }
+
+TEST_CASE("VP.10 recording: a pass's note curves (recorded bends) go with their notes, as takes and when overdubbed") {
+  for (const bool overdub : {false, true}) {
+    CAPTURE(overdub);
+    Rec r;
+    IdSource& ids = r.store.ids();
+    if (overdub) {  // a clip under the second note: it is merged there, the first lands in a new clip
+      ops::RecordingCommit c0;
+      ops::RecordedTrack rt0;
+      rt0.track = r.midi;
+      rt0.passes.push_back(slotOf(doctest_fixture::makeClip(ids, kBar, kBar, {doctest_fixture::makeNote(ids, 0, 1)})));
+      c0.tracks.push_back(rt0);
+      commit(r.store, ops::commitRecording(r.doc(), ids, c0));
+    }
+    const Note bent = doctest_fixture::makeNote(ids, kPpq / 2, 3, kPpq);
+    const Note plain = doctest_fixture::makeNote(ids, kBar + kPpq, 5, kPpq);
+    NoteClip clip = *doctest_fixture::makeClip(ids, 0, 2 * kBar, {bent, plain});
+    NoteCurves nc;
+    nc.note = bent.id;
+    nc.pitch = {{0, 30.0f, 0.0f, {}}, {kPpq / 8, 75.5f, 0.0f, {}}, {kPpq / 4, -12.0f, 0.0f, {}}};
+    clip.curves = std::make_shared<const NoteCurveList>(NoteCurveList{nc});
+    ops::RecordingCommit c;
+    ops::RecordedTrack rt;
+    rt.track = r.midi;
+    rt.overdub = overdub;
+    rt.passes.push_back(slotOf(std::make_shared<const NoteClip>(std::move(clip))));
+    c.tracks.push_back(rt);
+    commit(r.store, ops::commitRecording(r.doc(), ids, c));
+    // Every main-lane clip: the bent note (by its pitch) carries the curve under its new id, the other none.
+    int found = 0, notes = 0;
+    for (const ClipSlot& s : r.track(r.midi).clips) {
+      if (!s.clip) continue;
+      for (const Note& n : s.clip->notes) {
+        ++notes;
+        const NoteCurves* got = findNoteCurves(*s.clip, n.id);
+        if (n.pitch == bent.pitch) {
+          REQUIRE(got != nullptr);
+          CHECK(got->pitch == nc.pitch);
+          CHECK(n.id != bent.id);
+          ++found;
+        } else {
+          CHECK(got == nullptr);
+        }
+      }
+    }
+    CHECK(found == 1);
+    CHECK(notes == (overdub ? 3 : 2));
+    // An invalid curve is refused.
+    NoteClip badClip = *doctest_fixture::makeClip(ids, 0, kBar, {doctest_fixture::makeNote(ids, 0, 3)});
+    NoteCurves bad;
+    bad.note = badClip.notes.begin()->id;
+    bad.pitch = {{0, 1e9f, 0.0f, {}}};
+    badClip.curves = std::make_shared<const NoteCurveList>(NoteCurveList{bad});
+    ops::RecordingCommit cb;
+    ops::RecordedTrack rb;
+    rb.track = r.midi;
+    rb.passes.push_back(slotOf(std::make_shared<const NoteClip>(std::move(badClip))));
+    cb.tracks.push_back(rb);
+    CHECK_FALSE(ops::commitRecording(r.doc(), ids, cb).ok());
+  }
+}

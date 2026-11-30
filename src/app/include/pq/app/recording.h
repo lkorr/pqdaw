@@ -74,6 +74,24 @@ struct RecordingResult {
   std::vector<std::string> errors;              // write errors takeErrors() has not returned yet
 };
 
+// VP.10: a recorded note's pitch movement as its NoteCurves::pitch. The live input played it as `steps` — each a bend
+// target (song sample, cents: the note's whole bend, LiveNoteRecord::Bend) reached by a linear glide in cents over
+// `rampFrames` from wherever the pitch was (a later step takes over a running glide) — from `start` (the note-on, at
+// `startCents`) to `end`. Returns points (sample, cents), piecewise linear in between and held after the last, whose
+// line stays within `tolerance` cents of that played pitch: from each point the longest line that does (greedy), so a
+// smooth movement gets one point per several ms (a 6 Hz vibrato of ±150 cents: one per ~8 ms; QUESTIONS
+// Q?-VP.10-b), and only a jump or a sharp turn gets points as close as the live glide needs; never closer than
+// `minSpacing` samples (there: the played pitch `minSpacing` later). The first point is (start, startCents); a pitch
+// that never leaves startCents gives just that point. Steps outside [start, end) are ignored. Not RT code.
+struct BendPoint {
+  int64_t sample = 0;
+  float cents = 0.0f;
+};
+std::vector<BendPoint> bendCurve(int64_t start, float startCents, std::span<const BendPoint> steps, int64_t end,
+                                 int64_t rampFrames, int64_t minSpacing, double tolerance);
+inline constexpr double kBendCurveSpacingSeconds = 0.001;  // VP.10: the closest two points may be (jumps) …
+inline constexpr double kBendCurveToleranceCents = 1.0;    // … for the line to stay within 1 cent
+
 // T6.7b: deletes `target` and everything under it, but only when it is safe: `root` and `target` absolute, `target`
 // strictly inside `root` (lexically, after normalisation: no "..", not `root` itself), `root` at least two levels below
 // its drive / share root, and neither `target` nor anything on the way from `root` to it a symbolic link or junction (a

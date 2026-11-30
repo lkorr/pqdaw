@@ -11,6 +11,9 @@ namespace {
 constexpr uint32_t kLiveNoteBase = 0xE0000000u;  // live note ids: kLiveNoteBase | n, n < 2^28
 constexpr double kClockGain = 1.0 / 64.0;         // clock filter: the share of a callback's measured error taken
 constexpr double kClockJump = 0.010;              // seconds: a larger error re-anchors (a reopened device, a stall)
+constexpr uint16_t kNullRpn = 0x3FFF;             // RPN 127 / 127: none selected
+constexpr uint16_t kRpnBendRange = 0x0000;        // RPN 0: pitch bend sensitivity
+constexpr uint16_t kRpnMpe = 0x0006;              // RPN 6: MPE Configuration Message (VP.10)
 }  // namespace
 
 // ---- LivePorts ---------------------------------------------------------------------------------------------------
@@ -117,6 +120,10 @@ Result<std::unique_ptr<const LiveRouteImage>> LiveRouteImage::build(const LiveRo
   for (uint32_t s = 0; s < kLiveSources; ++s) {
     const float semis = desc.bendSemitones[s];
     img->bendCents_[s] = (semis > 0.0f && std::isfinite(semis) ? semis : 2.0f) * 100.0f;
+    img->mpe_[s] = s == kLiveKeyboard || static_cast<uint8_t>(desc.mpe[s]) > static_cast<uint8_t>(LiveMpe::On)
+                       ? LiveMpe::Off
+                       : desc.mpe[s];
+    img->portSerial_[s] = desc.portSerial[s];
     for (uint32_t c = 0; c < kLiveChannels; ++c) {
       Range& r = img->ranges_[s * kLiveChannels + c];
       r.begin = static_cast<uint32_t>(img->targetList_.size());
@@ -170,6 +177,9 @@ LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> p
   staleFrames_ = static_cast<int64_t>(cfg_.staleSeconds * cfg_.sampleRate);
   for (uint32_t s = 0; s < kLiveSources; ++s) seenOverflow_[s] = ports_->overflows(s);
   seenActivity_ = ports_->activity();
+  portCents_.fill(200.0f);
+  rpn_.fill(kNullRpn);
+  mpe_[kLiveKeyboard].mode = LiveMpe::Off;
 }
 
 LiveInput::~LiveInput() = default;
@@ -230,7 +240,7 @@ void LiveInput::record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, f
   r.songSample = b.playing ? b.songSample + (time - b.start) : -1;
   r.velocity = velocity;
   const uint32_t src = m.port < kLiveSources ? m.port : 0;
-  r.bendCents = bendCents_[src * kLiveChannels + (m.status & 15u)];
+  r.bendCents = channelBend(src, m.status & 15u);
   if (pitch != nullptr) r.pitch = *pitch;
   r.raw = m;
   if (!record_.tryPush(r)) ++stats_.recordDrops;
@@ -265,13 +275,14 @@ void LiveInput::releaseSource(uint32_t source, int64_t time, const Block& b) noe
   // back as another device): the pedal up and the wheel centred.
   for (uint32_t c = 0; c < kLiveChannels; ++c) {
     sustain_[source * kLiveChannels + c] = 0;
-    bendCents_[source * kLiveChannels + c] = 0.0f;
+    bendPos_[source * kLiveChannels + c] = 0.0f;
+    rpn_[source * kLiveChannels + c] = kNullRpn;  // VP.10: a half-sent RPN may have been lost (the zones stay)
   }
 }
 
 void LiveInput::onNoteOn(const RawMidi& m, int64_t time, const LiveRouteImage& img, const Block& b) noexcept {  // RT-safe
   const uint32_t src = m.port, ch = m.status & 15u, key = m.d1;
-  const float bend = bendCents_[src * kLiveChannels + ch];
+  const float bend = channelBend(src, ch);  // VP.10: an MPE member's own bend + its master's
   const float bendRatio = bend != 0.0f ? std::exp2(bend * (1.0f / 1200.0f)) : 1.0f;
   for (const LiveRouteImage::Target& t : img.targets(src, ch)) {
     const LivePitch* p = nullptr;
@@ -319,7 +330,7 @@ void LiveInput::retuneHeld(const LiveRouteImage& img, const Block& b) noexcept {
     }
     // Unrouted now (its note-off still comes), unmoved, or an Hz entry now (the track switched to Hz input).
     if (p == nullptr || !p->mapped() || p->hz == h.hz || p->id.kind() != tuning::PitchKind::Degree) continue;
-    const float bend = bendCents_[h.source * kLiveChannels + h.channel];
+    const float bend = channelBend(h.source, h.channel);
     const float ratio = bend != 0.0f ? std::exp2(bend * (1.0f / 1200.0f)) : 1.0f;
     NoteEvent e = engine::notePitch(0, h.noteId, p->hz * ratio);
     e.flags = kNoteEventRetune;
@@ -354,15 +365,110 @@ void LiveInput::recaptureHeld(const LiveRouteImage* img, int64_t time) noexcept 
   }
 }
 
-void LiveInput::bend(uint32_t source, uint32_t channel, float cents, int64_t time) noexcept {  // RT-safe
-  float& cur = bendCents_[source * kLiveChannels + channel];
-  if (cur == cents) return;
-  cur = cents;
-  const float ratio = std::exp2(cents * (1.0f / 1200.0f));
+// ---- MPE (VP.10; see "MPE" in the header) ----
+
+LiveInput::Role LiveInput::role(uint32_t source, uint32_t channel) const noexcept {  // RT-safe
+  const MpeZones z = mpe_[source].zones;
+  if (z.lower != 0) {
+    if (channel == 0) return {0, true};
+    if (channel <= z.lower) return {0, false};
+  }
+  if (z.upper != 0) {
+    if (channel == 15) return {1, true};
+    if (channel + z.upper >= 15) return {1, false};
+  }
+  return {-1, false};
+}
+
+float LiveInput::rangeCents(uint32_t source, uint32_t channel, Role r) const noexcept {  // RT-safe
+  (void)channel;
+  if (r.zone < 0) return portCents_[source];
+  const MpeState& m = mpe_[source];
+  if (!r.master) return m.memberCents[static_cast<uint32_t>(r.zone)];
+  const float c = m.masterCents[static_cast<uint32_t>(r.zone)];
+  return c < 0.0f ? portCents_[source] : c;
+}
+
+float LiveInput::channelBend(uint32_t source, uint32_t channel) const noexcept {  // RT-safe
+  const Role r = role(source, channel);
+  float cents = bendPos_[source * kLiveChannels + channel] * rangeCents(source, channel, r);
+  if (r.zone >= 0 && !r.master) {  // a member: + its zone's master-channel bend
+    const uint32_t master = r.zone == 0 ? 0u : 15u;
+    cents += bendPos_[source * kLiveChannels + master] * rangeCents(source, master, {r.zone, true});
+  }
+  return cents;
+}
+
+void LiveInput::resetMpe(uint32_t source, LiveMpe mode, uint32_t serial) noexcept {  // RT-safe
+  MpeState& m = mpe_[source];
+  m = MpeState{};
+  m.mode = mode;
+  m.serial = serial;
+  if (mode == LiveMpe::On) m.zones.lower = 15;
+}
+
+void LiveInput::setZone(uint32_t source, uint32_t zone, uint32_t members) noexcept {  // RT-safe
+  MpeState& m = mpe_[source];
+  const auto n = static_cast<uint8_t>(std::min(members, 15u));
+  uint8_t& mine = zone == 0 ? m.zones.lower : m.zones.upper;
+  uint8_t& other = zone == 0 ? m.zones.upper : m.zones.lower;
+  mine = n;
+  // MPE 1.0: a zone that would overlap the other shrinks it (15 members leave no room for another zone).
+  if (n >= 15) other = 0;
+  else if (n != 0 && other > 14 - n) other = static_cast<uint8_t>(14 - n);
+  m.memberCents[zone] = 4800.0f;
+  m.masterCents[zone] = -1.0f;
+  ++stats_.mpeConfigs;
+}
+
+void LiveInput::dataEntry(uint32_t source, uint32_t channel, uint8_t value, bool fine) noexcept {  // RT-safe
+  const uint16_t rpn = rpn_[source * kLiveChannels + channel];
+  if (rpn == kRpnMpe && !fine) {
+    if ((channel == 0 || channel == 15) && source < kLivePorts && mpe_[source].mode != LiveMpe::Off)
+      setZone(source, channel == 0 ? 0u : 1u, value);
+    return;
+  }
+  if (rpn != kRpnBendRange) return;
+  const Role r = role(source, channel);
+  if (r.zone < 0) return;  // outside a zone: the port's range (Preferences)
+  MpeState& m = mpe_[source];
+  float& range = r.master ? m.masterCents[static_cast<uint32_t>(r.zone)] : m.memberCents[static_cast<uint32_t>(r.zone)];
+  const float semis = range < 0.0f ? 0.0f : std::floor(range / 100.0f);
+  range = fine ? semis * 100.0f + static_cast<float>(std::min<uint8_t>(value, 99)) : static_cast<float>(value) * 100.0f;
+}
+
+// The wheel of (source, channel) at `position` (−1 … 1): every held note whose bend that moves — the channel's own
+// notes; for an MPE master channel also every note on its zone's members — glides to its new whole bend.
+void LiveInput::bend(uint32_t source, uint32_t channel, float position, int64_t time, const Block& b) noexcept {  // RT-safe
+  float& cur = bendPos_[source * kLiveChannels + channel];
+  if (cur == position) return;
+  cur = position;
+  const Role r = role(source, channel);
+  const bool master = r.zone >= 0 && r.master;
+  const bool rec = recording_.load(std::memory_order_relaxed);
   for (uint32_t i = 0; i < numHeld_; ++i) {
     const Held& h = held_[i];
-    if (h.source != source || h.channel != channel) continue;
-    if (queue(time, h.slot, engine::notePitch(0, h.noteId, h.hz * ratio, bendRamp_), false)) ++stats_.bends;
+    if (h.source != source) continue;
+    if (h.channel != channel) {
+      if (!master) continue;
+      const Role hr = role(source, h.channel);
+      if (hr.zone != r.zone || hr.master) continue;
+    }
+    const float cents = channelBend(source, h.channel);
+    if (queue(time, h.slot, engine::notePitch(0, h.noteId, h.hz * std::exp2(cents * (1.0f / 1200.0f)), bendRamp_), false))
+      ++stats_.bends;
+    if (rec) {  // VP.10: the note's pitch movement, for its recorded curve
+      LiveNoteRecord n;
+      n.kind = LiveNoteRecord::Kind::Bend;
+      n.slot = h.slot;
+      n.engineTime = time;
+      n.songSample = b.playing ? b.songSample + (time - b.start) : -1;
+      n.bendCents = cents;
+      n.raw.port = static_cast<uint8_t>(source);
+      n.raw.status = static_cast<uint8_t>(0xE0u | h.channel);
+      n.raw.d1 = h.key;
+      if (!record_.tryPush(n)) ++stats_.recordDrops;
+    }
   }
 }
 
@@ -392,18 +498,29 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
     case 0xE0: {
       const int32_t v = (static_cast<int32_t>(m.d2 & 127u) << 7) | (m.d1 & 127u);
       if (img != nullptr && img->numControls() != 0)  // VP.9: the wheel as a controller, 0 … 16383
-        control(ControlSource::PitchBend, src, ch, 0, static_cast<float>(v) * (1.0f / 16383.0f), *img);
-      const float range = img != nullptr ? img->bendCents(src) : 200.0f;
-      bend(src, ch, static_cast<float>(v - 8192) * (1.0f / 8192.0f) * range, time);
+        control(ControlSource::PitchBend, src, ch, 0, static_cast<float>(v) * (1.0f / 16383.0f), *img, member(src, ch));
+      bend(src, ch, static_cast<float>(v - 8192) * (1.0f / 8192.0f), time, b);
       return;
     }
     case 0xD0:  // VP.9: channel pressure
       if (img != nullptr && img->numControls() != 0)
-        control(ControlSource::ChannelPressure, src, ch, 0, static_cast<float>(m.d1) * (1.0f / 127.0f), *img);
+        control(ControlSource::ChannelPressure, src, ch, 0, static_cast<float>(m.d1) * (1.0f / 127.0f), *img,
+                member(src, ch));
       return;
     case 0xB0:
       if (img != nullptr && img->numControls() != 0)  // VP.9: a mapped CC (64 / 120 / 121 / 123 keep their meaning too)
-        control(ControlSource::Cc, src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), *img);
+        control(ControlSource::Cc, src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), *img,
+                m.d1 == 74 && member(src, ch));
+      // VP.10: RPNs (101 / 100 select, 6 / 38 data entry): MPE Configuration and the zones' bend ranges.
+      if (m.d1 == 101 || m.d1 == 100) {
+        uint16_t& rpn = rpn_[src * kLiveChannels + ch];
+        rpn = m.d1 == 101 ? static_cast<uint16_t>((rpn & 127u) | ((m.d2 & 127u) << 7))
+                          : static_cast<uint16_t>((rpn & ~127u) | (m.d2 & 127u));
+      } else if (m.d1 == 98 || m.d1 == 99) {  // an NRPN selected: data entry no longer addresses an RPN
+        rpn_[src * kLiveChannels + ch] = kNullRpn;
+      } else if (m.d1 == 6 || m.d1 == 38) {
+        dataEntry(src, ch, m.d2, m.d1 == 38);
+      }
       if (m.d1 == 64) {  // sustain pedal
         const bool down = m.d2 >= 64;
         sustain_[src * kLiveChannels + ch] = down ? 1 : 0;
@@ -411,7 +528,8 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
           for (uint32_t i = numHeld_; i-- > 0;)
             if (held_[i].source == src && held_[i].channel == ch && held_[i].sustained) releaseHeld(i, 0.5f, time, &m, b);
       } else if (m.d1 == 121) {  // M6 review L1: Reset All Controllers: the wheel centred, the pedal up
-        bend(src, ch, 0.0f, time);
+        bend(src, ch, 0.0f, time, b);
+        rpn_[src * kLiveChannels + ch] = kNullRpn;
         sustain_[src * kLiveChannels + ch] = 0;
         for (uint32_t i = numHeld_; i-- > 0;)
           if (held_[i].source == src && held_[i].channel == ch && held_[i].sustained) releaseHeld(i, 0.5f, time, &m, b);
@@ -427,11 +545,13 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
 }
 
 // VP.9: one controller message through the mappings of its (kind, number) (see "Control mappings" in the header).
+// VP.10: `explicitOnly` (per-note expression on an MPE member channel): only mappings that name the channel.
 void LiveInput::control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
-                        const LiveRouteImage& img) noexcept {  // RT-safe
+                        const LiveRouteImage& img, bool explicitOnly) noexcept {  // RT-safe
   if (source >= kLivePorts) return;  // the computer keyboard maps nothing
   for (const LiveControlDesc& c : img.controls(kind, number)) {
     if ((c.sources & (1u << source)) == 0 || (c.channel != 0 && c.channel != channel + 1)) continue;
+    if (explicitOnly && c.channel == 0) continue;
     ControlState& st = *c.state;
     if (const uint32_t g = st.gen.load(std::memory_order_acquire); g != st.seenGen) {  // moved elsewhere (or new)
       st.seenGen = g;
@@ -508,7 +628,7 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
     panicked = true;
     for (uint32_t i = numHeld_; i-- > 0;) releaseHeld(i, 0.5f, b.start, nullptr, b);
     sustain_.fill(0);
-    bendCents_.fill(0.0f);
+    bendPos_.fill(0.0f);
   }
   // TU.1: a new route image gives a held Keys note its key's new pitch: the note moves there at the block start (a
   // Pitch event that also carries the new identity, as the timeline retunes a sounding drawn note on a sequence swap),
@@ -518,6 +638,12 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   bool retuned = false;
   if (img != seenRoute_) {
     seenRoute_ = img;
+    if (img != nullptr)
+      for (uint32_t s = 0; s < kLiveSources; ++s) {
+        portCents_[s] = img->bendCents(s);
+        // VP.10: a port in another MPE mode, or another device on its index, starts from the mode's zones.
+        if (img->mpe(s) != mpe_[s].mode || img->portSerial(s) != mpe_[s].serial) resetMpe(s, img->mpe(s), img->portSerial(s));
+      }
     if (numHeld_ != 0) recaptureHeld(img, b.start);  // T6.9: before the old image (and maybe a ring) can be freed
     if (img != nullptr && numHeld_ != 0) {
       const uint32_t before = numPending_;

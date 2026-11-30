@@ -227,35 +227,63 @@ EditResult compRegion(const Project& p, IdSource& ids, TrackId track, LaneId lan
 
 namespace {
 
+// A recorded note (absolute ticks) and its pitch curve (VP.10; null: none).
+struct OverdubNote {
+  Note note;
+  const NoteCurves* curves = nullptr;
+};
+// `curves` with the recorded ones of `added` (their new ids) added: a new list, sorted by note id (null: none at all).
+std::shared_ptr<const NoteCurveList> withCurves(const std::shared_ptr<const NoteCurveList>& curves,
+                                                const std::vector<std::pair<NoteId, const NoteCurves*>>& added) {
+  bool any = false;
+  for (const auto& a : added) any |= a.second != nullptr;
+  if (!any) return curves;
+  auto out = std::make_shared<NoteCurveList>(curves ? *curves : NoteCurveList{});
+  for (const auto& [id, c] : added)
+    if (c != nullptr) {
+      NoteCurves nc = *c;
+      nc.note = id;
+      out->push_back(std::move(nc));
+    }
+  std::sort(out->begin(), out->end(), [](const NoteCurves& a, const NoteCurves& b) { return a.note < b.note; });
+  return out;
+}
+
 // Overdub (MIDI): the notes (absolute ticks) into the main lane (see commitRecording).
-void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<Note> notes, const Track& t, Ticks recStart, Ticks recEnd) {
+void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes, const Track& t, Ticks recStart, Ticks recEnd) {
   std::vector<ClipSlot>& v = ed.clips();
   std::sort(v.begin(), v.end(), [](const ClipSlot& a, const ClipSlot& b) {
     return a.start() != b.start() ? a.start() < b.start() : a.id < b.id;
   });
-  std::sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
-  std::vector<std::vector<Note>> into(v.size());
-  std::vector<std::pair<size_t, Note>> orphans;  // (gap index = clips starting at or before it, note)
-  for (const Note& n : notes) {
+  std::sort(notes.begin(), notes.end(), [](const OverdubNote& a, const OverdubNote& b) { return a.note.start < b.note.start; });
+  std::vector<std::vector<OverdubNote>> into(v.size());
+  std::vector<std::pair<size_t, OverdubNote>> orphans;  // (gap index = clips starting at or before it, note)
+  for (const OverdubNote& o : notes) {
+    const Note& n = o.note;
     size_t host = v.size(), gap = 0;
     for (size_t i = 0; i < v.size(); ++i) {
       if (v[i].start() <= n.start) gap = i + 1;
       if (v[i].clip && v[i].start() <= n.start && n.start < v[i].end()) host = i;
     }
-    if (host < v.size()) into[host].push_back(n);
-    else orphans.emplace_back(gap, n);
+    if (host < v.size()) into[host].push_back(o);
+    else orphans.emplace_back(gap, o);
   }
   for (size_t i = 0; i < v.size(); ++i) {
     if (into[i].empty()) continue;
     const NoteClip& c = *v[i].clip;
     std::vector<Note> all(c.notes.begin(), c.notes.end());
-    for (Note n : into[i]) {
+    std::vector<std::pair<NoteId, const NoteCurves*>> added;
+    for (const OverdubNote& o : into[i]) {
+      Note n = o.note;
       n.start = n.start - c.start + c.contentStart;
       n.length = std::max<Ticks>(1, std::min(n.length, c.start + c.length - (n.start - c.contentStart + c.start)));
       n.id = ids.note();
+      added.emplace_back(n.id, o.curves);
       all.push_back(n);
     }
-    v[i].clip = std::make_shared<const NoteClip>(withNotes(c, seqOf(std::move(all))));
+    NoteClip next = withNotes(c, seqOf(std::move(all)));
+    next.curves = withCurves(c.curves, added);
+    v[i].clip = std::make_shared<const NoteClip>(std::move(next));
   }
   for (size_t k = 0; k < orphans.size();) {
     const size_t gap = orphans[k].first;
@@ -264,9 +292,9 @@ void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<Note> notes, const 
     // The new clip spans the recorded range inside this gap (between the main lane's clips around it).
     const Ticks limit = gap < v.size() ? v[gap].start() : std::numeric_limits<Ticks>::max();
     const Ticks floor = gap > 0 ? v[gap - 1].end() : std::numeric_limits<Ticks>::min();
-    const Ticks s = std::min(std::max(recStart, floor), orphans[k].second.start);
+    const Ticks s = std::min(std::max(recStart, floor), orphans[k].second.note.start);
     Ticks end = std::max(recEnd, s + 1);
-    for (size_t j = k; j < e; ++j) end = std::max(end, orphans[j].second.start + orphans[j].second.length);
+    for (size_t j = k; j < e; ++j) end = std::max(end, orphans[j].second.note.start + orphans[j].second.note.length);
     end = std::min(end, limit);
     NoteClip c;
     c.id = ids.clip();
@@ -275,14 +303,17 @@ void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<Note> notes, const 
     c.start = s;
     c.length = std::max<Ticks>(1, end - s);
     std::vector<Note> ns;
+    std::vector<std::pair<NoteId, const NoteCurves*>> added;
     for (size_t j = k; j < e; ++j) {
-      Note n = orphans[j].second;
+      Note n = orphans[j].second.note;
       n.start -= s;
       n.length = std::max<Ticks>(1, std::min(n.length, c.length - n.start));
       n.id = ids.note();
+      added.emplace_back(n.id, orphans[j].second.curves);
       ns.push_back(n);
     }
     c.notes = seqOf(std::move(ns));
+    c.curves = withCurves(nullptr, added);
     v.push_back(ClipSlot{c.id, std::make_shared<const NoteClip>(std::move(c)), nullptr});
     k = e;
   }
@@ -326,19 +357,21 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
       } else {
         PQ_DOC_TRY(checkTick(s.clip->start, "clip start"));
         for (const Note& n : s.clip->notes) PQ_DOC_TRY(validateNote(n));
+        if (s.clip->curves) PQ_DOC_TRY(checkNoteCurves(*s.clip->curves));  // VP.10: recorded pitch curves
       }
       passes.push_back(std::move(s));
     }
     ClipEditor& ed = *main.editor(rt.track).value();
     if (rt.overdub && t.kind == TrackKind::Midi) {
-      std::vector<Note> notes;
+      std::vector<OverdubNote> notes;
       Ticks recStart = std::numeric_limits<Ticks>::max(), recEnd = std::numeric_limits<Ticks>::min();
       for (const ClipSlot& c : passes) {
         recStart = std::min(recStart, c.start());
         recEnd = std::max(recEnd, c.end());
         for (Note n : c.clip->notes) {
+          const NoteCurves* nc = findNoteCurves(*c.clip, n.id);
           n.start += c.clip->start - c.clip->contentStart;
-          notes.push_back(n);
+          notes.push_back({n, nc});
         }
       }
       overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd);
