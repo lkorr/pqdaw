@@ -381,3 +381,44 @@ TEST_CASE("VP.4 plugins: a CC mapping drives a plugin param (the instance gets t
     if (e.kind == kPqLogParam && e.paramId == 1 && std::fabs(e.value - 100.0 / 127.0) < 0.01) saw = e.offset == 0;
   CHECK(saw);
 }
+
+TEST_CASE("VP.4 plugins: the main-thread pump (editor edits as one undo step per gesture, a latency change recompiles)") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  auto made = app::ProjectLink::create(c, d.store.current());
+  REQUIRE(made.ok());
+  app::ProjectLink& link = **made;
+  [[maybe_unused]] const ListenerId sub = d.store.subscribe([&](const StoreEvent& e) { link.onDocumentChange(e); });
+  link.setRecordStore(&d.store);
+  plugins::HostedPlugin* h = link.pluginPool()->find(fx);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  // An editor gesture: Begin, three values, End → the document's p1 follows, one undo step.
+  plugins::HostRequests& rq = h->instance()->requests();
+  const size_t undoBefore = d.store.history().cursor();
+  REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Begin, 1, 0.0}));
+  for (double v : {0.6, 0.7, 0.8}) REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Value, 1, v}));
+  REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::End, 1, 0.0}));
+  CHECK(link.pumpPlugins());
+  const Device* dev = findDevice(*d.store.current(), fx).device;
+  REQUIRE(dev != nullptr);
+  REQUIRE(dev->param(pluginParamName(1)) != nullptr);
+  CHECK(dev->param(pluginParamName(1))->value == doctest::Approx(0.8));
+  CHECK(d.store.history().cursor() == undoBefore + 1);
+  REQUIRE(d.store.undo());  // the whole gesture goes in one step
+  CHECK(findDevice(*d.store.current(), fx).device->param(pluginParamName(1)) == nullptr);
+  // A latency change reported by the plugin (VST3 kLatencyChanged): restarted, the lowering's latency follows.
+  link.flush();
+  CHECK(link.outputLatency() == 0);
+  h->instance()->setParam(2, 128.0 / 4096.0);
+  CHECK(link.pumpPlugins());
+  link.flush();
+  CHECK(link.pluginPool()->latencyOf(fx) == 128);
+  CHECK(link.outputLatency() == 128);
+  CHECK(link.pluginPool()->find(fx) == h);
+}
