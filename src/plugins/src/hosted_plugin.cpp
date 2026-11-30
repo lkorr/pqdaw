@@ -81,9 +81,12 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     e.value = c.params[k].value;
   }
   // Notes (VP.5): the pitch-out translator (pitch_out.h).
-  if (desc_.noteIn > 0)
-    n = pitch_.run(pitchMode_.load(std::memory_order_relaxed), c.ctx != nullptr ? c.ctx->events : nullptr, c.frames,
-                   events_, n, kMaxEventsPerBlock);
+  if (desc_.noteIn > 0) {
+    const PitchOutMode mode = pitchMode_.load(std::memory_order_relaxed);
+    pitch_.setMts(mtsOut_.load(std::memory_order_relaxed), mtsChannel_.load(std::memory_order_relaxed));  // VP.11
+    n = pitch_.run(mode, c.ctx != nullptr ? c.ctx->events : nullptr, c.frames, events_, n, kMaxEventsPerBlock);
+    if (mode == PitchOutMode::MtsEsp) offTable_.store(pitch_.offTable(), std::memory_order_relaxed);
+  }
   // Idle by tail (header comment).
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
   const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && tail != kInfiniteTail && !inst_->hasPendingParams();

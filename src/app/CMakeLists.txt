@@ -21,11 +21,13 @@ pq_add_module(pq_app
     src/project_link_latency.cpp
     src/project_link_audio.cpp
     src/project_link_input.cpp
+    src/project_link_mts.cpp  # VP.11: the MTS-ESP tables (source, per-plugin channels)
     src/project_link_record.cpp
     src/recording.cpp
     src/autosave.cpp
     src/midi_capture.cpp
     src/midi_input.cpp
+    src/mts_esp.cpp  # VP.11: the MTS-ESP master (LibMTS loaded dynamically, the push thread)
     src/face_voices.cpp
     src/audio_output.cpp
     src/audio_manager.cpp

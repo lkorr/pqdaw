@@ -14,7 +14,8 @@
 // VP.5: the document's pitch-out setting values are the translator's modes.
 static_assert(int(pq::doc::PluginPitchOut::Mpe) == int(pq::plugins::PitchOutMode::Mpe) &&
               int(pq::doc::PluginPitchOut::Tuning) == int(pq::plugins::PitchOutMode::Tuning) &&
-              int(pq::doc::PluginPitchOut::Raw) == int(pq::plugins::PitchOutMode::Raw));
+              int(pq::doc::PluginPitchOut::Raw) == int(pq::plugins::PitchOutMode::Raw) &&
+              int(pq::doc::PluginPitchOut::MtsEsp) == int(pq::plugins::PitchOutMode::MtsEsp));
 
 namespace pq::app {
 
@@ -226,14 +227,27 @@ bool PluginPool::syncHere(const doc::Project& p) {
     changed = true;
   }
   for (const auto& [id, d] : want)  // VP.5: the document's pitch out (the next block plays it)
-    if (auto it = live_.find(id); it != live_.end() && it->second.plugin)
+    if (auto it = live_.find(id); it != live_.end() && it->second.plugin) {
       it->second.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(*d)));
+      const auto ch = mtsChannels_.find(id);  // VP.11
+      it->second.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
+    }
   std::lock_guard lock(mu_);
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> next;
   for (const auto& [id, e] : live_) next[id] = {e.slot, e.plugin->latency()};
   changed = changed || next != lookup_;
   lookup_ = std::move(next);
   return changed;
+}
+
+void PluginPool::setMts(const engine::MtsOutput* out, std::map<uint32_t, uint8_t> channels) {  // VP.11
+  mtsOut_ = out;
+  mtsChannels_ = std::move(channels);
+  for (auto& [id, e] : live_)
+    if (e.plugin) {
+      const auto ch = mtsChannels_.find(id);
+      e.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
+    }
 }
 
 void PluginPool::reset() {

@@ -156,12 +156,16 @@ TEST_CASE("VP.5 Device view: an instrument plugin's panel carries its pitch-out 
   CHECK(b.kind == doc::BindingKind::Setting);
   auto target = panel::makeDocPanelTarget(ui.ctx, id, [] { return nullptr; });
   const panel::BoundInfo& info = target->info(b);
-  REQUIRE(info.choices == std::vector<std::string>{"MPE", "Tuning", "Raw"});
+  REQUIRE(info.choices == std::vector<std::string>{"MPE", "Tuning", "Raw", "MTS-ESP"});  // VP.11: MTS-ESP
   CHECK(target->format(b, target->position(b)) == "MPE");
-  target->setOnce(b, 1.0, "Panel Menu");  // the last item: Raw
+  target->setOnce(b, 1.0, "Panel Menu");  // the last item: MTS-ESP
+  d = doc::findDevice(*ui.ctx.doc(), id).device;
+  CHECK(doc::pluginPitchOut(*d) == doc::PluginPitchOut::MtsEsp);
+  CHECK(target->format(b, target->position(b)) == "MTS-ESP");
+  target->setOnce(b, 2.0 / 3.0, "Panel Menu");  // Raw
   d = doc::findDevice(*ui.ctx.doc(), id).device;
   CHECK(doc::pluginPitchOut(*d) == doc::PluginPitchOut::Raw);
   CHECK(target->format(b, target->position(b)) == "Raw");
-  target->setOnce(b, 0.5, "Panel Menu");  // Tuning: this plugin takes no tuning expression (refused, unchanged)
+  target->setOnce(b, 1.0 / 3.0, "Panel Menu");  // Tuning: this plugin takes no tuning expression (refused, unchanged)
   CHECK(doc::pluginPitchOut(*doc::findDevice(*ui.ctx.doc(), id).device) == doc::PluginPitchOut::Raw);
 }

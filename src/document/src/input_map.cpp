@@ -159,6 +159,18 @@ Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track, con
   if (trackAt(p, *path).kind != TrackKind::Midi) return Error{ErrorCode::InvalidArgument, "only MIDI tracks take note input", {}};
   const EffectiveTuning eff = effectiveTuningRef(p, *path, clip);
   if (eff.def == nullptr) return Error{ErrorCode::NotFound, "buildInputPitchMap: the track's tuning was not found", {}};
+  return buildInputPitchMap(eff, input, std::move(signalTuning));
+}
+
+Result<InputPitchMapPtr> buildTuningInputMap(const Project& p, TuningId tuning, const NoteInput& input,
+                                             std::shared_ptr<const tuning::Tuning> signalTuning) {  // VP.11
+  const TuningSlot* slot = findTuning(p, tuning);
+  if (slot == nullptr) return Error{ErrorCode::NotFound, "buildTuningInputMap: no such tuning", {}};
+  return buildInputPitchMap(EffectiveTuning{&slot->def, slot->id}, input, std::move(signalTuning));
+}
+
+Result<InputPitchMapPtr> buildInputPitchMap(const EffectiveTuning& eff, const NoteInput& input,
+                                            std::shared_ptr<const tuning::Tuning> signalTuning) {
   Result<tuning::Tuning> built = buildTuning(*eff.def);
   if (!built) return std::move(built).error();
   auto map = std::make_shared<InputPitchMap>();

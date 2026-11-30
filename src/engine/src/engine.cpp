@@ -51,6 +51,7 @@ Engine::Engine(const EngineConfig& config)
   lc.sampleRate = cfg_.sampleRate;
   lc.maxSlots = cfg_.maxSlots;
   live_ = std::make_unique<LiveInput>(lc, cfg_.livePorts);
+  mts_ = std::make_unique<MtsTables>(cfg_.mts);  // VP.11
   metronome_ = std::make_unique<Metronome>(cfg_.sampleRate);
   recorder_ = std::make_unique<Recorder>();
   recorder_->setSourceReader(&Engine::readSource, this);  // RT.2
@@ -197,6 +198,7 @@ void Engine::collect() {
   while (paramRings_.size() > 1 && paramRings_.front().get() != reading) paramRings_.erase(paramRings_.begin());
   timeline_->collect();
   live_->collect(audioStopped());
+  mts_->collect(audioStopped());  // VP.11
   recorder_->collect(audioStopped());
   if (program_) program_->collect();
   NoteStageChain* c = nullptr;  // AP.1: chains the audio thread replaced
@@ -333,6 +335,7 @@ void Engine::onHook(void* self, int64_t sampleTime, uint32_t frames, TransportSn
   if (e.recorder_->monitor(*e.timeline_, params)) ++e.monitorWrites_;
   e.hookWrites_ = (e.timelineHook_.paramWrites != nullptr ? *e.timelineHook_.paramWrites : 0) + e.monitorWrites_;
   if (e.timeline_->recording()) e.recorder_->capture(*e.timeline_, sampleTime, frames, e.program_ ? e.program_->outputLatency() : 0u);
+  e.mts_->process(params);  // VP.11: the MTS-ESP tables from this block's tuning params (before any plugin reads them)
   const std::span<const TransportRun> runs = e.timeline_->runs();  // empty while stopped
   if (runs.empty() || e.offline_) return;
   const bool song = e.metronome_->enabled();

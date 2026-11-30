@@ -236,6 +236,7 @@
 
 namespace pq::app {
 
+class MtsEspMaster;
 
 // The stdlib directory: $PQ_STDLIB_DIR, else <exe dir>/stdlib, else the source tree's stdlib/.
 std::string stdlibDir();
@@ -774,6 +775,27 @@ public:
   MainThreadCalls& pluginMainThread() noexcept { return pluginMain_; }
   PluginPool* pluginPool() noexcept { return plugins_.get(); }  // tests
 
+  // ---- MTS-ESP (VP.11; project_link_mts.cpp, pq/engine/mts_tables.h, pq/app/mts_esp.h) ----
+  // The link's tables: the SOURCE (Project::mtsEspSource's key map, else the project's default tuning through the
+  // default note input) as table 0; every instrument plugin in MtsEsp mode on a track whose key map differs gets a
+  // table of its own (1 … 15, the tracks in document order; tracks with equal tables share one) and plays on that MIDI
+  // channel (PluginPool::setMts); more than 15: table 0 (the device says so). Built while the master is registered or a
+  // plugin is in MtsEsp mode (else none, no audio-thread work), on a Reset, a compile, a Param or a Meta change (maps
+  // cached on the effective definition, its node table and the note input: a knob drag rebuilds nothing), and for a
+  // new engine; published (Engine::mtsTables) only when a table changed.
+  // UI thread: the master (null: none) and a change of its registration (Preferences): the tables are republished.
+  void setMtsMaster(MtsEspMaster* master);
+  void mtsMasterChanged();
+  // The output every engine of this link writes (the master pushes it). Any thread.
+  const std::shared_ptr<engine::MtsOutput>& mtsOutput() const noexcept { return mtsOut_; }
+  // UI thread (tests, the device line): the table / MIDI channel of plugin device `d` (0: the default table) and
+  // whether it fell back to 0 for want of a free channel; the tables the last image published.
+  uint8_t mtsChannelOf(doc::DeviceId d) const;
+  uint32_t mtsTablesPublished() const noexcept { return mtsTableCount_; }
+  uint64_t mtsPublishes() const noexcept { return mtsPublishes_; }
+  // What the device's line says about plugin `d` in MtsEsp mode ("" nothing).
+  std::string mtsProblem(doc::DeviceId d);
+
 private:
   struct TuningTableEntry {
     doc::TuningId id;
@@ -813,6 +835,7 @@ private:
   // onlyIfChanged: publish only when a track's description changed (after a tuning param change).
   void publishSequences(const doc::Project& p, bool onlyIfChanged = false);
   void publishLiveRoutes(const doc::Project& p, bool force = false);  // T6.4 (project_link_input.cpp)
+  void publishMtsTables(const doc::Project& p, bool force = false);   // VP.11 (project_link_mts.cpp)
   bool armed(const doc::Track& t) const noexcept;  // KB.1: armed by hand, or the auto-armed MIDI track
   bool lowerTrack(const doc::Project& p, const doc::TrackPath& path, const doc::Track& t, std::span<const SeqClipKey> keys,
                   std::span<const SeqClipKey> oldKeys, engine::TrackSequenceDesc& desc, bool hadOld);
@@ -1010,6 +1033,27 @@ private:
   std::vector<doc::DeviceId> missingReported_;   // UI thread: devices the status line named as missing
   // T6.4: live input (declared before engine_: every engine the link makes consumes these rings).
   std::shared_ptr<engine::LivePorts> livePorts_ = std::make_shared<engine::LivePorts>();
+  // VP.11: MTS-ESP (declared before engine_: every engine writes the output).
+  std::shared_ptr<engine::MtsOutput> mtsOut_ = std::make_shared<engine::MtsOutput>();
+  MtsEspMaster* mtsMaster_ = nullptr;
+  struct MtsCacheEntry {
+    const void* def = nullptr;    // the effective TuningDef (kept alive by `from`)
+    const void* table = nullptr;  // the node table entry (null: static)
+    doc::NoteInput input;
+    doc::Snapshot from;
+    EntryPtr held;
+    engine::MtsTableDesc desc;    // keys and view (the param slots are looked up at each publish)
+    doc::TuningId tuning;         // eff.main
+    bool edo = false;
+    std::string name;             // the tuning's name (the master's scale name)
+  };
+  std::unordered_map<uint32_t, MtsCacheEntry> mtsCache_;  // track id (0: the default tuning); UI thread
+  std::vector<engine::MtsTableDesc> mtsPublished_;        // what the current image holds (UI thread)
+  bool mtsHasImage_ = false;
+  std::map<uint32_t, std::pair<uint8_t, bool>> mtsDevices_;  // MtsEsp plugin device → (channel, fell back)
+  uint32_t mtsTableCount_ = 0;
+  uint64_t mtsPublishes_ = 0;
+  const MtsCacheEntry* mtsEntry(const doc::Project& p, const doc::Track* t, const doc::Snapshot& snap);
   std::array<std::string, engine::kLivePorts> livePortNames_;
   std::array<float, engine::kLiveSources> liveBend_{};
   std::array<engine::LiveMpe, engine::kLiveSources> liveMpe_{};  // VP.10

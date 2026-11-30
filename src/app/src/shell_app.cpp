@@ -9,6 +9,7 @@
 #include <windows.h>  // VP.6: ClientToScreen (the editors' popups)
 
 #include "pq/app/midi_input.h"
+#include "pq/app/mts_esp.h"
 #include "pq/app/note_stage_render.h"
 #include "pq/app/clip_waves.h"
 #include "pq/views/note_preview.h"
@@ -370,6 +371,9 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       app->audio_->setMidi(app->midi_.get());
       app->midi_->refresh();
     }
+    // VP.11: the MTS-ESP master (LibMTS loaded when the switch is on or Preferences asks; registered when on).
+    app->mts_ = std::make_unique<MtsEspMaster>();
+    app->audio_->setMtsEsp(app->mts_.get());
     // T4.4: the circuit editor's patch preview plays through the same device, attached only while it plays.
     PreviewConfig pc;
     pc.sampleRate = app->link_->engine().config().sampleRate;
@@ -554,6 +558,8 @@ ShellApp::~ShellApp() {
   tone_.reset();
   indexer_.reset();
   if (audio_) audio_->setMidi(nullptr);
+  if (audio_) audio_->setMtsEsp(static_cast<MtsEspMaster*>(nullptr));  // VP.11: deregistered, the link lets go of it
+  mts_.reset();
   midi_.reset();   // T6.4: the ports close (no callback pushes into the link's rings afterwards)
   audio_.reset();  // the device stops calling the engine (and the preview)
   if (link_) link_->detach();

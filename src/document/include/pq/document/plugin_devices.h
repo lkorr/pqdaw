@@ -9,7 +9,8 @@
 //                any group that is not an instrument group: a plugin never runs per voice, checks.cpp). No meta
 //                modules, no knob curves (its values are normalised 0 … 1); one setting, an instrument's pitch out.
 //   pitch out    VP.5 (pq/plugins/pitch_out.h): setting kPluginPitchOutSetting = 1 MPE | 2 Tuning (only a plugin that
-//                takes a tuning expression: PluginRef::noteTuning) | 3 Raw; none: Tuning when offered, else MPE.
+//                takes a tuning expression: PluginRef::noteTuning) | 3 Raw | 4 MTS-ESP (VP.11: plain keys of the MTS-ESP
+//                table the plugin reads itself; ARCHITECTURE "Plugin hosting" → MTS-ESP); none: Tuning when offered, else MPE.
 //                Saved with the device, shown as a menu on its panel; a change ends the plugin's held notes.
 //   params       every plugin param is addressable as the device param `p<id>` (pluginParamName; VST3 ParamID / clap_id,
 //                stable across versions). Only the EXPOSED ones — with a value in Device::params, an automation lane,
@@ -48,8 +49,8 @@ inline constexpr std::string_view kPluginPerVoiceRefusal =
 
 // VP.5: an instrument plugin's pitch out (the header comment). Values are the setting's.
 inline constexpr std::string_view kPluginPitchOutSetting = "pitchOut";
-enum class PluginPitchOut : uint8_t { Mpe = 1, Tuning = 2, Raw = 3 };
-inline constexpr std::string_view kPluginPitchOutItems = "MPE|Tuning|Raw";
+enum class PluginPitchOut : uint8_t { Mpe = 1, Tuning = 2, Raw = 3, MtsEsp = 4 };
+inline constexpr std::string_view kPluginPitchOutItems = "MPE|Tuning|Raw|MTS-ESP";
 PluginPitchOut defaultPitchOut(const PluginRef& r) noexcept;
 // What plugin device `d` plays: its setting, else defaultPitchOut.
 PluginPitchOut pluginPitchOut(const Device& d) noexcept;

@@ -49,6 +49,15 @@
 //   │         │   Launchkey 49 (not connected)             [On]   [±12 st ▾]     │
 //   │         │ Computer MIDI Keyboard: the control bar's button (A W S E D … play degrees; Z / X equave; C / V velocity)
 //
+// VP.11: below it, MTS-ESP (pq/app/mts_esp.h): the master switch (greyed with the reason while LibMTS is not installed;
+// a refusal — another master is active — on the status line, with Reinitialise when LibMTS can be reset), and with a
+// context the project's Source (doc::SetMtsEspSource: the default tuning or one MIDI track):
+//
+//   │         │ MTS-ESP                                                          │
+//   │         │   Master                    [On]  [Reinitialise]                 │
+//   │         │   Registered as master · 2 clients                               │
+//   │         │   Source (this project)     [Default tuning (Tuning A)  ▾]       │
+//
 // T6.8: a Warp tab (with a ViewContext; Live's Record, Warp & Launch → Warp): ViewPrefs::autoWarpLongSamples and
 // ::defaultWarpMode, applied at once, kept by the app in its settings file:
 //
@@ -158,6 +167,17 @@ struct AudioThreadInfo {
 // Message), Off, On (the lower zone with 15 member channels).
 enum class MidiMpe : uint8_t { Auto, Off, On };
 
+// VP.11: the MTS-ESP master as Preferences → MIDI shows it (the app: app::MtsEspMaster, pq/app/mts_esp.h).
+struct MtsEspState {
+  bool available = false;        // LibMTS is installed (else the switch is greyed and `message` says why)
+  bool enabled = false;          // the user's switch
+  bool registered = false;       // pqdaw is the session's master
+  bool canReinitialise = false;  // refused while LibMTS uses IPC: "Reinitialise" is offered
+  int clients = 0;
+  std::string message;
+  bool operator==(const MtsEspState&) const = default;
+};
+
 // T6.4: one MIDI input port (Preferences → MIDI).
 struct MidiPortEntry {
   std::string name;
@@ -219,6 +239,11 @@ public:
   virtual void setMidiInput(const std::string& name, bool enabled, float bendSemitones, MidiMpe mpe) {
     (void)name, (void)enabled, (void)bendSemitones, (void)mpe;
   }
+  // VP.11: the MTS-ESP master (Preferences → MIDI → MTS-ESP): its state, the switch (applied and saved at once) and
+  // Reinitialise (after a refusal with canReinitialise).
+  virtual MtsEspState mtsEsp() { return MtsEspState{.message = "MTS-ESP is not available here"}; }
+  virtual void setMtsEsp(bool on) { (void)on; }
+  virtual void reinitialiseMtsEsp() {}
 };
 
 // A scripted port: device lists, capabilities and a status set by the test or scene; apply() records the settings
@@ -239,6 +264,9 @@ public:
   float toneDb = -36.0f, toneHz = 440.0f;
   std::vector<AudioSettings> applied;  // every apply()
   std::vector<MidiPortEntry> midi;     // T6.4
+  MtsEspState mts;                     // VP.11 (setMtsEsp: registered when available and not `mtsRefuse`)
+  bool mtsRefuse = false;
+  int mtsReinits = 0;
   AudioThreadInfo threads{4, 7};       // MT.1 (an 8-core machine)
   int panels = 0;
   std::function<void()> listener;
@@ -294,6 +322,19 @@ public:
         m.mpe = mpe;
       }
     if (listener) listener();
+  }
+
+  MtsEspState mtsEsp() override { return mts; }
+  void setMtsEsp(bool on) override {
+    mts.enabled = on;
+    mts.registered = on && mts.available && !mtsRefuse;
+    mts.message = on && mts.available && mtsRefuse ? "Another MTS-ESP master is active" : mts.available ? "" : mts.message;
+    if (listener) listener();
+  }
+  void reinitialiseMtsEsp() override {
+    ++mtsReinits;
+    mtsRefuse = false;
+    setMtsEsp(true);
   }
 
   const Driver* find(AudioDriverType t) const {
@@ -372,6 +413,13 @@ public:
   // OP.2: the Display tab's rate cells, one per ViewPrefs::kReadoutRates (30 Hz, 60 Hz; null without a context).
   ui::Toggle* readoutRateCell(size_t i) const noexcept { return i < 2 ? readoutRate_[i] : nullptr; }
   ui::Dropdown* macroPresetChooser() const noexcept { return macroPreset_; }  // T8.1 (the MIDI tab)
+  // VP.11 (the MIDI tab): the MTS-ESP master switch (greyed while LibMTS is missing), Reinitialise (shown after a
+  // refusal it can fix), the status line, and (with a context) the project's source chooser: "Default tuning", then
+  // the MIDI tracks in document order.
+  ui::Toggle* mtsMasterToggle() const noexcept { return mtsMaster_; }
+  ui::Button* mtsReinitialise() const noexcept { return mtsReinit_; }
+  const std::string& mtsStatusText() const;
+  ui::Dropdown* mtsSourceChooser() const noexcept { return mtsSource_; }
   // The selected row of the Places list (-1 none).
   int32_t selectedFolder() const noexcept;
   void selectFolder(int32_t row);
@@ -388,6 +436,7 @@ private:
   void updateLibrary();
   void buildMidiTab(ui::Widget& body);
   void updateMidi();
+  void updateMts();  // VP.11
   void buildWarpTab(ui::Widget& body);  // T6.8
   void updateWarp();
   void buildRecordTab(ui::Widget& body);  // T6.7b
@@ -432,6 +481,11 @@ private:
   ui::Toggle* readoutRate_[2] = {nullptr, nullptr};
   ui::Dropdown* macroPreset_ = nullptr;      // T8.1: macro mode's key preset (ViewPrefs::macroPreset)
   std::vector<std::string> macroPresets_;    // the ids in assets/macro, as listed
+  ui::Toggle* mtsMaster_ = nullptr;          // VP.11
+  ui::Button* mtsReinit_ = nullptr;
+  ui::Label* mtsStatus_ = nullptr;
+  ui::Dropdown* mtsSource_ = nullptr;
+  std::vector<doc::TrackId> mtsSources_;     // the chooser's items after "Default tuning"
   ViewContext::Subscription librarySub_;
   uint32_t timer_ = 0;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

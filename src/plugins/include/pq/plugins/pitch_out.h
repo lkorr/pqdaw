@@ -16,6 +16,12 @@
 //           that does not hold that key yet (two 31-EDO degrees near one key stay distinct notes).
 //   Raw     the key alone (NoteEvent::key: a MIDI clip's Key note's own key, an Hz clip note's doc::midiKeyOf; none:
 //           the nearest 12-TET key), channel 1, no retune, no expression (drum samplers, key-switches).
+//   MtsEsp  VP.11 (ARCHITECTURE "Plugin hosting" → MTS-ESP): the plugin retunes itself from the MTS-ESP table of its MIDI
+//           channel (setMts: engine::MtsOutput table k on channel k; 0 = the default table), so a note is a plain key:
+//           the mapped table key whose Hz is nearest the note's (in cents), on that channel, no bend, no expression.
+//           A note more than kMtsOffTableCents from its key's table Hz (an Hz clip note between the table's keys) plays
+//           the table's pitch and is counted (offTable(): the device shows it). No table (none published, unused):
+//           the nearest 12-TET key.
 //
 // Either clip mode feeds it the same way: a MIDI clip's Key notes and an Hz clip's notes are NoteEvents with a resolved
 // Hz and a key, so a clip and its convertClipMode copy give the same stream (tests/app/test_pitch_out_link.cpp).
@@ -35,14 +41,16 @@
 
 #include <cstdint>
 
+#include "pq/engine/mts_tables.h"
 #include "pq/engine/note_events.h"
 #include "pq/plugins/events.h"
 #include "pq/tuning/mpe.h"
 
 namespace pq::plugins {
 
-enum class PitchOutMode : uint8_t { Mpe = 1, Tuning = 2, Raw = 3 };
+enum class PitchOutMode : uint8_t { Mpe = 1, Tuning = 2, Raw = 3, MtsEsp = 4 };
 inline constexpr uint32_t kPitchOutStride = 32;  // frames between the points of a moving note
+inline constexpr double kMtsOffTableCents = 0.5;  // MtsEsp: farther than this from its key's table Hz: "off the table"
 
 class PitchOut {
 public:
@@ -59,11 +67,18 @@ public:
   uint32_t run(PitchOutMode mode, const engine::EventList* list, uint32_t frames, PluginEvent* out, uint32_t n,
                uint32_t cap) noexcept;  // RT-safe
 
+  // VP.11, the audio thread before run(): the MTS-ESP output and the table / MIDI channel (0 … 15) MtsEsp notes use.
+  void setMts(const engine::MtsOutput* out, uint8_t channel) noexcept {  // RT-safe
+    mts_ = out;
+    mtsChannel_ = static_cast<uint8_t>(channel & 15u);
+  }
+
   PitchOutMode mode() const noexcept { return mode_; }
   uint32_t held() const noexcept { return numHeld_; }
   uint32_t moving() const noexcept { return numMoving_; }
   uint64_t dropped() const noexcept { return dropped_; }  // events left out (a full table)
   uint64_t stolen() const noexcept { return stolen_; }    // notes ended early (> 15 in Mpe, > kMaxNotes)
+  uint64_t offTable() const noexcept { return offTable_; }  // MtsEsp: notes played at their key's table pitch
 
 private:
   enum Quantity : uint8_t { kPitch, kPressure, kTimbre, kGain, kQuantities };
@@ -103,7 +118,9 @@ private:
   bool setupDue_ = true;
   int64_t clock_ = 0;   // frames since reset
   uint64_t order_ = 0;  // note-ons since reset
-  uint64_t dropped_ = 0, stolen_ = 0;
+  uint64_t dropped_ = 0, stolen_ = 0, offTable_ = 0;
+  const engine::MtsOutput* mts_ = nullptr;  // VP.11
+  uint8_t mtsChannel_ = 0;
   // The block being written.
   PluginEvent* out_ = nullptr;
   uint32_t n_ = 0, cap_ = 0;
@@ -126,5 +143,8 @@ private:
 
 // The nearest 12-TET MIDI key of `hz` (A4 = 440 Hz = key 69), clamped to 0 … 127. RT-safe.
 int16_t nearestKey(double hz) noexcept;
+// VP.11: the mapped key of MTS-ESP table `table` whose Hz is nearest `hz` in cents (ties: the lower key), and how far
+// `hz` is from it in cents (|·|); -1 when the table is unused or has no mapped key. RT-safe (128 compares).
+int16_t nearestTableKey(const engine::MtsOutput& out, uint32_t table, double hz, double* centsOff = nullptr) noexcept;
 
 }  // namespace pq::plugins

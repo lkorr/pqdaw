@@ -31,6 +31,7 @@ All are pinned. Permissive licences only. Add new ones in `cmake/PqDependencies.
 | Interface | Where | Position |
 |---|---|---|
 | ASIO host ABI | `src/engine/include/pq/engine/asio_abi.h`, `asio_device.*` (T0.6-fix2) | Clean-room: written from the publicly known binary layout every ASIO driver implements (COM-style vtable order, struct layouts, numeric constants), without copying, downloading or consulting Steinberg's ASIO SDK. Names are our own. Drivers are found in `HKLM\SOFTWARE\ASIO` and loaded with `CoCreateInstance`. "ASIO" is a Steinberg trademark, used only to name the interface. See docs/QUESTIONS.md Q69 |
+| MTS-ESP master (VP.11) | `src/app/src/mts_esp.cpp`, `pq/app/mts_esp.h` | Adapted from the MTS-ESP SDK's `Master/libMTSMaster.cpp` (© 2021 ODDSound Ltd., **0BSD**: use, copy, modify without conditions; checked 2026-11-29 in `LICENSE` of commit `f214739b8832e7f297cb9970d0c0efbf783f1462`, 2026-02-04, github.com/ODDSound/MTS-ESP): the `MTS_*` export names and signatures, resolved with `GetProcAddress` from `LIBMTS.dll`, which the user installs (%CommonProgramFiles%\MTS-ESP; ODDSound's free installer). Nothing fetched or vendored; LIBMTS.dll is not shipped. The tests load a fake with the same exports (`tests/app/fake_libmts`) |
 
 **External** (installed on the machine, not fetched):
 

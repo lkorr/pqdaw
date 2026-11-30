@@ -51,6 +51,7 @@ FakeAudioPrefsPort FakeAudioPrefsPort::studio() {
   FakeAudioPrefsPort p;
   p.midi = {{"Arturia KeyStep 37", true, true, 2.0f}, {"loopMIDI Port", true, false, 2.0f},
             {"Launchkey 49 MIDI", false, true, 12.0f}};  // T6.4
+  p.mts.available = true;  // VP.11: LibMTS installed, the master off
   Driver asio{AudioDriverType::Asio, {}, {}, {}};
   asio.outputs = {{"Focusrite USB ASIO", "Focusrite USB ASIO", 2, 2, false},
                   {"ASIO4ALL v2", "ASIO4ALL v2", 2, 2, false},
@@ -821,10 +822,84 @@ void PreferencesWindow::buildMidiTab(Widget& body) {
     const auto at = std::find(macroPresets_.begin(), macroPresets_.end(), ctx_->viewPrefs().macroPreset);
     if (at != macroPresets_.end()) macroPreset_->setIndex(static_cast<int32_t>(at - macroPresets_.begin()));
   }
+  // VP.11: MTS-ESP (the header comment).
+  section(page, "mts-section", "MTS-ESP");
+  {
+    auto& r = row(page, "mts-master", "Master");
+    mtsMaster_ = &r.add<Toggle>("toggle", "On");
+    mtsMaster_->setWidth(Length::fixed(84));
+    mtsMaster_->setInfo("MTS-ESP Master",
+                        "On: pqdaw is the session's MTS-ESP master. MTS-ESP plugins (in any host on this computer) follow "
+                        "the project's tuning, tuning automation included; a plugin set to Pitch out \xE2\x86\x92 MTS-ESP "
+                        "gets plain keys. Needs ODDSound's free MTS-ESP library (LIBMTS.dll).");
+    mtsMaster_->onToggle = [this](bool on) {
+      port_.setMtsEsp(on);
+      updateMts();
+    };
+    mtsReinit_ = &r.add<Button>("reinitialise", "Reinitialise");
+    mtsReinit_->setWidth(Length::fixed(100));
+    mtsReinit_->setInfo("Reinitialise MTS-ESP", "Another master is registered. If it is gone (a host that crashed), this "
+                                               "resets MTS-ESP and makes pqdaw the master.");
+    mtsReinit_->onClick = [this] {
+      port_.reinitialiseMtsEsp();
+      updateMts();
+    };
+    mtsStatus_ = &page.add<Label>("mts-status", "", FontRoleId::Small, TextTone::Secondary);
+    mtsStatus_->setHeight(Length::fixed(kRowHeight));
+  }
+  if (ctx_) {
+    auto& r = row(page, "mts-source", "Source (this project)");
+    mtsSource_ = &r.add<Dropdown>("chooser", std::vector<std::string>{"Default tuning"}, 0);
+    mtsSource_->setWidth(Length::fixed(220));
+    mtsSource_->setInfo("MTS-ESP Source", "Which tuning the master publishes: the project's default tuning, or a MIDI "
+                                          "track's key map. MTS-ESP plugins on other tracks get their track's table on a "
+                                          "MIDI channel of their own (if they read channel tables).");
+    mtsSource_->onChange = [this](int32_t i) {
+      const doc::TrackId t = i >= 1 && static_cast<size_t>(i) <= mtsSources_.size() ? mtsSources_[static_cast<size_t>(i) - 1]
+                                                                                    : doc::TrackId{};
+      (void)ctx_->store().dispatch(doc::SetMtsEspSource{t});
+      updateMts();
+    };
+  }
   updateMidi();
 }
 
+const std::string& PreferencesWindow::mtsStatusText() const {
+  static const std::string kNone;  // lint-static-ok: immutable empty string (UI thread)
+  return mtsStatus_ ? mtsStatus_->text() : kNone;
+}
+
+void PreferencesWindow::updateMts() {  // VP.11
+  if (!mtsMaster_) return;
+  const MtsEspState m = port_.mtsEsp();
+  mtsMaster_->setEnabled(m.available);
+  mtsMaster_->setOn(m.enabled && m.available);
+  mtsReinit_->setVisible(m.canReinitialise);
+  std::string status;
+  if (!m.available) status = m.message;
+  else if (m.registered) status = "Registered as master \xC2\xB7 " + std::to_string(m.clients) + (m.clients == 1 ? " client" : " clients");
+  else if (m.enabled) status = m.message.empty() ? "Not registered" : m.message;
+  else status = "Off";
+  mtsStatus_->setText(std::move(status));
+  if (mtsSource_ && ctx_) {
+    const doc::Snapshot& p = ctx_->doc();
+    std::vector<std::string> items;
+    const doc::TuningSlot* d = doc::defaultTuningOf(*p);
+    items.push_back(d != nullptr ? "Default tuning (" + d->name + ")" : std::string("Default tuning"));
+    mtsSources_.clear();
+    int32_t sel = 0;
+    doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track*) {
+      if (t.kind != doc::TrackKind::Midi) return;
+      mtsSources_.push_back(t.id);
+      items.push_back(t.name.empty() ? "MIDI track " + std::to_string(t.id.value) : t.name);
+      if (t.id == p->mtsEspSource) sel = static_cast<int32_t>(mtsSources_.size());
+    });
+    if (items != mtsSource_->items() || sel != mtsSource_->index()) mtsSource_->setItems(std::move(items), sel);
+  }
+}
+
 void PreferencesWindow::updateMidi() {
+  updateMts();  // VP.11
   if (!midiList_) return;
   std::vector<MidiPortEntry> ports = port_.midiInputs();
   if (ports == midiShown_ && midiList_->childCount() != 0) return;

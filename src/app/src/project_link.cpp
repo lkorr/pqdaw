@@ -467,6 +467,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
   publishTempo(*current_);
   publishSequences(*current_);
   publishLiveRoutes(*current_, true);  // T6.4
+  publishMtsTables(*current_, true);   // VP.11
   (void)freshUnsavedDir();  // M6 review C1: the first untitled document's folder
   if (cfg_.freeze) {  // FZ.2: the frozen tracks' renders (cache hits are published below; misses render)
     FreezeService::Options fo;
@@ -534,6 +535,7 @@ Status ProjectLink::makeEngine() {
   ec.timeline.sampleReclaimer = &sampleReclaimer_;
   ec.timeline.clipLookaheadSeconds = cfg_.clipLookaheadSeconds;
   ec.livePorts = livePorts_;  // T6.4: the MIDI service's rings outlive engines (a rate change makes a new one)
+  ec.mts = mtsOut_;           // VP.11: so does the MTS-ESP output the master pushes
   auto eng = engine::Engine::create(ec);
   if (!eng.ok()) return eng.error();
   engine_ = std::move(eng.value());
@@ -655,6 +657,7 @@ Status ProjectLink::setSampleRate(double rate) {
   publishTempo(*current_);
   publishSequences(*current_);
   publishLiveRoutes(*current_, true);  // T6.4: the new engine has no routes yet
+  publishMtsTables(*current_, true);   // VP.11: nor MTS-ESP tables
   syncRecording(*current_);            // T6.6: nor a metronome setting
   recording_->bind(engine_.get());     // T6.7: the new engine's recorder (capture rings, monitors, punch)
   setRecordOffsetMs(recordOffsetMs_);  // T6.7b: in frames at the new rate
@@ -720,7 +723,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         const std::string path = h != nullptr ? h->descriptor().path : std::string();
         return "Not installed or did not load" + (path.empty() ? std::string() : " (" + path + ")") + ": bypassed";
       }
-    return {};
+    return mtsProblem(d);  // VP.11: an MtsEsp plugin's line (master off, its channel table, notes off the table)
   });
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);
@@ -1499,6 +1502,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   // the live clip's tuning stays).
   if (reset || compile || c.has(doc::kChangeParam) || c.has(doc::kChangeMeta) || c.has(doc::kChangeSequence))
     publishLiveRoutes(p, reset);
+  // VP.11: the MTS-ESP tables (source, plugins' modes, tunings, note input; maps cached: a knob drag rebuilds nothing).
+  if (reset || compile || c.has(doc::kChangeParam) || c.has(doc::kChangeMeta)) publishMtsTables(p, reset);
   if (reset || structural || c.has(doc::kChangeMeta)) syncRecording(p);  // T6.6: metronome, Track Delay
   // T6.7: monitor gates, capture channels, punch (arm / monitor are params, inputs structural, punch Meta).
   if (reset || structural || c.has(doc::kChangeParam) || c.has(doc::kChangeMeta) || c.has(doc::kChangeTimeline))

@@ -1004,7 +1004,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.11; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.4 adds `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
@@ -1089,6 +1089,11 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   of the block, deduplicated; static notes are in no list a block walks (64 held: ~9 ns per block; 16 gliding: ~1.7 µs,
   check build). Fixed tables (256 notes, a slot free list), no allocation; points give way first in a full event table.
   Not followed: a tuning signal's modulation of a held note (Q?-VP.5-a); MPE has no note-gain message (Q?-VP.5-b).
+  VP.11: 4 MTS-ESP: the plugin tunes itself from its MTS-ESP table (below), so a note is a plain key — the mapped key of
+  its MIDI channel's table (`HostedPlugin::setMts`: the link's `engine::MtsOutput` and the channel) whose Hz is nearest
+  in cents (`nearestTableKey`, 128 compares per note-on), on that channel; no bend, no expression. A note more than
+  `kMtsOffTableCents` (0.5 ¢) from its key's table Hz (an Hz-clip note between the table's keys) plays the table's pitch
+  and is counted (`PitchOut::offTable`, shown on the device). No table: the nearest 12-TET key.
 - **Editors** (VP.6, `pq/app/editor_host.h`, `editor_capture.h`; views side `pq/views/plugin_editors.h`): where an
   editor is shown is VIEW STATE (`doc::ViewState::pluginEditors`: Off / Window / Node, a Window's place; saved as the
   view's optional `"editors"`, not undoable, Q?-VP.6-a), set from the device menus' Editor submenu, the Device view's
@@ -1121,6 +1126,33 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   `PluginPool::setBeforeShutdown` closes an editor and destroys its windows before its instance goes (device / track
   deleted, project closed); an undo reopens it. Per plugin "Always in a Window" (`PluginDescriptor::windowEditor` in
   the scan cache, kept across rescans; `plugins::setWindowEditor`): Node opens a Window (Q?-VP.6-c).
+- **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
+  Q?-VP-i, Q?-VP.11-a): pqdaw is the session's MTS-ESP master. **Tables**: 16 × 128 Hz (0 = the default table,
+  MTS_SetNoteTunings; k = MIDI channel k's multi-channel table). The link builds an `engine::MtsTableImage` while the
+  master is registered or a plugin is in MtsEsp mode (else none: no audio-thread work): table 0 = the SOURCE —
+  `Project::mtsEspSource` (a MIDI track; `doc::SetMtsEspSource`, Meta; Preferences → MIDI → Source) through its
+  `InputPitchMap`, else the project's default tuning through the default note input (`doc::buildTuningInputMap`); each
+  instrument plugin in MtsEsp mode on a track whose key map differs gets a table of its own (1 … 15 in document order;
+  equal tables shared; beyond 15: table 0, said on the device). A key is a static Hz (the map's, in the node table's
+  definition, as live input), or a Degree (absolute degree) / Reference key of the track's tuning node with the node's
+  four project param slots (`tuning:<id>:generator|period|equave|stretch|reference`). Rebuilt on a Reset, a compile, a
+  Param or Meta change (maps cached on definition, node table and note input), published only when a table changed.
+  **Per block** (`MtsTables::process` in `Engine::onHook`, after the timeline wrote the block's automation): a table
+  whose image or param values moved is recomputed as the tuning node does (`dsp::tuningCoefficients` cached per key,
+  re-derived out of range; the definition's values give the static Hz exactly), unmapped keys get their lower neighbour's
+  Hz (else the higher's) and are not mapped; a changed table goes into `engine::MtsOutput` (shared by every engine of
+  the link: a seqlock per table, a version, a global change count). RT-safe, no allocation (RtScope in the tests);
+  nothing moved: four compares per table. Not followed: an audio-rate modulator wire into a tuning param inside a unit
+  (only the param block). **The master** (`app::MtsEspMaster`, the loader adapted from the SDK's Master/libMTSMaster.cpp,
+  0BSD): LIBMTS.dll from %CommonProgramFiles%\MTS-ESP loaded on first use (absent: not available, the reason shown,
+  the Preferences switch greyed); `MTS_HasMaster` → refused (with Reinitialise when `MTS_HasIPC`); registered, a
+  below-normal thread wakes every 1 ms (high-resolution waitable timer), pushes every table whose version moved
+  (SetNoteTunings / SetMultiChannel + SetMultiChannelNoteTunings / SetMultiChannel(false)), the unmapped keys as note
+  filters, the source's tuning name as the scale name; LibMTS is never called on the audio thread. Disabled / app close:
+  leaves the multi-channel tables, deregisters. The switch is the user setting `"mtsEsp": {"master"}`
+  (`AudioDeviceManager::setMtsEsp`, Preferences → MIDI → MTS-ESP). **The device line** (`ProjectLink::mtsProblem` through
+  `ViewContext::pluginProblem`, the error line under the title): master off; "may follow the default tuning" (a
+  channel table: clients that ignore channels read table 0); notes off the table.
 - **Not yet**: the browser / panel polish (VP.7).
 
 ## 4. Data and file formats

@@ -87,9 +87,8 @@ public:
   int64_t degreesPerEquave() const noexcept { return size_; }
 
 private:
-  friend Result<std::shared_ptr<const InputPitchMap>> buildInputPitchMap(const Project&, TrackId, const NoteInput&,
-                                                                          std::shared_ptr<const tuning::Tuning>,
-                                                                          const NoteClip*);
+  friend Result<std::shared_ptr<const InputPitchMap>> buildInputPitchMap(const EffectiveTuning&, const NoteInput&,
+                                                                          std::shared_ptr<const tuning::Tuning>);
   InputPitch resolved(const tuning::PitchId& id) const;                          // in play_ (what sounds)
   InputPitch resolvedIn(const tuning::Tuning& t, const tuning::PitchId& id) const;
   InputPitch keysPitch(const tuning::PitchId& degreeId) const;  // the mode applied to a Degree identity
@@ -122,6 +121,13 @@ Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track, con
                                             std::shared_ptr<const tuning::Tuning> signalTuning = nullptr,
                                             const NoteClip* clip = nullptr);
 Result<InputPitchMapPtr> buildInputPitchMap(const Project& p, TrackId track);
+// VP.11: the map of a tuning `tuning` of `p` (a main tuning: its own signal, as a track with that tuning) through
+// `input`, with no track (the MTS-ESP master's default table: the project's default tuning). Errors: NotFound.
+Result<InputPitchMapPtr> buildTuningInputMap(const Project& p, TuningId tuning, const NoteInput& input = {},
+                                             std::shared_ptr<const tuning::Tuning> signalTuning = nullptr);
+// The map of effective tuning `eff` (both forms above end here).
+Result<InputPitchMapPtr> buildInputPitchMap(const EffectiveTuning& eff, const NoteInput& input,
+                                            std::shared_ptr<const tuning::Tuning> signalTuning = nullptr);
 
 // A frequency as an exact Cents identity of tuning `def` (cents above its reference pitch): the Hz world's notes.
 tuning::PitchId freezeHz(double hz, const TuningDef& def) noexcept;

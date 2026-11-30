@@ -21,6 +21,7 @@
 //                  "samplesFolder": "E:\\Samples" }                                         (T5.x-samples-folder)
 //     "plugins": { "folders": ["D:\\VST3"] } (VP.3: scanned besides the default VST3 / CLAP folders)
 //     "midi": { "inputs": [ { "name": "Arturia KeyStep 37", "enabled": true, "bend": 2 } ] }     (T6.4)
+//     "mtsEsp": { "master": true }   (VP.11: Preferences → MIDI → MTS-ESP Master; registered at startup when on)
 //   }
 //
 // Saving keeps every other top-level key (later settings sections), writes a temporary file, flushes it and
@@ -74,6 +75,9 @@ Status saveUserLibrarySetting(const std::string& path, const std::string& rootUt
 // pq::plugins::defaultScanFolders().
 std::vector<std::string> loadPluginFolders(const std::string& path);
 Status savePluginFolders(const std::string& path, const std::vector<std::string>& folders);
+// VP.11: the "mtsEsp" section's "master" switch (false when absent or invalid).
+bool loadMtsEspMaster(const std::string& path);
+Status saveMtsEspMaster(const std::string& path, bool on);
 // T5.x-samples-folder: the Samples folder chosen in Preferences → Library ({"samplesFolder": "E:\\…"}); "" = none.
 std::string loadSamplesFolderSetting(const std::string& path);
 Status saveSamplesFolderSetting(const std::string& path, const std::string& rootUtf8);

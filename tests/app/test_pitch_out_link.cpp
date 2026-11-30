@@ -307,7 +307,7 @@ TEST_CASE("VP.5 pitch out: the device setting (default Tuning when offered, save
   s.mode(PluginPitchOut::Raw);
   d = findDevice(*s.store.current(), s.synth).device;
   CHECK(pluginPitchOut(*d) == PluginPitchOut::Raw);
-  CHECK_FALSE(s.store.dispatch(SetDeviceSetting{s.synth, std::string(kPluginPitchOutSetting), 4.0}).ok());
+  CHECK_FALSE(s.store.dispatch(SetDeviceSetting{s.synth, std::string(kPluginPitchOutSetting), 5.0}).ok());  // (4 is MTS-ESP since VP.11)
   CHECK_FALSE(s.store.dispatch(SetDeviceSetting{s.synth, "other", 1.0}).ok());
   // Saved and loaded with the device (noteTuning with its description).
   pqt::TempDir dir("vp5_setting");

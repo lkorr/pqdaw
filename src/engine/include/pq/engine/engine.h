@@ -74,6 +74,7 @@
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/live_input.h"
 #include "pq/engine/metronome.h"
+#include "pq/engine/mts_tables.h"
 #include "pq/engine/note_stage.h"
 #include "pq/engine/offline_render.h"
 #include "pq/engine/project_compile.h"
@@ -99,6 +100,9 @@ struct EngineConfig {
   // its own); live.sampleRate / maxSlots are set from the fields above.
   std::shared_ptr<LivePorts> livePorts;
   LiveInputConfig live;
+  // VP.11: the MTS-ESP output the engine's MtsTables write (pq/engine/mts_tables.h; shared with the app's master and
+  // every engine its link makes). Null: none (offline renders).
+  std::shared_ptr<MtsOutput> mts;
   // MT.1: renderOffline runs the program's task graph on a pool of its own (made at the first render, parked between
   // renders, normal priority): threads 0 = every logical core but AudioWorkers::kReservedCores (MT.5, review L4: an
   // offline render beside a playing device leaves the UI and the compiler room), 1 = the render thread alone. The
@@ -147,6 +151,8 @@ public:
   const EngineConfig& config() const noexcept { return cfg_; }
   // T6.4: the live input (publish its routes, set its latency, read its record tap on the UI thread; see live_input.h).
   LiveInput& liveInput() noexcept { return *live_; }
+  // VP.11: the MTS-ESP tables (publish / collect on the UI thread; processed in the block hook; mts_tables.h).
+  MtsTables& mtsTables() noexcept { return *mts_; }
   // T6.6: the metronome (its settings from any thread; see metronome.h).
   Metronome& metronome() noexcept { return *metronome_; }
   // T6.6, audio thread (the device's owner, before each device block it runs through the engine): channels numOut,
@@ -304,6 +310,7 @@ private:
   std::unique_ptr<Timeline> timeline_;
   std::unique_ptr<ProjectProgram> program_;
   std::unique_ptr<LiveInput> live_;  // T6.4
+  std::unique_ptr<MtsTables> mts_;   // VP.11
   std::unique_ptr<Metronome> metronome_;  // T6.6
   std::unique_ptr<Recorder> recorder_;    // T6.7
   AudioWorkers* workers_ = nullptr;       // MT.1: the device's pool (the owner's)

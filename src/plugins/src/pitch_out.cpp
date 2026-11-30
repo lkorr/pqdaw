@@ -29,6 +29,24 @@ int16_t nearestKey(double hz) noexcept {  // RT-safe
   return static_cast<int16_t>(std::clamp(k, 0.0, 127.0));
 }
 
+int16_t nearestTableKey(const engine::MtsOutput& out, uint32_t table, double hz, double* centsOff) noexcept {  // RT-safe
+  if (!(hz > 0.0) || table >= engine::kMtsTables || !out.used(table)) return -1;
+  int16_t best = -1;
+  double bestRatio = 0.0;  // max(hz / t, t / hz) ≥ 1: monotonic in |cents|
+  for (uint32_t k = 0; k < engine::kMtsKeys; ++k) {
+    if (!out.mapped(table, k)) continue;
+    const double t = out.hz(table, k);
+    if (!(t > 0.0)) continue;
+    const double r = hz > t ? hz / t : t / hz;
+    if (best < 0 || r < bestRatio) {
+      best = static_cast<int16_t>(k);
+      bestRatio = r;
+    }
+  }
+  if (best >= 0 && centsOff != nullptr) *centsOff = 1200.0 * std::log2(bestRatio);
+  return best;
+}
+
 double PitchOut::Ramp::at(int64_t t) const noexcept {  // RT-safe
   if (!active || t >= start + int64_t(len)) return to;
   if (t <= start) return from;
@@ -105,7 +123,8 @@ void PitchOut::setup() noexcept {  // RT-safe: MCM on channel 1, RPN 0 = 48 st o
 
 void PitchOut::send(Note& n, Quantity q, double v, uint32_t at) noexcept {  // RT-safe
   switch (mode_) {
-    case PitchOutMode::Raw: return;
+    case PitchOutMode::Raw:
+    case PitchOutMode::MtsEsp: return;  // VP.11: the plugin's own table tunes it
     case PitchOutMode::Mpe: {
       int32_t* last = q == kPitch ? &chBend_[n.channel] : q == kPressure ? &chPressure_[n.channel]
                       : q == kTimbre ? &chTimbre_[n.channel] : nullptr;
@@ -210,8 +229,16 @@ void PitchOut::noteOn(const engine::NoteEvent* ev, uint32_t i, uint32_t count, u
   n.id = e.noteId;
   n.outId = int32_t(e.noteId & 0x7FFFFFFFu);
   n.order = order_++;
-  n.key = mode_ == PitchOutMode::Raw && e.key >= 0 && e.key <= 127 ? e.key : nearestKey(v[kPitch]);
-  v[kPitch] = mode_ == PitchOutMode::Raw ? 0.0 : semisAbove(v[kPitch], n.key);
+  if (mode_ == PitchOutMode::MtsEsp) {  // VP.11: the nearest key of the channel's table; no retune
+    double off = 0.0;
+    const int16_t k = mts_ != nullptr ? nearestTableKey(*mts_, mtsChannel_, v[kPitch], &off) : int16_t{-1};
+    n.key = k >= 0 ? k : nearestKey(v[kPitch]);
+    if (k >= 0 && off > kMtsOffTableCents) ++offTable_;
+    n.channel = mtsChannel_;
+  } else {
+    n.key = mode_ == PitchOutMode::Raw && e.key >= 0 && e.key <= 127 ? e.key : nearestKey(v[kPitch]);
+  }
+  v[kPitch] = mode_ == PitchOutMode::Raw || mode_ == PitchOutMode::MtsEsp ? 0.0 : semisAbove(v[kPitch], n.key);
   for (uint32_t q = 0; q < kQuantities; ++q) {
     n.q[q].to = v[q];
     n.sent[q] = kDefault[q];
@@ -241,7 +268,8 @@ void PitchOut::noteOn(const engine::NoteEvent* ev, uint32_t i, uint32_t count, u
       if (keyUse_[ch][n.key] < 255) ++keyUse_[ch][n.key];
       break;
     }
-    case PitchOutMode::Raw: break;
+    case PitchOutMode::Raw:
+    case PitchOutMode::MtsEsp: break;
   }
   if (PluginEvent* o = push(kOffReserve - 1)) {
     o->offset = at;
@@ -256,7 +284,7 @@ void PitchOut::noteOn(const engine::NoteEvent* ev, uint32_t i, uint32_t count, u
 }
 
 void PitchOut::expression(const engine::NoteEvent& e, uint32_t at) noexcept {  // RT-safe
-  if (mode_ == PitchOutMode::Raw) return;
+  if (mode_ == PitchOutMode::Raw || mode_ == PitchOutMode::MtsEsp) return;
   Quantity q = kPitch;
   double target = 0;
   switch (e.kind) {
@@ -353,7 +381,7 @@ uint32_t PitchOut::run(PitchOutMode mode, const engine::EventList* list, uint32_
     }
   };
   for (uint32_t g = 0; g < frames; g += kPitchOutStride) {
-    if (numMoving_ > 0 && mode_ != PitchOutMode::Raw) points(g);
+    if (numMoving_ > 0 && mode_ != PitchOutMode::Raw && mode_ != PitchOutMode::MtsEsp) points(g);
     const uint32_t end = std::min(g + kPitchOutStride, frames);
     for (; i < count && std::min(ev[i].frame, last) < end; ++i) apply(std::min(ev[i].frame, last));
   }

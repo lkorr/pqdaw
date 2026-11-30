@@ -2002,6 +2002,19 @@ Res apply_(const Snapshot& s, const SetDefaultTuning& c, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
+Res apply_(const Snapshot& s, const SetMtsEspSource& c, ChangeSet& cs) {  // VP.11
+  if (c.track.valid()) {
+    const Track* t = findTrackPtr(*s, c.track);
+    if (t == nullptr) return notFound("track not found");
+    if (t->kind != TrackKind::Midi) return invalid("the MTS-ESP source is a MIDI track (or the default tuning)");
+  }
+  if (s->mtsEspSource == c.track) return s;
+  auto np = copyOf(s);
+  np->mtsEspSource = c.track;
+  cs.mark(kChangeMeta);  // the playback link republishes its MTS-ESP tables; nothing compiles
+  return Snapshot(std::move(np));
+}
+
 // ---- Devices (T4.1) -----------------------------------------------------------------------------
 
 // ---- Device lists: edits of a FRESH copy of a track's list (Track::devices of a mutableTrack) ------------------------
@@ -2883,7 +2896,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
-    "Default Tuning",
+    "Default Tuning", "MTS-ESP Source",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
     "Rename Device", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Wire Reducer", "Cable Signal", "Move Cable",

@@ -45,6 +45,7 @@ namespace pq::app {
 class SdlFileDialogs;
 class AudioDeviceManager;
 class MidiInputService;
+class MtsEspMaster;
 class ExportService;
 class RenderEditService;
 
@@ -100,6 +101,7 @@ private:
   engine::AudioCallback previewCallback_{};
   std::unique_ptr<AudioDeviceManager> audio_;  // T3.18: the device manager (owns the audio output; Ctrl+, prefs)
   std::unique_ptr<MidiInputService> midi_;     // T6.4: MIDI input ports (after audio_: closed first)
+  std::unique_ptr<MtsEspMaster> mts_;          // VP.11: the MTS-ESP master (after audio_: deregistered first)
   std::unique_ptr<PreviewService> browserPreview_;  // T5.10: the browser's preview (the output's cue source)
   std::unique_ptr<ToneService> tone_;               // VZ.3: the displays' tone preview (the output's monitor tone)
   std::unique_ptr<library::Indexer> indexer_;      // T5.10: the browser index of the places

@@ -307,6 +307,13 @@ Status savePluginFolders(const std::string& path, const std::vector<std::string>
   return saveSection(path, "plugins", json(folders), "folders");
 }
 
+bool loadMtsEspMaster(const std::string& path) {  // VP.11
+  const json f = sectionField(path, "mtsEsp", "master");
+  return f.is_boolean() && f.get<bool>();
+}
+
+Status saveMtsEspMaster(const std::string& path, bool on) { return saveSection(path, "mtsEsp", json(on), "master"); }
+
 std::vector<std::string> loadLibraryFolders(const std::string& path) {
   std::vector<std::string> out;
   const json f = libraryField(path, "folders");

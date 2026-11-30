@@ -419,3 +419,9 @@ pq_fetch_declare(clap
 FetchContent_MakeAvailable(clap)
 add_library(pq_clap INTERFACE)
 target_include_directories(pq_clap SYSTEM INTERFACE ${clap_SOURCE_DIR}/include)
+
+# --- MTS-ESP (VP.11): nothing fetched ------------------------------------------------------------------------------------
+# pq_app's MTS-ESP master (src/app/src/mts_esp.cpp) is adapted from the MTS-ESP SDK's Master/libMTSMaster.cpp (0BSD,
+# github.com/ODDSound/MTS-ESP commit f214739b8832e7f297cb9970d0c0efbf783f1462, 2026-02-04): the export names and
+# signatures, loaded at run time from the user's LIBMTS.dll. No SDK file is compiled or vendored; LIBMTS.dll is never
+# shipped (docs/DEPENDENCIES.md "Interoperability").
