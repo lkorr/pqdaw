@@ -94,6 +94,7 @@ pq_add_test(pq_tests_ui PERF
     ui/test_chord_lock.cpp  # T7.16b: Ctrl+CapsLock leaves the OS lock as it was (the restoring tap's events dropped)
     ui/test_frame_pacer.cpp  # OP.1: one present per compositor pass (the pacing decision, a model of the loop)
     ui/test_readout_clock.cpp  # OP.2: the readout grid (shared phase, pass alignment), readout timers in a tree
+    ui/test_window_startup.cpp  # SW.8: SDL never loads Vulkan; the instance is made beside the window, surface from its HWND
     ui/thread_cpu.cpp
   DEPS pq_ui pq_ui_scenes)
 target_compile_definitions(pq_tests_ui PRIVATE PQ_ASSETS_DIR=pq_build_source_assets_dir)
@@ -348,6 +349,11 @@ add_test(NAME pqdaw_idle_shell
 # T6.4: no MIDI ports either (PQ_NO_MIDI: the user's controller is not opened by a test).
 set_tests_properties(pqdaw_idle_shell PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 FIXTURES_REQUIRED pqdaw_idle_audio
   ENVIRONMENT "PQ_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/settings_idle_shell;PQ_NO_MIDI=1")
+# SW.8: 40 starts up to the first frame, none may crash or hang (a race at startup crashed about 1 in 40). Slow tier.
+add_test(NAME pqdaw_startup_repeat COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:pqdaw>
+  -DPROJECT=${PQ_SOURCE_DIR}/tests/views/fixtures/empty -DSETTINGS=${CMAKE_CURRENT_BINARY_DIR}/settings_startup_repeat -DN=40
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/app/startup_repeat.cmake)
+set_tests_properties(pqdaw_startup_repeat PROPERTIES LABELS slow TIMEOUT 600 SKIP_REGULAR_EXPRESSION "no display")
 add_test(NAME pqdaw_screenshot_shell
   COMMAND pqdaw --screenshot shell ${CMAKE_CURRENT_BINARY_DIR}/pqdaw_screenshot_shell.png --project ${PQ_SOURCE_DIR}/tests/views/fixtures/empty)
 # T3.8: the arrangement scene through the real executable.

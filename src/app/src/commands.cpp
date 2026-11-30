@@ -542,7 +542,8 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   wo.hidden = hidden;
 
   // T0.7-fix6: startup in parallel. The Vulkan instance + device (loading the driver) are created on a worker while
-  // SDL starts video and creates the window on this thread; the fonts and the theme load on a second worker once the
+  // SDL starts video and creates the window on this thread (SW.8: the only thread in Vulkan meanwhile: the window is
+  // not an SDL Vulkan window, so SDL does not load the loader or run its layers); the fonts and the theme load on a second worker once the
   // window's display scale is known, while the swapchain and the renderer are made here. Both are joined before
   // anything uses them (the joiners also run on every error return).
   struct Joiner {
@@ -553,19 +554,18 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     }
   };
   GpuOptions go;
-  go.instanceExtensions = Window::platformInstanceExtensions();
+  go.instanceExtensions = Window::instanceExtensions();
   go.swapchain = true;
   std::optional<Result<std::unique_ptr<GpuContext>>> gpuEarly;
+  auto createGpu = [&] {
+    gpuEarly.emplace(GpuContext::create(go));
+    markStartupPhase("Vulkan instance + device");
+  };
   Joiner gpuThread;
   // PQ_STARTUP_SERIAL=1: the old order (device after the window, fonts after the renderer), for A/B measurement.
   const char* serialEnv = std::getenv("PQ_STARTUP_SERIAL");
   const bool serial = serialEnv && *serialEnv && *serialEnv != '0';
-  if (serial) go.instanceExtensions.clear();
-  if (!go.instanceExtensions.empty())
-    gpuThread.t = std::thread([&] {
-      gpuEarly.emplace(GpuContext::create(go));
-      markStartupPhase("Vulkan instance + device");
-    });
+  if (!serial) gpuThread.t = std::thread(createGpu);
   // SDL video first on its own, only to log the two parts (Window::create's own init is then a reference count).
   const bool videoUp = SDL_InitSubSystem(SDL_INIT_VIDEO);
   if (videoUp) markStartupPhase("SDL video init");
@@ -586,19 +586,7 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   if (!serial) fontThread.t = std::thread(loadFonts);
 
   gpuThread.join();
-  {
-    // The instance needs every extension the window's surface needs (the early list is SDL's for this platform).
-    const std::vector<std::string> need = app->window->requiredInstanceExtensions();
-    const bool covered = gpuEarly && std::all_of(need.begin(), need.end(), [&](const std::string& e) {
-      return std::find(go.instanceExtensions.begin(), go.instanceExtensions.end(), e) != go.instanceExtensions.end();
-    });
-    if (!covered) {
-      gpuEarly.reset();
-      go.instanceExtensions = need;
-      gpuEarly.emplace(GpuContext::create(go));
-      markStartupPhase("Vulkan instance + device (window's extension list)");
-    }
-  }
+  if (serial) createGpu();
   if (!*gpuEarly) return std::move(*gpuEarly).error();
   app->gpu = std::move(**gpuEarly);
   {
