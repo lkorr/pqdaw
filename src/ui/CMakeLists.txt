@@ -35,6 +35,7 @@ pq_add_module(pq_ui
     src/radial_menu.cpp
     src/raster.cpp
     src/renderer.cpp
+    src/renderer_shared.cpp  # VP.6: D3D11 textures shared by NT handle + keyed mutex (plugin editor capture)
     src/scene_textures.cpp
     src/test_driver.cpp
     src/text.cpp

@@ -454,11 +454,38 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
   if (nThreads > 0) worker();
   for (auto& t : threads) t.join();
 
+  // VP.6: the user's window-editor flags survive a file's rescan.
+  for (const size_t i : todo)
+    if (auto it = cached.find(files[i]); it != cached.end())
+      for (PluginDescriptor& d : res.entries[i].plugins)
+        for (const PluginDescriptor& old : it->second.plugins)
+          if (old.windowEditor && old.key() == d.key()) d.windowEditor = true;
   for (const auto& e : res.entries)
     if (e.status != ScanStatus::Ok) ++res.stats.failed;
   if (!cacheFile.empty())
     if (Status s = saveCache(cacheFile, res.entries); !s) res.cacheError = s.error().message;
   return res;
+}
+
+Status setWindowEditor(const std::string& cacheFile, const std::string& key, bool on) {
+  const std::string file = cacheFile.empty() ? defaultCacheFile() : cacheFile;
+  std::vector<ScanEntry> entries = loadCache(file);
+  bool found = false;
+  for (ScanEntry& e : entries)
+    for (PluginDescriptor& d : e.plugins)
+      if (d.key() == key) {
+        d.windowEditor = on;
+        found = true;
+      }
+  if (!found) return Error{ErrorCode::NotFound, "plugin " + key + " is not in the scan cache"};
+  return saveCache(file, entries);
+}
+
+bool windowEditorFlag(const std::string& cacheFile, const std::string& key) {
+  for (const ScanEntry& e : loadCache(cacheFile.empty() ? defaultCacheFile() : cacheFile))
+    for (const PluginDescriptor& d : e.plugins)
+      if (d.key() == key) return d.windowEditor;
+  return false;
 }
 
 ScanService::~ScanService() {

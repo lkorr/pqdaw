@@ -16,6 +16,7 @@
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -745,6 +746,12 @@ EditorSize Vst3Instance::setEditorSize(uint32_t w, uint32_t h) {
   impl_->view->checkSizeConstraint(&r);
   impl_->view->onSize(&r);
   return editorSize();
+}
+
+bool Vst3Instance::setEditorScale(double scale) {
+  if (!impl_->view) return false;
+  FUnknownPtr<IPlugViewContentScaleSupport> cs(impl_->view.get());
+  return cs && cs->setContentScaleFactor(static_cast<IPlugViewContentScaleSupport::ScaleFactor>(scale)) == kResultTrue;
 }
 
 }  // namespace pq::plugins

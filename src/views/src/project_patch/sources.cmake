@@ -12,4 +12,5 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/lane_edit.cpp  # TX.lane-edit: the windows as an edit surface of the arrangement
   src/project_patch/node_menu_edits.cpp  # TX.node-menu: spawn, insert on a cable, splice, dissolve, push-apart
   src/project_patch/sample_place.cpp  # SM.8: audio files dropped on the circuit place Samplers
+  src/project_patch/editor_face.cpp  # VP.6: a plugin device in Node mode drawn as its captured editor
   src/project_patch/sketch.cpp)

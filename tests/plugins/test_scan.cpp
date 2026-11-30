@@ -160,3 +160,33 @@ TEST_CASE("scanner: descriptor JSON round trip") {
   CHECK(b.params[0].steps == 4);
   CHECK_FALSE(descriptorsFromJson("{").ok());
 }
+
+TEST_CASE("scanner: the window-editor flag (VP.6) is kept in the cache and survives a rescan of the file") {
+  pqt::TempDir dir("winflag");
+  const fs::path plugs = dir.path / "plugins";
+  fs::create_directories(plugs);
+  copyGoodPlugins(plugs);
+  ScanConfig cfg;
+  cfg.childExe = pqt::scanExe();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {plugs.string()};
+  const ScanResult r = scan(cfg);
+  const ScanEntry* synth = entryEnding(r, "pq_test_synth.clap");
+  REQUIRE(synth != nullptr);
+  REQUIRE(!synth->plugins.empty());
+  const std::string key = synth->plugins.front().key();
+  CHECK_FALSE(windowEditorFlag(cfg.cacheFile, key));
+  REQUIRE(setWindowEditor(cfg.cacheFile, key, true).ok());
+  CHECK(windowEditorFlag(cfg.cacheFile, key));
+  CHECK_FALSE(setWindowEditor(cfg.cacheFile, "clap:no.such.plugin", true).ok());
+  // The file changes (a newer build): scanned again, the flag kept.
+  {
+    std::ofstream touch(pqt::binaryPath((plugs / "pq_test_synth.clap").string()), std::ios::binary | std::ios::app);
+    touch << '\0';
+  }
+  const ScanResult again = scan(cfg);
+  CHECK(again.stats.childrenLaunched >= 1);
+  CHECK(windowEditorFlag(cfg.cacheFile, key));
+  REQUIRE(setWindowEditor(cfg.cacheFile, key, false).ok());
+  CHECK_FALSE(windowEditorFlag(cfg.cacheFile, key));
+}

@@ -2,6 +2,8 @@
 
 #include "pq/ui/texture_pool.h"
 
+#include <cstring>
+
 #include "pq/ui/renderer.h"
 
 namespace pq::ui {
@@ -25,6 +27,25 @@ Status TexturePool::update(TextureId id, const TextureRect& rect, std::span<cons
 
 void TexturePool::destroy(TextureId id) noexcept {
   if (renderer_ != nullptr) (void)renderer_->destroyTexture(id);
+}
+
+bool TexturePool::sharedSupported() const noexcept { return renderer_ != nullptr && renderer_->sharedTexturesSupported(); }
+
+bool TexturePool::adapterLuid(uint8_t out[8]) const noexcept {
+  if (renderer_ == nullptr || !renderer_->sharedTexturesSupported()) return false;
+  std::memcpy(out, renderer_->gpu().luid(), 8);
+  return true;
+}
+
+Result<TextureId> TexturePool::importShared(void* ntHandle, uint32_t w, uint32_t h) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
+  return renderer_->importSharedTexture(ntHandle, w, h);
+}
+
+Status TexturePool::sharedWritten(TextureId id) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
+  ++updates_;
+  return renderer_->sharedTextureWritten(id);
 }
 
 }  // namespace pq::ui

@@ -3740,3 +3740,26 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: at the render's start, instances on the main thread (MainThreadCalls), Flatten copies the freeze render. The
   freeze key does not include plugin state: a plugin-only edit (an editor tweak with no document value) does not
   re-render a frozen track until something else makes it stale.
+
+## Q?-VP.6-a · 2026-11-29 · VP.6 · Editor mode and window place: view state, not a document command
+- Context: the task says "stored as device meta". Opening / closing an editor is not an edit of the sound.
+- Options: (a) `doc::ViewState::pluginEditors` (saved with the project as the view's optional `"editors"`, like the
+  patch nudges and panel windows; not undoable); (b) a Meta command on the Device (undoable "Show Editor" steps).
+- Choice: (a). Reversible: the same struct could move into the Device behind a Meta command.
+
+## Q?-VP.6-b · 2026-11-29 · VP.6 · Node editor keys and wheel
+- Context: Q?-VP-l wants app keys (Space) to reach the app when the plugin does not consume them; Win32 gives no
+  "consumed" answer for a WM_KEYDOWN sent to a window.
+- Choice: keys go to the editor while its node holds the canvas's key focus (clicked into; Esc / a press elsewhere gives
+  them back); a key counts as not consumed only when the editor passes it to its parent window (ours), which re-injects
+  it into the app (JUCE-style forwarding). A plugin that swallows Space keeps it while focused. The WHEEL over a node
+  editor turns its controls only while the node has the focus; otherwise it pans / zooms the canvas as over any block.
+- Options: always forward an unmodified Space to the app too (a plugin text field could then not type spaces).
+
+## Q?-VP.6-c · 2026-11-29 · VP.6 · Editors that draw nothing in a node
+- Context: measured live (REVIEW): Squash and Poly Flanger draw black in the hidden host in every placement tried
+  (layered alpha 0 / alpha 1, on screen, non-layered off screen, PrintWindow) while Zebra3, Rift, bloom, kHs Gain and
+  MiniMeters draw. A non-layered host breaks GDI editors (black), so layered stays the default.
+- Choice: such plugins use the per-plugin "Always in a Window" flag (Editor menu; the scan cache). Open: why they do
+  not draw (likely an OpenGL context in a child of a layered window); a later task could try a non-layered host per
+  plugin placed on screen under the main window.

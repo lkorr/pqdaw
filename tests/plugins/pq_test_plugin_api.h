@@ -10,7 +10,8 @@
 //     2 latency  4096 steps: frames = round(v · 4096), reported as the plugin's latency (default 0)
 //     3 state    read-only: the note-on counter / 1000 (the counter is in the plugin state, exact)
 //     100 + ch   (VST3 only, hidden) channel ch's pitch bend through IMidiMapping (−1 … 1 ↔ 0 … 1)
-// Editor: 400 × 300 by default, resizable (minimum 200 × 150). Draws four quadrants (pq_test_plugin_pattern_rgb),
+// Editor: 400 × 300 by default, resizable (minimum 200 × 150); CLAP: gui.set_scale accepted (VP.6: the host then sets
+// the size). Draws four quadrants (pq_test_plugin_pattern_rgb),
 // logs mouse / key messages with client coordinates, opens a popup window (a real top-level WS_POPUP owned by the
 // editor's root window) at the pointer on right-click; a click in the popup is logged and closes it.
 // pq_test_fx: stereo out = in · 2v(gain, param 1) + sidechain (stereo aux input). VP.4b: its lifecycle log

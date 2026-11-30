@@ -13,6 +13,8 @@ pq_add_module(pq_app
     src/project_link.cpp
     src/plugin_pool.cpp  # VP.4: the link's plugin instances (slots, states, the main-thread pump)
     src/main_thread_calls.cpp  # VP.4b: plugin calls marshalled onto the main thread (offline renders' instances)
+    src/editor_host.cpp  # VP.6: plugin editors — owned windows, node editors (hidden host windows, input, popups)
+    src/editor_capture.cpp  # VP.6: Windows.Graphics.Capture of the hidden editors → D3D11 shared textures
     src/project_link_cost.cpp
     src/project_link_ji.cpp
     src/note_stage_render.cpp  # AP.7: the note devices offline (the roll preview, Flatten to clip)
@@ -44,8 +46,10 @@ pq_add_module(pq_app
     src/bug_reporter.cpp
     src/build_info.cpp
   DEPS pq_core pq_ui pq_ui_scenes pq_views pq_doc pq_engine pq_compile pq_plugins nlohmann_json::nlohmann_json
-  PRIVATE_DEPS SDL3::SDL3-static ole32 shell32 pq_rtmidi)
+  PRIVATE_DEPS SDL3::SDL3-static ole32 shell32 pq_rtmidi d3d11 dxgi windowsapp)
 target_compile_options(pq_app PRIVATE /external:W0)
+# VP.6: C++/WinRT and the D3D11 headers are the SDK's (angle brackets): no /W4 /WX for them.
+set_source_files_properties(src/editor_capture.cpp PROPERTIES COMPILE_OPTIONS "/external:anglebrackets;/external:W0")
 
 # T5.x-bugreport: the commit (and dirty state, preset) the executable was built from, for the bug report's build line.
 # A header generated in the build directory at every build and rewritten only when it changes; only build_info.cpp

@@ -1,0 +1,985 @@
+// VP.6: the plugin devices' editors — owned windows and node editors (pq/app/editor_host.h).
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "pq/app/editor_host.h"
+#include "pq/app/plugin_pool.h"
+#include "pq/document/model.h"
+#include "pq/document/store.h"
+#include "pq/plugins/hosted_plugin.h"
+#include "pq/plugins/instance.h"
+#include "pq/ui/renderer.h"
+#include "pq/ui/texture_pool.h"
+
+namespace pq::app {
+
+namespace {
+
+constexpr wchar_t kHostClass[] = L"pqdaw_editor_host";
+constexpr wchar_t kWindowClass[] = L"pqdaw_editor_window";
+std::atomic<uint32_t> gLiveWindows{0};
+std::vector<EditorHost*> gHosts;  // main thread: the live hosts (the WinEvent hook finds them) // lint-static-ok: app UI thread
+bool gClassesRegistered = false;  // lint-static-ok: app UI thread
+
+double nowSeconds() {
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+uint32_t vkOf(ui::Key k) noexcept {
+  if (k >= 'a' && k <= 'z') return k - 'a' + 'A';
+  if (k >= '0' && k <= '9') return k;
+  switch (k) {
+    case ui::key::kSpace: return VK_SPACE;
+    case ui::key::kReturn: return VK_RETURN;
+    case ui::key::kEscape: return VK_ESCAPE;
+    case ui::key::kBackspace: return VK_BACK;
+    case ui::key::kTab: return VK_TAB;
+    case ui::key::kDelete: return VK_DELETE;
+    case ui::key::kInsert: return VK_INSERT;
+    case ui::key::kHome: return VK_HOME;
+    case ui::key::kEnd: return VK_END;
+    case ui::key::kPageUp: return VK_PRIOR;
+    case ui::key::kPageDown: return VK_NEXT;
+    case ui::key::kLeft: return VK_LEFT;
+    case ui::key::kRight: return VK_RIGHT;
+    case ui::key::kUp: return VK_UP;
+    case ui::key::kDown: return VK_DOWN;
+    case ui::key::kLShift: return VK_SHIFT;
+    case ui::key::kLCtrl: return VK_CONTROL;
+    case ui::key::kLAlt: return VK_MENU;
+    default: break;
+  }
+  if (k >= ui::key::kF1 && k < ui::key::kF1 + 12) return VK_F1 + (k - ui::key::kF1);
+  if (k > 0 && k < 0x80) {  // other printable keys: the layout's key for the character
+    const SHORT s = VkKeyScanW(static_cast<WCHAR>(k));
+    if (s != -1) return static_cast<uint32_t>(s & 0xFF);
+  }
+  return 0;
+}
+
+ui::Key keyOf(uint32_t vk) noexcept {
+  if (vk >= 'A' && vk <= 'Z') return vk - 'A' + 'a';
+  if (vk >= '0' && vk <= '9') return vk;
+  switch (vk) {
+    case VK_SPACE: return ui::key::kSpace;
+    case VK_RETURN: return ui::key::kReturn;
+    case VK_ESCAPE: return ui::key::kEscape;
+    case VK_BACK: return ui::key::kBackspace;
+    case VK_TAB: return ui::key::kTab;
+    case VK_DELETE: return ui::key::kDelete;
+    case VK_HOME: return ui::key::kHome;
+    case VK_END: return ui::key::kEnd;
+    case VK_PRIOR: return ui::key::kPageUp;
+    case VK_NEXT: return ui::key::kPageDown;
+    case VK_LEFT: return ui::key::kLeft;
+    case VK_RIGHT: return ui::key::kRight;
+    case VK_UP: return ui::key::kUp;
+    case VK_DOWN: return ui::key::kDown;
+    default: break;
+  }
+  if (vk >= VK_F1 && vk < VK_F1 + 12) return ui::key::kF1 + (vk - VK_F1);
+  return ui::key::kUnknown;
+}
+
+ui::Mods modsNow() noexcept {
+  ui::Mods m = ui::mod::kNone;
+  if (GetKeyState(VK_SHIFT) < 0) m |= ui::mod::kShift;
+  if (GetKeyState(VK_CONTROL) < 0) m |= ui::mod::kCtrl;
+  if (GetKeyState(VK_MENU) < 0) m |= ui::mod::kAlt;
+  return m;
+}
+
+uint32_t mkOf(ui::PointerButton b) noexcept {
+  switch (b) {
+    case ui::PointerButton::Left: return MK_LBUTTON;
+    case ui::PointerButton::Right: return MK_RBUTTON;
+    case ui::PointerButton::Middle: return MK_MBUTTON;
+    case ui::PointerButton::X1: return MK_XBUTTON1;
+    case ui::PointerButton::X2: return MK_XBUTTON2;
+    default: return 0;
+  }
+}
+
+bool inTree(HWND root, HWND w) noexcept { return root != nullptr && w != nullptr && (w == root || IsChild(root, w)); }
+
+// The deepest visible child of `root` at `p` (root's client px) and `p` in its client px.
+HWND deepest(HWND root, POINT& p) noexcept {
+  // (By the windows' rects, top of the z-order first: ChildWindowFromPointEx hit-tests, which a layered, click-through
+  // host defeats — measured: it returned the host itself.)
+  HWND cur = root;
+  for (int depth = 0; depth < 32; ++depth) {
+    HWND hit = nullptr;
+    for (HWND ch = GetWindow(cur, GW_CHILD); ch != nullptr; ch = GetWindow(ch, GW_HWNDNEXT)) {
+      if ((GetWindowLongPtrW(ch, GWL_STYLE) & WS_VISIBLE) == 0 || !IsWindowEnabled(ch)) continue;
+      RECT r{};
+      GetWindowRect(ch, &r);
+      MapWindowPoints(nullptr, cur, reinterpret_cast<POINT*>(&r), 2);
+      if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
+        hit = ch;
+        break;
+      }
+    }
+    if (hit == nullptr) break;
+    MapWindowPoints(cur, hit, &p, 1);
+    cur = hit;
+  }
+  return cur;
+}
+
+ui::Cursor cursorOf(HCURSOR h) noexcept {
+  struct Known {
+    LPCWSTR id;
+    ui::Cursor c;
+  };
+  static const Known kKnown[] = {{MAKEINTRESOURCEW(32513), ui::Cursor::Text},        {MAKEINTRESOURCEW(32649), ui::Cursor::Pointer},
+                                 {MAKEINTRESOURCEW(32515), ui::Cursor::Crosshair},   {MAKEINTRESOURCEW(32646), ui::Cursor::Move},
+                                 {MAKEINTRESOURCEW(32644), ui::Cursor::ResizeEW},   {MAKEINTRESOURCEW(32645), ui::Cursor::ResizeNS},
+                                 {MAKEINTRESOURCEW(32642), ui::Cursor::ResizeNWSE}, {MAKEINTRESOURCEW(32643), ui::Cursor::ResizeNESW},
+                                 {MAKEINTRESOURCEW(32648), ui::Cursor::NotAllowed},     {MAKEINTRESOURCEW(32514), ui::Cursor::Wait}};
+  for (const Known& k : kKnown)
+    if (h == LoadCursorW(nullptr, k.id)) return k.c;
+  return ui::Cursor::Arrow;
+}
+
+}  // namespace
+
+struct EditorHost::Entry {
+  uint32_t device = 0;
+  EditorHost* host = nullptr;
+  doc::PluginEditorMode mode = doc::PluginEditorMode::Off;
+  plugins::PluginInstance* inst = nullptr;
+  HWND hwnd = nullptr;
+  bool failed = false;           // the editor did not open (not retried until the instance or mode changes)
+  uint32_t pw = 0, ph = 0;       // the editor's client size, physical px
+  float scale = 1.0f;            // physical px per world unit
+  ui::Vec2 world{0.0f, 0.0f};
+  bool scaleSupported = true, resizable = false, internalSize = false;
+  uint32_t resizeSerial = 0;
+  POINT home{0, 0};              // the host window's place off the desktop
+  // node
+  bool shown = false, placed = false;
+  ui::Rect placement{};
+  std::unique_ptr<EditorCapture> capture;
+  std::shared_ptr<std::atomic<bool>> arrived = std::make_shared<std::atomic<bool>>(false);
+  double lastPrint = 0.0;
+  std::shared_ptr<ui::TexturePool> pool;
+  ui::TextureId tex = 0;
+  uint32_t texW = 0, texH = 0;
+  bool texShared = false;
+  void* texHandle = nullptr;
+  ui::Vec2 uv1{1.0f, 1.0f};
+  bool havePicture = false;
+  std::map<const void*, std::function<void()>> listeners;
+  // input
+  HWND dragTarget = nullptr, hoverTarget = nullptr, focusTarget = nullptr;
+  uint32_t buttons = 0;  // MK_* held
+  POINT lastClient{0, 0};
+  bool followed = false, focused = false;
+  ui::Cursor cursor = ui::Cursor::Arrow;
+};
+
+// ---- the windows' procedure ------------------------------------------------------------------------------------------
+
+struct HostWindowProc {
+  static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+      SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      gLiveWindows.fetch_add(1, std::memory_order_relaxed);
+    }
+    auto* e = reinterpret_cast<EditorHost::Entry*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (msg) {
+      case WM_NCDESTROY:
+        gLiveWindows.fetch_sub(1, std::memory_order_relaxed);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        break;
+      case WM_ERASEBKGND: return 1;
+      case WM_MOUSEACTIVATE:
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Node) return MA_NOACTIVATE;
+        break;
+      case WM_KEYDOWN:
+      case WM_KEYUP:
+      case WM_SYSKEYDOWN:
+      case WM_SYSKEYUP:
+        // A key the editor passed to its parent (not consumed): the app's (Q?-VP-l).
+        if (e != nullptr && e->host->cfg_.appKey) {
+          ui::KeyEvent k;
+          k.down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+          k.repeat = k.down && (lp & (1 << 30)) != 0;
+          k.key = keyOf(static_cast<uint32_t>(wp));
+          k.mods = modsNow();
+          if (k.key != ui::key::kUnknown) e->host->cfg_.appKey(k);
+          return 0;
+        }
+        break;
+      case WM_CLOSE:
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Window) {  // the user closed it: Editor Off
+          e->host->saveWindowPlace(e->device, *e);
+          e->host->store_.view().pluginEditors[e->device].mode = doc::PluginEditorMode::Off;
+          e->host->modesDirty_ = true;
+          if (e->host->cfg_.wake) e->host->cfg_.wake();
+          ShowWindow(h, SW_HIDE);
+          return 0;
+        }
+        break;
+      case WM_EXITSIZEMOVE:
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Window) e->host->saveWindowPlace(e->device, *e);
+        break;
+      case WM_SIZE:
+        // The user resized a Window editor: the editor follows (its constraints win; the window then takes its size).
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Window && !e->internalSize && wp == SIZE_RESTORED && e->inst && e->resizable) {
+          const uint32_t w = LOWORD(lp), ht = HIWORD(lp);
+          if (w != e->pw || ht != e->ph) {
+            const plugins::EditorSize got = e->inst->setEditorSize(w, ht);
+            if (got.width != 0) e->host->applyResize(e->device, *e, got.width, got.height, true);
+          }
+        }
+        break;
+      default: break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+  }
+};
+
+namespace {
+
+void registerClasses() {
+  if (gClassesRegistered) return;
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = HostWindowProc::proc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+  wc.lpszClassName = kHostClass;
+  RegisterClassW(&wc);
+  WNDCLASSW ww = wc;
+  ww.lpszClassName = kWindowClass;
+  ww.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+  RegisterClassW(&ww);
+  gClassesRegistered = true;
+}
+
+std::wstring wide(const std::string& s) {
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
+
+}  // namespace
+
+// ---- the host ------------------------------------------------------------------------------------------------------
+
+EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : store_(store), pool_(pool), cfg_(std::move(c)) {
+  registerClasses();
+  gHosts.push_back(this);
+  winEventHook_ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, reinterpret_cast<WINEVENTPROC>(&EditorHost::winEvent),
+                                  GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+  storeSub_ = store_.subscribe([this](const doc::StoreEvent&) {
+    modesDirty_ = true;
+    if (cfg_.wake) cfg_.wake();
+  });
+  pool_.setBeforeShutdown([this](doc::DeviceId d) {
+    if (auto it = entries_.find(d.value); it != entries_.end()) {
+      close(d.value, *it->second);
+      entries_.erase(it);
+      modesDirty_ = true;  // a new instance (an undo) opens its editor again
+    }
+  });
+}
+
+EditorHost::~EditorHost() {
+  pool_.setBeforeShutdown({});
+  store_.unsubscribe(static_cast<doc::ListenerId>(storeSub_));
+  for (auto& [id, e] : entries_) close(id, *e);
+  entries_.clear();
+  if (winEventHook_ != nullptr) UnhookWinEvent(static_cast<HWINEVENTHOOK>(winEventHook_));
+  std::erase(gHosts, this);
+}
+
+uint32_t EditorHost::liveWindows() noexcept { return gLiveWindows.load(std::memory_order_relaxed); }
+
+plugins::PluginInstance* EditorHost::instanceOf(doc::DeviceId d) const {
+  plugins::HostedPlugin* h = pool_.find(d);
+  return h != nullptr ? h->instance() : nullptr;
+}
+
+bool EditorHost::hasEditor(doc::DeviceId d) {
+  plugins::PluginInstance* inst = instanceOf(d);
+  return inst != nullptr && inst->hasEditor();
+}
+
+std::string EditorHost::keyOf(doc::DeviceId d) const {
+  const doc::Snapshot& s = store_.current();
+  const doc::Device* dev = s ? doc::findDevice(*s, d).device : nullptr;
+  return dev != nullptr && dev->plugin != nullptr ? dev->plugin->format + ":" + dev->plugin->uid : std::string();
+}
+
+bool EditorHost::windowOnly(doc::DeviceId d) {
+  if (!cfg_.windowOnly) return false;
+  const std::string k = keyOf(d);
+  return !k.empty() && cfg_.windowOnly(k);
+}
+
+void EditorHost::setWindowOnly(doc::DeviceId d, bool on) {
+  const std::string k = keyOf(d);
+  if (k.empty() || !cfg_.setWindowOnly) return;
+  cfg_.setWindowOnly(k, on);
+  if (on && store_.view().editorMode(d.value) == doc::PluginEditorMode::Node) setMode(d, doc::PluginEditorMode::Window);
+}
+
+void EditorHost::setMode(doc::DeviceId d, doc::PluginEditorMode m) {
+  if (m == doc::PluginEditorMode::Node && windowOnly(d)) m = doc::PluginEditorMode::Window;  // the plugin's flag
+  auto& all = store_.view().pluginEditors;
+  doc::PluginEditorView v = all.count(d.value) != 0 ? all[d.value] : doc::PluginEditorView{};
+  v.mode = m;
+  if (v.empty()) all.erase(d.value);
+  else all[d.value] = v;
+  modesDirty_ = true;
+  pump();
+}
+
+void EditorHost::notifyLayout() {
+  // (copied: a listener may unregister itself)
+  std::vector<std::function<void()>> fns;
+  for (const auto& [k, fn] : layoutListeners_) fns.push_back(fn);
+  for (const auto& fn : fns)
+    if (fn) fn();
+}
+
+void EditorHost::setLayoutListener(const void* key, std::function<void()> fn) {
+  if (fn) layoutListeners_[key] = std::move(fn);
+  else layoutListeners_.erase(key);
+}
+
+void EditorHost::applyModes() {
+  modesDirty_ = false;
+  const doc::ViewState& v = store_.view();
+  bool layout = false;
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    Entry& e = *it->second;
+    const doc::PluginEditorMode want = v.editorMode(it->first);
+    plugins::PluginInstance* inst = instanceOf(doc::DeviceId{it->first});
+    if (want == e.mode && inst == e.inst && inst != nullptr) {
+      ++it;
+      continue;
+    }
+    layout = layout || e.mode == doc::PluginEditorMode::Node;
+    close(it->first, e);
+    it = entries_.erase(it);
+  }
+  for (auto& [id, pev] : store_.view().pluginEditors) {
+    if (pev.mode == doc::PluginEditorMode::Off || entries_.count(id) != 0) continue;
+    if (pev.mode == doc::PluginEditorMode::Node && windowOnly(doc::DeviceId{id})) pev.mode = doc::PluginEditorMode::Window;  // (a saved project)
+    plugins::PluginInstance* inst = instanceOf(doc::DeviceId{id});
+    if (inst == nullptr) continue;
+    auto e = std::make_unique<Entry>();
+    e->device = id;
+    e->host = this;
+    e->inst = inst;
+    open(id, *e, pev.mode);
+    layout = layout || (pev.mode == doc::PluginEditorMode::Node && !e->failed);
+    entries_.emplace(id, std::move(e));
+  }
+  if (layout) notifyLayout();
+}
+
+void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
+  e.mode = m;
+  if (!e.inst->hasEditor()) {
+    e.failed = true;
+    return;
+  }
+  const float ds = std::max(0.5f, cfg_.displayScale);
+  HINSTANCE hi = GetModuleHandleW(nullptr);
+  if (m == doc::PluginEditorMode::Node) {
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    e.home = {vx - 4400 * static_cast<int>(1 + slotCounter_++ % 6), vy + 16};
+    e.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, kHostClass, L"pqdaw editor host",
+                             WS_POPUP | WS_CLIPCHILDREN, e.home.x, e.home.y, 64, 64, nullptr, nullptr, hi, &e);
+    if (e.hwnd == nullptr) {
+      e.failed = true;
+      return;
+    }
+    SetLayeredWindowAttributes(e.hwnd, 0, 0, LWA_ALPHA);  // invisible, still captured (editor_capture.h)
+    ShowWindow(e.hwnd, SW_SHOWNOACTIVATE);
+  } else {
+    const doc::ViewState& v = store_.view();
+    const auto it = v.pluginEditors.find(device);
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    if (it != v.pluginEditors.end() && it->second.placed) {
+      x = it->second.x;
+      y = it->second.y;
+    } else if (cfg_.mainWindow != nullptr) {
+      RECT mr{};
+      GetWindowRect(static_cast<HWND>(cfg_.mainWindow), &mr);
+      x = mr.left + 80;
+      y = mr.top + 80;
+    }
+    std::string title = "Plugin";
+    if (const doc::Snapshot& s = store_.current())
+      if (const doc::Device* d = doc::findDevice(*s, doc::DeviceId{device}).device) {
+        title = !d->name.empty() ? d->name : d->plugin ? d->plugin->name : title;
+      }
+    e.hwnd = CreateWindowExW(0, kWindowClass, wide(title).c_str(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+                             x, y, 320, 240, static_cast<HWND>(cfg_.mainWindow), nullptr, hi, &e);
+    if (e.hwnd == nullptr) {
+      e.failed = true;
+      return;
+    }
+  }
+  if (Status s = e.inst->openEditor(e.hwnd); !s) {
+    std::fprintf(stderr, "pqdaw: the plugin editor did not open: %s\n", s.error().message.c_str());
+    DestroyWindow(e.hwnd);
+    e.hwnd = nullptr;
+    e.failed = true;
+    return;
+  }
+  e.scaleSupported = e.inst->setEditorScale(ds);
+  e.scale = ds;
+  e.resizable = e.inst->editorCanResize();
+  e.resizeSerial = e.inst->requests().guiResizeSerial();
+  plugins::EditorSize sz = e.inst->editorSize();
+  if (sz.width == 0 || sz.height == 0) sz = {400, 300};
+  e.world = {static_cast<float>(sz.width) / ds, static_cast<float>(sz.height) / ds};
+  if (m == doc::PluginEditorMode::Window && e.resizable)
+    SetWindowLongPtrW(e.hwnd, GWL_STYLE, GetWindowLongPtrW(e.hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
+  applyResize(device, e, sz.width, sz.height, false);
+  if (m == doc::PluginEditorMode::Window) ShowWindow(e.hwnd, SW_SHOW);
+}
+
+void EditorHost::close(uint32_t /*device*/, Entry& e) {
+  stopCapture(e);
+  dropTexture(e);
+  if (e.inst != nullptr && e.inst->editorOpen()) e.inst->closeEditor();
+  if (e.hwnd != nullptr) {
+    const HWND f = GetFocus();
+    if (inTree(e.hwnd, f) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
+    DestroyWindow(e.hwnd);
+    e.hwnd = nullptr;
+  }
+}
+
+void EditorHost::applyResize(uint32_t /*device*/, Entry& e, uint32_t w, uint32_t h, bool fromEditor) {
+  if (w == 0 || h == 0 || e.hwnd == nullptr) return;
+  if (w != e.pw || h != e.ph) {
+    e.pw = w;
+    e.ph = h;
+    e.internalSize = true;
+    if (e.mode == doc::PluginEditorMode::Window) {
+      RECT r{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+      AdjustWindowRectEx(&r, static_cast<DWORD>(GetWindowLongPtrW(e.hwnd, GWL_STYLE)), FALSE, 0);
+      SetWindowPos(e.hwnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+      SetWindowPos(e.hwnd, nullptr, 0, 0, static_cast<int>(w), static_cast<int>(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    e.internalSize = false;
+  }
+  if (!fromEditor) return;
+  // The editor's own size change (a request, its window resized): the node's world size follows, unless it is the
+  // same size at the editor's scale (a scale change answered).
+  const ui::Vec2 nw{static_cast<float>(w) / e.scale, static_cast<float>(h) / e.scale};
+  if (std::fabs(nw.x - e.world.x) > 1.0f || std::fabs(nw.y - e.world.y) > 1.0f) {
+    e.world = nw;
+    if (e.mode == doc::PluginEditorMode::Node) notifyLayout();
+  }
+}
+
+void EditorHost::saveWindowPlace(uint32_t device, Entry& e) {
+  if (e.hwnd == nullptr || IsIconic(e.hwnd)) return;
+  RECT r{};
+  GetWindowRect(e.hwnd, &r);
+  doc::PluginEditorView& v = store_.view().pluginEditors[device];
+  v.placed = true;
+  v.x = std::clamp<int32_t>(r.left, -doc::kMaxEditorWindowCoord, doc::kMaxEditorWindowCoord);
+  v.y = std::clamp<int32_t>(r.top, -doc::kMaxEditorWindowCoord, doc::kMaxEditorWindowCoord);
+}
+
+void EditorHost::pump() {
+  if (modesDirty_) applyModes();
+  const double now = nowSeconds();
+  for (auto& [id, ep] : entries_) {
+    Entry& e = *ep;
+    if (e.inst == nullptr || e.hwnd == nullptr) continue;
+    // The editor's resize requests (VST3 resizeView, CLAP request_resize): its window and node follow.
+    if (const uint32_t serial = e.inst->requests().guiResizeSerial(); serial != e.resizeSerial) {
+      e.resizeSerial = serial;
+      applyResize(id, e, e.inst->requests().guiWidth(), e.inst->requests().guiHeight(), true);
+    }
+    // New frames: the faces repaint (and take them at paint). PrintWindow: at most 30 Hz while shown.
+    bool frame = e.arrived->exchange(false);
+    if (e.capture && e.capture->printing() && e.shown && now - e.lastPrint >= 1.0 / 30.0) {
+      e.lastPrint = now;
+      frame = true;
+    }
+    if (frame) {
+      std::vector<std::function<void()>> fns;
+      for (const auto& [k, fn] : e.listeners) fns.push_back(fn);
+      for (const auto& fn : fns)
+        if (fn) fn();
+    }
+    // A press the editor captured itself (SetCapture: our events stop) ends when the buttons are up.
+    if (e.followed && e.buttons == 0) endPress(e);
+    if (e.followed && e.buttons != 0 && !inTree(e.hwnd, GetCapture()) && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 &&
+        (GetAsyncKeyState(VK_RBUTTON) & 0x8000) == 0 && cfg_.pressFollow) {
+      e.buttons = 0;
+      e.dragTarget = nullptr;
+      endPress(e);
+    }
+  }
+}
+
+bool EditorHost::wantsTick() const noexcept {
+  for (const auto& [id, e] : entries_)
+    if (e->followed || (e->capture && e->capture->printing() && e->shown)) return true;
+  return false;
+}
+
+// ---- node editors ------------------------------------------------------------------------------------------------
+
+std::optional<ui::Vec2> EditorHost::nodeSize(doc::DeviceId d) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node || it->second->hwnd == nullptr) return std::nullopt;
+  return it->second->world;
+}
+
+bool EditorHost::ensureDevice() {
+  if (device_) return true;
+  if (deviceFailed_) return false;
+  auto d = CaptureDevice::create(haveLuid_ ? wantLuid_ : cfg_.adapterLuid);
+  if (!d) {
+    std::fprintf(stderr, "pqdaw: no capture device for the plugin editors: %s\n", d.error().message.c_str());
+    deviceFailed_ = true;
+    return false;
+  }
+  device_ = std::move(*d);
+  return true;
+}
+
+void EditorHost::startCapture(Entry& e) {
+  if (e.capture || e.hwnd == nullptr || !ensureDevice()) return;
+  const bool print = cfg_.printWindow || !CaptureDevice::wgcSupported();
+  std::shared_ptr<std::atomic<bool>> flag = e.arrived;
+  std::function<void()> wake = cfg_.wake;
+  auto c = EditorCapture::start(*device_, e.hwnd, [flag, wake] {
+    flag->store(true, std::memory_order_release);
+    if (wake) wake();
+  }, print);
+  if (!c) {
+    std::fprintf(stderr, "pqdaw: the plugin editor is not captured: %s\n", c.error().message.c_str());
+    return;
+  }
+  e.capture = std::move(*c);
+  e.arrived->store(true);  // the first frame: whatever the window shows now
+  if (cfg_.wake) cfg_.wake();
+}
+
+void EditorHost::stopCapture(Entry& e) { e.capture.reset(); }
+
+void EditorHost::dropTexture(Entry& e) {
+  if (e.tex != 0 && e.pool && e.pool->attached()) e.pool->destroy(e.tex);
+  e.tex = 0;
+  e.texW = e.texH = 0;
+  e.texShared = false;
+  e.texHandle = nullptr;
+  e.havePicture = false;
+}
+
+std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::TexturePool& pool) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return std::nullopt;
+  Entry& e = *it->second;
+  if (e.pool.get() != &pool) {
+    dropTexture(e);
+    e.pool = pool.share();
+  }
+  // The capture device belongs on the renderer's adapter (the shared textures live in memory both see): a device
+  // made before the renderer was known moves there once.
+  if (uint8_t l[8]; pool.adapterLuid(l) && (!haveLuid_ || std::memcmp(l, wantLuid_, 8) != 0)) {
+    std::memcpy(wantLuid_, l, 8);
+    haveLuid_ = true;
+    if (device_ && !device_->onAdapter(l)) {
+      std::vector<Entry*> restart;
+      for (auto& [id, x] : entries_) {
+        if (x->capture) restart.push_back(x.get());
+        stopCapture(*x);
+        dropTexture(*x);
+      }
+      device_.reset();
+      deviceFailed_ = false;
+      for (Entry* x : restart) startCapture(*x);
+    }
+  }
+  if (e.capture && e.capture->pending() && pool.attached()) {
+    uint8_t luid[8];
+    const bool gpu = cfg_.gpuPath && !e.capture->printing() && pool.adapterLuid(luid) && device_ && device_->onAdapter(luid);
+    CapturedFrame f;
+    for (int attempt = 0; attempt < 3; ++attempt) {  // (a new shared texture: imported, then written)
+      if (!e.capture->into(gpu ? EditorCapture::Path::Gpu : EditorCapture::Path::Cpu, f)) {
+        // The renderer still holds the shared texture (its copy of the last frame has not run yet): ask again at the
+        // next loop turn, so the newest frame is not left waiting for some other repaint.
+        if (e.capture->pending()) {
+          e.arrived->store(true, std::memory_order_release);
+          if (cfg_.wake) cfg_.wake();
+        }
+        break;
+      }
+      stats_.lastIntoMicros = e.capture->lastIntoMicros();
+      if (gpu) {
+        if (f.sharedNew || e.texHandle != f.sharedHandle || !e.texShared) {
+          dropTexture(e);
+          auto t = pool.importShared(f.sharedHandle, f.sharedW, f.sharedH);
+          if (!t) {
+            std::fprintf(stderr, "pqdaw: the editor's picture is not on the GPU: %s\n", t.error().message.c_str());
+            cfg_.gpuPath = false;  // the CPU path from now on
+            break;
+          }
+          e.tex = *t;
+          e.texW = f.sharedW;
+          e.texH = f.sharedH;
+          e.texShared = true;
+          e.texHandle = f.sharedHandle;
+          e.capture->sharedImported();
+          if (f.sharedNew) continue;  // now written
+        }
+        (void)pool.sharedWritten(e.tex);
+        ++stats_.gpuFrames;
+      } else {
+        if (e.tex == 0 || e.texShared || e.texW != f.width || e.texH != f.height) {
+          dropTexture(e);
+          auto t = pool.create(f.width, f.height, ui::TextureFilter::Linear);
+          if (!t) break;
+          e.tex = *t;
+          e.texW = f.width;
+          e.texH = f.height;
+        }
+        (void)pool.update(e.tex, {0, 0, f.width, f.height}, f.rgba, f.pitch);
+        stats_.cpuBytes += uint64_t(f.width) * f.height * 4;
+      }
+      e.uv1 = {static_cast<float>(f.width) / static_cast<float>(e.texW), static_cast<float>(f.height) / static_cast<float>(e.texH)};
+      e.havePicture = true;
+      ++stats_.framesTaken;
+      break;
+    }
+  }
+  if (!e.havePicture || e.tex == 0) return std::nullopt;
+  return Picture{e.tex, e.uv1};
+}
+
+void EditorHost::setShown(doc::DeviceId d, bool shown) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
+  Entry& e = *it->second;
+  e.shown = shown;
+  if (shown) startCapture(e);
+  else stopCapture(e);
+}
+
+void EditorHost::setPlacement(doc::DeviceId d, ui::Rect windowPx) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end()) return;
+  it->second->placement = windowPx;
+  it->second->placed = true;
+}
+
+void EditorHost::setFrameListener(doc::DeviceId d, const void* key, std::function<void()> fn) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end()) return;
+  if (fn) it->second->listeners[key] = std::move(fn);
+  else it->second->listeners.erase(key);
+}
+
+bool EditorHost::framePending(doc::DeviceId d) {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() && it->second->capture && it->second->capture->pending();
+}
+
+void EditorHost::placeHost(Entry& e, bool follow) {
+  if (e.hwnd == nullptr || e.mode != doc::PluginEditorMode::Node) return;
+  POINT at = e.home;
+  if (follow) {
+    ui::Vec2 c{0.0f, 0.0f};
+    if (cfg_.cursor) {
+      c = cfg_.cursor();
+    } else {
+      POINT p{};
+      GetCursorPos(&p);
+      c = {static_cast<float>(p.x), static_cast<float>(p.y)};
+    }
+    at = {static_cast<LONG>(std::lround(c.x)) - e.lastClient.x, static_cast<LONG>(std::lround(c.y)) - e.lastClient.y};
+    e.followed = true;
+  } else {
+    e.followed = false;
+  }
+  SetWindowPos(e.hwnd, nullptr, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void EditorHost::endPress(Entry& e) {
+  if (e.followed) placeHost(e, false);
+}
+
+bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node || it->second->hwnd == nullptr) return false;
+  Entry& e = *it->second;
+  POINT c{static_cast<LONG>(std::lround(p.at.x * e.scale)), static_cast<LONG>(std::lround(p.at.y * e.scale))};
+  e.lastClient = c;
+  const ui::Mods mods = p.mods;
+  const uint32_t keys = (mods & ui::mod::kCtrl ? MK_CONTROL : 0u) | (mods & ui::mod::kShift ? MK_SHIFT : 0u);
+  auto lparamIn = [&](HWND target) {
+    POINT q = c;
+    MapWindowPoints(e.hwnd, target, &q, 1);
+    return MAKELPARAM(static_cast<int16_t>(q.x), static_cast<int16_t>(q.y));
+  };
+  auto setCursor = [&](HWND target) {
+    SendMessageW(target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    e.cursor = cursorOf(GetCursor());
+  };
+  using K = Pointer::Kind;
+  switch (p.kind) {
+    case K::Down: {
+      POINT q = c;
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      e.dragTarget = target;
+      e.buttons |= mkOf(p.button);
+      lastPressed_ = d.value;
+      lastPressAt_ = nowSeconds();
+      if (cfg_.pressFollow) placeHost(e, true);  // the pressed point under the physical cursor (still invisible)
+      UINT msg = 0;
+      const bool dbl = p.clicks >= 2 && (GetClassLongPtrW(target, GCL_STYLE) & CS_DBLCLKS) != 0;
+      switch (p.button) {
+        case ui::PointerButton::Right: msg = dbl ? WM_RBUTTONDBLCLK : WM_RBUTTONDOWN; break;
+        case ui::PointerButton::Middle: msg = dbl ? WM_MBUTTONDBLCLK : WM_MBUTTONDOWN; break;
+        case ui::PointerButton::X1:
+        case ui::PointerButton::X2: msg = dbl ? WM_XBUTTONDBLCLK : WM_XBUTTONDOWN; break;
+        default: msg = dbl ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN; break;
+      }
+      WPARAM wp = e.buttons | keys;
+      if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONDBLCLK) wp |= static_cast<WPARAM>(p.button == ui::PointerButton::X1 ? XBUTTON1 : XBUTTON2) << 16;
+      SendMessageW(target, msg, wp, lparamIn(target));
+      // The keys go to the child the editor focused on this press (or the one pressed).
+      const HWND f = GetFocus();
+      e.focusTarget = inTree(e.hwnd, f) ? f : target;
+      if (IsWindow(target)) setCursor(target);
+      return true;
+    }
+    case K::Move: {
+      POINT q = c;
+      HWND target = e.dragTarget;
+      if (target == nullptr) {
+        target = deepest(e.hwnd, q);
+        if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) SendMessageW(e.hoverTarget, WM_MOUSELEAVE, 0, 0);
+        e.hoverTarget = target;
+      } else if (e.followed) {
+        placeHost(e, true);
+      }
+      if (!IsWindow(target)) return false;
+      SendMessageW(target, WM_MOUSEMOVE, e.buttons | keys, lparamIn(target));
+      setCursor(target);
+      return true;
+    }
+    case K::Up: {
+      POINT q = c;
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      e.buttons &= ~mkOf(p.button);
+      UINT msg = p.button == ui::PointerButton::Right    ? WM_RBUTTONUP
+                 : p.button == ui::PointerButton::Middle ? WM_MBUTTONUP
+                 : (p.button == ui::PointerButton::X1 || p.button == ui::PointerButton::X2) ? WM_XBUTTONUP
+                                                                                            : WM_LBUTTONUP;
+      WPARAM wp = e.buttons | keys;
+      if (msg == WM_XBUTTONUP) wp |= static_cast<WPARAM>(p.button == ui::PointerButton::X1 ? XBUTTON1 : XBUTTON2) << 16;
+      if (IsWindow(target)) SendMessageW(target, msg, wp, lparamIn(target));
+      if (e.buttons == 0) {
+        e.dragTarget = nullptr;
+        endPress(e);
+      }
+      return true;
+    }
+    case K::Wheel: {
+      POINT q = c;
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      POINT s = c;
+      ClientToScreen(e.hwnd, &s);
+      const LPARAM lp = MAKELPARAM(static_cast<int16_t>(s.x), static_cast<int16_t>(s.y));
+      bool any = false;
+      if (p.wheel.y != 0.0f) {
+        SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.y * WHEEL_DELTA))), lp);
+        any = true;
+      }
+      if (p.wheel.x != 0.0f) {
+        SendMessageW(target, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.x * WHEEL_DELTA))), lp);
+        any = true;
+      }
+      return any;
+    }
+    case K::Leave:
+      if (e.hoverTarget != nullptr && IsWindow(e.hoverTarget)) SendMessageW(e.hoverTarget, WM_MOUSELEAVE, 0, 0);
+      e.hoverTarget = nullptr;
+      return true;
+  }
+  return false;
+}
+
+ui::Cursor EditorHost::cursor(doc::DeviceId d) {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() ? it->second->cursor : ui::Cursor::Arrow;
+}
+
+bool EditorHost::key(doc::DeviceId d, const ui::KeyEvent& k) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr) return false;
+  Entry& e = *it->second;
+  HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
+  if (target == nullptr) return false;
+  const uint32_t vk = vkOf(k.key);
+  if (vk == 0) return false;
+  const UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+  LPARAM lp = 1 | (static_cast<LPARAM>(scan & 0xFF) << 16);
+  if (!k.down) lp |= (LPARAM(1) << 30) | (LPARAM(1) << 31);
+  else if (k.repeat) lp |= LPARAM(1) << 30;
+  SendMessageW(target, k.down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
+  return true;
+}
+
+bool EditorHost::text(doc::DeviceId d, std::string_view utf8) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr) return false;
+  Entry& e = *it->second;
+  HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
+  if (target == nullptr) return false;
+  for (wchar_t ch : wide(std::string(utf8))) SendMessageW(target, WM_CHAR, ch, 1);
+  return true;
+}
+
+void EditorHost::focus(doc::DeviceId d, bool focused) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end()) return;
+  Entry& e = *it->second;
+  e.focused = focused;
+  // Q?-VP-l: the keys return to the app — also the Win32 focus, if the editor took it.
+  if (!focused && e.hwnd != nullptr && inTree(e.hwnd, GetFocus()) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
+}
+
+void EditorHost::zoomSettled(doc::DeviceId d, float pxPerUnit) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
+  Entry& e = *it->second;
+  if (!e.scaleSupported || e.inst == nullptr || e.hwnd == nullptr) return;
+  const float ds = std::max(0.5f, cfg_.displayScale);
+  // Never below the display scale (the mips make a zoomed-out picture); at most twice it. Quarter steps: a wheel's
+  // worth of zoom does not re-render the editor at every notch.
+  const float want = std::round(std::clamp(pxPerUnit, ds, 2.0f * ds) * 4.0f) / 4.0f;
+  if (std::fabs(want - e.scale) < 0.01f) return;
+  if (!e.inst->setEditorScale(want)) {
+    e.scaleSupported = false;
+    return;
+  }
+  e.scale = want;
+  plugins::EditorSize sz{static_cast<uint32_t>(std::lround(e.world.x * want)), static_cast<uint32_t>(std::lround(e.world.y * want))};
+  if (e.resizable) sz = e.inst->setEditorSize(sz.width, sz.height);
+  else sz = e.inst->editorSize();
+  e.resizeSerial = e.inst->requests().guiResizeSerial();
+  applyResize(d.value, e, sz.width, sz.height, false);  // the same world size, more texels
+}
+
+ui::Vec2 EditorHost::resize(doc::DeviceId d, ui::Vec2 world, bool done) {
+  const auto it = entries_.find(d.value);
+  if (it == entries_.end() || it->second->inst == nullptr || it->second->hwnd == nullptr) return world;
+  Entry& e = *it->second;
+  if (!e.resizable) return e.world;
+  const plugins::EditorSize got = e.inst->setEditorSize(static_cast<uint32_t>(std::lround(world.x * e.scale)),
+                                                        static_cast<uint32_t>(std::lround(world.y * e.scale)));
+  e.resizeSerial = e.inst->requests().guiResizeSerial();
+  if (got.width != 0) {
+    applyResize(d.value, e, got.width, got.height, false);
+    e.world = {static_cast<float>(e.pw) / e.scale, static_cast<float>(e.ph) / e.scale};
+  }
+  if (done) notifyLayout();  // (during the drag the face keeps its block: it is rebuilt at the new size at the end)
+  return e.world;
+}
+
+bool EditorHost::canResize(doc::DeviceId d) {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() && it->second->resizable;
+}
+
+void* EditorHost::hostWindow(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() ? it->second->hwnd : nullptr;
+}
+
+bool EditorHost::capturing(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() && it->second->capture != nullptr;
+}
+
+float EditorHost::editorScale(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() ? it->second->scale : 0.0f;
+}
+
+// ---- popups ----------------------------------------------------------------------------------------------------------
+
+void __stdcall EditorHost::winEvent(void* /*hook*/, unsigned long event, void* hwnd, long idObject, long idChild, unsigned long /*thread*/,
+                                    unsigned long /*time*/) {
+  if (event != EVENT_OBJECT_SHOW || idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd == nullptr) return;
+  for (EditorHost* h : gHosts) h->relocatePopup(hwnd);
+}
+
+void EditorHost::relocatePopup(void* hwndIn) {
+  const HWND w = static_cast<HWND>(hwndIn);
+  if (GetAncestor(w, GA_ROOT) != w || GetWindowThreadProcessId(w, nullptr) != GetCurrentThreadId()) return;
+  if (w == static_cast<HWND>(cfg_.mainWindow)) return;
+  for (const auto& [id, e] : entries_)
+    if (e->hwnd == w) return;  // one of ours
+  Entry* owner = nullptr;
+  for (HWND o = GetWindow(w, GW_OWNER); o != nullptr && owner == nullptr; o = GetWindow(o, GW_OWNER))
+    for (auto& [id, e] : entries_)
+      if (e->hwnd == o && e->mode == doc::PluginEditorMode::Node) owner = e.get();
+  RECT r{};
+  GetWindowRect(w, &r);
+  if (owner == nullptr)  // an unowned popup (a menu) placed over a host window, or near it
+    for (auto& [id, e] : entries_) {
+      if (e->mode != doc::PluginEditorMode::Node || e->hwnd == nullptr) continue;
+      RECT hr{};
+      GetWindowRect(e->hwnd, &hr);
+      if (r.left >= hr.left - 64 && r.left <= hr.right + 64 && r.top >= hr.top - 64 && r.top <= hr.bottom + 64) owner = e.get();
+    }
+  if (owner == nullptr) {  // a menu of the editor pressed last (TrackPopupMenu places it where the editor said)
+    wchar_t cls[16] = {};
+    GetClassNameW(w, cls, 16);
+    if (std::wstring_view(cls) == L"#32768" && nowSeconds() - lastPressAt_ < 5.0)
+      if (auto it = entries_.find(lastPressed_); it != entries_.end() && it->second->mode == doc::PluginEditorMode::Node) owner = it->second.get();
+  }
+  if (owner == nullptr || !owner->placed || owner->world.x <= 0.0f || owner->world.y <= 0.0f) return;
+  POINT origin{0, 0};
+  ClientToScreen(owner->hwnd, &origin);
+  // Its top-left in the editor's world units → where the node draws that point (the main window's px) → screen.
+  const float wx = static_cast<float>(r.left - origin.x) / owner->scale, wy = static_cast<float>(r.top - origin.y) / owner->scale;
+  const ui::Rect& pl = owner->placement;
+  const ui::Vec2 dev{pl.x0 + wx * (pl.x1 - pl.x0) / owner->world.x, pl.y0 + wy * (pl.y1 - pl.y0) / owner->world.y};
+  const ui::Vec2 s = cfg_.toScreen ? cfg_.toScreen(dev) : dev;
+  const int sx = static_cast<int>(std::lround(s.x)), sy = static_cast<int>(std::lround(s.y));
+  if (sx == r.left && sy == r.top) return;
+  SetWindowPos(w, nullptr, sx, sy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  ++stats_.popupsMoved;
+  lastPopupAt_ = {static_cast<float>(sx), static_cast<float>(sy)};
+}
+
+}  // namespace pq::app

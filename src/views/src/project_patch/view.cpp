@@ -11,6 +11,8 @@
 
 #include "../common/paint.h"
 #include "internal.h"
+#include "pq/document/plugin_devices.h"
+#include "pq/views/plugin_editors.h"
 #include "pq/views/file_probes.h"
 #include <cstdio>
 #include <unordered_map>
@@ -136,6 +138,7 @@ void ProjectPatchView::setRackTrack(doc::TrackId track) {
 }
 
 ProjectPatchView::~ProjectPatchView() {
+  if (editorsListening_ != nullptr && editorsListening_ == ctx_.pluginEditors()) editorsListening_->setLayoutListener(this, {});  // VP.6
   laneAbort();  // TX.lane-edit: no drag of the arrangement's editor may outlive the windows' surface
   if (pendingSampleDrop_) ctx_.fileProbes().setListener(nullptr);  // SM.8: its commit would call this view
   if (valueGesture_ && ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
@@ -621,6 +624,22 @@ void ProjectPatchView::rebuild() {
   // AP.9: a device whose type supplies its panel is drawn as it (as a closed group is: typePanelOf).
   if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return doc::findDevice(*snap, doc::DeviceId{e.first}).device == nullptr; });
   opt.typePanel = [this](const doc::Device& d) { return typePanelOf(d); };
+  // VP.6: plugin devices in Node mode are their editors (the editor host knows the size once the editor is open, and
+  // says when it changes: lay out again).
+  if (PluginEditors* pe = ctx_.pluginEditors(); pe != nullptr) {
+    if (editorsListening_ != pe) {
+      editorsListening_ = pe;
+      pe->setLayoutListener(this, [this] {  // at the next frame (it may come from inside a face's own event)
+        stale_ = true;
+        rebuildDeferred_ = true;
+        requestFrame();
+      });
+    }
+    opt.editorFace = [this, pe](const doc::Device& d) -> std::optional<ui::Vec2> {
+      if (ctx_.store().view().editorMode(d.id.value) != doc::PluginEditorMode::Node) return std::nullopt;
+      return pe->nodeSize(d.id);
+    };
+  }
   // GU.5b: groups seen for the first time start closed when they have a panel (seenGroups_).
   if (!sameDoc) doc::forEachTrack(*snap, [&](const doc::Track& t, const doc::Track*) {
     for (const doc::DevicePtr& d : t.devices) {
@@ -2707,6 +2726,9 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         items.push_back(std::move(send));
       }
     }
+    // VP.6: a plugin's editor — off, in its own window, or projected into this block.
+    if (const doc::Device* pd = doc::findDevice(*ctx_.doc(), d).device; pd != nullptr && doc::isPluginDevice(*pd))
+      items.push_back(pluginEditorMenu(ctx_, d));
     items.push_back(ui::MenuItem::item("Delete", [this, d] {
       const doc::DeviceId one[1] = {d};
       (void)apply(doc::ops::deleteDevices(*ctx_.doc(), one), "Delete Device");

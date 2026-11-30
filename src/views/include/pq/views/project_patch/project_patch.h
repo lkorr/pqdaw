@@ -206,6 +206,11 @@ struct Node {
   // the panel's bare port keys): the block is the panel's shown size (its folds as the view state has them; taller when
   // its pins need it), its pins on the edges, a wire into a control it shows ending on the control.
   bool typePanel = false;
+  // VP.6: a plugin device whose editor is projected into its block (doc::PluginEditorMode::Node; LayoutOptions::
+  // editorFace): drawn as the editor's picture under a title strip (metrics::kEditorTitleH), the block the editor's
+  // size (`editorW` × `editorH` world units, unscaled) — larger when its pins need it.
+  bool editor = false;
+  float editorW = 0.0f, editorH = 0.0f;
   // A closed group's members (any depth): a wire to / from one of them ends on the group's block at a port named
   // "<port>@<device id>" (labelled with the port's name).
   std::vector<doc::DeviceId> inner;
@@ -445,6 +450,7 @@ inline constexpr float kTuningWheelW = 560.0f;
 inline constexpr float kTuningGap = 40.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
 inline constexpr float kValueKnobW = 48.0f, kValueKnobH = 56.0f;      // GU.5b: a value block's knob
+inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title strip (above the editor's picture)
 }  // namespace metrics
 
 // An expanded device (opened to its atoms in place): the size of what is drawn inside its frame, from the view.
@@ -500,6 +506,9 @@ struct LayoutOptions {
   // AP.9: the panel a device's type supplies (pq/views/panel/block_frame.h typePanel; the view keeps one per device),
   // null for none. Unset: no device is drawn as its type's panel.
   std::function<doc::PanelPtr(const doc::Device&)> typePanel;
+  // VP.6: the editor size (world units) of a plugin device shown as a node editor, nullopt for any other (Node mode
+  // off, not open yet). Unset: no node editors.
+  std::function<std::optional<ui::Vec2>(const doc::Device&)> editorFace;
   // TX.mod-all: the centre (node-local world units) of the control that shows `param` on a device's face or panel, or
   // nullopt when none shows it (the param keeps a pin). Asked only for face and panel blocks' wired params. Unset: every
   // wired param has a pin.

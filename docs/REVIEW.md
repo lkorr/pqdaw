@@ -2793,3 +2793,19 @@ Per display (how it was drawn → what was wrong → what changed):
   a line below the title bar says "Not installed or did not load (<path>): bypassed"; the sound passes through.
 - The + menu's Plugins section inserts a scanned plugin after the selected device (one undo step).
 - Check: is the red title + message line legible on the device background, and is "bypassed" clear enough?
+
+## 2026-11-29 · VP.6 · Plugin editors in a window or projected into the node 👁
+- Add a plugin (Device view + → Plugins). Its title bar has an **ED** button: click → the editor is projected INTO its
+  block in the circuit view; again → its own window (WIN); again → off. Also: right-click the block or the device →
+  Editor → Off / Window / In Node, and "Always in a Window (this plugin)".
+- In the circuit: the block becomes the editor under a title strip (name, pop-out, close, resize grip bottom-right).
+  The wheel over it zooms the canvas until you click into the editor; after a zoom settles a CLAP editor re-renders
+  sharper (up to 2× the display scale); zoomed out it stays smooth (mip-mapped).
+- Click into the editor: knobs, drags (also past the block's edge), right-click menus (they should open where you
+  clicked), typing (Esc gives the keys back to pqdaw; while focused the wheel turns the plugin's controls).
+- Window mode: an owned window above pqdaw, remembered position, closing it turns the editor off.
+- Live check (in the test process, windows off screen): Zebra3, Rift, bloom, kHs Gain, MiniMeters VU draw in the node
+  (GPU path). **Squash and Poly Flanger draw black** in every host placement tried (Q?-VP.6-c: use the window flag).
+  Serum2, LHI st1b and Lucid crashed while LOADING inside the test executable (before any editor code ran) — please try
+  those in the app. Not checked in the real app by me: press-follow with real mouse drags (endless knobs), real
+  plugins' popups, Window mode on screen, the ED button's look next to the preset slot.

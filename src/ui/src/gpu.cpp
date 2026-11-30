@@ -181,13 +181,33 @@ Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options
   VkPhysicalDeviceFeatures2 enabled{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   enabled.pNext = &f13;
   enabled.features.pipelineStatisticsQuery = ctx->pipelineStatistics_ ? VK_TRUE : VK_FALSE;
-  const char* devExts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  std::vector<const char*> devExts;
+  if (options.swapchain) devExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  // VP.6: D3D11 textures shared by NT handle with a keyed mutex (the plugin editors' captured frames), when the device
+  // has both extensions; the adapter's LUID picks the D3D11 adapter that shares memory with this device.
+  if (hasDeviceExtension(ctx->physical_, "VK_KHR_external_memory_win32") &&
+      hasDeviceExtension(ctx->physical_, "VK_KHR_win32_keyed_mutex")) {
+    devExts.push_back("VK_KHR_external_memory_win32");
+    devExts.push_back("VK_KHR_win32_keyed_mutex");
+    ctx->win32Interop_ = true;
+  }
+  {
+    VkPhysicalDeviceIDProperties idp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &idp;
+    vkGetPhysicalDeviceProperties2(ctx->physical_, &p2);
+    if (idp.deviceLUIDValid) {
+      std::memcpy(ctx->luid_, idp.deviceLUID, sizeof ctx->luid_);
+      ctx->luidValid_ = true;
+    }
+    if (!ctx->luidValid_) ctx->win32Interop_ = false;
+  }
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = &enabled;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = options.swapchain ? 1u : 0u;
-  dci.ppEnabledExtensionNames = devExts;
+  dci.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+  dci.ppEnabledExtensionNames = devExts.data();
   if (VkResult r = vkCreateDevice(ctx->physical_, &dci, nullptr, &ctx->device_); r != VK_SUCCESS) return vkError("vkCreateDevice", r);
   ctx->createTimes_.device = lap();
   vkGetDeviceQueue(ctx->device_, ctx->queueFamily_, 0, &ctx->queue_);

@@ -1,4 +1,6 @@
 // The Device view (T4.1; racks T4.8): pq/views/device_chain/device_chain.h.
+#include "pq/document/plugin_devices.h"
+#include "pq/views/plugin_editors.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/note_preview.h"
 
@@ -677,6 +679,8 @@ ui::InfoText FrozenVeil::info() const {
 
 // ---- FrameBase ---------------------------------------------------------------------------------------------------
 
+static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id);  // VP.6 (below)
+
 bool FrameBase::inTitle(ui::Vec2 p) const {
   const ui::IRect r = rect();
   const int32_t th = tree() ? tree()->uiScale().px(kTitleH) : 20;
@@ -711,6 +715,15 @@ void FrameBase::paintOver(ui::PaintContext& ctx) {
       const float x = static_cast<float>(outside >= rect().x + 1 ? outside : r.x + 1), y = static_cast<float>(r.y + 1);
       ctx.dl.addRectFilled({x, y, x + size, y + size}, mk.overridden ? at.ledOverridden : at.led);
     }
+  }
+  if (const ui::IRect eb = editorButtonRect(*this, ctx_, id_); eb.w > 0) {  // VP.6: the editor button ("ED", lit when open)
+    const ui::Theme* th = ctx.res.theme;
+    const doc::PluginEditorMode m = ctx_.store().view().editorMode(id_.value);
+    const bool on = m != doc::PluginEditorMode::Off;
+    paint::box(ctx.dl, eb, ctx.scale.exact(2.0f), on ? th->device.activatorOn : th->surface.sunken, th->device.border);
+    if (ctx.res.uiFonts)
+      paint::text(ctx, ctx.res.uiFonts->small, eb, m == doc::PluginEditorMode::Window ? "WIN" : "ED",
+                  on ? th->text.primary : th->text.secondary, ui::TextAlign::Center);
   }
   if (!selected_) return;
   // The selected device: an outline in the focus colour (Live highlights the selected device).
@@ -755,8 +768,29 @@ ui::Cursor FrameBase::cursorAt(ui::Vec2 p) const {
   return inTitle(p) ? ui::Cursor::Move : ui::Cursor::Inherit;
 }
 
+// VP.6: a plugin device's editor button in its title bar (left of the preset slot): Off → In Node → Window → Off.
+static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id) {
+  panel::BlockFrame* b = f.panel();
+  if (b == nullptr || ctx.pluginEditors() == nullptr) return {};
+  const doc::Device* d = ctx.doc() != nullptr ? doc::findDevice(*ctx.doc(), id).device : nullptr;
+  if (d == nullptr || !doc::isPluginDevice(*d)) return {};
+  const ui::IRect t = b->titleRect(), p = b->presetSlotRect();
+  const float us = f.tree() ? f.tree()->scale() : 1.0f;
+  const int32_t w = static_cast<int32_t>(std::lround(22.0f * us)), h = static_cast<int32_t>(std::lround(14.0f * us));
+  const int32_t right = (p.w > 0 ? p.x : t.right()) - static_cast<int32_t>(std::lround(4.0f * us));
+  if (right - w < t.x + static_cast<int32_t>(std::lround(48.0f * us))) return {};
+  return {right - w, t.y + (t.h - h) / 2, w, h};
+}
+
 bool FrameBase::onPointer(const ui::PointerEvent& e) {
   DeviceChainView& view = impl_.view;
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left)
+    if (const ui::IRect eb = editorButtonRect(*this, ctx_, id_); eb.w > 0 && eb.contains(e.pos)) {
+      if (PluginEditors* pe = ctx_.pluginEditors(); pe != nullptr && pe->hasEditor(id_))
+        pe->setMode(id_, nextEditorMode(ctx_.store().view().editorMode(id_.value)));
+      markDirty();
+      return true;
+    }
   if (e.type == ui::PointerType::Down) {
     if (tree()) tree()->setFocus(&view);
     if (e.button == ui::PointerButton::Right) {
@@ -814,6 +848,8 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
         const doc::TrackId t = loc.track->id;
         items.push_back(ui::MenuItem::item("Flatten to Clip", [c, t] { (void)flattenTrackNoteDevices(*c, t); }));
       }
+      // VP.6: a plugin's editor — off, in its own window, or projected into its block in the circuit.
+      if (loc.device != nullptr && doc::isPluginDevice(*loc.device)) items.push_back(pluginEditorMenu(ctx_, id));
       items.push_back(ui::MenuItem::item(on ? "Deactivate" : "Activate", [v] { v->toggleSelectedActive(); }, "0"));
       items.push_back(ui::MenuItem::sep());
       items.push_back(ui::MenuItem::item("Cut", [v] { v->cutSelected(); }, "Ctrl+X"));

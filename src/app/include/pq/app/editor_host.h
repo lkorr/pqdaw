@@ -1,0 +1,169 @@
+#pragma once
+
+// VP.6: the plugin devices' editors (docs/plans/VP.md "Editors (VP.6)"; ARCHITECTURE "Plugin hosting" → "Editors"). The
+// app's views::PluginEditors: it follows the view state's modes (doc::ViewState::pluginEditors) for the devices whose
+// instances the link's PluginPool holds.
+//
+//   Window   the editor in a top-level window OWNED by the main window (above it, never behind; its own title bar, in the
+//            taskbar with pqdaw), resizable when the editor is; its place is the view state's (x, y), saved with the
+//            project. Closing it sets the mode to Off.
+//   Node     the editor attached to a HIDDEN HOST WINDOW — a layered (alpha 0), click-through, no-activate WS_POPUP tool
+//            window off the virtual desktop (what Windows.Graphics.Capture still captures, GDI and GPU editors alike:
+//            pq/app/editor_capture.h has the measurements) — and captured while its node is on screen (the face's
+//            setShown): no session while off screen, frames only when the editor redraws, a frame copied to the GPU only
+//            when one arrived (picture()). The face draws the frame as one textured quad (mip-mapped).
+//            INPUT: a pointer event in the editor's world units → client px (× the editor's scale) → the deepest child
+//            window there (ChildWindowFromPointEx descent) → WM_MOUSEMOVE / buttons (double-clicks where the class takes
+//            them) / WM_MOUSEWHEEL, with the drag's target kept until the button is released; WM_SETCURSOR, its cursor
+//            reported to the face. PRESS-FOLLOW: during a press the host window is moved so the pressed client point lies
+//            under the physical cursor (still invisible: alpha 0, click-through), so editors that read the cursor
+//            themselves (GetCursorPos, or real mouse input after SetCapture) see consistent positions; it goes back off
+//            screen when the press ends. KEYS (Q?-VP-l): while the node holds the canvas's key focus they are posted to
+//            the child that took the focus (WM_KEYDOWN / WM_KEYUP / WM_CHAR); Esc or a press elsewhere gives them back.
+//            If the editor took the Win32 focus itself, the keys reach it directly; keys it sends to its parent (ours:
+//            not consumed) go back to the app (Config::appKey). POPUPS: a top-level window of this thread shown while an
+//            editor is open (SetWinEventHook EVENT_OBJECT_SHOW) — owned by a host window, or a menu / window placed over
+//            one — is moved to the screen point the node shows its position at.
+//            SHARPNESS: zoomSettled asks the editor to draw at the zoom (CLAP gui.set_scale / VST3 content scale, capped
+//            at 2 × the display scale): more texels, the same world size.
+//   Size     the editor's resize requests resize its window and node (the views lay out again); the node's handle asks
+//            the editor for a size (its constraints win).
+//   Lifetime an editor is closed and its windows destroyed before its instance goes (PluginPool::setBeforeShutdown: the
+//            device deleted, its track deleted, a project closed or opened) and when its mode changes.
+//
+// Main thread only, except Config::wake (any thread).
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "pq/app/editor_capture.h"
+#include "pq/views/plugin_editors.h"
+
+namespace pq::doc {
+class DocumentStore;
+}
+namespace pq::plugins {
+class PluginInstance;
+}
+
+namespace pq::app {
+
+class PluginPool;
+
+class EditorHost final : public views::PluginEditors {
+public:
+  struct Config {
+    void* mainWindow = nullptr;  // HWND: the Window-mode windows' owner, the window keys return to
+    float displayScale = 1.0f;   // the main window's (physical px per logical px)
+    // The main window's device px → screen px (its client origin). Unset: identity.
+    std::function<ui::Vec2(ui::Vec2)> toScreen;
+    // The physical cursor (screen px). Unset: GetCursorPos.
+    std::function<ui::Vec2()> cursor;
+    // Any thread: a frame arrived, a mode to apply, a popup to place: the loop calls pump() soon.
+    std::function<void()> wake;
+    // A key the editor did not consume (it sent it to its parent): the app handles it.
+    std::function<void(const ui::KeyEvent&)> appKey;
+    // The plugin's "always in a window" flag by descriptor key ("<format>:<uid>"): the scan cache's
+    // (plugins::windowEditorFlag / setWindowEditor). Unset: never.
+    std::function<bool(const std::string& key)> windowOnly;
+    std::function<void(const std::string& key, bool on)> setWindowOnly;
+    const uint8_t* adapterLuid = nullptr;  // the renderer's adapter (8 bytes; null: the default adapter)
+    bool pressFollow = true;  // tests: off (no window under the user's cursor)
+    bool printWindow = false; // capture by PrintWindow instead of WGC (the fallback; tests)
+    bool gpuPath = true;      // false: the CPU readback path even with interop (tests, measurements)
+  };
+  EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c);
+  ~EditorHost() override;
+  EditorHost(const EditorHost&) = delete;
+  EditorHost& operator=(const EditorHost&) = delete;
+
+  // Main thread: applies the view state's modes, the editors' resize requests, new frames (listeners), the press end.
+  void pump();
+  // Whether the loop must call pump() on a short timer (a press is being followed, a PrintWindow capture is shown).
+  bool wantsTick() const noexcept;
+
+  // ---- views::PluginEditors ----
+  bool hasEditor(doc::DeviceId d) override;
+  void setMode(doc::DeviceId d, doc::PluginEditorMode m) override;
+  bool windowOnly(doc::DeviceId d) override;
+  void setWindowOnly(doc::DeviceId d, bool on) override;
+  std::optional<ui::Vec2> nodeSize(doc::DeviceId d) override;
+  void setLayoutListener(const void* key, std::function<void()> fn) override;
+  std::optional<Picture> picture(doc::DeviceId d, ui::TexturePool& pool) override;
+  void setShown(doc::DeviceId d, bool shown) override;
+  void setPlacement(doc::DeviceId d, ui::Rect windowPx) override;
+  void setFrameListener(doc::DeviceId d, const void* key, std::function<void()> fn) override;
+  bool framePending(doc::DeviceId d) override;
+  bool pointer(doc::DeviceId d, const Pointer& e) override;
+  ui::Cursor cursor(doc::DeviceId d) override;
+  bool key(doc::DeviceId d, const ui::KeyEvent& e) override;
+  bool text(doc::DeviceId d, std::string_view utf8) override;
+  void focus(doc::DeviceId d, bool focused) override;
+  void zoomSettled(doc::DeviceId d, float pxPerUnit) override;
+  ui::Vec2 resize(doc::DeviceId d, ui::Vec2 world, bool done) override;
+  bool canResize(doc::DeviceId d) override;
+
+  // ---- tests, stats ----
+  void setGpuPath(bool on) noexcept { cfg_.gpuPath = on; }  // measurements: the CPU readback path even with interop
+  void* hostWindow(doc::DeviceId d) const;  // Node: the hidden host; Window: the owned window; null: none
+  bool capturing(doc::DeviceId d) const;    // a capture session runs
+  float editorScale(doc::DeviceId d) const;  // the scale the editor draws at (physical px per world unit)
+  static uint32_t liveWindows() noexcept;    // host / editor windows that exist (every EditorHost)
+  struct Stats {
+    uint64_t framesTaken = 0;     // frames copied for a picture
+    uint64_t gpuFrames = 0;       // ... on the GPU (shared texture)
+    uint64_t cpuBytes = 0;        // ... bytes uploaded on the CPU path
+    uint64_t popupsMoved = 0;
+    double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
+  };
+  const Stats& stats() const noexcept { return stats_; }
+  // The screen position the last moved popup was given.
+  ui::Vec2 lastPopupAt() const noexcept { return lastPopupAt_; }
+
+  struct Entry;
+
+private:
+  plugins::PluginInstance* instanceOf(doc::DeviceId d) const;
+  std::string keyOf(doc::DeviceId d) const;  // the plugin's descriptor key ("" not a plugin device)
+  void open(uint32_t device, Entry& e, doc::PluginEditorMode m);
+  void close(uint32_t device, Entry& e);
+  void applyModes();
+  void notifyLayout();
+  void applyResize(uint32_t device, Entry& e, uint32_t w, uint32_t h, bool fromEditor);
+  void placeHost(Entry& e, bool followCursor);
+  void endPress(Entry& e);
+  void saveWindowPlace(uint32_t device, Entry& e);
+  bool ensureDevice();
+  void startCapture(Entry& e);
+  void stopCapture(Entry& e);
+  void dropTexture(Entry& e);
+  void relocatePopup(void* hwnd);
+  static void __stdcall winEvent(void* hook, unsigned long event, void* hwnd, long idObject, long idChild, unsigned long thread,
+                                 unsigned long time);
+  friend struct HostWindowProc;
+
+  doc::DocumentStore& store_;
+  PluginPool& pool_;
+  Config cfg_;
+  std::map<uint32_t, std::unique_ptr<Entry>> entries_;
+  std::map<const void*, std::function<void()>> layoutListeners_;
+  std::unique_ptr<CaptureDevice> device_;
+  bool deviceFailed_ = false;
+  uint8_t wantLuid_[8] = {};  // the renderer's adapter, from the pool the faces paint with
+  bool haveLuid_ = false;
+  void* winEventHook_ = nullptr;
+  uint64_t storeSub_ = 0;
+  bool modesDirty_ = true;
+  uint32_t lastPressed_ = 0;  // the device of the last press (a menu it opens is its popup)
+  double lastPressAt_ = 0.0;
+  Stats stats_;
+  ui::Vec2 lastPopupAt_{0.0f, 0.0f};
+  uint32_t slotCounter_ = 0;  // host windows' places off the desktop (one row each)
+};
+
+}  // namespace pq::app

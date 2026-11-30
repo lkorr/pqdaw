@@ -2,6 +2,8 @@
 
 #include <vk_mem_alloc.h>
 
+#include "renderer_shared.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -112,6 +114,15 @@ Result<std::unique_ptr<Renderer>> Renderer::create(GpuContext& gpu, VkFormat col
     sci.maxLod = 0.0f;
     if (VkResult e = vkCreateSampler(dev, &sci, nullptr, &r->samplers_[i]); e != VK_SUCCESS) return vkError("vkCreateSampler", e);
   }
+  {  // VP.6: shared textures (a plugin editor at any zoom): linear between mip levels, the whole chain
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.maxLod = VK_LOD_CLAMP_NONE;
+    if (VkResult e = vkCreateSampler(dev, &sci, nullptr, &r->samplers_[2]); e != VK_SUCCESS) return vkError("vkCreateSampler", e);
+  }
+  r->sharedSync_ = std::make_unique<SharedSync>();
 
   // The pipeline cache (T0.7-fix6): creating the pipelines is a shader compile unless the driver finds them in it.
   {
@@ -317,6 +328,12 @@ Status Renderer::createImage(Texture& t, uint32_t w, uint32_t h, bool coverage, 
 }
 
 void Renderer::destroyImage(Texture& t) noexcept {
+  if (t.src) vkDestroyImage(gpu_->device(), t.src, nullptr);  // VP.6: a shared texture's imported image and memory
+  if (t.srcMemory) vkFreeMemory(gpu_->device(), t.srcMemory, nullptr);
+  t.src = VK_NULL_HANDLE;
+  t.srcMemory = VK_NULL_HANDLE;
+  t.shared = false;
+  t.mips = 1;
   if (t.view) vkDestroyImageView(gpu_->device(), t.view, nullptr);
   if (t.image) vmaDestroyImage(gpu_->allocator(), t.image, t.alloc);
   t.view = VK_NULL_HANDLE;
@@ -471,6 +488,7 @@ Status Renderer::destroyTexture(TextureId id) {
   Texture& t = textures_[id];
   // Queued (not yet bound) uploads die with it; ones bound to a submitted frame complete before the image goes.
   std::erase_if(queued_, [id](const Copy& c) { return c.tex == id; });
+  std::erase(sharedWritten_, id);  // VP.6: a write not yet bound to a frame dies with it
   t.state = TexState::Retiring;
   t.retireAfter = slotSerial_;
   --liveTextures_;
@@ -483,6 +501,7 @@ void Renderer::retireSlot(uint32_t slot) noexcept {
   for (uint32_t c : slotChunks_[slot]) releaseChunk(c);
   slotChunks_[slot].clear();
   slotCopies_[slot].clear();
+  slotShared_[slot].clear();
   slotSerial_[slot] = ++serial_;
   // A destroyed texture goes once every slot that had a frame in flight at destroy time has come round again.
   for (size_t i = 0; i < retiring_.size();) {
@@ -608,6 +627,7 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
   bindingCount_[slot] = 0;
   if (Status s = stageAtlas(); !s) return s;
   if (Status s = stageTiles(); !s) return s;
+  bindShared(slot);  // VP.6
   // Bind every queued upload (and the chunks holding its bytes) to this frame. Swaps keep the capacities.
   for (uint32_t c : openChunks_) vmaFlushAllocation(gpu_->allocator(), chunks_[c].alloc, 0, chunks_[c].used);
   slotChunks_[slot].swap(openChunks_);
@@ -700,6 +720,7 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
 // waits.
 void Renderer::recordTransfers(VkCommandBuffer cb, uint32_t slot) noexcept {
   if (slot >= framesInFlight_) return;
+  recordShared(cb, slot);  // VP.6: shared textures written since the last frame (GPU copies, mip chains)
   const std::vector<Copy>& copies = slotCopies_[slot];
   if (copies.empty()) return;
 

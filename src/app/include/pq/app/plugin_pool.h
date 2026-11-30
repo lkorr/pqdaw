@@ -29,6 +29,7 @@
 #include <atomic>
 #include <functional>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -81,6 +82,9 @@ public:
 
   // Main thread. The wake-up every instance's requests call (HostRequests::setWaker), set before sync().
   void setWaker(plugins::HostRequests::Waker w, void* user) noexcept;  // (the live instances' too)
+  // VP.6: called on the main thread right before an instance is shut down (its device removed, a Reset, the pool
+  // destroyed): the editor host closes the device's editor and destroys its windows while the instance still lives.
+  void setBeforeShutdown(std::function<void(doc::DeviceId)> f) { beforeShutdown_ = std::move(f); }
   // Main thread: where saved states are read from (the project's folder; "" none).
   void setProjectDir(std::string dir) { projectDir_ = std::move(dir); }
   // Main thread (VP.4b): where a state the project folder lacks is looked for (a recovered autosave's folder; "" none).
@@ -155,6 +159,7 @@ private:
   mutable std::mutex mu_;                                // slotOf / latencyOf vs sync
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> lookup_;  // device → (slot, latency), what the lowering reads
   std::map<uint32_t, uint32_t> gesture_;                       // device → open editor gestures
+  std::function<void(doc::DeviceId)> beforeShutdown_;          // VP.6
 };
 
 }  // namespace pq::app

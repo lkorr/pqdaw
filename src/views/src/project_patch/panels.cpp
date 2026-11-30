@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <unordered_map>
 
@@ -61,6 +62,13 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
                                                         panel::makeDocPanelTarget(ctx_, id, [c = canvas_]() -> ui::Widget* { return c; }));
     face->setOwner(id);  // its own params are the panel's bare port keys (wires end on their controls)
     return face;
+  }
+  // VP.6: a plugin device in Node mode: its editor's picture ("<prefix><editor w>x<h>:<block w>x<h>").
+  if (std::string_view(f.path).starts_with(kEditorFacePrefix)) {
+    float ew = 0, eh = 0, bw = 0, bh = 0;
+    const std::string rest(std::string_view(f.path).substr(kEditorFacePrefix.size()));
+    if (std::sscanf(rest.c_str(), "%fx%f:%fx%f", &ew, &eh, &bw, &bh) != 4 || ew <= 0.0f || eh <= 0.0f) return nullptr;
+    return makeEditorFace(*this, doc::DeviceId{f.owner}, {ew, eh}, {bw, bh});
   }
   return nullptr;  // GU.11: no other block is drawn as a panel (a native engine: its face; atoms: symbols)
 }

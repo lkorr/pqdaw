@@ -105,7 +105,10 @@ PluginPool::PluginPool(const Config& c) : cfg_(c), slots_(new engine::PluginSlot
 PluginPool::~PluginPool() {
   onMain([this] {  // VP.4b: an offline render's instances are destroyed on the main thread
     for (auto& [id, e] : live_)
-      if (e.plugin) e.plugin->shutdown();
+      if (e.plugin) {
+        if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});  // VP.6: its editor closed first
+        e.plugin->shutdown();
+      }
     for (auto& g : graveyard_) g.reset();
     live_.clear();
   });
@@ -181,6 +184,7 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
 
 void PluginPool::retire(uint32_t device, Entry& e) {
   if (e.plugin) {
+    if (beforeShutdown_) beforeShutdown_(doc::DeviceId{device});  // VP.6: its editor closed, its windows gone
     if (plugins::PluginInstance* inst = e.plugin->instance())
       if (auto st = inst->saveState(); st.ok() && !st->empty()) stateCache_[device] = std::move(*st);
     e.plugin->shutdown();
@@ -239,6 +243,7 @@ void PluginPool::reset() {
 void PluginPool::resetHere() {
   for (auto& [id, e] : live_) {
     if (e.plugin) {
+      if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});
       e.plugin->shutdown();
       graveyard_.push_back(std::move(e.plugin));
     }

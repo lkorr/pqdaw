@@ -181,6 +181,7 @@ namespace pq::views {
 
 class Shell;
 class MeterSource;
+class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
 struct ProbedFile;
 class ArrangementView;
 namespace panel {
@@ -1313,6 +1314,7 @@ private:
   ProjectPatch patch_;
   ProjectScene scene_;
   bool stale_ = true;
+  PluginEditors* editorsListening_ = nullptr;  // VP.6: the editor host this view's layout listener is registered with
   bool fitted_ = false;
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;
