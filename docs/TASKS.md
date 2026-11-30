@@ -1045,7 +1045,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## SW · whole-app bug + optimisation sweep (plan docs/plans/SW.md; user 2026-11-29)
 - [x] **SW.A UI / UX audit** → docs/reviews/SW-A.md *(36 findings: 2 rare crash, 13 bug, 10 perf, 6 ux, 5 polish; views/ui default tiers pass)*
 - [x] **SW.B Engine / JIT / DSP audit** → docs/reviews/SW-B.md *(-Full 94/94; 1 crash, 1 bug, 10 perf, 3 cleanup)*
-- [ ] **SW.1 Plugin hosting fixes (SW-B-01, -02, -10)** (plan SW.1)
+- [x] **SW.1 Plugin hosting fixes (SW-B-01, -02, -10)** (plan SW.1) *(merged 85939ede)*
 - [ ] **SW.2 Engine / DSP hot paths (SW-B-03, -04, -05, -11, -12, -13)** (plan SW.2)
 - [ ] **SW.3 Lowering / JIT recompiles (SW-B-06 … -09, -14, -15)** (plan SW.3)
 - [ ] **SW.4 Input, text fields and undo (SW-A-02 … -27)** (plan SW.4)

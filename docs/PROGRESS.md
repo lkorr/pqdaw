@@ -1831,3 +1831,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 69/69 after rebasing onto c1d2b102; views 1126/1126, document 403/403.
 - Perf / CPU-efficiency check: live input O(n) → O(1) per event (per-block stamped indices); 10 fingers × 3 dimensions at ~1 kHz → 30 queued events per block instead of 900.
 - Notes: goldens new plugin-node-editor, midi-map; re-recorded plugin-panel, browser-plugins, midi-prefs, pianoroll-midi. Q346 (Raw keys depend on the clip mode — M8 documented, not changed). Limits: splitting a MIDI clip through a JI group returns the member as its key's identity; internal instruments play a MIDI copy differently under JI warps / tuning signals (VP.md D1).
+
+## 2026-11-30 · SW.1 · task/SW.1-plugin-fixes (merged 85939ede)
+- Did: SW-B-01 plugin slot lifetime held by images (PluginPool::holdOf token, UnitImage::keepAlive), freed on the main thread once unheld; 30 s graveyard timer removed. SW-B-02 TransportSnapshot songSample + loop → VST3 projectTimeSamples / bar / cycle and CLAP song_pos / loop. SW-B-10 bench advances sampleTime.
+- Verified: pq_tests_playback SW.1*/VP.4*/VP.13a* 23/23; -Affected -Slow 80/83, the 3 load-sensitive (pq_tests_app, idle shell, MT.1b threshold) passed on re-run; ship pq_bench_dsp link OK.
+- Perf / CPU-efficiency check: one int64 add per block; plugin 16 fx 17.49 µs vs direct 16.96 µs (≈33 ns per instance per block).
+- Notes: a retired slot (a few KB) is freed after its index is reused.
