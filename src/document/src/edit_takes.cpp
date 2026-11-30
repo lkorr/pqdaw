@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "edit_common.h"
+#include "pq/document/clip_mode.h"
 
 namespace pq::doc::ops {
 
@@ -250,7 +251,8 @@ std::shared_ptr<const NoteCurveList> withCurves(const std::shared_ptr<const Note
 }
 
 // Overdub (MIDI): the notes (absolute ticks) into the main lane (see commitRecording).
-void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes, const Track& t, Ticks recStart, Ticks recEnd) {
+// VP.13b (H2): a MIDI host clip gets the played notes as keys (clip_mode.h notesForClip; their ids, so their curves, kept).
+Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes, const Track& t, Ticks recStart, Ticks recEnd) {
   std::vector<ClipSlot>& v = ed.clips();
   std::sort(v.begin(), v.end(), [](const ClipSlot& a, const ClipSlot& b) {
     return a.start() != b.start() ? a.start() < b.start() : a.id < b.id;
@@ -280,6 +282,12 @@ void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes,
       n.id = ids.note();
       added.emplace_back(n.id, o.curves);
       all.push_back(n);
+    }
+    if (c.mode == NoteClipMode::Midi) {
+      const std::span<const Note> fresh(all.data() + c.notes.size(), all.size() - c.notes.size());
+      Result<std::vector<Note>> keyed = notesForClip(ed.project(), ed.path(), c, fresh);
+      if (!keyed) return std::move(keyed).error();
+      std::copy(keyed->begin(), keyed->end(), all.begin() + static_cast<std::ptrdiff_t>(c.notes.size()));
     }
     NoteClip next = withNotes(c, seqOf(std::move(all)));
     next.curves = withCurves(c.curves, added);
@@ -317,6 +325,7 @@ void overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes,
     v.push_back(ClipSlot{c.id, std::make_shared<const NoteClip>(std::move(c)), nullptr});
     k = e;
   }
+  return ok();
 }
 
 }  // namespace
@@ -374,7 +383,7 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
           notes.push_back({n, nc});
         }
       }
-      overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd);
+      PQ_DOC_TRY(overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd));
       continue;
     }
     LaneId last;

@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -402,4 +403,149 @@ TEST_CASE("clip mode (VP.1): MIDI import as MIDI clips keeps the keys (an absolu
       CHECK(std::fabs(out.notes[1].cents - want) < 0.3);  // 14 bits at ±48 semitones
     }
   }
+}
+
+TEST_CASE("clip mode (VP.13b, VP review H2): overdub and Capture MIDI into a MIDI clip put keys there (curves kept); "
+          "the take commits") {
+  ModeFix f;
+  const Note ref = f.add(2 * kPpq, PitchId::fromDegree(7));  // where a played degree 7 belongs
+  f.convert(NoteClipMode::Midi);
+  const PitchId key7 = f.byId(ref.id).pitch;
+  REQUIRE(key7.kind() == PitchKind::Key);
+  IdSource& ids = f.store.ids();
+  // Overdub: a played degree 7 (a Keys-input identity) with a recorded bend, inside the MIDI clip.
+  Note played = doctest_fixture::makeNote(ids, kPpq / 2, 7, kPpq / 2);
+  NoteClip pass = *makeClip(ids, 2 * kPpq, kBar, {played});
+  NoteCurves nc;
+  nc.note = played.id;
+  nc.pitch = {Breakpoint{0, 0.0f, 0.0f, {}}, Breakpoint{kPpq / 8, 40.0f, 0.0f, {}}};
+  pass.curves = std::make_shared<const NoteCurveList>(NoteCurveList{nc});
+  ops::RecordingCommit rc;
+  ops::RecordedTrack rt;
+  rt.track = f.bass;
+  rt.overdub = true;
+  rt.passes.push_back(ClipSlot{pass.id, std::make_shared<const NoteClip>(pass), nullptr});
+  rc.tracks.push_back(rt);
+  const auto rec = ops::commitRecording(f.doc(), ids, rc);
+  REQUIRE_MESSAGE(rec.ok(), (rec.ok() ? std::string() : rec.error().message));
+  commit(f.store, rec);
+  const NoteClip& after = f.clip();
+  CHECK(after.mode == NoteClipMode::Midi);
+  REQUIRE(after.notes.size() == 2);
+  const Note& got = BendFix::noteAt(after, 2 * kPpq + kPpq / 2);
+  CHECK(got.pitch == key7);
+  const NoteCurves* gc = findNoteCurves(after, got.id);
+  REQUIRE(gc != nullptr);
+  CHECK(gc->pitch == nc.pitch);
+  // Capture MIDI as a MIDI clip: the played identities become keys.
+  ops::CapturedClip cc;
+  cc.track = f.bass;
+  cc.start = 8 * kBar;
+  cc.length = kBar;
+  cc.mode = NoteClipMode::Midi;
+  Note cn;
+  cn.start = 0;
+  cn.length = kPpq;
+  cn.pitch = PitchId::fromDegree(7);
+  cc.notes = {cn};
+  const auto cap = ops::captureClip(f.doc(), ids, std::span<const ops::CapturedClip>(&cc, 1));
+  REQUIRE_MESSAGE(cap.ok(), (cap.ok() ? std::string() : cap.error().message));
+  commit(f.store, cap);
+  const NoteClip& captured = f.Fixture::clip(f.bass, cap->clips.at(0).clip);
+  CHECK(captured.mode == NoteClipMode::Midi);
+  CHECK(captured.notes.begin()->pitch == key7);
+  // A capture (Hz) over part of the MIDI clip: the MIDI clip is trimmed and stays valid.
+  cc.start = 3 * kBar;
+  cc.mode = NoteClipMode::Hz;
+  const auto over = ops::captureClip(f.doc(), ids, std::span<const ops::CapturedClip>(&cc, 1));
+  REQUIRE_MESSAGE(over.ok(), (over.ok() ? std::string() : over.error().message));
+  commit(f.store, over);
+  CHECK(f.clip().mode == NoteClipMode::Midi);
+  CHECK(f.clip().length == 3 * kBar);
+}
+
+namespace {
+
+// A JI group (anchor + a note-anchored member written as a degree, a warp) and a plain note on the fixture clip.
+struct JiSplitFix : ModeFix {
+  Note a, m, x;
+  JiSplitFix() {
+    a = add(0, PitchId::fromDegree(4, -1), 2 * kPpq);
+    m = add(kPpq, PitchId::fromRatio(Rational(3, 2), pq::tuning::AnchorKind::Note, a.id.value));
+    x = add(3 * kPpq, PitchId::fromCents(386.3137));
+    const JiGroupId g = store.ids().jiGroup();
+    REQUIRE(store.dispatch(SetJiGroups{ref, {JiGroup{g, a.id, 4, {JiWarp{0, kPpq, GlideShape{}, true}}, true}}}).ok());
+    REQUIRE(store.dispatch(SetNotesWritten{ref, {NoteWritten{m.id, PitchId::fromDegree(7, -1)}}}).ok());
+  }
+  // What an Hz clip's JI looks like, by note start: the pitch (an anchored ratio as a reference one plus its anchor's
+  // start), the written identity, whether it anchors a group.
+  struct Row {
+    Ticks start;
+    PitchId pitch;
+    Ticks anchorAt;  // -1: not anchored to a note; -2: to a missing one
+    std::optional<PitchId> written;
+    bool anchorsGroup;
+    bool operator==(const Row&) const = default;
+  };
+  static std::vector<Row> rows(const NoteClip& c) {
+    std::vector<Row> out;
+    for (const Note& n : c.notes) {
+      Row r{n.start, n.pitch, -1, std::nullopt, findJiGroupByAnchor(c, n.id) != nullptr};
+      if (const NoteId an = noteAnchorOf(n.pitch); an.valid()) {
+        const Note* at = c.notes.findById(an);
+        r.pitch = PitchId::fromRatio(n.pitch.ratio());
+        r.anchorAt = at != nullptr ? at->start : -2;
+      }
+      if (const NoteWritten* w = findNoteWritten(c, n.id)) r.written = w->written;
+      out.push_back(r);
+    }
+    return out;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("clip mode (VP.13b, VP review H3): split a MIDI clip, convert back to Hz — groups and written identities as an "
+          "Hz split") {
+  JiSplitFix f;
+  const Ticks at = 2 * kPpq + kPpq / 2;
+  // The Hz split: the reference.
+  const auto hzSplit = ops::splitClips(f.doc(), f.store.ids(), std::vector<ClipRef>{f.ref}, std::vector<Ticks>{at});
+  commit(f.store, hzSplit);
+  const auto wantL = JiSplitFix::rows(f.clipAt(0));
+  const auto wantR = JiSplitFix::rows(f.clipAt(1));
+  REQUIRE(f.clipAt(0).written);
+  REQUIRE(f.store.undo());
+  // Midi → split → Hz, each piece.
+  f.convert(NoteClipMode::Midi);
+  const auto midiSplit = ops::splitClips(f.doc(), f.store.ids(), std::vector<ClipRef>{f.ref}, std::vector<Ticks>{at});
+  commit(f.store, midiSplit);
+  REQUIRE(f.track(f.bass).clips.size() == 2);
+  CHECK(f.clipAt(0).written);  // the member's written identity survives in the MIDI piece
+  const ClipRef right{f.bass, f.track(f.bass).clips.at(1).id};
+  commit(f.store, ops::convertClipMode(f.doc(), f.ref, NoteClipMode::Hz));
+  commit(f.store, ops::convertClipMode(f.doc(), right, NoteClipMode::Hz));
+  CHECK(JiSplitFix::rows(f.clipAt(0)) == wantL);
+  CHECK(JiSplitFix::rows(f.clipAt(1)) == wantR);
+}
+
+TEST_CASE("clip mode (VP.13b, VP review M9): consolidating a looped MIDI clip — each pass's member converts back to its "
+          "own pass's anchor, as an Hz consolidate") {
+  JiSplitFix f;
+  commit(f.store, ops::setClipLoop(f.doc(), f.ref, ClipLoop{true, 0, kBar}));  // 4 passes
+  const auto hz = ops::consolidateClips(f.doc(), f.store.ids(), std::vector<ClipRef>{f.ref});
+  commit(f.store, hz);
+  const auto want = JiSplitFix::rows(f.Fixture::clip(f.bass, hz->clips.at(0).clip));
+  REQUIRE(f.store.undo());
+  f.convert(NoteClipMode::Midi);
+  const auto midi = ops::consolidateClips(f.doc(), f.store.ids(), std::vector<ClipRef>{f.ref});
+  commit(f.store, midi);
+  const ClipRef merged = midi->clips.at(0);
+  CHECK(f.Fixture::clip(f.bass, merged.clip).written->size() == 4);
+  commit(f.store, ops::convertClipMode(f.doc(), merged, NoteClipMode::Hz));
+  const auto got = JiSplitFix::rows(f.Fixture::clip(f.bass, merged.clip));
+  CHECK(got == want);
+  size_t anchored = 0;
+  for (const auto& r : got) anchored += r.anchorAt >= 0 ? 1 : 0;
+  CHECK(anchored == 4);
 }
