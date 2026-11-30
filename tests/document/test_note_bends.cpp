@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <variant>
 #include <vector>
@@ -398,4 +399,45 @@ TEST_CASE("M13: duplicating 2000 curved notes is one curve command (timed agains
   CHECK(f.clip() == *after->tracks.back()->clips.front().clip);  // the same document either way
   MESSAGE("duplicate " << kNotes << " curved notes: one SetNoteCurves " << now << " ms, one SetNoteCurve per note " << was << " ms");
   CHECK(now < was);
+}
+
+// VP.10b: a note's pressure / timbre curves (model.h NoteCurves): kept beside its pitch curve, saved and loaded, in
+// [0, 1]; a record with only them is a record; Clear Bends leaves them.
+TEST_CASE("VP.10b note curves: pressure / timbre are saved and loaded, validated (0 … 1), kept by Clear Bends") {
+  note_fix::BendFix f;
+  const Note a = f.add(0, PitchId::fromDegree(0));
+  const Note b = f.add(kPpq * 2, PitchId::fromDegree(4));
+  NoteCurves ca;
+  ca.note = a.id;
+  ca.pressure = {{0, 0.0f, 0.0f, {}}, {kPpq / 3, 0.875f, 0.0f, {}}, {kPpq, 0.125f, 0.0f, {}}};
+  ca.timbre = {{0, 0.25f, 0.0f, {}}};
+  NoteCurves cb;
+  cb.note = b.id;
+  cb.pitch = {{0, 50.0f, 0.0f, {}}};
+  cb.timbre = {{kPpq / 2, 1.0f, 0.0f, {}}};
+  CHECK_FALSE(ca.empty());
+  REQUIRE(f.store.dispatch(SetNoteCurves{f.ref, {ca, cb}}).ok());
+  REQUIRE(findNoteCurves(f.clip(), a.id) != nullptr);
+  CHECK(*findNoteCurves(f.clip(), a.id) == ca);
+  CHECK(*findNoteCurves(f.clip(), b.id) == cb);
+  f.roundTrips();
+  // Out of range (or not finite) is refused.
+  for (const float bad : {1.5f, -0.25f, std::numeric_limits<float>::quiet_NaN()}) {
+    NoteCurves x = ca;
+    x.pressure[1].value = bad;
+    CHECK_FALSE(f.store.dispatch(SetNoteCurves{f.ref, {x}}).ok());
+    x = ca;
+    x.timbre[0].value = bad;
+    CHECK_FALSE(f.store.dispatch(SetNoteCurves{f.ref, {x}}).ok());
+  }
+  // A bend to b and Clear Bends: the bend goes, a's pressure / timbre stay.
+  NoteCurves bent = ca;
+  bent.bendOut = NoteBend{kPpq / 4, GlideShape{}, b.id};
+  REQUIRE(f.store.dispatch(SetNoteCurves{f.ref, {bent}}).ok());
+  const NoteKey keys[] = {keyOf(a)};
+  auto e = ops::clearNoteBends(f.doc(), f.ref, keys);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(f.store.dispatch(e->command).ok());
+  REQUIRE(findNoteCurves(f.clip(), a.id) != nullptr);
+  CHECK(*findNoteCurves(f.clip(), a.id) == ca);
 }

@@ -27,6 +27,15 @@
 //   voice.velocity, .release, .ratio, .harmonic, .unisonCount, .index, .noteHz (T4.17: the note-on's Hz), .noteDegree, .key (SM.1)
 //                             param rate (8-float pattern, read at frame 0): the values of the lane's latest
 //                             note-on / note-off in this block hold for the whole block
+//   voice.pressure, .timbre   VP.10b, param rate: the note's per-note expression (Pressure / Timbre events: a step or a
+//                             linear ramp, note_events.h) at the END of the block (the block's latest value; a running
+//                             ramp read at frame `frames`). A note starts at 0 / kDefaultTimbre; a free lane reads
+//                             those too. They are not lane ops: an expression event never makes a group re-render its
+//                             audio-rate rows (no per-sample work here at all); the values are a closed form of the
+//                             engine clock (from, to, start time, length per lane), so nothing accumulates. Smoothness:
+//                             the schedule's param ramps (pq/graph/schedule.h "Param ramps", 20 ms linear per lane)
+//                             smooth every read by an audio-rate op, as for any param-rate value. The release holds
+//                             the last value (producers send nothing after a note-off; QUESTIONS Q?-VP.10b-a).
 // A free lane reads hz = referenceHz (cents 0: finite, so `1 / voice.hz` stays finite in idle lanes), gate and
 // trigger false, gain 0. With resetOnNoteOn, a lane that starts at frame k > 0 reads hz 0 (cents kIdleCents)
 // before k: its state is reset to StateInit at the start of that block, and with hz 0 an oscillator does not advance
@@ -185,6 +194,7 @@ struct VoiceBinding {
 struct VoiceStats {
   uint64_t noteOns = 0, noteOffs = 0, pitchEvents = 0;
   uint64_t gainEvents = 0;      // T7.1: Gain events
+  uint64_t expressionEvents = 0; // VP.10b: Pressure / Timbre events
   uint64_t retriggers = 0;      // same-note retriggers
   uint64_t steals = 0;          // voices faded out to make room
   uint64_t deferredStarts = 0;  // notes that waited for a fade (no free lane)
@@ -297,6 +307,18 @@ private:
   // OP.9: a group without ops in the block: its glides / its note-gain ramps as rows (8 lanes per frame).
   void renderGlideRows(uint32_t g, uint32_t frames, float* hz, float* cents) noexcept;
   void renderGainRows(uint32_t g, uint32_t frames, float* gain) noexcept;
+  // VP.10b: per-note expression (see "voice.pressure" above). d: 0 pressure, 1 timbre.
+  float exprAt(uint32_t lane, uint32_t d, int64_t t) const noexcept {
+    const size_t i = static_cast<size_t>(lane) * 2 + d;
+    const int64_t n = t - exprT0_[i];
+    if (n >= static_cast<int64_t>(exprLen_[i])) return exprTo_[i];
+    if (n <= 0) return exprFrom_[i];
+    return exprFrom_[i] + (exprTo_[i] - exprFrom_[i]) * static_cast<float>(static_cast<double>(n) / exprLen_[i]);
+  }
+  void setExpr(uint32_t lane, uint32_t d, float value, int64_t t, uint32_t rampFrames) noexcept;
+  void resetExpr(uint32_t lane, float pressure = 0.0f, float timbre = kDefaultTimbre) noexcept;
+  void copyExpr(uint32_t from, uint32_t to) noexcept;
+  void writeExprParams(uint32_t g, int64_t t) noexcept;  // the group's two param rows at time t
   template <RampShape S>
   void renderShaped(uint32_t lane, uint32_t from, uint32_t to, float* hz, float* cents) noexcept;
   void applyOp(const LaneOp& op, bool writeTrigger = true) noexcept;
@@ -379,6 +401,14 @@ private:
   std::vector<float> onsetHz_;      // T4.17: voice.noteHz, the Hz of the lane's latest note-on
   std::vector<float> onsetDegree_;  // T4.17: voice.noteDegree, its absolute degree (NaN: unknown)
   std::vector<float> onsetKey_;     // SM.1: voice.key, its MIDI key (−1: unknown)
+  // VP.10b: per lane and dimension (lane · 2 + d): the expression value goes linearly from exprFrom_ (at engine time
+  // exprT0_) to exprTo_ over exprLen_ frames and holds there (exprAt). pendExpr_: a deferred note's start values.
+  std::vector<float> exprFrom_, exprTo_, pendExpr_;
+  std::vector<int64_t> exprT0_;
+  std::vector<uint32_t> exprLen_;
+  std::vector<uint8_t> exprDirty_;  // per group: its values changed (an event, a start, a move) since its rows were written
+  std::vector<uint8_t> exprRamp_;   // per group: a ramp was still running at the end of the last block
+  bool exprActive_ = false;         // some group has exprDirty_ or exprRamp_ set
 
   // Per block scratch.
   std::vector<LaneOp> ops_, sortedOps_;

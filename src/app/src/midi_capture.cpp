@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 
+#include "pq/app/recording.h"
 #include "pq/media/tempo_detect.h"
 
 namespace pq::app {
@@ -46,6 +47,38 @@ doc::Note noteOf(const CapturedNote& n, Ticks start, Ticks length) {
   return out;
 }
 
+// VP.10b: note n's curves from the ring's points (Record's rule), `ticksOf` mapping an engine time to a clip tick
+// (`onTick`: the note's own). False: it has none.
+bool curvesOf(const CapturedNote& n, std::span<const engine::CapturedPoint> points, int64_t now, int64_t rampFrames,
+              double sr, Ticks onTick, const std::function<Ticks(int64_t)>& ticksOf, doc::NoteCurves& out) {
+  const tuning::PitchId pitch = doc::playedIdentity(n.id, n.bendCents);
+  const float base = pitch.kind() == tuning::PitchKind::Cents && pitch != n.id ? n.bendCents : 0.0f;
+  NoteMoves mv;
+  mv.start = n.engineTime;
+  mv.end = endOf(n, now);
+  mv.startCents = n.bendCents - base;
+  mv.startPressure = n.pressure;
+  mv.startTimbre = n.timbre;
+  const auto lo = std::lower_bound(points.begin(), points.end(), n.seq,
+                                   [](const engine::CapturedPoint& p, uint64_t s) { return p.note < s; });
+  for (auto it = lo; it != points.end() && it->note == n.seq; ++it) {
+    if (it->kind == engine::CaptureMove::Bend) mv.bend.push_back({it->engineTime, it->value - base});
+    else (it->kind == engine::CaptureMove::Pressure ? mv.pressure : mv.timbre).push_back({it->engineTime, it->value});
+  }
+  if (mv.bend.empty() && mv.pressure.empty() && mv.timbre.empty() && mv.startCents == 0.0f && mv.startPressure == 0.0f &&
+      mv.startTimbre == engine::kDefaultTimbre)
+    return false;
+  movesToCurves(mv, onTick, ticksOf, rampFrames, static_cast<int64_t>(std::llround(kBendCurveSpacingSeconds * sr)), out);
+  return !out.empty();
+}
+
+// The points sorted by note (stable: each note's in time order), for curvesOf's search.
+std::vector<engine::CapturedPoint> byNote(std::span<const engine::CapturedPoint> points) {
+  std::vector<engine::CapturedPoint> v(points.begin(), points.end());
+  std::stable_sort(v.begin(), v.end(), [](const engine::CapturedPoint& a, const engine::CapturedPoint& b) { return a.note < b.note; });
+  return v;
+}
+
 }  // namespace
 
 CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tracks, const CaptureTiming& t) {
@@ -79,6 +112,8 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     }
     // On the song ticks it was played against (Record's law; see the file comment).
     std::vector<doc::Note> notes;
+    std::vector<doc::NoteCurves> curves;  // VP.10b
+    const std::vector<engine::CapturedPoint> pts = byNote(ct.points);
     Ticks lo = std::numeric_limits<Ticks>::max(), hi = 0;
     for (const CapturedNote* n : phrase) {
       int64_t song = n->songSample - t.noteBack;
@@ -89,6 +124,13 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
       const auto s = std::max<Ticks>(0, static_cast<Ticks>(std::llround(tm.samplesToTicks(song, sr))));
       const auto e = std::max<Ticks>(s + 1, static_cast<Ticks>(std::llround(tm.samplesToTicks(endSong, sr))));
       notes.push_back(noteOf(*n, s, e - s));
+      doc::NoteCurves nc;
+      const int64_t shift = song - n->engineTime;  // engine time → song sample for this note
+      if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s,
+                   [&](int64_t te) { return static_cast<Ticks>(std::llround(tm.samplesToTicks(te + shift, sr))); }, nc)) {
+        nc.note = doc::NoteId{static_cast<uint32_t>(notes.size())};
+        curves.push_back(std::move(nc));
+      }
       lo = std::min(lo, s);
       hi = std::max(hi, e);
     }
@@ -98,6 +140,7 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     c.length = std::max(barCeil(sm, hi), c.start + ticksPerBar(sm.signatureAt(c.start))) - c.start;
     for (doc::Note& n : notes) n.start -= c.start;
     c.notes = std::move(notes);
+    c.curves = std::move(curves);
     plan.clips.push_back(std::move(c));
   }
   if (stopped.empty()) return plan;
@@ -134,13 +177,21 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
   const Ticks bar = ticksPerBar(sig), beat = ticksPerBeat(sig);
   Ticks lastOnset = 0;
   std::vector<std::vector<doc::Note>> notes(stopped.size());
-  for (size_t i = 0; i < stopped.size(); ++i)
+  std::vector<std::vector<doc::NoteCurves>> curves(stopped.size());  // VP.10b
+  for (size_t i = 0; i < stopped.size(); ++i) {
+    const std::vector<engine::CapturedPoint> pts = byNote(stopped[i].track->points);
     for (const CapturedNote* n : stopped[i].notes) {
       const Ticks s = ticksAfter(n->engineTime - t0);
       const Ticks e = ticksAfter(endOf(*n, t.now) - t0);
       notes[i].push_back(noteOf(*n, s, e - s));
+      doc::NoteCurves nc;
+      if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s, [&](int64_t te) { return ticksAfter(te - t0); }, nc)) {
+        nc.note = doc::NoteId{static_cast<uint32_t>(notes[i].size())};
+        curves[i].push_back(std::move(nc));
+      }
       lastOnset = std::max(lastOnset, s);
     }
+  }
   const int64_t bars = std::max<int64_t>(1, std::llround(static_cast<double>(lastOnset + beat) / static_cast<double>(bar)));
   for (size_t i = 0; i < stopped.size(); ++i) {
     doc::ops::CapturedClip c;
@@ -149,6 +200,7 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     c.length = bars * bar;
     c.loop = true;
     c.notes = std::move(notes[i]);
+    c.curves = std::move(curves[i]);
     plan.clips.push_back(std::move(c));
   }
   return plan;

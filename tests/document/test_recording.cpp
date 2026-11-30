@@ -970,6 +970,8 @@ TEST_CASE("VP.10 recording: a pass's note curves (recorded bends) go with their 
     NoteCurves nc;
     nc.note = bent.id;
     nc.pitch = {{0, 30.0f, 0.0f, {}}, {kPpq / 8, 75.5f, 0.0f, {}}, {kPpq / 4, -12.0f, 0.0f, {}}};
+    nc.pressure = {{0, 0.25f, 0.0f, {}}, {kPpq / 2, 1.0f, 0.0f, {}}};  // VP.10b: pressure / timbre go with it too
+    nc.timbre = {{kPpq / 4, 0.75f, 0.0f, {}}};
     clip.curves = std::make_shared<const NoteCurveList>(NoteCurveList{nc});
     ops::RecordingCommit c;
     ops::RecordedTrack rt;
@@ -988,6 +990,8 @@ TEST_CASE("VP.10 recording: a pass's note curves (recorded bends) go with their 
         if (n.pitch == bent.pitch) {
           REQUIRE(got != nullptr);
           CHECK(got->pitch == nc.pitch);
+          CHECK(got->pressure == nc.pressure);
+          CHECK(got->timbre == nc.timbre);
           CHECK(n.id != bent.id);
           ++found;
         } else {

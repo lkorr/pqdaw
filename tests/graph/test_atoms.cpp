@@ -51,6 +51,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "voice.noteHz", "voice.noteDegree",
       // SM.1: the note's MIDI key.
       "voice.key",
+      // VP.10b: per-note expression.
+      "voice.pressure", "voice.timbre",
       // T3.17-fix2 (the mixer): smoothed gains.
       "gain", "gain_add",
       // TMM.2 (meta modules): the live frame-table read and the voice-tap sink.

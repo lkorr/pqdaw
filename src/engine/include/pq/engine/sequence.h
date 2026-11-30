@@ -39,8 +39,9 @@
 //   pitchCurve   cents relative to `hz`: the note sounds at hz · 2^(cents / 1200), linear in cents between points
 //   gainCurve    linear gain ≥ 0 (NoteEvent::gain): the voice's note gain; 0 parks the voice (it keeps running but
 //                is invisible to the mix and the patch's reducers until the gain rises again)
-// An empty curve is the constant 0 ¢ / gain 1 and costs nothing. The timeline (timeline.h "Note curves") starts the
-// note at the curve's value at its note-on tick and sends one Pitch / Gain ramp per breakpoint: the voice
+//   pressureCurve, timbreCurve   VP.10b: voice.pressure / voice.timbre, 0 … 1 (Pressure / Timbre events)
+// An empty curve is the constant 0 ¢ / gain 1 / pressure 0 / timbre kDefaultTimbre and costs nothing. The timeline (timeline.h "Note curves") starts the
+// note at the curve's value at its note-on tick and sends one Pitch / Gain / Pressure / Timbre ramp per breakpoint: the voice
 // interpolates per sample, linear in cents / linear in gain over SAMPLES, which equals linear over ticks while the
 // tempo is constant between the two breakpoints (inside a tempo ramp the curve bends with the tempo: put breakpoints
 // closer there). The identity signals (voice.ratio, voice.harmonic, degree) do not follow a curve; a note that follows
@@ -57,7 +58,8 @@
 // curve) is Synced and steps conditionally. `sync` on pitch points is ignored.
 // Storage: curves cost notes without them nothing (SequenceImage::curvesOf).
 // Limits: at most kMaxCurvePoints points per curve after build-time clean-up (points sorted by tick, stably; of
-// several points at one tick the first and the last are kept); values finite, |cents| ≤ kMaxCurveCents, gain ≥ 0.
+// several points at one tick the first and the last are kept); values finite, |cents| ≤ kMaxCurveCents, gain ≥ 0,
+// pressure / timbre in [0, 1].
 
 #include <bit>
 #include <cstdint>
@@ -117,6 +119,7 @@ struct NoteDesc {
   // T7.1 (see "Per-note curves"): content ticks; empty = constant (0 ¢ / gain 1).
   std::vector<CurvePoint> pitchCurve;  // cents relative to hz
   std::vector<CurvePoint> gainCurve;   // linear gain ≥ 0
+  std::vector<CurvePoint> pressureCurve, timbreCurve;  // VP.10b: 0 … 1
 };
 
 struct ClipDesc {
@@ -166,11 +169,12 @@ public:
   static_assert(sizeof(Note) == 80);
 
   // T7.1: where a note's curves are in curves(): one header entry at `begin` (its `tick` holds the curve hash), then
-  // pitchCount pitch points, then gainCount gain points. Both counts 0: no curves (`begin` is meaningless).
+  // pitchCount pitch points, then gainCount gain points, then (VP.10b) pressureCount pressure and timbreCount timbre
+  // points. All counts 0: no curves (`begin` is meaningless).
   struct NoteCurves {
     uint32_t begin = 0;
-    uint16_t pitchCount = 0, gainCount = 0;
-    bool any() const noexcept { return (pitchCount | gainCount) != 0; }
+    uint16_t pitchCount = 0, gainCount = 0, pressureCount = 0, timbreCount = 0;
+    bool any() const noexcept { return (pitchCount | gainCount | pressureCount | timbreCount) != 0; }
   };
 
   // A clip as stored (after trimming overlaps). Arrangement ticks unless noted.
@@ -223,7 +227,15 @@ public:
     const NoteCurves c = curvesOf(n);
     return {curves_.data() + c.begin + 1 + c.pitchCount, c.gainCount};
   }
-  // A hash of both curves relative to the note's start (0 without curves): equal for the same note in two images iff
+  std::span<const CurvePoint> pressureCurve(const Note& n) const noexcept {  // VP.10b
+    const NoteCurves c = curvesOf(n);
+    return {curves_.data() + c.begin + 1 + c.pitchCount + c.gainCount, c.pressureCount};
+  }
+  std::span<const CurvePoint> timbreCurve(const Note& n) const noexcept {  // VP.10b
+    const NoteCurves c = curvesOf(n);
+    return {curves_.data() + c.begin + 1 + c.pitchCount + c.gainCount + c.pressureCount, c.timbreCount};
+  }
+  // A hash of every curve relative to the note's start (0 without curves): equal for the same note in two images iff
   // its curves did not change (up to hash collisions), so a swap keeps the curve cursors of unchanged notes.
   uint64_t curveHash(const NoteCurves& c) const noexcept {
     return c.any() ? static_cast<uint64_t>(curves_[c.begin].tick) : 0u;

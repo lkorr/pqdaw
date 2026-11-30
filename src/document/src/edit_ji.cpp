@@ -814,7 +814,9 @@ EditResult clearNoteBends(const Project& p, ClipRef clip, std::span<const NoteKe
     e.notes.push_back(keyOf(*n));
     const NoteCurves* have = findNoteCurves(*f->clip, n->id);
     if (!have || (!have->bendIn.set() && !have->bendOut.set())) continue;
-    set.curves.push_back(NoteCurves{n->id, have->pitch, {}, {}, have->vibrato});
+    NoteCurves kept = *have;  // the free curve, the vibrato and (VP.10b) pressure / timbre stay
+    kept.bendIn = kept.bendOut = NoteBend{};
+    set.curves.push_back(std::move(kept));
   }
   if (!set.curves.empty()) batchOf(e).commands.push_back(std::move(set));
   return e;

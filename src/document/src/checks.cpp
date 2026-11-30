@@ -242,6 +242,14 @@ Status checkCurve(const std::vector<Breakpoint>& pts, const char* what) {
   return ok();
 }
 
+// VP.10b: a pressure / timbre curve: as checkCurve, values in [0, 1].
+Status checkUnitCurve(const std::vector<Breakpoint>& pts, const char* what) {
+  PQ_DOC_TRY(checkCurve(pts, what));
+  for (const Breakpoint& b : pts)
+    if (!finiteIn(b.value, 0.0, 1.0)) return invalid(std::string(what) + " value out of range (0 to 1)");
+  return ok();
+}
+
 Status checkGlideShape(const GlideShape& s) {
   if (s.kind > GlideShape::Bezier) return invalid("unknown glide shape");
   if (!finiteIn(s.x1, 0.0, 1.0) || !finiteIn(s.x2, 0.0, 1.0) || !finiteIn(s.y1, -1.0, 2.0) || !finiteIn(s.y2, -1.0, 2.0))
@@ -329,6 +337,8 @@ Status checkNoteVibrato(const NoteVibrato& v) {
 Status checkNoteCurveRecord(const NoteCurves& c) {
   if (!c.note.valid()) return invalid("note curve without a note");
   PQ_DOC_TRY(checkCurve(c.pitch, "note curve"));
+  PQ_DOC_TRY(checkUnitCurve(c.pressure, "pressure curve"));  // VP.10b
+  PQ_DOC_TRY(checkUnitCurve(c.timbre, "timbre curve"));
   PQ_DOC_TRY(checkNoteBend(c.bendIn, c.note));
   PQ_DOC_TRY(checkNoteBend(c.bendOut, c.note));
   return checkNoteVibrato(c.vibrato);

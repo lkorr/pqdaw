@@ -1046,3 +1046,108 @@ TEST_CASE("live input (VP.10): on an MPE member channel bend / pressure / CC 74 
   CHECK(w.count(2) == 1);
   CHECK(w.count(4) == 1);
 }
+
+// ---- VP.10b: per-note pressure / timbre ---------------------------------------------------------------------------
+
+TEST_CASE("live input (VP.10b): MPE pressure / CC 74 per member channel, start values, reset at release; poly AT (RtScope)") {
+  Rig r;
+  auto cap = std::make_shared<e::CaptureRing>(64);
+  e::LiveTrackDesc t = track(1, 1u);
+  t.capture = cap;
+  r.in->publish(mpeImage({t}, e::LiveMpe::On));
+  r.in->setRecording(true);
+  const uint32_t ramp = r.in->bendRampFrames();
+  REQUIRE(ramp > 0);
+  // Channel 3's pressure and CC 74 BEFORE its note-on (as MPE controllers send them): the note starts there.
+  r.push(msg(0, 0xD2, 64, 0));
+  r.push(msg(0, 0xB2, 74, 100));
+  r.push(msg(0, 0x91, 69, 100));  // A4 on member channel 2: defaults
+  r.push(msg(0, 0x92, 64, 100));  // E4 on member channel 3
+  auto ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 4);
+  CHECK(ev[1][0].kind == e::NoteEventKind::NoteOn);
+  CHECK(ev[1][1].kind == e::NoteEventKind::NoteOn);
+  const uint32_t a = ev[1][0].noteId, e4 = ev[1][1].noteId;
+  CHECK(ev[1][2].kind == e::NoteEventKind::Pressure);
+  CHECK(ev[1][2].noteId == e4);
+  CHECK(ev[1][2].gain == doctest::Approx(64.0f / 127.0f));
+  CHECK(ev[1][2].rampFrames == 0);  // a start value steps
+  CHECK(ev[1][3].kind == e::NoteEventKind::Timbre);
+  CHECK(ev[1][3].gain == doctest::Approx(100.0f / 127.0f));
+  // Pressure on channel 2 moves A4 only; CC 74 on channel 3 E4 only; both glide like a bend.
+  r.push(msg(0, 0xD1, 127, 0));
+  r.push(msg(0, 0xB2, 74, 10));
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 2);
+  CHECK((ev[1][0].kind == e::NoteEventKind::Pressure && ev[1][0].noteId == a && ev[1][0].gain == 1.0f));
+  CHECK(ev[1][0].rampFrames == ramp);
+  CHECK((ev[1][1].kind == e::NoteEventKind::Timbre && ev[1][1].noteId == e4));
+  CHECK(ev[1][1].gain == doctest::Approx(10.0f / 127.0f));
+  // The master channel's pressure / CC 74 are not per-note (mappings only): nothing.
+  r.push(msg(0, 0xD0, 90, 0));
+  r.push(msg(0, 0xB0, 74, 90));
+  ev = r.block(64, {1});
+  CHECK(ev[1].empty());
+  // Poly aftertouch: that key's note only.
+  r.push(msg(0, 0xA1, 69, 32));
+  r.push(msg(0, 0xA1, 70, 99));  // no such note held on channel 2
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 1);
+  CHECK((ev[1][0].kind == e::NoteEventKind::Pressure && ev[1][0].noteId == a));
+  CHECK(ev[1][0].gain == doctest::Approx(32.0f / 127.0f));
+  // E4 released: channel 3 resets, so a new note there starts at the defaults (no expression events).
+  r.push(msg(0, 0x82, 64, 0));
+  r.push(msg(0, 0x92, 60, 100));
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 2);
+  CHECK(ev[1][0].kind == e::NoteEventKind::NoteOff);
+  CHECK(ev[1][1].kind == e::NoteEventKind::NoteOn);
+  CHECK(r.in->stats().expressions == 3);  // the movements (start values are part of their note-on)
+  // The record tap: On records with the start values, one Pressure / Timbre record per movement.
+  std::vector<e::LiveNoteRecord> recs;
+  e::LiveNoteRecord rec;
+  while (r.in->popRecord(rec)) recs.push_back(rec);
+  REQUIRE(recs.size() == 2 + 2 + 1 + 1 + 1);
+  CHECK(recs[1].kind == e::LiveNoteRecord::Kind::On);
+  CHECK(recs[1].pressure == doctest::Approx(64.0f / 127.0f));
+  CHECK(recs[1].timbre == doctest::Approx(100.0f / 127.0f));
+  CHECK(recs[2].kind == e::LiveNoteRecord::Kind::Pressure);
+  CHECK(recs[2].raw.d1 == 69);
+  CHECK(recs[3].kind == e::LiveNoteRecord::Kind::Timbre);
+  CHECK(recs[3].raw.d1 == 64);
+  CHECK(recs[3].timbre == doctest::Approx(10.0f / 127.0f));
+  // Capture MIDI keeps the start values and every movement as points of their notes.
+  std::vector<e::CapturedNote> notes;
+  cap->read(0, notes);
+  REQUIRE(notes.size() == 3);
+  CHECK(notes[1].pressure == doctest::Approx(64.0f / 127.0f));
+  CHECK(notes[1].timbre == doctest::Approx(100.0f / 127.0f));
+  CHECK(notes[0].timbre == e::kDefaultTimbre);
+  std::vector<e::CapturedPoint> pts;
+  cap->readPoints(0, pts);
+  REQUIRE(pts.size() == 3);
+  CHECK((pts[0].note == notes[0].seq && pts[0].kind == e::CaptureMove::Pressure && pts[0].value == 1.0f));
+  CHECK((pts[1].note == notes[1].seq && pts[1].kind == e::CaptureMove::Timbre));
+  CHECK((pts[2].note == notes[0].seq && pts[2].value == doctest::Approx(32.0f / 127.0f)));
+  pts.clear();
+  cap->readPoints(notes[1].seq, pts);  // from a later note on
+  CHECK(pts.size() == 1);
+}
+
+TEST_CASE("live input (VP.10b): without MPE channel pressure / CC 74 are not per-note; poly aftertouch still is") {
+  Rig r;
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::Off));
+  r.push(msg(0, 0x91, 69, 100));
+  r.push(msg(0, 0x91, 72, 100));
+  auto ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 2);
+  const uint32_t c5 = ev[1][1].noteId;
+  r.push(msg(0, 0xD1, 100, 0));
+  r.push(msg(0, 0xB1, 74, 100));
+  ev = r.block(64, {1});
+  CHECK(ev[1].empty());
+  r.push(msg(0, 0xA1, 72, 50));
+  ev = r.block(64, {1});
+  REQUIRE(ev[1].size() == 1);
+  CHECK((ev[1][0].kind == e::NoteEventKind::Pressure && ev[1][0].noteId == c5));
+}

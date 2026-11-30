@@ -465,6 +465,8 @@ void ProjectLink::finishRecording() {  // UI thread
         float onCents = 0.0f;      // its bend at the note-on, relative to `base`
         float base = 0.0f;         // what the identity already holds (Hz mode: the note-on bend, frozen in)
         std::vector<BendPoint> steps;
+        float onPressure = 0.0f, onTimbre = engine::kDefaultTimbre;  // VP.10b
+        std::vector<BendPoint> pressure, timbre;
       };
       std::vector<std::vector<Played>> played(np);
       struct Held {
@@ -490,10 +492,13 @@ void ProjectLink::finishRecording() {  // UI thread
         const auto [song, k] = songAt(r.passes, n.engineTime - noteBack);
         const auto tick = static_cast<Ticks>(std::llround(tm.samplesToTicks(song - pdc, sr)));
         const auto id = std::make_tuple(n.raw.port, static_cast<uint8_t>(n.raw.status & 15u), n.raw.d1);
-        if (n.kind == engine::LiveNoteRecord::Kind::Bend) {
+        if (n.kind == engine::LiveNoteRecord::Kind::Bend || n.kind == engine::LiveNoteRecord::Kind::Pressure ||
+            n.kind == engine::LiveNoteRecord::Kind::Timbre) {
           if (const auto it = held.find(id); it != held.end() && it->second.pass == k) {
             Played& pl = played[k][it->second.index];
-            pl.steps.push_back({song, n.bendCents - pl.base});
+            if (n.kind == engine::LiveNoteRecord::Kind::Bend) pl.steps.push_back({song, n.bendCents - pl.base});
+            else if (n.kind == engine::LiveNoteRecord::Kind::Pressure) pl.pressure.push_back({song, n.pressure});  // VP.10b
+            else pl.timbre.push_back({song, n.timbre});
           }
           continue;
         }
@@ -520,6 +525,8 @@ void ProjectLink::finishRecording() {  // UI thread
           pl.onTick = tick;
           pl.base = pitch.kind() == tuning::PitchKind::Cents && pitch != n.pitch.id ? n.bendCents : 0.0f;
           pl.onCents = n.bendCents - pl.base;
+          pl.onPressure = n.pressure;  // VP.10b
+          pl.onTimbre = n.timbre;
           played[k].push_back(std::move(pl));
         } else if (auto it = held.find(id); it != held.end()) {
           doc::Note& note = notes[it->second.pass][it->second.index];
@@ -543,24 +550,26 @@ void ProjectLink::finishRecording() {  // UI thread
         auto curves = std::make_shared<doc::NoteCurveList>();
         const auto spacing = static_cast<int64_t>(std::llround(kBendCurveSpacingSeconds * sr));
         const auto ramp = static_cast<int64_t>(engine_->liveInput().bendRampFrames());
+        // VP.10b: and their pressure / timbre (movesToCurves: the same rule, within half a MIDI step).
+        const auto songTick = [&](int64_t s) { return static_cast<Ticks>(std::llround(tm.samplesToTicks(s - pdc, sr))); };
         for (size_t i = 0; i < notes[k].size(); ++i) {
           const Played& pl = played[k][i];
-          if (pl.steps.empty() && pl.onCents == 0.0f) continue;
-          const int64_t end = pl.end >= 0 ? pl.end : r.passes[k].songEnd;
-          // 2 % of the tolerance left for the points' rounding to ticks.
-          const std::vector<BendPoint> pts =
-              bendCurve(pl.on, pl.onCents, pl.steps, end, ramp, spacing, 0.98 * kBendCurveToleranceCents);
-          if (pts.size() == 1 && pts[0].cents == 0.0f) continue;
+          if (pl.steps.empty() && pl.onCents == 0.0f && pl.pressure.empty() && pl.timbre.empty() &&
+              pl.onPressure == 0.0f && pl.onTimbre == engine::kDefaultTimbre)
+            continue;
+          NoteMoves mv;
+          mv.start = pl.on;
+          mv.end = pl.end >= 0 ? pl.end : r.passes[k].songEnd;
+          mv.startCents = pl.onCents;
+          mv.startPressure = pl.onPressure;
+          mv.startTimbre = pl.onTimbre;
+          mv.bend = pl.steps;
+          mv.pressure = pl.pressure;
+          mv.timbre = pl.timbre;
           doc::NoteCurves nc;
+          movesToCurves(mv, pl.onTick, songTick, ramp, spacing, nc);
+          if (nc.empty()) continue;
           nc.note = notes[k][i].id;
-          for (const BendPoint& b : pts) {
-            if (nc.pitch.size() >= doc::kMaxCurvePoints) break;
-            const auto at = static_cast<Ticks>(std::llround(tm.samplesToTicks(b.sample - pdc, sr))) - pl.onTick;
-            doc::Breakpoint bp;
-            bp.tick = std::max<Ticks>(nc.pitch.empty() ? 0 : nc.pitch.back().tick, std::max<Ticks>(0, at));
-            bp.value = std::clamp(b.cents, -doc::kMaxCurveCents, doc::kMaxCurveCents);
-            nc.pitch.push_back(bp);
-          }
           curves->push_back(std::move(nc));
         }
         std::sort(curves->begin(), curves->end(), [](const doc::NoteCurves& a, const doc::NoteCurves& b) { return a.note < b.note; });

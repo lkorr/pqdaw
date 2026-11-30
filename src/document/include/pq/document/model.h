@@ -351,15 +351,20 @@ struct NoteVibrato {
 // A note's own curves (SPEC §3.1). pitch: the FREE curve (drawn curves) — a cents offset added to the note's
 // pitch, ticks from the note's start, sorted by tick, ids unused (invalid); before the first / after the last point
 // the curve holds their value. bendIn / bendOut: the derived glides from / to another note (NoteBend), added to it.
-// vibrato: see NoteVibrato. A note has an entry only while it has a curve, a bend or a vibrato (an empty record is no
-// entry).
+// vibrato: see NoteVibrato. pressure / timbre (VP.10b): the note's voice.pressure / voice.timbre (0 … 1), ticks from
+// the note's start, sorted, ids unused; held outside their points like pitch; empty: pressure 0 / timbre 0.5 (MPE's
+// defaults) throughout. Recorded from MPE / poly-aftertouch input and kept by Capture MIDI; no editor draws them yet.
+// A note has an entry only while it has a curve, a bend or a vibrato (an empty record is no entry).
 struct NoteCurves {
   NoteId note;
   std::vector<Breakpoint> pitch;
   NoteBend bendIn;   // over [0, min(length, the note's length)]: starts on `other`'s pitch, arrives on the note's own
   NoteBend bendOut;  // over the last min(length, the note's length) ticks: leaves the note's own pitch for `other`'s
   NoteVibrato vibrato;
-  bool empty() const noexcept { return pitch.empty() && !bendIn.set() && !bendOut.set() && !vibrato.set(); }
+  std::vector<Breakpoint> pressure, timbre;  // VP.10b
+  bool empty() const noexcept {
+    return pitch.empty() && !bendIn.set() && !bendOut.set() && !vibrato.set() && pressure.empty() && timbre.empty();
+  }
   friend bool operator==(const NoteCurves&, const NoteCurves&) noexcept = default;
 };
 // ---- MIDI clip mode (VP.1; docs/plans/VP.md D1) ---------------------------------------------------------------------

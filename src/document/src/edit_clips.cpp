@@ -119,6 +119,19 @@ EditResult captureClip(const Project& p, IdSource& ids, std::span<const Captured
     if ((*te)->track().kind != TrackKind::Midi) return invalid("MIDI clips live on MIDI tracks");
     std::vector<Note> notes = cc.notes;
     for (Note& n : notes) n.id = ids.note();
+    std::shared_ptr<const NoteCurveList> curves;  // VP.10b
+    if (!cc.curves.empty()) {
+      auto list = std::make_shared<NoteCurveList>();
+      for (const NoteCurves& nc : cc.curves) {
+        if (!nc.note.valid() || nc.note.value > notes.size()) return invalid("a captured curve without its note");
+        if (nc.empty()) continue;
+        list->push_back(nc);
+        list->back().note = notes[nc.note.value - 1].id;
+      }
+      std::sort(list->begin(), list->end(), [](const NoteCurves& a, const NoteCurves& b) { return a.note < b.note; });
+      PQ_DOC_TRY(checkNoteCurves(*list));
+      if (!list->empty()) curves = std::move(list);
+    }
     auto seq = NoteSeq::fromNotes(std::move(notes));
     if (!seq) return std::move(seq).error();
     NoteClip c;
@@ -130,6 +143,7 @@ EditResult captureClip(const Project& p, IdSource& ids, std::span<const Captured
     c.loop = ClipLoop{cc.loop, 0, cc.length};
     c.mode = cc.mode;
     c.notes = std::move(*seq);
+    c.curves = std::move(curves);
     (*te)->clearRange(cc.start, cc.start + cc.length, ids);
     (*te)->add(ClipSlot{c.id, std::make_shared<const NoteClip>(std::move(c)), nullptr});
     e.clips.push_back({cc.track, (*te)->clips().back().id});

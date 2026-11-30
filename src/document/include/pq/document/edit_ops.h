@@ -130,6 +130,8 @@ struct CapturedClip {
   std::vector<Note> notes;
   std::string name;  // MF.2: the clip's name (empty: none)
   NoteClipMode mode = NoteClipMode::Hz;  // VP.1: the clip's mode (its notes must fit it)
+  // VP.10b: the notes' curves (recorded bends, pressure, timbre); `note` = NoteId{index into `notes` + 1}, any order.
+  std::vector<NoteCurves> curves;
 };
 EditResult captureClip(const Project& p, IdSource& ids, std::span<const CapturedClip> clips,
                        std::optional<double> bpm = std::nullopt);

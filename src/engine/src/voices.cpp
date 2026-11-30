@@ -29,14 +29,20 @@ namespace pq::engine {
 namespace {
 
 constexpr uint32_t kAudioSignals = 4;  // hz, cents, gate, trigger
-// velocity, release, ratio, harmonic, unisonCount, index, degree, equave, tuning, noteHz, noteDegree (T4.17), key (SM.1)
-constexpr uint32_t kParamSignals = 12;
+// velocity, release, ratio, harmonic, unisonCount, index, degree, equave, tuning, noteHz, noteDegree (T4.17), key (SM.1),
+// pressure, timbre (VP.10b)
+constexpr uint32_t kParamSignals = 14;
 
 uint32_t roundUp(uint32_t n, uint32_t a) noexcept { return (n + a - 1) / a * a; }
 
 // A note's velocity as voice.velocity / voice.release see it: clamped to [0, 1], NaN → 0 (M1 review L9: a producer's
 // NaN or out-of-range value must not reach every patch that multiplies by it).
 inline float unitVelocity(float v) noexcept {  // RT-safe
+  return v >= 0.0f ? (v <= 1.0f ? v : 1.0f) : 0.0f;
+}
+
+// VP.10b: an expression value as voice.pressure / voice.timbre see it: clamped to [0, 1], NaN → 0.
+inline float unitExpr(float v) noexcept {  // RT-safe
   return v >= 0.0f ? (v <= 1.0f ? v : 1.0f) : 0.0f;
 }
 
@@ -422,6 +428,8 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
     sp[static_cast<uint32_t>(VoiceSignal::NoteHz)] = p + 72;
     sp[static_cast<uint32_t>(VoiceSignal::NoteDegree)] = p + 80;
     sp[static_cast<uint32_t>(VoiceSignal::Key)] = p + 88;
+    sp[static_cast<uint32_t>(VoiceSignal::Pressure)] = p + 96;
+    sp[static_cast<uint32_t>(VoiceSignal::Timbre)] = p + 104;
   }
 
   // Per lane and group state.
@@ -463,6 +471,15 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
   onsetHz_.assign(lanes_, idleHz_);
   onsetDegree_.assign(lanes_, std::numeric_limits<float>::quiet_NaN());
   onsetKey_.assign(lanes_, -1.0f);
+  exprFrom_.assign(2 * static_cast<size_t>(lanes_), 0.0f);
+  for (size_t i = 1; i < exprFrom_.size(); i += 2) exprFrom_[i] = kDefaultTimbre;
+  exprTo_ = exprFrom_;
+  pendExpr_ = exprFrom_;
+  exprT0_.assign(2 * static_cast<size_t>(lanes_), 0);
+  exprLen_.assign(2 * static_cast<size_t>(lanes_), 0);
+  exprDirty_.assign(groups_, 0);
+  exprRamp_.assign(groups_, 0);
+  exprActive_ = false;
   validFrames_.assign(groups_, 0);
   levelFrames_.assign(groups_, 0);
   levelFill_.assign(static_cast<size_t>(groups_) * 16, 0.0f);
@@ -659,6 +676,7 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
       const uint32_t l = match;
       if (releaseTime_[l] == t) floor_[l] = frame + 1;  // gate low at `frame`, rise at frame + 1
       addOp(frame, l, OpKind::Retrigger, e);
+      resetExpr(l);  // VP.10b: a new note
       setStatus(l, LaneStatus::Held);
       noteId_[l] = e.noteId;
       startTime_[l] = t;
@@ -704,12 +722,15 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
       --live_;
     }
     pending_[target] = e;
+    pendExpr_[2 * static_cast<size_t>(target)] = 0.0f;  // VP.10b
+    pendExpr_[2 * static_cast<size_t>(target) + 1] = kDefaultTimbre;
     hasPending_[target] = 1;
     ++live_;
     ++stats_.deferredStarts;
     return;
   }
   addOp(frame, lane, OpKind::Start, e);
+  resetExpr(lane);  // VP.10b
   setStatus(lane, LaneStatus::Held);
   noteId_[lane] = e.noteId;
   noteHz_[lane] = e.hz;
@@ -746,6 +767,7 @@ void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept { 
     const NoteEvent e = pending_[l];
     hasPending_[l] = 0;
     addOp(0, l, OpKind::Start, e);
+    resetExpr(l, pendExpr_[2 * static_cast<size_t>(l)], pendExpr_[2 * static_cast<size_t>(l) + 1]);  // VP.10b
     setStatus(l, LaneStatus::Held);
     noteId_[l] = e.noteId;
     noteHz_[l] = e.hz;
@@ -763,7 +785,7 @@ void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept { 
     const NoteEvent& e = events->events[i];
     const bool all = e.kind == NoteEventKind::AllNotesOff || e.kind == NoteEventKind::AllSoundOff;
     if (e.kind == NoteEventKind::NoteOn || e.kind == NoteEventKind::Pitch || e.kind == NoteEventKind::Gain ||
-        e.kind == NoteEventKind::Sync) {
+        e.kind == NoteEventKind::Sync || e.kind == NoteEventKind::Pressure || e.kind == NoteEventKind::Timbre) {
       if (budget == 0) {
         ++stats_.droppedEvents;
         continue;
@@ -850,6 +872,25 @@ void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept { 
         for (uint32_t l = 0; l < lanes_ && !found; ++l)
           if (hasPending_[l] && pending_[l].noteId == e.noteId) {  // a deferred note starts at the target
             pending_[l].gain = e.gain;
+            found = true;
+          }
+        if (!found) ++stats_.unmatchedEvents;
+        break;
+      }
+      case NoteEventKind::Pressure:  // VP.10b: no lane op (see voices.h "voice.pressure")
+      case NoteEventKind::Timbre: {
+        ++stats_.expressionEvents;
+        const uint32_t d = e.kind == NoteEventKind::Timbre ? 1u : 0u;
+        const float v = unitExpr(e.gain);
+        const uint32_t lane = findNote(e.noteId, true);
+        if (lane != kNoSlot) {
+          setExpr(lane, d, v, clock_ + frame, e.rampFrames);
+          break;
+        }
+        bool found = false;
+        for (uint32_t l = 0; l < lanes_ && !found; ++l)
+          if (hasPending_[l] && pending_[l].noteId == e.noteId) {  // a deferred note starts at the target
+            pendExpr_[2 * static_cast<size_t>(l) + d] = v;
             found = true;
           }
         if (!found) ++stats_.unmatchedEvents;
@@ -1259,6 +1300,56 @@ void VoiceEngine::applyOp(const LaneOp& op, bool writeTrigger) noexcept {  // RT
   }
 }
 
+// VP.10b: per-note expression (voices.h "voice.pressure").
+void VoiceEngine::setExpr(uint32_t lane, uint32_t d, float value, int64_t t, uint32_t rampFrames) noexcept {  // RT-safe
+  const size_t i = static_cast<size_t>(lane) * 2 + d;
+  exprFrom_[i] = rampFrames != 0 ? exprAt(lane, d, t) : value;
+  exprTo_[i] = value;
+  exprT0_[i] = t;
+  exprLen_[i] = rampFrames;
+  exprDirty_[lane >> 3] = 1;
+  exprActive_ = true;
+}
+
+void VoiceEngine::resetExpr(uint32_t lane, float pressure, float timbre) noexcept {  // RT-safe
+  const size_t i = static_cast<size_t>(lane) * 2;
+  const bool same = exprLen_[i] == 0 && exprLen_[i + 1] == 0 && exprTo_[i] == pressure && exprTo_[i + 1] == timbre;
+  exprFrom_[i] = exprTo_[i] = pressure;
+  exprFrom_[i + 1] = exprTo_[i + 1] = timbre;
+  exprLen_[i] = exprLen_[i + 1] = 0;
+  if (same) return;  // already there: no row to write
+  exprDirty_[lane >> 3] = 1;
+  exprActive_ = true;
+}
+
+void VoiceEngine::copyExpr(uint32_t from, uint32_t to) noexcept {  // RT-safe
+  for (uint32_t d = 0; d < 2; ++d) {
+    const size_t a = static_cast<size_t>(from) * 2 + d, b = static_cast<size_t>(to) * 2 + d;
+    exprFrom_[b] = exprFrom_[a];
+    exprTo_[b] = exprTo_[a];
+    exprT0_[b] = exprT0_[a];
+    exprLen_[b] = exprLen_[a];
+  }
+  exprDirty_[to >> 3] = 1;
+  exprActive_ = true;
+}
+
+// The group's voice.pressure / voice.timbre rows at engine time t (the block's end); notes whether a ramp runs on.
+void VoiceEngine::writeExprParams(uint32_t g, int64_t t) noexcept {  // RT-safe
+  float* p = paramSig_.data() + static_cast<size_t>(g) * kParamSignals * 8;
+  bool ramp = false;
+  for (uint32_t l = 0; l < 8; ++l) {
+    const uint32_t lane = g * 8 + l;
+    const size_t i = static_cast<size_t>(lane) * 2;
+    p[96 + l] = exprAt(lane, 0, t);
+    p[104 + l] = exprAt(lane, 1, t);
+    ramp = ramp || t < exprT0_[i] + static_cast<int64_t>(exprLen_[i]) ||
+           t < exprT0_[i + 1] + static_cast<int64_t>(exprLen_[i + 1]);
+  }
+  exprDirty_[g] = 0;
+  exprRamp_[g] = ramp ? 1 : 0;
+}
+
 void VoiceEngine::renderGroup(uint32_t g, uint32_t frames) noexcept {  // RT-safe
   float* a = audioSig_.data() + static_cast<size_t>(g) * kAudioSignals * groupStride_;
   float* gain = gainBuf_.data() + static_cast<size_t>(g) * groupStride_;
@@ -1359,6 +1450,7 @@ void VoiceEngine::renderGroup(uint32_t g, uint32_t frames) noexcept {  // RT-saf
     p[80 + l] = onsetDegree_[l0 + l];
     p[88 + l] = onsetKey_[l0 + l];
   }
+  writeExprParams(g, clock_ + frames);  // VP.10b
   // Constant over time only if nothing changed in this block and nothing keeps changing.
   bool moving = false;
   for (uint32_t l = 0; l < 8; ++l) moving = moving || (rampLeft_[l0 + l] | fadeLeft_[l0 + l] | gainRampLeft_[l0 + l]) != 0;
@@ -1437,6 +1529,9 @@ void VoiceEngine::moveLane(uint32_t a, uint32_t b) noexcept {  // RT-safe
   onsetHz_[b] = onsetHz_[a];
   onsetDegree_[b] = onsetDegree_[a];
   onsetKey_[b] = onsetKey_[a];
+  copyExpr(a, b);  // VP.10b
+  for (uint32_t d = 0; d < 2; ++d) pendExpr_[2 * static_cast<size_t>(b) + d] = pendExpr_[2 * static_cast<size_t>(a) + d];
+  resetExpr(a);
   setStatus(b, status_[a]);
   setStatus(a, LaneStatus::Free);
   hasPending_[a] = 0;
@@ -1532,6 +1627,7 @@ void VoiceEngine::resolveSyncs() noexcept {  // RT-safe
     onsetHz_[lane] = onsetHz_[src];
     onsetDegree_[lane] = onsetDegree_[src];
     onsetKey_[lane] = onsetKey_[src];
+    copyExpr(src, lane);  // VP.10b
     carryDirty_[lane >> 3] = 1;
     ++stats_.syncs;
   }
@@ -1573,6 +1669,7 @@ void VoiceEngine::freeLane(uint32_t lane) noexcept {  // RT-safe
   noteGain_[lane] = 0.0;
   gainRampLeft_[lane] = 0;
   level_[lane] = 0.0f;
+  resetExpr(lane);  // VP.10b
   carryDirty_[lane >> 3] = 1;
   if (lastLane_ == lane) lastLane_ = newestLive();  // M6: voice_last moves to the newest sounding voice
 }
@@ -1748,6 +1845,14 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     }
   }
   groupsRun_ = na;
+  if (exprActive_) {  // VP.10b: groups whose expression moved without a re-render
+    const int64_t t = clock_ + frames;
+    exprActive_ = false;
+    for (uint32_t g = 0; g < groups_; ++g) {
+      if ((exprDirty_[g] | exprRamp_[g]) != 0) writeExprParams(g, t);
+      exprActive_ = exprActive_ || exprRamp_[g] != 0;
+    }
+  }
   VoiceTable& table = b_->table;
   table.numGroups = numGroups;
   table.lastGroup = lastLane_ != kNoVoice ? lastLane_ >> 3 : kNoVoice;

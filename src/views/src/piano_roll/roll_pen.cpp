@@ -575,8 +575,15 @@ bool RollState::setBendShape(int edge, doc::GlideShape::Kind kind) {
 bool RollState::clearBends() {
   if (!clip_ || !clip_->curves) return false;
   doc::SetNoteCurves set{ref_, {}};
-  for (const doc::Note& n : clip_->notes)
-    if (selected(n.id) && doc::findNoteCurves(*clip_, n.id)) set.curves.push_back(doc::NoteCurves{n.id, {}, {}, {}, {}});
+  for (const doc::Note& n : clip_->notes) {
+    if (!selected(n.id)) continue;
+    if (const doc::NoteCurves* have = doc::findNoteCurves(*clip_, n.id)) {  // VP.10b: recorded pressure / timbre stay
+      doc::NoteCurves kept{n.id, {}, {}, {}, {}};
+      kept.pressure = have->pressure;
+      kept.timbre = have->timbre;
+      set.curves.push_back(std::move(kept));
+    }
+  }
   if (set.curves.empty()) return false;
   std::vector<doc::Command> commands;
   commands.push_back(std::move(set));

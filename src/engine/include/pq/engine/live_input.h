@@ -83,9 +83,18 @@
 // index) changed starts again from its mode's default.
 // Control mappings (VP.9) on a member channel: pitch bend, channel pressure and CC 74 are per-note expression there,
 // so they move only mappings that name that channel explicitly (QUESTIONS Q?-VP.10-a); other CCs map as everywhere.
-// Pressure (channel pressure / poly aftertouch) and CC 74 timbre are not per-note voice signals yet (VP.10b).
+// Per-note expression (VP.10b): on a member channel, channel pressure moves voice.pressure and CC 74 voice.timbre of
+// that channel's held notes (v / 127; Pressure / Timbre events gliding over bendRampMs like a bend); poly aftertouch
+// moves voice.pressure of the held notes of its (port, channel, key) on any port, MPE or not. A note struck on a
+// member channel starts at that channel's latest pressure / CC 74 (MPE: controllers send them before the note-on;
+// events right after the NoteOn); elsewhere at 0 / 0.5. A key's release on a member channel resets the channel to
+// 0 / 0.5 (a controller that sends nothing before its next note there starts it from the defaults); the released voice
+// keeps its last values through its release (QUESTIONS Q?-VP.10b-a). Channel pressure / CC 74 on a non-member channel
+// (an MPE master, a port with MPE off) are not per-note: they reach only control mappings, as before.
 // Recording (T6.7): every pitch movement of a held note is a LiveNoteRecord of kind Bend (the note's whole bend in
-// cents: its channel's + its master's); the app turns them into the note's NoteCurves::pitch (app::bendCurve).
+// cents: its channel's + its master's), every expression movement one of kind Pressure / Timbre; the app turns them
+// into the note's NoteCurves::pitch / pressure / timbre (app::bendCurve). Capture MIDI keeps them too: the ring's
+// point list (CaptureRing::point).
 
 #include <array>
 #include <atomic>
@@ -165,6 +174,7 @@ struct LivePitch {
 
 // ---- Capture MIDI (T6.9; see "Capture MIDI" above) ----
 inline constexpr uint32_t kCaptureNotes = 32768;   // per track: 64k events (each note's on and off), …
+inline constexpr uint32_t kCapturePoints = 65536;  // VP.10b: per track, the notes' bend / pressure / timbre movements
 inline constexpr double kCaptureSeconds = 600.0;   // … of which the reader keeps the last 10 minutes
 inline constexpr int64_t kCaptureOpen = std::numeric_limits<int64_t>::max();  // the end of a note still held
 
@@ -177,8 +187,19 @@ struct CapturedNote {
   float velocity = 0.0f;     // 1 … 127
   float release = 0.0f;      // release velocity 0 … 127 (once ended)
   float bendCents = 0.0f;    // the source's pitch bend at the note-on (Hz mode freezes it: InputPitchMap::atNoteOn)
+  float pressure = 0.0f;     // VP.10b: voice.pressure / voice.timbre at the note-on
+  float timbre = kDefaultTimbre;
   tuning::PitchId id;        // the key's identity on the track (LivePitch::id: Keys a Degree, Hz a frozen Cents)
   RawMidi raw;               // the note-on as received (port, channel, key, velocity, stamp)
+};
+// VP.10b: one movement of a captured note: its whole bend (cents, as LiveNoteRecord::bendCents), pressure or timbre
+// (0 … 1) from `engineTime` on (gliding there over the live input's bendRampMs).
+enum class CaptureMove : uint8_t { Bend, Pressure, Timbre };
+struct CapturedPoint {
+  uint64_t note = 0;         // the note's sequence number (CapturedNote::seq)
+  int64_t engineTime = 0;
+  float value = 0.0f;
+  CaptureMove kind = CaptureMove::Bend;
 };
 
 class CaptureRing {
@@ -188,7 +209,9 @@ public:
   CaptureRing& operator=(const CaptureRing&) = delete;
   // Audio thread (the one writer). A note-on; returns its sequence number. RT-safe.
   uint64_t begin(int64_t engineTime, int64_t songSample, float velocity, float bendCents, const tuning::PitchId& id,
-                 const RawMidi& raw) noexcept;
+                 const RawMidi& raw, float pressure = 0.0f, float timbre = kDefaultTimbre) noexcept;
+  // VP.10b, audio thread: note `seq` moved (its bend, pressure or timbre). Overwritten oldest first. RT-safe.
+  void point(uint64_t seq, int64_t engineTime, CaptureMove kind, float value) noexcept;
   // Audio thread: note `seq` ended at `engineTime` (nothing when it was overwritten already). RT-safe.
   void end(uint64_t seq, int64_t engineTime, float release) noexcept;
   // Notes begun so far (any thread).
@@ -197,18 +220,23 @@ public:
   // The reader (one at a time): appends the notes with sequence numbers in [from, written()) that are still in the ring
   // (older ones were overwritten), in order. Not RT code (appends to `out`).
   void read(uint64_t from, std::vector<CapturedNote>& out) const;
+  // VP.10b, the reader: appends the points still in the ring whose note is ≥ `fromNote`, in order (seqlock as read()).
+  void readPoints(uint64_t fromNote, std::vector<CapturedPoint>& out) const;
 
 private:
   struct Slot {
     int64_t engineTime = 0, songSample = -1;
     std::atomic<int64_t> end{kCaptureOpen};  // stored (release) after `release`
     std::atomic<float> release{0.0f};
-    float velocity = 0.0f, bendCents = 0.0f;
+    float velocity = 0.0f, bendCents = 0.0f, pressure = 0.0f, timbre = kDefaultTimbre;
     tuning::PitchId id;
     RawMidi raw;
   };
   std::unique_ptr<Slot[]> slots_;
   uint32_t mask_ = 0;
+  std::unique_ptr<CapturedPoint[]> points_;  // VP.10b: kCapturePoints (a power of two)
+  uint32_t pointMask_ = 0;
+  std::atomic<uint64_t> pointsWritten_{0}, pointsBegun_{0};
   std::atomic<uint64_t> written_{0};
   std::atomic<uint64_t> begun_{0};  // notes whose writing started (written_ + 1 while one is being written)
 };
@@ -319,14 +347,19 @@ private:
 // its own always-on per-track rings: CaptureRing.)
 // VP.10: a Bend record is one pitch movement of a held note (raw: the port, 0xE0 | the note's channel, its key; the slot
 // and pairing as its On's), bendCents its whole bend from then on (it glides there over LiveInputConfig::bendRampMs).
+// VP.10b: a Pressure / Timbre record is one expression movement of a held note (raw as a Bend's, status 0xD0 / 0xB0 |
+// channel), `pressure` / `timbre` its value from then on (gliding there over bendRampMs). An On record carries the
+// note's start values in both.
 struct LiveNoteRecord {
-  enum class Kind : uint8_t { On, Off, Bend };
+  enum class Kind : uint8_t { On, Off, Bend, Pressure, Timbre };
   Kind kind = Kind::On;
   uint32_t slot = 0;
   int64_t engineTime = 0;    // when it plays (engine samples)
   int64_t songSample = -1;   // the transport's song sample then (-1: stopped); block-accurate across a loop wrap
   float velocity = 0.0f;     // 1 … 127 (note-off: release velocity 0 … 127)
   float bendCents = 0.0f;    // the note's pitch bend at the event (its channel's + an MPE master's), in cents
+  float pressure = 0.0f;     // VP.10b: On: the note's start values; Pressure / Timbre: the new value
+  float timbre = kDefaultTimbre;
   LivePitch pitch;           // On: the key's pitch on that track (Hz mode: freeze the bend with InputPitchMap::atNoteOn)
   RawMidi raw;               // the message as received (port, status, key, velocity, stamp)
 };
@@ -339,7 +372,7 @@ struct LiveInputConfig {
   uint32_t maxPending = 4096;  // queued events besides the held notes' note-offs
   uint32_t recordRing = 4096;  // LiveNoteRecords in flight (power of two)
   double staleSeconds = 1.0;   // events older than this when drained: note-offs only
-  double bendRampMs = 2.0;     // a pitch-bend step glides over this (no zipper noise)
+  double bendRampMs = 2.0;     // a pitch-bend (VP.10b: pressure / timbre) step glides over this (no zipper noise)
   uint32_t controlRing = 1024;  // VP.9: ControlFeedback in flight (power of two)
   uint32_t maxControlWrites = 256;  // VP.9: distinct params a block's mappings may write
 };
@@ -347,6 +380,7 @@ struct LiveInputConfig {
 struct LiveInputStats {
   uint64_t messages = 0;      // raw messages drained
   uint64_t noteOns = 0, noteOffs = 0, bends = 0;  // events queued (per target)
+  uint64_t expressions = 0;   // VP.10b: Pressure / Timbre events queued (per target)
   uint64_t droppedOns = 0;    // note-ons not played (held table / pending queue full, stale)
   uint64_t lateEvents = 0;    // events that came after their time (played at frame 0)
   uint64_t overflowReleases = 0;  // held notes released because their port's ring overflowed
@@ -439,6 +473,10 @@ private:
   void releaseHeld(uint32_t i, float releaseVelocity, int64_t time, const RawMidi* m, const Block& b) noexcept;
   void releaseSource(uint32_t source, int64_t time, const Block& b) noexcept;
   void bend(uint32_t source, uint32_t channel, float position, int64_t time, const Block& b) noexcept;
+  // VP.10b: the held notes of (source, channel) — `key` < 128: only that key's (poly aftertouch) — move their
+  // voice.pressure / voice.timbre (`kind` Pressure or Timbre) to `value`.
+  void expression(NoteEventKind kind, uint32_t source, uint32_t channel, uint32_t key, float value, int64_t time,
+                  const Block& b) noexcept;
   // VP.10: MPE (see "MPE" above).
   struct Role {
     int8_t zone;  // 0 lower, 1 upper, -1: not in a zone
@@ -454,9 +492,13 @@ private:
   void dataEntry(uint32_t source, uint32_t channel, uint8_t value, bool fine) noexcept;
   void setZone(uint32_t source, uint32_t zone, uint32_t members) noexcept;
   void resetMpe(uint32_t source, LiveMpe mode, uint32_t serial) noexcept;
+  void resetChannelExpression(uint32_t source, uint32_t channel) noexcept {  // VP.10b
+    chanPressure_[source * kLiveChannels + channel] = 0.0f;
+    chanTimbre_[source * kLiveChannels + channel] = kDefaultTimbre;
+  }
   bool queue(int64_t time, uint32_t slot, const NoteEvent& e, bool off) noexcept;
   void record(LiveNoteRecord::Kind kind, uint32_t slot, int64_t time, float velocity, const LivePitch* pitch,
-              const RawMidi& m, const Block& b) noexcept;
+              const RawMidi& m, const Block& b, float pressure = 0.0f, float timbre = kDefaultTimbre) noexcept;
   void updateClock(const Block& b) noexcept;
   void retuneHeld(const LiveRouteImage& img, const Block& b) noexcept;
   void control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
@@ -491,6 +533,8 @@ private:
   std::vector<Pending> pending_;
   uint32_t numPending_ = 0, numPendingOffs_ = 0;
   std::array<float, kLiveSources * kLiveChannels> bendPos_{};  // the wheel per (source, channel), -1 … 1
+  // VP.10b: a member channel's latest channel pressure / CC 74 (0 … 1): what its next note starts at.
+  std::array<float, kLiveSources * kLiveChannels> chanPressure_{}, chanTimbre_{};
   // VP.10: MPE per port.
   struct MpeState {
     MpeZones zones;

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -356,10 +357,28 @@ struct Result {
   uint64_t violations = 0;
 };
 
+// VP.10b: a track's phrase plus per-note pressure / timbre ramps (every 512 samples, for each of its 3 note ids).
+struct ExprSource {
+  eng::NoteListSource notes;
+  explicit ExprSource(const std::vector<eng::TimedNote>& n) : notes(n) {}
+  static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
+    auto& s = *static_cast<ExprSource*>(self);
+    s.notes.produce(t, frames, out);
+    for (int64_t at = (t + 511) / 512 * 512; at < t + frames; at += 512)
+      for (uint32_t id = 1; id <= 3; ++id) {
+        const auto f = static_cast<uint32_t>(at - t);
+        const float p = 0.5f + 0.5f * std::sin(0.0007f * static_cast<float>(at) + static_cast<float>(id));
+        out.push(eng::noteExpression(eng::NoteEventKind::Pressure, f, id, p, 300));
+        out.push(eng::noteExpression(eng::NoteEventKind::Timbre, f, id, 1.0f - p, id == 2 ? 0u : 200u));
+      }
+  }
+};
+
 struct Rig {
   std::unique_ptr<Project> proj;
   std::unique_ptr<idle_fixture::Project> idleProj;
   std::vector<std::unique_ptr<eng::NoteListSource>> notes;
+  std::vector<std::unique_ptr<ExprSource>> expr;  // VP.10b (Options::expression)
   std::unique_ptr<eng::ProjectCompiler> compiler;
   std::unique_ptr<eng::ProjectProgram> program;
   int64_t time = 0;
@@ -405,6 +424,11 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
   pc.afterUnits = {&afterUnits, r.get()};
   pc.numClipSlots = 4;
   for (uint32_t k = 0; k < (idleTracks > 0 ? idleTracks : o.numTracks); ++k) {
+    if (o.expression && idleTracks == 0) {
+      r->expr.push_back(std::make_unique<ExprSource>(phrase(k, shortNotes)));
+      pc.eventSources.push_back({&ExprSource::produce, r->expr.back().get()});
+      continue;
+    }
     r->notes.push_back(std::make_unique<eng::NoteListSource>(idleTracks > 0 ? idle_fixture::chord(k) : phrase(k, shortNotes)));
     pc.eventSources.push_back(r->notes.back()->source());
   }
@@ -746,6 +770,18 @@ TEST_CASE("MT.1 oracle: track inputs (each thread's own table); voices that end"
     finish(*r);
     return r->res;
   });
+}
+
+TEST_CASE("VP.10b oracle: per-note pressure / timbre (Pressure / Timbre events, param-rate voice signals, their ramps)") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    Options o{6, 2, -1, -1};
+    o.expression = true;
+    auto r = makeRig(o, w);
+    render(*r, 12000);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.violations == 0);
 }
 
 TEST_CASE("MT.1 oracle: the stdlib reverb/delay project falls asleep unit by unit the same way" * doctest::test_suite("slow")) {

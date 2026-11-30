@@ -57,6 +57,10 @@
 // frame, Sync(merging voice ← keeper) and conditional steps to 1/k for every voice of the unison, keyed by the
 // keeper: either all of them move at one frame, on identical lanes, or none does (the merging voice stays parked, the
 // others keep their level: no jump either way).
+// Per-note expression (VP.10b; MPE): a Pressure / Timbre event moves a sounding note's voice.pressure / voice.timbre
+// (0 … 1; the value travels in `gain`) as a step or a linear ramp over rampFrames, like Gain. A note starts at
+// pressure 0 and timbre kDefaultTimbre (MPE's CC 74 default); a producer that knows other initial values sends the
+// events right after the NoteOn at the same frame. Both are param-rate voice signals (voices.h).
 
 #include <cmath>
 #include <cstdint>
@@ -72,6 +76,8 @@ enum class NoteEventKind : uint8_t {
   Pitch,        // noteId, hz = new Hz, rampFrames (0: step at `frame`)
   Gain,         // noteId, gain = new linear gain (≥ 0), rampFrames (0: step at `frame`) (T7.1)
   Sync,         // noteId, sourceNoteId: the note's lane becomes a copy of the source's at the block's end (T7.7)
+  Pressure,     // noteId, gain = new voice.pressure (0 … 1), rampFrames (0: step at `frame`) (VP.10b)
+  Timbre,       // noteId, gain = new voice.timbre (0 … 1), rampFrames (0: step at `frame`) (VP.10b)
   AllNotesOff,  // release every held voice; deferred starts are dropped (transport stop / locate)
   AllSoundOff,  // fast-fade every sounding voice (panic, project close); pending starts are dropped
 };
@@ -130,7 +136,7 @@ struct NoteEvent {
   uint8_t rampShape = 0;          // Pitch: the glide's RampShape (AP.3; 0 = Linear)
   uint8_t rampBend = 0;           // Pitch: the shape's bend, an int8 stored as its byte (AP.3)
   union {
-    uint32_t rampFrames = 0;      // Pitch, Gain: glide / ramp length in samples (0 = step)
+    uint32_t rampFrames = 0;      // Pitch, Gain, Pressure, Timbre: glide / ramp length in samples (0 = step)
     uint32_t sourceNoteId;        // Sync: the note to copy; Gain with kNoteEventIfSynced: the Syncs' source (T7.7)
   };
   float degree = std::numeric_limits<float>::quiet_NaN();  // NoteOn: voice.degree (T2.6; NaN = no Degree identity)
@@ -141,6 +147,7 @@ struct NoteEvent {
   // then see degree 0).
   float noteDegree = std::numeric_limits<float>::quiet_NaN();
   // T7.1: NoteOn: the note's initial gain; Gain: the target gain. Linear, ≥ 0 (negative / NaN read as 0).
+  // VP.10b: Pressure / Timbre: the target value, 0 … 1 (clamped; NaN reads as 0).
   float gain = 1.0f;
   // SM.1: NoteOn: voice.key, the note's MIDI key (doc::midiKeyOf for drawn notes, the raw key for live MIDI; 0 … 127,
   // −1 = unknown). Held from the note-on (a Pitch event, a retune, never moves it).
@@ -194,6 +201,20 @@ inline NoteEvent noteGain(uint32_t frame, uint32_t noteId, float gain, uint32_t 
   return e;
 }
 
+// VP.10b: moves note `noteId`'s voice.pressure / voice.timbre (`kind` Pressure or Timbre) to `value` (0 … 1): a step
+// at `frame`, or a linear ramp over rampFrames.
+inline constexpr float kDefaultTimbre = 0.5f;  // voice.timbre before any Timbre event (MPE: CC 74 at 64)
+inline NoteEvent noteExpression(NoteEventKind kind, uint32_t frame, uint32_t noteId, float value,
+                                uint32_t rampFrames = 0) noexcept {  // RT-safe
+  NoteEvent e;
+  e.frame = frame;
+  e.kind = kind;
+  e.noteId = noteId;
+  e.gain = value;
+  e.rampFrames = rampFrames;
+  return e;
+}
+
 // T7.7: note `noteId` becomes a clone of the sounding note `sourceNoteId` at the end of the block (see "Sync").
 inline NoteEvent noteSync(uint32_t frame, uint32_t noteId, uint32_t sourceNoteId) noexcept {  // RT-safe
   NoteEvent e;
@@ -225,7 +246,7 @@ struct EventList {
 //
 // Overflow (a full buffer) never loses a note-off (M1 review M7: a lost NoteOff is a stuck note), and expression goes
 // before notes (T7.16b, M7 review L16 / old L4: a note that never starts is worse than a missed glide step):
-//   1. an incoming expression event (Pitch, Gain, Sync) is dropped;
+//   1. an incoming expression event (Pitch, Gain, Sync, Pressure, Timbre) is dropped;
 //   2. an incoming NoteOn takes the place of the newest expression event in the buffer, else it is dropped;
 //   3. an incoming off takes the place of the newest expression event, else of the newest NoteOn (its note never
 //      starts);
@@ -233,7 +254,7 @@ struct EventList {
 //      or before its frame already covers it, it is redundant (no NoteOn is in the block, so every held note is
 //      released by it); otherwise the newest event and the incoming one are merged into one AllNotesOff (AllSoundOff
 //      if either is one) at the earlier of their frames: notes may be released early, never left hanging.
-// dropped() counts dropped NoteOn / Pitch / Gain / Sync events; mergedOffs() counts offs absorbed by rule 4.
+// dropped() counts dropped NoteOn / expression events; mergedOffs() counts offs absorbed by rule 4.
 class EventBuffer {
 public:
   EventBuffer() = default;
@@ -286,7 +307,8 @@ private:
     ++list_.count;
   }
   static bool expression(NoteEventKind k) noexcept {
-    return k == NoteEventKind::Pitch || k == NoteEventKind::Gain || k == NoteEventKind::Sync;
+    return k == NoteEventKind::Pitch || k == NoteEventKind::Gain || k == NoteEventKind::Sync ||
+           k == NoteEventKind::Pressure || k == NoteEventKind::Timbre;
   }
   // RT-safe: removes the last expression event (or the last NoteOn): latest frame, latest push.
   bool removeNewest(bool expr) noexcept {

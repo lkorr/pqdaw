@@ -2217,3 +2217,55 @@ TEST_CASE("voices (OP.9): mixed shapes, held lanes and gain ramps in one group â
     }
   }
 }
+
+// VP.10b: voice.pressure / voice.timbre: param rate, the value at the END of each block (steps, ramps in closed form),
+// 0 / 0.5 at a note-on and on a free lane; per note; a deferred note keeps its own; moved voices keep theirs; the
+// patch reads them smoothed (its param ramps): no step in the output. RtScope over every block.
+TEST_CASE("voices (VP.10b): Pressure / Timbre events â†’ voice.pressure / voice.timbre per lane (end of block, ramps)") {
+  const char* kExpr = R"(
+patch Expr {
+  out y : audio voice
+  y = gate_to_real(voice.gate) * voice.pressure
+}
+)";
+  VoiceConfig cfg;
+  Rig r(kExpr, cfg, 2, 64);
+  auto ex = [](int64_t t, eng::NoteEventKind k, uint32_t id, float v, uint32_t ramp = 0) {
+    return Ev{t, eng::noteExpression(k, 0, id, v, ramp)};
+  };
+  using K = eng::NoteEventKind;
+  const float* p = r.ve.signal(0, eng::VoiceSignal::Pressure);
+  const float* tb = r.ve.signal(0, eng::VoiceSignal::Timbre);
+  // Block 0: note 1 (lane 0) with pressure 0.5 at frame 10, note 2 (lane 1) only a timbre step.
+  auto y = r.run(64, 64, {on(0, 1, 110.0f), ex(10, K::Pressure, 1, 0.5f), on(5, 2, 220.0f), ex(20, K::Timbre, 2, 0.9f)});
+  CHECK(p[0] == 0.5f);
+  CHECK(tb[0] == eng::kDefaultTimbre);
+  CHECK(p[1] == 0.0f);
+  CHECK(tb[1] == 0.9f);
+  CHECK(p[2] == 0.0f);  // free lanes
+  CHECK(tb[2] == eng::kDefaultTimbre);
+  // A ramp to 1 over 128 frames from frame 0 of block 1: 0.75 at its end, 1 a block later, then held.
+  y = r.run(64, 64, {ex(64, K::Pressure, 1, 1.0f, 128), ex(64, K::Pressure, 2, 2.0f)});  // (2: clamped to 1)
+  CHECK(p[0] == doctest::Approx(0.75f));
+  CHECK(p[1] == 1.0f);
+  y = r.run(64, 64);
+  CHECK(p[0] == 1.0f);
+  // A ramp that a later event replaces starts the new one where it is.
+  y = r.run(64, 64, {ex(192, K::Pressure, 1, 0.0f, 64), ex(224, K::Pressure, 1, 0.5f, 32)});
+  CHECK(p[0] == doctest::Approx(0.5f));  // 0.5 reached at 256 = this block's end
+  // Released and ended: a freed lane reads the defaults again.
+  y = r.run(64 * 40, 64, {off(256, 1), off(256, 2)});
+  CHECK(r.ve.laneStatus(0) == eng::LaneStatus::Free);
+  CHECK(p[0] == 0.0f);
+  CHECK(tb[1] == eng::kDefaultTimbre);
+  CHECK(r.ve.stats().expressionEvents == 6);
+  CHECK(r.rtViolations == 0);
+  // The patch's param ramp smooths a step: the output never jumps by the step's size.
+  const int64_t t0 = r.time;
+  y = r.run(64 * 30, 64, {on(t0, 3, 110.0f), ex(t0 + 640, K::Pressure, 3, 1.0f)});
+  const std::vector<float>& out = y[r.mixIndex("y")];
+  float jump = 0.0f;
+  for (size_t i = 650; i < out.size(); ++i) jump = std::max(jump, std::fabs(out[i] - out[i - 1]));
+  CHECK(out.back() == doctest::Approx(1.0f));
+  CHECK(jump < 0.01f);  // a 20 ms ramp: ~1 / 960 per sample
+}

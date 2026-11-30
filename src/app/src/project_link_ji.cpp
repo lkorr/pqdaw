@@ -31,8 +31,9 @@ void thin(std::vector<Point>& p, Ticks spacing) {
 }
 
 // A note curve (the automation curve law between breakpoints, ticks from the note's start) as lines within
-// kJiPitchTolerance, in content ticks.
-void flatten(const std::vector<doc::Breakpoint>& pts, Ticks origin, std::vector<Point>& out) {
+// `tolerance` (kJiPitchTolerance cents for pitch), in content ticks.
+void flatten(const std::vector<doc::Breakpoint>& pts, Ticks origin, std::vector<Point>& out,
+             double tolerance = kJiPitchTolerance) {
   out.clear();
   for (size_t i = 0; i < pts.size(); ++i) {
     const doc::Breakpoint& p = pts[i];
@@ -44,7 +45,7 @@ void flatten(const std::vector<doc::Breakpoint>& pts, Ticks origin, std::vector<
     if (q.tick <= p.tick + 1 || std::fabs(k) < kAutomationLinearK || delta == 0.0) continue;
     // |s''| ≤ k² · max(1, e^k) / |e^k − 1|; a chord of n equal steps is within delta · |s''| / (8 n²).
     const double bend = k * k * std::max(1.0, std::exp(k)) / std::fabs(std::expm1(k));
-    const double want = std::ceil(std::sqrt(delta * bend / (8.0 * kJiPitchTolerance)));
+    const double want = std::ceil(std::sqrt(delta * bend / (8.0 * tolerance)));
     const auto n = static_cast<Ticks>(std::clamp(want, 1.0, static_cast<double>(std::min<Ticks>(q.tick - p.tick, 512))));
     for (Ticks s = 1; s < n; ++s) {
       const Ticks t = p.tick + (q.tick - p.tick) * s / n;
@@ -112,12 +113,12 @@ Ticks ClipCurveLowering::ticksOf(double seconds, Ticks contentTick) const noexce
   return std::max<Ticks>(1, std::llround(seconds * bpmAt(contentTick) / 60.0 * static_cast<double>(kPpq)));
 }
 
-void ClipCurveLowering::emit(const std::vector<Point>& pts, std::vector<engine::CurvePoint>& out) const {
+void ClipCurveLowering::emit(const std::vector<Point>& pts, std::vector<engine::CurvePoint>& out, double lo, double hi,
+                             double rest) const {
   out.clear();
   bool any = false;
-  for (const Point& p : pts) any |= std::fabs(p.value) > 1e-9;
-  if (!any) return;  // the note's own pitch throughout
-  const double lim = static_cast<double>(engine::kMaxCurveCents);
+  for (const Point& p : pts) any |= std::fabs(p.value - rest) > 1e-9;
+  if (!any) return;  // the note's own pitch (VP.10b: the default pressure / timbre) throughout
   const Ticks cut = kPpq / 4;
   out.reserve(pts.size());
   for (size_t i = 0; i < pts.size(); ++i) {
@@ -128,10 +129,10 @@ void ClipCurveLowering::emit(const std::vector<Point>& pts, std::vector<engine::
       for (Ticks s = 1; s < n; ++s) {
         const Ticks t = a.tick + (b.tick - a.tick) * s / n;
         const double v = a.value + (b.value - a.value) * static_cast<double>(t - a.tick) / static_cast<double>(b.tick - a.tick);
-        out.push_back({t, static_cast<float>(std::clamp(v, -lim, lim))});
+        out.push_back({t, static_cast<float>(std::clamp(v, lo, hi))});
       }
     }
-    out.push_back({pts[i].tick, static_cast<float>(std::clamp(pts[i].value, -lim, lim))});
+    out.push_back({pts[i].tick, static_cast<float>(std::clamp(pts[i].value, lo, hi))});
   }
 }
 
@@ -141,6 +142,16 @@ void ClipCurveLowering::note(const doc::Note& n, engine::NoteDesc& nd) {
     if (it != harmonics_.end() && it->first == n.id) nd.harmonic = static_cast<float>(it->second);
   }
   const doc::NoteCurves* own = doc::findNoteCurves(clip_, n.id);
+  if (own != nullptr) {  // VP.10b: pressure / timbre as stored (thinned like pitch)
+    const std::pair<const std::vector<doc::Breakpoint>*, std::vector<engine::CurvePoint>*> expr[] = {
+        {&own->pressure, &nd.pressureCurve}, {&own->timbre, &nd.timbreCurve}};
+    for (const auto& [src, dst] : expr) {
+      if (src->empty()) continue;
+      flatten(*src, n.start, a_, kExpressionTolerance);
+      thin(a_, ticksOf(kJiMinSpacingSeconds, n.start));
+      emit(a_, *dst, 0.0, 1.0, src == &own->timbre ? engine::kDefaultTimbre : 0.0);
+    }
+  }
   const bool bends = own != nullptr && (own->bendIn.set() || own->bendOut.set() || own->vibrato.set());  // T7.14
   if (own == nullptr && pitches_.warped.empty()) return;
   // The stored free curve as it is, unless a bend or a warp moves the note (then the one evaluation, flattened: an
@@ -159,7 +170,8 @@ void ClipCurveLowering::note(const doc::Note& n, engine::NoteDesc& nd) {
   if (points == nullptr || points->empty()) return;
   flatten(*points, n.start, a_);
   thin(a_, ticksOf(kJiMinSpacingSeconds, n.start));
-  emit(a_, nd.pitchCurve);
+  const double lim = static_cast<double>(engine::kMaxCurveCents);
+  emit(a_, nd.pitchCurve, -lim, lim, 0.0);
 }
 
 engine::ClipDesc lowerClipDesc(const doc::Project& p, const doc::NoteClip& c, const doc::ClipPitches& cp,
