@@ -3850,7 +3850,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   - L7: a slot processes a block at most once; any later call for the same block (`sampleTime`) that is not the same
     unit's crossfade twin passes through (the old unit fades out with the dry input / silence for a moved device).
 
-## Q?-VP.13b-a · 2026-11-30 · VP.13b · Raw pitch out of an Hz clip vs its MIDI copy (VP review M8)
+## Q346 · 2026-11-30 · VP.13b · Raw pitch out of an Hz clip vs its MIDI copy (VP review M8)
 - Context: Raw (and `voice.key`) sends an Hz clip's `midiKeyOf` (60 + absolute degree, the .kbm key, nearest 12-TET
   for Ratio / Cents) but a MIDI copy's key is the one Hz → Midi picked (the key of the track's input map nearest the
   pitch). They agree for Degree notes on the consecutive / .kbm maps; a TwelveTetNearest map or a Cents / Ratio note can
