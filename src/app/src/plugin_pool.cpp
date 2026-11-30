@@ -11,6 +11,11 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
 
+// VP.5: the document's pitch-out setting values are the translator's modes.
+static_assert(int(pq::doc::PluginPitchOut::Mpe) == int(pq::plugins::PitchOutMode::Mpe) &&
+              int(pq::doc::PluginPitchOut::Tuning) == int(pq::plugins::PitchOutMode::Tuning) &&
+              int(pq::doc::PluginPitchOut::Raw) == int(pq::plugins::PitchOutMode::Raw));
+
 namespace pq::app {
 
 namespace fs = std::filesystem;
@@ -43,6 +48,7 @@ doc::PluginRef pluginRefOf(const plugins::PluginDescriptor& d) {
   r.noteIn = d.noteIn;
   r.latency = d.latency;
   r.tail = d.tail;
+  r.noteTuning = d.noteExpressionTuning;
   for (const plugins::ParamInfo& p : d.params) {
     doc::PluginParamRef q;
     q.id = p.id;
@@ -70,6 +76,7 @@ plugins::PluginDescriptor descriptorOf(const doc::PluginRef& r) {
   d.noteIn = r.noteIn;
   d.latency = r.latency;
   d.tail = r.tail;
+  d.noteExpressionTuning = r.noteTuning;
   for (const doc::PluginParamRef& p : r.params) {
     plugins::ParamInfo q;
     q.id = p.id;
@@ -214,6 +221,9 @@ bool PluginPool::syncHere(const doc::Project& p) {
     live_.emplace(id, std::move(e));
     changed = true;
   }
+  for (const auto& [id, d] : want)  // VP.5: the document's pitch out (the next block plays it)
+    if (auto it = live_.find(id); it != live_.end() && it->second.plugin)
+      it->second.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(*d)));
   std::lock_guard lock(mu_);
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> next;
   for (const auto& [id, e] : live_) next[id] = {e.slot, e.plugin->latency()};

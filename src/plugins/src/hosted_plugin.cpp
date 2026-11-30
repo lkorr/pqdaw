@@ -9,12 +9,6 @@
 
 namespace pq::plugins {
 
-int16_t nearestKey(float hz) noexcept {  // RT-safe
-  if (!(hz > 0.0f)) return 0;
-  const double k = std::round(69.0 + 12.0 * std::log2(double(hz) / 440.0));
-  return static_cast<int16_t>(std::clamp(k, 0.0, 127.0));
-}
-
 Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescriptor& d, double sampleRate,
                                                            uint32_t maxBlockFrames, bool offline,
                                                            const std::function<void(PluginInstance&)>& prepare) {
@@ -27,6 +21,7 @@ Result<std::unique_ptr<HostedPlugin>> HostedPlugin::create(const PluginDescripto
   if (Status s = h->inst_->activate(sampleRate, maxBlockFrames, offline); !s.ok()) return s.error();
   h->slot_ = std::make_unique<engine::PluginSlot>(maxBlockFrames, &HostedPlugin::processFn, h.get(),
                                                   d.category == PluginCategory::Effect);
+  h->pitchMode_.store(d.noteExpressionTuning ? PitchOutMode::Tuning : PitchOutMode::Mpe, std::memory_order_relaxed);
   h->refreshLatencyAndTail();
   return h;
 }
@@ -56,7 +51,7 @@ Status HostedPlugin::restart(double sampleRate, uint32_t maxBlockFrames, bool of
   inst_->deactivate();
   Status s = inst_->activate(sampleRate, maxBlockFrames, offline);
   // The audio thread's note table and idle state describe the old activation.
-  numHeld_ = 0;
+  pitch_.reset();
   quietFrames_ = 0;
   sleeping_ = false;
   refreshLatencyAndTail();
@@ -85,68 +80,13 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     e.paramId = c.params[k].id;
     e.value = c.params[k].value;
   }
-  // Notes (VP.4: plain on / off, the nearest 12-TET key; VP.5 adds the pitch-out modes).
-  const engine::EventList* list = c.ctx != nullptr ? c.ctx->events : nullptr;
-  if (list != nullptr && desc_.noteIn > 0) {
-    for (uint32_t i = 0; i < list->count && n < kMaxEventsPerBlock; ++i) {
-      const engine::NoteEvent& ne = list->events[i];
-      const uint32_t at = std::min(ne.frame, c.frames > 0 ? c.frames - 1 : 0u);
-      switch (ne.kind) {
-        case engine::NoteEventKind::NoteOn: {
-          const int16_t key = nearestKey(ne.hz);
-          if (numHeld_ == kHeld) {  // forget the oldest
-            std::memmove(held_, held_ + 1, sizeof(Held) * (kHeld - 1));
-            --numHeld_;
-          }
-          held_[numHeld_++] = Held{ne.noteId, key};
-          PluginEvent& e = events_[n++];
-          e = PluginEvent{};
-          e.offset = at;
-          e.kind = PluginEvent::Kind::NoteOn;
-          e.key = key;
-          e.noteId = static_cast<int32_t>(ne.noteId & 0x7FFFFFFFu);
-          e.value = std::clamp(double(ne.velocity), 0.0, 1.0);
-          break;
-        }
-        case engine::NoteEventKind::NoteOff: {
-          for (uint32_t h = 0; h < numHeld_; ++h) {
-            if (held_[h].id != ne.noteId) continue;
-            PluginEvent& e = events_[n++];
-            e = PluginEvent{};
-            e.offset = at;
-            e.kind = PluginEvent::Kind::NoteOff;
-            e.key = held_[h].key;
-            e.noteId = static_cast<int32_t>(ne.noteId & 0x7FFFFFFFu);
-            e.value = std::clamp(double(ne.velocity), 0.0, 1.0);
-            held_[h] = held_[--numHeld_];
-            break;
-          }
-          break;
-        }
-        case engine::NoteEventKind::AllNotesOff:
-        case engine::NoteEventKind::AllSoundOff: {
-          for (uint32_t h = 0; h < numHeld_ && n < kMaxEventsPerBlock; ++h) {
-            PluginEvent& e = events_[n++];
-            e = PluginEvent{};
-            e.offset = at;
-            e.kind = PluginEvent::Kind::NoteOff;
-            e.key = held_[h].key;
-            e.noteId = static_cast<int32_t>(held_[h].id & 0x7FFFFFFFu);
-          }
-          numHeld_ = 0;
-          break;
-        }
-        case engine::NoteEventKind::Pitch:
-        case engine::NoteEventKind::Gain:
-        case engine::NoteEventKind::Sync:
-        case engine::NoteEventKind::Pressure:  // VP.10b: per-note expression goes out with VP.5 (pitch out)
-        case engine::NoteEventKind::Timbre: break;  // VP.5 (pitch out)
-      }
-    }
-  }
+  // Notes (VP.5): the pitch-out translator (pitch_out.h).
+  if (desc_.noteIn > 0)
+    n = pitch_.run(pitchMode_.load(std::memory_order_relaxed), c.ctx != nullptr ? c.ctx->events : nullptr, c.frames,
+                   events_, n, kMaxEventsPerBlock);
   // Idle by tail (header comment).
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
-  const bool quietIn = c.inSilent && n == 0 && numHeld_ == 0 && tail != kInfiniteTail && !inst_->hasPendingParams();
+  const bool quietIn = c.inSilent && n == 0 && pitch_.held() == 0 && tail != kInfiniteTail && !inst_->hasPendingParams();
   if (!quietIn) {
     quietFrames_ = 0;
     sleeping_ = false;

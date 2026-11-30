@@ -588,8 +588,11 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
     const PluginRef& r = *dev.plugin;
     if (dev.patch != pluginDevicePatch(r.format, r.uid)) return invalid("a plugin device's patch names its plugin");
     if (r.format != "vst3" && r.format != "clap") return invalid("a plugin is a VST3 or a CLAP");
-    if (!dev.settings.empty() || dev.meta || !dev.curves.empty())
-      return invalid("a plugin device has no settings, meta modules or knob curves");
+    if (dev.meta || !dev.curves.empty()) return invalid("a plugin device has no meta modules or knob curves");
+    for (const DeviceValue& v : dev.settings) {  // VP.5: its one setting, an instrument's pitch out
+      if (v.name != kPluginPitchOutSetting) return invalid("a plugin device's one setting is its pitch out");
+      if (Status st = checkPluginPitchOut(dev, v.value); !st.ok()) return invalid(st.error().message);
+    }
     if (dev.kind == DeviceKind::Instrument && r.noteIn == 0) return invalid("an instrument plugin takes notes");
     for (const DeviceValue& v : dev.params) {
       const auto id = pluginParamId(v.name);

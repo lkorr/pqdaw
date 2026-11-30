@@ -4,6 +4,9 @@
 //   plugin/direct 16 fx the same instances' PluginInstance::process with the same buffers and one param event (the
 //                       plugin's own cost and VP.3's format layer)
 // The op's overhead per instance per block is (slot − direct) / 16. ns per block (all 16).
+// VP.5: pitchout/* — the pitch-out translator (pq/plugins/pitch_out.h) alone, 256-frame blocks: 64 held static notes
+// (no event in the block: what a held chord costs), and 16 moving notes (each a Pitch glide every block: 8 points per
+// note per block), in Tuning and MPE (MPE holds 15 of the 64: the rest were stolen at their note-ons).
 #include <cmath>
 #include <memory>
 #include <string>
@@ -12,6 +15,7 @@
 #include "pq/engine/image_host.h"
 #include "pq/engine/plugin_slot.h"
 #include "pq/plugins/hosted_plugin.h"
+#include "pq/plugins/pitch_out.h"
 #include "pq/plugins/scanner.h"
 #include "pq_bench.h"
 
@@ -96,5 +100,43 @@ void addPluginBenches(pq::bench::Runner& runner) {
       }
       pq::bench::doNotOptimize(out[3]);
     }, 1, "ns/block", "direct 16 fx");
+  });
+
+  runner.add("pitchout", [](pq::bench::Context& ctx) {
+    namespace eng = pq::engine;
+    using pq::plugins::PitchOutMode;
+    std::vector<pq::plugins::PluginEvent> out(pq::plugins::kMaxEventsPerBlock);
+    for (const PitchOutMode m : {PitchOutMode::Tuning, PitchOutMode::Mpe}) {
+      const char* name = m == PitchOutMode::Tuning ? "Tuning" : "MPE";
+      {  // 64 held static notes
+        auto po = std::make_unique<pq::plugins::PitchOut>();
+        std::vector<eng::NoteEvent> ons;
+        for (uint32_t i = 0; i < 64; ++i) ons.push_back(eng::noteOn(i, i + 1, 100.0f * std::exp2(float(i) / 31.0f), 0.8f));
+        const eng::EventList on{ons.data(), uint32_t(ons.size())};
+        (void)po->run(m, &on, kFrames, out.data(), 0, uint32_t(out.size()));
+        uint32_t n = 0;
+        ctx.measure([&] {
+          n += po->run(m, nullptr, kFrames, out.data(), 0, uint32_t(out.size()));
+          pq::bench::doNotOptimize(n);
+        }, 1, "ns/block", std::string(name) + " 64 static");
+      }
+      {  // 16 moving notes: a new glide for each every block
+        auto po = std::make_unique<pq::plugins::PitchOut>();
+        std::vector<eng::NoteEvent> ons;
+        for (uint32_t i = 0; i < 16; ++i) ons.push_back(eng::noteOn(0, i + 1, 200.0f * std::exp2(float(i) / 31.0f), 0.8f));
+        const eng::EventList on{ons.data(), uint32_t(ons.size())};
+        (void)po->run(m, &on, kFrames, out.data(), 0, uint32_t(out.size()));
+        std::vector<eng::NoteEvent> glides(16);
+        const eng::EventList gl{glides.data(), 16};
+        uint32_t n = 0, k = 0;
+        ctx.measure([&] {
+          const float c = (k++ & 1) ? 30.0f : -30.0f;
+          for (uint32_t i = 0; i < 16; ++i)
+            glides[i] = eng::notePitch(0, i + 1, 200.0f * std::exp2(float(i) / 31.0f + c / 1200.0f), kFrames);
+          n += po->run(m, &gl, kFrames, out.data(), 0, uint32_t(out.size()));
+          pq::bench::doNotOptimize(n);
+        }, 1, "ns/block", std::string(name) + " 16 moving");
+      }
+    }
   });
 }

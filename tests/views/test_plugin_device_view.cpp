@@ -14,7 +14,9 @@
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/devices/device_model.h"
 #include "pq/views/panel/block_frame.h"
+#include "pq/views/panel/group_panel_face.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
 
@@ -125,4 +127,41 @@ TEST_CASE("VP.4b Device view: the + menu's Plugins inserts a plugin; a missing o
   CHECK(f->error() == u.problem);
   CHECK(f->errorRect().h > 0);
   CHECK(f->errorRect().y >= f->titleRect().bottom());
+}
+
+// VP.5: an instrument plugin's panel has a "Pitch out" menu bound to the device's pitchOut setting (MPE / Tuning / Raw;
+// the default shown while unset: MPE for a plugin without a tuning expression); choosing an item sets the setting.
+TEST_CASE("VP.5 Device view: an instrument plugin's panel carries its pitch-out menu") {
+  Ui ui;
+  doc::PluginRef synth = fxRef();
+  synth.name = "Keys Synth";
+  synth.uid = "7051D41A5E3C4B109A7F2C1100000003";
+  synth.mainIn = 0;
+  synth.noteIn = 1;
+  doc::DocumentStore& st = ui.ctx.store();
+  auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), ui.keys, synth, true, doc::kAppend);
+  REQUIRE(e.ok());
+  REQUIRE(st.dispatch(e->command).ok());
+  const doc::DeviceId id = e->devices.at(0);
+  const doc::Device* d = doc::findDevice(*ui.ctx.doc(), id).device;
+  REQUIRE(d != nullptr);
+  const graph::Patch* patch = library().patchOf(*d);
+  REQUIRE(patch != nullptr);
+  const doc::Panel p = panel::leafPanel(devices::signatureOf(*patch), *d);
+  const doc::PanelElement* menu = nullptr;
+  for (const doc::PanelElement& el : p.elements)
+    if (el.kind == "menu" && !el.bindings.empty() && el.bindings[0].name == doc::kPluginPitchOutSetting) menu = &el;
+  REQUIRE(menu != nullptr);
+  const doc::Binding b = menu->bindings[0];
+  CHECK(b.kind == doc::BindingKind::Setting);
+  auto target = panel::makeDocPanelTarget(ui.ctx, id, [] { return nullptr; });
+  const panel::BoundInfo& info = target->info(b);
+  REQUIRE(info.choices == std::vector<std::string>{"MPE", "Tuning", "Raw"});
+  CHECK(target->format(b, target->position(b)) == "MPE");
+  target->setOnce(b, 1.0, "Panel Menu");  // the last item: Raw
+  d = doc::findDevice(*ui.ctx.doc(), id).device;
+  CHECK(doc::pluginPitchOut(*d) == doc::PluginPitchOut::Raw);
+  CHECK(target->format(b, target->position(b)) == "Raw");
+  target->setOnce(b, 0.5, "Panel Menu");  // Tuning: this plugin takes no tuning expression (refused, unchanged)
+  CHECK(doc::pluginPitchOut(*doc::findDevice(*ui.ctx.doc(), id).device) == doc::PluginPitchOut::Raw);
 }

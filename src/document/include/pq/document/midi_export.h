@@ -41,6 +41,7 @@
 #include "pq/core/result.h"
 #include "pq/document/commands.h"
 #include "pq/document/model.h"
+#include "pq/tuning/mpe.h"
 
 namespace pq::doc {
 
@@ -52,8 +53,9 @@ struct ExportMidiOptions {
   uint16_t division = 960;  // ticks per quarter note (1 … 32767)
 };
 
-inline constexpr uint8_t kMpeMembers = 15;         // lower zone: channels 2–16 (0-based 1 … 15)
-inline constexpr uint8_t kMpeBendSemitones = 48;  // the MPE default member range, sent as RPN 0
+// VP.5: the zone, the bend math and the member allocation are pq/tuning/mpe.h's (shared with a plugin's pitch out).
+using tuning::kMpeMembers;
+using tuning::kMpeBendSemitones;
 
 // What the export wrote and what it could not (the status line's).
 struct ExportMidiReport {

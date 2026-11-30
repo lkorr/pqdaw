@@ -47,35 +47,29 @@ uint8_t clamp7(float v, int lo) noexcept {
   return static_cast<uint8_t>(std::clamp<long>(std::lround(v), lo, 127));
 }
 
-// MPE: member channels for notes in note-on order (shared by every clip: one port). A free channel (its note ended at or
-// before the note-on) is taken round-robin from after the last one used; none free: the channel whose note started
-// first, that note ending at the new note-on (dropped when it started on the same tick).
+// MPE: member channels for notes in note-on order (shared by every clip: one port), tuning::MpeChannels' rule: a free
+// channel (its note ended at or before the note-on) round-robin from after the last one used; none free: the channel
+// whose note started first, that note ending at the new note-on (dropped when it started on the same tick).
 void allocateMpe(std::vector<OutNote>& notes, ExportMidiReport& rep) {
   std::array<int64_t, kMpeMembers> holder;  // index into notes of the channel's current note, −1 none
   holder.fill(-1);
-  uint32_t next = 0;
+  tuning::MpeChannels members;
   for (size_t i = 0; i < notes.size(); ++i) {
     OutNote& n = notes[i];
-    int chosen = -1;
-    for (uint32_t k = 0; k < kMpeMembers; ++k) {
-      const uint32_t c = (next + k) % kMpeMembers;
-      if (holder[c] < 0 || notes[static_cast<size_t>(holder[c])].off <= n.on) {
-        chosen = static_cast<int>(c);
-        break;
+    for (uint8_t c = 0; c < kMpeMembers; ++c)
+      if (holder[c] >= 0 && notes[static_cast<size_t>(holder[c])].off <= n.on) {
+        members.release(c);
+        holder[c] = -1;
       }
-    }
-    if (chosen < 0) {
-      for (uint32_t c = 0; c < kMpeMembers; ++c)
-        if (chosen < 0 || notes[static_cast<size_t>(holder[c])].on < notes[static_cast<size_t>(holder[chosen])].on)
-          chosen = static_cast<int>(c);
-      OutNote& old = notes[static_cast<size_t>(holder[chosen])];
+    const tuning::MpeChannels::Take t = members.take(i);  // notes are in note-on order: the index is the start order
+    if (t.stole) {
+      OutNote& old = notes[static_cast<size_t>(holder[t.member])];
       old.off = n.on;
       old.dropped = old.on >= n.on;
       ++rep.stolen;
     }
-    holder[chosen] = static_cast<int64_t>(i);
-    n.channel = static_cast<uint8_t>(chosen + 1);
-    next = static_cast<uint32_t>(chosen + 1) % kMpeMembers;
+    holder[t.member] = static_cast<int64_t>(i);
+    n.channel = static_cast<uint8_t>(t.member + 1);
   }
 }
 
@@ -162,8 +156,7 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
           case MidiExportMode::Mpe: {
             key = keyed ? n.pitch.key() : tuning::nearestMidiKey(*np.hz);
             const double semis = 12.0 * std::log2(*np.hz / twelveTetHz(static_cast<double>(key)));
-            const long v = std::lround(8192.0 + semis * 8192.0 / kMpeBendSemitones);
-            o.bend = static_cast<uint16_t>(std::clamp<long>(v, 0, 16383));
+            o.bend = tuning::mpeBend(semis);
             break;
           }
           case MidiExportMode::Degrees: {

@@ -483,6 +483,10 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
         if (alive.lock()) takeFreezeResults();
       });
     };
+    if (plugins_) {  // VP.5 (Q332): a frozen track's plugins render from their live state, created on the main thread
+      fo.pluginMainThread = &pluginMain_;
+      fo.capturePlugins = [this] { return capturePluginStates(); };
+    }
     freeze_ = std::make_unique<FreezeService>(std::move(fo));
     (void)syncFreeze(true);
   }

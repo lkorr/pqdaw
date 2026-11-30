@@ -6,8 +6,11 @@
 //   the device   Device::patch "plugin:<format>:<uid>" (kPluginDevicePrefix) with its description in Device::plugin
 //                (model.h PluginRef: copied from the scanner's descriptor, so the project lowers without the plugin
 //                installed). Kind Instrument (a MIDI track's: its notes reach it as events) or AudioEffect (any track,
-//                any group that is not an instrument group: a plugin never runs per voice, checks.cpp). No settings,
-//                no meta modules, no knob curves (its values are normalised 0 … 1).
+//                any group that is not an instrument group: a plugin never runs per voice, checks.cpp). No meta
+//                modules, no knob curves (its values are normalised 0 … 1); one setting, an instrument's pitch out.
+//   pitch out    VP.5 (pq/plugins/pitch_out.h): setting kPluginPitchOutSetting = 1 MPE | 2 Tuning (only a plugin that
+//                takes a tuning expression: PluginRef::noteTuning) | 3 Raw; none: Tuning when offered, else MPE.
+//                Saved with the device, shown as a menu on its panel; a change ends the plugin's held notes.
 //   params       every plugin param is addressable as the device param `p<id>` (pluginParamName; VST3 ParamID / clap_id,
 //                stable across versions). Only the EXPOSED ones — with a value in Device::params, an automation lane,
 //                a modulation wire or a control mapping (VP.9) — become params of the lowered patch (ParamSlots: knob
@@ -29,6 +32,7 @@
 #include <string_view>
 #include <vector>
 
+#include "pq/core/result.h"
 #include "pq/document/model.h"
 #include "pq/graph/patch.h"
 
@@ -41,6 +45,16 @@ inline constexpr uint32_t kNoPluginSlot = 0xFFFFFFFFu;
 // per voice (checks.cpp: after every structural command and on load).
 inline constexpr std::string_view kPluginPerVoiceRefusal =
     "a plugin cannot run per voice: put it after the instrument group, not inside it";
+
+// VP.5: an instrument plugin's pitch out (the header comment). Values are the setting's.
+inline constexpr std::string_view kPluginPitchOutSetting = "pitchOut";
+enum class PluginPitchOut : uint8_t { Mpe = 1, Tuning = 2, Raw = 3 };
+inline constexpr std::string_view kPluginPitchOutItems = "MPE|Tuning|Raw";
+PluginPitchOut defaultPitchOut(const PluginRef& r) noexcept;
+// What plugin device `d` plays: its setting, else defaultPitchOut.
+PluginPitchOut pluginPitchOut(const Device& d) noexcept;
+// Ok, or why `value` is not a pitch out of plugin device `d` (an effect has none; Tuning needs PluginRef::noteTuning).
+Status checkPluginPitchOut(const Device& d, double value);
 
 bool isPluginDevicePatch(std::string_view patch) noexcept;
 bool isPluginDevice(const Device& d) noexcept;

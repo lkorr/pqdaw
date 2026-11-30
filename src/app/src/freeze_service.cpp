@@ -25,6 +25,7 @@
 #include <nlohmann/json.hpp>
 
 #include "pq/app/export_render.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
 #include "pq/jit/compiler.h"
@@ -434,6 +435,14 @@ Result<FreezePlan> planFreeze(const doc::Project& p, doc::TrackId track, double 
 
 // ---- The render core ----------------------------------------------------------------------------------------------
 
+namespace {
+bool hasPlugins(const doc::Project& p) {  // VP.5: a render document with plugin devices (their states matter)
+  bool any = false;
+  doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { any = any || doc::isPluginDevice(d); });
+  return any;
+}
+}  // namespace
+
 Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq) {
   if (!rq.project) return freezeError("no document");
   if (rq.to <= rq.from) return freezeError("empty range");
@@ -442,7 +451,8 @@ Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq) {
     if (rq.progress != nullptr) rq.progress->store(f, std::memory_order_relaxed);
   };
   report(0.0f);
-  auto link = makeOfflineLink(rq.project, rq.rate, rq.projectDir, rq.chanceSeed, rq.jit, {rq.track});
+  auto link = makeOfflineLink(rq.project, rq.rate, rq.projectDir, rq.chanceSeed, rq.jit, {rq.track},
+                              OfflinePlugins{rq.pluginStates, rq.pluginMainThread});  // VP.5 (Q332)
   if (!link) return link.error();
   const engine::ProjectProgram* program = (*link)->engine().program();
   const std::string busKey = std::to_string(rq.track.value) + ":own";
@@ -499,6 +509,9 @@ FreezeService::~FreezeService() {
     if (running_) running_->cancel.store(true, std::memory_order_relaxed);
   }
   cv_.notify_all();
+  // VP.5: a render may wait for the main thread (its plugin calls): drain until the service thread is gone.
+  if (worker_.joinable() && opt_.pluginMainThread != nullptr && opt_.pluginMainThread->onOwnerThread())
+    opt_.pluginMainThread->drainWhile([&] { return !workerDone_.load(std::memory_order_acquire); });
   if (worker_.joinable()) worker_.join();
 }
 
@@ -700,7 +713,17 @@ std::vector<std::string> FreezeService::takeSuperseded() {
 bool FreezeService::waitIdle(double timeoutSeconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);
   std::unique_lock lock(mutex_);
-  return cv_.wait_until(lock, until, [&] { return jobs_.empty() && !running_; });
+  auto idle = [&] { return jobs_.empty() && !running_; };
+  if (opt_.pluginMainThread == nullptr || !opt_.pluginMainThread->onOwnerThread())
+    return cv_.wait_until(lock, until, idle);
+  // VP.5: on the main thread a render may wait for it (its plugin calls): drain while waiting.
+  for (;;) {
+    if (cv_.wait_for(lock, std::chrono::milliseconds(1), idle)) return true;
+    if (std::chrono::steady_clock::now() >= until) return false;
+    lock.unlock();
+    (void)opt_.pluginMainThread->drain();
+    lock.lock();
+  }
 }
 
 FreezeService::Stats FreezeService::stats() const {
@@ -842,6 +865,13 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
   rq.jit = opt_.jit;
   rq.cancel = &job->cancel;
   rq.progress = &job->progress;
+  // VP.5 (Q332): the live plugin states, taken on the main thread now; the render's instances live there too.
+  if (opt_.pluginMainThread != nullptr && opt_.capturePlugins && hasPlugins(*rq.project)) {
+    PluginStates states;
+    opt_.pluginMainThread->call([&] { states = opt_.capturePlugins(); });
+    rq.pluginStates = std::make_shared<const PluginStates>(std::move(states));
+    rq.pluginMainThread = opt_.pluginMainThread;
+  }
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + u8str(job->dir) + ": " + ec.message()))
                            : renderTrackOwn(rq);
   bool deliver = false;
@@ -884,6 +914,10 @@ void FreezeService::workerMain() {
 #ifdef _WIN32
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
+  struct Done {  // VP.5: the destructor's drain ends here
+    std::atomic<bool>& f;
+    ~Done() { f.store(true, std::memory_order_release); }
+  } done{workerDone_};
   for (;;) {
     std::shared_ptr<Job> job;
     bool render = false;

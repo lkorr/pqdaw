@@ -997,13 +997,13 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b; docs/plans/VP.md D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.4 adds `HostedPlugin` (`pq/plugins/hosted_plugin.h`): one instance (or none: a missing
   plugin) behind one `engine::PluginSlot`, its ProcessFn translating the op's call — the bus buffers as they are (planar,
-  in place), the changed params as Param events at offset 0, the block's note events (on / off at the nearest 12-TET key
-  of the note-on's Hz; the pitch-out modes are VP.5), the transport. `activate(…, offline)`: VST3 kOffline / CLAP render
+  in place), the changed params as Param events at offset 0, the block's note events through its PitchOut ("Pitch out"
+  below), the transport. `activate(…, offline)`: VST3 kOffline / CLAP render
   offline for an offline render's link (`LinkConfig::offlinePlugins`, `makeOfflineLink`).
 - **Block** (`pq/document/plugin_devices.h`): `Device::patch` "plugin:<format>:<uid>" + `Device::plugin` (model.h
   `PluginRef`: format, uid, names, path, bus counts, latency / tail as scanned, every param's id / name / default / steps
@@ -1038,8 +1038,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   makeOfflineLink's `OfflinePlugins`) runs sync / reset / restart / its destruction — every create, activate, state and
   destroy call — through `app::MainThreadCalls` (`pq/app/main_thread_calls.h`: the worker queues and waits, the waker
   posts kPluginPump, `ProjectLink::pumpPlugins` drains the playback link's queue first; ExportService's destructor
-  drains while it joins); only process runs on the render's threads. Freeze and render edits still make theirs on their
-  workers.
+  drains while it joins); only process runs on the render's threads. VP.5 (Q332): Freeze (`FreezeService::Options::
+  pluginMainThread / capturePlugins`: the live states taken on the main thread when a render of a document with plugins
+  starts) and Bounce (`RenderEditService::start` takes them) do the same; their waits on the main thread (`waitIdle`, the
+  destructors) drain the queue. Flatten copies the freeze render.
 - **Notes**: an active instrument plugin on a MIDI track makes the track an Instrument with an event slot whose unit
   runs no voices (`CompiledUnit::eventSlotted`, a plain unit with events: `ProcessContext::events` = its block's events).
 - **Latency**: a runtime change (VST3 kLatencyChanged, CLAP latency.changed) → `PluginPool::pump` restarts the instance
@@ -1064,8 +1066,23 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Begin … End gesture (one undo step).
 - **Device view** (VP.4b): a plugin whose instance is missing (`ViewContext::pluginProblem`, the link's) shows its frame's
   title in the theme's error colour and the message on a line below it (`BlockFrame::setError`).
-- **Not yet**: editors (VP.6), the browser / panel (VP.7), pitch out (VP.5); freeze / render-edit renders take the
-  saved plugin state and make their instances on their own worker (not the main thread).
+- **Pitch out** (VP.5, `pq/plugins/pitch_out.h`, D2): each HostedPlugin's `PitchOut` turns the unit's block of
+  NoteEvents (after its note stages) into the format's events, in the device's mode — the setting `pitchOut`
+  (`doc::kPluginPitchOutSetting`, plugin_devices.h: 1 MPE, 2 Tuning (only with `PluginRef::noteTuning`: VST3
+  kTuningTypeID listed / the CLAP note dialect), 3 Raw; default Tuning when offered, else MPE; a menu on the device's
+  panel), set by `PluginPool::sync` (`HostedPlugin::setPitchOut`, read per block; a change ends the held notes first).
+  MPE: the lower zone of `pq/tuning/mpe.h` (shared with MIDI export: the ±48 st bend math and `MpeChannels`, round-robin,
+  the oldest stolen beyond 15 with its note-off), MCM + RPN 0 at the first block / after a mode change or restart, the
+  nearest 12-TET key, bend / CC 74 / channel pressure before the note-on when the channel's differ; pressure → channel
+  pressure, timbre → CC 74. Tuning: the nearest key (notes sharing one take the next channel), the retune as a tuning
+  expression (semitones, double) after the note-on; pressure / timbre / note gain → pressure / brightness / volume
+  expressions. Raw: NoteEvent::key (a MIDI clip's own key, an Hz note's midiKeyOf), else the nearest; nothing else.
+  Either clip mode gives the same stream (a note is its resolved Hz + key). Moving notes (Pitch / Pressure / Timbre /
+  Gain ramps, shaped as `rampShapeAt`) sit in a dense list and send their value at every `kPitchOutStride` (32)-th frame
+  of the block, deduplicated; static notes are in no list a block walks (64 held: ~9 ns per block; 16 gliding: ~1.7 µs,
+  check build). Fixed tables (256 notes, a slot free list), no allocation; points give way first in a full event table.
+  Not followed: a tuning signal's modulation of a held note (Q?-VP.5-a); MPE has no note-gain message (Q?-VP.5-b).
+- **Not yet**: editors (VP.6), the browser / panel polish (VP.7).
 
 ## 4. Data and file formats
 - **Project**: a directory: `project.pqd` (JSON, UTF-8, `"schemaVersion"` first, currently 7 (3 = device chains (T4.1: every track's `"devices"`; 2 → 3 gives every MIDI track the default instrument with new ids); 4 = modulation wires (T4.7); 5 = user devices (T4.4-fix1: a device's own patch text, `"source"`); 6 = racks (T4.8: a device's `"rack"`); 7 = audio (T5.3: `"kind": "audio"` tracks, audio clips tagged `"kind": "audio"`, the top-level `"samples"` table; golden `tests/document/fixtures/audio/project.pqd`)) and ticks at PPQ 221,760, older files migrate on load (1 → 2 multiplies every tick by 8; `tools/fixtures/migrate_pqd_schema1.py` does the same to fixture text); layout in `pq/document/serialize.h` and the golden `tests/document/fixtures/full/project.pqd`: ticks and ids as integers, rationals as `"n/d"`, floating point as shortest round-trip numbers, embedded tuning definitions), `patches/*.pqp`, `samples/` (T5.8: samples are referenced where they are; Collect All and Save copies the used ones into `samples/imported/`), `cache/`.

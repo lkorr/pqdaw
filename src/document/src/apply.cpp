@@ -2264,6 +2264,10 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
     return invalid("a group's 'oversample' is 0 … 3 (1×, 2×, 4×, 8×)");
   if (c.value && isValueDevice(*loc.device) && !rackValueSetting(c.setting))
     return invalid("a value block's settings are its rack macro's");
+  if (c.value && isPluginDevice(*loc.device)) {  // VP.5 (plugin_devices.h): its one setting, the pitch out
+    if (c.setting != kPluginPitchOutSetting) return invalid("a plugin device's one setting is its pitch out");
+    PQ_DOC_TRY(checkPluginPitchOut(*loc.device, *c.value));
+  }
   std::vector<DeviceValue> settings = loc.device->settings;
   if (!setValue(settings, c.setting, c.value)) return s;
   return editDeviceAt(s, c.device, cs, kChangeStructural, [&](Device& d) {

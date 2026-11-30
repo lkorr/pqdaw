@@ -689,6 +689,137 @@ patch M {
 
 TEST_CASE("VP.4 oracle: two plugin tracks and one reading both, on the pool") { oracle(pluginScenario); }
 
+// VP.5: pitch out on the pool. Two instrument tracks, each pq_test_synth (VST3 in MPE, CLAP in Tuning) behind an event
+// slot (a plain unit with events), their notes gliding (Pitch ramps every 512 frames: points every 32 frames) with
+// pressure ramps, and a third (the CLAP synth in Raw) with plain notes; the master sums them. Fresh instances per run:
+// bit for bit at every thread count, every block under RtScope (the translator allocates nothing).
+struct GlideSource {
+  eng::NoteListSource notes;
+  float base;
+  GlideSource(const std::vector<eng::TimedNote>& n, float b) : notes(n), base(b) {}
+  static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
+    auto& s = *static_cast<GlideSource*>(self);
+    s.notes.produce(t, frames, out);
+    for (int64_t at = (t + 511) / 512 * 512; at < t + frames; at += 512)
+      for (uint32_t id = 1; id <= 3; ++id) {
+        const auto f = static_cast<uint32_t>(at - t);
+        const float c = 80.0f * std::sin(0.0011f * static_cast<float>(at) + static_cast<float>(id));
+        out.push(eng::notePitch(f, id, s.base * (1.0f + 0.25f * float(id - 1)) * std::exp2(c / 1200.0f), 300,
+                                eng::RampShape::SCurve));
+        out.push(eng::noteExpression(eng::NoteEventKind::Pressure, f, id, 0.5f + 0.4f * std::sin(0.0005f * float(at)), 200));
+      }
+  }
+};
+
+Result pitchOutScenario(eng::AudioWorkers* w) {
+  using pq::plugins::PitchOutMode;
+  using pq::plugins::PluginFormat;
+  const char* text = R"(
+patch S {
+  out out : audio global stereo
+  out = plugin(0, 0)
+}
+patch T {
+  out out : audio global stereo
+  out = plugin(1, 0)
+}
+patch R {
+  out out : audio global stereo
+  out = plugin(2, 0)
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "pitch_out.pqp");
+  REQUIRE(pr.ok());
+  std::vector<std::unique_ptr<pq::plugins::HostedPlugin>> hosts;
+  const std::pair<PluginFormat, PitchOutMode> kinds[] = {
+      {PluginFormat::Vst3, PitchOutMode::Mpe}, {PluginFormat::Clap, PitchOutMode::Tuning}, {PluginFormat::Clap, PitchOutMode::Raw}};
+  for (const auto& [f, m] : kinds) {
+    auto h = pq::plugins::HostedPlugin::create(pqt::describeOne(pqt::synthPath(f)), kSr, kBlock);
+    REQUIRE(h.ok());
+    (*h)->setPitchOut(m);
+    hosts.push_back(std::move(*h));
+  }
+  std::vector<eng::PluginSlot*> slots;
+  for (auto& h : hosts) slots.push_back(&h->slot());
+  eng::Resources res;
+  res.plugins = slots;
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  for (uint32_t k = 0; k < 3; ++k) {
+    graph::ProjectTrack t{k + 1, std::string(1, "STR"[k]), patches[k].get(), graph::TrackRole::Instrument, k};
+    g.tracks.push_back(t);
+  }
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompileOptions co = compileOptions();
+  co.resources = &res;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  std::vector<std::unique_ptr<GlideSource>> sources;
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  for (uint32_t k = 0; k < 3; ++k) {
+    std::vector<eng::TimedNote> n{{0, 9000, 0.0f, 0.8f, 0.5f}, {700 + 13 * int64_t(k), 4000, 0.0f, 0.6f, 0.5f},
+                                  {2500, 7000, 0.0f, 0.7f, 0.5f}};
+    const float base = 196.0f * (1.0f + 0.1f * float(k));
+    for (size_t i = 0; i < n.size(); ++i) n[i].hz = base * (1.0f + 0.25f * float(i));
+    sources.push_back(std::make_unique<GlideSource>(n, base));
+    pc.eventSources.push_back({&GlideSource::produce, sources.back().get()});
+  }
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 200;  // 12 800 frames: every note has ended
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  for (auto& h : hosts) {
+    CHECK(h->slot().calls() == kBlocks);
+    CHECK(h->slot().contended() == 0);
+    CHECK(h->pitchOut().held() == 0);  // every note ended (none stuck)
+    CHECK(h->pitchOut().dropped() == 0);
+  }
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("VP.5 oracle: pitch out (MPE, Tuning, Raw) with gliding notes, on the pool") { oracle(pitchOutScenario); }
+
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);

@@ -20,6 +20,7 @@
 #include "pq/app/export_render.h"
 #include "pq/app/freeze_service.h"
 #include "pq/app/project_link.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/commands.h"
 #include "pq/document/samples.h"
 #include "pq/media/decoder.h"
@@ -156,6 +157,9 @@ struct RenderEditService::Job {
   std::string projectDir;
   uint64_t chanceSeed = 0;
   bool jit = true;
+  // VP.5 (Q332): Bounce's plugin states (the live ones, taken at start()) and the main-thread queue its instances use.
+  std::shared_ptr<const PluginStates> pluginStates;
+  MainThreadCalls* pluginMainThread = nullptr;
   struct Item {
     doc::TrackId track;
     std::string name;
@@ -236,6 +240,8 @@ void runJob(RenderEditService::Job& j, ProjectLink& link) {
         rq.jit = j.jit;
         rq.cancel = &j.cancel;
         rq.progress = &j.progress;
+        rq.pluginStates = j.pluginStates;  // VP.5
+        rq.pluginMainThread = j.pluginMainThread;
         auto r = renderTrackOwn(rq);
         if (!r) {
           fail(r.error().message);
@@ -306,6 +312,9 @@ RenderEditService::RenderEditService(ProjectLink& link, views::ViewContext& ctx,
 RenderEditService::~RenderEditService() {
   alive_.reset();
   if (job_) job_->cancel.store(true, std::memory_order_relaxed);
+  // VP.5: Bounce's plugin calls wait for the main thread: drain until the worker is done.
+  if (job_ && worker_.joinable() && link_.pluginMainThread().onOwnerThread())
+    link_.pluginMainThread().drainWhile([j = job_] { return !j->done.load(std::memory_order_acquire); });
   if (worker_.joinable()) worker_.join();
   if (job_ && job_->done.load(std::memory_order_acquire) && !job_->cancelled && job_->error.empty())
     for (const Job::Item& it : job_->items) removeQuietly(it.file);  // rendered, never applied
@@ -382,6 +391,14 @@ bool RenderEditService::start(const RenderEditJob& req) {
     ctx_.setStatus(std::string(label) + ": nothing to render");
     return false;
   }
+  if (req.kind == RenderEditJob::Kind::Bounce) {  // VP.5 (Q332): the plugins as they sound now, made on this thread
+    bool plugins = false;
+    doc::forEachDevice(*snap, [&](const doc::Device& d, const doc::Track&) { plugins = plugins || doc::isPluginDevice(d); });
+    if (plugins) {
+      j->pluginStates = std::make_shared<const PluginStates>(link_.capturePluginStates());
+      j->pluginMainThread = &link_.pluginMainThread();
+    }
+  }
   job_ = j;
   worker_ = std::thread([this, j, alive = std::weak_ptr<bool>(alive_), post = ctx_.uiPoster()] {
     // Progress: the status line every ~100 ms while it renders (posted; a closure finds the service gone: nothing).
@@ -424,8 +441,18 @@ bool RenderEditService::waitIdle(double timeoutSeconds) {
   if (!job_) return true;
   std::shared_ptr<Job> j = job_;
   std::unique_lock lock(j->m);
-  return j->cv.wait_for(lock, std::chrono::duration<double>(timeoutSeconds),
-                        [&] { return j->done.load(std::memory_order_acquire); });
+  auto done = [&] { return j->done.load(std::memory_order_acquire); };
+  if (!link_.pluginMainThread().onOwnerThread())
+    return j->cv.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), done);
+  // VP.5: on the main thread Bounce's plugin calls wait for it: drain while waiting.
+  const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);
+  for (;;) {
+    if (j->cv.wait_for(lock, std::chrono::milliseconds(1), done)) return true;
+    if (std::chrono::steady_clock::now() >= until) return false;
+    lock.unlock();
+    (void)link_.pluginMainThread().drain();
+    lock.lock();
+  }
 }
 
 bool RenderEditService::poll() {

@@ -39,6 +39,7 @@
 #include "pq/views/devices/device_model.h"
 #include "pq/views/live_modulation.h"
 #include "pq/document/panel.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/views/meta/face_targets.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -774,6 +775,13 @@ private:
         const double step = ss.steps >= 2 ? (ss.max - ss.min) / static_cast<double>(ss.steps - 1) : 0.0;
         i.curve = linearOver(ss.min, ss.max, step);
         i.steps = ss.steps >= 2 ? static_cast<int32_t>(ss.steps) : 0;
+      } else if (doc::isPluginDevice(*d) && b.meta.empty() && b.name == doc::kPluginPitchOutSetting) {  // VP.5
+        r.how = How::Const;
+        r.def = d->plugin ? static_cast<double>(doc::defaultPitchOut(*d->plugin)) : 1.0;
+        i.label = "Pitch out";
+        i.curve = linearOver(1.0, 3.0, 1.0);
+        i.choices = {"MPE", "Tuning", "Raw"};
+        i.steps = 3;
       } else if (const doc::NoteParamSpec* ns = noteSetting(*d, b.name)) {  // AP.6: a note device's declared setting
         r.how = How::Const;
         r.def = ns->def;

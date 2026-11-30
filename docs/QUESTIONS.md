@@ -3712,3 +3712,31 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Context: Q?-VP-g's default (refused per voice). Checks run after every structural command; a file could hold one.
 - Options: refuse the file (a load error naming the plugin) vs load it with the plugin moved after the group.
 - Choice: refuse (no compatibility code; no such files exist: no edit can make one).
+
+## Q?-VP.5-a · 2026-11-29 · VP.5 · Pitch out: which key MPE / Tuning send, and tuning-signal follow
+- Context: D2 says "a Key note's own key" for every mode; a 31-EDO MIDI clip's keys are 60 + degree (key 91 = one
+  octave up), so MPE would bend −19 st and a plugin's key zones / key tracking would see the wrong key; the Hz clip and its
+  MIDI copy must also give the same stream. A note following a modulated tuning signal moves per sample in the voice
+  engine, but a plugin has no tuning node.
+- Options: the Key note's own key (MPE / Tuning) vs the nearest 12-TET key of the resolved Hz (MPE / Tuning), the note's
+  key only in Raw; for tuning signals: read the tuning at block start and send points (the plan's "tuning signals read at
+  block start") vs play the note-on's Hz and its curves only.
+- Choice: nearest 12-TET key in MPE and Tuning (retune within ±0.5 st; both clip modes identical), NoteEvent::key in Raw.
+  Tuning modulation is not followed by plugins for now (a held note keeps its note-on Hz plus its curves); following it
+  needs the unit's tuning tables on the plugin's unit — a later task if wanted.
+
+## Q?-VP.5-b · 2026-11-29 · VP.5 · Note gain (Gain events) in MPE
+- Context: D2 says "Gain events → poly pressure / CLAP volume expression"; VP.10b made pressure its own per-note signal,
+  which MPE sends as channel pressure, so poly pressure for gain would fight it (and MPE synths read poly pressure as
+  pressure).
+- Options: gain → poly pressure (conflicts with pressure) vs scale velocity vs not sent in MPE.
+- Choice: Tuning mode sends it as the volume expression (VST3 kVolumeTypeID, CLAP VOLUME); MPE and Raw do not send it
+  (a note gain curve is inaudible through an MPE plugin). Revisit if a mapping (e.g. CC 7 per member) is wanted.
+
+## Q?-VP.5-c · 2026-11-29 · VP.5 · Freeze / Bounce with live plugin state (revisits Q332)
+- Context: Q332 left Freeze / Flatten / Bounce on the saved state with instances on their worker.
+- Options: capture at the render's start (Freeze: on the service thread through the main-thread queue; Bounce: in start())
+  vs at every edit that queues a freeze job; the freeze key with or without the plugin states.
+- Choice: at the render's start, instances on the main thread (MainThreadCalls), Flatten copies the freeze render. The
+  freeze key does not include plugin state: a plugin-only edit (an editor tweak with no document value) does not
+  re-render a frozen track until something else makes it stale.

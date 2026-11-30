@@ -149,6 +149,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_export.cpp  # EX.1: the export core (== --render, stems sum to the master, solo passes, loop, PDC, tail, cancel, dither)
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
     app/test_render_edits.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio through the service (nulls, one undo step, stale, save / load)
+    app/test_pitch_out_link.cpp  # VP.5: pitch out through the link (Hz / MIDI clip interchange, in tune, curves, expression, setting, Bounce's live state)
     app/test_wavetable_synth.cpp  # GU.8: the Wavetable Synth spawned at the notes; a chord plays, interpreter == JIT
     app/test_engine_modules.cpp  # GU.7: the Wavetable / Envelope modules render as their engines; the orbit's lowering tap
     app/test_noise_module.cpp  # NZ.1: the Noise module in a project (white unwired, Sync grid, On play vs Free, the display tap)
@@ -407,6 +408,7 @@ pq_target_defaults(pq_plugin_scan_child)
 pq_add_test(pq_tests_plugins
   SOURCES plugins/test_scan.cpp plugins/test_instance.cpp
     plugins/test_plugin_graph.cpp  # VP.4: the plugin op in both backends, HostedPlugin
+    plugins/test_pitch_out.cpp  # VP.5: the pitch-out translator (MPE / Tuning / Raw, points, stealing, RtScope)
   DEPS pq_plugins pq_jit pq_graph nlohmann_json::nlohmann_json user32)
 add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
