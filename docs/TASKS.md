@@ -1029,8 +1029,8 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **VP.5 Pitch out: MPE / per-note tuning / raw keys; Hz and MIDI clips give identical streams** (plan VP.5; after VP.4 + VP.1)
 - [ ] **VP.6 Editors: owned window and the editor projected into its circuit node (hidden window, captured, zoomable, input forwarded)** 👁 (plan VP.6; after VP.4)
 - [ ] **VP.7 Browser, library and UX for plugins** 👁 (plan VP.7; after VP.4)
-- [ ] **VP.8 Scala export (.scl + .kbm)** (plan VP.8)
-- [ ] **VP.9 MIDI/CC → parameter mapping, MIDI learn** 👁 (plan VP.9)
+- [x] **VP.8 Scala export (.scl + .kbm)** (plan VP.8) *(merged dafbea34; Q323)*
+- [x] **VP.9 MIDI/CC → parameter mapping, MIDI learn** 👁 (plan VP.9) *(merged dafbea34; Q324; NOT done: Ctrl+K, mixer / patch-face / native-engine params, typed min/max)*
 - [ ] **VP.10 MPE controller input** (plan VP.10)
 - [ ] **VP.11 MTS-ESP master + MTS-ESP pitch out** (plan VP.11; after VP.5)
 - [ ] **VP.12 Review + live check with a real VST3 and CLAP synth** (plan VP.12)

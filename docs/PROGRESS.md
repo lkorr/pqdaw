@@ -1736,3 +1736,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker pre-rebase document 12/12, views, playback 8/8 (8 mono EQ Bands within 4.2e-7, stored + automated All); after rebase -Affected -Slow 91/92 — only `pianoroll-arp-preview` golden in pq_tests_playback_s1, stale from VP.2 (not this branch; reported to its session); ship pq_bench_dsp links. Goldens: new lane-spread-all / -lane, re-recorded lane-tabs-all / -lane, lane-mask-dots, lanes-cable.
 - Perf / CPU-efficiency check: end drags are runtime param writes (no recompile); per control one lerp + add per lane per block; no spread = identical IR.
 - Notes/blockers: id pool: ~70 spread-only controls per track; column hangs below short modules; Q?-FD.12-a.
+
+## 2026-11-29 · VP.8 · task/VP.8-scala-midi-learn (merged dafbea34)
+- Did: Scala export for every tuning kind (`pq/document/scala_export.h`: EDO cents + exact equave, MOS `centsOf`, Scala defs keep their .scl/.kbm with the reference restated, else a linear .kbm key 60 = degree 0); "Export…" in the MOS wheel popover and tuning block, File > Export Tuning (.scl/.kbm)…; SDL save dialog; "Export Audioâ¦" mojibake fixed.
+- Verified: test_scala_export.cpp (4 cases, 2617 assertions, files read back → Hz per degree / key); real-dispatch export in test_mos_wheel.cpp; pq_tests_views default after re-recording 3 goldens.
+- Perf / CPU-efficiency check: off-thread I/O, linear in scale size.
+- Notes: goldens mos-wheel-popover(-1.5x), project-patch-tuning-wheel (the button). Q323.
+
+## 2026-11-29 · VP.9 · task/VP.8-scala-midi-learn (merged dafbea34)
+- Did: `Project::controlMappings` + Set/RemoveControlMapping (removed with its device, saved as an optional key); applied on the audio thread in the live-input preamble (Pickup / Scale / None), param block written after it; document follows via SPSC ring, one undo step per gesture; MIDI Map mode Ctrl+M in the Device view (learn, source shown, right-click takeover / range, Delete unmaps); targets are ParamRef + name so plugin params fit later. ARCHITECTURE (live input, contract item 3, ProjectLink, model), HOTKEYS, keymap.
+- Verified: control mappings 5/5, live input 19/19 (RtScope), project param-block 4/4, real-dispatch app test 63/63; -Affected -Slow in w1: the coverage table (test_commands) failed (fixed, 2824/2824); media / wavetable / ji-lowering wall-clock checks and the window selftests failed only under load, pass alone; pq_tests_project MT.1b threshold wall-clock trial fails under ctest with a parallel build, passes run directly (58/58), code untouched by VP.9.
+- Perf / CPU-efficiency check: no mappings = one count check per message; mapped = binary search, no allocation; feedback lock-free.
+- Notes: Q324. NOT done: Ctrl+K key map, mappings as modulation signals, mixer faders / patch-view faces / native-engine inner params not mappable, min/max not typeable.

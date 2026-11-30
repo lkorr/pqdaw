@@ -3613,7 +3613,7 @@ Context: docs/plans/WF.md "WF.2". Choices made where the plan left room (all rev
   window, Device view) sets the range, since DocPanelTarget reads the tool. (4) stays at 0 / 0 (Clear removes it): no
   compile mid-drag. A shape / seed change is one recompile (constants), like making an offset; not timed separately.
 
-## Q?-VP.8-a · Scala export: which keyboard mapping an EDO / MOS writes
+## Q323 · Scala export: which keyboard mapping an EDO / MOS writes
 Context: a TuningDef has no keyboard mapping of its own (only an imported Scala scale may); the key that plays degree 0
 is the track's note input's business (input_map.h: key 60 in Keys mode). Options: (a) linear .kbm, key 60 = degree 0 at
 the tuning's reference Hz; (b) the track's actual note input (12-TET-nearest maps etc.); (c) no .kbm. Choice: (a) — the
@@ -3621,7 +3621,7 @@ DAW's own Keys rule, and synths that read .kbm play it as pqdaw does; an importe
 reference frequency restated from the current reference). MOS generators are written in cents (MosParams carries no
 ratio); only an unstretched whole-octave equave is written as 2^k/1.
 
-## Q?-VP.9-a · Control mappings: targets, learn and follow
+## Q324 · Control mappings: targets, learn and follow
 Context: SPEC §9.7 / plan VP.9. Choices made (most reversible): (1) targets are device params only (DeviceParam by name;
 plugin params will be device params "p<id>"); mixer volume / pan / sends, the project patch's faces and native engines'
 inner (meta) params are not mappable yet; (2) min / max are knob positions in [0, 1], editable as Set Min / Max to
