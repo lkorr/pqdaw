@@ -105,7 +105,7 @@ Arrows point at dependencies. A module may only include headers from modules bel
   only RECORDS the block's clip steps (begin, swap, release, seek, run, idle, cue, end: ≤ `ClipPlayer::kMaxOps`, a
   longer block replays what it has first, serially); each slot replays them on its own (per-slot live list, cursor, cue
   state; per-thread scratch and stats folded by `finishBlock`); slots no task renders are rendered serially in the
-  preamble after the graph is adopted (`renderRest`, which skips empty slots in a load or two). The pools the slots share
+  preamble after the graph is adopted (`renderRest`, which skips empty slots 8 to a word: SW.2). The pools the slots share
   — voices, history buffers (`pq/core/index_stack.h`), stretchers (`dsp::StretchPool`'s free lists), streams
   (`media::StreamPool`, already MPMC) — are lock-free, so a claim from one slot's task never waits; which slot gets the
   last free one when a pool runs dry depends on task order (realtime-only: the pools are sized to the image's demand,
@@ -374,6 +374,11 @@ namespace pq::graph {
   // instrument −13 … −19 %, bench/RESULTS.md). Derived from the graph's dependencies and the atoms' forms only; the
   // interpreter runs the same op order. `jit::CompileStats::chainedOps` counts the ops that run in chains (cache
   // format 6).
+  // SW.2 (SW-B-04): consecutive 1-lane `svf` calls of a global slice, with the `signal_tap` sinks between them (an EQ's
+  // bands, both channels), are one `dsp::svfChain` call in generated code (codegen emitSvfChain): param-rate one-section
+  // calls in one frame loop, a stereo node's L / R as two lanes of a vector, the units skewed by a frame; a watched tap
+  // or a call that is not chainable (a ramp, more sections) runs at its place between runs. The same bits as the calls
+  // in order (the interpreter makes the calls); an EQ −48 % (bench/RESULTS.md).
   // TX.smooth (schedule.h "Param ramps"; QUESTIONS Q?-TX.smooth-a): every param is smooth when it changes, in every
   // device, by one mechanism at the param → audio boundary. After outputs() (values still virtual), insertRamps() finds
   // each Spl input of a Kernel op in a Block / Loop region (not a solve body) whose operand is a real pattern (Param,

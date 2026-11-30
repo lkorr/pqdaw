@@ -19,11 +19,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <complex>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <random>
 #include <string>
@@ -32,6 +34,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/core/tap_ring.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/svf_design.h"
 
@@ -439,6 +442,154 @@ TEST_CASE("svf: no allocation on the process path (designs at param and audio ra
   CHECK(violations == 0);
 }
 
+
+// ---- SW.2 (SW-B-04): svfChain --------------------------------------------------------------------------------------
+namespace {
+
+// One chain member: an svf call (x and out are buffers of the world's pool, or x a pattern) or a signal_tap of four
+// buffers.
+struct ChainMember {
+  bool tap = false;
+  Filt f;
+  int x = 0;           // pool index; −1: x is a Spl pattern
+  int out = 0;
+  int tapIn[4] = {0, 0, 0, 0};
+  bool watched = false;
+  bool rampCutoff = false;  // the cutoff a block (a moving ramp): not chainable
+};
+
+// Everything a run of the members touches, twice: once called in order, once through svfChain.
+struct ChainWorld {
+  static constexpr uint32_t kMax = 128, kPool = 8;
+  std::vector<ChainMember> m;
+  std::vector<pq::AlignedBuffer<float>> state, pat, blk;
+  std::vector<std::unique_ptr<pq::TapRing>> rings;
+  pq::AlignedBuffer<float> pool[kPool];
+  pq::AlignedBuffer<float> xPat{8};
+  explicit ChainWorld(std::vector<ChainMember> members) : m(std::move(members)) {
+    for (auto& b : pool) {
+      b = pq::AlignedBuffer<float>(kMax);
+      std::fill_n(b.data(), kMax, 0.0f);
+    }
+    for (const ChainMember& c : m) {
+      state.emplace_back(sizeof(SvfState) / sizeof(float));
+      StateInit init;
+      init.lanes = 1;
+      init.sampleRate = kSr;
+      init.svfSections = svfSectionCount(c.f.params().mode, c.f.params().stages);
+      initState(Atom::Svf, state.back().data(), init);
+      pat.emplace_back(6 * 8);
+      blk.emplace_back(kMax);
+      rings.push_back(std::make_unique<pq::TapRing>(4, 4096, 1024));
+      if (c.tap && c.watched) rings.back()->addReader();
+    }
+  }
+  // One block: inputs 0 and 1 of the pool get `x0`, `x1`; the members' patterns their filters (cutoff moved by `blkNo`).
+  // Returns the allocation-trap violations of the svfChain call.
+  uint64_t run(bool chain, uint32_t frames, uint32_t blkNo, const float* x0, const float* x1) {
+    std::copy_n(x0, frames, pool[0].data());
+    std::copy_n(x1, frames, pool[1].data());
+    for (uint32_t l = 0; l < 8; ++l) xPat[l] = 0.25f;
+    std::vector<std::array<const float*, 7>> ins(m.size());
+    std::vector<std::array<float*, 1>> outs(m.size());
+    std::vector<KernelArgs> args(m.size());
+    std::vector<const KernelArgs*> list;
+    uint32_t sinks = 0;
+    for (size_t k = 0; k < m.size(); ++k) {
+      const ChainMember& c = m[k];
+      if (c.tap) {
+        for (uint32_t i = 0; i < 4; ++i) ins[k][i] = pool[c.tapIn[i]].data();
+        args[k] = KernelArgs{ins[k].data(), nullptr, nullptr, rings[k].get(), frames, 4, 0, 0};
+        sinks |= 1u << k;
+      } else {
+        const float fc = c.f.cutoff * (1.0f + 0.1f * static_cast<float>(blkNo % 3));
+        const float v[6] = {fc, c.f.q, c.f.gain, static_cast<float>(c.f.mode), static_cast<float>(c.f.stages),
+                            static_cast<float>(c.f.prewarp)};
+        for (uint32_t i = 0; i < 6; ++i)
+          for (uint32_t l = 0; l < 8; ++l) pat[k][i * 8 + l] = v[i];
+        for (uint32_t t = 0; t < frames; ++t) blk[k][t] = fc * (1.0f + 0.001f * static_cast<float>(t));
+        ins[k][0] = c.x < 0 ? xPat.data() : pool[c.x].data();
+        for (uint32_t i = 1; i < 7; ++i) ins[k][i] = pat[k].data() + (i - 1) * 8;
+        if (c.rampCutoff) ins[k][1] = blk[k].data();
+        outs[k][0] = pool[c.out].data();
+        const uint32_t mask = (c.x < 0 ? 1u : 0u) | (c.rampCutoff ? 0x7Cu : 0x7Eu);
+        args[k] = KernelArgs{ins[k].data(), outs[k].data(), state[k].data(), nullptr, frames, 7, 1, mask};
+      }
+      list.push_back(&args[k]);
+    }
+    if (chain)
+      return pq::alloc_trap::countRtViolations([&] { svfChain(list.data(), static_cast<uint32_t>(list.size()), sinks); });
+    for (size_t k = 0; k < m.size(); ++k) findKernel(m[k].tap ? Atom::SignalTap : Atom::Svf, 1, args[k].splMask)(args[k]);
+    return 0;
+  }
+};
+
+void checkChain(const std::vector<ChainMember>& members) {
+  pq::DenormalGuard dg;
+  ChainWorld a(members), b(members);
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  std::vector<float> x0(ChainWorld::kMax), x1(ChainWorld::kMax);
+  uint64_t violations = 0;
+  for (uint32_t blkNo = 0; blkNo < 40; ++blkNo) {
+    const uint32_t frames = blkNo % 5 == 4 ? 1 + blkNo % 7 : 64 + blkNo % 3;  // short calls too
+    for (uint32_t t = 0; t < frames; ++t) x0[t] = u(rng), x1[t] = u(rng);
+    a.run(false, frames, blkNo, x0.data(), x1.data());
+    violations += b.run(true, frames, blkNo, x0.data(), x1.data());
+    for (uint32_t i = 0; i < ChainWorld::kPool; ++i)
+      CHECK(std::memcmp(a.pool[i].data(), b.pool[i].data(), frames * sizeof(float)) == 0);
+  }
+  CHECK(violations == 0);
+  for (size_t k = 0; k < members.size(); ++k) {
+    CHECK(std::memcmp(a.state[k].data(), b.state[k].data(), sizeof(SvfState)) == 0);
+    CHECK(a.rings[k]->written() == b.rings[k]->written());
+    std::vector<float> ra(1024), rb(1024);
+    const uint64_t w = a.rings[k]->written();
+    if (w == 0) continue;
+    const auto n = static_cast<uint32_t>(std::min<uint64_t>(w, 1024));
+    for (uint32_t c = 0; c < 4; ++c) {
+      CHECK(a.rings[k]->read(c, w - n, n, ra.data()) == b.rings[k]->read(c, w - n, n, rb.data()));
+      CHECK(std::memcmp(ra.data(), rb.data(), n * sizeof(float)) == 0);
+    }
+  }
+}
+
+ChainMember svfM(Filt f, int x, int out) {
+  ChainMember c;
+  c.f = f;
+  c.x = x;
+  c.out = out;
+  return c;
+}
+ChainMember tapM(int a, int b, int c, int d, bool watched) {
+  ChainMember m;
+  m.tap = true;
+  m.tapIn[0] = a, m.tapIn[1] = b, m.tapIn[2] = c, m.tapIn[3] = d;
+  m.watched = watched;
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("svf (SW.2): svfChain gives the bits of its calls in order (stereo EQ bands, taps, singles, fallbacks)") {
+  const Filt lo = filt(5, 1, 0, 120.0f), b1 = filt(4, 1, 0, 700.0f), b2 = filt(4, 1, 1, 3000.0f), hi = filt(6, 1, 0, 9000.0f);
+  for (bool watched : {false, true}) {
+    INFO("taps watched " << watched);
+    // An EQ as the schedule lays it out: each band's L / R, then its taps (its input and output); a band's output
+    // buffer reused by the band after next (what a tap of the band between reads, so a watched tap cuts the loop).
+    std::vector<ChainMember> eq = {svfM(lo, 0, 2), svfM(lo, 1, 3), tapM(0, 1, 2, 3, watched), svfM(b1, 2, 4),
+                                   svfM(b1, 3, 5), tapM(2, 3, 4, 5, watched), svfM(b2, 4, 2), svfM(b2, 5, 3),
+                                   tapM(4, 5, 2, 3, watched), svfM(hi, 2, 6), svfM(hi, 3, 7)};
+    checkChain(eq);
+  }
+  // Singles (a channel reading its neighbour's output), a pattern x, in place, 9 units (more than one loop).
+  checkChain({svfM(b1, 0, 2), svfM(b2, 2, 3), svfM(lo, -1, 4), svfM(hi, 3, 3), svfM(b1, 1, 5), svfM(b2, 0, 6),
+              svfM(lo, 5, 5), svfM(hi, 6, 7), svfM(b1, 7, 7), svfM(b2, 4, 4), svfM(lo, 1, 2), svfM(hi, 0, 6)});
+  // Not chainable: four sections, a moving cutoff.
+  ChainMember ramp = svfM(b2, 3, 5);
+  ramp.rampCutoff = true;
+  checkChain({svfM(lo, 0, 2), svfM(lo, 1, 3), svfM(filt(0, 4, 0, 500.0f), 2, 4), svfM(b1, 3, 6), ramp, svfM(hi, 4, 7)});
+}
 
 // ---- EQ.1b: state size, param ramps, exactness at rest ---------------------------------------------------------------
 namespace {
