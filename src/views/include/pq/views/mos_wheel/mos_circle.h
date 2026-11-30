@@ -310,6 +310,7 @@ private:
   double glowWake_ = -1.0;  // > 0: seconds until the next timed hold releases (set by stepGlows)
   void kick();                    // requests frames (no-op while animating)
   bool animating_ = false;
+  bool settling_ = false;  // SW.6: settled for one frame (the next one stops)
   double lastFrame_ = -1.0;
 };
 

@@ -335,14 +335,18 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_audio_from.cpp  # RT.3: Audio From choosers, the circuit's Audio In terminal, goldens
     views/test_recording_views.cpp  # T6.7: the audio strip's input chooser + arm, the arrangement's live recording overlay
   DEPS pq_views nlohmann_json::nlohmann_json)
-# T3.7: the shell window idling: 0 frames in 10 s at < 0.1 % CPU (exit 77 = no display). SW.6: over the audio fixture
-# (audio + MIDI tracks, meters, waveforms): with `empty` an audio track's redraw loop (SW-A-01) never reached CI.
+# T3.7: the shell window idling: 0 frames in 10 s at < 0.1 % CPU (exit 77 = no display). SW.6: over (a copy of) the
+# audio fixture (audio + MIDI tracks, meters, waveforms): with `empty` an audio track's redraw loop (SW-A-01) never
+# reached CI. A copy: opening it writes the waveform cache into the project folder.
+add_test(NAME pqdaw_idle_shell_fixture
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${PQ_SOURCE_DIR}/tests/views/fixtures/audio ${CMAKE_CURRENT_BINARY_DIR}/idle_shell_audio)
+set_tests_properties(pqdaw_idle_shell_fixture PROPERTIES FIXTURES_SETUP pqdaw_idle_audio)
 add_test(NAME pqdaw_idle_shell
-  COMMAND pqdaw --project ${PQ_SOURCE_DIR}/tests/views/fixtures/audio --idle-check 10)
+  COMMAND pqdaw --project ${CMAKE_CURRENT_BINARY_DIR}/idle_shell_audio --idle-check 10)
 # T0.x-flake: up to 30 s of settling and 3 measurement windows when outside events disturb one.
 # T3.18: its own (empty) settings directory, so the user's saved audio device (an ASIO driver, say) is not opened.
 # T6.4: no MIDI ports either (PQ_NO_MIDI: the user's controller is not opened by a test).
-set_tests_properties(pqdaw_idle_shell PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+set_tests_properties(pqdaw_idle_shell PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 FIXTURES_REQUIRED pqdaw_idle_audio
   ENVIRONMENT "PQ_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/settings_idle_shell;PQ_NO_MIDI=1")
 add_test(NAME pqdaw_screenshot_shell
   COMMAND pqdaw --screenshot shell ${CMAKE_CURRENT_BINARY_DIR}/pqdaw_screenshot_shell.png --project ${PQ_SOURCE_DIR}/tests/views/fixtures/empty)

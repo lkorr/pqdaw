@@ -1085,6 +1085,7 @@ InfoText MosCircle::info() const {
 void MosCircle::kick() {
   if (!animating_) lastFrame_ = -1.0;  // the first frame only takes the time: easing starts from what is on screen
   animating_ = true;
+  settling_ = false;
   requestFrame();  // once per frame however often it is asked (the tree dedups); none outside a tree
 }
 
@@ -1224,9 +1225,16 @@ void MosCircle::onFrame(double now) {
   const bool glowing = stepGlows(now);
   if (easing || glowing || hadGlow) markDirty();
   if (easing || glowing) {
+    settling_ = false;
+    requestFrame();
+  } else if (!settling_) {
+    // Settled (held notes at their sustain too). One more frame still animating: a host that repaints a face's live
+    // layer only while it animates (the project patch's tuning block) draws this final state.
+    settling_ = true;
     requestFrame();
   } else {
-    animating_ = false;  // settled (held notes at their sustain too): this frame's damage draws the final state
+    settling_ = false;
+    animating_ = false;
     if (glowWake_ >= 0.0) (void)requestTimer(glowWake_);  // a timed hold releases then
   }
 }
