@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,5 +58,8 @@ std::string dataProblem(const DataValue& v);
 // malformed string (wrong length, characters, or padding).
 std::string encodeFloats(const std::vector<float>& v);
 bool decodeFloats(std::string_view b64, std::vector<float>& out);
+// VP.7: the same for raw bytes (a plugin device preset's state blob).
+std::string encodeBase64(std::span<const uint8_t> bytes);
+bool decodeBase64(std::string_view b64, std::vector<uint8_t>& out);
 
 }  // namespace pq::meta

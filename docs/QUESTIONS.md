@@ -3795,3 +3795,33 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   editor in an on-screen window placed exactly over the node (not a capture: no zoom / overlap with canvas content);
   (c) hook the plugin's SwapBuffers to read its back buffer (invasive, per-driver).
 - Choice: (a). The cloaked placement helped no installed plugin, so it is not kept. (b) is a possible later task.
+
+## Q?-VP.7-a · 2026-11-30 · VP.7 · Plugins in the browser: one row per plugin, which format, what is "an instrument"
+- Context: the plan asks for a plugin found in both formats to show once with a format choice, and the browser to sort
+  plugins into Instruments / Effects; the scan cache's refs carry no category the document keeps.
+- Choices (each reversible):
+  - Same plugin = same kind, vendor and name, case-folded (`library::buildPluginList`). Names that differ between the
+    formats ("Serum 2" / "Serum2") stay two rows.
+  - Default format: CLAP when its CLAP version takes a per-note tuning expression (`PluginRef::noteTuning`: exact
+    per-note pitch, pitch out Tuning), else VST3 (the more tested hosting path here). Double-click and drag use it; the
+    row's right-click menu adds the other ("Add as CLAP" / "Add as VST3", the default checked). Not remembered per
+    plugin (vs a sticky per-plugin choice in the scan cache — easy to add if wanted).
+  - Instrument = note input and no main audio input (`doc::pluginRefIsInstrument`, the + menu's rule since VP.4), not
+    the scanner's VST3 subcategory / CLAP feature (a vocoder-like synth with an audio input lists as an effect).
+  - Drops of devices (plugins, modules, presets) on an arrangement lane add them at the end of that track's chain
+    (before: refused there, "drop presets onto a device chain"). A drop below the tracks is refused (no new track).
+
+## Q?-VP.7-b · 2026-11-30 · VP.7 · A plugin device's panel and presets
+- Context: a plugin device used to show a knob for every param (thousands for big synths); the plan: exposed params as
+  knobs with a "+ expose" picker; presets must carry the plugin's state.
+- Choices (each reversible):
+  - The panel shows the EXPOSED params only (value set, automated, wired, mapped: VP.4's rule); "+" in the frame's
+    title opens a searchable picker; exposing writes the param's default value, removing deletes the value (a param
+    still automated / wired / mapped stays exposed, the status line says so). A knob's reset (double-click) writes the
+    default instead of removing the value, so the knob stays. Hidden and read-only params are not offered.
+  - A preset stores the state blob inline (`"pluginState"`, base64, after the devices so the browser's 4 KiB sniff still
+    sees the patch) and no project state file name. Loading pastes the device, then hands the blob to its instance
+    (the live one: `PluginInstance::loadState` on the main thread; else the pool's cache before creation). Hot-swap
+    does the same on the existing instance. Plugin presets list under their plugin in the Plugins category (both
+    formats' presets under the one row).
+  - A default preset (Defaults/<plugin name>.pqpreset) applies when the plugin is added from the browser / + menu.

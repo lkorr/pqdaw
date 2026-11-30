@@ -403,7 +403,8 @@ void BlockFrame::paintOver(ui::PaintContext& ctx) {
 
 doc::Panel typePanel(const doc::Device& d) { return doc::isNoteDevice(d) ? doc::noteDevicePanel(d) : doc::Panel{}; }
 
-doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, bool* face) {
+doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, bool* face,
+                     std::span<const uint32_t> pluginExposed) {
   if (face != nullptr) *face = false;
   // TMM.10 / GU.7: a native engine with a face: its module's panel (the face's sections and plain controls).
   if (doc::isMetaDevice(d))
@@ -415,11 +416,19 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
   // AP.6: a device whose type has its own panel (the Arpeggiator's); others get the generic one below.
   if (doc::Panel p = typePanel(d); !p.empty()) return p;
   doc::Panel p;
+  // VP.7: a plugin's panel shows its exposed params only (a synth may have thousands).
+  const bool plugin = doc::isPluginDevice(d);
+  auto shown = [&](const devices::ParamInfo& prm) {
+    if (prm.hidden) return false;
+    if (!plugin) return true;
+    const std::optional<uint32_t> id = doc::pluginParamId(prm.name);
+    return id && std::binary_search(pluginExposed.begin(), pluginExposed.end(), *id);
+  };
   // Columns 64 wide; a knob takes a 56-px slot, a toggle or a number box a 28-px one, 6 px between rows; two knob rows
   // per column for up to eight controls (wider, Live-like), else three.
   size_t count = sig.consts.size();
-  for (const devices::ParamInfo& prm : sig.params) count += prm.hidden ? 0u : 1u;
-  const bool pitchOut = doc::isPluginDevice(d) && d.kind == doc::DeviceKind::Instrument;  // VP.5: its pitch out menu
+  for (const devices::ParamInfo& prm : sig.params) count += shown(prm) ? 1u : 0u;
+  const bool pitchOut = plugin && d.kind == doc::DeviceKind::Instrument;  // VP.5: its pitch out menu
   count += pitchOut ? 1u : 0u;
   constexpr float kCol = 64.0f, kKnobH = 56.0f, kSmallH = 28.0f, kGap = 6.0f, kW = 56.0f;
   const float colH = static_cast<float>(count <= 8 ? 2 : 3) * (kKnobH + kGap) - kGap;
@@ -440,7 +449,7 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
     y += h + kGap;
   };
   for (const devices::ParamInfo& prm : sig.params) {
-    if (prm.hidden) continue;
+    if (!shown(prm)) continue;
     // A label the patch gave (@label) is kept as written; a bare name in title case. (A toggle names itself.)
     const std::string label = prm.label == prm.name ? titleCase(prm.label) : prm.isBool ? prm.label : std::string();
     if (prm.isBool) place("toggle", kSmallH - 6.0f, doc::controlBinding(d.id, prm.name), label);
@@ -451,7 +460,8 @@ doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, 
   for (const devices::ConstInfo& c : sig.consts) place("number", kSmallH, doc::settingBinding(d.id, c.name), titleCase(c.name));
   if (pitchOut) place("menu", kSmallH, doc::settingBinding(d.id, std::string(doc::kPluginPitchOutSetting)), "Pitch out");
   p.width = std::max(kW, x + kW);
-  p.height = count == 0 ? 0.0f : colH;
+  if (plugin && count == 0) p.width = 2.0f * kCol + kW;  // VP.7: room for the frame's hint (no knobs yet)
+  p.height = count == 0 && !plugin ? 0.0f : colH;
   return p;
 }
 

@@ -269,6 +269,13 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
     displayTab_ = &dispTab;
     dispTab.setInfo("Display", "How often meters and visualisers are redrawn.");
     dispTab.onSelect = [this] { showTab(Tab::Display); };
+    if (ctx_->pluginScanPort()) {  // VP.7
+      auto& plugTab = tabs.add<TabLabel>("plugins", "Plugins");
+      pluginsTab_ = &plugTab;
+      plugTab.setInfo("Plugins", "The VST3 / CLAP folders scanned, Rescan, the files that failed, and which plugin "
+                                 "editors always open in a window.");
+      plugTab.onSelect = [this] { showTab(Tab::Plugins); };
+    }
   }
   tabs.selected = &audioTab;
 
@@ -469,6 +476,7 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
   if (ctx_) buildWarpTab(body);  // T6.8
   if (ctx_) buildRecordTab(body);  // T6.7b
   if (ctx_) buildDisplayTab(body);  // OP.2
+  if (ctx_ && ctx_->pluginScanPort()) buildPluginsTab(body);  // VP.7
 
   port_.setListener([alive = alive_, this] {
     if (*alive) refresh();
@@ -598,6 +606,7 @@ void PreferencesWindow::showTab(Tab t) {
   if (t == Tab::Warp && !warpPage_) return;
   if (t == Tab::Record && !recordPage_) return;
   if (t == Tab::Display && !displayPage_) return;
+  if (t == Tab::Plugins && !pluginsPage_) return;
   tab_ = t;
   audioPage_->setVisible(t == Tab::Audio);
   if (libraryPage_) libraryPage_->setVisible(t == Tab::Library);
@@ -605,6 +614,8 @@ void PreferencesWindow::showTab(Tab t) {
   if (warpPage_) warpPage_->setVisible(t == Tab::Warp);
   if (recordPage_) recordPage_->setVisible(t == Tab::Record);
   if (displayPage_) displayPage_->setVisible(t == Tab::Display);
+  if (pluginsPage_) pluginsPage_->setVisible(t == Tab::Plugins);
+  if (t == Tab::Plugins) updatePlugins(true);
   if (t == Tab::Display) updateDisplay();
   if (t == Tab::Midi) updateMidi();
   auto* tabs = static_cast<TabColumn*>(tabs_);
@@ -613,6 +624,7 @@ void PreferencesWindow::showTab(Tab t) {
                    : t == Tab::Warp    ? static_cast<const Widget*>(warpTab_)
                    : t == Tab::Record  ? static_cast<const Widget*>(recordTab_)
                    : t == Tab::Display ? static_cast<const Widget*>(displayTab_)
+                   : t == Tab::Plugins ? static_cast<const Widget*>(pluginsTab_)
                                        : static_cast<const Widget*>(midiTab_);
   tabs->markDirty();
 }
@@ -1015,6 +1027,7 @@ void PreferencesWindow::onTimer(uint32_t id) {
   if (id != timer_) return;
   timer_ = 0;
   updateReadouts(false);
+  if (pluginsPage_ && tab_ == Tab::Plugins) updatePlugins();  // VP.7: the scan's progress
   startPolling();
 }
 

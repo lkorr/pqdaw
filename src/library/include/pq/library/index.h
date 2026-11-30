@@ -64,14 +64,16 @@ enum class Category : uint8_t {
   Grooves,
   MetaModules,  // TMM.10: chain meta devices (their presets); listed after Audio Effects (categoryOrder)
   NoteEffects,  // AP.2: note devices (the Arpeggiator; their presets): listed after Audio Effects
+  Plugins,      // VP.7: the scanned VST3 / CLAP plugins (pq/library/plugins.h; no file of the index has it)
   Count
 };
 // TMM.10: the categories in the order the browser lists them (Meta Modules after Audio Effects; the enum keeps its
 // values for the index file).
+// VP.7: Plugins after Meta Modules.
 inline constexpr Category kCategoryOrder[] = {Category::Instruments, Category::AudioEffects, Category::NoteEffects,
-                                              Category::MetaModules, Category::Racks,        Category::Samples,
-                                              Category::Clips,       Category::Tunings,      Category::Patches,
-                                              Category::Grooves};
+                                              Category::MetaModules, Category::Plugins,      Category::Racks,
+                                              Category::Samples,     Category::Clips,        Category::Tunings,
+                                              Category::Patches,     Category::Grooves};
 std::string_view categoryName(Category c) noexcept;
 
 // Entry flags.
@@ -224,7 +226,7 @@ Category categorize(ItemKind kind, PlaceKind place, std::string_view relDir, std
                     Category sniffed) noexcept;
 
 // The kind a preset file declares, from its first bytes (`head`, up to 4 KiB): a "rack" key → Racks;
-// else (TMM.10) a "patch" value "meta:…" → MetaModules; else the first "kind" value: "instrument" → Instruments,
+// else (TMM.10) a "patch" value "meta:…" → MetaModules (AP.2 "note:…" → NoteEffects, VP.7 "plugin:…" → Plugins); else the first "kind" value: "instrument" → Instruments,
 // "audioEffect" → AudioEffects; else None. Provisional until T5.11 fixes the preset format (QUESTIONS Q153).
 Category sniffDeviceCategory(std::string_view head) noexcept;
 

@@ -102,6 +102,7 @@ std::string_view categoryName(Category c) noexcept {
     case Category::Grooves: return "Grooves";
     case Category::MetaModules: return "Meta Modules";  // TMM.10
     case Category::NoteEffects: return "Note Effects";  // AP.2
+    case Category::Plugins: return "Plugins";  // VP.7
     case Category::Count: break;
   }
   return "?";
@@ -307,6 +308,7 @@ Category sniffDeviceCategory(std::string_view head) noexcept {
     while (at < head.size() && (head[at] == ' ' || head[at] == '\t' || head[at] == '\r' || head[at] == '\n')) ++at;
     if (head.substr(at).starts_with("\"meta:")) return Category::MetaModules;
     if (head.substr(at).starts_with("\"note:")) return Category::NoteEffects;  // AP.2: a note device's preset
+    if (head.substr(at).starts_with("\"plugin:")) return Category::Plugins;    // VP.7: a plugin device's preset
   }
   if (valueAfterKey("\"kind\"", 0, &at)) {
     while (at < head.size() && (head[at] == ' ' || head[at] == '\t' || head[at] == '\r' || head[at] == '\n')) ++at;

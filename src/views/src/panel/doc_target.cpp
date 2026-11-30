@@ -311,6 +311,14 @@ public:
           dispatch(doc::ops::setLaneParam(p, b.device, *lane_, std::nullopt));
           break;
         }
+        // VP.7: a plugin's param keeps a value at its default (its knob stays: removing the value would un-expose it;
+        // the "+" picker does that).
+        if (r.device != nullptr && doc::isPluginDevice(*r.device) && r.device->plugin)
+          if (const std::optional<uint32_t> id = doc::pluginParamId(b.name))
+            if (const doc::PluginParamRef* pr = r.device->plugin->param(*id)) {
+              dispatch(doc::ops::setDeviceParam(p, b.device, b.name, std::clamp(pr->defaultValue, 0.0, 1.0)));
+              break;
+            }
         dispatch(doc::ops::setDeviceParam(p, b.device, b.name, std::nullopt));
         break;
       case How::MetaParam: dispatch(doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, std::nullopt)); break;

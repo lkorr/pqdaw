@@ -197,16 +197,12 @@ std::string dataProblem(const DataValue& v) {
   return {};
 }
 
-std::string encodeFloats(const std::vector<float>& v) {
-  const size_t n = v.size() * 4;
+std::string encodeBase64(std::span<const uint8_t> bytes) {
+  const size_t n = bytes.size();
   std::string out;
   out.reserve((n + 2) / 3 * 4);
-  auto byte = [&](size_t i) -> uint32_t {
-    const uint32_t bits = std::bit_cast<uint32_t>(v[i / 4]);
-    return (bits >> (8 * (i % 4))) & 0xFFu;  // little-endian
-  };
   for (size_t i = 0; i < n; i += 3) {
-    const uint32_t b0 = byte(i), b1 = i + 1 < n ? byte(i + 1) : 0, b2 = i + 2 < n ? byte(i + 2) : 0;
+    const uint32_t b0 = bytes[i], b1 = i + 1 < n ? bytes[i + 1] : 0u, b2 = i + 2 < n ? bytes[i + 2] : 0u;
     const uint32_t w = (b0 << 16) | (b1 << 8) | b2;
     out += kB64[(w >> 18) & 63];
     out += kB64[(w >> 12) & 63];
@@ -216,10 +212,9 @@ std::string encodeFloats(const std::vector<float>& v) {
   return out;
 }
 
-bool decodeFloats(std::string_view s, std::vector<float>& out) {
-  out.clear();
+bool decodeBase64(std::string_view s, std::vector<uint8_t>& bytes) {
+  bytes.clear();
   if (s.size() % 4 != 0) return false;
-  std::vector<uint8_t> bytes;
   bytes.reserve(s.size() / 4 * 3);
   for (size_t i = 0; i < s.size(); i += 4) {
     const bool last = i + 4 == s.size();
@@ -242,7 +237,22 @@ bool decodeFloats(std::string_view s, std::vector<float>& out) {
     if (pad < 2) bytes.push_back(static_cast<uint8_t>(w >> 8));
     if (pad < 1) bytes.push_back(static_cast<uint8_t>(w));
   }
-  if (bytes.size() % 4 != 0) return false;
+  return true;
+}
+
+std::string encodeFloats(const std::vector<float>& v) {
+  std::vector<uint8_t> bytes(v.size() * 4);
+  for (size_t i = 0; i < v.size(); ++i) {
+    const uint32_t bits = std::bit_cast<uint32_t>(v[i]);
+    for (size_t k = 0; k < 4; ++k) bytes[4 * i + k] = static_cast<uint8_t>(bits >> (8 * k));  // little-endian
+  }
+  return encodeBase64(bytes);
+}
+
+bool decodeFloats(std::string_view s, std::vector<float>& out) {
+  out.clear();
+  std::vector<uint8_t> bytes;
+  if (!decodeBase64(s, bytes) || bytes.size() % 4 != 0) return false;
   out.resize(bytes.size() / 4);
   for (size_t i = 0; i < out.size(); ++i) {
     const uint32_t bits = static_cast<uint32_t>(bytes[4 * i]) | (static_cast<uint32_t>(bytes[4 * i + 1]) << 8) |

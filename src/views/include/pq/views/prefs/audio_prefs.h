@@ -81,6 +81,10 @@
 //   │ Display │ Animation                                                        │
 //   │         │   Meter & Visualiser Rate   [30 Hz][60 Hz]                       │
 //
+// VP.7: a Plugins tab (with a ViewContext holding a PluginScanPort; pq/views/prefs/plugin_prefs.h): the scan's
+// folders (Add Folder… / Remove), Rescan with its progress, the failed files with their reason and Retry, and each
+// plugin's "Always in a Window" flag.
+//
 // Browse… and Add Folder… open the folder picker (FileDialogs::chooseFolder). The location applies at once
 // (Library::changeUserLibrary: the browser's User Library place re-points and re-indexes; saves go there) and the app
 // keeps it in the settings file; the Samples Folder likewise (Library::changeSamplesFolder; shown: the default
@@ -105,6 +109,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
+#include "pq/views/prefs/plugin_prefs.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views {
@@ -387,7 +392,7 @@ public:
   // T5.x-library-prefs: the tabs (0 Audio, 1 Library, 2 MIDI: T6.4) and the Library tab's controls (null without a
   // context).
   // Warp: T6.8, Record: T6.7b, Display: OP.2 (with a context)
-  enum class Tab : uint8_t { Audio, Library, Midi, Warp, Record, Display };
+  enum class Tab : uint8_t { Audio, Library, Midi, Warp, Record, Display, Plugins };
   void showTab(Tab t);
   Tab tab() const noexcept { return tab_; }
   ui::Button* browseUserLibrary() const noexcept { return browse_; }
@@ -423,6 +428,19 @@ public:
   // The selected row of the Places list (-1 none).
   int32_t selectedFolder() const noexcept;
   void selectFolder(int32_t row);
+  // VP.7: the Plugins tab's parts (null without a PluginScanPort). Each list is one control: rowRect / actionRect (its
+  // Retry button, its check box) in device px of the visible row i.
+  ui::Widget* pluginFolderList() const noexcept { return pluginFolders_; }
+  ui::Widget* pluginFailedList() const noexcept { return pluginFailed_; }
+  ui::Widget* pluginList() const noexcept { return pluginList_; }
+  ui::Button* pluginAddFolder() const noexcept { return pluginAdd_; }
+  ui::Button* pluginRemoveFolder() const noexcept { return pluginRemove_; }
+  ui::Button* pluginRescan() const noexcept { return pluginRescan_; }
+  const std::string& pluginScanText() const;
+  static ui::IRect pluginListRow(const ui::Widget& list, int32_t i);     // device px; empty: scrolled out
+  static ui::IRect pluginListAction(const ui::Widget& list, int32_t i);  // its Retry / check box
+  const PluginScanState& pluginsShown() const noexcept { return pluginsShown_; }
+  void updatePlugins(bool force = false);
 
   static constexpr uint32_t kPollTimer = 1;
   static constexpr double kPollSeconds = 0.5;
@@ -434,6 +452,7 @@ private:
   void sendTone();
   void buildLibraryTab(ui::Widget& body);
   void updateLibrary();
+  void buildPluginsTab(ui::Widget& body);  // VP.7 (plugin_prefs.cpp)
   void buildMidiTab(ui::Widget& body);
   void updateMidi();
   void updateMts();  // VP.11
@@ -481,6 +500,13 @@ private:
   ui::Toggle* readoutRate_[2] = {nullptr, nullptr};
   ui::Dropdown* macroPreset_ = nullptr;      // T8.1: macro mode's key preset (ViewPrefs::macroPreset)
   std::vector<std::string> macroPresets_;    // the ids in assets/macro, as listed
+  ui::Label* pluginsTab_ = nullptr;          // VP.7
+  ui::Widget *pluginsPage_ = nullptr, *pluginFolders_ = nullptr, *pluginFailed_ = nullptr, *pluginList_ = nullptr;
+  ui::Button *pluginAdd_ = nullptr, *pluginRemove_ = nullptr, *pluginRescan_ = nullptr;
+  ui::Label* pluginStatus_ = nullptr;
+  PluginScanState pluginsShown_;
+  uint64_t pluginsRev_ = 0;
+  bool pluginsScanning_ = false;
   ui::Toggle* mtsMaster_ = nullptr;          // VP.11
   ui::Button* mtsReinit_ = nullptr;
   ui::Label* mtsStatus_ = nullptr;

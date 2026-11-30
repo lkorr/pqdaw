@@ -23,8 +23,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "pq/core/result.h"
 #include "pq/document/model.h"
@@ -39,9 +41,12 @@ struct PresetFile {
   std::string name;
   DevicePtr device;  // the preset's device (a group preset: its group)
   BlockSet blocks;   // GU.2: every device of the file (the device first) and the wires among them
+  // VP.7: a plugin device's preset: the instance's state blob as it was saved ("pluginState", base64; empty: none). The
+  // device's PluginRef::state names no file then (a preset travels alone).
+  std::vector<uint8_t> pluginState;
   bool groupPreset() const noexcept { return blocks.devices.size() > 1 || !blocks.wires.empty(); }
 };
-Result<std::string> serializePreset(const Device& device, std::string_view name);
+Result<std::string> serializePreset(const Device& device, std::string_view name, std::span<const uint8_t> pluginState = {});
 // GU.2: a GROUP PRESET (a block set whose first device is its one top-level block, a group: ops::copyBlocks of a group).
 Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name);
 Result<PresetFile> parsePreset(std::string_view text, std::string_view fileName = {});

@@ -27,7 +27,9 @@
 #include "pq/document/meta.h"
 #include "knob_positions.h"
 #include "json_io.h"
+#include "pq/meta/data.h"
 #include "pq/meta/registry.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/modules.h"
 
 namespace pq::doc {
@@ -299,12 +301,13 @@ public:
     w_.key("name");
     w_.string(PathSeg(&root, "name"), name);
   }
-  void presetFile(const Device& d, std::string_view name) {
+  void presetFile(const Device& d, std::string_view name, std::span<const uint8_t> pluginState = {}) {
     const std::vector<DevicePtr> one{std::shared_ptr<const Device>(std::shared_ptr<const Device>(), &d)};
-    presetFile(one, {}, name);
+    presetFile(one, {}, name, pluginState);
   }
   // GU.2: a group preset holds the group, everything inside it and the wires among them (a block set).
-  void presetFile(const std::vector<DevicePtr>& devices, const WireList& list, std::string_view name) {
+  void presetFile(const std::vector<DevicePtr>& devices, const WireList& list, std::string_view name,
+                  std::span<const uint8_t> pluginState = {}) {
     const PathSeg root;
     libraryHead(root, "pqpreset", name);
     const PathSeg devs(&root, "devices");
@@ -313,6 +316,10 @@ public:
     deviceList(devs, devices);
     w_.endArray();
     wires(PathSeg(&root, "wires"), list);
+    if (!pluginState.empty()) {  // VP.7: a plugin device's state blob (after the devices: the browser sniffs the head)
+      w_.key("pluginState");
+      w_.string(PathSeg(&root, "pluginState"), meta::encodeBase64(pluginState));
+    }
     w_.endObject();
     out_ += "\n";
   }
@@ -1911,7 +1918,7 @@ public:
   }
   PresetFile presetFile() {
     const PathSeg root;
-    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires"};
+    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires", "pluginState"};
     PresetFile out;
     Members m(r_, root, K);
     size_t devicesPos = 0;
@@ -1923,6 +1930,10 @@ public:
       }
       if (k == 4) {  // GU.2: a group preset's wires
         if (std::shared_ptr<const WireList> w = wireList(f)) out.blocks.wires = *w;
+        continue;
+      }
+      if (k == 5) {  // VP.7: a plugin device's state
+        if (!meta::decodeBase64(str(f), out.pluginState)) r_.failValue(f, "not base64");
         continue;
       }
       devicesPos = r_.valueStart();
@@ -5051,8 +5062,10 @@ std::optional<TuningDef> portable(const TuningAssignment& a, const Project* p) {
 
 }  // namespace
 
-Result<std::string> serializePreset(const Device& device, std::string_view name) {
-  return encodeLibrary([&](Encoder& e) { e.presetFile(device, name); });
+Result<std::string> serializePreset(const Device& device, std::string_view name, std::span<const uint8_t> pluginState) {
+  if (!pluginState.empty() && !isPluginDevice(device))
+    return Error{ErrorCode::InvalidArgument, "$.pluginState: only a plugin device's preset holds a plugin state", {}};
+  return encodeLibrary([&](Encoder& e) { e.presetFile(device, name, pluginState); });
 }
 Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name) {
   if (blocks.devices.empty() || !isGroupDevice(*blocks.devices.front()) || blocks.devices.front()->group.valid())

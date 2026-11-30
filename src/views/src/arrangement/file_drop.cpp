@@ -12,6 +12,7 @@
 #include "internal.h"
 #include "lane_paint.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/browser/library_load.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/midi_import.h"
 
@@ -23,6 +24,17 @@ namespace am = arrangement_metrics;
 namespace {
 
 bool takesFiles(const DragPayload& p) { return p.kind == ui::DragKind::Files || p.kind == ui::DragKind::BrowserItems; }
+
+// VP.7: devices from the browser (catalog devices — modules, plugins — and device presets): onto the track under the
+// pointer, at the end of its chain, as the Device view's drop and the + menu add them.
+bool deviceItems(const DragPayload& p) {
+  if (p.kind != ui::DragKind::BrowserItems || p.paths.empty()) return false;
+  for (const std::string& s : p.paths) {
+    const LibraryItem k = libraryItemOf(s);
+    if (k != LibraryItem::CatalogDevice && k != LibraryItem::Preset) return false;
+  }
+  return true;
+}
 
 std::string plural(uint32_t n, const char* one, const char* many) {
   return std::to_string(n) + " " + (n == 1 ? one : many);
@@ -150,6 +162,13 @@ DropFeedback FileDrop::over(EditSurface& s, const DragPayload& p, Vec2 pos, Mods
     if (hovering_) leave(s);
     return {};
   }
+  if (deviceItems(p)) {  // VP.7: onto a track's chain (no clip ghosts, no probes)
+    hovering_ = false;
+    plan_ = {};
+    damageGhosts();
+    if (!spot_.track.valid() || spot_.row < 0) return {DropEffect::None, Cursor::NotAllowed};
+    return {DropEffect::Copy, Cursor::Arrow};
+  }
   if (!hovering_ || p.paths != paths_) classify(p);
   hovering_ = true;
   if (audio_.empty()) {
@@ -194,6 +213,22 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
   hovering_ = false;
   damageGhosts();
   ViewContext& ctx = view_.context();
+  if (deviceItems(p)) {  // VP.7: each item at the end of the track's chain (one undo step each)
+    if (fb.effect == DropEffect::None) return DropEffect::None;
+    uint32_t added = 0;
+    std::string status;
+    for (const std::string& item : p.paths) {
+      auto r = loadDeviceItem(ctx, item, DeviceSlot{spot_.track, doc::kAppend, {}});
+      if (r) ++added;
+      else status = "Could not add " + (p.label.empty() ? item : p.label) + ": " + r.error().message;
+    }
+    if (added > 0) {
+      ctx.setSelectedTrack(spot_.track);
+      if (status.empty()) status = (p.paths.size() == 1 && !p.label.empty() ? p.label : plural(added, "device", "devices")) + " added";
+    }
+    ctx.setStatus(status);
+    return added > 0 ? DropEffect::Copy : DropEffect::None;
+  }
   if (fb.effect == DropEffect::None) {
     ctx.fileProbes().setListener(nullptr);
     return DropEffect::None;

@@ -103,7 +103,11 @@ private:
 // (doc::enginePanel: the Wavetable's, the Envelope's, the analysers') is that panel; any other block one control per
 // visible param — a knob, a toggle for a bool, a number box for a stepped one — and one number box per structural
 // setting, flowed into columns of 64 logical px. `face` (out): whether it is an engine's face.
-doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, bool* face = nullptr);
+// VP.7: a plugin device shows only its EXPOSED params (`pluginExposed`: doc::exposedPluginParams, ids ascending; the
+// "+" picker in its title bar adds and removes them), then its pitch out (an instrument); an empty plugin panel keeps
+// one row of height (the frame says how to expose one).
+doc::Panel leafPanel(const devices::DeviceSignature& sig, const doc::Device& d, bool* face = nullptr,
+                     std::span<const uint32_t> pluginExposed = {});
 // AP.9: the panel `d`'s TYPE supplies (today a note device's own: doc::noteDevicePanel, the Arpeggiator's), empty: none.
 // The Device view draws it as the leaf's panel (leafPanel) and the project patch view draws the block as it.
 doc::Panel typePanel(const doc::Device& d);

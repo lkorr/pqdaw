@@ -44,6 +44,7 @@
 #include "pq/views/piano_roll/clip_view.h"
 #include "piano_roll/roll_state.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/views/note_preview.h"  // the roll scenes make their bends and declarations as the roll does
 #include "piano_roll/roll_help.h"   // KB.help: the help panel scenes
 #include "pq/views/mos_wheel/mos_chart.h"
@@ -556,6 +557,25 @@ Status setupPrefsTab(Shell& shell, PreferencesWindow::Tab tab, const char* scene
 Status setupWarpPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Warp, "warp-prefs"); }
 Status setupRecordPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Record, "record-prefs"); }
 Status setupDisplayPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Display, "display-prefs"); }  // OP.2
+
+// VP.7: the Plugins tab over a scripted scan: a standard folder and the user's, a crashed and a hung file with their
+// reasons, three plugins (the synth's editor always in a window), a Rescan running at 3 / 7.
+Status setupPluginPrefs(Shell& shell) {
+  static FakePluginScanPort port;
+  port = FakePluginScanPort{};
+  port.current.defaultFolders = {"C:\\Program Files\\Common Files\\VST3", "C:\\Program Files\\Common Files\\CLAP"};
+  port.current.folders = {"D:\\Plugins"};
+  port.current.failed = {{"D:\\Plugins\\pq_test_crash.clap", false, "crashed (exception 0xC0000005)"},
+                         {"D:\\Plugins\\pq_test_hang.clap", true, "no answer in 20 s"}};
+  port.current.plugins = {{"vst3:7051D41A5E3C4B109A7F2C1100000002", "Tape Echo", "Echo Works", "vst3", true, false},
+                          {"vst3:5051D41A5E3C4B109A7F2C1100000002", "pq_test_fx", "pqdaw tests", "vst3", false, false},
+                          {"clap:org.pqdaw.test.synth", "pq_test_synth", "pqdaw tests", "clap", true, true}};
+  port.running = true;
+  port.done = 3;
+  port.total = 7;
+  shell.context().setPluginScanPort(&port);
+  return setupPrefsTab(shell, PreferencesWindow::Tab::Plugins, "plugin-prefs");
+}
 
 // EX.2: the Export Audio window over a scripted port: All Individual Tracks, Song, 24-bit TPDF, normalized, a fixed
 // folder (the golden must not show the machine's paths). Over a project with clips (the goldens pass the arrangement
@@ -1756,6 +1776,66 @@ Status setupBrowserSearch(Shell& shell) {
   b->setQuery("vo");
   b->select(0, false);
   shell.tree().setFocus(&b->searchField());
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+// VP.7: the browser's Plugins category over demoPluginCatalog(): Instruments / Effects by vendor, the format badges
+// (the default first), pq_test_fx selected.
+Status setupBrowserPlugins(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  ctx.library().setIndex(browserDemoIndex(ctx.projectDir() + "/samples"));
+  ctx.setPluginCatalog([] { return demoPluginCatalog(); });
+  ctx.setBrowserVisible(true);
+  shell.tree().layoutNow();
+  BrowserPanel* b = findBrowser(shell);
+  if (!b) return Error{ErrorCode::NotFound, "browser-plugins: no browser", {}};
+  b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Plugins)});
+  for (size_t i = 0; i < b->rows().size(); ++i)
+    if (b->rows()[i].plugin && b->cellText(b->rows()[i], BrowserColumn::Name) == "pq_test_fx") b->select(static_cast<int32_t>(i), false);
+  shell.tree().setFocus(&b->listWidget());
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+// VP.7: plugin devices in the Device view: pq_test_synth (CLAP, its gain and latency exposed: two knobs, then its pitch
+// out) and pq_test_fx (VST3, gain exposed), and Tape Echo with nothing exposed (the hint where its knobs would be).
+Status setupPluginPanel(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  if (ctx.deviceLibrary() == nullptr) return Error{ErrorCode::NotFound, "plugin-panel: no device library", {}};
+  ctx.setPluginCatalog([] { return demoPluginCatalog(); });
+  doc::DocumentStore& store = ctx.store();
+  auto run = [&](const doc::ops::EditResult& e) { return runEdit(store, e); };
+  const auto t = run(doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Midi, {}, "Keys"));
+  if (!t) return Error{ErrorCode::Unknown, "plugin-panel: createTrack failed", {}};
+  const doc::TrackId track = t->tracks[0];
+  const std::vector<doc::PluginRef> cat = demoPluginCatalog();
+  auto refOf = [&](std::string_view name, std::string_view format) -> const doc::PluginRef* {
+    for (const doc::PluginRef& r : cat)
+      if (r.name == name && r.format == format) return &r;
+    return nullptr;
+  };
+  const doc::PluginRef* synth = refOf("pq_test_synth", "clap");
+  const doc::PluginRef* fx = refOf("pq_test_fx", "vst3");
+  const doc::PluginRef* echo = refOf("Tape Echo", "vst3");
+  if (!synth || !fx || !echo) return Error{ErrorCode::NotFound, "plugin-panel: the demo catalog", {}};
+  const auto s = run(doc::ops::addPluginDevice(*store.current(), store.ids(), track, *synth, true));
+  const auto f = run(doc::ops::addPluginDevice(*store.current(), store.ids(), track, *fx, false));
+  const auto e = run(doc::ops::addPluginDevice(*store.current(), store.ids(), track, *echo, false));
+  if (!s || !f || !e) return Error{ErrorCode::Unknown, "plugin-panel: addPluginDevice failed", {}};
+  const doc::DeviceId sid = s->devices[0], fid = f->devices[0];
+  if (!run(doc::ops::setDeviceParam(*store.current(), sid, doc::pluginParamName(1), 0.5)) ||
+      !run(doc::ops::setDeviceParam(*store.current(), sid, doc::pluginParamName(2), 0.25)) ||
+      !run(doc::ops::setDeviceParam(*store.current(), fid, doc::pluginParamName(1), 0.7)))
+    return Error{ErrorCode::Unknown, "plugin-panel: exposing failed", {}};
+  ctx.setSelectedTrack(track);
+  ctx.setDetailVisible(true);
+  ctx.setDetailMode(DetailMode::Device);
+  setDetailHeight(shell, 300.0f);
+  DeviceChainView* v = findDeviceChain(shell);
+  if (v == nullptr) return Error{ErrorCode::NotFound, "plugin-panel: the Device view is not installed", {}};
+  const doc::DeviceId one[1] = {fid};
+  v->select(one);
   shell.tree().layoutNow();
   return Ok{};
 }
@@ -4593,6 +4673,7 @@ constexpr SceneEntry kScenes[] = {
     {"audio-prefs-wasapi", 1280, 800, setupAudioPrefsWasapi},
     {"library-prefs", 1280, 800, setupLibraryPrefs},
     {"midi-prefs", 1280, 800, setupMidiPrefs},
+    {"plugin-prefs", 1280, 800, setupPluginPrefs},  // VP.7
     {"warp-prefs", 1280, 800, setupWarpPrefs},
     {"record-prefs", 1280, 800, setupRecordPrefs},
     {"display-prefs", 1280, 800, setupDisplayPrefs},
@@ -4716,6 +4797,8 @@ constexpr SceneEntry kScenes[] = {
     {"browser-panel", 1280, 800, setupBrowserPanel},           // T5.10: the same --project (its samples as the User Library)
     {"browser-search", 1280, 800, setupBrowserSearch},         // T5.10
     {"browser-hotswap", 1280, 800, setupBrowserHotSwap},       // T5.11: the same --project
+    {"browser-plugins", 1280, 800, setupBrowserPlugins},       // VP.7: the same --project (its index; the demo plugins)
+    {"plugin-panel", 1280, 800, setupPluginPanel},             // VP.7 (an empty project)
 };
 
 std::string_view kNames[std::size(kScenes)] = {};
@@ -4810,6 +4893,48 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   if (img && (*gpu)->validationErrorCount() != 0)
     return Error{ErrorCode::Device, std::to_string((*gpu)->validationErrorCount()) + " Vulkan validation error(s)", {}};
   return img;  // the shell and the tree are destroyed before the context they subscribe to (declaration order)
+}
+
+std::vector<doc::PluginRef> demoPluginCatalog() {
+  auto param = [](uint32_t id, std::string name, double def, int32_t steps = 0, uint32_t flags = 1) {
+    doc::PluginParamRef p;
+    p.id = id;
+    p.name = std::move(name);
+    p.defaultValue = def;
+    p.steps = steps;
+    p.flags = flags;
+    return p;
+  };
+  auto ref = [](std::string format, std::string uid, std::string name, std::string vendor, bool instrument) {
+    doc::PluginRef r;
+    r.format = std::move(format);
+    r.uid = std::move(uid);
+    r.name = std::move(name);
+    r.vendor = std::move(vendor);
+    r.version = "1.0.0";
+    r.path = "C:/Program Files/Common Files/" + std::string(r.format == "clap" ? "CLAP/" : "VST3/") + r.name +
+             (r.format == "clap" ? ".clap" : ".vst3");
+    r.mainIn = instrument ? 0 : 2;
+    r.mainOut = 2;
+    r.noteIn = instrument ? 1 : 0;
+    return r;
+  };
+  std::vector<doc::PluginRef> out;
+  for (const char* f : {"vst3", "clap"}) {
+    doc::PluginRef s = ref(f, std::string(f) == "clap" ? "org.pqdaw.test.synth" : "5051D41A5E3C4B109A7F2C1100000001",
+                           "pq_test_synth", "pqdaw tests", true);
+    s.noteTuning = std::string(f) == "clap";
+    s.params = {param(1, "gain", 0.5), param(2, "latency", 0.0, 4096), param(3, "state", 0.0, 0, 4)};
+    out.push_back(std::move(s));
+    doc::PluginRef x = ref(f, std::string(f) == "clap" ? "org.pqdaw.test.fx" : "5051D41A5E3C4B109A7F2C1100000002", "pq_test_fx",
+                           "pqdaw tests", false);
+    x.params = {param(1, "gain", 0.5), param(2, "Latency", 0.0, 4096), param(3, "Tail", 0.0)};
+    out.push_back(std::move(x));
+  }
+  doc::PluginRef echo = ref("vst3", "7051D41A5E3C4B109A7F2C1100000002", "Tape Echo", "Echo Works", false);
+  echo.params = {param(1, "Mix", 0.5), param(2, "Time", 0.3), param(3, "Feedback", 0.4)};
+  out.push_back(std::move(echo));
+  return out;
 }
 
 std::shared_ptr<const library::Index> browserDemoIndex(std::string_view samplesDir, uint32_t extraFiles) {
