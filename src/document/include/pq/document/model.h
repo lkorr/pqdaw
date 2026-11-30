@@ -1409,6 +1409,10 @@ struct Project {
   PunchRegion punch;      // T6.1
   RecordSettings record;  // T6.1
   std::shared_ptr<const ControlMappingList> controlMappings;  // VP.9 (null: none)
+  // VP.11 (ARCHITECTURE "Plugin hosting" → MTS-ESP): the track whose key map the MTS-ESP master publishes as the
+  // default table; invalid (or not a MIDI track of the project): the project's default tuning (Project::defaultTuning)
+  // through the default note input. Not checked against the tracks: a deleted track falls back to the default.
+  TrackId mtsEspSource;
 };
 // Deep equality (pointer-equal subtrees are not descended into).
 bool operator==(const Project& a, const Project& b) noexcept;

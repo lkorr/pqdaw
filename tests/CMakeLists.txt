@@ -155,6 +155,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
     app/test_render_edits.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio through the service (nulls, one undo step, stale, save / load)
     app/test_pitch_out_link.cpp  # VP.5: pitch out through the link (Hz / MIDI clip interchange, in tune, curves, expression, setting, Bounce's live state)
+    app/test_mts_esp_link.cpp  # VP.11: the MTS-ESP master (fake LibMTS: tables, morph per block, multi-channel, refusal, absent) and MtsEsp pitch out
     app/test_wavetable_synth.cpp  # GU.8: the Wavetable Synth spawned at the notes; a chord plays, interpreter == JIT
     app/test_engine_modules.cpp  # GU.7: the Wavetable / Envelope modules render as their engines; the orbit's lowering tap
     app/test_noise_module.cpp  # NZ.1: the Noise module in a project (white unwired, Sync grid, On play vs Free, the display tap)
@@ -407,13 +408,17 @@ pq_add_test(pq_tests_graph PERF
 # plugins (VP.3): VST3 + CLAP hosting against the test plugins (tests/plugins/test_plugins, built into
 # <build>/test_plugins), the scanner through its child executable (crash / hang isolation, the cache).
 add_subdirectory(plugins/test_plugins)
+# VP.11: a fake LibMTS (tests/app/fake_libmts) for the MTS-ESP master's tests: <build>/test_plugins/mts/LIBMTS.dll.
+pq_test_plugin(pq_fake_libmts SUFFIX .dll OUTPUT_NAME LIBMTS DIR "${PQ_TEST_PLUGINS_OUT}/mts"
+  SOURCES app/fake_libmts/fake_libmts.cpp)
+add_dependencies(pq_tests_playback pq_fake_libmts)
 add_executable(pq_plugin_scan_child plugins/scan_child.cpp)
 target_link_libraries(pq_plugin_scan_child PRIVATE pq_plugins)
 pq_target_defaults(pq_plugin_scan_child)
 pq_add_test(pq_tests_plugins
   SOURCES plugins/test_scan.cpp plugins/test_instance.cpp
     plugins/test_plugin_graph.cpp  # VP.4: the plugin op in both backends, HostedPlugin
-    plugins/test_pitch_out.cpp  # VP.5: the pitch-out translator (MPE / Tuning / Raw, points, stealing, RtScope)
+    plugins/test_pitch_out.cpp  # VP.5: the pitch-out translator (MPE / Tuning / Raw, points, stealing, RtScope; VP.11 MtsEsp)
   DEPS pq_plugins pq_jit pq_graph nlohmann_json::nlohmann_json user32)
 add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
@@ -440,6 +445,7 @@ pq_add_test(pq_tests_engine PERF
     engine/test_silence.cpp
     engine/test_probes.cpp  # T4.5: live probes and cost meters on images
     engine/test_linear_response.cpp  # EQ.2: analytic responses vs interpreted impulse responses
+    engine/test_mts_tables.cpp  # VP.11: MTS-ESP tables per block (tuning params, static keys, seqlock, RtScope)
   DEPS pq_engine nlohmann_json::nlohmann_json)
 
 # AP.1: note stages (the per-slot chain between the merged events and the VoiceEngine) and the arpeggiator core.

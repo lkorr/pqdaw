@@ -66,6 +66,15 @@ public:
   // change ends every held note in the old mode first.
   void setPitchOut(PitchOutMode m) noexcept { pitchMode_.store(m, std::memory_order_relaxed); }
   PitchOutMode pitchOutMode() const noexcept { return pitchMode_.load(std::memory_order_relaxed); }
+  // VP.11 (pitch_out.h MtsEsp; any thread): the MTS-ESP output its key choice reads (the link's; null: none) and the
+  // table / MIDI channel its notes use (0: the default table; k: channel k's multi-channel table).
+  void setMts(const engine::MtsOutput* out, uint8_t channel) noexcept {
+    mtsOut_.store(out, std::memory_order_relaxed);
+    mtsChannel_.store(channel, std::memory_order_relaxed);
+  }
+  uint8_t mtsChannel() const noexcept { return mtsChannel_.load(std::memory_order_relaxed); }
+  // VP.11: notes played at their key's table pitch in MtsEsp mode (PitchOut::offTable; any thread, relaxed).
+  uint64_t offTableNotes() const noexcept { return offTable_.load(std::memory_order_relaxed); }
   // Tests: the audio thread's translator (read between blocks).
   const PitchOut& pitchOut() const noexcept { return pitch_; }
 
@@ -81,6 +90,9 @@ private:
   std::atomic<uint32_t> tail_{0};
   std::atomic<uint64_t> idleBlocks_{0};
   std::atomic<PitchOutMode> pitchMode_{PitchOutMode::Mpe};
+  std::atomic<const engine::MtsOutput*> mtsOut_{nullptr};  // VP.11
+  std::atomic<uint8_t> mtsChannel_{0};
+  std::atomic<uint64_t> offTable_{0};
   // Audio-thread state.
   PluginEvent events_[kMaxEventsPerBlock];
   PitchOut pitch_;  // VP.5

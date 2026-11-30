@@ -33,6 +33,7 @@ pq_add_module(pq_engine
     src/latency_plan.cpp
     src/live_input.cpp
     src/metronome.cpp
+    src/mts_tables.cpp  # VP.11: MTS-ESP tables per block (the master's thread pushes them)
     src/rtaudio_device.cpp
     src/sample_convert.cpp
     src/sequence.cpp

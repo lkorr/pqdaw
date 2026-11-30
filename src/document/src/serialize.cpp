@@ -246,6 +246,10 @@ public:
       w_.endObject();
     }
     controlMappings(PathSeg(&root, "controlMappings"), controlMappingsOf(p));  // VP.9
+    if (p.mtsEspSource.valid()) {  // VP.11 (absent: the default tuning)
+      w_.key("mtsEspSource");
+      w_.integer(p.mtsEspSource.value);
+    }
     viewState(p, view);
     w_.endObject();
     out_ += "\n";
@@ -1810,9 +1814,9 @@ public:
     static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",    "locators", "tunings",
                                              "tracks",        "returns",  "master",  "view",     "wires", "samples",
                                              "valuesInUnits", "legacyCurves", "punch", "record", "defaultTuning",
-                                             "controlMappings"};
+                                             "controlMappings", "mtsEspSource"};
     enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kUnits, kLegacy,
-           kPunch, kRecord, kDefaultTuning, kControlMappings };
+           kPunch, kRecord, kDefaultTuning, kControlMappings, kMtsEspSource };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
@@ -1841,6 +1845,7 @@ public:
         case kRecord: np->record = record(at); break;  // T6.1
         case kDefaultTuning: np->defaultTuning = TuningId{ref(at)}; break;  // TU.3
         case kControlMappings: mappings = controlMappingList(at); break;  // VP.9
+        case kMtsEspSource: np->mtsEspSource = TrackId{ref(at)}; break;   // VP.11
         case kLegacy: {
           r_.beginArray(at);
           for (size_t i = 0; r_.nextElement(at); ++i) {

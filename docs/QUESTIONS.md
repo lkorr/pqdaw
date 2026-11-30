@@ -3763,3 +3763,24 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: such plugins use the per-plugin "Always in a Window" flag (Editor menu; the scan cache). Open: why they do
   not draw (likely an OpenGL context in a child of a layered window); a later task could try a non-layered host per
   plugin placed on screen under the main window.
+
+## Q?-VP.11-a · 2026-11-29 · VP.11 · MTS-ESP: what the tables follow, where the source is chosen, how channels are given
+- Context: the plan's defaults (Q?-VP-h: the project default tuning + per-track multi-channel tables; Q?-VP-i: LibMTS
+  from a below-normal thread fed per block) leave open what "the table follows the tuning signal" covers, where the
+  project setting lives in the UI, how the 15 channel tables are handed out, and how a device says what applies.
+- Options / choices (each reversible):
+  - Morph: the engine recomputes a table from the project PARAM BLOCK (automation, knobs, MIDI mappings of the tuning's
+    generator / period / stretch / reference), once per image block, as the tuning node does; vs also reading the
+    tuning node's audio-rate inputs inside the unit (a modulator wire into a tuning param). Choice: the param block
+    only — a wire-modulated tuning keeps the table at the param value (the plugin then drifts from pqdaw's own voices).
+  - Source UI: Preferences → MIDI → MTS-ESP → "Source (this project)" (default tuning / a MIDI track), next to the
+    master switch, though it is a project setting (saved with the project, an undo step); vs a track context-menu
+    entry. Choice: the Preferences row (minimal UI; VP.6 owns the panels).
+  - Channels: a plugin in MtsEsp mode on a track whose 128-key table equals the source's plays on channel 1 (table 0);
+    other tables get channels 2 … 16 in document order, equal tables sharing one; beyond 15 tables: table 0 (said on
+    the device). The source track's own key map is the track's tuning, not its live clip's (KB.2) tuning.
+  - Device line: reuses the plugin frame's error line (title in the error colour) for "master off", "may follow the
+    default tuning" and "N notes off the MTS-ESP table"; vs a separate warning style. Choice: the error line.
+  - Off-table: a note more than 0.5 ¢ from its key's table Hz counts (it plays the table's pitch).
+  - Tables are computed in the engine's block hook: a publish wakes the engine (Engine::wake) and its next block
+    writes them; with no stream at all (no device and no null device running) nothing is pushed.

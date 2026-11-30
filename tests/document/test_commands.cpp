@@ -13,6 +13,7 @@
 #include "doc_fixture.h"
 #include "pq/document/meta.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/serialize.h"
 #include "pq/meta/envelope.h"
 
 using namespace pq::doc;
@@ -149,6 +150,13 @@ std::vector<Case> cases() {
   c.push_back({"SetRecordSettings (Meta)", [](Fixture&) -> Command {
                  return SetRecordSettings{RecordSettings{2, true, -12.0f, true, pq::kPpq / 4}};
                }, M, [](Fixture& f, const ChangeSet&) { CHECK(f.doc().record.countInBars == 2); }});
+  c.push_back({"SetMtsEspSource (VP.11, Meta)", [](Fixture& f) -> Command { return SetMtsEspSource{f.bass}; }, M,
+               [](Fixture& f, const ChangeSet&) {
+                 CHECK(f.doc().mtsEspSource == f.bass);
+                 const auto text = serializeProject(f.doc());
+                 REQUIRE(text.ok());
+                 CHECK(text->find("\"mtsEspSource\": " + std::to_string(f.bass.value)) != std::string::npos);  // saved
+               }});
   static LaneId takeL;
   static ClipId takeClip;
   auto takeLane = [](Fixture& f) {
@@ -955,6 +963,7 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetAuditionTake{f.lead, LaneId{}},
       SetPunch{PunchRegion{}},
       SetRecordSettings{RecordSettings{}},
+      SetMtsEspSource{TrackId{}},  // VP.11: the default tuning
   };
   for (const Command& c : noops) {
     CAPTURE(std::string(label(c)));
@@ -984,6 +993,8 @@ TEST_CASE("commands: invalid commands fail and leave the document untouched") {
       SetNoteInput{f.drums, NoteInput{}},                             //        not a MIDI track
       SetPunch{PunchRegion{10, 10, true}},
       SetRecordSettings{RecordSettings{3, false, 0.0f, false, 0}},    //        count-in 3 bars
+      SetMtsEspSource{f.drums},                                       // VP.11: not a MIDI track
+      SetMtsEspSource{TrackId{9999}},                                 //        unknown track
       RemoveTakeLane{f.lead, LaneId{4242}},
       SetAuditionTake{f.lead, LaneId{4242}},
       PromoteTake{f.lead, LaneId{4242}},

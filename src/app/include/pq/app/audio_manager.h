@@ -42,6 +42,7 @@
 namespace pq::app {
 
 class MidiInputService;
+class MtsEspMaster;
 
 struct ManagerHooks {
   DeviceFactory factory;  // devices for the stream (and for WASAPI enumeration, through create(Backend::Wasapi))
@@ -101,6 +102,13 @@ public:
   void setMidi(MidiInputService* midi) noexcept { midi_ = midi; }
   std::vector<views::MidiPortEntry> midiInputs() override;
   void setMidiInput(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) override;
+  // VP.11: the MTS-ESP master (Preferences → MIDI → MTS-ESP; pq/app/mts_esp.h). setMtsEsp(master) attaches it (null:
+  // detaches, disabling it): its switch is read from the settings file ("mtsEsp"), and when on it registers now; the
+  // link republishes its tables on every change of the registration.
+  void setMtsEsp(MtsEspMaster* master);
+  views::MtsEspState mtsEsp() override;
+  void setMtsEsp(bool on) override;
+  void reinitialiseMtsEsp() override;
 
   // T6.7b: the inputs the stream should open now (the link's used count, bounded by the device when it is known), and
   // the device's input channels (0 unknown / none).
@@ -120,6 +128,8 @@ private:
   uint32_t cliDeviceIndex_;
   std::unique_ptr<AudioOutput> output_;
   MidiInputService* midi_ = nullptr;  // T6.4
+  MtsEspMaster* mts_ = nullptr;       // VP.11
+  bool mtsOn_ = false;
   std::function<void()> listener_;
   // Set on the UI thread while the output's threads may already call onOutput (T3.17-fix1, M3 review L12).
   std::mutex notifyMutex_;

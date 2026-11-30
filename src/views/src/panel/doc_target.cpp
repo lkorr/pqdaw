@@ -779,9 +779,9 @@ private:
         r.how = How::Const;
         r.def = d->plugin ? static_cast<double>(doc::defaultPitchOut(*d->plugin)) : 1.0;
         i.label = "Pitch out";
-        i.curve = linearOver(1.0, 3.0, 1.0);
-        i.choices = {"MPE", "Tuning", "Raw"};
-        i.steps = 3;
+        i.curve = linearOver(1.0, 4.0, 1.0);
+        i.choices = {"MPE", "Tuning", "Raw", "MTS-ESP"};  // VP.11: MTS-ESP
+        i.steps = 4;
       } else if (const doc::NoteParamSpec* ns = noteSetting(*d, b.name)) {  // AP.6: a note device's declared setting
         r.how = How::Const;
         r.def = ns->def;

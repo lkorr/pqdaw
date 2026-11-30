@@ -230,6 +230,8 @@ struct SetTuningDef { TuningId tuning; TuningDef def; };
 struct SetTuningParam { TuningId tuning; ParamKind param = ParamKind::TuningReference; double value = 0.0; };
 // TU.3. Structural: the project's default tuning (Project::defaultTuning), what a top-level Inherit resolves to.
 struct SetDefaultTuning { TuningId tuning; };
+// VP.11. Meta: the project's MTS-ESP source (Project::mtsEspSource): a MIDI track, or none (the default tuning).
+struct SetMtsEspSource { TrackId track; };
 
 // ---- Devices (T4.1; QUESTIONS Q129) -----------------------------------------------------------------------
 // TX.all-free: a track's devices are BLOCKS (a set: Track::devices) wired by cables; these commands add, remove and move
@@ -332,6 +334,7 @@ using CommandVariant = std::variant<
     AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
     SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
+    SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice,
     SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWireReducer, SetWireSignal, SetWireTap,
     AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData,

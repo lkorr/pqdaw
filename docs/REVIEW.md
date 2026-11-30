@@ -2809,3 +2809,10 @@ Per display (how it was drawn → what was wrong → what changed):
   Serum2, LHI st1b and Lucid crashed while LOADING inside the test executable (before any editor code ran) — please try
   those in the app. Not checked in the real app by me: press-follow with real mouse drags (endless knobs), real
   plugins' popups, Window mode on screen, the ED button's look next to the preset slot.
+
+## 2026-11-29 · VP.11 · MTS-ESP master + MTS-ESP pitch out
+- Preferences → MIDI → MTS-ESP: Master switch (greyed with the reason without LIBMTS.dll), status line ("Registered as
+  master · N clients" / the refusal), Reinitialise after a refusal over IPC, "Source (this project)" chooser. Golden
+  `midi-prefs` re-recorded. Check with ODDSound's MTS-ESP installed and an MTS-ESP client (e.g. Surge XT, Vital).
+- A plugin's Pitch out menu has "MTS-ESP"; its frame's error line names "MTS-ESP master is off", "may follow the
+  default tuning" (another track's tuning on its own channel) and notes off the table.

@@ -340,6 +340,68 @@ TEST_CASE("prefs: the MIDI tab lists the ports (connected and remembered); Track
   CHECK(w.midiRows().size() == 2);
 }
 
+// VP.11: Preferences -> MIDI -> MTS-ESP through real dispatch: the master switch greyed with the reason while LibMTS is
+// missing; on: registered; a refusal shows its message and Reinitialise; the Source chooser sets the project's
+// MTS-ESP source (one undo step).
+TEST_CASE("prefs (VP.11): the MTS-ESP master switch, its refusal and Reinitialise; the project's source") {
+  Prefs p;
+  p.port.mts = MtsEspState{};
+  p.port.mts.message = "MTS-ESP is not installed (no C:/x/LIBMTS.dll)";
+  PreferencesWindow& w = p.open();
+  w.showTab(PreferencesWindow::Tab::Midi);
+  p.d.step();
+  REQUIRE(w.mtsMasterToggle() != nullptr);
+  CHECK_FALSE(w.mtsMasterToggle()->enabled());  // greyed: no LibMTS
+  CHECK(w.mtsStatusText() == "MTS-ESP is not installed (no C:/x/LIBMTS.dll)");
+  CHECK_FALSE(w.mtsReinitialise()->visible());
+  auto click = [&](Widget* c) {
+    const IRect r = c->rect();
+    REQUIRE_FALSE(r.empty());
+    p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+    p.d.step();
+  };
+  click(w.mtsMasterToggle());
+  CHECK_FALSE(p.port.mts.enabled);  // a greyed switch does nothing
+  // Installed: on registers.
+  p.port.mts.available = true;
+  p.port.mts.message.clear();
+  p.port.listener();
+  CHECK(w.mtsMasterToggle()->enabled());
+  CHECK(w.mtsStatusText() == "Off");
+  click(w.mtsMasterToggle());
+  CHECK(p.port.mts.enabled);
+  CHECK(w.mtsMasterToggle()->on());
+  CHECK(w.mtsStatusText().rfind("Registered as master", 0) == 0);
+  // Another master: refused, with Reinitialise (LibMTS over IPC).
+  click(w.mtsMasterToggle());
+  CHECK_FALSE(p.port.mts.enabled);
+  p.port.mtsRefuse = true;
+  click(w.mtsMasterToggle());
+  p.port.mts.canReinitialise = true;
+  p.port.listener();
+  CHECK_FALSE(p.port.mts.registered);
+  CHECK(w.mtsStatusText() == "Another MTS-ESP master is active");
+  REQUIRE(w.mtsReinitialise()->visible());
+  p.d.tree().layoutNow();
+  click(w.mtsReinitialise());
+  CHECK(p.port.mtsReinits == 1);
+  CHECK(p.port.mts.registered);
+  // The source: "Default tuning (...)", then the MIDI tracks.
+  const doc::TrackId lead = p.ctx.store().ids().track();
+  REQUIRE(p.ctx.store()
+              .dispatch(doc::AddTrack{std::make_shared<const doc::Track>(doc::makeTrack(lead, doc::TrackKind::Midi, "Lead")), {}})
+              .ok());
+  p.port.listener();
+  Dropdown* src = w.mtsSourceChooser();
+  REQUIRE(src != nullptr);
+  CHECK(src->items().front().rfind("Default tuning", 0) == 0);
+  CHECK(src->index() == 0);
+  p.pick(src, p.itemIndex(src, "Lead"));
+  CHECK(p.ctx.doc()->mtsEspSource == lead);
+  REQUIRE(p.ctx.undo());
+  CHECK_FALSE(p.ctx.doc()->mtsEspSource.valid());
+}
+
 TEST_CASE("render: midi-prefs (the MIDI tab: a port on, one off, one not connected) matches the golden image") {
   checkGolden("midi-prefs");
 }

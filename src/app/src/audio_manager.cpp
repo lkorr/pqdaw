@@ -1,5 +1,6 @@
 // The audio device manager (T3.18): pq/app/audio_manager.h describes it.
 #include "pq/app/audio_manager.h"
+#include "pq/app/mts_esp.h"
 #include "pq/app/midi_input.h"
 
 #include <algorithm>
@@ -184,6 +185,42 @@ std::vector<views::MidiPortEntry> AudioDeviceManager::midiInputs() {  // T6.4
 void AudioDeviceManager::setMidiInput(const std::string& name, bool enabled, float bendSemitones, views::MidiMpe mpe) {
   if (midi_ == nullptr) return;
   midi_->setPort(name, enabled, bendSemitones, mpe);
+  if (listener_) listener_();
+}
+
+void AudioDeviceManager::setMtsEsp(MtsEspMaster* master) {  // VP.11
+  if (mts_ != nullptr && mts_ != master) mts_->disable();
+  mts_ = master;
+  const std::string path = hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath;
+  mtsOn_ = master != nullptr && hooks_.persist && loadMtsEspMaster(path);
+  if (master != nullptr && mtsOn_) (void)master->enable(link_.mtsOutput());
+  link_.setMtsMaster(master);
+}
+
+views::MtsEspState AudioDeviceManager::mtsEsp() {
+  if (mts_ == nullptr) return views::AudioPrefsPort::mtsEsp();
+  const MtsEspMaster::Status st = mts_->status();
+  return views::MtsEspState{st.available, mtsOn_, st.registered, st.canReinitialise, st.clients, st.message};
+}
+
+void AudioDeviceManager::setMtsEsp(bool on) {
+  if (mts_ == nullptr) return;
+  mtsOn_ = on;
+  if (on) (void)mts_->enable(link_.mtsOutput());
+  else mts_->disable();
+  link_.mtsMasterChanged();
+  if (hooks_.persist) {
+    const std::string path = hooks_.settingsPath.empty() ? userSettingsPath() : hooks_.settingsPath;
+    if (Status st = saveMtsEspMaster(path, on); !st.ok()) std::fprintf(stderr, "pqdaw: %s\n", st.error().message.c_str());
+  }
+  if (listener_) listener_();
+}
+
+void AudioDeviceManager::reinitialiseMtsEsp() {
+  if (mts_ == nullptr) return;
+  mtsOn_ = true;
+  (void)mts_->reinitialise(link_.mtsOutput());
+  link_.mtsMasterChanged();
   if (listener_) listener_();
 }
 

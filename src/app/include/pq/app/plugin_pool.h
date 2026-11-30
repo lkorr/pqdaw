@@ -40,6 +40,7 @@
 #include "pq/app/main_thread_calls.h"
 #include "pq/core/result.h"
 #include "pq/document/model.h"
+#include "pq/engine/mts_tables.h"
 #include "pq/engine/plugin_slot.h"
 #include "pq/plugins/descriptor.h"
 #include "pq/plugins/host_requests.h"
@@ -94,6 +95,9 @@ public:
   // Main thread: instances for the plugin devices of `p`, removed ones shut down. True: a slot or a latency the
   // lowering reads changed.
   bool sync(const doc::Project& p);
+  // Main thread (VP.11): the MTS-ESP output the MtsEsp pitch out reads and each plugin device's table / MIDI channel
+  // (by device id; absent: 0, the default table), applied to the live instances now and to every later one.
+  void setMts(const engine::MtsOutput* out, std::map<uint32_t, uint8_t> channels);
   // Main thread: every instance shut down, the state cache dropped (New / Open: device ids restart).
   void reset();
   // Main thread: a new rate / block size (a device restart): every instance deactivated and activated again.
@@ -160,6 +164,8 @@ private:
   std::map<uint32_t, std::pair<uint32_t, uint32_t>> lookup_;  // device → (slot, latency), what the lowering reads
   std::map<uint32_t, uint32_t> gesture_;                       // device → open editor gestures
   std::function<void(doc::DeviceId)> beforeShutdown_;          // VP.6
+  const engine::MtsOutput* mtsOut_ = nullptr;                  // VP.11
+  std::map<uint32_t, uint8_t> mtsChannels_;
 };
 
 }  // namespace pq::app

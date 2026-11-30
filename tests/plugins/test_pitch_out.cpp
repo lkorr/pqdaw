@@ -285,3 +285,54 @@ TEST_CASE("VP.5 tuning::MpeChannels: round-robin from after the last taken, the 
   CHECK(pq::tuning::mpeBend(-48.0) == 0);
   CHECK(pq::tuning::mpeBendSemitones(pq::tuning::mpeBend(1.234)) == doctest::Approx(1.234).epsilon(0.003));
 }
+
+TEST_CASE("VP.11 pitch out, MtsEsp: the nearest key of the channel's table, its channel, no bend; off-table notes counted") {
+  // Table 0: 31-EDO from key 60 (degree k - 60), key 61 unmapped; table 3: 12-TET (a track in another tuning).
+  pq::engine::MtsOutput out;
+  double edo[128], tet[128];
+  uint64_t mapped[2] = {~0ull, ~0ull};
+  uint64_t mapped0[2] = {~(1ull << 61), ~0ull};
+  for (int k = 0; k < 128; ++k) {
+    edo[k] = edo31(k - 60);
+    tet[k] = keyHz(k);
+  }
+  edo[61] = edo[60];  // (an unmapped key carries its lower neighbour's Hz)
+  out.write(0, true, edo, mapped0);
+  out.write(3, true, tet, mapped);
+  Run r;
+  r.po.setMts(&out, 0);
+  const auto b = r.block(PitchOutMode::MtsEsp,
+                         {eng::noteOn(0, 1, edo31(10), 0.8f),                       // on the table: key 70
+                          eng::noteOn(0, 2, float(edo31(1) * std::exp2(0.4 / 1200.0)), 0.8f),  // degree 1 (key 61, unmapped) + 0.4 c
+                          eng::noteOn(0, 3, float(edo31(20) * std::exp2(15.0 / 1200.0)), 0.8f),  // 15 c off: counted
+                          eng::notePitch(10, 1, 500.0f, 100),                        // no bends in MtsEsp
+                          eng::noteExpression(eng::NoteEventKind::Pressure, 10, 1, 0.7f)});
+  REQUIRE(b.size() == 3);
+  for (const PluginEvent& e : b) {
+    CHECK(e.kind == K::NoteOn);
+    CHECK(e.channel == 0);
+  }
+  CHECK(b[0].key == 70);
+  CHECK(b[1].key == 62);  // key 61 is unmapped: key 62 (38.3 c above) is nearer than key 60 (39.1 c below)
+  CHECK(b[2].key == 80);
+  CHECK(r.po.offTable() == 2);  // note 2 sits 38.3 c below key 62, note 3 15 c above key 80
+  // Channel 3's table: a 12-TET track's plugin plays plain 12-TET keys on MIDI channel 4 (index 3).
+  r.po.setMts(&out, 3);
+  const auto c = r.block(PitchOutMode::MtsEsp, {eng::noteOn(0, 4, 440.0f, 1.0f), eng::noteOff(5, 1)});
+  REQUIRE(c.size() == 2);
+  CHECK(c[0].kind == K::NoteOn);
+  CHECK(c[0].key == 69);
+  CHECK(c[0].channel == 3);
+  CHECK(c[1].kind == K::NoteOff);
+  CHECK(c[1].key == 70);
+  CHECK(c[1].channel == 0);  // a note ends where it began
+  CHECK(r.po.offTable() == 2);
+  // No table: the nearest 12-TET key.
+  pq::engine::MtsOutput none;
+  r.po.setMts(&none, 0);
+  const auto d = r.block(PitchOutMode::MtsEsp, {eng::noteOn(0, 5, 446.0f, 1.0f)});
+  REQUIRE(d.size() == 1);
+  CHECK(d[0].key == 69);
+  CHECK(pq::plugins::nearestTableKey(out, 0, edo31(-5)) == 55);
+  CHECK(pq::plugins::nearestTableKey(none, 0, 440.0) == -1);
+}
