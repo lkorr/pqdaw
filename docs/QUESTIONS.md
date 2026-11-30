@@ -3825,7 +3825,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
     does the same on the existing instance. Plugin presets list under their plugin in the Plugins category (both
     formats' presets under the one row).
   - A default preset (Defaults/<plugin name>.pqpreset) applies when the plugin is added from the browser / + menu.
-## Q?-VP.6c-a · 2026-11-30 · VP.6c · Where a shown node editor's hidden window rests
+## Q344 · 2026-11-30 · VP.6c · Where a shown node editor's hidden window rests
 - Context: JUCE 7 / 8 editors (measured with Squash) repaint on the
   monitor's vertical blank; a window on no monitor (VP.6's off-desktop host) gets one paint and no more — GL editors
   froze and ignored input visually. Measured: 1 px of the host over a monitor is enough (Squash 1 → 35 presents / s).
