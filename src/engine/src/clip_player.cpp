@@ -2,6 +2,7 @@
 #include "pq/engine/clip_player.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -253,8 +254,8 @@ ClipPlayer::ClipPlayer(const ClipPlayerConfig& config) : cfg_(config) {
   ptrs_.assign(static_cast<size_t>(cfg_.slots) * kClipChannels, zeros_.data());
   active_.assign(cfg_.slots, 0);
   slots_.resize(cfg_.slots);
-  busy_.assign(cfg_.slots, 0);
-  imgMask_.assign(cfg_.slots, 0);
+  busy_.assign((cfg_.slots + 7u) & ~7u, 0);  // (padded to whole 8-byte words: renderRest scans words)
+  imgMask_.assign(busy_.size(), 0);
   setThreads(1);
   (void)dsp::prepareSincTable(dsp::ResampleQuality::High, 256);
 }
@@ -418,10 +419,21 @@ void ClipPlayer::renderRest(const uint8_t* hasTask, uint32_t n) noexcept {  // R
       imgMask_[k] = has(first) || has(img_) ? 1u : 0u;
     }
   }
+  // SW.2: the two byte masks 8 slots per word (most words are 0: a project's few live slots cost a few words, not 512
+  // byte tests through `this`).
   Work& w = *work_[0];
-  for (uint32_t k = 0; k < cfg_.slots; ++k) {
-    if ((k < n && hasTask[k] != 0) || (busy_[k] == 0 && imgMask_[k] == 0)) continue;
-    replay(k, w);
+  const uint8_t* busy = busy_.data();
+  const uint8_t* img = imgMask_.data();
+  const auto words = static_cast<uint32_t>(busy_.size() / 8);
+  for (uint32_t i = 0; i < words; ++i) {
+    uint64_t b, m;
+    std::memcpy(&b, busy + 8 * i, 8);
+    std::memcpy(&m, img + 8 * i, 8);
+    for (uint64_t any = b | m; any != 0; any &= any - 1) {  // (bytes are 0 / 1: one bit per slot)
+      const uint32_t k = 8 * i + static_cast<uint32_t>(std::countr_zero(any)) / 8;
+      if (k >= cfg_.slots || (k < n && hasTask[k] != 0)) continue;
+      replay(k, w);
+    }
   }
 }
 
