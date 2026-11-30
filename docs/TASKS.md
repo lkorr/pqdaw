@@ -1043,7 +1043,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **VP.14 follow-ups (not scheduled)**: Freeze / Bounce MTS-ESP warning; run the `mts/16 moving tables` bench; MIDI-clip split through a JI group keeps the member's ratio; real-mouse checks in the app (press-follow drags, Pigments / Swarm redraw after clicks, Poly Flanger dialog, MSaturator right-click menu, MiniMeters Audio-Server CLAP hang reopening as a Window); live MTS-ESP with a real LibMTS + client; format choice remembered per plugin; device drop below the last track creates a track; pressure / timbre lanes in the roll + MIDI export
 
 ## SW · whole-app bug + optimisation sweep (plan docs/plans/SW.md; user 2026-11-29)
-- [x] **SW.A UI / UX audit** → docs/reviews/SW-A.md
+- [ ] **SW.A UI / UX audit** → docs/reviews/SW-A.md (running)
 - [x] **SW.B Engine / JIT / DSP audit** → docs/reviews/SW-B.md *(-Full 94/94; 1 crash, 1 bug, 10 perf, 3 cleanup)*
 - [ ] **SW.1 Plugin hosting fixes (SW-B-01, -02, -10)** (plan SW.1)
 - [ ] **SW.2 Engine / DSP hot paths (SW-B-03, -04, -05, -11, -12, -13)** (plan SW.2)
