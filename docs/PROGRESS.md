@@ -1837,3 +1837,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_playback SW.1*/VP.4*/VP.13a* 23/23; -Affected -Slow 80/83, the 3 load-sensitive (pq_tests_app, idle shell, MT.1b threshold) passed on re-run; ship pq_bench_dsp link OK.
 - Perf / CPU-efficiency check: one int64 add per block; plugin 16 fx 17.49 µs vs direct 16.96 µs (≈33 ns per instance per block).
 - Notes: a retired slot (a few KB) is freed after its index is reused.
+
+## 2026-11-30 · SW.6 · task/SW.6-ui-cpu (merged 34315623)
+- Did: SW-A-01 idle redraw loop in the mixer strip (Audio From chooser), -36 idle-check waits for near timers, -18 browser rename by path + safeStem, -28 MOS circle settles, -33 sampler view clamp, -19 Device view rings from the shown track only, -30 clip-content edit repoints rows, -34 hashed selection, -32 scrolling menus.
+- Verified: views default tier 1127/1130, the 3 fixed and passing on re-run; pq_tests_ui 1/1; pqdaw_idle_shell pass; release perf suite: SW-A-20's 3 checks still over budget.
+- Perf / CPU-efficiency check (release): idle with audio 300 frames / 3 s → 0; clip edit + frame at 256 tracks 51 ms → ~40 µs; 2048-clip select 1.06 → 0.36 ms.
+- Notes: SW-A-17 not reproducible (dropped); SW-A-20 needs a band-by-band relayout in buildProjectPatch (open); SW-A-35 startup crash/hang reproduced 3 of 15 launches → SW.8.

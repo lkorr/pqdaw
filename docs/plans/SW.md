@@ -48,3 +48,9 @@ move to a modifier or menu). Decide sensibly (Live parity is loose); state choic
 
 Not built: SW-A-25 (S-resize undo) is the user's call (question). SW-A-35 (startup SIGSEGV under load, unconfirmed)
 goes to SW.6 only if a dump appears.
+
+## SW.8 Startup crash / hang before the first frame (SW-A-35)
+SW.6 reproduced it: 3 of 15 launches crashed (0xC0000005) or hung before the first frame, on the empty and the audio
+fixtures. Reproduce under load and quiet, get a dump (WER LocalDumps or procdump on its own process; symbolize as in
+the crash-dump memory: relink release with /DEBUG + llvm-symbolizer), find the race, fix it, and add a test that
+launches it many times. Verification: the module's test exe + pqdaw_idle_shell repeated.
