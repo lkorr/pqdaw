@@ -23,6 +23,7 @@
 #include "pq/views/devices/analysis.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/macro/macro_mode.h"
+#include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/live_modulation.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/render_edit_port.h"
@@ -1071,6 +1072,60 @@ void ViewContext::setDrawMode(bool on) {
   notify(view_change::kTool);
 }
 
+// ---- VP.9: MIDI Map mode ----
+
+void ViewContext::setMidiMapMode(bool on) {
+  if (on == midiMapMode_) return;
+  midiMapMode_ = on;
+  midiMapTarget_.reset();
+  transport_.setMidiLearn(on);
+  setStatus(on ? "MIDI Map: click a control, then move a controller (Delete removes its mapping); Ctrl+M ends."
+               : "MIDI Map off");
+  notify(view_change::kMidiMap);
+}
+
+void ViewContext::setMidiMapTarget(std::optional<MidiMapTarget> t) {
+  if (t == midiMapTarget_) return;
+  midiMapTarget_ = std::move(t);
+  if (midiMapTarget_) {
+    const doc::ControlMapping* m =
+        doc::findControlMapping(*doc(), doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param));
+    setStatus(m != nullptr ? "MIDI Map: " + midiMapTarget_->param + " ← " + doc::controlSourceLabel(*m) +
+                                 " (move a controller to remap it; Delete removes it)"
+                           : "MIDI Map: move a controller to map " + midiMapTarget_->param);
+  }
+  notify(view_change::kMidiMap);
+}
+
+bool ViewContext::midiLearned(const LearnedControl& c) {
+  if (!midiMapMode_ || !midiMapTarget_) return false;
+  const doc::ParamRef ref = doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param);
+  doc::ControlMapping m = doc::controlMappingFor(midiMapTarget_->device, midiMapTarget_->param, c.port, c.channel, c.source, c.number);
+  if (const doc::ControlMapping* old = doc::findControlMapping(*doc(), ref)) {  // a remap keeps the range and takeover
+    m.min = old->min;
+    m.max = old->max;
+    m.takeover = old->takeover;
+    if (*old == m) return true;  // already so (a controller moved in map mode): no command, its follow-up keeps coalescing
+  }
+  if (Status s = store().dispatch(doc::SetControlMapping{m}); !s) {
+    setStatus("MIDI Map: " + s.error().message);
+    return false;
+  }
+  setStatus("MIDI Map: " + doc::controlSourceLabel(m) + " → " + midiMapTarget_->param);
+  notify(view_change::kMidiMap);
+  return true;
+}
+
+bool ViewContext::removePickedMapping() {
+  if (!midiMapTarget_) return false;
+  const doc::ParamRef ref = doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param);
+  if (doc::findControlMapping(*doc(), ref) == nullptr) return false;
+  if (Status s = store().dispatch(doc::RemoveControlMapping{ref}); !s) return false;
+  setStatus("MIDI Map: mapping of " + midiMapTarget_->param + " removed");
+  notify(view_change::kMidiMap);
+  return true;
+}
+
 void ViewContext::setDetailClip(const doc::ClipRef& clip) {
   if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) return;
   detailClip_ = clip;
@@ -1656,6 +1711,9 @@ void ViewContext::registerGlobalActions() {
         else (void)collectAllAndSave();
       },
       [this] { return !collecting() && (dialogs_ != nullptr || !projectDir_.empty()); });
+  add("mapping.toggleMidiMap", [this] { setMidiMapMode(!midiMapMode_); });  // VP.9
+  add("file.exportScala", [this] { exportScalaTuning(*this, TuningTarget::forProject()); },
+      [this] { return dialogs_ != nullptr; });  // VP.8
   add("file.relinkSamples",
       [this] {
         if (dialogs_) dialogs_->chooseFolder([this](std::string folder) { (void)relinkMissingSamples(folder); });

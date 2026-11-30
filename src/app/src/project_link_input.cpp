@@ -1,7 +1,9 @@
 // T6.4: live input, the link's side (pq/app/project_link.h "Live input").
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -17,6 +19,7 @@
 #include "pq/document/midi_key.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/views/computer_keyboard.h"
+#include "pq/views/view_context.h"
 
 namespace pq::app {
 
@@ -197,7 +200,19 @@ void ProjectLink::publishLiveRoutes(const doc::Project& p, bool force) {  // UI 
   liveEdited_ = edited;
   liveFrom_ = spanFrom;
   liveTo_ = spanTo;
-  if (!force && key == liveRouteKey_ && liveEngine_ == engine_.get()) return;
+  // VP.9: the control mappings (their slots, curves and sources may change without any route changing).
+  controlDescs(p, desc.controls);
+  auto same = [](const engine::LiveControlDesc& a, const engine::LiveControlDesc& b) {
+    return a.sources == b.sources && a.channel == b.channel && a.kind == b.kind && a.number == b.number &&
+           a.param == b.param && a.min == b.min && a.max == b.max && a.takeover == b.takeover && a.curved == b.curved &&
+           (!a.curved || a.curve == b.curve) && a.tag == b.tag && a.state == b.state;
+  };
+  const bool controlsSame = std::equal(desc.controls.begin(), desc.controls.end(), publishedControls_.begin(),
+                                       publishedControls_.end(), same);
+  if (!force && controlsSame && key == liveRouteKey_ && liveEngine_ == engine_.get()) {
+    syncControlPositions(p);
+    return;
+  }
   auto img = engine::LiveRouteImage::build(desc);
   if (!img.ok()) {
     setError("live input: " + img.error().message);
@@ -209,6 +224,135 @@ void ProjectLink::publishLiveRoutes(const doc::Project& p, bool force) {  // UI 
   liveEngine_ = engine_.get();
   liveTracks_ = static_cast<uint32_t>(desc.tracks.size());
   ++livePublishes_;
+  publishedControls_ = std::move(desc.controls);
+  controlsMapped_.store(!publishedControls_.empty(), std::memory_order_release);
+  syncControlPositions(p);
+}
+
+// ---- VP.9: control mappings ------------------------------------------------------------------------------------
+
+namespace {
+double controlNow() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+// Each mapping of a device param whose patch declares it: its slot (a driven control's knob position, else its value
+// with the control's curve), its sources (by port name; "": every open port), its shared state (kept per target).
+void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out) {
+  out.clear();
+  controls_.clear();
+  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> states;
+  for (const doc::ControlMapping& m : doc::controlMappingsOf(p)) {
+    const doc::Device* d = doc::findDevice(p, doc::DeviceId{m.target.owner}).device;
+    const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
+    if (callee == nullptr) continue;
+    const graph::ParamDecl* decl = nullptr;
+    for (graph::NodeIndex v = 0; v < callee->nodeCount() && decl == nullptr; ++v)
+      if (callee->node(v).kind == graph::NodeKind::Param && callee->nodeName(v) == m.param) decl = &callee->paramDecl(v);
+    if (decl == nullptr) continue;  // the patch has no such param (now)
+    uint32_t sources = 0;
+    for (uint32_t i = 0; i < engine::kLivePorts; ++i)
+      if (!livePortNames_[i].empty() && (m.port.empty() || livePortNames_[i] == m.port)) sources |= 1u << i;
+    const std::pair<uint32_t, uint32_t> id{m.target.owner, m.target.target};
+    auto it = controlStates_.find(id);
+    std::pair<uint32_t, std::shared_ptr<engine::ControlState>> st;
+    if (it != controlStates_.end()) {
+      st = it->second;
+    } else {
+      st = {nextControlTag_++, std::make_shared<engine::ControlState>()};
+      st.second->external.store(static_cast<float>(doc::paramPosition(*d, m.param, *decl)), std::memory_order_relaxed);
+      st.second->gen.store(1, std::memory_order_release);
+    }
+    states[id] = st;
+    const std::string key = "dev" + std::to_string(m.target.owner) + ":" + m.param;
+    engine::LiveControlDesc c;
+    c.sources = sources;
+    c.channel = m.channel;
+    c.kind = static_cast<engine::ControlSource>(m.source);
+    c.number = m.number;
+    c.min = static_cast<float>(m.min);
+    c.max = static_cast<float>(m.max);
+    c.takeover = static_cast<engine::ControlTakeover>(m.takeover);
+    c.tag = st.first;
+    c.state = st.second;
+    if (drivenKeys_.count(key) != 0) {
+      c.param = paramSlot(key + std::string(doc::kPositionKeySuffix));
+    } else {
+      c.param = paramSlot(key);
+      c.curved = true;
+      c.curve = doc::controlCurve(*d, m.param, *decl);
+    }
+    ControlEntry e;
+    e.target = m.target;
+    e.param = m.param;
+    e.slot = c.param;
+    e.tag = c.tag;
+    e.state = c.state;
+    controls_.push_back(std::move(e));
+    if (sources != 0) out.push_back(std::move(c));
+  }
+  controlStates_ = std::move(states);
+}
+
+void ProjectLink::syncControlPositions(const doc::Project& p) {  // UI thread
+  for (ControlEntry& e : controls_) {
+    const doc::Device* d = doc::findDevice(p, doc::DeviceId{e.target.owner}).device;
+    const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
+    if (callee == nullptr) continue;
+    for (graph::NodeIndex v = 0; v < callee->nodeCount(); ++v) {
+      if (callee->node(v).kind != graph::NodeKind::Param || callee->nodeName(v) != e.param) continue;
+      const auto pos = static_cast<float>(doc::paramPosition(*d, e.param, callee->paramDecl(v)));
+      if (pos != e.lastSeen) {
+        e.lastSeen = pos;
+        if (pos != e.followed) {  // moved by something else than the controller: takeover starts again from there
+          e.state->external.store(pos, std::memory_order_relaxed);
+          e.state->gen.fetch_add(1, std::memory_order_release);
+        }
+      }
+      break;
+    }
+  }
+}
+
+void ProjectLink::setMidiLearn(bool on) {  // UI thread
+  if (on && !midiFeedOn_.load(std::memory_order_relaxed)) {
+    discardMidiNotes();
+    midiFeedIdle_.store(true, std::memory_order_seq_cst);
+  }
+  midiLearn_.store(on, std::memory_order_release);
+}
+
+bool ProjectLink::pollControls() {  // UI thread
+  if (!engine_) return false;
+  doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
+  std::vector<engine::ControlFeedback> latest;
+  engine::ControlFeedback fb;
+  while (engine_->liveInput().popControl(fb)) {
+    auto it = std::find_if(latest.begin(), latest.end(), [&](const engine::ControlFeedback& x) { return x.tag == fb.tag; });
+    if (it != latest.end()) *it = fb;
+    else latest.push_back(fb);
+  }
+  if (latest.empty() || store == nullptr) return false;
+  const double now = controlNow();
+  if (now - controlLastFollow_ > kControlGestureGap) ++controlGesture_;  // a new controller gesture: a new undo step
+  controlLastFollow_ = now;
+  bool changed = false;
+  for (const engine::ControlFeedback& f : latest) {
+    auto e = std::find_if(controls_.begin(), controls_.end(), [&](const ControlEntry& x) { return x.tag == f.tag; });
+    if (e == controls_.end()) continue;  // a mapping removed since
+    if (e->slot != kNoSlot) {  // the engine has the value already: the document's write of it is skipped
+      coverSlot(e->slot);
+      written_[e->slot] = f.value;
+    }
+    e->followed = f.position;
+    e->lastSeen = f.position;
+    const Status st = store->dispatchCoalescing(
+        doc::SetDeviceParam{doc::DeviceId{e->target.owner}, e->param, static_cast<double>(f.position)},
+        0x5650390000000000ull | controlGesture_);
+    changed |= st.ok();
+  }
+  return changed;
 }
 
 void ProjectLink::setAutoArm(uint32_t trackId) {  // UI thread (KB.1)
@@ -238,9 +382,15 @@ void ProjectLink::liveKey(int32_t equave, int32_t step, float velocity, bool on)
 // ---- TU.2b: the UI's MIDI-in note feed ----------------------------------------------------------------------------
 
 void ProjectLink::feedMidiNote(uint32_t port, const engine::RawMidi& m) noexcept {  // RT-safe: the port's thread
-  if (!midiFeedOn_.load(std::memory_order_acquire)) return;
+  const bool notes = midiFeedOn_.load(std::memory_order_acquire);
+  // VP.9: controller messages too while MIDI Map mode learns or a mapping is routed (the drain follows the engine's
+  // applied positions into the document).
+  const bool controls = midiLearn_.load(std::memory_order_acquire) || controlsMapped_.load(std::memory_order_acquire);
+  if (!notes && !controls) return;
   const uint8_t kind = m.status & 0xF0;
-  if (kind != 0x80 && kind != 0x90 && !(kind == 0xB0 && (m.d1 == 120 || m.d1 == 123))) return;
+  const bool note = kind == 0x80 || kind == 0x90 || (kind == 0xB0 && (m.d1 == 120 || m.d1 == 123));
+  const bool control = kind == 0xB0 || kind == 0xD0 || kind == 0xE0 || (kind == 0x90 && m.d2 != 0);
+  if (!(notes && note) && !(controls && control)) return;
   (void)midiFeed_->push(port, m);  // full: counted; the drain then drops this port's held notes
   // seq_cst with drainMidiNotes' store: a message pushed after a drain began is either drained by it or notifies.
   if (!midiFeedIdle_.load(std::memory_order_seq_cst) || !midiFeedIdle_.exchange(false, std::memory_order_seq_cst)) return;
@@ -274,15 +424,44 @@ void ProjectLink::listenMidiNotes(bool on) {  // UI thread
 void ProjectLink::drainMidiNotes() {  // UI thread
   midiFeedIdle_.store(true, std::memory_order_seq_cst);
   bool changed = false;
+  bool controlMsg = false;
   engine::RawMidi m;
   for (uint32_t p = 0; p < engine::kLivePorts; ++p) {
     if (const uint64_t o = midiFeed_->overflows(p); o != midiOverflow_[p]) {  // lost messages: no stuck lit note
       midiOverflow_[p] = o;
       changed |= std::erase_if(midiHeld_, [p](const views::LiveMidiNote& n) { return n.port == p; }) != 0;
     }
-    while (midiFeed_->ring(p).tryPop(m)) changed |= routeMidiNote(m);
+    while (midiFeed_->ring(p).tryPop(m)) {
+      const uint8_t kind = m.status & 0xF0;
+      if (kind == 0xB0 || kind == 0xD0 || kind == 0xE0 || (kind == 0x90 && m.d2 != 0)) {  // VP.9
+        controlMsg = true;
+        // CC 120 / 121 / 123 (sound off, reset, notes off) are channel messages, never a learned control.
+        const bool channelMode = kind == 0xB0 && (m.d1 == 120 || m.d1 == 121 || m.d1 == 123);
+        if (midiLearn_.load(std::memory_order_relaxed) && ctx_ != nullptr && !channelMode) {
+          views::ViewContext::LearnedControl lc;
+          lc.port = livePortNames_[p];
+          lc.channel = static_cast<uint8_t>((m.status & 0x0F) + 1);
+          lc.source = kind == 0xB0   ? doc::ControlSourceKind::Cc
+                      : kind == 0xD0 ? doc::ControlSourceKind::ChannelPressure
+                      : kind == 0xE0 ? doc::ControlSourceKind::PitchBend
+                                     : doc::ControlSourceKind::NoteVelocity;
+          lc.number = kind == 0xB0 || kind == 0x90 ? static_cast<uint8_t>(m.d1 & 0x7F) : 0;
+          (void)ctx_->midiLearned(lc);
+        }
+      }
+      if (midiFeedOn_.load(std::memory_order_relaxed)) changed |= routeMidiNote(m);
+    }
   }
   if (changed && ctx_ != nullptr) ctx_->liveMidiNotesChanged();
+  // VP.9: follow what the mappings applied; the engine may not have taken the last messages yet: look again shortly,
+  // until the controller has been still for a while.
+  const double now = controlNow();
+  if (controlMsg) controlLastMsg_ = now;
+  if (!controls_.empty()) (void)pollControls();
+  if (!controls_.empty() && now - controlLastMsg_ < 0.3 && controlTimer_ && now >= controlTimerDue_) {
+    controlTimerDue_ = now + 0.02;  // one timer in flight
+    controlTimer_(0.02);
+  }
 }
 
 bool ProjectLink::routeMidiNote(const engine::RawMidi& m) {  // UI thread

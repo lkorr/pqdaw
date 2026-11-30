@@ -715,3 +715,134 @@ TEST_CASE("live input: Engine::panic sends AllNotesOff to every slot, releases h
   CHECK(ev[0].hz == doctest::Approx(440.0f));
   CHECK(events(1).empty());
 }
+
+// ---- VP.9: control mappings --------------------------------------------------------------------------------------
+
+namespace {
+
+e::LiveControlDesc controlDesc(uint32_t sources, uint8_t channel, e::ControlSource kind, uint8_t number, uint32_t param,
+                               e::ControlTakeover takeover, float start, uint32_t tag) {
+  e::LiveControlDesc c;
+  c.sources = sources;
+  c.channel = channel;
+  c.kind = kind;
+  c.number = number;
+  c.param = param;
+  c.takeover = takeover;
+  c.tag = tag;
+  c.state = std::make_shared<e::ControlState>();
+  c.state->external.store(start);
+  c.state->gen.store(1);
+  return c;
+}
+
+std::unique_ptr<const e::LiveRouteImage> controlImage(std::vector<e::LiveControlDesc> controls) {
+  e::LiveRouteDesc d;
+  d.controls = std::move(controls);
+  auto r = e::LiveRouteImage::build(d);
+  REQUIRE(r.ok());
+  return std::move(r.value());
+}
+
+// The block's writes as (param → value).
+std::map<uint32_t, float> writesOf(const LiveInput& in) {
+  std::map<uint32_t, float> m;
+  for (const LiveInput::ParamWrite& w : in.controlWrites()) m[w.index] = w.value;
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("live input: control mappings write their param, by port / channel / kind; feedback for the UI (RtScope)") {
+  Rig r;
+  auto cc = controlDesc(1u << 1, 3, e::ControlSource::Cc, 21, 7, e::ControlTakeover::None, 0.0f, 11);
+  cc.min = 0.2f;
+  cc.max = 0.6f;
+  auto bend = controlDesc(1u, 0, e::ControlSource::PitchBend, 0, 8, e::ControlTakeover::None, 0.0f, 12);
+  auto press = controlDesc(1u, 0, e::ControlSource::ChannelPressure, 0, 9, e::ControlTakeover::None, 0.0f, 13);
+  auto note = controlDesc(1u, 0, e::ControlSource::NoteVelocity, 36, 10, e::ControlTakeover::None, 0.0f, 14);
+  auto curved = controlDesc(1u, 0, e::ControlSource::Cc, 22, 11, e::ControlTakeover::None, 0.0f, 15);
+  curved.curved = true;
+  curved.curve = pq::dsp::curvePreset(pq::dsp::CurvePreset::Linear, 100.0, 300.0);  // position → 100 … 300
+  auto unslotted = controlDesc(1u, 0, e::ControlSource::Cc, 23, e::kNoControlParam, e::ControlTakeover::None, 0.0f, 16);
+  r.in->publish(controlImage({cc, bend, press, note, curved, unslotted}));
+
+  r.push(msg(1, 0xB2, 21, 127));  // port 1, channel 3, CC 21 at full: max
+  r.push(msg(0, 0xB2, 21, 127));  // port 0: not this mapping's source
+  r.push(msg(1, 0xB0, 21, 0));    // channel 1: not its channel
+  r.block(64, {});
+  auto w = writesOf(*r.in);
+  REQUIRE(w.size() == 1);
+  CHECK(w[7] == doctest::Approx(0.6f));
+  e::ControlFeedback fb;
+  REQUIRE(r.in->popControl(fb));
+  CHECK(fb.tag == 11);
+  CHECK(fb.position == doctest::Approx(0.6f));
+  CHECK_FALSE(r.in->popControl(fb));
+
+  r.push(msg(1, 0xB2, 21, 0));    // the same block: the last value of the param wins
+  r.push(msg(1, 0xB2, 21, 64));
+  r.push(msg(0, 0xE5, 0x7F, 0x7F));  // the wheel at its top (any channel)
+  r.push(msg(0, 0xD0, 32, 0));    // pressure 32
+  r.push(msg(0, 0x90, 36, 100));  // key 36, velocity 100 (the note-off does nothing)
+  r.push(msg(0, 0x80, 36, 0));
+  r.push(msg(0, 0xB0, 22, 127));  // the undriven control: its curve's value at the position
+  r.push(msg(0, 0xB0, 23, 127));  // no slot: only the feedback
+  r.block(64, {});
+  w = writesOf(*r.in);
+  CHECK(w.size() == 5);
+  CHECK(w[7] == doctest::Approx(0.2f + 0.4f * 64.0f / 127.0f));
+  CHECK(w[8] == doctest::Approx(1.0f));
+  CHECK(w[9] == doctest::Approx(32.0f / 127.0f));
+  CHECK(w[10] == doctest::Approx(100.0f / 127.0f));
+  CHECK(w[11] == doctest::Approx(300.0f));
+  std::map<uint32_t, float> fbPos;
+  uint32_t n = 0;
+  while (r.in->popControl(fb)) {
+    fbPos[fb.tag] = fb.position;
+    ++n;
+  }
+  CHECK(n == 7);  // CC 21 twice, bend, pressure, note, CC 22, CC 23
+  CHECK(fbPos[16] == doctest::Approx(1.0f));
+  CHECK(fbPos[15] == doctest::Approx(1.0f));
+  // An idle block writes nothing; the keyboard source never maps.
+  r.block(64, {});
+  CHECK(r.in->controlWrites().empty());
+  CHECK(r.in->stats().controls == 8);
+}
+
+TEST_CASE("live input: control takeover: Pickup waits for the controller, Scale converges, a move elsewhere re-arms") {
+  Rig r;
+  auto pick = controlDesc(1u, 0, e::ControlSource::Cc, 1, 0, e::ControlTakeover::Pickup, 0.5f, 1);
+  auto scale = controlDesc(1u, 0, e::ControlSource::Cc, 2, 1, e::ControlTakeover::Scale, 0.5f, 2);
+  std::shared_ptr<e::ControlState> pickState = pick.state;
+  r.in->publish(controlImage({pick, scale}));
+  auto send = [&](uint8_t cc, uint8_t v) {
+    r.push(msg(0, 0xB0, cc, v));
+    r.block(32, {});
+    const auto w = writesOf(*r.in);
+    const uint32_t param = cc == 1 ? 0u : 1u;
+    return w.count(param) ? std::optional<float>(w.at(param)) : std::nullopt;
+  };
+  // Pickup: below the param (0.5) nothing moves until the controller reaches it; then it follows.
+  CHECK_FALSE(send(1, 10).has_value());
+  CHECK_FALSE(send(1, 40).has_value());
+  const auto picked = send(1, 70);  // crossed 0.5 between 40 and 70
+  REQUIRE(picked.has_value());
+  CHECK(*picked == doctest::Approx(70.0f / 127.0f));
+  CHECK(send(1, 20).value() == doctest::Approx(20.0f / 127.0f));
+  // The param moved elsewhere (the UI): the controller has to pick it up again.
+  pickState->external.store(0.9f);
+  pickState->gen.fetch_add(1);
+  CHECK_FALSE(send(1, 30).has_value());
+  CHECK_FALSE(send(1, 100).has_value());
+  CHECK(send(1, 117).value() == doctest::Approx(117.0f / 127.0f));  // crossed 0.9 between 100 and 117: picked
+  // Scale: the first value only places the controller; moving up from 0.25 covers what is left above the param (0.5)
+  // in proportion; at the top both meet; then they move together.
+  CHECK_FALSE(send(2, 32).has_value());
+  const float last = 32.0f / 127.0f, x = 64.0f / 127.0f;
+  CHECK(send(2, 64).value() == doctest::Approx(0.5f + (x - last) * 0.5f / (1.0f - last)));
+  CHECK(send(2, 127).value() == doctest::Approx(1.0f));
+  CHECK(send(2, 0).value() == doctest::Approx(0.0f));
+  CHECK(send(2, 64).value() == doctest::Approx(64.0f / 127.0f));
+}

@@ -183,6 +183,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_tuning_live.cpp  # TU.1: live retune by real dispatch (panel / wheel drags: the held note at every step, 0 compiles; EDO steps; T6.4b bend)
     app/test_comping_link.cpp  # T6.10: a take auditioned from its header (real dispatch) plays through the link, 0 compiles
     app/test_eq_link.cpp  # EQ.4b: the EQ displays in the app wiring (the curve after the circuit opens / closes the EQ; the link's lowering)
+    app/test_midi_map.cpp  # VP.9: MIDI Map mode by real dispatch (learn, controller → param → document, takeover menu, Delete, save / load)
     app/test_drop_playback.cpp  # T5.7: a dropped file plays at once (the hover preloads it into the pool)
     app/test_clip_export.cpp  # T5.12: clips rendered for drag-out (== the solo render, WAV files; 60-s clip in perf)
     app/test_clip_waves.cpp  # SX.4: rendered waveforms (no envelope == the clip player's, cached wave, golden, perf 4-min Beats / Pro)
@@ -562,6 +563,8 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_edit_time.cpp
     document/test_audibility.cpp
     document/test_main_tunings.cpp
+    document/test_scala_export.cpp  # VP.8: every tuning kind as .scl + .kbm, read back
+    document/test_control_mappings.cpp  # VP.9: control mappings (commands, device deletion, file)
     document/test_virtual_fundamental.cpp
     document/test_ji.cpp  # T7.13: JI groups, written identities, warps (commands, resolution, ops, file), note curves
     document/test_note_bends.cpp  # T7.11a: derived bends between notes, SetNoteCurves (M13)

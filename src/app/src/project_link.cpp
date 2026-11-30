@@ -1364,6 +1364,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       });
   if (deviceParamsOnly) {
     applyDeviceParams(p, c.params);
+    if (!controls_.empty()) syncControlPositions(p);  // VP.9: a mapped knob moved by the mouse re-arms its takeover
     if (frozenChanged) publishAudio(p);  // FZ.2: an upstream knob made a render stale
     return;
   }

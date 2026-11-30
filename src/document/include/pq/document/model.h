@@ -1320,6 +1320,39 @@ struct RecordSettings {
   friend constexpr bool operator==(const RecordSettings&, const RecordSettings&) noexcept = default;
 };
 
+// ---- Control mappings (VP.9, SPEC §9.7: MIDI Map mode) ----------------------------------------------------------
+// A MIDI controller (a CC, the pitch wheel, channel pressure, or a key's velocity) moving a param. Meta (no compile): the
+// playback link lowers the list into the live input's route image (pq/engine/live_input.h "Control mappings"), which
+// writes the param on the audio thread; the document follows (one undo step per controller gesture).
+//   port      the MIDI input port's name ("": any open port)
+//   channel   1 … 16, 0: any
+//   source    Cc (number = the controller), PitchBend, ChannelPressure (number 0), NoteVelocity (number = the key)
+//   target    the param: DeviceParam (owner = the device, target = deviceParamHash(param)); `param` its name. Plugin
+//             params (VP.4) are device params by name ("p<id>"), so they map without a model change. One mapping per
+//             target (a new learn replaces it); one source may drive several targets.
+//   min, max  the knob-position range [0, 1] the controller sweeps (min > max: inverted)
+//   takeover  Pickup: nothing moves until the controller passes the param's value; Scale: the param moves toward the
+//             controller's end proportionally until they meet (Live's Value Scaling); None: the param jumps
+enum class ControlSourceKind : uint8_t { Cc, PitchBend, ChannelPressure, NoteVelocity };
+enum class ControlTakeover : uint8_t { Pickup, Scale, None };
+struct ControlMapping {
+  std::string port;
+  uint8_t channel = 0;
+  ControlSourceKind source = ControlSourceKind::Cc;
+  uint8_t number = 0;
+  ParamRef target{ParamKind::DeviceParam, 0, 0};
+  std::string param;
+  double min = 0.0, max = 1.0;
+  ControlTakeover takeover = ControlTakeover::Pickup;
+  friend bool operator==(const ControlMapping&, const ControlMapping&) = default;
+};
+using ControlMappingList = std::vector<ControlMapping>;  // sorted by target, unique targets
+// A device param's mapping (min 0, max 1, Pickup) from `source`.
+ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::string port, uint8_t channel,
+                                 ControlSourceKind source, uint8_t number);
+// "CC 21", "Pitch Bend", "Pressure", "Note C3 (60)"; with the channel when one is set ("CC 21 · ch 2").
+std::string controlSourceLabel(const ControlMapping& m);
+
 // ---- Project ---------------------------------------------------------------------------------------------------
 
 using TuningList = std::vector<TuningSlotPtr>;
@@ -1338,6 +1371,7 @@ struct Project {
   std::shared_ptr<const SampleList> samples;  // T5.3: the sample table, sorted by id (null: none)
   PunchRegion punch;      // T6.1
   RecordSettings record;  // T6.1
+  std::shared_ptr<const ControlMappingList> controlMappings;  // VP.9 (null: none)
 };
 // Deep equality (pointer-equal subtrees are not descended into).
 bool operator==(const Project& a, const Project& b) noexcept;
@@ -1396,6 +1430,8 @@ void forEachDeviceIn(const std::vector<DevicePtr>& list, F&& f) {
   for (const DevicePtr& d : list) f(*d);
 }
 // T4.7: the project's wires (an empty list when it has none) and one by id (nullptr: none).
+const ControlMappingList& controlMappingsOf(const Project& p) noexcept;  // VP.9
+const ControlMapping* findControlMapping(const Project& p, const ParamRef& target) noexcept;
 const WireList& wiresOf(const Project& p) noexcept;
 const Wire* findWire(const Project& p, WireId id) noexcept;
 // T4.18: the track an automation lane of a device-kind param lives on (isDeviceParamKind): the track holding the

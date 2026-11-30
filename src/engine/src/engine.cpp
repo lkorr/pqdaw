@@ -432,6 +432,19 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
     lb.playing = timeline_->playing();
     lb.songSample = timeline_->songSample();
     if (live_->process(lb)) activity = true;
+    // VP.9: what the control mappings moved, into the project param block (as a UI param write would, a block later).
+    if (const std::span<const LiveInput::ParamWrite> cw = live_->controlWrites(); !cw.empty() && program_) {
+      std::span<float> pp = program_->projectParams();
+      for (const LiveInput::ParamWrite& w : cw) {
+        if (w.index >= pp.size()) {  // a slot of a block reserved since this block started (as the ring's writes)
+          program_->adoptProjectParams();
+          pp = program_->projectParams();
+        }
+        if (w.index < pp.size()) pp[w.index] = w.value;
+      }
+      stats_.paramWrites += cw.size();
+      activity = true;
+    }
   }
   const uint32_t w = wake_.load(std::memory_order_acquire);
   if (w != seenWake_) {

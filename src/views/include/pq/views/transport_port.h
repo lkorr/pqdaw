@@ -59,6 +59,8 @@
 //                       the MIDI callback also feeds the UI's own note ring and the app hands its notes over
 //                       (ViewContext::liveMidiNotesChanged, view_change::kLiveNotes); off, the callback skips it.
 //                       Default: none.
+//   setMidiLearn(on)    VP.9 (MIDI Map mode): while on, every controller message (CC, pitch bend, channel pressure,
+//                       note-on) from an open port reaches ViewContext::midiLearned on the UI thread. Default: none.
 
 #include <cstdint>
 #include <limits>
@@ -158,6 +160,7 @@ public:
   }
   virtual void listenMidiNotes(bool on) { (void)on; }                   // TU.2b
   virtual std::span<const LiveMidiNote> liveMidiNotes() { return {}; }  // TU.2b
+  virtual void setMidiLearn(bool on) { (void)on; }                    // VP.9
 };
 
 }  // namespace pq::views

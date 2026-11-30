@@ -111,6 +111,12 @@ public:
     SDL_ShowOpenFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kScalaFilter, 1, nullptr,
                            false);
   }
+  void chooseScalaFileToSave(std::string_view suggestedName, PathCallback done) override {  // VP.8: Export .scl/.kbm
+    pending_ = std::move(done);
+    const std::string where(suggestedName);
+    SDL_ShowSaveFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kScalaFilter, 1,
+                           where.empty() ? nullptr : where.c_str());
+  }
   void chooseMidiFileToSave(std::string_view suggestedName, PathCallback done) override {  // MF.3: Export MIDI
     pending_ = std::move(done);
     const std::string where(suggestedName);
@@ -272,6 +278,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     // thread (the MIDI callback's too: no allocation here).
     app->link_->setSignalNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kSignalWake); },
                                 app.get());
+    // VP.9: the document follows a controller's last move after the engine applied it (a short one-shot timer).
+    app->link_->setControlPollTimer([type = app->userEvent_](double seconds) { startTimer(type, kMidiNotes, seconds); });
     app->link_->setMidiNoteNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kMidiNotes); },
                                   app.get());
     app->ctx_->setDeviceLibrary(&app->link_->devices());  // T4.1: the device view's catalog (one load per process)

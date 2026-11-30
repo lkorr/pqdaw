@@ -94,6 +94,12 @@ void CaptureRing::read(uint64_t from, std::vector<CapturedNote>& out) const {
 
 // ---- LiveRouteImage ----------------------------------------------------------------------------------------------
 
+namespace {
+constexpr uint32_t controlKey(ControlSource kind, uint8_t number) noexcept {
+  return (static_cast<uint32_t>(kind) << 8) | number;
+}
+}  // namespace
+
 Result<std::unique_ptr<const LiveRouteImage>> LiveRouteImage::build(const LiveRouteDesc& desc) {
   auto img = std::unique_ptr<LiveRouteImage>(new LiveRouteImage());
   img->tables_.reserve(desc.tracks.size());
@@ -123,7 +129,27 @@ Result<std::unique_ptr<const LiveRouteImage>> LiveRouteImage::build(const LiveRo
       r.end = static_cast<uint32_t>(img->targetList_.size());
     }
   }
+  // VP.9: the control mappings, sorted by (kind, number) for the per-message search.
+  for (const LiveControlDesc& c : desc.controls) {
+    if (!c.state) return Error{ErrorCode::InvalidArgument, "live route: a control mapping without its state", {}};
+    if (c.channel > kLiveChannels || static_cast<uint8_t>(c.kind) > static_cast<uint8_t>(ControlSource::NoteVelocity) ||
+        c.number > 127 || !std::isfinite(c.min) || !std::isfinite(c.max))
+      return Error{ErrorCode::InvalidArgument, "live route: a control mapping out of range", {}};
+  }
+  img->controls_ = desc.controls;
+  std::stable_sort(img->controls_.begin(), img->controls_.end(), [](const LiveControlDesc& a, const LiveControlDesc& b) {
+    return controlKey(a.kind, a.number) < controlKey(b.kind, b.number);
+  });
+  img->controlKeys_.reserve(img->controls_.size());
+  for (const LiveControlDesc& c : img->controls_) img->controlKeys_.push_back(controlKey(c.kind, c.number));
   return std::unique_ptr<const LiveRouteImage>(std::move(img));
+}
+
+std::span<const LiveControlDesc> LiveRouteImage::controls(ControlSource kind, uint8_t number) const noexcept {  // RT-safe
+  const uint32_t k = controlKey(kind, number);
+  const auto lo = std::lower_bound(controlKeys_.begin(), controlKeys_.end(), k);
+  const auto hi = std::upper_bound(lo, controlKeys_.end(), k);
+  return {controls_.data() + (lo - controlKeys_.begin()), static_cast<size_t>(hi - lo)};
 }
 
 // ---- LiveInput: UI thread ------------------------------------------------------------------------------------------
@@ -131,7 +157,9 @@ Result<std::unique_ptr<const LiveRouteImage>> LiveRouteImage::build(const LiveRo
 LiveInput::LiveInput(const LiveInputConfig& config, std::shared_ptr<LivePorts> ports)
     : cfg_(config),
       ports_(ports ? std::move(ports) : std::make_shared<LivePorts>()),
-      record_(std::bit_ceil(std::max(config.recordRing, 2u))) {
+      record_(std::bit_ceil(std::max(config.recordRing, 2u))),
+      control_(std::bit_ceil(std::max(config.controlRing, 2u))) {
+  controlWrites_.resize(std::max(config.maxControlWrites, 1u));
   cfg_.maxHeld = std::max(cfg_.maxHeld, 1u);
   cfg_.maxPending = std::max(cfg_.maxPending, 1u);
   held_.resize(cfg_.maxHeld);
@@ -347,6 +375,8 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
         // A key struck again while held (or sustained) ends its earlier note first.
         for (uint32_t i = numHeld_; i-- > 0;)
           if (held_[i].source == src && held_[i].channel == ch && held_[i].key == m.d1) releaseHeld(i, 0.5f, time, &m, b);
+        if (img != nullptr && img->numControls() != 0)  // VP.9: a key's velocity
+          control(ControlSource::NoteVelocity, src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), *img);
         if (stale || img == nullptr) {
           if (stale) ++stats_.droppedOns;
           return;
@@ -361,11 +391,19 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
       return;
     case 0xE0: {
       const int32_t v = (static_cast<int32_t>(m.d2 & 127u) << 7) | (m.d1 & 127u);
+      if (img != nullptr && img->numControls() != 0)  // VP.9: the wheel as a controller, 0 … 16383
+        control(ControlSource::PitchBend, src, ch, 0, static_cast<float>(v) * (1.0f / 16383.0f), *img);
       const float range = img != nullptr ? img->bendCents(src) : 200.0f;
       bend(src, ch, static_cast<float>(v - 8192) * (1.0f / 8192.0f) * range, time);
       return;
     }
+    case 0xD0:  // VP.9: channel pressure
+      if (img != nullptr && img->numControls() != 0)
+        control(ControlSource::ChannelPressure, src, ch, 0, static_cast<float>(m.d1) * (1.0f / 127.0f), *img);
+      return;
     case 0xB0:
+      if (img != nullptr && img->numControls() != 0)  // VP.9: a mapped CC (64 / 120 / 121 / 123 keep their meaning too)
+        control(ControlSource::Cc, src, ch, m.d1, static_cast<float>(m.d2) * (1.0f / 127.0f), *img);
       if (m.d1 == 64) {  // sustain pedal
         const bool down = m.d2 >= 64;
         sustain_[src * kLiveChannels + ch] = down ? 1 : 0;
@@ -388,10 +426,68 @@ void LiveInput::handle(const RawMidi& m, int64_t time, bool stale, const LiveRou
   }
 }
 
+// VP.9: one controller message through the mappings of its (kind, number) (see "Control mappings" in the header).
+void LiveInput::control(ControlSource kind, uint32_t source, uint32_t channel, uint8_t number, float x,
+                        const LiveRouteImage& img) noexcept {  // RT-safe
+  if (source >= kLivePorts) return;  // the computer keyboard maps nothing
+  for (const LiveControlDesc& c : img.controls(kind, number)) {
+    if ((c.sources & (1u << source)) == 0 || (c.channel != 0 && c.channel != channel + 1)) continue;
+    ControlState& st = *c.state;
+    if (const uint32_t g = st.gen.load(std::memory_order_acquire); g != st.seenGen) {  // moved elsewhere (or new)
+      st.seenGen = g;
+      st.position = st.external.load(std::memory_order_relaxed);
+      st.picked = false;
+    }
+    const float span = c.max - c.min;
+    const float target = c.min + x * span;
+    float pos = st.position;
+    switch (c.takeover) {
+      case ControlTakeover::None: pos = target; break;
+      case ControlTakeover::Pickup: {
+        // Picked up once the controller reaches the param (within a controller step) or passes it between two values.
+        const float tol = std::fabs(span) * (1.0f / 127.0f) + 1e-6f;
+        if (!st.picked) {
+          const float prev = st.lastIn >= 0.0f ? c.min + st.lastIn * span : target;
+          const bool crossed = (prev - st.position) * (target - st.position) <= 0.0f;
+          st.picked = std::fabs(target - st.position) <= tol || (st.lastIn >= 0.0f && crossed);
+        }
+        if (st.picked) pos = target;
+        break;
+      }
+      case ControlTakeover::Scale: {
+        // In the mapping's own units u ∈ [0, 1] (u = x where they meet): moving up covers what is left above the param
+        // in proportion to what is left above the controller, down likewise below.
+        if (st.lastIn < 0.0f || span == 0.0f) break;  // the first value only tells where the controller is
+        const float u = std::clamp((st.position - c.min) / span, 0.0f, 1.0f);
+        const float last = st.lastIn;
+        float nu = u;
+        if (x > last) nu = last >= 1.0f ? 1.0f : u + (x - last) * (1.0f - u) / (1.0f - last);
+        else if (x < last) nu = last <= 0.0f ? 0.0f : u - (last - x) * u / last;
+        pos = c.min + std::clamp(nu, 0.0f, 1.0f) * span;
+        break;
+      }
+    }
+    st.lastIn = x;
+    if (pos == st.position) continue;
+    st.position = pos;
+    ++stats_.controls;
+    const float value = c.curved ? static_cast<float>(dsp::evalCurve(c.curve, pos)) : pos;
+    if (c.param != kNoControlParam) {
+      uint32_t i = 0;
+      while (i < numControlWrites_ && controlWrites_[i].index != c.param) ++i;
+      if (i < numControlWrites_) controlWrites_[i].value = value;
+      else if (numControlWrites_ < controlWrites_.size()) controlWrites_[numControlWrites_++] = {c.param, value};
+      else ++stats_.controlDrops;
+    }
+    if (!control_.tryPush(ControlFeedback{c.tag, pos, value})) ++stats_.controlDrops;
+  }
+}
+
 bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   const uint64_t epoch = epoch_.load(std::memory_order_acquire);
   const LiveRouteImage* img = current_.load(std::memory_order_acquire);
   blockStart_ = b.start;
+  numControlWrites_ = 0;  // VP.9: last block's writes were applied
   now_.store(b.start + static_cast<int64_t>(b.frames), std::memory_order_relaxed);  // T6.9
   // Events emitted, or due before this block and never asked for (no unit ran their slot), are done.
   if (numPending_ != 0) {

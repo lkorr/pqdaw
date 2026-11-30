@@ -92,6 +92,12 @@ struct SetNoteInput { TrackId track; NoteInput input; };
 // metronome from them, Record reads the count-in).
 struct SetPunch { PunchRegion punch; };
 struct SetRecordSettings { RecordSettings settings; };
+// VP.9 (model.h "Control mappings"). Meta. Adds `mapping`, or replaces the mapping of its target (one per target). The
+// target must be a device param of an existing device (target == ParamRef::device(device, param)); channel ≤ 16, number
+// ≤ 127 (0 for pitch bend / pressure), min / max in [0, 1], a port name without line breaks.
+struct SetControlMapping { ControlMapping mapping; };
+// VP.9. Meta. Removes the mapping of `target` (none: a no-op).
+struct RemoveControlMapping { ParamRef target; };
 
 // ---- Take lanes (T6.1; model.h "Take lanes") -----------------------------------------------------------------------
 // Adds take lane `lane` (its id and its clips' ids pre-allocated and unused; clips of the track's kind, valid, sorted
@@ -317,6 +323,7 @@ using CommandVariant = std::variant<
     SetTrackMute, SetTrackSolo, SetTrackArm, SetSendLevel, SetSendPreFader, SetTrackOutput, SetTrackActive, SetTrackTuning,
     GroupTracks, UngroupTracks, SetTrackFrozen, SetTrackKind,
     SetTrackMonitor, SetTrackAudioInput, SetTrackMidiInput, SetTrackDelay, SetNoteInput, SetPunch, SetRecordSettings,
+    SetControlMapping, RemoveControlMapping,
     AddTakeLane, RemoveTakeLane, RenameTakeLane, SetAuditionTake, PromoteTake,
     AddClip, RemoveClip, MoveClip, SetClipBounds, SetClipLoop, SetClipTuning, RenameClip, SetClipColour,
     SetClipSignature, SetClipActive, SetClipFundamental, SetAudioClip, AddSample, RemoveSample, SetSample,
