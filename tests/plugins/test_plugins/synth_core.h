@@ -12,6 +12,7 @@
 namespace pqtest {
 
 void logEvent(const PqTestLogEntry& e);
+void logTransport(const PqTestTransport& t);  // SW.1 (pq_test_plugin_transport)
 
 enum ParamId : uint32_t { kGain = 1, kLatency = 2, kState = 3, kBendBase = 100 };
 inline constexpr uint32_t kLatencySteps = 4096;

@@ -66,6 +66,13 @@ struct TransportSnapshot {
   double beatsPerBar = 4.0;    // > 0
   double barStartBeat = 0.0;   // a bar line (bar phase 0) at this beat
   bool playing = false;
+  // SW.1 (review SW-B-02): the song position in samples at frame 0 — the timeline's (TransportReport::songSample): 0 at
+  // the song start, moved by a locate and a loop wrap; not ProcessContext::sampleTime (the engine's running count) —
+  // and the arrangement loop (loopActive: on and not empty). What hosted plugins get as their position.
+  int64_t songSample = 0;
+  bool loopActive = false;
+  double loopStartBeat = 0.0, loopEndBeat = 0.0;
+  int64_t loopStartSample = 0, loopEndSample = 0;
 };
 
 // One voice group (8 lanes) for this block, filled by the VoiceEngine (voices.h, T1.8) or a test harness.

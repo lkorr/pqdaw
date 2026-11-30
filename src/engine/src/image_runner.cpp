@@ -71,7 +71,10 @@ void ImageRunner::process(const AudioBlock& block) noexcept {  // RT-safe
     } else {
       image_->process(ctx);
     }
-    if (hook_.fn == nullptr && transport_.playing) transport_.beat += static_cast<double>(n) * transport_.beatsPerFrame;
+    if (hook_.fn == nullptr && transport_.playing) {
+      transport_.beat += static_cast<double>(n) * transport_.beatsPerFrame;
+      transport_.songSample += n;  // SW.1
+    }
     for (uint32_t c = 0; c < std::min(numOut_, block.numOut); ++c) {
       float* dst = block.out[c] + off;
       const uint32_t s = chanSlot_[c];

@@ -2372,8 +2372,10 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     if (parallel_) ++stats_.parallelBlocks;
     if (fadingNow_ > 0) ++stats_.fadeBlocks;
     stats_.maxFadingUnits = std::max(stats_.maxFadingUnits, fadingNow_);
-    if (cfg_.hook.fn == nullptr && transport_.playing)
+    if (cfg_.hook.fn == nullptr && transport_.playing) {
       transport_.beat += static_cast<double>(n) * transport_.beatsPerFrame;
+      transport_.songSample += n;  // SW.1
+    }
     lastFrames_ = n;
   }
   quiet_ = computeQuiet();  // before quiescent(): see computeQuiet

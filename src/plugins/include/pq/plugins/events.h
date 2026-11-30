@@ -41,10 +41,15 @@ struct PluginEvent {
 struct TransportInfo {
   double tempo = 120;
   double ppqPos = 0;          // quarter notes
-  int64_t samplePos = 0;
+  int64_t samplePos = 0;      // SW.1: the song position in samples (0 at the song start; locate / loop move it)
+  int64_t steadyPos = 0;      // SW.1: the engine's running sample count (VST3 continuousTimeSamples)
   bool playing = false;
   int32_t timeSigNum = 4;
   int32_t timeSigDen = 4;
+  double barStartPpq = 0;     // SW.1: the last bar line at or before ppqPos
+  bool loopActive = false;    // SW.1: the arrangement loop, in quarter notes
+  double loopStartPpq = 0, loopEndPpq = 0;
+  int64_t loopStartSample = 0, loopEndSample = 0;
 };
 
 // Buffers are planar, frames long; in and out may alias (in-place). Absent buses: count 0.

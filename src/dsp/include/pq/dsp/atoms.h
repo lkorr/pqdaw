@@ -428,7 +428,8 @@ inline constexpr uint32_t kSignalTapChannels = 4;  // signal_tap's inputs: in L,
 // TMM.2: FrameTable = a dsp::FrameTableSlot (frame_table_slot.h), VoiceTap = a pq::VoiceTap (pq/core/voice_tap.h).
 // TX.spectrum: SignalTap = a pq::TapRing of kSignalTapChannels channels (pq/core/tap_ring.h).
 // GU.1: Curve = a dsp::CurveSlot (curve.h).
-enum class Resource : uint8_t { None, Wavetable, Shaper, Sample, Tuning, FrameTable, VoiceTap, SignalTap, Curve };
+// SW.1: Plugin is no kernel's: a `plugin` op's slot (engine::PluginSlot), named only to ask its owner's keepAlive.
+enum class Resource : uint8_t { None, Wavetable, Shaper, Sample, Tuning, FrameTable, VoiceTap, SignalTap, Curve, Plugin };
 
 // Static description of an atom kernel (for the T1.1 registry and the interpreter).
 struct KernelInfo {

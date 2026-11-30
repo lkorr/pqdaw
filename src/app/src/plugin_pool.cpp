@@ -103,7 +103,18 @@ std::string stateKey(std::span<const uint8_t> blob) {
   return hex;
 }
 
-PluginPool::PluginPool(const Config& c) : cfg_(c), slots_(new std::atomic<engine::PluginSlot*>[kMaxPluginSlots]()) {}
+PluginPool::PluginPool(const Config& c)
+    : cfg_(c),
+      slots_(new std::atomic<engine::PluginSlot*>[kMaxPluginSlots]()),
+      holds_(new std::shared_ptr<const void>[kMaxPluginSlots]) {}
+
+double PluginPool::now() const { return cfg_.clock != nullptr ? cfg_.clock() : nowSeconds(); }
+
+std::shared_ptr<const void> PluginPool::holdOf(uint32_t index) const {
+  if (index >= kMaxPluginSlots) return nullptr;
+  std::lock_guard lock(mu_);
+  return holds_[index];
+}
 
 PluginPool::~PluginPool() {
   onMain([this] {  // VP.4b: an offline render's instances are destroyed on the main thread
@@ -142,9 +153,9 @@ void PluginPool::setWaker(plugins::HostRequests::Waker w, void* user) {
 }
 
 uint32_t PluginPool::takeSlot() {
-  const double now = nowSeconds();
+  const double t = now();
   for (size_t i = 0; i < freed_.size(); ++i)
-    if (now - freed_[i].second >= kSlotReuseSeconds) {
+    if (t - freed_[i].second >= kSlotReuseSeconds) {
       const uint32_t s = freed_[i].first;
       freed_.erase(freed_.begin() + static_cast<std::ptrdiff_t>(i));
       return s;
@@ -152,9 +163,8 @@ uint32_t PluginPool::takeSlot() {
   return nextSlot_ < kMaxPluginSlots ? nextSlot_++ : doc::kNoPluginSlot;
 }
 
-void PluginPool::buryOld() {  // VP.13a (review L6)
-  const double now = nowSeconds();
-  std::erase_if(graveyard_, [&](const Buried& b) { return now - b.since >= kGraveyardSeconds; });
+void PluginPool::buryOld() {  // SW.1 (review SW-B-01): when the last image (and the slot table) let go, not on a clock
+  std::erase_if(graveyard_, [](const Buried& b) { return b.hold.expired(); });
 }
 
 std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
@@ -210,9 +220,9 @@ void PluginPool::retire(uint32_t device, Entry& e) {
     if (plugins::PluginInstance* inst = e.plugin->instance())
       if (auto st = inst->saveState(); st.ok() && !st->empty()) stateCache_[{device, e.key}] = std::move(*st);
     e.plugin->shutdown();
-    graveyard_.push_back({std::move(e.plugin), nowSeconds()});
+    graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
   }
-  if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, nowSeconds());
+  if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
 }
 
 bool PluginPool::sync(const doc::Project& p) {
@@ -247,7 +257,12 @@ bool PluginPool::syncHere(const doc::Project& p) {
     e.slot = takeSlot();
     e.key = identity(*d->plugin);
     e.plugin = make(*d);
-    if (e.slot != doc::kNoPluginSlot) slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
+    if (e.slot != doc::kNoPluginSlot) {
+      // SW.1: a new token for the index (the previous occupant's stays with the images that hold it), then the slot.
+      std::lock_guard lock(mu_);
+      holds_[e.slot] = std::make_shared<const char>(char{0});
+      slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
+    }
     live_.emplace(id, std::move(e));
     changed = true;
   }
@@ -286,9 +301,9 @@ void PluginPool::resetHere() {
     if (e.plugin) {
       if (beforeShutdown_) beforeShutdown_(doc::DeviceId{id});
       e.plugin->shutdown();
-      graveyard_.push_back({std::move(e.plugin), nowSeconds()});
+      graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
     }
-    if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, nowSeconds());
+    if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
   }
   live_.clear();
   stateCache_.clear();

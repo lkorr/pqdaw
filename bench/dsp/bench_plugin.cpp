@@ -64,6 +64,9 @@ void addPluginBenches(pq::bench::Runner& runner) {
     }
     float g = 0.5f;
     ctx.measure([&] {
+      // SW.1 (review SW-B-10): a new block every call, as the engine's: the slot passes a second call for the block it
+      // processed through (VP.13a review L7), so a fixed sampleTime measured a pass-through after the first call.
+      pc.sampleTime += kFrames;
       g = g == 0.5f ? 0.5001f : 0.5f;  // a changed param every block (a point per instance)
       for (float& v : val) v = g;
       for (uint32_t k = 0; k < kInstances; ++k) {

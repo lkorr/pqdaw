@@ -318,6 +318,7 @@ struct LinkConfig {
   // calling thread). makeOfflineLink's OfflinePlugins.
   std::shared_ptr<const PluginStates> pluginStates;
   MainThreadCalls* pluginMainThread = nullptr;
+  double (*pluginClock)() = nullptr;  // SW.1: the plugin pool's clock (PluginPool::Config::clock; tests)
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
   media::PoolConfig pool;            // the sample pool (its reclaimer is the link's)
@@ -410,6 +411,9 @@ public:
   // Any thread but the audio thread: runs the pending structural compile now (no debounce) and returns when no
   // compile is pending or running. With compileThread = false it compiles on the calling thread.
   void flush();
+  // Tests (SW.1): the next compile fails after the plugin pool's sync, before lowering — as a real failure does,
+  // nothing is published and the earlier compile's images keep running.
+  void failNextCompile() noexcept { failNextCompile_.store(true, std::memory_order_relaxed); }
   // Any thread but the audio thread: flush(), then waits until the background JIT has compiled (and published or
   // dropped) every image wanted so far; false on timeout. A JIT publish waits for room in the unit's queue, which an
   // audio thread (or the caller driving the engine) makes: with a stopped engine and a full queue it times out.
@@ -1356,6 +1360,7 @@ private:
   LinkStats stats_;
   mutable std::mutex errorMutex_;
   std::string lastError_;
+  std::atomic<bool> failNextCompile_{false};  // SW.1 (tests)
 
   // T6.2: the last plan handed to the program (compileMutex_), the automation shift per param slot (mutex_), and a
   // flag for the UI thread (takeLatencyShifts).

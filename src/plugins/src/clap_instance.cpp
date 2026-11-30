@@ -610,9 +610,22 @@ ProcessStatus ClapInstance::process(const ProcessBlock& b) noexcept {  // RT-saf
 
   clap_event_transport_t& tr = m.transport;
   tr.header = {sizeof(clap_event_transport_t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
-  tr.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+  tr.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE |
+             CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
   if (b.transport.playing) tr.flags |= CLAP_TRANSPORT_IS_PLAYING;
-  tr.song_pos_beats = clap_beattime(std::llround(b.transport.ppqPos * double(CLAP_BEATTIME_FACTOR)));
+  auto beats = [](double q) { return clap_beattime(std::llround(q * double(CLAP_BEATTIME_FACTOR))); };
+  auto secs = [](double s) { return clap_sectime(std::llround(s * double(CLAP_SECTIME_FACTOR))); };
+  tr.song_pos_beats = beats(b.transport.ppqPos);
+  // SW.1 (review SW-B-02): the same song position VST3 gets as projectTimeSamples, the bar and the loop.
+  tr.song_pos_seconds = secs(double(b.transport.samplePos) / m.sampleRate);
+  tr.bar_start = beats(b.transport.barStartPpq);
+  if (b.transport.loopActive) {
+    tr.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+    tr.loop_start_beats = beats(b.transport.loopStartPpq);
+    tr.loop_end_beats = beats(b.transport.loopEndPpq);
+    tr.loop_start_seconds = secs(double(b.transport.loopStartSample) / m.sampleRate);
+    tr.loop_end_seconds = secs(double(b.transport.loopEndSample) / m.sampleRate);
+  }
   tr.tempo = b.transport.tempo;
   tr.tsig_num = uint16_t(b.transport.timeSigNum);
   tr.tsig_denom = uint16_t(b.transport.timeSigDen);
