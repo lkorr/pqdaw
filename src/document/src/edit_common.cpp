@@ -328,10 +328,16 @@ void pruneCurves(NoteClip& c) {
 
 void pruneJi(NoteClip& c) {
   if (!c.groups && !c.written) return;
-  // (note id, the note it is anchored to), sorted by id: which notes there are and which are members.
+  // (note id, the note it is anchored to), sorted by id: which notes there are and which are members. VP.13b (H3): a
+  // MIDI clip's notes are keys; a member's anchor is its original's (what it converts back to).
   std::vector<std::pair<NoteId, NoteId>> have;
   have.reserve(c.notes.size());
-  for (const Note& n : c.notes) have.emplace_back(n.id, noteAnchorOf(n.pitch));
+  for (const Note& n : c.notes) {
+    NoteId anchor = noteAnchorOf(n.pitch);
+    if (!anchor.valid() && c.mode == NoteClipMode::Midi)
+      if (const NoteConverted* w = findNoteConverted(c, n.id)) anchor = noteAnchorOf(w->original);
+    have.emplace_back(n.id, anchor);
+  }
   std::sort(have.begin(), have.end());
   auto find = [&](NoteId id) {
     const auto it = std::lower_bound(have.begin(), have.end(), std::pair<NoteId, NoteId>{id, NoteId{}});

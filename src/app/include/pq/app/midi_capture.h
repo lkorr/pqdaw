@@ -50,12 +50,14 @@ struct CaptureTrack {
   doc::TrackId track;
   std::span<const engine::CapturedNote> notes;  // in sequence order (CaptureRing::read)
   std::span<const engine::CapturedPoint> points;  // VP.10b: their movements (CaptureRing::readPoints), in order
+  uint64_t pointsLostBefore = 0;  // VP.13b (L17): CaptureRing::pointsLostBefore (notes below it may miss movements)
 };
 
 struct CapturePlan {
   std::vector<doc::ops::CapturedClip> clips;  // empty: nothing to capture
   std::optional<double> bpm;                  // the song tempo to set first (stopped, a project without clips)
   double inferredBpm = 0.0;                   // stopped: what the onsets said (0: too few)
+  uint32_t curvesLost = 0;                    // VP.13b (L17): captured notes whose movements the ring overwrote (some)
 };
 
 // Not RT code (UI thread).

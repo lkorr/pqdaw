@@ -142,11 +142,13 @@ public:
   bool rowFoldable(const BrowserRow& r) const noexcept;  // a folder, a catalog device, a foldable plugin row
   const std::vector<BrowserDeviceRow>& deviceRows() const noexcept { return deviceRows_; }
   // VP.7: the Plugins category (pq/library/plugins.h): the catalog as listed, the rows of its tree, a plugin row's
-  // badges ("CLAP", "VST3": the default format first) and the item path of a plugin in one format (ref: a PluginList
+  // badges ("VST3", "CLAP": that order; pluginDefaultBadge: the index of its default format, −1 none) and the item path of a plugin in one format (ref: a PluginList
   // ref index; −1 = its default format). Both formats: the row's menu adds it as the other one.
   const library::PluginList& plugins() const noexcept { return plugins_; }
   const std::vector<BrowserPluginRow>& pluginRows() const noexcept { return pluginRows_; }
   std::vector<std::string> pluginBadges(const BrowserRow& r) const;
+  int32_t pluginDefaultBadge(const BrowserRow& r) const;
+  bool showingPlugins() const noexcept { return pluginMode(); }  // VP.13b: the plugin columns / no sample filters
   std::string pluginItemPath(const library::PluginItem& it, int32_t ref = -1) const;
   // Adds the plugin of row `row` in format `ref` (−1 default) to the selected track (as loadSelection does).
   bool loadPlugin(int32_t row, int32_t ref = -1);

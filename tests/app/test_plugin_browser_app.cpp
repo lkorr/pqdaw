@@ -149,8 +149,10 @@ TEST_CASE("VP.7 app: the browser lists the test plugins (one row per plugin, bot
   REQUIRE(fx >= 0);
   CHECK(synth < fx);  // Instruments first
   // The synth's CLAP takes a tuning expression (VP.5): its default; the effect: VST3.
-  CHECK(a.b->pluginBadges(a.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"CLAP", "VST3"});
+  CHECK(a.b->pluginBadges(a.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"VST3", "CLAP"});  // VP.13b: one order
   CHECK(a.b->pluginBadges(a.b->rows()[static_cast<size_t>(fx)]) == std::vector<std::string>{"VST3", "CLAP"});
+  CHECK(a.b->pluginDefaultBadge(a.b->rows()[static_cast<size_t>(synth)]) == 1);  // VP.13b: the default highlighted (CLAP)
+  CHECK(a.b->pluginDefaultBadge(a.b->rows()[static_cast<size_t>(fx)]) == 0);     // (VST3)
   a.d.doubleClick(a.rowPoint(fx));
   a.link->flush();
   const doc::DeviceId id = a.pluginOn(a.keys, "pq_test_fx");

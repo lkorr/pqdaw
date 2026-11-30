@@ -1111,7 +1111,7 @@ private:
   void syncControlPositions(const doc::Project& p);  // a position that moved elsewhere re-arms takeover
   std::vector<ControlEntry> controls_;
   std::vector<engine::LiveControlDesc> publishedControls_;  // what the image holds (compared for a republish)
-  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> controlStates_;
+  std::map<std::string, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> controlStates_;  // by mapping (L12)
   uint32_t nextControlTag_ = 1;
   std::atomic<bool> midiLearn_{false};
   std::atomic<bool> controlsMapped_{false};  // a mapping is routed: the feed wakes the UI for controller messages

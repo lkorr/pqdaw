@@ -367,6 +367,9 @@ public:
   // and the roll's cents are the keys' nominal 100 ¢ per key (centsOf). What a key really sounds at comes from keyMap_
   // (the track's note input map): the readout and the audition use it.
   bool keyed() const noexcept { return keyed_; }
+  // VP.13b (VP review L19 / L22d): a keyed roll's key the track's note input does not map (a .kbm's "x"): it plays
+  // nothing, so its row is marked.
+  bool keyUnmapped(int32_t key) const noexcept;
   // Switches the clip between Hz and MIDI (ops::convertClipMode, one undo step; the status line counts clamped notes).
   bool setClipMode(doc::NoteClipMode mode);
   // VP.2: the status-line refusal of a JI operation in a MIDI clip (true: refused).

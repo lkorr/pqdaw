@@ -153,6 +153,8 @@ public:
   ClipEditor(const Project& p, const Track& t);
   TrackId id() const noexcept { return track_->id; }
   const Track& track() const noexcept { return *track_; }
+  const Project& project() const noexcept { return *p_; }
+  const TrackPath& path() const noexcept { return path_; }
 
   std::vector<ClipSlot>& clips() noexcept { return clips_; }
   const ClipSlot* find(ClipId id) const;

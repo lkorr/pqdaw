@@ -80,7 +80,7 @@ public:
     const Vec2 a = t.map({area.x0, area.y0}), b = t.map({area.x1, area.y1});
     const Rect dev{a.x, a.y, b.x, b.y};
     PluginEditors* pe = editors();
-    if (pe != nullptr) pe->setPlacement(device_, dev);
+    drawnAt_ = dev;  // VP.13b (L23): only remembered here; the host learns it in update() / onPointer (no side effect)
     bool drawn = false;
     if (pe != nullptr && p.images() != nullptr)
       if (const std::optional<PluginEditors::Picture> pic = pe->picture(device_, *p.images())) {
@@ -120,6 +120,7 @@ public:
   }
   bool update(double /*now*/) override {
     PluginEditors* pe = editors();
+    if (pe != nullptr) place(*pe, drawnAt_);
     return pe != nullptr && pe->framePending(device_);
   }
   double nextWake() const noexcept override { return std::numeric_limits<double>::infinity(); }
@@ -147,6 +148,11 @@ public:
   bool onPointer(const FacePointer& e) override {
     PluginEditors* pe = editors();
     if (pe == nullptr) return false;
+    {  // VP.13b (L23): where the editor area is now, from the event (device px = origin + local · pxPerUnit)
+      const Vec2 o{e.device.x - e.local.x * e.pxPerUnit, e.device.y - e.local.y * e.pxPerUnit};
+      const Rect a = editorRect();
+      place(*pe, {o.x + a.x0 * e.pxPerUnit, o.y + a.y0 * e.pxPerUnit, o.x + a.x1 * e.pxPerUnit, o.y + a.y1 * e.pxPerUnit});
+    }
     const Vec2 at{e.local.x, e.local.y - kTitle};
     using K = FacePointer::Kind;
     if (resizing_) {
@@ -299,6 +305,11 @@ public:
 
 private:
   PluginEditors* editors() const noexcept { return view_.context().pluginEditors(); }
+  void place(PluginEditors& pe, const Rect& r) {
+    if (r.x1 <= r.x0 || (r.x0 == placed_.x0 && r.y0 == placed_.y0 && r.x1 == placed_.x1 && r.y1 == placed_.y1)) return;
+    placed_ = r;
+    pe.setPlacement(device_, r);
+  }
   std::string title() const {
     const doc::Snapshot& s = view_.context().doc();
     const doc::Device* d = s != nullptr ? doc::findDevice(*s, device_).device : nullptr;
@@ -328,6 +339,7 @@ private:
   bool shown_ = false, focused_ = false, dragging_ = false, resizing_ = false, hoverInside_ = false;
   ui::PointerButton dragButton_ = ui::PointerButton::Left;
   Vec2 resizeFrom_{0.0f, 0.0f}, pressDevice_{0.0f, 0.0f};
+  Rect drawnAt_{0.0f, 0.0f, 0.0f, 0.0f}, placed_{0.0f, 0.0f, 0.0f, 0.0f};  // VP.13b: the last painted / told placement
   float preparedAt_ = 0.0f;
 };
 

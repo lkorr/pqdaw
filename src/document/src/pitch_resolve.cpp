@@ -441,14 +441,19 @@ struct BuiltTunings {
 // VP.1: the key map a Midi clip of the track at `path` resolves its Key notes through — the track's NoteInput in the
 // clip's effective tuning, its static Hz resolved in `t` (what the clip's other identities resolve in) — built once
 // per tuning per resolve; null if it does not build (then every Key note is unresolved).
-const InputPitchMap* keyMapFor(const Project& p, const TrackPath& path, const NoteClip& clip, const EffectiveTuning& eff,
+const InputPitchMap* keyMapFor(const Project& p, const TrackPath& path, const NoteClip& /*clip*/, const EffectiveTuning& eff,
                                const tuning::Tuning& t, BuiltTunings& built) {
   auto it = built.keys.find(eff.def);
   if (it == built.keys.end()) {
     const Track& track = trackAt(p, path);
-    // Non-owning: the map lives only for this resolve, `t` outlives it.
+    // Non-owning: the map lives only for this resolve, `t` and the cached tunings outlive it. VP.13b (VP review L20):
+    // the clip's effective tuning and its built definition as this resolve has them (no second findTrack /
+    // effectiveTuningRef / buildTuning).
     const std::shared_ptr<const tuning::Tuning> play(std::shared_ptr<const tuning::Tuning>{}, &t);
-    Result<InputPitchMapPtr> m = buildInputPitchMap(p, track.id, track.noteInput, play, &clip);
+    std::shared_ptr<const tuning::Tuning> doc;
+    if (const auto bt = built.tunings.find(eff.def); bt != built.tunings.end() && bt->second)
+      doc = std::shared_ptr<const tuning::Tuning>(std::shared_ptr<const tuning::Tuning>{}, &*bt->second);
+    Result<InputPitchMapPtr> m = buildInputPitchMap(eff, track.noteInput, play, std::move(doc));
     it = built.keys.emplace(eff.def, m ? std::move(m.value()) : nullptr).first;
   }
   return it->second.get();

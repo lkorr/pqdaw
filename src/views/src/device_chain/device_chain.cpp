@@ -490,7 +490,7 @@ private:
     // VP.7: nothing exposed yet: where to start.
     if (plugin_ && exposed_.empty() && panel_ != nullptr && !panel_->folded() && ctx.res.theme && ctx.res.uiFonts) {
       const ui::IRect r = panel_->host().rect();  // the (empty) panel, two columns wide for this line
-      paint::text(ctx, ctx.res.uiFonts->small, r, "Click + to add knobs", ctx.res.theme->text.secondary,
+      paint::text(ctx, ctx.res.uiFonts->small, r, "Add knobs: the sliders above", ctx.res.theme->text.secondary,
                   ui::TextAlign::Center, ctx.scale.px(4.0f), ctx.scale.px(4.0f));
     }
   }
@@ -726,20 +726,42 @@ void FrameBase::paintOver(ui::PaintContext& ctx) {
       ctx.dl.addRectFilled({x, y, x + size, y + size}, mk.overridden ? at.ledOverridden : at.led);
     }
   }
-  if (const ui::IRect eb = editorButtonRect(*this, ctx_, id_); eb.w > 0) {  // VP.6: the editor button ("ED", lit when open)
+  if (const ui::IRect eb = editorButtonRect(*this, ctx_, id_); eb.w > 0) {  // VP.6: the editor button (lit when open)
     const ui::Theme* th = ctx.res.theme;
     const doc::PluginEditorMode m = ctx_.store().view().editorMode(id_.value);
     const bool on = m != doc::PluginEditorMode::Off;
     paint::box(ctx.dl, eb, ctx.scale.exact(2.0f), on ? th->device.activatorOn : th->surface.sunken, th->device.border);
-    if (ctx.res.uiFonts)
-      paint::text(ctx, ctx.res.uiFonts->small, eb, m == doc::PluginEditorMode::Window ? "WIN" : "ED",
-                  on ? th->text.primary : th->text.secondary, ui::TextAlign::Center);
+    // VP.13b (L23): a glyph, not letters — a small window (its title bar filled); in Window mode with the pop-out arrow.
+    const ui::Rgba ink = on ? th->text.onAccent : th->text.secondary;
+    const float u = ctx.scale.factor, lw = std::max(1.0f, u);
+    const float cx = static_cast<float>(eb.x) + 0.5f * static_cast<float>(eb.w), cy = static_cast<float>(eb.y) + 0.5f * static_cast<float>(eb.h);
+    const bool win = m == doc::PluginEditorMode::Window;
+    const ui::Rect w{std::round(cx - (win ? 6.0f : 5.0f) * u), std::round(cy - 4.0f * u), std::round(cx + (win ? 3.0f : 5.0f) * u),
+                     std::round(cy + 4.0f * u)};
+    ctx.dl.addRectStroke(w, ink, lw);
+    ctx.dl.addRectFilled({w.x0, w.y0, w.x1, w.y0 + std::round(2.0f * u)}, ink);
+    if (win) {  // ↗ out of the window's corner
+      const float ax = std::round(cx + 6.0f * u), ay = std::round(cy - 5.0f * u);
+      ctx.dl.addHLine(ax - 3.0f * u, ax, ay, ink, lw);
+      ctx.dl.addVLine(ax, ay, ay + 3.0f * u, ink, lw);
+      for (int i = 0; i < 4; ++i)  // the diagonal, as short steps
+        ctx.dl.addRectFilled({ax - (1.0f + float(i)) * 1.25f * u, ay + float(i) * 1.25f * u, ax - float(i) * 1.25f * u,
+                              ay + (1.0f + float(i)) * 1.25f * u}, ink);
+    }
   }
-  if (const ui::IRect xb = exposeButtonRect(*this, ctx_, id_); xb.w > 0) {  // VP.7: "+": the exposed-params picker
+  if (const ui::IRect xb = exposeButtonRect(*this, ctx_, id_); xb.w > 0) {  // VP.7: the exposed-params picker
     const ui::Theme* th = ctx.res.theme;
     paint::box(ctx.dl, xb, ctx.scale.exact(2.0f), th->surface.sunken, th->device.border);
-    if (ctx.res.uiFonts)
-      paint::text(ctx, ctx.res.uiFonts->small, xb, "+", th->text.primary, ui::TextAlign::Center);
+    // VP.13b (L22b): a sliders glyph (which params the panel shows), not "+" (which read as "add a device").
+    const float u = ctx.scale.factor, lw = std::max(1.0f, u);
+    const float cx = static_cast<float>(xb.x) + 0.5f * static_cast<float>(xb.w), cy = static_cast<float>(xb.y) + 0.5f * static_cast<float>(xb.h);
+    const float knob[3] = {-2.0f, 2.0f, -0.5f};
+    for (int i = 0; i < 3; ++i) {
+      const float y = std::round(cy + (static_cast<float>(i) - 1.0f) * 3.0f * u);
+      ctx.dl.addHLine(cx - 5.0f * u, cx + 5.0f * u, y, th->text.secondary, lw);
+      const float kx = std::round(cx + knob[i] * u);
+      ctx.dl.addRectFilled({kx - 1.0f * u, y - 1.5f * u, kx + 1.0f * u, y + 1.5f * u}, th->text.primary);
+    }
   }
   if (!selected_) return;
   // The selected device: an outline in the focus colour (Live highlights the selected device).

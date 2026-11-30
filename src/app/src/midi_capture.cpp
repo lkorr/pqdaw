@@ -105,6 +105,7 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
       if (n.engineTime >= oldest && (!t.playing || n.songSample >= 0)) cand.push_back(&n);
     if (cand.empty()) continue;
     Notes phrase = lastPhrase(std::move(cand), gap, t.now);
+    for (const CapturedNote* n : phrase) plan.curvesLost += n->seq < ct.pointsLostBefore ? 1u : 0u;  // VP.13b (L17)
     const bool songTimed = std::all_of(phrase.begin(), phrase.end(), [](const CapturedNote* n) { return n->songSample >= 0; });
     if (!songTimed) {
       stopped.push_back({&ct, std::move(phrase)});

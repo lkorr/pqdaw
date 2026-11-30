@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "playback_fixture.h"
+#include "pq/app/midi_capture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
@@ -495,5 +496,28 @@ TEST_CASE("VP.10b capture: Capture MIDI keeps an MPE note's bend, pressure and t
       if (nc->pressure[i].value != nc->pressure[i - 1].value) lastStep = nc->pressure[i].tick;
     CHECK(lastStep > 0);
     CHECK(lastStep < notes[0].length);
+  }
+}
+
+TEST_CASE("VP.13b capture (VP review L17): notes older than the ring's kept movements are counted for the status line") {
+  DocumentStore store;
+  std::vector<engine::CapturedNote> notes(3);
+  for (size_t i = 0; i < notes.size(); ++i) {
+    notes[i].seq = i;
+    notes[i].engineTime = int64_t(i) * 4800;
+    notes[i].endTime = notes[i].engineTime + 2400;
+    notes[i].velocity = 100.0f;
+    notes[i].id = tuning::PitchId::fromDegree(int32_t(i));
+  }
+  app::CaptureTiming t;
+  t.sampleRate = kRate;
+  t.now = 48000;
+  const TrackId track{1};  // (planCapture only carries it)
+  for (const uint64_t lost : {uint64_t{0}, uint64_t{2}}) {
+    CAPTURE(lost);
+    const app::CaptureTrack ct{track, notes, {}, lost};
+    const app::CapturePlan plan = app::planCapture(*store.current(), std::span<const app::CaptureTrack>(&ct, 1), t);
+    REQUIRE(plan.clips.size() == 1);
+    CHECK(plan.curvesLost == lost);  // seq 0 and 1 lie below it
   }
 }

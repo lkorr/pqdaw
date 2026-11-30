@@ -115,6 +115,7 @@ public:
   // VP.2: whether the clip is a MIDI clip shown as the keyed 128-key roll, and the centre y of a key's row there (−1
   // when not shown; row degree = key − roll::kKeyedRootKey).
   bool keyed() const noexcept;
+  bool keyUnmapped(int32_t key) const noexcept;  // VP.13b: a keyed roll's key the track's note input does not map
   float yOfKey(int32_t key) const noexcept;
   // The note's rect as drawn (empty when it is not visible).
   ui::IRect noteRect(doc::NoteId id) const;

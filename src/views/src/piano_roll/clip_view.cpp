@@ -286,6 +286,7 @@ uint64_t ClipView::morphRebuilds() const noexcept { return state_->morphStats().
 float ClipView::xOfTick(double t) const noexcept { return state_->xOfTick(t); }
 
 bool ClipView::keyed() const noexcept { return state_->keyed(); }
+bool ClipView::keyUnmapped(int32_t key) const noexcept { return state_->keyUnmapped(key); }
 float ClipView::yOfKey(int32_t key) const noexcept { return yOfDegree(int64_t{key} - roll::kKeyedRootKey); }
 float ClipView::yOfDegree(int64_t d) const noexcept {
   const roll::PitchRow* row = state_->rows().rowOfDegree(d);

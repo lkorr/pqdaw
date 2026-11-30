@@ -803,7 +803,7 @@ TEST_CASE("live input: control mappings write their param, by port / channel / k
     fbPos[fb.tag] = fb.position;
     ++n;
   }
-  CHECK(n == 7);  // CC 21 twice, bend, pressure, note, CC 22, CC 23
+  CHECK(n == 6);  // VP.13b (L11): one per mapping per block (CC 21's newest), bend, pressure, note, CC 22, CC 23
   CHECK(fbPos[16] == doctest::Approx(1.0f));
   CHECK(fbPos[15] == doctest::Approx(1.0f));
   // An idle block writes nothing; the keyboard source never maps.
@@ -1150,4 +1150,157 @@ TEST_CASE("live input (VP.10b): without MPE channel pressure / CC 74 are not per
   ev = r.block(64, {1});
   REQUIRE(ev[1].size() == 1);
   CHECK((ev[1][0].kind == e::NoteEventKind::Pressure && ev[1][0].noteId == c5));
+}
+
+// ---- VP.13b: MPE rates (VP review M10 / M11 / L17) ------------------------------------------------------------------
+
+TEST_CASE("live input (VP.13b): MPE movements coalesce per note and kind — one Pressure / Timbre per block, a bend per "
+          "glide; the newest value wins, from the first one's time (RtScope)") {
+  Rig r;
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On));
+  for (uint8_t ch = 1; ch <= 10; ++ch) r.push(msg(0, static_cast<uint8_t>(0x90 | ch), static_cast<uint8_t>(50 + ch), 100));
+  auto ev = r.block(512, {1});
+  REQUIRE(ev[1].size() == 10);
+  // Ten fingers, three dimensions, 30 messages each in one block (~1 / ms at 512 frames): 900 movements.
+  for (int i = 0; i < 30; ++i)
+    for (uint8_t ch = 1; ch <= 10; ++ch) {
+      const uint8_t v = static_cast<uint8_t>(i == 29 ? 0 : 20 + i * 3);  // the last: a release to 0
+      r.push(msg(0, static_cast<uint8_t>(0xD0 | ch), v, 0));
+      r.push(msg(0, static_cast<uint8_t>(0xB0 | ch), 74, static_cast<uint8_t>(v + 1)));
+      r.push(wheel(0, ch, (i + 1) / 64.0));
+    }
+  ev = r.block(512, {1});
+  std::map<std::pair<uint32_t, int>, std::vector<e::NoteEvent>> by;
+  for (const e::NoteEvent& x : ev[1]) by[{x.noteId, int(x.kind)}].push_back(x);
+  CHECK(ev[1].size() == 30);  // (stamp 0: every message at the block start, inside one glide)
+  for (const auto& [k, v] : by) {
+    REQUIRE(v.size() == 1);
+    if (k.second == int(e::NoteEventKind::Pressure)) CHECK(v[0].gain == 0.0f);  // the release is not lost
+    if (k.second == int(e::NoteEventKind::Timbre)) CHECK(v[0].gain == doctest::Approx(1.0f / 127.0f));
+  }
+  CHECK(r.in->stats().coalesced == 900 - 30);
+  // A later block queues afresh.
+  r.push(msg(0, 0xD1, 90, 0));
+  ev = r.block(512, {1});
+  REQUIRE(ev[1].size() == 1);
+  CHECK(ev[1][0].gain == doctest::Approx(90.0f / 127.0f));
+}
+
+TEST_CASE("live input (VP.13b): expression records stop at 3/4 of the record ring; a note-off always fits") {
+  Rig r;
+  r.in->publish(mpeImage({track(1, 1u)}, e::LiveMpe::On));
+  r.in->setRecording(true);
+  r.push(msg(0, 0x91, 60, 100));
+  r.block(64, {1});
+  // A stalled UI (nothing popped) and 6000 pressure movements.
+  for (int b = 0; b < 2; ++b) {
+    for (int i = 0; i < 3000; ++i) r.push(msg(0, 0xD1, static_cast<uint8_t>(i & 1 ? 30 : 31), 0));
+    r.block(64, {1});
+  }
+  r.push(msg(0, 0x81, 60, 0));
+  r.block(64, {1});
+  CHECK(r.in->stats().recordDrops > 0);
+  std::vector<e::LiveNoteRecord> recs;
+  e::LiveNoteRecord rec;
+  while (r.in->popRecord(rec)) recs.push_back(rec);
+  REQUIRE(recs.size() >= 2);
+  CHECK(recs.size() <= 4096 * 3 / 4 + 2);
+  CHECK(recs.front().kind == e::LiveNoteRecord::Kind::On);
+  CHECK(recs.back().kind == e::LiveNoteRecord::Kind::Off);
+}
+
+TEST_CASE("live input (VP.13b): capture points thinned to one per note and kind per ms (the newest kept); a full ring "
+          "says which notes lost movements") {
+  Rig r;
+  auto cap = std::make_shared<e::CaptureRing>(64);
+  e::LiveTrackDesc t = track(1, 1u);
+  t.capture = cap;
+  r.in->publish(mpeImage({t}, e::LiveMpe::On));
+  r.block(256, {1});  // (past the first ms)
+  r.push(msg(0, 0x91, 60, 100));
+  r.block(64, {1});
+  for (int i = 0; i < 50; ++i) r.push(msg(0, 0xD1, static_cast<uint8_t>(10 + i), 0));
+  r.block(64, {1});
+  std::vector<e::CapturedPoint> pts;
+  cap->readPoints(0, pts);
+  REQUIRE(pts.size() == 2);  // the first, and the newest held back to the block's end
+  CHECK(pts[0].value == doctest::Approx(10.0f / 127.0f));
+  CHECK(pts[1].value == doctest::Approx(59.0f / 127.0f));
+  CHECK(cap->pointsLostBefore() == 0);
+  // A held-back movement is written before its note ends.
+  r.push(msg(0, 0xD1, 100, 0));
+  r.push(msg(0, 0xD1, 101, 0));
+  r.push(msg(0, 0x81, 60, 0));
+  r.block(64, {1});
+  pts.clear();
+  cap->readPoints(0, pts);
+  REQUIRE(pts.size() == 4);
+  CHECK(pts[3].value == doctest::Approx(101.0f / 127.0f));
+  // 15 notes moving every block until the points wrap: the first notes are reported.
+  for (uint8_t ch = 1; ch <= 15; ++ch) r.push(msg(0, static_cast<uint8_t>(0x90 | ch), static_cast<uint8_t>(40 + ch), 100));
+  r.block(64, {1});
+  for (uint32_t b = 0; b < e::kCapturePoints / 15 + 2; ++b) {
+    for (uint8_t ch = 1; ch <= 15; ++ch) r.push(msg(0, static_cast<uint8_t>(0xD0 | ch), static_cast<uint8_t>(b & 1 ? 20 : 21), 0));
+    r.block(64, {});
+  }
+  CHECK(cap->pointsLostBefore() >= 1);  // the first note's points were overwritten
+}
+
+TEST_CASE("live input (VP.13b): control feedback — the newest position per mapping always arrives, a full ring defers it; "
+          "writes deduplicated by stamp (RtScope)") {
+  auto ports = std::make_shared<e::LivePorts>(4096);
+  e::LiveInputConfig cfg;
+  cfg.sampleRate = kSr;
+  cfg.clockHz = kSr;
+  cfg.controlRing = 2;  // a UI that does not keep up
+  LiveInput in(cfg, ports);
+  std::vector<e::LiveControlDesc> cs;
+  for (uint8_t i = 0; i < 4; ++i)
+    cs.push_back(controlDesc(1u, 0, e::ControlSource::Cc, static_cast<uint8_t>(20 + i), 100u + i, e::ControlTakeover::None,
+                             0.0f, 1u + i));
+  // A second mapping on param 100 (another CC): one write per param per block.
+  cs.push_back(controlDesc(1u, 0, e::ControlSource::Cc, 30, 100u, e::ControlTakeover::None, 0.0f, 9));
+  in.publish(controlImage(cs));
+  int64_t now = 0;
+  auto block = [&] {
+    LiveInput::Block b;
+    b.start = now;
+    b.frames = 64;
+    pq::RtScope rt;
+    in.process(b);
+    now += 64;
+  };
+  for (uint8_t v = 1; v <= 40; ++v)
+    for (uint8_t i = 0; i < 4; ++i) REQUIRE(ports->push(0, msg(0, 0xB0, static_cast<uint8_t>(20 + i), v)));
+  REQUIRE(ports->push(0, msg(0, 0xB0, 30, 5)));
+  block();
+  CHECK(in.controlWrites().size() == 4);  // params 100 … 103, 100 once (its last value: CC 30's)
+  for (const LiveInput::ParamWrite& w : in.controlWrites())
+    if (w.index == 100u) CHECK(w.value == doctest::Approx(5.0f / 127.0f));
+  // The UI pops between blocks; every mapping's newest position arrives (two per block fit the ring).
+  std::map<uint32_t, float> got;
+  e::ControlFeedback fb;
+  for (int k = 0; k < 4; ++k) {
+    while (in.popControl(fb)) got[fb.tag] = fb.position;
+    block();
+  }
+  while (in.popControl(fb)) got[fb.tag] = fb.position;
+  REQUIRE(got.size() == 5);
+  for (uint32_t t = 1; t <= 4; ++t) CHECK(got[t] == doctest::Approx(40.0f / 127.0f));
+  CHECK(got[9] == doctest::Approx(5.0f / 127.0f));
+  CHECK(in.stats().controlDrops == 0);
+  // A newer value replaces one still waiting: the UI sees the newest.
+  REQUIRE(ports->push(0, msg(0, 0xB0, 20, 90)));
+  REQUIRE(ports->push(0, msg(0, 0xB0, 21, 91)));
+  REQUIRE(ports->push(0, msg(0, 0xB0, 22, 92)));
+  block();  // 2 pushed, CC 22 waits
+  REQUIRE(ports->push(0, msg(0, 0xB0, 22, 99)));
+  block();
+  got.clear();
+  for (int k = 0; k < 4; ++k) {
+    while (in.popControl(fb)) got[fb.tag] = fb.position;
+    block();
+  }
+  CHECK(got[3] == doctest::Approx(99.0f / 127.0f));
+  CHECK(got[1] == doctest::Approx(90.0f / 127.0f));
 }

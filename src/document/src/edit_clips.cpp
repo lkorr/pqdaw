@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "edit_common.h"
+#include "pq/document/clip_mode.h"
 
 namespace pq::doc::ops {
 
@@ -119,6 +120,13 @@ EditResult captureClip(const Project& p, IdSource& ids, std::span<const Captured
     if ((*te)->track().kind != TrackKind::Midi) return invalid("MIDI clips live on MIDI tracks");
     std::vector<Note> notes = cc.notes;
     for (Note& n : notes) n.id = ids.note();
+    if (cc.mode == NoteClipMode::Midi) {  // VP.13b (H2): played identities into a MIDI clip become keys
+      NoteClip target;
+      target.mode = NoteClipMode::Midi;
+      Result<std::vector<Note>> keyed = notesForClip(p, (*te)->path(), target, notes);
+      if (!keyed) return std::move(keyed).error();
+      notes = std::move(*keyed);
+    }
     std::shared_ptr<const NoteCurveList> curves;  // VP.10b
     if (!cc.curves.empty()) {
       auto list = std::make_shared<NoteCurveList>();
@@ -410,7 +418,7 @@ EditResult consolidateClips(const Project& p, IdSource& ids, std::span<const Cli
         }
         NoteIdMap noteMap;  // T7.11a: this pass's notes that got fresh ids (old → new)
         std::vector<NoteId> pass;  // T7.13: the source ids of this pass's notes (a group needs its anchor in the pass)
-        const size_t firstCurve = curves.size(), firstNote = notes.size();
+        const size_t firstCurve = curves.size(), firstNote = notes.size(), firstConverted = converted.size();
         for (auto [it, end] = c->notes.range(seg.contentFrom, seg.contentTo); it != end; ++it) {
           Note m = *it;
           m.start = seg.at + (it->start - seg.contentFrom) - g.start;
@@ -445,6 +453,13 @@ EditResult consolidateClips(const Project& p, IdSource& ids, std::span<const Cli
           for (size_t k = firstNote; k < notes.size(); ++k)
             if (const NoteId to = remapNote(noteAnchorOf(notes[k].pitch), noteMap); to.valid())
               notes[k].pitch = tuning::PitchId::fromRatio(notes[k].pitch.ratio(), tuning::AnchorKind::Note, to.value);
+          // VP.13b (M9): in a MIDI clip the anchors live in the originals: a later pass's member converts back
+          // anchored to this pass's copy of its anchor.
+          for (size_t k = firstConverted; k < converted.size(); ++k) {
+            const tuning::PitchId& o = converted[k].original;
+            if (const NoteId to = remapNote(noteAnchorOf(o), noteMap); to.valid())
+              converted[k].original = tuning::PitchId::fromRatio(o.ratio(), tuning::AnchorKind::Note, to.value);
+          }
         }
         // T7.13: this pass's groups — those whose anchor is in the pass — with the anchor's id in this pass; a group
         // already taken (an earlier pass of a loop) is a new group.

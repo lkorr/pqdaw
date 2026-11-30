@@ -856,8 +856,9 @@ void PreferencesWindow::buildMidiTab(Widget& body) {
       port_.reinitialiseMtsEsp();
       updateMts();
     };
-    mtsStatus_ = &page.add<Label>("mts-status", "", FontRoleId::Small, TextTone::Secondary);
-    mtsStatus_->setHeight(Length::fixed(kRowHeight));
+    // VP.13b (L22c): the status beside the switch (lit = on), not a line of its own under it.
+    mtsStatus_ = &r.add<Label>("mts-status", "", FontRoleId::Small, TextTone::Secondary);
+    mtsStatus_->setWidth(Length::flex(1));
   }
   if (ctx_) {
     auto& r = row(page, "mts-source", "Source (this project)");
@@ -891,7 +892,7 @@ void PreferencesWindow::updateMts() {  // VP.11
   if (!m.available) status = m.message;
   else if (m.registered) status = "Registered as master \xC2\xB7 " + std::to_string(m.clients) + (m.clients == 1 ? " client" : " clients");
   else if (m.enabled) status = m.message.empty() ? "Not registered" : m.message;
-  else status = "Off";
+  // (off: the unlit switch says it)
   mtsStatus_->setText(std::move(status));
   if (mtsSource_ && ctx_) {
     const doc::Snapshot& p = ctx_->doc();

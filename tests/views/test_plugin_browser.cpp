@@ -11,8 +11,10 @@
 //             again removes it; a knob's double-click (reset) keeps it exposed
 //   prefs     the Plugins tab: folders, Rescan (background: the progress shown, the button greyed until it ends), the
 //             failed list with its reason and Retry, the "Always in a Window" check box
-// Goldens: browser-plugins, plugin-panel, plugin-prefs.
+// Goldens: browser-plugins, plugin-panel, plugin-prefs; VP.13b: plugin-node-editor, midi-map.
 #include <doctest/doctest.h>
+
+#include <functional>
 
 #include <memory>
 #include <string>
@@ -137,10 +139,20 @@ TEST_CASE("VP.7 browser: the Plugins category lists the plugins by kind and vend
   const int32_t synth = u.rowOf("pq_test_synth"), fx = u.rowOf("pq_test_fx"), echo = u.rowOf("Tape Echo");
   REQUIRE(synth >= 0);
   REQUIRE(fx >= 0);
-  // Both formats on one row, the default first: the synth's CLAP takes a tuning expression; the effect: VST3.
-  CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"CLAP", "VST3"});
+  // Both formats on one row, VST3 then CLAP, the default highlighted (VP.13b): the synth's CLAP takes a tuning expression; the effect: VST3.
+  CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"VST3", "CLAP"});  // VP.13b: one order
   CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(fx)]) == std::vector<std::string>{"VST3", "CLAP"});
+  CHECK(u.b->pluginDefaultBadge(u.b->rows()[static_cast<size_t>(synth)]) == 1);  // VP.13b: the default highlighted (CLAP)
+  CHECK(u.b->pluginDefaultBadge(u.b->rows()[static_cast<size_t>(fx)]) == 0);     // (VST3)
   CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(echo)]) == std::vector<std::string>{"VST3"});
+  // VP.13b (L22a): the sample filter chips are hidden in the Plugins category.
+  bool chipsShown = true;
+  std::function<void(ui::Widget&)> walk = [&](ui::Widget& w) {
+    if (w.name() == "filters") chipsShown = w.visible();
+    for (size_t i = 0; i < w.childCount(); ++i) walk(w.child(i));
+  };
+  walk(*u.b);
+  CHECK_FALSE(chipsShown);
   // A click on a section's triangle folds it (real dispatch).
   const int32_t effects = 3;
   const IRect er = u.b->rowRect(effects);
@@ -366,7 +378,17 @@ TEST_CASE("render: browser-plugins (the Plugins category, by kind and vendor, fo
   checkGolden("browser-plugins", true);
 }
 
-TEST_CASE("render: plugin-panel (plugin devices with exposed knobs, the + and the empty hint) matches the golden") {
+TEST_CASE("render: plugin-node-editor (VP.13b: the synth's editor as a node — title strip, pop-out, close, grip over its "
+          "picture) matches the golden") {
+  checkGolden("plugin-node-editor", false);
+}
+
+TEST_CASE("render: midi-map (VP.13b: MIDI Map mode over the Device view — a mapped knob, a picked one) matches the golden") {
+  checkGolden("midi-map", false);
+}
+
+TEST_CASE("render: plugin-panel (plugin devices with exposed knobs, the params picker, the editor buttons, the pitch-out "
+          "row and the empty hint) matches the golden") {
   checkGolden("plugin-panel", false);
 }
 

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "piano_roll_fix.h"
+#include "pq/tuning/scala.h"
 
 using namespace roll_fix;
 
@@ -185,6 +186,29 @@ TEST_CASE("keyed roll: a ratio and a degree survive Hz -> MIDI -> Hz exactly; a 
   REQUIRE(r.clip().mode == doc::NoteClipMode::Hz);
   CHECK(r.note(ids[0]) == before0);  // the exact ratio back
   CHECK(r.note(ids[1]) == before1);
+}
+
+TEST_CASE("keyed roll (VP.13b, VP review L19): keys a .kbm leaves unmapped are marked; mapped ones are not") {
+  Roll r;
+  doc::DocumentStore& st = r.ctx.store();
+  auto scl = tuning::parseScl("! just.scl\nJust major\n 7\n 9/8\n 5/4\n 4/3\n 3/2\n 5/3\n 15/8\n 2/1\n");
+  auto kbm = tuning::parseKbm("12\n0\n127\n60\n69\n440.0\n7\n0\nx\n1\nx\n2\n3\nx\n4\nx\n5\nx\n6\n");
+  REQUIRE(scl.ok());
+  REQUIRE(kbm.ok());
+  auto def = doc::makeScaleDef(std::move(scl).value(), std::move(kbm).value());
+  REQUIRE(def.ok());
+  const doc::TuningId tid = st.ids().tuning();
+  REQUIRE(st.dispatch(doc::AddTuning{doc::TuningSlot{tid, "Just", doc::Colour{0x22AA44}, std::move(def).value()}}).ok());
+  REQUIRE(st.dispatch(doc::SetTrackTuning{r.ref.track, doc::TuningAssignment::mainTuning(tid)}).ok());
+  r.addNotes({Roll::plain(0, 2 * kQ, 0)});
+  clickMode(r, "mode-midi");
+  REQUIRE(r.view->keyed());
+  r.d.step();
+  CHECK_FALSE(r.view->keyUnmapped(60));  // C: degree 0
+  CHECK(r.view->keyUnmapped(61));        // C#: "x"
+  CHECK_FALSE(r.view->keyUnmapped(62));
+  CHECK(r.view->keyUnmapped(63));
+  CHECK_FALSE(r.view->keyUnmapped(64));
 }
 
 TEST_CASE("render: pianoroll-midi (the keyed 128-key roll, detune ticks) matches the golden image") { checkGolden("pianoroll-midi"); }
