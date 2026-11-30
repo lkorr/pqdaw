@@ -3866,3 +3866,13 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Context: stretching a group panel's edge is an undo step; resizing a block with S is not (it is view state).
 - Options: (a) make S-resize a document edit with undo, like the panel edge; (b) keep it view state.
 - Choice: nothing built while the user is away (a document-model question); asking the user.
+
+## Q?-SW.5-a · 2026-11-30 · SW.5 · The Spread column shows only for the module in use (SW-A-06)
+- Context: FD.12 showed the column beside every module on a lane cable, always. It is drawn over the cables and ports at
+  the module's left, so it hid the module's input port and took presses meant for it (the review's SW-A-06), and a
+  16-lane Reverb opened showed one per inner block.
+- Options: (a) keep it always shown and let pins under it win (a press on what you can't see); (b) reserve its room in
+  the layout (moves every lane module's neighbours); (c) show it only for the module selected, hovered (the pointer
+  came onto its page; it stays while the pointer goes over to it), on its lane page or with its Spread tool on.
+- Choice: (c), the review's suggestion. Reversible: `ProjectCanvas::spreadColumnShown`. Goldens lane-tabs-all,
+  lane-mask-dots and lanes-cable lost the column (and show the port it hid).

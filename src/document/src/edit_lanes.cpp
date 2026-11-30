@@ -212,6 +212,15 @@ EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::op
   if (d == nullptr) return notFound("device not found");
   if (!isValueDevice(*d)) return invalid("only a value block's control has lane overrides");
   if (lane >= kMaxLaneTabs) return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  // SW-A-05: a lane its module's cable has (a value set past N goes to a lane nothing plays); a reset always goes.
+  std::optional<LaneWidths> widths;
+  if (position) {
+    const DeviceLoc l = findDevice(p, block);
+    widths.emplace(laneWidths(p));
+    if (const uint16_t n = laneTabsWidth(*widths, l.list(), *l.device); lane >= n)
+      return invalid(n == 0 ? std::string("this control is on no lane cable")
+                            : "lane " + std::to_string(lane + 1) + " is past the cable's " + std::to_string(n) + " lanes");
+  }
   if (position && lowersAsLiteral(p, *d))
     return invalid("'" + (d->name.empty() ? std::string("this control") : d->name) +
                    "' chooses what the module does: it is the same on every lane");
@@ -222,7 +231,7 @@ EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::op
     double spread = 0.0;
     if (const LaneSpread sp = laneSpread(*d); sp.on) {  // (its lane's share needs the cable's N: one estimate, only then)
       const DeviceLoc l = findDevice(p, block);
-      spread = sp.at(lane, laneTabsWidth(laneWidths(p), l.list(), *l.device));
+      spread = sp.at(lane, laneTabsWidth(*widths, l.list(), *l.device));
     }
     offset = std::clamp(std::clamp(*position, 0.0, 1.0) - (all != nullptr ? all->value : 0.0) - spread, -1.0, 1.0);
   }

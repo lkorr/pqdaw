@@ -244,6 +244,8 @@ TEST_CASE("FD.11 setLaneParam / resetLane / copyLaneToAll / resetAllLanes: offse
   // Refusals: an atom block, lane 16, a missing block; a menu that chooses a branch (the EQ band's Type: a literal).
   CHECK_FALSE(ops::setLaneParam(d.doc(), d.atomIn(c.tap, "delay_fade"), 1, 0.5).ok());
   CHECK_FALSE(ops::setLaneParam(d.doc(), c.time, kMaxLaneTabs, 0.5).ok());
+  CHECK_FALSE(ops::setLaneParam(d.doc(), c.time, 8, 0.5).ok());  // SW-A-05: past the cable's 8 lanes
+  CHECK(ops::setLaneParam(d.doc(), c.time, 7, 0.5).ok());
   CHECK_FALSE(ops::setLaneParam(d.doc(), DeviceId{99999}, 1, 0.5).ok());
   {
     const DeviceId band = d.module("eq_band", 2);
@@ -396,7 +398,10 @@ TEST_CASE("FD.10 lowering: a module off a lane cable ignores its overrides (the 
   const DeviceId tap = d.module("delay_tap", 0);
   const DeviceId time = d.member(tap, "Time");
   const std::vector<uint64_t> plain = d.hashes();
-  d.lane(time, 3, 0.2);
+  // SW-A-05: setLaneParam refuses a lane the module has no cable for; an offset left stored (the cable removed after
+  // the edit) is what this checks, so it is stored directly.
+  CHECK_FALSE(ops::setLaneParam(d.doc(), time, 3, 0.2).ok());
+  REQUIRE(d.store.dispatch(SetDeviceParam{time, laneParamName(kValueParam, 3), -0.3}).ok());
   CHECK(d.hashes() == plain);
   CHECK(paramOf(d.lowered().params, "dev" + std::to_string(time.value) + ":value__l3") == nullptr);
   CHECK(paramOf(d.lowered().params, "dev" + std::to_string(time.value) + ":value__l3" + std::string(kPositionKeySuffix)) == nullptr);

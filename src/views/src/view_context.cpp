@@ -257,17 +257,28 @@ void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
     structuralSerial_ = docSerial_;
     freezeDirty_ = true;  // FZ.3: the frozen tracks may have changed (SetTrackFrozen is structural)
   }
-  // FD.10: the lane tab goes with its module (and with the project: ids restart).
-  if (laneTab_ && (e.kind == doc::StoreEventKind::Reset ||
-                   (e.changes.structural() && (e.after == nullptr || doc::findDevice(*e.after, laneTab_->module).device == nullptr)))) {
-    laneTab_.reset();
-    ++laneTabSerial_;
-  }
-  // FD.12: so does the spread tool.
-  if (spreadTool_ && (e.kind == doc::StoreEventKind::Reset ||
-                      (e.changes.structural() && (e.after == nullptr || doc::findDevice(*e.after, spreadTool_->module).device == nullptr)))) {
-    spreadTool_.reset();
-    ++laneTabSerial_;
+  // FD.10: the lane tab goes with its module (and with the project: ids restart). SW-A-05: and with its lane — the cable
+  // narrowed below it (N set lower), or the module left its lane cable: the controls show All again (an edit would
+  // otherwise go to a lane nothing plays).
+  if ((laneTab_ || spreadTool_) && (e.kind == doc::StoreEventKind::Reset || e.after == nullptr || e.changes.structural())) {
+    std::optional<doc::LaneWidths> widths;  // (one estimate, only when a structural change meets a tab or the tool)
+    auto lanesOf = [&](doc::DeviceId module) -> uint32_t {
+      if (e.kind == doc::StoreEventKind::Reset || e.after == nullptr) return 0;
+      const doc::DeviceLoc l = doc::findDevice(*e.after, module);
+      if (l.device == nullptr) return 0;
+      if (!widths) widths.emplace(doc::laneWidths(*e.after));
+      const doc::LaneTabsOwner o = doc::laneTabsOwner(*widths, l.list(), *l.device);
+      return o.module == module ? o.lanes : 0u;
+    };
+    if (laneTab_ && laneTab_->lane >= lanesOf(laneTab_->module)) {
+      laneTab_.reset();
+      ++laneTabSerial_;
+    }
+    // FD.12: so does the spread tool (with the module's lanes).
+    if (spreadTool_ && lanesOf(spreadTool_->module) == 0) {
+      spreadTool_.reset();
+      ++laneTabSerial_;
+    }
   }
   if (e.kind == doc::StoreEventKind::Reset || !(e.before->loop == e.after->loop)) syncLoop();
   // T5.8: the sample table changed (a drop, undo / redo of one): resolve it again (cheap: a file check per entry).

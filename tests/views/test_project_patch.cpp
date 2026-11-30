@@ -1755,6 +1755,84 @@ TEST_CASE("project patch: a document change while hidden costs nothing; shown, a
   CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
 }
 
+// SW-A-04: a rename, a colour (Meta: nothing a lowering reads) rebuilds the model on the lowering it has (no second
+// lowering on the UI thread); the names and colours shown are the new ones; the next structural edit lowers again, and the
+// model matches its graph after each.
+TEST_CASE("project patch (SW-A-04): a rename or a colour keeps the view's lowering; a structural edit after them lowers") {
+  Ui u;
+  u.show();
+  ProjectPatchView& v = u.view();
+  const doc::LoweredProject* low0 = v.lowered();
+  REQUIRE(low0 != nullptr);
+  const doc::TrackId keys = u.track("Keys").id;
+  const doc::DeviceId sat = u.onPath("Keys", 1);
+  const uint64_t r0 = v.stats().rebuilds;
+  REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{keys, "Keys 2"}).ok());
+  u.d.step();
+  CHECK(v.stats().rebuilds == r0 + 1);
+  CHECK(v.lowered() == low0);
+  CHECK(v.stats().lastLowerMs == 0.0);
+  CHECK(v.patch().bands[v.patch().bandOf(keys)].name == "Keys 2");
+  REQUIRE(u.ctx.store().dispatch(doc::SetTrackColour{keys, doc::Colour{0x3366CCu}}).ok());
+  u.d.step();
+  CHECK(v.lowered() == low0);
+  CHECK(v.patch().bands[v.patch().bandOf(keys)].colour == 0x3366CCu);
+  CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
+  // A device renamed (its block's title) — and undone: still the same lowering.
+  REQUIRE(u.ctx.store().dispatch(doc::RenameDevice{sat, "Grit"}).ok());
+  u.d.step();
+  CHECK(v.lowered() == low0);
+  CHECK(v.patch().nodes[v.patch().nodeOf(sat)].title == "Grit");
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(v.lowered() == low0);
+  CHECK(v.patch().nodes[v.patch().nodeOf(sat)].title != "Grit");
+  // Structural: lowered again, and the model matches it.
+  auto e = doc::ops::addDevice(*u.ctx.doc(), u.ctx.store().ids(), keys, "module:utility", doc::DeviceKind::AudioEffect);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  CHECK(v.lowered() != low0);
+  CHECK(v.patch().bands[v.patch().bandOf(keys)].name == "Keys 2");
+  CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
+}
+
+// SW-A-10: a document change during the morph (Ctrl+Z within its 0.36 s) ends it at once: the morph's geometry was the
+// old model's; the view then shows the new one.
+TEST_CASE("project patch (SW-A-10): Ctrl+Z during the morph ends it; the new model is shown") {
+  Ui u;
+  u.d.step();
+  auto e = doc::ops::addDevice(*u.ctx.doc(), u.ctx.store().ids(), u.track("Keys").id, "module:utility", doc::DeviceKind::AudioEffect);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  ProjectPatchView& v = u.view();
+  REQUIRE(v.morphing());
+  u.d.advance(ProjectPatchView::kMorphSeconds * 0.3);
+  REQUIRE(v.morphing());
+  const size_t h0 = u.history();
+  (void)u.d.press("Ctrl+Z");
+  REQUIRE(u.history() == h0 - 1);
+  u.d.step();
+  CHECK_FALSE(v.morphing());
+  CHECK(v.shown());
+  CHECK(v.canvas().visible());
+  u.d.advance(ProjectPatchView::kMorphSeconds);
+  CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
+  // The way back: the same.
+  REQUIRE(u.ctx.redo());
+  u.d.step();
+  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  REQUIRE(v.morphing());
+  u.d.advance(ProjectPatchView::kMorphSeconds * 0.3);
+  (void)u.d.press("Ctrl+Z");
+  u.d.step();
+  CHECK_FALSE(v.morphing());
+  CHECK_FALSE(v.shown());
+  CHECK(u.arrangement().visible());
+}
+
 TEST_CASE("project patch: 64 tracks build, lay out and match their graph" * doctest::test_suite("slow")) {
   doc::DocumentStore store;
   REQUIRE(buildWideProject(store, 64).ok());
@@ -3066,6 +3144,34 @@ TEST_CASE("project patch (TX.resize): 64 tracks — an S-drag step (re-layout + 
   MESSAGE("64 tracks: structural edit: model + scene median " << edits[edits.size() / 2] << " ms (max " << edits.back()
                                                                << "), lowering median " << lowers[lowers.size() / 2] << " ms");
   CHECK(edits[edits.size() / 2] < 50.0);
+}
+
+// SW-A-04: a rename or a colour change (Meta: nothing the lowering reads) keeps the view's lowering. 64 tracks, the view
+// shown: the edit + one frame, measured (108 ms in release before: half of it the lowering, re-done on the UI thread).
+TEST_CASE("project patch (SW-A-04): 64 tracks — a rename / colour edit + frame keeps the lowering" * doctest::test_suite("perf")) {
+  Ui u(false);
+  REQUIRE(buildWideProject(u.ctx.store(), 64).ok());
+  REQUIRE(u.d.enableGpu().ok());
+  u.show();
+  u.zoomTo("Track 9");
+  u.d.advance(1.0);
+  ProjectPatchView& v = u.view();
+  const doc::TrackId t = u.track("Track 9").id;
+  std::vector<double> wall, rebuild;
+  for (int i = 0; i < 8; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (i % 2 == 0) REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{t, "Track 9 " + std::to_string(i)}).ok());
+    else REQUIRE(u.ctx.store().dispatch(doc::SetTrackColour{t, doc::Colour{0x204060u + static_cast<uint32_t>(i)}}).ok());
+    u.d.step();
+    wall.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    rebuild.push_back(v.stats().lastRebuildMs);
+    CHECK(v.stats().lastLowerMs == 0.0);
+  }
+  std::sort(wall.begin(), wall.end());
+  std::sort(rebuild.begin(), rebuild.end());
+  MESSAGE("64 tracks: rename / colour + frame median " << wall[wall.size() / 2] << " ms (max " << wall.back()
+                                                       << "), view rebuild median " << rebuild[rebuild.size() / 2] << " ms");
+  CHECK(wall[wall.size() / 2] < 1000.0 / 60.0);
 }
 
 // ---- TX.block-drag: live block drag, blocks never overlap, tiny resize -------------------------------------------------
