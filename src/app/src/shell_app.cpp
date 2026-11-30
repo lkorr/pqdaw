@@ -1,5 +1,13 @@
 #include "shell_app.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>  // VP.6: ClientToScreen (the editors' popups)
+
 #include "pq/app/midi_input.h"
 #include "pq/app/note_stage_render.h"
 #include "pq/app/clip_waves.h"
@@ -7,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +47,7 @@
 #include "pq/app/os_drag.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/waveforms.h"
+#include "pq/app/editor_host.h"
 
 namespace pq::app {
 
@@ -50,7 +60,9 @@ enum : int32_t {
   kMidiNotes = 9,   // TU.2b: ProjectLink::setMidiNoteNotify (the MIDI callback) → ProjectLink::drainMidiNotes
   kAutosave = 10,   // AS.1: the autosave policy's wake timer
   kPluginPump = 11,  // VP.4: a plugin's request (HostRequests waker) → ProjectLink::pumpPlugins
-  kPluginPoll = 12   // VP.4: the poll (50 ms while plugins exist, else 1 s): what an audio-thread request raised
+  kPluginPoll = 12,  // VP.4: the poll (50 ms while plugins exist, else 1 s): what an audio-thread request raised
+  kEditorPump = 13,  // VP.6: the editor host's wake (a captured frame, a mode change: any thread) → EditorHost::pump
+  kEditorTick = 14   // VP.6: its short timer while a press is followed / a PrintWindow capture is shown
 };
 
 // File dialogs run their callback on another thread on some platforms: results are posted to the UI thread as a
@@ -416,6 +428,25 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     auto drop = OsDropTarget::registerOn(hwnd, [raw](const OsDragEvent& e) { return raw->onOsDrag(e); });
     if (drop) app->drop_ = std::move(*drop);
     else std::fprintf(stderr, "pqdaw: file drops unavailable: %s\n", drop.error().message.c_str());
+    // VP.6: the plugin editors (owned windows, node editors captured into their blocks).
+    if (app->link_ && app->link_->pluginPool() != nullptr) {
+      EditorHost::Config ec;
+      ec.mainWindow = hwnd;
+      ec.displayScale = std::max(0.5f, SDL_GetWindowDisplayScale(window));
+      ec.toScreen = [hwnd](ui::Vec2 p) {
+        POINT q{static_cast<LONG>(std::lround(p.x)), static_cast<LONG>(std::lround(p.y))};
+        ClientToScreen(static_cast<HWND>(hwnd), &q);
+        return ui::Vec2{static_cast<float>(q.x), static_cast<float>(q.y)};
+      };
+      ec.wake = [type = app->userEvent_] { pushUser(type, kEditorPump); };
+      ec.appKey = [raw](const ui::KeyEvent& k) { (void)raw->tree_.dispatchKey(k); };
+      ec.windowOnly = [](const std::string& key) { return plugins::windowEditorFlag("", key); };  // the scan cache's
+      ec.setWindowOnly = [](const std::string& key, bool on) {
+        if (Status s = plugins::setWindowEditor("", key, on); !s) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
+      };
+      app->editors_ = std::make_unique<EditorHost>(app->ctx_->store(), *app->link_->pluginPool(), std::move(ec));
+      app->ctx_->setPluginEditors(app->editors_.get());
+    }
   }
   {  // T5.10: the browser's places (persisted folders), index (background indexer) and tags
     views::Library& lib = app->ctx_->library();
@@ -503,6 +534,8 @@ ShellApp::~ShellApp() {
   // The shell's widgets subscribe to the context: destroy them first.
   tree_.setRoot(std::make_unique<ui::Widget>());
   shell_.reset();
+  if (ctx_) ctx_->setPluginEditors(nullptr);  // VP.6: every editor closed, its windows gone (the instances still live)
+  editors_.reset();
   if (ctx_) ctx_->setAudioPrefs(nullptr);
   if (ctx_) ctx_->setExportPort(nullptr);
   if (ctx_) ctx_->setRenderEditPort(nullptr);
@@ -628,9 +661,21 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kMidiNotes:
         if (link_) link_->drainMidiNotes();
         break;
+      case kEditorPump:  // VP.6
+      case kEditorTick:
+        if (e.user.code == kEditorTick) editorTickArmed_ = false;
+        if (editors_) {
+          editors_->pump();
+          if (editors_->wantsTick() && !editorTickArmed_) {
+            editorTickArmed_ = true;
+            startTimer(userEvent_, kEditorTick, 1.0 / 60.0);
+          }
+        }
+        break;
       case kPluginPump:  // VP.4
         if (link_) {
           (void)link_->pumpPlugins();
+          if (editors_) editors_->pump();  // VP.6: the editors' resize requests
           if (!pluginPollArmed_ && link_->pluginPollSeconds() > 0.0) {
             pluginPollArmed_ = true;
             startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());

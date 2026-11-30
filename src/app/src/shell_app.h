@@ -48,6 +48,8 @@ class MidiInputService;
 class ExportService;
 class RenderEditService;
 
+class EditorHost;  // VP.6 (pq/app/editor_host.h)
+
 class ShellApp {
 public:
   // Builds the shell into `tree` (viewport and resources already set) and loads options.project (if any).
@@ -124,6 +126,8 @@ private:
   // AS.1: the autosave of this run's session folder (null without the playback link: no session folder).
   std::unique_ptr<Autosaver> autosave_;
   bool autosaveTimer_ = false;
+  std::unique_ptr<EditorHost> editors_;  // VP.6: the plugin editors (windows, node editors); before link_ goes
+  bool editorTickArmed_ = false;          // VP.6: the kEditorTick timer is armed
   bool pluginPollArmed_ = false;  // VP.4: the kPluginPoll timer is armed  // its wake timer is armed
   void pollAutosave();
 

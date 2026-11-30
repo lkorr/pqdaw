@@ -735,6 +735,11 @@ EditorSize ClapInstance::editorSize() {
 
 bool ClapInstance::editorCanResize() { return impl_->guiCreated && impl_->gui->can_resize(impl_->plugin); }
 
+bool ClapInstance::setEditorScale(double scale) {
+  Impl& m = *impl_;
+  return m.guiCreated && m.gui->set_scale(m.plugin, scale);
+}
+
 EditorSize ClapInstance::setEditorSize(uint32_t w, uint32_t h) {
   Impl& m = *impl_;
   if (!m.guiCreated) return {};

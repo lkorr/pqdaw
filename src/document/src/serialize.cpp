@@ -1717,6 +1717,31 @@ private:
       }
       w_.endArray();
     }
+    // VP.6: the plugin editors' modes and window places, only when there are any.
+    std::vector<std::pair<uint32_t, PluginEditorView>> ed;
+    for (const auto& [id, e] : v.pluginEditors)
+      if (live(entityIds, id) && !e.empty()) ed.emplace_back(id, e);
+    std::sort(ed.begin(), ed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    if (!ed.empty()) {
+      w_.key("editors");
+      w_.beginArray(true);
+      for (const auto& [id, e] : ed) {
+        w_.beginObject(false);
+        w_.key("id");
+        w_.integer(id);
+        w_.key("mode");
+        w_.string(PathSeg(nullptr, "editors"),
+                  e.mode == PluginEditorMode::Window ? "window" : e.mode == PluginEditorMode::Node ? "node" : "off");
+        if (e.placed) {
+          w_.key("x");
+          w_.integer(e.x);
+          w_.key("y");
+          w_.integer(e.y);
+        }
+        w_.endObject();
+      }
+      w_.endArray();
+    }
     w_.endObject();
   }
 
@@ -4047,18 +4072,57 @@ private:
     PanelWindowView win;
     size_t pos;
   };
+  struct RawEditor {
+    uint32_t id;
+    PluginEditorView ed;
+    size_t pos;
+  };
   struct RawView {
     std::vector<RawViewEntry> tracks, lanes;
     std::vector<RawNudge> nudges;  // T4.13 (optional "patch")
     std::vector<RawWindow> windows;  // GU.5 (optional "panels")
+    std::vector<RawEditor> editors;  // VP.6 (optional "editors")
   };
 
   RawView view(const PathSeg& at) {
     RawView v;
-    static constexpr std::string_view K[] = {"tracks", "lanes", "patch", "panels"};
+    static constexpr std::string_view K[] = {"tracks", "lanes", "patch", "panels", "editors"};
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg list(&at, K[static_cast<size_t>(k)]);
+      if (k == 4) {  // VP.6: a plugin device's editor
+        r_.beginArray(list);
+        for (size_t i = 0; r_.nextElement(list); ++i) {
+          const PathSeg el(&list, i);
+          static constexpr std::string_view N[] = {"id", "mode", "x", "y"};
+          RawEditor e{0, {}, r_.pos()};
+          Members em(r_, el, N);
+          bool xy[2] = {false, false};
+          for (int q; (q = em.next()) >= 0;) {
+            const PathSeg f(&el, N[static_cast<size_t>(q)]);
+            if (q == 0) e.id = ref(f);
+            if (q == 1) {
+              std::string mode;
+              r_.readString(f, mode);
+              if (mode == "off") e.ed.mode = PluginEditorMode::Off;
+              else if (mode == "window") e.ed.mode = PluginEditorMode::Window;
+              else if (mode == "node") e.ed.mode = PluginEditorMode::Node;
+              else r_.failValue(f, "an editor's mode is \"off\", \"window\" or \"node\"");
+            }
+            if (q >= 2) {
+              const int64_t c = r_.readInt(f);
+              if (c < -kMaxEditorWindowCoord || c > kMaxEditorWindowCoord) r_.failValue(f, "an editor window's place must be within ±100000");
+              (q == 2 ? e.ed.x : e.ed.y) = static_cast<int32_t>(c);
+              xy[q - 2] = true;
+            }
+          }
+          em.require({0, 1});
+          if (xy[0] != xy[1]) r_.failValue(el, "an editor window's place has both x and y");
+          e.ed.placed = xy[0];
+          v.editors.push_back(e);
+        }
+        continue;
+      }
       if (k == 3) {  // GU.5: a group's panel window
         r_.beginArray(list);
         for (size_t i = 0; r_.nextElement(list); ++i) {
@@ -4230,6 +4294,23 @@ private:
         if (!std::isfinite(e.nudge.dx) || !std::isfinite(e.nudge.dy))
           json::fail(el, "a nudge must be finite", ErrorCode::InvalidArgument, e.pos);
         if (!v.patchNudges.emplace(e.id, e.nudge).second)
+          json::fail(el, "duplicate view entry for this id", ErrorCode::InvalidArgument, e.pos);
+      }
+    }
+    if (!raw.editors.empty()) {  // VP.6: by plugin device id
+      std::vector<uint32_t> pluginIds;
+      forEachTrack(p, [&](const Track& t, const Track*) {
+        for (const DevicePtr& d : t.devices)
+          if (d->plugin) pluginIds.push_back(d->id.value);
+      });
+      std::sort(pluginIds.begin(), pluginIds.end());
+      const PathSeg list(&at, "editors");
+      for (size_t i = 0; i < raw.editors.size(); ++i) {
+        const RawEditor& e = raw.editors[i];
+        const PathSeg el(&list, i);
+        if (!std::binary_search(pluginIds.begin(), pluginIds.end(), e.id))
+          json::fail(PathSeg(&el, "id"), "no plugin device has this id", ErrorCode::InvalidArgument, e.pos);
+        if (!v.pluginEditors.emplace(e.id, e.ed).second)
           json::fail(el, "duplicate view entry for this id", ErrorCode::InvalidArgument, e.pos);
       }
     }

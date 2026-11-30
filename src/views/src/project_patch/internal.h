@@ -129,6 +129,10 @@ inline constexpr std::string_view kGroupPanelFacePrefix = "\x01group-panel:";
 inline constexpr std::string_view kValueKnobFacePrefix = "\x01value-knob:";
 // AP.9: the SceneFace path of a device drawn as the panel its type supplies ("<prefix><w>x<h>").
 inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
+// VP.6: the SceneFace path of a plugin device drawn as its node editor ("<prefix><editor w>x<h>:<block w>x<h>").
+inline constexpr std::string_view kEditorFacePrefix = "\x01" "editor:";
+// VP.6 (editor_face.cpp): the face of a node editor — the editor's picture under a title strip, input forwarded.
+std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 editor, ui::Vec2 block);
 struct MixerSend {
   doc::TrackId target;  // the return
   std::string letter;   // its letter (the pin's label)

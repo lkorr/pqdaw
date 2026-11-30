@@ -95,6 +95,9 @@ public:
   bool editorCanResize();
   // Asks the editor for w × h; returns the size it took (after its constraints).
   EditorSize setEditorSize(uint32_t w, uint32_t h);
+  // VP.6: asks the editor to draw at `scale` (1 = 96 dpi; CLAP gui.set_scale, VST3 IPlugViewContentScaleSupport::
+  // setContentScaleFactor). False: the editor does not support it (it keeps its pixels).
+  bool setEditorScale(double scale);
 
   // The scanner: buses, note ports and note-expression tuning support into `d` (params, editor, latency and tail
   // come from the calls above).

@@ -48,6 +48,7 @@ public:
   }
   void raiseGuiResize(uint32_t w, uint32_t h) noexcept {
     guiSize_.store((uint64_t(w) << 32) | h, std::memory_order_relaxed);
+    guiSerial_.fetch_add(1, std::memory_order_release);
     raise(request::kGuiResize);
   }
   // False when the queue is full (1024 edits between two pumps; the edit is dropped).
@@ -65,6 +66,9 @@ public:
   uint32_t guiWidth() const noexcept { return uint32_t(guiSize_.load(std::memory_order_relaxed) >> 32); }
   uint32_t guiHeight() const noexcept { return uint32_t(guiSize_.load(std::memory_order_relaxed)); }
   uint64_t droppedEdits() const noexcept { return dropped_.load(std::memory_order_relaxed); }
+  // VP.6: how many resize requests the editor made so far (the editor host compares it with the last one it applied:
+  // the kGuiResize flag itself is taken by PluginPool::pump).
+  uint32_t guiResizeSerial() const noexcept { return guiSerial_.load(std::memory_order_acquire); }
 
   // The main loop's wake-up (VP.4: an SDL user event). Called after a raise / push from a thread that is not an
   // audio thread (an audio-thread raise is seen at the next loop turn instead: waking may lock). Set before any
@@ -80,6 +84,7 @@ private:
 
   std::atomic<uint32_t> flags_{0};
   std::atomic<uint64_t> guiSize_{0};
+  std::atomic<uint32_t> guiSerial_{0};
   std::atomic<uint64_t> dropped_{0};
   MpscQueue<ParamEdit> edits_;
   Waker waker_ = nullptr;

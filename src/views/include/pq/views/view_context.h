@@ -54,6 +54,8 @@ struct NoteStageStatus;  // pq/core/note_stage_status.h (AP.6)
 
 namespace pq::views {
 
+class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
+
 class AudioPrefsPort;  // pq/views/prefs/audio_prefs.h
 class MacroMode;       // pq/views/macro/macro_mode.h (T8.1)
 class RenderEditPort;  // pq/views/render_edit_port.h (FZ.4)
@@ -362,6 +364,9 @@ public:
   using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
   void setPluginCatalog(PluginCatalog c) { pluginCatalog_ = std::move(c); }
   std::vector<doc::PluginRef> pluginCatalog() const { return pluginCatalog_ ? pluginCatalog_() : std::vector<doc::PluginRef>{}; }
+  // VP.6: the plugin devices' editors (pq/views/plugin_editors.h; the app's editor host). Null: none.
+  void setPluginEditors(PluginEditors* e) noexcept { pluginEditors_ = e; }
+  PluginEditors* pluginEditors() const noexcept { return pluginEditors_; }
   // M6 review L13: earlier runs' recordings, offered at start (views::offerRecordingRecovery). Nothing is deleted
   // unless the user chooses Discard. recoverStaleRecordings moves the takes into a new untitled document's own folder
   // (so its first save moves them into the project, as any recording) and places them one after another on a new
@@ -970,6 +975,7 @@ private:
   PluginProblem pluginProblem_;            // VP.4b
   std::string pluginStateFallback_;        // VP.4b: recoverAutosave's folder
   PluginCatalog pluginCatalog_;        // VP.4
+  PluginEditors* pluginEditors_ = nullptr;  // VP.6
   std::string unsavedRecordingDir_;  // T6.7 / C1: the current untitled document's folder
   UnsavedRecordings unsaved_;        // T6.7b / C1
   std::vector<std::string> savedUnsavedRefs_;  // C1: absolute paths inside unsaved_.root that a save wrote

@@ -25,7 +25,7 @@ json toJsonValue(const PluginDescriptor& d) {
           {"mainIn", d.mainIn}, {"mainOut", d.mainOut}, {"sidechainIn", d.sidechainIn}, {"noteIn", d.noteIn},
           {"hasEditor", d.hasEditor}, {"editorResizable", d.editorResizable},
           {"noteExpressionTuning", d.noteExpressionTuning}, {"latency", d.latency}, {"tail", d.tail},
-          {"params", std::move(params)}};
+          {"params", std::move(params)}, {"windowEditor", d.windowEditor}};
 }
 
 bool fromJsonValue(const json& j, PluginDescriptor& d) {
@@ -48,6 +48,7 @@ bool fromJsonValue(const json& j, PluginDescriptor& d) {
   d.hasEditor = j.value("hasEditor", false);
   d.editorResizable = j.value("editorResizable", false);
   d.noteExpressionTuning = j.value("noteExpressionTuning", false);
+  d.windowEditor = j.value("windowEditor", false);
   d.latency = j.value("latency", 0u);
   d.tail = j.value("tail", 0u);
   d.params.clear();

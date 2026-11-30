@@ -45,6 +45,11 @@ public:
   bool pipelineStatistics() const noexcept { return pipelineStatistics_; }
   // Nanoseconds per timestamp tick on the graphics queue; 0 when it has no timestamps.
   float timestampPeriodNs() const noexcept { return timestampPeriodNs_; }
+  // VP.6: VK_KHR_external_memory_win32 + VK_KHR_win32_keyed_mutex are enabled (Renderer::importSharedTexture works) and
+  // the adapter's LUID (8 bytes, the DXGI adapter LUID of this device) is known.
+  bool win32Interop() const noexcept { return win32Interop_; }
+  bool luidValid() const noexcept { return luidValid_; }
+  const uint8_t* luid() const noexcept { return luid_; }
 
   // Live VMA allocations (every buffer and image the UI allocated through the allocator) and their bytes.
   // For leak tests; walks the allocator's blocks, so not for per-frame use.
@@ -95,6 +100,8 @@ private:
   CreateTimes createTimes_;
   bool pipelineStatistics_ = false;
   float timestampPeriodNs_ = 0.0f;
+  bool win32Interop_ = false, luidValid_ = false;
+  uint8_t luid_[8] = {};
 };
 
 // GPU cost of a frame (T0.7-fix1 measurements): timestamps around the drawing and around the copy of the

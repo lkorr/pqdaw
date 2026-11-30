@@ -219,6 +219,7 @@ Status OffscreenTarget::submit(Renderer& renderer, const FrameDesc& frame) {
   VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
   cbi.commandBuffer = cb;
   VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+  si.pNext = renderer.submitChain(slot);  // VP.6: shared textures' keyed mutexes
   si.commandBufferInfoCount = 1;
   si.pCommandBufferInfos = &cbi;
   if (VkResult r = vkQueueSubmit2(gpu_->queue(), 1, &si, fence_[slot]); r != VK_SUCCESS) return vkError("offscreen submit", r);

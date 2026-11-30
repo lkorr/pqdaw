@@ -82,6 +82,10 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
 // Cache file I/O (the parent; also for tests).
 std::vector<ScanEntry> loadCache(const std::string& file);
 Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries);
+// VP.6: the per-plugin "always in a window" flag (PluginDescriptor::windowEditor) in the cache ("" = the default
+// file), by descriptor key ("<format>:<uid>"). Not RT-safe (reads / writes the file).
+Status setWindowEditor(const std::string& cacheFile, const std::string& key, bool on);
+bool windowEditorFlag(const std::string& cacheFile, const std::string& key);
 
 // scan() on a background thread (the app starts one at startup and on Rescan). Main thread API.
 class ScanService {

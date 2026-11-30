@@ -113,7 +113,12 @@ pq_add_test(pq_tests_app
     app/test_export_service.cpp  # EX.2: the Export Audio port (a tiny export on the worker, cancel, request mapping, settings)
     app/test_clip_midi_export.cpp  # MF.3: MIDI clips dragged out as .mid files (dragOutClips: the mode, free names, refusals)
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
+    app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
   DEPS pq_app pq_ui)
+# VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
+add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
+target_compile_definitions(pq_tests_app PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
+                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
 # T3.17: project lowering and the playback link (golden render of tests/app/fixtures/playback, compile-count hooks,
 # solo/mute vs effectiveAudible, topology swaps, the NullDevice end-to-end playhead); T2.6-fix1: the tuning signal in

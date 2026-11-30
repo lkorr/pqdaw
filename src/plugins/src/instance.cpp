@@ -105,6 +105,7 @@ bool PluginInstance::editorOpen() const noexcept { return PQ_PLUGIN_DISPATCH(edi
 EditorSize PluginInstance::editorSize() { return PQ_PLUGIN_DISPATCH(editorSize()); }
 bool PluginInstance::editorCanResize() { return PQ_PLUGIN_DISPATCH(editorCanResize()); }
 EditorSize PluginInstance::setEditorSize(uint32_t w, uint32_t h) { return PQ_PLUGIN_DISPATCH(setEditorSize(w, h)); }
+bool PluginInstance::setEditorScale(double scale) { return PQ_PLUGIN_DISPATCH(setEditorScale(scale)); }
 
 void PluginInstance::describeInto(PluginDescriptor& d) { PQ_PLUGIN_DISPATCH(describeInto(d)); }
 

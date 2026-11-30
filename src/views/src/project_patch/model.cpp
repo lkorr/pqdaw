@@ -15,6 +15,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/graph/layout.h"
 #include "pq/graph/patch_file.h"
@@ -575,6 +576,15 @@ struct Builder {
       n.typePanel = true;
       panelBlock(n, *own, d.id, nullptr);
     }
+    // VP.6: a plugin device in Node mode is its editor's picture under a title strip.
+    if (!n.expanded && !n.missing && own == nullptr && opt.editorFace && doc::isPluginDevice(d))
+      if (const std::optional<ui::Vec2> es = opt.editorFace(d); es && es->x > 0.0f && es->y > 0.0f) {
+        n.editor = true;
+        n.editorW = es->x;
+        n.editorH = es->y;
+        n.w = std::max(n.w, es->x);
+        n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH);
+      }
     if (n.expanded)
       for (const ExpandedSize& e : opt.expanded)
         if (e.device == d.id) {

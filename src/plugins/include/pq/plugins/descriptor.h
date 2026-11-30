@@ -47,6 +47,9 @@ struct PluginDescriptor {
   bool hasEditor = false;
   bool editorResizable = false;
   bool noteExpressionTuning = false;  // VST3 kTuningTypeID offered / CLAP note dialect (tuning expression)
+  // VP.6: the user's "always in a window" flag (an editor that misbehaves projected into its node): not scanned, set
+  // through setWindowEditor and kept when the file is scanned again.
+  bool windowEditor = false;
   uint32_t latency = 0;     // frames at 48 kHz / 512, as the scanner activated it
   uint32_t tail = 0;        // frames; kInfiniteTail = never silent
   std::vector<ParamInfo> params;

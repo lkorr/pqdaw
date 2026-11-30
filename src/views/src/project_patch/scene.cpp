@@ -284,6 +284,17 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
+    // VP.6: a node editor is drawn as its editor face (EditorFace: the view's panelMaker makes it; a new size is a new
+    // face). Its title is the face's own strip.
+    if (n.editor) {
+      circuit::SceneFace f;
+      f.node = v;
+      f.owner = n.device.value;
+      f.path = std::string(kEditorFacePrefix) + std::to_string(std::lround(n.editorW)) + "x" + std::to_string(std::lround(n.editorH)) + ":" +
+               std::to_string(std::lround(n.w / n.scale)) + "x" + std::to_string(std::lround(n.h / n.scale));
+      f.panel = true;
+      sc.faces.push_back(std::move(f));
+    }
     // TX.mixer-look: a track's mixer is drawn as its face (MixerFace: the view's panelMaker makes it); a new size (sends,
     // expanded) is a new face.
     if (n.kind == NodeKind::Mixer && n.band < pp.bands.size()) {
@@ -315,6 +326,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       case NodeKind::Lane: title.node = UINT32_MAX; break;  // (hidden)
       case NodeKind::Device:
         title.y = n.y + 8.0f;
+        if (n.editor) title.node = UINT32_MAX;  // VP.6: the editor face's strip says it
         // GU.5b: an atom block's symbol carries a name only in a box (frac, cents_to_hz …), centred; the rest say it.
         if (n.symbol) {
           sc.strings[title.text] = n.symbol->title;

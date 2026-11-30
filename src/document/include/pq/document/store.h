@@ -142,11 +142,29 @@ struct PanelWindowView {
   friend bool operator==(const PanelWindowView&, const PanelWindowView&) noexcept = default;
 };
 inline constexpr float kMaxPanelWindowCoord = 1.0e5f;  // |x|, |y|, w, h (logical px) the reader accepts
+// VP.6 (docs/plans/VP.md "Editors (VP.6)"): where a plugin device's own EDITOR is shown — not at all (Off), in its own
+// top-level Window (owned by the main window: always above it; `placed`: its top-left at x, y in screen px, where the
+// user left it), or projected into its block in the circuit (Node: the hidden editor captured onto the block's face).
+// View state like a nudge (saved with the project as the view's optional "editors", not undoable). Key: the device id.
+enum class PluginEditorMode : uint8_t { Off, Window, Node };
+inline constexpr int32_t kMaxEditorWindowCoord = 100000;  // |x|, |y| the reader accepts
+struct PluginEditorView {
+  PluginEditorMode mode = PluginEditorMode::Off;
+  bool placed = false;
+  int32_t x = 0, y = 0;
+  bool empty() const noexcept { return mode == PluginEditorMode::Off && !placed; }
+  friend bool operator==(const PluginEditorView&, const PluginEditorView&) noexcept = default;
+};
 struct ViewState {
   std::unordered_map<TrackId, TrackView> tracks;
   std::unordered_map<LaneId, LaneView> lanes;
   std::unordered_map<uint32_t, PatchNudge> patchNudges;  // T4.13: by raw track or device id (TX.resize: + scale)
   std::unordered_map<uint32_t, PanelWindowView> panelWindows;  // GU.5: by group (device) id
+  std::unordered_map<uint32_t, PluginEditorView> pluginEditors;  // VP.6: by plugin device id
+  PluginEditorMode editorMode(uint32_t device) const noexcept {
+    const auto it = pluginEditors.find(device);
+    return it == pluginEditors.end() ? PluginEditorMode::Off : it->second.mode;
+  }
 };
 
 enum class StoreEventKind : uint8_t {

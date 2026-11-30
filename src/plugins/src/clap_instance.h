@@ -49,6 +49,7 @@ public:
   EditorSize editorSize();
   bool editorCanResize();
   EditorSize setEditorSize(uint32_t w, uint32_t h);
+  bool setEditorScale(double scale);
 
   void describeInto(PluginDescriptor& d);
 

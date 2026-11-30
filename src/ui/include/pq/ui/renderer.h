@@ -111,6 +111,7 @@ public:
   Renderer& operator=(const Renderer&) = delete;
 
   VkFormat colorFormat() const noexcept { return colorFormat_; }
+  GpuContext& gpu() const noexcept { return *gpu_; }
   // The pipeline cache's contents (to save for the next start; empty on failure), and whether create() used the
   // blob it was given.
   std::vector<uint8_t> pipelineCacheData() const;
@@ -138,6 +139,24 @@ public:
   // Destroys a texture once every frame submitted so far has finished (deferred by the frame-slot fences);
   // queued uploads to it are dropped. Draw lists must not use the id afterwards: it is reused by createTexture.
   Status destroyTexture(TextureId id);
+  // VP.6: SHARED TEXTURES — a D3D11 texture (DXGI_FORMAT_B8G8R8A8_UNORM, w × h) that another device writes (a plugin
+  // editor's captured frames, pq/app/editor_capture.h), shared by an NT handle (IDXGIResource1::CreateSharedHandle) with
+  // a keyed mutex (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | SHARED_KEYEDMUTEX). importSharedTexture imports its memory
+  // (the handle stays the caller's) behind a sampled image of its own with a full mip chain, sampled linear and
+  // mipmapped (a zoomed-out editor stays smooth), alpha read as 1; the importer must not have written the texture yet.
+  // sharedTextureWritten(id) once the writer released the mutex with key 1: the next frame copies it into the sampled
+  // image and builds the mips on the GPU (no CPU copy, no wait), acquiring key 1 and releasing key 0 in that frame's
+  // submit (the target chains submitChain(slot) into its VkSubmitInfo2). Until the first write the texture is
+  // transparent. destroyTexture as for any texture. Unsupported (sharedTexturesSupported false): an error.
+  bool sharedTexturesSupported() const noexcept;
+  Result<TextureId> importSharedTexture(void* ntHandle, uint32_t width, uint32_t height);
+  Status sharedTextureWritten(TextureId id);
+  // The pNext for the frame's VkSubmitInfo2 (the keyed-mutex acquire / release of the shared textures it copies), or
+  // null when it copies none. Valid from upload(slot) until the slot's next upload.
+  const void* submitChain(uint32_t slot) const noexcept;
+  // VP.6 stats: shared-texture frames copied on the GPU so far.
+  uint64_t sharedCopies() const noexcept { return sharedCopies_; }
+
   // Textures created and not destroyed, and destroyed ones still waiting for their frames to finish.
   uint32_t liveTextures() const noexcept { return liveTextures_; }
   uint32_t retiringTextures() const noexcept { return static_cast<uint32_t>(retiring_.size()); }
@@ -199,6 +218,12 @@ private:
     TexState state = TexState::Free;
     bool initialized = false;  // first upload recorded: the image is in SHADER_READ_ONLY_OPTIMAL
     std::array<uint64_t, kMaxFramesInFlight> retireAfter{};  // per-slot frame serials at destroy time
+    // VP.6: a shared texture — the imported D3D11 image (GENERAL, owned by the external queue between frames) and its
+    // memory (the keyed mutex), copied into `image` (mips levels) by the frames that follow a write.
+    VkImage src = VK_NULL_HANDLE;
+    VkDeviceMemory srcMemory = VK_NULL_HANDLE;
+    uint32_t mips = 1;
+    bool shared = false;
   };
   struct Chunk {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -224,6 +249,9 @@ private:
   void queueCopy(const Copy& c);
   void releaseChunk(uint32_t index) noexcept;
   void retireSlot(uint32_t slot) noexcept;
+  // VP.6 (renderer_shared.cpp): binds the shared textures written since the last frame to this one, records their copies.
+  void bindShared(uint32_t slot);
+  void recordShared(VkCommandBuffer cb, uint32_t slot) noexcept;
   Status ensureAtlasPages();  // a GPU image per atlas page (kAtlasTexture shares page 0's descriptor set)
   Status stageAtlas();        // ensureAtlasPages + queue each page's dirty rect
   Status stageTiles();        // GPU images for opened tile pages + queue the tiles written this frame
@@ -237,7 +265,7 @@ private:
   std::array<VkPipeline, kBlendModeCount> pipelines_{};
   VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
   bool pipelineCacheReused_ = false;
-  VkSampler samplers_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  VkSampler samplers_[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};  // linear, nearest, linear mipmapped (VP.6)
 
   std::array<Texture, kMaxTextures> textures_{};
   uint32_t nextTextureId_ = kFirstUserTexture;  // never-used ids start here
@@ -258,6 +286,13 @@ private:
   std::array<std::vector<uint32_t>, kMaxFramesInFlight> slotChunks_;
   std::vector<Copy> queued_;
   std::array<std::vector<Copy>, kMaxFramesInFlight> slotCopies_;
+  // VP.6: shared textures written since the last upload, and those each slot's frame copies (with the keyed-mutex
+  // submit info: SharedSync, renderer_shared.cpp).
+  std::vector<uint32_t> sharedWritten_;
+  std::array<std::vector<uint32_t>, kMaxFramesInFlight> slotShared_;
+  struct SharedSync;
+  std::unique_ptr<SharedSync> sharedSync_;
+  uint64_t sharedCopies_ = 0;
   std::vector<VkImageMemoryBarrier2> barriers_;  // recordTransfers scratch
   std::vector<VkBufferImageCopy> regions_;
   uint64_t serial_ = 0;

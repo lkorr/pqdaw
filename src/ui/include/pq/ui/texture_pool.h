@@ -39,6 +39,13 @@ public:
   Result<TextureId> create(uint32_t w, uint32_t h, TextureFilter filter);
   Status update(TextureId id, const TextureRect& rect, std::span<const uint8_t> rgba, uint32_t rowPitch = 0);
   void destroy(TextureId id) noexcept;
+  // VP.6: Renderer's shared textures (a D3D11 texture written on the GPU by another device; renderer.h "SHARED
+  // TEXTURES"). `adapterLuid`: the renderer's adapter (8 bytes; false: unknown or no interop): the writer's D3D11
+  // device must be on it.
+  bool sharedSupported() const noexcept;
+  bool adapterLuid(uint8_t out[8]) const noexcept;
+  Result<TextureId> importShared(void* ntHandle, uint32_t w, uint32_t h);
+  Status sharedWritten(TextureId id);
 
   // Stats (tests, benches): bytes handed to update / create, calls.
   uint64_t bytesUpdated() const noexcept { return bytes_; }

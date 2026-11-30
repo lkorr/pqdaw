@@ -47,6 +47,7 @@ public:
   EditorSize editorSize();
   bool editorCanResize();
   EditorSize setEditorSize(uint32_t w, uint32_t h);
+  bool setEditorScale(double scale);
 
   // The scanner's view (buses, tuning support; params / latency / tail through the calls above).
   void describeInto(PluginDescriptor& d);

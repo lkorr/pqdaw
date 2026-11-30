@@ -235,7 +235,7 @@ const clap_plugin_gui_t kGui{
       pqtest::destroyEditor(s.editor);
       s.editor = nullptr;
     },
-    [](const clap_plugin_t*, double) -> bool { return false; },
+    [](const clap_plugin_t*, double scale) -> bool { return scale > 0.0; },  // VP.6: the host's set_scale (it then sets the size)
     [](const clap_plugin_t* p, uint32_t* w, uint32_t* h) -> bool {
       *w = self(p)->editorW;
       *h = self(p)->editorH;
