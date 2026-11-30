@@ -647,6 +647,29 @@ std::vector<Case> cases() {
                  CHECK(cs.params == std::vector<ParamRef>{ParamRef::device(chain.fx, "gain")});
                  CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
                }});
+  // VP.9: control mappings (Meta; no track, clip or device touched: the link re-lowers its route image on Meta).
+  c.push_back({"SetControlMapping", [withChain](Fixture& f) -> Command {
+                 withChain(f);
+                 return SetControlMapping{controlMappingFor(chain.fx, "gain", "Ctl", 2, ControlSourceKind::Cc, 21)};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.tracks.empty());
+                 CHECK(cs.devices.empty());
+                 CHECK(cs.params.empty());
+                 const ControlMapping* m = findControlMapping(f.doc(), ParamRef::device(chain.fx, "gain"));
+                 REQUIRE(m != nullptr);
+                 CHECK(m->number == 21);
+                 CHECK(m->channel == 2);
+               }});
+  c.push_back({"RemoveControlMapping", [withChain](Fixture& f) -> Command {
+                 withChain(f);
+                 REQUIRE(f.store.dispatch(SetControlMapping{controlMappingFor(chain.fx, "gain", "", 0, ControlSourceKind::PitchBend, 0)}).ok());
+                 REQUIRE(controlMappingsOf(f.doc()).size() == 1);
+                 return RemoveControlMapping{ParamRef::device(chain.fx, "gain")};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.tracks.empty());
+                 CHECK(cs.devices.empty());
+                 CHECK(controlMappingsOf(f.doc()).empty());
+               }});
   c.push_back({"SetDeviceSetting", [withChain](Fixture& f) -> Command {
                  withChain(f);
                  return SetDeviceSetting{chain.fx, "stages", 3.0};
