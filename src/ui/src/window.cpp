@@ -1,8 +1,16 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+// (after windows.h)
 #include "pq/ui/window.h"
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <vk_mem_alloc.h>
+#include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,7 +25,11 @@ Result<std::unique_ptr<Window>> Window::create(const WindowOptions& options) {
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
     return Error{ErrorCode::Unsupported, std::string("no display: SDL video init failed: ") + SDL_GetError(), {}};
   std::unique_ptr<Window> w(new Window());
-  SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  // SW.8: no SDL_WINDOW_VULKAN. With it SDL_CreateWindow loads the Vulkan loader and enumerates the instance
+  // extensions, i.e. runs every implicit layer, on this thread while openWindowApp's worker is in vkCreateInstance;
+  // RivaTuner's layer (RTSSVkLayer64) is not thread-safe there and crashed about 1 start in 40 (1 in 3 under a
+  // debugger). The surface is made with vkCreateWin32SurfaceKHR on the window's HWND instead (Swapchain::create).
+  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   if (options.hidden) flags |= SDL_WINDOW_HIDDEN;
   w->window_ = SDL_CreateWindow(options.title.c_str(), static_cast<int>(options.width), static_cast<int>(options.height), flags);
   if (!w->window_) {
@@ -37,20 +49,8 @@ Window::~Window() {
 
 uint32_t Window::id() const noexcept { return SDL_GetWindowID(window_); }
 
-std::vector<std::string> Window::requiredInstanceExtensions() const {
-  Uint32 n = 0;
-  const char* const* names = SDL_Vulkan_GetInstanceExtensions(&n);
-  std::vector<std::string> out;
-  for (Uint32 i = 0; names && i < n; ++i) out.emplace_back(names[i]);
-  return out;
-}
-
-std::vector<std::string> Window::platformInstanceExtensions() {
-#ifdef _WIN32
-  return {"VK_KHR_surface", "VK_KHR_win32_surface"};  // SDL's Windows video backend (SDL_windowsvulkan.c)
-#else
-  return {};
-#endif
+std::vector<std::string> Window::instanceExtensions() {
+  return {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
 }
 
 void Window::pixelSize(uint32_t& w, uint32_t& h) const noexcept {
@@ -191,8 +191,12 @@ Result<std::unique_ptr<Swapchain>> Swapchain::create(GpuContext& gpu, Window& wi
   sc->gpu_ = &gpu;
   sc->window_ = &window;
   sc->framesInFlight_ = framesInFlight;
-  if (!SDL_Vulkan_CreateSurface(window.sdl(), gpu.instance(), nullptr, &sc->surface_))
-    return Error{ErrorCode::Device, std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError(), {}};
+  VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+  si.hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window.sdl()), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+  si.hinstance = static_cast<HINSTANCE>(SDL_GetPointerProperty(SDL_GetWindowProperties(window.sdl()), SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, nullptr));
+  if (!si.hwnd) return Error{ErrorCode::Device, "the window has no HWND", {}};
+  if (const VkResult r = vkCreateWin32SurfaceKHR(gpu.instance(), &si, nullptr, &sc->surface_); r != VK_SUCCESS)
+    return Error{ErrorCode::Device, "vkCreateWin32SurfaceKHR failed (" + std::to_string(static_cast<int>(r)) + ")", {}};
 
   const VkPhysicalDevice pd = gpu.physicalDevice();
   VkBool32 presentable = VK_FALSE;
@@ -275,7 +279,7 @@ Swapchain::~Swapchain() {
     if (acquired_[i]) vkDestroySemaphore(dev, acquired_[i], nullptr);
   }
   if (pool_) vkDestroyCommandPool(dev, pool_, nullptr);
-  if (surface_) SDL_Vulkan_DestroySurface(gpu_->instance(), surface_, nullptr);
+  if (surface_) vkDestroySurfaceKHR(gpu_->instance(), surface_, nullptr);
 }
 
 void Swapchain::destroyImages() noexcept {

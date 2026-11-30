@@ -32,7 +32,7 @@ struct WindowOptions {
 
 class Window {
 public:
-  // Initialises SDL's video subsystem and opens a resizable Vulkan-capable window. Fails with
+  // Initialises SDL's video subsystem and opens a resizable window (Vulkan presents to its HWND). Fails with
   // ErrorCode::Unsupported when there is no display (headless session), so callers can skip cleanly.
   static Result<std::unique_ptr<Window>> create(const WindowOptions& options);
   ~Window();
@@ -41,11 +41,10 @@ public:
 
   SDL_Window* sdl() const noexcept { return window_; }
   uint32_t id() const noexcept;
-  // Instance extensions SDL needs for vkCreate*SurfaceKHR.
-  std::vector<std::string> requiredInstanceExtensions() const;
-  // The instance extensions SDL's backend for this platform asks for, known without SDL (T0.7-fix6: the Vulkan
-  // instance is created while SDL starts and creates the window). Empty where not known: use the window's.
-  static std::vector<std::string> platformInstanceExtensions();
+  // The instance extensions Swapchain::create's surface needs (VK_KHR_surface + VK_KHR_win32_surface). SDL never
+  // touches Vulkan (SW.8: the window is not an SDL_WINDOW_VULKAN one), so the instance can be created on another
+  // thread while SDL starts and creates the window (T0.7-fix6) without two threads in the loader's layers at once.
+  static std::vector<std::string> instanceExtensions();
   // Drawable size in pixels (0×0 while minimised on Windows).
   void pixelSize(uint32_t& w, uint32_t& h) const noexcept;
   bool minimized() const noexcept;
