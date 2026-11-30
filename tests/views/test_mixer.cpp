@@ -440,6 +440,37 @@ TEST_CASE("mixer: rename via Ctrl+R + Enter (one step), Esc cancels; Delete dele
   CHECK(f.ctx.doc()->tracks.size() == n - 1);
 }
 
+TEST_CASE("mixer (SW-A-02, real dispatch): a rename field owns Ctrl+Z, Ctrl+D and arrows; the view behind does nothing") {
+  Fixture f;
+  f.d.click(f.title("Bass"));
+  f.d.press("Ctrl+R");
+  f.d.type("Sub");
+  f.d.press("Return");  // one undoable step, so Ctrl+Z has something to undo
+  f.d.step();
+  const size_t h = f.history();
+  const size_t n = f.ctx.doc()->tracks.size();
+  f.d.click(f.title("Drums"));
+  REQUIRE(f.d.press("Ctrl+R") == KeyResult::Action);
+  TrackHeader& hd = f.header("Drums");
+  REQUIRE(hd.renaming());
+  f.d.type("Kit");
+  for (const char* chord : {"Ctrl+Z", "Ctrl+Y", "Ctrl+D", "Down", "Up", "Ctrl+Shift+Z", "Delete", "Ctrl+B"}) {
+    CAPTURE(chord);
+    CHECK(f.d.press(chord) != KeyResult::Action);
+    CHECK(f.history() == h);
+    CHECK(f.ctx.doc()->tracks.size() == n);
+    CHECK(hd.renaming());
+    CHECK(f.d.tree().focus() == hd.renameField());
+  }
+  CHECK(f.track("Sub").name == "Sub");  // the earlier rename was not undone
+  f.d.press("Escape");
+  f.d.step();
+  CHECK(f.track("Drums").name == "Drums");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);  // with the field closed, the chord is the view's again
+  CHECK(f.history() == h - 1);
+  CHECK(f.track("Bass").name == "Bass");
+}
+
 TEST_CASE("mixer: right-click track menu, colour palette, height resize (view state, no history), group fold") {
   Fixture f;
   REQUIRE(f.d.enableGpu().ok());  // the palette comes from the theme

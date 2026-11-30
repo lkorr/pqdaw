@@ -40,6 +40,7 @@
 
 #include "../common/voice_colour.h"
 #include "elements_internal.h"
+#include "pq/views/face_type_in.h"
 #include "pq/document/lanes.h"
 #include "pq/ui/lines.h"
 
@@ -425,7 +426,8 @@ public:
     if (edit_ != kNoPart) commitEdit(t);
     open_ = false;
   }
-  bool wantsText() const noexcept override { return false; }
+  // SW-A-02: while a value is typed the host is a text field (its keys stay here; the typing itself comes as keys).
+  bool wantsText() const noexcept override { return edit_ != kNoPart; }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
     if (edit_ == kNoPart) {
       if (e.down && open_ && e.key == ui::key::kEscape && (e.mods & ui::mod::kChordMask) == 0) {
@@ -435,7 +437,8 @@ public:
       return valueKey(e, t);  // TX.reset-default: Delete resets, Up / Down step (as every value element)
     }
     if (!e.down) return true;
-    if ((e.mods & (ui::mod::kCtrl | ui::mod::kAlt | ui::mod::kSuper)) != 0) return false;
+    const ui::Mods m = e.mods & ui::mod::kChordMask;
+    if ((m & (ui::mod::kAlt | ui::mod::kSuper)) != 0) return false;
     const ui::Key key = e.key;
     if (key == ui::key::kEscape) {
       edit_ = kNoPart;
@@ -445,16 +448,14 @@ public:
       commitEdit(t);
       return true;
     }
-    if (key == ui::key::kBackspace || key == ui::key::kDelete) {
-      if (!editText_.empty()) editText_.pop_back();
+    ui::Clipboard* cb = FaceTypeIn::clipboardOf(t.menuHost());
+    if (key == 'v' && m == ui::mod::kCtrl) {  // SW-A-27: a paste goes through the same filter as typing
+      if (cb != nullptr)
+        for (const char c : cb->text()) (void)typeChar(c);
       return true;
     }
-    const bool mark = isMark(edit_);
-    if (editText_.size() < 12 && ((key >= '0' && key <= '9') || key == '.' || (!mark && (key == 'k' || key == 'K')) ||
-                                  (!mark && key == '-' && editText_.empty()) || (mark && key == '%' && !editText_.empty()))) {
-      editText_ += static_cast<char>(key == 'K' ? 'k' : key);
-      return true;
-    }
+    if (m == ui::mod::kNone && key < 0x80 && typeChar(static_cast<char>(key))) return true;
+    if (editText_.key(e, cb)) return true;  // SW-A-27: caret, arrows, Home / End, Backspace / Delete, Ctrl+A / C / X
     return ui::isPrintableKey(e);
   }
   ui::Cursor cursor() const noexcept override {
@@ -655,7 +656,20 @@ private:
     if (curve_.unit == dsp::CurveUnit::None && curve_.output == dsp::CurveOutput::None) return formatValue(dsp::evalCurve(curve_, pos_));
     return binding() != nullptr ? readoutText(t, pos_) : std::string();
   }
-  std::string editShown() const { return editText_ + "|"; }
+  std::string editShown() const { return editText_.shown(); }
+  // What may be typed where the caret is: digits and '.'; a value also 'k' (kilo) and a leading '-'; a marker '%' after
+  // a digit. At most 12 characters.
+  bool typeChar(char c) {
+    const bool mark = isMark(edit_);
+    const std::string_view before = std::string_view(editText_.text()).substr(0, editText_.caret());
+    if (c == 'K') c = 'k';
+    if (editText_.text().size() >= 12) return false;
+    if (!((c >= '0' && c <= '9') || c == '.' || (!mark && c == 'k') || (!mark && c == '-' && before.empty()) ||
+          (mark && c == '%' && !before.empty())))
+      return false;
+    editText_.insert(std::string_view(&c, 1));
+    return true;
+  }
   std::string markEditShown() const {
     const size_t i = static_cast<size_t>(markOf(edit_));
     if (i >= marks_.size()) return editShown();
@@ -763,7 +777,7 @@ private:
       if (part == kValueText || part == kMinText || part == kMaxText || isMark(part)) {
         edit_ = part;
         pair_ = (e.mods & ui::mod::kCtrl) == 0;
-        editText_.clear();
+        editText_.start();
         return true;
       }
       if (part == kKnob) t.setOnce(*b, dsp::curvePosition(curve_, std::clamp(1.0, std::min(curve_.min, curve_.max), std::max(curve_.min, curve_.max)), pos_), "Value x1");
@@ -867,14 +881,14 @@ private:
     edit_ = kNoPart;
     const doc::Binding* b = binding();
     if (part == kNoPart || b == nullptr || !editable(t)) return;
-    std::string text = editText_;
+    std::string text = editText_.text();
     if (isMark(part)) {
       const size_t i = static_cast<size_t>(markOf(part));
       if (i >= marks_.size() || text.empty()) return;
       if (text.back() == '%') text.pop_back();
       const std::optional<double> typed = parseTyped(text);
       if (!typed) {
-        t.notice("Not a number: " + editText_);
+        t.notice("Not a number: " + editText_.text());
         return;
       }
       startCurve_ = curve_;
@@ -889,7 +903,7 @@ private:
     if (text.empty()) return;
     const std::optional<double> typed = parseTyped(text);
     if (!typed) {
-      t.notice("Not a number: " + editText_);
+      t.notice("Not a number: " + editText_.text());
       return;
     }
     const double v = std::clamp(*typed, -20000.0, 20000.0);
@@ -924,7 +938,7 @@ private:
   Vec2 last_{0.0f, 0.0f};
   double dragT_ = 0.0;
   double anchorT_ = 0.0, coarse_ = 0.0;  // TX.detent: the knob drag's anchor and its coarse travel since
-  std::string editText_;
+  FaceTypeIn editText_;  // SW-A-27
   dsp::Curve startCurve_;
   std::vector<Mark> startMarks_;
   // Derived from the bound curve (refresh).

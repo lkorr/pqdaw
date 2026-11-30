@@ -797,6 +797,20 @@ TEST_CASE("text edit: caret moves, selection, words, clipboard, Enter commits, E
   f.d.tree().setFocus(nullptr);
   REQUIRE(commits.size() == 2);
   CHECK(commits[1] == "acb");
+  // SW-A-15: Shift held from a capital does not stop Backspace / Delete; Shift+Delete on a selection cuts it.
+  f.d.tree().setFocus(&te);
+  te.setText("AB");
+  f.d.press("End");
+  CHECK(f.d.press("Shift+Backspace") == KeyResult::Widget);
+  CHECK(te.text() == "A");
+  f.d.press("Home");
+  f.d.press("Shift+Delete");
+  CHECK(te.text().empty());
+  te.setText("XY");
+  f.d.press("Ctrl+A");
+  f.d.press("Shift+Delete");
+  CHECK(te.text().empty());
+  CHECK(f.d.tree().clipboard().text() == "XY");
 }
 
 TEST_CASE("text edit: clicks place the caret through TextRun hit testing; double-click selects a word") {

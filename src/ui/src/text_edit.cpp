@@ -177,13 +177,12 @@ bool TextBuffer::handleKey(const KeyEvent& e, Clipboard& clipboard, bool& change
     case key::kRight: moveRight(ctrl, shift); return true;
     case key::kHome: home(shift); return true;
     case key::kEnd: end(shift); return true;
-    case key::kBackspace:
-      if (shift) return false;
+    case key::kBackspace:  // SW-A-15: Shift+Backspace is Backspace (Shift is often still held from a capital)
       backspace(ctrl);
       changed = text_ != before;
       return true;
-    case key::kDelete:
-      if (shift) return false;
+    case key::kDelete:  // Shift+Delete with a selection cuts it (Windows); without one it deletes
+      if (shift && hasSelection()) clipboard.setText(selected());
       del(ctrl);
       changed = text_ != before;
       return true;

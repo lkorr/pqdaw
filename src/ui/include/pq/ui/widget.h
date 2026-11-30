@@ -339,6 +339,9 @@ public:
   // The user abandoned what the pointer was doing (the window lost focus: UiTree::cancelInteraction): drop any drag
   // or value gesture without keeping it. Called on the captured widget before its onCaptureLost (T3.x-fix-edit).
   virtual void onInteractionCancelled() {}
+  // SW-A-03: end the wheel run this widget registered with UiTree::setWheelRun now (its undo step is committed), as
+  // its timer would have. Called by the tree on the next press or key, before it is routed.
+  virtual void finishWheelRun() {}
   virtual void onFrame(double /*now*/) {}
   virtual void onTimer(uint32_t /*id*/) {}
   // Virtualisation hook: the size of this widget's content when it is the content of a ScrollView with the
@@ -617,6 +620,14 @@ public:
   Vec2 pointerPos() const noexcept { return pointer_; }
   // Moves focus to the next (or previous) visible, enabled, focusable widget in tree order, wrapping.
   bool focusNext(bool backwards = false);
+  // SW-A-16: the focus is inside an overlay popup (a menu, a popover, the preferences window).
+  bool focusInPopup() const noexcept;
+  // SW-A-03: a wheel run (a store gesture held open until a short timer ends it) is open on `w`. The next pointer
+  // press or non-modifier key press ends it first (Widget::finishWheelRun), so Ctrl+Z undoes it and a drag right
+  // after it is its own undo step. One run at a time: a run on another widget ends the previous one.
+  void setWheelRun(Widget* w);
+  void finishWheelRun();
+  Widget* wheelRun() const noexcept { return wheelRun_; }
   // Ends a capture without a button release (calls onCaptureLost).
   void releaseCapture();
   // The window lost focus mid-gesture (an alt-tab during a drag): the captured widget's onInteractionCancelled, then
@@ -718,6 +729,7 @@ private:
   Widget* hovered_ = nullptr;
   Widget* captured_ = nullptr;
   Widget* focus_ = nullptr;
+  Widget* wheelRun_ = nullptr;  // SW-A-03
   bool focusVisible_ = false;
   const PaintResources* resources_ = nullptr;
   TreeHost* host_ = nullptr;  // TX.panel-faces

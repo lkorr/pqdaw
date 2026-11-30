@@ -552,6 +552,10 @@ public:
   // The surface a drag runs on (null: no drag): its previews are drawn there only.
   const EditSurface* dragSurface() const noexcept { return drag_.kind != DragKind::None ? drag_.surface : nullptr; }
   void cancelDrag();
+  bool clipDragHolds() const;  // SW-A-21: a Move / Resize drag still matches the document (rows, dragged clips)
+  // SW-A-23: a modifier pressed or let go mid-drag applies at once (Alt turns a move into a copy and back), as if the
+  // pointer had moved where it is.
+  void modsChanged(ui::Mods m);
   // T5.12: the clips being moved leave the arrangement: a Clips drag session (pq/ui/drag.h) takes over. False when none
   // could start (the move goes on).
   bool dragClipsOut();
@@ -679,12 +683,14 @@ private:
     bool copy = false;
     doc::ops::ClipEdge edge = doc::ops::ClipEdge::End;
     ui::Vec2 press{};
+    ui::Vec2 last{};  // SW-A-23: the latest pointer position (a modifier change re-runs the drag there)
     int32_t pressRow = -1;
     Ticks origin = 0;  // snapping origin (Move: the pressed clip's start; Resize: its edge; Range: the anchor)
     Ticks dt = 0;
     int32_t drow = 0;
     Ticks minDt = 0, maxDt = 0;  // clamps (start ≥ 0, length ≥ 1)
     std::vector<DragClip> clips;
+    std::vector<doc::TrackId> rowIds;  // SW-A-21: the surface's rows at the press (Move / Resize), to see them change
     std::vector<ui::IRect> damage;  // the preview's rects last frame
     // Range
     int32_t anchorRow = -1;
@@ -757,6 +763,7 @@ private:
   ViewContext& ctx_;
   ArrangementView::Selection sel_;
   ArrangementView::Selection pressSel_;  // the selection when the current press began (abortDrag restores it)
+  Ticks pressStart_ = 0;                  // SW-A-22: the start marker then (a range press moved it; abortDrag restores it)
   std::vector<uint32_t> ids_;       // selected clip ids, sorted
   std::vector<uint32_t> trackIds_;  // selected track ids, sorted
   Drag drag_;
@@ -968,7 +975,8 @@ public:
   enum class Grab : uint8_t { Zoom, LoopStart, LoopEnd, Loop, Locator, LoopNew };
   struct Hit {
     Grab grab = Grab::Zoom;
-    uint32_t locator = 0;  // index into the project's locators (Grab::Locator)
+    uint32_t locator = 0;  // index into the project's locators (Grab::Locator) when hit
+    doc::LocatorId locatorId{};  // SW-A-09: the grabbed locator; its index is re-found at each use (an undo moves it)
   };
   Hit hitAt(ui::Vec2 p) const;
   // The loop and a locator's tick as drawn now (a drag's preview applied).
@@ -1001,6 +1009,8 @@ private:
   // The rect it draws and hits in: its own, or (TL.4) the strip it is painted into / pressed in now.
   const ui::IRect& area() const noexcept { return strip_.empty() ? rect() : strip_; }
   bool pointerImpl(const ui::PointerEvent& e);
+  // SW-A-09: a locator drag's index for the current document; false (and the drag dropped) when the locator is gone.
+  bool resolveLocatorGrab();
   std::unique_ptr<RulerAxis> ax_;
   ArrangementView* view_ = nullptr;  // SX.6: the arrangement's own ruler (its clip popup); null for the others
   bool compact_ = false;

@@ -188,6 +188,40 @@ TEST_CASE("circuit editor: drag a node to move it (layout only), Delete removes 
   CHECK(r.editor->textPane().marks().empty());
 }
 
+TEST_CASE("circuit editor (SW-A-08, real dispatch): Esc cancels a wire or node drag; the editor stays open") {
+  Rig r;
+  OverlayLayer* layer = OverlayLayer::of(r.canvas());
+  REQUIRE(layer != nullptr);
+  const std::string text0 = r.editor->document().text();
+  // A wire from x's output onto tanh's input, Esc before the release: nothing connects, the editor stays.
+  const Vec2 from = r.pin(r.named("x"), false, 0), to = r.pin(r.atom("tanh"), true, 0);
+  r.d.move(from);
+  r.d.down(from);
+  r.d.move({(from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f});
+  r.d.move(to);
+  CHECK(r.d.press("Escape") == KeyResult::Widget);
+  CHECK(layer->isOpen(*r.editor));
+  r.d.up(to);
+  r.d.step();
+  CHECK(r.editor->document().text() == text0);
+  CHECK(layer->isOpen(*r.editor));
+  // A node drag, Esc: the lifted node goes back and the release moves nothing.
+  const graph::NodeIndex t = r.atom("tanh");
+  const float x0 = r.patch().layout(t).x;
+  const Vec2 c = r.centre(t);
+  r.d.move(c);
+  r.d.down(c);
+  r.d.move({c.x + 20 * r.canvas().deviceScale(), c.y});
+  r.d.move({c.x + 40 * r.canvas().deviceScale(), c.y});
+  REQUIRE(r.canvas().draggedNodes().size() == 1);
+  CHECK(r.d.press("Escape") == KeyResult::Widget);
+  CHECK(r.canvas().draggedNodes().empty());
+  r.d.up({c.x + 40 * r.canvas().deviceScale(), c.y});
+  r.d.step();
+  CHECK(r.patch().layout(r.atom("tanh")).x == doctest::Approx(x0));
+  CHECK(layer->isOpen(*r.editor));
+}
+
 TEST_CASE("circuit editor: double-click empty space adds a node from a spec; a syntax slip veils the canvas") {
   Rig r;
   const uint32_t before = r.patch().nodeCount();
@@ -285,8 +319,9 @@ TEST_CASE("code editor: typing, Enter keeps the indent, word moves, selection, c
   d.press("End");
   d.press("Ctrl+V");
   CHECK(ed.text().find("y = 12y = 12") != std::string::npos);
-  // Undo is the owner's: the key is not handled here.
-  CHECK(d.press("Ctrl+Z") == KeyResult::Unhandled);
+  // Undo is the owner's: the editor does not handle it, its ancestors get it (none here), and it goes no further than
+  // the focused text field (SW-A-02: TextSwallowed, not on to the keymap).
+  CHECK(d.press("Ctrl+Z") == KeyResult::TextSwallowed);
   // Up / Down keep the column.
   ed.setCaret(static_cast<uint32_t>(ed.text().find("patch") + 3));
   d.press("Down");

@@ -360,7 +360,7 @@ TEST_CASE("widgets: key routing precedence") {
     CHECK(d.press("Ctrl+D") == KeyResult::Action);
     CHECK(R.dup == 1);
   }
-  SUBCASE("a text field swallows printable keys but not command chords") {
+  SUBCASE("SW-A-02: a text field owns its keys, command chords included") {
     d.tree().setFocus(&name);
     CHECK(d.press("B") == KeyResult::TextSwallowed);
     CHECK(R.draw == 0);
@@ -368,7 +368,16 @@ TEST_CASE("widgets: key routing precedence") {
     CHECK(d.press("Shift+B") == KeyResult::TextSwallowed);
     CHECK(d.type("b") == true);
     CHECK(name.text == "b");
-    CHECK(d.press("Ctrl+D") == KeyResult::Action);
+    CHECK(d.press("Ctrl+D") == KeyResult::TextSwallowed);  // the arrangement's duplicate does not run behind it
+    CHECK(d.press("Up") == KeyResult::TextSwallowed);
+    CHECK(d.press("Ctrl+Z") == KeyResult::TextSwallowed);
+    CHECK(R.dup == 0);
+    CHECK(R.nudge == 0);
+    CHECK(d.press("F9") == KeyResult::Unhandled);  // the F-keys still reach the bindings (F9 is unresolved here)
+    // SW-A-16: Shift+Tab moves the focus back from a field before any binding takes it.
+    d.press("Shift+Tab");
+    CHECK(d.tree().focus() == &clip);
+    CHECK(d.press("Ctrl+D") == KeyResult::Action);  // a canvas keeps its chords
     CHECK(R.dup == 1);
     // Text goes only to a focused text-entry widget.
     d.tree().setFocus(&clip);

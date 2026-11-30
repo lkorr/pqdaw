@@ -1707,8 +1707,9 @@ void ViewContext::registerGlobalActions() {
               std::to_string(k.velocity()) +
               (l.piano ? " (Z / X equave, C / V velocity)" : " (Page Up / Down equave, Home / End velocity)"));
   };
-  // Disabled while there is nothing to undo or a gesture is running: the chord then falls through (Q27), so a
-  // text field's own Ctrl+Z handling (none yet) would get it.
+  // Disabled while there is nothing to undo or a gesture is running: the chord then falls through (Q27). A wheel run's
+  // gesture is committed by the key press before this runs (SW-A-03: UiTree::finishWheelRun), and a focused text
+  // field keeps Ctrl+Z (SW-A-02).
   add("edit.undo", [this] { (void)undo(); }, [this] { return store_.history().canUndo() && !store_.inGesture(); });
   add("edit.redo", [this] { (void)redo(); }, [this] { return store_.history().canRedo() && !store_.inGesture(); });
   add("file.new", [this] { requestNew(); });

@@ -292,6 +292,17 @@ ui::Cursor EditCanvas::cursorAt(ui::Vec2 pos) const {
   }
 }
 
+bool EditCanvas::onKey(const ui::KeyEvent& e) {
+  if (e.down && e.key == ui::key::kEscape && drag_ != Drag::None) {
+    drag_ = Drag::None;
+    clearNodeDrag();  // the lifted nodes go back
+    markDirty();
+    if (tree() && tree()->captured() == this) tree()->releaseCapture();  // the release then does nothing
+    return true;
+  }
+  return CircuitCanvas::onKey(e);
+}
+
 void EditCanvas::onCaptureLost() {
   clearNodeDrag();  // TX.block-drag
   if (drag_ != Drag::None) markDirty();

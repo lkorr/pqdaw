@@ -37,7 +37,9 @@ using StatePtr = std::shared_ptr<MenuState>;
 
 // A gesture's begin / end: one store gesture (one undo step) labelled as the panel's.
 void gestured(RadialBinding& b, const StatePtr& s, std::string label) {
-  b.begin = [s, label = std::move(label)] { (void)s->ctx.store().beginGesture(label); };
+  b.begin = [s, label = std::move(label)] {
+    if (const Status st = s->ctx.store().beginGesture(label); !st) s->ctx.setStatus(label + ": " + st.error().message);  // SW-A-03
+  };
   b.end = [s] {
     s->typed.reset();
     if (s->ctx.store().inGesture()) (void)s->ctx.store().commitGesture();

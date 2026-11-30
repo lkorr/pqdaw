@@ -2922,3 +2922,21 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Big projects:** editing clips at 256 tracks no longer stalls (~50 ms per edit before, from the Device view); Select
   All of 2000 clips is instant.
 - **Please check:** the menu scroll arrows' look; that a held note on the MOS circle still looks right.
+
+## 2026-11-30 · SW.4 · 👁 Input, text fields and undo
+- **Text fields own their keys:** while you type in a rename (track, device, browser search, a panel number), Ctrl+Z,
+  Ctrl+D, arrows and other chords no longer act on the view behind it. Esc / Enter / F-keys / Ctrl+S still work.
+  Shift+Backspace and Shift+Delete delete (Shift+Delete on a selection cuts). Shift+Tab in a field or in Preferences
+  moves the focus back instead of flipping the Clip / Device view.
+- **Wheel then Ctrl+Z:** Ctrl+Z right after wheeling a knob undoes the wheel at once; a drag right after a wheel is its
+  own undo step (any press or key ends the wheel's step).
+- **Arrangement:** Ctrl+Z during a locator drag no longer crashes; a clip drag survives edits elsewhere (a mapped knob,
+  a recording, another view) and says so in the status line when its own clip changed; Esc on a range drag puts the
+  start marker back; Alt pressed mid-drag shows / makes the copy at once (the piano roll still decides copy at the press:
+  Alt mid-drag means the finer harmonic series there).
+- **Circuit editor:** Esc cancels a wire or node drag and no longer closes the editor under it.
+- **Browser → track:** dropping several devices is one undo step ("Add Devices").
+- **Face type-ins** (panel knob / number, arp step, delay micro bar, rich knob values, sampler root and ratios): a caret
+  you can move (Left / Right / Home / End), Backspace that never splits a ♯ / ¢, Delete, Ctrl+A / C / X / V. The caret
+  is drawn as "|" in the text.
+- **Please check:** the caret bar inside the face type-ins at your UI scale.

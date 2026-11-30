@@ -260,6 +260,7 @@ public:
   bool onKey(const KeyEvent& e) override;
   void onCaptureLost() override;
   void onInteractionCancelled() override { (void)cancelGesture(); }
+  void finishWheelRun() override { finishWheel(); }  // SW-A-03
   void onHoverChanged(bool hovered) override;
   void onTimer(uint32_t id) override;
 

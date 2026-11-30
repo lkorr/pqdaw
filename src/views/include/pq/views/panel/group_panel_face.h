@@ -301,6 +301,7 @@ public:
   void onFocusChanged(bool focused) override;
   void onHoverChanged(bool hovered) override;
   void onTimer(uint32_t id) override;
+  void finishWheelRun() override { endWheel(); }  // SW-A-03
   ui::Cursor cursorAt(ui::Vec2 p) const override;
   ui::InfoText info() const override;
   // FaceHost

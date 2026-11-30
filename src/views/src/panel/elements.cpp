@@ -18,6 +18,7 @@
 
 #include "elements_internal.h"
 #include "pq/document/lanes.h"
+#include "pq/views/face_type_in.h"
 #include "pq/views/panel/response_display.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/radial_menu.h"
@@ -576,7 +577,7 @@ public:
       const Rect box{1.0f, y - 5.5f, desc_.w - 1.0f, y + 5.5f};
       p.roundedRect(box, 2.0f, ui::lerp(th.face.body, th.face.track, 0.6f));
       outlineRect(p, box, 2.0f, 1.0f, th.circuit.selected);
-      p.text({desc_.w * 0.5f, y}, text_ + "|", kValuePx, th.face.ink);
+      p.text({desc_.w * 0.5f, y}, text_.shown(), kValuePx, th.face.ink);
     } else if (g.readoutY > 0.0f && binding() != nullptr) {
       p.text({desc_.w * 0.5f, g.readoutY}, readoutText(t, v), g.inside ? kLabelPx : kValuePx, ok ? accent : th.face.ink);
     }
@@ -613,7 +614,7 @@ public:
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
-    text_ += e.text();
+    text_.insert(e.text());
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
@@ -623,11 +624,11 @@ public:
         commit(t);
       } else if (e.key == ui::key::kEscape) {
         typing_ = false;
-      } else if (e.key == ui::key::kBackspace) {
-        if (!text_.empty()) text_.pop_back();
       } else if (e.key == ui::key::kTab) {
         commit(t);
         return false;
+      } else {
+        (void)text_.key(e, FaceTypeIn::clipboardOf(t.menuHost()));  // SW-A-27: caret, arrows, paste, UTF-8
       }
       return true;  // nothing else while typing
     }
@@ -635,7 +636,7 @@ public:
         ((e.key >= '0' && e.key <= '9') || e.key == '.' || e.key == '-')) {
       endWheel(t);
       typing_ = true;
-      text_.assign(1, static_cast<char>(e.key));
+      text_.start(std::string(1, static_cast<char>(e.key)));
       return true;
     }
     return valueKey(e, t);
@@ -691,7 +692,7 @@ private:
     typing_ = false;
     const doc::Binding* b = binding();
     if (b == nullptr || text_.empty()) return;
-    if (const std::optional<double> p = t.parse(*b, text_)) t.setOnce(*b, quantise(t, std::clamp(*p, 0.0, 1.0)), "Panel Value");
+    if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, quantise(t, std::clamp(*p, 0.0, 1.0)), "Panel Value");
   }
   void paintRing(ui::FacePainter& p, const G& g, const ui::ModulationRing& m) const {
     const float mr = g.r + track() * 0.5f + 2.5f;
@@ -716,7 +717,7 @@ private:
     p.polyline(pts, 0.75f, ui::withAlpha(th.face.ink, 230));
   }
   bool typing_ = false;
-  std::string text_;
+  FaceTypeIn text_;  // SW-A-27
 };
 
 // ---- slider -------------------------------------------------------------------------------------------------------
@@ -904,7 +905,7 @@ public:
     if (env.hovered || drag_ || typing_) outlineRect(p, r, 3.0f, 1.25f, typing_ ? th.circuit.selected : th.face.hover);
     const float px = static_cast<float>(std::clamp(num("size", 8.5), 4.0, 32.0));
     const Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
-    if (typing_) p.text(c, text_ + "|", px, th.face.ink);
+    if (typing_) p.text(c, text_.shown(), px, th.face.ink);
     else if (binding() != nullptr) p.text(c, shownText(t, pos(t)), px, accent);
     const std::string& label = labelText(t);
     if (!label.empty() && r.y0 > 6.0f) p.textAligned({r.x0, 4.5f}, label, kLabelPx, th.face.ink, 0.0f);
@@ -918,7 +919,7 @@ public:
       if (typing_) return true;
       if (e.clicks >= 2) {  // type a value
         typing_ = true;
-        text_.clear();
+        text_.start();
         return true;
       }
       startDrag(t, e, "Panel Number");
@@ -940,7 +941,7 @@ public:
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
-    text_ += e.text();
+    text_.insert(e.text());
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
@@ -950,14 +951,11 @@ public:
       typing_ = false;
       return true;
     }
-    if (e.key == ui::key::kBackspace) {
-      if (!text_.empty()) text_.pop_back();
-      return true;
-    }
     if (e.key == ui::key::kReturn) {
       commit(t);
       return true;
     }
+    (void)text_.key(e, FaceTypeIn::clipboardOf(t.menuHost()));  // SW-A-27: caret, arrows, paste, UTF-8
     return true;  // the box holds the keys while typing
   }
   void focusLost(PanelTarget& t) override {
@@ -976,12 +974,12 @@ private:
     typing_ = false;
     const doc::Binding* b = binding();
     if (b == nullptr || text_.empty()) return;
-    if (const std::optional<double> p = t.parse(*b, text_)) t.setOnce(*b, *p, "Panel Value");
-    else t.notice("'" + text_ + "' is not a value");
+    if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, *p, "Panel Value");
+    else t.notice("'" + text_.text() + "' is not a value");
   }
   std::string hint() const override { return " Drag up / down (Shift: fine), double-click: type a value."; }
   bool typing_ = false;
-  std::string text_;
+  FaceTypeIn text_;  // SW-A-27
 };
 
 // ---- toggle / button ----------------------------------------------------------------------------------------------

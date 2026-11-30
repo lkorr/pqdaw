@@ -1475,6 +1475,7 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
       if ((n.kind != RadialKind::Knob && n.kind != RadialKind::Slider) || !n.enabled) return true;
       if ((e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) != 0 || e.wheel.y == 0.0f) return true;
       if (typing_ >= 0) endTypeIn(true);
+      if (UiTree* t = tree(); t && t->wheelRun() != this) t->finishWheelRun();  // SW-A-03: another widget's run ends
       if (wheel_ != node) {  // a new run
         finishWheel();
         wheel_ = node;
@@ -1488,6 +1489,7 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
       if (gesture_ == node && !closed_) {  // (re)arm the run's end
         if (wheelTimer_) cancelTimer(wheelTimer_);
         wheelTimer_ = requestTimer(kWheelGestureSeconds);
+        if (UiTree* t = tree()) t->setWheelRun(this);  // SW-A-03: the next press or key ends it first
       }
       return true;
     }

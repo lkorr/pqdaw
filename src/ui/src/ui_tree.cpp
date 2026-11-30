@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "pq/ui/widget.h"
+#include "pq/ui/overlay.h"
 #include "drag_state.h"
 
 namespace pq::ui {
@@ -477,6 +478,7 @@ void UiTree::clearInteraction(Widget& w) noexcept {
     c->onCaptureLost();
   }
   if (inside(focus_)) setFocus(nullptr);
+  if (inside(wheelRun_)) wheelRun_ = nullptr;
   if (drag_ && inside(drag_->target)) drag_->target = nullptr;  // removed under a drag: no dragLeave on a dead widget
 }
 
@@ -580,6 +582,7 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
   mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
   pointerInside_ = true;
   if (e.type == PointerType::Down) {
+    finishWheelRun();  // SW-A-03: a press starts a new gesture; the wheel's step is its own
     buttonsHeld_ |= buttonBit(e.button);
     for (TreeObserver* o : observers_) o->onPointerDown(e.pos);
   }
@@ -657,6 +660,38 @@ bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) con
   return false;
 }
 
+namespace {
+// SW-A-02: the chords a focused text field lets through to the bindings: Esc, Enter, the F-keys, Ctrl+S /
+// Ctrl+Shift+S (save) and Ctrl+Shift+Space (panic). Everything else stays in the field.
+bool passesTextField(const KeyEvent& e) noexcept {
+  const Mods m = static_cast<Mods>(e.mods & mod::kChordMask);
+  if (e.key == key::kEscape || e.key == key::kReturn) return true;
+  if (e.key >= key::kF1 && e.key < key::kF1 + 12) return true;
+  if (e.key == 's' && (m == mod::kCtrl || m == (mod::kCtrl | mod::kShift))) return true;
+  return e.key == key::kSpace && m == (mod::kCtrl | mod::kShift);
+}
+}  // namespace
+
+void UiTree::setWheelRun(Widget* w) {
+  if (wheelRun_ != w) finishWheelRun();
+  wheelRun_ = w;
+}
+
+void UiTree::finishWheelRun() {
+  Widget* w = wheelRun_;
+  wheelRun_ = nullptr;
+  if (w) w->finishWheelRun();
+}
+
+bool UiTree::focusInPopup() const noexcept {
+  if (!focus_) return false;
+  const OverlayLayer* layer = OverlayLayer::of(*focus_);
+  if (!layer) return false;
+  for (const Widget* w = focus_->parent_; w; w = w->parent_)
+    if (w == layer) return true;
+  return false;
+}
+
 KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   {
     Mods m = static_cast<Mods>(e.mods & mod::kChordMask);
@@ -668,6 +703,8 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
     if (bit) m = static_cast<Mods>(e.down ? (m | bit) : (m & ~bit));
     mods_ = m;
   }
+  // SW-A-03: Ctrl+Z (any key but Esc, which cancels a run on the focused control) sees the wheel's step committed.
+  if (e.down && !isModifierKey(e.key) && e.key != key::kEscape) finishWheelRun();
   if (!isModifierKey(e.key) && e.key != key::kUnknown) {  // TX.resize: keyHeld()
     uint32_t i = 0;
     while (i < heldCount_ && held_[i] != e.key) ++i;
@@ -703,6 +740,16 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   if (keyListener_ && e.down && typing && keyListener_->onTreeKey(e)) return KeyResult::Widget;
   // Key releases and lone modifier presses are never chords (T8.1: Caps Lock pressed with Ctrl / Alt / Super is one).
   if (!e.down || !isChordKey(e.key, e.mods)) return KeyResult::Unhandled;
+  const bool plainTab = e.key == key::kTab && (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == 0;
+  // SW-A-16: in a text field or a popup (a form: preferences, a dialog) Tab / Shift+Tab move the focus before any
+  // binding (Shift+Tab is a global view toggle).
+  if (plainTab && (typing || focusInPopup())) {
+    focusNext((e.mods & mod::kShift) != 0);
+    return KeyResult::Focus;
+  }
+  // SW-A-02: a focused text-entry widget owns its keys: what it and its ancestors left goes no further (no Ctrl+Z,
+  // Ctrl+D, arrows into the view behind it), except Esc / Enter, the F-keys, save and panic.
+  if (typing && !passesTextField(e)) return KeyResult::TextSwallowed;
   KeyResult r = KeyResult::Unhandled;
   // 2. Modal scopes (macro mode, modal dialogs), newest first.
   for (uint32_t i = modalCount_; i-- > 0;)
@@ -713,7 +760,7 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   // 4. Global actions.
   if (runBinding(kGlobalScope, e, r)) return r;
   // 5. Default focus traversal.
-  if (e.key == key::kTab && (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == 0) {
+  if (plainTab) {
     focusNext((e.mods & mod::kShift) != 0);
     return KeyResult::Focus;
   }
