@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "../common/drag.h"
 #include "internal.h"
@@ -138,6 +140,24 @@ const doc::ClipSlot* findClip(const doc::Project& p, const doc::ClipRef& r) noex
   const int32_t i = doc::findClipIndex(*t, r.clip);
   return i < 0 ? nullptr : &t->clips[static_cast<size_t>(i)];
 }
+
+// SW.6 (SW-A-34): findClip over many refs: each track found once (findTrackPtr walks the project), each clip in its
+// track's list.
+struct ClipFinder {
+  const doc::Project& p;
+  std::unordered_map<uint32_t, const doc::Track*> tracks;
+  const doc::Track* track(doc::TrackId id) {
+    const auto [it, added] = tracks.try_emplace(id.value, nullptr);
+    if (added) it->second = doc::findTrackPtr(p, id);
+    return it->second;
+  }
+  const doc::ClipSlot* operator()(const doc::ClipRef& r) {
+    const doc::Track* t = track(r.track);
+    if (!t) return nullptr;
+    const int32_t i = doc::findClipIndex(*t, r.clip);
+    return i < 0 ? nullptr : &t->clips[static_cast<size_t>(i)];
+  }
+};
 
 // BR.E: what a clip edit of the selection (`0`, R) acts on — with a time range, the parts of the selected tracks' clips
 // inside it, each clip crossing an edge split there first (in `ch`: the edit then changes only the selected part, one
@@ -345,20 +365,23 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
 
 Selection Editor::selectionOfClips(std::vector<doc::ClipRef> clips) const {
   Selection s;
-  const doc::Project& p = *ctx_.doc();
+  ClipFinder find{*ctx_.doc(), {}};
   Ticks lo = std::numeric_limits<Ticks>::max(), hi = std::numeric_limits<Ticks>::min();
+  std::unordered_set<uint32_t> seen, seenTracks;  // SW.6 (SW-A-34): was a linear search per clip (O(k²))
+  seen.reserve(clips.size());
   for (const doc::ClipRef& r : clips) {
-    const doc::ClipSlot* c = findClip(p, r);
-    if (!c) continue;
-    if (std::any_of(s.clips.begin(), s.clips.end(), [&](const doc::ClipRef& x) { return x.clip == r.clip; })) continue;
+    const doc::ClipSlot* c = find(r);
+    if (!c || !seen.insert(r.clip.value).second) continue;
     s.clips.push_back(r);
     lo = std::min(lo, c->start());
     hi = std::max(hi, c->end());
-    if (std::find(s.tracks.begin(), s.tracks.end(), r.track) == s.tracks.end()) s.tracks.push_back(r.track);
+    if (seenTracks.insert(r.track.value).second) s.tracks.push_back(r.track);
   }
-  std::stable_sort(s.tracks.begin(), s.tracks.end(), [&](doc::TrackId a, doc::TrackId b) {
-    return static_cast<uint32_t>(rowOf(a)) < static_cast<uint32_t>(rowOf(b));  // rows in order, hidden tracks last
-  });
+  std::vector<std::pair<uint32_t, doc::TrackId>> order;  // rows in order, hidden tracks last (each row found once)
+  order.reserve(s.tracks.size());
+  for (const doc::TrackId t : s.tracks) order.emplace_back(static_cast<uint32_t>(rowOf(t)), t);
+  std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  for (size_t i = 0; i < order.size(); ++i) s.tracks[i] = order[i].second;
   if (!s.clips.empty()) s.time = TickRange{lo, hi};
   return s;
 }
@@ -394,9 +417,9 @@ bool Editor::spanOf(const Selection& s, double& t0, double& t1) const {
     t1 = static_cast<double>(s.time->end);
     any = true;
   }
-  const doc::Project& p = *view_.shown();
+  ClipFinder find{*view_.shown(), {}};  // SW.6: each track found once
   for (const doc::ClipRef& r : s.clips)
-    if (const doc::ClipSlot* c = findClip(p, r)) {
+    if (const doc::ClipSlot* c = find(r)) {
       t0 = std::min(t0, static_cast<double>(c->start()));
       t1 = std::max(t1, static_cast<double>(c->end()));
       any = true;
@@ -461,8 +484,9 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
   // change, so nothing needs damaging here.
   const doc::Project& p = *ctx_.doc();
   const size_t nc = sel_.clips.size(), nt = sel_.tracks.size();
-  std::erase_if(sel_.clips, [&](const doc::ClipRef& r) { return findClip(p, r) == nullptr; });
-  std::erase_if(sel_.tracks, [&](doc::TrackId t) { return doc::findTrackPtr(p, t) == nullptr; });
+  ClipFinder find{p, {}};  // SW.6 (SW-A-34): each track found once, not once per selected clip
+  std::erase_if(sel_.clips, [&](const doc::ClipRef& r) { return find(r) == nullptr; });
+  std::erase_if(sel_.tracks, [&](doc::TrackId t) { return find.track(t) == nullptr; });
   if (sel_.clips.size() != nc || sel_.tracks.size() != nt) {
     Selection s = std::move(sel_);
     sel_ = {};

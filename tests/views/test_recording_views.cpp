@@ -4,6 +4,8 @@
 // M6 review L13: a crashed run's takes offered at start (Open as Project / Show in Explorer / Discard / Later).
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <ctime>
 #include <fstream>
@@ -476,4 +478,46 @@ TEST_CASE("AU.app H1: after a Recover the dead session's autosave survives until
   f.ctx.releaseRecovery(f.ctx.heldRecovery());
   CHECK(f.ctx.heldRecovery() == 0);
   CHECK_FALSE(fs::exists(f.session));
+}
+
+// SW.6 (SW-A-29, measured): a long MIDI take while recording — the view's per-frame cost of reading the overlay (one
+// held note growing) and painting it, with 4000 recorded notes on one track.
+TEST_CASE("T6.7 arrangement (SW.6): a long recorded take's overlay per frame" * doctest::test_suite("perf")) {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  auto* view = dynamic_cast<ArrangementView*>(f.d.find("main/body/top/track-area/arrangement"));
+  REQUIRE(view != nullptr);
+  RecordingOverlay& ov = f.port.overlay;
+  ov.revision = 1;
+  ov.session = 1;
+  ov.active = true;
+  REQUIRE_FALSE(view->rows().empty());
+  const uint32_t top = view->rows()[0].id.value;  // the first row: in view
+  RecordingOverlay::Region g;
+  g.trackId = top;
+  g.start = 0;
+  g.end = 64 * kPpq;
+  ov.regions.push_back(g);
+  constexpr int kNotes = 4000;
+  for (int i = 0; i < kNotes; ++i)
+    ov.notes.push_back({top, static_cast<Ticks>(i) * kPpq / 1024, kPpq / 256, 220.0 * (1.0 + (i % 24) / 24.0), 0.8f});
+  f.d.press("F9");
+  f.d.advance(0.3);
+  REQUIRE(view->recording().notes.size() == kNotes);
+  std::vector<double> us;
+  for (int i = 0; i < 60; ++i) {
+    ov.notes.back().length += kPpq / 256;
+    ov.regions[0].end += kPpq / 64;
+    ++ov.revision;
+    const uint64_t reads = f.port.overlayReads, frames = f.d.framesDrawn();
+    const auto t0 = std::chrono::steady_clock::now();
+    f.d.advance(1.0 / 30.0);
+    us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+    CHECK(f.port.overlayReads > reads);
+    CHECK(f.d.framesDrawn() > frames);
+    CHECK(view->recording().notes.back().length == ov.notes.back().length);
+  }
+  std::sort(us.begin(), us.end());
+  MESSAGE("recording overlay, " << kNotes << " notes: frame median " << us[us.size() / 2] << " us, p90 " << us[us.size() * 9 / 10] << " us");
+  f.d.press("Space");
 }

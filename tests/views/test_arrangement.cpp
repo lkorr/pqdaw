@@ -626,6 +626,26 @@ TEST_CASE("arrangement (SW.6): a clip-content edit at 256 tracks repoints the ro
                                           << us[us.size() * 9 / 10] << " us; row rebuilds " << f.arr->stats().rowRebuilds - rebuilds);
   CHECK(f.arr->stats().rowRebuilds == rebuilds);
   CHECK(us[us.size() / 2] < 2000.0);  // (51 ms before SW.6: the Device view's ring scan, then the row rebuild)
+  // SW-A-34: the same edits with every clip selected (2048): the selection re-finds its clips per change; and Select
+  // All itself (a track already selected: the Device view shows its chain before, not because of Select All).
+  f.ctx.setSelectedTrack(f.arr->rows()[0].id);  // (Select All selects the first row's track)
+  f.d.step();
+  const auto s0 = std::chrono::steady_clock::now();
+  f.arr->selectAll();
+  const double selectMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+  REQUIRE(f.arr->selection().clips.size() == static_cast<size_t>(kTracksN) * 8);
+  f.d.step();
+  std::vector<double> sel;
+  for (int i = 0; i < 30; ++i) {
+    const Ticks len = (i % 2 == 0) ? kTicksPerWhole - kTicksPerWhole / 16 : kTicksPerWhole;
+    const auto t0 = std::chrono::steady_clock::now();
+    REQUIRE(f.ctx.store().dispatch(doc::SetClipBounds{ref, 2 * kTicksPerWhole, len, 0}).ok());
+    f.d.step();
+    sel.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+  }
+  std::sort(sel.begin(), sel.end());
+  MESSAGE("with 2048 clips selected: Select All " << selectMs << " ms; clip edit + frame median " << sel[sel.size() / 2] << " us");
+  CHECK(f.arr->selection().clips.size() == static_cast<size_t>(kTracksN) * 8);
 }
 
 TEST_CASE("arrangement (SW.6): a clip edit repoints the rows (the clip is drawn at its new size); a new track rebuilds them") {

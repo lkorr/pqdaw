@@ -1189,8 +1189,11 @@ void DeviceChainView::sync(bool force) {
 void DeviceChainView::onStore(const doc::StoreEvent& e) {
   Impl& m = *impl_;
   if (e.kind == doc::StoreEventKind::GestureCommit) return;  // already shown live
-  if (m.midiOverlay != nullptr) m.midiOverlay->markDirty();  // VP.9: a mapping changed (its pill)
   const doc::ChangeSet& c = e.changes;
+  // SW.6: clips and notes only (a roll drag frame, a clip trim): no device, wire, mapping or name changed — nothing
+  // this view shows (it re-derived the shown chain, racks, ports and rings: ~1 ms per edit at 256 tracks).
+  if (e.kind != doc::StoreEventKind::Reset && c.flags == doc::kChangeSequence && wantedTrack() == track_) return;
+  if (m.midiOverlay != nullptr) m.midiOverlay->markDirty();  // VP.9: a mapping changed (its pill)
   const bool deviceParamsOnly =
       e.kind != doc::StoreEventKind::Reset && c.paramOnly() && !c.params.empty() &&
       std::all_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::DeviceParam; });
