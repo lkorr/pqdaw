@@ -3764,7 +3764,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   not draw (likely an OpenGL context in a child of a layered window); a later task could try a non-layered host per
   plugin placed on screen under the main window.
 
-## Q?-VP.11-a · 2026-11-29 · VP.11 · MTS-ESP: what the tables follow, where the source is chosen, how channels are given
+## Q340 · 2026-11-29 · VP.11 · MTS-ESP: what the tables follow, where the source is chosen, how channels are given
 - Context: the plan's defaults (Q?-VP-h: the project default tuning + per-track multi-channel tables; Q?-VP-i: LibMTS
   from a below-normal thread fed per block) leave open what "the table follows the tuning signal" covers, where the
   project setting lives in the UI, how the 15 channel tables are handed out, and how a device says what applies.
