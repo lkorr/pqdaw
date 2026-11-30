@@ -1051,5 +1051,5 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **SW.4 Input, text fields and undo (SW-A-02 … -27)** (plan SW.4) *(merged deab6b4c; all 11)*
 - [x] **SW.5 Patch view and lane tabs (SW-A-04 … -31)** (plan SW.5) *(merged 2022c2ea; rename 54 → 10 ms at 64 tracks; S-drag 8.26 ms, ~1% under budget; band-by-band relayout still open)*
 - [x] **SW.6 UI CPU and small UI bugs (SW-A-01 … -36)** (plan SW.6) *(merged 34315623; -17 not reproducible; -20 open (S-drag 9.2 ms > 8.33, needs band-by-band relayout); -29 measured only)*
-- [ ] **SW.7 UX consistency: wheel, snap bypass, roll zoom, double-click (SW-A-11 … -14)** (plan SW.7)
+- [x] **SW.7 UX consistency: wheel, snap bypass, roll zoom, double-click (SW-A-11 … -14)** (plan SW.7) *(merged ca53358b; Shift = snap bypass; Q?-SW.7-a)*
 - [x] **SW.8 Startup crash / hang before the first frame (SW-A-35; 3 of 15 launches)** (plan SW.8) *(merged 720bd79e; SDL + worker both entered the Vulkan loader, RTSS layer crashed; 0/120 after)*

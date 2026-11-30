@@ -1873,3 +1873,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 69/71, pq_tests_app and the JI lowering timing check passed on re-run; ship link OK. Two FD.12 document tests updated to the new rule (shape / seed move no IR). Lowering hashes moved on purpose (wire default 0, ranged default = range low, spread fraction params).
 - Perf / CPU-efficiency check (ship): knob move + structural edit elsewhere 2 → 1 unit compiles; spread shape / seed 1 → 0; JIT work per edit Reverb Hall→Plate@16 281 → 138 ms, Reverb N 8→16 300 → 153, Matrix 2→4@16 181 → 95, default instrument 94 → 43.
 - Notes: a spread costs N param loads per block.
+
+## 2026-11-30 · SW.7 · task/SW.7-ux-consistency (merged ca53358b)
+- Did: one wheel rule on every time ruler (wheel / Ctrl+wheel zoom about the pointer, Shift / sideways wheel scrolls); Shift is the one snap bypass (clips, notes, breakpoints, warp markers, loop brace, locators, flags, ruler clicks; sample display follows the grid); piano-roll row zoom ×1.15 per notch, touchpad fractions accumulate, no drift; double-click resets value controls (typing → Ctrl+click / Enter / digit). Double-click add / remove on points kept (Live-like); slices / warp markers also click + Delete.
+- Verified: pq_tests_views default tier (1151 cases) and pq_tests_ui pass after rebase; real-dispatch tests per change; tests updated to the new gestures.
+- Perf / CPU-efficiency check: per-event paths, no allocation; one pow per row-zoom wheel event.
+- Notes: Q?-SW.7-a (number boxes reset vs type on double-click; VCA ticks / range ends).
