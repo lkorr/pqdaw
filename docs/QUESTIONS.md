@@ -3835,7 +3835,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: (a) for every node editor (GDI JUCE editors are vblank-driven too; off-screen nodes still cost nothing).
   Reversible: one function (`restOf`, editor_host.cpp).
 
-## Q?-VP.13a-a · 2026-11-30 · VP.13a · Plugin values, MTS-ESP in offline renders, moved-plugin fades
+## Q345 · 2026-11-30 · VP.13a · Plugin values, MTS-ESP in offline renders, moved-plugin fades
 - Context: the VP.12 review fixes M4 (values changed inside a plugin), M13 (offline renders with MtsEsp plugins) and
   L7 (a plugin device moved to another track is called by two units in the fade) each had more than one fix.
 - Choices (each reversible):

@@ -1038,5 +1038,5 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **VP.10b MPE pressure / timbre: voice.pressure / voice.timbre, curve lists, poly aftertouch, Capture MIDI curves** (plan VP.10; after VP.10a) *(merged; Q331; not drawn in the roll, not in MIDI export)*
 - [x] **VP.11 MTS-ESP master + MTS-ESP pitch out** (plan VP.11; after VP.5) *(merged 5e5cd342; Q340; SDK 0BSD; real LibMTS untried)*
 - [x] **VP.12 Review + live check with a real VST3 and CLAP synth** (plan VP.12) *(docs/reviews/VP.md; 3 High / 13 Medium / 24 Low; -Full 94/94 at dcbd1858)*
-- [ ] **VP.13a Review fixes, plugin host + MTS-ESP: fix list 1, 4, 5, 6, 7, 10, 11** (docs/reviews/VP.md; w2)
+- [x] **VP.13a Review fixes, plugin host + MTS-ESP: fix list 1, 4, 5, 6, 7, 10, 11** (docs/reviews/VP.md; w2) *(merged b2bbd5a3; Q345; Freeze / Bounce MTS warning not done)*
 - [ ] **VP.13b Review fixes, notes / MIDI / UI / docs: fix list 2, 3, 8, 9, 12, 13, 14** (docs/reviews/VP.md; w1 after VP.6c)
