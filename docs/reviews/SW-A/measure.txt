@@ -1,0 +1,19 @@
+# SW.A interaction measurements (a88315a5; machine shared with another agent's build: treat as +-15 %)
+# Temporary test cases (not committed) + pq_tests_views -ts=perf -s. "check" = /O2 + asserts, "release" = asserts off.
+
+Mixer volume event (SetTrackVolume dispatch + one TestDriver frame), audio fixture, 200 events, median / p90:
+  check:   clip view hidden 14.7 / 21.6 us, shown 20.0 / 28.9 us, hidden 18.4 / 27.5 us, shown 19.7 / 27.1 us
+  release: clip view hidden 15.2 / 20.0 us, shown 20.6 / 26.0 us, hidden 18.9 / 26.3 us, shown 19.9 / 25.6 us
+
+64-track patch view (buildWideProject 64, view shown, zoomed to Track 9), RenameTrack (meta-only) + one frame, 8 edits, median:
+  check:   wall 104.2 ms, view rebuild 51.9 ms, of which lowering 26.6 ms
+  release: wall 107.9 ms, view rebuild 52.2 ms, of which lowering 26.6 ms
+
+Perf suite (release; check in brackets):
+  64 tracks S-drag step       median 9.38 ms, max 10.96 (9.19 / 11.04); re-layout 7.19 ms; budget 8.33 ms (120 Hz)
+  64 tracks structural edit   model + scene 25.4 ms + lowering 26.5 ms (25.4 + 26.7)
+  64 tracks fitted full frame 4.03 ms (4.03); test budget 2 ms
+  16 wavetable faces          live layer 1.59 ms (1.73); test budget 1.5 ms
+  32-band EQ first paint      190.8 ms (83.7)  -- load-sensitive, varies 2x between runs
+  Reverb click to settled     N 8->16 19.9 ms, Hall->Plate 16.2 ms (20.4, 17.5)
+  Collect 1 GiB               max frame 2.55 ms (106 ms on check under load: a one-off stall, not reproduced)
