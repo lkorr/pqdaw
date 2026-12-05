@@ -696,12 +696,12 @@ std::vector<Case> cases() {
   auto withWire = [withChain](Fixture& f) {
     withChain(f);
     wire = f.store.ids().wire();
-    REQUIRE(f.store.dispatch(AddWire{Wire{wire, chain.inst, "lfo", chain.fx, "gain", 0.25, WireReducer::Sum, {}, WireLaw::Travel}}).ok());
+    REQUIRE(f.store.dispatch(AddWire{Wire{wire, chain.inst, "lfo", chain.fx, "gain", 0.25, WireReducer::Sum, {}, WireLaw::Depth, true}}).ok());
   };
   c.push_back({"AddWire", [withChain](Fixture& f) -> Command {
                  withChain(f);
                  wire = f.store.ids().wire();
-                 return AddWire{Wire{wire, chain.inst, "lfo", chain.fx, "gain", -0.5, WireReducer::Last, {}, WireLaw::Travel}};
+                 return AddWire{Wire{wire, chain.inst, "lfo", chain.fx, "gain", -0.5, WireReducer::Last, {}, WireLaw::Depth, true}};
                }, S, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.wires == std::vector<WireId>{wire});
                  REQUIRE(findWire(f.doc(), wire));
@@ -720,6 +720,20 @@ std::vector<Case> cases() {
                }, P, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.params == std::vector<ParamRef>{ParamRef::wireAmount(wire)});
                  CHECK(findWire(f.doc(), wire)->amount == -1.0);
+               }});
+  c.push_back({"SetWirePolarity", [withWire](Fixture& f) -> Command {  // MD.1: a runtime param (no compile)
+                 withWire(f);
+                 return SetWirePolarity{wire, false};
+               }, P, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.params == std::vector<ParamRef>{ParamRef::wireAmount(wire)});
+                 CHECK_FALSE(findWire(f.doc(), wire)->bipolar);
+               }});
+  c.push_back({"SetWireLaw", [withWire](Fixture& f) -> Command {  // MD.1: Raw (structural)
+                 withWire(f);
+                 return SetWireLaw{wire, WireLaw::Raw, 1.0, false};
+               }, S, [](Fixture& f, const ChangeSet&) {
+                 CHECK(findWire(f.doc(), wire)->law == WireLaw::Raw);
+                 CHECK(findWire(f.doc(), wire)->amount == 1.0);
                }});
   c.push_back({"SetWireReducer", [withWire](Fixture& f) -> Command {
                  withWire(f);

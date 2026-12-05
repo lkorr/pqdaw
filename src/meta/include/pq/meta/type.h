@@ -102,6 +102,9 @@ struct InputSpec {
 struct OutputSpec {
   std::string_view name;
   uint16_t width = graph::kWidthMono;
+  // MD.1 (pq/document/wire_depth.h): the output's natural range, what a Depth cable from it normalises by (an
+  // envelope 0 … 1, a gate 0 … 1, a wave or audio −1 … 1). A range below 0 is bipolar.
+  double lo = -1.0, hi = 1.0;
 };
 
 // An off-thread resource an expansion reads through a slot id (a frame table, a voice tap; TMM.2 builds them). The

@@ -185,7 +185,7 @@ struct Builder {
     w.port = std::string(port);
     w.to = to;
     w.param = std::string(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     set.wires.push_back(std::move(w));
   }
 };
@@ -661,7 +661,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     for (DevicePtr& d : set.devices) out.devices.push_back(std::move(d));
     for (Wire& w : set.wires) out.wires.push_back(std::move(w));
   };
-  auto wire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add) {
+  auto wire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw) {
     Wire w;
     w.id = ids.wire();
     w.from = from;
@@ -694,8 +694,8 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
   wire(r.wavetable.group, kMainPort, r.envelope.group, kMainPort);
   wire(r.envelope.group, kMainPort, r.group, kGroupOutPort);
   // The LFOs: a free PA (the rate on its Frequency; it restarts with each note) → a Wavetable (the shape; ×2
-  // oversampling, the least there is, is plenty at LFO rates) → × Depth → a Units wire (adds after the target's curve:
-  // position, cents).
+  // oversampling, the least there is, is plenty at LFO rates) → × Depth → a Raw wire (adds in the target's linear
+  // curve's units: position, cents).
   constexpr double kRate[2] = {0.5, 5.0};         // Hz
   constexpr double kDepthMax[2] = {1.0, 1200.0};  // position, cents
   constexpr double kDepth[2] = {0.25, 0.0};       // a quarter of the table; vibrato off
@@ -724,8 +724,8 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     wire(r.lfo[i].group, kMainPort, r.lfoShape[i].group, kMainPort);
     wire(r.lfoShape[i].group, kMainPort, r.mul[i], "a");
     wire(r.depth[i], kValueOutput, r.mul[i], "b");
-    if (i == 0) wire(r.mul[i], "out", r.wavetable.engine, "position", WireLaw::Units);
-    else wire(r.mul[i], "out", r.osc.pitch, kValueParam, WireLaw::Units);
+    if (i == 0) wire(r.mul[i], "out", r.wavetable.engine, "position");  // (Raw: adds in the linear curve's units)
+    else wire(r.mul[i], "out", r.osc.pitch, kValueParam);
   }
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   // The panel: the tabs, the Pitch knob (always shown), each tab's child panels embedded.
@@ -2457,8 +2457,8 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     for (DevicePtr& d : set.devices) out.devices.push_back(std::move(d));
     for (Wire& w : set.wires) out.wires.push_back(std::move(w));
   };
-  auto wire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add,
-                  double amount = 1.0) {
+  auto wire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw,
+                  double amount = 1.0, bool bipolar = false) {
     Wire w;
     w.id = ids.wire();
     w.from = from;
@@ -2467,6 +2467,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     w.param = std::string(param);
     w.law = law;
     w.amount = amount;
+    w.bipolar = bipolar;
     out.wires.push_back(std::move(w));
   };
   // The filter: an EQ band, Low Pass at 20 kHz, switched off (passes the sample by, costs nothing) until wanted.
@@ -2495,7 +2496,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     std::erase_if(env.wires, [&](const Wire& w) { return w.to == r.envelope.engine && w.from == r.envelope.group; });
     take(std::move(env));
   }
-  // The LFO on the filter's Frequency (a Travel wire, a quarter of the knob's travel), switched off until wanted.
+  // The LFO on the filter's Frequency (a bipolar Depth wire, a quarter of the knob's travel), switched off until wanted.
   std::string lfoPort;
   {
     StockModuleOptions l;
@@ -2503,7 +2504,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     l.active = false;
     BlockSet set = lfoBlocks(ids, l);
     r.lfo = set.devices.front()->id;
-    for (const Wire& w : set.wires)  // its jack's signal (what feeds its Out): a Travel wire leaves from there
+    for (const Wire& w : set.wires)  // its jack's signal (what feeds its Out): the Depth wire leaves from there
       if (w.to == r.lfo && w.param == kGroupOutPort) {
         r.lfoOut = w.from;
         lfoPort = w.port;
@@ -2517,7 +2518,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   wire(r.envelope.group, kMainPort, r.amp, "b");
   wire(r.amp, "out", r.group, kGroupOutPort);
   wire(r.engine, "gateOut", r.envelope.engine, "gate");  // (a gate input reads its wires' sum > 0: the compare)
-  wire(r.lfoOut, lfoPort, r.filterFrequency, kValueParam, WireLaw::Travel, 0.25);
+  wire(r.lfoOut, lfoPort, r.filterFrequency, kValueParam, WireLaw::Depth, 0.25, true);
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   // The panel (SM.10 / SM.11 / SM.17, docs/plans/SM.md "Face"): the CLOSED FACE — an oval plate (152 × 84) holding the
   // sample's waveform and the voices' playheads (the engine face's `samplewave` section), three mini knobs with their

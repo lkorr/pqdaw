@@ -375,64 +375,6 @@ TEST_CASE("control curves: an Add wire adds in position on a curved control, in 
   }
 }
 
-TEST_CASE("control curves: 15 -> 16 keeps TX.patching's added wires as Units (same graph), chain links stay added") {
-  Doc d;
-  d.lfoInto("attack");  // curved: the laws differ
-  d.lfoInto("decay");   // curved
-  d.lfoInto("amount");  // linear: the same
-  d.run(ops::connectTravelWire(d.doc(), d.store.ids(), d.osc, "out", d.env, "sustain", 0.4));
-  const DeviceId series[1] = {d.env};
-  d.run(ops::groupInCircuit(d.store.current(), d.store.ids(), library(), series));
-  size_t chainLinks = 0;
-  for (const Wire& w : wiresOf(d.doc())) chainLinks += w.chain ? 1u : 0u;
-  REQUIRE(chainLinks >= 2);  // (the new group's In → the engine → Out, and the instrument group's inside)
-  Result<std::string> text = serializeProject(d.doc());
-  REQUIRE(text.ok());
-  nlohmann::json j = nlohmann::json::parse(*text);
-  j["schemaVersion"] = 15;
-  LoadOptions lo;
-  lo.devices = &library();
-  Result<LoadedProject> old = parseProject(j.dump(2), lo);
-  REQUIRE_MESSAGE(old.ok(), (old.ok() ? std::string() : old.error().message));
-  CHECK(old->fileSchemaVersion == 15);
-  size_t units = 0, links = 0, travel = 0;
-  for (const Wire& w : wiresOf(*old->project)) {
-    if (w.mainLink()) continue;  // TX.all-free: the main path's links (this text is schema 20 relabelled 15)
-    if (w.chain) {
-      CHECK(w.law == WireLaw::Add);
-      ++links;
-    } else if (w.to == d.env && w.param == "sustain") {
-      CHECK(w.law == WireLaw::Travel);
-      ++travel;
-    } else if (w.from == d.osc) {
-      CHECK(w.law == WireLaw::Units);
-      ++units;
-    }
-  }
-  CHECK(units == 3);
-  CHECK(travel == 1);
-  CHECK(links == chainLinks);
-  Result<std::string> again = serializeProject(*old->project);
-  REQUIRE(again.ok());
-  CHECK(again->find("\"law\": \"units\"") != std::string::npos);
-  Result<LoadedProject> back = parseProject(*again);
-  REQUIRE(back.ok());
-  CHECK(*back->project == *old->project);
-  // Into a curved control a Units wire and an Add wire differ by where the conversion sits: in position vs in seconds
-  // after the curve.
-  Doc c, e;
-  c.lfoInto("attack");
-  Wire x = *findWire(e.doc(), e.lfoInto("attack"));
-  REQUIRE(e.store.dispatch(RemoveWire{x.id}).ok());
-  x.law = WireLaw::Units;
-  REQUIRE(e.store.dispatch(AddWire{x}).ok());
-  const LoweredProject lc = lowerDoc(c.doc()), le = lowerDoc(e.doc());
-  bool differ = false;
-  for (size_t i = 0; i < lc.patches.size(); ++i) differ = differ || lc.patches[i]->hash != le.patches[i]->hash;
-  CHECK(differ);
-  CHECK(tapOf(le, e.env, "attack")->domain == Domain::Dsp);
-}
-
 TEST_CASE("control curves: 19 -> 20 turns values and named curves into knob positions and curve objects (library)") {
   Doc d;
   d.run(ops::setDeviceParamValue(d.doc(), library(), d.env, "attack", 0.1));

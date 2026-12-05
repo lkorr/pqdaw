@@ -121,6 +121,7 @@ inline constexpr uint32_t kPanelFolds = 1u << 26;     // SM.9: a group panel's f
 inline constexpr uint32_t kNotePreview = 1u << 27;    // AP.7: a roll preview arrived, or the preview switch flipped
 inline constexpr uint32_t kPrefs = 1u << 28;          // OP.2: the view preferences changed (ViewContext::setViewPrefs)
 inline constexpr uint32_t kLaneTab = 1u << 29;        // FD.10: the selected lane tab changed (ViewContext::setLaneTab)
+inline constexpr uint32_t kModFocus = 1u << 31;      // MD.1: the cables whose depth arcs the knobs show changed
 inline constexpr uint32_t kMidiMap = 1u << 30;       // VP.9: MIDI Map mode on / off, its picked control, a learn
 }  // namespace view_change
 
@@ -780,6 +781,13 @@ public:
   // The track the arrangement has selected (its first selected track; invalid: none). The control bar shows its tuning.
   doc::TrackId selectedTrack() const noexcept { return selectedTrack_; }
   void setSelectedTrack(doc::TrackId t);
+  // MD.1 (docs/plans/MD.md; pq/views/depth_arcs.h): the MODULATION FOCUS — the cables whose depth arcs every knob they
+  // reach shows (the circuit, opened panels, the Device view): the selected cable(s), or every cable out of a selected
+  // block. Sorted, unique. Set by the view whose selection changed; notifies kModFocus (and bumps the serial the knobs'
+  // repaint keys read).
+  const std::vector<doc::WireId>& modulationFocus() const noexcept { return modFocus_; }
+  uint64_t modulationFocusSerial() const noexcept { return modFocusSerial_; }
+  void setModulationFocus(std::vector<doc::WireId> wires);
 
   // --- automation override (T3.15, SPEC §9.6) ---
   // A parameter with an automation lane that is changed by hand (a mixer drag, a type-in, the activator) is
@@ -1062,6 +1070,8 @@ private:
   bool detailVisible_ = false;  // T3.x-fix-look: collapsed until a clip is shown in it (Live)
   bool detailAuto_ = true;       // no explicit show / hide yet: the first detail clip opens the detail view
   doc::TrackId selectedTrack_{};
+  std::vector<doc::WireId> modFocus_;  // MD.1
+  uint64_t modFocusSerial_ = 0;
   doc::TrackId autoArm_{};  // KB.1: autoArmTrack
   void syncAutoArm();
   // KB.1: keyboardLayout's cache (the definition its tuning was built from, its degrees per equave).

@@ -212,7 +212,7 @@ TEST_CASE("wires: an LFO on track 1 wired into a gain on track 3 is audible afte
   // Wire it (between two notes): one undo step, a compile (both tracks change: an output on 1, an input on 3; the wire
   // merges their units, which start afresh: QUESTIONS Q135).
   const app::LinkStats s0 = link->stats();
-  auto e = ops::connectTravelWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
+  auto e = ops::connectDepthWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
   REQUIRE(e.ok());
   const size_t h = f.store.history().cursor();
   REQUIRE(f.store.dispatch(e->command).ok());
@@ -317,9 +317,9 @@ TEST_CASE("wires: a cross-track wire renders exactly like the same wire on one t
     const DeviceId pitch = test_blocks::member(*store.current(), inst, kPaPitch);
     REQUIRE(pitch.valid());
     Batch w{"wires", {}};
-    w.commands.push_back(AddWire{Wire{ids.wire(), lfoA, "y", u.at("Gain"), std::string(kValueParam), 0.4, WireReducer::Sum, {}, WireLaw::Travel}});
-    w.commands.push_back(AddWire{Wire{ids.wire(), lfoB, "y", u.at("Balance"), std::string(kValueParam), -0.3, WireReducer::Sum, {}, WireLaw::Travel}});
-    w.commands.push_back(AddWire{Wire{ids.wire(), lfoB, "y", pitch, std::string(kValueParam), 0.25, WireReducer::Sum, {}, WireLaw::Travel}});
+    w.commands.push_back(AddWire{Wire{ids.wire(), lfoA, "y", u.at("Gain"), std::string(kValueParam), 0.4, WireReducer::Sum, {}, WireLaw::Depth, true}});
+    w.commands.push_back(AddWire{Wire{ids.wire(), lfoB, "y", u.at("Balance"), std::string(kValueParam), -0.3, WireReducer::Sum, {}, WireLaw::Depth, true}});
+    w.commands.push_back(AddWire{Wire{ids.wire(), lfoB, "y", pitch, std::string(kValueParam), 0.25, WireReducer::Sum, {}, WireLaw::Depth, true}});
     REQUIRE(store.dispatch(w).ok());
     LoweredProject low = lowered(*store.current());
     REQUIRE(drawn(low.wires, *store.current()).size() == 3);
@@ -368,17 +368,17 @@ TEST_CASE("wires: a wire that closes a delay-free loop gets a 1-sample delay; an
   const std::string v(kValueParam);
   Batch w{"wires", {}};
   // the Saturator's output depends on the Utility's: Saturator → Utility.Gain closes a loop (delayed).
-  w.commands.push_back(AddWire{Wire{wLoop, sat, "y", u.at("Gain"), v, 0.2, WireReducer::Sum, {}, WireLaw::Travel}});
+  w.commands.push_back(AddWire{Wire{wLoop, sat, "y", u.at("Gain"), v, 0.2, WireReducer::Sum, {}, WireLaw::Depth, true}});
   // the LFO's output reads its rate through the phasor's frequency, which the scheduler cannot split a loop at
   // (PATCH_LANGUAGE §3, Q43): a loop, delayed like any other.
-  w.commands.push_back(AddWire{Wire{wSelf, lfo, "y", l.at("Rate"), v, 0.1, WireReducer::Sum, {}, WireLaw::Travel}});
+  w.commands.push_back(AddWire{Wire{wSelf, lfo, "y", l.at("Rate"), v, 0.1, WireReducer::Sum, {}, WireLaw::Depth, true}});
   // the LFO into the first effect: its output does not depend on the audio: not a loop.
-  w.commands.push_back(AddWire{Wire{wBack, lfo, "y", u.at("Width"), v, 0.5, WireReducer::Sum, {}, WireLaw::Travel}});
+  w.commands.push_back(AddWire{Wire{wBack, lfo, "y", u.at("Width"), v, 0.5, WireReducer::Sum, {}, WireLaw::Depth, true}});
   // across tracks: the Saturator's output into the group LFO's depth (Keys plays into the group: no loop yet); then the
   // group LFO into the Saturator's drive closes Keys' Saturator → group LFO → Saturator (delayed; one instrument in the
   // track cycle, so the partition merges Keys and the group into one unit).
-  w.commands.push_back(AddWire{Wire{wFeed, sat, "y", gl.at("Depth"), v, 0.5, WireReducer::Sum, {}, WireLaw::Travel}});
-  w.commands.push_back(AddWire{Wire{wGroup, glfo, "y", s.at("Drive"), v, 0.3, WireReducer::Sum, {}, WireLaw::Travel}});
+  w.commands.push_back(AddWire{Wire{wFeed, sat, "y", gl.at("Depth"), v, 0.5, WireReducer::Sum, {}, WireLaw::Depth, true}});
+  w.commands.push_back(AddWire{Wire{wGroup, glfo, "y", s.at("Drive"), v, 0.3, WireReducer::Sum, {}, WireLaw::Depth, true}});
   REQUIRE(store.dispatch(w).ok());
   const std::vector<WireState> st = drawn(wireStates(*store.current(), library()), *store.current());
   REQUIRE(st.size() == 5);
@@ -399,8 +399,8 @@ TEST_CASE("wires: a wire that closes a delay-free loop gets a 1-sample delay; an
   const WireId wa = ids.wire(), wb = ids.wire();
   const DeviceId pitch = test_blocks::member(*store.current(), inst, kPaPitch);
   const DeviceId pitch2 = test_blocks::member(*store.current(), inst2, kPaPitch);
-  REQUIRE(store.dispatch(Batch{"cross", {AddWire{Wire{wa, lfo, "y", pitch2, v, 0.2, WireReducer::Sum, {}, WireLaw::Travel}},
-                                         AddWire{Wire{wb, lfo2, "y", pitch, v, 0.2, WireReducer::Sum, {}, WireLaw::Travel}}}})
+  REQUIRE(store.dispatch(Batch{"cross", {AddWire{Wire{wa, lfo, "y", pitch2, v, 0.2, WireReducer::Sum, {}, WireLaw::Depth, true}},
+                                         AddWire{Wire{wb, lfo2, "y", pitch, v, 0.2, WireReducer::Sum, {}, WireLaw::Depth, true}}}})
               .ok());
   const std::vector<WireState> st2 = drawn(wireStates(*store.current(), library()), *store.current());
   REQUIRE(st2.size() == 7);
@@ -434,7 +434,7 @@ TEST_CASE("wires: a voice source into a global target is reduced by the wire's r
     const DeviceId util = test_blocks::appendAfter(store, t, "module:utility");
     const DeviceId balance = test_blocks::member(*store.current(), util, "Balance");
     const WireId wid = ids.wire();
-    REQUIRE(store.dispatch(AddWire{Wire{wid, vel, "out", balance, std::string(kValueParam), 0.8, reducer, {}, WireLaw::Travel}}).ok());
+    REQUIRE(store.dispatch(AddWire{Wire{wid, vel, "out", balance, std::string(kValueParam), 0.8, reducer, {}, WireLaw::Depth, true}}).ok());
     const LoweredProject low = lowered(*store.current());
     const WireState* ws = nullptr;
     for (const WireState& s : low.wires)
@@ -470,10 +470,10 @@ TEST_CASE("wires: deleting a block deletes its wires, in one undo step") {
   const Module u = module_batch::push(b, ids, t, Kind::Utility, util);
   REQUIRE(store.dispatch(b).ok());
   const std::string v(kValueParam);
-  auto e = ops::connectTravelWire(*store.current(), ids, lfo, "y", u.at("Balance"), v, 1.0);
+  auto e = ops::connectDepthWire(*store.current(), ids, lfo, "y", u.at("Balance"), v, 1.0);
   REQUIRE(e.ok());
   REQUIRE(store.dispatch(e->command).ok());
-  CHECK_FALSE(ops::connectTravelWire(*store.current(), ids, lfo, "y", u.at("Balance"), v).ok());  // already wired
+  CHECK_FALSE(ops::connectDepthWire(*store.current(), ids, lfo, "y", u.at("Balance"), v).ok());  // already wired
   REQUIRE(store.dispatch(ops::deleteDevices(*store.current(), std::vector<DeviceId>{lfo})->command).ok());
   CHECK(drawnWires(*store.current()).empty());
   REQUIRE(store.undo());
@@ -489,7 +489,7 @@ TEST_CASE("wires (bug-mod-ghost): while playing, the tap reports the modulated p
   auto link = makeLink(f.store.current());
   [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
   Driver d{*link};
-  auto e = ops::connectTravelWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
+  auto e = ops::connectDepthWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
   REQUIRE(e.ok());
   REQUIRE(f.store.dispatch(e->command).ok());
   link->flush();
@@ -553,7 +553,7 @@ TEST_CASE("wires: a cross-track modulation keeps the target unit awake while it 
   REQUIRE(store.dispatch(playback_fixture::inUnits(store, b)).ok());
   playback_fixture::wireSeries(store);  // TX.all-free: wired in series
   // Src's Utility output (its left channel) into Dst's Utility Balance.
-  REQUIRE(store.dispatch(AddWire{Wire{ids.wire(), utilA, "y", ub.at("Balance"), std::string(kValueParam), 0.5, WireReducer::Sum, {}, WireLaw::Travel}}).ok());
+  REQUIRE(store.dispatch(AddWire{Wire{ids.wire(), utilA, "y", ub.at("Balance"), std::string(kValueParam), 0.5, WireReducer::Sum, {}, WireLaw::Depth, true}}).ok());
   auto link = makeLink(store.current());
   REQUIRE(link->lastError().empty());
   REQUIRE(drawn(link->wireStates(), *store.current()).size() == 1);
@@ -600,12 +600,12 @@ TEST_CASE("wires (TMM.10-fix2): the note source's outputs wired per voice and th
     REQUIRE(store.dispatch(playback_fixture::inUnits(store, b)).ok());
     playback_fixture::wireSeries(store);  // TX.all-free: wired in series
     if (velocityWire) {
-      auto e = ops::connectTravelNoteWire(*store.current(), ids, t, "velocity", test_blocks::member(*store.current(), inst, kPaPitch),
+      auto e = ops::connectDepthNoteWire(*store.current(), ids, t, "velocity", test_blocks::member(*store.current(), inst, kPaPitch),
                                           std::string(kValueParam), 0.6);
       REQUIRE(e.ok());
       REQUIRE(store.dispatch(e->command).ok());
     }
-    auto e = ops::connectTravelNoteWire(*store.current(), ids, t, "velocity", u.at("Balance"), std::string(kValueParam), 0.8);
+    auto e = ops::connectDepthNoteWire(*store.current(), ids, t, "velocity", u.at("Balance"), std::string(kValueParam), 0.8);
     REQUIRE(e.ok());
     REQUIRE(store.dispatch(e->command).ok());
     REQUIRE(store.dispatch(ops::setWireReducer(*store.current(), e->wires.at(0), reducer)->command).ok());
@@ -640,7 +640,7 @@ TEST_CASE("wires (SW.3): an amount moved, then a structural edit on another trac
   Driver d{*link};
   link->play(0);
   d.run(20);
-  auto e = ops::connectTravelWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
+  auto e = ops::connectDepthWire(*f.store.current(), f.store.ids(), f.lfo, "y", f.gain, std::string(kValueParam), 0.6);
   REQUIRE(e.ok());
   REQUIRE(f.store.dispatch(e->command).ok());
   link->flush();

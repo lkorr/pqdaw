@@ -427,7 +427,7 @@ TEST_CASE("meta devices (views): a preset loads with its slot's kind (state kept
     REQUIRE(u.ctx.store().dispatch(e->command).ok());
     return e->devices.at(0);
   }();
-  auto w = doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), lfo, "y", u.ids.wt, "position");
+  auto w = doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), lfo, "y", u.ids.wt, "position");
   REQUIRE_MESSAGE(w.ok(), (w.ok() ? "" : w.error().message));
   REQUIRE(u.ctx.store().dispatch(w->command).ok());
   const doc::ChainSignal before = stageIn(u, u.ids.lead, u.ids.wt);

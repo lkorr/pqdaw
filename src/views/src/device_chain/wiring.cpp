@@ -1,4 +1,5 @@
 // Cross-device wiring in the views (T4.7): pq/views/device_chain/wiring.h.
+#include "pq/views/depth_arcs.h"
 #include "pq/views/device_chain/wiring.h"
 
 #include <algorithm>
@@ -225,14 +226,14 @@ public:
     const ui::Rgba col = typeError_ ? th->code.error : off ? th->text.disabled : roleColour(th, rate_);  // WI.2: cut: red
     const float alpha = layer_.mode() == CableMode::Fade ? 0.4f : 1.0f;
     ctx.dl.addCircleFilled(c, rad, ui::withAlpha(ui::lerp(th->surface.raised, col, 0.25f), static_cast<uint32_t>(240 * alpha)));
-    if (w->travels()) {
-      // The amount as an arc from the top (clockwise positive), like a small bipolar knob.
+    if (w->depth()) {
+      // MD.1: the depth as an arc from the top (clockwise positive), like a small bipolar knob.
       const float a0 = -1.5707963f, a1 = a0 + 3.14159265f * static_cast<float>(w->amount);
       if (std::fabs(a1 - a0) > 1e-3f)
         ctx.dl.addArcStroke(c, rad - ctx.scale.exact(1.5f), std::min(a0, a1), std::max(a0, a1),
                             ui::withAlpha(col, static_cast<uint32_t>(255 * alpha)), ctx.scale.exact(2.5f));
     } else {
-      // TX.patching: a wire that adds in its target's units has no amount: a plus (it adds), no arc.
+      // A Raw wire (it adds in its target's units) has no depth: a plus (it adds), no arc.
       const float k = rad * 0.5f, t = ctx.scale.exact(1.5f);
       const ui::Rgba pc = ui::withAlpha(col, static_cast<uint32_t>(255 * alpha));
       ctx.dl.addRectFilled(ui::Rect{c.x - k, c.y - 0.5f * t, c.x + k, c.y + 0.5f * t}, pc);
@@ -242,10 +243,10 @@ public:
     ctx.dl.addCircleStroke(c, rad, ui::withAlpha(selected_ || focused() || hovered() ? th->accent.focus : col, static_cast<uint32_t>(220 * alpha)),
                            ctx.scale.exact(selected_ || hovered() ? 1.6f : 1.0f));
   }
-  // T4.16c: drag up / down sets the amount (TX.patching: a Travel wire's; an added wire has none).
+  // T4.16c: drag up / down sets the depth (MD.1: a Depth wire's; a Raw wire has none).
   ui::Cursor cursorAt(ui::Vec2) const override {
     if (!wire_.valid()) return ui::Cursor::Arrow;  // TX.free-rack: a chain link only reads
-    return travels() ? ui::Cursor::ResizeNS : ui::Cursor::Pointer;
+    return hasDepth() ? ui::Cursor::ResizeNS : ui::Cursor::Pointer;
   }
   void onHoverChanged(bool h) override {
     markDirty();
@@ -269,7 +270,7 @@ public:
           return true;
         }
         if (e.button != ui::PointerButton::Left) return false;
-        if (!travels()) return true;  // TX.patching: selected; nothing to drag
+        if (!hasDepth()) return true;  // a Raw wire: selected; nothing to drag
         if (e.clickCount == 2) {
           setAmount(doc::kDefaultWireAmount, true);
           return true;
@@ -289,7 +290,7 @@ public:
         if (!moved_) {
           moved_ = true;
           if (!ctx_.store().inGesture()) {
-            (void)ctx_.store().beginGesture("Wire Amount");
+            (void)ctx_.store().beginGesture("Modulation Depth");
             ownGesture_ = true;
           }
         }
@@ -335,7 +336,8 @@ public:
       const CableLayer::Cable* c = layer_.cableOf(key_);
       tip_ = src + " " + w->port + " \xE2\x86\x92 " + deviceName(ctx_, p, w->to) + " " + paramLabel(ctx_, p, w->to, w->param) + "  " +
              (c != nullptr && c->input ? std::string("(into the input: a signal path)")
-                                       : (w->travels() ? std::string(amount) : std::string("(adds)")));
+                                       : (w->depth() ? std::string(amount) + (w->bipolar ? " bipolar" : " unipolar")
+                                                     : std::string("(raw: adds)")));
       switch (status_) {
         case doc::WireStatus::Delayed: tip_ += "  (closes a loop: delayed by 1 sample)"; break;
         case doc::WireStatus::Inactive: tip_ += "  (an end is switched off)"; break;
@@ -355,19 +357,19 @@ public:
     if (!wire_.valid())
       return {"Signal Path", "The chain's own signal: what each device passes to the next (green: audio, amber: notes or "
                              "voices). A switched-off device is passed by; free devices (the rack above) take no part."};
-    if (!travels())
-      return {"Modulation Wire", "Adds its signal to the parameter in the parameter's own units (Hz to a frequency, "
-                                 "0 to 1 to a 0 to 1 knob), clamped to its range; scale it with a VCA. Delete removes it; "
-                                 "right-click for more. z-1: the wire closes a loop and is delayed by one sample."};
-    return {"Modulation Wire", "Drag up or down to set how far it moves the knob (Shift: fine); double-click: 50 %. "
-                               "Delete removes it; right-click for more. z-1: the wire closes a loop "
-                               "and is delayed by one sample."};
+    if (!hasDepth())
+      return {"Modulation Wire", "Raw: adds its signal to the parameter in the parameter's own units (Hz to a frequency, "
+                                 "0 to 1 to a 0 to 1 knob), clamped to its range. Right-click: Unipolar / Bipolar make it a "
+                                 "depth cable. Delete removes it. z-1: the wire closes a loop and is delayed by one sample."};
+    return {"Modulation Wire", "Drag up or down to set its depth: how far of the knob's travel it moves the knob (Shift: "
+                               "fine); double-click: 50 %. Right-click: Unipolar / Bipolar / Raw / Invert. Delete removes "
+                               "it. z-1: the wire closes a loop and is delayed by one sample."};
   }
 
 private:
-  bool travels() const {
+  bool hasDepth() const {  // MD.1: a Depth cable (a Raw one has no depth to drag)
     const doc::Wire* w = doc::findWire(*ctx_.doc(), wire_);
-    return w != nullptr && w->travels();
+    return w != nullptr && w->depth();
   }
   void setAmount(double a, bool ownStep) {
     auto e = doc::ops::setWireAmount(*ctx_.doc(), wire_, a);
@@ -383,16 +385,7 @@ private:
     ViewContext* ctx = &ctx_;
     const doc::WireId id = wire_;
     items.push_back(ui::MenuItem::item("Delete Wire", [layer] { layer->deleteSelected(); }, "Delete"));
-    if (w->travels()) {
-    items.push_back(ui::MenuItem::item("Invert Amount", [ctx, id] {
-      if (const doc::Wire* x = doc::findWire(*ctx->doc(), id))
-        if (auto e = doc::ops::setWireAmount(*ctx->doc(), id, -x->amount); e && !e->empty()) (void)ctx->store().dispatch(e->command);
-    }));
-    items.push_back(ui::MenuItem::item("Reset Amount (50 %)", [ctx, id] {
-      if (auto e = doc::ops::setWireAmount(*ctx->doc(), id, doc::kDefaultWireAmount); e && !e->empty())
-        (void)ctx->store().dispatch(e->command);
-    }));
-    }
+    appendDepthItems(items, *ctx, id);  // MD.1: Unipolar / Bipolar / Raw / Invert / Reset Depth
     if (rate_ == 2) {  // a voice source: how its voices become one value (SPEC §7.4)
       static constexpr const char* kNames[] = {"Sum", "Last Voice", "Highest", "Lowest", "Loudest"};
       std::vector<ui::MenuItem> sub;
@@ -484,6 +477,11 @@ void CableLayer::cycleMode() { setMode(mode_ == CableMode::Show ? CableMode::Fad
 void CableLayer::select(doc::WireId w) {
   if (w == selected_) return;
   selected_ = w;
+  // MD.1: the selected cable's depth arcs show on the knobs it reaches (every view's: pq/views/depth_arcs.h).
+  if (const doc::Snapshot& s = ctx_.doc(); s && w.valid())
+    ctx_.setModulationFocus(modulationFocusOf(*s, std::vector<doc::WireId>{w}, {}));
+  else
+    ctx_.setModulationFocus({});
   refresh();
 }
 
@@ -931,7 +929,12 @@ void CableLayer::endDrag(bool commit, ui::Vec2 pos) {
     ctx_.setStatus(std::string(doc::wireClashText(clash)));
     return;
   }
-  auto e = doc::ops::connectWire(*ctx_.doc(), ctx_.store().ids(), drag_.from, drag_.port, t.device, t.param);
+  doc::Wire ends;  // MD.1: the user's cable (a Depth cable into a knob: ops::connect)
+  ends.from = drag_.from;
+  ends.port = drag_.port;
+  ends.to = t.device;
+  ends.param = t.param;
+  auto e = doc::ops::connect(*ctx_.doc(), ctx_.store().ids(), std::move(ends));
   if (!e) {
     ctx_.setStatus(e.error().message);
     return;

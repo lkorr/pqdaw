@@ -136,7 +136,7 @@ BlockSet plainSvf(IdSource& ids, float cutoff, float q, float gain, uint32_t mod
     w.port = std::move(port);
     w.to = to;
     w.param = std::move(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     s.wires.push_back(std::move(w));
   };
   for (const auto& [name, v] : {std::pair<const char*, float>{"cutoff", cutoff}, {"q", q}, {"gain", gain}}) {

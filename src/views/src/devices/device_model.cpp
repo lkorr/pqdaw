@@ -183,7 +183,6 @@ double sweptPosition(const ParamInfo& p, double position, double delta, doc::Mod
       const double units = dsp::evalCurveUnits(p.curve, position) + delta;
       return toPosition(p, dsp::curveOutput(p.curve, units), position);
     }
-    case doc::ModulationTap::Domain::Dsp: return toPosition(p, fromPosition(p, position) + delta, position);
   }
   return position;
 }

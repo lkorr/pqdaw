@@ -1,6 +1,7 @@
 // The playback link (T3.17): pq/app/project_link.h describes it.
 #include "pq/app/project_link.h"
 
+#include "pq/document/wire_depth.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
 
@@ -1015,12 +1016,14 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
 
 void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params) {
   for (const doc::ParamRef& ref : params) {
-    if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7
+    if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7; MD.1: a depth or a polarity (the normalisation follows)
       const doc::Wire* w = doc::findWire(p, doc::WireId{ref.owner});
       if (w == nullptr) continue;
-      const auto value = static_cast<float>(w->amount);
-      const uint32_t s = slotForParam("wire" + std::to_string(ref.owner) + ":amount");
-      if (s != kNone) (void)writeParam(s, value);
+      const std::string key = "wire" + std::to_string(ref.owner);
+      const doc::DepthMap m = doc::depthMap(doc::declaredRange(p, *w), w->bipolar);
+      if (const uint32_t s = slotForParam(key + ":amount"); s != kNone) (void)writeParam(s, static_cast<float>(w->amount));
+      if (const uint32_t s = slotForParam(key + ":scale"); s != kNone) (void)writeParam(s, static_cast<float>(m.scale));
+      if (const uint32_t s = slotForParam(key + ":offset"); s != kNone) (void)writeParam(s, static_cast<float>(m.offset));
       continue;
     }
     // TMM.3: a param of a nested meta module ("dev<id>:<path>.<name>"): one write.

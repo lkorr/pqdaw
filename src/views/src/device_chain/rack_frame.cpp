@@ -1719,8 +1719,10 @@ double device_chain::playedPosition(const doc::Project& p, doc::DeviceId block, 
   double pos = v != nullptr ? v->value : 0.0;
   if (depth < 16)
     for (const doc::Wire& w : doc::wiresOf(p))
-      if (!w.toMixer() && w.to == block && w.param == doc::kValueParam && w.travels() && !w.fromNoteSource())
-        pos += w.amount * playedPosition(p, w.from, depth + 1);
+      if (!w.toMixer() && w.to == block && w.param == doc::kValueParam && w.depth() && !w.fromNoteSource()) {
+        const double x = playedPosition(p, w.from, depth + 1);  // (a value block's 0 … 1: MD.1's normalisation)
+        pos += w.amount * (w.bipolar ? 2.0 * x - 1.0 : x);
+      }
   return std::clamp(pos, 0.0, 1.0);
 }
 
@@ -1728,7 +1730,7 @@ std::optional<std::pair<doc::RackInfo, doc::RackMapping>> device_chain::macroMap
                                                                                          doc::DeviceId device,
                                                                                          std::string_view param) {
   for (const doc::Wire& w : doc::wiresOf(p)) {
-    if (w.toMixer() || w.to != device || w.param != param || !w.travels() || w.fromNoteSource()) continue;
+    if (w.toMixer() || w.to != device || w.param != param || !w.depth() || w.fromNoteSource()) continue;
     const doc::Device* m = doc::findDevice(p, w.from).device;
     if (m == nullptr || !doc::isValueDevice(*m) || m->setting(doc::kMacroSetting) == nullptr) continue;
     std::optional<doc::RackInfo> r = doc::rackOf(p, w.from);

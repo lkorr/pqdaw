@@ -52,7 +52,7 @@ public:
   // The tap of (device, param) now (its domain's delta from the knob) — nullopt: not modulated, unknown, or exactly 0.
   struct Now {
     float delta = 0.0f;
-    uint8_t law = 0;  // 0 Travel wires (knob position), 1 Add wires, 2 migrated Units wires (DSP units)
+    uint8_t law = 0;  // 0 Depth wires (knob position), 1 Raw wires (GU.1: position, or a linear curve's units)
   };
   std::optional<Now> now(doc::DeviceId device, std::string_view param) const;
   // Whether a wire drives (device, param) (a ghost may appear on it).

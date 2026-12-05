@@ -272,7 +272,7 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
         if (n > 0) r.variations = std::max(r.variations, static_cast<uint32_t>(n));
       }
     for (const Wire* w : ws) {
-      if (w->toMixer() || !w->travels() || (!inRack(w->to) && w->to != r.selector)) continue;
+      if (w->toMixer() || !w->depth() || (!inRack(w->to) && w->to != r.selector)) continue;
       RackMapping mp;
       mp.wire = w->id;
       mp.macro = static_cast<uint32_t>(k);
@@ -449,7 +449,7 @@ struct Builder {
     w.port = std::string(port);
     w.to = to;
     w.param = std::string(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     w.chain = chain;
     set.wires.push_back(std::move(w));
   }

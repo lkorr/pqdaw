@@ -172,7 +172,7 @@ std::string firstOutput(const Device& d) {
 Wire makeWire(WireId id) {
   Wire w;
   w.id = id;
-  w.law = WireLaw::Add;
+  w.law = WireLaw::Raw;
   return w;
 }
 

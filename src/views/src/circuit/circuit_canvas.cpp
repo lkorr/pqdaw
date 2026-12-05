@@ -3796,7 +3796,10 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       // Left presses, and right presses a face uses (TMM.9: resetting harmonic bars); Alt+Left pans.
       bool taken = false;
       Face* fp0 = nullptr;
-      if ((e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && !(e.mods & ui::mod::kAlt)) {
+      // MD.1: an Alt+press a face claims (a knob's depth arc: Alt+click toggles its polarity) is the face's too.
+      const int32_t under = (e.mods & ui::mod::kAlt) && e.button == ui::PointerButton::Left ? m.faceUnder(e.pos) : -1;
+      const bool altFace = under >= 0 && m.faces[static_cast<size_t>(under)].face->altPress(m.pointerOf(under, e, K::Down).local);
+      if ((e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && (!(e.mods & ui::mod::kAlt) || altFace)) {
         // TX.cables: a press on a cable's plug is the cable's, not the control's under it.
         // TX.orbit-ports: a floating panel is over the cables too.
         if (const int32_t i = m.faceUnder(e.pos); i >= 0 && (m.popupUnder(e.pos) >= 0 || m.cableEndAt(e.pos) == UINT32_MAX)) {

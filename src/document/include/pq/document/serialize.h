@@ -73,15 +73,17 @@ namespace pq::doc {
 // (its source is that track's note source, its "port" a note output: "hz", "gate", "velocity") instead of "from";
 // migration 11 → 12 changes nothing.
 // 13 = wire laws and free devices (TX.patching, model.h "Modulation wires", Device::free): a wire without "law" adds its
-// signal in its target's units and has no "amount"; "law": "travel" (with "amount") is the knob-travel law; a wire's
-// "port" may name any output of its device and its "param" any param or input. A device may carry "free": true (out of
-// its track's series). Migration 12 → 13 gives every wire "law": "travel" (old projects keep their sound).
+// signal in its target's units and has no "amount"; a wire's "port" may name any output of its device and its "param"
+// any param or input. A device may carry "free": true (out of its track's series). Migration 12 → 13 gives every wire
+// "law": "depth", "bipolar": true (MD.1: the knob-travel law's successor; it was "travel").
+// MD.1 (no schema step: no user projects): "law": "depth" with "amount" (its depth) and "bipolar": true when bipolar is
+// a Depth cable; a wire without "law" is Raw (no "amount", no "bipolar"). The "travel" and "units" laws are gone.
 // 14 = groups (TX.groups, model.h "Groups"): a device whose "patch" is "Group" is a group; a device may carry "group":
 // <group device id> (a member: free, in the same track's list). Migration 13 → 14 changes nothing.
 // 15 = chain links (TX.groups-fix1, model.h "Modulation wires"): a wire may carry "chain": true (a link of a grouped
 // series: planned and summed before the other wires, as a chain's own link). Migration 14 → 15 changes nothing (a
 // schema-14 group's series wires stay plain wires and lower as they did).
-// 16 = knob curves (TX.knob-curves: a device's "curves"; schema-15 wires get "law": "units").
+// 16 = knob curves (TX.knob-curves: a device's "curves").
 // 17 = everything is free (TX.all-free, main_path.h): a wire may carry "mixer": <track id> (a track's mixer input)
 // instead of "to", "port" / "param" "" are main ports, and "notes" with "port" "" is any track's own signal; devices no
 // longer carry "free". Migration 16 → 17 turns each track's chain into main links (source → … → mixer) at new ids, so

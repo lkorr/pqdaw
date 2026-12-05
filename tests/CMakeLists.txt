@@ -141,7 +141,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_pan_laws.cpp  # TX.pan-laws: every pan law through the lowered mixer; a law change compiles its track only
     app/test_device_chains.cpp  # T4.1: device chains through the link (migration bit-identity, unit compiles, hand-built graph)
     app/test_wires.cpp  # T4.7: modulation wires (audible LFO wire, hand-built graph diff 0, interpreter == JIT, loops, taps)
-    app/test_patching.cpp  # TX.patching: wires add in units, any output into any param / input at audio rate, free devices
+    app/test_patching.cpp  # TX.patching: Raw wires add in units, any output into any param / input at audio rate, free devices; MD.1 Depth wires
     app/test_groups.cpp  # TX.groups: Ctrl+G / Ctrl+Shift+G round trips (series = group bit for bit, interpreter == JIT, same document)
     app/test_pass_through.cpp  # TX.scope-sound: an analyser (any pass-through) never changes the sound: chain, group, free
     app/test_free_instruments.cpp  # TX.all-free-fix1: instruments / racks anywhere play by their cables; cross-track mixer cables
@@ -167,7 +167,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_sidechain_link.cpp  # DY.2: a latent Kick cabled into Bass's input arrives aligned (Bass nulls), the total reported
     app/test_delay_tap.cpp  # DT.1: the Delay Tap renders (impulse at the time, half samples, stereo, sync at the tempo, a VCA feedback loop, a glide)
     app/test_lanes.cpp  # FD.2: lane cables render (8 per-lane delays after Merge, wide wires into controls, Unpack → Pack, a feedback loop, the refusals)
-    app/test_spread.cpp  # FD.3: Spread renders (8 delay times through Units / Add / Travel wires for every shape, N phases into a Phase Accumulator and the LFO)
+    app/test_spread.cpp  # FD.3: Spread renders (8 delay times after the curve / through Raw / Depth wires for every shape, N phases into a Phase Accumulator and the LFO)
     app/test_matrix.cpp  # FD.4: the Matrix renders (its entries at Mix 0 / 0.3 / 1, energy in = out for every N, stage count and a swept Mix, the feedback loop lossless / decaying / guarded, Soft Clip, the width refusal)
     app/test_lane_tabs.cpp  # FD.10 / FD.11 / FD.12: lane offsets and a live spread render (FD.12: an Even spread on an EQ Band's frequency on 8 lanes == 8 mono bands, All automated moves the range, an end moved while playing: no compile); (All automated or edited while playing moves every lane == mono paths at All + offset; an EQ Band on 8 lanes with 8 frequencies = 8 mono bands bit for bit, four hand-set lanes, a lane cable adds on top, an override edit while playing: no compile, only that lane)
     app/test_lane_mask.cpp  # FD.5: the lane mask renders (two filters on halves of one cable = 8 paths, passing lanes bit for bit, a mask change keeps state, per-lane controls keep their lane, the new refusals, Saturator per lane)
@@ -319,6 +319,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_circuit_legibility.cpp  # T4.15: node tooltips, inactive branches, recognised constants, goldens
     views/test_device_affordances.cpp  # T4.16c: Device view keys (arrows, Shift, Ctrl, Home / End, chains), cursors, rename
     views/test_eq_displays.cpp  # EQ.4: the response / phase displays and the EQ panel (curve = GroupResponse, real-dispatch gestures, goldens, perf)
+    views/test_depth_arcs.cpp  # MD.1: depth arcs by real dispatch at three zooms (focus by cable / source, arc drag = depth, knob drag, Alt+click polarity, the cable menu, undo); goldens depth-arcs-unipolar / -bipolar / -stacked
     views/test_mod_ghost.cpp  # bug-mod-ghost: modulation ghosts on any param-bound element (a kind with no ghost code), polling, meta faces, goldens
     views/test_transfer_display.cpp  # DY.3: the transfer curve display and the reduction meter (curve = GroupTransfer, eval counts, goldens)
     views/test_reset_default.cpp  # TX.reset-default: a reset goes to a value block's default (Delete, double-click, macros); VCA / EQ Q detents
@@ -631,7 +632,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_meta_modules.cpp  # TMM.3: meta-module state (file, builders, lowering goldens, renames)
     document/test_meta_wavetable.cpp  # TMM.5: the Wavetable's data in the file, its baked-only controls
     document/test_meta_devices.cpp  # TMM.10: meta devices in chains (voice runs, kinds, copy / presets keep state)
-    document/test_wire_laws.cpp  # TX.patching: wire laws, schema 13 + migration, any output / input, free devices
+    document/test_wire_laws.cpp  # TX.patching / MD.1: wire laws (Depth / Raw), declared ranges, the file + migration, any output / input
     document/test_main_path.cpp  # TX.all-free: the main path, its rewiring builders, the 16 -> 17 migration, the lowering of the wiring
     document/test_knob_curves.cpp  # TX.knob-curves: knob curves, the wire laws they decide, schema 16 + migration
     document/test_blocks.cpp  # GU.2: nested groups (rules, remove / move, nest / unnest), atom + value blocks, block sets, group presets

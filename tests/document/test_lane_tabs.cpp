@@ -82,7 +82,7 @@ struct Doc {
     FAIL("no such atom block");
     return {};
   }
-  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add) {
+  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw) {
     Wire w;
     w.id = store.ids().wire();
     w.from = from;
@@ -414,7 +414,7 @@ TEST_CASE("FD.11 lowering: a Spread's lane cable into the control adds on top â€
   SpreadOptions so;
   so.lanes = 8;
   const DeviceId spread = d.edit(ops::pasteBlocks(d.doc(), d.store.ids(), d.track, spreadBlocks(local, so))).devices.at(0);
-  (void)d.wire(spread, kMainPort, c.time, kValueParam, WireLaw::Units);
+  (void)d.wire(spread, kMainPort, c.time, kValueParam, WireLaw::Depth);  // (MD.1: a Depth cable, in position)
   const uint32_t packs0 = packsOf(d.lowered(), 8);
   d.lane(c.time, 2, 0.3);
   const LoweredProject low = d.lowered();

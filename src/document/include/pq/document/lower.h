@@ -332,7 +332,9 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // The math, per modulated param of a device `d<id>` (all wires into it summed; the knob is the centre):
 //   knob = param d<id>__<name> (the device's param, now a root param of the track patch: the same key and value as
 //          an unmodulated param, dev<id>:<name>);  pk = its knob position (param rate: once per block)
-//   s    = Σ w<wire>·src_i  (w<wire> = the wire's amount, a param "wire<id>:amount"; src = the source export's first
+//   s    = Σ w<wire>·n(src_i)  (MD.1, a Depth wire: w<wire> = its depth, a param "wire<id>:amount"; n = wk<wire>·src +
+//          wc<wire>, its declared-range normalisation, params "wire<id>:scale" / ":offset" (wire_depth.h depthMap), lowered
+//          as muladd(w·wk, src, w·wc) with the two products at param rate; src = the source export's first
 //          channel — FD.2: of a lane cable on its own track every lane, "Lane cables" below —, reduced over voices by
 //          the wire's reducer when a voice signal meets a global target, through a z1
 //          when delayed, arriving as the root `in m<wire>` / leaving as the root `export m<wire>` across tracks)
@@ -354,14 +356,14 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // TX.patching (SPEC §15 2026-11-01 "a wire adds its value in the target param's own units", "free patching in the
 // circuit"; model.h "Modulation wires"; QUESTIONS Q?-TX.patching-a). The source is ANY output of its device's callee
 // (an `out` — not a bool one such as `done` — or an export; a rack has none), the target a real param or a non-const
-// real `in` of the target's callee. Travel wires (migrated, schema ≤ 12) keep T4.7's ends exactly (an export into a
-// param; anything else is Invalid), so an old project lowers to the same IR. Add wires (every new wire):
+// real `in` of the target's callee. MD.1: Depth wires into a param are the position math above (a Depth wire that
+// reaches an input adds raw there, as below); RAW wires (TX.patching's Add law):
 //   param   value = clip(centre + Σ src_i, lo, hi) in the param's normalised unit (Hz, seconds, linear gain for a dB
 //           param, cents …; lo / hi its declared range; no clip for a param marked @wrap — a phase its patch wraps;
 //           TMM.18: ±max(|lo|, |hi|) for a param marked @signed — the Phase accumulator's freq, a negative
 //           frequency running its phase backwards),
 //           rounded for @steps; centre = the knob (the root param d<id>__<name>, param rate) or the mapped value, or the
-//           Travel wires' result when a param has both kinds. No amount param, no multiply. The tap is then in units:
+//           Depth wires' result when a param has both kinds. No amount param, no multiply. The tap is then in units:
 //           (max(v − centre, 0), max(centre − v, 0)) (ModulationTap::units; the views convert it to knob travel).
 //   input   the pin reads what it read before (the chain's signal) + Σ src_i in id order (TX.groups-fix1: chain links
 //           first, as the chain's signal is first); an input nothing drove takes
@@ -371,21 +373,20 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //   GU.1 (docs/plans/GU.md "Curves"; model.h ControlCurve, WireLaw): a DRIVEN control — a param with a lowered wire,
 //           an automation lane (even an empty one: a lane is structural) or a macro mapping — is lowered as its knob
 //           POSITION (the root param d<id>__<name>, now in [0, 1] — the mapped position for a mapped param), then
-//           stage 1 in position: + Σ amount·src of the Travel wires + Σ src of the Add wires when the control's curve
-//           is not linear (dsp::curveIsLinear); then ONE native `curve` atom (pq/dsp/atoms.h; its CurveSlot from
+//           stage 1 in position: + Σ depth·n(src) of the Depth wires + Σ src of the Raw wires when the control's
+//           curve is not linear (dsp::curveIsLinear); then ONE native `curve` atom (pq/dsp/atoms.h; its CurveSlot from
 //           LowerOptions::curveSlotOf, listed in LoweredProject::curves) maps the position through the control's
 //           curve (clamp / wrap / mirror for a signed curve, the segments, the step, the output conversion); stage
-//           2, on a linear curve: + Σ src of the Add wires in the curve's units, clamped to the curve's range (not
+//           2, on a linear curve: + Σ src of the Raw wires in the curve's units, clamped to the curve's range (not
 //           for wrap; ±max(|min|, |max|) for signed), stepped, then the output conversion (`curve` with convert 0,
-//           then db_to_gain: a dB gain adds in dB); stage 3: the migrated Units wires in the DSP units after it all,
-//           clamped to the declared range. The tap is the last stage's (ModulationTap: position, curve units or DSP
+//           then db_to_gain: a dB gain adds in dB). The tap is the last stage's (ModulationTap: position or curve
 //           units). An UNDRIVEN control has no op at all: its value is the curve at its position, evaluated on the UI
 //           thread (lowerParams: dsp::evalCurve) and written as the runtime param, as before GU.1 (inside instrument
 //           groups too). A rack's params (macros, the selector) are not curves: values 0 … 127, lowered as before.
 //   units   a param whose patch adds its wires after its own law — an `in <param>_add` beside it in its text — takes
-//           its Add and Units wires there: the param stays the knob (param rate). (GU.4: the VCA, whose `value` was the
+//           its Raw wires there: the param stays the knob (param rate). (GU.4: the VCA, whose `value` was the
 //           one meta param of this kind, is a group preset now: in → mul ← a value block with the VCA's curve.)
-//   meta    a chain meta device's inputs that Add wires reach become `in`s of its expansion (meta::ExpandContext::
+//   meta    a chain meta device's inputs that wires reach become `in`s of its expansion (meta::ExpandContext::
 //           wired: an unwired chain keeps its expansion and key; under ChainNotes the chain input reads the note's
 //           signal plus the wires).
 // Audio rate end to end: a wire's signal reaches the pin as it is (the compiler raises the param's path to audio rate
@@ -644,10 +645,10 @@ struct ModulationTap {
   std::string param;
   uint32_t track = 0;  // index into graph.tracks
   std::string port;    // "tap_d<id>_<param>"
-  // GU.1: what the tap measures — how far the wires moved the control up and down — in knob POSITION (stage 1: Add
-  // wires on a curved control, Travel wires; not clamped), in the curve's UNITS (stage 2: Add wires on a linear curve;
-  // dB for a dB gain), or in the DSP units after the whole curve (stage 3: migrated Units wires).
-  enum class Domain : uint8_t { Position, Curve, Dsp };
+  // GU.1: what the tap measures — how far the wires moved the control up and down — in knob POSITION (stage 1: Depth
+  // wires, Raw wires on a curved control; not clamped), or in the curve's UNITS (stage 2: Raw wires on a linear curve;
+  // dB for a dB gain).
+  enum class Domain : uint8_t { Position, Curve };
   Domain domain = Domain::Position;
 };
 
@@ -828,7 +829,7 @@ std::vector<dsp::CurvePreset> curvePresets(const dsp::Curve& declared);
 dsp::Curve curveWithPreset(const dsp::Curve& declared, dsp::CurvePreset preset) noexcept;
 // The preset a curve shows in those menus (its own; Custom for a drawn one).
 inline dsp::CurvePreset curvePresetOf(const dsp::Curve& c) noexcept { return c.preset; }
-// Whether an Add wire into a control on `curve` adds in its units (a linear curve) rather than in position.
+// Whether a Raw wire into a control on `curve` adds in its units (a linear curve) rather than in position.
 inline bool addsInUnits(const dsp::Curve& curve) noexcept { return dsp::curveIsLinear(curve); }
 // The declaration of real param `param` of `patch` (null: none, or a bool).
 const graph::ParamDecl* findParamDecl(const graph::Patch& patch, std::string_view param) noexcept;
@@ -845,7 +846,7 @@ const graph::ParamDecl* findAnyParamDecl(const graph::Patch& patch, std::string_
 // plays at param rate, one block late: its source's first channel (reduced over voices by the wire's reducer, as into
 // any global target) is exported on its own track as m<wire> (LoweredProject::noteMods, graph.taps: a bus), the
 // program stores that bus's last sample of every block as a BUS VALUE (ProjectLayout::busValue, an index the playback
-// link keeps per wire), and the stage adds it to the param's value (an Add wire, in the param's units:
+// link keeps per wire), and the stage adds it to the param's value (a Raw wire, in the param's units:
 // value = min + position · (max − min) + Σ sources, then clamped / rounded like the param) at its next block start
 // (ArpStage::Mapping::add, NoteStageBlock::mods). It never closes a cycle (the stage reads the previous block). Its
 // other wires (into a structural setting, a bool, a second input) stay Inactive.

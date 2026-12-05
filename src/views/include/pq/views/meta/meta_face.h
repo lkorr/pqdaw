@@ -396,6 +396,9 @@ public:
   virtual int32_t hitTest(ui::Vec2 local, float pxPerUnit) const noexcept = 0;
   // true: consumed (a press on a control captures until Up). Down / Move / Up / Wheel / Leave.
   virtual bool onPointer(const FacePointer& e) = 0;
+  // MD.1: whether an Alt+press at face-local `local` is the face's (a knob's depth arc) — the circuit pans on Alt+drag
+  // everywhere else.
+  virtual bool altPress(ui::Vec2 /*local*/) const { return false; }
   virtual bool dragging() const noexcept = 0;
   // TMM.7: a key while this face holds the canvas's key focus (the last press went to it); true: consumed.
   virtual bool onKey(const ui::KeyEvent& /*e*/) { return false; }

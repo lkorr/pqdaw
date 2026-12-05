@@ -73,7 +73,7 @@ struct Circuit {
     w.port = std::string(port);
     w.to = to;
     w.param = std::string(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     set.wires.push_back(std::move(w));
   }
   void take(BlockSet s) {

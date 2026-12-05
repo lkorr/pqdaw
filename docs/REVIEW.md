@@ -3018,3 +3018,13 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Please check with your real mouse:** knob drags in Pigments / Serum 2 nodes at a few zooms (synthetic input cannot
   move the real cursor, which their knob drags use); a drag in a node is measured in screen pixels, as in the pop-out
   window.
+
+## 2026-12-05 · MD.1 · Depth wires: arcs on knobs (👁)
+- **What changed:** a cable into a knob is a Depth cable (Serum-style): it moves the knob by depth × the source
+  normalised to its natural range (an envelope 0 … 1, an LFO ±1), so an envelope no longer maxes a knob. Select a
+  cable (or the block it comes from) and every knob it reaches shows a coloured arc outside its ring — unipolar from the
+  knob to knob + depth, bipolar both ways; several cables stack, the selected one outermost with a handle. Drag the arc
+  to set the depth (Shift fine), Alt+click it to flip unipolar / bipolar, right-click the cable for Unipolar / Bipolar /
+  Raw / Invert / Reset Depth. Goldens `tests/views/golden/depth-arcs-unipolar.png`, `-bipolar.png`, `-stacked.png`.
+- **Please check:** the arc colours and thickness at small knob sizes; whether the arc should also show on the Envelope
+  / Wavetable faces' own knobs and the VCA dial (not yet: Q?-MD.1-a).

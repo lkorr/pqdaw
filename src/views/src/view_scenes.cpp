@@ -2404,7 +2404,7 @@ Status setupDeviceWiring(Shell& shell) {
   const std::string vp(doc::kValueParam);
   if (!run(doc::ops::connectWire(*store.current(), store.ids(), b, "y", width, vp)) ||
       !run(doc::ops::connectWire(*store.current(), store.ids(), b, "y", balance, vp)) ||
-      !run(doc::ops::connectTravelWire(*store.current(), store.ids(), b, "y", rate, vp, 0.2)) ||
+      !run(doc::ops::connectDepthWire(*store.current(), store.ids(), b, "y", rate, vp, 0.2)) ||
       !run(doc::ops::connectWire(*store.current(), store.ids(), a, "y", gain, vp)))
     return Error{ErrorCode::Unknown, "device-wiring: connectWire failed", {}};
   static FixedModulationSource sweeps;

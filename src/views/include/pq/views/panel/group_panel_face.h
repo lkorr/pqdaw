@@ -103,6 +103,7 @@ public:
   void endWheel() override;  // GU.13: every element's wheel run ends (one undo step each)
   ui::Cursor cursor(int32_t part) const noexcept override;
   void describe(int32_t part, std::string& title, std::string& body) const override;
+  bool altPress(ui::Vec2 local) const override;  // MD.1: an element's (a knob's depth arc)
   bool setHoveredPart(int32_t part) noexcept override;
   // DT.3: a panel holding an element that stretches (Element::stretchMinWidth) stretches horizontally: from the width
   // where the narrowest-allowed of them is at its minimum up to kMaxStretchWidth. stretchTo: stretchedPanel below, one

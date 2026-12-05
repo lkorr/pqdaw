@@ -2,7 +2,7 @@
 // allocation on the audio thread — a width-8 path's N delay rings are allocated off-thread with the unit's state):
 //   - Lanes 8 → a Delay Tap whose Time is driven by a lane cable of 8 times (Pack 8, a Units wire) → Merge 8: the eight
 //     impulses land at their lanes' own samples, the even lanes on the left, the odd ones on the right, each × 1/√4
-//   - a lane cable into a control in every wire mode (Units, Add on a linear curve, Add on a curved one, Travel): the
+//   - a lane cable into a control in every wire mode (Raw on a linear curve, Raw on a curved one, Depth): the
 //     control is per lane
 //   - Unpack → Pack is the identity (bit for bit)
 //   - a feedback loop on the lane cable (Lanes → Delay Tap → VCA × 0.5 → back) decays 1, 0.5, 0.25 per lane time
@@ -43,7 +43,7 @@ TEST_CASE("lanes: 8 impulses through one Delay Tap with 8 per-lane times land at
   Circuit c(ids);
   const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, 8, c.impulse());
   DelayTapRoles tap = c.delayTap(lanes.group, kMainPort, 0.0);
-  const WireId times = c.wire(c.laneValues(laneSeconds()), kMainPort, tap.time, kValueParam, WireLaw::Units);
+  const WireId times = c.addAfter(c.laneValues(laneSeconds()), kMainPort, tap.time);
   const LaneModuleRoles merge = c.lanes(LaneModule::Merge, 8, tap.group, kMainPort);
   c.out(merge.group, kMainPort);
   s.place(c.set);
@@ -112,16 +112,14 @@ TEST_CASE("lanes: a lane cable into a control makes it per lane in every wire mo
     double amount;
     const dsp::Curve* curve;
   };
-  const Mode modes[] = {{"units", WireLaw::Units, 1.0, &lin},
-                        {"add, linear curve", WireLaw::Add, 1.0, &lin},
-                        {"add, bent curve", WireLaw::Add, 1.0, &bent},
-                        {"travel", WireLaw::Travel, 0.5, &lin}};
+  const Mode modes[] = {{"raw, linear curve", WireLaw::Raw, 1.0, &lin},
+                        {"raw, bent curve", WireLaw::Raw, 1.0, &bent},
+                        {"depth (bipolar, a ±1 source)", WireLaw::Depth, 0.5, &lin}};
   constexpr double kKnob = 0.2;
   for (const Mode& m : modes) {
     CAPTURE(m.name);
     auto want = [&](double x) {
-      if (m.law == WireLaw::Units) return dsp::evalCurve(*m.curve, kKnob) + x;
-      if (m.law == WireLaw::Travel) return dsp::evalCurve(*m.curve, kKnob + m.amount * x);
+      if (m.law == WireLaw::Depth) return dsp::evalCurve(*m.curve, kKnob + m.amount * x);
       return dsp::curveIsLinear(*m.curve) ? dsp::evalCurve(*m.curve, kKnob) + x : dsp::evalCurve(*m.curve, kKnob + x);
     };
     for (const bool lanes : {true, false}) {
@@ -134,7 +132,7 @@ TEST_CASE("lanes: a lane cable into a control makes it per lane in every wire mo
       WireId drive;
       if (lanes) {  // 1 on four lanes × the per-lane control, merged
         c.wire(c.lanes(LaneModule::Lanes, 4, c.konst(1.0), kValueOutput).group, kMainPort, mul, "a");
-        drive = c.wire(c.laneValues(u), "y", v, kValueParam, m.law, m.amount);  // (a Travel wire names its port)
+        drive = c.wire(c.laneValues(u), "y", v, kValueParam, m.law, m.amount);  // (a Depth wire names its port)
         c.out(c.lanes(LaneModule::Merge, 4, mul).group, kMainPort);
       } else {  // a stereo cable (0.3, 0.9) into the control: its left (the rule before lanes), on a mono 1
         c.wire(c.konst(1.0), kValueOutput, mul, "a");
@@ -172,7 +170,7 @@ TEST_CASE("lanes: Unpack -> Pack is the identity, bit for bit") {
     Circuit c(ids);
     const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, 8, c.impulse());
     DelayTapRoles tap = c.delayTap(lanes.group, kMainPort, 0.0);
-    c.wire(c.laneValues(laneSeconds()), kMainPort, tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(c.laneValues(laneSeconds()), kMainPort, tap.time);
     DeviceId last = tap.group;
     if (round) {
       const LaneModuleRoles un = c.lanes(LaneModule::Unpack, 8, tap.group, kMainPort);
@@ -205,7 +203,7 @@ TEST_CASE("lanes: a feedback loop on the lane cable (Lanes -> Delay Tap -> VCA x
   const std::vector<double> d = {300.0, 420.0, 540.0, 660.0};
   std::vector<double> sec;
   for (const double n : d) sec.push_back(n / kRate);
-  c.wire(c.laneValues(sec), kMainPort, tap.time, kValueParam, WireLaw::Units);
+  c.addAfter(c.laneValues(sec), kMainPort, tap.time);
   VcaOptions vo;
   vo.inGroup = c.group;
   vo.value = dsp::curvePosition(vcaCurve(), 0.5, 0.5);

@@ -23,7 +23,7 @@ Wire seriesWire(IdSource& ids, DeviceId from, std::string_view port, DeviceId to
   w.port = std::string(port);
   w.to = to;
   w.param = std::string(param);
-  w.law = WireLaw::Add;
+  w.law = WireLaw::Raw;
   return w;
 }
 

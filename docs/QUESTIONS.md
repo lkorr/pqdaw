@@ -3885,3 +3885,18 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   typing as an exception. Ticks / range ends: keep typing, or reset to the active preset's point.
 - **Choice:** (a) for boxes (one rule); ticks and range ends keep double-click typing (no default to go to). Reversible
   in `DragBox::onPointer` / `NumberElement::onPointer`.
+
+## Q?-MD.1-a · 2026-12-05 · MD.1 · Depth wires: declared ranges, what starts Raw, what shows no arc
+- **Context:** MD.1's Depth law normalises a source by its declared range. Many outputs have no fixed range (a Math
+  op, a group whose Out sums several cables, Noise's Min / Max knobs, audio, plugin outputs, a value block on a Hz
+  curve); some targets are inputs the document cannot tell from a param (a user patch's `in`); keytracking (Hz into a
+  cutoff) only means anything in units. The native engines' own faces (Envelope, Wavetable: MetaFace) and the rich
+  dial / slider elements have their own knob code.
+- **Options:** declare per type and per atom, infer through the graph (value_range.cpp), or declare the few stock
+  outputs and ±1 for the rest; Hz Depth with some range, or Raw; arcs everywhere now, or on the panel knob first.
+- **Choice:** declared: Envelope 0 … 1, Sampler gateOut 0 … 1, notes gate / velocity 0 … 1, a value block its curve's
+  range (macros 0 … 1), a group's main output what its one cable into Out carries (so the LFO, the Sampler's and
+  Operator's envelopes follow); everything else ±1. A new cable from Hz (a note source's `hz`) starts Raw; a Depth
+  cable that reaches an input adds raw. Arcs on the panel "knob" element (every stock module's knobs in the circuit,
+  opened panels and the Device view); the MetaFace knobs, dials and sliders show none yet (their cables still have a
+  depth, set from the cable menu / the Device view badge). Reversible: `wire_depth.cpp`, `OutputSpec::lo / hi`.

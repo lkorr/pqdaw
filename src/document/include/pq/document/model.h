@@ -1073,13 +1073,10 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 // entities: a wire may cross tracks, and moving a device to another track keeps its wires (they name device ids).
 // Removing a device (or its track) removes its wires in the same command.
 //
-// The modulation law (QUESTIONS Q135): additive in the target's KNOB TRAVEL (the 0..1 position its knob shows:
-// linear in the value, in dB for gains, logarithmic for @curve(exp)), with the knob as the centre:
-//     position = clamp(knob position + Σ amount_i · source_i, 0, 1),  value = the param's value at that position.
-// A source of ±1 at amount 1 sweeps the whole travel; a negative amount inverts. The knob keeps the user's value (the
-// modulation never writes the document). A voice source into a global target is reduced per wire (`reducer`, SPEC
-// §7.4: sum by default). Wires add no delay; a wire that would close a delay-free cycle gets an automatic 1-sample
-// delay (SPEC §15 2026-10-24; decided by the lowering, lower.h).
+// The law of a cable into a KNOB (a real param) is MD.1's DEPTH law (below); a cable into an input adds raw. The knob
+// keeps the user's value (the modulation never writes the document). A voice source into a global target is reduced
+// per wire (`reducer`, SPEC §7.4: sum by default). Wires add no delay; a wire that would close a delay-free cycle gets
+// an automatic 1-sample delay (SPEC §15 2026-10-24; decided by the lowering, lower.h).
 //
 // TMM.10-fix2 (SPEC §15 2026-11-01 "notes are a signal", "the note source is a Hz piano roll"): a wire's source may
 // instead be a MIDI track's NOTE SOURCE (its piano roll, in Hz): `noteSource` names the track, `from` stays invalid and
@@ -1091,20 +1088,29 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 // circuit"; QUESTIONS Q?-TX.patching-a): a wire's source is ANY output of its device (an `out` as well as an export: a
 // meta module's output, an effect's audio), and its target any real param or any non-const INPUT of its device
 // (`param` names either: a device's audio in, a meta module's frequency or phase-modulation input; SM.3: a Bool input,
-// a gate — the Envelope's, the Sampler's —, which reads true where the sum of its wires is > 0). The wire's LAW:
-//   Add      every new wire. GU.1 (docs/plans/GU.md "Curves"): it ADDS IN POSITION — to the target's knob position,
-//            before its curve (Device::curves / the declared curve; +1 = the whole range, through the curve: even
-//            octave sweeps on an octave knob), wrapped by a wrap curve, mirrored by a signed one — unless the curve is
-//            LINEAR (every segment straight), where it ADDS IN UNITS, after the curve and before its output conversion
-//            (Hz into a linear cutoff = +Hz exactly; dB into a dB gain, +6 on 0 dB = +6 dB; a multiplier into a VCA on
-//            its Bend curve), clamped to the curve's range (wrap: not clamped; signed: ±max(|min|, |max|)); into an
-//            input, added to what the input reads (the chain's signal; an unpatched input's default is what it reads
-//            only while no wire reaches it). Scaling is the patch's job (a VCA, a log, a divide): no amount (always 1).
-//   Travel   in position with an `amount` (Q135's law), kept only for wires migrated from schema ≤ 12 so old projects
-//            sound the same; never offered for new wires.
-//   Units    in the param's DSP units, after the whole curve (output conversion included: a dB param's linear gain, the
-//            VCA's multiplier), clamped as Add; kept for wires of schema 13 … 15 (migrated). Never offered for new
-//            wires. No amount.
+// a gate — the Envelope's, the Sampler's —, which reads true where the sum of its wires is > 0). The wire's LAW (MD.1, SPEC §15 2026-12-05, docs/plans/MD.md;
+// pq/document/wire_depth.h; replaces 2026-11-01's "scaling is the patch's job" for knobs):
+//   Depth    every new user cable into a real param (ops::connect; wire_depth.h knobTarget / defaultLaw).
+//            In the target's knob POSITION (0..1, before its curve; GU.1: +1 = the whole travel through the curve,
+//            wrapped by a wrap curve, mirrored by a signed one):
+//                position = clamp(knob + Σ depth_i · n_i(source_i), 0, 1)
+//            n normalises the source by its DECLARED RANGE (wire_depth.h declaredRange: an envelope 0..1, an LFO ±1,
+//            velocity / gate 0..1, …, ±1 when nothing is declared) and the wire's POLARITY: unipolar (`bipolar` false)
+//            maps the range to 0..1 (the knob is one end of the arc, knob + depth the other), bipolar to −1..1 (±depth
+//            around the knob). `amount` is the depth, in [−1, 1] (negative inverts); a new cable takes 0.5 and its
+//            source's natural polarity (a range below 0: bipolar). Depth and polarity are RUNTIME values (the lowering
+//            reads them as params: an edit is param writes, never a compile; SW.3). A Depth cable that reaches an
+//            input (no knob) adds raw, as every cable into an input does.
+//   Raw      the per-cable opt-in (the cable's menu): adds in the knob's own units exactly as TX.patching's Add law —
+//            in position on a curve that is not linear, in the curve's units on a linear one (Hz into a linear cutoff
+//            = +Hz exactly; dB into a dB gain), clamped to the curve's range (wrap: not clamped; signed:
+//            ±max(|min|, |max|)); into an input, added to what the input reads (the chain's signal; an unpatched
+//            input's default is what it reads only while no wire reaches it). No depth (`amount` 1), no polarity.
+//            Every cable into a main input, a mixer or an Audio In, and every chain link is Raw (checkWire). A new
+//            cable from a source declared in physical units (a note source's Hz: keytracking) starts Raw;
+//            ops::connectWire / connectNoteWire (the programmatic builders) make Raw cables.
+// (TX.patching's Travel and Units laws are gone with MD.1: Depth replaced Travel — a macro mapping is a unipolar Depth
+// cable from the macro's 0..1 value block — and no stock patch needed Units.)
 // TX.groups-fix1: a wire may be a CHAIN LINK (`chain`): a link of a series that Ctrl+G turned into wires (In → first,
 // device → next, last → Out). The lowering plans chain links before every other wire, as it plans the main path's own
 // links (lower.h "Modulation wires"): a feedback loop through a grouped series keeps its automatic 1-sample delay on the
@@ -1136,9 +1142,9 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 // silent.
 inline constexpr std::string_view kMainPort = "";
 enum class WireReducer : uint8_t { Sum, Last, Highest, Lowest, Loudest };
-enum class WireLaw : uint8_t { Add, Travel, Units };
-inline constexpr double kDefaultWireAmount = 0.5;
-inline constexpr float kMaxWireTap = 1.0e6f;  // TL.1: |Wire::tap| (world units)  // a Travel wire's default depth (ops::connectTravelWire)
+enum class WireLaw : uint8_t { Raw, Depth };  // MD.1 (above)
+inline constexpr double kDefaultWireAmount = 0.5;  // a new Depth cable's depth (half the knob's travel)
+inline constexpr float kMaxWireTap = 1.0e6f;       // TL.1: |Wire::tap| (world units)
 
 struct Wire {
   WireId id;
@@ -1146,13 +1152,14 @@ struct Wire {
   std::string port;   // its output: an `out` or an export (a source wire: its note output), kMainPort: its main output
   DeviceId to;        // the target device (may be `from` itself; invalid into a mixer)
   std::string param;  // its param, or (TX.patching) one of its inputs; kMainPort: its main input (and into a mixer)
-  // Travel: [−1, 1], knob travel per unit of source. Add: always 1 (an added wire has no depth; a VCA scales it).
+  // Depth: its depth in [−1, 1], knob travel per unit of the normalised source. Raw: always 1 (no depth).
   double amount = 1.0;
   WireReducer reducer = WireReducer::Sum;
   // TMM.10-fix2: valid: the source is this track's source (TX.all-free: a MIDI track's note source, or with port
   // kMainPort any track's own signal; see above).
   TrackId noteSource;
-  WireLaw law = WireLaw::Add;  // TX.patching
+  WireLaw law = WireLaw::Raw;  // MD.1 (above)
+  bool bipolar = false;        // MD.1: a Depth cable's polarity (runtime, as its depth); false on a Raw cable
   bool chain = false;          // TX.groups-fix1: a chain link of a grouped series (planned first; see above)
   TrackId mixer;               // TX.all-free: valid: the target is this track's mixer input (see above)
   // IG.1-2 (SPEC §15 2026-11-06 "single-signal cables"; "Instrument groups" below): a SINGLE-SIGNAL cable — the voices
@@ -1167,8 +1174,8 @@ struct Wire {
   std::optional<float> tap;  // |tap| ≤ kMaxWireTap
   TrackId recordInput;       // RT.1: valid: the target is this audio track's Audio In (see above)
   TrackId mixerOut;          // RT.1: valid: the source is this track's mixer output (see above)
-  bool travels() const noexcept { return law == WireLaw::Travel; }
-  bool adds() const noexcept { return law != WireLaw::Travel; }  // Add or Units: no amount
+  bool depth() const noexcept { return law == WireLaw::Depth; }  // MD.1: has a depth and a polarity
+  bool raw() const noexcept { return law == WireLaw::Raw; }
   bool fromNoteSource() const noexcept { return noteSource.valid(); }
   bool toMixer() const noexcept { return mixer.valid(); }
   bool toRecordInput() const noexcept { return recordInput.valid(); }  // RT.1
@@ -1209,9 +1216,11 @@ struct NoteOutput {
   std::string_view pin;    // drawn next to its pin (short)
   std::string_view atom;   // the voice terminal
   bool boolean = false;
+  // MD.1 (wire_depth.h): its declared range (0 … 1), or `units`: a physical unit (Hz) a cable adds Raw by default.
+  bool units = false;
 };
 inline constexpr NoteOutput kNoteOutputs[] = {
-    {"hz", "Hz", "Hz", "voice.hz", false},
+    {"hz", "Hz", "Hz", "voice.hz", false, true},
     {"gate", "gate", "gate", "voice.gate", true},
     {"velocity", "velocity", "vel", "voice.velocity", false},
 };

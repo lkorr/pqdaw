@@ -20,6 +20,7 @@
 #include "pq/core/automation_curve.h"
 #include "pq/document/audibility.h"
 #include "pq/document/devices.h"
+#include "pq/document/wire_depth.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
@@ -447,16 +448,15 @@ public:
       c.voice = voiced;
       c.chainInput = meta::kTypeChainInput;
     }
-    // TX.patching: the inputs wires reach become `in`s of the expansion (model.h "Modulation wires": the Add law; a
-    // Travel wire never targets an input).
+    // TX.patching: the inputs wires reach become `in`s of the expansion (model.h "Modulation wires": every cable into
+    // an input adds raw, MD.1: whatever its law).
     std::vector<uint8_t> wired(type->inputs.size(), 0);
     bool anyWired = false;
     for (const Wire* wp : into(d.id))
-      if (const Wire& w = *wp; !w.travels())
-        if (const int32_t i = type->inputIndex(w.param); i >= 0 && type->inputs[static_cast<size_t>(i)].kind == graph::Kind::Real) {
-          wired[static_cast<size_t>(i)] = 1;
-          anyWired = true;
-        }
+      if (const int32_t i = type->inputIndex(wp->param); i >= 0 && type->inputs[static_cast<size_t>(i)].kind == graph::Kind::Real) {
+        wired[static_cast<size_t>(i)] = 1;
+        anyWired = true;
+      }
     if (anyWired) c.wired = wired;
     return expandInstance(d, t, "", *type, c, settings, modulated);
   }
@@ -1223,9 +1223,9 @@ bool paramSigned(const graph::ParamDecl& d) noexcept {
   return std::any_of(d.attrs.begin(), d.attrs.end(), [](const graph::Attr& a) { return a.name == "signed"; });
 }
 // TX.knob-curves: whether wire `w` into a param whose patch takes its wires after its own law (an `in <param>_add`
-// beside it, user patch text) goes there: an Add or Units wire; a Travel wire never. (GU.4: no meta type has such a
+// beside it, user patch text) goes there: a Raw wire; a Depth wire (MD.1) never — it adds to the knob's position. (GU.4: no meta type has such a
 // param any more: the VCA, whose `value` was one, is a group preset whose knob is a value block's curve.)
-bool addsAfterLaw(const Wire& w, const Device&) { return !w.travels(); }
+bool addsAfterLaw(const Wire& w, const Device&) { return w.raw(); }
 
 // TX.patching: the number of `out`s of a callee (its signature's outputs before its exports).
 uint32_t outputCount(const graph::Patch& callee) noexcept {
@@ -2298,8 +2298,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       pin = point = in;
       lw.input = lw.signalIn = true;
     }
-    // A Travel wire goes into a param (never an input). GU.9: from any output too (a macro's value block: a mapping).
-    if (w.travels() && sourcePort != graph::kNone && lw.input) sourcePort = graph::kNone;
+    // MD.1: a Depth wire that reaches an input adds raw there (an input has no knob: model.h "Modulation wires").
     // TX.groups-fix1: a switched-off free device passing its chain input on (LDev::bypass) has only those two ports; a
     // wire to or from any other of its ports waits until it plays again.
     if ((dd.bypass && pin == graph::kNone) ||
@@ -3063,7 +3062,7 @@ enum WireK : uint32_t {
   kWAmount, kWIn, kWExport, kWChannel, kWReduce, kWDelay, kWTerm, kWSum,
   kWNote, kWNoteReal,  // TMM.10-fix2: a note source's voice terminal, its bool → real (TX.bool-real: a bool output's)
   kWMidL, kWMidR, kWMidAdd, kWMid,  // TX.groups: a wide signal into a meta module's input: its mid
-  kWOwn14,  // TX.knob-curves: an Add wire's own free slots (kWAmount, kWTerm, this) hold its site's @signed / dB nodes
+  kWOwn14,  // (free)
   kWNotePhase,  // TX.all-free-fix1: a notes cable into a phase input: phasor of the note's Hz
   kWTarget = 16,
   // SM.3: a gate input's conversion (keyed by its first wire: a wire into an input has no param site, so these slots are
@@ -3086,6 +3085,10 @@ enum TargetK : uint32_t {
 };
 static_assert(static_cast<uint32_t>(kWTarget) + static_cast<uint32_t>(kTUVoice) < kWireNodeSlots, "a wire's nodes fit its NodeRole::Wire slots");
 static_assert(kWMid == 13, "stereoOnly (above) names the slot by number");
+// MD.1: a Depth wire's normalisation (wire_depth.h) — it ends on a param, never an input, so the mid slots (an input's)
+// are free: its scale and offset params, each times its depth (param rate), then one muladd with the source (kWTerm).
+constexpr double kDepthMapLimit = 1.0e9;  // |scale|, |offset| (a source range down to 1e-9 wide)
+constexpr uint32_t kWDepthScale = kWMidL, kWDepthOffset = kWMidR, kWDepthGain = kWMidAdd, kWDepthBias = kWMid;
 
 std::string_view reducerAtom(WireReducer r) noexcept {
   switch (r) {
@@ -3401,14 +3404,13 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       }
       v = x;
     };
-    // GU.1 (lower.h "Modulation wires"): a control. Stage 1 in knob position: the Travel wires (amount · source) and,
-    // on a curve that is not linear, the Add wires (+1 = the whole travel); the `curve` atom; stage 2 on a linear
-    // curve: the Add wires in the curve's units, then its output conversion; stage 3: the migrated Units wires.
+    // GU.1 (lower.h "Modulation wires"): a control. Stage 1 in knob position: the Depth wires (MD.1: depth · the
+    // normalised source) and, on a curve that is not linear, the Raw wires (+1 = the whole travel); the `curve` atom;
+    // stage 2 on a linear curve: the Raw wires in the curve's units, then its output conversion.
     const dsp::Curve curve = controlCurve(*d.device, name, decl);
     const bool inUnits = addsInUnits(curve);
-    std::vector<const LWire*> wires, added, units;
-    for (const LWire* w : sites[si].wires)
-      (w->wire->travels() ? wires : w->wire->law == WireLaw::Units ? units : inUnits ? added : wires).push_back(w);
+    std::vector<const LWire*> wires, added;
+    for (const LWire* w : sites[si].wires) (w->wire->depth() || !inUnits ? wires : added).push_back(w);
     // The site's own nodes: keyed by its first wire, else its automation lane.
     const LWire* first = !sites[si].wires.empty() ? sites[si].wires.front() : nullptr;
     auto sid = [&](uint32_t k) {
@@ -3426,14 +3428,20 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       for (size_t i = 0; i < wires.size(); ++i) {
         const LWire& w = *wires[i];
         PortRef term;
-        if (w.wire->travels()) {
+        if (w.wire->depth()) {
           const std::string id = std::to_string(w.wire->id.value);
-          // SW-B-06: a fixed default (the amount arrives as its runtime param, addParams), so a moved amount leaves the
-          // patch, its unit hash and its JIT key as they were: a later structural edit elsewhere does not recompile it.
+          // SW-B-06: fixed defaults (the depth, scale and offset arrive as runtime params, addParams), so a moved depth
+          // or a polarity toggle leaves the patch, its unit hash and its JIT key as they were. MD.1: depth · (scale ·
+          // src + offset) = (depth · scale) · src + depth · offset: the two products at param rate, one muladd per
+          // sample (as the old Travel law's one mul).
           const PortRef amt = ir.param("w" + id, 0.0, -1.0, 1.0, wid(w, kWAmount));
-          term = ir.atom("mul", {amt, arriving(w)}, wid(w, kWTerm));
+          const PortRef k = ir.param("wk" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthScale));
+          const PortRef c = ir.param("wc" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthOffset));
+          const PortRef gain = ir.atom("mul", {amt, k}, wid(w, kWDepthGain));
+          const PortRef bias = ir.atom("mul", {amt, c}, wid(w, kWDepthBias));
+          term = ir.atom("muladd", {gain, arriving(w), bias}, wid(w, kWTerm));
         } else {
-          term = arriving(w);  // an Add wire into a curved control: its signal is the position it adds
+          term = arriving(w);  // a Raw wire into a curved control: its signal is the position it adds
         }
         sum = i == 0 ? term : ir.atom("add", {sum, term}, wid(w, kWSum));
       }
@@ -3450,7 +3458,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     }
     const bool convertLater = !added.empty() && curve.output != dsp::CurveOutput::None;
     v = ir.atom("curve", {p, ir.literal(convertLater ? 0.0 : 1.0), ir.literal(static_cast<double>(slot))}, sid(kTCurve));
-    if (!wires.empty() && added.empty() && units.empty()) {  // the tap in position (the views clamp the ring)
+    if (!wires.empty() && added.empty()) {  // the tap in position (the views clamp the ring)
       PortRef du = ir.atom("sub", {p, pk}, sid(kTUpSub));  // (FD.2: a per-lane control's first lane)
       if (laned) du = ir.atom("channel", {du, b.c0()}, sid(kTUpLane));
       const PortRef up = ir.atom("max", {du, b.c0()}, sid(kTUpMax));
@@ -3468,17 +3476,8 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
         hi = std::max(std::fabs(lo), std::fabs(hi));
         lo = -hi;
       }
-      addStage(added, lo, hi, curve.mode != dsp::CurveMode::Wrap, curve.step, units.empty(), ModulationTap::Domain::Curve);
+      addStage(added, lo, hi, curve.mode != dsp::CurveMode::Wrap, curve.step, true, ModulationTap::Domain::Curve);
       if (convertLater) v = ir.atom("db_to_gain", {v}, wid(*added.front(), kWTarget + static_cast<uint32_t>(kTUConv)));
-    }
-    if (!units.empty()) {
-      double lo = 0.0, hi = 1.0;
-      const bool ranged = paramRangeOf(decl, lo, hi);
-      if (ranged && paramSigned(decl)) {
-        hi = std::max(std::fabs(lo), std::fabs(hi));
-        lo = -hi;
-      }
-      addStage(units, lo, hi, ranged && !paramWraps(decl), curve.step, true, ModulationTap::Domain::Dsp);
     }
     if (curves != nullptr) {  // TX.mod-bands: the final value (the response displays' set port)
       (*curves)[siteIndex].value = ir.idOf(v.node);
@@ -4015,17 +4014,21 @@ bool paramDriven(const Plan& pl, const TrackDevs& td, uint32_t dev, std::string_
   return false;
 }
 
-void addParams(const Plan& pl, uint32_t index, const AudibilityMap& aud, std::vector<LoweredParam>& out,
-               const Callees* lib, const WirePlan& wp, const TrackDevs& td) {
+void addParams(const Project& doc, const Plan& pl, uint32_t index, const AudibilityMap& aud,
+               std::vector<LoweredParam>& out, const Callees* lib, const WirePlan& wp, const TrackDevs& td) {
   const Node& n = pl.nodes[index];
   const Track& t = *n.track;
   const std::string id = std::to_string(t.id.value);
-  // T4.7: the amount of every wire into this track (a param of the target's patch).
+  // T4.7: the depth of every Depth wire into this track (a param of the target's patch; MD.1: with its normalisation,
+  // wire_depth.h — a polarity toggle rewrites the scale and offset, ProjectLink::applyDeviceParams).
   for (const uint32_t wi : wp.wiresInto(index))
-    if (const LWire& w = wp.wires[wi]; w.wire->travels()) {  // TX.patching: an added wire has no amount
+    if (const LWire& w = wp.wires[wi]; w.wire->depth() && !w.input) {  // a Raw wire has no depth
       const std::string wid = std::to_string(w.wire->id.value);
+      const DepthMap m = depthMap(declaredRange(doc, *w.wire), w.wire->bipolar);
       out.push_back(LoweredParam{"wire" + wid + ":amount", index, "w" + wid, static_cast<float>(w.wire->amount),
                                  ParamRef::wireAmount(w.wire->id)});
+      out.push_back(LoweredParam{"wire" + wid + ":scale", index, "wk" + wid, static_cast<float>(m.scale), std::nullopt});
+      out.push_back(LoweredParam{"wire" + wid + ":offset", index, "wc" + wid, static_cast<float>(m.offset), std::nullopt});
     }
   // T4.1: every param of every lowered device (unconnected at the call: d<id>__<name> in the track patch).
   if (lib != nullptr) {
@@ -4693,7 +4696,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     if (n.kind == Kind::Audio && !mix.sourceOff && pl.audioInOf(*n.track) != nullptr) recTaps.push_back(i);  // RT.2
     out.graph.tracks.push_back(std::move(pt));
     if (mix.captureOwn) ownTaps.push_back(i);
-    addParams(pl, i, aud, out.params, lib, wp, devs[i]);
+    addParams(doc, pl, i, aud, out.params, lib, wp, devs[i]);
   }
   noteDeviceParams(p, out.params);  // AP.2
   out.master = pl.master;
@@ -4839,7 +4842,7 @@ std::vector<LoweredParam> paramsWith(const Project& p, bool tuningNodes, const C
     wp = planWires(p, pl, devs, deps, lib);
   }
   std::vector<LoweredParam> out;
-  for (uint32_t i = 0; i < pl.nodes.size(); ++i) addParams(pl, i, aud, out, lib, wp, devs[i]);
+  for (uint32_t i = 0; i < pl.nodes.size(); ++i) addParams(p, pl, i, aud, out, lib, wp, devs[i]);
   return out;
 }
 

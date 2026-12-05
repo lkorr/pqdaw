@@ -43,6 +43,7 @@
 #include "pq/ui/face_painter.h"
 #include "pq/ui/input.h"
 #include "pq/ui/theme.h"
+#include "pq/views/depth_arcs.h"
 #include "pq/views/meta/meta_face.h"
 
 namespace pq {
@@ -221,6 +222,19 @@ public:
   // Inside a gesture (begin … end: one undo step): the spread's ends `lo` / `hi` (offsets from All; a new spread gets
   // the tool's shape and seed). Outside one: one step of its own.
   virtual void setSpread(const doc::Binding& /*b*/, double /*lo*/, double /*hi*/) {}
+  // ---- MD.1: DEPTH ARCS (pq/views/depth_arcs.h; docs/plans/MD.md) ----
+  // The depth arcs control `b` shows now (a cable of the modulation focus reaches it), the focused ones last; empty:
+  // none. Valid until the next call. Default: none.
+  virtual std::span<const DepthArc> depthArcs(const doc::Binding& /*b*/) const { return {}; }
+  // A drag on an arc: beginDepth, any number of setDepth (the cable's depth in [−1, 1], a param write each), endDepth
+  // (one undo step) or cancelDepth (nothing changes). togglePolarity: Alt+click on an arc (one step).
+  virtual void beginDepth(doc::WireId /*wire*/) {}
+  virtual void setDepth(doc::WireId /*wire*/, double /*depth*/) {}
+  virtual void endDepth() {}
+  virtual void cancelDepth() {}
+  virtual void togglePolarity(doc::WireId /*wire*/) {}
+  // The arc's hover help ("LFO: depth +25 % bipolar"); "" none.
+  virtual std::string depthHelp(doc::WireId /*wire*/) const { return {}; }
 
 private:
   doc::DeviceId selected_;
@@ -308,6 +322,9 @@ public:
   virtual float stretchMinWidth() const noexcept { return 0.0f; }
   virtual bool interactive() const noexcept { return false; }
   virtual bool onPointer(const FacePointer& /*e*/, PanelTarget& /*t*/) { return false; }
+  // MD.1: whether an Alt+press at `local` is this element's (a knob's depth arc: Alt+click toggles the polarity) — a
+  // host that pans on Alt+drag (the circuit) passes such a press on instead.
+  virtual bool altPress(ui::Vec2 /*local*/, const PanelTarget& /*t*/) const { return false; }
   virtual bool dragging() const noexcept { return false; }
   virtual void cancelDrag(PanelTarget& /*t*/) {}
   virtual bool onKey(const ui::KeyEvent& /*e*/, PanelTarget& /*t*/) { return false; }

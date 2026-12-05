@@ -1187,6 +1187,15 @@ bool ViewContext::openProjectCircuit(doc::TrackId track, doc::DeviceId device) {
   return circuitOpener_(track, device);
 }
 
+void ViewContext::setModulationFocus(std::vector<doc::WireId> wires) {  // MD.1
+  std::sort(wires.begin(), wires.end());
+  wires.erase(std::unique(wires.begin(), wires.end()), wires.end());
+  if (wires == modFocus_) return;
+  modFocus_ = std::move(wires);
+  ++modFocusSerial_;
+  notify(view_change::kModFocus);
+}
+
 void ViewContext::setSelectedTrack(doc::TrackId t) {
   if (t == selectedTrack_) return;
   selectedTrack_ = t;

@@ -252,7 +252,7 @@ TEST_CASE("user library: hot-swap replaces the device's preset in place, keeping
   l.setPosition(l.sat, 0.9);
   REQUIRE(l.chain().savePreset(l.sat, false));  // "Wavetable.pqpreset": position 0.9
   l.setPosition(l.sat, 0.1);
-  const doc::WireId w = l.run(doc::ops::connectTravelWire(*l.ctx.doc(), l.ctx.store().ids(), lfo, "y", l.sat, "position")).wires[0];
+  const doc::WireId w = l.run(doc::ops::connectDepthWire(*l.ctx.doc(), l.ctx.store().ids(), lfo, "y", l.sat, "position")).wires[0];
   l.reindex();
   if (l.browser().list().renaming()) l.browser().list().renameField()->onCancel();
   const uint32_t index = doc::findDevice(*l.ctx.doc(), l.sat).index;

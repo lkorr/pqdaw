@@ -579,7 +579,7 @@ EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module) {
       on.id = ids.wire();
       on.from = group;
       on.port = std::string(kMainPort);
-      if (entry) on.to = w.to, on.param = w.param, on.law = w.law, on.amount = w.amount;
+      if (entry) on.to = w.to, on.param = w.param, on.law = w.law, on.amount = w.amount, on.bipolar = w.bipolar;
       else on.noteSource = {};
       PQ_DOC_TRY(k.add(AddWire{on}));
     }

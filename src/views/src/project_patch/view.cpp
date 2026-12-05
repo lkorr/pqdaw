@@ -12,6 +12,7 @@
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/views/depth_arcs.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/file_probes.h"
 #include <cstdio>
@@ -73,6 +74,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   canvas_->cableLevels = [this](std::span<const uint32_t> wires, std::span<float> levels) { cableLevels(wires, levels); };
   canvas_->cableSignalLive = [this] { return cableSignalLive(); };
   // The arrangement's clip popup, shown on a band lane, follows a pan / zoom (an embedded view: overwritten, no lanes).
+  canvas_->onSelectionChanged = [this] { syncModulationFocus(); };  // MD.1: the depth arcs follow the selection
   canvas_->onPinsMoved = [this] {
     if (ArrangementView* arr = laneArrangement()) arr->syncClipPopup();
   };
@@ -83,6 +85,11 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
+    if (bits & view_change::kModFocus) {  // MD.1: the knobs' depth arcs (faces and opened panels) follow the focus
+      canvas_->markDirty();
+      for (panel::PanelWindow* w : windows_)
+        if (w->visible()) w->markDirty();
+    }
     if ((bits & view_change::kWaveforms) && shown()) {  // an overview or a sample window arrived or grew
       damageLanes();
       canvas_->markDirty();  // WF.1: and the faces that draw a sample (a Sampler's well and editor)
@@ -1900,6 +1907,30 @@ std::vector<doc::DeviceId> ProjectPatchView::selectedDevices() const {
   return out;
 }
 
+std::vector<doc::WireId> ProjectPatchView::selectedWires() const {
+  std::vector<doc::WireId> out;
+  if (!canvas_->scene()) return out;
+  for (const uint32_t w : canvas_->selection().wires)
+    if (w < scene_.modelEdge.size() && scene_.modelEdge[w] != kNone && scene_.modelEdge[w] < patch_.edges.size()) {
+      const Edge& e = patch_.edges[scene_.modelEdge[w]];
+      if (e.kind == EdgeKind::Modulation) out.push_back(e.wire);
+    }
+  return out;
+}
+
+void ProjectPatchView::syncModulationFocus() {
+  const std::vector<doc::WireId> wires = selectedWires();
+  const std::vector<doc::DeviceId> devices = selectedDevices();
+  std::vector<uint32_t> key;
+  for (const doc::WireId w : wires) key.push_back(w.value);
+  key.push_back(0);
+  for (const doc::DeviceId d : devices) key.push_back(d.value);
+  if (key == focusKey_) return;
+  focusKey_ = std::move(key);
+  const doc::Snapshot& s = ctx_.doc();
+  ctx_.setModulationFocus(s ? modulationFocusOf(*s, wires, devices) : std::vector<doc::WireId>{});
+}
+
 bool ProjectPatchView::deleteSelection() {
   if (!canvas_->scene()) return false;
   const doc::Snapshot start = ctx_.doc();
@@ -2847,6 +2878,7 @@ ui::Menu* ProjectPatchView::openWireMenu(uint32_t edge, Vec2 at) {
       default: break;
     }
   }, "Delete"));
+  if (kind == EdgeKind::Modulation) appendDepthItems(items, ctx_, wire);  // MD.1: Unipolar / Bipolar / Raw / Invert / Reset
   return ui::openContextMenu(*canvas_, at, std::move(items));
 }
 
@@ -3036,12 +3068,10 @@ void ProjectPatchView::pollReadout() {
       const std::string& toLabel = tn.inputs[e.toPort].label.empty() ? tn.inputs[e.toPort].name : tn.inputs[e.toPort].label;
       readout_.title = source + " \xE2\x86\x92 " + tn.title + "." + toLabel;
       char buf[96];
-      // TX.patching: an added wire has no amount; a migrated one keeps its depth. GU.1: an Add wire adds in position
-      // (before a curved control's curve) or in the curve's units (a linear one: dB for a dB gain); a Units wire after it.
-      enum class Adds : uint8_t { Travel, KnobTravel, Units, Db, Input, Legacy } adds = Adds::Travel;
-      if (w != nullptr && w->law == doc::WireLaw::Units) {
-        adds = Adds::Legacy;
-      } else if (w != nullptr && !w->travels()) {
+      // MD.1: a Depth cable reads its depth and polarity; a Raw one how it adds (GU.1: in position before a curved
+      // control's curve, or in the curve's units on a linear one: dB for a dB gain).
+      enum class Adds : uint8_t { Depth, KnobTravel, Units, Db, Input } adds = Adds::Depth;
+      if (w != nullptr && w->raw()) {
         adds = Adds::Input;
         const doc::DeviceLoc tl = doc::findDevice(p, w->to);
         const doc::DeviceLibrary* devlib = ctx_.deviceLibrary();
@@ -3053,12 +3083,14 @@ void ProjectPatchView::pollReadout() {
         }
       }
       switch (adds) {
-        case Adds::Travel: std::snprintf(buf, sizeof buf, "amount %+.0f %%", w != nullptr ? w->amount * 100.0 : 0.0); break;
-        case Adds::KnobTravel: std::snprintf(buf, sizeof buf, "adds in knob position (1 = the whole range, through its curve)"); break;
-        case Adds::Units: std::snprintf(buf, sizeof buf, "adds in the knob's units"); break;
-        case Adds::Db: std::snprintf(buf, sizeof buf, "adds in dB"); break;
+        case Adds::Depth:
+          std::snprintf(buf, sizeof buf, "depth %+.0f %% %s", w != nullptr ? w->amount * 100.0 : 0.0,
+                        w != nullptr && w->bipolar ? "bipolar" : "unipolar");
+          break;
+        case Adds::KnobTravel: std::snprintf(buf, sizeof buf, "raw: adds in knob position (1 = the whole range)"); break;
+        case Adds::Units: std::snprintf(buf, sizeof buf, "raw: adds in the knob's units"); break;
+        case Adds::Db: std::snprintf(buf, sizeof buf, "raw: adds in dB"); break;
         case Adds::Input: std::snprintf(buf, sizeof buf, "adds to the input"); break;
-        case Adds::Legacy: std::snprintf(buf, sizeof buf, "adds in the param's units after its curve (older project)"); break;
       }
       readout_.value = buf;
       if (no != nullptr) {
@@ -3082,8 +3114,8 @@ void ProjectPatchView::pollReadout() {
           std::snprintf(buf, sizeof buf, " \xC2\xB7 moved +%.3g / -%.3g dB", static_cast<double>(s[0].up) * kDbPerNeper,
                         static_cast<double>(s[0].down) * kDbPerNeper);
           readout_.value += buf;
-        } else if (s[0].known && (adds == Adds::Units || adds == Adds::Legacy || adds == Adds::Input)) {
-          // TX.patching: an added wire's tap is in the param's units
+        } else if (s[0].known && (adds == Adds::Units || adds == Adds::Input)) {
+          // a Raw wire's tap is in the param's units
           std::snprintf(buf, sizeof buf, " \xC2\xB7 moved +%.4g / -%.4g", static_cast<double>(s[0].up), static_cast<double>(s[0].down));
           readout_.value += buf;
         } else if (s[0].known) {
