@@ -1061,5 +1061,6 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **FD.13 Lane strip fixes: tabs / Spread column scale with the module, zoom bugs, an 8-lane EQ module can't be grabbed, hover help in the status bar** 👁 (plan FD.13; user 2026-12-05) *(merged 7172d895; grab bug = the EQ plot swallowed presses)*
 
 ## MD · modulation depth on cables (plan docs/plans/MD.md; user 2026-12-05)
-- [ ] **MD.1 Depth wires: per-cable depth + unipolar / bipolar in knob travel, sources normalised by declared range, range arc on the knob, Raw opt-in** 👁 (plan MD.1)
+- [x] **MD.1 Depth wires: per-cable depth + unipolar / bipolar in knob travel, sources normalised by declared range, range arc on the knob, Raw opt-in** 👁 (plan MD.1) *(merged a5019deb; Travel / Units laws deleted)*
+- [ ] **MD.2 Range arcs on every modulatable control: the Envelope / Wavetable faces' own knobs, the VCA dial, sliders, rich-element controls (one shared arc drawer + drag)** 👁 (plan MD.1 UI; after MD.1)
 - [ ] **PB.4 A plugin node shows nothing: Polyverse Wider's editor never appears in its circuit node (empty body); hover text calls it a subcircuit** 👁 (bug report 2026-12-05_14-22-01; user 2026-12-05)

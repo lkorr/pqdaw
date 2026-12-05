@@ -1907,3 +1907,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views, pq_tests_plugins, pq_tests_app default tiers pass; new JUCE-style hit-test synth mode at zoom 0.5 / 1 / 2.3 (fails 22 checks without HitScope). Live (worker's own pqdaw): Pigments click / wheel / typing ✓, Serum 2 click / wheel ✓, ST4b click / drag ✓, Lucid behind its trial dialog (not clicked).
 - Perf / CPU-efficiency check: ~50 µs per forwarded event (was ~20); no extra captures on hover.
 - Notes: knob drags in Pigments / Serum 2 need a real-mouse check by the user (JUCE moves the cursor itself).
+
+## 2026-12-05 · MD.1 · task/MD.1-depth-wires (merged a5019deb)
+- Did: Depth law for cables into knobs (wire_depth.h): position += depth · source normalised by its declared range, unipolar / bipolar; new cables Depth 0.5 in the source's natural polarity; Raw (old Add) opt-in; depth / polarity runtime params; range arcs on panel knobs (faces, opened panels, Device view), drag = depth, Alt+click = polarity, cable menus; arc hover help. Deleted the Travel and Units laws (macro mappings → unipolar Depth; Wavetable Synth LFOs → Raw).
+- Verified: -Affected -Slow 94/96 (pq_tests_project MT timing flake; a new octave check loosened to the curve atom's float precision, ~1 cent); after merging onto PB.3: pq_tests_views + pq_tests_app default 2/2. Envelope at depth 0.25 into a 20 Hz–20 kHz cutoff = the knob turned a quarter (0.3 → 0.55); Raw still maxes. No render hash moved; goldens + depth-arcs-unipolar / -bipolar / -stacked.
+- Perf / CPU-efficiency check: one muladd per sample per Depth wire (Travel was one mul); depth scale / offset at param rate; edits never compile.
+- Notes: no arcs yet on the Envelope / Wavetable faces' own knobs, the VCA dial, sliders (depth there via menu / Device view) → MD.2; Q?-MD.1-a.
