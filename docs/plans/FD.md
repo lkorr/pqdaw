@@ -216,11 +216,8 @@ module's Even / Random / Scatter (no smear, no extra shapes for now). Runs befor
 Now there is zooming bugs if you zoom in and out, the buttons should stay a fixed reasonable size relative to the size
 of the module. Also idk what the buttons to the left of it do, mousing over should tell you what everything does in the
 bottom left." References: docs/reviews/FD.13/before-fd11-dots.png (the liked look) and fd11-tabs-now.png.
-- **Look**: FD.11's model stays (All master page, offsets, spread); only the strip changes. Restore the pre-FD.11 dot
-  pill (same pill, dots, on / off / has-values states). Add an "All" chip at the pill's left in the same style (selected
-  by default). The selected dot (or All) gets a short tab joining it to the module's top edge so it reads as the open
-  page. The stacked-pages hint is one or two thin offset outlines of the module's own shape behind it (same corner
-  radius, darker), not a separate light card frame around the node. No other chrome.
+- **Look**: (user, follow-up the same day: "you don't have to necessarily restore the old look, just fix the bugs I
+  described") keep FD.11's tab strip and stacked pages; fix only what is broken (below). No restyle.
 - **Size**: the pill, the dots, the tab joint and the Spread column scale with the module like its own face (node-space
   sizes, multiplied by zoom), at FD.9's size at 100 % zoom; replaces FD.9's "never shrinking on screen" rule. Fix the
   zoom bugs: reproduce at many zoom levels (in, out, fractional, during a zoom gesture) and make hit areas match drawing.
