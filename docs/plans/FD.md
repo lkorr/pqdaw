@@ -229,6 +229,10 @@ bottom left." References: docs/reviews/FD.13/before-fd11-dots.png (the liked loo
   has own values, click / double-click / right-click), All, every Spread column button (what it does + the gesture),
   the patch-view knobs / faces' controls, the toolbar. Then any other control whose widget already has a tooltip-like
   name. Spread column icons may get clearer glyphs if cheap.
+- **Grab bug** (user 2026-12-05: "I can't seem to grab an EQ filter meta module when it's in the x8 state"): reproduce an
+  EQ (filter meta module / group) on an 8-lane cable: grabbing / dragging it by its body and header must work at every
+  zoom; find what takes the press (lane strip, Spread column, stacked-page outlines, the group's own hit rules) and fix
+  it generally (only drawn parts hit; a module body always wins over decoration). Test it through real events.
 - Tests: real-dispatch at three zooms (dot click / All click / double-click on / off / Spread tool; hits match drawing);
   hover shows and clears the info line; goldens for the strip at 50 / 100 / 200 % and the info line. Verification:
   pq_tests_views default tier (+ pq_tests_ui if the info line lives in src/ui).
