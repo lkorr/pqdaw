@@ -22,6 +22,7 @@
 #include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/document/model.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/store.h"
 #include "pq/plugins/hosted_plugin.h"
 #include "pq/plugins/instance.h"
@@ -386,7 +387,16 @@ EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : 
   // PB.3: real mouse input captured by a node editor goes to the main window (getMessageHook). This thread only.
   if (cfg_.mainWindow != nullptr)
     msgHook_ = SetWindowsHookExW(WH_GETMESSAGE, reinterpret_cast<HOOKPROC>(&EditorHost::getMessageHook), nullptr, GetCurrentThreadId());
-  storeSub_ = store_.subscribe([this](const doc::StoreEvent&) {
+  storeSub_ = store_.subscribe([this](const doc::StoreEvent& ev) {
+    // PB.4: plugin devices a command added (not an undo / redo, not a load: those keep the modes they have).
+    if (cfg_.openAdded && ev.kind == doc::StoreEventKind::Dispatch && ev.after != nullptr)
+      for (const doc::DeviceId id : ev.changes.devices) {
+        const doc::Device* now = doc::findDevice(*ev.after, id).device;
+        if (now == nullptr || !doc::isPluginDevice(*now)) continue;
+        if (ev.before != nullptr && doc::findDevice(*ev.before, id).device != nullptr) continue;
+        if (std::find(added_.begin(), added_.end(), id.value) == added_.end()) added_.push_back(id.value);
+      }
+    if (ev.kind == doc::StoreEventKind::Reset) added_.clear();
     modesDirty_ = true;
     if (cfg_.wake) cfg_.wake();
   });
@@ -444,6 +454,17 @@ void EditorHost::setWindowOnly(doc::DeviceId d, bool on) {
 
 void EditorHost::setMode(doc::DeviceId d, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Node && windowOnly(d)) m = doc::PluginEditorMode::Window;  // the plugin's flag
+  std::erase(added_, d.value);  // (a mode of its own: not opened as a new device)
+  // PB.4: its Window already open: to the front.
+  if (m == doc::PluginEditorMode::Window)
+    if (const auto it = entries_.find(d.value); it != entries_.end() && it->second->mode == m && it->second->hwnd != nullptr &&
+                                                store_.view().editorMode(d.value) == m) {
+      const HWND w = it->second->hwnd;
+      if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+      SetWindowPos(w, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      SetForegroundWindow(w);
+      return;
+    }
   auto& all = store_.view().pluginEditors;
   doc::PluginEditorView v = all.count(d.value) != 0 ? all[d.value] : doc::PluginEditorView{};
   v.mode = m;
@@ -468,6 +489,20 @@ void EditorHost::setLayoutListener(const void* key, std::function<void()> fn) {
 
 void EditorHost::applyModes() {
   modesDirty_ = false;
+  // PB.4: new plugin devices open In Node (Window: the plugin's flag) once their instances exist; gone ones are dropped.
+  if (!added_.empty()) {
+    const doc::Snapshot& cur = store_.current();
+    std::erase_if(added_, [&](uint32_t id) {
+      if (cur == nullptr || doc::findDevice(*cur, doc::DeviceId{id}).device == nullptr) return true;
+      plugins::PluginInstance* inst = instanceOf(doc::DeviceId{id});
+      if (inst == nullptr) return false;  // (not loaded yet: a later pump)
+      if (inst->hasEditor() && store_.view().editorMode(id) == doc::PluginEditorMode::Off) {
+        doc::PluginEditorView& pev = store_.view().pluginEditors[id];
+        pev.mode = windowOnly(doc::DeviceId{id}) ? doc::PluginEditorMode::Window : doc::PluginEditorMode::Node;
+      }
+      return true;
+    });
+  }
   const doc::ViewState& v = store_.view();
   bool layout = false;
   for (auto it = entries_.begin(); it != entries_.end();) {

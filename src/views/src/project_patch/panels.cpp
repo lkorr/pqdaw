@@ -70,6 +70,14 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     if (std::sscanf(rest.c_str(), "%fx%f:%fx%f", &ew, &eh, &bw, &bh) != 4 || ew <= 0.0f || eh <= 0.0f) return nullptr;
     return makeEditorFace(*this, doc::DeviceId{f.owner}, {ew, eh}, {bw, bh});
   }
+  // PB.4: a plugin device not showing its editor: its plugin face ("<prefix><block w>x<h>").
+  if (std::string_view(f.path).starts_with(kPluginFacePrefix)) {
+    float bw = 0, bh = 0;
+    const std::string rest(std::string_view(f.path).substr(kPluginFacePrefix.size()));
+    if (std::sscanf(rest.c_str(), "%fx%f", &bw, &bh) != 2 || bw <= 0.0f || bh <= 0.0f) return nullptr;
+    const doc::DeviceId id{f.owner};
+    return makePluginFace(*this, id, {bw, bh}, panel::makeDocPanelTarget(ctx_, id, [c = canvas_]() -> ui::Widget* { return c; }));
+  }
   return nullptr;  // GU.11: no other block is drawn as a panel (a native engine: its face; atoms: symbols)
 }
 doc::PanelPtr ProjectPatchView::typePanelOf(const doc::Device& d) {

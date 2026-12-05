@@ -1178,7 +1178,12 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Editors** (VP.6, `pq/app/editor_host.h`, `editor_capture.h`; views side `pq/views/plugin_editors.h`): where an
   editor is shown is VIEW STATE (`doc::ViewState::pluginEditors`: Off / Window / Node, a Window's place; saved as the
   view's optional `"editors"`, not undoable, Q?-VP.6-a), set from the device menus' Editor submenu, the Device view's
-  title-bar button (Off → Node → Window) or the node's own buttons. `app::EditorHost` (the app's `views::PluginEditors`,
+  title-bar button (Off → Node → Window) or the node's own buttons. PB.4: a plugin device ADDED by a command (not an
+  undo / redo or a load) opens In Node once its instance exists (Window when the plugin is "Always in a Window";
+  `Config::openAdded`); `setMode(Window)` on an open Window raises it. In the project patch a plugin block that does not
+  show its editor (Off, Window, refused by the probe, opening, none) is its PLUGIN FACE (`project_patch/plugin_face.cpp`:
+  name, vendor · format, "Open editor" — In Node, its Window when the node refused it — and up to 8 of its params as
+  knobs, exposed ones first; a double-click on the block opens the editor too), never an empty box. `app::EditorHost` (the app's `views::PluginEditors`,
   on `ViewContext::pluginEditors()`) follows it on the main thread (`pump`: the shell's kEditorPump / kEditorTick events
   and after `pumpPlugins`). **Window**: a top-level window owned by the main window, its place saved, WM_CLOSE = Off.
   **Node**: the editor attached to a hidden host window — a LAYERED (alpha 1 of 255), click-through, no-activate, topmost WS_POPUP off

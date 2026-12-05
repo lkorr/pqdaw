@@ -3028,3 +3028,18 @@ Per display (how it was drawn → what was wrong → what changed):
   Raw / Invert / Reset Depth. Goldens `tests/views/golden/depth-arcs-unipolar.png`, `-bipolar.png`, `-stacked.png`.
 - **Please check:** the arc colours and thickness at small knob sizes; whether the arc should also show on the Envelope
   / Wavetable faces' own knobs and the VCA dial (not yet: Q?-MD.1-a).
+
+## 2026-12-05 · PB.4 · 👁 Plugin blocks are never empty (bug report 2026-12-05_14-22-01)
+- **Why Wider was empty:** a new plugin's editor started Off, and an Off plugin was drawn as a bare box. Wider itself
+  projects fine into its node (so do Squash, MCompressor, KClip3, Valhalla Supermassive, soothe2).
+- **New plugins open in their node:** a plugin you add (browser, Tab menu, Device view) shows its editor in its circuit
+  block at once; one marked "Always in a Window" opens its window instead. Loading a project or undo / redo keeps the
+  modes it had.
+- **Plugin face:** a plugin block not showing its editor (Off, in its window, refused by the node, no editor) shows its
+  name, vendor · format, an "Open editor" button ("Show editor window" when the window is open: brings it to the front)
+  and up to 8 of its params as knobs (drag, Shift fine, double-click default; turning one exposes it). Double-click on
+  the block opens the editor too. Golden: plugin-node-editor (the fx and Tape Echo blocks).
+- **Hover text:** "Wider — Polyverse Music · VST3 effect plugin 1.1.3. Click selects it, drag moves it; double-click
+  opens its editor …" instead of "Subcircuit Wider. Double-click to open it." (also on its pins).
+- **Please check:** whether new plugins opening in their node is what you want for big editors (Serum 2, Pigments make
+  wide nodes); the face's look (title strip contrast is the editor strip's).

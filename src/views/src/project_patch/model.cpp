@@ -622,6 +622,13 @@ struct Builder {
         n.w = std::max(n.w, es->x);
         n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH);
       }
+    // PB.4: any other plugin block is its plugin face (name, vendor and format, "Open editor", its params as knobs).
+    if (!n.editor && !n.expanded && !n.missing && own == nullptr && doc::isPluginDevice(d)) {
+      const ui::Vec2 fs = pluginFaceSize(d);
+      n.pluginFace = true;
+      n.w = std::max(n.w, fs.x);
+      n.h = std::max(rowsHeight(n), fs.y);
+    }
     if (n.expanded)
       for (const ExpandedSize& e : opt.expanded)
         if (e.device == d.id) {

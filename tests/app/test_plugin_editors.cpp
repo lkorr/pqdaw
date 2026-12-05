@@ -1034,6 +1034,144 @@ VOID CALLBACK closeMenus(HWND, UINT, UINT_PTR id, DWORD) {
 }
 }  // namespace
 
+// PB.4 (bug report 2026-12-05_14-22-01): a plugin block is never an empty box. The test synth's editor refused by the
+// node probe (it draws nothing): its block is the PLUGIN FACE (name, vendor and format, "Open editor", its params as
+// knobs); the button opens its Window (and raises it when open); the hover text names the plugin, not a subcircuit. A
+// plugin device added by a command opens In Node at once; one without an editor shows the face with "No editor".
+TEST_CASE("PB.4 editors: a node that refuses the editor shows the plugin face; its button opens the window; added plugins open in their node") {
+  std::map<std::string, bool> windowOnly;
+  const auto tweak = [&](app::EditorHost::Config& c) {
+    c.probeSeconds = 0.5;
+    c.windowOnly = [&](const std::string& k) { return windowOnly[k]; };
+    c.setWindowOnly = [&](const std::string& k, bool on) { windowOnly[k] = on; };
+  };
+  EditorApp a(PluginFormat::Vst3, tweak);
+  const auto settle = [&](double seconds) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(seconds)) {
+      a.frames(1);
+      (void)a.d.render();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+  auto draw = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_editor_draw");
+  REQUIRE(draw != nullptr);
+  // The device was there before the host: no editor opened for it (a load keeps the modes it has).
+  a.frames(2);
+  CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Off);
+  CHECK(a.host->hostWindow(a.dev) == nullptr);
+  {  // Off: the plugin face, not an empty box
+    a.zoomTo(1.0);
+    const views::project_patch::Node& n = a.node();
+    CHECK(n.pluginFace);
+    CHECK_FALSE(n.editor);
+    const uint32_t sn = a.view().scene().sceneNode[a.view().patch().nodeOf(a.dev)];
+    CHECK(a.view().canvas().panelOn(sn) != nullptr);
+    CHECK(n.w >= views::project_patch::metrics::kPluginFaceMinW);
+  }
+  draw(2);  // draws nothing: the node probe fails, the editor goes to a Window
+  doc::PluginEditorView v;  // (the Window off the virtual desktop: nothing shows on the user's screen)
+  v.placed = true;
+  v.x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 3000;
+  v.y = GetSystemMetrics(SM_YVIRTUALSCREEN) + 100;
+  a.ctx->store().view().pluginEditors[a.dev.value] = v;
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.zoomTo(1.0);
+  settle(1.2);
+  REQUIRE(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
+  a.zoomTo(1.0);
+  const views::project_patch::Node& n = a.node();
+  CHECK(n.pluginFace);
+  CHECK_FALSE(n.editor);
+  namespace m = views::project_patch::metrics;
+  const ui::Vec2 button = a.view().canvas().toDevice(
+      {n.x + n.w * 0.5f * n.scale, n.y + (m::kEditorTitleH + m::kPluginFaceInfoH + 2.0f + m::kPluginFaceButtonH * 0.5f) * n.scale});
+  const auto infoAt = [&](ui::Vec2 p) {
+    a.d.move(p);
+    a.frames(1);
+    const ui::InfoText t = a.view().canvas().info();
+    return std::string(t.title) + " | " + std::string(t.body);
+  };
+  {  // the hover text: the plugin, its vendor and format, what the button does — never "Subcircuit"
+    const std::string t = infoAt(button);
+    CAPTURE(t);
+    CHECK(t.starts_with("pq_test_synth | "));
+    CHECK(t.find("pqdaw tests · VST3 instrument plugin") != std::string::npos);
+    CHECK(t.find("Brings its editor window to the front") != std::string::npos);
+    CHECK(t.find("Subcircuit") == std::string::npos);
+    const std::string frame = infoAt(a.view().canvas().toDevice({n.x + 4.0f * n.scale, n.y + n.h * n.scale - 3.0f * n.scale}));
+    CAPTURE(frame);
+    CHECK(frame.find("double-click brings its editor window to the front") != std::string::npos);
+    CHECK(frame.find("Subcircuit") == std::string::npos);
+  }
+  // The user closes the window (Editor Off); the face's button opens it again — a Window (the plugin's flag).
+  a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+  a.frames(2);
+  CHECK(a.host->hostWindow(a.dev) == nullptr);
+  CHECK(infoAt(button).find("Opens its editor in a window") != std::string::npos);
+  a.d.click(button);
+  a.frames(3);
+  CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
+  HWND w = static_cast<HWND>(a.host->hostWindow(a.dev));
+  REQUIRE(w != nullptr);
+  CHECK((GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION) != 0);
+  CHECK(IsWindowVisible(w));
+  CHECK(GetParent(a.editorHwnd()) == w);
+  // Again: the same window (raised), not a second one.
+  const uint32_t windows = app::EditorHost::liveWindows();
+  a.d.click(button);
+  a.frames(3);
+  CHECK(a.host->hostWindow(a.dev) == w);
+  CHECK(app::EditorHost::liveWindows() == windows);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+  a.frames(2);
+  draw(0);
+
+  // A plugin added by a command (a new track's synth) opens its editor in its node at once (its "always in a window"
+  // flag, set by the failed probe above, cleared first: with it the new one opens in its Window).
+  windowOnly.clear();
+  doc::DocumentStore& st = a.ctx->store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Synth 2");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  const plugins::PluginDescriptor desc = pqt::describeOne(a.path);
+  auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
+  REQUIRE(e.ok());
+  REQUIRE(st.dispatch(e->command).ok());
+  const doc::DeviceId added = e->devices.at(0);
+  a.link->flush();
+  a.frames(3);
+  CHECK(st.view().editorMode(added.value) == doc::PluginEditorMode::Node);
+  CHECK(a.host->nodeSize(added).has_value());
+  CHECK(st.view().editorMode(a.dev.value) == doc::PluginEditorMode::Off);  // (the other one keeps its mode)
+  // One without an editor (the test effect) stays Off: its face says so.
+  const std::string fx = pqt::fxPath(PluginFormat::Vst3);
+  const plugins::PluginDescriptor fd = pqt::describeOne(fx);
+  REQUIRE(!fd.uid.empty());
+  auto ef = doc::ops::addPluginDevice(*st.current(), st.ids(), a.track, app::pluginRefOf(fd), false, doc::kAppend);
+  REQUIRE(ef.ok());
+  REQUIRE(st.dispatch(ef->command).ok());
+  const doc::DeviceId fxDev = ef->devices.at(0);
+  a.link->flush();
+  a.frames(3);
+  CHECK(st.view().editorMode(fxDev.value) == doc::PluginEditorMode::Off);
+  a.view().sync();
+  a.d.tree().layoutNow();
+  const uint32_t fn = a.view().patch().nodeOf(fxDev);
+  REQUIRE(fn != views::project_patch::kNone);
+  CHECK(a.view().patch().nodes[fn].pluginFace);
+  // Undo / redo of the add does not open it again after it was closed.
+  a.host->setMode(added, doc::PluginEditorMode::Off);
+  a.frames(2);
+  REQUIRE(st.undo());
+  REQUIRE(st.undo());
+  REQUIRE(st.redo());
+  a.link->flush();
+  a.frames(3);
+  CHECK(st.view().editorMode(added.value) == doc::PluginEditorMode::Off);
+  REQUIRE(st.redo());
+}
+
 TEST_CASE("VP.6 editors: live check with installed plugins (PQ_REAL_PLUGINS)" * doctest::skip(std::getenv("PQ_REAL_PLUGINS") == nullptr)) {
   std::string list = std::getenv("PQ_REAL_PLUGINS");
   const char* dump = std::getenv("PQ_REAL_DUMP");

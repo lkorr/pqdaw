@@ -534,6 +534,7 @@ private:
   ui::Cursor wireCursor_ = ui::Cursor::Crosshair;  // T4.16c: during a wire drag
   doc::WireClash hoverClash_ = doc::WireClash::None;  // WI.3: the clash the status line explains while hovering it
   mutable std::string infoTitle_;                  // TMM.10-fix2: a hovered note source's info (info() returns views)
+  mutable std::string infoBody_;                   // PB.4: a hovered plugin block's info body
   // TX.lane-edit
   bool laneFocus_ = false;   // the last press was in a lane
   bool laneHover_ = false;   // the pointer rests over a window body (laneCursor_ is what a press there would do)

@@ -11,6 +11,7 @@
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/lanes.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/ui/theme.h"
 #include "internal.h"
 #include "pq/ui/lines.h"
@@ -636,6 +637,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
             n.kind == NodeKind::AudioIn) continue;  // the symbol says it
         // TMM.4: a face is label-free; TX.panel-faces: a panel has its title; TX.mixer-look: so has a mixer's face.
         if (n.face != nullptr || n.groupPanel || n.kind == NodeKind::Mixer) continue;  // GU.3: a group's panel
+        if (n.editor || n.pluginFace) continue;  // VP.6 / PB.4: a plugin's editor or plugin face has its title strip
         if (n.symbol) continue;  // GU.5b: an atom block's symbol says what it is
         const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
         if (nr.x1 - nr.x0 < 24.0f * us || !overlaps(nr, clip)) continue;
@@ -1656,6 +1658,11 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         if (node != kNone && pp.nodes[node].kind == NodeKind::Tuning && pp.nodes[node].band < pp.bands.size()) {
           const doc::TrackId t = pp.bands[pp.nodes[node].band].track;
           v.setTuningOpen(t, !v.tuningOpen(t));
+          return true;
+        }
+        // PB.4: a double-click on a plugin block opens its editor (as its face's "Open editor").
+        if (node != kNone && pp.nodes[node].kind == NodeKind::Device && pp.nodes[node].pluginFace) {
+          openPluginEditor(v.context(), pp.nodes[node].device);
           return true;
         }
         if (node == kNone) {
@@ -3956,6 +3963,24 @@ ui::InfoText ProjectCanvas::info() const {
       return {"Dead end", (n.kind == NodeKind::Terminal ? !p.input : p.input) ? kDeadEndInputText : kDeadEndOutputText};
   }
   if (ui::InfoText t = refusal(); !t.empty()) return t;
+  // PB.4: a plugin block (its pins; the whole block where faces are not drawn) says what it is, not "Subcircuit".
+  if (const circuit::CanvasHit& h = hovered(); h.kind == circuit::CanvasHit::Kind::Node || h.kind == circuit::CanvasHit::Kind::Pin) {
+    const circuit::CircuitScene* sc = scene().get();
+    const uint32_t sn = h.kind == circuit::CanvasHit::Kind::Pin ? (sc != nullptr && h.index < sc->pins.size() ? sc->pins[h.index].node : kNone) : h.index;
+    const ProjectScene& ps = view_.scene();
+    const uint32_t mn = sn < ps.modelNode.size() ? ps.modelNode[sn] : kNone;
+    const ProjectPatch& pp = view_.patch();
+    if (mn < pp.nodes.size() && pp.nodes[mn].kind == NodeKind::Device && view_.context().doc() != nullptr)
+      if (const doc::Device* d = doc::findDevice(*view_.context().doc(), pp.nodes[mn].device).device; d != nullptr && doc::isPluginDevice(*d)) {
+        pluginBlockInfo(view_.context(), *d, infoTitle_, infoBody_);
+        if (h.kind == circuit::CanvasHit::Kind::Pin && sc != nullptr) {
+          const circuit::ScenePin& pin = sc->pins[h.index];
+          infoBody_ += std::string(pin.input ? " Input " : " Output ") +
+                       (pin.label != UINT32_MAX ? sc->strings[pin.label] : std::to_string(pin.port)) + ".";
+        }
+        return {infoTitle_, infoBody_};
+      }
+  }
   if (hovered().kind != circuit::CanvasHit::Kind::None) return CircuitCanvas::info();  // the node, pin or wire under the pointer
   return {"Project Patch",
           "The whole project as one circuit. Drag an export, or a note output from a track's lane (Hz, gate, velocity), onto a "

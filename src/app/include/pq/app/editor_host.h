@@ -43,6 +43,11 @@
 //            at 2 × the display scale): more texels, the same world size.
 //   Size     the editor's resize requests resize its window and node (the views lay out again); the node's handle asks
 //            the editor for a size (its constraints win).
+//   New      PB.4: a plugin device ADDED to the document (a command, not an undo / redo or a load) with an editor and no
+//            mode of its own opens In Node (Window when the plugin is "always in a window"), so its block shows its editor
+//            at once (Config::openAdded). Its mode is set once its instance exists.
+//   Raise    setMode(Window) on an editor already in its Window brings that window to the front (the plugin face's
+//            "Show editor window").
 //   Lifetime an editor is closed and its windows destroyed before its instance goes (PluginPool::setBeforeShutdown: the
 //            device deleted, its track deleted, a project closed or opened) and when its mode changes.
 //
@@ -102,6 +107,7 @@ public:
     bool pressFollow = true;  // tests: off (no window under the user's cursor)
     bool printWindow = false; // capture by PrintWindow instead of WGC (the fallback; tests)
     bool gpuPath = true;      // false: the CPU readback path even with interop (tests, measurements)
+    bool openAdded = true;    // PB.4: a plugin device added by a command opens its editor In Node (New above)
   };
   EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c);
   ~EditorHost() override;
@@ -203,6 +209,7 @@ private:
   Stats stats_;
   ui::Vec2 lastPopupAt_{0.0f, 0.0f};
   uint32_t slotCounter_ = 0;  // host windows' places off the desktop (one row each)
+  std::vector<uint32_t> added_;  // PB.4: plugin devices added by commands whose editor mode is still to set (New above)
 };
 
 }  // namespace pq::app
