@@ -1913,3 +1913,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 94/96 (pq_tests_project MT timing flake; a new octave check loosened to the curve atom's float precision, ~1 cent); after merging onto PB.3: pq_tests_views + pq_tests_app default 2/2. Envelope at depth 0.25 into a 20 Hz–20 kHz cutoff = the knob turned a quarter (0.3 → 0.55); Raw still maxes. No render hash moved; goldens + depth-arcs-unipolar / -bipolar / -stacked.
 - Perf / CPU-efficiency check: one muladd per sample per Depth wire (Travel was one mul); depth scale / offset at param rate; edits never compile.
 - Notes: no arcs yet on the Envelope / Wavetable faces' own knobs, the VCA dial, sliders (depth there via menu / Device view) → MD.2; Q?-MD.1-a.
+
+## 2026-12-05 · PB.4 · task/PB.4-empty-plugin-node (merged 7c53f73a)
+- Did: root cause: a new plugin's editor mode started Off and an Off plugin drew as an empty block. Added plugins now open In Node (Always-in-Window ones open their window); any block not showing its editor gets a plugin face (name, vendor · format, Open editor / Show editor window, up to 8 param knobs); plugin hover text (name, vendor, format, version, click / double-click / right-click).
+- Verified: pq_tests_views 1170/1170 (new test_plugin_face.cpp); pq_tests_app PB.4* / VP.6* / PB.3* 8/8. Live: Wider, Squash, MCompressor, KClip3, ValhallaSupermassive, soothe2 show their editors in the node. Golden plugin-node-editor re-recorded (it had recorded the bug).
+- Perf / CPU-efficiency check: the face is idle-free (repaints from the document), sized at layout, auto-open checks only changed devices.
