@@ -1895,3 +1895,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier; real-dispatch Tab → Plugins → type → place / undo; tag clicks; Couldn't-load expand + tooltip; pq_tests_library default; VP.7 app* 4/4. Goldens: + project-node-menu-plugins; re-recorded browser-plugins, project-node-menu, project-node-menu-midi.
 - Perf / CPU-efficiency check: fixed-column tag hits; node catalog rebuilt only on a plugin generation change; menu open 0.008 ms worst.
 - Notes: effect plugins picked from a cable's Tab menu land unwired (status note); Tab-insert onto a cable refuses plugins.
+
+## 2026-12-05 · FD.13 · task/FD.13-lane-strip-fixes (merged 7172d895)
+- Did: tab strip / stacked pages / Spread column scale with the module (22 px cells at 100 %), shown from the middle zoom level up; drawn == hit; the page counts as the module; a module body wins over decorations. Grab bug: the EQ's response plot swallowed every press on its empty area (any cable), and an opened EQ's inner lane strips took presses across its title strip; both fixed. Hover help: status-bar info line on setInfo / info(), cleared on leave, texts for tabs, All, Spread cells, face knobs, toolbar.
+- Verified: pq_tests_views default tier 1163/1163; new test_lane_strip.cpp (real events at 50 / 100 / 200 % and mid-zoom, 8-lane EQ grab by body / header). Goldens: + lane-strip-50/100/200/info; re-recorded lane strip goldens and 7 panel / project goldens (status row only).
+- Perf / CPU-efficiency check: hit tests per press / move over lane nodes only; no per-frame work added.
+- Notes: the info line shows while the detail view is hidden (the info view beside it shows the text otherwise).
