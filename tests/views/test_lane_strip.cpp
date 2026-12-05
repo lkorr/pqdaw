@@ -1,0 +1,371 @@
+// FD.13 (docs/plans/FD.md "FD.13"; project_patch_view.h "LANE TABS" / "SPREAD COLUMN"): the lane strip by real window
+// events at three zooms —
+//   - the tab cell, the page around the block and the Spread column scale with the module (node units × zoom: 22 px at
+//     100 %), also mid-way through a wheel zoom; what is drawn of a tab is what a press hits (laneTabShownRect): its
+//     centre hits it, just above it does not, the cards under it are the module's page (a press there grabs the module)
+//   - a tab click shows the lane's page, All the master page, a double-click switches the lane off / on, Spread toggles
+//     the tool
+//   - an EQ (a group: the filter meta module) on an 8-lane cable is grabbed and moved by its body (the response plot
+//     between its bands, which used to swallow the press) and its header; opened, by its capsule's title strip (where
+//     its bands' tabs used to be hit, drawn under the capsule)
+//   - the INFO LINE (the status bar's left end): hovering a lane tab, All, every Spread cell, a knob of the face, the page
+//     and the toolbar names it with a one-line description; it goes when the pointer leaves
+//   - goldens lane-strip-50 / -100 / -200 (a VCA on 8 lanes, lane 6's page, the Spread column shown) and lane-strip-info
+//     (the info line naming a lane tab)
+#include <doctest/doctest.h>
+
+#include <cmath>
+
+#include "lanes_face_fixture.h"
+#include "pq/document/lanes.h"
+#include "pq/ui/controls.h"
+
+using namespace lanes_face_fixture;
+
+namespace {
+
+using SB = ProjectCanvas::SpreadButton;
+
+void settle(Ui& u) {
+  u.d.step();
+  u.view().sync();
+  u.d.tree().layoutNow();
+  u.d.step();
+}
+void cable(Ui& u, doc::DeviceId from, doc::DeviceId to) {
+  doc::Wire w;
+  w.id = u.ctx.store().ids().wire();
+  w.from = from;
+  w.to = to;
+  REQUIRE(u.ctx.store().dispatch(doc::AddWire{w}).ok());
+}
+// Zoom `z` with block `g`'s top-left 120 px right of and 200 px under the canvas's.
+void zoomOn(Ui& u, doc::DeviceId g, double z) {
+  const Node& n = u.node(g);
+  circuit::CircuitCanvas::View v;
+  v.zoom = z;
+  v.x = n.x - 120.0 / z;
+  v.y = n.y - 200.0 / z;
+  u.view().canvas().setView(v);
+  settle(u);
+}
+Vec2 mid(const Rect& r) { return {(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}; }
+std::optional<uint32_t> tabOf(const Ui& u, doc::DeviceId g) {
+  const std::optional<ViewContext::LaneTab> t = u.ctx.laneTab();
+  if (!t || t->module != g) return std::nullopt;
+  return t->lane;
+}
+uint32_t offOf(const Ui& u, doc::DeviceId g) { return doc::laneMaskOff(*doc::findDevice(*u.ctx.doc(), g).device); }
+std::string infoLine(Ui& u) {
+  auto* l = dynamic_cast<Label*>(u.d.find("main/status-bar/message"));
+  REQUIRE(l != nullptr);
+  return l->text();
+}
+
+// Lanes → VCA → Merge on an 8-lane cable.
+struct Rig {
+  Ui u;
+  doc::DeviceId fan, vca, merge;
+  Rig() {
+    fan = u.place(u.spot(0, 0), "lanes", "Lanes");
+    vca = u.place(u.spot(1, 0), "vca", "VCA");
+    merge = u.place(u.spot(2, 0), "merge", "Merge");
+    cable(u, fan, vca);
+    cable(u, vca, merge);
+    settle(u);
+    REQUIRE(u.node(vca).maskLanes == 8);
+  }
+  uint32_t node() const { return u.pp().nodeOf(vca); }
+  Rect shown(uint32_t lane) const {
+    Rect r{};
+    REQUIRE(u.view().canvas().laneTabShownRect(node(), lane, r));
+    return r;
+  }
+  Rect cell(SB b) {
+    Rect page{};
+    REQUIRE(u.view().canvas().lanePageRect(node(), page));
+    u.d.move({(page.x0 + page.x1) * 0.5f, page.y1 - 2.0f});  // onto its page: the column shows (SW-A-06)
+    u.d.step();
+    Rect r{};
+    REQUIRE(u.view().canvas().spreadButtonRect(node(), b, r));
+    return r;
+  }
+};
+
+// The EQ module by Tab at `w`: "eq" first highlights the primitive; Down to the module.
+doc::DeviceId placeEq(Ui& u, graph::Point2 w) {
+  const size_t h0 = u.history();
+  u.d.move(u.view().canvas().toDevice(w));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  u.d.type("eq");
+  for (int k = 0; k < 12 && u.menu()->highlightedEntry() != nullptr && u.menu()->highlightedEntry()->name != "EQ"; ++k) {
+    u.d.press("Down");
+    u.d.step();
+  }
+  REQUIRE(u.menu()->highlightedEntry() != nullptr);
+  REQUIRE(u.menu()->highlightedEntry()->name == "EQ");
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  REQUIRE(u.history() == h0 + 1);
+  u.d.tree().layoutNow();
+  u.d.step();
+  return u.newest();
+}
+
+}  // namespace
+
+TEST_CASE("lane strip: scales with the module, hits match drawing, tab / All / double-click / Spread at three zooms and during a wheel zoom; real dispatch") {
+  Rig r;
+  Ui& u = r.u;
+  const float us = u.d.tree().scale();
+  for (const double zoom : {0.5, 1.0, 2.0}) {
+    CAPTURE(zoom);
+    zoomOn(u, r.vca, zoom);
+    const ProjectCanvas& c = u.view().canvas();
+    const float s = static_cast<float>(zoom) * us;
+    // Node units × zoom: the cell (22), the page's margin round the block (5), the column's cells (the tabs').
+    Rect cell0{}, page{};
+    REQUIRE(c.laneTabRect(r.node(), 0, cell0));
+    REQUIRE(c.lanePageRect(r.node(), page));
+    const Node& n = u.node(r.vca);
+    const Rect block = c.deviceRect(n.x, n.y, n.w, n.h);
+    CHECK(cell0.x1 - cell0.x0 == doctest::Approx(std::round(22.0f * s)));
+    CHECK(cell0.y1 - cell0.y0 == doctest::Approx(std::round(22.0f * s)));
+    CHECK(std::round(block.x0) - page.x0 == doctest::Approx(std::round(5.0f * s)));
+    const Rect tool = r.cell(SB::Tool);
+    CHECK(tool.x1 - tool.x0 == doctest::Approx(cell0.x1 - cell0.x0));
+    // Every tab: its drawn part's centre hits it; just above it, nothing; just under it (the cards) the module's page.
+    for (uint32_t lane = 0; lane < 8; ++lane) {
+      CAPTURE(lane);
+      const Rect t = r.shown(lane);
+      const ProjectCanvas::LaneTabHit h = c.laneTabAt(mid(t));
+      CHECK(h.node == r.node());
+      CHECK(h.lane == lane);
+      CHECK_FALSE(c.laneTabAt({mid(t).x, t.y0 - 1.0f}).valid());
+      CHECK_FALSE(c.laneTabAt({mid(t).x, t.y1 + 1.0f}).valid());
+      CHECK(c.lanePageAt({mid(t).x, t.y1 + 1.0f}) == r.node());
+    }
+    // A click on lane 4's tab: its page; All: the master page; a double-click on lane 6: off, again: on.
+    u.d.click(mid(r.shown(3)));
+    settle(u);
+    CHECK(tabOf(u, r.vca) == 3u);
+    u.d.click(mid(r.shown(ProjectCanvas::kAllTab)));
+    settle(u);
+    CHECK_FALSE(u.ctx.laneTab().has_value());
+    const size_t h0 = u.history();
+    u.d.doubleClick(mid(r.shown(5)));
+    settle(u);
+    CHECK(offOf(u, r.vca) == (1u << 5));
+    u.d.doubleClick(mid(r.shown(5)));
+    settle(u);
+    CHECK(offOf(u, r.vca) == 0u);
+    CHECK(u.history() == h0 + 2);
+    CHECK_FALSE(u.ctx.laneTab().has_value());
+    // The Spread tool: on, off.
+    u.d.click(mid(r.cell(SB::Tool)));
+    settle(u);
+    CHECK(u.ctx.spreadToolOn(r.vca));
+    u.d.click(mid(r.cell(SB::Tool)));
+    settle(u);
+    CHECK_FALSE(u.ctx.spreadToolOn(r.vca));
+    // The page under the block (its margin): a press there grabs and moves the module (down, then back up).
+    const Vec2 plate{(block.x0 + block.x1) * 0.5f, page.y1 - 2.0f * s};
+    REQUIRE(c.nodeAt(plate) == kNone);
+    REQUIRE(c.lanePageAt(plate) == r.node());
+    const float y0 = u.node(r.vca).y;
+    u.d.drag(plate, {plate.x, plate.y + 40.0f}, 6);
+    settle(u);
+    CHECK(u.node(r.vca).y > y0);
+    u.d.drag({plate.x, plate.y + 40.0f}, plate, 6);
+    settle(u);
+  }
+  // During a wheel zoom (Ctrl+wheel, a frame after each notch): the cell is the zoom's at every frame and a click on a
+  // tab's drawn centre hits it.
+  zoomOn(u, r.vca, 1.0);
+  Rect page{};
+  REQUIRE(u.view().canvas().lanePageRect(r.node(), page));
+  const Vec2 at{(page.x0 + page.x1) * 0.5f, page.y1 + 30.0f};
+  for (int notch = 0; notch < 3; ++notch) {
+    CAPTURE(notch);
+    (void)u.d.wheel(at, 1.0f, 0.0f, mod::kCtrl);
+    u.d.step();
+    CHECK(u.view().canvas().deviceScale() / us > 1.0f);
+    Rect cell{};
+    REQUIRE(u.view().canvas().laneTabRect(r.node(), 2, cell));
+    CHECK(cell.x1 - cell.x0 == doctest::Approx(std::round(22.0f * u.view().canvas().deviceScale())));
+    u.d.click(mid(r.shown(2)));
+    u.d.step();
+    CHECK(tabOf(u, r.vca) == 2u);
+    u.d.click(mid(r.shown(ProjectCanvas::kAllTab)));
+    u.d.step();
+    CHECK_FALSE(u.ctx.laneTab().has_value());
+  }
+}
+
+TEST_CASE("lane strip: an EQ on an 8-lane cable is grabbed and moved by its body and its header at three zooms, opened by its capsule's title strip; real dispatch") {
+  Ui u;
+  const doc::DeviceId fan = u.place(u.spot(0, 0), "lanes", "Lanes");
+  const doc::DeviceId eq = placeEq(u, u.spot(1, 0));
+  const doc::DeviceId merge = u.place(u.spot(4, 0), "merge", "Merge");
+  cable(u, fan, eq);
+  cable(u, eq, merge);
+  settle(u);
+  REQUIRE(u.node(eq).maskLanes == 8);
+  REQUIRE(u.node(eq).group);
+  for (const double zoom : {0.5, 1.0, 2.0}) {
+    CAPTURE(zoom);
+    // Its header (the face's top strip) and its body: the middle of the response plot, between the bands.
+    for (const bool header : {true, false}) {
+      CAPTURE(header);
+      zoomOn(u, eq, zoom);
+      const Node& n = u.node(eq);
+      const Vec2 p = header ? u.at(eq, {20.0f, 6.0f}) : u.at(eq, {n.w / n.scale * 0.5f, n.h / n.scale * 0.5f});
+      REQUIRE(u.view().canvas().nodeAt(p) == u.pp().nodeOf(eq));
+      const float x0 = n.x, y0 = n.y;
+      u.d.drag(p, {p.x + 50.0f, p.y + 30.0f}, 8);
+      settle(u);
+      CHECK(u.node(eq).x != x0);
+      CHECK(u.node(eq).y != y0);
+    }
+  }
+  // Opened: its bands sit on the lane cable inside it (each its own tab strip, drawn over the capsule under its title
+  // strip): the title strip takes the press and moves the EQ.
+  u.view().setGroupOpen(eq, true);
+  settle(u);
+  bool innerTabs = false;
+  for (const Node& m : u.pp().nodes) innerTabs = innerTabs || (m.capsule == u.pp().nodeOf(eq) && m.maskLanes == 8);
+  CHECK(innerTabs);
+  for (const double zoom : {0.75, 1.0, 2.0}) {
+    CAPTURE(zoom);
+    zoomOn(u, eq, zoom);
+    const Node& n = u.node(eq);
+    // Every point along the title strip: no tab, no column cell.
+    for (int k = 1; k < 16; ++k) {
+      const Vec2 p = u.view().canvas().toDevice({n.x + n.w * static_cast<float>(k) / 16.0f, n.y + 8.0f});
+      if (!u.view().canvas().rect().contains(p)) continue;
+      CAPTURE(k);
+      CHECK_FALSE(u.view().canvas().laneTabAt(p).valid());
+      CHECK_FALSE(u.view().canvas().spreadButtonAt(p).valid());
+    }
+    const Vec2 p = u.view().canvas().toDevice({n.x + 60.0f, n.y + 8.0f});
+    const float x0 = n.x;
+    u.d.drag(p, {p.x + 50.0f, p.y + 30.0f}, 8);
+    settle(u);
+    CHECK(u.node(eq).x != x0);
+  }
+}
+
+TEST_CASE("info line: a lane tab, All, every Spread cell, the page, a knob of the face and the toolbar say what they are in the status bar's left end; it goes when the pointer leaves") {
+  Rig r;
+  Ui& u = r.u;
+  zoomOn(u, r.vca, 1.0);
+  const ProjectCanvas& c = u.view().canvas();
+  auto hover = [&](Vec2 p) {
+    u.d.move(p);
+    u.d.step();
+    return infoLine(u);
+  };
+  CHECK(hover(mid(r.shown(2))).starts_with("Lane 3: processed"));
+  CHECK(infoLine(u).find("Double-click: this lane on / off") != std::string::npos);
+  CHECK(infoLine(u).find("Right-click") != std::string::npos);
+  CHECK(hover(mid(r.shown(4))).starts_with("Lane 5: processed"));  // the next tab: re-read
+  CHECK(hover(mid(r.shown(ProjectCanvas::kAllTab))).starts_with("All lanes"));
+  const std::pair<SB, const char*> cells[] = {{SB::Tool, "Spread tool — Click"},     {SB::Even, "Even spread — Click"},
+                                              {SB::Random, "Random spread — Click"}, {SB::Scatter, "Scatter spread — Click"},
+                                              {SB::Clear, "Clear spread — Click"}};
+  for (const auto& [b, text] : cells) {
+    CAPTURE(text);
+    CHECK(hover(mid(r.cell(b))).starts_with(text));
+  }
+  // The page beside the block.
+  Rect page{};
+  REQUIRE(c.lanePageRect(r.node(), page));
+  CHECK(hover({page.x1 - 3.0f, (page.y0 + page.y1) * 0.5f}).find("lane page") != std::string::npos);
+  // A knob of the module's face (the VCA's dial).
+  CHECK_FALSE(hover(u.at(r.vca, {85.0f, 61.0f})).empty());
+  // The toolbar's Play button.
+  CHECK(hover(u.d.center("main/control-bar/play")).starts_with("Play — "));
+  // Out of the window: cleared (the status message, none here, shows).
+  u.d.leave();
+  u.d.step();
+  CHECK(infoLine(u).empty());
+  // A status message set while the pointer stays: it shows until the pointer moves onto something else.
+  (void)hover(mid(r.shown(2)));
+  u.ctx.setStatus("Something happened");
+  u.d.step();
+  CHECK(infoLine(u) == "Something happened");
+  CHECK(hover(mid(r.shown(3))).starts_with("Lane 4"));
+  // With the detail view shown, the info view beside it says it (the status line keeps the status message).
+  u.ctx.setStatus("");
+  u.ctx.setDetailVisible(true);
+  settle(u);
+  CHECK(hover(mid(r.shown(2))).empty());
+  CHECK(u.shell->infoTitle().starts_with("Lane 3"));
+}
+
+TEST_CASE("info line: every control of the toolbar has a name and a description") {
+  Rig r;
+  Ui& u = r.u;
+  Widget* bar = u.d.find("main/control-bar");
+  REQUIRE(bar != nullptr);
+  uint32_t checked = 0;
+  for (size_t i = 0; i < bar->childCount(); ++i) {
+    Widget& w = bar->child(i);
+    if (!w.visible() || dynamic_cast<Control*>(&w) == nullptr || dynamic_cast<Label*>(&w) != nullptr) continue;
+    CAPTURE(w.name());
+    const IRect rc = w.rect();
+    u.d.move({static_cast<float>(rc.x) + static_cast<float>(rc.w) * 0.5f, static_cast<float>(rc.y) + static_cast<float>(rc.h) * 0.5f});
+    u.d.step();
+    CHECK(infoLine(u).find(" — ") != std::string::npos);
+    ++checked;
+  }
+  CHECK(checked >= 10);
+}
+
+namespace {
+// A VCA on 8 lanes at `zoom`: lane 3 off, lanes 2 and 5 with their own values, lane 6's page, the Spread column shown
+// (the pointer on the page). `info`: the pointer on lane 3's tab instead (the info line names it).
+void renderStrip(double zoom, const char* golden, bool info = false) {
+  Rig r;
+  Ui& u = r.u;
+  REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneMask(*u.ctx.doc(), r.vca, 0b100u)->command).ok());
+  const doc::DeviceId value = test_blocks::member(*u.ctx.doc(), r.vca, doc::kVcaValueName);
+  for (const uint32_t lane : {1u, 4u})
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneParam(*u.ctx.doc(), value, lane, 0.3 + 0.1 * lane)->command).ok());
+  u.ctx.setLaneTab(ViewContext::LaneTab{r.vca, 5});
+  settle(u);
+  {
+    const Node& n = u.node(r.fan);
+    circuit::CircuitCanvas::View v;
+    v.zoom = zoom;
+    v.x = n.x - 60.0 / zoom;
+    v.y = n.y - 200.0 / zoom;
+    u.view().canvas().setView(v);
+    settle(u);
+  }
+  Rect page{};
+  REQUIRE(u.view().canvas().lanePageRect(r.node(), page));
+  u.d.move(info ? mid(r.shown(2)) : Vec2{page.x1 - 2.0f, page.y1 - 2.0f});
+  u.d.step();
+  const double t0 = u.d.now();
+  while (u.d.now() - t0 < 5.0 && (u.view().canvas().cablesMoving() || u.d.tree().needsFrame())) u.d.advance(1.0 / 144.0);
+  CHECK_FALSE(u.view().canvas().pageFlipping());
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.advance(0.05);
+  auto img = u.d.render();
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  checkImage(golden, *img);
+}
+}  // namespace
+
+TEST_CASE("render: lane-strip-50 — the strip, the stack and the Spread column at 50 % zoom, in proportion to the module") {
+  renderStrip(0.5, "lane-strip-50");
+}
+TEST_CASE("render: lane-strip-100 — the same at 100 %") { renderStrip(1.0, "lane-strip-100"); }
+TEST_CASE("render: lane-strip-200 — the same at 200 %") { renderStrip(2.0, "lane-strip-200"); }
+TEST_CASE("render: lane-strip-info — the info line in the status bar names the lane tab under the pointer") {
+  renderStrip(1.0, "lane-strip-info", true);
+}

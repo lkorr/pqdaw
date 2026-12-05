@@ -464,7 +464,7 @@ public:
   ui::Cursor cursor() const noexcept override {
     if (drag_.on) return ui::Cursor::Move;
     if (hover_ >= 0 || hoverChip_ >= 0) return ui::Cursor::Pointer;
-    return hoverMag_ ? ui::Cursor::Crosshair : ui::Cursor::Inherit;
+    return ui::Cursor::Inherit;  // FD.13: the plot between the bands is the host's (a block: its move cursor)
   }
 
   // bug-mod-ghost: the SILHOUETTE. In the ghost pass t.responses() holds the driven controls where live modulation has
@@ -581,7 +581,6 @@ public:
         const bool changed = n != hover_ || c != hoverChip_;
         hover_ = n;
         hoverChip_ = c;
-        hoverMag_ = inMag;
         return changed;
       }
       case K::Down: {
@@ -619,8 +618,10 @@ public:
           addAt(e.local, t);
           return true;
         }
+        // FD.13 (user 2026-12-05: "I can't seem to grab an EQ"): a press on the plot where there is no band leaves the
+        // band selection and goes on to the host — on a block, a grab of the block (the plot is most of an EQ's face).
         t.selectGroup({});
-        return true;
+        return false;
       }
       case K::Up:
         if (!drag_.on) return false;
@@ -631,7 +632,6 @@ public:
       case K::Leave: {
         const bool changed = hover_ >= 0 || hoverChip_ >= 0;
         hover_ = hoverChip_ = -1;
-        hoverMag_ = false;
         return changed;
       }
     }
@@ -1494,7 +1494,6 @@ private:
   std::vector<Rgba> cols_;
   double zoom_ = 24.0;
   int32_t hover_ = -1, hoverChip_ = -1;
-  bool hoverMag_ = false;
   Drag drag_;
   bool wheel_ = false;
   doc::DeviceId wheelBand_;

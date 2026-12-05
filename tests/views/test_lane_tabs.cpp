@@ -470,7 +470,7 @@ TEST_CASE("spread column: Spread toggles the tool (Esc / again: off), a knob dra
       REQUIRE(u.view().canvas().spreadButtonRect(u.pp().nodeOf(r.vca), SB::Tool, cell));
       REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.vca), 0, tab));
       CHECK(cell.x1 - cell.x0 == doctest::Approx(tab.x1 - tab.x0));
-      CHECK(cell.x1 - cell.x0 >= 22.0f);
+      CHECK(cell.x1 - cell.x0 == doctest::Approx(std::round(22.0 * zoom)));  // FD.13: scales with the module
     }
     // Spread on: view state (no undo step); the panel target sees the tool.
     size_t h0 = u.history();
@@ -732,16 +732,17 @@ TEST_CASE("lane tabs (SW-A-06): a block drawn over a tab takes the press (and sh
   r.zoom(1.0);
   // A second VCA placed just above the first, its bottom edge over the first one's tab strip (the tabs are no block:
   // nothing makes room for them).
-  const graph::Point2 above{u.node(r.vca).x + 30.0f, u.node(r.vca).y - 8.0f - u.node(r.vca).h};
+  const graph::Point2 above{u.node(r.vca).x + 30.0f, u.node(r.vca).y - 18.0f - u.node(r.vca).h};
   const doc::DeviceId over = u.place(above, "vca", "VCA");
   settle(u);
-  // A tab whose top the block covers: a point there, and one on its visible lower part.
+  // A tab whose top the block covers: a point there, and one on its visible lower part (FD.13: of what is drawn of it,
+  // laneTabShownRect — the cards cover its foot).
   const uint32_t vcaNode = u.pp().nodeOf(r.vca), overNode = u.pp().nodeOf(over);
   std::optional<Vec2> covered, clear;
   for (uint32_t lane = 0; lane < 8 && !covered; ++lane) {
     Rect t{};
-    REQUIRE(u.view().canvas().laneTabRect(vcaNode, lane, t));
-    const Vec2 top{(t.x0 + t.x1) * 0.5f, t.y0 + 2.0f}, low{(t.x0 + t.x1) * 0.5f, t.y1 - 3.0f};
+    REQUIRE(u.view().canvas().laneTabShownRect(vcaNode, lane, t));
+    const Vec2 top{(t.x0 + t.x1) * 0.5f, t.y0 + 1.0f}, low{(t.x0 + t.x1) * 0.5f, t.y1 - 1.0f};
     if (u.view().canvas().nodeAt(top) == overNode && u.view().canvas().nodeAt(low) == kNone) covered = top, clear = low;
   }
   REQUIRE_MESSAGE(covered.has_value(), "the block placed covers no tab's top");
