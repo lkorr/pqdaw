@@ -1,5 +1,10 @@
 #include "pq/plugins/descriptor.h"
 
+#include <algorithm>
+#include <cctype>
+#include <numeric>
+#include <unordered_map>
+
 #include <nlohmann/json.hpp>
 
 #include "descriptor_json.h"
@@ -11,6 +16,31 @@ using json = nlohmann::json;
 std::string_view formatName(PluginFormat f) noexcept { return f == PluginFormat::Vst3 ? "vst3" : "clap"; }
 
 std::string PluginDescriptor::key() const { return std::string(formatName(format)) + ":" + uid; }
+
+std::vector<uint32_t> groupCopies(const std::vector<PluginDescriptor>& ds) {
+  std::vector<uint32_t> parent(ds.size());
+  std::iota(parent.begin(), parent.end(), 0u);
+  const auto find = [&](uint32_t i) {
+    while (parent[i] != i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const auto unite = [&](uint32_t a, uint32_t b) {  // the smaller index is the root: the group's first copy
+    a = find(a);
+    b = find(b);
+    if (a != b) parent[std::max(a, b)] = std::min(a, b);
+  };
+  std::unordered_map<std::string, uint32_t> byKey, byName;
+  for (uint32_t i = 0; i < uint32_t(ds.size()); ++i) {
+    const PluginDescriptor& d = ds[i];
+    if (auto [it, fresh] = byKey.try_emplace(d.key(), i); !fresh) unite(it->second, i);
+    if (d.name.empty()) continue;
+    std::string folded = d.vendor + '\n' + d.name;
+    for (char& c : folded) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (auto [it, fresh] = byName.try_emplace(std::move(folded), i); !fresh) unite(it->second, i);
+  }
+  for (uint32_t i = 0; i < uint32_t(parent.size()); ++i) parent[i] = find(i);
+  return parent;
+}
 
 namespace detail {
 

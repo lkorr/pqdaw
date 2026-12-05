@@ -61,6 +61,13 @@ struct PluginDescriptor {
   std::string key() const;
 };
 
+// PB.1: which descriptors are copies of one plugin (several folders / formats), so the browser can show one row per
+// plugin (PB.2). Two copies are one plugin when they have the same key() (the same plugin in another folder) or the
+// same vendor and name, ASCII case-insensitive, non-empty name (across VST3 / CLAP); transitively. Returns, for each
+// descriptor, its group: the index of the group's first descriptor in `ds` (out[i] == i: i is the first copy).
+// Not RT-safe.
+std::vector<uint32_t> groupCopies(const std::vector<PluginDescriptor>& ds);
+
 // JSON (the scanner child's output and the cache). Not RT-safe.
 std::string toJson(const std::vector<PluginDescriptor>& ds);
 Result<std::vector<PluginDescriptor>> descriptorsFromJson(std::string_view json);

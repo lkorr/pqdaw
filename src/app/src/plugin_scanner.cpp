@@ -73,6 +73,7 @@ void PluginScanner::takeResult() {
   std::vector<views::PluginScanFile> failed;
   std::vector<views::PluginScanPlugin> shown;
   for (const plugins::ScanEntry& e : r.entries) {
+    if (e.status == plugins::ScanStatus::Skipped) continue;  // PB.1: not a Windows x64 build: not an error
     if (e.status != plugins::ScanStatus::Ok) {
       failed.push_back({e.path, e.status == plugins::ScanStatus::TimedOut, e.reason});
       continue;

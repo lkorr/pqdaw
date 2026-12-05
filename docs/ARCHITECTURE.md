@@ -1010,7 +1010,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11, VP.13a; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11, VP.13a, PB.1; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.6b, what real plugins need of the host: plugin code runs only on a thread that is an
@@ -1116,6 +1116,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   `PluginPool::pumpOffline` between render chunks (≤ every 50 ms; settle and render), through their `MainThreadCalls`.
 - **Device view** (VP.4b): a plugin whose instance is missing (`ViewContext::pluginProblem`, the link's) shows its frame's
   title in the theme's error colour and the message on a line below it (`BlockFrame::setError`).
+- **Scanner checks and copies** (PB.1): before a child starts, `scan()` reads the binary's header (`scanner.cpp
+  checkBinary`): only a Windows x64 PE reaches a child; ELF / Mach-O / 32-bit / ARM builds (a bundle's
+  `Contents/<arch>` folders or the file's PE machine) become `ScanStatus::Skipped` with a plain reason and are not
+  errors (`ScanStats::skipped`; the app leaves them out of the failed list); a bundle without its binary fails as
+  "empty bundle" without a child. Files not cached as ok are checked on every scan. A `.vst3` folder without
+  `Contents/x86_64-win/<name>.vst3` that holds a nested `.vst3` bundle is entered (dearVR MICRO). The child loads the
+  binary itself first so a load failure says why ("missing DLL …", `loadErrorReason`); the parent words timeouts and
+  crashes ("timed out while scanning", "crashed while scanning"). `groupCopies(descriptors)` (`descriptor.h`) gives
+  each descriptor its group — the index of the first copy of the same plugin (same `key()`, or same vendor + name,
+  case-insensitive, across VST3 / CLAP) — for the browser's one row per plugin (PB.2); the cache keeps every copy.
 - **Browser, panel, presets, scan UI** (VP.7; Q?-VP.7-a, Q?-VP.7-b): the scan runs in `app::PluginScanner`
   (`pq/app/plugin_scanner.h`: `plugins::ScanService` — VP.7 adds its `finished` callback and `ScanConfig::retry` — behind
   `views::PluginScanPort`, `pq/views/prefs/plugin_prefs.h`); the views' catalog is the last FINISHED scan's Ok plugins

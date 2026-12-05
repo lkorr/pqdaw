@@ -4,6 +4,9 @@
 // (`pqdaw --scan-plugin <path> --out <file>`), so a plugin that crashes or hangs while loading marks its file failed
 // and never takes the app down. Results are cached keyed by (path, size, mtime): a rescan only starts children for
 // new or changed files. Not RT-safe; the app runs scan() on a background thread (ScanService).
+// PB.1: before a child is started the parent reads the binary's header: only a Windows x64 PE reaches a child; Linux /
+// macOS / 32-bit / ARM builds are Skipped (not failures), a bundle without its binary fails as "empty bundle" — no child
+// for either. A .vst3 folder holding a nested .vst3 bundle instead of Contents (dearVR) is entered.
 
 #include <atomic>
 #include <cstdint>
@@ -32,14 +35,15 @@ int scanChildMain(const std::string& path, const std::string& outFile);
 
 // ---- the parent side -----------------------------------------------------------------------------------------------
 
-enum class ScanStatus : uint8_t { Ok, Failed, TimedOut };
+// Skipped (PB.1): not a Windows x64 build (Linux / macOS / 32-bit / ARM), never loaded; not shown as an error.
+enum class ScanStatus : uint8_t { Ok, Failed, TimedOut, Skipped };
 
 struct ScanEntry {
   std::string path;   // the file or .vst3 bundle, UTF-8
   uint64_t size = 0;  // of the binary (a bundle's Contents/x86_64-win/<name>.vst3)
   uint64_t mtime = 0; // FILETIME of the binary
   ScanStatus status = ScanStatus::Ok;
-  std::string reason; // why it failed
+  std::string reason; // why it failed / was skipped, in plain words ("32-bit build", "missing DLL …", "empty bundle …")
   std::vector<PluginDescriptor> plugins;
 };
 
@@ -55,8 +59,9 @@ struct ScanConfig {
 
 struct ScanStats {
   uint32_t files = 0;             // plugin files found
-  uint32_t childrenLaunched = 0;  // files scanned now (the rest came from the cache)
-  uint32_t failed = 0;
+  uint32_t childrenLaunched = 0;  // child processes started (the rest came from the cache or the header check)
+  uint32_t failed = 0;            // Failed + TimedOut
+  uint32_t skipped = 0;           // PB.1: Skipped
 };
 
 struct ScanResult {
@@ -70,14 +75,15 @@ std::string defaultCacheFile();
 // %CommonProgramFiles%\VST3, %CommonProgramFiles%\CLAP, %LOCALAPPDATA%\Programs\Common\CLAP (existing ones only).
 std::vector<std::string> defaultScanFolders();
 
-// Every .vst3 bundle / file and .clap file under the folders (recursive; a bundle is not entered), sorted, unique.
+// Every .vst3 bundle / file and .clap file under the folders (recursive; a bundle is not entered, except a .vst3 folder
+// without Contents/x86_64-win/<name>.vst3 that holds a nested .vst3 bundle: the inner one is listed), sorted, unique.
 std::vector<std::string> findPluginFiles(const std::vector<std::string>& folders);
 
 // Scans the folders (cache first, children for the rest), writes the cache and returns everything. Blocking.
 // `progress` (optional) is called after each file with (done, total), from the calling thread.
 ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32_t)>& progress = {});
 
-// Scans one file in a child process now (no cache). For tests and Rescan of one entry.
+// Scans one file in a child process now (no cache, no header check: scan() does that first). For tests.
 ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs);
 
 // Cache file I/O (the parent; also for tests).
