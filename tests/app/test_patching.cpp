@@ -803,7 +803,7 @@ TEST_CASE("MD.1: an envelope at depth 0.25 into a 20 Hz - 20 kHz cutoff knob swe
   CHECK(std::fabs(r - t) <= 1e-4f * t);  // Raw: today's Add law — the knob maxed
   CHECK(d < 0.1f * t);
   // In octaves: the sweep is 0.25 of the knob's log2(1000) ≈ 9.97 octaves.
-  CHECK(std::log2(d / s) == doctest::Approx(0.25 * std::log2(1000.0)).epsilon(1e-4));
+  CHECK(std::log2(d / s) == doctest::Approx(0.25 * std::log2(1000.0)).epsilon(1e-3));  // (the float curve atom: ~1 cent)
   // Interpreter == JIT.
   const Cutoff dp = cutoffPatch(kKnob, WireLaw::Depth);
   CHECK(maxDiff(render(dp.low, 4800), render(dp.low, 4800, compile::jitUnitBackend())) == 0.0);
