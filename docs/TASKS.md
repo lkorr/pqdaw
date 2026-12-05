@@ -1062,3 +1062,4 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 
 ## MD · modulation depth on cables (plan docs/plans/MD.md; user 2026-12-05)
 - [ ] **MD.1 Depth wires: per-cable depth + unipolar / bipolar in knob travel, sources normalised by declared range, range arc on the knob, Raw opt-in** 👁 (plan MD.1)
+- [ ] **PB.4 A plugin node shows nothing: Polyverse Wider's editor never appears in its circuit node (empty body); hover text calls it a subcircuit** 👁 (bug report 2026-12-05_14-22-01; user 2026-12-05)
