@@ -1784,15 +1784,13 @@ Status setupBrowserSearch(Shell& shell) {
 
 // VP.7: the browser's Plugins category over demoPluginCatalog(): Instruments / Effects by vendor, pq_test_fx selected.
 // PB.2: the format tags (plain text columns, the default in the accent), and the Couldn't load section opened: one
-// failed file (a Linux build and a 32-bit one in the scan's failures are not listed).
+// failed file.
 Status setupBrowserPlugins(Shell& shell) {
   ViewContext& ctx = shell.context();
   ctx.library().setIndex(browserDemoIndex(ctx.projectDir() + "/samples"));
   static FakePluginScanPort port;
   port = FakePluginScanPort{};
-  port.current.failed = {{"D:/Plugins/Broken Synth.vst3", false, "crashed while scanning (0xC0000005)"},
-                         {"E:/Downloads/st4b/linux-x64/st4b.clap", false, "failed to load"},
-                         {"D:/Plugins/Old Delay.vst3", false, "VST3: cannot load: %1 is not a valid Win32 application. (193)"}};
+  port.current.failed = {{"D:/Plugins/Broken Synth.vst3", false, "crashed while scanning (0xC0000005)"}};
   ctx.setPluginScanPort(&port);
   ctx.setPluginCatalog([] { return demoPluginCatalog(); });
   ctx.setBrowserVisible(true);

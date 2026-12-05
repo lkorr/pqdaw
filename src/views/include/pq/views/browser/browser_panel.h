@@ -78,8 +78,8 @@ struct BrowserRow {
 
 // VP.7: a row of the Plugins category's tree — Instruments / Effects, a vendor in it, a plugin (its presets under it).
 // PB.2: and at the bottom the "Couldn't load (n)" section (closed by default) with a Failed row per file the last scan
-// could not load (its reason: the row's tooltip); files that are no Windows x64 build (Linux / macOS folders, 32-bit)
-// are not listed.
+// could not load (its reason: the row's tooltip; PB.1: builds that are no Windows x64 plugin are Skipped by the scanner,
+// never in that list).
 struct BrowserPluginRow {
   enum class Kind : uint8_t { Section, Vendor, Plugin, Failed };
   Kind kind = Kind::Plugin;
@@ -164,7 +164,7 @@ public:
   static constexpr size_t kPluginTagColumns = 2;
   static constexpr float kPluginTagColumn = 34.0f;  // logical px per tag column
   std::array<BrowserPluginTag, kPluginTagColumns> pluginTags(const BrowserRow& r) const;
-  // PB.2: the Couldn't load section's files (the scan port's failed files less the skipped ones), as listed.
+  // PB.2: the Couldn't load section's files (the scan port's failed files), as listed.
   const std::vector<PluginScanFile>& pluginFailures() const noexcept { return pluginFailed_; }
   size_t failedCount() const noexcept { return pluginFailed_.size(); }
   bool showingPlugins() const noexcept { return pluginMode(); }  // VP.13b: the plugin columns / no sample filters

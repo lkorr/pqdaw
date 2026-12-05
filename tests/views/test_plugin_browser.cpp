@@ -231,15 +231,12 @@ TEST_CASE("PB.2 browser: a click on a plugin's format tag adds that format; else
   CHECK(u.b->pluginTagRect(fx, 0).x > u.b->rowRect(fx).x + u.b->rowRect(fx).w / 2);
 }
 
-// PB.2: the files the scan could not load are listed at the bottom in a closed "Couldn't load (n)" section; a file that
-// is no Windows x64 build (a Linux folder, a 32-bit build) is not listed; a failed row shows its reason on hover.
-TEST_CASE("PB.2 browser: Couldn't load (n) — closed at the bottom, opens on a click, its reason on hover; skipped builds unlisted") {
+// PB.2: the files the scan could not load are listed at the bottom in a closed "Couldn't load (n)" section; a failed row
+// shows its reason on hover. (PB.1: Linux / 32-bit builds are Skipped by the scanner, never in the failed list.)
+TEST_CASE("PB.2 browser: Couldn't load (n) — closed at the bottom, opens on a click, its reason on hover") {
   Ui u;
   FakePluginScanPort scan;
   scan.current.failed = {{"D:/Plugins/Broken Synth.vst3", false, "crashed while scanning (0xC0000005)"},
-                         {"E:/Downloads/st4b/linux-x64/st4b.clap", false, "failed to load"},
-                         {"E:/Downloads/st4b/macos/st4b.vst3", false, "failed to load"},
-                         {"D:/Plugins/Old Delay.vst3", false, "VST3: cannot load: %1 is not a valid Win32 application. (193)"},
                          {"D:/Plugins/Hang.clap", true, ""}};
   u.ctx.setPluginScanPort(&scan);
   u.ctx.pluginCatalogChanged();  // (a scan finished)

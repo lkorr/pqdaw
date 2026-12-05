@@ -2978,10 +2978,10 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Browser rows** (`tests/views/golden/browser-plugins.png`): the VST3 / CLAP pills are gone. Each plugin row ends in two
   plain text columns (VST3, then CLAP; an empty column when it lacks that format), small and muted, the default format
   in the accent: CLAP whenever there is one, else VST3. A click on a tag adds that format; a double-click / drag adds
-  the default; right-click still offers both. Copies of one plugin (same id, or same vendor + name) are one row.
+  the default; right-click still offers both. Copies of one plugin (PB.1's grouping: same id, or same vendor + name)
+  are one row.
 - **Couldn't load (n)** at the bottom, closed: the files the scan could not load, the reason on hover (and in the
-  status line on a double-click). Linux / macOS / ARM folders and 32-bit builds are not listed (PB.1 makes this exact
-  in the scanner).
+  status line on a double-click). Linux / macOS / ARM / 32-bit builds are not listed (PB.1 skips them).
 - **Tab menu** (`tests/views/golden/project-node-menu-plugins.png`): a Plugins tab (plug glyph) with Plugin instruments /
   Plugin effects, the vendor as quiet text on each row; typing filters by name or vendor; a pick adds the plugin at
   the end of the track's chain exactly as a browser drop does (one undo step) and shows it at the pointer. The other

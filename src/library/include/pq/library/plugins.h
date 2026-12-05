@@ -4,9 +4,10 @@
 // the library. No file of the index is a plugin (the scanner's cache is the source: the app's ViewContext::pluginCatalog),
 // so the list is built here from the catalog's descriptions and searched with the index's fuzzy scorer.
 //
-//   items     one per plugin (samePlugin): the copies of a plugin — both formats, or the same format found twice (another
-//             folder, a second install) — are ONE item holding one ref per format (the first copy found of each);
-//             sorted instruments first, then by vendor, then by name (case-folded).
+//   items     one per plugin: a plugin found in both formats (same vendor, name and kind, case-folded) is ONE item with
+//             both refs (PB.2: the catalog already holds one copy per format: the app drops the others by
+//             plugins::groupCopies; a second ref in a format an item has is ignored); sorted instruments first, then by
+//             vendor, then by name (case-folded).
 //   format    an item's default format: CLAP when it has one (PB.2: its per-note tuning expression), else VST3; the
 //             browser's format tags and context menu offer the other one.
 //   search    a fuzzy subsequence score (search.h fuzzyScore) of the query against the name, else (lower) the vendor;
@@ -40,11 +41,6 @@ struct PluginList {
   // The item holding the ref with this format and uid, or −1.
   int32_t itemOf(std::string_view format, std::string_view uid) const noexcept;
 };
-
-// PB.2: whether two scanned refs are copies of one plugin: the same format and uid, else the same kind, vendor and name
-// (case-folded; across formats, whose ids differ). The one rule buildPluginList groups by (PB.1's scanner-side grouping
-// may replace it).
-bool samePlugin(const doc::PluginRef& a, const doc::PluginRef& b);
 
 PluginList buildPluginList(std::vector<doc::PluginRef> refs);
 

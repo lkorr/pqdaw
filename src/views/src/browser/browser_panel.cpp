@@ -589,27 +589,6 @@ bool BrowserPanel::pluginMode() const noexcept {
 }
 
 namespace {
-// PB.2: a file the scan found that is no Windows x64 plugin (PB.1's scanner skips these before loading them; until
-// then, told apart here): under a Linux / macOS / ARM build folder, or a 32-bit build (Windows error 193).
-bool skippedScanFile(const PluginScanFile& f) {
-  std::string path = f.path, why = f.reason;
-  for (char& c : path) c = c == '\\' ? '/' : library::foldChar(c);
-  for (char& c : why) c = library::foldChar(c);
-  size_t at = 0;
-  while (at <= path.size()) {  // each folder of the path
-    const size_t end = std::min(path.find('/', at), path.size());
-    const std::string_view seg = std::string_view(path).substr(at, end - at);
-    if (seg.starts_with("linux") || seg.starts_with("macos") || seg.starts_with("mac-") || seg.ends_with("-arm64") ||
-        seg.ends_with("_arm64") || seg.starts_with("arm64") || seg == "x86" || seg.starts_with("x86-") ||  // (VST3: x86-win)
-        seg == "win32" || seg.ends_with("-x86") || seg.ends_with("(x86)"))
-      if (end != path.size()) return true;  // (a folder, not the file's own name)
-    at = end + 1;
-  }
-  return why.find("32-bit") != std::string::npos || why.find("32 bit") != std::string::npos ||
-         why.find("not a valid win32") != std::string::npos || why.find("error 193") != std::string::npos ||
-         why.find("(193)") != std::string::npos;
-}
-
 constexpr std::string_view kFailedSection = "plugins:failed";
 }  // namespace
 
@@ -627,10 +606,7 @@ void BrowserPanel::syncPlugins() {
   PluginScanPort* scan = ctx_.pluginScanPort();
   if (const uint64_t rev = scan ? scan->revision() : 0; rev != pluginScanRev_) {
     pluginScanRev_ = rev;
-    pluginFailed_.clear();
-    if (scan)
-      for (PluginScanFile& f : scan->state().failed)
-        if (!skippedScanFile(f)) pluginFailed_.push_back(std::move(f));
+    pluginFailed_ = scan ? scan->state().failed : std::vector<PluginScanFile>{};  // (PB.1: Skipped builds are not in it)
   }
 }
 
