@@ -1889,3 +1889,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: header check before any child (only Windows x64 PE reaches a child; Linux / macOS / 32-bit / ARM = ScanStatus::Skipped with a plain reason, left out of the failed list); empty bundle fails without a child; nested .vst3 bundles entered (dearVR MICRO); plain child failure reasons (missing DLL / timed out / crashed while scanning); groupCopies() in descriptor.h groups copies per plugin.
 - Verified: pq_tests_plugins 44/44 cases; -Affected: pq_tests_app, pqdaw_idle_shell, JI lowering timing passed on re-run. User's folders into a scratch cache: ok 135 → 136, failed 14 → 2 (Blackhole empty bundle; AD2 timeout under 4 parallel scans), skipped 0 → 11.
 - Perf / CPU-efficiency check: 70-byte header read only for files not cached ok; 11 fewer child processes on the user's folders.
+
+## 2026-12-05 · PB.2 · task/PB.2-browser-tab (merged 556148fd)
+- Did: browser plugin rows without pills: one row per plugin, VST3 / CLAP as small muted text columns, the default (CLAP when both exist) in the accent, a tag click adds that format; "Couldn't load (n)" closed section with reasons; copies grouped by PB.1's groupCopies; Tab menu Plugins tab (Plugin instruments / Plugin effects, vendor secondary, typing filters) placing through loadDeviceItem (one undo step).
+- Verified: pq_tests_views default tier; real-dispatch Tab → Plugins → type → place / undo; tag clicks; Couldn't-load expand + tooltip; pq_tests_library default; VP.7 app* 4/4. Goldens: + project-node-menu-plugins; re-recorded browser-plugins, project-node-menu, project-node-menu-midi.
+- Perf / CPU-efficiency check: fixed-column tag hits; node catalog rebuilt only on a plugin generation change; menu open 0.008 ms worst.
+- Notes: effect plugins picked from a cable's Tab menu land unwired (status note); Tab-insert onto a cable refuses plugins.
