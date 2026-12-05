@@ -62,10 +62,11 @@ class ValueElement : public Element {
 public:
   using Element::Element;
   static constexpr size_t kSlots = 2;
-  bool dragging() const noexcept override { return drag_; }
+  bool dragging() const noexcept override { return drag_ || depth_.active(); }
   void cancelDrag(PanelTarget& t) override;
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override;
   void endWheel(PanelTarget& t) override;
+  bool altPress(ui::Vec2 l, const PanelTarget& t) const override { return depthAt(l, t).has_value(); }  // MD.2
 
 protected:
   double pos(const PanelTarget& t, size_t slot = 0) const;
@@ -106,6 +107,24 @@ protected:
   bool spreadMove(const FacePointer& e, PanelTarget& t, float axisPx);
   // The band of the range outside the track and the lanes' ticks across it; the tool's ring while it is on.
   void paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, ui::Rgba accent, ui::Rgba ink, float scale) const;
+  // ---- MD.2: DEPTH ARCS on every value control (pq/views/depth_arcs.h: one drawer, one gesture) ----
+  // Where slot `slot`'s arcs go (element-local units; nullopt: none). A kind with a continuous control says.
+  virtual std::optional<DepthTrack> depthTrack(size_t /*slot*/) const { return std::nullopt; }
+  // Paints the arcs slot `slot` shows now (nothing on a ghost pass); returns whether there were any.
+  bool paintDepth(ui::FacePainter& p, const ElementEnv& env, size_t slot = 0) const;
+  // A Down on an arc: Alt flips its polarity, else the depth drag begins (true: taken). depthPointer: a Move / Up of
+  // the running depth drag (true: taken).
+  bool depthPress(const FacePointer& e, PanelTarget& t);
+  bool depthPointer(const FacePointer& e, PanelTarget& t) { return depth_.pointer(e, t); }
+  // Whether `l` lies on the arcs drawn last (a kind's hit area reaches them).
+  bool depthCovers(ui::Vec2 l) const;
+  struct DepthHit {
+    size_t slot, arc;
+  };
+  std::optional<DepthHit> depthAt(ui::Vec2 l, const PanelTarget& t) const;
+  DepthArcDrag depth_;
+  mutable std::array<uint32_t, kSlots> arcCount_{};  // the arcs drawn last per slot
+
   bool spread_ = false;  // the drag sets the range
   int spreadEnd_ = 0;    // 0 both ends; −1 lo, +1 hi (Ctrl); 2: Ctrl, not chosen yet
   double lo0_ = 0.0, hi0_ = 0.0;

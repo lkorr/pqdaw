@@ -77,6 +77,15 @@ std::optional<double> DocTarget::ghostPosition(size_t param) const {
   return lm.ghostPosition(device_, name, pos, doc::metaParamCurve(*d, path_, type_, param));
 }
 
+// MD.2: a chain meta device's own params are wire targets (a nested call's are not), as ghostPosition.
+std::span<const DepthArc> DocTarget::depthArcs(size_t param) const {
+  arcs_.clear();
+  if (!path_.empty() || param >= type_.params.size() || ctx_.modulationFocus().empty() || dev() == nullptr) return {};
+  const double pos = std::clamp(faceValueToTravel(*this, type_, param, value(param)), 0.0, 1.0);
+  views::depthArcs(*ctx_.doc(), ctx_.modulationFocus(), device_, type_.params[param].name, pos, arcs_);
+  return arcs_;
+}
+
 bool DocTarget::modulated(size_t param) const {
   return path_.empty() && param < type_.params.size() && ctx_.liveModulation().modulated(device_, type_.params[param].name);
 }

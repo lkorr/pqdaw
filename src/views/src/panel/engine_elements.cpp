@@ -261,6 +261,8 @@ public:
     return false;
   }
   bool dragging() const noexcept override { return pressed_ && face_ && face_->dragging(); }
+  // MD.2: an Alt+press on the face's depth arc is the face's (it flips the cable's polarity).
+  bool altPress(Vec2 local, const PanelTarget& /*t*/) const override { return face_ && face_->altPress(toFace(local, fit())); }
   void cancelDrag(PanelTarget& /*t*/) override {
     if (face_ && pressed_) face_->cancelDrag();
     pressed_ = false;

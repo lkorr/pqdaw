@@ -185,6 +185,7 @@ public:
       p.disc(c, kHandleR, th.face.handle);
       p.ring(c, kHandleR - 0.6f, 1.0f, ui::mulAlpha(th.face.value, 0.9f));
     }
+    paintDepthArcs(p, env);  // MD.2: the focused cables' ranges along each control's travel
   }
 
   void liveRects(std::vector<Rect>& out) const override { out.push_back({kDisp.x0, kDisp.y0, kDisp.x1, kDisp.y1}); }
@@ -193,6 +194,7 @@ public:
   int32_t hitTest(Vec2 l, float pxPerUnit) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
     layout();
+    if (const int32_t d = depthHit(l); d != kNone) return d;  // MD.2: a depth arc first
     // The NEAREST target wins: each has a reach (its radius plus a margin), grown at small zooms so a few device px
     // always hit something; between targets, the one whose edge is closest. Breakpoints and bend rings beat the lines
     // they sit on by a small bias.
@@ -226,6 +228,7 @@ public:
 
   bool onPointer(const FacePointer& e) override {
     using K = FacePointer::Kind;
+    if (depthPointer(e)) return true;  // MD.2
     switch (e.kind) {
       case K::Down: return down(e);
       case K::Move:
@@ -247,14 +250,19 @@ public:
     return false;
   }
 
-  bool dragging() const noexcept override { return drag_ >= 0; }
+  bool dragging() const noexcept override { return drag_ >= 0 || depthDragging(); }
   void cancelDrag() override {
+    cancelDepthDrag();
     if (drag_ >= 0 && begun_) target().cancel();
     drag_ = kNone;
     begun_ = false;
   }
 
   ui::Cursor cursor(int32_t part) const noexcept override {
+    if (isDepthPart(part)) {  // MD.2: an arc drags along its control's travel
+      const size_t p = static_cast<size_t>((part - kDepthPart) / kDepthStride);
+      return p == meta::kEnvAttack || p == meta::kEnvDecay || p == meta::kEnvRelease ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
+    }
     switch (part) {
       case kPeak:
       case kRelEnd: return ui::Cursor::ResizeEW;
@@ -282,6 +290,7 @@ public:
   }
 
   void describe(int32_t part, std::string& title, std::string& body) const override {
+    if (isDepthPart(part)) return MetaFace::describe(part, title, body);  // MD.2
     char buf[200];
     auto ms = [&](size_t p) {
       const double s = value(p);
@@ -334,6 +343,40 @@ public:
 
 protected:
   bool voicesPolled(bool changed) override;
+  // MD.2: each control's travel as a line: a time breakpoint's along its segment's full travel (the fit's width) beside
+  // the level it sits at, the sustain up the plateau's middle, a bend up through its ring (the drag's 78 units), the
+  // amount beside its slider; kept inside the well.
+  std::optional<DepthTrack> depthTrack(size_t param) const override {
+    layout();
+    const float seg = kSeg * fit_, lvl = kY0 - kY1;
+    const Rect well{kDisp.x0 + 2.0f, kDisp.y0 + 2.0f, kDisp.x1 - 2.0f, kDisp.y1 - 2.0f};
+    const float floorPx = 150.0f;  // (the face's drag law: the control's extent on screen, never less than 150 px)
+    auto horiz = [&](float x0, float y, float side) {
+      DepthTrack t = DepthTrack::linear({x0, y}, {x0 + seg, y}, {0.0f, side}, 7.0f, floorPx);
+      return t.clipTo(well);
+    };
+    switch (param) {
+      case meta::kEnvAttack: return horiz(kX0, kY1, -1.0f);
+      case meta::kEnvDecay: return horiz(pt_[1].x, pt_[2].y, 1.0f);
+      case meta::kEnvRelease: return horiz(pt_[3].x, kY0, 1.0f);
+      case meta::kEnvSustain: {
+        const float x = (pt_[2].x + pt_[3].x) * 0.5f;
+        return DepthTrack::linear({x, kY0}, {x, kY1}, {1.0f, 0.0f}, 0.0f, floorPx);
+      }
+      case meta::kEnvACurve:
+      case meta::kEnvDCurve:
+      case meta::kEnvRCurve: {
+        const size_t s = param - meta::kEnvACurve;
+        const Vec2 c = bendAt(static_cast<int>(s));
+        const float t = travel(param);  // the ring sits at its own travel: the line runs through it
+        DepthTrack d = DepthTrack::linear({c.x, c.y + t * lvl}, {c.x, c.y - (1.0f - t) * lvl}, {1.0f, 0.0f}, kBendR + 3.0f, floorPx);
+        return d.clipTo(well);
+      }
+      case meta::kEnvAmount:
+        return DepthTrack::linear({kAmtX, kAmtY1}, {kAmtX, kAmtY0}, {-1.0f, 0.0f}, kAmtHalfW + 4.0f, floorPx);
+      default: return std::nullopt;
+    }
+  }
 
 private:
   // ---- values and the shape ----

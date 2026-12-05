@@ -3,12 +3,225 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 
 #include "pq/document/edit_ops.h"
 #include "pq/document/wire_depth.h"
+#include "pq/views/meta/meta_face.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views {
+
+// ---- MD.2: the document's side of the gestures ----------------------------------------------------------------------
+
+void DepthEditor::begin() {
+  if (!gesture_ && !ctx_.store().inGesture()) gesture_ = ctx_.store().beginGesture("Modulation Depth").ok();
+}
+void DepthEditor::set(doc::WireId wire, double depth) {
+  const doc::Snapshot& s = ctx_.doc();
+  if (!s) return;
+  auto e = doc::ops::setWireAmount(*s, wire, depth);
+  if (!e) {
+    ctx_.setStatus(e.error().message);
+    return;
+  }
+  if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+  if (const doc::Wire* w = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *w));
+}
+void DepthEditor::end() {
+  if (gesture_ && ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+  gesture_ = false;
+}
+void DepthEditor::cancel() {
+  if (gesture_ && ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
+  gesture_ = false;
+}
+void DepthEditor::togglePolarity(doc::WireId wire) {
+  const doc::Snapshot& s = ctx_.doc();
+  const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
+  if (w == nullptr || !w->depth()) return;
+  auto e = doc::ops::setWirePolarity(*s, wire, !w->bipolar);
+  if (!e) {
+    ctx_.setStatus(e.error().message);
+    return;
+  }
+  if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+  if (const doc::Wire* x = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *x));
+}
+std::string DepthEditor::help(doc::WireId wire) const {
+  const doc::Snapshot& s = ctx_.doc();
+  const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
+  return w != nullptr ? depthText(*s, *w) : std::string();
+}
+
+// ---- MD.2: the shared drawer and gesture ------------------------------------------------------------------------------
+
+namespace {
+constexpr float kTau = 2.0f * std::numbers::pi_v<float>;
+float len(ui::Vec2 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
+float dot(ui::Vec2 a, ui::Vec2 b) noexcept { return a.x * b.x + a.y * b.y; }
+ui::Vec2 polarAt(ui::Vec2 c, float r, float a) noexcept { return {c.x + r * std::cos(a), c.y + r * std::sin(a)}; }
+}  // namespace
+
+DepthTrack DepthTrack::rotary(ui::Vec2 c, float r0, float a0, float sweep, float dragPx, float scale) noexcept {
+  DepthTrack t;
+  t.kind = Kind::Rotary;
+  t.c = c;
+  t.r0 = r0;
+  t.a0 = a0;
+  t.sweep = sweep;
+  t.dragPx = dragPx;
+  t.scale = scale;
+  t.step = 2.75f * scale;
+  return t;
+}
+
+DepthTrack DepthTrack::linear(ui::Vec2 p0, ui::Vec2 p1, ui::Vec2 side, float off0, float dragPx, float scale) noexcept {
+  DepthTrack t;
+  t.kind = Kind::Linear;
+  t.p0 = p0;
+  t.p1 = p1;
+  const float sl = len(side);
+  t.side = sl > 0.0f ? ui::Vec2{side.x / sl, side.y / sl} : ui::Vec2{0.0f, 1.0f};
+  t.off0 = off0;
+  t.scale = scale;
+  t.step = 2.75f * scale;
+  const ui::Vec2 d{p1.x - p0.x, p1.y - p0.y};
+  const float l = len(d);
+  t.dragDir = l > 0.0f ? ui::Vec2{d.x / l, d.y / l} : ui::Vec2{0.0f, -1.0f};
+  t.dragUnits = l;
+  t.dragPx = dragPx;
+  return t;
+}
+
+DepthTrack& DepthTrack::clipTo(const ui::Rect& r) noexcept {
+  // Each axis the line moves along: the positions inside [lo, hi] of that axis.
+  auto clip = [&](float a0, float a1, float lo, float hi) {
+    if (std::fabs(a1 - a0) < 1e-6f) return;
+    float u = (lo - a0) / (a1 - a0), v = (hi - a0) / (a1 - a0);
+    if (u > v) std::swap(u, v);
+    shownLo = std::max(shownLo, u);
+    shownHi = std::min(shownHi, v);
+  };
+  clip(p0.x, p1.x, r.x0, r.x1);
+  clip(p0.y, p1.y, r.y0, r.y1);
+  return *this;
+}
+
+ui::Vec2 DepthTrack::at(float t, size_t i) const noexcept {
+  const float o = off0 + step * static_cast<float>(i);
+  return {p0.x + (p1.x - p0.x) * t + side.x * o, p0.y + (p1.y - p0.y) * t + side.y * o};
+}
+
+void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body) {
+  const float s = t.scale;
+  for (size_t i = 0; i < arcs.size(); ++i) {
+    const DepthArc& a = arcs[i];
+    const float w = (a.focused ? 2.2f : 1.5f) * s;
+    const ui::Rgba col = ui::withAlpha(a.colour, a.focused ? 235 : 150);
+    const float hr = w * 0.5f + 1.3f * s;  // the depth handle at knob + depth
+    if (t.kind == DepthTrack::Kind::Rotary) {
+      auto ang = [&](float x) { return t.a0 + t.sweep * std::clamp(x, 0.0f, 1.0f); };
+      const float r = t.r0 + t.step * static_cast<float>(i);
+      // the arc's track: the whole travel, faint
+      p.arc(t.c, r, std::min(t.a0, t.a0 + t.sweep), std::max(t.a0, t.a0 + t.sweep), 0.75f * s, ui::withAlpha(a.colour, 40));
+      const float m0 = std::min(ang(a.lo), ang(a.hi)), m1 = std::max(ang(a.lo), ang(a.hi));
+      if (m1 - m0 > 1e-4f) p.arc(t.c, r, m0, m1, w, col, ui::LineCap::Round);
+      if (a.focused) {
+        p.disc(polarAt(t.c, r, ang(a.end)), hr, col);
+        p.ring(polarAt(t.c, r, ang(a.end)), hr, 0.75f * s, body);
+      }
+      continue;
+    }
+    const float lo = std::clamp(a.lo, t.shownLo, t.shownHi), hi = std::clamp(a.hi, t.shownLo, t.shownHi);
+    p.line(t.at(t.shownLo, i), t.at(t.shownHi, i), 0.75f * s, ui::withAlpha(a.colour, 40));
+    if (hi - lo > 1e-4f) {
+      const ui::Vec2 pts[2] = {t.at(lo, i), t.at(hi, i)};
+      p.line(pts[0], pts[1], w, col);
+      for (const ui::Vec2 q : pts) p.disc(q, w * 0.5f, col);  // (round ends, as the rotary arcs have)
+    }
+    if (a.focused && a.end >= t.shownLo && a.end <= t.shownHi) {
+      p.disc(t.at(a.end, i), hr, col);
+      p.ring(t.at(a.end, i), hr, 0.75f * s, body);
+    }
+  }
+}
+
+std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count) noexcept {
+  if (count == 0) return std::nullopt;
+  const float s = t.scale;
+  float d = 0.0f;  // across the track: past the first arc's radius, or beside the line past the first band
+  if (t.kind == DepthTrack::Kind::Rotary) {
+    const ui::Vec2 v{l.x - t.c.x, l.y - t.c.y};
+    const float r = len(v);
+    if (std::fabs(t.sweep) < kTau - 0.01f && r > 0.0f) {  // a partial circle: only along its travel (a little past)
+      float ang = (std::atan2(v.y, v.x) - t.a0) * (t.sweep < 0.0f ? -1.0f : 1.0f);
+      ang = std::fmod(std::fmod(ang, kTau) + kTau, kTau);
+      const float margin = 0.12f, sw = std::fabs(t.sweep);
+      if (ang > sw + margin && ang < kTau - margin) return std::nullopt;
+    }
+    d = r - t.r0;
+  } else {
+    const ui::Vec2 dir{t.p1.x - t.p0.x, t.p1.y - t.p0.y};
+    const float l2 = dot(dir, dir);
+    if (!(l2 > 0.0f)) return std::nullopt;
+    const ui::Vec2 v{l.x - t.p0.x, l.y - t.p0.y};
+    const float along = dot(v, dir) / l2, margin = 3.0f * s / std::sqrt(l2);
+    if (along < t.shownLo - margin || along > t.shownHi + margin) return std::nullopt;
+    d = dot(v, t.side) - t.off0;
+  }
+  const float last = t.step * static_cast<float>(count - 1);
+  if (d < -2.0f * s || d > last + t.step + 2.0f * s) return std::nullopt;
+  size_t best = count - 1;  // the focused one (outermost) unless another is clearly nearer
+  float bestD = std::fabs(d - last) - 0.75f * s;
+  for (size_t i = 0; i < count; ++i)
+    if (const float x = std::fabs(d - t.step * static_cast<float>(i)); x < bestD) best = i, bestD = x;
+  return best;
+}
+
+std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g) {
+  if (arcs.empty()) return {};
+  std::string mod;
+  for (auto it = arcs.rbegin(); it != arcs.rend(); ++it) mod += (mod.empty() ? "" : "; ") + g.depthHelp(it->wire);
+  return "Modulation: " + mod + ". Drag an arc to set its depth (Shift: fine); Alt+click it: unipolar / bipolar. ";
+}
+
+void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthArc& a, DepthGestures& g) {
+  if ((e.mods & ui::mod::kAlt) != 0) {
+    g.togglePolarity(a.wire);
+    return;
+  }
+  wire_ = a.wire;
+  start_ = a.depth;
+  startDev_ = e.device;
+  const float l = len(t.dragDir);
+  dir_ = l > 0.0f ? ui::Vec2{t.dragDir.x / l, t.dragDir.y / l} : ui::Vec2{0.0f, -1.0f};
+  px_ = std::max({t.dragUnits * e.pxPerUnit, t.dragPx * e.uiScale, 1e-3f});
+  g.beginDepth(a.wire);
+}
+
+bool DepthArcDrag::pointer(const FacePointer& e, DepthGestures& g) {
+  if (!active()) return false;
+  using K = FacePointer::Kind;
+  if (e.kind == K::Move) {
+    const double px = dot({e.device.x - startDev_.x, e.device.y - startDev_.y}, dir_);
+    const double fine = (e.mods & ui::mod::kShift) != 0 ? 0.1 : 1.0;
+    const double d = std::clamp(start_ + fine * px / static_cast<double>(px_), -1.0, 1.0);
+    g.setDepth(wire_, std::round(d * 1000.0) / 1000.0);
+    return true;
+  }
+  if (e.kind == K::Up) {
+    wire_ = {};
+    g.endDepth();
+  }
+  return true;  // (the wheel, a leave: nothing else while the drag runs)
+}
+
+void DepthArcDrag::cancel(DepthGestures& g) {
+  if (!active()) return;
+  wire_ = {};
+  g.cancelDepth();
+}
 
 void depthArcSpan(double pos, double depth, bool bipolar, float& lo, float& hi, float& end) noexcept {
   const double p = std::clamp(pos, 0.0, 1.0);

@@ -3043,3 +3043,17 @@ Per display (how it was drawn → what was wrong → what changed):
   opens its editor …" instead of "Subcircuit Wider. Double-click to open it." (also on its pins).
 - **Please check:** whether new plugins opening in their node is what you want for big editors (Serum 2, Pigments make
   wide nodes); the face's look (title strip contrast is the editor strip's).
+
+## 2026-12-05 · MD.2 · Modulation ranges on every control (👁)
+- **What changed:** the depth arc now shows on every control a cable can move, not only panel knobs: sliders get a
+  coloured band beside the groove (the Envelope's Amount, the Wavetable's Phase), the VCA dial an arc between its
+  markers and its rim, the Phase Accumulator's arcs one along their own sweep, an XY pad bands along its edges, and the
+  Envelope and Wavetable faces' own controls too (each envelope breakpoint a band along its time travel, sustain up the
+  plateau; Fold / Warp / Sync arcs, the Position slider's band). Same gestures everywhere: drag the arc / band along the
+  control's own direction (its size on screen is the whole travel), Alt+click flips the polarity, hover names the cable.
+  Bug fix (your 14:49 report): an Envelope module wired from the instrument's In got the note's Hz into its VCA input,
+  so its output was Hz × envelope and maxed the Fold at a few % of the envelope; now it is the envelope itself (0 … 1),
+  so depth 0.5 moves Fold at most half its travel. Goldens `tests/views/golden/depth-band-slider.png`,
+  `depth-arcs-vca.png`, `depth-band-envelope.png`.
+- **Please check:** where the bands sit on the Envelope face (attack above the peak line, decay / release under their
+  levels) and whether they crowd the breakpoints; the VCA arcs crossing its marker ticks.

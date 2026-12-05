@@ -846,3 +846,85 @@ TEST_CASE("MD.1: the Depth law — unipolar, bipolar, negative, clamped; polarit
   CHECK(param(c, ":offset") == doctest::Approx(0.0));
   CHECK(lastSample(render(c.low, 4800)) == doctest::Approx(knobAt(kKnob + 0.5)).epsilon(1e-4));
 }
+
+// ---- MD.2 (bug report 2026-12-05_14-49-46): an Envelope module inside the instrument group, fed from the group's In
+// (the user's "envelope from input"), into a knob by a Depth cable at 0.5 maxed the knob at ~10 % of the envelope ----
+
+namespace {
+// A MIDI track's instrument group with an Envelope module inside it wired from the group's In (In → the module's main
+// input, as the user's patch: wire 51), and a free Value probe (linear 0 … 1, its knob at 0) on the track whose output is
+// the Keys mixer's input (`fromIn` false: the module not wired from In). `cable`: the user's cable from the Envelope module into the probe's knob (ops::connect: Depth
+// 0.5, the envelope's natural polarity). The render's samples are the probe's value (times the mixer).
+Lowered envelopeIntoKnob(bool cable, double knob = 0.0, bool fromIn = true) {
+  DocumentStore store;
+  IdSource& ids = store.ids();
+  const TrackId keys = ids.track();
+  const DeviceId inst = ids.device(), probe = ids.device();
+  Batch b{"keys", {}};
+  keysTrack(b, ids, keys, inst);
+  EngineModuleOptions o;
+  o.inGroup = inst;
+  EngineRoles roles;
+  const BlockSet env = engineModuleBlocks(ids, ModuleKind::Envelope, o, &roles);
+  for (const DevicePtr& d : env.devices) {
+    b.commands.push_back(AddDevice{keys, d, kAppend});
+    gOffPath.push_back(d->id);
+  }
+  for (const Wire& w : env.wires) b.commands.push_back(AddWire{w});
+  auto p = std::make_shared<Device>(*constantDevice(probe, 0.0));
+  p->curves = {ControlCurve{std::string(kValueParam), dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0)}};
+  p->params = {DeviceValue{std::string(kValueParam), knob}};
+  b.commands.push_back(AddDevice{keys, p, kAppend});
+  REQUIRE(store.dispatch(b).ok());
+  wired(store);
+  if (fromIn) connect(store, inst, std::string(kGroupInPort), roles.group, "");  // the group's In → the Envelope module
+  if (cable) {
+    Wire ends;
+    ends.from = roles.group;
+    ends.to = probe;
+    ends.param = std::string(kValueParam);
+    auto w = ops::connect(*store.current(), ids, ends);
+    REQUIRE_MESSAGE(w.ok(), (w.ok() ? std::string() : w.error().message));
+    REQUIRE(store.dispatch(w->command).ok());
+    const Wire& made = *findWire(*store.current(), w->wires.at(0));
+    CHECK(made.law == WireLaw::Depth);
+    CHECK(made.amount == kDefaultWireAmount);
+    CHECK_FALSE(made.bipolar);  // an envelope is unipolar
+  }
+  Wire m;
+  m.id = ids.wire();
+  m.from = probe;
+  m.port = std::string(kValueOutput);
+  m.mixer = keys;
+  REQUIRE(store.dispatch(AddWire{m}).ok());
+  return lowerIt(store);  // (the In → module and module In → `in` links carry nothing: inactive)
+}
+}  // namespace
+
+TEST_CASE("MD.2 bug 2026-12-05_14-49-46: an Envelope module fed from the instrument's In moves a knob by depth x its 0 ... 1, not by Hz") {
+  // The first note alone (220 Hz, from frame 0; the second starts at 3000): its envelope rises in 5 ms and decays
+  // towards 0.6 — never above 1. At depth 0.5 the probe's knob (at 0) moves at most half its travel. (The mixer also
+  // hears the instrument: the probe is each render minus the render with the probe silent.) Root cause: GU.4 fed every
+  // nested group's main input the note's Hz from the instrument's In, so the Envelope module's `in` (its VCA input,
+  // default 1) got 220 and its output was 220 × the envelope; a group's input now means what its In reaches inside.
+  constexpr uint32_t kFrames = 2944;
+  const golden::Channels base = render(envelopeIntoKnob(false, 0.0), kFrames);
+  auto probe = [&](const golden::Channels& c) {
+    std::vector<float> out(c.front().size());
+    for (size_t i = 0; i < out.size(); ++i) out[i] = c.front()[i] - base.front()[i];
+    return out;
+  };
+  const std::vector<float> alone = probe(render(envelopeIntoKnob(true, 0.0, false), kFrames));
+  for (const bool fromIn : {false, true}) {
+    CAPTURE(fromIn);
+    const std::vector<float> moved = probe(render(envelopeIntoKnob(true, 0.0, fromIn), kFrames));
+    // The module fed from In is its envelope, as the module alone (the bug: the note's Hz times it).
+    CHECK(moved == alone);
+    const std::vector<float> half = probe(render(envelopeIntoKnob(false, 0.5), kFrames));  // the knob turned half by hand
+    const float peak = *std::max_element(moved.begin(), moved.end()), h = half.back();
+    MESSAGE("probe: the cable's peak " << peak << ", the knob at half " << h);
+    REQUIRE(h > 0.0f);
+    CHECK(peak > 0.1f * h);      // it moves
+    CHECK(peak <= h * 1.001f);   // never past half the travel (the bug: at the top)
+  }
+}

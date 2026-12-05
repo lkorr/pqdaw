@@ -459,6 +459,7 @@ public:
     // The selection / hover ring.
     const Rgba ring = env.selected ? th.circuit.selected : (env.hovered && hovered_ == kFrame ? th.circuit.hover : 0);
     outline(p, 0.75f, env.selected ? 1.75f : 1.25f, ring);
+    paintDepthArcs(p, env);  // MD.2: the focused cables' ranges round the knobs, beside the sliders
   }
 
   void liveRects(std::vector<Rect>& out) const override {
@@ -474,6 +475,7 @@ public:
   int32_t hitTest(Vec2 l, float ppu) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
     refresh();  // the keyframes may have changed since the last paint (undo, another view)
+    if (const int32_t d = depthHit(l); d != kNone) return d;  // MD.2: a depth arc first
     const int32_t exact = hitAt(l, 0.0f);
     if (exact != kFrame) return exact;
     const float slack = std::min(12.0f, std::max(0.0f, 6.0f / std::max(ppu, 1e-6f) - 3.0f));
@@ -536,6 +538,7 @@ public:
 
   bool onPointer(const FacePointer& e) override {
     using K = FacePointer::Kind;
+    if (depthPointer(e)) return true;  // MD.2
     switch (e.kind) {
       case K::Down: return down(e);
       case K::Move: return move(e);
@@ -553,8 +556,9 @@ public:
     return false;
   }
 
-  bool dragging() const noexcept override { return drag_ != kNone; }
+  bool dragging() const noexcept override { return drag_ != kNone || depthDragging(); }
   void cancelDrag() override {
+    cancelDepthDrag();
     if (drag_ != kNone && begun_) target().cancel();
     drag_ = kNone;
     begun_ = false;
@@ -597,6 +601,8 @@ public:
   }
 
   ui::Cursor cursor(int32_t part) const noexcept override {
+    if (isDepthPart(part))  // MD.2: an arc drags as its control does
+      return (part - kDepthPart) / kDepthStride == kPhasePart ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
     if (part == kPhasePart) return ui::Cursor::ResizeEW;
     if (part == kPositionPart || (part >= kKeyBase && part < kGapBase) || (part >= kFoldPart && part <= kSyncPart))
       return ui::Cursor::ResizeNS;
@@ -647,6 +653,25 @@ public:
 
 protected:
   bool voicesPolled(bool changed) override;
+  // MD.2: the knobs' arcs round their tracks; the phase slider's bands under it, the position slider's right of it (the
+  // drags' laws: 60 units for a knob, the slider's length, never less than 150 px).
+  std::optional<DepthTrack> depthTrack(size_t p) const override {
+    switch (static_cast<int32_t>(p)) {
+      case kPhasePart:
+        return DepthTrack::linear({kDisp.x0, kPhaseY}, {kDisp.x1, kPhaseY}, {0.0f, 1.0f}, kPhaseHalfH + 4.0f, 150.0f);
+      case kPositionPart:
+        return DepthTrack::linear({kPosX, kDisp.y1}, {kPosX, kDisp.y0}, {1.0f, 0.0f}, kPosHalfW + 3.5f, 150.0f);
+      case kFoldPart:
+      case kWarpPart:
+      case kSyncPart: {
+        DepthTrack t = DepthTrack::rotary({kKnobX[p - kFoldPart], kKnobY}, kKnobR + kKnobTrackW * 0.5f + 3.0f, deg(kKnobA0),
+                                          deg(kKnobSweep), 150.0f);
+        t.dragUnits = 60.0f;
+        return t;
+      }
+      default: return std::nullopt;
+    }
+  }
 
 private:
   // ---- state from the target ----
@@ -2168,6 +2193,7 @@ bool WavetableFace::move(const FacePointer& e) {
 }
 
 void WavetableFace::describe(int32_t part, std::string& title, std::string& body) const {
+  if (isDepthPart(part)) return MetaFace::describe(part, title, body);  // MD.2
   char buf[360];
   auto value = [&](uint32_t i) { return param(i); };
   if (part == kPhasePart) {

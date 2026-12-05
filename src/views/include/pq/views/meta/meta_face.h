@@ -39,6 +39,7 @@
 #include "pq/ui/input.h"
 #include "pq/ui/theme.h"
 #include "pq/ui/widget.h"
+#include "pq/views/depth_arcs.h"
 
 namespace pq::views::devices {
 class SpectrumFeed;  // pq/views/devices/analysis.h (TX.spectrum)
@@ -66,7 +67,7 @@ struct PitchGuide {
 // What a face reads and edits: one instance's params (in meta::Type::params order).
 class TonePort;
 
-class MetaTarget {
+class MetaTarget : public DepthGestures {
 public:
   virtual ~MetaTarget() = default;
   virtual double value(size_t param) const = 0;
@@ -128,6 +129,10 @@ public:
   virtual uint64_t modulationSerial() { return 0; }
   // Whether ghosts may show or move now.
   virtual bool modulationLive() const { return false; }
+  // ---- MD.2: DEPTH ARCS (pq/views/depth_arcs.h) on the face's own controls ----
+  // The depth arcs param i's control shows now (a cable of the modulation focus reaches it), the focused ones last;
+  // valid until the next call. Default: none. Their gestures: DepthGestures.
+  virtual std::span<const DepthArc> depthArcs(size_t /*param*/) const { return {}; }
 };
 
 // GU.1: a face control's position t in [0, 1] ↔ param i's value on the target's curve (the declared one:
@@ -496,11 +501,27 @@ public:
   // knobs and handles say exactly where they are).
   std::optional<ControlAnchor> controlAnchor(std::string_view param) const override;
 
+  // ---- MD.2: DEPTH ARCS on the face's own controls (pq/views/depth_arcs.h) ----
+  // While a cable of the modulation focus reaches param i and the face says where its control's arcs go (depthTrack),
+  // they are drawn (paintDepthArcs, last in paintLive), hit first (depthHit: a part kDepthPart + i · kDepthStride + the
+  // arc's index), and pressed (depthPointer, first in onPointer: a drag sets the depth, Alt+click flips the polarity;
+  // dragging() includes depthDragging(), cancelDrag cancelDepthDrag()). describe() names an arc's cables.
+  static constexpr int32_t kDepthPart = 1 << 28, kDepthStride = 64;
+  static constexpr bool isDepthPart(int32_t part) noexcept { return part >= kDepthPart; }
+  bool altPress(ui::Vec2 local) const override { return depthHit(local) != kNone; }
+
   // The clock faces animate by (seconds; steady). Tests replace it (null: the steady clock again).
   static void setClock(double (*clock)());
   static double clockNow();
 
 protected:
+  // MD.2: where param i's depth arcs go (face-local units; nullopt: none on this face).
+  virtual std::optional<DepthTrack> depthTrack(size_t /*param*/) const { return std::nullopt; }
+  int32_t depthHit(ui::Vec2 local) const;
+  bool depthPointer(const FacePointer& e);
+  void paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const;
+  bool depthDragging() const noexcept { return depthDrag_.active(); }
+  void cancelDepthDrag();
   // Called by pollVoices after each poll (`changed`: what it read changed what is shown); returns whether the face must
   // repaint (a face with its own animation, such as voice fades, returns true while it runs).
   virtual bool voicesPolled(bool changed) { return changed; }
@@ -513,6 +534,7 @@ private:
   const meta::Type* type_;
   std::unique_ptr<MetaTarget> target_;
   MetaTarget* ghost_ = nullptr;  // bug-mod-ghost: the ghost pass's target while paintGhosts runs
+  DepthArcDrag depthDrag_;      // MD.2
   uint64_t ghostSerial_ = 0;
   VoiceTapReader* voices_ = nullptr;
 };

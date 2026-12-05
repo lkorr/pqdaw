@@ -77,7 +77,7 @@ struct BoundInfo {
 // What elements read and edit. A gesture is begin, any number of setPosition / setCurve, then end (one undo step) or
 // cancel (nothing changes). A setting's positions inside a gesture are a preview (position() returns it); end() commits
 // it as one command.
-class PanelTarget {
+class PanelTarget : public DepthGestures {
 public:
   virtual ~PanelTarget() = default;
   // (The reference stays valid for the target's life; its content follows the document.)
@@ -226,15 +226,7 @@ public:
   // The depth arcs control `b` shows now (a cable of the modulation focus reaches it), the focused ones last; empty:
   // none. Valid until the next call. Default: none.
   virtual std::span<const DepthArc> depthArcs(const doc::Binding& /*b*/) const { return {}; }
-  // A drag on an arc: beginDepth, any number of setDepth (the cable's depth in [−1, 1], a param write each), endDepth
-  // (one undo step) or cancelDepth (nothing changes). togglePolarity: Alt+click on an arc (one step).
-  virtual void beginDepth(doc::WireId /*wire*/) {}
-  virtual void setDepth(doc::WireId /*wire*/, double /*depth*/) {}
-  virtual void endDepth() {}
-  virtual void cancelDepth() {}
-  virtual void togglePolarity(doc::WireId /*wire*/) {}
-  // The arc's hover help ("LFO: depth +25 % bipolar"); "" none.
-  virtual std::string depthHelp(doc::WireId /*wire*/) const { return {}; }
+  // The gestures on an arc: DepthGestures (beginDepth … endDepth, togglePolarity, depthHelp).
 
 private:
   doc::DeviceId selected_;
