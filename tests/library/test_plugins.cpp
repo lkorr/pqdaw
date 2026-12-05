@@ -47,11 +47,23 @@ TEST_CASE("VP.7 plugin list: both formats merge into one item; instruments first
   CHECK(l.items[1].preferred == l.items[1].vst3);
   CHECK(l.items[2].name == "Zeta Verb");  // acme < beta
   REQUIRE(l.items[2].both());
-  CHECK(l.items[2].preferred == l.items[2].vst3);  // no tuning expression: VST3
+  CHECK(l.items[2].preferred == l.items[2].clap);  // PB.2: CLAP whenever there is one
   CHECK(l.items[3].name == "Synth");
   CHECK_FALSE(l.items[3].instrument);
   CHECK(l.itemOf("clap", "com.acme.zeta") == 2);
   CHECK(l.itemOf("vst3", "nope") == -1);
+}
+
+TEST_CASE("PB.2 plugin list: a second ref in a format the plugin already has is ignored (the first stays)") {
+  const PluginList l = buildPluginList({
+      ref("vst3", "A1", "Zeta Verb", "acme", false),
+      ref("vst3", "A2", "ZETA VERB", "Acme", false),
+      ref("clap", "com.acme.zeta", "Zeta Verb", "ACME", false),
+  });
+  REQUIRE(l.items.size() == 1);
+  CHECK(l.items[0].vst3 == 0);
+  CHECK(l.items[0].clap == 2);
+  CHECK(l.items[0].preferred == 2);
 }
 
 TEST_CASE("VP.7 plugin list: search scores names, then vendors, best first") {

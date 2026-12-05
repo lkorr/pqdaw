@@ -32,7 +32,8 @@ int32_t PluginList::itemOf(std::string_view format, std::string_view uid) const 
 PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
   PluginList out;
   out.refs = std::move(refs);
-  // Merge by (kind, folded vendor, folded name): one pass over the refs sorted by that key.
+  // Merge by (kind, folded vendor, folded name): one pass over the refs sorted by that key; a second ref in a format the
+  // item already has is ignored (the first one stays).
   struct Key {
     bool instrument;
     std::string vendor, name;
@@ -51,18 +52,14 @@ PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
     const doc::PluginRef& r = out.refs[k.ref];
     const bool clap = r.format == "clap";
     PluginItem* it = out.items.empty() ? nullptr : &out.items.back();
-    const bool same = it != nullptr && it->instrument == k.instrument && folded(it->vendor) == k.vendor &&
-                      folded(it->name) == k.name && (clap ? it->clap < 0 : it->vst3 < 0);
-    if (!same) {
+    if (it == nullptr || it->instrument != k.instrument || folded(it->vendor) != k.vendor || folded(it->name) != k.name) {
       out.items.push_back({r.name, r.vendor, k.instrument, -1, -1, -1});
       it = &out.items.back();
     }
-    (clap ? it->clap : it->vst3) = static_cast<int32_t>(k.ref);
+    int32_t& slot = clap ? it->clap : it->vst3;
+    if (slot < 0) slot = static_cast<int32_t>(k.ref);
   }
-  for (PluginItem& it : out.items) {
-    if (it.both()) it.preferred = out.refs[static_cast<size_t>(it.clap)].noteTuningVerified ? it.clap : it.vst3;
-    else it.preferred = it.vst3 >= 0 ? it.vst3 : it.clap;
-  }
+  for (PluginItem& it : out.items) it.preferred = it.clap >= 0 ? it.clap : it.vst3;  // PB.2: CLAP when it has one
   return out;
 }
 

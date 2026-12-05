@@ -72,6 +72,7 @@ void PluginScanner::takeResult() {
   std::vector<doc::PluginRef> cat;
   std::vector<views::PluginScanFile> failed;
   std::vector<views::PluginScanPlugin> shown;
+  std::vector<plugins::PluginDescriptor> found;
   for (const plugins::ScanEntry& e : r.entries) {
     if (e.status == plugins::ScanStatus::Skipped) continue;  // PB.1: not a Windows x64 build: not an error
     if (e.status != plugins::ScanStatus::Ok) {
@@ -79,9 +80,19 @@ void PluginScanner::takeResult() {
       continue;
     }
     for (const plugins::PluginDescriptor& d : e.plugins) {
-      cat.push_back(pluginRefOf(d));
+      found.push_back(d);
       shown.push_back({d.key(), d.name, d.vendor, std::string(plugins::formatName(d.format)), d.hasEditor, d.windowEditor});
     }
+  }
+  // PB.2: the catalog holds one copy of each plugin per format (plugins::groupCopies: the first one found); the browser
+  // and the node menu then pair a plugin's VST3 and CLAP into one row (library::buildPluginList).
+  const std::vector<uint32_t> group = plugins::groupCopies(found);
+  std::vector<std::pair<uint32_t, plugins::PluginFormat>> kept;
+  for (uint32_t i = 0; i < static_cast<uint32_t>(found.size()); ++i) {
+    const std::pair<uint32_t, plugins::PluginFormat> k{group[i], found[i].format};
+    if (std::find(kept.begin(), kept.end(), k) != kept.end()) continue;
+    kept.push_back(k);
+    cat.push_back(pluginRefOf(found[i]));
   }
   std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return lessFolded(a.name, b.name); });
   if (!r.cacheError.empty()) std::fprintf(stderr, "pqdaw: plugin scan cache: %s\n", r.cacheError.c_str());

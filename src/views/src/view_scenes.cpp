@@ -1782,17 +1782,27 @@ Status setupBrowserSearch(Shell& shell) {
   return Ok{};
 }
 
-// VP.7: the browser's Plugins category over demoPluginCatalog(): Instruments / Effects by vendor, the format badges
-// (the default first), pq_test_fx selected.
+// VP.7: the browser's Plugins category over demoPluginCatalog(): Instruments / Effects by vendor, pq_test_fx selected.
+// PB.2: the format tags (plain text columns, the default in the accent), and the Couldn't load section opened: one
+// failed file.
 Status setupBrowserPlugins(Shell& shell) {
   ViewContext& ctx = shell.context();
   ctx.library().setIndex(browserDemoIndex(ctx.projectDir() + "/samples"));
+  static FakePluginScanPort port;
+  port = FakePluginScanPort{};
+  port.current.failed = {{"D:/Plugins/Broken Synth.vst3", false, "crashed while scanning (0xC0000005)"}};
+  ctx.setPluginScanPort(&port);
   ctx.setPluginCatalog([] { return demoPluginCatalog(); });
   ctx.setBrowserVisible(true);
   shell.tree().layoutNow();
   BrowserPanel* b = findBrowser(shell);
   if (!b) return Error{ErrorCode::NotFound, "browser-plugins: no browser", {}};
   b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Plugins)});
+  for (size_t i = 0; i < b->rows().size(); ++i)
+    if (b->rows()[i].plugin && b->cellText(b->rows()[i], BrowserColumn::Name).starts_with("Couldn't load")) {
+      b->setRowOpen(b->rows()[i], true);
+      break;
+    }
   for (size_t i = 0; i < b->rows().size(); ++i)
     if (b->rows()[i].plugin && b->cellText(b->rows()[i], BrowserColumn::Name) == "pq_test_fx") b->select(static_cast<int32_t>(i), false);
   shell.tree().setFocus(&b->listWidget());
@@ -3386,6 +3396,29 @@ Status setupProjectNodeMenuMidi(Shell& shell) {
   return Ok{};
 }
 
+// PB.2: the node menu's Plugins tab over the same scene (demoPluginCatalog): Plugin instruments / Plugin effects, each
+// plugin's vendor as its row's secondary text, Tape Echo highlighted (its preview: PLUGIN EFFECT, its ports and params).
+Status setupProjectNodeMenuPlugins(Shell& shell) {
+  if (Status s = setupProjectPatchFree(shell); !s) return s;
+  shell.context().setPluginCatalog([] { return demoPluginCatalog(); });
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  if (v == nullptr) return Error{ErrorCode::NotFound, "project-node-menu-plugins: the view is not installed", {}};
+  circuit::clearRecentNodes();
+  const ui::IRect r = v->canvas().rect();
+  circuit::NodeMenu* m = v->openSpawnMenu({static_cast<float>(r.x) + static_cast<float>(r.w) * 0.22f, static_cast<float>(r.y) + static_cast<float>(r.h) * 0.18f});
+  if (m == nullptr) return Error{ErrorCode::NotFound, "project-node-menu-plugins: no overlay layer", {}};
+  m->setTab(circuit::NodeTab::Plugins);
+  m->finishOpening();
+  shell.tree().layoutNow();  // (the list's rect: the highlight scrolls within it)
+  for (int32_t i = 0; i < static_cast<int32_t>(m->rows().size()); ++i)
+    if (m->rows()[static_cast<size_t>(i)].kind == circuit::NodeMenu::Row::Kind::Entry &&
+        m->catalog().entries[m->rows()[static_cast<size_t>(i)].entry].name == "Tape Echo")
+      m->setHighlighted(i);
+  m->finishOpening();
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // TX.node-menu-fix1: a new connection being drawn out in the project patch view (the TX.patching scene): a press on the
 // free Utility's output and a drag onto an input pin of another block — the real cable (tube, plugs, the source's
 // colour) from the port to the pin it snapped to, highlighted (its halo, a ring on the pin). Cables at rest (no motion:
@@ -4857,6 +4890,7 @@ constexpr SceneEntry kScenes[] = {
     {"project-patch-free", 1280, 800, setupProjectPatchFree},          // TX.patching
     {"project-node-menu", 1280, 800, setupProjectNodeMenu},          // TX.node-menu
     {"project-node-menu-midi", 1280, 800, setupProjectNodeMenuMidi}, // AR.1
+    {"project-node-menu-plugins", 1280, 800, setupProjectNodeMenuPlugins},  // PB.2
     {"project-cable-drag", 1280, 800, setupProjectCableDrag},        // TX.node-menu-fix1
     {"project-patch-panels", 1600, 900, setupProjectPatchPanels},      // TX.panel-faces
     {"project-patch-resize", 1600, 900, setupProjectPatchResize},      // TX.resize

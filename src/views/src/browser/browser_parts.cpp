@@ -535,25 +535,20 @@ void List::paint(PaintContext& ctx) {
     if (!f) continue;
     const Rgba tc = isSel ? th->selection.text : th->text.primary;
     const int32_t ind = pad + row.depth * indent;
-    // VP.7: a plugin's format badges at the end of its row (the default format first, filled); a plugin row has no other columns.
+    // PB.2: a plugin's format tags in fixed columns at the end of its row (VST3, CLAP): plain small text, muted, the
+    // default format in the accent; a plugin row has no other columns.
     int32_t badgeW = 0;
-    if (row.plugin) {
-      const std::vector<std::string> badges = panel_.pluginBadges(row);
-      const int32_t lead = panel_.pluginDefaultBadge(row);
-      const int32_t bh = std::min(h - ctx.scale.px(4.0f), ctx.scale.px(13.0f)), gap = ctx.scale.px(3.0f);
-      int32_t right = x1[4] - pad;
-      for (size_t b = badges.size(); b-- > 0;) {
-        const int32_t tw = ctx.res.text ? ctx.res.text->measure(f->small, badges[b]) : ctx.scale.px(6.5f * static_cast<float>(badges[b].size()));
-        const int32_t bw = tw + ctx.scale.px(8.0f);
-        const IRect br{right - bw, rr.y + (h - bh) / 2, bw, bh};
-        const bool def = static_cast<int32_t>(b) == lead;  // the default format: lit (accent)
-        paint::box(ctx.dl, br, static_cast<float>(ctx.scale.px(3.0f)), def ? th->accent.primary : Rgba{},
-                   def ? th->accent.primary : (isSel ? th->selection.text : th->control.border));
-        paint::text(ctx, f->small, br, badges[b], def ? th->text.onAccent : (isSel ? th->selection.text : th->text.secondary),
-                    TextAlign::Center, 0, 0);
-        right = br.x - gap;
-        badgeW = x1[4] - right;
+    const BrowserPluginRow* pr = row.plugin && row.id < panel_.pluginRows().size() ? &panel_.pluginRows()[row.id] : nullptr;
+    if (pr != nullptr && pr->kind == BrowserPluginRow::Kind::Plugin) {
+      const auto tags = panel_.pluginTags(row);
+      for (size_t k = 0; k < tags.size(); ++k) {
+        if (tags[k].ref < 0) continue;
+        const IRect tr = tagRect(rr, ctx.scale.factor, k);
+        const Rgba col = tags[k].isDefault ? (isSel ? th->selection.text : th->accent.primary)
+                                           : (isSel ? withAlpha(th->selection.text, 150) : th->text.secondary);
+        paint::text(ctx, f->small, tr, tags[k].label, col, TextAlign::Center, 0, 0);
       }
+      badgeW = x1[4] - tagRect(rr, ctx.scale.factor, 0).x;
     }
     if (row.dir || row.device || panel_.rowFoldable(row)) {  // fold triangle + folder (T5.11: or device) name
       const bool open = panel_.rowOpen(row);
@@ -566,8 +561,9 @@ void List::paint(PaintContext& ctx) {
                   TextAlign::Left, ind + ctx.scale.px(12.0f), pad);
       continue;
     }
-    paint::text(ctx, f->small, {x0[0], rr.y, (row.plugin ? x1[4] : x1[0]) - badgeW - x0[0], h}, panel_.cellText(row, BrowserColumn::Name), tc,
-                TextAlign::Left, ind + ctx.scale.px(12.0f), pad);
+    const bool failed = pr != nullptr && pr->kind == BrowserPluginRow::Kind::Failed;  // PB.2: muted
+    paint::text(ctx, f->small, {x0[0], rr.y, (row.plugin ? x1[4] : x1[0]) - badgeW - x0[0], h}, panel_.cellText(row, BrowserColumn::Name),
+                failed && !isSel ? th->text.secondary : tc, TextAlign::Left, ind + ctx.scale.px(12.0f), pad);
     const Rgba sc = isSel ? th->selection.text : th->text.secondary;
     for (int k = 1; k < 5; ++k)
       paint::text(ctx, f->small, {x0[k], rr.y, x1[k] - x0[k], h}, panel_.cellText(row, static_cast<BrowserColumn>(k)), sc,
@@ -590,6 +586,11 @@ bool List::onPointer(const PointerEvent& e) {
       if (e.button != PointerButton::Left) return false;
       if (row < 0) return true;
       const BrowserRow br = panel_.rows()[static_cast<size_t>(row)];
+      if (const int32_t ref = tagAt(row, e.pos); ref >= 0) {  // PB.2: a format tag adds that format
+        panel_.select(row, false);
+        (void)panel_.loadPlugin(row, ref);
+        return true;
+      }
       if (br.dir || br.device || panel_.rowFoldable(br)) {
         // The triangle (or a double-click on a folder) folds; a click elsewhere selects. T5.11: a device row folds its
         // presets with the triangle; a double-click on it loads the device.
@@ -613,6 +614,7 @@ bool List::onPointer(const PointerEvent& e) {
       return true;
     }
     case PointerType::Move:
+      hoverTip(rowAt(e.pos), e.pos);  // PB.2: a Couldn't load row's reason
       if (pressed_ >= 0 && !dragStarted_ && tree()) {
         const float d = std::fabs(e.pos.x - pressAt_.x) + std::fabs(e.pos.y - pressAt_.y);
         if (d > 5.0f * tree()->scale()) {
@@ -624,6 +626,7 @@ bool List::onPointer(const PointerEvent& e) {
     case PointerType::Up:
       pressed_ = -1;
       return true;
+    case PointerType::Leave: hideTip(); return false;
     default: return false;
   }
 }
@@ -727,7 +730,64 @@ void List::endRename(bool commit) {
   markDirty();
 }
 
-void List::onTimer(uint32_t) {
+IRect List::tagRect(const IRect& rowRect, float scale, size_t column) noexcept {
+  const auto colW = static_cast<int32_t>(std::lround(BrowserPanel::kPluginTagColumn * scale));
+  const int32_t right = rowRect.right() - static_cast<int32_t>(std::lround(10.0f * scale));
+  const auto n = static_cast<int32_t>(BrowserPanel::kPluginTagColumns);
+  return {right - (n - static_cast<int32_t>(column)) * colW, rowRect.y, colW, rowRect.h};
+}
+
+int32_t List::tagAt(int32_t row, Vec2 p) const {
+  if (row < 0 || static_cast<size_t>(row) >= panel_.rows().size()) return -1;
+  const BrowserRow& r = panel_.rows()[static_cast<size_t>(row)];
+  if (!r.plugin || r.id >= panel_.pluginRows().size() || panel_.pluginRows()[r.id].kind != BrowserPluginRow::Kind::Plugin) return -1;
+  const auto tags = panel_.pluginTags(r);
+  const IRect rr = rowRect(row);
+  for (size_t k = 0; k < tags.size(); ++k)
+    if (tags[k].ref >= 0 && tagRect(rr, tree() ? tree()->scale() : 1.0f, k).contains(p)) return tags[k].ref;
+  return -1;
+}
+
+std::string_view List::rowTooltip(int32_t row) const {
+  if (row < 0 || static_cast<size_t>(row) >= panel_.rows().size()) return {};
+  const BrowserRow& r = panel_.rows()[static_cast<size_t>(row)];
+  if (!r.plugin || r.id >= panel_.pluginRows().size()) return {};
+  return panel_.pluginRows()[r.id].detail;
+}
+
+void List::hoverTip(int32_t row, Vec2 at) {
+  if (rowTooltip(row).empty()) row = -1;
+  const OverlayLayer* shown = OverlayLayer::of(*this);
+  if (row == tipRow_ && (row < 0 || tipTimer_ != 0 || (tipShown_ && shown && shown->tooltipVisible()))) return;
+  hideTip();
+  tipRow_ = row;
+  tipAt_ = at;
+  if (row < 0) return;
+  const OverlayLayer* layer = OverlayLayer::of(*this);
+  tipTimer_ = requestTimer(layer ? layer->tooltipDelay() : 0.6);
+}
+
+void List::hideTip() {
+  if (tipTimer_) cancelTimer(tipTimer_);
+  tipTimer_ = 0;
+  tipRow_ = -1;
+  if (!tipShown_) return;
+  tipShown_ = false;
+  if (OverlayLayer* layer = OverlayLayer::of(*this); layer && layer->tooltipVisible()) layer->hideTooltip();
+}
+
+void List::onTimer(uint32_t id) {
+  if (id != 0 && id == tipTimer_) {  // PB.2: the pointer rested on a Couldn't load row
+    tipTimer_ = 0;
+    const UiTree* t = tree();
+    OverlayLayer* layer = OverlayLayer::of(*this);
+    const std::string_view text = rowTooltip(tipRow_);
+    if (t == nullptr || layer == nullptr || t->hovered() != this || text.empty()) return;
+    const float s = t->scale();
+    layer->showTooltip(text, {tipAt_.x + 10.0f * s, tipAt_.y + 18.0f * s});
+    tipShown_ = true;
+    return;
+  }
   if (renameLost_ && rename_ && findRenameRow() < 0) endRename(false);  // (endRename requests the removal timer)
   renameLost_ = false;
   if (!doomed_) return;

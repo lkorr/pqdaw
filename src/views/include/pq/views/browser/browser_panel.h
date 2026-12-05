@@ -32,6 +32,7 @@
 //
 // UI thread only.
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -48,6 +49,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/widget.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/prefs/plugin_prefs.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views {
@@ -75,13 +77,26 @@ struct BrowserRow {
 };
 
 // VP.7: a row of the Plugins category's tree — Instruments / Effects, a vendor in it, a plugin (its presets under it).
+// PB.2: and at the bottom the "Couldn't load (n)" section (closed by default) with a Failed row per file the last scan
+// could not load (its reason: the row's tooltip; PB.1: builds that are no Windows x64 plugin are Skipped by the scanner,
+// never in that list).
 struct BrowserPluginRow {
-  enum class Kind : uint8_t { Section, Vendor, Plugin };
+  enum class Kind : uint8_t { Section, Vendor, Plugin, Failed };
   Kind kind = Kind::Plugin;
   std::string label;
   int32_t item = -1;  // Plugin: its library::PluginList item
   std::string key;    // what the fold state and the selection remember ("plugins:i", "plugins:i/<vendor>", the item path)
   bool foldable = false;  // a section, a vendor, a plugin with presets
+  bool startsOpen = false;  // its fold state unless flipped (sections and vendors open; plugins, Couldn't load closed)
+  std::string detail;       // Failed: the file's path and why it failed (the tooltip)
+};
+
+// PB.2: a plugin row's format tags, in fixed columns at the row's end (VST3, then CLAP; a format it lacks: an empty
+// column): plain text, the default format marked. A click on one adds that format.
+struct BrowserPluginTag {
+  std::string_view label;  // "VST3" / "CLAP"
+  int32_t ref = -1;        // the PluginList ref (−1: not in that format: an empty column)
+  bool isDefault = false;
 };
 
 // T5.11: a catalog device as a row of the Instruments / Audio Effects tree.
@@ -142,12 +157,16 @@ public:
   bool rowFoldable(const BrowserRow& r) const noexcept;  // a folder, a catalog device, a foldable plugin row
   const std::vector<BrowserDeviceRow>& deviceRows() const noexcept { return deviceRows_; }
   // VP.7: the Plugins category (pq/library/plugins.h): the catalog as listed, the rows of its tree, a plugin row's
-  // badges ("VST3", "CLAP": that order; pluginDefaultBadge: the index of its default format, −1 none) and the item path of a plugin in one format (ref: a PluginList
-  // ref index; −1 = its default format). Both formats: the row's menu adds it as the other one.
+  // format tags (PB.2: both columns, VST3 then CLAP; none for another row) and the item path of a plugin in one format
+  // (ref: a PluginList ref index; −1 = its default format). Both formats: a tag or the row's menu adds the other one.
   const library::PluginList& plugins() const noexcept { return plugins_; }
   const std::vector<BrowserPluginRow>& pluginRows() const noexcept { return pluginRows_; }
-  std::vector<std::string> pluginBadges(const BrowserRow& r) const;
-  int32_t pluginDefaultBadge(const BrowserRow& r) const;
+  static constexpr size_t kPluginTagColumns = 2;
+  static constexpr float kPluginTagColumn = 34.0f;  // logical px per tag column
+  std::array<BrowserPluginTag, kPluginTagColumns> pluginTags(const BrowserRow& r) const;
+  // PB.2: the Couldn't load section's files (the scan port's failed files), as listed.
+  const std::vector<PluginScanFile>& pluginFailures() const noexcept { return pluginFailed_; }
+  size_t failedCount() const noexcept { return pluginFailed_.size(); }
   bool showingPlugins() const noexcept { return pluginMode(); }  // VP.13b: the plugin columns / no sample filters
   std::string pluginItemPath(const library::PluginItem& it, int32_t ref = -1) const;
   // Adds the plugin of row `row` in format `ref` (−1 default) to the selected track (as loadSelection does).
@@ -187,6 +206,10 @@ public:
   // The list widget (focus, scrolling) and a row's device-px rect (tests, scenes).
   ui::Widget& listWidget() const noexcept;
   ui::IRect rowRect(int32_t row) const noexcept;
+  // PB.2: a plugin row's format tag column (pluginTags order; a click there adds that format) and the tooltip a row
+  // shows on hover (a Couldn't load file's reason).
+  ui::IRect pluginTagRect(int32_t row, size_t column) const noexcept;
+  std::string rowTooltip(int32_t row) const;
   // T5.x-index-progressive: the indexing line under the column header ("" = hidden): "Indexing Samples: 12,345 /
   // 118,842" while the indexer probes, "Listing Samples: 45,678 files" while a rebuild has listed for > 300 ms.
   // Polled from Indexer::progress() on each library change and every 250 ms while the indexer is busy.
@@ -238,7 +261,8 @@ private:
   void buildPluginTree();  // VP.7
   void openPluginMenu(int32_t row, ui::Vec2 at);
   bool pluginMode() const noexcept;
-  void syncPlugins();      // the catalog again when its generation moved
+  void syncPlugins();      // the catalog again when its generation moved (PB.2: the failed files when the scan's revision did)
+  bool pluginsStale() const;
   std::string rowPath(const BrowserRow& r) const;
   int32_t findRow(const std::string& key) const;
   void buildHotSwap();
@@ -275,6 +299,8 @@ private:
   std::vector<std::string> openDevices_;  // patches of the unfolded device rows
   library::PluginList plugins_;                 // VP.7
   uint64_t pluginsGen_ = ~0ull;
+  std::vector<PluginScanFile> pluginFailed_;    // PB.2
+  uint64_t pluginScanRev_ = ~0ull;
   std::vector<BrowserPluginRow> pluginRows_;
   std::vector<std::string> pluginFolds_;        // keys whose fold state is not the default (sections / vendors open)
   HotSwapTarget hotSwap_;

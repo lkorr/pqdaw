@@ -5,11 +5,11 @@
 // so the list is built here from the catalog's descriptions and searched with the index's fuzzy scorer.
 //
 //   items     one per plugin: a plugin found in both formats (same vendor, name and kind, case-folded) is ONE item with
-//             both refs; sorted instruments first, then by vendor, then by name (case-folded).
-//   format    an item's default format: CLAP when its CLAP version follows a per-note tuning expression (PluginRef::
-//             noteTuningVerified, VP.13a: pitch out Tuning, exact per-note pitch), else VST3 (the more widely tested
-//             hosting path);
-//             the browser's context menu offers the other one.
+//             both refs (PB.2: the catalog already holds one copy per format: the app drops the others by
+//             plugins::groupCopies; a second ref in a format an item has is ignored); sorted instruments first, then by
+//             vendor, then by name (case-folded).
+//   format    an item's default format: CLAP when it has one (PB.2: its per-note tuning expression), else VST3; the
+//             browser's format tags and context menu offer the other one.
 //   search    a fuzzy subsequence score (search.h fuzzyScore) of the query against the name, else (lower) the vendor;
 //             best first, ties in list order.
 //
