@@ -61,7 +61,7 @@ struct Circuit {
     return id;
   }
   DeviceId konst(double v) { return value(dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0, "k"); }
-  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add,
+  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw,
               double amount = 1.0) {
     Wire w;
     w.id = ids.wire();
@@ -71,8 +71,23 @@ struct Circuit {
     w.param = std::string(param);
     w.law = law;
     w.amount = amount;
+    w.bipolar = law == WireLaw::Depth;  // MD.1: from a source declared ±1 (the default) the identity: n = s
     set.wires.push_back(std::move(w));
     return set.wires.back().id;
+  }
+  // MD.1 (the Units law is gone): `from`.`port` added to what value block `value` gives, after its curve, in its units —
+  // a Raw cable into every input its output feeds (an input sums its cables). The first such cable.
+  WireId addAfter(DeviceId from, std::string_view port, DeviceId value) {
+    std::vector<std::pair<DeviceId, std::string>> readers;
+    for (const Wire& w : set.wires)
+      if (w.from == value && w.port == kValueOutput) readers.emplace_back(w.to, w.param);
+    REQUIRE(!readers.empty());
+    WireId first;
+    for (const auto& [to, param] : readers) {
+      const WireId id = wire(from, port, to, param);
+      if (!first.valid()) first = id;
+    }
+    return first;
   }
   void take(BlockSet s) {
     for (DevicePtr& d : s.devices) set.devices.push_back(std::move(d));

@@ -107,7 +107,7 @@ EditResult setCableSource(const Project& p, IdSource& ids, const DeviceLibrary* 
   for (const WireId id : old) batchOf(e).commands.push_back(RemoveWire{id});
   if (source) {
     // (The old wires are gone first: a removed wire with these ends is no conflict.)
-    ends.law = WireLaw::Add;
+    ends.law = WireLaw::Raw;
     ends.id = ids.wire();
     PQ_DOC_TRY(checkWire(ends));
     e.wires.push_back(ends.id);

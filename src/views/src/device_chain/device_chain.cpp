@@ -1047,8 +1047,9 @@ DeviceChainView::DeviceChainView(ViewContext& ctx) : Widget("chain-view"), ctx_(
       wakeFaces();
       if (!ringsPolling()) pollRings();
     }
-    if (bits & (view_change::kResponses | view_change::kLaneTab)) {  // EQ.4b: a new structure's compile arrived: the
-      // response displays draw it; FD.10: a lane tab was selected: the panels show that lane
+    if (bits & (view_change::kResponses | view_change::kLaneTab | view_change::kModFocus)) {  // EQ.4b: a new structure's
+      // compile arrived: the response displays draw it; FD.10: a lane tab was selected: the panels show that lane;
+      // MD.1: the modulation focus moved: the knobs' depth arcs
       std::vector<panel::PanelHost*> hs;
       for (const auto& [id, f] : impl_->all) f->hosts(hs);
       for (panel::PanelHost* h : hs) h->notifyChanged();
@@ -2159,12 +2160,12 @@ std::optional<ui::Vec2> DeviceChainView::paramPoint(doc::DeviceId device, std::s
 bool DeviceChainView::ringsPolling() const noexcept { return impl_->ringTimer != 0; }
 
 namespace {
-// What a site's tap is in (lower.h "Modulation wires": the last stage's): 0 knob position (Travel wires), 1 an Add wire's
-// (GU.1: position on a curved control, the curve's units on a linear one), 2 the DSP units (migrated Units wires).
-uint8_t ringLaw(const doc::Wire& w) noexcept { return w.travels() ? 0 : w.law == doc::WireLaw::Units ? 2 : 1; }
+// What a site's tap is in (lower.h "Modulation wires": the last stage's): 0 knob position (Depth wires), 1 a Raw wire's
+// (GU.1: position on a curved control, the curve's units on a linear one).
+uint8_t ringLaw(const doc::Wire& w) noexcept { return w.depth() ? 0 : 1; }
 doc::ModulationTap::Domain ringDomain(uint8_t law, const devices::ParamInfo& info) noexcept {
   using D = doc::ModulationTap::Domain;
-  return law == 2 ? D::Dsp : law == 1 && doc::addsInUnits(info.curve) ? D::Curve : D::Position;
+  return law == 1 && doc::addsInUnits(info.curve) ? D::Curve : D::Position;
 }
 }  // namespace
 
@@ -2197,9 +2198,9 @@ void DeviceChainView::refreshRings() {
     }
     return nullptr;
   };
-  // GU.9: a Travel wire from a macro's value block (usually on this track; else found in the project).
+  // GU.9: a Depth wire from a macro's value block (usually on this track; else found in the project).
   auto fromMacro = [&](const doc::Wire& w) {
-    if (!w.travels() || w.fromNoteSource()) return false;
+    if (!w.depth() || w.fromNoteSource()) return false;
     const doc::Device* src = localDevice(w.from);
     if (src == nullptr) src = doc::findDevice(p, w.from).device;
     return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
@@ -2212,8 +2213,9 @@ void DeviceChainView::refreshRings() {
       if (macro && !w.toMixer() && !w.param.empty()) m.mappedByDevice[w.to.value].push_back(w.param);
       if (frameFor(w.to) == nullptr) continue;  // GU.13: a group member's control is on its group's panel
       if (macro) continue;  // GU.9: a macro mapping is drawn as the mapping's range, not a ring
-      // TX.patching: an added wire has no amount: no static span (its reach is its signal's), only the live sweep.
-      const float span = w.travels() ? std::fabs(static_cast<float>(w.amount)) : 0.0f;
+      // A Raw wire has no depth: no static span (its reach is its signal's), only the live sweep. MD.1: a Depth wire's
+      // span is its depth (the selected cable's arc is drawn on top: PanelTarget::depthArcs).
+      const float span = w.depth() ? std::fabs(static_cast<float>(w.amount)) : 0.0f;
       std::vector<uint32_t>& same = m.ringByDevice[w.to.value];
       bool found = false;
       for (const uint32_t i : same)

@@ -54,7 +54,8 @@ constexpr std::array<SettingSpec, kSmpSettings> kSettings = {{
     {"harmonic", "Harmonic grains", 0.0, 0.0, 1.0, 2},  // SM.6
     {"shape", "Grain shape", 0.0, 0.0, 4.0, 5},         // SM.6: Hann, Tukey, Gauss, Triangle, Exp
 }};
-constexpr std::array<OutputSpec, 2> kOutputs = {{{"out", graph::kWidthStereo}, {"gateOut", graph::kWidthMono}}};
+// MD.1: audio ±1; the gate 0 / 1.
+constexpr std::array<OutputSpec, 2> kOutputs = {{{"out", graph::kWidthStereo}, {"gateOut", graph::kWidthMono, 0.0, 1.0}}};
 
 // Body node ids: the stateful nodes fixed (their state keys survive every re-expansion, a setting change included);
 // the rest in build order from kSeq.

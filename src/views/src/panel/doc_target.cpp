@@ -335,6 +335,49 @@ public:
   }
 
   void bindingsChanged() override { cache_.clear(); }  // (keyed by the elements' binding addresses)
+  // MD.1 (pq/views/depth_arcs.h): the focused cables' arcs on a control; their gestures through the store.
+  std::span<const DepthArc> depthArcs(const doc::Binding& b) const override {
+    arcs_.clear();
+    const doc::Snapshot& s = ctx_.doc();
+    if (!s || ctx_.modulationFocus().empty() || b.kind != doc::BindingKind::Control || !b.meta.empty() || ghostPass())
+      return {};
+    views::depthArcs(*s, ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_);
+    return arcs_;
+  }
+  void beginDepth(doc::WireId) override {
+    if (!depthGesture_ && !ctx_.store().inGesture()) depthGesture_ = ctx_.store().beginGesture("Modulation Depth").ok();
+  }
+  void setDepth(doc::WireId wire, double depth) override {
+    const doc::Snapshot& s = ctx_.doc();
+    if (!s) return;
+    auto e = doc::ops::setWireAmount(*s, wire, depth);
+    if (!e) {
+      ctx_.setStatus(e.error().message);
+      return;
+    }
+    if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+    if (const doc::Wire* w = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *w));
+  }
+  void endDepth() override {
+    if (depthGesture_ && ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+    depthGesture_ = false;
+  }
+  void cancelDepth() override {
+    if (depthGesture_ && ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
+    depthGesture_ = false;
+  }
+  void togglePolarity(doc::WireId wire) override {
+    const doc::Snapshot& s = ctx_.doc();
+    const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
+    if (w == nullptr || !w->depth()) return;
+    dispatch(doc::ops::setWirePolarity(*s, wire, !w->bipolar));
+    if (const doc::Wire* x = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *x));
+  }
+  std::string depthHelp(doc::WireId wire) const override {
+    const doc::Snapshot& s = ctx_.doc();
+    const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
+    return w != nullptr ? depthText(*s, *w) : std::string();
+  }
   const ui::ModulationRing* modulation(const doc::Binding& b) const override {
     for (const auto& [k, r] : rings_)
       if (k == b) return &r;
@@ -609,7 +652,7 @@ private:
       mappedSnap_ = s;  // (holds the wire list)
       mapped_.clear();
       for (const doc::Wire& w : *wl) {
-        if (w.toMixer() || w.param.empty() || !w.travels() || w.fromNoteSource()) continue;
+        if (w.toMixer() || w.param.empty() || !w.depth() || w.fromNoteSource()) continue;
         const doc::Device* m = doc::findDevice(*s, w.from).device;
         if (m == nullptr || !doc::isValueDevice(*m) || m->setting(doc::kMacroSetting) == nullptr) continue;
         const std::optional<doc::RackInfo> r = doc::rackOf(*s, w.from);
@@ -622,7 +665,7 @@ private:
       if (m.device == b.device && m.param == b.name) return &m;
     return nullptr;
   }
-  // A value block's knob position as played: its own plus what Travel wires (an outer rack's macro) add.
+  // A value block's knob position as played: its own plus what Depth wires (an outer rack's macro) add.
   static double played(const doc::Project& p, doc::DeviceId block, uint32_t depth) {
     const doc::Device* d = doc::findDevice(p, block).device;
     if (d == nullptr) return 0.0;
@@ -630,8 +673,10 @@ private:
     double pos = v != nullptr ? v->value : 0.0;
     if (depth < 16)
       for (const doc::Wire& w : doc::wiresOf(p))
-        if (!w.toMixer() && w.to == block && w.param == doc::kValueParam && w.travels() && !w.fromNoteSource())
-          pos += w.amount * played(p, w.from, depth + 1);
+        if (!w.toMixer() && w.to == block && w.param == doc::kValueParam && w.depth() && !w.fromNoteSource()) {
+          const double x = played(p, w.from, depth + 1);  // (a value block's 0 … 1: MD.1's normalisation)
+          pos += w.amount * (w.bipolar ? 2.0 * x - 1.0 : x);
+        }
     return std::clamp(pos, 0.0, 1.0);
   }
 
@@ -897,6 +942,8 @@ private:
   };
   std::vector<Engine> engines_;
   std::vector<std::pair<doc::Binding, ui::ModulationRing>> rings_;    // GU.13: the host's live rings
+  mutable std::vector<DepthArc> arcs_;                                // MD.1: depthArcs' answer
+  bool depthGesture_ = false;                                         // MD.1: a depth drag's store gesture
   bool usedResponses_ = false;                                        // bug-mod-ghost (release at the end)
   std::vector<std::pair<doc::Binding, double>> shown_;                // GU.13: positions shown instead of the stored
   mutable const doc::WireList* mappedOf_ = nullptr;

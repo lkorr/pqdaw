@@ -129,7 +129,7 @@ TEST_CASE("flatten: a frozen MIDI track becomes an audio track in place, one cli
   notes.port = "gate";
   notes.to = bassInst;
   notes.param = "gain";
-  notes.law = WireLaw::Add;
+  notes.law = WireLaw::Raw;
   const WireId notesWire = d.must(ops::connect(d.doc(), d.store.ids(), notes)).wires.at(0);
   d.cmd(SetTrackFrozen{d.keys, true});
   const SampleRef s = d.sample("Keys", 5 * 96000);

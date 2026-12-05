@@ -59,6 +59,13 @@ public:
   uint64_t modulationSerial() override { return t_.modulationSerial(); }
   bool modulationLive() const override { return t_.modulationLive(); }
   bool setModulation(const doc::Binding& b, const ui::ModulationRing& r) override { return t_.setModulation(b, r); }
+  std::span<const DepthArc> depthArcs(const doc::Binding& b) const override { return t_.depthArcs(b); }  // MD.1
+  void beginDepth(doc::WireId w) override { t_.beginDepth(w); }
+  void setDepth(doc::WireId w, double d) override { t_.setDepth(w, d); }
+  void endDepth() override { t_.endDepth(); }
+  void cancelDepth() override { t_.cancelDepth(); }
+  void togglePolarity(doc::WireId w) override { t_.togglePolarity(w); }
+  std::string depthHelp(doc::WireId w) const override { return t_.depthHelp(w); }
   bool showPosition(const doc::Binding& b, std::optional<double> p) override { return t_.showPosition(b, p); }
   double tempoBpm() const override { return t_.tempoBpm(); }
   bool transportPlaying() const override { return t_.transportPlaying(); }

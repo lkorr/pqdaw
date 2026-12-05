@@ -94,7 +94,7 @@ struct SourceKit {
     w.port = std::string(port);
     w.to = to;
     w.param = std::string(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     w.amount = 1.0;
     set.wires.push_back(std::move(w));
   }

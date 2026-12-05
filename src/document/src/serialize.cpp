@@ -47,7 +47,7 @@ constexpr std::array<std::string_view, 12> kParamKindNames = {
     "trackVolume", "trackPan", "trackMute", "trackSolo", "trackSend",
     "tuningReference", "tuningEquave", "mosGenerator", "mosPeriod", "mosStretch", "deviceParam", "wireAmount"};
 constexpr std::array<std::string_view, 5> kWireReducerNames = {"sum", "last", "highest", "lowest", "loudest"};
-constexpr std::array<std::string_view, 3> kWireLawNames = {"add", "travel", "units"};  // TX.patching (13), TX.knob-curves (16)
+constexpr std::array<std::string_view, 2> kWireLawNames = {"raw", "depth"};  // MD.1 (WireLaw)
 // GU.1 (schema 20): a device's "curves" {param: {curve}} (model.h ControlCurve, pq/dsp/curve.h).
 constexpr std::array<std::string_view, 6> kCurveShapeNames = {"linear", "exp", "log", "power", "scurve", "joined"};
 constexpr std::array<std::string_view, 6> kCurveUnitNames = {"none", "hz", "db", "percent", "seconds", "cents"};
@@ -725,14 +725,15 @@ private:
       }
       w_.key("param");
       w_.string(PathSeg(&el, "param"), wr.param);
-      if (wr.travels()) {  // TX.patching (schema 13): only the legacy law has a depth, and says so
+      if (wr.depth()) {  // MD.1: a Depth cable says so, with its depth and polarity (a Raw one: neither)
         w_.key("law");
         w_.string(el, kWireLawNames[static_cast<size_t>(wr.law)]);
         w_.key("amount");
         w_.number(PathSeg(&el, "amount"), wr.amount);
-      } else if (wr.law == WireLaw::Units) {  // TX.knob-curves (schema 16): TX.patching's law, migrated
-        w_.key("law");
-        w_.string(el, kWireLawNames[static_cast<size_t>(wr.law)]);
+        if (wr.bipolar) {
+          w_.key("bipolar");
+          w_.boolean(true);
+        }
       }
       if (wr.reducer != WireReducer::Sum) {
         w_.key("reducer");
@@ -2769,14 +2770,14 @@ private:
     for (size_t i = 0; r_.nextElement(at); ++i) {
       const PathSeg el(&at, i);
       // TMM.10-fix2 (schema 12): "notes" (a track's note source) instead of "from".
-      // TX.patching (schema 13): "law": "travel" (with its "amount") for a wire migrated from schema ≤ 12; none: the wire
-      // adds in its target's units and has no amount.
+      // MD.1: "law": "depth" (with its "amount", and "bipolar": true when bipolar); none: a Raw wire (no amount).
       // TX.groups-fix1 (schema 15): "chain": true for a grouped series' chain link.
       // TX.all-free (schema 17): "mixer" (a track's mixer input) instead of "to"; "port" / "param" "" are main ports.
       // RT.1 (schema 23): "audioIn" (an audio track's Audio In) instead of "to"; "mixerOut" (a track's mixer output)
       // instead of "from".
       static constexpr std::string_view K[] = {"id",     "from",    "port",  "to",  "param",   "amount",  "reducer", "notes",
-                                               "law",    "chain",   "mixer", "single", "tap", "audioIn", "mixerOut"};
+                                               "law",    "chain",   "mixer", "single", "tap", "audioIn", "mixerOut",
+                                               "bipolar"};
       Wire w;
       Members m(r_, el, K);
       for (int k; (k = m.next()) >= 0;) {
@@ -2797,6 +2798,7 @@ private:
           case 12: w.tap = r_.readFloat(f); break;    // TL.1 (checkWire: a source wire's, finite)
           case 13: w.recordInput = TrackId{ref(f)}; break;  // RT.1 (schema 23)
           case 14: w.mixerOut = TrackId{ref(f)}; break;     // RT.1 (schema 23)
+          case 15: w.bipolar = r_.readBool(f); break;       // MD.1
         }
       }
       if (int{m.has(1)} + int{m.has(7)} + int{m.has(14)} > 1)
@@ -2805,8 +2807,8 @@ private:
         json::fail(el, "a wire has one of \"to\" (a device), \"mixer\" (a track's mixer), \"audioIn\" (an Audio In)");
       m.require({0, 2, 4});
       if (!m.has(10) && !m.has(13)) m.require({3});
-      if (w.travels()) m.require({5});
-      else if (m.has(5)) json::fail(el, "a wire that adds in its target's units has no \"amount\"");
+      if (w.depth()) m.require({5});
+      else if (m.has(5) || m.has(15)) json::fail(el, "a Raw wire has no \"amount\" or \"bipolar\"");
       if (!m.has(7) && !m.has(14)) m.require({1});
       check(el, detail::checkWire(w));
       if (!v.empty() && !(v.back().id < w.id)) r_.failValue(PathSeg(&el, "id"), "wires must be sorted by id");
@@ -4676,7 +4678,7 @@ Status migrateWireLaws(nlohmann::json& doc) {
   if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
   if (auto it = doc.find("wires"); it != doc.end() && it->is_array())
     for (nlohmann::json& w : *it)
-      if (w.is_object() && !mainPortWire(w)) w["law"] = "travel";
+      if (w.is_object() && !mainPortWire(w)) w["law"] = "depth", w["bipolar"] = true;  // (MD.1: Travel's successor)
   return Ok{};
 }
 
@@ -4697,20 +4699,10 @@ Status migrateAddChainLinks(nlohmann::json& doc) {
   return Ok{};
 }
 
-// 15 → 16 (TX.knob-curves, SPEC §15 2026-11-01 "answers to Q186" + clarification): a schema-16 wire without "law"
-// adds BEFORE its target knob's curve (in travel on a curved knob — a cutoff, the Phase accumulator's frequency —, in dB
-// on a dB gain); a schema-15 one added AFTER it, in the param's normalised unit (TX.patching). Every schema-15 wire
-// without "law" except a chain link gets "law": "units" (that law, kept), so an old project sounds exactly as it did.
-// A chain link (Ctrl+G's series, always into an input, where both laws are the same sum) stays an added wire. Devices
-// may carry "curves" (none in schema 15). Self-contained (renumber, do not merge, if another schema step lands first).
+// 15 → 16 (TX.knob-curves): devices may carry "curves" (none in schema 15). Wires: nothing (MD.1 deleted the "units"
+// law this step gave TX.patching's added wires; such a wire loads Raw — no user projects, CLAUDE.md rule 6).
 Status migrateUnitsWires(nlohmann::json& doc) {
   if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  if (auto it = doc.find("wires"); it != doc.end() && it->is_array())
-    for (nlohmann::json& w : *it) {
-      if (!w.is_object() || w.contains("law") || mainPortWire(w)) continue;
-      if (auto c = w.find("chain"); c != w.end() && c->is_boolean() && c->get<bool>()) continue;
-      w["law"] = "units";
-    }
   return Ok{};
 }
 

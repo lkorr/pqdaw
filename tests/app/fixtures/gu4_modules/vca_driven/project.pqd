@@ -267,7 +267,7 @@
     {"id": 24, "from": 12, "port": "", "to": 23, "param": ""},
     {"id": 25, "from": 23, "port": "", "mixer": 4, "param": ""},
     {"id": 28, "from": 26, "port": "y", "to": 27, "param": "x"},
-    {"id": 29, "from": 27, "port": "y", "to": 95, "param": "value", "law": "units"},
+    {"id": 29, "from": 27, "port": "y", "to": 95, "param": "value"},
     {"id": 42, "from": 6, "port": "input", "to": 35, "param": "a"},
     {"id": 43, "from": 30, "port": "y", "to": 35, "param": "b"},
     {"id": 44, "from": 33, "port": "y", "to": 36, "param": "cents"},

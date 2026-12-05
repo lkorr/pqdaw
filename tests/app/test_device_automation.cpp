@@ -224,7 +224,7 @@ TEST_CASE("device automation: an automated gain jump is click-free; the wire amo
       const DeviceId gain = s.control(s.add("utility"), "Gain");
       s.must(SetDeviceParam{s.control(lfo, "Rate"), std::string(kValueParam), 4.0});
       s.must(SetDeviceParam{gain, std::string(kValueParam), -12.0});
-      auto w = ops::connectTravelWire(*s.store.current(), s.store.ids(), lfo, "y", gain, std::string(kValueParam), 0.0);
+      auto w = ops::connectDepthWire(*s.store.current(), s.store.ids(), lfo, "y", gain, std::string(kValueParam), 0.0);
       REQUIRE(w.ok());
       s.must(w->command);
       if (laneOn)

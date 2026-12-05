@@ -117,7 +117,7 @@ Wire chainWire(IdSource& ids, const Link& l) {
   w.port = l.port;
   w.to = l.to;
   w.param = l.param;
-  w.law = WireLaw::Add;
+  w.law = WireLaw::Raw;
   w.chain = true;  // TX.groups-fix1: planned first and summed first, as the chain's own link (model.h "Modulation wires")
   return w;
 }
@@ -399,7 +399,7 @@ Result<std::pair<std::vector<const Device*>, std::vector<const Wire*>>> readSeri
         prev = &w;
         ++count;
       }
-    if (count != 1 || prev->travels())  // TX.knob-curves: a migrated Units link sums into an input as an added one
+    if (count != 1 || prev->depth())  // MD.1: a chain is Raw links
       return Error{ErrorCode::InvalidArgument,
                    "Ungroup: " + displayName(*d, lib) + "'s input is not reached by exactly one wire from In or a device "
                    "of the group; a chain is one series",

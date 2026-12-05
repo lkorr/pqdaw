@@ -2474,9 +2474,25 @@ Res editWire(const Snapshot& s, WireId id, ChangeSet& cs, ChangeFlag flag, F&& f
 
 Res apply_(const Snapshot& s, const SetWireAmount& c, ChangeSet& cs) {
   if (!finiteIn(c.amount, -1.0, 1.0)) return invalid("wire amount must be in [-1, 1]");
+  if (const Wire* w = findWire(*s, c.wire); w != nullptr && !w->depth()) return invalid("a Raw cable has no depth");
   Res r = editWire(s, c.wire, cs, kChangeParam, [&](Wire& w) { w.amount = c.amount; });
   if (r && *r != s) cs.params.push_back(ParamRef::wireAmount(c.wire));
   return r;
+}
+
+Res apply_(const Snapshot& s, const SetWirePolarity& c, ChangeSet& cs) {  // MD.1
+  if (const Wire* w = findWire(*s, c.wire); w != nullptr && !w->depth()) return invalid("a Raw cable has no polarity");
+  Res r = editWire(s, c.wire, cs, kChangeParam, [&](Wire& w) { w.bipolar = c.bipolar; });
+  if (r && *r != s) cs.params.push_back(ParamRef::wireAmount(c.wire));
+  return r;
+}
+
+Res apply_(const Snapshot& s, const SetWireLaw& c, ChangeSet& cs) {  // MD.1
+  return editWire(s, c.wire, cs, kChangeStructural, [&](Wire& w) {
+    w.law = c.law;
+    w.amount = c.amount;
+    w.bipolar = c.bipolar;
+  });
 }
 
 Res apply_(const Snapshot& s, const SetWireReducer& c, ChangeSet& cs) {
@@ -2904,7 +2920,8 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Default Tuning", "MTS-ESP Source",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
     "Rename Device", "Device Group", "Knob Curve", "Edit Panel",
-    "Add Wire", "Delete Wire", "Wire Amount", "Wire Reducer", "Cable Signal", "Move Cable",
+    "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
+    "Move Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
     "Edit Meta Module Data",
     "Batch"};

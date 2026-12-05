@@ -57,7 +57,7 @@ void build(Circuit& c, uint32_t fanN, uint32_t matrixN, Times times, uint32_t st
   if (times == Times::Pack) {
     std::vector<double> seconds;
     for (uint32_t i = 0; i < fanN; ++i) seconds.push_back((480.0 + 24.0 * i) / kRate);
-    c.wire(c.laneValues(seconds), kMainPort, tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(c.laneValues(seconds), kMainPort, tap.time);
   } else if (times == Times::Spread) {
     SpreadOptions so;
     so.inGroup = c.group;
@@ -69,7 +69,7 @@ void build(Circuit& c, uint32_t fanN, uint32_t matrixN, Times times, uint32_t st
     so.max = 0.018;
     SpreadRoles spread;
     c.take(spreadBlocks(c.ids, so, &spread));
-    c.wire(spread.group, "y", tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(spread.group, "y", tap.time);
   }
   MatrixOptions mo;
   mo.inGroup = c.group;
@@ -265,15 +265,7 @@ TEST_CASE("lane count: N is the cable's — a click on any module's N sets every
     REQUIRE(mi.has_value());
     mix = mi->roles.mix;
     REQUIRE(placedLfo.valid());
-    Wire w;
-    w.id = s.store.ids().wire();
-    w.from = placedLfo;
-    w.port = "out";
-    w.to = mix;
-    w.param = std::string(kValueParam);
-    w.law = WireLaw::Units;
-    w.amount = 1.0;
-    edit(s, ops::connect(p, s.store.ids(), w));
+    edit(s, ops::connectWire(p, s.store.ids(), placedLfo, "out", mix, std::string(kValueParam)));  // a Raw cable
   }
   // The loop's cable: Lanes, the Spread (through the Tap's Time), the Matrix, the Merge behind the squarer. Not the
   // other cable's Pack and Merge.

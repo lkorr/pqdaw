@@ -272,16 +272,20 @@ struct SetGroupPanel { DeviceId group; PanelPtr panel; };
 
 // ---- Modulation wires (T4.7; model.h "Modulation wires") ------------------------------------------------------
 // Structural. Adds `wire` (its id pre-allocated). Both ends must exist (TX.all-free: a track's source with kMainPort on
-// any track; a mixer only from that track's own blocks or source); a Travel wire's amount must be in [−1, 1], an
-// Add wire's is 1 (TX.patching); a wire with the same source (device, output) and target (device, param or input) as an
+// any track; a mixer only from that track's own blocks or source); a Depth wire's amount must be in [−1, 1], a
+// Raw wire's is 1 and unipolar (MD.1); a wire with the same source (device, output) and target (device, param or input) as an
 // existing one is rejected. The ports are not
 // checked against the device patches (the document is library-free): a wire naming a port the patch does not have is
 // left out by the lowering.
 struct AddWire { Wire wire; };
 struct RemoveWire { WireId wire; };                                // Structural
-// Param (ParamRef::wireAmount): a runtime value, one param write, never a compile. A Travel wire only (an Add wire has no
-// amount: refused).
+// Param (ParamRef::wireAmount): a runtime value, one param write, never a compile. A Depth wire only (MD.1: a Raw wire
+// has no depth: refused).
 struct SetWireAmount { WireId wire; double amount = kDefaultWireAmount; };
+// MD.1: a Depth wire's polarity. Param (ParamRef::wireAmount: the link rewrites its normalisation), never a compile.
+struct SetWirePolarity { WireId wire; bool bipolar = false; };
+// MD.1: a wire's law with its depth and polarity (Raw: amount 1, unipolar). Structural.
+struct SetWireLaw { WireId wire; WireLaw law = WireLaw::Raw; double amount = 1.0; bool bipolar = false; };
 struct SetWireReducer { WireId wire; WireReducer reducer = WireReducer::Sum; };  // Structural
 // IG.1-2 (model.h Wire::single): a cable per note (`single` false) or single-signal, reduced by `reducer` — one command,
 // one undo step. Structural.
@@ -336,7 +340,7 @@ using CommandVariant = std::variant<
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
     SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice,
-    SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWireReducer, SetWireSignal, SetWireTap,
+    SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap,
     AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData,
     Batch>;
 

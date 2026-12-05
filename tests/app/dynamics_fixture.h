@@ -152,7 +152,7 @@ struct SourceKit {
     w.port = std::move(port);
     w.to = to;
     w.param = std::move(param);
-    w.law = WireLaw::Add;
+    w.law = WireLaw::Raw;
     s.wires.push_back(std::move(w));
   }
   Ref V(double v) {

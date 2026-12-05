@@ -502,7 +502,7 @@ Status checkLaneParam(const Project& p, const Track& host, const ParamRef& r, st
         if (r.target != 0) return invalid("a wire amount has no target");
         const Wire* w = findWire(p, WireId{r.owner});
         if (w == nullptr) return notFound("automated wire not found");
-        if (!w->travels()) return invalid("a wire that adds in its target's units has no amount to automate");  // TX.patching
+        if (!w->depth()) return invalid("a Raw cable has no depth to automate");  // MD.1
         if (!treeHasDevice(host.devices, w->to)) return invalid("a wire amount can only be automated on its target's track");
         return ok();
       }
@@ -766,23 +766,24 @@ Status checkWire(const Wire& w) {
   if (w.toRecordInput()) {  // RT.1: onto an audio track's Audio In (model.h "Modulation wires")
     if (w.to.valid() || w.toMixer()) return invalid("a wire onto an Audio In has no other target");
     if (!w.param.empty()) return invalid("an Audio In is one input (no param)");
-    if (w.travels()) return invalid("a wire onto an Audio In adds (no travel law)");
+    if (w.depth()) return invalid("a wire onto an Audio In is Raw (no depth)");
     if (w.chain) return invalid("a chain link joins devices (a grouped series' link)");
   } else if (w.toMixer()) {  // TX.all-free: into a track's mixer input (model.h "Modulation wires")
     if (w.to.valid()) return invalid("a wire into a mixer has no target device");
     if (!w.param.empty()) return invalid("a wire into a mixer enters its one input (no param)");
-    if (w.travels()) return invalid("a wire into a mixer adds (no travel law)");
+    if (w.depth()) return invalid("a wire into a mixer is Raw (no depth)");
   } else if (!w.to.valid()) {
     return invalid("wire end has no device");
   }
   if (!w.port.empty()) PQ_DOC_TRY(checkDeviceValue(w.port, std::nullopt));  // TX.all-free: "" = the main port
   if (!w.param.empty()) PQ_DOC_TRY(checkDeviceValue(w.param, std::nullopt));
-  if ((w.port.empty() || w.param.empty()) && w.travels()) return invalid("a wire on a main port adds (no travel law)");
-  if (static_cast<uint8_t>(w.law) > static_cast<uint8_t>(WireLaw::Units)) return invalid("unknown wire law");
-  if (w.travels()) {
-    if (!finiteIn(w.amount, -1.0, 1.0)) return invalid("wire amount must be in [-1, 1]");
-  } else if (w.amount != 1.0) {  // TX.patching: an added wire has no depth (model.h "Modulation wires")
-    return invalid("a wire that adds in its target's units has no amount (scale its signal with a VCA)");
+  // MD.1 (model.h "Modulation wires"): a Depth wire ends on a knob — never a main input or a chain link.
+  if ((w.param.empty() || w.chain) && w.depth()) return invalid("a wire into a main input is Raw (no depth)");
+  if (static_cast<uint8_t>(w.law) > static_cast<uint8_t>(WireLaw::Depth)) return invalid("unknown wire law");
+  if (w.depth()) {
+    if (!finiteIn(w.amount, -1.0, 1.0)) return invalid("wire depth must be in [-1, 1]");
+  } else if (w.amount != 1.0 || w.bipolar) {  // a Raw wire has no depth and no polarity
+    return invalid("a Raw cable has no depth or polarity");
   }
   if (static_cast<uint8_t>(w.reducer) > static_cast<uint8_t>(WireReducer::Loudest)) return invalid("unknown wire reducer");
   if (w.tap && (!w.fromNoteSource() || !(std::fabs(*w.tap) <= kMaxWireTap)))  // TL.1

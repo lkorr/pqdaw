@@ -75,7 +75,7 @@ struct Circuit {
     set.devices.push_back(std::move(d));
     return id;
   }
-  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add) {
+  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw) {
     Wire w;
     w.id = ids.wire();
     w.from = from;
@@ -86,6 +86,15 @@ struct Circuit {
     w.amount = 1.0;
     set.wires.push_back(std::move(w));
     return set.wires.back().id;
+  }
+  // MD.1 (the Units law is gone): `from`.`port` added to what value block `value` gives, after its curve — a Raw cable
+  // into every input its output feeds.
+  void addAfter(DeviceId from, std::string_view port, DeviceId value) {
+    std::vector<std::pair<DeviceId, std::string>> readers;
+    for (const Wire& w : set.wires)
+      if (w.from == value && w.port == kValueOutput) readers.emplace_back(w.to, w.param);
+    REQUIRE(!readers.empty());
+    for (const auto& [to, param] : readers) wire(from, port, to, param);
   }
   // op(a, b) of two block outputs "out".
   DeviceId op2(const char* name, DeviceId a, DeviceId b, std::string_view portA = "out", std::string_view portB = "out") {
@@ -148,7 +157,7 @@ struct Circuit {
     DelayTapRoles r;
     take(delayTapBlocks(ids, o, &r));
     if (in.valid()) wire(in, port, r.group, kMainPort);
-    wire(seconds, kMainPort, r.time, kValueParam, WireLaw::Units);
+    addAfter(seconds, kMainPort, r.time);
     return r;
   }
   MatrixRoles matrix(uint32_t n, uint32_t stages, double mix, bool guard, DeviceId in, std::string_view port = kMainPort) {
@@ -388,7 +397,7 @@ Rendered energies(uint32_t n, uint32_t stages, MixSetting mix, size_t samples) {
   if (mix.swept) {
     const DeviceId ramp = c.atom("phasor");
     c.wire(c.konst(997.0), kValueOutput, ramp, "hz");
-    c.wire(ramp, "out", mx.mix, kValueParam, WireLaw::Units);
+    c.addAfter(ramp, "out", mx.mix);
   }
   c.outPair(c.energy(in, kMainPort, n), c.energy(mx.group, kMainPort, n));
   s.place(c.set);

@@ -962,6 +962,11 @@ public:
 
   // The selected devices / tracks (from the canvas selection, and a selected group's capsule), for tests and the menus.
   std::vector<doc::DeviceId> selectedDevices() const;
+  // MD.1: the selected cables (their document ids) and the modulation focus they and the selected blocks give
+  // (ViewContext::setModulationFocus; set only when the selection's ids changed, so a rebuild that restores it is no
+  // change).
+  std::vector<doc::WireId> selectedWires() const;
+  void syncModulationFocus();
 
   // ---- TX.node-menu (see the file comment; each one undo step; false + the reason in the status line when refused) -----
   // What a menu choice places: a catalog entry (circuit::NodeItem and its id) or a typed spec (NodeItem::Spec).
@@ -1419,6 +1424,7 @@ private:
   };
   std::unordered_map<uint32_t, SeenBlock> seenBlocks_;
   doc::DeviceId selectedGroup_;
+  std::vector<uint32_t> focusKey_;  // MD.1: the selection's ids the focus was last set from
   // TX.mod-all: prototype faces (by meta type) for controlAnchorOf before a block is shown.
   std::unordered_map<const meta::Type*, std::unique_ptr<MetaFace>> anchorFaces_;
   // AP.9: typePanelOf's panels by device id (with the patch they were built for; null: the type has none).

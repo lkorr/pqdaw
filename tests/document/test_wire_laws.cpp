@@ -1,6 +1,6 @@
-// TX.patching (SPEC §15 2026-11-01 "a wire adds its value in the target param's own units", "free patching in the
-// circuit"): the document side — wire laws (Add for new wires, Travel only from migration), schema 13 and its
-// 12 → 13 migration (an old project lowers to exactly the same graph), wires from any output into params and inputs,
+// TX.patching / MD.1 (docs/plans/MD.md, model.h "Modulation wires"): the document side — wire laws (a user's cable into
+// a knob Depth, Raw elsewhere; Raw for the programmatic builder), the file and the 12 → 13 migration (an old project
+// lowers to the same graph), the declared ranges and the normalisation, wires from any output into params and inputs,
 // TX.all-free: blocks off the main path (takeOffPath, the file, trackStages). GU.11: blocks only — the LFO module's
 // main output is the source; the targets are native engines (an Envelope "env" on the path: attack curved, sustain
 // linear; a Wavetable "wt"), atom blocks and modules.
@@ -22,6 +22,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "pq/document/wire_depth.h"
 #include "pq/meta/type.h"
 #include "../support/blocks.h"
 
@@ -95,60 +96,125 @@ WireStatus statusOf(const LoweredProject& l, WireId w) {
 
 }  // namespace
 
-TEST_CASE("wire laws: a new wire adds in units and has no amount; a Travel wire keeps its depth") {
+TEST_CASE("wire laws: a Raw wire adds in units and has no depth; a Depth wire keeps its depth and polarity") {
   Doc d;
   const WireId add = d.run(ops::connectWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "attack"));
-  const WireId travel = d.run(ops::connectTravelWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "sustain", 0.4));
+  const WireId depth = d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "sustain", 0.4));
   const Wire* a = findWire(d.doc(), add);
-  const Wire* t = findWire(d.doc(), travel);
+  const Wire* t = findWire(d.doc(), depth);
   REQUIRE(a != nullptr);
   REQUIRE(t != nullptr);
-  CHECK(a->law == WireLaw::Add);
+  CHECK(a->law == WireLaw::Raw);
   CHECK(a->amount == 1.0);
-  CHECK(t->law == WireLaw::Travel);
+  CHECK_FALSE(a->bipolar);
+  CHECK(t->law == WireLaw::Depth);
   CHECK(t->amount == 0.4);
-  // An added wire has no amount to set or automate (a VCA scales its signal).
+  CHECK(t->bipolar);  // a wave (±1) is naturally bipolar
+  // A Raw wire has no depth or polarity to set or automate.
   CHECK_FALSE(ops::setWireAmount(d.doc(), add, 0.3).ok());
   CHECK_FALSE(d.store.dispatch(SetWireAmount{add, 0.3}).ok());
-  CHECK(ops::setWireAmount(d.doc(), travel, -0.2).ok());
+  CHECK_FALSE(ops::setWirePolarity(d.doc(), add, true).ok());
+  CHECK_FALSE(d.store.dispatch(SetWirePolarity{add, true}).ok());
+  CHECK(ops::setWireAmount(d.doc(), depth, -0.2).ok());
   AutomationLane lane;
   lane.id = d.store.ids().lane();
   lane.param = ParamRef::wireAmount(add);
   CHECK_FALSE(d.store.dispatch(AddAutomationLane{d.keys, std::make_shared<const AutomationLane>(lane)}).ok());
-  // Lowering: the Add wire has no amount param, its tap is in units; the Travel one keeps its `w<id>` and travel tap.
+  // Lowering: the Raw wire has no depth params, its tap is in its curve's domain; the Depth one has its depth, scale and
+  // offset params (`w<id>`, `wk<id>`, `wc<id>`) and a position tap.
   const LoweredProject l = lowerDoc(d.doc());
   CHECK(statusOf(l, add) == WireStatus::Lowered);
-  CHECK(statusOf(l, travel) == WireStatus::Lowered);
-  bool addAmount = false, travelAmount = false;
-  for (const LoweredParam& p : l.params) {
-    addAmount = addAmount || p.key == "wire" + std::to_string(add.value) + ":amount";
-    travelAmount = travelAmount || p.key == "wire" + std::to_string(travel.value) + ":amount";
+  CHECK(statusOf(l, depth) == WireStatus::Lowered);
+  auto has = [&](WireId w, const char* suffix) {
+    for (const LoweredParam& p : l.params)
+      if (p.key == "wire" + std::to_string(w.value) + suffix) return true;
+    return false;
+  };
+  for (const char* k : {":amount", ":scale", ":offset"}) {
+    CHECK_FALSE(has(add, k));
+    CHECK(has(depth, k));
   }
-  CHECK_FALSE(addAmount);
-  CHECK(travelAmount);
   REQUIRE(l.taps.size() == 2);
-  // attack is on its declared Exp0 curve, so the added wire adds in knob position (GU.1; its tap too).
+  // attack is on its declared Exp0 curve, so the Raw wire adds in knob position (GU.1; its tap too).
   for (const ModulationTap& tap : l.taps) CHECK(tap.domain == ModulationTap::Domain::Position);
+  // The law toggles (the cable menu's Raw): structural; to Depth it takes depth 0.5 and the source's natural polarity.
+  d.run(ops::setWireLaw(d.doc(), add, WireLaw::Depth));
+  CHECK(findWire(d.doc(), add)->law == WireLaw::Depth);
+  CHECK(findWire(d.doc(), add)->amount == kDefaultWireAmount);
+  CHECK(findWire(d.doc(), add)->bipolar);
+  d.run(ops::setWireLaw(d.doc(), add, WireLaw::Raw));
+  CHECK(findWire(d.doc(), add)->law == WireLaw::Raw);
+  CHECK(findWire(d.doc(), add)->amount == 1.0);
 }
 
-TEST_CASE("wire laws: any output into any param or input; a Travel wire goes into params only") {
+TEST_CASE("wire laws (MD.1): a user's cable into a knob is a Depth cable; into an input, a main port or from Hz, Raw") {
+  Doc d;
+  const DeviceId util = d.engine("wavetable");
+  Wire knob;
+  knob.from = d.env;
+  knob.port = "out";
+  knob.to = util;
+  knob.param = "position";
+  const WireId k = d.run(ops::connect(d.doc(), d.store.ids(), knob));
+  CHECK(findWire(d.doc(), k)->law == WireLaw::Depth);
+  CHECK(findWire(d.doc(), k)->amount == kDefaultWireAmount);
+  CHECK_FALSE(findWire(d.doc(), k)->bipolar);  // an envelope is unipolar (0 … 1)
+  Wire input = knob;
+  input.param = "pos";  // the Wavetable's position INPUT
+  input.from = d.lfo;
+  const WireId i = d.run(ops::connect(d.doc(), d.store.ids(), input));
+  CHECK(findWire(d.doc(), i)->law == WireLaw::Raw);
+  Wire hz;
+  hz.noteSource = d.keys;
+  hz.port = "hz";
+  hz.to = util;
+  hz.param = "fold";
+  const WireId h = d.run(ops::connect(d.doc(), d.store.ids(), hz));
+  CHECK(findWire(d.doc(), h)->law == WireLaw::Raw);  // keytracking adds Hz (a physical unit)
+  Wire vel = hz;
+  vel.port = "velocity";
+  vel.param = "warp";
+  const WireId v = d.run(ops::connect(d.doc(), d.store.ids(), vel));
+  CHECK(findWire(d.doc(), v)->law == WireLaw::Depth);
+  CHECK_FALSE(findWire(d.doc(), v)->bipolar);
+  // A cable into an input cannot become a Depth cable.
+  CHECK_FALSE(ops::setWireLaw(d.doc(), i, WireLaw::Depth).ok());
+  // Declared ranges: an envelope 0 … 1, a wave ±1, a gate / velocity 0 … 1, Hz in units.
+  CHECK(declaredRange(d.doc(), *findWire(d.doc(), k)) == SourceRange{0.0, 1.0});
+  CHECK(declaredRange(d.doc(), *findWire(d.doc(), i)) == SourceRange{-1.0, 1.0});
+  CHECK(declaredRange(d.doc(), *findWire(d.doc(), v)) == SourceRange{0.0, 1.0});
+  CHECK(declaredRange(d.doc(), *findWire(d.doc(), h)).units);
+  // The normalisation: unipolar maps [lo, hi] to [0, 1], bipolar to [−1, 1].
+  const DepthMap u = depthMap(SourceRange{0.0, 1.0}, false), b = depthMap(SourceRange{0.0, 1.0}, true);
+  CHECK(u.scale == 1.0);
+  CHECK(u.offset == 0.0);
+  CHECK(b.scale == 2.0);
+  CHECK(b.offset == -1.0);
+  const DepthMap wu = depthMap(SourceRange{-1.0, 1.0}, false), wb = depthMap(SourceRange{-1.0, 1.0}, true);
+  CHECK(wu.scale == 0.5);
+  CHECK(wu.offset == 0.5);
+  CHECK(wb.scale == 1.0);
+  CHECK(wb.offset == 0.0);
+}
+
+TEST_CASE("wire laws: any output into any param or input; a Depth wire into an input adds raw") {
   Doc d;
   const DeviceId util = d.engine("wavetable");
   const DeviceId cmp = d.add("atom:gt", ops::kOffPath);  // a bool output
   // An effect's main output (an `out`, not an export) into a param and into another device's audio input.
   const WireId outToParam = d.run(ops::connectWire(d.doc(), d.store.ids(), d.env, "out", util, "position"));
   const WireId outToInput = d.run(ops::connectWire(d.doc(), d.store.ids(), d.inst, std::string(kMainPort), util, "pos"));
-  // A Travel wire into an input does not play; GU.9: from an `out` into a param it does (a rack macro's mapping).
-  const WireId oldOut = d.run(ops::connectTravelWire(d.doc(), d.store.ids(), d.env, "out", util, "fold", 0.5));
-  const WireId oldIn = d.run(ops::connectTravelWire(d.doc(), d.store.ids(), d.lfo, "out", util, "x", 0.5));
+  // A Depth wire into a param plays; into an input it adds raw (an input has no knob). GU.9: from an `out` too.
+  const WireId depthOut = d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.env, "out", util, "fold", 0.5));
+  const WireId depthIn = d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.lfo, "out", util, "x", 0.5));
   // TX.bool-real: a bool output (a comparison's) is a signal, its 0 / 1; a const input (a setting) is not a target.
   const WireId done = d.run(ops::connectWire(d.doc(), d.store.ids(), cmp, "out", util, "warp"));
   const WireId setting = d.run(ops::connectWire(d.doc(), d.store.ids(), d.lfo, "out", util, "mode"));
   const LoweredProject l = lowerDoc(d.doc());
   CHECK(statusOf(l, outToParam) == WireStatus::Lowered);
   CHECK(statusOf(l, outToInput) == WireStatus::Lowered);
-  CHECK(statusOf(l, oldOut) == WireStatus::Lowered);
-  CHECK(statusOf(l, oldIn) == WireStatus::Invalid);
+  CHECK(statusOf(l, depthOut) == WireStatus::Lowered);
+  CHECK(statusOf(l, depthIn) == WireStatus::Lowered);
   CHECK(statusOf(l, done) == WireStatus::Lowered);
   CHECK(statusOf(l, setting) == WireStatus::Invalid);
   // The Envelope's output into a later engine's param is no loop; that engine's output back into the Envelope's input
@@ -157,10 +223,10 @@ TEST_CASE("wire laws: any output into any param or input; a Travel wire goes int
   CHECK(statusOf(lowerDoc(d.doc()), back) == WireStatus::Delayed);
 }
 
-TEST_CASE("wire laws: schema 13 writes the law, 12 -> 13 makes every wire Travel and lowers to the same graph") {
+TEST_CASE("wire laws: the file writes a Depth wire's law, depth and polarity; 12 -> 13 makes every wire Depth (bipolar)") {
   Doc d;
-  d.run(ops::connectTravelWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "attack", 0.4));
-  d.run(ops::connectTravelNoteWire(d.doc(), d.store.ids(), d.keys, "velocity", d.env, "sustain", -0.25));
+  d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "attack", 0.4, true));
+  d.run(ops::connectDepthNoteWire(d.doc(), d.store.ids(), d.keys, "velocity", d.env, "sustain", -0.25, true));
   const DeviceId util = d.engine("wavetable");
   // TX.pan-laws: a MIDI track of schema 12 panned with constant power (the 17 -> 18 step gives it that law back).
   Batch laws{"laws", {}};
@@ -170,7 +236,8 @@ TEST_CASE("wire laws: schema 13 writes the law, 12 -> 13 makes every wire Travel
   REQUIRE(d.store.dispatch(laws).ok());
   Result<std::string> text = serializeProject(d.doc());
   REQUIRE(text.ok());
-  CHECK(text->find("\"law\": \"travel\"") != std::string::npos);
+  CHECK(text->find("\"law\": \"depth\"") != std::string::npos);
+  CHECK(text->find("\"bipolar\": true") != std::string::npos);
   // The same project as schema 12 wrote it: no "law" (every wire was the knob-travel law), version 12.
   nlohmann::json j = nlohmann::json::parse(*text);
   for (nlohmann::json& w : j["wires"]) {
@@ -179,6 +246,7 @@ TEST_CASE("wire laws: schema 13 writes the law, 12 -> 13 makes every wire Travel
     if (w.value("chain", false)) continue;  // (IG.1-2: an instrument group's chain links: added, no "law")
     REQUIRE(w.contains("law"));
     w.erase("law");
+    w.erase("bipolar");
   }
   j["schemaVersion"] = 12;
   Result<LoadedProject> old = parseProject(j.dump(2));
@@ -190,14 +258,15 @@ TEST_CASE("wire laws: schema 13 writes the law, 12 -> 13 makes every wire Travel
   (void)migrateToInstrumentGroups(want);
   CHECK(*old->project == want);
   for (const Wire& w : wiresOf(*old->project))
-    if (!w.port.empty() && !w.param.empty() && !w.chain) CHECK(w.law == WireLaw::Travel);  // (the main links of this relabelled text add)
-  // The lowered graph of the migrated file is the one the Travel law built before TX.patching (the same IR, so the
-  // same audio: tests/app/test_wires.cpp renders that law bit for bit like a hand-built graph).
+    if (!w.port.empty() && !w.param.empty() && !w.chain) {  // (the main links of this relabelled text add)
+      CHECK(w.law == WireLaw::Depth);
+      CHECK(w.bipolar);
+    }
   const LoweredProject a = lowerDoc(want), b = lowerDoc(*old->project);
   REQUIRE(a.patches.size() == b.patches.size());
   for (size_t i = 0; i < a.patches.size(); ++i) CHECK(a.patches[i]->hash == b.patches[i]->hash);
-  // An added wire is written without "law" and "amount"; reading one with an amount is refused, as is a Travel wire
-  // without one.
+  // A Raw wire is written without "law", "amount" and "bipolar"; reading one with an amount or a polarity is refused,
+  // as is a Depth wire without an amount, and the laws MD.1 deleted ("travel", "units").
   const WireId w = d.run(ops::connectWire(d.doc(), d.store.ids(), d.lfo, "out", util, "position"));
   Result<std::string> now = serializeProject(d.doc());
   REQUIRE(now.ok());
@@ -208,16 +277,23 @@ TEST_CASE("wire laws: schema 13 writes the law, 12 -> 13 makes every wire Travel
   REQUIRE(added != nullptr);
   CHECK_FALSE(added->contains("law"));
   CHECK_FALSE(added->contains("amount"));
+  CHECK_FALSE(added->contains("bipolar"));
   Result<LoadedProject> back = parseProject(*now);
   REQUIRE(back.ok());
   CHECK(*back->project == d.doc());
   (*added)["amount"] = 0.5;
   CHECK_FALSE(parseProject(k.dump(2)).ok());
   added->erase("amount");
-  (*added)["law"] = "travel";
+  (*added)["bipolar"] = true;
   CHECK_FALSE(parseProject(k.dump(2)).ok());
-  (*added)["law"] = "bend";
+  added->erase("bipolar");
+  (*added)["law"] = "depth";
   CHECK_FALSE(parseProject(k.dump(2)).ok());
+  for (const char* gone : {"travel", "units", "add", "bend"}) {
+    (*added)["law"] = gone;
+    (*added)["amount"] = 0.5;
+    CHECK_FALSE(parseProject(k.dump(2)).ok());
+  }
 }
 
 TEST_CASE("TX.all-free: blocks off the main path — taken off it in one undo step, out of the flow, called, in the file") {

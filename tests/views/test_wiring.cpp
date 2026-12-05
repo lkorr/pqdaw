@@ -192,8 +192,8 @@ TEST_CASE("wiring: a drag from a jack onto a knob is one undo step and draws a c
   CHECK(wires[0].port == "y");
   CHECK(wires[0].to == u.control(u.util, "Width"));
   CHECK(wires[0].param == doc::kValueParam);
-  CHECK(wires[0].law == doc::WireLaw::Add);  // TX.patching: a new wire adds in the knob's units, no amount
-  CHECK(wires[0].amount == 1.0);
+  CHECK(wires[0].law == doc::WireLaw::Depth);  // MD.1: the user's cable into a knob: a Depth cable at 50 %
+  CHECK(wires[0].amount == doc::kDefaultWireAmount);
   CHECK_FALSE(u.layer().dragging());
   u.d.step();
   const CableLayer::Cable* c = u.cable(wires[0].id);
@@ -350,8 +350,8 @@ TEST_CASE("wiring: cables follow scrolling in the same frame and damage only the
   Ui u;
   const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
   const std::string vp(doc::kValueParam);
-  REQUIRE(u.ctx.store().dispatch(doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
-  REQUIRE(u.ctx.store().dispatch(doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoA, "y", u.control(u.util, "Gain"), vp)->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoA, "y", u.control(u.util, "Gain"), vp)->command).ok());
   u.d.step();
   u.d.step();
   const doc::WireId local = newWires(u, before)[0].id;
@@ -400,9 +400,9 @@ TEST_CASE("wiring: the badge sets the amount (one undo step, Param only), Delete
   Ui u;
   const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
   const std::string vp(doc::kValueParam);
-  REQUIRE(u.ctx.store().dispatch(doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), vp)->command).ok());
   // The Utility's output into the LFO's rate: LFO → Width → Utility → Rate → LFO, a delay-free loop.
-  REQUIRE(u.ctx.store().dispatch(doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), u.util, "y", u.control(u.lfoB, "Rate"), vp, 0.2)->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.util, "y", u.control(u.lfoB, "Rate"), vp, 0.2)->command).ok());
   u.d.step();
   const doc::WireId w = newWires(u, before)[0].id, loop = newWires(u, before)[1].id;
   REQUIRE(u.cable(w) != nullptr);
@@ -440,7 +440,7 @@ TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings sh
     return e->devices.at(0);
   }();
   const doc::WireList before = all_free::drawnWires(*u.ctx.doc());
-  REQUIRE(u.ctx.store().dispatch(doc::ops::connectTravelWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", wt, "position", 0.25)->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", wt, "position", 0.25)->command).ok());
   u.d.step();
   auto wireCount = [&] {
     size_t n = 0;
@@ -550,14 +550,14 @@ TEST_CASE("wiring cursors (T4.16c): jacks Crosshair; a dragged cable Crosshair o
   REQUIRE(newWires(u, before).size() == 1);  // the drop wired it, as the cursor said
   const doc::WireId w = newWires(u, before)[0].id;
   u.d.step();
-  // The badge: hovering it lights its cable (only that cable repaints). TX.patching: the wire this drop made adds in
-  // the knob's units and has no amount to drag (a Pointer, not ResizeNS; a migrated Travel wire's badge still drags).
+  // The badge: hovering it lights its cable (only that cable repaints). MD.1: the cable this drop made is a Depth
+  // cable: its badge drags the depth (ResizeNS; a Raw cable's is a Pointer).
   REQUIRE(u.cable(w) != nullptr);
   const Vec2 b = mid(u.cable(w)->badge);
   u.d.move({b.x + 60.0f, b.y + 60.0f});
   u.d.step();
   CHECK_FALSE(u.layer().hoveredWire().valid());
-  CHECK(at(b) == Cursor::Pointer);
+  CHECK(at(b) == Cursor::ResizeNS);
   CHECK(u.layer().hoveredWire() == w);
   IRect rects[Damage::kMaxRects];
   int64_t area = 0;

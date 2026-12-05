@@ -915,26 +915,33 @@ EditResult placeClip(const Project& p, IdSource& ids, TrackId track, const ClipS
 // ---- Modulation wires (T4.7; model.h "Modulation wires") ------------------------------------------------------------
 // One Batch = one undo step each. Ports are not checked against the device patches (the views offer only real ones).
 // Wires `from`.`port` (TX.patching: any output, an `out` or an export) to `to`.`param` (a param or an input); a second
-// wire between the same two ports is refused. TX.patching: a new wire ADDS in its target's units (WireLaw::Add, no
-// amount: model.h "Modulation wires").
+// wire between the same two ports is refused. A RAW wire (WireLaw::Raw: adds in its target's units, no depth; model.h
+// "Modulation wires") — the programmatic builder; the user's cables go through ops::connect (a Depth cable into a knob).
 EditResult connectWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to, std::string param);
-// TMM.10-fix2: wires the note source of MIDI track `track` (its note output `port`: kNoteOutputs) to `to`.`param`.
+// TMM.10-fix2: wires the note source of MIDI track `track` (its note output `port`: kNoteOutputs) to `to`.`param`. Raw.
 EditResult connectNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to, std::string param);
-// TX.all-free: a wire with the ends of `ends` (a device's port or a track's source — kMainPort its own signal, else a
-// note output —; a device's param / input or a track's mixer; model.h "Modulation wires"), adding (WireLaw::Add). The
-// views pass canonicalWire's ends, so a cable between two main ports is a main link. RT.1: onto an audio track's Audio
-// In (Wire::recordInput) it is ops::setAudioFrom (audio_in.h): the cable replaces the old source in one step.
+// TX.all-free: THE USER'S CABLE with the ends of `ends` (a device's port or a track's source — kMainPort its own signal,
+// else a note output —; a device's param / input or a track's mixer; model.h "Modulation wires"). MD.1: it takes the
+// new-cable law (wire_depth.h defaultLaw: a Depth cable at depth 0.5 and its source's natural polarity into a knob, Raw
+// elsewhere); `ends`' own law is ignored. The views pass canonicalWire's ends, so a cable between two main ports is a
+// main link. RT.1: onto an audio track's Audio In (Wire::recordInput) it is ops::setAudioFrom (audio_in.h): the cable
+// replaces the old source in one step.
 EditResult connect(const Project& p, IdSource& ids, Wire ends);
-// TX.patching: a wire under the legacy knob-travel law (WireLaw::Travel, `amount` its depth, clamped to [−1, 1]) — what
-// a schema ≤ 12 file's wires load as. The views never offer it; tests and tools that rebuild such a project use it.
-EditResult connectTravelWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to,
-                             std::string param, double amount = kDefaultWireAmount);
-EditResult connectTravelNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to,
-                                 std::string param, double amount = kDefaultWireAmount);
+// MD.1: a Depth cable with depth `amount` (clamped to [−1, 1]) and polarity `bipolar` (none: its source's natural one).
+EditResult connectDepthWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to,
+                            std::string param, double amount = kDefaultWireAmount, std::optional<bool> bipolar = std::nullopt);
+EditResult connectDepthNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to,
+                                std::string param, double amount = kDefaultWireAmount,
+                                std::optional<bool> bipolar = std::nullopt);
 EditResult deleteWires(const Project& p, std::span<const WireId> wires);
-// One amount ([−1, 1], clamped) of a Travel wire (an Add wire has none: refused). A drag is several of these inside one
+// MD.1: a Depth cable's depth ([−1, 1], clamped; a Raw cable has none: refused). A drag is several of these inside one
 // store gesture (Param: no compile).
 EditResult setWireAmount(const Project& p, WireId wire, double amount);
+// MD.1: a Depth cable's polarity (Param: its normalisation is runtime, no compile; a Raw cable: refused). One step.
+EditResult setWirePolarity(const Project& p, WireId wire, bool bipolar);
+// MD.1: a cable's law (the cable menu's Raw toggle; structural: a compile). To Depth: depth 0.5 and its source's
+// natural polarity (or `bipolar`); to Raw: no depth. Refused onto a cable that must stay Raw (wire_depth.h knobTarget). One step.
+EditResult setWireLaw(const Project& p, WireId wire, WireLaw law, std::optional<bool> bipolar = std::nullopt);
 EditResult setWireReducer(const Project& p, WireId wire, WireReducer reducer);
 // IG.1-2 (model.h Wire::single): a cable per note or single-signal with `reducer` (sum, max = Highest, newest = Last).
 // One step.

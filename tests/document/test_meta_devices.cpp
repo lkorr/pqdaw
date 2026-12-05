@@ -486,7 +486,7 @@ WireStatus statusOf(const LoweredProject& lp, WireId w) {
 TEST_CASE("meta devices (fix2): the note source's Hz wired to a meta param of its voice run modulates it per voice") {
   MetaChain c;  // Envelope (at the note source) → Wavetable (its voice run) → Utility
   c.groupRun();  // IG.1-2: the run in its instrument group
-  const WireId w = c.edit(ops::connectTravelNoteWire(c.doc(), c.store.ids(), c.track, "hz", c.wt, "position")).wires.at(0);
+  const WireId w = c.edit(ops::connectDepthNoteWire(c.doc(), c.store.ids(), c.track, "hz", c.wt, "position")).wires.at(0);
   Result<LoweredProject> lp = lowerIt(c.doc());
   REQUIRE_MESSAGE(lp.ok(), (lp.ok() ? std::string() : lp.error().message));
   CHECK(lp->deviceErrors.empty());
@@ -517,9 +517,9 @@ TEST_CASE("meta devices (fix2): the note source into a global device param goes 
   // A Wavetable after the Utility: on its audio, global (no voices there).
   const DeviceId fx = c.edit(ops::addMetaDevice(c.doc(), c.store.ids(), c.track, "wavetable")).devices.at(0);
   REQUIRE(inOf(c.doc(), c.tr(), fx) == ChainSignal::Audio);
-  const WireId hz = c.edit(ops::connectTravelNoteWire(c.doc(), c.store.ids(), c.track, "hz", fx, "position")).wires.at(0);
-  const WireId vel = c.edit(ops::connectTravelNoteWire(c.doc(), c.store.ids(), c.track, "velocity", fx, "fold")).wires.at(0);
-  const WireId gate = c.edit(ops::connectTravelNoteWire(c.doc(), c.store.ids(), c.track, "gate", fx, "warp")).wires.at(0);
+  const WireId hz = c.edit(ops::connectDepthNoteWire(c.doc(), c.store.ids(), c.track, "hz", fx, "position")).wires.at(0);
+  const WireId vel = c.edit(ops::connectDepthNoteWire(c.doc(), c.store.ids(), c.track, "velocity", fx, "fold")).wires.at(0);
+  const WireId gate = c.edit(ops::connectDepthNoteWire(c.doc(), c.store.ids(), c.track, "gate", fx, "warp")).wires.at(0);
   c.edit(ops::setWireReducer(c.doc(), vel, WireReducer::Highest));
   Result<LoweredProject> lp = lowerIt(c.doc());
   REQUIRE_MESSAGE(lp.ok(), (lp.ok() ? std::string() : lp.error().message));
@@ -552,7 +552,7 @@ TEST_CASE("meta devices (fix2): a note-source wire plays only while its track ha
   const TrackId a = d.track(TrackKind::Midi, true);  // the default instrument group: voices
   const TrackId b = d.track(TrackKind::Audio);
   const DeviceId fx = d.meta(b, "wavetable");
-  const WireId w = d.edit(ops::connectTravelNoteWire(d.doc(), d.store.ids(), a, "velocity", fx, "position")).wires.at(0);
+  const WireId w = d.edit(ops::connectDepthNoteWire(d.doc(), d.store.ids(), a, "velocity", fx, "position")).wires.at(0);
   {
     Result<LoweredProject> lp = d.lowered();
     CHECK(statusOf(*lp, w) == WireStatus::Lowered);
@@ -575,8 +575,8 @@ TEST_CASE("meta devices (fix2): a note-source wire plays only while its track ha
     CHECK(statusOf(*lp, w) == WireStatus::Lowered);
   }
   // A note-source wire comes only from a MIDI track, from one of its note outputs.
-  CHECK_FALSE(ops::connectTravelNoteWire(d.doc(), d.store.ids(), b, "hz", fx, "position").ok());
-  CHECK_FALSE(ops::connectTravelNoteWire(d.doc(), d.store.ids(), a, "pitch", fx, "position").ok());
+  CHECK_FALSE(ops::connectDepthNoteWire(d.doc(), d.store.ids(), b, "hz", fx, "position").ok());
+  CHECK_FALSE(ops::connectDepthNoteWire(d.doc(), d.store.ids(), a, "pitch", fx, "position").ok());
 }
 
 // Regression (bug report 2026-11-01_12-15-15, after TMM.10-fix1): meta → meta → … → stock chains lower to patches the

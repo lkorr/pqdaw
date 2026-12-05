@@ -525,7 +525,7 @@ TEST_CASE("project patch: deactivated tracks and devices, nested groups, return 
   run(doc::ops::setReturnSendsPreFader(*store.current(), echo, true));
   // A wire into a deactivated device: inactive (drawn dim, not in the graph).
   const doc::DeviceId lfo = firstGroup(*named(*store.current(), "Mod"));
-  run(doc::ops::connectTravelWire(*store.current(), store.ids(), lfo, "y", test_blocks::member(*store.current(), util, "Width"),
+  run(doc::ops::connectDepthWire(*store.current(), store.ids(), lfo, "y", test_blocks::member(*store.current(), util, "Width"),
                                   std::string(doc::kValueParam), 0.3));
   // The group routed to sends only.
   REQUIRE(store.dispatch(doc::SetTrackOutput{grp, doc::Output{doc::OutputKind::None, {}}}).ok());
@@ -1555,8 +1555,9 @@ TEST_CASE("project patch (TMM.10-fix2): a note output dragged onto a device wire
   CHECK(routedAsDrawn(e));
   u.view().updateReadout(edge);
   CHECK(u.view().readout().title.find("Keys notes: velocity") != std::string::npos);
-  // TX.knob-curves: an added wire says what it adds in (knob travel, the knob's units, dB: the target knob's curve).
-  CHECK(u.view().readout().value.find("adds in ") != std::string::npos);
+  // MD.1: the user's cable into a knob is a Depth cable (velocity: unipolar) and says its depth and polarity.
+  CHECK(w.law == doc::WireLaw::Depth);
+  CHECK(u.view().readout().value.find("depth +50 % unipolar") != std::string::npos);
   u.view().updateReadout(kNone);
   // Hz onto the same knob: that control directly (no menu), one step. TX.mod-all: the param has no pin — the wire ends
   // on the knob (its port anchored there), and dropping onto the knob wires it.
@@ -1640,7 +1641,7 @@ TEST_CASE("project patch (TX.patching): free devices, any output onto any input,
   CHECK(w1.to == util);
   CHECK(w1.param.empty());
   CHECK(all_free::offPath(*u.ctx.doc(), pa));  // a main link into the path from off it: a sum into that input
-  CHECK(w1.law == doc::WireLaw::Add);
+  CHECK(w1.law == doc::WireLaw::Raw);
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
   // The instrument's main output onto the Envelope face's sustain control: that param, no menu.
   {

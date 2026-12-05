@@ -3004,3 +3004,12 @@ Per display (how it was drawn → what was wrong → what changed):
   one-line description (tabs, All, Spread cells, the page, knobs, toolbar…); with the detail view open the info view
   beside it already says it. Golden: `tests/views/golden/lane-strip-info.png`.
 - **Please check:** whether the info line should also show while the detail view is open (it would duplicate the info view).
+## 2026-12-05 · MD.1 · Depth wires: arcs on knobs (👁)
+- **What changed:** a cable into a knob is a Depth cable (Serum-style): it moves the knob by depth × the source
+  normalised to its natural range (an envelope 0 … 1, an LFO ±1), so an envelope no longer maxes a knob. Select a
+  cable (or the block it comes from) and every knob it reaches shows a coloured arc outside its ring — unipolar from the
+  knob to knob + depth, bipolar both ways; several cables stack, the selected one outermost with a handle. Drag the arc
+  to set the depth (Shift fine), Alt+click it to flip unipolar / bipolar, right-click the cable for Unipolar / Bipolar /
+  Raw / Invert / Reset Depth. Goldens `tests/views/golden/depth-arcs-unipolar.png`, `-bipolar.png`, `-stacked.png`.
+- **Please check:** the arc colours and thickness at small knob sizes; whether the arc should also show on the Envelope
+  / Wavetable faces' own knobs and the VCA dial (not yet: Q?-MD.1-a).

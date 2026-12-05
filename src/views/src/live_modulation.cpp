@@ -11,9 +11,9 @@
 namespace pq::views {
 
 namespace {
-// A macro's mapping (a Travel wire from a macro's value block) is the macro's knob, not modulation (as the rings).
+// A macro's mapping (a Depth wire from a macro's value block) is the macro's knob, not modulation (as the rings).
 bool macroMapping(const doc::Project& p, const doc::Wire& w) {
-  if (!w.travels() || w.fromNoteSource()) return false;
+  if (!w.depth() || w.fromNoteSource()) return false;
   const doc::Device* src = doc::findDevice(p, w.from).device;
   return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
 }
@@ -30,7 +30,7 @@ void LiveModulation::syncTargets() const {
   if (wl == nullptr) return;
   for (const doc::Wire& w : *wl) {
     if (w.param.empty() || w.toMixer() || macroMapping(*s, w)) continue;
-    const uint8_t law = w.travels() ? 0 : w.law == doc::WireLaw::Units ? 2 : 1;
+    const uint8_t law = w.depth() ? 0 : 1;
     size_t i = 0;
     if (const Target* t = find(w.to, w.param, &i); t != nullptr) {
       targets_[i].law = std::max(targets_[i].law, law);
@@ -112,11 +112,8 @@ std::optional<double> LiveModulation::ghostPosition(doc::DeviceId device, std::s
   const double d = static_cast<double>(n->delta);
   double g = pos;
   // The tap's domain (lower.h "Modulation wires"; DeviceChainView's rings convert the same way).
-  if (n->law == 2 && info != nullptr) {  // migrated Units wires: the DSP units
-    devices::ParamInfo pi = *info;
-    pi.curve = curve;
-    g = devices::toPosition(pi, devices::fromPosition(pi, pos) + d, pos);
-  } else if (n->law >= 1 && doc::addsInUnits(curve)) {  // Add wires on a linear curve: the curve's units
+  (void)info;
+  if (n->law >= 1 && doc::addsInUnits(curve)) {  // Raw wires on a linear curve: the curve's units
     g = dsp::curvePosition(curve, dsp::curveOutput(curve, dsp::evalCurveUnits(curve, pos) + d), pos);
   } else {  // the knob's position
     g = pos + d;

@@ -129,7 +129,9 @@ TEST_CASE("SM.3 Sampler group: its blocks and wires, the panel, spawned by `modu
     if (w.to == freq && w.param == kValueParam) mod = &w;
   REQUIRE(mod != nullptr);
   CHECK(d.dev(mod->from).group == lfo);  // from the LFO's jack
-  CHECK(mod->law == WireLaw::Travel);
+  CHECK(mod->law == WireLaw::Depth);  // MD.1: a bipolar Depth cable, a quarter of the knob's travel
+  CHECK(mod->bipolar);
+  CHECK(mod->amount == 0.25);
   REQUIRE(d.dev(g).hasPanel());
   CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
   for (const WireState& s : wireStates(d.doc(), library())) {
@@ -352,7 +354,7 @@ TEST_CASE("SMU one Sampler: the engine's module; in an Instrument Rack chain and
     Wire notes;
     notes.noteSource = d.track;
     notes.to = g;
-    notes.law = WireLaw::Add;
+    notes.law = WireLaw::Raw;
     d.edit(ops::connect(d.doc(), d.store.ids(), notes));
     const VoiceContexts vc = voiceContexts(d.doc());
     REQUIRE(vc.blockOf(g) != nullptr);

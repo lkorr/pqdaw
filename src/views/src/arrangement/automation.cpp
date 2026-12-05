@@ -392,7 +392,7 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
   });
   std::sort(mine.begin(), mine.end());
   for (const doc::Wire& w : doc::wiresOf(p))
-    if (std::binary_search(mine.begin(), mine.end(), w.to))
+    if (w.depth() && std::binary_search(mine.begin(), mine.end(), w.to))  // MD.1: a Raw cable has no depth
       add(doc::ParamRef::wireAmount(w.id), "Modulation", deviceKindName(p, doc::ParamRef::wireAmount(w.id), lib, true));
   return out;
 }

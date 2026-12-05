@@ -8,6 +8,8 @@
 //   - the same Spread again after ops::setSpread (shape, N): the render follows the document
 #include <doctest/doctest.h>
 
+#include <optional>
+
 #include <numbers>
 
 #include "lanes_fixture.h"
@@ -38,7 +40,9 @@ struct TapCase {
   Song song;
   WireId drive;
 };
-void tapCase(TapCase& tc, const SpreadOptions& so, double knob, WireLaw law, double amount) {
+// `law` nullopt: added after the Time knob's curve, in seconds (a Raw cable into what the knob feeds: MD.1 deleted the
+// Units law that did this).
+void tapCase(TapCase& tc, const SpreadOptions& so, double knob, std::optional<WireLaw> law, double amount) {
   IdSource ids;
   Circuit c(ids);
   const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, so.lanes, c.impulse());
@@ -49,7 +53,7 @@ void tapCase(TapCase& tc, const SpreadOptions& so, double knob, WireLaw law, dou
   c.take(delayTapBlocks(ids, to, &tap));
   c.wire(lanes.group, kMainPort, tap.group, kMainPort);
   const SpreadRoles sp = spread(c, so);
-  const WireId drive = c.wire(sp.group, "y", tap.time, kValueParam, law, amount);
+  const WireId drive = law ? c.wire(sp.group, "y", tap.time, kValueParam, *law, amount) : c.addAfter(sp.group, "y", tap.time);
   c.out(c.lanes(LaneModule::Merge, so.lanes, tap.group, kMainPort).group, kMainPort);
   tc.song.place(c.set);
   tc.drive = tc.song.idOf(drive);
@@ -105,15 +109,15 @@ DeviceId blockNamed(const BlockSet& set, std::string_view name) {
 
 }  // namespace
 
-TEST_CASE("spread: into a Delay Tap's Time on a lane cable it is 8 delay times — Units, Add and Travel wires, every shape") {
+TEST_CASE("spread: into a Delay Tap's Time on a lane cable it is 8 delay times — after the curve, Raw and Depth wires, every shape") {
   const Base b0 = base();
   const dsp::Curve timeCurve = delayTimeCurve();
   struct Law {
     const char* name;
-    WireLaw law;
+    std::optional<WireLaw> law;  // nullopt: after the curve, in seconds
     double amount;
   };
-  const Law laws[] = {{"units", WireLaw::Units, 1.0}, {"add", WireLaw::Add, 1.0}, {"travel", WireLaw::Travel, 0.5}};
+  const Law laws[] = {{"seconds", std::nullopt, 1.0}, {"raw", WireLaw::Raw, 1.0}, {"depth", WireLaw::Depth, 0.5}};
   const SpreadShape shapes[] = {SpreadShape::Even, SpreadShape::Random, SpreadShape::Scatter};
   for (const Law& law : laws)
     for (const SpreadShape shape : shapes) {
@@ -124,13 +128,13 @@ TEST_CASE("spread: into a Delay Tap's Time on a lane cable it is 8 delay times �
       so.shape = shape;
       so.seed = 3;
       double knob = 0.0;
-      if (law.law == WireLaw::Units) {  // seconds: 100 … 800 samples
+      if (!law.law) {  // seconds: 100 … 800 samples
         so.minCurve = so.maxCurve = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 0.1);
         so.min = 100.0 / kRate;
         so.max = 800.0 / kRate;
       } else {  // knob travel on the Tap's bent Time curve (Min and Max on the default 0 … 1)
-        so.min = law.law == WireLaw::Travel ? 0.04 : 0.02;
-        so.max = law.law == WireLaw::Travel ? 0.18 : 0.09;
+        so.min = law.law == WireLaw::Depth ? 0.04 : 0.02;
+        so.max = law.law == WireLaw::Depth ? 0.18 : 0.09;
         knob = 0.005;
       }
       TapCase tc;
@@ -145,14 +149,14 @@ TEST_CASE("spread: into a Delay Tap's Time on a lane cable it is 8 delay times �
       CHECK(r.cut[1].empty());
       std::vector<double> samples;
       for (const double v : laneValues(shape, 8, so.seed, so.min, so.max)) {
-        const double seconds = law.law == WireLaw::Units ? dsp::evalCurve(timeCurve, knob) + v : dsp::evalCurve(timeCurve, knob + law.amount * v);
+        const double seconds = !law.law ? dsp::evalCurve(timeCurve, knob) + v : dsp::evalCurve(timeCurve, knob + law.amount * v);
         samples.push_back(seconds * kRate);
       }
       // (The cases are built so that the lanes are a few samples apart on each ear and all inside the render.)
       REQUIRE(*std::max_element(samples.begin(), samples.end()) < 1800.0);
       REQUIRE(*std::min_element(samples.begin(), samples.end()) > 20.0);
       checkImpulses(r, b0, samples);
-      if (law.law == WireLaw::Units && shape == SpreadShape::Even) {
+      if (!law.law && shape == SpreadShape::Even) {
         // Even: 100, 200, … 800 samples.
         for (size_t i = 0; i < 8; ++i) CHECK(samples[i] == doctest::Approx(100.0 * static_cast<double>(i + 1)).epsilon(1e-5));
         // The JIT renders it as the interpreter does.
@@ -175,7 +179,7 @@ TEST_CASE("spread: the render follows setSpread (shape, then N with the lane mod
   so.min = 100.0 / kRate;
   so.max = 800.0 / kRate;
   TapCase tc;
-  tapCase(tc, so, 0.0, WireLaw::Units, 1.0);
+  tapCase(tc, so, 0.0, std::nullopt, 1.0);
   DocumentStore& st = tc.song.store;
   DeviceId sp;
   forEachDevice(*st.current(), [&](const Device& d, const Track&) {

@@ -258,7 +258,7 @@ TEST_CASE("lane mask: a per-lane control keeps its lane under a mask (lane 5's d
   Circuit c(ids);
   const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, 8, c.impulse());
   DelayTapRoles tap = c.delayTap(lanes.group, kMainPort, 0.0);
-  const WireId times = c.wire(c.laneValues(seconds), kMainPort, tap.time, kValueParam, WireLaw::Units);
+  const WireId times = c.addAfter(c.laneValues(seconds), kMainPort, tap.time);
   c.out(c.lanes(LaneModule::Merge, 8, tap.group, kMainPort).group, kMainPort);
   s.place(c.set);
   setMask(s, pastedOf(s, c, tap.group), 0x0Fu);  // lanes 4–7 processed

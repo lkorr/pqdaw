@@ -159,13 +159,10 @@ void wired(DocumentStore& s, std::vector<DeviceId> offPath = {}) {
   playback_fixture::wireSeries(s, offPath);
 }
 
-void connect(DocumentStore& store, DeviceId from, std::string port, DeviceId to, std::string param, bool units = false) {
+// A Raw wire (MD.1: the programmatic builder; the user's cable into a knob is a Depth one, below).
+void connect(DocumentStore& store, DeviceId from, std::string port, DeviceId to, std::string param) {
   auto e = ops::connectWire(*store.current(), store.ids(), from, std::move(port), to, std::move(param));
   REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
-  if (units)
-    if (auto* b = std::get_if<Batch>(&e->command.v))
-      for (Command& c : b->commands)
-        if (auto* a = std::get_if<AddWire>(&c.v)) a->wire.law = WireLaw::Units;
   REQUIRE(store.dispatch(e->command).ok());
 }
 
@@ -230,10 +227,10 @@ const WireState* stateOf(const LoweredProject& low, WireId w) {
 
 TEST_CASE("patching: the note source's Hz into a control adds exactly its Hz (= add + clip atoms; JIT)") {
   // A free Value block (Linear 0 … 20 kHz, its knob at 300 Hz) wired into the Keys mixer; the notes' Hz wired into its
-  // control: an Add wire (in units on the Linear curve) and a Units wire — both clip(300 + Σ voices' Hz, 0, 20000) (a
+  // control: a Raw wire (MD.1: today's Add law, in units on the Linear curve) — clip(300 + Σ voices' Hz, 0, 20000) (a
   // block outside the instrument group reduces the voices by their sum). Its second form: the same Value block into an
-  // `add` atom whose other input the notes' Hz feed, clipped by a `clip` atom.
-  auto build = [](bool second, bool units) {
+  // `add` atom whose other input the notes' Hz feed, clipped by a `clip` atom. (MD.1: Raw = the pre-MD Add, bit for bit.)
+  auto build = [](bool second) {
     DocumentStore store;
     IdSource& ids = store.ids();
     const TrackId keys = ids.track();
@@ -258,13 +255,9 @@ TEST_CASE("patching: the note source's Hz into a control adds exactly its Hz (= 
     if (!second) {
       auto e = ops::connectNoteWire(*store.current(), ids, keys, "hz", v, std::string(kValueParam));
       REQUIRE(e.ok());
-      if (units)
-        if (auto* bb = std::get_if<Batch>(&e->command.v))
-          for (Command& c : bb->commands)
-            if (auto* a = std::get_if<AddWire>(&c.v)) a->wire.law = WireLaw::Units;
       REQUIRE(store.dispatch(e->command).ok());
       const Wire& w = *findWire(*store.current(), e->wires.front());
-      CHECK(w.law == (units ? WireLaw::Units : WireLaw::Add));
+      CHECK(w.law == WireLaw::Raw);
       CHECK(w.amount == 1.0);
     } else {
       connect(store, v, std::string(kValueOutput), add, "a");
@@ -285,18 +278,14 @@ TEST_CASE("patching: the note source's Hz into a control adds exactly its Hz (= 
     for (const WireState& s : low.low.wires) CHECK(s.status == WireStatus::Lowered);
     if (!second) {
       REQUIRE(low.low.taps.size() == 1);
-      CHECK(low.low.taps[0].domain == (units ? ModulationTap::Domain::Dsp : ModulationTap::Domain::Curve));
-      for (const LoweredParam& p : low.low.params)  // no amount param for an added wire
+      CHECK(low.low.taps[0].domain == ModulationTap::Domain::Curve);
+      for (const LoweredParam& p : low.low.params)  // no depth param for a Raw wire
         for (const Wire& w : wiresOf(*store.current()))
           if (w.fromNoteSource() && !w.port.empty()) CHECK(p.key.find("wire" + std::to_string(w.id.value) + ":amount") == std::string::npos);
     }
     return low;
   };
-  const Lowered ref = build(true, false);
-  for (const bool units : {false, true}) {
-    CAPTURE(units);
-    (void)sameAs(build(false, units), ref, 24000, units ? "Hz into a control (Units wire)" : "Hz into a Linear control");
-  }
+  (void)sameAs(build(false), build(true), 24000, "Hz into a Linear control (Raw)");
 }
 
 TEST_CASE("patching: an instrument's output into a later block's input sums with the path (= an add atom; parallel "
@@ -725,4 +714,135 @@ TEST_CASE("knob curves: an Add wire into the VCA's knob — on its law in positi
     CHECK(peakOf(a) > 0.0f);
     CHECK(maxDiff(a, render(low, 4800, compile::jitUnitBackend())) == 0.0);
   }
+}
+
+// ---- MD.1: Depth wires (docs/plans/MD.md; model.h "Modulation wires"; pq/document/wire_depth.h) --------------------
+
+namespace {
+// A free Envelope (attack 0, sustain 1: its output holds at 1 while its gate, a constant 1, is on) into a free cutoff
+// knob — a Value block on a 20 Hz … 20 kHz octave curve at position `knob` — whose output is the Keys mixer's input.
+// `law`: how the cable is made (nullopt: no cable). The render's last sample is the cutoff in Hz (times the mixer).
+struct Cutoff {
+  Lowered low;
+  WireId cable;
+};
+dsp::Curve cutoffCurve() {
+  dsp::Curve c = dsp::curvePreset(dsp::CurvePreset::Octave, 20.0, 20000.0);
+  c.unit = dsp::CurveUnit::Hz;
+  return c;
+}
+// `user`: the cable as the views make it (ops::connect: the new-cable law), `law` ignored.
+Cutoff cutoffPatch(double knob, std::optional<WireLaw> law, double depth = 0.25, std::optional<bool> bipolar = std::nullopt,
+                   bool user = false) {
+  DocumentStore store;
+  IdSource& ids = store.ids();
+  const TrackId keys = ids.track();
+  const DeviceId inst = ids.device(), env = ids.device(), cut = ids.device(), gate = ids.device();
+  Batch b{"keys", {}};
+  keysTrack(b, ids, keys, inst);
+  b.commands.push_back(AddDevice{keys, metaDevice(env, "envelope", DeviceKind::AudioEffect, true), kAppend});
+  b.commands.push_back(AddDevice{keys, constantDevice(gate, 1.0), kAppend});
+  auto c = std::make_shared<Device>(*constantDevice(cut, 0.0));
+  c->curves = {ControlCurve{std::string(kValueParam), cutoffCurve()}};
+  c->params = {DeviceValue{std::string(kValueParam), knob}};
+  b.commands.push_back(AddDevice{keys, c, kAppend});
+  REQUIRE(store.dispatch(b).ok());
+  // attack 0, sustain 1 (positions on their curves: Exp0 from 0, linear 0 … 1)
+  REQUIRE(store.dispatch(Batch{"env", {SetDeviceParam{env, "attack", 0.0}, SetDeviceParam{env, "sustain", 1.0}}}).ok());
+  wired(store);
+  connect(store, gate, std::string(kValueOutput), env, "gate");
+  Cutoff out;
+  if (user) {
+    Wire ends;
+    ends.from = env;
+    ends.port = "out";
+    ends.to = cut;
+    ends.param = std::string(kValueParam);
+    auto w = ops::connect(*store.current(), ids, ends);
+    REQUIRE_MESSAGE(w.ok(), (w.ok() ? std::string() : w.error().message));
+    REQUIRE(store.dispatch(w->command).ok());
+    out.cable = w->wires.at(0);
+    const Wire& made = *findWire(*store.current(), out.cable);
+    CHECK(made.law == WireLaw::Depth);
+    CHECK(made.amount == kDefaultWireAmount);
+    CHECK_FALSE(made.bipolar);  // an envelope is unipolar
+  } else if (law) {
+    auto w = *law == WireLaw::Depth ? ops::connectDepthWire(*store.current(), ids, env, "out", cut, std::string(kValueParam), depth, bipolar)
+                                    : ops::connectWire(*store.current(), ids, env, "out", cut, std::string(kValueParam));
+    REQUIRE_MESSAGE(w.ok(), (w.ok() ? std::string() : w.error().message));
+    REQUIRE(store.dispatch(w->command).ok());
+    out.cable = w->wires.at(0);
+  }
+  Wire m;
+  m.id = ids.wire();
+  m.from = cut;
+  m.port = std::string(kValueOutput);
+  m.mixer = keys;
+  REQUIRE(store.dispatch(AddWire{m}).ok());
+  out.low = lowerIt(store);
+  for (const WireState& s : out.low.low.wires) CHECK(s.status == WireStatus::Lowered);
+  return out;
+}
+float lastSample(const golden::Channels& c) { return c.empty() || c.front().empty() ? 0.0f : c.front().back(); }
+}  // namespace
+
+TEST_CASE("MD.1: an envelope at depth 0.25 into a 20 Hz - 20 kHz cutoff knob sweeps a quarter of its travel, not all of it") {
+  // The user's pain point: an envelope into a knob maxed it at almost any setting (TX.patching's Add law added the
+  // envelope's 0 … 1 in position: +1 = the whole travel). A Depth cable at 0.25 (an envelope is unipolar: 0 → 0.25)
+  // moves the knob a quarter of its travel: the cutoff at the knob's position + 0.25 through its octave curve.
+  constexpr double kKnob = 0.3;
+  const golden::Channels depth = render(cutoffPatch(kKnob, WireLaw::Depth).low, 4800);
+  const golden::Channels quarter = render(cutoffPatch(kKnob + 0.25, std::nullopt).low, 4800);  // the knob moved by hand
+  const golden::Channels raw = render(cutoffPatch(kKnob, WireLaw::Raw).low, 4800);
+  const golden::Channels top = render(cutoffPatch(1.0, std::nullopt).low, 4800);
+  const golden::Channels still = render(cutoffPatch(kKnob, std::nullopt).low, 4800);
+  const float d = lastSample(depth), q = lastSample(quarter), r = lastSample(raw), t = lastSample(top), s = lastSample(still);
+  MESSAGE("cutoff (times the mixer): knob " << s << ", depth 0.25 " << d << ", knob + 0.25 " << q << ", raw " << r << ", top " << t);
+  REQUIRE(s > 0.0f);
+  CHECK(std::fabs(d - q) <= 1e-4f * q);  // a quarter of the travel (through the curve: 2.5 octaves of 10)
+  CHECK(std::fabs(r - t) <= 1e-4f * t);  // Raw: today's Add law — the knob maxed
+  CHECK(d < 0.1f * t);
+  // In octaves: the sweep is 0.25 of the knob's log2(1000) ≈ 9.97 octaves.
+  CHECK(std::log2(d / s) == doctest::Approx(0.25 * std::log2(1000.0)).epsilon(1e-4));
+  // Interpreter == JIT.
+  const Cutoff dp = cutoffPatch(kKnob, WireLaw::Depth);
+  CHECK(maxDiff(render(dp.low, 4800), render(dp.low, 4800, compile::jitUnitBackend())) == 0.0);
+}
+
+TEST_CASE("MD.1: the Depth law — unipolar, bipolar, negative, clamped; polarity and depth are runtime params") {
+  constexpr double kKnob = 0.5;
+  auto at = [&](double depth, std::optional<bool> bipolar) {
+    return lastSample(render(cutoffPatch(kKnob, WireLaw::Depth, depth, bipolar).low, 4800));
+  };
+  auto knobAt = [&](double pos) { return lastSample(render(cutoffPatch(pos, std::nullopt).low, 4800)); };
+  // The envelope holds at 1: unipolar n = 1 (+depth), bipolar n = +1 too (the top of its range); a negative depth
+  // inverts; past the travel's end it clamps.
+  CHECK(at(0.25, false) == doctest::Approx(knobAt(0.75)).epsilon(1e-4));
+  CHECK(at(0.25, true) == doctest::Approx(knobAt(0.75)).epsilon(1e-4));
+  CHECK(at(-0.25, false) == doctest::Approx(knobAt(0.25)).epsilon(1e-4));
+  CHECK(at(0.9, false) == doctest::Approx(knobAt(1.0)).epsilon(1e-4));
+  CHECK(at(-0.9, false) == doctest::Approx(knobAt(0.0)).epsilon(1e-4));
+  // The user's cable (ops::connect) into the knob is a Depth cable at 0.5 with the envelope's natural polarity, unipolar.
+  const Cutoff c = cutoffPatch(kKnob, std::nullopt, 0.0, std::nullopt, true);
+  // Depth and polarity are params, not structure: the bipolar cable lowers to the same patches (the same hashes: no
+  // compile), only its scale / offset params differ (unipolar: 1, 0; bipolar on 0 … 1: 2, −1).
+  const Cutoff u = cutoffPatch(kKnob, WireLaw::Depth, 0.25, false), bi = cutoffPatch(kKnob, WireLaw::Depth, 0.8, true);
+  REQUIRE(u.low.low.patches.size() == bi.low.low.patches.size());
+  for (size_t i = 0; i < u.low.low.patches.size(); ++i) CHECK(u.low.low.patches[i]->hash == bi.low.low.patches[i]->hash);
+  auto param = [](const Cutoff& x, const std::string& suffix) {
+    for (const LoweredParam& p : x.low.low.params)
+      if (p.key == "wire" + std::to_string(x.cable.value) + suffix) return static_cast<double>(p.value);
+    FAIL("no param " << suffix);
+    return 0.0;
+  };
+  CHECK(param(u, ":amount") == doctest::Approx(0.25));
+  CHECK(param(u, ":scale") == doctest::Approx(1.0));
+  CHECK(param(u, ":offset") == doctest::Approx(0.0));
+  CHECK(param(bi, ":amount") == doctest::Approx(0.8));
+  CHECK(param(bi, ":scale") == doctest::Approx(2.0));
+  CHECK(param(bi, ":offset") == doctest::Approx(-1.0));
+  CHECK(param(c, ":amount") == doctest::Approx(kDefaultWireAmount));
+  CHECK(param(c, ":scale") == doctest::Approx(1.0));
+  CHECK(param(c, ":offset") == doctest::Approx(0.0));
+  CHECK(lastSample(render(c.low, 4800)) == doctest::Approx(knobAt(kKnob + 0.5)).epsilon(1e-4));
 }

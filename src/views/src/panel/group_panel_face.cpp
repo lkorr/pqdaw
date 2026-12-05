@@ -903,6 +903,13 @@ bool GroupPanelFace::dragging() const noexcept {
   return capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size() && elements_[static_cast<size_t>(capture_)]->dragging();
 }
 
+bool GroupPanelFace::altPress(Vec2 l) const {
+  const int32_t i = elementAt(l);
+  if (i < 0 || target_ == nullptr) return false;
+  const Rect r = elements_[static_cast<size_t>(i)]->rect();
+  return elements_[static_cast<size_t>(i)]->altPress({l.x - r.x0, l.y - r.y0}, *target_);
+}
+
 void GroupPanelFace::cancelDrag() {
   if (capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size()) elements_[static_cast<size_t>(capture_)]->cancelDrag(*target_);
   capture_ = -1;

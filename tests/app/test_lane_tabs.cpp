@@ -173,7 +173,7 @@ TEST_CASE("lane tabs: a lane cable into the control adds on top — lane i delay
   DelayTapRoles tap = c.delayTap(lanes.group, kMainPort, 40.0 / kRate);
   std::vector<double> seconds;
   for (const double n : cable) seconds.push_back(n / kRate);
-  (void)c.wire(c.laneValues(seconds), kMainPort, tap.time, kValueParam, WireLaw::Units);
+  (void)c.addAfter(c.laneValues(seconds), kMainPort, tap.time);
   std::vector<std::pair<uint32_t, double>> over;
   for (uint32_t i = 0; i < 8; ++i)
     if (i != 2) over.emplace_back(i, dsp::curvePosition(delayTimeCurve(), own[i] / kRate, 0.0));

@@ -299,7 +299,7 @@ TEST_CASE("loop bounds: an 8-lane FDN of Delay Taps (a Spread into Time, a Matri
     so.min = 0.007;
     so.max = 0.037;
     c.take(spreadBlocks(c.ids, so, &r.spread));
-    c.wire(r.spread.group, "y", r.tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(r.spread.group, "y", r.tap.time);
     MatrixOptions mo;
     mo.inGroup = c.group;
     mo.lanes = 8;
@@ -344,7 +344,7 @@ TEST_CASE("loop bounds: a slow modulator on Time from outside the loop is follow
     c.wire(ph, "out", sine, "phase");
     c.wire(sine, "out", depth, "a");
     c.wire(c.konst(0.001), kValueOutput, depth, "b");
-    c.wire(depth, "out", r.tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(depth, "out", r.tap.time);
   };
   const std::vector<LoopInfo> loops = loopsOf(wobble);
   REQUIRE(loops.size() == 1);
@@ -362,7 +362,7 @@ TEST_CASE("loop bounds: a slow modulator on Time from outside the loop is follow
     const DeviceId depth = c.atom("mul");
     c.wire(r.vca.group, kMainPort, depth, "a");
     c.wire(c.konst(0.001), kValueOutput, depth, "b");
-    c.wire(depth, "out", r.tap.time, kValueParam, WireLaw::Units);
+    c.addAfter(depth, "out", r.tap.time);
   };
   const std::vector<LoopInfo> own = loopsOf(self);
   REQUIRE(own.size() == 1);

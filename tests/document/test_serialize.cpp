@@ -379,9 +379,9 @@ TEST_CASE("serialize: modulation wires round-trip and are validated") {
   });
   REQUIRE(devs.size() >= 2);
   Batch b{"wires", {}};
-  Wire a{ids.wire(), devs[0], "lfo", devs[1], "cutoff", -1.0 / 3.0, WireReducer::Sum, {}, WireLaw::Travel};
-  Wire c{ids.wire(), devs[1], "out2", devs[1], "level", 1.0, WireReducer::Loudest, {}, WireLaw::Travel};
-  Wire d{ids.wire(), devs[1], "x", devs[0], "q", -0.0, WireReducer::Highest, {}, WireLaw::Travel};
+  Wire a{ids.wire(), devs[0], "lfo", devs[1], "cutoff", -1.0 / 3.0, WireReducer::Sum, {}, WireLaw::Depth, true};
+  Wire c{ids.wire(), devs[1], "out2", devs[1], "level", 1.0, WireReducer::Loudest, {}, WireLaw::Depth, true};
+  Wire d{ids.wire(), devs[1], "x", devs[0], "q", -0.0, WireReducer::Highest, {}, WireLaw::Depth, true};
   b.commands.push_back(AddWire{a});
   b.commands.push_back(AddWire{c});
   b.commands.push_back(AddWire{d});
@@ -432,7 +432,7 @@ TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are va
   // Schema 11: the project as it is (device wires only) — the same text with the old version loads to the same project.
   {
     Batch b{"wire", {}};
-    b.commands.push_back(AddWire{Wire{ids.wire(), devs[0], "lfo", devs[1], "cutoff", 0.25, WireReducer::Sum, {}, WireLaw::Travel}});
+    b.commands.push_back(AddWire{Wire{ids.wire(), devs[0], "lfo", devs[1], "cutoff", 0.25, WireReducer::Sum, {}, WireLaw::Depth, true}});
     REQUIRE(f.store.dispatch(b).ok());
     Result<std::string> text = serializeProject(f.doc(), f.store.view());
     REQUIRE(text.ok());
@@ -450,7 +450,7 @@ TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are va
   n.to = devs[1];
   n.param = "cutoff";
   n.amount = 0.125;
-  n.law = WireLaw::Travel;
+  n.law = WireLaw::Depth;
   n.reducer = WireReducer::Highest;
   Batch b{"notes", {}};
   b.commands.push_back(AddWire{n});

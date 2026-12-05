@@ -756,8 +756,9 @@ EditResult mapMacro(const Project& p, IdSource& ids, DeviceId rack, uint32_t mac
   if (!fresh && macroValue) PQ_DOC_TRY(k.add(SetDeviceParam{*mb, std::string(kValueParam), std::clamp(*macroValue / kMacroMax, 0.0, 1.0)}));
   Wire w = link(ids, *mb, kValueOutput, device, param);
   w.chain = false;
-  w.law = WireLaw::Travel;
+  w.law = WireLaw::Depth;  // MD.1: a unipolar Depth cable from the macro's 0 … 1 value block (min … max of the knob)
   w.amount = 1.0;
+  w.bipolar = false;
   PQ_DOC_TRY(k.add(SetDeviceParam{device, param, 0.0}));
   e.wires.push_back(w.id);
   PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
@@ -791,7 +792,7 @@ EditResult unmapMacro(const Project& p, WireId mapping) {
 
 EditResult unmapParam(const Project& p, DeviceId device, std::string_view param) {
   for (const Wire& w : wiresOf(p))
-    if (w.to == device && w.param == param && w.travels() && !w.fromNoteSource())
+    if (w.to == device && w.param == param && w.depth() && !w.fromNoteSource())
       if (const Device* m = findDevice(p, w.from).device; m != nullptr && isValueDevice(*m) && m->setting(kMacroSetting))
         return unmapMacro(p, w.id);
   return makeEdit("Unmap Macro");
@@ -799,7 +800,7 @@ EditResult unmapParam(const Project& p, DeviceId device, std::string_view param)
 
 EditResult setMacroMapping(const Project& p, WireId mapping, double min, double max) {
   const Wire* w = findWire(p, mapping);
-  if (w == nullptr || !w->travels()) return notFound("mapping not found");
+  if (w == nullptr || !w->depth()) return notFound("mapping not found");
   if (!(min >= 0.0 && min <= 1.0 && max >= 0.0 && max <= 1.0)) return invalid("Map: min / max are knob positions in [0, 1]");
   Edit e = makeEdit("Macro Mapping");
   batchOf(e).commands.push_back(SetDeviceParam{w->to, w->param, min});

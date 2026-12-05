@@ -51,7 +51,7 @@ struct Auto {
     lfo = edit(ops::addMetaDevice(doc(), store.ids(), a, "wavetable", ops::kOffPath)).devices.at(0);
     filter = add(a, std::string(kValueDevice));
     util = add(a, std::string(kModuleItemPrefix) + "utility");
-    wire = edit(ops::connectTravelWire(doc(), store.ids(), lfo, "out", filter, std::string(kValueParam), 0.25)).wires.at(0);
+    wire = edit(ops::connectDepthWire(doc(), store.ids(), lfo, "out", filter, std::string(kValueParam), 0.25)).wires.at(0);
   }
   const Project& doc() const { return *store.current(); }
   const Track& track(TrackId id) const { return *findTrackPtr(doc(), id); }

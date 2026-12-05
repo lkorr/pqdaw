@@ -49,6 +49,7 @@ pq_add_module(pq_doc
     src/note_pattern.cpp  # AP.10: the resolved pattern of a note device (engine sketchArp over its values)
     src/audio_in.cpp  # RT.1: Audio In (record from a track): AudioFrom, the menus' filter, setAudioFrom
     src/wire_types.cpp  # WI.3: declared-type clashes a wiring gesture refuses
+    src/wire_depth.cpp  # MD.1: declared source ranges, the Depth law's normalisation
     src/lanes.cpp  # FD.2: lane cables (the estimated width of every wire)
     src/edit_lanes.cpp  # FD.2: the lane modules' N (Lanes, Merge, Unpack, Pack rebuilt)
     src/instrument_groups.cpp

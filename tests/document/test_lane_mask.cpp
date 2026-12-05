@@ -74,7 +74,7 @@ struct Doc {
     FAIL("no such atom block");
     return {};
   }
-  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Add) {
+  WireId wire(DeviceId from, std::string_view port, DeviceId to, std::string_view param, WireLaw law = WireLaw::Raw) {
     Wire w;
     w.id = store.ids().wire();
     w.from = from;

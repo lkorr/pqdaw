@@ -7,6 +7,7 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/wire_depth.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
@@ -509,8 +510,8 @@ EditResult setDeviceParamValue(const Project& p, const DeviceLibrary& lib, Devic
 // ---- Modulation wires (T4.7) --------------------------------------------------------------------------------------
 
 namespace {
-// The "Add Wire" edit of `w` (its ends and law set; the source checked by the caller): a fresh id; a Travel wire's
-// amount clamped. AR.1: refused by the notes rule (wire_types.h notesWireClash); a cable that completes a way through
+// The "Add Wire" edit of `w` (its ends, law and polarity set; the source checked by the caller): a fresh id; a Depth
+// wire's amount clamped (MD.1). AR.1: refused by the notes rule (wire_types.h notesWireClash); a cable that completes a way through
 // note devices takes the parallel cable out in the same batch (below).
 EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
   if (w.toMixer()) {  // TX.all-free: a track's mixer input
@@ -529,7 +530,8 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
   // AR.1 (wire_types.h): the notes rule — a cable edit never joins a notes port to anything else.
   if (const WireClash c = notesWireClash(p, w); c != WireClash::None) return invalid(std::string(wireClashText(c)));
   w.id = ids.wire();
-  w.amount = !w.travels() ? 1.0 : std::isfinite(amount) ? std::clamp(amount, -1.0, 1.0) : kDefaultWireAmount;
+  w.amount = !w.depth() ? 1.0 : std::isfinite(amount) ? std::clamp(amount, -1.0, 1.0) : kDefaultWireAmount;
+  if (!w.depth()) w.bipolar = false;
   PQ_DOC_TRY(checkWire(w));
   // AR.1 (note_devices.h "the cables"): a cable on a notes port may complete a way from the notes through note devices
   // into an input: the direct cable between those two ends goes in the same edit (the track's one note stream runs
@@ -599,8 +601,14 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
   return e;
 }
 
+// MD.1: a Depth wire's polarity: `bipolar`, else its source's natural one (wire_depth.h declaredRange).
+void depthLaw(const Project& p, Wire& w, std::optional<bool> bipolar) {
+  w.law = WireLaw::Depth;
+  w.bipolar = bipolar ? *bipolar : declaredRange(p, w).bipolar();
+}
+
 EditResult deviceWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to, std::string param,
-                      WireLaw law, double amount) {
+                      WireLaw law, double amount, std::optional<bool> bipolar = std::nullopt) {
   if (!findDevice(p, from).track) return notFound("wire source device not found");
   Wire w;
   w.from = from;
@@ -608,11 +616,12 @@ EditResult deviceWire(const Project& p, IdSource& ids, DeviceId from, std::strin
   w.to = to;
   w.param = std::move(param);
   w.law = law;
+  if (law == WireLaw::Depth) depthLaw(p, w, bipolar);
   return addWire(p, ids, std::move(w), amount);
 }
 
 EditResult noteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to, std::string param,
-                    WireLaw law, double amount) {
+                    WireLaw law, double amount, std::optional<bool> bipolar = std::nullopt) {
   const Track* t = findTrackPtr(p, track);
   if (t == nullptr) return notFound("wire source track not found");
   if (t->kind != TrackKind::Midi && !port.empty()) return invalid("only a MIDI track has a note source");
@@ -622,16 +631,17 @@ EditResult noteWire(const Project& p, IdSource& ids, TrackId track, std::string 
   w.to = to;
   w.param = std::move(param);
   w.law = law;
+  if (law == WireLaw::Depth) depthLaw(p, w, bipolar);
   return addWire(p, ids, std::move(w), amount);
 }
 }  // namespace
 
 EditResult connectWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to, std::string param) {
-  return deviceWire(p, ids, from, std::move(port), to, std::move(param), WireLaw::Add, 1.0);
+  return deviceWire(p, ids, from, std::move(port), to, std::move(param), WireLaw::Raw, 1.0);
 }
 
 EditResult connectNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to, std::string param) {
-  return noteWire(p, ids, track, std::move(port), to, std::move(param), WireLaw::Add, 1.0);
+  return noteWire(p, ids, track, std::move(port), to, std::move(param), WireLaw::Raw, 1.0);
 }
 
 EditResult connect(const Project& p, IdSource& ids, Wire ends) {  // TX.all-free
@@ -645,19 +655,20 @@ EditResult connect(const Project& p, IdSource& ids, Wire ends) {  // TX.all-free
   } else if (!findDevice(p, ends.from).track) {
     return notFound("wire source device not found");
   }
-  ends.law = WireLaw::Add;
   ends.chain = false;
-  return addWire(p, ids, std::move(ends), 1.0);
+  defaultLaw(p, ends);  // MD.1: a Depth cable into a knob, Raw elsewhere
+  const double amount = ends.amount;
+  return addWire(p, ids, std::move(ends), amount);
 }
 
-EditResult connectTravelWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to,
-                             std::string param, double amount) {
-  return deviceWire(p, ids, from, std::move(port), to, std::move(param), WireLaw::Travel, amount);
+EditResult connectDepthWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to,
+                            std::string param, double amount, std::optional<bool> bipolar) {
+  return deviceWire(p, ids, from, std::move(port), to, std::move(param), WireLaw::Depth, amount, bipolar);
 }
 
-EditResult connectTravelNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to,
-                                 std::string param, double amount) {
-  return noteWire(p, ids, track, std::move(port), to, std::move(param), WireLaw::Travel, amount);
+EditResult connectDepthNoteWire(const Project& p, IdSource& ids, TrackId track, std::string port, DeviceId to,
+                                std::string param, double amount, std::optional<bool> bipolar) {
+  return noteWire(p, ids, track, std::move(port), to, std::move(param), WireLaw::Depth, amount, bipolar);
 }
 
 EditResult deleteWires(const Project& p, std::span<const WireId> wires) {
@@ -675,11 +686,37 @@ EditResult deleteWires(const Project& p, std::span<const WireId> wires) {
 EditResult setWireAmount(const Project& p, WireId wire, double amount) {
   const Wire* w = findWire(p, wire);
   if (!w) return notFound("wire not found");
-  if (!w->travels()) return invalid("a wire that adds in its target's units has no amount (scale its signal with a VCA)");
+  if (!w->depth()) return invalid("a Raw cable has no depth (scale its signal with a VCA, or make it a Depth cable)");
   if (!std::isfinite(amount)) return invalid("wire amount is not finite");
   Edit e = makeEdit("Wire Amount");
   e.wires.push_back(wire);
   batchOf(e).commands.push_back(SetWireAmount{wire, std::clamp(amount, -1.0, 1.0)});
+  return e;
+}
+
+EditResult setWirePolarity(const Project& p, WireId wire, bool bipolar) {  // MD.1
+  const Wire* w = findWire(p, wire);
+  if (!w) return notFound("wire not found");
+  if (!w->depth()) return invalid("a Raw cable has no polarity");
+  Edit e = makeEdit(bipolar ? "Bipolar Modulation" : "Unipolar Modulation");
+  e.wires.push_back(wire);
+  if (w->bipolar != bipolar) batchOf(e).commands.push_back(SetWirePolarity{wire, bipolar});
+  return e;
+}
+
+EditResult setWireLaw(const Project& p, WireId wire, WireLaw law, std::optional<bool> bipolar) {  // MD.1
+  const Wire* w = findWire(p, wire);
+  if (!w) return notFound("wire not found");
+  Edit e = makeEdit(law == WireLaw::Raw ? "Raw Modulation" : "Depth Modulation");
+  e.wires.push_back(wire);
+  if (w->law == law) return e;
+  if (law == WireLaw::Depth && !knobTarget(p, *w)) return invalid("only a cable into a knob has a depth");
+  SetWireLaw c{wire, law, 1.0, false};
+  if (law == WireLaw::Depth) {
+    c.amount = kDefaultWireAmount;
+    c.bipolar = bipolar ? *bipolar : declaredRange(p, *w).bipolar();
+  }
+  batchOf(e).commands.push_back(c);
   return e;
 }
 
