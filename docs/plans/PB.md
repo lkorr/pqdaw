@@ -28,3 +28,15 @@ into; Blackhole Immersive's bundle is empty (broken install, not ours).
   other sections, placing the plugin device exactly as dropping it from the browser does (same op, same undo step).
 - Tests through real window events (Tab, type, pick, place; tag click picks the format); goldens for the browser rows
   and the Tab menu section. Verification: pq_tests_views default tier.
+
+## PB.3 Plugin editors inside circuit nodes don't take input (user 2026-12-05) 👁
+"The vsts aren't actually appearing inside of the daw cable menu proper like they should, it's an uninteractable menu
+unless I press the button to make it a pop up window." VP.6 projects a plugin's editor into its circuit node (hidden
+window, captured, zoomable, input forwarded); in the user's app the projected editor doesn't react; only the pop-out
+window works. Reproduce with real plugins in a pqdaw the worker launches (Pigments, ST4b, Lucid, Serum2 if installed),
+at several zooms; find why clicks / drags / wheel / keys don't reach the plugin (coordinate mapping at zoom / DPI, the
+hidden window's placement / activation, focus, capture timing, a node overlay swallowing hits); fix it so the node editor
+is fully usable (click, drag, wheel, text entry), and make the editor look right in the node (no stale / black frames).
+Tests: input forwarding through real window events into the test plugin's editor (hits land at the right plugin coords
+at three zooms); a live check list in PROGRESS of which real plugins work. Verification: the touched test exes + views
+tier; no playback suites unless the host path changes.

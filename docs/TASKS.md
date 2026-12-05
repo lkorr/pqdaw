@@ -1057,3 +1057,4 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## PB · plugin browser polish + scanner (plan docs/plans/PB.md; user 2026-12-05)
 - [ ] **PB.1 Scanner: only Windows x64 candidates (Linux / 32-bit skipped, not failed), nested bundles, plain reasons, copies grouped per plugin** (plan PB.1)
 - [ ] **PB.2 Plugin browser rows (flat format tags, one row per plugin, Couldn't-load group) + Tab menu Plugins section** 👁 (plan PB.2)
+- [ ] **PB.3 Plugin editors projected into circuit nodes take no input (only the pop-out window works)** 👁 (plan PB.3; after PB.1 / PB.2 free a lane)
