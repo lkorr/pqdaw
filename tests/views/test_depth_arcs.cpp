@@ -1,5 +1,6 @@
 // MD.1 (docs/plans/MD.md; pq/views/depth_arcs.h; model.h "Modulation wires"): DEPTH ARCS by real window events (the
 // test driver's pointer events through the tree to the project patch canvas and its faces), at three zoom levels:
+//   - hovering an arc names it in the status bar's info line (FD.13)
 //   - a click on a cable (or on the block at its source) puts its Depth cables in the modulation focus; the knobs they
 //     reach show their arcs; a click on empty canvas clears it
 //   - a drag on the arc sets the cable's depth (the knob's drag law: 200 device px = the whole travel), one undo step;
@@ -159,6 +160,14 @@ TEST_CASE("MD.1 depth arcs: select the cable or its source -> arcs; drag an arc 
     u.d.click(pc);
     settle(u);
     REQUIRE(r.focused());
+    // FD.13's info line: hovering the arc names its source, depth and polarity.
+    u.d.move(r.onArc());
+    u.d.step();
+    if (!u.ctx.detailVisible()) {
+      auto* l = dynamic_cast<Label*>(u.d.find("main/status-bar/message"));
+      REQUIRE(l != nullptr);
+      CHECK(l->text().find("depth +50 % bipolar") != std::string::npos);
+    }
     // A drag up the arc: +50 device px = +0.25 depth (the knob's 200 px law), one undo step; the knob stays.
     const double knob0 = r.knobPos(), depth0 = r.wire().amount;
     size_t h0 = u.history();
