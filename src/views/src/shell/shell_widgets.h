@@ -256,16 +256,27 @@ private:
 };
 
 // Status line (bottom): the context's status text, the project name (with "*" when unsaved) and Live's clip /
-// device view selectors.
-class StatusBar : public ui::Widget {
+// device view selectors. FD.13: its left end is also the INFO LINE (Ableton's): the name and one-line description of
+// whatever is under the pointer (ui::infoFor(tree.hovered()): a widget's setInfo / info(), a canvas's hovered part),
+// cleared when the pointer leaves it; a status message set since the pointer last moved onto something wins until then.
+// Only while the detail view is hidden: shown, the info view beside it (bottom left too) says the same in full.
+class StatusBar : public ui::Widget, private ui::TreeObserver {
 public:
   explicit StatusBar(ViewContext& ctx);
+  ~StatusBar() override;
+  void attachTo(ui::UiTree& tree);
   void refresh();
   void paint(ui::PaintContext& ctx) override;
 
 private:
+  void onHoverChanged(ui::Widget* hovered) override;
+  void onInfoChanged(ui::Widget* hovered) override;
+  void showInfo(const ui::InfoText& t);
   ViewContext& ctx_;
   ViewContext::Subscription sub_;
+  ui::UiTree* observing_ = nullptr;
+  std::string info_;           // "Title — body" of the hovered part (empty: none)
+  bool statusFresh_ = false;   // a status message arrived after the last hover change
   ui::Button* action_ = nullptr;  // FZ.3: ViewContext::statusAction (hidden without one)
   ui::Label* message_ = nullptr;
   ui::Label* project_ = nullptr;

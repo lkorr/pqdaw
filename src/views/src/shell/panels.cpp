@@ -183,8 +183,42 @@ StatusBar::StatusBar(ViewContext& ctx) : Widget("status-bar"), ctx_(ctx) {
   deviceSel_ = selector("view-device", "Device", DetailMode::Device);
   deviceSel_->setInfo("Device View Selector", "Shows the device view in the detail view (Shift+Tab switches clip / device).");
   sub_ = ctx_.observe([this](uint32_t what) {
+    if (what & view_change::kStatus) statusFresh_ = true;
+    if ((what & view_change::kInfo) && observing_) showInfo(infoFor(observing_->hovered()));
     if (what & (view_change::kLayout | view_change::kStatus | view_change::kProject)) refresh();
   });
+  refresh();
+}
+
+StatusBar::~StatusBar() {
+  if (observing_) observing_->removeObserver(this);
+}
+
+void StatusBar::attachTo(UiTree& tree) {
+  if (observing_ == &tree) return;
+  if (observing_) observing_->removeObserver(this);
+  observing_ = &tree;
+  tree.addObserver(this);
+}
+
+void StatusBar::onHoverChanged(Widget* hovered) {
+  statusFresh_ = false;
+  showInfo(infoFor(hovered));
+}
+void StatusBar::onInfoChanged(Widget* hovered) {
+  statusFresh_ = false;
+  showInfo(infoFor(hovered));
+}
+
+// FD.13: one line, "Title — body" (the label clips what does not fit); copied (the hovered widget owns the views).
+void StatusBar::showInfo(const InfoText& t) {
+  std::string line(t.title);
+  if (!t.body.empty()) {
+    if (!line.empty()) line += " — ";
+    line += t.body;
+  }
+  if (line == info_) return;
+  info_ = std::move(line);
   refresh();
 }
 
@@ -192,7 +226,9 @@ void StatusBar::refresh() {
   const StatusAction& a = ctx_.statusAction();
   if (action_->visible() != static_cast<bool>(a)) action_->setVisible(static_cast<bool>(a));
   if (a && action_->text() != a.label) action_->setText(a.label);
-  message_->setText(ctx_.status());
+  // (With the detail view shown the info view beside it, bottom left too, says it in full: the status stays.)
+  const bool info = !ctx_.detailVisible() && !info_.empty() && !(statusFresh_ && !ctx_.status().empty());
+  message_->setText(info ? info_ : ctx_.status());
   project_->setText(ctx_.projectName() + (ctx_.dirty() ? " *" : ""));
   clipSel_->setOn(ctx_.detailVisible() && ctx_.detailMode() == DetailMode::Clip);
   deviceSel_->setOn(ctx_.detailVisible() && ctx_.detailMode() == DetailMode::Device);

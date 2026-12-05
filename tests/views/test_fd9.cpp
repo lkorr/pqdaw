@@ -73,7 +73,7 @@ Vec2 matrixChip(uint32_t lanes) { return chipCell(68.0f, 5.0f, 100.0f, lanes); }
 
 }  // namespace
 
-TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle and the last dot by their on-screen centres; real dispatch") {
+TEST_CASE("lane dots: scale with the module (FD.13) — the first, a middle and the last dot by their on-screen centres at three zooms; real dispatch") {
   Ui u;
   const doc::DeviceId fan = u.place(u.spot(0, 0), "lanes", "Lanes");
   const doc::DeviceId tap = u.place(u.spot(1, 0), "delay tap", "Delay Tap");
@@ -99,18 +99,19 @@ TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle
     const Rect c0 = cellOf(u, tap, 0);
     const Rect all = cellOf(u, tap, ProjectCanvas::kAllTab);
     const float side = c0.x1 - c0.x0;
-    // At least 22 px to hit (FD.11), square, and never smaller than at the zoom before.
-    CHECK(side >= 22.0f);
+    // FD.13 (replaces FD.9 / FD.11's "never below 22 px"): 22 node units times the zoom, as the module's face scales;
+    // square, larger as the zoom grows.
+    CHECK(side == doctest::Approx(std::round(22.0 * zoom)));
     CHECK(c0.y1 - c0.y0 == side);
     CHECK(side >= lastSide);
     lastSide = side;
     // Attached to the block's top-left corner, above it (on its page's top edge): All first, then the lanes side by
     // side without overlap.
-    CHECK(std::fabs(all.x0 - topLeft.x) <= 8.0f);
+    CHECK(std::fabs(all.x0 - topLeft.x) <= 8.0f * static_cast<float>(zoom));
     CHECK(c0.x0 == all.x1);
     CHECK(c0.y1 == all.y1);
     CHECK(c0.y1 <= topLeft.y);
-    CHECK(topLeft.y - c0.y1 <= 8.0f);
+    CHECK(topLeft.y - c0.y1 <= 8.0f * static_cast<float>(zoom));
     for (uint32_t i = 1; i < 8; ++i) CHECK(cellOf(u, tap, i).x0 == cellOf(u, tap, i - 1).x1);
     // The first, a middle and the last tab, each by its centre (FD.10): a double-click switches that lane off, again
     // on; a click selects its lane tab, a click on All the master page.
@@ -135,7 +136,7 @@ TEST_CASE("lane dots: a comfortable target at every zoom — the first, a middle
       CHECK(u.history() == h0 + 2);
     }
   }
-  CHECK(lastSide >= 26.0f);  // zoomed in it has grown (to its cap)
+  CHECK(lastSide >= 60.0f);  // zoomed in it has grown with the module
 }
 
 TEST_CASE("lane count: a click on any N chip of a lane cable sets every module on it — Lanes, Matrix, Merge; one undo step; real dispatch") {

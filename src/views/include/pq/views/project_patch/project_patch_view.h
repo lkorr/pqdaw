@@ -272,7 +272,7 @@ public:
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeSplice, Splice, Port,
     LaneSize, Tap, LaneRuler, Stretch, Cut
   };
-  // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the near level on a
+  // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
   // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
   // block, two card edges behind it offset up-right, darker, with a soft shadow), and on the page's top edge a strip of
   // tabs — first ALL (the master page, selected while no lane is: its controls show and edit All, which moves every
@@ -282,15 +282,25 @@ public:
   // tab shows that lane's page (ViewContext::laneTab: the module's controls show and edit that lane); a click on All, Esc
   // or a press on empty canvas: the master page. A double-click on a lane tab switches the lane on / off (one undo step;
   // the page as before the double-click). A right-click: Reset Lane / Copy Lane to All / Reset All Lanes (All: Reset All
-  // Lanes). A page flip slides and fades the front page in (kPageFlipSeconds; frames only while it runs). The cell is
-  // kLaneTabCell UI px on screen (never smaller), growing with the zoom to kLaneTabCellMax. `lane`'s tab (device px; what
-  // a click hits; kAllTab: the All tab); false: no such tab.
+  // Lanes). A page flip slides and fades the front page in (kPageFlipSeconds; frames only while it runs). FD.13: every
+  // size of the strip, the stack and the Spread column is node units times the device scale, as the module's face (the
+  // cell 22 px at 100 % zoom). `lane`'s tab cell (device px; the layout; kAllTab: the All tab); false: no such tab.
   static constexpr uint32_t kLaneTabsPerRow = 8;
   static constexpr uint32_t kAllTab = 0xFFu;
   static constexpr double kPageFlipSeconds = 0.12;
   bool laneTabRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
+  // FD.13: the part of that cell that is drawn — what a press hits (a tab that sits back: from its sunk top to the cards
+  // or the row under it; the selected one down to the page) — inside laneClip; false: none drawn.
+  bool laneTabShownRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
+  float laneTabCellPx() const;  // FD.13: a tab's cell (device px) at the zoom
   // The front page a module's tabs sit on (device px); false: none.
   bool lanePageRect(uint32_t node, ui::Rect& out) const;
+  // FD.13: where module `node`'s lane decorations may be drawn (device px): within each opened capsule it sits in, under
+  // the capsule's title strip (the stacks are drawn over the capsule's body, the title keeps its press); else the canvas.
+  ui::Rect laneClip(uint32_t node) const;
+  // FD.13: the module whose page stack (front page, cards) is drawn at `device` and takes a press there as the module's
+  // own (a grab, a selection); kNone: none, or a block, a pin or a tab is drawn there instead.
+  uint32_t lanePageAt(ui::Vec2 device) const;
   struct LaneTabHit {
     uint32_t node = graph::kNone, lane = 0;  // lane: kAllTab for All
     bool valid() const noexcept { return node != graph::kNone; }
@@ -308,7 +318,8 @@ public:
   static constexpr uint32_t kSpreadButtons = 6;
   // SW-A-06: the column is shown only for the module it is about to be used on — selected, hovered (the pointer came onto
   // its page; it stays while over the page or the column), its lane page shown or its tool on — so it never covers the
-  // ports and cables beside a module nobody is working on. false: no such cell, or the column not shown.
+  // ports and cables beside a module nobody is working on. false: no such cell, or the column not shown; FD.13: or the
+  // cell would cover another block (the block wins: the cell is neither drawn nor hit).
   bool spreadButtonRect(uint32_t node, SpreadButton button, ui::Rect& out) const;
   bool spreadColumnShown(uint32_t node) const;
   struct SpreadHit {
@@ -493,13 +504,16 @@ private:
   bool tuningWheelPress(ui::Vec2 pos);
   // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
   bool laneTabPointer(const ui::PointerEvent& e);
-  void paintLaneTabs(ui::PaintContext& ctx);
+  void paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule);  // FD.13: the stacks of the modules in `capsule` (kNone: top level)
+  bool laneDecorationFree(uint32_t node, ui::Vec2 device) const;  // FD.13: no other block or pin drawn over node's decorations there
+  bool spreadCellFree(uint32_t node, const ui::Rect& cell) const;  // FD.13: a column cell over no other block, inside laneClip
   // FD.12: a press on a cell of the spread column; its cells.
   bool spreadColumnPointer(const ui::PointerEvent& e);
   void paintSpreadColumns(ui::PaintContext& ctx);
   bool spreadCellRect(uint32_t node, SpreadButton button, ui::Rect& out) const;  // (shown or not)
   void hoverSpreadColumn(ui::Vec2 pos);  // SW-A-06: the module whose column the pointer shows (columnHover_)
   doc::DeviceId columnHover_;
+  uint64_t laneInfoKey_ = 0;     // FD.13: the tab / column cell the info line names (0: none)
   doc::DeviceId flip_;           // FD.11: the module whose page flips in (none: no flip running)
   double flipT0_ = -1.0;         // its first frame's time (< 0: not started)
   float flipP_ = 1.0f;           // its progress, 0 … 1

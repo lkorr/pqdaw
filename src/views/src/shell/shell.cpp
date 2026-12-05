@@ -32,6 +32,7 @@ struct Shell::Impl {
   Widget* bottom = nullptr;
   shell::DetailView* detail = nullptr;
   shell::InfoView* info = nullptr;
+  shell::StatusBar* status = nullptr;
   shell::ControlBar* controlBar = nullptr;
   Widget* cables = nullptr;
 };
@@ -98,7 +99,7 @@ Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, con
   auto& below = main.add<Widget>();  // the gutter under the panels, above the status bar
   below.setHeight(Length::fixed(gut));
   below.setHittable(false);
-  main.add<shell::StatusBar>(ctx);
+  m.status = &main.add<shell::StatusBar>(ctx);
   // T4.7: the cable layer's host, over the panels and under the overlay; it lets the pointer through.
   m.cables = &root.add<Widget>("cables");
   m.cables->setHittable(false);
@@ -130,6 +131,7 @@ Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, con
   tree.setKeyListener(ctx.macro().on() ? static_cast<ui::KeyListener*>(&ctx.macro()) : &ctx.computerKeyboard());  // T6.4, T8.1
   tree.addObserver(&ctx.macro());  // T8.1: a click on empty space in the roll puts the macro cursor there
   m.info->attachTo(tree);
+  m.status->attachTo(tree);  // FD.13: the info line
   tree.layoutNow();
   return s;
 }

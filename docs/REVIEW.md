@@ -2988,3 +2988,19 @@ Per display (how it was drawn → what was wrong → what changed):
   node-menu goldens moved only for the new tab on the rail (`project-node-menu.png`, `project-node-menu-midi.png`).
 - **Please check:** CLAP as the default for every plugin with both formats (was: only when its CLAP verifiably follows
   per-note tuning) — the plan's rule; and whether the accent colour alone marks the default clearly enough.
+
+## 2026-12-05 · FD.13 · 👁 Lane strip: zoom, EQ grab, hover help
+- **Look kept** (FD.11's tabs, stacked pages, Spread column); only sizes and behaviour changed.
+- **Zoom:** the tabs, the page stack and the Spread column now scale with the module like its face (22 px cells at
+  100 %, 11 at 50 %, 44 at 200 %), and show from the middle zoom level up. Goldens: `tests/views/golden/lane-strip-50.png`,
+  `lane-strip-100.png`, `lane-strip-200.png`.
+- **What you can click is what you see:** a tab is hit only where it is drawn (not where the cards cover its foot); the
+  page around a module is the module (drag it to move, right-click for its menu); a module always wins over another
+  module's tabs / Spread column.
+- **EQ grab:** the empty part of the EQ's response plot (most of its face) used to swallow the press; it now moves the
+  EQ (a click there still deselects the band, a double-click still adds one). Opened, its title strip grabs it (its
+  bands' tabs used to take presses there, drawn under the capsule).
+- **Hover help:** with the detail view hidden, the status bar's left end names whatever is under the pointer with a
+  one-line description (tabs, All, Spread cells, the page, knobs, toolbar…); with the detail view open the info view
+  beside it already says it. Golden: `tests/views/golden/lane-strip-info.png`.
+- **Please check:** whether the info line should also show while the detail view is open (it would duplicate the info view).
