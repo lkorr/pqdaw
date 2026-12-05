@@ -210,3 +210,25 @@ module's Even / Random / Scatter (no smear, no extra shapes for now). Runs befor
   Even spread on frequency == 8 mono bands at those frequencies); goldens for the column and a spread knob on All and on
   a lane page.
 - Verification row: as FD.11. 👁: REVIEW.md entry.
+
+## FD.13 Lane strip v2: back to the dot pill, scales with the module, hover help (user 2026-12-05) 👁
+"The new page tabbing thing looks like ass, it was looking pretty decent before and I just wanted a couple ui changes.
+Now there is zooming bugs if you zoom in and out, the buttons should stay a fixed reasonable size relative to the size
+of the module. Also idk what the buttons to the left of it do, mousing over should tell you what everything does in the
+bottom left." References: docs/reviews/FD.13/before-fd11-dots.png (the liked look) and fd11-tabs-now.png.
+- **Look**: FD.11's model stays (All master page, offsets, spread); only the strip changes. Restore the pre-FD.11 dot
+  pill (same pill, dots, on / off / has-values states). Add an "All" chip at the pill's left in the same style (selected
+  by default). The selected dot (or All) gets a short tab joining it to the module's top edge so it reads as the open
+  page. The stacked-pages hint is one or two thin offset outlines of the module's own shape behind it (same corner
+  radius, darker), not a separate light card frame around the node. No other chrome.
+- **Size**: the pill, the dots, the tab joint and the Spread column scale with the module like its own face (node-space
+  sizes, multiplied by zoom), at FD.9's size at 100 % zoom; replaces FD.9's "never shrinking on screen" rule. Fix the
+  zoom bugs: reproduce at many zoom levels (in, out, fractional, during a zoom gesture) and make hit areas match drawing.
+- **Hover help**: a general mechanism: every control can carry a name + one-line description; hovering shows it in the
+  bottom-left of the status bar (Ableton-style info line), cleared on leave. Cover now: lane dots (lane i, on / off,
+  has own values, click / double-click / right-click), All, every Spread column button (what it does + the gesture),
+  the patch-view knobs / faces' controls, the toolbar. Then any other control whose widget already has a tooltip-like
+  name. Spread column icons may get clearer glyphs if cheap.
+- Tests: real-dispatch at three zooms (dot click / All click / double-click on / off / Spread tool; hits match drawing);
+  hover shows and clears the info line; goldens for the strip at 50 / 100 / 200 % and the info line. Verification:
+  pq_tests_views default tier (+ pq_tests_ui if the info line lives in src/ui).
