@@ -165,9 +165,21 @@ public:
     if (rename_) invalidateArrange();
   }
   ui::TextEdit* renameField() const noexcept { return rename_; }
+  // PB.2: a plugin row's format tag column `column` (BrowserPanel::pluginTags order) inside its row rect, and the ref of
+  // the tag under a point of row `row` (−1: none).
+  static ui::IRect tagRect(const ui::IRect& rowRect, float scale, size_t column) noexcept;
+  int32_t tagAt(int32_t row, ui::Vec2 p) const;
+  // PB.2: the tooltip a row shows after the overlay's rest delay (a Couldn't load file's reason; "" none).
+  std::string_view rowTooltip(int32_t row) const;
 
 private:
   void endRename(bool commit);
+  void hoverTip(int32_t row, ui::Vec2 at);
+  void hideTip();
+  uint32_t tipTimer_ = 0;
+  int32_t tipRow_ = -1;
+  ui::Vec2 tipAt_{0, 0};
+  bool tipShown_ = false;
   BrowserPanel& panel_;
   int32_t pressed_ = -1;
   ui::Vec2 pressAt_{0, 0};

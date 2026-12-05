@@ -159,7 +159,7 @@ void BrowserPanel::onLibrary() {
   updateIndexing();
   if (idx == index_ && tags == tags_) {
     sidebar_->rebuild();
-    if (pluginMode() && ctx_.pluginCatalogGeneration() != pluginsGen_) refresh();  // VP.7: a plugin scan finished
+    if (pluginMode() && pluginsStale()) refresh();  // VP.7: a plugin scan finished
     takePendingRename();
     return;
   }
@@ -588,10 +588,50 @@ bool BrowserPanel::pluginMode() const noexcept {
          source_.index == static_cast<uint32_t>(library::Category::Plugins);
 }
 
+namespace {
+// PB.2: a file the scan found that is no Windows x64 plugin (PB.1's scanner skips these before loading them; until
+// then, told apart here): under a Linux / macOS / ARM build folder, or a 32-bit build (Windows error 193).
+bool skippedScanFile(const PluginScanFile& f) {
+  std::string path = f.path, why = f.reason;
+  for (char& c : path) c = c == '\\' ? '/' : library::foldChar(c);
+  for (char& c : why) c = library::foldChar(c);
+  size_t at = 0;
+  while (at <= path.size()) {  // each folder of the path
+    const size_t end = std::min(path.find('/', at), path.size());
+    const std::string_view seg = std::string_view(path).substr(at, end - at);
+    if (seg.starts_with("linux") || seg.starts_with("macos") || seg.starts_with("mac-") || seg.ends_with("-arm64") ||
+        seg.ends_with("_arm64") || seg.starts_with("arm64") || seg == "x86" || seg.starts_with("x86-") ||  // (VST3: x86-win)
+        seg == "win32" || seg.ends_with("-x86") || seg.ends_with("(x86)"))
+      if (end != path.size()) return true;  // (a folder, not the file's own name)
+    at = end + 1;
+  }
+  return why.find("32-bit") != std::string::npos || why.find("32 bit") != std::string::npos ||
+         why.find("not a valid win32") != std::string::npos || why.find("error 193") != std::string::npos ||
+         why.find("(193)") != std::string::npos;
+}
+
+constexpr std::string_view kFailedSection = "plugins:failed";
+}  // namespace
+
+bool BrowserPanel::pluginsStale() const {
+  if (ctx_.pluginCatalogGeneration() != pluginsGen_) return true;
+  PluginScanPort* scan = ctx_.pluginScanPort();
+  return (scan ? scan->revision() : 0) != pluginScanRev_;
+}
+
 void BrowserPanel::syncPlugins() {
-  if (ctx_.pluginCatalogGeneration() == pluginsGen_) return;
-  pluginsGen_ = ctx_.pluginCatalogGeneration();
-  plugins_ = library::buildPluginList(ctx_.pluginCatalog());
+  if (ctx_.pluginCatalogGeneration() != pluginsGen_) {
+    pluginsGen_ = ctx_.pluginCatalogGeneration();
+    plugins_ = library::buildPluginList(ctx_.pluginCatalog());
+  }
+  PluginScanPort* scan = ctx_.pluginScanPort();
+  if (const uint64_t rev = scan ? scan->revision() : 0; rev != pluginScanRev_) {
+    pluginScanRev_ = rev;
+    pluginFailed_.clear();
+    if (scan)
+      for (PluginScanFile& f : scan->state().failed)
+        if (!skippedScanFile(f)) pluginFailed_.push_back(std::move(f));
+  }
 }
 
 std::string BrowserPanel::pluginItemPath(const library::PluginItem& it, int32_t ref) const {
@@ -601,20 +641,14 @@ std::string BrowserPanel::pluginItemPath(const library::PluginItem& it, int32_t 
   return catalogItemPath(doc::pluginDevicePatch(pr.format, pr.uid));
 }
 
-std::vector<std::string> BrowserPanel::pluginBadges(const BrowserRow& r) const {
-  std::vector<std::string> out;
+std::array<BrowserPluginTag, BrowserPanel::kPluginTagColumns> BrowserPanel::pluginTags(const BrowserRow& r) const {
+  std::array<BrowserPluginTag, kPluginTagColumns> out{BrowserPluginTag{"VST3"}, BrowserPluginTag{"CLAP"}};
   if (!r.plugin || r.id >= pluginRows_.size() || pluginRows_[r.id].item < 0) return out;
   const library::PluginItem& it = plugins_.items[static_cast<size_t>(pluginRows_[r.id].item)];
-  if (it.vst3 >= 0) out.emplace_back("VST3");  // VP.13b (L22a): one order on every row; the default is highlighted
-  if (it.clap >= 0) out.emplace_back("CLAP");
+  out[0].ref = it.vst3;
+  out[1].ref = it.clap;
+  for (BrowserPluginTag& t : out) t.isDefault = t.ref >= 0 && t.ref == it.preferred;
   return out;
-}
-
-int32_t BrowserPanel::pluginDefaultBadge(const BrowserRow& r) const {
-  if (!r.plugin || r.id >= pluginRows_.size() || pluginRows_[r.id].item < 0) return -1;
-  const library::PluginItem& it = plugins_.items[static_cast<size_t>(pluginRows_[r.id].item)];
-  if (it.preferred < 0) return -1;
-  return it.preferred == it.vst3 ? 0 : (it.vst3 >= 0 ? 1 : 0);
 }
 
 // Instruments / Effects → vendors → plugins (→ their presets in the index); with a search text, the matching plugins.
@@ -631,7 +665,7 @@ void BrowserPanel::buildPluginTree() {
   if (!query_.empty()) {
     for (const uint32_t i : library::searchPlugins(plugins_, query_)) {
       const library::PluginItem& it = plugins_.items[i];
-      (void)addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), false}, 0);
+      (void)addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), false, false, {}}, 0);
     }
   } else {
     // The presets of the plugins (the index's Plugins presets, by the patch they are for).
@@ -659,7 +693,7 @@ void BrowserPanel::buildPluginTree() {
       bool any = false;
       for (const library::PluginItem& it : plugins_.items) any = any || it.instrument == inst;
       if (!any) continue;
-      const BrowserRow section = addRow({BrowserPluginRow::Kind::Section, inst ? "Instruments" : "Effects", -1, sectionKey, true}, 0);
+      const BrowserRow section = addRow({BrowserPluginRow::Kind::Section, inst ? "Instruments" : "Effects", -1, sectionKey, true, true, {}}, 0);
       const bool sectionOpen = rowOpen(section);
       std::string vendor;
       bool vendorOpen = false, first = true;
@@ -672,14 +706,26 @@ void BrowserPanel::buildPluginTree() {
         if (first || folded != vendor) {
           first = false;
           vendor = folded;
-          vendorOpen = rowOpen(addRow({BrowserPluginRow::Kind::Vendor, std::move(v), -1, sectionKey + "/" + folded, true}, 1));
+          vendorOpen = rowOpen(addRow({BrowserPluginRow::Kind::Vendor, std::move(v), -1, sectionKey + "/" + folded, true, true, {}}, 1));
         }
         if (!vendorOpen) continue;
         const std::vector<uint32_t> own = presetsOf(it);
-        const BrowserRow pr = addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), !own.empty()}, 2);
+        const BrowserRow pr = addRow({BrowserPluginRow::Kind::Plugin, it.name, static_cast<int32_t>(i), pluginItemPath(it), !own.empty(), false, {}}, 2);
         if (rowOpen(pr))
           for (const uint32_t e : own) rows_.push_back({e, 3, false, false, false});
       }
+    }
+    // PB.2: the files the scan could not load, closed at the bottom (the reason on hover).
+    if (!pluginFailed_.empty()) {
+      const BrowserRow section = addRow({BrowserPluginRow::Kind::Section, "Couldn't load (" + std::to_string(pluginFailed_.size()) + ")",
+                                         -1, std::string(kFailedSection), true, false, {}}, 0);
+      if (rowOpen(section))
+        for (const PluginScanFile& f : pluginFailed_) {
+          const size_t slash = f.path.find_last_of("\\/");
+          std::string why = f.timedOut ? "timed out" : f.reason.empty() ? std::string("failed to load") : f.reason;
+          (void)addRow({BrowserPluginRow::Kind::Failed, slash == std::string::npos ? f.path : f.path.substr(slash + 1), -1,
+                        "failed:" + f.path, false, false, "Couldn't load: " + why + "\n" + f.path}, 1);
+        }
     }
   }
   ++stats_.rebuilds;
@@ -757,7 +803,7 @@ bool BrowserPanel::rowOpen(const BrowserRow& r) const noexcept {
     if (r.id >= pluginRows_.size() || !pluginRows_[r.id].foldable) return false;
     const BrowserPluginRow& pr = pluginRows_[r.id];
     const bool flipped = std::find(pluginFolds_.begin(), pluginFolds_.end(), pr.key) != pluginFolds_.end();
-    return (pr.kind != BrowserPluginRow::Kind::Plugin) != flipped;
+    return pr.startsOpen != flipped;
   }
   if (r.device)
     return r.id < deviceRows_.size() &&
@@ -1058,6 +1104,10 @@ bool BrowserPanel::loadSelection() {
   const BrowserRow r = rows_[static_cast<size_t>(selected_)];
   if (r.plugin) {  // VP.7: a section / vendor folds; a plugin is added
     if (r.id >= pluginRows_.size()) return false;
+    if (pluginRows_[r.id].kind == BrowserPluginRow::Kind::Failed) {  // PB.2: nothing to add: why it is not there
+      ctx_.setStatus(pluginRows_[r.id].detail.substr(0, pluginRows_[r.id].detail.find('\n')));
+      return false;
+    }
     if (pluginRows_[r.id].kind != BrowserPluginRow::Kind::Plugin) {
       setRowOpen(r, !rowOpen(r));
       return true;
@@ -1350,6 +1400,10 @@ void BrowserPanel::openContextMenu(int32_t row, Vec2 at) {
 
 Widget& BrowserPanel::listWidget() const noexcept { return *list_; }
 IRect BrowserPanel::rowRect(int32_t row) const noexcept { return list_->rowRect(row); }
+IRect BrowserPanel::pluginTagRect(int32_t row, size_t column) const noexcept {
+  return browser::List::tagRect(list_->rowRect(row), list_->tree() ? list_->tree()->scale() : 1.0f, column);
+}
+std::string BrowserPanel::rowTooltip(int32_t row) const { return std::string(list_->rowTooltip(row)); }
 
 // --- install ---------------------------------------------------------------------------------------------------------------
 

@@ -13,6 +13,9 @@
 //   modules       the built-in modules (doc::moduleInfos: group presets), the two racks
 //   MIDI effects  AR.1: every registered note device type (doc::noteDeviceTypes: the Arpeggiator), the project only
 //   user library  the User Library's saved presets and racks (the browser's index: Library::index())
+//   plugins       PB.2: the scanned VST3 / CLAP plugins (ViewContext::pluginCatalog, one entry per plugin as the browser
+//                 lists them: library::buildPluginList, its default format), the project only: two categories (Plugin
+//                 instruments, Plugin effects) under one Plugins tab, each entry's vendor as its row's secondary text
 //
 // Each entry carries the facts the menu needs and nothing it does not: its signal ports (inputs apart from params,
 // outputs), its params with their defaults, whether it has a MAIN input (its first signal input: what a chain or a
@@ -50,13 +53,17 @@ class ViewContext;
 
 namespace pq::views::circuit {
 
-// The categories of the catalog (a tab each) in menu order.
-enum class NodeCategory : uint8_t { Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, UserLibrary, Count };
-// The menu's tabs: All, every category, Recent.
-enum class NodeTab : uint8_t { All, Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, UserLibrary, Recent, Count };
+// The categories of the catalog in menu order (a tab each, but PB.2's two plugin categories share the Plugins tab).
+enum class NodeCategory : uint8_t {
+  Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Count
+};
+// The menu's tabs: All, every category (the plugins: one), Recent.
+enum class NodeTab : uint8_t {
+  All, Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, Plugins, UserLibrary, Recent, Count
+};
 std::string_view tabName(NodeTab t) noexcept;
 std::string_view categoryName(NodeCategory c) noexcept;
-inline NodeTab tabOf(NodeCategory c) noexcept { return static_cast<NodeTab>(static_cast<uint8_t>(c) + 1); }
+NodeTab tabOf(NodeCategory c) noexcept;
 
 // What an entry places.
 enum class NodeItem : uint8_t {
@@ -66,6 +73,8 @@ enum class NodeItem : uint8_t {
   Rack,        // id: doc::kAudioEffectRack / doc::kInstrumentRack
   LibraryFile, // id: a .pqpreset path of the User Library
   Module,      // GU.4, id: a built-in module's key ("vca", doc::moduleInfos): its group preset, pasted (project only)
+  Plugin,      // PB.2, id: the browser's item path of the plugin in its default format (catalogItemPath of
+               // "plugin:<format>:<uid>"): placed as a browser drop places it (loadDeviceItem; project only)
   Spec,        // id: a typed patch-language node spec (not in the catalog: the menu's typed row)
 };
 
@@ -77,6 +86,7 @@ struct NodeEntry {
   std::string id;           // see NodeItem
   std::string aliases;      // more words the search matches ("+ plus add")
   std::string description;  // one or two sentences
+  std::string detail;       // PB.2: a row's secondary text (a plugin's vendor), "" none
   std::string chip;         // the kind chip of the preview ("ATOM", "META MODULE", "INSTRUMENT" …)
   std::vector<std::string> inputs, outputs;  // signal ports (params apart)
   struct Param {
@@ -103,8 +113,9 @@ struct NodeCatalog {
 };
 
 // The catalog for `scope`: atoms, meta modules (and, at the project level, the stock devices and racks of `lib`, and
-// with a context the User Library's devices and presets: its browser index). Built once per (device library, index
-// snapshot) and shared: opening the menu again costs nothing. `lib` may be null (no devices).
+// with a context the User Library's devices and presets: its browser index; PB.2: its plugin scan). Built once per
+// (device library, index snapshot, plugin catalog generation) and shared: opening the menu again costs nothing. `lib`
+// may be null (no devices).
 std::shared_ptr<const NodeCatalog> nodeCatalog(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib);
 std::shared_ptr<const NodeCatalog> nodeCatalog(NodeCatalog::Scope scope, ViewContext& ctx);
 

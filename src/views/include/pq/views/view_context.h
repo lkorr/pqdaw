@@ -365,15 +365,21 @@ public:
   using PluginCatalog = std::function<std::vector<doc::PluginRef>()>;
   void setPluginCatalog(PluginCatalog c) {
     pluginCatalog_ = std::move(c);
-    ++pluginCatalogGen_;  // VP.7
+    pluginCatalogGen_ = nextPluginCatalogGeneration();  // VP.7
   }
   std::vector<doc::PluginRef> pluginCatalog() const { return pluginCatalog_ ? pluginCatalog_() : std::vector<doc::PluginRef>{}; }
   // VP.7: the catalog changed (a scan finished): the browser's Plugins category rebuilds (kLibrary). UI thread.
   void pluginCatalogChanged() {
-    ++pluginCatalogGen_;
+    pluginCatalogGen_ = nextPluginCatalogGeneration();
     notify(view_change::kLibrary);
   }
+  // PB.2: unique across contexts (0: never set, no plugins), so a cache keyed by it (the node menu's catalog) never
+  // takes one context's plugins for another's.
   uint64_t pluginCatalogGeneration() const noexcept { return pluginCatalogGen_; }
+  static uint64_t nextPluginCatalogGeneration() noexcept {
+    static uint64_t g = 0;  // UI thread only
+    return ++g;
+  }
   // VP.7: one live instance's state now (a device preset's save; empty: none, or it saves nothing), and a state a new
   // device's instance is created with (a device preset's load: called before the edit that adds the device).
   using PluginStateOf = std::function<std::vector<uint8_t>(doc::DeviceId)>;

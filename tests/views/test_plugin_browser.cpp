@@ -139,12 +139,17 @@ TEST_CASE("VP.7 browser: the Plugins category lists the plugins by kind and vend
   const int32_t synth = u.rowOf("pq_test_synth"), fx = u.rowOf("pq_test_fx"), echo = u.rowOf("Tape Echo");
   REQUIRE(synth >= 0);
   REQUIRE(fx >= 0);
-  // Both formats on one row, VST3 then CLAP, the default highlighted (VP.13b): the synth's CLAP takes a tuning expression; the effect: VST3.
-  CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"VST3", "CLAP"});  // VP.13b: one order
-  CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(fx)]) == std::vector<std::string>{"VST3", "CLAP"});
-  CHECK(u.b->pluginDefaultBadge(u.b->rows()[static_cast<size_t>(synth)]) == 1);  // VP.13b: the default highlighted (CLAP)
-  CHECK(u.b->pluginDefaultBadge(u.b->rows()[static_cast<size_t>(fx)]) == 0);     // (VST3)
-  CHECK(u.b->pluginBadges(u.b->rows()[static_cast<size_t>(echo)]) == std::vector<std::string>{"VST3"});
+  // Both formats on one row as tag columns, VST3 then CLAP; PB.2: the default is CLAP whenever there is one, else VST3.
+  auto tags = [&](int32_t row) {
+    std::string out;
+    for (const BrowserPluginTag& t : u.b->pluginTags(u.b->rows()[static_cast<size_t>(row)]))
+      out += t.ref < 0 ? std::string("-") : std::string(t.label) + (t.isDefault ? "*" : "");
+    return out;
+  };
+  CHECK(tags(synth) == "VST3CLAP*");
+  CHECK(tags(fx) == "VST3CLAP*");
+  CHECK(tags(echo) == "VST3*-");  // (VST3 only: the CLAP column empty)
+  CHECK(tags(0) == "--");         // (a section: no tags)
   // VP.13b (L22a): the sample filter chips are hidden in the Plugins category.
   bool chipsShown = true;
   std::function<void(ui::Widget&)> walk = [&](ui::Widget& w) {
@@ -183,7 +188,7 @@ TEST_CASE("VP.7 browser: a double-click adds the default format to the selected 
   CHECK(u.history() == h0 + 1);  // one undo step
   const doc::Device* fx = u.pluginNamed("pq_test_fx");
   REQUIRE(fx != nullptr);
-  CHECK(fx->plugin->format == "vst3");
+  CHECK(fx->plugin->format == "clap");  // PB.2: CLAP whenever there is one
   CHECK(fx->kind == doc::DeviceKind::AudioEffect);
   // The instrument: its CLAP (the default), as the instrument of the MIDI track.
   u.d.doubleClick(u.rowPoint(u.rowOf("pq_test_synth")));
@@ -194,10 +199,82 @@ TEST_CASE("VP.7 browser: a double-click adds the default format to the selected 
   // Right-click → "Add as VST3": the effect in its other format.
   u.d.click(u.rowPoint(u.rowOf("pq_test_fx")), mod::kNone, PointerButton::Right);
   u.d.step();
-  views::test::clickMenuItem(u.d, u.shell->overlay(), "Add as CLAP");
-  size_t claps = 0;
-  for (const doc::Device* dv : u.plugins()) claps += dv->plugin->name == "pq_test_fx" && dv->plugin->format == "clap" ? 1u : 0u;
-  CHECK(claps == 1);
+  views::test::clickMenuItem(u.d, u.shell->overlay(), "Add as VST3");
+  size_t vst3s = 0;
+  for (const doc::Device* dv : u.plugins()) vst3s += dv->plugin->name == "pq_test_fx" && dv->plugin->format == "vst3" ? 1u : 0u;
+  CHECK(vst3s == 1);
+}
+
+// PB.2: the format tags are plain text columns at the row's end; a click on one adds the plugin in that format (one undo
+// step), a click elsewhere on the row only selects it.
+TEST_CASE("PB.2 browser: a click on a plugin's format tag adds that format; elsewhere on the row it selects") {
+  Ui u;
+  const int32_t fx = u.rowOf("pq_test_fx"), echo = u.rowOf("Tape Echo");
+  REQUIRE(fx >= 0);
+  u.d.tree().layoutNow();
+  const size_t h0 = u.history();
+  u.d.click(mid(u.b->pluginTagRect(fx, 0)));  // VST3 (not the default)
+  REQUIRE(u.plugins().size() == 1);
+  CHECK(u.plugins()[0]->plugin->format == "vst3");
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.b->selected() == fx);
+  u.d.click(mid(u.b->pluginTagRect(fx, 1)));  // CLAP
+  REQUIRE(u.plugins().size() == 2);
+  CHECK(u.plugins()[1]->plugin->format == "clap");
+  CHECK(u.history() == h0 + 2);
+  // Tape Echo has no CLAP: its CLAP column is empty, a click there only selects the row.
+  u.d.click(mid(u.b->pluginTagRect(echo, 1)));
+  CHECK(u.plugins().size() == 2);
+  CHECK(u.b->selected() == echo);
+  CHECK(u.history() == h0 + 2);
+  // The tags sit right of the name (inside the row, clear of its text start).
+  CHECK(u.b->pluginTagRect(fx, 0).x > u.b->rowRect(fx).x + u.b->rowRect(fx).w / 2);
+}
+
+// PB.2: the files the scan could not load are listed at the bottom in a closed "Couldn't load (n)" section; a file that
+// is no Windows x64 build (a Linux folder, a 32-bit build) is not listed; a failed row shows its reason on hover.
+TEST_CASE("PB.2 browser: Couldn't load (n) — closed at the bottom, opens on a click, its reason on hover; skipped builds unlisted") {
+  Ui u;
+  FakePluginScanPort scan;
+  scan.current.failed = {{"D:/Plugins/Broken Synth.vst3", false, "crashed while scanning (0xC0000005)"},
+                         {"E:/Downloads/st4b/linux-x64/st4b.clap", false, "failed to load"},
+                         {"E:/Downloads/st4b/macos/st4b.vst3", false, "failed to load"},
+                         {"D:/Plugins/Old Delay.vst3", false, "VST3: cannot load: %1 is not a valid Win32 application. (193)"},
+                         {"D:/Plugins/Hang.clap", true, ""}};
+  u.ctx.setPluginScanPort(&scan);
+  u.ctx.pluginCatalogChanged();  // (a scan finished)
+  u.d.step();
+  REQUIRE(u.b->failedCount() == 2);
+  std::vector<std::string> l = u.labels();
+  REQUIRE(l.size() == 9);
+  CHECK(l.back() == "Couldn't load (2)");  // closed: no file rows
+  const int32_t section = static_cast<int32_t>(l.size()) - 1;
+  u.d.tree().layoutNow();
+  const IRect sr = u.b->rowRect(section);
+  u.d.click({static_cast<float>(sr.x + 8), static_cast<float>(sr.y + sr.h / 2)});  // its triangle
+  l = u.labels();
+  REQUIRE(l.size() == 11);
+  CHECK(l[9] == "Broken Synth.vst3");
+  CHECK(l[10] == "Hang.clap");
+  CHECK(u.b->rowTooltip(10).find("timed out") != std::string::npos);
+  // Hovering a failed row: its reason after the overlay's delay (real pointer moves).
+  u.d.tree().layoutNow();
+  const IRect fr = u.b->rowRect(9);
+  u.d.move({static_cast<float>(fr.x + fr.w / 3), static_cast<float>(fr.y + fr.h / 2)});
+  u.d.move({static_cast<float>(fr.x + fr.w / 3 + 2), static_cast<float>(fr.y + fr.h / 2)});
+  u.d.advance(1.0);
+  u.d.step();
+  CHECK(u.shell->overlay().tooltipVisible());
+  CHECK(u.b->rowTooltip(9).find("crashed while scanning") != std::string::npos);
+  // A double-click adds nothing (the reason goes to the status line).
+  const size_t h0 = u.history();
+  u.d.doubleClick({static_cast<float>(fr.x + fr.w / 3), static_cast<float>(fr.y + fr.h / 2)});
+  CHECK(u.history() == h0);
+  CHECK(u.plugins().empty());
+  // Search lists the plugins only.
+  u.b->setQuery("broken");
+  CHECK(u.labels().empty());
+  u.ctx.setPluginScanPort(nullptr);
 }
 
 TEST_CASE("VP.7 browser: a plugin dragged onto the Device view's chain or onto the track's lane is added there") {

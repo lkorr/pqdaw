@@ -414,6 +414,12 @@ void glyph(ui::DrawList& dl, NodeTab t, Vec2 c, float sz, Rgba col, float lw) {
       }
       break;
     }
+    case NodeTab::Plugins: {  // PB.2: a plug — a body and two prongs
+      dl.addRoundedRectStroke({c.x - 0.6f * h, c.y - 0.25f * h, c.x + 0.6f * h, c.y + 0.75f * h}, 0.2f * h, col, lw);
+      segment(dl, {c.x - 0.3f * h, c.y - 0.25f * h}, {c.x - 0.3f * h, c.y - 0.85f * h}, col, lw);
+      segment(dl, {c.x + 0.3f * h, c.y - 0.25f * h}, {c.x + 0.3f * h, c.y - 0.85f * h}, col, lw);
+      break;
+    }
     case NodeTab::UserLibrary: {  // a bookmark
       const Vec2 p[5] = {{c.x - 0.55f * h, c.y - 0.85f * h}, {c.x + 0.55f * h, c.y - 0.85f * h}, {c.x + 0.55f * h, c.y + 0.85f * h},
                          {c.x, c.y + 0.4f * h}, {c.x - 0.55f * h, c.y + 0.85f * h}};
@@ -569,7 +575,15 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
       continue;
     }
     const NodeEntry& e = c.entries[row.entry];
-    (void)paint::text(ctx, f->body, rr, e.name, ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad + ctx.scale.px(48));
+    int32_t detailW = 0;  // PB.2: the secondary text (a plugin's vendor), quiet, right of the name, before the ports
+    if (!e.detail.empty() && ctx.res.text != nullptr) {
+      detailW = std::min(ctx.res.text->measure(f->small, e.detail), rr.w * 2 / 5);
+      const Rgba dc = hi ? ui::lerp(F.ink, F.signal, 0.35f) : row.compatible ? F.ink : ui::mulAlpha(F.ink, 0.5f);
+      paint::text(ctx, f->small, IRect{rr.right() - m.pad - ctx.scale.px(48) - detailW, rr.y, detailW, rr.h}, e.detail, dc,
+                  ui::TextAlign::Right, 0, 0);
+      detailW += ctx.scale.px(8);
+    }
+    (void)paint::text(ctx, f->body, rr, e.name, ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad + ctx.scale.px(48) + detailW);
     // The ports at a glance: in → out, jacks where it has them.
     const float y = static_cast<float>(rr.y) + static_cast<float>(rr.h) * 0.5f;
     const float xr = static_cast<float>(rr.right() - m.pad - ctx.scale.px(12));
@@ -585,7 +599,11 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
   }
   if (rows_.empty())
     paint::text(ctx, f->body, IRect{l.x, l.y + m.pad, l.w, m.rowH},
-                tab_ == NodeTab::MidiEffects ? "No MIDI effects yet" : tab_ == NodeTab::Recent ? "Nothing placed yet" : "No match", F.ink,
+                tab_ == NodeTab::MidiEffects ? "No MIDI effects yet"
+                : tab_ == NodeTab::Recent    ? "Nothing placed yet"
+                : tab_ == NodeTab::Plugins && buf_.text().empty() ? "No plugins scanned (Preferences \xE2\x86\x92 Plugins)"
+                                                                   : "No match",
+                F.ink,
                 ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
   ctx.dl.popClip();
   // A thin scroll thumb when the list is longer than its pane.
@@ -634,7 +652,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
     const Rgba tint = e->category == NodeCategory::Atoms         ? th.circuit.wireAudio
                       : e->category == NodeCategory::MetaModules ? F.signal
                       : e->category == NodeCategory::Visualisers ? th.circuit.wireMod
-                      : e->category == NodeCategory::Instruments ? th.circuit.wireNotes
+                      : e->category == NodeCategory::Instruments || e->category == NodeCategory::PluginInstruments ? th.circuit.wireNotes
                                                                  : F.value;
     const int32_t cw = ts.measure(f.small, e->chip) + ctx.scale.px(30);
     const IRect chip{in.x, y, cw, ctx.scale.px(18)};

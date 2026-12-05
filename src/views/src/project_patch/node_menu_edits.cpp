@@ -76,6 +76,8 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
         }
       return paste(*d);
     }
+    case circuit::NodeItem::Plugin:  // PB.2: spawnNode places it as a browser drop does; nothing else places one
+      return Error{ErrorCode::InvalidArgument, "a plugin goes on the track's chain: add it with Tab on empty space", {}};
     case circuit::NodeItem::Atom:
       // GU.2: an atom is an atom block ("atom:<name>": the atom itself, no generated text) when it can be one.
       if (doc::atomBlockPatch(c.id) != nullptr)
@@ -196,6 +198,18 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     return {};
   }
   const std::vector<Place> before = places();  // bug-spawn-resize
+  if (c.item == circuit::NodeItem::Plugin) {
+    // PB.2: a plugin is added exactly as a drop from the browser adds it (loadDeviceItem at the end of the track's chain:
+    // its default preset, an instrument at the notes; one undo step), then shown at the pointer.
+    auto r = loadDeviceItem(ctx_, c.id, DeviceSlot{track, doc::kAppend, {}});
+    if (!r) {
+      ctx_.setStatus("Could not add " + c.name + ": " + r.error().message);
+      return {};
+    }
+    ctx_.setStatus(c.name + (link.kind != SpawnLink::Kind::None || group.valid() ? " added to the track's chain (unwired)" : " added"));
+    finishSpawn(before, *r, at, {}, {});
+    return *r;
+  }
   Composer k(start, ctx_.store().ids());
   doc::ops::EditResult add = addChoice(ctx_, p, k.ids(), c, track, doc::ops::kOffPath, false);
   if (!add || add->devices.empty()) {

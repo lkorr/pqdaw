@@ -47,11 +47,31 @@ TEST_CASE("VP.7 plugin list: both formats merge into one item; instruments first
   CHECK(l.items[1].preferred == l.items[1].vst3);
   CHECK(l.items[2].name == "Zeta Verb");  // acme < beta
   REQUIRE(l.items[2].both());
-  CHECK(l.items[2].preferred == l.items[2].vst3);  // no tuning expression: VST3
+  CHECK(l.items[2].preferred == l.items[2].clap);  // PB.2: CLAP whenever there is one
   CHECK(l.items[3].name == "Synth");
   CHECK_FALSE(l.items[3].instrument);
   CHECK(l.itemOf("clap", "com.acme.zeta") == 2);
   CHECK(l.itemOf("vst3", "nope") == -1);
+}
+
+TEST_CASE("PB.2 plugin list: copies of a plugin (same uid, or same vendor + name) are one item; the first copy stays") {
+  doc::PluginRef second = ref("vst3", "A1", "Zeta Verb", "acme", false);
+  second.path = "D:/Plugins/Zeta Verb.vst3";  // the same VST3 in another folder
+  doc::PluginRef renamed = ref("vst3", "A1", "Zeta Verb 2", "acme", false);  // the same uid under another name
+  const PluginList l = buildPluginList({
+      ref("vst3", "A1", "Zeta Verb", "acme", false),
+      second,
+      ref("clap", "com.acme.zeta", "ZETA VERB", "ACME", false),
+      ref("clap", "com.acme.zeta2", "Zeta Verb", "Acme", false),  // a second CLAP copy by name: dropped
+      renamed,
+  });
+  REQUIRE(l.items.size() == 1);
+  CHECK(l.items[0].vst3 == 0);
+  CHECK(l.items[0].clap == 2);
+  CHECK(l.items[0].preferred == 2);
+  CHECK(samePlugin(l.refs[0], l.refs[1]));
+  CHECK(samePlugin(l.refs[0], l.refs[2]));
+  CHECK_FALSE(samePlugin(l.refs[0], ref("vst3", "Z9", "Zeta Verb", "acme", true)));  // an instrument of that name
 }
 
 TEST_CASE("VP.7 plugin list: search scores names, then vendors, best first") {

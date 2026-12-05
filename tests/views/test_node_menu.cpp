@@ -30,6 +30,7 @@
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/views/circuit/cables.h"
 #include "pq/views/circuit/circuit_editor.h"
 #include "pq/views/circuit/node_catalog.h"
@@ -46,6 +47,10 @@ using namespace pq::ui;
 using namespace pq::views;
 using namespace pq::views::circuit;
 using namespace pq::views::project_patch;
+
+namespace pq::views {
+std::vector<doc::PluginRef> demoPluginCatalog();  // pq/views/browser/demo_index.h (its pq::library would clash with library() here)
+}
 
 namespace {
 
@@ -1910,6 +1915,84 @@ TEST_CASE("render: project-node-menu matches the golden image") {
   ImageDiff d;
   CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
   MESSAGE(std::string(name) << ": " << pq::ui::test::describe(d));
+}
+
+TEST_CASE("render: project-node-menu-plugins (PB.2: the Plugins tab, vendors as secondary text) matches the golden image") {
+  const char* name = "project-node-menu-plugins";
+  uint32_t w = 0, h = 0;
+  viewSceneDefaultSize(name, w, h);
+  GpuOptions o;
+  o.validation = true;
+  auto img = renderViewScene(name, {}, w, h, {}, o, &library());
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png";
+  auto ref = readPng(path);
+  if (!ref) (void)writePng(std::string(name) + ".actual.png", *img);
+  REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
+  MESSAGE(std::string(name) << ": " << pq::ui::test::describe(d));
+}
+
+// PB.2: the scanned plugins in the node menu: a Plugins tab (Plugin instruments / Plugin effects, the vendor as each
+// row's secondary text), filtered by typing (name or vendor); a pick adds the plugin exactly as a browser drop does
+// (loadDeviceItem at the end of the track's chain: the same op, one undo step).
+TEST_CASE("node menu (PB.2): Tab, the Plugins tab, type, pick — the plugin is added as a browser drop adds it, one undo step") {
+  Ui u;
+  u.ctx.setPluginCatalog([] { return demoPluginCatalog(); });
+  const graph::Point2 at = u.emptyWorld();
+  u.d.move(u.dev(at));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  NodeMenu* m = u.menu();
+  REQUIRE(m != nullptr);
+  m->finishOpening();
+  u.d.tree().layoutNow();
+  u.d.click({static_cast<float>(m->tabRect(NodeTab::Plugins).x + 20), static_cast<float>(m->tabRect(NodeTab::Plugins).y + m->tabRect(NodeTab::Plugins).h / 2)});
+  REQUIRE(u.menu() == m);
+  CHECK(m->tab() == NodeTab::Plugins);
+  // Instruments, then effects; one entry per plugin (its default format), the vendor as its detail.
+  std::vector<std::string> shown;
+  for (const NodeMenu::Row& r : m->rows())
+    shown.push_back(r.kind == NodeMenu::Row::Kind::Header ? "#" + std::string(categoryName(r.category)) : m->catalog().entries[r.entry].name);
+  CHECK(shown == std::vector<std::string>{"#Plugin instruments", "pq_test_synth", "#Plugin effects", "Tape Echo", "pq_test_fx"});
+  REQUIRE(m->highlightedEntry() != nullptr);
+  CHECK(m->highlightedEntry()->detail == "pqdaw tests");
+  CHECK(m->highlightedEntry()->item == NodeItem::Plugin);
+  // Typed: by name, and by vendor (focus stayed in the menu after the tab click).
+  u.d.type("echo works");
+  CHECK(m->query() == "echo works");
+  shown.clear();
+  for (const NodeMenu::Row& r : m->rows())
+    if (r.kind == NodeMenu::Row::Kind::Entry) shown.push_back(m->catalog().entries[r.entry].name);
+  CHECK(shown == std::vector<std::string>{"Tape Echo"});
+  for (int i = 0; i < 10; ++i) u.d.press("Backspace");
+  u.d.type("tape");
+  REQUIRE(m->highlightedEntry() != nullptr);
+  CHECK(m->highlightedEntry()->name == "Tape Echo");
+  CHECK(m->highlightedEntry()->detail == "Echo Works");
+  // Pick it with a click on its row.
+  const doc::Snapshot start = u.ctx.doc();
+  const size_t h0 = u.history();
+  const ui::IRect row = m->rowRect(m->highlighted());
+  REQUIRE(row.h > 0);
+  u.d.click({static_cast<float>(row.x + row.w / 3), static_cast<float>(row.y + row.h / 2)});
+  u.d.step();
+  u.view().sync();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.history() == h0 + 1);  // one undo step
+  const doc::DeviceId made = u.newest();
+  const doc::Device* dv = u.device(made);
+  REQUIRE(dv != nullptr);
+  REQUIRE(doc::isPluginDevice(*dv));
+  CHECK(dv->plugin->name == "Tape Echo");
+  CHECK(dv->plugin->format == "vst3");
+  CHECK(doc::findDevice(*u.ctx.doc(), made).track->id == u.keys);
+  // As the browser's drop adds it (loadDeviceItem, kAppend): the last block of the track's chain; undo takes it away.
+  CHECK(u.path(u.keys).back() == made);
+  CHECK(dv->kind == doc::DeviceKind::AudioEffect);
+  REQUIRE(u.ctx.undo());
+  CHECK(u.ctx.doc() == start);
 }
 
 TEST_CASE("render: project-cable-drag matches the golden image") {

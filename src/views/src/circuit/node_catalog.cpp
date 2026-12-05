@@ -17,7 +17,9 @@
 #include "pq/graph/edit.h"
 #include "pq/graph/parse.h"
 #include "pq/graph/patch_file.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/library/index.h"
+#include "pq/library/plugins.h"
 #include "pq/library/search.h"
 #include "pq/meta/registry.h"
 #include "pq/views/browser/library.h"
@@ -338,7 +340,45 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
   for (NodeEntry& e : files) c.entries.push_back(std::move(e));
 }
 
-std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index) {
+// PB.2: the scanned plugins, one entry per plugin (library::buildPluginList: the browser's rows, its default format),
+// instruments then effects, by vendor then name; the vendor is the row's secondary text and searchable.
+void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
+  const library::PluginList list = library::buildPluginList(std::move(refs));
+  for (const bool inst : {true, false})
+    for (const library::PluginItem& it : list.items) {
+      if (it.instrument != inst || it.preferred < 0) continue;
+      const doc::PluginRef& r = list.preferredRef(it);
+      NodeEntry e;
+      e.item = NodeItem::Plugin;
+      e.category = inst ? NodeCategory::PluginInstruments : NodeCategory::PluginEffects;
+      const std::string patch = doc::pluginDevicePatch(r.format, r.uid);
+      e.id = catalogItemPath(patch);
+      e.key = patch;
+      e.name = it.name;
+      e.detail = it.vendor.empty() ? std::string(library::kUnknownVendor) : it.vendor;
+      const char* fmt = r.format == "clap" ? "CLAP" : "VST3";
+      e.chip = inst ? "PLUGIN INSTRUMENT" : "PLUGIN EFFECT";
+      e.aliases = it.vendor + " plugin " + (it.vst3 >= 0 ? "vst3 vst " : "") + (it.clap >= 0 ? "clap" : "");
+      e.description = std::string("A ") + fmt + (inst ? " instrument" : " effect") + " by " + e.detail +
+                      (it.both() ? " (also scanned as " + std::string(it.clap == it.preferred ? "VST3" : "CLAP") + ")" : std::string()) +
+                      ". Added at the end of the track's chain, as a drop from the browser adds it.";
+      e.instrument = inst;
+      // The device's ports (doc::pluginCalleePatch): an effect's stereo input x (and sc with a sidechain), its output y.
+      if (!inst) e.inputs.emplace_back("x");
+      if (!inst && r.sidechainIn > 0) e.inputs.emplace_back("sc");
+      e.outputs.emplace_back("y");
+      e.hasIn = !inst;
+      e.hasOut = true;
+      e.takesNotes = inst || r.noteIn > 0;
+      for (const doc::PluginParamRef& pp : r.params)
+        if ((pp.flags & 2u) == 0) e.params.push_back({pp.name, number(pp.defaultValue)});  // (not Hidden)
+      finish(e);
+      c.entries.push_back(std::move(e));
+    }
+}
+
+std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index,
+                                         std::vector<doc::PluginRef> plugins) {
   (void)lib;  // GU.11: nothing of the library is listed (the blocks are the atoms, the modules and the engines)
   auto c = std::make_shared<NodeCatalog>();
   c->scope = scope;
@@ -356,6 +396,7 @@ std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::De
     addNoteDevices(*c);  // AR.1: the MIDI effects
   }
   for (NodeEntry& e : visualisers) c->entries.push_back(std::move(e));
+  if (scope == NodeCatalog::Scope::Project) addPlugins(*c, std::move(plugins));
   if (scope == NodeCatalog::Scope::Project && index != nullptr) addLibrary(*c, *index);
   return c;
 }
@@ -374,6 +415,7 @@ std::string_view tabName(NodeTab t) noexcept {
     case NodeTab::AudioEffects: return "Audio effects";
     case NodeTab::MidiEffects: return "MIDI effects";
     case NodeTab::Visualisers: return "Visualisers";
+    case NodeTab::Plugins: return "Plugins";
     case NodeTab::UserLibrary: return "User library";
     case NodeTab::Recent: return "Recent";
     case NodeTab::Count: break;
@@ -381,7 +423,27 @@ std::string_view tabName(NodeTab t) noexcept {
   return {};
 }
 
-std::string_view categoryName(NodeCategory c) noexcept { return tabName(tabOf(c)); }
+std::string_view categoryName(NodeCategory c) noexcept {
+  if (c == NodeCategory::PluginInstruments) return "Plugin instruments";
+  if (c == NodeCategory::PluginEffects) return "Plugin effects";
+  return tabName(tabOf(c));
+}
+
+NodeTab tabOf(NodeCategory c) noexcept {
+  switch (c) {
+    case NodeCategory::Atoms: return NodeTab::Atoms;
+    case NodeCategory::MetaModules: return NodeTab::MetaModules;
+    case NodeCategory::Instruments: return NodeTab::Instruments;
+    case NodeCategory::AudioEffects: return NodeTab::AudioEffects;
+    case NodeCategory::MidiEffects: return NodeTab::MidiEffects;
+    case NodeCategory::Visualisers: return NodeTab::Visualisers;
+    case NodeCategory::PluginInstruments:
+    case NodeCategory::PluginEffects: return NodeTab::Plugins;
+    case NodeCategory::UserLibrary: return NodeTab::UserLibrary;
+    case NodeCategory::Count: break;
+  }
+  return NodeTab::All;
+}
 
 const NodeEntry* NodeCatalog::find(std::string_view key) const noexcept {
   for (const NodeEntry& e : entries)
@@ -391,35 +453,42 @@ const NodeEntry* NodeCatalog::find(std::string_view key) const noexcept {
 
 namespace {
 std::shared_ptr<const NodeCatalog> cachedCatalog(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib,
-                                                const std::shared_ptr<const library::Index>& index) {
-  // One cached catalog per scope: rebuilt when the library or the index snapshot it was built from changes.
+                                                const std::shared_ptr<const library::Index>& index, const ViewContext* ctx) {
+  // One cached catalog per scope: rebuilt when the library, the index snapshot or (PB.2) the plugin catalog it was built
+  // from changes.
   struct Cached {
     const doc::DeviceLibrary* lib = nullptr;
     std::weak_ptr<const library::Index> index;
     const library::Index* indexRaw = nullptr;
+    uint64_t pluginsGen = 0;
     std::shared_ptr<const NodeCatalog> catalog;
   };
   static Cached cache[2];
   Cached& c = cache[scope == NodeCatalog::Scope::Project ? 0 : 1];
-  const bool sameIndex = scope == NodeCatalog::Scope::Circuit || (c.indexRaw == index.get() && (index == nullptr || !c.index.expired()));
-  if (c.catalog && c.lib == lib && sameIndex) return c.catalog;
-  c.catalog = build(scope, scope == NodeCatalog::Scope::Project ? lib : nullptr, index.get());
+  const bool project = scope == NodeCatalog::Scope::Project;
+  const uint64_t gen = project && ctx != nullptr ? ctx->pluginCatalogGeneration() : 0;
+  const bool sameIndex = !project || (c.indexRaw == index.get() && (index == nullptr || !c.index.expired()));
+  const bool samePlugins = !project || c.pluginsGen == gen;  // (unique across contexts: ViewContext)
+  if (c.catalog && c.lib == lib && sameIndex && samePlugins) return c.catalog;
+  c.catalog = build(scope, project ? lib : nullptr, index.get(),
+                    project && ctx != nullptr ? ctx->pluginCatalog() : std::vector<doc::PluginRef>{});
   c.lib = lib;
   c.index = index;
   c.indexRaw = index.get();
+  c.pluginsGen = gen;
   return c.catalog;
 }
 
 }  // namespace
 
 std::shared_ptr<const NodeCatalog> nodeCatalog(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib) {
-  return cachedCatalog(scope, lib, nullptr);
+  return cachedCatalog(scope, lib, nullptr, nullptr);
 }
 
 std::shared_ptr<const NodeCatalog> nodeCatalog(NodeCatalog::Scope scope, ViewContext& ctx) {
   std::shared_ptr<const library::Index> index;
   if (scope == NodeCatalog::Scope::Project) index = ctx.library().index();
-  return cachedCatalog(scope, ctx.deviceLibrary(), index);
+  return cachedCatalog(scope, ctx.deviceLibrary(), index, &ctx);
 }
 
 bool compatible(const NodeEntry& e, NodeFilter f) noexcept {

@@ -148,12 +148,17 @@ TEST_CASE("VP.7 app: the browser lists the test plugins (one row per plugin, bot
   REQUIRE(synth >= 0);
   REQUIRE(fx >= 0);
   CHECK(synth < fx);  // Instruments first
-  // The synth's CLAP takes a tuning expression (VP.5): its default; the effect: VST3.
-  CHECK(a.b->pluginBadges(a.b->rows()[static_cast<size_t>(synth)]) == std::vector<std::string>{"VST3", "CLAP"});  // VP.13b: one order
-  CHECK(a.b->pluginBadges(a.b->rows()[static_cast<size_t>(fx)]) == std::vector<std::string>{"VST3", "CLAP"});
-  CHECK(a.b->pluginDefaultBadge(a.b->rows()[static_cast<size_t>(synth)]) == 1);  // VP.13b: the default highlighted (CLAP)
-  CHECK(a.b->pluginDefaultBadge(a.b->rows()[static_cast<size_t>(fx)]) == 0);     // (VST3)
-  a.d.doubleClick(a.rowPoint(fx));
+  // Both formats on each row; PB.2: CLAP is the default whenever there is one.
+  for (const int32_t row : {synth, fx}) {
+    const auto tags = a.b->pluginTags(a.b->rows()[static_cast<size_t>(row)]);
+    CHECK(tags[0].ref >= 0);
+    CHECK_FALSE(tags[0].isDefault);
+    CHECK(tags[1].ref >= 0);
+    CHECK(tags[1].isDefault);
+  }
+  // A click on the effect's VST3 tag: that format.
+  a.d.tree().layoutNow();
+  a.d.click(mid(a.b->pluginTagRect(fx, 0)));
   a.link->flush();
   const doc::DeviceId id = a.pluginOn(a.keys, "pq_test_fx");
   REQUIRE(id.valid());

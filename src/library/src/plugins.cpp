@@ -29,10 +29,18 @@ int32_t PluginList::itemOf(std::string_view format, std::string_view uid) const 
   return -1;
 }
 
+bool samePlugin(const doc::PluginRef& a, const doc::PluginRef& b) {
+  if (a.format == b.format && !a.uid.empty() && a.uid == b.uid) return true;
+  return doc::pluginRefIsInstrument(a) == doc::pluginRefIsInstrument(b) && compareFolded(a.vendor, b.vendor) == 0 &&
+         compareFolded(a.name, b.name) == 0;
+}
+
 PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
   PluginList out;
   out.refs = std::move(refs);
-  // Merge by (kind, folded vendor, folded name): one pass over the refs sorted by that key.
+  // One pass over the refs sorted by (kind, folded vendor, folded name): a ref joins the item it is a copy of
+  // (samePlugin: the last item, or an earlier one by uid), else starts one; a second copy in a format the item already
+  // has is dropped from the list (the first one found stays).
   struct Key {
     bool instrument;
     std::string vendor, name;
@@ -47,22 +55,28 @@ PluginList buildPluginList(std::vector<doc::PluginRef> refs) {
   std::stable_sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
     return std::tie(b.instrument, a.vendor, a.name) < std::tie(a.instrument, b.vendor, b.name);  // instruments first
   });
+  auto copyOf = [&](const PluginItem& it, const doc::PluginRef& r) {
+    for (const int32_t x : {it.vst3, it.clap})
+      if (x >= 0 && samePlugin(out.refs[static_cast<size_t>(x)], r)) return true;
+    return false;
+  };
   for (const Key& k : keys) {
     const doc::PluginRef& r = out.refs[k.ref];
     const bool clap = r.format == "clap";
-    PluginItem* it = out.items.empty() ? nullptr : &out.items.back();
-    const bool same = it != nullptr && it->instrument == k.instrument && folded(it->vendor) == k.vendor &&
-                      folded(it->name) == k.name && (clap ? it->clap < 0 : it->vst3 < 0);
-    if (!same) {
+    PluginItem* it = nullptr;
+    if (!out.items.empty() && copyOf(out.items.back(), r)) it = &out.items.back();
+    for (size_t i = 0; it == nullptr && i < out.items.size(); ++i) {  // the same uid under another name (rare)
+      const int32_t x = clap ? out.items[i].clap : out.items[i].vst3;
+      if (x >= 0 && !r.uid.empty() && out.refs[static_cast<size_t>(x)].uid == r.uid) it = &out.items[i];
+    }
+    if (it == nullptr) {
       out.items.push_back({r.name, r.vendor, k.instrument, -1, -1, -1});
       it = &out.items.back();
     }
-    (clap ? it->clap : it->vst3) = static_cast<int32_t>(k.ref);
+    int32_t& slot = clap ? it->clap : it->vst3;
+    if (slot < 0) slot = static_cast<int32_t>(k.ref);
   }
-  for (PluginItem& it : out.items) {
-    if (it.both()) it.preferred = out.refs[static_cast<size_t>(it.clap)].noteTuningVerified ? it.clap : it.vst3;
-    else it.preferred = it.vst3 >= 0 ? it.vst3 : it.clap;
-  }
+  for (PluginItem& it : out.items) it.preferred = it.clap >= 0 ? it.clap : it.vst3;  // PB.2: CLAP when it has one
   return out;
 }
 
