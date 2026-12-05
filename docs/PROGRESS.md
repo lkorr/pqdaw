@@ -1918,3 +1918,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: root cause: a new plugin's editor mode started Off and an Off plugin drew as an empty block. Added plugins now open In Node (Always-in-Window ones open their window); any block not showing its editor gets a plugin face (name, vendor · format, Open editor / Show editor window, up to 8 param knobs); plugin hover text (name, vendor, format, version, click / double-click / right-click).
 - Verified: pq_tests_views 1170/1170 (new test_plugin_face.cpp); pq_tests_app PB.4* / VP.6* / PB.3* 8/8. Live: Wider, Squash, MCompressor, KClip3, ValhallaSupermassive, soothe2 show their editors in the node. Golden plugin-node-editor re-recorded (it had recorded the bug).
 - Perf / CPU-efficiency check: the face is idle-free (repaints from the document), sized at layout, auto-open checks only changed devices.
+
+## 2026-12-05 · MD.2 · task/MD.2-arcs-everywhere (merged 018e806c)
+- Did: one shared depth arc drawer + drag / Alt+click (depth_arcs.h) for panel knobs, sliders, XY pad, VCA dial, Phase Accumulator, Envelope face (breakpoints, sustain, rings, amount), Wavetable face (Fold, Warp, Sync, Phase, Position). Bug 2026-12-05_14-49-46: the lowering fed every nested group's In the note's Hz, so an Envelope wired from In output Hz × envelope (~220×); a nested group's In now reads what its own In reaches (Envelope keeps its default 1; Phase Accumulator still gets Hz).
+- Verified: pq_tests_views MD.* 8/8 (real events at zoom 0.75 / 1 / 3); pq_tests_playback MD.* 3/3 (bug render test fails before the fix); -Affected -Slow 95/96 (MT.1b timing flake, passed on re-run). Goldens + depth-band-slider, depth-arcs-vca, depth-band-envelope.
+- Perf / CPU-efficiency check: arcs only while a modulation focus exists; the lowering fix removes a multiply.
+- Notes: no ranges on discrete controls, Noise / Sampler / analyser faces, EQ handles, tempo slider; mixer controls take no Depth cables.
