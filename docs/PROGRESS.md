@@ -1901,3 +1901,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier 1163/1163; new test_lane_strip.cpp (real events at 50 / 100 / 200 % and mid-zoom, 8-lane EQ grab by body / header). Goldens: + lane-strip-50/100/200/info; re-recorded lane strip goldens and 7 panel / project goldens (status row only).
 - Perf / CPU-efficiency check: hit tests per press / move over lane nodes only; no per-frame work added.
 - Notes: the info line shows while the detail view is hidden (the info view beside it shows the text otherwise).
+
+## 2026-12-05 · PB.3 · task/PB.3-node-editor-input (merged 4ae3ddad)
+- Did: node editors take input: JUCE's WindowFromPoint check skipped our click-through alpha-0 host (host now alpha 1, topmost, HitScope drops click-through only while a forwarded event is handled; wheel at the message's recorded point); editors that grabbed keyboard focus hand it back to the main window unless clicked into (the leaving click counts: one-shot SDL click-through); mouse capture during a press rerouted to the main window. Effect plugin picked from Tab over a cable is spliced in (one undo step); instruments refused with a status note.
+- Verified: pq_tests_views, pq_tests_plugins, pq_tests_app default tiers pass; new JUCE-style hit-test synth mode at zoom 0.5 / 1 / 2.3 (fails 22 checks without HitScope). Live (worker's own pqdaw): Pigments click / wheel / typing ✓, Serum 2 click / wheel ✓, ST4b click / drag ✓, Lucid behind its trial dialog (not clicked).
+- Perf / CPU-efficiency check: ~50 µs per forwarded event (was ~20); no extra captures on hover.
+- Notes: knob drags in Pigments / Serum 2 need a real-mouse check by the user (JUCE moves the cursor itself).
