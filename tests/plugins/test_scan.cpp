@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <vector>
 
 #include "plugin_test_util.h"
 
@@ -189,4 +190,163 @@ TEST_CASE("scanner: the window-editor flag (VP.6) is kept in the cache and survi
   CHECK(windowEditorFlag(cfg.cacheFile, key));
   REQUIRE(setWindowEditor(cfg.cacheFile, key, false).ok());
   CHECK_FALSE(windowEditorFlag(cfg.cacheFile, key));
+}
+
+// ---- PB.1: only Windows x64 builds reach a child; nested and empty bundles; one plugin's copies ---------------------
+
+namespace {
+
+void writeBytes(const fs::path& p, const std::vector<uint8_t>& b) {
+  fs::create_directories(p.parent_path());
+  std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
+}
+
+// A Linux shared object's header (what st4b's linux-x64 .clap is).
+std::vector<uint8_t> elfHeader() {
+  std::vector<uint8_t> b(256, 0);
+  const uint8_t id[] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0};
+  std::copy(std::begin(id), std::end(id), b.begin());
+  b[0x12] = 0x3E;  // e_machine x86-64
+  return b;
+}
+
+// A PE header with the given machine (0x14C: a 32-bit build).
+std::vector<uint8_t> peHeader(uint16_t machine) {
+  std::vector<uint8_t> b(512, 0);
+  b[0] = 'M';
+  b[1] = 'Z';
+  b[0x3C] = 0x80;  // e_lfanew
+  b[0x80] = 'P';
+  b[0x81] = 'E';
+  b[0x84] = uint8_t(machine & 0xFF);
+  b[0x85] = uint8_t(machine >> 8);
+  return b;
+}
+
+}  // namespace
+
+TEST_CASE("scanner: Linux / macOS / 32-bit / ARM builds are skipped without a child, an empty bundle fails") {
+  pqt::TempDir dir("skip");
+  const fs::path plugs = dir.path / "plugins";
+  writeBytes(plugs / "linux-x64" / "st4b.clap", elfHeader());
+  writeBytes(plugs / "linux-x64" / "st4b.vst3" / "Contents" / "x86_64-linux" / "st4b.so", elfHeader());
+  writeBytes(plugs / "32 bit" / "Meter.vst3", peHeader(0x014C));
+  writeBytes(plugs / "Old.vst3" / "Contents" / "x86-win" / "Old.vst3", peHeader(0x014C));
+  writeBytes(plugs / "Arm.clap", peHeader(0xAA64));
+  writeBytes(plugs / "Mac.vst3" / "Contents" / "MacOS" / "Mac", {0xCF, 0xFA, 0xED, 0xFE, 7, 0, 0, 1});
+  fs::create_directories(plugs / "Broken.vst3" / "Contents" / "x86_64-win");  // Blackhole Immersive's install
+
+  ScanConfig cfg;
+  // A child that cannot start: if any file reached it, its reason would say "could not start the scanner".
+  cfg.childExe = (dir.path / "no-scanner.exe").string();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {plugs.string()};
+  const ScanResult r = scan(cfg);
+  CHECK(r.stats.files == 7);
+  CHECK(r.stats.childrenLaunched == 0);
+  CHECK(r.stats.skipped == 6);
+  CHECK(r.stats.failed == 1);
+  const auto expect = [&](const char* tail, ScanStatus st, const char* reason) {
+    const ScanEntry* e = entryEnding(r, tail);
+    REQUIRE_MESSAGE(e, tail);
+    CAPTURE(e->path);
+    CHECK(e->status == st);
+    CHECK(e->reason == reason);
+    CHECK(e->plugins.empty());
+  };
+  expect("st4b.clap", ScanStatus::Skipped, "not a Windows build (Linux)");
+  expect("st4b.vst3", ScanStatus::Skipped, "not a Windows build (Linux)");
+  expect("Meter.vst3", ScanStatus::Skipped, "32-bit build");
+  expect("Old.vst3", ScanStatus::Skipped, "32-bit build");
+  expect("Arm.clap", ScanStatus::Skipped, "ARM build");
+  expect("Mac.vst3", ScanStatus::Skipped, "not a Windows build (macOS)");
+  expect("Broken.vst3", ScanStatus::Failed, "empty bundle: nothing in Contents\\x86_64-win (a broken install)");
+
+  // Cached as skipped; a Rescan of failed files still starts no child for them.
+  const std::vector<ScanEntry> cached = loadCache(cfg.cacheFile);
+  REQUIRE(cached.size() == 7);
+  CHECK(std::count_if(cached.begin(), cached.end(),
+                      [](const ScanEntry& e) { return e.status == ScanStatus::Skipped; }) == 6);
+  cfg.rescanFailed = true;
+  const ScanResult again = scan(cfg);
+  CHECK(again.stats.childrenLaunched == 0);
+  CHECK(again.stats.skipped == 6);
+}
+
+TEST_CASE("scanner: a file cached as failed before the header check is skipped on the next scan") {
+  pqt::TempDir dir("oldcache");
+  const fs::path plugs = dir.path / "plugins";
+  writeBytes(plugs / "linux-arm64" / "st1b.clap", elfHeader());
+  ScanEntry old;
+  old.path = (plugs / "linux-arm64" / "st1b.clap").string();
+  old.status = ScanStatus::Failed;
+  old.reason = "CLAP: cannot load …";
+  ScanConfig cfg;
+  cfg.childExe = (dir.path / "no-scanner.exe").string();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {plugs.string()};
+  const ScanResult first = scan(cfg);  // records size / mtime
+  REQUIRE(first.entries.size() == 1);
+  old.size = first.entries[0].size;
+  old.mtime = first.entries[0].mtime;
+  REQUIRE(saveCache(cfg.cacheFile, {old}).ok());
+  const ScanResult r = scan(cfg);
+  REQUIRE(r.entries.size() == 1);
+  CHECK(r.entries[0].status == ScanStatus::Skipped);
+  CHECK(r.stats.childrenLaunched == 0);
+}
+
+TEST_CASE("scanner: a .vst3 folder holding a nested bundle is entered (dearVR MICRO's layout)") {
+  pqt::TempDir dir("nested");
+  const fs::path plugs = dir.path / "plugins";
+  const fs::path outer = plugs / "pq_test_synth.vst3";
+  fs::create_directories(outer);
+  fs::copy(fs::path(pqt::pluginsDir()) / "pq_test_synth.vst3", outer / "pq_test_synth.vst3", fs::copy_options::recursive);
+  const auto files = findPluginFiles({plugs.string()});
+  REQUIRE(files.size() == 1);
+  CHECK(fs::path(files[0]) == outer / "pq_test_synth.vst3");
+
+  ScanConfig cfg;
+  cfg.childExe = pqt::scanExe();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {plugs.string()};
+  const ScanResult r = scan(cfg);
+  REQUIRE(r.entries.size() == 1);
+  CAPTURE(r.entries[0].reason);
+  CHECK(r.entries[0].status == ScanStatus::Ok);
+  REQUIRE(r.entries[0].plugins.size() == 1);
+  CHECK(r.entries[0].plugins[0].path == files[0]);
+  CHECK(r.entries[0].size > 0);
+}
+
+TEST_CASE("scanner: the child names an empty bundle in plain words") {
+  pqt::TempDir dir("emptychild");
+  fs::create_directories(dir.path / "Empty.vst3" / "Contents");
+  const ScanEntry e = scanFileInChild(pqt::scanExe(), (dir.path / "Empty.vst3").string(), 10000);
+  CHECK(e.status == ScanStatus::Failed);
+  CHECK(e.reason == "empty bundle: no Contents\\x86_64-win\\Empty.vst3");
+}
+
+TEST_CASE("scanner: groupCopies joins one plugin's copies across folders and formats") {
+  const auto desc = [](PluginFormat f, const char* uid, const char* vendor, const char* name, const char* path) {
+    PluginDescriptor d;
+    d.format = f;
+    d.uid = uid;
+    d.vendor = vendor;
+    d.name = name;
+    d.path = path;
+    return d;
+  };
+  const std::vector<PluginDescriptor> ds = {
+      desc(PluginFormat::Vst3, "AA", "LHI", "st4b", "C:/VST3/st4b.vst3"),
+      desc(PluginFormat::Vst3, "BB", "Other", "Comp", "C:/VST3/comp.vst3"),
+      desc(PluginFormat::Clap, "com.lhi.st4b", "lhi", "ST4B", "C:/CLAP/st4b.clap"),          // same vendor + name
+      desc(PluginFormat::Vst3, "AA", "LHI", "st4b (renamed)", "E:/VSTs/win64/st4b.vst3"),    // same uid
+      desc(PluginFormat::Clap, "com.lhi.st1b", "LHI", "st1b", "C:/CLAP/st1b.clap"),
+      desc(PluginFormat::Vst3, "CC", "", "", "C:/VST3/noname.vst3"),
+      desc(PluginFormat::Vst3, "DD", "", "", "C:/VST3/noname2.vst3"),                        // empty names don't match
+  };
+  const std::vector<uint32_t> g = groupCopies(ds);
+  CHECK(g == std::vector<uint32_t>{0, 1, 0, 0, 4, 5, 6});
+  CHECK(groupCopies({}).empty());
 }

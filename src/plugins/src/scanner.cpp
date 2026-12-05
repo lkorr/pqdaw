@@ -66,6 +66,94 @@ fs::path binaryOf(const fs::path& p) {
   return p;
 }
 
+// PB.1: a .vst3 folder whose binary is not where a bundle's is but that holds a nested .vst3 bundle (dearVR MICRO:
+// X.vst3\X.vst3\Contents\x86_64-win\X.vst3): findPluginFiles enters it and lists the inner bundle.
+bool wrapsNestedBundle(const fs::path& dir) {
+  std::error_code ec;
+  if (fs::exists(binaryOf(dir), ec)) return false;
+  for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    std::error_code e2;
+    if (it->is_directory(e2) && lowerExt(it->path()) == ".vst3") return true;
+  }
+  return false;
+}
+
+// PB.1: what the binary is, from its header, before any child is started: a Windows x64 PE goes on to a child; other
+// builds are Skipped and a bundle without its binary Failed, with the reason in plain words. True when `e` is decided.
+bool checkBinary(const fs::path& p, ScanEntry& e) {
+  const auto decide = [&](ScanStatus s, std::string why) {
+    e.status = s;
+    e.reason = std::move(why);
+    return true;
+  };
+  std::error_code ec;
+  const fs::path bin = binaryOf(p);
+  if (fs::is_directory(p, ec) && !fs::is_regular_file(bin, ec)) {
+    // A bundle without Contents\x86_64-win\<name>.vst3: built for another platform, or broken.
+    const fs::path contents = p / L"Contents";
+    bool win64 = false, win32 = false, arm = false, lin = false, mac = false;
+    for (fs::directory_iterator it(contents, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+      std::string n = narrow(it->path().filename().wstring());
+      std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+      if (n == "x86_64-win") win64 = true;
+      else if (n == "x86-win") win32 = true;
+      else if (n.ends_with("-win")) arm = true;  // arm64-win, arm64ec-win, arm64x-win, arm-win
+      else if (n.ends_with("-linux")) lin = true;
+      else if (n == "macos") mac = true;
+    }
+    const std::string want = "Contents\\x86_64-win\\" + narrow(p.filename().wstring());
+    if (win64) {
+      std::error_code e2;
+      return decide(ScanStatus::Failed, fs::is_empty(contents / L"x86_64-win", e2)
+                                            ? "empty bundle: nothing in Contents\\x86_64-win (a broken install)"
+                                            : "missing DLL: the bundle has no " + want);
+    }
+    if (win32) return decide(ScanStatus::Skipped, "32-bit build");
+    if (arm) return decide(ScanStatus::Skipped, "ARM build");
+    if (lin) return decide(ScanStatus::Skipped, "not a Windows build (Linux)");
+    if (mac) return decide(ScanStatus::Skipped, "not a Windows build (macOS)");
+    return decide(ScanStatus::Failed, "empty bundle: no " + want + " (a broken install)");
+  }
+  std::ifstream in(bin, std::ios::binary);
+  unsigned char h[64] = {};
+  if (!in || !in.read(reinterpret_cast<char*>(h), sizeof h))
+    return decide(ScanStatus::Failed, in ? "not a plugin: the file is too short" : "cannot read the file");
+  const auto u32le = [](const unsigned char* b) { return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 |
+                                                         uint32_t(b[3]) << 24; };
+  if (h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F')
+    return decide(ScanStatus::Skipped, "not a Windows build (Linux)");
+  const uint32_t magic = u32le(h);
+  if (magic == 0xFEEDFACEu || magic == 0xFEEDFACFu || magic == 0xCEFAEDFEu || magic == 0xCFFAEDFEu ||
+      magic == 0xBEBAFECAu)
+    return decide(ScanStatus::Skipped, "not a Windows build (macOS)");
+  if (h[0] != 'M' || h[1] != 'Z') return decide(ScanStatus::Skipped, "not a Windows build");
+  unsigned char pe[6] = {};
+  in.seekg(std::streamoff(u32le(h + 0x3C)));
+  if (!in.read(reinterpret_cast<char*>(pe), sizeof pe) || pe[0] != 'P' || pe[1] != 'E' || pe[2] != 0 || pe[3] != 0)
+    return decide(ScanStatus::Skipped, "not a Windows build");
+  switch (uint16_t(pe[4] | pe[5] << 8)) {  // IMAGE_FILE_HEADER::Machine
+    case IMAGE_FILE_MACHINE_AMD64: return false;  // the one we load
+    case IMAGE_FILE_MACHINE_I386: return decide(ScanStatus::Skipped, "32-bit build");
+    case IMAGE_FILE_MACHINE_ARM64:
+    case IMAGE_FILE_MACHINE_ARMNT: return decide(ScanStatus::Skipped, "ARM build");
+    default: return decide(ScanStatus::Skipped, "not an x64 Windows build");
+  }
+}
+
+// PB.1: a plain reason for a LoadLibrary failure (the binary itself was found and is an x64 PE).
+std::string loadErrorReason(DWORD err) {
+  switch (err) {
+    case ERROR_MOD_NOT_FOUND: return "missing DLL: a library it needs is not installed";
+    case ERROR_PROC_NOT_FOUND: return "missing DLL function: a library it needs is the wrong version";
+    case ERROR_BAD_EXE_FORMAT: return "cannot load: not a 64-bit Windows DLL";
+    case ERROR_DLL_INIT_FAILED: return "cannot load: its DLL failed to initialise";
+    case ERROR_ACCESS_DENIED: return "cannot load: access denied";
+    default: return "cannot load: Windows error " + std::to_string(err);
+  }
+}
+
 bool statFile(const fs::path& p, uint64_t& size, uint64_t& mtime) {
   WIN32_FILE_ATTRIBUTE_DATA a{};
   if (!GetFileAttributesExW(binaryOf(p).c_str(), GetFileExInfoStandard, &a)) return false;
@@ -189,7 +277,13 @@ std::string readFile(const fs::path& p) {
 }
 
 const char* statusName(ScanStatus s) {
-  return s == ScanStatus::Ok ? "ok" : s == ScanStatus::Failed ? "failed" : "timeout";
+  switch (s) {
+    case ScanStatus::Ok: return "ok";
+    case ScanStatus::Failed: return "failed";
+    case ScanStatus::TimedOut: return "timeout";
+    case ScanStatus::Skipped: return "skipped";
+  }
+  return "failed";
 }
 
 }  // namespace
@@ -197,7 +291,23 @@ const char* statusName(ScanStatus s) {
 // ---- child ----------------------------------------------------------------------------------------------------------
 
 Result<std::vector<PluginDescriptor>> describeFile(const std::string& path) {
-  const std::string ext = lowerExt(fs::path(widen(path)));
+  const fs::path fsPath(widen(path));
+  const std::string ext = lowerExt(fsPath);
+  if (ext != ".vst3" && ext != ".clap") return Error{ErrorCode::Unsupported, "not a .vst3 or .clap file: " + path};
+  // PB.1: load the binary here first, so a failure says why in plain words (the SDK / CLAP loader then take their own
+  // reference to the same module; ours is dropped at the end).
+  const fs::path bin = binaryOf(fsPath);
+  std::error_code ec;
+  if (!fs::is_regular_file(bin, ec))
+    return Error{ErrorCode::NotFound,
+                 "empty bundle: no Contents\\x86_64-win\\" + narrow(fsPath.filename().wstring())};
+  if (Status ole = detail::enterPluginApartment(); !ole) return std::move(ole).error();  // before its DllMain runs
+  HMODULE pre = LoadLibraryW(bin.c_str());
+  if (!pre) return Error{ErrorCode::Io, loadErrorReason(GetLastError())};
+  struct Unload {
+    HMODULE m;
+    ~Unload() { FreeLibrary(m); }
+  } unload{pre};
   std::vector<PluginDescriptor> out;
   try {
     if (ext == ".vst3") {
@@ -216,7 +326,7 @@ Result<std::vector<PluginDescriptor>> describeFile(const std::string& path) {
         describeInstance(d);
         out.push_back(std::move(d));
       }
-    } else if (ext == ".clap") {
+    } else {
       auto classes = listClapClasses(path);
       if (!classes) return std::move(classes).error();
       for (const auto& c : *classes) {
@@ -231,13 +341,11 @@ Result<std::vector<PluginDescriptor>> describeFile(const std::string& path) {
         describeInstance(d);
         out.push_back(std::move(d));
       }
-    } else {
-      return Error{ErrorCode::Unsupported, "not a .vst3 or .clap file: " + path};
     }
   } catch (const std::exception& e) {
     return Error{ErrorCode::Device, e.what()};
   }
-  if (out.empty()) return Error{ErrorCode::NotFound, "no plugin classes in " + path};
+  if (out.empty()) return Error{ErrorCode::NotFound, "no plugins inside (the file loads but lists none)"};
   return out;
 }
 
@@ -293,6 +401,7 @@ std::vector<std::string> findPluginFiles(const std::vector<std::string>& folders
       std::error_code e2;
       const bool dir = it->is_directory(e2);
       if (ext == ".vst3") {
+        if (dir && wrapsNestedBundle(it->path())) continue;  // PB.1: the inner bundle is listed instead
         out.push_back(narrow(it->path().wstring()));
         if (dir) it.disable_recursion_pending();  // a bundle
       } else if (ext == ".clap" && !dir) {
@@ -362,7 +471,9 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
     TerminateProcess(pi.hProcess, 0xDEAD);
     WaitForSingleObject(pi.hProcess, 5000);
     e.status = ScanStatus::TimedOut;
-    e.reason = "timed out after " + std::to_string(timeoutMs) + " ms";
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "timed out while scanning (no answer in %.1f s)", timeoutMs / 1000.0);
+    e.reason = buf;
   } else {
     GetExitCodeProcess(pi.hProcess, &code);
   }
@@ -377,7 +488,7 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
   const json j = json::parse(text, nullptr, false);
   if ((code != 0 && code != 1) || j.is_discarded() || !j.is_object()) {
     char buf[64];
-    std::snprintf(buf, sizeof buf, "crashed (exit code 0x%08lX)", static_cast<unsigned long>(code));
+    std::snprintf(buf, sizeof buf, "crashed while scanning (exit code 0x%08lX)", static_cast<unsigned long>(code));
     e.reason = buf;
     return e;
   }
@@ -390,7 +501,7 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
     if (detail::fromJsonValue(v, d)) e.plugins.push_back(std::move(d));
   }
   if (e.plugins.empty()) {
-    e.reason = "no plugin classes";
+    e.reason = "no plugins inside (the file loads but lists none)";
     return e;
   }
   e.status = ScanStatus::Ok;
@@ -411,7 +522,10 @@ std::vector<ScanEntry> loadCache(const std::string& file) {
     e.size = v.value("size", uint64_t(0));
     e.mtime = v.value("mtime", uint64_t(0));
     const std::string st = v.value("status", "");
-    e.status = st == "ok" ? ScanStatus::Ok : st == "timeout" ? ScanStatus::TimedOut : ScanStatus::Failed;
+    e.status = st == "ok"        ? ScanStatus::Ok
+               : st == "timeout" ? ScanStatus::TimedOut
+               : st == "skipped" ? ScanStatus::Skipped
+                                 : ScanStatus::Failed;
     e.reason = v.value("reason", "");
     if (auto p = v.find("plugins"); p != v.end() && p->is_array())
       for (const json& d : *p) {
@@ -459,16 +573,25 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
   res.entries.resize(files.size());
   std::vector<size_t> todo;
   for (size_t i = 0; i < files.size(); ++i) {
+    const fs::path p(widen(files[i]));
     uint64_t size = 0, mtime = 0;
-    statFile(fs::path(widen(files[i])), size, mtime);
+    statFile(p, size, mtime);
     auto it = cached.find(files[i]);
     const bool retry = std::find(cfg.retry.begin(), cfg.retry.end(), files[i]) != cfg.retry.end();  // VP.7
-    if (it != cached.end() && !retry && it->second.size == size && it->second.mtime == mtime &&
-        (it->second.status == ScanStatus::Ok || !cfg.rescanFailed)) {
+    const bool same = it != cached.end() && !retry && it->second.size == size && it->second.mtime == mtime;
+    if (same && it->second.status == ScanStatus::Ok) {
       res.entries[i] = std::move(it->second);
-    } else {
-      todo.push_back(i);
+      continue;
     }
+    // PB.1: anything not cached as ok has its header read first (cheap): a build we don't load never reaches a child,
+    // and a file cached as failed before this check (a Linux build) is skipped now.
+    ScanEntry& e = res.entries[i];
+    e.path = files[i];
+    e.size = size;
+    e.mtime = mtime;
+    if (checkBinary(p, e)) continue;
+    if (same && !cfg.rescanFailed) e = std::move(it->second);
+    else todo.push_back(i);
   }
   res.stats.files = uint32_t(files.size());
   res.stats.childrenLaunched = uint32_t(todo.size());
@@ -501,8 +624,10 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
       for (PluginDescriptor& d : res.entries[i].plugins)
         for (const PluginDescriptor& old : it->second.plugins)
           if (old.windowEditor && old.key() == d.key()) d.windowEditor = true;
-  for (const auto& e : res.entries)
-    if (e.status != ScanStatus::Ok) ++res.stats.failed;
+  for (const auto& e : res.entries) {
+    if (e.status == ScanStatus::Skipped) ++res.stats.skipped;
+    else if (e.status != ScanStatus::Ok) ++res.stats.failed;
+  }
   if (!cacheFile.empty())
     if (Status s = saveCache(cacheFile, res.entries); !s) res.cacheError = s.error().message;
   return res;
