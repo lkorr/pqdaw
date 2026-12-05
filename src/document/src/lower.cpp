@@ -2025,6 +2025,40 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // reaches — or only wires from the In of a group that is itself unfed — carries no signal at its In: a wire from that In into a native engine's input is
   // inactive, so the input reads its own default (a free Noise module's clock: unwired; a free Envelope module's `in`:
   // 1, the envelope itself), as a free engine's inputs do. Memoised per group (nesting depth bounded).
+  // MD.2 (bug report 2026-12-05_14-49-46): what a nested group's main input MEANS when an instrument group's In feeds it —
+  // the meaning of what the group's own In reaches inside it: an atom block's input (GU.4: the Phase Accumulator's
+  // hz + freq) or a native engine's input that reads a frequency gives the note's frequency, one that reads a phase its
+  // phase; anything else (an Envelope module's `in`, a VCA's signal) nothing, so that input keeps its default — the
+  // Envelope module is its envelope (0 … 1), not the note's Hz times it. Nested groups are followed.
+  std::function<meta::Reads(DeviceId, uint32_t)> groupReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
+    bool phase = false;
+    for (const Wire& w : wires) {
+      if (w.toMixer() || w.fromNoteSource() || w.from != g || w.port != kGroupInPort) continue;
+      const auto at = where.find(w.to.value);
+      if (at == where.end()) continue;
+      const Device& t = *devs[at->second.first][at->second.second].device;
+      meta::Reads r = meta::Reads::Signal;
+      if (isAtomDevice(t)) {
+        r = meta::Reads::Frequency;
+      } else if (isGroupDevice(t)) {
+        if ((w.param == kMainPort || w.param == "x") && depth < kMaxGroupDepth) r = groupReads(w.to, depth + 1);
+      } else if (isMetaDevice(t)) {
+        if (const meta::Type* mt = meta::findType(metaDeviceType(t)))
+          if (const int32_t i = mt->inputIndex(w.param); i >= 0) r = mt->inputs[static_cast<size_t>(i)].reads;
+      }
+      if (r == meta::Reads::Frequency) return r;
+      phase = phase || r == meta::Reads::Phase;
+    }
+    return phase ? meta::Reads::Phase : meta::Reads::Signal;
+  };
+  // Whether wire `w` (into a group's main input) is one from an instrument group's In that gives the group nothing.
+  auto meaningless = [&](const Wire& w, DeviceId g) {
+    if (w.fromNoteSource() || w.port != kGroupInPort) return false;
+    const auto at = where.find(w.from.value);
+    if (at == where.end() || devs[at->second.first][at->second.second].callee != &groupNotesPatch()) return false;
+    const meta::Reads r = groupReads(g, 0);
+    return r != meta::Reads::Frequency && r != meta::Reads::Phase;
+  };
   std::unordered_map<uint32_t, bool> unfedMemo;
   std::function<bool(DeviceId, uint32_t)> unfedGroup = [&](DeviceId g, uint32_t depth) -> bool {
     if (const auto it = unfedMemo.find(g.value); it != unfedMemo.end()) return it->second;
@@ -2043,7 +2077,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       const auto at = w.fromNoteSource() ? where.end() : where.find(w.from.value);
       const LDev* src = at == where.end() ? nullptr : &devs[at->second.first][at->second.second];
       const bool fromUnfedIn = src != nullptr && isGroupDevice(*src->device) && w.port == kGroupInPort &&
-                               unfedGroup(w.from, depth + 1);
+                               (meaningless(w, g) || unfedGroup(w.from, depth + 1));  // MD.2: or a note's nothing
       if (!fromUnfedIn) unfed = false;
     }
     unfedMemo.emplace(g.value, unfed);
@@ -2311,15 +2345,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     // that input's meaning (meta::Reads, as a chain input at the note source reads it): a frequency the note's Hz
     // (`input`), a phase its phase (`phase`). An input of no such meaning (a signal, a param, a stock effect's input)
     // gets nothing from the notes: the wire is inactive.
-    // GU.4: a block of the kit — an atom block's input, a nested group's main input — has no meaning of its own: it gets
-    // the In terminal's own signal, the note's frequency (`input` = voice.hz), so a Phase Accumulator preset (In → its
-    // group → hz + freq → phasor) plays the note as the meta module did.
+    // GU.4: an atom block's input has no meaning of its own: it gets the In terminal's own signal, the note's frequency
+    // (`input` = voice.hz), so a Phase Accumulator preset (In → its group → hz + freq → phasor) plays the note as the
+    // meta module did. MD.2: a nested group's main input means what its own In reaches inside it (groupReads).
     if (!w.fromNoteSource() && sourcePort != graph::kNone && w.port == kGroupInPort) {
       const LDev& sd = devs[lw.fromNode][lw.fromDev];
       if (sd.callee == &groupNotesPatch()) {
         meta::Reads reads = meta::Reads::Signal;
-        if (!dd.bypass && (isAtomDevice(*dd.device) || isGroupDevice(*dd.device)) && lw.paramNode == graph::kNone)
-          reads = meta::Reads::Frequency;
+        if (!dd.bypass && isAtomDevice(*dd.device) && lw.paramNode == graph::kNone) reads = meta::Reads::Frequency;
+        if (!dd.bypass && isGroupDevice(*dd.device) && lw.paramNode == graph::kNone)
+          reads = groupReads(dd.device->id, 0);  // MD.2: what its In reaches inside it means
         if (lw.input && !dd.bypass && isMetaDevice(*dd.device))
           if (const meta::Type* t = meta::findType(metaDeviceType(*dd.device)))
             if (const int32_t i = t->inputIndex(w.param); i >= 0) reads = t->inputs[static_cast<size_t>(i)].reads;

@@ -489,6 +489,9 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //            Frequency input the note's Hz (`input` = voice.hz inside the group's call: the tuned pitch), a Phase input
 //            the note's phase (`phase` = phasor(voice.hz), 0 at note-on), anything else nothing (Inactive: an
 //            Envelope's `in`, a param, a stock device's input) — exactly what a chain input at the note source reads.
+//            An atom block's input has no meaning of its own: the note's Hz (GU.4). A nested group's main input means
+//            what the group's own In reaches inside it, followed through nested groups (MD.2: an Envelope module fed
+//            from In is its envelope, not the note's Hz times it; a Phase Accumulator preset's In → hz + freq: Hz).
 // A voice run ending in a group ends as the device whose output alone reaches the group's Out (one lowered wire from a
 // device of the track, not delayed) would end it: by its `done` when its type decides its voices' end (the Envelope),
 // else 5 ms after note-off (the run's release ramp on the group's `y`); its width is that device's. So a grouped stretch

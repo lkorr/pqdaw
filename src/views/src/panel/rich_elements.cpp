@@ -152,6 +152,7 @@ constexpr Rect kChevRect{50.0f, 78.5f, 70.0f, 91.5f};
 constexpr float kTickR0 = kRingR + kRingW * 0.5f + 1.0f, kTickLong = 4.5f, kTickShort = 2.6f;
 constexpr float kTickHitR0 = kRingR + kRingW * 0.5f + 0.25f, kTickHitR1 = kTickR0 + kTickLong + 2.0f;
 constexpr float kMarkHit = 3.5f;
+constexpr float kDepthR0 = kRingR + kRingW * 0.5f + 2.25f;  // MD.2: the first depth arc's radius
 constexpr float kPopH = 80.0f, kPopGap = 6.0f, kPopOverTop = 38.0f;
 constexpr float kRangeDy = 17.0f, kRangePx = 8.0f;
 constexpr float kBoxDy0 = 28.0f, kBoxDy1 = 58.0f, kBoxPad = 3.0f;
@@ -241,6 +242,7 @@ public:
     refresh(t);
     const float s = k();
     hot_ = env.hovered ? hot_ : kNoPart;
+    depthHot_ = env.hovered && depthHot_;
     const bool driven = binding() != nullptr && t.driven(*binding());
     const Rgba accent = driven ? th.face.valueDriven : colour(th, "colour", "value", th.face.value);
     p.ring(at(kC), kRingR * s, (kRingW + 1.5f) * s, hot_ == kKnob || dragPart_ == kKnob ? th.face.hover : 0);
@@ -268,8 +270,10 @@ public:
     p.disc(polar(kRingR, pa), 2.9f * s, hand);
     p.disc(at(kC), kHubR * s, th.face.hub);
     p.ring(at(kC), (kHubR - 0.5f) * s, 1.0f * s, ui::mulAlpha(th.face.handle, 0.8f));
-    // GU.5: a cable drives it — the modulation ring just outside the body's rim.
-    if (driven) p.ring(at(kO), (kBodyR - 3.0f) * s, 1.5f * s, ui::mulAlpha(th.face.valueDriven, 0.8f));
+    // GU.5: a cable drives it — the modulation ring just outside the body's rim. MD.2: the focused cables' depth arcs
+    // (between the markers' ticks and the rim) replace it while they show.
+    const bool arcs = paintDepth(p, env);
+    if (driven && !arcs) p.ring(at(kO), (kBodyR - 3.0f) * s, 1.5f * s, ui::mulAlpha(th.face.valueDriven, 0.8f));
     if (env.ghost) return;  // (bug-mod-ghost: a ghost is the value's arc, wedge and hand)
     // FD.11 / FD.12: the lanes as ticks across the track, a spread's range as a band outside it (ValueElement::paintLanes).
     paintLanes(p, t, arc(), accent, th.face.handle, s);
@@ -377,6 +381,7 @@ public:
   bool hit(Vec2 l) const noexcept override {
     if (const std::optional<Rect> pr = popupRect(); pr && inside(*pr, l)) return true;
     // The knob and its markers' ticks; the rest of the rim is the block's (select, move), as the old face's frame.
+    if (depthCovers(l)) return true;  // MD.2: its depth arcs
     const float dx = l.x - at(kC).x, dy = l.y - at(kC).y, r = std::sqrt(dx * dx + dy * dy) / k();
     if (r <= kRingR + kRingW + 2.0f) return true;
     if (r < kTickHitR0 || r > kTickHitR1) return false;
@@ -389,14 +394,21 @@ public:
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     refresh(t);
+    if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the dial's own law)
     switch (e.kind) {
-      case K::Down: return down(e, t);
+      case K::Down: {
+        // MD.2: a press on a depth arc (not through the open popup): its depth, Alt: its polarity
+        if (const std::optional<Rect> pr = popupRect(); !(pr && inside(*pr, e.local)) && depthPress(e, t)) return true;
+        return down(e, t);
+      }
       case K::Move:
         if (spreadMove(e, t, spreadSpan(e))) return true;  // FD.12: the range, not the value
         if (dragPart_ == kNoPart) {
           const int32_t h = partAt(e.local, e.pxPerUnit);
-          const bool changed = h != hot_;
+          const bool arc = depthAt(e.local, t).has_value();  // MD.2: a depth arc over a marker's tick is the arc's
+          const bool changed = h != hot_ || arc != depthHot_;
           hot_ = h;
+          depthHot_ = arc;
           return changed;
         }
         move(e, t);
@@ -416,7 +428,7 @@ public:
     }
     return false;
   }
-  bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_; }
+  bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_ || depth_.active(); }
   void cancelDrag(PanelTarget& t) override {
     ValueElement::cancelDrag(t);  // FD.12: a range drag
     if (dragPart_ != kNoPart && begun_) t.cancel();
@@ -460,6 +472,7 @@ public:
     return ui::isPrintableKey(e);
   }
   ui::Cursor cursor() const noexcept override {
+    if ((depthHot_ && dragPart_ == kNoPart) || depth_.active()) return ui::Cursor::ResizeNS;  // MD.2
     const int32_t part = dragPart_ != kNoPart ? dragPart_ : hot_;
     if ((part >= kPreset0 && part < kPreset0 + kPresets) || part == kChevron) return ui::Cursor::Pointer;
     if (part == kPanel) return ui::Cursor::Arrow;
@@ -469,6 +482,7 @@ public:
   }
   std::optional<ControlAnchor> anchor() const override { return ControlAnchor{at(kC), (kRingR + 3.0f) * k(), kBodyR * k()}; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    if (depthHot_ && dragPart_ == kNoPart) return ValueElement::describe(t, title, body);  // MD.2: the arc's cables
     const int32_t part = dragPart_ != kNoPart ? dragPart_ : hot_;
     if (isMark(part) && static_cast<size_t>(markOf(part)) < marks_.size()) {
       const Mark& m = marks_[markOf(part)];
@@ -526,7 +540,16 @@ private:
     return {a.x, a.y, b.x, b.y};
   }
   static float angleOf(double p) noexcept { return deg(kA0 + 360.0f * static_cast<float>(std::clamp(p, 0.0, 1.0))); }
+  bool depthHot_ = false;  // MD.2: the pointer is over a depth arc
   Arc arc() const noexcept { return Arc{at(kC), kRingR * k(), kRingW * k(), deg(kA0), deg(360.0f)}; }  // FD.12
+  // MD.2: the depth arcs between the markers' ticks and the body's rim (three fit inside it); a drag on one follows the
+  // dial's own law (its diameter on screen, never less than 150 px).
+  std::optional<DepthTrack> depthTrack(size_t slot) const override {
+    if (slot != 0) return std::nullopt;
+    DepthTrack t = DepthTrack::rotary(at(kC), kDepthR0 * k(), deg(kA0), deg(360.0f), 150.0f, k());
+    t.dragUnits = 2.0f * kRingR * k();
+    return t;
+  }
   float spreadSpan(const FacePointer& e) const noexcept { return std::max(2.0f * kRingR * k() * e.pxPerUnit, 150.0f * e.uiScale); }
   Vec2 polar(float r, float a) const noexcept {
     const Vec2 c = at(kC);
@@ -1027,6 +1050,7 @@ public:
     p.arc(g.c, g.r, std::min(a0, a1), std::max(a0, a1), std::max(0.5f, g.track - 2.0f), col);
     const float hr0 = g.r - g.track * 0.5f - 1.0f, hr1 = g.r + g.track * 0.5f + 1.0f;
     p.line(polar(g, hr0, a1), polar(g, hr1, a1), drag_ ? 2.5f : 2.0f, driven ? th.face.valueDriven : th.face.handle);
+    paintDepth(p, env);  // MD.2: the focused cables' depth arcs outside the track, over its ticks
     if (txt("readout", "none") == "corner" && b != nullptr && info != nullptr) {
       const bool moved = std::abs(v - defaultPos(*info)) > 1e-9 || hot;
       const bool show = txt("readoutWhen", "moved") == "always" || moved;
@@ -1035,6 +1059,7 @@ public:
     }
   }
   bool hit(Vec2 l) const noexcept override {
+    if (depthCovers(l)) return true;  // MD.2: its depth arcs
     const G g = geom();
     const float dx = l.x - g.c.x, dy = l.y - g.c.y, r = std::sqrt(dx * dx + dy * dy);
     if (r < static_cast<float>(num("hitR0", 29.0)) || r > static_cast<float>(num("hitR1", 50.0))) return false;
@@ -1059,6 +1084,8 @@ public:
     if (wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
+      if (depthPress(e, t)) return true;  // MD.2: a press on a depth arc: its depth, Alt: its polarity
+      if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the arcs: the host's)
       if (e.clicks >= 2) {
         t.reset(*b);
         return true;
@@ -1066,6 +1093,7 @@ public:
       startDrag(t, e, "Panel Arc");
       return true;
     }
+    if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the arc's own drag axis and law)
     if (e.kind == K::Move && drag_) {
       const std::string_view ax = txt("drag", "vertical");
       const float dx = ax == "vertical" ? 0.0f : 1.0f, dy = ax == "horizontal" ? 0.0f : 1.0f;
@@ -1109,6 +1137,18 @@ private:
             static_cast<float>(std::clamp(num("radius", 39.0), 2.0, 1024.0)), static_cast<float>(std::clamp(num("track", 7.0), 0.5, 32.0))};
   }
   float angle(float t) const noexcept { return deg(static_cast<float>(num("start", 150.0)) + static_cast<float>(num("sweep", 90.0)) * t); }
+  // MD.2: the depth arcs just outside the track and its ticks, along its own sweep; a drag on one along the arc's drag
+  // axis, `dragPx` for the whole travel (as its value).
+  std::optional<DepthTrack> depthTrack(size_t slot) const override {
+    if (slot != 0) return std::nullopt;
+    const G g = geom();
+    const std::string_view ax = txt("drag", "vertical");
+    const float px = static_cast<float>(num("dragPx", 150.0));
+    DepthTrack t = DepthTrack::rotary(g.c, g.r + g.track * 0.5f + 4.5f, angle(0.0f), angle(1.0f) - angle(0.0f), px);
+    if (ax == "horizontal") t.dragDir = {1.0f, 0.0f};
+    else if (ax != "vertical") t.dragDir = {1.0f, -1.0f}, t.dragPx = px * std::numbers::sqrt2_v<float> * 0.5f;  // (dx − dy)
+    return t;
+  }
   static Vec2 polar(const G& g, float r, float a) noexcept { return {g.c.x + r * std::cos(a), g.c.y + r * std::sin(a)}; }
   void buildTicks(const BoundInfo& info) const {
     ticks_.clear();

@@ -178,9 +178,61 @@ void MetaFace::paintJacks(ui::FacePainter& p, const FaceEnv& env) const {
 
 ui::Cursor Face::cursor(int32_t part) const noexcept { return part >= 0 ? ui::Cursor::ResizeNS : ui::Cursor::Inherit; }
 
-void MetaFace::describe(int32_t /*part*/, std::string& title, std::string& body) const {
+void MetaFace::describe(int32_t part, std::string& title, std::string& body) const {
+  if (isDepthPart(part) && target_ != nullptr) {  // MD.2: an arc names its control's cables
+    const size_t param = static_cast<size_t>((part - kDepthPart) / kDepthStride);
+    if (param < type_->params.size()) {
+      title = std::string(type_->params[param].label);
+      body = depthArcsHelp(target_->depthArcs(param), *target_);
+      return;
+    }
+  }
   title = std::string(type_->name);
   body = "Its menu's Open Group opens it to its atoms.";
+}
+
+// ---- MD.2: depth arcs ------------------------------------------------------------------------------------------------
+
+int32_t MetaFace::depthHit(ui::Vec2 local) const {
+  if (target_ == nullptr || ghost_ != nullptr) return kNone;
+  for (size_t i = 0; i < type_->params.size(); ++i) {
+    const std::optional<DepthTrack> t = depthTrack(i);
+    if (!t) continue;
+    const size_t n = target_->depthArcs(i).size();
+    if (const std::optional<size_t> k = depthArcAt(*t, local, std::min<size_t>(n, kDepthStride)))
+      return kDepthPart + static_cast<int32_t>(i) * kDepthStride + static_cast<int32_t>(*k);
+  }
+  return kNone;
+}
+
+bool MetaFace::depthPointer(const FacePointer& e) {
+  if (target_ == nullptr) return false;
+  if (depthDrag_.active()) return depthDrag_.pointer(e, *target_);
+  if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
+  const int32_t part = depthHit(e.local);
+  if (part == kNone) return false;
+  if (!target_->editable()) return true;  // (an arc's press is never the control under it)
+  const size_t param = static_cast<size_t>((part - kDepthPart) / kDepthStride), k = static_cast<size_t>((part - kDepthPart) % kDepthStride);
+  const std::optional<DepthTrack> t = depthTrack(param);
+  const std::span<const DepthArc> arcs = target_->depthArcs(param);
+  if (!t || k >= arcs.size()) return false;
+  const DepthArc a = arcs[k];
+  depthDrag_.press(e, *t, a, *target_);
+  return true;
+}
+
+void MetaFace::paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const {
+  if (env.ghost || target_ == nullptr || ghost_ != nullptr) return;
+  for (size_t i = 0; i < type_->params.size(); ++i) {
+    const std::optional<DepthTrack> t = depthTrack(i);
+    if (!t) continue;
+    const std::span<const DepthArc> arcs = target_->depthArcs(i);
+    if (!arcs.empty()) views::paintDepthArcs(p, *t, arcs, env.theme->face.body);
+  }
+}
+
+void MetaFace::cancelDepthDrag() {
+  if (target_ != nullptr) depthDrag_.cancel(*target_);
 }
 
 bool MetaFace::pollVoices() {

@@ -344,40 +344,12 @@ public:
     views::depthArcs(*s, ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_);
     return arcs_;
   }
-  void beginDepth(doc::WireId) override {
-    if (!depthGesture_ && !ctx_.store().inGesture()) depthGesture_ = ctx_.store().beginGesture("Modulation Depth").ok();
-  }
-  void setDepth(doc::WireId wire, double depth) override {
-    const doc::Snapshot& s = ctx_.doc();
-    if (!s) return;
-    auto e = doc::ops::setWireAmount(*s, wire, depth);
-    if (!e) {
-      ctx_.setStatus(e.error().message);
-      return;
-    }
-    if (!e->empty()) (void)ctx_.store().dispatch(e->command);
-    if (const doc::Wire* w = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *w));
-  }
-  void endDepth() override {
-    if (depthGesture_ && ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
-    depthGesture_ = false;
-  }
-  void cancelDepth() override {
-    if (depthGesture_ && ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
-    depthGesture_ = false;
-  }
-  void togglePolarity(doc::WireId wire) override {
-    const doc::Snapshot& s = ctx_.doc();
-    const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
-    if (w == nullptr || !w->depth()) return;
-    dispatch(doc::ops::setWirePolarity(*s, wire, !w->bipolar));
-    if (const doc::Wire* x = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *x));
-  }
-  std::string depthHelp(doc::WireId wire) const override {
-    const doc::Snapshot& s = ctx_.doc();
-    const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
-    return w != nullptr ? depthText(*s, *w) : std::string();
-  }
+  void beginDepth(doc::WireId) override { depth_.begin(); }
+  void setDepth(doc::WireId wire, double depth) override { depth_.set(wire, depth); }
+  void endDepth() override { depth_.end(); }
+  void cancelDepth() override { depth_.cancel(); }
+  void togglePolarity(doc::WireId wire) override { depth_.togglePolarity(wire); }
+  std::string depthHelp(doc::WireId wire) const override { return depth_.help(wire); }
   const ui::ModulationRing* modulation(const doc::Binding& b) const override {
     for (const auto& [k, r] : rings_)
       if (k == b) return &r;
@@ -943,7 +915,7 @@ private:
   std::vector<Engine> engines_;
   std::vector<std::pair<doc::Binding, ui::ModulationRing>> rings_;    // GU.13: the host's live rings
   mutable std::vector<DepthArc> arcs_;                                // MD.1: depthArcs' answer
-  bool depthGesture_ = false;                                         // MD.1: a depth drag's store gesture
+  DepthEditor depth_{ctx_};                                           // MD.1: the depth gestures (MD.2: shared)
   bool usedResponses_ = false;                                        // bug-mod-ghost (release at the end)
   std::vector<std::pair<doc::Binding, double>> shown_;                // GU.13: positions shown instead of the stored
   mutable const doc::WireList* mappedOf_ = nullptr;

@@ -380,6 +380,10 @@ void ValueElement::endDrag(PanelTarget& t) {
   t.end();
 }
 void ValueElement::cancelDrag(PanelTarget& t) {
+  if (depth_.active()) {  // MD.2: a depth drag: nothing changes
+    depth_.cancel(t);
+    return;
+  }
   if (!drag_) return;
   drag_ = false;
   spread_ = false;
@@ -422,9 +426,56 @@ double ValueElement::stepped(const PanelTarget& t, double from, double to, size_
 void ValueElement::describe(const PanelTarget& t, std::string& title, std::string& body) const {
   Element::describe(t, title, body);
   if (!body.empty() && interactive()) body += hint();
-  if (body.empty() || binding() == nullptr || binding()->kind != doc::BindingKind::Control || !keys_) return;
-  body += " Wheel: steps; type a number to enter a value; Delete: default.";
-  if (t.info(*binding()).curveSwitched) body += " Off its default curve (right-click: Knob Curve).";
+  if (!body.empty() && binding() != nullptr && binding()->kind == doc::BindingKind::Control && keys_) {
+    body += " Wheel: steps; type a number to enter a value; Delete: default.";
+    if (t.info(*binding()).curveSwitched) body += " Off its default curve (right-click: Knob Curve).";
+  }
+  // MD.1 / MD.2: the arcs' sources, depths and polarities first.
+  for (size_t slot = kSlots; slot-- > 0;)
+    if (const doc::Binding* b = binding(slot); b != nullptr && depthTrack(slot))
+      if (const std::string help = depthArcsHelp(t.depthArcs(*b), t); !help.empty()) body = help + body;
+}
+
+// ---- MD.2: depth arcs ----------------------------------------------------------------------------------------------
+
+bool ValueElement::paintDepth(ui::FacePainter& p, const ElementEnv& env, size_t slot) const {
+  if (env.ghost || slot >= kSlots) return false;
+  const doc::Binding* b = binding(slot);
+  const std::optional<DepthTrack> tr = b != nullptr ? depthTrack(slot) : std::nullopt;
+  const std::span<const DepthArc> arcs = tr ? env.target->depthArcs(*b) : std::span<const DepthArc>{};
+  arcCount_[slot] = static_cast<uint32_t>(arcs.size());
+  if (arcs.empty()) return false;
+  paintDepthArcs(p, *tr, arcs, env.theme->face.body);
+  return true;
+}
+
+std::optional<ValueElement::DepthHit> ValueElement::depthAt(Vec2 l, const PanelTarget& t) const {
+  for (size_t slot = 0; slot < kSlots; ++slot) {
+    const doc::Binding* b = binding(slot);
+    const std::optional<DepthTrack> tr = b != nullptr ? depthTrack(slot) : std::nullopt;
+    if (!tr) continue;
+    if (const std::optional<size_t> k = depthArcAt(*tr, l, t.depthArcs(*b).size())) return DepthHit{slot, *k};
+  }
+  return std::nullopt;
+}
+
+bool ValueElement::depthPress(const FacePointer& e, PanelTarget& t) {
+  if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
+  const std::optional<DepthHit> h = depthAt(e.local, t);
+  if (!h) return false;
+  if (!editable(t, h->slot)) return true;  // (an arc's press is never the control under it)
+  const std::span<const DepthArc> arcs = t.depthArcs(*binding(h->slot));
+  if (h->arc >= arcs.size()) return false;
+  const DepthArc a = arcs[h->arc];
+  depth_.press(e, *depthTrack(h->slot), a, t);
+  return true;
+}
+
+bool ValueElement::depthCovers(Vec2 l) const {
+  for (size_t slot = 0; slot < kSlots; ++slot)
+    if (arcCount_[slot] != 0)
+      if (const std::optional<DepthTrack> tr = depthTrack(slot); tr && depthArcAt(*tr, l, arcCount_[slot])) return true;
+  return false;
 }
 
 // ---- GU.13: the device-panel gestures -----------------------------------------------------------------------------
@@ -550,15 +601,13 @@ public:
     // GU.5: a cable drives the control — its modulation ring, just outside the track (and its end ticks). GU.13: the
     // host's live ring when it set one (the old device panel's: the range the wires sweep faint, what they swept since
     // the last poll bright, a dot where the modulation puts it).
-    // MD.1: the focused cables' DEPTH ARCS (pq/views/depth_arcs.h) replace the ring while they show.
-    const std::span<const DepthArc> arcs = binding() != nullptr && !env.ghost ? t.depthArcs(*binding()) : std::span<const DepthArc>{};
-    if (!env.ghost) arcCount_ = static_cast<uint32_t>(arcs.size());
-    if (!arcs.empty()) {
-      paintArcs(p, g, arcs, th);
-    } else if (const ui::ModulationRing* m = binding() != nullptr ? t.modulation(*binding()) : nullptr; m != nullptr && m->active) {
-      paintRing(p, g, *m);
-    } else if (binding() != nullptr && t.driven(*binding())) {
-      p.ring(g.c, g.r + track() * 0.5f + 5.0f, 1.5f, th.face.valueDriven);
+    // MD.1: the focused cables' DEPTH ARCS (pq/views/depth_arcs.h; MD.2: ValueElement::paintDepth) replace the ring
+    // while they show.
+    if (!paintDepth(p, env)) {
+      if (const ui::ModulationRing* m = binding() != nullptr ? t.modulation(*binding()) : nullptr; m != nullptr && m->active)
+        paintRing(p, g, *m);
+      else if (binding() != nullptr && t.driven(*binding()))
+        p.ring(g.c, g.r + track() * 0.5f + 5.0f, 1.5f, th.face.valueDriven);
     }
     if (ptr == "pie") {
       // A filled wedge from the start to the value: an arc as thick as the radius (one primitive, no seams).
@@ -600,19 +649,8 @@ public:
       if (typing_) commit(t);
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
       // MD.1: a press on a depth arc: Alt toggles its polarity, else a drag sets its depth (the knob's drag law).
-      if (const std::optional<DepthArc> a = arcAt(e.local, t)) {
-        if ((e.mods & ui::mod::kAlt) != 0) {
-          t.togglePolarity(a->wire);
-          return true;
-        }
-        depthWire_ = a->wire;
-        depthStart_ = a->depth;
-        startDev_ = e.device;
-        drag_ = true;
-        t.beginDepth(a->wire);
-        return true;
-      }
-      if ((e.mods & ui::mod::kAlt) != 0 && arcCount_ != 0) return false;  // (Alt off the arcs: the host's)
+      if (depthPress(e, t)) return true;
+      if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the arcs: the host's)
       if (const G g = geom(); spreadPress(e, t, Arc{g.c, g.r, track(), g.a0, g.sweep})) return true;  // FD.12
       if (e.clicks >= 2) {
         t.reset(*binding());
@@ -621,21 +659,7 @@ public:
       startDrag(t, e, "Panel Knob");
       return true;
     }
-    if (depthWire_.valid() && drag_) {  // MD.1: the depth drag (200 device px = the whole travel; Shift: a tenth)
-      if (e.kind == K::Move) {
-        const double px = -(static_cast<double>(e.device.y) - startDev_.y);
-        const double fine = (e.mods & ui::mod::kShift) != 0 ? 0.1 : 1.0;
-        const double d = std::clamp(depthStart_ + fine * px / (200.0 * std::max(1e-3, static_cast<double>(e.uiScale))), -1.0, 1.0);
-        t.setDepth(depthWire_, std::round(d * 1000.0) / 1000.0);
-        return true;
-      }
-      if (e.kind == K::Up) {
-        drag_ = false;
-        depthWire_ = {};
-        t.endDepth();
-        return true;
-      }
-    }
+    if (depthPointer(e, t)) return true;  // MD.1: the depth drag (200 device px = the whole travel; Shift: a tenth)
     if (spreadMove(e, t, 200.0f * e.uiScale)) return true;  // FD.12: the range, not the value
     if (e.kind == K::Move && drag_) {
       t.setPosition(*binding(), quantise(t, dragged(t, e, 0, 0.0f, 1.0f, 200.0f * e.uiScale)));
@@ -646,25 +670,6 @@ public:
       return true;
     }
     return false;
-  }
-  void cancelDrag(PanelTarget& t) override {
-    if (depthWire_.valid() && drag_) {  // MD.1
-      drag_ = false;
-      depthWire_ = {};
-      t.cancelDepth();
-      return;
-    }
-    ValueElement::cancelDrag(t);
-  }
-  bool altPress(Vec2 l, const PanelTarget& t) const override { return arcAt(l, t).has_value(); }  // MD.1
-  void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
-    ValueElement::describe(t, title, body);
-    if (binding() == nullptr) return;
-    const std::span<const DepthArc> arcs = t.depthArcs(*binding());  // MD.1: the arcs' sources, depths and polarities
-    if (arcs.empty()) return;
-    std::string mod;
-    for (auto it = arcs.rbegin(); it != arcs.rend(); ++it) mod += (mod.empty() ? "" : "; ") + t.depthHelp(it->wire);
-    body = "Modulation: " + mod + ". Drag an arc to set its depth (Shift: fine); Alt+click it: unipolar / bipolar. " + body;
   }
   ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : ui::Cursor::ResizeNS; }
   // GU.13 (the old device panel's T4.17): after a press, a number key opens a type-in over the readout (Enter commits
@@ -706,8 +711,8 @@ public:
   // GU.5b: the dial and a little around it (its label and readout are the panel's: a value block's knob is moved by them).
   bool hit(Vec2 l) const noexcept override {
     const G g = geom();
-    const float r = g.r + track() * 0.5f + 4.0f + static_cast<float>(arcCount_) * kArcStep;  // MD.1: and its arcs
-    return (l.x - g.c.x) * (l.x - g.c.x) + (l.y - g.c.y) * (l.y - g.c.y) <= r * r;
+    const float r = g.r + track() * 0.5f + 4.0f;
+    return (l.x - g.c.x) * (l.x - g.c.x) + (l.y - g.c.y) * (l.y - g.c.y) <= r * r || depthCovers(l);  // MD.1: and its arcs
   }
   std::optional<ControlAnchor> anchor() const override {
     const G g = geom();
@@ -752,39 +757,12 @@ private:
     if (b == nullptr || text_.empty()) return;
     if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, quantise(t, std::clamp(*p, 0.0, 1.0)), "Panel Value");
   }
-  // MD.1: arc i (0 innermost) of a knob: its radius, just outside the track.
-  static constexpr float kArcStep = 2.75f;
-  float arcRadius(const G& g, size_t i) const noexcept { return g.r + track() * 0.5f + 3.0f + kArcStep * static_cast<float>(i); }
-  // The arc under knob-local `l` (outside the track, within the arcs' band: the nearest by radius), nullopt: none.
-  std::optional<DepthArc> arcAt(Vec2 l, const PanelTarget& t) const {
-    if (binding() == nullptr) return std::nullopt;
-    const std::span<const DepthArc> arcs = t.depthArcs(*binding());
-    if (arcs.empty()) return std::nullopt;
+  // MD.1 / MD.2: the depth arcs just outside the track (arc i at radius r0 + 2.75 i); a drag on one follows the knob's
+  // law (200 device px for the whole travel).
+  std::optional<DepthTrack> depthTrack(size_t slot) const override {
+    if (slot != 0) return std::nullopt;
     const G g = geom();
-    const float d = std::sqrt((l.x - g.c.x) * (l.x - g.c.x) + (l.y - g.c.y) * (l.y - g.c.y));
-    const float inner = g.r + track() * 0.5f + 1.0f;
-    if (d < inner || d > arcRadius(g, arcs.size() - 1) + kArcStep + 2.0f) return std::nullopt;
-    size_t best = arcs.size() - 1;  // the focused one (outermost) unless another is clearly nearer
-    float bestD = std::fabs(d - arcRadius(g, best)) - 0.75f;
-    for (size_t i = 0; i < arcs.size(); ++i)
-      if (const float x = std::fabs(d - arcRadius(g, i)); x < bestD) best = i, bestD = x;
-    return arcs[best];
-  }
-  void paintArcs(ui::FacePainter& p, const G& g, std::span<const DepthArc> arcs, const ui::Theme& th) const {
-    auto ang = [&](float x) { return g.a0 + g.sweep * std::clamp(x, 0.0f, 1.0f); };
-    for (size_t i = 0; i < arcs.size(); ++i) {
-      const DepthArc& a = arcs[i];
-      const float r = arcRadius(g, i);
-      const float w = a.focused ? 2.2f : 1.5f;
-      const Rgba col = ui::withAlpha(a.colour, a.focused ? 235 : 150);
-      const float m0 = ang(a.lo), m1 = ang(a.hi);
-      p.arc(g.c, r, g.a0, g.a0 + g.sweep, 0.75f, ui::withAlpha(a.colour, 40));  // the arc's track: the whole travel
-      if (m1 - m0 > 1e-4f) p.arc(g.c, r, m0, m1, w, col, ui::LineCap::Round);
-      if (a.focused) {  // the depth handle at knob + depth
-        p.disc(polar(g.c, r, ang(a.end)), w * 0.5f + 1.3f, col);
-        p.ring(polar(g.c, r, ang(a.end)), w * 0.5f + 1.3f, 0.75f, th.face.body);
-      }
-    }
+    return DepthTrack::rotary(g.c, g.r + track() * 0.5f + 3.0f, g.a0, g.sweep, 200.0f);
   }
   void paintRing(ui::FacePainter& p, const G& g, const ui::ModulationRing& m) const {
     const float mr = g.r + track() * 0.5f + 2.5f;
@@ -810,9 +788,6 @@ private:
   }
   bool typing_ = false;
   FaceTypeIn text_;  // SW-A-27
-  mutable uint32_t arcCount_ = 0;  // MD.1: the arcs drawn last (the hit area reaches them)
-  doc::WireId depthWire_;          // MD.1: the arc being dragged
-  double depthStart_ = 0.0;
 };
 
 // ---- slider -------------------------------------------------------------------------------------------------------
@@ -847,8 +822,9 @@ public:
     if (g.vertical) fill.y0 = h.y;
     else fill.x1 = h.x;
     const float rr = std::min(g.groove.x1 - g.groove.x0, g.groove.y1 - g.groove.y0) * 0.5f;
-    // GU.5: a cable drives the control — its modulation ring: an outline round the groove.
-    if (binding() != nullptr && t.driven(*binding()))
+    // GU.5: a cable drives the control — its modulation ring: an outline round the groove. MD.2: the focused cables'
+    // depth bands beside the groove replace it while they show.
+    if (!paintDepth(p, env) && binding() != nullptr && t.driven(*binding()))
       outlineRect(p, {g.groove.x0 - 2.5f, g.groove.y0 - 2.5f, g.groove.x1 + 2.5f, g.groove.y1 + 2.5f}, rr + 2.5f, 1.2f, th.face.valueDriven);
     if (fill.x1 - fill.x0 > 0.2f && fill.y1 - fill.y0 > 0.2f) p.roundedRect(fill, rr, accent);
     const bool hot = env.hovered || drag_;
@@ -875,6 +851,8 @@ public:
     if (wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
+      if (depthPress(e, t)) return true;  // MD.2: a press on a depth band: its depth (Alt: its polarity)
+      if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the bands: the host's)
       if (e.clicks >= 2) {
         t.reset(*binding());
         return true;
@@ -882,6 +860,7 @@ public:
       startDrag(t, e, "Panel Slider");
       return true;
     }
+    if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the slider's length on screen = the whole travel)
     if (e.kind == K::Move && drag_) {
       const G g = geom();
       const float len = (g.vertical ? g.groove.y1 - g.groove.y0 : g.groove.x1 - g.groove.x0) * e.pxPerUnit;
@@ -901,7 +880,8 @@ public:
   bool hit(Vec2 l) const noexcept override {
     const G g = geom();
     constexpr float kPad = 6.0f;
-    return l.x >= g.groove.x0 - kPad && l.x <= g.groove.x1 + kPad && l.y >= g.groove.y0 - kPad && l.y <= g.groove.y1 + kPad;
+    return (l.x >= g.groove.x0 - kPad && l.x <= g.groove.x1 + kPad && l.y >= g.groove.y0 - kPad && l.y <= g.groove.y1 + kPad) ||
+           depthCovers(l);  // MD.2: and its bands
   }
   std::optional<ControlAnchor> anchor() const override {
     const G g = geom();
@@ -935,6 +915,19 @@ private:
                       : Vec2{g.groove.x0 + (g.groove.x1 - g.groove.x0) * f, (g.groove.y0 + g.groove.y1) * 0.5f};
   }
   std::string hint() const override { return " Drag along it (Shift: fine), double-click: default."; }
+  // MD.2: the depth bands beside the groove (right of a vertical one, under a horizontal one), clear of the handle; a
+  // drag along the groove sets the depth, its length on screen the whole travel (the slider's own law).
+  std::optional<DepthTrack> depthTrack(size_t slot) const override {
+    if (slot != 0) return std::nullopt;
+    const G g = geom();
+    const float off = g.half + 4.5f;
+    if (g.vertical) {
+      const float cx = (g.groove.x0 + g.groove.x1) * 0.5f;
+      return DepthTrack::linear({cx, g.groove.y1}, {cx, g.groove.y0}, {1.0f, 0.0f}, off);
+    }
+    const float cy = (g.groove.y0 + g.groove.y1) * 0.5f;
+    return DepthTrack::linear({g.groove.x0, cy}, {g.groove.x1, cy}, {0.0f, 1.0f}, off);
+  }
 };
 
 // ---- number box ---------------------------------------------------------------------------------------------------
@@ -1423,16 +1416,21 @@ public:
     p.endGlow();
     p.disc(h, 4.0f, accent);
     p.disc(h, 1.8f, th.face.handle);
+    paintDepth(p, env, 0);  // MD.2: x's bands along the bottom edge, y's up the left edge
+    paintDepth(p, env, 1);
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t, 0)) return false;
+      if (depthPress(e, t)) return true;  // MD.2
+      if ((e.mods & ui::mod::kAlt) != 0 && (arcCount_[0] != 0 || arcCount_[1] != 0)) return false;
       startDrag(t, e, "Panel XY");
       if (const doc::Binding* by = binding(1)) t.begin(*by, "Panel XY");
       jump(t, e.local);  // the handle goes where it was pressed
       return true;
     }
+    if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the pad's width / height on screen: the whole travel)
     if (e.kind == K::Move && drag_) {
       jump(t, e.local);
       return true;
@@ -1459,6 +1457,13 @@ private:
     if (const doc::Binding* by = binding(1)) t.setPosition(*by, quantise(t, y, 1));
   }
   std::string hint() const override { return " Drag the handle: x and y."; }
+  // MD.2: inside the pad, x's bands along its bottom edge, y's up its left edge.
+  std::optional<DepthTrack> depthTrack(size_t slot) const override {
+    const Rect r = pad();
+    if (slot == 0) return DepthTrack::linear({r.x0, r.y1}, {r.x1, r.y1}, {0.0f, -1.0f}, 3.5f);
+    if (slot == 1) return DepthTrack::linear({r.x0, r.y1}, {r.x0, r.y0}, {1.0f, 0.0f}, 3.5f);
+    return std::nullopt;
+  }
 };
 
 // ---- label / shape --------------------------------------------------------------------------------------------------

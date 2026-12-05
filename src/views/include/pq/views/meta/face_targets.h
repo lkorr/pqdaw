@@ -62,6 +62,14 @@ public:
   bool modulated(size_t param) const override;
   uint64_t modulationSerial() override;
   bool modulationLive() const override;
+  // MD.2: the focused cables' depth arcs on a chain meta device's params (path ""), their gestures (DepthEditor).
+  std::span<const DepthArc> depthArcs(size_t param) const override;
+  void beginDepth(doc::WireId) override { depth_.begin(); }
+  void setDepth(doc::WireId wire, double depth) override { depth_.set(wire, depth); }
+  void endDepth() override { depth_.end(); }
+  void cancelDepth() override { depth_.cancel(); }
+  void togglePolarity(doc::WireId wire) override { depth_.togglePolarity(wire); }
+  std::string depthHelp(doc::WireId wire) const override { return depth_.help(wire); }
   doc::DeviceId device() const noexcept { return device_; }
   const std::string& path() const noexcept { return path_; }
 
@@ -79,6 +87,8 @@ private:
   mutable doc::Snapshot seen_;
   mutable const doc::Device* seenDevice_ = nullptr;
   std::vector<std::pair<size_t, double>> shown_;  // TL.6: positions shown instead of the stored ones (by param)
+  DepthEditor depth_{ctx_};                        // MD.2
+  mutable std::vector<DepthArc> arcs_;             // MD.2: depthArcs' answer
 };
 
 // TMM.10 / TX.panel-faces: the meta type of the instance at name path `path` of device `device` ("" = a chain meta
