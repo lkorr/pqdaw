@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -14,6 +15,7 @@
 #include "pq/document/library_files.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/meta/registry.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
@@ -76,7 +78,7 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
         }
       return paste(*d);
     }
-    case circuit::NodeItem::Plugin:  // PB.2: spawnNode places it as a browser drop does; nothing else places one
+    case circuit::NodeItem::Plugin:  // PB.2 / PB.3: spawnNode / insertImpl place it as a browser drop does (loadDeviceItem)
       return Error{ErrorCode::InvalidArgument, "a plugin goes on the track's chain: add it with Tab on empty space", {}};
     case circuit::NodeItem::Atom:
       // GU.2: an atom is an atom block ("atom:<name>": the atom itself, no generated text) when it can be one.
@@ -100,8 +102,13 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
 constexpr float kVcaGap = 40.0f;
 
 bool choiceIsInstrument(ViewContext& ctx, const ProjectPatchView::NodeChoice& c) {
-  (void)ctx;
   if (c.item == circuit::NodeItem::Rack) return c.id == doc::kInstrumentRack;
+  if (c.item == circuit::NodeItem::Plugin) {  // PB.3: the scanned plugin's own description
+    const std::string_view patch = catalogPatchOf(c.id);
+    for (const doc::PluginRef& r : ctx.pluginCatalog())
+      if (doc::pluginDevicePatch(r.format, r.uid) == patch) return doc::pluginRefIsInstrument(r);
+    return false;
+  }
   if (c.item == circuit::NodeItem::LibraryFile)
     if (auto d = libraryDeviceOf(c.id); d && !doc::isMetaDevice(**d)) return (*d)->kind == doc::DeviceKind::Instrument;
   return false;
@@ -141,6 +148,27 @@ bool ProjectPatchView::dispatchSteps(const char* label, std::vector<doc::Command
   if (steps.empty()) return false;
   return dispatch(doc::Batch{label, std::move(steps)}, label);
 }
+
+// PB.3: an effect plugin placed with other edits (spawned from a cable, into a group, inserted on a cable) is added as
+// a browser drop adds it (loadDeviceItem: its default preset, its state seeded to the new instance), off the track's
+// path, and the rest is composed on the document after it; a gesture makes the two ONE undo step (cancelled, nothing
+// stays, when the rest fails).
+struct PluginGesture {
+  doc::DocumentStore& store;
+  bool own = false;
+  explicit PluginGesture(doc::DocumentStore& s, const std::string& label) : store(s) {
+    own = !store.inGesture() && store.beginGesture(label).ok();
+  }
+  ~PluginGesture() {
+    if (own) (void)store.cancelGesture();
+  }
+  void commit() {
+    if (own) (void)store.commitGesture();
+    own = false;
+  }
+  PluginGesture(const PluginGesture&) = delete;
+  PluginGesture& operator=(const PluginGesture&) = delete;
+};
 
 // ---- spawn ---------------------------------------------------------------------------------------------------------
 
@@ -198,7 +226,9 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     return {};
   }
   const std::vector<Place> before = places();  // bug-spawn-resize
-  if (c.item == circuit::NodeItem::Plugin) {
+  const std::string label = "Add " + c.name;
+  const bool plugin = c.item == circuit::NodeItem::Plugin;
+  if (plugin && (choiceIsInstrument(ctx_, c) || (link.kind == SpawnLink::Kind::None && !group.valid()))) {
     // PB.2: a plugin is added exactly as a drop from the browser adds it (loadDeviceItem at the end of the track's chain:
     // its default preset, an instrument at the notes; one undo step), then shown at the pointer.
     auto r = loadDeviceItem(ctx_, c.id, DeviceSlot{track, doc::kAppend, {}});
@@ -206,24 +236,39 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
       ctx_.setStatus("Could not add " + c.name + ": " + r.error().message);
       return {};
     }
-    ctx_.setStatus(c.name + (link.kind != SpawnLink::Kind::None || group.valid() ? " added to the track's chain (unwired)" : " added"));
+    ctx_.setStatus(c.name + (link.kind != SpawnLink::Kind::None ? " added to the track's chain (unwired)" : " added"));
     finishSpawn(before, *r, at, {}, {});
     return *r;
   }
-  Composer k(start, ctx_.store().ids());
-  doc::ops::EditResult add = addChoice(ctx_, p, k.ids(), c, track, doc::ops::kOffPath, false);
-  if (!add || add->devices.empty()) {
-    ctx_.setStatus("Add " + c.name + ": " + (add ? std::string("nothing was added") : add.error().message));
-    return {};
+  // PB.3: an effect plugin from a cable or into a group: as any effect (free, wired from the cable), one undo step.
+  PluginGesture gesture(ctx_.store(), label);
+  std::optional<Composer> composed;
+  doc::DeviceId id;
+  if (plugin) {
+    auto r = loadDeviceItem(ctx_, c.id, DeviceSlot{track, doc::ops::kOffPath, {}});
+    if (!r) {
+      ctx_.setStatus("Could not add " + c.name + ": " + r.error().message);
+      return {};
+    }
+    id = *r;
+    composed.emplace(ctx_.doc(), ctx_.store().ids());
+  } else {
+    composed.emplace(start, ctx_.store().ids());
+    doc::ops::EditResult add = addChoice(ctx_, p, composed->ids(), c, track, doc::ops::kOffPath, false);
+    if (!add || add->devices.empty()) {
+      ctx_.setStatus(label + ": " + (add ? std::string("nothing was added") : add.error().message));
+      return {};
+    }
+    id = add->devices.front();
+    if (!composed->add(add)) {
+      ctx_.setStatus(label + ": " + composed->why);
+      return {};
+    }
   }
-  const doc::DeviceId id = add->devices.front();
-  if (!k.add(add)) {
-    ctx_.setStatus("Add " + c.name + ": " + k.why);
-    return {};
-  }
+  Composer& k = *composed;
   const doc::Device* made = doc::findDevice(k.doc(), id).device;
   if (made != nullptr && group.valid() && !k.add(doc::SetDeviceGroup{id, group})) {
-    ctx_.setStatus("Add " + c.name + ": " + k.why);
+    ctx_.setStatus(label + ": " + k.why);
     return {};
   }
   // Wired from the cable it was dropped from: into its main input, or its main output into the param (TX.all-free: by
@@ -243,14 +288,15 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
       else outAt = mp.out;
     }
   }
-  const std::string label = "Add " + c.name;
   setSpawnScale(id);   // bug-spawn-resize: its size on screen as at zoom 1 (the dispatch's re-layout has it)
   settleHeld_ = true;  // the overlap rule once it is placed (finishSpawn)
-  if (!dispatchSteps(label.c_str(), std::move(k.steps))) {
+  // (a plugin is already in: nothing more to compose — no group, nothing wired — is fine)
+  if ((!plugin || !k.steps.empty()) && !dispatchSteps(label.c_str(), std::move(k.steps))) {
     settleHeld_ = false;
     ctx_.store().view().patchNudges.erase(id.value);
     return {};
   }
+  gesture.commit();
   if (c.item == circuit::NodeItem::LibraryFile && libraryItemOf(c.id) == LibraryItem::Preset) {
     std::string stem = c.id.substr(c.id.find_last_of("\\/") + 1);
     if (const size_t dot = stem.rfind('.'); dot != std::string::npos) stem.resize(dot);
@@ -685,7 +731,6 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
   }
   const doc::TrackId track = place.track;
   const doc::DeviceId group = place.group;
-  Composer k(start, ctx_.store().ids());
   // AR.1: a note device into a notes cable that is a link of its track's main path: the edit the browser drop makes
   // (ops::addDevice at the link's slot — a rack's feed stays one feed); any other cable: spliced into it below (the
   // document's notes rule refuses a cable that is not a notes cable).
@@ -697,16 +742,39 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
         if (path.links[i] == old.id) slot = i;
     }
   const bool onPath = slot != doc::ops::kOffPath;
-  doc::ops::EditResult add = addChoice(ctx_, p, k.ids(), c, track, slot, vca);
-  if (!add || add->devices.empty()) {
-    ctx_.setStatus(label + ": " + (add ? std::string("nothing was added") : add.error().message));
+  // PB.3: an effect plugin goes onto the cable as any effect does: added as a browser drop adds it (its default preset,
+  // its state), off the path, then spliced in below; one undo step (PluginGesture). An instrument plugin goes on the
+  // track's chain (Tab on empty space): an instrument's place there is the notes.
+  const bool plugin = c.item == circuit::NodeItem::Plugin;
+  if (plugin && choiceIsInstrument(ctx_, c)) {
+    ctx_.setStatus(label + ": an instrument plugin goes on the track's chain (Tab on empty space)");
     return false;
   }
-  const doc::DeviceId id = add->devices.front();
-  if (!k.add(add)) {
-    ctx_.setStatus(label + ": " + k.why);
-    return false;
+  PluginGesture gesture(ctx_.store(), label);
+  std::optional<Composer> composed;
+  doc::DeviceId id;
+  if (plugin) {
+    auto r = loadDeviceItem(ctx_, c.id, DeviceSlot{track, doc::ops::kOffPath, {}});
+    if (!r) {
+      ctx_.setStatus(label + ": " + r.error().message);
+      return false;
+    }
+    id = *r;
+    composed.emplace(ctx_.doc(), ctx_.store().ids());
+  } else {
+    composed.emplace(start, ctx_.store().ids());
+    doc::ops::EditResult add = addChoice(ctx_, p, composed->ids(), c, track, slot, vca);
+    if (!add || add->devices.empty()) {
+      ctx_.setStatus(label + ": " + (add ? std::string("nothing was added") : add.error().message));
+      return false;
+    }
+    id = add->devices.front();
+    if (!composed->add(add)) {
+      ctx_.setStatus(label + ": " + composed->why);
+      return false;
+    }
   }
+  Composer& k = *composed;
   if (group.valid() && !k.add(doc::SetDeviceGroup{id, group})) {
     ctx_.setStatus(label + ": " + k.why);
     return false;
@@ -754,6 +822,7 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
     ctx_.store().view().patchNudges.erase(id.value);
     return false;
   }
+  gesture.commit();
   if (!hasIn || !hasOut) ctx_.setStatus(name + (!hasIn ? " has no input: only its output is wired" : " has no output: only its input is wired"));
   if (onPath) {
     // AR.1: a note device on the notes link — the cable out of the tuning block is short and at the band's left end, and

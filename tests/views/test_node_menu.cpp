@@ -1995,6 +1995,93 @@ TEST_CASE("node menu (PB.2): Tab, the Plugins tab, type, pick — the plugin is 
   CHECK(u.ctx.doc() == start);
 }
 
+// PB.3: an effect plugin picked from a cable's node menu goes onto that cable as any effect does (PB.2 placed it at the
+// end of the track's chain, unwired, and Tab on a cable refused it): Tab over a cable → spliced in (the cable's source
+// → its main input, its main output → the cable's target); a cable dropped on empty space → wired from it. Each one
+// undo step (the plugin is added as a browser drop adds it, inside the same gesture). By real dispatch: Tab, the
+// Plugins tab, typed, Return.
+namespace {
+void pickPlugin(NodeMenu* m, ui::TestDriver& d, std::string_view query, std::string_view name) {
+  REQUIRE(m != nullptr);
+  m->finishOpening();
+  d.tree().layoutNow();
+  const ui::IRect tab = m->tabRect(NodeTab::Plugins);
+  d.click({static_cast<float>(tab.x + 20), static_cast<float>(tab.y + tab.h / 2)});
+  REQUIRE(m->tab() == NodeTab::Plugins);
+  d.type(query);
+  REQUIRE(m->highlightedEntry() != nullptr);
+  REQUIRE(m->highlightedEntry()->name == name);
+  REQUIRE(d.press("Return") == KeyResult::Widget);
+  d.step();
+}
+}  // namespace
+
+TEST_CASE("node menu (PB.3): an effect plugin from a cable's Tab menu is spliced into the cable; from a dropped cable, wired from it — one undo step each") {
+  Ui u;
+  u.ctx.setPluginCatalog([] { return demoPluginCatalog(); });
+  // ---- Tab over a cable: spliced in ----
+  {
+    const size_t h0 = u.history();
+    const doc::Snapshot start = u.ctx.doc();
+    u.d.move(u.onCable(u.wireEdge(u.lfoWire)));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.step();
+    pickPlugin(u.menu(), u.d, "tape", "Tape Echo");
+    u.view().sync();
+    CHECK(u.menu() == nullptr);
+    CHECK(u.history() == h0 + 1);  // one undo step
+    const doc::DeviceId fx = u.newest();
+    const doc::Device* dv = u.device(fx);
+    REQUIRE(dv != nullptr);
+    REQUIRE(doc::isPluginDevice(*dv));
+    CHECK(dv->plugin->name == "Tape Echo");
+    CHECK(dv->kind == doc::DeviceKind::AudioEffect);
+    CHECK(all_free::offPath(*u.ctx.doc(), fx));  // not appended to the chain: a block on the cable
+    const MainPorts mp = u.view().mainPorts(fx);
+    REQUIRE_FALSE(mp.in.empty());
+    REQUIRE_FALSE(mp.out.empty());
+    CHECK(u.wired(u.lfo, "y", fx, mp.in));
+    CHECK(u.wired(fx, mp.out, u.util, "g"));
+    CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) == nullptr);
+    CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+    REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.doc() == start);  // the plugin and the splice: gone in one step
+    u.view().sync();
+  }
+  // ---- a cable from an output dropped on empty space: wired from it ----
+  {
+    const size_t h0 = u.history();
+    const doc::Snapshot start = u.ctx.doc();
+    const graph::Point2 at = u.emptyWorld();
+    u.d.drag(u.outPin(u.sat, "out"), u.dev(at), 6);
+    pickPlugin(u.menu(), u.d, "tape", "Tape Echo");
+    u.view().sync();
+    CHECK(u.history() == h0 + 1);
+    const doc::DeviceId fx = u.newest();
+    const doc::Device* dv = u.device(fx);
+    REQUIRE(dv != nullptr);
+    REQUIRE(doc::isPluginDevice(*dv));
+    CHECK(all_free::offPath(*u.ctx.doc(), fx));
+    const MainPorts mp = u.view().mainPorts(fx);
+    REQUIRE_FALSE(mp.in.empty());
+    CHECK(u.wired(u.sat, "out", fx, mp.in));
+    CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+    REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.doc() == start);
+  }
+  // ---- an instrument plugin on a cable that is not the notes: refused with the reason, nothing added ----
+  {
+    const size_t h0 = u.history();
+    u.view().sync();
+    u.d.move(u.onCable(u.wireEdge(u.lfoWire)));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.step();
+    pickPlugin(u.menu(), u.d, "synth", "pq_test_synth");
+    CHECK(u.history() == h0);
+    CHECK_MESSAGE(u.ctx.status().find("instrument") != std::string::npos, u.ctx.status());
+  }
+}
+
 TEST_CASE("render: project-cable-drag matches the golden image") {
   const char* name = "project-cable-drag";
   uint32_t w = 0, h = 0;

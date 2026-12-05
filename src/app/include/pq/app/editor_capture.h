@@ -18,8 +18,8 @@
 // content wherever it is placed — off the virtual desktop, at (-32000, -32000), cloaked, layered with alpha 0 — except
 // minimised (no frames) and hidden (SW_HIDE: no capture item). GDI content is painted only where a window is on screen
 // unless the window is LAYERED (its own redirection surface): an off-screen non-layered window captures black for GDI
-// editors (DXGI flip-model swapchains capture everywhere). So the host window is a layered, alpha-0, click-through
-// WS_POPUP off the virtual desktop.
+// editors (DXGI flip-model swapchains capture everywhere). So the host window is a layered, click-through WS_POPUP off
+// the virtual desktop (PB.3: alpha 1 of 255, not 0, so WindowFromPoint can find it while it handles an event).
 
 #include <atomic>
 #include <cstdint>
