@@ -1884,3 +1884,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: the sweep's audits (SW.A UI / UX, SW.B engine / JIT) and fixes SW.1–SW.8 merged; open: SW-A-20 band-by-band relayout (S-drag at 8.26 / 8.33 ms), ~120 ns/block of MT.6's fixed cost, Q?-SW-a (S-resize undo), Q?-SW.5-a (Spread column only on the module in use), Q?-SW.7-a (number-box double-click).
 - Verified: ./scripts/build.ps1 -Full on ef0c79ab: 96/96 (721 s). The user's build/release pqdaw.exe rebuilt from ef0c79ab.
 - Perf / CPU-efficiency check: see SW.2 / SW.3 / SW.5 / SW.6 entries.
+
+## 2026-12-05 · PB.1 · task/PB.1-scanner (merged b72e1799)
+- Did: header check before any child (only Windows x64 PE reaches a child; Linux / macOS / 32-bit / ARM = ScanStatus::Skipped with a plain reason, left out of the failed list); empty bundle fails without a child; nested .vst3 bundles entered (dearVR MICRO); plain child failure reasons (missing DLL / timed out / crashed while scanning); groupCopies() in descriptor.h groups copies per plugin.
+- Verified: pq_tests_plugins 44/44 cases; -Affected: pq_tests_app, pqdaw_idle_shell, JI lowering timing passed on re-run. User's folders into a scratch cache: ok 135 → 136, failed 14 → 2 (Blackhole empty bundle; AD2 timeout under 4 parallel scans), skipped 0 → 11.
+- Perf / CPU-efficiency check: 70-byte header read only for files not cached ok; 11 fewer child processes on the user's folders.
