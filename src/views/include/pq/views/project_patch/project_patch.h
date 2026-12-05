@@ -211,6 +211,10 @@ struct Node {
   // size (`editorW` × `editorH` world units, unscaled) — larger when its pins need it.
   bool editor = false;
   float editorW = 0.0f, editorH = 0.0f;
+  // PB.4: a plugin device whose editor is NOT projected into its block (Off, in its Window, refused by the node probe,
+  // still opening, no editor, no editor host) is drawn as its PLUGIN FACE (project_patch/plugin_face.cpp): its name,
+  // vendor and format, an "Open editor" button and its params as knobs (pluginFaceSize) — never an empty box.
+  bool pluginFace = false;
   // A closed group's members (any depth): a wire to / from one of them ends on the group's block at a port named
   // "<port>@<device id>" (labelled with the port's name).
   std::vector<doc::DeviceId> inner;
@@ -451,7 +455,19 @@ inline constexpr float kTuningGap = 40.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
 inline constexpr float kValueKnobW = 48.0f, kValueKnobH = 56.0f;      // GU.5b: a value block's knob
 inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title strip (above the editor's picture)
+// PB.4: a plugin face (Node::pluginFace): the title strip (kEditorTitleH), a line for vendor and format, the "Open
+// editor" button, then up to kPluginFaceKnobs knobs in rows of kPluginFaceCols cells, a "+n more" line under them.
+inline constexpr float kPluginFaceInfoH = 14.0f, kPluginFaceButtonH = 18.0f, kPluginFacePad = 6.0f;
+inline constexpr float kPluginFaceCellW = 46.0f, kPluginFaceCellH = 50.0f, kPluginFaceMoreH = 12.0f, kPluginFaceMinW = 148.0f;
+inline constexpr size_t kPluginFaceKnobs = 8, kPluginFaceCols = 4;
 }  // namespace metrics
+
+// PB.4: the params plugin device `d`'s face shows as knobs (plugin_face.cpp): the plugin's own params that are not
+// hidden, read-only or its bypass, those with a value on the device (exposed: a knob turned before) first, each group in
+// the plugin's order, at most metrics::kPluginFaceKnobs; `more` (out): how many such params it leaves out.
+std::vector<uint32_t> pluginFaceParams(const doc::Device& d, size_t* more = nullptr);
+// The face's size (world units) for plugin device `d` (its knob count and whether a "+n more" line shows).
+ui::Vec2 pluginFaceSize(const doc::Device& d);
 
 // An expanded device (opened to its atoms in place): the size of what is drawn inside its frame, from the view.
 struct ExpandedSize {

@@ -295,6 +295,16 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
+    // PB.4: a plugin block not showing its editor is its plugin face (PluginFace: the view's panelMaker makes it; the
+    // block's unscaled size: a new size is a new face).
+    if (n.pluginFace) {
+      circuit::SceneFace f;
+      f.node = v;
+      f.owner = n.device.value;
+      f.path = std::string(kPluginFacePrefix) + std::to_string(std::lround(n.w / n.scale)) + "x" + std::to_string(std::lround(n.h / n.scale));
+      f.panel = true;
+      sc.faces.push_back(std::move(f));
+    }
     // TX.mixer-look: a track's mixer is drawn as its face (MixerFace: the view's panelMaker makes it); a new size (sends,
     // expanded) is a new face.
     if (n.kind == NodeKind::Mixer && n.band < pp.bands.size()) {
@@ -326,7 +336,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       case NodeKind::Lane: title.node = UINT32_MAX; break;  // (hidden)
       case NodeKind::Device:
         title.y = n.y + 8.0f;
-        if (n.editor) title.node = UINT32_MAX;  // VP.6: the editor face's strip says it
+        if (n.editor || n.pluginFace) title.node = UINT32_MAX;  // VP.6 / PB.4: the face's strip says it
         // GU.5b: an atom block's symbol carries a name only in a box (frac, cents_to_hz …), centred; the rest say it.
         if (n.symbol) {
           sc.strings[title.text] = n.symbol->title;

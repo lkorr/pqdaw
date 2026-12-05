@@ -1927,7 +1927,8 @@ Status setupPluginPanel(Shell& shell) {
 }
 
 // VP.13b (L23): the synth of plugin-panel as a node editor in the project patch view (its title strip, pop-out, close
-// and resize grip over the test synth's editor picture).
+// and resize grip over the test synth's editor picture). PB.4: the fx (its editor in a Window) and Tape Echo (Off) as
+// plugin faces (vendor and format, the editor button, their params as knobs).
 Status setupPluginNodeEditor(Shell& shell) {
   if (Status s = setupPluginPanel(shell); !s) return s;
   ViewContext& ctx = shell.context();

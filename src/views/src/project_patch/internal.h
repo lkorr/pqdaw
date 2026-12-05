@@ -25,6 +25,9 @@ class TextEdit;
 }
 namespace pq::views {
 class MosChart;
+namespace panel {
+class PanelTarget;
+}
 class MosCircle;
 }
 
@@ -133,6 +136,18 @@ inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
 inline constexpr std::string_view kEditorFacePrefix = "\x01" "editor:";
 // VP.6 (editor_face.cpp): the face of a node editor — the editor's picture under a title strip, input forwarded.
 std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 editor, ui::Vec2 block);
+// PB.4: the SceneFace path of a plugin device drawn as its plugin face ("<prefix><block w>x<h>").
+inline constexpr std::string_view kPluginFacePrefix = "\x01" "plugin-face:";
+// PB.4 (plugin_face.cpp): the face of a plugin block that does not show its editor — name, vendor and format, the "Open
+// editor" button (doc::PluginEditorMode Node, or its Window when the plugin is "always in a window" or its node failed;
+// in a Window already: raises it), the params of pluginFaceParams as knobs through `target` (one undo step per drag;
+// double-click: the default). A double-click on the block outside a knob opens the editor too (the canvas).
+std::unique_ptr<Face> makePluginFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 block, std::unique_ptr<panel::PanelTarget> target);
+// What the "Open editor" button / a double-click on plugin device `d`'s block does (nothing without an editor).
+void openPluginEditor(ViewContext& ctx, doc::DeviceId d);
+// PB.4: the hover text of plugin device `d`'s block: its name (title) and "<vendor> · <format> plugin" with what a
+// click, a double-click and its menu do (body).
+void pluginBlockInfo(ViewContext& ctx, const doc::Device& d, std::string& title, std::string& body);
 struct MixerSend {
   doc::TrackId target;  // the return
   std::string letter;   // its letter (the pin's label)

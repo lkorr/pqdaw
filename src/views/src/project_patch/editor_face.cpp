@@ -297,6 +297,11 @@ public:
       case kPopOut: body = "Open the editor in its own window."; break;
       case kClose: body = "Close the editor (Editor: Off)."; break;
       case kResize: body = "Drag to resize the editor."; break;
+      case kFrame: {  // PB.4: the title strip and the frame: what the block is
+        const doc::Snapshot& s = view_.context().doc();
+        if (const doc::Device* d = s != nullptr ? doc::findDevice(*s, device_).device : nullptr) pluginBlockInfo(view_.context(), *d, title, body);
+        break;
+      }
       default:
         body = "The plugin's editor. Click into it to give it the keys (Esc gives them back); the wheel turns its "
                "controls while it has them.";
