@@ -239,6 +239,16 @@ LRESULT CALLBACK editorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (msg == WM_MOUSEWHEEL) ScreenToClient(h, &p);  // wheel coordinates are screen coordinates
       e.x = p.x;
       e.y = p.y;
+      if ((gMode.load() & kPqModeHitTest) != 0) {  // PB.3: as JUCE's ComponentPeer::contains, the screen must show us there
+        POINT s = p;
+        ClientToScreen(h, &s);
+        const HWND at = WindowFromPoint(s);
+        if (at != h && !IsChild(h, at)) {
+          e.kind = kPqLogMouseRejected;
+          logEvent(e);
+          return 0;
+        }
+      }
       logEvent(e);
       if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetFocus(h);
       if (msg == WM_RBUTTONUP) openPopup(h, p.x, p.y);

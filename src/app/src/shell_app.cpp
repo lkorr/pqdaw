@@ -443,6 +443,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       };
       ec.wake = [type = app->userEvent_] { pushUser(type, kEditorPump); };
       ec.appKey = [raw](const ui::KeyEvent& k) { (void)raw->tree_.dispatchKey(k); };
+      // PB.3: the click that takes the activation back from a node editor is a click (SDL eats activation clicks)
+      ec.clickThrough = [](bool on) { SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, on ? "1" : "0"); };
       ec.windowOnly = [](const std::string& key) { return plugins::windowEditorFlag("", key); };  // the scan cache's
       ec.setWindowOnly = [](const std::string& key, bool on) {
         if (Status s = plugins::setWindowEditor("", key, on); !s) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());

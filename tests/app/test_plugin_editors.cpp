@@ -11,10 +11,11 @@
 //   capture   no session while the node is off screen
 //   size      a resize request resizes the node; the node's corner resizes the editor
 //   lifetime  deleting the device closes the editor and destroys its windows (none left)
-// Every editor window stays off the virtual desktop (alpha 0); press-follow is off (no window under the user's cursor).
+// Every editor window stays off the virtual desktop (alpha 1 of 255); press-follow is off (no window under the user's cursor).
 #include <doctest/doctest.h>
 
 #include <windows.h>
+#include <windowsx.h>
 #include <GL/gl.h>
 
 #include <chrono>
@@ -265,7 +266,7 @@ TEST_CASE("VP.6 editors: a node editor is captured, drawn at zoom 0.5 / 1 / 2.3,
     a.host->setMode(a.dev, doc::PluginEditorMode::Node);
     CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
     a.frames(2);
-    // The hidden host: a layered, alpha-0 popup off the virtual desktop, the editor its child.
+    // The hidden host: a layered, alpha-1 (of 255) popup off the virtual desktop, the editor its child.
     HWND hostWnd = static_cast<HWND>(a.host->hostWindow(a.dev));
     REQUIRE(hostWnd != nullptr);
     CHECK(IsWindow(hostWnd));
@@ -428,7 +429,7 @@ TEST_CASE("VP.6 editors: a node editor is captured, drawn at zoom 0.5 / 1 / 2.3,
       CHECK(a.host->capturing(a.dev));
       RECT on{};
       GetWindowRect(static_cast<HWND>(a.host->hostWindow(a.dev)), &on);
-      CHECK(on.right == 1);  // one column over the primary monitor's left edge (alpha 0, click-through)
+      CHECK(on.right == 1);  // one column over the primary monitor's left edge (alpha 1 of 255, click-through)
     }
 
     // ---- lifetime: the device deleted → the editor closed, its windows gone, before the instance ----
@@ -819,6 +820,207 @@ TEST_CASE("VP.6 editors: capture cost of an 800 x 600 editor; a static editor co
 }
 
 
+// PB.3 (docs/plans/PB.md "PB.3"): in the app the node editors took no input. The editor here hit-tests the screen as
+// JUCE editors do (kPqModeHitTest: a mouse message counts only where WindowFromPoint finds the editor), the host has a
+// main window (as the app's: the activation and capture rules apply). By real dispatch:
+//   hits      a click at zoom 0.5 / 1 / 2.3 arrives at the client point under it (never rejected); without the host's
+//             hit scope the same message is rejected (the oracle bites)
+//   wheel     after the click (the node holds the keys) a wheel step reaches the editor at the point under it
+//   keys      a key and typed text reach it
+//   activate  the editor activating its host while the node does not hold the keys gives the activation back to the
+//             main window; clicked into, the host keeps it, and the main window taking it back is a click-through
+//   capture   real mouse input sent to the editor while it holds the capture goes to the main window (its client point)
+namespace {
+struct MainProbe {
+  HWND hwnd = nullptr;
+  std::vector<std::pair<UINT, LPARAM>> mouse;  // mouse messages the stand-in main window got (message, lParam)
+  std::vector<POINT> at;                       // GetMessagePos for each
+  static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST)
+      if (auto* self = reinterpret_cast<MainProbe*>(GetWindowLongPtrW(h, GWLP_USERDATA))) {
+        self->mouse.push_back({m, l});
+        const DWORD p = GetMessagePos();
+        self->at.push_back({GET_X_LPARAM(p), GET_Y_LPARAM(p)});
+      }
+    return DefWindowProcW(h, m, w, l);
+  }
+  MainProbe() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"pq_pb3_main";
+    RegisterClassW(&wc);
+    // Off the virtual desktop (nothing on the user's screen), shown: it can be the active window.
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"pq_pb3_main", L"main", WS_POPUP, GetSystemMetrics(SM_XVIRTUALSCREEN) - 9000,
+                           GetSystemMetrics(SM_YVIRTUALSCREEN) + 200, 1600, 1000, nullptr, nullptr, wc.hInstance, nullptr);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  }
+  ~MainProbe() { DestroyWindow(hwnd); }
+};
+}  // namespace
+
+TEST_CASE("PB.3 editors: a node editor that hit-tests the screen takes clicks at 3 zooms, the wheel and keys; activation and capture go back to the main window") {
+  for (PluginFormat f : {PluginFormat::Clap, PluginFormat::Vst3}) {
+    const char* fmt = f == PluginFormat::Vst3 ? "vst3" : "clap";
+    CAPTURE(fmt);
+    MainProbe main;
+    std::vector<bool> through;
+    EditorApp a(f, [&](app::EditorHost::Config& c) {
+      c.mainWindow = main.hwnd;
+      c.clickThrough = [&](bool on) { through.push_back(on); };
+    });
+    auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+    REQUIRE(setMode != nullptr);
+    setMode(kPqModeHitTest);
+    a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+    a.frames(2);
+    HWND hostWnd = static_cast<HWND>(a.host->hostWindow(a.dev));
+    REQUIRE(hostWnd != nullptr);
+    CHECK((GetWindowLongPtrW(hostWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+
+    // ---- the oracle: outside a forwarded event the screen does not show the editor (click-through) ----
+    a.zoomTo(1.0);
+    HWND ed = a.editorHwnd();
+    REQUIRE(ed != nullptr);
+    pqt::drainLog(a.path);
+    SendMessageW(ed, WM_MOUSEMOVE, 0, MAKELPARAM(30, 40));
+    bool rejected = false;
+    for (const auto& e : pqt::drainLog(a.path)) rejected = rejected || e.kind == kPqLogMouseRejected;
+    CHECK(rejected);
+    CHECK((GetWindowLongPtrW(hostWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);  // (and stays click-through)
+
+    // ---- hits at three zooms ----
+    for (double z : {0.5, 1.0, 2.3}) {
+      CAPTURE(z);
+      a.zoomTo(z);
+      const float scale = a.host->editorScale(a.dev);
+      ed = a.editorHwnd();
+      pqt::drainLog(a.path);
+      a.d.click(a.at(30.0f, 40.0f));
+      a.frames(1);
+      bool down = false, up = false, refused = false;
+      for (const auto& e : pqt::drainLog(a.path)) {
+        refused = refused || e.kind == kPqLogMouseRejected;
+        if (e.kind != kPqLogMouse) continue;
+        if (e.msg == WM_LBUTTONDOWN) {
+          down = true;
+          CHECK(std::abs(e.x - std::lround(30.0f * scale)) <= 1);
+          CHECK(std::abs(e.y - std::lround(40.0f * scale)) <= 1);
+        }
+        if (e.msg == WM_LBUTTONUP) up = true;
+      }
+      CHECK(down);
+      CHECK(up);
+      CHECK_FALSE(refused);
+      CHECK((GetWindowLongPtrW(hostWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);  // click-through again after it
+    }
+
+    // ---- cost: the hit scope around each forwarded event makes no frames (hovering a static editor captures nothing) ----
+    {
+      for (int i = 0; i < 30; ++i) {  // (settled: no frame pending for 300 ms)
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      const uint64_t taken = a.host->stats().framesTaken;
+      for (int i = 0; i < 40; ++i) {
+        a.d.move(a.at(50.0f + static_cast<float>(i), 50.0f));
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      for (int i = 0; i < 20; ++i) {
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      CHECK(a.host->stats().framesTaken == taken);
+    }
+
+    // ---- the wheel (the node holds the keys since the click) and keys / text ----
+    {
+      const float scale = a.host->editorScale(a.dev);
+      pqt::drainLog(a.path);
+      CHECK(a.d.wheel(a.at(100.0f, 60.0f), 1.0f));
+      a.frames(1);
+      bool wheel = false, refused = false;
+      for (const auto& e : pqt::drainLog(a.path)) {
+        refused = refused || e.kind == kPqLogMouseRejected;
+        if (e.kind == kPqLogMouse && e.msg == WM_MOUSEWHEEL) {
+          wheel = true;
+          CHECK(std::abs(e.x - std::lround(100.0f * scale)) <= 1);
+          CHECK(std::abs(e.y - std::lround(60.0f * scale)) <= 1);
+          CHECK(static_cast<int16_t>(HIWORD(e.wparam)) == WHEEL_DELTA);
+        }
+      }
+      CHECK(wheel);
+      CHECK_FALSE(refused);
+      a.d.keyDown(static_cast<ui::Key>('k'));
+      a.d.keyUp(static_cast<ui::Key>('k'));
+      CHECK(a.d.type("x"));
+      bool k = false, x = false;
+      for (const auto& e : pqt::drainLog(a.path)) {
+        if (e.kind != kPqLogKey) continue;
+        k = k || (e.msg == WM_KEYDOWN && e.wparam == 'K');
+        x = x || (e.msg == WM_CHAR && e.wparam == 'x');
+      }
+      CHECK(k);
+      CHECK(x);
+    }
+
+    // ---- activation: clicked into, the editor took the focus (the test synth sets it on a press): the host may stay
+    // active; the main window taking it back is a click-through ----
+    a.frames(2);
+    if (GetActiveWindow() == hostWnd) {  // (a background test process: the thread's active window)
+      through.clear();
+      SetActiveWindow(main.hwnd);
+      a.frames(2);
+      CHECK(GetActiveWindow() == main.hwnd);
+      REQUIRE(through.size() == 2);
+      CHECK(through[0]);
+      CHECK_FALSE(through[1]);
+    } else {
+      MESSAGE("the editor's SetFocus did not activate its host here (no foreground?): activation checks skipped");
+    }
+    // Esc: the node gives the keys back; an editor activating its host now gets the activation sent back.
+    a.d.keyDown(ui::key::kEscape);
+    a.d.keyUp(ui::key::kEscape);
+    SetActiveWindow(main.hwnd);
+    a.frames(1);
+    SetFocus(a.editorHwnd());  // (as Serum 2 / Pigments do when shown or opened)
+    const bool stole = GetActiveWindow() == hostWnd;
+    a.frames(2);
+    if (stole) CHECK(GetActiveWindow() == main.hwnd);
+
+    // ---- capture: real input for an editor holding the capture goes to the main window ----
+    {
+      ed = a.editorHwnd();
+      SetCapture(ed);
+      main.mouse.clear();
+      main.at.clear();
+      pqt::drainLog(a.path);
+      PostMessageW(ed, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(5, 6));
+      PostMessageW(ed, WM_LBUTTONUP, 0, MAKELPARAM(5, 6));
+      pumpWin32();
+      ReleaseCapture();
+      REQUIRE(main.mouse.size() == 2);
+      CHECK(main.mouse[0].first == WM_MOUSEMOVE);
+      CHECK(main.mouse[1].first == WM_LBUTTONUP);
+      for (size_t i = 0; i < main.mouse.size(); ++i) {  // its client point where the message happened
+        POINT p = main.at[i];
+        ScreenToClient(main.hwnd, &p);
+        CHECK(GET_X_LPARAM(main.mouse[i].second) == p.x);
+        CHECK(GET_Y_LPARAM(main.mouse[i].second) == p.y);
+      }
+      bool editorGot = false;
+      for (const auto& e : pqt::drainLog(a.path)) editorGot = editorGot || e.kind == kPqLogMouse || e.kind == kPqLogMouseRejected;
+      CHECK_FALSE(editorGot);
+    }
+    setMode(0);
+  }
+}
+
 // The live check with the machine's own plugins (VP.6, VP.6b; not in any tier: PQ_REAL_PLUGINS="<file>;<file>…",
 // pictures into PQ_REAL_DUMP/<name>.png). Each file: described and inserted in this process (a crash here is a host
 // bug to find), an instrument played (a note on key 60 for 0.5 s on the calling thread, the output's peak), its editor
@@ -979,9 +1181,16 @@ TEST_CASE("VP.6 editors: live check with installed plugins (PQ_REAL_PLUGINS)" * 
         }, 0);
       }
       if (const char* cl = std::getenv("PQ_REAL_CLICK")) {
-        float fx = 0.5f, fy = 0.5f;
-        if (std::sscanf(cl, "%f,%f", &fx, &fy) == 2) {
+        float fx = 0.5f, fy = 0.5f, tx = 0.0f, ty = 0.0f;
+        const int n = std::sscanf(cl, "%f,%f,%f,%f", &fx, &fy, &tx, &ty);
+        // PB.3: "fx,fy,tx,ty": a drag from one point to the other in 12 steps instead of a click. (A drag on a JUCE knob
+        // in unbounded mode moves the REAL cursor: JUCE sets it — measured with Pigments.)
+        if (n == 4) {
+          a.d.drag(a.at(size.x * fx, size.y * fy), a.at(size.x * tx, size.y * ty), 12);
+        } else if (n == 2) {
           a.d.click(a.at(size.x * fx, size.y * fy));
+        }
+        if (n == 2 || n == 4) {
           for (int i = 0; i < 40; ++i) {
             a.frames(1);
             (void)a.d.render();

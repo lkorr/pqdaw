@@ -37,6 +37,30 @@ constexpr wchar_t kWindowClass[] = L"pqdaw_editor_window";
 std::atomic<uint32_t> gLiveWindows{0};
 std::vector<EditorHost*> gHosts;  // main thread: the live hosts (the WinEvent hook finds them) // lint-static-ok: app UI thread
 bool gClassesRegistered = false;  // lint-static-ok: app UI thread
+// PB.3: posted to a node host: give the activation back to the main window / end the click-through.
+constexpr UINT kMsgGiveBack = WM_APP + 0x51;
+constexpr UINT kMsgClickThroughEnd = WM_APP + 0x52;
+
+// PB.3: the host is hit-testable while a forwarded event is handled (not click-through; it is topmost, and its alpha is
+// 1 of 255, not 0: WindowFromPoint skips an alpha-0 layered window as it skips a click-through one): editors that check
+// the screen under an event (JUCE's ComponentPeer::contains calls WindowFromPoint) find themselves there. Measured before
+// it: Pigments ignored every forwarded click. Restored on leaving the scope: the real mouse never meets the host.
+// (Toggling only the style: ~30 us a forwarded event; toggling the alpha as well cost ~250 us.)
+class HitScope {
+public:
+  explicit HitScope(HWND h) noexcept : h_(h), ex_(h != nullptr ? GetWindowLongPtrW(h, GWL_EXSTYLE) : 0) {
+    if (h_ != nullptr) SetWindowLongPtrW(h_, GWL_EXSTYLE, ex_ & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
+  }
+  ~HitScope() {
+    if (h_ != nullptr && IsWindow(h_)) SetWindowLongPtrW(h_, GWL_EXSTYLE, ex_);
+  }
+  HitScope(const HitScope&) = delete;
+  HitScope& operator=(const HitScope&) = delete;
+
+private:
+  HWND h_;
+  LONG_PTR ex_;
+};
 
 double nowSeconds() {
   using namespace std::chrono;
@@ -236,6 +260,7 @@ struct EditorHost::Entry {
   HWND dragTarget = nullptr, hoverTarget = nullptr, focusTarget = nullptr;
   uint32_t buttons = 0;  // MK_* held
   POINT lastClient{0, 0};
+  ui::Vec2 lastAt{0.0f, 0.0f};  // the last event's point (world units)
   bool followed = false, focused = false;
   ui::Cursor cursor = ui::Cursor::Arrow;
 };
@@ -259,6 +284,27 @@ struct HostWindowProc {
       case WM_MOUSEACTIVATE:
         if (e != nullptr && e->mode == doc::PluginEditorMode::Node) return MA_NOACTIVATE;
         break;
+      case WM_ACTIVATE:
+        // PB.3: an editor activated its host (SetFocus on a child: at open, at show, on a click). Unless its node holds
+        // the keys (clicked into: the editor may take text natively), the activation goes back to the main window
+        // (after this message, not from inside the activation). Leaving it for the main window by a click: that click
+        // is a click (Config::clickThrough), not only the activation SDL would eat.
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Node && e->host->cfg_.mainWindow != nullptr) {
+          if (LOWORD(wp) != WA_INACTIVE) {
+            if (!e->focused) PostMessageW(h, kMsgGiveBack, 0, 0);
+          } else if (reinterpret_cast<HWND>(lp) == static_cast<HWND>(e->host->cfg_.mainWindow) && e->host->cfg_.clickThrough) {
+            e->host->cfg_.clickThrough(true);
+            PostMessageW(h, kMsgClickThroughEnd, 0, 0);
+          }
+        }
+        break;
+      case kMsgGiveBack:
+        if (e != nullptr && !e->focused && GetActiveWindow() == h && e->host->cfg_.mainWindow != nullptr)
+          SetActiveWindow(static_cast<HWND>(e->host->cfg_.mainWindow));
+        return 0;
+      case kMsgClickThroughEnd:
+        if (e != nullptr && e->host->cfg_.clickThrough) e->host->cfg_.clickThrough(false);
+        return 0;
       case WM_KEYDOWN:
       case WM_KEYUP:
       case WM_SYSKEYDOWN:
@@ -337,6 +383,9 @@ EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : 
   gHosts.push_back(this);
   winEventHook_ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, reinterpret_cast<WINEVENTPROC>(&EditorHost::winEvent),
                                   GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+  // PB.3: real mouse input captured by a node editor goes to the main window (getMessageHook). This thread only.
+  if (cfg_.mainWindow != nullptr)
+    msgHook_ = SetWindowsHookExW(WH_GETMESSAGE, reinterpret_cast<HOOKPROC>(&EditorHost::getMessageHook), nullptr, GetCurrentThreadId());
   storeSub_ = store_.subscribe([this](const doc::StoreEvent&) {
     modesDirty_ = true;
     if (cfg_.wake) cfg_.wake();
@@ -356,6 +405,7 @@ EditorHost::~EditorHost() {
   for (auto& [id, e] : entries_) close(id, *e);
   entries_.clear();
   if (winEventHook_ != nullptr) UnhookWinEvent(static_cast<HWINEVENTHOOK>(winEventHook_));
+  if (msgHook_ != nullptr) UnhookWindowsHookEx(static_cast<HHOOK>(msgHook_));
   std::erase(gHosts, this);
   GlTap::collect();
   if (gHosts.empty()) GlTap::shutdown();  // VP.6c: no hooks left behind the last host
@@ -459,13 +509,17 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Node) {
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     e.home = {vx - 4400 * static_cast<int>(1 + slotCounter_++ % 6), vy + 16};
-    e.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, kHostClass, L"pqdaw editor host",
+    // (PB.3: topmost: under the cursor while a press is followed and hit-testable in a HitScope, it must be the window
+    // WindowFromPoint finds there, above the main window; invisible and click-through otherwise)
+    e.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST, kHostClass,
+                             L"pqdaw editor host",
                              WS_POPUP | WS_CLIPCHILDREN, e.home.x, e.home.y, 64, 64, nullptr, nullptr, hi, &e);
     if (e.hwnd == nullptr) {
       e.failed = true;
       return;
     }
-    SetLayeredWindowAttributes(e.hwnd, 0, 0, LWA_ALPHA);  // invisible, still captured (editor_capture.h)
+    // Invisible (alpha 1 of 255: PB.3, so WindowFromPoint finds it inside a HitScope), still captured (editor_capture.h)
+    SetLayeredWindowAttributes(e.hwnd, 0, 1, LWA_ALPHA);
     ShowWindow(e.hwnd, SW_SHOWNOACTIVATE);
     startTap(e);  // VP.6c: before the editor opens (an editor drawing on demand may present only once)
   } else {
@@ -882,7 +936,7 @@ bool EditorHost::framePending(doc::DeviceId d) {
 }
 
 // VP.6c: where a node editor's host rests. Shown: its rightmost pixel column over the left edge of the main window's
-// monitor — still invisible (alpha 0) and click-through — because editors that draw on the monitor's vertical blank
+// monitor — still invisible (alpha 1 of 255) and click-through — because editors that draw on the monitor's vertical blank
 // (JUCE 7 / 8: a window on no monitor gets no repaint, measured: Squash presented once and never again, input included)
 // draw only on a monitor. Not shown: off the virtual desktop (they stop drawing: nothing is spent on them).
 static POINT restOf(const EditorHost::Entry& e, void* mainWindow) {
@@ -895,13 +949,22 @@ static POINT restOf(const EditorHost::Entry& e, void* mainWindow) {
   return {mi.rcMonitor.left - static_cast<LONG>(std::max<uint32_t>(e.pw, 1)) + 1, mi.rcMonitor.top};
 }
 
-void EditorHost::placeHost(Entry& e, bool follow) {
+void EditorHost::placeHost(Entry& e, bool follow, bool wheel) {
   if (e.hwnd == nullptr || e.mode != doc::PluginEditorMode::Node) return;
   POINT at = restOf(e, cfg_.mainWindow);
   if (follow) {
+    // The event's point where the node shows it on the screen (PB.3: what the physical cursor is over for real input,
+    // and consistent with the forwarded coordinates for any input), else the cursor.
     ui::Vec2 c{0.0f, 0.0f};
     if (cfg_.cursor) {
       c = cfg_.cursor();
+    } else if (wheel) {  // the wheel: where its message was (JUCE finds the wheel's window and point by GetMessagePos)
+      const DWORD m = GetMessagePos();
+      c = {static_cast<float>(GET_X_LPARAM(m)), static_cast<float>(GET_Y_LPARAM(m))};
+    } else if (e.placed && e.world.x > 0.0f && e.world.y > 0.0f) {
+      const ui::Rect& pl = e.placement;
+      const ui::Vec2 dev{pl.x0 + e.lastAt.x * (pl.x1 - pl.x0) / e.world.x, pl.y0 + e.lastAt.y * (pl.y1 - pl.y0) / e.world.y};
+      c = cfg_.toScreen ? cfg_.toScreen(dev) : dev;
     } else {
       POINT p{};
       GetCursorPos(&p);
@@ -925,6 +988,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
   Entry& e = *it->second;
   POINT c{static_cast<LONG>(std::lround(p.at.x * e.scale)), static_cast<LONG>(std::lround(p.at.y * e.scale))};
   e.lastClient = c;
+  e.lastAt = p.at;
   const ui::Mods mods = p.mods;
   const uint32_t keys = (mods & ui::mod::kCtrl ? MK_CONTROL : 0u) | (mods & ui::mod::kShift ? MK_SHIFT : 0u);
   auto lparamIn = [&](HWND target) {
@@ -936,6 +1000,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     SendMessageW(target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
     e.cursor = cursorOf(GetCursor());
   };
+  const HitScope hit(e.hwnd);  // PB.3: the editor finds itself under the event (WindowFromPoint)
   using K = Pointer::Kind;
   switch (p.kind) {
     case K::Down: {
@@ -999,6 +1064,10 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     case K::Wheel: {
       POINT q = c;
       HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      // PB.3: the wheel's point under the cursor for the step (JUCE finds the wheel's window and point by
+      // GetMessagePos), back after it
+      const bool follow = cfg_.pressFollow && !e.followed;
+      if (follow) placeHost(e, true, true);
       POINT s = c;
       ClientToScreen(e.hwnd, &s);
       const LPARAM lp = MAKELPARAM(static_cast<int16_t>(s.x), static_cast<int16_t>(s.y));
@@ -1011,6 +1080,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
         SendMessageW(target, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.x * WHEEL_DELTA))), lp);
         any = true;
       }
+      if (follow) placeHost(e, false);
       return any;
     }
     case K::Leave:
@@ -1170,6 +1240,43 @@ void EditorHost::relocatePopup(void* hwndIn) {
   SetWindowPos(w, nullptr, sx, sy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   ++stats_.popupsMoved;
   lastPopupAt_ = {static_cast<float>(sx), static_cast<float>(sy)};
+}
+
+// PB.3: CAPTURE (editor_host.h). The host is click-through, so the system sends real mouse input into a node editor's
+// windows only when the editor took the capture on a forwarded press (JUCE, VSTGUI), or the wheel to an editor holding
+// the Win32 focus. Then it is the main window's: its client point from where the message happened (msg.pt), so the face
+// keeps the drag and maps it through the zoom (the editor still gets it, forwarded). The system's WM_MOUSELEAVE for such
+// a window (the cursor is never over the invisible host) is dropped: the face sends a leave when the pointer leaves it.
+bool EditorHost::reroute(void* msg) {
+  MSG& m = *static_cast<MSG*>(msg);
+  if (cfg_.mainWindow == nullptr || m.hwnd == nullptr) return false;
+  const HWND root = GetAncestor(m.hwnd, GA_ROOT);
+  for (const auto& [id, e] : entries_) {
+    if (e->hwnd != root || e->mode != doc::PluginEditorMode::Node) continue;
+    if (m.message == WM_MOUSELEAVE) {
+      m.message = WM_NULL;
+      return true;
+    }
+    const HWND main = static_cast<HWND>(cfg_.mainWindow);
+    if (m.message != WM_MOUSEWHEEL && m.message != WM_MOUSEHWHEEL) {  // (the wheel's lParam is screen px already)
+      POINT p = m.pt;
+      ScreenToClient(main, &p);
+      m.lParam = MAKELPARAM(static_cast<int16_t>(p.x), static_cast<int16_t>(p.y));
+    }
+    m.hwnd = main;
+    return true;
+  }
+  return false;
+}
+
+intptr_t __stdcall EditorHost::getMessageHook(int code, uintptr_t wp, intptr_t lp) {
+  if (code == HC_ACTION && lp != 0) {
+    const UINT msg = reinterpret_cast<const MSG*>(lp)->message;
+    if ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE)
+      for (EditorHost* h : gHosts)
+        if (h->reroute(reinterpret_cast<MSG*>(lp))) break;
+  }
+  return CallNextHookEx(nullptr, code, static_cast<WPARAM>(wp), static_cast<LPARAM>(lp));
 }
 
 }  // namespace pq::app

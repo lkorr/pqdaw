@@ -3004,3 +3004,17 @@ Per display (how it was drawn → what was wrong → what changed):
   one-line description (tabs, All, Spread cells, the page, knobs, toolbar…); with the detail view open the info view
   beside it already says it. Golden: `tests/views/golden/lane-strip-info.png`.
 - **Please check:** whether the info line should also show while the detail view is open (it would duplicate the info view).
+
+## 2026-12-05 · PB.3 · 👁 Plugin editors in nodes take input; effect plugins insert onto a cable
+- **Node editors react:** JUCE-built editors (Pigments, ST4b, …) ignored every click in the node: they check that the
+  screen shows them under the mouse, and the invisible host window never did. Now clicks, the wheel and typing reach
+  them (checked in a pqdaw I launched: Pigments tab clicks, preset-browser wheel scroll, typing "bass" into its search;
+  Serum 2 tab clicks and wheel on a knob; ST4b buttons and a knob drag).
+- **No lost clicks / keys:** Serum 2 and Pigments grabbed the keyboard when their node opened or showed, so Space etc.
+  went to the plugin and your next click on pqdaw only re-activated the window. pqdaw now takes the keys back unless you
+  clicked into the editor, and the click that leaves an editor you typed into counts as a click.
+- **Effect plugins on cables:** Tab over a cable → Plugins → an effect plugin is spliced into that cable (one undo);
+  from a cable dropped on empty space it is wired from it, like any effect.
+- **Please check with your real mouse:** knob drags in Pigments / Serum 2 nodes at a few zooms (synthetic input cannot
+  move the real cursor, which their knob drags use); a drag in a node is measured in screen pixels, as in the pop-out
+  window.

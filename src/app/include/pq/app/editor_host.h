@@ -7,18 +7,33 @@
 //   Window   the editor in a top-level window OWNED by the main window (above it, never behind; its own title bar, in the
 //            taskbar with pqdaw), resizable when the editor is; its place is the view state's (x, y), saved with the
 //            project. Closing it sets the mode to Off.
-//   Node     the editor attached to a HIDDEN HOST WINDOW — a layered (alpha 0), click-through, no-activate WS_POPUP tool
-//            window off the virtual desktop (what Windows.Graphics.Capture still captures, GDI and GPU editors alike:
-//            pq/app/editor_capture.h has the measurements) — and captured while its node is on screen (the face's
-//            setShown): no session while off screen, frames only when the editor redraws, a frame copied to the GPU only
-//            when one arrived (picture()). The face draws the frame as one textured quad (mip-mapped).
+//   Node     the editor attached to a HIDDEN HOST WINDOW — a layered (alpha 1 of 255), click-through, no-activate,
+//            topmost WS_POPUP tool window off the virtual desktop (what Windows.Graphics.Capture still captures, GDI and
+//            GPU editors alike: pq/app/editor_capture.h has the measurements) — and captured while its node is on screen
+//            (the face's setShown): no session while off screen, frames only when the editor redraws, a frame copied to
+//            the GPU only when one arrived (picture()). The face draws the frame as one textured quad (mip-mapped).
 //            INPUT: a pointer event in the editor's world units → client px (× the editor's scale) → the deepest child
 //            window there (ChildWindowFromPointEx descent) → WM_MOUSEMOVE / buttons (double-clicks where the class takes
 //            them) / WM_MOUSEWHEEL, with the drag's target kept until the button is released; WM_SETCURSOR, its cursor
-//            reported to the face. PRESS-FOLLOW: during a press the host window is moved so the pressed client point lies
-//            under the physical cursor (still invisible: alpha 0, click-through), so editors that read the cursor
-//            themselves (GetCursorPos, or real mouse input after SetCapture) see consistent positions; it goes back off
-//            screen when the press ends. KEYS (Q?-VP-l): while the node holds the canvas's key focus they are posted to
+//            reported to the face.
+//            PB.3 HIT SCOPE: while the editor handles a forwarded event the host is not click-through (WindowFromPoint
+//            skips click-through and alpha-0 layered windows; hence alpha 1 and topmost): editors that check the screen
+//            under an event (JUCE's ComponentPeer::contains → WindowFromPoint; Pigments ignored every click without it)
+//            find themselves there.
+//            PRESS-FOLLOW: during a press — and for a wheel step (JUCE places it at GetMessagePos) — the host window is
+//            moved so the client point lies where the node shows it on the screen, i.e. under the physical cursor (still
+//            invisible and click-through), so editors that read the cursor themselves (GetCursorPos, or real mouse input
+//            after SetCapture) see consistent positions; it goes back off screen when the press ends. (Such editors
+//            measure a drag in screen px, not through the zoom.)
+//            PB.3 CAPTURE: real mouse input the system sends to a node editor's window (it took the capture on a press:
+//            JUCE, VSTGUI) is handed to the main window instead (a WH_GETMESSAGE hook on this thread: msg.pt → the main
+//            window's client px), so the node's drag goes on through the face; a WM_MOUSELEAVE the system posts there is
+//            dropped (the face sends its own).
+//            PB.3 ACTIVATION: an editor that activates its host (SetFocus at open, at show, on a click) while its node
+//            does not hold the keys gives the activation back to the main window; while it holds them (clicked into) the
+//            host may stay active (native text entry), and the click on the main window that takes it back is a click,
+//            not only an activation (Config::clickThrough).
+//            KEYS (Q?-VP-l): while the node holds the canvas's key focus they are posted to
 //            the child that took the focus (WM_KEYDOWN / WM_KEYUP / WM_CHAR); Esc or a press elsewhere gives them back.
 //            If the editor took the Win32 focus itself, the keys reach it directly; keys it sends to its parent (ours:
 //            not consumed) go back to the app (Config::appKey). POPUPS: a top-level window of this thread shown while an
@@ -69,6 +84,9 @@ public:
     std::function<void()> wake;
     // A key the editor did not consume (it sent it to its parent): the app handles it.
     std::function<void(const ui::KeyEvent&)> appKey;
+    // PB.3: on while the main window takes the activation back from a node editor's host (the click that does it is a
+    // click, not only an activation: SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH), off again right after.
+    std::function<void(bool on)> clickThrough;
     // The plugin's "always in a window" flag by descriptor key ("<format>:<uid>"): the scan cache's
     // (plugins::windowEditorFlag / setWindowEditor). Unset: never.
     std::function<bool(const std::string& key)> windowOnly;
@@ -152,7 +170,7 @@ private:
   void applyModes();
   void notifyLayout();
   void applyResize(uint32_t device, Entry& e, uint32_t w, uint32_t h, bool fromEditor);
-  void placeHost(Entry& e, bool followCursor);
+  void placeHost(Entry& e, bool followCursor, bool wheel = false);
   void endPress(Entry& e);
   void saveWindowPlace(uint32_t device, Entry& e);
   bool ensureDevice();
@@ -163,6 +181,8 @@ private:
   void relocatePopup(void* hwnd);
   static void __stdcall winEvent(void* hook, unsigned long event, void* hwnd, long idObject, long idChild, unsigned long thread,
                                  unsigned long time);
+  static intptr_t __stdcall getMessageHook(int code, uintptr_t wp, intptr_t lp);  // PB.3: CAPTURE (above)
+  bool reroute(void* msg);  // MSG*: a node editor's real mouse input → the main window (true: changed)
   friend struct HostWindowProc;
 
   doc::DocumentStore& store_;
@@ -175,6 +195,7 @@ private:
   uint8_t wantLuid_[8] = {};  // the renderer's adapter, from the pool the faces paint with
   bool haveLuid_ = false;
   void* winEventHook_ = nullptr;
+  void* msgHook_ = nullptr;  // PB.3: WH_GETMESSAGE (with a main window)
   uint64_t storeSub_ = 0;
   bool modesDirty_ = true;
   uint32_t lastPressed_ = 0;  // the device of the last press (a menu it opens is its popup)

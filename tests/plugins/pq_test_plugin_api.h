@@ -48,6 +48,7 @@ enum PqTestLogKind : uint32_t {
   kPqLogPopupClick,   // x / y: popup client coordinates
   kPqLogMainThread,   // CLAP on_main_thread ran (after request_callback from a note-on)
   kPqLogActivate,     // VP.13a: activated (CLAP activate / VST3 setActive(true))
+  kPqLogMouseRejected,  // PB.3: a mouse message ignored in kPqModeHitTest (the screen does not show the editor there)
 };
 
 // VP.13a: pq_test_synth's test modes ("pq_test_plugin_set_mode", PqTestSetModeFn; a bit set, 0 = none, per file):
@@ -56,6 +57,8 @@ enum PqTestMode : uint32_t {
                                     // CLAP allows; VST3 restartComponent(kLatencyChanged) in setActive)
   kPqModeIgnoreTuning = 2,          // CLAP: ignores CLAP_NOTE_EXPRESSION_TUNING (a note-dialect synth that does not
                                     // follow it)
+  kPqModeHitTest = 4,               // PB.3: the editor takes a mouse message only where WindowFromPoint finds it (as
+                                    // JUCE editors do); else it logs kPqLogMouseRejected
 };
 
 struct PqTestLogEntry {

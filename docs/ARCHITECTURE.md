@@ -1180,7 +1180,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   title-bar button (Off → Node → Window) or the node's own buttons. `app::EditorHost` (the app's `views::PluginEditors`,
   on `ViewContext::pluginEditors()`) follows it on the main thread (`pump`: the shell's kEditorPump / kEditorTick events
   and after `pumpPlugins`). **Window**: a top-level window owned by the main window, its place saved, WM_CLOSE = Off.
-  **Node**: the editor attached to a hidden host window — a LAYERED (alpha 0), click-through, no-activate WS_POPUP off
+  **Node**: the editor attached to a hidden host window — a LAYERED (alpha 1 of 255), click-through, no-activate, topmost WS_POPUP off
   the virtual desktop (measured: WGC captures every placement but minimised / hidden; GDI paints into an off-screen
   window only when it is layered) — captured by Windows.Graphics.Capture only while the node's face is shown (free-
   threaded pool; a frame arrival only raises a flag and wakes the loop). At paint the face asks `picture(pool)`: the
@@ -1194,9 +1194,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the editor's world size (its px / its scale) under a 20-unit title strip, drawn by `EditorFace` (project_patch/
   editor_face.cpp) as one textured quad. Input: face-local world units × the editor's scale → the deepest visible child
   by window rects → SendMessage of mouse / wheel messages (the press's target keeps the drag; double-clicks where the
-  class has CS_DBLCLKS), WM_SETCURSOR mapped to `ui::Cursor`; during a press the host window is moved so the pressed
-  point lies under the physical cursor (press-follow: editors that read the cursor or take SetCapture see consistent
-  positions; still invisible). Keys while the face holds the canvas's key focus go to the child the press focused
+  class has CS_DBLCLKS), WM_SETCURSOR mapped to `ui::Cursor`; PB.3: while the editor handles a forwarded event the
+  host is NOT click-through (a `HitScope`: JUCE editors check WindowFromPoint under each event, which skips
+  click-through and alpha-0 layered windows — Pigments took no click before); during a press, and for a wheel step at
+  GetMessagePos, the host window is moved so the event's point lies where the node shows it on the screen, under the
+  physical cursor (press-follow: editors that read the cursor or take SetCapture see consistent positions; still
+  invisible). PB.3: real mouse input the system sends into a node host's windows (an editor took the capture on a
+  forwarded press) is given to the main window by a WH_GETMESSAGE hook (msg.pt → its client px), the system's
+  WM_MOUSELEAVE there dropped; an editor activating its host (SetFocus at open / show) while its face does not hold the
+  keys has the activation given back to the main window, and the click that takes the activation back from a host the
+  user clicked into is a click (`Config::clickThrough`: SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH for that activation only). Keys while the face holds the canvas's key focus go to the child the press focused
   (Q?-VP-l, Q?-VP.6-b; Esc gives them back, also the Win32 focus); keys an editor passes to its parent (our host) go
   back to the app. Popups: SetWinEventHook(EVENT_OBJECT_SHOW) on this thread — a window owned by a host, or a menu over /
   near one (or the last pressed editor's menu) — moved to where the node shows its position. Zoom settled →
@@ -1236,7 +1243,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   a descendant with a pixel format (checked every 0.1 s for `probeSeconds` from the first capture) falls back to a
   Window only if the hooks are unavailable or no frame came from it within those seconds. Where a host rests
   (Q?-VP.6c-a): editors that repaint on a monitor's vertical blank (JUCE) paint only on a monitor, so a SHOWN node's
-  host rests with its last pixel column over the left edge of the main window's monitor (alpha 0, click-through: still
+  host rests with its last pixel column over the left edge of the main window's monitor (alpha 1, click-through: still
   invisible), a hidden node's host off the virtual desktop (they stop drawing). Input hit-testing skips a child that
   answers WM_NCHITTEST with HTTRANSPARENT (JUCE's OpenGL child: its events belong to the editor window under it).
 - **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
