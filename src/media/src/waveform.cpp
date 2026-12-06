@@ -460,7 +460,7 @@ Result<SampleWindowPtr> readSampleWindow(const fs::path& path, int64_t frame0, i
 
 // ---- analysis worker ----------------------------------------------------------------------------------------------
 
-AnalysisWorker::AnalysisWorker(bool background) : thread_([this, background] { run(background); }) {}
+AnalysisWorker::AnalysisWorker() : thread_([this] { run(); }) {}
 
 AnalysisWorker::~AnalysisWorker() {
   {
@@ -490,9 +490,7 @@ void AnalysisWorker::waitIdle() {
   idleCv_.wait(l, [&] { return (jobs_.empty() && !busy_) || stop_.load(std::memory_order_relaxed); });
 }
 
-void AnalysisWorker::run(bool background) {
-  // Background mode lowers the thread's CPU, I/O and memory priority (Windows' THREAD_MODE_BACKGROUND_BEGIN).
-  if (background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+void AnalysisWorker::run() {
   for (;;) {
     std::function<void()> job;
     {
@@ -507,7 +505,6 @@ void AnalysisWorker::run(bool background) {
     }
     job();
   }
-  if (background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
   std::lock_guard<std::mutex> l(m_);
   busy_ = false;
   idleCv_.notify_all();

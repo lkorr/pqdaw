@@ -160,12 +160,18 @@ using SampleWindowPtr = std::shared_ptr<const SampleWindow>;
 Result<SampleWindowPtr> readSampleWindow(const std::filesystem::path& path, int64_t frame0, int64_t frames);
 
 // ---- the analysis worker --------------------------------------------------------------------------------------------
-// One background thread that runs posted jobs in order. With `background` it runs in Windows' background mode
-// (THREAD_MODE_BACKGROUND_BEGIN: low CPU and I/O priority), so building overviews never competes with the audio, disk
-// or UI threads. Jobs check stopping() between chunks. The destructor drops queued jobs and joins the thread.
+// One thread that runs posted jobs in order, at NORMAL priority. (BR.R / BR.U: it ran in Windows' background mode,
+// THREAD_MODE_BACKGROUND_BEGIN — the idle CPU priority, low I/O and memory priority — so that building overviews never
+// competed with the audio, disk or UI threads. It did worse than not compete: whenever the cores were busy — playback's
+// workers, another process — it did not run at all, and a recording's overview, a deep-zoom window or a clip's
+// rendered waveform appeared seconds to minutes late or only once playback stopped. Measured, tests/media/
+// test_waveform.cpp "analysis worker (perf)": a 30 ms job beside 16 busy threads. The jobs are short, asked for by
+// what the user looks at and cancelled by the next; the audio workers are time-critical and the disk thread above
+// normal, so a normal-priority job still never takes a core from them — by priority alone, no affinity.) Jobs check
+// stopping() between chunks. The destructor drops queued jobs and joins the thread.
 class AnalysisWorker {
 public:
-  explicit AnalysisWorker(bool background = true);
+  AnalysisWorker();
   ~AnalysisWorker();
   AnalysisWorker(const AnalysisWorker&) = delete;
   AnalysisWorker& operator=(const AnalysisWorker&) = delete;
@@ -177,7 +183,7 @@ public:
   bool idle() const;
 
 private:
-  void run(bool background);
+  void run();
   mutable std::mutex m_;
   std::condition_variable cv_, idleCv_;
   std::deque<std::function<void()>> jobs_;

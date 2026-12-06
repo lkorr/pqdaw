@@ -18,8 +18,9 @@
 // 1 GiB; the browser's files use it too), else nowhere (built again next time). Both are off by default, so tests and
 // scenes never write a cache (not into fixture folders, not into the user's %LOCALAPPDATA%) unless they ask to.
 //
-// Threads: with a UI poster (ViewContext::setUiPoster, the app) requests run on two background workers (overviews;
-// sample windows, so a deep-zoom read never waits behind a long build); progress comes back to the UI thread through
+// Threads: with a UI poster (ViewContext::setUiPoster, the app) requests run on two workers (overviews; sample
+// windows, so a deep-zoom read never waits behind a long build), at normal priority (media::AnalysisWorker; BR.U: in
+// Windows' background mode they did not run while the cores were busy); progress comes back to the UI thread through
 // the poster (at most one pending post) and notifies view_change::kWaveforms. Without a poster (tests, scenes) a
 // request runs synchronously in the calling thread, so a painted scene shows its waveforms at once.
 //

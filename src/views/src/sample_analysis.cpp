@@ -79,7 +79,7 @@ void SampleAnalysis::request(doc::SampleId id, Entry& e) {
     finish(e);
     return;
   }
-  if (!worker_) worker_ = std::make_unique<media::AnalysisWorker>(true);
+  if (!worker_) worker_ = std::make_unique<media::AnalysisWorker>();
   {
     std::lock_guard<std::mutex> l(inbox_->m);
     inbox_->post = post;

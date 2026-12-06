@@ -16,7 +16,7 @@
 // file first, the other finds it), and on disk the project's `cache/analysis/` when the project has a directory and
 // the project cache is on (the app turns it on; off by default, so tests and scenes never write one).
 //
-// Threads: with a UI poster (ViewContext::setUiPoster, the app) the job runs on a background worker and its result
+// Threads: with a UI poster (ViewContext::setUiPoster, the app) the job runs on a worker thread and its result
 // comes back through the poster (notifies view_change::kSampleAnalysis); without one (tests, scenes) a request runs
 // synchronously in the calling thread.
 //
