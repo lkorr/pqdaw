@@ -364,10 +364,12 @@ public:
     dirty_.assign(texCols_, 1);
     toneRev_.assign(texCols_, 0u);
     noise_.assign(texRows_, tone_.floorDb);
+    applied_.assign(texRows_, tone_.floorDb);  // (ungated until the first estimate, as a new face)
     noiseValid_ = false;
     noiseSeeded_ = false;
     appliedValid_ = false;
     pending_.assign(texRows_, 0);
+    gateRows(0, texRows_);
     sinceNoise_ = phase_ % gateEvery();  // faces estimate on different columns (four faces fed alike do not all estimate in one frame)
     allChanged_ = true;
     return true;
@@ -430,6 +432,10 @@ public:
     // toward silence, the un-blend): one table, so a texel costs a gate and a lookup.
     toneLut_.resize(4097);
     for (uint32_t i = 0; i <= 4096; ++i) toneLut_[i] = levelColour(gammaLut_[i]);
+    gateOn_ = t.gate && !(t.depth <= 0.0f && t.expand == 1.0f);
+    invRange_ = 1.0f / std::max(1.0f, t.ceilDb - t.floorDb);
+    invKnee_ = 1.0f / std::max(1.0f, t.knee);
+    gateRows(0, texRows_);
     if (source) std::fill(dirty_.begin(), dirty_.end(), uint8_t{1});  // brightness is computed at the reduce
     ++rev_;  // recolour everything at the next colour()
   }
@@ -590,6 +596,7 @@ public:
     if (applied_.size() != rows || !appliedValid_) {
       applied_ = noise_;
       appliedValid_ = true;
+      gateRows(0, rows);
       ++rev_;  // everything, at the next colour()
       return;
     }
@@ -626,13 +633,7 @@ public:
           m[r] = g;
         }
       } else {
-        const float* cdb = cacheDb_.data() + off;
-        const int16_t* crow = cacheRow_.data() + off;
-        for (uint32_t r = 0; r < kBand; ++r) {
-          const uint32_t c = texelColour(cdb[r], crow[r], b * kBand + r, s);
-          diff |= m[r] ^ c;
-          m[r] = c;
-        }
+        diff = colourBand(off, b * kBand, s);
       }
       if (diff != 0) slotHit_[s] = 1;
     };
@@ -670,7 +671,8 @@ public:
     if (!sized() || lut_ == nullptr || pending_.size() != rows) return changedRows_;
     take_.clear();
     const uint32_t bands = rows / kBand;
-    const uint32_t budget = std::max<uint32_t>(1, kGateTexels / (texCols_ * kBand));
+    // (… and of a small picture at most an eighth of its rows, as it always was: its recolour is spread too.)
+    const uint32_t budget = std::max<uint32_t>(1, std::min(kGateTexels / (texCols_ * kBand), bands / 8));
     const uint32_t stride = bands > 1 ? (static_cast<uint32_t>(static_cast<float>(bands) * 0.618f) | 1u) % bands : 0u;  // odd: every band once
     for (uint32_t k = 0, b = rowCursor_ % bands; k < bands && take_.size() < budget; ++k, b = (b + stride) % bands) {
       bool any = false;
@@ -680,6 +682,7 @@ public:
         pending_[y] = 0;
         applied_[y] = noise_[y];
       }
+      gateRows(b * kBand, (b + 1) * kBand);
       take_.push_back(b);
       rowCursor_ = (b + stride) % bands;
     }
@@ -691,11 +694,7 @@ public:
       for (uint32_t s = 0; s < texCols_; ++s, off += kBand) {
         if (!filled_[s]) continue;  // an empty slot is the ground whatever the floor
         coloured_ += kBand;
-        for (uint32_t r = 0; r < kBand; ++r) {
-          const uint32_t c = texelColour(cacheDb_[off + r], cacheRow_[off + r], b * kBand + r, s);
-          diff |= c ^ mirror_[off + r];
-          mirror_[off + r] = c;
-        }
+        diff |= colourBand(off, b * kBand, s);
       }
       if (diff != 0)
         for (uint32_t y = b * kBand; y < (b + 1) * kBand; ++y) changedRows_.push_back(y);
@@ -739,6 +738,17 @@ public:
     }
   }
   void markAllChanged() noexcept { allChanged_ = true; }
+  // Tests: the texels of the filled slots that are not what texelColour gives for their cached level now (0 after a
+  // paint: every path that colours — a new column, a band of rows, eight at a time — writes the same texels).
+  size_t mismatches() const noexcept {
+    size_t n = 0;
+    for (uint32_t s = 0; s < texCols_; ++s) {
+      if (!filled_[s] || dirty_[s] || toneRev_[s] != rev_) continue;
+      for (uint32_t y = 0; y < texRows_; ++y)
+        if (mirror_[at(s, y)] != texelColour(cacheDb_[at(s, y)], cacheRow_[at(s, y)], y, s)) ++n;
+    }
+    return n;
+  }
   // Texels put through the colouring so far (tests: what a frame costs, counted).
   uint64_t coloured() const noexcept { return coloured_; }
 
@@ -762,10 +772,17 @@ private:
   uint32_t texelColour(float level, int16_t br, uint32_t y, uint32_t s) const noexcept {
     size_t q = 0;  // the level's position floor … ceiling, in 4096 steps
     if (br >= 0) {
-      const float tilt = tilt_[static_cast<size_t>(br)];
-      float db = level + tilt;
-      if (tone_.gate) db = gate(db, (y < applied_.size() ? applied_[y] : tone_.floorDb) + tilt);
-      q = static_cast<size_t>(std::clamp((db - tone_.floorDb) / std::max(1.0f, tone_.ceilDb - tone_.floorDb), 0.0f, 1.0f) * 4096.0f + 0.5f);
+      float db = level + tilt_[static_cast<size_t>(br)];
+      if (gateOn_) {
+        // PQ Meter's applyGate, on the row's constants (gateRows): below the knee down by depth · 60 dB over the knee
+        // width; above it stretched away from the knee (expand), the ceiling mapping to itself. Both sides computed,
+        // one picked (near the floor the side is a coin toss: no branch to mispredict), no division.
+        const float knee = rowKnee_[y], head = rowHead_[y], rel = db - knee;
+        const float up = knee + head * expandLut_[static_cast<size_t>(std::clamp(rel * rowInvHead_[y], 0.0f, 1.0f) * 4096.0f + 0.5f)];
+        const float down = db - tone_.depth * 60.0f * std::clamp(-rel * invKnee_, 0.0f, 1.0f);
+        db = rel >= 0.0f ? up : down;
+      }
+      q = static_cast<size_t>(std::clamp((db - tone_.floorDb) * invRange_, 0.0f, 1.0f) * 4096.0f + 0.5f);
     }
     if (tone_.source == 0) return toneLut_[q];
     // Hue from the attribute (the peak's own row: one hue along a reassigned line; or the column's brightness),
@@ -774,6 +791,49 @@ private:
     const float fa = tone_.fade > 0.0f ? std::clamp(t / tone_.fade, 0.0f, 1.0f) : 1.0f;
     const float attr = tone_.source == 2 ? bright_[s] : (br >= 0 ? 1.0f - static_cast<float>(br) / static_cast<float>(kRows - 1) : 0.0f);
     return ui::withAlpha(ui::scaleRgb(ui::lutAt(*lut_, std::clamp(attr, 0.0f, 1.0f)), t * fa), 255);
+  }
+  // One band of one slot (the kBand texels at `off`, rows y0 …) coloured into the mirror; returns the bits that changed.
+  // BR.P: under Colour by Level eight texels at a time (AVX2, the build's baseline) — texelColour's own arithmetic in
+  // the same order (the same texels, bit for bit), the tilt, the expander's curve and the colour table gathered.
+  uint32_t colourBand(size_t off, uint32_t y0, uint32_t s) noexcept {
+    uint32_t* m = mirror_.data() + off;
+    const float* cdb = cacheDb_.data() + off;
+    const int16_t* crow = cacheRow_.data() + off;
+    if (tone_.source != 0) {
+      uint32_t diff = 0;
+      for (uint32_t r = 0; r < kBand; ++r) {
+        const uint32_t c = texelColour(cdb[r], crow[r], y0 + r, s);
+        diff |= m[r] ^ c;
+        m[r] = c;
+      }
+      return diff;
+    }
+    static_assert(kBand % 8 == 0);
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), steps = _mm256_set1_ps(4096.0f), half = _mm256_set1_ps(0.5f);
+    const __m256 floorDb = _mm256_set1_ps(tone_.floorDb), invRange = _mm256_set1_ps(invRange_);
+    const __m256 invKnee = _mm256_set1_ps(invKnee_), depth = _mm256_set1_ps(tone_.depth * 60.0f);
+    __m256i diff = _mm256_setzero_si256();
+    for (uint32_t r = 0; r < kBand; r += 8) {
+      const __m256i br = _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(crow + r)));
+      const __m256i empty = _mm256_cmpgt_epi32(_mm256_setzero_si256(), br);  // no source row: the ground
+      __m256 db = _mm256_add_ps(_mm256_loadu_ps(cdb + r), _mm256_i32gather_ps(tilt_.data(), _mm256_andnot_si256(empty, br), 4));
+      if (gateOn_) {
+        const __m256 knee = _mm256_loadu_ps(rowKnee_.data() + y0 + r), head = _mm256_loadu_ps(rowHead_.data() + y0 + r);
+        const __m256 rel = _mm256_sub_ps(db, knee);
+        const __m256 tu = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(rel, _mm256_loadu_ps(rowInvHead_.data() + y0 + r)), zero), one);
+        const __m256i iu = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(tu, steps), half));
+        const __m256 up = _mm256_add_ps(knee, _mm256_mul_ps(head, _mm256_i32gather_ps(expandLut_.data(), iu, 4)));
+        const __m256 td = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(zero, rel), invKnee), zero), one);
+        const __m256 down = _mm256_sub_ps(db, _mm256_mul_ps(depth, td));
+        db = _mm256_blendv_ps(down, up, _mm256_cmp_ps(rel, zero, _CMP_GE_OQ));
+      }
+      const __m256 t = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(db, floorDb), invRange), zero), one);
+      const __m256i q = _mm256_andnot_si256(empty, _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(t, steps), half)));
+      const __m256i c = _mm256_i32gather_epi32(reinterpret_cast<const int*>(toneLut_.data()), q, 4);
+      diff = _mm256_or_si256(diff, _mm256_xor_si256(c, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(m + r))));
+      _mm256_storeu_si256(reinterpret_cast<__m256i*>(m + r), c);
+    }
+    return _mm256_testz_si256(diff, diff) ? 0u : 1u;
   }
   // Colour by Level: the colour of level position t (0 … 1, after gamma) — the ramp, faded toward the Silence colour.
   uint32_t levelColour(float t) const noexcept {
@@ -808,18 +868,27 @@ private:
     return ui::rgba(ch(0), ch(1), ch(2), ai);
   }
 
-  // PQ Meter's applyGate: below the knee (noise + threshold) down by depth · 60 dB over the knee width; above it the
-  // level is stretched away from the knee (expand) with the ceiling mapping to itself.
-  float gate(float db, float noise) const noexcept {
-    if (tone_.depth <= 0.0f && tone_.expand == 1.0f) return db;
-    const float knee = noise + tone_.thresh;
-    if (db >= knee) {
-      const float head = std::max(1.0f, tone_.ceilDb - knee);
-      const float t = std::min(db - knee, head) / head;
-      return knee + head * expandLut_[static_cast<size_t>(t * 4096.0f + 0.5f)];
+  // BR.P: the gate's constants of texel rows [y0, y1) — the knee (the row's applied floor + the threshold, tilted as
+  // the row's middle is: a texel row covers at most 8 analysis rows, a third of a dB of tilt), the headroom above it
+  // up to the ceiling and its reciprocal. Refreshed when a row's applied floor or the tone changes, so a texel pays no
+  // division and reads three numbers of its row.
+  void gateRows(uint32_t y0, uint32_t y1) {
+    if (rowKnee_.size() != texRows_) {
+      rowKnee_.assign(texRows_, 0.0f);
+      rowHead_.assign(texRows_, 1.0f);
+      rowInvHead_.assign(texRows_, 1.0f);
+      y0 = 0, y1 = texRows_;
     }
-    const float t = std::clamp((knee - db) / std::max(1.0f, tone_.knee), 0.0f, 1.0f);
-    return db - tone_.depth * 60.0f * t;
+    if (texRows_ == 0) return;
+    const uint32_t group = std::max<uint32_t>(1, kRows / texRows_);
+    for (uint32_t y = y0; y < y1 && y < texRows_; ++y) {
+      const float tilt = tilt_[std::min<size_t>(kRows - 1, static_cast<size_t>(y) * group + group / 2)];
+      const float knee = (y < applied_.size() ? applied_[y] : tone_.floorDb) + tilt + tone_.thresh;
+      const float head = std::max(1.0f, tone_.ceilDb - knee);
+      rowKnee_[y] = knee;
+      rowHead_[y] = head;
+      rowInvHead_[y] = 1.0f / head;
+    }
   }
 
   uint32_t cols_ = 0, texCols_ = 0, texRows_ = 0;
@@ -840,6 +909,9 @@ private:
   dsp::FreqAxis axis_;
   std::vector<float> noise_, applied_, rowDb_, vals_, band_, nb_;
   std::vector<float> bandPast_[2];  // the band targets of the last two passes
+  std::vector<float> rowKnee_, rowHead_, rowInvHead_;  // the gate per texel row (gateRows)
+  float invRange_ = 1.0f / 76.0f, invKnee_ = 1.0f / 40.0f;
+  bool gateOn_ = true;
   std::vector<uint32_t> toneLut_;  // Colour by Level: the colour by level position (4097 entries)
   std::vector<uint32_t> counts_, take_, changedRows_;
   std::vector<uint8_t> pending_, slotHit_;
@@ -1256,6 +1328,7 @@ public:
     return true;
   }
   float noiseDb(uint32_t y) const { return pic_.noiseDb(y); }
+  size_t colourMismatches() const { return pic_.mismatches(); }
   void setOptionForTest(std::string_view key, double v) {
     for (uint32_t i = 0; i < oCount; ++i)
       if (key == kOpts[i].key) setOption(i, v);
@@ -2085,6 +2158,11 @@ bool gramTexel(const MetaFace& f, uint64_t column, uint32_t y, ui::Rgba& rgba, f
 bool gramSlotTexel(const MetaFace& f, uint32_t slot, uint32_t y, ui::Rgba& rgba) {
   const auto* s = dynamic_cast<const SpectrogramFace*>(&f);
   return s != nullptr && s->slotTexel(slot, y, rgba);
+}
+
+size_t gramColourCheck(const MetaFace& f) {
+  const auto* s = dynamic_cast<const SpectrogramFace*>(&f);
+  return s != nullptr ? s->colourMismatches() : ~size_t{0};
 }
 
 float gramNoiseDb(const MetaFace& f, uint32_t y) {

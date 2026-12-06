@@ -691,8 +691,9 @@ TEST_CASE("spectrogram face: VZ.2 — Custom stops in dB (fenced by their neighb
 // The ticket: at canvas zoom 4.2 a Spectrogram stuttered. Measured (check build, 300 frames at 60 Hz): the UI frame went
 // 0.055 ms at zoom 1 → 1.2 ms (p99 4 – 10, max 25) at zoom 4.2 and 1.9 ms (max 16) at zoom 8, 5.7 → 140 → 173 KB uploaded
 // in 4 → 26 → 32 rects a frame, because the picture's texels followed the screen (1040 × 704 … 1024) and the gate's
-// floor estimate recoloured an eighth of the ROWS of that every paint, each row a cache line per column. The checks
-// below count (texels coloured, bytes, rects, textures); nothing is timed.
+// floor estimate recoloured an eighth of the ROWS of that every paint, each row a cache line per column. After: 0.03 ms
+// at zoom 1, 0.36 ms (p99 1 – 1.5) at zoom 4.2 and 8, in 3 rects. The checks below count (texels coloured, bytes,
+// rects, textures); nothing is timed.
 
 namespace {
 
@@ -903,5 +904,29 @@ TEST_CASE("spectrogram face: BR.P — a fast scroll steps at the display's rate 
     Clock::now() += 1.0 / 120.0;
     CHECK_FALSE(rig.face->update(Clock::now()));
     CHECK(rig.face->nextWake() > 1e12);
+  }
+}
+
+// The colouring paths (a new column; a band of rows whose floor moved; eight texels at a time under Colour by Level, one
+// at a time otherwise) write the same texels: after any paint the picture is what a fresh colouring would give.
+TEST_CASE("spectrogram face: BR.P — every colouring path writes the same texels") {
+  for (const float zoom : {1.0f, 2.0f, 4.2f}) {
+    FaceRig rig;
+    rig.scale = zoom;
+    rig.paint();
+    GramShown s = rig.play(1.0, movingFloor);
+    for (int i = 0; i < 60; ++i) {
+      s = rig.play(0.1, movingFloor);
+      if (i % 10 == 9) CHECK(gramColourCheck(*rig.face) == 0);
+    }
+    REQUIRE(s.read > 50);
+    const std::pair<const char*, double> options[] = {{"gexp", 2.5}, {"gdep", 0.4}, {"tilt", -3.0}, {"sil", 0.5},
+                                                      {"gate", 0.0}, {"gate", 1.0}, {"src", 1.0}, {"src", 2.0}};
+    for (const auto& [key, v] : options) {  // … and through the options
+      REQUIRE(gramTestControl(*rig.face, key, v));
+      for (int i = 0; i < 12; ++i) s = rig.play(0.1, movingFloor);
+      CAPTURE(std::string(key));
+      CHECK(gramColourCheck(*rig.face) == 0);
+    }
   }
 }

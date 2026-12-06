@@ -73,6 +73,9 @@ bool gramShown(const MetaFace& f, GramShown& out);
 bool gramTexel(const MetaFace& f, uint64_t column, uint32_t y, ui::Rgba& rgba, float& db, int& row);
 bool gramSlotTexel(const MetaFace& f, uint32_t slot, uint32_t y, ui::Rgba& rgba);  // by ring slot (Loop)
 float gramNoiseDb(const MetaFace& f, uint32_t y);  // the gate's noise floor estimate of texel row y
+// BR.P: the texels of the picture's filled columns that differ from a fresh colouring of their cached levels (0 after a
+// paint: the column, row-band and eight-at-a-time colouring paths agree bit for bit).
+size_t gramColourCheck(const MetaFace& f);
 // Sets one display option by its data key ("span", "ch", "map", …), or "freeze" / "sheet" (view state).
 bool gramTestControl(MetaFace& f, std::string_view key, double value);
 bool gramTestHover(MetaFace& f, ui::Vec2 local);  // the pointer over the plot (face-local; x < 0: none)
