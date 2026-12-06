@@ -40,3 +40,26 @@ is fully usable (click, drag, wheel, text entry), and make the editor look right
 Tests: input forwarding through real window events into the test plugin's editor (hits land at the right plugin coords
 at three zooms); a live check list in PROGRESS of which real plugins work. Verification: the touched test exes + views
 tier; no playback suites unless the host path changes.
+
+## PB.7 Plugin parameter strip, Configure, last-touched automation (user 2026-12-05) 👁
+User: "the param slider that's being modulated should then be shown in an external box below the vst … like how in
+ableton modulated params become their own sliders that you enable via the configure control … a list of every
+enabled/configured control should appear below the vst as a slider, that way the cables that modulate will connect to
+there"; "vst controls aren't being added to the automation lane … the last clicked vst control will be the active
+automation lane shown, then actually drawing automation populates the config sliders … like how it's done in ableton".
+Decided with the user (Configure button, Ableton-like):
+- Document: `Device::configured` (ordered list of plugin param ids, undoable command, saved). The strip shows configured ∪
+  automated ∪ wired ∪ mapped params (in configured order, then the others by id). A plugin gesture no longer counts as
+  configuring: `exposedPluginParams` keeps feeding the lowering (values still sync), the STRIP list is separate.
+- Node editor face (editor_face.cpp): a strip under the picture, one horizontal slider per listed param (name, value
+  text, depth ring via depth_arcs.h, a cable drop target like PluginFace::paramAt → faceParamAt), rows grow the node;
+  right-click → Remove (un-configure; automated / wired ones stay). The plugin face (editor Off) shows the same list first.
+- Configure toggle in the title strip: while on, a gesture (beginEdit / CLAP gesture) on a param adds it to `configured`
+  (one undo step per param). No new strip entries from gestures while off.
+- Last touched: plugin gestures reach the UI (PluginPool → ProjectLink → ViewContext "last touched param" for the
+  device's track; also strip slider presses and in-app knobs). The track's automation lane chooser selection follows it
+  (arrangement automation.cpp / openChooser state), without creating a lane. Drawing on it creates the lane (existing
+  path), and the param then shows in the strip.
+Tests: views (real dispatch): Configure on + fake gesture adds; off doesn't; cable dropped on a strip slider wires the
+param (Depth); last-touched switches the lane; drawing adds to the strip; Remove. app: a VST3 / CLAP test plugin gesture
+reaches the last-touched state. Verification: -Affected (document model changes).

@@ -40,3 +40,14 @@ params become Depth wires (or Raw, below) however is simplest; delete the dead l
   zooms; goldens for a knob with a unipolar, a bipolar and two stacked ranges.
 - Verification: document model + lowering + views → `-Affected -Slow` (lowering changes renders), + the ship
   pq_bench_dsp link. Update ARCHITECTURE / model.h "Modulation wires" in the same commit.
+
+## MD.4 Range rings on every automatable meta-module param (user 2026-12-05) 👁
+User: "the lfo modulator curve thing also needs to work for the delay slider and frankly any param that is automatable
+on a meta module, period. it doesnt work on delay slider rn and we need it to function on everything". MD.2/MD.3 left
+gaps (discrete controls, Noise / Sampler / analyser faces, EQ handles, the tempo slider) and the Delay's time slider
+(ruler slider rich element) has none. Every control on any meta-module face / panel that drives an automatable param
+gets the shared depth ring (depth_arcs.h): drawn when a Depth cable drives it, drag = depth, Alt+click = polarity,
+a cable drop target. Test: enumerate every meta module in the device library, every automatable param shown on its
+face, wire an LFO into it at depth 0.5 by real dispatch, assert a ring is drawn and a ring drag changes the depth
+(zoom 1 / 2). Discrete params: the ring shows the stepped range. Verification: pq_tests_views (+ playback only if the
+lowering changes).

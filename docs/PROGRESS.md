@@ -1941,3 +1941,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_plugins, pq_tests_app, pq_tests_views default tiers; PB.* / VP.6* 12/12; new key-echo test fails on the old code (2668 echoes). Live real input on Wider, Serum 2, Pigments, ST4b: create, key while focused, fast grip ×5, zoom while resizing, reset, window open / close, remove + undo, close project, quit — all ✓.
 - Perf / CPU-efficiency check: sub-µs guard per editor call (UI only); watchdog wakes every 0.25 s, probes only during an editor call; audio path untouched.
 - Notes: a crash inside a plugin's own window procedure isn't contained; Ctrl+Z while a node editor holds the keys doesn't undo.
+
+## 2026-12-05 · KB.2 · task/KB.2-plugin-keys (merged 2d4e4207)
+- Did: clicking into a plugin's node editor took every key (canvas acceptsTextInput → computer keyboard skipped, printable keys swallowed; Serum / VSTGUI never pass keys back). Now the app keeps the keys; what nothing used goes to the editor (new `ui::Widget::onLeftoverKey`, last stop of UiTree::dispatchKey → CircuitCanvas → Face::onLeftoverKey); a keys button in the node's title gives the editor every key + text (Esc / button / press elsewhere ends it); EditorHost focus = that mode (native activation kept only then).
+- Verified: pq_tests_views (new test_node_editor_keys.cpp, real dispatch); -Affected 107/108 (pqdaw_window_selftest_partial pacing flake under a concurrent build, passed on re-run). Golden plugin-node-editor re-recorded (the keys glyph). App tests PB.3 / PB.6 / VP.6 updated to turn the keys button on.
+- Perf / CPU-efficiency check: one virtual call per unhandled key; no per-frame cost.
+- Notes: leftover keys are WM_KEYDOWN/UP only (no WM_CHAR): typing needs the keys button.
