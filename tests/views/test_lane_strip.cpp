@@ -115,7 +115,92 @@ doc::DeviceId placeEq(Ui& u, graph::Point2 w) {
   return u.newest();
 }
 
+// BR.N (user 2026-12-05: "the multiple tabs ... need to scale WITH the module inside"): module `node`'s tab row spans its
+// page — the page hugs the block (5 units round it) unless the block is too narrow for 12-unit tabs; All and the first
+// row of `lanes` sit edge to edge from the 4-unit inset to (within the rounding) the far inset; a tab 12 … 44 units wide,
+// 22 tall; a second row (lanes 9–16) directly above the first, the same cells.
+void checkStripFits(const ProjectCanvas& c, uint32_t node, const Rect& block, float s, uint32_t lanes) {
+  Rect page{}, all{};
+  REQUIRE(c.lanePageRect(node, page));
+  REQUIRE(c.laneTabRect(node, ProjectCanvas::kAllTab, all));
+  const float pad = std::round(5.0f * s), inset = std::round(4.0f * s), nominal = std::round(22.0f * s);
+  const float minW = std::round(12.0f * s), maxW = 2.0f * nominal;
+  CHECK(page.x0 == doctest::Approx(std::round(block.x0) - pad));
+  Rect first{}, last{};
+  REQUIRE(c.laneTabRect(node, 0, first));
+  REQUIRE(c.laneTabRect(node, std::min(lanes, ProjectCanvas::kLaneTabsPerRow) - 1, last));
+  const float w = first.x1 - first.x0, h = first.y1 - first.y0;
+  CHECK(w >= minW);
+  CHECK(w <= maxW);
+  CHECK(h == doctest::Approx(nominal));
+  CHECK(all.x0 == doctest::Approx(page.x0 + inset));
+  CHECK(all.y1 == doctest::Approx(page.y0));
+  CHECK(first.x0 == doctest::Approx(all.x1));
+  CHECK(last.x1 <= page.x1 - inset + 0.5f);  // never past the page
+  const bool widened = page.x1 > std::round(block.x1) + pad + 0.5f;
+  if (widened) CHECK(w == doctest::Approx(minW));  // only the narrowest tabs widen the page
+  else if (w < maxW) CHECK(last.x1 >= page.x1 - inset - (static_cast<float>(lanes < 8 ? lanes : 8) + 2.0f));  // spans it
+  for (uint32_t lane = 0; lane < lanes; ++lane) {
+    CAPTURE(lane);
+    Rect t{};
+    REQUIRE(c.laneTabRect(node, lane, t));
+    CHECK(t.x1 - t.x0 == doctest::Approx(w));
+    CHECK(t.y1 - t.y0 == doctest::Approx(h));
+    const uint32_t row = lane / ProjectCanvas::kLaneTabsPerRow, col = lane % ProjectCanvas::kLaneTabsPerRow;
+    CHECK(t.x0 == doctest::Approx(first.x0 + w * static_cast<float>(col)));
+    CHECK(t.y1 == doctest::Approx(page.y0 - h * static_cast<float>(row)));
+  }
+}
+
 }  // namespace
+
+TEST_CASE("lane strip: the tab row scales with the module at 4, 8 and 16 lanes and five zooms (Matrix, Delay Tap, "
+          "Merge); every tab hit by a click on its drawn centre; real dispatch") {
+  Ui u;
+  const doc::DeviceId fan = u.place(u.spot(0, 0), "lanes", "Lanes");
+  const doc::DeviceId mx = u.place(u.spot(1, 0), "matrix", "Matrix");
+  const doc::DeviceId tap = u.place(u.spot(2, 0), "delay tap", "Delay Tap");
+  const doc::DeviceId merge = u.place(u.spot(3, 0), "merge", "Merge");
+  cable(u, fan, mx);
+  cable(u, mx, tap);
+  cable(u, tap, merge);
+  settle(u);
+  for (const uint32_t lanes : {4u, 8u, 16u}) {  // (2 lanes are a stereo cable: no tabs)
+    CAPTURE(lanes);
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneCount(*u.ctx.doc(), u.ctx.store().ids(), mx, lanes)->command).ok());
+    settle(u);
+    REQUIRE(u.node(mx).maskLanes == lanes);
+    for (const double zoom : {0.5, 0.83, 1.0, 1.801, 2.071}) {
+      CAPTURE(zoom);
+      for (const doc::DeviceId g : {mx, tap, merge}) {
+        if (u.node(g).maskLanes == 0) continue;  // (a Merge's output is stereo: its tabs are its input's)
+        zoomOn(u, g, zoom);
+        const ProjectCanvas& c = u.view().canvas();
+        const uint32_t node = u.pp().nodeOf(g);
+        const Node& n = u.node(g);
+        checkStripFits(c, node, c.deviceRect(n.x, n.y, n.w, n.h), static_cast<float>(zoom) * u.d.tree().scale(), lanes);
+        // Every tab: a click on its drawn centre shows its lane's page; All the master page.
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+          CAPTURE(lane);
+          Rect t{};
+          REQUIRE(c.laneTabShownRect(node, lane, t));
+          const ProjectCanvas::LaneTabHit hit = c.laneTabAt(mid(t));
+          CHECK(hit.node == node);
+          CHECK(hit.lane == lane);
+          u.d.click(mid(t));
+          u.d.step();
+          CHECK(tabOf(u, g) == lane);
+        }
+        Rect all{};
+        REQUIRE(c.laneTabShownRect(node, ProjectCanvas::kAllTab, all));
+        u.d.click(mid(all));
+        settle(u);
+        CHECK_FALSE(u.ctx.laneTab().has_value());
+      }
+    }
+  }
+  CHECK(u.node(tap).maskLanes == 16);  // (the Delay Tap was on the cable throughout: checked at every N)
+}
 
 TEST_CASE("lane strip: scales with the module, hits match drawing, tab / All / double-click / Spread at three zooms and during a wheel zoom; real dispatch") {
   Rig r;
@@ -132,11 +217,10 @@ TEST_CASE("lane strip: scales with the module, hits match drawing, tab / All / d
     REQUIRE(c.lanePageRect(r.node(), page));
     const Node& n = u.node(r.vca);
     const Rect block = c.deviceRect(n.x, n.y, n.w, n.h);
-    CHECK(cell0.x1 - cell0.x0 == doctest::Approx(std::round(22.0f * s)));
-    CHECK(cell0.y1 - cell0.y0 == doctest::Approx(std::round(22.0f * s)));
+    checkStripFits(c, r.node(), block, s, 8);  // BR.N: the tabs share the page's width
     CHECK(std::round(block.x0) - page.x0 == doctest::Approx(std::round(5.0f * s)));
     const Rect tool = r.cell(SB::Tool);
-    CHECK(tool.x1 - tool.x0 == doctest::Approx(cell0.x1 - cell0.x0));
+    CHECK(tool.x1 - tool.x0 == doctest::Approx(std::round(22.0f * s)));  // the column keeps the nominal cell
     // Every tab: its drawn part's centre hits it; just above it, nothing; just under it (the cards) the module's page.
     for (uint32_t lane = 0; lane < 8; ++lane) {
       CAPTURE(lane);
@@ -193,9 +277,8 @@ TEST_CASE("lane strip: scales with the module, hits match drawing, tab / All / d
     (void)u.d.wheel(at, 1.0f, 0.0f, mod::kCtrl);
     u.d.step();
     CHECK(u.view().canvas().deviceScale() / us > 1.0f);
-    Rect cell{};
-    REQUIRE(u.view().canvas().laneTabRect(r.node(), 2, cell));
-    CHECK(cell.x1 - cell.x0 == doctest::Approx(std::round(22.0f * u.view().canvas().deviceScale())));
+    const Node& n = u.node(r.vca);
+    checkStripFits(u.view().canvas(), r.node(), u.view().canvas().deviceRect(n.x, n.y, n.w, n.h), u.view().canvas().deviceScale(), 8);
     u.d.click(mid(r.shown(2)));
     u.d.step();
     CHECK(tabOf(u, r.vca) == 2u);
@@ -280,10 +363,10 @@ TEST_CASE("info line: a lane tab, All, every Spread cell, the page, a knob of th
     CAPTURE(text);
     CHECK(hover(mid(r.cell(b))).starts_with(text));
   }
-  // The page beside the block.
+  // The page round the block.
   Rect page{};
   REQUIRE(c.lanePageRect(r.node(), page));
-  CHECK(hover({page.x1 - 3.0f, (page.y0 + page.y1) * 0.5f}).find("lane page") != std::string::npos);
+  CHECK(hover({(page.x0 + page.x1) * 0.5f, page.y1 - 2.0f}).find("lane page") != std::string::npos);  // (BR.N: under it)
   // A knob of the module's face (the VCA's dial).
   CHECK_FALSE(hover(u.at(r.vca, {85.0f, 61.0f})).empty());
   // The toolbar's Play button.

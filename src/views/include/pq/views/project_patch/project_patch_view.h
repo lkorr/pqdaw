@@ -284,7 +284,10 @@ public:
   // the page as before the double-click). A right-click: Reset Lane / Copy Lane to All / Reset All Lanes (All: Reset All
   // Lanes). A page flip slides and fades the front page in (kPageFlipSeconds; frames only while it runs). FD.13: every
   // size of the strip, the stack and the Spread column is node units times the device scale, as the module's face (the
-  // cell 22 px at 100 % zoom). `lane`'s tab cell (device px; the layout; kAllTab: the All tab); false: no such tab.
+  // cell 22 px at 100 % zoom). BR.N: the tab row spans the module's page — All and the first row of lanes share its
+  // width (a tab 12 … 44 node units wide, 22 tall), so the strip scales with the module at every zoom
+  // and lane count; only a module too narrow for 12-unit tabs widens its page to them.
+  // `lane`'s tab cell (device px; the layout; kAllTab: the All tab); false: no such tab.
   static constexpr uint32_t kLaneTabsPerRow = 8;
   static constexpr uint32_t kAllTab = 0xFFu;
   static constexpr double kPageFlipSeconds = 0.12;
@@ -292,7 +295,7 @@ public:
   // FD.13: the part of that cell that is drawn — what a press hits (a tab that sits back: from its sunk top to the cards
   // or the row under it; the selected one down to the page) — inside laneClip; false: none drawn.
   bool laneTabShownRect(uint32_t node, uint32_t lane, ui::Rect& out) const;
-  float laneTabCellPx() const;  // FD.13: a tab's cell (device px) at the zoom
+  float laneTabCellPx() const;  // FD.13: the nominal cell (device px) at the zoom: the Spread column's (BR.N: tabs fit the page)
   // The front page a module's tabs sit on (device px); false: none.
   bool lanePageRect(uint32_t node, ui::Rect& out) const;
   // FD.13: where module `node`'s lane decorations may be drawn (device px): within each opened capsule it sits in, under

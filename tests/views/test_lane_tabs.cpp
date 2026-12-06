@@ -469,7 +469,7 @@ TEST_CASE("spread column: Spread toggles the tool (Esc / again: off), a knob dra
       hover(u, r.vca);
       REQUIRE(u.view().canvas().spreadButtonRect(u.pp().nodeOf(r.vca), SB::Tool, cell));
       REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(r.vca), 0, tab));
-      CHECK(cell.x1 - cell.x0 == doctest::Approx(tab.x1 - tab.x0));
+      CHECK(cell.x1 - cell.x0 == doctest::Approx(tab.y1 - tab.y0));  // (BR.N: the tabs' height; their width fits the page)
       CHECK(cell.x1 - cell.x0 == doctest::Approx(std::round(22.0 * zoom)));  // FD.13: scales with the module
     }
     // Spread on: view state (no undo step); the panel target sees the tool.

@@ -99,12 +99,14 @@ TEST_CASE("lane dots: scale with the module (FD.13) — the first, a middle and 
     const Rect c0 = cellOf(u, tap, 0);
     const Rect all = cellOf(u, tap, ProjectCanvas::kAllTab);
     const float side = c0.x1 - c0.x0;
-    // FD.13 (replaces FD.9 / FD.11's "never below 22 px"): 22 node units times the zoom, as the module's face scales;
-    // square, larger as the zoom grows.
-    CHECK(side == doctest::Approx(std::round(22.0 * zoom)));
-    CHECK(c0.y1 - c0.y0 == side);
-    CHECK(side >= lastSide);
-    lastSide = side;
+    // FD.13 (replaces FD.9 / FD.11's "never below 22 px"): 22 node units times the zoom tall, as the module's face
+    // scales; BR.N: as wide as the module's page shares out (12 … 44 units), larger as the zoom grows.
+    const float tall = c0.y1 - c0.y0;
+    CHECK(tall == doctest::Approx(std::round(22.0 * zoom)));
+    CHECK(side >= std::round(12.0 * zoom));
+    CHECK(side <= 2.0 * std::round(22.0 * zoom));
+    CHECK(tall >= lastSide);
+    lastSide = tall;
     // Attached to the block's top-left corner, above it (on its page's top edge): All first, then the lanes side by
     // side without overlap.
     CHECK(std::fabs(all.x0 - topLeft.x) <= 8.0f * static_cast<float>(zoom));

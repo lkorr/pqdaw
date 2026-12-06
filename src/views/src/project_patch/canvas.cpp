@@ -767,8 +767,32 @@ constexpr uint32_t kLaneCards = 2;      // the card edges behind the front page
 constexpr float kLaneTabSink = 3.0f;    // an unselected tab sits this much lower (its foot behind the cards)
 constexpr float kAllTabWidth = 1.6f;    // the All tab, in cells
 constexpr float kLaneTabRadius = 4.0f;  // a tab's and a page's corners
+constexpr float kLaneTabMinCell = 12.0f;  // BR.N: the narrowest tab (node units): a module narrower widens its page
+constexpr float kLaneTabMaxWide = 2.0f;   // BR.N: the widest tab, in nominal cells (a wide module's tabs stop growing)
 float laneUnit(float deviceScale, float n) noexcept { return std::round(n * deviceScale); }
 float laneLine(float deviceScale) noexcept { return std::max(1.0f, std::round(deviceScale)); }
+
+// BR.N (user 2026-12-05: "the multiple tabs ... need to scale WITH the module inside"): the tab row spans the module's
+// page — All (kAllTabWidth cells) and the first row of lanes share the page's width between its insets, so the strip
+// is as wide as the module at every zoom and lane count, never wider (FD.13's page widened to its tabs: a narrow module
+// sat in an empty page). A tab is as tall as the nominal cell (kLaneTabCell); its width runs from
+// kLaneTabMinCell (a module narrower than that strip widens its page, as before) to kLaneTabMaxWide nominal cells.
+struct LaneTabCell {
+  float w = 0.0f, h = 0.0f;
+};
+LaneTabCell laneTabCell(float deviceScale, float pageWidth, uint32_t lanes) noexcept {
+  const float nominal = laneUnit(deviceScale, kLaneTabCell);
+  const float units = kAllTabWidth + static_cast<float>(std::clamp<uint32_t>(lanes, 1, ProjectCanvas::kLaneTabsPerRow));
+  const float fit = std::floor((pageWidth - 2.0f * laneUnit(deviceScale, kLaneTabInset)) / units);
+  LaneTabCell c;
+  c.w = std::clamp(fit, std::max(1.0f, laneUnit(deviceScale, kLaneTabMinCell)), std::max(1.0f, kLaneTabMaxWide * nominal));
+  c.h = nominal;  // (the height stays: a tab's foot sinks behind the cards, whose stack is half a nominal cell)
+  return c;
+}
+float laneStripWidth(float deviceScale, const LaneTabCell& c, uint32_t lanes) noexcept {
+  return 2.0f * laneUnit(deviceScale, kLaneTabInset) + std::round(c.w * kAllTabWidth) +
+         c.w * static_cast<float>(std::min<uint32_t>(lanes, ProjectCanvas::kLaneTabsPerRow));
+}
 }  // namespace
 
 // The region a node's lane decorations live in (device px): inside an opened capsule, its frame below its title strip
@@ -804,11 +828,9 @@ bool ProjectCanvas::lanePageRect(uint32_t node, Rect& out) const {
   const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
   const float pad = laneUnit(s, kLanePagePad);
   out = Rect{std::round(nr.x0) - pad, std::round(nr.y0) - pad, std::round(nr.x1) + pad, std::round(nr.y1) + pad};
-  // At least as wide as its first row of tabs (each tab stands on the page: the selected one joins it).
-  const float cell = laneTabCellPx();
-  const float strip = 2.0f * laneUnit(s, kLaneTabInset) + std::round(cell * kAllTabWidth) +
-                      cell * static_cast<float>(std::min<uint32_t>(n.maskLanes, kLaneTabsPerRow));
-  out.x1 = std::max(out.x1, out.x0 + strip);
+  // BR.N: the tabs fit the page (laneTabCell); only a module too narrow for the narrowest tabs widens it to them.
+  const LaneTabCell cell = laneTabCell(s, out.x1 - out.x0, n.maskLanes);
+  out.x1 = std::max(out.x1, out.x0 + laneStripWidth(s, cell, n.maskLanes));
   return true;
 }
 
@@ -817,16 +839,17 @@ bool ProjectCanvas::laneTabRect(uint32_t node, uint32_t lane, Rect& out) const {
   if (!lanePageRect(node, page)) return false;
   const Node& n = view_.patch().nodes[node];
   if (lane != kAllTab && lane >= n.maskLanes) return false;
-  const float cell = laneTabCellPx();
-  const float x0 = page.x0 + laneUnit(deviceScale(), kLaneTabInset), allW = std::round(cell * kAllTabWidth);
+  const float s = deviceScale();
+  const LaneTabCell cell = laneTabCell(s, page.x1 - page.x0, n.maskLanes);
+  const float x0 = page.x0 + laneUnit(s, kLaneTabInset), allW = std::round(cell.w * kAllTabWidth);
   if (lane == kAllTab) {
-    out = Rect{x0, page.y0 - cell, x0 + allW, page.y0};
+    out = Rect{x0, page.y0 - cell.h, x0 + allW, page.y0};
     return true;
   }
   // Rows of eight on the page's top edge, after the All tab; lanes 9–16 a row above, from lane 1's x.
-  const float lx = x0 + allW + cell * static_cast<float>(lane % kLaneTabsPerRow);
-  const float y1 = page.y0 - cell * static_cast<float>(lane / kLaneTabsPerRow);
-  out = Rect{lx, y1 - cell, lx + cell, y1};
+  const float lx = x0 + allW + cell.w * static_cast<float>(lane % kLaneTabsPerRow);
+  const float y1 = page.y0 - cell.h * static_cast<float>(lane / kLaneTabsPerRow);
+  out = Rect{lx, y1 - cell.h, lx + cell.w, y1};
   return true;
 }
 
@@ -1151,7 +1174,7 @@ bool ProjectCanvas::spreadCellRect(uint32_t node, SpreadButton button, Rect& out
   if (!lanePageRect(node, page)) return false;
   const Node& n = view_.patch().nodes[node];
   if (button == SpreadButton::Reroll && spreadShapeShown(n.device) != doc::SpreadShape::Random) return false;
-  const float cell = laneTabCellPx(), gap = laneLine(deviceScale());  // FD.13: the tabs' cell (scales with the module)
+  const float cell = laneTabCellPx(), gap = laneLine(deviceScale());  // FD.13: the nominal cell (scales with the zoom)
   // Hitched to the page's left edge from its top; Clear and Re-roll a little apart from the tool and the shapes.
   const uint32_t i = static_cast<uint32_t>(button);
   const float y0 = page.y0 + cell * static_cast<float>(i) + (i >= static_cast<uint32_t>(SpreadButton::Clear) ? 3.0f * gap : 0.0f);
