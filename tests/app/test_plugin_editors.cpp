@@ -1021,6 +1021,145 @@ TEST_CASE("PB.3 editors: a node editor that hit-tests the screen takes clicks at
   }
 }
 
+// PB.5 (user 2026-12-05 with Polyverse Wider in a node: "the sizing … adjusts when i zoom in or out … i should be the one
+// to resize it"; "clickdragging isnt moving sliders"):
+//   size     the node keeps its world size through zooms: an editor's answers to a scale change (resize requests at
+//            another scale, or just after one: JUCE's) are not its size; a genuine request at the display scale still is
+//   grip     a fixed-size editor is resized by the grip with its aspect kept (it is not asked: the picture is scaled to
+//            the node, the pattern fills it), a click in the scaled node reaches the editor at its own point; undo
+//   drag     JUCE measures a drag from the press's SCREEN point through the window's live position: with the host
+//            following the cursor every drag counted in screen px at any zoom; the host stays put during a press, so the
+//            drag counts through the zoom (press-follow on, the cursor the test's: the host stays off the desktop)
+//   focus    an editor activating its host on a press: nodeHostActive (the shell then cancels no drag)
+TEST_CASE("PB.5 editors: the node keeps its size through zooms; the grip scales a fixed-size editor; a JUCE-style drag counts through the zoom") {
+  for (PluginFormat f : {PluginFormat::Clap, PluginFormat::Vst3}) {
+    const char* fmt = f == PluginFormat::Vst3 ? "vst3" : "clap";
+    CAPTURE(fmt);
+    // ---- size ----
+    {
+      EditorApp a(f);
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.frames(2);
+      a.zoomTo(1.0);
+      REQUIRE(a.node().editor);
+      const float w = a.node().w, h = a.node().h;
+      CHECK(a.node().editorW == doctest::Approx(400.0f));
+      a.zoomTo(2.3);
+      if (f == PluginFormat::Clap) {
+        REQUIRE(a.host->editorScale(a.dev) == doctest::Approx(2.0f));
+        a.inst().requests().raiseGuiResize(700, 500);  // (an answer to the scale: not 800 x 600)
+        a.frames(3);
+        CHECK(a.host->nodeSize(a.dev)->x == doctest::Approx(400.0f));
+        CHECK(a.node().editorW == doctest::Approx(400.0f));
+        a.zoomTo(1.0);  // back to the display scale; an answer right after it is not its size either
+        a.inst().requests().raiseGuiResize(530, 390);
+        a.frames(3);
+        CHECK(a.node().editorW == doctest::Approx(400.0f));
+      }
+      for (double z : {0.5, 2.3, 1.0}) {
+        a.zoomTo(z);
+        CHECK(a.node().w == doctest::Approx(w));
+        CHECK(a.node().h == doctest::Approx(h));
+      }
+    }
+    // ---- grip on a fixed-size editor ----
+    {
+      EditorApp a(f);
+      auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+      REQUIRE(setMode != nullptr);
+      setMode(kPqModeFixedSize);
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.frames(2);
+      CHECK_FALSE(a.host->canResize(a.dev));
+      a.zoomTo(1.0);
+      REQUIRE(a.waitPicture(0));
+      const views::project_patch::Node& n = a.node();
+      const ui::Vec2 corner = a.view().canvas().toDevice({n.x + n.w - 3.0f, n.y + n.h - 3.0f});
+      const size_t before = a.ctx->store().history().cursor();
+      a.d.drag(corner, {corner.x + 200.0f, corner.y + 20.0f}, 5);
+      a.frames(3);
+      CHECK(a.ctx->store().history().cursor() == before + 1);
+      const doc::Device& d = *doc::findDevice(*a.ctx->doc(), a.dev).device;
+      CHECK(d.editorW == doctest::Approx(600.0f));  // 1.5 x, the aspect kept
+      CHECK(d.editorH == doctest::Approx(450.0f));
+      CHECK(a.node().editorW == doctest::Approx(600.0f));
+      RECT rc{};
+      GetClientRect(a.editorHwnd(), &rc);
+      CHECK(rc.right == 400);  // the editor itself is not asked
+      checkPattern(a, 600.0f, 450.0f);  // its picture fills the node
+      // A click at the node's (450, 150) is the editor's (300, 100).
+      pqt::drainLog(a.path);
+      a.d.click(a.at(450.0f, 150.0f));
+      a.frames(1);
+      bool down = false;
+      for (const auto& e : pqt::drainLog(a.path))
+        if (e.kind == kPqLogMouse && e.msg == WM_LBUTTONDOWN) {
+          down = true;
+          CHECK(std::abs(e.x - 300) <= 1);
+          CHECK(std::abs(e.y - 100) <= 1);
+        }
+      CHECK(down);
+      // The zoom keeps it; undo gives the editor's own size back.
+      a.zoomTo(2.3);
+      CHECK(a.node().editorW == doctest::Approx(600.0f));
+      a.zoomTo(1.0);
+      REQUIRE(a.ctx->store().undo());
+      a.frames(3);
+      CHECK(a.node().editorW == doctest::Approx(400.0f));
+      setMode(0);
+    }
+    // ---- a JUCE-style drag through the zoom, the host's activation ----
+    {
+      auto cursor = std::make_shared<ui::Vec2>();
+      EditorApp a(f, [cursor](app::EditorHost::Config& c) {
+        c.pressFollow = true;
+        const ui::Vec2 o = testScreenOrigin();
+        c.cursor = [cursor, o] { return ui::Vec2{o.x + cursor->x, o.y + cursor->y}; };
+      });
+      auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+      REQUIRE(setMode != nullptr);
+      setMode(kPqModeScreenDrag);
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.frames(2);
+      for (double z : {0.5, 2.3}) {
+        CAPTURE(z);
+        a.zoomTo(z);
+        const float scale = a.host->editorScale(a.dev);
+        const ui::Vec2 from = a.at(100.0f, 100.0f);
+        pqt::drainLog(a.path);
+        *cursor = from;
+        a.d.down(from);
+        a.frames(1);
+        for (int i = 1; i <= 4; ++i) {  // 40 device px down
+          *cursor = {from.x, from.y + 10.0f * static_cast<float>(i)};
+          a.d.move(*cursor);
+          a.frames(1);
+        }
+        int lastY = -9999;
+        for (const auto& e : pqt::drainLog(a.path))
+          if (e.kind == kPqLogDrag) lastY = e.y;
+        // 40 device px at zoom z are 40 / z world units, (40 / z) x scale client px (not 40 screen px)
+        CHECK(std::abs(lastY - static_cast<int>(std::lround(40.0 / z * scale))) <= 1);
+        a.d.up(*cursor);
+        a.frames(1);
+      }
+      setMode(0);
+      // The host activated (as an editor's SetFocus on a press does): nodeHostActive.
+      HWND hostWnd = static_cast<HWND>(a.host->hostWindow(a.dev));
+      REQUIRE(hostWnd != nullptr);
+      SetActiveWindow(hostWnd);
+      CHECK(a.host->nodeHostActive() == (GetActiveWindow() == hostWnd));
+      if (GetActiveWindow() != hostWnd) MESSAGE("the host could not be activated here (no foreground?)");
+      {  // another window of this thread active: not a node host
+        MainProbe other;
+        SetActiveWindow(other.hwnd);
+        CHECK(a.host->nodeHostActive() == (GetActiveWindow() == hostWnd));
+        if (GetActiveWindow() == other.hwnd) CHECK_FALSE(a.host->nodeHostActive());
+      }
+    }
+  }
+}
+
 // The live check with the machine's own plugins (VP.6, VP.6b; not in any tier: PQ_REAL_PLUGINS="<file>;<file>…",
 // pictures into PQ_REAL_DUMP/<name>.png). Each file: described and inserted in this process (a crash here is a host
 // bug to find), an instrument played (a note on key 60 for 0.5 s on the calling thread, the output's peak), its editor

@@ -49,6 +49,7 @@ enum PqTestLogKind : uint32_t {
   kPqLogMainThread,   // CLAP on_main_thread ran (after request_callback from a note-on)
   kPqLogActivate,     // VP.13a: activated (CLAP activate / VST3 setActive(true))
   kPqLogMouseRejected,  // PB.3: a mouse message ignored in kPqModeHitTest (the screen does not show the editor there)
+  kPqLogDrag,           // PB.5: kPqModeScreenDrag's drag offset (x / y, client px)
 };
 
 // VP.13a: pq_test_synth's test modes ("pq_test_plugin_set_mode", PqTestSetModeFn; a bit set, 0 = none, per file):
@@ -59,6 +60,10 @@ enum PqTestMode : uint32_t {
                                     // follow it)
   kPqModeHitTest = 4,               // PB.3: the editor takes a mouse message only where WindowFromPoint finds it (as
                                     // JUCE editors do); else it logs kPqLogMouseRejected
+  kPqModeFixedSize = 8,             // PB.5: the editor cannot resize (CLAP can_resize false, VST3 canResize kResultFalse)
+  kPqModeScreenDrag = 16,           // PB.5: a left drag is measured as JUCE does: the press's SCREEN point, mapped
+                                    // back through the window's live position at each move; logs kPqLogDrag (x / y:
+                                    // the move's offset from the press in client px)
 };
 
 struct PqTestLogEntry {

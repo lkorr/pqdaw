@@ -254,6 +254,8 @@ struct SetDeviceParam { DeviceId device; std::string param; std::optional<double
 struct SetDeviceSetting { DeviceId device; std::string setting; std::optional<double> value; };
 // T4.17: Meta. The device's own name ("" = the patch's default name, Device::name).
 struct RenameDevice { DeviceId device; std::string name; };
+// PB.5: Meta. A plugin device's node editor size (Device::editorW / editorH, world units; 0 × 0: the editor's own size).
+struct SetEditorSize { DeviceId device; float w = 0.0f, h = 0.0f; };
 // TX.groups: puts a block of a track into group `group` (a group device of the same track), or takes it out (invalid); a
 // member is never on the main path (main_path.h). GU.2: Structural (membership decides whether a block runs per note:
 // an instrument group's members at any depth); groups nest (a group may go into another group; no cycles).
@@ -339,7 +341,7 @@ using CommandVariant = std::variant<
     SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
     SetMtsEspSource,
-    AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice,
+    AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
     SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap,
     AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData,
     Batch>;

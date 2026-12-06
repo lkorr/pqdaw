@@ -650,7 +650,9 @@ void ProjectPatchView::rebuild() {
     }
     opt.editorFace = [this, pe](const doc::Device& d) -> std::optional<ui::Vec2> {
       if (ctx_.store().view().editorMode(d.id.value) != doc::PluginEditorMode::Node) return std::nullopt;
-      return pe->nodeSize(d.id);
+      const std::optional<ui::Vec2> own = pe->nodeSize(d.id);  // (none: not open yet, refused)
+      if (own && d.editorW > 0.0f && d.editorH > 0.0f) return ui::Vec2{d.editorW, d.editorH};  // PB.5: the user's size
+      return own;
     };
   }
   // GU.5b: groups seen for the first time start closed when they have a panel (seenGroups_).

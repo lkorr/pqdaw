@@ -873,6 +873,14 @@ private:
     }
     if (d.panel) panelObject(PathSeg(&at, "panel"), *d.panel);  // GU.3 (schema 21)
     if (d.plugin) pluginObject(PathSeg(&at, "plugin"), *d.plugin);  // VP.4
+    if (d.editorW > 0.0f || d.editorH > 0.0f) {  // PB.5: the node editor's size the user gave it
+      const PathSeg eat(&at, "editorSize");
+      w_.key("editorSize");
+      w_.beginArray(false);
+      w_.number(PathSeg(&eat, size_t{0}), d.editorW);
+      w_.number(PathSeg(&eat, size_t{1}), d.editorH);
+      w_.endArray();
+    }
     if (d.meta) {  // TMM.3 (schema 10): one line per instance, by path
       const PathSeg mat(&at, "meta");
       w_.key("meta");
@@ -2497,7 +2505,8 @@ private:
   // own patch text) and "chainInput" (11: a native engine's main input is its type's).
   static constexpr std::string_view kDeviceKeys[] = {"id",       "patch",  "kind", "active", "params",
                                                      "settings", "source", "crlf", "rack", "name", "meta",
-                                                     "chainInput", "group", "curves", "panel", "default", "plugin"};
+                                                     "chainInput", "group", "curves", "panel", "default", "plugin",
+                                                     "editorSize"};
 
   std::vector<DevicePtr> devices(const PathSeg& listAt) {
     std::vector<DevicePtr> list;
@@ -2538,6 +2547,19 @@ private:
       case 14: d.panel = panelObject(f); break;  // GU.3 (schema 21)
       case 15: d.defaultPosition = r_.readDouble(f); break;  // TX.reset-default (checkList: value blocks, [0, 1])
       case 16: d.plugin = pluginObject(f); break;  // VP.4 (checkList: plugin devices only)
+      case 17: {  // PB.5: [w, h] (checkList: plugin devices, kMinEditorSize … kMaxEditorSize)
+        float wh[2] = {0.0f, 0.0f};
+        size_t n = 0;
+        r_.beginArray(f);
+        for (size_t i = 0; r_.nextElement(f); ++i) {
+          if (n == 2) r_.failHere(PathSeg(&f, i), "an editor size is [w, h]", ErrorCode::InvalidArgument);
+          wh[n++] = r_.readFloat(PathSeg(&f, i));
+        }
+        if (n != 2) r_.failHere(f, "an editor size is [w, h]", ErrorCode::InvalidArgument);
+        d.editorW = wh[0];
+        d.editorH = wh[1];
+        break;
+      }
     }
   }
 

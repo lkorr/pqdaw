@@ -3057,3 +3057,18 @@ Per display (how it was drawn → what was wrong → what changed):
   `depth-arcs-vca.png`, `depth-band-envelope.png`.
 - **Please check:** where the bands sit on the Envelope face (attack above the peak line, decay / release under their
   levels) and whether they crowd the breakpoints; the VCA arcs crossing its marker ticks.
+
+## 2026-12-05 · PB.5 · 👁 Plugin editors in nodes: a size you set, drags that work
+- **Why knob / slider drags did nothing:** a press on a JUCE editor (Wider, ST4b, Serum 2, Pigments …) makes it grab
+  the keyboard focus, which activated its hidden host window; pqdaw's main window losing the focus cancelled the drag
+  right after the press. Clicks survived, drags never did. The drag now goes on. Also: the hidden window stayed put
+  only during a press now, so a drag in a node counts through the zoom (a knob turns as far as the node shows the
+  pointer going), not in screen pixels.
+- **Size:** a plugin node is sized like every block: in canvas units, scaled by the zoom and nothing else (Wider used to
+  change size after zooming in past 1.25×: its answer to the sharper scale became its size). Its corner grip (now on
+  every plugin node) resizes it: plugins that can resize are asked for the size, others keep their aspect and their
+  picture is scaled; one undo step, saved with the project; double-click the grip for the plugin's own size.
+- **Checked with the real mouse** in a pqdaw I launched: Wider, ST4b, Pigments, Serum 2 at zoom ≈ 0.5 / 1 / 2 — hit maps
+  (a press-and-drag on a grid of points) match the plugin's own window point for point.
+- **Please check:** the resize preview draws over neighbouring blocks until you let go; Serum 2's knobs ignore the
+  wheel (also in its own window).

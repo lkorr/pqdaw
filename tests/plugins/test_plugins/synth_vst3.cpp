@@ -37,7 +37,7 @@ public:
     pqtest::destroyEditor(hwnd_);
     hwnd_ = nullptr;
   }
-  tresult PLUGIN_API canResize() override { return kResultTrue; }
+  tresult PLUGIN_API canResize() override { return (pqtest::mode() & kPqModeFixedSize) == 0 ? kResultTrue : kResultFalse; }  // PB.5
   tresult PLUGIN_API checkSizeConstraint(ViewRect* r) override {
     if (r->getWidth() < pqtest::kEditorMinW) r->right = r->left + pqtest::kEditorMinW;
     if (r->getHeight() < pqtest::kEditorMinH) r->bottom = r->top + pqtest::kEditorMinH;

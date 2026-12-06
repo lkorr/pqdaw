@@ -545,6 +545,7 @@ bool shallowDeviceEq(const Device& a, const Device& b) noexcept {
          a.curves == b.curves &&          // GU.1
          deepEq(a.panel, b.panel) &&      // GU.3
          a.defaultPosition == b.defaultPosition &&  // TX.reset-default
+         a.editorW == b.editorW && a.editorH == b.editorH &&  // PB.5
          deepEq(a.plugin, b.plugin);                // VP.4
 }
 

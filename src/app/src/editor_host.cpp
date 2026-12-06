@@ -232,10 +232,15 @@ struct EditorHost::Entry {
   HWND hwnd = nullptr;
   bool failed = false;           // the editor did not open (not retried until the instance or mode changes)
   uint32_t pw = 0, ph = 0;       // the editor's client size, physical px
-  float scale = 1.0f;            // physical px per world unit
+  float scale = 1.0f;            // the scale the editor was asked to draw at (physical px per world unit)
+  // PB.5: the editor's OWN size in world units (its px / the display scale when it opened; a node without a size of its
+  // own, Device::editorW / H, is this big). A zoom never changes it: an editor's answers to a scale change (resize
+  // requests at another scale, or within kScaleAnswerSeconds of one) leave it; the picture is scaled to the node.
   ui::Vec2 world{0.0f, 0.0f};
+  double scaledAt = 0.0;         // PB.5: when the editor was last asked for another scale
   bool scaleSupported = true, resizable = false, internalSize = false;
   uint32_t resizeSerial = 0;
+  uint32_t askedW = 0, askedH = 0;  // PB.5: the size syncSize / resize last asked for (not asked again)
   POINT home{0, 0};              // the host window's place off the desktop (its node not shown)
   double probeSince = 0.0;       // VP.6b: the capture of an editor not drawn yet started (0: no probe running)
   double glCheckUntil = 0.0;     // OpenGL children looked for until then (from the first capture, probeSeconds)
@@ -513,7 +518,7 @@ void EditorHost::applyModes() {
       ++it;
       continue;
     }
-    layout = layout || e.mode == doc::PluginEditorMode::Node;
+    layout = true;  // (PB.5: a Window closing too: the plugin face's button says "Open editor" again)
     close(it->first, e);
     it = entries_.erase(it);
   }
@@ -527,9 +532,10 @@ void EditorHost::applyModes() {
     e->host = this;
     e->inst = inst;
     open(id, *e, pev.mode);
-    layout = layout || (pev.mode == doc::PluginEditorMode::Node && !e->failed);
+    layout = true;  // (a Window opening: the face's button says "Show editor window")
     entries_.emplace(id, std::move(e));
   }
+  for (auto& [id, e] : entries_) syncSize(id, *e);  // PB.5: the node's size changed (set, undone, redone)
   if (layout) notifyLayout();
 }
 
@@ -599,7 +605,31 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Window && e.resizable)
     SetWindowLongPtrW(e.hwnd, GWL_STYLE, GetWindowLongPtrW(e.hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
   applyResize(device, e, sz.width, sz.height, false);
+  if (m == doc::PluginEditorMode::Node) syncSize(device, e);  // PB.5: a resizable editor takes the node's size
   if (m == doc::PluginEditorMode::Window) ShowWindow(e.hwnd, SW_SHOW);
+}
+
+// PB.5: the node's size of its own (Device::editorW / H; none: 0 x 0).
+ui::Vec2 EditorHost::userSize(uint32_t device) const {
+  const doc::Snapshot& s = store_.current();
+  const doc::Device* d = s ? doc::findDevice(*s, doc::DeviceId{device}).device : nullptr;
+  return d != nullptr ? ui::Vec2{d->editorW, d->editorH} : ui::Vec2{0.0f, 0.0f};
+}
+
+// PB.5: a resizable node editor is asked for its node's size (at its scale) when the node has one that differs from the
+// editor's (opened, the size set, undone or redone); its constraints win (the picture is scaled to the node). Others: the
+// picture is scaled.
+void EditorHost::syncSize(uint32_t device, Entry& e) {
+  if (e.mode != doc::PluginEditorMode::Node || !e.resizable || e.inst == nullptr || e.hwnd == nullptr) return;
+  const ui::Vec2 u = userSize(device);
+  if (u.x <= 0.0f || u.y <= 0.0f) return;
+  const uint32_t w = static_cast<uint32_t>(std::lround(u.x * e.scale)), h = static_cast<uint32_t>(std::lround(u.y * e.scale));
+  if ((w == e.pw && h == e.ph) || (w == e.askedW && h == e.askedH)) return;
+  e.askedW = w;
+  e.askedH = h;
+  const plugins::EditorSize got = e.inst->setEditorSize(w, h);
+  e.resizeSerial = e.inst->requests().guiResizeSerial();
+  if (got.width != 0) applyResize(device, e, got.width, got.height, false);
 }
 
 void EditorHost::close(uint32_t /*device*/, Entry& e) {
@@ -667,8 +697,11 @@ void EditorHost::applyResize(uint32_t /*device*/, Entry& e, uint32_t w, uint32_t
     e.internalSize = false;
   }
   if (!fromEditor) return;
-  // The editor's own size change (a request, its window resized): the node's world size follows, unless it is the
-  // same size at the editor's scale (a scale change answered).
+  // The editor's own size change (a request, its window resized): its own size follows -- not an answer to a scale
+  // change (PB.5: at another scale than the display's, or just after one; JUCE answers a content scale with sizes of
+  // its own, and the node then changed its size with the zoom).
+  const float ds = std::max(0.5f, cfg_.displayScale);
+  if (e.mode == doc::PluginEditorMode::Node && (std::fabs(e.scale - ds) > 0.01f || nowSeconds() - e.scaledAt < kScaleAnswerSeconds)) return;
   const ui::Vec2 nw{static_cast<float>(w) / e.scale, static_cast<float>(h) / e.scale};
   if (std::fabs(nw.x - e.world.x) > 1.0f || std::fabs(nw.y - e.world.y) > 1.0f) {
     e.world = nw;
@@ -752,6 +785,14 @@ void EditorHost::pump() {
       endPress(e);
     }
   }
+}
+
+bool EditorHost::nodeHostActive() const noexcept {
+  const HWND a = GetActiveWindow();
+  if (a == nullptr) return false;
+  for (const auto& [id, e] : entries_)
+    if (e->mode == doc::PluginEditorMode::Node && e->hwnd == a) return true;
+  return false;
 }
 
 bool EditorHost::wantsTick() const noexcept {
@@ -1021,7 +1062,10 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node || it->second->hwnd == nullptr) return false;
   Entry& e = *it->second;
-  POINT c{static_cast<LONG>(std::lround(p.at.x * e.scale)), static_cast<LONG>(std::lround(p.at.y * e.scale))};
+  // (the editor's world units -> its client px as it is now: its size may not be world x scale, PB.5)
+  const float kx = e.world.x > 0.0f ? static_cast<float>(e.pw) / e.world.x : e.scale;
+  const float ky = e.world.y > 0.0f ? static_cast<float>(e.ph) / e.world.y : e.scale;
+  POINT c{static_cast<LONG>(std::lround(p.at.x * kx)), static_cast<LONG>(std::lround(p.at.y * ky))};
   e.lastClient = c;
   e.lastAt = p.at;
   const ui::Mods mods = p.mods;
@@ -1071,9 +1115,11 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
         target = deepest(e.hwnd, q);
         if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) SendMessageW(e.hoverTarget, WM_MOUSELEAVE, 0, 0);
         e.hoverTarget = target;
-      } else if (e.followed) {
-        placeHost(e, true);
       }
+      // PB.5: during a press the host stays where the press put it (its point under the cursor). JUCE measures a drag
+      // from the press's SCREEN point through the window's live position: moving the host with the cursor made every
+      // drag count in screen px whatever the zoom; with the host still, the forwarded points (through the zoom) are
+      // the drag, so a knob turns as far as the node shows the pointer going.
       if (!IsWindow(target)) return false;
       SendMessageW(target, WM_MOUSEMOVE, e.buttons | keys, lparamIn(target));
       setCursor(target);
@@ -1181,7 +1227,10 @@ void EditorHost::zoomSettled(doc::DeviceId d, float pxPerUnit) {
     return;
   }
   e.scale = want;
-  plugins::EditorSize sz{static_cast<uint32_t>(std::lround(e.world.x * want)), static_cast<uint32_t>(std::lround(e.world.y * want))};
+  e.scaledAt = nowSeconds();
+  const ui::Vec2 u = userSize(d.value);
+  const ui::Vec2 base = e.resizable && u.x > 0.0f && u.y > 0.0f ? u : e.world;
+  plugins::EditorSize sz{static_cast<uint32_t>(std::lround(base.x * want)), static_cast<uint32_t>(std::lround(base.y * want))};
   if (e.resizable) sz = e.inst->setEditorSize(sz.width, sz.height);
   else sz = e.inst->editorSize();
   e.resizeSerial = e.inst->requests().guiResizeSerial();
@@ -1192,15 +1241,16 @@ ui::Vec2 EditorHost::resize(doc::DeviceId d, ui::Vec2 world, bool done) {
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->inst == nullptr || it->second->hwnd == nullptr) return world;
   Entry& e = *it->second;
-  if (!e.resizable) return e.world;
-  const plugins::EditorSize got = e.inst->setEditorSize(static_cast<uint32_t>(std::lround(world.x * e.scale)),
-                                                        static_cast<uint32_t>(std::lround(world.y * e.scale)));
+  if (!e.resizable) return world;  // PB.5: its picture is scaled to the node
+  e.askedW = static_cast<uint32_t>(std::lround(world.x * e.scale));
+  e.askedH = static_cast<uint32_t>(std::lround(world.y * e.scale));
+  const plugins::EditorSize got = e.inst->setEditorSize(e.askedW, e.askedH);
   e.resizeSerial = e.inst->requests().guiResizeSerial();
-  if (got.width != 0) {
-    applyResize(d.value, e, got.width, got.height, false);
-    e.world = {static_cast<float>(e.pw) / e.scale, static_cast<float>(e.ph) / e.scale};
-  }
-  if (done) notifyLayout();  // (during the drag the face keeps its block: it is rebuilt at the new size at the end)
+  if (got.width == 0) return world;
+  applyResize(d.value, e, got.width, got.height, false);
+  // Its own size is now what it took (world units at its scale): the size the face gives the node.
+  e.world = {static_cast<float>(e.pw) / e.scale, static_cast<float>(e.ph) / e.scale};
+  if (done) notifyLayout();
   return e.world;
 }
 
@@ -1266,7 +1316,9 @@ void EditorHost::relocatePopup(void* hwndIn) {
   POINT origin{0, 0};
   ClientToScreen(owner->hwnd, &origin);
   // Its top-left in the editor's world units → where the node draws that point (the main window's px) → screen.
-  const float wx = static_cast<float>(r.left - origin.x) / owner->scale, wy = static_cast<float>(r.top - origin.y) / owner->scale;
+  // (its client px -> world units as the editor is now: PB.5)
+  const float wx = static_cast<float>(r.left - origin.x) * owner->world.x / static_cast<float>(std::max<uint32_t>(owner->pw, 1));
+  const float wy = static_cast<float>(r.top - origin.y) * owner->world.y / static_cast<float>(std::max<uint32_t>(owner->ph, 1));
   const ui::Rect& pl = owner->placement;
   const ui::Vec2 dev{pl.x0 + wx * (pl.x1 - pl.x0) / owner->world.x, pl.y0 + wy * (pl.y1 - pl.y0) / owner->world.y};
   const ui::Vec2 s = cfg_.toScreen ? cfg_.toScreen(dev) : dev;

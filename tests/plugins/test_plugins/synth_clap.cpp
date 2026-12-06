@@ -244,10 +244,10 @@ const clap_plugin_gui_t kGui{
       *h = self(p)->editorH;
       return true;
     },
-    [](const clap_plugin_t*) -> bool { return true; },
+    [](const clap_plugin_t*) -> bool { return (pqtest::mode() & kPqModeFixedSize) == 0; },  // can_resize (PB.5)
     [](const clap_plugin_t*, clap_gui_resize_hints_t* hints) -> bool {
-      hints->can_resize_horizontally = true;
-      hints->can_resize_vertically = true;
+      hints->can_resize_horizontally = (pqtest::mode() & kPqModeFixedSize) == 0;
+      hints->can_resize_vertically = (pqtest::mode() & kPqModeFixedSize) == 0;
       hints->preserve_aspect_ratio = false;
       return true;
     },

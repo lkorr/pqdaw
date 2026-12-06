@@ -884,12 +884,19 @@ struct Device {
   // VP.4: a plugin device's description (PluginRef above); null for every other block. Shared: a param edit copies the
   // Device, never the description.
   PluginRefPtr plugin;
+  // PB.5: a plugin device's NODE EDITOR size (the editor's picture in its circuit block), world units (canvas units, like
+  // every block: it scales with the zoom and nothing else), set only by the user's drag of the node's corner
+  // (SetEditorSize, Meta: one undo step); 0 × 0 = the editor's own size at 100 % (the size it opened at). The picture is
+  // scaled to fit; a resizable editor is asked for it. Plugin devices only, kMinEditorSize … kMaxEditorSize.
+  float editorW = 0.0f, editorH = 0.0f;
   bool hasPanel() const noexcept { return panel != nullptr && !panel->empty(); }
   const dsp::Curve* curve(std::string_view param) const noexcept;  // null: the declared curve
   const MetaInstance* metaAt(std::string_view path) const noexcept;  // nullptr: no entry
   const DeviceValue* param(std::string_view key) const noexcept;    // nullptr: the patch's default
   const DeviceValue* setting(std::string_view key) const noexcept;  // nullptr: the patch's default
 };
+inline constexpr float kMinEditorSize = 32.0f;    // PB.5: Device::editorW / editorH (world units)
+inline constexpr float kMaxEditorSize = 4096.0f;
 bool operator==(const Device& a, const Device& b) noexcept;  // deep (racks by content, user texts by text)
 using DevicePtr = std::shared_ptr<const Device>;
 // TMM.3: a chain-level meta device (patch "meta:<type>") and its type id ("" for any other device).
