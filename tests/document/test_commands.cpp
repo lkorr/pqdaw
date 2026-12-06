@@ -11,7 +11,9 @@
 
 #include "../meta/meta_test_type.h"
 #include "doc_fixture.h"
+#include "pq/document/edit_ops.h"
 #include "pq/document/meta.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/envelope.h"
@@ -690,6 +692,24 @@ std::vector<Case> cases() {
                }, M, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
                  CHECK(f.track(f.lead).devices.at(1)->name == "Wide");
+               }});
+  c.push_back({"SetEditorSize", [](Fixture& f) -> Command {  // PB.5: a plugin device's node size (Meta)
+                 PluginRef ref;
+                 ref.format = "vst3";
+                 ref.uid = "0123456789ABCDEF0123456789ABCDEF";
+                 ref.name = "Fx";
+                 ref.mainIn = ref.mainOut = 2;
+                 auto e = ops::addPluginDevice(*f.store.current(), f.store.ids(), f.lead, ref, false);
+                 REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+                 REQUIRE(f.store.dispatch(e->command).ok());
+                 chain.fx = e->devices.at(0);
+                 return SetEditorSize{chain.fx, 480.0f, 300.0f};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
+                 const Device* d = findDevice(*f.store.current(), chain.fx).device;
+                 REQUIRE(d != nullptr);
+                 CHECK(d->editorW == 480.0f);
+                 CHECK(d->editorH == 300.0f);
                }});
   // ---- modulation wires (T4.7): withWire adds chain.wire = inst.lfo → fx.gain.
   static WireId wire;
