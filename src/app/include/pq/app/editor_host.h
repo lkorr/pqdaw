@@ -52,10 +52,39 @@
 //   Lifetime an editor is closed and its windows destroyed before its instance goes (PluginPool::setBeforeShutdown: the
 //            device deleted, its track deleted, a project closed or opened) and when its mode changes.
 //
+//   Speed    BR.S (the user: "VSTs take a second to load the VST frame"; measured with PQ_EDITOR_TIMING, which prints
+//            every step's ms): nothing but the plugin's own calls blocks the UI thread when an editor opens.
+//            · The "always in a window" flags and "has an editor" come from memory (Config::windowOnly / editorHint: the
+//              scanner's; the cache file took 0.75 – 1.6 s to parse per query).
+//            · PLACEHOLDER FIRST: a plugin device added by a command gets its mode (Node / Window) in the store event,
+//              before its instance exists, so its block's first frame is already the editor's plate at the size the
+//              editor will have (nodeSize: the node's own, else this plugin's last in this session, else a default);
+//              the plate says "Loading <name>…" while the pool creates the plugin (PluginPool's deferred create: after
+//              that frame), then "Opening editor…".
+//            · LAZY OPEN: an entry opens at a pump, one editor per pump (the UI paints between two): a Window at once,
+//              a node when its face is on screen (setShown), or — asked for by the user just now (a command's add,
+//              setMode) and not on screen — at the third pump. A project's node editors open as they come into view.
+//            · The capture device is created on a thread of its own when the first plugin exists (CaptureDevice::
+//              createAsync: 150 – 990 ms), a capture session starts on a thread of its own (EditorCapture::start: 85 ms
+//              – 3.4 s) while the editor attaches; the OpenGL hooks stay installed until the host goes (installing
+//              them suspends every thread of the process: once, not per editor). The host window is made at its
+//              monitor rest position when its node is shown, so the editor paints as soon as it is attached.
+//            · A node that left the screen keeps its session for kKeepSeconds (no restart when it comes back).
+//            · SCALE: an editor whose plugin was open before in this session opens at the canvas's settled zoom's
+//              scale at once; a zoom asks an editor for another scale only after Config::rescaleDelay of no further
+//              zoom, and never before its first picture.
+//            · A flat first frame is shown after kFlatShowSeconds (the probe goes on behind it).
+//            · LAST FRAME: an editor closed (Window <-> Node, Off and on) leaves its last picture; the node shows it
+//              (Picture::stale: dimmed) until the reopened editor's first frame.
+//            · RATE: frames reach the faces at most 30 times a second for an editor the pointer is not on (10 when its
+//              node is drawn under a quarter of its size); uncapped while it is used. Hover moves are sent once per
+//              pump (the latest), their target window found again only when the pointer leaves it.
+//
 // Main thread only, except Config::wake (any thread).
 
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -97,6 +126,13 @@ public:
     // (plugins::windowEditorFlag / setWindowEditor). Unset: never.
     std::function<bool(const std::string& key)> windowOnly;
     std::function<void(const std::string& key, bool on)> setWindowOnly;
+    // BR.S: whether the plugin has an editor, when known without asking it (the scan's descriptor): a new device's
+    // block is its editor's plate before its instance exists. Unset / nullopt: assumed (the instance is asked at open).
+    std::function<std::optional<bool>(const std::string& key)> editorHint;
+    // BR.S: calls pump() once, `seconds` from now (a session kept for a hidden node ends then). Unset: at a later pump.
+    std::function<void(double seconds)> wakeAfter;
+    // BR.S: a zoom asks an editor for another scale after this long without another zoom (0: at once; tests).
+    double rescaleDelay = 0.4;
     const uint8_t* adapterLuid = nullptr;  // the renderer's adapter (8 bytes; null: the default adapter)
     // VP.6b: a node editor must show it draws within `probeSeconds` of capture (while shown): a frame that is not one
     // flat colour, or kLiveFrames frames arriving (an editor redrawing a flat picture: a meter with no signal); and
@@ -125,7 +161,14 @@ public:
 
   // ---- views::PluginEditors ----
   bool hasEditor(doc::DeviceId d) override;
+  bool loading(doc::DeviceId d) override;
+  std::string paramText(doc::DeviceId d, uint32_t param, double normalised) override;
+  std::string paramName(doc::DeviceId d, uint32_t param) override;
+  uint32_t paramInfoSerial(doc::DeviceId d) override;
   void setMode(doc::DeviceId d, doc::PluginEditorMode m) override;
+  // BR.S (audit finding 16): the main window's display scale changed (another monitor): editors opened from now on,
+  // and the next zoom's scale, use it.
+  void setDisplayScale(float scale);
   bool windowOnly(doc::DeviceId d) override;
   void setWindowOnly(doc::DeviceId d, bool on) override;
   std::optional<ui::Vec2> nodeSize(doc::DeviceId d) override;
@@ -148,7 +191,10 @@ public:
   void setGpuPath(bool on) noexcept;  // measurements: the CPU readback path even with interop (OpenGL frames too)
   std::optional<GlTap::Stats> glStats(doc::DeviceId d) const;  // VP.6c: the node editor's OpenGL tap (none: no tap)
   void* hostWindow(doc::DeviceId d) const;  // Node: the hidden host; Window: the owned window; null: none
-  bool capturing(doc::DeviceId d) const;    // a capture session runs
+  bool capturing(doc::DeviceId d) const;    // its node is shown and a capture session runs (or is starting) for it
+  bool opened(doc::DeviceId d) const;       // BR.S: its editor is open (false: still to open, failed, none)
+  static constexpr double kKeepSeconds = 5.0;        // BR.S: a hidden node's session is kept this long
+  static constexpr double kFlatShowSeconds = 0.1;    // BR.S: a flat frame is shown once the session ran this long
   float editorScale(doc::DeviceId d) const;  // the scale the editor draws at (physical px per world unit)
   // VP.6b: whether the node editor showed that it draws (the probe passed).
   bool drawn(doc::DeviceId d) const;
@@ -168,6 +214,16 @@ public:
     uint64_t glEditors = 0;       // VP.6c: node editors found with an OpenGL child
     uint64_t editorsFaulted = 0;  // PB.6: editors detached after a crash or a hang
     double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
+    // BR.S
+    uint64_t editorsOpened = 0;   // open() calls that opened an editor
+    uint64_t sessionsStarted = 0; // capture sessions started (a kept one coming back on screen is not one)
+    uint64_t rescales = 0;        // editors asked for another scale after a zoom
+    uint64_t hoverMoves = 0;      // hover moves asked for / sent to an editor (coalesced: one per pump)
+    uint64_t hoverSent = 0;
+    uint64_t hitWalks = 0;        // ... of them, the ones that walked the window tree for their target
+    uint64_t framesHeld = 0;      // frame arrivals held back by the rate cap
+    double lastOpenMs = 0.0;      // the last open(): the UI thread's time in it
+    double lastFirstPictureMs = 0.0;  // ... and from its end to the editor's first picture
   };
   const Stats& stats() const noexcept { return stats_; }
   // The screen position the last moved popup was given.
@@ -180,8 +236,20 @@ private:
   std::string keyOf(doc::DeviceId d) const;  // the plugin's descriptor key ("" not a plugin device)
   void open(uint32_t device, Entry& e, doc::PluginEditorMode m);
   void probeFailed(uint32_t device, Entry& e, bool openGl);
-  void close(uint32_t device, Entry& e);
+  void close(uint32_t device, Entry& e, bool keepFrame = false);
   void applyModes();
+  // BR.S
+  void openDue();                      // the entries due to open: one per pump
+  bool deviceReady();                  // the capture device exists (never waits; starts its creation)
+  void warmDevice();                   // ... created on its own thread, if not yet
+  void takeWarm();                     // ... taken when it finished (the taps and waiting sessions follow)
+  void pauseCapture(Entry& e);         // its node left the screen: the session kept for kKeepSeconds
+  void applyZoom(uint32_t device, Entry& e);   // the editor asked for the scale of e.wantZoom
+  float scaleFor(float pxPerUnit) const noexcept;
+  void flushHover(Entry& e);           // the latest hover move, sent
+  void* deepestOf(Entry& e, void* pointInOut);  // the deepest child at a client point (POINT*), its hit tests guarded
+  void dropKept(uint32_t device);      // a closed editor's last frame, freed
+  double frameInterval(const Entry& e, double now) const noexcept;
   void notifyLayout();
   void applyResize(uint32_t device, Entry& e, uint32_t w, uint32_t h, bool fromEditor);
   ui::Vec2 userSize(uint32_t device) const;    // PB.5: Device::editorW / H (0 x 0: none)
@@ -210,6 +278,7 @@ private:
   std::map<uint32_t, std::unique_ptr<Entry>> entries_;
   std::map<const void*, std::function<void()>> layoutListeners_;
   std::unique_ptr<CaptureDevice> device_;
+  std::future<Result<std::unique_ptr<CaptureDevice>>> warm_;  // BR.S: its creation running on a thread
   bool deviceFailed_ = false;
   uint8_t wantLuid_[8] = {};  // the renderer's adapter, from the pool the faces paint with
   bool haveLuid_ = false;
@@ -224,7 +293,21 @@ private:
   uint32_t slotCounter_ = 0;  // host windows' places off the desktop (one row each)
   std::vector<void*> abandoned_;  // PB.6: hosts of detached editors (never destroyed)
   int keyEcho_ = 0;               // PB.6: a key the editor passed back is being handled by the app (key() refuses it)
-  std::vector<uint32_t> added_;  // PB.4: plugin devices added by commands whose editor mode is still to set (New above)
+  std::vector<uint32_t> added_;  // PB.4: plugin devices a command added, opened as new (no editor after all: Off again)
+  // BR.S
+  std::vector<uint32_t> eager_;  // devices whose editor the user asked for just now (their entries open without being shown)
+  float lastZoom_ = 0.0f;        // the canvas's last settled zoom (device px per world unit; 0: none yet)
+  std::map<std::string, ui::Vec2> lastWorld_;  // by plugin key: its editor's own size (world units) when last opened
+  struct Kept;                                 // a closed editor's last frame (its texture)
+  std::map<uint32_t, std::unique_ptr<Kept>> kept_;
+  // What the faces told about a device (shown, where, their frame listeners): kept apart from the entries, since a
+  // face can be there before its editor's entry (a new device's plate) and stay across entries (Window <-> Node).
+  struct FaceState;
+  std::map<uint32_t, std::unique_ptr<FaceState>> faces_;
+  FaceState& faceOf(uint32_t device);
+  void dropFaceIfIdle(uint32_t device);
+  std::vector<ui::KeyEvent> queuedKeys_;       // keys an editor passed back from inside a call into it (audit finding 23)
+  std::map<uint32_t, std::pair<plugins::PluginInstance*, bool>> hasEditorOf_;  // per device: the instance asked, its answer
 };
 
 }  // namespace pq::app

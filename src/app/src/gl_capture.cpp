@@ -191,45 +191,78 @@ bool prepare(Hook& h, std::string& why) {
   return true;
 }
 
+using NextThread = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+NextThread gNextThread = nullptr;  // ntdll!NtGetNextThread (prepareAll)  // lint-static-ok: app, set once under gPrepareMutex
+
 // Every other thread of the process suspended (no allocation while they are: one may hold the heap's lock).
+// BR.S: the threads come from ntdll's NtGetNextThread (this process's only: a few dozen handles), not from a toolhelp
+// snapshot (every thread of the SYSTEM: measured 60 ms idle, up to 3 s on a loaded machine, on the UI thread with the
+// audio threads waiting behind it), and each thread's instruction pointer is read once, not once per hook. The
+// snapshot remains the fallback where the export is missing.
 struct Freeze {
+  static constexpr size_t kMaxThreads = 4096;  // (reserved before anything is suspended)
+  static constexpr DWORD kAccess = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
   std::vector<HANDLE> threads;
+  std::vector<uintptr_t> ips;  // per thread: its next instruction (0: not read)
   Freeze() {
-    std::vector<DWORD> ids;
-    ids.reserve(512);
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-      THREADENTRY32 te{};
-      te.dwSize = sizeof te;
-      const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
-      if (Thread32First(snap, &te)) do {
-          if (te.th32OwnerProcessID == pid && te.th32ThreadID != self) ids.push_back(te.th32ThreadID);
-          te.dwSize = sizeof te;
-        } while (Thread32Next(snap, &te));
-      CloseHandle(snap);
-    }
-    threads.reserve(ids.size());
-    for (DWORD id : ids) {
-      HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id);
-      if (t == nullptr) continue;
-      if (SuspendThread(t) == static_cast<DWORD>(-1)) {
-        CloseHandle(t);
-        continue;
+    threads.reserve(kMaxThreads);
+    ips.reserve(kMaxThreads);
+    const NextThread next = gNextThread;  // (resolved by prepareAll: nothing here takes the loader's lock)
+    const DWORD self = GetCurrentThreadId();
+    if (next != nullptr) {
+      HANDLE prev = nullptr, t = nullptr, own = nullptr;
+      while (threads.size() < kMaxThreads && next(GetCurrentProcess(), prev, kAccess, 0, 0, &t) >= 0) {
+        if (own != nullptr) CloseHandle(own);  // (this thread's handle: only the walk's cursor)
+        own = nullptr;
+        prev = t;
+        if (GetThreadId(t) == self) {
+          own = t;
+          continue;
+        }
+        if (SuspendThread(t) == static_cast<DWORD>(-1)) continue;  // (kept open as the cursor; closed below)
+        threads.push_back(t);
       }
-      threads.push_back(t);
+      if (own != nullptr) CloseHandle(own);
+    } else {
+      DWORD ids[1024];
+      size_t n = 0;
+      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+      if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te{};
+        te.dwSize = sizeof te;
+        const DWORD pid = GetCurrentProcessId();
+        if (Thread32First(snap, &te)) do {
+            if (te.th32OwnerProcessID == pid && te.th32ThreadID != self && n < 1024) ids[n++] = te.th32ThreadID;
+            te.dwSize = sizeof te;
+          } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+      }
+      for (size_t i = 0; i < n; ++i) {
+        HANDLE t = OpenThread(kAccess, FALSE, ids[i]);
+        if (t == nullptr) continue;
+        if (SuspendThread(t) == static_cast<DWORD>(-1)) {
+          CloseHandle(t);
+          continue;
+        }
+        threads.push_back(t);
+      }
+    }
+    for (HANDLE t : threads) {  // (GetThreadContext waits until the thread is really suspended)
+      CONTEXT c{};
+      c.ContextFlags = CONTEXT_CONTROL;
+      ips.push_back(GetThreadContext(t, &c) ? static_cast<uintptr_t>(c.Rip) : 0);
     }
   }
   // A thread whose next instruction is in [from, from + len) continues at the same offset from `to`.
   void moveIps(const uint8_t* from, size_t len, const uint8_t* to) noexcept {
-    for (HANDLE t : threads) {
+    const uintptr_t f = reinterpret_cast<uintptr_t>(from);
+    for (size_t i = 0; i < threads.size(); ++i) {
+      if (ips[i] < f || ips[i] >= f + len) continue;
       CONTEXT c{};
       c.ContextFlags = CONTEXT_CONTROL;
-      if (!GetThreadContext(t, &c)) continue;
-      const uintptr_t ip = c.Rip, f = reinterpret_cast<uintptr_t>(from);
-      if (ip >= f && ip < f + len) {
-        c.Rip = reinterpret_cast<uintptr_t>(to) + (ip - f);
-        SetThreadContext(t, &c);
-      }
+      if (!GetThreadContext(threads[i], &c)) continue;
+      c.Rip = reinterpret_cast<uintptr_t>(to) + (ips[i] - f);
+      if (SetThreadContext(threads[i], &c)) ips[i] = static_cast<uintptr_t>(c.Rip);
     }
   }
   ~Freeze() {
@@ -816,11 +849,30 @@ BOOL WINAPI hkWglDeleteContext(HGLRC rc) {
   return orig<BOOL(WINAPI*)(HGLRC)>(kHkWglDelete)(rc);
 }
 
-Status installAll() {
-  if (gInstalled) return Ok{};
+// BR.S: everything of the hooks that loads modules or resolves exports (the loader's lock), once, on any thread:
+// GlTap::prepare runs it on the capture device's thread BEFORE that thread creates the D3D device. Measured without
+// it: the UI thread's LoadLibrary here waited 0.2 – 13 s for the loader's lock while the device's thread loaded the
+// GPU driver's modules. installAll (the UI thread) then only suspends the threads and writes the five-byte jumps.
+std::mutex gPrepareMutex;  // lint-static-ok: app
+bool gPrepareDone = false;  // lint-static-ok: app, under gPrepareMutex
+std::atomic<bool> gPrepared{false};  // lint-static-ok: app: prepareAll finished (either way)
+std::string gPrepareError;  // lint-static-ok: app, under gPrepareMutex
+
+Status prepareAll() {
+  std::lock_guard lock(gPrepareMutex);
+  if (gPrepareDone) return gPrepareError.empty() ? Status{Ok{}} : Status{Error{ErrorCode::Unsupported, gPrepareError, {}}};
+  gPrepareDone = true;
+  struct Done {
+    ~Done() { gPrepared.store(true, std::memory_order_release); }
+  } done;
+  if (HMODULE nt = GetModuleHandleW(L"ntdll.dll"))
+    gNextThread = reinterpret_cast<NextThread>(reinterpret_cast<void*>(GetProcAddress(nt, "NtGetNextThread")));
   if (gWgl.module == nullptr) {
     HMODULE m = LoadLibraryW(L"opengl32.dll");  // (kept loaded)
-    if (m == nullptr) return Error{ErrorCode::Device, "opengl32.dll did not load", {}};
+    if (m == nullptr) {
+      gPrepareError = "opengl32.dll did not load";
+      return Error{ErrorCode::Device, gPrepareError, {}};
+    }
     load(gWgl.GetCurrentContext, m, "wglGetCurrentContext");
     load(gWgl.GetCurrentDC, m, "wglGetCurrentDC");
     load(gWgl.MakeCurrent, m, "wglMakeCurrent");
@@ -829,9 +881,27 @@ Status installAll() {
   }
   std::string why;
   for (Hook& h : gHooks)
-    if (!prepare(h, why)) return Error{ErrorCode::Unsupported, "the OpenGL hooks: " + why, {}};
+    if (!prepare(h, why)) {
+      gPrepareError = "the OpenGL hooks: " + why;
+      return Error{ErrorCode::Unsupported, gPrepareError, {}};
+    }
+  return Ok{};
+}
+
+Status installAll() {
+  if (gInstalled) return Ok{};
+  const bool timing = std::getenv("PQ_EDITOR_TIMING") != nullptr;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto lap = [&](const char* what) {
+    if (timing)
+      std::fprintf(stderr, "pqdaw: editor timing:     GL hooks: %s at %.1f ms\n", what,
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  };
+  if (Status s = prepareAll(); !s) return s;
+  lap("prepared");
   {
     Freeze f;
+    lap("threads suspended");
     for (Hook& h : gHooks) {
       uint8_t code[8];
       std::memcpy(code, h.saved, 8);
@@ -843,6 +913,7 @@ Status installAll() {
       h.installed = true;
     }
   }
+  lap("patched, threads resumed");
   gInstalled = true;
   return Ok{};
 }
@@ -947,6 +1018,8 @@ GlTap::Stats GlTap::stats() const noexcept {
 }
 
 bool GlTap::hooksInstalled() noexcept { return gInstalled; }
+void GlTap::prepare() { (void)prepareAll(); }
+bool GlTap::prepared() noexcept { return gPrepared.load(std::memory_order_acquire); }
 uint64_t GlTap::passedThrough() noexcept { return gPassed.load(std::memory_order_relaxed); }
 uint32_t GlTap::contexts() noexcept { return gCtxCount.load(std::memory_order_relaxed); }
 

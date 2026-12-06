@@ -200,6 +200,7 @@ public:
     uint32_t f = 0;
     if (flags & kLatencyChanged) f |= request::kLatencyChanged;
     if (flags & (kParamValuesChanged | kParamTitlesChanged)) f |= request::kParamsChanged;
+    if (flags & kParamTitlesChanged) f |= request::kParamInfoChanged;  // BR.S (audit finding 19): the names are read again
     if (flags & (kReloadComponent | kIoChanged)) f |= request::kRestart;
     if (flags & kNoteExpressionChanged) f |= request::kParamsChanged;
     if (f) req_.raise(f);
@@ -292,6 +293,31 @@ struct Vst3Instance::Impl {
   std::unique_ptr<PlugFrameImpl> frame;
   IPtr<IPlugView> view;
   int8_t hasEditor = -1;  // VP.6b: asked once (createView builds the whole editor in some plugins); -1 not yet
+  // BR.S (audit finding 7): the view hasEditor created to ask, kept for the openEditor that follows (createView is the
+  // slow call: Pigments 3 s; it used to run twice for a first open). Never attached; released with the instance.
+  IPtr<IPlugView> probed;
+  // BR.S: id -> (title, units), read once from the controller (paramName / paramText), again after forgetParamInfo.
+  struct InfoEntry {
+    uint32_t id = 0;
+    std::string title, units;
+  };
+  std::vector<InfoEntry> info;  // sorted by id
+  bool infoRead = false;
+  const InfoEntry* infoOf(uint32_t id) {
+    if (!infoRead) {
+      infoRead = true;
+      info.clear();
+      const int32 n = controller ? controller->getParameterCount() : 0;
+      info.reserve(static_cast<size_t>(std::max<int32>(0, n)));
+      for (int32 i = 0; i < n; ++i) {
+        ParameterInfo pi{};
+        if (controller->getParameterInfo(i, pi) == kResultOk) info.push_back({pi.id, toUtf8(pi.title), toUtf8(pi.units)});
+      }
+      std::sort(info.begin(), info.end(), [](const InfoEntry& a, const InfoEntry& b) { return a.id < b.id; });
+    }
+    const auto it = std::lower_bound(info.begin(), info.end(), id, [](const InfoEntry& e, uint32_t v) { return e.id < v; });
+    return it != info.end() && it->id == id ? &*it : nullptr;
+  }
 
   // Buses (counts from getBusInfo).
   struct Bus {
@@ -337,6 +363,7 @@ Vst3Instance::Vst3Instance(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) 
 Vst3Instance::~Vst3Instance() {
   if (!impl_) return;
   closeEditor();
+  impl_->probed = nullptr;  // BR.S: a view made to ask for the editor and never opened
   deactivate();
   if (impl_->controller) impl_->controller->setComponentHandler(nullptr);
   impl_->processor.reset();
@@ -750,6 +777,7 @@ bool Vst3Instance::hasEditor() {
   if (m.hasEditor < 0) {
     IPtr<IPlugView> v = m.controller ? owned(m.controller->createView(ViewType::kEditor)) : nullptr;
     m.hasEditor = v && v->isPlatformTypeSupported(kPlatformTypeHWND) == kResultTrue ? 1 : 0;
+    if (m.hasEditor == 1) m.probed = v;  // BR.S: the open that follows uses it
   }
   return m.hasEditor == 1;
 }
@@ -758,8 +786,10 @@ Status Vst3Instance::openEditor(void* parent) {
   Impl& m = *impl_;
   if (m.view) return Ok{};
   if (!m.controller) return Error{ErrorCode::Unsupported, "VST3: no controller"};
-  IPtr<IPlugView> v = owned(m.controller->createView(ViewType::kEditor));
+  IPtr<IPlugView> v = m.probed ? m.probed : owned(m.controller->createView(ViewType::kEditor));  // BR.S: one createView
+  m.probed = nullptr;
   if (!v) return Error{ErrorCode::Unsupported, "VST3: no editor"};
+  m.hasEditor = 1;
   if (v->isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue)
     return Error{ErrorCode::Unsupported, "VST3: the editor does not support HWND"};
   v->setFrame(m.frame.get());
@@ -781,8 +811,27 @@ void Vst3Instance::closeEditor() {
 
 bool Vst3Instance::editorOpen() const noexcept { return impl_->view != nullptr; }
 
+std::string Vst3Instance::paramText(uint32_t id, double v) {
+  Impl& m = *impl_;
+  if (!m.controller) return {};
+  String128 text{};
+  if (m.controller->getParamStringByValue(id, v, text) != kResultOk) return {};
+  std::string out = toUtf8(text);
+  if (out.empty()) return out;
+  if (const Impl::InfoEntry* e = m.infoOf(id); e != nullptr && !e->units.empty() && out.find(e->units) == std::string::npos) out += " " + e->units;
+  return out;
+}
+
+std::string Vst3Instance::paramName(uint32_t id) {
+  const Impl::InfoEntry* e = impl_->infoOf(id);
+  return e != nullptr ? e->title : std::string();
+}
+
+void Vst3Instance::forgetParamInfo() noexcept { impl_->infoRead = false; }
+
 void Vst3Instance::abandonEditor() noexcept {
   // (take(): the reference is kept, so no release() runs plugin code; the view leaks with whatever it holds)
+  if (impl_->probed) (void)impl_->probed.take();  // (BR.S: the view of the probe too)
   if (!impl_->view) return;
   // (its module stays loaded for the life of the process: its windows' timers or threads may still run its code)
   HMODULE pin = nullptr;

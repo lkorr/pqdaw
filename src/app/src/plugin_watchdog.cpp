@@ -35,9 +35,9 @@ std::wstring wide(const std::string& s) {
 
 // The default question: a message box on this (the watchdog's) thread, closed by itself when the call returns.
 bool askBox(const PluginWatchdog::Hang& h, const std::function<bool()>& stillBusy) {
-  const std::string text = h.plugin + " is not responding: its editor has held pqdaw for " + std::to_string(static_cast<int>(h.seconds)) +
+  const std::string text = h.plugin + " is not responding: it has held pqdaw for " + std::to_string(static_cast<int>(h.seconds)) +
                            " s (" + h.what + ").\n\nQuit pqdaw now? Changes since the last autosave are lost.\n\nNo: keep waiting (this "
-                           "closes by itself if the plugin answers; its editor is then closed).";
+                           "closes by itself when the plugin answers).";
   tStillBusy = &stillBusy;
   const UINT_PTR timer = SetTimer(nullptr, 0, 250, &checkBusy);
   const int r = MessageBoxW(nullptr, wide(text).c_str(), L"pqdaw: a plugin is not responding",
@@ -94,12 +94,12 @@ void PluginWatchdog::run() {
       stuckSince = b.startedNs;
     }
     const double secs = static_cast<double>(plugins::PluginInstance::steadyNowNs() - stuckSince) * 1e-9;
-    if (secs < (b.startedNs == asked ? askAgainAt : cfg_.limit)) continue;
+    // BR.S: a call known to be slow (openEditor, a plugin's load) gets its patience times the limit.
+    if (secs < (b.startedNs == asked ? askAgainAt : cfg_.limit * static_cast<double>(std::max<uint8_t>(b.patience, 1)))) continue;
     if (b.startedNs != asked) hangs_.fetch_add(1, std::memory_order_acq_rel);
     asked = b.startedNs;
     askAgainAt = secs + kAskAgainSeconds;
     const uint64_t start = b.startedNs;
-    plugins::PluginInstance::markEditorCallHung(start);  // (its editor is abandoned if the call ever returns)
     std::fprintf(stderr, "pqdaw: %s is not responding (%s, the UI thread stuck for %.1f s)\n", b.plugin, b.what, secs);
     const std::function<bool()> stillBusy = [start] { return plugins::PluginInstance::editorCallBusy().startedNs == start; };
     bool quit = quitting_.load(std::memory_order_acquire);
@@ -109,6 +109,9 @@ void PluginWatchdog::run() {
       askAgainAt = static_cast<double>(plugins::PluginInstance::steadyNowNs() - stuckSince) * 1e-9 + kAskAgainSeconds;
     }
     if (quit) {
+      // BR.S (audit finding 6): only now is the call a hang (its editor abandoned if it ever returns and the process is
+      // still there: tests). A call the user waits for that then finishes is a slow success: nothing is abandoned.
+      plugins::PluginInstance::markEditorCallHung(start);
       std::fflush(stderr);
       if (cfg_.quit) cfg_.quit();
       else TerminateProcess(GetCurrentProcess(), 0x50Bu);

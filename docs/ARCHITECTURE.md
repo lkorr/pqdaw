@@ -1179,8 +1179,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   editor is shown is VIEW STATE (`doc::ViewState::pluginEditors`: Off / Window / Node, a Window's place; saved as the
   view's optional `"editors"`, not undoable, Q?-VP.6-a), set from the device menus' Editor submenu, the Device view's
   title-bar button (Off → Node → Window) or the node's own buttons. PB.4: a plugin device ADDED by a command (not an
-  undo / redo or a load) opens In Node once its instance exists (Window when the plugin is "Always in a Window";
-  `Config::openAdded`); `setMode(Window)` on an open Window raises it. In the project patch a plugin block that does not
+  undo / redo or a load) opens In Node (Window when the plugin is "Always in a Window"; `Config::openAdded`; BR.S: its
+  mode is set in the store event itself, before its instance exists — "Speed" below); `setMode(Window)` on an open
+  Window raises it. In the project patch a plugin block that does not
   show its editor (Off, Window, refused by the probe, opening, none) is its PLUGIN FACE (`project_patch/plugin_face.cpp`:
   name, vendor · format, "Open editor" — In Node, its Window when the node refused it — and up to 8 of its params as
   knobs, exposed ones first; a double-click on the block opens the editor too), never an empty box. `app::EditorHost` (the app's `views::PluginEditors`,
@@ -1202,8 +1203,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   it): `Device::editorW / H` (Meta `SetEditorSize`, saved as the device's `"editorSize"`, one undo step), else the
   editor's OWN size (`nodeSize`: its px / the display scale when it opened; a resize request changes it only at the
   display scale and not within `kScaleAnswerSeconds` of a scale change — JUCE answers a content scale with sizes of its
-  own, which made the node change with the zoom). The corner grip (every node editor) previews the drag and commits one
-  SetEditorSize at the release: a resizable editor is asked (its constraints win; open / undo / redo ask it again:
+  own, which made the node change with the zoom). The grip (every node editor; BR.S: in a 10-unit foot under the picture
+  and the strip, `metrics::kEditorFootH` — over the picture's corner it covered the plugin's own resize handle) previews
+  the drag and commits one SetEditorSize at the release: a resizable editor is asked (its constraints win; open / undo / redo ask it again:
   `syncSize`), any other keeps its aspect and its picture is scaled; double-click = the editor's own size. Input:
   face-local units × (own size / node size) → the editor's world units × (its px / own size) → the deepest visible child
   by window rects → SendMessage of mouse / wheel messages (the press's target keeps the drag; double-clicks where the
@@ -1268,8 +1270,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   CopySubresourceRegion into the shared texture under its mutex; CPU path: into the RGBA rows); a GL frame alone
   composes into the last picture. Copies only while the node is shown (`setActive`); a present missed off screen makes
   the next activation invalidate the editor's windows. Our objects in a context go at its deletion (the hook, with it
-  current), or at its next present when the tap ended; the hooks are removed when no tap is left and no context holds
-  our objects (`collect`, after every close) and at the last EditorHost's end. The probe: a GL frame counts as drawn;
+  current), or at its next present when the tap ended; the hooks are removed at the last EditorHost's end (BR.S: no
+  longer after every close — installing and removing them suspends every thread of the process, the audio threads
+  too; the threads are now walked with NtGetNextThread, this process's only, instead of a system-wide toolhelp
+  snapshot: measured 60 ms – 3 s before). The probe: a GL frame counts as drawn;
   a descendant with a pixel format (checked every 0.1 s for `probeSeconds` from the first capture) falls back to a
   Window only if the hooks are unavailable or no frame came from it within those seconds. Where a host rests
   (Q?-VP.6c-a): editors that repaint on a monitor's vertical blank (JUCE) paint only on a monitor, so a SHOWN node's
@@ -1284,14 +1288,54 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   module pinned by the leak, `editorFault()` Crashed; it publishes which plugin holds the UI thread
   (`editorCallBusy`) for `app::PluginWatchdog`, a thread that probes the main window (SendMessageTimeout WM_NULL):
   stuck in one editor call for 5 s without taking messages (a modal dialog of the plugin's pumps them, a slow open such
-  as Pigments' 3 s createView finishes) is a hang — the call is marked (abandoned, Hung, if it returns) and the user is
-  asked from that thread whether to quit (TerminateProcess; while quitting, without asking). `EditorHost::checkFault`
+  as Pigments' 3 s createView finishes; BR.S: × the call's patience — `openEditor` 4, a plugin's load 6:
+  `PluginInstance::LoadWatch` around `PluginPool::make`, watched but not SEH-contained) is a hang — the user is
+  asked from that thread whether to quit (TerminateProcess; while quitting, without asking); BR.S: only a call the user
+  gave up on is marked (abandoned, Hung, if it returns with the process still there); one the user waited for that
+  returns is a slow success and its editor stays. `EditorHost::checkFault`
   detaches a faulted editor: every child window's procedure becomes DefWindowProc, the host is hidden and kept (no
   WM_DESTROY into the plugin), mode Off (its face, no "Open editor"), the status line names it; processing goes on.
   Resize: VST3 `resizeView` answers with onSize only when not already inside that onSize (an editor asking again from
   onSize recursed), the pump follows at most 30 size requests per second (the rest when the second is over), the grip
-  asks a resizable editor at most every 1/60 s (the release always), nothing is asked from inside an editor call
-  (`inEditorCall`: a plugin's own loop dispatching ours).
+  asks a resizable editor at most every 1/60 s (the release always; a held-back ask answers with the size the editor
+  has), nothing is asked from inside an editor call (`inEditorCall`: a plugin's own loop dispatching ours); BR.S: the
+  hit test's WM_NCHITTEST goes through the guard too, and a key an editor SENDS to its host from inside a call into it
+  is queued for the pump (handled inside the call, a Delete would shut the plugin down under its own stack).
+  BR.S, **speed** (the user: "VSTs take a second to load the VST frame"; `PQ_EDITOR_TIMING=1` prints every step's ms;
+  measured before, on a loaded dev machine, per first open: scan-cache parse 0.75 – 1.6 s × 2, capture device 150 – 990
+  ms, GL hooks 60 ms – 3 s, WGC session 85 ms – 3.4 s, against 27 – 363 ms of the plugin's own open): nothing but the
+  plugin's own calls blocks the UI thread. · FLAGS: `Config::windowOnly` / `editorHint` answer from memory
+  (`PluginScanner::windowEditor` / `hasEditor`: the last scan's descriptors + the flags set since; a flag is written to
+  the cache file by a writer thread); `hasEditor` is kept per device and instance and not asked of the plugin where the
+  scan knows it (VST3's createView; the view it makes is kept for the `openEditor` that follows). · PLACEHOLDER: the
+  store event of a command's add sets the mode; `nodeSize` answers before the editor is open (the node's own size, else
+  this plugin's last own size in this session, else 480 × 320), so the block's first frame is the editor's plate;
+  `PluginPool` (`Config::deferCreate`, the app's link: `LinkConfig::deferPluginCreate`) gives such a device a
+  placeholder slot (the missing-plugin slot) and creates the plugin at the pump after its plate was painted
+  (`PluginEditors::loading` → `placeholderShown`; unpainted: the second pump ≥ 20 ms later; one pending device per
+  pump; `PumpResult::relower`; saves and state captures finish the pending ones first; loads, undo and offline pools
+  create at once). · LAZY OPEN: `applyModes` only makes entries; `openDue` opens ONE per pump — a Window at once, a
+  node when its face is on screen (`setShown`), an entry the user asked for just now (a command's add, `setMode`) at
+  the third pump even off screen. What the faces told (shown, placement, frame listeners) is kept per device
+  (`FaceState`), apart from the entries. · CAPTURE: the device is created on its own thread when the first plugin
+  exists (`CaptureDevice::createAsync`), a session starts on its own thread (`EditorCapture::start` returns at once;
+  `ready()` / `failed()`), the host window is made at its monitor rest and the session started before `openEditor`;
+  the probe's clock runs from the session's start; a hidden node's session is kept `kKeepSeconds` (5 s;
+  `Config::wakeAfter`). · SCALE: `zoomSettled` only records the zoom; the editor is asked (`applyZoom`) after
+  `Config::rescaleDelay` (0.4 s) without another zoom and not before its first picture; an editor whose plugin was
+  open before in this session opens at the settled zoom's scale at once. · A flat first frame is shown after
+  `kFlatShowSeconds` (0.1 s; the probe goes on). · LAST FRAME: closing a node editor keeps its texture (`Kept`);
+  `Picture::stale` until the reopened editor's first frame (the face dims it). · RATE: frame arrivals reach the faces
+  at most 30 / s for an editor not in use (10 / s under a quarter of its size; `frameInterval`); hover moves are sent
+  once per pump (`flushHover`: the latest, its target kept while the point stays in that window's rect, ≤ 0.25 s; the
+  HitScope stays: JUCE's hover needs WindowFromPoint). · `setDisplayScale` (the shell: SDL display events).
+  BR.S, **the node editor's face**: ONE `EditorFace` per device whatever its sizes (the scene path is the prefix alone;
+  the face reads its sizes from the laid-out node at every attach) — a size in the path made a new face in the middle
+  of a press when Configure added a strip row or the plugin resized itself, and the editor never saw the release. The
+  strip's value text and names are the plugin's own (`PluginInstance::paramText` / `paramName` / `paramInfoSerial`:
+  VST3 getParamStringByValue + units, kParamTitlesChanged; CLAP value_to_text, rescan INFO); a row is dragged only on
+  its groove and handle, a configured row has a × on hover; Ctrl+wheel is always the canvas's zoom; a clicked-into
+  editor has a ring round its picture; the plugin face has the Configure toggle too.
 - **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
   Q?-VP-i, Q?-VP.11-a): pqdaw is the session's MTS-ESP master. **Tables**: 16 × 128 Hz (0 = the default table,
   MTS_SetNoteTunings; k = MIDI channel k's multi-channel table). The link builds an `engine::MtsTableImage` while the

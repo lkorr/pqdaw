@@ -4,13 +4,14 @@
 // the editor call running there (plugins::PluginInstance::editorCallBusy: the guard publishes which plugin holds the
 // UI thread and since when) and whether the UI thread still takes messages meanwhile (SendMessageTimeout WM_NULL to
 // `window`: a plugin's own modal dialog or menu pumps them, a slow call that finishes is short). The UI thread stuck
-// inside the call for `limit` seconds is a hang: the call is marked (its editor abandoned if it ever returns: the guard,
-// EditorHost detaches it) and the watchdog asks the user, from
-// its own thread (the UI thread is the one stuck), whether to quit now (`ask`; default: a message box "<plugin> is not
-// responding … Quit pqdaw now?", closed by itself when the call returns). Quitting ends the process (`quit`; default
-// TerminateProcess: the UI thread cannot run a clean shutdown; the autosave is what is kept). While the app is quitting
-// (setQuitting: the user already asked to quit) a hang ends the process without asking. A call that returns late is
-// the guard's business: the editor is abandoned and detached (EditorHost), the app goes on.
+// inside the call for `limit` seconds (× the call's patience, BR.S: openEditor 4 ×, a plugin's load 6 ×) is a hang: the
+// watchdog asks the user, from its own thread (the UI thread is the one stuck), whether to quit now (`ask`; default: a
+// message box "<plugin> is not responding … Quit pqdaw now?", closed by itself when the call returns). Quitting ends the
+// process (`quit`; default TerminateProcess: the UI thread cannot run a clean shutdown; the autosave is what is kept);
+// the call is marked first (its editor abandoned if it returns after all with the process still there: the guard,
+// EditorHost detaches it). While the app is quitting (setQuitting: the user already asked to quit) a hang ends the
+// process without asking. BR.S (audit finding 6): a call the user chose to wait for that then returns is a slow
+// success: nothing is marked, its editor stays (asked again every kAskAgainSeconds while it lasts).
 //
 // The thread wakes every `pollSeconds` (a WaitForSingleObject with a timeout; nothing on the audio threads).
 

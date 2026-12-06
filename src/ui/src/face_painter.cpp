@@ -267,6 +267,15 @@ void FacePainter::textAligned(Vec2 centre, std::string_view utf8, float px, Rgba
                            mulAlpha(col, std::min(1.0f, 0.6f * h + 0.2f)));
 }
 
+float FacePainter::textWidth(std::string_view utf8, float px) const {
+  if (utf8.empty()) return 0.0f;
+  const uint32_t dpx = textPixels(px);
+  const float perUnit = t_.len(1.0f);
+  if (dpx != 0 && text_ != nullptr && perUnit > 0.0f)
+    if (auto f = text_->font(face_, dpx)) return static_cast<float>(text_->shape(*f, utf8).advance) / perUnit;
+  return px * 0.55f * static_cast<float>(utf8.size());
+}
+
 // ---- static layers ----------------------------------------------------------------------------------------------
 
 bool recordLayer(TileAtlas& atlas, DrawList& scratch, float w, float h, float scale,

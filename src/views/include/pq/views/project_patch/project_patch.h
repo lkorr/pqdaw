@@ -455,6 +455,9 @@ inline constexpr float kTuningGap = 40.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
 inline constexpr float kValueKnobW = 48.0f, kValueKnobH = 56.0f;      // GU.5b: a value block's knob
 inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title strip (above the editor's picture)
+// BR.S: a node editor's foot (under its picture and strip): its resize grip sits there, not over the picture's corner
+// (where plugins have their own resize handle).
+inline constexpr float kEditorFootH = 10.0f;
 // PB.4: a plugin face (Node::pluginFace): the title strip (kEditorTitleH), a line for vendor and format, the "Open
 // editor" button, then up to kPluginFaceKnobs knobs in rows of kPluginFaceCols cells, a "+n more" line under them.
 inline constexpr float kPluginFaceInfoH = 14.0f, kPluginFaceButtonH = 18.0f, kPluginFacePad = 6.0f;
@@ -462,7 +465,8 @@ inline constexpr float kPluginFaceCellW = 46.0f, kPluginFaceCellH = 50.0f, kPlug
 inline constexpr size_t kPluginFaceKnobs = 8, kPluginFaceCols = 4;
 // PB.7: a node editor's PARAMETER STRIP under its picture: one row per strip param (doc::pluginStripParams) — its name,
 // a horizontal slider, its value — kStripPad above and below the rows; the node is at least kStripMinW wide with one.
-inline constexpr float kStripRowH = 18.0f, kStripPad = 4.0f, kStripMinW = 220.0f, kStripNameW = 0.34f, kStripValueW = 52.0f;
+// (BR.S: kStripValueW 52 -> 66: the plugin's own value text with its unit, and the × of a configured row)
+inline constexpr float kStripRowH = 18.0f, kStripPad = 4.0f, kStripMinW = 220.0f, kStripNameW = 0.34f, kStripValueW = 66.0f;
 }  // namespace metrics
 
 // PB.4: the params plugin device `d`'s face shows as knobs (plugin_face.cpp): PB.7: its strip params first (`strip`:

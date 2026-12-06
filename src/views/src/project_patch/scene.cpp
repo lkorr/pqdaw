@@ -284,14 +284,15 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
-    // VP.6: a node editor is drawn as its editor face (EditorFace: the view's panelMaker makes it; a new size is a new
-    // face). Its title is the face's own strip.
+    // VP.6: a node editor is drawn as its editor face (EditorFace: the view's panelMaker makes it). Its title is the
+    // face's own strip. BR.S (audit finding 2): ONE face per device whatever its sizes — the face reads them from the
+    // node whenever a scene is set (a size in the path made a new face of every size change: one in the middle of a
+    // press, as Configure adding a strip row for the knob being turned, lost the press).
     if (n.editor) {
       circuit::SceneFace f;
       f.node = v;
       f.owner = n.device.value;
-      f.path = std::string(kEditorFacePrefix) + std::to_string(std::lround(n.editorW)) + "x" + std::to_string(std::lround(n.editorH)) + ":" +
-               std::to_string(std::lround(n.w / n.scale)) + "x" + std::to_string(std::lround(n.h / n.scale));
+      f.path = std::string(kEditorFacePrefix);
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }

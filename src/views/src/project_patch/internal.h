@@ -132,11 +132,17 @@ inline constexpr std::string_view kGroupPanelFacePrefix = "\x01group-panel:";
 inline constexpr std::string_view kValueKnobFacePrefix = "\x01value-knob:";
 // AP.9: the SceneFace path of a device drawn as the panel its type supplies ("<prefix><w>x<h>").
 inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
-// VP.6: the SceneFace path of a plugin device drawn as its node editor ("<prefix><editor w>x<h>:<block w>x<h>").
+// VP.6: the SceneFace path of a plugin device drawn as its node editor (BR.S: the prefix alone: one face per device,
+// whatever its sizes — it reads them from its node).
 inline constexpr std::string_view kEditorFacePrefix = "\x01" "editor:";
 // VP.6 (editor_face.cpp): the face of a node editor — the editor's picture under a title strip, input forwarded.
-std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 editor, ui::Vec2 block,
+std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device,
                                      std::unique_ptr<panel::PanelTarget> target);  // PB.7: the strip edits through it
+// PB.7 / BR.S (editor_face.cpp): the Configure toggle of a plugin block (the node editor's title and the plugin
+// face's): its glyph in `r`, its hover text, and the toggle itself (ViewContext::setPluginConfiguring + the status line).
+void paintConfigureGlyph(ui::FacePainter& p, const ui::Rect& r, bool on, const ui::Theme& th);
+std::string pluginConfigureHelp(bool on);
+void togglePluginConfiguring(ViewContext& ctx, doc::DeviceId device);
 // PB.4: the SceneFace path of a plugin device drawn as its plugin face ("<prefix><block w>x<h>").
 inline constexpr std::string_view kPluginFacePrefix = "\x01" "plugin-face:";
 // PB.4 (plugin_face.cpp): the face of a plugin block that does not show its editor — name, vendor and format, the "Open

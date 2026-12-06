@@ -645,7 +645,8 @@ struct Builder {
         n.editorH = es->y;
         anchorShown(strip, true, [](size_t) { return ui::Vec2{}; });
         n.w = std::max({n.w, es->x, strip.empty() ? 0.0f : m::kStripMinW});
-        n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH + pluginStripHeight(strip.size()));
+        // (BR.S: the foot under the picture and the strip holds the resize grip)
+        n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH + pluginStripHeight(strip.size()) + m::kEditorFootH);
         const float top = m::kEditorTitleH + es->y, w = n.w;
         anchorShown(strip, false, [&](size_t i) {
           const ui::Rect g = pluginStripGroove(i, top, w);

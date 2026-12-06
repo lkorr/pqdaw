@@ -220,6 +220,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     LinkConfig lc;
     lc.sampleRate = audio.sampleRate;
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
+    lc.deferPluginCreate = true;  // BR.S: an added plugin's block is painted ("Loading …") before the plugin loads
     // T3.17-fix3 (M3 review M16): chance rolls differently every session (and every playback, every loop repeat).
     lc.chanceSeed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
                     reinterpret_cast<uintptr_t>(app.get());
@@ -445,10 +446,14 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       ec.appKey = [raw](const ui::KeyEvent& k) { (void)raw->tree_.dispatchKey(k); };
       // PB.3: the click that takes the activation back from a node editor is a click (SDL eats activation clicks)
       ec.clickThrough = [](bool on) { SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, on ? "1" : "0"); };
-      ec.windowOnly = [](const std::string& key) { return plugins::windowEditorFlag("", key); };  // the scan cache's
-      ec.setWindowOnly = [](const std::string& key, bool on) {
-        if (Status s = plugins::setWindowEditor("", key, on); !s) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
-      };
+      // BR.S: the plugins' "always in a window" flags and "has an editor", from the scanner's memory (the cache file is
+      // 12.6 MB here: it used to be parsed on this thread at every query, 0.75 – 1.6 s each, twice per opened editor).
+      if (PluginScanner* scan = app->pluginScan_.get()) {
+        ec.windowOnly = [scan](const std::string& key) { return scan->windowEditor(key); };
+        ec.setWindowOnly = [scan](const std::string& key, bool on) { scan->setWindowEditor(key, on); };
+        ec.editorHint = [scan](const std::string& key) { return scan->hasEditor(key); };
+      }
+      ec.wakeAfter = [type = app->userEvent_](double seconds) { startTimer(type, kEditorPump, seconds); };
       // VP.6b: the status line for a node editor that never drew (it opens in a Window).
       ec.status = [raw](const std::string& m) { raw->ctx_->setStatus(m); };
       // PB.6: a plugin's editor call that hangs the UI thread: the user is asked (from another thread) whether to quit.
@@ -689,7 +694,13 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kPluginPump:  // VP.4
         if (link_) {
           (void)link_->pumpPlugins();
-          if (editors_) editors_->pump();  // VP.6: the editors' resize requests
+          if (editors_) {
+            editors_->pump();  // VP.6: the editors' resize requests (BR.S: a plugin just created: its editor's entry)
+            if (editors_->wantsTick() && !editorTickArmed_) {
+              editorTickArmed_ = true;
+              startTimer(userEvent_, kEditorTick, 1.0 / 60.0);
+            }
+          }
           if (!pluginPollArmed_ && link_->pluginPollSeconds() > 0.0) {
             pluginPollArmed_ = true;
             startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
@@ -822,6 +833,10 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       return false;
     case SDL_EVENT_WINDOW_MINIMIZED:
       if (audio_) audio_->output().setForeground(false);
+      return false;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:  // BR.S (audit finding 16): another monitor, another scale: the editors' too
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+      if (editors_) editors_->setDisplayScale(SDL_GetWindowDisplayScale(window_));
       return false;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:  // T5.10: network / removable places have no watch: rescan them now
       if (indexer_) indexer_->rescanUnwatched();

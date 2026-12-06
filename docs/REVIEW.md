@@ -3148,3 +3148,22 @@ Per display (how it was drawn → what was wrong → what changed):
   a loud / quiet change — it now recolours 48 rows a frame); whether 512 columns at zoom ≈ 2 look as sharp as before
   (it was 576); the "SOFT" scale chip and the look of that axis. Analyser motion in general still follows
   Preferences → Display (30 / 60 Hz): PQ Meter draws every frame, so 60 Hz is the closer match.
+
+## 2026-12-06 · BR.S · 👁 Plugin editors: fast to appear, and the audit's bugs
+- **What changed for you:** adding a plugin shows its block as the editor's plate at once ("Loading <name>…", then
+  "Opening editor…"), the plugin loads after that frame and its picture follows — nothing but the plugin's own code
+  blocks the window any more (before: the scan cache parsed twice per editor, the capture device, the OpenGL hooks
+  and the capture session all ran on the UI thread). A project's node editors open as they come into view, one per
+  frame. Window ↔ Node keeps the last picture (dimmed) until the editor is back. Zooming re-renders an editor only once
+  the zoom has stood for ~0.5 s.
+- **Fixed:** a knob stuck to the pointer after Configure added its strip row under the press (or the plugin resized
+  itself mid-drag); an editor that took > 5 s to open once was disabled for the session even if you chose to wait; the
+  resize preview jumping between two sizes; Configure flags leaking into the next project.
+- **Look / feel:** the resize grip is in a thin foot under the picture and the strip (a plugin's own corner handle is
+  reachable now); a clicked-into editor has a ring round its picture; Ctrl+wheel always zooms the patch; strip rows show
+  the plugin's own value text and names, drag only on the slider, and a configured row has a × on hover; the plugin
+  face has the Configure toggle too. Goldens `plugin-node-editor`, `plugin-param-strip`.
+- **Please check with real plugins** (measured only through the test rig: Wider, Valhalla Supermassive, Serum 2):
+  the first editor of a session, a project with several node editors, OpenGL editors (the tap now starts a moment
+  after the open when the capture device is still being created), and that KB.2b's click behaviour is unchanged.
+  `set PQ_EDITOR_TIMING=1` prints each step's ms to stderr.

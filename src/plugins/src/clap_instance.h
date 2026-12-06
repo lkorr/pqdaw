@@ -35,6 +35,8 @@ public:
   Result<ParamInfo> paramInfo(uint32_t index);
   double getParam(uint32_t id);
   void setParam(uint32_t id, double v);
+  std::string paramText(uint32_t id, double v);  // BR.S: params.value_to_text of the plain value
+  std::string paramName(uint32_t id);            // BR.S: get_info's name now (the table by id: rebuildParams)
 
   uint32_t latency();
   uint32_t tail();

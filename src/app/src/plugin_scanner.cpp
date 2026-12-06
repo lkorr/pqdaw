@@ -22,13 +22,17 @@ PluginScanner::PluginScanner(Config c) : cfg_(std::move(c)) {
   state_.folders = cfg_.folders;
 }
 
-PluginScanner::~PluginScanner() { scan_.wait(); }
+PluginScanner::~PluginScanner() {
+  scan_.wait();
+  if (writer_.joinable()) writer_.join();
+}
 
 void PluginScanner::start() { begin({}); }
 
 void PluginScanner::wait() { scan_.wait(); }
 
 void PluginScanner::begin(std::vector<std::string> retry) {
+  if (writer_.joinable()) writer_.join();  // (the scan rewrites the cache file: never two writers)
   plugins::ScanConfig sc;
   sc.childExe = cfg_.childExe;
   sc.cacheFile = cfg_.cacheFile;
@@ -97,6 +101,10 @@ void PluginScanner::takeResult() {
   std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return lessFolded(a.name, b.name); });
   if (!r.cacheError.empty()) std::fprintf(stderr, "pqdaw: plugin scan cache: %s\n", r.cacheError.c_str());
   std::lock_guard lock(mu_);
+  known_.clear();  // BR.S: what the editor host asks, from memory
+  for (const plugins::PluginDescriptor& d : found) known_[d.key()] = Known{d.hasEditor, d.windowEditor};
+  for (const auto& [key, on] : flagsSet_) known_[key].windowEditor = on;  // (set since: they win)
+  scanned_ = true;
   catalog_ = std::move(cat);
   state_.failed = std::move(failed);
   state_.plugins = std::move(shown);
@@ -145,13 +153,58 @@ void PluginScanner::retry(const std::string& path) {
 }
 
 void PluginScanner::setWindowEditor(const std::string& key, bool on) {
+  bool start = false;
+  {
+    std::lock_guard lock(mu_);
+    pendingFlags_.emplace_back(key, on);  // (a running scan writes it at its end: takeResult)
+    // BR.S: no scan running: a writer thread puts it into the cache file (that parses and rewrites the whole file: not
+    // on the caller's thread, the UI's).
+    if (!scan_.running() && !writing_) start = writing_ = true;
+    known_[key].windowEditor = on;
+    flagsSet_[key] = on;
+    for (views::PluginScanPlugin& p : state_.plugins)
+      if (p.key == key) p.windowEditor = on;
+    ++rev_;
+  }
+  if (start) {
+    if (writer_.joinable()) writer_.join();  // (it finished: writing_ was false)
+    writer_ = std::thread([this] { writeFlags(); });
+  }
+}
+
+void PluginScanner::writeFlags() {
+  for (;;) {
+    std::vector<std::pair<std::string, bool>> flags;
+    {
+      std::lock_guard lock(mu_);
+      flags.swap(pendingFlags_);
+      if (flags.empty()) {
+        writing_ = false;
+        return;
+      }
+    }
+    for (const auto& [key, on] : flags)
+      if (Status s = plugins::setWindowEditor(cfg_.cacheFile, key, on); !s) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
+  }
+}
+
+void PluginScanner::waitWrites() {
+  scan_.wait();
+  if (writer_.joinable()) writer_.join();
+}
+
+bool PluginScanner::windowEditor(const std::string& key) const {
   std::lock_guard lock(mu_);
-  if (scan_.running()) pendingFlags_.emplace_back(key, on);
-  else if (Status s = plugins::setWindowEditor(cfg_.cacheFile, key, on); !s)
-    std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
-  for (views::PluginScanPlugin& p : state_.plugins)
-    if (p.key == key) p.windowEditor = on;
-  ++rev_;
+  const auto it = known_.find(key);
+  return it != known_.end() && it->second.windowEditor;
+}
+
+std::optional<bool> PluginScanner::hasEditor(const std::string& key) const {
+  std::lock_guard lock(mu_);
+  if (!scanned_) return std::nullopt;  // (a flag set before any scan finished says nothing about the editor)
+  const auto it = known_.find(key);
+  if (it == known_.end()) return std::nullopt;
+  return it->second.hasEditor;
 }
 
 }  // namespace pq::app

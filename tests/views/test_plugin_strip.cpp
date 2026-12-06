@@ -10,6 +10,7 @@
 // app test in tests/app/test_plugin_link.cpp drives it from a real plugin instance).
 #include <doctest/doctest.h>
 
+#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
@@ -37,8 +38,9 @@ public:
   void setWindowOnly(doc::DeviceId, bool) override {}
   std::optional<Vec2> nodeSize(doc::DeviceId d) override {
     if (ctx_.store().view().editorMode(d.value) != doc::PluginEditorMode::Node) return std::nullopt;
-    return Vec2{240.0f, 150.0f};
+    return size;
   }
+  Vec2 size{240.0f, 150.0f};
   void setLayoutListener(const void* key, std::function<void()> fn) override {
     if (fn) listeners[key] = std::move(fn);
     else listeners.erase(key);
@@ -52,7 +54,24 @@ public:
   void setPlacement(doc::DeviceId, Rect) override {}
   void setFrameListener(doc::DeviceId, const void*, std::function<void()>) override {}
   bool framePending(doc::DeviceId) override { return false; }
-  bool pointer(doc::DeviceId, const Pointer&) override { return false; }
+  // BR.S: with `takes`, the editor takes pointer events (a press is a drag until its release), each one logged.
+  bool pointer(doc::DeviceId, const Pointer& p) override {
+    if (takes) events.push_back(p.kind);
+    return takes;
+  }
+  // BR.S: the plugin's own value text and names (empty: none, the generic ones show).
+  std::string paramText(doc::DeviceId, uint32_t param, double v) override {
+    if (!ownText) return {};
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "p%u at %.0f %%", param, v * 100.0);
+    return buf;
+  }
+  std::string paramName(doc::DeviceId, uint32_t param) override { return renamed.count(param) != 0 ? renamed[param] : std::string(); }
+  uint32_t paramInfoSerial(doc::DeviceId) override { return serial; }
+  bool takes = false, ownText = false;
+  std::vector<Pointer::Kind> events;
+  std::map<uint32_t, std::string> renamed;
+  uint32_t serial = 0;
   Cursor cursor(doc::DeviceId) override { return Cursor::Arrow; }
   bool key(doc::DeviceId, const KeyEvent&) override { return false; }
   bool text(doc::DeviceId, std::string_view) override { return false; }
@@ -158,7 +177,7 @@ TEST_CASE("PB.7 strip: Configure on, a param touched in the plugin joins the str
     r.zoom(z);
     const float h0 = r.u.node(r.fx).h / r.u.node(r.fx).scale;
     CHECK(r.strip().empty());
-    CHECK(h0 == doctest::Approx(m::kEditorTitleH + 150.0f));  // no strip: the editor's size
+    CHECK(h0 == doctest::Approx(m::kEditorTitleH + 150.0f + m::kEditorFootH));  // no strip: the editor's size (BR.S: + the grip's foot)
     // A touch while Configure is off adds nothing (and is no undo step).
     size_t hist = r.u.history();
     r.u.ctx.pluginParamTouched(r.fx, 3);
@@ -177,7 +196,8 @@ TEST_CASE("PB.7 strip: Configure on, a param touched in the plugin joins the str
     settle(r.u);
     r.zoom(z);
     // The strip row under the picture: the node grows by it; a wire dropped there drives p2.
-    CHECK(r.u.node(r.fx).h / r.u.node(r.fx).scale == doctest::Approx(m::kEditorTitleH + 150.0f + project_patch::pluginStripHeight(1)));
+    CHECK(r.u.node(r.fx).h / r.u.node(r.fx).scale ==
+          doctest::Approx(m::kEditorTitleH + 150.0f + project_patch::pluginStripHeight(1) + m::kEditorFootH));
     CHECK(r.paramAt(r.row(0)) == "p2");
     // A drag sideways on the slider sets the param (one step).
     hist = r.u.history();
@@ -256,7 +276,8 @@ TEST_CASE("PB.7 strip: right-click → Remove from Strip un-configures a row (on
   CHECK(r.u.history() == hist + 1);
   CHECK(r.device().configured == std::vector<uint32_t>{1});
   r.zoom(2.0);
-  CHECK(r.u.node(r.fx).h / r.u.node(r.fx).scale == doctest::Approx(m::kEditorTitleH + 150.0f + project_patch::pluginStripHeight(1)));
+  CHECK(r.u.node(r.fx).h / r.u.node(r.fx).scale ==
+        doctest::Approx(m::kEditorTitleH + 150.0f + project_patch::pluginStripHeight(1) + m::kEditorFootH));
   // The editor closed: the plugin face shows the strip's param first; its knob's menu adds another.
   r.u.ctx.store().view().pluginEditors[r.fx.value].mode = doc::PluginEditorMode::Off;
   r.eds.relayout();
@@ -270,6 +291,111 @@ TEST_CASE("PB.7 strip: right-click → Remove from Strip un-configures a row (on
   REQUIRE(r.paramAt(k) == doc::pluginParamName(shown[1]));
   r.menuItem(k, "Add to Strip");
   CHECK(r.device().configured == std::vector<uint32_t>{1, shown[1]});
+}
+
+// BR.S (audit finding 2, "missing: Configure-while-pressed"): the node editor is ONE face whatever its sizes. With
+// Configure on, the knob the user grabs in the editor's picture reports a touch, its param joins the strip, the node
+// grows a row — all while the button is still down. The face (and with it the canvas's press) must survive that: the
+// release reaches the editor. It used to be a new face per size: the press was lost, the editor never saw the release
+// and kept the knob on the pointer.
+TEST_CASE("BR.S strip: a strip row added under a held press keeps the face; the release reaches the editor") {
+  for (const double z : {1.0, 2.0}) {
+    CAPTURE(z);
+    Rig r;
+    r.eds.takes = true;
+    r.zoom(z);
+    r.u.d.click(r.configureButton());
+    settle(r.u);
+    REQUIRE(r.u.ctx.pluginConfiguring(r.fx));
+    const auto faceNow = [&] {
+      const uint32_t n = r.u.pp().nodeOf(r.fx);
+      REQUIRE(n != kNone);
+      return r.u.view().canvas().panelOn(r.u.view().scene().sceneNode[n]);
+    };
+    const Face* before = faceNow();
+    REQUIRE(before != nullptr);
+    const float h0 = r.u.node(r.fx).h;
+    r.eds.events.clear();
+    const Vec2 knob = r.u.at(r.fx, {120.0f, m::kEditorTitleH + 70.0f});  // inside the picture
+    r.u.d.down(knob);
+    r.u.d.step();
+    REQUIRE(r.eds.events == std::vector<PluginEditors::Pointer::Kind>{PluginEditors::Pointer::Kind::Down});
+    r.u.ctx.pluginParamTouched(r.fx, 2);  // the plugin's beginEdit for the knob under the pointer
+    settle(r.u);
+    CHECK(r.device().configured == std::vector<uint32_t>{2});
+    CHECK(r.u.node(r.fx).h > h0);        // the row is there, the block grew
+    CHECK(faceNow() == before);          // ... and it is the same face
+    r.u.d.move({knob.x + 12.0f, knob.y - 20.0f});
+    r.u.d.up({knob.x + 12.0f, knob.y - 20.0f});
+    r.u.d.step();
+    REQUIRE(r.eds.events.size() >= 3);
+    CHECK(r.eds.events.back() == PluginEditors::Pointer::Kind::Up);  // the editor saw the release
+    // The same for a size of the editor's own changing under a press (a plugin that resizes itself while dragged).
+    r.eds.events.clear();
+    r.u.d.down(knob);
+    r.u.d.step();
+    r.eds.size = {300.0f, 180.0f};
+    r.eds.relayout();
+    settle(r.u);
+    CHECK(r.u.node(r.fx).editorW == doctest::Approx(300.0f));
+    CHECK(faceNow() == before);
+    r.u.d.up(knob);
+    r.u.d.step();
+    REQUIRE(!r.eds.events.empty());
+    CHECK(r.eds.events.back() == PluginEditors::Pointer::Kind::Up);
+  }
+}
+
+// BR.S (audit findings 12, 15, 19, 22): a row is dragged only on its slider; its name is the block's; a configured row
+// has a × that takes it off the strip; the value text and the names are the plugin's own.
+TEST_CASE("BR.S strip: the slider drags, the name does not; the x removes a configured row; the plugin's own text and names") {
+  Rig r;
+  REQUIRE(r.u.ctx.store().dispatch(doc::SetPluginParamConfigured{r.fx, 2, true}).ok());
+  settle(r.u);
+  r.zoom(2.0);
+  const float top = m::kEditorTitleH + 150.0f;
+  const Rect rowRect = project_patch::pluginStripRow(0, top, r.blockW());
+  const Vec2 name = r.u.at(r.fx, {20.0f, (rowRect.y0 + rowRect.y1) * 0.5f});
+  // A drag that starts on the row's name edits nothing (it used to turn the param): the block is what was grabbed.
+  const double v0 = r.value(2);
+  const size_t histName = r.u.history();
+  r.u.d.drag(name, {name.x + 90.0f, name.y}, 6);
+  settle(r.u);
+  CHECK(r.value(2) == v0);
+  while (r.u.history() > histName) REQUIRE(r.u.ctx.undo());  // (the block move the drag made, if any)
+  settle(r.u);
+  r.zoom(2.0);
+  // ... while the row is still a place to drop a wire, name and all.
+  CHECK(r.paramAt(r.u.at(r.fx, {20.0f, (rowRect.y0 + rowRect.y1) * 0.5f})) == "p2");
+  // The hover text of the slider: the plugin's own value text, when it gives one.
+  r.eds.ownText = true;
+  r.u.d.move(r.row(0, 0.5f));
+  r.u.d.step();
+  {
+    const ui::InfoText t = r.u.view().canvas().info();
+    CAPTURE(std::string(t.body));
+    CHECK(std::string(t.body).find("p2 at ") != std::string::npos);
+  }
+  // The plugin renames the param: the row follows (no document change).
+  r.eds.renamed[2] = "Delay Time (renamed)";
+  ++r.eds.serial;
+  r.u.d.move({r.row(0, 0.5f).x + 2.0f, r.row(0, 0.5f).y});
+  r.u.d.step();
+  {
+    const ui::InfoText t = r.u.view().canvas().info();
+    CAPTURE(std::string(t.title));
+    CHECK(std::string(t.title).find("Delay Time (renamed)") != std::string::npos);
+  }
+  // The × at the row's right end, by a real click: off the strip in one step.
+  const Vec2 x = r.u.at(r.fx, {r.blockW() - 10.0f, (rowRect.y0 + rowRect.y1) * 0.5f});
+  const size_t hist = r.u.history();
+  r.u.d.move(x);
+  r.u.d.step();
+  r.u.d.click(x);
+  settle(r.u);
+  CHECK(r.u.history() == hist + 1);
+  CHECK(r.device().configured.empty());
+  CHECK(r.strip().empty());
 }
 
 namespace {

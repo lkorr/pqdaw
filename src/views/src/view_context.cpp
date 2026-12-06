@@ -259,6 +259,7 @@ std::shared_ptr<const doc::LoweredProject> ViewContext::currentLowering(doc::Sna
 
 void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
+  if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
   if (e.kind == doc::StoreEventKind::Reset || e.changes.structural()) {
     ++structural_;  // EQ.4
     structuralSerial_ = docSerial_;
