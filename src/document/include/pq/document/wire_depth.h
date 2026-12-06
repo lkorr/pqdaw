@@ -6,7 +6,15 @@
 //   a note source's output     gate, velocity 0 … 1; Hz is a physical unit (`units`: a new cable from it starts Raw)
 //   a value block              its curve's range (a macro: 0 … 1)
 //   a group's main output / Out what reaches its Out terminal, when exactly one cable does (followed through nested groups)
-//   anything else              ±1 (atom blocks, plugins, audio, a track's own signal, a group's In terminal)
+//   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real 0 … 1; abs ≥ 0; neg,
+//                              mul, add, sub, min, max from their inputs' ranges (one Raw cable per input, followed);
+//                              a signal times a knob (a value block: a level) keeps the signal's range — the Phase
+//                              Accumulator's Out, Amplitude · frac(phasor + Phase), is 0 … 1
+//   anything else              ±1 (other atom blocks, plugins, audio, a track's own signal, a group's In terminal)
+// The Envelope module's `out` is declared 0 … 1 although it is envelope × `in`: as a modulation source it is the
+// envelope (its `in` unwired or fed by a note's In, which gives it nothing: lower.h); with audio on `in` it is an audio
+// signal, and a cable from it into a knob is then normalised as 0 … 1 (accepted, MD.5 #18: whether `in` carries
+// anything is decided by the lowering, not here).
 // A range below 0 is naturally bipolar: a new cable takes that polarity.
 
 #include <cstdint>

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <string_view>
 
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
@@ -11,38 +13,107 @@ namespace pq::doc {
 namespace {
 constexpr uint32_t kMaxFollow = 16;  // nested groups followed (kMaxGroupDepth)
 
-SourceRange deviceOutput(const Project& p, DeviceId id, std::string_view port, uint32_t depth) {
+// MD.5: how many blocks one range may visit (an atom's range reads its inputs': a tree).
+constexpr uint32_t kMaxVisits = 48;
+
+struct Follow {
+  const Project& p;
+  uint32_t visits = 0;
+
+  std::optional<SourceRange> output(DeviceId id, std::string_view port, uint32_t depth);
+
+  // What input `name` of block `id` reads: the one cable into it, followed; none or several: unknown. `control`: whether
+  // that cable comes from a value block (a knob).
+  std::optional<SourceRange> input(DeviceId id, std::string_view name, uint32_t depth, bool* control = nullptr) {
+    const Wire* only = nullptr;
+    for (const Wire& w : wiresOf(p)) {
+      if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != name) continue;
+      if (only != nullptr) return std::nullopt;
+      only = &w;
+    }
+    if (only == nullptr || only->fromNoteSource() || only->fromMixerOut() || !only->raw()) return std::nullopt;
+    if (control != nullptr)
+      if (const Device* s = findDevice(p, only->from).device) *control = isValueDevice(*s);
+    return output(only->from, only->port, depth + 1);
+  }
+
+  // MD.5: an ATOM block's output where the atom bounds it (the Phase Accumulator's Out is amp · frac(phasor + phase):
+  // 0 … 1, a unipolar source — it was ±1, so its ring showed both ways at half the span). Unknown: nullopt (±1).
+  std::optional<SourceRange> atom(const Device& d, uint32_t depth) {
+    const std::string_view a = std::string_view(d.patch).substr(kAtomDevicePrefix.size());
+    auto in = [&](std::string_view name) { return input(d.id, name, depth); };
+    auto hull = [](double a0, double a1, double a2, double a3) {
+      return SourceRange{std::min(std::min(a0, a1), std::min(a2, a3)), std::max(std::max(a0, a1), std::max(a2, a3))};
+    };
+    if (a == "phasor" || a == "frac" || a == "gate_to_real") return SourceRange{0.0, 1.0};
+    if (a == "abs") {
+      const std::optional<SourceRange> x = in("x");
+      return SourceRange{0.0, x ? std::max(std::fabs(x->lo), std::fabs(x->hi)) : 1.0};
+    }
+    if (a == "neg") {
+      const std::optional<SourceRange> x = in("x");
+      if (!x) return std::nullopt;
+      return SourceRange{-x->hi, -x->lo};
+    }
+    if (a == "mul" || a == "add" || a == "sub" || a == "min" || a == "max") {
+      bool knobA = false, knobB = false;
+      const std::optional<SourceRange> x = input(d.id, "a", depth, &knobA);
+      const std::optional<SourceRange> y = x ? input(d.id, "b", depth, &knobB) : std::nullopt;
+      if (!x || !y) return std::nullopt;
+      // A signal times a KNOB (a level: the Phase Accumulator's Amplitude, 0 … 4) keeps the signal's natural range —
+      // the knob is the user's own scaling, as a depth is; its whole travel is not where the output goes.
+      if (a == "mul" && knobA != knobB) return knobA ? *y : *x;
+      if (a == "mul") return hull(x->lo * y->lo, x->lo * y->hi, x->hi * y->lo, x->hi * y->hi);
+      if (a == "add") return SourceRange{x->lo + y->lo, x->hi + y->hi};
+      if (a == "sub") return SourceRange{x->lo - y->hi, x->hi - y->lo};
+      if (a == "min") return SourceRange{std::min(x->lo, y->lo), std::min(x->hi, y->hi)};
+      return SourceRange{std::max(x->lo, y->lo), std::max(x->hi, y->hi)};
+    }
+    return std::nullopt;
+  }
+};
+
+std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, uint32_t depth) {
   const Device* d = findDevice(p, id).device;
-  if (d == nullptr || depth > kMaxFollow) return {};
+  if (d == nullptr || depth > kMaxFollow || ++visits > kMaxVisits) return std::nullopt;
   if (isValueDevice(*d)) {  // its curve's range (declared: linear 0 … 1)
     if (const dsp::Curve* c = d->curve(kValueParam)) {
       const double lo = std::min(c->min, c->max), hi = std::max(c->min, c->max);
-      if (std::isfinite(lo) && std::isfinite(hi) && hi > lo) return {lo, hi};
-      return {};
+      if (std::isfinite(lo) && std::isfinite(hi) && hi > lo) return SourceRange{lo, hi};
+      return std::nullopt;
     }
-    return {0.0, 1.0};
+    return SourceRange{0.0, 1.0};
   }
   if (isGroupDevice(*d)) {
-    if (port == kGroupInPort) return {};  // its In terminal: whatever reaches the group
+    if (port == kGroupInPort) return std::nullopt;  // its In terminal: whatever reaches the group
     // Its main output is what reaches its Out terminal: followed when exactly one cable does.
     const Wire* only = nullptr;
     for (const Wire& w : wiresOf(p)) {
       if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != kGroupOutPort) continue;
-      if (only != nullptr) return {};
+      if (only != nullptr) return std::nullopt;
       only = &w;
     }
-    if (only == nullptr || only->fromNoteSource() || only->fromMixerOut()) return {};
-    return deviceOutput(p, only->from, only->port, depth + 1);
+    if (only == nullptr || only->fromNoteSource() || only->fromMixerOut()) return std::nullopt;
+    return output(only->from, only->port, depth + 1);
   }
   if (isMetaDevice(*d)) {
     const meta::Type* t = meta::findType(metaDeviceType(*d));
-    if (t == nullptr || t->outputs.empty()) return {};
+    if (t == nullptr || t->outputs.empty()) return std::nullopt;
     const meta::OutputSpec* o = &t->outputs.front();
     for (const meta::OutputSpec& x : t->outputs)
       if (x.name == port) o = &x;
-    return {o->lo, o->hi};
+    return SourceRange{o->lo, o->hi};
   }
-  return {};
+  if (isAtomDevice(*d)) return atom(*d, depth);
+  return std::nullopt;
+}
+
+SourceRange deviceOutput(const Project& p, DeviceId id, std::string_view port) {
+  Follow f{p};
+  const std::optional<SourceRange> r = f.output(id, port, 0);
+  // (a degenerate or unbounded result: ±1, as an unknown one)
+  if (!r || !(std::isfinite(r->lo) && std::isfinite(r->hi) && r->hi > r->lo)) return {};
+  return *r;
 }
 }  // namespace
 
@@ -55,7 +126,7 @@ SourceRange declaredRange(const Project& p, const Wire& w) {
     r.units = o->units;
     return r;
   }
-  return deviceOutput(p, w.from, w.port, 0);
+  return deviceOutput(p, w.from, w.port);
 }
 
 DepthMap depthMap(const SourceRange& r, bool bipolar) noexcept {

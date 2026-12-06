@@ -13,6 +13,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <functional>
 
 #include "lanes_face_fixture.h"
 
@@ -188,7 +189,8 @@ TEST_CASE("MD.3 ranges live: a cable dragged onto Basic Synth's Fold -> its ring
     REQUIRE(u.ctx.modulationFocus().empty());
     // Nothing selected: the ring is there; its hover help names the cable and says what a drag does.
     const Vec2 ring = r.onRing();
-    CHECK_MESSAGE(r.status().find("Modulation: Envelope: depth +50 %") != std::string::npos, r.status());
+    CHECK_MESSAGE(r.status().find("Modulation: Envelope \u2192 ") != std::string::npos, r.status());  // (MD.5: and its control)
+    CHECK_MESSAGE(r.status().find(": depth +50 %") != std::string::npos, r.status());
     CHECK_MESSAGE(r.status().find("Drag the ring to set the depth") != std::string::npos, r.status());
     // A drag up the ring: the depth grows, the knob stays, one undo step.
     const double fold0 = r.fold(), depth0 = r.wire().amount;
@@ -227,6 +229,135 @@ TEST_CASE("MD.3 ranges live: a cable dragged onto Basic Synth's Fold -> its ring
     settle(u);
     CHECK(u.view().selectedWires() == std::vector<doc::WireId>{r.cable});
     CHECK(r.focused());
+    u.d.advance(0.6);
+  }
+}
+
+namespace {
+Menu* openMenu(const Ui& u) {
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0;)
+    if (auto* m = dynamic_cast<Menu*>(&u.shell->overlay().child(i))) return m;
+  return nullptr;
+}
+}  // namespace
+
+// MD.5 (the audit of MD.1 – MD.3): the ring's gestures as the shared DepthArcDrag has them now, by real window events at
+// three zooms — a click or a drag there and back leaves no undo step; Shift pressed mid-drag carries on from the depth
+// reached (it jumped); a double-click resets the depth; Alt flips the polarity on the release of a click and never on
+// an Alt+drag; the knob's right-click menu has the cable's depth items; the status names source and control.
+TEST_CASE("MD.5 ring gestures live: click / there-and-back = no step, Shift mid-drag no jump, double-click resets, Alt+drag flips nothing, the knob's menu; zoom 0.5, 1, 2; real dispatch") {
+  Live r;
+  Ui& u = r.u;
+  for (const double zoom : {0.5, 1.0, 2.0}) {
+    CAPTURE(zoom);
+    r.zoom(zoom);
+    r.clickEmpty();
+    const Vec2 ring = r.onRing();
+    CHECK_MESSAGE(r.status().find("Envelope → ") != std::string::npos, r.status());
+    CHECK_MESSAGE(r.status().find("fold: depth +50 % ") != std::string::npos, r.status());
+    CHECK_MESSAGE(r.status().find("double-click it: the default depth") != std::string::npos, r.status());
+    const double depth0 = r.wire().amount, fold0 = r.fold();
+    REQUIRE(depth0 == doc::kDefaultWireAmount);
+    // A click on the ring: nothing changes, no undo step.
+    size_t h0 = u.history();
+    u.d.advance(0.6);
+    u.d.click(ring);
+    settle(u);
+    CHECK(u.history() == h0);
+    CHECK(r.wire().amount == depth0);
+    // A drag up and back to where it began: the depth moved on the way, no undo step is left.
+    u.d.advance(0.6);
+    u.d.move(ring);
+    REQUIRE(u.d.down(ring));
+    u.d.move({ring.x, ring.y - 20.0f});
+    settle(u);
+    CHECK(r.wire().amount > depth0 + 0.05);
+    u.d.move(ring);
+    u.d.up(ring);
+    settle(u);
+    CHECK(r.wire().amount == depth0);
+    CHECK(u.history() == h0);
+    // Shift pressed, then released, mid-drag: the depth stays where it is at that moment and moves on at the new rate.
+    u.d.advance(0.6);
+    u.d.move(ring);
+    REQUIRE(u.d.down(ring));
+    u.d.move({ring.x, ring.y - 20.0f});
+    const double coarse = r.wire().amount;
+    CHECK(coarse > depth0 + 0.05);
+    u.d.move({ring.x, ring.y - 20.0f}, mod::kShift);
+    CHECK(r.wire().amount == coarse);  // (it jumped back towards the start: the whole delta was scaled by a tenth)
+    u.d.move({ring.x, ring.y - 30.0f}, mod::kShift);
+    const double fine = r.wire().amount;
+    CHECK(fine > coarse);
+    CHECK(fine - coarse < 0.2 * (coarse - depth0));  // 10 px at a tenth against 20 px
+    u.d.move({ring.x, ring.y - 30.0f});
+    CHECK(r.wire().amount == fine);
+    u.d.up({ring.x, ring.y - 30.0f});
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+    CHECK(r.fold() == fold0);
+    // A double-click on the ring: the default depth, one more step.
+    u.d.advance(0.6);
+    u.d.doubleClick(ring);
+    settle(u);
+    CHECK(r.wire().amount == doc::kDefaultWireAmount);
+    CHECK(u.history() == h0 + 2);
+    CHECK(r.fold() == fold0);
+    REQUIRE(u.ctx.store().undo());
+    REQUIRE(u.ctx.store().undo());
+    settle(u);
+    REQUIRE(r.wire().amount == depth0);
+    // Alt+drag that begins on the ring: no flip, no step, the view stays. Alt+click: the flip, on the release.
+    const bool bi0 = r.wire().bipolar;
+    const circuit::CircuitCanvas::View v0 = u.view().canvas().view();
+    h0 = u.history();
+    u.d.advance(0.6);
+    u.d.drag(ring, {ring.x + 40.0f, ring.y + 25.0f}, 6, mod::kAlt);
+    settle(u);
+    CHECK(r.wire().bipolar == bi0);
+    CHECK(u.history() == h0);
+    CHECK(u.view().canvas().view().x == v0.x);
+    CHECK(u.view().canvas().view().y == v0.y);
+    u.d.advance(0.6);
+    u.d.move(ring, mod::kAlt);
+    REQUIRE(u.d.down(ring, PointerButton::Left, mod::kAlt));
+    settle(u);
+    CHECK(r.wire().bipolar == bi0);  // not on the press
+    u.d.up(ring, PointerButton::Left, mod::kAlt);
+    settle(u);
+    CHECK(r.wire().bipolar == !bi0);
+    CHECK(u.history() == h0 + 1);
+    CHECK_MESSAGE(r.status().find(bi0 ? "unipolar" : "bipolar") != std::string::npos, r.status());
+    REQUIRE(u.ctx.store().undo());
+    settle(u);
+    // The knob's right-click menu (on the ring): the cable's depth items in a submenu of their own.
+    u.d.advance(0.6);
+    u.d.click(ring, mod::kNone, PointerButton::Right);
+    settle(u);
+    Menu* m = openMenu(u);
+    REQUIRE(m != nullptr);
+    const MenuItem* sub = nullptr;
+    for (const MenuItem& it : m->items())
+      if (it.label == "Modulation: Envelope") sub = &it;
+    REQUIRE(sub != nullptr);
+    const MenuItem* invert = nullptr;
+    for (const MenuItem& it : sub->submenu) {
+      if (it.label == "Invert") invert = &it;
+      if (it.label == "Bipolar") CHECK(it.checked == bi0);
+    }
+    REQUIRE(invert != nullptr);
+    h0 = u.history();
+    const std::function<void()> run = invert->onChoose;
+    (void)u.d.press("Escape");
+    settle(u);
+    REQUIRE(openMenu(u) == nullptr);
+    run();
+    settle(u);
+    CHECK(r.wire().amount == -depth0);
+    CHECK(u.history() == h0 + 1);
+    REQUIRE(u.ctx.store().undo());
+    settle(u);
+    REQUIRE(r.wire().amount == depth0);
     u.d.advance(0.6);
   }
 }

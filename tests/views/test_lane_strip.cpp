@@ -139,16 +139,23 @@ void checkStripFits(const ProjectCanvas& c, uint32_t node, const Rect& block, fl
   CHECK(last.x1 <= page.x1 - inset + 0.5f);  // never past the page
   const bool widened = page.x1 > std::round(block.x1) + pad + 0.5f;
   if (widened) CHECK(w == doctest::Approx(minW));  // only the narrowest tabs widen the page
-  else if (w < maxW) CHECK(last.x1 >= page.x1 - inset - (static_cast<float>(lanes < 8 ? lanes : 8) + 2.0f));  // spans it
+  // MD.5: … exactly — the page's remainder is spread over the tabs (they differ by at most a pixel); the whole-pixel
+  // cell left up to lanes + 1 px unused at the right.
+  else if (w < maxW - 1.0f) CHECK(last.x1 == doctest::Approx(page.x1 - inset));
+  Rect before{};
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     CAPTURE(lane);
     Rect t{};
     REQUIRE(c.laneTabRect(node, lane, t));
-    CHECK(t.x1 - t.x0 == doctest::Approx(w));
+    CHECK(std::fabs((t.x1 - t.x0) - w) <= 1.0f);
+    CHECK(t.x0 == std::round(t.x0));  // on whole pixels
+    CHECK(t.x1 == std::round(t.x1));
     CHECK(t.y1 - t.y0 == doctest::Approx(h));
     const uint32_t row = lane / ProjectCanvas::kLaneTabsPerRow, col = lane % ProjectCanvas::kLaneTabsPerRow;
-    CHECK(t.x0 == doctest::Approx(first.x0 + w * static_cast<float>(col)));
+    if (col == 0) CHECK(t.x0 == doctest::Approx(first.x0));  // (the row above starts at lane 1's x)
+    else CHECK(t.x0 == doctest::Approx(before.x1));          // edge to edge
     CHECK(t.y1 == doctest::Approx(page.y0 - h * static_cast<float>(row)));
+    before = t;
   }
 }
 

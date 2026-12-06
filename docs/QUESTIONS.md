@@ -3932,3 +3932,32 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   `clip_edits::steppedTranspose(…, octave)`, shared by the panel knob and the popup's knob. Also there (new): the fine
   step follows the unit — a degree in stp, 1 c in cents (it was "the next degree", turning cents into steps), the
   next small ratio in n/d.
+
+## Q?-BR.T-a · 2026-12-06 · BR.T · Matrix at 4 and 8 lanes: what the stereo fix costs
+- Context: at Mix 1 the Mix stage is a Hadamard matrix. At 4 lanes no butterfly network of 4 rotations (any pairing, any
+  signs: all enumerated) both keeps a stereo pair the right way round and crosses the ears; at 8 lanes a Hadamard matrix
+  cannot fill all 8 lanes evenly from a mono signal (one lane would carry 9/16 of the energy, at −9 dB after Stages 1).
+- Options: (a) 4 lanes diffuse each ear on its own until Stages 3, the first Mix stage does nothing to a pair from
+  Lanes; 8 lanes as BR.N left them (a mono input fills 4 of the first Delays stage's 8 lanes). (b) a fifth and sixth
+  butterfly at 4 lanes (more atoms). (c) a Mix 1 that is not Hadamard at 4 / 8 lanes (other angles per level).
+- Choice: (a) — same atom count, the stock 8-lane Reverb unchanged bit for bit. (b) / (c) if 4-lane reverbs sound
+  too narrow.
+
+## Q?-MD.5-a · 2026-12-06 · MD.5 · A value block with a curved range as a Depth source (audit #14) — not done
+- Context: a Depth cable normalises its source linearly over the declared range; a macro on a logarithmic curve at half
+  travel gives n ≈ 0.03, not 0.5.
+- Options: (a) tap the value block before its curve (a second, position output through the lowering and the param
+  links); (b) an inverse-curve atom at the cable; (c) leave it: a macro's default curve is linear 0 … 1.
+- Choice: (c) for now — (a) is the right fix and is a lowering change of its own (the block's undriven form has no
+  position signal in the patch).
+
+## Q?-MD.5-b · 2026-12-06 · MD.5 · Small decisions taken in the ring pass
+- The Envelope module's `out` stays declared 0 … 1 (audit #18): whether its `in` carries a signal is decided by the
+  lowering (a note's In gives it nothing), not knowable where ranges are declared.
+- A ring's text keeps "depth +50 %" with its sign (the audit proposed "50 %, inverted") and adds the control:
+  "Envelope → Wavetable fold: depth +50 % unipolar".
+- No type-in on a ring: the numeric entry lives in the Knob element, not in the shared ring code; double-click resets
+  and the menu has Invert / Reset.
+- An Alt+drag that begins on a ring does nothing (it neither flips nor pans: the ring has taken the press).
+- The live swept range on the arc shows in the Device view only (the patch view has no swept-range source).
+- The pointer over a ring is the hand (`Pointer`); the plugin strip's and plugin face's rings keep their own cursor.

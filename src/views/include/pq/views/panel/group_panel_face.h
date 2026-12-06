@@ -221,6 +221,7 @@ private:
   std::vector<uint8_t> ringReach_;  // per element: the ring count its last damage rect allowed for
   std::vector<DepthArc> ringArcs_;
   DepthArcDrag ringDrag_;
+  bool ringOver_ = false;  // MD.5: the pointer is over a ring (cursor())
   doc::Binding ringHot_;  // the control whose rings are lit (unbound: none)
   int32_t popupAt(ui::Vec2 local) const;  // the element whose open popup holds `local` (−1: none)
   // SM.11: a fold's number field "toggle" (an element's id): a double-click on that element where it takes no press

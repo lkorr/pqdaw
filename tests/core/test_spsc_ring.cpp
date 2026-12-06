@@ -162,3 +162,54 @@ TEST_CASE("spsc: hot index blocks are kHotLineSeparation apart") {
   pq::SpscRing<uint64_t> r(2);
   CHECK(reinterpret_cast<uintptr_t>(&r) % pq::kHotLineSeparation == 0);
 }
+
+// MD.5: a group pushed with tryPushAll is published by one store of the head: a consumer that drains the ring sees none
+// of it or all of it (a Depth cable's scale and offset in one audio block).
+TEST_CASE("spsc: tryPushAll pushes all or none, in order, across the wrap; a concurrent drain never splits a group") {
+  pq::SpscRing<int> r(8);
+  const int three[3] = {1, 2, 3};
+  for (int round = 0; round < 7; ++round) {  // (the head wraps)
+    CHECK(r.tryPushAll(three, 3));
+    CHECK(r.tryPushAll(three, 3));
+    CHECK_FALSE(r.tryPushAll(three, 3));  // two free slots: none pushed
+    CHECK(r.sizeApprox() == 6);
+    int v = 0;
+    for (int k = 0; k < 6; ++k) {
+      REQUIRE(r.tryPop(v));
+      CHECK(v == three[k % 3]);
+    }
+    CHECK_FALSE(r.tryPop(v));
+  }
+  const int nine[9] = {};
+  CHECK_FALSE(r.tryPushAll(nine, 9));  // more than the ring holds
+  CHECK(r.tryPushAll(nine, 0));
+  // Two threads: every drain (pop until empty) takes whole pairs (a, a + 1).
+  pq::SpscRing<int> q(64);
+  std::atomic<bool> done{false};
+  std::atomic<int> split{0}, taken{0};
+  std::thread consumer([&] {
+    int v = 0;
+    for (;;) {
+      const bool last = done.load(std::memory_order_acquire);
+      int n = 0, first = 0;
+      while (q.tryPop(v)) {
+        if (n % 2 == 0) first = v;
+        else if (v != first + 1) split.fetch_add(1);
+        ++n;
+      }
+      if (n % 2 != 0) split.fetch_add(1);
+      taken.fetch_add(n);
+      if (last) break;
+    }
+  });
+  int pushed = 0;
+  for (int i = 0; i < 200000; i += 2) {
+    const int pair[2] = {i, i + 1};
+    while (!q.tryPushAll(pair, 2)) std::this_thread::yield();
+    pushed += 2;
+  }
+  done.store(true, std::memory_order_release);
+  consumer.join();
+  CHECK(split.load() == 0);
+  CHECK(taken.load() == pushed);
+}

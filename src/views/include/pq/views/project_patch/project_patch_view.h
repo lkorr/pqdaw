@@ -1431,6 +1431,7 @@ private:
   std::unordered_map<uint32_t, SeenBlock> seenBlocks_;
   doc::DeviceId selectedGroup_;
   std::vector<uint32_t> focusKey_;  // MD.1: the selection's ids the focus was last set from
+  std::vector<doc::WireId> focusSet_;  // MD.5: the focus as this view last set it (another writer's: the key is void)
   // TX.mod-all: prototype faces (by meta type) for controlAnchorOf before a block is shown.
   std::unordered_map<const meta::Type*, std::unique_ptr<MetaFace>> anchorFaces_;
   // AP.9: typePanelOf's panels by device id (with the patch they were built for; null: the type has none).

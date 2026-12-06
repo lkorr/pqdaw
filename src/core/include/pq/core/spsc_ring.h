@@ -52,6 +52,23 @@ public:
   }
   bool tryPush(T&& v) noexcept { return emplace(std::move(v)); }
 
+  // Producer side: all `n` of `v` or none (false: fewer than n free slots), PUBLISHED TOGETHER — one store of the head
+  // after the last slot is written, so a consumer that pops until the ring is empty takes none of them or all of them
+  // (MD.5: a cable's scale and offset land in one audio block). RT-safe.
+  bool tryPushAll(const T* v, uint32_t n) noexcept
+    requires std::is_nothrow_copy_assignable_v<T>
+  {
+    const uint32_t head = p_.head.load(std::memory_order_relaxed);
+    if (n > capacity_) return false;
+    if (capacity_ - (head - p_.cachedTail) < n) {
+      p_.cachedTail = c_.tail.load(std::memory_order_acquire);
+      if (capacity_ - (head - p_.cachedTail) < n) return false;
+    }
+    for (uint32_t i = 0; i < n; ++i) slots_[(head + i) & mask_] = v[i];
+    p_.head.store(head + n, std::memory_order_release);
+    return true;
+  }
+
   // Consumer side. Returns false if the ring is empty. RT-safe.
   bool tryPop(T& out) noexcept {
     const uint32_t tail = c_.tail.load(std::memory_order_relaxed);

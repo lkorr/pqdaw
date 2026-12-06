@@ -343,6 +343,9 @@ public:
     if (ctx_.depthWires().into(*s, b.device).empty()) return {};  // MD.4: the index first (no position read)
     views::depthArcs(*s, ctx_.depthWires(), ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_,
                      ctx_.lastDepthWire());
+    // MD.5: a stepped control's arcs on the steps it switches over, for every drawer (MD.4 snapped only the panel's
+    // generic rings: a stepped knob's own arcs ran between its steps).
+    if (!arcs_.empty()) snapDepthArcs(arcs_, info(b).steps);
     return arcs_;
   }
   void beginDepth(doc::WireId) override { depth_.begin(); }
@@ -350,6 +353,7 @@ public:
   void endDepth() override { depth_.end(); }
   void cancelDepth() override { depth_.cancel(); }
   void togglePolarity(doc::WireId wire) override { depth_.togglePolarity(wire); }
+  void resetDepth(doc::WireId wire) override { depth_.reset(wire); }
   std::string depthHelp(doc::WireId wire) const override { return depth_.help(wire); }
   const ui::ModulationRing* modulation(const doc::Binding& b) const override {
     for (const auto& [k, r] : rings_)

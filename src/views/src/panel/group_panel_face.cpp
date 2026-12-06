@@ -692,7 +692,9 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       const bool hot = g.b == ringHot_ || (ringDrag_.active() && std::any_of(ringArcs_.begin(), ringArcs_.end(), [&](const DepthArc& a) {
                                              return a.wire == ringDrag_.wire();
                                            }));
-      paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot);
+      DepthLive live;  // MD.5
+      if (const ui::ModulationRing* m = target_->modulation(g.b); m != nullptr && m->active) live = {m->liveLo, m->liveHi};
+      paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot, live);
     }
   }
   if (responses != nullptr) responses->usePositions(target_.get(), false);  // (the ghost target goes now)
@@ -918,6 +920,9 @@ bool GroupPanelFace::onPointer(const FacePointer& e) {
     x.local = {e.local.x - r.x0, e.local.y - r.y0};
     return x;
   };
+  // MD.5: whether the pointer is over a modulation ring (a generic one or an element's own): the ring's cursor.
+  if (capture_ < 0 && !ringDrag_.active() && (e.kind == K::Move || e.kind == K::Down || e.kind == K::Leave))
+    ringOver_ = e.kind != K::Leave && (ringAt(e.local, e.pxPerUnit) >= 0 || altPress(e.local, e.pxPerUnit));
   if (ringDrag_.active()) {  // MD.4: a ring's depth drag runs
     if (e.kind == K::Leave) return false;
     const bool used = ringDrag_.pointer(e, *target_);
@@ -1065,6 +1070,7 @@ void GroupPanelFace::focusLost() {
 }
 
 ui::Cursor GroupPanelFace::cursor(int32_t part) const noexcept {
+  if (ringOver_) return kDepthCursor;  // MD.5
   if (capture_ >= 0) part = capture_;
   if (part >= 0 && static_cast<size_t>(part) < elements_.size()) return elements_[static_cast<size_t>(part)]->cursor();
   return ui::Cursor::Inherit;

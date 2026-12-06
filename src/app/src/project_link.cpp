@@ -894,6 +894,12 @@ std::string ProjectLink::paramSlotKey(const doc::Project& p, const std::string& 
   return e != nullptr ? key + "#t" + std::to_string((*e)->slot) : key;  // no table: static pitches, one slot
 }
 
+uint32_t ProjectLink::paramSlotIfAny(const std::string& key) const {
+  std::lock_guard lock(mutex_);
+  const auto it = paramSlots_.find(key);
+  return it != paramSlots_.end() ? it->second : kNone;
+}
+
 uint32_t ProjectLink::slotForParam(const std::string& key) {
   std::lock_guard lock(mutex_);
   if (auto it = paramSlots_.find(key); it != paramSlots_.end()) return it->second;
@@ -1005,6 +1011,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
     }
   }
   const std::vector<doc::LoweredParam> params = doc::lowerParams(*q, true, *devices_);
+  wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
   drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
   for (const doc::LoweredParam& lp : params)
     if (lp.position) drivenKeys_.insert(lp.key.substr(0, lp.key.size() - doc::kPositionKeySuffix.size()));
@@ -1032,11 +1039,31 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
     if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7; MD.1: a depth or a polarity (the normalisation follows)
       const doc::Wire* w = doc::findWire(p, doc::WireId{ref.owner});
       if (w == nullptr) continue;
+      // MD.5: the slots this compile's params took (applyParams) — none for a cable that has no depth params (a Raw
+      // one, one into an input): nothing is allocated for it here.
       const std::string key = "wire" + std::to_string(ref.owner);
+      if (const uint32_t s = paramSlotIfAny(key + ":amount"); s != kNone) (void)writeParam(s, static_cast<float>(w->amount));
+      // A depth drag changes the amount only: the normalisation (the source's declared range: a walk of the document)
+      // is worked out again when the polarity changed — and its scale and offset then reach the engine TOGETHER (one
+      // audio block: one at a time they could straddle a block, a jump of up to the depth).
+      const auto seen = wirePolarity_.find(ref.owner);
+      if (seen != wirePolarity_.end() && seen->second == w->bipolar) continue;
+      wirePolarity_[ref.owner] = w->bipolar;
+      const uint32_t ks = paramSlotIfAny(key + ":scale"), cs = paramSlotIfAny(key + ":offset");
+      if (ks == kNone || cs == kNone) continue;
       const doc::DepthMap m = doc::depthMap(doc::declaredRange(p, *w), w->bipolar);
-      if (const uint32_t s = slotForParam(key + ":amount"); s != kNone) (void)writeParam(s, static_cast<float>(w->amount));
-      if (const uint32_t s = slotForParam(key + ":scale"); s != kNone) (void)writeParam(s, static_cast<float>(m.scale));
-      if (const uint32_t s = slotForParam(key + ":offset"); s != kNone) (void)writeParam(s, static_cast<float>(m.offset));
+      coverSlot(ks);
+      coverSlot(cs);
+      const float kv = static_cast<float>(m.scale), cv = static_cast<float>(m.offset);
+      if (automated_[ks] || automated_[cs] || (written_[ks] == kv && written_[cs] == cv)) continue;
+      const engine::Engine::ParamWrite pair[2] = {{ks, kv}, {cs, cv}};
+      if (engine_->setParams(pair)) {
+        written_[ks] = kv, written_[cs] = cv;
+        stats_.paramWrites += 2;
+      } else {  // ring full: retried at the next change
+        written_[ks] = written_[cs] = std::numeric_limits<float>::quiet_NaN();
+        wirePolarity_.erase(ref.owner);
+      }
       continue;
     }
     // TMM.3: a param of a nested meta module ("dev<id>:<path>.<name>"): one write.

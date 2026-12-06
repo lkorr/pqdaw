@@ -44,6 +44,7 @@ struct DepthArc {
   double depth = 0.0;
   bool bipolar = false;
   bool focused = false;  // in the focus: drawn bright, on top (outermost), with its handle
+  bool overLo = false, overHi = false;  // MD.5: the range runs past that end of the travel (drawn: a tick across it)
   ui::Rgba colour = 0;
   friend bool operator==(const DepthArc&, const DepthArc&) = default;
 };
@@ -58,6 +59,7 @@ public:
   struct Entry {
     uint32_t device;  // the driven device's id
     uint32_t wire;    // its index in wiresOf(p)
+    uint32_t source;  // MD.5: what its colour is keyed on — its source block, or the module that block is a part of
   };
   // The Depth cables into `device` in snapshot `p` (wire order); empty: none.
   std::span<const Entry> into(const doc::Project& p, doc::DeviceId device);
@@ -85,6 +87,7 @@ public:
   virtual void endDepth() {}
   virtual void cancelDepth() {}
   virtual void togglePolarity(doc::WireId /*wire*/) {}
+  virtual void resetDepth(doc::WireId /*wire*/) {}  // MD.5: a double-click on an arc: its default depth (one step)
   virtual std::string depthHelp(doc::WireId /*wire*/) const { return {}; }
 };
 
@@ -98,6 +101,7 @@ public:
   void end();
   void cancel();
   void togglePolarity(doc::WireId wire);
+  void reset(doc::WireId wire);  // MD.5: the default depth (kDefaultWireAmount), one step
   std::string help(doc::WireId wire) const;
 
 private:
@@ -152,7 +156,15 @@ void snapDepthArcs(std::span<DepthArc> arcs, int32_t steps) noexcept;
 // Paints `arcs` (depthArcs' order: the focused ones last, outermost) on `t`: each its travel faint, its range from
 // lo to hi — thin and quiet, the focused ones bright with a handle at knob + depth (ringed in `body`). `hot` (MD.3: the
 // pointer over the control or its rings, or a depth drag on it): every arc bright, the outermost with its handle.
-void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot = false);
+// MD.5: an idle arc is thinner and dimmer than a lit one and still has a SMALL handle at knob + depth (what a press
+// grabs); a range that runs past an end of the travel has a tick across that end (the depth keeps changing there while
+// the arc cannot grow); `live` — what the modulation swept since the last poll, where the control's host measures it
+// (the Device view: ui::ModulationRing liveLo … liveHi) — is a brighter segment on the outermost arc.
+struct DepthLive {
+  float lo = 0.0f, hi = -1.0f;  // knob positions; hi < lo: none
+};
+void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot = false,
+                    DepthLive live = {});
 // The arc of `count` drawn on `t` under local point `l` (the nearest across the track; the focused, outermost one
 // unless another is clearly nearer); nullopt: none. MD.4: the band reaches 2 units (× scale) inside the first arc and
 // past the outermost one — never a whole empty ring slot further (it took presses meant for a label or a neighbour) —
@@ -163,28 +175,45 @@ std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count, 
 // bipolar; the knob sets the base. " — the hover help a control with arcs puts before its own (the focused one first).
 std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g);
 
-// The press, drag and Alt+click on an arc, the same on every control.
+// The gestures on an arc, the same on every control:
+//   drag           sets its depth along the control's own drag law; Shift: fine (a tenth) — MD.5: pressing or releasing
+//                  Shift mid-drag carries on from where the depth is (it jumped: the whole delta was rescaled). A press
+//                  released where it began, or a drag back to the depth it started at, leaves no undo step.
+//   double-click   MD.5: its default depth (DepthGestures::resetDepth, one step)
+//   Alt+click      flips its polarity — MD.5: on the RELEASE, and only when the pointer has not moved (kDepthClickPx): an
+//                  Alt+drag that begins on an arc flips nothing (Alt+drag pans a canvas; on an arc it does nothing).
+inline constexpr float kDepthClickPx = 3.0f;  // device px × the UI scale
+// MD.5: the pointer over an arc (a hand: grab it) — not the control's own drag cursor.
+inline constexpr ui::Cursor kDepthCursor = ui::Cursor::Pointer;
 class DepthArcDrag {
 public:
-  bool active() const noexcept { return wire_.valid(); }
+  bool active() const noexcept { return wire_.valid(); }  // a depth drag, or an Alt+press waiting for its release
   doc::WireId wire() const noexcept { return wire_; }
-  // A Down on arc `a` of track `t`: Alt flips its polarity (one step), else the depth drag begins. Always taken.
+  // A Down on arc `a` of track `t` (above). Always taken.
   void press(const FacePointer& e, const DepthTrack& t, const DepthArc& a, DepthGestures& g);
-  // A Move / Up of the running drag (true: taken; false: no drag runs).
+  // A Move / Up of the running gesture (true: taken; false: none runs).
   bool pointer(const FacePointer& e, DepthGestures& g);
   void cancel(DepthGestures& g);
 
 private:
   doc::WireId wire_;
-  double start_ = 0.0;
-  ui::Vec2 startDev_{0.0f, 0.0f}, dir_{0.0f, -1.0f};
-  float px_ = 200.0f;
+  bool flip_ = false, moved_ = false, fine_ = false;
+  double origin_ = 0.0, start_ = 0.0, last_ = 0.0;  // the depth at the press, at the drag's anchor, as last set
+  ui::Vec2 startDev_{0.0f, 0.0f}, pressDev_{0.0f, 0.0f}, dir_{0.0f, -1.0f};
+  float px_ = 200.0f, slop_ = 3.0f;
 };
 
 // One arc's ends for a knob at `pos` (unipolar: pos … pos + depth; bipolar: pos ± |depth|; clamped to [0, 1]).
 void depthArcSpan(double pos, double depth, bool bipolar, float& lo, float& hi, float& end) noexcept;
-// A source's arc colour: stable per source (device or note source), from a small signal palette.
-ui::Rgba depthColour(const doc::Wire& w) noexcept;
+// MD.5: the same into `a` (lo, hi, end from its depth and polarity), with overLo / overHi: whether the unclamped range
+// passes that end.
+void depthArcSpan(double pos, DepthArc& a) noexcept;
+// The arc palette (no amber: the knobs' own value arcs are amber). A source's colour is palette[key % size], key its
+// source (DepthWireIndex::Entry::source: a block inside a module is keyed by the module, so a module's cables share a
+// colour whichever of its blocks they leave from); MD.5: depthArcs moves an arc to the next free colour when another
+// source on the same control already has that one (no two sources on one control alike while the palette lasts).
+inline constexpr size_t kDepthColours = 6;
+ui::Rgba depthPaletteColour(size_t index) noexcept;
 // The modulation focus a selection gives: the Depth cables among `wires`, and every Depth cable leaving one of
 // `devices` or a block inside it (a group's: an LFO's cable leaves from the block that feeds its Out).
 std::vector<doc::WireId> modulationFocusOf(const doc::Project& p, std::span<const doc::WireId> wires,
@@ -192,9 +221,16 @@ std::vector<doc::WireId> modulationFocusOf(const doc::Project& p, std::span<cons
 // The cable menu's depth items for cable `id` (a separator first): Unipolar, Bipolar, Raw (checked as they are),
 // Invert, Reset Depth — each one undo step through `ctx`'s store. None for a cable that cannot be a Depth cable
 // (doc::knobTarget false: into an input, a main port, a mixer).
-void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::WireId id);
-// "LFO: depth +25 % bipolar" (the hover help and the status line).
+void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::WireId id, bool separator = true);
+// MD.5: the same items for every Depth cable into control (`device`, `param`), a submenu per cable ("Modulation: LFO"),
+// then a separator — what a control's own right-click menu starts with (the patch view's node menu over a control or
+// its ring, the Device view's control menu): the ring had no menu of its own. Nothing when no Depth cable drives it.
+void appendControlDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device, std::string_view param);
+// "LFO → Cutoff: depth +25 % bipolar" (the hover help and the status line; MD.5: the control it drives is named, and a
+// depth below 10 % has one decimal — a Shift-fine step shows).
 std::string depthText(const doc::Project& p, const doc::Wire& w);
+// The name of the control a cable drives: a value block's name, else "<device> <param>".
+std::string depthTargetName(const doc::Project& p, const doc::Wire& w);
 // The name of a cable's source as the arcs' help names it (a block inside a group: the group's name).
 std::string depthSourceName(const doc::Project& p, const doc::Wire& w);
 

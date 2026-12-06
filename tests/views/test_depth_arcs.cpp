@@ -246,6 +246,16 @@ TEST_CASE("MD.1 depth arcs: select the cable or its source -> arcs; drag an arc 
     u.d.click(u.at(r.lfo, {3.0f, 70.0f}));
     settle(u);
     CHECK(r.focused());
+    // MD.5: the focus has a second writer (the Device view's cable layer: a cable deselected there clears it). The
+    // block still selected here, clicked again, lights its cables again (the view compared against the selection it
+    // had last set the focus from, and did nothing).
+    u.ctx.setModulationFocus({});
+    settle(u);
+    CHECK_FALSE(r.focused());
+    u.d.advance(0.6);
+    u.d.click(u.at(r.lfo, {3.0f, 70.0f}));
+    settle(u);
+    CHECK(r.focused());
     u.d.advance(0.6);  // (the next zoom's first click is no double-click: that opens the node menu)
   }
 }
@@ -304,4 +314,71 @@ TEST_CASE("MD.1 depth arcs: goldens — a unipolar arc, a bipolar arc, two stack
   checkImage("depth-arcs-unipolar", arcsImage({{0.3, false}}));
   checkImage("depth-arcs-bipolar", arcsImage({{0.25, true}}));
   checkImage("depth-arcs-stacked", arcsImage({{0.3, false}, {-0.2, true}}));
+}
+
+// MD.5 (audit #31, #30, #20): the arcs' colours are per SOURCE on a control — eight LFO modules into one knob: the
+// first six all differ (a colour was the source block's id modulo 6: one in six pairs alike, and keyed on the block
+// inside the module); a range past an end of the travel is flagged; selecting an LFO module focuses its cable.
+TEST_CASE("MD.5 depth arcs: a colour per source on one control (no two of six alike), overflow flags, the focus of a selected module") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Arcs");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  const doc::TrackId track = t->tracks.at(0);
+  auto add = [&](const char* id) {
+    auto e = doc::ops::addDevice(*st.current(), st.ids(), track, id, doc::DeviceKind::AudioEffect, doc::ops::kOffPath);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    return e->devices.at(0);
+  };
+  const doc::DeviceId sat = add("module:saturator");
+  const doc::DeviceId drive = test_blocks::member(*st.current(), sat, "Drive");
+  std::vector<doc::DeviceId> lfos;
+  std::vector<doc::WireId> wires;
+  for (int i = 0; i < 8; ++i) {
+    lfos.push_back(add("module:lfo"));
+    auto w = doc::ops::connectDepthWire(*st.current(), st.ids(), lfos.back(), std::string(doc::kMainPort), drive,
+                                        std::string(doc::kValueParam), i == 0 ? 0.9 : -0.2, i == 1);
+    REQUIRE(w.ok());
+    REQUIRE(st.dispatch(w->command).ok());
+    wires.push_back(w->wires.at(0));
+  }
+  std::vector<DepthArc> arcs;
+  depthArcs(*ctx.doc(), ctx.depthWires(), {}, drive, doc::kValueParam, 0.4, arcs);
+  REQUIRE(arcs.size() == 8);
+  for (size_t i = 0; i < 6; ++i)
+    for (size_t j = i + 1; j < 6; ++j) CHECK(arcs[i].colour != arcs[j].colour);
+  // The same again: stable.
+  std::vector<DepthArc> again;
+  depthArcs(*ctx.doc(), ctx.depthWires(), {}, drive, doc::kValueParam, 0.4, again);
+  CHECK(again == arcs);
+  // 0.4 + 0.9 runs past the top; 0.4 ± 0.2 (bipolar) and 0.4 − 0.2 stay inside.
+  CHECK(arcs[0].overHi);
+  CHECK_FALSE(arcs[0].overLo);
+  CHECK_FALSE(arcs[1].overHi);
+  CHECK_FALSE(arcs[1].overLo);
+  depthArcs(*ctx.doc(), ctx.depthWires(), {}, drive, doc::kValueParam, 0.1, arcs);
+  CHECK(arcs[1].overLo);   // 0.1 − 0.2
+  CHECK(arcs[2].overLo);
+  CHECK_FALSE(arcs[2].overHi);
+  // The focus a selection gives: the module (its cable leaves a block inside it), several, none.
+  const doc::DeviceId one[1] = {lfos[3]};
+  CHECK(modulationFocusOf(*ctx.doc(), {}, one) == std::vector<doc::WireId>{wires[3]});
+  const doc::DeviceId two[3] = {lfos[5], sat, lfos[1]};
+  std::vector<doc::WireId> want{wires[1], wires[5]};
+  std::sort(want.begin(), want.end());
+  CHECK(modulationFocusOf(*ctx.doc(), {}, two) == want);
+  const doc::DeviceId target[1] = {drive};
+  CHECK(modulationFocusOf(*ctx.doc(), {}, target).empty());
+  // The text names source and control; a small depth has a decimal.
+  const doc::Wire* w0 = doc::findWire(*ctx.doc(), wires[0]);
+  REQUIRE(w0 != nullptr);
+  CHECK(depthText(*ctx.doc(), *w0) == "LFO → Drive: depth +90 % unipolar");
+  auto fine = doc::ops::setWireAmount(*ctx.doc(), wires[0], 0.045);
+  REQUIRE(fine.ok());
+  REQUIRE(st.dispatch(fine->command).ok());
+  CHECK(depthText(*ctx.doc(), *doc::findWire(*ctx.doc(), wires[0])) == "LFO → Drive: depth +4.5 % unipolar");
 }

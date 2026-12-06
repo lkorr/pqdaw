@@ -175,6 +175,16 @@ bool Engine::setParam(uint32_t index, float value) noexcept {  // UI thread (wai
   return true;
 }
 
+bool Engine::setParams(std::span<const ParamWrite> writes) noexcept {  // UI thread (wait-free push + wake hook)
+  if (writes.empty()) return true;
+  if (!paramProducer_->ring.tryPushAll(writes.data(), static_cast<uint32_t>(writes.size()))) {
+    droppedParams_.fetch_add(static_cast<uint32_t>(writes.size()), std::memory_order_relaxed);
+    return false;
+  }
+  wake();
+  return true;
+}
+
 void Engine::growParamRing(uint32_t capacity) {  // UI thread (the producer)
   if (capacity <= paramProducer_->ring.capacity()) return;
   auto r = std::make_unique<ParamRing>(std::bit_ceil(std::min(capacity, 1u << 31)));

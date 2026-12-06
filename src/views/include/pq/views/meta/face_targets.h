@@ -69,6 +69,7 @@ public:
   void endDepth() override { depth_.end(); }
   void cancelDepth() override { depth_.cancel(); }
   void togglePolarity(doc::WireId wire) override { depth_.togglePolarity(wire); }
+  void resetDepth(doc::WireId wire) override { depth_.reset(wire); }
   std::string depthHelp(doc::WireId wire) const override { return depth_.help(wire); }
   doc::DeviceId device() const noexcept { return device_; }
   const std::string& path() const noexcept { return path_; }

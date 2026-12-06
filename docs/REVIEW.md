@@ -3167,3 +3167,24 @@ Per display (how it was drawn → what was wrong → what changed):
   the first editor of a session, a project with several node editors, OpenGL editors (the tap now starts a moment
   after the open when the capture device is still being created), and that KB.2b's click behaviour is unchanged.
   `set PQ_EDITOR_TIMING=1` prints each step's ms to stderr.
+
+## 2026-12-06 · BR.T · Matrix: stereo comes back the right way round (👁 by ear)
+- **What changed:** at 4 and 16 lanes, Lanes → Matrix → Merge swapped left and right at Stages 2 and dropped the side
+  signal at Stages 1 / 3. Now L stays left and R right at every lane and stage count, mid and side alike. 16 lanes at
+  Mix 1, Stages 1 is 6 dB quieter than before (a new pattern); 4 lanes at Stages 1 pass a stereo pair unchanged and
+  diffuse each ear on its own until Stages 3; 8 lanes are exactly as before (so is the stock 8-lane Reverb).
+- **Please check:** a 4-lane and a 16-lane Reverb / Matrix by ear (width, level); whether 4 lanes are too narrow at
+  Stages 2 (Q?-BR.T-a).
+
+## 2026-12-06 · MD.5 · Modulation rings: gestures, look, menu (👁)
+- **What changed:** a ring always has a small handle and is clearly dimmer / thinner until it is lit; the hand cursor
+  over it. Double-click a ring: default depth. Alt+click flips polarity on release (an Alt+drag no longer flips it).
+  Shift mid-drag no longer jumps; a click on a ring leaves no undo step. A tick across the end of the travel when the
+  range runs past it. Right-click a modulated control: "Modulation: <source>" submenu (Unipolar / Bipolar / Raw /
+  Invert / Reset Depth). Each source on a knob has its own colour. The status names source and control
+  ("Envelope → Wavetable fold: depth +4.5 % unipolar"). A knob's end ticks hide under its rings. The Phase
+  Accumulator is a 0 … 1 source (new cables from it are unipolar over the whole depth). In the Device view the range
+  the modulation is sweeping right now is a brighter segment on the outer ring. Lane tabs fill the page's width.
+- **Please check:** the idle ring's weight and handle on small knobs (the Sampler face's Filter); the tick at the
+  travel's end; the hand cursor; the lane tabs at odd widths. 39 goldens re-recorded (depth-*, lane-*, sampler-*,
+  instrument-rack, panel-window-links, plugin-param-strip).
