@@ -820,14 +820,24 @@ ui::Rect ProjectCanvas::laneClip(uint32_t node) const {
   return out;
 }
 
-float ProjectCanvas::laneTabCellPx() const { return laneUnit(deviceScale(), kLaneTabCell); }
+// BR.W (user 2026-12-06: "surrounding container should shrink and grow with it so its a constant size relative to the
+// object inside"): the decorations' unit is the block's own — the canvas's device scale times the block's scale (S-drag:
+// Node::scale, the scale its face is drawn at) — so the page, cards, tabs and Spread column keep their size against the
+// face at every block size, as at 1 (they kept the zoom's only: a scaled-down block sat in a page widened to full-size tabs).
+float ProjectCanvas::laneScale(uint32_t node) const {
+  const ProjectPatch& pp = view_.patch();
+  const float k = node < pp.nodes.size() && pp.nodes[node].scale > 0.0f ? pp.nodes[node].scale : 1.0f;
+  return deviceScale() * k;
+}
+
+float ProjectCanvas::laneTabCellPx(uint32_t node) const { return laneUnit(laneScale(node), kLaneTabCell); }
 
 bool ProjectCanvas::lanePageRect(uint32_t node, Rect& out) const {
   const ProjectPatch& pp = view_.patch();
   if (node >= pp.nodes.size()) return false;
   const Node& n = pp.nodes[node];
   if (n.maskLanes == 0 || !shownNode(n) || n.folded) return false;
-  const float s = deviceScale();
+  const float s = laneScale(node);
   const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
   const float pad = laneUnit(s, kLanePagePad);
   out = Rect{std::round(nr.x0) - pad, std::round(nr.y0) - pad, std::round(nr.x1) + pad, std::round(nr.y1) + pad};
@@ -842,7 +852,7 @@ bool ProjectCanvas::laneTabRect(uint32_t node, uint32_t lane, Rect& out) const {
   if (!lanePageRect(node, page)) return false;
   const Node& n = view_.patch().nodes[node];
   if (lane != kAllTab && lane >= n.maskLanes) return false;
-  const float s = deviceScale();
+  const float s = laneScale(node);
   const LaneTabCell cell = laneTabCell(s, page.x1 - page.x0, n.maskLanes);
   // (MD.5: every edge rounded on its own — the tabs differ by a pixel where the cell is a fraction, and fill the row.)
   const float x0 = page.x0 + laneUnit(s, kLaneTabInset);
@@ -867,7 +877,7 @@ bool ProjectCanvas::laneTabShownRect(uint32_t node, uint32_t lane, Rect& out) co
   const Node& n = view_.patch().nodes[node];
   const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
   const uint32_t selected = tab && tab->module == n.device ? tab->lane : kAllTab;
-  const float s = deviceScale(), lw = laneLine(s), sink = laneUnit(s, kLaneTabSink), step = laneUnit(s, kLaneCardStep);
+  const float s = laneScale(node), lw = laneLine(s), sink = laneUnit(s, kLaneTabSink), step = laneUnit(s, kLaneCardStep);
   const bool firstRow = lane == kAllTab || lane < kLaneTabsPerRow;
   out = Rect{cell.x0 + lw, cell.y0, cell.x1 - lw, cell.y1};
   if (lane == selected) {
@@ -919,9 +929,9 @@ ProjectCanvas::LaneTabHit ProjectCanvas::laneTabAt(Vec2 d) const {
 uint32_t ProjectCanvas::lanePageAt(Vec2 d) const {
   const ProjectPatch& pp = view_.patch();
   if (!scene() || lod() == Lod::Far) return kNone;
-  const float s = deviceScale(), cardStep = laneUnit(s, kLaneCardStep), stack = cardStep * static_cast<float>(kLaneCards);
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     if (pp.nodes[i].maskLanes == 0) continue;
+    const float cardStep = laneUnit(laneScale(i), kLaneCardStep), stack = cardStep * static_cast<float>(kLaneCards);
     Rect page;
     if (!lanePageRect(i, page)) continue;
     const Rect c = laneClip(i);
@@ -954,11 +964,7 @@ void ProjectCanvas::paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule) {
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
-  const float s = deviceScale();
   const uint8_t layer = paintLayer();
-  const float lw = laneLine(s);
-  const float step = laneUnit(s, kLaneCardStep), sink = laneUnit(s, kLaneTabSink);
-  const float radius = laneUnit(s, kLaneTabRadius);
   const Rgba page = ui::lerp(th.surface.panel, th.surface.raised, 0.3f);
   const Rgba edge = ui::lerp(th.surface.raised, th.circuit.symbolText, 0.25f);
   const Rgba back = ui::lerp(page, th.circuit.background, 0.55f);  // a tab that sits back
@@ -969,6 +975,10 @@ void ProjectCanvas::paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule) {
     if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
     const uint32_t in = n.capsule != kNone && n.capsule < pp.nodes.size() && liftLayerOf(n.capsule) == layer ? n.capsule : kNone;
     if (in != capsule) continue;
+    const float s = laneScale(i);  // BR.W: the block's own unit
+    const float lw = laneLine(s);
+    const float step = laneUnit(s, kLaneCardStep), sink = laneUnit(s, kLaneTabSink);
+    const float radius = laneUnit(s, kLaneTabRadius);
     Rect front, all;
     if (!lanePageRect(i, front) || !laneTabRect(i, kAllTab, all)) continue;
     const uint32_t rows = (n.maskLanes + kLaneTabsPerRow - 1) / kLaneTabsPerRow;
@@ -1179,7 +1189,7 @@ bool ProjectCanvas::spreadCellRect(uint32_t node, SpreadButton button, Rect& out
   if (!lanePageRect(node, page)) return false;
   const Node& n = view_.patch().nodes[node];
   if (button == SpreadButton::Reroll && spreadShapeShown(n.device) != doc::SpreadShape::Random) return false;
-  const float cell = laneTabCellPx(), gap = laneLine(deviceScale());  // FD.13: the nominal cell (scales with the zoom)
+  const float cell = laneTabCellPx(node), gap = laneLine(laneScale(node));  // FD.13 / BR.W: the nominal cell (zoom × block scale)
   // Hitched to the page's left edge from its top; Clear and Re-roll a little apart from the tool and the shapes.
   const uint32_t i = static_cast<uint32_t>(button);
   const float y0 = page.y0 + cell * static_cast<float>(i) + (i >= static_cast<uint32_t>(SpreadButton::Clear) ? 3.0f * gap : 0.0f);
@@ -1214,10 +1224,7 @@ void ProjectCanvas::paintSpreadColumns(ui::PaintContext& ctx) {
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
-  const float s = deviceScale();  // FD.13: the column scales with the module (as the tabs)
   const uint8_t layer = paintLayer();
-  const float lw = std::max(1.0f, std::round(s));
-  const float radius = std::round(3.0f * s);
   const Rgba page = ui::lerp(th.surface.panel, th.surface.raised, 0.3f);
   const Rgba edge = ui::lerp(th.surface.raised, th.circuit.symbolText, 0.25f);
   const Rgba back = ui::lerp(page, th.circuit.background, 0.45f);
@@ -1229,6 +1236,9 @@ void ProjectCanvas::paintSpreadColumns(ui::PaintContext& ctx) {
     if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
     Rect first;
     if (!spreadButtonRect(i, SpreadButton::Tool, first)) continue;
+    const float s = laneScale(i);  // FD.13 / BR.W: the column scales with the module (as the tabs): zoom × block scale
+    const float lw = std::max(1.0f, std::round(s));
+    const float radius = std::round(3.0f * s);
     const Rect whole{first.x0 - 2.0f, first.y0 - 2.0f, first.x1 + 2.0f, first.y0 + (first.y1 - first.y0) * 7.0f};
     if (!overlaps(whole, clip)) continue;
     const bool on = tool && tool->on && tool->module == n.device;
