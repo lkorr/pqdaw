@@ -248,6 +248,11 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (const uint32_t hz : views::ViewPrefs::kReadoutRates)
       if (f->get<int64_t>() == static_cast<int64_t>(hz)) prefs.readoutHz = hz;
   if (const auto f = it->find("export"); f != it->end() && f->is_object()) prefs.exportAudio = exportPrefsOf(*f);  // EX.2
+  if (const auto f = it->find("samplePickerSort"); f != it->end() && f->is_string()) {  // SP.1
+    const std::string m = f->get<std::string>();
+    for (size_t i = 0; i < std::size(views::kSampleSortNames); ++i)
+      if (m == views::kSampleSortNames[i]) prefs.samplePickerSort = static_cast<views::SampleSort>(i);
+  }
   if (const auto f = it->find("midiExportMode"); f != it->end() && f->is_string()) {  // MF.3
     const std::string m = f->get<std::string>();
     for (size_t i = 0; i < doc::kMidiExportModeNames.size(); ++i)
@@ -271,6 +276,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["recordOffsetMs"] = prefs.recordOffsetMs;  // T6.7b
   v["autosave"] = prefs.autosave;              // AS.1
   v["export"] = exportPrefsJson(prefs.exportAudio);  // EX.2
+  v["samplePickerSort"] = std::string(views::kSampleSortNames[static_cast<size_t>(prefs.samplePickerSort)]);  // SP.1
   v["midiExportMode"] = std::string(doc::kMidiExportModeNames[static_cast<size_t>(prefs.midiExportMode)]);  // MF.3
   v["macroPreset"] = prefs.macroPreset;  // T8.1
   v["readoutHz"] = prefs.readoutHz;      // OP.2

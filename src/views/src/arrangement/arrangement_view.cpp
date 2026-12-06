@@ -8,6 +8,7 @@
 #include "internal.h"
 #include "lane_paint.h"
 #include "pq/document/edit_ops.h"
+#include "pq/views/browser/sample_picker.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views {
@@ -372,10 +373,35 @@ ArrangementView::ClipHover ArrangementView::clipHover() const noexcept {
   return {h.ref, h.zone};
 }
 
+// SP.1: the sample picker at device point `at`: over a lane, a placement lands there (the track and the snapped time a
+// drop at `at` would take: FileDrop::spotAt); elsewhere on the selected track at the insert marker.
+SamplePicker* ArrangementView::openSamplePicker(ui::Vec2 at) {
+  SamplePickerOptions o;
+  if (lanesViewport().contains(at))
+    if (const auto spot = arrangement::FileDrop::spotAt(*this, surfaces_->own(), at); spot && spot->spot.track.valid())
+      o.where = SamplePlace{spot->spot.track, spot->at};
+  o.onPlaced = [this, alive = std::weak_ptr<char>(pickerLife_)](const std::vector<doc::ClipRef>& made) {
+    if (alive.lock() && !made.empty()) selectClips(made, true);  // as a drop selects what it made
+  };
+  return views::openSamplePicker(*this, at, ctx_, std::move(o));
+}
+
 bool ArrangementView::onKey(const KeyEvent& e) {
   // T4.16b: a modifier pressed or released with the pointer still changes what a press would do (Alt over a segment
   // curves it): the lanes' hover and cursor follow. Not consumed (the keymap ignores lone modifiers anyway).
   if (isModifierKey(e.key)) lanes_->modsChanged(drag::modsAfterKey(e));
+  // SP.1: Tab opens the sample picker at the pointer (the Tab menu of the circuit / patch views, for samples). Not with
+  // a text field focused (a track's rename: plain Tab moves the focus there, UiTree::dispatchKey), not during a drag.
+  if (e.down && e.key == key::kTab && (e.mods & mod::kChordMask) == mod::kNone && tree() != nullptr) {
+    const Widget* f = tree()->focus();
+    if ((f == nullptr || !f->acceptsTextInput()) && !tree()->captured()) {
+      const Vec2 p = tree()->pointerPos();
+      const IRect r = rect();
+      // The pointer outside the arrangement (the keyboard came here another way): at the view's upper left.
+      const Vec2 at = r.contains(p) ? p : Vec2{static_cast<float>(r.x + r.w / 4), static_cast<float>(r.y + r.h / 4)};
+      return openSamplePicker(at) != nullptr;
+    }
+  }
   if (e.down && e.key == key::kEscape && ruler_->cancelDrag()) {
     if (tree() && tree()->captured()) tree()->releaseCapture();
     editor_->dragStateChanged();  // SX.6: the clip popup comes back

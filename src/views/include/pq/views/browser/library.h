@@ -12,6 +12,13 @@
 //   tags     a library::TagStore (in memory unless setTagFile names its tags.json: tests never touch the user's
 //            %LOCALAPPDATA%); entryTags() is the search's view of it, rebuilt when the index or the tags change.
 //   preview  the app's PreviewPort (the cue-bus player, pq/views/browser/preview_port.h); null in tests without one.
+//            SP.1: its settings (on / off, Raw / Sync, volume) are here, so the browser's strip and the sample picker
+//            audition alike (playPreview).
+//   usage    SP.1: a library::UsageStore — how often each sample was placed (noteSampleUse: the lane drop, the browser's
+//            Enter, the sample picker, a Sampler's sample). In memory unless setUsageFile names its usage.json (tests
+//            never touch the user's %LOCALAPPDATA%); with a file, every change is written by a library::UsageSaver on
+//            its own thread, debounced. usedSamples() is the most-used list of an index snapshot (the picker's empty
+//            query).
 // Changes notify view_change::kLibrary.
 //
 // UI thread only.
@@ -29,6 +36,7 @@
 #include "pq/library/index.h"
 #include "pq/library/search.h"
 #include "pq/library/tags.h"
+#include "pq/library/usage.h"
 #include "pq/views/view_context.h"
 
 namespace pq::library {
@@ -111,6 +119,33 @@ public:
   // --- preview ---
   void setPreview(PreviewPort* p) noexcept { preview_ = p; }
   PreviewPort* preview() const noexcept { return preview_; }
+  // SP.1: the audition settings the browser's preview strip shows (session state, as before): auto-preview on selection,
+  // Raw / Sync (re-pitched to the project tempo), the cue level.
+  struct PreviewSettings {
+    bool on = true;
+    bool sync = false;
+    float volumeDb = -6.0f;
+  };
+  const PreviewSettings& previewSettings() const noexcept { return previewSettings_; }
+  void setPreviewOn(bool on) noexcept { previewSettings_.on = on; }
+  void setPreviewSync(bool on) noexcept { previewSettings_.sync = on; }
+  void setPreviewVolumeDb(float db);  // also sent to the port
+  // Plays the sample `entry` of `idx` from `fromSeconds` with those settings (Sync: at the tempo under the insert
+  // marker). False without a port or when the entry is not a sample.
+  bool playPreview(const library::Index& idx, uint32_t entry, double fromSeconds = 0.0);
+
+  // --- SP.1: use counts ---
+  library::UsageStore& usage() noexcept { return *usage_; }
+  // Loads usage.json from `file` (missing = empty) and saves later changes there, off this thread. Errors: Parse / Io.
+  Status setUsageFile(const std::filesystem::path& file);
+  // One more use of the sample file at `absPath` (`size` bytes): keyed by the index entry at that path (its file ID)
+  // when the index lists it, else by path + size. Called where a placement is made (dropSamples, the Sampler drop).
+  void noteSampleUse(std::string_view absPath, uint64_t size);
+  // The used samples `idx` lists, most used first (library::UsageStore::resolve), cached per index snapshot and
+  // usage version: free when neither changed.
+  const std::vector<library::UsageStore::Used>& usedSamples(const std::shared_ptr<const library::Index>& idx);
+  // Blocks until the use counts posted so far are on disk (tests; nothing without a file).
+  void flushUsage();
 
   // --- T5.11: the User Library's files (pq/document/library_files.h; layout in docs/plans/M5.md T5.11) ---
   //   Presets/<Device>/*.pqpreset   block presets           Defaults/<Device>.pqpreset   default presets
@@ -198,6 +233,12 @@ private:
   std::shared_ptr<const library::Index> tagsFor_;  // the index entryTags_ was built for
   uint64_t tagsVersion_ = ~0ull;
   PreviewPort* preview_ = nullptr;
+  PreviewSettings previewSettings_;
+  std::unique_ptr<library::UsageStore> usage_;
+  std::unique_ptr<library::UsageSaver> usageSaver_;  // with a usage file only
+  std::vector<library::UsageStore::Used> used_;
+  std::shared_ptr<const library::Index> usedFor_;  // the index used_ was resolved for
+  uint64_t usedVersion_ = ~0ull;
   ViewContext::Subscription projectSub_;
 };
 

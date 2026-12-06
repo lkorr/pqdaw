@@ -491,6 +491,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       ic.dataDir = std::filesystem::path(std::u8string(data.begin(), data.end()));
       if (Status s = lib.setTagFile(ic.dataDir / "tags.json"); !s)
         std::fprintf(stderr, "pqdaw: tags: %s\n", s.error().message.c_str());
+      if (Status s = lib.setUsageFile(ic.dataDir / "usage.json"); !s)  // SP.1: use counts, beside the tags
+        std::fprintf(stderr, "pqdaw: use counts: %s\n", s.error().message.c_str());
     }
     ic.places = lib.places();
     app->indexer_ = std::make_unique<library::Indexer>(std::move(ic));

@@ -14,6 +14,7 @@
 #include "pq/document/samples.h"
 #include "pq/meta/sampler.h"
 #include "pq/ui/theme.h"
+#include "pq/views/browser/library.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
@@ -173,6 +174,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     doc::DeviceId sampler;
     doc::SampleId sample;
     bool placed = false;  // a new block (placed at the drop point); else a replaced sample
+    size_t file = 0;      // SP.1: its index into `files`
   };
   std::vector<Made> made;
   std::vector<std::pair<std::string, doc::SampleId>> seen;  // this drop's files → their table entries
@@ -208,7 +210,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     }
     if (made.empty() && replace.valid()) {
       if (!k.add(doc::ops::setSamplerSample(k.doc(), replace, sid, root, std::move(slices)))) break;
-      made.push_back({replace, sid, false});
+      made.push_back({replace, sid, false, i});
       continue;
     }
     doc::IdSource local;
@@ -224,7 +226,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     }
     const doc::DeviceId id = add->devices.front();
     if (!k.add(add)) break;
-    made.push_back({id, sid, true});
+    made.push_back({id, sid, true, i});
   }
   if (made.empty() || !k.why.empty()) {
     ctx_.setStatus("Drop Sampler: " + (k.why.empty() ? std::string("nothing to place") : k.why));
@@ -243,6 +245,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     ctx_.setStatus(std::string(label) + ": " + s.error().message);
     return {};
   }
+  for (const Made& m : made) ctx_.library().noteSampleUse(files[m.file].absPath, files[m.file].size);  // SP.1: use counts
   // Placed: the first centred on the drop point (a replaced sampler stays: the next goes under it), each further one
   // under the previous; the blocks already there keep their places, an overlap goes to the nearest free spot.
   sync();

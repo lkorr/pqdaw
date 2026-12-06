@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "pq/library/indexer.h"
+#include "pq/views/browser/preview_port.h"
 
 namespace pq::views {
 
@@ -27,7 +28,8 @@ std::string nativePath(std::string_view path) {
 
 }  // namespace
 
-Library::Library(ViewContext& ctx) : ctx_(ctx), tags_(std::make_unique<library::TagStore>()) {
+Library::Library(ViewContext& ctx)
+    : ctx_(ctx), tags_(std::make_unique<library::TagStore>()), usage_(std::make_unique<library::UsageStore>()) {
   project_ = ctx_.projectDir();
   rebuildPlaces();
   projectSub_ = ctx_.observe([this](uint32_t bits) {
@@ -166,6 +168,65 @@ std::shared_ptr<const library::EntryTags> Library::entryTags(const std::shared_p
     tagsVersion_ = tags_->version();
   }
   return entryTags_;
+}
+
+// --- SP.1: the preview's settings, use counts --------------------------------------------------------------------------
+
+void Library::setPreviewVolumeDb(float db) {
+  previewSettings_.volumeDb = db;
+  if (preview_) preview_->setVolumeDb(db);
+}
+
+bool Library::playPreview(const library::Index& idx, uint32_t entry, double fromSeconds) {
+  if (!preview_ || entry >= idx.entryCount() || idx.kind(entry) != library::ItemKind::Sample) return false;
+  PreviewRequest req;
+  req.path = idx.path(entry);
+  req.startSeconds = fromSeconds;
+  req.sync = previewSettings_.sync;
+  req.fileBpm = idx.entries.bpm[entry];
+  req.projectBpm = ctx_.doc()->timeline->tempoMap.bpmAt(ctx_.startMarker());
+  preview_->setVolumeDb(previewSettings_.volumeDb);
+  preview_->play(req);
+  return true;
+}
+
+Status Library::setUsageFile(const std::filesystem::path& file) {
+  usageSaver_.reset();  // (writes what the previous file still owed)
+  usage_ = std::make_unique<library::UsageStore>(file);
+  usedFor_.reset();
+  usedVersion_ = ~0ull;
+  Status s = usage_->load();
+  if (!usage_->saveBlocked()) usageSaver_ = std::make_unique<library::UsageSaver>(file);
+  return s;
+}
+
+void Library::noteSampleUse(std::string_view absPath, uint64_t size) {
+  if (absPath.empty()) return;
+  library::TagKey key;
+  const std::shared_ptr<const library::Index> idx = index();
+  if (const uint32_t e = idx ? idx->findPath(absPath) : library::Index::kNone; e != library::Index::kNone) {
+    key = library::tagKeyOf(*idx, e);
+  } else {  // outside every place: by path + size (it takes its file ID when a place lists it: UsageStore::resolve)
+    key.path = nativePath(absPath);
+    key.size = size;
+  }
+  usage_->note(key);
+  if (usageSaver_) usageSaver_->post(usage_->items());
+}
+
+const std::vector<library::UsageStore::Used>& Library::usedSamples(const std::shared_ptr<const library::Index>& idx) {
+  if (usedFor_ != idx || usedVersion_ != usage_->version()) {
+    bool changed = false;
+    used_ = idx ? usage_->resolve(*idx, &changed) : std::vector<library::UsageStore::Used>{};
+    usedFor_ = idx;
+    usedVersion_ = usage_->version();
+    if (changed && usageSaver_) usageSaver_->post(usage_->items());  // a rename followed: the stored paths moved
+  }
+  return used_;
+}
+
+void Library::flushUsage() {
+  if (usageSaver_) usageSaver_->flush();
 }
 
 }  // namespace pq::views

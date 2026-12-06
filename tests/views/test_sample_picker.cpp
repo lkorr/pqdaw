@@ -1,0 +1,530 @@
+// SP.1: the sample picker (pq/views/browser/sample_picker.h) — Tab in the arrangement, through real window events: Tab
+// over a lane opens it at the pointer, typing searches a scanned index on the Searcher's worker (results through the UI
+// poster), the arrows audition through the preview port, Enter places the clip on that lane at the pointer's snapped
+// time (one undo step) and counts the use; a click places too; Tab with a text field focused does not open it; Most used
+// reorders two equally matching samples after one was placed twice; the counts are written to a usage.json in %TEMP%
+// (never the user's %LOCALAPPDATA%); Esc stops the audition. Golden: arrangement-sample-picker.
+
+#include <doctest/doctest.h>
+
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../ui/golden_check.h"
+#include "pq/document/edit_ops.h"
+#include "pq/library/scan.h"
+#include "pq/library/usage.h"
+#include "pq/media/wav_file.h"
+#include "pq/ui/gpu.h"
+#include "pq/ui/image.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/browser/library.h"
+#include "pq/views/browser/preview_port.h"
+#include "pq/views/browser/sample_picker.h"
+#include "pq/views/circuit/node_menu.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/shell/shell.h"
+#include "pq/views/view_scenes.h"
+#include "views_test_util.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr Ticks kBar = kTicksPerWhole;
+constexpr const char* kArr = "main/body/top/track-area/arrangement";
+
+std::string u8(const fs::path& p) {
+  const std::u8string s = p.u8string();
+  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+
+void makeWav(const fs::path& p, double seconds, uint32_t rate = 48000) {
+  const auto n = static_cast<size_t>(std::llround(seconds * rate));
+  std::vector<std::vector<float>> ch(2, std::vector<float>(n, 0.0f));
+  for (size_t i = 0; i < n; ++i) ch[0][i] = ch[1][i] = 0.25f * static_cast<float>(std::sin(0.01 * static_cast<double>(i)));
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  REQUIRE(media::writeWav(p, ch, rate).ok());
+}
+
+// The app's UI poster: what the workers post runs when the test pumps it (the window loop's user events).
+struct QueuePoster {
+  std::mutex m;
+  std::vector<std::function<void()>> q;
+  ViewContext::UiPoster poster() {
+    return [this](std::function<void()> f) {
+      std::lock_guard<std::mutex> l(m);
+      q.push_back(std::move(f));
+    };
+  }
+  int pump() {
+    std::vector<std::function<void()>> run;
+    {
+      std::lock_guard<std::mutex> l(m);
+      run.swap(q);
+    }
+    for (auto& f : run) f();
+    return static_cast<int>(run.size());
+  }
+};
+
+// Two audio tracks over a scanned library in %TEMP%: Drums/Kick Deep.wav, Drums/Kick Tight.wav, Drums/Snare.wav,
+// Loops/Break.wav, and a text file the index leaves out.
+struct Fixture {
+  QueuePoster qp;
+  FakeTransport port;
+  ViewContext ctx{port};
+  FakePreviewPort preview;
+  TestDriver d{1280, 800};
+  std::unique_ptr<Shell> shell;
+  ArrangementView* arr = nullptr;
+  fs::path dir;
+  std::shared_ptr<const library::Index> index;
+  doc::TrackId drums, other;
+
+  explicit Fixture(std::string_view name) {
+    dir = fs::path(views::test::tempDir(std::string("picker_") + std::string(name)));
+    const fs::path lib = dir / "lib";
+    makeWav(lib / "Drums" / "Kick Deep.wav", 0.5);
+    makeWav(lib / "Drums" / "Kick Tight.wav", 0.25);
+    makeWav(lib / "Drums" / "Snare.wav", 0.3);
+    makeWav(lib / "Loops" / "Break.wav", 2.0);
+    library::ScanRequest req;
+    req.places = {{u8(lib), library::PlaceKind::Folder, "Lib"}};
+    library::DiskSource disk;
+    index = library::rebuild(nullptr, req, disk, {}).index;
+    REQUIRE(index != nullptr);
+    REQUIRE(index->entryCount() == 4);
+    ctx.setUiPoster(qp.poster());
+    ctx.library().setPreview(&preview);
+    ctx.library().setIndex(index);
+    doc::DocumentStore& st = ctx.store();
+    auto run = [&](const doc::ops::EditResult& e) {
+      REQUIRE(e.ok());
+      REQUIRE(st.dispatch(e->command).ok());
+      return *e;
+    };
+    drums = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Drums")).tracks[0];
+    other = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, drums, "Other")).tracks[0];
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+    shell = std::move(*s);
+    arr = dynamic_cast<ArrangementView*>(d.find(kArr));
+    REQUIRE(arr != nullptr);
+    arr->setTimeView(0.0, 200.0 / static_cast<double>(kBar));
+    d.tree().layoutNow();
+    d.step();
+  }
+  ~Fixture() {
+    d.tree().setRoot(std::make_unique<Widget>());
+    qp.pump();  // late posts find no owner
+    ctx.setUiPoster({});
+  }
+
+  size_t history() const { return ctx.store().history().cursor(); }
+  int32_t rowOf(doc::TrackId id) const {
+    const auto rows = arr->rows();
+    for (size_t i = 0; i < rows.size(); ++i)
+      if (rows[i].id == id) return static_cast<int32_t>(i);
+    return -1;
+  }
+  // A point in the lane of `id` at tick t.
+  Vec2 at(doc::TrackId id, Ticks t) {
+    d.tree().layoutNow();
+    const IRect r = arr->rowLaneRect(rowOf(id));
+    return {arr->xOfTick(static_cast<double>(t)) + 1.0f, static_cast<float>(r.y + r.h / 2)};
+  }
+  const doc::Track& track(doc::TrackId id) const {
+    const doc::Track* t = doc::findTrackPtr(*ctx.doc(), id);
+    REQUIRE(t != nullptr);
+    return *t;
+  }
+  SamplePicker* picker() const { return dynamic_cast<SamplePicker*>(shell->overlay().top()); }
+  uint32_t entry(std::string_view name) const {
+    for (uint32_t e = 0; e < index->entryCount(); ++e)
+      if (index->name(e) == name) return e;
+    FAIL("no entry " << name);
+    return 0;
+  }
+  // The window loop until `done`: the worker's posts run as the app's user events would (never a blocking wait on the
+  // search from the UI side).
+  bool pumpUntil(const std::function<bool()>& done) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!done()) {
+      qp.pump();
+      d.step();
+      if (done()) break;
+      if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+  std::vector<std::string> names() const {
+    std::vector<std::string> v;
+    if (const SamplePicker* p = picker())
+      for (int32_t i = 0; i < static_cast<int32_t>(p->rows().size()); ++i) v.push_back(p->rowName(i));
+    return v;
+  }
+  // A real click in a lane: the arrangement has the keyboard (and the insert marker moves there).
+  void focusArrangement(doc::TrackId id, Ticks t) {
+    d.click(at(id, t));
+    d.step();
+    REQUIRE(d.tree().focus() != nullptr);
+    REQUIRE_FALSE(d.tree().focus()->acceptsTextInput());
+  }
+  // Tab at `p`, typed text, and the rows the search delivered for it.
+  SamplePicker* openAndType(Vec2 p, std::string_view text) {
+    d.move(p);
+    REQUIRE(d.press("Tab") == KeyResult::Widget);
+    d.step();
+    SamplePicker* m = picker();
+    REQUIRE(m != nullptr);
+    if (!text.empty()) REQUIRE(d.type(text));
+    const uint64_t asked = m->searches();
+    REQUIRE(pumpUntil([&] {
+      if (picker() == nullptr) return true;
+      // Delivered: the rows are of the newest query.
+      return m->searches() == asked && !m->rows().empty() && m->query() == std::string(text) && delivered(*m, text);
+    }));
+    return m;
+  }
+  static bool delivered(const SamplePicker& m, std::string_view text) {
+    if (text.empty()) return true;
+    std::string folded(text);
+    for (char& c : folded) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    for (int32_t i = 0; i < static_cast<int32_t>(m.rows().size()); ++i) {  // every row matches the text (a subsequence)
+      std::string n = m.rowName(i);
+      for (char& c : n) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+      size_t k = 0;
+      for (const char c : n)
+        if (k < folded.size() && c == folded[k]) ++k;
+      if (k != folded.size()) return false;
+    }
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("sample picker: Tab over a lane, type, arrow (audition), Enter — the clip is on that lane at the pointer's time, one undo step") {
+  Fixture f("place");
+  f.focusArrangement(f.other, 0);
+  const Vec2 p = f.at(f.drums, 2 * kBar);
+  f.d.move(p);
+  REQUIRE(f.d.press("Tab") == KeyResult::Widget);
+  f.d.step();
+  SamplePicker* m = f.picker();
+  REQUIRE(m != nullptr);
+  CHECK(f.d.tree().focus() == m);
+  // Beside the pointer as the node menu is (its top-left kPointerGap right of and below it, or left of it), in the window.
+  const IRect r = m->rect();
+  const float g = SamplePicker::kPointerGap;
+  CHECK(SamplePicker::kPointerGap == circuit::NodeMenu::kPointerGap);
+  CHECK((std::abs(static_cast<float>(r.x) - (p.x + g)) <= 1.0f || std::abs(static_cast<float>(r.right()) - (p.x - g)) <= 1.0f));
+  CHECK((std::abs(static_cast<float>(r.y) - (p.y + g)) <= 1.0f || r.bottom() == 800));
+  CHECK(r.right() <= 1280);
+  // No text: every sample of the library (nothing used yet: the index's order), delivered by the worker through the
+  // poster — the submit itself returned at once.
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Break.wav"});
+  // Typing goes straight in (no click on the field); the rows are the kicks.
+  REQUIRE(f.d.type("kick"));
+  CHECK(m->query() == "kick");
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));
+  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
+  CHECK(m->highlighted() == 0);
+  CHECK(m->rowDetail(0).find("Lib / Drums") == 0);
+  CHECK(f.preview.played.empty());  // a result arriving is not an audition
+  // Down: the preview port loads and plays the second kick (the browser's preview: on by default); Up: the first.
+  CHECK(f.d.press("Down") == KeyResult::Widget);
+  CHECK(m->highlighted() == 1);
+  REQUIRE(f.preview.selected.size() == 1);
+  REQUIRE(f.preview.played.size() == 1);
+  CHECK(f.preview.selected[0] == f.index->path(f.entry("Kick Tight.wav")));
+  CHECK(f.preview.played[0].path == f.index->path(f.entry("Kick Tight.wav")));
+  CHECK(f.preview.volumeDb == doctest::Approx(-6.0f));
+  CHECK(f.d.press("Up") == KeyResult::Widget);
+  REQUIRE(f.preview.played.size() == 2);
+  CHECK(f.preview.played[1].path == f.index->path(f.entry("Kick Deep.wav")));
+  CHECK(f.d.press("Down") == KeyResult::Widget);
+  CHECK(f.d.press("Down") == KeyResult::Widget);  // the last row stays (no wrap, no second play of it)
+  CHECK(f.preview.played.size() == 3);
+  // Enter: placed on the lane under the pointer at its snapped time, one undo step; the picker is gone, the audition off.
+  const doc::Snapshot before = f.ctx.doc();
+  const size_t h0 = f.history();
+  CHECK(f.d.press("Return") == KeyResult::Widget);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
+  CHECK_FALSE(f.preview.isPlaying);
+  CHECK(f.preview.stops == 1);
+  CHECK(f.history() == h0 + 1);
+  const doc::Track& t = f.track(f.drums);
+  REQUIRE(t.clips.size() == 1);
+  REQUIRE(t.clips[0].audio != nullptr);
+  CHECK(t.clips[0].audio->start == 2 * kBar);
+  CHECK(t.clips[0].audio->name == "Kick Tight");
+  CHECK(f.track(f.other).clips.empty());
+  CHECK(f.arr->selection().clips.size() == 1);  // selected, as a dropped clip is
+  // The keyboard is the arrangement's again: Tab opens the picker anew.
+  f.d.step();
+  REQUIRE(f.d.tree().focus() != nullptr);
+  CHECK_FALSE(f.d.tree().focus()->acceptsTextInput());
+  // The use is counted where the placement happened.
+  CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Tight.wav")) == 1);
+  CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Deep.wav")) == 0);
+  // One undo step takes the clip back (the count stays: undo does not decrement).
+  REQUIRE(f.ctx.undo());
+  CHECK(f.ctx.doc() == before);
+  CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Tight.wav")) == 1);
+}
+
+TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit and stops the audition; hovering auditions") {
+  Fixture f("click");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "snare");
+  REQUIRE(m->rows().size() == 1);
+  const size_t h0 = f.history();
+  // Hovering a row moves the highlight there and plays it; Esc closes: no edit, the preview stopped.
+  f.d.press("Backspace");
+  f.d.press("Backspace");
+  f.d.press("Backspace");
+  f.d.press("Backspace");
+  f.d.press("Backspace");
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  f.d.tree().layoutNow();
+  const IRect r2 = m->rowRect(2);
+  REQUIRE_FALSE(r2.empty());
+  f.d.move({static_cast<float>(r2.x + r2.w / 3), static_cast<float>(r2.y + r2.h / 2)});
+  CHECK(m->highlighted() == 2);
+  REQUIRE(f.preview.played.size() == 1);
+  CHECK(f.preview.played[0].path == f.index->path(f.entry("Snare.wav")));
+  CHECK(f.preview.isPlaying);
+  CHECK(f.d.press("Escape") == KeyResult::Widget);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
+  CHECK(f.history() == h0);
+  CHECK_FALSE(f.preview.isPlaying);
+  CHECK(f.ctx.library().usage().empty());
+  // With the browser's preview switched off the arrows only load the head (as the browser's selection does).
+  f.ctx.library().setPreviewOn(false);
+  m = f.openAndType(f.at(f.other, 3 * kBar), "kick");
+  const size_t played = f.preview.played.size(), selected = f.preview.selected.size();
+  f.d.press("Down");
+  CHECK(f.preview.played.size() == played);
+  CHECK(f.preview.selected.size() == selected + 1);
+  f.ctx.library().setPreviewOn(true);
+  // A click on a row: placed on the lane the picker was opened over, at that time.
+  f.d.tree().layoutNow();
+  const IRect r0 = m->rowRect(0);
+  f.d.click({static_cast<float>(r0.x + r0.w / 3), static_cast<float>(r0.y + r0.h / 2)});
+  f.d.step();
+  f.d.step();  // (the closed picker is destroyed here: nothing of it is used again)
+  CHECK(f.picker() == nullptr);
+  CHECK(f.history() == h0 + 1);
+  const doc::Track& t = f.track(f.other);
+  REQUIRE(t.clips.size() == 1);
+  REQUIRE(t.clips[0].audio != nullptr);
+  CHECK(t.clips[0].audio->start == 3 * kBar);
+  CHECK(t.clips[0].audio->name == "Kick Deep");
+}
+
+TEST_CASE("sample picker: opened away from the lanes it places on the selected track at the insert marker (the browser's Enter)") {
+  Fixture f("marker");
+  f.focusArrangement(f.other, 0);
+  f.ctx.setSelectedTrack(f.other);
+  f.ctx.setStartMarker(5 * kBar);
+  // The pointer over the track headers (the arrangement, not a lane).
+  f.d.tree().layoutNow();
+  TrackHeader* h = f.arr->header(f.drums);
+  REQUIRE(h != nullptr);
+  const IRect hr = h->titleRect();
+  SamplePicker* m = f.openAndType({static_cast<float>(hr.x + hr.w / 2), static_cast<float>(hr.y + hr.h / 2)}, "break");
+  REQUIRE(m->rows().size() == 1);
+  const size_t h0 = f.history();
+  f.d.press("Return");
+  f.d.step();
+  CHECK(f.history() == h0 + 1);
+  CHECK(f.track(f.drums).clips.empty());
+  const doc::Track& t = f.track(f.other);
+  REQUIRE(t.clips.size() == 1);
+  CHECK(t.clips[0].audio->start == 5 * kBar);
+  CHECK(t.clips[0].audio->name == "Break");
+}
+
+TEST_CASE("sample picker: Tab with a text field focused does not open it (the field keeps Tab: the focus moves)") {
+  Fixture f("textfield");
+  f.focusArrangement(f.other, 0);
+  // A track's rename field: a text field inside the arrangement (its ancestors see the key first).
+  TrackHeader* h = f.arr->header(f.drums);
+  REQUIRE(h != nullptr);
+  h->beginRename();
+  f.d.step();
+  REQUIRE(h->renaming());
+  REQUIRE(f.d.tree().focus() == h->renameField());
+  f.d.move(f.at(f.drums, kBar));
+  CHECK(f.d.press("Tab") == KeyResult::Focus);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
+  CHECK(f.shell->overlay().openCount() == 0);
+  // Shift+Tab is not the picker's either (a global view toggle).
+  f.focusArrangement(f.other, 0);
+  CHECK(f.d.press("Shift+Tab") != KeyResult::Widget);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
+}
+
+TEST_CASE("sample picker: Most used puts the sample placed twice before an equal match; the choice is a view preference") {
+  Fixture f("mostused");
+  f.focusArrangement(f.other, 0);
+  CHECK(f.ctx.viewPrefs().samplePickerSort == SampleSort::Relevance);
+  // Relevance: "kick" matches both kicks alike; the shorter name first, then index order: Kick Deep, Kick Tight.
+  SamplePicker* m = f.openAndType(f.at(f.drums, 0), "kick");
+  REQUIRE(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
+  // Place Kick Tight twice (through the picker: Down, Enter).
+  f.d.press("Down");
+  f.d.press("Return");
+  f.d.step();
+  m = f.openAndType(f.at(f.drums, 2 * kBar), "kick");
+  f.d.press("Down");
+  f.d.press("Return");
+  f.d.step();
+  CHECK(f.track(f.drums).clips.size() == 2);
+  CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Tight.wav")) == 2);
+  // Relevance still lists them as the search does; the row says how often it was used.
+  m = f.openAndType(f.at(f.drums, 4 * kBar), "kick");
+  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
+  CHECK(m->rows()[1].uses == 2);
+  CHECK(m->rowDetail(1).find("used 2\xC3\x97") != std::string::npos);
+  // Most used (a click on the header's choice): the used one first; no new search for it.
+  std::vector<ViewPrefs> saved;
+  f.ctx.setViewPrefsListener([&](const ViewPrefs& p) { saved.push_back(p); });
+  const uint64_t searches = m->searches();
+  f.d.tree().layoutNow();
+  const IRect sr = m->sortRect(SampleSort::MostUsed);
+  f.d.click({static_cast<float>(sr.x + sr.w / 2), static_cast<float>(sr.y + sr.h / 2)});
+  CHECK(f.picker() == m);  // (a press inside the picker does not dismiss it)
+  CHECK(m->sort() == SampleSort::MostUsed);
+  CHECK(f.names() == std::vector<std::string>{"Kick Tight.wav", "Kick Deep.wav"});
+  CHECK(m->searches() == searches);
+  CHECK(f.ctx.viewPrefs().samplePickerSort == SampleSort::MostUsed);
+  REQUIRE(saved.size() == 1);  // the app saves it (user settings)
+  CHECK(saved[0].samplePickerSort == SampleSort::MostUsed);
+  // Tab in the picker switches the order back and forth.
+  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  CHECK(m->sort() == SampleSort::Relevance);
+  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
+  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  CHECK(m->sort() == SampleSort::MostUsed);
+  f.d.press("Escape");
+  f.d.step();
+  // The next picker opens in the chosen order; with no text the most used come first whatever the order: Kick Tight,
+  // then the rest in index order.
+  m = f.openAndType(f.at(f.drums, 6 * kBar), "");
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  CHECK(m->sort() == SampleSort::MostUsed);
+  CHECK(f.names() == std::vector<std::string>{"Kick Tight.wav", "Kick Deep.wav", "Snare.wav", "Break.wav"});
+  CHECK(m->rows()[0].uses == 2);
+  REQUIRE(f.d.type("kick"));
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));
+  CHECK(f.names() == std::vector<std::string>{"Kick Tight.wav", "Kick Deep.wav"});
+  f.d.press("Escape");
+  f.d.step();
+  f.ctx.setViewPrefsListener({});
+}
+
+TEST_CASE("sample picker: use counts are counted by every placement route and written to usage.json off the UI thread") {
+  Fixture f("usagefile");
+  const fs::path file = f.dir / "data" / "usage.json";  // (%TEMP%: a test never names the user's %LOCALAPPDATA%)
+  REQUIRE(f.ctx.library().setUsageFile(file).ok());
+  f.focusArrangement(f.other, 0);
+  // 1. The picker.
+  (void)f.openAndType(f.at(f.drums, 0), "snare");
+  f.d.press("Return");
+  f.d.step();
+  // 2. A file dropped on a lane (the drag-and-drop route).
+  const std::string snare = f.index->path(f.entry("Snare.wav")), brk = f.index->path(f.entry("Break.wav"));
+  DragPayload p;
+  p.kind = DragKind::Files;
+  p.paths = {brk};
+  const Vec2 pos = f.at(f.other, 4 * kBar);
+  f.d.tree().dragEnter(p, {pos.x, pos.y - 3.0f}, 0);
+  (void)f.d.tree().dragMove(pos, 0);
+  CHECK(f.d.tree().dragDrop(pos, 0) == DropEffect::Copy);
+  REQUIRE(f.pumpUntil([&] { return f.track(f.other).clips.size() == 1; }));  // (with a poster the drop commits when probed)
+  // 3. The shared keyboard route (placeSample: the browser's Enter).
+  f.ctx.setSelectedTrack(f.other);
+  f.ctx.setStartMarker(8 * kBar);
+  REQUIRE(placeSample(f.ctx, snare).ok());
+  const library::UsageStore& usage = f.ctx.library().usage();
+  CHECK(usage.countOf(*f.index, f.entry("Snare.wav")) == 2);
+  CHECK(usage.countOf(*f.index, f.entry("Break.wav")) == 1);
+  CHECK(usage.countOf(*f.index, f.entry("Kick Deep.wav")) == 0);
+  // The file is written by the saver's thread (debounced): flushed here, it holds the counts under the files' IDs.
+  f.ctx.library().flushUsage();
+  REQUIRE(fs::exists(file));
+  library::UsageStore loaded(file);
+  REQUIRE(loaded.load());
+  CHECK(loaded.countOf(*f.index, f.entry("Snare.wav")) == 2);
+  CHECK(loaded.countOf(*f.index, f.entry("Break.wav")) == 1);
+  CHECK(loaded.items().size() == 2);
+  // A new session's library (the file loaded): the picker lists the most used first.
+  REQUIRE(f.ctx.library().setUsageFile(file).ok());
+  SamplePicker* m = f.openAndType(f.at(f.drums, 10 * kBar), "");
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  CHECK(f.names() == std::vector<std::string>{"Snare.wav", "Break.wav", "Kick Deep.wav", "Kick Tight.wav"});
+  f.d.press("Escape");
+  f.d.step();
+}
+
+TEST_CASE("sample picker: opening it and a keystroke never search on the UI thread; idle, it draws no frames") {
+  Fixture f("idle");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.drums, kBar), "k");
+  REQUIRE(m != nullptr);
+  // Past the open animation, with its results in: nothing repaints.
+  f.d.advance(0.5);
+  f.qp.pump();
+  f.d.advance(0.1);
+  const uint64_t frames = f.d.framesDrawn();
+  f.d.advance(2.0);
+  CHECK(f.d.framesDrawn() == frames);
+  CHECK(m->openProgress() == 1.0f);
+  // A keystroke submits (the ticket moves) and returns with the old rows still shown; the new rows come by the poster.
+  const std::vector<std::string> before = f.names();
+  const uint64_t asked = m->searches();
+  REQUIRE(f.d.type("i"));
+  CHECK(m->searches() == asked + 1);
+  CHECK(m->query() == "ki");
+  CHECK(f.names() == before);  // not applied synchronously
+  REQUIRE(f.pumpUntil([&] { return f.names().size() == 2; }));
+  f.d.press("Escape");
+  f.d.step();
+}
+
+TEST_CASE("render: arrangement-sample-picker (Tab in the arrangement: the most used first) matches the golden image") {
+  const char* name = "arrangement-sample-picker";
+  uint32_t w = 0, h = 0;
+  viewSceneDefaultSize(name, w, h);
+  GpuOptions o;
+  o.validation = true;
+  auto img = renderViewScene(name, views::test::fixtureDir("audio"), w, h, {}, o);
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png";
+  auto ref = readPng(path);
+  if (!ref) (void)writePng(std::string(name) + ".actual.png", *img);
+  REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
+  MESSAGE(std::string(name) << ": " << pq::ui::test::describe(d));
+}

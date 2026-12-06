@@ -872,6 +872,13 @@ public:
   const EditSurface::DropSpot& spot() const noexcept { return spot_; }
   // Horizontal auto-scroll near the lanes' left / right edges (the track scroll view does the vertical).
   bool autoScroll(ui::Vec2 pos, double dt);
+  // The drop spot under `pos` on `s` and its time snapped to the grid (nullopt: no drop there). SP.1: also where the
+  // sample picker places.
+  struct Spot {
+    EditSurface::DropSpot spot;
+    Ticks at = 0;
+  };
+  static std::optional<Spot> spotAt(const ArrangementView& view, const EditSurface& s, ui::Vec2 pos);
 
 private:
   void classify(const ui::DragPayload& p);

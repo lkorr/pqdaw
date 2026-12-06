@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../common/menu_parts.h"
 #include "../common/paint.h"
 #include "pq/library/index.h"
 #include "pq/ui/text.h"
@@ -295,14 +296,7 @@ ui::InfoText NodeMenu::info() const {
 
 namespace {
 
-// A straight segment of width w (device px) as a quad.
-void segment(ui::DrawList& dl, Vec2 a, Vec2 b, Rgba col, float w) {
-  const float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
-  if (len <= 0.0f) return;
-  const Vec2 n{-dy / len * w * 0.5f, dx / len * w * 0.5f};
-  const Vec2 q[4] = {{a.x + n.x, a.y + n.y}, {b.x + n.x, b.y + n.y}, {b.x - n.x, b.y - n.y}, {a.x - n.x, a.y - n.y}};
-  dl.addConvexPolyFilled(q, col);
-}
+using menu_parts::segment;
 
 // Greedy word wrap of `s` into lines of at most `w` device px (font `f`).
 std::vector<std::string> wrap(ui::TextSystem& ts, ui::FontId f, std::string_view s, int32_t w) {
@@ -334,34 +328,20 @@ std::string joinPorts(const std::vector<std::string>& ports) {
 
 }  // namespace
 
-void NodeMenu::onFrame(double now) {
-  // TX.node-menu-fix1: the open animation (kOpenSeconds), then no frames.
-  if (openAt_ < 0.0) openAt_ = now;
-  markDirty();
-  if (now - openAt_ < kOpenSeconds) requestFrame();
-  else openAt_ = -2.0;  // done
-}
+static_assert(NodeMenu::kOpenSeconds == menu_parts::kOpenSeconds);
 
-void NodeMenu::finishOpening() noexcept { openAt_ = -2.0; }
+void NodeMenu::onFrame(double now) { menu_parts::openFrame(*this, openAt_, now); }  // the open animation, then no frames
 
-float NodeMenu::openProgress() const noexcept {
-  if (openAt_ <= -2.0) return 1.0f;
-  if (openAt_ < 0.0 || tree() == nullptr) return 0.0f;
-  return static_cast<float>(std::clamp((tree()->now() - openAt_) / kOpenSeconds, 0.0, 1.0));
-}
+void NodeMenu::finishOpening() noexcept { openAt_ = menu_parts::kOpenDone; }
+
+float NodeMenu::openProgress() const noexcept { return menu_parts::openProgress(openAt_, tree()); }
 
 void NodeMenu::paint(ui::PaintContext& ctx) {
-  // The open animation: faded in and grown from 96 % about the corner at the pointer, eased out.
-  const float t = openProgress();
-  if (t < 1.0f && openAt_ == -1.0) requestFrame();  // first paint: start the clock (onFrame)
+  // The open animation: faded in and grown from 96 % about the corner at the pointer, eased out (SP.1: menu_parts).
+  const uint32_t first = menu_parts::openPaintBegin(*this, ctx, openAt_);
   if (ctx.res.theme == nullptr) return;
-  const uint32_t first = ctx.dl.vtxCurrentIdx();
   paintMenu(ctx);
-  if (t < 1.0f) {
-    const float e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
-    const IRect r = rect();
-    ctx.dl.fadeSince(first, e, {static_cast<float>(r.x), static_cast<float>(r.y)}, 0.96f + 0.04f * e);
-  }
+  menu_parts::openPaintEnd(*this, ctx, openAt_, first);
 }
 
 namespace {
@@ -442,12 +422,7 @@ void jack(ui::DrawList& dl, Vec2 c, float r, Rgba col) {
   dl.addCircleFilled(c, 0.45f * r, col);
 }
 
-// A soft light behind something (additive blobs): the face's glow.
-void softGlow(ui::DrawList& dl, Vec2 c, float r, Rgba col) {
-  dl.setBlend(ui::BlendMode::Additive);
-  dl.addBlob(c, r, col);
-  dl.setBlend(ui::BlendMode::Alpha);
-}
+using menu_parts::softGlow;
 
 }  // namespace
 
@@ -457,22 +432,10 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
   const auto& F = th->face;
   const IRect r = rect();
   const Metrics m = metrics();
-  const float us = ctx.scale.factor;
-  const float rad = ctx.scale.exact(10.0f);
-  const float hair = std::max(1.0f, std::round(us));
   const ui::Rect rr0 = r.toRect();
-  // Shadow, a faint halo in the face's glow, the near-black body, a hairline.
-  {
-    const float d = ctx.scale.exact(8.0f);
-    ctx.dl.addRoundedRectFilled({rr0.x0 - d, rr0.y0 - d * 0.25f, rr0.x1 + d, rr0.y1 + d * 1.5f}, rad + d, ui::rgba(0, 0, 0, 40));
-    ctx.dl.addRoundedRectFilled({rr0.x0 - d * 0.5f, rr0.y0, rr0.x1 + d * 0.5f, rr0.y1 + d}, rad + d * 0.5f, ui::rgba(0, 0, 0, 70));
-    for (int k = 3; k >= 1; --k) {
-      const float g = ctx.scale.exact(1.5f * static_cast<float>(k));
-      ctx.dl.addRoundedRectFilled({rr0.x0 - g, rr0.y0 - g, rr0.x1 + g, rr0.y1 + g}, rad + g, ui::setAlpha(F.glow, 0.035f * static_cast<float>(4 - k)));
-    }
-  }
-  ctx.dl.addRoundedRectGradientV(rr0, rad, ui::lerp(F.body, F.hub, 0.35f), F.body);
-  ctx.dl.addRoundedRectStroke(rr0, rad, ui::mulAlpha(F.frame, 0.75f), hair);
+  // Shadow, a faint halo in the face's glow, the near-black body, a hairline (SP.1: menu_parts, the sample picker's too).
+  const menu_parts::PanelMetrics pm = menu_parts::panel(ctx, r);
+  const float rad = pm.rad, hair = pm.hair;
   // The header's hairline and the rail's: the face's track colour (quiet).
   const float hy = static_cast<float>(r.y + m.header);
   ctx.dl.addHLine(rr0.x0 + rad, rr0.x1 - rad, hy, F.track, hair);
@@ -480,7 +443,6 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
   const IRect pv = previewRect();
   ctx.dl.addVLine(static_cast<float>(pv.x - 1), hy + static_cast<float>(m.pad), rr0.y1 - static_cast<float>(m.pad), F.track, hair);
   if (f == nullptr || ctx.res.text == nullptr) return;
-  ui::TextSystem& ts = *ctx.res.text;
 
   // Header: the title (small caps, quiet) over the rail; the search borderless, a thin underline lit under the text.
   {
@@ -489,33 +451,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
     paint::text(ctx, f->small, IRect{r.x, r.y, m.tabsW, m.header}, title, F.ink, ui::TextAlign::Left, m.pad + ctx.scale.px(8), m.pad / 2);
     const int32_t fx = r.x + m.tabsW + m.pad + ctx.scale.px(6);
     const IRect field{fx, r.y + ctx.scale.px(6), r.right() - m.pad - ctx.scale.px(6) - fx, m.header - ctx.scale.px(12)};
-    // The magnifier in the accent.
-    const float cx = static_cast<float>(field.x) + ctx.scale.exact(6.0f), cy = static_cast<float>(field.y + field.h / 2) - ctx.scale.exact(1.0f);
-    ctx.dl.addCircleStroke({cx, cy}, ctx.scale.exact(4.5f), F.signal, ctx.scale.exact(1.4f));
-    segment(ctx.dl, {cx + ctx.scale.exact(3.3f), cy + ctx.scale.exact(3.3f)}, {cx + ctx.scale.exact(7.0f), cy + ctx.scale.exact(7.0f)}, F.signal,
-            ctx.scale.exact(1.6f));
-    const int32_t tx = field.x + ctx.scale.px(20);
-    const IRect textBox{tx, field.y, field.right() - tx, field.h};
-    if (buf_.text().empty())
-      paint::text(ctx, f->body, textBox, "Search, or type a node: tanh, 0.5, 440Hz, * 2, param cutoff = 1kHz", ui::mulAlpha(F.ink, 0.8f),
-                  ui::TextAlign::Left);
-    const ui::TextRun run = ts.shape(f->body, buf_.text());
-    const int32_t base = paint::capCentredBaseline(field.y, field.h, ts.metrics(f->body).pixelSize);
-    const float y0 = static_cast<float>(field.y + ctx.scale.px(6)), y1 = static_cast<float>(field.bottom() - ctx.scale.px(6));
-    if (buf_.hasSelection()) {
-      const float a = static_cast<float>(tx + run.caretX(buf_.selBegin())), b = static_cast<float>(tx + run.caretX(buf_.selEnd()));
-      ctx.dl.addRectFilled({a, y0, b, y1}, ui::setAlpha(F.glow, 0.35f));
-    }
-    ui::TextSystem::drawRunClipped(ctx.dl, run, {static_cast<float>(tx), static_cast<float>(base)}, th->text.primary, paint::textClip(ctx, textBox));
-    const float x = static_cast<float>(tx + run.caretX(buf_.caret()));
-    ctx.dl.addRectFilled({x, y0, x + std::max(1.0f, std::round(us)), y1}, F.signal);
-    // The underline: a hairline across, lit (and glowing) under what is typed.
-    const float uy = static_cast<float>(field.bottom()) - hair;
-    ctx.dl.addHLine(static_cast<float>(field.x), static_cast<float>(field.right()), uy, ui::mulAlpha(F.frame, 0.6f), hair);
-    const float lit = std::max(ctx.scale.exact(24.0f), static_cast<float>(tx - field.x + run.advance) + ctx.scale.exact(6.0f));
-    ctx.dl.addHLine(static_cast<float>(field.x), static_cast<float>(field.x) + lit, uy, F.signal, hair);
-    ctx.dl.addRectFilled({static_cast<float>(field.x), uy - ctx.scale.exact(3.0f), static_cast<float>(field.x) + lit, uy},
-                         ui::setAlpha(F.glow, 0.08f));
+    menu_parts::searchField(ctx, field, buf_, "Search, or type a node: tanh, 0.5, 440Hz, * 2, param cutoff = 1kHz");
   }
 
   // The rail: a glyph and a name per tab; the current one lit (a bar, a soft glow, the accent).
@@ -558,16 +494,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
       continue;
     }
     const bool hi = i == hi_;
-    const IRect cell{rr.x + ctx.scale.px(6), rr.y + ctx.scale.px(1), rr.w - ctx.scale.px(14), rr.h - ctx.scale.px(2)};
-    if (hi) {
-      ctx.dl.addRoundedRectFilled(cell.toRect(), ctx.scale.exact(6.0f), ui::setAlpha(F.glow, 0.16f));
-      ctx.dl.addRoundedRectStroke(cell.toRect(), ctx.scale.exact(6.0f), ui::setAlpha(F.signal, 0.28f), hair);
-      const float bx = static_cast<float>(cell.x) + ctx.scale.exact(1.0f);
-      softGlow(ctx.dl, {bx, static_cast<float>(cell.y + cell.h / 2)}, ctx.scale.exact(12.0f), ui::setAlpha(F.glow, 0.45f));
-      ctx.dl.addRoundedRectFilled({bx, static_cast<float>(cell.y) + ctx.scale.exact(5.0f), bx + ctx.scale.exact(2.0f),
-                                   static_cast<float>(cell.bottom()) - ctx.scale.exact(5.0f)},
-                                  ctx.scale.exact(1.0f), F.signal);
-    }
+    if (hi) menu_parts::rowHighlight(ctx, menu_parts::rowCell(ctx, rr));
     const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : row.compatible ? th->text.primary : th->text.disabled;
     if (row.kind == Row::Kind::Spec) {
       paint::text(ctx, f->body, rr, "Place  " + buf_.text(), ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
@@ -606,14 +533,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
                 F.ink,
                 ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
   ctx.dl.popClip();
-  // A thin scroll thumb when the list is longer than its pane.
-  if (const int32_t ch = contentHeight(); ch > l.h && l.h > 0) {
-    const float t0 = static_cast<float>(scroll_) / static_cast<float>(ch), t1 = static_cast<float>(scroll_ + l.h) / static_cast<float>(ch);
-    const float x = static_cast<float>(l.right()) - ctx.scale.exact(4.0f);
-    ctx.dl.addRoundedRectFilled({x, static_cast<float>(l.y) + t0 * static_cast<float>(l.h) + 2.0f, x + ctx.scale.exact(2.0f),
-                                 static_cast<float>(l.y) + t1 * static_cast<float>(l.h) - 2.0f},
-                                ctx.scale.exact(1.0f), ui::mulAlpha(F.frame, 0.9f));
-  }
+  menu_parts::scrollThumb(ctx, l, scroll_, contentHeight());
   paintPreview(ctx, pv);
 }
 
