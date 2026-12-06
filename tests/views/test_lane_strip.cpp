@@ -521,9 +521,9 @@ TEST_CASE("lane strip (BR.W): the page, tabs and Spread column scale with an S-r
   }
   REQUIRE(u.view().blockScale(r.vca) == doctest::Approx(0.5f));
   check(0.5f);
-  {  // twice its own size: from 0.5×, three of its (halved) sizes out
+  {  // twice its own size: from 0.5×, the corner three of its (halved) diagonals out (k = k0 · (1 + 3))
     const Node& n = u.node(r.vca);
-    sDrag(n.w * z * 1.5f, n.h * z * 1.5f);
+    sDrag(n.w * z * 3.0f, n.h * z * 3.0f);
   }
   REQUIRE(u.view().blockScale(r.vca) == doctest::Approx(2.0f));
   check(2.0f);
