@@ -454,6 +454,7 @@ public:
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return window_.reader(t, binding()); }
   bool pollVoices(PanelTarget& t) override {
     if (!window_.poll(t, binding())) return false;
+    bool changed = false;
     for (int c = 0; c < 2; ++c) {
       const std::span<const float> x = window_.channel(c);
       double s = 0.0;
@@ -463,11 +464,22 @@ public:
         pk = std::max(pk, std::fabs(v));
         gr = std::max(gr, v);  // (a NaN is skipped)
       }
-      rms_[c] = !x.empty() ? static_cast<float>(std::sqrt(s / static_cast<double>(x.size()))) : 0.0f;
+      const float rms = !x.empty() ? static_cast<float>(std::sqrt(s / static_cast<double>(x.size()))) : 0.0f;
+      // BR.U: a repaint when a bar or its peak line moves — in 1 / 512 of the bar (under a device px of any meter drawn)
+      // — not at every poll of a running feed: a silent or steady signal's meter was repainted 30 times a second.
+      const auto step = [](float f) { return std::lround(std::clamp(f, 0.0f, 1.0f) * 512.0f); };
+      if (reduction()) {
+        const double range = rangeDb();
+        changed = changed || step(static_cast<float>(gr / range)) != step(static_cast<float>(gr_[c] / range));
+      } else {
+        changed = changed || step(level(rms)) != step(level(rms_[c])) || step(level(pk)) != step(level(peak_[c])) ||
+                  (level(pk) > level(0.5f)) != (level(peak_[c]) > level(0.5f));
+      }
+      rms_[c] = rms;
       peak_[c] = pk;
       gr_[c] = gr;
     }
-    return true;
+    return changed;
   }
   bool animating() const noexcept override { return window_.live(); }
 

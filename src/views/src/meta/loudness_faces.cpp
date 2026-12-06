@@ -107,31 +107,60 @@ protected:
     hist_.clear();
   }
   // The readings, and the history window when they are new.
+  static constexpr float kDrawnTol = 0.02f;
+  static bool drawnAlike(const dsp::LoudnessReadings& a, const dsp::LoudnessReadings& b) noexcept {
+    auto near = [](float x, float y) { return std::fabs(x - y) <= kDrawnTol; };
+    for (int c = 0; c < 2; ++c)
+      if (!near(a.rmsDb[c], b.rmsDb[c]) || !near(a.peakDb[c], b.peakDb[c]) || !near(a.holdDb[c], b.holdDb[c]) || a.clip[c] != b.clip[c] ||
+          a.clipCount[c] != b.clipCount[c])
+        return false;
+    return near(a.momentary, b.momentary) && near(a.shortTerm, b.shortTerm) && near(a.integrated, b.integrated) && near(a.lra, b.lra) &&
+           a.hasLra == b.hasLra && near(a.samplePeakDb, b.samplePeakDb) && near(a.truePeakDb, b.truePeakDb) &&
+           near(a.truePeakNowDb, b.truePeakNowDb) && near(a.correlation, b.correlation) && near(a.rmsDbMono, b.rmsDbMono) &&
+           near(a.maxMomentary, b.maxMomentary) && near(a.maxShortTerm, b.maxShortTerm) && near(a.minShortTerm, b.minShortTerm) &&
+           a.historyStart == b.historyStart;
+  }
   bool readFeed(devices::SpectrumFeed& f, bool& settled) override {
     dsp::LoudnessReadings r;
     const uint64_t seq = f.loudnessRead(r, settled);
     if (seq == seq_) return false;
     seq_ = seq;
-    if (const uint32_t want = historyPoints(); want > 0) {
-      // The readings and the window from one publish (L16): a point published between the two reads reads again.
-      for (int tries = 0; tries < 3; ++tries) {
-        const uint64_t start = std::max(r.historyStart, r.points > want ? r.points - want : 0);
-        hist_.resize(static_cast<size_t>(r.points - start));
-        uint32_t got = 0;
-        dsp::LoudnessReadings again;
-        (void)f.loudnessRead(again, settled, start, static_cast<uint32_t>(hist_.size()), hist_.data(), &got);
-        hist_.resize(got);
-        const bool same = again.points == r.points && again.historyStart == r.historyStart;
-        r = again;
-        if (same) break;
-      }
+    // BR.U: the display changes when something it draws does — a reading 0.02 dB / LU from what is drawn, a lamp, a
+    // count, a point of the history as drawn — not at every publish: a steady signal's meters (and its flat history,
+    // every point where the one before it was) were repainted at every poll.
+    const uint32_t want = historyPoints();
+    if (want == 0) {
+      if (drawnAlike(r, r_)) return false;
+      r_ = r;
+      return true;
     }
+    // The readings and the window from one publish (L16): a point published between the two reads reads again.
+    for (int tries = 0; tries < 3; ++tries) {
+      const uint64_t start = std::max(r.historyStart, r.points > want ? r.points - want : 0);
+      next_.resize(static_cast<size_t>(r.points - start));
+      uint32_t got = 0;
+      dsp::LoudnessReadings again;
+      (void)f.loudnessRead(again, settled, start, static_cast<uint32_t>(next_.size()), next_.data(), &got);
+      next_.resize(got);
+      const bool same = again.points == r.points && again.historyStart == r.historyStart;
+      r = again;
+      if (same) break;
+    }
+    if (drawnAlike(r, r_) && next_.size() == hist_.size()) {
+      bool alike = true;
+      for (size_t i = 0; i < next_.size() && alike; ++i)
+        alike = std::fabs(next_[i].momentary - hist_[i].momentary) <= kDrawnTol && std::fabs(next_[i].shortTerm - hist_[i].shortTerm) <= kDrawnTol &&
+                std::fabs(next_[i].integrated - hist_[i].integrated) <= kDrawnTol;
+      if (alike) return false;
+    }
+    hist_.swap(next_);
     r_ = r;
     return true;
   }
 
   dsp::LoudnessReadings r_;
   std::vector<dsp::LoudnessPoint> hist_;  // the points shown, oldest first (<= historyPoints)
+  std::vector<dsp::LoudnessPoint> next_;  // BR.U: readFeed's scratch (the newest window, kept if it differs)
 
 private:
   uint64_t seq_ = 0;

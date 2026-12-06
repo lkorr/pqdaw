@@ -1409,6 +1409,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
   }
 
   // The hovered wire's readout, at the pointer.
+  readoutBox_ = {};
   const ProjectPatchView::Readout& ro = view_.readout();
   if (ro.edge != kNone && drag_ == Drag::None && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
     ui::TextSystem& ts = *ctx.res.text;
@@ -1420,6 +1421,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
     x = std::min(x, rect().right() - bw - 2);
     y = std::min(y, rect().bottom() - bh - 2);
     const ui::IRect box{x, y, bw, bh};
+    readoutBox_ = box;
     paint::box(dl, box, 3.0f * us, th.circuit.probeBg, th.circuit.probeGrid);
     paint::text(ctx, font, {x + pad, y + pad / 2, bw - 2 * pad, lh}, ro.title, th.circuit.probeText, ui::TextAlign::Left);
     paint::text(ctx, font, {x + pad, y + pad / 2 + lh, bw - 2 * pad, lh}, ro.value, th.circuit.probeTrace, ui::TextAlign::Left);
@@ -1427,6 +1429,23 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------
+
+// BR.U: the readout's text changed (a level, at the readout rate while its wire is hovered): its box repaints — as last
+// painted, with room for a text a few characters longer — not the whole canvas.
+void ProjectCanvas::damageReadout() {
+  ui::UiTree* tr = tree();
+  if (tr == nullptr || readoutBox_.w <= 0 || readoutBox_.h <= 0) {
+    markDirty();
+    return;
+  }
+  const float us = tr->scale();
+  const ui::IRect r = rect();
+  const float x0 = static_cast<float>(std::max(r.x, readoutBox_.x - 2)), y0 = static_cast<float>(std::max(r.y, readoutBox_.y - 2));
+  // (A longer text moves the box left at the canvas's right edge: both ways.)
+  const float grow = 96.0f * us;
+  const float x1 = static_cast<float>(std::min(r.right(), readoutBox_.right() + 2)) + grow, y1 = static_cast<float>(std::min(r.bottom(), readoutBox_.bottom() + 2));
+  tr->damage().add({std::max(static_cast<float>(r.x), x0 - grow), y0, std::min(static_cast<float>(r.right()), x1), y1});
+}
 
 bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   ProjectPatchView& v = view_;

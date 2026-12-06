@@ -218,6 +218,7 @@ class ProjectPatchView;
 class ProjectCanvas : public circuit::CircuitCanvas {
 public:
   explicit ProjectCanvas(ProjectPatchView& view);
+  void damageReadout();  // BR.U: the hovered wire's readout repaints (its box as last painted)
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
   bool onPointer(const ui::PointerEvent& e) override;
@@ -532,6 +533,7 @@ private:
   void stretchDrag(ui::Vec2 pos);
   void endStretch(bool commit);
   ui::Vec2 pointer_{0, 0};         // the last pointer position (the readout is drawn there)
+  ui::IRect readoutBox_{};         // BR.U: the hovered wire's readout as last painted (empty: not painted)
   bool gesture_ = false;
   bool outside_ = false;           // TX.free-rack: a block drag is out of the canvas (the host shows where it lands)
   void leaveOutside(ui::Vec2 pos);  // … and no longer (the host's marker goes)
@@ -1401,6 +1403,7 @@ private:
   bool valueGesture_ = false;
   Stats stats_;
   Readout readout_;
+  std::string readoutBefore_;  // BR.U: pollReadout's scratch (the text before the poll)
   uint32_t readoutTimer_ = 0;
   mutable doc::Snapshot tracksOf_;                  // the snapshot bandTracks_ was filled from
   mutable std::vector<const doc::Track*> bandTracks_;  // per band

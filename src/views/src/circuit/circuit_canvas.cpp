@@ -1470,7 +1470,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       const float before = c.glow;
       c.glow = target >= c.glow ? target : c.glow * release;  // fast attack, ≈ 130 ms release
       if (c.glow < 0.01f) c.glow = 0.0f;
-      if (c.glow > 0.0f || before > 0.0f) damageCable(i);
+      if (c.glow > 0.0f || before > 0.0f) damageCable(i);  // (a lit cable at every poll: its light flows along it)
       glowing = glowing || c.glow > 0.0f;
     }
     const bool again = visible && (live || glowing);
