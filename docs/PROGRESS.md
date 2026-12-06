@@ -1947,3 +1947,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views (new test_node_editor_keys.cpp, real dispatch); -Affected 107/108 (pqdaw_window_selftest_partial pacing flake under a concurrent build, passed on re-run). Golden plugin-node-editor re-recorded (the keys glyph). App tests PB.3 / PB.6 / VP.6 updated to turn the keys button on.
 - Perf / CPU-efficiency check: one virtual call per unhandled key; no per-frame cost.
 - Notes: leftover keys are WM_KEYDOWN/UP only (no WM_CHAR): typing needs the keys button.
+
+## 2026-12-05 · PB.7 · task/PB.7-param-strip (merged 00584eba)
+- Did: parameter strip under plugin node editors (configured = new Device::configured / SetPluginParamConfigured, then automated / wired / mapped params; name + slider + value; cable drop target, Depth bands; right-click Remove from Strip, plugin-face knob Add to Strip); Configure toggle in the title (a plugin gesture while on configures, one undo step); every plugin gesture sets the last-touched param → the track's automation chooser / follow lane (no lane created until drawn). Fixed: a cable dropped on a plugin-face knob opened the menu instead of wiring.
+- Verified: pq_tests_document, pq_tests_views PB.7 4/4 (real dispatch, zoom 1 / 2), pq_tests_playback PB.7 VST3 + CLAP gesture through ProjectLink; -Affected 45/50 → re-runs pass except wavetable-face paint cost (load noise: same failure on the base build under the same load, face untouched). Goldens: + plugin-param-strip; plugin-node-editor re-recorded (Configure glyph).
+- Perf / CPU-efficiency check: no RT change; strip list rebuilt per snapshot change only; a gesture = one notify.
+- Notes: a touch while lanes are hidden only re-points the chooser (REVIEW asks whether it should open them).
