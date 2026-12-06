@@ -17,7 +17,9 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/views/src/arrangement/internal.h"
 #include "pq/document/edit_ops.h"
+#include "pq/ui/draw_list.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/view_context.h"
 #include "pq/views/waveforms.h"
@@ -372,6 +374,289 @@ TEST_CASE("rendered waves (SX.4): the thread stops cleanly: renderer removed, pr
     }
     CHECK(std::chrono::steady_clock::now() - t0 < 2s);
     qp.pump();  // a late post finds no owner
+  }
+}
+
+namespace {
+
+// BR.V: a stand-in progressive render: FakeRender's frames at an amplitude that follows the transpose (0.1 untransposed,
+// else 0.8), handed over as four equal parts in the order 2, 0, 3, 1 — one each time `allow` goes up — and returned
+// whole once `allow` passes 4. A cancel ends it at once.
+struct PartRender {
+  std::atomic<int> calls{0}, allow{0}, sent{0}, cancelledSeen{0};
+  std::atomic<int64_t> focusFrom{-1}, focusTo{-1}, focusPoint{-2}, frames{0};
+  static float amp(const doc::AudioClip& c) { return c.transpose.cents == 0.0 ? 0.1f : 0.8f; }
+  ClipWaveFn fn() {
+    return [this](const doc::Project& p, const ClipWaveRequest& q) -> Result<std::vector<std::vector<float>>> {
+      ++calls;
+      focusFrom = q.focusFrom;
+      focusTo = q.focusTo;
+      focusPoint = q.focusPoint;
+      const doc::Track* t = doc::findTrackPtr(p, q.clip.track);
+      const doc::AudioClip& c = *t->clips[static_cast<size_t>(doc::findClipIndex(*t, q.clip.clip))].audio;
+      const TempoMap& tm = p.timeline->tempoMap;
+      const int64_t n = tm.ticksToSamples(c.start + c.length, q.config.sampleRate) - tm.ticksToSamples(c.start, q.config.sampleRate);
+      frames = n;
+      std::vector<std::vector<float>> out(2, std::vector<float>(static_cast<size_t>(n)));
+      for (int64_t i = 0; i < n; ++i) {
+        out[0][static_cast<size_t>(i)] = amp(c) * static_cast<float>(std::sin(static_cast<double>(i) * 0.37));
+        out[1][static_cast<size_t>(i)] = -out[0][static_cast<size_t>(i)];
+      }
+      auto waitAllow = [&](int k) {
+        while (allow.load() <= k) {
+          if (q.cancel != nullptr && q.cancel->load()) return false;
+          std::this_thread::sleep_for(1ms);
+        }
+        return true;
+      };
+      const int order[4] = {2, 0, 3, 1};
+      for (int i = 0; i < 4; ++i) {
+        if (!waitAllow(i)) {
+          ++cancelledSeen;
+          return Error{ErrorCode::Unknown, "cancelled", {}};
+        }
+        const int64_t a = n * order[i] / 4, b = n * (order[i] + 1) / 4;
+        const float* planar[2] = {out[0].data() + a, out[1].data() + a};
+        if (q.progress) q.progress(ClipWaveRequest::Part{n, 2, a, b - a, planar});
+        ++sent;
+      }
+      if (!waitAllow(4)) {
+        ++cancelledSeen;
+        return Error{ErrorCode::Unknown, "cancelled", {}};
+      }
+      return out;
+    };
+  }
+};
+
+using Ranges = std::vector<std::pair<int64_t, int64_t>>;
+
+}  // namespace
+
+// BR.V: a render's finished parts are drawn as they come (in view first), over what the clip showed before.
+TEST_CASE("rendered waves (BR.V): parts of a running render arrive in the order rendered, over the older render; a cancelled run's part never lands on the newer edit") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  PartRender pr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(pr.fn());
+  // The asking view's focus reaches the render as frames of its result.
+  const doc::AudioClip c0 = r.clip(0);
+  RenderFocus focus;
+  focus.from = c0.start + c0.length / 2;
+  focus.to = c0.start + 2 * c0.length;  // (past the clip's end: clamped to it)
+  focus.point = c0.start + 3 * c0.length / 4;
+  focus.hasPoint = true;
+  RenderedLookup l = wf.rendered(r.ctx->doc(), r.drums[0], r.clip(0), r.key(0), &focus);
+  CHECK(l.rendering);
+  CHECK(l.wave == nullptr);
+  CHECK(l.partial == nullptr);
+  REQUIRE(waitFor([&] { return pr.calls == 1; }));
+  const int64_t n = pr.frames;
+  REQUIRE(n > 8 * 4 * media::kOverviewBucketFrames);
+  const TempoMap& tm = r.ctx->doc()->timeline->tempoMap;
+  const int64_t s0 = tm.ticksToSamples(c0.start, 48000.0);
+  CHECK(pr.focusFrom == tm.ticksToSamples(focus.from, 48000.0) - s0);
+  CHECK(pr.focusTo == n);
+  CHECK(pr.focusPoint == tm.ticksToSamples(focus.point, 48000.0) - s0);
+  // The first part (the third quarter): the lookup has it, and nothing else yet.
+  pr.allow = 1;
+  REQUIRE(waitFor([&] { return pr.sent == 1; }));
+  CHECK(qp.pump() >= 1);
+  l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.wave == nullptr);  // (no older render: the mapped source under it)
+  REQUIRE(l.partial != nullptr);
+  CHECK(l.partial->done == Ranges{{n * 2 / 4, n * 3 / 4}});
+  CHECK(l.partial->wave.frames == nullptr);
+  REQUIRE(l.partial->wave.overview);
+  const media::WaveformOverview& o1 = *l.partial->wave.overview;
+  CHECK(o1.frames() == static_cast<uint64_t>(n));
+  CHECK(o1.channels() == 2);
+  {  // a level-0 bucket inside the part holds its frames' min / max; one outside it is still silence
+    const uint64_t in = static_cast<uint64_t>(n * 2 / 4) / media::kOverviewBucketFrames + 2;
+    float lo = 1, hi = -1;
+    for (uint64_t i = in * media::kOverviewBucketFrames; i < (in + 1) * media::kOverviewBucketFrames; ++i) {
+      const float v = 0.1f * static_cast<float>(std::sin(static_cast<double>(i) * 0.37));
+      lo = std::min(lo, v);
+      hi = std::max(hi, v);
+    }
+    CHECK(o1.minMax(0, 0)[2 * in] == media::quantiseMin(lo));
+    CHECK(o1.minMax(0, 0)[2 * in + 1] == media::quantiseMax(hi));
+    CHECK(o1.minMax(0, 1)[2 * in] == media::quantiseMin(-hi));
+    CHECK(o1.minMax(0, 0)[2] == 0);
+    CHECK(o1.minMax(0, 0)[3] == 0);
+    // The coarsest level spans the part.
+    const size_t top = o1.levelCount() - 1;
+    CHECK(o1.minMax(top, 0)[0] <= media::quantiseMin(-0.099f));
+    CHECK(o1.minMax(top, 0)[1] >= media::quantiseMax(0.099f));
+  }
+  CHECK(wf.renderParts() == 1);
+  CHECK(wf.rendersDone() == 0);
+  const uint64_t serial1 = l.partial->serial;
+  // The next two: sorted, and neighbours merged.
+  pr.allow = 2;
+  REQUIRE(waitFor([&] { return pr.sent == 2; }));
+  qp.pump();
+  l = r.look(0);
+  REQUIRE(l.partial != nullptr);
+  CHECK(l.partial->done == Ranges{{0, n / 4}, {n * 2 / 4, n * 3 / 4}});
+  CHECK(l.partial->serial > serial1);
+  pr.allow = 3;
+  REQUIRE(waitFor([&] { return pr.sent == 3; }));
+  qp.pump();
+  l = r.look(0);
+  REQUIRE(l.partial != nullptr);
+  CHECK(l.partial->done == Ranges{{0, n / 4}, {n * 2 / 4, n}});
+  // The whole render: the wave, no parts left.
+  pr.allow = 5;
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  l = r.look(0);
+  REQUIRE(l.wave != nullptr);
+  CHECK_FALSE(l.stale);
+  CHECK_FALSE(l.rendering);
+  CHECK(l.partial == nullptr);
+  CHECK(wf.rendersDone() == 1);
+  const RenderedWave* first = l.wave;
+
+  // An edit: the older render stands in, the new one's parts come over it.
+  pr.allow = 0;
+  pr.sent = 0;
+  doc::AudioTranspose tr = doc::AudioTranspose::inCents(700.0);
+  r.apply(doc::ops::setAudioClipTranspose(*r.ctx->doc(), std::span<const doc::ClipRef>(&r.drums[0], 1), tr));
+  l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.stale);
+  CHECK(l.wave == first);
+  CHECK(l.partial == nullptr);
+  REQUIRE(waitFor([&] { return pr.calls == 2; }));
+  pr.allow = 1;
+  REQUIRE(waitFor([&] { return pr.sent == 1; }));
+  // Its first part is posted but not drained yet when the next edit comes: the run is cancelled, and the part — a
+  // picture of the edit before — is dropped when it is drained, never shown for the newer key.
+  const uint64_t partsBefore = wf.renderParts();
+  tr.cents = 1200.0;
+  r.apply(doc::ops::setAudioClipTranspose(*r.ctx->doc(), std::span<const doc::ClipRef>(&r.drums[0], 1), tr));
+  pr.allow = 0;
+  pr.sent = 0;
+  l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.partial == nullptr);
+  CHECK(qp.pump() >= 1);
+  CHECK(wf.renderParts() == partsBefore);
+  l = r.look(0);
+  CHECK(l.partial == nullptr);
+  CHECK(l.wave == first);
+  CHECK(l.stale);
+  REQUIRE(waitFor([&] { return pr.cancelledSeen == 1; }));
+  // The newer run's own part does land.
+  REQUIRE(waitFor([&] { return pr.calls == 3; }));
+  pr.allow = 1;
+  REQUIRE(waitFor([&] { return pr.sent == 1; }));
+  qp.pump();
+  l = r.look(0);
+  REQUIRE(l.partial != nullptr);
+  CHECK(l.partial->done == Ranges{{n * 2 / 4, n * 3 / 4}});
+  CHECK(l.partial->wave.overview->minMax(l.partial->wave.overview->levelCount() - 1, 0)[1] > media::quantiseMax(0.7f));  // the 1200-cent render's level
+  CHECK(l.wave == first);
+  CHECK(wf.renderParts() == partsBefore + 1);
+  // Undo to the 700-cent key while 1200 runs: asked again (its cancelled run left nothing behind), no part of 1200 shown.
+  REQUIRE(r.ctx->store().undo());
+  l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.partial == nullptr);
+  pr.allow = 5;
+  REQUIRE(waitFor([&] { return pr.calls == 4; }));
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  l = r.look(0);
+  REQUIRE(l.wave != nullptr);
+  CHECK_FALSE(l.stale);
+  CHECK(l.partial == nullptr);
+  CHECK(l.wave != first);
+  CHECK(wf.rendersDone() == 2);  // the first and this one; the two cancelled runs stored nothing
+  r.ctx->setUiPoster({});
+}
+
+// BR.V: what the lanes draw meanwhile: the columns of the frame ranges that arrived from the new render, the others
+// from the older one (not blank, not the new render's silence).
+TEST_CASE("rendered waves (BR.V): a clip whose render is arriving draws the arrived ranges from it and the rest from the older render") {
+  Rig r;
+  const doc::Track* t = doc::findTrackPtr(*r.ctx->doc(), r.drums[0].track);
+  const doc::AudioClipPtr clip = t->clips[static_cast<size_t>(doc::findClipIndex(*t, r.drums[0].clip))].audio;
+  const TempoMap& tm = r.ctx->doc()->timeline->tempoMap;
+  const int64_t n = tm.ticksToSamples(clip->start + clip->length, 48000.0) - tm.ticksToSamples(clip->start, 48000.0);
+  auto tone = [&](float amp) {
+    std::vector<float> v(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; ++i) v[static_cast<size_t>(i)] = amp * static_cast<float>(std::sin(static_cast<double>(i) * 0.37));
+    return v;
+  };
+  const std::vector<float> quiet = tone(0.1f), loud = tone(0.8f);
+  // The older render (quiet, whole) and the arriving one (loud; its second half is there).
+  RenderedWave older;
+  {
+    auto o = media::WaveformOverview::create(1, static_cast<uint64_t>(n), 48000, 1);
+    media::OverviewBuilder b(*o);
+    const float* planar[1] = {quiet.data()};
+    b.add(planar, static_cast<uint64_t>(n));
+    b.finish();
+    older.overview = std::move(o);
+  }
+  PartialWave part;
+  {
+    auto o = media::WaveformOverview::create(1, static_cast<uint64_t>(n), 48000, 2);
+    o->publish(o->frames());
+    const float* planar[1] = {loud.data() + n / 2};
+    media::mergeOverviewRange(*o, planar, static_cast<uint64_t>(n / 2), static_cast<uint64_t>(n - n / 2));
+    part.wave.overview = std::move(o);
+    part.done = {{n / 2, n}};
+    part.serial = 1;
+  }
+  const arrangement::AudioLayout L = arrangement::makeAudioLayout(*r.ctx->doc(), r.drums[0].track, clip);
+  const arrangement::AudioEnvelope env = arrangement::audioEnvelope(*clip, L, tm, {});
+  const double W = 800.0, k = W / static_cast<double>(clip->length);
+  const float mid = 100.0f;
+  auto extents = [&](const arrangement::WaveSource& src, float xa, float xb) {  // the widest reach from the centre line over [xa, xb)
+    ui::DrawList dl;
+    dl.reset(800, 200);
+    (void)arrangement::paintClipWaveform(dl, r.ctx->waveforms(), *older.overview, *clip, L, env, tm, k, 0.0, 0.0f, static_cast<float>(W),
+                                         0.0f, 2.0f * mid, ui::rgba(255, 255, 255), 1.0f, src);
+    float reach = -1.0f;
+    for (const ui::Vertex& v : dl.vertices())
+      if (v.pos.x >= xa && v.pos.x < xb) reach = std::max(reach, std::abs(v.pos.y - mid));
+    return reach;
+  };
+  arrangement::WaveSource whole;
+  whole.rendered = &older;
+  arrangement::WaveSource arriving = whole;
+  arriving.partial = &part;
+  const float g = env.gain * mid;
+  // Before any part: quiet all over.
+  CHECK(extents(whole, 4.0f, 396.0f) == doctest::Approx(0.1f * g).epsilon(0.2));
+  CHECK(extents(whole, 404.0f, 796.0f) == doctest::Approx(0.1f * g).epsilon(0.2));
+  // With the second half arrived: the left half still the older render, the right half the new one.
+  CHECK(extents(arriving, 4.0f, 396.0f) == doctest::Approx(0.1f * g).epsilon(0.2));
+  CHECK(extents(arriving, 404.0f, 796.0f) == doctest::Approx(0.8f * g).epsilon(0.1));
+  // No older render: the left half is the mapped source (drawn, whatever its level), the right half the new render.
+  arrangement::WaveSource fresh;
+  fresh.partial = &part;
+  const media::WaveformOverview* srcOv = r.ctx->waveforms().overview(clip->sample);
+  REQUIRE(srcOv != nullptr);
+  {
+    ui::DrawList dl;
+    dl.reset(800, 200);
+    (void)arrangement::paintClipWaveform(dl, r.ctx->waveforms(), *srcOv, *clip, L, env, tm, k, 0.0, 0.0f, static_cast<float>(W), 0.0f,
+                                         2.0f * mid, ui::rgba(255, 255, 255), 1.0f, fresh);
+    size_t left = 0;
+    float reach = 0.0f;
+    for (const ui::Vertex& v : dl.vertices()) {
+      if (v.pos.x < 396.0f) ++left;
+      if (v.pos.x >= 404.0f) reach = std::max(reach, std::abs(v.pos.y - mid));
+    }
+    CHECK(left > 0);
+    CHECK(reach == doctest::Approx(0.8f * g).epsilon(0.1));
   }
 }
 

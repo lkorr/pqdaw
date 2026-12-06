@@ -274,6 +274,11 @@ void forEachAudioPiece(const doc::AudioClip& c, const AudioLayout& L, const Temp
 // rendered audio (Waveforms::rendered; frame j = song sample ticksToSamples(start) + j: forEachRenderedPiece).
 struct WaveSource {
   const RenderedWave* rendered = nullptr;
+  // BR.V: the parts of the clip's running render that arrived: its frame ranges `done` are drawn from it, the rest
+  // from `rendered` (the older render) or the mapped source — the clip fills in instead of changing at the end. Such a
+  // clip is drawn directly, its visible columns only (no tile per part: tiles are not freed one by one); its tile is
+  // built once, from the whole render.
+  const PartialWave* partial = nullptr;
   const doc::Snapshot* doc = nullptr;  // the snapshot it was looked up in (a deep zoom's re-render of dropped frames)
   doc::ClipRef ref;
 };
@@ -320,8 +325,12 @@ ClipWaveStats paintClipWaveform(ui::DrawList& dl, Waveforms& waveforms, const me
                                 const AudioLayout& L, const AudioEnvelope& env, const TempoMap& tm, double k, double cx0, float vx0,
                                 float vx1, float by0, float by1, ui::Rgba col, float lineWidth, const WaveSource& src = {});
 // SX.4: the source a clip in a lane (`row`'s track) is drawn from now: its rendered waveform (or an older render while a
-// new one renders, `rendering` set) for a time-stretch clip whose renderer is installed, else its sample.
-WaveSource clipWaveSource(Waveforms& waveforms, const doc::Snapshot& shown, doc::TrackId track, const AudioLayout& L, bool* rendering);
+// new one renders, `rendering` set) for a time-stretch clip whose renderer is installed, else its sample. BR.V: `focus`
+// is what the asking view shows (a render this call queues starts there).
+WaveSource clipWaveSource(Waveforms& waveforms, const doc::Snapshot& shown, doc::TrackId track, const AudioLayout& L, bool* rendering,
+                          const RenderFocus* focus = nullptr);
+// BR.V: what the arrangement shows of the song, and its playhead (playing) or the line where the transport stands.
+RenderFocus renderFocus(const ArrangementView& view, double origin, double k, int32_t widthPx);
 
 // Fade lengths in device px as the clip player plays them (clamped: the fade-in first, then the fade-out).
 struct AudioFadesPx {

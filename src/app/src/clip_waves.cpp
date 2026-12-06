@@ -20,6 +20,14 @@ views::ClipWaveFn sourceOver(std::shared_ptr<media::SamplePool> owned, media::Sa
     s.envelope = false;
     s.cancel = q.cancel;
     s.threads = clipWaveThreads();  // BR.R
+    // BR.V: what the asking view shows first, each finished part handed over.
+    s.focusFrom = q.focusFrom;
+    s.focusTo = q.focusTo;
+    s.focusPoint = q.focusPoint;
+    if (q.progress)
+      s.progress = [&q](const ClipRenderSettings::Part& part) {
+        q.progress(views::ClipWaveRequest::Part{part.totalFrames, part.channels, part.frame0, part.frames, part.planar});
+      };
     return renderClipAlone(p, q.clip, q.samplePath, *pool, s);
   };
 }

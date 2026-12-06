@@ -76,6 +76,18 @@ std::shared_ptr<WaveformOverview> WaveformOverview::create(uint32_t channels, ui
   return o;
 }
 
+std::shared_ptr<WaveformOverview> WaveformOverview::clone(const WaveformOverview& o) {
+  std::shared_ptr<WaveformOverview> c(new WaveformOverview());
+  c->channels_ = o.channels_;
+  c->sampleRate_ = o.sampleRate_;
+  c->frames_ = o.frames_;
+  c->contentHash_ = o.contentHash_;
+  c->levels_ = o.levels_;
+  c->data_ = o.data_;
+  c->built_.store(o.builtFrames(), std::memory_order_release);
+  return c;
+}
+
 uint64_t WaveformOverview::validBuckets(std::size_t i) const noexcept {
   const uint64_t b = builtFrames();
   if (b >= frames_) return levels_[i].buckets;
@@ -217,6 +229,45 @@ void OverviewBuilder::finish() {
   updateMips(true);
   o_.publish(o_.frames());
   if (onPublish_) onPublish_();
+}
+
+void mergeOverviewRange(WaveformOverview& o, const float* const* planar, uint64_t frame0, uint64_t n) {
+  if (frame0 >= o.frames()) return;
+  n = std::min<uint64_t>(n, o.frames() - frame0);
+  if (n == 0) return;
+  constexpr uint64_t B = kOverviewBucketFrames;
+  const uint64_t b0 = frame0 / B, b1 = (frame0 + n - 1) / B;  // level-0 buckets [b0, b1]
+  for (uint32_t c = 0; c < o.channels(); ++c) {
+    const float* src = planar[c];
+    int16_t* mm = o.minMaxMut(0, c);
+    for (uint64_t b = b0; b <= b1; ++b) {
+      const uint64_t a = std::max(b * B, frame0), e = std::min((b + 1) * B, frame0 + n);
+      float lo = src[a - frame0], hi = lo;
+      minMaxOf(src + (a - frame0), static_cast<std::size_t>(e - a), lo, hi);
+      mm[2 * b] = std::min(mm[2 * b], quantiseMin(lo));
+      mm[2 * b + 1] = std::max(mm[2 * b + 1], quantiseMax(hi));
+    }
+  }
+  uint64_t k0 = b0, k1 = b1;
+  for (std::size_t L = 1; L < o.levelCount(); ++L) {
+    const uint64_t below = o.level(L - 1).buckets;
+    k0 /= kOverviewMipFactor;
+    k1 /= kOverviewMipFactor;
+    for (uint32_t c = 0; c < o.channels(); ++c) {
+      const int16_t* src = o.minMax(L - 1, c);
+      int16_t* dst = o.minMaxMut(L, c);
+      for (uint64_t k = k0; k <= k1; ++k) {
+        const uint64_t a = k * kOverviewMipFactor, e = std::min(a + kOverviewMipFactor, below);
+        int16_t lo = src[2 * a], hi = src[2 * a + 1];
+        for (uint64_t j = a + 1; j < e; ++j) {
+          lo = std::min(lo, src[2 * j]);
+          hi = std::max(hi, src[2 * j + 1]);
+        }
+        dst[2 * k] = lo;
+        dst[2 * k + 1] = hi;
+      }
+    }
+  }
 }
 
 Result<std::shared_ptr<WaveformOverview>> buildOverview(Decoder& decoder, uint64_t contentHash,

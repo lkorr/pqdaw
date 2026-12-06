@@ -116,16 +116,59 @@ void forEachWavePiece(const doc::AudioClip& c, const AudioLayout& L, const Tempo
   else forEachAudioPiece(c, L, tm, k, xFrom, xTo, f);
 }
 
+// BR.V: the same while the clip's render arrives: f(piece, true) over the columns of the frame ranges that came (from
+// src.partial), f(piece, false) over the rest (from what was drawn before). A column belongs to the piece its centre
+// is in (pieceDraw), so the two never overlap or leave a gap.
+template <class F>
+void forEachSourcePiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double k, const WaveSource& src, double xFrom,
+                        double xTo, F&& f) {
+  auto before = [&](const AudioPiece& p) { f(p, false); };
+  if (src.partial == nullptr) {
+    forEachWavePiece(c, L, tm, k, src, xFrom, xTo, before);
+    return;
+  }
+  auto arrived = [&](const AudioPiece& p) { f(p, true); };
+  const double rate = src.partial->wave.rate;
+  const SampleTime s0 = tm.ticksToSamples(c.start, rate);
+  auto xOf = [&](int64_t frame) { return (tm.samplesToTicks(s0 + frame, rate) - static_cast<double>(c.start)) * k; };
+  xFrom = std::max(0.0, xFrom);
+  xTo = std::min(static_cast<double>(c.length) * k, xTo);
+  double at = xFrom;
+  for (const auto& [fa, fb] : src.partial->done) {
+    if (!(at < xTo)) break;
+    const double xa = std::max(at, xOf(fa)), xb = std::min(xTo, xOf(fb));
+    if (!(xb > xa)) continue;
+    if (xa > at) forEachWavePiece(c, L, tm, k, src, at, xa, before);
+    forEachRenderedPiece(c, L, tm, rate, k, xa, xb, arrived);
+    at = xb;
+  }
+  if (at < xTo) forEachWavePiece(c, L, tm, k, src, at, xTo, before);
+}
+
 }  // namespace
 
-WaveSource clipWaveSource(Waveforms& waveforms, const doc::Snapshot& shown, doc::TrackId track, const AudioLayout& L, bool* rendering) {
+RenderFocus renderFocus(const ArrangementView& view, double origin, double k, int32_t widthPx) {
+  RenderFocus f;
+  if (!(k > 0.0)) return f;
+  f.from = static_cast<Ticks>(std::floor(origin));
+  f.to = static_cast<Ticks>(std::ceil(origin + static_cast<double>(std::max(widthPx, 0)) / k));
+  if (const std::optional<Ticks>& p = view.playhead() ? view.playhead() : view.stoppedLine()) {
+    f.point = *p;
+    f.hasPoint = true;
+  }
+  return f;
+}
+
+WaveSource clipWaveSource(Waveforms& waveforms, const doc::Snapshot& shown, doc::TrackId track, const AudioLayout& L, bool* rendering,
+                          const RenderFocus* focus) {
   WaveSource src;
   if (rendering != nullptr) *rendering = false;
   if (L.renderKey == 0 || !L.clip || !waveforms.hasClipRenderer()) return src;
   const doc::ClipRef ref{track, L.clip->id};
-  const RenderedLookup r = waveforms.rendered(shown, ref, *L.clip, L.renderKey);
+  const RenderedLookup r = waveforms.rendered(shown, ref, *L.clip, L.renderKey, focus);
   if (rendering != nullptr) *rendering = r.rendering;
   src.rendered = r.wave != nullptr && r.wave->overview ? r.wave : nullptr;
+  src.partial = r.partial != nullptr && r.partial->wave.overview ? r.partial : nullptr;
   src.doc = &shown;
   src.ref = ref;
   return src;
@@ -262,10 +305,14 @@ ClipWaveStats paintClipWaveform(ui::DrawList& dl, Waveforms& waveforms, const me
   const double ca = std::floor(std::max(static_cast<double>(vx0), cx0)) - 1.0;
   const double cb = std::ceil(std::min(static_cast<double>(vx1), cx0 + static_cast<double>(c.length) * k)) + 1.0;
   const ColumnEnvelope ce = columnEnvelope(env, cx0, k, ca, cb);
-  forEachWavePiece(c, L, tm, k, src, lo, hi, [&](const AudioPiece& p) {
+  // BR.V: the ranges of its running render that arrived, from that render's overview (no frames yet: its finest level).
+  WaveformLevel plv[kMaxOverviewLevels];
+  WaveformData pdata;
+  if (src.partial != nullptr) pdata = waveformData(*src.partial->wave.overview, nullptr, plv);
+  forEachSourcePiece(c, L, tm, k, src, lo, hi, [&](const AudioPiece& p, bool arrived) {
     WaveformDraw d;
     if (!pieceDraw(p, cx0, by0, by1, env.gain, col, vx0, vx1, lineWidth, ce, d)) return;
-    const WaveformStats st = drawWaveform(dl, data, d);
+    const WaveformStats st = drawWaveform(dl, arrived ? pdata : data, d);
     out.columns += st.columns;
     out.approx = out.approx || st.approx;
     out.samples = out.samples || st.level == -1;
@@ -581,7 +628,8 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   // SX.4: a time-stretch clip from its rendered audio (a drag preview: its source, mapped); while it renders, the mapped
   // source (or its previous render) with the rendering mark.
   bool rendering = false;
-  const WaveSource src = ownContent ? clipWaveSource(ctx.waveforms(), lp.m.shown, row.id, base, &rendering) : WaveSource{};
+  const RenderFocus focus = renderFocus(lp.view, lp.origin, lp.k, lp.r.w);  // BR.V: the render starts with what is in view
+  const WaveSource src = ownContent ? clipWaveSource(ctx.waveforms(), lp.m.shown, row.id, base, &rendering, &focus) : WaveSource{};
   const media::WaveformOverview* ov = src.rendered ? src.rendered->overview.get() : srcOv;
   const bool detailed = cc.cx1 - cc.cx0 >= static_cast<float>(lp.ctx.scale.px(4.0f)) && bodyH >= 3;
   if (ov && detailed) {
@@ -592,7 +640,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
     const bool sampleLevel = waveformLevelFor(data, fpp) < 0;
     const int32_t width = localWidth(c.length, lp.k);
     bool direct = true;
-    if (tiles && ownContent && !sampleLevel && wantsAudioTile(*tiles, width, bodyH)) {
+    if (tiles && ownContent && !sampleLevel && src.partial == nullptr && wantsAudioTile(*tiles, width, bodyH)) {
       AudioTile& t = base.tile;
       const bool ready = t.state == PreviewTile::State::Ready && tiles->valid(t.tile);
       if (t.matches(lp.k, bodyH, ov->builtFrames(), env, ov) && ready) {
@@ -695,7 +743,9 @@ bool buildAudioTiles(LaneCanvas& canvas, ArrangementView& view, TileAtlas& tiles
       AudioLayout& L = m.audioLayout(*it, clip);
       const int32_t width = localWidth(clip->length, k);
       if (!wantsAudioTile(tiles, width, bodyH)) continue;
-      const WaveSource src = clipWaveSource(ctx.waveforms(), m.shown, it->id, L, nullptr);  // SX.4
+      const RenderFocus focus = renderFocus(view, origin, k, r.w);
+      const WaveSource src = clipWaveSource(ctx.waveforms(), m.shown, it->id, L, nullptr, &focus);  // SX.4
+      if (src.partial != nullptr) continue;  // BR.V: drawn directly while its render arrives; one tile once it is whole
       const media::WaveformOverview* ov = src.rendered ? src.rendered->overview.get() : srcOv;
       WaveformLevel lv[kMaxOverviewLevels];
       if (waveformLevelFor(waveformData(*ov, nullptr, lv), framesPerPx(L, *clip, *L.tempo, k, src)) < 0) continue;

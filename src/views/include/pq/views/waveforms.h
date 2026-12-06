@@ -39,6 +39,15 @@
 //                   render splits a long clip over a few more threads (ClipRenderSettings::threads); results (the frames and their overview, built on the thread) come back through the UI
 //                   poster and notify view_change::kWaveforms. Without a poster (tests, scenes) a render runs at once on
 //                   the calling thread.
+//   progressive     BR.V: the render hands over the parts it has finished (ClipWaveRequest::progress; the app renders
+//                   what the asking view shows first, RenderFocus). Each part is merged into a copy of the key's
+//                   overview so far on the render thread and comes back like a result: RenderedLookup::partial, with
+//                   the frame ranges it holds. The views draw those ranges from it and the rest from what they drew
+//                   before (`wave`: the older render, or the mapped source), so the clip fills in, in view first. A
+//                   part belongs to one run of one key: after a newer key cancelled the run its parts are dropped (on
+//                   the thread once the cancel flag is seen, and again on the UI thread by the run's number), and a
+//                   part is only ever looked up by the key it was rendered for. No frames until the render is whole
+//                   (a deep zoom on a part draws its finest overview level stretched meanwhile).
 //   memory          a rendered waveform is an ordinary overview (the same renderer, mips) plus its frames (deep zoom,
 //                   WF.1). Past kRenderCacheBytes the least recently drawn renders' FRAMES go first (their overviews
 //                   stay; a deep zoom on one renders it again), then whole renders.
@@ -77,6 +86,26 @@ struct ClipWaveRequest {
   std::string samplePath;  // the sample's absolute path (resolved on the UI thread)
   ClipWaveConfig config;
   const std::atomic<bool>* cancel = nullptr;  // set: stop (the result is discarded)
+  // BR.V: what to render first: the frames of the result [focusFrom, focusTo) (empty: none), nearest focusPoint
+  // (< 0: the middle of the focus).
+  int64_t focusFrom = 0, focusTo = 0, focusPoint = -1;
+  // BR.V: called (when set) with every finished part of the result, on whichever thread rendered it, one call at a
+  // time, not after `cancel` was seen: frames [frame0, frame0 + frames) of the totalFrames × channels result
+  // (planar[c], c < min(channels, 2)), valid during the call.
+  struct Part {
+    int64_t totalFrames = 0;
+    uint32_t channels = 0;
+    int64_t frame0 = 0, frames = 0;
+    const float* const* planar = nullptr;
+  };
+  std::function<void(const Part&)> progress;
+};
+// BR.V: what the view that asks for a render shows of the song (ticks; the clip's part of it is rendered first) and,
+// when `hasPoint`, where its playhead or edit point is.
+struct RenderFocus {
+  Ticks from = 0, to = 0;
+  Ticks point = 0;
+  bool hasPoint = false;
 };
 // The render (the app installs app::clipWaveSource): the clip's body frames at config.sampleRate without its envelope,
 // one vector per channel. Called on the render thread only (or the UI thread without a poster).
@@ -89,10 +118,18 @@ struct RenderedWave {
   double rate = 48000.0;
   uint64_t key = 0;
 };
+// BR.V: a render that is still arriving: the overview holds the frame ranges `done` (sorted, disjoint, merged); the rest
+// of it is silence. `serial` is new with every part that arrives (what a cache of its picture is keyed by).
+struct PartialWave {
+  RenderedWave wave;  // no frames
+  std::vector<std::pair<int64_t, int64_t>> done;
+  uint64_t serial = 0;
+};
 struct RenderedLookup {
   const RenderedWave* wave = nullptr;  // null: draw the mapped source peaks
   bool stale = false;                  // `wave` is an older render of the clip (same bounds)
   bool rendering = false;              // this key's render is queued or running
+  const PartialWave* partial = nullptr;  // BR.V: the parts of this key's render that arrived (drawn over `wave` / the source)
 };
 
 // SX.4: the content key of clip `c` on track `track` (every field that changes what it renders, the tempo over it, its
@@ -145,7 +182,9 @@ public:
   void setClipRenderer(ClipWaveFn fn, std::function<ClipWaveConfig()> config = {});
   bool hasClipRenderer() const noexcept { return static_cast<bool>(renderFn_); }
   // The waveform to draw clip `ref` (`c`, content key `key` = clipRenderKey, non-zero) of snapshot `doc` from.
-  RenderedLookup rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key);
+  // BR.V: `focus` (optional): what the asking view shows; a render queued by this call starts there.
+  RenderedLookup rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key,
+                          const RenderFocus* focus = nullptr);
   // Deep zoom: the frames of `w`, or null when they were dropped for the budget (a render with frames is queued).
   // `doc`, `ref`, `c`: the clip as rendered() was asked (what a re-render renders). Without a poster `w` may be replaced.
   const media::SampleWindow* renderedFrames(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c,
@@ -154,6 +193,8 @@ public:
   // thread is idle (with a poster the caller then runs the posted callbacks; without one there is no thread).
   uint64_t rendersStarted() const noexcept;
   uint64_t rendersDone() const noexcept { return rendersDone_; }
+  // BR.V: parts of running renders taken over (tests).
+  uint64_t renderParts() const noexcept { return renderParts_; }
   uint64_t renderBytes() const noexcept { return renderBytes_; }
   bool waitRendersIdle(std::chrono::milliseconds timeout = std::chrono::milliseconds(30000));
   // The UI-thread cost of the last swap (finished renders stored: cache insertion and eviction), in seconds.
@@ -216,6 +257,7 @@ private:
   std::function<ClipWaveConfig()> renderConfig_;
   std::shared_ptr<Renders> renders_;  // the thread's shared state (null: no thread yet)
   uint64_t rendersDone_ = 0;
+  uint64_t renderParts_ = 0;
   uint64_t renderBytes_ = 0;
   uint64_t renderClock_ = 0;
   uint64_t renderBudget_ = kRenderCacheBytes;
