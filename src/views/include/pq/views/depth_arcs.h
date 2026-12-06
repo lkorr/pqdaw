@@ -20,6 +20,7 @@
 // can be dragged at any time (the knob body still turns the base); the focused cable, else the last one touched
 // (ViewContext::lastDepthWire), is drawn outermost, on top.
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -47,11 +48,31 @@ struct DepthArc {
   friend bool operator==(const DepthArc&, const DepthArc&) = default;
 };
 
+// MD.4 (perf): the Depth cables of a snapshot's wire list by the device they drive — built lazily the first time a
+// snapshot's list is asked about (one sort of the Depth wires, keyed on the list's identity: Project::wires is shared
+// between snapshots until a wire changes), so a control's arcs cost a binary search, not a scan of every wire (a panel
+// asks for every control at each repaint key, paint, hover and hit). ViewContext::depthWires holds the one the views
+// share. UI thread.
+class DepthWireIndex {
+public:
+  struct Entry {
+    uint32_t device;  // the driven device's id
+    uint32_t wire;    // its index in wiresOf(p)
+  };
+  // The Depth cables into `device` in snapshot `p` (wire order); empty: none.
+  std::span<const Entry> into(const doc::Project& p, doc::DeviceId device);
+
+private:
+  std::shared_ptr<const doc::WireList> of_;
+  bool built_ = false;
+  std::vector<Entry> byDevice_;  // sorted by (device, wire)
+};
+
 // The arcs of control (`device`, `param`) whose knob sits at `pos`: every Depth cable into it (MD.3: whether or not
 // any is in `focus`, sorted), in wire id order, then `last` (the cable last touched), then the focused ones (outermost).
-// Cleared first.
-void depthArcs(const doc::Project& p, std::span<const doc::WireId> focus, doc::DeviceId device, std::string_view param,
-               double pos, std::vector<DepthArc>& out, doc::WireId last = {});
+// Cleared first. MD.4: through `index` (a few compares when the device has no Depth cable).
+void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc::WireId> focus, doc::DeviceId device,
+               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last = {});
 // What a control's depth gestures go through (PanelTarget and MetaTarget derive from it). A drag on an arc:
 // beginDepth, any number of setDepth (the cable's depth in [−1, 1], a param write each), endDepth (one undo step) or
 // cancelDepth (nothing changes). togglePolarity: Alt+click on an arc (one step). depthHelp: the arc's hover help
@@ -85,6 +106,9 @@ private:
 };
 
 // MD.2: where a control's depth arcs go, in the control's own local units.
+// MD.4: between stacked arcs (DepthTrack::step at scale 1), and how far the depth handle reaches past its arc.
+inline constexpr float kDepthStep = 2.75f, kDepthHandle = 2.5f;
+
 struct DepthTrack {
   enum class Kind : uint8_t { Rotary, Linear };
   Kind kind = Kind::Rotary;
@@ -108,15 +132,33 @@ struct DepthTrack {
   // Linear: shows only the part of the travel inside `r` (axis-aligned lines).
   DepthTrack& clipTo(const ui::Rect& r) noexcept;
   ui::Vec2 at(float t, size_t i) const noexcept;  // linear: position t on band i
+  // MD.4: moved by `d` (element-local → panel-local); pushed `by` units outward (the next control sharing its place).
+  DepthTrack& translate(ui::Vec2 d) noexcept;
+  DepthTrack& outward(float by) noexcept;
+  // MD.4: what `count` arcs drawn on it cover (their strokes and handles; what a repaint of them damages).
+  ui::Rect bounds(size_t count) const noexcept;
 };
+
+// MD.4: the GENERIC place of a control's ranges, from the control's rect alone — what a group panel draws for a control
+// whose element does not draw its own (Element::depthTrackFor's default): a ring round a squarish control (sides within
+// 1.6 : 1: a toggle's switch, a handle, a glyph; a knob's 270° sweep and its 200 px drag), a band under a wide one (a
+// number box, a menu, tabs, a ruler) and right of a tall one (bottom → top), its length the whole travel (never less than
+// 150 px of drag).
+DepthTrack genericDepthTrack(const ui::Rect& r) noexcept;
+// MD.4: a STEPPED control's arcs (steps ≥ 2 discrete positions: a menu, tabs, a toggle, a stepped number): their ends
+// and handles moved onto the steps the modulation can reach (the range it actually switches over).
+void snapDepthArcs(std::span<DepthArc> arcs, int32_t steps) noexcept;
 
 // Paints `arcs` (depthArcs' order: the focused ones last, outermost) on `t`: each its travel faint, its range from
 // lo to hi — thin and quiet, the focused ones bright with a handle at knob + depth (ringed in `body`). `hot` (MD.3: the
 // pointer over the control or its rings, or a depth drag on it): every arc bright, the outermost with its handle.
 void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot = false);
 // The arc of `count` drawn on `t` under local point `l` (the nearest across the track; the focused, outermost one
-// unless another is clearly nearer); nullopt: none.
-std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count) noexcept;
+// unless another is clearly nearer); nullopt: none. MD.4: the band reaches 2 units (× scale) inside the first arc and
+// past the outermost one — never a whole empty ring slot further (it took presses meant for a label or a neighbour) —
+// and outward at least kDepthGrabPx device px when `pxPerUnit` (device px per local unit) is given (a small zoom).
+inline constexpr float kDepthGrabPx = 4.0f;
+std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count, float pxPerUnit = 0.0f) noexcept;
 // "Modulation: LFO: depth +25 % bipolar; …. Drag the ring to set the depth (Shift: fine), Alt+click it: unipolar /
 // bipolar; the knob sets the base. " — the hover help a control with arcs puts before its own (the focused one first).
 std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g);

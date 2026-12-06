@@ -1,5 +1,7 @@
 #include "pq/views/view_context.h"
 
+#include "pq/views/depth_arcs.h"
+
 #include "pq/document/plugin_devices.h"
 #include "pq/views/note_preview.h"
 
@@ -118,6 +120,11 @@ struct ViewContext::CollectJob {
     if (thread.joinable()) thread.join();
   }
 };
+
+DepthWireIndex& ViewContext::depthWires() const {  // MD.4
+  if (!depthWires_) depthWires_ = std::make_unique<DepthWireIndex>();
+  return *depthWires_;
+}
 
 ViewContext::~ViewContext() {
   library_.reset();        // T5.10: unsubscribes from this context first

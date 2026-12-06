@@ -103,7 +103,7 @@ public:
   void endWheel() override;  // GU.13: every element's wheel run ends (one undo step each)
   ui::Cursor cursor(int32_t part) const noexcept override;
   void describe(int32_t part, std::string& title, std::string& body) const override;
-  bool altPress(ui::Vec2 local) const override;  // MD.1: an element's (a knob's depth arc)
+  bool altPress(ui::Vec2 local, float pxPerUnit = 0.0f) const override;  // MD.1: an element's (a knob's depth arc)
   bool setHoveredPart(int32_t part) noexcept override;
   // DT.3: a panel holding an element that stretches (Element::stretchMinWidth) stretches horizontally: from the width
   // where the narrowest-allowed of them is at its minimum up to kMaxStretchWidth. stretchTo: stretchedPanel below, one
@@ -136,6 +136,16 @@ public:
   // control a release would wire), and that control's element (-1: none under the pointer).
   bool cableDragging() const noexcept { return cable_ >= 0; }
   int32_t cableTarget() const noexcept { return cableTarget_; }
+  // ---- MD.4: the RANGE RINGS of every control (pq/views/depth_arcs.h; docs/plans/MD.md "MD.4") ----
+  // Every control a shown element names (visitControls) that a Depth cable drives and whose element does not draw its
+  // ranges itself gets them here, where Element::depthTrackFor says (a ring round a squarish control, a band beside a
+  // long one, a kind's own line): painted over the element's live layer (a stepped control's on its steps: snapDepthArcs;
+  // a control sharing another's place outside it), hit before the elements (a press: the depth drag by the track's law,
+  // one undo step; Alt+click: the polarity), lit while the pointer is over the control or its ring (its help leads the
+  // element's), damaged with the element. One mechanism for every element kind: a new kind gets its rings with no code.
+  // ringAt: the ring of the last paint under `local` (−1: none).
+  // (the rings as they are now: worked out again on each call; pxPerUnit: depthArcAt's)
+  int32_t ringAt(ui::Vec2 local, float pxPerUnit = 0.0f) const noexcept;
 
   // ---- the panel ----
   // Re-reads the source: the elements rebuilt when the panel changed (true). Paint and the events call it.
@@ -193,6 +203,25 @@ private:
   int32_t cable_ = -1, cableTarget_ = -1;
   ui::Vec2 cableTo_{0.0f, 0.0f};
   int32_t cableTargetAt(ui::Vec2 local) const;
+  // MD.4: the rings (panel units) of the last paint, the depth drag on one, the control lit under the pointer.
+  struct Ring {
+    int32_t element = -1;
+    doc::Binding b;
+    ui::Rect control;  // the control's rect (panel units)
+    DepthTrack track;
+    uint32_t arcs = 0;
+  };
+  void addRings(size_t element, std::vector<Ring>& out) const;  // element i's rings now, appended
+  int32_t ringControlAt(ui::Vec2 local, float pxPerUnit) const noexcept;  // the ring whose control or ring `local` is over
+  bool setRingHot(int32_t ring);                               // true: what is lit changed
+  void refreshRings() const;  // rings_ = every shown element's rings now
+  mutable std::vector<Ring> rings_;  // as of the last hit test
+  std::vector<Ring> drawn_;          // as the last paint drew them
+  std::vector<Ring> ringScratch_;
+  std::vector<uint8_t> ringReach_;  // per element: the ring count its last damage rect allowed for
+  std::vector<DepthArc> ringArcs_;
+  DepthArcDrag ringDrag_;
+  doc::Binding ringHot_;  // the control whose rings are lit (unbound: none)
   int32_t popupAt(ui::Vec2 local) const;  // the element whose open popup holds `local` (−1: none)
   // SM.11: a fold's number field "toggle" (an element's id): a double-click on that element where it takes no press
   // itself (the Sampler's closed waveform) folds / unfolds the fold. The fold whose trigger element holds `local`

@@ -474,6 +474,17 @@ public:
     if (const doc::Binding* b = binding(kGlide)) fn(*b, glideRect());
   }
 
+  // MD.4: the time's (and the sync's) range bands under the groove, clear of the handle: the knob's travel along it, its
+  // length on screen the whole travel (the slider's own law); the switches' rings round them (the panel's generic ones).
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const Rect& r) const override {
+    const doc::Binding* time = binding(kTime);
+    const doc::Binding* sync = binding(kSync);
+    if (!((time != nullptr && *time == b) || (sync != nullptr && *sync == b))) return ValueElement::depthTrackFor(b, r);
+    const Rect g = groove();
+    const float gy = (g.y0 + g.y1) * 0.5f;
+    return DepthTrack::linear({g.x0, gy}, {g.x1, gy}, {0.0f, 1.0f}, 7.5f);
+  }
+
 private:
   // The layout (element-local): the groove 10 in from each side, its centre 26 down (less on a short element); the
   // markings above it, the readout and the buttons below (the buttons at the right end).

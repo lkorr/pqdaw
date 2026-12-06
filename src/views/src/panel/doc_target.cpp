@@ -340,7 +340,9 @@ public:
     arcs_.clear();
     const doc::Snapshot& s = ctx_.doc();
     if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || ghostPass()) return {};  // MD.3: no focus needed
-    views::depthArcs(*s, ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_, ctx_.lastDepthWire());
+    if (ctx_.depthWires().into(*s, b.device).empty()) return {};  // MD.4: the index first (no position read)
+    views::depthArcs(*s, ctx_.depthWires(), ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_,
+                     ctx_.lastDepthWire());
     return arcs_;
   }
   void beginDepth(doc::WireId) override { depth_.begin(); }

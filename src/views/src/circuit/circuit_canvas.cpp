@@ -3804,11 +3804,15 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       Face* fp0 = nullptr;
       // MD.1: an Alt+press a face claims (a knob's depth arc: Alt+click toggles its polarity) is the face's too.
       const int32_t under = (e.mods & ui::mod::kAlt) && e.button == ui::PointerButton::Left ? m.faceUnder(e.pos) : -1;
-      const bool altFace = under >= 0 && m.faces[static_cast<size_t>(under)].face->altPress(m.pointerOf(under, e, K::Down).local);
+      const FacePointer ap = under >= 0 ? m.pointerOf(under, e, K::Down) : FacePointer{};
+      const bool altFace = under >= 0 && m.faces[static_cast<size_t>(under)].face->altPress(ap.local, ap.pxPerUnit);
       if ((e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && (!(e.mods & ui::mod::kAlt) || altFace)) {
         // TX.cables: a press on a cable's plug is the cable's, not the control's under it.
         // TX.orbit-ports: a floating panel is over the cables too.
-        if (const int32_t i = m.faceUnder(e.pos); i >= 0 && (m.popupUnder(e.pos) >= 0 || m.cableEndAt(e.pos) == UINT32_MAX)) {
+        // MD.4: and a control's modulation ring (a thin band round the control the plug sits on: on a small control the
+        // plug covered all of it); the plug's middle, off the ring, still picks the cable up.
+        if (const int32_t i = m.faceUnder(e.pos);
+            i >= 0 && (m.popupUnder(e.pos) >= 0 || m.cableEndAt(e.pos) == UINT32_MAX || faceDepthAt(e.pos))) {
           Face& f = *m.faces[static_cast<size_t>(i)].face;
           const FacePointer fp = m.pointerOf(i, e, K::Down);
           if (before >= 0 && before != i) m.blurFace(before);
@@ -3922,7 +3926,7 @@ bool CircuitCanvas::faceDepthAt(ui::Vec2 pos) const {  // MD.3
   const int32_t i = m.faceUnder(pos);
   if (i < 0) return false;
   const auto& h = m.faces[static_cast<size_t>(i)];
-  return h.face->altPress(m.localOf(h, toWorld(pos)));
+  return h.face->altPress(m.localOf(h, toWorld(pos)), m.s() * h.scale);
 }
 
 CircuitCanvas::FaceParamHit CircuitCanvas::faceParamAt(ui::Vec2 pos) const {

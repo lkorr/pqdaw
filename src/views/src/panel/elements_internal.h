@@ -66,7 +66,9 @@ public:
   void cancelDrag(PanelTarget& t) override;
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override;
   void endWheel(PanelTarget& t) override;
-  bool altPress(ui::Vec2 l, const PanelTarget& t) const override { return depthAt(l, t).has_value(); }  // MD.2
+  bool altPress(ui::Vec2 l, const PanelTarget& t, float pxPerUnit = 0.0f) const override { return depthAt(l, t, pxPerUnit).has_value(); }  // MD.2
+  // MD.4: none for a slot whose arcs the kind draws itself (depthTrack), else the panel's generic ones.
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const ui::Rect& r) const override;
 
 protected:
   double pos(const PanelTarget& t, size_t slot = 0) const;
@@ -121,9 +123,11 @@ protected:
   struct DepthHit {
     size_t slot, arc;
   };
-  std::optional<DepthHit> depthAt(ui::Vec2 l, const PanelTarget& t) const;
+  std::optional<DepthHit> depthAt(ui::Vec2 l, const PanelTarget& t, float pxPerUnit = 0.0f) const;
   DepthArcDrag depth_;
   mutable std::array<uint32_t, kSlots> arcCount_{};  // the arcs drawn last per slot
+  mutable float arcPpu_ = 0.0f;                      // MD.4: the device px per unit they were drawn at
+  bool nearRings(ui::Vec2 l, size_t count, float pxPerUnit) const noexcept;
 
   bool spread_ = false;  // the drag sets the range
   int spreadEnd_ = 0;    // 0 both ends; −1 lo, +1 hi (Ctrl); 2: Ctrl, not chosen yet

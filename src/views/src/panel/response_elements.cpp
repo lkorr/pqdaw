@@ -638,6 +638,47 @@ public:
     return false;
   }
   bool dragging() const noexcept override { return drag_.on; }
+
+  // ---- MD.4: the nodes are CONTROLS (their band's Frequency and Gain): a cable dropped on a node drives its Frequency,
+  // a Depth cable's range shows on the node (the group panel's rings: Element::depthTrackFor) — the Frequency's as a
+  // band under the node along the plot's x (the knob's own travel: x = the Frequency knob's position), the Gain's as a
+  // ring round it. As of the last layout (paint / pointer).
+  static constexpr float kNodeHalf = 6.0f;
+  void visitControls(const ControlVisitor& fn) const override {
+    if (!area_[kMag].open) return;
+    for (const auto& ref : shown_.bands[shown_.active]) {
+      const BandRef& b = *ref;
+      const Vec2 c = nodePos(b);
+      if (c.y < area_[kMag].y0 || c.y > area_[kMag].y1) continue;
+      const Rect r{c.x - kNodeHalf, c.y - kNodeHalf, c.x + kNodeHalf, c.y + kNodeHalf};
+      if (b.freq.bound()) fn(b.freq, r);
+      if (b.hasGain()) fn(b.gain, r);
+    }
+  }
+  const doc::Binding* controlAt(Vec2 local) const override {
+    const bool inMag = area_[kMag].open && local.y >= area_[kMag].y0 && local.y <= area_[kMag].y1;
+    if (const int32_t n = inMag ? nodeAt(local, 1.0f) : -1; n >= 0) {
+      const BandRef& b = band(n);
+      if (b.freq.bound()) return &b.freq;
+      if (b.hasGain()) return &b.gain;
+    }
+    return Element::controlAt(local);
+  }
+  std::optional<ControlAnchor> anchorFor(const doc::Binding& want, bool shownOnly) const override {
+    if (area_[kMag].open)
+      for (const auto& ref : shown_.bands[shown_.active])
+        if ((ref->freq.bound() && ref->freq == want) || (ref->hasGain() && ref->gain == want))
+          return ControlAnchor{nodePos(*ref), kNodeHalf, 0.0f};
+    return Element::anchorFor(want, shownOnly);
+  }
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const Rect& r) const override {
+    for (const auto& ref : shown_.bands[shown_.active])
+      if (ref->freq.bound() && ref->freq == b) {
+        const float y = (r.y0 + r.y1) * 0.5f;
+        return DepthTrack::linear({0.0f, y}, {desc_.w, y}, {0.0f, 1.0f}, kNodeHalf + 2.5f).clipTo({0.0f, 0.0f, desc_.w, desc_.h});
+      }
+    return Element::depthTrackFor(b, r);
+  }
   void cancelDrag(PanelTarget& t) override {
     if (!drag_.on) return;
     drag_.on = false;

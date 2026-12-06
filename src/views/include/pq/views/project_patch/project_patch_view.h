@@ -218,6 +218,8 @@ class ProjectPatchView;
 class ProjectCanvas : public circuit::CircuitCanvas {
 public:
   explicit ProjectCanvas(ProjectPatchView& view);
+  using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
+  using circuit::CircuitCanvas::faceParamAt;
   bool onPointer(const ui::PointerEvent& e) override;
   bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;

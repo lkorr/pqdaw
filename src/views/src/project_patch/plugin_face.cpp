@@ -123,7 +123,7 @@ public:
     return kFrame;
   }
 
-  bool altPress(Vec2 l) const override { return ringAt(l).has_value(); }
+  bool altPress(Vec2 l, float /*pxPerUnit*/ = 0.0f) const override { return ringAt(l).has_value(); }
   bool onPointer(const FacePointer& e) override {
     using K = FacePointer::Kind;
     if (target_ != nullptr && depth_.pointer(e, *target_)) return true;  // PB.7: a ring's depth drag

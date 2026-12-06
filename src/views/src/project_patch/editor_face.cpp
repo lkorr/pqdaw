@@ -216,7 +216,7 @@ public:
     return kFrame;
   }
 
-  bool altPress(Vec2 l) const override { return bandAt(l).has_value(); }
+  bool altPress(Vec2 l, float /*pxPerUnit*/ = 0.0f) const override { return bandAt(l).has_value(); }
   bool onPointer(const FacePointer& e) override {
     if (stripPointer(e)) return true;  // PB.7: the strip's sliders and range bands
     PluginEditors* pe = editors();

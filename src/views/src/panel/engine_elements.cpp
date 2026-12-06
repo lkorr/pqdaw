@@ -262,7 +262,9 @@ public:
   }
   bool dragging() const noexcept override { return pressed_ && face_ && face_->dragging(); }
   // MD.2: an Alt+press on the face's depth arc is the face's (it flips the cable's polarity).
-  bool altPress(Vec2 local, const PanelTarget& /*t*/) const override { return face_ && face_->altPress(toFace(local, fit())); }
+  bool altPress(Vec2 local, const PanelTarget& /*t*/, float pxPerUnit = 0.0f) const override {
+    return face_ && face_->altPress(toFace(local, fit()), pxPerUnit * fit().k);
+  }
   void cancelDrag(PanelTarget& /*t*/) override {
     if (face_ && pressed_) face_->cancelDrag();
     pressed_ = false;
@@ -307,6 +309,14 @@ public:
                     f.oy + (r->y1 - sec_.r.y0) * f.k};
       fn(doc::controlBinding(b->device, std::string(type.params[k].name), b->meta), er);
     }
+  }
+  // MD.4: the face draws the ranges of the controls it has a depth track for (MetaFace::drawsDepth); the panel draws the
+  // others' round their paramRect.
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const Rect& r) const override {
+    if (face_)
+      for (size_t k = 0; k < face_->type().params.size(); ++k)
+        if (face_->type().params[k].name == b.name && face_->drawsDepth(k)) return std::nullopt;
+    return Element::depthTrackFor(b, r);
   }
   std::optional<ControlAnchor> anchorFor(const doc::Binding& want, bool /*shownOnly*/) const override {
     const doc::Binding* b = binding();

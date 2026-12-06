@@ -193,13 +193,13 @@ void MetaFace::describe(int32_t part, std::string& title, std::string& body) con
 
 // ---- MD.2: depth arcs ------------------------------------------------------------------------------------------------
 
-int32_t MetaFace::depthHit(ui::Vec2 local) const {
+int32_t MetaFace::depthHit(ui::Vec2 local, float pxPerUnit) const {
   if (target_ == nullptr || ghost_ != nullptr) return kNone;
   for (size_t i = 0; i < type_->params.size(); ++i) {
     const std::optional<DepthTrack> t = depthTrack(i);
     if (!t) continue;
     const size_t n = target_->depthArcs(i).size();
-    if (const std::optional<size_t> k = depthArcAt(*t, local, std::min<size_t>(n, kDepthStride)))
+    if (const std::optional<size_t> k = depthArcAt(*t, local, std::min<size_t>(n, kDepthStride), pxPerUnit))
       return kDepthPart + static_cast<int32_t>(i) * kDepthStride + static_cast<int32_t>(*k);
   }
   return kNone;
@@ -221,7 +221,7 @@ bool MetaFace::depthPointer(const FacePointer& e) {
   // change; hovered_ says when the pointer has left).
   if (e.kind == FacePointer::Kind::Move || e.kind == FacePointer::Kind::Down) depthHot_ = depthHotAt(e.local);
   if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
-  const int32_t part = depthHit(e.local);
+  const int32_t part = depthHit(e.local, e.pxPerUnit);
   if (part == kNone) return false;
   if (!target_->editable()) return true;  // (an arc's press is never the control under it)
   const size_t param = static_cast<size_t>((part - kDepthPart) / kDepthStride), k = static_cast<size_t>((part - kDepthPart) % kDepthStride);

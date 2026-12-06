@@ -194,7 +194,7 @@ public:
   int32_t hitTest(Vec2 l, float pxPerUnit) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
     layout();
-    if (const int32_t d = depthHit(l); d != kNone) return d;  // MD.2: a depth arc first
+    if (const int32_t d = depthHit(l, pxPerUnit); d != kNone) return d;  // MD.2: a depth arc first
     // The NEAREST target wins: each has a reach (its radius plus a margin), grown at small zooms so a few device px
     // always hit something; between targets, the one whose edge is closest. Breakpoints and bend rings beat the lines
     // they sit on by a small bias.
