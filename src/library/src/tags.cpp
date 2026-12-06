@@ -8,49 +8,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include "key_util.h"
 #include "win_util.h"
 
 namespace pq::library {
 
+using detail::foldedName;
+using detail::pathKey;
+
 namespace {
-
-std::string foldedName(std::string_view path) {
-  const std::size_t sep = path.find_last_of("\\/");
-  std::string n(sep == std::string_view::npos ? path : path.substr(sep + 1));
-  for (char& c : n) c = foldChar(c);
-  return n;
-}
-
-std::string pathKey(std::string_view path, uint64_t size) {
-  return foldedPathKey(path) + '|' + std::to_string(size);
-}
-
-std::string hex(const uint8_t* p, std::size_t n) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string s;
-  s.reserve(n * 2);
-  for (std::size_t i = 0; i < n; ++i) {
-    s.push_back(kHex[p[i] >> 4]);
-    s.push_back(kHex[p[i] & 15]);
-  }
-  return s;
-}
-
-bool unhex(std::string_view s, uint8_t* out, std::size_t n) {
-  if (s.size() != n * 2) return false;
-  auto v = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-  };
-  for (std::size_t i = 0; i < n; ++i) {
-    const int hi = v(s[2 * i]), lo = v(s[2 * i + 1]);
-    if (hi < 0 || lo < 0) return false;
-    out[i] = static_cast<uint8_t>(hi * 16 + lo);
-  }
-  return true;
-}
 
 bool equalsFolded(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) return false;
@@ -79,7 +45,7 @@ TagKey tagKeyOf(const Index& index, uint32_t entry) {
   return k;
 }
 
-std::size_t TagStore::IdKeyHash::operator()(const IdKey& k) const noexcept {
+std::size_t FileIdKeyHash::operator()(const FileIdKey& k) const noexcept {
   uint64_t a, b;
   std::memcpy(&a, k.id.data(), 8);
   std::memcpy(&b, k.id.data() + 8, 8);
@@ -249,31 +215,13 @@ bool TagStore::reconcile(const Index& index) {
 Status TagStore::load() {
   items_.clear();
   for (uint32_t c = 0; c < kCollectionCount; ++c) names_[c] = std::string(kDefaultNames[c]);
-  saveBlocked_ = false;
-  std::ifstream in(file_, std::ios::binary);
-  if (!in) {
+  auto file = detail::loadJsonFile(file_, "tags", "tag edits", saveBlocked_);
+  if (!file || !*file) {
     rebuildMaps();
-    std::error_code ec;
-    if (!std::filesystem::exists(file_, ec) && !ec) return Ok{};  // no file yet
-    saveBlocked_ = true;
-    return Error{ErrorCode::Io, "cannot read the tags file " + detail::toUtf8(file_.native()) +
-                                    " (tag edits are not saved this session)", {}};
+    if (!file) return std::move(file).error();
+    return Ok{};  // no file yet
   }
-  std::stringstream ss;
-  ss << in.rdbuf();
-  in.close();
-  const nlohmann::json j = nlohmann::json::parse(ss.str(), nullptr, false);
-  if (j.is_discarded() || !j.is_object()) {
-    rebuildMaps();
-    std::filesystem::path aside = file_;
-    aside += ".corrupt-" + std::to_string(static_cast<long long>(std::time(nullptr)));
-    std::error_code ec;
-    std::filesystem::rename(file_, aside, ec);
-    if (ec) saveBlocked_ = true;
-    return Error{ErrorCode::Parse, "tags file " + detail::toUtf8(file_.native()) + " is not valid JSON" +
-                                       (ec ? std::string(" (tag edits are not saved this session)")
-                                           : " (moved aside to " + detail::toUtf8(aside.filename().native()) + ")"), {}};
-  }
+  const nlohmann::json& j = **file;
   if (auto c = j.find("collections"); c != j.end() && c->is_array())
     for (uint32_t i = 0; i < kCollectionCount && i < c->size(); ++i)
       if ((*c)[i].is_string()) names_[i] = (*c)[i].get<std::string>();
@@ -281,15 +229,7 @@ Status TagStore::load() {
     for (const nlohmann::json& it : *items) {
       if (!it.is_object()) continue;
       TagItem t;
-      if (auto v = it.find("volume"); v != it.end() && v->is_string()) {
-        uint8_t b[8] = {};
-        if (unhex(v->get<std::string>(), b, 8))
-          for (int i = 0; i < 8; ++i) t.key.volume = (t.key.volume << 8) | b[i];
-      }
-      if (auto v = it.find("fileId"); v != it.end() && v->is_string())
-        if (!unhex(v->get<std::string>(), t.key.fileId.data(), 16)) t.key.fileId = {};
-      if (auto v = it.find("path"); v != it.end() && v->is_string()) t.key.path = v->get<std::string>();
-      if (auto v = it.find("size"); v != it.end() && v->is_number_unsigned()) t.key.size = v->get<uint64_t>();
+      t.key = detail::keyFromJson(it);
       if (auto v = it.find("collections"); v != it.end() && v->is_array())
         for (const auto& c : *v)
           if (c.is_number_unsigned() && c.get<uint32_t>() < kCollectionCount)
@@ -319,12 +259,7 @@ Status TagStore::save() const {
   nlohmann::json items = nlohmann::json::array();
   for (const TagItem& t : items_) {
     nlohmann::json it;
-    uint8_t vol[8];
-    for (int i = 0; i < 8; ++i) vol[i] = static_cast<uint8_t>(t.key.volume >> (56 - 8 * i));
-    it["volume"] = hex(vol, 8);
-    it["fileId"] = hex(t.key.fileId.data(), 16);
-    it["path"] = t.key.path;
-    it["size"] = t.key.size;
+    detail::keyToJson(it, t.key);
     nlohmann::json cols = nlohmann::json::array();
     for (uint32_t c = 0; c < kCollectionCount; ++c)
       if (t.collections & (1u << c)) cols.push_back(c);
@@ -333,10 +268,7 @@ Status TagStore::save() const {
     items.push_back(std::move(it));
   }
   j["items"] = std::move(items);
-  const std::string text = j.dump(1) + "\n";
-  std::error_code ec;
-  if (file_.has_parent_path()) std::filesystem::create_directories(file_.parent_path(), ec);
-  if (!detail::writeFileAtomic(file_.native(), text.data(), text.size()))
+  if (!detail::saveJsonText(file_, j.dump(1) + "\n"))
     return Error{ErrorCode::Io, "cannot write " + detail::toUtf8(file_.native()), {}};
   return Ok{};
 }

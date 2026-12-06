@@ -3231,3 +3231,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Waterfall wireframe** (Solid surface off): drawn from cached, thinned curves. It should look the same as before at
   every zoom and view; the place to look is SIDE (peaks' tips) and TOP (the colours along a line).
 - **Arrangement / mixer / Device view at rest**: nothing to see — they should simply not repaint when nothing moves.
+
+## 2026-12-06 · SP.1 · sample picker on Tab in the arrangement
+- **Try:** click a lane (so the arrangement has the keyboard), hover a spot on an audio track, press **Tab**, type
+  `kick`. Up / Down play the sample (the browser's preview: its on / off, Raw / Sync and volume apply), Enter or a
+  click places it on that lane at the pointer's snapped time, Esc closes. With the pointer off the lanes (over the
+  headers) it lands on the selected track at the insert marker, as the browser's Enter does.
+- **Most used:** the pill at the right of the search field (or Tab inside the picker) switches Relevance / Most used;
+  the choice is remembered. With nothing typed the list is your most-used samples first. Counts come from every
+  placement (picker, browser Enter, drag onto a lane, drop into / as a Sampler) from now on; rows say `used 3×`.
+- **Look for:** it should read as the same menu as the node menu (panel, search field, highlighted row, open
+  animation). Judge: hovering a row also plays it (Q?-SP.1-a: easy to make keys-only); the secondary text (folder ·
+  length · bpm · key · uses) and its width; the picker's size (580 × 452).
+- **Also changed:** the browser's preview volume now stays where you set it (each new preview reset it to −6 dB).
+- **Not done:** no Most-used sort in the browser list; no Samples tab in the patch / circuit Tab menus (both in the
+  question). Not checked in a live pqdaw.exe.

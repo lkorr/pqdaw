@@ -74,5 +74,18 @@ Result<std::vector<doc::ClipRef>> dropSamples(ViewContext& ctx, const SampleDrop
                                               uint64_t coalesceKey = 0);
 // A fresh coalescing key for one drop's dispatches.
 uint64_t newDropKey() noexcept;
+// SP.1: dropSamples also counts the use of every file it placed (Library::noteSampleUse): the lane drop, the browser's
+// Enter and the sample picker all end here. Undo does not take a count back.
+
+// SP.1: one sample file placed as a clip from the keyboard (the browser's Enter, the sample picker's Enter / click):
+// probed (waits up to 10 s), then dropped through dropSamples — at `where` (a track and a tick: the lane under the
+// pointer, already snapped) or, without one, on the selected track at the insert marker (ViewContext::startMarker). A
+// track that takes no clips (a return, the master) or none: a new audio track at the end. One undo step. The status
+// line says what happened, also on failure.
+struct SamplePlace {
+  doc::TrackId track{};
+  Ticks at = 0;
+};
+Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::string& path, const SamplePlace* where = nullptr);
 
 }  // namespace pq::views

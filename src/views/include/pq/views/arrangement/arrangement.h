@@ -136,6 +136,7 @@ namespace pq::views {
 
 class Shell;
 class ArrangementView;
+class SamplePicker;  // SP.1: pq/views/browser/sample_picker.h
 
 namespace arrangement {
 class Model;
@@ -609,6 +610,11 @@ public:
   void onFrame(double now) override;
   void onFocusChanged(bool focused) override;
   bool onKey(const ui::KeyEvent& e) override;
+  // SP.1: Tab (with the arrangement focused, no text field) opens the sample picker (pq/views/browser/sample_picker.h)
+  // at the pointer; this opens it at device point `at`: over a track's lane a placement lands on that track at the
+  // snapped time of `at` (as a file dropped there), elsewhere on the selected track at the insert marker. The clips it
+  // places are selected. Null without an overlay layer.
+  SamplePicker* openSamplePicker(ui::Vec2 at);
 
   // Internal (the view's own widgets).
   arrangement::Model& model() const noexcept { return *model_; }
@@ -653,6 +659,7 @@ private:
   std::unique_ptr<arrangement::Editor> editor_;
   std::unique_ptr<ArrangementAutomation> automation_;
   std::unique_ptr<arrangement::FileDrop> fileDrop_;  // T5.7
+  std::shared_ptr<char> pickerLife_ = std::make_shared<char>();  // SP.1: the picker's callback outlives nothing
   ViewContext::Subscription docSub_, viewSub_;
   arrangement::Overview* overview_ = nullptr;
   arrangement::Ruler* ruler_ = nullptr;

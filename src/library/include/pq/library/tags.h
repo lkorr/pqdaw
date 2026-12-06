@@ -41,6 +41,16 @@ struct TagKey {
 // The key of an index entry.
 TagKey tagKeyOf(const Index& index, uint32_t entry);
 
+// The identity half of a key as a hash-map key (TagStore, UsageStore).
+struct FileIdKey {
+  uint64_t volume = 0;
+  FileIdBytes id{};
+  bool operator==(const FileIdKey&) const = default;
+};
+struct FileIdKeyHash {
+  std::size_t operator()(const FileIdKey& k) const noexcept;
+};
+
 struct TagItem {
   TagKey key;
   uint8_t collections = 0;        // bit c = in collection c
@@ -94,14 +104,8 @@ private:
   bool saveBlocked_ = false;
   std::array<std::string, kCollectionCount> names_;
   std::vector<TagItem> items_;
-  struct IdKey {
-    uint64_t volume = 0;
-    FileIdBytes id{};
-    bool operator==(const IdKey&) const = default;
-  };
-  struct IdKeyHash {
-    std::size_t operator()(const IdKey& k) const noexcept;
-  };
+  using IdKey = FileIdKey;
+  using IdKeyHash = FileIdKeyHash;
   std::unordered_map<IdKey, uint32_t, IdKeyHash> byId_;  // file ID → item
   std::unordered_map<std::string, uint32_t> byPath_;      // folded path + '|' + size → item
   std::unordered_set<std::string> fileNames_;             // folded file names of all items

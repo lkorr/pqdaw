@@ -4017,3 +4017,15 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   the vertices; a line 5 – 10 px wide at zoom 4 – 8 loses the distinct bright core, at zoom 1 it is the same picture);
   (c) fewer slices when zoomed in (80 → 40: wider gaps).
 - **Choice:** (a): the task was speed without a visible change. (b) is a few lines in the cached path if wanted.
+
+## Q?-SP.1-a · 2026-12-06 · SP.1 · Sample picker: hover auditions; the browser has no Most-used sort; a Samples tab in the patch Tab menu
+- **Context:** (1) In the picker the highlight follows the pointer as in the node menu, and a highlight the user moves
+  plays the sample, so sweeping the mouse down the list plays each row it crosses. (2) SP.md offered the Most-used sort
+  in the browser "if it is a small addition": there it would be a new Uses column (header, cell, comparator, column
+  widths), which moves the browser goldens; left out. (3) A Samples tab in the circuit / patch Tab menus looks cheap now:
+  `ProjectPatchView::dropSamplers(files, at, track, replace)` already makes a Sampler at a point, and `SamplePicker` only
+  needs a "what a choice does" callback instead of always calling `placeSample`.
+- **Options:** (1) a: hover auditions (now); b: hover only highlights, keys audition. (2) a: no browser sort (now); b: a
+  Uses column. (3) a: nothing (now); b: Tab in the patch view gets a Samples tab that opens the picker and places a
+  Sampler at the pointer (replacing the sample when the pointer is on a Sampler).
+- **Choice:** 1a, 2a, 3a — each is the smaller change; 1b is a one-line change, 2b and 3b are small tasks.

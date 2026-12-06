@@ -3,9 +3,11 @@
 #include "pq/views/sample_drop.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "pq/document/audio_clip.h"
 #include "pq/document/commands.h"
+#include "pq/views/browser/library.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/view_context.h"
 
@@ -169,6 +171,8 @@ Result<std::vector<doc::ClipRef>> dropSamples(ViewContext& ctx, const SampleDrop
   if (!e) return std::move(e).error();
   const uint64_t key = coalesceKey != 0 ? coalesceKey : newDropKey();
   if (Status s = ctx.store().dispatchCoalescing(e->command, key); !s) return std::move(s).error();
+  for (const SampleDropPlan::Item& it : plan.items)  // SP.1: use counts, where the placement happens
+    ctx.library().noteSampleUse(audio[it.file].absPath, audio[it.file].size);
   if (ctx.viewPrefs().autoWarpLongSamples && doc::isWarped(ctx.viewPrefs().defaultWarpMode)) {
     for (const doc::ClipRef& ref : e->clips) {
       const doc::Project& p = *ctx.doc();
@@ -192,6 +196,27 @@ Result<std::vector<doc::ClipRef>> dropSamples(ViewContext& ctx, const SampleDrop
     }
   }
   return std::move(e->clips);
+}
+
+Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::string& path, const SamplePlace* where) {
+  FileProbes& probes = ctx.fileProbes();
+  const std::string paths[1] = {path};
+  (void)probes.request(paths);
+  if (!probes.wait(paths, std::chrono::seconds(10))) {
+    ctx.setStatus("Could not read " + path + " in time");
+    return Error{ErrorCode::Io, "the file was not read in time", {}};
+  }
+  const std::vector<ProbedFile> f = probes.snapshot(paths);
+  if (f[0].state != ProbedFile::State::Ready) {
+    ctx.setStatus("Could not read " + f[0].displayName + ": " + f[0].error);
+    return Error{ErrorCode::Io, f[0].error.empty() ? std::string("unreadable") : f[0].error, {}};
+  }
+  const SampleDropTarget t = sampleDropTargetFor(*ctx.doc(), where ? where->track : ctx.selectedTrack());
+  auto done = dropSamples(ctx, t.kind == SampleDropTarget::Kind::Refused ? SampleDropTarget{SampleDropTarget::Kind::AtEnd, {}} : t, f,
+                          where ? where->at : ctx.startMarker(), false);
+  if (!done) ctx.setStatus("Could not load " + f[0].displayName + ": " + done.error().message);
+  else ctx.setStatus(f[0].displayName + " added");
+  return done;
 }
 
 }  // namespace pq::views

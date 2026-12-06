@@ -28,6 +28,7 @@
 #include "pq/views/browser/browser_panel.h"
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/browser/sample_picker.h"
 #include "pq/views/circuit/node_menu.h"
 #include "pq/views/circuit/circuit_editor.h"
 #include "pq/views/circuit/circuit_viewer.h"
@@ -1776,6 +1777,32 @@ Status setupBrowserSearch(Shell& shell) {
   b->setQuery("vo");
   b->select(0, false);
   shell.tree().setFocus(&b->searchField());
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+// SP.1: the sample picker (Tab in the arrangement) over browserDemoIndex, opened on the second track's lane: no text,
+// so the most-used samples first (Kick 01 three times, vox once: their counts in the secondary text), then the rest in
+// index order; the second row highlighted. Shown as it is after its open animation.
+Status setupArrangementSamplePicker(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  const std::shared_ptr<const library::Index> idx = browserDemoIndex(ctx.projectDir() + "/samples");
+  ctx.library().setIndex(idx);
+  for (uint32_t e = 0; e < idx->entryCount(); ++e) {
+    if (idx->name(e) == "Kick 01.wav") ctx.library().usage().note(library::tagKeyOf(*idx, e), 3);
+    if (idx->name(e) == "vox.wav") ctx.library().usage().note(library::tagKeyOf(*idx, e), 1);
+  }
+  ArrangementView* a = arrangementOf(shell);
+  if (!a) return Error{ErrorCode::NotFound, "arrangement-sample-picker: arrangement view not installed", {}};
+  shell.tree().layoutNow();
+  if (a->rows().size() < 2) return Error{ErrorCode::NotFound, "arrangement-sample-picker: needs the audio fixture", {}};
+  const ui::IRect lane = a->rowLaneRect(1);
+  SamplePicker* p = a->openSamplePicker({static_cast<float>(lane.x) + static_cast<float>(lane.w) * 0.12f, static_cast<float>(lane.y + lane.h / 2)});
+  if (p == nullptr) return Error{ErrorCode::NotFound, "arrangement-sample-picker: no overlay layer", {}};
+  p->waitForSearch();  // (no UI poster in scenes: the worker's result is applied here)
+  p->finishOpening();
+  shell.tree().layoutNow();
+  p->setHighlighted(1);
   shell.tree().layoutNow();
   return Ok{};
 }
@@ -4974,6 +5001,7 @@ constexpr SceneEntry kScenes[] = {
     {"audio-clip-warp-short", 1280, 800, [](Shell& s) { return setupAudioClipWarp(s, true, 240.0f); }},  // AC.fix
     {"browser-panel", 1280, 800, setupBrowserPanel},           // T5.10: the same --project (its samples as the User Library)
     {"browser-search", 1280, 800, setupBrowserSearch},         // T5.10
+    {"arrangement-sample-picker", 1280, 800, setupArrangementSamplePicker},  // SP.1: the same --project
     {"browser-hotswap", 1280, 800, setupBrowserHotSwap},       // T5.11: the same --project
     {"browser-plugins", 1280, 800, setupBrowserPlugins},       // VP.7: the same --project (its index; the demo plugins)
     {"plugin-panel", 1280, 800, setupPluginPanel},             // VP.7 (an empty project)

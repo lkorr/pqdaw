@@ -207,6 +207,11 @@ std::string projectDirFromPickedPath(std::string_view picked);
 // The display name of a project directory: its last path component ("Untitled" for an empty path).
 std::string projectNameOf(std::string_view dirUtf8);
 
+// SP.1: the order of the sample picker's results (pq/views/browser/sample_picker.h): the search's, or by use count
+// (pq/library/usage.h) first.
+enum class SampleSort : uint8_t { Relevance, MostUsed };
+inline constexpr const char* kSampleSortNames[] = {"relevance", "mostUsed"};  // as saved in the user settings
+
 // T4.15: view preferences that are not part of a project (kept by the app in its user settings).
 struct ViewPrefs {
   bool circuitShowInactive = false;  // the circuit editor's Inactive toggle: draw switched-off branches (dimmed)
@@ -242,6 +247,8 @@ struct ViewPrefs {
   // whatever is being dragged stay at the display's rate.
   uint32_t readoutHz = 30;
   static constexpr uint32_t kReadoutRates[] = {30, 60};
+  // SP.1: the sample picker's sort (its header; Tab in the picker).
+  SampleSort samplePickerSort = SampleSort::Relevance;
   bool operator==(const ViewPrefs&) const = default;
 };
 

@@ -875,14 +875,14 @@ void BrowserPanel::selectionChanged(bool preview) {
   }
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
   if (r.dir || r.virtualRow() || !isSample(*index_, r.id)) {
-    if (port && previewOn_ && port->playing()) port->stop();
+    if (port && previewOn() && port->playing()) port->stop();
     strip_->markDirty();
     return;
   }
   const std::string path = index_->path(r.id);
   if (port) port->select(path);  // the head loads now
   requestOverview();
-  if (preview && previewOn_) startPreview(0.0);
+  if (preview && previewOn()) startPreview(0.0);
   strip_->markDirty();
 }
 
@@ -936,14 +936,7 @@ void BrowserPanel::startPreview(double from) {
   if (!port || selected_ < 0 || !index_) return;
   const BrowserRow& r = rows_[static_cast<size_t>(selected_)];
   if (r.dir || r.virtualRow() || !isSample(*index_, r.id)) return;
-  PreviewRequest req;
-  req.path = index_->path(r.id);
-  req.startSeconds = from;
-  req.sync = sync_;
-  req.fileBpm = index_->entries.bpm[r.id];
-  req.projectBpm = ctx_.doc()->timeline->tempoMap.bpmAt(ctx_.startMarker());
-  port->setVolumeDb(volumeDb_);
-  port->play(req);
+  (void)lib_.playPreview(*index_, r.id, from);  // SP.1: one audition path (the sample picker's too)
   if (!pollTimer_) pollTimer_ = requestTimer(kPollSeconds);
   strip_->markDirty();
 }
@@ -983,15 +976,15 @@ void BrowserPanel::onTimer(uint32_t id) {
 }
 
 void BrowserPanel::setPreviewOn(bool on) {
-  if (on == previewOn_) return;
-  previewOn_ = on;
+  if (on == previewOn()) return;
+  lib_.setPreviewOn(on);
   if (!on) stopPreview();
   strip_->sync();
 }
 
 void BrowserPanel::setSync(bool on) {
-  if (on == sync_) return;
-  sync_ = on;
+  if (on == sync()) return;
+  lib_.setPreviewSync(on);
   strip_->sync();
   if (previewPlaying()) startPreview(std::max(0.0, previewPosition()));
 }
@@ -1141,28 +1134,7 @@ bool BrowserPanel::loadSelection() {
     ctx_.setStatus("This kind of file does not load from the browser yet");
     return false;
   }
-  const std::string path = index_->path(r.id);
-  FileProbes& probes = ctx_.fileProbes();
-  const std::string paths[1] = {path};
-  (void)probes.request(paths);
-  if (!probes.wait(paths, std::chrono::seconds(10))) {
-    ctx_.setStatus("Could not read " + path + " in time");
-    return false;
-  }
-  const std::vector<ProbedFile> f = probes.snapshot(paths);
-  if (f[0].state != ProbedFile::State::Ready) {
-    ctx_.setStatus("Could not read " + f[0].displayName + ": " + f[0].error);
-    return false;
-  }
-  const SampleDropTarget t = sampleDropTargetFor(*ctx_.doc(), ctx_.selectedTrack());
-  auto done = dropSamples(ctx_, t.kind == SampleDropTarget::Kind::Refused ? SampleDropTarget{SampleDropTarget::Kind::AtEnd, {}} : t,
-                          f, ctx_.startMarker(), false);
-  if (!done) {
-    ctx_.setStatus("Could not load " + f[0].displayName + ": " + done.error().message);
-    return false;
-  }
-  ctx_.setStatus(f[0].displayName + " added");
-  return true;
+  return placeSample(ctx_, index_->path(r.id)).ok();  // SP.1: the sample picker places through the same function
 }
 
 // --- keys --------------------------------------------------------------------------------------------------------------

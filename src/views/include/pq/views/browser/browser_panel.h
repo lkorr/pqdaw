@@ -192,9 +192,9 @@ public:
   // Waits until the search in flight (if any) has delivered (tests).
   void waitForSearch();
   // Preview settings.
-  bool previewOn() const noexcept { return previewOn_; }
+  bool previewOn() const noexcept { return lib_.previewSettings().on; }  // SP.1: the Library's (the sample picker's too)
   void setPreviewOn(bool on);
-  bool sync() const noexcept { return sync_; }
+  bool sync() const noexcept { return lib_.previewSettings().sync; }
   void setSync(bool on);
   void focusSearch();
   // The ghost of a drag of the selection (tests).
@@ -324,9 +324,6 @@ private:
   std::unique_ptr<library::Searcher> searcher_;
   uint64_t ticket_ = 0;
 
-  bool previewOn_ = true;
-  bool sync_ = false;
-  float volumeDb_ = -6.0f;
   media::OverviewPtr overview_;
   media::SampleWindowPtr samples_;  // WF.1 (previewSamples)
   std::string overviewFor_;

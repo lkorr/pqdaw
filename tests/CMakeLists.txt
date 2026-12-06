@@ -337,6 +337,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_file_drop.cpp  # T5.7: files / browser items dropped on the arrangement (rules, ghosts, one undo step, 100 files)
     views/test_midi_export_menu.cpp  # MF.3: the clip menu's Export MIDI > mode… by real dispatch (the dialog, the file, the remembered mode)
     views/test_browser.cpp  # T5.10: the browser panel (tree, search, keys, preview strip, drag out, goldens, 200k rows)
+    views/test_sample_picker.cpp  # SP.1: Tab in the arrangement (type, audition, place, Most used, use counts), golden
     views/test_user_library.cpp  # T5.11 / T5.12: user library, hot-swap, chips, width, clips dragged to the browser
     views/test_device_automation.cpp  # T4.18: device lanes (chooser sections, Show Automation, automated knobs, golden)
     views/test_meta_faces.cpp  # TMM.4: meta-module faces (toolkit, hosting at every zoom, drags, expand, editor, goldens)
@@ -684,6 +685,7 @@ pq_add_test(pq_tests_library PERF SLOW_SHARDS 4
     library/test_progressive.cpp
     library/test_search.cpp
     library/test_tags.cpp
+    library/test_usage.cpp  # SP.1: use counts (usage.json round trip, renames by file ID, the debounced saver)
     library/test_plugins.cpp  # VP.7: the Plugins category list (merge, order, default format, search)
   DEPS pq_library)
 

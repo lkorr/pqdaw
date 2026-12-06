@@ -84,15 +84,23 @@ EditSurface* FileDrop::live() const noexcept {
 
 const EditSurface* FileDrop::surface() const noexcept { return live(); }
 
-bool FileDrop::retarget(EditSurface& s, Vec2 pos, Mods mods) {
+// The drop spot under `pos` on `s` and its time, snapped to the grid as the surface draws it (nullopt: no drop there).
+// SP.1: the sample picker opened over a lane places at the same spot a drop there would.
+std::optional<FileDrop::Spot> FileDrop::spotAt(const ArrangementView& view, const EditSurface& s, Vec2 pos) {
   const std::optional<EditSurface::DropSpot> spot = s.dropSpotAt(pos);
+  if (!spot) return std::nullopt;
+  const doc::Project& p = *view.shown();
+  const Ticks t = std::max<Ticks>(0, static_cast<Ticks>(std::llround(s.axis(std::max(0, spot->row)).tick(pos.x))));
+  const Grid g(view.context().grid(), p.timeline->sigMap, s.gridPxPerTick());
+  return Spot{*spot, std::max<Ticks>(0, g.snap(t))};
+}
+
+bool FileDrop::retarget(EditSurface& s, Vec2 pos, Mods mods) {
+  const std::optional<Spot> spot = spotAt(view_, s, pos);
   if (!spot) return false;
-  spot_ = *spot;
-  const doc::Project& p = *view_.shown();
-  target_ = sampleDropTargetFor(p, spot_.track);
-  const Ticks t = std::max<Ticks>(0, static_cast<Ticks>(std::llround(s.axis(std::max(0, spot_.row)).tick(pos.x))));
-  const Grid g(view_.context().grid(), p.timeline->sigMap, s.gridPxPerTick());
-  at_ = std::max<Ticks>(0, g.snap(t));
+  spot_ = spot->spot;
+  target_ = sampleDropTargetFor(*view_.shown(), spot_.track);
+  at_ = spot->at;
   oneTrack_ = (mods & mod::kCtrl) != 0;
   return true;
 }
