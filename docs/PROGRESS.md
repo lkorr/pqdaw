@@ -1924,3 +1924,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views MD.* 8/8 (real events at zoom 0.75 / 1 / 3); pq_tests_playback MD.* 3/3 (bug render test fails before the fix); -Affected -Slow 95/96 (MT.1b timing flake, passed on re-run). Goldens + depth-band-slider, depth-arcs-vca, depth-band-envelope.
 - Perf / CPU-efficiency check: arcs only while a modulation focus exists; the lowering fix removes a multiply.
 - Notes: no ranges on discrete controls, Noise / Sampler / analyser faces, EQ handles, tempo slider; mixer controls take no Depth cables.
+
+## 2026-12-05 · PB.5 · task/PB.5-node-editor-drag (merged 0dfa860c)
+- Did: drags: a press on a JUCE editor activated its hidden host, the main window's focus-lost cancelled every interaction (fixed: host activation no longer cancels); the host stays put during a press so drags scale with zoom. Size: zoom > 1.25× asked the plugin to redraw sharper and its answer became the node size (fixed); user size on the device (Device::editorW / H, SetEditorSize, "editorSize", one undo step), a grip on every plugin node (resizable plugins asked; others scaled, aspect kept; double-click resets).
+- Verified: pq_tests_views, pq_tests_app PB.5 / VP.6* / PB.3* / PB.4* 9/9, pq_tests_plugins, pq_tests_document. Real-input live check (worker's own pqdaw): node vs window press-and-drag maps identical for Wider, ST4b (CLAP), Pigments, Serum 2 at zoom ≈ 0.5 / 1 / 2; knob drags, clicks, typing (Pigments) ✓; Serum 2 wheel ignored in its own window too.
+- Perf / CPU-efficiency check: no window move per mouse move during a drag; size sync only on store change.
+- Notes: Wider's vertical-drag-only-near-centre is the plugin's own behaviour; resize preview overlaps neighbours until release; Pigments wheel at 2× unexplained.
