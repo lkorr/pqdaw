@@ -15,6 +15,15 @@
 // are mapped through it to the editor's own units. The bottom-right grip resizes it (any editor: a resizable one is
 // asked for the size, the others keep their aspect and are scaled), one SetEditorSize at the release (one undo step);
 // a double-click on the grip gives the editor its own size back.
+// PB.7 (docs/plans/PB.md PB.7; user: "a list of every enabled/configured control should appear below the vst as a
+// slider, that way the cables that modulate will connect to there"): under the picture the PARAMETER STRIP — one row
+// per strip param (doc::pluginStripParams: the configured ones in order, then the automated, wired and mapped ones):
+// its name, a horizontal slider (drag sideways anywhere on the row, Shift: fine, double-click: the default; one undo
+// step per drag), its value; a Depth cable's range bands (depth_arcs.h), a wire dropped on a row drives that param
+// (paramAt) and a wire into it ends on the slider's handle (controlAnchor). Right-click a row: the block's menu with
+// Remove from Strip. The strip's rows grow the node (the layout's pluginStripHeight). The title's Configure toggle
+// (left of the keys button): while it is on, a param touched in the plugin joins the strip (ViewContext::
+// pluginParamTouched).
 
 #include <cmath>
 #include <cstdio>
@@ -24,6 +33,9 @@
 #include "internal.h"
 #include "pq/document/commands.h"
 #include "pq/document/model.h"
+#include "pq/document/plugin_devices.h"
+#include "pq/views/depth_arcs.h"
+#include "pq/views/panel/element.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/theme.h"
 #include "pq/views/plugin_editors.h"
@@ -41,12 +53,15 @@ constexpr float kTitle = metrics::kEditorTitleH;
 constexpr float kButton = 16.0f;  // the strip's square buttons (world units)
 constexpr float kGrip = 12.0f;    // the resize corner
 
-enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4, kKeys = 5 };
+enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4, kKeys = 5, kConfigure = 6, kRow0 = 100 };
+namespace m = metrics;
+constexpr float kRowDragPx = 200.0f;  // a strip slider's whole travel (logical px, at least: the groove's width wins)
 
 class EditorFace final : public Face {
 public:
-  EditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block)
-      : view_(view), device_(device), editor_(editor), block_({std::max(block.x, editor.x), std::max(block.y, editor.y + kTitle)}) {}
+  EditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block, std::unique_ptr<panel::PanelTarget> target)
+      : view_(view), device_(device), editor_(editor), block_({std::max(block.x, editor.x), std::max(block.y, editor.y + kTitle)}),
+        target_(std::move(target)) {}
   ~EditorFace() override {
     if (PluginEditors* pe = editors()) {
       pe->setFrameListener(device_, this, {});
@@ -57,7 +72,11 @@ public:
 
   Vec2 worldSize() const noexcept override { return block_; }
   // PB.5: the block as it is drawn now (the resize preview while the grip is dragged)
-  Vec2 blockNow() const noexcept { return resizing_ ? Vec2{preview_.x, preview_.y + kTitle} : block_; }
+  Vec2 blockNow() const noexcept {
+    if (!resizing_) return block_;
+    const float sh = pluginStripHeight(strip_.size());
+    return {std::max(preview_.x, strip_.empty() ? 0.0f : m::kStripMinW), preview_.y + kTitle + sh};
+  }
   FaceShape shape() const noexcept override {
     FaceShape s;
     s.radius = 4.0f;
@@ -67,12 +86,14 @@ public:
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override {
     if (env.theme == nullptr) return;
     const ui::Theme& th = *env.theme;
+    (void)sync();
     const Vec2 block = blockNow();
     p.roundedRect({0.0f, 0.0f, block.x, block.y}, 4.0f, th.face.body);
     // The title strip: the device's name, keys, pop-out and close.
     p.roundedRect({0.0f, 0.0f, block.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
     const std::string name = title();
     p.textAligned({6.0f, kTitle * 0.5f}, name, 11.0f, th.face.ink, 0.0f);
+    button(p, configureRect(), kConfigure, th);
     button(p, keysRect(), kKeys, th);
     button(p, popOutRect(), kPopOut, th);
     button(p, closeRect(), kClose, th);
@@ -90,6 +111,18 @@ public:
         p.line({x - 0.6f, b.y0 + 2.2f}, {x + 0.6f, b.y0 + 2.2f}, 1.2f, ink);
       }
       p.line({b.x0 + 3.0f, b.y1 - 2.0f}, {b.x1 - 3.0f, b.y1 - 2.0f}, 1.0f, ink);
+    }
+    {  // PB.7: the Configure glyph — three sliders (lit while a param touched in the plugin joins the strip)
+      const Rect k = configureRect();
+      const bool on = configuring();
+      if (on) p.roundedRect(k, 3.0f, th.circuit.selected);
+      const ui::Rgba ink = on ? th.face.body : th.face.ink;
+      for (int i = 0; i < 3; ++i) {
+        const float y = k.y0 + 4.5f + 3.5f * static_cast<float>(i);
+        p.line({k.x0 + 3.0f, y}, {k.x1 - 3.0f, y}, 1.0f, ink);
+        const float x = k.x0 + 5.0f + 3.0f * static_cast<float>((i * 2) % 3);
+        p.disc({x, y}, 1.6f, ink);
+      }
     }
     {  // pop-out glyph: a small box with an arrow; close: ×
       const Rect r = popOutRect();
@@ -120,8 +153,9 @@ public:
       p.textAligned({area.x0 + (area.x1 - area.x0) * 0.5f, area.y0 + (area.y1 - area.y0) * 0.5f},
                     pe != nullptr && pe->hasEditor(device_) ? "Opening editor…" : "No editor", 12.0f, th.face.ink, 0.5f);
     }
-    {  // the grip (PB.5: every node editor): three short diagonals in the corner, over the picture
-      const float x1 = block.x - 2.0f, y1 = block.y - 2.0f;
+    paintStrip(p, env, th, block);
+    {  // the grip (PB.5: every node editor): three short diagonals in the picture's corner, over it
+      const float x1 = area.x1 - 2.0f, y1 = area.y1 - 2.0f;
       const ui::Rgba gc = hovered_ == kResize || resizing_ ? th.face.ink : th.face.frame;
       for (int i = 1; i <= 3; ++i)
         p.line({x1 - 3.0f * static_cast<float>(i), y1}, {x1, y1 - 3.0f * static_cast<float>(i)}, 1.2f, gc);
@@ -170,15 +204,21 @@ public:
 
   int32_t hitTest(Vec2 l, float /*pxPerUnit*/) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > block_.x || l.y > block_.y) return kNone;
+    sync();
+    if (inside(configureRect(), l)) return kConfigure;
     if (inside(keysRect(), l)) return kKeys;
     if (inside(popOutRect(), l)) return kPopOut;
     if (inside(closeRect(), l)) return kClose;
-    if (l.x >= block_.x - kGrip && l.y >= block_.y - kGrip) return kResize;  // PB.5: every node editor
-    if (inside(editorRect(), l)) return kEditor;
+    const Rect ea = editorRect();
+    if (l.x >= ea.x1 - kGrip && l.x <= ea.x1 && l.y >= ea.y1 - kGrip && l.y <= ea.y1) return kResize;  // PB.5: every node editor
+    if (inside(ea, l)) return kEditor;
+    if (const int32_t r = rowAt(l); r >= 0) return kRow0 + r;  // PB.7: a strip row
     return kFrame;
   }
 
+  bool altPress(Vec2 l) const override { return bandAt(l).has_value(); }
   bool onPointer(const FacePointer& e) override {
+    if (stripPointer(e)) return true;  // PB.7: the strip's sliders and range bands
     PluginEditors* pe = editors();
     if (pe == nullptr) return false;
     {  // VP.13b (L23): where the editor area is now, from the event (device px = origin + local · pxPerUnit)
@@ -216,6 +256,15 @@ public:
     const int32_t part = hitTest(e.local, e.pxPerUnit);
     switch (e.kind) {
       case K::Down:
+        if (part == kConfigure) {  // PB.7
+          if (e.button != ui::PointerButton::Left) return false;
+          const bool on = !configuring();
+          view_.context().setPluginConfiguring(device_, on);
+          view_.context().setStatus(on ? "Configure on: a parameter you touch in the plugin joins the strip under it"
+                                       : "Configure off");
+          if (host_ != nullptr) host_->faceNeedsUpdate(*this);
+          return true;
+        }
         if (part == kKeys) {  // KB.2: every key to the editor (typing into it), or back to app-first
           if (e.button != ui::PointerButton::Left) return false;
           focused_ = true;
@@ -296,7 +345,7 @@ public:
     }
     return false;
   }
-  bool dragging() const noexcept override { return dragging_ || resizing_; }
+  bool dragging() const noexcept override { return dragging_ || resizing_ || rowDrag_ || depth_.active(); }
   bool onKey(const ui::KeyEvent& e) override {
     PluginEditors* pe = editors();
     if (pe == nullptr || !typing_) return false;  // KB.2: app first (onLeftoverKey)
@@ -330,6 +379,9 @@ public:
         (void)pe->pointer(device_, q);
       }
     dragging_ = false;
+    if (rowDrag_ && target_ != nullptr) target_->cancel();  // PB.7
+    rowDrag_ = false;
+    if (target_ != nullptr) depth_.cancel(*target_);
     if (resizing_)  // PB.5: back to the node's size (a resizable editor followed the drag)
       if (PluginEditors* pe = editors(); pe != nullptr && pe->canResize(device_)) (void)pe->resize(device_, editor_, true);
     resizing_ = false;
@@ -341,12 +393,32 @@ public:
       return pe != nullptr ? pe->cursor(device_) : ui::Cursor::Arrow;
     }
     if (part == kResize) return ui::Cursor::ResizeNWSE;
-    if (part == kKeys || part == kPopOut || part == kClose) return ui::Cursor::Pointer;
+    if (part == kKeys || part == kPopOut || part == kClose || part == kConfigure) return ui::Cursor::Pointer;
+    if (part >= kRow0) return ui::Cursor::ResizeEW;
     return Face::cursor(part);
   }
   void describe(int32_t part, std::string& title, std::string& body) const override {
     title = this->title();
+    if (part >= kRow0) {  // PB.7: a strip row
+      (void)sync();
+      const size_t i = static_cast<size_t>(part - kRow0);
+      if (i >= strip_.size()) return;
+      title += ": " + names_[i];
+      const doc::Binding b = binding(i);
+      body = target_ != nullptr ? target_->format(b, target_->position(b)) + ". " : std::string();
+      body += "Drag sideways to change it (Shift: fine), double-click for its default; a wire dropped here drives it. "
+              "Right-click → Remove from Strip.";
+      if (target_ != nullptr)
+        if (const std::string help = depthArcsHelp(target_->depthArcs(b), *target_); !help.empty()) body = help + body;
+      return;
+    }
     switch (part) {
+      case kConfigure:
+        body = configuring() ? "Configure is on: a parameter you touch in the plugin's editor joins the strip under it. "
+                               "Click to turn it off."
+                             : "Configure: while on, a parameter you touch in the plugin's editor joins the strip under it "
+                               "(a slider cables can drive). Automated, wired and mapped parameters show there anyway.";
+        break;
       case kKeys:
         body = typing_ ? "The editor has every key (typing into it). Click, Esc or a click elsewhere: the app has them again."
                        : "Give the editor every key, to type into it (a preset name). Otherwise the app keeps the keys "
@@ -369,8 +441,144 @@ public:
     }
   }
 
+  // PB.7: the strip rows' params (a wire dropped on a row drives it; a wire into one ends on its handle).
+  std::string paramAt(Vec2 local) const override {
+    (void)sync();
+    const int32_t r = rowAt(local);
+    return r >= 0 ? doc::pluginParamName(strip_[static_cast<size_t>(r)]) : std::string();
+  }
+  std::optional<ControlAnchor> controlAnchor(std::string_view param) const override {
+    (void)sync();
+    const std::optional<uint32_t> id = doc::pluginParamId(param);
+    for (size_t i = 0; id && i < strip_.size(); ++i)
+      if (strip_[i] == *id) {
+        const Rect g = pluginStripGroove(i, stripTop(), blockNow().x);
+        const float t = target_ != nullptr ? static_cast<float>(std::clamp(target_->position(binding(i)), 0.0, 1.0)) : 0.0f;
+        ControlAnchor a;
+        a.at = {g.x0 + (g.x1 - g.x0) * t, (g.y0 + g.y1) * 0.5f};
+        a.radius = 4.0f;
+        return a;
+      }
+    return std::nullopt;
+  }
+
 private:
   PluginEditors* editors() const noexcept { return view_.context().pluginEditors(); }
+  bool configuring() const noexcept { return view_.context().pluginConfiguring(device_); }
+  // PB.7: the strip's params and their names, again when the document changed.
+  void sync() const {
+    const doc::Snapshot& s = view_.context().doc();
+    if (s == synced_) return;
+    synced_ = s;
+    strip_.clear();
+    names_.clear();
+    const doc::DeviceLoc loc = s != nullptr ? doc::findDevice(*s, device_) : doc::DeviceLoc{};
+    if (loc.device == nullptr) return;
+    strip_ = doc::pluginStripParams(*s, *loc.track, *loc.device);
+    for (const uint32_t id : strip_) {
+      const doc::PluginParamRef* r = loc.device->plugin != nullptr ? loc.device->plugin->param(id) : nullptr;
+      names_.push_back(r != nullptr && !r->name.empty() ? r->name : doc::pluginParamName(id));
+    }
+  }
+  doc::Binding binding(size_t i) const { return doc::controlBinding(device_, doc::pluginParamName(strip_[i])); }
+  float stripTop() const noexcept { return editorRect().y1; }
+  int32_t rowAt(Vec2 l) const noexcept {
+    const float top = stripTop();
+    for (size_t i = 0; i < strip_.size(); ++i)
+      if (inside(pluginStripRow(i, top, blockNow().x), l)) return static_cast<int32_t>(i);
+    return -1;
+  }
+  DepthTrack bandTrack(size_t i) const {
+    const Rect g = pluginStripGroove(i, stripTop(), blockNow().x);
+    const float cy = (g.y0 + g.y1) * 0.5f;
+    return DepthTrack::linear({g.x0, cy}, {g.x1, cy}, {0.0f, 1.0f}, 4.0f, kRowDragPx);
+  }
+  // The range band (row, arc) under `l`.
+  std::optional<std::pair<size_t, size_t>> bandAt(Vec2 l) const {
+    if (target_ == nullptr) return std::nullopt;
+    (void)sync();
+    for (size_t i = 0; i < strip_.size(); ++i) {
+      const size_t n = target_->depthArcs(binding(i)).size();
+      if (n == 0) continue;
+      if (const std::optional<size_t> k = depthArcAt(bandTrack(i), l, n)) return std::make_pair(i, *k);
+    }
+    return std::nullopt;
+  }
+  void paintStrip(ui::FacePainter& p, const FaceEnv& env, const ui::Theme& th, Vec2 block) const {
+    if (strip_.empty()) return;
+    const float top = stripTop();
+    p.line({0.0f, top}, {block.x, top}, 1.0f, th.face.frame);
+    for (size_t i = 0; i < strip_.size(); ++i) {
+      const Rect row = pluginStripRow(i, top, block.x);
+      const Rect g = pluginStripGroove(i, top, block.x);
+      const doc::Binding b = binding(i);
+      const bool hot = hovered_ == kRow0 + static_cast<int32_t>(i) || (rowDrag_ && drag_ == i);
+      if (hot) p.roundedRect({row.x0 + 2.0f, row.y0, row.x1 - 2.0f, row.y1}, 3.0f, th.face.hover);
+      const float cy = (row.y0 + row.y1) * 0.5f;
+      std::string name = names_[i];
+      const float nameW = g.x0 - 10.0f;
+      if (name.size() > 2 && static_cast<float>(name.size()) * 5.6f > nameW) {
+        const size_t keep = std::max<size_t>(1, static_cast<size_t>(nameW / 5.6f) - 1);
+        if (keep < name.size()) name = name.substr(0, keep) + "\xE2\x80\xA6";
+      }
+      p.textAligned({6.0f, cy}, name, 10.0f, th.face.ink, 0.0f);
+      const double pos = target_ != nullptr ? std::clamp(target_->position(b), 0.0, 1.0) : 0.0;
+      p.roundedRect(g, 2.0f, th.face.track);
+      const float hx = g.x0 + (g.x1 - g.x0) * static_cast<float>(pos);
+      if (pos > 0.0) p.roundedRect({g.x0, g.y0, hx, g.y1}, 2.0f, th.face.value);
+      p.disc({hx, cy}, 4.0f, hot ? th.face.handle : th.face.hub);
+      p.textAligned({block.x - 6.0f, cy}, target_ != nullptr ? target_->format(b, pos) : std::string(), 9.5f, th.face.tick, 1.0f);
+      if (target_ != nullptr && !env.ghost) {
+        const std::span<const DepthArc> arcs = target_->depthArcs(b);
+        if (!arcs.empty()) paintDepthArcs(p, bandTrack(i), arcs, th.face.body, hot || (depth_.active() && drag_ == i));
+      }
+    }
+  }
+  // A press, drag and release on the strip (true: taken).
+  bool stripPointer(const FacePointer& e) {
+    using K = FacePointer::Kind;
+    if (target_ == nullptr) return false;
+    if (depth_.pointer(e, *target_)) return true;
+    if (rowDrag_) {
+      if (e.kind == K::Move || e.kind == K::Up) {
+        const float scale = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
+        const Rect g = pluginStripGroove(drag_, stripTop(), blockNow().x);
+        const float travel = std::max((g.x1 - g.x0) * e.pxPerUnit, kRowDragPx * 0.5f * e.uiScale);
+        const double pos = std::clamp(from_ + static_cast<double>((e.device.x - press_.x) / travel) * scale, 0.0, 1.0);
+        if (drag_ < strip_.size()) target_->setPosition(binding(drag_), pos);
+        if (e.kind == K::Up) {
+          rowDrag_ = false;
+          target_->end();
+        }
+        if (host_ != nullptr) host_->faceNeedsUpdate(*this);
+      }
+      return true;
+    }
+    if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
+    (void)sync();
+    if (const std::optional<std::pair<size_t, size_t>> r = bandAt(e.local)) {
+      const std::span<const DepthArc> arcs = target_->depthArcs(binding(r->first));
+      if (r->second < arcs.size()) {
+        drag_ = r->first;
+        depth_.press(e, bandTrack(r->first), arcs[r->second], *target_);
+        return true;
+      }
+    }
+    const int32_t row = rowAt(e.local);
+    if (row < 0) return false;
+    const size_t i = static_cast<size_t>(row);
+    const doc::Binding b = binding(i);
+    if (e.clicks >= 2) {
+      target_->reset(b);
+      return true;
+    }
+    drag_ = i;
+    from_ = std::clamp(target_->position(b), 0.0, 1.0);
+    press_ = e.device;
+    target_->begin(b, "Change Plugin Param");
+    rowDrag_ = true;
+    return true;
+  }
   // KB.2: the editor has every key (and may hold the Win32 focus: native text entry), or the app keeps them.
   void setTyping(PluginEditors& pe, bool on) {
     if (on == typing_) return;
@@ -432,6 +640,10 @@ private:
     const Rect o = popOutRect();
     return {o.x0 - kButton - 2.0f, o.y0, o.x0 - 2.0f, o.y1};
   }
+  Rect configureRect() const noexcept {  // PB.7: left of the keys button
+    const Rect k = keysRect();
+    return {k.x0 - kButton - 2.0f, k.y0, k.x0 - 2.0f, k.y1};
+  }
   static bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x < r.x1 && p.y >= r.y0 && p.y < r.y1; }
   void button(ui::FacePainter& p, const Rect& r, int32_t part, const ui::Theme& th) const {
     if (hovered_ == part) p.roundedRect(r, 3.0f, th.face.hover);
@@ -446,12 +658,41 @@ private:
   Vec2 resizeFrom_{0.0f, 0.0f}, pressDevice_{0.0f, 0.0f}, preview_{0.0f, 0.0f};
   Rect drawnAt_{0.0f, 0.0f, 0.0f, 0.0f}, placed_{0.0f, 0.0f, 0.0f, 0.0f};  // VP.13b: the last painted / told placement
   float preparedAt_ = 0.0f;
+  // PB.7: the strip
+  std::unique_ptr<panel::PanelTarget> target_;
+  mutable doc::Snapshot synced_;
+  mutable std::vector<uint32_t> strip_;
+  mutable std::vector<std::string> names_;
+  bool rowDrag_ = false;
+  size_t drag_ = 0;
+  double from_ = 0.0;
+  Vec2 press_{0.0f, 0.0f};
+  DepthArcDrag depth_;
 };
 
 }  // namespace
 
-std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block) {
-  return std::make_unique<EditorFace>(view, device, editor, block);
+std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block,
+                                     std::unique_ptr<panel::PanelTarget> target) {
+  return std::make_unique<EditorFace>(view, device, editor, block, std::move(target));
 }
+
+// PB.7: the strip geometry (project_patch.h)
+
+float pluginStripHeight(size_t rows) noexcept { return rows == 0 ? 0.0f : 2.0f * m::kStripPad + m::kStripRowH * static_cast<float>(rows); }
+
+ui::Rect pluginStripRow(size_t i, float top, float blockW) noexcept {
+  const float y0 = top + m::kStripPad + m::kStripRowH * static_cast<float>(i);
+  return {0.0f, y0, blockW, y0 + m::kStripRowH};
+}
+
+ui::Rect pluginStripGroove(size_t i, float top, float blockW) noexcept {
+  const ui::Rect r = pluginStripRow(i, top, blockW);
+  const float x0 = 8.0f + (blockW - 16.0f) * m::kStripNameW, x1 = blockW - 8.0f - m::kStripValueW;
+  const float cy = (r.y0 + r.y1) * 0.5f;
+  return {x0, cy - 2.0f, std::max(x0 + 8.0f, x1), cy + 2.0f};
+}
+
+
 
 }  // namespace pq::views::project_patch

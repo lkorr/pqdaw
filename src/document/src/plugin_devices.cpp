@@ -78,6 +78,28 @@ std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, cons
   return ids;
 }
 
+std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d) {
+  std::vector<uint32_t> out;
+  if (!d.plugin) return out;
+  for (const uint32_t id : d.configured)
+    if (d.plugin->param(id) != nullptr && std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+  std::vector<uint32_t> more;
+  auto add = [&](std::string_view name) {
+    if (const auto id = pluginParamId(name); id && d.plugin->param(*id) != nullptr) more.push_back(*id);
+  };
+  for (const LanePtr& l : t.lanes)
+    if (l->param.kind == ParamKind::DeviceParam && l->param.owner == d.id.value) add(l->paramName);
+  for (const Wire& w : wiresOf(p))
+    if (w.to == d.id && !w.toMixer()) add(w.param);
+  for (const ControlMapping& m : controlMappingsOf(p))
+    if (m.target.kind == ParamKind::DeviceParam && m.target.owner == d.id.value) add(m.param);
+  std::sort(more.begin(), more.end());
+  more.erase(std::unique(more.begin(), more.end()), more.end());
+  for (const uint32_t id : more)
+    if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+  return out;
+}
+
 Project withPluginStates(const Project& p, std::span<const std::pair<DeviceId, std::string>> states) {
   if (states.empty()) return p;
   auto stateOf = [&](DeviceId id) -> const std::string* {

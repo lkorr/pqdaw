@@ -847,12 +847,23 @@ bool ProjectLink::pumpPlugins() {  // UI thread
   }
   for (const PluginPool::Edit& e : r.edits) {
     switch (e.kind) {
-      case plugins::ParamEdit::Kind::Begin: ++pluginGesture_; break;  // one undo step per gesture (Q?-VP-e)
-      case plugins::ParamEdit::Kind::End: ++pluginGesture_; break;
+      case plugins::ParamEdit::Kind::Begin:  // one undo step per gesture (Q?-VP-e)
+        ++pluginGesture_;
+        // PB.7: the last touched param (the track's automation follows it); with Configure on, it joins the strip.
+        pluginOpenGesture_ = {e.device.value, e.param};
+        if (ctx_ != nullptr) ctx_->pluginParamTouched(e.device, e.param);
+        break;
+      case plugins::ParamEdit::Kind::End:
+        ++pluginGesture_;
+        pluginOpenGesture_ = {0, 0};
+        break;
       case plugins::ParamEdit::Kind::Output: break;  // the processor's own value (the pool told the controller)
       case plugins::ParamEdit::Kind::Value: {
         const doc::Device* d = doc::findDevice(*store->current(), e.device).device;
         if (d == nullptr || !d->plugin || d->plugin->param(e.param) == nullptr) break;
+        // PB.7: a value outside a gesture on it (a plugin that sends none) touches the param too.
+        if (ctx_ != nullptr && pluginOpenGesture_ != std::pair<uint32_t, uint32_t>{e.device.value, e.param})
+          ctx_->pluginParamTouched(e.device, e.param);
         const Status st = store->dispatchCoalescing(
             doc::SetDeviceParam{e.device, doc::pluginParamName(e.param), std::clamp(e.value, 0.0, 1.0)},
             0x5650340000000000ull | (pluginGesture_ & 0xFFFFFFFFFFull));

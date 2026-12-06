@@ -265,6 +265,10 @@ public:
   // and the follow lane keeps its parameter), shows t's lanes and makes `p` the parameter drawn over t's clips in
   // automation mode. TL.2: a return / master likewise (its lanes show in the project patch view only).
   void showParam(doc::TrackId t, const doc::ParamRef& p);
+  // PB.7: the LAST TOUCHED parameter (a gesture in a plugin's own editor): `p` becomes t's chosen parameter (automation
+  // mode draws it over t's clips) and, while t's lanes are shown, its follow lane's (a pinned `p` is shown already);
+  // hidden lanes stay hidden and no lane is created — drawing on the follow lane or the row creates it.
+  void touchParam(doc::TrackId t, const doc::ParamRef& p);
   // TL.5: whether `p` is pinned under `t`; the follow lane's parameter (nullopt: none yet); whether lane `p` under `t` is
   // the follow lane (shown and not pinned).
   bool pinned(doc::TrackId t, const doc::ParamRef& p) const noexcept;

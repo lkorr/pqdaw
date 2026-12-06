@@ -1947,6 +1947,36 @@ Status setupPluginNodeEditor(Shell& shell) {
   return Ok{};
 }
 
+// PB.7: plugin-node-editor's synth with its PARAMETER STRIP under the picture: latency and gain configured (that order),
+// an LFO's Depth cable into its state param (its row, the range band, the cable ending on the slider), Configure on.
+Status setupPluginParamStrip(Shell& shell) {
+  if (Status s = setupPluginNodeEditor(shell); !s) return s;
+  ViewContext& ctx = shell.context();
+  doc::DocumentStore& store = ctx.store();
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  const doc::Device* synth = keys != nullptr ? scenePlugin(*keys, "pq_test_synth") : nullptr;
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  if (synth == nullptr || v == nullptr) return Error{ErrorCode::NotFound, "plugin-param-strip: no synth", {}};
+  const doc::DeviceId sid = synth->id;
+  const doc::TrackId track = keys->id;
+  for (const uint32_t id : {2u, 1u})
+    if (Status s = store.dispatch(doc::SetPluginParamConfigured{sid, id, true}); !s) return s;
+  const size_t before = doc::findTrackPtr(*ctx.doc(), track)->devices.size();
+  if (!v->addFreeDevice(track, std::string(doc::kModuleItemPrefix) + "lfo"))
+    return Error{ErrorCode::Unknown, "plugin-param-strip: adding the LFO failed", {}};
+  const doc::Track* t = doc::findTrackPtr(*ctx.doc(), track);
+  if (t == nullptr || t->devices.size() <= before) return Error{ErrorCode::NotFound, "plugin-param-strip: no LFO", {}};
+  const doc::DeviceId lfo = t->devices[before]->id;
+  auto e = doc::ops::connectDepthWire(*ctx.doc(), store.ids(), lfo, "", sid, doc::pluginParamName(3), 0.4);
+  if (!e) return e.error();
+  if (Status s = store.dispatch(e->command); !s) return s;
+  ctx.setPluginConfiguring(sid, true);
+  shell.tree().layoutNow();
+  v->focusBand(track, false);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // VP.13b (L23): MIDI Map mode over the Device view: the plugin panel's synth with its gain mapped to CC 21 and its fx's
 // gain picked (waiting for a controller).
 Status setupMidiMap(Shell& shell) {
@@ -4950,6 +4980,7 @@ constexpr SceneEntry kScenes[] = {
     {"browser-plugins", 1280, 800, setupBrowserPlugins},       // VP.7: the same --project (its index; the demo plugins)
     {"plugin-panel", 1280, 800, setupPluginPanel},             // VP.7 (an empty project)
     {"plugin-node-editor", 1280, 800, setupPluginNodeEditor},  // VP.13b
+    {"plugin-param-strip", 1280, 800, setupPluginParamStrip},  // PB.7
     {"midi-map", 1280, 800, setupMidiMap},                     // VP.13b
 };
 

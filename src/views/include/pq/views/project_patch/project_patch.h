@@ -460,14 +460,25 @@ inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title st
 inline constexpr float kPluginFaceInfoH = 14.0f, kPluginFaceButtonH = 18.0f, kPluginFacePad = 6.0f;
 inline constexpr float kPluginFaceCellW = 46.0f, kPluginFaceCellH = 50.0f, kPluginFaceMoreH = 12.0f, kPluginFaceMinW = 148.0f;
 inline constexpr size_t kPluginFaceKnobs = 8, kPluginFaceCols = 4;
+// PB.7: a node editor's PARAMETER STRIP under its picture: one row per strip param (doc::pluginStripParams) — its name,
+// a horizontal slider, its value — kStripPad above and below the rows; the node is at least kStripMinW wide with one.
+inline constexpr float kStripRowH = 18.0f, kStripPad = 4.0f, kStripMinW = 220.0f, kStripNameW = 0.34f, kStripValueW = 52.0f;
 }  // namespace metrics
 
-// PB.4: the params plugin device `d`'s face shows as knobs (plugin_face.cpp): the plugin's own params that are not
-// hidden, read-only or its bypass, those with a value on the device (exposed: a knob turned before) first, each group in
-// the plugin's order, at most metrics::kPluginFaceKnobs; `more` (out): how many such params it leaves out.
-std::vector<uint32_t> pluginFaceParams(const doc::Device& d, size_t* more = nullptr);
+// PB.4: the params plugin device `d`'s face shows as knobs (plugin_face.cpp): PB.7: its strip params first (`strip`:
+// doc::pluginStripParams), then the plugin's own params that are not hidden, read-only or its bypass, those with a value
+// on the device (a knob turned before) first, each group in the plugin's order; at most metrics::kPluginFaceKnobs;
+// `more` (out): how many such params it leaves out.
+std::vector<uint32_t> pluginFaceParams(const doc::Device& d, std::span<const uint32_t> strip, size_t* more = nullptr);
 // The face's size (world units) for plugin device `d` (its knob count and whether a "+n more" line shows).
-ui::Vec2 pluginFaceSize(const doc::Device& d);
+ui::Vec2 pluginFaceSize(const doc::Device& d, std::span<const uint32_t> strip);
+// PB.4 / PB.7: the centre of knob `i` of a plugin face `blockW` wide (face-local world units).
+ui::Vec2 pluginFaceKnobAt(size_t i, size_t count, float blockW);
+// PB.7: a node editor's strip: its height for `rows` rows (0: none), and row `i`'s rect and slider groove (face-local
+// world units; the strip starts under the picture at `top` = kEditorTitleH + the editor's height).
+float pluginStripHeight(size_t rows) noexcept;
+ui::Rect pluginStripRow(size_t i, float top, float blockW) noexcept;
+ui::Rect pluginStripGroove(size_t i, float top, float blockW) noexcept;
 
 // An expanded device (opened to its atoms in place): the size of what is drawn inside its frame, from the view.
 struct ExpandedSize {

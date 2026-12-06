@@ -190,6 +190,17 @@ void ArrangementAutomation::showParam(doc::TrackId t, const doc::ParamRef& p) {
   view_.rowsChanged();
 }
 
+void ArrangementAutomation::touchParam(doc::TrackId t, const doc::ParamRef& p) {  // PB.7
+  if (doc::findTrackPtr(*ctx_.doc(), t) == nullptr || !paramValid(*ctx_.doc(), p)) return;
+  choose(t, p);
+  TrackState& s = state(t);
+  if (!s.shown || std::find(s.pinned.begin(), s.pinned.end(), p) != s.pinned.end()) return;
+  if (s.follow && *s.follow == p && !s.followHidden) return;
+  s.follow = p;
+  s.followHidden = false;
+  view_.rowsChanged();
+}
+
 void ArrangementAutomation::pin(doc::TrackId t, const doc::ParamRef& p) {
   if (doc::findTrackPtr(*ctx_.doc(), t) == nullptr || !paramValid(*ctx_.doc(), p)) return;
   TrackState& s = state(t);

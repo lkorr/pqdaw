@@ -475,6 +475,68 @@ TEST_CASE("VP.4 plugins: the main-thread pump (editor edits as one undo step per
   CHECK(link.pluginPool()->find(fx) == h);
 }
 
+TEST_CASE("PB.7 plugins: a gesture in the plugin (VST3 / CLAP) is the last touched param; with Configure on it joins the strip") {
+  for (const PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    IdSource ids0;
+    auto made = app::ProjectLink::create(c, makeDefaultProject(ids0));
+    REQUIRE(made.ok());
+    std::unique_ptr<app::ProjectLink> link = std::move(*made);
+    auto ctx = std::make_unique<views::ViewContext>(*link);
+    link->attach(*ctx);
+    ctx->setDeviceLibrary(&link->devices());
+    DocumentStore& st = ctx->store();
+    auto t = ops::createTrack(*st.current(), st.ids(), TrackKind::Audio, {}, "Fx");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    auto e = ops::addPluginDevice(*st.current(), st.ids(), t->tracks.at(0), refOf(pqt::fxPath(f)), false, kAppend);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    const DeviceId fx = e->devices.at(0);
+    link->flush();
+    plugins::HostedPlugin* h = link->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->instance() != nullptr);
+    plugins::HostRequests& rq = h->instance()->requests();
+    auto gesture = [&](uint32_t param, double v) {
+      REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Begin, param, 0.0}));
+      REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Value, param, v}));
+      REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::End, param, 0.0}));
+      CHECK(link->pumpPlugins());
+    };
+    // Configure off: the param is the last touched one, its value is synced, nothing is configured.
+    gesture(1, 0.7);
+    REQUIRE(ctx->lastTouchedParam().has_value());
+    CHECK(ctx->lastTouchedParam()->device == fx);
+    CHECK(ctx->lastTouchedParam()->param == pluginParamName(1));
+    const Device* d = findDevice(*st.current(), fx).device;
+    REQUIRE(d != nullptr);
+    CHECK(d->configured.empty());
+    REQUIRE(d->param(pluginParamName(1)) != nullptr);
+    CHECK(d->param(pluginParamName(1))->value == doctest::Approx(0.7));
+    // Configure on: a gesture on another param configures it (its own undo step, the values another).
+    ctx->setPluginConfiguring(fx, true);
+    const size_t before = st.history().cursor();
+    gesture(3, 0.25);
+    CHECK(ctx->lastTouchedParam()->param == pluginParamName(3));
+    d = findDevice(*st.current(), fx).device;
+    CHECK(d->configured == std::vector<uint32_t>{3});
+    CHECK(st.history().cursor() == before + 2);
+    // A value without a gesture (a plugin that sends none) touches too.
+    REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Value, 1, 0.5}));
+    CHECK(link->pumpPlugins());
+    CHECK(ctx->lastTouchedParam()->param == pluginParamName(1));
+    CHECK(findDevice(*st.current(), fx).device->configured == std::vector<uint32_t>{3, 1});
+    link->detach();
+    ctx.reset();
+    link.reset();
+  }
+}
+
 // ---- VP.4b ----------------------------------------------------------------------------------------------------------
 
 TEST_CASE("VP.4b plugins: an offline render and an autosave take the live instance's state, not the last save (Q330)") {

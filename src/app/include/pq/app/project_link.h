@@ -1145,6 +1145,7 @@ private:
   void* pluginWakerUser_ = nullptr;
   MainThreadCalls pluginMain_;  // VP.4b
   uint64_t pluginGesture_ = 0;
+  std::pair<uint32_t, uint32_t> pluginOpenGesture_{0, 0};  // PB.7: (device, param) of the gesture open now
   std::string pluginDir() const;  // the project's folder (the plugins' saved states)
   std::unique_ptr<engine::Engine> engine_;
   // AP.2: the note chains the engine plays (publishNoteStages) and the event slot each went to. UI thread.

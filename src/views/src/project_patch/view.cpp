@@ -2718,7 +2718,18 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
   if (n.kind == NodeKind::Device) {
     const doc::DeviceId d = n.device;
     // TX.knob-curves: over a knob / slider of the block's face or panel, its curve first.
-    if (const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at); !fh.param.empty())
+    const doc::Device* pdev = ctx_.doc() != nullptr ? doc::findDevice(*ctx_.doc(), d).device : nullptr;
+    if (pdev != nullptr && doc::isPluginDevice(*pdev)) {  // PB.7: a plugin param's strip entry (no knob curves: plugins have none)
+      const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at);
+      if (const std::optional<uint32_t> id = doc::pluginParamId(fh.param)) {
+        const bool configured = std::find(pdev->configured.begin(), pdev->configured.end(), *id) != pdev->configured.end();
+        ui::MenuItem it = ui::MenuItem::item(configured ? "Remove from Strip" : "Add to Strip", [this, d, id = *id, configured] {
+          (void)ctx_.store().dispatch(doc::SetPluginParamConfigured{d, id, !configured});
+        });
+        items.push_back(std::move(it));
+        items.push_back(ui::MenuItem::sep());
+      }
+    } else if (const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at); !fh.param.empty())
       if (std::optional<ui::MenuItem> curve = knobCurveMenu(ctx_, d, fh.param)) {
         items.push_back(std::move(*curve));
         items.push_back(ui::MenuItem::sep());

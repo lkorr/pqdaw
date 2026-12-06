@@ -108,7 +108,7 @@ TEST_CASE("PB.4 plugin face: a plugin whose editor is not in its node is its fac
   CHECK(r.u.view().canvas().panelOn(sn) != nullptr);
   // Tape Echo's three params: three knobs in one row (pluginFaceParams), the face sized for them.
   const doc::Device& d = *doc::findDevice(*r.u.ctx.doc(), r.echo).device;
-  CHECK(pluginFaceParams(d) == std::vector<uint32_t>{1, 2, 3});
+  CHECK(pluginFaceParams(d, {}) == std::vector<uint32_t>{1, 2, 3});
   CHECK(n.w >= m::kPluginFaceMinW);
   CHECK(n.h >= m::kEditorTitleH + m::kPluginFaceInfoH + m::kPluginFaceButtonH + m::kPluginFaceCellH);
   // The face draws something in its body (not one flat colour under the title strip).

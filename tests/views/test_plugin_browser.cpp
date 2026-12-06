@@ -457,6 +457,11 @@ TEST_CASE("render: plugin-node-editor (VP.13b: the synth's editor as a node — 
   checkGolden("plugin-node-editor", false);
 }
 
+TEST_CASE("render: plugin-param-strip (PB.7: the synth's node editor with its parameter strip — two configured params, "
+          "an LFO's Depth cable ending on a slider with its range band — and Configure on) matches the golden") {
+  checkGolden("plugin-param-strip", false);
+}
+
 TEST_CASE("render: midi-map (VP.13b: MIDI Map mode over the Device view — a mapped knob, a picked one) matches the golden") {
   checkGolden("midi-map", false);
 }

@@ -68,7 +68,8 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     float ew = 0, eh = 0, bw = 0, bh = 0;
     const std::string rest(std::string_view(f.path).substr(kEditorFacePrefix.size()));
     if (std::sscanf(rest.c_str(), "%fx%f:%fx%f", &ew, &eh, &bw, &bh) != 4 || ew <= 0.0f || eh <= 0.0f) return nullptr;
-    return makeEditorFace(*this, doc::DeviceId{f.owner}, {ew, eh}, {bw, bh});
+    const doc::DeviceId id{f.owner};
+    return makeEditorFace(*this, id, {ew, eh}, {bw, bh}, panel::makeDocPanelTarget(ctx_, id, [c = canvas_]() -> ui::Widget* { return c; }));
   }
   // PB.4: a plugin device not showing its editor: its plugin face ("<prefix><block w>x<h>").
   if (std::string_view(f.path).starts_with(kPluginFacePrefix)) {

@@ -1612,9 +1612,32 @@ void ViewContext::reenableAutomation() {
   notify(view_change::kAutomation);
 }
 
-void ViewContext::showAutomation(doc::TrackId track, const doc::ParamRef& p) {
-  showAutomation_ = ShowAutomationRequest{track, p};
+void ViewContext::showAutomation(doc::TrackId track, const doc::ParamRef& p, bool reveal) {
+  showAutomation_ = ShowAutomationRequest{track, p, reveal};
   notify(view_change::kShowAutomation);
+}
+
+void ViewContext::pluginParamTouched(doc::DeviceId device, uint32_t param) {  // PB.7
+  const doc::Snapshot& s = doc();
+  const doc::DeviceLoc loc = s != nullptr ? doc::findDevice(*s, device) : doc::DeviceLoc{};
+  if (loc.track == nullptr || loc.device->plugin == nullptr || loc.device->plugin->param(param) == nullptr) return;
+  std::string name = doc::pluginParamName(param);
+  const doc::TrackId track = loc.track->id;
+  const std::vector<uint32_t>& conf = loc.device->configured;
+  const bool add = pluginConfiguring(device) && std::find(conf.begin(), conf.end(), param) == conf.end();
+  lastTouched_ = TouchedParam{device, name};
+  showAutomation(track, doc::ParamRef::device(device, std::move(name)), false);
+  if (add) (void)store().dispatch(doc::SetPluginParamConfigured{device, param, true});
+}
+
+bool ViewContext::pluginConfiguring(doc::DeviceId device) const noexcept {
+  return std::find(configuring_.begin(), configuring_.end(), device) != configuring_.end();
+}
+
+void ViewContext::setPluginConfiguring(doc::DeviceId device, bool on) {
+  if (pluginConfiguring(device) == on) return;
+  if (on) configuring_.push_back(device);
+  else std::erase(configuring_, device);
 }
 
 std::optional<ViewContext::ShowAutomationRequest> ViewContext::takeShowAutomation() noexcept {

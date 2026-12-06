@@ -3086,3 +3086,15 @@ Per display (how it was drawn → what was wrong → what changed):
   `depth-ring-idle-wavetable.png`.
 - **Please check:** whether the idle rings are visible enough (or too busy) on a patch with many cables; the ring's
   grab width on small zooms.
+
+## 2026-12-05 · PB.7 · Plugin parameter strip, Configure, last-touched automation (👁)
+- **What changed:** a plugin's node editor shows a strip of sliders under its picture (name, slider, value) for its
+  configured params plus every automated, wired or MIDI-mapped one. The new sliders button in the node's title (left
+  of the keys button) is Configure: while it is lit, a knob you move in the plugin's own editor joins the strip (one
+  undo step each); off, moving knobs adds nothing. Cables dropped on a strip slider drive that param and end on the
+  slider (with its range band); right-click a row → Remove from Strip (a wired / automated one stays). The plugin
+  face (editor closed) shows the same params as its first knobs, with range rings. Moving a knob in the plugin makes
+  it the track's automation parameter (the chooser in automation mode, the follow lane when lanes are shown, no lane
+  made until you draw); drawing on it adds the param to the strip. Golden `tests/views/golden/plugin-param-strip.png`.
+- **Please check:** the strip's look under a real editor (row height, name width); whether Configure should also
+  open lanes when they are hidden; dragging cables onto strip rows at small zooms.

@@ -613,21 +613,55 @@ struct Builder {
       n.typePanel = true;
       panelBlock(n, *own, d.id, nullptr);
     }
-    // VP.6: a plugin device in Node mode is its editor's picture under a title strip.
-    if (!n.expanded && !n.missing && own == nullptr && opt.editorFace && doc::isPluginDevice(d))
+    // PB.7: a plugin block's strip params (doc::pluginStripParams): its node editor's sliders, its plugin face's first
+    // knobs. A wired param shown there takes no pin: its wire ends on the control (as on a panel, TX.mod-all).
+    const bool pluginBlock = !n.expanded && !n.missing && own == nullptr && doc::isPluginDevice(d);
+    std::vector<uint32_t> strip;
+    if (pluginBlock)
+      if (const doc::DeviceLoc loc = doc::findDevice(p, d.id); loc.track != nullptr) strip = doc::pluginStripParams(p, *loc.track, d);
+    // Marks the wired params among `shown` anchored (before the pin rows are counted); place(i) gives shown[i]'s point.
+    auto anchorShown = [&](const std::vector<uint32_t>& shown, bool mark, auto&& place) {
+      if (!opt.controlAnchor) return;
+      for (Port& q : n.inputs) {
+        if (!q.param) continue;
+        const std::optional<uint32_t> id = doc::pluginParamId(q.name);
+        const auto at = id ? std::find(shown.begin(), shown.end(), *id) : shown.end();
+        if (at == shown.end()) continue;
+        if (mark) {
+          q.anchored = true;
+          continue;
+        }
+        const ui::Vec2 c = place(static_cast<size_t>(at - shown.begin()));
+        q.ax = c.x;
+        q.ay = c.y;
+        q.aclear = 0.0f;
+      }
+    };
+    // VP.6: a plugin device in Node mode is its editor's picture under a title strip; PB.7: its strip under the picture.
+    if (pluginBlock && opt.editorFace)
       if (const std::optional<ui::Vec2> es = opt.editorFace(d); es && es->x > 0.0f && es->y > 0.0f) {
         n.editor = true;
         n.editorW = es->x;
         n.editorH = es->y;
-        n.w = std::max(n.w, es->x);
-        n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH);
+        anchorShown(strip, true, [](size_t) { return ui::Vec2{}; });
+        n.w = std::max({n.w, es->x, strip.empty() ? 0.0f : m::kStripMinW});
+        n.h = std::max(rowsHeight(n), es->y + m::kEditorTitleH + pluginStripHeight(strip.size()));
+        const float top = m::kEditorTitleH + es->y, w = n.w;
+        anchorShown(strip, false, [&](size_t i) {
+          const ui::Rect g = pluginStripGroove(i, top, w);
+          return ui::Vec2{(g.x0 + g.x1) * 0.5f, (g.y0 + g.y1) * 0.5f};
+        });
       }
     // PB.4: any other plugin block is its plugin face (name, vendor and format, "Open editor", its params as knobs).
-    if (!n.editor && !n.expanded && !n.missing && own == nullptr && doc::isPluginDevice(d)) {
-      const ui::Vec2 fs = pluginFaceSize(d);
+    if (!n.editor && pluginBlock) {
+      const std::vector<uint32_t> shown = pluginFaceParams(d, strip);
+      anchorShown(shown, true, [](size_t) { return ui::Vec2{}; });
+      const ui::Vec2 fs = pluginFaceSize(d, strip);
       n.pluginFace = true;
       n.w = std::max(n.w, fs.x);
       n.h = std::max(rowsHeight(n), fs.y);
+      const float w = n.w;
+      anchorShown(shown, false, [&](size_t i) { return pluginFaceKnobAt(i, shown.size(), w); });
     }
     if (n.expanded)
       for (const ExpandedSize& e : opt.expanded)
