@@ -298,6 +298,33 @@ TEST_CASE("analyser faces: BR.U — the Waterfall's frame: cached slices, shared
   CHECK(w8.vertices <= 360000.0);
 }
 
+// BR.U: the Stereo Spectrogram's canvas. The scrolling canvas resolved and uploaded, per texel row, everything between
+// the first and the last texel a point touched — and the points arriving (the newest face of the box) and those leaving
+// (the oldest) lie at opposite sides: 105 KB a frame at zoom 1, 448 KB at its cap. Now the 8 × 8 texel tiles they touched.
+TEST_CASE("analyser faces: BR.U — the Stereo Spectrogram resolves and uploads the tiles its points touched") {
+  auto run = [](float zoom) {
+    ZoomRig rig(meta::stereoSpectrogramType(), zoom);
+    const Cost c = rig.measure();
+    StereoSpectrogramShown s0, s1;
+    REQUIRE(stereoSpectrogramShown(*rig.face, s0));
+    const uint64_t b0 = rig.pool->bytesUpdated(), u0 = rig.pool->updates();
+    for (int i = 0; i < 120; ++i) rig.frame(60.0);
+    REQUIRE(stereoSpectrogramShown(*rig.face, s1));
+    REQUIRE(s1.scrolling);
+    REQUIRE(s1.cloud > 1000);
+    CHECK(s1.rebuilds == s0.rebuilds);  // (the canvas scrolled: no full re-splat)
+    const double resolved = static_cast<double>(s1.resolvedTexels - s0.resolvedTexels) / 120.0;
+    const double uploaded = static_cast<double>(rig.pool->bytesUpdated() - b0) / 120.0;
+    MESSAGE("Stereo Spectrogram @ zoom " << zoom << ": " << s1.cloud << " points held, " << resolved << " texels resolved, " << uploaded
+                                         << " B uploaded a frame in " << static_cast<double>(rig.pool->updates() - u0) / 120.0 << " rects; paint " << c.paintMs << " ms");
+    // What is uploaded is what was resolved (whole tiles; a rect is a run of them).
+    CHECK(uploaded <= 4.0 * resolved + 1.0);
+    return uploaded;
+  };
+  CHECK(run(1.0f) <= 30000.0);   // (it was 104653)
+  CHECK(run(8.0f) <= 100000.0);  // (it was 447629)
+}
+
 // The gesture: while the canvas zooms, every frame is another device size. A face with a picture of its own keeps it
 // (stretched) until the size rests: no texture is made and nothing is laid out again on the way.
 TEST_CASE("analyser faces: BR.P — a zoom gesture makes no texture until the size rests") {

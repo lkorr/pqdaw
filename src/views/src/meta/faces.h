@@ -151,6 +151,7 @@ struct StereoSpectrogramShown {
   float yaw = 0, pitch = 0, roll = 0, zoom = 1;
   size_t cloud = 0, ribbon = 0;            // points / ribbon slices held
   uint64_t uploadedRows = 0, redraws = 0;  // canvas rows handed to the texture pool; canvas updates
+  uint64_t resolvedTexels = 0;             // BR.U: texels the scrolling canvas resolved (the tiles new or leaving points touched)
   uint64_t rebuilds = 0;                   // full re-splats (camera / option / size changes, or every update unscrolled)
   bool scrolling = false;                  // the canvas scrolls (new points splatted once)
   dsp::StereoCloudConfig config;
