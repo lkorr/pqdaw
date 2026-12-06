@@ -312,6 +312,86 @@ TEST_CASE("matrix: the Mix reference is the identity at 0, a Hadamard matrix at 
   }
 }
 
+// BR.T: a STEREO pair through Lanes (L on the even lanes, R on the odd ones) → Mix → Merge (the even lanes summed
+// into L, the odd ones into R), on the reference. S1[ear][in]: Stages 1 → Merge relative to Lanes → Merge. P2[ear][in]:
+// the energy that reaches an ear through Mix → Delays (every lane its own time) → Mix → Merge, Σ_k (E·M)[ear][k]² ·
+// (M·F)[k][in]².
+namespace {
+struct StereoThrough {
+  double s1[2][2] = {}, p2[2][2] = {};
+  uint32_t emptyL = 0, emptyR = 0, emptyMid = 0, emptySide = 0, bothEars = 0;
+};
+StereoThrough stereoThrough(uint32_t n, double mix) {
+  const std::vector<double> m = matrixMixReference(n, mix);
+  StereoThrough t;
+  std::vector<double> mf(static_cast<size_t>(n) * 2, 0.0), em(static_cast<size_t>(n) * 2, 0.0);  // [lane · 2 + in / ear]
+  for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t j = 0; j < n; ++j) {
+      mf[i * 2 + (j & 1u)] += m[i * n + j];
+      em[j * 2 + (i & 1u)] += m[i * n + j];
+    }
+  for (uint32_t k = 0; k < n; ++k) {
+    const double l = mf[k * 2], r = mf[k * 2 + 1];
+    t.emptyL += std::fabs(l) < 1e-9, t.emptyR += std::fabs(r) < 1e-9;
+    t.emptyMid += std::fabs(l + r) < 1e-9, t.emptySide += std::fabs(l - r) < 1e-9;
+    t.bothEars += std::fabs(em[k * 2]) > 1e-9 && std::fabs(em[k * 2 + 1]) > 1e-9;
+    for (uint32_t ear = 0; ear < 2; ++ear)
+      for (uint32_t in = 0; in < 2; ++in) t.p2[ear][in] += em[k * 2 + ear] * em[k * 2 + ear] * mf[k * 2 + in] * mf[k * 2 + in] / (n * 0.5);
+  }
+  for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t j = 0; j < n; ++j) t.s1[i & 1u][j & 1u] += m[i * n + j] / (n * 0.5);
+  return t;
+}
+}  // namespace
+
+TEST_CASE("matrix: a stereo pair through the Mix stays the right way round, mid and side both pass, at 4, 8 and 16 lanes") {
+  for (const uint32_t n : {4u, 8u, 16u}) {
+    CAPTURE(n);
+    // Mix 1 → Merge: the stereo pair itself, times 1 (4 lanes), 1 / √2 (8) and 1 / 2 (16).
+    const StereoThrough one = stereoThrough(n, 1.0);
+    const double level = n == 4 ? 1.0 : n == 8 ? std::sqrt(0.5) : 0.5;
+    CHECK(one.s1[0][0] == doctest::Approx(level).epsilon(1e-12));
+    CHECK(one.s1[1][1] == doctest::Approx(level).epsilon(1e-12));
+    CHECK(std::fabs(one.s1[0][1]) < 1e-12);
+    CHECK(std::fabs(one.s1[1][0]) < 1e-12);
+    // What the next Delays stage gets: no empty lane for a mono signal or a side signal at 4 and 16 lanes; at 8 lanes
+    // those fill half of the lanes and a signal on one side fills all of them (modules.h: the trade-off kept at 8).
+    if (n != 8) {
+      CHECK(one.emptyMid == 0);
+      CHECK(one.emptySide == 0);
+    } else {
+      CHECK(one.emptyL == 0);
+      CHECK(one.emptyR == 0);
+      CHECK(one.bothEars == 8);
+    }
+    if (n == 16) CHECK(one.bothEars == 8);
+    for (const double mix : {0.3, 0.55, 0.8, 1.0}) {
+      CAPTURE(mix);
+      const StereoThrough t = stereoThrough(n, mix);
+      // Stages 1: L stays L and R stays R, the same level on both; mid and side both pass.
+      CHECK(t.s1[0][0] > 0.45);
+      CHECK(t.s1[0][0] == doctest::Approx(t.s1[1][1]).epsilon(1e-12));
+      CHECK(std::fabs(t.s1[0][1]) < 0.6 * t.s1[0][0]);
+      CHECK(std::fabs(t.s1[1][0]) < 0.6 * t.s1[1][1]);
+      CHECK(std::fabs(t.s1[0][0] + t.s1[0][1]) > 0.45);  // mid
+      CHECK(std::fabs(t.s1[0][0] - t.s1[0][1]) > 0.4);   // side
+      // Stages 2: an input's energy is not swapped to the other ear.
+      CHECK(t.p2[0][0] >= t.p2[1][0] - 1e-12);
+      CHECK(t.p2[1][1] >= t.p2[0][1] - 1e-12);
+      if (n == 4) {
+        // 4 lanes: the pair passes a Mix stage unchanged at every Mix (modules.h: the trade-off), no lane empty for a
+        // mono or a side signal.
+        CHECK(t.s1[0][0] == doctest::Approx(1.0).epsilon(1e-12));
+        CHECK(std::fabs(t.s1[0][1]) < 1e-12);
+        CHECK(t.emptyMid + t.emptySide == 0);
+      } else if (mix < 1.0) {
+        CHECK(t.emptyL + t.emptyR + t.emptyMid + t.emptySide == 0);
+        CHECK(t.bothEars == n);
+      }
+    }
+  }
+}
+
 TEST_CASE("matrix: setLaneCount and setMatrixStages keep the stage groups, the controls and what is cabled between the stages") {
   Doc d;
   const DeviceId g = d.matrix(8, 2);

@@ -3214,12 +3214,15 @@ uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept
 }
 
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
-  if (!laneCountValid(lanes) || span == 0 || span >= lanes) return false;
-  // Levels counted from the last one (span N / 2): an even one (not span 1) turns back where the bit below its span is
-  // clear; an odd one (and span 1) where the bit above it is set.
-  const uint32_t fromLast = static_cast<uint32_t>(std::countr_zero(lanes) - std::countr_zero(span)) - 1;
-  if (fromLast % 2 == 0 && span > 1) return (i & (span >> 1)) == 0;
-  return (i & (span << 1)) != 0;
+  if (!laneCountValid(lanes) || lanes < 4 || span == 0 || span >= lanes) return false;
+  // Every level but the last turns back where the bit above its span is set (never at 4 lanes); the last one (span
+  // N / 2) where bit N / 4 is clear.
+  if (span * 2 < lanes) return lanes > 4 && (i & (span << 1)) != 0;
+  return (i & (lanes >> 2)) == 0;
+}
+
+uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
+  return lanes == 4 && span == 2 ? 3 - i : i + span;  // 4 lanes, the last level: (0, 3) and (1, 2)
 }
 
 std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
@@ -3232,7 +3235,7 @@ std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
       if ((i & span) != 0) continue;
       const double t = matrixButterflyTurnsBack(lanes, span, i) ? -s : s;
       double* a = &m[static_cast<size_t>(i) * lanes];
-      double* b = &m[static_cast<size_t>(i + span) * lanes];
+      double* b = &m[static_cast<size_t>(matrixButterflyPartner(lanes, span, i)) * lanes];
       for (uint32_t j = 0; j < lanes; ++j) {
         const double x = a[j], y = b[j];
         a[j] = c * x - t * y;
@@ -3276,16 +3279,18 @@ BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, Dev
     if (i != 0) k.setting(ch, "index", static_cast<double>(i));
     x.push_back(Sig{ch, "out"});
   }
-  // log2 N stages of butterflies on the pairs (i, i + span): a' = c·a − s·b, b' = s·a + c·b — or turned back (BR.N:
-  // matrixButterflyTurnsBack, so that equal lanes are not gathered into one), a' = c·a + s·b, b' = c·b − s·a.
+  // log2 N stages of butterflies on the pairs (i, matrixButterflyPartner: i + span): a' = c·a − s·b, b' = s·a + c·b — or turned back (BR.N /
+  // BR.T: matrixButterflyTurnsBack, so that equal lanes are not gathered into one and a stereo pair stays the right way
+  // round), a' = c·a + s·b, b' = c·b − s·a.
   for (uint32_t span = 1; span < lanes; span *= 2)
     for (uint32_t i = 0; i < lanes; ++i) {
       if ((i & span) != 0) continue;
-      const Sig a = x[i], b = x[i + span];
+      const uint32_t j = matrixButterflyPartner(lanes, span, i);
+      const Sig a = x[i], b = x[j];
       const bool back = matrixButterflyTurnsBack(lanes, span, i);
-      const std::string pair = std::to_string(i + 1) + "·" + std::to_string(i + span + 1);
+      const std::string pair = std::to_string(i + 1) + "·" + std::to_string(j + 1);
       x[i] = k.op("muladd", pair + " a", {{"a", back ? s : ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
-      x[i + span] = k.op("muladd", pair + " b", {{"a", back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
+      x[j] = k.op("muladd", pair + " b", {{"a", back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
     }
   k.out(packed(k, std::move(x)));
   return insideOf(k);
