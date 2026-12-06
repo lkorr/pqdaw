@@ -8,6 +8,7 @@
 //   a group's main output / Out what reaches its Out terminal, when exactly one cable does (followed through nested groups)
 //   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real 0 … 1; abs ≥ 0; neg,
 //                              mul, add, sub, min, max from their inputs' ranges (one Raw cable per input, followed);
+//                              clip between two constants or knobs: lo … hi (EF.1: the Envelope Follower's Env);
 //                              a signal times a knob (a value block: a level) keeps the signal's range — the Phase
 //                              Accumulator's Out, Amplitude · frac(phasor + Phase), is 0 … 1
 //   anything else              ±1 (other atom blocks, plugins, audio, a track's own signal, a group's In terminal)

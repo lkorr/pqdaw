@@ -37,6 +37,22 @@ struct Follow {
     return output(only->from, only->port, depth + 1);
   }
 
+  // What a BOUND input `name` of block `id` (a clip's lo / hi) can be: a value block's curve range as it is (a constant:
+  // lo == hi, which `output` calls unknown); anything else: unknown.
+  std::optional<SourceRange> bound(DeviceId id, std::string_view name) {
+    const Wire* only = nullptr;
+    for (const Wire& w : wiresOf(p)) {
+      if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != name) continue;
+      if (only != nullptr) return std::nullopt;
+      only = &w;
+    }
+    if (only == nullptr || only->fromNoteSource() || only->fromMixerOut() || !only->raw()) return std::nullopt;
+    const Device* s = findDevice(p, only->from).device;
+    const dsp::Curve* c = s != nullptr && isValueDevice(*s) ? s->curve(kValueParam) : nullptr;
+    if (c == nullptr || !std::isfinite(c->min) || !std::isfinite(c->max)) return std::nullopt;
+    return SourceRange{std::min(c->min, c->max), std::max(c->min, c->max)};
+  }
+
   // MD.5: an ATOM block's output where the atom bounds it (the Phase Accumulator's Out is amp · frac(phasor + phase):
   // 0 … 1, a unipolar source — it was ±1, so its ring showed both ways at half the span). Unknown: nullopt (±1).
   std::optional<SourceRange> atom(const Device& d, uint32_t depth) {
@@ -49,6 +65,11 @@ struct Follow {
     if (a == "abs") {
       const std::optional<SourceRange> x = in("x");
       return SourceRange{0.0, x ? std::max(std::fabs(x->lo), std::fabs(x->hi)) : 1.0};
+    }
+    if (a == "clip") {  // EF.1: clip(x, lo, hi) between two constants or knobs (value blocks: lo's least, hi's most)
+      const std::optional<SourceRange> lo = bound(d.id, "lo"), hi = bound(d.id, "hi");
+      if (!lo || !hi) return std::nullopt;
+      return SourceRange{lo->lo, hi->hi};
     }
     if (a == "neg") {
       const std::optional<SourceRange> x = in("x");

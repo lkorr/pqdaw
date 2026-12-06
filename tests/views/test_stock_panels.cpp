@@ -108,6 +108,12 @@ TEST_CASE("render: compressor-panel (DY.4, 2x)") {
   checkImage("compressor-panel", presetPanelImage(doc::ModuleKind::Compressor, true));
 }
 
+// EF.1: the Envelope Follower's panel on an audio track: the scope (level and Env traces, 0 … 1) with the Env jack,
+// Gain / Attack / Release, the Detector (Peak), Scale (Lin) and Lookahead (0 ms) chips and the sidechain section.
+TEST_CASE("render: envelope-follower-panel (EF.1, 2x)") {
+  checkImage("envelope-follower-panel", presetPanelImage(doc::ModuleKind::EnvelopeFollower, true));
+}
+
 // DY.6: the Limiter's panel on an audio track: the reduction and output meters, Gain / Ceiling / Release, Auto (on), the
 // Lookahead (3 ms), Link (Stereo) and True Peak (Off) chips.
 TEST_CASE("render: limiter-panel (DY.6, 2x)") {

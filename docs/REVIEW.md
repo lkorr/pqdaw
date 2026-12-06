@@ -3212,3 +3212,14 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Please check:** the Spectrum's motion at your display's rate with music (and that 30 vs 60 Hz in Preferences →
   Display no longer changes how it moves when large); the Waterfall at canvas zoom 4 – 8 in the 3D, SIDE and TOP views;
   the Oscilloscope frozen while cycling CH / the timebase; overviews of a fresh recording while the transport runs.
+
+## 2026-12-06 · EF.1 · 👁 Envelope Follower (sidechain ducking by cable, with lookahead)
+- **What:** a new module, Envelope Follower (Tab menu / browser, next to the Compressor): the level of its input or of
+  a Sidechain source (any track, Pre / Post FX) as a modulation source, the Env jack (0 … 1). Knobs Gain, Attack,
+  Release; chips Peak | RMS, Lin | dB, Lookahead 0 / 1 / 5 / 10 / 20 ms; the Compressor's Sidechain section.
+- **Try:** put it on the pad / bass track, pick the kick as Source, add a Utility after it, drag a cable from Env to
+  the Utility's Gain and pull the depth ring negative: the track ducks under the kick. Set Lookahead 10 ms: the duck
+  is in place before the kick's transient (the whole project plays 10 ms later; PDC lines everything up).
+- **Please check:** the panel's look (the scope shows the level and Env, 0 at the bottom, 1 at the top: is a 52 ms
+  scope the display you want, or a slow scrolling one?); whether Lin or dB is the better default for Scale; the
+  default Attack 5 ms / Release 150 ms.

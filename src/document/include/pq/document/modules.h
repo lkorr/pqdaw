@@ -56,7 +56,8 @@ enum class ModuleKind : uint8_t {
   Lanes, Merge, Unpack, Pack,               // FD.2: lane cables
   Spread,                                   // FD.3
   Matrix,                                   // FD.4
-  Reverb                                    // FD.6
+  Reverb,                                   // FD.6
+  EnvelopeFollower                          // EF.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -464,6 +465,33 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // and its windows and followers decay; the region sleeps once the reduction has released to 2^-30 dB.
 inline constexpr double kLimiterDetectorDelay = 7.0;  // frames det runs behind src (truepeak's 6 + 1)
 BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+// ---- EF.1: the Envelope Follower (sidechain ducking by cable; user 2026-12-06) -----------------------------------------
+// A group of atom and value blocks (no native engine), stereo, block-wise like the Compressor, whose pieces it shares
+// (modules.cpp sidechainSection, linkedLevel): the level of a signal as a MODULATION SOURCE.
+//   detector  det = mux(Sidechain, In, lerp(In, SC, SC Mix)): the Compressor's Sidechain section (the child group
+//             "Sidechain" with its EQ Band and Gain, the cablesource picker, Mix, Listen)
+//   level     Detector 0 Peak: max(|L|, |R|) (linked); 1 RMS: sqrt(window(max(L², R²), 5 ms, mean)); times Gain
+//             (−24 … +24 dB, the block's linear gain: one mono multiply)
+//   envelope  follow(level, Attack, Release) (the Compressor's ranges; defaults 5 ms / 150 ms)
+//   Env       the block "Env" = clip(e, 0, 1) with e the envelope (Scale 0 Lin) or 1 + dB(max(envelope, 1e-3)) / 60
+//             (Scale 1 dB: −60 … 0 dB over 0 … 1). The panel's jack (a modsource element) is this block's output: a cable
+//             source like any output, declared 0 … 1 by its clip (wire_depth.h: unipolar, so a Depth cable from it
+//             pushes one way; a negative depth on a gain ducks)
+//   output    Out = latency(In, 0, Lookahead): the audio unchanged and Lookahead late (0 / 1 / 5 / 10 / 20 ms: a stepped
+//             curve in seconds at the positions 0, ¼, ½, ¾, 1 feeding latency's const `time`; 0: a wire, no atom;
+//             a change recompiles). The reported latency is round(la · sr) samples, so the PDC delays every other
+//             track (and compensates the sidechain cable: lower.h "Sidechains") while the Env cable is modulation,
+//             never delayed: Env LEADS the audio leaving the module by the Lookahead. On the track being ducked, with
+//             the kick as the sidechain and Env cabled to a gain after the module, the duck starts Lookahead before the
+//             kick's transient is heard (tests/app/test_envelope_follower_module.cpp). Listen 1: Out = det
+// Stepped switches (Detector, Scale, Sidechain, EQ On, Listen) lower as literals: only the chosen path is computed, and
+// with nothing reading Env (no cable, no display) the detector is not scheduled at all.
+// Panel: the scope (the level and Env as two traces of one tap, 0 at the bottom rule, 1 at the top) with the Env jack;
+// knobs Gain, Attack, Release; chips Detector, Scale, Lookahead; the Sidechain section.
+// Sleep: on a silent input the level is 0, the follower decays to 0 and the region sleeps like the Compressor's.
+inline constexpr double kEnvelopeFollowerDbRange = 60.0;
+BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
 // ---- MX.2: the Math module (docs/plans/MX.md "Semantics"; its face MX.3) ----------------------------------------------
 // A group combining two signals by one op picked from five categories. Built only from atom and value blocks:
