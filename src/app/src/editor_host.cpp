@@ -272,6 +272,7 @@ struct EditorHost::Entry {
   double captureSince = 0.0; // ... since when
   double hiddenAt = 0.0;     // its node left the screen with the session kept (0: shown, or no session)
   bool tapDevice = false;    // its OpenGL tap was started with the capture device (else: restarted when it arrives)
+  bool tapWanted = false;    // its OpenGL tap is still to start (the hooks' modules were not loaded yet)
   std::shared_ptr<std::atomic<bool>> shownFlag = std::make_shared<std::atomic<bool>>(false);  // the arrival wakes only then
   float wantZoom = 0.0f;     // a zoom to ask the editor's scale for (0: none)
   double zoomAt = 0.0;       // ... settled since
@@ -817,6 +818,12 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Window) ShowWindow(e.hwnd, SW_SHOW);
   e.infoSerial = e.inst->paramInfoSerial();
   e.openedAt = nowSeconds();
+  // Opened at the display's scale (its size was to be measured) under a zoom that wants another: asked like after a
+  // zoom — once its first picture is there and the zoom stood (the face told the zoom before this editor was open).
+  if (m == doc::PluginEditorMode::Node && e.scaleSupported && lastZoom_ > 0.0f && std::fabs(scaleFor(lastZoom_) - e.scale) >= 0.01f) {
+    e.wantZoom = lastZoom_;
+    e.zoomAt = e.openedAt;
+  }
 }
 
 // PB.5: the node's size of its own (Device::editorW / H; none: 0 x 0).
@@ -933,7 +940,18 @@ void EditorHost::send(Entry& e, void* target, uint32_t msg, uintptr_t wp, intptr
 
 void EditorHost::startTap(Entry& e) {
   e.tap.reset();
+  e.tapWanted = false;
   if (e.hwnd == nullptr) return;
+  // BR.S: the hooks' modules are loaded on the capture device's thread (GlTap::prepare, before the device). Not done
+  // yet (the first editor right after the first plugin): the tap starts when it is (takeWarm) and the editor's
+  // windows are invalidated then — an open never waits for the loader's lock (measured: 0.2 – 13 s behind the GPU
+  // driver's modules).
+  // The same while that thread still creates the device: installing the hooks suspends every thread, and one inside
+  // the GPU driver's kernel calls is only suspended when it leaves them (measured: installs of 3 – 5 s then, 1 ms else).
+  if (warm_.valid() && !deviceReady()) {
+    e.tapWanted = true;
+    return;
+  }
   std::shared_ptr<std::atomic<bool>> flag = e.arrived;
   std::function<void()> wake = cfg_.wake;
   // BR.S: with the capture device if it exists by now (never waited for: without it the tap reads back, and is started
@@ -1048,7 +1066,7 @@ void EditorHost::pump() {
         if (hasOpenGlChild(ep->hwnd)) {
           ep->glChild = true;
           ++stats_.glEditors;
-          if (!ep->tap) {
+          if (!ep->tap && !ep->tapWanted) {
             probeFailed(id, *ep, true);
             continue;
           }
@@ -1207,7 +1225,9 @@ std::optional<ui::Vec2> EditorHost::nodeSize(doc::DeviceId d) {
 // adapter move.
 void EditorHost::warmDevice() {
   if (device_ || deviceFailed_ || warm_.valid()) return;
-  warm_ = CaptureDevice::createAsync(haveLuid_ ? wantLuid_ : cfg_.adapterLuid, cfg_.wake);
+  // (first on that thread: the OpenGL hooks' module loads, so the UI thread's install never waits for the loader's
+  // lock behind the GPU driver's modules: GlTap::prepare)
+  warm_ = CaptureDevice::createAsync(haveLuid_ ? wantLuid_ : cfg_.adapterLuid, [] { GlTap::prepare(); }, cfg_.wake);
 }
 
 void EditorHost::takeWarm() {
@@ -1216,15 +1236,16 @@ void EditorHost::takeWarm() {
   if (!d) {
     std::fprintf(stderr, "pqdaw: no capture device for the plugin editors: %s\n", d.error().message.c_str());
     deviceFailed_ = true;
-    return;
+  } else {
+    device_ = std::move(*d);
   }
-  device_ = std::move(*d);
   // The device is on the renderer's adapter if that was known when its creation started; else picture() moves it.
-  for (auto& [id, x] : entries_)  // VP.6c: the taps started without it write into its textures from now on
-    if (x->tap && !x->tapDevice) {
+  for (auto& [id, x] : entries_)  // VP.6c: the taps waiting for the hooks, or started without the device, start with them
+    if (x->hwnd != nullptr && x->mode == doc::PluginEditorMode::Node && (x->tapWanted || (x->tap && !x->tapDevice && device_))) {
       startTap(*x);
-      if (x->hwnd) RedrawWindow(x->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+      RedrawWindow(x->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
+  if (!device_) return;
   for (auto& [id, x] : entries_)
     if (x->wantCapture && x->shown) startCapture(*x);
 }

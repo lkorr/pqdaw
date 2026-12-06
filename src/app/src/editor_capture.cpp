@@ -92,10 +92,12 @@ Result<std::unique_ptr<CaptureDevice>> CaptureDevice::create(const uint8_t* luid
   return d;
 }
 
-std::future<Result<std::unique_ptr<CaptureDevice>>> CaptureDevice::createAsync(const uint8_t* luid, std::function<void()> done) {
+std::future<Result<std::unique_ptr<CaptureDevice>>> CaptureDevice::createAsync(const uint8_t* luid, std::function<void()> first,
+                                                                               std::function<void()> done) {
   std::vector<uint8_t> id;
   if (luid != nullptr) id.assign(luid, luid + 8);
-  return std::async(std::launch::async, [id = std::move(id), done = std::move(done)]() -> Result<std::unique_ptr<CaptureDevice>> {
+  return std::async(std::launch::async, [id = std::move(id), first = std::move(first), done = std::move(done)]() -> Result<std::unique_ptr<CaptureDevice>> {
+    if (first) first();
     // (the WinRT device made here is used from the UI thread and the capture threads: the process keeps its
     // multi-threaded apartment for good, so this thread's end takes nothing with it)
     CO_MTA_USAGE_COOKIE cookie{};

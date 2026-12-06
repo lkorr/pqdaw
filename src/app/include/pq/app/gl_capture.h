@@ -69,6 +69,10 @@ public:
 
   // Process-wide (main thread).
   static bool hooksInstalled() noexcept;
+  // BR.S: any thread, once: loads opengl32 and builds the hooks' trampolines (everything that needs the loader's lock),
+  // so that start()'s install on the UI thread only suspends the threads and patches. Without it start() does it.
+  static void prepare();
+  static bool prepared() noexcept;  // prepare() finished (start() will not load anything)
   static void collect() noexcept;   // hooks removed when no tap is left and no context holds our objects
   static void shutdown() noexcept;  // hooks removed now (objects in live contexts are left to them)
   static uint64_t passedThrough() noexcept;  // swaps into windows of no tap, since the process started

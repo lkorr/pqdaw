@@ -191,6 +191,9 @@ bool prepare(Hook& h, std::string& why) {
   return true;
 }
 
+using NextThread = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+NextThread gNextThread = nullptr;  // ntdll!NtGetNextThread (prepareAll)  // lint-static-ok: app, set once under gPrepareMutex
+
 // Every other thread of the process suspended (no allocation while they are: one may hold the heap's lock).
 // BR.S: the threads come from ntdll's NtGetNextThread (this process's only: a few dozen handles), not from a toolhelp
 // snapshot (every thread of the SYSTEM: measured 60 ms idle, up to 3 s on a loaded machine, on the UI thread with the
@@ -204,9 +207,7 @@ struct Freeze {
   Freeze() {
     threads.reserve(kMaxThreads);
     ips.reserve(kMaxThreads);
-    using NextThread = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
-    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-    const auto next = nt != nullptr ? reinterpret_cast<NextThread>(reinterpret_cast<void*>(GetProcAddress(nt, "NtGetNextThread"))) : nullptr;
+    const NextThread next = gNextThread;  // (resolved by prepareAll: nothing here takes the loader's lock)
     const DWORD self = GetCurrentThreadId();
     if (next != nullptr) {
       HANDLE prev = nullptr, t = nullptr, own = nullptr;
@@ -848,11 +849,30 @@ BOOL WINAPI hkWglDeleteContext(HGLRC rc) {
   return orig<BOOL(WINAPI*)(HGLRC)>(kHkWglDelete)(rc);
 }
 
-Status installAll() {
-  if (gInstalled) return Ok{};
+// BR.S: everything of the hooks that loads modules or resolves exports (the loader's lock), once, on any thread:
+// GlTap::prepare runs it on the capture device's thread BEFORE that thread creates the D3D device. Measured without
+// it: the UI thread's LoadLibrary here waited 0.2 – 13 s for the loader's lock while the device's thread loaded the
+// GPU driver's modules. installAll (the UI thread) then only suspends the threads and writes the five-byte jumps.
+std::mutex gPrepareMutex;  // lint-static-ok: app
+bool gPrepareDone = false;  // lint-static-ok: app, under gPrepareMutex
+std::atomic<bool> gPrepared{false};  // lint-static-ok: app: prepareAll finished (either way)
+std::string gPrepareError;  // lint-static-ok: app, under gPrepareMutex
+
+Status prepareAll() {
+  std::lock_guard lock(gPrepareMutex);
+  if (gPrepareDone) return gPrepareError.empty() ? Status{Ok{}} : Status{Error{ErrorCode::Unsupported, gPrepareError, {}}};
+  gPrepareDone = true;
+  struct Done {
+    ~Done() { gPrepared.store(true, std::memory_order_release); }
+  } done;
+  if (HMODULE nt = GetModuleHandleW(L"ntdll.dll"))
+    gNextThread = reinterpret_cast<NextThread>(reinterpret_cast<void*>(GetProcAddress(nt, "NtGetNextThread")));
   if (gWgl.module == nullptr) {
     HMODULE m = LoadLibraryW(L"opengl32.dll");  // (kept loaded)
-    if (m == nullptr) return Error{ErrorCode::Device, "opengl32.dll did not load", {}};
+    if (m == nullptr) {
+      gPrepareError = "opengl32.dll did not load";
+      return Error{ErrorCode::Device, gPrepareError, {}};
+    }
     load(gWgl.GetCurrentContext, m, "wglGetCurrentContext");
     load(gWgl.GetCurrentDC, m, "wglGetCurrentDC");
     load(gWgl.MakeCurrent, m, "wglMakeCurrent");
@@ -861,9 +881,27 @@ Status installAll() {
   }
   std::string why;
   for (Hook& h : gHooks)
-    if (!prepare(h, why)) return Error{ErrorCode::Unsupported, "the OpenGL hooks: " + why, {}};
+    if (!prepare(h, why)) {
+      gPrepareError = "the OpenGL hooks: " + why;
+      return Error{ErrorCode::Unsupported, gPrepareError, {}};
+    }
+  return Ok{};
+}
+
+Status installAll() {
+  if (gInstalled) return Ok{};
+  const bool timing = std::getenv("PQ_EDITOR_TIMING") != nullptr;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto lap = [&](const char* what) {
+    if (timing)
+      std::fprintf(stderr, "pqdaw: editor timing:     GL hooks: %s at %.1f ms\n", what,
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  };
+  if (Status s = prepareAll(); !s) return s;
+  lap("prepared");
   {
     Freeze f;
+    lap("threads suspended");
     for (Hook& h : gHooks) {
       uint8_t code[8];
       std::memcpy(code, h.saved, 8);
@@ -875,6 +913,7 @@ Status installAll() {
       h.installed = true;
     }
   }
+  lap("patched, threads resumed");
   gInstalled = true;
   return Ok{};
 }
@@ -979,6 +1018,8 @@ GlTap::Stats GlTap::stats() const noexcept {
 }
 
 bool GlTap::hooksInstalled() noexcept { return gInstalled; }
+void GlTap::prepare() { (void)prepareAll(); }
+bool GlTap::prepared() noexcept { return gPrepared.load(std::memory_order_acquire); }
 uint64_t GlTap::passedThrough() noexcept { return gPassed.load(std::memory_order_relaxed); }
 uint32_t GlTap::contexts() noexcept { return gCtxCount.load(std::memory_order_relaxed); }
 

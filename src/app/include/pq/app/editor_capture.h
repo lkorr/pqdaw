@@ -45,8 +45,10 @@ class CaptureDevice {
 public:
   // `luid`: the adapter to create the device on (null or not found: the default hardware adapter).
   static Result<std::unique_ptr<CaptureDevice>> create(const uint8_t* luid);
-  // BR.S: create() on a thread of its own (`luid` is copied); `done` is called there when it finished (any result).
-  static std::future<Result<std::unique_ptr<CaptureDevice>>> createAsync(const uint8_t* luid, std::function<void()> done);
+  // BR.S: create() on a thread of its own (`luid` is copied); `first` runs there before it (work that must not wait
+  // behind the device's module loads), `done` when it finished (any result).
+  static std::future<Result<std::unique_ptr<CaptureDevice>>> createAsync(const uint8_t* luid, std::function<void()> first,
+                                                                         std::function<void()> done);
   ~CaptureDevice();
   CaptureDevice(const CaptureDevice&) = delete;
   CaptureDevice& operator=(const CaptureDevice&) = delete;
