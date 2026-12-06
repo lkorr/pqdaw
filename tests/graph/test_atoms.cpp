@@ -79,6 +79,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "granular",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).
       "plugin",
+      // MX.5: a lookahead's lead (x as it is, reporting latency).
+      "lead",
   };
   for (const char* n : names) {
     CAPTURE(n);

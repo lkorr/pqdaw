@@ -231,7 +231,12 @@ TEST_CASE("MX.2 Math: every op against its reference over the edge sweep, interp
   }
   const double tol = valueBlockUnits(d.dev(d.info(mods.front().group).roles.tolerance));
   CHECK(tol == doctest::Approx(kMathDefaultTolerance).epsilon(1e-6));
-  for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status == WireStatus::Lowered);
+  // (MX.5: the A / B values are normals, replaced by the cables into both inputs: Inactive.)
+  for (const WireState& s : wireStates(d.doc(), library())) {
+    const Wire* w = findWire(d.doc(), s.id);
+    REQUIRE(w != nullptr);
+    CHECK(s.status == (w->normal ? WireStatus::Inactive : WireStatus::Lowered));
+  }
   for (const bool jit : {false, true}) {
     CAPTURE(jit);
     auto link = makeLink(d.store.current(), jit);

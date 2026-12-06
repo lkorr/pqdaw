@@ -17,6 +17,7 @@
 
 #include "lanes_face_fixture.h"
 #include "pq/document/commands.h"
+#include "pq/document/lower.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
 #include "pq/views/meta/face_targets.h"
@@ -171,7 +172,9 @@ void exercise(Spec spec) {
     if (!u.ctx.detailVisible()) {
       auto* l = dynamic_cast<Label*>(u.d.find("main/status-bar/message"));
       REQUIRE(l != nullptr);
-      CHECK_MESSAGE(l->text().find("depth +50 %") != std::string::npos, l->text());
+      // MX.5: on a number curve (the VCA's dial) the depth reads in units (lower.h depthInUnits)
+      const bool units = doc::depthInUnits(*u.ctx.doc(), r.wire());
+      CHECK_MESSAGE(l->text().find(units ? "depth +0.5 " : "depth +50 %") != std::string::npos, l->text());
     }
     // A drag along the control's axis: the depth by the control's own law, one undo step.
     constexpr float kD = 20.0f;
