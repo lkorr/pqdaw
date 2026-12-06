@@ -22,6 +22,7 @@
 #include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
+#include "pq/views/audio_clip/clip_edits.h"
 #include "pq/views/audio_clip/clip_controls.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/prefs/audio_prefs.h"
@@ -56,6 +57,8 @@ struct Fixture {
       if (t.name == "Drums" && !beat.clip.valid()) beat = {t.id, t.clips.at(0).id};
     });
     REQUIRE(beat.clip.valid());
+    // BR.Q: a clip's transpose starts in steps (the fixture's file says cents: this clip as a new one is).
+    REQUIRE(clip_edits::setTranspose(ctx, beat, doc::AudioTranspose{}));
     ctx.setDetailVisible(true);
     ctx.setDetailClip(beat);
     d.tree().layoutNow();
@@ -241,6 +244,7 @@ TEST_CASE("AC.look: the transpose knob - Up / Down one step of the clip's tuning
   auto* knob = dynamic_cast<audio_clip::ClipKnob*>(f.box("clip/transpose"));
   REQUIRE(knob != nullptr);
   CHECK(f.clip().warp == doc::AudioWarp::Off);  // Off plays the transpose
+  REQUIRE(f.clip().transpose.unit == doc::TransposeUnit::Steps);  // (the keys step in the transpose's unit)
   f.d.tree().layoutNow();
   // A click focuses it (no change, no step).
   size_t h = f.history();
@@ -276,12 +280,22 @@ TEST_CASE("AC.look: the transpose knob - Up / Down one step of the clip's tuning
   CHECK(knob->value() == doctest::Approx(386.3137).epsilon(1e-6));
   CHECK(knob->readout() == "5/4 \xC2\xB7 386.3 \xC2\xA2");
   CHECK(f.history() == h + 1);
-  // Up from 5/4 (386.3 c): the next degree above, 4 steps (400 c); Down from there: 3 steps.
+  // BR.Q (was: the next degree, as Steps): Up / Down keep the unit — from 5/4 (386.3 c) the small ratio nearest one
+  // step (100 c) up, 4/3 (498 c); Down from there the one nearest 398 c.
   f.d.press("Up");
-  CHECK(f.clip().transpose.unit == doc::TransposeUnit::Steps);
-  CHECK(f.clip().transpose.steps == 4);
+  CHECK(f.clip().transpose.unit == doc::TransposeUnit::Ratio);
+  CHECK(f.clip().transpose.ratio == tuning::Rational(4, 3));
   f.d.press("Down");
-  CHECK(f.clip().transpose.steps == 3);
+  CHECK(f.clip().transpose.unit == doc::TransposeUnit::Ratio);  // (19/15, 409 c: the small ratio nearest 398 c)
+  CHECK(knob->value() < 450.0);
+  CHECK(knob->value() > 350.0);
+  // In cents: 1 c a press.
+  f.d.press("1");
+  f.d.type("50c");
+  f.d.press("Enter");
+  f.d.press("Up");
+  CHECK(f.clip().transpose.unit == doc::TransposeUnit::Cents);
+  CHECK(f.clip().transpose.cents == doctest::Approx(151.0));
   // Shift+Up on a ratio keeps it exact: 5/4 -> 5/2.
   f.d.press("5");
   f.d.type("/4");
@@ -401,10 +415,7 @@ TEST_CASE("AC.fix: Shift+Up / Down is an octave whatever the tuning (31-EDO: 31 
   };
   // 31-EDO: an octave is 31 steps (stays Steps).
   retune(*tuning::Edo::make(31));
-  CHECK(f.clip().transpose.unit == doc::TransposeUnit::Cents);  // 0 c: Shift+Up would add 1200 c
-  f.d.press("Up");
-  f.d.press("Down");
-  REQUIRE(f.clip().transpose.unit == doc::TransposeUnit::Steps);
+  REQUIRE(f.clip().transpose.unit == doc::TransposeUnit::Steps);  // (BR.Q: the default unit)
   f.d.press("Shift+Up");
   CHECK(f.clip().transpose.unit == doc::TransposeUnit::Steps);
   CHECK(f.clip().transpose.steps == 31);

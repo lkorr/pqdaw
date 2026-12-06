@@ -445,7 +445,8 @@ TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), revers
   CHECK_FALSE(parseTranspose("0/2").has_value());
   CHECK(formatTranspose(*parseTranspose("3/2")) == "3/2");
   // M6 review L19: cents read as semitones when whole ("0 st", not "0c"), else with the cent sign; both parse back.
-  CHECK(formatTranspose(doc::AudioTranspose{}) == "0 st");
+  CHECK(formatTranspose(doc::AudioTranspose::inCents(0.0)) == "0 st");
+  CHECK(formatTranspose(doc::AudioTranspose{}) == "0");  // BR.Q: a clip's transpose starts in steps
   CHECK(formatTranspose(*parseTranspose("-700c")) == "-7 st");
   CHECK(formatTranspose(*parseTranspose("386.3c")) == "386.3 \xC2\xA2");
   for (const char* t : {"0 st", "-7 st", "386.3 \xC2\xA2"}) CHECK(formatTranspose(*parseTranspose(t)) == t);
@@ -454,7 +455,8 @@ TEST_CASE("audio clip view: transpose entry, gain, warp (from its shape), revers
   CHECK(transposeReadout(*parseTranspose("7"), 700.0) == "+7 stp");
   CHECK(transposeReadout(*parseTranspose("-700c"), -700.0) == "-7 st");
   CHECK(transposeReadout(*parseTranspose("386.3c"), 386.3) == "+386.3 \xC2\xA2");
-  CHECK(transposeReadout(doc::AudioTranspose{}, 0.0) == "0 st");
+  CHECK(transposeReadout(doc::AudioTranspose::inCents(0.0), 0.0) == "0 st");
+  CHECK(transposeReadout(doc::AudioTranspose{}, 0.0) == "0 stp");  // BR.Q: the default unit
   // M6 review M11: Warp as N-Bar Loop's count in the clip's signature, any whole number with a detected tempo.
   CHECK(loopBarsFor(4.0, 0.0) == 2);             // no detection: the power of two nearest 120 BPM (2 bars of 4/4)
   CHECK(loopBarsFor(6.0, 120.0) == 3);           // 3 bars of 4/4 at 120: no longer forced to 2 or 4

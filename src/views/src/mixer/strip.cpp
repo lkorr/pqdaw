@@ -249,7 +249,11 @@ void MixerController::openMonitorMenu(Widget& chooser, doc::TrackId id) {
   ViewContext* c = &ctx;
   std::vector<MenuItem> items;
   for (const doc::MonitorMode m : {doc::MonitorMode::In, doc::MonitorMode::Auto, doc::MonitorMode::Off}) {
-    const char* label = m == doc::MonitorMode::In ? "Monitor In (always)" : m == doc::MonitorMode::Auto ? "Monitor Auto (while armed)" : "Monitor Off";
+    // BR.Q: Auto monitors Ext. In while armed; a track / Resampling source is never played through under Auto.
+    const bool internal = t->kind == doc::TrackKind::Audio && doc::audioInWireOf(*ctx.doc(), id) != nullptr;
+    const char* label = m == doc::MonitorMode::In ? "Monitor In (always)"
+                        : m == doc::MonitorMode::Auto ? (internal ? "Monitor Auto (off: records silently)" : "Monitor Auto (while armed)")
+                                                      : "Monitor Off";
     MenuItem it = MenuItem::item(label, [c, id, m] {
       if (Status s = c->store().dispatch(doc::SetTrackMonitor{id, m}); !s) c->setStatus("Monitor: " + s.error().message);
     });
@@ -418,7 +422,7 @@ void MixerStrip::build(doc::TrackKind kind) {
     }
     if (kind == doc::TrackKind::Audio) {  // T6.7: an audio track's input; RT.3: Audio From over its channel (both layouts)
       auto& in = add<Chooser>("audio-in");
-      in.setInfo("Audio From", "What this track hears (Monitor) and records while armed: Ext. In (the audio device's "
+      in.setInfo("Audio From", "What this track records while armed (and plays through under Monitor): Ext. In (the audio device's "
                                "inputs, Preferences: Audio), Resampling (the master), No Input, or another track. The "
                                "same setting is the cable into the track's Audio In in the circuit.");
       in.onOpen = [this, ctl](Widget& self) { ctl->openAudioInMenu(self, id_); };
@@ -429,8 +433,9 @@ void MixerStrip::build(doc::TrackKind kind) {
       ch.onOpen = [this, ctl](Widget& self) { ctl->openAudioChannelMenu(self, id_); };
       audioChannel_ = &ch;
       auto& mon = add<Chooser>("monitor");
-      mon.setInfo("Monitor", "In: always hear the input. Auto: hear it while the track is armed, unless the track "
-                             "plays a clip while the transport plays without recording. Off: never.");
+      mon.setInfo("Monitor", "In: always hear the input through this track. Auto: Ext. In is heard while the track is "
+                             "armed (unless it plays a clip while the transport plays without recording); another "
+                             "track or Resampling is recorded without being played through. Off: never.");
       mon.onOpen = [this, ctl](Widget& self) { ctl->openMonitorMenu(self, id_); };
       monitor_ = &mon;
     }

@@ -135,6 +135,12 @@ struct MenuItem {
 
 // A menu popup. Paints its items itself (no widget per item). Size from the items' text measured with the
 // tree's resources at open (UiTree::setResources), else an estimate.
+// BR.Q type to jump: printable keys typed into the menu with key focus (a submenu: that one) collect in a short buffer
+// and the highlight moves to the first selectable item whose label matches it, ASCII case-insensitive — a label that
+// STARTS with the buffer first, else one with a WORD starting with it, else one CONTAINING it. A key that would leave
+// no match is dropped (the buffer stays what still matches). Backspace removes one character; kTypeReset seconds
+// without a key, a highlight moved another way (arrows, pointer) or a choice empty it. The matched part of the
+// highlighted label is underlined. Space is typed text once the buffer is non-empty (else it chooses, as Enter).
 class Menu : public Control {
 public:
   explicit Menu(std::vector<MenuItem> items, std::string name = "menu");
@@ -153,6 +159,8 @@ public:
   int32_t scroll() const noexcept { return scroll_; }  // SW.6: device px the items are scrolled up by
   bool scrollable() const noexcept { return maxScroll() > 0; }
   bool selectable(int32_t i) const noexcept;
+  static constexpr double kTypeReset = 1.0;
+  std::string_view typed() const noexcept { return typed_; }  // the type-to-jump buffer (lower case)
   // At least this wide (device px), e.g. a dropdown's width.
   void setMinWidthPx(int32_t w);
 
@@ -176,7 +184,15 @@ private:
   int32_t maxScroll() const noexcept;
   void setScroll(int32_t px);
   void reveal(int32_t i);
+  // Type to jump: where `typed` matches item i's label (npos: nowhere) and the match's rank (0 prefix, 1 word, 2 inside).
+  static size_t matchAt(std::string_view label, std::string_view typed, int32_t& rank) noexcept;
+  int32_t firstMatch(std::string_view typed) const noexcept;
+  bool typeChar(char c);
+  void clearTyped();
+  void armTypeReset();
   std::vector<MenuItem> items_;
+  std::string typed_;
+  uint32_t typeTimer_ = 0;
   mutable std::vector<int32_t> offsets_;
   mutable float offsetsScale_ = 0.0f;
   mutable int32_t offsetsItem_ = 0;  // (the theme's item height they were summed with)

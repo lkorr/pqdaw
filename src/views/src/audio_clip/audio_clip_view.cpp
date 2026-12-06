@@ -1588,7 +1588,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   transpose_ = &clipCard.add<audio_clip::TransposeKnob>(*this, ts);
   transpose_->setWidth(Length::fixed(100));
   transpose_->setHeight(Length::fixed(kClipKnobH));
-  transpose_->setInfo("Transpose", "Drag in steps of the clip's tuning (Shift: free cents). Up / Down: one step; Shift+Up / "
+  transpose_->setInfo("Transpose", "Drag in steps of the clip's tuning (Shift: free cents). Up / Down: one step (1 \xC2\xA2 in cents); Shift+Up / "
                                    "Down: an octave (12 semitones, whatever the tuning). Type 7 for 7 steps, 386.3c for "
                                    "cents, +7st for semitones, 5/4 for an exact ratio (double-click or start typing). Every "
                                    "warp mode but Re-Pitch (which follows the tempo).");

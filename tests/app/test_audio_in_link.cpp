@@ -257,7 +257,42 @@ TEST_CASE("RT.2 Resampling records the master without the recording track (B mon
   CHECK(worstVsMaster(r, take, e0, kLat, 0.5) <= 1e-6);
 }
 
-TEST_CASE("RT.2 monitor Off / In / Auto with a cable source: B adds nothing, A again, A again while armed only") {
+double peak(const std::vector<float>& x) {
+  double p = 0.0;
+  for (float v : x) p = std::max(p, static_cast<double>(std::fabs(v)));
+  return p;
+}
+
+TEST_CASE("BR.Q a take recorded from a track's mixer has the source's mixer level: fader at -24 dB, peak 24 dB down") {
+  // The ticket: "1 Audio" recorded "1 MIDI" (fader -24.7 dB) before its mixer and the take clipped. Audio From's
+  // default is now the source's mixer (views: test_audio_from); here what that records.
+  double pre = 0.0;
+  {  // pre-fader: A's last device, the fader at -24 dB changes nothing in the take
+    Rig r;
+    r.build();
+    r.dispatch(SetTrackVolume{r.a, -24.0f});
+    r.from(AudioFrom::output(Wire{.from = r.fx}));
+    r.start();
+    int64_t e0 = 0;
+    const auto take = r.record(1500, e0);
+    pre = peak(take[0]);
+    CHECK(pre > 0.3);
+  }
+  Rig r;
+  r.build();
+  r.dispatch(SetTrackVolume{r.a, -24.0f});
+  r.dispatch(SetTrackMonitor{r.b, MonitorMode::Auto});  // (and Auto, armed: recorded, not played through — below)
+  r.from(AudioFrom::output(Wire{.mixerOut = r.a}));
+  r.start();
+  int64_t e0 = 0;
+  const auto take = r.record(1500, e0);
+  CHECK(20.0 * std::log10(peak(take[0]) / pre) == doctest::Approx(-24.0).epsilon(0.002));
+  CHECK(20.0 * std::log10(peak(take[1]) / pre) == doctest::Approx(-24.0).epsilon(0.002));
+  // The master while it recorded is A alone (the take, aligned): armed B on Auto did not double it.
+  CHECK(worstVsMaster(r, take, e0, kLat) <= 1e-6);
+}
+
+TEST_CASE("RT.2 / BR.Q monitor Off / In / Auto with a cable source: B adds nothing, A again, nothing under Auto (armed or not)") {
   // The reference: B Off for the whole run (the master is A alone).
   Rig ref;
   ref.build();
@@ -269,7 +304,9 @@ TEST_CASE("RT.2 monitor Off / In / Auto with a cable source: B adds nothing, A a
   r.from(AudioFrom::output(Wire{.from = r.fx}));
   r.start();
   const MonitorMode modes[4] = {MonitorMode::Off, MonitorMode::In, MonitorMode::Auto, MonitorMode::Auto};
-  const double want[4] = {1.0, 2.0, 1.0, 2.0};  // Auto: unarmed, then armed (stopped)
+  // BR.Q (the user's call): an internal source is played through under In only — Auto, unarmed and then armed
+  // (stopped), leaves the master A alone (it was 2.0 armed: the source doubled).
+  const double want[4] = {1.0, 2.0, 1.0, 1.0};
   for (int k = 0; k < 4; ++k) {
     r.dispatch(SetTrackMonitor{r.b, modes[k]});
     if (k == 3) r.apply(ops::armTrack(*r.store.current(), r.b, true));

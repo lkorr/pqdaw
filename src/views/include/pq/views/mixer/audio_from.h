@@ -11,8 +11,8 @@
 //               track its audio outputs in signal order: its source (an audio track's "Clips", a group's / return's
 //               "Input"), each block of its main path (a rack: each chain as "<Rack> | <Chain>"), "Mixer" last (Live's
 //               Post Mixer). Hidden for No Input and Resampling.
-//   default     a track picked in Audio From starts at its last block before the mixer (Live's Post FX), else its
-//               source, else its mixer.
+//   default     a track picked in Audio From starts at its "Mixer" (BR.Q: post volume / pan / activator, so the take
+//               has the level the source is mixed at), else its last block, else its source.
 //
 // UI thread only.
 

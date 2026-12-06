@@ -206,6 +206,7 @@ struct ValueSpec {
   double dragPixels = 200.0;  // logical px of vertical drag that sweeps min..max (coarse)
   double fineFactor = 0.1;    // Shift held: drag and key sensitivity × fineFactor
   double keyStep = 0.0;       // Up/Down / wheel step; 0 = max(step, (max − min) / 100)
+  double coarseStep = 0.0;    // BR.Q: > 0: Shift+Up/Down step by this instead of the fine step (an octave, 6 dB)
   int decimals = 2;           // default formatter
   std::string unit;           // default formatter: appended after a space ("dB", "Hz", "%")
 };
@@ -215,8 +216,8 @@ struct ValueSpec {
 std::string formatValue(double v, const ValueSpec& spec);
 std::optional<double> parseValue(std::string_view text, const ValueSpec& spec);
 
-// Shared value model, gestures and keys of DragBox, Fader and Knob. Keys when focused: Up/Down (+Shift: fine)
-// step, Delete / Backspace = default (Live's "Delete returns a parameter to its default").
+// Shared value model, gestures and keys of DragBox, Fader and Knob. Keys when focused: Up/Down (+Shift: fine, or
+// spec.coarseStep when the control declares one) step, Delete / Backspace = default (Live's "Delete returns a parameter to its default").
 // Mouse wheel over the control (T4.16a; Knob / Fader / DragBox call handleWheel, subclasses with their own onPointer
 // may too): one key step per notch (Shift: fine; Ctrl / Alt pass the wheel on, e.g. to zoom). A run of notches is one
 // gesture (one undo step): it ends kWheelGestureSeconds after the last notch, or at once when the pointer leaves, a

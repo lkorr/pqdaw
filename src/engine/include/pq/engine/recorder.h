@@ -51,7 +51,7 @@
 // MonitorImage (immutable, built by the app): per audio track with an input, its monitor gate's project param slot, its
 // MonitorMode, its arm and its clip slot. Every image block (in the block hook, before any unit runs) the gate is
 // In → 1; Off → 0; Auto → armed && (transport stopped || recording || no clip of the track sounding in the block
-// (ClipPlayer::active)). A value is written only when the param holds another one (the app's own writes of the gate are
+// (ClipPlayer::active)). (BR.Q: the app hands an internal source's Auto over as Off: lower.h monitorGate.) A value is written only when the param holds another one (the app's own writes of the gate are
 // corrected in the same block), and each write counts as a param change for the idle-unit scan.
 //
 // ---- Threads ------------------------------------------------------------------------------------------------------

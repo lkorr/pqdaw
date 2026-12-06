@@ -184,7 +184,7 @@ std::vector<RadialItem> buildItems(const StatePtr& s) {
       }
       doc::AudioTranspose t;
       switch (c->transpose.unit) {
-        case doc::TransposeUnit::Cents: t.cents = std::round(v * 10.0) / 10.0; break;
+        case doc::TransposeUnit::Cents: t = doc::AudioTranspose::inCents(std::round(v * 10.0) / 10.0); break;
         case doc::TransposeUnit::Steps: t = ce::nearestStep(s->tuning, v); break;
         case doc::TransposeUnit::Ratio: t = ce::nearestRatio(v, 16); break;
       }
@@ -193,9 +193,7 @@ std::vector<RadialItem> buildItems(const StatePtr& s) {
     b.format = [s](double v) {
       const doc::AudioClip* c = s->clip();
       if (c && std::abs(ce::transposeCents(s->tuning, c->transpose) - v) < 1e-6) return transposeReadout(c->transpose, v);
-      doc::AudioTranspose t;
-      t.cents = v;
-      return transposeReadout(t, v);
+      return transposeReadout(doc::AudioTranspose::inCents(v), v);
     };
     b.parse = [s](std::string_view text) -> std::optional<double> {
       const std::optional<doc::AudioTranspose> t = parseTranspose(text);
@@ -203,6 +201,16 @@ std::vector<RadialItem> buildItems(const StatePtr& s) {
         s->ctx.setStatus("Transpose: type 7 (steps), 386.3c (cents), +7st (semitones) or 5/4 (a ratio)");
         return std::nullopt;
       }
+      s->typed = *t;
+      return ce::transposeCents(s->tuning, *t);
+    };
+    // BR.Q: the arrows on the key-focused knob — one step in the clip's unit (a degree of its tuning in stp, 1 ¢, the
+    // next small ratio), Shift: an octave (clip_edits.h steppedTranspose); stored exactly (as a typed entry is).
+    b.nudge = [s](double v, int dir, bool coarse) {
+      const doc::AudioClip* c = s->clip();
+      if (!c) return v;
+      const std::optional<doc::AudioTranspose> t = ce::steppedTranspose(s->tuning, c->transpose, dir, coarse);
+      if (!t) return v;
       s->typed = *t;
       return ce::transposeCents(s->tuning, *t);
     };

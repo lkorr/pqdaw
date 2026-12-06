@@ -41,12 +41,11 @@ doc::Wire deviceStart(doc::DeviceId d) {
   return w;
 }
 
-// The default output of `source` when it is picked in Audio From: its last block before the mixer (Live's Post FX),
-// else its source, else its mixer (outputsOf's order: the mixer is last).
-const Output* defaultOf(const std::vector<Output>& outs) {
-  if (outs.empty()) return nullptr;
-  return outs.size() >= 2 && outs.back().start.fromMixerOut() ? &outs[outs.size() - 2] : &outs.back();
-}
+// The default output of `source` when it is picked in Audio From. BR.Q (the user's call): its MIXER — post volume, pan
+// and activator, what the track sends on — so a take is recorded at the level the source is mixed at, not at its raw
+// pre-fader level (which clipped). Without one offered: its last block, else its source (outputsOf's order: the mixer
+// is last).
+const Output* defaultOf(const std::vector<Output>& outs) { return outs.empty() ? nullptr : &outs.back(); }
 
 doc::AudioInput defaultExt(const doc::AudioFrom& cur, uint32_t have) {
   if (cur.kind == AudioFromKind::Ext) return cur.ext;
@@ -230,7 +229,7 @@ std::vector<ui::MenuItem> fromItems(ViewContext& ctx, doc::TrackId track) {
     const Output* def = defaultOf(outs);
     if (def == nullptr) return;  // nothing of it carries audio here
     if (!sep) items.push_back(ui::MenuItem::sep()), sep = true;
-    // Picking the track it already records from keeps the output; another starts at its default (Post FX).
+    // Picking the track it already records from keeps the output; another starts at its default (its mixer).
     const AudioFrom f = curTrack == t.id ? cur : AudioFrom::output(def->start);
     ui::MenuItem m = choice(ctx, track, t.name, f, curTrack == t.id);
     m.swatch = ui::hex(t.colour.rgb);

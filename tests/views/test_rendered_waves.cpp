@@ -138,7 +138,7 @@ TEST_CASE("rendered waves (SX.4): the content key moves with every param that ch
       {"Texture", [](doc::AudioClip& c) { c.warp = doc::AudioWarp::Texture; }},
       {"Complex", [](doc::AudioClip& c) { c.warp = doc::AudioWarp::Complex; }},
       {"ComplexPro", [](doc::AudioClip& c) { c.warp = doc::AudioWarp::ComplexPro; }},
-      {"transpose", [](doc::AudioClip& c) { c.transpose.cents = 700.0; }},
+      {"transpose", [](doc::AudioClip& c) { c.transpose = doc::AudioTranspose::inCents(700.0); }},
       {"detune", [](doc::AudioClip& c) { c.detuneCents = 12.0f; }},
       {"reverse", [](doc::AudioClip& c) { c.reverse = true; }},
       {"start", [](doc::AudioClip& c) { c.start += kPpq; }},
@@ -256,8 +256,7 @@ TEST_CASE("rendered waves (SX.4): the thread debounces, a newer key cancels the 
   REQUIRE(waitFor([&] { return wf.rendersStarted() == 1; }));
   CHECK(std::chrono::steady_clock::now() - t0 >= Waveforms::kRenderDebounce);
   // An edit mid-render: the running render is cancelled, the new key queued.
-  doc::AudioTranspose tr;
-  tr.cents = 700.0;
+  doc::AudioTranspose tr = doc::AudioTranspose::inCents(700.0);
   r.apply(doc::ops::setAudioClipTranspose(*r.ctx->doc(), std::span<const doc::ClipRef>(&r.drums[0], 1), tr));
   l = r.look(0);
   CHECK(l.rendering);
@@ -323,8 +322,7 @@ TEST_CASE("rendered waves (SX.4): the memory budget drops the least recently dra
   CHECK(wf.renderBytes() <= wf.renderBudget());
   // A render longer than half the budget keeps only its overview (never re-rendered for frames).
   fr.frames = 400000;
-  doc::AudioTranspose tr;
-  tr.cents = 100.0;
+  const doc::AudioTranspose tr = doc::AudioTranspose::inCents(100.0);
   r.apply(doc::ops::setAudioClipTranspose(*r.ctx->doc(), std::span<const doc::ClipRef>(&r.drums[1], 1), tr));
   const RenderedLookup big = r.look(1);
   REQUIRE(big.wave != nullptr);

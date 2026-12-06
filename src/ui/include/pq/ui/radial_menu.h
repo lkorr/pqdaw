@@ -36,6 +36,15 @@
 // gesture = one undo step for the opener (a click that changes nothing runs neither). While a knob / slider is dragged
 // nothing else reacts to the pointer (its ring stays open even when the pointer leaves it). Closing the menu (Esc, a
 // press outside, a pick, the layer closing it) ends a running gesture first; an open typed entry commits.
+// BR.Q key focus: a left press on an enabled knob / slider gives it the KEY FOCUS (a focus ring in accent.focus; one
+// control at a time). While it has it the arrows nudge it — Up / Right up, Down / Left down, by one key step
+// (spec.keyStep), Shift: by spec.coarseStep when the knob declares one (> 0), else fine (× spec.fineFactor) — or to
+// what the binding's `nudge` returns (steps that depend on the value: a transpose's next scale degree / octave). A run
+// of presses is one gesture (it ends 0.4 s after the last, as the wheel's). Enter types a value, Delete / Backspace
+// reset it (when resettable). A press anywhere else, focus going elsewhere or the control going away drops the key
+// focus; so does any other key, which then goes on as if the control never had it (Esc closes as before). A modeless
+// menu takes the tree's focus for exactly that long and gives it back (the other key is dispatched again to where
+// the focus returned: Esc, Space, Ctrl+Z reach the view under it).
 // Values are read with get() at open, after each of the menu's own set()s and on refresh(), never per frame; the
 // opener calls refresh() when its document changes underneath (it learns that the menu is gone from onClosed).
 // A control whose binding's enabled() is false is drawn dimmed and ignores input.
@@ -110,6 +119,9 @@ struct RadialBinding {
   std::function<std::string(double)> format;                      // knob / slider text (default: ui::formatValue)
   std::function<std::optional<double>(std::string_view)> parse;  // typed entry (default: ui::parseValue)
   std::function<bool()> enabled;                                  // unset: always enabled
+  // BR.Q: a key-focused knob / slider's arrow press: the value `dir` (±1) fine or coarse (Shift) steps from `value`
+  // (clamped to the spec by the menu; `value` itself: nothing to do). Unset: spec.keyStep / spec.coarseStep (above).
+  std::function<double(double value, int dir, bool coarse)> nudge;
   // SX.2: a knob / slider's second value, edited by an Alt-drag (vertical, altSpec.dragPixels sweep its range; Shift:
   // fine) instead of the Alt-click reset — a fade's curve beside its length. Its own begin / end: one gesture.
   std::shared_ptr<const RadialBinding> alt;
@@ -174,8 +186,8 @@ struct RadialMenuOptions {
   // SX.6: a modeless popup (the arrangement's clip popup). It hit-tests only on its bubbles and band panels: a press
   // anywhere else (and any drag-and-drop) reaches what is under it, as if it were not there (no outside-click close); a
   // press on it leaves the focus where it is (Widget::keepsFocus); it takes no focus, so keys
-  // go to the focused widget, except while a typed entry is open (the entry takes the focus and gives it back). A right
-  // press on it does nothing. The opener decides when it closes (close(); Esc is the opener's key too).
+  // go to the focused widget, except while a typed entry is open (the entry takes the focus and gives it back) or a
+  // knob / slider has the key focus (BR.Q, above). A right press on it does nothing. The opener decides when it closes (close(); Esc is the opener's key too).
   bool modeless = false;
 };
 
@@ -227,6 +239,7 @@ public:
   int32_t dragging() const noexcept { return drag_; }    // the knob / slider being dragged (-1 none)
   int32_t inGesture() const noexcept { return gesture_; }  // the control whose gesture runs (-1 none)
   int32_t typingIn() const noexcept { return typing_; }  // the control with a typed entry open (-1 none)
+  int32_t keyFocus() const noexcept { return keyNode_; }  // BR.Q: the knob / slider the arrows nudge (-1 none)
   const TextBuffer& typeInBuffer() const noexcept { return typeIn_; }
   const std::string& centreText() const noexcept { return centreText_; }
   // A slider's bar ends (device px, from the last layout): a press there sets min / max.
@@ -332,6 +345,9 @@ private:
   void beginTypeIn(int32_t node);
   void endTypeIn(bool commit);
   void resetControl(int32_t node);
+  void setKeyNode(int32_t node);                       // BR.Q: the key focus (-1: dropped; modeless: the tree's focus too)
+  bool keyNodeKey(const KeyEvent& e);                  // a key press for the key-focused control (false: not its key)
+  void nudge(int32_t node, int dir, bool coarse);
   double sliderValueAt(int32_t node, float x) const noexcept;
   void sliderBar(int32_t node, float& x0, float& x1, float& y) const noexcept;
   void measureCentre();
@@ -356,6 +372,8 @@ private:
   int32_t shownResults_ = 0;
   // controls
   int32_t drag_ = -1, gesture_ = -1, typing_ = -1, wheel_ = -1;
+  int32_t keyNode_ = -1;  // BR.Q: the key-focused knob / slider
+  bool keyRun_ = false;   // the run in wheel_ is a run of arrow presses (not notches)
   bool dragAlt_ = false, gestureAlt_ = false;  // SX.2: the drag / gesture edits the binding's alt value
   uint32_t wheelTimer_ = 0;
   double dragRaw_ = 0.0, wheelRaw_ = 0.0;

@@ -1593,8 +1593,7 @@ Status setupArrangementAudioWarp(Shell& shell) {
     return *t->clips[static_cast<size_t>(doc::findClipIndex(*t, r.clip))].audio;
   };
   if (Status st = apply(doc::ops::setAudioClipWarp(*ctx.doc(), std::span<const doc::ClipRef>(&c0, 1), doc::AudioWarp::Beats, 120.0)); !st) return st;
-  doc::AudioTranspose tr;
-  tr.cents = 300.0;
+  const doc::AudioTranspose tr = doc::AudioTranspose::inCents(300.0);
   if (Status st = apply(doc::ops::setAudioClipTranspose(*ctx.doc(), std::span<const doc::ClipRef>(&c0, 1), tr)); !st) return st;
   if (Status st = apply(doc::ops::setAudioClipWarp(*ctx.doc(), std::span<const doc::ClipRef>(&c1, 1), doc::AudioWarp::ComplexPro, 120.0)); !st)
     return st;
@@ -1654,8 +1653,7 @@ Status setupArrangementAudioRendered(Shell& shell) {
     return ctx.store().dispatch(e->command);
   };
   if (Status st = apply(doc::ops::setAudioClipWarp(*ctx.doc(), std::span<const doc::ClipRef>(&c0, 1), doc::AudioWarp::Beats, 120.0)); !st) return st;
-  doc::AudioTranspose tr;
-  tr.cents = 700.0;
+  const doc::AudioTranspose tr = doc::AudioTranspose::inCents(700.0);
   if (Status st = apply(doc::ops::setAudioClipTranspose(*ctx.doc(), std::span<const doc::ClipRef>(&c0, 1), tr)); !st) return st;
   shell.tree().layoutNow();
   return Ok{};

@@ -486,7 +486,68 @@ int32_t Menu::step(int32_t from, int32_t dir) const noexcept {
   return -1;
 }
 
+namespace {
+char lowerAscii(char c) noexcept { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+bool wordChar(char c) noexcept {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (static_cast<unsigned char>(c) & 0x80) != 0;
+}
+}  // namespace
+
+size_t Menu::matchAt(std::string_view label, std::string_view typed, int32_t& rank) noexcept {
+  rank = 3;
+  size_t best = std::string_view::npos;
+  if (typed.empty() || typed.size() > label.size()) return best;
+  for (size_t i = 0; i + typed.size() <= label.size(); ++i) {
+    size_t k = 0;
+    while (k < typed.size() && lowerAscii(label[i + k]) == typed[k]) ++k;
+    if (k != typed.size()) continue;
+    const int32_t r = i == 0 ? 0 : (!wordChar(label[i - 1]) && wordChar(label[i])) ? 1 : 2;
+    if (r < rank) rank = r, best = i;
+    if (r <= 1) break;  // (a prefix is found first; the first word start beats every later match)
+  }
+  return best;
+}
+
+int32_t Menu::firstMatch(std::string_view typed) const noexcept {
+  int32_t best = -1, bestRank = 3;
+  for (int32_t i = 0; i < static_cast<int32_t>(items_.size()) && bestRank > 0; ++i) {
+    if (!selectable(i)) continue;
+    int32_t rank = 3;
+    if (matchAt(items_[static_cast<size_t>(i)].label, typed, rank) != std::string_view::npos && rank < bestRank) best = i, bestRank = rank;
+  }
+  return best;
+}
+
+void Menu::armTypeReset() {
+  if (typeTimer_) cancelTimer(typeTimer_);
+  typeTimer_ = requestTimer(kTypeReset);
+}
+
+void Menu::clearTyped() {
+  if (typeTimer_) cancelTimer(typeTimer_);
+  typeTimer_ = 0;
+  if (typed_.empty()) return;
+  typed_.clear();
+  markDirty();
+}
+
+bool Menu::typeChar(char c) {
+  typed_.push_back(lowerAscii(c));
+  const int32_t i = firstMatch(typed_);
+  if (i < 0) {
+    typed_.pop_back();  // nothing matches with it: dropped
+  } else {
+    std::string keep = std::move(typed_);  // (setHighlighted empties the buffer: a highlight moved another way)
+    setHighlighted(i);
+    typed_ = std::move(keep);
+    markDirty();
+  }
+  if (!typed_.empty()) armTypeReset();
+  return true;
+}
+
 void Menu::setHighlighted(int32_t i) {
+  clearTyped();
   if (i == hi_) return;
   hi_ = i;
   reveal(i);
@@ -579,6 +640,11 @@ bool Menu::onPointer(const PointerEvent& e) {
 }
 
 void Menu::onTimer(uint32_t id) {
+  if (id == typeTimer_ && id != 0) {
+    typeTimer_ = 0;
+    clearTyped();
+    return;
+  }
   if (id != openTimer_) return;
   openTimer_ = 0;
   if (pendingOpen_ == hi_) openSubmenu();
@@ -587,6 +653,21 @@ void Menu::onTimer(uint32_t id) {
 bool Menu::onKey(const KeyEvent& e) {
   if (!e.down) return true;
   OverlayLayer* layer = OverlayLayer::of(*this);
+  // BR.Q type to jump (overlay.h): ASCII text keys; Space only inside a started buffer ("No Input").
+  if (isPrintableKey(e) && e.key < 0x7f && (e.key != key::kSpace || !typed_.empty())) return typeChar(static_cast<char>(e.key));
+  if (e.key == key::kBackspace) {
+    if (!typed_.empty()) {
+      std::string keep = std::move(typed_);
+      keep.pop_back();
+      if (const int32_t i = firstMatch(keep); i >= 0) setHighlighted(i);
+      typed_ = std::move(keep);
+      if (typed_.empty()) clearTyped();
+      else armTypeReset();
+      markDirty();
+    }
+    return true;
+  }
+  if (!isModifierKey(e.key)) clearTyped();  // any other key (the arrows, Enter, opening a submenu) ends the buffer
   switch (e.key) {
     case key::kDown: setHighlighted(step(hi_, +1)); return true;
     case key::kUp: setHighlighted(step(hi_, -1)); return true;
@@ -662,6 +743,16 @@ void Menu::paint(PaintContext& ctx) {
         detail::drawText(ctx, f->small, ir, it.shortcut, hi ? th->selection.text : (ok ? th->text.secondary : th->text.disabled), TextAlign::Right,
                          m.gutter, rightPad);
       detail::drawText(ctx, f->body, ir, it.label, ink, TextAlign::Left, m.gutter, rightPad);
+      if (hi && !typed_.empty() && ctx.res.text) {  // type to jump: the matched part underlined
+        int32_t rank = 3;
+        if (const size_t at = matchAt(it.label, typed_, rank); at != std::string_view::npos) {
+          const std::string_view label = it.label;
+          const int32_t x0 = ir.x + m.gutter + ctx.res.text->measure(f->body, label.substr(0, at));
+          const int32_t x1 = std::min(x0 + ctx.res.text->measure(f->body, label.substr(at, typed_.size())), ir.right() - rightPad);
+          const int32_t y = detail::capCentredBaseline(ir.y, ir.h, ctx.res.text->metrics(f->body).pixelSize) + ctx.scale.px(2);
+          if (x1 > x0 && y < ir.bottom()) ctx.dl.addHLine(static_cast<float>(x0), static_cast<float>(x1), static_cast<float>(y), ink);
+        }
+      }
     }
     if (!it.submenu.empty()) {
       const float ax = static_cast<float>(ir.right()) - ctx.scale.exact(10.0f), ay = static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h);
