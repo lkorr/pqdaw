@@ -707,7 +707,7 @@ struct AudioInputBinding {
   uint32_t slot = 0;  // RT.2: its `trackInput` slot (the track's clip slot; 0 without one)
 };
 // The value of an audio track's monitor gate "<id>:monitor" (lower.h "Signal flow": Audio): In 1, Off 0, Auto the arm
-// — for Ext. In only. BR.Q (the user's call, QUESTIONS Q?-BR.Q-a): with an INTERNAL source (`internalSource`: the Audio
+// — for Ext. In only. BR.Q (the user's call, QUESTIONS Q347): with an INTERNAL source (`internalSource`: the Audio
 // In is a cable — another track, Resampling) Auto never monitors, armed or not: the source already sounds on its own
 // track, so only In plays it through this one (the take records either way: `rec` is before the gate).
 // T6.7's engine refines Ext. In's Auto with the transport (armed and stopped or recording).

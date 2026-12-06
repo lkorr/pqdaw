@@ -3109,4 +3109,4 @@ Per display (how it was drawn → what was wrong → what changed):
   gets a focus ring and the arrows move it (Transpose: a step; Shift: an octave; Detune 1 / 10 c; BPM 1 / 10); Delete
   resets, Enter types; any other key (Esc, Space…) works as before.
 - **Please check:** the focus ring's look on the popup knobs; whether Shift+arrow should be the tuning's equave in
-  non-octave tunings (it is 1200 c, your earlier call: Q?-BR.Q-c); whether Audio From should lose its device entries.
+  non-octave tunings (it is 1200 c, your earlier call: Q349); whether Audio From should lose its device entries.
