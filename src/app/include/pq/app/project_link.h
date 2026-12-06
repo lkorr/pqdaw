@@ -329,8 +329,9 @@ struct LinkConfig {
   std::shared_ptr<const PluginStates> pluginStates;
   MainThreadCalls* pluginMainThread = nullptr;
   double (*pluginClock)() = nullptr;  // SW.1: the plugin pool's clock (PluginPool::Config::clock; tests)
-  // BR.S: plugin devices a command adds are created at the next plugin pump, after their block was painted with a
-  // "Loading …" placeholder (PluginPool::Config::deferCreate; the app's live link). Off: created inside the dispatch.
+  // BR.S / PB.8: plugin devices a command adds or a loaded project brings are created at later plugin pumps, one per
+  // presented frame, after their block was painted with a "Loading …" placeholder (PluginPool::Config::deferCreate;
+  // the app's live link). Off: created inside the dispatch / the load.
   bool deferPluginCreate = false;
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
@@ -788,8 +789,11 @@ public:
   Result<std::vector<std::pair<doc::DeviceId, std::string>>> savePluginStates(const std::string& dir);
   // VP.4b, UI thread: every live plugin's state as it is now (an autosave, an export's start: Q330).
   PluginStates capturePluginStates() {
-    if (plugins_ && current_ && plugins_->finishPending(*current_)) requestCompile();  // BR.S: none left without its instance
-    return plugins_ ? plugins_->captureStates() : PluginStates{};
+    return plugins_ ? plugins_->captureStates() : PluginStates{};  // (PB.8: a pending device's is its saved blob)
+  }
+  // PB.8, UI thread: the app presented a frame: the next pending plugin's turn to load (PluginPool "deferred").
+  void pluginFramePresented() {
+    if (plugins_) plugins_->framePresented();
   }
   // VP.4b: the main-thread queue offline renders' plugin pools call through (LinkConfig::pluginMainThread); drained by
   // pumpPlugins, woken by the plugin waker. Made on the thread that creates the link (the app's main thread).

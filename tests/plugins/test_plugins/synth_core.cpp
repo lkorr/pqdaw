@@ -21,6 +21,7 @@ __declspec(noinline) void useEditorStack() {
 }
 
 bool onOleSta() {
+  if ((mode() & kPqModeSlowLoad) != 0) Sleep(kPqSlowLoadMs);  // PB.8: a plugin that takes its time to load
   APTTYPE t{};
   APTTYPEQUALIFIER q{};
   return SUCCEEDED(CoGetApartmentType(&t, &q)) && (t == APTTYPE_STA || t == APTTYPE_MAINSTA);

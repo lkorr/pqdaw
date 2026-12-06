@@ -3979,3 +3979,30 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   PanelHost already poll only what they show), and the probe goes; (c) a longer probe period.
 - **Choice:** (a) for now: two small repaints a second only while a signal is live and exactly steady. (b) is the clean
   end state but changes five faces' let-go logic and their tests.
+
+## Q?-PB.8-a · 2026-12-06 · PB.8 · Where a project's plugins are created: a plugin thread, or turns on the UI thread
+- **Context:** opening a project created every VST3 / CLAP instance inside the open, on the UI thread. What the hosting
+  code assumes today: one "main thread" for module load, factory, component / controller, state, activate, the pump's
+  requests (restartComponent, CLAP callbacks, timers) and every editor call; `EditorHost` creates the editors' parent
+  windows on the UI thread and forwards input / captures them there; the pool's `find()` hands the instance to UI code
+  (param text, presets, state capture); offline renders already marshal their lifecycle calls to it (`MainThreadCalls`).
+- **Options:** (a) a dedicated plugin thread owning every main-thread plugin call. Real plugins tie "main thread" to
+  the thread whose message loop hosts their editor (JUCE: the MessageManager thread is fixed at the first instance,
+  its timers / async updates and editor run there; VSTGUI the same), so the editors' HWNDs, their message pump, the
+  capture, input forwarding, focus hand-over (PB.6 / KB.2) and the watchdog would all have to move to that thread, with
+  our window parenting child windows across threads (attached input queues: a hung plugin then hangs our window's
+  input anyway) and every `find()` user turned into a cross-thread call. (b) keep every plugin call on the UI thread,
+  but never more than one plugin's load between two frames, and do what needs no plugin code (state blob read, the
+  binary's disk read) on a worker.
+- **Choice:** (b), as an extension of BR.S's pending devices (a loaded project's devices are pending like an added
+  one). It is the model plugins are tested against (main thread == message-loop thread == editor thread) and changes no
+  threading contract; the open returns at once, the window paints and takes input between two loads. The cost, said
+  plainly: the UI thread is still away for ONE plugin's own initialisation at a time (a plugin that takes 700 ms gives a
+  700 ms hitch, then a frame), not for the sum; audio and the rest of the project run throughout. A load that hangs is
+  the PB.6 watchdog's (LoadWatch); a crash inside a load is not contained (as before: the scanner's child vets loads).
+  (a) remains possible later but is an editor-host rewrite that needs live testing against real plugins.
+- Also decided: the binary is prefetched by READING it (file cache), not by `LoadLibrary` on the worker — DllMain and
+  static initialisers of a plugin would otherwise run off the main thread. State captures (save, autosave, export /
+  freeze / bounce start) no longer force pending plugins to load: they use the blob the device will be created from, and
+  an offline render creates its own instances from it at once — so an export during loading is complete, not silent.
+  A device preset saved from a still-loading plugin has no state (the instance does not exist yet).

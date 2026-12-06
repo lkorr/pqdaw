@@ -463,7 +463,8 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
   applyParams(*current_, true);
   syncRecording(*current_);  // T6.6: before the first plan (Track Delay)
   plugins_->setProjectDir(pluginDir());
-  (void)plugins_->sync(*current_);  // VP.4: the instances before the first lowering names their slots
+  // VP.4: the instances before the first lowering names their slots (PB.8: or their placeholders: deferPluginCreate).
+  (void)plugins_->sync(*current_, true);
   if (Status s = compileNow(current_); !s.ok()) return s;
   publishTempo(*current_);
   publishSequences(*current_);
@@ -878,9 +879,11 @@ bool ProjectLink::pumpPlugins() {  // UI thread
 
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
   if (!plugins_) return std::vector<std::pair<doc::DeviceId, std::string>>{};
+  // PB.8: a pending device's state is the blob it will be created from, read from the folder the project had (a Save
+  // As: before the pool looks in the new one, where the write below puts it under the same content key).
+  const PluginStates states = plugins_->captureStates();
   plugins_->setProjectDir(dir);
-  if (current_ && plugins_->finishPending(*current_)) requestCompile();  // BR.S: none left without its instance
-  return plugins_->saveStates(dir);
+  return writePluginStates(dir, states);
 }
 
 // ---- Slots ------------------------------------------------------------------------------------------------------
@@ -1443,8 +1446,9 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     if (reset) plugins_->reset();
     plugins_->setProjectDir(pluginDir());
     plugins_->setFallbackDir(ctx_ != nullptr ? ctx_->pluginStateFallbackDir() : std::string());  // VP.4b
-    // BR.S: a command's new plugin device may get its instance at the next pump (LinkConfig::deferPluginCreate).
-    (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch);
+    // BR.S / PB.8: a command's new plugin device and a loaded project's devices may get their instances at later
+    // pumps (LinkConfig::deferPluginCreate); an undo's are created here.
+    (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch || reset);
     if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
   }
   {
