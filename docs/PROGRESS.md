@@ -2037,3 +2037,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `-Affected` (whole default tier) 49/50, the failure being test_macro_mode.cpp:944 asserting Tab = focus traversal in the arrangement (changed on purpose, test updated); pq_tests_views 1/1 after. New: test_sample_picker.cpp (8, real dispatch), test_usage.cpp (4). Golden added: arrangement-sample-picker.png. No live-app check.
 - Perf / CPU-efficiency check: not measured; a keystroke = one Searcher::submit, a result ≤ 1000 rows with one hash lookup each, 0 frames over 2 s idle. Open: `UsageStore::resolve` scans the index on the UI thread once per snapshot when a used file is not at its stored path (deleted / outside every place too).
 - Notes: not done: Most-used sort in the browser list (needs a Uses column, moves goldens), Samples tab in patch / circuit Tab menus. Hover auditions too (Q357). Side fix: browser preview volume no longer resets to −6 dB.
+
+## 2026-12-06 · BR.W · task/BR.W-plural-frame (merged)
+- Did: a plural block's page, back cards, tab strip and Spread column scale with the block's own size (S-drag), not only the canvas zoom; one `ProjectCanvas::laneScale(node)` for paint and hit-test (canvas.cpp); every plural block.
+- Verified: new real-dispatch test "lane strip (BR.W)" (S-drag 0.5× / 2×: margins, tab sizes, tab click) fails before, passes after; pq_tests_views default tier pass; lane-strip goldens unchanged.
+- Perf / CPU-efficiency check: one multiply per node in existing loops.
+- Notes: tabs get tiny at ~25 % (REVIEW: floor?); cards overhang the layout box a few px (pre-existing). Not checked live.
