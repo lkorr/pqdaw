@@ -257,7 +257,17 @@ struct ClipRenderSettings {
   bool edgeDeclick = true;         // LinkConfig::edgeDeclick
   bool envelope = true;
   const std::atomic<bool>* cancel = nullptr;
+  // BR.R: the most threads one render uses (the caller's included). 1: one pass, start to end (exports: the frames of
+  // playback). More: a clip over a resident sample longer than threads × kClipRenderMinRangeSeconds renders as that
+  // many ranges at once, each on its own clip player started kClipRenderRunInSeconds early — the same frames in Beats
+  // and Texture, the same sound but not the same frames in Complex / Complex Pro; Tones always renders in one pass (the
+  // rendered waveforms: clip_waves.h).
+  uint32_t threads = 1;
 };
+inline constexpr double kClipRenderMinRangeSeconds = 2.0;
+inline constexpr double kClipRenderRunInSeconds = 0.25;
+// The threads a rendered waveform uses: half the logical cores, 1 … 6 (the audio workers and the UI keep theirs).
+uint32_t clipWaveThreads() noexcept;
 // The clip `ref` of `p` through a private clip player (the engine's code, offline) over `pool` (thread-safe; the sample
 // is loaded into it, streamed reads waited for; a Beats-at-transients clip whose onsets are not analysed yet is analysed
 // here). `samplePath`: the sample's absolute path (resolved by the caller). Frames of the clip's body at the settings'

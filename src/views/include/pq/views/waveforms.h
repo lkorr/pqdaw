@@ -33,8 +33,9 @@
 //                   nothing (the caller draws the mapped source peaks). The first call for a key queues a render.
 //   debounce        a render starts kRenderDebounce after the clip's key last changed (a knob drag renders once it
 //                   pauses); a newer key of the same clip replaces its queued job and cancels its running one.
-//   thread          ONE background thread (Windows background mode: low CPU and I/O priority), started with the first
-//                   request; results (the frames and their overview, built on the thread) come back through the UI
+//   thread          ONE thread at normal priority (BR.R: Windows' background mode starved it for seconds to minutes
+//                   while playback or another process kept the cores busy), started with the first request; the app's
+//                   render splits a long clip over a few more threads (ClipRenderSettings::threads); results (the frames and their overview, built on the thread) come back through the UI
 //                   poster and notify view_change::kWaveforms. Without a poster (tests, scenes) a render runs at once on
 //                   the calling thread.
 //   memory          a rendered waveform is an ordinary overview (the same renderer, mips) plus its frames (deep zoom,
@@ -136,7 +137,7 @@ public:
   inline static constexpr size_t kWindowsPerSample = 4;
 
   // ---- SX.4: rendered clip waveforms (see the file comment) ----
-  inline static constexpr std::chrono::milliseconds kRenderDebounce{150};
+  inline static constexpr std::chrono::milliseconds kRenderDebounce{40};  // BR.R: was 150 (renders are cancelled within a block and cost 10 – 400 ms)
   inline static constexpr uint64_t kRenderCacheBytes = uint64_t{256} << 20;
   // Installs the render (null: none; a running render is cancelled and the thread joined, the renders dropped).
   // `config` is read on the UI thread with every lookup (the engine's rate can change).

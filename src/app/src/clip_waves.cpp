@@ -1,7 +1,9 @@
 // SX.4: the rendered waveforms' source (pq/app/clip_waves.h).
 #include "pq/app/clip_waves.h"
 
+#include <algorithm>
 #include <memory>
+#include <thread>
 
 #include "pq/app/project_link.h"
 
@@ -17,11 +19,14 @@ views::ClipWaveFn sourceOver(std::shared_ptr<media::SamplePool> owned, media::Sa
     s.blockFrames = q.config.blockFrames;
     s.envelope = false;
     s.cancel = q.cancel;
+    s.threads = clipWaveThreads();  // BR.R
     return renderClipAlone(p, q.clip, q.samplePath, *pool, s);
   };
 }
 
 }  // namespace
+
+uint32_t clipWaveThreads() noexcept { return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u); }
 
 views::ClipWaveFn clipWaveSource(ProjectLink& link) {
   return sourceOver(nullptr, &link.samplePool(), link.clipRenderSettings());

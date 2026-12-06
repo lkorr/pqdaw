@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -21,6 +22,16 @@
 #include "pq/views/view_context.h"
 #include "pq/views/waveforms.h"
 #include "views_test_util.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace pq;
 using namespace pq::views;
@@ -252,7 +263,7 @@ TEST_CASE("rendered waves (SX.4): the thread debounces, a newer key cancels the 
   RenderedLookup l = r.look(0);
   CHECK(l.rendering);
   CHECK(l.wave == nullptr);
-  if (std::chrono::steady_clock::now() - t0 < 100ms) CHECK(wf.rendersStarted() == 0);  // the debounce (unless stalled)
+  if (std::chrono::steady_clock::now() - t0 < Waveforms::kRenderDebounce / 2) CHECK(wf.rendersStarted() == 0);  // the debounce (unless stalled)
   REQUIRE(waitFor([&] { return wf.rendersStarted() == 1; }));
   CHECK(std::chrono::steady_clock::now() - t0 >= Waveforms::kRenderDebounce);
   // An edit mid-render: the running render is cancelled, the new key queued.
@@ -363,3 +374,33 @@ TEST_CASE("rendered waves (SX.4): the thread stops cleanly: renderer removed, pr
     qp.pump();  // a late post finds no owner
   }
 }
+
+#ifdef _WIN32
+// BR.R: in Windows' background mode (idle CPU priority) the render waited for seconds to minutes while the cores were
+// busy: the drawn clip followed its edit only once playback stopped.
+TEST_CASE("rendered waves (BR.R): the render thread runs at normal priority, not in background mode") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  std::atomic<int> priority{INT_MIN};
+  FakeRender fr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer([&, inner = fr.fn()](const doc::Project& p, const ClipWaveRequest& q) {
+    priority = GetThreadPriority(GetCurrentThread());
+    return inner(p, q);
+  });
+  CHECK(r.look(0).rendering);
+  REQUIRE(waitFor([&] { return wf.rendersStarted() == 1; }));
+  REQUIRE(wf.waitRendersIdle());
+  CHECK(priority.load() == THREAD_PRIORITY_NORMAL);
+  // (The check can tell: a thread in background mode reports another priority.)
+  int background = THREAD_PRIORITY_NORMAL;
+  std::thread([&] {
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    background = GetThreadPriority(GetCurrentThread());
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+  }).join();
+  CHECK(background != THREAD_PRIORITY_NORMAL);
+  r.ctx->setUiPoster({});
+}
+#endif

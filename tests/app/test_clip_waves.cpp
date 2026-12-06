@@ -10,7 +10,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <atomic>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -18,6 +22,7 @@
 #include "pq/app/clip_waves.h"
 #include "pq/app/project_link.h"
 #include "pq/document/edit_ops.h"
+#include "pq/engine/null_device.h"
 #include "pq/media/wav_file.h"
 #include "pq/ui/image.h"
 #include "pq/views/fake_transport.h"
@@ -215,4 +220,174 @@ TEST_CASE("clip waves (SX.4): a 4-min Beats and a 4-min Complex Pro clip render 
     CHECK(r.ctx.waveforms().lastSwapSeconds() < 0.005);
     r.ctx.waveforms().setClipRenderer({});
   }
+}
+
+// BR.R: the rendered waveform of a long clip is rendered as ranges in parallel (ClipRenderSettings::threads).
+TEST_CASE("clip waves (BR.R): a long clip rendered as parallel ranges — Beats, Tones, Texture the same frames, Complex / Pro the same level curve; a cancel stops every range") {
+  Rig r("pq_clip_waves_ranges", 13.0);
+  auto link = makeLink(r.ctx.doc());
+  app::ClipRenderSettings s = link->clipRenderSettings();
+  s.envelope = false;
+  const std::pair<AudioWarp, const char*> modes[] = {{AudioWarp::Beats, "Beats"},     {AudioWarp::Tones, "Tones"},
+                                                     {AudioWarp::Texture, "Texture"}, {AudioWarp::Complex, "Complex"},
+                                                     {AudioWarp::ComplexPro, "Complex Pro"}};
+  for (const auto& [mode, name] : modes) {
+    CAPTURE(name);
+    r.warp(mode, 500.0);
+    s.threads = 1;
+    auto one = app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);
+    s.threads = 4;  // 13 s: 4 ranges of ≥ kClipRenderMinRangeSeconds
+    auto par = app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);
+    REQUIRE(one.ok());
+    REQUIRE(par.ok());
+    REQUIRE(one->size() == 2);
+    REQUIRE(par->size() == 2);
+    REQUIRE((*one)[0].size() == (*par)[0].size());
+    if (!pq::dsp::warpComplex(mode)) {  // slices and Texture grains are placed by song time; Tones renders serially
+      CHECK(differing(*one, *par) == 0);
+      continue;
+    }
+    // What a waveform draws: the level over time. Per 100 ms, no window of the parallel render strays from the serial
+    // one's by more than a fraction of the clip's level, and the first 20 ms after a seam (where a range's player has
+    // just run in) are as loud as the serial render's: no dip, no gap.
+    auto rms = [](const std::vector<float>& x, size_t from, size_t len) {
+      double e = 0;
+      for (size_t i = from; i < from + len; ++i) e += static_cast<double>(x[i]) * x[i];
+      return std::sqrt(e / static_cast<double>(len));
+    };
+    const size_t win = 4800, n = (*one)[0].size() / win;
+    double worst = 0, total = 0;
+    for (size_t w = 0; w < n; ++w) {
+      const double a = rms((*one)[0], w * win, win), b = rms((*par)[0], w * win, win);
+      worst = std::max(worst, std::fabs(a - b));
+      total += a;
+    }
+    const double mean = total / static_cast<double>(n);
+    // Where the frames first differ: the first seam (the first range is the serial render's start).
+    size_t seam = 0;
+    while (seam < (*one)[0].size() && (*one)[0][seam] == (*par)[0][seam]) ++seam;
+    MESSAGE(std::string(name) << ": mean 100-ms RMS " << mean << ", worst window difference " << worst << "; frames differ from "
+                              << seam << " of " << (*one)[0].size());
+    CHECK(mean > 0.01);
+    CHECK(worst < 0.35 * mean);
+    CHECK(seam > (*one)[0].size() / 5);  // the first of 4 ranges is the serial render
+    REQUIRE(seam + 960 < (*one)[0].size());
+    const double sa = rms((*one)[0], seam, 960), sb = rms((*par)[0], seam, 960);
+    CHECK(sb > 0.5 * sa);
+    CHECK(sb < 2.0 * sa + 0.01);
+  }
+  // A cancel raised before the render: no range plays on (it returns the error at once).
+  std::atomic<bool> cancel{true};
+  s.cancel = &cancel;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto none = app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);
+  CHECK_FALSE(none.ok());
+  MESSAGE("cancelled render returned in " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() << " ms");
+}
+
+// BR.R: where the time from a warp edit to the drawn / played result goes, for the ticket's clip (34 s stereo 48 kHz).
+TEST_CASE("clip waves (BR.R): a 34-s clip per mode — the render alone, and edit → wave through the render thread, idle and under load" *
+          doctest::test_suite("perf")) {
+  Rig r("pq_clip_waves_brr", 34.28);
+  auto link = makeLink(r.ctx.doc());
+  std::mutex pm;
+  std::vector<std::function<void()>> posted;
+  r.ctx.setUiPoster([&](std::function<void()> fn) {
+    std::lock_guard l(pm);
+    posted.push_back(std::move(fn));
+  });
+  r.ctx.waveforms().setClipRenderer(app::clipWaveSource(*link), [&] { return app::clipWaveConfig(*link); });
+  auto drain = [&] {
+    std::vector<std::function<void()>> got;
+    {
+      std::lock_guard l(pm);
+      got.swap(posted);
+    }
+    for (auto& f : got) f();
+  };
+  auto editToWave = [&](double cents) {
+    r.apply(ops::setAudioClipTranspose(*r.ctx.doc(), std::span<const ClipRef>(&r.clip, 1), AudioTranspose{TransposeUnit::Cents, cents, 0, tuning::Rational(1)}));
+    const auto t0 = std::chrono::steady_clock::now();
+    for (;;) {
+      drain();
+      const uint64_t key = views::clipRenderKey(*r.ctx.doc(), r.track, r.audio());
+      const views::RenderedLookup l = r.ctx.waveforms().rendered(r.ctx.doc(), r.clip, r.audio(), key);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (l.wave != nullptr && !l.stale) return ms;
+      if (ms > 120000.0) return ms;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  };
+  const std::pair<AudioWarp, const char*> modes[] = {{AudioWarp::Beats, "Beats"},     {AudioWarp::Tones, "Tones"},
+                                                     {AudioWarp::Texture, "Texture"}, {AudioWarp::Complex, "Complex"},
+                                                     {AudioWarp::ComplexPro, "Complex Pro"}};
+  for (const auto& [mode, name] : modes) {
+    r.warp(mode, 1400.0);
+    (void)link->renderClip(*r.ctx.doc(), r.clip, ProjectLink::ClipRenderOptions{false, nullptr});
+    const auto t0 = std::chrono::steady_clock::now();
+    auto f = link->renderClip(*r.ctx.doc(), r.clip, ProjectLink::ClipRenderOptions{false, nullptr});
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(f.ok());
+    (void)editToWave(1300.0);
+    const double idle = editToWave(1200.0);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> busy;
+    for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i)
+      busy.emplace_back([&] {
+        volatile double x = 0;
+        while (!stop.load(std::memory_order_relaxed)) x = x + 1.0;
+      });
+    const double loaded = editToWave(1100.0);
+    stop = true;
+    for (auto& t : busy) t.join();
+    MESSAGE(std::string(name) << ": render " << ms << " ms; edit -> wave idle " << idle << " ms; with every core busy " << loaded << " ms");
+  }
+  r.ctx.waveforms().setClipRenderer({});
+}
+
+// BR.R: the audio side of the same edit while the transport plays: the UI-thread cost of the edit (the image build) and
+// the engine blocks until the audio thread plays the new image / has finished handing over.
+TEST_CASE("clip waves (BR.R): a 34-s clip per mode — a transpose edit while playing: UI-thread ms, blocks to the swap and to the end of the handover" *
+          doctest::test_suite("perf")) {
+  Rig r("pq_clip_waves_brr_audio", 34.28);
+  auto link = makeLink(r.ctx.doc());
+  link->attach(r.ctx);
+  engine::NullDevice dev;
+  engine::StreamConfig sc;
+  sc.sampleRate = 48000;
+  sc.bufferFrames = 256;
+  sc.outputChannels = 2;
+  REQUIRE(dev.open(sc, link->callback()).ok());
+  // (Re-Pitch has no transpose: its pitch is its speed.)
+  const std::pair<AudioWarp, const char*> modes[] = {{AudioWarp::Beats, "Beats"},     {AudioWarp::Tones, "Tones"},
+                                                     {AudioWarp::Texture, "Texture"}, {AudioWarp::Complex, "Complex"},
+                                                     {AudioWarp::ComplexPro, "Complex Pro"}};
+  for (const auto& [mode, name] : modes) {
+    r.warp(mode, 1400.0);
+    REQUIRE(link->waitForSamples(20.0));
+    link->play(r.audio().start + 8 * kPpq);
+    for (int b = 0; b < 400; ++b) dev.processBlock();
+    const engine::Timeline& tl = link->engine().timeline();
+    double uiMs = 0;
+    uint32_t toSwap = 0, toSettle = 0;
+    for (int e = 0; e < 3; ++e) {
+      const uint64_t swaps = tl.stats().audioSwaps;
+      const auto t0 = std::chrono::steady_clock::now();
+      r.apply(ops::setAudioClipTranspose(*r.ctx.doc(), std::span<const ClipRef>(&r.clip, 1),
+                                         AudioTranspose{TransposeUnit::Cents, 1300.0 - 100.0 * e, 0, tuning::Rational(1)}));
+      uiMs = std::max(uiMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+      uint32_t b = 0;
+      for (; b < 4000 && tl.stats().audioSwaps == swaps; ++b) dev.processBlock();
+      toSwap = std::max(toSwap, b);
+      for (; b < 4000 && tl.clipPlayer().swapping(); ++b) dev.processBlock();
+      toSettle = std::max(toSettle, b);
+      for (int k = 0; k < 200; ++k) dev.processBlock();
+    }
+    link->stop();
+    for (int b = 0; b < 50; ++b) dev.processBlock();
+    MESSAGE(std::string(name) << ": edit on the UI thread " << uiMs << " ms; blocks (256 f = 5.3 ms) to the swap " << toSwap
+                              << ", to the end of the handover " << toSettle);
+  }
+  dev.close();
+  link->detach();
 }
