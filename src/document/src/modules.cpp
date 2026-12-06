@@ -26,7 +26,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 37> kModules = {{
+constexpr std::array<ModuleInfo, 38> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -115,6 +115,12 @@ constexpr std::array<ModuleInfo, 37> kModules = {{
      "A lookahead brickwall limiter: input gain, a ceiling no sample passes, release (auto: fast after a transient, slow "
      "under sustained limiting), lookahead 1.5 / 3 / 6 ms, stereo linked, left / right or mid / side, and true-peak "
      "detection (the peaks between samples, BS.1770)."},
+    // EF.1: the level of a signal as a modulation source (sidechain ducking).
+    {ModuleKind::EnvelopeFollower, "envelope_follower", "Envelope Follower",
+     "Follows the level of its input, or of a sidechain cable from any track (Pre or Post FX), and gives it as a "
+     "modulation source, Env (0 … 1): peak or RMS, gain, attack / release, linear or dB. Cable Env to any knob; a negative "
+     "depth on a gain ducks it. Lookahead (1 … 20 ms) delays the audio passing through, so the duck starts before the "
+     "kick."},
     // MX.2 (docs/plans/MX.md).
     {ModuleKind::Math, "math", "Math",
      "Two inputs, A and B, each plus a typed value, combined by one op you pick: compare (< > ≤ ≥ == ≠, giving a 0 / 1 "
@@ -417,6 +423,7 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::DelayTap:
     case ModuleKind::Compressor:
     case ModuleKind::Limiter:
+    case ModuleKind::EnvelopeFollower:
     case ModuleKind::Math:
     case ModuleKind::Sampler:
     case ModuleKind::Lanes:
@@ -605,6 +612,7 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::DelayTap:
     case ModuleKind::Compressor:
     case ModuleKind::Limiter:
+    case ModuleKind::EnvelopeFollower:
     case ModuleKind::Math:
     case ModuleKind::Sampler:
     case ModuleKind::Lanes:
@@ -782,6 +790,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::DelayTap) return delayTapBlocks(ids);
   if (k == ModuleKind::Compressor) return compressorBlocks(ids);
   if (k == ModuleKind::Limiter) return limiterBlocks(ids);
+  if (k == ModuleKind::EnvelopeFollower) return envelopeFollowerBlocks(ids);
   if (k == ModuleKind::Math) return mathBlocks(ids);
   if (k == ModuleKind::Sampler) return samplerBlocks(ids);
   if (k == ModuleKind::Lanes) return laneModuleBlocks(ids, LaneModule::Lanes);
@@ -1800,6 +1809,20 @@ dsp::Curve threeChoiceCurve(double a, double b, double c, double step, dsp::Curv
   return k;
 }
 
+// The same for n ascending values (2 ≤ n ≤ kMaxCurveSegments + 1) at the positions i / (n − 1) (EF.1: the Envelope
+// Follower's Lookahead, 0 / 1 / 5 / 10 / 20 ms).
+dsp::Curve choiceCurve(std::span<const double> values, double step, dsp::CurveUnit unit) {
+  const size_t n = values.size();
+  const double a = values.front(), c = values.back();
+  dsp::Curve k = linear(a, c, unit);
+  k.segments = static_cast<uint8_t>(n - 1);
+  for (size_t i = 0; i < n; ++i) k.points[i] = {static_cast<double>(i) / static_cast<double>(n - 1), (values[i] - a) / (c - a)};
+  for (size_t i = 0; i + 1 < n; ++i) k.shapes[i] = dsp::CurveSegment{};
+  k.step = step;
+  k.preset = dsp::CurvePreset::Custom;
+  return k;
+}
+
 // A child group `name` of the Kit's current group (its members built by `body` while it is the Kit's group).
 template <class F>
 DeviceId childGroup(Kit& k, IdSource& ids, const char* name, F&& body) {
@@ -1846,12 +1869,95 @@ struct Follower {
   }
 };
 
+// The SIDECHAIN section of a dynamics module (the Compressor, the Envelope Follower: one code): the value blocks
+// Sidechain (set to 1 by the cablesource picker when a source is picked), Mix and Listen, and the child group
+// "Sidechain" — its In is where a cable from another track lands (a compensated sidechain: lower.h "Sidechains");
+// inside: In → [an EQ Band (High Pass 100 Hz), chosen by EQ On] → a smoothed Gain → Out. `det` is what the detector
+// hears: In, or with Sidechain on lerp(In, SC, Mix) (a literal mux: off, nothing of the section is computed).
+struct SidechainSection {
+  Sig on, mix, listen, eqOn, eqFreq, gain, det;
+  DeviceId group;
+};
+SidechainSection sidechainSection(Kit& k, IdSource& ids) {
+  SidechainSection s;
+  const std::string y(kValueOutput);
+  s.on = k.val("Sidechain", stepped(2), 0.0);
+  s.mix = k.val("Mix", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  s.listen = k.val("Listen", stepped(2), 0.0);
+  auto mux = [&](const Sig& index, const Sig& in0, const Sig& in1, std::string n) {
+    return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
+  };
+  s.group = childGroup(k, ids, "Sidechain", [&](DeviceId g) {
+    s.eqOn = k.val("EQ On", stepped(2), 0.0);
+    s.gain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
+    EqBandOptions bo;
+    bo.inGroup = g;
+    bo.name = "EQ";
+    bo.type = 1;  // High Pass
+    bo.freqHz = 100.0;
+    BlockSet band = eqBandBlocks(ids, bo);
+    const BandInfo bi = bandOfSet(band);
+    s.eqFreq = Sig{bi.frequency, y};
+    for (DevicePtr& d : band.devices) k.b.set.devices.push_back(std::move(d));
+    for (Wire& w : band.wires) k.b.set.wires.push_back(std::move(w));
+    k.b.wire(g, kGroupInPort, bi.group, kMainPort);
+    const Sig eqd = mux(s.eqOn, k.in(), Sig{bi.group, std::string(kMainPort)}, "EQ?");
+    const DeviceId gd = k.block("gain", "x gain", {{"x", eqd}, {"g", s.gain}});
+    k.setting(gd, "start", 1.0);
+    k.out(Sig{gd, "out"});
+  });
+  const Sig in = k.in();
+  const Sig mixed = k.op("lerp", "In / SC", {{"a", in}, {"b", Sig{s.group, std::string(kMainPort)}}, {"t", s.mix}});
+  s.det = mux(s.on, in, mixed, "sidechain?");
+  return s;
+}
+
+// Its panel part: a backdrop 124 wide from x − 4 over the panel's height, the caption, On, the cablesource picker, the
+// Gain and Mix knobs, EQ + its frequency, Listen (needs a panel ≥ 178 high). Element ids id0 … id0 + 8.
+void sidechainPanel(Panel& p, const SidechainSection& s, float x, uint32_t id0) {
+  PanelElement back = element(id0, "shape", x - 4, 4, 124, p.height - 8, {});
+  back.bindings.clear();
+  back.setField(styleText("fill", "track"));
+  back.setField(styleText("stroke", "none"));
+  back.setField(styleNumber("opacity", 0.35));
+  back.setField(styleNumber("radius", 5.0));
+  p.elements.push_back(std::move(back));
+  p.elements.push_back(caption(id0 + 1, x + 2, 8, 64, 14, "Sidechain"));
+  p.elements.push_back(button(control(id0 + 2, "toggle", x + 72, 6, 40, 18, s.on), "On"));
+  PanelElement source = element(id0 + 3, "cablesource", x, 28, 116, 30, inputBinding(s.group));
+  source.bindings.push_back(controlBinding(s.on.dev, std::string(kValueParam)));
+  source.setField(styleText("label", "Source"));
+  p.elements.push_back(std::move(source));
+  p.elements.push_back(control(id0 + 4, "knob", x + 4, 62, 52, 58, s.gain));
+  p.elements.push_back(control(id0 + 5, "knob", x + 60, 62, 52, 58, s.mix));
+  p.elements.push_back(button(control(id0 + 6, "toggle", x, 128, 40, 18, s.eqOn), "EQ"));
+  p.elements.push_back(control(id0 + 7, "number", x + 44, 128, 72, 18, s.eqFreq));
+  p.elements.push_back(button(control(id0 + 8, "toggle", x, 152, 116, 18, s.listen), "Listen"));
+}
+
+// The linked level of the stereo signal `det` (the Compressor's and the Envelope Follower's detector): Peak
+// max(|L|, |R|), or RMS sqrt(5 ms mean of max(L², R²)), by the literal `detector` (only the chosen one is computed).
+Sig linkedLevel(Kit& k, const Sig& det, const Sig& detector) {
+  auto mul = [&](const Sig& a, const Sig& b, std::string n) { return k.op("mul", std::move(n), {{"a", a}, {"b", b}}); };
+  auto max = [&](const Sig& a, const Sig& b, std::string n) { return k.op("max", std::move(n), {{"a", a}, {"b", b}}); };
+  const DeviceId chL = k.block("channel", "L", {{"x", det}}), chR = k.block("channel", "R", {{"x", det}});
+  k.setting(chL, "index", 0.0);
+  k.setting(chR, "index", 1.0);
+  const Sig L{chL, "out"}, R{chR, "out"};
+  const Sig peak = max(k.op("abs", "|L|", {{"x", L}}), k.op("abs", "|R|", {{"x", R}}), "peak");
+  const DeviceId win = k.block("window", "5 ms mean", {{"x", max(mul(L, L, "L^2"), mul(R, R, "R^2"), "max(L^2, R^2)")}});
+  k.setting(win, "time", kCompressorRmsSeconds);
+  k.setting(win, "op", 2.0);
+  const Sig rms = k.op("sqrt", "rms", {{"x", Sig{win, "out"}}});
+  const std::array<Sig, 2> levels = {peak, rms};
+  return k.choose(detector, levels, "level");
+}
+
 }  // namespace
 
 BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
-  const std::string y(kValueOutput);
   auto mul = [&](const Sig& a, const Sig& b, std::string n) { return k.op("mul", std::move(n), {{"a", a}, {"b", b}}); };
   auto sub = [&](const Sig& a, const Sig& b, std::string n) { return k.op("sub", std::move(n), {{"a", a}, {"b", b}}); };
   auto max = [&](const Sig& a, const Sig& b, std::string n) { return k.op("max", std::move(n), {{"a", a}, {"b", b}}); };
@@ -1868,46 +1974,12 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig law = k.val("Law", stepped(2), 0.0);            // Compress | Expand
   const Sig envelope = k.val("Envelope", stepped(2), 0.0);  // Log | Lin
   const Sig lookahead = k.val("Lookahead", threeChoiceCurve(0.0, 0.001, 0.010, 0.001, dsp::CurveUnit::Seconds), 0.0);
-  const Sig scOn = k.val("Sidechain", stepped(2), 0.0);
-  const Sig scMix = k.val("Mix", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
-  const Sig listen = k.val("Listen", stepped(2), 0.0);
-  // The sidechain: In (a cable from another track) → [EQ Band, chosen by EQ On] → smoothed Gain → Out.
-  Sig eqOn, eqFreq, scGain;
-  const DeviceId sc = childGroup(k, ids, "Sidechain", [&](DeviceId g) {
-    eqOn = k.val("EQ On", stepped(2), 0.0);
-    scGain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
-    EqBandOptions bo;
-    bo.inGroup = g;
-    bo.name = "EQ";
-    bo.type = 1;  // High Pass
-    bo.freqHz = 100.0;
-    BlockSet band = eqBandBlocks(ids, bo);
-    const BandInfo bi = bandOfSet(band);
-    eqFreq = Sig{bi.frequency, y};
-    for (DevicePtr& d : band.devices) k.b.set.devices.push_back(std::move(d));
-    for (Wire& w : band.wires) k.b.set.wires.push_back(std::move(w));
-    k.b.wire(g, kGroupInPort, bi.group, kMainPort);
-    const Sig eqd = mux(eqOn, k.in(), Sig{bi.group, std::string(kMainPort)}, "EQ?");
-    const DeviceId gd = k.block("gain", "x gain", {{"x", eqd}, {"g", scGain}});
-    k.setting(gd, "start", 1.0);
-    k.out(Sig{gd, "out"});
-  });
-  // The detector's signal: In, or with Sidechain on lerp(In, SC, Mix) (a literal mux: off, nothing of it is computed).
+  // The sidechain section (shared: sidechainSection) and the linked level (linkedLevel), either law with either.
+  const SidechainSection sc = sidechainSection(k, ids);
+  const Sig& listen = sc.listen;
   const Sig in = k.in();
-  const Sig mixed = k.op("lerp", "In / SC", {{"a", in}, {"b", Sig{sc, std::string(kMainPort)}}, {"t", scMix}});
-  const Sig det = mux(scOn, in, mixed, "sidechain?");
-  const DeviceId chL = k.block("channel", "L", {{"x", det}}), chR = k.block("channel", "R", {{"x", det}});
-  k.setting(chL, "index", 0.0);
-  k.setting(chR, "index", 1.0);
-  const Sig L{chL, "out"}, R{chR, "out"};
-  // The level (linked): Peak max(|L|, |R|); RMS sqrt(5 ms mean of max(L², R²)); either law with either.
-  const Sig peak = max(k.op("abs", "|L|", {{"x", L}}), k.op("abs", "|R|", {{"x", R}}), "peak");
-  const DeviceId win = k.block("window", "5 ms mean", {{"x", max(mul(L, L, "L^2"), mul(R, R, "R^2"), "max(L^2, R^2)")}});
-  k.setting(win, "time", kCompressorRmsSeconds);
-  k.setting(win, "op", 2.0);
-  const Sig rms = k.op("sqrt", "rms", {{"x", Sig{win, "out"}}});
-  const std::array<Sig, 2> levels = {peak, rms};
-  const Sig level = k.choose(detector, levels, "level");
+  const Sig& det = sc.det;
+  const Sig level = linkedLevel(k, det, detector);
   // The follower (Auto release: Follower above).
   const Follower follower(k, attack, release, autoRelease);
   // Envelope Lin: the follower on the linear level before the computer.
@@ -1990,26 +2062,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(17, kX0 + 2 * kCol, 84, 52, envelope, "Envelope", "Log|Lin");
   chips(15, kX0, 146, 100, detector, "Detector", "Peak|RMS");
   chips(29, kX0 + 106, 146, 106, law, "Law", "Compress|Expand");
-  // The sidechain section (its own backdrop).
-  constexpr float kScX = 392.0f;
-  PanelElement back = element(19, "shape", kScX - 4, 4, 124, p.height - 8, {});
-  back.bindings.clear();
-  back.setField(styleText("fill", "track"));
-  back.setField(styleText("stroke", "none"));
-  back.setField(styleNumber("opacity", 0.35));
-  back.setField(styleNumber("radius", 5.0));
-  p.elements.push_back(std::move(back));
-  p.elements.push_back(caption(20, kScX + 2, 8, 64, 14, "Sidechain"));
-  p.elements.push_back(button(control(21, "toggle", kScX + 72, 6, 40, 18, scOn), "On"));
-  PanelElement source = element(22, "cablesource", kScX, 28, 116, 30, inputBinding(sc));
-  source.bindings.push_back(controlBinding(scOn.dev, std::string(kValueParam)));
-  source.setField(styleText("label", "Source"));
-  p.elements.push_back(std::move(source));
-  p.elements.push_back(control(23, "knob", kScX + 4, 62, 52, 58, scGain));
-  p.elements.push_back(control(24, "knob", kScX + 60, 62, 52, 58, scMix));
-  p.elements.push_back(button(control(25, "toggle", kScX, 128, 40, 18, eqOn), "EQ"));
-  p.elements.push_back(control(26, "number", kScX + 44, 128, 72, 18, eqFreq));
-  p.elements.push_back(button(control(27, "toggle", kScX, 152, 116, 18, listen), "Listen"));
+  sidechainPanel(p, sc, 392.0f, 19);
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p))));
 }
 
@@ -2107,6 +2160,66 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(10, kX0, 120, kCol + 52, link, "Link", "Stereo|L-R");
   chips(12, kX0 + 2 * kCol, 120, 52, truePeak, "True Peak", "Off|On");
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p))));
+}
+
+// ---- EF.1: the Envelope Follower (modules.h "the Envelope Follower") ---------------------------------------------------
+
+BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  auto mux = [&](const Sig& index, const Sig& in0, const Sig& in1, std::string n) {
+    return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
+  };
+  // The controls (the panel's labels are the blocks' names). Gain's block gives the linear gain.
+  const Sig gain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
+  const Sig attack = k.val("Attack", octave(0.00001, 1.0, dsp::CurveUnit::Seconds), 0.005);
+  const Sig release = k.val("Release", octave(0.001, 3.0, dsp::CurveUnit::Seconds), 0.15);
+  const Sig detector = k.val("Detector", stepped(2), 0.0);  // Peak | RMS
+  const Sig scale = k.val("Scale", stepped(2), 0.0);        // Lin | dB
+  constexpr std::array<double, 5> kLookaheads = {0.0, 0.001, 0.005, 0.010, 0.020};
+  const Sig lookahead = k.val("Lookahead", choiceCurve(kLookaheads, 0.001, dsp::CurveUnit::Seconds), 0.0);
+  // The detector: In or the sidechain (the Compressor's section), linked, Peak or RMS, times Gain (the level is linear
+  // in the signal, so the gain is one mono multiply after it), then the follower.
+  const SidechainSection sc = sidechainSection(k, ids);
+  const Sig in = k.in();
+  const Sig level = k.op("mul", "level x gain", {{"a", linkedLevel(k, sc.det, detector)}, {"b", gain}});
+  const Sig followed = k.op("follow", "follower", {{"x", level}, {"attack", attack}, {"release", release}});
+  // Env, 0 … 1: the level itself, or its dB over −60 … 0 dB (1 + dB / 60); clipped (the clip declares the range: MD.1).
+  const Sig db = k.op("fast_gain_to_db", "level dB", {{"gain", k.op("max", ">= -60 dB", {{"a", followed}, {"b", k.k(1e-3)}})}});
+  const Sig mapped = k.op("muladd", "1 + dB / 60", {{"a", db}, {"b", k.k(1.0 / kEnvelopeFollowerDbRange)}, {"c", k.k(1.0)}});
+  const Sig env = k.op("clip", "Env", {{"x", mux(scale, followed, mapped, "dB?")}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  // Out = latency(In, 0, Lookahead): the audio unchanged, Lookahead late (0: a wire), so Env leads it; Listen: the
+  // detector's signal.
+  const DeviceId lat = k.block("latency", "lookahead", {{"x", in}, {"time", lookahead}});
+  k.setting(lat, "frames", 0.0);
+  k.out(mux(sc.listen, Sig{lat, "out"}, sc.det, "listen?"));
+  // The panel: the scope (the level and Env on one tap, 0 at the bottom, 1 at the top) with the Env jack beside it; the
+  // knobs; the Detector and Scale chips; the Lookahead chips; the sidechain section.
+  Panel p;
+  p.width = 434.0f;
+  p.height = 182.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  PanelElement scope = element(2, "scope", 8, 8, 262, 64, signalBinding(level.dev, level.port));
+  scope.bindings.push_back(signalBinding(env.dev, env.port));
+  p.elements.push_back(styled(std::move(scope), {styleText("trace", "all"), styleText("scale", "gate")}));
+  p.elements.push_back(styled(element(3, "modsource", 273, 24, 22, 30, signalBinding(env.dev, env.port)), {styleText("label", "Env")}));
+  constexpr float kCol = 54.0f;
+  p.elements.push_back(control(4, "knob", 8, 78, 52, 58, gain));
+  p.elements.push_back(control(5, "knob", 8 + kCol, 78, 52, 58, attack));
+  p.elements.push_back(control(6, "knob", 8 + 2 * kCol, 78, 52, 58, release));
+  auto chips = [&](uint32_t id, float x, float yy, float w, const Sig& v, const char* label, const char* items) {
+    PanelElement c = caption(id, x, yy, w, 10, label);
+    c.setField(styleNumber("size", 7.5));
+    p.elements.push_back(std::move(c));
+    PanelElement t = control(id + 1, "tabs", x, yy + 12, w, 16, v);
+    t.setField(styleText("items", items));
+    p.elements.push_back(std::move(t));
+  };
+  chips(7, 178, 78, 116, detector, "Detector", "Peak|RMS");
+  chips(9, 178, 110, 116, scale, "Scale", "Lin|dB");
+  chips(11, 8, 146, 286, lookahead, "Lookahead", "0 ms|1 ms|5 ms|10 ms|20 ms");
+  sidechainPanel(p, sc, 306.0f, 13);
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p))));
 }
 
 }  // namespace pq::doc
