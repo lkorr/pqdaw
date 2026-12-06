@@ -7,7 +7,10 @@
 //   Log      log2(f / fMin) / log2(fMax / fMin); with fMin < 20 Hz the HYBRID axis (8f6b6ef): linear from fMin up to a
 //            corner at 40 − fMin Hz, log above, slope-continuous at the corner, so the axis is continuous in fMin (it
 //            used to switch at exactly 0 Hz: one notch up the slider threw the picture a quarter of the panel)
-//   Mel      O'Shaughnessy / HTK mel: 2595 · log10(1 + f / 700)
+//   Mel      "Log (soft lows)" (BR.P, PQ Meter's working tree after 1.0.21): log10(1 + f / 50) — the mel FORMULA with
+//            its corner at 50 Hz (MiniMeters' "Mel"), not the mel scale (corner 700 Hz), which on a 20 Hz … 20 kHz
+//            panel read as Linear with a slight bend (1 kHz a quarter of the way across). With 50 Hz the axis is log
+//            through the mids and highs and only the bottom octaves get less room: 1 kHz at ~48 % (log: 57 %).
 //   Linear   (f − fMin) / (fMax − fMin)
 //
 // FreqAxis holds one axis with the hybrid's shape precomputed: unit() / hz() cost one log2 / exp2 (Log), one log10 /
@@ -24,12 +27,13 @@ namespace pq::dsp {
 // APPEND-ONLY: instance data stores the index.
 enum class FreqScale : uint8_t { Log, Mel, Linear };
 inline constexpr int kFreqScaleCount = 3;
-inline constexpr const char* kFreqScaleNames[] = {"Logarithmic", "Mel", "Linear"};
-inline constexpr const char* kFreqScaleShort[] = {"LOG", "MEL", "LIN"};
+inline constexpr const char* kFreqScaleNames[] = {"Logarithmic", "Log (soft lows)", "Linear"};
+inline constexpr const char* kFreqScaleShort[] = {"LOG", "SOFT", "LIN"};
 inline FreqScale freqScaleOf(int i) noexcept { return i >= 0 && i < kFreqScaleCount ? static_cast<FreqScale>(i) : FreqScale::Log; }
 
-inline float hzToMel(float f) noexcept { return 2595.0f * std::log10(1.0f + f / 700.0f); }
-inline float melToHz(float m) noexcept { return 700.0f * (std::pow(10.0f, m / 2595.0f) - 1.0f); }
+inline constexpr float kMelCornerHz = 50.0f;
+inline float hzToMel(float f) noexcept { return std::log10(1.0f + f / kMelCornerHz); }
+inline float melToHz(float m) noexcept { return kMelCornerHz * (std::pow(10.0f, m) - 1.0f); }
 
 inline constexpr float kFreqAxisCornerHz = 40.0f;
 inline constexpr float kFreqAxisHybridBelowHz = 20.0f;

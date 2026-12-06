@@ -620,3 +620,64 @@ TEST_CASE("spectrum displays: the UI frame of 8 displays (paint of every layer)"
   CHECK(ms[100] < 4.0);
 #endif
 }
+
+// BR.P: the Spectrum's feed — a new tilt keeps the curve (it started again from silence: a floor snapshot at every step
+// of a drag), and the channel analysed (PQ Meter's Left / Right / Side; the mid was all the port had).
+TEST_CASE("analysis feed: BR.P — a new tilt goes on from the levels shown; the output spectrum's channel") {
+  TapRing tap(4, 32768, 1024);
+  dsp::SpectrumConfig sc;
+  SpectrumFeed feed(tap, sc, SpectrumFeed::Manual{});
+  feed.acquire(kWantOutput);
+  // Output: the same noise in L and −R (a pure side signal: its mid is silence).
+  Noise nz;
+  auto write = [&](double seconds) {
+    std::vector<float> l(512), r(512), z(512, 0.0f);
+    for (uint32_t b = 0; b < static_cast<uint32_t>(seconds * 48000.0 / 512.0); ++b) {
+      for (uint32_t i = 0; i < 512; ++i) {
+        l[i] = nz.next(0.3f);
+        r[i] = -l[i];
+      }
+      const float* ch[4] = {z.data(), z.data(), l.data(), r.data()};
+      tap.write(ch, 4, 512);
+    }
+  };
+  double now = 1.0;
+  auto run = [&](double seconds) {
+    for (int k = 0; k < static_cast<int>(seconds / 0.25); ++k) {
+      write(0.25);
+      feed.step(now += 0.25);
+    }
+  };
+  const uint32_t p = nearestPoint(feed, 2000.0f);
+  SpectrumSnapshot s;
+  bool settled = false;
+  run(1.0);
+  feed.snapshot(0, s, settled);
+  CHECK(s.out[p] <= sc.floorDb + 1.0f);  // the mid of L = −R: nothing
+  SpectrumTuning t;
+  t.channel = 3;  // side
+  feed.setTuning(t);
+  run(1.5);
+  feed.snapshot(0, s, settled);
+  const float side = s.out[p];
+  CHECK(side > -70.0f);
+  t.channel = 1;  // left: the same level (L alone is the side of this signal)
+  feed.setTuning(t);
+  run(1.5);
+  feed.snapshot(0, s, settled);
+  CHECK(s.out[p] == doctest::Approx(side).epsilon(0.05));
+  const float left = s.out[p];
+  // A new tilt (structural: the analysers are remade): the snapshot published at once is the curve moved by the
+  // tilt's difference (2 kHz: + 2 dB for + 2 dB / octave), not the floor.
+  t.tiltDbPerOct = sc.tiltDbPerOct + 2.0f;
+  feed.setTuning(t);
+  feed.step(now += 0.001);  // (nothing new on the tap: the remake alone)
+  feed.snapshot(0, s, settled);
+  CHECK(s.out[p] == doctest::Approx(left + 2.0f).epsilon(0.03));
+  // A new axis starts from silence, as before.
+  t.scale = dsp::FreqScale::Linear;
+  feed.setTuning(t);
+  feed.step(now += 0.001);
+  feed.snapshot(0, s, settled);
+  CHECK(s.out[p] == sc.floorDb);
+}

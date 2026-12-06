@@ -564,6 +564,9 @@ private:
   int texY0_ = 0, texY1_ = -1;      // the texture rows that may differ from empty
   uint32_t texEmpty_ = 0;
   bool valid_ = false, scrolling_ = false, canvasStale_ = false;
+  static constexpr double kSizeRest = 0.2;  // BR.P: seconds the plot's device size must hold before a new layout
+  int seenW_ = 0, seenH_ = 0;
+  double sizeMoved_ = 0.0;
   double rebuiltAt_ = -1e9;
   static constexpr double kMovingRebuild = 0.030;  // s between re-splats while the camera moves
   std::vector<double> drawnKey_, keyNow_;
@@ -1307,7 +1310,16 @@ void StereoSpectrogramFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th
     // The canvas: the plot's device px (≤ 768² × detail) and the margins; the texture rounded up to 64.
     const int det = opts_.choice(sDetail) + 1, cap = kMaxCanvas * det;
     const int needW = std::clamp(static_cast<int>(plot.x1 - plot.x0), 16, cap), needH = std::clamp(static_cast<int>(plot.y1 - plot.y0), 16, cap);
-    layout(needW, needH, det);
+    // BR.P: while the plot's device size moves (a canvas zoom: every frame another size) the canvas keeps its own and is
+    // drawn stretched; it is laid out again — the accumulators cleared, everything re-splatted, perhaps a new texture —
+    // once the size has rested (it was all of that on every frame of a zoom). A stale canvas keeps the frames coming.
+    const double sizeNow = clockNow();
+    if (needW != seenW_ || needH != seenH_) {
+      seenW_ = needW, seenH_ = needH;
+      sizeMoved_ = sizeNow;
+    }
+    if (canW_ == 0 || det != det_ || sizeNow - sizeMoved_ >= kSizeRest) layout(needW, needH, det);
+    const bool sizePending = canW_ != needW || canH_ != needH;
     ui::TexturePool* pool = p.images();
     if (pool != nullptr && pool->attached()) {
       if (pool_.get() != pool) {
@@ -1352,6 +1364,7 @@ void StereoSpectrogramFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th
       if (scrolling_) advance(colours);
       else rebuild(colours, timeDepth, true);
     }
+    if (sizePending) canvasStale_ = true;
     if (tex_ != 0 && pool_.get() == p.images()) {  // the period drawn offset by the scroll (≤ 4 quads)
       const float sx = (plot.x1 - plot.x0) / static_cast<float>(canW_), sy = (plot.y1 - plot.y0) / static_cast<float>(canH_);
       const int X0 = (perW_ - kx_) % perW_, Y0 = (perH_ - ky_) % perH_;

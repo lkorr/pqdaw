@@ -13,7 +13,6 @@ namespace pq::views::devices {
 
 namespace {
 
-constexpr double kEaseSeconds = 0.045;  // PQ Meter's display smoothing
 constexpr float kBarFadeDb = 12.0f;     // VZ.2 S11: the bars fade in over the 12 dB above the colour window's bottom
 
 // PQ Meter's fixed signal-display colours (SPEC §11.1: its palette applies to signal displays).
@@ -184,7 +183,7 @@ bool SpectrumPlot::frame(double now, bool shown) {
   seq_ = s;
   const double dt = std::clamp(last_ > 0.0 ? now - last_ : 0.0, 0.0, 0.1);
   last_ = now;
-  const float a = static_cast<float>(1.0 - std::exp(-dt / kEaseSeconds));
+  const float a = style_.easeSeconds > 1e-4f ? static_cast<float>(1.0 - std::exp(-dt / static_cast<double>(style_.easeSeconds))) : 1.0f;
   float moved = 0.0f;
   // A new axis (a tuning): the points stand for other frequencies — no ease across it.
   if (!(target_.axis == shown_.axis)) {
@@ -377,6 +376,16 @@ void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const Spec
   auto xAt = [&](uint32_t s) { return r.x0 + r.width() * static_cast<float>(s) / static_cast<float>(steps - 1); };
   // The palette's frequency coordinate: the display's own axis fraction.
   auto ftAt = [&](uint32_t s) { return static_cast<float>(s) / static_cast<float>(steps - 1); };
+  // A series at step s. BR.P: the plot's axis is nearly always the snapshot's own (the face sets both from one option),
+  // and then a step's place among the points is its fraction of the width — no exp2 + log2 per vertex per series.
+  const bool ownAxis = ax.offsetHz <= 0.0f && ax.x0 == r.x0 && ax.x1 == r.x1 && ax.freq == shown_.axis;
+  auto sample = [&](const std::vector<float>& v, uint32_t s) {
+    const size_t P = v.size();
+    if (!ownAxis || P < 2) return sampleAt(v, ax.hz(xAt(s)));
+    const float t = ftAt(s) * static_cast<float>(P - 1);
+    const size_t i0 = std::min(P - 2, static_cast<size_t>(t));
+    return v[i0] + (v[i0 + 1] - v[i0]) * (t - static_cast<float>(i0));
+  };
   const bool bars = style_.draw != SpectrumDraw::Curve;
   const bool curve = style_.draw != SpectrumDraw::Bars;
 
@@ -384,7 +393,7 @@ void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const Spec
   if (style_.input && shown_.in.size() >= 2) {
     bool any = false;
     for (uint32_t s = 0; s < steps; ++s) {
-      const float x = xAt(s), db = sampleAt(shown_.in, ax.hz(x));
+      const float x = xAt(s), db = sample(shown_.in, s);
       poly_[s] = {x, levelY(r, db)};
       cols_[s] = ui::setAlpha(kInputColour, 0.55f * visT(db) * style_.alpha);
       any = any || visT(db) > 0.0f;
@@ -399,7 +408,7 @@ void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const Spec
   // 2. The output: the palette by frequency and level (one pass builds the curve, its colours and levels).
   bool any = false;
   for (uint32_t s = 0; s < steps; ++s) {
-    const float x = xAt(s), db = sampleAt(shown_.out, ax.hz(x));
+    const float x = xAt(s), db = sample(shown_.out, s);
     const float vis = visT(db);
     any = any || vis > 0.0f;
     db_[s] = db;
@@ -462,7 +471,7 @@ void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const Spec
   if (style_.peaks && curve && shown_.peaks.size() >= 2) {
     pk_.resize(steps);
     pkSm_.resize(steps);
-    for (uint32_t s = 0; s < steps; ++s) pk_[s] = sampleAt(shown_.peaks, ax.hz(xAt(s)));
+    for (uint32_t s = 0; s < steps; ++s) pk_[s] = sample(shown_.peaks, s);
     ui::splineSmooth(pk_.data(), pkSm_.data(), steps, std::max(2, static_cast<int>(std::lround(8.0f * scale))));
     bool anyPeak = false;
     for (uint32_t s = 0; s < steps; ++s) {
@@ -480,7 +489,7 @@ void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const Spec
   if (style_.average && shown_.average.size() >= 2) {
     bool anyAvg = false;
     for (uint32_t s = 0; s < steps; ++s) {
-      const float db = sampleAt(shown_.average, ax.hz(xAt(s)));
+      const float db = sample(shown_.average, s);
       const float vis = visT(db);
       anyAvg = anyAvg || vis > 0.0f;
       poly_[s] = {xAt(s), levelY(r, db)};

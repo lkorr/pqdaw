@@ -15,6 +15,7 @@ Result<TextureId> TexturePool::create(uint32_t w, uint32_t h, TextureFilter filt
   img.height = h;
   img.rgba.assign(static_cast<size_t>(w) * h * 4, 0);
   bytes_ += img.rgba.size();
+  ++creates_;
   return renderer_->createTexture(img, filter);
 }
 

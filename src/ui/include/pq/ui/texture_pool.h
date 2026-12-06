@@ -50,11 +50,12 @@ public:
   // Stats (tests, benches): bytes handed to update / create, calls.
   uint64_t bytesUpdated() const noexcept { return bytes_; }
   uint64_t updates() const noexcept { return updates_; }
+  uint64_t creates() const noexcept { return creates_; }
 
 private:
   friend class Renderer;
   Renderer* renderer_;
-  uint64_t bytes_ = 0, updates_ = 0;
+  uint64_t bytes_ = 0, updates_ = 0, creates_ = 0;
 };
 
 }  // namespace pq::ui

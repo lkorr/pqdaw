@@ -3110,3 +3110,26 @@ Per display (how it was drawn → what was wrong → what changed):
   resets, Enter types; any other key (Esc, Space…) works as before.
 - **Please check:** the focus ring's look on the popup knobs; whether Shift+arrow should be the tuning's equave in
   non-octave tunings (it is 1200 c, your earlier call: Q349); whether Audio From should lose its device entries.
+
+## 2026-12-06 · BR.P · Analysers zoomed in: spectrogram stutter, PQ Meter gaps (👁)
+- **What changed (spectrogram):** zoomed far in, the Spectrogram no longer stutters. Why it did: its picture's
+  resolution followed the screen (1040 × 704 texels at your zoom 4.17) and the visual gate recoloured an eighth of
+  that picture's rows on every paint, so UI frames took 1 – 2 ms with spikes of 10 – 25 ms; it also scrolled only at
+  the 30 Hz readout rate (6 – 13 px a step zoomed in), and every zoom step that rested re-analysed at a new hop and
+  drew the old history squeezed, with a blank band (the black strip in your shot). Now the picture has fixed
+  resolution steps (256 / 512 / 1024 columns × 128 … 1024 rows), keeps its whole history across a zoom, costs a
+  bounded amount per frame at any zoom, and scrolls every displayed frame once it moves faster than 60 px a second.
+- **Other analysers:** the Oscilloscope, Band Levels and Loudness History no longer draw geometry for the part of
+  the face that is off screen or finer than a pixel needs (3 – 5 × fewer vertices at zoom 8); the Stereo Spectrogram
+  no longer rebuilds its canvas on every frame of a zoom. Not changed: the Waterfall (its 512-point slices: the
+  costliest face zoomed in) and the Stereo Spectrogram's per-frame canvas upload.
+- **From PQ Meter (the port was already at 1.0.21; these were the real gaps):** the second frequency scale is now your
+  uncommitted "Log (soft lows)" (50 Hz corner) instead of the 700 Hz mel — on the Spectrum, Spectrogram and every
+  other frequency axis; Spectrum: Channel (Mid / Left / Right / Side), Hold peaks forever, Display smoothing
+  (0 – 200 ms), 1/9 and 1/4 octave smoothing (all under SET → ANALYSIS, at the bottom), and dragging Tilt, Smoothing
+  or Window no longer drops the curve to the floor at each step. Goldens re-recorded:
+  `tests/views/golden/device-meta-spectrogram.png`, `project-meta-spectrogram.png`.
+- **Please check:** the spectrogram at high zoom while music plays (smooth? any banding while the gate settles after
+  a loud / quiet change — it now recolours 48 rows a frame); whether 512 columns at zoom ≈ 2 look as sharp as before
+  (it was 576); the "SOFT" scale chip and the look of that axis. Analyser motion in general still follows
+  Preferences → Display (30 / 60 Hz): PQ Meter draws every frame, so 60 Hz is the closer match.

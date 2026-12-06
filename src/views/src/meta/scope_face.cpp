@@ -986,13 +986,19 @@ private:
     if (vn < 2) return;
     const float w = r.x1 - r.x0;
     const double spp = static_cast<double>(vn) / std::max(1.0f, w);
+    // The x range the clip shows (with room for the glow's width).
+    const ui::ClipRect clip = dl.clip();
+    const float visPad = lw + 7.0f * glow + 8.0f;
+    const float visX0 = std::max(r.x0, static_cast<float>(clip.x0) - visPad), visX1 = std::min(r.x1, static_cast<float>(clip.x1) + visPad);
+    if (visX1 <= visX0) return;
     auto lane = [&](const std::vector<float>& src, int ln, Rgba col) {
       if (spp > kEnvelopeSpp) {
-        // Dense: the min / max envelope, one column per device px.
+        // Dense: the min / max envelope, one column per device px (BR.P: the columns the clip shows).
         const int cols = std::max(2, static_cast<int>(w));
+        const int cFirst = std::clamp(static_cast<int>(visX0 - r.x0), 0, cols), cLast = std::clamp(static_cast<int>(visX1 - r.x0) + 1, 0, cols);
         up_.clear();
         dn_.clear();
-        for (int c = 0; c < cols; ++c) {
+        for (int c = cFirst; c < cLast; ++c) {
           const size_t a = vs + static_cast<size_t>(static_cast<double>(c) * spp);
           size_t b = vs + static_cast<size_t>(static_cast<double>(c + 1) * spp);
           if (a >= src.size()) break;
@@ -1018,15 +1024,28 @@ private:
         return;
       }
       // A curve through the samples: Catmull-Rom at two points per device px, then the screen-space spline.
+      // BR.P: only the stretch the clip shows (zoomed in, the plot runs past the window), and on a wide plot only the
+      // splined points a ribbon needs (ui::PxPolyline, a fifth of a px): a clean wave is a few hundred vertices
+      // instead of two per px in three passes.
       const int steps = std::max(2, static_cast<int>(w * 2.0f));
+      const int sFirst = std::clamp(static_cast<int>(std::floor((visX0 - r.x0) / w * static_cast<float>(steps))), 0, steps);
+      const int sLast = std::clamp(static_cast<int>(std::ceil((visX1 - r.x0) / w * static_cast<float>(steps))), 0, steps);
       pts_.clear();
-      for (int s = 0; s <= steps; ++s) {
+      for (int s = sFirst; s <= sLast; ++s) {
         const double u = static_cast<double>(s) / steps;
         const double pos = static_cast<double>(vs) + static_cast<double>(vn - 1) * u;
         pts_.push_back({r.x0 + static_cast<float>(u) * w, yOf(shape(cubic(src, pos)), ln)});
       }
+      if (pts_.size() < 2) return;
       ui::splinePath(pts_, smooth_, 1.25f);
-      ui::scopeTrace(dl, smooth_, col, lw, glow);
+      if (smooth_.size() <= 2 * ui::kSimplifyFrom) {  // (two points a px: a plot up to 640 px wide is stroked as it was)
+        ui::scopeTrace(dl, smooth_, col, lw, glow);
+        return;
+      }
+      ui::PxPolyline line(kept_);
+      for (const Vec2& q : smooth_) line.add(q);
+      line.finish();
+      ui::scopeTrace(dl, kept_, col, lw, glow);
     };
     lane(shownA_, 0, kTraceA);
     if (stereo && !shownB_.empty()) lane(shownB_, 1, kTraceB);
@@ -1240,7 +1259,7 @@ private:
   double pressTravel_ = 0.0;
 
   // Paint scratch.
-  std::vector<Vec2> pts_, smooth_, up_, dn_;
+  std::vector<Vec2> pts_, smooth_, kept_, up_, dn_;
   std::vector<float> colMn_, colMx_;
   std::vector<uint8_t> colOk_;
 };

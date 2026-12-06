@@ -57,12 +57,15 @@ struct GramShown {
   bool acquired = false, frozen = false, texture = false, loop = false;
   uint32_t cols = 0, texCols = 0, texRows = 0, hop = 0, mapping = 0;
   uint64_t read = 0;            // columns read from the feed (the newest is read − 1)
-  double display = -1.0;        // the servo's right edge, in columns
+  int64_t head = -1;            // Scroll: the newest column (time bucket) of the picture written (−1: none)
+  double display = -1.0;        // the servo's right edge, in the picture's columns (buckets)
   int64_t loopHead = -1;        // Loop: the slot written last
   uint64_t requests = 0;        // analysis requests sent to the feed
   devices::SpectrogramRequest request;  // the last one
   uint64_t uploads = 0, uploadBytes = 0;  // paints that uploaded, bytes handed to the texture pool
   uint64_t rebuilds = 0;  // picture geometry changes (each one re-reads and recolours the whole ring)
+  uint64_t coloured = 0;  // BR.P: texels put through the colouring so far (new columns, recolours)
+  bool smooth = false;    // BR.P: the scroll steps at the display's rate (Face::update / nextWake)
 };
 bool gramShown(const MetaFace& f, GramShown& out);
 // Texel row y of column `column` (of the feed's sequence; scroll mode) as last coloured, its cached level (dB, before tilt

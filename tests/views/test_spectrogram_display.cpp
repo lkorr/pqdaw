@@ -273,14 +273,14 @@ TEST_CASE("spectrogram face: held while painted, a sine on its texel rows, let g
   GramShown s;
   REQUIRE(gramShown(*rig.face, s));
   CHECK(s.acquired);
-  CHECK(s.cols == 576);       // 284 world units at 2x: 568 px, in 32-column steps
-  CHECK(s.texRows == 320);    // 154 world units at 2x: 308 px, rounded up to 64
-  CHECK(s.texCols == 576 + 16);
-  CHECK(s.request.columns == 576);
-  CHECK(s.request.config.hop == 500);  // 6 s across 576 columns at 48 kHz
+  CHECK(s.cols == 512);       // 284 world units at 2x: 568 px — the 512-column step (BR.P: 256 / 512 / 1024)
+  CHECK(s.texRows == 512);    // 154 world units at 2x: 308 px — the 512-row step (128 / 256 / 512 / 1024)
+  CHECK(s.texCols == 512 + 64);
+  CHECK(s.request.columns == 512);
+  CHECK(s.request.config.hop == 563);  // 6 s across 512 columns at 48 kHz
   CHECK_FALSE(s.texture);              // no GPU: the picture is coloured, not uploaded
   s = rig.play(2.0);
-  CHECK(s.hop == 500);
+  CHECK(s.hop == 563);
   REQUIRE(s.read > 150);
   const uint32_t y = texelRowOf(1000.0f, s.texRows, 24000.0f);
   Rgba c = 0;
@@ -297,9 +297,10 @@ TEST_CASE("spectrogram face: held while painted, a sine on its texel rows, let g
     REQUIRE(gramTexel(*rig.face, s.read - 10, static_cast<uint32_t>(static_cast<int>(y) + dy), o, db, row));
     CHECK(luma(o) < lit / 8);
   }
-  // The servo's right edge follows the newest column.
-  CHECK(s.display >= static_cast<double>(s.read) - 12.0);
-  CHECK(s.display <= static_cast<double>(s.read) + 1.0);
+  // The servo's right edge follows the newest column (BR.P: in the picture's columns, the time buckets).
+  REQUIRE(s.head >= 0);
+  CHECK(s.display >= static_cast<double>(s.head + 1) - 12.0);
+  CHECK(s.display <= static_cast<double>(s.head + 1) + 1.0);
   // Freeze: nothing new is read; unfreeze reads on.
   REQUIRE(gramTestControl(*rig.face, "freeze", 1.0));
   const uint64_t held = s.read;
@@ -386,14 +387,14 @@ TEST_CASE("spectrogram face: options are the instance's data — one step per ch
   CHECK(f->number == doctest::Approx(3.0));
   CHECK(t->data_->field("ch") == nullptr);  // defaults are not written
   GramShown s = rig.play(0.2);
-  CHECK(s.request.config.hop == 250);  // 3 s across 576 columns
+  CHECK(s.request.config.hop == 281);  // 3 s across 512 columns
   // Another face reads them back.
   auto kept = std::make_unique<DataTarget>();
   kept->data_ = t->data_;
   FaceRig rig2(std::move(kept));
   rig2.paint();
   REQUIRE(gramShown(*rig2.face, s));
-  CHECK(s.request.config.hop == 250);
+  CHECK(s.request.config.hop == 281);
   // A sheet and the keyboard paint (no crash at any option).
   REQUIRE(gramTestControl(*rig2.face, "keys", 2.0));
   REQUIRE(gramTestControl(*rig2.face, "tune", 1.0));
@@ -684,4 +685,223 @@ TEST_CASE("spectrogram face: VZ.2 — Custom stops in dB (fenced by their neighb
   rig.paint();
   REQUIRE(gramTexel(*rig.face, col, 0, empty, db, row));
   CHECK(alphaOf(empty) == 255u);
+}
+
+// ---- BR.P: what the picture costs zoomed in ------------------------------------------------------------------------------
+// The ticket: at canvas zoom 4.2 a Spectrogram stuttered. Measured (check build, 300 frames at 60 Hz): the UI frame went
+// 0.055 ms at zoom 1 → 1.2 ms (p99 4 – 10, max 25) at zoom 4.2 and 1.9 ms (max 16) at zoom 8, 5.7 → 140 → 173 KB uploaded
+// in 4 → 26 → 32 rects a frame, because the picture's texels followed the screen (1040 × 704 … 1024) and the gate's
+// floor estimate recoloured an eighth of the ROWS of that every paint, each row a cache line per column. The checks
+// below count (texels coloured, bytes, rects, textures); nothing is timed.
+
+namespace {
+
+// A steady mix: a chord, a kick every half second, noise 40 dB down (the gate's floor has something to estimate).
+double steadyMix(double t) {
+  static uint32_t rng = 0x2545F491u;
+  rng = rng * 1664525u + 1013904223u;
+  const double kt = std::fmod(t, 0.5);
+  return chord(t) + 0.4 * std::exp(-kt * 18.0) * std::sin(2.0 * kPi * (50.0 + 90.0 * std::exp(-kt * 30.0)) * kt) +
+         (static_cast<double>(rng >> 8) / 8388608.0 - 1.0) * 0.01;
+}
+// The same with the noise stepping 18 dB up and down every 0.7 s: the floor moves all the time.
+double movingFloor(double t) {
+  static uint32_t rng = 0x9E3779B9u;
+  rng = rng * 1664525u + 1013904223u;
+  const double level = std::fmod(t, 1.4) < 0.7 ? 0.004 : 0.032;
+  return chord(t) + (static_cast<double>(rng >> 8) / 8388608.0 - 1.0) * level;
+}
+
+struct FrameCost {
+  double colouredMean = 0.0, bytesMean = 0.0, rectsMean = 0.0, columnsMean = 0.0;
+  uint64_t colouredMax = 0, bytesMax = 0;
+  uint64_t rebuilds = 0, textures = 0;
+  uint32_t cols = 0, texCols = 0, rows = 0, hop = 0;
+};
+
+FrameCost frameCost(float zoom, double (*sig)(double), int frames = 240) {
+  Gpu& g = Gpu::get();
+  TexturePool* pool = g.renderer->images().get();
+  FaceRig rig(nullptr, pool);
+  rig.scale = zoom;
+  rig.paint();
+  GramShown s = rig.play(1.0, sig);
+  for (int i = 0; i < 80; ++i) s = rig.play(0.1, sig);  // 8 s: the span is full, the size has rested, the floor is seeded
+  FrameCost c;
+  const uint64_t rb0 = s.rebuilds, tx0 = pool->creates(), read0 = s.read;
+  for (int i = 0; i < frames; ++i) {
+    const uint64_t col0 = s.coloured, by0 = s.uploadBytes, up0 = pool->updates();
+    s = rig.play(1.0 / 60.0, sig);
+    c.colouredMean += static_cast<double>(s.coloured - col0);
+    c.bytesMean += static_cast<double>(s.uploadBytes - by0);
+    c.rectsMean += static_cast<double>(pool->updates() - up0);
+    c.colouredMax = std::max(c.colouredMax, s.coloured - col0);
+    c.bytesMax = std::max(c.bytesMax, s.uploadBytes - by0);
+  }
+  c.colouredMean /= frames, c.bytesMean /= frames, c.rectsMean /= frames;
+  c.columnsMean = static_cast<double>(s.read - read0) / frames;
+  c.rebuilds = s.rebuilds - rb0;
+  c.textures = pool->creates() - tx0;
+  c.cols = s.cols, c.texCols = s.texCols, c.rows = s.texRows, c.hop = s.hop;
+  return c;
+}
+
+}  // namespace
+
+TEST_CASE("spectrogram face: BR.P — zoomed in, a frame colours and uploads a bounded number of texels") {
+  constexpr uint64_t kBudget = 65536;  // the face's kGateTexels: what a paint may recolour for a floor that moved
+  FrameCost at[4];
+  const float zooms[4] = {1.0f, 2.0f, 4.2f, 8.0f};
+  for (int z = 0; z < 4; ++z) {
+    for (int moving = 0; moving < 2; ++moving) {
+      const FrameCost c = frameCost(zooms[z], moving ? movingFloor : steadyMix);
+      if (!moving) at[z] = c;
+      MESSAGE("zoom " << zooms[z] << std::string(moving ? ", moving floor: " : ", steady: ") << c.cols << " + " << c.texCols - c.cols << " columns × "
+                      << c.rows << " rows, hop " << c.hop << "; per frame " << c.columnsMean << " columns, " << c.colouredMean
+                      << " texels coloured (max " << c.colouredMax << "), " << c.bytesMean << " B uploaded (max " << c.bytesMax
+                      << ") in " << c.rectsMean << " rects");
+      CHECK(c.rebuilds == 0);  // a resting size never rebuilds
+      CHECK(c.textures == 0);
+      // Whatever the floor does, a paint colours the columns that arrived and at most the budget on top (zoomed in it
+      // was up to an eighth of the picture's rows: 133 k texels in one paint) ...
+      const uint64_t newColumns = static_cast<uint64_t>(std::ceil(c.columnsMean) + 2.0) * c.rows;
+      CHECK(c.colouredMax <= newColumns + kBudget);
+      // ... and uploads those (each with the blank slot after it) and the recoloured rows; in a handful of rects.
+      CHECK(c.bytesMax <= (2 * newColumns + kBudget) * 4);
+      CHECK(c.rectsMean <= 8.0);  // (it was 26 – 32 zoomed in: a rect per run of rows)
+    }
+  }
+  // The geometry is the data's, in steps: zoom 4.2 and zoom 8 are the same picture (1024 columns of 1024 rows).
+  CHECK(at[0].cols == 256);
+  CHECK(at[1].cols == 512);
+  CHECK(at[2].cols == 1024);
+  CHECK(at[3].cols == 1024);
+  CHECK(at[2].rows == at[3].rows);
+  CHECK(at[3].rows == 1024);
+}
+
+// The zoom itself: a new resolution step re-reads the feed's ring, and every column lands at its own time — the history
+// analysed at the coarser hop stays where it was (it used to be squeezed into the right half, the left blank until the
+// span had passed again: the black band in the ticket's shot).
+TEST_CASE("spectrogram face: BR.P — a zoom across a resolution step keeps the whole span") {
+  Gpu& g = Gpu::get();
+  FaceRig rig(nullptr, g.renderer->images().get());
+  rig.scale = 1.5f;  // 426 × 231 px: 512 columns × 256 rows
+  rig.paint();
+  REQUIRE(gramTestControl(*rig.face, "gate", 0.0));
+  GramShown s = rig.play(1.0);
+  for (int i = 0; i < 70; ++i) s = rig.play(0.1);  // 7 s of the 1 kHz sine: the 6 s span is full
+  CHECK(s.cols == 512);
+  CHECK(s.texRows == 256);
+  const uint64_t r0 = s.rebuilds;
+  rig.scale = 4.2f;  // 1193 × 647 px: 1024 × 1024
+  for (int i = 0; i < 30; ++i) s = rig.play(1.0 / 60.0);  // the size rests: one rebuild
+  CHECK(s.rebuilds == r0 + 1);
+  REQUIRE(s.cols == 1024);
+  REQUIRE(s.texRows == 1024);
+  CHECK(s.request.config.hop == 281);  // the analysis follows: 6 s across 1024 columns
+  REQUIRE(s.head > 1024);
+  // The sine's line is there across the whole span: at the newest columns, in the middle and 5.5 s back.
+  const uint32_t y = texelRowOf(1000.0f, s.texRows, 24000.0f);
+  for (const double back : {0.02, 0.25, 0.5, 0.75, 0.92}) {
+    const auto bucket = static_cast<uint64_t>(s.head) - static_cast<uint64_t>(back * s.cols);
+    uint32_t best = 0;
+    for (int dy = -3; dy <= 3; ++dy) {
+      Rgba c = 0;
+      REQUIRE(gramSlotTexel(*rig.face, static_cast<uint32_t>(bucket % s.texCols), static_cast<uint32_t>(static_cast<int>(y) + dy), c));
+      best = std::max(best, luma(c));
+    }
+    CAPTURE(back);
+    CHECK(best > 300);
+  }
+  // And back out: the finer columns share the coarser ones (the louder per texel); still the whole span.
+  rig.scale = 1.5f;
+  for (int i = 0; i < 30; ++i) s = rig.play(1.0 / 60.0);
+  CHECK(s.rebuilds == r0 + 2);
+  REQUIRE(s.cols == 512);
+  const uint32_t y2 = texelRowOf(1000.0f, s.texRows, 24000.0f);
+  for (const double back : {0.02, 0.5, 0.92}) {
+    const auto bucket = static_cast<uint64_t>(s.head) - static_cast<uint64_t>(back * s.cols);
+    uint32_t best = 0;
+    for (int dy = -2; dy <= 2; ++dy) {
+      Rgba c = 0;
+      REQUIRE(gramSlotTexel(*rig.face, static_cast<uint32_t>(bucket % s.texCols), static_cast<uint32_t>(static_cast<int>(y2) + dy), c));
+      best = std::max(best, luma(c));
+    }
+    CAPTURE(back);
+    CHECK(best > 300);
+  }
+}
+
+// The scroll: the hosts poll a face on the readout grid (30 Hz by default). Zoomed in a column is several px, and the
+// picture moved 6 – 13 px a step. A picture that scrolls faster than 60 device px a second now steps on the face's own
+// clock (Face::update / nextWake: every displayed frame under the canvas), coasting between the polls.
+TEST_CASE("spectrogram face: BR.P — a fast scroll steps at the display's rate between the polls") {
+  struct Host final : FaceHost {
+    int asked = 0;
+    ui::Widget* hostWidget() noexcept override { return nullptr; }
+    void faceNeedsUpdate(Face&) noexcept override { ++asked; }
+  };
+  for (const float zoom : {1.0f, 4.2f}) {
+    Host host;
+    FaceRig rig;
+    rig.face->attach(&host);
+    rig.scale = zoom;
+    rig.paint();
+    GramShown s = rig.play(1.0, chord);
+    for (int i = 0; i < 120; ++i) {  // 4 s polled at 30 Hz
+      stream(rig.tap, rig.feed, 1.0 / 30.0, chord, rig.at, rig.step);
+      Clock::now() += 1.0 / 30.0;
+      (void)rig.face->pollVoices();
+      rig.paint();
+    }
+    REQUIRE(gramShown(*rig.face, s));
+    CAPTURE(zoom);
+    if (zoom < 2.0f) {  // 284 px across 6 s: 47 px a second — the readout rate is enough
+      CHECK_FALSE(s.smooth);
+      CHECK(host.asked == 0);
+      CHECK(rig.face->nextWake() > 1e12);
+      Clock::now() += 1.0 / 120.0;
+      CHECK_FALSE(rig.face->update(Clock::now()));
+      continue;
+    }
+    CHECK(s.smooth);  // 1193 px across 6 s: 199 px a second
+    CHECK(host.asked >= 1);
+    CHECK(rig.face->nextWake() <= Clock::now());
+    // Between two polls the picture moves on every displayed frame, evenly: three 120 Hz steps and the poll's own.
+    // (The first polls after the host starts stepping it settle how far behind the measured position it runs.)
+    std::vector<double> steps;
+    int stalls = 0;
+    for (int poll = 0; poll < 40; ++poll) {
+      double before = s.display;
+      for (int k = 0; k < 3; ++k) {
+        Clock::now() += 1.0 / 120.0;
+        if (!rig.face->update(Clock::now()) && poll >= 10) ++stalls;
+        rig.paint();
+        REQUIRE(gramShown(*rig.face, s));
+        steps.push_back(s.display - before);
+        before = s.display;
+      }
+      stream(rig.tap, rig.feed, 1.0 / 30.0, chord, rig.at, rig.step);
+      Clock::now() += 1.0 / 120.0;
+      (void)rig.face->pollVoices();
+      rig.paint();
+      REQUIRE(gramShown(*rig.face, s));
+      steps.push_back(s.display - before);
+    }
+    // 1024 columns across 6 s: 1.42 columns per 120 Hz step. No step stalls and none jumps (polled alone the picture
+    // stood still for three steps and then moved 5.7 columns: 6.6 px).
+    const std::vector<double> tail(steps.end() - 60, steps.end());
+    const double lo = *std::min_element(tail.begin(), tail.end()), hi = *std::max_element(tail.begin(), tail.end());
+    MESSAGE("120 Hz steps, in columns: " << lo << " … " << hi);
+    CHECK(stalls == 0);
+    CHECK(lo > 0.7);
+    CHECK(hi < 2.2);
+    CHECK(s.display <= static_cast<double>(s.head + 2));  // never past what was analysed
+    // Frozen (or off screen) the face's clock stops.
+    REQUIRE(gramTestControl(*rig.face, "freeze", 1.0));
+    Clock::now() += 1.0 / 120.0;
+    CHECK_FALSE(rig.face->update(Clock::now()));
+    CHECK(rig.face->nextWake() > 1e12);
+  }
 }
