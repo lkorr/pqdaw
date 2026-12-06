@@ -589,6 +589,88 @@ TEST_CASE("render: the Waterfall and the Stereo Spectrogram at each named view (
     }
 }
 
+// BR.U: a module's display lives in its group's panel (GroupPanelFace → EngineSection → the engine face), and a face's
+// own clock (Face::update / nextWake: the Spectrogram's display-rate scroll, the Spectrum's display-rate ease) was run
+// only for the host's top-level face — never for a face inside a panel, which is every stock analyser. The panel passes
+// it on now and its host widget pumps it. Here a Spectrum module's panel under a 120 Hz display with the readout grid
+// at its default 30 Hz: frames drawn a second while its levels move, with a steady tone, in silence.
+TEST_CASE("panel host: BR.U — a Spectrum in its module panel moves every displayed frame while its levels move; at rest no frames") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "S")).tracks.at(0);
+  doc::IdSource local;
+  doc::EngineRoles l;
+  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::engineModuleBlocks(local, doc::ModuleKind::Spectrum, {}, &l)));
+  const doc::EngineRoles roles{e.devices.at(l.group.value - 1), e.devices.at(l.engine.value - 1)};
+  auto tap = std::make_shared<TapRing>(4, 32768, 4096);
+  auto feed = std::make_shared<SpectrumFeed>(*tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{});
+  const doc::DeviceId engine = roles.engine;
+  ctx.setAnalysisSource([engine, tap](doc::DeviceId d) -> std::shared_ptr<TapRing> { return d == engine ? tap : nullptr; }, kSr);
+  REQUIRE(ctx.analysisHub() != nullptr);
+  ctx.analysisHub()->adopt(engine, tap, feed);
+  const doc::PanelPtr p = doc::findDevice(*ctx.doc(), roles.group).device->panel;
+  REQUIRE(p != nullptr);
+  TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
+  d.setFrameRate(120.0);
+  static double gBase = 0.0;
+  static TestDriver* gDriver = nullptr;
+  gBase = 100.0, gDriver = &d;
+  MetaFace::setClock(+[]() -> double { return gBase + gDriver->now(); });  // the faces' clock is the display's
+  panel::PanelHost* host = nullptr;
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group),
+                                                      panel::makeDocPanelTarget(ctx, roles.group, [&host]() -> Widget* { return host; }));
+  host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
+  d.tree().layoutNow();
+  REQUIRE(d.enableGpu().ok());  // (the theme and the fonts a paint needs)
+  d.advance(0.1);
+  uint64_t at = 0;
+  uint32_t rng = 0x13572468u;
+  // `seconds` of displayed frames at 120 Hz, each with its audio analysed first. kind 0: noise swelling three times a
+  // second, 1: a steady 1 kHz tone, 2: silence. Returns the frames drawn.
+  auto play = [&](double seconds, int kind) {
+    const uint64_t f0 = d.framesDrawn();
+    std::vector<float> x(400);
+    for (int f = 0; f < static_cast<int>(seconds * 120.0); ++f) {
+      for (uint32_t i = 0; i < 400; ++i, ++at) {
+        const double t = static_cast<double>(at) / kSr;
+        rng = rng * 1664525u + 1013904223u;
+        const double nz = static_cast<double>(rng >> 8) / 8388608.0 - 1.0;
+        x[i] = kind == 0 ? static_cast<float>(nz * (0.02 + 0.4 * std::fabs(std::sin(2.0 * kPi * 1.5 * t)))) : kind == 1 ? static_cast<float>(0.3 * std::sin(2.0 * kPi * 1000.0 * t)) : 0.0f;
+      }
+      const float* ch[4] = {x.data(), x.data(), x.data(), x.data()};
+      tap->write(ch, 4, 400);
+      feed->step(gBase + d.now() + 1.0 / 120.0);
+      host->wakeVoices();  // (the app: kSignal — sound on a tap wakes the hosts' polls)
+      d.advance(1.0 / 120.0);
+    }
+    return d.framesDrawn() - f0;
+  };
+  (void)play(0.5, 0);
+  const uint64_t moving = play(1.0, 0);
+  (void)play(9.0, 1);  // (the peak line holds 1.5 s, then falls 12 dB a second to the tone's own skirts)
+  const uint64_t steady = play(1.0, 1);
+  (void)play(9.0, 2);
+  const uint64_t f0 = d.framesDrawn();
+  d.advance(1.0);  // (nothing wakes it: silence)
+  const uint64_t silent = d.framesDrawn() - f0;
+  MESSAGE("a Spectrum panel, a 120 Hz display, the readout grid at 30 Hz: " << moving << " frames a second while its levels move, " << steady
+                                                                               << " with a steady tone, " << silent << " in silence");
+  CHECK(moving >= 100);  // (it was the readout's 30)
+  CHECK(steady <= 2);
+  CHECK(silent == 0);
+  CHECK_FALSE(d.tree().needsFrame());
+  CHECK(std::isinf(d.tree().nextWakeTime()));
+  d.tree().setRoot(std::make_unique<Widget>());
+  MetaFace::setClock(nullptr);
+}
+
 TEST_CASE("3D faces: the UI frame per face at 1440p (a face ~1000 x 600 device px; perf)" * doctest::test_suite("perf")) {
   for (const meta::Type* t : {&meta::waterfallType(), &meta::stereoSpectrogramType()}) {
     FaceRig rig(*t);

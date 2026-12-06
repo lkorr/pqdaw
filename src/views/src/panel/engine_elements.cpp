@@ -45,6 +45,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -174,6 +175,9 @@ public:
     if (face_) face_->attach(host);
     if (face_ && shown_ >= 0) face_->setShown(shown_ == 1);
   }
+  // BR.U: the face's own clock (a display that moves at the display's rate between the readout polls).
+  bool update(double now) override { return face_ && face_->update(now); }
+  double nextWake() const noexcept override { return face_ ? face_->nextWake() : std::numeric_limits<double>::infinity(); }
   // SM.10: the panel on screen or not: the shared face hears it (its voice reader may stop sampling while hidden).
   void setShown(bool shown) override {
     shown_ = shown ? 1 : 0;

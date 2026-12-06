@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "pq/ui/colormap.h"
 #include "pq/ui/lines.h"
@@ -184,38 +185,58 @@ bool SpectrumPlot::frame(double now, bool shown) {
   const double dt = std::clamp(last_ > 0.0 ? now - last_ : 0.0, 0.0, 0.1);
   last_ = now;
   const float a = style_.easeSeconds > 1e-4f ? static_cast<float>(1.0 - std::exp(-dt / static_cast<double>(style_.easeSeconds))) : 1.0f;
-  float moved = 0.0f;
+  // BR.U: `moved` — how far what is DRAWN is from what was drawn at the last change reported; `step` — how far this
+  // call moved it. A level is drawn between the plot's floor and ceiling only (under the floor a steady tone's skirts
+  // and a silence's fall go on moving by dBs, unseen).
+  float moved = 0.0f, step = 0.0f;
   // A new axis (a tuning): the points stand for other frequencies — no ease across it.
   if (!(target_.axis == shown_.axis)) {
     shown_ = target_;
-    moved = 1.0f;
+    moved = step = 1e9f;
   }
-  auto ease = [&](std::vector<float>& shown, const std::vector<float>& target, bool riseAtOnce) {
+  auto ease = [&](std::vector<float>& shown, const std::vector<float>& drawn, const std::vector<float>& target, bool riseAtOnce, bool level) {
     if (shown.size() != target.size()) {
       shown = target;
+      moved = step = 1e9f;  // (another point count, the first levels: drawn at once)
       return;
     }
-    for (size_t i = 0; i < shown.size(); ++i) {
-      const float d = (target[i] - shown[i]) * a;
-      if (riseAtOnce && target[i] > shown[i]) {
-        moved = std::max(moved, target[i] - shown[i]);
-        shown[i] = target[i];
-        continue;
-      }
-      shown[i] += d;
-      moved = std::max(moved, std::fabs(d));
+    const size_t n = shown.size();
+    if (drawn.size() != n) moved = 1e9f;
+    const float lo = level ? style_.floorDb : -std::numeric_limits<float>::infinity();
+    const float hi = level ? style_.ceilDb : std::numeric_limits<float>::infinity();
+    float m = 0.0f, st = 0.0f;
+    float* s = shown.data();
+    const float* t = target.data();
+    const float* d = drawn.size() == n ? drawn.data() : shown.data();
+    for (size_t i = 0; i < n; ++i) {
+      const float before = s[i], was = std::clamp(d[i], lo, hi);  // (d may be s: read before the store)
+      const float after = riseAtOnce && t[i] > before ? t[i] : before + (t[i] - before) * a;
+      s[i] = after;
+      const float now = std::clamp(after, lo, hi);
+      m = std::max(m, std::fabs(now - was));
+      st = std::max(st, std::fabs(now - std::clamp(before, lo, hi)));
     }
+    moved = std::max(moved, m);
+    step = std::max(step, st);
   };
-  ease(shown_.out, target_.out, false);
-  ease(shown_.peaks, target_.peaks, true);
-  ease(shown_.average, target_.average, false);
-  if (style_.input) ease(shown_.in, target_.in, false);
+  ease(shown_.out, drawn_.out, target_.out, false, true);
+  ease(shown_.peaks, drawn_.peaks, target_.peaks, true, true);
+  ease(shown_.average, drawn_.average, target_.average, false, true);
+  if (style_.input) ease(shown_.in, drawn_.in, target_.in, false, true);
   if (style_.response) {
-    ease(shown_.response, target_.response, false);
-    ease(shown_.confidence, target_.confidence, false);
+    ease(shown_.response, drawn_.response, target_.response, false, false);
+    ease(shown_.confidence, drawn_.confidence, target_.confidence, false, false);
   }
-  const bool changed = fresh || moved > 0.01f;
-  const bool animate = changed || !settled || feed_->live();
+  const bool changed = moved > std::max(0.01f, 0.25f * dbPerPx_);
+  if (changed) {  // what the owner draws now (assign: no allocation once sized)
+    drawn_.out.assign(shown_.out.begin(), shown_.out.end());
+    drawn_.peaks.assign(shown_.peaks.begin(), shown_.peaks.end());
+    drawn_.average.assign(shown_.average.begin(), shown_.average.end());
+    drawn_.in.assign(shown_.in.begin(), shown_.in.end());
+    drawn_.response.assign(shown_.response.begin(), shown_.response.end());
+    drawn_.confidence.assign(shown_.confidence.begin(), shown_.confidence.end());
+  }
+  const bool animate = changed || fresh || step > 1e-4f || !settled || feed_->live();
   if (animate) {
     if (requestFrame_) requestFrame_();
   } else if (!feed_->watching()) {
@@ -361,6 +382,7 @@ void SpectrumPlot::paintGrid(ui::DrawList& dl, const ui::Rect& r, const Spectrum
 }
 
 void SpectrumPlot::paintSpectrum(ui::DrawList& dl, const ui::Rect& r, const SpectrumAxis& ax, float scale) {
+  dbPerPx_ = (style_.ceilDb - style_.floorDb) / std::max(1.0f, r.y1 - r.y0);
   if (shown_.out.empty()) return;
   rebuildPalette();
   const uint32_t steps = std::clamp<uint32_t>(static_cast<uint32_t>(r.width()), 32, 1024);

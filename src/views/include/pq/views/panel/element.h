@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -353,6 +354,10 @@ public:
   // transport plays).
   virtual bool frameTick(PanelTarget& /*t*/) { return false; }
   virtual bool ticking() const noexcept { return false; }
+  // BR.U: Face::update / nextWake for one element (an engine section passes its face's on: a Spectrum easing or a
+  // Spectrogram scrolling at the display's rate).
+  virtual bool update(double /*now*/) { return false; }
+  virtual double nextWake() const noexcept { return std::numeric_limits<double>::infinity(); }
   virtual VoiceTapReader* voiceReader(PanelTarget& /*t*/) const { return nullptr; }
   // SM.10: the panel is on screen or not (Face::setShown, passed on): an element showing an engine face passes it on.
   virtual void setShown(bool /*shown*/) {}

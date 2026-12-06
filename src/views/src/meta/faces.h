@@ -170,6 +170,8 @@ ui::Vec2 stereoSpectrogramCanvasAt(float yaw, float pitch, float u, float fUnit,
 
 // VZ.1 (tests): the Spectrum face's plot style (its DISPLAY options). False: not a Spectrum face.
 bool spectrumStyle(const MetaFace& f, devices::SpectrumPlotStyle& out);
+// BR.U (tests): whether the Spectrum face steps at the display's rate now (Face::update), and the steps that repainted.
+bool spectrumSmooth(const MetaFace& f, uint64_t* steps = nullptr);
 
 // TX.scope (tests): the Oscilloscope face's frame as its last poll computed it. False: not an Oscilloscope face.
 struct ScopeShown {
