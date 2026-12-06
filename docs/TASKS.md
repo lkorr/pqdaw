@@ -1087,4 +1087,4 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **EF.2 A track whose smoothed knob is driven by a signal (Env, the Compressor's GR) never sleeps on silence** (sleep_plan.cpp Smoother rule wants a params-only target; let the smoother sleep when its source is asleep / constant; engine, -Slow; flagged by EF.1, predates it)
 
 ## SP · sample picker on Tab in the arrangement (plan docs/plans/SP.md; user 2026-12-06)
-- [ ] **SP.1 Tab in the arrangement opens a sample picker: type to search the sample folders, audition, Enter places on the timeline; per-file use counts, sort by Relevance / Most used** 👁 (plan SP.1)
+- [x] **SP.1 Tab in the arrangement opens a sample picker: type to search the sample folders, audition, Enter places on the timeline; per-file use counts, sort by Relevance / Most used** 👁 (plan SP.1) *(merged ad61e994; open: Most-used sort in the browser list, Samples tab in the patch Tab menu, UsageStore::resolve index scan on the UI thread for missing files, no live check; Q357)*

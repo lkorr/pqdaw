@@ -4018,7 +4018,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   (c) fewer slices when zoomed in (80 → 40: wider gaps).
 - **Choice:** (a): the task was speed without a visible change. (b) is a few lines in the cached path if wanted.
 
-## Q?-SP.1-a · 2026-12-06 · SP.1 · Sample picker: hover auditions; the browser has no Most-used sort; a Samples tab in the patch Tab menu
+## Q357 · 2026-12-06 · SP.1 · Sample picker: hover auditions; the browser has no Most-used sort; a Samples tab in the patch Tab menu
 - **Context:** (1) In the picker the highlight follows the pointer as in the node menu, and a highlight the user moves
   plays the sample, so sweeping the mouse down the list plays each row it crosses. (2) SP.md offered the Most-used sort
   in the browser "if it is a small addition": there it would be a new Uses column (header, cell, comparator, column
