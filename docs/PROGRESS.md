@@ -1995,3 +1995,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after the rebase 25/26 (pq_tests_app plugin-editor flake, 70/70 alone). New pq_tests_playback cases (parallel = serial frames for Beats / Tones / Texture; Complex / Pro level curve within 7 %, no seam dip; cancel stops every range), pq_tests_views priority check.
 - Perf / CPU-efficiency check: edit → waveform matches, 34 s stereo clip, every core busy: Beats 3.6 s → 197 ms, Tones 7.5 s → 248 ms, Texture 10.4 s → 189 ms, Complex 107 s → 755 ms, Complex Pro > 120 s → 771 ms.
 - Notes: no progressive render from the playhead; no live-app check; the other waveform workers (source overviews, deep-zoom windows) are still in background mode.
+
+## 2026-12-06 · BR.T · task/MD.5-rings-matrix (merged f47d56ed)
+- Did: Matrix stereo (audit of BR.N): a pair spread by Lanes comes back from a Merge the right way round at every lane and stage count, mid and side alike. 16 lanes: new turn pattern (was L/R swapped at Stages 2, mono at Stages 1 / 3), −6 dB; 4 lanes: the last level pairs (0,3),(1,2), each ear keeps its own input until Stages 3; 8 lanes unchanged. Header and ARCHITECTURE corrected (Q350).
+- Verified: -Affected -Slow after the rebase 93/96 (Reverb ringing at Hall 16 lanes → pattern replaced; plugin-param-strip golden re-recorded; pq_tests_project MT timing flake); then document / playback / views / project default + slow 11/11; orchestrator: pq_tests_app default + slow 2/2 on f47d56ed.
+- Perf / CPU-efficiency check: same atom count per stage; no kernel or JIT change, so no ship link.
+- Notes: 16-lane and 4-lane Reverb tails change (16: ringing 4.1 / 4.2 / 3.3 dB Room / Hall / Plate, bound 6). At 8 lanes a mono input still fills 4 of 8 lanes in the first Delays stage.
+
+## 2026-12-06 · MD.5 · task/MD.5-rings-matrix (merged f47d56ed)
+- Did: modulation-ring audit fixes: atom output ranges (Phase Accumulator 0…1 unipolar), a nested In's meaning resolved per cable (memoised), a polarity flip's scale + offset in one audio block (`Engine::setParams`, `tryPushAll`), ring gestures (Shift re-anchor, no empty undo step, double-click reset, Alt flips on release without movement), look (idle handle, overflow tick, live swept range on the focused arc, colours per source, end ticks hidden under rings), "Modulation: <source>" items in the control menus, focus re-sync between patch and Device view, lane tabs fill the page, step snap for every drawer.
+- Verified: as BR.T. New tests: ring gestures by real dispatch at zoom 0.5 / 1 / 2, mixed-group render, PA range, tryPushAll (two threads), colours / overflow / focus / text. 39 goldens re-recorded (depth-*, lane-*, sampler-*, instrument-rack, panel-window-links, plugin-param-strip).
+- Perf / CPU-efficiency check: groupReads memoised; declared range once per source; focus lookup through one device map; a depth drag writes one param. Not measured.
+- Notes: not done: #14 curved value block as a Depth source (Q351); live range only in the Device view; no type-in on a ring. Hidden-view re-sync, live range and ring cursor have no tests of their own. Small decisions in Q352.

@@ -3933,7 +3933,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   step follows the unit — a degree in stp, 1 c in cents (it was "the next degree", turning cents into steps), the
   next small ratio in n/d.
 
-## Q?-BR.T-a · 2026-12-06 · BR.T · Matrix at 4 and 8 lanes: what the stereo fix costs
+## Q350 · 2026-12-06 · BR.T · Matrix at 4 and 8 lanes: what the stereo fix costs
 - Context: at Mix 1 the Mix stage is a Hadamard matrix. At 4 lanes no butterfly network of 4 rotations (any pairing, any
   signs: all enumerated) both keeps a stereo pair the right way round and crosses the ears; at 8 lanes a Hadamard matrix
   cannot fill all 8 lanes evenly from a mono signal (one lane would carry 9/16 of the energy, at −9 dB after Stages 1).
@@ -3943,7 +3943,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: (a) — same atom count, the stock 8-lane Reverb unchanged bit for bit. (b) / (c) if 4-lane reverbs sound
   too narrow.
 
-## Q?-MD.5-a · 2026-12-06 · MD.5 · A value block with a curved range as a Depth source (audit #14) — not done
+## Q351 · 2026-12-06 · MD.5 · A value block with a curved range as a Depth source (audit #14) — not done
 - Context: a Depth cable normalises its source linearly over the declared range; a macro on a logarithmic curve at half
   travel gives n ≈ 0.03, not 0.5.
 - Options: (a) tap the value block before its curve (a second, position output through the lowering and the param
@@ -3951,7 +3951,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: (c) for now — (a) is the right fix and is a lowering change of its own (the block's undriven form has no
   position signal in the patch).
 
-## Q?-MD.5-b · 2026-12-06 · MD.5 · Small decisions taken in the ring pass
+## Q352 · 2026-12-06 · MD.5 · Small decisions taken in the ring pass
 - The Envelope module's `out` stays declared 0 … 1 (audit #18): whether its `in` carries a signal is decided by the
   lowering (a note's In gives it nothing), not knowable where ranges are declared.
 - A ring's text keeps "depth +50 %" with its sign (the audit proposed "50 %, inverted") and adds the control:

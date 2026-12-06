@@ -3174,7 +3174,7 @@ Per display (how it was drawn → what was wrong → what changed):
   Mix 1, Stages 1 is 6 dB quieter than before (a new pattern); 4 lanes at Stages 1 pass a stereo pair unchanged and
   diffuse each ear on its own until Stages 3; 8 lanes are exactly as before (so is the stock 8-lane Reverb).
 - **Please check:** a 4-lane and a 16-lane Reverb / Matrix by ear (width, level); whether 4 lanes are too narrow at
-  Stages 2 (Q?-BR.T-a).
+  Stages 2 (Q350).
 
 ## 2026-12-06 · MD.5 · Modulation rings: gestures, look, menu (👁)
 - **What changed:** a ring always has a small handle and is clearly dimmer / thinner until it is lit; the hand cursor
