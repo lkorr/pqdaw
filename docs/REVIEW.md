@@ -3188,3 +3188,27 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Please check:** the idle ring's weight and handle on small knobs (the Sampler face's Filter); the tick at the
   travel's end; the hand cursor; the lane tabs at odd widths. 39 goldens re-recorded (depth-*, lane-*, sampler-*,
   instrument-rack, panel-window-links, plugin-param-strip).
+
+## 2026-12-06 · BR.U · 👁 Visual speed, round two: Waterfall, Stereo Spectrogram, Spectrum motion, idle repaints
+- **What changed for you:** the Spectrum's curve now moves with the display (every displayed frame while its levels
+  move and the plot is at least ~160 px wide on screen) instead of 30 times a second; everything else still follows
+  Preferences → Display. The Waterfall costs a tenth of what it did zoomed in (0.4 – 0.65 ms a frame at canvas zoom 8,
+  was 4.7; the picture is pixel-identical) and the Stereo Spectrogram uploads a seventh of the texels. Waveform
+  overviews, deep-zoom sample windows, the browser's preview waveform and sample analysis no longer wait for the CPU to
+  be idle (a recording's overview appearing late during playback).
+- **Fixed:** the Oscilloscope's trace no longer goes blank when you change an option while frozen — FREEZE keeps a copy
+  of the last 5.5 s and redraws the frozen moment through the new option (channel, window, timebase), however long the
+  freeze lasts.
+- **Quieter when nothing moves** (found by a sweep that attributes every repaint): a steady tone or silence no longer
+  repaints the Spectrum, the Level Meter or a panel's meters (a compressor's GR meter at rest was repainted 30 times a
+  second); the project patch's ruler repainted whole at every pixel the playhead moved (now its playhead column);
+  resting the pointer on a route with a live meter repainted the whole canvas 30 times a second (now the readout's box,
+  when its text changes).
+- **Not changed (measured, listed in PROGRESS):** the Oscilloscope still follows the Display rate (moving it with the
+  display would mean analysing every frame); the Stereo Image / Stereo Field / Phase Scope repaint at every poll while
+  there is sound even if the picture is the same; lit cables repaint at the readout rate by design (their light flows);
+  the Waterfall's wireframe mode is still heavy zoomed in (345k vertices, ~1.5 – 2.5 ms); the rendered-warp waveform is
+  not progressive.
+- **Please check:** the Spectrum's motion at your display's rate with music (and that 30 vs 60 Hz in Preferences →
+  Display no longer changes how it moves when large); the Waterfall at canvas zoom 4 – 8 in the 3D, SIDE and TOP views;
+  the Oscilloscope frozen while cycling CH / the timebase; overviews of a fresh recording while the transport runs.

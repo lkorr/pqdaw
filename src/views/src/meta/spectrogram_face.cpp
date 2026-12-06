@@ -957,15 +957,20 @@ public:
   // every displayed frame; the feed is still read, coloured and uploaded at the readout rate (pollVoices).
   void attach(FaceHost* host) override { host_ = host; }
   bool smoothNow() const noexcept { return smooth_ && !frozen_ && acquired_ && clockNow() - lastPaint_ < 0.25; }
-  bool update(double) override {
+  bool update(double hostNow) override {
     if (!smooth_) return false;
     if (!smoothNow()) {  // frozen, let go or not painted lately (off screen): the polls take over again
       smooth_ = false;
       return false;
     }
-    return servo(clockNow(), false);
+    const bool moved = servo(clockNow(), false);
+    // BR.U: the next step at the host's next frame while the picture moves (its damage paces the frames); a step that
+    // moved nothing (the picture caught up with what is measured) waits 4 ms — a frame request without damage would
+    // spin the app's loop until the next poll, and inside a panel these steps now really run (GroupPanelFace::update).
+    nextStep_ = moved ? 0.0 : hostNow + 1.0 / 240.0;
+    return moved;
   }
-  double nextWake() const noexcept override { return smooth_ ? 0.0 : std::numeric_limits<double>::infinity(); }
+  double nextWake() const noexcept override { return smooth_ ? nextStep_ : std::numeric_limits<double>::infinity(); }
 
   bool pollVoices() override {
     bound_ = true;
@@ -1730,6 +1735,7 @@ private:
       // moved 6 – 13 px a step — "stuttery"); a slower one keeps the readout rate (a step is a px or two).
       const double pxPerSecond = vel_ * static_cast<double>(lastW_) / static_cast<double>(std::max<uint32_t>(1, pic_.cols()));
       const bool smooth = moving_ && pxPerSecond > kSmoothPxPerSecond;
+      if (smooth && !smooth_) nextStep_ = 0.0;
       if (smooth && !smooth_ && host_ != nullptr) host_->faceNeedsUpdate(*this);
       smooth_ = smooth;
     }
@@ -2108,6 +2114,7 @@ private:
   double disp_ = -1.0, vel_ = 0.0, servoPrev_ = -1.0, lastServo_ = 0.0;
   double lastMeasure_ = 0.0, pollGap_ = 0.0, lastCoast_ = -1.0;  // BR.P: the last poll's time, the smoothed time between polls
   bool smooth_ = false;                       // BR.P: stepping at the display's rate (update / nextWake)
+  double nextStep_ = 0.0;                     // BR.U: its next step on the host's clock (0: the next frame)
   FaceHost* host_ = nullptr;
   // The texture.
   std::shared_ptr<ui::TexturePool> pool_;
