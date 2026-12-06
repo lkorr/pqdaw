@@ -1550,8 +1550,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   if (!overFace && laneRulerPointer(e)) return true;  // TL.4: a lane's scrub ruler (under its top edge)
   if (!overFace && lanePointer(e)) return true;  // TX.lane-edit: a lane is the arrangement's editing surface
   // GU.5: a left press selects the control under it (a face's or panel's, a param pin, a value block): what P sends.
+  // MD.3: not a press on a control's modulation range (its ring / band: the cable's depth, not the control).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
-      !v.embedded()) {
+      !v.embedded() && !faceDepthAt(e.pos)) {
     doc::Binding ctl = v.controlAt(e.pos);
     // TL.2: a press on a control (a face's or panel's, a value block; not a param pin: that press draws a cable) shows its
     // automation sub-lane under its band's lane (and its lane in the arrangement).
@@ -1590,7 +1591,11 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       if (tree()) tree()->setFocus(this);
       // FD.13: a press on a module's page stack (its plate around the block) is a press on the module.
       const uint32_t onPage = lanePageAt(e.pos);
-      const uint32_t node = onPage != kNone ? onPage : nodeAt(e.pos);
+      uint32_t node = onPage != kNone ? onPage : nodeAt(e.pos);
+      // MD.3: a cable inside an opened capsule (a module's Envelope into its Wavetable's Fold) is the cable's: selected
+      // (its ranges lit, its menu), not the capsule (a press on the capsule's empty inside still is the group's).
+      if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && edgeAt(e.pos) != kNone && !pinAt(e.pos).valid())
+        node = kNone;
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
           deviceScale() * metrics::kCapsuleTitle >= 12.0f) {

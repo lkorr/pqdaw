@@ -13,6 +13,12 @@
 // follows the control's own drag law (its travel on screen, never less than its floor), Shift: fine; Alt+click on an
 // arc / band flips its polarity. The gestures reach the document through DepthGestures (a panel's PanelTarget, a
 // native face's MetaTarget; both forward to one DepthEditor).
+//
+// MD.3: the ranges are ALWAYS shown (as Serum / Vital show theirs): every control a Depth cable reaches draws each
+// cable's range as a thin ring / band, whatever is selected — brighter (wider, with the depth handle) while that cable
+// or its source is in the modulation focus, and all of them while the pointer is over the control or its ring. The ring
+// can be dragged at any time (the knob body still turns the base); the focused cable, else the last one touched
+// (ViewContext::lastDepthWire), is drawn outermost, on top.
 
 #include <optional>
 #include <span>
@@ -36,15 +42,16 @@ struct DepthArc {
   float end = 0.0f;            // the depth handle: knob + depth (clamped)
   double depth = 0.0;
   bool bipolar = false;
-  bool focused = false;  // in the focus: drawn on top (outermost), with its handle
+  bool focused = false;  // in the focus: drawn bright, on top (outermost), with its handle
   ui::Rgba colour = 0;
   friend bool operator==(const DepthArc&, const DepthArc&) = default;
 };
 
-// The arcs of control (`device`, `param`) whose knob sits at `pos`: every Depth cable into it, in wire id order with
-// the focused ones last, when at least one of them is in `focus` (sorted); else none. Cleared first.
+// The arcs of control (`device`, `param`) whose knob sits at `pos`: every Depth cable into it (MD.3: whether or not
+// any is in `focus`, sorted), in wire id order, then `last` (the cable last touched), then the focused ones (outermost).
+// Cleared first.
 void depthArcs(const doc::Project& p, std::span<const doc::WireId> focus, doc::DeviceId device, std::string_view param,
-               double pos, std::vector<DepthArc>& out);
+               double pos, std::vector<DepthArc>& out, doc::WireId last = {});
 // What a control's depth gestures go through (PanelTarget and MetaTarget derive from it). A drag on an arc:
 // beginDepth, any number of setDepth (the cable's depth in [−1, 1], a param write each), endDepth (one undo step) or
 // cancelDepth (nothing changes). togglePolarity: Alt+click on an arc (one step). depthHelp: the arc's hover help
@@ -104,13 +111,14 @@ struct DepthTrack {
 };
 
 // Paints `arcs` (depthArcs' order: the focused ones last, outermost) on `t`: each its travel faint, its range from
-// lo to hi, the focused ones with a handle at knob + depth (ringed in `body`).
-void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body);
+// lo to hi — thin and quiet, the focused ones bright with a handle at knob + depth (ringed in `body`). `hot` (MD.3: the
+// pointer over the control or its rings, or a depth drag on it): every arc bright, the outermost with its handle.
+void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot = false);
 // The arc of `count` drawn on `t` under local point `l` (the nearest across the track; the focused, outermost one
 // unless another is clearly nearer); nullopt: none.
 std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count) noexcept;
-// "Modulation: LFO: depth +25 % bipolar; …. Drag an arc to set its depth (Shift: fine); Alt+click it: unipolar /
-// bipolar. " — the hover help a control with arcs puts before its own (the focused one first).
+// "Modulation: LFO: depth +25 % bipolar; …. Drag the ring to set the depth (Shift: fine), Alt+click it: unipolar /
+// bipolar; the knob sets the base. " — the hover help a control with arcs puts before its own (the focused one first).
 std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g);
 
 // The press, drag and Alt+click on an arc, the same on every control.

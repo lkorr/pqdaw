@@ -7,8 +7,9 @@
 //   - an arc control (the Phase Accumulator's Pitch: the "arc" rich element, a negative sweep)
 // For each: a click on the cable puts it in the modulation focus and the arc shows (its hover help names the cable);
 // a drag along the control's own axis sets the depth by the control's own law (its travel on screen), one undo step;
-// Alt+click flips the polarity (one step) without panning; undo; with the focus cleared the arc is gone (a drag there
-// leaves the depth alone). Goldens: depth-band-slider, depth-arcs-vca, depth-band-envelope.
+// Alt+click flips the polarity (one step) without panning; undo; MD.3: with the focus cleared the arc is still shown
+// (quiet) and a drag on it still sets the depth. Goldens: depth-band-slider, depth-arcs-vca, depth-band-envelope; MD.3's
+// idle rings (no focus): depth-ring-idle-vca, depth-ring-idle-wavetable.
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -202,10 +203,15 @@ void exercise(Spec spec) {
     REQUIRE(u.ctx.store().undo());
     settle(u);
     CHECK(r.wire().bipolar == bi0);
-    // The focus cleared: no arc (a drag there leaves the cable's depth alone).
+    // MD.3: the focus cleared, the range is still shown and a drag on it still sets the depth (one step).
     r.clickEmpty();
     CHECK_FALSE(r.focused());
+    h0 = u.history();
     u.d.drag(r.onArc(), {r.onArc().x + r.s.up.x * kD, r.onArc().y + r.s.up.y * kD}, 5);
+    settle(u);
+    CHECK(r.wire().amount > depth0);
+    CHECK(u.history() == h0 + 1);
+    REQUIRE(u.ctx.store().undo());
     settle(u);
     CHECK(r.wire().amount == depth0);
     u.d.advance(0.6);  // (the next zoom's first click is no double-click)
@@ -242,9 +248,10 @@ TEST_CASE("MD.2 depth arcs: an arc control (the Phase Accumulator's Pitch) — s
 }
 
 namespace {
-// A module's panel alone (2×) with one LFO cable (depth, bipolar) into `param` of the block `block` finds, focused.
+// A module's panel alone (2×) with one LFO cable (depth, bipolar) into `param` of the block `block` finds, focused
+// (MD.3: or not: its idle ring).
 Image panelImage(const char* key, const std::function<doc::DeviceId(const doc::Project&, doc::DeviceId)>& block,
-                 const std::string& param, double knob, double depth, bool bipolar) {
+                 const std::string& param, double knob, double depth, bool bipolar, bool focus = true) {
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&devLib());
@@ -267,7 +274,7 @@ Image panelImage(const char* key, const std::function<doc::DeviceId(const doc::P
   auto w = doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, std::string(doc::kMainPort), b, param, depth, bipolar);
   REQUIRE_MESSAGE(w.ok(), (w.ok() ? std::string() : w.error().message));
   REQUIRE(st.dispatch(w->command).ok());
-  ctx.setModulationFocus({w->wires.at(0)});
+  if (focus) ctx.setModulationFocus({w->wires.at(0)});
   const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
   REQUIRE(p != nullptr);
   constexpr float kScale = 2.0f;
@@ -292,6 +299,12 @@ TEST_CASE("MD.2 depth arcs: goldens — a slider's band, the VCA's dial, an Enve
   checkImage("depth-band-slider", panelImage("module:envelope", engineOf, "amount", 0.45, 0.3, false));
   checkImage("depth-arcs-vca", panelImage("module:vca", value, std::string(doc::kValueParam), 0.6, -0.2, true));
   checkImage("depth-band-envelope", panelImage("module:envelope", engineOf, "attack", -1.0, 0.25, false));
+}
+
+TEST_CASE("MD.3 idle rings: goldens — the VCA's dial and the Wavetable's Fold with a Depth cable and nothing selected") {
+  auto value = [](const doc::Project& p, doc::DeviceId g) { return test_blocks::member(p, g, doc::kVcaValueName); };
+  checkImage("depth-ring-idle-vca", panelImage("module:vca", value, std::string(doc::kValueParam), 0.6, -0.2, true, false));
+  checkImage("depth-ring-idle-wavetable", panelImage("module:wavetable", engineOf, "fold", 0.2, 0.5, false, false));
 }
 
 TEST_CASE("MD.2 depth arcs: the Wavetable face's own Fold knob (bug report 2026-12-05_14-49-46) — the arc, its drag, Alt+click") {
@@ -328,7 +341,7 @@ TEST_CASE("MD.2 depth arcs: the Wavetable face's own Fold knob (bug report 2026-
   REQUIRE(face != nullptr);
   face->bind(std::make_unique<DocTarget>(ctx, wt, "", *type), nullptr);
   const Vec2 onArc{38.0f, 212.0f - 16.75f};
-  CHECK_FALSE(MetaFace::isDepthPart(face->hitTest(onArc, 2.0f)));  // no focus: no arc
+  CHECK(MetaFace::isDepthPart(face->hitTest(onArc, 2.0f)));  // MD.3: shown without a focus too
   ctx.setModulationFocus({cable});
   CHECK(MetaFace::isDepthPart(face->hitTest(onArc, 2.0f)));
   CHECK(face->altPress(onArc));

@@ -892,6 +892,10 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     canvas_->markDirty();
     refreshAutomation();  // TL.6: a lane edited, an automated control set by hand
   }
+  if (c.structural()) {  // MD.3: a cable came or went out of the selected block: the focus is what the selection gives now
+    focusKey_.clear();
+    syncModulationFocus();
+  }
   for (panel::PanelWindow* w : windows_)  // GU.5: the panels follow the document (values, elements)
     if (w->visible()) w->documentChanged();
 }
@@ -2252,6 +2256,7 @@ void ProjectPatchView::selectGroup(doc::DeviceId group) {
   if (selectedGroup_ == group) return;
   selectedGroup_ = group;
   canvas_->markDirty();
+  syncModulationFocus();  // MD.3: an opened module selected: its cables' ranges lit (was left as the last selection gave)
 }
 
 bool ProjectPatchView::toggleMute(doc::TrackId track) {

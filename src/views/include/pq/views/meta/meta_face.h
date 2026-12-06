@@ -502,8 +502,8 @@ public:
   std::optional<ControlAnchor> controlAnchor(std::string_view param) const override;
 
   // ---- MD.2: DEPTH ARCS on the face's own controls (pq/views/depth_arcs.h) ----
-  // While a cable of the modulation focus reaches param i and the face says where its control's arcs go (depthTrack),
-  // they are drawn (paintDepthArcs, last in paintLive), hit first (depthHit: a part kDepthPart + i · kDepthStride + the
+  // While a Depth cable reaches param i (MD.3: always, focused or not) and the face says where its control's arcs go
+  // (depthTrack), they are drawn (paintDepthArcs, last in paintLive), hit first (depthHit: a part kDepthPart + i · kDepthStride + the
   // arc's index), and pressed (depthPointer, first in onPointer: a drag sets the depth, Alt+click flips the polarity;
   // dragging() includes depthDragging(), cancelDrag cancelDepthDrag()). describe() names an arc's cables.
   static constexpr int32_t kDepthPart = 1 << 28, kDepthStride = 64;
@@ -518,6 +518,7 @@ protected:
   // MD.2: where param i's depth arcs go (face-local units; nullopt: none on this face).
   virtual std::optional<DepthTrack> depthTrack(size_t /*param*/) const { return std::nullopt; }
   int32_t depthHit(ui::Vec2 local) const;
+  int32_t depthHotAt(ui::Vec2 local) const;  // MD.3: the param whose rings or control `local` is over (−1: none)
   bool depthPointer(const FacePointer& e);
   void paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const;
   bool depthDragging() const noexcept { return depthDrag_.active(); }
@@ -535,6 +536,7 @@ private:
   std::unique_ptr<MetaTarget> target_;
   MetaTarget* ghost_ = nullptr;  // bug-mod-ghost: the ghost pass's target while paintGhosts runs
   DepthArcDrag depthDrag_;      // MD.2
+  int32_t depthHot_ = -1;       // MD.3: the param under the pointer (its rings drawn lit while hovered)
   uint64_t ghostSerial_ = 0;
   VoiceTapReader* voices_ = nullptr;
 };

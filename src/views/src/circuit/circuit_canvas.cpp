@@ -3910,6 +3910,15 @@ ui::Cursor CircuitCanvas::faceCursor(ui::Vec2 pos) const {
 
 bool CircuitCanvas::faceTakes(ui::Vec2 pos) const { return impl_->faceCapture >= 0 || impl_->faceUnder(pos) >= 0; }
 
+bool CircuitCanvas::faceDepthAt(ui::Vec2 pos) const {  // MD.3
+  const Impl& m = *impl_;
+  if (!m.facesShown) return false;
+  const int32_t i = m.faceUnder(pos);
+  if (i < 0) return false;
+  const auto& h = m.faces[static_cast<size_t>(i)];
+  return h.face->altPress(m.localOf(h, toWorld(pos)));
+}
+
 CircuitCanvas::FaceParamHit CircuitCanvas::faceParamAt(ui::Vec2 pos) const {
   const Impl& m = *impl_;
   FaceParamHit out;

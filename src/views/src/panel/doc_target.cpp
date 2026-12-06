@@ -339,9 +339,8 @@ public:
   std::span<const DepthArc> depthArcs(const doc::Binding& b) const override {
     arcs_.clear();
     const doc::Snapshot& s = ctx_.doc();
-    if (!s || ctx_.modulationFocus().empty() || b.kind != doc::BindingKind::Control || !b.meta.empty() || ghostPass())
-      return {};
-    views::depthArcs(*s, ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_);
+    if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || ghostPass()) return {};  // MD.3: no focus needed
+    views::depthArcs(*s, ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_, ctx_.lastDepthWire());
     return arcs_;
   }
   void beginDepth(doc::WireId) override { depth_.begin(); }
