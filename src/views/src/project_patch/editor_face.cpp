@@ -7,6 +7,11 @@
 // its target until the button is released wherever the pointer goes. The bottom-right corner resizes a resizable
 // editor. Shown ↔ hidden is the capture session's life (setShown); a settled zoom asks the editor to draw at it
 // (prepare → zoomSettled). Idle: nothing runs; a new frame from the capture wakes the face (faceNeedsUpdate).
+// PB.5: the node's editor area is its OWN size in world units (Device::editorW / H, else the editor's own size): it
+// scales with the zoom like any block and nothing else changes it. The picture is scaled to fit it; pointer points
+// are mapped through it to the editor's own units. The bottom-right grip resizes it (any editor: a resizable one is
+// asked for the size, the others keep their aspect and are scaled), one SetEditorSize at the release (one undo step);
+// a double-click on the grip gives the editor its own size back.
 
 #include <cmath>
 #include <cstdio>
@@ -14,6 +19,7 @@
 #include <string>
 
 #include "internal.h"
+#include "pq/document/commands.h"
 #include "pq/document/model.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/theme.h"
@@ -47,6 +53,8 @@ public:
   }
 
   Vec2 worldSize() const noexcept override { return block_; }
+  // PB.5: the block as it is drawn now (the resize preview while the grip is dragged)
+  Vec2 blockNow() const noexcept { return resizing_ ? Vec2{preview_.x, preview_.y + kTitle} : block_; }
   FaceShape shape() const noexcept override {
     FaceShape s;
     s.radius = 4.0f;
@@ -56,9 +64,10 @@ public:
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override {
     if (env.theme == nullptr) return;
     const ui::Theme& th = *env.theme;
-    p.roundedRect({0.0f, 0.0f, block_.x, block_.y}, 4.0f, th.face.body);
+    const Vec2 block = blockNow();
+    p.roundedRect({0.0f, 0.0f, block.x, block.y}, 4.0f, th.face.body);
     // The title strip: the device's name, pop-out and close.
-    p.roundedRect({0.0f, 0.0f, block_.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
+    p.roundedRect({0.0f, 0.0f, block.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
     const std::string name = title();
     p.textAligned({6.0f, kTitle * 0.5f}, name, 11.0f, th.face.ink, 0.0f);
     button(p, popOutRect(), kPopOut, th);
@@ -92,20 +101,24 @@ public:
       p.textAligned({area.x0 + (area.x1 - area.x0) * 0.5f, area.y0 + (area.y1 - area.y0) * 0.5f},
                     pe != nullptr && pe->hasEditor(device_) ? "Opening editor…" : "No editor", 12.0f, th.face.ink, 0.5f);
     }
-    if (resizable()) {  // the grip: three short diagonals in the corner
-      const float x1 = block_.x - 2.0f, y1 = block_.y - 2.0f;
+    {  // the grip (PB.5: every node editor): three short diagonals in the corner, over the picture
+      const float x1 = block.x - 2.0f, y1 = block.y - 2.0f;
+      const ui::Rgba gc = hovered_ == kResize || resizing_ ? th.face.ink : th.face.frame;
       for (int i = 1; i <= 3; ++i)
-        p.line({x1 - 3.0f * static_cast<float>(i), y1}, {x1, y1 - 3.0f * static_cast<float>(i)}, 1.0f, th.face.frame);
+        p.line({x1 - 3.0f * static_cast<float>(i), y1}, {x1, y1 - 3.0f * static_cast<float>(i)}, 1.2f, gc);
     }
-    if (env.selected || (env.hovered && hovered_ == kFrame)) {
-      const ui::Rgba c = env.selected ? th.circuit.selected : th.circuit.hover;
-      p.line({0, 0}, {block_.x, 0}, 1.5f, c);
-      p.line({block_.x, 0}, {block_.x, block_.y}, 1.5f, c);
-      p.line({block_.x, block_.y}, {0, block_.y}, 1.5f, c);
-      p.line({0, block_.y}, {0, 0}, 1.5f, c);
+    if (env.selected || (env.hovered && hovered_ == kFrame) || resizing_) {
+      const ui::Rgba c = env.selected || resizing_ ? th.circuit.selected : th.circuit.hover;
+      p.line({0, 0}, {block.x, 0}, 1.5f, c);
+      p.line({block.x, 0}, {block.x, block.y}, 1.5f, c);
+      p.line({block.x, block.y}, {0, block.y}, 1.5f, c);
+      p.line({0, block.y}, {0, 0}, 1.5f, c);
     }
   }
-  void liveRects(std::vector<Rect>& out) const override { out.push_back({0.0f, 0.0f, block_.x, block_.y}); }
+  void liveRects(std::vector<Rect>& out) const override {
+    const Vec2 b = blockNow();
+    out.push_back({0.0f, 0.0f, std::max(b.x, block_.x), std::max(b.y, block_.y)});
+  }
 
   void attach(FaceHost* host) override {
     host_ = host;
@@ -140,7 +153,7 @@ public:
     if (l.x < 0.0f || l.y < 0.0f || l.x > block_.x || l.y > block_.y) return kNone;
     if (inside(popOutRect(), l)) return kPopOut;
     if (inside(closeRect(), l)) return kClose;
-    if (resizable() && l.x >= block_.x - kGrip && l.y >= block_.y - kGrip) return kResize;
+    if (l.x >= block_.x - kGrip && l.y >= block_.y - kGrip) return kResize;  // PB.5: every node editor
     if (inside(editorRect(), l)) return kEditor;
     return kFrame;
   }
@@ -153,14 +166,18 @@ public:
       const Rect a = editorRect();
       place(*pe, {o.x + a.x0 * e.pxPerUnit, o.y + a.y0 * e.pxPerUnit, o.x + a.x1 * e.pxPerUnit, o.y + a.y1 * e.pxPerUnit});
     }
-    const Vec2 at{e.local.x, e.local.y - kTitle};
+    const Vec2 at = toEditor(*pe, e.local);
     using K = FacePointer::Kind;
     if (resizing_) {
       if (e.kind == K::Move || e.kind == K::Up) {
-        const Vec2 want{std::max(32.0f, resizeFrom_.x + (e.device.x - pressDevice_.x) / e.pxPerUnit),
-                        std::max(32.0f, resizeFrom_.y + (e.device.y - pressDevice_.y) / e.pxPerUnit)};
-        if (e.kind == K::Up) resizing_ = false;
-        (void)pe->resize(device_, want, e.kind == K::Up);  // (Up: this face is replaced by one of the new size)
+        preview_ = resizeTo(*pe, {resizeFrom_.x + (e.device.x - pressDevice_.x) / e.pxPerUnit,
+                                  resizeFrom_.y + (e.device.y - pressDevice_.y) / e.pxPerUnit});
+        if (e.kind == K::Up) {
+          resizing_ = false;
+          commitSize(*pe, preview_);  // (this face is replaced by one of the new size)
+        } else if (host_ != nullptr) {
+          host_->faceNeedsUpdate(*this);
+        }
       }
       return true;
     }
@@ -185,8 +202,13 @@ public:
           return true;
         }
         if (part == kResize && e.button == ui::PointerButton::Left) {
+          if (e.clicks >= 2) {  // PB.5: the editor's own size again
+            (void)view_.context().store().dispatch(doc::SetEditorSize{device_, 0.0f, 0.0f});
+            return true;
+          }
           resizing_ = true;
           resizeFrom_ = editor_;
+          preview_ = editor_;
           pressDevice_ = e.device;
           return true;
         }
@@ -278,9 +300,10 @@ public:
         (void)pe->pointer(device_, q);
       }
     dragging_ = false;
-    if (resizing_)
-      if (PluginEditors* pe = editors()) (void)pe->resize(device_, pe->nodeSize(device_).value_or(editor_), true);
+    if (resizing_)  // PB.5: back to the node's size (a resizable editor followed the drag)
+      if (PluginEditors* pe = editors(); pe != nullptr && pe->canResize(device_)) (void)pe->resize(device_, editor_, true);
     resizing_ = false;
+    if (host_ != nullptr) host_->faceNeedsUpdate(*this);
   }
   ui::Cursor cursor(int32_t part) const noexcept override {
     if (part == kEditor) {
@@ -296,7 +319,10 @@ public:
     switch (part) {
       case kPopOut: body = "Open the editor in its own window."; break;
       case kClose: body = "Close the editor (Editor: Off)."; break;
-      case kResize: body = "Drag to resize the editor."; break;
+      case kResize:
+        body = "Drag to resize the node (one undo step): a plugin that resizes is asked for the size, any other is "
+               "scaled. Double-click: the editor's own size.";
+        break;
       case kFrame: {  // PB.4: the title strip and the frame: what the block is
         const doc::Snapshot& s = view_.context().doc();
         if (const doc::Device* d = s != nullptr ? doc::findDevice(*s, device_).device : nullptr) pluginBlockInfo(view_.context(), *d, title, body);
@@ -322,12 +348,40 @@ private:
     if (!d->name.empty()) return d->name;
     return d->plugin != nullptr ? d->plugin->name : std::string("Plugin");
   }
-  bool resizable() const {
-    PluginEditors* pe = editors();
-    return pe != nullptr && pe->canResize(device_);
+  // PB.5: a face-local point → the editor's own world units (the picture is the editor scaled to editor_).
+  Vec2 toEditor(PluginEditors& pe, Vec2 local) const {
+    const Vec2 own = pe.nodeSize(device_).value_or(editor_);
+    return {local.x * (editor_.x > 0.0f ? own.x / editor_.x : 1.0f), (local.y - kTitle) * (editor_.y > 0.0f ? own.y / editor_.y : 1.0f)};
   }
-  Rect editorRect() const noexcept { return {0.0f, kTitle, editor_.x, kTitle + editor_.y}; }
-  Rect closeRect() const noexcept { return {block_.x - kButton - 2.0f, 2.0f, block_.x - 2.0f, 2.0f + kButton}; }
+  // PB.5: the size a grip drag to `want` gives the node: within the document's bounds; an editor that cannot resize
+  // keeps its aspect (its picture is scaled), a resizable one follows the drag (its constraints win).
+  Vec2 resizeTo(PluginEditors& pe, Vec2 want) const {
+    const auto clampSize = [](Vec2 v) {
+      return Vec2{std::clamp(v.x, doc::kMinEditorSize, doc::kMaxEditorSize), std::clamp(v.y, doc::kMinEditorSize, doc::kMaxEditorSize)};
+    };
+    if (pe.canResize(device_)) return clampSize(pe.resize(device_, clampSize(want), false));
+    const Vec2 own = pe.nodeSize(device_).value_or(editor_);
+    if (own.x <= 0.0f || own.y <= 0.0f) return clampSize(want);
+    float s = std::max(want.x / own.x, want.y / own.y);
+    s = std::clamp(s, std::max(doc::kMinEditorSize / own.x, doc::kMinEditorSize / own.y),
+                   std::min(doc::kMaxEditorSize / own.x, doc::kMaxEditorSize / own.y));
+    return {own.x * s, own.y * s};
+  }
+  void commitSize(PluginEditors& pe, Vec2 size) {
+    if (pe.canResize(device_)) size = pe.resize(device_, size, true);
+    size = {std::clamp(std::round(size.x), doc::kMinEditorSize, doc::kMaxEditorSize),
+            std::clamp(std::round(size.y), doc::kMinEditorSize, doc::kMaxEditorSize)};
+    if (std::fabs(size.x - editor_.x) < 0.5f && std::fabs(size.y - editor_.y) < 0.5f) return;  // (a click: no step)
+    (void)view_.context().store().dispatch(doc::SetEditorSize{device_, size.x, size.y});
+  }
+  Rect editorRect() const noexcept {
+    const Vec2 sz = resizing_ ? preview_ : editor_;
+    return {0.0f, kTitle, sz.x, kTitle + sz.y};
+  }
+  Rect closeRect() const noexcept {
+    const float x = blockNow().x;
+    return {x - kButton - 2.0f, 2.0f, x - 2.0f, 2.0f + kButton};
+  }
   Rect popOutRect() const noexcept {
     const Rect c = closeRect();
     return {c.x0 - kButton - 2.0f, c.y0, c.x0 - 2.0f, c.y1};
@@ -343,7 +397,7 @@ private:
   FaceHost* host_ = nullptr;
   bool shown_ = false, focused_ = false, dragging_ = false, resizing_ = false, hoverInside_ = false;
   ui::PointerButton dragButton_ = ui::PointerButton::Left;
-  Vec2 resizeFrom_{0.0f, 0.0f}, pressDevice_{0.0f, 0.0f};
+  Vec2 resizeFrom_{0.0f, 0.0f}, pressDevice_{0.0f, 0.0f}, preview_{0.0f, 0.0f};
   Rect drawnAt_{0.0f, 0.0f, 0.0f, 0.0f}, placed_{0.0f, 0.0f, 0.0f, 0.0f};  // VP.13b: the last painted / told placement
   float preparedAt_ = 0.0f;
 };

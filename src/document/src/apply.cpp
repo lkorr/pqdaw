@@ -2304,6 +2304,21 @@ Res apply_(const Snapshot& s, const RenameDevice& c, ChangeSet& cs) {
   });
 }
 
+Res apply_(const Snapshot& s, const SetEditorSize& c, ChangeSet& cs) {  // PB.5
+  const DeviceLoc loc = findDevice(*s, c.device);
+  if (!loc.track) return notFound("device not found");
+  if (!isPluginDevice(*loc.device)) return invalid("only a plugin device has an editor size");
+  const bool none = c.w == 0.0f && c.h == 0.0f;
+  if (!none && !(c.w >= kMinEditorSize && c.w <= kMaxEditorSize && c.h >= kMinEditorSize && c.h <= kMaxEditorSize))
+    return invalid("an editor size is 32 … 4096 world units each way (or 0 × 0: the editor's own)");
+  if (loc.device->editorW == c.w && loc.device->editorH == c.h) return s;
+  return editDeviceAt(s, c.device, cs, kChangeMeta, [&](Device& d) {
+    d.editorW = c.w;
+    d.editorH = c.h;
+    return ok();
+  });
+}
+
 Res apply_(const Snapshot& s, const SetParamCurve& c, ChangeSet& cs) {  // GU.1
   const DeviceLoc loc = findDevice(*s, c.device);
   if (!loc.track) return notFound("device not found");
@@ -2919,7 +2934,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
     "Default Tuning", "MTS-ESP Source",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
-    "Rename Device", "Device Group", "Knob Curve", "Edit Panel",
+    "Rename Device", "Resize Editor", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
     "Move Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",

@@ -1197,15 +1197,25 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   never written before it is imported; a frame larger than the pool's buffers (the window grew) is dropped, the pool
   recreated and a repaint asked. No interop / another adapter: a staging readback (CPU path); no WGC:
   PrintWindow(PW_RENDERFULLCONTENT) at ≤ 30 Hz while shown. The block (`Node::editor`, `LayoutOptions::editorFace`) is
-  the editor's world size (its px / its scale) under a 20-unit title strip, drawn by `EditorFace` (project_patch/
-  editor_face.cpp) as one textured quad. Input: face-local world units × the editor's scale → the deepest visible child
+  the node's editor size under a 20-unit title strip, drawn by `EditorFace` (project_patch/editor_face.cpp) as one
+  textured quad scaled to it. PB.5, **node size**: world units like every block (a zoom scales it, nothing else changes
+  it): `Device::editorW / H` (Meta `SetEditorSize`, saved as the device's `"editorSize"`, one undo step), else the
+  editor's OWN size (`nodeSize`: its px / the display scale when it opened; a resize request changes it only at the
+  display scale and not within `kScaleAnswerSeconds` of a scale change — JUCE answers a content scale with sizes of its
+  own, which made the node change with the zoom). The corner grip (every node editor) previews the drag and commits one
+  SetEditorSize at the release: a resizable editor is asked (its constraints win; open / undo / redo ask it again:
+  `syncSize`), any other keeps its aspect and its picture is scaled; double-click = the editor's own size. Input:
+  face-local units × (own size / node size) → the editor's world units × (its px / own size) → the deepest visible child
   by window rects → SendMessage of mouse / wheel messages (the press's target keeps the drag; double-clicks where the
   class has CS_DBLCLKS), WM_SETCURSOR mapped to `ui::Cursor`; PB.3: while the editor handles a forwarded event the
   host is NOT click-through (a `HitScope`: JUCE editors check WindowFromPoint under each event, which skips
   click-through and alpha-0 layered windows — Pigments took no click before); during a press, and for a wheel step at
   GetMessagePos, the host window is moved so the event's point lies where the node shows it on the screen, under the
   physical cursor (press-follow: editors that read the cursor or take SetCapture see consistent positions; still
-  invisible). PB.3: real mouse input the system sends into a node host's windows (an editor took the capture on a
+  invisible). PB.5: the host is placed at the press and stays there until the release (JUCE measures a drag from the
+  press's screen point through the window's live position: a host following the cursor made every drag count in screen
+  px whatever the zoom). An editor that activates its host on a press (JUCE grabs the keyboard focus) is
+  `nodeHostActive`: the main window's focus loss then cancels no drag (it did: knob drags never got past the press). PB.3: real mouse input the system sends into a node host's windows (an editor took the capture on a
   forwarded press) is given to the main window by a WH_GETMESSAGE hook (msg.pt → its client px), the system's
   WM_MOUSELEAVE there dropped; an editor activating its host (SetFocus at open / show) while its face does not hold the
   keys has the activation given back to the main window, and the click that takes the activation back from a host the

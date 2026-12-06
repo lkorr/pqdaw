@@ -23,8 +23,9 @@
 //            PRESS-FOLLOW: during a press — and for a wheel step (JUCE places it at GetMessagePos) — the host window is
 //            moved so the client point lies where the node shows it on the screen, i.e. under the physical cursor (still
 //            invisible and click-through), so editors that read the cursor themselves (GetCursorPos, or real mouse input
-//            after SetCapture) see consistent positions; it goes back off screen when the press ends. (Such editors
-//            measure a drag in screen px, not through the zoom.)
+//            after SetCapture) see consistent positions; it goes back off screen when the press ends. PB.5: it is placed
+//            at the press and stays put until the release, so a drag counts through the zoom (JUCE measures it from the
+//            press's screen point through the window's live position: a host following the cursor made it screen px).
 //            PB.3 CAPTURE: real mouse input the system sends to a node editor's window (it took the capture on a press:
 //            JUCE, VSTGUI) is handed to the main window instead (a WH_GETMESSAGE hook on this thread: msg.pt → the main
 //            window's client px), so the node's drag goes on through the face; a WM_MOUSELEAVE the system posts there is
@@ -116,6 +117,9 @@ public:
 
   // Main thread: applies the view state's modes, the editors' resize requests, new frames (listeners), the press end.
   void pump();
+  // PB.5: whether this thread's active window is a node editor's hidden host (an editor took the activation with the
+  // keyboard focus on a forwarded press): the main window's focus loss then cancels no drag (the press goes on).
+  bool nodeHostActive() const noexcept;
   // Whether the loop must call pump() on a short timer (a press is being followed, a PrintWindow capture is shown).
   bool wantsTick() const noexcept;
 
@@ -149,6 +153,7 @@ public:
   // VP.6b: whether the node editor showed that it draws (the probe passed).
   bool drawn(doc::DeviceId d) const;
   static constexpr uint64_t kLiveFrames = 4;
+  static constexpr double kScaleAnswerSeconds = 1.0;  // PB.5: resize requests this soon after a scale change answer it
   static uint32_t liveWindows() noexcept;    // host / editor windows that exist (every EditorHost)
   struct Stats {
     uint64_t framesTaken = 0;     // frames copied for a picture
@@ -176,6 +181,8 @@ private:
   void applyModes();
   void notifyLayout();
   void applyResize(uint32_t device, Entry& e, uint32_t w, uint32_t h, bool fromEditor);
+  ui::Vec2 userSize(uint32_t device) const;    // PB.5: Device::editorW / H (0 x 0: none)
+  void syncSize(uint32_t device, Entry& e);    // PB.5: a resizable node editor asked for its node's size
   void placeHost(Entry& e, bool followCursor, bool wheel = false);
   void endPress(Entry& e);
   void saveWindowPlace(uint32_t device, Entry& e);

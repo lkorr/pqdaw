@@ -38,6 +38,8 @@ std::atomic<HWND> gEditor{nullptr}, gPopup{nullptr};
 std::atomic<uint64_t> gEditorsCreated{0};
 std::atomic<uint32_t> gEditorDraw{0};
 std::atomic<uint32_t> gMode{0};  // VP.13a: pq_test_plugin_set_mode
+POINT gDragFrom{0, 0};  // PB.5: kPqModeScreenDrag (the editor's thread)  // lint-static-ok: test plugin
+bool gDragging = false;  // lint-static-ok: test plugin
 std::atomic<uint64_t> gGlFrames{0}, gGlStateErrors{0};
 
 // VP.6c: the OpenGL child of draw modes 4 (rendered every 30 ms) and 5 (on demand: when sized or painted), on its own
@@ -250,6 +252,26 @@ LRESULT CALLBACK editorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
       logEvent(e);
+      if ((gMode.load() & kPqModeScreenDrag) != 0) {  // PB.5: JUCE's MouseEvent offset from the press
+        POINT s = p;
+        ClientToScreen(h, &s);
+        if (msg == WM_LBUTTONDOWN) {  // (and the capture, as JUCE takes it)
+          gDragFrom = s;
+          gDragging = true;
+          SetCapture(h);
+        } else if (msg == WM_LBUTTONUP) {
+          gDragging = false;
+          if (GetCapture() == h) ReleaseCapture();
+        } else if (msg == WM_MOUSEMOVE && gDragging && (wp & MK_LBUTTON) != 0) {
+          POINT from = gDragFrom;  // the press's screen point where the window is NOW
+          ScreenToClient(h, &from);
+          PqTestLogEntry d;
+          d.kind = kPqLogDrag;
+          d.x = p.x - from.x;
+          d.y = p.y - from.y;
+          logEvent(d);
+        }
+      }
       if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) SetFocus(h);
       if (msg == WM_RBUTTONUP) openPopup(h, p.x, p.y);
       return 0;

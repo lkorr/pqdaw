@@ -647,6 +647,11 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
       }
     }
   }
+  if (dev.editorW != 0.0f || dev.editorH != 0.0f) {  // PB.5 (model.h Device::editorW / editorH)
+    if (!isPluginDevice(dev)) return invalid("only a plugin device has an editor size");
+    if (!(dev.editorW >= kMinEditorSize && dev.editorW <= kMaxEditorSize && dev.editorH >= kMinEditorSize && dev.editorH <= kMaxEditorSize))
+      return invalid("an editor size is 32 … 4096 world units each way (or 0 × 0: the editor's own)");
+  }
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
     if (!isValueDevice(dev)) return invalid("only a value block has a default knob position");
     if (!(*dev.defaultPosition >= 0.0 && *dev.defaultPosition <= 1.0))

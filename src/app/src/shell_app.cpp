@@ -809,7 +809,9 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       return !quitAnswer_;
     }
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-      if (shell_) shell_->cancelInteraction();
+      // PB.5: a node editor's host took the activation (an editor grabs the keyboard focus on a press: JUCE's knobs):
+      // the press goes on in the node, so its drag is not cancelled.
+      if (shell_ && !(editors_ && editors_->nodeHostActive())) shell_->cancelInteraction();
       if (ctx_) ctx_->computerKeyboard().releaseAll();  // T6.4: its key-ups go to another window now
       if (audio_) audio_->output().setForeground(false);  // AU.stream: the stream may suspend after a long background idle
       return false;
