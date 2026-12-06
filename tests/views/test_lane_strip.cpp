@@ -459,3 +459,72 @@ TEST_CASE("render: lane-strip-200 — the same at 200 %") { renderStrip(2.0, "la
 TEST_CASE("render: lane-strip-info — the info line in the status bar names the lane tab under the pointer") {
   renderStrip(1.0, "lane-strip-info", true);
 }
+
+// BR.W (bug_reports/2026-12-06_11-55-58, user: "surrounding container should shrink and grow with it so its a constant
+// size relative to the object inside"): an S-drag (real key + pointer events) scales the VCA on 8 lanes down to 0.5×
+// and up to 2×; at each size its page hugs the block by the same margin times the block's scale (never widened to
+// full-size tabs: the face sat in the old, big page's corner), the tabs, the cards and the Spread column scale with it,
+// and a tab's centre still picks its lane (hits follow the drawing).
+TEST_CASE("lane strip (BR.W): the page, tabs and Spread column scale with an S-resized block — a constant margin round its face") {
+  Rig r;
+  Ui& u = r.u;
+  zoomOn(u, r.vca, 1.0);
+  ProjectCanvas& c = u.view().canvas();
+  const float z = c.deviceScale();
+  // The block's device rect, its page and what sits round it, at the block's scale `k`.
+  auto check = [&](float k) {
+    CAPTURE(k);
+    const Node& n = u.node(r.vca);
+    CHECK(n.scale == doctest::Approx(k));
+    CHECK(c.laneScale(r.node()) == doctest::Approx(z * k));
+    const Vec2 b0 = c.toDevice({n.x, n.y}), b1 = c.toDevice({n.x + n.w, n.y + n.h});
+    Rect page{}, all{}, first{};
+    REQUIRE(c.lanePageRect(r.node(), page));
+    REQUIRE(c.laneTabRect(r.node(), ProjectCanvas::kAllTab, all));
+    REQUIRE(c.laneTabRect(r.node(), 0, first));
+    const float pad = std::round(5.0f * z * k);
+    CHECK(page.x0 == doctest::Approx(std::round(b0.x) - pad));
+    CHECK(page.y0 == doctest::Approx(std::round(b0.y) - pad));
+    CHECK(page.x1 == doctest::Approx(std::round(b1.x) + pad));  // not widened: the tabs fit the block's own width
+    CHECK(page.y1 == doctest::Approx(std::round(b1.y) + pad));
+    CHECK(first.y1 - first.y0 == doctest::Approx(std::round(22.0f * z * k)));
+    CHECK(all.x0 == doctest::Approx(page.x0 + std::round(4.0f * z * k)));
+    CHECK(c.laneTabCellPx(r.node()) == doctest::Approx(std::round(22.0f * z * k)));
+    const Rect tool = r.cell(SB::Tool);
+    CHECK(tool.x1 - tool.x0 == doctest::Approx(std::round(22.0f * z * k)));
+    CHECK(tool.y0 == doctest::Approx(page.y0));
+    // A press on lane 4's tab (what is drawn of it) shows lane 4's page; All the master page again.
+    u.d.click(mid(r.shown(3)));
+    u.d.step();
+    CHECK(tabOf(u, r.vca) == std::optional<uint32_t>(3u));
+    u.d.click(mid(r.shown(ProjectCanvas::kAllTab)));
+    u.d.step();
+    CHECK_FALSE(tabOf(u, r.vca).has_value());
+  };
+  // S + a drag of the block's bottom-right corner (from its centre) by (dx, dy) device px.
+  auto sDrag = [&](float dx, float dy) {
+    const Node& n = u.node(r.vca);
+    const Vec2 m = c.toDevice({n.x + n.w * 0.5f, n.y + n.h * 0.5f});
+    u.d.keyDown('s');
+    u.d.move(m);
+    u.d.down(m, PointerButton::Left);
+    for (int i = 1; i <= 4; ++i) u.d.move({m.x + dx * static_cast<float>(i) / 4.0f, m.y + dy * static_cast<float>(i) / 4.0f});
+    u.d.up({m.x + dx, m.y + dy}, PointerButton::Left);
+    u.d.keyUp('s');
+    u.d.advance(1.0);
+    settle(u);
+  };
+  check(1.0f);
+  {  // half its size: the corner half a diagonal in
+    const Node& n = u.node(r.vca);
+    sDrag(-n.w * z * 0.5f, -n.h * z * 0.5f);
+  }
+  REQUIRE(u.view().blockScale(r.vca) == doctest::Approx(0.5f));
+  check(0.5f);
+  {  // twice its own size: from 0.5×, three of its (halved) sizes out
+    const Node& n = u.node(r.vca);
+    sDrag(n.w * z * 1.5f, n.h * z * 1.5f);
+  }
+  REQUIRE(u.view().blockScale(r.vca) == doctest::Approx(2.0f));
+  check(2.0f);
+}
