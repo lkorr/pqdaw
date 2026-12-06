@@ -3962,7 +3962,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - The live swept range on the arc shows in the Device view only (the patch view has no swept-range source).
 - The pointer over a ring is the hand (`Pointer`); the plugin strip's and plugin face's rings keep their own cursor.
 
-## Q?-BR.U-a · 2026-12-06 · BR.U · Which displays move at the display's rate
+## Q353 · 2026-12-06 · BR.U · Which displays move at the display's rate
 - **Context:** the Spectrum now eases every displayed frame between analysis frames (its own clock, Face::update); the
   readout grid (Preferences → Display, 30 / 60 Hz) stays the cap for every poll. The Oscilloscope has nothing to ease:
   a new picture is a new read of the history and a trigger search (~0.12 ms), i.e. analysis per frame.
@@ -3971,7 +3971,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Choice:** (a): the task ruled out extra analysis work per frame. (b) would be a small change in its face (a wake
   per displayed frame while live); the cost is the 0.12 ms read per displayed frame.
 
-## Q?-BR.U-b · 2026-12-06 · BR.U · A steady display is still repainted twice a second by the hidden-host probe
+## Q354 · 2026-12-06 · BR.U · A steady display is still repainted twice a second by the hidden-host probe
 - **Context:** every analyser face that is polled but was not painted for 0.5 s asks for one repaint, to find out
   whether its host still shows it (and lets go of its feed if not). Since a steady tone no longer repaints the
   Spectrum and the Level Meter, that probe is what repaints them: 2 frames a second each while their signal is live.
