@@ -34,6 +34,7 @@
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/browser/sample_picker.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/macro/macro_mode.h"
 #include "pq/views/piano_roll/clip_view.h"
@@ -923,8 +924,9 @@ TEST_CASE("macro mode (T7.16b, review M11): keys act only while the clip view ha
   REQUIRE(lamp != nullptr);
   CHECK(lamp->text() == "MACRO \xC2\xB7 12-EDO");
   CHECK(f.m().takingKeys());
-  // A click in the arrangement: the focus and the pointer are there. Digits, ` and q pass through, Tab is the focus
-  // traversal again; nothing is placed.
+  // A click in the arrangement: the focus and the pointer are there. Digits, ` and q pass through, Tab is the
+  // arrangement's again (SP.1: its sample picker; before SP.1 the focus traversal, which this test asserted); nothing
+  // is placed.
   const IRect ar = f.d.rect("main/body/top/track-area/arrangement/tracks");
   REQUIRE_FALSE(ar.empty());
   const Vec2 inArrangement{static_cast<float>(ar.x + ar.w / 3), static_cast<float>(ar.bottom()) - 10.0f};
@@ -941,8 +943,13 @@ TEST_CASE("macro mode (T7.16b, review M11): keys act only while the clip view ha
     CHECK(f.d.press(k) != KeyResult::Widget);
   }
   Widget* before = f.d.tree().focus();
-  CHECK(f.d.press("Tab") != KeyResult::Widget);
-  CHECK(f.d.tree().focus() != before);  // traversal moved it
+  CHECK(f.d.press("Tab") == KeyResult::Widget);  // not macro mode's Tab: the arrangement's
+  f.d.step();
+  CHECK(dynamic_cast<SamplePicker*>(f.d.tree().focus()) != nullptr);
+  CHECK_FALSE(f.m().composing());
+  f.d.press("Escape");
+  f.d.step();
+  CHECK(f.d.tree().focus() == before);  // the picker gave the focus back
   CHECK_FALSE(f.m().composing());
   CHECK(f.noteCount() == 1);
   f.d.click(inArrangement);
