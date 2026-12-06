@@ -2043,3 +2043,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new real-dispatch test "lane strip (BR.W)" (S-drag 0.5× / 2×: margins, tab sizes, tab click) fails before, passes after; pq_tests_views default tier pass; lane-strip goldens unchanged.
 - Perf / CPU-efficiency check: one multiply per node in existing loops.
 - Notes: tabs get tiny at ~25 % (REVIEW: floor?); cards overhang the layout box a few px (pre-existing). Not checked live.
+
+## 2026-12-06 · MX.5 · task/MX.5-math-inputs (merged)
+- Did: Math In A / B cabled = the input (the typed value is its normal); Depth in units on number curves; Envelope Follower outputs only Env 0…1 with an Out jack; Lookahead through a `lead` atom and engine-aligned cables at one top-level block; Math trace scopes stay live (polling, not zoom, was the cause).
+- Verified: worker -Affected -Slow 70/73 → 3 own failures fixed and re-run green; lookahead render ducks from the kick's first sample (480 frames at 10 ms, interp = JIT); after merging with BR.W: pq_tests_views default tier pass.
+- Perf / CPU-efficiency check: normals resolved at compile (one add per side per sample fewer); `lead` free; alignment only where cables are misaligned.
+- Notes: not aligned inside user groups / parallel paths into the mixer / voice context; old projects' Math / EF not converted; not checked live.
