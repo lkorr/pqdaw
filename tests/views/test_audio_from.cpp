@@ -183,6 +183,36 @@ std::string chooserText(Control* c) {
 
 }  // namespace
 
+TEST_CASE("BR.Q Audio From (real dispatch): typing \"res\" in the open chooser jumps to Resampling and Enter picks it; "
+          "\"dr\" + Enter records Drums from its mixer") {
+  Ui u;
+  MixerStrip& s = u.mixerStrip(u.vox);
+  REQUIRE(s.audioIn() != nullptr);
+  Menu& m = u.clickOpen(s.audioIn());
+  REQUIRE(u.d.tree().focus() == &m);
+  u.d.press("R");
+  u.d.press("E");
+  u.d.press("S");
+  CHECK(m.highlighted() == Ui::itemOf(m, "Resampling"));
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.from(u.vox).kind == doc::AudioFromKind::Resampling);
+  CHECK(chooserText(s.audioIn()) == "Resampling");
+  Menu& m2 = u.clickOpen(s.audioIn());
+  u.d.press("D");
+  u.d.press("R");
+  CHECK(m2.highlighted() == Ui::itemOf(m2, "Drums"));
+  u.d.press("Enter");
+  u.d.step();
+  const doc::AudioFrom f = u.from(u.vox);
+  REQUIRE(f.kind == doc::AudioFromKind::Output);
+  CHECK(f.start.mixerOut == u.drums);
+  // Monitor Auto with a track as the source: the menu says it records silently.
+  Menu& mon = u.clickOpen(s.monitor());
+  CHECK(Ui::itemOf(mon, "Monitor Auto (off: records silently)") >= 0);
+  u.d.press("Escape");
+}
+
 TEST_CASE("RT.3 mixer strip: Audio From lists Ext. In / Resampling / No Input / the other tracks; picking a track and then "
           "a device writes the cable the circuit draws (each one undo step)") {
   Ui u;
@@ -205,10 +235,12 @@ TEST_CASE("RT.3 mixer strip: Audio From lists Ext. In / Resampling / No Input / 
   CHECK(m.items()[static_cast<size_t>(Ui::itemOf(m, "Drums"))].swatch != 0);  // its colour chip
   const size_t h0 = u.history();
   u.choose(m, "Drums");
-  // The default: Drums' last block before its mixer (Live's Post FX).
+  // The default (BR.Q): Drums' mixer — post fader, so the take has the level Drums is mixed at (it was its last
+  // block before the mixer, Live's Post FX: a take clipped whatever the fader said).
   const doc::AudioFrom f = u.from(u.vox);
   REQUIRE(f.kind == doc::AudioFromKind::Output);
-  CHECK(f.start.from == u.tanh);
+  CHECK(f.start.fromMixerOut());
+  CHECK(f.start.mixerOut == u.drums);
   CHECK(u.history() == h0 + 1);
   CHECK(u.audioInWires() == 1);
   CHECK(chooserText(s.audioIn()) == "Drums");
@@ -217,41 +249,53 @@ TEST_CASE("RT.3 mixer strip: Audio From lists Ext. In / Resampling / No Input / 
   Menu& c = u.clickOpen(s.audioChannel());
   REQUIRE(c.items().size() == 3);
   CHECK(c.items()[0].label == "Clips");
-  CHECK(c.items()[1].checked);
+  CHECK(c.items()[2].checked);
   CHECK(c.items()[2].label == "Mixer");
   const std::string block = c.items()[1].label;
-  CHECK(chooserText(s.audioChannel()) == block);
+  CHECK(chooserText(s.audioChannel()) == "Mixer");
   (void)u.d.press("Escape");
-  // The circuit draws the cable from that block's output into Vox's Audio In, under the same name.
+  // The circuit draws the cable from Drums' mixer into Vox's Audio In.
   ProjectPatchView& v = u.patch();
   const uint32_t e = u.audioInEdge(v, u.vox);
   REQUIRE(e != kNone);
-  CHECK(v.patch().edges[e].from == v.patch().nodeOf(u.tanh));
-  CHECK(v.patch().nodes[v.patch().nodeOf(u.tanh)].title == block);
+  CHECK(v.patch().edges[e].from == u.mixerNode(v, u.drums));
   CHECK(v.patch().nodes[v.patch().bands[v.patch().bandOf(u.vox)].audioIn].inputs[0].label.empty());  // a cable: no chip
   v.setShown(false, false);
-  // Back in the mixer: Mixer (Live's Post Mixer) replaces the cable in one step.
+  // Back in the mixer: Drums' block (Live's Post FX) replaces the cable in one step, and the circuit follows under
+  // the same name.
   MixerStrip& s2 = u.mixerStrip(u.vox);
-  u.choose(u.clickOpen(s2.audioChannel()), "Mixer");
-  CHECK(u.from(u.vox).start.mixerOut == u.drums);
+  u.choose(u.clickOpen(s2.audioChannel()), block);
+  CHECK(u.from(u.vox).start.from == u.tanh);
   CHECK(u.audioInWires() == 1);
   CHECK(u.history() == h0 + 2);
-  CHECK(chooserText(s2.audioChannel()) == "Mixer");
+  CHECK(chooserText(s2.audioChannel()) == block);
+  {
+    ProjectPatchView& v2 = u.patch();
+    const uint32_t e2 = u.audioInEdge(v2, u.vox);
+    REQUIRE(e2 != kNone);
+    CHECK(v2.patch().edges[e2].from == v2.patch().nodeOf(u.tanh));
+    CHECK(v2.patch().nodes[v2.patch().nodeOf(u.tanh)].title == block);
+    v2.setShown(false, false);
+  }
+  MixerStrip& s3 = u.mixerStrip(u.vox);
+  u.choose(u.clickOpen(s3.audioChannel()), "Mixer");
+  CHECK(u.from(u.vox).start.mixerOut == u.drums);
+  CHECK(u.history() == h0 + 3);
   // Resampling hides the channel; Ext. In shows the device's channels.
-  u.choose(u.clickOpen(s2.audioIn()), "Resampling");
+  u.choose(u.clickOpen(s3.audioIn()), "Resampling");
   CHECK(u.from(u.vox).kind == doc::AudioFromKind::Resampling);
   u.d.tree().layoutNow();
-  CHECK_FALSE(s2.audioChannel()->visible());
+  CHECK_FALSE(s3.audioChannel()->visible());
   u.port.inputs = 4;
-  u.choose(u.clickOpen(s2.audioIn()), "Ext. In");
+  u.choose(u.clickOpen(s3.audioIn()), "Ext. In");
   CHECK(u.from(u.vox) == doc::AudioFrom::extIn(doc::AudioInput{0, 2}));
   CHECK(u.audioInWires() == 0);
   u.d.tree().layoutNow();
-  CHECK(chooserText(s2.audioChannel()) == "1/2");
-  u.choose(u.clickOpen(s2.audioChannel()), "3/4");
+  CHECK(chooserText(s3.audioChannel()) == "1/2");
+  u.choose(u.clickOpen(s3.audioChannel()), "3/4");
   CHECK(u.from(u.vox) == doc::AudioFrom::extIn(doc::AudioInput{2, 2}));
   u.port.inputs = 2;
-  CHECK(Ui::itemOf(u.clickOpen(s2.audioChannel()), "3/4 (not available)") >= 0);
+  CHECK(Ui::itemOf(u.clickOpen(s3.audioChannel()), "3/4 (not available)") >= 0);
 }
 
 TEST_CASE("RT.4 arrangement header: volume and pan under the name, Audio From under them at the default height (real "

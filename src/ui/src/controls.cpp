@@ -415,7 +415,8 @@ bool ValueControl::onKey(const KeyEvent& e) {
   }
   if ((e.key == key::kUp || e.key == key::kDown) && (chord & ~mod::kShift) == 0) {
     finishWheel();  // a key step is its own gesture
-    double d = keyStep() * ((chord & mod::kShift) ? spec_.fineFactor : 1.0);
+    const bool shift = (chord & mod::kShift) != 0;
+    double d = shift && spec_.coarseStep > 0.0 ? spec_.coarseStep : keyStep() * (shift ? spec_.fineFactor : 1.0);
     if (spec_.step > 0.0) d = std::max(d, spec_.step);
     userSet(value_ + (e.key == key::kUp ? d : -d));
     endGesture();

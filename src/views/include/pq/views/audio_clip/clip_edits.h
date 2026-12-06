@@ -35,8 +35,12 @@ double transposeCents(const std::optional<tuning::Tuning>& tun, const doc::Audio
 doc::AudioTranspose nearestStep(const std::optional<tuning::Tuning>& tun, double cents);
 // The mean size of one step of the tuning in cents (100 without one).
 double meanStepCents(const std::optional<tuning::Tuning>& tun);
-// The transpose `count` steps (octave: octaves of 1200 ¢, the unit kept where it can be) above (dir > 0) or below
-// `cur`; nullopt when it would leave ±kMaxTransposeCents. The panel knob's Up / Down and wheel.
+// The transpose `count` fine steps above (dir > 0) or below `cur`, in cur's unit (BR.Q) — Steps: degrees of the
+// tuning; Cents: cents; Ratio: the nearest small ratio (denominator <= 16, wider when that would not move) one mean
+// step of the tuning away. `octave` (the coarse step): `count` octaves instead — 2/1, 1200 ¢ whatever the tuning
+// (AC.fix, the user's call), the unit kept where it can be: Steps ± the degrees per equave when the equave is the
+// octave (exact), else cents; Cents ± 1200; a Ratio × or ÷ 2 (cents if that overflows). nullopt when it would leave
+// ±kMaxTransposeCents or nothing would move. The panel knob's Up / Down and wheel, the clip menu knob's arrows.
 std::optional<doc::AudioTranspose> steppedTranspose(const std::optional<tuning::Tuning>& tun, const doc::AudioTranspose& cur,
                                                     int dir, bool octave, int count = 1);
 // The ratio nearest 2^(cents / 1200) with a denominator <= maxDen (a Ratio transpose; within ±kMaxTransposeCents).

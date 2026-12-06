@@ -18,7 +18,8 @@
 // Edits (each one undo step; drags and wheel runs are one store gesture, so the clip follows live and plays the change):
 //   Transpose  knob, value = the resolved cents (±kMaxTransposeCents); the document keeps an exact doc::AudioTranspose.
 //              Drag: steps of the clip's tuning (Steps); Shift-drag: fine, free cents (Cents). Up / Down (and the wheel,
-//              one notch each): the next step of the tuning above / below the current pitch (Steps). Shift+Up / Down
+//              one notch each): one step in the transpose's unit (BR.Q: a degree of the tuning in Steps, the default; 1 ¢
+//              in Cents; the next small ratio in Ratio — clip_edits.h steppedTranspose). Shift+Up / Down
 //              (Shift+wheel): ± an octave, 1200 c whatever the tuning (AC.fix, the user's call: it was the tuning's
 //              period), the unit kept where it can be (Steps ± its degrees per equave when the equave is 2/1, Cents
 //              ± 1200, a Ratio × or ÷ 2; else cents: Bohlen-Pierce steps become cents). Typed (a digit while

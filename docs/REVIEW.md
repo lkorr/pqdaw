@@ -3098,3 +3098,15 @@ Per display (how it was drawn → what was wrong → what changed):
   made until you draw); drawing on it adds the param to the strip. Golden `tests/views/golden/plugin-param-strip.png`.
 - **Please check:** the strip's look under a real editor (row height, name width); whether Configure should also
   open lanes when they are hidden; dragging cables onto strip rows at small zooms.
+
+## 2026-12-06 · BR.Q · Recording from a track, type-to-jump menus, Transpose keys (👁)
+- **What changed:** (1) Mon Auto no longer plays a track / Resampling source through the recording track (only Mon In
+  does; Ext. In is as before; the take records either way). (2) Picking a track in Audio From now records its
+  **Mixer** output (after fader, pan, activator), so the take has the level you mixed it at; the second chooser still
+  offers Clips / each device. Existing projects keep the output they had (re-pick the track, or choose Mixer).
+  (3) Every menu / dropdown: type to jump ("res" → Resampling, Enter); the matched letters are underlined; Backspace
+  edits, 1 s without a key starts over. (4) New clips' Transpose is in **stp**. Click a knob in the clip popup: it
+  gets a focus ring and the arrows move it (Transpose: a step; Shift: an octave; Detune 1 / 10 c; BPM 1 / 10); Delete
+  resets, Enter types; any other key (Esc, Space…) works as before.
+- **Please check:** the focus ring's look on the popup knobs; whether Shift+arrow should be the tuning's equave in
+  non-octave tunings (it is 1200 c, your earlier call: Q?-BR.Q-c); whether Audio From should lose its device entries.

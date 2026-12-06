@@ -114,47 +114,45 @@ std::optional<doc::AudioTranspose> steppedTranspose(const std::optional<tuning::
   if (dir == 0 || count <= 0) return std::nullopt;
   const int64_t dpe = degreesPerEquave(tun);
   const int64_t sign = dir > 0 ? 1 : -1;
+  const double n = static_cast<double>(sign * count);
   doc::AudioTranspose t = cur;
   if (octave) {
     // AC.fix: an octave (2/1, 12 semitones) whatever the tuning, the unit kept where it can be: Steps ± the degrees
     // per equave when the equave is the octave, else cents; a Ratio × or ÷ 2 (cents if that overflows).
     constexpr double kOctave = 1200.0;
-    const double octaves = static_cast<double>(sign * count);
     switch (cur.unit) {
       case doc::TransposeUnit::Steps:
-        if (std::abs(stepCentsOf(tun, dpe) - kOctave) < 1e-6) {
-          t = stepsOf(static_cast<int64_t>(cur.steps) + sign * count * dpe);
-        } else {
-          t = doc::AudioTranspose{};
-          t.cents = transposeCents(tun, cur) + octaves * kOctave;
-        }
+        if (std::abs(stepCentsOf(tun, dpe) - kOctave) < 1e-6) t = stepsOf(static_cast<int64_t>(cur.steps) + sign * count * dpe);
+        else t = doc::AudioTranspose::inCents(transposeCents(tun, cur) + n * kOctave);
         break;
-      case doc::TransposeUnit::Cents: t.cents = cur.cents + octaves * kOctave; break;
+      case doc::TransposeUnit::Cents: t.cents = cur.cents + n * kOctave; break;
       case doc::TransposeUnit::Ratio: {
         std::optional<tuning::Rational> r = cur.ratio;
         for (int i = 0; r && i < count; ++i) r = sign > 0 ? tuning::mul(*r, tuning::Rational(2)) : tuning::div(*r, tuning::Rational(2));
-        if (r) {
-          t.ratio = *r;
-        } else {
-          t = doc::AudioTranspose{};
-          t.cents = transposeCents(tun, cur) + octaves * kOctave;
-        }
+        if (r) t.ratio = *r;
+        else t = doc::AudioTranspose::inCents(transposeCents(tun, cur) + n * kOctave);
         break;
       }
     }
-  } else if (cur.unit == doc::TransposeUnit::Steps) {
-    t = stepsOf(static_cast<int64_t>(cur.steps) + sign * count);
   } else {
-    // The next degree strictly above (below) the current pitch, then count − 1 more.
-    const double c = transposeCents(tun, cur);
-    int64_t n = nearestStep(tun, c).steps;
-    for (int guard = 0; guard < 4096 && (sign > 0 ? stepCentsOf(tun, n) <= c + 1e-6 : stepCentsOf(tun, n) >= c - 1e-6); ++guard)
-      n += sign;
-    for (int guard = 0; guard < 4096 && (sign > 0 ? stepCentsOf(tun, n - 1) > c + 1e-6 : stepCentsOf(tun, n + 1) < c - 1e-6); ++guard)
-      n -= sign;
-    t = stepsOf(n + sign * (count - 1));
+    switch (cur.unit) {
+      case doc::TransposeUnit::Steps: t = stepsOf(static_cast<int64_t>(cur.steps) + sign * count); break;
+      case doc::TransposeUnit::Cents: t.cents = cur.cents + n; break;
+      case doc::TransposeUnit::Ratio: {
+        const double target = transposeCents(tun, cur) + n * meanStepCents(tun);
+        if (std::abs(target) > doc::kMaxTransposeCents + 1e-6) return std::nullopt;
+        for (const int64_t den : {int64_t{16}, int64_t{32}, int64_t{64}, int64_t{128}}) {
+          t = nearestRatio(target, den);
+          const double moved = (transposeCents(tun, t) - transposeCents(tun, cur)) * static_cast<double>(sign);
+          if (moved > 1e-6) break;
+        }
+        if ((transposeCents(tun, t) - transposeCents(tun, cur)) * static_cast<double>(sign) <= 1e-6) return std::nullopt;
+        break;
+      }
+    }
   }
   if (std::abs(transposeCents(tun, t)) > doc::kMaxTransposeCents + 1e-6) return std::nullopt;
+  if (t == cur) return std::nullopt;  // (the step count's limit)
   return t;
 }
 
@@ -186,11 +184,7 @@ doc::AudioTranspose inUnit(const std::optional<tuning::Tuning>& tun, const doc::
   if (t.unit == unit) return t;
   const double c = transposeCents(tun, t);
   switch (unit) {
-    case doc::TransposeUnit::Cents: {
-      doc::AudioTranspose r;
-      r.cents = c;
-      return r;
-    }
+    case doc::TransposeUnit::Cents: return doc::AudioTranspose::inCents(c);
     case doc::TransposeUnit::Steps: return nearestStep(tun, c);
     case doc::TransposeUnit::Ratio: return nearestRatio(c, 32);
   }
@@ -326,6 +320,7 @@ ui::ValueSpec detuneSpec() {
   s.def = 0.0;
   s.dragPixels = 300.0;
   s.keyStep = 1.0;
+  s.coarseStep = 10.0;  // BR.Q: Shift+arrow
   s.decimals = 0;
   s.unit = "\xC2\xA2";
   return s;
@@ -338,6 +333,7 @@ ui::ValueSpec gainSpec() {
   s.def = 0.0;
   s.dragPixels = 400.0;
   s.keyStep = 0.5;
+  s.coarseStep = 6.0;  // BR.Q: Shift+arrow
   s.decimals = 1;
   s.unit = "dB";
   return s;
@@ -362,6 +358,7 @@ ui::ValueSpec bpmSpec() {
   s.def = 120.0;
   s.dragPixels = 1000.0;
   s.keyStep = 1.0;
+  s.coarseStep = 10.0;  // BR.Q: Shift+arrow
   s.decimals = 2;
   return s;
 }

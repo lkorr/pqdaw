@@ -565,11 +565,18 @@ inline constexpr int32_t kMaxTransposeSteps = 1024;   // degrees of the clip's t
 inline constexpr double kMaxDetuneCents = 50.0;
 inline constexpr float kMinClipGainDb = -70.0f;       // the floor is -inf (silence), as on the faders
 inline constexpr float kMaxClipGainDb = 24.0f;
+// BR.Q: a clip starts in Steps (0 steps: no transpose in any tuning), so its Transpose moves by the track's scale.
 struct AudioTranspose {
-  TransposeUnit unit = TransposeUnit::Cents;
+  TransposeUnit unit = TransposeUnit::Steps;
   double cents = 0.0;          // Cents: [-kMaxTransposeCents, kMaxTransposeCents]
   int32_t steps = 0;           // Steps: degrees of the clip's effective tuning, resolved when lowered (follows retuning)
   tuning::Rational ratio{1};   // Ratio: positive, within +-kMaxTransposeCents
+  static AudioTranspose inCents(double c) {
+    AudioTranspose t;
+    t.unit = TransposeUnit::Cents;
+    t.cents = c;
+    return t;
+  }
   friend bool operator==(const AudioTranspose&, const AudioTranspose&) = default;
 };
 // A fade at a clip edge: `length` ticks (0 = none), `curve` in [-1, 1] (0 = linear in gain; the automation curve law).

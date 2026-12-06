@@ -70,6 +70,7 @@ std::vector<RadialItem> bandItems(Model& md) {
   tr.step = 1;
   tr.decimals = 0;
   tr.unit = "st";
+  tr.coarseStep = 12;  // BR.Q: Shift+arrow on the key-focused knob
   ValueSpec grain;
   grain.min = 0;
   grain.max = 100;
@@ -305,6 +306,61 @@ TEST_CASE("radial bands: a knob drag and a toggle (one gesture each); a press be
   u.d.step();
   CHECK(u.menu() == nullptr);
   CHECK(u.area->presses == presses);
+  CHECK(u.model.balanced());
+}
+
+TEST_CASE("radial knobs (BR.Q, real dispatch): a click gives a knob / slider the key focus; the arrows nudge it (Shift: "
+          "the coarse step, else fine), a run of presses one gesture; Delete resets; another press or key drops it") {
+  Ui u(900, 600, {200, 260, 400, 70});
+  RadialMenu& m = u.open();
+  CHECK(m.keyFocus() < 0);
+  u.d.click(u.at("transpose"));
+  CHECK(m.keyFocus() == u.item("transpose"));
+  CHECK(u.model.begins == 0);  // a click alone edits nothing
+  u.d.press("Up");
+  CHECK(u.model.transpose == 1.0);
+  u.d.press("Right");
+  CHECK(u.model.transpose == 2.0);
+  u.d.press("Shift+Up");  // the knob's coarse step
+  CHECK(u.model.transpose == 14.0);
+  u.d.press("Down");
+  u.d.press("Left");
+  CHECK(u.model.transpose == 12.0);
+  CHECK(u.model.begins == 1);  // one run: one gesture, still open
+  CHECK(u.model.ends == 0);
+  CHECK(m.highlighted() == u.item("transpose"));  // the arrows did not walk the items
+  u.d.advance(0.6);
+  CHECK(u.model.ends == 1);
+  CHECK(u.model.balanced());
+  u.d.press("Shift+Down");
+  CHECK(u.model.transpose == 0.0);
+  u.d.press("Shift+Down");
+  u.d.press("Shift+Down");
+  u.d.press("Shift+Down");
+  u.d.press("Shift+Down");
+  CHECK(u.model.transpose == -48.0);  // clamped
+  u.d.press("Delete");  // the default, its own gesture
+  CHECK(u.model.transpose == 0.0);
+  CHECK(u.model.balanced());
+  CHECK(m.keyFocus() == u.item("transpose"));
+  // A slider (Beats' Grain, no coarse step declared: Shift is fine, at least 1 % here... its key step is the range / 100).
+  u.d.click(u.at("mode/Beats"));
+  CHECK(m.keyFocus() < 0);  // a press elsewhere dropped it
+  u.d.press("Right");       // … and the arrows walk the items again
+  CHECK(u.model.transpose == 0.0);
+  const double g0 = u.model.grain;
+  u.d.click(u.at("grain"));  // (a slider's press jumps to the pointer)
+  CHECK(m.keyFocus() == u.item("grain"));
+  const double g1 = u.model.grain;
+  (void)g0;
+  u.d.press("Up");
+  CHECK(u.model.grain == doctest::Approx(g1 + 1.0));
+  u.d.press("Shift+Up");
+  CHECK(u.model.grain == doctest::Approx(g1 + 1.1));
+  // Any other key drops the key focus and does what it did: Esc closes the menu, the run's gesture ended.
+  u.d.press("Escape");
+  u.d.step();
+  CHECK(u.menu() == nullptr);
   CHECK(u.model.balanced());
 }
 

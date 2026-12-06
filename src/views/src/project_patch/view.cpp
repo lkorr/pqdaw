@@ -877,7 +877,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
       if (rebuildNeeded || b.input == kNone || b.kind != doc::TrackKind::Audio) continue;
       const doc::Track* t = bandTrack(static_cast<uint32_t>(&b - patch_.bands.data()));
       if (t == nullptr) continue;
-      const bool silent = !(doc::monitorGate(t->mixer) > 0.0f);
+      const bool silent = !(doc::monitorGate(t->mixer, doc::audioInWireOf(*ctx_.doc(), t->id) != nullptr) > 0.0f);
       for (const Edge& ed : patch_.edges)
         if (ed.from == b.input && ed.silent != silent) rebuildNeeded = true;
     }

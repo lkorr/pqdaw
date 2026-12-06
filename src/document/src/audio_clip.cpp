@@ -146,7 +146,9 @@ double audioPitchRatio(const Project& p, const TrackPath& path, const AudioClip&
   if (!warpTransposes(c.warp)) return 1.0;
   double cents = 0.0;
   if (c.transpose.unit == TransposeUnit::Steps) {
-    if (const TuningDef* def = audioClipTuning(p, path, c))
+    if (c.transpose.steps == 0) {
+      // (BR.Q: the default of every clip: no tuning is built for it)
+    } else if (const TuningDef* def = audioClipTuning(p, path, c))
       if (Result<tuning::Tuning> t = buildTuning(*def)) cents = transposeCents(c.transpose, &*t);
   } else {
     cents = transposeCents(c.transpose, nullptr);

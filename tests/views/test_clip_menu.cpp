@@ -360,10 +360,22 @@ TEST_CASE("clip popup (SX.6): a typed entry takes the keyboard and gives it back
   CHECK(f.d.press("Enter") != KeyResult::Unhandled);
   CHECK(f.get(beat).transpose.ratio == tuning::Rational(5, 4));
   CHECK(m.typingIn() < 0);
-  CHECK(f.d.tree().focus() == had);  // back to the arrangement: its keys work again
+  // BR.Q: the press gave the knob the key focus, which outlives the entry (the arrows nudge it) …
+  CHECK(m.keyFocus() == f.item("transpose"));
+  CHECK(m.focused());
+  // … until a key it does not use: the keyboard is back at the arrangement and the key works there (Ctrl+Space hides
+  // the popup, and shows it again).
+  CHECK(f.d.press("Ctrl+Space") == KeyResult::Widget);
+  CHECK(f.d.tree().focus() == had);
+  CHECK_FALSE(f.arr->clipPopupShown());
+  CHECK(f.d.press("Ctrl+Space") == KeyResult::Action);
+  f.settle();
+  REQUIRE(f.arr->clipPopupShown());
+  RadialMenu& m2 = f.menu();
+  CHECK(m2.keyFocus() < 0);
   // Opened again, then a press on the arrangement: the entry commits there, the press does what it does.
   f.d.click(f.at("transpose"), mod::kCtrl);  // SW.7: Ctrl+click types
-  REQUIRE(m.typingIn() >= 0);
+  REQUIRE(m2.typingIn() >= 0);
   f.d.type("3/2");
   const doc::ClipRef vox = f.clip("Vox", 0);
   const Vec2 pv = f.freeTitle(vox);
@@ -371,6 +383,97 @@ TEST_CASE("clip popup (SX.6): a typed entry takes the keyboard and gives it back
   CHECK(f.get(beat).transpose.ratio == tuning::Rational(3, 2));
   CHECK(f.arr->selection().clips.size() == 1);
   CHECK(f.arr->selection().clips[0].clip == vox.clip);
+}
+
+TEST_CASE("clip popup (BR.Q, real dispatch): a click on Transpose gives it the key focus; the arrows step it (stp: one "
+          "degree, Shift: an octave; 1 cent in cents), one undo step per run, and do not reach the arrangement; Esc "
+          "dismisses the popup as before") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.d.click(f.title(beat, kBar / 4));
+  f.settle();
+  RadialMenu& m = f.menu();
+  Widget* had = f.d.tree().focus();
+  REQUIRE(had != nullptr);
+  const Ticks start0 = f.get(beat).start;
+  // A clip's transpose starts in steps (the fixture's files say cents: put this one back to the default).
+  CHECK(doc::AudioTranspose{}.unit == doc::TransposeUnit::Steps);
+  f.d.click(f.at("unit/stp"));
+  REQUIRE(f.get(beat).transpose.unit == doc::TransposeUnit::Steps);
+  REQUIRE(f.get(beat).transpose.steps == 0);
+  CHECK(m.keyFocus() < 0);
+  CHECK(f.d.tree().focus() == had);
+
+  size_t h = f.history();
+  f.d.click(f.at("transpose"));
+  CHECK(m.keyFocus() == f.item("transpose"));
+  CHECK(m.focused());
+  CHECK(f.history() == h);  // the click edits nothing
+  CHECK(f.d.press("Up") == KeyResult::Widget);
+  CHECK(f.get(beat).transpose.unit == doc::TransposeUnit::Steps);
+  CHECK(f.get(beat).transpose.steps == 1);
+  f.d.press("Up");
+  f.d.press("Right");
+  f.d.press("Down");
+  CHECK(f.get(beat).transpose.steps == 2);
+  CHECK(m.valueTextOf(f.item("transpose")) == "+2 stp");
+  f.d.advance(0.6);  // the run ends: one undo step
+  f.d.step();
+  CHECK(f.history() == h + 1);
+  // Shift: an octave (the tuning's degrees per octave, exact in steps).
+  const std::optional<tuning::Tuning> tun = clip_edits::clipTuning(*f.ctx.doc(), beat);
+  const std::optional<doc::AudioTranspose> oct = clip_edits::steppedTranspose(tun, f.get(beat).transpose, 1, true);
+  REQUIRE(oct.has_value());
+  REQUIRE(oct->unit == doc::TransposeUnit::Steps);
+  CHECK(clip_edits::transposeCents(tun, *oct) - clip_edits::transposeCents(tun, f.get(beat).transpose) == doctest::Approx(1200.0));
+  f.d.press("Shift+Up");
+  CHECK(f.get(beat).transpose == *oct);
+  f.d.press("Shift+Down");
+  CHECK(f.get(beat).transpose.steps == 2);
+  f.d.advance(0.6);
+  f.d.step();
+  CHECK(f.history() == h + 2);
+  // The arrows went to the knob, not to the arrangement behind the popup (the ticket's input log).
+  CHECK(f.get(beat).start == start0);
+  REQUIRE(f.arr->selection().clips.size() == 1);
+  CHECK(f.arr->selection().clips[0].clip == beat.clip);
+  CHECK(f.arr->clipMenu() == &m);
+  // In cents the fine step is 1 cent, the coarse one 1200.
+  f.d.click(f.at("unit/\xC2\xA2"));
+  REQUIRE(f.get(beat).transpose.unit == doc::TransposeUnit::Cents);
+  CHECK(m.keyFocus() < 0);  // a press on another item dropped the key focus
+  CHECK(f.d.tree().focus() == had);
+  const double c0 = f.get(beat).transpose.cents;
+  f.d.click(f.at("transpose"));
+  f.d.press("Up");
+  CHECK(f.get(beat).transpose.cents == doctest::Approx(c0 + 1.0));
+  f.d.press("Shift+Down");
+  CHECK(f.get(beat).transpose.cents == doctest::Approx(c0 - 1199.0));
+  // Detune is a plain knob: its key step (1 cent), Shift its declared coarse step (10).
+  f.d.click(f.at("detune"));
+  CHECK(m.keyFocus() == f.item("detune"));
+  f.d.press("Up");
+  CHECK(f.get(beat).detuneCents == doctest::Approx(1.0f));
+  f.d.press("Shift+Up");
+  CHECK(f.get(beat).detuneCents == doctest::Approx(11.0f));
+  f.d.press("Delete");
+  CHECK(f.get(beat).detuneCents == 0.0f);
+  // Esc: the key focus goes, the keyboard is the arrangement's again and Esc dismisses the popup there, as before.
+  CHECK(f.d.press("Escape") != KeyResult::Unhandled);
+  f.d.step();
+  CHECK(f.d.tree().focus() == had);
+  CHECK_FALSE(f.arr->clipPopupShown());
+  CHECK(f.arr->selection().clips.size() == 1);
+  // A press on the arrangement drops the key focus too.
+  CHECK(f.d.press("Ctrl+Space") == KeyResult::Action);
+  f.settle();
+  RadialMenu& m2 = f.menu();
+  f.d.click(f.at("transpose"));
+  CHECK(m2.keyFocus() == f.item("transpose"));
+  const doc::ClipRef vox = f.clip("Vox", 0);
+  f.d.click(f.freeTitle(vox));
+  CHECK(f.arr->selection().clips[0].clip == vox.clip);
+  CHECK(f.d.tree().focus() == had);
 }
 
 TEST_CASE("clip menu (SX.2 / SX.5, real dispatch): its controls edit the clip, one undo step each; the chosen mode's "

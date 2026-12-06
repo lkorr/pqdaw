@@ -185,7 +185,9 @@ RadialMenu::RadialMenu(std::vector<RadialItem> items, Vec2 anchor, RadialMenuOpt
   setLayout(LayoutKind::Custom);
   setFocusable(!options_.modeless);  // SX.6: a press on a modeless menu leaves the focus where it is
   setKeepsFocus(options_.modeless);
-  setAcceptsTextInput(true);
+  // (A modeless menu takes text only while a typed entry is open: with a knob's key focus, BR.Q, the keys it does not
+  // use must not be swallowed as text.)
+  setAcceptsTextInput(!options_.modeless);
   setCursor(Cursor::Arrow);
   flatten(items);
   // Everything the layout and the filter use is reserved here: nothing grows while the menu is open.
@@ -1189,6 +1191,7 @@ void RadialMenu::endGesture() {
 void RadialMenu::finishWheel() {
   if (wheelTimer_) cancelTimer(wheelTimer_);
   wheelTimer_ = 0;
+  keyRun_ = false;
   if (wheel_ < 0) return;
   wheel_ = -1;
   endGesture();
@@ -1221,6 +1224,72 @@ bool RadialMenu::activate(int32_t node) {
   return true;
 }
 
+void RadialMenu::setKeyNode(int32_t node) {
+  if (node == keyNode_) return;
+  if (keyRun_) finishWheel();  // the old control's run of presses ends (one undo step)
+  keyNode_ = node;
+  damage(bbox_);
+  if (!options_.modeless || !tree() || closed_) return;
+  if (node >= 0) {
+    if (!focused()) {  // the menu takes the keyboard while a control has the key focus
+      restoreFocus_ = tree()->focus();
+      setFocusable(true);
+      tree()->setFocus(this);
+    }
+  } else if (typing_ < 0 && focused()) {  // … and gives it back (if what had it still exists)
+    Widget* r = restoreFocus_;
+    restoreFocus_ = nullptr;
+    setFocusable(false);
+    tree()->setFocus(inTree(*tree(), r) ? r : nullptr);
+  }
+}
+
+void RadialMenu::nudge(int32_t node, int dir, bool coarse) {
+  if (wheel_ != node || !keyRun_) {  // a new run of presses
+    finishWheel();
+    if (closed_) return;
+    wheel_ = node;
+    keyRun_ = true;
+  }
+  const Node& n = nodes_[static_cast<size_t>(node)];
+  double v;
+  if (const RadialBinding* b = bindingOf(node); b && b->nudge) {
+    v = b->nudge(n.value, dir, coarse);
+    if (closed_) return;
+  } else {
+    double d = coarse && n.spec.coarseStep > 0.0 ? n.spec.coarseStep : keyStepOf(n.spec) * (coarse ? n.spec.fineFactor : 1.0);
+    if (n.spec.step > 0.0) d = std::max(d, n.spec.step);
+    v = n.value + (dir > 0 ? d : -d);
+  }
+  setControl(node, std::clamp(v, std::min(n.spec.min, n.spec.max), std::max(n.spec.min, n.spec.max)));
+  if (closed_) return;
+  if (gesture_ == node) {  // (re)arm the run's end
+    if (wheelTimer_) cancelTimer(wheelTimer_);
+    wheelTimer_ = requestTimer(kWheelGestureSeconds);
+  } else {  // nothing moved (at a limit): no run
+    finishWheel();
+  }
+}
+
+bool RadialMenu::keyNodeKey(const KeyEvent& e) {
+  const Mods chord = e.mods & mod::kChordMask;
+  const bool up = e.key == key::kUp || e.key == key::kRight, down = e.key == key::kDown || e.key == key::kLeft;
+  if ((up || down) && (chord & ~mod::kShift) == 0) {
+    nudge(keyNode_, up ? 1 : -1, (chord & mod::kShift) != 0);
+    return true;
+  }
+  if (chord != mod::kNone) return false;
+  if (e.key == key::kDelete || e.key == key::kBackspace) {
+    if (!e.repeat) resetControl(keyNode_);
+    return true;
+  }
+  if (e.key == key::kReturn) {
+    if (!e.repeat) beginTypeIn(keyNode_);
+    return true;
+  }
+  return false;
+}
+
 void RadialMenu::bandStep(int32_t dir) {
   const int32_t n = static_cast<int32_t>(bubbles_.size());
   if (n == 0) return;
@@ -1245,6 +1314,7 @@ void RadialMenu::beginTypeIn(int32_t node) {
   typeIn_.selectAll();
   typing_ = node;
   damage(bbox_);
+  if (options_.modeless) setAcceptsTextInput(true);
   if (options_.modeless && tree() && !focused()) {  // SX.6: the entry takes the keyboard while it is open
     restoreFocus_ = tree()->focus();
     setFocusable(true);
@@ -1257,7 +1327,9 @@ void RadialMenu::endTypeIn(bool commit) {
   const int32_t node = typing_;
   typing_ = -1;
   damage(bbox_);
-  if (options_.modeless && focused() && tree()) {  // SX.6: the keyboard back to where it was (if that still exists)
+  if (options_.modeless) setAcceptsTextInput(false);
+  // SX.6: the keyboard back to where it was (if that still exists) — unless a control keeps it (its key focus, BR.Q).
+  if (options_.modeless && focused() && tree() && keyNode_ < 0) {
     Widget* r = restoreFocus_;
     restoreFocus_ = nullptr;
     setFocusable(false);
@@ -1306,12 +1378,17 @@ void RadialMenu::onTimer(uint32_t id) {
   if (id != wheelTimer_) return;
   wheelTimer_ = 0;
   wheel_ = -1;
+  keyRun_ = false;
   endGesture();
 }
 
 void RadialMenu::onFocusChanged(bool focused) {
   if (!focused) restoreFocus_ = nullptr;  // focus went elsewhere: an entry ending now gives nothing back
   if (!focused && options_.modeless) setFocusable(false);
+  if (!focused && keyNode_ >= 0) {  // BR.Q: the key focus goes with the tree's
+    keyNode_ = -1;
+    damage(bbox_);
+  }
   if (!focused) finishAll(true);  // the layer closed it (or focus was taken): nothing stays half done
 }
 
@@ -1387,6 +1464,15 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
         return true;
       }
       const int32_t b = bubbleAt(e.pos);
+      {  // BR.Q: a press on an enabled knob / slider gives it the key focus; any other press drops it
+        int32_t key = -1;
+        if (b >= 0) {
+          const Node& kn = nodes_[static_cast<size_t>(bubbles_[static_cast<size_t>(b)].node)];
+          if ((kn.kind == RadialKind::Knob || kn.kind == RadialKind::Slider) && kn.enabled) key = bubbles_[static_cast<size_t>(b)].node;
+        }
+        setKeyNode(key);
+        if (closed_) return true;
+      }
       if (b < 0 && bands_) {
         for (const IRect& r : bandRect_)
           if (r.contains(e.pos)) return true;  // a band's panel between its items: nothing
@@ -1480,7 +1566,7 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
       if ((e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) != 0 || e.wheel.y == 0.0f) return true;
       if (typing_ >= 0) endTypeIn(true);
       if (UiTree* t = tree(); t && t->wheelRun() != this) t->finishWheelRun();  // SW-A-03: another widget's run ends
-      if (wheel_ != node) {  // a new run
+      if (wheel_ != node || keyRun_) {  // a new run
         finishWheel();
         wheel_ = node;
         wheelRaw_ = n.value;
@@ -1502,10 +1588,23 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
 }
 
 bool RadialMenu::onKey(const KeyEvent& e) {
-  if (options_.modeless && typing_ < 0) return false;  // SX.6: keys belong to the focused widget under it
-  if (!e.down) return true;
+  if (options_.modeless && typing_ < 0 && keyNode_ < 0) return false;  // SX.6: keys belong to the focused widget under it
+  if (!e.down) return !(options_.modeless && typing_ < 0);
   ensureLayout();
   if (closed_) return true;
+  if (keyNode_ >= 0 && typing_ < 0) {  // BR.Q: the key-focused control's keys; any other key drops the key focus
+    if (isModifierKey(e.key)) return !options_.modeless;
+    // (During a drag the pointer holds the control: its keys are not the key focus's — Esc ends the drag as before.)
+    if (drag_ < 0 && shown(keyNode_) && nodes_[static_cast<size_t>(keyNode_)].enabled && keyNodeKey(e)) return true;
+    if (options_.modeless) {  // the focus back, then the key to whoever has it now (Esc closes the popup as before)
+      const KeyEvent again = e;
+      UiTree* t = tree();
+      setKeyNode(-1);
+      if (t && t->focus() != this) t->dispatchKey(again);
+      return true;
+    }
+    setKeyNode(-1);
+  }
   if (typing_ >= 0) {
     switch (e.key) {
       case key::kReturn:
@@ -1765,13 +1864,15 @@ void RadialMenu::paint(PaintContext& ctx) {
     if (n.kind == RadialKind::Knob || n.kind == RadialKind::Slider) {
       // A control: never the selection fill (its value colours must read); hover lifts it, the gesture rings it.
       const bool active = b.node == drag_ || b.node == gesture_ || b.node == typing_;
+      const bool keyed = b.node == keyNode_ && b.node != drag_ && b.node != typing_;  // BR.Q: the key focus ring
       const Rgba fill = isHi || active ? th->surface.raised : th->menu.fill;
       const Rgba ink = n.enabled ? th->text.primary : th->text.disabled;
       const float hw = b.hw * sizeK;
       if (n.kind == RadialKind::Knob) {
         dl.addCircleFilled({c.x, c.y + s.exact(2.0f)}, r, mulAlpha(th->menu.shadow, ca));
         dl.addCircleFilled(c, r, mulAlpha(fill, ca));
-        if (active) dl.addCircleStroke(c, r - s.exact(0.75f), mulAlpha(th->accent.primary, ca), s.exact(1.5f));
+        if (keyed) dl.addCircleStroke(c, r - s.exact(1.0f), mulAlpha(th->accent.focus, ca), s.exact(2.0f));
+        else if (active) dl.addCircleStroke(c, r - s.exact(0.75f), mulAlpha(th->accent.primary, ca), s.exact(1.5f));
         else dl.addCircleStroke(c, r, mulAlpha(isHi ? th->accent.focus : th->menu.border, ca), s.exact(1.0f));
         if (f) text(f->small, {c.x, c.y - 0.6f * r}, 0.8f * r, n.label, mulAlpha(th->text.secondary, ca));
         // The value arc (from the minimum, or from 0 for a bipolar range) and the needle, Knob's travel.
@@ -1800,7 +1901,8 @@ void RadialMenu::paint(PaintContext& ctx) {
         const Rect box{c.x - hw, c.y - r, c.x + hw, c.y + r};
         dl.addRoundedRectFilled({box.x0, box.y0 + s.exact(2.0f), box.x1, box.y1 + s.exact(2.0f)}, r, mulAlpha(th->menu.shadow, ca));
         dl.addRoundedRectFilled(box, r, mulAlpha(fill, ca));
-        if (active) dl.addRoundedRectStroke(box, r, mulAlpha(th->accent.primary, ca), s.exact(1.5f));
+        if (keyed) dl.addRoundedRectStroke(box, r, mulAlpha(th->accent.focus, ca), s.exact(2.0f));
+        else if (active) dl.addRoundedRectStroke(box, r, mulAlpha(th->accent.primary, ca), s.exact(1.5f));
         else dl.addRoundedRectStroke(box, r, mulAlpha(isHi ? th->accent.focus : th->menu.border, ca), s.exact(1.0f));
         // Label left, value right on the upper line; the bar below.
         const float inset = 0.75f * r;

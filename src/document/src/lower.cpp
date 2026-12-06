@@ -4117,7 +4117,7 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
     add("mute", t.mixer.mute ? 1.0f : 0.0f, ParamRef::track(ParamKind::TrackMute, t.id));
   }
   if (pl.hasAudioIn(t))  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch)
-    add("monitor", monitorGate(t.mixer), ParamRef::track(ParamKind::TrackMonitor, t.id));
+    add("monitor", monitorGate(t.mixer, pl.audioInOf(t) != nullptr), ParamRef::track(ParamKind::TrackMonitor, t.id));
   if (n.kind == Kind::Return)
     for (const SendLink& l : pl.sends) {
       if (l.to != index) continue;
@@ -4393,13 +4393,13 @@ uint64_t patchHash(const graph::Patch& p) noexcept {
 
 std::string patchText(const LoweredPatch& p) { return graph::print(p.patch); }
 
-float monitorGate(const Mixer& m) noexcept {
+float monitorGate(const Mixer& m, bool internalSource) noexcept {
   switch (m.monitor) {
     case MonitorMode::In: return 1.0f;
     case MonitorMode::Off: return 0.0f;
     case MonitorMode::Auto: break;
   }
-  return m.arm ? 1.0f : 0.0f;
+  return m.arm && !internalSource ? 1.0f : 0.0f;
 }
 
 std::string paramKey(const ParamRef& ref) {

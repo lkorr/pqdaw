@@ -959,6 +959,104 @@ TEST_CASE("context menu: keyboard navigation through separators, disabled items 
   CHECK(ranA == 0);
 }
 
+TEST_CASE("context menu (BR.Q, real key dispatch): typing jumps to the first match (prefix, word start, inside); "
+          "Backspace, the 1 s reset, Space inside a buffer, Enter picks; a submenu matches its own items") {
+  Fixture f;
+  auto& host = f.add<Widget>(300, 260, "host");
+  int chosen = 0;
+  auto items = [&] {
+    std::vector<MenuItem> v = {MenuItem::item("Ext. In", [&] { chosen = 1; }),      MenuItem::item("Resampling", [&] { chosen = 2; }),
+                               MenuItem::item("No Input", [&] { chosen = 3; }),     MenuItem::sep(),
+                               MenuItem::item("1 MIDI", [&] { chosen = 4; }),       MenuItem::item("Reverb Return", [&] { chosen = 5; }),
+                               MenuItem::item("Remote", [&] { chosen = 6; }),
+                               MenuItem::sub("More", {MenuItem::item("Alpha", [&] { chosen = 7; }), MenuItem::item("Beta", [&] { chosen = 8; })})};
+    v[6].enabled = false;
+    return v;
+  };
+  Menu* m = openContextMenu(host, {20, 20}, items());
+  REQUIRE(m);
+  f.d.tree().layoutNow();
+  REQUIRE(f.d.tree().focus() == m);
+  // The ticket: "res" jumps straight to Resampling, Enter picks it.
+  CHECK(f.d.press("R") == KeyResult::Widget);
+  CHECK(m->highlighted() == 1);
+  f.d.press("E");
+  f.d.press("S");
+  CHECK(m->highlighted() == 1);
+  CHECK(m->typed() == "res");
+  f.d.press("Enter");
+  CHECK(chosen == 2);
+  CHECK(f.overlay->openCount() == 0);
+  f.d.step();
+
+  m = openContextMenu(host, {20, 20}, items());
+  f.d.tree().layoutNow();
+  // A longer buffer moves on; Backspace goes back; a key that matches nothing enabled is dropped (Remote is disabled).
+  f.d.press("Shift+R");  // case-insensitive
+  f.d.press("E");
+  CHECK(m->highlighted() == 1);
+  f.d.press("V");
+  CHECK(m->highlighted() == 5);
+  CHECK(m->typed() == "rev");
+  f.d.press("Backspace");
+  CHECK(m->typed() == "re");
+  CHECK(m->highlighted() == 1);
+  f.d.press("M");
+  CHECK(m->typed() == "re");
+  CHECK(m->highlighted() == 1);
+  // The buffer empties after kTypeReset without a key; the arrows still work and empty it too.
+  f.d.advance(Menu::kTypeReset + 0.1);
+  CHECK(m->typed().empty());
+  CHECK(m->highlighted() == 1);
+  f.d.press("N");
+  CHECK(m->highlighted() == 2);
+  f.d.press("Down");
+  CHECK(m->highlighted() == 4);
+  CHECK(m->typed().empty());
+  // No label starts with "in": the first with a word starting with it (Ext. In, before No Input); "inp": No Input.
+  f.d.press("I");
+  f.d.press("N");
+  CHECK(m->highlighted() == 0);
+  f.d.press("P");
+  CHECK(m->highlighted() == 2);
+  f.d.advance(Menu::kTypeReset + 0.1);
+  // Neither a prefix nor a word start: inside a label.
+  f.d.press("A");
+  f.d.press("M");
+  f.d.press("P");
+  CHECK(m->highlighted() == 1);
+  f.d.advance(Menu::kTypeReset + 0.1);
+  // A digit; Space inside a started buffer is text ("no i"), not a choice.
+  f.d.press("1");
+  CHECK(m->highlighted() == 4);
+  f.d.advance(Menu::kTypeReset + 0.1);
+  f.d.press("N");
+  f.d.press("O");
+  f.d.press("Space");
+  CHECK(f.overlay->openCount() == 1);
+  CHECK(chosen == 2);
+  f.d.press("I");
+  CHECK(m->typed() == "no i");
+  CHECK(m->highlighted() == 2);
+  f.d.advance(Menu::kTypeReset + 0.1);
+  // A prefix beats an earlier word start ("m": More, not 1 MIDI); in its submenu the keys match the submenu's items.
+  f.d.press("M");
+  CHECK(m->highlighted() == 7);
+  f.d.press("Right");
+  Menu* sub = m->submenu();
+  REQUIRE(sub);
+  REQUIRE(f.d.tree().focus() == sub);
+  CHECK(sub->highlighted() == 0);
+  f.d.press("B");
+  CHECK(sub->highlighted() == 1);
+  CHECK(m->highlighted() == 7);
+  CHECK(m->typed().empty());
+  f.d.advance(Menu::kTypeReset + 0.1);
+  f.d.press("Space");  // an empty buffer: Space chooses, as before
+  CHECK(chosen == 8);
+  CHECK(f.overlay->openCount() == 0);
+}
+
 TEST_CASE("context menu: mouse hover opens a submenu after a rest; a click chooses; outside press dismisses") {
   Fixture f;
   auto& host = f.add<Widget>(300, 220, "host");
