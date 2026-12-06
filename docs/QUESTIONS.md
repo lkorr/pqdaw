@@ -4007,7 +4007,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   an offline render creates its own instances from it at once — so an export during loading is complete, not silent.
   A device preset saved from a still-loading plugin has no state (the instance does not exist yet).
 
-## Q356 · 2026-12-06 · BR.V · 2026-12-06 · BR.V · The Waterfall's wireframe: how far its vertex count can go without a new look
+## Q356 · 2026-12-06 · BR.V · The Waterfall's wireframe: how far its vertex count can go without a new look
 - **Context:** the wireframe draws every slice as two antialiased strokes (the line, its bright core; three more for the
   glow on the newest fifth), four vertices a point each. BR.V caches the curves and drops the points a stroke does not
   need (within a quarter px, same level and colour): 122k → 78k vertices at canvas zoom 1, 411k → 212k at 4.2, 345k →
