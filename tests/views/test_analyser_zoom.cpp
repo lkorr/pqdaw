@@ -291,6 +291,24 @@ TEST_CASE("analyser faces: BR.U — the Waterfall's frame: cached slices, shared
   CHECK(z1.vertices <= 24000.0);  // (it was 37465)
   CHECK(z4.vertices <= 75000.0);  // (it was 122771)
   CHECK(z8.vertices <= 62000.0);  // (it was 122883: the part of the plot past the window's edge is not emitted)
+  // Another analysis (an ANALYSIS option restarts it): its slices are numbered from 0 again — under the numbers of
+  // slices the cache holds. Every slice shown afterwards has its heights built from the new data.
+  {
+    ZoomRig rig(meta::waterfallType(), 1.0f);
+    (void)rig.measure(30);
+    WaterfallShown before, after;
+    REQUIRE(waterfallShown(*rig.face, before));
+    REQUIRE(before.slices > 100);
+    REQUIRE(waterfallTestControl(*rig.face, "fft", 12.0));
+    for (int i = 0; i < 30; ++i) rig.frame(60.0);  // half a second of the new analysis: slices 0 … n, cached
+    REQUIRE(waterfallShown(*rig.face, before));
+    REQUIRE(waterfallTestControl(*rig.face, "fft", 11.0));
+    for (int i = 0; i < 30; ++i) rig.frame(60.0);  // and of another: slices 0 … n again
+    REQUIRE(waterfallShown(*rig.face, after));
+    REQUIRE(after.slices >= 10);
+    REQUIRE(after.slices < 100);  // (it started again)
+    CHECK(after.heightBuilds - before.heightBuilds + 1 >= after.slices);  // (the newest is drawn as the live edge)
+  }
   const At w1 = run(1.0f, false), w8 = run(8.0f, false);
   MESSAGE("Waterfall wireframe: zoom 1 " << w1.vertices << " vertices, " << w1.ms << " ms; zoom 8 " << w8.vertices << ", " << w8.ms << " ms");
   // (Two strokes a slice, four vertices a point: 426k vertices at zoom 8 before, 126k at zoom 1.)

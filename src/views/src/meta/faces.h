@@ -142,6 +142,7 @@ struct WaterfallShown {
   size_t slices = 0;                             // slices held
   uint32_t vertices = 0;                         // mesh vertices the last paint emitted
   uint64_t sliceBuilds = 0;                      // BR.U: slices whose heights or lit colours a paint computed (the rest: its cache)
+  uint64_t heightBuilds = 0;                     // ... of those, a committed slice's heights (from its data; not the live edge's)
   float newestMaxDb = -140.0f;                   // the loudest point of the newest slice held
   dsp::WaterfallConfig config;                   // the analysis its options ask for
 };

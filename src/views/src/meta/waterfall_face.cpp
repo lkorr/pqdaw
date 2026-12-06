@@ -162,6 +162,7 @@ public:
   }
   uint32_t lastVertices() const noexcept { return verts_; }
   uint64_t sliceBuilds() const noexcept { return sliceBuilds_; }
+  uint64_t heightBuilds() const noexcept { return heightBuilds_; }
 
 protected:
   float sheetW() const noexcept override { return 400.0f; }
@@ -223,6 +224,7 @@ protected:
     begin_ = end_ = 0;
     gen_ = ~0u;
     liveValid_ = false;
+    ++heightGen_, ++cacheGen_;  // (another feed's slices under the same numbers: nothing cached is theirs)
   }
 
   // ---- reading: the new slices into the face's ring, the live curve ----
@@ -235,6 +237,7 @@ protected:
       gen_ = st_.generation;
       begin_ = end_ = st_.slices > kMax ? st_.slices - kMax : 0;
       liveValid_ = false;
+      ++heightGen_, ++cacheGen_;  // BR.U: its slices may carry the numbers of the old one's: the cache is not theirs
     }
     if (ring_.empty()) ring_.assign(static_cast<size_t>(kMax) * kP, -140.0f);
     const uint64_t from = std::max(end_, st_.slices > kMax ? st_.slices - kMax : 0);
@@ -411,7 +414,7 @@ private:
   std::array<uint64_t, kMax + 1> hAbs_{}, colPrev_{};
   std::array<float, kMax + 1> colDt_{};
   uint32_t cacheGen_ = 0, heightGen_ = 0, palGen_ = 0;
-  uint64_t paintSerial_ = 0, sliceBuilds_ = 0;
+  uint64_t paintSerial_ = 0, sliceBuilds_ = 0, heightBuilds_ = 0;
 };
 
 void WaterfallFace::rebuildPalette() {
@@ -637,6 +640,7 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
     hGen_[static_cast<size_t>(slot)] = heightGen_, hAbs_[static_cast<size_t>(slot)] = abs;
     colGen_[static_cast<size_t>(slot)] = 0;  // (its colours follow)
     ++sliceBuilds_;
+    if (!live) ++heightBuilds_;
     return slot;
   };
   // … and its lit colours (alpha 255: the time fade is the frame's), given the slice drawn before it (−1: none).
@@ -1033,6 +1037,7 @@ bool waterfallShown(const MetaFace& f, WaterfallShown& out) {
   out.newestMaxDb = w->newestMaxDb();
   out.vertices = w->lastVertices();
   out.sliceBuilds = w->sliceBuilds();
+  out.heightBuilds = w->heightBuilds();
   out.config = w->configForTest();
   return true;
 }
