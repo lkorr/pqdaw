@@ -156,7 +156,10 @@ public:
   bool sync();
   // GU.13: the rects (panel units) of the shown elements whose live key (Element::liveKey) changed since the last call,
   // or that were shown or hidden; false: no keys yet (the first call, a rebuild): repaint the whole panel.
-  bool changedRects(std::vector<ui::Rect>& out);
+  // BR.V: `elsewhere`: the change was only params of devices outside this panel's group (PanelHost::notifyChanged):
+  // an element without a key of its own (Element::kAnyChange: an engine's display, a trace, an embedded panel) shows
+  // none of them and is left alone; the controls are compared as ever.
+  bool changedRects(std::vector<ui::Rect>& out, bool elsewhere = false);
   PanelTarget& target() const noexcept { return *target_; }
   size_t elementCount() const noexcept { return elements_.size(); }
   Element& element(size_t i) const noexcept { return *elements_[i]; }
@@ -311,8 +314,9 @@ public:
   const doc::Binding* controlAt(ui::Vec2 p) const;
   std::optional<ui::IRect> controlRect(const doc::Binding& b) const;
   std::optional<ui::Vec2> controlPoint(const doc::Binding& b) const;
-  // The document changed: repaint (and re-sync a group panel).
-  void notifyChanged();
+  // The document changed: repaint (and re-sync a group panel). BR.V: `elsewhere`: only params of devices that are not
+  // in this panel's group changed (and no rack's macro) — GroupPanelFace::changedRects.
+  void notifyChanged(bool elsewhere = false);
   // GU.13: the face's voices may have become live (a note while nothing animated): it polls again.
   void wake();
   // OP.2: the same without a repaint: arms the readout poll when it is not running (nothing while it is). For a caller

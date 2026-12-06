@@ -177,7 +177,7 @@ bool GroupPanelFace::syncFolds() {
   return !first;
 }
 
-bool GroupPanelFace::changedRects(std::vector<Rect>& out) {
+bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
   std::vector<int8_t>& memo = freshMemo();
   const bool known = liveKeys_.size() == elements_.size();
   liveKeys_.resize(elements_.size(), 0);
@@ -199,7 +199,7 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out) {
     if (key != 0u)
       for (const doc::Binding& b : elements_[i]->desc().bindings)
         if (b.bound() && b.kind == doc::BindingKind::Control) own = std::max<uint32_t>(own, static_cast<uint32_t>(target_->depthArcs(b).size()));
-    if (known && (key == Element::kAnyChange || key != liveKeys_[i])) {
+    if (known && (key == Element::kAnyChange ? !elsewhere || liveKeys_[i] != key : key != liveKeys_[i])) {
       const Rect r = elements_[i]->rect();
       // A driven ring reaches a unit past a knob's rect; MD.4: its own depth rings (a knob's, a slider's) one step each
       // further, the outermost's handle past that — as many as it has now or had at the last damage.
@@ -1365,11 +1365,11 @@ std::optional<Vec2> PanelHost::controlPoint(const doc::Binding& b) const {
   return transform().map({a->at.x, a->at.y - 0.5f * a->radius});
 }
 
-void PanelHost::notifyChanged() {
+void PanelHost::notifyChanged(bool elsewhere) {
   if (auto* g = dynamic_cast<GroupPanelFace*>(face_.get()); g != nullptr && tree() != nullptr) {
     // GU.13: only the elements whose shown values changed are repainted (the rest of the panel is not damaged).
     std::vector<Rect> rs;
-    if (!g->sync() && g->changedRects(rs) && !g->popupRect()) {
+    if (!g->sync() && g->changedRects(rs, elsewhere) && !g->popupRect()) {
       const ui::FaceTransform t = transform();
       for (const Rect& r : rs) {
         const Vec2 a = t.map({r.x0, r.y0}), z = t.map({r.x1, r.y1});

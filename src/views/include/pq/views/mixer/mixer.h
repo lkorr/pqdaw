@@ -235,6 +235,8 @@ public:
 
   // The meter feed (null: no meters; the app sets it, T3.17). Shared by the header strips. Not owned.
   void setMeterSource(MeterSource* source);
+  // BR.V: full syncs made (every strip bound and placed again; tests: a knob or fader drag makes none).
+  uint64_t syncs() const noexcept { return syncs_; }
   // Polls the source now (and keeps polling while it is live).
   void wakeMeters();
   // One poll now: a batched read for every strip's meter (benchmarks, tests). True while the source is live.
@@ -247,6 +249,7 @@ public:
 
 private:
   void sync();
+  void onDocument(const doc::StoreEvent& e);
   ViewContext& ctx_;
   std::shared_ptr<MixerController> ctl_;
   ViewContext::Subscription docSub_, viewSub_;
@@ -255,6 +258,7 @@ private:
   ui::Widget* pinned_ = nullptr;  // the master strip's host at the right
   std::vector<MixerStrip*> strips_;
   bool stale_ = true;
+  uint64_t syncs_ = 0;
   uint32_t meterTimer_ = 0;
 };
 

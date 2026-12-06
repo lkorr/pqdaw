@@ -205,6 +205,15 @@ public:
   virtual float naturalHeight() const = 0;
   // The width in a chain `available` logical px tall (a group's mini circuit fits that height: Q?-BR.I-a).
   virtual float logicalWidthFor(float /*available*/) const { return logicalWidth(); }
+  // BR.V: a change no device panel, frame or cable of the Device view shows: clips and notes only, or only values of
+  // the track mixers (volume, pan, mute, solo, sends, arm, monitor).
+  static bool notInDevicePanels(const doc::ChangeSet& c) noexcept {
+    if (c.flags == doc::kChangeSequence) return true;
+    if (c.flags != doc::kChangeParam || c.params.empty()) return false;
+    for (const doc::ParamRef& r : c.params)
+      if (!doc::isTrackParam(r.kind)) return false;
+    return true;
+  }
   // The device (or something inside it) changed in the document: show it (values, settings, activation, structure).
   virtual void update(const doc::Device& d) = 0;
   // Whether update(d) can show `d` (else the frame is rebuilt).
