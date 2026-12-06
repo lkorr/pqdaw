@@ -2180,9 +2180,9 @@ TEST_CASE("BR.S editors: hover moves are sent once per pump, the latest; an ask 
   pqt::drainLog(a.path);
   const app::EditorHost::Stats s0 = a.host->stats();
   for (int i = 0; i < 10; ++i) a.d.move(a.at(50.0f + 3.0f * static_cast<float>(i), 60.0f));  // no pump between
-  // (>=: the project canvas hands a hover move to its faces twice — its own pass, then the circuit canvas's — which
-  // before BR.S doubled the messages into the plugin again)
-  CHECK(a.host->stats().hoverMoves >= s0.hoverMoves + 10);
+  // (BR.U: once each — the project canvas handed a hover move to its faces twice, its own pass and then the circuit
+  // canvas's, which before BR.S doubled the messages into the plugin again)
+  CHECK(a.host->stats().hoverMoves == s0.hoverMoves + 10);
   CHECK(a.host->stats().hoverSent == s0.hoverSent);
   CHECK(pqt::drainLog(a.path).empty());
   a.host->pump();
