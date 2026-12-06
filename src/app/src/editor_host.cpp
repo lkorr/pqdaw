@@ -1340,10 +1340,11 @@ ui::Vec2 EditorHost::resize(doc::DeviceId d, ui::Vec2 world, bool done) {
   Entry& e = *it->second;
   if (!e.resizable) return world;  // PB.5: its picture is scaled to the node
   // PB.6: one ask at a time (never from inside a call into it) and, while the grip moves, at most one per
-  // kAskInterval: a slow editor lags the drag instead of queueing it; the release always asks.
-  if (plugins::PluginInstance::inEditorCall()) return e.world;
+  // kAskInterval: a slow editor lags the drag instead of queueing it (the preview shows the wanted size meanwhile);
+  // the release always asks.
+  if (plugins::PluginInstance::inEditorCall()) return world;
   const double now = nowSeconds();
-  if (!done && now - e.lastAskAt < kAskInterval) return e.world;
+  if (!done && now - e.lastAskAt < kAskInterval) return world;
   e.lastAskAt = now;
   e.askedW = static_cast<uint32_t>(std::lround(world.x * e.scale));
   e.askedH = static_cast<uint32_t>(std::lround(world.y * e.scale));
