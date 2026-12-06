@@ -797,6 +797,9 @@ Status checkWire(const Wire& w) {
     return invalid("a Raw cable has no depth or polarity");
   }
   if (static_cast<uint8_t>(w.reducer) > static_cast<uint8_t>(WireReducer::Loudest)) return invalid("unknown wire reducer");
+  // MX.5 (model.h "Normals"): a normal is a Raw cable between two devices, never a chain link.
+  if (w.normal && (w.depth() || w.chain || w.toMixer() || w.toRecordInput() || w.fromNoteSource() || w.fromMixerOut()))
+    return invalid("a normal is a Raw cable between two blocks (not a chain link, a mixer's or a note source's)");
   if (w.tap && (!w.fromNoteSource() || !(std::fabs(*w.tap) <= kMaxWireTap)))  // TL.1
     return invalid("only a cable from a track's lane has a tap (finite, within ±1e6)");
   return ok();

@@ -30,7 +30,7 @@ void LiveModulation::syncTargets() const {
   if (wl == nullptr) return;
   for (const doc::Wire& w : *wl) {
     if (w.param.empty() || w.toMixer() || macroMapping(*s, w)) continue;
-    const uint8_t law = w.depth() ? 0 : 1;
+    const uint8_t law = !w.depth() ? 1 : doc::depthInUnits(*s, w) ? 2 : 0;  // MX.5: 2 = Depth in a number curve's units
     size_t i = 0;
     if (const Target* t = find(w.to, w.param, &i); t != nullptr) {
       targets_[i].law = std::max(targets_[i].law, law);
@@ -113,7 +113,7 @@ std::optional<double> LiveModulation::ghostPosition(doc::DeviceId device, std::s
   double g = pos;
   // The tap's domain (lower.h "Modulation wires"; DeviceChainView's rings convert the same way).
   (void)info;
-  if (n->law >= 1 && doc::addsInUnits(curve)) {  // Raw wires on a linear curve: the curve's units
+  if ((n->law == 1 && doc::addsInUnits(curve)) || n->law == 2) {  // Raw on a linear curve, MX.5 Depth on a number curve: units
     g = dsp::curvePosition(curve, dsp::curveOutput(curve, dsp::evalCurveUnits(curve, pos) + d), pos);
   } else {  // the knob's position
     g = pos + d;

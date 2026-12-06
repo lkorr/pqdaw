@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "pq/document/edit_ops.h"
+#include "pq/document/lower.h"
 #include "pq/document/wire_depth.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/view_context.h"
@@ -401,7 +402,9 @@ std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& 
 }
 
 void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc::WireId> focus, doc::DeviceId device,
-               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last) {
+               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last,
+               const dsp::Curve* curve) {
+  const bool units = curve != nullptr && doc::depthInUnits(*curve);
   out.clear();
   const doc::WireList& ws = doc::wiresOf(p);
   // MD.5: a colour per SOURCE on this control: its own (source % palette) unless another source here has it — then
@@ -421,6 +424,18 @@ void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc
     if (!taken[c]) taken[c] = true, owner[c] = e.source;
     a.colour = depthPaletteColour(c);
     depthArcSpan(pos, a);
+    if (units) {  // MX.5: depth in the curve's units (lower.h depthInUnits): the positions of value ± depth
+      const double p0 = std::clamp(pos, 0.0, 1.0), u0 = dsp::evalCurveUnits(*curve, p0);
+      auto posOf = [&](double d) { return std::clamp(dsp::curvePosition(*curve, dsp::curveOutput(*curve, u0 + d), p0), 0.0, 1.0); };
+      const double mag = std::fabs(a.depth);
+      const double endPos = posOf(a.depth), hiPos = posOf(mag), loPos = posOf(-mag);
+      a.end = static_cast<float>(endPos);
+      a.lo = static_cast<float>(a.bipolar ? loPos : std::min(p0, endPos));
+      a.hi = static_cast<float>(a.bipolar ? hiPos : std::max(p0, endPos));
+      const double cmin = std::min(curve->min, curve->max), cmax = std::max(curve->min, curve->max);
+      a.overHi = (a.bipolar || a.depth > 0.0) && u0 + mag > cmax;
+      a.overLo = (a.bipolar || a.depth < 0.0) && u0 - mag < cmin;
+    }
     out.push_back(a);
   }
   if (out.size() < 2) return;
@@ -502,6 +517,10 @@ std::string depthTargetName(const doc::Project& p, const doc::Wire& w) {
 
 std::string depthText(const doc::Project& p, const doc::Wire& w) {
   char buf[64];
+  if (doc::depthInUnits(p, w)) {  // MX.5: a number curve's depth is in its units (100 % = ±1)
+    std::snprintf(buf, sizeof buf, ": depth %+.3g %s (units)", w.amount, w.bipolar ? "bipolar" : "unipolar");
+    return depthSourceName(p, w) + " → " + depthTargetName(p, w) + buf;
+  }
   const double pct = w.amount * 100.0;
   // MD.5: one decimal below 10 % (a Shift-fine step is 0.1 %; "+0 %" said nothing).
   std::snprintf(buf, sizeof buf, std::fabs(pct) < 9.95 ? ": depth %+.1f %% %s" : ": depth %+.0f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");

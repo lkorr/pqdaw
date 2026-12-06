@@ -1143,6 +1143,11 @@ void AnalysisHub::adopt(doc::DeviceId device, std::shared_ptr<TapRing> tap, std:
   feeds_[device.value] = Entry{std::move(tap), std::move(feed)};
 }
 
+void AnalysisHub::adoptPath(doc::DeviceId device, std::string_view path, std::shared_ptr<TapRing> tap,
+                            std::shared_ptr<SpectrumFeed> feed) {
+  pathFeeds_[std::make_pair(device.value, std::string(path))] = Entry{std::move(tap), std::move(feed)};
+}
+
 void AnalysisHub::setSource(TapOf tapOf, double sampleRate) {
   tapOf_ = std::move(tapOf);
   rate_ = sampleRate;

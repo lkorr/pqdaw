@@ -1742,6 +1742,9 @@ struct WirePlan {
   // EQ.3: wires whose source was a mux block with a literal index, rewritten to start at the picked input's source (the
   // LWires point here; a deque: the addresses stay when the plan is moved).
   std::deque<Wire> folded;
+  // MX.5 (lower.h "Aligned cables"): wire id → the top-level block whose aligned set it is in (per track: the key).
+  std::unordered_map<uint32_t, uint32_t> align;
+  std::unordered_set<uint32_t> alignChain;  // MX.5: top-level path blocks whose chain input is in their set
   // PF.6: per plan node, the indices into `wires` (ascending: id order) of the wires into it / out of it, so a track's
   // patch looks at its own wires only (not every wire of the project per track, per group, per param).
   std::vector<std::vector<uint32_t>> into, outOf;
@@ -2146,6 +2149,32 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       st.status = WireStatus::Inactive;
       wp.states.push_back(st);
     };
+    // MX.5 (model.h Wire::normal): a normal delivers only while no other cable reaches its input; a cable from an
+    // unfed group's In (NZ.1, above) or one that gives its group nothing (MD.2) carries nothing and does not count.
+    if (w.normal && !w.toMixer()) {
+      const auto tw = where.find(w.to.value);
+      const bool toGroup = tw != where.end() && isGroupDevice(*devs[tw->second.first][tw->second.second].device);
+      auto mainName = [](std::string_view q) { return q == kMainPort || q == "x"; };
+      bool overridden = false;
+      for (const Wire& o : wires) {
+        if (o.normal || o.toMixer() || o.toRecordInput() || o.to != w.to) continue;
+        if (!(o.param == w.param || (toGroup && mainName(o.param) && mainName(w.param)))) continue;
+        if (!o.fromNoteSource() && !o.fromMixerOut()) {
+          const auto at = where.find(o.from.value);
+          if (at == where.end()) continue;  // its source is not lowered: it delivers nothing
+          const LDev& src = devs[at->second.first][at->second.second];
+          if (isGroupDevice(*src.device) && o.port == kGroupInPort &&
+              ((toGroup && meaningless(o, w.to)) || unfedGroup(o.from, 0)))
+            continue;
+        }
+        overridden = true;
+        break;
+      }
+      if (overridden) {
+        inactive();
+        continue;
+      }
+    }
     const VoiceContext* tctx = w.toMixer() ? nullptr : ctxOf(w.to);
     // AP.2b (lower.h "Note devices"): a cable into a note device's runtime param. The device is not in the graph: the
     // source's first channel (reduced over voices) is exported as m<wire> on its own track, a bus whose last value
@@ -2550,6 +2579,43 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     std::stable_sort(wp.states.begin(), wp.states.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
     std::stable_sort(wp.wires.begin(), wp.wires.end(), [](const LWire& a, const LWire& b) { return a.wire->id < b.wire->id; });
   }
+  // MX.5 (lower.h "Aligned cables"): the cables of a track's top level into one top-level block (a device, or a group
+  // with everything inside it) arrive aligned: one set per (track, block) with at least two cables, one of them into a
+  // signal input (the delayable ones; a cable into a param is modulation and never delayed, but its arrival counts).
+  {
+    auto topOf = [&](DeviceId d) -> DeviceId {
+      for (uint32_t k = 0; k <= kMaxGroupDepth; ++k) {
+        const auto at = where.find(d.value);
+        if (at == where.end()) return d;
+        const Device& dv = *devs[at->second.first][at->second.second].device;
+        if (!dv.group.valid()) return d;
+        d = dv.group;
+      }
+      return d;
+    };
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> sets;  // (node, top block) → wires (index)
+    for (uint32_t i = 0; i < wp.wires.size(); ++i) {
+      const LWire& w = wp.wires[i];
+      if (w.toMixer || w.toNoteStage || w.toRecord || w.outGlobal || w.delayed || w.notes != nullptr || w.reduce ||
+          w.broadcast || w.toDev == graph::kNone || ctxOf(w.wire->to) != nullptr)
+        continue;
+      if (!w.fromTrack && !w.wire->fromNoteSource() && w.fromNode == w.toNode && ctxOf(w.wire->from) != nullptr) continue;
+      const DeviceId top = topOf(w.wire->to);
+      // top level: no group holds both ends (a source on another track, the track's own signal, or outside `top`)
+      if (w.fromNode == w.toNode && !w.fromTrack && !w.wire->fromNoteSource() && topOf(w.wire->from) == top) continue;
+      sets[{w.toNode, top.value}].push_back(i);
+    }
+    for (const auto& [key, list] : sets) {
+      // A block on the track's main path also takes the path's signal (the chain: no wire of the plan) — a cable too.
+      const auto at = where.find(key.second);
+      const LDev* top = at == where.end() || at->second.first != key.first ? nullptr : &devs[at->second.first][at->second.second];
+      const bool chain = top != nullptr && top->top && !top->offPath && !top->remote && !top->plays && !top->notesIn && !top->bypass;
+      if (list.size() + (chain ? 1u : 0u) < 2) continue;
+      if (!chain && std::none_of(list.begin(), list.end(), [&](uint32_t i) { return wp.wires[i].signalIn; })) continue;
+      for (const uint32_t i : list) wp.align.emplace(wp.wires[i].wire->id.value, key.second);
+      if (chain) wp.alignChain.insert(key.second);
+    }
+  }
   wp.into.resize(pl.nodes.size());
   wp.outOf.resize(pl.nodes.size());
   for (uint32_t i = 0; i < wp.wires.size(); ++i) {
@@ -2641,6 +2707,9 @@ struct Build {
   // WI.2 (lower.h "Cut wires"): where each wire and main-path link meets this patch (null: not wanted), this patch's
   // graph track index, and its track's main path (the link into each block on it).
   std::vector<WireEnd>* wireEnds = nullptr;
+  // MX.5 (lower.h "Aligned cables"): this patch's aligned sets, and the set of each top-level block (its device id).
+  std::vector<graph::AlignSet> align;
+  std::unordered_map<uint32_t, uint32_t> alignAt;
   uint32_t graphTrack = 0;
   const MainPath* path = nullptr;
   // FD.2 (lower.h "Lane cables"): whether wire `w` is a lane cable (estimated wider than stereo: pq/document/lanes.h).
@@ -2687,7 +2756,7 @@ void voiceDone(Build& b, PortRef done, uint32_t device) {
 }
 // Device node slots of a voice context's block (NodeRole::Device, k 6 / 7: free slots): its voices summed for a remote
 // placeholder, its `done` in the AND of the track's.
-enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8 };  // (kDRanged, FD.3: a ranged value block's root param)
+enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8, kDAlign = 9 };  // (MX.5 kDAlign: alignedChainInput)  // (kDRanged, FD.3: a ranged value block's root param)
 void finishDones(Build& b) {
   if (!b.multi || !b.allDone || b.dones.empty()) return;
   PortRef d = b.dones.front().first;
@@ -2905,6 +2974,21 @@ PortRef newestNote(Build& b, uint32_t k) {
   }
   return b.ir.atom("voice_last", {s}, id(4));
 }
+// MX.5 (lower.h "Aligned cables"): the path's signal into top-level block k, when that block's cables are an aligned
+// set: probed, and through a `latency` whose frames the compiler sets (0 here: a wire after optimise()).
+PortRef alignedChainInput(Build& b, uint32_t k, PortRef x) {
+  const uint32_t id = b.td[k].device->id.value;
+  if (b.wp == nullptr || x.node == graph::kNone || b.wp->alignChain.count(id) == 0) return x;
+  const auto [at, fresh] = b.alignAt.try_emplace(id, static_cast<uint32_t>(b.align.size()));
+  if (fresh) b.align.emplace_back();
+  graph::AlignCable c;
+  c.at = b.ir.idOf(x.node);
+  c.output = x.port;
+  const PortRef frames = b.ir.konst(0.0, b.ir.pooledId());
+  c.delay = b.ir.idOf(frames.node);
+  b.align[at->second].cables.push_back(c);
+  return b.ir.atom("latency", {x, frames}, nodeIdFor(NodeRole::Device, id, kDAlign));
+}
 // The devices of a list from `first` on, wired left → right after `x` (declared width `width`).
 PortRef chainOf(Build& b, std::span<const uint32_t> list, size_t first, PortRef x, uint16_t& width) {
   for (size_t i = first; i < list.size(); ++i) {
@@ -2919,7 +3003,7 @@ PortRef chainOf(Build& b, std::span<const uint32_t> list, size_t first, PortRef 
     // dropped (its input is the notes).
     if (d.plays) x = playGroup(b, k, width);
     else if (d.notesIn) x = effectCall(b, k, newestNote(b, k), width);
-    else x = effectCall(b, k, x, width);
+    else x = effectCall(b, k, alignedChainInput(b, k, x), width);
   }
   return x;
 }
@@ -3300,6 +3384,21 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       src = ir.input("m" + id, b.c0(), wid(w, kWIn), kAnyGlobal);
     }
     if (w.delayed) src = ir.atom("z1", {src}, wid(w, kWDelay));  // closes a loop: 1 sample (SPEC §15 2026-10-24)
+    // MX.5 (lower.h "Aligned cables"): a cable of an aligned set — its arrival probed; into a signal input through a
+    // `latency` whose frames the compiler sets (0 here: a wire after optimise()).
+    if (const auto al = wp.align.find(w.wire->id.value); al != wp.align.end() && src.node != graph::kNone) {
+      const auto [at, fresh] = b.alignAt.try_emplace(al->second, static_cast<uint32_t>(b.align.size()));
+      if (fresh) b.align.emplace_back();
+      graph::AlignCable c;
+      c.at = ir.idOf(src.node);
+      c.output = src.port;
+      if (w.signalIn) {
+        const PortRef frames = ir.konst(0.0, ir.pooledId());
+        c.delay = ir.idOf(frames.node);
+        src = ir.atom("latency", {src, frames}, wid(w, kWOwn14));
+      }
+      b.align[at->second].cables.push_back(c);
+    }
     return src;
   };
   // TX.patching: wires into INPUTS (model.h "Modulation wires", the Add law): the input reads what it read before (the
@@ -3452,13 +3551,27 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     const bool laned = tabs.lanes != 0 ||
                        std::any_of(sites[si].wires.begin(), sites[si].wires.end(),
                                    [&](const LWire* w) { return w->fromNode == w->toNode && b.laneCable(w->wire->id); });
+    // A Depth wire's term: depth · the normalised source (in knob position; MX.5: in units on a number curve).
+    // SW-B-06: fixed defaults (the depth, scale and offset arrive as runtime params, addParams), so a moved depth or a
+    // polarity toggle leaves the patch, its unit hash and its JIT key as they were. MD.1: depth · (scale · src +
+    // offset) = (depth · scale) · src + depth · offset: the two products at param rate, one muladd per sample (as the
+    // old Travel law's one mul).
+    auto depthTerm = [&](const LWire& w) {
+      const std::string id = std::to_string(w.wire->id.value);
+      const PortRef amt = ir.param("w" + id, 0.0, -1.0, 1.0, wid(w, kWAmount));
+      const PortRef k = ir.param("wk" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthScale));
+      const PortRef c = ir.param("wc" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthOffset));
+      const PortRef gain = ir.atom("mul", {amt, k}, wid(w, kWDepthGain));
+      const PortRef bias = ir.atom("mul", {amt, c}, wid(w, kWDepthBias));
+      return ir.atom("muladd", {gain, arriving(w), bias}, wid(w, kWTerm));
+    };
     auto addStage = [&](const std::vector<const LWire*>& list, double lo, double hi, bool clamp, double step,
                         bool tapIt, ModulationTap::Domain domain) {
       auto tid = [&](uint32_t k) { return wid(*list.front(), kWTarget + k); };
       const PortRef centre = v;
       PortRef sum = kPending;
       for (size_t i = 0; i < list.size(); ++i) {
-        const PortRef src = arriving(*list[i]);
+        const PortRef src = list[i]->wire->depth() ? depthTerm(*list[i]) : arriving(*list[i]);  // MX.5: in units
         sum = i == 0 ? src : ir.atom("add", {sum, src}, wid(*list[i], kWSum));
       }
       PortRef x = ir.atom("add", {centre, sum}, tid(kTUAdd));
@@ -3493,8 +3606,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     // stage 2 on a linear curve: the Raw wires in the curve's units, then its output conversion.
     const dsp::Curve curve = controlCurve(*d.device, name, decl);
     const bool inUnits = addsInUnits(curve);
+    const bool depthUnits = depthInUnits(curve);  // MX.5: Depth wires add in the curve's units
     std::vector<const LWire*> wires, added;
-    for (const LWire* w : sites[si].wires) (w->wire->depth() || !inUnits ? wires : added).push_back(w);
+    for (const LWire* w : sites[si].wires) (w->wire->depth() ? !depthUnits : !inUnits) ? wires.push_back(w) : added.push_back(w);
     // The site's own nodes: keyed by its first wire, else its automation lane.
     const LWire* first = !sites[si].wires.empty() ? sites[si].wires.front() : nullptr;
     auto sid = [&](uint32_t k) {
@@ -3513,17 +3627,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
         const LWire& w = *wires[i];
         PortRef term;
         if (w.wire->depth()) {
-          const std::string id = std::to_string(w.wire->id.value);
-          // SW-B-06: fixed defaults (the depth, scale and offset arrive as runtime params, addParams), so a moved depth
-          // or a polarity toggle leaves the patch, its unit hash and its JIT key as they were. MD.1: depth · (scale ·
-          // src + offset) = (depth · scale) · src + depth · offset: the two products at param rate, one muladd per
-          // sample (as the old Travel law's one mul).
-          const PortRef amt = ir.param("w" + id, 0.0, -1.0, 1.0, wid(w, kWAmount));
-          const PortRef k = ir.param("wk" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthScale));
-          const PortRef c = ir.param("wc" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthOffset));
-          const PortRef gain = ir.atom("mul", {amt, k}, wid(w, kWDepthGain));
-          const PortRef bias = ir.atom("mul", {amt, c}, wid(w, kWDepthBias));
-          term = ir.atom("muladd", {gain, arriving(w), bias}, wid(w, kWTerm));
+          term = depthTerm(w);
         } else {
           term = arriving(w);  // a Raw wire into a curved control: its signal is the position it adds
         }
@@ -3864,12 +3968,23 @@ struct TrackMix {
   bool captureOwn = false;             // `export own` = the own contribution, summed first
 };
 
+}  // namespace
+
+bool depthInUnits(const Project& p, const Wire& w) {
+  if (!w.depth() || w.toMixer()) return false;
+  const Device* d = findDevice(p, w.to).device;
+  const dsp::Curve* c = d != nullptr ? d->curve(w.param) : nullptr;
+  return c != nullptr && depthInUnits(*c);
+}
+
+namespace {
+
 Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptions& o, const TrackDevs& devs,
                                 const WirePlan& wp, bool& voices, uint32_t& polyphony, int32_t& steal, uint32_t track,
                                 std::vector<ModulationTap>* taps, uint32_t clipSlot,
                                 std::vector<LoweredProject::MetaResource>* resources, const Callees* lib,
                                 std::vector<CurveSite>* curves, const OsRegions* os, std::vector<WireEnd>* wireEnds,
-                                const TrackMix& mix) {
+                                const TrackMix& mix, std::vector<graph::AlignSet>* align = nullptr) {
   const Node& n = pl.nodes[index];
   Ir ir(patchName(n));
   Build b{ir, o, devs, std::vector<NodeIndex>(devs.size(), graph::kNone), {}};
@@ -4082,6 +4197,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) +
                                           ": a document id too large for a stable node id (nodeIdFor)", {}};
   if (os != nullptr) assignOversampleRegions(ir.patch(), devs, wp, *os, lib);  // TX.group-oversample
+  if (align != nullptr) *align = std::move(b.align);  // MX.5
   return std::move(ir.patch());
 }
 // ---- Rack chain params (T4.8): what the document derives for the lowered patch -------------------------------------
@@ -4753,8 +4869,9 @@ out.wires = withLinks(wp.states, *cables, pl);
     const bool clips = n.kind == Kind::Audio && !mix.sourceOff;
     const uint32_t clipSlot = clips && o.clipSlotOf ? o.clipSlotOf(n.track->id) : graph::kNone;
     if (clips && clipSlot == graph::kNone) out.withoutSlot.push_back(n.track->id);
+    std::vector<graph::AlignSet> align;  // MX.5
     auto built = buildPatch(pl, i, o, devs[i], wp, voices, polyphony, steal, i, &out.taps, clipSlot, &out.metaResources, lib,
-                            &out.curves, &os, &out.wireEnds, mix);
+                            &out.curves, &os, &out.wireEnds, mix, &align);
     if (!built.ok()) return built.error();
     std::shared_ptr<const LoweredPatch> lp;
     const uint64_t hash = patchHash(built.value());
@@ -4773,6 +4890,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     pt.id = n.track->id.value;
     pt.name = n.track->name;
     pt.patch = &out.patches.back()->patch;
+    if (!align.empty()) pt.align = std::make_shared<const std::vector<graph::AlignSet>>(std::move(align));  // MX.5
     // VP.4 (lower.h "Plugins"): an active instrument plugin on a MIDI track takes its notes as events (no voices).
     bool pluginNotes = false;
     if (n.kind == Kind::Midi)

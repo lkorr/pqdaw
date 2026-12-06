@@ -107,6 +107,10 @@ public:
   // GU.5: whether a wire drives the bound control (a modulation cable reaches it): the element shows a MODULATION RING.
   // Cheap per call (the target indexes the project's wires once per wire list).
   virtual bool driven(const doc::Binding& /*b*/) const { return false; }
+  // MX.5: whether the bound control is a jack's NORMAL that a cable replaces (a value block whose output goes only to
+  // normals, every one of them overridden: doc::normalOverridden) — the Math module's typed A / B while In A / In B is
+  // cabled. Its element reads as overridden (dimmed).
+  virtual bool replaced(const doc::Binding& /*b*/) const { return false; }
   // GU.5: a mod source dragged onto a control — the real cable from output `from` (a Signal binding) into control `to`
   // (a Control binding): one undo step. False (and a notice saying why) when it cannot be made.
   virtual bool connect(const doc::Binding& /*from*/, const doc::Binding& /*to*/) { return false; }

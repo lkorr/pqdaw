@@ -3246,3 +3246,11 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Also changed:** the browser's preview volume now stays where you set it (each new preview reset it to −6 dB).
 - **Not done:** no Most-used sort in the browser list; no Samples tab in the patch / circuit Tab menus (both in the
   question). Not checked in a live pqdaw.exe.
+## 2026-12-06 · MX.5 · Math inputs, Envelope Follower output
+- **Math In A / In B**: a cable into a jack REPLACES the typed value (A × Env, not A × (1 + Env)); the value box below a
+  cabled jack is dimmed. Unwired, the typed value (and modulation of it) is the input.
+- **Modulating A / B** with a Depth cable is in units now: 100 % = ±1 (the status line reads "depth +0.5 units").
+- **Envelope Follower**: no audio passes through any more — its output IS Env (0 … 1). Cable the signal to follow into
+  it; take Env from its Out jack (new "Out" caption under Env) into Math In B or an Oscilloscope, or drag the Env dot onto
+  a knob. Lookahead delays what Env meets (the pad is ducked from the kick's first sample).
+- **Math face scopes** keep moving at any zoom (they froze when no other live display was on screen).

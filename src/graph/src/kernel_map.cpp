@@ -131,6 +131,7 @@ struct NoKernel {
 constexpr NoKernel kNoKernel[] = {
     {"channel", Lowering::Structural, "a view of one channel of the input buffer (scheduler)"},
     {"pack", Lowering::Structural, "channels side by side: the inputs are written into one multichannel buffer"},
+    {"lead", Lowering::Structural, "x as it is (MX.5): only its frames are reported, as latency (scheduler: an alias)"},
     {"sr", Lowering::Constant, "the sample rate, a const after specialisation"},
     {"voice.", Lowering::Engine, "read from the voice table (T1.8)"},
     {"tune_voices", Lowering::Structural,

@@ -115,6 +115,9 @@ constexpr PortSpec pDelayFade[] = {{"x", kR, false, 0.0f, true}, {"time", kR}, {
 // T6.2: a pure delay of `frames` samples (at the node's rate) that REPORTS its latency (plugin-delay compensation).
 // DY.1: plus `time` seconds, whole samples: total = frames + round(time · sr) (optimise() folds it into frames).
 constexpr PortSpec pLatency[] = {{"x", kR, false, 0.0f, true}, {"frames", kRConst}, {"time", kRConst, true, 0.0f}};
+// MX.5: x as it is, REPORTING frames + round(time · sr) of latency (a lookahead's lead: the value is early by that much
+// for what meets it, so the compensation delays the rest; pq/graph/latency.h). No kernel: the scheduler aliases x.
+constexpr PortSpec pLead[] = {{"x", kR}, {"frames", kRConst, true, 0.0f}, {"time", kRConst, true, 0.0f}};
 // DY.1 (pq/dsp/atoms.h "Dynamics"): follow's time constants in seconds (any rate; param rate: once per block);
 // window's length (seconds, const: it sizes the state) and op (0 max, 1 min, 2 mean).
 constexpr PortSpec pFollow[] = {{"x", kR}, {"attack", kR, true, 0.001f}, {"release", kR, true, 0.1f}};
@@ -362,6 +365,10 @@ const AtomSignature kAtoms[] = {
     {"latency", C::Memory, pLatency, pOutR, kDelayState, kStateful | kVariableState | kBroadcast, 0, {},
      "pure delay of frames + round(time · sr) samples that reports its latency (plugin-delay compensation; a lookahead)",
      rules::latency, 0, latency_rules::frames},
+    // MX.5: the lookahead's lead (pLead above): x unchanged, its frames reported as the path's latency. Structural (no
+    // kernel, no state: the scheduler aliases x); optimise() folds `time` into the frames as for `latency`.
+    {"lead", C::Structure, pLead, pOutR, 0, kBroadcast, 0, {}, "x as it is, reporting frames + round(time · sr) of latency (a lookahead's lead)",
+     rules::identity, 0, latency_rules::frames},
     // DY.1: the dynamics atoms (pq/dsp/atoms.h "Dynamics"). follow: nonlinear (attack ≠ release), no response rule.
     // window: max / min are nonlinear; the mean is a moving average, but its length is a state const the rule does
     // not see, so neither has one.

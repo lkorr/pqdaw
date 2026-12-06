@@ -468,39 +468,41 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
 // ---- EF.1: the Envelope Follower (sidechain ducking by cable; user 2026-12-06) -----------------------------------------
 // A group of atom and value blocks (no native engine), stereo, block-wise like the Compressor, whose pieces it shares
-// (modules.cpp sidechainSection, linkedLevel): the level of a signal as a MODULATION SOURCE.
-//   detector  det = mux(Sidechain, In, lerp(In, SC, SC Mix)): the Compressor's Sidechain section (the child group
-//             "Sidechain" with its EQ Band and Gain, the cablesource picker, Mix, Listen)
+// (modules.cpp sidechainSection, linkedLevel): the level of a signal as a MODULATION SOURCE. MX.5 (user 2026-12-06: "it
+// literally should just be creating a value from 0 to 1 ... the signal im trying to duck should just be multiplied by
+// the envelope"): what reaches it is ONLY the detector's signal, and its OUTPUT IS Env — no audio passes through.
+//   detector  det = mux(Sidechain, In, lerp(In, SC, SC Mix)): the Compressor's Sidechain section without Listen (the
+//             child group "Sidechain" with its EQ Band and Gain, the cablesource picker, Mix)
 //   level     Detector 0 Peak: max(|L|, |R|) (linked); 1 RMS: sqrt(window(max(L², R²), 5 ms, mean)); times Gain
 //             (−24 … +24 dB, the block's linear gain: one mono multiply)
 //   envelope  follow(level, Attack, Release) (the Compressor's ranges; defaults 5 ms / 150 ms)
 //   Env       the block "Env" = clip(e, 0, 1) with e the envelope (Scale 0 Lin) or 1 + dB(max(envelope, 1e-3)) / 60
-//             (Scale 1 dB: −60 … 0 dB over 0 … 1). The panel's jack (a modsource element) is this block's output: a cable
-//             source like any output, declared 0 … 1 by its clip (wire_depth.h: unipolar, so a Depth cable from it
-//             pushes one way; a negative depth on a gain ducks)
-//   output    Out = latency(In, 0, Lookahead): the audio unchanged and Lookahead late (0 / 1 / 5 / 10 / 20 ms: a stepped
-//             curve in seconds at the positions 0, ¼, ½, ¾, 1 feeding latency's const `time`; 0: a wire, no atom;
-//             a change recompiles). The reported latency is round(la · sr) samples, so the PDC delays every other
-//             track (and compensates the sidechain cable: lower.h "Sidechains") while the Env cable is modulation,
-//             never delayed: Env LEADS the audio leaving the module by the Lookahead. On the track being ducked, with
-//             the kick as the sidechain and Env cabled to a gain after the module, the duck starts Lookahead before the
-//             kick's transient is heard (tests/app/test_envelope_follower_module.cpp). Listen 1: Out = det
-// Stepped switches (Detector, Scale, Sidechain, EQ On, Listen) lower as literals: only the chosen path is computed, and
-// with nothing reading Env (no cable, no display) the detector is not scheduled at all.
-// Panel: the scope (the level and Env as two traces of one tap, 0 at the bottom rule, 1 at the top) with the Env jack;
-// knobs Gain, Attack, Release; chips Detector, Scale, Lookahead; the Sidechain section.
+//             (Scale 1 dB: −60 … 0 dB over 0 … 1), declared 0 … 1 by its clip (wire_depth.h: a unipolar Depth source)
+//   output    Out = lead(Env, Lookahead) (0 / 1 / 5 / 10 / 20 ms: a stepped curve in seconds at the positions 0, ¼, ½, ¾,
+//             1 feeding lead's const `time`; a change recompiles): Env as it is, REPORTING the Lookahead as latency
+//             (pq/graph atoms "lead"). Every cable that meets it at a top-level block — the audio into Math In A beside
+//             Env into In B, the audio into a VCA whose gain Env modulates — is delayed by that much (lower.h "Aligned
+//             cables"), and the track's output reports it (PDC delays the other tracks), so Env LEADS what it ducks by
+//             the Lookahead (tests/app/test_envelope_follower_module.cpp).
+// Its Env element (a modsource: drag onto a knob for a Depth cable) and its Out jack (a plain cable into any input: Math
+// In B, an Oscilloscope) both give the output. Stepped switches (Detector, Scale, Sidechain, EQ On) lower as literals:
+// only the chosen path is computed, and with nothing reading the output (no cable, no display) nothing is scheduled.
+// Panel: the scope (the level and Env as two traces of one tap, 0 at the bottom rule, 1 at the top), Env and Out; knobs
+// Gain, Attack, Release; chips Detector, Scale, Lookahead; the Sidechain section.
 // Sleep: on a silent input the level is 0, the follower decays to 0 and the region sleeps like the Compressor's.
 inline constexpr double kEnvelopeFollowerDbRange = 60.0;
 BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
 // ---- MX.2: the Math module (docs/plans/MX.md "Semantics"; its face MX.3) ----------------------------------------------
 // A group combining two signals by one op picked from five categories. Built only from atom and value blocks:
-//   A        the child group "A": its In (wired from the Math group's In terminal) + its value block "A" (the
-//            sum: one `add` atom; a typed value with nothing wired is a constant); role kMathRoleSetting 1
-//   B        the child group "B": its In is the module's SECOND INPUT (a cable from anywhere into the child group's
-//            main input; inputBinding) + its value block "B"; role 2. Defaults A 0, B the op's bDefault (the VCA curve: fine
-//            ±1 over the middle of the knob, out to ±20000; a wire adds without a clamp: the add atom, not the
-//            value block's wire law)
+//   A        the child group "A": its In (wired from the Math group's In terminal) passed to its Out; role kMathRoleSetting 1
+//   B        the child group "B": its In is the module's SECOND INPUT (a cable from anywhere into the child group's main
+//            input; inputBinding) passed to its Out; role 2
+//   values   MX.5: the value blocks "A" and "B" (roles 1, 2; in the Math group; the VCA curve: fine ±1 over the middle of
+//            the knob, out to ±20000) are the NORMALS of the child groups' main inputs (model.h Wire::normal): a side
+//            reads its typed value — and whatever modulates it — only while no cable reaches its jack; a cable REPLACES
+//            it (In A fed: A = the cable; Env into In B: B = Env). Depth cables into them add in units (lower.h
+//            depthInUnits). Defaults A 0, B the op's bDefault
 //   Tolerance a value block (role 3; 0 … 1 on an Exp0 curve, default 1e-3) read by == and ≠ only
 //   the op  the group's direct atom blocks and its unroled value blocks (constants): the op's minimal subgraph of
 //            atoms, A → … → the group's Out. Which op it is: the group setting kMathOpSetting (the op's `code`, a
@@ -569,9 +571,8 @@ MathRole mathRole(const Device& d) noexcept;
 double mathOpReference(std::string_view key, double a, double b, double tolerance) noexcept;
 struct MathRoles {
   DeviceId group;
-  DeviceId inA, inB;              // the child groups (their main output: the sum)
-  DeviceId a, b, tolerance;       // the value blocks
-  DeviceId sumA, sumB;            // the add atoms inside the child groups
+  DeviceId inA, inB;              // the child groups (their main output: A, B)
+  DeviceId a, b, tolerance;       // the value blocks (a, b: the child groups' normals, MX.5)
   std::vector<DeviceId> op;       // the op's blocks (atoms and constants)
 };
 struct MathOptions {

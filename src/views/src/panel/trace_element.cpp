@@ -138,12 +138,19 @@ public:
     }
   }
   bool acquired() const noexcept { return users_ > 0; }
-  bool live() const noexcept { return feed_->live(); }
+  // MX.5 (bug 2026-12-06_10-03-18): live while the feed's worker still has something to show (scopeEnd's `settled`),
+  // not only while its source says it plays (setSourceLive, which a trace tap's feed never hears): the host keeps
+  // polling the scopes as long as the tap streams. Before, nothing kept the canvas's face poll armed for them — they
+  // moved only while another live face was on screen, so zooming that one out of view froze them blank.
+  bool live() const noexcept { return users_ > 0 && (feed_->live() || !settled_); }
+  void unsettle() noexcept { settled_ = false; }  // the feed woke (sound again)
+  devices::SpectrumFeed& feed() const noexcept { return *feed_; }
   // Reads the newest frames when the feed moved and places the frame; true: a new frame (version() moved).
   bool update() {
     if (users_ == 0) return false;
     bool settled = true;
     const uint64_t end = feed_->scopeEnd(settled);
+    settled_ = settled && end == end_;  // (new frames: not settled yet, whatever the worker last said)
     if (end == end_ && version_ != 0) return false;
     end_ = end;
     const double sr = feed_->config().sampleRate;
@@ -172,6 +179,7 @@ private:
   uint64_t serial_;
   int users_ = 0;
   uint64_t end_ = 0, version_ = 0;
+  bool settled_ = false;
   std::array<std::vector<float>, 3> ch_;
   dsp::ScopeTracker tracker_;
   dsp::ScopeFrame frame_;
@@ -217,6 +225,12 @@ public:
     if (!sync(*env.target)) return;
     if (!held_) {
       window_->acquire();
+      // MX.5: sound after a settled stretch wakes the scope (the feed's watch posts it): live again, a frame asked for.
+      window_->feed().addWaker(this, [this] {
+        if (window_) window_->unsettle();
+        if (host_ != nullptr)
+          if (ui::Widget* w = host_->hostWidget()) w->requestFrame();
+      });
       held_ = true;
       (void)window_->update();  // a scope that just appeared draws its first frame complete
     }
@@ -247,6 +261,7 @@ public:
   std::pair<float, float> range() const noexcept { return {range_.lo(), range_.hi()}; }  // (tests)
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
+  void bind(PanelTarget& /*t*/, FaceHost* host) override { host_ = host; }  // MX.5: woken through it
 
   // ---- the feed ----
   bool pollVoices(PanelTarget& t) override {
@@ -318,7 +333,10 @@ private:
     return true;
   }
   void letGo() {
-    if (held_ && window_) window_->release();
+    if (held_ && window_) {
+      window_->feed().removeWaker(this);
+      window_->release();
+    }
     held_ = false;
   }
   void paintTrace(ui::DrawList& dl, const Rect& d, float scale, std::span<const float> x, Rgba col) {
@@ -363,6 +381,7 @@ private:
   }
 
   std::shared_ptr<TraceWindow> window_;
+  FaceHost* host_ = nullptr;
   bool held_ = false;
   double painted_ = 0.0, probe_ = 0.0;
   uint64_t seen_ = 0, ranged_ = 0;

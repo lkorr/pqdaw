@@ -462,6 +462,37 @@ WireContainer wireContainer(const Project& p, const Wire& w) noexcept {
   return out;
 }
 
+// MX.5 (model.h Wire::normal).
+namespace {
+bool mainPortName(std::string_view p) noexcept { return p == kMainPort || p == "x"; }
+bool unfedGroupIn(const Project& p, DeviceId g, uint32_t depth) {
+  if (depth > kMaxGroupDepth) return false;
+  for (const Wire& o : wiresOf(p)) {
+    if (o.toMixer() || o.toRecordInput() || o.to != g || !mainPortName(o.param)) continue;
+    if (o.fromNoteSource() || o.fromMixerOut() || o.port != kGroupInPort) return false;
+    const Device* d = findDevice(p, o.from).device;
+    if (d == nullptr || !isGroupDevice(*d) || !unfedGroupIn(p, o.from, depth + 1)) return false;
+  }
+  return true;
+}
+}  // namespace
+
+bool normalOverridden(const Project& p, const Wire& w) {
+  if (!w.normal || w.toMixer() || w.toRecordInput()) return false;
+  const Device* t = findDevice(p, w.to).device;
+  const bool group = t != nullptr && isGroupDevice(*t);
+  auto same = [&](const std::string& param) { return param == w.param || (group && mainPortName(param) && mainPortName(w.param)); };
+  for (const Wire& o : wiresOf(p)) {
+    if (o.normal || o.toMixer() || o.toRecordInput() || o.to != w.to || !same(o.param)) continue;
+    if (!o.fromNoteSource() && !o.fromMixerOut() && o.port == kGroupInPort) {
+      const Device* d = findDevice(p, o.from).device;
+      if (d != nullptr && isGroupDevice(*d) && unfedGroupIn(p, o.from, 0)) continue;  // carries nothing
+    }
+    return true;
+  }
+  return false;
+}
+
 bool normaliseMetaKinds(std::vector<DevicePtr>& list, bool instrumentsGo, std::vector<DeviceId>* changed) {
   bool any = false;
   const size_t first = 0;  // (a rack chain: TX.all-free leaves a track's blocks' kinds alone)

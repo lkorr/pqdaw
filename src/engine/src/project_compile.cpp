@@ -2,6 +2,7 @@
 #include "pq/engine/project_compile.h"
 
 #include <algorithm>
+#include <optional>
 #include <bit>
 #include <chrono>
 #include <string_view>
@@ -216,6 +217,8 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   double composeMs = 0.0, inferMs = 0.0, optimiseMs = 0.0;  // FD.8: the front end by stage (CompiledUnit)
   // compose → infer → optimise; `probes` (optional) locates values in the result (T6.2: the internal wires' sources).
   // The unit patch stays at one address while its typed patch is used (TypedPatch::instances point into it).
+  // MX.5: the graph composed (the project's, or a copy whose member patches carry aligned cables' delays).
+  const ProjectGraph* gp = &g;
   auto front = [&](std::span<const double> wireDelay, std::span<const ProbeTarget> probes,
                    std::vector<ProbePoint>* points) -> Result<std::pair<std::unique_ptr<UnitPatch>, TypedPatch>> {
     auto ts = std::chrono::steady_clock::now();
@@ -223,7 +226,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
       into += msSince(ts);
       ts = std::chrono::steady_clock::now();
     };
-    auto composed = composeUnit(g, partition_, u, busTypes_, wireDelay);
+    auto composed = composeUnit(*gp, partition_, u, busTypes_, wireDelay);
     if (!composed.ok()) return composed.error();
     auto up = std::make_unique<UnitPatch>(std::move(composed.value()));
     lap(composeMs);
@@ -261,6 +264,67 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
     lap(optimiseMs);
     return std::pair<std::unique_ptr<UnitPatch>, TypedPatch>(std::move(up), std::move(opt.value()));
   };
+  // MX.5 (pq/graph/project.h "ALIGNED CABLES"; doc lower.h "Aligned cables"): the cables meeting at one block of a
+  // member's patch arrive aligned. A first front end probes each cable's arrival (graph::pathLatency at its value); a
+  // set whose arrivals differ gets its early delayable cables' `latency` frames set to the difference in a copy of the
+  // member's patch, and the unit is composed from the copies. Only a unit with an aligned set pays the probes, only a
+  // misaligned one the extra front end.
+  ProjectGraph aligned;                    // the copy (gp points at it once used)
+  std::vector<std::unique_ptr<Patch>> alignedPatches;  // its member patches (outlive the front ends below)
+  std::optional<Result<std::pair<std::unique_ptr<UnitPatch>, TypedPatch>>> reuse;  // the probe pass, when aligned already
+  {
+    std::vector<ProbeTarget> ap;
+    std::vector<std::pair<uint32_t, const AlignSet*>> setOf;  // per member with sets: (track, set) in probe order
+    for (uint32_t t : partition_.units[u].tracks) {
+      if (!g.tracks[t].align) continue;
+      for (const AlignSet& set : *g.tracks[t].align)
+        for (const AlignCable& c : set.cables) {
+          ProbeTarget pt;
+          pt.path = {NodeId{g.tracks[t].id}};
+          pt.node = c.at;
+          pt.output = c.output;
+          ap.push_back(std::move(pt));
+          setOf.emplace_back(t, &set);
+        }
+    }
+    if (!ap.empty()) {
+      std::vector<ProbePoint> pts;
+      auto fa = front({}, ap, &pts);
+      if (!fa.ok()) return fa.error();
+      const std::vector<double> lat = pathLatency(fa.value().second);
+      std::vector<std::vector<std::pair<NodeId, double>>> delays(g.tracks.size());  // per track: (const, frames)
+      for (size_t k = 0; k < ap.size();) {
+        const AlignSet& set = *setOf[k].second;
+        const uint32_t t = setOf[k].first;
+        double latest = 0.0;
+        std::vector<double> arrive(set.cables.size(), 0.0);
+        for (size_t c = 0; c < set.cables.size(); ++c) {
+          const ProbePoint& pp = pts[k + c];
+          arrive[c] = pp.node != kNone && pp.node < lat.size() ? lat[pp.node] : 0.0;  // optimised away: a constant
+          latest = std::max(latest, arrive[c]);
+        }
+        for (size_t c = 0; c < set.cables.size(); ++c)
+          if (const double d = std::round(latest - arrive[c]); d >= 1.0 && set.cables[c].delay.valid())
+            delays[t].emplace_back(set.cables[c].delay, d);
+        k += set.cables.size();
+      }
+      if (std::any_of(delays.begin(), delays.end(), [](const auto& v) { return !v.empty(); })) {
+        aligned = g;
+        for (uint32_t t = 0; t < delays.size(); ++t) {
+          if (delays[t].empty()) continue;
+          auto copy = std::make_unique<Patch>(*g.tracks[t].patch);
+          for (NodeIndex n = 0; n < copy->nodeCount(); ++n)
+            for (const auto& [id, frames] : delays[t])
+              if (copy->node(n).id == id && copy->node(n).kind == NodeKind::Const) copy->constant(n) = Constant::real(frames);
+          aligned.tracks[t].patch = copy.get();
+          alignedPatches.push_back(std::move(copy));
+        }
+        gp = &aligned;
+      } else {
+        reuse.emplace(std::move(fa));
+      }
+    }
+  }
   // T6.2 (PDC inside a merged unit): the audio wires into each member track arrive aligned. Each Audio / Sidechain
   // wire's source has a latency (a member's port: the unit's path latency to it; a bus: 0, the program aligns the
   // buses the unit reads); the wires into one track are delayed to the latest of them (wireDelay). Modulation wires
@@ -284,7 +348,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
       if (sig.outputs[o].name == from.port) t.output = o;
     probes.push_back(std::move(t));
   }
-  auto fe = front({}, probes, probes.empty() ? nullptr : &points);
+  auto fe = reuse && probes.empty() ? std::move(*reuse) : front({}, probes, probes.empty() ? nullptr : &points);
   if (!fe.ok()) return fe.error();
   std::vector<double> target(g.tracks.size(), 0.0);  // per member track: the latest audio arriving into it (T6.2b: T(t))
   if (!internalSrc.empty()) {

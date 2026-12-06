@@ -27,6 +27,7 @@
 #include "pq/core/tap_ring.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lower.h"
 #include "pq/document/modules.h"
 #include "pq/dsp/curve.h"
 #include "pq/ui/image.h"
@@ -52,6 +53,7 @@ namespace {
 constexpr double kSr = 48000.0;
 constexpr Vec2 kOpCentre{150.0f, 112.0f};  // the op circle (modules.cpp mathBlocks: 110, 72, 80 × 80)
 constexpr Vec2 kValueA{44.0f, 31.0f};      // the A box (8, 22, 72 × 18)
+constexpr Vec2 kValueB{256.0f, 31.0f};     // MX.5: the B box (220, 22, 72 × 18)
 // MX.4: the jacks' centres (modules.cpp mathBlocks: In A 8, 8; In B 282, 8; Out 145, 173; 10 × 10).
 constexpr Vec2 kJackA{13.0f, 13.0f}, kJackB{287.0f, 13.0f}, kJackOut{150.0f, 178.0f};
 
@@ -107,12 +109,14 @@ struct MathUi {
   int structural = 0;
   ViewContext::Subscription sub;
 
-  doc::DeviceId vca;  // MX.4: a VCA off the path (withVca)
+  doc::DeviceId vca;  // MX.4: a VCA off the path (withVca); MX.5: or an Envelope Follower (withEf)
 
-  explicit MathUi(bool withVca = false) {
+  explicit MathUi(bool withVca = false, bool withEf = false) {
     ctx.setDeviceLibrary(&devLib());
     g = buildMath(ctx.store(), doc::kMathDefaultOp);
-    if (withVca) vca = test_blocks::addModule(ctx.store(), doc::findDevice(*ctx.doc(), g).track->id, "vca", doc::ops::kOffPath);
+    if (withVca || withEf)
+      vca = test_blocks::addModule(ctx.store(), doc::findDevice(*ctx.doc(), g).track->id, withEf ? "envelope_follower" : "vca",
+                                   doc::ops::kOffPath);
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -420,6 +424,70 @@ TEST_CASE("math face: the scopes are ONE consumer of the trace tap — acquired 
   CHECK_FALSE(r.tap.wanted());
 }
 
+TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the trace tap streams, the canvas keeps "
+          "polling and repainting the scopes by itself — at the ticket's zoom 0.7856 and zoomed in (1.0) — with no other "
+          "live face on screen") {
+  for (const double zoom : {0.7856, 1.0}) {
+    CAPTURE(zoom);
+    MathUi u;
+    REQUIRE(u.d.enableGpu().ok());
+    static TestDriver* gDriver = nullptr;
+    gDriver = &u.d;
+    MetaFace::setClock(+[]() -> double { return 100.0 + gDriver->now(); });
+    // The scopes' trace tap on a manual feed, as the app's hub gives it (AnalysisHub path feeds).
+    auto tap = std::make_shared<TapRing>(4, 1u << 16, 4096);
+    auto feed = std::make_shared<devices::SpectrumFeed>(*tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
+    const doc::Panel& panel = *doc::findDevice(*u.ctx.doc(), u.g).device->panel;
+    const std::vector<doc::PanelTap> taps = doc::panelTaps(panel);
+    REQUIRE(taps.size() == 1);
+    u.ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, kSr);
+    REQUIRE(u.ctx.analysisHub() != nullptr);
+    u.ctx.analysisHub()->setPathSource([tap](doc::DeviceId, std::string_view) { return tap; });
+    u.ctx.analysisHub()->adoptPath(taps[0].device, doc::traceTapPath(taps[0]), tap, feed);
+    // The canvas at the zoom, framed on the module (the ticket's two views).
+    circuit::CircuitCanvas::View v;
+    v.zoom = zoom;
+    v.x = u.node().x - 40.0;
+    v.y = u.node().y - 40.0;
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+    u.d.advance(0.1);  // painted: the scopes acquire the feed
+    CHECK(feed->consumers() == 1);
+    // Stream 1 s of signal in 50 ms steps; the test never polls the face itself — only the canvas does.
+    const uint64_t paints0 = u.view().canvas().stats().paints;
+    bool animating = true;
+    uint64_t at = 0;
+    double clock = 1.0;
+    std::vector<float> beat(2400), a(2400), b(2400), out(2400);
+    for (int step = 0; step < 20; ++step) {
+      for (uint32_t j = 0; j < 2400; ++j) {
+        const double t = static_cast<double>(at + j) / kSr;
+        a[j] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
+        b[j] = static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t));
+        beat[j] = static_cast<float>(t * 2.0);
+        out[j] = a[j] > b[j] ? 1.0f : 0.0f;
+      }
+      const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
+      tap->write(ch, 4, 2400);
+      at += 2400;
+      (void)feed->step(clock += 0.05);
+      u.d.advance(0.05);
+      animating = animating && u.view().canvas().animatingFaces();
+    }
+    const uint64_t paints = u.view().canvas().stats().paints - paints0;
+    MESSAGE("zoom " << zoom << ": " << paints << " paints in 1 s of streaming");
+    CHECK(animating);     // the face poll stays armed while the tap streams
+    CHECK(paints >= 10);  // and the scopes are repainted with it (they were frozen: 0)
+    // The tap stops (the transport stopped): once the feed has settled the poll is let go (no idle repaint).
+    for (int step = 0; step < 80; ++step) {
+      (void)feed->step(clock += 0.05);
+      u.d.advance(0.05);
+    }
+    CHECK_FALSE(u.view().canvas().animatingFaces());
+    MetaFace::setClock(nullptr);
+  }
+}
+
 TEST_CASE("render: math-face-gt / -clip / -eq (MX.3: a compare's gate, a range op, == with Tolerance; signals flowing, "
           "the three traces aligned), 1x and 2x") {
   for (const float s : {1.0f, 2.0f}) {
@@ -494,7 +562,7 @@ TEST_CASE("BR.A: a trace scope shows −1 … 1; a value beyond it widens the ra
 namespace {
 size_t wiresInto(const doc::Project& p, doc::DeviceId to, std::string_view param) {
   size_t n = 0;
-  for (const doc::Wire& w : doc::wiresOf(p)) n += !w.toMixer() && w.to == to && w.param == param ? 1 : 0;
+  for (const doc::Wire& w : doc::wiresOf(p)) n += !w.normal && !w.toMixer() && w.to == to && w.param == param ? 1 : 0;  // (MX.5: not B's normal)
   return n;
 }
 const doc::Wire* wireFromTo(const doc::Project& p, doc::DeviceId from, doc::DeviceId to) {
@@ -595,6 +663,54 @@ TEST_CASE("MX.4 math face: a cable dragged onto In B on the closed face is a wir
   CHECK(o->port == doc::kMainPort);
   CHECK(o->param == doc::kMainPort);
   CHECK(u.history() == h0 + 1);
+}
+
+TEST_CASE("MX.5 math face: the Envelope Follower's Out jack (its output is Env) cabled onto In B — B is the cable, the typed "
+          "value replaced and dimmed; and onto the B box — a unipolar Depth cable into B (Env -> a knob) — real dispatch") {
+  MathUi u(false, true);
+  const doc::MathInfo mi = *doc::mathInfo(*u.ctx.doc(), u.g);
+  bool docked = false;
+  std::optional<Vec2> efOut = u.view().outputPoint(u.vca, "y", &docked);
+  if (!efOut || !docked) {
+    u.view().fitAll(false);
+    u.d.tree().layoutNow();
+    u.d.step();
+    efOut = u.view().outputPoint(u.vca, "y", &docked);
+  }
+  REQUIRE(efOut);
+  REQUIRE(docked);
+  // The follower's face shows the Out jack under Env: the closed block's output pin is on it.
+  REQUIRE(u.view().canvas().pinAt(*efOut).valid());
+  CHECK_FALSE(u.view().canvas().pinAt(*efOut).input);
+  auto normalB = [&]() -> const doc::Wire* {
+    for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+      if (w.normal && w.from == mi.roles.b) return &w;
+    return nullptr;
+  };
+  REQUIRE(normalB() != nullptr);
+  CHECK_FALSE(doc::normalOverridden(*u.ctx.doc(), *normalB()));
+  const size_t h0 = u.history();
+  u.d.drag(*efOut, u.at(kJackB), 8);
+  u.d.step();
+  const doc::Wire* w = wireFromTo(*u.ctx.doc(), u.vca, mi.roles.inB);
+  REQUIRE(w != nullptr);
+  CHECK(w->raw());
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::normalOverridden(*u.ctx.doc(), *normalB()));  // In B is the cable now: B's value is not played
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK_FALSE(doc::normalOverridden(*u.ctx.doc(), *normalB()));
+  // Onto the B box: a Depth cable into B's value (the follower's Env modulating a knob), unipolar (Env is 0 … 1).
+  efOut = u.view().outputPoint(u.vca, "y", &docked);
+  REQUIRE(efOut);
+  u.d.drag(*efOut, u.at(kValueB), 8);
+  u.d.step();
+  const doc::Wire* d = wireFromTo(*u.ctx.doc(), u.vca, mi.roles.b);
+  REQUIRE(d != nullptr);
+  CHECK(d->param == doc::kValueParam);
+  CHECK(d->depth());
+  CHECK_FALSE(d->bipolar);
+  CHECK(doc::depthInUnits(*u.ctx.doc(), *d));  // MX.5: in units on B's number curve
 }
 
 TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jack (the op swapped mid-drag) — no crash, "

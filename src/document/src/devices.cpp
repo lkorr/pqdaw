@@ -333,6 +333,7 @@ bool atomBlockAllowed(const graph::AtomSignature& s) noexcept {
   if (s.category == graph::AtomCategory::Voice) return s.inputs.empty() && s.fixedOutputs() == 1;
   if (s.has(kNeedsVoice)) return false;
   if (s.name == "pack") return true;
+  if (s.name == "lead") return true;     // MX.5: a lookahead's lead (the Envelope Follower's Env)
   if (s.name == "channel") return true;  // GU.10: one channel of a wide signal (Utility's L and R; its index a setting)
   switch (s.category) {
     case graph::AtomCategory::Io:

@@ -73,8 +73,10 @@ private:
 // The arcs of control (`device`, `param`) whose knob sits at `pos`: every Depth cable into it (MD.3: whether or not
 // any is in `focus`, sorted), in wire id order, then `last` (the cable last touched), then the focused ones (outermost).
 // Cleared first. MD.4: through `index` (a few compares when the device has no Depth cable).
+// MX.5: `curve` (optional) is the control's; on a number curve (doc::depthInUnits) the arcs reach pos ± depth UNITS.
 void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc::WireId> focus, doc::DeviceId device,
-               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last = {});
+               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last = {},
+               const dsp::Curve* curve = nullptr);
 // What a control's depth gestures go through (PanelTarget and MetaTarget derive from it). A drag on an arc:
 // beginDepth, any number of setDepth (the cable's depth in [−1, 1], a param write each), endDepth (one undo step) or
 // cancelDepth (nothing changes). togglePolarity: Alt+click on an arc (one step). depthHelp: the arc's hover help

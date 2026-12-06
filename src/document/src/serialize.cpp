@@ -743,6 +743,10 @@ private:
         w_.key("chain");
         w_.boolean(true);
       }
+      if (wr.normal) {  // MX.5: a jack's normal (model.h Wire::normal)
+        w_.key("normal");
+        w_.boolean(true);
+      }
       if (wr.single) {  // IG.1-2 (schema 19): a single-signal cable (the voices reduced at it)
         w_.key("single");
         w_.boolean(true);
@@ -2814,7 +2818,7 @@ private:
       // instead of "from".
       static constexpr std::string_view K[] = {"id",     "from",    "port",  "to",  "param",   "amount",  "reducer", "notes",
                                                "law",    "chain",   "mixer", "single", "tap", "audioIn", "mixerOut",
-                                               "bipolar"};
+                                               "bipolar", "normal"};
       Wire w;
       Members m(r_, el, K);
       for (int k; (k = m.next()) >= 0;) {
@@ -2836,6 +2840,7 @@ private:
           case 13: w.recordInput = TrackId{ref(f)}; break;  // RT.1 (schema 23)
           case 14: w.mixerOut = TrackId{ref(f)}; break;     // RT.1 (schema 23)
           case 15: w.bipolar = r_.readBool(f); break;       // MD.1
+          case 16: w.normal = r_.readBool(f); break;        // MX.5
         }
       }
       if (int{m.has(1)} + int{m.has(7)} + int{m.has(14)} > 1)
