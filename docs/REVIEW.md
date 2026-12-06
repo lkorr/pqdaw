@@ -3247,7 +3247,7 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Not done:** no Most-used sort in the browser list; no Samples tab in the patch / circuit Tab menus (both in the
   question). Not checked in a live pqdaw.exe.
 
-## BR.W · plural block frame follows its face (2026-12-06, ticket 2026-12-06_11-55-58)
+## 2026-12-06 · BR.W · plural block frame follows its face (ticket 2026-12-06_11-55-58)
 - **What changed:** a plural (N-lane) block's page stack — the front page, the cards behind it, the All / lane tabs and
   the Spread column at its left — is now sized in the block's own unit (zoom × the block's S-drag scale), not the zoom's
   alone. S-shrink a VCA or Delay on a lane cable to 50 %: the page hugs the face with the same margin it has at 100 %
