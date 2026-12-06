@@ -3246,3 +3246,13 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Also changed:** the browser's preview volume now stays where you set it (each new preview reset it to −6 dB).
 - **Not done:** no Most-used sort in the browser list; no Samples tab in the patch / circuit Tab menus (both in the
   question). Not checked in a live pqdaw.exe.
+
+## BR.W · plural block frame follows its face (2026-12-06, ticket 2026-12-06_11-55-58)
+- **What changed:** a plural (N-lane) block's page stack — the front page, the cards behind it, the All / lane tabs and
+  the Spread column at its left — is now sized in the block's own unit (zoom × the block's S-drag scale), not the zoom's
+  alone. S-shrink a VCA or Delay on a lane cable to 50 %: the page hugs the face with the same margin it has at 100 %
+  (shot 2's look at every size), tabs and Spread buttons half-size too; at 200 % everything doubles. Before, the tabs
+  kept full size and widened the page, so a shrunk face sat in the corner of a big empty page (shots 1 and 3).
+- **Look for:** a very small block (S-drag to ~25 %) now has small tabs and Spread buttons — still clickable, but tiny;
+  that is the "constant size relative to the object" rule taken literally. Say if you want a floor.
+- **Unchanged:** at 100 % block scale nothing moved (lane-strip goldens pixel-identical). Not checked in a live pqdaw.exe.
