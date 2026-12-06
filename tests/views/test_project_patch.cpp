@@ -2043,6 +2043,24 @@ TEST_CASE("lanes (TL.1): one ruler over the lanes — its bar lines on the lanes
   }
 }
 
+// BR.U: the project canvas handed every hover move to the faces itself and then fell through to the circuit canvas's
+// own onPointer, which handed it over again: each face under the pointer hit-tested and took each move twice (BR.S
+// found it: a plugin editor got two messages a move).
+TEST_CASE("project patch (BR.U): a hover move is handed to the face under it once") {
+  Ui u;
+  u.show();
+  u.zoomTo("Keys");
+  u.d.advance(0.3);
+  const uint32_t node = u.deviceNode(u.onPath("Keys", 1));
+  const Vec2 c = u.centre(node);
+  REQUIRE(u.view().canvas().rect().contains(c));
+  u.d.move(c);
+  const uint64_t m0 = u.view().canvas().stats().faceHoverMoves;
+  REQUIRE(m0 >= 1);  // (a face is under the pointer)
+  for (int i = 1; i <= 10; ++i) u.d.move({c.x + static_cast<float>(i), c.y});
+  CHECK(u.view().canvas().stats().faceHoverMoves == m0 + 10);
+}
+
 TEST_CASE("lanes (TL.1): idle costs nothing; the playhead repaints only the lanes' columns and pages the shared window") {
   Ui u;
   u.show();

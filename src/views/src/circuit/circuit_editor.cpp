@@ -170,7 +170,9 @@ bool EditCanvas::onPointer(const ui::PointerEvent& e) {
     pointer_ = e.pos;
     if (overlay_ && overlay_->readout) markDirty();  // the readout follows the pointer
   }
-  if (drag_ == Drag::None && scene() && facePointer(e)) return true;  // TMM.4: a meta face's control
+  const bool toFaces = drag_ == Drag::None && scene();
+  if (toFaces && facePointer(e)) return true;  // TMM.4: a meta face's control
+  const FacesDone facesDone(*this, e, toFaces);  // BR.U: CircuitCanvas::onPointer below does not hand it over again
   if (!scene() || !editable_ || stale_) {
     if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && e.clickCount >= 2 && scene()) {
       const CanvasHit hit = hitTest(e.pos);

@@ -1595,7 +1595,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   // BR.tuning-outside: an opened tuning block's Wheel button grows it to the full wheel or back (before its face: the
   // toggle re-lays out and replaces the face, which must not happen inside its own dispatch).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && tuningWheelPress(e.pos)) return true;
-  if (drag_ == Drag::None && facePointer(e)) return true;  // TMM.4: a face's control (its drag, hover, wheel)
+  const bool toFaces = drag_ == Drag::None;
+  if (toFaces && facePointer(e)) return true;  // TMM.4: a face's control (its drag, hover, wheel)
+  const FacesDone facesDone(*this, e, toFaces);  // BR.U: CircuitCanvas::onPointer below does not hand it over again
   switch (e.type) {
     case ui::PointerType::Wheel: return CircuitCanvas::onPointer(e);  // (over a lane: laneEdgePointer)
     case ui::PointerType::Down: {
