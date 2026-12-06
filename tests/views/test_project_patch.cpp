@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/envelope.h"
@@ -37,6 +39,7 @@
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/device_chain/wiring.h"
+#include "pq/views/devices/analysis.h"
 #include "pq/views/devices/spectrum_plot.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/fake_transport.h"
@@ -2043,6 +2046,24 @@ TEST_CASE("lanes (TL.1): one ruler over the lanes — its bar lines on the lanes
   }
 }
 
+// BR.U: the project canvas handed every hover move to the faces itself and then fell through to the circuit canvas's
+// own onPointer, which handed it over again: each face under the pointer hit-tested and took each move twice (BR.S
+// found it: a plugin editor got two messages a move).
+TEST_CASE("project patch (BR.U): a hover move is handed to the face under it once") {
+  Ui u;
+  u.show();
+  u.zoomTo("Keys");
+  u.d.advance(0.3);
+  const uint32_t node = u.deviceNode(u.onPath("Keys", 1));
+  const Vec2 c = u.centre(node);
+  REQUIRE(u.view().canvas().rect().contains(c));
+  u.d.move(c);
+  const uint64_t m0 = u.view().canvas().stats().faceHoverMoves;
+  REQUIRE(m0 >= 1);  // (a face is under the pointer)
+  for (int i = 1; i <= 10; ++i) u.d.move({c.x + static_cast<float>(i), c.y});
+  CHECK(u.view().canvas().stats().faceHoverMoves == m0 + 10);
+}
+
 TEST_CASE("lanes (TL.1): idle costs nothing; the playhead repaints only the lanes' columns and pages the shared window") {
   Ui u;
   u.show();
@@ -2085,8 +2106,11 @@ TEST_CASE("lanes (TL.1): idle costs nothing; the playhead repaints only the lane
       top = std::min(top, std::floor(w.y0) - 1.0f);
       bottom = std::max(bottom, std::ceil(w.y1) + 1.0f);
     }
-    inLane = inLane || (static_cast<float>(r.x0) >= std::floor(lanes.front().x0) - 1.0f &&
-                        static_cast<float>(r.x1) <= std::ceil(lanes.front().x1) + 1.0f && static_cast<float>(r.y0) >= top &&
+    // BR.U: the ruler's playhead line is its column too (it was the whole ruler, skipped above), so the merged column
+    // may start at the ruler's top.
+    top = std::min(top, static_cast<float>(ru.y));
+    inLane = inLane || (static_cast<float>(r.x0) >= std::floor(lanes.front().x0) - 2.0f &&
+                        static_cast<float>(r.x1) <= std::ceil(lanes.front().x1) + 2.0f && static_cast<float>(r.y0) >= top &&
                         static_cast<float>(r.y1) <= bottom);
     CHECK_MESSAGE(inLane, r.x0 << "," << r.y0 << " to " << r.x1 << "," << r.y1);
     CHECK(r.x1 - r.x0 <= 8);
@@ -4652,4 +4676,285 @@ TEST_CASE("project patch (BR.F): a block's output onto its own input — a feedb
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
   for (int i = 0; i < 3; ++i) REQUIRE(u.ctx.undo());
   CHECK(u.ctx.doc() == start);
+}
+
+// ---- BR.U: the idle sweep --------------------------------------------------------------------------------------------
+// What repaints when nothing should: the shell over the sketch project with one of every analyser module on a track
+// (each with its own analysis feed, stepped by hand), a 60 Hz display, the readout grid at its default 30 Hz. Every
+// displayed frame's damage is attributed to the widget — in the patch canvas the block — under it, per state:
+//   stopped, silent                       nothing may repaint, no timer may stay armed
+//   a wire hovered, its meter live        the readout's box when its text changes (steady levels: nothing)
+//   meters live at steady levels          the lit cables (their light flows along them: by design), nothing else
+//   playing, silent                       the playhead: lanes, ruler, the control bar's position
+//   a steady tone in the analysers        what scrolls in time may repaint (it is listed); a level display may not
+//   silence after it                      nothing, once every display has settled
+namespace {
+
+struct SweepCount {
+  uint64_t frames = 0;
+  int64_t area = 0;
+};
+using SweepTable = std::map<std::string, SweepCount>;
+
+struct Analyser {
+  doc::ModuleKind kind;
+  const char* name;
+  // Its picture moves in time while there is sound, whatever the sound: a history, a trace or a plot of the newest
+  // samples (true), or shows levels that a steady tone leaves where they are (false).
+  bool scrolls;
+  doc::DeviceId group, engine;
+  std::shared_ptr<TapRing> tap;
+  std::shared_ptr<devices::SpectrumFeed> feed;
+};
+
+std::string sweepShow(const SweepTable& t) {
+  std::string s;
+  for (const auto& [where, c] : t) s += "\n    " + where + ": " + std::to_string(c.frames) + " frames, " + std::to_string(c.area / std::max<uint64_t>(1, c.frames)) + " px a frame";
+  return s.empty() ? std::string(" nothing") : s;
+}
+
+}  // namespace
+
+TEST_CASE("idle sweep (BR.U): what repaints stopped, hovering, with steady meters, playing, and per analyser at rest" * doctest::test_suite("slow")) {
+  constexpr double kSr = 48000.0, kHz = 60.0;
+  std::vector<Analyser> ans = {
+      {doc::ModuleKind::Spectrum, "Spectrum", false},
+      {doc::ModuleKind::Oscilloscope, "Oscilloscope", true},
+      {doc::ModuleKind::Spectrogram, "Spectrogram", true},
+      {doc::ModuleKind::LevelMeter, "Level Meter", false},
+      {doc::ModuleKind::LufsMeter, "LUFS Meter", true},  // (its short-term trace, until the window is full: then flat)
+      {doc::ModuleKind::LoudnessHistory, "Loudness History", true},  // (until its window is full: a flat line repaints nothing)
+      {doc::ModuleKind::StereoField, "Stereo Field", true},
+      {doc::ModuleKind::StereoImage, "Stereo Image", true},  // (not fixed: its picture is the same, see the report)
+      {doc::ModuleKind::PhaseScope, "Phase Scope", true},
+      {doc::ModuleKind::BandLevels, "Band Levels", true},
+      {doc::ModuleKind::Waveform, "Waveform", true},
+      {doc::ModuleKind::Waterfall, "Waterfall", true},
+      {doc::ModuleKind::StereoSpectrogram, "Stereo Spectrogram", true},
+  };
+  Ui u;
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.setFrameRate(kHz);
+  static double gBase = 0.0;
+  static TestDriver* gDriver = nullptr;
+  gBase = 200.0, gDriver = &u.d;
+  MetaFace::setClock(+[]() -> double { return gBase + gDriver->now(); });
+  doc::DocumentStore& st = u.ctx.store();
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  // Each analyser on a track of its own (its band shows it alone, large).
+  for (Analyser& a : ans) {
+    const doc::TrackId track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, a.name)).tracks.at(0);
+    doc::IdSource local;
+    doc::EngineRoles l;
+    const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::engineModuleBlocks(local, a.kind, {}, &l)));
+    a.group = e.devices.at(l.group.value - 1), a.engine = e.devices.at(l.engine.value - 1);
+    a.tap = std::make_shared<TapRing>(4, 32768, 4096);
+    a.feed = std::make_shared<devices::SpectrumFeed>(*a.tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
+  }
+  u.ctx.setAnalysisSource(
+      [&ans](doc::DeviceId d) -> std::shared_ptr<TapRing> {
+        for (const Analyser& a : ans)
+          if (a.engine == d) return a.tap;
+        return nullptr;
+      },
+      kSr);
+  REQUIRE(u.ctx.analysisHub() != nullptr);
+  for (const Analyser& a : ans) u.ctx.analysisHub()->adopt(a.engine, a.tap, a.feed);
+  FixedMeterSource meters;
+  u.view().setMeterSource(&meters);
+  u.show();
+  ProjectPatchView& v = u.view();
+  ProjectCanvas& canvas = v.canvas();
+
+  uint64_t at = 0;
+  int signal = 0;  // 0: silence, 1: a steady 1 kHz tone (the same in both channels), 2: noise swelling 3 times a second
+  uint32_t rng = 0x2468ACE1u;
+  const Analyser* fed = nullptr;
+  bool playing = false;
+  Ticks tick = 0;
+  // Where a damage rect lies: the widget under its centre; in the patch canvas, the block.
+  auto whereOf = [&](const ClipRect& r) -> std::string {
+    const Vec2 c{0.5f * static_cast<float>(r.x0 + r.x1), 0.5f * static_cast<float>(r.y0 + r.y1)};
+    Widget* w = u.d.widgetAt(c);
+    if (w == nullptr) return "(no widget)";
+    if (w != &canvas) return w->path();
+    for (const Node& n : u.pp().nodes) {
+      if (n.kind != NodeKind::Device || n.folded) continue;
+      const Rect d = canvas.deviceRect(n.x, n.y, n.w, n.h);
+      if (c.x >= d.x0 && c.x <= d.x1 && c.y >= d.y0 && c.y <= d.y1) return "patch block: " + n.title;
+    }
+    return "patch canvas (no block)";
+  };
+  // `seconds` of displayed frames: the audio of each into the fed analyser's tap, its analysis, the playhead's step,
+  // the timers and frame requests of the next tick — their damage attributed — and the paint.
+  auto play = [&](double seconds, SweepTable* out = nullptr) {
+    const uint64_t f0 = u.d.framesDrawn();
+    std::vector<float> x(static_cast<size_t>(kSr / kHz)), zero(x.size());
+    for (int f = 0; f < static_cast<int>(seconds * kHz); ++f) {
+      // Every analyser's tap runs (the engine's do): the fed one gets the signal, the others silence.
+      for (size_t i = 0; i < x.size(); ++i) {
+        const double t = static_cast<double>(at + i) / kSr;
+        rng = rng * 1664525u + 1013904223u;
+        const double nz = static_cast<double>(rng >> 8) / 8388608.0 - 1.0;
+        x[i] = signal == 1   ? static_cast<float>(0.3 * std::sin(2.0 * 3.14159265358979323846 * 1000.0 * t))
+               : signal == 2 ? static_cast<float>(nz * (0.02 + 0.4 * std::fabs(std::sin(2.0 * 3.14159265358979323846 * 1.5 * t))))
+                             : 0.0f;
+      }
+      at += x.size();
+      std::fill(zero.begin(), zero.end(), 0.0f);
+      for (const Analyser& a : ans) {
+        const float* src = &a == fed ? x.data() : zero.data();
+        const float* ch[4] = {src, src, src, src};
+        a.tap->write(ch, 4, static_cast<uint32_t>(x.size()));
+        a.feed->step(gBase + u.d.now() + 1.0 / kHz);
+      }
+      if (fed != nullptr && signal != 0) u.ctx.signalWaking();  // (the app: sound on a tap wakes the hosts' polls)
+      if (playing) u.port.setPlayheadTick(tick += kPpq / 30);
+      u.d.tree().update(u.d.now() + 1.0 / kHz);
+      if (out != nullptr && u.d.tree().damage().needsFrame()) {
+        if (u.d.tree().damage().full()) {
+          ++(*out)["(the whole window)"].frames;
+        } else {
+          std::map<std::string, int64_t> frame;
+          for (const ClipRect& r : u.d.tree().damage().rects()) frame[whereOf(r)] += static_cast<int64_t>(r.x1 - r.x0) * (r.y1 - r.y0);
+          for (const auto& [where, area] : frame) ++(*out)[where].frames, (*out)[where].area += area;
+        }
+      }
+      u.d.advance(1.0 / kHz);
+    }
+    return u.d.framesDrawn() - f0;
+  };
+  auto focus = [&](const Analyser& a) {
+    v.focusBand(named(*u.ctx.doc(), a.name)->id, false);
+    u.d.tree().layoutNow();
+  };
+
+  // ---- stopped, silent ----
+  u.zoomTo("Keys");
+  (void)play(1.0);
+  SweepTable idle;
+  const uint64_t idleFrames = play(3.0, &idle);
+  MESSAGE("stopped, silent, 3 s: " << idleFrames << " frames;" << sweepShow(idle));
+  CHECK(idleFrames == 0);
+  CHECK(std::isinf(u.d.tree().nextWakeTime()));
+
+  // ---- meters live at steady levels: the cables' glow at rest ----
+  doc::TrackId keys;
+  for (const auto& b : u.pp().bands)
+    if (b.name == "Keys") keys = b.track;
+  REQUIRE(keys.value != 0);
+  ui::MeterLevels lv;
+  lv.rmsDb[0] = lv.rmsDb[1] = -12.0f;
+  lv.peakDb[0] = lv.peakDb[1] = -6.0f;
+  meters.set(keys, lv);
+  meters.setLive(true);
+  u.ctx.signalWaking();
+  (void)play(1.0);  // (the glow rises to its level)
+  SweepTable glow;
+  const uint64_t glowFrames = play(3.0, &glow);
+  MESSAGE("meters live at steady levels, 3 s: " << glowFrames << " frames;" << sweepShow(glow));
+  CHECK(glowFrames <= 92);  // the readout rate: the lit cables' flowing light (by design), nothing more often
+  for (const auto& [where, c] : glow) CHECK_MESSAGE(where.rfind("patch", 0) == 0, where);  // (the canvas's cables only)
+  CHECK(canvas.cableGlowPolling());
+
+  // ---- a wire hovered, its meter live and steady: the readout ----
+  uint32_t route = kNone;
+  for (uint32_t i = 0; i < u.pp().edges.size(); ++i)
+    if (u.pp().edges[i].kind == EdgeKind::Route && u.pp().nodes[u.pp().edges[i].from].band == u.pp().bandOf(keys)) route = i;
+  if (route != kNone) {
+    v.updateReadout(route);
+    (void)play(0.5);
+    SweepTable ro;
+    const uint64_t roFrames = play(3.0, &ro);
+    MESSAGE("a route's readout shown, its meter live and steady, 3 s: " << roFrames << " frames;" << sweepShow(ro));
+    // The lit cables' light only: the readout itself, its text the same, repaints nothing (it was the whole canvas at
+    // every readout tick).
+    int64_t roArea = 0;
+    for (const auto& [where, c] : ro) roArea += c.area / static_cast<int64_t>(std::max<uint64_t>(1, c.frames));
+    CHECK(roArea < static_cast<int64_t>(canvas.rect().w) * canvas.rect().h / 4);
+    CHECK(ro.count("(the whole window)") == 0);
+    // A level that moves: the readout's box, not the canvas.
+    lv.peakDb[0] = lv.peakDb[1] = -9.5f;
+    meters.set(keys, lv);
+    u.d.tree().update(u.d.now() + 0.1);
+    CHECK(v.readout().value.find("-9.5") != std::string::npos);
+    CHECK_FALSE(u.d.tree().damage().full());
+    CHECK(u.d.tree().damage().area() < static_cast<int64_t>(canvas.rect().w) * canvas.rect().h / 4);
+    (void)play(0.2);
+    v.updateReadout(kNone);
+  }
+  meters.setLive(false);
+  meters.set(keys, ui::MeterLevels{});
+  (void)play(2.0);
+
+  // ---- playing, silent ----
+  u.ctx.togglePlay();
+  playing = true;
+  (void)play(0.5);
+  SweepTable run1;
+  const uint64_t playFrames = play(3.0, &run1);
+  MESSAGE("playing, silent, 3 s: " << playFrames << " frames;" << sweepShow(run1));
+  u.ctx.togglePlay();
+  playing = false;
+  (void)play(1.0);
+
+  // ---- per analyser: a steady tone, then silence ----
+  for (const Analyser& a : ans) {
+    CAPTURE(std::string(a.name));
+    focus(a);
+    (void)play(0.3);
+    fed = &a;
+    signal = 1;
+    (void)play(9.0);  // (a peak line holds 1.5 s, then falls 12 dB a second; the loudness windows fill)
+    SweepTable tone;
+    const uint64_t toneFrames = play(2.0, &tone);
+    signal = 0;
+    (void)play(12.0);  // (releases, holds and histories run out)
+    SweepTable quiet;
+    const uint64_t quietFrames = play(2.0, &quiet);
+    fed = nullptr;
+    (void)play(0.2);
+    MESSAGE(std::string(a.name) << ": a steady tone, 2 s: " << toneFrames << " frames;" << sweepShow(tone) << "\n  silence after it, 2 s: " << quietFrames << " frames;"
+                   << sweepShow(quiet));
+    CHECK(quietFrames == 0);
+    // A level display at rest: only the hidden-host probe's repaint (a face polled but not painted for half a second
+    // asks for one paint: twice a second).
+    if (!a.scrolls) CHECK(toneFrames <= 4);
+  }
+  // ---- the Spectrum large on the canvas, its levels moving: every displayed frame (the canvas runs the panel's faces'
+  // own clocks: the readout's polls alone are 30 a second) ----
+  {
+    const Analyser& a = ans[0];
+    focus(a);
+    const Node& n = u.pp().nodes[u.deviceNode(a.group)];
+    const IRect r = canvas.rect();
+    const double us = static_cast<double>(canvas.deviceScale()) / canvas.view().zoom;
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 2.0;
+    cv.x = static_cast<double>(n.x + n.w * 0.5f) - static_cast<double>(r.w) * 0.5 / (cv.zoom * us);
+    cv.y = static_cast<double>(n.y + n.h * 0.5f) - static_cast<double>(r.h) * 0.5 / (cv.zoom * us);
+    canvas.setView(cv);
+    u.d.tree().layoutNow();
+    fed = &a;
+    signal = 2;
+    (void)play(1.0);
+    SweepTable moving;
+    const uint64_t frames = play(2.0, &moving);
+    MESSAGE("the Spectrum at canvas zoom 2, its levels moving, 2 s at 60 Hz: " << frames << " frames;" << sweepShow(moving));
+    CHECK(frames >= 100);
+    signal = 0;
+    (void)play(18.0);  // (the peak line: held 1.5 s, then 12 dB a second down from the noise's tilted top)
+    fed = nullptr;
+    SweepTable rest;
+    const uint64_t restFrames = play(2.0, &rest);
+    MESSAGE("... 18 s of silence later, 2 s: " << restFrames << " frames;" << sweepShow(rest));
+    CHECK(restFrames == 0);
+  }
+  CHECK(std::isinf(u.d.tree().nextWakeTime()));
+  u.view().setMeterSource(nullptr);
+  MetaFace::setClock(nullptr);
 }

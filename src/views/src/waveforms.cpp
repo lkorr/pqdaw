@@ -112,7 +112,7 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
     ++revision_;
     return;
   }
-  if (!builds_) builds_ = std::make_unique<media::AnalysisWorker>(true);
+  if (!builds_) builds_ = std::make_unique<media::AnalysisWorker>();
   {
     std::lock_guard<std::mutex> l(inbox_->m);
     inbox_->post = post;
@@ -195,7 +195,7 @@ const media::SampleWindow* Waveforms::window(doc::SampleId id, int64_t frame0, i
     frame1 = std::min(frame1, e.fileFrames);
     return (got->frame0 <= frame0 && got->frame0 + got->frames >= frame1) ? got : nullptr;
   }
-  if (!reads_) reads_ = std::make_unique<media::AnalysisWorker>(true);
+  if (!reads_) reads_ = std::make_unique<media::AnalysisWorker>();
   {
     std::lock_guard<std::mutex> l(inbox_->m);
     inbox_->post = post;

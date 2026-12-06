@@ -82,6 +82,10 @@ public:
   bool animating() const noexcept override;
   bool frameTick() override;  // DT.1: the elements' frameTick
   bool ticking() const noexcept override;
+  // BR.U: the elements' own clocks (Element::update / nextWake: an engine face's). They were never run: a face inside a
+  // panel — every stock analyser — moved only at the readout polls.
+  bool update(double now) override;
+  double nextWake() const noexcept override;
   // bug-mod-ghost (Face): the elements' MODULATION GHOSTS. paintLive paints each element whose value (or response)
   // live modulation moves, then its ghost over it (Element::ghosted / paintGhost) with a ghost target (each control at
   // its ghost position, no edits; PanelTarget::ghostPass) and a ghost painter. pollGhosts: the target's modulation serial
@@ -342,10 +346,12 @@ public:
 private:
   FacePointer pointerOf(const ui::PointerEvent& e) const;
   void ghostTick();  // bug-mod-ghost
+  void pumpFace();   // BR.U: Face::update at the tree's clock, the next wake armed
   std::unique_ptr<Face> face_;
   int32_t hover_ = Face::kNone;
   bool captured_ = false;
   uint32_t wheelTimer_ = 0, voiceTimer_ = 0;  // GU.13
+  uint32_t updateTimer_ = 0;                   // BR.U: the face's next wake (Face::nextWake)
   void endWheel();
   mutable std::string title_, body_;
 };

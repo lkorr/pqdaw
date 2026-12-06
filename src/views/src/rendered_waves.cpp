@@ -294,10 +294,11 @@ void Waveforms::requestRender(RenderJob j) {
   }
   r.cv.notify_all();
   if (!startPump) return;
-  // BR.R: at normal priority. In Windows' background mode (idle CPU priority, low memory priority) a render that takes
-  // 60 ms – 2 s alone took 4 s – 2 min whenever the cores were busy (playback's workers, another process), so the drawn
-  // clip matched its edit only after playback stopped. It is short, asked for by an edit and cancelled by the next.
-  if (!r.worker) r.worker = std::make_unique<media::AnalysisWorker>(false);
+  // BR.R: at normal priority (media::AnalysisWorker). In Windows' background mode (idle CPU priority, low memory
+  // priority) a render that takes 60 ms – 2 s alone took 4 s – 2 min whenever the cores were busy (playback's workers,
+  // another process), so the drawn clip matched its edit only after playback stopped. It is short, asked for by an edit
+  // and cancelled by the next.
+  if (!r.worker) r.worker = std::make_unique<media::AnalysisWorker>();
   std::weak_ptr<Renders> weak = renders_;
   r.worker->post([weak] {
     std::shared_ptr<Renders> rp = weak.lock();

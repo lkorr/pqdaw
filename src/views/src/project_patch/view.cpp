@@ -1227,7 +1227,15 @@ void ProjectPatchView::damageLaneColumn(Ticks t) {
     const ui::IRect col = ui::intersect(toIRect({x - 1.0f, body.y0, x + w + 1.0f, body.y1}), cr);
     if (!col.empty()) tr->damage().add(col.toRect());
   }
-  if (ruler_ != nullptr) ruler_->markDirty();  // its playhead line (a thin strip)
+  // The ruler's playhead line: its column (BR.U: it was the whole ruler — every tick and label of it painted again at
+  // every px the playhead moved, 60 times a second while playing).
+  if (ruler_ != nullptr && ruler_->visible()) {
+    const Rect lr = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+    const float x = std::floor(lr.x0 + static_cast<float>((tt - tw.start) / tw.span * static_cast<double>(lr.x1 - lr.x0)));
+    const ui::IRect rr = ruler_->rect();
+    const ui::IRect col = ui::intersect(toIRect({x - 2.0f, static_cast<float>(rr.y), x + w + 2.0f, static_cast<float>(rr.bottom()) + 1.0f}), rr);
+    if (!col.empty()) tr->damage().add(col.toRect());
+  }
 }
 
 void ProjectPatchView::damageLaneRulers() {
@@ -3047,6 +3055,8 @@ void ProjectPatchView::pollCosts() {
 void ProjectPatchView::pollReadout() {
   const uint32_t edge = readout_.edge;
   if (edge == kNone || edge >= patch_.edges.size()) return;
+  const bool first = readout_.title.empty() && readout_.value.empty();  // (a wire just hovered: updateReadout)
+  readoutBefore_.assign(readout_.title).append(1, '\n').append(readout_.value);
   const Edge& e = patch_.edges[edge];
   const Band& from = patch_.bands[patch_.nodes[e.from].band];
   const Band& to = patch_.bands[patch_.nodes[e.to].band];
@@ -3158,7 +3168,15 @@ void ProjectPatchView::pollReadout() {
       break;
     }
   }
-  canvas_->markDirty();
+  // BR.U: the canvas repainted whole at every poll (30 a second while a wire with a live meter was hovered), the text
+  // changed or not: now the readout's box, when its text changed.
+  if (first) {
+    canvas_->markDirty();
+  } else if (readoutBefore_.size() != readout_.title.size() + 1 + readout_.value.size() ||
+             readoutBefore_.compare(0, readout_.title.size(), readout_.title) != 0 ||
+             readoutBefore_.compare(readout_.title.size() + 1, std::string::npos, readout_.value) != 0) {
+    canvas_->damageReadout();
+  }
   if (live) readoutTimer_ = requestReadoutTimer();
 }
 

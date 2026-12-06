@@ -903,9 +903,10 @@ void BrowserPanel::requestOverview() {
     }
     return;
   }
-  // One background-priority worker (M5 review H6: it was a detached normal-priority thread per selection, so holding
-  // Down ran N full decodes at once). A newer selection makes queued jobs return at once and cancels a running build.
-  if (!overviewWorker_) overviewWorker_ = std::make_unique<media::AnalysisWorker>(true);
+  // One worker (M5 review H6: it was a detached thread per selection, so holding Down ran N full decodes at once). A
+  // newer selection makes queued jobs return at once and cancels a running build. (BR.U: at normal priority — in
+  // Windows' background mode the preview's waveform did not appear while the cores were busy.)
+  if (!overviewWorker_) overviewWorker_ = std::make_unique<media::AnalysisWorker>();
   if (overviewCancel_) overviewCancel_->store(true, std::memory_order_relaxed);
   overviewCancel_ = std::make_shared<std::atomic<bool>>(false);
   overviewWorker_->post([req, gen, cancel = overviewCancel_, post = ctx_.uiPoster(), alive = std::weak_ptr<char>(life_), this] {

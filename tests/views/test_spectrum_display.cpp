@@ -312,6 +312,129 @@ TEST_CASE("spectrum face: reads its host's feed, polls while it moves, lets go w
   MetaFace::setClock(nullptr);
 }
 
+// BR.U: the readout grid polls a face 30 times a second (Preferences → Display); PQ Meter's curve moves with the
+// display. While its levels move and the plot is large enough for that to show, the face steps its ease every displayed
+// frame on its own clock (Face::update / nextWake) — no analysis, a pass over the eased arrays — and repaints only what
+// can be seen moving: a steady tone and silence repaint nothing, a small plot keeps the readout rate.
+TEST_CASE("spectrum face: BR.U — the curve eases every displayed frame while it moves; steady or silent repaints nothing") {
+  auto theme = loadTheme(defaultThemePath());
+  REQUIRE(theme.ok());
+  static double gNow = 0.0;
+  gNow = 50.0;
+  MetaFace::setClock(+[]() -> double { return gNow; });
+  struct Host final : FaceHost {
+    int asks = 0;
+    ui::Widget* hostWidget() noexcept override { return nullptr; }
+    void faceNeedsUpdate(Face&) noexcept override { ++asks; }
+  };
+  struct Counts {
+    int polls = 0, pollRepaints = 0, steps = 0, stepRepaints = 0;
+    double stepUs = 0.0, paintUs = 0.0;
+  };
+  constexpr double kDisplayHz = 120.0, kReadoutHz = 30.0;
+  for (const float scale : {2.0f, 0.5f}) {  // a plot 448 px across; one 112 px across (under kSmoothMinPx)
+    CAPTURE(scale);
+    TapRing tap(4, 32768, 1024);  // (before the face: it holds the feed until it is destroyed)
+    SpectrumFeed feed(tap, AnalysisHub::config(48000.0), SpectrumFeed::Manual{});
+    Host host;
+    std::unique_ptr<MetaFace> face = makeFace(meta::spectrumType());
+    REQUIRE(face != nullptr);
+    face->bind(nullptr, nullptr);
+    face->attach(&host);
+    face->setAnalysis([&] { return &feed; }, [] {});
+    FaceEnv env;
+    env.theme = &*theme;
+    env.uiScale = 1.0f;
+    DrawList dl;
+    auto paint = [&] {
+      dl.reset(1000, 600);
+      FacePainter p(dl, {{10.0f, 10.0f}, scale});
+      face->paintLive(p, env);
+    };
+    paint();
+    uint64_t at = 0;
+    Noise nz;
+    // `seconds` of displayed frames: the audio of each, the analysis, the readout poll every fourth, the face's own
+    // step when it is due; a repaint paints (as the host would).
+    auto run = [&](double seconds, int kind) {  // 0: noise swelling 3 times a second, 1: a steady 1 kHz tone, 2: silence
+      Counts c;
+      std::vector<double> stepT, paintT;
+      const int frames = static_cast<int>(seconds * kDisplayHz);
+      std::vector<float> x(400);
+      for (int f = 0; f < frames; ++f) {
+        for (uint32_t i = 0; i < 400; ++i, ++at) {
+          const double t = static_cast<double>(at) / 48000.0;
+          x[i] = kind == 0   ? nz.next(static_cast<float>(0.02 + 0.4 * std::fabs(std::sin(2.0 * kPi * 1.5 * t))))
+                 : kind == 1 ? static_cast<float>(0.3 * std::sin(2.0 * kPi * 1000.0 * t))
+                             : 0.0f;
+        }
+        const float* ch[4] = {x.data(), x.data(), x.data(), x.data()};
+        tap.write(ch, 4, 400);
+        gNow += 1.0 / kDisplayHz;
+        feed.step(gNow);
+        bool repaint = false;
+        // (The hosts poll on the readout grid while the face is live; sound on its tap wakes them: here each run's start.)
+        if (f % static_cast<int>(kDisplayHz / kReadoutHz) == 0 && (face->animating() || f == 0)) {
+          ++c.polls;
+          if (face->pollVoices()) ++c.pollRepaints, repaint = true;
+        }
+        if (face->nextWake() <= gNow) {
+          ++c.steps;
+          const auto t0 = std::chrono::steady_clock::now();
+          const bool moved = face->update(gNow);
+          stepT.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+          if (moved) ++c.stepRepaints, repaint = true;
+        }
+        if (repaint || f % 12 == 0) {  // (a host showing it paints it now and then anyway: here 10 times a second)
+          const auto t0 = std::chrono::steady_clock::now();
+          paint();
+          paintT.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+        }
+      }
+      std::sort(stepT.begin(), stepT.end());
+      std::sort(paintT.begin(), paintT.end());
+      c.stepUs = stepT.empty() ? 0.0 : stepT[stepT.size() / 2];
+      c.paintUs = paintT.empty() ? 0.0 : paintT[paintT.size() / 2];
+      return c;
+    };
+    (void)run(0.5, 0);
+    const Counts moving = run(1.0, 0);
+    MESSAGE("scale " << scale << ", levels moving, 1 s at " << kDisplayHz << " Hz: " << moving.pollRepaints << " / " << moving.polls
+                     << " polls repainted, " << moving.stepRepaints << " / " << moving.steps << " own steps repainted; a step "
+                     << moving.stepUs << " us, a paint " << moving.paintUs << " us (medians)");
+    if (scale >= 1.0f) {
+      CHECK(host.asks >= 1);
+      CHECK(spectrumSmooth(*face));
+      // Every displayed frame moved the curve: the readout's 30 a second and the frames between them.
+      CHECK(moving.pollRepaints + moving.stepRepaints >= 100);
+      CHECK(moving.stepRepaints >= 80);
+    } else {
+      CHECK(host.asks == 0);  // too small for it to show: the readout rate
+      CHECK_FALSE(spectrumSmooth(*face));
+      CHECK(moving.steps == 0);
+      CHECK(moving.pollRepaints >= 20);
+    }
+    // A steady tone: the levels arrive, then nothing moves — new analysis frames with the same levels repaint nothing,
+    // and the face's own clock stops.
+    (void)run(9.0, 1);  // (the peak line holds 1.5 s, then falls 12 dB a second to the tone's own skirts)
+    const Counts steady = run(1.0, 1);
+    MESSAGE("scale " << scale << ", a steady tone, 1 s: " << steady.pollRepaints << " polls and " << steady.stepRepaints << " of " << steady.steps
+                     << " own steps repainted");
+    CHECK(steady.pollRepaints + steady.stepRepaints == 0);
+    CHECK(steady.steps == 0);
+    CHECK_FALSE(spectrumSmooth(*face));
+    CHECK(std::isinf(face->nextWake()));
+    // Silence: the curve falls to the floor, then rests; the feed settles and the face asks for nothing more.
+    (void)run(9.0, 2);
+    const Counts silent = run(1.0, 2);
+    CHECK(silent.pollRepaints + silent.stepRepaints == 0);
+    CHECK(silent.steps == 0);
+    CHECK_FALSE(face->animating());
+    CHECK(std::isinf(face->nextWake()));
+  }
+  MetaFace::setClock(nullptr);
+}
+
 namespace {
 // VZ.1: an instance's data, as the document keeps it (one step per write outside a gesture).
 class SpectrumData final : public MetaTarget {

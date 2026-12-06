@@ -12,9 +12,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../ui/golden_check.h"
@@ -25,6 +27,7 @@
 #include "pq/meta/registry.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -456,6 +459,74 @@ TEST_CASE("panel host (OP.2): a voice wake after every frame keeps a live panel 
     d.advance(0.001);
   }
   CHECK(d.framesDrawn() == still);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// BR.U: a panel's Meter repainted at every poll while its feed ran — 30 times a second through every silence and every
+// steady level of a playing project (a compressor's reduction meter at rest). It repaints when a bar or its peak line
+// moves. Here one meter alone on a panel, its signal a tap written by hand (the project's own feed: a worker thread).
+TEST_CASE("panel meter (BR.U): a running feed with a silent or steady signal repaints nothing; a level that moves does") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  const EngineDoc m = buildEngines(ctx.store());
+  const doc::EngineRoles& w = m.of(doc::ModuleKind::Wavetable);
+  auto tap = std::make_shared<TapRing>(2, 32768, 4096);
+  ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, 48000.0);
+  ctx.setSignalTapSource([tap](doc::DeviceId, std::string_view) -> std::shared_ptr<TapRing> { return tap; });
+  auto p = std::make_shared<doc::Panel>();
+  p->width = 60.0f;
+  p->height = 140.0f;
+  p->elements = {el(1, "meter", 18, 12, 24, 116, doc::signalBinding(w.engine, "out"))};
+  TestDriver d(120, 280, 2.0f);
+  panel::PanelHost* host = nullptr;
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::GroupPanelFace::Source([p] { return p; }),
+                                                      panel::makeDocPanelTarget(ctx, w.group, [&host]() -> Widget* { return host; }));
+  host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
+  d.tree().layoutNow();
+  REQUIRE(d.enableGpu().ok());
+  d.advance(0.1);
+  devices::SpectrumFeed* feed = ctx.analysisFeed(w.engine, doc::tapPath(doc::ElementTap::Signal, "out"));
+  REQUIRE(feed != nullptr);
+  uint64_t at = 0;
+  // 10 ms of audio a step into the tap (real time for the feed's worker to take it), a displayed frame at 100 Hz.
+  // amp(t): the amplitude of a 1 kHz tone at time t.
+  auto play = [&](double seconds, auto amp) {
+    const uint64_t f0 = d.framesDrawn();
+    std::vector<float> x(480);
+    d.setFrameRate(100.0);
+    for (int s = 0; s < static_cast<int>(seconds * 100.0); ++s) {
+      for (size_t i = 0; i < x.size(); ++i, ++at) {
+        const double t = static_cast<double>(at) / 48000.0;
+        x[i] = static_cast<float>(amp(t) * std::sin(2.0 * 3.14159265358979323846 * 1000.0 * t));
+      }
+      const float* ch[2] = {x.data(), x.data()};
+      tap->write(ch, 2, static_cast<uint32_t>(x.size()));
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      host->wakeVoices();  // (the app's call while a signal runs)
+      d.advance(0.01);
+    }
+    return d.framesDrawn() - f0;
+  };
+  bool settled = true;
+  auto scopeEnd = [&] { return feed->scopeEnd(settled); };
+  // A level that moves: the meter follows at the readout rate.
+  const uint64_t moving = play(1.0, [](double t) { return 0.1 + 0.4 * std::fabs(std::sin(2.0 * 3.14159265358979323846 * 2.0 * t)); });
+  REQUIRE(scopeEnd() > 0);  // (the worker runs)
+  CHECK(moving >= 5);  // (the feed is a real worker thread: how many of the polls see new audio depends on the machine)
+  // A steady tone: the feed runs on, the bars stand.
+  (void)play(0.3, [](double) { return 0.3; });
+  uint64_t e0 = scopeEnd();
+  const uint64_t steady = play(1.0, [](double) { return 0.3; });
+  CHECK(scopeEnd() > e0 + 4800);
+  CHECK(steady <= 2);  // (it was every poll: ~30)
+  // Silence, the feed still running (it rests only after 2.2 s of it): nothing.
+  (void)play(0.3, [](double) { return 0.0; });
+  e0 = scopeEnd();
+  const uint64_t silent = play(1.0, [](double) { return 0.0; });
+  CHECK(scopeEnd() > e0 + 4800);
+  CHECK(silent == 0);  // (it was every poll: ~30)
+  MESSAGE("a panel meter, 1 s each: " << moving << " frames while its level moves, " << steady << " with a steady tone, " << silent << " in silence");
   d.tree().setRoot(std::make_unique<Widget>());
 }
 

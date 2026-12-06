@@ -16,11 +16,20 @@
 // call in a circuit has none and shows its grid). The face's "voices" are the feed's frames: the hosts poll it at
 // ≤ 60 Hz while the levels move and stop once they rest; the feed's waker (sound arrived) asks the host to poll again.
 // A face that is polled but no longer painted (its host hidden) lets go of the feed after one unanswered repaint.
+//
+// BR.U: the curve moves every DISPLAYED frame. The hosts' polls come on the readout grid (Preferences → Display: 30 Hz
+// by default), so the eased levels stepped 30 times a second where PQ Meter's move with the display — the biggest
+// "feel" gap between the two. While the levels move and the plot is large enough for it to show (kSmoothMinPx across
+// on screen), the face runs on its own clock (Face::update / nextWake, pumped by the host): each displayed frame is
+// one more ease step toward the analysis' newest frame (SpectrumPlot::frame: no analysis, one pass over the eased
+// arrays) and repaints only if the curve moved a quarter of a px. Levels at rest (silence, a steady tone) end it; the
+// polls and everything else keep the Display rate.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -47,6 +56,9 @@ constexpr Rect kFreezeChip{kW - 45.0f, 12.0f, kW - 12.0f, 22.0f};
 constexpr float kLabelPx = 8.0f;          // world units
 constexpr Rgba kToneRule = ui::rgba(255, 200, 120, 210);  // VZ.3: the sounding pitch
 constexpr float kLabelMinDevicePx = 7.0f;  // below this the labels are left out (the curve stays)
+constexpr float kSmoothMinPx = 160.0f;     // BR.U: the plot's device width from which it moves at the display's rate
+constexpr double kSmoothGap = 1.0 / 240.0;  // s between its own steps (one a displayed frame up to 240 Hz; never a spin)
+constexpr double kSmoothRest = 0.25;        // s without a visible move after which the polls take over again
 enum Part : int32_t { kPlotPart = 0, kPeak = 1, kFreeze = 2, kSetPart = 3, kSheetPart = 4, kRowBase = sheet::kRowBase };
 
 bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
@@ -265,6 +277,30 @@ public:
   // Bound to a source: the hosts poll the face (once per wake while it has no feed yet: a repaint that asks again).
   VoiceTapReader* voices() const noexcept override { return feedOf_ ? &frames_ : nullptr; }
   bool animating() const noexcept override { return frames_.live_; }
+
+  // BR.U: the face's own clock — the ease, a step per displayed frame while the curve moves (see the file comment).
+  void attach(FaceHost* host) override { host_ = host; }
+  bool update(double hostNow) override {
+    if (!smooth_) return false;
+    const double now = clockNow();
+    if (frozen_ || plot_.feed() == nullptr || now - lastPaint_ > kSmoothRest || now - lastMove_ > kSmoothRest) {
+      smooth_ = false;  // frozen, off screen or at rest: the polls take over again
+      return false;
+    }
+    nextStep_ = hostNow + kSmoothGap;
+    polling_ = true;
+    const bool changed = plot_.frame(now, true);
+    polling_ = false;
+    if (!changed) return false;
+    lastMove_ = now;
+    ++frames_.serial_;
+    ++smoothSteps_;
+    return true;
+  }
+  double nextWake() const noexcept override { return smooth_ ? nextStep_ : std::numeric_limits<double>::infinity(); }
+  bool smoothForTest() const noexcept { return smooth_; }
+  uint64_t smoothStepsForTest() const noexcept { return smoothSteps_; }
+
   bool pollVoices() override {
     const bool bound = syncFeed();  // the feed before the options (VZ.9 H1: never a request to a freed feed)
     syncOptions();
@@ -292,7 +328,16 @@ public:
     polling_ = true;
     const bool changed = plot_.frame(now, true);
     polling_ = false;
-    if (changed) ++frames_.serial_;
+    if (changed) {
+      ++frames_.serial_;
+      lastMove_ = now;
+      // BR.U: it moves, shown and large enough: from here every displayed frame (update), until it rests.
+      if (!smooth_ && host_ != nullptr && plotPx_ >= kSmoothMinPx && now - lastPaint_ <= kSmoothRest) {
+        smooth_ = true;
+        nextStep_ = 0.0;  // (the host's next frame)
+        host_->faceNeedsUpdate(*this);
+      }
+    }
     return changed;
   }
 
@@ -317,6 +362,7 @@ public:
     const ui::FaceTransform& t = p.transform();
     const Vec2 a = t.map({kPlot.x0, kPlot.y0}), b = t.map({kPlot.x1, kPlot.y1});
     const Rect r{a.x, a.y, b.x, b.y};
+    plotPx_ = b.x - a.x;
     ui::DrawList& dl = p.drawList();
     const float scale = t.scale;  // device px per world unit: the plot's widths follow the zoom
     devices::PlotText text;
@@ -735,11 +781,24 @@ private:
   ToneGesture tone_;
   double lastPaint_ = 0.0, probe_ = 0.0;
   bool polling_ = false, painting_ = false;
+  // BR.U: the display-rate ease (update / nextWake).
+  FaceHost* host_ = nullptr;
+  bool smooth_ = false;
+  float plotPx_ = 0.0f;                    // the plot's device width at the last paint
+  double lastMove_ = 0.0, nextStep_ = 0.0;  // the last visible move (the face's clock); the next step (the host's)
+  uint64_t smoothSteps_ = 0;
 };
 
 }  // namespace
 
 std::unique_ptr<MetaFace> makeSpectrumFace(const meta::Type& t) { return std::make_unique<SpectrumFace>(t); }
+
+bool spectrumSmooth(const MetaFace& f, uint64_t* steps) {
+  const auto* s = dynamic_cast<const SpectrumFace*>(&f);
+  if (s == nullptr) return false;
+  if (steps != nullptr) *steps = s->smoothStepsForTest();
+  return s->smoothForTest();
+}
 
 bool spectrumStyle(const MetaFace& f, devices::SpectrumPlotStyle& out) {
   const auto* s = dynamic_cast<const SpectrumFace*>(&f);

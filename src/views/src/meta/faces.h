@@ -141,6 +141,8 @@ struct WaterfallShown {
   float yaw = 0, pitch = 0, roll = 0, zoom = 1;  // the camera drawn
   size_t slices = 0;                             // slices held
   uint32_t vertices = 0;                         // mesh vertices the last paint emitted
+  uint64_t sliceBuilds = 0;                      // BR.U: slices whose heights or lit colours a paint computed (the rest: its cache)
+  uint64_t heightBuilds = 0;                     // ... of those, a committed slice's heights (from its data; not the live edge's)
   float newestMaxDb = -140.0f;                   // the loudest point of the newest slice held
   dsp::WaterfallConfig config;                   // the analysis its options ask for
 };
@@ -150,6 +152,7 @@ struct StereoSpectrogramShown {
   float yaw = 0, pitch = 0, roll = 0, zoom = 1;
   size_t cloud = 0, ribbon = 0;            // points / ribbon slices held
   uint64_t uploadedRows = 0, redraws = 0;  // canvas rows handed to the texture pool; canvas updates
+  uint64_t resolvedTexels = 0;             // BR.U: texels the scrolling canvas resolved (the tiles new or leaving points touched)
   uint64_t rebuilds = 0;                   // full re-splats (camera / option / size changes, or every update unscrolled)
   bool scrolling = false;                  // the canvas scrolls (new points splatted once)
   dsp::StereoCloudConfig config;
@@ -168,6 +171,8 @@ ui::Vec2 stereoSpectrogramCanvasAt(float yaw, float pitch, float u, float fUnit,
 
 // VZ.1 (tests): the Spectrum face's plot style (its DISPLAY options). False: not a Spectrum face.
 bool spectrumStyle(const MetaFace& f, devices::SpectrumPlotStyle& out);
+// BR.U (tests): whether the Spectrum face steps at the display's rate now (Face::update), and the steps that repainted.
+bool spectrumSmooth(const MetaFace& f, uint64_t* steps = nullptr);
 
 // TX.scope (tests): the Oscilloscope face's frame as its last poll computed it. False: not an Oscilloscope face.
 struct ScopeShown {

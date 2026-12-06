@@ -3961,3 +3961,21 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - An Alt+drag that begins on a ring does nothing (it neither flips nor pans: the ring has taken the press).
 - The live swept range on the arc shows in the Device view only (the patch view has no swept-range source).
 - The pointer over a ring is the hand (`Pointer`); the plugin strip's and plugin face's rings keep their own cursor.
+
+## Q?-BR.U-a · 2026-12-06 · BR.U · Which displays move at the display's rate
+- **Context:** the Spectrum now eases every displayed frame between analysis frames (its own clock, Face::update); the
+  readout grid (Preferences → Display, 30 / 60 Hz) stays the cap for every poll. The Oscilloscope has nothing to ease:
+  a new picture is a new read of the history and a trigger search (~0.12 ms), i.e. analysis per frame.
+- **Options:** (a) the Spectrum only (done); (b) the Oscilloscope too, analysing per displayed frame while it is large;
+  (c) make the readout grid follow the display's rate for every analyser when one is large.
+- **Choice:** (a): the task ruled out extra analysis work per frame. (b) would be a small change in its face (a wake
+  per displayed frame while live); the cost is the 0.12 ms read per displayed frame.
+
+## Q?-BR.U-b · 2026-12-06 · BR.U · A steady display is still repainted twice a second by the hidden-host probe
+- **Context:** every analyser face that is polled but was not painted for 0.5 s asks for one repaint, to find out
+  whether its host still shows it (and lets go of its feed if not). Since a steady tone no longer repaints the
+  Spectrum and the Level Meter, that probe is what repaints them: 2 frames a second each while their signal is live.
+- **Options:** (a) leave it; (b) hosts tell faces when they are hidden (Face::setShown exists; the canvas and
+  PanelHost already poll only what they show), and the probe goes; (c) a longer probe period.
+- **Choice:** (a) for now: two small repaints a second only while a signal is live and exactly steady. (b) is the clean
+  end state but changes five faces' let-go logic and their tests.

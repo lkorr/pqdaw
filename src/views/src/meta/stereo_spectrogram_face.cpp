@@ -195,6 +195,7 @@ public:
   size_t cloudSize() const noexcept { return cloud_.size(); }
   size_t ribbonSize() const noexcept { return ribbon_.size(); }
   uint64_t uploadedRows() const noexcept { return uploadedRows_; }
+  uint64_t resolvedTexels() const noexcept { return resolved_; }
   uint64_t redraws() const noexcept { return redraws_; }
   uint64_t rebuilds() const noexcept { return rebuilds_; }
   bool scrolling() const noexcept { return scrolling_; }
@@ -525,7 +526,7 @@ private:
   void advance(const ui::ColorLut& lut);
   void renormalise();
   void uploadRect(int x0, int y0, int x1, int y1);
-  void uploadDirty();
+  void uploadDirty(const Shade& s);
   void clearCloud() {
     frontSeq_ += cloud_.size();
     splatSeq_ = frontSeq_;
@@ -560,7 +561,13 @@ private:
   std::vector<float> accum_, accC_, accA_, bloomA_, bloomB_;
   std::vector<int> rowLo_, rowHi_;  // per accumulator row: the cells that may be lit
   std::vector<uint32_t> rgba_;      // perW_ × perH_
-  std::vector<int> dLo_, dHi_;      // per texel row: the texels to resolve (scrolling)
+  // BR.U: the texels to resolve (scrolling), as tiles of kDirtyTile² texels; a tile row with any; the accumulator cells
+  // under a texel row / column (perH_ + 1, perW_ + 1 entries).
+  static constexpr int kDirtyTile = 8;
+  int dirtyW_ = 0, dirtyH_ = 0;
+  std::vector<uint8_t> dirty_, dirtyRow_;
+  std::vector<int> rowCell_, colCell_;
+  uint64_t resolved_ = 0;
   int texY0_ = 0, texY1_ = -1;      // the texture rows that may differ from empty
   uint32_t texEmpty_ = 0;
   bool valid_ = false, scrolling_ = false, canvasStale_ = false;
@@ -699,8 +706,12 @@ void StereoSpectrogramFace::layout(int w, int h, int det) {
   rowLo_.assign(static_cast<size_t>(accH_), accW_);
   rowHi_.assign(static_cast<size_t>(accH_), -1);
   rgba_.assign(static_cast<size_t>(perW_) * static_cast<size_t>(perH_), 0u);
-  dLo_.assign(static_cast<size_t>(perH_), perW_);
-  dHi_.assign(static_cast<size_t>(perH_), -1);
+  dirtyW_ = (perW_ + kDirtyTile - 1) / kDirtyTile, dirtyH_ = (perH_ + kDirtyTile - 1) / kDirtyTile;
+  dirty_.assign(static_cast<size_t>(dirtyW_) * static_cast<size_t>(dirtyH_), 0);
+  dirtyRow_.assign(static_cast<size_t>(dirtyH_), 0);
+  rowCell_.resize(static_cast<size_t>(perH_) + 1), colCell_.resize(static_cast<size_t>(perW_) + 1);
+  for (int y = 0; y <= perH_; ++y) rowCell_[static_cast<size_t>(y)] = static_cast<int>(static_cast<long long>(y) * accH_ / perH_);
+  for (int x = 0; x <= perW_; ++x) colCell_[static_cast<size_t>(x)] = static_cast<int>(static_cast<long long>(x) * accW_ / perW_);
   tilesW_ = (accW_ + kTile - 1) / kTile, tilesH_ = (accH_ + kTile - 1) / kTile;
   tiles_.resize(static_cast<size_t>(tilesW_) * static_cast<size_t>(tilesH_));
   for (auto& t : tiles_) t.clear();
@@ -820,21 +831,38 @@ void StereoSpectrogramFace::clearAt(float qx, float qy) noexcept {
   }
 }
 
-// The texels over a footprint's cells (with a texel to spare) want resolving.
+// The texels over a footprint's cells (with a texel to spare) want resolving: their tiles (BR.U; it was one interval a
+// row, and the points arriving on the newest face and those leaving on the oldest lie at opposite sides of the canvas,
+// so every texel between them was resolved and uploaded every frame).
 void StereoSpectrogramFace::markDirty(float qx, float qy) noexcept {
   const int x0 = static_cast<int>(std::floor((qx - static_cast<float>(radX_) - 1.0f) / cpx_)) - 1;
   const int x1 = static_cast<int>(std::floor((qx + static_cast<float>(radX_) + 2.0f) / cpx_)) + 1;
   const int y0 = static_cast<int>(std::floor((qy - static_cast<float>(radY_) - 1.0f) / cpy_)) - 1;
   const int y1 = static_cast<int>(std::floor((qy + static_cast<float>(radY_) + 2.0f) / cpy_)) + 1;
-  const int xw = ((x0 % perW_) + perW_) % perW_, n = x1 - x0;
-  for (int y = y0; y <= y1; ++y) {
-    const auto r = static_cast<size_t>(((y % perH_) + perH_) % perH_);
-    if (xw + n >= perW_) {
-      dLo_[r] = 0, dHi_[r] = perW_ - 1;
-    } else {
-      dLo_[r] = std::min(dLo_[r], xw), dHi_[r] = std::max(dHi_[r], xw + n);
+  // [a, b] on the torus as one or two runs of tiles.
+  auto runs = [](int a, int b, int per, int out[4]) {
+    out[2] = 0, out[3] = -1;
+    if (b - a + 1 >= per) {
+      out[0] = 0, out[1] = (per - 1) / kDirtyTile;
+      return;
     }
-  }
+    const int lo = ((a % per) + per) % per, hi = lo + (b - a);
+    if (hi < per) {
+      out[0] = lo / kDirtyTile, out[1] = hi / kDirtyTile;
+    } else {
+      out[0] = lo / kDirtyTile, out[1] = (per - 1) / kDirtyTile, out[2] = 0, out[3] = (hi - per) / kDirtyTile;
+    }
+  };
+  int tx[4], ty[4];
+  runs(x0, x1, perW_, tx);
+  runs(y0, y1, perH_, ty);
+  for (int j = 0; j < 4; j += 2)
+    for (int y = ty[j]; y <= ty[j + 1]; ++y) {
+      dirtyRow_[static_cast<size_t>(y)] = 1;
+      uint8_t* row = &dirty_[static_cast<size_t>(y) * static_cast<size_t>(dirtyW_)];
+      for (int i = 0; i < 4; i += 2)
+        for (int x = tx[i]; x <= tx[i + 1]; ++x) row[x] = 1;
+    }
 }
 
 // fn(tile) for every tile a footprint at (qx, qy) can touch (scrolling frame).
@@ -861,8 +889,8 @@ void StereoSpectrogramFace::forTiles(float qx, float qy, Fn&& fn) noexcept {
 
 // One texel: the max of its cells, through the colour.
 uint32_t StereoSpectrogramFace::texel(const Shade& s, const float* acc, const float* cq, const float* aq, int x, int y) const noexcept {
-  const int r0 = static_cast<int>(static_cast<long long>(y) * accH_ / perH_), r1 = static_cast<int>(static_cast<long long>(y + 1) * accH_ / perH_);
-  const int c0 = static_cast<int>(static_cast<long long>(x) * accW_ / perW_), c1 = static_cast<int>(static_cast<long long>(x + 1) * accW_ / perW_);
+  const int r0 = rowCell_[static_cast<size_t>(y)], r1 = rowCell_[static_cast<size_t>(y) + 1];  // (tables: BR.U, four 64-bit divides a texel)
+  const int c0 = colCell_[static_cast<size_t>(x)], c1 = colCell_[static_cast<size_t>(x) + 1];
   float best = 0.0f, bestA = 0.0f, bestC = 0.5f;
   for (int r = r0; r < r1; ++r) {
     const auto rr = static_cast<size_t>(r);
@@ -884,7 +912,7 @@ void StereoSpectrogramFace::resolveAll(const Shade& s, int xEnd, int yEnd, int& 
   const float* aq = s.hasA ? accA_.data() : nullptr;
   lx0 = xEnd, lx1 = -1, ly0 = yEnd, ly1 = -1;
   for (int y = 0; y < yEnd; ++y) {
-    const int r0 = static_cast<int>(static_cast<long long>(y) * accH_ / perH_), r1 = static_cast<int>(static_cast<long long>(y + 1) * accH_ / perH_);
+    const int r0 = rowCell_[static_cast<size_t>(y)], r1 = rowCell_[static_cast<size_t>(y) + 1];
     uint32_t* out = &rgba_[static_cast<size_t>(y) * static_cast<size_t>(perW_)];
     int uLo = accW_, uHi = -1;
     for (int r = r0; r < r1; ++r) uLo = std::min(uLo, rowLo_[static_cast<size_t>(r)]), uHi = std::max(uHi, rowHi_[static_cast<size_t>(r)]);
@@ -1009,7 +1037,8 @@ void StereoSpectrogramFace::rebuild(const ui::ColorLut& lut, float timeDepth, bo
   resolveAll(s, scroll ? perW_ : canW_, scroll ? perH_ : canH_, lx0, lx1, ly0, ly1);
   const float glowAmt = static_cast<float>(opts_[sGlow]) * timeDepth;
   if (!scroll && glowAmt > 0.01f && ly1 >= ly0 && lx1 >= lx0) bloom(lx0, lx1, ly0, ly1, glowAmt);
-  for (size_t r = 0; r < dLo_.size(); ++r) dLo_[r] = perW_, dHi_[r] = -1;
+  std::fill(dirty_.begin(), dirty_.end(), uint8_t{0});
+  std::fill(dirtyRow_.begin(), dirtyRow_.end(), uint8_t{0});
   // Only the rows lit now or since the last rebuild change (the rest stay empty both times).
   int y0 = std::min(ly0, texY0_), y1 = std::max(ly1, texY1_);
   if (s.emptyOut != texEmpty_) y0 = 0, y1 = perH_ - 1, texEmpty_ = s.emptyOut;
@@ -1103,14 +1132,7 @@ void StereoSpectrogramFace::advance(const ui::ColorLut& lut) {
     texY0_ = ly0, texY1_ = ly1;
     if (y1 >= y0) uploadRect(0, y0, perW_ - 1, y1);
   } else {
-    const float* cqr = s.hasC ? accC_.data() : nullptr;
-    const float* aqr = s.hasA ? accA_.data() : nullptr;
-    for (int y = 0; y < perH_; ++y) {
-      const auto r = static_cast<size_t>(y);
-      uint32_t* out = &rgba_[r * static_cast<size_t>(perW_)];
-      for (int x = dLo_[r]; x <= dHi_[r]; ++x) out[x] = texel(s, accum_.data(), cqr, aqr, x, y);
-    }
-    uploadDirty();
+    uploadDirty(s);
   }
   drawnHead_ = head_;
 }
@@ -1124,24 +1146,53 @@ void StereoSpectrogramFace::uploadRect(int x0, int y0, int x1, int y1) {
                       std::span<const uint8_t>(bytes, len), static_cast<uint32_t>(pitch));
 }
 
-// The dirty texels, as runs of rows (each run's column bounds).
-void StereoSpectrogramFace::uploadDirty() {
-  int y = 0;
-  while (y < perH_) {
-    if (dHi_[static_cast<size_t>(y)] < dLo_[static_cast<size_t>(y)]) {
-      ++y;
-      continue;
+// The dirty tiles: their texels resolved, and uploaded as rects — a run of tiles in a tile row, carried down the rows
+// below that have the same run (a region's straight sides make few rects).
+void StereoSpectrogramFace::uploadDirty(const Shade& s) {
+  const float* cq = s.hasC ? accC_.data() : nullptr;
+  const float* aq = s.hasA ? accA_.data() : nullptr;
+  struct Run {
+    int x0, x1, y0;
+  };
+  static thread_local std::vector<Run> open, next;
+  open.clear();
+  auto flush = [&](const Run& r, int yEnd) {  // texel rows [r.y0, yEnd)
+    uploadRect(r.x0, r.y0, r.x1, yEnd - 1);
+    texY0_ = std::min(texY0_, r.y0), texY1_ = std::max(texY1_, yEnd - 1);
+  };
+  for (int ty = 0; ty < dirtyH_; ++ty) {
+    const int y0 = ty * kDirtyTile, y1 = std::min(perH_, y0 + kDirtyTile);
+    next.clear();
+    if (dirtyRow_[static_cast<size_t>(ty)] != 0) {
+      dirtyRow_[static_cast<size_t>(ty)] = 0;
+      uint8_t* row = &dirty_[static_cast<size_t>(ty) * static_cast<size_t>(dirtyW_)];
+      for (int tx = 0; tx < dirtyW_;) {
+        if (row[tx] == 0) {
+          ++tx;
+          continue;
+        }
+        const int t0 = tx;
+        for (; tx < dirtyW_ && row[tx] != 0; ++tx) row[tx] = 0;
+        const int x0 = t0 * kDirtyTile, x1 = std::min(perW_, tx * kDirtyTile) - 1;
+        for (int y = y0; y < y1; ++y) {
+          uint32_t* out = &rgba_[static_cast<size_t>(y) * static_cast<size_t>(perW_)];
+          for (int x = x0; x <= x1; ++x) out[x] = texel(s, accum_.data(), cq, aq, x, y);
+        }
+        resolved_ += static_cast<uint64_t>(x1 - x0 + 1) * static_cast<uint64_t>(y1 - y0);
+        int from = y0;
+        for (const Run& o : open)
+          if (o.x0 == x0 && o.x1 == x1) from = o.y0;  // the run above goes on
+        next.push_back({x0, x1, from});
+      }
     }
-    const int y0 = y;
-    int x0 = perW_, x1 = -1;
-    for (; y < perH_ && dHi_[static_cast<size_t>(y)] >= dLo_[static_cast<size_t>(y)]; ++y) {
-      const auto r = static_cast<size_t>(y);
-      x0 = std::min(x0, dLo_[r]), x1 = std::max(x1, dHi_[r]);
-      dLo_[r] = perW_, dHi_[r] = -1;
+    for (const Run& o : open) {
+      bool carried = false;
+      for (const Run& n : next) carried = carried || (n.x0 == o.x0 && n.x1 == o.x1);
+      if (!carried) flush(o, y0);
     }
-    uploadRect(x0, y0, x1, y - 1);
-    texY0_ = std::min(texY0_, y0), texY1_ = std::max(texY1_, y - 1);
+    open.swap(next);
   }
+  for (const Run& o : open) flush(o, perH_);
 }
 
 // Tests: the canvas against a fresh splat of every live point where it lies now (texels that differ).
@@ -1466,6 +1517,7 @@ bool stereoSpectrogramShown(const MetaFace& f, StereoSpectrogramShown& out) {
   out.cloud = s->cloudSize();
   out.ribbon = s->ribbonSize();
   out.uploadedRows = s->uploadedRows();
+  out.resolvedTexels = s->resolvedTexels();
   out.redraws = s->redraws();
   out.rebuilds = s->rebuilds();
   out.scrolling = s->scrolling();

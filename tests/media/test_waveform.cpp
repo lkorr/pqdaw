@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -19,6 +21,16 @@
 #include "pq/media/hash.h"
 #include "pq/media/wav_file.h"
 #include "pq/media/waveform.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace pq;
 using namespace pq::media;
@@ -283,6 +295,85 @@ TEST_CASE("analysis worker: runs posted jobs in order on its thread; waitIdle") 
   CHECK(std::is_sorted(order.begin(), order.end()));
   CHECK(where.load() != std::this_thread::get_id());
 }
+
+#ifdef _WIN32
+// BR.U: every waveform worker — the overviews' build, the deep-zoom sample windows, the browser's preview, the sample
+// analysis, the rendered clip waveforms (BR.R) — is a media::AnalysisWorker, and it ran in Windows' background mode:
+// the idle CPU priority, so whenever the cores were busy (playback, another process) its jobs waited seconds to minutes
+// (a recording's overview appearing late). Its jobs run at normal priority.
+TEST_CASE("analysis worker (BR.U): its jobs run at normal priority, not in Windows' background mode") {
+  AnalysisWorker w;
+  std::atomic<int> priority{INT_MIN};
+  w.post([&] { priority = GetThreadPriority(GetCurrentThread()); });
+  w.waitIdle();
+  CHECK(priority.load() == THREAD_PRIORITY_NORMAL);
+  // (The check can tell: a thread in background mode reports another priority.)
+  int background = THREAD_PRIORITY_NORMAL;
+  std::thread([&] {
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    background = GetThreadPriority(GetCurrentThread());
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+  }).join();
+  CHECK(background != THREAD_PRIORITY_NORMAL);
+}
+
+// The measurement behind it (load-sensitive: perf tier): a fixed piece of work (~300 ms alone: an overview's build, a
+// clip's render) on a thread at each priority while two threads per hardware thread spin at normal priority — a busy
+// machine (playback's workers are time-critical and sleep most of a block; a build or a render beside the DAW is this).
+TEST_CASE("analysis worker (perf): a 300 ms job beside a busy machine at normal / below-normal / background priority" *
+          doctest::test_suite("perf")) {
+  using clock = std::chrono::steady_clock;
+  std::atomic<bool> giveUp{false};
+  auto work = [&](uint64_t rounds) {
+    volatile double acc = 0.0;
+    for (uint64_t i = 0; i < rounds && !giveUp.load(std::memory_order_relaxed); ++i)
+      for (int k = 0; k < 20000; ++k) acc = acc + std::sqrt(static_cast<double>(k + i));
+    return static_cast<double>(acc);
+  };
+  // Calibrate: rounds for ~30 ms alone.
+  const auto c0 = clock::now();
+  (void)work(200);
+  const double per = std::chrono::duration<double>(clock::now() - c0).count() / 200.0;
+  const auto rounds = static_cast<uint64_t>(std::max(1.0, 0.300 / per));
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> busy;
+  for (unsigned i = 0; i < 2 * std::max(1u, std::thread::hardware_concurrency()); ++i)
+    busy.emplace_back([&] {
+      volatile uint64_t x = 0;
+      while (!stop.load(std::memory_order_relaxed)) x = x + 1;
+    });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  constexpr double kGiveUp = 20.0;
+  auto timed = [&](int mode) {  // 0 normal, 1 below normal, 2 background mode
+    giveUp = false;
+    std::atomic<bool> done{false};
+    double seconds = 0.0;
+    std::thread t([&] {
+      if (mode == 1) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      if (mode == 2) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+      const auto t0 = clock::now();
+      (void)work(rounds);
+      seconds = std::chrono::duration<double>(clock::now() - t0).count();
+      if (mode == 2) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+      done = true;
+    });
+    const auto t0 = clock::now();
+    while (!done.load() && std::chrono::duration<double>(clock::now() - t0).count() < kGiveUp) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool gaveUp = !done.load();
+    giveUp = true;
+    t.join();
+    return gaveUp ? -1.0 : seconds;
+  };
+  const double normal = timed(0), below = timed(1), background = timed(2);
+  stop = true;
+  for (std::thread& t : busy) t.join();
+  auto show = [&](double s) { return s < 0.0 ? std::string("> 20 s (given up)") : std::to_string(s * 1e3) + " ms"; };
+  MESSAGE("a " << rounds * per * 1e3 << " ms job beside " << busy.size() << " busy threads: normal " << show(normal) << ", below normal "
+               << show(below) << ", background mode " << show(background));
+  REQUIRE(normal >= 0.0);
+  CHECK(normal < 5.0);
+}
+#endif
 
 TEST_CASE("waveform overview (perf): a 10-minute 48 kHz stereo WAV builds in <= 250 ms and loads from the cache in <= 5 ms" *
           doctest::test_suite("perf")) {

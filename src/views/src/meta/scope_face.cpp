@@ -280,6 +280,7 @@ public:
     } else if (feed_ != nullptr && !hasFrame_ && !frozen_) {
       analyse();
     }
+    if (frozen_ && !hasFrame_ && held_.on) analyse();  // BR.U: frozen, an option changed: the held history again
     const ui::FaceTransform& t = p.transform();
     const float scale = t.scale;
     const Vec2 a = t.map({kPlot.x0, kPlot.y0}), b = t.map({kPlot.x1, kPlot.y1});
@@ -350,7 +351,7 @@ public:
           return true;
         }
         if (part == kFreezePart) {
-          frozen_ = !frozen_;
+          setFrozen(!frozen_);
           if (!frozen_) {
             analyse();
             if (wakeHost_) wakeHost_();
@@ -574,7 +575,7 @@ public:
     for (uint32_t i = 0; i < oCount; ++i)
       if (key == kOpts[i].key) setOption(i, v);
   }
-  void setFrozenForTest(bool f) { frozen_ = f; }
+  void setFrozenForTest(bool f) { setFrozen(f); }
   void setSheetForTest(bool s) { sheet_ = s; }
   void setMeasureForTest(double a, double b) {
     measure_ = true;
@@ -625,7 +626,7 @@ private:
       local_ = true;  // a read-only target: the face keeps its options itself
     }
     applyOptions();
-    if (!frozen_ && acquired_) analyse();
+    if (frozen_ ? held_.on : acquired_) analyse();  // (frozen: the held history through the new options; BR.U)
     if (wakeHost_) wakeHost_();
   }
   bool rowDown(uint32_t row, const FacePointer& e) {
@@ -689,16 +690,70 @@ private:
     return p > 0.001 ? static_cast<uint32_t>(std::max(1.0, p * kMaxTrails)) : 0u;
   }
 
+  // BR.U: FREEZE holds the picture — and a copy of the history it was drawn from (PQ Meter 5898159: "freeze reads a ring
+  // copy"). An option changed while frozen (the channel, the window, the timebase) computes its frame from the copy: the
+  // frozen moment through the new option, however long the freeze lasts. Without it the frame was dropped (the options
+  // changed) and never computed again (frozen): the trace went blank until FREEZE was released. The copy: the frames
+  // the feed still holds up to the shown frame's end, the channels as the feed's (<= 4 x 1 MB, while frozen).
+  struct Held {
+    bool on = false;
+    uint64_t end = 0, base = 0;  // frames [base, end) of the feed's history
+    uint32_t channels = 0;
+    double rate = 48000.0;
+    std::vector<float> ch[4];
+  };
+  void setFrozen(bool f) {
+    if (f == frozen_) return;
+    frozen_ = f;
+    held_ = {};
+    if (!f || feed_ == nullptr) return;
+    bool settled = false;
+    const uint64_t feedEnd = feed_->scopeEnd(settled);
+    const uint64_t end = hasFrame_ && lastEnd_ > 0 ? std::min(lastEnd_, feedEnd) : feedEnd;
+    const uint64_t base = feedEnd > devices::SpectrumFeed::kScopeFrames ? feedEnd - devices::SpectrumFeed::kScopeFrames : 0;
+    if (end <= base) return;
+    held_.end = end, held_.base = base;
+    held_.channels = feed_->scopeChannels();
+    held_.rate = feed_->config().sampleRate;
+    float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (uint32_t c = 0; c < held_.channels; ++c) {
+      held_.ch[c].resize(static_cast<size_t>(end - base));
+      outs[c] = held_.ch[c].data();
+    }
+    feed_->scopeRead(base, static_cast<uint32_t>(end - base), outs);
+    held_.on = true;
+  }
+  // SpectrumFeed::scopeRead's contract on the held copy.
+  void heldRead(uint64_t from, uint32_t n, float* const* out) const {
+    const uint64_t a = std::clamp(from, held_.base, held_.end), b = std::clamp(from + n, held_.base, held_.end);
+    const auto got = b > a ? static_cast<uint32_t>(b - a) : 0u;
+    for (uint32_t c = 0; c < held_.channels; ++c) {
+      if (out[c] == nullptr) continue;
+      const float none = c < 2 && held_.channels >= 4 ? std::nanf("") : 0.0f;
+      const auto lead = got > 0 ? static_cast<uint32_t>(a - from) : n;
+      std::fill(out[c], out[c] + lead, none);
+      if (got == 0) continue;
+      const float* src = held_.ch[c].data() + static_cast<size_t>(a - held_.base);
+      std::copy(src, src + got, out[c] + lead);
+      std::fill(out[c] + lead + got, out[c] + n, none);
+    }
+  }
+
   // Reads what the timebase needs and computes the frame (UI thread, once per displayed frame). True: it changed.
   bool analyse() {
-    if (feed_ == nullptr) return false;
+    const bool held = frozen_ && held_.on;
+    if (feed_ == nullptr && !held) return false;
     bool settled = false;
-    const uint64_t end = feed_->scopeEnd(settled);
-    settled_ = settled;
+    const uint64_t end = held ? held_.end : feed_->scopeEnd(settled);
+    if (!held) settled_ = settled;
     if (end == lastEnd_ && hasFrame_) return false;
-    const double sr = feed_->config().sampleRate;
+    const double sr = held ? held_.rate : feed_->config().sampleRate;
     rate_ = sr;
-    const uint32_t nch = feed_->scopeChannels();
+    const uint32_t nch = held ? held_.channels : feed_->scopeChannels();
+    auto scopeRead = [&](uint64_t from, uint32_t n, float* const* outs) {
+      if (held) heldRead(from, n, outs);
+      else (void)feed_->scopeRead(from, n, outs);
+    };
     const bool four = nch >= 4;
     const uint32_t cL = four ? 2 : 0, cR = four ? 3 : (nch > 1 ? 1 : 0);
     const Ch ch = opts_.channel();
@@ -712,7 +767,7 @@ private:
       float* outs[4] = {four ? bufBeat_.data() : nullptr, nullptr, nullptr, nullptr};
       outs[cL] = bufL_.data();
       if (cR != cL) outs[cR] = bufR_.data();
-      feed_->scopeRead(from, n, outs);
+      scopeRead(from, n, outs);
       if (cR == cL) bufR_ = bufL_;
       if (!four) std::fill(bufBeat_.begin(), bufBeat_.end(), std::nanf(""));
       beat_.ingest(bufBeat_.data(), bufL_.data(), bufR_.data(), n);
@@ -730,12 +785,12 @@ private:
     float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
     outs[cL] = bufL_.data();
     if (cR != cL) outs[cR] = bufR_.data();
-    feed_->scopeRead(from, n, outs);
+    scopeRead(from, n, outs);
     if (cR == cL) bufR_ = bufL_;
     float noteHz = 0.0f;
     if (four && end > 0) {
       float* o2[4] = {nullptr, bufNote_.data(), nullptr, nullptr};
-      feed_->scopeRead(end - 1, 1, o2);
+      scopeRead(end - 1, 1, o2);
       noteHz = std::isfinite(bufNote_[0]) && bufNote_[0] > 0.0f ? bufNote_[0] : 0.0f;
     }
     // The traced signal (and the second lane's).
@@ -1241,6 +1296,7 @@ private:
   uint64_t lastEnd_ = 0, frameAbs_ = 0;
   uint32_t lead_ = 0;
   bool hasFrame_ = false, hasGain_ = false, frozen_ = false, sheet_ = false, hostOver_ = false;
+  Held held_;
   sheet::Sheet panel_{{kPlot.x0 + 1.0f, kChipY + kChipH + 3.0f, kPlot.x1 - 1.0f, kPlot.y1 - 1.0f}, 6.0f};
   float gain_ = 1.0f;
   std::array<float, kPeakBins> peakBins_{};  // auto gain's peak memory (notePeaks)

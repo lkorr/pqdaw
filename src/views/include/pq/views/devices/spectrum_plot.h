@@ -130,6 +130,10 @@ public:
   void wake();
   // From the owner's frame (`shown`: the owner is in a visible part of its tree). Returns true when the drawing changed;
   // asks for the next frame while something moves, else rests (a watched feed keeps its reader; another lets go).
+  // BR.U: "changed" is what can be SEEN: a drawn level is a quarter of a device px of the plot as last painted (0.01 dB
+  // before a paint) from where it was at the last true; a new analysis frame with the same levels (a steady tone), and
+  // levels moving under the plot's floor, are no change. Cheap enough to call every displayed frame (a snapshot only
+  // when there is a new one, one pass over the eased arrays).
   bool frame(double now, bool shown);
   // Lets go of the feed (the owner was hidden).
   void release();
@@ -181,7 +185,9 @@ private:
   uint32_t acquiredWants_ = 0;
   uint64_t seq_ = 0;
   double last_ = 0.0;
+  float dbPerPx_ = 0.0f;  // BR.U: the level range over the plot's device height at the last paint (0: not painted)
   SpectrumSnapshot target_, shown_;
+  SpectrumSnapshot drawn_;  // BR.U: the levels at the last change frame() reported (its arrays only)
   // The palette (64 frequencies × 128 levels) and what it was built for.
   static constexpr int kPalF = 64, kPalL = 128;
   mutable std::vector<ui::Rgba> palette_;

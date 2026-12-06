@@ -161,6 +161,8 @@ public:
     writePose();
   }
   uint32_t lastVertices() const noexcept { return verts_; }
+  uint64_t sliceBuilds() const noexcept { return sliceBuilds_; }
+  uint64_t heightBuilds() const noexcept { return heightBuilds_; }
 
 protected:
   float sheetW() const noexcept override { return 400.0f; }
@@ -222,6 +224,7 @@ protected:
     begin_ = end_ = 0;
     gen_ = ~0u;
     liveValid_ = false;
+    ++heightGen_, ++cacheGen_;  // (another feed's slices under the same numbers: nothing cached is theirs)
   }
 
   // ---- reading: the new slices into the face's ring, the live curve ----
@@ -234,6 +237,7 @@ protected:
       gen_ = st_.generation;
       begin_ = end_ = st_.slices > kMax ? st_.slices - kMax : 0;
       liveValid_ = false;
+      ++heightGen_, ++cacheGen_;  // BR.U: its slices may carry the numbers of the old one's: the cache is not theirs
     }
     if (ring_.empty()) ring_.assign(static_cast<size_t>(kMax) * kP, -140.0f);
     const uint64_t from = std::max(end_, st_.slices > kMax ? st_.slices - kMax : 0);
@@ -390,11 +394,27 @@ private:
   std::array<double, kPalKey> palKey_{};
   ui::Gradient custom_;
   // Paint scratch.
-  std::vector<Vec2> pts_, prevPts_, botPts_, ridge_, mv_;
-  std::vector<Rgba> cols_, prevCols_, mc_;
-  std::vector<float> h_, prevH_, lt_, ridgeLt_;
+  std::vector<Vec2> pts_, botPts_, ridge_, mv_;
+  std::vector<Rgba> cols_, mc_;
+  std::vector<float> ridgeLt_, ridgeFt_, sT_, sA_, bx_, by_;
+  std::vector<int> sSi_, sSlot_, ca_, cb_, va_, vb_;
+  std::vector<uint32_t> vBase_;
   std::vector<uint32_t> mi_, drawIdx_;
   uint32_t verts_ = 0;
+  // BR.U: per ring slot (the live edge in slot kMax): a slice's heights, levels and lit colours at the drawn columns,
+  // the heights valid for heightGen_ (the column count, the level axis: heightKey_), the colours for cacheGen_ (those,
+  // the camera's rotation, the lighting and the palette: cacheKey_).
+  static constexpr size_t kCacheKey = 14, kHeightKey = 5;
+  std::array<float, kCacheKey> cacheKey_{};
+  std::array<float, kHeightKey> heightKey_{};
+  float litInvDen_ = 0.0f;
+  std::vector<float> ch_, clt_;
+  std::vector<Rgba> ccol_;
+  std::array<uint32_t, kMax + 1> hGen_{}, colGen_{};
+  std::array<uint64_t, kMax + 1> hAbs_{}, colPrev_{};
+  std::array<float, kMax + 1> colDt_{};
+  uint32_t cacheGen_ = 0, heightGen_ = 0, palGen_ = 0;
+  uint64_t paintSerial_ = 0, sliceBuilds_ = 0, heightBuilds_ = 0;
 };
 
 void WaterfallFace::rebuildPalette() {
@@ -405,6 +425,7 @@ void WaterfallFace::rebuildPalette() {
   for (uint32_t i = wColS1; i <= wColCurve; ++i) key[12 + (i - wColS1)] = opts_[i];
   if (key == palKey_ && pal_.size() == static_cast<size_t>(kPalF) * kPalL) return;
   palKey_ = key;
+  ++palGen_;
   pal_.resize(static_cast<size_t>(kPalF) * kPalL);
   const int mode = opts_.choice(wColour), map = opts_.choice(wMap);
   const ui::ColorLut* lut;
@@ -514,13 +535,11 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
   const bool glow = opts_.on(wGlow);
   const float glowAmt = static_cast<float>(opts_[wGlowAmt]), lineW = static_cast<float>(opts_[wLine]) * tf.scale * 0.5f;
   const float timeFade = static_cast<float>(opts_[wFade]);
-  pts_.resize(static_cast<size_t>(drawPts));
-  cols_.resize(static_cast<size_t>(drawPts));
-  h_.resize(static_cast<size_t>(drawPts));
-  lt_.resize(static_cast<size_t>(drawPts));
-  prevPts_.clear();
+  const float invDen = 1.0f / static_cast<float>(std::max(1, nSlices - 1)), dF = 2.0f / static_cast<float>(drawPts - 1);
+  const int N = drawPts;
   ridge_.clear();
   ridgeLt_.clear();
+  ridgeFt_.clear();
   // ---- lighting (a fixed key light, up-left-front in view space; undersides dimmed) ----
   constexpr float kLx = -0.38f, kLy = 0.62f, kLz = 0.69f;
   const float underDim = 1.0f - 0.45f * shading, emissive = 1.0f + (glow ? 0.5f * glowAmt : 0.0f);
@@ -569,23 +588,169 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
     const uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
     p.meshDevice(q, c4, idx);
   };
-  auto curtain = [&](float T, float a, float outT) {
-    a *= ridgeFade;
-    if (a <= 0.004f) return;
-    botPts_.resize(static_cast<size_t>(drawPts));
-    std::vector<Rgba>& top = prevCols_;  // (scratch: rebuilt per slice after this)
+  // ---- BR.U: the slices' cache ----
+  // A slice's heights and lit colours depend on its data, its neighbour in the painter's order, the camera's rotation
+  // and the options — not on the frame: they are kept per ring slot and only the slices that changed are computed (the
+  // live edge and its neighbour every frame; all of them when the camera turns or an option moves). A frame is then a
+  // projection (affine without perspective: three multiplies a vertex) and the time fade's alpha into ONE mesh with the
+  // rows' vertices shared between strips — and only the columns and slices inside the clip (zoomed in on the canvas the
+  // plot is wider than the window). It was every vertex computed, lit and copied three times every frame, twice over
+  // (a strip's two rows each their own vertices): 123k vertices and 4.7 ms a frame at canvas zoom 8, now see
+  // tests/views/test_analyser_zoom.cpp.
+  {
+    // The lighting's time step follows the slices held within 5 % (while the history fills it shrinks with every
+    // slice: exact, every slice would be lit again at every new one).
+    if (!(std::fabs(invDen - litInvDen_) <= 0.05f * litInvDen_)) litInvDen_ = invDen;
+    const std::array<float, kHeightKey> hk = {static_cast<float>(N), Hs, floorDb, ceilDb, gamma};
+    const std::array<float, kCacheKey> key = {R[0], R[1], R[2], R[3], R[4], R[5], R[6], R[7], R[8], shading, emissive, litInvDen_,
+                                              static_cast<float>(step), static_cast<float>(palGen_)};
+    const size_t want = static_cast<size_t>(kMax + 1) * static_cast<size_t>(N);
+    if (hk != heightKey_ || ch_.size() != want) {
+      heightKey_ = hk;
+      ++heightGen_, ++cacheGen_;
+      ch_.resize(want), clt_.resize(want), ccol_.resize(want);
+    }
+    if (key != cacheKey_) {
+      cacheKey_ = key;
+      ++cacheGen_;
+    }
+  }
+  const uint64_t liveKey = (uint64_t{1} << 63) | ++paintSerial_;
+  auto rowH = [&](int slot) { return ch_.data() + static_cast<size_t>(slot) * static_cast<size_t>(N); };
+  auto rowLt = [&](int slot) { return clt_.data() + static_cast<size_t>(slot) * static_cast<size_t>(N); };
+  auto rowCol = [&](int slot) { return ccol_.data() + static_cast<size_t>(slot) * static_cast<size_t>(N); };
+  const bool liveEdge = liveValid_ && edge_.size() == kP;
+  // The slot holding slice si's heights (computed if they are not the cache's).
+  auto ensureH = [&](int si) {
+    const bool live = liveEdge && si == nSlices - 1;
+    const uint64_t abs = live ? liveKey : first + static_cast<uint64_t>(si);
+    const int slot = live ? static_cast<int>(kMax) : static_cast<int>(abs % kMax);
+    if (hGen_[static_cast<size_t>(slot)] == heightGen_ && hAbs_[static_cast<size_t>(slot)] == abs) return slot;
+    const float* lvl = live ? edge_.data() : sliceAt(si);
+    float *h = rowH(slot), *lt = rowLt(slot);
+    for (int i = 0; i < N; ++i) {
+      const float ft = static_cast<float>(i) / static_cast<float>(N - 1);
+      const float fp = ft * (kP - 1);
+      const int i0 = std::min(static_cast<int>(fp), static_cast<int>(kP) - 2);
+      const float fr = fp - static_cast<float>(i0);
+      const float t = levelT(lvl[i0] * (1.0f - fr) + lvl[i0 + 1] * fr);
+      lt[i] = t;
+      h[i] = (2.0f * t - 1.0f) * Hs;
+    }
+    hGen_[static_cast<size_t>(slot)] = heightGen_, hAbs_[static_cast<size_t>(slot)] = abs;
+    colGen_[static_cast<size_t>(slot)] = 0;  // (its colours follow)
+    ++sliceBuilds_;
+    if (!live) ++heightBuilds_;
+    return slot;
+  };
+  // … and its lit colours (alpha 255: the time fade is the frame's), given the slice drawn before it (−1: none).
+  auto ensureCol = [&](int si, int prevSi, float invDT) {
+    const int slot = ensureH(si);
+    const int ps = prevSi >= 0 ? ensureH(prevSi) : -1;
+    const uint64_t pk = ps >= 0 ? hAbs_[static_cast<size_t>(ps)] : ~uint64_t{0};
+    const auto sl = static_cast<size_t>(slot);
+    if (colGen_[sl] == cacheGen_ && colPrev_[sl] == pk && colDt_[sl] == invDT) return slot;
+    const float *h = rowH(slot), *lt = rowLt(slot), *ph = ps >= 0 ? rowH(ps) : nullptr;
+    Rgba* col = rowCol(slot);
+    const float invN = 1.0f / static_cast<float>(N - 1);
+    for (int i = 0; i < N; ++i) {
+      const int a = std::max(0, i - 1), b = std::min(N - 1, i + 1);
+      const float dHdF = (h[b] - h[a]) / (static_cast<float>(b - a) * dF);
+      const float dHdT = ph != nullptr ? (h[i] - ph[i]) * invDT : 0.0f;
+      col[i] = shade(palAt(static_cast<float>(i) * invN, lt[i]), -dHdF, 1.0f, -dHdT, lt[i], 1.0f);
+    }
+    colGen_[sl] = cacheGen_, colPrev_[sl] = pk, colDt_[sl] = invDT;
+    ++sliceBuilds_;
+    return slot;
+  };
+  // ---- the drawn slices in the painter's order: time, fade ----
+  const float phase = st_.phase;
+  sSi_.resize(static_cast<size_t>(nDrawn)), sT_.resize(static_cast<size_t>(nDrawn)), sA_.resize(static_cast<size_t>(nDrawn));
+  sSlot_.resize(static_cast<size_t>(nDrawn));
+  for (int di = 0; di < nDrawn; ++di) {
+    const int si = static_cast<int>(oldestFirst ? drawIdx_[static_cast<size_t>(di)] : drawIdx_[static_cast<size_t>(nDrawn - 1 - di)]);
+    const float age = (static_cast<float>(nSlices - 1 - si) + phase) * invDen;
+    sSi_[static_cast<size_t>(di)] = si;
+    sA_[static_cast<size_t>(di)] = std::clamp(1.0f - age * timeFade, 0.0f, 1.0f);
+    sT_[static_cast<size_t>(di)] = std::max(-1.0f, 1.0f - 2.0f * age);
+  }
+  // 1 / (T − the T of the slice before): between two slices on the time axis it is their distance in slices (the same
+  // every frame: the cache's key); the oldest is held at the box's end while it leaves.
+  auto invDTof = [&](int di) {
+    if (di <= 0) return 0.0f;
+    const auto d = static_cast<size_t>(di);
+    const bool held = (static_cast<float>(nSlices - 1 - sSi_[d]) + phase) * invDen > 1.0f ||
+                      (static_cast<float>(nSlices - 1 - sSi_[d - 1]) + phase) * invDen > 1.0f;
+    const float dT = held ? sT_[d] - sT_[d - 1] : 2.0f * static_cast<float>(sSi_[d] - sSi_[d - 1]) * litInvDen_;
+    return std::fabs(dT) > 1e-6f ? 1.0f / dT : 0.0f;
+  };
+  // ---- what the clip shows: per drawn slice its columns ca … cb (cb < ca: none; all of them under perspective) ----
+  const bool affine = proj.perspK <= 0.0f;
+  const Vec2 o = P(0.0f, 0.0f, 0.0f);
+  const Vec2 pT = P(1.0f, 0.0f, 0.0f), pF = P(0.0f, 1.0f, 0.0f), pH = P(0.0f, 0.0f, 1.0f);
+  const Vec2 tv{pT.x - o.x, pT.y - o.y}, fv{pF.x - o.x, pF.y - o.y}, hv{pH.x - o.x, pH.y - o.y};
+  ca_.assign(static_cast<size_t>(nDrawn), 0), cb_.assign(static_cast<size_t>(nDrawn), N - 1);
+  if (affine) {
+    const ui::ClipRect cr = p.drawList().clip();
+    float gapT = 0.0f;  // (a strip lies between two slices: a column is drawn if it shows at either, each widened by the gap)
+    for (int di = 1; di < nDrawn; ++di) gapT = std::max(gapT, std::fabs(sT_[static_cast<size_t>(di)] - sT_[static_cast<size_t>(di - 1)]));
+    const float pad = 8.0f * std::max(1.0f, lineW) + 2.0f;  // (the ridge's halo)
+    const float oc[2] = {o.x, o.y}, fk[2] = {fv.x, fv.y}, tk[2] = {tv.x, tv.y};
+    const float ex[2] = {std::fabs(hv.x) * Hs + std::fabs(tv.x) * gapT + pad, std::fabs(hv.y) * Hs + std::fabs(tv.y) * gapT + pad};
+    const float lo[2] = {static_cast<float>(cr.x0), static_cast<float>(cr.y0)}, hi[2] = {static_cast<float>(cr.x1), static_cast<float>(cr.y1)};
+    for (int di = 0; di < nDrawn; ++di) {
+      float Fa = -1.0f, Fb = 1.0f;
+      for (int ax = 0; ax < 2; ++ax) {  // F with lo ≤ o + T·tv + F·fv ± ex ≤ hi
+        const float c = oc[ax] + sT_[static_cast<size_t>(di)] * tk[ax];
+        if (std::fabs(fk[ax]) < 1e-6f) {
+          if (c + ex[ax] < lo[ax] || c - ex[ax] > hi[ax]) Fa = 1.0f, Fb = -1.0f;
+          continue;
+        }
+        float v0 = (lo[ax] - ex[ax] - c) / fk[ax], v1 = (hi[ax] + ex[ax] - c) / fk[ax];
+        if (v0 > v1) std::swap(v0, v1);
+        Fa = std::max(Fa, v0), Fb = std::min(Fb, v1);
+      }
+      if (Fa > Fb) {
+        ca_[static_cast<size_t>(di)] = 0, cb_[static_cast<size_t>(di)] = -1;
+        continue;
+      }
+      const int a = std::clamp(static_cast<int>(std::floor((Fa + 1.0f) * 0.5f * static_cast<float>(N - 1))) - 1, 0, N - 2);
+      ca_[static_cast<size_t>(di)] = a;
+      cb_[static_cast<size_t>(di)] = std::clamp(static_cast<int>(std::ceil((Fb + 1.0f) * 0.5f * static_cast<float>(N - 1))) + 1, a + 1, N - 1);
+    }
+  }
+  const float invN1 = 1.0f / static_cast<float>(N - 1);
+  // A slice's columns a … b on screen.
+  auto rowPts = [&](int di, int a, int b, Vec2* out) {
+    const float* h = rowH(sSlot_[static_cast<size_t>(di)]);
+    const float T = sT_[static_cast<size_t>(di)];
+    for (int i = a; i <= b; ++i) out[i - a] = P(T, 2.0f * static_cast<float>(i) * invN1 - 1.0f, h[i]);
+  };
+  auto curtain = [&](int di, float outT) {
+    const float a = sA_[static_cast<size_t>(di)] * ridgeFade;
+    const int c0 = ca_[static_cast<size_t>(di)], n = cb_[static_cast<size_t>(di)] - c0 + 1;
+    if (a <= 0.004f || n < 2) return;
     static thread_local std::vector<Rgba> topC, botC;
-    topC.resize(static_cast<size_t>(drawPts));
-    botC.resize(static_cast<size_t>(drawPts));
-    (void)top;
-    for (int i = 0; i < drawPts; ++i) {
-      const float ft = static_cast<float>(i) / static_cast<float>(drawPts - 1);
-      botPts_[static_cast<size_t>(i)] = P(T, 2.0f * ft - 1.0f, -Hs);
-      const Rgba base = palAt(ft, lt_[static_cast<size_t>(i)]);
-      topC[static_cast<size_t>(i)] = shade(base, 0.0f, 0.0f, outT, lt_[static_cast<size_t>(i)], a);
+    pts_.resize(static_cast<size_t>(n)), botPts_.resize(static_cast<size_t>(n)), topC.resize(static_cast<size_t>(n)), botC.resize(static_cast<size_t>(n));
+    rowPts(di, c0, c0 + n - 1, pts_.data());
+    const float* lt = rowLt(sSlot_[static_cast<size_t>(di)]);
+    for (int i = 0; i < n; ++i) {
+      const float ft = static_cast<float>(c0 + i) * invN1;
+      botPts_[static_cast<size_t>(i)] = P(sT_[static_cast<size_t>(di)], 2.0f * ft - 1.0f, -Hs);
+      const Rgba base = palAt(ft, lt[c0 + i]);
+      topC[static_cast<size_t>(i)] = shade(base, 0.0f, 0.0f, outT, lt[c0 + i], a);
       botC[static_cast<size_t>(i)] = litColour(base, 0.10f, a);
     }
-    strip(pts_.data(), topC.data(), botPts_.data(), botC.data(), drawPts);
+    strip(pts_.data(), topC.data(), botPts_.data(), botC.data(), n);
+  };
+  // The newest slice's curve (its visible columns).
+  auto takeRidge = [&](int di) {
+    const int c0 = ca_[static_cast<size_t>(di)], n = std::max(0, cb_[static_cast<size_t>(di)] - c0 + 1);
+    ridge_.resize(static_cast<size_t>(n)), ridgeLt_.resize(static_cast<size_t>(n)), ridgeFt_.resize(static_cast<size_t>(n));
+    if (n == 0) return;
+    rowPts(di, c0, c0 + n - 1, ridge_.data());
+    const float* lt = rowLt(sSlot_[static_cast<size_t>(di)]);
+    for (int i = 0; i < n; ++i) ridgeLt_[static_cast<size_t>(i)] = lt[c0 + i], ridgeFt_[static_cast<size_t>(i)] = static_cast<float>(c0 + i) * invN1;
   };
   auto drawRidge = [&] {
     if (ridge_.size() < 2 || ridgeFade <= 0.004f) return;
@@ -593,124 +758,181 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
     // pair, on the Catmull-Rom curve through them (ui::catmullRom), its level between its neighbours'.
     {
       static thread_local std::vector<Vec2> fine;
-      static thread_local std::vector<float> fineLt;
+      static thread_local std::vector<float> fineLt, fineFt;
       const size_t m = ridge_.size();
-      fine.clear();
-      fineLt.clear();
+      fine.clear(), fineLt.clear(), fineFt.clear();
       for (size_t i = 0; i + 1 < m; ++i) {
         fine.push_back(ridge_[i]);
         fineLt.push_back(ridgeLt_[i]);
+        fineFt.push_back(ridgeFt_[i]);
         fine.push_back(ui::catmullRom(ridge_[i > 0 ? i - 1 : 0], ridge_[i], ridge_[i + 1], ridge_[i + 2 < m ? i + 2 : m - 1], 0.5f));
         fineLt.push_back(0.5f * (ridgeLt_[i] + ridgeLt_[i + 1]));
+        fineFt.push_back(0.5f * (ridgeFt_[i] + ridgeFt_[i + 1]));
       }
       fine.push_back(ridge_.back());
       fineLt.push_back(ridgeLt_.back());
+      fineFt.push_back(ridgeFt_.back());
       ridge_.swap(fine);
       ridgeLt_.swap(fineLt);
+      ridgeFt_.swap(fineFt);
     }
-    const int n = static_cast<int>(ridge_.size());
+    const int m = static_cast<int>(ridge_.size());
     static thread_local std::vector<Rgba> rc;
-    rc.resize(static_cast<size_t>(n));
+    rc.resize(static_cast<size_t>(m));
     if (glow && glowAmt > 0.01f) {
       constexpr float kLayers[3][2] = {{6.0f, 0.05f}, {3.5f, 0.08f}, {2.0f, 0.12f}};
       for (const auto& L : kLayers) {
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < m; ++i) {
           const float lt = ridgeLt_[static_cast<size_t>(i)];
-          rc[static_cast<size_t>(i)] = withA(palAt(static_cast<float>(i) / (n - 1), lt), L[1] * glowAmt * ridgeFade * (0.15f + 0.85f * lt * lt * lt));
+          rc[static_cast<size_t>(i)] = withA(palAt(ridgeFt_[static_cast<size_t>(i)], lt), L[1] * glowAmt * ridgeFade * (0.15f + 0.85f * lt * lt * lt));
         }
-        polyline(ridge_.data(), rc.data(), n, std::max(1.0f, lineW * L[0]));
+        polyline(ridge_.data(), rc.data(), m, std::max(1.0f, lineW * L[0]));
       }
     }
-    for (int i = 0; i < n; ++i) {
+    for (int i = 0; i < m; ++i) {
       const float lt = ridgeLt_[static_cast<size_t>(i)];
-      rc[static_cast<size_t>(i)] = withA(brighten(palAt(static_cast<float>(i) / (n - 1), lt), 0.20f + 0.45f * lt), ridgeFade);
+      rc[static_cast<size_t>(i)] = withA(brighten(palAt(ridgeFt_[static_cast<size_t>(i)], lt), 0.20f + 0.45f * lt), ridgeFade);
     }
-    polyline(ridge_.data(), rc.data(), n, std::max(0.9f, lineW));
+    polyline(ridge_.data(), rc.data(), m, std::max(0.9f, lineW));
   };
+  const int newestDi = oldestFirst ? nDrawn - 1 : 0;
+  auto shownAt = [&](int di) { return cb_[static_cast<size_t>(di)] >= ca_[static_cast<size_t>(di)]; };
   if (solid && floorFirst) drawFloor();
-  const float invDen = 1.0f / static_cast<float>(std::max(1, nSlices - 1)), dF = 2.0f / static_cast<float>(drawPts - 1);
-  const float phase = st_.phase;
-  float prevT = 0.0f, prevAlpha = 1.0f, prevLtE[2] = {0.0f, 0.0f};
-  for (int di = 0; di < nDrawn; ++di) {
-    const int si = static_cast<int>(oldestFirst ? drawIdx_[static_cast<size_t>(di)] : drawIdx_[static_cast<size_t>(nDrawn - 1 - di)]);
-    const bool newest = si == nSlices - 1;
-    const float* lvl = newest && liveValid_ && edge_.size() == kP ? edge_.data() : sliceAt(si);
-    const float age = (static_cast<float>(nSlices - 1 - si) + phase) * invDen;
-    const float alpha = std::clamp(1.0f - age * timeFade, 0.0f, 1.0f);
-    const float T = std::max(-1.0f, 1.0f - 2.0f * age);
-    for (int i = 0; i < drawPts; ++i) {
-      const float ft = static_cast<float>(i) / static_cast<float>(drawPts - 1);
-      const float fp = ft * (kP - 1);
-      const int i0 = std::min(static_cast<int>(fp), static_cast<int>(kP) - 2);
-      const float fr = fp - static_cast<float>(i0);
-      const float lt = levelT(lvl[i0] * (1.0f - fr) + lvl[i0 + 1] * fr);
-      lt_[static_cast<size_t>(i)] = lt;
-      h_[static_cast<size_t>(i)] = (2.0f * lt - 1.0f) * Hs;
-      pts_[static_cast<size_t>(i)] = P(T, 2.0f * ft - 1.0f, h_[static_cast<size_t>(i)]);
+  if (solid) {
+    // A strip between two slices spans the columns either shows; a slice's vertices those of its strips.
+    va_.assign(static_cast<size_t>(nDrawn), N), vb_.assign(static_cast<size_t>(nDrawn), -1);
+    uint32_t nVtx = 0, nIdx = 0, strips = 0;
+    for (int di = 1; di < nDrawn; ++di) {
+      const auto d = static_cast<size_t>(di);
+      if (!shownAt(di) && !shownAt(di - 1)) continue;
+      const int a = std::min(shownAt(di) ? ca_[d] : N, shownAt(di - 1) ? ca_[d - 1] : N);
+      const int b = std::max(shownAt(di) ? cb_[d] : -1, shownAt(di - 1) ? cb_[d - 1] : -1);
+      va_[d] = std::min(va_[d], a), vb_[d] = std::max(vb_[d], b);
+      va_[d - 1] = std::min(va_[d - 1], a), vb_[d - 1] = std::max(vb_[d - 1], b);
+      nIdx += 6 * static_cast<uint32_t>(b - a) + 12;
+      ++strips;
     }
-    const bool havePrev = di > 0 && static_cast<int>(prevPts_.size()) == drawPts;
-    if (solid) {
-      const float invDT = havePrev && std::fabs(T - prevT) > 1e-6f ? 1.0f / (T - prevT) : 0.0f;
-      for (int i = 0; i < drawPts; ++i) {
-        const int a = std::max(0, i - 1), b = std::min(drawPts - 1, i + 1);
-        const float dHdF = (h_[static_cast<size_t>(b)] - h_[static_cast<size_t>(a)]) / (static_cast<float>(b - a) * dF);
-        const float dHdT = havePrev ? (h_[static_cast<size_t>(i)] - prevH_[static_cast<size_t>(i)]) * invDT : 0.0f;
-        const float ft = static_cast<float>(i) / static_cast<float>(drawPts - 1);
-        cols_[static_cast<size_t>(i)] = shade(palAt(ft, lt_[static_cast<size_t>(i)]), -dHdF, 1.0f, -dHdT, lt_[static_cast<size_t>(i)], alpha);
+    for (int di = 0; di < nDrawn; ++di) {
+      const auto d = static_cast<size_t>(di);
+      if (vb_[d] >= va_[d]) nVtx += static_cast<uint32_t>(vb_[d] - va_[d] + 1);
+      if (vb_[d] >= va_[d] || shownAt(di)) sSlot_[d] = ensureCol(sSi_[d], di > 0 ? sSi_[d - 1] : -1, invDTof(di));
+    }
+    if (shownAt(0)) curtain(0, newestDi == 0 ? 1.0f : -1.0f);
+    if (!oldestFirst && shownAt(newestDi)) {
+      takeRidge(newestDi);
+      drawRidge();
+    }
+    if (strips > 0) {
+      // One mesh: the rows' vertices (shared by the strips either side), then per strip the far wall, the strip, the
+      // near wall (the painter's order is the index order).
+      nVtx += strips * 8;
+      ui::DrawList& dl = p.drawList();
+      const ui::DrawList::PrimSpan sp = dl.primReserveSpan(nIdx, nVtx);
+      const Vec2 uv = dl.whiteUv();
+      const bool plain = p.colour(ui::rgba(1, 2, 3, 255)) == ui::rgba(1, 2, 3, 255) && p.colour(ui::rgba(200, 100, 50, 128)) == ui::rgba(200, 100, 50, 128);
+      ui::Vertex* v = sp.v;
+      bx_.resize(static_cast<size_t>(N)), by_.resize(static_cast<size_t>(N));
+      for (int i = 0; i < N; ++i) {
+        const float F = 2.0f * static_cast<float>(i) * invN1 - 1.0f;
+        bx_[static_cast<size_t>(i)] = o.x + F * fv.x, by_[static_cast<size_t>(i)] = o.y + F * fv.y;
       }
-      if (di == 0) curtain(T, alpha, newest ? 1.0f : -1.0f);
-      if (havePrev) {
-        const float farF = R[6] > 0.0f ? -1.0f : 1.0f;
+      vBase_.resize(static_cast<size_t>(nDrawn));
+      uint32_t at = sp.base;
+      for (int di = 0; di < nDrawn; ++di) {
+        const auto d = static_cast<size_t>(di);
+        vBase_[d] = at;
+        if (vb_[d] < va_[d]) continue;
+        const int a = va_[d], n = vb_[d] - a + 1;
+        const float* h = rowH(sSlot_[d]) + a;
+        const Rgba* col = rowCol(sSlot_[d]) + a;
+        const float T = sT_[d];
+        const auto alpha = static_cast<uint32_t>(sA_[d] * 255.0f + 0.5f);
+        if (affine) {
+          const float tx = T * tv.x, ty = T * tv.y, hx = hv.x, hy = hv.y;
+          const float *bx = bx_.data() + a, *by = by_.data() + a;
+          for (int i = 0; i < n; ++i) v[i] = {{bx[i] + tx + h[i] * hx, by[i] + ty + h[i] * hy}, uv, ui::withAlpha(col[i], alpha)};
+        } else {
+          for (int i = 0; i < n; ++i) v[i] = {P(T, 2.0f * static_cast<float>(a + i) * invN1 - 1.0f, h[i]), uv, ui::withAlpha(col[i], alpha)};
+        }
+        if (!plain)
+          for (int i = 0; i < n; ++i) v[i].col = p.colour(v[i].col);
+        v += n;
+        at += static_cast<uint32_t>(n);
+      }
+      uint32_t* ix = sp.i;
+      uint32_t wb = at;
+      const float farF = R[6] > 0.0f ? -1.0f : 1.0f;
+      const uint32_t* lastIx = nullptr;
+      uint32_t lastUn = 0, lastTop = 0, lastBot = 0;
+      for (int di = 1; di < nDrawn; ++di) {
+        const auto d = static_cast<size_t>(di);
+        if (!shownAt(di) && !shownAt(di - 1)) continue;
+        const int a = std::min(shownAt(di) ? ca_[d] : N, shownAt(di - 1) ? ca_[d - 1] : N);
+        const int b = std::max(shownAt(di) ? cb_[d] : -1, shownAt(di - 1) ? cb_[d - 1] : -1);
+        const float *hp = rowH(sSlot_[d - 1]), *hc = rowH(sSlot_[d]), *ltp = rowLt(sSlot_[d - 1]), *ltc = rowLt(sSlot_[d]);
         auto wall = [&](float Fs) {
-          const int e = Fs > 0.0f ? drawPts - 1 : 0, ei = Fs > 0.0f ? 1 : 0;
+          const int e = Fs > 0.0f ? N - 1 : 0;
           const float ftE = Fs > 0.0f ? 1.0f : 0.0f;
-          const Rgba bPrev = palAt(ftE, prevLtE[ei]), bCur = palAt(ftE, lt_[static_cast<size_t>(e)]);
-          const Vec2 top[2] = {prevPts_[static_cast<size_t>(e)], pts_[static_cast<size_t>(e)]};
-          const Vec2 bot[2] = {P(prevT, Fs, -Hs), P(T, Fs, -Hs)};
-          const Rgba topC[2] = {shade(bPrev, Fs, 0.0f, 0.0f, prevLtE[ei], prevAlpha), shade(bCur, Fs, 0.0f, 0.0f, lt_[static_cast<size_t>(e)], alpha)};
-          const Rgba botC[2] = {litColour(bPrev, 0.10f, prevAlpha), litColour(bCur, 0.10f, alpha)};
-          strip(top, topC, bot, botC, 2);
+          const Rgba bPrev = palAt(ftE, ltp[e]), bCur = palAt(ftE, ltc[e]);
+          v[0] = {P(sT_[d - 1], Fs, hp[e]), uv, p.colour(shade(bPrev, Fs, 0.0f, 0.0f, ltp[e], sA_[d - 1]))};
+          v[1] = {P(sT_[d], Fs, hc[e]), uv, p.colour(shade(bCur, Fs, 0.0f, 0.0f, ltc[e], sA_[d]))};
+          v[2] = {P(sT_[d - 1], Fs, -Hs), uv, p.colour(litColour(bPrev, 0.10f, sA_[d - 1]))};
+          v[3] = {P(sT_[d], Fs, -Hs), uv, p.colour(litColour(bCur, 0.10f, sA_[d]))};
+          ix[0] = wb, ix[1] = wb + 1, ix[2] = wb + 3, ix[3] = wb, ix[4] = wb + 3, ix[5] = wb + 2;
+          v += 4, ix += 6, wb += 4;
         };
         wall(farF);
-        strip(prevPts_.data(), prevCols_.data(), pts_.data(), cols_.data(), drawPts);
+        const uint32_t top = vBase_[d - 1] + static_cast<uint32_t>(a - va_[d - 1]), bot = vBase_[d] + static_cast<uint32_t>(a - va_[d]);
+        const auto un = static_cast<uint32_t>(b - a + 1);
+        // (The strip before with the same columns: its indices moved on by a row — one add a word, vectorised.)
+        const uint32_t cnt = 6 * (un - 1);
+        if (lastIx != nullptr && un == lastUn && top - lastTop == bot - lastBot) {
+          const uint32_t delta = top - lastTop;
+          const uint32_t* src = lastIx;
+          for (uint32_t k = 0; k < cnt; ++k) ix[k] = src[k] + delta;
+        } else {
+          for (uint32_t i = 0; i + 1 < un; ++i) {
+            uint32_t* q = ix + 6 * i;
+            q[0] = top + i, q[1] = top + i + 1, q[2] = bot + i + 1, q[3] = top + i, q[4] = bot + i + 1, q[5] = bot + i;
+          }
+        }
+        lastIx = ix, lastUn = un, lastTop = top, lastBot = bot;
+        ix += cnt;
         wall(-farF);
       }
-      if (di == nDrawn - 1 && nDrawn > 1) curtain(T, alpha, newest ? 1.0f : -1.0f);
-    } else {
-      for (int i = 0; i < drawPts; ++i)
-        cols_[static_cast<size_t>(i)] = withA(palAt(static_cast<float>(i) / static_cast<float>(drawPts - 1), lt_[static_cast<size_t>(i)]), alpha);
+      verts_ += nVtx;
+    }
+    if (nDrawn > 1 && shownAt(nDrawn - 1)) curtain(nDrawn - 1, newestDi == nDrawn - 1 ? 1.0f : -1.0f);
+    if (oldestFirst && shownAt(newestDi)) {
+      takeRidge(newestDi);
+      drawRidge();
+    }
+  } else {
+    static thread_local std::vector<Rgba> gc, core;
+    for (int di = 0; di < nDrawn; ++di) {
+      const auto d = static_cast<size_t>(di);
+      const int c0 = ca_[d], n = cb_[d] - c0 + 1;
+      if (n < 2) continue;
+      const int si = sSi_[d];
+      sSlot_[d] = ensureH(si);
+      const float* lt = rowLt(sSlot_[d]) + c0;
+      const float alpha = sA_[d];
+      pts_.resize(static_cast<size_t>(n)), cols_.resize(static_cast<size_t>(n)), gc.resize(static_cast<size_t>(n)), core.resize(static_cast<size_t>(n));
+      rowPts(di, c0, c0 + n - 1, pts_.data());
+      for (int i = 0; i < n; ++i) cols_[static_cast<size_t>(i)] = withA(palAt(static_cast<float>(c0 + i) * invN1, lt[i]), alpha);
       if (glow && glowAmt > 0.01f && si >= nSlices - std::max(1, nSlices / 5)) {
-        static thread_local std::vector<Rgba> gc;
-        gc.resize(static_cast<size_t>(drawPts));
         constexpr float kLayers[3][2] = {{6.0f, 0.045f}, {3.5f, 0.070f}, {2.0f, 0.110f}};
         for (const auto& L : kLayers) {
-          for (int i = 0; i < drawPts; ++i) {
-            const float k = lt_[static_cast<size_t>(i)] * lt_[static_cast<size_t>(i)] * lt_[static_cast<size_t>(i)];
-            gc[static_cast<size_t>(i)] = withA(cols_[static_cast<size_t>(i)], L[1] * glowAmt * (0.15f + 0.85f * k) * alpha);
-          }
-          polyline(pts_.data(), gc.data(), drawPts, std::max(1.0f, lineW * L[0]));
+          for (int i = 0; i < n; ++i)
+            gc[static_cast<size_t>(i)] = withA(cols_[static_cast<size_t>(i)], L[1] * glowAmt * (0.15f + 0.85f * lt[i] * lt[i] * lt[i]) * alpha);
+          polyline(pts_.data(), gc.data(), n, std::max(1.0f, lineW * L[0]));
         }
       }
-      polyline(pts_.data(), cols_.data(), drawPts, std::max(1.0f, lineW * 1.6f));
-      static thread_local std::vector<Rgba> core;
-      core.resize(static_cast<size_t>(drawPts));
-      for (int i = 0; i < drawPts; ++i) core[static_cast<size_t>(i)] = brighten(cols_[static_cast<size_t>(i)], 0.30f + 0.40f * lt_[static_cast<size_t>(i)]);
-      polyline(pts_.data(), core.data(), drawPts, std::max(0.8f, lineW * 0.7f));
+      polyline(pts_.data(), cols_.data(), n, std::max(1.0f, lineW * 1.6f));
+      for (int i = 0; i < n; ++i) core[static_cast<size_t>(i)] = brighten(cols_[static_cast<size_t>(i)], 0.30f + 0.40f * lt[i]);
+      polyline(pts_.data(), core.data(), n, std::max(0.8f, lineW * 0.7f));
     }
-    if (newest) {
-      ridge_.assign(pts_.begin(), pts_.end());
-      ridgeLt_.assign(lt_.begin(), lt_.end());
-    }
-    if (solid && !oldestFirst && di == 0) drawRidge();
-    prevPts_.assign(pts_.begin(), pts_.end());
-    prevCols_.assign(cols_.begin(), cols_.end());
-    prevH_.assign(h_.begin(), h_.end());
-    prevT = T;
-    prevAlpha = alpha;
-    prevLtE[0] = lt_.front();
-    prevLtE[1] = lt_.back();
   }
-  if (solid && oldestFirst) drawRidge();
   if (solid && !floorFirst) drawFloor();
   // ---- overlay ----
   const float timeVis = std::sqrt(R[2] * R[2] + R[5] * R[5]), freqVis = std::sqrt(R[0] * R[0] + R[3] * R[3]);
@@ -814,6 +1036,8 @@ bool waterfallShown(const MetaFace& f, WaterfallShown& out) {
   out.slices = w->heldSlices();
   out.newestMaxDb = w->newestMaxDb();
   out.vertices = w->lastVertices();
+  out.sliceBuilds = w->sliceBuilds();
+  out.heightBuilds = w->heightBuilds();
   out.config = w->configForTest();
   return true;
 }

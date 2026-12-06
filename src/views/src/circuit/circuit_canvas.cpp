@@ -373,6 +373,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   int32_t faceCapture = -1;  // the face a press went to (its drag runs until Up)
   int32_t faceWheel = -1;    // VZ.9: the face a wheel run went to (any other pointer event ends it: one undo step)
   int32_t faceHover = -1;
+  const ui::PointerEvent* facesDoneFor = nullptr;  // BR.U: the event a subclass already handed to the faces (FacesDone)
   uint32_t faceTimer = 0;
   std::vector<ui::Rect> faceRects;
   mutable std::string faceTitle, faceBody;
@@ -1469,7 +1470,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       const float before = c.glow;
       c.glow = target >= c.glow ? target : c.glow * release;  // fast attack, ≈ 130 ms release
       if (c.glow < 0.01f) c.glow = 0.0f;
-      if (c.glow > 0.0f || before > 0.0f) damageCable(i);
+      if (c.glow > 0.0f || before > 0.0f) damageCable(i);  // (a lit cable at every poll: its light flows along it)
       glowing = glowing || c.glow > 0.0f;
     }
     const bool again = visible && (live || glowing);
@@ -3213,10 +3214,15 @@ void CircuitCanvas::onTimer(uint32_t id) {
 
 // ---- input ----------------------------------------------------------------------------------------------------------
 
+CircuitCanvas::FacesDone::FacesDone(CircuitCanvas& c, const ui::PointerEvent& e, bool done) noexcept : c_(c), prev_(c.impl_->facesDoneFor) {
+  if (done) c.impl_->facesDoneFor = &e;
+}
+CircuitCanvas::FacesDone::~FacesDone() { c_.impl_->facesDoneFor = prev_; }
+
 bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
   Impl& m = *impl_;
   const float us = m.uiScale();
-  if (facePointer(e)) return true;  // TMM.4
+  if (m.facesDoneFor != &e && facePointer(e)) return true;  // TMM.4 (BR.U: once an event)
   switch (e.type) {
     case ui::PointerType::Wheel: {
       if (e.mods & ui::mod::kCtrl) {
@@ -3851,6 +3857,7 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       if (i >= 0) {
         Face& f = *m.faces[static_cast<size_t>(i)].face;
         const FacePointer fp = m.pointerOf(i, e, K::Move);
+        ++m.stats.faceHoverMoves;
         if (f.setHoveredPart(f.hitTest(fp.local, fp.pxPerUnit))) {
           markDirty();
           infoChanged();  // the face's info names the control under the pointer

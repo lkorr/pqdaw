@@ -331,7 +331,7 @@ private:
   media::SampleWindowPtr samples_;  // WF.1 (previewSamples)
   std::string overviewFor_;
   uint64_t overviewGen_ = 0;
-  // M5 review H6: one background-priority worker builds the preview overviews; a newer selection cancels the running
+  // M5 review H6: one worker builds the preview overviews; a newer selection cancels the running
   // build and makes queued ones return at once (their flags), and the destructor joins it.
   std::shared_ptr<std::atomic<bool>> overviewCancel_;  // the newest job's flag
   std::unique_ptr<media::AnalysisWorker> overviewWorker_;

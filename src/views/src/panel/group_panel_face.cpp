@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -421,6 +422,18 @@ bool GroupPanelFace::pollVoices() {
 }
 
 bool GroupPanelFace::frameTick() { return tickElements(); }
+
+bool GroupPanelFace::update(double now) {
+  bool changed = false;
+  for (const std::unique_ptr<Element>& e : elements_) changed = e->update(now) || changed;
+  return changed;
+}
+
+double GroupPanelFace::nextWake() const noexcept {
+  double due = std::numeric_limits<double>::infinity();
+  for (const std::unique_ptr<Element>& e : elements_) due = std::min(due, e->nextWake());
+  return due;
+}
 
 bool GroupPanelFace::ticking() const noexcept {
   for (const std::unique_ptr<Element>& e : elements_)
@@ -1282,6 +1295,11 @@ void PanelHost::onTimer(uint32_t id) {
     markDirty();
     return;
   }
+  if (id == updateTimer_ && id != 0) {  // BR.U
+    updateTimer_ = 0;
+    pumpFace();
+    return;
+  }
   if (id != voiceTimer_) return;
   voiceTimer_ = 0;
   VoiceTapReader* v = face_->voices();
@@ -1391,6 +1409,23 @@ void PanelHost::paint(ui::PaintContext& ctx) {
 void PanelHost::onFrame(double /*now*/) {
   const float s = transform().scale;
   if (face_->needsPrepare(s) && face_->prepare(s)) markDirty();
+  pumpFace();
+}
+
+// BR.U: the face's own clock (Face::update: an analyser moving at the display's rate between the readout polls): what
+// is due runs, a change repaints, and the next wake is a frame (due now) or one timer. A face with nothing pending
+// (nextWake +inf) costs a call.
+void PanelHost::pumpFace() {
+  if (tree() == nullptr || !visible()) return;
+  const double now = tree()->now();
+  if (face_->update(now)) markDirty();
+  const double due = face_->nextWake();
+  if (updateTimer_ != 0) {
+    cancelTimer(updateTimer_);
+    updateTimer_ = 0;
+  }
+  if (due <= now) requestFrame();
+  else if (due < std::numeric_limits<double>::infinity()) updateTimer_ = requestTimer(due - now);
 }
 
 void PanelHost::faceNeedsUpdate(Face& /*f*/) noexcept {

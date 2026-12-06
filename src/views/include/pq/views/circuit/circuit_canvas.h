@@ -301,6 +301,7 @@ public:
     // Far level: chunks drawn from their tiles, from the previous zoom level's tiles (stretched), or directly.
     uint32_t chunksFromTiles = 0, chunksStretched = 0, chunksDirect = 0;
     uint64_t tilesBuilt = 0, tileFailures = 0, paints = 0;
+    uint64_t faceHoverMoves = 0;  // BR.U: hover moves handed to a face (its hit test and onPointer): one a pointer move
   };
   const Stats& stats() const noexcept;
   bool zooming() const noexcept;
@@ -327,6 +328,20 @@ protected:
   // TMM.4: a pointer event for the faces (subclasses call it first in onPointer; the canvas's own onPointer does): a
   // press on a face's control and the drag it starts, the hover of controls, a wheel a face uses. True: consumed.
   bool facePointer(const ui::PointerEvent& e);
+  // BR.U: a subclass's onPointer that handed `e` to the faces itself (facePointer returned false) and then falls through
+  // to CircuitCanvas::onPointer keeps one of these alive meanwhile: the canvas's own onPointer does not hand the same
+  // event to the faces again (every hover move was hit-tested by and dispatched to the face under it twice).
+  class FacesDone {
+  public:
+    FacesDone(CircuitCanvas& c, const ui::PointerEvent& e, bool done) noexcept;
+    ~FacesDone();
+    FacesDone(const FacesDone&) = delete;
+    FacesDone& operator=(const FacesDone&) = delete;
+
+  private:
+    CircuitCanvas& c_;
+    const ui::PointerEvent* prev_;
+  };
   // The cursor over a face's control (Inherit: none there) and its info-view text (false: no face part under the
   // pointer).
   ui::Cursor faceCursor(ui::Vec2 pos) const;
