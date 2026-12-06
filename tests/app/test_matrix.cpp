@@ -702,12 +702,13 @@ TEST_CASE("matrix: a mono signal through 2 … 16 lanes and Merge sounds on both
       CAPTURE(mix);
       const Ears one = monoThroughMatrix(n, 1, mix), two = monoThroughMatrix(n, 2, mix);
       if (n > 2) {  // (2 lanes: one rotation, whose Mix 1 pans a mono signal to one side — as ever)
-        CHECK(one.l > 0.25 * dry.l);
-        CHECK(one.r > 0.25 * dry.r);
+        CHECK(one.l > 0.24 * dry.l);  // (BR.T: 16 lanes at Mix 1 pass at −6 dB, a quarter of the energy; it was 0.25 ·)
+        CHECK(one.r > 0.24 * dry.r);
       }
-      if (mix == 1.0 && (n == 4 || n == 16)) {  // equal lanes are Mix 1's eigenvector there: unchanged
-        CHECK(one.l == doctest::Approx(dry.l).epsilon(1e-4));
-        CHECK(one.r == doctest::Approx(dry.r).epsilon(1e-4));
+      if (mix == 1.0 && n > 2) {  // BR.T: Mix 1 → Merge is the pair × 1 (4 lanes), × 1 / √2 (8), × 1 / 2 (16)
+        const double level = n == 4 ? 1.0 : n == 8 ? 0.5 : 0.25;
+        CHECK(one.l == doctest::Approx(level * dry.l).epsilon(1e-4));
+        CHECK(one.r == doctest::Approx(level * dry.r).epsilon(1e-4));
       }
       // (Smeared, the lanes no longer add up in phase at the Merge: an ear gets about one lane's energy, dry / (N / 2).)
       const double lane = dry.l / (static_cast<double>(n) / 2.0);
@@ -722,4 +723,90 @@ TEST_CASE("matrix: a mono signal through 2 … 16 lanes and Merge sounds on both
       CHECK(moved > 0.1 * top);
     }
   }
+}
+
+namespace {
+
+// BR.T: a STEREO burst (gains gl, gr on the two channels of one noise burst) → Lanes N → Matrix (stages, mix, Smear
+// 13 ms) → Merge: the energy on each ear.
+Ears stereoThroughMatrix(uint32_t n, uint32_t stages, double mix, double gl, double gr) {
+  Song s;
+  IdSource ids;
+  Circuit c(ids);
+  const DeviceId burst = c.op2("mul", c.noise(5), c.window(c.clock(), 600.0));
+  const DeviceId pair = c.atom("pack");
+  c.wire(c.op2("mul", burst, c.konst(gl), "out", kValueOutput), "out", pair, "in0");
+  c.wire(c.op2("mul", burst, c.konst(gr), "out", kValueOutput), "out", pair, "in1");
+  const LaneModuleRoles fan = c.lanes(LaneModule::Lanes, n, pair);
+  MatrixOptions o;
+  o.inGroup = c.group;
+  o.lanes = n;
+  o.stages = stages;
+  o.mix = mix;
+  o.smearSeconds = 0.013;
+  o.guard = false;
+  MatrixRoles mx;
+  c.take(matrixBlocks(ids, o, &mx));
+  const WireId in = c.wire(fan.group, kMainPort, mx.group, kMainPort);
+  const LaneModuleRoles merge = c.lanes(LaneModule::Merge, n, mx.group, kMainPort);
+  c.out(merge.group, kMainPort);
+  s.place(c.set);
+  const Rendered r = render(s, kStart + 600 + 8192, {s.idOf(in)});
+  REQUIRE_MESSAGE(r.error.empty(), r.error);
+  REQUIRE_MESSAGE(r.cut.at(0).empty(), r.cut.at(0));
+  Ears e;
+  e.l = sum2(r.L), e.r = sum2(r.R);
+  return e;
+}
+
+// L only, R only, mid and side through N lanes at `mix`, Stages 1 … 3: nothing swaps sides, mid and side both sound.
+void checkStereo(uint32_t n, double mix) {
+  CAPTURE(n);
+  CAPTURE(mix);
+  const Ears dry = stereoThroughMatrix(n, 1, 0.0, 1.0, 0.0);  // Mix 0: L in, L out
+  REQUIRE(dry.l > 1.0);
+  REQUIRE(dry.r < 1e-9 * dry.l);
+  const double lane = dry.l / (static_cast<double>(n) / 2.0);  // one lane's energy (an ear after the Delays: about that)
+  for (uint32_t stages = 1; stages <= 3; ++stages) {
+    CAPTURE(stages);
+    const Ears left = stereoThroughMatrix(n, stages, mix, 1.0, 0.0), right = stereoThroughMatrix(n, stages, mix, 0.0, 1.0);
+    const Ears mid = stereoThroughMatrix(n, stages, mix, 1.0, 1.0), side = stereoThroughMatrix(n, stages, mix, 1.0, -1.0);
+    // L does not come out on the right alone (it did at 4 and 16 lanes, Stages 2), nor R on the left.
+    CHECK(left.l > 0.3 * (left.l + left.r));
+    CHECK(right.r > 0.3 * (right.l + right.r));
+    CHECK(left.l + left.r > 0.2 * lane);
+    CHECK(right.l + right.r > 0.2 * lane);
+    if (stages == 1 && n > 2) {  // (2 lanes: one rotation, Mix 1 turns L into mid)
+      CHECK(left.l > 2.0 * left.r);
+      CHECK(right.r > 2.0 * right.l);
+      CHECK(left.l > 0.2 * dry.l);  // ≥ −6 dB (16 lanes at Mix 1)
+      CHECK(right.r > 0.2 * dry.l);
+    }
+    // Mid and side both pass (side was silent at 4 and 16 lanes, Stages 1 and 3) …
+    const double floor = stages == 1 ? 0.2 * dry.l : 0.2 * lane;
+    CHECK(mid.l + mid.r > 2.0 * floor);
+    CHECK(side.l + side.r > 2.0 * floor);
+    if (n > 2) {  // … on both ears (2 lanes at Mix 1: mid comes out on one ear, as ever)
+      CHECK(mid.l > floor);
+      CHECK(mid.r > floor);
+      CHECK(side.l > floor);
+      CHECK(side.r > floor);
+    }
+  }
+}
+
+}  // namespace
+
+// BR.T (audit of BR.N): BR.N's pattern passed a mono signal but swapped L and R after Stages 2 at 4 and 16 lanes and
+// dropped the side signal after Stages 1 and 3 there.
+TEST_CASE("matrix: a stereo pair through 4 and 16 lanes at Mix 1 — L stays left, R right, mid and side both sound, Stages 1 … 3") {
+  checkStereo(4, 1.0);
+  checkStereo(16, 1.0);
+}
+
+TEST_CASE("matrix: a stereo pair through 2 … 16 lanes at Mix 1 and 0.55 — L stays left, R right, mid and side both sound" *
+          doctest::test_suite("slow")) {
+  checkStereo(2, 1.0);
+  checkStereo(8, 1.0);
+  for (const uint32_t n : kLaneCounts) checkStereo(n, 0.55);
 }

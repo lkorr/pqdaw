@@ -985,6 +985,8 @@ private:
   static void beforeJit(void* self, const engine::BackgroundJob& job);
   void workerMain();
   uint32_t slotForParam(const std::string& key);  // allocates (mutex_); grows the engine's param block (M4)
+  uint32_t paramSlotIfAny(const std::string& key) const;  // MD.5: the key's slot, kNone: it has none (never allocates)
+  std::unordered_map<uint32_t, bool> wirePolarity_;  // MD.5: a Depth cable's polarity as its scale / offset were last written (UI thread)
   // M6 review L4: the slot key of lowered param `key` in project `p`. A tuning param ("tuning:<id>:<name>") gets one
   // slot per node table ("…#t<table>"): an edit that needs a new table (a MOS size with its generator) writes the new
   // values into the new table's slots, which only the images compiled with that table read, so the playing image

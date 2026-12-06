@@ -65,6 +65,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "pq/core/mpsc_queue.h"
@@ -166,6 +167,13 @@ public:
   // The pushes are wait-free SPSC; each then calls wake() (and so the wake hook, which may take a lock): UI thread.
   bool post(const TransportCommand& c) noexcept;            // transport (wakes the engine)
   bool setParam(uint32_t index, float value) noexcept;      // project param write
+  // MD.5: several writes that land in ONE audio block (all of them or — the ring full — none): a cable's scale and
+  // offset on a polarity flip, which one at a time could straddle a block (a jump of up to the depth for that block).
+  struct ParamWrite {
+    uint32_t index;
+    float value;
+  };
+  bool setParams(std::span<const ParamWrite> writes) noexcept;
   // M4 review M4: the param ring holds at least `capacity` writes from now on (a larger ring is chained behind the
   // current one: the audio thread drains the old ring first, so the writes stay in order). Allocates. The program's
   // param block itself grows with ProjectProgram::reserveProjectParams (any non-RT thread).
@@ -281,10 +289,6 @@ private:
     uint32_t slot;
     float hz, velocity;
     uint32_t frames;
-  };
-  struct ParamWrite {
-    uint32_t index;
-    float value;
   };
   struct SlotSource {
     Engine* engine;

@@ -176,7 +176,10 @@ void MetaFace::paintJacks(ui::FacePainter& p, const FaceEnv& env) const {
   }
 }
 
-ui::Cursor Face::cursor(int32_t part) const noexcept { return part >= 0 ? ui::Cursor::ResizeNS : ui::Cursor::Inherit; }
+ui::Cursor Face::cursor(int32_t part) const noexcept {
+  if (MetaFace::isDepthPart(part)) return kDepthCursor;  // MD.5: a modulation ring, not the control under it
+  return part >= 0 ? ui::Cursor::ResizeNS : ui::Cursor::Inherit;
+}
 
 void MetaFace::describe(int32_t part, std::string& title, std::string& body) const {
   if (isDepthPart(part) && target_ != nullptr) {  // MD.2: an arc names its control's cables

@@ -20,6 +20,7 @@
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/document/wire_depth.h"
@@ -418,4 +419,32 @@ TEST_CASE("TL.1: a source wire's tap is a Meta edit, saved with the wire; a devi
   REQUIRE(dev != nullptr);
   CHECK_FALSE(d.store.dispatch(SetWireTap{dev->id, 10.0f}).ok());
   CHECK_FALSE(d.store.dispatch(SetWireTap{id, std::numeric_limits<float>::infinity()}).ok());
+}
+
+// MD.5 (audit #7): an atom block's output is bounded where its atom bounds it. The Phase Accumulator module's Out is
+// amp · frac(phasor + phase) — 0 … 1 — so a cable from it into a knob is unipolar over the whole depth (it was read as
+// ±1: a ring to both sides at half the span, for a source that only moves one way).
+TEST_CASE("wire laws (MD.5): the Phase Accumulator's Out is a 0 … 1 source — a new cable from it is unipolar, its map 1 · s + 0") {
+  Doc d;
+  PhaseAccumulatorRoles pa;
+  const BlockSet set = phaseAccumulatorBlocks(d.store.ids(), {}, &pa);
+  auto e = ops::pasteBlocks(d.doc(), d.store.ids(), d.keys, set);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(d.store.dispatch(e->command).ok());
+  const DeviceId group = e->devices.at(0);
+  REQUIRE(isGroupDevice(*findDevice(d.doc(), group).device));
+  Wire w;
+  w.from = group;
+  w.port = std::string(kMainPort);
+  w.to = d.env;
+  w.param = "attack";
+  const WireId id = d.run(ops::connect(d.doc(), d.store.ids(), w));
+  const Wire* made = findWire(d.doc(), id);
+  REQUIRE(made != nullptr);
+  CHECK(made->law == WireLaw::Depth);
+  CHECK_FALSE(made->bipolar);
+  CHECK(declaredRange(d.doc(), *made) == SourceRange{0.0, 1.0});
+  const DepthMap m = depthMap(declaredRange(d.doc(), *made), made->bipolar);
+  CHECK(m.scale == 1.0);
+  CHECK(m.offset == 0.0);
 }

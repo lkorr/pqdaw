@@ -113,10 +113,18 @@ uint64_t Element::liveKey(const PanelTarget& t) const {
     h = mix(h, t.info(b).generation);
     h = mix(h, std::bit_cast<uint64_t>(t.position(b)));
     h = mix(h, t.driven(b) ? 1u : 0u);
-    if (const ui::ModulationRing* m = t.modulation(b))
-      for (const float x : {m->lo, m->hi, m->current, m->liveLo, m->liveHi}) h = mix(h, std::bit_cast<uint32_t>(x));
-    for (const DepthArc& a : t.depthArcs(b)) {  // MD.1: a depth arc moved, came or went
-      h = mix(h, a.wire.value ^ (a.focused ? 1ull << 40 : 0) ^ (a.bipolar ? 1ull << 41 : 0));
+    // MD.5: a control with depth arcs draws them in place of the host's ring — of the ring only the live range shows
+    // (a brighter segment on the outermost arc), so only that repaints it (it was every field, on every poll).
+    const std::span<const DepthArc> arcs = t.depthArcs(b);
+    if (const ui::ModulationRing* m = t.modulation(b)) {
+      if (arcs.empty())
+        for (const float x : {m->lo, m->hi, m->current, m->liveLo, m->liveHi}) h = mix(h, std::bit_cast<uint32_t>(x));
+      else if (m->active)
+        for (const float x : {m->liveLo, m->liveHi}) h = mix(h, std::bit_cast<uint32_t>(x));
+    }
+    for (const DepthArc& a : arcs) {  // MD.1: a depth arc moved, came or went
+      h = mix(h, a.wire.value ^ (a.focused ? 1ull << 40 : 0) ^ (a.bipolar ? 1ull << 41 : 0) ^ (a.overLo ? 1ull << 42 : 0) ^
+                     (a.overHi ? 1ull << 43 : 0) ^ (static_cast<uint64_t>(a.colour) << 44));
       h = mix(h, std::bit_cast<uint32_t>(a.lo) ^ (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.hi)) << 32));
       h = mix(h, std::bit_cast<uint32_t>(a.end));
     }
@@ -446,7 +454,9 @@ bool ValueElement::paintDepth(ui::FacePainter& p, const ElementEnv& env, size_t 
   arcCount_[slot] = static_cast<uint32_t>(arcs.size());
   arcPpu_ = p.transform().scale;  // MD.4: device px per unit (depthCovers' grab)
   if (arcs.empty()) return false;
-  paintDepthArcs(p, *tr, arcs, env.theme->face.body, env.hovered || depth_.active());  // MD.3: lit under the pointer
+  DepthLive live;  // MD.5: what the modulation sweeps now, where the host measures it
+  if (const ui::ModulationRing* m = env.target->modulation(*b); m != nullptr && m->active) live = {m->liveLo, m->liveHi};
+  paintDepthArcs(p, *tr, arcs, env.theme->face.body, env.hovered || depth_.active(), live);  // MD.3: lit under the pointer
   return true;
 }
 
@@ -586,21 +596,15 @@ public:
   };
 
   bool interactive() const noexcept override { return true; }
-  uint32_t staticLayerCount() const noexcept override { return 2; }
-  Rgba staticLayerColour(const ui::Theme& th, uint32_t layer) const noexcept override {
-    return layer == 0 ? th.face.track : th.face.tick;
-  }
-  void paintStatic(ui::FacePainter& p, uint32_t layer) const override {
+  uint32_t staticLayerCount() const noexcept override { return 1; }
+  Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return th.face.track; }
+  void paintStatic(ui::FacePainter& p, uint32_t) const override {
     const Rgba w = ui::rgba(255, 255, 255);
     const G g = geom();
-    if (layer == 0) {
-      if (pointer() == "pie") p.disc(g.c, g.r, ui::mulAlpha(w, 0.55f));
-      else p.arc(g.c, g.r, g.a0, g.a0 + g.sweep, track(), w, ui::LineCap::Round);
-      return;
-    }
-    // The ends of the travel: two short ticks outside the track.
-    if (g.sweep < 2.0f * kPi - 0.01f)
-      for (const float a : {g.a0, g.a0 + g.sweep}) p.line(polar(g.c, g.r + track() * 0.5f + 1.0f, a), polar(g.c, g.r + track() * 0.5f + 3.5f, a), 1.0f, w);
+    if (pointer() == "pie") p.disc(g.c, g.r, ui::mulAlpha(w, 0.55f));
+    else p.arc(g.c, g.r, g.a0, g.a0 + g.sweep, track(), w, ui::LineCap::Round);
+    // (The ends of the travel — two short ticks outside the track — are painted live since MD.5 (paintLive), so that
+    // they give way to the modulation rings, whose first one lies across them.)
   }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
@@ -621,6 +625,9 @@ public:
     // MD.1: the focused cables' DEPTH ARCS (pq/views/depth_arcs.h; MD.2: ValueElement::paintDepth) replace the ring
     // while they show.
     if (!paintDepth(p, env)) {
+      if (g.sweep < 2.0f * kPi - 0.01f && !env.ghost)  // the ends of the travel (the static layer's, before MD.5)
+        for (const float e : {g.a0, g.a0 + g.sweep})
+          p.line(polar(g.c, g.r + track() * 0.5f + 1.0f, e), polar(g.c, g.r + track() * 0.5f + 3.5f, e), 1.0f, th.face.tick);
       if (const ui::ModulationRing* m = binding() != nullptr ? t.modulation(*binding()) : nullptr; m != nullptr && m->active)
         paintRing(p, g, *m);
       else if (binding() != nullptr && t.driven(*binding()))

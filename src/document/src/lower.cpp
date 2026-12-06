@@ -2030,8 +2030,11 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // hz + freq) or a native engine's input that reads a frequency gives the note's frequency, one that reads a phase its
   // phase; anything else (an Envelope module's `in`, a VCA's signal) nothing, so that input keeps its default — the
   // Envelope module is its envelope (0 … 1), not the note's Hz times it. Nested groups are followed.
+  // MD.5: memoised per group (it was a scan of every wire per call, per In wire and again from `meaningless`).
+  std::unordered_map<uint32_t, meta::Reads> readsMemo;
   std::function<meta::Reads(DeviceId, uint32_t)> groupReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
-    bool phase = false;
+    if (const auto it = readsMemo.find(g.value); it != readsMemo.end()) return it->second;
+    bool phase = false, frequency = false;
     for (const Wire& w : wires) {
       if (w.toMixer() || w.fromNoteSource() || w.from != g || w.port != kGroupInPort) continue;
       const auto at = where.find(w.to.value);
@@ -2046,18 +2049,53 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
         if (const meta::Type* mt = meta::findType(metaDeviceType(t)))
           if (const int32_t i = mt->inputIndex(w.param); i >= 0) r = mt->inputs[static_cast<size_t>(i)].reads;
       }
-      if (r == meta::Reads::Frequency) return r;
+      frequency = frequency || r == meta::Reads::Frequency;
       phase = phase || r == meta::Reads::Phase;
+      if (frequency) break;
     }
-    return phase ? meta::Reads::Phase : meta::Reads::Signal;
+    const meta::Reads out = frequency ? meta::Reads::Frequency : phase ? meta::Reads::Phase : meta::Reads::Signal;
+    readsMemo.emplace(g.value, out);
+    return out;
   };
-  // Whether wire `w` (into a group's main input) is one from an instrument group's In that gives the group nothing.
+  // MD.5 (audit #10): what the In terminal of a NESTED group carries when notes feed it — the note's frequency or its
+  // phase (groupReads of that group, handed down from an instrument group's In, through nested groups) — else Signal:
+  // an ordinary signal, or nothing known. Only when every cable into the group's main input comes from such an In. A
+  // cable out of that In into something of another meaning (an Envelope module's `in`, a VCA's signal beside an atom
+  // block that reads the frequency) then carries nothing, as it would straight from the instrument's In: each cable is
+  // resolved by what IT reaches, not the group as a whole.
+  std::unordered_map<uint32_t, meta::Reads> carriedMemo;
+  std::function<meta::Reads(DeviceId, uint32_t)> noteCarried = [&](DeviceId g, uint32_t depth) -> meta::Reads {
+    if (const auto it = carriedMemo.find(g.value); it != carriedMemo.end()) return it->second;
+    meta::Reads out = meta::Reads::Signal;
+    bool any = false, all = true;
+    if (depth < kMaxGroupDepth)
+      for (const Wire& w : wires) {
+        if (w.toMixer() || w.to != g || (w.param != kMainPort && w.param != "x")) continue;
+        const auto at = w.fromNoteSource() || w.port != kGroupInPort ? where.end() : where.find(w.from.value);
+        const LDev* src = at == where.end() ? nullptr : &devs[at->second.first][at->second.second];
+        meta::Reads c = meta::Reads::Signal;
+        if (src != nullptr && src->callee == &groupNotesPatch()) c = groupReads(g, 0);
+        else if (src != nullptr && isGroupDevice(*src->device) && noteCarried(w.from, depth + 1) == groupReads(g, 0)) c = groupReads(g, 0);
+        else if (src != nullptr && isGroupDevice(*src->device) && noteCarried(w.from, depth + 1) != meta::Reads::Signal) continue;  // carries nothing
+        else all = false;
+        if (c != meta::Reads::Signal) out = c, any = true;
+      }
+    if (!any || !all) out = meta::Reads::Signal;
+    carriedMemo.emplace(g.value, out);
+    return out;
+  };
+  // Whether wire `w` (into a group's main input) is one from an instrument group's In (or a nested In carrying its
+  // note signal) that gives the group nothing.
   auto meaningless = [&](const Wire& w, DeviceId g) {
     if (w.fromNoteSource() || w.port != kGroupInPort) return false;
     const auto at = where.find(w.from.value);
-    if (at == where.end() || devs[at->second.first][at->second.second].callee != &groupNotesPatch()) return false;
+    if (at == where.end()) return false;
+    const LDev& src = devs[at->second.first][at->second.second];
     const meta::Reads r = groupReads(g, 0);
-    return r != meta::Reads::Frequency && r != meta::Reads::Phase;
+    if (src.callee == &groupNotesPatch()) return r != meta::Reads::Frequency && r != meta::Reads::Phase;
+    // MD.5: or from a nested group's In that carries the note's Hz / phase for another reader.
+    const meta::Reads c = isGroupDevice(*src.device) ? noteCarried(w.from, 0) : meta::Reads::Signal;
+    return c != meta::Reads::Signal && r != c;
   };
   std::unordered_map<uint32_t, bool> unfedMemo;
   std::function<bool(DeviceId, uint32_t)> unfedGroup = [&](DeviceId g, uint32_t depth) -> bool {
@@ -2350,7 +2388,8 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     // meta module did. MD.2: a nested group's main input means what its own In reaches inside it (groupReads).
     if (!w.fromNoteSource() && sourcePort != graph::kNone && w.port == kGroupInPort) {
       const LDev& sd = devs[lw.fromNode][lw.fromDev];
-      if (sd.callee == &groupNotesPatch()) {
+      // What this cable's target makes of a note's signal.
+      auto targetReads = [&] {
         meta::Reads reads = meta::Reads::Signal;
         if (!dd.bypass && isAtomDevice(*dd.device) && lw.paramNode == graph::kNone) reads = meta::Reads::Frequency;
         if (!dd.bypass && isGroupDevice(*dd.device) && lw.paramNode == graph::kNone)
@@ -2358,6 +2397,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
         if (lw.input && !dd.bypass && isMetaDevice(*dd.device))
           if (const meta::Type* t = meta::findType(metaDeviceType(*dd.device)))
             if (const int32_t i = t->inputIndex(w.param); i >= 0) reads = t->inputs[static_cast<size_t>(i)].reads;
+        return reads;
+      };
+      if (const meta::Reads carried = sd.callee != &groupNotesPatch() && isGroupDevice(*sd.device) ? noteCarried(w.from, 0) : meta::Reads::Signal;
+          carried != meta::Reads::Signal && targetReads() != carried) {
+        st.status = WireStatus::Inactive;  // MD.5: the nested In carries the note's Hz (or phase) for another reader
+        wp.states.push_back(st);
+        continue;
+      }
+      if (sd.callee == &groupNotesPatch()) {
+        const meta::Reads reads = targetReads();
         if (reads == meta::Reads::Phase) {
           sourcePort = signalOutput(*sd.callee, "phase");
         } else if (reads != meta::Reads::Frequency) {
@@ -4056,10 +4105,19 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
   const std::string id = std::to_string(t.id.value);
   // T4.7: the depth of every Depth wire into this track (a param of the target's patch; MD.1: with its normalisation,
   // wire_depth.h — a polarity toggle rewrites the scale and offset, ProjectLink::applyDeviceParams).
+  // MD.5: a source's declared range once per source (one LFO into many knobs: it was a walk per cable).
+  std::vector<std::pair<const Wire*, SourceRange>> ranges;
+  auto rangeOf = [&](const Wire& w) {
+    if (w.fromNoteSource() || w.fromMixerOut()) return declaredRange(doc, w);
+    for (const auto& [x, r] : ranges)
+      if (x->from == w.from && x->port == w.port) return r;
+    ranges.emplace_back(&w, declaredRange(doc, w));
+    return ranges.back().second;
+  };
   for (const uint32_t wi : wp.wiresInto(index))
     if (const LWire& w = wp.wires[wi]; w.wire->depth() && !w.input) {  // a Raw wire has no depth
       const std::string wid = std::to_string(w.wire->id.value);
-      const DepthMap m = depthMap(declaredRange(doc, *w.wire), w.wire->bipolar);
+      const DepthMap m = depthMap(rangeOf(*w.wire), w.wire->bipolar);
       out.push_back(LoweredParam{"wire" + wid + ":amount", index, "w" + wid, static_cast<float>(w.wire->amount),
                                  ParamRef::wireAmount(w.wire->id)});
       out.push_back(LoweredParam{"wire" + wid + ":scale", index, "wk" + wid, static_cast<float>(m.scale), std::nullopt});

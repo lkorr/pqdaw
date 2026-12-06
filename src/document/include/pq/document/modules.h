@@ -717,14 +717,16 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 // them. The controls are value blocks of the Matrix group (kMatrixRoleSetting), wired into the stage groups:
 //   Mix     0 … 1 (default 1). A "Mix k" group: θ = Mix · 45°, s = sin θ, c = √(max(1 − s², 0)) — c² + s² = 1 by
 //           construction, whatever the sine kernel's last bits — then log2 N stages of butterflies on `channel` pairs
-//           (i, i + span), span = 1, 2, … N / 2:  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`),
-//           or the other way round (a' = c·a + s·b, b' = c·b − s·a) where matrixButterflyTurnsBack says (BR.N), repacked.
+//           (i, i + span), span = 1, 2, … N / 2 (matrixButterflyPartner: at 4 lanes the last level pairs (1, 4) and
+//           (2, 3)):  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`), or the other way round
+//           (a' = c·a + s·b, b' = c·b − s·a) where matrixButterflyTurnsBack says (BR.N, BR.T), repacked.
 //           Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the signs (every
 //           entry ±1 / √N). BR.N: the turns are chosen so that EQUAL lanes (a mono signal broadcast, or what Lanes makes of
 //           one) are not gathered into one lane — with every butterfly turned the same way, Mix 1 put all of them on the
 //           last lane, the Delays after it delayed that one lane only, and Mix 2 → Merge cancelled it exactly (Stages 2
-//           silent, Stages 1 hard right, at 4 … 16 lanes). Now Mix 1 keeps equal lanes equal at 4 and 16 lanes and spreads
-//           them over half of the lanes at 8, both ears of a Merge after it alike (matrixButterflyTurnsBack: the
+//           silent, Stages 1 hard right, at 4 … 16 lanes). BR.T: and so that a STEREO pair spread by Lanes (L on the even
+//           lanes, R on the odd ones) comes back the right way round from a Merge at every stage count, mid and side
+//           alike (matrixButterflyTurnsBack: the numbers and the
 //           trade-off). Same atoms, same cost. 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
 //           cost one evaluation per block in which Mix moves (a Control region), or per sample when a cable drives Mix
 //           at audio rate — then the matrix is orthogonal sample by sample. While the KNOB moves, the engine ramps c and
@@ -789,16 +791,39 @@ struct MatrixOptions {
   bool active = true;
 };
 BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
-// BR.N: whether the butterfly on lanes (i, i + span) of an N-lane Mix turns the other way (a' = c·a + s·b,
-// b' = c·b − s·a). The levels pair up from the last: in a pair (span / 2, span) the level `span` turns back where bit
-// span / 2 of i is CLEAR, the level `span / 2` where bit `span` is set; with log2 N odd the first level (span 1) where
-// bit 2 is set. (From an exhaustive search over per-level index-bit masks and polarities, N = 2 … 16: at Mix 1 it leaves
-// as few lanes empty as a butterfly network can — none at 4 and 16, half at 8 — for equal and for alternating lanes;
-// every lane's delay of the next stage reaches both ears of a Merge; and equal lanes pass Mix 1 → Merge unchanged at 4
-// and 16 lanes (they are its eigenvector), at −3 dB on both ears at 8. The price: at 4 and 16 lanes a stereo pair's
-// side (L = −R) leaves Mix 1 → Merge silent (at 4 lanes no butterfly network passes both mid and side; the mono case
-// won); its energy is in the lanes, so a Delays stage after it brings it out. 2 lanes is a plain rotation.)
+// BR.N / BR.T: whether the butterfly of lane i (bit `span` of i clear) at level `span` of an N-lane Mix turns the other
+// way (a' = c·a + s·b, b' = c·b − s·a). 8 and 16 lanes: the first level (span 1) where bit 1 of i is set, the middle
+// levels where its top bit (N / 2) is set, the last one (span N / 2) where bit 1 is clear. 4 lanes: only the last
+// level, where bit 0 is clear. Never at 2 lanes (one plain rotation: Mix 1 turns a mono pair to one side, as ever).
+// And matrixButterflyPartner: the lane it is paired with — i + span, but at 4 lanes the last level pairs (0, 3) and
+// (1, 2).
+// What that gives, for a stereo pair through Lanes → Mix → Merge against Lanes → Merge (tests/document/test_matrix.cpp
+// "a stereo pair"; from an exhaustive search over the sign patterns at 4 lanes — every pairing of the lanes per level —
+// and at 8 lanes — 4096 — and over the per-level index-parity patterns at 16 — 65536):
+//   Stages 1          the pair itself, L left and R right, mid and side alike, no crosstalk at any Mix: at Mix 1
+//                     × 1 at 4 lanes, × 1 / √2 at 8 (−3 dB), × 1 / 2 at 16 (−6 dB), rising to 1 towards Mix 0.
+//   Stages 2 and up   at 8 and 16 lanes an input's energy reaches both ears equally at Mix 1 (never more in the other
+//                     ear than in its own at any Mix); at 4 lanes each ear keeps its own input (below).
+//   empty lanes       what the next Delays stage gets at Mix 1: a mono signal and a side signal fill every lane
+//                     equally at 4 and 16 lanes (a signal on one side only: half of them); at 8 lanes it is the other
+//                     way round — mono and side fill 4 of the 8, one side all 8.
+// The trade-offs taken. 4 LANES: with the pairs (i, i + 2) no sign pattern keeps a stereo pair (all 16 turn it by
+// 45° — L' = (L − R) / √2 — or pass its mid or its side alone after one stage; BR.N's swapped L and R after two). With the last level on (0, 3)
+// and (1, 2) a pair spread by Lanes passes a Mix stage UNCHANGED at every Mix (it lies in the matrix's fixed subspace:
+// the first Mix of a Matrix does nothing to it, the Delays after it and the later Mix stages do), and a lane reaches
+// one ear only: 4 lanes diffuse each ear on its own (Stages 2: L's two delays in the left ear, R's in the right), the
+// ears cross from Stages 3. Nothing found with 4 butterflies does both. 8 LANES: kept as BR.N had it. A pattern that
+// leaves no lane empty for a mono signal exists (72 of the 4096), but a Hadamard matrix of order 8 can only do that
+// with one lane carrying 9 / 16 of the energy and seven 1 / 16 each (now: four lanes a quarter each), it passes
+// Stages 1 at −9 dB, leaves 3 lanes empty for a signal on one side and leaks between the ears below Mix 1. So the stock
+// 8-lane Reverb's first Delays stage smears a mono input over 4 delays, not 8 (its later stages over all of them).
+// 16 LANES: BR.N's pattern passed a mono pair unchanged but dropped its side and swapped the ears after two stages;
+// this one passes both at −6 dB. Several hundred of the 65536 parity patterns do the same for a stereo pair; among 27
+// of them tried in the stock 16-lane Reverb this one rings least (tests/app/test_reverb.cpp "no ringing mode": the
+// strongest bin of the late tail 4.1 / 4.2 / 3.3 dB above its neighbourhood for Room / Hall / Plate; the candidates
+// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1).
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
+uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
 DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage);
 // … and what is inside it (no group device): "Mix k" reading the Matrix's Mix block `mix`, "Delays `stage`" reading

@@ -65,6 +65,7 @@ public:
   void endDepth() override { t_.endDepth(); }
   void cancelDepth() override { t_.cancelDepth(); }
   void togglePolarity(doc::WireId w) override { t_.togglePolarity(w); }
+  void resetDepth(doc::WireId w) override { t_.resetDepth(w); }
   std::string depthHelp(doc::WireId w) const override { return t_.depthHelp(w); }
   bool showPosition(const doc::Binding& b, std::optional<double> p) override { return t_.showPosition(b, p); }
   double tempoBpm() const override { return t_.tempoBpm(); }

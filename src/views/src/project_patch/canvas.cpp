@@ -777,21 +777,24 @@ float laneLine(float deviceScale) noexcept { return std::max(1.0f, std::round(de
 // is as wide as the module at every zoom and lane count, never wider (FD.13's page widened to its tabs: a narrow module
 // sat in an empty page). A tab is as tall as the nominal cell (kLaneTabCell); its width runs from
 // kLaneTabMinCell (a module narrower than that strip widens its page, as before) to kLaneTabMaxWide nominal cells.
+// MD.5: the cell's width is a FRACTION of a pixel wide where the page does not divide evenly — the tabs' edges are each
+// rounded to a pixel (laneTabRect), so the row ends exactly at the page's inset: the whole-pixel cell left up to
+// units − 1 px (about 9) unused at the right. (Past kLaneTabMaxWide the row stays at the page's left, as tabs do.)
 struct LaneTabCell {
   float w = 0.0f, h = 0.0f;
 };
 LaneTabCell laneTabCell(float deviceScale, float pageWidth, uint32_t lanes) noexcept {
   const float nominal = laneUnit(deviceScale, kLaneTabCell);
   const float units = kAllTabWidth + static_cast<float>(std::clamp<uint32_t>(lanes, 1, ProjectCanvas::kLaneTabsPerRow));
-  const float fit = std::floor((pageWidth - 2.0f * laneUnit(deviceScale, kLaneTabInset)) / units);
+  const float fit = (pageWidth - 2.0f * laneUnit(deviceScale, kLaneTabInset)) / units;
   LaneTabCell c;
   c.w = std::clamp(fit, std::max(1.0f, laneUnit(deviceScale, kLaneTabMinCell)), std::max(1.0f, kLaneTabMaxWide * nominal));
   c.h = nominal;  // (the height stays: a tab's foot sinks behind the cards, whose stack is half a nominal cell)
   return c;
 }
 float laneStripWidth(float deviceScale, const LaneTabCell& c, uint32_t lanes) noexcept {
-  return 2.0f * laneUnit(deviceScale, kLaneTabInset) + std::round(c.w * kAllTabWidth) +
-         c.w * static_cast<float>(std::min<uint32_t>(lanes, ProjectCanvas::kLaneTabsPerRow));
+  return 2.0f * laneUnit(deviceScale, kLaneTabInset) +
+         std::round(c.w * (kAllTabWidth + static_cast<float>(std::min<uint32_t>(lanes, ProjectCanvas::kLaneTabsPerRow))));
 }
 }  // namespace
 
@@ -841,15 +844,17 @@ bool ProjectCanvas::laneTabRect(uint32_t node, uint32_t lane, Rect& out) const {
   if (lane != kAllTab && lane >= n.maskLanes) return false;
   const float s = deviceScale();
   const LaneTabCell cell = laneTabCell(s, page.x1 - page.x0, n.maskLanes);
-  const float x0 = page.x0 + laneUnit(s, kLaneTabInset), allW = std::round(cell.w * kAllTabWidth);
+  // (MD.5: every edge rounded on its own — the tabs differ by a pixel where the cell is a fraction, and fill the row.)
+  const float x0 = page.x0 + laneUnit(s, kLaneTabInset);
+  auto edge = [&](float cells) { return x0 + std::round(cell.w * cells); };
   if (lane == kAllTab) {
-    out = Rect{x0, page.y0 - cell.h, x0 + allW, page.y0};
+    out = Rect{x0, page.y0 - cell.h, edge(kAllTabWidth), page.y0};
     return true;
   }
   // Rows of eight on the page's top edge, after the All tab; lanes 9–16 a row above, from lane 1's x.
-  const float lx = x0 + allW + cell.w * static_cast<float>(lane % kLaneTabsPerRow);
+  const float at = kAllTabWidth + static_cast<float>(lane % kLaneTabsPerRow);
   const float y1 = page.y0 - cell.h * static_cast<float>(lane / kLaneTabsPerRow);
-  out = Rect{lx, y1 - cell.h, lx + cell.w, y1};
+  out = Rect{edge(at), y1 - cell.h, edge(at + 1.0f), y1};
   return true;
 }
 
@@ -1427,6 +1432,10 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   ProjectPatchView& v = view_;
   const ProjectPatch& pp = v.patch();
   const float us = tree() ? tree()->scale() : 1.0f;
+  // MD.5: a click here re-asserts this view's modulation focus when another view has set it since (the Device view's
+  // cable layer): a click on the block that is already selected changes no selection, so nothing else would (a few
+  // compares when the focus is still this view's).
+  if (e.type == ui::PointerType::Up && e.button == ui::PointerButton::Left) v.syncModulationFocus();
   if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) {
     if (v.readout().edge != kNone && (e.pos.x != pointer_.x || e.pos.y != pointer_.y)) markDirty();
     pointer_ = e.pos;

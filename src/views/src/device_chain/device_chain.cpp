@@ -872,6 +872,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
         const doc::DeviceId cd = ctl->first;
         const std::string param = ctl->second;
         const doc::DeviceLoc cl = doc::findDevice(*ctx_.doc(), cd);
+        appendControlDepthItems(items, ctx_, cd, param);  // MD.5: its Depth cables' items (a submenu per cable)
         bool any = false;
         if (cl.track != nullptr && (!macroMappingOf(*ctx_.doc(), cd, param) ||
                                     findAutomationLane(*ctx_.doc(), doc::ParamRef::device(cd, param)).lane != nullptr)) {

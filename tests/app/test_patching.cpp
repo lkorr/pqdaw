@@ -855,7 +855,10 @@ namespace {
 // input, as the user's patch: wire 51), and a free Value probe (linear 0 … 1, its knob at 0) on the track whose output is
 // the Keys mixer's input (`fromIn` false: the module not wired from In). `cable`: the user's cable from the Envelope module into the probe's knob (ops::connect: Depth
 // 0.5, the envelope's natural polarity). The render's samples are the probe's value (times the mixer).
-Lowered envelopeIntoKnob(bool cable, double knob = 0.0, bool fromIn = true) {
+// MD.5 (`mixed`): the Envelope module sits in a user's group G inside the instrument, beside an atom block that reads
+// G's In (In → G; G's In → the Envelope module and → the atom): G's In carries the note's frequency for the atom, and
+// the Envelope module's `in` still gets nothing from it.
+Lowered envelopeIntoKnob(bool cable, double knob = 0.0, bool fromIn = true, bool mixed = false) {
   DocumentStore store;
   IdSource& ids = store.ids();
   const TrackId keys = ids.track();
@@ -864,6 +867,19 @@ Lowered envelopeIntoKnob(bool cable, double knob = 0.0, bool fromIn = true) {
   keysTrack(b, ids, keys, inst);
   EngineModuleOptions o;
   o.inGroup = inst;
+  DeviceId outer, reader;
+  if (mixed) {
+    outer = ids.device(), reader = ids.device();
+    auto g = std::make_shared<Device>(*makeGroup(outer));
+    g->name = "Mixed";
+    g->group = inst;
+    b.commands.push_back(AddDevice{keys, g, kAppend});
+    gOffPath.push_back(outer);
+    auto a = std::make_shared<Device>(*atomDevice(reader, "abs", true));
+    a->group = outer;
+    b.commands.push_back(AddDevice{keys, a, kAppend});
+    o.inGroup = outer;
+  }
   EngineRoles roles;
   const BlockSet env = engineModuleBlocks(ids, ModuleKind::Envelope, o, &roles);
   for (const DevicePtr& d : env.devices) {
@@ -877,7 +893,13 @@ Lowered envelopeIntoKnob(bool cable, double knob = 0.0, bool fromIn = true) {
   b.commands.push_back(AddDevice{keys, p, kAppend});
   REQUIRE(store.dispatch(b).ok());
   wired(store);
-  if (fromIn) connect(store, inst, std::string(kGroupInPort), roles.group, "");  // the group's In → the Envelope module
+  if (mixed) {
+    connect(store, inst, std::string(kGroupInPort), outer, "");
+    connect(store, outer, std::string(kGroupInPort), roles.group, "");
+    connect(store, outer, std::string(kGroupInPort), reader, "x");
+  } else if (fromIn) {
+    connect(store, inst, std::string(kGroupInPort), roles.group, "");  // the group's In → the Envelope module
+  }
   if (cable) {
     Wire ends;
     ends.from = roles.group;
@@ -927,4 +949,23 @@ TEST_CASE("MD.2 bug 2026-12-05_14-49-46: an Envelope module fed from the instrum
     CHECK(peak > 0.1f * h);      // it moves
     CHECK(peak <= h * 1.001f);   // never past half the travel (the bug: at the top)
   }
+}
+
+// MD.5 (audit #10): the meaning of a nested group's In was one for the whole group, a frequency whenever anything in it
+// read one — so an Envelope module beside an atom block (or a Phase Accumulator) in a user's group got the note's Hz on
+// its `in` again (the bug above, for a mixed group). Each cable out of that In is now resolved by what IT reaches.
+TEST_CASE("MD.5: an Envelope module beside a frequency reader in one group — the group's In gives the reader the note's Hz, the Envelope nothing") {
+  constexpr uint32_t kFrames = 2944;
+  const golden::Channels base = render(envelopeIntoKnob(false, 0.0), kFrames);
+  auto probe = [&](const golden::Channels& c) {
+    std::vector<float> out(c.front().size());
+    for (size_t i = 0; i < out.size(); ++i) out[i] = c.front()[i] - base.front()[i];
+    return out;
+  };
+  const std::vector<float> alone = probe(render(envelopeIntoKnob(true, 0.0, false), kFrames));
+  const std::vector<float> mixed = probe(render(envelopeIntoKnob(true, 0.0, true, true), kFrames));
+  REQUIRE(*std::max_element(alone.begin(), alone.end()) > 0.0f);
+  float worst = 0.0f;
+  for (size_t i = 0; i < alone.size(); ++i) worst = std::max(worst, std::fabs(mixed[i] - alone[i]));
+  CHECK(worst < 1e-6f);  // its envelope, as the module alone (the bug: 220 × it, the knob pinned at the top)
 }

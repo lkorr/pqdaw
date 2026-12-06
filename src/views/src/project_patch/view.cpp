@@ -86,6 +86,9 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
     if (bits & view_change::kModFocus) {  // MD.1: the knobs' depth arcs (faces and opened panels) follow the focus
+      // MD.5: another view set the focus (the Device view's cable layer): the selection here sets it again when it is
+      // next touched, also to the block it was last set from (the key said "unchanged" and the rings stayed unlit).
+      if (ctx_.modulationFocus() != focusSet_) focusKey_.clear();
       canvas_->markDirty();
       for (panel::PanelWindow* w : windows_)
         if (w->visible()) w->markDirty();
@@ -883,6 +886,13 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     }
   }
   if (rebuildNeeded) stale_ = true;
+  // MD.3: a cable came or went out of the selected block: the focus is what the selection gives now. MD.5: also while
+  // this view is hidden (the Device view draws from the focus; the ids are the last shown scene's, the document's wires
+  // decide).
+  if (c.structural() && !shown()) {
+    focusKey_.clear();
+    syncModulationFocus();
+  }
   if (!shown()) return;
   if (stale_) {
     rebuild();
@@ -892,7 +902,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     canvas_->markDirty();
     refreshAutomation();  // TL.6: a lane edited, an automated control set by hand
   }
-  if (c.structural()) {  // MD.3: a cable came or went out of the selected block: the focus is what the selection gives now
+  if (c.structural()) {  // (MD.3, above: after the rebuild, with the new scene's selection)
     focusKey_.clear();
     syncModulationFocus();
   }
@@ -1934,7 +1944,8 @@ void ProjectPatchView::syncModulationFocus() {
   if (key == focusKey_) return;
   focusKey_ = std::move(key);
   const doc::Snapshot& s = ctx_.doc();
-  ctx_.setModulationFocus(s ? modulationFocusOf(*s, wires, devices) : std::vector<doc::WireId>{});
+  focusSet_ = s ? modulationFocusOf(*s, wires, devices) : std::vector<doc::WireId>{};  // (sorted, unique: as the context keeps it)
+  ctx_.setModulationFocus(focusSet_);
 }
 
 bool ProjectPatchView::deleteSelection() {
@@ -2719,6 +2730,8 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     const doc::DeviceId d = n.device;
     // TX.knob-curves: over a knob / slider of the block's face or panel, its curve first.
     const doc::Device* pdev = ctx_.doc() != nullptr ? doc::findDevice(*ctx_.doc(), d).device : nullptr;
+    // MD.5: over a control (or its modulation ring): its Depth cables' items first, a submenu per cable.
+    if (const doc::Binding c = controlAt(at); c.device.valid()) appendControlDepthItems(items, ctx_, c.device, c.name);
     if (pdev != nullptr && doc::isPluginDevice(*pdev)) {  // PB.7: a plugin param's strip entry (no knob curves: plugins have none)
       const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at);
       if (const std::optional<uint32_t> id = doc::pluginParamId(fh.param)) {

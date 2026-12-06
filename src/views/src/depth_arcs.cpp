@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <unordered_map>
 
 #include "pq/document/edit_ops.h"
 #include "pq/document/wire_depth.h"
@@ -42,6 +43,19 @@ void DepthEditor::togglePolarity(doc::WireId wire) {
   const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
   if (w == nullptr || !w->depth()) return;
   auto e = doc::ops::setWirePolarity(*s, wire, !w->bipolar);
+  if (!e) {
+    ctx_.setStatus(e.error().message);
+    return;
+  }
+  if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+  ctx_.setLastDepthWire(wire);
+  if (const doc::Wire* x = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *x));
+}
+void DepthEditor::reset(doc::WireId wire) {
+  const doc::Snapshot& s = ctx_.doc();
+  const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
+  if (w == nullptr || !w->depth()) return;
+  auto e = doc::ops::setWireAmount(*s, wire, doc::kDefaultWireAmount);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return;
@@ -165,15 +179,19 @@ void snapDepthArcs(std::span<DepthArc> arcs, int32_t steps) noexcept {
   }
 }
 
-void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot) {
+void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot, DepthLive live) {
   const float s = t.scale;
   for (size_t i = 0; i < arcs.size(); ++i) {
     const DepthArc& a = arcs[i];
     const bool lit = a.focused || hot;  // MD.3: idle rings thin and quiet; the focus or the pointer lights them
     const bool handle = a.focused || (hot && i + 1 == arcs.size());
-    const float w = (lit ? 2.2f : 1.5f) * s;
-    const ui::Rgba col = ui::withAlpha(a.colour, lit ? 235 : 150);
-    const float hr = w * 0.5f + 1.3f * s;  // the depth handle at knob + depth
+    const float w = (lit ? 2.4f : 1.25f) * s;  // MD.5: idle against lit told apart at a glance (they were 1.5 / 2.2)
+    const ui::Rgba col = ui::withAlpha(a.colour, lit ? 245 : 125);
+    // The depth handle at knob + depth; MD.5: a small one on every arc (what a press grabs), the big ringed one lit.
+    const float hr = handle ? w * 0.5f + 1.3f * s : w * 0.5f + 0.7f * s;
+    const bool swept = i + 1 == arcs.size() && live.hi >= live.lo;  // MD.5: the live range, on the outermost arc
+    const ui::Rgba bright = ui::lerp(ui::withAlpha(a.colour, 255), ui::rgba(255, 255, 255), 0.6f);
+    const float tick = w * 0.5f + 1.6f * s;  // MD.5: half the length of an overflow tick across the arc
     if (t.kind == DepthTrack::Kind::Rotary) {
       auto ang = [&](float x) { return t.a0 + t.sweep * std::clamp(x, 0.0f, 1.0f); };
       const float r = t.r0 + t.step * static_cast<float>(i);
@@ -181,10 +199,18 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       p.arc(t.c, r, std::min(t.a0, t.a0 + t.sweep), std::max(t.a0, t.a0 + t.sweep), 0.75f * s, ui::withAlpha(a.colour, 40));
       const float m0 = std::min(ang(a.lo), ang(a.hi)), m1 = std::max(ang(a.lo), ang(a.hi));
       if (m1 - m0 > 1e-4f) p.arc(t.c, r, m0, m1, w, col, ui::LineCap::Round);
-      if (handle) {
-        p.disc(polarAt(t.c, r, ang(a.end)), hr, col);
-        p.ring(polarAt(t.c, r, ang(a.end)), hr, 0.75f * s, body);
+      if (swept) {
+        const float l0 = std::min(ang(live.lo), ang(live.hi)), l1 = std::max(ang(live.lo), ang(live.hi));
+        if (l1 - l0 > 1e-4f) p.arc(t.c, r, l0, l1, w, bright, ui::LineCap::Round);
+        else p.disc(polarAt(t.c, r, l0), w * 0.5f, bright);
       }
+      for (const bool hi : {false, true})
+        if (hi ? a.overHi : a.overLo) {
+          const float e = ang(hi ? 1.0f : 0.0f);
+          p.line(polarAt(t.c, r - tick, e), polarAt(t.c, r + tick, e), 1.0f * s, col);
+        }
+      p.disc(polarAt(t.c, r, ang(a.end)), hr, col);
+      if (handle) p.ring(polarAt(t.c, r, ang(a.end)), hr, 0.75f * s, body);
       continue;
     }
     const float lo = std::clamp(a.lo, t.shownLo, t.shownHi), hi = std::clamp(a.hi, t.shownLo, t.shownHi);
@@ -194,9 +220,19 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       p.line(pts[0], pts[1], w, col);
       for (const ui::Vec2 q : pts) p.disc(q, w * 0.5f, col);  // (round ends, as the rotary arcs have)
     }
-    if (handle && a.end >= t.shownLo && a.end <= t.shownHi) {
+    if (swept) {
+      const float l0 = std::clamp(live.lo, t.shownLo, t.shownHi), l1 = std::clamp(live.hi, t.shownLo, t.shownHi);
+      if (l1 - l0 > 1e-4f) p.line(t.at(l0, i), t.at(l1, i), w, bright);
+      else p.disc(t.at(l0, i), w * 0.5f, bright);
+    }
+    for (const bool top : {false, true})
+      if (const float e = top ? 1.0f : 0.0f; (top ? a.overHi : a.overLo) && e >= t.shownLo && e <= t.shownHi) {
+        const ui::Vec2 q = t.at(e, i);
+        p.line({q.x - t.side.x * tick, q.y - t.side.y * tick}, {q.x + t.side.x * tick, q.y + t.side.y * tick}, 1.0f * s, col);
+      }
+    if (a.end >= t.shownLo && a.end <= t.shownHi) {
       p.disc(t.at(a.end, i), hr, col);
-      p.ring(t.at(a.end, i), hr, 0.75f * s, body);
+      if (handle) p.ring(t.at(a.end, i), hr, 0.75f * s, body);
     }
   }
 }
@@ -238,17 +274,25 @@ std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g
   if (arcs.empty()) return {};
   std::string mod;
   for (auto it = arcs.rbegin(); it != arcs.rend(); ++it) mod += (mod.empty() ? "" : "; ") + g.depthHelp(it->wire);
-  return "Modulation: " + mod + ". Drag the ring to set the depth (Shift: fine), Alt+click it: unipolar / bipolar; the knob sets the base. ";
+  return "Modulation: " + mod +
+         ". Drag the ring to set the depth (Shift: fine), double-click it: the default depth, Alt+click it: unipolar / bipolar; the "
+         "knob sets the base. ";
 }
 
 void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthArc& a, DepthGestures& g) {
-  if ((e.mods & ui::mod::kAlt) != 0) {
-    g.togglePolarity(a.wire);
+  const bool alt = (e.mods & ui::mod::kAlt) != 0;
+  if (e.clicks >= 2 && !alt) {  // MD.5: a double-click: the default depth (the first click's press left no step)
+    g.resetDepth(a.wire);
     return;
   }
   wire_ = a.wire;
-  start_ = a.depth;
-  startDev_ = e.device;
+  flip_ = alt;
+  moved_ = false;
+  pressDev_ = startDev_ = e.device;
+  slop_ = kDepthClickPx * std::max(e.uiScale, 1e-3f);
+  if (flip_) return;  // MD.5: the polarity flips on the release, when the pointer has stayed (an Alt+drag flips nothing)
+  origin_ = start_ = last_ = a.depth;
+  fine_ = (e.mods & ui::mod::kShift) != 0;
   const float l = len(t.dragDir);
   dir_ = l > 0.0f ? ui::Vec2{t.dragDir.x / l, t.dragDir.y / l} : ui::Vec2{0.0f, -1.0f};
   px_ = std::max({t.dragUnits * e.pxPerUnit, t.dragPx * e.uiScale, 1e-3f});
@@ -258,24 +302,44 @@ void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthA
 bool DepthArcDrag::pointer(const FacePointer& e, DepthGestures& g) {
   if (!active()) return false;
   using K = FacePointer::Kind;
+  if (flip_) {
+    if (e.kind == K::Move && len({e.device.x - pressDev_.x, e.device.y - pressDev_.y}) > slop_) moved_ = true;
+    if (e.kind == K::Up) {
+      const doc::WireId w = wire_;
+      wire_ = {};
+      flip_ = false;
+      if (!moved_) g.togglePolarity(w);
+    }
+    return true;
+  }
   if (e.kind == K::Move) {
+    // MD.5: Shift pressed or released mid-drag: the drag carries on from the depth it has reached, at the new rate.
+    if (const bool fine = (e.mods & ui::mod::kShift) != 0; fine != fine_) {
+      fine_ = fine;
+      start_ = last_;
+      startDev_ = e.device;
+    }
     const double px = dot({e.device.x - startDev_.x, e.device.y - startDev_.y}, dir_);
-    const double fine = (e.mods & ui::mod::kShift) != 0 ? 0.1 : 1.0;
-    const double d = std::clamp(start_ + fine * px / static_cast<double>(px_), -1.0, 1.0);
-    g.setDepth(wire_, std::round(d * 1000.0) / 1000.0);
+    const double d = std::clamp(start_ + (fine_ ? 0.1 : 1.0) * px / static_cast<double>(px_), -1.0, 1.0);
+    last_ = std::round(d * 1000.0) / 1000.0;
+    g.setDepth(wire_, last_);
     return true;
   }
   if (e.kind == K::Up) {
     wire_ = {};
-    g.endDepth();
+    // MD.5: back where it began (a plain click, a drag there and back): no undo step.
+    if (last_ == origin_) g.cancelDepth();
+    else g.endDepth();
   }
   return true;  // (the wheel, a leave: nothing else while the drag runs)
 }
 
 void DepthArcDrag::cancel(DepthGestures& g) {
   if (!active()) return;
+  const bool flip = flip_;
   wire_ = {};
-  g.cancelDepth();
+  flip_ = false;
+  if (!flip) g.cancelDepth();
 }
 
 void depthArcSpan(double pos, double depth, bool bipolar, float& lo, float& hi, float& end) noexcept {
@@ -288,14 +352,21 @@ void depthArcSpan(double pos, double depth, bool bipolar, float& lo, float& hi, 
   end = static_cast<float>(e);
 }
 
-ui::Rgba depthColour(const doc::Wire& w) noexcept {
+void depthArcSpan(double pos, DepthArc& a) noexcept {
+  depthArcSpan(pos, a.depth, a.bipolar, a.lo, a.hi, a.end);
+  const double p = std::clamp(pos, 0.0, 1.0), d = std::fabs(a.depth);
+  constexpr double kEps = 1e-9;
+  a.overHi = (a.bipolar || a.depth > 0.0) && p + d > 1.0 + kEps;
+  a.overLo = (a.bipolar || a.depth < 0.0) && p - d < -kEps;
+}
+
+ui::Rgba depthPaletteColour(size_t index) noexcept {
   // (no amber or yellow: the knobs' own value arcs are amber)
-  static constexpr ui::Rgba kPalette[] = {
+  static constexpr ui::Rgba kPalette[kDepthColours] = {
       ui::signal_theme::kAccent, ui::rgba(110, 226, 170), ui::signal_theme::kViolet,
       ui::rgba(255, 128, 160),   ui::rgba(90, 214, 236),  ui::rgba(170, 230, 90),
   };
-  const uint32_t key = w.fromNoteSource() ? w.noteSource.value * 7u + 3u : w.from.value;
-  return kPalette[key % std::size(kPalette)];
+  return kPalette[index % kDepthColours];
 }
 
 std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& p, doc::DeviceId device) {
@@ -304,8 +375,21 @@ std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& 
     built_ = true;
     byDevice_.clear();
     const doc::WireList& ws = doc::wiresOf(p);
+    // MD.5: the colour key — a note source's own, a block's id, or the id of the module an atom block (or an unnamed
+    // block) is a part of: the LFO module's cable leaves from the block that feeds its Out. One map of the devices,
+    // made only when there is a Depth cable.
+    std::unordered_map<uint32_t, const doc::Device*> devices;
+    auto sourceOf = [&](const doc::Wire& w) -> uint32_t {
+      if (w.fromNoteSource()) return w.noteSource.value * 7u + 3u;
+      if (devices.empty())
+        doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { devices.emplace(d.id.value, &d); });
+      const auto it = devices.find(w.from.value);
+      if (it == devices.end()) return w.from.value;
+      const doc::Device& d = *it->second;
+      return d.group.valid() && (doc::isAtomDevice(d) || d.name.empty()) ? d.group.value : d.id.value;
+    };
     for (uint32_t i = 0; i < ws.size(); ++i)
-      if (ws[i].depth() && !ws[i].toMixer()) byDevice_.push_back({ws[i].to.value, i});
+      if (ws[i].depth() && !ws[i].toMixer()) byDevice_.push_back({ws[i].to.value, i, sourceOf(ws[i])});
     std::sort(byDevice_.begin(), byDevice_.end(), [](const Entry& a, const Entry& b) {
       return a.device != b.device ? a.device < b.device : a.wire < b.wire;
     });
@@ -320,6 +404,10 @@ void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc
                std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last) {
   out.clear();
   const doc::WireList& ws = doc::wiresOf(p);
+  // MD.5: a colour per SOURCE on this control: its own (source % palette) unless another source here has it — then
+  // the next free one (wire order: stable while the cables are).
+  uint32_t owner[kDepthColours] = {};
+  bool taken[kDepthColours] = {};
   for (const DepthWireIndex::Entry& e : index.into(p, device)) {
     const doc::Wire& w = ws[e.wire];
     if (w.param != param) continue;
@@ -328,8 +416,11 @@ void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc
     a.depth = w.amount;
     a.bipolar = w.bipolar;
     a.focused = std::binary_search(focus.begin(), focus.end(), w.id);
-    a.colour = depthColour(w);
-    depthArcSpan(pos, w.amount, w.bipolar, a.lo, a.hi, a.end);
+    size_t c = e.source % kDepthColours;
+    for (size_t k = 0; k < kDepthColours && taken[c] && owner[c] != e.source; ++k) c = (c + 1) % kDepthColours;
+    if (!taken[c]) taken[c] = true, owner[c] = e.source;
+    a.colour = depthPaletteColour(c);
+    depthArcSpan(pos, a);
     out.push_back(a);
   }
   if (out.size() < 2) return;
@@ -343,17 +434,29 @@ std::vector<doc::WireId> modulationFocusOf(const doc::Project& p, std::span<cons
   std::vector<doc::WireId> out;
   for (const doc::WireId id : wires)
     if (const doc::Wire* w = doc::findWire(p, id); w != nullptr && w->depth()) out.push_back(id);
-  if (!devices.empty())
+  if (!devices.empty()) {
+    // MD.5 (perf): one map of the devices and the selection sorted, then each Depth cable's source walked up through
+    // its groups — it was a linear device search and a walk of the track per cable per selected device (select-all on
+    // a large project, again on every structural change).
+    std::vector<uint32_t> picked;
+    picked.reserve(devices.size());
+    for (const doc::DeviceId d : devices) picked.push_back(d.value);
+    std::sort(picked.begin(), picked.end());
+    std::unordered_map<uint32_t, const doc::Device*> byId;
     for (const doc::Wire& w : doc::wiresOf(p)) {
       if (!w.depth() || w.fromNoteSource() || !w.from.valid()) continue;
-      const doc::DeviceLoc from = doc::findDevice(p, w.from);
-      if (from.device == nullptr || from.track == nullptr) continue;
-      for (const doc::DeviceId d : devices)
-        if (w.from == d || doc::groupContains(from.track->devices, d, w.from)) {
+      if (byId.empty()) doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { byId.emplace(d.id.value, &d); });
+      auto it = byId.find(w.from.value);
+      for (uint32_t k = 0; it != byId.end() && k <= doc::kMaxGroupDepth; ++k) {
+        if (std::binary_search(picked.begin(), picked.end(), it->first)) {
           out.push_back(w.id);
           break;
         }
+        if (!it->second->group.valid()) break;
+        it = byId.find(it->second->group.value);
+      }
     }
+  }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;
@@ -379,13 +482,50 @@ std::string depthSourceName(const doc::Project& p, const doc::Wire& w) {
   return d != nullptr ? d->patch : std::string("Modulation");
 }
 
-std::string depthText(const doc::Project& p, const doc::Wire& w) {
-  char buf[64];
-  std::snprintf(buf, sizeof buf, ": depth %+.0f %% %s", w.amount * 100.0, w.bipolar ? "bipolar" : "unipolar");
-  return depthSourceName(p, w) + buf;
+std::string depthTargetName(const doc::Project& p, const doc::Wire& w) {
+  if (w.toMixer()) return "Mixer";
+  const doc::DeviceLoc l = doc::findDevice(p, w.to);
+  const doc::Device* d = l.device;
+  if (d == nullptr) return w.param;
+  if (doc::isValueDevice(*d) && !d->name.empty()) return d->name;
+  // An unnamed block inside a group (a module's engine) is named by its group, as a source is.
+  for (uint32_t k = 0; d->name.empty() && d->group.valid() && l.track != nullptr && k < doc::kMaxGroupDepth; ++k) {
+    const doc::Device* g = nullptr;
+    for (const doc::DevicePtr& x : l.track->devices)
+      if (x->id == d->group) g = x.get();
+    if (g == nullptr) break;
+    d = g;
+  }
+  const std::string name = !d->name.empty() ? d->name : d->patch;
+  return w.param.empty() || w.param == doc::kValueParam ? name : name + " " + w.param;
 }
 
-void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::WireId id) {
+std::string depthText(const doc::Project& p, const doc::Wire& w) {
+  char buf[64];
+  const double pct = w.amount * 100.0;
+  // MD.5: one decimal below 10 % (a Shift-fine step is 0.1 %; "+0 %" said nothing).
+  std::snprintf(buf, sizeof buf, std::fabs(pct) < 9.95 ? ": depth %+.1f %% %s" : ": depth %+.0f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");
+  return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + buf;
+}
+
+void appendControlDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device, std::string_view param) {
+  const doc::Snapshot& s = ctx.doc();
+  if (!s || !device.valid() || param.empty()) return;
+  const doc::WireList& ws = doc::wiresOf(*s);
+  bool any = false;
+  for (const DepthWireIndex::Entry& e : ctx.depthWires().into(*s, device)) {
+    const doc::Wire& w = ws[e.wire];
+    if (w.param != param) continue;
+    std::vector<ui::MenuItem> sub;
+    appendDepthItems(sub, ctx, w.id, false);
+    if (sub.empty()) continue;
+    items.push_back(ui::MenuItem::sub("Modulation: " + depthSourceName(*s, w), std::move(sub)));
+    any = true;
+  }
+  if (any) items.push_back(ui::MenuItem::sep());
+}
+
+void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::WireId id, bool separator) {
   const doc::Snapshot& s = ctx.doc();
   if (!s) return;
   const doc::Wire* w = doc::findWire(*s, id);
@@ -394,7 +534,7 @@ void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::W
   auto run = [c](doc::ops::EditResult e) {
     if (e && !e->empty()) (void)c->store().dispatch(e->command);
   };
-  items.push_back(ui::MenuItem::sep());
+  if (separator) items.push_back(ui::MenuItem::sep());
   for (const bool bi : {false, true}) {
     ui::MenuItem it = ui::MenuItem::item(bi ? "Bipolar" : "Unipolar", [c, id, bi, run] {
       const doc::Wire* x = doc::findWire(*c->doc(), id);
