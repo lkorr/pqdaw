@@ -60,11 +60,19 @@ public:
     active_ = d.active;
     members_ = countMembers();
     if (view_ != nullptr) view_->sync();  // TMM.13-fix2: its contents' extent sizes the panel (logicalWidth)
-    // The panels follow the document (a value from elsewhere, undo): repainted on every change.
+    // The panels follow the document (a value from elsewhere, undo): what changed in them is repainted on every change
+    // — an element that cannot tell (an engine's display, a trace) every time. BR.V: not on the changes no device
+    // panel shows, which come 60 a second: clips and notes only (a drag in the roll), track mixer values only (a
+    // fader); an instrument's display was repainted for each (37,000 px a frame beside a moving fader).
     if (panel_ != nullptr || inspector_ != nullptr)
-      sub_ = ctx.subscribe([this](const doc::StoreEvent&) {
-        if (panel_ != nullptr) panel_->notifyChanged();
-        if (inspector_ != nullptr) inspector_->notifyChanged();
+      sub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
+        if (e.kind != doc::StoreEventKind::Reset && notInDevicePanels(e.changes)) return;
+        // … and a knob of another device turning (its params only, no rack's macro): this group's controls are compared
+        // as ever, its displays without a key of their own are not repainted for it (the instrument's display beside
+        // every other device's knob: 37,000 px a frame).
+        const bool elsewhere = paramsElsewhere(e);
+        if (panel_ != nullptr) panel_->notifyChanged(elsewhere);
+        if (inspector_ != nullptr) inspector_->notifyChanged(elsewhere);
       });
   }
 
@@ -208,6 +216,33 @@ public:
 
 private:
   // BR.A: the members a user calls devices (atom and value blocks are a module's or a circuit's internals).
+  // BR.V: the change is only params of devices that are neither this group nor inside it, nor a rack's (a macro moves
+  // the knobs mapped to it, wherever they are).
+  bool paramsElsewhere(const doc::StoreEvent& e) {
+    // (Not in a tree: retired, or the view is going — a gesture a dying panel commits reaches this frame after the
+    // view's Impl is gone. Nothing to spare then.)
+    if (tree() == nullptr) return false;
+    const doc::ChangeSet& c = e.changes;
+    if (e.kind == doc::StoreEventKind::Reset || c.flags != doc::kChangeParam) {
+      inside_.clear();  // (anything else may have changed what is inside: looked up again)
+      insideKnown_ = false;
+      return false;
+    }
+    if (c.params.empty()) return false;
+    if (!insideKnown_) {
+      inside_.clear();
+      inside_.insert(id_.value);
+      if (const doc::DeviceLoc l = doc::findDevice(*e.after, id_); l.track != nullptr)
+        for (const doc::Device* m : doc::groupMembersDeep(l.track->devices, id_)) inside_.insert(m->id.value);
+      insideKnown_ = true;
+    }
+    for (const doc::ParamRef& r : c.params) {
+      if (r.kind != doc::ParamKind::DeviceParam && r.kind != doc::ParamKind::MetaParam) return false;
+      if (inside_.count(r.owner) != 0 || impl_.rackHeld.count(r.owner) != 0) return false;
+    }
+    return true;
+  }
+
   uint32_t countMembers() const {
     const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), id_);
     if (l.track == nullptr) return 0u;
@@ -236,6 +271,8 @@ private:
   std::string name_;
   bool active_ = true;
   uint32_t members_ = 0;
+  std::unordered_set<uint32_t> inside_;  // BR.V: this group and the blocks inside it (paramsElsewhere)
+  bool insideKnown_ = false;
   bool resizing_ = false;
   float pressX_ = 0.0f, w0_ = 0.0f;
 };

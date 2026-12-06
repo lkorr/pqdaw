@@ -285,6 +285,216 @@ TEST_CASE("clip waves (BR.R): a long clip rendered as parallel ranges — Beats,
   MESSAGE("cancelled render returned in " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() << " ms");
 }
 
+// BR.V: a render hands over the parts it has finished, what the caller shows first.
+TEST_CASE("clip waves (BR.V): a render's parts — each the result's frames, together all of it once, the caller's focus first; none after a cancel") {
+  Rig r("pq_clip_waves_parts", 13.0);
+  auto link = makeLink(r.ctx.doc());
+  struct Got {
+    int64_t frame0 = 0, frames = 0;
+    std::vector<float> left;
+  };
+  auto render = [&](AudioWarp mode, uint32_t threads, int64_t focusFrom, int64_t focusTo, std::vector<Got>& parts, int64_t& total,
+                    std::atomic<bool>* cancelAfterFirst = nullptr) {
+    r.warp(mode, 500.0);
+    app::ClipRenderSettings s = link->clipRenderSettings();
+    s.envelope = false;
+    s.threads = threads;
+    s.focusFrom = focusFrom;
+    s.focusTo = focusTo;
+    s.cancel = cancelAfterFirst;
+    parts.clear();
+    s.progress = [&](const app::ClipRenderSettings::Part& p) {
+      total = p.totalFrames;
+      CHECK(p.channels == 2);
+      parts.push_back({p.frame0, p.frames, std::vector<float>(p.planar[0], p.planar[0] + p.frames)});
+      if (cancelAfterFirst != nullptr) cancelAfterFirst->store(true);
+    };
+    return app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);
+  };
+  auto checkWhole = [&](const std::vector<Got>& parts, const std::vector<std::vector<float>>& out, int64_t total) {
+    REQUIRE(total == static_cast<int64_t>(out[0].size()));
+    std::vector<uint8_t> seen(out[0].size(), 0);
+    size_t wrong = 0, twice = 0;
+    for (const Got& g : parts) {
+      REQUIRE(g.frame0 >= 0);
+      REQUIRE(g.frame0 + g.frames <= total);
+      for (int64_t i = 0; i < g.frames; ++i) {
+        wrong += g.left[static_cast<size_t>(i)] != out[0][static_cast<size_t>(g.frame0 + i)] ? 1 : 0;
+        twice += seen[static_cast<size_t>(g.frame0 + i)]++ ? 1 : 0;
+      }
+    }
+    CHECK(wrong == 0);  // a part is the result's frames (final when handed over)
+    CHECK(twice == 0);
+    CHECK(static_cast<size_t>(std::count(seen.begin(), seen.end(), uint8_t{1})) == seen.size());  // together: all of it
+  };
+  std::vector<Got> parts;
+  int64_t total = 0;
+  // Beats over a resident sample, 2 threads: 4 ranges taken in turn; the one holding the focus (the last tenth) and
+  // its neighbour are the first two.
+  {
+    const int64_t n = static_cast<int64_t>(13.0 * 48000.0);
+    auto out = render(AudioWarp::Beats, 2, n * 9 / 10, n, parts, total);
+    REQUIRE(out.ok());
+    REQUIRE(parts.size() == 4);
+    checkWhole(parts, *out, total);
+    CHECK(parts[0].frame0 >= total * 2 / 5);
+    CHECK(parts[1].frame0 >= total * 2 / 5);
+    CHECK(parts[2].frame0 < total * 2 / 5);
+    // No focus: from the start.
+    auto plain = render(AudioWarp::Beats, 4, 0, 0, parts, total);
+    REQUIRE(plain.ok());
+    checkWhole(parts, *plain, total);
+    CHECK(differing(*out, *plain) == 0);  // (the order rendered changes no frame)
+  }
+  // Tones: one pass, start to end, a part every kClipRenderMaxRangeSeconds.
+  {
+    auto out = render(AudioWarp::Tones, 4, 0, 0, parts, total);
+    REQUIRE(out.ok());
+    CHECK(parts.size() >= 3);
+    checkWhole(parts, *out, total);
+    for (size_t i = 1; i < parts.size(); ++i) CHECK(parts[i].frame0 == parts[i - 1].frame0 + parts[i - 1].frames);
+    if (!parts.empty()) CHECK(parts[0].frame0 == 0);
+  }
+  // A cancel raised while the first part is handed over: an error, and no part after it.
+  {
+    std::atomic<bool> cancel{false};
+    auto out = render(AudioWarp::Complex, 4, 0, 0, parts, total, &cancel);
+    CHECK_FALSE(out.ok());
+    CHECK(parts.size() == 1);
+  }
+}
+
+// BR.V: a streamed sample (a file past the pool's resident limit) renders on one thread: from the focus to the end,
+// then the start.
+TEST_CASE("clip waves (BR.V): a streamed sample's render starts at the caller's focus; its parts are the one-pass render's frames" *
+          doctest::test_suite("slow")) {
+  Rig r("pq_clip_waves_streamed", 200.0);
+  auto link = makeLink(r.ctx.doc());
+  r.warp(AudioWarp::Beats, 500.0);
+  app::ClipRenderSettings s = link->clipRenderSettings();
+  s.envelope = false;
+  auto one = app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);  // one thread, no parts: start to end
+  REQUIRE(one.ok());
+  const auto n = static_cast<int64_t>((*one)[0].size());
+  s.threads = 6;
+  s.focusFrom = n / 2;
+  s.focusTo = n / 2 + 4 * 48000;
+  std::vector<std::pair<int64_t, int64_t>> parts;
+  size_t wrong = 0;
+  s.progress = [&](const app::ClipRenderSettings::Part& p) {
+    parts.emplace_back(p.frame0, p.frames);
+    for (int64_t i = 0; i < p.frames; ++i) wrong += p.planar[0][i] != (*one)[0][static_cast<size_t>(p.frame0 + i)] ? 1 : 0;
+  };
+  auto out = app::renderClipAlone(*r.ctx.doc(), r.clip, r.file, link->samplePool(), s);
+  REQUIRE(out.ok());
+  CHECK(differing(*one, *out) == 0);
+  CHECK(wrong == 0);
+  REQUIRE(parts.size() >= 4);
+  // The first part begins at the focus (the engine block at or before it), the parts follow to the end, then the start.
+  CHECK(parts[0].first <= s.focusFrom);
+  CHECK(parts[0].first > s.focusFrom - 4096);
+  int64_t covered = 0;
+  for (const auto& [a, len] : parts) covered += len;
+  CHECK(covered == n);
+  CHECK(std::any_of(parts.begin(), parts.end(), [](const auto& p) { return p.first == 0; }));
+}
+
+// BR.V: edit → the part of the clip in view is right (and → the whole clip), through the render thread. Before BR.V the
+// two were the same time: nothing was drawn until the whole render was there (BR.R's numbers for this clip).
+TEST_CASE("clip waves (BR.V): edit -> the range in view drawn right, and the whole clip — 34 s per mode, 4 min Beats / Complex Pro, idle and under load" *
+          doctest::test_suite("perf")) {
+  struct Case {
+    double seconds;
+    AudioWarp mode;
+    const char* name;
+  };
+  const Case cases[] = {{34.28, AudioWarp::Beats, "Beats"},       {34.28, AudioWarp::Tones, "Tones"},
+                        {34.28, AudioWarp::Texture, "Texture"},   {34.28, AudioWarp::Complex, "Complex"},
+                        {34.28, AudioWarp::ComplexPro, "Complex Pro"}, {240.0, AudioWarp::Beats, "Beats"},
+                        {240.0, AudioWarp::ComplexPro, "Complex Pro"}};
+  double built = 0.0;
+  std::unique_ptr<Rig> rig;
+  std::unique_ptr<ProjectLink> link;
+  std::mutex pm;
+  std::vector<std::function<void()>> posted;
+  auto drain = [&] {
+    std::vector<std::function<void()>> got;
+    {
+      std::lock_guard l(pm);
+      got.swap(posted);
+    }
+    for (auto& f : got) f();
+  };
+  for (const Case& cs : cases) {
+    if (built != cs.seconds) {
+      if (rig) rig->ctx.waveforms().setClipRenderer({});
+      link.reset();
+      rig.reset();  // (before the next one: both use one folder)
+      rig = std::make_unique<Rig>("pq_clip_waves_brv", cs.seconds);
+      link = makeLink(rig->ctx.doc());
+      rig->ctx.setUiPoster([&](std::function<void()> fn) {
+        std::lock_guard l(pm);
+        posted.push_back(std::move(fn));
+      });
+      rig->ctx.waveforms().setClipRenderer(app::clipWaveSource(*link), [&] { return app::clipWaveConfig(*link); });
+      built = cs.seconds;
+    }
+    Rig& r = *rig;
+    r.warp(cs.mode, 1400.0);
+    // The view shows 4 s in the middle of the clip.
+    const TempoMap& tm = r.ctx.doc()->timeline->tempoMap;
+    const AudioClip c0 = r.audio();
+    views::RenderFocus focus;
+    focus.from = static_cast<Ticks>(tm.secondsToTicks(tm.ticksToSeconds(c0.start) + cs.seconds / 2 - 2.0));
+    focus.to = static_cast<Ticks>(tm.secondsToTicks(tm.ticksToSeconds(c0.start) + cs.seconds / 2 + 2.0));
+    const int64_t s0 = tm.ticksToSamples(c0.start, 48000.0);
+    const int64_t fa = tm.ticksToSamples(focus.from, 48000.0) - s0, fb = tm.ticksToSamples(focus.to, 48000.0) - s0;
+    struct Times {
+      double view = 0, whole = 0;
+      uint64_t parts = 0;
+    };
+    auto edit = [&](double cents) {
+      r.apply(ops::setAudioClipTranspose(*r.ctx.doc(), std::span<const ClipRef>(&r.clip, 1), AudioTranspose{TransposeUnit::Cents, cents, 0, tuning::Rational(1)}));
+      const uint64_t parts0 = r.ctx.waveforms().renderParts();
+      const auto t0 = std::chrono::steady_clock::now();
+      Times t;
+      for (;;) {
+        drain();
+        const uint64_t key = views::clipRenderKey(*r.ctx.doc(), r.track, r.audio());
+        const views::RenderedLookup l = r.ctx.waveforms().rendered(r.ctx.doc(), r.clip, r.audio(), key, &focus);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const bool whole = l.wave != nullptr && !l.stale;
+        bool view = whole;
+        if (!view && l.partial != nullptr)
+          for (const auto& [a, b] : l.partial->done) view = view || (a <= fa && b >= fb);
+        if (view && t.view == 0) t.view = ms;
+        if (whole || ms > 120000.0) {
+          t.whole = ms;
+          t.parts = r.ctx.waveforms().renderParts() - parts0;
+          return t;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    };
+    (void)edit(1300.0);
+    const Times idle = edit(1200.0);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> busy;
+    for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i)
+      busy.emplace_back([&] {
+        volatile double x = 0;
+        while (!stop.load(std::memory_order_relaxed)) x = x + 1.0;
+      });
+    const Times loaded = edit(1100.0);
+    stop = true;
+    for (auto& t : busy) t.join();
+    MESSAGE(std::to_string(static_cast<int>(cs.seconds)) << " s " << std::string(cs.name) << ": edit -> 4 s in view right " << idle.view << " ms, whole clip " << idle.whole << " ms ("
+                       << idle.parts << " parts); with every core busy " << loaded.view << " / " << loaded.whole << " ms");
+    CHECK(idle.view <= idle.whole);
+  }
+  if (rig) rig->ctx.waveforms().setClipRenderer({});
+}
+
 // BR.R: where the time from a warp edit to the drawn / played result goes, for the ticket's clip (34 s stereo 48 kHz).
 TEST_CASE("clip waves (BR.R): a 34-s clip per mode — the render alone, and edit → wave through the render thread, idle and under load" *
           doctest::test_suite("perf")) {

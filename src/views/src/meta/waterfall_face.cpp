@@ -162,6 +162,9 @@ public:
   }
   uint32_t lastVertices() const noexcept { return verts_; }
   uint64_t sliceBuilds() const noexcept { return sliceBuilds_; }
+  uint64_t wireBuilds() const noexcept { return wireBuilds_; }
+  uint32_t wirePoints() const noexcept { return wirePoints_; }
+  uint32_t wireSourcePoints() const noexcept { return wireSource_; }
   uint64_t heightBuilds() const noexcept { return heightBuilds_; }
 
 protected:
@@ -415,6 +418,26 @@ private:
   std::array<float, kMax + 1> colDt_{};
   uint32_t cacheGen_ = 0, heightGen_ = 0, palGen_ = 0;
   uint64_t paintSerial_ = 0, sliceBuilds_ = 0, heightBuilds_ = 0;
+  // BR.V: the wireframe's cache, per ring slot (the live edge in slot kMax): the slice's curve on screen relative to
+  // its place on the time axis — the points a stroke needs (the others lie within the thinning's tolerance of the
+  // chords between them), each with its mitre and colours — valid for wireGen_ (the plot's axes on screen, the thinning's tolerance,
+  // the palette: wireKey_) and the slice's heights.
+  struct WirePt {
+    float x, y;    // F · fv + H · hv (device px)
+    float mx, my;  // the mitred normal (ui::gradientPolyline's: capped at 2)
+    Rgba base, core;
+    float glow;    // 0.15 + 0.85 · level³
+    uint32_t col;  // its column
+  };
+  static constexpr size_t kWireKey = 7;
+  std::array<float, kWireKey> wireKey_{};
+  std::vector<WirePt> wp_;
+  std::array<uint32_t, kMax + 1> wGen_{};
+  std::array<uint64_t, kMax + 1> wAbs_{};
+  std::array<uint32_t, kMax + 1> wN_{};
+  std::vector<int> wK0_, wK1_;
+  uint32_t wireGen_ = 0, wirePoints_ = 0, wireSource_ = 0;
+  uint64_t wireBuilds_ = 0;
 };
 
 void WaterfallFace::rebuildPalette() {
@@ -639,6 +662,7 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
     }
     hGen_[static_cast<size_t>(slot)] = heightGen_, hAbs_[static_cast<size_t>(slot)] = abs;
     colGen_[static_cast<size_t>(slot)] = 0;  // (its colours follow)
+    wGen_[static_cast<size_t>(slot)] = 0;    // (and its wireframe curve)
     ++sliceBuilds_;
     if (!live) ++heightBuilds_;
     return slot;
@@ -907,7 +931,205 @@ void WaterfallFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th*/, bool
       takeRidge(newestDi);
       drawRidge();
     }
+  } else if (affine) {
+    // ---- BR.V: the wireframe from a cache ----
+    // A slice's curve on screen is the same every frame but for its place on the time axis and its fade — while the
+    // camera, the size and the options stand. Per slice the cache holds the points its strokes need: the curve thinned
+    // in screen space (a point is dropped while every point since the last one kept lies within eps px of the chord —
+    // a quarter px, more under a thick line — and has its level and colour: flat runs and the floor collapse; the
+    // picture is the same but for the fringe of a few px at a peak's tip seen edge-on), each with its mitred normal and
+    // colours. A frame writes the strokes' vertices from that (an add and a multiply
+    // each, no normals, no palette), in ONE reservation, for the columns inside the clip. It was every point of every
+    // drawn slice through ui::gradientPolyline twice (five times with the glow) every frame: see
+    // tests/views/test_analyser_zoom.cpp.
+    const float tA = std::max(1.0f, lineW * 1.6f), tB = std::max(0.8f, lineW * 0.7f);
+    const float eps = std::max(0.25f, 0.05f * tA);
+    {
+      const std::array<float, kWireKey> key = {static_cast<float>(N), fv.x, fv.y, hv.x, hv.y, eps, static_cast<float>(palGen_)};
+      const size_t want = static_cast<size_t>(kMax + 1) * static_cast<size_t>(N);
+      if (key != wireKey_ || wp_.size() != want) {
+        wireKey_ = key;
+        ++wireGen_;
+        wp_.resize(want);
+      }
+    }
+    auto ensureWire = [&](int si) {
+      const int slot = ensureH(si);
+      const auto sl = static_cast<size_t>(slot);
+      if (wGen_[sl] == wireGen_ && wAbs_[sl] == hAbs_[sl]) return slot;
+      const float *h = rowH(slot), *lt = rowLt(slot);
+      WirePt* q = wp_.data() + sl * static_cast<size_t>(N);
+      auto X = [&](int i) { return (2.0f * static_cast<float>(i) * invN1 - 1.0f) * fv.x + h[i] * hv.x; };
+      auto Y = [&](int i) { return (2.0f * static_cast<float>(i) * invN1 - 1.0f) * fv.y + h[i] * hv.y; };
+      // The thinning: from the last point kept, the directions that pass within eps of every point since (a cone, narrowed
+      // by each point's two tangents); the first point outside it ends the chord at the point before. So does a point
+      // whose level or colour has moved from the kept point's: a stroke's colours run straight between its points (a
+      // slice seen from above is a straight line whose colours are the whole picture).
+      constexpr float kLevelStep = 0.02f;
+      constexpr int kColourStep = 10;
+      auto far = [](Rgba a, Rgba b) {
+        const int dr = static_cast<int>(ui::redOf(a)) - static_cast<int>(ui::redOf(b)), dg = static_cast<int>(ui::greenOf(a)) - static_cast<int>(ui::greenOf(b)),
+                  db = static_cast<int>(ui::blueOf(a)) - static_cast<int>(ui::blueOf(b));
+        return std::abs(dr) > kColourStep || std::abs(dg) > kColourStep || std::abs(db) > kColourStep;
+      };
+      uint32_t m = 0;
+      auto keep = [&](int i) {
+        q[m].x = X(i), q[m].y = Y(i), q[m].col = static_cast<uint32_t>(i);
+        q[m].base = palAt(static_cast<float>(i) * invN1, lt[i]);
+        ++m;
+      };
+      keep(0);
+      float ax = q[0].x, ay = q[0].y, lox = 0, loy = 0, hix = 0, hiy = 0, px = ax, py = ay, al = lt[0];
+      Rgba ac = q[0].base;
+      int anchor = 0;
+      bool bounded = false;  // (a point further than eps from the kept one came: the cone has its bounds)
+      float reach = 0.0f;    // the furthest the run has been from the kept point (a curve that turns back ends the chord)
+      const float e2 = eps * eps;
+      for (int i = 1; i < N; ++i) {
+        const float x = X(i), y = Y(i);
+        float vx = x - ax, vy = y - ay;
+        if (i > anchor + 1) {
+          const bool outside = bounded && (lox * vy - loy * vx < 0.0f || vx * hiy - vy * hix < 0.0f || vx * (lox + hix) + vy * (loy + hiy) < 0.0f);
+          const float back = reach - eps;
+          if (outside || (back > 0.0f && vx * vx + vy * vy < back * back) || std::fabs(lt[i] - al) > kLevelStep || far(palAt(static_cast<float>(i) * invN1, lt[i]), ac)) {
+            keep(i - 1);
+            anchor = i - 1;
+            ax = px, ay = py, al = lt[anchor], ac = q[m - 1].base;
+            vx = x - ax, vy = y - ay;
+            bounded = false;
+            reach = 0.0f;
+          }
+        }
+        const float d2 = vx * vx + vy * vy;
+        if (d2 > reach * reach) reach = std::sqrt(d2);
+        if (d2 > e2) {
+          const float s = std::sqrt(d2 - e2);
+          const float tlx = vx * s + vy * eps, tly = vy * s - vx * eps, thx = vx * s - vy * eps, thy = vy * s + vx * eps;
+          if (!bounded) {
+            lox = tlx, loy = tly, hix = thx, hiy = thy;
+            bounded = true;
+          } else {
+            if (lox * tly - loy * tlx > 0.0f) lox = tlx, loy = tly;
+            if (thx * hiy - thy * hix > 0.0f) hix = thx, hiy = thy;
+          }
+        }
+        px = x, py = y;
+      }
+      keep(N - 1);
+      // The mitres (ui::gradientPolyline's) and the colours.
+      auto segNormal = [&](uint32_t i, float& nx, float& ny) {
+        const float dx = q[i + 1].x - q[i].x, dy = q[i + 1].y - q[i].y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len > 1e-6f) nx = -dy / len, ny = dx / len;
+        else nx = 0.0f, ny = 1.0f;
+      };
+      float pnx = 0.0f, pny = 1.0f;
+      segNormal(0, pnx, pny);
+      for (uint32_t i = 0; i < m; ++i) {
+        float nnx = pnx, nny = pny;
+        if (i + 1 < m) segNormal(i, nnx, nny);
+        float mx = 0.5f * (pnx + nnx), my = 0.5f * (pny + nny);
+        const float m2 = mx * mx + my * my;
+        if (m2 > 1e-6f) {
+          const float sc = std::min(1.0f / m2, 2.0f / std::sqrt(m2));
+          mx *= sc, my *= sc;
+        } else {
+          mx = pnx, my = pny;
+        }
+        pnx = nnx, pny = nny;
+        const float l = lt[q[i].col];
+        q[i].mx = mx, q[i].my = my;
+        q[i].core = brighten(q[i].base, 0.30f + 0.40f * l);
+        q[i].glow = 0.15f + 0.85f * l * l * l;
+      }
+      wN_[sl] = m, wGen_[sl] = wireGen_, wAbs_[sl] = hAbs_[sl];
+      ++wireBuilds_;
+      return slot;
+    };
+    // What a frame draws: per slice the kept points around its visible columns, its strokes (the glow's three under
+    // the newest fifth).
+    const bool glowOn = glow && glowAmt > 0.01f;
+    const int glowFrom = nSlices - std::max(1, nSlices / 5);
+    wK0_.assign(static_cast<size_t>(nDrawn), 0), wK1_.assign(static_cast<size_t>(nDrawn), -1);
+    uint32_t nVtx = 0, nIdx = 0;
+    wirePoints_ = 0, wireSource_ = 0;
+    for (int di = 0; di < nDrawn; ++di) {
+      const auto d = static_cast<size_t>(di);
+      const int c0 = ca_[d], c1 = cb_[d];
+      if (c1 - c0 + 1 < 2) continue;
+      sSlot_[d] = ensureWire(sSi_[d]);
+      const WirePt* q = wp_.data() + static_cast<size_t>(sSlot_[d]) * static_cast<size_t>(N);
+      const int m = static_cast<int>(wN_[static_cast<size_t>(sSlot_[d])]);
+      // The last point kept at or before the first visible column … the first at or after the last.
+      const WirePt* a = std::upper_bound(q, q + m, static_cast<uint32_t>(c0), [](uint32_t c, const WirePt& w) { return c < w.col; });
+      const WirePt* b = std::lower_bound(q, q + m, static_cast<uint32_t>(c1), [](const WirePt& w, uint32_t c) { return w.col < c; });
+      const int k0 = std::max(0, static_cast<int>(a - q) - 1), k1 = std::min(m - 1, static_cast<int>(b - q));
+      if (k1 - k0 + 1 < 2) continue;
+      wK0_[d] = k0, wK1_[d] = k1;
+      const auto pts = static_cast<uint32_t>(k1 - k0 + 1);
+      const uint32_t strokes = 2u + (glowOn && sSi_[d] >= glowFrom ? 3u : 0u);
+      nVtx += 4u * pts * strokes;
+      nIdx += 18u * (pts - 1u) * strokes;
+      wirePoints_ += pts;
+      wireSource_ += static_cast<uint32_t>(c1 - c0 + 1);
+    }
+    if (nVtx > 0) {
+      ui::DrawList& dl = p.drawList();
+      const ui::DrawList::PrimSpan sp = dl.primReserveSpan(nIdx, nVtx);
+      const Vec2 uv = dl.whiteUv();
+      const bool plain = p.colour(ui::rgba(1, 2, 3, 255)) == ui::rgba(1, 2, 3, 255) && p.colour(ui::rgba(200, 100, 50, 128)) == ui::rgba(200, 100, 50, 128);
+      ui::Vertex* v = sp.v;
+      uint32_t* ix = sp.i;
+      uint32_t at = sp.base;
+      // One stroke (ui::gradientPolyline's ribbon: a solid core thick − 1 px wide, a 1 px fringe to alpha 0 either side).
+      auto stroke = [&](const WirePt* q, uint32_t n, float bx, float by, float thick, auto&& colourOf) {
+        const float inner = std::max(0.0f, (thick - 1.0f) * 0.5f), outer = inner + 1.0f;
+        for (uint32_t k = 0; k < n; ++k) {
+          const WirePt& w = q[k];
+          Rgba c = colourOf(w);
+          if (!plain) c = p.colour(c);
+          const Rgba c0 = c & 0x00FFFFFFu;
+          const float x = bx + w.x, y = by + w.y;
+          v[0] = {{x + w.mx * outer, y + w.my * outer}, uv, c0};
+          v[1] = {{x + w.mx * inner, y + w.my * inner}, uv, c};
+          v[2] = {{x - w.mx * inner, y - w.my * inner}, uv, c};
+          v[3] = {{x - w.mx * outer, y - w.my * outer}, uv, c0};
+          v += 4;
+        }
+        for (uint32_t k = 0; k + 1 < n; ++k) {
+          const uint32_t a = at + k * 4, b = a + 4;
+          for (uint32_t j = 0; j < 3; ++j) {
+            ix[0] = a + j, ix[1] = b + j, ix[2] = b + j + 1, ix[3] = a + j, ix[4] = b + j + 1, ix[5] = a + j + 1;
+            ix += 6;
+          }
+        }
+        at += 4 * n;
+      };
+      for (int di = 0; di < nDrawn; ++di) {
+        const auto d = static_cast<size_t>(di);
+        if (wK1_[d] < wK0_[d]) continue;
+        const WirePt* q = wp_.data() + static_cast<size_t>(sSlot_[d]) * static_cast<size_t>(N) + wK0_[d];
+        const auto n = static_cast<uint32_t>(wK1_[d] - wK0_[d] + 1);
+        const float alpha = sA_[d], T = sT_[d];
+        const float bx = o.x + T * tv.x, by = o.y + T * tv.y;
+        // (The alphas as the strokes had them: the slice's fade rounded to a byte, the glow's scaled by it again.)
+        const float aS = static_cast<float>(static_cast<uint32_t>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f + 0.5f));
+        if (glowOn && sSi_[d] >= glowFrom) {
+          constexpr float kLayers[3][2] = {{6.0f, 0.045f}, {3.5f, 0.070f}, {2.0f, 0.110f}};
+          for (const auto& L : kLayers) {
+            const float g = L[1] * glowAmt * alpha;
+            stroke(q, n, bx, by, std::max(1.0f, lineW * L[0]),
+                   [&](const WirePt& w) { return ui::withAlpha(w.base, static_cast<uint32_t>(std::clamp(g * w.glow, 0.0f, 1.0f) * aS + 0.5f)); });
+          }
+        }
+        const auto aA = static_cast<uint32_t>(aS), aB = static_cast<uint32_t>(aS * std::min(1.0f, tB) + 0.5f);
+        stroke(q, n, bx, by, tA, [&](const WirePt& w) { return ui::withAlpha(w.base, aA); });
+        stroke(q, n, bx, by, tB, [&](const WirePt& w) { return ui::withAlpha(w.core, aB); });
+      }
+      verts_ += nVtx;
+    }
   } else {
+    // (Under perspective a slice's curve on screen changes as it moves back: every point, every frame.)
     static thread_local std::vector<Rgba> gc, core;
     for (int di = 0; di < nDrawn; ++di) {
       const auto d = static_cast<size_t>(di);
@@ -1037,6 +1259,9 @@ bool waterfallShown(const MetaFace& f, WaterfallShown& out) {
   out.newestMaxDb = w->newestMaxDb();
   out.vertices = w->lastVertices();
   out.sliceBuilds = w->sliceBuilds();
+  out.wireBuilds = w->wireBuilds();
+  out.wirePoints = w->wirePoints();
+  out.wireSourcePoints = w->wireSourcePoints();
   out.heightBuilds = w->heightBuilds();
   out.config = w->configForTest();
   return true;

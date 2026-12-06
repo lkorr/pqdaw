@@ -51,10 +51,7 @@ MixerView::MixerView(ViewContext& ctx, std::shared_ptr<MixerController> controll
   add<Scrollbar>("hscroll", *scroll_, Scrollbar::Axis::Horizontal);
   pinned_ = &add<Widget>("main");
   pinned_->setLayout(LayoutKind::Stack);
-  docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) {
-    stale_ = true;
-    if (shown()) sync();
-  });
+  docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if (bits & (view_change::kTransport | view_change::kSignal)) wakeMeters();  // KB.3: a key / MIDI note while stopped
     if (bits & (view_change::kAutomation | view_change::kKeyboard)) {  // T3.15: automation markers; KB.1: auto-arm
@@ -99,11 +96,67 @@ MixerStrip* MixerView::strip(doc::TrackId id) const noexcept {
   return nullptr;
 }
 
+// BR.V: what a document change means to the strips. sync() binds every strip, places every strip again and repaints
+// the view: right for a change of the tracks, wrong for the changes that come 60 a second — a drag of a device knob, of
+// a note in the roll, of a fader (measured, 5 strips: 1440 – 1800 widgets placed and 582,000 px repainted per frame of
+// a knob the mixer does not show).
+//   clips and notes only, an engine's data only, params of devices / wires / tunings   nothing a strip shows
+//   a track's volume, pan or send level                                                that strip, bound again
+//   mute, solo, arm, monitor                                                           every strip, bound again (a
+//                                                                                      solo changes the others' labels)
+//   anything else (tracks, names, routing, devices, automation lanes),
+//   or a group folded since the last sync (foldStamp)                                  sync()
+// A strip's bind() repaints the controls whose value changed; nothing is placed again.
+// Which groups are folded (view state: it hides their members' strips, and has no notification of its own).
+uint64_t MixerView::foldStamp() const {
+  uint64_t h = 0;
+  for (const auto& [id, st] : ctx_.store().view().tracks)
+    if (st.folded) h += (static_cast<uint64_t>(id.value) + 1) * 0x9E3779B97F4A7C15ull;  // (a sum: any order)
+  return h;
+}
+
+void MixerView::onDocument(const doc::StoreEvent& e) {
+  const doc::ChangeSet& c = e.changes;
+  if (e.kind != doc::StoreEventKind::Reset && !stale_ && foldStamp() == folds_) {
+    if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return;
+    if (c.flags == doc::kChangeParam) {
+      bool all = false, any = false;
+      for (const doc::ParamRef& r : c.params) {
+        if (!doc::isTrackParam(r.kind)) continue;
+        any = true;
+        all = all || (r.kind != doc::ParamKind::TrackVolume && r.kind != doc::ParamKind::TrackPan && r.kind != doc::ParamKind::TrackSend);
+      }
+      if (!any) return;
+      if (shown()) {
+        const doc::Project& p = *e.after;
+        for (MixerStrip* s : strips_) {
+          if (!all && std::none_of(c.params.begin(), c.params.end(), [&](const doc::ParamRef& r) {
+                return doc::isTrackParam(r.kind) && (r.owner == s->trackId().value || r.target == s->trackId().value);
+              }))
+            continue;
+          const doc::Track* t = s->trackId() == (p.master ? p.master->id : doc::TrackId{}) ? p.master.get() : doc::findTrackPtr(p, s->trackId());
+          if (t == nullptr) {  // (not a param change's doing: the strips are not the document's)
+            stale_ = true;
+            sync();
+            return;
+          }
+          s->bind(p, *t);
+        }
+        return;
+      }
+    }
+  }
+  stale_ = true;
+  if (shown()) sync();
+}
+
 // Strips follow the document: tracks in arrangement order (members of folded groups hidden), the returns, then the
 // master in the pinned host. Strips are reused by position; bind() updates only what changed.
 void MixerView::sync() {
   if (!stale_) return;
   stale_ = false;
+  ++syncs_;
+  folds_ = foldStamp();
   const doc::Snapshot snap = ctx_.doc();
   const doc::Project& p = *snap;
   const doc::ViewState& vs = ctx_.store().view();

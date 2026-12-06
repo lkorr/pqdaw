@@ -915,6 +915,24 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
   const bool complex = pq::dsp::warpComplex(c.warp);
   std::vector<std::vector<float>> out(channels, std::vector<float>(static_cast<size_t>(std::max<SampleTime>(0, s1 - s0)), 0.0f));
   std::atomic<bool> cancelled{false};
+  auto stopped = [&] {
+    if (cancelled.load(std::memory_order_relaxed)) return true;
+    if (cfg.cancel != nullptr && cfg.cancel->load(std::memory_order_relaxed)) {
+      cancelled.store(true, std::memory_order_relaxed);
+      return true;
+    }
+    return false;
+  };
+  // BR.V: a finished part of `out` to the caller (one call at a time; the other ranges write other frames meanwhile).
+  std::mutex progressM;
+  auto report = [&](SampleTime a, SampleTime b) {
+    if (!cfg.progress || b <= a) return;
+    std::lock_guard l(progressM);
+    if (stopped()) return;
+    const float* planar[2] = {out[0].data() + (a - s0), out[channels - 1].data() + (a - s0)};
+    cfg.progress(ClipRenderSettings::Part{s1 - s0, channels, a - s0, b - a, planar});
+  };
+  const SampleTime partFrames = std::max<SampleTime>(block, static_cast<SampleTime>(kClipRenderMaxRangeSeconds * cfg.sampleRate));
   // Song samples [from, to) through a clip player of its own, which starts at `first` (≤ from; what it plays before
   // `from` is its run-in and is dropped). Writes out[..][from − s0, to − s0) only, so ranges render in parallel.
   auto renderRange = [&](SampleTime first, SampleTime from, SampleTime to) {
@@ -932,13 +950,10 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
     engine::ClipPlayer player(pc);
     player.setStreamFill(&waitFill, &pool);
     const SampleTime keep = std::max(from, s0);  // (the first range starts at the look-ahead before the body)
+    SampleTime reported = keep;
     bool start = true;
     for (SampleTime at = first; at < to;) {
-      if (cancelled.load(std::memory_order_relaxed)) return;
-      if (cfg.cancel != nullptr && cfg.cancel->load(std::memory_order_relaxed)) {
-        cancelled.store(true, std::memory_order_relaxed);
-        return;
-      }
+      if (stopped()) return;
       const auto n = static_cast<uint32_t>(std::min<SampleTime>(block, to - at));
       player.beginBlock(n);
       if (start) {
@@ -956,6 +971,10 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
         }
       }
       at += n;
+      if (at - reported >= partFrames || at >= to) {
+        report(reported, at);
+        reported = std::max(reported, at);
+      }
     }
   };
   pool.engage();  // refcounted: the playing link's engagement is not touched (any thread)
@@ -968,23 +987,63 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
   // streamed sample (its readers share the stream pool).
   const SampleTime bodyBlocks = (s1 - s + block - 1) / block;
   const SampleTime minBlocks = std::max<SampleTime>(1, static_cast<SampleTime>(kClipRenderMinRangeSeconds * cfg.sampleRate) / block);
-  const auto ranges = static_cast<uint32_t>(std::clamp<SampleTime>(
+  const auto workers = static_cast<uint32_t>(std::clamp<SampleTime>(
       (*sample)->view().streamed() || c.warp == pq::dsp::AudioWarp::Tones ? 1 : bodyBlocks / minBlocks, 1, std::max<uint32_t>(1, cfg.threads)));
-  if (ranges <= 1) {
-    renderRange(s, s, s1);
-  } else {
-    const auto runIn = static_cast<SampleTime>(std::ceil(std::max(cfg.lookaheadSeconds, kClipRenderRunInSeconds) * cfg.sampleRate));
-    auto range = [&](uint32_t i) {
-      const SampleTime from = i == 0 ? s : s + bodyBlocks * i / ranges * block;
-      const SampleTime to = i + 1 == ranges ? s1 : s + bodyBlocks * (i + 1) / ranges * block;
-      SampleTime first = i == 0 ? s : std::max(s, from - runIn);
+  const auto runIn = static_cast<SampleTime>(std::ceil(std::max(cfg.lookaheadSeconds, kClipRenderRunInSeconds) * cfg.sampleRate));
+  if (workers <= 1) {
+    // BR.V: one thread (a streamed sample, a short clip) for a caller that takes the parts: from what it shows to the
+    // end first, then the start up to there on a second player — after, not beside it. Not Tones (a seam would place
+    // its grains anew; it stays one pass, start to end), not a one-thread render (exports: the frames of playback).
+    SampleTime from = s;
+    if (cfg.progress && cfg.threads > 1 && cfg.focusTo > cfg.focusFrom && c.warp != pq::dsp::AudioWarp::Tones) {
+      SampleTime f = std::min(s0 + cfg.focusFrom, s1);
+      f -= f % block;
+      if (f - s >= partFrames) from = f;
+    }
+    if (from > s) {
+      SampleTime first = std::max(s, from - runIn);
       first -= first % block;
-      renderRange(first, from, to);
+      renderRange(first, from, s1);
+      renderRange(s, s, from);
+    } else {
+      renderRange(s, s, s1);
+    }
+  } else {
+    // BR.V: a long clip is cut into more ranges than threads (each at most kClipRenderMaxRangeSeconds; a range costs its
+    // run-in on top), taken in turn: what the caller shows first, nearest its focus point, so that part of the drawn
+    // waveform is right after one range's time whatever the clip's length.
+    const SampleTime maxBlocks = std::max<SampleTime>(1, static_cast<SampleTime>(kClipRenderMaxRangeSeconds * cfg.sampleRate) / block);
+    const auto ranges = static_cast<uint32_t>(std::max<SampleTime>(workers, (bodyBlocks + maxBlocks - 1) / maxBlocks));
+    auto fromOf = [&](uint32_t i) { return i == 0 ? s : i >= ranges ? s1 : s + bodyBlocks * i / ranges * block; };
+    std::vector<uint32_t> order(ranges);
+    for (uint32_t i = 0; i < ranges; ++i) order[i] = i;
+    if (cfg.focusTo > cfg.focusFrom || cfg.focusPoint >= 0) {
+      const bool window = cfg.focusTo > cfg.focusFrom;
+      const SampleTime fa = s0 + cfg.focusFrom, fb = s0 + cfg.focusTo;
+      const SampleTime point = s0 + (cfg.focusPoint >= 0 ? cfg.focusPoint : (cfg.focusFrom + cfg.focusTo) / 2);
+      auto rank = [&](uint32_t i) {
+        const SampleTime a = fromOf(i), b = fromOf(i + 1);
+        const SampleTime d = point < a ? a - point : point >= b ? point - b + 1 : 0;
+        return std::pair<int, SampleTime>(window && !(a < fb && b > fa) ? 1 : 0, d);
+      };
+      std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return rank(x) < rank(y); });
+    }
+    std::atomic<uint32_t> next{0};
+    auto work = [&] {
+      for (;;) {
+        const uint32_t n = next.fetch_add(1, std::memory_order_relaxed);
+        if (n >= ranges || cancelled.load(std::memory_order_relaxed)) return;
+        const uint32_t i = order[n];
+        const SampleTime from = fromOf(i);
+        SampleTime first = i == 0 ? s : std::max(s, from - runIn);
+        first -= first % block;
+        renderRange(first, from, fromOf(i + 1));
+      }
     };
     std::vector<std::thread> helpers;
-    helpers.reserve(ranges - 1);
-    for (uint32_t i = 1; i < ranges; ++i) helpers.emplace_back(range, i);
-    range(0);
+    helpers.reserve(workers - 1);
+    for (uint32_t i = 1; i < workers; ++i) helpers.emplace_back(work);
+    work();
     for (std::thread& h : helpers) h.join();
   }
   pool.disengage();

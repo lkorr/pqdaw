@@ -1195,6 +1195,9 @@ void DeviceChainView::onStore(const doc::StoreEvent& e) {
   // SW.6: clips and notes only (a roll drag frame, a clip trim): no device, wire, mapping or name changed — nothing
   // this view shows (it re-derived the shown chain, racks, ports and rings: ~1 ms per edit at 256 tracks).
   if (e.kind != doc::StoreEventKind::Reset && c.flags == doc::kChangeSequence && wantedTrack() == track_) return;
+  // BR.V: track mixer values only (a fader drag: a Param event per frame): no device, panel, port or ring of the chain
+  // shows one. It ran the whole sync — the content laid out again, the free rack and the scrollbars repainted.
+  if (e.kind != doc::StoreEventKind::Reset && FrameBase::notInDevicePanels(c) && wantedTrack() == track_) return;
   if (m.midiOverlay != nullptr) m.midiOverlay->markDirty();  // VP.9: a mapping changed (its pill)
   const bool deviceParamsOnly =
       e.kind != doc::StoreEventKind::Reset && c.paramOnly() && !c.params.empty() &&

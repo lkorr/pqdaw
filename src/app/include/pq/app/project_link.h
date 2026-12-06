@@ -262,9 +262,26 @@ struct ClipRenderSettings {
   // many ranges at once, each on its own clip player started kClipRenderRunInSeconds early — the same frames in Beats
   // and Texture, the same sound but not the same frames in Complex / Complex Pro; Tones always renders in one pass (the
   // rendered waveforms: clip_waves.h).
+  // BR.V: with more than `threads` × kClipRenderMaxRangeSeconds of clip the ranges are shorter than a thread's share
+  // (at most kClipRenderMaxRangeSeconds each) and the threads take them in turn: first those meeting frames
+  // [focusFrom, focusTo) of the result (what the caller shows), nearest `focusPoint` first (< 0: the middle of the
+  // focus; no focus: from the start). A render that stays on one thread although `threads` > 1 (a streamed sample)
+  // and has a `progress` renders from the focus to the end, then the start (not Tones).
   uint32_t threads = 1;
+  int64_t focusFrom = 0, focusTo = 0, focusPoint = -1;
+  // BR.V: called with every finished part of the result (a range; in a one-pass render every
+  // kClipRenderMaxRangeSeconds), on the thread that rendered it, one call at a time: frames [frame0, frame0 + frames) of
+  // the `totalFrames` × `channels` result, valid during the call. Not called once `cancel` is set.
+  struct Part {
+    int64_t totalFrames = 0;
+    uint32_t channels = 0;
+    int64_t frame0 = 0, frames = 0;
+    const float* const* planar = nullptr;
+  };
+  std::function<void(const Part&)> progress;
 };
 inline constexpr double kClipRenderMinRangeSeconds = 2.0;
+inline constexpr double kClipRenderMaxRangeSeconds = 4.0;
 inline constexpr double kClipRenderRunInSeconds = 0.25;
 // The threads a rendered waveform uses: half the logical cores, 1 … 6 (the audio workers and the UI keep theirs).
 uint32_t clipWaveThreads() noexcept;

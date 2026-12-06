@@ -4958,3 +4958,328 @@ TEST_CASE("idle sweep (BR.U): what repaints stopped, hovering, with steady meter
   u.view().setMeterSource(nullptr);
   MetaFace::setClock(nullptr);
 }
+
+// ---- BR.V: the same sweep of the arrangement, the mixer and the Device view ----------------------------------------------
+// The shell over the sketch project, a 60 Hz display, the readout grid at 30 Hz; per view (the arrangement with the
+// Device view under it, the mixer) and state, every displayed frame's damage attributed to the widget under it:
+//   stopped, silent                 nothing may repaint, no timer may stay armed
+//   meters live at steady levels    nothing (a meter repaints when its picture changes; its peak line stands)
+//   meters live, levels moving      the meters (and what shows a level: nothing as wide as a lane or a panel)
+//   playing, silent                 the playhead: its strip of the lanes and the ruler, the control bar's position
+//   playing, meters steady          the same
+TEST_CASE("idle sweep (BR.V): the arrangement, the mixer and the Device view — stopped, steady and moving meters, playing" * doctest::test_suite("slow")) {
+  constexpr double kHz = 60.0;
+  Ui u;
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.setFrameRate(kHz);
+  static double gBase = 0.0;
+  static TestDriver* gDriver = nullptr;
+  gBase = 200.0, gDriver = &u.d;
+  MetaFace::setClock(+[]() -> double { return gBase + gDriver->now(); });
+  MixerView* mixer = findMixer(*u.shell);
+  REQUIRE(mixer != nullptr);
+  DeviceChainView* chain = findDeviceChain(*u.shell);
+  REQUIRE(chain != nullptr);
+  ArrangementView& arr = u.arrangement();
+  FixedMeterSource meters;
+  mixer->setMeterSource(&meters);
+  std::vector<doc::TrackId> tracks;
+  doc::forEachTrack(*u.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { tracks.push_back(t.id); });
+  REQUIRE(tracks.size() >= 3);
+  // The Device view under the arrangement, on the Keys track's chain.
+  u.ctx.setSelectedTrack(u.track("Keys").id);
+  u.ctx.setDetailVisible(true);
+  u.ctx.setDetailMode(DetailMode::Device);
+  u.d.tree().layoutNow();
+  REQUIRE(chain->track() == u.track("Keys").id);
+
+  bool playing = false;
+  Ticks tick = 0;
+  int level = 0;  // 0: as set; 1: every track's level moves every frame
+  uint32_t frameNo = 0;
+  auto setLevels = [&](float rms, float peak) {
+    ui::MeterLevels lv;
+    lv.rmsDb[0] = lv.rmsDb[1] = rms;
+    lv.peakDb[0] = lv.peakDb[1] = peak;
+    for (const doc::TrackId t : tracks) meters.set(t, lv);
+  };
+  auto whereOf = [&](const ClipRect& r) -> std::string {
+    const Vec2 c{0.5f * static_cast<float>(r.x0 + r.x1), 0.5f * static_cast<float>(r.y0 + r.y1)};
+    Widget* w = u.d.widgetAt(c);
+    return w == nullptr ? "(no widget)" : w->path();
+  };
+  struct Sweep {
+    uint64_t frames = 0;
+    int64_t area = 0;      // damaged px, summed over the frames
+    int64_t widest = 0;    // the widest damage rect
+    SweepTable where;
+    bool whole = false;
+    uint64_t layouts = 0, arranged = 0;  // layout passes, widgets whose children were placed again
+    double ms = 0.0;                     // UI-thread time of the displayed frames' ticks (update + paint), mean
+    int64_t perFrame() const noexcept { return frames ? area / static_cast<int64_t>(frames) : 0; }
+  };
+  std::function<void(uint32_t)> perFrame;  // what moves in this state (a sweep, the pointer)
+  auto play = [&](double seconds, Sweep* out = nullptr) {
+    const uint64_t f0 = u.d.framesDrawn();
+    const ui::UiTree::Stats st0 = u.d.tree().stats();
+    double spent = 0.0;
+    for (int f = 0; f < static_cast<int>(seconds * kHz); ++f) {
+      ++frameNo;
+      if (level == 1) setLevels(-30.0f + 12.0f * static_cast<float>(std::sin(frameNo * 0.21)), -20.0f + 12.0f * static_cast<float>(std::sin(frameNo * 0.21)));
+      if (perFrame) perFrame(frameNo);
+      if (playing) u.port.setPlayheadTick(tick += kPpq / 30);
+      const auto t0 = std::chrono::steady_clock::now();
+      const uint64_t drawnBefore = u.d.framesDrawn();
+      u.d.tree().update(u.d.now() + 1.0 / kHz);
+      if (out != nullptr && u.d.tree().damage().needsFrame()) {
+        if (u.d.tree().damage().full()) {
+          out->whole = true;
+          ++out->where["(the whole window)"].frames;
+        } else {
+          std::map<std::string, int64_t> frame;
+          for (const ClipRect& r : u.d.tree().damage().rects()) {
+            const int64_t a = static_cast<int64_t>(r.x1 - r.x0) * (r.y1 - r.y0);
+            frame[whereOf(r)] += a;
+            out->area += a;
+            out->widest = std::max<int64_t>(out->widest, r.x1 - r.x0);
+          }
+          for (const auto& [where, area] : frame) ++out->where[where].frames, out->where[where].area += area;
+        }
+      }
+      u.d.advance(1.0 / kHz);
+      if (u.d.framesDrawn() != drawnBefore) spent += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    const uint64_t n = u.d.framesDrawn() - f0;
+    if (out != nullptr) {
+      out->frames = n;
+      out->layouts = u.d.tree().stats().layoutPasses - st0.layoutPasses;
+      out->arranged = u.d.tree().stats().widgetsArranged - st0.widgetsArranged;
+      out->ms = n ? spent / static_cast<double>(n) : 0.0;
+    }
+    return n;
+  };
+  auto show = [&](const char* view, const char* state, const Sweep& s) {
+    MESSAGE(std::string(view) << ", " << std::string(state) << ", 3 s: " << s.frames << " frames, " << s.perFrame() << " px a frame, widest rect "
+                              << s.widest << " px, " << s.layouts << " layout passes (" << s.arranged << " widgets placed), " << s.ms
+                              << " ms a frame;" << sweepShow(s.where));
+  };
+  const int64_t window = static_cast<int64_t>(u.d.tree().width()) * u.d.tree().height();
+
+  for (const bool mix : {false, true}) {
+    const char* view = mix ? "mixer" : "arrangement + Device view";
+    CAPTURE(std::string(view));
+    mixer->setShown(mix);
+    u.d.tree().layoutNow();
+    REQUIRE(mixer->shown() == mix);
+    (void)play(1.0);
+
+    // ---- stopped, silent ----
+    Sweep idle;
+    (void)play(3.0, &idle);
+    show(view, "stopped, silent", idle);
+    CHECK(idle.frames == 0);
+    CHECK(idle.layouts == 0);
+    CHECK(std::isinf(u.d.tree().nextWakeTime()));
+
+    // ---- meters live at steady levels ----
+    setLevels(-12.0f, -6.0f);
+    meters.setLive(true);
+    mixer->wakeMeters();
+    u.ctx.signalWaking();
+    (void)play(3.0);  // (the meters rise to the level; a peak line holds, then rests on the level)
+    Sweep steady;
+    (void)play(3.0, &steady);
+    show(view, "meters live at steady levels", steady);
+    CHECK(steady.frames == 0);
+    CHECK(steady.layouts == 0);
+
+    // ---- meters live, the levels moving: the meters, nothing as wide as a lane, a strip's body or a panel ----
+    level = 1;
+    (void)play(0.5);
+    Sweep moving;
+    (void)play(3.0, &moving);
+    show(view, "meters live, levels moving", moving);
+    level = 0;
+    CHECK(moving.frames > 0);
+    CHECK(moving.frames <= 92);  // the readout rate
+    CHECK(moving.layouts == 0);
+    CHECK_FALSE(moving.whole);
+    CHECK(moving.area / static_cast<int64_t>(std::max<uint64_t>(1, moving.frames)) < window / 20);
+
+    // ---- silence again: the meters fall and rest ----
+    meters.setLive(false);
+    setLevels(-200.0f, -200.0f);
+    (void)play(6.0);
+    Sweep rest;
+    (void)play(2.0, &rest);
+    CHECK(rest.frames == 0);
+
+    // ---- the pointer crossing the view over nothing that answers it ----
+    {
+      const IRect r = mix ? mixer->rect() : arr.lanesViewport();
+      const float y = static_cast<float>(r.bottom() - 6);  // (the lanes: under the last track; the mixer: a strip's foot)
+      perFrame = [&, r, y](uint32_t n) { u.d.move({static_cast<float>(r.x + 20) + static_cast<float>(n % 120) * 3.0f, y}); };
+      (void)play(0.5);
+      Sweep hover;
+      (void)play(3.0, &hover);
+      perFrame = nullptr;
+      show(view, "the pointer moving across it", hover);
+      CHECK_FALSE(hover.whole);
+      CHECK(hover.layouts == 0);
+      CHECK(hover.perFrame() < window / 40);
+      u.d.move({2.0f, 2.0f});
+      (void)play(1.0);
+    }
+
+    if (!mix) {
+      // ---- the Device view: a modulated knob (the LFO into the Saturator's Drive), its sweep steady, then moving ----
+      const doc::DeviceId sat = u.onPath("Keys", 1);
+      const doc::DeviceId drive = test_blocks::member(*u.ctx.doc(), sat, "Drive");
+      REQUIRE(drive.valid());
+      FixedModulationSource sweeps;
+      sweeps.set(drive, std::string(doc::kValueParam), ModSweep{true, 0.10f, 0.20f, 0.05f});
+      sweeps.setLive(true);
+      u.ctx.setModulationSource(&sweeps);
+      u.ctx.signalWaking();
+      (void)play(1.0);
+      CHECK(chain->ringsPolling());
+      Sweep ring;
+      (void)play(3.0, &ring);
+      show(view, "a knob's modulation ring live, its sweep steady", ring);
+      CHECK(ring.frames == 0);
+      perFrame = [&](uint32_t n) {
+        const float a = 0.10f + 0.08f * static_cast<float>(std::sin(n * 0.3));
+        sweeps.set(drive, std::string(doc::kValueParam), ModSweep{true, a, a, a * 0.5f});
+      };
+      (void)play(0.5);
+      Sweep ringMoving;
+      (void)play(3.0, &ringMoving);
+      perFrame = nullptr;
+      show(view, "a knob's modulation ring live, its sweep moving", ringMoving);
+      CHECK(ringMoving.frames > 0);
+      CHECK(ringMoving.frames <= 92);
+      CHECK(ringMoving.layouts == 0);
+      CHECK_FALSE(ringMoving.whole);
+      // The knob (its ring and ghost), not its panel: the Device view is some 1280 x 200 px.
+      CHECK(ringMoving.perFrame() < 120 * 120);
+      for (const auto& [where, c] : ringMoving.where) CHECK_MESSAGE(where.find("device") != std::string::npos, where);
+      sweeps.setLive(false);
+      (void)play(2.0);
+      CHECK_FALSE(chain->ringsPolling());
+      u.ctx.setModulationSource(nullptr);
+      (void)play(0.5);
+    }
+
+    // ---- edits that are one control's: a device knob turned, a track's volume moved (a gesture's 60 changes a second) ----
+    {
+      const doc::DeviceId sat = u.onPath("Keys", 1);
+      const doc::DeviceId drive = test_blocks::member(*u.ctx.doc(), sat, "Drive");
+      REQUIRE(drive.valid());
+      const doc::TrackId keys = u.track("Keys").id;
+      const uint64_t syncs0 = mixer->syncs();
+      perFrame = [&](uint32_t n) {
+        auto e = doc::ops::setDeviceParamValue(*u.ctx.doc(), library(), drive, std::string(doc::kValueParam), 6.0 + 3.0 * std::sin(n * 0.2));
+        REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+        REQUIRE(u.ctx.store().dispatch(e->command).ok());
+      };
+      (void)play(0.5);
+      Sweep knob;
+      (void)play(3.0, &knob);
+      show(view, "a device knob turning (the Saturator's Drive)", knob);
+      // (… and a control of the instrument itself: its panel does repaint for that.)
+      const doc::DeviceId inst = u.onPath("Keys", 0);
+      doc::DeviceId own;
+      if (const doc::DeviceLoc l = doc::findDevice(*u.ctx.doc(), inst); l.track != nullptr)
+        for (const doc::Device* m : doc::groupMembersDeep(l.track->devices, inst))
+          if (!own.valid() && doc::isValueDevice(*m)) own = m->id;
+      REQUIRE(own.valid());
+      perFrame = [&](uint32_t n) {
+        auto e = doc::ops::setDeviceParam(*u.ctx.doc(), own, std::string(doc::kValueParam), n % 2 ? 0.3 : 0.6);
+        REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+        REQUIRE(u.ctx.store().dispatch(e->command).ok());
+      };
+      (void)play(0.2);
+      Sweep ownKnob;
+      (void)play(1.0, &ownKnob);
+      show(view, "a control of the instrument turning", ownKnob);
+      CHECK(ownKnob.layouts == 0);
+      CHECK(std::any_of(ownKnob.where.begin(), ownKnob.where.end(),
+                        [&](const auto& w) { return w.first.find("group[" + std::to_string(inst.value) + "]") != std::string::npos; }));
+      perFrame = [&](uint32_t n) { REQUIRE(u.ctx.store().dispatch(doc::SetTrackVolume{keys, static_cast<float>(-6.0 + 3.0 * std::sin(n * 0.2))}).ok()); };
+      (void)play(0.5);
+      Sweep fader;
+      (void)play(3.0, &fader);
+      show(view, "a track's volume moving", fader);
+      perFrame = nullptr;
+      (void)play(1.0);
+      CHECK_FALSE(knob.whole);
+      CHECK_FALSE(fader.whole);
+      // Nothing is laid out again, and the mixer binds no strip that did not change (it placed and repainted every strip
+      // per change: 582,012 px and 1440 - 1800 widgets a frame here).
+      CHECK(knob.layouts == 0);
+      CHECK(fader.layouts == 0);
+      CHECK(mixer->syncs() == syncs0);
+      // The knob: its control in its own panel in the Device view (the mixer and the arrangement show no device; the
+      // instrument's display beside it, which cannot tell what changed, was repainted too: 48,828 px a frame).
+      for (const auto& [where, c] : knob.where) CHECK_MESSAGE(where.find("group[" + std::to_string(sat.value) + "]") != std::string::npos, where);
+      CHECK(knob.frames > 0);
+      CHECK(knob.perFrame() < 150 * 150);
+      // The fader: the track's volume control (the header's, or the strip's fader and its value box), nothing of the
+      // Device view (it laid its content out again and repainted the free rack, the scrollbars and the instrument's display).
+      for (const auto& [where, c] : fader.where) {
+        CHECK_MESSAGE(where.find("/detail/device/") == std::string::npos, where);
+        CHECK_MESSAGE(where.find(mix ? "/mixer-view/" : "/mixer/strip/") != std::string::npos, where);
+      }
+      CHECK(fader.frames > 0);
+      CHECK(fader.perFrame() < 150 * 150);
+    }
+
+    // ---- playing, silent: the playhead ----
+    u.ctx.togglePlay();
+    playing = true;
+    (void)play(0.5);
+    Sweep run;
+    (void)play(3.0, &run);
+    show(view, "playing, silent", run);
+    CHECK_FALSE(run.whole);
+    CHECK(run.layouts == 0);
+    if (!mix) {
+      // The playhead's strip of the lanes and the ruler, the control bar's position: a sliver of the window a frame.
+      CHECK(run.frames > 0);
+      CHECK(run.area / static_cast<int64_t>(std::max<uint64_t>(1, run.frames)) < window / 40);
+      for (const auto& [where, c] : run.where)
+        CHECK_MESSAGE((where.find("arrangement") != std::string::npos || where.find("control") != std::string::npos || where.find("position") != std::string::npos), where);
+    } else {
+      // The mixer shows no time: only the control bar's position moves.
+      for (const auto& [where, c] : run.where) CHECK_MESSAGE(where.find("mixer") == std::string::npos, where);
+      CHECK(run.area / static_cast<int64_t>(std::max<uint64_t>(1, run.frames)) < window / 100);
+    }
+
+    // ---- playing, meters live and steady: the same ----
+    setLevels(-12.0f, -6.0f);
+    meters.setLive(true);
+    mixer->wakeMeters();
+    u.ctx.signalWaking();
+    (void)play(3.0);
+    Sweep runSteady;
+    (void)play(3.0, &runSteady);
+    show(view, "playing, meters live at steady levels", runSteady);
+    CHECK_FALSE(runSteady.whole);
+    CHECK(runSteady.layouts == 0);
+    CHECK(runSteady.area / static_cast<int64_t>(std::max<uint64_t>(1, runSteady.frames)) <=
+          run.area / static_cast<int64_t>(std::max<uint64_t>(1, run.frames)) + 64);
+    u.ctx.togglePlay();
+    playing = false;
+    meters.setLive(false);
+    setLevels(-200.0f, -200.0f);
+    (void)play(6.0);
+    Sweep after;
+    (void)play(2.0, &after);
+    show(view, "stopped again", after);
+    CHECK(after.frames == 0);
+    CHECK(std::isinf(u.d.tree().nextWakeTime()));
+  }
+  (void)arr;
+  mixer->setMeterSource(nullptr);
+  MetaFace::setClock(nullptr);
+}

@@ -410,3 +410,47 @@ TEST_CASE("waveform overview (perf): a 10-minute 48 kHz stereo WAV builds in <= 
   CHECK(load[4] <= 5.0);
   fs::remove_all(dir);
 }
+
+// BR.V: an overview filled out of file order (a clip's rendered waveform arrives as ranges).
+TEST_CASE("waveform overview: ranges merged in any order give the builder's overview; a clone is its own copy") {
+  const uint64_t n = 100000 + 37;  // (a last, shorter bucket)
+  std::vector<float> l(n), r(n);
+  for (uint64_t i = 0; i < n; ++i) {
+    l[i] = 0.7f * static_cast<float>(std::sin(static_cast<double>(i) * 0.31)) * (0.2f + 0.8f * static_cast<float>(i) / static_cast<float>(n));
+    r[i] = -0.5f * l[i];
+  }
+  auto whole = pq::media::WaveformOverview::create(2, n, 48000, 1);
+  {
+    pq::media::OverviewBuilder b(*whole);
+    const float* planar[2] = {l.data(), r.data()};
+    b.add(planar, n);
+    b.finish();
+  }
+  auto parts = pq::media::WaveformOverview::create(2, n, 48000, 1);
+  parts->publish(n);
+  // Ranges cut inside buckets, merged last to first, each into a clone of the one before.
+  const uint64_t cuts[] = {0, 1000, 25601, 25700, 70000, n};
+  std::shared_ptr<pq::media::WaveformOverview> at = parts;
+  for (int i = 4; i >= 0; --i) {
+    auto next = pq::media::WaveformOverview::clone(*at);
+    const float* planar[2] = {l.data() + cuts[i], r.data() + cuts[i]};
+    pq::media::mergeOverviewRange(*next, planar, cuts[i], cuts[i + 1] - cuts[i]);
+    if (i == 4) {  // the clone took the range; what it was cloned from did not
+      CHECK(at->minMax(0, 0)[2 * (80000 / pq::media::kOverviewBucketFrames) + 1] == 0);
+      CHECK(next->minMax(0, 0)[2 * (80000 / pq::media::kOverviewBucketFrames) + 1] > 0);
+      CHECK(next->minMax(0, 0)[2 * (30000 / pq::media::kOverviewBucketFrames) + 1] == 0);
+      CHECK(next->minMax(next->levelCount() - 1, 0)[1] > 0);  // the mips above it follow
+    }
+    at = next;
+  }
+  REQUIRE(at->data().size() == whole->data().size());
+  CHECK(std::equal(at->data().begin(), at->data().end(), whole->data().begin()));
+  CHECK(at->complete());
+  CHECK(at->levelCount() == whole->levelCount());
+  // Past the end: clamped; nothing: nothing.
+  const float* planar[2] = {l.data(), r.data()};
+  pq::media::mergeOverviewRange(*at, planar, n - 10, 500);
+  pq::media::mergeOverviewRange(*at, planar, n + 5, 10);
+  pq::media::mergeOverviewRange(*at, planar, 0, 0);
+  CHECK(at->frames() == n);
+}

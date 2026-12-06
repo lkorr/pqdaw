@@ -108,6 +108,9 @@ struct Waveforms::RenderJob {
   uint64_t frameLimit = 0;  // a render with more bytes of frames keeps only its overview (half the budget)
   Clock::time_point due{};
   uint64_t generation = 0;
+  uint64_t run = 0;          // BR.V: this job's number (a part or result of an older run of the key is not this one's)
+  bool progressive = false;  // BR.V: its parts are taken over as they finish
+  int64_t focusFrom = 0, focusTo = 0, focusPoint = -1;
 };
 
 struct Waveforms::RenderDone {
@@ -118,6 +121,10 @@ struct Waveforms::RenderDone {
   RenderedWave wave;
   const void* doc = nullptr;  // the snapshot it rendered (a failure is retried on another one)
   bool failed = false, cancelled = false;
+  // BR.V: a part of a running render: `wave` holds the overview so far (no frames), `done` the frame ranges in it.
+  bool partial = false;
+  uint64_t run = 0;
+  std::vector<std::pair<int64_t, int64_t>> done;
 };
 
 struct Waveforms::Renders {
@@ -150,7 +157,34 @@ struct Waveforms::Renders {
   };
   std::unordered_map<uint64_t, Cached> cache;
   std::unordered_map<uint32_t, uint64_t> latest;  // clip -> the key of its render drawn last
-  std::unordered_set<uint64_t> asked;             // keys queued or running
+  std::unordered_map<uint64_t, uint64_t> asked;   // keys queued or running -> their job's run number
+  struct Partial {
+    PartialWave w;
+    uint64_t run = 0;
+  };
+  std::unordered_map<uint64_t, Partial> partial;  // BR.V: key -> what arrived of its running render
+  uint64_t runs = 0, partSerial = 0;
+
+  // Asks the UI thread to drain `done` (at most one post pending). Called with `l` held on m; returns with it held.
+  static void postDrain(const std::shared_ptr<Renders>& rp, std::unique_lock<std::mutex>& l) {
+    Renders& rr = *rp;
+    if (rr.posted || rr.owner == nullptr || !rr.post) return;
+    rr.posted = true;
+    ViewContext::UiPoster p = rr.post;
+    std::weak_ptr<Renders> w2 = rp;
+    l.unlock();
+    p([w2] {
+      std::shared_ptr<Renders> r2 = w2.lock();
+      if (!r2) return;
+      Waveforms* o = nullptr;
+      {
+        std::lock_guard g(r2->m);
+        o = r2->owner;
+      }
+      if (o != nullptr) (void)o->drainRenders();
+    });
+    l.lock();
+  }
 };
 
 namespace {
@@ -227,6 +261,7 @@ void Waveforms::clearRenders() {
   r.cache.clear();
   r.latest.clear();
   r.asked.clear();
+  r.partial.clear();
   renderBytes_ = 0;
 }
 
@@ -269,7 +304,8 @@ void Waveforms::requestRender(RenderJob j) {
     storeRender(std::move(d));
     return;
   }
-  r.asked.insert(j.key);
+  j.run = ++r.runs;
+  r.asked[j.key] = j.run;
   j.generation = r.generation;
   bool startPump = false;
   {
@@ -280,13 +316,17 @@ void Waveforms::requestRender(RenderJob j) {
     // A newer key of the same clip replaces its queued job and cancels its running one.
     const auto it = std::find_if(r.queue.begin(), r.queue.end(), [&](const RenderJob& x) { return x.ref.clip.value == clip; });
     if (it != r.queue.end()) {
-      r.asked.erase(it->key);
+      if (it->key != key) r.asked.erase(it->key);
       *it = std::move(j);
     } else {
       r.queue.push_back(std::move(j));
     }
-    if (r.running && r.runningClip == clip && r.runningKey != key && r.runningCancel)
+    if (r.running && r.runningClip == clip && r.runningKey != key && r.runningCancel) {
       r.runningCancel->store(true, std::memory_order_relaxed);
+      // BR.V: that run is over for the UI: a part of it still on its way is not taken, and its key can be asked again.
+      r.asked.erase(r.runningKey);
+      r.partial.erase(r.runningKey);
+    }
     if (!r.pumping) {
       r.pumping = true;
       startPump = true;
@@ -338,8 +378,62 @@ void Waveforms::requestRender(RenderJob j) {
       d.length = job.length;
       d.generation = job.generation;
       d.doc = job.doc.get();
+      d.run = job.run;
       {
         ClipWaveRequest q{job.ref, job.path, job.config, cancel.get()};
+        q.focusFrom = job.focusFrom;
+        q.focusTo = job.focusTo;
+        q.focusPoint = job.focusPoint;
+        // BR.V: each finished part merged into a copy of the overview so far (this thread or a helper of the render,
+        // one call at a time; the copy is what the UI thread reads, never written again) and posted like a result.
+        std::shared_ptr<media::WaveformOverview> soFar;
+        std::vector<std::pair<int64_t, int64_t>> have;
+        if (job.progressive)
+          q.progress = [&](const ClipWaveRequest::Part& part) {
+            if (part.totalFrames <= 0 || part.frames <= 0 || part.frame0 < 0 || part.planar == nullptr || part.channels == 0) return;
+            if (cancel->load(std::memory_order_relaxed)) return;
+            const uint32_t channels = std::min<uint32_t>(part.channels, 2);
+            std::shared_ptr<media::WaveformOverview> o;
+            if (soFar) {
+              o = media::WaveformOverview::clone(*soFar);
+            } else {
+              o = media::WaveformOverview::create(channels, static_cast<uint64_t>(part.totalFrames),
+                                                  static_cast<uint32_t>(std::lround(job.config.sampleRate)), job.key);
+              o->publish(o->frames());  // (which of its frames are there is `have`)
+            }
+            if (o->channels() != channels || o->frames() != static_cast<uint64_t>(part.totalFrames)) return;
+            media::mergeOverviewRange(*o, part.planar, static_cast<uint64_t>(part.frame0), static_cast<uint64_t>(part.frames));
+            soFar = o;
+            // The ranges held, sorted and merged.
+            std::pair<int64_t, int64_t> in{part.frame0, std::min(part.frame0 + part.frames, part.totalFrames)};
+            auto it = have.begin();
+            while (it != have.end() && it->second < in.first) ++it;
+            while (it != have.end() && it->first <= in.second) {
+              in.first = std::min(in.first, it->first);
+              in.second = std::max(in.second, it->second);
+              it = have.erase(it);
+            }
+            have.insert(it, in);
+            RenderDone pd;
+            pd.partial = true;
+            pd.key = job.key;
+            pd.clip = job.ref.clip.value;
+            pd.start = job.start;
+            pd.length = job.length;
+            pd.generation = job.generation;
+            pd.run = job.run;
+            pd.wave.overview = std::move(o);
+            pd.wave.rate = job.config.sampleRate;
+            pd.wave.key = job.key;
+            pd.done = have;
+            std::unique_lock pl(rr.m);
+            if (rr.quit) return;
+            // A part not drained yet is replaced (the newer one holds it).
+            const auto old = std::find_if(rr.done.begin(), rr.done.end(), [&](const RenderDone& x) { return x.partial && x.run == pd.run; });
+            if (old != rr.done.end()) *old = std::move(pd);
+            else rr.done.push_back(std::move(pd));
+            Renders::postDrain(rp, pl);
+          };
         Result<std::vector<std::vector<float>>> res = rr.fn(*job.doc, q);
         job.doc.reset();  // the snapshot goes on this thread, not held until the UI drains
         if (cancel->load(std::memory_order_relaxed)) d.cancelled = true;
@@ -349,23 +443,7 @@ void Waveforms::requestRender(RenderJob j) {
       rr.running = false;
       rr.runningCancel.reset();
       rr.done.push_back(std::move(d));
-      if (!rr.posted && rr.owner != nullptr && rr.post) {
-        rr.posted = true;
-        ViewContext::UiPoster p = rr.post;
-        std::weak_ptr<Renders> w2 = rp;
-        l.unlock();
-        p([w2] {
-          std::shared_ptr<Renders> r2 = w2.lock();
-          if (!r2) return;
-          Waveforms* o = nullptr;
-          {
-            std::lock_guard g(r2->m);
-            o = r2->owner;
-          }
-          if (o != nullptr) (void)o->drainRenders();
-        });
-        l.lock();
-      }
+      Renders::postDrain(rp, l);
     }
   });
 }
@@ -379,12 +457,35 @@ bool Waveforms::drainRenders() {
     renders_->posted = false;
   }
   if (got.empty()) return false;
-  bool any = false;
+  bool any = false, parts = false;
+  Renders& r = *renders_;
   for (RenderDone& d : got) {
-    renders_->asked.erase(d.key);
-    if (d.generation != renders_->generation || d.cancelled) continue;
+    const auto a = r.asked.find(d.key);
+    const bool current = a != r.asked.end() && a->second == d.run;  // (a cancelled run was taken out of `asked`)
+    if (d.partial) {
+      // BR.V: only a part of the run the UI still waits for (never one of a cancelled run, of an older project, or
+      // behind its own result).
+      if (!current || d.generation != r.generation || !d.wave.overview) continue;
+      Renders::Partial& p = r.partial[d.key];
+      p.run = d.run;
+      p.w.wave = std::move(d.wave);
+      p.w.done = std::move(d.done);
+      p.w.serial = ++r.partSerial;
+      ++renderParts_;
+      parts = any = true;
+      continue;
+    }
+    if (current) {
+      r.asked.erase(a);
+      r.partial.erase(d.key);
+    }
+    if (d.generation != r.generation || d.cancelled) continue;
     storeRender(std::move(d));
     any = true;
+  }
+  if (parts) {
+    ++revision_;
+    ctx_.waveformsChanged();
   }
   return any;
 }
@@ -426,7 +527,8 @@ void Waveforms::storeRender(RenderDone d) {
   ctx_.waveformsChanged();
 }
 
-RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key) {
+RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key,
+                                   const RenderFocus* focus) {
   RenderedLookup out;
   if (!renderFn_ || key == 0 || !doc) return out;
   const ClipWaveConfig cfg = renderConfig_ ? renderConfig_() : ClipWaveConfig{};
@@ -467,6 +569,19 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     j.start = c.start;
     j.length = c.length;
     j.due = Clock::now() + kRenderDebounce;
+    j.progressive = true;
+    if (focus != nullptr && doc->timeline) {  // BR.V: the frames of the render the asking view shows
+      const TempoMap& tm = doc->timeline->tempoMap;
+      const Ticks end = c.start + c.length;
+      const SampleTime s0 = tm.ticksToSamples(c.start, cfg.sampleRate);
+      auto frameAt = [&](Ticks t) { return static_cast<int64_t>(tm.ticksToSamples(std::clamp(t, c.start, end), cfg.sampleRate) - s0); };
+      if (focus->to > focus->from && focus->from < end && focus->to > c.start) {
+        j.focusFrom = frameAt(focus->from);
+        j.focusTo = frameAt(focus->to);
+      }
+      if (focus->hasPoint && (j.focusTo <= j.focusFrom || (focus->point >= focus->from && focus->point < focus->to)))
+        j.focusPoint = frameAt(focus->point);
+    }
     requestRender(std::move(j));
     if (const auto it = renders_->cache.find(full); it != renders_->cache.end()) {  // rendered at once (no poster)
       if (it->second.failed) return out;
@@ -476,8 +591,9 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     }
     out.rendering = true;
   }
-  // Meanwhile: the clip's last render drawn, if its bounds are the same.
+  // Meanwhile: the clip's last render drawn, if its bounds are the same, under the parts of this one that arrived.
   Renders& r = *renders_;
+  if (const auto p = r.partial.find(full); p != r.partial.end()) out.partial = &p->second.w;
   if (const auto l = r.latest.find(c.id.value); l != r.latest.end())
     if (const auto it = r.cache.find(l->second); it != r.cache.end() && !it->second.failed && it->second.start == c.start &&
                                                  it->second.length == c.length) {

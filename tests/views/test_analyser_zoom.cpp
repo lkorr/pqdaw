@@ -309,11 +309,48 @@ TEST_CASE("analyser faces: BR.U — the Waterfall's frame: cached slices, shared
     REQUIRE(after.slices < 100);  // (it started again)
     CHECK(after.heightBuilds - before.heightBuilds + 1 >= after.slices);  // (the newest is drawn as the live edge)
   }
-  const At w1 = run(1.0f, false), w8 = run(8.0f, false);
-  MESSAGE("Waterfall wireframe: zoom 1 " << w1.vertices << " vertices, " << w1.ms << " ms; zoom 8 " << w8.vertices << ", " << w8.ms << " ms");
-  // (Two strokes a slice, four vertices a point: 426k vertices at zoom 8 before, 126k at zoom 1.)
-  CHECK(w1.vertices <= 126000.0);
-  CHECK(w8.vertices <= 360000.0);
+  const At w1 = run(1.0f, false), w4 = run(4.2f, false), w8 = run(8.0f, false);
+  MESSAGE("Waterfall wireframe: zoom 1 " << w1.vertices << " vertices, " << w1.builds << " slice builds / frame, " << w1.ms << " ms; zoom 4.2 "
+                                         << w4.vertices << ", " << w4.builds << ", " << w4.ms << " ms; zoom 8 " << w8.vertices << ", " << w8.builds
+                                         << ", " << w8.ms << " ms");
+  // BR.V: the wireframe from its cache: a slice's curve is thinned and mitred when it is new or the camera, the size or
+  // an option moved, not every frame (a frame: the live edge, and the slice a new one brings in).
+  {
+    ZoomRig rig(meta::waterfallType(), 4.2f);
+    REQUIRE(waterfallTestControl(*rig.face, "solid", 0.0));
+    (void)rig.measure(30);
+    WaterfallShown s0, s1;
+    REQUIRE(waterfallShown(*rig.face, s0));
+    for (int i = 0; i < 120; ++i) rig.frame(60.0);
+    REQUIRE(waterfallShown(*rig.face, s1));
+    const double builds = static_cast<double>(s1.wireBuilds - s0.wireBuilds) / 120.0;
+    MESSAGE("Waterfall wireframe @ zoom 4.2: " << builds << " curves built a frame; " << s1.wirePoints << " points drawn for " << s1.wireSourcePoints
+                                              << " visible columns");
+    CHECK(builds <= 4.0);  // (80 are drawn)
+    // Thinned: the points a stroke needs, not every column (this signal: about half; a level that moves from column
+    // to column keeps its points — the stroke's colours are the level's).
+    CHECK(s1.wirePoints > 0);
+    CHECK(s1.wireSourcePoints > 10000);
+    CHECK(s1.wirePoints * 10 <= s1.wireSourcePoints * 7);
+    // A turned camera: every curve once (the thinning is the screen's), then the cache again.
+    REQUIRE(waterfallTestControl(*rig.face, "yaw", 90.0));
+    REQUIRE(waterfallTestControl(*rig.face, "pitch", 0.0));
+    rig.frame(60.0);
+    WaterfallShown turned, side;
+    REQUIRE(waterfallShown(*rig.face, turned));
+    CHECK(turned.wireBuilds - s1.wireBuilds >= 60);
+    for (int i = 0; i < 60; ++i) rig.frame(60.0);
+    REQUIRE(waterfallShown(*rig.face, side));
+    MESSAGE("... edge-on (yaw 90): " << side.wirePoints << " points for " << side.wireSourcePoints << " columns, " << side.vertices << " vertices");
+    CHECK(static_cast<double>(side.wireBuilds - turned.wireBuilds) / 60.0 <= 4.0);
+    CHECK(side.wirePoints * 10 <= side.wireSourcePoints * 7);
+  }
+  // Two strokes a slice (the line and its bright core; three more under the newest fifth: the glow), four vertices a
+  // point, the points a stroke needs within a quarter px (it was every column: 122436 vertices at zoom 1, 410860 at
+  // 4.2, 345284 at 8).
+  CHECK(w1.vertices <= 86000.0);
+  CHECK(w4.vertices <= 235000.0);
+  CHECK(w8.vertices <= 222000.0);
 }
 
 // BR.U: the Stereo Spectrogram's canvas. The scrolling canvas resolved and uploaded, per texel row, everything between

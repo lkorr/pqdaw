@@ -62,6 +62,8 @@ public:
                                                   uint64_t contentHash);
   // The byte size create() would allocate for these dimensions, without allocating (validates cache headers).
   static uint64_t bytesFor(uint32_t channels, uint64_t frames) noexcept;
+  // BR.V: a writable copy of `o` (its buckets and how much of it is built).
+  static std::shared_ptr<WaveformOverview> clone(const WaveformOverview& o);
 
   uint32_t channels() const noexcept { return channels_; }
   uint64_t frames() const noexcept { return frames_; }
@@ -122,6 +124,13 @@ private:
   std::vector<uint64_t> mipDone_;       // per level ≥ 1: buckets final (never recomputed)
   uint64_t nextPublish_ = kOverviewPublishFrames;
 };
+
+// BR.V: frames out of file order (a clip's rendered waveform arrives as ranges, the one in view first). Merges frames
+// [frame0, frame0 + n) of every channel into the level-0 buckets they touch — the min of mins and max of maxes with
+// what a bucket holds, so a bucket of an overview fresh from create() (0 / 0) also spans 0 until, and after, its
+// frames came — and recomputes the mip buckets above them. The overview's builtFrames is not moved (the caller knows
+// which ranges came). Not for an overview another thread reads: merge into a clone() and hand that over.
+void mergeOverviewRange(WaveformOverview& o, const float* const* planar, uint64_t frame0, uint64_t n);
 
 // Decodes the whole file from frame 0 into a new overview (progressive: `onPublish` after each publish, on this
 // thread). `cancel` (optional) is polled between chunks: the build stops (an error) when it turns true.

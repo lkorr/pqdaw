@@ -3223,3 +3223,11 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Please check:** the panel's look (the scope shows the level and Env, 0 at the bottom, 1 at the top: is a 52 ms
   scope the display you want, or a slow scrolling one?); whether Lin or dB is the better default for Scale; the
   default Attack 5 ms / Release 150 ms.
+
+## 2026-12-06 · BR.V · visual speed round three
+- **Warped clips fill in.** After a warp / transpose edit the clip's waveform no longer waits for the whole render: the
+  part in view (nearest the playhead) is redrawn first, the rest follows range by range over the previous picture. Look
+  for: a long Complex clip while zoomed in; nothing blank, nothing of an older edit flashing in.
+- **Waterfall wireframe** (Solid surface off): drawn from cached, thinned curves. It should look the same as before at
+  every zoom and view; the place to look is SIDE (peaks' tips) and TOP (the colours along a line).
+- **Arrangement / mixer / Device view at rest**: nothing to see — they should simply not repaint when nothing moves.

@@ -143,6 +143,8 @@ struct WaterfallShown {
   uint32_t vertices = 0;                         // mesh vertices the last paint emitted
   uint64_t sliceBuilds = 0;                      // BR.U: slices whose heights or lit colours a paint computed (the rest: its cache)
   uint64_t heightBuilds = 0;                     // ... of those, a committed slice's heights (from its data; not the live edge's)
+  uint64_t wireBuilds = 0;                       // BR.V: wireframe curves a paint thinned and mitred (the rest: its cache)
+  uint32_t wirePoints = 0, wireSourcePoints = 0; // BR.V: the last wireframe paint: points drawn, and the visible columns they stand for
   float newestMaxDb = -140.0f;                   // the loudest point of the newest slice held
   dsp::WaterfallConfig config;                   // the analysis its options ask for
 };
