@@ -451,6 +451,10 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       };
       // VP.6b: the status line for a node editor that never drew (it opens in a Window).
       ec.status = [raw](const std::string& m) { raw->ctx_->setStatus(m); };
+      // PB.6: a plugin's editor call that hangs the UI thread: the user is asked (from another thread) whether to quit.
+      PluginWatchdog::Config wc;
+      wc.window = hwnd;
+      app->watchdog_ = std::make_unique<PluginWatchdog>(std::move(wc));
       app->editors_ = std::make_unique<EditorHost>(app->ctx_->store(), *app->link_->pluginPool(), std::move(ec));
       app->ctx_->setPluginEditors(app->editors_.get());
     }
@@ -531,6 +535,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
 }
 
 ShellApp::~ShellApp() {
+  if (watchdog_) watchdog_->setQuitting(true);  // PB.6: a plugin hanging the shutdown ends the process (no question)
   // AS.1: a clean quit (confirmQuit let it go ahead, or nothing differs from the saved file) deletes the autosave; any
   // other exit keeps what was written (the pending write still runs) for the recovery at the next start.
   if (autosave_ && ctx_ && (quitConfirmed_ || ctx_->doc() == ctx_->savedSnapshot())) autosave_->close();

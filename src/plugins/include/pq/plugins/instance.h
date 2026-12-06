@@ -95,6 +95,18 @@ public:
   uint32_t pumpMainThread();
 
   // Editor (the plugin's own GUI as a child of `parentHwnd`). Main thread.
+  //
+  // PB.6 GUARD: every call into the editor below (and sendToEditor) is watched and contained:
+  //   crash  a structured exception inside it (an access violation, a stack overflow, a C++ exception that leaves the
+  //          plugin) is caught (SEH); the editor is ABANDONED: never called again, its objects leaked (no destroy /
+  //          removed call into a plugin in an unknown state), editorFault() Crashed.
+  //   hang   while a call runs, editorCallBusy() tells a watchdog thread (app::PluginWatchdog) which plugin holds the
+  //          UI thread and since when; the watchdog decides it is a hang (the UI thread stopped taking messages for its
+  //          limit: a slow but finishing call, as Pigments' 3 s first createView, or a plugin's own modal dialog, which
+  //          pumps messages, is not one), lets the user quit (the UI thread cannot) and marks the call
+  //          (markEditorCallHung): when it returns, its editor is Hung and abandoned the same way.
+  //   after  a faulted editor: hasEditor() false, openEditor an error, the rest no-ops; processing is untouched.
+  // Nested calls (a plugin's own message loop running ours) are watched as the outermost one.
   bool hasEditor();
   Status openEditor(void* parentHwnd);
   void closeEditor();
@@ -106,6 +118,26 @@ public:
   // VP.6: asks the editor to draw at `scale` (1 = 96 dpi; CLAP gui.set_scale, VST3 IPlugViewContentScaleSupport::
   // setContentScaleFactor). False: the editor does not support it (it keeps its pixels).
   bool setEditorScale(double scale);
+  // PB.6: a message sent to one of the editor's windows (forwarded input), under the guard. 0 when faulted or caught.
+  intptr_t sendToEditor(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp);
+
+  enum class EditorFault : uint8_t { None, Crashed, Hung };
+  EditorFault editorFault() const noexcept { return fault_; }
+  // The fault for a status line ("<plugin>'s editor crashed (access violation in setEditorSize); it is closed").
+  const std::string& editorFaultText() const noexcept { return faultText_; }
+  // The watchdog: the call that started at `startedNs` is a hang (its editor is abandoned when it returns). Any thread.
+  static void markEditorCallHung(uint64_t startedNs) noexcept;
+  // The editor call running on the UI thread now: since when (steady_clock ns; 0: none) and the plugin's name.
+  // Any thread (the watchdog's); the name is valid while startedNs is the value read.
+  struct BusyCall {
+    uint64_t startedNs = 0;
+    char plugin[96] = {};
+    char what[32] = {};
+  };
+  static BusyCall editorCallBusy() noexcept;
+  static uint64_t steadyNowNs() noexcept;  // the clock of startedNs
+  // Whether this thread is inside a guarded editor call now (a plugin's own message loop may dispatch ours).
+  static bool inEditorCall() noexcept;
 
   // The scanner: buses, note ports and note-expression tuning support into `d` (params, editor, latency and tail
   // come from the calls above).
@@ -124,6 +156,14 @@ public:
 
 private:
   PluginInstance() = default;
+  // PB.6: runs fn under the guard (above); false: the editor is faulted (now or before) and fn did not finish.
+  template <class F>
+  bool guard(const char* what, F&& fn) {
+    if (fault_ != EditorFault::None) return false;
+    return guardThunk(what, [](void* c) { (*static_cast<F*>(c))(); }, &fn);
+  }
+  bool guardThunk(const char* what, void (*thunk)(void*), void* ctx);
+  void abandonEditor(EditorFault f, const std::string& text);
 
   PluginFormat format_ = PluginFormat::Vst3;
   PluginDescriptor desc_;
@@ -131,6 +171,8 @@ private:
   std::unique_ptr<Vst3Instance> vst3_;
   std::unique_ptr<ClapInstance> clap_;
   bool active_ = false;
+  EditorFault fault_ = EditorFault::None;
+  std::string faultText_;
 };
 
 // RAII: marks the calling thread as an audio thread for CLAP's thread_check (process() opens one itself; an audio

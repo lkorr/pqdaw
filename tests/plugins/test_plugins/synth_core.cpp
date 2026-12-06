@@ -284,6 +284,9 @@ LRESULT CALLBACK editorProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       e.msg = msg;
       e.wparam = wp;
       logEvent(e);
+      // PB.6: JUCE's way with a key it does not consume (all of them, here): posted to the parent
+      if ((gMode.load() & kPqModeForwardKeys) != 0 && msg != WM_CHAR)
+        if (HWND parent = GetParent(h)) PostMessageW(parent, msg, wp, lp);
       return 0;
     }
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
@@ -517,6 +520,26 @@ void destroyEditor(void* hwnd) {
   }
   DestroyWindow(static_cast<HWND>(hwnd));
   unregisterClasses();
+}
+
+void misbehaveOnSize() {
+  const uint32_t m = gMode.load();
+  if ((m & kPqModeBlockEditor) != 0) Sleep(kPqBlockEditorMs);
+  if ((m & kPqModeModalEditor) != 0) {
+    const ULONGLONG until = GetTickCount64() + kPqBlockEditorMs;
+    while (GetTickCount64() < until) {
+      MSG msg;
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+      MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+  }
+  if ((m & kPqModeCrashEditor) != 0) {
+    volatile int* nowhere = nullptr;
+    *nowhere = 1;  // an access violation inside the host's call
+  }
 }
 
 void resizeEditor(void* hwnd, int w, int h) {

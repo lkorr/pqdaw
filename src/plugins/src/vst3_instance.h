@@ -49,6 +49,8 @@ public:
   bool editorCanResize();
   EditorSize setEditorSize(uint32_t w, uint32_t h);
   bool setEditorScale(double scale);
+  // PB.6: forgets the editor without a call into it (its editor crashed or hung: never called again; leaked).
+  void abandonEditor() noexcept;
 
   // The scanner's view (buses, tuning support; params / latency / tail through the calls above).
   void describeInto(PluginDescriptor& d);

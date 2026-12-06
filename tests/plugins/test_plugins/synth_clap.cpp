@@ -258,9 +258,13 @@ const clap_plugin_gui_t kGui{
     },
     [](const clap_plugin_t* p, uint32_t w, uint32_t h) -> bool {
       Synth& s = *self(p);
+      pqtest::misbehaveOnSize();  // PB.6
       s.editorW = std::max<uint32_t>(w, pqtest::kEditorMinW);
       s.editorH = std::max<uint32_t>(h, pqtest::kEditorMinH);
       pqtest::resizeEditor(s.editor, int(s.editorW), int(s.editorH));
+      if ((pqtest::mode() & kPqModeResizeEcho) != 0)  // PB.6: asks for one px more, from inside set_size
+        if (auto* g = static_cast<const clap_host_gui_t*>(s.host->get_extension(s.host, CLAP_EXT_GUI)))
+          g->request_resize(s.host, s.editorW + 1, s.editorH);
       return true;
     },
     [](const clap_plugin_t* p, const clap_window_t* w) -> bool {

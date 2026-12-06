@@ -64,7 +64,17 @@ enum PqTestMode : uint32_t {
   kPqModeScreenDrag = 16,           // PB.5: a left drag is measured as JUCE does: the press's SCREEN point, mapped
                                     // back through the window's live position at each move; logs kPqLogDrag (x / y:
                                     // the move's offset from the press in client px)
+  // PB.6: misbehaving editors.
+  kPqModeForwardKeys = 32,    // keys (WM_KEYDOWN / WM_KEYUP) are logged, then POSTED to the parent window, as JUCE posts
+                              // every key it does not consume (forwardMessageToParent)
+  kPqModeResizeEcho = 64,     // every size the host sets is answered with a request one px wider (VST3 resizeView from
+                              // inside onSize; CLAP request_resize from inside set_size): without end
+  kPqModeBlockEditor = 128,   // the host setting the editor's size blocks for kPqBlockEditorMs (a busy editor call)
+  kPqModeCrashEditor = 256,   // the host setting the editor's size crashes (writes through a null pointer)
+  kPqModeModalEditor = 512,   // the host setting the editor's size runs a message loop of its own for kPqBlockEditorMs
+                              // (as a plugin's modal dialog does: busy, not hung)
 };
+inline constexpr unsigned kPqBlockEditorMs = 1500;
 
 struct PqTestLogEntry {
   uint32_t kind = 0;

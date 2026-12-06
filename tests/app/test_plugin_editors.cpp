@@ -18,6 +18,7 @@
 #include <windowsx.h>
 #include <GL/gl.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,7 @@
 #include "pq/app/editor_host.h"
 #include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
+#include "pq/app/plugin_watchdog.h"
 #include "pq/app/project_link.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/plugin_devices.h"
@@ -1529,5 +1531,196 @@ TEST_CASE("VP.6 editors: live check with installed plugins (PQ_REAL_PLUGINS)" * 
             std::to_string(app::GlTap::contexts()) + " contexts)";
     std::fprintf(stderr, "live: %s: closing\n", name.c_str());
     MESSAGE(line);
+  }
+}
+
+// ---- PB.6: plugins cannot freeze, crash or trap the app through their editors ----------------------------------------
+
+namespace {
+
+// The Win32 queue, at most `max` messages (a queue that never empties fails the test instead of hanging it).
+int pumpBounded(int max = 400) {
+  MSG m;
+  int n = 0;
+  while (n < max && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+    ++n;
+  }
+  return n;
+}
+
+// Frames as EditorApp::frames, with the bounded pump; the most messages one pump took.
+int boundedFrames(EditorApp& a, int n) {
+  int most = 0;
+  for (int i = 0; i < n; ++i) {
+    most = std::max(most, pumpBounded());
+    a.host->pump();
+    a.d.advance(1.0 / 60.0);
+    a.d.step();
+  }
+  return most;
+}
+
+int keyDowns(const std::vector<PqTestLogEntry>& log, WPARAM vk) {
+  int n = 0;
+  for (const auto& e : log)
+    if (e.kind == kPqLogKey && e.msg == WM_KEYDOWN && e.wparam == vk) ++n;
+  return n;
+}
+
+}  // namespace
+
+// The 2026-12-05 freeze (Wider, a JUCE VST3, in a node; the user: "tried to resize wider and it froze; can't even close
+// it"): a key while the node held the keys went to the editor; JUCE posts every key it does not consume to its parent
+// (our host), the host gave it to the app, and the app (the node still holding the keys) sent it to the editor again:
+// the queue never emptied, the UI stopped (the window "Responding"), quitting impossible. The stuck main thread (a dump
+// of the worker's own repro): WIN_PumpEvents > HostWindowProc (WM_KEYDOWN) > UiTree::dispatchKey > ProjectCanvas::onKey
+// > faceKey > EditorHost::key > SendMessage > Wider.vst3 > PostMessage(parent). Now the key reaches the editor once and
+// the app once.
+TEST_CASE("PB.6 editors: a key the editor passes back to its parent reaches the app once, never the editor again") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE((f == PluginFormat::Vst3 ? "vst3" : "clap"));
+    auto self = std::make_shared<EditorApp*>(nullptr);
+    auto appKeys = std::make_shared<int>(0);
+    EditorApp a(f, [self, appKeys](app::EditorHost::Config& c) {
+      c.appKey = [self, appKeys](const ui::KeyEvent& k) {  // as the shell's: into the UI tree
+        ++*appKeys;
+        if (*self != nullptr) (void)(*self)->d.tree().dispatchKey(k);
+      };
+    });
+    *self = &a;
+    auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+    REQUIRE(setMode != nullptr);
+    setMode(kPqModeForwardKeys);
+    a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+    a.frames(2);
+    a.zoomTo(1.0);
+    a.d.click(a.at(100.0f, 100.0f));  // the node takes the keys
+    (void)boundedFrames(a, 2);
+    pqt::drainLog(a.path);
+    a.d.keyDown(static_cast<ui::Key>('k'));
+    a.d.keyUp(static_cast<ui::Key>('k'));
+    const int most = boundedFrames(a, 20);
+    const auto log = pqt::drainLog(a.path);
+    CHECK(keyDowns(log, 'K') == 1);  // (the loop: one per message, without end)
+    CHECK(most < 50);                // the queue empties
+    CHECK(*appKeys >= 1);            // the app had it back (an unconsumed key is the app's, Q?-VP-l)
+    CHECK(a.host->hostWindow(a.dev) != nullptr);
+    setMode(0);
+    *self = nullptr;
+  }
+}
+
+// Resize feedback: an editor answering every size with a request for another (from inside onSize / set_size) neither
+// recurses (VST3 resizeView > onSize > resizeView ...: a stack overflow before) nor keeps the loop busy; a storm of grip
+// sizes ends with the app responsive and the editor alive.
+TEST_CASE("PB.6 editors: a resize storm and an editor that answers every size with another stay bounded") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE((f == PluginFormat::Vst3 ? "vst3" : "clap"));
+    EditorApp a(f);
+    auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+    REQUIRE(setMode != nullptr);
+    a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+    a.frames(2);
+    a.zoomTo(1.0);
+    REQUIRE(a.host->canResize(a.dev));
+    setMode(kPqModeResizeEcho);
+    const uint32_t serial0 = a.inst().requests().guiResizeSerial();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 300; ++i) {  // the grip's sizes as fast as they come, the last one a release
+      (void)a.host->resize(a.dev, {300.0f + static_cast<float>(i % 50), 250.0f + static_cast<float>(i % 30)}, i == 299);
+      if (i % 10 == 0) (void)boundedFrames(a, 1);
+    }
+    const int most = boundedFrames(a, 10);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(secs < 5.0);
+    CHECK(most < 50);
+    CHECK(a.inst().editorFault() == plugins::PluginInstance::EditorFault::None);
+    CHECK(a.host->hostWindow(a.dev) != nullptr);
+    // Each ask answered at most twice (its request, and the request from the onSize that answered it: not again).
+    CHECK(a.inst().requests().guiResizeSerial() - serial0 <= 2u * 300u);
+    // The grip drag itself, with the echo on: one undo step, the editor alive.
+    const views::project_patch::Node& n = a.node();
+    const ui::Vec2 corner = a.view().canvas().toDevice({n.x + n.w - 3.0f, n.y + n.h - 3.0f});
+    const size_t before = a.ctx->store().history().cursor();
+    a.d.drag(corner, {corner.x + 120.0f, corner.y + 40.0f}, 12);
+    (void)boundedFrames(a, 5);
+    CHECK(a.ctx->store().history().cursor() == before + 1);
+    CHECK(a.inst().editorFault() == plugins::PluginInstance::EditorFault::None);
+    setMode(0);
+  }
+}
+
+// A hung editor call: the watchdog (its own thread) asks while the UI thread is still inside the call (the app can
+// always be quit), and the call that returns late detaches the editor (mode Off, the plugin face, a status line); the
+// plugin is never asked for its editor again. A crash inside an editor call is contained (SEH) the same way.
+TEST_CASE("PB.6 editors: a hung editor call can be quit and is detached; a crashing one is contained; a modal one is neither") {
+  MainProbe ui;  // the UI thread's window the watchdog probes
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    for (const uint32_t bad : {static_cast<uint32_t>(kPqModeBlockEditor), static_cast<uint32_t>(kPqModeCrashEditor),
+                               static_cast<uint32_t>(kPqModeModalEditor)}) {
+      const bool hang = bad == kPqModeBlockEditor, modal = bad == kPqModeModalEditor;
+      CAPTURE(modal);
+      CAPTURE((f == PluginFormat::Vst3 ? "vst3" : "clap"));
+      CAPTURE(hang);
+      auto status = std::make_shared<std::string>();
+      EditorApp a(f, [status](app::EditorHost::Config& c) { c.status = [status](const std::string& m) { *status = m; }; });
+      // The watchdog as the shell has it; its question answered "quit" while the call still runs, the quit recorded.
+      std::atomic<int> asked{0};
+      std::atomic<bool> busyAtQuit{false}, quitCalled{false};
+      const std::string name = a.inst().descriptor().name;
+      app::PluginWatchdog::Config wc;
+      wc.limit = 0.4;
+      wc.pollSeconds = 0.02;
+      wc.window = ui.hwnd;
+      wc.ask = [&asked, name](const app::PluginWatchdog::Hang& h, const std::function<bool()>& stillBusy) {
+        ++asked;
+        return h.plugin == name && h.what == "setEditorSize" && stillBusy();
+      };
+      wc.quit = [&busyAtQuit, &quitCalled] {
+        busyAtQuit = plugins::PluginInstance::editorCallBusy().startedNs != 0;  // the UI thread is still stuck
+        quitCalled = true;
+      };
+      app::PluginWatchdog dog(wc);
+      auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+      REQUIRE(setMode != nullptr);
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.frames(2);
+      a.zoomTo(1.0);
+      REQUIRE(a.host->hostWindow(a.dev) != nullptr);
+      const uint32_t windows = app::EditorHost::liveWindows();
+      setMode(bad);
+      (void)a.host->resize(a.dev, {480.0f, 360.0f}, true);  // setEditorSize: blocks 1.5 s / crashes / its own loop 1.5 s
+      setMode(0);
+      a.frames(3);
+      if (modal) {  // busy in a loop of its own (a dialog, a menu): not a hang, nothing detached
+        CHECK(asked.load() == 0);
+        CHECK(a.inst().editorFault() == plugins::PluginInstance::EditorFault::None);
+        CHECK(a.host->hostWindow(a.dev) != nullptr);
+        CHECK(a.host->stats().editorsFaulted == 0);
+        continue;
+      }
+      CHECK(a.inst().editorFault() == (hang ? plugins::PluginInstance::EditorFault::Hung : plugins::PluginInstance::EditorFault::Crashed));
+      if (hang) {
+        CHECK(asked.load() == 1);
+        CHECK(quitCalled.load());
+        CHECK(busyAtQuit.load());
+      } else {
+        CHECK(asked.load() == 0);
+      }
+      CHECK(a.host->hostWindow(a.dev) == nullptr);  // detached
+      CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Off);
+      CHECK_FALSE(a.host->hasEditor(a.dev));  // not offered again
+      CHECK(a.host->stats().editorsFaulted == 1);
+      CHECK(app::EditorHost::liveWindows() == windows - 1);  // its host abandoned (hidden, never destroyed)
+      CHECK(status->find(name) != std::string::npos);
+      CHECK(status->find(hang ? "stopped responding" : "crashed") != std::string::npos);
+      // Asked to open again: refused, the app goes on; no call reaches the editor.
+      a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+      a.frames(3);
+      CHECK(a.host->hostWindow(a.dev) == nullptr);
+      CHECK(a.inst().editorSize().width == 0u);
+    }
   }
 }

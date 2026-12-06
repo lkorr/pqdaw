@@ -14,6 +14,7 @@ pq_add_module(pq_app
     src/plugin_pool.cpp  # VP.4: the link's plugin instances (slots, states, the main-thread pump)
     src/plugin_scanner.cpp  # VP.7: the plugin scan behind Preferences → Plugins and the catalog
     src/main_thread_calls.cpp  # VP.4b: plugin calls marshalled onto the main thread (offline renders' instances)
+    src/plugin_watchdog.cpp  # PB.6: a hang in a plugin's editor call can always be quit
     src/editor_host.cpp  # VP.6: plugin editors — owned windows, node editors (hidden host windows, input, popups)
     src/editor_capture.cpp  # VP.6: Windows.Graphics.Capture of the hidden editors → D3D11 shared textures
     src/gl_capture.cpp  # VP.6c: OpenGL presents of hidden editors copied in-process (swap hooks, NV_DX_interop2)

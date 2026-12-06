@@ -154,6 +154,8 @@ public:
   bool drawn(doc::DeviceId d) const;
   static constexpr uint64_t kLiveFrames = 4;
   static constexpr double kScaleAnswerSeconds = 1.0;  // PB.5: resize requests this soon after a scale change answer it
+  static constexpr uint32_t kMaxFollowsPerSecond = 30;  // PB.6: an editor's own size requests followed per second
+  static constexpr double kAskInterval = 1.0 / 60.0;     // PB.6: the grip asks a resizable editor at most this often
   static uint32_t liveWindows() noexcept;    // host / editor windows that exist (every EditorHost)
   struct Stats {
     uint64_t framesTaken = 0;     // frames copied for a picture
@@ -164,6 +166,7 @@ public:
     uint64_t probesFailed = 0;    // node editors sent to a Window
     uint64_t openGlFound = 0;     // ... of them because of an OpenGL child (VP.6c: no hooks, or no frame from it)
     uint64_t glEditors = 0;       // VP.6c: node editors found with an OpenGL child
+    uint64_t editorsFaulted = 0;  // PB.6: editors detached after a crash or a hang
     double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
   };
   const Stats& stats() const noexcept { return stats_; }
@@ -192,6 +195,9 @@ private:
   void stopCapture(Entry& e);
   void dropTexture(Entry& e);
   void relocatePopup(void* hwnd);
+  bool checkFault(Entry& e);      // PB.6: the editor crashed or hung: detached (true)
+  void abandonWindows(Entry& e);  // PB.6: its windows hidden, kept, never running plugin code again
+  void send(Entry& e, void* target, uint32_t msg, uintptr_t wp, intptr_t lp);  // PB.6: a guarded SendMessage
   static void __stdcall winEvent(void* hook, unsigned long event, void* hwnd, long idObject, long idChild, unsigned long thread,
                                  unsigned long time);
   static intptr_t __stdcall getMessageHook(int code, uintptr_t wp, intptr_t lp);  // PB.3: CAPTURE (above)
@@ -216,6 +222,8 @@ private:
   Stats stats_;
   ui::Vec2 lastPopupAt_{0.0f, 0.0f};
   uint32_t slotCounter_ = 0;  // host windows' places off the desktop (one row each)
+  std::vector<void*> abandoned_;  // PB.6: hosts of detached editors (never destroyed)
+  int keyEcho_ = 0;               // PB.6: a key the editor passed back is being handled by the app (key() refuses it)
   std::vector<uint32_t> added_;  // PB.4: plugin devices added by commands whose editor mode is still to set (New above)
 };
 
