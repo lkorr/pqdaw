@@ -226,7 +226,8 @@ const Analyser kAnalysers[] = {
     {"Phase Scope", &meta::phaseScopeType, 1.2, 0.0},
     {"Band Levels", &meta::bandLevelsType, 2.0, 0.0},       // (was 11.7×: a spline chord per device px of every band's line)
     {"Waveform", &meta::waveformType, 3.0, 0.0},            // its 720 columns
-    {"Waterfall", &meta::waterfallType, 3.5, 0.0},          // a slice's own 512 points (a point per 2 px up to them)
+    // A slice's own 512 points (a point per 2 px up to them), the part in the window (BR.U: 3.5× of 37465 before).
+    {"Waterfall", &meta::waterfallType, 3.5, 0.0},
     {"Stereo Spectrogram", &meta::stereoSpectrogramType, 2.0, 4.5},  // its canvas: the plot's px up to 768²
     {"Level Meter", &meta::levelMeterType, 2.0, 0.0},
     {"LUFS Meter", &meta::lufsMeterType, 2.5, 0.0},
@@ -258,6 +259,43 @@ TEST_CASE("analyser faces: BR.P — a frame's vertices, uploads and textures sta
     // Past the screen nothing grows: zoom 8 costs what zoom 4.2 does (the plot is wider than the window at both).
     CHECK(at[3].vertices <= 1.8 * at[2].vertices);
   }
+}
+
+// BR.U: the Waterfall's frame. Its terrain was 140 strips of two rows each, every vertex projected, lit and copied
+// every frame: 37k vertices and 1.5 ms a paint at zoom 1, 123k and 4.7 ms at zoom 4.2 and 8. A slice's heights and lit
+// colours are now kept while the camera and the options stand (a frame computes the live edge and the slices beside
+// the ends), the rows' vertices are shared between strips, and nothing outside the clip is emitted. The picture is the same.
+TEST_CASE("analyser faces: BR.U — the Waterfall's frame: cached slices, shared rows, the visible part") {
+  struct At {
+    double vertices = 0.0, builds = 0.0, ms = 0.0;
+  };
+  auto run = [](float zoom, bool solid) {
+    ZoomRig rig(meta::waterfallType(), zoom);
+    if (!solid) REQUIRE(waterfallTestControl(*rig.face, "solid", 0.0));
+    const Cost c = rig.measure();
+    WaterfallShown s0, s1;
+    REQUIRE(waterfallShown(*rig.face, s0));
+    for (int i = 0; i < 120; ++i) rig.frame(60.0);
+    REQUIRE(waterfallShown(*rig.face, s1));
+    REQUIRE(s1.slices > 100);
+    return At{c.vertices, static_cast<double>(s1.sliceBuilds - s0.sliceBuilds) / 120.0, c.paintMs};
+  };
+  const At z1 = run(1.0f, true), z4 = run(4.2f, true), z8 = run(8.0f, true);
+  MESSAGE("Waterfall solid: zoom 1 " << z1.vertices << " vertices, " << z1.builds << " slice builds / frame, " << z1.ms << " ms; zoom 4.2 "
+                                     << z4.vertices << ", " << z4.builds << ", " << z4.ms << " ms; zoom 8 " << z8.vertices << ", " << z8.builds
+                                     << ", " << z8.ms << " ms");
+  // The cache: a frame builds the live edge (heights, colours), and per new slice the ends' neighbours — not the 140
+  // drawn (× 2: heights and colours).
+  for (const At& a : {z1, z4, z8}) CHECK(a.builds <= 12.0);
+  // Shared rows: at most a vertex per drawn point (140 slices × the columns ≤ 512, the walls, the ridge's four strokes).
+  CHECK(z1.vertices <= 24000.0);  // (it was 37465)
+  CHECK(z4.vertices <= 75000.0);  // (it was 122771)
+  CHECK(z8.vertices <= 62000.0);  // (it was 122883: the part of the plot past the window's edge is not emitted)
+  const At w1 = run(1.0f, false), w8 = run(8.0f, false);
+  MESSAGE("Waterfall wireframe: zoom 1 " << w1.vertices << " vertices, " << w1.ms << " ms; zoom 8 " << w8.vertices << ", " << w8.ms << " ms");
+  // (Two strokes a slice, four vertices a point: 426k vertices at zoom 8 before, 126k at zoom 1.)
+  CHECK(w1.vertices <= 126000.0);
+  CHECK(w8.vertices <= 360000.0);
 }
 
 // The gesture: while the canvas zooms, every frame is another device size. A face with a picture of its own keeps it
