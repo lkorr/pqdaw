@@ -18,8 +18,9 @@
 //              instrument; the device keeps its description and state (the status line names it: missing()).
 //   state      created from the stateCache (undo of a delete; VP.4b: an offline render's seedStates, the live instances'
 //              states when it started), else `<projectDir>/plugins/<PluginRef::state>.bin` (else the fallback folder's:
-//              a recovered autosave's); saveStates() writes every live instance's state there (content-addressed:
-//              FNV-1a 64) for a save; captureStates() takes them in memory (an autosave, an export's start).
+//              a recovered autosave's); a save writes every live instance's state there (content-addressed:
+//              FNV-1a 64; captureStates + writePluginStates); captureStates() takes them in memory (a save, an
+//              autosave, an export's start).
 //              VP.13a (review H1): the cache is keyed by (device, plugin identity "<format>:<uid>"): a hot-swap keeps the
 //              device id, so its new plugin is made from ITS cached state or none, and an undo / redo of A <-> B gives
 //              each its own; a blob names its plugin (plugins::stateIdentity) and loadState refuses another's.
@@ -34,15 +35,29 @@
 //              the next block calls it), output values and the values the processor was given → the VST3 edit
 //              controller (VP.13a, review M1 / M3 / M4 / M5 / L5). Offline pools: pumpOffline, between render chunks.
 //
-//   deferred   BR.S (Config::deferCreate, the app's live pool; audit finding 3): a plugin device ADDED BY A COMMAND
-//              (sync's mayDefer) is not created inside the dispatch. It gets its slot at once with a placeholder (the
+//   deferred   BR.S / PB.8 (Config::deferCreate, the app's live pool; audit finding 3): a plugin device ADDED BY A
+//              COMMAND or that came WITH A LOADED PROJECT (sync's mayDefer: a dispatch, a Reset, the link's first
+//              document) is not created inside that call. It gets its slot at once with a placeholder (the
 //              missing-plugin slot: an effect passes through, an instrument is silent) and is `pending`: the views
-//              paint its block ("Loading <name>…") and say so (placeholderShown), and the next pump() creates it — one
-//              pending device per pump, the placeholder retired as a hot-swapped instance is, PumpResult::relower for
-//              the compile that names the real slot. Without a painted placeholder (no view shows it) it is created at
-//              the second pump at least kDeferSeconds after the add. A load (Reset), an undo and an offline pool
-//              create at once, as before. Every create (deferred or not) runs under PluginInstance::LoadWatch: a load
-//              that hangs the UI thread can be quit (the plugin watchdog names it).
+//              paint its block ("Loading <name>…") and say so (placeholderShown), and a later pump() creates it, the
+//              placeholder retired as a hot-swapped instance is, PumpResult::relower for the compile that names the
+//              real slot. Without a painted placeholder (no view shows it) it is due at the second pump at least
+//              kDeferSeconds after the add; painted ones go first.
+//              PB.8, turns: every plugin call stays on the main thread (docs/QUESTIONS "PB.8-a": VST3 / CLAP main-thread
+//              rules, and an editor's window lives on the thread with the message loop), so the main thread is busy for
+//              ONE plugin's load at a time: after a deferred create the next one waits until the app presented a frame
+//              (framePresented) or Config::turnSeconds passed (no frame: minimised, headless) — the loop drains its
+//              input and paints between two loads. What needs no plugin code is done before, on the pool's prefetch
+//              thread: the state blob read and the plugin's binary read through once (the OS file cache: the load's
+//              disk time); a pending device is due only when its prefetch is done. A removed pending device, a Reset
+//              and the pool's end drop the queue (the thread is joined at the end; it holds no document or instance).
+//              States (captureStates: a save, an autosave, an export's / freeze's / bounce's start) never
+//              force a load: a pending device's state is the blob it will be created from (the cache, the prefetch,
+//              the project's file), so an offline render — whose own pool creates every instance at once — plays it
+//              with the same state while the live one still loads.
+//              An undo and an offline pool create at once, as before. Every create (deferred or not) runs under
+//              PluginInstance::LoadWatch: a load that hangs the UI thread can be quit (the plugin watchdog names it); a
+//              load that fails leaves the missing-plugin slot (missing()).
 //
 // Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker). VP.4b: a
 // pool with Config::mainThread (an offline render's, on a worker) runs sync / reset / restart and its destruction —
@@ -99,7 +114,8 @@ public:
     bool offline = false;  // an offline render's pool (VST3 kOffline, CLAP render offline)
     MainThreadCalls* mainThread = nullptr;  // VP.4b: the plugins' lifecycle calls go through it (header comment)
     double (*clock)() = nullptr;            // SW.1: seconds for the slot-reuse delay (tests; null: steady_clock)
-    bool deferCreate = false;               // BR.S: devices added by a command are created at a later pump (header comment)
+    bool deferCreate = false;               // BR.S / PB.8: added and loaded devices are created at later pumps (header comment)
+    double turnSeconds = 0.05;              // PB.8: without a presented frame, the wait between two deferred creates
   };
   static constexpr double kDeferSeconds = 0.02;  // BR.S: an unpainted pending device waits at least this long
   explicit PluginPool(const Config& c);
@@ -119,14 +135,16 @@ public:
   // Before the first sync (VP.4b): the states instances are created with (an offline render: the live ones).
   void seedStates(const PluginStates& states);
   // Main thread: instances for the plugin devices of `p`, removed ones shut down. True: a slot or a latency the
-  // lowering reads changed. `mayDefer` (BR.S): new devices may be created later (Config::deferCreate; a command's add).
+  // lowering reads changed. `mayDefer` (BR.S / PB.8): new devices may be created later (Config::deferCreate; a
+  // command's add, a loaded project).
   bool sync(const doc::Project& p, bool mayDefer = false);
   // BR.S: whether the device waits for its instance (a placeholder holds its slot), and the views' word that its
   // placeholder block was painted (its create is due at the next pump: the waker is called).
   bool pending(doc::DeviceId d) const;
   void placeholderShown(doc::DeviceId d);
-  // BR.S: every pending device of `p` created now (before states are captured or saved). True: any was.
-  bool finishPending(const doc::Project& p);
+  size_t pendingCount() const noexcept { return pendingCount_; }
+  // PB.8, main thread: the app presented a frame (the next deferred create's turn: the header comment).
+  void framePresented();
   // Main thread (VP.11): the MTS-ESP output the MtsEsp pitch out reads and each plugin device's table / MIDI channel
   // (by device id; absent: 0, the default table), applied to the live instances now and to every later one.
   void setMts(const engine::MtsOutput* out, std::map<uint32_t, uint8_t> channels);
@@ -162,11 +180,8 @@ public:
   // instances' restarts, CLAP callbacks and timers run as a live pool's do; edits are dropped (no editor, no document).
   void pumpOffline();
 
-  // Main thread: every live instance's state written to `<dir>/plugins/<key>.bin` (existing files are kept); the keys
-  // by device. Instances that save nothing are left out.
-  Result<std::vector<std::pair<doc::DeviceId, std::string>>> saveStates(const std::string& dir);
   // Main thread (VP.4b): every live instance's state as it is now (autosave, an export's start); none for those that
-  // save nothing.
+  // save nothing. PB.8: a pending device's is the blob it will be created from (no load is forced).
   PluginStates captureStates();
 
   // Main thread (tests, the status line).
@@ -179,6 +194,7 @@ private:
   struct Entry {
     uint32_t slot = 0;
     std::string key;  // the PluginRef's identity (format:uid) it was made for
+    std::string state;  // PB.8: the PluginRef's saved-state key when it was added (a pending device's blob)
     std::unique_ptr<plugins::HostedPlugin> plugin;
     // BR.S: its instance is still to create (plugin: the placeholder); when it was added, the pumps since, painted
     bool pending = false, painted = false;
@@ -186,7 +202,12 @@ private:
     uint32_t pumps = 0;
   };
   void create(uint32_t id, const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
-  bool createPending(const doc::Project& p, bool all);        // ... of the due pending devices (one, or all)
+  bool createPending(const doc::Project& p);                  // ... of the one due pending device whose turn it is
+  // PB.8: the blob a device is created from (the cache, the prefetch, the project's / fallback folder's file; empty:
+  // none). `take`: for the create (moved out of the cache; a missing file is reported), else a copy (captureStates).
+  std::vector<uint8_t> stateFor(uint32_t device, const std::string& who, const std::string& state, bool take,
+                                const std::string& name);
+  void prefetch(uint32_t id, const doc::Device& d);           // PB.8: queued on the prefetch thread
   void retire(uint32_t device, Entry& e);
   void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
   void buryOld();  // SW.1: frees the graveyard's instances nothing holds any more (main thread)
@@ -201,6 +222,11 @@ private:
   bool syncHere(const doc::Project& p, bool mayDefer);
   void resetHere();
   size_t pendingCount_ = 0;  // BR.S
+  // PB.8: when the last deferred create ended (0: none yet) and whether a frame was presented since.
+  double lastCreate_ = 0.0;
+  bool framed_ = true;
+  struct Prefetch;  // PB.8 (plugin_pool.cpp): the thread, its queue and results
+  std::unique_ptr<Prefetch> prefetch_;
 
   Config cfg_;
   std::string projectDir_, fallbackDir_;

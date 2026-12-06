@@ -220,7 +220,9 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     LinkConfig lc;
     lc.sampleRate = audio.sampleRate;
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
-    lc.deferPluginCreate = true;  // BR.S: an added plugin's block is painted ("Loading …") before the plugin loads
+    // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
+    // after it opened, one per frame.
+    lc.deferPluginCreate = true;
     // T3.17-fix3 (M3 review M16): chance rolls differently every session (and every playback, every loop repeat).
     lc.chanceSeed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
                     reinterpret_cast<uintptr_t>(app.get());
@@ -711,6 +713,13 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
         pluginPollArmed_ = false;
         if (link_ && link_->pluginPollSeconds() > 0.0) {
           (void)link_->pumpPlugins();
+          if (editors_) {  // PB.8: a pending plugin created by the poll's pump: its editor's entry, as kPluginPump
+            editors_->pump();
+            if (editors_->wantsTick() && !editorTickArmed_) {
+              editorTickArmed_ = true;
+              startTimer(userEvent_, kEditorTick, 1.0 / 60.0);
+            }
+          }
           pluginPollArmed_ = true;
           startTimer(userEvent_, kPluginPoll, link_->pluginPollSeconds());
         }
@@ -915,6 +924,7 @@ void ShellApp::pollAutosave() {
 
 void ShellApp::onFramePresented() {
   ++frames_;
+  if (link_) link_->pluginFramePresented();  // PB.8: the next pending plugin loads after this frame
   pollAutosave();
   // TMM.5: voices that started while no face animated (an audition, a note while stopped) wake the faces.
   if (faceView_ != nullptr && faceVoices_->anyFresh()) {

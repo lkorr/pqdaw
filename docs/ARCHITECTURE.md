@@ -1313,9 +1313,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   this plugin's last own size in this session, else 480 × 320), so the block's first frame is the editor's plate;
   `PluginPool` (`Config::deferCreate`, the app's link: `LinkConfig::deferPluginCreate`) gives such a device a
   placeholder slot (the missing-plugin slot) and creates the plugin at the pump after its plate was painted
-  (`PluginEditors::loading` → `placeholderShown`; unpainted: the second pump ≥ 20 ms later; one pending device per
-  pump; `PumpResult::relower`; saves and state captures finish the pending ones first; loads, undo and offline pools
-  create at once). · LAZY OPEN: `applyModes` only makes entries; `openDue` opens ONE per pump — a Window at once, a
+  (`PluginEditors::loading` → `placeholderShown`; unpainted: the second pump ≥ 20 ms later; `PumpResult::relower`).
+  PB.8 (Q?-PB.8-a): a LOADED project's plugin devices are pending the same way (`sync(p, mayDefer)` for a Reset and
+  the link's first document), so the open returns before any plugin code ran. Every plugin call stays on the main
+  thread; the pool gives ONE deferred create per turn — after a create the next waits for a presented frame
+  (`ShellApp::onFramePresented` → `ProjectLink::pluginFramePresented` → `PluginPool::framePresented`) or
+  `Config::turnSeconds` (50 ms, no frame) — painted plates first; the pool's prefetch thread reads each pending
+  device's state blob and reads its binary through once (the OS file cache; no plugin code runs there) and a device
+  is due only after that. `captureStates` (a save, an autosave, an export's / freeze's / bounce's start) forces no
+  load: a pending device's state is the blob it will be created from, so an offline render (its own pool creates at
+  once) plays the plugin with its saved state while the live one still loads. A removed pending device, a Reset and
+  the pool's end drop the queue; a failed load ends as the missing plugin; undo and offline pools create at once. · LAZY OPEN: `applyModes` only makes entries; `openDue` opens ONE per pump — a Window at once, a
   node when its face is on screen (`setShown`), an entry the user asked for just now (a command's add, `setMode`) at
   the third pump even off screen. What the faces told (shown, placement, frame listeners) is kept per device
   (`FaceState`), apart from the entries. · CAPTURE: the device is created on its own thread when the first plugin

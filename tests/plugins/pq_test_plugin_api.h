@@ -73,8 +73,10 @@ enum PqTestMode : uint32_t {
   kPqModeCrashEditor = 256,   // the host setting the editor's size crashes (writes through a null pointer)
   kPqModeModalEditor = 512,   // the host setting the editor's size runs a message loop of its own for kPqBlockEditorMs
                               // (as a plugin's modal dialog does: busy, not hung)
+  kPqModeSlowLoad = 1024,     // PB.8: initialising an instance (VST3 initialize, CLAP init) blocks for kPqSlowLoadMs
 };
 inline constexpr unsigned kPqBlockEditorMs = 1500;
+inline constexpr unsigned kPqSlowLoadMs = 120;
 
 struct PqTestLogEntry {
   uint32_t kind = 0;

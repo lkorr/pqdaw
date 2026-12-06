@@ -3,11 +3,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <thread>
 
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
@@ -34,7 +38,164 @@ fs::path u8Path(const std::string& s) {
 
 std::string identity(const doc::PluginRef& r) { return r.format + ":" + r.uid; }
 
+// The file a plugin path loads: a .vst3 bundle's Contents/x86_64-win/<name>.vst3, else the file itself.
+fs::path binaryOf(const std::string& path) {
+  const fs::path p = u8Path(path);
+  std::error_code ec;
+  return fs::is_directory(p, ec) ? p / L"Contents" / L"x86_64-win" / p.filename() : p;
+}
+
+std::optional<std::vector<uint8_t>> readFile(const fs::path& file) {
+  std::ifstream f(file, std::ios::binary);
+  if (!f) return std::nullopt;
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
 }  // namespace
+
+// PB.8 (the header's "deferred"): what a pending device's load needs from the disk, fetched off the main thread, in
+// the order asked: its state blob, and its binary read through once so the load on the main thread finds it in the OS
+// file cache. No plugin code runs here (the binary is read as data, never loaded). One thread, started with the first
+// job, joined by the pool's end; a job holds paths and names only.
+struct PluginPool::Prefetch {
+  struct Job {
+    uint32_t device = 0;
+    uint64_t serial = 0;
+    std::string who, state;
+    fs::path binary;
+    std::vector<fs::path> stateFiles;  // the first that exists is the state
+  };
+  struct Done {
+    std::string who, state;
+    bool found = false;
+    std::vector<uint8_t> blob;
+  };
+  std::mutex mu;
+  std::condition_variable cv;
+  // Under mu:
+  std::deque<Job> jobs;
+  std::map<uint32_t, uint64_t> queued;  // device → its job's serial, until the job is done
+  std::map<uint32_t, Done> done;
+  uint64_t serial = 0;
+  uint32_t runningDevice = 0;
+  uint64_t running = 0;  // the serial of the job being read (0: none)
+  bool quit = false;
+  plugins::HostRequests::Waker waker = nullptr;
+  void* wakerUser = nullptr;
+  // Any thread:
+  std::atomic<uint64_t> abandon{0};  // the serial of a job dropped while it ran (its reading stops)
+  std::atomic<bool> quitting{false};
+  std::thread thread;
+
+  ~Prefetch() {
+    {
+      std::lock_guard lock(mu);
+      quit = true;
+      quitting.store(true, std::memory_order_release);
+    }
+    cv.notify_all();
+    if (thread.joinable()) thread.join();
+  }
+
+  // ---- main thread ----
+  void add(Job j) {
+    {
+      std::lock_guard lock(mu);
+      j.serial = ++serial;
+      if (running != 0 && runningDevice == j.device) abandon.store(running, std::memory_order_release);
+      std::erase_if(jobs, [&](const Job& o) { return o.device == j.device; });
+      queued[j.device] = j.serial;
+      done.erase(j.device);
+      jobs.push_back(std::move(j));
+    }
+    if (!thread.joinable()) thread = std::thread([this] { run(); });
+    cv.notify_one();
+  }
+  void drop(uint32_t device) {
+    std::lock_guard lock(mu);
+    if (running != 0 && runningDevice == device) abandon.store(running, std::memory_order_release);
+    std::erase_if(jobs, [&](const Job& j) { return j.device == device; });
+    queued.erase(device);
+    done.erase(device);
+  }
+  void first(uint32_t device) {  // its job before the others (its plate is on screen)
+    std::lock_guard lock(mu);
+    const auto it = std::find_if(jobs.begin(), jobs.end(), [&](const Job& j) { return j.device == device; });
+    if (it != jobs.end()) std::rotate(jobs.begin(), it, it + 1);
+  }
+  void clear() {
+    std::lock_guard lock(mu);
+    if (running != 0) abandon.store(running, std::memory_order_release);
+    jobs.clear();
+    queued.clear();
+    done.clear();
+  }
+  bool busy(uint32_t device) {
+    std::lock_guard lock(mu);
+    return queued.count(device) != 0;
+  }
+  // The device's fetched state (found or not), when it is the one asked for; `take` moves it out.
+  std::optional<Done> result(uint32_t device, const std::string& who, const std::string& state, bool take) {
+    std::lock_guard lock(mu);
+    const auto it = done.find(device);
+    if (it == done.end() || it->second.who != who || it->second.state != state) return std::nullopt;
+    if (!take) return it->second;
+    Done d = std::move(it->second);
+    done.erase(it);
+    return d;
+  }
+  void setWaker(plugins::HostRequests::Waker w, void* user) {
+    std::lock_guard lock(mu);
+    waker = w;
+    wakerUser = user;
+  }
+
+  // ---- the prefetch thread ----
+  bool stopped(uint64_t s) const noexcept {
+    return quitting.load(std::memory_order_acquire) || abandon.load(std::memory_order_acquire) == s;
+  }
+  void run() {
+    std::vector<char> chunk(size_t(1) << 20);
+    for (;;) {
+      Job j;
+      {
+        std::unique_lock lock(mu);
+        cv.wait(lock, [&] { return quit || !jobs.empty(); });
+        if (quit) return;
+        j = std::move(jobs.front());
+        jobs.pop_front();
+        running = j.serial;
+        runningDevice = j.device;
+      }
+      Done d;
+      d.who = j.who;
+      d.state = j.state;
+      for (const fs::path& f : j.stateFiles) {
+        if (stopped(j.serial)) break;
+        if (auto blob = readFile(f)) {
+          d.blob = std::move(*blob);
+          d.found = true;
+          break;
+        }
+      }
+      if (std::ifstream bin(j.binary, std::ios::binary); bin)
+        while (!stopped(j.serial) && bin.read(chunk.data(), static_cast<std::streamsize>(chunk.size()))) {}
+      plugins::HostRequests::Waker w = nullptr;
+      void* user = nullptr;
+      {
+        std::lock_guard lock(mu);
+        running = 0;
+        const auto q = queued.find(j.device);
+        if (q == queued.end() || q->second != j.serial) continue;  // dropped meanwhile
+        queued.erase(q);
+        done[j.device] = std::move(d);
+        w = waker;
+        user = wakerUser;
+      }
+      if (w != nullptr) w(user);  // the pump whose turn creates it
+    }
+  }
+};
 
 doc::PluginRef pluginRefOf(const plugins::PluginDescriptor& d) {
   doc::PluginRef r;
@@ -118,6 +279,7 @@ std::shared_ptr<const void> PluginPool::holdOf(uint32_t index) const {
 }
 
 PluginPool::~PluginPool() {
+  prefetch_.reset();  // PB.8: its thread joined first (it calls the waker)
   onMain([this] {  // VP.4b: an offline render's instances are destroyed on the main thread
     stopAll([](uint32_t, const Entry&) { return true; });
     for (auto& [id, e] : live_)
@@ -149,6 +311,7 @@ void PluginPool::seedStates(const PluginStates& states) {
 void PluginPool::setWaker(plugins::HostRequests::Waker w, void* user) {
   waker_ = w;
   wakerUser_ = user;
+  if (prefetch_) prefetch_->setWaker(w, user);
   for (auto& [id, e] : live_)
     if (e.plugin && e.plugin->instance()) e.plugin->instance()->requests().setWaker(w, user);
 }
@@ -168,29 +331,59 @@ void PluginPool::buryOld() {  // SW.1 (review SW-B-01): when the last image (and
   std::erase_if(graveyard_, [](const Buried& b) { return b.hold.expired(); });
 }
 
+// The state: a removed instance's (an undo) or a seeded one (an offline render: the live state), else the project's
+// saved one (VP.4b: else the fallback folder's; PB.8: as the prefetch thread read it, when it did). VP.13a (review H1):
+// the cache is keyed by device AND plugin, so a hot-swap's (or its undo's) new plugin never gets the old one's state,
+// and each keeps its own across undo / redo.
+std::vector<uint8_t> PluginPool::stateFor(uint32_t device, const std::string& who, const std::string& state, bool take,
+                                          const std::string& name) {
+  std::vector<uint8_t> blob;
+  if (auto it = stateCache_.find({device, who}); it != stateCache_.end()) {
+    if (!take) return it->second;
+    blob = std::move(it->second);
+    stateCache_.erase(it);
+    return blob;
+  }
+  if (state.empty() || (projectDir_.empty() && fallbackDir_.empty())) return blob;
+  bool found = false;
+  if (auto fetched = prefetch_ ? prefetch_->result(device, who, state, take) : std::nullopt) {
+    found = fetched->found;
+    blob = std::move(fetched->blob);
+  } else {
+    for (const std::string* dir : {&projectDir_, &fallbackDir_}) {
+      if (dir->empty()) continue;
+      if (auto read = readFile(u8Path(*dir) / "plugins" / (state + ".bin"))) {
+        blob = std::move(*read);
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found && take)
+    std::fprintf(stderr, "pqdaw: plugin '%s': its saved state %s.bin is missing\n", name.c_str(), state.c_str());
+  return blob;
+}
+
+void PluginPool::prefetch(uint32_t id, const doc::Device& d) {
+  Prefetch::Job j;
+  j.device = id;
+  j.who = identity(*d.plugin);
+  j.state = d.plugin->state;
+  j.binary = binaryOf(d.plugin->path);
+  if (!j.state.empty() && stateCache_.count({id, j.who}) == 0)
+    for (const std::string* dir : {&projectDir_, &fallbackDir_})
+      if (!dir->empty()) j.stateFiles.push_back(u8Path(*dir) / "plugins" / (j.state + ".bin"));
+  if (!prefetch_) {
+    prefetch_ = std::make_unique<Prefetch>();
+    prefetch_->setWaker(waker_, wakerUser_);
+  }
+  prefetch_->add(std::move(j));
+}
+
 std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
   const plugins::PluginDescriptor desc = descriptorOf(*d.plugin);
   const std::string who = identity(*d.plugin);
-  // The state: a removed instance's (an undo) or a seeded one (an offline render: the live state), else the project's
-  // saved one (VP.4b: else the fallback folder's). VP.13a (review H1): the cache is keyed by device AND plugin, so a
-  // hot-swap's (or its undo's) new plugin never gets the old one's state, and each keeps its own across undo / redo.
-  std::vector<uint8_t> blob;
-  if (auto it = stateCache_.find({d.id.value, who}); it != stateCache_.end()) {
-    blob = std::move(it->second);
-    stateCache_.erase(it);
-  } else if (!d.plugin->state.empty() && (!projectDir_.empty() || !fallbackDir_.empty())) {
-    bool found = false;
-    for (const std::string* dir : {&projectDir_, &fallbackDir_}) {
-      if (dir->empty()) continue;
-      std::ifstream f(u8Path(*dir) / "plugins" / (d.plugin->state + ".bin"), std::ios::binary);
-      if (!f) continue;
-      blob.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-      found = true;
-      break;
-    }
-    if (!found)
-      std::fprintf(stderr, "pqdaw: plugin '%s': its saved state %s.bin is missing\n", desc.name.c_str(), d.plugin->state.c_str());
-  }
+  std::vector<uint8_t> blob = stateFor(d.id.value, who, d.plugin->state, true, desc.name);
   // VP.4b: state and values before the first activation, so a latency they set is reported from the start.
   auto prepare = [&](plugins::PluginInstance& inst) {
     inst.requests().setWaker(waker_, wakerUser_);  // (VP.13a, review L3: before it is active)
@@ -243,6 +436,7 @@ bool PluginPool::sync(const doc::Project& p, bool mayDefer) {
 void PluginPool::create(uint32_t id, const doc::Device& d, Entry& e) {
   e.slot = takeSlot();
   e.key = identity(*d.plugin);
+  e.state = d.plugin->state;
   e.plugin = e.pending ? plugins::HostedPlugin::missing(descriptorOf(*d.plugin), cfg_.maxBlockFrames) : make(d);
   if (e.slot != doc::kNoPluginSlot) {
     // SW.1: a new token for the index (the previous occupant's stays with the images that hold it), then the slot.
@@ -264,41 +458,58 @@ void PluginPool::placeholderShown(doc::DeviceId d) {
   const auto it = live_.find(d.value);
   if (it == live_.end() || !it->second.pending || it->second.painted) return;
   it->second.painted = true;
+  if (prefetch_) prefetch_->first(d.value);
   if (waker_ != nullptr) waker_(wakerUser_);  // the pump that creates it
 }
 
-bool PluginPool::finishPending(const doc::Project& p) {
-  bool any = false;
-  onMain([&] { any = createPending(p, true); });
-  return any;
+void PluginPool::framePresented() {
+  if (framed_) return;
+  framed_ = true;
+  if (pendingCount_ != 0 && waker_ != nullptr) waker_(wakerUser_);  // the pump whose turn it is now
 }
 
-// The due pending devices' instances: its placeholder goes as a hot-swapped instance does (the images that name its
-// slot keep it alive), the real one takes a slot of its own.
-bool PluginPool::createPending(const doc::Project& p, bool all) {
+// The due pending device's instance (one per call, when it is its turn: the header's "deferred"): its placeholder goes
+// as a hot-swapped instance does (the images that name its slot keep it alive), the real one takes a slot of its own.
+// A pump that creates nothing wakes nobody: the next comes with a painted plate (placeholderShown), a finished
+// prefetch, a presented frame (framePresented) or the app's poll (50 ms while the pool has devices).
+bool PluginPool::createPending(const doc::Project& p) {
   if (pendingCount_ == 0) return false;
-  bool any = false;
   const double t = nowSeconds();
+  const bool turn = framed_ || t - lastCreate_ >= cfg_.turnSeconds;
+  uint32_t pick = 0;
+  Entry* picked = nullptr;
+  const doc::Device* device = nullptr;
+  bool wait = false;
   for (auto& [id, e] : live_) {
     if (!e.pending) continue;
     ++e.pumps;
-    if (!all && !e.painted && !(e.pumps >= 2 && t - e.since >= kDeferSeconds)) continue;
+    if (!turn || (picked != nullptr && (picked->painted || !e.painted))) continue;  // (painted ones first)
+    if (!e.painted && !(e.pumps >= 2 && t - e.since >= kDeferSeconds)) continue;
     const doc::Device* d = doc::findDevice(p, doc::DeviceId{id}).device;
     if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) continue;  // (gone: the next sync retires it)
-    graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
-    if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
-    e.pending = false;
-    --pendingCount_;
-    create(id, *d, e);
-    any = true;
-    if (!all) break;  // one per pump: the UI paints between two loads
+    if (prefetch_ && prefetch_->busy(id)) {  // its files are still being read (they are next: placeholderShown)
+      if (e.painted) wait = true;            // ... and nothing unpainted goes before it
+      continue;
+    }
+    pick = id;
+    picked = &e;
+    device = d;
   }
-  if (any) {
+  if (picked == nullptr || (wait && !picked->painted)) return false;
+  Entry& e = *picked;
+  graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
+  if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
+  e.pending = false;
+  --pendingCount_;
+  create(pick, *device, e);
+  if (prefetch_) prefetch_->drop(pick);
+  lastCreate_ = nowSeconds();
+  framed_ = false;
+  {
     std::lock_guard lock(mu_);
-    for (const auto& [id, e] : live_) lookup_[id] = {e.slot, e.plugin->latency()};
+    for (const auto& [id, x] : live_) lookup_[id] = {x.slot, x.plugin->latency()};
   }
-  if (pendingCount_ != 0 && waker_ != nullptr) waker_(wakerUser_);  // (the others at the next pumps)
-  return any;
+  return true;
 }
 
 bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
@@ -315,6 +526,7 @@ bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
   for (auto it = live_.begin(); it != live_.end();) {
     if (goes(it->first, it->second)) {
       if (it->second.pending) --pendingCount_;
+      if (prefetch_) prefetch_->drop(it->first);
       retire(it->first, it->second);
       it = live_.erase(it);
       changed = true;
@@ -332,6 +544,7 @@ bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
       ++pendingCount_;
     }
     create(id, *d, e);
+    if (e.pending) prefetch(id, *d);  // PB.8: its state and binary read off this thread
     live_.emplace(id, std::move(e));
     changed = true;
   }
@@ -377,6 +590,7 @@ void PluginPool::resetHere() {
   }
   live_.clear();
   pendingCount_ = 0;
+  if (prefetch_) prefetch_->clear();
   stateCache_.clear();
   gesture_.clear();
   std::lock_guard lock(mu_);
@@ -413,7 +627,7 @@ uint32_t PluginPool::latencyOf(doc::DeviceId d) const {
 PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
   namespace rq = plugins::request;
   PumpResult r;
-  if (current != nullptr && createPending(*current, false)) r.relower = true;  // BR.S: a deferred device's instance
+  if (current != nullptr && createPending(*current)) r.relower = true;  // BR.S: a deferred device's instance
   for (auto& [id, e] : live_) {
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;
@@ -465,6 +679,10 @@ void PluginPool::pumpOffline() {  // VP.13a (review M13)
 PluginStates PluginPool::captureStates() {
   PluginStates out;
   for (auto& [id, e] : live_) {
+    if (e.pending) {  // PB.8: what it will be created from (no load is forced)
+      if (auto blob = stateFor(id, e.key, e.state, false, {}); !blob.empty()) out.emplace_back(doc::DeviceId{id}, std::move(blob));
+      continue;
+    }
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;
     auto st = inst->saveState();
@@ -472,10 +690,6 @@ PluginStates PluginPool::captureStates() {
     out.emplace_back(doc::DeviceId{id}, std::move(*st));
   }
   return out;
-}
-
-Result<std::vector<std::pair<doc::DeviceId, std::string>>> PluginPool::saveStates(const std::string& dir) {
-  return writePluginStates(dir, captureStates());
 }
 
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,

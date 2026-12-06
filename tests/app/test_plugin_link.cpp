@@ -1219,3 +1219,345 @@ TEST_CASE("SW.1 plugins: VST3 and CLAP get the song position: 0 at the start, re
     run.link->stop();
   }
 }
+
+// ---- PB.8: a project's plugins load after it opened --------------------------------------------------------------------
+
+namespace {
+
+double secondsNow() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// pq_test_synth (both formats) takes kPqSlowLoadMs to initialise an instance while this lives.
+struct SlowLoad {
+  KeepLoaded vst3{pqt::synthPath(PluginFormat::Vst3)}, clap{pqt::synthPath(PluginFormat::Clap)};
+  SlowLoad() { set(kPqModeSlowLoad); }
+  ~SlowLoad() { set(0); }
+  static void set(uint32_t mode) {
+    for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+      auto fn = pqt::pluginFn<PqTestSetModeFn>(pqt::synthPath(f), "pq_test_plugin_set_mode");
+      REQUIRE(fn != nullptr);
+      fn(mode);
+    }
+  }
+};
+
+// A project saved to a folder: `synths` MIDI tracks each with a pq_test_synth instrument (VST3 / CLAP in turn), the
+// first followed by a pq_test_fx whose saved state is gain x0.5 (its document value is the default); `plain`: one more
+// track with the default instrument and no plugin.
+struct SavedProject {
+  pqt::TempDir dir;
+  Snapshot project;
+  std::vector<DeviceId> synths;
+  DeviceId fx;
+  SavedProject(const char* tag, int nSynths, bool plain) : dir(tag) {
+    Doc d;
+    if (plain) (void)d.midi("Plain");
+    for (int i = 0; i < nSynths; ++i) {
+      const TrackId t = d.midi(("Synth " + std::to_string(i)).c_str(), i);
+      synths.push_back(d.plugin(t, refOf(pqt::synthPath(i % 2 == 0 ? PluginFormat::Vst3 : PluginFormat::Clap)), true));
+      if (i == 0) fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Vst3)));
+    }
+    auto link = liveLink(d.store.current());
+    tweak(*link, fx, 1, 0.25);
+    auto states = link->savePluginStates(dir.str());
+    REQUIRE(states.ok());
+    REQUIRE(saveProject(dir.str(), withPluginStates(*d.store.current(), *states)).ok());
+    auto loaded = loadProject(dir.str());
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+    project = loaded->project;
+  }
+};
+
+// The project opened as the app opens it: a store, and a link that defers its plugins (LinkConfig::deferPluginCreate).
+struct Opened {
+  DocumentStore store;
+  std::unique_ptr<app::ProjectLink> link;
+  ListenerId sub = 0;
+  Opened(const SavedProject& s, bool defer) {
+    store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    store.reset(s.project);
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.projectDir = s.dir.str();
+    c.deferPluginCreate = defer;
+    auto made = app::ProjectLink::create(c, store.current());
+    REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
+    link = std::move(*made);
+    sub = store.subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+    link->setRecordStore(&store);
+  }
+  ~Opened() { store.unsubscribe(sub); }
+  app::PluginPool& pool() { return *link->pluginPool(); }
+  // The app's loop while plugins load: a pump (kPluginPump), a frame (onFramePresented). The longest pump; `steps`:
+  // how many pumps created a plugin.
+  double loadAll(int* steps = nullptr) {
+    double longest = 0.0;
+    const double until = secondsNow() + 60.0;
+    while (pool().pendingCount() != 0 && secondsNow() < until) {
+      const size_t before = pool().pendingCount();
+      const double t0 = secondsNow();
+      (void)link->pumpPlugins();
+      longest = std::max(longest, secondsNow() - t0);
+      CHECK(before - pool().pendingCount() <= 1);  // one plugin per pump
+      if (steps != nullptr && pool().pendingCount() != before) ++*steps;
+      link->pluginFramePresented();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(pool().pendingCount() == 0);
+    link->flush();
+    return longest;
+  }
+  float blocks(int n) {
+    const uint32_t frames = link->engine().config().blockFrames;
+    std::vector<float> l(frames), r(frames);
+    float p = 0.0f;
+    for (int k = 0; k < n; ++k) {
+      float* ch[2] = {l.data(), r.data()};
+      {
+        RtScope rt;
+        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, frames, int64_t(k) * frames});
+      }
+      for (uint32_t i = 0; i < frames; ++i) p = std::max({p, std::fabs(l[i]), std::fabs(r[i])});
+    }
+    return p;
+  }
+};
+
+}  // namespace
+
+// The user: a project with many plugins froze the window until all had loaded. Opening returns with every plugin
+// device pending behind its placeholder; the pumps after it create them one per presented frame, each from its saved
+// state; then they sound.
+TEST_CASE("PB.8 plugins: a project opens with its plugins pending; they load one per frame, restored, and sound") {
+  constexpr int kSynths = 8;
+  SavedProject s("pb8_open", kSynths, false);
+  SlowLoad slow;
+  // Before PB.8 (a link that does not defer): the open holds every load.
+  double openSync = 0.0;
+  {
+    const double t0 = secondsNow();
+    Opened o(s, false);
+    openSync = secondsNow() - t0;
+    CHECK(o.pool().pendingCount() == 0);
+    for (DeviceId d : s.synths) CHECK(o.pool().find(d)->instance() != nullptr);
+  }
+  const double t0 = secondsNow();
+  Opened o(s, true);
+  const double open = secondsNow() - t0;
+  // Inside the open: no plugin was created.
+  CHECK(o.pool().pendingCount() == size_t(kSynths) + 1);
+  for (DeviceId d : s.synths) {
+    REQUIRE(o.pool().find(d) != nullptr);
+    CHECK(o.pool().pending(d));
+    CHECK(o.pool().find(d)->instance() == nullptr);
+  }
+  CHECK(o.pool().pending(s.fx));
+  CHECK(o.pool().missing().empty());  // (loading is not "couldn't load")
+  o.link->play(0);
+  CHECK(o.blocks(20) == 0.0f);  // the placeholders: silent instruments, and the engine runs
+  int steps = 0;
+  const double longest = o.loadAll(&steps);
+  const double ready = secondsNow() - t0;
+  CHECK(steps == kSynths + 1);
+  for (DeviceId d : s.synths) {
+    CHECK_FALSE(o.pool().pending(d));
+    CHECK(o.pool().find(d)->instance() != nullptr);
+  }
+  CHECK(o.pool().missing().empty());
+  // The main thread was never away for more than about one plugin's load (here 0.12 s each; the open before: all).
+  CHECK(longest < 0.5 * kSynths * (kPqSlowLoadMs / 1000.0));
+  // Restored: the fx's saved gain, not its default.
+  REQUIRE(o.pool().find(s.fx)->instance() != nullptr);
+  CHECK(o.pool().find(s.fx)->instance()->getParam(1) == doctest::Approx(0.25));
+  o.link->stop();
+  o.link->play(0);
+  CHECK(o.blocks(40) > 1e-3f);  // the plugins play
+  o.link->stop();
+  MESSAGE("PB.8 open of " << kSynths << " slow test plugins (+1 fx): open returns after " << open * 1e3 << " ms (before: "
+                          << openSync * 1e3 << " ms), all ready after " << ready * 1e3 << " ms, longest pump "
+                          << longest * 1e3 << " ms");
+}
+
+// The pool's turns, without clocks: after a deferred create the next one waits for a presented frame; a painted
+// placeholder goes first; capturing the states (a save, an autosave, an export's start) forces no load and gives a
+// pending device's saved blob.
+TEST_CASE("PB.8 plugins: one deferred create per presented frame, painted first; states of pending devices without a load") {
+  SavedProject s("pb8_turns", 4, false);
+  app::PluginPool::Config cfg;
+  cfg.deferCreate = true;
+  cfg.turnSeconds = 1e9;  // only a frame gives the next turn
+  app::PluginPool pool(cfg);
+  pool.setProjectDir(s.dir.str());
+  CHECK(pool.sync(*s.project, true));
+  REQUIRE(pool.pendingCount() == 5);
+  // The states while everything is pending: the fx's saved blob, nothing loaded.
+  const app::PluginStates states = pool.captureStates();
+  CHECK(pool.pendingCount() == 5);
+  bool fxState = false;
+  for (const auto& [id, blob] : states)
+    if (id == s.fx) fxState = !blob.empty() && app::stateKey(blob) == findDevice(*s.project, s.fx).device->plugin->state;
+  CHECK(fxState);
+  auto pumpUntil = [&](size_t pending) {
+    for (int i = 0; i < 2000 && pool.pendingCount() != pending; ++i) {
+      (void)pool.pump(s.project.get());
+      if (pool.pendingCount() != pending) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return pool.pendingCount() == pending;
+  };
+  pool.placeholderShown(s.synths[3]);  // its plate was painted: first
+  REQUIRE(pumpUntil(4));
+  CHECK_FALSE(pool.pending(s.synths[3]));
+  CHECK(pool.find(s.synths[3])->instance() != nullptr);
+  // No frame: no further create, however many pumps (the others become due meanwhile: kDeferSeconds, their files read).
+  for (int i = 0; i < 20; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    (void)pool.pump(s.project.get());
+  }
+  CHECK(pool.pendingCount() == 4);
+  pool.framePresented();
+  REQUIRE(pumpUntil(3));
+  for (int i = 0; i < 5; ++i) (void)pool.pump(s.project.get());
+  CHECK(pool.pendingCount() == 3);
+  // A pending device removed (the document without it), then everything dropped (New / Open), then the pool's end with
+  // devices still pending: nothing is created, nothing is left.
+  Doc other;
+  (void)other.midi("Only");
+  CHECK(pool.sync(*other.store.current(), true));
+  CHECK(pool.pendingCount() == 0);
+  CHECK(pool.size() == 0);
+  CHECK(pool.sync(*s.project, true));
+  CHECK(pool.pendingCount() == 5);
+  pool.reset();
+  CHECK(pool.pendingCount() == 0);
+  CHECK(pool.size() == 0);
+  CHECK(pool.sync(*s.project, true));
+  CHECK(pool.pendingCount() == 5);
+}
+
+// While plugins load: the rest of the project plays, a pending device is removed and brought back by an undo, another
+// project is opened over it, and the link ends — with loads still due each time.
+TEST_CASE("PB.8 plugins: remove, undo, another project and the link's end while plugins are still loading") {
+  SavedProject s("pb8_safe", 4, true);
+  SlowLoad slow;
+  {
+    Opened o(s, true);
+    REQUIRE(o.pool().pendingCount() == 5);
+    o.link->play(0);
+    CHECK(o.blocks(20) > 1e-3f);  // the track without plugins plays while they load
+    // One loads; the others are still pending.
+    for (int i = 0; i < 2000 && o.pool().pendingCount() == 5; ++i) {
+      (void)o.link->pumpPlugins();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(o.pool().pendingCount() == 4);
+    // Remove a pending one; undo (an undo's device is created at once).
+    std::vector<DeviceId> pendingOnes;
+    for (DeviceId d : s.synths)
+      if (o.pool().pending(d)) pendingOnes.push_back(d);
+    REQUIRE_FALSE(pendingOnes.empty());
+    const size_t before = o.pool().pendingCount();
+    REQUIRE(o.store.dispatch(RemoveDevice{pendingOnes[0]}).ok());
+    CHECK(o.pool().find(pendingOnes[0]) == nullptr);
+    CHECK(o.pool().pendingCount() == before - 1);
+    o.link->flush();
+    (void)o.blocks(4);
+    REQUIRE(o.store.undo());
+    REQUIRE(o.pool().find(pendingOnes[0]) != nullptr);
+    CHECK_FALSE(o.pool().pending(pendingOnes[0]));
+    CHECK(o.pool().find(pendingOnes[0])->instance() != nullptr);
+    CHECK(o.pool().pendingCount() == before - 1);
+    o.link->flush();
+    (void)o.blocks(4);
+    // Another project over it (the app's Open / New: a Reset) with loads still due, then this one again.
+    Doc other;
+    (void)other.midi("Only");
+    o.store.reset(other.store.current());
+    CHECK(o.pool().size() == 0);
+    CHECK(o.pool().pendingCount() == 0);
+    o.link->flush();
+    (void)o.blocks(8);
+    (void)o.link->pumpPlugins();
+    o.store.reset(s.project);
+    CHECK(o.pool().pendingCount() == 5);
+    o.link->flush();
+    (void)o.blocks(4);
+    (void)o.link->pumpPlugins();
+    o.link->stop();
+  }  // the link ends with plugins pending (quit while loading)
+  {  // and loads fully afterwards
+    Opened o(s, true);
+    (void)o.loadAll();
+    o.link->play(0);
+    CHECK(o.blocks(40) > 1e-3f);
+    o.link->stop();
+  }
+}
+
+// A plugin that cannot load (its file is gone) ends as the missing plugin, the others load.
+TEST_CASE("PB.8 plugins: a pending plugin that fails to load is the missing plugin; the others load") {
+  pqt::TempDir dir("pb8_fail");
+  Doc d;
+  const TrackId t = d.midi("Gone");
+  PluginRef gone = refOf(pqt::fxPath(PluginFormat::Clap));
+  gone.path = (dir.path / "not_here.clap").string();
+  gone.uid = "dev.pqdaw.tests.not-here";
+  const DeviceId lost = d.plugin(t, gone);
+  const DeviceId fine = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Clap)));
+  app::PluginPool::Config cfg;
+  cfg.deferCreate = true;
+  cfg.turnSeconds = 0.0;
+  app::PluginPool pool(cfg);
+  CHECK(pool.sync(*d.store.current(), true));
+  CHECK(pool.pendingCount() == 2);
+  CHECK(pool.missing().empty());
+  for (int i = 0; i < 2000 && pool.pendingCount() != 0; ++i) {
+    (void)pool.pump(d.store.current().get());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  REQUIRE(pool.pendingCount() == 0);
+  CHECK(pool.missing() == std::vector<DeviceId>{lost});
+  CHECK(pool.find(fine)->instance() != nullptr);
+}
+
+// An export started while the plugins still load does not render their placeholders: its own instances are made (on
+// the main thread, at once) from the pending devices' saved states.
+TEST_CASE("PB.8 plugins: an export started while plugins load renders them, with their saved states") {
+  SavedProject s("pb8_export", 2, false);
+  const auto ref = render(s.project, s.dir.str());  // what the saved project plays
+  REQUIRE(peak(ref) > 1e-3f);
+  SlowLoad slow;
+  Opened o(s, true);
+  REQUIRE(o.pool().pendingCount() == 3);
+  pqt::TempDir out("pb8_export_out");
+  app::ExportService service([] { return 48000u; }, false);
+  service.setPlugins([&] { return o.link->capturePluginStates(); }, &o.link->pluginMainThread());
+  views::ExportJob job;
+  job.snapshot = o.store.current();
+  job.from = 0;
+  job.to = 2 * kPpq;
+  job.bits = views::ExportBitDepth::Float32;
+  job.dither = views::ExportDither::None;
+  job.folder = out.str();
+  job.baseName = "mix";
+  REQUIRE(service.start(job));
+  CHECK(o.pool().pendingCount() == 3);  // (starting it loaded nothing here)
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (service.status().state == views::ExportStatus::State::Running && std::chrono::steady_clock::now() < until) {
+    (void)o.link->pumpPlugins();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  (void)o.link->pumpPlugins();
+  const views::ExportStatus st = service.status();
+  REQUIRE_MESSAGE(st.state == views::ExportStatus::State::Done, st.message);
+  auto wav = media::readWav(out.path / "mix.wav");
+  REQUIRE(wav.ok());
+  REQUIRE(wav->numChannels() == 2);
+  REQUIRE(wav->frames() >= kFrames);
+  for (auto& c : wav->channels) c.resize(kFrames);
+  CHECK(peak(wav->channels) > 1e-3f);
+  CHECK(diff(wav->channels, ref) < 1e-5f);  // the synths, through the fx's saved gain
+  (void)o.loadAll();
+}
