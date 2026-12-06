@@ -63,10 +63,27 @@ private:
   LONG_PTR ex_;
 };
 
+
 double nowSeconds() {
   using namespace std::chrono;
   return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
+
+// BR.S: PQ_EDITOR_TIMING=1 prints how long each step of showing an editor took (stderr, "pqdaw: editor timing: ...").
+bool timingOn() noexcept {
+  static const bool on = std::getenv("PQ_EDITOR_TIMING") != nullptr;
+  return on;
+}
+struct Lap {
+  explicit Lap(const char* w) noexcept : what(w), t0(timingOn() ? nowSeconds() : 0.0) {}
+  ~Lap() {
+    if (timingOn()) std::fprintf(stderr, "pqdaw: editor timing: %s %.1f ms\n", what, (nowSeconds() - t0) * 1e3);
+  }
+  Lap(const Lap&) = delete;
+  Lap& operator=(const Lap&) = delete;
+  const char* what;
+  double t0;
+};
 
 uint32_t vkOf(ui::Key k) noexcept {
   if (k >= 'a' && k <= 'z') return k - 'a' + 'A';
@@ -145,50 +162,19 @@ uint32_t mkOf(ui::PointerButton b) noexcept {
 
 bool inTree(HWND root, HWND w) noexcept { return root != nullptr && w != nullptr && (w == root || IsChild(root, w)); }
 
-// The deepest visible child of `root` at `p` (root's client px) and `p` in its client px.
-HWND deepest(HWND root, POINT& p) noexcept {
-  // (By the windows' rects, top of the z-order first: ChildWindowFromPointEx hit-tests, which a layered, click-through
-  // host defeats — measured: it returned the host itself.)
-  HWND cur = root;
-  for (int depth = 0; depth < 32; ++depth) {
-    HWND hit = nullptr;
-    for (HWND ch = GetWindow(cur, GW_CHILD); ch != nullptr; ch = GetWindow(ch, GW_HWNDNEXT)) {
-      if ((GetWindowLongPtrW(ch, GWL_STYLE) & WS_VISIBLE) == 0 || !IsWindowEnabled(ch)) continue;
-      RECT r{};
-      GetWindowRect(ch, &r);
-      MapWindowPoints(nullptr, cur, reinterpret_cast<POINT*>(&r), 2);
-      if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
-        // VP.6c: a child that answers HTTRANSPARENT lets the mouse through to what lies under it, as the system's own
-        // hit test does (JUCE's OpenGL child window: its events belong to the editor's window under it).
-        POINT s = p;
-        ClientToScreen(cur, &s);
-        DWORD_PTR ht = 0;
-        if (SendMessageTimeoutW(ch, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y), SMTO_ABORTIFHUNG, 100, &ht) != 0 &&
-            static_cast<LRESULT>(ht) == HTTRANSPARENT)
-          continue;
-        hit = ch;
-        break;
-      }
-    }
-    if (hit == nullptr) break;
-    MapWindowPoints(cur, hit, &p, 1);
-    cur = hit;
-  }
-  return cur;
-}
-
 ui::Cursor cursorOf(HCURSOR h) noexcept {
   struct Known {
-    LPCWSTR id;
+    HCURSOR handle;
     ui::Cursor c;
   };
-  static const Known kKnown[] = {{MAKEINTRESOURCEW(32513), ui::Cursor::Text},        {MAKEINTRESOURCEW(32649), ui::Cursor::Pointer},
-                                 {MAKEINTRESOURCEW(32515), ui::Cursor::Crosshair},   {MAKEINTRESOURCEW(32646), ui::Cursor::Move},
-                                 {MAKEINTRESOURCEW(32644), ui::Cursor::ResizeEW},   {MAKEINTRESOURCEW(32645), ui::Cursor::ResizeNS},
-                                 {MAKEINTRESOURCEW(32642), ui::Cursor::ResizeNWSE}, {MAKEINTRESOURCEW(32643), ui::Cursor::ResizeNESW},
-                                 {MAKEINTRESOURCEW(32648), ui::Cursor::NotAllowed},     {MAKEINTRESOURCEW(32514), ui::Cursor::Wait}};
+  // BR.S (audit finding 10): the system cursors' handles are resolved once, not ten LoadCursor calls per pointer move.
+  static const auto sys = [](int id) { return LoadCursorW(nullptr, MAKEINTRESOURCEW(id)); };
+  static const Known kKnown[] = {{sys(32513), ui::Cursor::Text},       {sys(32649), ui::Cursor::Pointer},    {sys(32515), ui::Cursor::Crosshair},
+                                 {sys(32646), ui::Cursor::Move},       {sys(32644), ui::Cursor::ResizeEW},   {sys(32645), ui::Cursor::ResizeNS},
+                                 {sys(32642), ui::Cursor::ResizeNWSE}, {sys(32643), ui::Cursor::ResizeNESW}, {sys(32648), ui::Cursor::NotAllowed},
+                                 {sys(32514), ui::Cursor::Wait}};
   for (const Known& k : kKnown)
-    if (h == LoadCursorW(nullptr, k.id)) return k.c;
+    if (h == k.handle) return k.c;
   return ui::Cursor::Arrow;
 }
 
@@ -267,7 +253,6 @@ struct EditorHost::Entry {
   void* texHandle = nullptr;
   ui::Vec2 uv1{1.0f, 1.0f};
   bool havePicture = false;
-  std::map<const void*, std::function<void()>> listeners;
   // input
   HWND dragTarget = nullptr, hoverTarget = nullptr, focusTarget = nullptr;
   uint32_t buttons = 0;  // MK_* held
@@ -276,6 +261,43 @@ struct EditorHost::Entry {
   bool followed = false, focused = false;
   bool giveBackDue = false;  // KB.2b: the editor activated its host during a press: given back at the release
   ui::Cursor cursor = ui::Cursor::Arrow;
+  // ---- BR.S ----
+  bool opened = false;       // open() ran for it (hwnd: it opened; failed: it did not). Before: its plate, at nodeSize
+  bool eager = false;        // the user asked for it just now (a command's add, setMode): opens without being shown
+  uint32_t pumps = 0;        // pumps since the entry was made (an eager one not shown opens at the third)
+  double openedAt = 0.0;     // when open() returned (timing)
+  bool pictureTimed = false; // its first picture's time was taken
+  bool wantCapture = false;  // shown, its session still to start (no window yet, or the capture device is not ready)
+  bool captureLive = false;  // its session reported ready (the probe's clock runs from then)
+  double captureSince = 0.0; // ... since when
+  double hiddenAt = 0.0;     // its node left the screen with the session kept (0: shown, or no session)
+  bool tapDevice = false;    // its OpenGL tap was started with the capture device (else: restarted when it arrives)
+  std::shared_ptr<std::atomic<bool>> shownFlag = std::make_shared<std::atomic<bool>>(false);  // the arrival wakes only then
+  float wantZoom = 0.0f;     // a zoom to ask the editor's scale for (0: none)
+  double zoomAt = 0.0;       // ... settled since
+  double lastFrameAt = 0.0;  // the last frame arrival passed on to the faces
+  bool frameHeld = false;    // an arrival held back by the rate cap (passed on when due)
+  double activeAt = 0.0;     // the last pointer event over it (the rate cap is off while it is used)
+  uint32_t infoSerial = 0;   // the instance's paramInfoSerial the faces were told
+  bool hoverDue = false;     // a hover move waits for the pump (the latest wins)
+  views::PluginEditors::Pointer hover;
+  RECT hoverRect{0, 0, 0, 0};  // the hover target's rect (the host's client px): inside it the target stands
+  double hoverRectAt = 0.0;    // ... found when (0: not valid)
+  bool flatHeld = false;       // a flat first frame is in the texture, not shown yet (kFlatShowSeconds)
+};
+
+// BR.S: what the faces told about a device (editor_host.h).
+struct EditorHost::FaceState {
+  bool shown = false, placed = false;
+  ui::Rect placement{};
+  std::map<const void*, std::shared_ptr<std::function<void()>>> listeners;
+};
+
+// BR.S: a closed editor's last frame (its texture stays in the pool it was drawn with).
+struct EditorHost::Kept {
+  std::shared_ptr<ui::TexturePool> pool;
+  ui::TextureId tex = 0;
+  ui::Vec2 uv1{1.0f, 1.0f};
 };
 
 // ---- the windows' procedure ------------------------------------------------------------------------------------------
@@ -337,6 +359,13 @@ struct HostWindowProc {
           // consume to its parent; while the node held the keys the app sent it straight back (EditorHost::key), the
           // editor posted it again, and the message queue never emptied: the UI stopped, "Responding", unclosable.
           if (k.key != ui::key::kUnknown) {
+            // BR.S (audit finding 23): sent (not posted) from inside a call into an editor, the app's handling would
+            // run inside that call: a Delete would shut the plugin down under its own stack. It waits for the pump.
+            if (plugins::PluginInstance::inEditorCall()) {
+              e->host->queuedKeys_.push_back(k);
+              if (e->host->cfg_.wake) e->host->cfg_.wake();
+              return 0;
+            }
             ++e->host->keyEcho_;
             e->host->cfg_.appKey(k);
             --e->host->keyEcho_;
@@ -414,14 +443,30 @@ EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : 
     msgHook_ = SetWindowsHookExW(WH_GETMESSAGE, reinterpret_cast<HOOKPROC>(&EditorHost::getMessageHook), nullptr, GetCurrentThreadId());
   storeSub_ = store_.subscribe([this](const doc::StoreEvent& ev) {
     // PB.4: plugin devices a command added (not an undo / redo, not a load: those keep the modes they have).
+    // BR.S: their mode is set HERE, before their instance exists and before the views lay out for this change: the
+    // block's first frame is the editor's plate (Window: the plugin's flag), not the plugin face one frame and the
+    // editor the next. A plugin known to have no editor (Config::editorHint) keeps Off; one that turns out to have
+    // none when it is asked (open) goes back to Off.
     if (cfg_.openAdded && ev.kind == doc::StoreEventKind::Dispatch && ev.after != nullptr)
       for (const doc::DeviceId id : ev.changes.devices) {
         const doc::Device* now = doc::findDevice(*ev.after, id).device;
-        if (now == nullptr || !doc::isPluginDevice(*now)) continue;
+        if (now == nullptr || !doc::isPluginDevice(*now) || now->plugin == nullptr) continue;
         if (ev.before != nullptr && doc::findDevice(*ev.before, id).device != nullptr) continue;
+        if (store_.view().editorMode(id.value) != doc::PluginEditorMode::Off) continue;
+        const std::string key = now->plugin->format + ":" + now->plugin->uid;
+        if (cfg_.editorHint)
+          if (const std::optional<bool> has = cfg_.editorHint(key); has && !*has) continue;
+        store_.view().pluginEditors[id.value].mode =
+            cfg_.windowOnly && cfg_.windowOnly(key) ? doc::PluginEditorMode::Window : doc::PluginEditorMode::Node;
         if (std::find(added_.begin(), added_.end(), id.value) == added_.end()) added_.push_back(id.value);
+        if (std::find(eager_.begin(), eager_.end(), id.value) == eager_.end()) eager_.push_back(id.value);
       }
-    if (ev.kind == doc::StoreEventKind::Reset) added_.clear();
+    if (ev.kind == doc::StoreEventKind::Reset) {
+      added_.clear();
+      eager_.clear();
+      while (!kept_.empty()) dropKept(kept_.begin()->first);  // (device ids restart per project)
+      hasEditorOf_.clear();
+    }
     modesDirty_ = true;
     if (cfg_.wake) cfg_.wake();
   });
@@ -431,7 +476,10 @@ EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : 
       entries_.erase(it);
       modesDirty_ = true;  // a new instance (an undo) opens its editor again
     }
+    dropKept(d.value);
+    hasEditorOf_.erase(d.value);
   });
+  if (pool_.size() > 0) warmDevice();  // BR.S: plugins exist already: the capture device is on its way
 }
 
 EditorHost::~EditorHost() {
@@ -439,6 +487,8 @@ EditorHost::~EditorHost() {
   store_.unsubscribe(static_cast<doc::ListenerId>(storeSub_));
   for (auto& [id, e] : entries_) close(id, *e);
   entries_.clear();
+  while (!kept_.empty()) dropKept(kept_.begin()->first);
+  if (warm_.valid()) (void)warm_.get();  // (its thread ends before the host)
   if (winEventHook_ != nullptr) UnhookWinEvent(static_cast<HWINEVENTHOOK>(winEventHook_));
   if (msgHook_ != nullptr) UnhookWindowsHookEx(static_cast<HHOOK>(msgHook_));
   std::erase(gHosts, this);
@@ -453,9 +503,55 @@ plugins::PluginInstance* EditorHost::instanceOf(doc::DeviceId d) const {
   return h != nullptr ? h->instance() : nullptr;
 }
 
+// BR.S (audit findings 7, 21): the faces ask at every paint. The answer is kept per device and instance; where the scan
+// knows it (Config::editorHint) the plugin is not asked at all before its editor opens (asking is VST3's createView:
+// the whole editor in some plugins, seconds in Pigments — it used to run at the first paint of every plugin block).
 bool EditorHost::hasEditor(doc::DeviceId d) {
   plugins::PluginInstance* inst = instanceOf(d);
-  return inst != nullptr && inst->hasEditor();
+  if (inst == nullptr || inst->editorFault() != plugins::PluginInstance::EditorFault::None) return false;
+  if (const auto it = hasEditorOf_.find(d.value); it != hasEditorOf_.end() && it->second.first == inst) return it->second.second;
+  bool has = false;
+  std::optional<bool> hint;
+  if (cfg_.editorHint && !inst->editorOpen()) hint = cfg_.editorHint(keyOf(d));
+  if (hint) has = *hint;
+  else has = inst->hasEditor();
+  hasEditorOf_[d.value] = {inst, has};
+  return has;
+}
+
+bool EditorHost::loading(doc::DeviceId d) {
+  if (!pool_.pending(d)) return false;
+  pool_.placeholderShown(d);  // (its plate is being painted: the pool creates the plugin at its next pump)
+  return true;
+}
+
+std::string EditorHost::paramText(doc::DeviceId d, uint32_t param, double normalised) {
+  plugins::PluginInstance* inst = instanceOf(d);
+  return inst != nullptr ? inst->paramText(param, normalised) : std::string();
+}
+
+std::string EditorHost::paramName(doc::DeviceId d, uint32_t param) {
+  plugins::PluginInstance* inst = instanceOf(d);
+  return inst != nullptr ? inst->paramName(param) : std::string();
+}
+
+uint32_t EditorHost::paramInfoSerial(doc::DeviceId d) {
+  plugins::PluginInstance* inst = instanceOf(d);
+  return inst != nullptr ? inst->paramInfoSerial() : 0u;
+}
+
+void EditorHost::setDisplayScale(float scale) {
+  scale = std::max(0.5f, scale);
+  if (std::fabs(scale - cfg_.displayScale) < 0.001f) return;
+  cfg_.displayScale = scale;
+  lastWorld_.clear();  // (sizes measured at the old scale)
+  // The open node editors' scale follows at the next settled zoom; asked now for the one they were last given.
+  for (auto& [id, e] : entries_)
+    if (e->mode == doc::PluginEditorMode::Node && e->hwnd != nullptr && lastZoom_ > 0.0f) {
+      e->wantZoom = lastZoom_;
+      e->zoomAt = nowSeconds();
+    }
+  if (cfg_.wake) cfg_.wake();
 }
 
 std::string EditorHost::keyOf(doc::DeviceId d) const {
@@ -480,6 +576,8 @@ void EditorHost::setWindowOnly(doc::DeviceId d, bool on) {
 void EditorHost::setMode(doc::DeviceId d, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Node && windowOnly(d)) m = doc::PluginEditorMode::Window;  // the plugin's flag
   std::erase(added_, d.value);  // (a mode of its own: not opened as a new device)
+  // BR.S: asked for now: it opens without waiting for its node to come on screen.
+  if (m != doc::PluginEditorMode::Off && std::find(eager_.begin(), eager_.end(), d.value) == eager_.end()) eager_.push_back(d.value);
   // PB.4: its Window already open: to the front.
   if (m == doc::PluginEditorMode::Window)
     if (const auto it = entries_.find(d.value); it != entries_.end() && it->second->mode == m && it->second->hwnd != nullptr &&
@@ -512,69 +610,122 @@ void EditorHost::setLayoutListener(const void* key, std::function<void()> fn) {
   else layoutListeners_.erase(key);
 }
 
+static POINT restOf(const EditorHost::Entry& e, void* mainWindow);
+
+// The entries follow the view state's modes. BR.S: an entry is made for every device whose editor is wanted and whose
+// plugin exists or is being created (PluginPool::pending); it OPENS later, at a pump (openDue). Until then its node is
+// the editor's plate at nodeSize.
 void EditorHost::applyModes() {
   modesDirty_ = false;
-  // PB.4: new plugin devices open In Node (Window: the plugin's flag) once their instances exist; gone ones are dropped.
-  if (!added_.empty()) {
+  {  // (devices that went: nothing of them is kept waiting)
     const doc::Snapshot& cur = store_.current();
-    std::erase_if(added_, [&](uint32_t id) {
-      if (cur == nullptr || doc::findDevice(*cur, doc::DeviceId{id}).device == nullptr) return true;
-      plugins::PluginInstance* inst = instanceOf(doc::DeviceId{id});
-      if (inst == nullptr) return false;  // (not loaded yet: a later pump)
-      if (inst->hasEditor() && store_.view().editorMode(id) == doc::PluginEditorMode::Off) {
-        doc::PluginEditorView& pev = store_.view().pluginEditors[id];
-        pev.mode = windowOnly(doc::DeviceId{id}) ? doc::PluginEditorMode::Window : doc::PluginEditorMode::Node;
-      }
-      return true;
-    });
+    const auto gone = [&](uint32_t id) { return cur == nullptr || doc::findDevice(*cur, doc::DeviceId{id}).device == nullptr; };
+    std::erase_if(added_, gone);
+    std::erase_if(eager_, gone);
   }
   const doc::ViewState& v = store_.view();
   bool layout = false;
   for (auto it = entries_.begin(); it != entries_.end();) {
     Entry& e = *it->second;
+    const doc::DeviceId d{it->first};
     const doc::PluginEditorMode want = v.editorMode(it->first);
-    plugins::PluginInstance* inst = instanceOf(doc::DeviceId{it->first});
-    if (want == e.mode && inst == e.inst && inst != nullptr) {
+    plugins::PluginInstance* inst = instanceOf(d);
+    // Kept: the same mode and instance — or still waiting for its instance (being created, or just arrived).
+    const bool waiting = e.inst == nullptr && !e.opened && (inst != nullptr || pool_.pending(d));
+    if (want == e.mode && ((inst == e.inst && inst != nullptr) || waiting)) {
       ++it;
       continue;
     }
     layout = true;  // (PB.5: a Window closing too: the plugin face's button says "Open editor" again)
-    close(it->first, e);
+    close(it->first, e, want != doc::PluginEditorMode::Off || e.mode == doc::PluginEditorMode::Node);
     it = entries_.erase(it);
   }
   for (auto& [id, pev] : store_.view().pluginEditors) {
     if (pev.mode == doc::PluginEditorMode::Off || entries_.count(id) != 0) continue;
-    if (pev.mode == doc::PluginEditorMode::Node && windowOnly(doc::DeviceId{id})) pev.mode = doc::PluginEditorMode::Window;  // (a saved project)
-    plugins::PluginInstance* inst = instanceOf(doc::DeviceId{id});
-    if (inst == nullptr) continue;
+    const doc::DeviceId d{id};
+    plugins::PluginInstance* inst = instanceOf(d);
+    if (inst == nullptr && !pool_.pending(d)) continue;  // (a missing plugin, not a plugin: its plugin face)
+    // (audit finding 1: only now the flag, so a missing plugin saved in Node mode asks nothing at every store event)
+    if (pev.mode == doc::PluginEditorMode::Node && windowOnly(d)) pev.mode = doc::PluginEditorMode::Window;  // (a saved project)
     auto e = std::make_unique<Entry>();
     e->device = id;
     e->host = this;
     e->inst = inst;
-    open(id, *e, pev.mode);
+    e->mode = pev.mode;
+    e->eager = std::erase(eager_, id) != 0;
+    if (const auto f = faces_.find(id); f != faces_.end()) {  // (its face is there already: the plate of a new device)
+      e->shown = pev.mode == doc::PluginEditorMode::Node && f->second->shown;
+      e->placed = f->second->placed;
+      e->placement = f->second->placement;
+    }
+    warmDevice();
     layout = true;  // (a Window opening: the face's button says "Show editor window")
     entries_.emplace(id, std::move(e));
   }
   for (auto& [id, e] : entries_) syncSize(id, *e);  // PB.5: the node's size changed (set, undone, redone)
   if (layout) notifyLayout();
+  if (cfg_.wake) cfg_.wake();  // (the entries to open: openDue at the next pump)
+}
+
+// BR.S: the entries due to open — a Window at once, a node when it is on screen (its face told setShown) or, asked for
+// by the user just now and not on screen, at the third pump after it was asked — ONE per pump: the UI paints between
+// two editors (a project with ten node editors used to open all ten, visible or not, in one pump at load).
+void EditorHost::openDue() {
+  for (auto& [id, ep] : entries_) {
+    Entry& e = *ep;
+    if (e.opened || e.failed) continue;
+    if (e.inst == nullptr) {
+      e.inst = instanceOf(doc::DeviceId{id});
+      if (e.inst == nullptr) continue;  // (its plugin is still being created)
+    }
+    const bool due = e.mode == doc::PluginEditorMode::Window || e.shown || (e.eager && e.pumps >= 2);
+    if (!due) continue;
+    const double t0 = nowSeconds();
+    {
+      const Lap lap("open (the UI thread's time)");
+      open(id, e, e.mode);
+    }
+    e.opened = true;
+    stats_.lastOpenMs = (nowSeconds() - t0) * 1e3;
+    if (e.hwnd != nullptr) ++stats_.editorsOpened;
+    std::erase(added_, id);
+    notifyLayout();  // (its size is known now, or it has none: the plugin face)
+    if (cfg_.wake) cfg_.wake();  // (the next one)
+    return;
+  }
 }
 
 void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   e.mode = m;
-  if (!e.inst->hasEditor()) {
-    e.failed = true;
-    return;
+  {
+    const Lap lap("  hasEditor");
+    if (!e.inst->hasEditor()) {
+      e.failed = true;
+      hasEditorOf_[device] = {e.inst, false};
+      // PB.4 / BR.S: a new device whose mode was set before its plugin could be asked: Off again (its plugin face).
+      if (std::find(added_.begin(), added_.end(), device) != added_.end()) {
+        store_.view().pluginEditors[device].mode = doc::PluginEditorMode::Off;
+        modesDirty_ = true;
+      }
+      return;
+    }
   }
+  hasEditorOf_[device] = {e.inst, true};
   const float ds = std::max(0.5f, cfg_.displayScale);
   HINSTANCE hi = GetModuleHandleW(nullptr);
   if (m == doc::PluginEditorMode::Node) {
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     e.home = {vx - 4400 * static_cast<int>(1 + slotCounter_++ % 6), vy + 16};
+    // BR.S: shown already (the usual case: it opens because its face is on screen): made at its rest on the monitor,
+    // so the editor paints as soon as it is attached (off the desktop a JUCE editor waits for a vertical blank that
+    // never comes: its first paint used to wait for the move at the face's first paint).
+    e.pw = e.ph = 64;
+    const POINT at = restOf(e, cfg_.mainWindow);
     // (PB.3: topmost: under the cursor while a press is followed and hit-testable in a HitScope, it must be the window
     // WindowFromPoint finds there, above the main window; invisible and click-through otherwise)
     e.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST, kHostClass,
                              L"pqdaw editor host",
-                             WS_POPUP | WS_CLIPCHILDREN, e.home.x, e.home.y, 64, 64, nullptr, nullptr, hi, &e);
+                             WS_POPUP | WS_CLIPCHILDREN, at.x, at.y, 64, 64, nullptr, nullptr, hi, &e);
     if (e.hwnd == nullptr) {
       e.failed = true;
       return;
@@ -582,7 +733,12 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
     // Invisible (alpha 1 of 255: PB.3, so WindowFromPoint finds it inside a HitScope), still captured (editor_capture.h)
     SetLayeredWindowAttributes(e.hwnd, 0, 1, LWA_ALPHA);
     ShowWindow(e.hwnd, SW_SHOWNOACTIVATE);
-    startTap(e);  // VP.6c: before the editor opens (an editor drawing on demand may present only once)
+    {
+      const Lap lap("  OpenGL tap");
+      startTap(e);  // VP.6c: before the editor opens (an editor drawing on demand may present only once)
+    }
+    // BR.S: the session starts (on its own thread) while the editor attaches, not at the face's first paint after it.
+    if (e.shown) startCapture(e);
   } else {
     const doc::ViewState& v = store_.view();
     const auto it = v.pluginEditors.find(device);
@@ -608,28 +764,59 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
       return;
     }
   }
-  if (Status s = e.inst->openEditor(e.hwnd); !s) {
-    std::fprintf(stderr, "pqdaw: the plugin editor did not open: %s\n", s.error().message.c_str());
-    e.failed = true;
-    if (checkFault(e)) return;  // PB.6: it crashed or hung opening (its windows are abandoned, not destroyed)
-    DestroyWindow(e.hwnd);
-    e.hwnd = nullptr;
-    e.failed = true;
-    return;
+  {
+    const Lap lapOpen("  openEditor (the plugin's createView + attached)");
+    if (Status s = e.inst->openEditor(e.hwnd); !s) {
+      std::fprintf(stderr, "pqdaw: the plugin editor did not open: %s\n", s.error().message.c_str());
+      e.failed = true;
+      stopCapture(e);
+      if (checkFault(e)) return;  // PB.6: it crashed or hung opening (its windows are abandoned, not destroyed)
+      e.tap.reset();
+      DestroyWindow(e.hwnd);
+      e.hwnd = nullptr;
+      e.failed = true;
+      return;
+    }
   }
-  e.scaleSupported = e.inst->setEditorScale(ds);
-  e.scale = ds;
+  const Lap lapSize("  scale + size");
+  // BR.S (audit finding 8): the scale it opens at. The display's, where its own size is measured — unless this plugin's
+  // editor was open before in this session (its own size is known) and the canvas's settled zoom wants another: then
+  // that one at once, instead of opening at the display's and laying the whole editor out again right after.
+  const std::string key = keyOf(doc::DeviceId{device});
+  const auto known = lastWorld_.find(key);
+  float s = ds;
+  if (m == doc::PluginEditorMode::Node && lastZoom_ > 0.0f && known != lastWorld_.end()) s = scaleFor(lastZoom_);
+  e.scaleSupported = e.inst->setEditorScale(s);
+  if (!e.scaleSupported) s = ds;
+  e.scale = s;
   e.resizable = e.inst->editorCanResize();
   e.resizeSerial = e.inst->requests().guiResizeSerial();
   plugins::EditorSize sz = e.inst->editorSize();
   if (checkFault(e)) return;
   if (sz.width == 0 || sz.height == 0) sz = {400, 300};
-  e.world = {static_cast<float>(sz.width) / ds, static_cast<float>(sz.height) / ds};
+  e.world = {static_cast<float>(sz.width) / s, static_cast<float>(sz.height) / s};
+  if (std::fabs(s - ds) > 0.01f) {
+    e.scaledAt = nowSeconds();  // (its answers to the scale are not its own size: applyResize)
+    // Its own size is the one known (measured at the display's scale); a resizable editor is given the px that go
+    // with the scale, as after a zoom (applyZoom: CLAP's set_scale leaves the size to the host).
+    e.world = known->second;
+    if (e.resizable) {
+      const plugins::EditorSize got = e.inst->setEditorSize(static_cast<uint32_t>(std::lround(e.world.x * s)),
+                                                            static_cast<uint32_t>(std::lround(e.world.y * s)));
+      if (checkFault(e)) return;
+      e.resizeSerial = e.inst->requests().guiResizeSerial();
+      if (got.width != 0 && got.height != 0) sz = got;
+    }
+  } else if (!key.empty()) {
+    lastWorld_[key] = e.world;
+  }
   if (m == doc::PluginEditorMode::Window && e.resizable)
     SetWindowLongPtrW(e.hwnd, GWL_STYLE, GetWindowLongPtrW(e.hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
   applyResize(device, e, sz.width, sz.height, false);
   if (m == doc::PluginEditorMode::Node) syncSize(device, e);  // PB.5: a resizable editor takes the node's size
   if (m == doc::PluginEditorMode::Window) ShowWindow(e.hwnd, SW_SHOW);
+  e.infoSerial = e.inst->paramInfoSerial();
+  e.openedAt = nowSeconds();
 }
 
 // PB.5: the node's size of its own (Device::editorW / H; none: 0 x 0).
@@ -656,8 +843,19 @@ void EditorHost::syncSize(uint32_t device, Entry& e) {
   if (got.width != 0) applyResize(device, e, got.width, got.height, false);
 }
 
-void EditorHost::close(uint32_t /*device*/, Entry& e) {
+void EditorHost::close(uint32_t device, Entry& e, bool keepFrame) {
   stopCapture(e);
+  // BR.S (audit finding 14): its last picture stays for the node it comes back to (Window -> Node, Off -> Node: shown
+  // dimmed until the reopened editor's first frame), instead of a blank "Opening editor…" plate.
+  if (keepFrame && e.mode == doc::PluginEditorMode::Node && e.havePicture && e.tex != 0 && e.pool && e.pool->attached()) {
+    dropKept(device);
+    auto k = std::make_unique<Kept>();
+    k->pool = e.pool;
+    k->tex = e.tex;
+    k->uv1 = e.uv1;
+    kept_[device] = std::move(k);
+    e.tex = 0;
+  }
   dropTexture(e);
   if (e.inst != nullptr && e.inst->editorOpen()) e.inst->closeEditor();
   if (e.inst != nullptr && e.inst->editorFault() != plugins::PluginInstance::EditorFault::None) abandonWindows(e);  // PB.6
@@ -667,11 +865,18 @@ void EditorHost::close(uint32_t /*device*/, Entry& e) {
     DestroyWindow(e.hwnd);
     e.hwnd = nullptr;
   }
-  // VP.6c: the tap ends after the editor (its context's deletion frees our objects in it); the hooks go with the last.
-  if (e.tap) {
-    e.tap.reset();
-    GlTap::collect();
-  }
+  // VP.6c: the tap ends after the editor (its context's deletion frees our objects in it). BR.S: the hooks stay until
+  // the last host goes (~EditorHost): installing and removing them suspends every thread of the process, the audio
+  // threads too (measured: 60 ms idle, up to 3 s under load), and that used to happen at every open and close of a
+  // single node editor.
+  e.tap.reset();
+}
+
+void EditorHost::dropKept(uint32_t device) {
+  const auto it = kept_.find(device);
+  if (it == kept_.end()) return;
+  if (it->second->tex != 0 && it->second->pool && it->second->pool->attached()) it->second->pool->destroy(it->second->tex);
+  kept_.erase(it);
 }
 
 // PB.6: an editor that crashed or hung (PluginInstance's guard abandoned it) is detached: its windows never run the
@@ -731,7 +936,10 @@ void EditorHost::startTap(Entry& e) {
   if (e.hwnd == nullptr) return;
   std::shared_ptr<std::atomic<bool>> flag = e.arrived;
   std::function<void()> wake = cfg_.wake;
-  auto t = GlTap::start(e.hwnd, ensureDevice() ? device_->d3d11() : nullptr, [flag, wake] {
+  // BR.S: with the capture device if it exists by now (never waited for: without it the tap reads back, and is started
+  // again with the device when that arrives: takeWarm).
+  e.tapDevice = deviceReady();
+  auto t = GlTap::start(e.hwnd, e.tapDevice ? device_->d3d11() : nullptr, [flag, wake] {
     flag->store(true, std::memory_order_release);
     if (wake) wake();
   });
@@ -741,7 +949,7 @@ void EditorHost::startTap(Entry& e) {
   }
   e.tap = std::move(*t);
   e.tap->setGpu(cfg_.gpuPath);
-  e.tap->setActive(e.capture != nullptr);
+  e.tap->setActive(e.capture != nullptr && e.shown);
   if (e.capture) e.capture->setOverlay(e.tap.get());
 }
 
@@ -762,6 +970,7 @@ void EditorHost::applyResize(uint32_t /*device*/, Entry& e, uint32_t w, uint32_t
   if (w != e.pw || h != e.ph) {
     e.pw = w;
     e.ph = h;
+    e.hoverRectAt = 0.0;
     e.internalSize = true;
     if (e.mode == doc::PluginEditorMode::Window) {
       RECT r{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
@@ -802,8 +1011,23 @@ void EditorHost::pump() {
     if (cfg_.wake) cfg_.wake();
     return;
   }
-  for (auto& [id, ep] : entries_) (void)checkFault(*ep);  // (a fault in a call made from elsewhere)
+  for (auto& [id, ep] : entries_) {
+    (void)checkFault(*ep);  // (a fault in a call made from elsewhere)
+    ++ep->pumps;
+  }
+  if (warm_.valid() && warm_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) takeWarm();
   if (modesDirty_) applyModes();
+  // BR.S (audit finding 23): keys an editor passed back from inside a call into it, handled now that the call is over.
+  if (!queuedKeys_.empty() && cfg_.appKey) {
+    std::vector<ui::KeyEvent> keys;
+    keys.swap(queuedKeys_);
+    ++keyEcho_;
+    for (const ui::KeyEvent& k : keys) cfg_.appKey(k);
+    --keyEcho_;
+    if (modesDirty_) applyModes();
+  }
+  openDue();
+  if (modesDirty_) applyModes();  // (an opened editor that had none after all: Off)
   const double now = nowSeconds();
   for (auto& [id, ep] : entries_) {
     // VP.6b: a node editor whose capture showed nothing drawn for probeSeconds: a Window.
@@ -842,6 +1066,39 @@ void EditorHost::pump() {
     }
     Entry& e = *ep;
     if (e.inst == nullptr || e.hwnd == nullptr) continue;
+    // ---- BR.S: the capture session ----
+    if (e.wantCapture && e.shown) startCapture(e);  // (waited for the window or the capture device)
+    if (e.capture && e.capture->failed()) {
+      std::fprintf(stderr, "pqdaw: the plugin editor is not captured: %s\n", e.capture->error().c_str());
+      stopCapture(e);
+    }
+    if (e.capture && !e.captureLive && e.capture->ready()) {  // the session runs: the probe's clock starts
+      e.captureLive = true;
+      e.captureSince = now;
+      if (timingOn())
+        std::fprintf(stderr, "pqdaw: editor timing: capture session ready %.1f ms after the editor opened\n", (now - e.openedAt) * 1e3);
+      if (!e.drawn && e.shown) e.probeSince = now;  // VP.6b: it must show a picture within probeSeconds (shown time only)
+      if (e.glCheckUntil == 0.0) e.glCheckUntil = now + cfg_.probeSeconds;
+      e.arrived->store(true);  // the first frame: whatever the window shows now
+    }
+    if (e.capture && !e.shown && e.hiddenAt > 0.0 && now - e.hiddenAt >= kKeepSeconds) stopCapture(e);  // kept long enough
+    if (e.flatHeld && !e.havePicture && e.captureLive && now - e.captureSince >= kFlatShowSeconds) e.arrived->store(true);  // shown now
+    // The plugin said its parameter names changed (audit finding 19): the faces read them again.
+    if (const uint32_t serial = e.inst->paramInfoSerial(); serial != e.infoSerial) {
+      e.infoSerial = serial;
+      e.arrived->store(true);
+    }
+    // A zoom's scale, once the zoom stood for rescaleDelay — and never before the editor's first picture (a just
+    // opened editor shows itself first; 2 s at most).
+    if (e.wantZoom > 0.0f && now - e.zoomAt >= cfg_.rescaleDelay &&
+        (cfg_.rescaleDelay <= 0.0 || e.havePicture || e.mode != doc::PluginEditorMode::Node || now - e.openedAt >= 2.0)) {
+      applyZoom(id, e);
+      if (e.hwnd == nullptr) continue;
+    }
+    if (e.hoverDue) {
+      flushHover(e);
+      if (e.hwnd == nullptr) continue;
+    }
     // The editor's resize requests (VST3 resizeView, CLAP request_resize): its window and node follow.
     // PB.6: at most kMaxFollowsPerSecond (an editor answering every size with another one cannot keep the loop busy);
     // a request held back is followed when the second is over (wantsTick).
@@ -860,16 +1117,29 @@ void EditorHost::pump() {
       }
     }
     // New frames: the faces repaint (and take them at paint). PrintWindow: at most 30 Hz while shown.
-    bool frame = e.arrived->exchange(false);
+    bool frame = e.arrived->exchange(false) || e.frameHeld;
     if (e.capture && e.capture->printing() && e.shown && now - e.lastPrint >= 1.0 / 30.0) {
       e.lastPrint = now;
       frame = true;
     }
+    // BR.S (audit finding 9): the rate the faces hear of them (frameInterval): an arrival too soon after the last is
+    // held and passed on when due (wantsTick).
+    if (frame && e.lastFrameAt > 0.0 && now - e.lastFrameAt < frameInterval(e, now) - 0.002) {
+      if (!e.frameHeld) ++stats_.framesHeld;
+      e.frameHeld = true;
+      frame = false;
+    }
     if (frame) {
-      std::vector<std::function<void()>> fns;
-      for (const auto& [k, fn] : e.listeners) fns.push_back(fn);
-      for (const auto& fn : fns)
-        if (fn) fn();
+      e.frameHeld = false;
+      e.lastFrameAt = now;
+      // (copied: a listener may unregister itself; shared pointers, no std::function copied per frame)
+      thread_local std::vector<std::shared_ptr<std::function<void()>>> fns;  // lint-static-ok: app UI thread
+      fns.clear();
+      if (const auto f = faces_.find(id); f != faces_.end())
+        for (const auto& [k, fn] : f->second->listeners) fns.push_back(fn);
+      for (size_t i = 0; i < fns.size(); ++i)
+        if (fns[i] && *fns[i]) (*fns[i])();
+      fns.clear();
     }
     // A press the editor captured itself (SetCapture: our events stop) ends when the buttons are up.
     if (e.followed && e.buttons == 0) endPress(e);
@@ -894,57 +1164,152 @@ bool EditorHost::nodeHostActive() const noexcept {
 bool EditorHost::wantsTick() const noexcept {
   for (const auto& [id, e] : entries_)
     if (e->followed || e->followHeld || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
-        (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil)) return true;
+        (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil) ||
+        // BR.S: an editor due to open soon, a held frame, a zoom's scale to ask
+        (!e->opened && !e->failed && (e->eager || e->shown)) || e->frameHeld || e->wantZoom > 0.0f)
+      return true;
   return false;
+}
+
+// BR.S (audit finding 9): how often the faces hear of an editor's frames. In use (a press, the keys, the pointer over
+// it within the last second) or not yet drawn: every frame. Else 30 a second, and 10 when its node is drawn under a
+// quarter of its size (a zoomed-out canvas full of animating editors).
+double EditorHost::frameInterval(const Entry& e, double now) const noexcept {
+  if (!e.drawn || !e.havePicture || e.buttons != 0 || e.focused || now - e.activeAt < 1.0) return 0.0;
+  if (e.placed && e.pw > 0 && (e.placement.x1 - e.placement.x0) < 0.25f * static_cast<float>(e.pw)) return 0.1;
+  return 1.0 / 30.0;
 }
 
 // ---- node editors ------------------------------------------------------------------------------------------------
 
 std::optional<ui::Vec2> EditorHost::nodeSize(doc::DeviceId d) {
   const auto it = entries_.find(d.value);
-  if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node || it->second->hwnd == nullptr) return std::nullopt;
-  return it->second->world;
+  if (it == entries_.end()) {
+    // BR.S: wanted since the last store event, its entry made at the next pump (a device a command just added: the
+    // views lay out for that event before or after that pump — its block is the plate either way).
+    if (!modesDirty_ || store_.view().editorMode(d.value) != doc::PluginEditorMode::Node) return std::nullopt;
+    if ((instanceOf(d) == nullptr && !pool_.pending(d)) || windowOnly(d)) return std::nullopt;
+  } else {
+    if (it->second->mode != doc::PluginEditorMode::Node || it->second->failed) return std::nullopt;
+    const Entry& e = *it->second;
+    if (e.hwnd != nullptr) return e.world;
+    if (e.opened) return std::nullopt;  // (it did not open)
+  }
+  // BR.S: still to open: the size its node will most likely have, so the block does not jump when it opens — the
+  // node's own, else this plugin's editor's size the last time it was open in this session, else a usual one.
+  if (const ui::Vec2 u = userSize(d.value); u.x > 0.0f && u.y > 0.0f) return u;
+  if (const auto k = lastWorld_.find(keyOf(d)); k != lastWorld_.end()) return k->second;
+  return ui::Vec2{480.0f, 320.0f};
+}
+
+// BR.S: the capture device is made on a thread of its own (CaptureDevice::createAsync) as soon as a plugin exists; the
+// UI thread never waits for it. deviceReady: it exists now. ensureDevice (the old, waiting way): tests and the
+// adapter move.
+void EditorHost::warmDevice() {
+  if (device_ || deviceFailed_ || warm_.valid()) return;
+  warm_ = CaptureDevice::createAsync(haveLuid_ ? wantLuid_ : cfg_.adapterLuid, cfg_.wake);
+}
+
+void EditorHost::takeWarm() {
+  if (!warm_.valid()) return;
+  auto d = warm_.get();
+  if (!d) {
+    std::fprintf(stderr, "pqdaw: no capture device for the plugin editors: %s\n", d.error().message.c_str());
+    deviceFailed_ = true;
+    return;
+  }
+  device_ = std::move(*d);
+  // The device is on the renderer's adapter if that was known when its creation started; else picture() moves it.
+  for (auto& [id, x] : entries_)  // VP.6c: the taps started without it write into its textures from now on
+    if (x->tap && !x->tapDevice) {
+      startTap(*x);
+      if (x->hwnd) RedrawWindow(x->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+  for (auto& [id, x] : entries_)
+    if (x->wantCapture && x->shown) startCapture(*x);
+}
+
+bool EditorHost::deviceReady() {
+  if (device_) return true;
+  if (deviceFailed_) return false;
+  if (!warm_.valid()) {
+    warmDevice();
+    return false;
+  }
+  if (warm_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+  takeWarm();
+  return device_ != nullptr;
 }
 
 bool EditorHost::ensureDevice() {
   if (device_) return true;
   if (deviceFailed_) return false;
-  auto d = CaptureDevice::create(haveLuid_ ? wantLuid_ : cfg_.adapterLuid);
-  if (!d) {
-    std::fprintf(stderr, "pqdaw: no capture device for the plugin editors: %s\n", d.error().message.c_str());
-    deviceFailed_ = true;
-    return false;
-  }
-  device_ = std::move(*d);
-  return true;
+  warmDevice();
+  takeWarm();  // (waits)
+  return device_ != nullptr;
 }
 
+// The node is on screen: its session runs. BR.S: a session kept from before it left the screen goes on (no restart);
+// a new one starts on its own thread (EditorCapture::start returns at once; pump sees it ready); without the window
+// or the capture device yet it starts when they are there (wantCapture, retried by the pump).
 void EditorHost::startCapture(Entry& e) {
-  if (e.capture || e.hwnd == nullptr || !ensureDevice()) return;
+  e.shownFlag->store(true, std::memory_order_release);
+  if (e.capture) {
+    e.hiddenAt = 0.0;
+    if (e.tap) e.tap->setActive(true);  // (a present missed while off screen: the editor is asked to draw again)
+    if (e.captureLive && !e.drawn) e.probeSince = nowSeconds();
+    e.arrived->store(true);
+    if (cfg_.wake) cfg_.wake();
+    return;
+  }
+  if (e.hwnd == nullptr || !deviceReady()) {
+    e.wantCapture = !deviceFailed_;
+    return;
+  }
+  e.wantCapture = false;
   const bool print = cfg_.printWindow || !CaptureDevice::wgcSupported();
-  std::shared_ptr<std::atomic<bool>> flag = e.arrived;
+  std::shared_ptr<std::atomic<bool>> flag = e.arrived, shown = e.shownFlag;
   std::function<void()> wake = cfg_.wake;
-  auto c = EditorCapture::start(*device_, e.hwnd, [flag, wake] {
+  auto c = EditorCapture::start(*device_, e.hwnd, [flag, shown, wake] {
     flag->store(true, std::memory_order_release);
-    if (wake) wake();
+    if (wake && shown->load(std::memory_order_acquire)) wake();  // (a kept session of a hidden node wakes nothing)
   }, print);
   if (!c) {
     std::fprintf(stderr, "pqdaw: the plugin editor is not captured: %s\n", c.error().message.c_str());
     return;
   }
+  ++stats_.sessionsStarted;
   e.capture = std::move(*c);
+  e.captureLive = false;
+  e.hiddenAt = 0.0;
   if (e.tap) {
     e.capture->setOverlay(e.tap.get());
-    e.tap->setActive(true);  // (a present missed while off screen: the editor is asked to draw again)
+    e.tap->setActive(true);
   }
-  if (!e.drawn) e.probeSince = nowSeconds();  // VP.6b: it must show a picture within probeSeconds (shown time only)
-  if (e.glCheckUntil == 0.0) e.glCheckUntil = nowSeconds() + cfg_.probeSeconds;
-  e.arrived->store(true);  // the first frame: whatever the window shows now
-  if (cfg_.wake) cfg_.wake();
+  if (cfg_.wake) cfg_.wake();  // (PrintWindow: ready at once)
+}
+
+// BR.S: the node left the screen. Its session is kept for kKeepSeconds (starting one costs 85 ms and more, and a pan
+// across a patch shows and hides editors all the time); nothing is taken from it meanwhile and its arrivals wake
+// nothing. The pump ends it when the time is over (Config::wakeAfter calls it then).
+void EditorHost::pauseCapture(Entry& e) {
+  e.shownFlag->store(false, std::memory_order_release);
+  e.wantCapture = false;
+  e.frameHeld = false;
+  if (e.tap) e.tap->setActive(false);  // VP.6c: no copies while the node is off screen
+  e.probeSince = 0.0;
+  if (!e.capture) return;
+  e.hiddenAt = nowSeconds();
+  if (cfg_.wakeAfter) cfg_.wakeAfter(kKeepSeconds + 0.05);
 }
 
 void EditorHost::stopCapture(Entry& e) {
   e.capture.reset();
+  e.captureLive = false;
+  e.wantCapture = false;
+  e.frameHeld = false;
+  e.hiddenAt = 0.0;
+  e.shownFlag->store(false, std::memory_order_release);
   if (e.tap) e.tap->setActive(false);  // VP.6c: no copies while the node is off screen
   e.probeSince = 0.0;
 }
@@ -981,6 +1346,7 @@ void EditorHost::dropTexture(Entry& e) {
   e.texShared = false;
   e.texHandle = nullptr;
   e.havePicture = false;
+  e.flatHeld = false;
 }
 
 std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::TexturePool& pool) {
@@ -997,20 +1363,16 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
     std::memcpy(wantLuid_, l, 8);
     haveLuid_ = true;
     if (device_ && !device_->onAdapter(l)) {
-      std::vector<Entry*> restart;
       for (auto& [id, x] : entries_) {
-        if (x->capture) restart.push_back(x.get());
+        const bool had = x->capture != nullptr || x->wantCapture;
         stopCapture(*x);
         dropTexture(*x);
+        x->wantCapture = had && x->shown;  // (started again when the new device is there: the pump)
+        x->tapDevice = false;              // VP.6c: its tap writes into textures of the new device then (takeWarm)
       }
       device_.reset();
       deviceFailed_ = false;
-      for (auto& [id, x] : entries_)  // VP.6c: the taps write into textures of the new device (a redraw for a frame)
-        if (x->tap) {
-          startTap(*x);
-          if (x->hwnd) RedrawWindow(x->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-        }
-      for (Entry* x : restart) startCapture(*x);
+      warmDevice();  // BR.S: on its own thread, as the first one
     }
   }
   if (e.capture && e.capture->pending() && pool.attached()) {
@@ -1029,6 +1391,7 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
         break;
       }
       stats_.lastIntoMicros = e.capture->lastIntoMicros();
+      bool held = false;  // BR.S: a flat first frame, not shown yet
       if (gpu) {
         if (f.sharedNew || e.texHandle != f.sharedHandle || !e.texShared) {
           dropTexture(e);
@@ -1052,9 +1415,15 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
         if (!e.drawn) {
           ++stats_.probeFrames;
           // A flat frame is not shown (the face keeps saying "Opening editor…") unless the editor keeps sending them.
-          if (flatFrame(f) && e.capture->arrived() < kLiveFrames) break;
-          e.drawn = true;
-          e.probeSince = 0.0;
+          // BR.S: ... or the session has run for kFlatShowSeconds: an editor whose first real picture is flat (a
+          // loading screen, an empty plot) shows it then; the probe goes on behind it (drawn stays false).
+          const bool flat = flatFrame(f) && e.capture->arrived() < kLiveFrames;
+          // (uploaded now, shown when the time is over — the pump asks for the repaint — or a real frame replaces it)
+          held = flat && (!e.captureLive || nowSeconds() - e.captureSince < kFlatShowSeconds);
+          if (!flat) {
+            e.drawn = true;
+            e.probeSince = 0.0;
+          }
         }
         if (e.tex == 0 || e.texShared || e.texW != f.width || e.texH != f.height) {
           dropTexture(e);
@@ -1068,27 +1437,65 @@ std::optional<EditorHost::Picture> EditorHost::picture(doc::DeviceId d, ui::Text
         stats_.cpuBytes += uint64_t(f.width) * f.height * 4;
       }
       e.uv1 = {static_cast<float>(f.width) / static_cast<float>(e.texW), static_cast<float>(f.height) / static_cast<float>(e.texH)};
+      e.flatHeld = held;
+      if (held) break;
+      if (!e.pictureTimed) {
+        e.pictureTimed = true;
+        stats_.lastFirstPictureMs = (nowSeconds() - e.openedAt) * 1e3;
+        if (timingOn())
+          std::fprintf(stderr, "pqdaw: editor timing: first picture %.1f ms after the editor opened (%llu frames arrived)\n",
+                       stats_.lastFirstPictureMs, static_cast<unsigned long long>(e.capture->arrived()));
+      }
       e.havePicture = true;
       ++stats_.framesTaken;
+      dropKept(d.value);  // (the live picture is there: the last one of before goes)
       break;
     }
   }
-  if (!e.havePicture || e.tex == 0) return std::nullopt;
-  return Picture{e.tex, e.uv1};
+  // BR.S: a flat first frame held back is shown once its session ran for kFlatShowSeconds.
+  if (e.flatHeld && !e.havePicture && e.tex != 0 && e.captureLive && nowSeconds() - e.captureSince >= kFlatShowSeconds) {
+    e.flatHeld = false;
+    e.havePicture = true;
+    ++stats_.framesTaken;
+    dropKept(d.value);
+  }
+  if (e.havePicture && e.tex != 0) return Picture{e.tex, e.uv1, false};
+  // BR.S (audit finding 14): until the reopened editor's first frame, its last picture from before it was closed.
+  if (const auto k = kept_.find(d.value); k != kept_.end() && k->second->tex != 0 && k->second->pool.get() == &pool && pool.attached())
+    return Picture{k->second->tex, k->second->uv1, true};
+  return std::nullopt;
+}
+
+EditorHost::FaceState& EditorHost::faceOf(uint32_t device) {
+  std::unique_ptr<FaceState>& f = faces_[device];
+  if (!f) f = std::make_unique<FaceState>();
+  return *f;
+}
+
+void EditorHost::dropFaceIfIdle(uint32_t device) {
+  const auto f = faces_.find(device);
+  if (f != faces_.end() && !f->second->shown && f->second->listeners.empty()) faces_.erase(f);
 }
 
 void EditorHost::setShown(doc::DeviceId d, bool shown) {
+  faceOf(d.value).shown = shown;
+  if (!shown) dropFaceIfIdle(d.value);
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
   Entry& e = *it->second;
   const bool was = e.shown;
   e.shown = shown;
   if (shown) startCapture(e);
-  else stopCapture(e);
+  else pauseCapture(e);  // BR.S: its session kept for a while
   if (was != shown && !e.followed) placeHost(e, false);
+  if (shown && !e.opened && cfg_.wake) cfg_.wake();  // BR.S: it opens at the next pump (openDue)
 }
 
 void EditorHost::setPlacement(doc::DeviceId d, ui::Rect windowPx) {
+  if (const auto f = faces_.find(d.value); f != faces_.end()) {
+    f->second->placement = windowPx;
+    f->second->placed = true;
+  }
   const auto it = entries_.find(d.value);
   if (it == entries_.end()) return;
   it->second->placement = windowPx;
@@ -1096,15 +1503,17 @@ void EditorHost::setPlacement(doc::DeviceId d, ui::Rect windowPx) {
 }
 
 void EditorHost::setFrameListener(doc::DeviceId d, const void* key, std::function<void()> fn) {
-  const auto it = entries_.find(d.value);
-  if (it == entries_.end()) return;
-  if (fn) it->second->listeners[key] = std::move(fn);
-  else it->second->listeners.erase(key);
+  if (fn) {
+    faceOf(d.value).listeners[key] = std::make_shared<std::function<void()>>(std::move(fn));
+  } else if (const auto f = faces_.find(d.value); f != faces_.end()) {
+    f->second->listeners.erase(key);
+    dropFaceIfIdle(d.value);
+  }
 }
 
 bool EditorHost::framePending(doc::DeviceId d) {
   const auto it = entries_.find(d.value);
-  return it != entries_.end() && it->second->capture && it->second->capture->pending();
+  return it != entries_.end() && it->second->shown && it->second->capture && it->second->capture->pending();
 }
 
 // VP.6c: where a node editor's host rests. Shown: its rightmost pixel column over the left edge of the main window's
@@ -1158,6 +1567,25 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node || it->second->hwnd == nullptr) return false;
   Entry& e = *it->second;
+  using K = Pointer::Kind;
+  e.activeAt = nowSeconds();
+  // BR.S (audit finding 10): a hover move (no button held) is not sent now: the latest one is sent once per pump
+  // (a 1000 Hz mouse sent four synchronous messages into the plugin per event, each a window-tree walk).
+  if (p.kind == K::Move && e.dragTarget == nullptr && e.buttons == 0) {
+    ++stats_.hoverMoves;
+    e.hover = p;
+    if (!e.hoverDue) {
+      e.hoverDue = true;
+      if (cfg_.wake) cfg_.wake();
+    }
+    return true;
+  }
+  if (e.hoverDue) {  // (in order: the editor sees the pointer arrive before a press or the wheel there)
+    if (p.kind == K::Leave) e.hoverDue = false;
+    else flushHover(e);
+    if (e.hwnd == nullptr) return true;
+  }
+  e.hoverRectAt = 0.0;  // (a press, the wheel, a leave: the hover target is found again)
   // (the editor's world units -> its client px as it is now: its size may not be world x scale, PB.5)
   const float kx = e.world.x > 0.0f ? static_cast<float>(e.pw) / e.world.x : e.scale;
   const float ky = e.world.y > 0.0f ? static_cast<float>(e.ph) / e.world.y : e.scale;
@@ -1176,11 +1604,11 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     e.cursor = cursorOf(GetCursor());
   };
   const HitScope hit(e.hwnd);  // PB.3: the editor finds itself under the event (WindowFromPoint)
-  using K = Pointer::Kind;
   switch (p.kind) {
     case K::Down: {
       POINT q = c;
-      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : static_cast<HWND>(deepestOf(e, &q));
+      if (e.hwnd == nullptr || target == nullptr) return true;  // (it faulted in the hit test)
       e.dragTarget = target;
       e.buttons |= mkOf(p.button);
       lastPressed_ = d.value;
@@ -1205,11 +1633,12 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       if (IsWindow(target)) setCursor(target);
       return true;
     }
-    case K::Move: {
+    case K::Move: {  // (a drag's move, or one with a button held: hover moves went to flushHover)
       POINT q = c;
       HWND target = e.dragTarget;
       if (target == nullptr) {
-        target = deepest(e.hwnd, q);
+        target = static_cast<HWND>(deepestOf(e, &q));
+        if (e.hwnd == nullptr) return true;
         if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) send(e, e.hoverTarget, WM_MOUSELEAVE, 0, 0);
         e.hoverTarget = target;
       }
@@ -1224,7 +1653,8 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     }
     case K::Up: {
       POINT q = c;
-      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : static_cast<HWND>(deepestOf(e, &q));
+      if (e.hwnd == nullptr) return true;
       e.buttons &= ~mkOf(p.button);
       UINT msg = p.button == ui::PointerButton::Right    ? WM_RBUTTONUP
                  : p.button == ui::PointerButton::Middle ? WM_MBUTTONUP
@@ -1242,7 +1672,8 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     }
     case K::Wheel: {
       POINT q = c;
-      HWND target = e.dragTarget != nullptr ? e.dragTarget : deepest(e.hwnd, q);
+      HWND target = e.dragTarget != nullptr ? e.dragTarget : static_cast<HWND>(deepestOf(e, &q));
+      if (e.hwnd == nullptr || target == nullptr) return true;
       // PB.3: the wheel's point under the cursor for the step (JUCE finds the wheel's window and point by
       // GetMessagePos), back after it
       const bool follow = cfg_.pressFollow && !e.followed;
@@ -1268,6 +1699,81 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       return true;
   }
   return false;
+}
+
+// The deepest visible child of the editor's host at `*pointInOut` (the host's client px; on return: in the child's).
+// By the windows' rects, top of the z-order first: ChildWindowFromPointEx hit-tests, which a layered, click-through
+// host defeats (measured: it returned the host itself). BR.S (audit finding 20): the children's WM_NCHITTEST runs under
+// the editor guard (it is the plugin's window procedure: a crash or a hang in it is contained as in any other call).
+void* EditorHost::deepestOf(Entry& e, void* pointInOut) {
+  POINT& p = *static_cast<POINT*>(pointInOut);
+  ++stats_.hitWalks;
+  HWND cur = e.hwnd;
+  for (int depth = 0; depth < 32 && cur != nullptr; ++depth) {
+    HWND hit = nullptr;
+    for (HWND ch = GetWindow(cur, GW_CHILD); ch != nullptr; ch = GetWindow(ch, GW_HWNDNEXT)) {
+      if ((GetWindowLongPtrW(ch, GWL_STYLE) & WS_VISIBLE) == 0 || !IsWindowEnabled(ch)) continue;
+      RECT r{};
+      GetWindowRect(ch, &r);
+      MapWindowPoints(nullptr, cur, reinterpret_cast<POINT*>(&r), 2);
+      if (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom) {
+        // VP.6c: a child that answers HTTRANSPARENT lets the mouse through to what lies under it, as the system's own
+        // hit test does (JUCE's OpenGL child window: its events belong to the editor's window under it).
+        POINT s = p;
+        ClientToScreen(cur, &s);
+        const LRESULT ht = static_cast<LRESULT>(e.inst->sendToEditor(ch, WM_NCHITTEST, 0, MAKELPARAM(s.x, s.y)));
+        if (checkFault(e)) return nullptr;  // (its windows are abandoned: e.hwnd is null)
+        if (!IsWindow(cur)) return nullptr;
+        if (ht == HTTRANSPARENT) continue;
+        hit = ch;
+        break;
+      }
+    }
+    if (hit == nullptr) break;
+    MapWindowPoints(cur, hit, &p, 1);
+    cur = hit;
+  }
+  return cur;
+}
+
+// BR.S (audit finding 10): the latest hover move, sent (once per pump). Its target is the one found last while the
+// point stays inside that window's rect (found again after a quarter of a second, a press, the wheel or a resize: a
+// child may have appeared over it); the cursor the editor sets is read after it. The HitScope stays: JUCE finds the
+// component under a move through WindowFromPoint, as for a click (its hover highlights need it), and after the
+// coalescing its two style writes are per frame, not per mouse event.
+void EditorHost::flushHover(Entry& e) {
+  e.hoverDue = false;
+  if (e.hwnd == nullptr || e.inst == nullptr || e.dragTarget != nullptr || e.buttons != 0) return;
+  const Pointer& p = e.hover;
+  const float kx = e.world.x > 0.0f ? static_cast<float>(e.pw) / e.world.x : e.scale;
+  const float ky = e.world.y > 0.0f ? static_cast<float>(e.ph) / e.world.y : e.scale;
+  const POINT c{static_cast<LONG>(std::lround(p.at.x * kx)), static_cast<LONG>(std::lround(p.at.y * ky))};
+  e.lastClient = c;
+  e.lastAt = p.at;
+  const uint32_t keys = (p.mods & ui::mod::kCtrl ? MK_CONTROL : 0u) | (p.mods & ui::mod::kShift ? MK_SHIFT : 0u);
+  const HitScope hit(e.hwnd);
+  const double now = nowSeconds();
+  HWND target = e.hoverTarget;
+  if (target == nullptr || !IsWindow(target) || now - e.hoverRectAt > 0.25 || !PtInRect(&e.hoverRect, c)) {
+    POINT q = c;
+    target = static_cast<HWND>(deepestOf(e, &q));
+    if (e.hwnd == nullptr || target == nullptr) return;
+    if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) send(e, e.hoverTarget, WM_MOUSELEAVE, 0, 0);
+    if (e.hwnd == nullptr || !IsWindow(target)) return;
+    e.hoverTarget = target;
+    GetWindowRect(target, &e.hoverRect);
+    MapWindowPoints(nullptr, e.hwnd, reinterpret_cast<POINT*>(&e.hoverRect), 2);
+    e.hoverRectAt = now;
+  }
+  POINT q = c;
+  MapWindowPoints(e.hwnd, target, &q, 1);
+  ++stats_.hoverSent;
+  send(e, target, WM_MOUSEMOVE, keys, MAKELPARAM(static_cast<int16_t>(q.x), static_cast<int16_t>(q.y)));
+  if (e.hwnd == nullptr || !IsWindow(target)) return;
+  send(e, target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+  const ui::Cursor was = e.cursor;
+  e.cursor = cursorOf(GetCursor());
+  if (e.cursor != was) e.arrived->store(true);  // (the face's cursor follows at its next update)
 }
 
 ui::Cursor EditorHost::cursor(doc::DeviceId d) {
@@ -1313,17 +1819,41 @@ void EditorHost::focus(doc::DeviceId d, bool focused) {
   if (!focused && e.hwnd != nullptr && inTree(e.hwnd, GetFocus()) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
 }
 
+// Never below the display scale (the mips make a zoomed-out picture); at most twice it. Quarter steps: a wheel's
+// worth of zoom does not re-render the editor at every notch.
+float EditorHost::scaleFor(float pxPerUnit) const noexcept {
+  const float ds = std::max(0.5f, cfg_.displayScale);
+  return std::round(std::clamp(pxPerUnit, ds, 2.0f * ds) * 4.0f) / 4.0f;
+}
+
+// BR.S (audit finding 8): the zoom is remembered (an editor opening later opens at its scale) and the editor is asked
+// for the scale only once the zoom stood for Config::rescaleDelay (the pump: applyZoom) — each ask is a whole layout
+// and redraw of the plugin's editor on the UI thread, and it used to follow every zoom gesture after 120 ms, and the
+// open itself.
 void EditorHost::zoomSettled(doc::DeviceId d, float pxPerUnit) {
+  if (pxPerUnit > 0.0f) lastZoom_ = pxPerUnit;
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
   Entry& e = *it->second;
   if (!e.scaleSupported || e.inst == nullptr || e.hwnd == nullptr) return;
-  const float ds = std::max(0.5f, cfg_.displayScale);
-  // Never below the display scale (the mips make a zoomed-out picture); at most twice it. Quarter steps: a wheel's
-  // worth of zoom does not re-render the editor at every notch.
-  const float want = std::round(std::clamp(pxPerUnit, ds, 2.0f * ds) * 4.0f) / 4.0f;
+  if (std::fabs(scaleFor(pxPerUnit) - e.scale) < 0.01f) {
+    e.wantZoom = 0.0f;  // (zoomed back before it was asked)
+    return;
+  }
+  e.wantZoom = pxPerUnit;
+  e.zoomAt = nowSeconds();
+  if (cfg_.rescaleDelay <= 0.0) applyZoom(d.value, e);
+  else if (cfg_.wake) cfg_.wake();
+}
+
+void EditorHost::applyZoom(uint32_t device, Entry& e) {
+  const doc::DeviceId d{device};
+  const float want = scaleFor(e.wantZoom);
+  e.wantZoom = 0.0f;
+  if (!e.scaleSupported || e.inst == nullptr || e.hwnd == nullptr) return;
   if (std::fabs(want - e.scale) < 0.01f) return;
   if (plugins::PluginInstance::inEditorCall()) return;  // PB.6 (pump)
+  ++stats_.rescales;
   if (!e.inst->setEditorScale(want)) {
     e.scaleSupported = false;
     (void)checkFault(e);
@@ -1349,9 +1879,11 @@ ui::Vec2 EditorHost::resize(doc::DeviceId d, ui::Vec2 world, bool done) {
   // PB.6: one ask at a time (never from inside a call into it) and, while the grip moves, at most one per
   // kAskInterval: a slow editor lags the drag instead of queueing it (the preview shows the wanted size meanwhile);
   // the release always asks.
-  if (plugins::PluginInstance::inEditorCall()) return world;
+  // BR.S (audit finding 13): an ask held back answers with the size the editor HAS (its last constrained one), not the
+  // size wanted: the preview used to jump between the two at every other step of the drag.
+  if (plugins::PluginInstance::inEditorCall()) return e.world;
   const double now = nowSeconds();
-  if (!done && now - e.lastAskAt < kAskInterval) return world;
+  if (!done && now - e.lastAskAt < kAskInterval) return e.world;
   e.lastAskAt = now;
   e.askedW = static_cast<uint32_t>(std::lround(world.x * e.scale));
   e.askedH = static_cast<uint32_t>(std::lround(world.y * e.scale));
@@ -1378,7 +1910,12 @@ void* EditorHost::hostWindow(doc::DeviceId d) const {
 
 bool EditorHost::capturing(doc::DeviceId d) const {
   const auto it = entries_.find(d.value);
-  return it != entries_.end() && it->second->capture != nullptr;
+  return it != entries_.end() && it->second->shown && (it->second->capture != nullptr || it->second->wantCapture);
+}
+
+bool EditorHost::opened(doc::DeviceId d) const {
+  const auto it = entries_.find(d.value);
+  return it != entries_.end() && it->second->hwnd != nullptr;
 }
 
 bool EditorHost::drawn(doc::DeviceId d) const {

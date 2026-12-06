@@ -224,6 +224,7 @@ PluginInstance::BusyCall PluginInstance::editorCallBusy() noexcept {
   if (s == 0) return out;
   std::memcpy(out.plugin, gBusy.plugin, sizeof out.plugin);
   std::memcpy(out.what, gBusy.what, sizeof out.what);
+  out.patience = gBusy.patience;
   out.plugin[sizeof out.plugin - 1] = 0;
   out.what[sizeof out.what - 1] = 0;
   if (gBusySince.load(std::memory_order_acquire) != s) return BusyCall{};  // (it ended meanwhile: the copy may be torn)
@@ -234,12 +235,26 @@ PluginInstance::BusyCall PluginInstance::editorCallBusy() noexcept {
 uint64_t PluginInstance::steadyNowNs() noexcept { return steadyNs(); }
 bool PluginInstance::inEditorCall() noexcept { return tGuardDepth != 0; }
 
-bool PluginInstance::guardThunk(const char* what, void (*thunk)(void*), void* ctx) {
+PluginInstance::LoadWatch::LoadWatch(const std::string& plugin) noexcept : outer_(tGuardDepth++ == 0) {
+  if (!outer_) return;
+  std::snprintf(gBusy.plugin, sizeof gBusy.plugin, "%s", plugin.c_str());
+  std::snprintf(gBusy.what, sizeof gBusy.what, "%s", "load");
+  gBusy.patience = kLoadPatience;
+  gBusySince.store(steadyNs(), std::memory_order_release);
+}
+
+PluginInstance::LoadWatch::~LoadWatch() {
+  if (outer_) gBusySince.store(0, std::memory_order_release);
+  --tGuardDepth;
+}
+
+bool PluginInstance::guardThunk(const char* what, void (*thunk)(void*), void* ctx, uint8_t patience) {
   const bool outer = tGuardDepth++ == 0;
   uint64_t start = 0;
   if (outer) {
     std::snprintf(gBusy.plugin, sizeof gBusy.plugin, "%s", desc_.name.c_str());
     std::snprintf(gBusy.what, sizeof gBusy.what, "%s", what);
+    gBusy.patience = patience;
     start = steadyNs();
     gBusySince.store(start, std::memory_order_release);
   }
@@ -282,8 +297,8 @@ bool PluginInstance::hasEditor() {
 Status PluginInstance::openEditor(void* parentHwnd) {
   if (fault_ != EditorFault::None) return Error{ErrorCode::Unsupported, faultText_};
   Status s = Ok{};
-  if (!guard("openEditor", [&] { s = PQ_PLUGIN_DISPATCH(openEditor(parentHwnd)); })) return Error{ErrorCode::Device, faultText_};
-  if (fault_ != EditorFault::None) return Error{ErrorCode::Device, faultText_};  // (it opened, too slowly: abandoned)
+  if (!guard("openEditor", [&] { s = PQ_PLUGIN_DISPATCH(openEditor(parentHwnd)); }, kOpenPatience)) return Error{ErrorCode::Device, faultText_};
+  if (fault_ != EditorFault::None) return Error{ErrorCode::Device, faultText_};  // (the user gave up on it: abandoned)
   return s;
 }
 void PluginInstance::closeEditor() {
@@ -325,7 +340,11 @@ void PluginInstance::setControllerParam(uint32_t id, double v) {
 }
 void PluginInstance::rebuildParams() {
   if (clap_) clap_->rebuildParams();
+  if (vst3_) vst3_->forgetParamInfo();
+  ++infoSerial_;  // BR.S: the names are read again (paramName)
 }
+std::string PluginInstance::paramText(uint32_t id, double v) { return PQ_PLUGIN_DISPATCH(paramText(id, std::clamp(v, 0.0, 1.0))); }
+std::string PluginInstance::paramName(uint32_t id) { return PQ_PLUGIN_DISPATCH(paramName(id)); }
 void PluginInstance::requestStop() noexcept {
   if (clap_) clap_->requestStop();
 }

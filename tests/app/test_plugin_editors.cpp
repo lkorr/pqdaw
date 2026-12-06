@@ -39,6 +39,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
+#include "pq/plugins/scanner.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/texture_pool.h"
@@ -64,6 +65,10 @@ void pumpWin32() {
   }
 }
 
+bool gDeferCreate = false;  // BR.S: the next EditorApp's link defers its plugins' creation (LinkConfig::deferPluginCreate)
+struct EditorApp;
+std::function<void(EditorApp&)> gBeforeHost;  // BR.S: run by the next EditorApp before its editor host exists (a "loaded" state)
+
 struct EditorApp {
   std::unique_ptr<app::ProjectLink> link;
   std::unique_ptr<views::ViewContext> ctx;
@@ -81,6 +86,7 @@ struct EditorApp {
     c.compileThread = false;
     c.sleepAfterMs = 0.0f;
     c.jit = false;
+    c.deferPluginCreate = gDeferCreate;
     doc::IdSource ids;
     auto l = app::ProjectLink::create(c, doc::makeDefaultProject(ids));
     REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
@@ -101,6 +107,11 @@ struct EditorApp {
     REQUIRE(st.dispatch(e->command).ok());
     dev = e->devices.at(0);
     link->flush();
+    for (int i = 0; i < 400 && link->pluginPool()->pending(dev); ++i) {  // BR.S: a deferred create: at the link's pumps
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      (void)link->pumpPlugins();
+    }
+    link->flush();
     REQUIRE(link->pluginPool()->find(dev) != nullptr);
     REQUIRE(link->pluginPool()->find(dev)->instance() != nullptr);
 
@@ -110,7 +121,13 @@ struct EditorApp {
     ec.toScreen = [o](ui::Vec2 p) { return ui::Vec2{o.x + p.x, o.y + p.y}; };
     ec.pressFollow = false;
     ec.printWindow = std::getenv("PQ_EDITOR_PRINT") != nullptr;  // the live check: the PrintWindow fallback
+    ec.rescaleDelay = 0.0;  // BR.S: a zoom's scale at once (the app waits 0.4 s of no further zoom: its own test below)
     if (tweak) tweak(ec);
+    if (gBeforeHost) {
+      const std::function<void(EditorApp&)> fn = std::move(gBeforeHost);
+      gBeforeHost = nullptr;
+      fn(*this);
+    }
     host = std::make_unique<app::EditorHost>(st, *link->pluginPool(), std::move(ec));
     ctx->setPluginEditors(host.get());
 
@@ -159,10 +176,24 @@ struct EditorApp {
       d.step();
     }
   }
-  // Frames until a captured frame was drawn after `taken` (WGC delivers on its own thread; ≤ 3 s).
+  // Frames until `pred` holds (≤ `seconds`): a wait for something that happens on another thread or by the clock.
+  template <class Pred>
+  bool waitUntil(double seconds, Pred&& pred) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(seconds)) {
+      if (pred()) return true;
+      frames(1);
+      (void)d.render();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return pred();
+  }
+  // Frames until a captured frame was drawn after `taken` (WGC delivers on its own thread; ≤ 10 s. BR.S: the capture
+  // device and the session start on threads of their own now, so on a loaded machine the first picture can take
+  // seconds that used to be spent blocking inside setShown, outside this wait).
   bool waitPicture(uint64_t taken) {
     const auto t0 = std::chrono::steady_clock::now();
-    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3)) {
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) {
       frames(1);
       (void)d.render();  // a submitted frame (the renderer takes the shared texture's mutex in its submit)
       if (host->stats().framesTaken > taken) {
@@ -551,19 +582,27 @@ TEST_CASE("VP.6b editors: a node editor that draws nothing opens in a Window; a 
         CHECK(a.host->stats().probesFailed == 0);
         CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
       } else if (mode == 3) {  // flat, but redrawn all the time: drawn, it stays in its node
+        // (BR.S: waited for — the session starts on its own thread — then the old 0.9 s for the probe's verdict)
+        (void)a.waitUntil(5.0, [&] { return a.host->drawn(a.dev); });
         settle(a, 0.9);
         CHECK(a.host->drawn(a.dev));
         CHECK(a.host->stats().probesFailed == 0);
         CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
         CHECK_FALSE(windowOnly[key]);
       } else {  // nothing (2) / an OpenGL child that sends no frame (6): a Window with the flag and a message
-        if (mode == 2) {  // nothing shown while probing
+        if (mode == 2) {  // not "drawn" while probing
           settle(a, 0.2);
           CHECK_FALSE(a.host->drawn(a.dev));
-          CHECK(a.host->stats().framesTaken == 0);
+          // (BR.S: `framesTaken == 0` was checked here. A flat frame is now SHOWN once the session ran for
+          // kFlatShowSeconds — an editor whose first real picture is flat must not sit behind "Opening editor…" for
+          // the whole probe — so the count may be 1; the probe's verdict below is unchanged.)
           CHECK(a.host->nodeSize(a.dev).has_value());
         }
-        settle(a, 0.6);
+        // (BR.S: the probe's clock starts when the capture session runs, and that starts on its own thread: waited
+        // for, not a fixed 0.6 s after the open)
+        (void)a.waitUntil(5.0, [&] { return a.host->stats().probesFailed == 1 && a.host->hostWindow(a.dev) != nullptr &&
+                                            a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window; });
+        a.frames(2);
         CHECK(a.host->stats().openGlFound == (mode == 6 ? 1u : 0u));
         CHECK(a.host->stats().probesFailed == 1);
         CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
@@ -726,24 +765,28 @@ TEST_CASE("VP.6c editors: an OpenGL editor is shown in its node at zoom 0.5 / 1 
           CHECK(a.host->glStats(a.dev)->frames - copied <= glFrames() - synth);  // (only the synth's own presents)
         }
 
-        // Closed: the context deleted with our objects in it, the hooks removed.
+        // Closed: the context deleted with our objects in it. BR.S: the hooks STAY while an editor host lives (they
+        // were removed here: installing and removing them suspends every thread of the process, the audio threads
+        // too, and that ran at every open and close of a lone node editor); with no tap left they pass everything
+        // through (below), and they go with the host (checked after this app's end).
         a.host->setMode(a.dev, doc::PluginEditorMode::Off);
         a.frames(2);
         CHECK(app::GlTap::contexts() == 0);
-        CHECK_FALSE(app::GlTap::hooksInstalled());
+        CHECK(app::GlTap::hooksInstalled());
         {
           PlainGlWindow g;
           const uint64_t passed = app::GlTap::passedThrough();
           bool swapped = false;
           CHECK(nearRgb(g.present(0x40C040u, swapped), 0x40C040u, 2));
           CHECK(swapped);
-          CHECK(app::GlTap::passedThrough() == passed);  // (no hook saw it)
+          CHECK(app::GlTap::passedThrough() == passed);  // (BR.S: the kept hooks do nothing with it: no tap is left)
         }
         draw(0);
       }
       CHECK(app::EditorHost::liveWindows() == windowsBefore);
     }
   }
+  CHECK_FALSE(app::GlTap::hooksInstalled());  // BR.S: the last editor host is gone: the hooks with it
 }
 
 // VP.6c cost (recorded in PROGRESS / REVIEW): an 800 × 600 OpenGL editor presenting every 30 ms (mode 7: the whole
@@ -947,6 +990,13 @@ TEST_CASE("PB.3 editors: a node editor that hit-tests the screen takes clicks at
     // ---- cost: the hit scope around each forwarded event makes no frames (hovering a static editor captures nothing) ----
     {
       for (int i = 0; i < 30; ++i) {  // (settled: no frame pending for 300 ms)
+        a.frames(1);
+        (void)a.d.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      // (BR.S: the first picture comes when the session, started on its own thread, runs: waited for before counting)
+      REQUIRE(a.waitUntil(10.0, [&] { return a.host->stats().framesTaken > 0; }));
+      for (int i = 0; i < 30; ++i) {
         a.frames(1);
         (void)a.d.render();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1248,7 +1298,9 @@ TEST_CASE("PB.4 editors: a node that refuses the editor shows the plugin face; i
   a.ctx->store().view().pluginEditors[a.dev.value] = v;
   a.host->setMode(a.dev, doc::PluginEditorMode::Node);
   a.zoomTo(1.0);
-  settle(1.2);
+  // (BR.S: the probe's clock starts when the capture session runs, on its own thread: waited for, not a fixed 1.2 s)
+  (void)a.waitUntil(6.0, [&] { return a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window; });
+  settle(0.2);
   REQUIRE(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
   a.zoomTo(1.0);
   const views::project_patch::Node& n = a.node();
@@ -1760,5 +1812,554 @@ TEST_CASE("PB.6 editors: a hung editor call can be quit and is detached; a crash
       CHECK(a.host->hostWindow(a.dev) == nullptr);
       CHECK(a.inst().editorSize().width == 0u);
     }
+  }
+}
+
+// ---- BR.S: the audit's bugs and the speed work, through the real host ------------------------------------------------
+
+// Audit finding 2 ("missing: Configure-while-pressed"), with the real editor host: the knob grabbed in the editor's
+// picture reports its gesture (the plugin's beginEdit / performEdit: what its IComponentHandler or CLAP gesture events
+// queue, read by the link's pump), Configure adds its strip row, the node grows — under the held button. The editor
+// stays open (the same host window, no new capture session), the release reaches it, and a hover after it carries no
+// button (it used to: the knob followed the pointer for good).
+TEST_CASE("BR.S editors: a param touched under a held press (Configure on) adds its strip row; the release reaches the editor") {
+  for (PluginFormat f : {PluginFormat::Clap, PluginFormat::Vst3}) {
+    CAPTURE((f == PluginFormat::Vst3 ? "vst3" : "clap"));
+    EditorApp a(f);
+    a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+    a.frames(2);
+    a.zoomTo(1.0);
+    REQUIRE(a.waitPicture(0));
+    const doc::Device* dev = doc::findDevice(*a.ctx->doc(), a.dev).device;
+    REQUIRE(dev != nullptr);
+    REQUIRE(dev->plugin != nullptr);
+    REQUIRE_FALSE(dev->plugin->params.empty());
+    const uint32_t param = dev->plugin->params[0].id;
+    a.ctx->setPluginConfiguring(a.dev, true);
+    const void* hostWnd = a.host->hostWindow(a.dev);
+    const uint64_t sessions = a.host->stats().sessionsStarted, opened = a.host->stats().editorsOpened;
+    const float h0 = a.node().h;
+    pqt::drainLog(a.path);
+    const ui::Vec2 p = a.at(100.0f, 100.0f);
+    a.d.down(p);
+    a.frames(1);
+    a.inst().requests().pushEdit({plugins::ParamEdit::Kind::Begin, param, 0.0});
+    a.inst().requests().pushEdit({plugins::ParamEdit::Kind::Value, param, 0.7});
+    (void)a.link->pumpPlugins();
+    a.link->flush();
+    a.frames(3);
+    {
+      const doc::Device* now = doc::findDevice(*a.ctx->doc(), a.dev).device;
+      REQUIRE(now != nullptr);
+      CHECK(now->configured == std::vector<uint32_t>{param});
+    }
+    CHECK(a.node().h > h0);  // the strip row is there
+    CHECK(a.host->hostWindow(a.dev) == hostWnd);
+    CHECK(a.host->stats().sessionsStarted == sessions);
+    CHECK(a.host->stats().editorsOpened == opened);
+    const ui::Vec2 q{p.x + 10.0f, p.y - 15.0f};
+    a.d.move(q);
+    a.inst().requests().pushEdit({plugins::ParamEdit::Kind::End, param, 0.0});
+    (void)a.link->pumpPlugins();
+    a.d.up(q);
+    a.frames(2);
+    bool up = false;
+    for (const auto& e : pqt::drainLog(a.path))
+      if (e.kind == kPqLogMouse && e.msg == WM_LBUTTONUP) up = true;
+    CHECK(up);
+    a.d.move(a.at(150.0f, 120.0f));
+    a.frames(2);
+    bool hover = false, held = false;
+    for (const auto& e : pqt::drainLog(a.path))
+      if (e.kind == kPqLogMouse && e.msg == WM_MOUSEMOVE) {
+        hover = true;
+        held = held || (e.wparam & MK_LBUTTON) != 0;
+      }
+    CHECK(hover);
+    CHECK_FALSE(held);
+    // The editor resizing itself under a press: the same.
+    a.d.down(p);
+    a.frames(1);
+    a.inst().setEditorSize(460, 340);
+    a.inst().requests().raiseGuiResize(460, 340);
+    a.frames(3);
+    CHECK(a.node().editorW == doctest::Approx(460.0f));
+    pqt::drainLog(a.path);
+    a.d.up(p);
+    a.frames(2);
+    up = false;
+    for (const auto& e : pqt::drainLog(a.path))
+      if (e.kind == kPqLogMouse && e.msg == WM_LBUTTONUP) up = true;
+    CHECK(up);
+  }
+}
+
+// The user: "VSTs take a second to load the VST frame". A plugin added by a command: in the store event already its
+// block is its editor's plate (mode Node, a size), its instance pending behind a placeholder slot; the plate's first
+// paint lets the pool create the plugin at its next pump; the editor opens at the editor host's pump after that.
+TEST_CASE("BR.S editors: an added plugin's block is its editor's plate at once; the plugin is created after the plate was painted") {
+  gDeferCreate = true;
+  EditorApp a(PluginFormat::Clap);
+  gDeferCreate = false;
+  a.zoomTo(1.0);
+  doc::DocumentStore& st = a.ctx->store();
+  app::PluginPool& pool = *a.link->pluginPool();
+  const plugins::PluginDescriptor desc = pqt::describeOne(pqt::synthPath(PluginFormat::Vst3));
+  auto t1 = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Synth 2");
+  REQUIRE(t1.ok());
+  REQUIRE(st.dispatch(t1->command).ok());
+  auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t1->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(st.dispatch(e->command).ok());
+  const doc::DeviceId added = e->devices.at(0);
+  // Inside the dispatch: no plugin code ran; the block is known to be an editor of a size.
+  CHECK(pool.pending(added));
+  REQUIRE(pool.find(added) != nullptr);
+  CHECK(pool.find(added)->instance() == nullptr);
+  CHECK(pool.missing().empty());  // (pending is not "missing")
+  CHECK(st.view().editorMode(added.value) == doc::PluginEditorMode::Node);
+  REQUIRE(a.host->nodeSize(added).has_value());
+  CHECK_FALSE(a.host->opened(added));
+  a.link->flush();
+  // The frames that paint its plate (no pump of the link yet: nothing but the paint can have asked for the create).
+  for (int i = 0; i < 4; ++i) {
+    pumpWin32();
+    a.host->pump();
+    a.d.advance(1.0 / 60.0);
+    a.d.step();
+    if (const uint32_t n = a.view().patch().nodeOf(added); n != views::project_patch::kNone && i == 0) {
+      CHECK(a.view().patch().nodes[n].editor);  // the editor's plate from its first layout, not the plugin face
+      views::circuit::CircuitCanvas::View v = a.view().canvas().view();
+      v.x = a.view().patch().nodes[n].x - 40.0;
+      v.y = a.view().patch().nodes[n].y - 40.0;
+      a.view().canvas().setView(v);
+      a.d.tree().layoutNow();
+    }
+    (void)a.d.render();
+  }
+  CHECK(pool.pending(added));
+  CHECK_FALSE(a.host->opened(added));
+  (void)a.link->pumpPlugins();  // the pump after the painted plate: the plugin is created
+  CHECK_FALSE(pool.pending(added));
+  REQUIRE(pool.find(added)->instance() != nullptr);
+  a.link->flush();
+  REQUIRE(a.waitUntil(5.0, [&] { return a.host->opened(added); }));
+  REQUIRE(a.waitUntil(10.0, [&] { return a.host->stats().framesTaken > 0; }));
+  CHECK(a.host->stats().editorsOpened == 1);
+  // A device never shown is created too: at the second pump, kDeferSeconds after its add.
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Far");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  auto e2 = doc::ops::addPluginDevice(*st.current(), st.ids(), t->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
+  REQUIRE(e2.ok());
+  REQUIRE(st.dispatch(e2->command).ok());
+  const doc::DeviceId distant = e2->devices.at(0);
+  CHECK(pool.pending(distant));
+  (void)a.link->pumpPlugins();
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  (void)a.link->pumpPlugins();
+  (void)a.link->pumpPlugins();
+  CHECK_FALSE(pool.pending(distant));
+  CHECK(pool.find(distant)->instance() != nullptr);
+  a.link->flush();
+  a.frames(2);
+}
+
+// A project's node editors (their modes there when the host starts) open when their nodes come on screen, one per
+// pump; an editor closed and shown again leaves its last picture until the new one.
+TEST_CASE("BR.S editors: node editors open lazily, one per pump; a reopened editor shows its last picture until the new one") {
+  const uint32_t windowsBefore = app::EditorHost::liveWindows();
+  EditorApp a(PluginFormat::Clap, [](app::EditorHost::Config& c) { c.openAdded = false; });
+  doc::DocumentStore& st = a.ctx->store();
+  doc::DeviceId second{};
+  {
+    const plugins::PluginDescriptor desc = pqt::describeOne(pqt::synthPath(PluginFormat::Vst3));
+    auto t2 = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Synth 2");
+    REQUIRE(t2.ok());
+    REQUIRE(st.dispatch(t2->command).ok());
+    auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t2->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    second = e->devices.at(0);
+    a.link->flush();
+    a.frames(2);
+  }
+  // Out of sight, then their modes as a loaded project has them (the view state, then a store event: not asked for by
+  // a command or setMode, so nothing is eager).
+  views::circuit::CircuitCanvas::View away = a.view().canvas().view();
+  away.x += 40000.0;
+  a.view().canvas().setView(away);
+  a.d.tree().layoutNow();
+  a.frames(2);
+  st.view().pluginEditors[a.dev.value].mode = doc::PluginEditorMode::Node;
+  st.view().pluginEditors[second.value].mode = doc::PluginEditorMode::Node;
+  {
+    const doc::Device* dev = doc::findDevice(*a.ctx->doc(), a.dev).device;
+    REQUIRE(dev != nullptr);
+    REQUIRE_FALSE(dev->plugin->params.empty());
+    REQUIRE(st.dispatch(doc::SetPluginParamConfigured{a.dev, dev->plugin->params[0].id, true}).ok());
+  }
+  // Their plates have a size; with the nodes off screen nothing opens, whatever the pumps.
+  a.frames(8);
+  CHECK(a.host->nodeSize(a.dev).has_value());
+  CHECK(a.node().editor);
+  CHECK_FALSE(a.host->opened(a.dev));
+  CHECK_FALSE(a.host->opened(second));
+  CHECK(app::EditorHost::liveWindows() == windowsBefore);
+  CHECK_FALSE(a.host->wantsTick());  // (idle: nothing waits)
+  // Both on screen: one editor per pump.
+  const auto showBoth = [&] {  // (as the view lays them out now: an opened editor's size moves its neighbours)
+    a.view().sync();
+    a.d.tree().layoutNow();
+    const uint32_t n2 = a.view().patch().nodeOf(second);
+    REQUIRE(n2 != views::project_patch::kNone);
+    const views::project_patch::Node& n = a.node();
+    const views::project_patch::Node& m2 = a.view().patch().nodes[n2];
+    views::circuit::CircuitCanvas::View v;
+    v.zoom = 0.25;
+    v.x = std::min(n.x, m2.x) - 60.0 / v.zoom;
+    v.y = std::min(n.y, m2.y) - 60.0 / v.zoom;
+    a.view().canvas().setView(v);
+    a.d.tree().layoutNow();
+  };
+  const auto openCount = [&] { return (a.host->opened(a.dev) ? 1 : 0) + (a.host->opened(second) ? 1 : 0); };
+  const auto t0 = std::chrono::steady_clock::now();
+  int most = 0;
+  while (openCount() < 2 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) {
+    showBoth();
+    pumpWin32();
+    const int before = openCount();
+    a.host->pump();
+    most = std::max(most, openCount() - before);
+    a.d.advance(1.0 / 60.0);
+    a.d.step();
+    (void)a.d.render();
+  }
+  CHECK(openCount() == 2);
+  CHECK(most == 1);
+  // The last picture: Node -> Window -> Node.
+  a.zoomTo(1.0);
+  REQUIRE(a.waitUntil(10.0, [&] { return a.host->drawn(a.dev); }));
+  a.frames(3);
+  REQUIRE(a.d.resources().images != nullptr);
+  ui::TexturePool& images = *a.d.resources().images;
+  {
+    const auto live = a.host->picture(a.dev, images);
+    REQUIRE(live.has_value());
+    CHECK_FALSE(live->stale);
+  }
+  doc::PluginEditorView& pev = st.view().pluginEditors[a.dev.value];
+  pev.placed = true;  // (the Window off the virtual desktop: nothing shows on the user's screen)
+  pev.x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 3000;
+  pev.y = GetSystemMetrics(SM_YVIRTUALSCREEN) + 100;
+  a.host->setMode(a.dev, doc::PluginEditorMode::Window);
+  a.frames(3);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  {
+    const auto kept = a.host->picture(a.dev, images);  // before the reopened editor drew anything
+    REQUIRE(kept.has_value());
+    CHECK(kept->stale);
+  }
+  REQUIRE(a.waitUntil(10.0, [&] {
+    const auto pic = a.host->picture(a.dev, images);
+    return pic.has_value() && !pic->stale;
+  }));
+  // A node that left the screen keeps its session for a while: coming back starts no new one.
+  const uint64_t sessions = a.host->stats().sessionsStarted;
+  away = a.view().canvas().view();
+  away.x += 40000.0;
+  a.view().canvas().setView(away);
+  a.d.tree().layoutNow();
+  a.frames(3);
+  CHECK_FALSE(a.host->capturing(a.dev));
+  a.zoomTo(1.0);
+  CHECK(a.host->capturing(a.dev));
+  CHECK(a.host->stats().sessionsStarted == sessions);
+}
+
+// Audit findings 8 and 16: the editor is asked for a zoom's scale once the zoom stood still for Config::rescaleDelay
+// (not 120 ms after every gesture, not right after it opened); opened again at that zoom it opens at the scale at
+// once; a new display scale is what editors opened afterwards use.
+TEST_CASE("BR.S editors: a zoom's scale is asked once the zoom stood still; a reopened editor opens at it; a new display scale is used") {
+  EditorApp a(PluginFormat::Clap, [](app::EditorHost::Config& c) { c.rescaleDelay = 0.35; });
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.frames(2);
+  a.zoomTo(1.0);
+  REQUIRE(a.waitPicture(0));
+  const uint64_t rescales = a.host->stats().rescales;
+  a.zoomTo(1.6);
+  a.zoomTo(2.3);  // (two zooms within the delay: one ask, for where it stood)
+  CHECK(a.host->editorScale(a.dev) == doctest::Approx(1.0f));
+  CHECK(a.host->stats().rescales == rescales);
+  CHECK(a.host->wantsTick());
+  REQUIRE(a.waitUntil(5.0, [&] { return std::fabs(a.host->editorScale(a.dev) - 2.0f) < 0.01f; }));
+  CHECK(a.host->stats().rescales == rescales + 1);
+  CHECK(a.host->nodeSize(a.dev)->x == doctest::Approx(400.0f).epsilon(0.02));
+  // Closed and opened again at this zoom: at its scale from the start, no second layout.
+  a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+  a.frames(2);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  REQUIRE(a.waitUntil(5.0, [&] { return a.host->opened(a.dev); }));
+  CHECK(a.host->editorScale(a.dev) == doctest::Approx(2.0f));
+  CHECK(a.host->stats().rescales == rescales + 1);
+  CHECK(a.host->nodeSize(a.dev)->x == doctest::Approx(400.0f).epsilon(0.02));
+  CHECK(a.host->nodeSize(a.dev)->y == doctest::Approx(300.0f).epsilon(0.02));
+  {
+    RECT rc{};
+    GetClientRect(a.editorHwnd(), &rc);
+    CHECK(rc.right == 800);
+    CHECK(rc.bottom == 600);
+  }
+  // Another monitor, another display scale (the shell: SDL's display-scale event): the next editor opens at it — the
+  // scale it is asked for; (its size at that scale is the plugin's own answer: the test synth has none of its own).
+  a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+  a.frames(2);
+  a.host->setDisplayScale(1.5f);
+  a.zoomTo(1.0);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  REQUIRE(a.waitUntil(5.0, [&] { return a.host->opened(a.dev); }));
+  CHECK(a.host->editorScale(a.dev) == doctest::Approx(1.5f));
+}
+
+// Audit finding 6: a call that held the UI thread past the watchdog's limit, which the user chose to wait for and
+// which then returned, is a slow success — it used to be abandoned on return ("stopped responding"), so one slow
+// first open cost the editor for the whole session.
+TEST_CASE("BR.S editors: a slow editor call the user waits for is a success: nothing is abandoned") {
+  MainProbe ui;
+  auto status = std::make_shared<std::string>();
+  EditorApp a(PluginFormat::Clap, [status](app::EditorHost::Config& c) { c.status = [status](const std::string& m) { *status = m; }; });
+  std::atomic<int> asked{0};
+  std::atomic<bool> quitCalled{false};
+  app::PluginWatchdog::Config wc;
+  wc.limit = 0.4;
+  wc.pollSeconds = 0.02;
+  wc.window = ui.hwnd;
+  wc.ask = [&asked](const app::PluginWatchdog::Hang&, const std::function<bool()>&) {
+    ++asked;
+    return false;  // keep waiting
+  };
+  wc.quit = [&quitCalled] { quitCalled = true; };
+  app::PluginWatchdog dog(wc);
+  auto setMode = pqt::pluginFn<PqTestSetModeFn>(a.path, "pq_test_plugin_set_mode");
+  REQUIRE(setMode != nullptr);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.frames(2);
+  a.zoomTo(1.0);
+  REQUIRE(a.host->hostWindow(a.dev) != nullptr);
+  setMode(kPqModeBlockEditor);
+  const ui::Vec2 got = a.host->resize(a.dev, {480.0f, 360.0f}, true);  // setEditorSize blocks 1.5 s, then succeeds
+  setMode(0);
+  a.frames(3);
+  CHECK(asked.load() >= 1);
+  CHECK_FALSE(quitCalled.load());
+  CHECK(a.inst().editorFault() == plugins::PluginInstance::EditorFault::None);
+  CHECK(a.host->hostWindow(a.dev) != nullptr);
+  CHECK(a.host->stats().editorsFaulted == 0);
+  CHECK(a.host->hasEditor(a.dev));
+  CHECK(status->empty());
+  CHECK(got.x == doctest::Approx(480.0f).epsilon(0.02));  // the slow call's result stands
+  CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
+  // The patience of a call known to be slow reaches the watchdog (openEditor: 4 x the limit).
+  CHECK(plugins::PluginInstance::kOpenPatience == 4);
+}
+
+// Audit findings 10 and 13: hover moves reach the editor once per pump (the latest one; a 1000 Hz mouse sent four
+// synchronous messages into the plugin per event), in order before a press; a grip step held back by the ask rate
+// answers with the size the editor has, not the size wanted.
+TEST_CASE("BR.S editors: hover moves are sent once per pump, the latest; an ask held back answers with the editor's size") {
+  EditorApp a(PluginFormat::Clap);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.frames(2);
+  a.zoomTo(1.0);
+  REQUIRE(a.waitPicture(0));
+  a.d.move(a.at(40.0f, 40.0f));
+  a.frames(2);
+  pqt::drainLog(a.path);
+  const app::EditorHost::Stats s0 = a.host->stats();
+  for (int i = 0; i < 10; ++i) a.d.move(a.at(50.0f + 3.0f * static_cast<float>(i), 60.0f));  // no pump between
+  // (>=: the project canvas hands a hover move to its faces twice — its own pass, then the circuit canvas's — which
+  // before BR.S doubled the messages into the plugin again)
+  CHECK(a.host->stats().hoverMoves >= s0.hoverMoves + 10);
+  CHECK(a.host->stats().hoverSent == s0.hoverSent);
+  CHECK(pqt::drainLog(a.path).empty());
+  a.host->pump();
+  {
+    int moves = 0;
+    for (const auto& e : pqt::drainLog(a.path))
+      if (e.kind == kPqLogMouse && e.msg == WM_MOUSEMOVE) {
+        ++moves;
+        CHECK(std::abs(e.x - 77) <= 1);  // the last one
+        CHECK(std::abs(e.y - 60) <= 1);
+      }
+    CHECK(moves == 1);
+  }
+  CHECK(a.host->stats().hoverSent == s0.hoverSent + 1);
+  CHECK(a.host->stats().hitWalks <= s0.hitWalks + 1);  // (the target of the move before stands: no walk of the window tree)
+  // A press right after a move: the move first.
+  a.d.move(a.at(90.0f, 90.0f));
+  a.d.down(a.at(90.0f, 90.0f));
+  a.d.up(a.at(90.0f, 90.0f));
+  a.frames(1);
+  {
+    int order = 0, moveAt = -1, downAt = -1;
+    for (const auto& e : pqt::drainLog(a.path)) {
+      if (e.kind != kPqLogMouse) continue;
+      if (e.msg == WM_MOUSEMOVE && moveAt < 0) moveAt = order;
+      if (e.msg == WM_LBUTTONDOWN) downAt = order;
+      ++order;
+    }
+    CHECK(moveAt >= 0);
+    CHECK(downAt > moveAt);
+  }
+  // The grip's asks.
+  REQUIRE(a.host->canResize(a.dev));
+  const ui::Vec2 first = a.host->resize(a.dev, {450.0f, 330.0f}, false);
+  CHECK(first.x == doctest::Approx(450.0f).epsilon(0.02));
+  const ui::Vec2 second = a.host->resize(a.dev, {470.0f, 350.0f}, false);  // within kAskInterval: held back
+  CHECK(second.x == doctest::Approx(first.x));
+  CHECK(second.y == doctest::Approx(first.y));
+  const ui::Vec2 last = a.host->resize(a.dev, {400.0f, 300.0f}, true);  // the release always asks
+  CHECK(last.x == doctest::Approx(400.0f).epsilon(0.02));
+}
+
+// ---- BR.S: how long an added plugin takes to show its editor ------------------------------------------------------------
+// The user: "right now VSTs take a second to load the VST frame". Wall-clock, with the frames driven on the real clock (the
+// canvas's timers run as in the app): a plugin device added by a command with its node on screen -> its instance exists
+// (the dispatch returned) -> its editor is open (the node has its size) -> the first captured picture is drawn in the node.
+// Then the cost of a hover move over the editor and the frames taken per second while the pointer moves over it.
+// The test plugins, or the installed ones in PQ_REAL_PLUGINS (';'-separated files). Numbers go to the test log.
+TEST_CASE("BR.S editors: plugin added -> editor open -> first picture, hover cost (ms)" * doctest::test_suite("perf")) {
+  std::vector<std::string> files;
+  if (const char* env = std::getenv("PQ_REAL_PLUGINS")) {
+    const std::string list = env;
+    for (size_t at = 0; at < list.size();) {
+      size_t end = list.find(';', at);
+      if (end == std::string::npos) end = list.size();
+      if (end > at) files.push_back(list.substr(at, end - at));
+      at = end + 1;
+    }
+  } else {
+    files = {pqt::synthPath(PluginFormat::Vst3), pqt::synthPath(PluginFormat::Clap)};
+  }
+  using clock = std::chrono::steady_clock;
+  const auto ms = [](clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+  for (const std::string& file : files)
+    for (const double zoom : {1.0, 1.5}) {
+      CAPTURE(file);
+      const plugins::PluginDescriptor desc = pqt::describeOne(file);
+      if (desc.uid.empty()) {
+        MESSAGE(file << ": not described (not loadable here)");
+        continue;
+      }
+      EditorApp a(PluginFormat::Clap);
+      a.zoomTo(zoom);
+      (void)a.d.render();
+      doc::DocumentStore& st = a.ctx->store();
+      auto last = clock::now();
+      double worst[4] = {0.0, 0.0, 0.0, 0.0};  // the longest Win32 pump, host pump, tree step, render (ms)
+      const auto frame = [&] {  // one app frame on the real clock
+        const auto f0 = clock::now();
+        pumpWin32();
+        const auto f1 = clock::now();
+        a.host->pump();
+        const auto now = clock::now();
+        a.d.advance(std::chrono::duration<double>(now - last).count());
+        last = now;
+        a.d.step();
+        const auto f3 = clock::now();
+        (void)a.d.render();
+        const auto f4 = clock::now();
+        worst[0] = std::max(worst[0], ms(f0, f1));
+        worst[1] = std::max(worst[1], ms(f1, now));
+        worst[2] = std::max(worst[2], ms(now, f3));
+        worst[3] = std::max(worst[3], ms(f3, f4));
+      };
+      const auto t0 = clock::now();
+      auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), a.track, app::pluginRefOf(desc),
+                                         desc.category == plugins::PluginCategory::Instrument, doc::kAppend);
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(st.dispatch(e->command).ok());
+      const doc::DeviceId added = e->devices.at(0);
+      const auto tInst = clock::now();  // (the dispatch returned: the instance exists, or its placeholder)
+      a.link->flush();                  // (the rig's synchronous compile: not the app's path, not counted)
+      const auto tFlushed = clock::now();
+      last = tFlushed;
+      auto tOpen = tFlushed, tPicture = tFlushed;
+      bool open = false, picture = false, panned = false;
+      const uint64_t taken0 = a.host->stats().framesTaken;
+      while (ms(tFlushed, clock::now()) < 15000.0 && !picture) {
+        frame();
+        if (!panned) {  // the new node on screen, the zoom unchanged
+          const uint32_t n = a.view().patch().nodeOf(added);
+          if (n != views::project_patch::kNone) {
+            views::circuit::CircuitCanvas::View v = a.view().canvas().view();
+            v.x = a.view().patch().nodes[n].x - 40.0 / zoom;
+            v.y = a.view().patch().nodes[n].y - 40.0 / zoom;
+            a.view().canvas().setView(v);
+            panned = true;
+          }
+        }
+        if (!open && a.host->nodeSize(added)) {
+          open = true;
+          tOpen = clock::now();
+        }
+        if (a.host->stats().framesTaken > taken0) {
+          picture = true;
+          tPicture = clock::now();
+        }
+        if (st.view().editorMode(added.value) == doc::PluginEditorMode::Window) break;  // (refused by the node probe)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      char buf[512];
+      if (!picture) {
+        std::snprintf(buf, sizeof buf, "BR.S timing: %s zoom %.1f: instance %.0f ms, NO picture (open %d, mode %d)", desc.name.c_str(), zoom,
+                      ms(t0, tInst), int(open), int(st.view().editorMode(added.value)));
+        MESSAGE(buf);
+        continue;
+      }
+      // Settled (a rescale after the zoom, late frames): 0.7 s more, then the hover cost and the capture rate.
+      for (const auto t = clock::now(); ms(t, clock::now()) < 700.0;) {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      const std::optional<ui::Vec2> size = a.host->nodeSize(added);
+      double moveUs = 0.0, fps = 0.0;
+      if (size) {
+        const uint32_t n = a.view().patch().nodeOf(added);
+        const views::project_patch::Node& node = a.view().patch().nodes[n];
+        const auto at = [&](float fx, float fy) {
+          return a.view().canvas().toDevice(
+              {node.x + fx * node.editorW * node.scale, node.y + (views::project_patch::metrics::kEditorTitleH + fy * node.editorH) * node.scale});
+        };
+        const int moves = 240;
+        double spent = 0.0;
+        const uint64_t f0 = a.host->stats().framesTaken;
+        const auto h0 = clock::now();
+        for (int i = 0; i < moves; ++i) {  // 4 moves a frame: a 240 Hz mouse at 60 fps
+          const float t = static_cast<float>(i) / static_cast<float>(moves);
+          const auto m0 = clock::now();
+          a.d.move(at(0.2f + 0.6f * t, 0.3f + 0.4f * t));
+          spent += std::chrono::duration<double, std::micro>(clock::now() - m0).count();
+          if (i % 4 == 3) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(12));
+          }
+        }
+        moveUs = spent / moves;
+        fps = static_cast<double>(a.host->stats().framesTaken - f0) / (ms(h0, clock::now()) * 1e-3);
+      }
+      std::snprintf(buf, sizeof buf,
+                    "BR.S timing: %s zoom %.1f: instance %.0f ms, editor open +%.0f ms, first picture +%.0f ms (add -> picture %.0f ms); "
+                    "hover move %.0f us, %.0f pictures/s while hovering, scale %.2f; longest Win32 pump %.0f, host pump %.0f, step %.0f, render %.0f ms",
+                    desc.name.c_str(), zoom, ms(t0, tInst), ms(tFlushed, tOpen), ms(tOpen, tPicture), ms(t0, tInst) + ms(tFlushed, tPicture), moveUs, fps,
+                    a.host->editorScale(added), worst[0], worst[1], worst[2], worst[3]);
+      MESSAGE(buf);
+    }
+  if (std::getenv("PQ_REAL_PLUGINS") != nullptr) {  // finding 1: one "always in a window" query against the real scan cache
+    const auto c0 = clock::now();
+    (void)plugins::windowEditorFlag("", "vst3:0");
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "BR.S timing: plugins::windowEditorFlag on the scan cache: %.0f ms", ms(c0, clock::now()));
+    MESSAGE(buf);
   }
 }

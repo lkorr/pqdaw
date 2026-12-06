@@ -7,23 +7,42 @@
 // until the button is released wherever the pointer goes. KB.2 (user 2026-12-05: clicking a plugin lost the keyboard):
 // clicked into, the app keeps the keys (the computer MIDI keyboard, shortcuts) and the editor gets the ones nothing in
 // the app used (onLeftoverKey); the strip's keys button gives the editor every key and typed text (a preset name) until
-// it is pressed again, Esc, or a press elsewhere. The bottom-right corner resizes a resizable
-// editor. Shown ↔ hidden is the capture session's life (setShown); a settled zoom asks the editor to draw at it
-// (prepare → zoomSettled). Idle: nothing runs; a new frame from the capture wakes the face (faceNeedsUpdate).
+// it is pressed again, Esc, or a press elsewhere. Shown ↔ hidden is the capture session's life (setShown); a settled
+// zoom asks the editor to draw at it (prepare → zoomSettled). Idle: nothing runs; a new frame from the capture wakes the
+// face (faceNeedsUpdate).
 // PB.5: the node's editor area is its OWN size in world units (Device::editorW / H, else the editor's own size): it
 // scales with the zoom like any block and nothing else changes it. The picture is scaled to fit it; pointer points
-// are mapped through it to the editor's own units. The bottom-right grip resizes it (any editor: a resizable one is
-// asked for the size, the others keep their aspect and are scaled), one SetEditorSize at the release (one undo step);
-// a double-click on the grip gives the editor its own size back.
+// are mapped through it to the editor's own units. The grip resizes it (any editor: a resizable one is asked for the
+// size, the others keep their aspect and are scaled), one SetEditorSize at the release (one undo step); a double-click
+// on the grip gives the editor its own size back.
 // PB.7 (docs/plans/PB.md PB.7; user: "a list of every enabled/configured control should appear below the vst as a
 // slider, that way the cables that modulate will connect to there"): under the picture the PARAMETER STRIP — one row
 // per strip param (doc::pluginStripParams: the configured ones in order, then the automated, wired and mapped ones):
-// its name, a horizontal slider (drag sideways anywhere on the row, Shift: fine, double-click: the default; one undo
-// step per drag), its value; a Depth cable's range bands (depth_arcs.h), a wire dropped on a row drives that param
-// (paramAt) and a wire into it ends on the slider's handle (controlAnchor). Right-click a row: the block's menu with
-// Remove from Strip. The strip's rows grow the node (the layout's pluginStripHeight). The title's Configure toggle
-// (left of the keys button): while it is on, a param touched in the plugin joins the strip (ViewContext::
-// pluginParamTouched).
+// its name, a horizontal slider, its value; a Depth cable's range bands (depth_arcs.h), a wire dropped on a row drives
+// that param (paramAt) and a wire into it ends on the slider's handle (controlAnchor). The strip's rows grow the node
+// (the layout's pluginStripHeight). The title's Configure toggle (left of the keys button): while it is on, a param
+// touched in the plugin joins the strip (ViewContext::pluginParamTouched).
+//
+// BR.S (the audit of the PB.3 – PB.7 / KB.2 work):
+//   identity  ONE face per device while it is a node editor, whatever its sizes (the scene's path is the prefix alone;
+//             the sizes are read from the laid-out node at every attach: refreshSize). A size change used to make a new
+//             face — in the middle of a press when Configure added a strip row for the knob just grabbed, or the
+//             plugin resized itself: the canvas lost the press's face, the release never reached the editor and the
+//             knob followed the pointer for good (audit finding 2), the session restarted, the keys were dropped.
+//   plate     before the editor's first picture the block is its plate at the size it will have: "Loading <name>…"
+//             while the plugin itself is being created (PluginEditors::loading), "Opening editor…" after; the last
+//             picture of an editor closed and opened again (Window <-> Node) is shown dimmed until the new one.
+//   grip      in a FOOT under the picture and the strip (metrics::kEditorFootH), not over the picture's bottom-right
+//             corner: that is where plugins put their own resize handle, which could not be reached (finding 5).
+//   focus     clicked into, the picture has a ring (the accent; the selection colour while it has every key);
+//             Ctrl+wheel always zooms the canvas, whatever the editor holds (finding 11).
+//   strip     the value text is the plugin's own ("-12.0 dB", "Saw": PluginEditors::paramText; finding 12) and the
+//             names follow the plugin when it renames them (paramName / paramInfoSerial; finding 19); a row is dragged
+//             only on its groove and handle — its name and value are the block's (grab the node there) — and a
+//             configured row shows a × on hover that takes it off the strip (finding 15); names are cut to their
+//             measured width, not an assumed 5.6 px a character (finding 22); what the rows show (names, bindings,
+//             texts) is kept between paints (finding 21).
+//   keys      the first printable key that reaches the editor without its keys button says so in the status line.
 
 #include <cmath>
 #include <cstdio>
@@ -50,18 +69,21 @@ using ui::Rect;
 using ui::Vec2;
 
 constexpr float kTitle = metrics::kEditorTitleH;
+constexpr float kFoot = metrics::kEditorFootH;
 constexpr float kButton = 16.0f;  // the strip's square buttons (world units)
-constexpr float kGrip = 12.0f;    // the resize corner
+constexpr float kGripW = 16.0f;   // the resize grip: the foot's right end
 
-enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4, kKeys = 5, kConfigure = 6, kRow0 = 100 };
+enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4, kKeys = 5, kConfigure = 6, kRow0 = 100, kRowX0 = 100000 };
 namespace m = metrics;
 constexpr float kRowDragPx = 200.0f;  // a strip slider's whole travel (logical px, at least: the groove's width wins)
+constexpr float kRowXW = 14.0f;       // the room a removable row keeps at its right end for its ×
 
 class EditorFace final : public Face {
 public:
-  EditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block, std::unique_ptr<panel::PanelTarget> target)
-      : view_(view), device_(device), editor_(editor), block_({std::max(block.x, editor.x), std::max(block.y, editor.y + kTitle)}),
-        target_(std::move(target)) {}
+  EditorFace(ProjectPatchView& view, doc::DeviceId device, std::unique_ptr<panel::PanelTarget> target)
+      : view_(view), device_(device), target_(std::move(target)) {
+    refreshSize();
+  }
   ~EditorFace() override {
     if (PluginEditors* pe = editors()) {
       pe->setFrameListener(device_, this, {});
@@ -74,8 +96,8 @@ public:
   // PB.5: the block as it is drawn now (the resize preview while the grip is dragged)
   Vec2 blockNow() const noexcept {
     if (!resizing_) return block_;
-    const float sh = pluginStripHeight(strip_.size());
-    return {std::max(preview_.x, strip_.empty() ? 0.0f : m::kStripMinW), preview_.y + kTitle + sh};
+    const float sh = pluginStripHeight(rows_.size());
+    return {std::max(preview_.x, rows_.empty() ? 0.0f : m::kStripMinW), preview_.y + kTitle + sh + kFoot};
   }
   FaceShape shape() const noexcept override {
     FaceShape s;
@@ -91,8 +113,7 @@ public:
     p.roundedRect({0.0f, 0.0f, block.x, block.y}, 4.0f, th.face.body);
     // The title strip: the device's name, keys, pop-out and close.
     p.roundedRect({0.0f, 0.0f, block.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
-    const std::string name = title();
-    p.textAligned({6.0f, kTitle * 0.5f}, name, 11.0f, th.face.ink, 0.0f);
+    p.textAligned({6.0f, kTitle * 0.5f}, title_, 11.0f, th.face.ink, 0.0f);
     button(p, configureRect(), kConfigure, th);
     button(p, keysRect(), kKeys, th);
     button(p, popOutRect(), kPopOut, th);
@@ -112,18 +133,7 @@ public:
       }
       p.line({b.x0 + 3.0f, b.y1 - 2.0f}, {b.x1 - 3.0f, b.y1 - 2.0f}, 1.0f, ink);
     }
-    {  // PB.7: the Configure glyph — three sliders (lit while a param touched in the plugin joins the strip)
-      const Rect k = configureRect();
-      const bool on = configuring();
-      if (on) p.roundedRect(k, 3.0f, th.circuit.selected);
-      const ui::Rgba ink = on ? th.face.body : th.face.ink;
-      for (int i = 0; i < 3; ++i) {
-        const float y = k.y0 + 4.5f + 3.5f * static_cast<float>(i);
-        p.line({k.x0 + 3.0f, y}, {k.x1 - 3.0f, y}, 1.0f, ink);
-        const float x = k.x0 + 5.0f + 3.0f * static_cast<float>((i * 2) % 3);
-        p.disc({x, y}, 1.6f, ink);
-      }
-    }
+    paintConfigureGlyph(p, configureRect(), configuring(), th);  // PB.7
     {  // pop-out glyph: a small box with an arrow; close: ×
       const Rect r = popOutRect();
       p.line({r.x0 + 4, r.y0 + 6}, {r.x0 + 4, r.y1 - 4}, 1.2f, th.face.ink);
@@ -142,23 +152,42 @@ public:
     const Rect dev{a.x, a.y, b.x, b.y};
     PluginEditors* pe = editors();
     drawnAt_ = dev;  // VP.13b (L23): only remembered here; the host learns it in update() / onPointer (no side effect)
+    const Vec2 mid{area.x0 + (area.x1 - area.x0) * 0.5f, area.y0 + (area.y1 - area.y0) * 0.5f};
     bool drawn = false;
     if (pe != nullptr && p.images() != nullptr)
       if (const std::optional<PluginEditors::Picture> pic = pe->picture(device_, *p.images())) {
         p.drawList().addImage(pic->texture, dev, {0.0f, 0.0f}, pic->uv1);
         drawn = true;
+        if (pic->stale) {  // BR.S: the picture of before it was closed, under a veil, until the new one
+          p.roundedRect(area, 0.0f, ui::setAlpha(th.face.body, 0.55f));
+          p.textAligned(mid, "Opening editor\xE2\x80\xA6", 12.0f, th.face.ink, 0.5f);
+        }
       }
     if (!drawn) {
       p.roundedRect(area, 0.0f, th.face.track);
-      p.textAligned({area.x0 + (area.x1 - area.x0) * 0.5f, area.y0 + (area.y1 - area.y0) * 0.5f},
-                    pe != nullptr && pe->hasEditor(device_) ? "Opening editor…" : "No editor", 12.0f, th.face.ink, 0.5f);
+      // BR.S: what it is waiting for — the plugin itself (it was just added: this plate is painted first, then it
+      // loads), or its editor.
+      std::string text = "No editor";
+      if (pe != nullptr && pe->loading(device_)) text = "Loading " + title_ + "\xE2\x80\xA6";
+      else if (pe != nullptr && pe->nodeSize(device_)) text = "Opening editor\xE2\x80\xA6";
+      p.textAligned(mid, text, 12.0f, th.face.ink, 0.5f);
+    }
+    if (focused_) {  // BR.S (audit finding 11): clicked into: a ring round the picture (it takes the wheel and keys)
+      const ui::Rgba rc = typing_ ? th.circuit.selected : th.face.value;
+      const Rect r{area.x0 + 1.0f, area.y0 + 1.0f, area.x1 - 1.0f, area.y1 - 1.0f};
+      p.line({r.x0, r.y0}, {r.x1, r.y0}, 2.0f, rc);
+      p.line({r.x1, r.y0}, {r.x1, r.y1}, 2.0f, rc);
+      p.line({r.x1, r.y1}, {r.x0, r.y1}, 2.0f, rc);
+      p.line({r.x0, r.y1}, {r.x0, r.y0}, 2.0f, rc);
     }
     paintStrip(p, env, th, block);
-    {  // the grip (PB.5: every node editor): three short diagonals in the picture's corner, over it
-      const float x1 = area.x1 - 2.0f, y1 = area.y1 - 2.0f;
-      const ui::Rgba gc = hovered_ == kResize || resizing_ ? th.face.ink : th.face.frame;
+    {  // the foot and its grip (BR.S: under the picture, never over it): three short diagonals in the block's corner
+      const Rect g = gripRect();
+      p.line({0.0f, g.y0}, {block.x, g.y0}, 1.0f, th.face.frame);
+      const float x1 = g.x1 - 2.5f, y1 = g.y1 - 2.0f;
+      const ui::Rgba gc = hovered_ == kResize || resizing_ ? th.face.ink : th.face.tick;
       for (int i = 1; i <= 3; ++i)
-        p.line({x1 - 3.0f * static_cast<float>(i), y1}, {x1, y1 - 3.0f * static_cast<float>(i)}, 1.2f, gc);
+        p.line({x1 - 2.5f * static_cast<float>(i), y1}, {x1, y1 - 2.5f * static_cast<float>(i)}, 1.2f, gc);
     }
     if (env.selected || (env.hovered && hovered_ == kFrame) || resizing_) {
       const ui::Rgba c = env.selected || resizing_ ? th.circuit.selected : th.circuit.hover;
@@ -175,6 +204,7 @@ public:
 
   void attach(FaceHost* host) override {
     host_ = host;
+    if (host != nullptr) refreshSize();  // BR.S: a new scene keeps this face: its node's sizes may be new
     if (PluginEditors* pe = editors()) {
       if (host != nullptr)
         pe->setFrameListener(device_, this, [this] {
@@ -209,10 +239,16 @@ public:
     if (inside(keysRect(), l)) return kKeys;
     if (inside(popOutRect(), l)) return kPopOut;
     if (inside(closeRect(), l)) return kClose;
-    const Rect ea = editorRect();
-    if (l.x >= ea.x1 - kGrip && l.x <= ea.x1 && l.y >= ea.y1 - kGrip && l.y <= ea.y1) return kResize;  // PB.5: every node editor
-    if (inside(ea, l)) return kEditor;
-    if (const int32_t r = rowAt(l); r >= 0) return kRow0 + r;  // PB.7: a strip row
+    if (inside(gripRect(), l)) return kResize;  // PB.5: every node editor (BR.S: in the foot)
+    if (inside(editorRect(), l)) return kEditor;
+    // PB.7: a strip row — BR.S: its × (a configured row), its groove and handle (the slider); the rest is the block's.
+    const float top = stripTop(), w = blockNow().x;
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      if (!inside(pluginStripRow(i, top, w), l)) continue;
+      if (rows_[i].removable && inside(removeRect(i), l)) return kRowX0 + static_cast<int32_t>(i);
+      if (inside(grooveZone(i), l)) return kRow0 + static_cast<int32_t>(i);
+      break;
+    }
     return kFrame;
   }
 
@@ -230,13 +266,15 @@ public:
     using K = FacePointer::Kind;
     if (resizing_) {
       if (e.kind == K::Move || e.kind == K::Up) {
-        preview_ = resizeTo(*pe, {resizeFrom_.x + (e.device.x - pressDevice_.x) / e.pxPerUnit,
-                                  resizeFrom_.y + (e.device.y - pressDevice_.y) / e.pxPerUnit});
+        const Vec2 want{resizeFrom_.x + (e.device.x - pressDevice_.x) / e.pxPerUnit, resizeFrom_.y + (e.device.y - pressDevice_.y) / e.pxPerUnit};
         if (e.kind == K::Up) {
           resizing_ = false;
-          commitSize(*pe, preview_);  // (this face is replaced by one of the new size)
-        } else if (host_ != nullptr) {
-          host_->faceNeedsUpdate(*this);
+          // The release asks for the size WANTED (a resizable editor: PluginEditors::resize with `done` always asks;
+          // the steps before it may have been held back, so the preview is not it); others: the scaled size.
+          commitSize(*pe, pe->canResize(device_) ? clampSize(want) : resizeTo(*pe, want));  // (the node is laid out again: refreshSize)
+        } else {
+          preview_ = resizeTo(*pe, want);
+          if (host_ != nullptr) host_->faceNeedsUpdate(*this);
         }
       }
       return true;
@@ -258,10 +296,7 @@ public:
       case K::Down:
         if (part == kConfigure) {  // PB.7
           if (e.button != ui::PointerButton::Left) return false;
-          const bool on = !configuring();
-          view_.context().setPluginConfiguring(device_, on);
-          view_.context().setStatus(on ? "Configure on: a parameter you touch in the plugin joins the strip under it"
-                                       : "Configure off");
+          togglePluginConfiguring(view_.context(), device_);
           if (host_ != nullptr) host_->faceNeedsUpdate(*this);
           return true;
         }
@@ -323,8 +358,9 @@ public:
       }
       case K::Wheel: {
         // The wheel turns the editor's controls only while it holds the keys (clicked into); otherwise the canvas pans
-        // and zooms over it as over any block.
-        if (!focused_ || part != kEditor) return false;
+        // and zooms over it as over any block. BR.S (audit finding 11): Ctrl+wheel is always the canvas's zoom — a
+        // clicked-into editor used to swallow it whether or not the plugin did anything with it.
+        if (!focused_ || part != kEditor || (e.mods & ui::mod::kCtrl) != 0) return false;
         PluginEditors::Pointer q;
         q.kind = PluginEditors::Pointer::Kind::Wheel;
         q.at = at;
@@ -357,7 +393,16 @@ public:
   }
   bool onLeftoverKey(const ui::KeyEvent& e) override {
     PluginEditors* pe = editors();
-    return pe != nullptr && focused_ && !typing_ && pe->key(device_, e);
+    if (pe == nullptr || !focused_ || typing_) return false;
+    const bool sent = pe->key(device_, e);
+    // BR.S (audit finding 22): such a key reaches the editor as a key press only, no character: typing into a text box
+    // of the plugin does nothing, silently. The first printable one of the session says where the keys button is.
+    static bool hinted = false;  // (once a session)
+    if (sent && !hinted && e.down && !e.repeat && e.key >= 0x20 && e.key < 0x7F && (e.mods & (ui::mod::kCtrl | ui::mod::kAlt)) == 0) {
+      hinted = true;
+      view_.context().setStatus("To type text into the plugin, turn on the keyboard button in its title bar (Esc gives the keys back)");
+    }
+    return sent;
   }
   bool onText(const ui::TextEvent& e) override {
     PluginEditors* pe = editors();
@@ -393,32 +438,35 @@ public:
       return pe != nullptr ? pe->cursor(device_) : ui::Cursor::Arrow;
     }
     if (part == kResize) return ui::Cursor::ResizeNWSE;
-    if (part == kKeys || part == kPopOut || part == kClose || part == kConfigure) return ui::Cursor::Pointer;
+    if (part == kKeys || part == kPopOut || part == kClose || part == kConfigure || part >= kRowX0) return ui::Cursor::Pointer;
     if (part >= kRow0) return ui::Cursor::ResizeEW;
     return Face::cursor(part);
   }
   void describe(int32_t part, std::string& title, std::string& body) const override {
-    title = this->title();
-    if (part >= kRow0) {  // PB.7: a strip row
-      (void)sync();
+    (void)sync();
+    title = title_;
+    if (part >= kRowX0) {  // BR.S: a strip row's ×
+      const size_t i = static_cast<size_t>(part - kRowX0);
+      if (i >= rows_.size()) return;
+      title += ": " + rows_[i].name;
+      body = "Take this parameter off the strip (the plugin keeps its value; undo brings the row back).";
+      return;
+    }
+    if (part >= kRow0) {  // PB.7: a strip row's slider
       const size_t i = static_cast<size_t>(part - kRow0);
-      if (i >= strip_.size()) return;
-      title += ": " + names_[i];
-      const doc::Binding b = binding(i);
-      body = target_ != nullptr ? target_->format(b, target_->position(b)) + ". " : std::string();
-      body += "Drag sideways to change it (Shift: fine), double-click for its default; a wire dropped here drives it. "
-              "Right-click → Remove from Strip.";
+      if (i >= rows_.size()) return;
+      title += ": " + rows_[i].name;
+      body = target_ != nullptr ? valueText(i, std::clamp(target_->position(rows_[i].binding), 0.0, 1.0)) + ". " : std::string();
+      body += "Drag the slider sideways to change it (Shift: fine), double-click for its default; a wire dropped on the row "
+              "drives it. ";
+      body += rows_[i].removable ? "The \xC3\x97 at its right end (or right-click \xE2\x86\x92 Remove from Strip) takes it off the strip."
+                                 : "It shows here because it is automated, wired or mapped.";
       if (target_ != nullptr)
-        if (const std::string help = depthArcsHelp(target_->depthArcs(b), *target_); !help.empty()) body = help + body;
+        if (const std::string help = depthArcsHelp(target_->depthArcs(rows_[i].binding), *target_); !help.empty()) body = help + body;
       return;
     }
     switch (part) {
-      case kConfigure:
-        body = configuring() ? "Configure is on: a parameter you touch in the plugin's editor joins the strip under it. "
-                               "Click to turn it off."
-                             : "Configure: while on, a parameter you touch in the plugin's editor joins the strip under it "
-                               "(a slider cables can drive). Automated, wired and mapped parameters show there anyway.";
-        break;
+      case kConfigure: body = pluginConfigureHelp(configuring()); break;
       case kKeys:
         body = typing_ ? "The editor has every key (typing into it). Click, Esc or a click elsewhere: the app has them again."
                        : "Give the editor every key, to type into it (a preset name). Otherwise the app keeps the keys "
@@ -436,8 +484,8 @@ public:
         break;
       }
       default:
-        body = "The plugin's editor. Click into it: the wheel turns its controls and it gets the keys the app does "
-               "not use; the keys button in the title gives it every key.";
+        body = "The plugin's editor. Click into it: the wheel turns its controls (Ctrl+wheel still zooms the patch) and it "
+               "gets the keys the app does not use; the keys button in the title gives it every key.";
     }
   }
 
@@ -445,15 +493,15 @@ public:
   std::string paramAt(Vec2 local) const override {
     (void)sync();
     const int32_t r = rowAt(local);
-    return r >= 0 ? doc::pluginParamName(strip_[static_cast<size_t>(r)]) : std::string();
+    return r >= 0 ? doc::pluginParamName(rows_[static_cast<size_t>(r)].id) : std::string();
   }
   std::optional<ControlAnchor> controlAnchor(std::string_view param) const override {
     (void)sync();
     const std::optional<uint32_t> id = doc::pluginParamId(param);
-    for (size_t i = 0; id && i < strip_.size(); ++i)
-      if (strip_[i] == *id) {
+    for (size_t i = 0; id && i < rows_.size(); ++i)
+      if (rows_[i].id == *id) {
         const Rect g = pluginStripGroove(i, stripTop(), blockNow().x);
-        const float t = target_ != nullptr ? static_cast<float>(std::clamp(target_->position(binding(i)), 0.0, 1.0)) : 0.0f;
+        const float t = target_ != nullptr ? static_cast<float>(std::clamp(target_->position(rows_[i].binding), 0.0, 1.0)) : 0.0f;
         ControlAnchor a;
         a.at = {g.x0 + (g.x1 - g.x0) * t, (g.y0 + g.y1) * 0.5f};
         a.radius = 4.0f;
@@ -463,30 +511,89 @@ public:
   }
 
 private:
+  // PB.7 / BR.S: a strip row, as it is shown (kept between paints: audit finding 21)
+  struct Row {
+    uint32_t id = 0;
+    std::string name;        // the plugin's name for it now, else the document's
+    doc::Binding binding;
+    bool removable = false;  // configured (the × takes it off); else it shows because it is automated, wired or mapped
+    // the name cut to the room it had when last painted (device px size, width)
+    std::string cut;
+    float cutW = -1.0f;
+    uint32_t cutPx = 0;
+    // the value text for the position it was last asked for
+    double textPos = -1.0;
+    std::string text;
+  };
+
   PluginEditors* editors() const noexcept { return view_.context().pluginEditors(); }
   bool configuring() const noexcept { return view_.context().pluginConfiguring(device_); }
-  // PB.7: the strip's params and their names, again when the document changed.
+  // BR.S: the sizes of this device's node as the view laid it out (the editor's area, the block: unscaled world units).
+  void refreshSize() {
+    const ProjectPatch& pp = view_.patch();
+    const uint32_t n = pp.nodeOf(device_);
+    if (n == project_patch::kNone || n >= pp.nodes.size() || !pp.nodes[n].editor) return;
+    const Node& nd = pp.nodes[n];
+    const float s = nd.scale > 0.0f ? nd.scale : 1.0f;
+    editor_ = {nd.editorW, nd.editorH};
+    block_ = {std::max(nd.w / s, editor_.x), std::max(nd.h / s, editor_.y + kTitle + kFoot)};
+  }
+  // PB.7: the strip's rows and the title, again when the document changed or the plugin renamed its params.
   void sync() const {
     const doc::Snapshot& s = view_.context().doc();
-    if (s == synced_) return;
+    PluginEditors* pe = editors();
+    const uint32_t serial = pe != nullptr ? pe->paramInfoSerial(device_) : 0u;
+    if (s == synced_ && serial == infoSerial_) return;
     synced_ = s;
-    strip_.clear();
-    names_.clear();
+    infoSerial_ = serial;
+    rows_.clear();
+    title_ = "Plugin";
     const doc::DeviceLoc loc = s != nullptr ? doc::findDevice(*s, device_) : doc::DeviceLoc{};
     if (loc.device == nullptr) return;
-    strip_ = doc::pluginStripParams(*s, *loc.track, *loc.device);
-    for (const uint32_t id : strip_) {
-      const doc::PluginParamRef* r = loc.device->plugin != nullptr ? loc.device->plugin->param(id) : nullptr;
-      names_.push_back(r != nullptr && !r->name.empty() ? r->name : doc::pluginParamName(id));
+    const doc::Device& d = *loc.device;
+    title_ = !d.name.empty() ? d.name : d.plugin != nullptr ? d.plugin->name : std::string("Plugin");
+    for (const uint32_t id : doc::pluginStripParams(*s, *loc.track, d)) {
+      Row r;
+      r.id = id;
+      if (pe != nullptr) r.name = pe->paramName(device_, id);  // (audit finding 19: the plugin's own, now)
+      if (r.name.empty()) {
+        const doc::PluginParamRef* ref = d.plugin != nullptr ? d.plugin->param(id) : nullptr;
+        r.name = ref != nullptr && !ref->name.empty() ? ref->name : doc::pluginParamName(id);
+      }
+      r.binding = doc::controlBinding(device_, doc::pluginParamName(id));
+      r.removable = std::find(d.configured.begin(), d.configured.end(), id) != d.configured.end();
+      rows_.push_back(std::move(r));
     }
   }
-  doc::Binding binding(size_t i) const { return doc::controlBinding(device_, doc::pluginParamName(strip_[i])); }
+  // BR.S (audit finding 12): the plugin's own text for the value ("-12.0 dB", "Saw"), else the generic number; asked
+  // again only when the position moved.
+  const std::string& valueText(size_t i, double pos) const {
+    Row& r = rows_[i];
+    if (r.textPos != pos) {
+      r.textPos = pos;
+      PluginEditors* pe = editors();
+      r.text = pe != nullptr ? pe->paramText(device_, r.id, pos) : std::string();
+      if (r.text.empty() && target_ != nullptr) r.text = target_->format(r.binding, pos);
+    }
+    return r.text;
+  }
   float stripTop() const noexcept { return editorRect().y1; }
   int32_t rowAt(Vec2 l) const noexcept {
     const float top = stripTop();
-    for (size_t i = 0; i < strip_.size(); ++i)
+    for (size_t i = 0; i < rows_.size(); ++i)
       if (inside(pluginStripRow(i, top, blockNow().x), l)) return static_cast<int32_t>(i);
     return -1;
+  }
+  // BR.S: where a press drags row i's slider: its groove, the handle's reach either side, the row's height.
+  Rect grooveZone(size_t i) const noexcept {
+    const float top = stripTop(), w = blockNow().x;
+    const Rect g = pluginStripGroove(i, top, w), row = pluginStripRow(i, top, w);
+    return {g.x0 - 6.0f, row.y0, g.x1 + 6.0f, row.y1};
+  }
+  Rect removeRect(size_t i) const noexcept {
+    const Rect row = pluginStripRow(i, stripTop(), blockNow().x);
+    const float cy = (row.y0 + row.y1) * 0.5f;
+    return {row.x1 - 4.0f - 12.0f, cy - 6.0f, row.x1 - 4.0f, cy + 6.0f};
   }
   DepthTrack bandTrack(size_t i) const {
     const Rect g = pluginStripGroove(i, stripTop(), blockNow().x);
@@ -497,39 +604,63 @@ private:
   std::optional<std::pair<size_t, size_t>> bandAt(Vec2 l) const {
     if (target_ == nullptr) return std::nullopt;
     (void)sync();
-    for (size_t i = 0; i < strip_.size(); ++i) {
-      const size_t n = target_->depthArcs(binding(i)).size();
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      const size_t n = target_->depthArcs(rows_[i].binding).size();
       if (n == 0) continue;
       if (const std::optional<size_t> k = depthArcAt(bandTrack(i), l, n)) return std::make_pair(i, *k);
     }
     return std::nullopt;
   }
+  // The longest start of `s` that fits `w` world units at size `px` with an ellipsis (whole UTF-8 characters).
+  static std::string cutToWidth(ui::FacePainter& p, const std::string& s, float px, float w) {
+    if (p.textWidth(s, px) <= w) return s;
+    size_t lo = 0, hi = s.size();  // the longest prefix [0, lo) that fits with "…"
+    while (lo + 1 < hi) {
+      size_t mid = (lo + hi) / 2;
+      while (mid > lo && (static_cast<unsigned char>(s[mid]) & 0xC0) == 0x80) --mid;  // not inside a character
+      if (mid == lo) break;
+      if (p.textWidth(s.substr(0, mid) + "\xE2\x80\xA6", px) <= w) lo = mid;
+      else hi = mid;
+    }
+    return lo == 0 ? std::string("\xE2\x80\xA6") : s.substr(0, lo) + "\xE2\x80\xA6";
+  }
   void paintStrip(ui::FacePainter& p, const FaceEnv& env, const ui::Theme& th, Vec2 block) const {
-    if (strip_.empty()) return;
+    if (rows_.empty()) return;
     const float top = stripTop();
     p.line({0.0f, top}, {block.x, top}, 1.0f, th.face.frame);
-    for (size_t i = 0; i < strip_.size(); ++i) {
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      Row& r = rows_[i];
       const Rect row = pluginStripRow(i, top, block.x);
       const Rect g = pluginStripGroove(i, top, block.x);
-      const doc::Binding b = binding(i);
-      const bool hot = hovered_ == kRow0 + static_cast<int32_t>(i) || (rowDrag_ && drag_ == i);
+      const int32_t ii = static_cast<int32_t>(i);
+      const bool hot = hovered_ == kRow0 + ii || hovered_ == kRowX0 + ii || (rowDrag_ && drag_ == i);
       if (hot) p.roundedRect({row.x0 + 2.0f, row.y0, row.x1 - 2.0f, row.y1}, 3.0f, th.face.hover);
       const float cy = (row.y0 + row.y1) * 0.5f;
-      std::string name = names_[i];
-      const float nameW = g.x0 - 10.0f;
-      if (name.size() > 2 && static_cast<float>(name.size()) * 5.6f > nameW) {
-        const size_t keep = std::max<size_t>(1, static_cast<size_t>(nameW / 5.6f) - 1);
-        if (keep < name.size()) name = name.substr(0, keep) + "\xE2\x80\xA6";
+      // BR.S (audit finding 22): cut to its MEASURED width (it was 5.6 px a character, assumed), once per size.
+      const float nameW = g.x0 - 6.0f - 12.0f;
+      if (const uint32_t px = p.textPixels(10.0f); r.cutW != nameW || r.cutPx != px) {
+        r.cutW = nameW;
+        r.cutPx = px;
+        r.cut = cutToWidth(p, r.name, 10.0f, nameW);
       }
-      p.textAligned({6.0f, cy}, name, 10.0f, th.face.ink, 0.0f);
-      const double pos = target_ != nullptr ? std::clamp(target_->position(b), 0.0, 1.0) : 0.0;
+      p.textAligned({6.0f, cy}, r.cut, 10.0f, th.face.ink, 0.0f);
+      const double pos = target_ != nullptr ? std::clamp(target_->position(r.binding), 0.0, 1.0) : 0.0;
       p.roundedRect(g, 2.0f, th.face.track);
       const float hx = g.x0 + (g.x1 - g.x0) * static_cast<float>(pos);
       if (pos > 0.0) p.roundedRect({g.x0, g.y0, hx, g.y1}, 2.0f, th.face.value);
       p.disc({hx, cy}, 4.0f, hot ? th.face.handle : th.face.hub);
-      p.textAligned({block.x - 6.0f, cy}, target_ != nullptr ? target_->format(b, pos) : std::string(), 9.5f, th.face.tick, 1.0f);
+      const float textRight = block.x - 6.0f - (r.removable ? kRowXW : 0.0f);
+      p.textAligned({textRight, cy}, valueText(i, pos), 9.5f, th.face.tick, 1.0f);
+      if (r.removable && hot) {  // BR.S (audit finding 15): the × that takes the row off the strip
+        const Rect x = removeRect(i);
+        const bool on = hovered_ == kRowX0 + ii;
+        if (on) p.roundedRect(x, 3.0f, th.face.track);
+        const ui::Rgba xc = on ? th.face.ink : th.face.tick;
+        p.line({x.x0 + 3.5f, x.y0 + 3.5f}, {x.x1 - 3.5f, x.y1 - 3.5f}, 1.2f, xc);
+        p.line({x.x1 - 3.5f, x.y0 + 3.5f}, {x.x0 + 3.5f, x.y1 - 3.5f}, 1.2f, xc);
+      }
       if (target_ != nullptr && !env.ghost) {
-        const std::span<const DepthArc> arcs = target_->depthArcs(b);
+        const std::span<const DepthArc> arcs = target_->depthArcs(r.binding);
         if (!arcs.empty()) paintDepthArcs(p, bandTrack(i), arcs, th.face.body, hot || (depth_.active() && drag_ == i));
       }
     }
@@ -542,10 +673,18 @@ private:
     if (rowDrag_) {
       if (e.kind == K::Move || e.kind == K::Up) {
         const float scale = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
-        const Rect g = pluginStripGroove(drag_, stripTop(), blockNow().x);
-        const float travel = std::max((g.x1 - g.x0) * e.pxPerUnit, kRowDragPx * 0.5f * e.uiScale);
-        const double pos = std::clamp(from_ + static_cast<double>((e.device.x - press_.x) / travel) * scale, 0.0, 1.0);
-        if (drag_ < strip_.size()) target_->setPosition(binding(drag_), pos);
+        (void)sync();
+        // (by its param: the rows may have changed under the drag — Configure added one)
+        size_t at = rows_.size();
+        for (size_t i = 0; i < rows_.size(); ++i)
+          if (rows_[i].id == dragId_) at = i;
+        if (at < rows_.size()) {
+          drag_ = at;
+          const Rect g = pluginStripGroove(at, stripTop(), blockNow().x);
+          const float travel = std::max((g.x1 - g.x0) * e.pxPerUnit, kRowDragPx * 0.5f * e.uiScale);
+          const double pos = std::clamp(from_ + static_cast<double>((e.device.x - press_.x) / travel) * scale, 0.0, 1.0);
+          target_->setPosition(rows_[at].binding, pos);
+        }
         if (e.kind == K::Up) {
           rowDrag_ = false;
           target_->end();
@@ -557,22 +696,31 @@ private:
     if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
     (void)sync();
     if (const std::optional<std::pair<size_t, size_t>> r = bandAt(e.local)) {
-      const std::span<const DepthArc> arcs = target_->depthArcs(binding(r->first));
+      const std::span<const DepthArc> arcs = target_->depthArcs(rows_[r->first].binding);
       if (r->second < arcs.size()) {
         drag_ = r->first;
         depth_.press(e, bandTrack(r->first), arcs[r->second], *target_);
         return true;
       }
     }
-    const int32_t row = rowAt(e.local);
-    if (row < 0) return false;
-    const size_t i = static_cast<size_t>(row);
-    const doc::Binding b = binding(i);
+    const int32_t part = hitTest(e.local, e.pxPerUnit);
+    if (part >= kRowX0) {  // BR.S: the ×: off the strip (one undo step)
+      const size_t i = static_cast<size_t>(part - kRowX0);
+      if (i < rows_.size()) (void)view_.context().store().dispatch(doc::SetPluginParamConfigured{device_, rows_[i].id, false});
+      return true;
+    }
+    // BR.S (audit finding 15): only the groove and the handle drag the slider; the row's name and value are the block's
+    // (grabbing the node there used to change the param).
+    if (part < kRow0) return false;
+    const size_t i = static_cast<size_t>(part - kRow0);
+    if (i >= rows_.size()) return false;
+    const doc::Binding& b = rows_[i].binding;
     if (e.clicks >= 2) {
       target_->reset(b);
       return true;
     }
     drag_ = i;
+    dragId_ = rows_[i].id;
     from_ = std::clamp(target_->position(b), 0.0, 1.0);
     press_ = e.device;
     target_->begin(b, "Change Plugin Param");
@@ -591,13 +739,6 @@ private:
     placed_ = r;
     pe.setPlacement(device_, r);
   }
-  std::string title() const {
-    const doc::Snapshot& s = view_.context().doc();
-    const doc::Device* d = s != nullptr ? doc::findDevice(*s, device_).device : nullptr;
-    if (d == nullptr) return "Plugin";
-    if (!d->name.empty()) return d->name;
-    return d->plugin != nullptr ? d->plugin->name : std::string("Plugin");
-  }
   // PB.5: a face-local point → the editor's own world units (the picture is the editor scaled to editor_).
   Vec2 toEditor(PluginEditors& pe, Vec2 local) const {
     const Vec2 own = pe.nodeSize(device_).value_or(editor_);
@@ -605,10 +746,10 @@ private:
   }
   // PB.5: the size a grip drag to `want` gives the node: within the document's bounds; an editor that cannot resize
   // keeps its aspect (its picture is scaled), a resizable one follows the drag (its constraints win).
+  static Vec2 clampSize(Vec2 v) noexcept {
+    return Vec2{std::clamp(v.x, doc::kMinEditorSize, doc::kMaxEditorSize), std::clamp(v.y, doc::kMinEditorSize, doc::kMaxEditorSize)};
+  }
   Vec2 resizeTo(PluginEditors& pe, Vec2 want) const {
-    const auto clampSize = [](Vec2 v) {
-      return Vec2{std::clamp(v.x, doc::kMinEditorSize, doc::kMaxEditorSize), std::clamp(v.y, doc::kMinEditorSize, doc::kMaxEditorSize)};
-    };
     if (pe.canResize(device_)) return clampSize(pe.resize(device_, clampSize(want), false));
     const Vec2 own = pe.nodeSize(device_).value_or(editor_);
     if (own.x <= 0.0f || own.y <= 0.0f) return clampSize(want);
@@ -627,6 +768,11 @@ private:
   Rect editorRect() const noexcept {
     const Vec2 sz = resizing_ ? preview_ : editor_;
     return {0.0f, kTitle, sz.x, kTitle + sz.y};
+  }
+  // BR.S (audit finding 5): the grip: the right end of the foot under the picture and the strip.
+  Rect gripRect() const noexcept {
+    const Vec2 b = blockNow();
+    return {b.x - kGripW, b.y - kFoot, b.x, b.y};
   }
   Rect closeRect() const noexcept {
     const float x = blockNow().x;
@@ -651,7 +797,7 @@ private:
 
   ProjectPatchView& view_;
   doc::DeviceId device_;
-  Vec2 editor_, block_;
+  Vec2 editor_{480.0f, 320.0f}, block_{480.0f, 320.0f + kTitle + kFoot};
   FaceHost* host_ = nullptr;
   bool shown_ = false, focused_ = false, typing_ = false, dragging_ = false, resizing_ = false, hoverInside_ = false;
   ui::PointerButton dragButton_ = ui::PointerButton::Left;
@@ -661,10 +807,12 @@ private:
   // PB.7: the strip
   std::unique_ptr<panel::PanelTarget> target_;
   mutable doc::Snapshot synced_;
-  mutable std::vector<uint32_t> strip_;
-  mutable std::vector<std::string> names_;
+  mutable uint32_t infoSerial_ = 0;
+  mutable std::vector<Row> rows_;
+  mutable std::string title_ = "Plugin";
   bool rowDrag_ = false;
   size_t drag_ = 0;
+  uint32_t dragId_ = 0;  // the dragged row's param (the rows may change under the drag)
   double from_ = 0.0;
   Vec2 press_{0.0f, 0.0f};
   DepthArcDrag depth_;
@@ -672,9 +820,33 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, Vec2 editor, Vec2 block,
-                                     std::unique_ptr<panel::PanelTarget> target) {
-  return std::make_unique<EditorFace>(view, device, editor, block, std::move(target));
+std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, std::unique_ptr<panel::PanelTarget> target) {
+  return std::make_unique<EditorFace>(view, device, std::move(target));
+}
+
+// PB.7: the Configure toggle's glyph — three sliders (lit while a param touched in the plugin joins the strip) — and its
+// texts, shared by the node editor's title and (BR.S, audit finding 18) the plugin face's.
+void paintConfigureGlyph(ui::FacePainter& p, const ui::Rect& k, bool on, const ui::Theme& th) {
+  if (on) p.roundedRect(k, 3.0f, th.circuit.selected);
+  const ui::Rgba ink = on ? th.face.body : th.face.ink;
+  for (int i = 0; i < 3; ++i) {
+    const float y = k.y0 + 4.5f + 3.5f * static_cast<float>(i);
+    p.line({k.x0 + 3.0f, y}, {k.x1 - 3.0f, y}, 1.0f, ink);
+    const float x = k.x0 + 5.0f + 3.0f * static_cast<float>((i * 2) % 3);
+    p.disc({x, y}, 1.6f, ink);
+  }
+}
+
+std::string pluginConfigureHelp(bool on) {
+  return on ? "Configure is on: a parameter you touch in the plugin's editor joins the strip under it. Click to turn it off."
+            : "Configure: while on, a parameter you touch in the plugin's editor joins the strip under it (a slider cables "
+              "can drive). Automated, wired and mapped parameters show there anyway.";
+}
+
+void togglePluginConfiguring(ViewContext& ctx, doc::DeviceId device) {
+  const bool on = !ctx.pluginConfiguring(device);
+  ctx.setPluginConfiguring(device, on);
+  ctx.setStatus(on ? "Configure on: a parameter you touch in the plugin joins the strip under it" : "Configure off");
 }
 
 // PB.7: the strip geometry (project_patch.h)
@@ -692,7 +864,5 @@ ui::Rect pluginStripGroove(size_t i, float top, float blockW) noexcept {
   const float cy = (r.y0 + r.y1) * 0.5f;
   return {x0, cy - 2.0f, std::max(x0 + 8.0f, x1), cy + 2.0f};
 }
-
-
 
 }  // namespace pq::views::project_patch

@@ -134,6 +134,8 @@ public:
   void textAligned(Vec2 anchor, std::string_view utf8, float px, Rgba col, float align);
   // The device pixel size text() uses for nominal size `px` at this scale (0: drawn as a bar).
   uint32_t textPixels(float px) const noexcept;
+  // BR.S: the width text() gives the run, in world units (the shaped advance; the bar's extent where it draws a bar).
+  float textWidth(std::string_view utf8, float px) const;
 
 private:
   DrawList& dl_;

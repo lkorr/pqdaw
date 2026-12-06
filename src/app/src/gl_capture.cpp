@@ -192,44 +192,76 @@ bool prepare(Hook& h, std::string& why) {
 }
 
 // Every other thread of the process suspended (no allocation while they are: one may hold the heap's lock).
+// BR.S: the threads come from ntdll's NtGetNextThread (this process's only: a few dozen handles), not from a toolhelp
+// snapshot (every thread of the SYSTEM: measured 60 ms idle, up to 3 s on a loaded machine, on the UI thread with the
+// audio threads waiting behind it), and each thread's instruction pointer is read once, not once per hook. The
+// snapshot remains the fallback where the export is missing.
 struct Freeze {
+  static constexpr size_t kMaxThreads = 4096;  // (reserved before anything is suspended)
+  static constexpr DWORD kAccess = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
   std::vector<HANDLE> threads;
+  std::vector<uintptr_t> ips;  // per thread: its next instruction (0: not read)
   Freeze() {
-    std::vector<DWORD> ids;
-    ids.reserve(512);
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-      THREADENTRY32 te{};
-      te.dwSize = sizeof te;
-      const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
-      if (Thread32First(snap, &te)) do {
-          if (te.th32OwnerProcessID == pid && te.th32ThreadID != self) ids.push_back(te.th32ThreadID);
-          te.dwSize = sizeof te;
-        } while (Thread32Next(snap, &te));
-      CloseHandle(snap);
-    }
-    threads.reserve(ids.size());
-    for (DWORD id : ids) {
-      HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, id);
-      if (t == nullptr) continue;
-      if (SuspendThread(t) == static_cast<DWORD>(-1)) {
-        CloseHandle(t);
-        continue;
+    threads.reserve(kMaxThreads);
+    ips.reserve(kMaxThreads);
+    using NextThread = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    const auto next = nt != nullptr ? reinterpret_cast<NextThread>(reinterpret_cast<void*>(GetProcAddress(nt, "NtGetNextThread"))) : nullptr;
+    const DWORD self = GetCurrentThreadId();
+    if (next != nullptr) {
+      HANDLE prev = nullptr, t = nullptr, own = nullptr;
+      while (threads.size() < kMaxThreads && next(GetCurrentProcess(), prev, kAccess, 0, 0, &t) >= 0) {
+        if (own != nullptr) CloseHandle(own);  // (this thread's handle: only the walk's cursor)
+        own = nullptr;
+        prev = t;
+        if (GetThreadId(t) == self) {
+          own = t;
+          continue;
+        }
+        if (SuspendThread(t) == static_cast<DWORD>(-1)) continue;  // (kept open as the cursor; closed below)
+        threads.push_back(t);
       }
-      threads.push_back(t);
+      if (own != nullptr) CloseHandle(own);
+    } else {
+      DWORD ids[1024];
+      size_t n = 0;
+      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+      if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te{};
+        te.dwSize = sizeof te;
+        const DWORD pid = GetCurrentProcessId();
+        if (Thread32First(snap, &te)) do {
+            if (te.th32OwnerProcessID == pid && te.th32ThreadID != self && n < 1024) ids[n++] = te.th32ThreadID;
+            te.dwSize = sizeof te;
+          } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+      }
+      for (size_t i = 0; i < n; ++i) {
+        HANDLE t = OpenThread(kAccess, FALSE, ids[i]);
+        if (t == nullptr) continue;
+        if (SuspendThread(t) == static_cast<DWORD>(-1)) {
+          CloseHandle(t);
+          continue;
+        }
+        threads.push_back(t);
+      }
+    }
+    for (HANDLE t : threads) {  // (GetThreadContext waits until the thread is really suspended)
+      CONTEXT c{};
+      c.ContextFlags = CONTEXT_CONTROL;
+      ips.push_back(GetThreadContext(t, &c) ? static_cast<uintptr_t>(c.Rip) : 0);
     }
   }
   // A thread whose next instruction is in [from, from + len) continues at the same offset from `to`.
   void moveIps(const uint8_t* from, size_t len, const uint8_t* to) noexcept {
-    for (HANDLE t : threads) {
+    const uintptr_t f = reinterpret_cast<uintptr_t>(from);
+    for (size_t i = 0; i < threads.size(); ++i) {
+      if (ips[i] < f || ips[i] >= f + len) continue;
       CONTEXT c{};
       c.ContextFlags = CONTEXT_CONTROL;
-      if (!GetThreadContext(t, &c)) continue;
-      const uintptr_t ip = c.Rip, f = reinterpret_cast<uintptr_t>(from);
-      if (ip >= f && ip < f + len) {
-        c.Rip = reinterpret_cast<uintptr_t>(to) + (ip - f);
-        SetThreadContext(t, &c);
-      }
+      if (!GetThreadContext(threads[i], &c)) continue;
+      c.Rip = reinterpret_cast<uintptr_t>(to) + (ips[i] - f);
+      if (SetThreadContext(threads[i], &c)) ips[i] = static_cast<uintptr_t>(c.Rip);
     }
   }
   ~Freeze() {

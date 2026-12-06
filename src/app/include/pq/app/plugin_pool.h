@@ -34,6 +34,16 @@
 //              the next block calls it), output values and the values the processor was given → the VST3 edit
 //              controller (VP.13a, review M1 / M3 / M4 / M5 / L5). Offline pools: pumpOffline, between render chunks.
 //
+//   deferred   BR.S (Config::deferCreate, the app's live pool; audit finding 3): a plugin device ADDED BY A COMMAND
+//              (sync's mayDefer) is not created inside the dispatch. It gets its slot at once with a placeholder (the
+//              missing-plugin slot: an effect passes through, an instrument is silent) and is `pending`: the views
+//              paint its block ("Loading <name>…") and say so (placeholderShown), and the next pump() creates it — one
+//              pending device per pump, the placeholder retired as a hot-swapped instance is, PumpResult::relower for
+//              the compile that names the real slot. Without a painted placeholder (no view shows it) it is created at
+//              the second pump at least kDeferSeconds after the add. A load (Reset), an undo and an offline pool
+//              create at once, as before. Every create (deferred or not) runs under PluginInstance::LoadWatch: a load
+//              that hangs the UI thread can be quit (the plugin watchdog names it).
+//
 // Threads: everything on the main thread except slotOf / latencyOf / slots (any thread: the compile worker). VP.4b: a
 // pool with Config::mainThread (an offline render's, on a worker) runs sync / reset / restart and its destruction —
 // every plugin create, activate, state and destroy call — through it, on the main thread; only process() runs on the
@@ -89,7 +99,9 @@ public:
     bool offline = false;  // an offline render's pool (VST3 kOffline, CLAP render offline)
     MainThreadCalls* mainThread = nullptr;  // VP.4b: the plugins' lifecycle calls go through it (header comment)
     double (*clock)() = nullptr;            // SW.1: seconds for the slot-reuse delay (tests; null: steady_clock)
+    bool deferCreate = false;               // BR.S: devices added by a command are created at a later pump (header comment)
   };
+  static constexpr double kDeferSeconds = 0.02;  // BR.S: an unpainted pending device waits at least this long
   explicit PluginPool(const Config& c);
   ~PluginPool();
   PluginPool(const PluginPool&) = delete;
@@ -107,8 +119,14 @@ public:
   // Before the first sync (VP.4b): the states instances are created with (an offline render: the live ones).
   void seedStates(const PluginStates& states);
   // Main thread: instances for the plugin devices of `p`, removed ones shut down. True: a slot or a latency the
-  // lowering reads changed.
-  bool sync(const doc::Project& p);
+  // lowering reads changed. `mayDefer` (BR.S): new devices may be created later (Config::deferCreate; a command's add).
+  bool sync(const doc::Project& p, bool mayDefer = false);
+  // BR.S: whether the device waits for its instance (a placeholder holds its slot), and the views' word that its
+  // placeholder block was painted (its create is due at the next pump: the waker is called).
+  bool pending(doc::DeviceId d) const;
+  void placeholderShown(doc::DeviceId d);
+  // BR.S: every pending device of `p` created now (before states are captured or saved). True: any was.
+  bool finishPending(const doc::Project& p);
   // Main thread (VP.11): the MTS-ESP output the MtsEsp pitch out reads and each plugin device's table / MIDI channel
   // (by device id; absent: 0, the default table), applied to the live instances now and to every later one.
   void setMts(const engine::MtsOutput* out, std::map<uint32_t, uint8_t> channels);
@@ -137,8 +155,9 @@ public:
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
   };
-  // Main thread (the header comment).
-  PumpResult pump();
+  // Main thread (the header comment). `current` (BR.S): the current document, for the pending devices' creation (null:
+  // none is created by this pump).
+  PumpResult pump(const doc::Project* current = nullptr);
   // Any thread (VP.13a, review M13): an offline render's pool pumped through Config::mainThread (between chunks): its
   // instances' restarts, CLAP callbacks and timers run as a live pool's do; edits are dropped (no editor, no document).
   void pumpOffline();
@@ -161,7 +180,13 @@ private:
     uint32_t slot = 0;
     std::string key;  // the PluginRef's identity (format:uid) it was made for
     std::unique_ptr<plugins::HostedPlugin> plugin;
+    // BR.S: its instance is still to create (plugin: the placeholder); when it was added, the pumps since, painted
+    bool pending = false, painted = false;
+    double since = 0.0;
+    uint32_t pumps = 0;
   };
+  void create(uint32_t id, const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
+  bool createPending(const doc::Project& p, bool all);        // ... of the due pending devices (one, or all)
   void retire(uint32_t device, Entry& e);
   void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
   void buryOld();  // SW.1: frees the graveyard's instances nothing holds any more (main thread)
@@ -173,8 +198,9 @@ private:
     if (cfg_.mainThread != nullptr) cfg_.mainThread->call(std::function<void()>(std::forward<F>(f)));
     else f();
   }
-  bool syncHere(const doc::Project& p);
+  bool syncHere(const doc::Project& p, bool mayDefer);
   void resetHere();
+  size_t pendingCount_ = 0;  // BR.S
 
   Config cfg_;
   std::string projectDir_, fallbackDir_;

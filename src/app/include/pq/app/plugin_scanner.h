@@ -13,14 +13,23 @@
 //   retry     one file again: a scan with ScanConfig::retry = {that file} (the others from the cache).
 //   flags     "Always in a Window" (plugins::setWindowEditor in the cache file; kept in the shown state at once; one set
 //             while a scan runs is written after it, which rewrites the cache).
+//             BR.S: the flags (and whether a plugin has an editor at all) are ANSWERED FROM MEMORY (windowEditor /
+//             hasEditor: the last finished scan's descriptors and the flags set since): the UI thread never parses the
+//             cache file (12.6 MB on the dev machine: 0.75 – 1.6 s a query, measured, and the editor host asked twice
+//             per opened editor). A flag set is written to the cache by a writer thread, not by the caller. Before the
+//             first scan finished nothing is known: no plugin is "always in a window" (a node that then draws nothing
+//             sets its flag again: EditorHost's probe).
 //
 // Main thread, except onFinished.
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "pq/document/model.h"
@@ -58,7 +67,13 @@ public:
   void retry(const std::string& path) override;
   void setWindowEditor(const std::string& key, bool on) override;
 
+  // BR.S: from memory, never the cache file (header comment). `key`: "<format>:<uid>".
+  bool windowEditor(const std::string& key) const;
+  std::optional<bool> hasEditor(const std::string& key) const;  // nullopt: not known (no scan finished, not scanned)
+  void waitWrites();  // until the flags set so far are in the cache file (tests)
+
 private:
+  void writeFlags();  // the writer thread's body: pendingFlags_ into the cache file
   void begin(std::vector<std::string> retry);
   void takeResult();  // after a scan: the shown state and the catalog (under mu_)
   Config cfg_;
@@ -67,6 +82,14 @@ private:
   std::vector<doc::PluginRef> catalog_;
   views::PluginScanState state_;
   std::vector<std::pair<std::string, bool>> pendingFlags_;  // set while a scan ran (it rewrites the cache at its end)
+  struct Known {
+    bool hasEditor = false, windowEditor = false;
+  };
+  std::map<std::string, Known> known_;          // BR.S: by key, from the last finished scan + the flags set since
+  std::map<std::string, bool> flagsSet_;        // ... flags set before any scan finished (they win over its result)
+  std::thread writer_;                          // BR.S: writes pendingFlags_ to the cache (no scan running)
+  bool writing_ = false;                        // under mu_: the writer is draining pendingFlags_
+  bool scanned_ = false;                        // under mu_: a scan finished (known_ describes the plugins)
   uint64_t rev_ = 1;
 };
 

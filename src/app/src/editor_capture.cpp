@@ -18,9 +18,14 @@
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 
+#include <combaseapi.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <string>
+#include <thread>
 
 #include "pq/app/editor_capture.h"
 #include "pq/app/gl_capture.h"
@@ -87,6 +92,25 @@ Result<std::unique_ptr<CaptureDevice>> CaptureDevice::create(const uint8_t* luid
   return d;
 }
 
+std::future<Result<std::unique_ptr<CaptureDevice>>> CaptureDevice::createAsync(const uint8_t* luid, std::function<void()> done) {
+  std::vector<uint8_t> id;
+  if (luid != nullptr) id.assign(luid, luid + 8);
+  return std::async(std::launch::async, [id = std::move(id), done = std::move(done)]() -> Result<std::unique_ptr<CaptureDevice>> {
+    // (the WinRT device made here is used from the UI thread and the capture threads: the process keeps its
+    // multi-threaded apartment for good, so this thread's end takes nothing with it)
+    CO_MTA_USAGE_COOKIE cookie{};
+    (void)CoIncrementMTAUsage(&cookie);
+    Result<std::unique_ptr<CaptureDevice>> r = Error{ErrorCode::Device, "the capture device was not created", {}};
+    try {
+      r = create(id.empty() ? nullptr : id.data());
+    } catch (const winrt::hresult_error& e) {
+      r = hrError("the capture device", e.code());
+    }
+    if (done) done();
+    return r;
+  });
+}
+
 CaptureDevice::~CaptureDevice() = default;
 
 void* CaptureDevice::d3d11() const noexcept { return impl_->device.get(); }
@@ -106,6 +130,11 @@ struct EditorCapture::Impl {
   HWND hwnd = nullptr;
   std::function<void()> wake;
   bool print = false;
+  // BR.S: the session's start on its own thread (it writes item / pool / session / poolSize, then `ready`; the UI
+  // thread reads them only once ready)
+  std::thread starter;
+  std::atomic<bool> ready{false}, failed{false};
+  std::string error;  // written before `failed`
   // WGC
   wgc::GraphicsCaptureItem item{nullptr};
   wgc::Direct3D11CaptureFramePool pool{nullptr};
@@ -234,6 +263,7 @@ struct EditorCapture::Impl {
   }
 
   ~Impl() {
+    if (starter.joinable()) starter.join();
     try {
       if (pool) pool.FrameArrived(arrivedToken);
       held = nullptr;
@@ -289,41 +319,62 @@ Result<std::unique_ptr<EditorCapture>> EditorCapture::start(CaptureDevice& dev, 
   m.print = print;
   if (print) {
     m.pend.store(true);
+    m.ready.store(true, std::memory_order_release);
     return c;
   }
-  try {
-    auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    if (HRESULT hr = interop->CreateForWindow(m.hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(m.item)); FAILED(hr))
-      return hrError("GraphicsCaptureItem::CreateForWindow", hr);
-    m.poolSize = m.item.Size();
-    m.pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(m.dev->winrtDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
-                                                                 m.poolSize);
-    Impl* raw = &m;
-    m.arrivedToken = m.pool.FrameArrived([raw](const wgc::Direct3D11CaptureFramePool&, const winrt::Windows::Foundation::IInspectable&) {
-      raw->arrived.fetch_add(1, std::memory_order_relaxed);
-      raw->pend.store(true, std::memory_order_release);
-      if (raw->wake) raw->wake();
-    });
-    m.session = m.pool.CreateCaptureSession(m.item);
-    m.session.IsCursorCaptureEnabled(false);
+  Impl* raw = &m;
+  m.starter = std::thread([raw] {
+    Impl& s = *raw;
+    const auto fail = [&s](const char* what, HRESULT hr) {
+      char buf[160];
+      std::snprintf(buf, sizeof buf, "%s failed (0x%08lx)", what, static_cast<unsigned long>(hr));
+      s.error = buf;
+      s.failed.store(true, std::memory_order_release);
+    };
     try {
-      m.session.IsBorderRequired(false);  // (Windows 11; older builds have no border to remove)
+      auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+      if (HRESULT hr = interop->CreateForWindow(s.hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(s.item)); FAILED(hr)) {
+        fail("GraphicsCaptureItem::CreateForWindow", hr);
+      } else {
+        s.poolSize = s.item.Size();
+        s.pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(s.dev->winrtDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+                                                                     s.poolSize);
+        s.arrivedToken = s.pool.FrameArrived([raw](const wgc::Direct3D11CaptureFramePool&, const winrt::Windows::Foundation::IInspectable&) {
+          raw->arrived.fetch_add(1, std::memory_order_relaxed);
+          raw->pend.store(true, std::memory_order_release);
+          if (raw->wake) raw->wake();
+        });
+        s.session = s.pool.CreateCaptureSession(s.item);
+        s.session.IsCursorCaptureEnabled(false);
+        try {
+          s.session.IsBorderRequired(false);  // (Windows 11; older builds have no border to remove)
+        } catch (...) {
+        }
+        s.session.StartCapture();
+        s.ready.store(true, std::memory_order_release);
+      }
+    } catch (const winrt::hresult_error& e) {
+      fail("Windows.Graphics.Capture", e.code());
     } catch (...) {
+      fail("Windows.Graphics.Capture", E_FAIL);
     }
-    m.session.StartCapture();
-  } catch (const winrt::hresult_error& e) {
-    return hrError("Windows.Graphics.Capture", e.code());
-  }
+    if (s.wake) s.wake();
+  });
   return c;
 }
 
 EditorCapture::~EditorCapture() = default;
 
+bool EditorCapture::ready() const noexcept { return impl_->ready.load(std::memory_order_acquire); }
+bool EditorCapture::failed() const noexcept { return impl_->failed.load(std::memory_order_acquire); }
+const std::string& EditorCapture::error() const noexcept { return impl_->error; }
 bool EditorCapture::printing() const noexcept { return impl_->print; }
 void EditorCapture::sharedImported() noexcept { impl_->sharedFresh = false; }
 void EditorCapture::setOverlay(GlTap* tap) noexcept { impl_->tap = tap; }
 bool EditorCapture::pending() const noexcept {
-  return impl_->print || impl_->pend.load(std::memory_order_acquire) || impl_->held || (impl_->tap && impl_->tap->pending());
+  if (impl_->print) return true;
+  if (!impl_->ready.load(std::memory_order_acquire)) return false;  // BR.S: the session is still starting
+  return impl_->pend.load(std::memory_order_acquire) || impl_->held || (impl_->tap && impl_->tap->pending());
 }
 uint64_t EditorCapture::arrived() const noexcept { return impl_->arrived.load(std::memory_order_relaxed); }
 uint64_t EditorCapture::taken() const noexcept { return impl_->taken; }
@@ -379,6 +430,7 @@ bool EditorCapture::into(Path path, CapturedFrame& out) {
     ++m.taken;
     return done(true);
   }
+  if (!m.ready.load(std::memory_order_acquire)) return done(false);  // BR.S: the session is still starting
   try {
     m.pend.store(false, std::memory_order_release);
     wgc::Direct3D11CaptureFrame frame{nullptr};

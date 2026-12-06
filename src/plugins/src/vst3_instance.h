@@ -37,6 +37,9 @@ public:
   double getParam(uint32_t id);
   void setParam(uint32_t id, double v);
   void setControllerParam(uint32_t id, double v);  // VP.13a (review M3): the edit controller only
+  std::string paramText(uint32_t id, double v);    // BR.S: getParamStringByValue + the param's units
+  std::string paramName(uint32_t id);              // BR.S: the title now (a table by id, read once until forgetParamInfo)
+  void forgetParamInfo() noexcept;                 // BR.S: kParamTitlesChanged: the table is read again
 
   uint32_t latency();
   uint32_t tail();

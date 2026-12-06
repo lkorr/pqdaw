@@ -76,11 +76,21 @@ public:
   Result<ParamInfo> paramInfo(uint32_t index);
   double getParam(uint32_t id);
   void setParam(uint32_t id, double normalised);
+  // BR.S: the plugin's OWN text for a normalised value of param `id` ("-12.0 dB", "Saw"; VST3 getParamStringByValue +
+  // the param's units, CLAP params.value_to_text). "": the plugin gives none (the caller formats the number).
+  std::string paramText(uint32_t id, double normalised);
+  // BR.S: the param's name as the plugin reports it NOW (VST3 getParameterInfo's title, CLAP get_info's name; "": no
+  // such param). The names are read once per paramInfoSerial (a table by id), not per call.
+  std::string paramName(uint32_t id);
+  // BR.S: counts the plugin's "my parameter names / infos changed" (VST3 restartComponent(kParamTitlesChanged), CLAP
+  // params.rescan(INFO / ALL)), as taken by rebuildParams: what shows the names compares it.
+  uint32_t paramInfoSerial() const noexcept { return infoSerial_; }
   // VP.13a (review M3): a value the processor already has (a param point it was given, an output value it reported)
   // told to the VST3 edit controller only, so its editor shows it (CLAP: nothing, one object). Main thread.
   void setControllerParam(uint32_t id, double normalised);
   // VP.13a (review M4): CLAP params.rescan(INFO / ALL): the id → cookie / range table read again. Main thread, with
-  // no process() call running (the caller suspends the slot). VST3: nothing.
+  // no process() call running (the caller suspends the slot). VST3: nothing. BR.S: both: the names are read again
+  // (paramName, paramInfoSerial).
   void rebuildParams();
 
   // Latency and tail as the plugin reports them now (main thread; latency is valid while active).
@@ -102,9 +112,12 @@ public:
   //          removed call into a plugin in an unknown state), editorFault() Crashed.
   //   hang   while a call runs, editorCallBusy() tells a watchdog thread (app::PluginWatchdog) which plugin holds the
   //          UI thread and since when; the watchdog decides it is a hang (the UI thread stopped taking messages for its
-  //          limit: a slow but finishing call, as Pigments' 3 s first createView, or a plugin's own modal dialog, which
-  //          pumps messages, is not one), lets the user quit (the UI thread cannot) and marks the call
-  //          (markEditorCallHung): when it returns, its editor is Hung and abandoned the same way.
+  //          limit × the call's `patience`: openEditor and a plugin's load get 4 × and 6 ×, since a first createView or
+  //          a sample library can take seconds; a plugin's own modal dialog, which pumps messages, is not one) and lets
+  //          the user quit (the UI thread cannot). BR.S (audit finding 6): only a call the user gave up on is marked
+  //          (markEditorCallHung: the answer was "quit" and the process is still there) and its editor then Hung and
+  //          abandoned the same way when it returns; a call the user waited for that then finishes is a slow success
+  //          and its editor stays (it used to be abandoned for the session after any 5 s open).
   //   after  a faulted editor: hasEditor() false, openEditor an error, the rest no-ops; processing is untouched.
   // Nested calls (a plugin's own message loop running ours) are watched as the outermost one.
   bool hasEditor();
@@ -133,8 +146,24 @@ public:
     uint64_t startedNs = 0;
     char plugin[96] = {};
     char what[32] = {};
+    uint8_t patience = 1;  // BR.S: the watchdog's limit is multiplied by it (a call known to be slow)
   };
   static BusyCall editorCallBusy() noexcept;
+  // BR.S (audit finding 3): a plugin's LOAD (create, state, activate: PluginPool::make) watched like an editor call:
+  // while one lives, editorCallBusy() names the plugin ("load"), so a load that hangs the UI thread can be quit. No
+  // crash containment here: a load runs under the module tables' locks and leaves a half-initialised module behind;
+  // the scanner's child process is what vets a plugin's load. Main thread; nests inside / around editor calls.
+  class LoadWatch {
+  public:
+    explicit LoadWatch(const std::string& plugin) noexcept;
+    ~LoadWatch();
+    LoadWatch(const LoadWatch&) = delete;
+    LoadWatch& operator=(const LoadWatch&) = delete;
+
+  private:
+    bool outer_ = false;
+  };
+  static constexpr uint8_t kOpenPatience = 4, kLoadPatience = 6;
   static uint64_t steadyNowNs() noexcept;  // the clock of startedNs
   // Whether this thread is inside a guarded editor call now (a plugin's own message loop may dispatch ours).
   static bool inEditorCall() noexcept;
@@ -158,11 +187,11 @@ private:
   PluginInstance() = default;
   // PB.6: runs fn under the guard (above); false: the editor is faulted (now or before) and fn did not finish.
   template <class F>
-  bool guard(const char* what, F&& fn) {
+  bool guard(const char* what, F&& fn, uint8_t patience = 1) {
     if (fault_ != EditorFault::None) return false;
-    return guardThunk(what, [](void* c) { (*static_cast<F*>(c))(); }, &fn);
+    return guardThunk(what, [](void* c) { (*static_cast<F*>(c))(); }, &fn, patience);
   }
-  bool guardThunk(const char* what, void (*thunk)(void*), void* ctx);
+  bool guardThunk(const char* what, void (*thunk)(void*), void* ctx, uint8_t patience);
   void abandonEditor(EditorFault f, const std::string& text);
 
   PluginFormat format_ = PluginFormat::Vst3;
@@ -173,6 +202,7 @@ private:
   bool active_ = false;
   EditorFault fault_ = EditorFault::None;
   std::string faultText_;
+  uint32_t infoSerial_ = 0;  // BR.S (paramInfoSerial)
 };
 
 // RAII: marks the calling thread as an audio thread for CLAP's thread_check (process() opens one itself; an audio

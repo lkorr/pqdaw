@@ -561,6 +561,7 @@ Status ProjectLink::makeEngine() {
     pc.offline = cfg_.offlinePlugins;
     pc.mainThread = cfg_.pluginMainThread;  // VP.4b
     pc.clock = cfg_.pluginClock;            // SW.1
+    pc.deferCreate = cfg_.deferPluginCreate && !cfg_.offlinePlugins;  // BR.S
     plugins_ = std::make_unique<PluginPool>(pc);
     plugins_->setWaker(pluginWaker_, pluginWakerUser_);
     if (cfg_.pluginStates) plugins_->seedStates(*cfg_.pluginStates);  // VP.4b: the live states (Q330)
@@ -820,7 +821,7 @@ void ProjectLink::detach() {
 bool ProjectLink::pumpPlugins() {  // UI thread
   (void)pluginMain_.drain();  // VP.4b: an offline render's plugin calls
   if (!plugins_) return false;
-  PluginPool::PumpResult r = plugins_->pump();
+  PluginPool::PumpResult r = plugins_->pump(current_ ? current_.get() : nullptr);
   bool changed = false;
   if (r.relower) {  // a latency changed: a new lowering (the atom's const) and PDC plan
     requestCompile();
@@ -878,6 +879,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
   if (!plugins_) return std::vector<std::pair<doc::DeviceId, std::string>>{};
   plugins_->setProjectDir(dir);
+  if (current_ && plugins_->finishPending(*current_)) requestCompile();  // BR.S: none left without its instance
   return plugins_->saveStates(dir);
 }
 
@@ -1414,7 +1416,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     if (reset) plugins_->reset();
     plugins_->setProjectDir(pluginDir());
     plugins_->setFallbackDir(ctx_ != nullptr ? ctx_->pluginStateFallbackDir() : std::string());  // VP.4b
-    (void)plugins_->sync(p);
+    // BR.S: a command's new plugin device may get its instance at the next pump (LinkConfig::deferPluginCreate).
+    (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch);
     if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
   }
   {

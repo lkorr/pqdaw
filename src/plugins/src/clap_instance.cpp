@@ -84,6 +84,7 @@ struct ParamEntry {
   clap_id id = 0;
   void* cookie = nullptr;
   double min = 0, max = 1;
+  std::string name;  // BR.S: as the plugin reported it when the table was built (paramName)
 };
 
 constexpr uint32_t kStateMagic = 0x50414C43;  // "CLAP"
@@ -296,7 +297,7 @@ void ClapInstance::Impl::buildParamTable() {
   paramTable.reserve(n);
   for (uint32_t i = 0; i < n; ++i) {
     clap_param_info_t info{};
-    if (params->get_info(plugin, i, &info)) paramTable.push_back({info.id, info.cookie, info.min_value, info.max_value});
+    if (params->get_info(plugin, i, &info)) paramTable.push_back({info.id, info.cookie, info.min_value, info.max_value, info.name});
   }
   std::sort(paramTable.begin(), paramTable.end(), [](const ParamEntry& a, const ParamEntry& b) { return a.id < b.id; });
 }
@@ -723,6 +724,21 @@ double ClapInstance::getParam(uint32_t id) {
   double v = 0;
   if (!m.params || !m.params->get_value(m.plugin, id, &v)) return 0;
   return m.toNorm(m.findParam(id), v);
+}
+
+std::string ClapInstance::paramText(uint32_t id, double v) {  // BR.S
+  Impl& m = *impl_;
+  const ParamEntry* p = m.findParam(id);
+  if (!m.params || !m.params->value_to_text || p == nullptr) return {};
+  char buf[256] = {};
+  if (!m.params->value_to_text(m.plugin, id, m.toPlain(p, v), buf, sizeof buf)) return {};
+  buf[sizeof buf - 1] = 0;
+  return buf;
+}
+
+std::string ClapInstance::paramName(uint32_t id) {  // BR.S
+  const ParamEntry* p = impl_->findParam(id);
+  return p != nullptr ? p->name : std::string();
 }
 
 void ClapInstance::setParam(uint32_t id, double v) {

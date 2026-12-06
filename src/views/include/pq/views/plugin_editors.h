@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "pq/document/ids.h"
@@ -35,6 +36,16 @@ public:
 
   // Whether the device's instance has an editor at all (false: a missing plugin, no GUI, not a plugin).
   virtual bool hasEditor(doc::DeviceId d) = 0;
+  // BR.S: the device's plugin is still being created (it was just added: its block is painted first, then the plugin
+  // loads). A face that paints its "Loading …" plate asks this while painting: the host takes the call as "the
+  // placeholder is on screen" and lets the load start.
+  virtual bool loading(doc::DeviceId /*d*/) { return false; }
+  // BR.S: the plugin's own text for a normalised value of its param ("-12.0 dB", "Saw"; "": none, format the number),
+  // the param's name as the plugin reports it now ("": the document's), and a counter that moves when the plugin says
+  // its names changed (a face compares it and reads the names again).
+  virtual std::string paramText(doc::DeviceId /*d*/, uint32_t /*param*/, double /*normalised*/) { return {}; }
+  virtual std::string paramName(doc::DeviceId /*d*/, uint32_t /*param*/) { return {}; }
+  virtual uint32_t paramInfoSerial(doc::DeviceId /*d*/) { return 0; }
   // Sets the device's editor mode in the view state and opens / closes its window or node at once.
   virtual void setMode(doc::DeviceId d, doc::PluginEditorMode m) = 0;
   // The plugin's "always in a window" flag (kept in the plugin scan cache, for every device of that plugin): an editor
@@ -44,7 +55,10 @@ public:
   virtual void setWindowOnly(doc::DeviceId d, bool on) = 0;
 
   // ---- node editors ----
-  // The editor's size in world units while it is shown as a node (nullopt: not in Node mode, not open yet, failed).
+  // The editor's size in world units while it is shown as a node (nullopt: not in Node mode, or it failed to open: the
+  // block is the plugin face). BR.S: an editor still to open (its plugin loading, its node not shown yet) has a size
+  // already — the node's own (Device::editorW / H), else the size this plugin's editor had the last time it was open
+  // in this session, else a default — so its block is the editor's plate from its first frame on.
   virtual std::optional<ui::Vec2> nodeSize(doc::DeviceId d) = 0;
   // Called (UI thread) when a node's size changed or a node opened / closed: the views lay out again. One per key.
   virtual void setLayoutListener(const void* key, std::function<void()> fn) = 0;  // empty fn: removed
@@ -55,6 +69,9 @@ public:
   struct Picture {
     ui::TextureId texture = 0;
     ui::Vec2 uv1{1.0f, 1.0f};
+    // BR.S: the last frame of this device's editor from before it was closed (Window <-> Node, Off and on again),
+    // shown until the reopened editor's first frame arrives (the face dims it).
+    bool stale = false;
   };
   virtual std::optional<Picture> picture(doc::DeviceId d, ui::TexturePool& pool) = 0;
   // Whether the node is on screen (its face inside the canvas's viewport): the capture runs only while it is.

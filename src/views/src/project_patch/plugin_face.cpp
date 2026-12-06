@@ -5,6 +5,9 @@
 // configured, automated, wired and mapped ones, doc::pluginStripParams —, then the exposed ones; a knob turned here
 // exposes its param, as the Device view's "+" does). A Depth cable into a knob shows its range ring (depth_arcs.h). Knobs edit through the document's panel target (one undo step
 // per drag, Shift: fine, double-click: the default). Idle: nothing runs; it paints from the document.
+// BR.S: the title has the Configure toggle too (audit finding 18: it was only on the node editor's title, so a plugin
+// whose editor is in its Window could not collect strip params), and the button says "Loading…" while the plugin
+// itself is still being created (PluginEditors::loading).
 
 #include <algorithm>
 #include <cmath>
@@ -73,6 +76,8 @@ public:
     p.roundedRect({0.0f, 0.0f, block_.x, m::kEditorTitleH}, 4.0f, th.face.frame);
     if (d == nullptr) return;
     p.textAligned({6.0f, m::kEditorTitleH * 0.5f}, deviceTitle(*d), 11.0f, th.face.ink, 0.0f);
+    if (hovered_ == kConfigure) p.roundedRect(configureRect(), 3.0f, th.face.hover);
+    paintConfigureGlyph(p, configureRect(), view_.context().pluginConfiguring(device_), th);
     p.textAligned({6.0f, m::kEditorTitleH + m::kPluginFaceInfoH * 0.5f + 1.0f}, vendorLine(*d), 9.5f, th.face.tick, 0.0f);
     {  // the button
       const Rect b = buttonRect();
@@ -117,6 +122,7 @@ public:
   int32_t hitTest(Vec2 l, float /*pxPerUnit*/) const noexcept override {
     (void)sync();
     if (l.x < 0.0f || l.y < 0.0f || l.x > block_.x || l.y > block_.y) return kNone;
+    if (inside(configureRect(), l)) return kConfigure;
     if (inside(buttonRect(), l)) return kButton;
     for (size_t i = 0; i < params_.size(); ++i)
       if (inside(cellRect(i), l)) return static_cast<int32_t>(i);
@@ -150,6 +156,11 @@ public:
       }
     }
     const int32_t part = hitTest(e.local, e.pxPerUnit);
+    if (part == kConfigure) {  // BR.S
+      togglePluginConfiguring(view_.context(), device_);
+      if (host_ != nullptr) host_->faceNeedsUpdate(*this);
+      return true;
+    }
     if (part == kButton) {
       if (canOpen()) openPluginEditor(view_.context(), device_);
       return true;
@@ -177,6 +188,7 @@ public:
   }
   ui::Cursor cursor(int32_t part) const noexcept override {
     if (part == kButton) return canOpen() ? ui::Cursor::Pointer : ui::Cursor::Arrow;
+    if (part == kConfigure) return ui::Cursor::Pointer;
     if (part >= 0) return ui::Cursor::ResizeNS;
     return Face::cursor(part);
   }
@@ -196,6 +208,7 @@ public:
     }
     pluginBlockInfo(view_.context(), *d, title, body);
     if (part == kButton) body = buttonHelp() + " " + body;
+    if (part == kConfigure) body = pluginConfigureHelp(view_.context().pluginConfiguring(device_));
   }
   std::string paramAt(Vec2 local) const override {
     const int32_t part = hitTest(local, 1.0f);
@@ -217,7 +230,7 @@ public:
   }
 
 private:
-  static constexpr int32_t kButton = 1000;
+  static constexpr int32_t kButton = 1000, kConfigure = 1001;
   static constexpr float kDragPx = 200.0f;  // logical px for the whole range
 
   PluginEditors* editors() const noexcept { return view_.context().pluginEditors(); }
@@ -225,7 +238,9 @@ private:
     PluginEditors* pe = editors();
     return pe != nullptr && pe->hasEditor(device_);
   }
+  Rect configureRect() const noexcept { return {block_.x - 18.0f, 2.0f, block_.x - 2.0f, 18.0f}; }  // BR.S: the title's right end
   std::string buttonLabel() const {
+    if (PluginEditors* pe = editors(); pe != nullptr && pe->loading(device_)) return "Loading\xE2\x80\xA6";  // BR.S
     if (!canOpen()) return editors() == nullptr ? "Open editor" : "No editor";
     return view_.context().store().view().editorMode(device_.value) == doc::PluginEditorMode::Window ? "Show editor window" : "Open editor";
   }

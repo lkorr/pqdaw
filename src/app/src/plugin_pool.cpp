@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -200,7 +201,14 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d) {
     for (const doc::DeviceValue& v : d.params)
       if (const auto id = doc::pluginParamId(v.name)) inst.setParam(*id, v.value);
   };
-  auto h = plugins::HostedPlugin::create(desc, cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline, prepare);
+  // BR.S (audit finding 3): watched while it loads (a hang can be quit: PluginInstance::LoadWatch).
+  const double t0 = nowSeconds();
+  auto h = [&] {
+    const plugins::PluginInstance::LoadWatch watch(desc.name);
+    return plugins::HostedPlugin::create(desc, cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline, prepare);
+  }();
+  if (std::getenv("PQ_EDITOR_TIMING") != nullptr)
+    std::fprintf(stderr, "pqdaw: plugin timing: %s created in %.1f ms\n", desc.name.c_str(), (nowSeconds() - t0) * 1e3);
   if (!h) {
     std::fprintf(stderr, "pqdaw: plugin '%s' (%s) is missing: %s\n", desc.name.c_str(), desc.path.c_str(),
                  h.error().message.c_str());
@@ -225,13 +233,75 @@ void PluginPool::retire(uint32_t device, Entry& e) {
   if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
 }
 
-bool PluginPool::sync(const doc::Project& p) {
+bool PluginPool::sync(const doc::Project& p, bool mayDefer) {
   bool changed = false;
-  onMain([&] { changed = syncHere(p); });
+  onMain([&] { changed = syncHere(p, mayDefer); });
   return changed;
 }
 
-bool PluginPool::syncHere(const doc::Project& p) {
+// BR.S: the device's slot and instance (what sync did inline for every new device).
+void PluginPool::create(uint32_t id, const doc::Device& d, Entry& e) {
+  e.slot = takeSlot();
+  e.key = identity(*d.plugin);
+  e.plugin = e.pending ? plugins::HostedPlugin::missing(descriptorOf(*d.plugin), cfg_.maxBlockFrames) : make(d);
+  if (e.slot != doc::kNoPluginSlot) {
+    // SW.1: a new token for the index (the previous occupant's stays with the images that hold it), then the slot.
+    std::lock_guard lock(mu_);
+    holds_[e.slot] = std::make_shared<const char>(char{0});
+    slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
+  }
+  e.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(d)));  // VP.5
+  const auto ch = mtsChannels_.find(id);  // VP.11
+  e.plugin->setMts(mtsOut_, ch != mtsChannels_.end() ? ch->second : uint8_t{0});
+}
+
+bool PluginPool::pending(doc::DeviceId d) const {
+  const auto it = live_.find(d.value);
+  return it != live_.end() && it->second.pending;
+}
+
+void PluginPool::placeholderShown(doc::DeviceId d) {
+  const auto it = live_.find(d.value);
+  if (it == live_.end() || !it->second.pending || it->second.painted) return;
+  it->second.painted = true;
+  if (waker_ != nullptr) waker_(wakerUser_);  // the pump that creates it
+}
+
+bool PluginPool::finishPending(const doc::Project& p) {
+  bool any = false;
+  onMain([&] { any = createPending(p, true); });
+  return any;
+}
+
+// The due pending devices' instances: its placeholder goes as a hot-swapped instance does (the images that name its
+// slot keep it alive), the real one takes a slot of its own.
+bool PluginPool::createPending(const doc::Project& p, bool all) {
+  if (pendingCount_ == 0) return false;
+  bool any = false;
+  const double t = nowSeconds();
+  for (auto& [id, e] : live_) {
+    if (!e.pending) continue;
+    ++e.pumps;
+    if (!all && !e.painted && !(e.pumps >= 2 && t - e.since >= kDeferSeconds)) continue;
+    const doc::Device* d = doc::findDevice(p, doc::DeviceId{id}).device;
+    if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) continue;  // (gone: the next sync retires it)
+    graveyard_.push_back({std::move(e.plugin), holdOf(e.slot)});
+    if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
+    e.pending = false;
+    --pendingCount_;
+    create(id, *d, e);
+    any = true;
+    if (!all) break;  // one per pump: the UI paints between two loads
+  }
+  if (any) {
+    std::lock_guard lock(mu_);
+    for (const auto& [id, e] : live_) lookup_[id] = {e.slot, e.plugin->latency()};
+  }
+  if (pendingCount_ != 0 && waker_ != nullptr) waker_(wakerUser_);  // (the others at the next pumps)
+  return any;
+}
+
+bool PluginPool::syncHere(const doc::Project& p, bool mayDefer) {
   bool changed = false;
   std::map<uint32_t, const doc::Device*> want;
   doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
@@ -244,6 +314,7 @@ bool PluginPool::syncHere(const doc::Project& p) {
   stopAll(goes);  // VP.13a (review L1): their stop_processing on the audio thread, all at once
   for (auto it = live_.begin(); it != live_.end();) {
     if (goes(it->first, it->second)) {
+      if (it->second.pending) --pendingCount_;
       retire(it->first, it->second);
       it = live_.erase(it);
       changed = true;
@@ -254,18 +325,17 @@ bool PluginPool::syncHere(const doc::Project& p) {
   for (const auto& [id, d] : want) {
     if (live_.count(id) != 0) continue;
     Entry e;
-    e.slot = takeSlot();
-    e.key = identity(*d->plugin);
-    e.plugin = make(*d);
-    if (e.slot != doc::kNoPluginSlot) {
-      // SW.1: a new token for the index (the previous occupant's stays with the images that hold it), then the slot.
-      std::lock_guard lock(mu_);
-      holds_[e.slot] = std::make_shared<const char>(char{0});
-      slots_[e.slot].store(&e.plugin->slot(), std::memory_order_release);
+    // BR.S: a command's new device waits for its instance behind a placeholder (the header comment).
+    e.pending = mayDefer && cfg_.deferCreate && !cfg_.offline;
+    if (e.pending) {
+      e.since = nowSeconds();
+      ++pendingCount_;
     }
+    create(id, *d, e);
     live_.emplace(id, std::move(e));
     changed = true;
   }
+  if (pendingCount_ != 0 && waker_ != nullptr) waker_(wakerUser_);  // (the pump that creates them)
   for (const auto& [id, d] : want)  // VP.5: the document's pitch out (the next block plays it)
     if (auto it = live_.find(id); it != live_.end() && it->second.plugin) {
       it->second.plugin->setPitchOut(static_cast<plugins::PitchOutMode>(doc::pluginPitchOut(*d)));
@@ -306,6 +376,7 @@ void PluginPool::resetHere() {
     if (e.slot != doc::kNoPluginSlot) freed_.emplace_back(e.slot, now());
   }
   live_.clear();
+  pendingCount_ = 0;
   stateCache_.clear();
   gesture_.clear();
   std::lock_guard lock(mu_);
@@ -339,9 +410,10 @@ uint32_t PluginPool::latencyOf(doc::DeviceId d) const {
   return it != lookup_.end() ? it->second.second : 0u;
 }
 
-PluginPool::PumpResult PluginPool::pump() {
+PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
   namespace rq = plugins::request;
   PumpResult r;
+  if (current != nullptr && createPending(*current, false)) r.relower = true;  // BR.S: a deferred device's instance
   for (auto& [id, e] : live_) {
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;
@@ -451,7 +523,7 @@ plugins::HostedPlugin* PluginPool::find(doc::DeviceId d) {
 std::vector<doc::DeviceId> PluginPool::missing() const {
   std::vector<doc::DeviceId> out;
   for (const auto& [id, e] : live_)
-    if (e.plugin && e.plugin->isMissing()) out.push_back(doc::DeviceId{id});
+    if (e.plugin && e.plugin->isMissing() && !e.pending) out.push_back(doc::DeviceId{id});  // (BR.S: pending is not missing)
   return out;
 }
 
