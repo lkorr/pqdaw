@@ -31,11 +31,11 @@
 //            window's client px), so the node's drag goes on through the face; a WM_MOUSELEAVE the system posts there is
 //            dropped (the face sends its own).
 //            PB.3 ACTIVATION: an editor that activates its host (SetFocus at open, at show, on a click) while its node
-//            does not hold the keys gives the activation back to the main window; while it holds them (clicked into) the
+//            does not hold the keys gives the activation back to the main window; while it holds them (KB.2: keys button) the
 //            host may stay active (native text entry), and the click on the main window that takes it back is a click,
 //            not only an activation (Config::clickThrough).
-//            KEYS (Q?-VP-l): while the node holds the canvas's key focus they are posted to
-//            the child that took the focus (WM_KEYDOWN / WM_KEYUP / WM_CHAR); Esc or a press elsewhere gives them back.
+//            KEYS (Q?-VP-l, KB.2): what the face sends (every key while its keys button is on, otherwise those the app
+//            left unused) is sent to the child that took the focus (WM_KEYDOWN / WM_KEYUP / WM_CHAR).
 //            If the editor took the Win32 focus itself, the keys reach it directly; keys it sends to its parent (ours:
 //            not consumed) go back to the app (Config::appKey). POPUPS: a top-level window of this thread shown while an
 //            editor is open (SetWinEventHook EVENT_OBJECT_SHOW) — owned by a host window, or a menu / window placed over

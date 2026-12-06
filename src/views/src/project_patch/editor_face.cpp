@@ -2,9 +2,12 @@
 // drawn as this face — a title strip (the device's name, a button that pops the editor out into its window, one that
 // closes it) over the editor's picture (the hidden editor window's newest captured frame, a texture the editor host
 // keeps on the GPU, drawn as one textured quad at any zoom: mip-mapped, so a zoomed-out editor stays smooth). Pointer
-// events over the picture, the wheel and the keys while the face holds the canvas's key focus (it was clicked into:
-// Q?-VP-l) go to the editor through the host (pq/views/plugin_editors.h), in the editor's own world units; a drag keeps
-// its target until the button is released wherever the pointer goes. The bottom-right corner resizes a resizable
+// events over the picture and the wheel while the face holds the canvas's key focus (it was clicked into: Q?-VP-l) go
+// to the editor through the host (pq/views/plugin_editors.h), in the editor's own world units; a drag keeps its target
+// until the button is released wherever the pointer goes. KB.2 (user 2026-12-05: clicking a plugin lost the keyboard):
+// clicked into, the app keeps the keys (the computer MIDI keyboard, shortcuts) and the editor gets the ones nothing in
+// the app used (onLeftoverKey); the strip's keys button gives the editor every key and typed text (a preset name) until
+// it is pressed again, Esc, or a press elsewhere. The bottom-right corner resizes a resizable
 // editor. Shown ↔ hidden is the capture session's life (setShown); a settled zoom asks the editor to draw at it
 // (prepare → zoomSettled). Idle: nothing runs; a new frame from the capture wakes the face (faceNeedsUpdate).
 // PB.5: the node's editor area is its OWN size in world units (Device::editorW / H, else the editor's own size): it
@@ -38,7 +41,7 @@ constexpr float kTitle = metrics::kEditorTitleH;
 constexpr float kButton = 16.0f;  // the strip's square buttons (world units)
 constexpr float kGrip = 12.0f;    // the resize corner
 
-enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4 };
+enum Part : int32_t { kEditor = 1, kPopOut = 2, kClose = 3, kResize = 4, kKeys = 5 };
 
 class EditorFace final : public Face {
 public:
@@ -48,7 +51,7 @@ public:
     if (PluginEditors* pe = editors()) {
       pe->setFrameListener(device_, this, {});
       if (shown_) pe->setShown(device_, false);
-      if (focused_) pe->focus(device_, false);
+      if (typing_) pe->focus(device_, false);
     }
   }
 
@@ -66,12 +69,28 @@ public:
     const ui::Theme& th = *env.theme;
     const Vec2 block = blockNow();
     p.roundedRect({0.0f, 0.0f, block.x, block.y}, 4.0f, th.face.body);
-    // The title strip: the device's name, pop-out and close.
+    // The title strip: the device's name, keys, pop-out and close.
     p.roundedRect({0.0f, 0.0f, block.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
     const std::string name = title();
     p.textAligned({6.0f, kTitle * 0.5f}, name, 11.0f, th.face.ink, 0.0f);
+    button(p, keysRect(), kKeys, th);
     button(p, popOutRect(), kPopOut, th);
     button(p, closeRect(), kClose, th);
+    {  // keys glyph: a small keyboard (lit while the editor has every key)
+      const Rect k = keysRect();
+      if (typing_) p.roundedRect(k, 3.0f, th.circuit.selected);
+      const ui::Rgba ink = typing_ ? th.face.body : th.face.ink;
+      const Rect b{k.x0 + 2.5f, k.y0 + 4.5f, k.x1 - 2.5f, k.y1 - 4.5f};
+      p.line({b.x0, b.y0}, {b.x1, b.y0}, 1.0f, ink);
+      p.line({b.x1, b.y0}, {b.x1, b.y1}, 1.0f, ink);
+      p.line({b.x1, b.y1}, {b.x0, b.y1}, 1.0f, ink);
+      p.line({b.x0, b.y1}, {b.x0, b.y0}, 1.0f, ink);
+      for (int i = 1; i <= 3; ++i) {  // a row of keys, then the space bar
+        const float x = b.x0 + (b.x1 - b.x0) * static_cast<float>(i) / 4.0f;
+        p.line({x - 0.6f, b.y0 + 2.2f}, {x + 0.6f, b.y0 + 2.2f}, 1.2f, ink);
+      }
+      p.line({b.x0 + 3.0f, b.y1 - 2.0f}, {b.x1 - 3.0f, b.y1 - 2.0f}, 1.0f, ink);
+    }
     {  // pop-out glyph: a small box with an arrow; close: ×
       const Rect r = popOutRect();
       p.line({r.x0 + 4, r.y0 + 6}, {r.x0 + 4, r.y1 - 4}, 1.2f, th.face.ink);
@@ -151,6 +170,7 @@ public:
 
   int32_t hitTest(Vec2 l, float /*pxPerUnit*/) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > block_.x || l.y > block_.y) return kNone;
+    if (inside(keysRect(), l)) return kKeys;
     if (inside(popOutRect(), l)) return kPopOut;
     if (inside(closeRect(), l)) return kClose;
     if (l.x >= block_.x - kGrip && l.y >= block_.y - kGrip) return kResize;  // PB.5: every node editor
@@ -196,6 +216,12 @@ public:
     const int32_t part = hitTest(e.local, e.pxPerUnit);
     switch (e.kind) {
       case K::Down:
+        if (part == kKeys) {  // KB.2: every key to the editor (typing into it), or back to app-first
+          if (e.button != ui::PointerButton::Left) return false;
+          focused_ = true;
+          setTyping(*pe, !typing_);
+          return true;
+        }
         if (part == kPopOut || part == kClose) {
           if (e.button != ui::PointerButton::Left) return false;
           pe->setMode(device_, part == kPopOut ? doc::PluginEditorMode::Window : doc::PluginEditorMode::Off);
@@ -216,7 +242,7 @@ public:
         {
           if (!focused_) {
             focused_ = true;
-            pe->focus(device_, true);
+            if (host_ != nullptr) host_->faceNeedsUpdate(*this);
           }
           PluginEditors::Pointer q;
           q.kind = PluginEditors::Pointer::Kind::Down;
@@ -273,22 +299,26 @@ public:
   bool dragging() const noexcept override { return dragging_ || resizing_; }
   bool onKey(const ui::KeyEvent& e) override {
     PluginEditors* pe = editors();
-    if (pe == nullptr || !focused_) return false;
+    if (pe == nullptr || !typing_) return false;  // KB.2: app first (onLeftoverKey)
     if (e.key == ui::key::kEscape) {  // Q?-VP-l: Esc gives the keys back to the app
-      if (e.down) focusLost();
+      if (e.down) setTyping(*pe, false);
       return true;
     }
     return pe->key(device_, e);
   }
+  bool onLeftoverKey(const ui::KeyEvent& e) override {
+    PluginEditors* pe = editors();
+    return pe != nullptr && focused_ && !typing_ && pe->key(device_, e);
+  }
   bool onText(const ui::TextEvent& e) override {
     PluginEditors* pe = editors();
-    return pe != nullptr && focused_ && pe->text(device_, e.text());
+    return pe != nullptr && typing_ && pe->text(device_, e.text());
   }
-  bool wantsText() const noexcept override { return focused_; }
+  bool wantsText() const noexcept override { return typing_; }
   void focusLost() override {
     if (!focused_) return;
     focused_ = false;
-    if (PluginEditors* pe = editors()) pe->focus(device_, false);
+    if (PluginEditors* pe = editors(); pe != nullptr && typing_) setTyping(*pe, false);
     if (host_ != nullptr) host_->faceNeedsUpdate(*this);
   }
   void cancelDrag() override {
@@ -311,12 +341,17 @@ public:
       return pe != nullptr ? pe->cursor(device_) : ui::Cursor::Arrow;
     }
     if (part == kResize) return ui::Cursor::ResizeNWSE;
-    if (part == kPopOut || part == kClose) return ui::Cursor::Pointer;
+    if (part == kKeys || part == kPopOut || part == kClose) return ui::Cursor::Pointer;
     return Face::cursor(part);
   }
   void describe(int32_t part, std::string& title, std::string& body) const override {
     title = this->title();
     switch (part) {
+      case kKeys:
+        body = typing_ ? "The editor has every key (typing into it). Click, Esc or a click elsewhere: the app has them again."
+                       : "Give the editor every key, to type into it (a preset name). Otherwise the app keeps the keys "
+                         "(the computer keyboard, shortcuts) and the editor gets the ones the app does not use.";
+        break;
       case kPopOut: body = "Open the editor in its own window."; break;
       case kClose: body = "Close the editor (Editor: Off)."; break;
       case kResize:
@@ -329,13 +364,20 @@ public:
         break;
       }
       default:
-        body = "The plugin's editor. Click into it to give it the keys (Esc gives them back); the wheel turns its "
-               "controls while it has them.";
+        body = "The plugin's editor. Click into it: the wheel turns its controls and it gets the keys the app does "
+               "not use; the keys button in the title gives it every key.";
     }
   }
 
 private:
   PluginEditors* editors() const noexcept { return view_.context().pluginEditors(); }
+  // KB.2: the editor has every key (and may hold the Win32 focus: native text entry), or the app keeps them.
+  void setTyping(PluginEditors& pe, bool on) {
+    if (on == typing_) return;
+    typing_ = on;
+    pe.focus(device_, on);
+    if (host_ != nullptr) host_->faceNeedsUpdate(*this);
+  }
   void place(PluginEditors& pe, const Rect& r) {
     if (r.x1 <= r.x0 || (r.x0 == placed_.x0 && r.y0 == placed_.y0 && r.x1 == placed_.x1 && r.y1 == placed_.y1)) return;
     placed_ = r;
@@ -386,6 +428,10 @@ private:
     const Rect c = closeRect();
     return {c.x0 - kButton - 2.0f, c.y0, c.x0 - 2.0f, c.y1};
   }
+  Rect keysRect() const noexcept {
+    const Rect o = popOutRect();
+    return {o.x0 - kButton - 2.0f, o.y0, o.x0 - 2.0f, o.y1};
+  }
   static bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x < r.x1 && p.y >= r.y0 && p.y < r.y1; }
   void button(ui::FacePainter& p, const Rect& r, int32_t part, const ui::Theme& th) const {
     if (hovered_ == part) p.roundedRect(r, 3.0f, th.face.hover);
@@ -395,7 +441,7 @@ private:
   doc::DeviceId device_;
   Vec2 editor_, block_;
   FaceHost* host_ = nullptr;
-  bool shown_ = false, focused_ = false, dragging_ = false, resizing_ = false, hoverInside_ = false;
+  bool shown_ = false, focused_ = false, typing_ = false, dragging_ = false, resizing_ = false, hoverInside_ = false;
   ui::PointerButton dragButton_ = ui::PointerButton::Left;
   Vec2 resizeFrom_{0.0f, 0.0f}, pressDevice_{0.0f, 0.0f}, preview_{0.0f, 0.0f};
   Rect drawnAt_{0.0f, 0.0f, 0.0f, 0.0f}, placed_{0.0f, 0.0f, 0.0f, 0.0f};  // VP.13b: the last painted / told placement

@@ -232,6 +232,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_note_preview.cpp  # AP.7: the roll preview (ghosts off the UI thread, debounced, Ghosts switch), Flatten (Ctrl+Alt+F), golden
     views/test_note_device_drop.cpp  # AP.2: the Arpeggiator dragged from the browser onto a notes cable (real dispatch)
     views/test_plugin_browser.cpp  # VP.7: the browser's Plugins, drag / double-click, the + picker, Preferences → Plugins, goldens
+    views/test_node_editor_keys.cpp  # KB.2: clicked into, a node editor leaves the keys to the app (computer keyboard) and gets the rest; its keys button gives it every key
     views/test_node_editor_size.cpp  # PB.5: a node editor is sized in world units (zoom never changes it), the corner grip resizes it (one undo step, saved)
     views/test_plugin_face.cpp  # PB.4: a plugin block not showing its editor is its face (Open editor, params, hover text), real dispatch
     views/test_arp_placement.cpp  # AR.1: the Arpeggiator from the Tab node menu, notes cables only (real dispatch), golden

@@ -739,7 +739,9 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   // T6.4: with a text field focused, the keys it left (non-printable, unhandled) to the key listener before every scope.
   if (keyListener_ && e.down && typing && keyListener_->onTreeKey(e)) return KeyResult::Widget;
   // Key releases and lone modifier presses are never chords (T8.1: Caps Lock pressed with Ctrl / Alt / Super is one).
-  if (!e.down || !isChordKey(e.key, e.mods)) return KeyResult::Unhandled;
+  // KB.2: what nothing used goes to the focused widget last (a plugin node editor: the keys the app leaves).
+  const auto leftover = [&] { return f && !typing && f->enabled() && f->onLeftoverKey(e) ? KeyResult::Widget : KeyResult::Unhandled; };
+  if (!e.down || !isChordKey(e.key, e.mods)) return leftover();
   const bool plainTab = e.key == key::kTab && (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == 0;
   // SW-A-16: in a text field or a popup (a form: preferences, a dialog) Tab / Shift+Tab move the focus before any
   // binding (Shift+Tab is a global view toggle).
@@ -764,7 +766,7 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
     focusNext((e.mods & mod::kShift) != 0);
     return KeyResult::Focus;
   }
-  return KeyResult::Unhandled;
+  return leftover();
 }
 
 void UiTree::setKeymap(const ActionRegistry* actions, const Keymap* keymap) {

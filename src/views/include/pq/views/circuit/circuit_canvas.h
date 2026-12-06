@@ -311,6 +311,7 @@ public:
   void arrange(ui::LayoutPass& pass) override;
   bool onPointer(const ui::PointerEvent& e) override;
   bool onKey(const ui::KeyEvent& e) override;
+  bool onLeftoverKey(const ui::KeyEvent& e) override;  // KB.2: to the focused face
   bool onText(const ui::TextEvent& e) override;  // TX.panel-faces: the focused face's type-in
   void onFrame(double now) override;
   void onTimer(uint32_t id) override;
