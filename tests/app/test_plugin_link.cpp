@@ -490,10 +490,10 @@ TEST_CASE("PB.7 plugins: a gesture in the plugin (VST3 / CLAP) is the last touch
     link->attach(*ctx);
     ctx->setDeviceLibrary(&link->devices());
     DocumentStore& st = ctx->store();
-    auto t = ops::createTrack(*st.current(), st.ids(), TrackKind::Audio, {}, "Fx");
+    auto t = ops::createTrack(*st.current(), st.ids(), TrackKind::Midi, {}, "Synth");
     REQUIRE(t.ok());
     REQUIRE(st.dispatch(t->command).ok());
-    auto e = ops::addPluginDevice(*st.current(), st.ids(), t->tracks.at(0), refOf(pqt::fxPath(f)), false, kAppend);
+    auto e = ops::addPluginDevice(*st.current(), st.ids(), t->tracks.at(0), refOf(pqt::synthPath(f)), true, kAppend);
     REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
     REQUIRE(st.dispatch(e->command).ok());
     const DeviceId fx = e->devices.at(0);
@@ -521,16 +521,16 @@ TEST_CASE("PB.7 plugins: a gesture in the plugin (VST3 / CLAP) is the last touch
     // Configure on: a gesture on another param configures it (its own undo step, the values another).
     ctx->setPluginConfiguring(fx, true);
     const size_t before = st.history().cursor();
-    gesture(3, 0.25);
-    CHECK(ctx->lastTouchedParam()->param == pluginParamName(3));
+    gesture(2, 0.0);  // (latency 0)
+    CHECK(ctx->lastTouchedParam()->param == pluginParamName(2));
     d = findDevice(*st.current(), fx).device;
-    CHECK(d->configured == std::vector<uint32_t>{3});
+    CHECK(d->configured == std::vector<uint32_t>{2});
     CHECK(st.history().cursor() == before + 2);
     // A value without a gesture (a plugin that sends none) touches too.
     REQUIRE(rq.pushEdit({plugins::ParamEdit::Kind::Value, 1, 0.5}));
     CHECK(link->pumpPlugins());
     CHECK(ctx->lastTouchedParam()->param == pluginParamName(1));
-    CHECK(findDevice(*st.current(), fx).device->configured == std::vector<uint32_t>{3, 1});
+    CHECK(findDevice(*st.current(), fx).device->configured == std::vector<uint32_t>{2, 1});
     link->detach();
     ctx.reset();
     link.reset();
