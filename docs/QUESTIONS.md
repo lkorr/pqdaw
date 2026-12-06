@@ -3901,7 +3901,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   opened panels and the Device view); the MetaFace knobs, dials and sliders show none yet (their cables still have a
   depth, set from the cable menu / the Device view badge). Reversible: `wire_depth.cpp`, `OutputSpec::lo / hi`.
 
-## Q?-BR.Q-a · 2026-12-06 · BR.Q · Monitor Auto with an internal source never monitors (not Live's rule)
+## Q347 · 2026-12-06 · BR.Q · Monitor Auto with an internal source never monitors (not Live's rule)
 - **Context:** ticket 2026-12-05_19-39-37: an armed audio track on Mon Auto recording another track (or Resampling)
   played that source through itself, doubling it. Live does monitor under Auto while armed; the user asked for "it
   shouldn't play the audio it's recording unless specified to".
@@ -3911,7 +3911,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   source's Auto is handed to the engine as Off; no engine change). Recording is unaffected (`rec` is before the gate).
   Reversible in those two places.
 
-## Q?-BR.Q-b · 2026-12-06 · BR.Q · Audio From's default output is the source's Mixer; the output chooser stays
+## Q348 · 2026-12-06 · BR.Q · Audio From's default output is the source's Mixer; the output chooser stays
 - **Context:** same ticket: the take of a track whose fader was at -24.7 dB clipped — picking a track in Audio From
   started at its last device (Live's Post FX), before its mixer. RT.3's second chooser (which output of the track:
   Clips, each device, Mixer) exists already; the user rejected tap PORTS in RT, not this list.
@@ -3922,7 +3922,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   which output), so nothing changes in PDC or ordering. Existing cables keep the output they name. (b) / (c) would
   take away recording a device's output, which the circuit view can draw anyway.
 
-## Q?-BR.Q-c · 2026-12-06 · BR.Q · Transpose: Shift+arrow is an octave (1200 c), not the tuning's equave
+## Q349 · 2026-12-06 · BR.Q · Transpose: Shift+arrow is an octave (1200 c), not the tuning's equave
 - **Context:** ticket 2026-12-05_19-40-33: "shift arrow key moves by an octave". The worker brief read that as the
   tuning's equave; the clip panel's knob already had Shift+Up / Down = 2/1 "whatever the tuning", recorded as the
   user's own earlier call (AC.fix: it had been the tuning's period and was changed).

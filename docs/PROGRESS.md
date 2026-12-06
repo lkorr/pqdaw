@@ -1965,3 +1965,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_app PB.3* / PB.6* 4/4; the new KB.2b check (host active during the press, main after the release) fails with the old give-back, passes now. pq_tests_views on merged main (PB.7 + BR.N): all pass but one known NVIDIA-driver SIGSEGV (bug-mod-ghost response), passed on re-run.
 - Perf / CPU-efficiency check: one flag per entry; no new messages.
 - Notes: not yet confirmed by the user on real plugins.
+
+## 2026-12-06 · BR.Q · task/BR.Q-record-transpose (merged 030a7471)
+- Did: bugs 2026-12-05_19-39-37 / 19-40-33. Mon Auto never monitors an internal source (track / Resampling); only In does (Q347). Audio From a track defaults to its Mixer output (post volume / pan / activator; Q348). Type to jump in every `ui::Menu` (prefix → word start → substring, Backspace, 1 s reset, Enter). Audio Transpose defaults to stp; a clicked radial knob / slider takes key focus (ring), arrows nudge, Shift = coarse (`ValueSpec::coarseStep`, `RadialBinding::nudge`; Transpose: an octave, Q349), Delete resets, Enter types, one undo step per run.
+- Verified: -Affected after the rebase 40/43; pq_tests_project (MT timing), pq_tests_timeline (preview wait), pq_tests_app (plugin-editor waitPicture under load; 68/68 alone) pass on re-run. New tests through real dispatch (menu type-ahead, radial key focus, clip popup keys, Audio From "res" + Enter, −24 dB fader → take peak −24 dB, no doubling under Auto).
+- Perf / CPU-efficiency check: no audio-path change; lowering skips building a tuning for a 0-step transpose; menu matching per key press only.
+- Notes: existing cables keep the output they name (re-pick the track for Mixer); n/d stepping is crude (nearest ratio, denominator ≤ 16); ¢-mode Up / Down / wheel on the panel Transpose knob is now 1 ¢.
