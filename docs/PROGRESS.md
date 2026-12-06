@@ -1959,3 +1959,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new pq_tests_playback mono → Matrix → Merge test (N 2–16, Mix 0.55 / 1, Stages 1 / 2) fails before, passes after; matrix* 11/11; the user's two projects rendered (4-lane silent → L 168 / R 301). -Affected -Slow after rebase 36/37 (pq_tests_views: old tab sizes), fixed; pq_tests_views 1/1. Goldens re-recorded: lane-strip-50/-100/-200/-info, lane-mask-dots, lane-tabs-all/-lane, lane-spread-all/-lane, lanes-cable.
 - Perf / CPU-efficiency check: same atoms (sign swapped per butterfly); tab layout a few float ops per hit test.
 - Notes: at 4 / 16 lanes the side (L = −R) of a stereo source is silent after Stages 1 → Merge (no butterfly sign pattern passes both mid and side); delays bring it back from Stages 2. The Reverb's diffusion Matrix sounds different (its tests pass). Narrow modules (VCA) get narrow tabs: user to check the look.
+
+## 2026-12-06 · KB.2b · main
+- Did: user: "i cant click on or interact with vsts" after KB.2. KB.2 made a plain click not hold the keys, so an editor that focuses itself on a press had its host's activation given back between button down and up (JUCE drops that click). The give-back now waits for the release (Entry::giveBackDue), then the app has the keys again.
+- Verified: pq_tests_app PB.3* / PB.6* 4/4; the new KB.2b check (host active during the press, main after the release) fails with the old give-back, passes now. pq_tests_views on merged main (PB.7 + BR.N): all pass but one known NVIDIA-driver SIGSEGV (bug-mod-ghost response), passed on re-run.
+- Perf / CPU-efficiency check: one flag per entry; no new messages.
+- Notes: not yet confirmed by the user on real plugins.

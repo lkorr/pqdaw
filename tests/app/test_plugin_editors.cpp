@@ -927,6 +927,23 @@ TEST_CASE("PB.3 editors: a node editor that hit-tests the screen takes clicks at
       CHECK((GetWindowLongPtrW(hostWnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);  // click-through again after it
     }
 
+    // ---- KB.2b (user 2026-12-05: "i cant click on or interact with vsts"): a plain click (the keys button off) whose
+    // press the editor answers by focusing itself keeps its host active until the release (a JUCE editor deactivated
+    // between down and up drops the click); after the release the main window has the activation (the app's keys) ----
+    a.zoomTo(1.0);
+    SetActiveWindow(main.hwnd);
+    a.frames(1);
+    if (GetActiveWindow() == main.hwnd) {
+      a.d.down(a.at(30.0f, 40.0f));
+      a.frames(3);
+      CHECK(GetActiveWindow() == hostWnd);  // (the test synth focuses itself on a press; nothing gave it back yet)
+      a.d.up(a.at(30.0f, 40.0f));
+      a.frames(3);
+      CHECK(GetActiveWindow() == main.hwnd);
+    } else {
+      MESSAGE("this thread cannot activate the main probe here: KB.2b activation checks skipped");
+    }
+
     // ---- cost: the hit scope around each forwarded event makes no frames (hovering a static editor captures nothing) ----
     {
       for (int i = 0; i < 30; ++i) {  // (settled: no frame pending for 300 ms)

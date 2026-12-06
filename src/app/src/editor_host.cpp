@@ -274,6 +274,7 @@ struct EditorHost::Entry {
   POINT lastClient{0, 0};
   ui::Vec2 lastAt{0.0f, 0.0f};  // the last event's point (world units)
   bool followed = false, focused = false;
+  bool giveBackDue = false;  // KB.2b: the editor activated its host during a press: given back at the release
   ui::Cursor cursor = ui::Cursor::Arrow;
 };
 
@@ -303,7 +304,10 @@ struct HostWindowProc {
         // is a click (Config::clickThrough), not only the activation SDL would eat.
         if (e != nullptr && e->mode == doc::PluginEditorMode::Node && e->host->cfg_.mainWindow != nullptr) {
           if (LOWORD(wp) != WA_INACTIVE) {
-            if (!e->focused) PostMessageW(h, kMsgGiveBack, 0, 0);
+            // KB.2b (user 2026-12-05: "i cant click on or interact with vsts"): not while a forwarded press is held —
+            // a JUCE editor deactivated between its button down and up drops the click; the release gives it back.
+            if (!e->focused && e->buttons != 0) e->giveBackDue = true;
+            else if (!e->focused) PostMessageW(h, kMsgGiveBack, 0, 0);
           } else if (reinterpret_cast<HWND>(lp) == static_cast<HWND>(e->host->cfg_.mainWindow) && e->host->cfg_.clickThrough) {
             e->host->cfg_.clickThrough(true);
             PostMessageW(h, kMsgClickThroughEnd, 0, 0);
@@ -311,7 +315,8 @@ struct HostWindowProc {
         }
         break;
       case kMsgGiveBack:
-        if (e != nullptr && !e->focused && GetActiveWindow() == h && e->host->cfg_.mainWindow != nullptr)
+        if (e != nullptr) e->giveBackDue = false;
+        if (e != nullptr && !e->focused && e->buttons == 0 && GetActiveWindow() == h && e->host->cfg_.mainWindow != nullptr)
           SetActiveWindow(static_cast<HWND>(e->host->cfg_.mainWindow));
         return 0;
       case kMsgClickThroughEnd:
@@ -873,6 +878,7 @@ void EditorHost::pump() {
       e.buttons = 0;
       e.dragTarget = nullptr;
       endPress(e);
+      if (e.giveBackDue && e.hwnd != nullptr) PostMessageW(e.hwnd, kMsgGiveBack, 0, 0);  // KB.2b
     }
   }
 }
@@ -1230,6 +1236,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       if (e.buttons == 0) {
         e.dragTarget = nullptr;
         endPress(e);
+        if (e.giveBackDue && e.hwnd != nullptr) PostMessageW(e.hwnd, kMsgGiveBack, 0, 0);  // KB.2b
       }
       return true;
     }
