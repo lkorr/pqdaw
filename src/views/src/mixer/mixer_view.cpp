@@ -104,11 +104,20 @@ MixerStrip* MixerView::strip(doc::TrackId id) const noexcept {
 //   a track's volume, pan or send level                                                that strip, bound again
 //   mute, solo, arm, monitor                                                           every strip, bound again (a
 //                                                                                      solo changes the others' labels)
-//   anything else (tracks, names, routing, devices, automation lanes)                  sync()
+//   anything else (tracks, names, routing, devices, automation lanes),
+//   or a group folded since the last sync (foldStamp)                                  sync()
 // A strip's bind() repaints the controls whose value changed; nothing is placed again.
+// Which groups are folded (view state: it hides their members' strips, and has no notification of its own).
+uint64_t MixerView::foldStamp() const {
+  uint64_t h = 0;
+  for (const auto& [id, st] : ctx_.store().view().tracks)
+    if (st.folded) h += (static_cast<uint64_t>(id.value) + 1) * 0x9E3779B97F4A7C15ull;  // (a sum: any order)
+  return h;
+}
+
 void MixerView::onDocument(const doc::StoreEvent& e) {
   const doc::ChangeSet& c = e.changes;
-  if (e.kind != doc::StoreEventKind::Reset && !stale_) {
+  if (e.kind != doc::StoreEventKind::Reset && !stale_ && foldStamp() == folds_) {
     if (c.flags == doc::kChangeSequence || c.flags == doc::kChangeMetaData) return;
     if (c.flags == doc::kChangeParam) {
       bool all = false, any = false;
@@ -147,6 +156,7 @@ void MixerView::sync() {
   if (!stale_) return;
   stale_ = false;
   ++syncs_;
+  folds_ = foldStamp();
   const doc::Snapshot snap = ctx_.doc();
   const doc::Project& p = *snap;
   const doc::ViewState& vs = ctx_.store().view();

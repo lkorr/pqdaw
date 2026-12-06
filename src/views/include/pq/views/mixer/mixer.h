@@ -250,6 +250,7 @@ public:
 private:
   void sync();
   void onDocument(const doc::StoreEvent& e);
+  uint64_t foldStamp() const;
   ViewContext& ctx_;
   std::shared_ptr<MixerController> ctl_;
   ViewContext::Subscription docSub_, viewSub_;
@@ -259,6 +260,7 @@ private:
   std::vector<MixerStrip*> strips_;
   bool stale_ = true;
   uint64_t syncs_ = 0;
+  uint64_t folds_ = 0;  // foldStamp() at the last sync
   uint32_t meterTimer_ = 0;
 };
 

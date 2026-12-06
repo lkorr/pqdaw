@@ -219,6 +219,9 @@ private:
   // BR.V: the change is only params of devices that are neither this group nor inside it, nor a rack's (a macro moves
   // the knobs mapped to it, wherever they are).
   bool paramsElsewhere(const doc::StoreEvent& e) {
+    // (Not in a tree: retired, or the view is going — a gesture a dying panel commits reaches this frame after the
+    // view's Impl is gone. Nothing to spare then.)
+    if (tree() == nullptr) return false;
     const doc::ChangeSet& c = e.changes;
     if (e.kind == doc::StoreEventKind::Reset || c.flags != doc::kChangeParam) {
       inside_.clear();  // (anything else may have changed what is inside: looked up again)
