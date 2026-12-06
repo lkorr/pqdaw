@@ -3215,10 +3215,12 @@ uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept
 
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
   if (!laneCountValid(lanes) || lanes < 4 || span == 0 || span >= lanes) return false;
-  // Every level but the last turns back where the bit above its span is set (never at 4 lanes); the last one (span
-  // N / 2) where bit N / 4 is clear.
-  if (span * 2 < lanes) return lanes > 4 && (i & (span << 1)) != 0;
-  return (i & (lanes >> 2)) == 0;
+  if (lanes == 4) return span == 2 && (i & 1u) == 0;  // (its last level pairs (0, 3) and (1, 2): matrixButterflyPartner)
+  // 8 and 16 lanes: the first level turns back where bit 1 of the lane is set, the middle ones where its top bit
+  // (N / 2) is set, the last one (span N / 2) where bit 1 is clear.
+  if (span == 1) return (i & 2u) != 0;
+  if (span * 2 < lanes) return (i & (lanes >> 1)) != 0;
+  return (i & 2u) == 0;
 }
 
 uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept {

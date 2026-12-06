@@ -792,10 +792,11 @@ struct MatrixOptions {
 };
 BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
 // BR.N / BR.T: whether the butterfly of lane i (bit `span` of i clear) at level `span` of an N-lane Mix turns the other
-// way (a' = c·a + s·b, b' = c·b − s·a): every level but the last where the bit above its span is set in i (8 and 16
-// lanes), the last one (span N / 2) where bit N / 4 is clear; never at 2 lanes (one plain rotation: Mix 1 turns a mono
-// pair to one side, as ever). And matrixButterflyPartner: the lane it is paired with — i + span, but at 4 lanes the
-// last level pairs (0, 3) and (1, 2).
+// way (a' = c·a + s·b, b' = c·b − s·a). 8 and 16 lanes: the first level (span 1) where bit 1 of i is set, the middle
+// levels where its top bit (N / 2) is set, the last one (span N / 2) where bit 1 is clear. 4 lanes: only the last
+// level, where bit 0 is clear. Never at 2 lanes (one plain rotation: Mix 1 turns a mono pair to one side, as ever).
+// And matrixButterflyPartner: the lane it is paired with — i + span, but at 4 lanes the last level pairs (0, 3) and
+// (1, 2).
 // What that gives, for a stereo pair through Lanes → Mix → Merge against Lanes → Merge (tests/document/test_matrix.cpp
 // "a stereo pair"; from an exhaustive search over the sign patterns at 4 lanes — every pairing of the lanes per level —
 // and at 8 lanes — 4096 — and over the per-level index-parity patterns at 16 — 65536):
@@ -817,7 +818,10 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* r
 // Stages 1 at −9 dB, leaves 3 lanes empty for a signal on one side and leaks between the ears below Mix 1. So the stock
 // 8-lane Reverb's first Delays stage smears a mono input over 4 delays, not 8 (its later stages over all of them).
 // 16 LANES: BR.N's pattern passed a mono pair unchanged but dropped its side and swapped the ears after two stages;
-// this one passes both at −6 dB.
+// this one passes both at −6 dB. Several hundred of the 65536 parity patterns do the same for a stereo pair; among 27
+// of them tried in the stock 16-lane Reverb this one rings least (tests/app/test_reverb.cpp "no ringing mode": the
+// strongest bin of the late tail 4.1 / 4.2 / 3.3 dB above its neighbourhood for Room / Hall / Plate; the candidates
+// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1).
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
