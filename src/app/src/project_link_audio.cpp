@@ -9,6 +9,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 #include "pq/app/project_link.h"
@@ -910,50 +911,84 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
   const auto ahead = static_cast<SampleTime>(std::ceil(cfg.lookaheadSeconds * cfg.sampleRate));
   SampleTime s = std::max<SampleTime>(0, s0 - ahead);
   s -= s % block;
-  engine::ClipPlayerConfig pc;
-  pc.slots = 1;
-  pc.maxBlockFrames = block;
-  pc.sampleRate = cfg.sampleRate;
-  pc.maxVoices = 8;
-  pc.streamBuffers = 2;
-  pc.streams = &pool.streams();
-  pc.lookaheadSeconds = cfg.lookaheadSeconds;
   // T6.5: one clip (a Complex one and its fade-out after a swap at most); none for the other modes (L15).
   const bool complex = pq::dsp::warpComplex(c.warp);
-  pc.stretchVoices = complex && channels == 2 ? 2u : 0u;
-  pc.stretchMonoVoices = complex && channels == 1 ? 2u : 0u;
-  pc.stretchCapacity = 0;
-  engine::ClipPlayer player(pc);
-  player.setStreamFill(&waitFill, &pool);
-  pool.engage();  // refcounted: the playing link's engagement is not touched (any thread)
   std::vector<std::vector<float>> out(channels, std::vector<float>(static_cast<size_t>(std::max<SampleTime>(0, s1 - s0)), 0.0f));
-  bool first = true;
-  bool cancelled = false;
-  while (s < s1) {
-    if (cfg.cancel != nullptr && cfg.cancel->load(std::memory_order_relaxed)) {
-      cancelled = true;
-      break;
-    }
-    const auto n = static_cast<uint32_t>(std::min<SampleTime>(block, s1 - s));
-    player.beginBlock(n);
-    if (first) {
-      player.setImage(&image, s, true);
-      player.seek(s);
-      first = false;
-    }
-    player.play(0, s, n);
-    player.endBlock();
-    if (player.active()[0] != 0 && s + n > s0) {
-      const SampleTime a = std::max(s, s0);
-      for (uint32_t ch = 0; ch < channels; ++ch) {
-        const float* src = player.channels()[ch];
-        std::copy(src + (a - s), src + n, out[ch].begin() + (a - s0));
+  std::atomic<bool> cancelled{false};
+  // Song samples [from, to) through a clip player of its own, which starts at `first` (≤ from; what it plays before
+  // `from` is its run-in and is dropped). Writes out[..][from − s0, to − s0) only, so ranges render in parallel.
+  auto renderRange = [&](SampleTime first, SampleTime from, SampleTime to) {
+    engine::ClipPlayerConfig pc;
+    pc.slots = 1;
+    pc.maxBlockFrames = block;
+    pc.sampleRate = cfg.sampleRate;
+    pc.maxVoices = 8;
+    pc.streamBuffers = 2;
+    pc.streams = &pool.streams();
+    pc.lookaheadSeconds = cfg.lookaheadSeconds;
+    pc.stretchVoices = complex && channels == 2 ? 2u : 0u;
+    pc.stretchMonoVoices = complex && channels == 1 ? 2u : 0u;
+    pc.stretchCapacity = 0;
+    engine::ClipPlayer player(pc);
+    player.setStreamFill(&waitFill, &pool);
+    const SampleTime keep = std::max(from, s0);  // (the first range starts at the look-ahead before the body)
+    bool start = true;
+    for (SampleTime at = first; at < to;) {
+      if (cancelled.load(std::memory_order_relaxed)) return;
+      if (cfg.cancel != nullptr && cfg.cancel->load(std::memory_order_relaxed)) {
+        cancelled.store(true, std::memory_order_relaxed);
+        return;
       }
+      const auto n = static_cast<uint32_t>(std::min<SampleTime>(block, to - at));
+      player.beginBlock(n);
+      if (start) {
+        player.setImage(&image, at, true);
+        player.seek(at);
+        start = false;
+      }
+      player.play(0, at, n);
+      player.endBlock();
+      if (player.active()[0] != 0 && at + n > keep) {
+        const SampleTime a = std::max(at, keep);
+        for (uint32_t ch = 0; ch < channels; ++ch) {
+          const float* src = player.channels()[ch];
+          std::copy(src + (a - at), src + n, out[ch].begin() + (a - s0));
+        }
+      }
+      at += n;
     }
-    s += n;
+  };
+  pool.engage();  // refcounted: the playing link's engagement is not touched (any thread)
+  // BR.R: a long clip over a resident sample renders as `threads` ranges at once, each on a player that starts
+  // kClipRenderRunIn before its range (so a voice that starts inside the clip has faded in, primed and found its slice
+  // / grain before the first frame kept). The ranges are cut on engine blocks. Beats and Texture give the frames of the
+  // serial render (slices and Texture grains are placed by song time); the Complex modes the same sound from another
+  // vocoder state, which a drawn waveform does not show (clip_waves.h). Serial: Tones (each grain is placed from the one
+  // before, so a range would shift the transients by up to a grain; it costs ≈ 4 ms per second of clip anyway) and a
+  // streamed sample (its readers share the stream pool).
+  const SampleTime bodyBlocks = (s1 - s + block - 1) / block;
+  const SampleTime minBlocks = std::max<SampleTime>(1, static_cast<SampleTime>(kClipRenderMinRangeSeconds * cfg.sampleRate) / block);
+  const auto ranges = static_cast<uint32_t>(std::clamp<SampleTime>(
+      (*sample)->view().streamed() || c.warp == pq::dsp::AudioWarp::Tones ? 1 : bodyBlocks / minBlocks, 1, std::max<uint32_t>(1, cfg.threads)));
+  if (ranges <= 1) {
+    renderRange(s, s, s1);
+  } else {
+    const auto runIn = static_cast<SampleTime>(std::ceil(std::max(cfg.lookaheadSeconds, kClipRenderRunInSeconds) * cfg.sampleRate));
+    auto range = [&](uint32_t i) {
+      const SampleTime from = i == 0 ? s : s + bodyBlocks * i / ranges * block;
+      const SampleTime to = i + 1 == ranges ? s1 : s + bodyBlocks * (i + 1) / ranges * block;
+      SampleTime first = i == 0 ? s : std::max(s, from - runIn);
+      first -= first % block;
+      renderRange(first, from, to);
+    };
+    std::vector<std::thread> helpers;
+    helpers.reserve(ranges - 1);
+    for (uint32_t i = 1; i < ranges; ++i) helpers.emplace_back(range, i);
+    range(0);
+    for (std::thread& h : helpers) h.join();
   }
   pool.disengage();
-  if (cancelled) return Error{ErrorCode::Unknown, "renderClip: cancelled", {}};
+  if (cancelled.load(std::memory_order_relaxed)) return Error{ErrorCode::Unknown, "renderClip: cancelled", {}};
   return out;
 }
 
