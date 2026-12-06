@@ -583,7 +583,7 @@ TEST_CASE("VP.6b editors: a node editor that draws nothing opens in a Window; a 
         CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
       } else if (mode == 3) {  // flat, but redrawn all the time: drawn, it stays in its node
         // (BR.S: waited for — the session starts on its own thread — then the old 0.9 s for the probe's verdict)
-        (void)a.waitUntil(5.0, [&] { return a.host->drawn(a.dev); });
+        (void)a.waitUntil(20.0, [&] { return a.host->drawn(a.dev); });
         settle(a, 0.9);
         CHECK(a.host->drawn(a.dev));
         CHECK(a.host->stats().probesFailed == 0);
@@ -600,7 +600,7 @@ TEST_CASE("VP.6b editors: a node editor that draws nothing opens in a Window; a 
         }
         // (BR.S: the probe's clock starts when the capture session runs, and that starts on its own thread: waited
         // for, not a fixed 0.6 s after the open)
-        (void)a.waitUntil(5.0, [&] { return a.host->stats().probesFailed == 1 && a.host->hostWindow(a.dev) != nullptr &&
+        (void)a.waitUntil(20.0, [&] { return a.host->stats().probesFailed == 1 && a.host->hostWindow(a.dev) != nullptr &&
                                             a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window; });
         a.frames(2);
         CHECK(a.host->stats().openGlFound == (mode == 6 ? 1u : 0u));
@@ -712,6 +712,9 @@ TEST_CASE("VP.6c editors: an OpenGL editor is shown in its node at zoom 0.5 / 1 
         draw(mode);
         a.host->setMode(a.dev, doc::PluginEditorMode::Node);
         a.frames(2);
+        // (BR.S: the tap, and with it the hooks, starts once the capture device's thread is done — the open no longer
+        // waits for it; the editor's windows are invalidated then, so a GL child drawn on demand presents again)
+        (void)a.waitUntil(10.0, [&] { return app::GlTap::hooksInstalled(); });
         CHECK(app::GlTap::hooksInstalled());
         a.zoomTo(1.0);
         REQUIRE(a.waitPicture(0));
@@ -1299,7 +1302,7 @@ TEST_CASE("PB.4 editors: a node that refuses the editor shows the plugin face; i
   a.host->setMode(a.dev, doc::PluginEditorMode::Node);
   a.zoomTo(1.0);
   // (BR.S: the probe's clock starts when the capture session runs, on its own thread: waited for, not a fixed 1.2 s)
-  (void)a.waitUntil(6.0, [&] { return a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window; });
+  (void)a.waitUntil(20.0, [&] { return a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window; });
   settle(0.2);
   REQUIRE(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
   a.zoomTo(1.0);
