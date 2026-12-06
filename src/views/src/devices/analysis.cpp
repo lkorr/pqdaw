@@ -744,15 +744,25 @@ uint32_t SpectrumFeed::work(double now) {
       c.fMax = t->fMax;
       c.average = t->average;
       c.averageSeconds = t->averageSeconds;
-      out_ = std::make_unique<dsp::SpectrumAnalyzer>(c);
-      in_ = std::make_unique<dsp::SpectrumAnalyzer>(tap_.channels() >= 4 ? c : axisOnly(c));
+      // BR.P: on the same axis the new analysers go on from the levels shown (a new window, tilt or smoothing).
+      auto out = std::make_unique<dsp::SpectrumAnalyzer>(c);
+      auto in = std::make_unique<dsp::SpectrumAnalyzer>(tap_.channels() >= 4 ? c : axisOnly(c));
+      const bool carried = out_ && out->carryFrom(*out_);
+      if (carried && in_) (void)in->carryFrom(*in_);
+      out_ = std::move(out);
+      in_ = std::move(in);
       transfer_.reset();  // its points were the old axis' (made again when wanted)
       runFft_ = c.fftSize;
       // The displays see the new axis at once (from silence), not the old picture until the next hop.
       std::lock_guard lock(mutex_);
       snap_.axis = out_->axis();
-      snap_.out.assign(c.points, c.floorDb);
-      snap_.peaks.assign(c.points, c.floorDb);
+      if (carried) {
+        snap_.out.assign(out_->levelsDb().begin(), out_->levelsDb().end());
+        snap_.peaks.assign(out_->peaksDb().begin(), out_->peaksDb().end());
+      } else {
+        snap_.out.assign(c.points, c.floorDb);
+        snap_.peaks.assign(c.points, c.floorDb);
+      }
       snap_.in.clear();
       snap_.average.clear();
       snap_.response.clear();
@@ -939,11 +949,22 @@ uint32_t SpectrumFeed::work(double now) {
       continue;
     }
     for (uint32_t i = 0; i < k; ++i) mono_[i] = 0.5f * (ch_[oL][i] + ch_[oR][i]);
+    // BR.P: the output spectrum's channel (PQ Meter's Left / Right / Side; the mid is `mono_`).
+    const float* spec = mono_.data();
+    if (ranTuning_.channel != 0 && (want & kWantOutput)) {
+      if (spec_.size() < mono_.size()) spec_.resize(mono_.size());
+      const float* l = ch_[oL].data();
+      const float* r = ch_[oR].data();
+      if (ranTuning_.channel == 3)
+        for (uint32_t i = 0; i < k; ++i) spec_[i] = 0.5f * (l[i] - r[i]);
+      else std::copy_n(ranTuning_.channel == 1 ? l : r, k, spec_.begin());
+      spec = spec_.data();
+    }
     if (readMonoIn)
       for (uint32_t i = 0; i < k; ++i) monoIn_[i] = 0.5f * (ch_[0][i] + ch_[1][i]);
     // (A scope's channels 0 and 1 are a clock and a pitch, not a signal: they never count as sound.)
     // A scope shows L, R and side too: silence there is both channels silent (a pure side signal's mono is 0).
-    const bool quiet = (scope || gram ? silent(ch_[oL].data(), k) && silent(ch_[oR].data(), k) : silent(mono_.data(), k)) &&
+    const bool quiet = (scope || gram || spec != mono_.data() ? silent(ch_[oL].data(), k) && silent(ch_[oR].data(), k) : silent(mono_.data(), k)) &&
                        (!readMonoIn || silent(monoIn_.data(), k));
     pos_ += k;
     data = true;
@@ -982,7 +1003,7 @@ uint32_t SpectrumFeed::work(double now) {
       wfPublishNow = true;
     }
     if (clOn) cloudPush(ch_[oL].data(), ch_[oR].data(), k);
-    if (want & kWantOutput) ran += out_->push(mono_.data(), k);
+    if (want & kWantOutput) ran += out_->push(spec, k);
     if (want & kWantInput) in_->push(monoIn_.data(), k);
     if ((want & kWantResponse) && transfer_) transfer_->push(monoIn_.data(), mono_.data(), k);
   }

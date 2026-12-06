@@ -129,6 +129,12 @@ void curveParams(std::vector<double>& out, uint32_t n, std::span<const double> k
 //                                    one alpha) and the cost follows the width, not the point count
 // `thickness` ≥ 1 device px (thinner: lower the alpha, as FacePainter::series does).
 void strokeSeries(DrawList& dl, std::span<const Vec2> pts, Rgba col, float thickness);
+// BR.P: a splined path longer than this many points is thinned (PxPolyline) before it is stroked; a shorter one is
+// stroked as it is (a few hundred chords cost nothing, and its picture stays the one it was to the last px).
+inline constexpr size_t kSimplifyFrom = 640;
+// BR.P: the part of a series (x never decreasing) the draw list's clip can show, with `margin` px and two more points
+// either side (empty: none of it). What a face zoomed past the window's edge strokes: not the part out there.
+std::span<const Vec2> clipSeries(const DrawList& dl, std::span<const Vec2> pts, float margin) noexcept;
 
 // Streaming polyline simplification in device px ("swinging door"): points arrive left to right (x never decreasing)
 // and only those the line from the last kept point cannot skip are kept — every skipped point lies within `tol` px

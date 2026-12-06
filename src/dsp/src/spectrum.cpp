@@ -290,6 +290,18 @@ void SpectrumAnalyzer::averageDb(float* out) const noexcept {
 
 SpectrumAnalyzer::~SpectrumAnalyzer() = default;
 
+bool SpectrumAnalyzer::carryFrom(const SpectrumAnalyzer& old) noexcept {
+  if (old.levels_.size() != levels_.size() || old.tilt_.size() != tilt_.size() || !(old.axis_ == axis_)) return false;
+  const float was = old.cfg_.floorDb;
+  for (size_t p = 0; p < levels_.size(); ++p) {
+    const float d = tilt_[p] - old.tilt_[p];  // (silence stays at the floor: it carries no tilt)
+    levels_[p] = old.levels_[p] > was ? std::max(old.levels_[p] + d, cfg_.floorDb) : cfg_.floorDb;
+    peaks_[p] = old.peaks_[p] > was ? std::max(old.peaks_[p] + d, cfg_.floorDb) : cfg_.floorDb;
+    peakAge_[p] = old.peakAge_[p];
+  }
+  return true;
+}
+
 void SpectrumAnalyzer::reset() noexcept {
   std::fill(hist_.begin(), hist_.end(), 0.0f);
   histPos_ = 0;

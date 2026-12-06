@@ -20,7 +20,7 @@
 //   the tilted readings, an exponential over `averageSeconds` bias-corrected by its accumulated weight (unbiased from
 //   the first hop), hops with nothing above −100 dBFS skipped (a pause does not sink it); restarted by reset() and
 //   by anything that remakes the analyser (axis, tilt, window, smoothing). setLive() changes the ballistics, the
-//   peak hold and the average's time without a restart.
+//   peak hold and the average's time without a restart; carryFrom() hands a remade analyser the levels shown.
 //
 // Mono input (the caller mixes: PQ Meter's default is (L + R) / 2). push() never allocates; the constructor does.
 
@@ -79,6 +79,10 @@ public:
   void reset() noexcept;
   // The ballistics, peak hold and average time, kept running (an average switched on starts empty).
   void setLive(const SpectrumLive& l) noexcept;
+  // BR.P: takes over `old`'s levels and peak hold when it has the same points on the same axis (else nothing: false) —
+  // an analyser remade for another window, tilt or smoothing goes on from what was shown instead of from silence (PQ
+  // Meter applies those on the next hop with the levels kept). The levels move by the tilts' difference at once.
+  bool carryFrom(const SpectrumAnalyzer& old) noexcept;
 
   // Feeds n mono samples; runs one analysis per completed hop. Returns the hops analysed. Allocation-free.
   uint32_t push(const float* x, uint32_t n) noexcept;

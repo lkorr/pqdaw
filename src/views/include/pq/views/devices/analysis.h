@@ -105,8 +105,10 @@ inline constexpr uint32_t kWantWaterfall = 1u << 10, kWantCloud = 1u << 11;  // 
 
 // VZ.1: the output spectrum's analysis a display may tune (the Spectrum face's ANALYSIS tab; setTuning). The point
 // count, the hop and the sample rate stay the feed's. VZ.2: the axis (scale, fMin, fMax: the points lie evenly on it)
-// and the average line. The window, low window, tilt, smoothing and axis remake the analysers (they start from
-// silence); the ballistics, the peak hold's times and the average's are changed in place (SpectrumAnalyzer::setLive).
+// and the average line. The window, low window, tilt, smoothing and axis remake the analysers — BR.P: on the same axis
+// they go on from the levels shown (SpectrumAnalyzer::carryFrom: a drag of Tilt or Smoothing no longer dips the curve
+// to the floor at every step), only a new axis starts from silence; the ballistics, the peak hold's times and the
+// average's are changed in place (SpectrumAnalyzer::setLive), and so is the channel.
 struct SpectrumTuning {
   uint32_t fftSize = 2048;
   bool sharpLows = true;        // the 4x window below 500 Hz
@@ -118,6 +120,7 @@ struct SpectrumTuning {
   float fMin = 10.0f, fMax = 22000.0f;
   bool average = false;         // the long-term average (SpectrumSnapshot::average)
   float averageSeconds = 8.0f;
+  uint32_t channel = 0;         // BR.P: what the output spectrum analyses — 0 mid (L + R) / 2, 1 L, 2 R, 3 side (L − R) / 2
   bool operator==(const SpectrumTuning&) const = default;
   // Whether going from this to `o` needs new analysers (else setLive).
   bool structural(const SpectrumTuning& o) const noexcept {
@@ -242,7 +245,9 @@ public:
   uint32_t scopeRead(uint64_t from, uint32_t n, float* const* out) const;
 
   // ---- TX.spectrogram: the column ring (kWantSpectrogram) ----
-  static constexpr uint32_t kGramRing = 512;
+  // BR.P: the ring outlasts the widest picture (1024 columns across a span, pq/views/meta spectrogram_face.cpp), so a
+  // display that changes its resolution re-reads its whole history.
+  static constexpr uint32_t kGramRing = 1280;
   static constexpr uint32_t kGramRows = dsp::Spectrogram::kRows;
   // UI thread: a consumer's request (by key; the one asking for the most columns decides the analysis, so two displays
   // of one instance at different sizes share one), and its removal (with its release).
@@ -331,7 +336,7 @@ private:
   uint32_t runFft_ = 0;          // worker: the FFT size in force
   dsp::SpectrumAnalyzer axis_;  // the same axis, for the UI's mapping (never pushed to)
   std::unique_ptr<dsp::TransferAnalyzer> transfer_;  // worker thread (4-channel taps)
-  std::vector<float> ch_[4], mono_, monoIn_;
+  std::vector<float> ch_[4], mono_, monoIn_, spec_;  // spec_: the output spectrum's channel when it is not the mid
   uint64_t pos_ = 0;
   double lastData_ = 0.0, lastSilence_ = 0.0;
   bool decaying_ = false;

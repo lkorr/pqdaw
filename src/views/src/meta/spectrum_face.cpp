@@ -59,10 +59,13 @@ enum O : uint32_t {
   oFft, oSharpLows, oSmooth, oAttack, oRelease, oTilt, oHold, oFall, oScale, oFMin, oFMax, oAvg, oAvgSec,
   oPeaks, oFloor, oCeil, oDraw, oColour, oMap, oBase, oStop2, oStop3, oStop4, oStop5, oFollow, oQuiet, oFill, oGlow,
   oLine, oBands, oGrid, oLabels, oSlope, oTiltTag, oTone, oToneSnap, oToneDb, oToneWave, oColS1, oColS2, oColS3, oColS4, oColS5,
-  oColS6, oColSolid, oCount
+  oColS6, oColSolid, oChannel, oHoldInf, oEase, oCount
 };
-constexpr const char* kSmoothNames[] = {"Off", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct"};
-constexpr float kSmoothOct[] = {0.0f, 1.0f / 24.0f, 1.0f / 12.0f, 1.0f / 6.0f, 1.0f / 3.0f};
+// BR.P: PQ Meter's seven widths (1/9 and 1/4 octave were missing).
+constexpr const char* kSmoothNames[] = {"Off", "1/24 oct", "1/12 oct", "1/9 oct", "1/6 oct", "1/4 oct", "1/3 oct"};
+constexpr float kSmoothOct[] = {0.0f, 1.0f / 24.0f, 1.0f / 12.0f, 1.0f / 9.0f, 1.0f / 6.0f, 1.0f / 4.0f, 1.0f / 3.0f};
+constexpr int kSmoothCount = static_cast<int>(std::size(kSmoothOct));
+constexpr const char* kChannelNames[] = {"Mid", "Left", "Right", "Side"};
 constexpr const char* kDrawNames[] = {"Curve", "Bars", "Both"};
 constexpr const char* kColourNames[] = {"Colormap (level)", "Colormap (freq)", "Blend", "Spectral", "Heat", "Solid"};
 constexpr const char* kMapNames[] = {"Magma", "Inferno", "Viridis", "Grayscale", "Ice", "Gold", "Silver", "Pastel", "Neon",
@@ -75,7 +78,7 @@ constexpr float kColourMinSpan = 12.0f;  // the colour window: Quiet at least 12
 const Opt kOpts[oCount] = {
     {"fft", "Window", 11, 10, 14, Opt::Pow2},
     {"lows", "Long low window", 1, 0, 1, Opt::Toggle, kOnOff},
-    {"smooth", "Smoothing", 0, 0, 4, Opt::Choice, kSmoothNames},
+    {"smooth", "Smoothing", 0, 0, kSmoothCount - 1, Opt::Choice, kSmoothNames},
     {"att", "Attack", 25, 1, 500, Opt::LogNumber, nullptr, "%.0f ms"},
     {"rel", "Release", 350, 10, 3000, Opt::LogNumber, nullptr, "%.0f ms"},
     {"tilt", "Tilt", 4.5, -6.0, 9.0, Opt::Number, nullptr, "%.1f dB/oct", 0.1},
@@ -120,6 +123,11 @@ const Opt kOpts[oCount] = {
     sheet::colourOpt("c5", "Stop 5 colour"),
     sheet::colourOpt("c6", "Stop 6 colour"),
     sheet::colourOpt("csolid", "Solid colour"),
+    // BR.P (PQ Meter's spectrum options the port lacked): the channel analysed, the peak hold that never falls, the
+    // display smoothing's time.
+    {"ch", "Channel", 0, 0, 3, Opt::Choice, kChannelNames},
+    {"hinf", "Hold peaks forever", 0, 0, 1, Opt::Toggle, kOnOff},
+    {"ease", "Display smoothing", 45, 0, 200, Opt::Number, nullptr, "%.0f ms", 1.0},
 };
 
 struct Options : sheet::Values {
@@ -132,11 +140,12 @@ struct Options : sheet::Values {
     devices::SpectrumTuning t;
     t.fftSize = 1u << std::clamp(choice(oFft), 10, 14);
     t.sharpLows = on(oSharpLows);
-    t.smoothingOct = kSmoothOct[std::clamp(choice(oSmooth), 0, 4)];
+    t.smoothingOct = kSmoothOct[std::clamp(choice(oSmooth), 0, kSmoothCount - 1)];
     t.attackMs = static_cast<float>((*this)[oAttack]);
     t.releaseMs = static_cast<float>((*this)[oRelease]);
     t.tiltDbPerOct = static_cast<float>((*this)[oTilt]);
-    t.holdSeconds = static_cast<float>((*this)[oHold]);
+    t.holdSeconds = on(oHoldInf) ? 1.0e9f : static_cast<float>((*this)[oHold]);
+    t.channel = static_cast<uint32_t>(std::clamp(choice(oChannel), 0, 3));
     t.fallDbPerSecond = static_cast<float>((*this)[oFall]);
     t.scale = dsp::freqScaleOf(choice(oScale));
     t.fMin = fMin();
@@ -167,6 +176,7 @@ struct Options : sheet::Values {
     s.fill = static_cast<float>((*this)[oFill]);
     s.glow = static_cast<float>((*this)[oGlow]);
     s.lineWidth = static_cast<float>((*this)[oLine]);
+    s.easeSeconds = static_cast<float>((*this)[oEase]) * 1e-3f;
     s.bands = on(oBands);
     s.grid = on(oGrid);
     s.average = on(oAvg);
@@ -196,6 +206,7 @@ void visibleRows(const Options& o, int tab, std::vector<uint32_t>& out) {
   if (tab == sheet::kAnalysis) {
     for (uint32_t i = oFft; i <= oAvg; ++i) out.push_back(i);
     if (o.on(oAvg)) out.push_back(oAvgSec);
+    for (const uint32_t i : {oChannel, oHoldInf, oEase}) out.push_back(i);
     return;
   }
   if (tab == sheet::kColours) {  // the colours the colour mode paints with

@@ -435,16 +435,42 @@ void curveParams(std::vector<double>& out, uint32_t n, std::span<const double> k
   out.back() = 1.0;
 }
 
+std::span<const Vec2> clipSeries(const DrawList& dl, std::span<const Vec2> pts, float margin) noexcept {
+  const ClipRect c = dl.clip();
+  if (c.x1 <= c.x0 || c.y1 <= c.y0) return {};
+  const float x0 = static_cast<float>(c.x0) - margin, x1 = static_cast<float>(c.x1) + margin;
+  if (pts.empty() || (pts.front().x >= x0 && pts.back().x <= x1)) return pts;
+  const auto lo = std::lower_bound(pts.begin(), pts.end(), x0, [](const Vec2& p, float x) { return p.x < x; });
+  const auto hi = std::upper_bound(pts.begin(), pts.end(), x1, [](float x, const Vec2& p) { return x < p.x; });
+  // Two points past either edge: the strokes' joins and the splines' tangents at the edge are the whole series'.
+  const size_t a = static_cast<size_t>(lo - pts.begin()), b = static_cast<size_t>(hi - pts.begin());
+  const size_t first = a > 2 ? a - 2 : 0, last = std::min(pts.size(), b + 2);
+  if (first >= last) return {};
+  return pts.subspan(first, last - first);
+}
+
 void strokeSeries(DrawList& dl, std::span<const Vec2> pts, Rgba col, float thickness) {
+  // BR.P: only the part the clip shows (a face zoomed past the window's edge is not tessellated out there).
+  pts = clipSeries(dl, pts, thickness + 4.0f);
   const size_t n = pts.size();
   if (n < 2) return;
   const float xa = pts.front().x, xb = pts.back().x;
   const float width = xb - xa;
   if (!(width > 0.0f) || !(width < 1.0e6f)) return;
   if (static_cast<float>(n - 1) * 1.5f <= width) {  // sparse: the spline through the points
-    static thread_local std::vector<Vec2> sp;
+    static thread_local std::vector<Vec2> sp, kept;
     splinePath(pts, sp, 1.0f);  // (a point per device px)
-    strokePolyline(dl, sp, col, thickness);
+    if (sp.size() <= kSimplifyFrom) {
+      strokePolyline(dl, sp, col, thickness);
+      return;
+    }
+    // BR.P: … of which, on a long path (a face zoomed in: a plot a thousand px wide and more), a ribbon needs only those
+    // the line between its neighbours misses by a fifth of a px (PxPolyline): a slow curve is a few dozen chords, not
+    // one per px (8 vertices each).
+    PxPolyline line(kept);
+    for (const Vec2& q : sp) line.add(q);
+    line.finish();
+    strokePolyline(dl, kept, col, thickness);
     return;
   }
   // Dense. A smooth curve first loses the points it does not need (PxPolyline, 0.2 px): what is left of a response

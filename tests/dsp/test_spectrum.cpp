@@ -367,3 +367,53 @@ TEST_CASE("spectrum: the average line is an unbiased power mean that skips silen
   c.averageDb(avg.data());
   CHECK(avg[p] > -3.0f);
 }
+
+// BR.P (PQ Meter keeps the levels across a new slope / smoothing; pqdaw remade the analyser from silence, so the curve
+// dipped to the floor at every step of a drag): a remade analyser on the same axis takes the old one's levels over.
+TEST_CASE("spectrum: BR.P — an analyser remade on the same axis goes on from the levels shown (carryFrom)") {
+  SpectrumConfig c;
+  c.peakHold = true;
+  c.tiltDbPerOct = 0.0f;
+  SpectrumAnalyzer a(c);
+  const std::vector<float> x = sine(2000.0, 1.0, c.sampleRate, 48000);
+  a.push(x.data(), static_cast<uint32_t>(x.size()));
+  const auto p = static_cast<uint32_t>(std::lround(a.axisT(2000.0f) * static_cast<float>(c.points - 1)));
+  const auto quiet = static_cast<uint32_t>(std::lround(a.axisT(9000.0f) * static_cast<float>(c.points - 1)));
+  const float was = a.levelsDb()[p];
+  CHECK(was > -1.0f);
+  CHECK(a.levelsDb()[quiet] == c.floorDb);
+  // Another window, smoothing and tilt: the same axis and points.
+  SpectrumConfig d = c;
+  d.fftSize = 4096;
+  d.smoothingOct = 1.0f / 6.0f;
+  d.tiltDbPerOct = 3.0f;
+  SpectrumAnalyzer b(d);
+  CHECK(b.levelsDb()[p] == d.floorDb);  // (made from silence)
+  REQUIRE(b.carryFrom(a));
+  CHECK(b.levelsDb()[p] == doctest::Approx(was + 3.0f).epsilon(0.02));  // 2 kHz: an octave over the pivot, + 3 dB at once
+  CHECK(b.peaksDb()[p] == doctest::Approx(a.peaksDb()[p] + 3.0f).epsilon(0.02));
+  CHECK(b.levelsDb()[quiet] == d.floorDb);  // silence carries no tilt
+  // … and the analysis goes on from there: no dip.
+  b.push(x.data(), 512);
+  CHECK(b.levelsDb()[p] > was - 1.0f);
+  // Another axis: the points stand for other frequencies — nothing is taken over.
+  SpectrumConfig e = c;
+  e.scale = pq::dsp::FreqScale::Linear;
+  SpectrumAnalyzer l(e);
+  CHECK_FALSE(l.carryFrom(a));
+  CHECK(l.levelsDb()[p] == e.floorDb);
+}
+
+// BR.P (PQ Meter's working tree after 1.0.21): the second scale is "Log (soft lows)", log10(1 + f / 50) — the mel
+// formula with its corner at 50 Hz. The 700 Hz mel put 1 kHz a quarter of the way across a 20 Hz … 20 kHz panel.
+TEST_CASE("freq axis: BR.P — Log (soft lows): 1 kHz near the middle, less room for the bottom octaves than Log") {
+  const pq::dsp::FreqAxis soft(pq::dsp::FreqScale::Mel, 20.0f, 20000.0f), log(pq::dsp::FreqScale::Log, 20.0f, 20000.0f);
+  CHECK(soft.unit(1000.0f) == doctest::Approx(0.479f).epsilon(0.01));
+  CHECK(log.unit(1000.0f) == doctest::Approx(0.566f).epsilon(0.01));
+  CHECK(soft.unit(80.0f) - soft.unit(20.0f) < 0.6f * (log.unit(80.0f) - log.unit(20.0f)));  // the bottom two octaves
+  // Log through the mids and highs: an octave is nearly the same width at 2 kHz and at 8 kHz.
+  const float o1 = soft.unit(4000.0f) - soft.unit(2000.0f), o2 = soft.unit(16000.0f) - soft.unit(8000.0f);
+  CHECK(o1 == doctest::Approx(o2).epsilon(0.03));
+  for (const float hz : {20.0f, 55.0f, 440.0f, 1000.0f, 12000.0f, 20000.0f}) CHECK(soft.hz(soft.unit(hz)) == doctest::Approx(hz).epsilon(1e-3));
+  CHECK(std::string(pq::dsp::kFreqScaleNames[static_cast<int>(pq::dsp::FreqScale::Mel)]) == "Log (soft lows)");
+}

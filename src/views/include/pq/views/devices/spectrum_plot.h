@@ -90,6 +90,7 @@ struct SpectrumPlotStyle {
   bool tiltTag = true;
   float tiltDbPerOct = 0.0f;               // the analysis' tilt (the tag and the guide)
   float lineWidth = 1.6f;                  // logical px
+  float easeSeconds = 0.045f;              // BR.P: the display smoothing (PQ Meter's 0 … 200 ms, default 45; 0: none)
   bool bands = true;                       // the low / mid / high backdrop
   bool grid = true;                        // frequency + 12 dB rules
   bool freqLabels = true, dbLabels = true;
