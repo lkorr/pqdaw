@@ -50,6 +50,7 @@ public:
   bool editorCanResize();
   EditorSize setEditorSize(uint32_t w, uint32_t h);
   bool setEditorScale(double scale);
+  void abandonEditor() noexcept;  // PB.6: as Vst3Instance's
 
   void describeInto(PluginDescriptor& d);
   void rescanBuses();  // VP.13a (review L5): deactivated

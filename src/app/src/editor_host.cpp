@@ -241,6 +241,12 @@ struct EditorHost::Entry {
   bool scaleSupported = true, resizable = false, internalSize = false;
   uint32_t resizeSerial = 0;
   uint32_t askedW = 0, askedH = 0;  // PB.5: the size syncSize / resize last asked for (not asked again)
+  // PB.6: the editor's size requests followed in the current second (at most kMaxFollowsPerSecond; a held one is
+  // followed when the second is over), the grip's last ask (one per kAskInterval while dragging)
+  double followFrom = 0.0, lastAskAt = 0.0;
+  uint32_t follows = 0;
+  bool followHeld = false;
+  bool faultSeen = false;  // PB.6: its crash / hang was handled (checkFault)
   POINT home{0, 0};              // the host window's place off the desktop (its node not shown)
   double probeSince = 0.0;       // VP.6b: the capture of an editor not drawn yet started (0: no probe running)
   double glCheckUntil = 0.0;     // OpenGL children looked for until then (from the first capture, probeSeconds)
@@ -322,7 +328,14 @@ struct HostWindowProc {
           k.repeat = k.down && (lp & (1 << 30)) != 0;
           k.key = keyOf(static_cast<uint32_t>(wp));
           k.mods = modsNow();
-          if (k.key != ui::key::kUnknown) e->host->cfg_.appKey(k);
+          // PB.6 (the 2026-12-05 freeze): the app handles it, never the editor again. JUCE posts every key it does not
+          // consume to its parent; while the node held the keys the app sent it straight back (EditorHost::key), the
+          // editor posted it again, and the message queue never emptied: the UI stopped, "Responding", unclosable.
+          if (k.key != ui::key::kUnknown) {
+            ++e->host->keyEcho_;
+            e->host->cfg_.appKey(k);
+            --e->host->keyEcho_;
+          }
           return 0;
         }
         break;
@@ -341,10 +354,12 @@ struct HostWindowProc {
         break;
       case WM_SIZE:
         // The user resized a Window editor: the editor follows (its constraints win; the window then takes its size).
-        if (e != nullptr && e->mode == doc::PluginEditorMode::Window && !e->internalSize && wp == SIZE_RESTORED && e->inst && e->resizable) {
+        if (e != nullptr && e->mode == doc::PluginEditorMode::Window && !e->internalSize && wp == SIZE_RESTORED && e->inst && e->resizable &&
+            !plugins::PluginInstance::inEditorCall()) {  // (PB.6: not from inside the plugin's own call)
           const uint32_t w = LOWORD(lp), ht = HIWORD(lp);
           if (w != e->pw || ht != e->ph) {
             const plugins::EditorSize got = e->inst->setEditorSize(w, ht);
+            if (e->host->checkFault(*e)) return 0;
             if (got.width != 0) e->host->applyResize(e->device, *e, got.width, got.height, true);
           }
         }
@@ -590,6 +605,8 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   }
   if (Status s = e.inst->openEditor(e.hwnd); !s) {
     std::fprintf(stderr, "pqdaw: the plugin editor did not open: %s\n", s.error().message.c_str());
+    e.failed = true;
+    if (checkFault(e)) return;  // PB.6: it crashed or hung opening (its windows are abandoned, not destroyed)
     DestroyWindow(e.hwnd);
     e.hwnd = nullptr;
     e.failed = true;
@@ -600,6 +617,7 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   e.resizable = e.inst->editorCanResize();
   e.resizeSerial = e.inst->requests().guiResizeSerial();
   plugins::EditorSize sz = e.inst->editorSize();
+  if (checkFault(e)) return;
   if (sz.width == 0 || sz.height == 0) sz = {400, 300};
   e.world = {static_cast<float>(sz.width) / ds, static_cast<float>(sz.height) / ds};
   if (m == doc::PluginEditorMode::Window && e.resizable)
@@ -628,6 +646,7 @@ void EditorHost::syncSize(uint32_t device, Entry& e) {
   e.askedW = w;
   e.askedH = h;
   const plugins::EditorSize got = e.inst->setEditorSize(w, h);
+  if (checkFault(e)) return;
   e.resizeSerial = e.inst->requests().guiResizeSerial();
   if (got.width != 0) applyResize(device, e, got.width, got.height, false);
 }
@@ -636,6 +655,7 @@ void EditorHost::close(uint32_t /*device*/, Entry& e) {
   stopCapture(e);
   dropTexture(e);
   if (e.inst != nullptr && e.inst->editorOpen()) e.inst->closeEditor();
+  if (e.inst != nullptr && e.inst->editorFault() != plugins::PluginInstance::EditorFault::None) abandonWindows(e);  // PB.6
   if (e.hwnd != nullptr) {
     const HWND f = GetFocus();
     if (inTree(e.hwnd, f) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
@@ -647,6 +667,58 @@ void EditorHost::close(uint32_t /*device*/, Entry& e) {
     e.tap.reset();
     GlTap::collect();
   }
+}
+
+// PB.6: an editor that crashed or hung (PluginInstance's guard abandoned it) is detached: its windows never run the
+// plugin's code again (every child's procedure becomes DefWindowProc), the host is hidden and kept (destroying it would
+// send the plugin's windows WM_DESTROY), its mode becomes Off (the block shows the plugin face, without "Open editor":
+// hasEditor is false now) and the status line says what happened. The plugin keeps processing.
+bool EditorHost::checkFault(Entry& e) {
+  if (e.inst == nullptr || e.inst->editorFault() == plugins::PluginInstance::EditorFault::None) return false;
+  if (e.faultSeen) return true;
+  e.faultSeen = true;
+  ++stats_.editorsFaulted;
+  abandonWindows(e);
+  e.failed = true;
+  store_.view().pluginEditors[e.device].mode = doc::PluginEditorMode::Off;
+  modesDirty_ = true;
+  if (cfg_.status) cfg_.status(e.inst->editorFaultText());
+  if (cfg_.wake) cfg_.wake();
+  notifyLayout();
+  return true;
+}
+
+void EditorHost::abandonWindows(Entry& e) {
+  stopCapture(e);
+  dropTexture(e);
+  if (e.tap) (void)e.tap.release();  // (its hooks sit in the plugin's GL context: left alone)
+  if (e.hwnd == nullptr) return;
+  const HWND f = GetFocus();
+  if (inTree(e.hwnd, f) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
+  if (GetCapture() != nullptr && inTree(e.hwnd, GetCapture())) ReleaseCapture();
+  EnumChildWindows(
+      e.hwnd,
+      [](HWND c, LPARAM) -> BOOL {
+        SetWindowLongPtrW(c, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&DefWindowProcW));
+        return TRUE;
+      },
+      0);
+  ShowWindow(e.hwnd, SW_HIDE);
+  // (the entry goes; the window stays, ours no more: not counted in liveWindows, never back in our procedure)
+  SetWindowLongPtrW(e.hwnd, GWLP_USERDATA, 0);
+  SetWindowLongPtrW(e.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&DefWindowProcW));
+  gLiveWindows.fetch_sub(1, std::memory_order_relaxed);
+  abandoned_.push_back(e.hwnd);
+  e.hwnd = nullptr;
+  e.dragTarget = e.hoverTarget = e.focusTarget = nullptr;
+  e.buttons = 0;
+  e.followed = false;
+}
+
+void EditorHost::send(Entry& e, void* target, uint32_t msg, uintptr_t wp, intptr_t lp) {
+  if (e.inst == nullptr || e.hwnd == nullptr || target == nullptr) return;
+  (void)e.inst->sendToEditor(target, msg, wp, lp);
+  (void)checkFault(e);
 }
 
 void EditorHost::startTap(Entry& e) {
@@ -720,6 +792,12 @@ void EditorHost::saveWindowPlace(uint32_t device, Entry& e) {
 }
 
 void EditorHost::pump() {
+  // PB.6: not from inside a call into a plugin's editor (its own message loop dispatching ours): later.
+  if (plugins::PluginInstance::inEditorCall()) {
+    if (cfg_.wake) cfg_.wake();
+    return;
+  }
+  for (auto& [id, ep] : entries_) (void)checkFault(*ep);  // (a fault in a call made from elsewhere)
   if (modesDirty_) applyModes();
   const double now = nowSeconds();
   for (auto& [id, ep] : entries_) {
@@ -760,9 +838,21 @@ void EditorHost::pump() {
     Entry& e = *ep;
     if (e.inst == nullptr || e.hwnd == nullptr) continue;
     // The editor's resize requests (VST3 resizeView, CLAP request_resize): its window and node follow.
+    // PB.6: at most kMaxFollowsPerSecond (an editor answering every size with another one cannot keep the loop busy);
+    // a request held back is followed when the second is over (wantsTick).
     if (const uint32_t serial = e.inst->requests().guiResizeSerial(); serial != e.resizeSerial) {
-      e.resizeSerial = serial;
-      applyResize(id, e, e.inst->requests().guiWidth(), e.inst->requests().guiHeight(), true);
+      if (now - e.followFrom >= 1.0) {
+        e.followFrom = now;
+        e.follows = 0;
+      }
+      if (e.follows < kMaxFollowsPerSecond) {
+        ++e.follows;
+        e.followHeld = false;
+        e.resizeSerial = serial;
+        applyResize(id, e, e.inst->requests().guiWidth(), e.inst->requests().guiHeight(), true);
+      } else {
+        e.followHeld = true;
+      }
     }
     // New frames: the faces repaint (and take them at paint). PrintWindow: at most 30 Hz while shown.
     bool frame = e.arrived->exchange(false);
@@ -797,7 +887,7 @@ bool EditorHost::nodeHostActive() const noexcept {
 
 bool EditorHost::wantsTick() const noexcept {
   for (const auto& [id, e] : entries_)
-    if (e->followed || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
+    if (e->followed || e->followHeld || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
         (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil)) return true;
   return false;
 }
@@ -1076,7 +1166,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     return MAKELPARAM(static_cast<int16_t>(q.x), static_cast<int16_t>(q.y));
   };
   auto setCursor = [&](HWND target) {
-    SendMessageW(target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    send(e, target, WM_SETCURSOR, reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
     e.cursor = cursorOf(GetCursor());
   };
   const HitScope hit(e.hwnd);  // PB.3: the editor finds itself under the event (WindowFromPoint)
@@ -1101,7 +1191,8 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       }
       WPARAM wp = e.buttons | keys;
       if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONDBLCLK) wp |= static_cast<WPARAM>(p.button == ui::PointerButton::X1 ? XBUTTON1 : XBUTTON2) << 16;
-      SendMessageW(target, msg, wp, lparamIn(target));
+      send(e, target, msg, wp, lparamIn(target));
+      if (e.hwnd == nullptr) return true;  // (PB.6: it faulted on the press)
       // The keys go to the child the editor focused on this press (or the one pressed).
       const HWND f = GetFocus();
       e.focusTarget = inTree(e.hwnd, f) ? f : target;
@@ -1113,7 +1204,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       HWND target = e.dragTarget;
       if (target == nullptr) {
         target = deepest(e.hwnd, q);
-        if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) SendMessageW(e.hoverTarget, WM_MOUSELEAVE, 0, 0);
+        if (e.hoverTarget != nullptr && e.hoverTarget != target && IsWindow(e.hoverTarget)) send(e, e.hoverTarget, WM_MOUSELEAVE, 0, 0);
         e.hoverTarget = target;
       }
       // PB.5: during a press the host stays where the press put it (its point under the cursor). JUCE measures a drag
@@ -1121,8 +1212,8 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       // drag count in screen px whatever the zoom; with the host still, the forwarded points (through the zoom) are
       // the drag, so a knob turns as far as the node shows the pointer going.
       if (!IsWindow(target)) return false;
-      SendMessageW(target, WM_MOUSEMOVE, e.buttons | keys, lparamIn(target));
-      setCursor(target);
+      send(e, target, WM_MOUSEMOVE, e.buttons | keys, lparamIn(target));
+      if (e.hwnd != nullptr && IsWindow(target)) setCursor(target);
       return true;
     }
     case K::Up: {
@@ -1135,7 +1226,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
                                                                                             : WM_LBUTTONUP;
       WPARAM wp = e.buttons | keys;
       if (msg == WM_XBUTTONUP) wp |= static_cast<WPARAM>(p.button == ui::PointerButton::X1 ? XBUTTON1 : XBUTTON2) << 16;
-      if (IsWindow(target)) SendMessageW(target, msg, wp, lparamIn(target));
+      if (IsWindow(target)) send(e, target, msg, wp, lparamIn(target));
       if (e.buttons == 0) {
         e.dragTarget = nullptr;
         endPress(e);
@@ -1154,18 +1245,18 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       const LPARAM lp = MAKELPARAM(static_cast<int16_t>(s.x), static_cast<int16_t>(s.y));
       bool any = false;
       if (p.wheel.y != 0.0f) {
-        SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.y * WHEEL_DELTA))), lp);
+        send(e, target, WM_MOUSEWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.y * WHEEL_DELTA))), lp);
         any = true;
       }
       if (p.wheel.x != 0.0f) {
-        SendMessageW(target, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.x * WHEEL_DELTA))), lp);
+        send(e, target, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<int16_t>(std::lround(p.wheel.x * WHEEL_DELTA))), lp);
         any = true;
       }
       if (follow) placeHost(e, false);
       return any;
     }
     case K::Leave:
-      if (e.hoverTarget != nullptr && IsWindow(e.hoverTarget)) SendMessageW(e.hoverTarget, WM_MOUSELEAVE, 0, 0);
+      if (e.hoverTarget != nullptr && IsWindow(e.hoverTarget)) send(e, e.hoverTarget, WM_MOUSELEAVE, 0, 0);
       e.hoverTarget = nullptr;
       return true;
   }
@@ -1178,8 +1269,9 @@ ui::Cursor EditorHost::cursor(doc::DeviceId d) {
 }
 
 bool EditorHost::key(doc::DeviceId d, const ui::KeyEvent& k) {
+  if (keyEcho_ != 0) return false;  // PB.6: a key the editor passed back is the app's (HostWindowProc)
   const auto it = entries_.find(d.value);
-  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr) return false;
+  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;
   Entry& e = *it->second;
   HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
   if (target == nullptr) return false;
@@ -1189,17 +1281,19 @@ bool EditorHost::key(doc::DeviceId d, const ui::KeyEvent& k) {
   LPARAM lp = 1 | (static_cast<LPARAM>(scan & 0xFF) << 16);
   if (!k.down) lp |= (LPARAM(1) << 30) | (LPARAM(1) << 31);
   else if (k.repeat) lp |= LPARAM(1) << 30;
-  SendMessageW(target, k.down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
+  send(e, target, k.down ? WM_KEYDOWN : WM_KEYUP, vk, lp);
   return true;
 }
 
 bool EditorHost::text(doc::DeviceId d, std::string_view utf8) {
+  if (keyEcho_ != 0) return false;  // PB.6 (key)
   const auto it = entries_.find(d.value);
-  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr) return false;
+  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;
   Entry& e = *it->second;
   HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
   if (target == nullptr) return false;
-  for (wchar_t ch : wide(std::string(utf8))) SendMessageW(target, WM_CHAR, ch, 1);
+  for (wchar_t ch : wide(std::string(utf8)))
+    if (e.hwnd != nullptr) send(e, target, WM_CHAR, ch, 1);
   return true;
 }
 
@@ -1222,8 +1316,10 @@ void EditorHost::zoomSettled(doc::DeviceId d, float pxPerUnit) {
   // worth of zoom does not re-render the editor at every notch.
   const float want = std::round(std::clamp(pxPerUnit, ds, 2.0f * ds) * 4.0f) / 4.0f;
   if (std::fabs(want - e.scale) < 0.01f) return;
+  if (plugins::PluginInstance::inEditorCall()) return;  // PB.6 (pump)
   if (!e.inst->setEditorScale(want)) {
     e.scaleSupported = false;
+    (void)checkFault(e);
     return;
   }
   e.scale = want;
@@ -1233,6 +1329,7 @@ void EditorHost::zoomSettled(doc::DeviceId d, float pxPerUnit) {
   plugins::EditorSize sz{static_cast<uint32_t>(std::lround(base.x * want)), static_cast<uint32_t>(std::lround(base.y * want))};
   if (e.resizable) sz = e.inst->setEditorSize(sz.width, sz.height);
   else sz = e.inst->editorSize();
+  if (checkFault(e)) return;
   e.resizeSerial = e.inst->requests().guiResizeSerial();
   applyResize(d.value, e, sz.width, sz.height, false);  // the same world size, more texels
 }
@@ -1242,9 +1339,16 @@ ui::Vec2 EditorHost::resize(doc::DeviceId d, ui::Vec2 world, bool done) {
   if (it == entries_.end() || it->second->inst == nullptr || it->second->hwnd == nullptr) return world;
   Entry& e = *it->second;
   if (!e.resizable) return world;  // PB.5: its picture is scaled to the node
+  // PB.6: one ask at a time (never from inside a call into it) and, while the grip moves, at most one per
+  // kAskInterval: a slow editor lags the drag instead of queueing it; the release always asks.
+  if (plugins::PluginInstance::inEditorCall()) return e.world;
+  const double now = nowSeconds();
+  if (!done && now - e.lastAskAt < kAskInterval) return e.world;
+  e.lastAskAt = now;
   e.askedW = static_cast<uint32_t>(std::lround(world.x * e.scale));
   e.askedH = static_cast<uint32_t>(std::lround(world.y * e.scale));
   const plugins::EditorSize got = e.inst->setEditorSize(e.askedW, e.askedH);
+  if (checkFault(e)) return world;
   e.resizeSerial = e.inst->requests().guiResizeSerial();
   if (got.width == 0) return world;
   applyResize(d.value, e, got.width, got.height, false);

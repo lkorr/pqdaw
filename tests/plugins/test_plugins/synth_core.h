@@ -76,6 +76,8 @@ inline constexpr size_t kEditorStackBytes = size_t(3) << 20;
 void* createEditor(void* parent, int w, int h);
 void destroyEditor(void* hwnd);
 void resizeEditor(void* hwnd, int w, int h);
+// PB.6: the host is setting the editor's size: kPqModeBlockEditor blocks, kPqModeCrashEditor crashes.
+void misbehaveOnSize();
 inline constexpr int kEditorW = 400, kEditorH = 300, kEditorMinW = 200, kEditorMinH = 150;
 
 }  // namespace pqtest

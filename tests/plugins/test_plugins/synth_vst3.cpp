@@ -44,9 +44,14 @@ public:
     return kResultTrue;
   }
   tresult PLUGIN_API onSize(ViewRect* r) override {
+    pqtest::misbehaveOnSize();  // PB.6
     checkSizeConstraint(r);
     CPluginView::onSize(r);
     pqtest::resizeEditor(hwnd_, r->getWidth(), r->getHeight());
+    if ((pqtest::mode() & kPqModeResizeEcho) != 0 && plugFrame) {  // PB.6: asks for one px more, from inside onSize
+      ViewRect more(0, 0, r->getWidth() + 1, r->getHeight());
+      plugFrame->resizeView(this, &more);
+    }
     return kResultTrue;
   }
 

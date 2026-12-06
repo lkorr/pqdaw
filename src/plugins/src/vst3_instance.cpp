@@ -3,6 +3,8 @@
 
 #include "vst3_instance.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -220,14 +222,25 @@ public:
   explicit PlugFrameImpl(HostRequests& r) : req_(r) {}
   tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* r) override {
     if (!view || !r) return kInvalidArgument;
+    if (detached_) return kResultFalse;  // PB.6: its editor was abandoned (the instance may be gone)
     const uint32_t w = uint32_t(std::max(0, r->getWidth())), h = uint32_t(std::max(0, r->getHeight()));
-    view->onSize(r);  // the host window follows at the pump (VP.6)
+    // PB.6: no resize feedback: a request made from inside the onSize this answers with (an editor that asks again
+    // from onSize, with another size) is recorded, not answered with another onSize (that recursed without end).
+    if (inOnSize_ == 0) {
+      ++inOnSize_;
+      view->onSize(r);  // the host window follows at the pump (VP.6)
+      --inOnSize_;
+    }
     req_.raiseGuiResize(w, h);
     return kResultTrue;
   }
 
+  void detach() noexcept { detached_ = true; }
+
 private:
   HostRequests& req_;
+  int inOnSize_ = 0;
+  bool detached_ = false;
 };
 
 std::string uidHex(const VST3::UID& id) {
@@ -265,7 +278,7 @@ constexpr int kMidiSlots = 130;  // CC 0 … 127, 128 aftertouch, 129 pitch bend
 // ---- the instance --------------------------------------------------------------------------------------------------
 
 struct Vst3Instance::Impl {
-  explicit Impl(HostRequests& r) : requests(r), handler(r), frame(r), pending(1024) {}
+  explicit Impl(HostRequests& r) : requests(r), handler(r), frame(new PlugFrameImpl(r)), pending(1024) {}
 
   HostRequests& requests;
   VST3::Hosting::Module::Ptr module;
@@ -275,7 +288,8 @@ struct Vst3Instance::Impl {
   IPtr<IEditController> controller;
   bool singleComponent = false;
   ComponentHandlerImpl handler;
-  PlugFrameImpl frame;
+  // (on the heap: an abandoned editor keeps its frame, detached, PB.6)
+  std::unique_ptr<PlugFrameImpl> frame;
   IPtr<IPlugView> view;
   int8_t hasEditor = -1;  // VP.6b: asked once (createView builds the whole editor in some plugins); -1 not yet
 
@@ -748,7 +762,7 @@ Status Vst3Instance::openEditor(void* parent) {
   if (!v) return Error{ErrorCode::Unsupported, "VST3: no editor"};
   if (v->isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue)
     return Error{ErrorCode::Unsupported, "VST3: the editor does not support HWND"};
-  v->setFrame(&m.frame);
+  v->setFrame(m.frame.get());
   if (v->attached(parent, kPlatformTypeHWND) != kResultOk) {
     v->setFrame(nullptr);
     return Error{ErrorCode::Device, "VST3: the editor failed to attach"};
@@ -766,6 +780,19 @@ void Vst3Instance::closeEditor() {
 }
 
 bool Vst3Instance::editorOpen() const noexcept { return impl_->view != nullptr; }
+
+void Vst3Instance::abandonEditor() noexcept {
+  // (take(): the reference is kept, so no release() runs plugin code; the view leaks with whatever it holds)
+  if (!impl_->view) return;
+  // (its module stays loaded for the life of the process: its windows' timers or threads may still run its code)
+  HMODULE pin = nullptr;
+  (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(*reinterpret_cast<void**>(impl_->view.get())), &pin);
+  (void)impl_->view.take();
+  impl_->frame->detach();
+  (void)impl_->frame.release();  // (the leaked view may still call it)
+  impl_->frame = std::make_unique<PlugFrameImpl>(impl_->requests);
+}
 
 EditorSize Vst3Instance::editorSize() {
   if (!impl_->view) return {};

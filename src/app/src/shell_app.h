@@ -26,6 +26,7 @@
 #include "pq/library/indexer.h"
 #include "pq/app/project_link.h"
 #include "pq/app/plugin_scanner.h"
+#include "pq/app/plugin_watchdog.h"
 #include "pq/app/sim_transport.h"
 #include "pq/app/startup.h"
 #include "pq/core/result.h"
@@ -128,6 +129,7 @@ private:
   // AS.1: the autosave of this run's session folder (null without the playback link: no session folder).
   std::unique_ptr<Autosaver> autosave_;
   bool autosaveTimer_ = false;
+  std::unique_ptr<PluginWatchdog> watchdog_;  // PB.6: a hung editor call can be quit (lives until the end)
   std::unique_ptr<EditorHost> editors_;  // VP.6: the plugin editors (windows, node editors); before link_ goes
   bool editorTickArmed_ = false;          // VP.6: the kEditorTick timer is armed
   bool pluginPollArmed_ = false;  // VP.4: the kPluginPoll timer is armed  // its wake timer is armed

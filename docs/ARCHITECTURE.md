@@ -1262,6 +1262,22 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   host rests with its last pixel column over the left edge of the main window's monitor (alpha 1, click-through: still
   invisible), a hidden node's host off the virtual desktop (they stop drawing). Input hit-testing skips a child that
   answers WM_NCHITTEST with HTTRANSPARENT (JUCE's OpenGL child: its events belong to the editor window under it).
+  PB.6, **safety** (the 2026-12-05 freeze): keys an editor passes back to its parent (JUCE POSTS every key it does not
+  consume) are the app's and never go to the editor again (`EditorHost::keyEcho_`: the echo made a message loop that
+  never emptied, the UI dead while "Responding"). Every call into an editor (`PluginInstance` hasEditor … setEditorScale
+  and `sendToEditor` for forwarded input) runs under a GUARD: SEH contains a crash (access violation, stack overflow, a
+  C++ exception) and ABANDONS the editor — never called again, its view / gui leaked with its frame detached and its
+  module pinned by the leak, `editorFault()` Crashed; it publishes which plugin holds the UI thread
+  (`editorCallBusy`) for `app::PluginWatchdog`, a thread that probes the main window (SendMessageTimeout WM_NULL):
+  stuck in one editor call for 5 s without taking messages (a modal dialog of the plugin's pumps them, a slow open such
+  as Pigments' 3 s createView finishes) is a hang — the call is marked (abandoned, Hung, if it returns) and the user is
+  asked from that thread whether to quit (TerminateProcess; while quitting, without asking). `EditorHost::checkFault`
+  detaches a faulted editor: every child window's procedure becomes DefWindowProc, the host is hidden and kept (no
+  WM_DESTROY into the plugin), mode Off (its face, no "Open editor"), the status line names it; processing goes on.
+  Resize: VST3 `resizeView` answers with onSize only when not already inside that onSize (an editor asking again from
+  onSize recursed), the pump follows at most 30 size requests per second (the rest when the second is over), the grip
+  asks a resizable editor at most every 1/60 s (the release always), nothing is asked from inside an editor call
+  (`inEditorCall`: a plugin's own loop dispatching ours).
 - **MTS-ESP** (VP.11; `pq/engine/mts_tables.h`, `pq/app/mts_esp.h`, `src/app/src/project_link_mts.cpp`; Q?-VP-h,
   Q?-VP-i, Q?-VP.11-a): pqdaw is the session's MTS-ESP master. **Tables**: 16 × 128 Hz (0 = the default table,
   MTS_SetNoteTunings; k = MIDI channel k's multi-channel table). The link builds an `engine::MtsTableImage` while the

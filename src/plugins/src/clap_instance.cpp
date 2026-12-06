@@ -796,6 +796,14 @@ void ClapInstance::closeEditor() {
 
 bool ClapInstance::editorOpen() const noexcept { return impl_->guiCreated; }
 
+void ClapInstance::abandonEditor() noexcept {  // (gui.destroy never called: leaked; its module pinned, as VST3's)
+  if (!impl_->guiCreated) return;
+  HMODULE pin = nullptr;
+  (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(reinterpret_cast<const void*>(impl_->gui->create)), &pin);
+  impl_->guiCreated = false;
+}
+
 EditorSize ClapInstance::editorSize() {
   uint32_t w = 0, h = 0;
   if (!impl_->guiCreated || !impl_->gui->get_size(impl_->plugin, &w, &h)) return {};
