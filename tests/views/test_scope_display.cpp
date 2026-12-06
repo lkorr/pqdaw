@@ -304,6 +304,63 @@ TEST_CASE("scope face: channels, freeze, persistence, beat slots") {
   rig.paint();
 }
 
+// BR.U (PQ Meter 5898159): an option changed while frozen dropped the frame (other options) and, frozen, never computed
+// another: the trace went blank until FREEZE was released. FREEZE holds a copy of the history: the frozen moment is
+// drawn again through the new option — not blank, and not what plays now, however long the freeze lasts.
+TEST_CASE("scope face: BR.U — an option changed while frozen redraws the frozen moment (not blank, not live)") {
+  FaceRig rig;
+  rig.paint();
+  (void)rig.play(0.5);
+  REQUIRE(scopeTestControl(*rig.face, "ch", 1.0));  // Left
+  ScopeShown s = rig.play(1.0 / 60.0);
+  REQUIRE(s.hasFrame);
+  auto peak = [](const ScopeShown& x) {
+    float pk = 0.0f;
+    for (const float v : x.samples) pk = std::max(pk, std::fabs(v));
+    return pk;
+  };
+  const float left = peak(s);
+  REQUIRE(left > 0.3f);
+  const uint64_t frozenEnd = rig.at;
+  REQUIRE(scopeTestControl(*rig.face, "freeze", 1.0));
+  // The channel, frozen: the same moment's right channel (R = L / 2), at once and after the paint.
+  REQUIRE(scopeTestControl(*rig.face, "ch", 2.0));
+  ScopeShown r;
+  REQUIRE(scopeShown(*rig.face, r));
+  CHECK(r.hasFrame);
+  CHECK(r.channel == 2);
+  CHECK(peak(r) == doctest::Approx(0.5f * left).epsilon(0.05));
+  CHECK(r.start + r.span <= frozenEnd);
+  rig.paint();
+  CHECK(rig.dl.vtxCurrentIdx() > 500);  // (a trace, not an empty plot)
+  // A long freeze: 7 s of silence pass (the feed's history is 5.5 s: nothing of the frozen moment is left in it).
+  for (int k = 0; k < 28; ++k) (void)rig.play(0.25, 0.0f, silence);
+  REQUIRE(scopeShown(*rig.face, s));
+  CHECK(s.start == r.start);  // (held)
+  REQUIRE(scopeTestControl(*rig.face, "win", 20.0));  // the window, frozen
+  REQUIRE(scopeShown(*rig.face, s));
+  CHECK(s.hasFrame);
+  CHECK(peak(s) == doctest::Approx(0.5f * left).epsilon(0.1));  // the frozen sound, not the silence playing now
+  CHECK(s.start + s.span <= frozenEnd);
+  CHECK(s.span != r.span);
+  // The timebase, frozen (Beat reads the whole held history into its slots), and back.
+  REQUIRE(scopeTestControl(*rig.face, "tb", 2.0));
+  rig.paint();
+  REQUIRE(scopeShown(*rig.face, s));
+  CHECK(s.hasFrame);
+  CHECK(s.timebase == 2);
+  REQUIRE(scopeTestControl(*rig.face, "tb", 1.0));
+  REQUIRE(scopeShown(*rig.face, s));
+  CHECK(s.hasFrame);
+  CHECK(peak(s) > 0.1f);
+  // Released: what plays now (silence).
+  REQUIRE(scopeTestControl(*rig.face, "freeze", 0.0));
+  s = rig.play(1.0 / 60.0, 0.0f, silence);
+  CHECK(s.hasFrame);
+  CHECK(peak(s) < 1e-3f);
+  CHECK(s.start + s.span > frozenEnd);
+}
+
 TEST_CASE("scope face: options are the instance's data — one step per change, read back by a new face") {
   auto target = std::make_unique<DataTarget>();
   DataTarget* t = target.get();
