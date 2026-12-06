@@ -3072,3 +3072,17 @@ Per display (how it was drawn → what was wrong → what changed):
   (a press-and-drag on a grid of points) match the plugin's own window point for point.
 - **Please check:** the resize preview draws over neighbouring blocks until you let go; Serum 2's knobs ignore the
   wheel (also in its own window).
+
+## 2026-12-05 · MD.3 · Modulation ranges always visible, in the real app (👁)
+- **What changed:** a control with a Depth cable now always shows the cable's range as a thin ring (knobs, dials) or
+  band (sliders, envelope breakpoints), Serum / Vital style, with nothing selected. It lights up (wider, brighter, a
+  depth handle) while the cable or its source block is selected, or while the pointer is over the control or its ring.
+  Grab the ring at any time and drag it to set the depth; the knob body still turns the base; Alt+click the ring flips
+  unipolar / bipolar; hovering the ring says so in the status bar. Several cables: one ring each, the selected (else
+  the last one you dragged) outermost. Why it failed for you: the ranges only showed while the cable was "focused", and
+  inside an opened instrument (your Basic Synth) a click on a cable selected the whole capsule and never focused the
+  cable, so the Fold knob never showed a range. A click on a cable inside a capsule now selects the cable; pressing a
+  ring no longer opens the knob's automation lane. Goldens `tests/views/golden/depth-ring-idle-vca.png`,
+  `depth-ring-idle-wavetable.png`.
+- **Please check:** whether the idle rings are visible enough (or too busy) on a patch with many cables; the ring's
+  grab width on small zooms.

@@ -445,7 +445,7 @@ bool ValueElement::paintDepth(ui::FacePainter& p, const ElementEnv& env, size_t 
   const std::span<const DepthArc> arcs = tr ? env.target->depthArcs(*b) : std::span<const DepthArc>{};
   arcCount_[slot] = static_cast<uint32_t>(arcs.size());
   if (arcs.empty()) return false;
-  paintDepthArcs(p, *tr, arcs, env.theme->face.body);
+  paintDepthArcs(p, *tr, arcs, env.theme->face.body, env.hovered || depth_.active());  // MD.3: lit under the pointer
   return true;
 }
 

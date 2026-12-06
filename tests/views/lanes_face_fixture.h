@@ -66,11 +66,12 @@ struct Ui {
   std::unique_ptr<Shell> shell;
   doc::TrackId track;
 
-  Ui() {
+  // (MD.3: a MIDI track gets the default instrument, Basic Synth, as the app's new tracks do)
+  explicit Ui(doc::TrackKind kind = doc::TrackKind::Audio) {
     circuit::clearRecentNodes();
     ctx.setDeviceLibrary(&devLib());
     doc::DocumentStore& st = ctx.store();
-    auto e = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Lanes");
+    auto e = doc::ops::createTrack(*st.current(), st.ids(), kind, {}, "Lanes");
     REQUIRE(e.ok());
     REQUIRE(st.dispatch(e->command).ok());
     track = e->tracks.at(0);

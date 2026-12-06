@@ -26,6 +26,7 @@ void DepthEditor::set(doc::WireId wire, double depth) {
     return;
   }
   if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+  ctx_.setLastDepthWire(wire);  // MD.3: drawn on top of the control's other rings from now on
   if (const doc::Wire* w = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *w));
 }
 void DepthEditor::end() {
@@ -46,6 +47,7 @@ void DepthEditor::togglePolarity(doc::WireId wire) {
     return;
   }
   if (!e->empty()) (void)ctx_.store().dispatch(e->command);
+  ctx_.setLastDepthWire(wire);
   if (const doc::Wire* x = doc::findWire(*ctx_.doc(), wire)) ctx_.setStatus(depthText(*ctx_.doc(), *x));
 }
 std::string DepthEditor::help(doc::WireId wire) const {
@@ -113,12 +115,14 @@ ui::Vec2 DepthTrack::at(float t, size_t i) const noexcept {
   return {p0.x + (p1.x - p0.x) * t + side.x * o, p0.y + (p1.y - p0.y) * t + side.y * o};
 }
 
-void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body) {
+void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot) {
   const float s = t.scale;
   for (size_t i = 0; i < arcs.size(); ++i) {
     const DepthArc& a = arcs[i];
-    const float w = (a.focused ? 2.2f : 1.5f) * s;
-    const ui::Rgba col = ui::withAlpha(a.colour, a.focused ? 235 : 150);
+    const bool lit = a.focused || hot;  // MD.3: idle rings thin and quiet; the focus or the pointer lights them
+    const bool handle = a.focused || (hot && i + 1 == arcs.size());
+    const float w = (lit ? 2.2f : 1.5f) * s;
+    const ui::Rgba col = ui::withAlpha(a.colour, lit ? 235 : 150);
     const float hr = w * 0.5f + 1.3f * s;  // the depth handle at knob + depth
     if (t.kind == DepthTrack::Kind::Rotary) {
       auto ang = [&](float x) { return t.a0 + t.sweep * std::clamp(x, 0.0f, 1.0f); };
@@ -127,7 +131,7 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       p.arc(t.c, r, std::min(t.a0, t.a0 + t.sweep), std::max(t.a0, t.a0 + t.sweep), 0.75f * s, ui::withAlpha(a.colour, 40));
       const float m0 = std::min(ang(a.lo), ang(a.hi)), m1 = std::max(ang(a.lo), ang(a.hi));
       if (m1 - m0 > 1e-4f) p.arc(t.c, r, m0, m1, w, col, ui::LineCap::Round);
-      if (a.focused) {
+      if (handle) {
         p.disc(polarAt(t.c, r, ang(a.end)), hr, col);
         p.ring(polarAt(t.c, r, ang(a.end)), hr, 0.75f * s, body);
       }
@@ -140,7 +144,7 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       p.line(pts[0], pts[1], w, col);
       for (const ui::Vec2 q : pts) p.disc(q, w * 0.5f, col);  // (round ends, as the rotary arcs have)
     }
-    if (a.focused && a.end >= t.shownLo && a.end <= t.shownHi) {
+    if (handle && a.end >= t.shownLo && a.end <= t.shownHi) {
       p.disc(t.at(a.end, i), hr, col);
       p.ring(t.at(a.end, i), hr, 0.75f * s, body);
     }
@@ -183,7 +187,7 @@ std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g
   if (arcs.empty()) return {};
   std::string mod;
   for (auto it = arcs.rbegin(); it != arcs.rend(); ++it) mod += (mod.empty() ? "" : "; ") + g.depthHelp(it->wire);
-  return "Modulation: " + mod + ". Drag an arc to set its depth (Shift: fine); Alt+click it: unipolar / bipolar. ";
+  return "Modulation: " + mod + ". Drag the ring to set the depth (Shift: fine), Alt+click it: unipolar / bipolar; the knob sets the base. ";
 }
 
 void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthArc& a, DepthGestures& g) {
@@ -244,10 +248,9 @@ ui::Rgba depthColour(const doc::Wire& w) noexcept {
 }
 
 void depthArcs(const doc::Project& p, std::span<const doc::WireId> focus, doc::DeviceId device, std::string_view param,
-               double pos, std::vector<DepthArc>& out) {
+               double pos, std::vector<DepthArc>& out, doc::WireId last) {
   out.clear();
-  if (focus.empty()) return;
-  bool any = false;
+  // (the cheap tests first: a few integer compares per wire, the name only on the device's own cables)
   for (const doc::Wire& w : doc::wiresOf(p)) {
     if (!w.depth() || w.toMixer() || w.to != device || w.param != param) continue;
     DepthArc a;
@@ -257,13 +260,11 @@ void depthArcs(const doc::Project& p, std::span<const doc::WireId> focus, doc::D
     a.focused = std::binary_search(focus.begin(), focus.end(), w.id);
     a.colour = depthColour(w);
     depthArcSpan(pos, w.amount, w.bipolar, a.lo, a.hi, a.end);
-    any = any || a.focused;
     out.push_back(a);
   }
-  if (!any) {
-    out.clear();
-    return;
-  }
+  if (out.size() < 2) return;
+  // MD.3: the focused ones outermost (on top), the one last touched under them, the rest in wire order.
+  std::stable_partition(out.begin(), out.end(), [last](const DepthArc& a) { return !a.focused && a.wire != last; });
   std::stable_partition(out.begin(), out.end(), [](const DepthArc& a) { return !a.focused; });
 }
 

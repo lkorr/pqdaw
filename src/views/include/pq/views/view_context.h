@@ -788,6 +788,9 @@ public:
   const std::vector<doc::WireId>& modulationFocus() const noexcept { return modFocus_; }
   uint64_t modulationFocusSerial() const noexcept { return modFocusSerial_; }
   void setModulationFocus(std::vector<doc::WireId> wires);
+  // MD.3: the Depth cable whose range was last dragged or flipped: drawn on top of its control's other rings.
+  doc::WireId lastDepthWire() const noexcept { return lastDepthWire_; }
+  void setLastDepthWire(doc::WireId w) noexcept { lastDepthWire_ = w; }
 
   // --- automation override (T3.15, SPEC §9.6) ---
   // A parameter with an automation lane that is changed by hand (a mixer drag, a type-in, the activator) is
@@ -1072,6 +1075,7 @@ private:
   doc::TrackId selectedTrack_{};
   std::vector<doc::WireId> modFocus_;  // MD.1
   uint64_t modFocusSerial_ = 0;
+  doc::WireId lastDepthWire_;  // MD.3
   doc::TrackId autoArm_{};  // KB.1: autoArmTrack
   void syncAutoArm();
   // KB.1: keyboardLayout's cache (the definition its tuning was built from, its degrees per equave).

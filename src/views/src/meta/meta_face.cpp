@@ -205,9 +205,21 @@ int32_t MetaFace::depthHit(ui::Vec2 local) const {
   return kNone;
 }
 
+int32_t MetaFace::depthHotAt(ui::Vec2 local) const {
+  if (const int32_t part = depthHit(local); part != kNone) return (part - kDepthPart) / kDepthStride;
+  for (size_t i = 0; i < type_->params.size(); ++i)
+    if (const std::optional<ui::Rect> r = paramRect(i); r && local.x >= r->x0 - 2.0f && local.x <= r->x1 + 2.0f &&
+                                                       local.y >= r->y0 - 2.0f && local.y <= r->y1 + 2.0f)
+      return static_cast<int32_t>(i);
+  return -1;
+}
+
 bool MetaFace::depthPointer(const FacePointer& e) {
   if (target_ == nullptr) return false;
   if (depthDrag_.active()) return depthDrag_.pointer(e, *target_);
+  // MD.3: the control under the pointer (its knob, its rings) lights its rings (the face repaints on the hovered part's
+  // change; hovered_ says when the pointer has left).
+  if (e.kind == FacePointer::Kind::Move || e.kind == FacePointer::Kind::Down) depthHot_ = depthHotAt(e.local);
   if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
   const int32_t part = depthHit(e.local);
   if (part == kNone) return false;
@@ -227,7 +239,8 @@ void MetaFace::paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const {
     const std::optional<DepthTrack> t = depthTrack(i);
     if (!t) continue;
     const std::span<const DepthArc> arcs = target_->depthArcs(i);
-    if (!arcs.empty()) views::paintDepthArcs(p, *t, arcs, env.theme->face.body);
+    const bool hot = static_cast<int32_t>(i) == depthHot_ && (hovered_ != kNone || depthDrag_.active());
+    if (!arcs.empty()) views::paintDepthArcs(p, *t, arcs, env.theme->face.body, hot);
   }
 }
 
