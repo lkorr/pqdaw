@@ -881,6 +881,12 @@ private:
       w_.number(PathSeg(&eat, size_t{1}), d.editorH);
       w_.endArray();
     }
+    if (!d.configured.empty()) {  // PB.7: the plugin params the user configured, in order
+      w_.key("configured");
+      w_.beginArray(false);
+      for (const uint32_t id : d.configured) w_.integer(id);
+      w_.endArray();
+    }
     if (d.meta) {  // TMM.3 (schema 10): one line per instance, by path
       const PathSeg mat(&at, "meta");
       w_.key("meta");
@@ -2506,7 +2512,7 @@ private:
   static constexpr std::string_view kDeviceKeys[] = {"id",       "patch",  "kind", "active", "params",
                                                      "settings", "source", "crlf", "rack", "name", "meta",
                                                      "chainInput", "group", "curves", "panel", "default", "plugin",
-                                                     "editorSize"};
+                                                     "editorSize", "configured"};
 
   std::vector<DevicePtr> devices(const PathSeg& listAt) {
     std::vector<DevicePtr> list;
@@ -2558,6 +2564,15 @@ private:
         if (n != 2) r_.failHere(f, "an editor size is [w, h]", ErrorCode::InvalidArgument);
         d.editorW = wh[0];
         d.editorH = wh[1];
+        break;
+      }
+      case 18: {  // PB.7: plugin param ids (checkList: plugin devices, each once)
+        r_.beginArray(f);
+        for (size_t i = 0; r_.nextElement(f); ++i) {
+          const int64_t v = r_.readInt(PathSeg(&f, i));
+          if (v < 0 || v > 0xFFFFFFFFll) r_.failHere(PathSeg(&f, i), "a plugin param id is 0 … 4294967295", ErrorCode::InvalidArgument);
+          d.configured.push_back(static_cast<uint32_t>(v));
+        }
         break;
       }
     }

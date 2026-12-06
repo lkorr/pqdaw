@@ -20,6 +20,11 @@
 //                of the next block), at most kMaxExposedPluginParams (the lowest ids first), so a 2000-param synth
 //                costs nothing for the ones nobody touches. A new exposed param is a structural change (a recompile of
 //                its track's unit; the instance survives).
+//   strip        PB.7 (docs/plans/PB.md PB.7): the params a plugin's node shows as sliders under its editor (and its plugin
+//                face shows first): its CONFIGURED ones (Device::configured, in that order: the Configure toggle and a
+//                gesture, SetPluginParamConfigured) and then, by id, the automated, wired and mapped ones
+//                (pluginStripParams). A value alone (a gesture, a knob turned) configures nothing: the strip is not the
+//                exposed list, which keeps feeding the lowering.
 //   lowering     the device calls its own patch, pluginCalleePatch (lower.h "Plugins"): `in x` (an effect) → one
 //                `plugin(slot, latency, x, sc, (id hi, id lo, p<id>)…)` atom → `out y`, its slot from LowerOptions::
 //                pluginSlotOf (the link's PluginPool; none: the slot is a pass-through), its latency from LowerOptions::
@@ -76,6 +81,10 @@ Device makePluginDevice(PluginRef ref, bool instrument);
 // The exposed params of plugin device `d` on track `t` of `p` (the header comment), ids ascending, at most
 // kMaxExposedPluginParams.
 std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d);
+
+// PB.7: the strip of plugin device `d` on track `t` of `p` (the header comment): Device::configured in order, then the
+// params with an automation lane, a modulation wire or a control mapping, ids ascending; only params the plugin has.
+std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d);
 
 // `p` with each listed plugin device's PluginRef::state set (a save writes the instances' states first and the project
 // that names them: the history is not touched — undo never restores a plugin's state, Q?-VP-e). Shares every track

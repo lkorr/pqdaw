@@ -480,7 +480,10 @@ void ArrangementView::onViewChange(uint32_t bits) {
     if (ctx_.freezeBusy()) scheduleFreezePoll(0.1);
   }
   if (bits & view_change::kShowAutomation)  // T4.18: a knob's "Show Automation"
-    if (const auto r = ctx_.takeShowAutomation()) automation_->showParam(r->track, r->param);
+    if (const auto r = ctx_.takeShowAutomation()) {
+      if (r->reveal) automation_->showParam(r->track, r->param);
+      else automation_->touchParam(r->track, r->param);  // PB.7: a plugin's own gesture (the last touched param)
+    }
   if (bits & view_change::kAutomation) {
     // T3.15: overridden envelopes turn grey, the LEDs too; "Re-enable Automation" shows while any is overridden.
     automation_->damageAll();

@@ -889,6 +889,11 @@ struct Device {
   // (SetEditorSize, Meta: one undo step); 0 × 0 = the editor's own size at 100 % (the size it opened at). The picture is
   // scaled to fit; a resizable editor is asked for it. Plugin devices only, kMinEditorSize … kMaxEditorSize.
   float editorW = 0.0f, editorH = 0.0f;
+  // PB.7 (pq/document/plugin_devices.h "strip"): a plugin device's CONFIGURED params — plugin param ids in the order the
+  // user configured them (the node editor's Configure toggle and a gesture in the plugin, or the strip's Remove: one
+  // SetPluginParamConfigured each, Meta: it changes no sound). With the automated, wired and mapped ones they are the
+  // params the node's parameter strip shows (pluginStripParams). Plugin devices only; unique ids.
+  std::vector<uint32_t> configured;
   bool hasPanel() const noexcept { return panel != nullptr && !panel->empty(); }
   const dsp::Curve* curve(std::string_view param) const noexcept;  // null: the declared curve
   const MetaInstance* metaAt(std::string_view path) const noexcept;  // nullptr: no entry

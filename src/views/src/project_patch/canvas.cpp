@@ -2425,8 +2425,9 @@ void ProjectCanvas::finishWire(Vec2 pos) {
     // TX.patching: a face's control (the Phase accumulator's frequency or phase, a VCA's knob …): that param;
     if (const FaceParamHit fh = faceParamAt(pos); !fh.param.empty() && fh.node < v.scene().modelNode.size()) {
       const uint32_t mn = v.scene().modelNode[fh.node];
-      if (mn < pp.nodes.size() && pp.nodes[mn].kind == NodeKind::Device && pp.nodes[mn].face != nullptr &&
-          v.scene().sceneNode[mn] == fh.node) {
+      // PB.7: a plugin's strip slider or plugin-face knob too (its param `p<id>`; before, such a drop opened the menu).
+      if (mn < pp.nodes.size() && pp.nodes[mn].kind == NodeKind::Device &&
+          (pp.nodes[mn].face != nullptr || pp.nodes[mn].editor || pp.nodes[mn].pluginFace) && v.scene().sceneNode[mn] == fh.node) {
         wire(pp.nodes[mn].device, fh.param);
         return;
       }

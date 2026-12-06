@@ -1,8 +1,9 @@
 // PB.4 (bug report 2026-12-05_14-22-01): a plugin device's PLUGIN FACE — the block of a plugin whose editor is not
 // projected into it (its editor Off, in its own Window, refused by the node probe, still opening, none at all, or no
 // editor host) is never an empty box: a title strip (the device's name), a line with the plugin's vendor and format, an
-// "Open editor" button, and the plugin's own params as knobs (pluginFaceParams: the exposed ones first; a knob turned
-// here exposes its param, as the Device view's "+" does). Knobs edit through the document's panel target (one undo step
+// "Open editor" button, and the plugin's own params as knobs (pluginFaceParams: PB.7: its strip params first — the
+// configured, automated, wired and mapped ones, doc::pluginStripParams —, then the exposed ones; a knob turned here
+// exposes its param, as the Device view's "+" does). A Depth cable into a knob shows its range ring (depth_arcs.h). Knobs edit through the document's panel target (one undo step
 // per drag, Shift: fine, double-click: the default). Idle: nothing runs; it paints from the document.
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include "internal.h"
 #include "pq/document/model.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/views/depth_arcs.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/theme.h"
 #include "pq/views/panel/element.h"
@@ -84,7 +86,7 @@ public:
     for (size_t i = 0; i < params_.size(); ++i) {
       const doc::Binding b = binding(i);
       const Rect c = cellRect(i);
-      const Vec2 o{(c.x0 + c.x1) * 0.5f, c.y0 + 4.0f + kKnobR};
+      const Vec2 o = pluginFaceKnobAt(i, params_.size(), block_.x);
       const double pos = target_ != nullptr ? std::clamp(target_->position(b), 0.0, 1.0) : 0.0;
       const bool hot = hovered_ == static_cast<int32_t>(i) || (dragging_ && drag_ == i);
       p.arc(o, kKnobR, kArc0, kArc0 + kArcSpan, 3.0f, th.face.track, ui::LineCap::Round);
@@ -93,6 +95,10 @@ public:
       const float a = kArc0 + kArcSpan * static_cast<float>(pos);
       p.line(o, {o.x + std::cos(a) * (kKnobR - 5.0f), o.y + std::sin(a) * (kKnobR - 5.0f)}, 1.5f, th.face.handle);
       p.textAligned({o.x, c.y1 - 8.0f}, names_[i], 9.0f, th.face.ink, 0.5f);
+      if (target_ != nullptr) {  // PB.7: a Depth cable's range ring (MD.3)
+        const std::span<const DepthArc> arcs = target_->depthArcs(b);
+        if (!arcs.empty()) paintDepthArcs(p, ringTrack(i), arcs, th.face.body, hot || (depth_.active() && drag_ == i));
+      }
     }
     if (more_ > 0)
       p.textAligned({block_.x * 0.5f, block_.y - m::kPluginFaceMoreH * 0.5f - 1.0f}, "+" + std::to_string(more_) + " more in the editor",
@@ -117,8 +123,10 @@ public:
     return kFrame;
   }
 
+  bool altPress(Vec2 l) const override { return ringAt(l).has_value(); }
   bool onPointer(const FacePointer& e) override {
     using K = FacePointer::Kind;
+    if (target_ != nullptr && depth_.pointer(e, *target_)) return true;  // PB.7: a ring's depth drag
     if (dragging_) {
       if (e.kind == K::Move || e.kind == K::Up) {
         const float scale = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
@@ -133,6 +141,14 @@ public:
     }
     if (e.kind != K::Down) return false;
     if (e.button != ui::PointerButton::Left) return false;  // the block's menu (Editor: Off / Window / In Node)
+    if (const std::optional<std::pair<size_t, size_t>> r = ringAt(e.local); r && target_ != nullptr) {  // PB.7
+      const std::span<const DepthArc> arcs = target_->depthArcs(binding(r->first));
+      if (r->second < arcs.size()) {
+        drag_ = r->first;
+        depth_.press(e, ringTrack(r->first), arcs[r->second], *target_);
+        return true;
+      }
+    }
     const int32_t part = hitTest(e.local, e.pxPerUnit);
     if (part == kButton) {
       if (canOpen()) openPluginEditor(view_.context(), device_);
@@ -153,9 +169,10 @@ public:
     }
     return false;  // the block's (select, move; a double-click opens the editor: the canvas, openPluginEditor)
   }
-  bool dragging() const noexcept override { return dragging_; }
+  bool dragging() const noexcept override { return dragging_ || depth_.active(); }
   void cancelDrag() override {
     if (dragging_ && target_ != nullptr) target_->cancel();
+    if (target_ != nullptr) depth_.cancel(*target_);
     dragging_ = false;
   }
   ui::Cursor cursor(int32_t part) const noexcept override {
@@ -172,6 +189,9 @@ public:
                                 : std::string();
       body += (body.empty() ? "" : ". ");
       body += "Drag up / down to change it (Shift: fine), double-click for its default. A wire dropped here drives it.";
+      if (target_ != nullptr)  // PB.7: the rings' sources first
+        if (const std::string help = depthArcsHelp(target_->depthArcs(binding(static_cast<size_t>(part))), *target_); !help.empty())
+          body = help + body;
       return;
     }
     pluginBlockInfo(view_.context(), *d, title, body);
@@ -180,6 +200,20 @@ public:
   std::string paramAt(Vec2 local) const override {
     const int32_t part = hitTest(local, 1.0f);
     return part >= 0 && static_cast<size_t>(part) < params_.size() ? doc::pluginParamName(params_[static_cast<size_t>(part)]) : std::string();
+  }
+  // PB.7: a wire into a param shown as a knob ends on the knob.
+  std::optional<ControlAnchor> controlAnchor(std::string_view param) const override {
+    (void)sync();
+    const std::optional<uint32_t> id = doc::pluginParamId(param);
+    for (size_t i = 0; id && i < params_.size(); ++i)
+      if (params_[i] == *id) {
+        ControlAnchor a;
+        a.at = pluginFaceKnobAt(i, params_.size(), block_.x);
+        a.radius = kKnobR;
+        a.clear = m::kPluginFaceCellW * 0.5f - 2.0f;
+        return a;
+      }
+    return std::nullopt;
   }
 
 private:
@@ -205,15 +239,16 @@ private:
       return "Opens its editor in a window (it cannot be shown inside the node).";
     return "Shows its editor inside this node.";
   }
-  // The params shown and their labels, again when the device changed (a knob exposed, a rename).
+  // The params shown and their labels, again when the document changed (a knob exposed, a rename, PB.7: a param
+  // configured, automated, wired or mapped).
   const doc::Device* sync() const {
     const doc::Snapshot& s = view_.context().doc();
     const doc::DeviceLoc loc = s != nullptr ? doc::findDevice(*s, device_) : doc::DeviceLoc{};
     if (loc.device == nullptr) return nullptr;
     const doc::Device* d = loc.device;
-    if (d == synced_.get()) return d;
-    synced_ = loc.list()[loc.index];
-    params_ = pluginFaceParams(*d, &more_);
+    if (s == synced_) return d;
+    synced_ = s;
+    params_ = pluginFaceParams(*d, doc::pluginStripParams(*s, *loc.track, *d), &more_);
     names_.clear();
     for (const uint32_t id : params_) {
       const doc::PluginParamRef* r = d->plugin != nullptr ? d->plugin->param(id) : nullptr;
@@ -224,6 +259,20 @@ private:
     return d;
   }
   doc::Binding binding(size_t i) const { return doc::controlBinding(device_, doc::pluginParamName(params_[i])); }
+  // PB.7: knob i's range rings (just outside its arc) and the ring (knob, arc) under `l`.
+  DepthTrack ringTrack(size_t i) const {
+    return DepthTrack::rotary(pluginFaceKnobAt(i, params_.size(), block_.x), kKnobR + 3.0f, kArc0, kArcSpan, kDragPx);
+  }
+  std::optional<std::pair<size_t, size_t>> ringAt(Vec2 l) const {
+    if (target_ == nullptr) return std::nullopt;
+    (void)sync();
+    for (size_t i = 0; i < params_.size(); ++i) {
+      const size_t n = target_->depthArcs(binding(i)).size();
+      if (n == 0) continue;
+      if (const std::optional<size_t> k = depthArcAt(ringTrack(i), l, n)) return std::make_pair(i, *k);
+    }
+    return std::nullopt;
+  }
   Rect buttonRect() const noexcept {
     const float y = m::kEditorTitleH + m::kPluginFaceInfoH + 2.0f;
     return {m::kPluginFacePad, y, block_.x - m::kPluginFacePad, y + m::kPluginFaceButtonH};
@@ -243,7 +292,7 @@ private:
   Vec2 block_;
   std::unique_ptr<panel::PanelTarget> target_;
   FaceHost* host_ = nullptr;
-  mutable doc::DevicePtr synced_;  // the device the lists were made from (immutable: a change is a new one)
+  mutable doc::Snapshot synced_;  // the document the lists were made from (immutable: a change is a new one)
   mutable std::vector<uint32_t> params_;
   mutable std::vector<std::string> names_;
   mutable size_t more_ = 0;
@@ -251,20 +300,26 @@ private:
   size_t drag_ = 0;
   double from_ = 0.0;
   Vec2 press_{0.0f, 0.0f};
+  DepthArcDrag depth_;  // PB.7
 };
 
 }  // namespace
 
-std::vector<uint32_t> pluginFaceParams(const doc::Device& d, size_t* more) {
+std::vector<uint32_t> pluginFaceParams(const doc::Device& d, std::span<const uint32_t> strip, size_t* more) {
   std::vector<uint32_t> out;
   if (more != nullptr) *more = 0;
   if (d.plugin == nullptr) return out;
   size_t eligible = 0;
+  for (const uint32_t id : strip) {  // PB.7: the strip first (whatever its flags: the user chose it)
+    ++eligible;
+    if (out.size() < m::kPluginFaceKnobs) out.push_back(id);
+  }
   for (const bool exposed : {true, false})
     for (const doc::PluginParamRef& r : d.plugin->params) {
       if ((r.flags & kHiddenFlags) != 0) continue;
       // (a 2000-param synth with nothing exposed: no name built per param)
       if ((!d.params.empty() && d.param(doc::pluginParamName(r.id)) != nullptr) != exposed) continue;
+      if (!strip.empty() && std::find(strip.begin(), strip.end(), r.id) != strip.end()) continue;
       ++eligible;
       if (out.size() < m::kPluginFaceKnobs) out.push_back(r.id);
     }
@@ -272,9 +327,18 @@ std::vector<uint32_t> pluginFaceParams(const doc::Device& d, size_t* more) {
   return out;
 }
 
-ui::Vec2 pluginFaceSize(const doc::Device& d) {
+ui::Vec2 pluginFaceKnobAt(size_t i, size_t count, float blockW) {
+  const size_t cols = std::min(m::kPluginFaceCols, std::max<size_t>(1, count));
+  const float rowW = static_cast<float>(cols) * m::kPluginFaceCellW;
+  const float x0 = (blockW - rowW) * 0.5f + static_cast<float>(i % cols) * m::kPluginFaceCellW;
+  const float top = m::kEditorTitleH + m::kPluginFaceInfoH + 2.0f + m::kPluginFaceButtonH + 4.0f;
+  const float y0 = top + static_cast<float>(i / cols) * m::kPluginFaceCellH;
+  return {x0 + m::kPluginFaceCellW * 0.5f, y0 + 4.0f + kKnobR};
+}
+
+ui::Vec2 pluginFaceSize(const doc::Device& d, std::span<const uint32_t> strip) {
   size_t more = 0;
-  const size_t n = pluginFaceParams(d, &more).size();
+  const size_t n = pluginFaceParams(d, strip, &more).size();
   const size_t cols = std::min(m::kPluginFaceCols, std::max<size_t>(1, n)), rows = n == 0 ? 0 : (n + cols - 1) / cols;
   const float w = std::max(m::kPluginFaceMinW, static_cast<float>(cols) * m::kPluginFaceCellW + 2.0f * m::kPluginFacePad);
   const float knobs = n == 0 ? 20.0f : static_cast<float>(rows) * m::kPluginFaceCellH;

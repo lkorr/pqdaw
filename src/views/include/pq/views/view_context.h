@@ -821,12 +821,33 @@ public:
 
   // T4.18: "Show Automation" (a knob's context menu): asks the arrangement to show `p`'s lane under `track` (the
   // device's track). Notifies kShowAutomation; the arrangement takes the request (takeShowAutomation) and shows it.
+  // PB.7: `reveal` false — a TOUCH (a plugin's own gesture): the track's chooser (automation mode) and its follow lane,
+  // when its lanes are shown, follow `p`; hidden lanes stay hidden (ArrangementAutomation::touchParam).
   struct ShowAutomationRequest {
     doc::TrackId track;
     doc::ParamRef param;
+    bool reveal = true;
   };
-  void showAutomation(doc::TrackId track, const doc::ParamRef& p);
+  void showAutomation(doc::TrackId track, const doc::ParamRef& p, bool reveal = true);
   std::optional<ShowAutomationRequest> takeShowAutomation() noexcept;
+
+  // --- PB.7: plugin params touched, Configure (docs/plans/PB.md PB.7) ---
+  // A gesture in a plugin's own editor on its param `param` (ProjectLink's pump: a VST3 beginEdit / CLAP gesture, or a
+  // value without one): that param is the LAST TOUCHED one (lastTouchedParam) and its track's automation follows it
+  // (showAutomation with reveal false: the chooser, the follow lane; no lane is created). While Configure is on for the
+  // device (pluginConfiguring), the param joins the device's configured params, its parameter strip (one undo step,
+  // SetPluginParamConfigured); off, a gesture adds nothing. Strip slider presses and in-app knobs touch through the
+  // canvas (showControlAutomation) and set lastTouchedParam too.
+  void pluginParamTouched(doc::DeviceId device, uint32_t param);
+  struct TouchedParam {
+    doc::DeviceId device;
+    std::string param;  // the device param's name ("p<id>" for a plugin's)
+  };
+  const std::optional<TouchedParam>& lastTouchedParam() const noexcept { return lastTouched_; }
+  void setLastTouchedParam(doc::DeviceId device, std::string param) { lastTouched_ = TouchedParam{device, std::move(param)}; }
+  // The node editor's Configure toggle (view state, per device, not saved).
+  bool pluginConfiguring(doc::DeviceId device) const noexcept;
+  void setPluginConfiguring(doc::DeviceId device, bool on);
 
   // --- layout state ---
   bool detailVisible() const noexcept { return detailVisible_; }
@@ -1100,6 +1121,8 @@ private:
   bool recordTouch(const doc::StoreEvent& e, const doc::ParamRef& r, Ticks tick);
   bool releaseTouches(bool cancel);
   std::optional<ShowAutomationRequest> showAutomation_;  // T4.18
+  std::optional<TouchedParam> lastTouched_;   // PB.7
+  std::vector<doc::DeviceId> configuring_;    // PB.7: devices with Configure on
   std::string status_;
   TransportLoop loopSent_{};
   bool loopSentValid_ = false;

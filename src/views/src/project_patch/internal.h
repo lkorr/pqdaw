@@ -135,7 +135,8 @@ inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
 // VP.6: the SceneFace path of a plugin device drawn as its node editor ("<prefix><editor w>x<h>:<block w>x<h>").
 inline constexpr std::string_view kEditorFacePrefix = "\x01" "editor:";
 // VP.6 (editor_face.cpp): the face of a node editor — the editor's picture under a title strip, input forwarded.
-std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 editor, ui::Vec2 block);
+std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, ui::Vec2 editor, ui::Vec2 block,
+                                     std::unique_ptr<panel::PanelTarget> target);  // PB.7: the strip edits through it
 // PB.4: the SceneFace path of a plugin device drawn as its plugin face ("<prefix><block w>x<h>").
 inline constexpr std::string_view kPluginFacePrefix = "\x01" "plugin-face:";
 // PB.4 (plugin_face.cpp): the face of a plugin block that does not show its editor — name, vendor and format, the "Open

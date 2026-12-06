@@ -623,6 +623,7 @@ bool ProjectPatchView::showControlAutomation(const doc::Binding& b) {
   const doc::DeviceLoc l = snap ? doc::findDevice(*snap, b.device) : doc::DeviceLoc{};
   if (l.track == nullptr || l.device == nullptr) return false;
   const doc::ParamRef r = doc::ParamRef::device(b.device, b.name);
+  ctx_.setLastTouchedParam(b.device, b.name);  // PB.7
   if (device_chain::macroMappingOf(*snap, b.device, b.name) && findAutomationLane(*snap, r).lane == nullptr) return false;
   return showParamAutomation(l.track->id, r, &b);
 }

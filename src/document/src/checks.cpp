@@ -652,6 +652,12 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
     if (!(dev.editorW >= kMinEditorSize && dev.editorW <= kMaxEditorSize && dev.editorH >= kMinEditorSize && dev.editorH <= kMaxEditorSize))
       return invalid("an editor size is 32 … 4096 world units each way (or 0 × 0: the editor's own)");
   }
+  if (!dev.configured.empty()) {  // PB.7 (model.h Device::configured)
+    if (!isPluginDevice(dev)) return invalid("only a plugin device has configured params");
+    std::vector<uint32_t> ids = dev.configured;
+    std::sort(ids.begin(), ids.end());
+    if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) return invalid("a configured param is listed once");
+  }
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
     if (!isValueDevice(dev)) return invalid("only a value block has a default knob position");
     if (!(*dev.defaultPosition >= 0.0 && *dev.defaultPosition <= 1.0))

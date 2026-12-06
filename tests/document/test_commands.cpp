@@ -711,6 +711,40 @@ std::vector<Case> cases() {
                  CHECK(d->editorW == 480.0f);
                  CHECK(d->editorH == 300.0f);
                }});
+  c.push_back({"SetPluginParamConfigured", [](Fixture& f) -> Command {  // PB.7: a plugin param joins the strip (Meta)
+                 PluginRef ref;
+                 ref.format = "vst3";
+                 ref.uid = "0123456789ABCDEF0123456789ABCDEF";
+                 ref.name = "Fx";
+                 ref.mainIn = ref.mainOut = 2;
+                 for (uint32_t id : {7u, 9u}) {
+                   PluginParamRef pr;
+                   pr.id = id;
+                   pr.name = "P" + std::to_string(id);
+                   ref.params.push_back(pr);
+                 }
+                 auto e = ops::addPluginDevice(*f.store.current(), f.store.ids(), f.lead, ref, false);
+                 REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+                 REQUIRE(f.store.dispatch(e->command).ok());
+                 chain.fx = e->devices.at(0);
+                 REQUIRE(f.store.dispatch(SetPluginParamConfigured{chain.fx, 9, true}).ok());
+                 CHECK_FALSE(f.store.dispatch(SetPluginParamConfigured{chain.fx, 8, true}).ok());  // (no such param)
+                 return SetPluginParamConfigured{chain.fx, 7, true};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
+                 const Device* d = findDevice(*f.store.current(), chain.fx).device;
+                 REQUIRE(d != nullptr);
+                 CHECK(d->configured == std::vector<uint32_t>{9, 7});  // in the order configured
+                 const DeviceLoc l = findDevice(*f.store.current(), chain.fx);
+                 CHECK(pluginStripParams(*f.store.current(), *l.track, *d) == std::vector<uint32_t>{9, 7});
+                 const auto text = serializeProject(f.doc());  // saved, and loaded in the same order
+                 REQUIRE(text.ok());
+                 const auto back = parseProject(*text);
+                 REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+                 const Device* b = findDevice(*back->project, chain.fx).device;
+                 REQUIRE(b != nullptr);
+                 CHECK(b->configured == std::vector<uint32_t>{9, 7});
+               }});
   // ---- modulation wires (T4.7): withWire adds chain.wire = inst.lfo → fx.gain.
   static WireId wire;
   auto withWire = [withChain](Fixture& f) {

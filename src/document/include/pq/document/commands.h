@@ -256,6 +256,9 @@ struct SetDeviceSetting { DeviceId device; std::string setting; std::optional<do
 struct RenameDevice { DeviceId device; std::string name; };
 // PB.5: Meta. A plugin device's node editor size (Device::editorW / editorH, world units; 0 × 0: the editor's own size).
 struct SetEditorSize { DeviceId device; float w = 0.0f, h = 0.0f; };
+// PB.7: Meta. Plugin param `param` of a plugin device joins its configured params (Device::configured, at the end) or
+// leaves them (`configured` false). A param the plugin does not have is refused.
+struct SetPluginParamConfigured { DeviceId device; uint32_t param = 0; bool configured = true; };
 // TX.groups: puts a block of a track into group `group` (a group device of the same track), or takes it out (invalid); a
 // member is never on the main path (main_path.h). GU.2: Structural (membership decides whether a block runs per note:
 // an instrument group's members at any depth); groups nest (a group may go into another group; no cycles).
@@ -342,6 +345,7 @@ using CommandVariant = std::variant<
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
     SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
+    SetPluginParamConfigured,
     SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap,
     AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData,
     Batch>;

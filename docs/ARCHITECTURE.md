@@ -1011,7 +1011,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Code editor** (T4.4, `pq/ui/code_editor.h`): a multi-line UTF-8 editor widget — caret / selection at code point boundaries, keyboard and mouse editing (docs/HOTKEYS.md), Enter keeps the indent, its own scrolling, line numbers, syntax colours through a `CodeHighlighter` (per line, with a carried state such as "inside a block comment"), `CodeMark`s (wavy underline, gutter marker, the message after the line). User edits change its text at once and are reported through `onEdit(offset, removed, inserted, typing)`; undo belongs to the owner (Ctrl+Z bubbles up), which applies changes back with `replace`. Paint shapes only the visible lines (one run per coloured token, through the text system's run cache); no caret blink (idle when focused).
 - **Text frames**: `TextSystem::beginFrame()` once per frame (the app loop and `TestDriver` call it). A `TextRun` stays valid until the next `beginFrame()`/`clearRunCache()`: the run cache is trimmed only there (M8). `TextRun` carries per-cluster caret stops (`carets`, `caretX`, `hitTest`, LTR) and `shapeTruncated`/`drawTruncated` cut at a cluster boundary and append "…" (`truncated`, `visibleBytes`).
 
-### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11, VP.13a, PB.1; docs/plans/VP.md D2, D3)
+### Plugin hosting (VP.3, VP.4, VP.4b, VP.5, VP.6, VP.6b, VP.6c, VP.7, VP.11, VP.13a, PB.1, PB.7; docs/plans/VP.md D2, D3)
 - **Layer** (`src/plugins`, VP.3): `PluginInstance` (VST3 / CLAP behind one facade; one process call per block),
   `HostRequests` (lock-free flags + an edit queue for the main thread), the scanner (`pqdaw --scan-plugin`, a child
   process per file, a cache). VP.6b, what real plugins need of the host: plugin code runs only on a thread that is an
@@ -1224,7 +1224,18 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   stop of `UiTree::dispatchKey` → `Face::onLeftoverKey`); the face's keys button gives it every key and text, sent to
   the child the press focused (Q?-VP-l, Q?-VP.6-b; the button again, Esc or a press elsewhere gives them back, also the
   Win32 focus); keys an editor passes to its parent (our host) go
-  back to the app. Popups: SetWinEventHook(EVENT_OBJECT_SHOW) on this thread — a window owned by a host, or a menu over /
+  back to the app. PB.7, **parameter strip**: `Device::configured` (plugin param ids in the order configured; Meta
+  `SetPluginParamConfigured`, one undo step each, saved as the device's `"configured"`) with the automated, wired and
+  mapped params make `doc::pluginStripParams` — not the exposed list (a value alone configures nothing; the exposed
+  params keep feeding the lowering). The node editor draws them under its picture as rows (name, horizontal slider,
+  value; `pluginStripHeight` grows the block; a wire into one ends on its handle, `controlAnchor`; a cable dropped on a
+  row drives it, `paramAt`; Depth bands from `depth_arcs.h`; right-click → Remove from Strip); the plugin face shows
+  them as its first knobs (rings, anchors too). The title's Configure toggle is view state
+  (`ViewContext::pluginConfiguring`). A gesture in the plugin (`ProjectLink::pumpPlugins`: Begin, or a Value outside a
+  gesture) calls `ViewContext::pluginParamTouched`: the LAST TOUCHED param (`lastTouchedParam`; strip / in-app control
+  presses set it through `showControlAutomation`), its track's chooser and follow lane re-pointed without showing hidden
+  lanes or making a lane (`showAutomation(…, reveal = false)` → `ArrangementAutomation::touchParam`); with Configure on
+  it is configured. Drawing on that lane makes the lane (the existing path), so the param joins the strip. Popups: SetWinEventHook(EVENT_OBJECT_SHOW) on this thread — a window owned by a host, or a menu over /
   near one (or the last pressed editor's menu) — moved to where the node shows its position. Zoom settled →
   `zoomSettled`: CLAP gui.set_scale / VST3 content scale at the zoom (≥ the display scale, ≤ 2×, quarter steps) and the
   editor sized to world × scale: more texels, same block. Resize: an editor's request (`HostRequests::guiResizeSerial`)
