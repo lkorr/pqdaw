@@ -644,3 +644,82 @@ TEST_CASE("matrix: a cable of another width is cut at the Matrix's input, in the
   CHECK(r.error.empty());
   CHECK(r.cut.at(0) == "4 lanes into a module set to 8 lanes: set its lane count to 4");
 }
+
+namespace {
+
+// L and R energies of a mono noise burst (broadcast to the lanes, as the bug report's synth) → Matrix (N, stages, mix,
+// Smear 13 ms as in the report) → Merge.
+struct Ears {
+  double l = 0.0, r = 0.0;
+  std::vector<float> L, R;
+};
+double sum2(const std::vector<float>& x) {
+  double s = 0.0;
+  for (const float v : x) s += static_cast<double>(v) * v;
+  return s;
+}
+Ears monoThroughMatrix(uint32_t n, uint32_t stages, double mix) {
+  Song s;
+  IdSource ids;
+  Circuit c(ids);
+  const DeviceId burst = c.op2("mul", c.noise(5), c.window(c.clock(), 600.0));
+  MatrixOptions o;
+  o.inGroup = c.group;
+  o.lanes = n;
+  o.stages = stages;
+  o.mix = mix;
+  o.smearSeconds = 0.013;
+  o.guard = false;
+  MatrixRoles mx;
+  c.take(matrixBlocks(ids, o, &mx));
+  const WireId in = c.wire(burst, "out", mx.group, kMainPort);
+  const LaneModuleRoles merge = c.lanes(LaneModule::Merge, n, mx.group, kMainPort);
+  c.out(merge.group, kMainPort);
+  s.place(c.set);
+  const Rendered r = render(s, kStart + 600 + 4096, {s.idOf(in)});
+  REQUIRE_MESSAGE(r.error.empty(), r.error);
+  REQUIRE_MESSAGE(r.cut.at(0).empty(), r.cut.at(0));  // a mono signal broadcasts to the lanes
+  Ears e;
+  e.l = sum2(r.L), e.r = sum2(r.R);
+  e.L = r.L, e.R = r.R;
+  return e;
+}
+
+}  // namespace
+
+// BR.N (bug report 2026-12-05 19-17-19: "when the number is set to anything other than 2 for matrix and merge, stages 1
+// and 2 do absolutely nothing"): every butterfly turned the same way gathered equal lanes into the last one at Mix 1, so
+// Stages 1 → Merge was hard right, and Stages 2 delayed that one lane only and Mix 2 → Merge cancelled it exactly (silent;
+// at Mix 0.55 nearly so). Now (matrixButterflyTurnsBack) both ears sound at every N, Mix and stage count, and a second
+// stage audibly smears what the first passes.
+TEST_CASE("matrix: a mono signal through 2 … 16 lanes and Merge sounds on both ears at Stages 1 and 2, and Stages 2 smears it") {
+  for (const uint32_t n : kLaneCounts) {
+    CAPTURE(n);
+    const Ears dry = monoThroughMatrix(n, 1, 0.0);  // Mix 0: the identity
+    REQUIRE(dry.l > 1.0);
+    REQUIRE(dry.r == doctest::Approx(dry.l).epsilon(1e-6));
+    for (const double mix : {0.55, 1.0}) {
+      CAPTURE(mix);
+      const Ears one = monoThroughMatrix(n, 1, mix), two = monoThroughMatrix(n, 2, mix);
+      if (n > 2) {  // (2 lanes: one rotation, whose Mix 1 pans a mono signal to one side — as ever)
+        CHECK(one.l > 0.25 * dry.l);
+        CHECK(one.r > 0.25 * dry.r);
+      }
+      if (mix == 1.0 && (n == 4 || n == 16)) {  // equal lanes are Mix 1's eigenvector there: unchanged
+        CHECK(one.l == doctest::Approx(dry.l).epsilon(1e-4));
+        CHECK(one.r == doctest::Approx(dry.r).epsilon(1e-4));
+      }
+      // (Smeared, the lanes no longer add up in phase at the Merge: an ear gets about one lane's energy, dry / (N / 2).)
+      const double lane = dry.l / (static_cast<double>(n) / 2.0);
+      CHECK(two.l > 0.25 * lane);
+      CHECK(two.r > 0.25 * lane);
+      // The second stage's delays moved it: not the first stage's output sample by sample.
+      double moved = 0.0, top = 0.0;
+      for (size_t i = 0; i < one.L.size(); ++i) {
+        moved = std::max(moved, static_cast<double>(std::fabs(two.L[i] - one.L[i])));
+        top = std::max(top, static_cast<double>(std::fabs(one.L[i])) + std::fabs(one.R[i]));
+      }
+      CHECK(moved > 0.1 * top);
+    }
+  }
+}

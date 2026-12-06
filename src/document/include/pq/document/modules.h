@@ -718,8 +718,14 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 //   Mix     0 … 1 (default 1). A "Mix k" group: θ = Mix · 45°, s = sin θ, c = √(max(1 − s², 0)) — c² + s² = 1 by
 //           construction, whatever the sine kernel's last bits — then log2 N stages of butterflies on `channel` pairs
 //           (i, i + span), span = 1, 2, … N / 2:  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`),
-//           repacked. Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the
-//           signs (every entry ±1 / √N). 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
+//           or the other way round (a' = c·a + s·b, b' = c·b − s·a) where matrixButterflyTurnsBack says (BR.N), repacked.
+//           Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the signs (every
+//           entry ±1 / √N). BR.N: the turns are chosen so that EQUAL lanes (a mono signal broadcast, or what Lanes makes of
+//           one) are not gathered into one lane — with every butterfly turned the same way, Mix 1 put all of them on the
+//           last lane, the Delays after it delayed that one lane only, and Mix 2 → Merge cancelled it exactly (Stages 2
+//           silent, Stages 1 hard right, at 4 … 16 lanes). Now Mix 1 keeps equal lanes equal at 4 and 16 lanes and spreads
+//           them over half of the lanes at 8, both ears of a Merge after it alike (matrixButterflyTurnsBack: the
+//           trade-off). Same atoms, same cost. 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
 //           cost one evaluation per block in which Mix moves (a Control region), or per sample when a cable drives Mix
 //           at audio rate — then the matrix is orthogonal sample by sample. While the KNOB moves, the engine ramps c and
 //           s linearly over the block (schedule.h "Param ramps"): the pair runs along a chord of the unit circle, so the
@@ -783,6 +789,16 @@ struct MatrixOptions {
   bool active = true;
 };
 BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
+// BR.N: whether the butterfly on lanes (i, i + span) of an N-lane Mix turns the other way (a' = c·a + s·b,
+// b' = c·b − s·a). The levels pair up from the last: in a pair (span / 2, span) the level `span` turns back where bit
+// span / 2 of i is CLEAR, the level `span / 2` where bit `span` is set; with log2 N odd the first level (span 1) where
+// bit 2 is set. (From an exhaustive search over per-level index-bit masks and polarities, N = 2 … 16: at Mix 1 it leaves
+// as few lanes empty as a butterfly network can — none at 4 and 16, half at 8 — for equal and for alternating lanes;
+// every lane's delay of the next stage reaches both ears of a Merge; and equal lanes pass Mix 1 → Merge unchanged at 4
+// and 16 lanes (they are its eigenvector), at −3 dB on both ears at 8. The price: at 4 and 16 lanes a stereo pair's
+// side (L = −R) leaves Mix 1 → Merge silent (at 4 lanes no butterfly network passes both mid and side; the mono case
+// won); its energy is in the lanes, so a Delays stage after it brings it out. 2 lanes is a plain rotation.)
+bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
 DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage);
 // … and what is inside it (no group device): "Mix k" reading the Matrix's Mix block `mix`, "Delays `stage`" reading
