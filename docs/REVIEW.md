@@ -3110,3 +3110,18 @@ Per display (how it was drawn → what was wrong → what changed):
   resets, Enter types; any other key (Esc, Space…) works as before.
 - **Please check:** the focus ring's look on the popup knobs; whether Shift+arrow should be the tuning's equave in
   non-octave tunings (it is 1200 c, your earlier call: Q349); whether Audio From should lose its device entries.
+
+## 2026-12-06 · MD.4 · Range rings on every automatable control (👁)
+- **What changed:** every control on a module's face or opened panel that drives an automatable param now shows a
+  Depth cable's range, can be dragged for depth, Alt+clicked for polarity, and takes a dropped cable — through one
+  panel mechanism, so new element kinds get it with no code. Knobs / sliders / dials keep their own rings; the rest get
+  a generic one: a ring round a small squarish control (toggles, EQ nodes' Gain, the Noise slope), a band under a wide
+  one (menus, tabs, number boxes, EQ strip boxes). Stepped controls (menus, tabs, toggles) show the range snapped to
+  the steps it actually switches over. The Delay Tap's time slider: a band right under its groove, along its travel.
+  EQ nodes: a cable dropped on a node drives its Frequency; the Frequency's range is a band under the node across the
+  plot (it lines up with the frequencies it sweeps), Gain's a ring round the node. A ring now wins over the cable plug
+  lying on it (on small knobs the plug used to cover the whole ring). The grab band is tighter (no longer an empty ring
+  slot past the outermost ring) but never under ~4 screen px when zoomed out. Goldens
+  `tests/views/golden/depth-ring-delay-time.png`, `depth-ring-discrete.png`, `depth-ring-eq-node.png`.
+- **Please check:** the generic band under menus / toggles (placement next to tight neighbours); the EQ Frequency band
+  across the plot (it takes presses along its 2-unit strip under the node); the Gain ring round a node.
