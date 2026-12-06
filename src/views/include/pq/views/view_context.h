@@ -256,6 +256,8 @@ struct RollHelpView {
   bool operator==(const RollHelpView&) const = default;
 };
 
+class DepthWireIndex;  // pq/views/depth_arcs.h
+
 class ViewContext {
 public:
   // A new default project (doc::makeDefaultProject). `transport` must outlive the context.
@@ -791,6 +793,8 @@ public:
   // MD.3: the Depth cable whose range was last dragged or flipped: drawn on top of its control's other rings.
   doc::WireId lastDepthWire() const noexcept { return lastDepthWire_; }
   void setLastDepthWire(doc::WireId w) noexcept { lastDepthWire_ = w; }
+  // MD.4: the Depth cables by driven device, of the current snapshot (built lazily; views::depthArcs reads it).
+  DepthWireIndex& depthWires() const;
 
   // --- automation override (T3.15, SPEC §9.6) ---
   // A parameter with an automation lane that is changed by hand (a mixer drag, a type-in, the activator) is
@@ -1097,6 +1101,7 @@ private:
   std::vector<doc::WireId> modFocus_;  // MD.1
   uint64_t modFocusSerial_ = 0;
   doc::WireId lastDepthWire_;  // MD.3
+  mutable std::unique_ptr<DepthWireIndex> depthWires_;  // MD.4
   doc::TrackId autoArm_{};  // KB.1: autoArmTrack
   void syncAutoArm();
   // KB.1: keyboardLayout's cache (the definition its tuning was built from, its degrees per equave).

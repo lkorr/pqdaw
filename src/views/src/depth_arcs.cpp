@@ -115,6 +115,56 @@ ui::Vec2 DepthTrack::at(float t, size_t i) const noexcept {
   return {p0.x + (p1.x - p0.x) * t + side.x * o, p0.y + (p1.y - p0.y) * t + side.y * o};
 }
 
+// ---- MD.4: the generic track, stepped arcs ----------------------------------------------------------------------------
+
+DepthTrack& DepthTrack::translate(ui::Vec2 d) noexcept {
+  c = {c.x + d.x, c.y + d.y};
+  p0 = {p0.x + d.x, p0.y + d.y};
+  p1 = {p1.x + d.x, p1.y + d.y};
+  return *this;
+}
+
+DepthTrack& DepthTrack::outward(float by) noexcept {
+  if (kind == Kind::Rotary) r0 += by;
+  else off0 += by;
+  return *this;
+}
+
+ui::Rect DepthTrack::bounds(size_t count) const noexcept {
+  const float reach = step * static_cast<float>(count > 0 ? count - 1 : 0) + 4.0f * scale;  // (the handle's radius)
+  if (kind == Kind::Rotary) {
+    const float r = r0 + reach;
+    return {c.x - r, c.y - r, c.x + r, c.y + r};
+  }
+  const ui::Vec2 a = at(shownLo, 0), b = at(shownHi, 0);
+  const float o = reach + 2.0f * scale;
+  return {std::min(a.x, b.x) - o, std::min(a.y, b.y) - o, std::max(a.x, b.x) + o, std::max(a.y, b.y) + o};
+}
+
+DepthTrack genericDepthTrack(const ui::Rect& r) noexcept {
+  const float w = std::max(r.x1 - r.x0, 1e-3f), h = std::max(r.y1 - r.y0, 1e-3f);
+  constexpr float kGap = 2.5f, kSquare = 1.6f, kKnobDragPx = 200.0f, kBandDragPx = 150.0f;
+  if (std::max(w, h) <= kSquare * std::min(w, h)) {
+    // a knob's sweep: 270° from the lower left, clockwise (y down), round the control's circumscribed circle
+    constexpr float kSweep = 1.5f * std::numbers::pi_v<float>;
+    const float a0 = 0.5f * std::numbers::pi_v<float> + (2.0f * std::numbers::pi_v<float> - kSweep) * 0.5f;
+    return DepthTrack::rotary({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, 0.5f * std::hypot(w, h) + kGap, a0, kSweep, kKnobDragPx);
+  }
+  if (w > h) return DepthTrack::linear({r.x0, r.y1}, {r.x1, r.y1}, {0.0f, 1.0f}, kGap, kBandDragPx);
+  return DepthTrack::linear({r.x1, r.y1}, {r.x1, r.y0}, {1.0f, 0.0f}, kGap, kBandDragPx);
+}
+
+void snapDepthArcs(std::span<DepthArc> arcs, int32_t steps) noexcept {
+  if (steps < 2) return;
+  const float n = static_cast<float>(steps - 1);
+  auto snap = [n](float x) { return std::round(std::clamp(x, 0.0f, 1.0f) * n) / n; };
+  for (DepthArc& a : arcs) {
+    a.lo = snap(a.lo);
+    a.hi = snap(a.hi);
+    a.end = snap(a.end);
+  }
+}
+
 void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot) {
   const float s = t.scale;
   for (size_t i = 0; i < arcs.size(); ++i) {
@@ -151,7 +201,7 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
   }
 }
 
-std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count) noexcept {
+std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count, float pxPerUnit) noexcept {
   if (count == 0) return std::nullopt;
   const float s = t.scale;
   float d = 0.0f;  // across the track: past the first arc's radius, or beside the line past the first band
@@ -175,7 +225,8 @@ std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count) 
     d = dot(v, t.side) - t.off0;
   }
   const float last = t.step * static_cast<float>(count - 1);
-  if (d < -2.0f * s || d > last + t.step + 2.0f * s) return std::nullopt;
+  const float out = std::max(2.0f * s, pxPerUnit > 0.0f ? kDepthGrabPx / pxPerUnit : 0.0f);  // MD.4: outward only
+  if (d < -2.0f * s || d > last + out) return std::nullopt;
   size_t best = count - 1;  // the focused one (outermost) unless another is clearly nearer
   float bestD = std::fabs(d - last) - 0.75f * s;
   for (size_t i = 0; i < count; ++i)
@@ -247,12 +298,31 @@ ui::Rgba depthColour(const doc::Wire& w) noexcept {
   return kPalette[key % std::size(kPalette)];
 }
 
-void depthArcs(const doc::Project& p, std::span<const doc::WireId> focus, doc::DeviceId device, std::string_view param,
-               double pos, std::vector<DepthArc>& out, doc::WireId last) {
+std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& p, doc::DeviceId device) {
+  if (!built_ || of_ != p.wires) {
+    of_ = p.wires;
+    built_ = true;
+    byDevice_.clear();
+    const doc::WireList& ws = doc::wiresOf(p);
+    for (uint32_t i = 0; i < ws.size(); ++i)
+      if (ws[i].depth() && !ws[i].toMixer()) byDevice_.push_back({ws[i].to.value, i});
+    std::sort(byDevice_.begin(), byDevice_.end(), [](const Entry& a, const Entry& b) {
+      return a.device != b.device ? a.device < b.device : a.wire < b.wire;
+    });
+  }
+  const auto lo = std::lower_bound(byDevice_.begin(), byDevice_.end(), device.value, [](const Entry& e, uint32_t d) { return e.device < d; });
+  auto hi = lo;
+  while (hi != byDevice_.end() && hi->device == device.value) ++hi;
+  return {lo, hi};
+}
+
+void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc::WireId> focus, doc::DeviceId device,
+               std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last) {
   out.clear();
-  // (the cheap tests first: a few integer compares per wire, the name only on the device's own cables)
-  for (const doc::Wire& w : doc::wiresOf(p)) {
-    if (!w.depth() || w.toMixer() || w.to != device || w.param != param) continue;
+  const doc::WireList& ws = doc::wiresOf(p);
+  for (const DepthWireIndex::Entry& e : index.into(p, device)) {
+    const doc::Wire& w = ws[e.wire];
+    if (w.param != param) continue;
     DepthArc a;
     a.wire = w.id;
     a.depth = w.amount;

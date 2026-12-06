@@ -118,7 +118,14 @@ public:
 
   // ---- interaction ----
   bool interactive() const noexcept override { return true; }
-  bool hit(Vec2 local) const noexcept override { return face_ != nullptr && face_->elementAt(toChild(local)) >= 0; }
+  // (MD.4: and the child's range rings, which it draws, hits and drags itself)
+  bool hit(Vec2 local) const noexcept override {
+    return face_ != nullptr && (face_->ringAt(toChild(local), 0.0f) >= 0 || face_->elementAt(toChild(local)) >= 0);
+  }
+  bool altPress(Vec2 local, const PanelTarget& /*t*/, float pxPerUnit = 0.0f) const override {
+    return face_ != nullptr && face_->altPress(toChild(local), pxPerUnit * fit().k);
+  }
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& /*b*/, const Rect& /*r*/) const override { return std::nullopt; }
   bool onPointer(const FacePointer& e, PanelTarget& /*t*/) override {
     if (face_ == nullptr) return false;
     FacePointer x = e;

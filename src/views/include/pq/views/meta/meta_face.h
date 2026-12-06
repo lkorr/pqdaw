@@ -403,7 +403,8 @@ public:
   virtual bool onPointer(const FacePointer& e) = 0;
   // MD.1: whether an Alt+press at face-local `local` is the face's (a knob's depth arc) — the circuit pans on Alt+drag
   // everywhere else.
-  virtual bool altPress(ui::Vec2 /*local*/) const { return false; }
+  // MD.4: `pxPerUnit` (device px per face unit; 0: not known) widens a ring's grab at small zooms (depthArcAt).
+  virtual bool altPress(ui::Vec2 /*local*/, float /*pxPerUnit*/ = 0.0f) const { return false; }
   virtual bool dragging() const noexcept = 0;
   // TMM.7: a key while this face holds the canvas's key focus (the last press went to it); true: consumed.
   virtual bool onKey(const ui::KeyEvent& /*e*/) { return false; }
@@ -510,16 +511,24 @@ public:
   // dragging() includes depthDragging(), cancelDrag cancelDepthDrag()). describe() names an arc's cables.
   static constexpr int32_t kDepthPart = 1 << 28, kDepthStride = 64;
   static constexpr bool isDepthPart(int32_t part) noexcept { return part >= kDepthPart; }
-  bool altPress(ui::Vec2 local) const override { return depthHit(local) != kNone; }
+  bool altPress(ui::Vec2 local, float pxPerUnit = 0.0f) const override { return depthHit(local, pxPerUnit) != kNone; }
+  // MD.4: whether the face draws param i's ranges itself (it has a depthTrack for it); a group panel showing the face draws
+  // the others' (round the param's paramRect: panel::Element::depthTrackFor).
+  bool drawsDepth(size_t param) const { return depthTrack(param).has_value(); }
 
   // The clock faces animate by (seconds; steady). Tests replace it (null: the steady clock again).
   static void setClock(double (*clock)());
   static double clockNow();
 
 protected:
-  // MD.2: where param i's depth arcs go (face-local units; nullopt: none on this face).
-  virtual std::optional<DepthTrack> depthTrack(size_t /*param*/) const { return std::nullopt; }
-  int32_t depthHit(ui::Vec2 local) const;
+  // MD.2: where param i's depth arcs go (face-local units; nullopt: none on this face). MD.4: default, the generic place
+  // round its paramRect (genericDepthTrack: a ring round a squarish control, a band beside a long one); a face that has
+  // a paramRect draws them (paintDepthArcs, depthHit, depthPointer: the Noise face's slope too).
+  virtual std::optional<DepthTrack> depthTrack(size_t param) const {
+    if (const std::optional<ui::Rect> r = paramRect(param)) return genericDepthTrack(*r);
+    return std::nullopt;
+  }
+  int32_t depthHit(ui::Vec2 local, float pxPerUnit = 0.0f) const;  // (pxPerUnit: depthArcAt's)
   int32_t depthHotAt(ui::Vec2 local) const;  // MD.3: the param whose rings or control `local` is over (−1: none)
   bool depthPointer(const FacePointer& e);
   void paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const;

@@ -316,7 +316,7 @@ public:
   virtual bool onPointer(const FacePointer& /*e*/, PanelTarget& /*t*/) { return false; }
   // MD.1: whether an Alt+press at `local` is this element's (a knob's depth arc: Alt+click toggles the polarity) — a
   // host that pans on Alt+drag (the circuit) passes such a press on instead.
-  virtual bool altPress(ui::Vec2 /*local*/, const PanelTarget& /*t*/) const { return false; }
+  virtual bool altPress(ui::Vec2 /*local*/, const PanelTarget& /*t*/, float /*pxPerUnit*/ = 0.0f) const { return false; }
   virtual bool dragging() const noexcept { return false; }
   virtual void cancelDrag(PanelTarget& /*t*/) {}
   virtual bool onKey(const ui::KeyEvent& /*e*/, PanelTarget& /*t*/) { return false; }
@@ -374,6 +374,14 @@ public:
   // LEDs and modulation rings visit them.
   using ControlVisitor = std::function<void(const doc::Binding& b, const ui::Rect& r)>;
   virtual void visitControls(const ControlVisitor& fn) const;
+  // MD.4: the RANGE RINGS of every control (pq/views/depth_arcs.h; docs/plans/MD.md "MD.4"). The group panel draws,
+  // hits and drags the Depth cables' ranges of every control visitControls names (GroupPanelFace: one mechanism for
+  // every element kind, none of its own code needed) where this says, element-local; nullopt: nowhere — the element
+  // draws that control's ranges itself (a knob, a slider, an XY pad, the dial, an arc, an engine face's own controls, an
+  // embedded panel's). Default: genericDepthTrack(r) (a ring round a squarish control, a band beside a long one). A kind
+  // whose control's travel lies along a line on its face says that line (the tempo slider's groove, an EQ node's
+  // frequency axis).
+  virtual std::optional<DepthTrack> depthTrackFor(const doc::Binding& /*b*/, const ui::Rect& r) const { return genericDepthTrack(r); }
   // GU.13: the run of wheel notches the element was turned by ended (one undo step).
   virtual void endWheel(PanelTarget& /*t*/) {}
 

@@ -124,22 +124,26 @@ public:
       const Vec2 o[5] = {{0.75f, 0.75f}, {kW - 0.75f, 0.75f}, {kW - 0.75f, kH - 0.75f}, {0.75f, kH - 0.75f}, {0.75f, 0.75f}};
       p.polyline(o, env.selected ? 1.75f : 1.25f, env.selected ? th.circuit.selected : th.circuit.hover);
     }
+    paintDepthArcs(p, env);  // MD.4: a Depth cable's range round the slope (MetaFace's generic place)
   }
 
   void liveRects(std::vector<Rect>& out) const override { out.push_back(kWell); }
   bool animating() const noexcept override { return !shown_.empty(); }
 
-  int32_t hitTest(Vec2 l, float) const noexcept override {
-    return l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH ? kNone : kFrame;
+  int32_t hitTest(Vec2 l, float pxPerUnit) const noexcept override {
+    if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
+    if (const int32_t d = depthHit(l, pxPerUnit); d != kNone) return d;  // MD.4: a depth ring first
+    return kFrame;
   }
-  bool onPointer(const FacePointer&) override { return false; }
-  bool dragging() const noexcept override { return false; }
-  void cancelDrag() override {}
+  bool onPointer(const FacePointer& e) override { return depthPointer(e); }  // MD.4: the ring's drag, Alt+click
+  bool dragging() const noexcept override { return depthDragging(); }
+  void cancelDrag() override { cancelDepthDrag(); }
   std::optional<Rect> paramRect(size_t param) const noexcept override {
     if (param == meta::kNoiseColour) return kSlope;
     return std::nullopt;
   }
   void describe(int32_t part, std::string& title, std::string& body) const override {
+    if (isDepthPart(part)) return MetaFace::describe(part, title, body);  // MD.4
     if (part == kFrame || part == kNone) {
       title = "Noise";
       body = "The output's last moments (−1 … +1, after Min / Max: as heard) and each sounding voice's value; the small line is the "

@@ -475,7 +475,7 @@ public:
   int32_t hitTest(Vec2 l, float ppu) const noexcept override {
     if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
     refresh();  // the keyframes may have changed since the last paint (undo, another view)
-    if (const int32_t d = depthHit(l); d != kNone) return d;  // MD.2: a depth arc first
+    if (const int32_t d = depthHit(l, ppu); d != kNone) return d;  // MD.2: a depth arc first
     const int32_t exact = hitAt(l, 0.0f);
     if (exact != kFrame) return exact;
     const float slack = std::min(12.0f, std::max(0.0f, 6.0f / std::max(ppu, 1e-6f) - 3.0f));

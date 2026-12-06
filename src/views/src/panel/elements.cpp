@@ -444,24 +444,34 @@ bool ValueElement::paintDepth(ui::FacePainter& p, const ElementEnv& env, size_t 
   const std::optional<DepthTrack> tr = b != nullptr ? depthTrack(slot) : std::nullopt;
   const std::span<const DepthArc> arcs = tr ? env.target->depthArcs(*b) : std::span<const DepthArc>{};
   arcCount_[slot] = static_cast<uint32_t>(arcs.size());
+  arcPpu_ = p.transform().scale;  // MD.4: device px per unit (depthCovers' grab)
   if (arcs.empty()) return false;
   paintDepthArcs(p, *tr, arcs, env.theme->face.body, env.hovered || depth_.active());  // MD.3: lit under the pointer
   return true;
 }
 
-std::optional<ValueElement::DepthHit> ValueElement::depthAt(Vec2 l, const PanelTarget& t) const {
+// MD.4: a control's rings lie round it, inside its element's rect but for the stacked ones and the handle: a press
+// further out is a neighbour's or a label's, never a ring's.
+bool ValueElement::nearRings(Vec2 l, size_t count, float pxPerUnit) const noexcept {
+  const float m = 2.0f + kDepthStep * static_cast<float>(count) + kDepthHandle + (pxPerUnit > 0.0f ? kDepthGrabPx / pxPerUnit : 0.0f);
+  return l.x >= -m && l.y >= -m && l.x <= desc_.w + m && l.y <= desc_.h + m;
+}
+
+std::optional<ValueElement::DepthHit> ValueElement::depthAt(Vec2 l, const PanelTarget& t, float pxPerUnit) const {
   for (size_t slot = 0; slot < kSlots; ++slot) {
     const doc::Binding* b = binding(slot);
     const std::optional<DepthTrack> tr = b != nullptr ? depthTrack(slot) : std::nullopt;
     if (!tr) continue;
-    if (const std::optional<size_t> k = depthArcAt(*tr, l, t.depthArcs(*b).size())) return DepthHit{slot, *k};
+    const size_t n = t.depthArcs(*b).size();
+    if (n == 0 || !nearRings(l, n, pxPerUnit)) continue;
+    if (const std::optional<size_t> k = depthArcAt(*tr, l, n, pxPerUnit)) return DepthHit{slot, *k};
   }
   return std::nullopt;
 }
 
 bool ValueElement::depthPress(const FacePointer& e, PanelTarget& t) {
   if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
-  const std::optional<DepthHit> h = depthAt(e.local, t);
+  const std::optional<DepthHit> h = depthAt(e.local, t, e.pxPerUnit);
   if (!h) return false;
   if (!editable(t, h->slot)) return true;  // (an arc's press is never the control under it)
   const std::span<const DepthArc> arcs = t.depthArcs(*binding(h->slot));
@@ -471,10 +481,17 @@ bool ValueElement::depthPress(const FacePointer& e, PanelTarget& t) {
   return true;
 }
 
-bool ValueElement::depthCovers(Vec2 l) const {
+std::optional<DepthTrack> ValueElement::depthTrackFor(const doc::Binding& b, const Rect& r) const {
   for (size_t slot = 0; slot < kSlots; ++slot)
-    if (arcCount_[slot] != 0)
-      if (const std::optional<DepthTrack> tr = depthTrack(slot); tr && depthArcAt(*tr, l, arcCount_[slot])) return true;
+    if (const doc::Binding* s = binding(slot); s != nullptr && *s == b && depthTrack(slot)) return std::nullopt;
+  return Element::depthTrackFor(b, r);
+}
+
+bool ValueElement::depthCovers(Vec2 l) const {
+  // (MD.4: as depthAt, at the scale the arcs were drawn at)
+  for (size_t slot = 0; slot < kSlots; ++slot)
+    if (arcCount_[slot] != 0 && nearRings(l, arcCount_[slot], arcPpu_))
+      if (const std::optional<DepthTrack> tr = depthTrack(slot); tr && depthArcAt(*tr, l, arcCount_[slot], arcPpu_)) return true;
   return false;
 }
 

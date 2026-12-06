@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <memory>
 #include <optional>
 #include <span>
@@ -179,14 +180,38 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out) {
   std::vector<int8_t>& memo = freshMemo();
   const bool known = liveKeys_.size() == elements_.size();
   liveKeys_.resize(elements_.size(), 0);
+  ringReach_.resize(elements_.size(), 0);
   for (size_t i = 0; i < elements_.size(); ++i) {
-    const uint64_t key = shownNow(i, memo) ? elements_[i]->liveKey(*target_) | 1u : 0u;
+    uint64_t key = shownNow(i, memo) ? elements_[i]->liveKey(*target_) | 1u : 0u;
+    // MD.4: the rings the panel draws for the element (a control its bindings do not name: an EQ node's, a step's)
+    ringScratch_.clear();
+    if (key != 0u && key != Element::kAnyChange) {
+      addRings(i, ringScratch_);
+      for (const Ring& g : ringScratch_)
+        for (const DepthArc& a : target_->depthArcs(g.b))
+          key = (key * 0x9E3779B97F4A7C15ull) ^ a.wire.value ^ (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.lo)) << 20) ^
+                (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.hi)) << 40) ^ std::bit_cast<uint32_t>(a.end) ^ (a.focused ? 1u : 0u) ^
+                (a.bipolar ? 2u : 0u) ^ (g.b == ringHot_ ? 4u : 0u);
+      key |= 1u;
+    }
+    uint32_t own = 0;  // MD.4: the most depth rings one of its own controls draws
+    if (key != 0u)
+      for (const doc::Binding& b : elements_[i]->desc().bindings)
+        if (b.bound() && b.kind == doc::BindingKind::Control) own = std::max<uint32_t>(own, static_cast<uint32_t>(target_->depthArcs(b).size()));
     if (known && (key == Element::kAnyChange || key != liveKeys_[i])) {
       const Rect r = elements_[i]->rect();
-      constexpr float kOut = 3.0f;  // a driven ring reaches a unit past a knob's rect
+      // A driven ring reaches a unit past a knob's rect; MD.4: its own depth rings (a knob's, a slider's) one step each
+      // further, the outermost's handle past that — as many as it has now or had at the last damage.
+      const uint32_t reach = std::max<uint32_t>(own, ringReach_[i]);
+      const float kOut = 3.0f + (reach > 0 ? kDepthStep * static_cast<float>(reach) + kDepthHandle : 0.0f);
       out.push_back({r.x0 - kOut, r.y0 - kOut, r.x1 + kOut, r.y1 + kOut});
+      for (const Ring& g : drawn_)  // (where its rings were drawn, and where they go now)
+        if (g.element == static_cast<int32_t>(i)) out.push_back(g.track.bounds(g.arcs));
+      if (key == Element::kAnyChange) addRings(i, ringScratch_);
+      for (const Ring& g : ringScratch_) out.push_back(g.track.bounds(g.arcs));
     }
     liveKeys_[i] = key;
+    ringReach_[i] = static_cast<uint8_t>(std::min<uint32_t>(own, 255));
   }
   return known;
 }
@@ -600,6 +625,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   std::optional<GhostTarget> ghost;
   GroupResponses* responses = standIn ? nullptr : target_->responses();
   displayGhost_ = false;
+  drawn_.clear();  // MD.4: this paint's rings
   for (size_t i = 0; i < elements_.size(); ++i) {
     if (!shownNow(i, memo)) continue;
     Element& e = *elements_[i];
@@ -655,6 +681,19 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       e.paintGhost(g, ge);
       ++stats_.ghosts;
     }
+    // MD.4: the ranges of its controls it does not draw itself, over it.
+    const size_t first = drawn_.size();
+    addRings(i, drawn_);
+    for (size_t k = first; k < drawn_.size(); ++k) {
+      const Ring& g = drawn_[k];
+      const std::span<const DepthArc> arcs = target_->depthArcs(g.b);
+      ringArcs_.assign(arcs.begin(), arcs.end());
+      snapDepthArcs(ringArcs_, target_->info(g.b).steps);  // a stepped control: the steps it switches over
+      const bool hot = g.b == ringHot_ || (ringDrag_.active() && std::any_of(ringArcs_.begin(), ringArcs_.end(), [&](const DepthArc& a) {
+                                             return a.wire == ringDrag_.wire();
+                                           }));
+      paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot);
+    }
   }
   if (responses != nullptr) responses->usePositions(target_.get(), false);  // (the ghost target goes now)
   // GU.5: a mod source's cable on the pointer: a hanging curve from its handle, the control a release wires outlined.
@@ -681,6 +720,60 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     ellipseRing(p, roundShape_.centre, roundShape_.radius - 0.75f, roundShape_.radiusY() - 0.75f, env.selected ? 1.75f : 1.25f, rim);
   else if (round_) p.ring(roundShape_.centre, roundShape_.radius - 0.75f, env.selected ? 1.75f : 1.25f, rim);
   else outlineRect(p, {0.6f, 0.6f, ws.x - 0.6f, ws.y - 0.6f}, kCorner - 0.6f, env.selected ? 1.75f : 1.25f, rim);
+}
+
+// ---- MD.4: range rings ---------------------------------------------------------------------------------------------
+
+void GroupPanelFace::addRings(size_t i, std::vector<Ring>& out) const {
+  const Element& e = *elements_[i];
+  const Rect er = e.rect();
+  const size_t first = out.size();
+  e.visitControls([&](const doc::Binding& b, const Rect& r) {
+    if (b.kind != doc::BindingKind::Control) return;
+    const size_t n = target_->depthArcs(b).size();
+    if (n == 0) return;
+    std::optional<DepthTrack> t = e.depthTrackFor(b, r);
+    if (!t) return;
+    Ring g{static_cast<int32_t>(i), b, {er.x0 + r.x0, er.y0 + r.y0, er.x0 + r.x1, er.y0 + r.y1}, t->translate({er.x0, er.y0}),
+           static_cast<uint32_t>(n)};
+    // a control in the same place as one before (a tempo slider's time and sync): outside its rings
+    for (size_t k = first; k < out.size(); ++k)
+      if (out[k].control.x0 == g.control.x0 && out[k].control.y0 == g.control.y0 && out[k].control.x1 == g.control.x1 &&
+          out[k].control.y1 == g.control.y1)
+        g.track.outward(out[k].track.step * static_cast<float>(out[k].arcs) + 1.0f);
+    out.push_back(std::move(g));
+  });
+}
+
+void GroupPanelFace::refreshRings() const {
+  rings_.clear();
+  if (target_ == nullptr) return;
+  std::vector<int8_t>& memo = freshMemo();
+  for (size_t i = 0; i < elements_.size(); ++i)
+    if (shownNow(i, memo)) addRings(i, rings_);
+}
+
+int32_t GroupPanelFace::ringAt(Vec2 l, float pxPerUnit) const noexcept {
+  refreshRings();  // (no paint needed: a press right after a document change finds the ring where it now is)
+  for (size_t k = rings_.size(); k-- > 0;)
+    if (depthArcAt(rings_[k].track, l, rings_[k].arcs, pxPerUnit)) return static_cast<int32_t>(k);
+  return -1;
+}
+
+int32_t GroupPanelFace::ringControlAt(Vec2 l, float pxPerUnit) const noexcept {
+  if (const int32_t k = ringAt(l, pxPerUnit); k >= 0) return k;
+  for (size_t k = rings_.size(); k-- > 0;) {
+    const Rect& r = rings_[k].control;
+    if (l.x >= r.x0 - 2.0f && l.x <= r.x1 + 2.0f && l.y >= r.y0 - 2.0f && l.y <= r.y1 + 2.0f) return static_cast<int32_t>(k);
+  }
+  return -1;
+}
+
+bool GroupPanelFace::setRingHot(int32_t ring) {
+  doc::Binding b = ring >= 0 && static_cast<size_t>(ring) < rings_.size() ? rings_[static_cast<size_t>(ring)].b : doc::Binding{};
+  if (b == ringHot_) return false;
+  ringHot_ = std::move(b);
+  return true;
 }
 
 int32_t GroupPanelFace::cableTargetAt(Vec2 l) const {
@@ -794,11 +887,23 @@ bool GroupPanelFace::prepare(float pxPerUnit) {
   return built;
 }
 
-int32_t GroupPanelFace::hitTest(Vec2 l, float) const noexcept {
+int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
   if (const int32_t pop = popupAt(l); pop >= 0) return pop;  // GU.5b: outside the panel too
+  if (const int32_t k = ringAt(l, pxPerUnit); k >= 0) return rings_[static_cast<size_t>(k)].element;  // MD.4: a range ring
   const Vec2 ws = worldSize();
-  if (l.x < 0.0f || l.y < 0.0f || l.x > ws.x || l.y > ws.y) return kNone;
-  if (round_ && !roundShape_.contains(l, 0.75f)) return kNone;  // SM.9: outside a round / oval plate (its rim drawn in)
+  const bool outside = l.x < 0.0f || l.y < 0.0f || l.x > ws.x || l.y > ws.y || (round_ && !roundShape_.contains(l, 0.75f));
+  if (outside) {  // SM.9: outside a round / oval plate (its rim drawn in); MD.4: but a control's rings reaching past it
+    if (target_ != nullptr) {
+      std::vector<int8_t>& memo = freshMemo();
+      for (size_t k = elements_.size(); k-- > 0;) {
+        if (!elements_[k]->interactive() || !shownNow(k, memo)) continue;
+        const Rect r = elements_[k]->rect();
+        if (elements_[k]->altPress({l.x - r.x0, l.y - r.y0}, *target_, pxPerUnit) && elementAt(l) == static_cast<int32_t>(k))
+          return static_cast<int32_t>(k);
+      }
+    }
+    return kNone;
+  }
   int32_t i = elementAt(l);
   if (i < 0) (void)triggerFoldAt(l, &i);  // SM.11: the press reaches the face (a double-click unfolds)
   return i >= 0 ? i : kFrame;
@@ -813,6 +918,20 @@ bool GroupPanelFace::onPointer(const FacePointer& e) {
     x.local = {e.local.x - r.x0, e.local.y - r.y0};
     return x;
   };
+  if (ringDrag_.active()) {  // MD.4: a ring's depth drag runs
+    if (e.kind == K::Leave) return false;
+    const bool used = ringDrag_.pointer(e, *target_);
+    if (!ringDrag_.active()) (void)setRingHot(ringControlAt(e.local, e.pxPerUnit));
+    return used;
+  }
+  if (e.kind == K::Move || e.kind == K::Leave) {  // MD.4: the rings under the pointer lit
+    const bool lit = setRingHot(e.kind == K::Move ? ringControlAt(e.local, e.pxPerUnit) : -1);
+    if (capture_ < 0) {
+      if (e.kind == K::Leave) return lit;
+      const int32_t i = elementAt(e.local);
+      return (i >= 0 && elements_[static_cast<size_t>(i)]->onPointer(local(i), *target_)) || lit;
+    }
+  }
   if (capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size()) {
     const int32_t c = capture_;
     if (e.kind == K::Up) capture_ = -1;
@@ -836,6 +955,18 @@ bool GroupPanelFace::onPointer(const FacePointer& e) {
   }
   switch (e.kind) {
     case K::Down: {
+      if (const int32_t k = e.button == ui::PointerButton::Left ? ringAt(e.local, e.pxPerUnit) : -1; k >= 0) {  // MD.4: a ring's
+        endWheel();
+        const Ring g = rings_[static_cast<size_t>(k)];
+        const std::span<const DepthArc> arcs = target_->depthArcs(g.b);
+        const std::optional<size_t> a = depthArcAt(g.track, e.local, arcs.size(), e.pxPerUnit);
+        if (a && *a < arcs.size() && target_->info(g.b).editable) {
+          const DepthArc arc = arcs[*a];
+          ringDrag_.press(e, g.track, arc, *target_);
+        }
+        (void)setRingHot(k);
+        return true;  // (a ring's press is never the control under it)
+      }
       const int32_t i = elementAt(e.local);
       endWheel();  // GU.13: a press ends a wheel run (its undo step) before anything else
       if (focus_ >= 0 && focus_ != i && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
@@ -900,17 +1031,20 @@ const doc::Binding* GroupPanelFace::controlAt(Vec2 local) const {
 }
 
 bool GroupPanelFace::dragging() const noexcept {
+  if (ringDrag_.active()) return true;  // MD.4
   return capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size() && elements_[static_cast<size_t>(capture_)]->dragging();
 }
 
-bool GroupPanelFace::altPress(Vec2 l) const {
+bool GroupPanelFace::altPress(Vec2 l, float pxPerUnit) const {
+  if (ringAt(l, pxPerUnit) >= 0) return true;  // MD.4: Alt+click on a ring flips its polarity
   const int32_t i = elementAt(l);
   if (i < 0 || target_ == nullptr) return false;
   const Rect r = elements_[static_cast<size_t>(i)]->rect();
-  return elements_[static_cast<size_t>(i)]->altPress({l.x - r.x0, l.y - r.y0}, *target_);
+  return elements_[static_cast<size_t>(i)]->altPress({l.x - r.x0, l.y - r.y0}, *target_, pxPerUnit);
 }
 
 void GroupPanelFace::cancelDrag() {
+  ringDrag_.cancel(*target_);  // MD.4
   if (capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size()) elements_[static_cast<size_t>(capture_)]->cancelDrag(*target_);
   capture_ = -1;
   cable_ = cableTarget_ = -1;
@@ -939,6 +1073,12 @@ ui::Cursor GroupPanelFace::cursor(int32_t part) const noexcept {
 void GroupPanelFace::describe(int32_t part, std::string& title, std::string& body) const {
   if (part >= 0 && static_cast<size_t>(part) < elements_.size()) {
     elements_[static_cast<size_t>(part)]->describe(*target_, title, body);
+    // MD.4: the lit rings' cables first (the control under the pointer, or its ring).
+    for (const Ring& g : rings_)
+      if (g.element == part && g.b == ringHot_) {
+        if (const std::string help = depthArcsHelp(target_->depthArcs(g.b), *target_); !help.empty()) body = help + body;
+        break;
+      }
     return;
   }
   title = "Group panel";
