@@ -3980,7 +3980,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Choice:** (a) for now: two small repaints a second only while a signal is live and exactly steady. (b) is the clean
   end state but changes five faces' let-go logic and their tests.
 
-## Q355 · 2026-12-06 · PB.8 · 2026-12-06 · PB.8 · Where a project's plugins are created: a plugin thread, or turns on the UI thread
+## Q355 · 2026-12-06 · PB.8 · Where a project's plugins are created: a plugin thread, or turns on the UI thread
 - **Context:** opening a project created every VST3 / CLAP instance inside the open, on the UI thread. What the hosting
   code assumes today: one "main thread" for module load, factory, component / controller, state, activate, the pump's
   requests (restartComponent, CLAP callbacks, timers) and every editor call; `EditorHost` creates the editors' parent
