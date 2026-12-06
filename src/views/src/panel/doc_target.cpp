@@ -335,6 +335,26 @@ public:
   }
 
   void bindingsChanged() override { cache_.clear(); }  // (keyed by the elements' binding addresses)
+  bool replaced(const doc::Binding& b) const override {
+    const doc::Snapshot& s = ctx_.doc();
+    if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || b.name != doc::kValueParam) return false;
+    const doc::WireList* wl = &doc::wiresOf(*s);
+    if (wl != replacedOf_) {  // once per wire list: the value blocks whose every outgoing wire is a replaced normal
+      replacedOf_ = wl;
+      replacedSnap_ = s;  // (holds the wire list)
+      replaced_.clear();
+      std::unordered_map<uint32_t, bool> all;  // block → every wire out of it a replaced normal (so far)
+      for (const doc::Wire& w : *wl) {
+        if (w.fromNoteSource() || w.fromMixerOut() || !w.from.valid()) continue;
+        auto [it, fresh] = all.try_emplace(w.from.value, true);
+        it->second = it->second && w.normal && doc::normalOverridden(*s, w);
+      }
+      for (const auto& [id, yes] : all)
+        if (yes) replaced_.push_back(id);
+      std::sort(replaced_.begin(), replaced_.end());
+    }
+    return std::binary_search(replaced_.begin(), replaced_.end(), b.device.value);
+  }
   // MD.1 (pq/views/depth_arcs.h): the focused cables' arcs on a control; their gestures through the store.
   std::span<const DepthArc> depthArcs(const doc::Binding& b) const override {
     arcs_.clear();
@@ -342,7 +362,7 @@ public:
     if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || ghostPass()) return {};  // MD.3: no focus needed
     if (ctx_.depthWires().into(*s, b.device).empty()) return {};  // MD.4: the index first (no position read)
     views::depthArcs(*s, ctx_.depthWires(), ctx_.modulationFocus(), b.device, b.name, std::clamp(position(b), 0.0, 1.0), arcs_,
-                     ctx_.lastDepthWire());
+                     ctx_.lastDepthWire(), &info(b).curve);
     // MD.5: a stepped control's arcs on the steps it switches over, for every drawer (MD.4 snapped only the panel's
     // generic rings: a stepped knob's own arcs ran between its steps).
     if (!arcs_.empty()) snapDepthArcs(arcs_, info(b).steps);
@@ -656,6 +676,10 @@ private:
         }
     return std::clamp(pos, 0.0, 1.0);
   }
+
+  mutable const doc::WireList* replacedOf_ = nullptr;  // MX.5: replaced()'s index
+  mutable doc::Snapshot replacedSnap_;
+  mutable std::vector<uint32_t> replaced_;
 
   void sync() const {
     const doc::Snapshot& s = ctx_.doc();

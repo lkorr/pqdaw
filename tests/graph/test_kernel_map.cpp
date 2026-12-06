@@ -103,6 +103,7 @@ TEST_CASE("kernel map: the atoms without a kernel are exactly the structural, en
     if (kernelMapping(id).lowering != Lowering::Kernel) elsewhere.insert(std::string(reg.get(id).name));
   const std::set<std::string> expected = {
       "channel", "pack", "sr", "track.in", "trackInput", "sidechain.in", "send", "clipPlayer",
+      "lead",  // MX.5: structural (the scheduler aliases x)
       "plugin",  // VP.4: one engine call per block into its plugin slot
       "voice.hz", "voice.cents", "voice.gate", "voice.trigger", "voice.velocity", "voice.release", "voice.ratio",
       "voice.harmonic", "voice.unisonCount", "voice.index", "voice.degree", "voice.equave",

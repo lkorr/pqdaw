@@ -10,6 +10,7 @@
 #include "../common/paint.h"
 #include "pq/document/main_path.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lower.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -330,7 +331,8 @@ public:
     const doc::Project& p = *ctx_.doc();
     if (const doc::Wire* w = doc::findWire(p, wire_)) {
       char amount[32];
-      std::snprintf(amount, sizeof amount, "%+.0f %%", 100.0 * w->amount);
+      if (doc::depthInUnits(p, *w)) std::snprintf(amount, sizeof amount, "%+.3g units", w->amount);  // MX.5
+      else std::snprintf(amount, sizeof amount, "%+.0f %%", 100.0 * w->amount);
       // TMM.10-fix2: a note-source wire's source is its track's notes.
       const std::string src = w->fromNoteSource() ? trackName(p, w->noteSource) + " notes" : deviceName(ctx_, p, w->from);
       const CableLayer::Cable* c = layer_.cableOf(key_);

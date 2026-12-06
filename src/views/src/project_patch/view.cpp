@@ -3125,8 +3125,11 @@ void ProjectPatchView::pollReadout() {
       }
       switch (adds) {
         case Adds::Depth:
-          std::snprintf(buf, sizeof buf, "depth %+.0f %% %s", w != nullptr ? w->amount * 100.0 : 0.0,
-                        w != nullptr && w->bipolar ? "bipolar" : "unipolar");
+          if (w != nullptr && doc::depthInUnits(p, *w))  // MX.5: a number curve's depth is in its units
+            std::snprintf(buf, sizeof buf, "depth %+.3g units %s", w->amount, w->bipolar ? "bipolar" : "unipolar");
+          else
+            std::snprintf(buf, sizeof buf, "depth %+.0f %% %s", w != nullptr ? w->amount * 100.0 : 0.0,
+                          w != nullptr && w->bipolar ? "bipolar" : "unipolar");
           break;
         case Adds::KnobTravel: std::snprintf(buf, sizeof buf, "raw: adds in knob position (1 = the whole range)"); break;
         case Adds::Units: std::snprintf(buf, sizeof buf, "raw: adds in the knob's units"); break;

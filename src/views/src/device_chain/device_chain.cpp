@@ -2166,10 +2166,11 @@ bool DeviceChainView::ringsPolling() const noexcept { return impl_->ringTimer !=
 namespace {
 // What a site's tap is in (lower.h "Modulation wires": the last stage's): 0 knob position (Depth wires), 1 a Raw wire's
 // (GU.1: position on a curved control, the curve's units on a linear one).
-uint8_t ringLaw(const doc::Wire& w) noexcept { return w.depth() ? 0 : 1; }
+// MX.5: 2 a Depth wire on a number curve (lower.h depthInUnits: in its units).
+uint8_t ringLaw(const doc::Project& p, const doc::Wire& w) { return !w.depth() ? 1 : doc::depthInUnits(p, w) ? 2 : 0; }
 doc::ModulationTap::Domain ringDomain(uint8_t law, const devices::ParamInfo& info) noexcept {
   using D = doc::ModulationTap::Domain;
-  return law == 1 && doc::addsInUnits(info.curve) ? D::Curve : D::Position;
+  return law == 2 || (law == 1 && doc::addsInUnits(info.curve)) ? D::Curve : D::Position;
 }
 }  // namespace
 
@@ -2225,14 +2226,14 @@ void DeviceChainView::refreshRings() {
       for (const uint32_t i : same)
         if (m.ringTargets[i].param == w.param) {
           m.ringSpan[i] += span;
-          m.ringUnits[i] = std::max(m.ringUnits[i], ringLaw(w));
+          m.ringUnits[i] = std::max(m.ringUnits[i], ringLaw(p, w));
           found = true;
         }
       if (!found) {
         same.push_back(static_cast<uint32_t>(m.ringTargets.size()));
         m.ringTargets.push_back({w.to, w.param});
         m.ringSpan.push_back(span);
-        m.ringUnits.push_back(ringLaw(w));
+        m.ringUnits.push_back(ringLaw(p, w));
       }
     }
   m.ringSweeps.resize(m.ringTargets.size());
@@ -2278,6 +2279,11 @@ void DeviceChainView::applyRings() {
           ring.active = true;
           ring.lo = std::clamp(pk - m.ringSpan[i], 0.0f, 1.0f);
           ring.hi = std::clamp(pk + m.ringSpan[i], 0.0f, 1.0f);
+          if (m.ringUnits[i] == 2) {  // MX.5: the depth in the curve's units
+            using D = doc::ModulationTap::Domain;
+            ring.lo = std::clamp(static_cast<float>(devices::sweptPosition(info, pk, -m.ringSpan[i], D::Curve)), 0.0f, 1.0f);
+            ring.hi = std::clamp(static_cast<float>(devices::sweptPosition(info, pk, m.ringSpan[i], D::Curve)), 0.0f, 1.0f);
+          }
           ring.current = -1.0f;
           const ModSweep& sw = m.ringSweeps[i];
           if (sw.known && (sw.up > 0.0f || sw.down > 0.0f)) {

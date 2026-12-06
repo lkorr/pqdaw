@@ -70,6 +70,20 @@ namespace pq::graph {
 
 enum class TrackRole : uint8_t { Instrument, Audio, Group, Return, Master };
 
+// MX.5 (ALIGNED CABLES; pq/document/lower.h "Aligned cables"): cables that meet at one block of a track patch and must
+// arrive at the same latency. `at` / `output` is the value a cable brings (a node output of the track patch, found by
+// a probe: graph/inspect.h); `delay`, when valid, the const `frames` input of a `latency` atom on that cable (0 in the
+// patch as lowered: a wire). engine::ProjectCompiler delays each such cable to the latest arrival in its set (a cable
+// without one — modulation — is never delayed; its arrival still counts).
+struct AlignCable {
+  NodeId at;
+  uint16_t output = 0;
+  NodeId delay;
+};
+struct AlignSet {
+  std::vector<AlignCable> cables;
+};
+
 struct ProjectTrack {
   uint32_t id = 0;               // stable, unique, ≥ 1 (the call node's NodeId: keys state, see above)
   std::string name;              // for diagnostics and unit names
@@ -79,6 +93,7 @@ struct ProjectTrack {
   int32_t steal = -1;            // IG.1-2: Instrument: its voice stealing (0 oldest, 1 quietest, 2 none; -1: the compiler default)
   uint32_t maxVoices = 0;        // Instrument: its polyphony (T4.12-fix1: the instrument device's `voices` setting);
                                  // 0: the compiler's default (engine::ProjectCompileOptions::voice.maxVoices)
+  std::shared_ptr<const std::vector<AlignSet>> align;  // MX.5: its aligned cables (above); null: none
 };
 
 enum class WireKind : uint8_t { Audio, Sidechain, Modulation };

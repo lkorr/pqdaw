@@ -1878,12 +1878,14 @@ struct SidechainSection {
   Sig on, mix, listen, eqOn, eqFreq, gain, det;
   DeviceId group;
 };
-SidechainSection sidechainSection(Kit& k, IdSource& ids) {
+// `listen`: with the Listen switch (the Compressor's: its output becomes the detector; MX.5: the Envelope Follower has
+// no audio output to put it on).
+SidechainSection sidechainSection(Kit& k, IdSource& ids, bool listen = true) {
   SidechainSection s;
   const std::string y(kValueOutput);
   s.on = k.val("Sidechain", stepped(2), 0.0);
   s.mix = k.val("Mix", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
-  s.listen = k.val("Listen", stepped(2), 0.0);
+  if (listen) s.listen = k.val("Listen", stepped(2), 0.0);
   auto mux = [&](const Sig& index, const Sig& in0, const Sig& in1, std::string n) {
     return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
   };
@@ -1932,7 +1934,7 @@ void sidechainPanel(Panel& p, const SidechainSection& s, float x, uint32_t id0) 
   p.elements.push_back(control(id0 + 5, "knob", x + 60, 62, 52, 58, s.mix));
   p.elements.push_back(button(control(id0 + 6, "toggle", x, 128, 40, 18, s.eqOn), "EQ"));
   p.elements.push_back(control(id0 + 7, "number", x + 44, 128, 72, 18, s.eqFreq));
-  p.elements.push_back(button(control(id0 + 8, "toggle", x, 152, 116, 18, s.listen), "Listen"));
+  if (s.listen.dev.valid()) p.elements.push_back(button(control(id0 + 8, "toggle", x, 152, 116, 18, s.listen), "Listen"));
 }
 
 // The linked level of the stereo signal `det` (the Compressor's and the Envelope Follower's detector): Peak
@@ -2178,23 +2180,24 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig scale = k.val("Scale", stepped(2), 0.0);        // Lin | dB
   constexpr std::array<double, 5> kLookaheads = {0.0, 0.001, 0.005, 0.010, 0.020};
   const Sig lookahead = k.val("Lookahead", choiceCurve(kLookaheads, 0.001, dsp::CurveUnit::Seconds), 0.0);
-  // The detector: In or the sidechain (the Compressor's section), linked, Peak or RMS, times Gain (the level is linear
-  // in the signal, so the gain is one mono multiply after it), then the follower.
-  const SidechainSection sc = sidechainSection(k, ids);
-  const Sig in = k.in();
+  // The detector: In or the sidechain (the Compressor's section, without Listen), linked, Peak or RMS, times Gain (the
+  // level is linear in the signal, so the gain is one mono multiply after it), then the follower.
+  const SidechainSection sc = sidechainSection(k, ids, false);
   const Sig level = k.op("mul", "level x gain", {{"a", linkedLevel(k, sc.det, detector)}, {"b", gain}});
   const Sig followed = k.op("follow", "follower", {{"x", level}, {"attack", attack}, {"release", release}});
   // Env, 0 … 1: the level itself, or its dB over −60 … 0 dB (1 + dB / 60); clipped (the clip declares the range: MD.1).
   const Sig db = k.op("fast_gain_to_db", "level dB", {{"gain", k.op("max", ">= -60 dB", {{"a", followed}, {"b", k.k(1e-3)}})}});
   const Sig mapped = k.op("muladd", "1 + dB / 60", {{"a", db}, {"b", k.k(1.0 / kEnvelopeFollowerDbRange)}, {"c", k.k(1.0)}});
   const Sig env = k.op("clip", "Env", {{"x", mux(scale, followed, mapped, "dB?")}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
-  // Out = latency(In, 0, Lookahead): the audio unchanged, Lookahead late (0: a wire), so Env leads it; Listen: the
-  // detector's signal.
-  const DeviceId lat = k.block("latency", "lookahead", {{"x", in}, {"time", lookahead}});
-  k.setting(lat, "frames", 0.0);
-  k.out(mux(sc.listen, Sig{lat, "out"}, sc.det, "listen?"));
-  // The panel: the scope (the level and Env on one tap, 0 at the bottom, 1 at the top) with the Env jack beside it; the
-  // knobs; the Detector and Scale chips; the Lookahead chips; the sidechain section.
+  // MX.5: the OUTPUT is Env, through a `lead` of Lookahead (pq/graph/atoms: x as it is, reporting the time as latency),
+  // so every cable meeting it at a block is delayed by it (doc lower.h "Aligned cables"): Env leads what it ducks.
+  const DeviceId lead = k.block("lead", "lookahead", {{"x", env}, {"time", lookahead}});
+  k.setting(lead, "frames", 0.0);
+  const Sig out{lead, "out"};
+  k.out(out);
+  // The panel: the scope (the level and Env on one tap, 0 at the bottom, 1 at the top) with the Env source (drag onto a
+  // knob: a Depth cable) and the Out jack (the output: a plain cable) beside it; the knobs; the Detector and Scale
+  // chips; the Lookahead chips; the sidechain section.
   Panel p;
   p.width = 434.0f;
   p.height = 182.0f;
@@ -2202,7 +2205,7 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   PanelElement scope = element(2, "scope", 8, 8, 262, 64, signalBinding(level.dev, level.port));
   scope.bindings.push_back(signalBinding(env.dev, env.port));
   p.elements.push_back(styled(std::move(scope), {styleText("trace", "all"), styleText("scale", "gate")}));
-  p.elements.push_back(styled(element(3, "modsource", 273, 24, 22, 30, signalBinding(env.dev, env.port)), {styleText("label", "Env")}));
+  p.elements.push_back(styled(element(3, "modsource", 273, 8, 22, 30, signalBinding(out.dev, out.port)), {styleText("label", "Env")}));
   constexpr float kCol = 54.0f;
   p.elements.push_back(control(4, "knob", 8, 78, 52, 58, gain));
   p.elements.push_back(control(5, "knob", 8 + kCol, 78, 52, 58, attack));
@@ -2219,6 +2222,9 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(9, 178, 110, 116, scale, "Scale", "Lin|dB");
   chips(11, 8, 146, 286, lookahead, "Lookahead", "0 ms|1 ms|5 ms|10 ms|20 ms");
   sidechainPanel(p, sc, 306.0f, 13);
+  // MX.5: the Out jack (panel.h "jack": the project patch puts the closed block's output pin on it) and its caption.
+  p.elements.push_back(element(22, "jack", 279, 46, 10, 10, signalBinding(group, "y")));
+  p.elements.push_back(styled(caption(23, 272, 57, 24, 10, "Out"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p))));
 }
 
@@ -2434,20 +2440,21 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, MathRoles* roles) {
   MathRoles r;
   r.group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, r.group);
-  // A and B: a child group each, In + its value (one add); the typed value on the VCA's curve.
-  auto side = [&](const char* name, MathRole role, double value, DeviceId& val, DeviceId& sum) {
-    const DeviceId g = childGroup(k, ids, name, [&](DeviceId) {
-      const Sig v = k.val(name, vcaCurve(), value);
-      val = v.dev;
-      k.setting(v.dev, std::string(kMathRoleSetting), static_cast<double>(role));
-      sum = k.block("add", std::string(name) + " + In", {{"a", k.in()}, {"b", v}});
-      k.out(Sig{sum, "out"});
-    });
+  // A and B (MX.5): a child group each that passes its In to its Out; the typed value (a value block of the Math group on
+  // the VCA's curve) is the NORMAL of the child group's main input (model.h Wire::normal): what the side reads while no
+  // cable reaches that input. A cable replaces it (A = the cable, not the cable + the value).
+  auto side = [&](const char* name, MathRole role, double value, DeviceId& val) {
+    const DeviceId g = childGroup(k, ids, name, [&](DeviceId) { k.out(k.in()); });
     k.setting(g, std::string(kMathRoleSetting), static_cast<double>(role));
+    const Sig v = k.val(name, vcaCurve(), value);
+    val = v.dev;
+    k.setting(v.dev, std::string(kMathRoleSetting), static_cast<double>(role));
+    k.b.wire(v.dev, v.port, g, kMainPort);
+    k.b.set.wires.back().normal = true;
     return g;
   };
-  r.inA = side("A", MathRole::A, o.a, r.a, r.sumA);
-  r.inB = side("B", MathRole::B, o.b.value_or(op->bDefault), r.b, r.sumB);  // MX.4: the op's B default
+  r.inA = side("A", MathRole::A, o.a, r.a);
+  r.inB = side("B", MathRole::B, o.b.value_or(op->bDefault), r.b);  // MX.4: the op's B default
   k.b.wire(r.group, kGroupInPort, r.inA, kMainPort);
   const Sig tol = k.val("Tolerance", dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, 1.0, 10.0), o.tolerance);
   r.tolerance = tol.dev;
@@ -2519,17 +2526,17 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
     if (isGroupDevice(*d)) {
       if (role != MathRole::A && role != MathRole::B) continue;
       (role == MathRole::A ? info.roles.inA : info.roles.inB) = d->id;
-      for (const Device* x : groupMembers(list, d->id)) {
-        if (isValueDevice(*x) && mathRole(*x) == role) (role == MathRole::A ? info.roles.a : info.roles.b) = x->id;
-        if (isAtomDevice(*x) && atomDeviceName(*x) == "add") (role == MathRole::A ? info.roles.sumA : info.roles.sumB) = x->id;
-      }
+    } else if ((role == MathRole::A || role == MathRole::B) && isValueDevice(*d)) {
+      (role == MathRole::A ? info.roles.a : info.roles.b) = d->id;  // MX.5: the side's normal
     } else if (role == MathRole::Tolerance && isValueDevice(*d)) {
       info.roles.tolerance = d->id;
     } else if (role == MathRole::None && (isAtomDevice(*d) || isValueDevice(*d))) {
       info.roles.op.push_back(d->id);
     }
   }
-  if (!info.roles.inA.valid() || !info.roles.inB.valid() || !info.roles.tolerance.valid()) return std::nullopt;
+  if (!info.roles.inA.valid() || !info.roles.inB.valid() || !info.roles.a.valid() || !info.roles.b.valid() ||
+      !info.roles.tolerance.valid())
+    return std::nullopt;
   const DeviceValue* code = loc.device->setting(kMathOpSetting);
   info.op = code != nullptr ? mathOpOfCode(code->value) : nullptr;
   return info;

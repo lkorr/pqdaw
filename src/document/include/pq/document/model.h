@@ -1187,6 +1187,13 @@ struct Wire {
   // group edge is the same rule by default); inside a group a cable is per note unless this is set. Structural
   // (SetWireSignal).
   bool single = false;
+  // MX.5 (user 2026-12-06: "it shouldnt be input + value when you have an input jack used"): a NORMAL — a jack's
+  // default connection, as on a normalled patch-bay jack. It delivers only while no other cable reaches the same input
+  // (the same `to`, `param`); any other cable into it replaces it. A cable from the In terminal of a group nothing feeds
+  // (lower.h NZ.1 "unfed") does not count: it carries nothing. The lowering reports an overridden normal Inactive
+  // (normalOverridden below is the document's side of the same rule). Raw, between two blocks (checkWire). The Math
+  // module's typed A / B values are their jacks' normals (modules.h "the Math module").
+  bool normal = false;
   // TL.1 (SPEC §15 2026-11-08 "track lanes in the circuit view"): a SOURCE wire's cable leaves its track's lane (the
   // project patch view's band lane) at this x: world units from the band's left edge (band-local, so it travels with the
   // band). None: TL.7 the lane's left end. View only — never lowered, a Meta change (SetWireTap).
@@ -1210,6 +1217,12 @@ struct Wire {
   friend bool operator==(const Wire&, const Wire&) = default;
 };
 using WireList = std::vector<Wire>;  // sorted by id
+// MX.5: whether normal `w` (Wire::normal) is replaced: another cable reaches its input (`to`, `param`; a group's main
+// input "" or "x") that is not from the In terminal of an UNFED group (a free group with no cable into its main input,
+// or only such cables, at any depth). The lowering's rule (it also knows a group on the path or an instrument group is
+// fed); false for a wire that is no normal. O(wires) per call (× the nesting depth of the In terminals on the way).
+struct Project;
+bool normalOverridden(const Project& p, const Wire& w);
 
 // ---- Block sets (GU.2; pq/document/edit_ops.h "block sets") ------------------------------------------------------
 // A BLOCK SET is a piece of a track's circuit taken out of its project: blocks (a group with its members at any depth,

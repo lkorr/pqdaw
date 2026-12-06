@@ -27,6 +27,7 @@
 #include "playback_fixture.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/modules.h"
+#include "pq/document/panel.h"
 #include "pq/document/store.h"
 #include "pq/document/wire_depth.h"
 
@@ -147,14 +148,25 @@ TEST_CASE("EF.1 detector: Peak reads a sine's peak, RMS its peak / sqrt 2; Scale
 
 namespace {
 
+// MX.5: what the panel's Env element is bound to (the drag-for-depth source): the module's output block.
+DeviceId envSource(const Project& p, DeviceId mod) {
+  const Device& g = *findDevice(p, mod).device;
+  REQUIRE(g.hasPanel());
+  for (const PanelElement& e : g.panel->elements)
+    if (e.kind == "modsource") return e.binding(0)->device;
+  FAIL("no Env element");
+  return {};
+}
+
 // A Kick track (silence left, a burst of `level` from beat 1 to 1.5 right) cabled into the Sidechain of the follower on
 // a Pad track (0.5 left, silence right), Env → the Gain of a Utility after the follower at depth −1.
 struct Duck {
   DocumentStore store;
   TrackId kick, pad;
-  DeviceId mod, util;
+  DeviceId mod, util, math;
   WireId cable;
-  Duck() {
+  // math (MX.5): instead of the Utility, a Math module (×) on the pad's path, the follower's OUTPUT cabled into In B.
+  explicit Duck(bool withMath = false) {
     store.setDeviceLibrary(&library());
     auto track = [&](const char* name, bool burst) {
       const TrackId t = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, name)).tracks.at(0);
@@ -168,8 +180,13 @@ struct Duck {
     };
     kick = track("Kick", true);
     pad = track("Pad", false);
-    mod = test_blocks::addModule(store, pad, "envelope_follower");
-    util = test_blocks::addModule(store, pad, "utility");
+    mod = test_blocks::addModule(store, pad, "envelope_follower", ops::kOffPath);  // MX.5: its output is Env, no audio
+    if (withMath) {
+      math = test_blocks::addModule(store, pad, "math");
+      run(store, ops::setMathOp(*store.current(), store.ids(), math, "mul"));
+    } else {
+      util = test_blocks::addModule(store, pad, "utility");
+    }
     setValue(store, mod, "Attack", 0.001);
     setValue(store, mod, "Release", 0.030);
     // The pick: the Kick's Post FX into the Sidechain group's input, the Sidechain switch on.
@@ -186,9 +203,16 @@ struct Duck {
     REQUIRE(post.has_value());
     run(store, ops::setCableSource(*store.current(), store.ids(), &library(), scGroup, std::string(kMainPort), post, on, std::string(kValueParam)));
     CHECK(valueBlockUnits(*findDevice(*store.current(), on).device) == 1.0);
-    // Env → the Utility's Gain: the user's cable (ops::connect: a unipolar Depth cable), then its depth −1.
+    if (withMath) {
+      const std::optional<MathInfo> mi = mathInfo(*store.current(), math);
+      REQUIRE(mi.has_value());
+      cable = run(store, ops::connectWire(*store.current(), store.ids(), mod, std::string(kMainPort), mi->roles.inB, std::string(kMainPort))).wires.at(0);
+      return;
+    }
+    // Env → the Utility's Gain: the user's cable from the Env element (its binding: the module's output, the `lead` of
+    // Lookahead; ops::connect: a unipolar Depth cable), then its depth −1.
     Wire w;
-    w.from = test_blocks::member(*store.current(), mod, "Env");
+    w.from = envSource(*store.current(), mod);
     w.port = "out";
     w.to = test_blocks::member(*store.current(), util, "Gain");
     w.param = std::string(kValueParam);
@@ -268,15 +292,56 @@ TEST_CASE("EF.1 sidechain: a burst on another track ducks the pad; Lookahead 10 
   }
 }
 
+TEST_CASE("MX.5 Env as a cable: the follower's output into Math In B, the pad into In A, x: A x Env (the cable replaces B's "
+          "value); Lookahead 10 ms: the pad is open from the burst's first sample") {
+  Duck d(true);
+  const uint32_t frames = static_cast<uint32_t>(2 * kBeat);
+  {
+    uint32_t latency = 99;
+    const golden::Channels out = render(d.store.current(), frames, false, &latency);
+    CHECK(latency == 0);
+    const size_t n0 = onsetOf(out[1]);
+    CHECK(std::fabs(static_cast<double>(n0) - kBeat) <= 1.0);
+    CHECK(peakOf(out[0], 0, n0) == 0.0f);  // Env 0 before the burst: A x 0 (not A x (1 + Env): B's typed 1 is replaced)
+    const double open = peakOf(out[0], n0, n0 + 2400);
+    MESSAGE("Lookahead 0: the pad under the burst peaks at " << open);
+    CHECK(open > 0.35);
+    CHECK(open <= 0.5 * 1.0001);  // A x Env, Env <= 1
+    CHECK(std::fabs(out[0][n0]) < 0.1f);  // barely begun at the burst's first sample
+  }
+  setValue(d.store, d.mod, "Lookahead", 0.010);
+  {
+    uint32_t latency = 0;
+    const golden::Channels out = render(d.store.current(), frames, false, &latency);
+    CHECK(latency == 480);  // the pad's cable into the Math is delayed by the lead (lower.h "Aligned cables")
+    CHECK(countOf(d.store.current(), "latency") == 1);
+    const size_t n0 = onsetOf(out[1]);
+    CHECK(std::fabs(static_cast<double>(n0) - (kBeat + 480.0)) <= 1.0);
+    MESSAGE("Lookahead 10 ms: the pad at the burst's first sample " << out[0][n0] << ", 10 ms before " << out[0][n0 - 480]);
+    CHECK(std::fabs(out[0][n0]) > 0.35f);         // open when the burst is heard
+    CHECK(peakOf(out[0], 0, n0 - 490) == 0.0f);  // and not before the lead
+    const golden::Channels jit = render(d.store.current(), frames, true);
+    double diff = 0.0;
+    for (size_t c = 0; c < 2; ++c)
+      for (size_t i = 0; i < out[c].size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(out[c][i]) - jit[c][i]));
+    CHECK(diff <= 1e-5);
+  }
+  // Nothing into In B: B is its typed value again (1, x's default) and the pad passes.
+  REQUIRE(d.store.dispatch(RemoveWire{d.cable}).ok());
+  setValue(d.store, d.mod, "Lookahead", 0.0);
+  const golden::Channels out = render(d.store.current(), frames);
+  CHECK(out[0][static_cast<size_t>(kBeat / 2)] == doctest::Approx(0.5).epsilon(1e-5));  // (past the knobs' start ramp)
+}
+
 TEST_CASE("EF.1 CPU: nothing reads Env: no follower; the switches lower as literals") {
-  // The module alone on a track (no cable from Env): the audio passes, nothing of the detector is compiled.
+  // MX.5: the module off the path with nothing reading its output: nothing of it is compiled; the track plays on.
   {
     DocumentStore store;
     store.setDeviceLibrary(&library());
     const TrackId t = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
     const DeviceId src = run(store, ops::pasteBlocks(*store.current(), store.ids(), t, sourceBlocks(store.ids(), 0.5, {}, true))).devices.at(0);
     run(store, ops::insertOnPath(*store.current(), store.ids(), src, 0));
-    (void)test_blocks::addModule(store, t, "envelope_follower");
+    (void)test_blocks::addModule(store, t, "envelope_follower", ops::kOffPath);
     CHECK(countOf(store.current(), "follow") == 0);
     CHECK(countOf(store.current(), "abs") == 0);
     CHECK(countOf(store.current(), "latency") == 0);
@@ -330,15 +395,18 @@ TEST_CASE("EF.1 sleep: a track that falls silent sleeps with a follower ducking 
   };
   for (const Case& c : {Case{"Peak", 0, 0}, Case{"RMS", 1, 0}, Case{"Peak dB", 0, 1}}) {
     CAPTURE(std::string(c.name));
-    NoteRig r("envelope_follower", {{0, kPpq / 4}, {8 * kPpq, kPpq / 4}});
+    // MX.5: the follower off the path (its output is Env), the instrument's audio cabled into it.
+    NoteRig r("envelope_follower", {{0, kPpq / 4}, {8 * kPpq, kPpq / 4}}, ops::kOffPath);
+    const DeviceId synth = findTrackPtr(*r.store.current(), r.track)->devices.front()->id;
+    run(r.store, ops::connectWire(*r.store.current(), r.store.ids(), synth, std::string(kMainPort), r.mod, std::string(kMainPort)));
     r.set("Release", 0.02);
     r.set("Detector", c.detector);
     r.set("Scale", c.scale);
     r.set("Gain", -12.0);  // (the duck leaves the second note audible)
     const DeviceId duck = run(r.store, ops::pasteBlocks(*r.store.current(), r.store.ids(), r.track, duckBlocks(r.store.ids()))).devices.at(0);
-    run(r.store, ops::insertOnPath(*r.store.current(), r.store.ids(), duck, 2));
+    run(r.store, ops::insertOnPath(*r.store.current(), r.store.ids(), duck, 1));
     const DeviceId sub = atomIn(*r.store.current(), r.track, duck, "sub");
-    run(r.store, ops::connectWire(*r.store.current(), r.store.ids(), test_blocks::member(*r.store.current(), r.mod, "Env"), "out", sub, "b"));
+    run(r.store, ops::connectWire(*r.store.current(), r.store.ids(), r.mod, std::string(kMainPort), sub, "b"));
     CHECK(countOf(r.store.current(), "follow") == 1);
     checkSleeps(r.store.current(), 8.0, 3.0);
   }

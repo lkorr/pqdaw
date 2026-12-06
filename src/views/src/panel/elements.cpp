@@ -1013,7 +1013,9 @@ public:
     PanelTarget& t = *env.target;
     const Rect r = box();
     const bool ok = editable(t);
-    const Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : th.face.ink;
+    Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : th.face.ink;
+    // MX.5: a normal a cable replaces (the Math module's B while In B is cabled): the value dimmed, it is not played.
+    if (binding() != nullptr && t.replaced(*binding())) accent = ui::mulAlpha(th.face.ink, 0.35f);
     if (env.hovered || drag_ || typing_) outlineRect(p, r, 3.0f, 1.25f, typing_ ? th.circuit.selected : th.face.hover);
     const float px = static_cast<float>(std::clamp(num("size", 8.5), 4.0, 32.0));
     const Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};

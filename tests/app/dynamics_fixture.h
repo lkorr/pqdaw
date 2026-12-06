@@ -209,7 +209,8 @@ struct NoteRig {
   TrackId track;
   DeviceId mod;
   // Notes (start, length) in ticks, degree 0.
-  NoteRig(std::string_view key, const std::vector<std::pair<Ticks, Ticks>>& notes) {
+  // `slot`: where the module goes (its path slot, or ops::kOffPath).
+  NoteRig(std::string_view key, const std::vector<std::pair<Ticks, Ticks>>& notes, uint32_t slot = kAppend) {
     store.setDeviceLibrary(&library());
     auto e = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Synth");
     REQUIRE(e.ok());
@@ -222,7 +223,7 @@ struct NoteRig {
       end = std::max(end, start + length);
     }
     REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(store.ids(), 0, end + kPpq, ns, "Notes")}).ok());
-    mod = test_blocks::addModule(store, track, key);
+    mod = test_blocks::addModule(store, track, key, slot);
   }
   void set(std::string_view name, double value) {
     const DeviceId v = test_blocks::member(*store.current(), mod, name);

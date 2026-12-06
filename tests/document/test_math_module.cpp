@@ -142,14 +142,20 @@ TEST_CASE("MX.2 Math group: roles, the stored op, the panel's one trace tap, spa
   CHECK(d.dev(g).name == "Math");
   CHECK(d.dev(mi.roles.inA).group == g);
   CHECK(d.dev(mi.roles.inB).group == g);
-  CHECK(d.dev(mi.roles.a).group == mi.roles.inA);
-  CHECK(d.dev(mi.roles.b).group == mi.roles.inB);
+  CHECK(d.dev(mi.roles.a).group == g);  // MX.5: the sides' normals sit in the Math group
+  CHECK(d.dev(mi.roles.b).group == g);
   CHECK(d.dev(mi.roles.tolerance).group == g);
   CHECK(valueBlockUnits(d.dev(mi.roles.a)) == doctest::Approx(0.0).epsilon(1e-12));
   CHECK(valueBlockUnits(d.dev(mi.roles.b)) == doctest::Approx(0.0).epsilon(1e-12));
   CHECK(valueBlockUnits(d.dev(mi.roles.tolerance)) == doctest::Approx(kMathDefaultTolerance).epsilon(1e-9));
-  CHECK(mi.roles.sumA.valid());
-  CHECK(mi.roles.sumB.valid());
+  // MX.5: each value is its side's NORMAL (a normal cable into the child group's main input), no add atom.
+  for (const auto& [val, side] : {std::pair{mi.roles.a, mi.roles.inA}, std::pair{mi.roles.b, mi.roles.inB}}) {
+    const auto n = std::find_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == val; });
+    REQUIRE(n != wiresOf(d.doc()).end());
+    CHECK(n->normal);
+    CHECK(n->to == side);
+    CHECK(n->param == kMainPort);
+  }
   REQUIRE(mi.roles.op.size() == 1);  // >: one gt atom
   CHECK(atomDeviceName(d.dev(mi.roles.op[0])) == "gt");
   // The panel: its bindings inside the group; one tap, the trace of A, B and the group's Out.
@@ -162,7 +168,13 @@ TEST_CASE("MX.2 Math group: roles, the stored op, the panel's one trace tap, spa
   CHECK(taps[0].traces[0].first == mi.roles.inB);
   CHECK(taps[0].traces[1].first == g);
   CHECK(traceTapPath(taps[0]).rfind("#trace:y|", 0) == 0);
-  for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status == WireStatus::Lowered);
+  // Every wire lowers, but a normal another cable replaces (A's: the module sits on the track, so its In is fed) is
+  // Inactive — the document's rule and the lowering's agree.
+  for (const WireState& s : wireStates(d.doc(), library())) {
+    const Wire* w = findWire(d.doc(), s.id);
+    REQUIRE(w != nullptr);
+    CHECK(s.status == (normalOverridden(d.doc(), *w) ? WireStatus::Inactive : WireStatus::Lowered));
+  }
   d.lowered();
 }
 
@@ -220,7 +232,13 @@ TEST_CASE("MX.2 Math swap: one undo step, save / load round trip; A, B, Toleranc
     CHECK(mi.op == &op);
     CHECK(mi.roles.op.size() <= 16);
     CHECK(outside() == kept);
-    for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status == WireStatus::Lowered);
+    // (MX.5: the normals of A and B are replaced — the module's In is fed, a cable reaches B — so Inactive.)
+    for (const WireState& s : wireStates(d.doc(), library())) {
+      const Wire* w = findWire(d.doc(), s.id);
+      REQUIRE(w != nullptr);
+      CHECK(s.status == (w->normal ? WireStatus::Inactive : WireStatus::Lowered));
+      if (w->normal) CHECK(normalOverridden(d.doc(), *w));
+    }
     d.lowered();
   }
   CHECK_FALSE(ops::setMathOp(d.doc(), d.store.ids(), g, "ring_mod").ok());

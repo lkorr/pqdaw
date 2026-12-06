@@ -4029,3 +4029,19 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   Uses column. (3) a: nothing (now); b: Tab in the patch view gets a Samples tab that opens the picker and places a
   Sampler at the pointer (replacing the sample when the pointer is on a Sampler).
 - **Choice:** 1a, 2a, 3a — each is the smaller change; 1b is a one-line change, 2b and 3b are small tasks.
+## Q?-MX.5-a · Which cables are aligned behind a lead / a latent block
+- **Context:** the Envelope Follower's Lookahead now reports latency on its output (`lead`), and the cables meeting it are
+  delayed (lower.h "Aligned cables"). The rule must not align a module's own insides (a Limiter's lookahead is its audio
+  delayed against an undelayed detector).
+- **Options:** (a) align the cables of a track's TOP LEVEL into one top-level block (a device or a whole group, inner
+  cables included when they come from outside); (b) every block at every level (breaks the Limiter, the old EF); (c) only
+  cables from a `lead`.
+- **Choice:** (a): general, module insides untouched. Not covered: two cables meeting inside a user's own group (both
+  ends inside it), a meeting at the track's mixer (parallel paths into the mixer are summed as before), cables in a
+  voice context. A Depth cable into a knob is never delayed; the audio beside it is.
+
+## Q?-MX.5-b · Which curves take Depth in units
+- **Context:** Depth on Math A / B (VCA curve, ±20000) moved half the range at 50 %.
+- **Options:** (a) the VCA preset (a typed number) adds Depth in units, 100 % = ±1; (b) any curve whose span passes a
+  threshold (would hit Hz knobs, where % of travel is right); (c) a per-control flag.
+- **Choice:** (a), one predicate (`lower.h depthInUnits`). A control whose curve the user switched to VCA follows it.

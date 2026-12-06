@@ -129,7 +129,7 @@ struct WNode {
 struct Atoms {
   AtomId add, sub, mul, div, neg, pow, abs, min, max, muladd, and_, or_, xor_, not_, select, mux, channel, pack, sr;
   AtomId phasor, gateToReal, noise, sineHz, sine, sin, tanh, fastTanh, sign, counter, floor, frac, clip,
-      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency;
+      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency, lead;
   Atoms() {
     add = atomId("add"); sub = atomId("sub"); mul = atomId("mul"); div = atomId("div"); neg = atomId("neg");
     pow = atomId("pow"); abs = atomId("abs"); min = atomId("min"); max = atomId("max"); muladd = atomId("muladd");
@@ -142,6 +142,7 @@ struct Atoms {
     sqrt = atomId("sqrt"); fastExp = atomId("fast_exp"); fastSqrt = atomId("fast_sqrt");
     voiceSum = atomId("voice_sum"); gain = atomId("gain"); gainAdd = atomId("gain_add");
     latency = atomId("latency");
+    lead = atomId("lead");
   }
 };
 
@@ -693,6 +694,7 @@ private:
       if (x != kNone && outT_[x].rate != Rate::Audio && replaceNode(n, x)) ++st_.simplified;
       return;
     }
+    if (nodes_[n].atom == a_.lead) foldLatencyTime(n);  // MX.5: its `time` into its frames, as a `latency`'s
     if (!isPure(sig)) {
       // T6.2: a `latency` of less than half a sample is a wire (the delay line's kernel reads at least 1 sample).
       // DY.1: first its `time` goes into the frames (latencyFrames: whole samples at the node's rate), so the kernel,

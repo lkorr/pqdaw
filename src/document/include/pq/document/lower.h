@@ -528,6 +528,17 @@ struct WireState {
   WireRefusal reason = WireRefusal::None;  // Refused only
   friend bool operator==(const WireState&, const WireState&) = default;
 };
+// ---- Aligned cables (MX.5; docs/ARCHITECTURE.md "Aligned cables"; pq/graph/project.h AlignSet) ---------------------
+// The cables of a track's TOP LEVEL — no group holds both ends: a source on another track, the track's own signal, or
+// a block outside the target's outermost group — into one top-level block (a device, or a group with everything inside
+// it at any depth) arrive ALIGNED: a set per (track, block) with at least two cables, one of them into a signal input.
+// Not in a set: cables in a voice context, notes, delayed (z1) or single-signal reductions, into a mixer or an Audio In.
+// Each cable's arrival is probed (graph::AlignCable::at); a cable into a signal input gets `latency(x, frames)` with
+// frames a const 0 (a wire after optimise) that engine::ProjectCompiler sets to (the latest arrival in its set − its
+// own) when a lead or a latent block makes them differ; a cable into a param (modulation) is never delayed, but its
+// arrival counts. So Env (the Envelope Follower's `lead` of its Lookahead) into Math In B delays the audio into In A,
+// and into a Utility's Gain the audio into the Utility. Inside a module nothing is aligned (its cables are inside its
+// group): a Limiter's lookahead stays.
 // ---- Lane cables (FD.2; docs/plans/FD.md; pq/document/lanes.h) -----------------------------------------------------
 // A LANE CABLE is a cable wider than stereo (N = 4, 8, 16 … channels: `pack` blocks make one — the Lanes and Pack
 // modules, modules.h). The compiler runs every block on it once per channel (state per channel), so the lowering has
@@ -837,6 +848,15 @@ dsp::Curve curveWithPreset(const dsp::Curve& declared, dsp::CurvePreset preset) 
 inline dsp::CurvePreset curvePresetOf(const dsp::Curve& c) noexcept { return c.preset; }
 // Whether a Raw wire into a control on `curve` adds in its units (a linear curve) rather than in position.
 inline bool addsInUnits(const dsp::Curve& curve) noexcept { return dsp::curveIsLinear(curve); }
+// MX.5 (user 2026-12-06: Env modulating the Math module's B "explodes in volume, assumedly bc its normalized to go up to
+// 20k"): whether a DEPTH wire into a control on `curve` adds in its UNITS — depth 1 (100 %) = ±1 unit × the normalised
+// source — rather than in knob travel. True for a NUMBER curve: the VCA preset (dsp::CurvePreset::Vca: a fine ±1 zone
+// out to ±20000, the VCA's gain, the Math module's A / B), whose range is a typed number's, not a knob's travel: 50 % of
+// it is ±10000. The tap is then in the curve's units (ModulationTap::Domain::Curve), as a Raw wire's on a linear curve.
+inline bool depthInUnits(const dsp::Curve& curve) noexcept { return curve.preset == dsp::CurvePreset::Vca; }
+// The document's side: whether Depth wire `w`'s target control has such a curve (its own curve, Device::curves: every
+// value block's, and any knob whose curve the user set; a declared one is a knob's travel).
+bool depthInUnits(const Project& p, const Wire& w);
 // The declaration of real param `param` of `patch` (null: none, or a bool).
 const graph::ParamDecl* findParamDecl(const graph::Patch& patch, std::string_view param) noexcept;
 // The declaration of any param `param` of `patch` (bools too; null: none).

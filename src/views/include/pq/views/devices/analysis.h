@@ -453,6 +453,8 @@ public:
   double sampleRate() const noexcept { return rate_; }
   // Scenes and tests: `feed` (on `tap`) is the device's feed while the tap source gives `tap` for it.
   void adopt(doc::DeviceId device, std::shared_ptr<TapRing> tap, std::shared_ptr<SpectrumFeed> feed);
+  // MX.5 (tests): the same for a display's signal tap under `path` (the path source must give `tap` for it).
+  void adoptPath(doc::DeviceId device, std::string_view path, std::shared_ptr<TapRing> tap, std::shared_ptr<SpectrumFeed> feed);
   // The project's feeds use this analyser configuration (SPEC §11.1's spectrum; peak hold computed).
   static dsp::SpectrumConfig config(double sampleRate);
 
