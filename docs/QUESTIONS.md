@@ -4006,3 +4006,14 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   freeze / bounce start) no longer force pending plugins to load: they use the blob the device will be created from, and
   an offline render creates its own instances from it at once — so an export during loading is complete, not silent.
   A device preset saved from a still-loading plugin has no state (the instance does not exist yet).
+
+## Q?-BR.V-a · 2026-12-06 · BR.V · The Waterfall's wireframe: how far its vertex count can go without a new look
+- **Context:** the wireframe draws every slice as two antialiased strokes (the line, its bright core; three more for the
+  glow on the newest fifth), four vertices a point each. BR.V caches the curves and drops the points a stroke does not
+  need (within a quarter px, same level and colour): 122k → 78k vertices at canvas zoom 1, 411k → 212k at 4.2, 345k →
+  201k at 8; paint 0.49 / 1.62 / 1.37 → 0.26 / 0.68 / 0.64 ms. The filled mode's 59k is one vertex a point; a stroke
+  with a fringe cannot have fewer than four, so that level needs fewer strokes or fewer slices.
+- **Options:** (a) as it is (the picture unchanged); (b) one stroke a slice with the core's colour in its middle (half
+  the vertices; a line 5 – 10 px wide at zoom 4 – 8 loses the distinct bright core, at zoom 1 it is the same picture);
+  (c) fewer slices when zoomed in (80 → 40: wider gaps).
+- **Choice:** (a): the task was speed without a visible change. (b) is a few lines in the cached path if wanted.
