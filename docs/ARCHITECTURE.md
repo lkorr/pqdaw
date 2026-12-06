@@ -1219,8 +1219,11 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   forwarded press) is given to the main window by a WH_GETMESSAGE hook (msg.pt → its client px), the system's
   WM_MOUSELEAVE there dropped; an editor activating its host (SetFocus at open / show) while its face does not hold the
   keys has the activation given back to the main window, and the click that takes the activation back from a host the
-  user clicked into is a click (`Config::clickThrough`: SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH for that activation only). Keys while the face holds the canvas's key focus go to the child the press focused
-  (Q?-VP-l, Q?-VP.6-b; Esc gives them back, also the Win32 focus); keys an editor passes to its parent (our host) go
+  user clicked into is a click (`Config::clickThrough`: SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH for that activation only). KB.2: clicked into, the app keeps the keys
+  (computer MIDI keyboard, bindings) and the editor gets the ones nothing used (`ui::Widget::onLeftoverKey`, the last
+  stop of `UiTree::dispatchKey` → `Face::onLeftoverKey`); the face's keys button gives it every key and text, sent to
+  the child the press focused (Q?-VP-l, Q?-VP.6-b; the button again, Esc or a press elsewhere gives them back, also the
+  Win32 focus); keys an editor passes to its parent (our host) go
   back to the app. Popups: SetWinEventHook(EVENT_OBJECT_SHOW) on this thread — a window owned by a host, or a menu over /
   near one (or the last pressed editor's menu) — moved to where the node shows its position. Zoom settled →
   `zoomSettled`: CLAP gui.set_scale / VST3 content scale at the zoom (≥ the display scale, ≤ 2×, quarter steps) and the

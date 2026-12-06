@@ -79,10 +79,12 @@ public:
   virtual bool pointer(doc::DeviceId d, const Pointer& e) = 0;
   // The cursor the editor set for the last pointer position.
   virtual ui::Cursor cursor(doc::DeviceId d) = 0;
-  // Keys and text while the node holds the key focus (Q?-VP-l). False: not delivered (the app handles it).
+  // A key / text for the editor (KB.2: the face sends every key while its keys button is on, otherwise the keys the app
+  // left). False: not delivered.
   virtual bool key(doc::DeviceId d, const ui::KeyEvent& e) = 0;
   virtual bool text(doc::DeviceId d, std::string_view utf8) = 0;
-  // The node took / lost the key focus (a press into it; Esc, a press elsewhere).
+  // KB.2: the editor has / no longer has every key (the face's keys button; Esc, a press elsewhere). While it has them
+  // it may hold the Win32 focus (native text entry); otherwise an activation it takes is given back to the app.
   virtual void focus(doc::DeviceId d, bool focused) = 0;
   // The canvas's zoom settled at `pxPerUnit` device px per world unit: the editor is asked to draw at that scale
   // (capped at 2 × the display scale) when it can, so a zoomed-in node stays sharp.

@@ -407,6 +407,8 @@ public:
   virtual bool dragging() const noexcept = 0;
   // TMM.7: a key while this face holds the canvas's key focus (the last press went to it); true: consumed.
   virtual bool onKey(const ui::KeyEvent& /*e*/) { return false; }
+  // KB.2: a key nothing in the app used, while this face holds the key focus (ui::Widget::onLeftoverKey).
+  virtual bool onLeftoverKey(const ui::KeyEvent& /*e*/) { return false; }
   // TX.panel-faces: text while it holds the key focus and wantsText() (a panel's number box being typed into).
   virtual bool onText(const ui::TextEvent& /*e*/) { return false; }
   virtual bool wantsText() const noexcept { return false; }

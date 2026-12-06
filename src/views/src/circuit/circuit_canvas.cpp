@@ -3356,6 +3356,12 @@ bool CircuitCanvas::faceKey(const ui::KeyEvent& e) {
   return true;
 }
 
+bool CircuitCanvas::onLeftoverKey(const ui::KeyEvent& e) {
+  Impl& m = *impl_;
+  if (!m.facesShown || m.faceFocus < 0 || static_cast<size_t>(m.faceFocus) >= m.faces.size() || faceDragging()) return false;
+  return m.faces[static_cast<size_t>(m.faceFocus)].face->onLeftoverKey(e);
+}
+
 bool CircuitCanvas::onKey(const ui::KeyEvent& e) {
   if (faceKey(e)) return true;  // TMM.7: the focused face first (a keyframe's Delete)
   if (!e.down) return false;

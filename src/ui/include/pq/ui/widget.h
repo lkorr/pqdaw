@@ -333,6 +333,9 @@ public:
   virtual bool onPointer(const PointerEvent&) { return false; }
   virtual bool onKey(const KeyEvent&) { return false; }
   virtual bool onText(const TextEvent&) { return false; }
+  // KB.2: a key nothing used (no listener, focused widget, ancestor or binding), offered to the focused widget last
+  // (a plugin node editor takes the keys the app leaves). Not while a text field is focused.
+  virtual bool onLeftoverKey(const KeyEvent&) { return false; }
   virtual void onHoverChanged(bool /*hovered*/) {}
   virtual void onFocusChanged(bool /*focused*/) {}
   virtual void onCaptureLost() {}  // capture ended without a button release (widget removed, window lost focus)

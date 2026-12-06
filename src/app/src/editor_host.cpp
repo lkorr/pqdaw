@@ -298,7 +298,7 @@ struct HostWindowProc {
         break;
       case WM_ACTIVATE:
         // PB.3: an editor activated its host (SetFocus on a child: at open, at show, on a click). Unless its node holds
-        // the keys (clicked into: the editor may take text natively), the activation goes back to the main window
+        // the keys (KB.2: its keys button: the editor may take text natively), the activation goes back to the main window
         // (after this message, not from inside the activation). Leaving it for the main window by a click: that click
         // is a click (Config::clickThrough), not only the activation SDL would eat.
         if (e != nullptr && e->mode == doc::PluginEditorMode::Node && e->host->cfg_.mainWindow != nullptr) {
@@ -1271,7 +1271,7 @@ ui::Cursor EditorHost::cursor(doc::DeviceId d) {
 bool EditorHost::key(doc::DeviceId d, const ui::KeyEvent& k) {
   if (keyEcho_ != 0) return false;  // PB.6: a key the editor passed back is the app's (HostWindowProc)
   const auto it = entries_.find(d.value);
-  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;
+  if (it == entries_.end() || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;  // (KB.2: the face decides)
   Entry& e = *it->second;
   HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
   if (target == nullptr) return false;
@@ -1288,7 +1288,7 @@ bool EditorHost::key(doc::DeviceId d, const ui::KeyEvent& k) {
 bool EditorHost::text(doc::DeviceId d, std::string_view utf8) {
   if (keyEcho_ != 0) return false;  // PB.6 (key)
   const auto it = entries_.find(d.value);
-  if (it == entries_.end() || !it->second->focused || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;
+  if (it == entries_.end() || it->second->hwnd == nullptr || it->second->inst == nullptr) return false;  // (KB.2: the face decides)
   Entry& e = *it->second;
   HWND target = e.focusTarget != nullptr && IsWindow(e.focusTarget) ? e.focusTarget : GetWindow(e.hwnd, GW_CHILD);
   if (target == nullptr) return false;

@@ -5,7 +5,7 @@
 //   picture   the captured texture drawn in the node matches the pattern at zoom 0.5, 1 and 2.3 (GPU path where the
 //             renderer has the interop; CLAP draws at 2× after a zoom in: set_scale)
 //   input     a click at zoom 2.3 arrives at the client point it was made over; a drag keeps its target outside the
-//             node; keys reach the editor once clicked into, Esc gives them back
+//             node; keys and text reach the editor with its keys button on (KB.2), Esc gives them back
 //   popup     the editor's right-click popup is moved to the screen point the node shows (the test maps the screen
 //             off the virtual desktop: nothing appears on the user's screen)
 //   capture   no session while the node is off screen
@@ -191,6 +191,11 @@ struct EditorApp {
     const views::project_patch::Node& n = node();
     return view().canvas().toDevice({n.x + x * n.scale, n.y + (views::project_patch::metrics::kEditorTitleH + y) * n.scale});
   }
+  // KB.2: the title strip's keys button (third from the right: keys, pop-out, close) — every key to the editor.
+  ui::Vec2 keysButton() const {
+    const views::project_patch::Node& n = node();
+    return view().canvas().toDevice({n.x + n.w - 46.0f * n.scale, n.y + 10.0f * n.scale});
+  }
 };
 
 uint32_t rgbAt(const ui::Image& img, ui::Vec2 p) {
@@ -360,22 +365,26 @@ TEST_CASE("VP.6 editors: a node editor is captured, drawn at zoom 0.5 / 1 / 2.3,
     }
     CHECK(down);
     CHECK(up);
-    // Keys after the click (the node holds them); Esc gives them back.
+    // Keys and text with the keys button on (KB.2); Esc gives them back: text no longer reaches it.
+    a.d.click(a.keysButton());
+    a.frames(1);
     pqt::drainLog(a.path);
     a.d.keyDown(static_cast<ui::Key>('k'));
     a.d.keyUp(static_cast<ui::Key>('k'));
+    CHECK(a.d.type("x"));
     a.d.keyDown(ui::key::kEscape);
     a.d.keyUp(ui::key::kEscape);
-    a.d.keyDown(static_cast<ui::Key>('j'));
-    a.d.keyUp(static_cast<ui::Key>('j'));
-    bool k = false, j = false;
+    (void)a.d.type("y");
+    bool k = false, x = false, y = false;
     for (const auto& e : pqt::drainLog(a.path))
-      if (e.kind == kPqLogKey && e.msg == WM_KEYDOWN) {
-        k = k || e.wparam == 'K';
-        j = j || e.wparam == 'J';
+      if (e.kind == kPqLogKey) {
+        k = k || (e.msg == WM_KEYDOWN && e.wparam == 'K');
+        x = x || (e.msg == WM_CHAR && e.wparam == 'x');
+        y = y || (e.msg == WM_CHAR && e.wparam == 'y');
       }
     CHECK(k);
-    CHECK_FALSE(j);
+    CHECK(x);
+    CHECK_FALSE(y);
 
     // A drag keeps its target: pressed in the editor, moved out past the node's right edge, released there.
     pqt::drainLog(a.path);
@@ -940,8 +949,12 @@ TEST_CASE("PB.3 editors: a node editor that hit-tests the screen takes clicks at
       CHECK(a.host->stats().framesTaken == taken);
     }
 
-    // ---- the wheel (the node holds the keys since the click) and keys / text ----
+    // ---- the wheel (clicked into) and keys / text (KB.2: the keys button on, then a click into the editor) ----
     {
+      a.d.click(a.keysButton());
+      a.frames(1);
+      a.d.click(a.at(30.0f, 40.0f));
+      a.frames(1);
       const float scale = a.host->editorScale(a.dev);
       pqt::drainLog(a.path);
       CHECK(a.d.wheel(a.at(100.0f, 60.0f), 1.0f));
@@ -1596,16 +1609,24 @@ TEST_CASE("PB.6 editors: a key the editor passes back to its parent reaches the 
     a.host->setMode(a.dev, doc::PluginEditorMode::Node);
     a.frames(2);
     a.zoomTo(1.0);
-    a.d.click(a.at(100.0f, 100.0f));  // the node takes the keys
+    a.d.click(a.at(100.0f, 100.0f));  // clicked into: the editor gets the keys the app leaves (KB.2)
     (void)boundedFrames(a, 2);
-    pqt::drainLog(a.path);
-    a.d.keyDown(static_cast<ui::Key>('k'));
-    a.d.keyUp(static_cast<ui::Key>('k'));
-    const int most = boundedFrames(a, 20);
-    const auto log = pqt::drainLog(a.path);
-    CHECK(keyDowns(log, 'K') == 1);  // (the loop: one per message, without end)
-    CHECK(most < 50);                // the queue empties
-    CHECK(*appKeys >= 1);            // the app had it back (an unconsumed key is the app's, Q?-VP-l)
+    for (bool every : {false, true}) {  // KB.2: then the keys button: every key
+      CAPTURE(every);
+      if (every) {
+        a.d.click(a.keysButton());
+        (void)boundedFrames(a, 2);
+      }
+      pqt::drainLog(a.path);
+      *appKeys = 0;
+      a.d.keyDown(static_cast<ui::Key>('k'));
+      a.d.keyUp(static_cast<ui::Key>('k'));
+      const int most = boundedFrames(a, 20);
+      const auto log = pqt::drainLog(a.path);
+      CHECK(keyDowns(log, 'K') == 1);  // (the loop: one per message, without end)
+      CHECK(most < 50);                // the queue empties
+      CHECK(*appKeys >= 1);            // the app had it back (an unconsumed key is the app's, Q?-VP-l)
+    }
     CHECK(a.host->hostWindow(a.dev) != nullptr);
     setMode(0);
     *self = nullptr;
