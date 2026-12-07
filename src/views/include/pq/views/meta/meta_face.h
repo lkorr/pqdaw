@@ -516,6 +516,22 @@ public:
   // the others' (round the param's paramRect: panel::Element::depthTrackFor).
   bool drawsDepth(size_t param) const { return depthTrack(param).has_value(); }
 
+  // ---- SI.4: a COMPACT variant, and what its host's right-click menu offers ----
+  // A face that has a compact variant (the Phase Scope's strip: a third of its height, +3 … −inf dB, its chips gone)
+  // switches to it and returns true; its worldSize() is then the variant's. Set by the panel element showing it (style
+  // `compact`), before it is painted. False: the face has none (nothing changes).
+  virtual bool setCompact(bool /*on*/) { return false; }
+  // What the chips a variant has no room for would do, as commands of the host's context menu (a panel's engine
+  // element opens it on a right press; `checked`: the state a toggle is in). None: the host's own menu.
+  struct Command {
+    std::string label;
+    int32_t id = 0;
+    bool checked = false;
+  };
+  virtual void commands(std::vector<Command>& /*out*/) const {}
+  // Runs command `id`; `at` is the press that opened the menu (face-local, with the host's room: a sheet opens beside).
+  virtual bool runCommand(int32_t /*id*/, const FacePointer& /*at*/) { return false; }
+
   // The clock faces animate by (seconds; steady). Tests replace it (null: the steady clock again).
   static void setClock(double (*clock)());
   static double clockNow();

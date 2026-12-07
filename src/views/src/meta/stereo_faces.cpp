@@ -858,8 +858,24 @@ constexpr Rgba kMonoCol = ui::rgba(210, 165, 255), kCohCol = ui::rgba(150, 235, 
 class PhaseScopeFace final : public SpectralFace {
 public:
   static constexpr float kW = 280.0f, kH = 150.0f;
+  // SI.4: the compact strip (the Stereo Imager's): a third of the height; +3 dB at the top, −inf at the bottom on one
+  // warped scale (the linear gain to the power kCompactGamma: 0 dB at 77 % of the height, −6 dB at 46 %, −12 dB at
+  // 27 %); the labels +3 / 0 / -inf only; no chips (the host's right-click menu: MetaFace::commands).
+  static constexpr float kCompactH = 50.0f, kCompactGamma = 0.75f, kCompactTopDb = 3.0f;
   explicit PhaseScopeFace(const meta::Type& t) : SpectralFace(t, kW, kH, kPhaseOpts) {}
   const std::vector<float>& shownMono() const noexcept { return mono_; }
+  bool setCompact(bool on) override {
+    compact_ = on;
+    h_ = on ? kCompactH : kH;
+    return true;
+  }
+  // The compact scale: dB ↔ 0 (−inf) … 1 (+3 dB).
+  static float compactUnit(float db) noexcept {
+    return std::pow(std::pow(10.0f, (std::min(db, kCompactTopDb) - kCompactTopDb) / 20.0f), kCompactGamma);
+  }
+  static float compactDb(float unit) noexcept {
+    return unit > 1e-6f ? kCompactTopDb + 20.0f * std::log10(std::pow(std::min(unit, 1.0f), 1.0f / kCompactGamma)) : -120.0f;
+  }
 
 protected:
   dsp::CrossSpectrumConfig crossConfig() const override {
@@ -886,12 +902,14 @@ protected:
     else
       for (uint32_t i = qRange; i < qColMono; ++i) out.push_back(i);
   }
+  float sheetH() const noexcept override { return kH; }
   int32_t ownHit(Vec2 l) const noexcept override { return inside(well(), l) ? kPlotPart : kNone; }
   bool ownDescribe(int32_t part, std::string& title, std::string& body) const override {
     if (part != kPlotPart) return false;
     title = "Phase Scope";
     body = "What each frequency gains or loses when the channels are summed to mono: 0 dB no change, +3 dB identical "
            "channels, down toward -inf where they cancel (red past the warn level). The signal is not changed.";
+    if (compact_) body += " Right-click: Settings, Freeze.";
     return true;
   }
   // The display easing (PQ smoothMs): the curve moves with the frames, not in hop-sized steps.
@@ -921,7 +939,9 @@ protected:
     const dsp::CrossSpectrumConfig& cc = snap_.config;
     const dsp::FreqAxis axis(cc.scale, cc.fMin, cc.fMax);
     const bool showLabels = labels && opts_.on(qLabels), grid = opts_.on(qGrid);
-    const float plotL = showLabels ? 24.0f : 8.0f, plotR = kW - 8.0f, top = 24.0f, bot = kH - (showLabels ? 16.0f : 8.0f);
+    const bool compact = compact_;
+    const float plotL = showLabels ? (compact ? 22.0f : 24.0f) : (compact ? 5.0f : 8.0f), plotR = kW - (compact ? 5.0f : 8.0f);
+    const float top = compact ? 4.0f : 24.0f, bot = compact ? h_ - 4.0f : kH - (showLabels ? 16.0f : 8.0f);
     const float range = static_cast<float>(opts_[qRange]), warn = static_cast<float>(opts_[qWarn]);
     const float floorDb = static_cast<float>(opts_[qFloor]), lw = static_cast<float>(opts_[qLine]) * 0.6f;
     auto xOf = [&](float hz) { return plotL + std::clamp(axis.unit(std::max(1e-3f, hz)), 0.0f, 1.0f) * (plotR - plotL); };
@@ -933,29 +953,40 @@ protected:
         const float x = xOf(rules[i].hz);
         if (grid) p.line({x, top}, {x, bot}, 0.5f, kGrid);
         const float tw = 3.0f * static_cast<float>(std::strlen(rules[i].label));
-        if (showLabels && x - 0.5f * tw >= lastR + 3.0f && x + 0.5f * tw <= plotR) {
+        if (showLabels && !compact && x - 0.5f * tw >= lastR + 3.0f && x + 0.5f * tw <= plotR) {
           p.textAligned({x, bot + 6.0f}, rules[i].label, 5.0f, kGridLabel, 0.5f);
           lastR = x + 0.5f * tw;
         }
       }
     }
     // The mono lane: +6 dB headroom linear above 0; below, each 6 dB of loss takes half the remaining space.
-    const float lt = top + 2.0f, lb = bot - 2.0f, mHi = 6.0f;
-    const float yZero = lb - 6.0f / (6.0f + range) * (lb - lt);
+    // SI.4 compact: +3 dB (the top) … −inf (the bottom) on one warped scale (compactUnit).
+    const float lt = top + 2.0f, lb = bot - 2.0f, mHi = compact ? kCompactTopDb : 6.0f;
+    const float yZero = compact ? lb - compactUnit(0.0f) * (lb - lt) : lb - 6.0f / (6.0f + range) * (lb - lt);
     auto yOf = [&](float v) {
+      if (compact) return lb - compactUnit(v) * (lb - lt);
       if (v >= 0.0f) return yZero - std::clamp(v / mHi, 0.0f, 1.0f) * (yZero - lt);
       return yZero + (1.0f - std::pow(2.0f, v / 6.0f)) * (lb - yZero);
     };
-    float lastLab = -1e9f;
-    for (const float d : {3.0f, 0.0f, -6.0f, -12.0f, -18.0f, -24.0f}) {
-      const float y = yOf(d);
-      if (y > lb - 2.0f || y - lastLab < 6.0f) continue;  // the squeezed tail keeps one label per text height
-      lastLab = y;
-      if (grid) p.line({plotL, y}, {plotR, y}, 0.5f, d == 0.0f ? ui::mulAlpha(kGridLabel, 0.9f) : kGrid);
-      if (showLabels) {
-        char lab[8];
-        std::snprintf(lab, sizeof lab, "%+.0f", d);
-        p.textAligned({plotL - 3.0f, y}, lab, 5.0f, kGridLabel, 1.0f);
+    if (compact) {  // lines at +3, 0, −6, −12, −inf; the labels +3, 0, -inf only
+      for (const float d : {3.0f, 0.0f, -6.0f, -12.0f, -120.0f}) {
+        const float y = d <= -120.0f ? lb : yOf(d);
+        if (grid) p.line({plotL, y}, {plotR, y}, 0.5f, d == 0.0f ? ui::mulAlpha(kGridLabel, 0.9f) : kGrid);
+        if (showLabels && (d >= 0.0f || d <= -120.0f))
+          p.textAligned({plotL - 3.0f, y}, d > 0.0f ? "+3" : d == 0.0f ? "0" : "-inf", 5.0f, kGridLabel, 1.0f);
+      }
+    } else {
+      float lastLab = -1e9f;
+      for (const float d : {3.0f, 0.0f, -6.0f, -12.0f, -18.0f, -24.0f}) {
+        const float y = yOf(d);
+        if (y > lb - 2.0f || y - lastLab < 6.0f) continue;  // the squeezed tail keeps one label per text height
+        lastLab = y;
+        if (grid) p.line({plotL, y}, {plotR, y}, 0.5f, d == 0.0f ? ui::mulAlpha(kGridLabel, 0.9f) : kGrid);
+        if (showLabels) {
+          char lab[8];
+          std::snprintf(lab, sizeof lab, "%+.0f", d);
+          p.textAligned({plotL - 3.0f, y}, lab, 5.0f, kGridLabel, 1.0f);
+        }
       }
     }
     p.line({plotL, yOf(warn)}, {plotR, yOf(warn)}, 0.5f, ui::mulAlpha(warnCol, 0.35f));
@@ -1019,7 +1050,7 @@ protected:
       }
     }
     if (!showLabels) return;
-    {  // the broadband figure, summed in power (a quiet band cannot drag it down as hard as the bass)
+    if (!compact) {  // the broadband figure, summed in power (a quiet band cannot drag it down as hard as the bass)
       double tot = 0.0, sum = 0.0;
       for (size_t i = 0; i < pts.size(); ++i)
         if (pts[i].db > floorDb) {
@@ -1039,7 +1070,8 @@ protected:
       char fb[32], vb[32];
       hzText(f, fb, sizeof fb);
       float db;
-      if (hover_.y <= yZero) db = (yZero - hover_.y) / (yZero - lt) * mHi;
+      if (compact) db = compactDb((lb - hover_.y) / (lb - lt));
+      else if (hover_.y <= yZero) db = (yZero - hover_.y) / (yZero - lt) * mHi;
       else {
         const float frac = 1.0f - (hover_.y - yZero) / (lb - yZero);
         db = frac > 1e-6f ? 6.0f * std::log2(frac) : -120.0f;

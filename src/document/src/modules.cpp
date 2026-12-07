@@ -4065,23 +4065,31 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
   p.elements.push_back(button(element(kImagerBoostElement, "toggle", 234, 5, 56, 18, settingBinding(r.eq, "boost")), "Boost"));
   // Scale | the Stereo Image (on the module's output) | Wide, Pan below.
   // SI.3: the three are bipolar (Scale, Wide: ±200 %, Pan: ±100, all linear): their fill starts at 0, the centre.
-  auto bipolar = [](PanelElement e) {
+  // SI.4: dots beside the grooves at −100 %, 0 and +100 % of Scale and Wide, at 0 of Pan (the slider's `marks`).
+  auto bipolar = [](PanelElement e, const char* marks) {
     e.setField(styleNumber("origin", 0.5));
+    e.setField(styleText("marks", marks));
     return e;
   };
-  p.elements.push_back(bipolar(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale"))));
+  constexpr const char* kPercentMarks = "0.25 0.5 0.75";
+  p.elements.push_back(bipolar(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale")), kPercentMarks));
   p.elements.push_back(element(kImagerImageElement, "stereoimage", 40, 28, 220, 170, dataBinding(r.image)));
   {  // SI.2: the pan curve, drawn and edited on the image (the views' `pancurve`: the engine's data, the display under it)
     PanelElement curve = element(kImagerCurveElement, "pancurve", 40, 28, 220, 170, dataBinding(r.eq));
     curve.bindings.push_back(dataBinding(r.image));
     p.elements.push_back(std::move(curve));
   }
-  p.elements.push_back(bipolar(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y})));
-  p.elements.push_back(bipolar(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y})));
+  p.elements.push_back(bipolar(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}), kPercentMarks));
+  p.elements.push_back(bipolar(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y}), "0.5"));
   p.elements.push_back(caption(12, 31, 211, 8, 12, "L"));  // SI.2 (the sketch): the Pan slider's ends
   p.elements.push_back(caption(13, 263, 211, 8, 12, "R"));
-  // The Phase Scope (the spectral correlation meter), on the output too.
-  p.elements.push_back(element(kImagerScopeElement, "phasescope", 10, 232, 280, 150, dataBinding(r.scope)));
+  // The Phase Scope (the spectral correlation meter), on the output too. SI.4: its compact strip (+3 … −inf dB, a third
+  // of the height; SET / FREEZE in its right-click menu).
+  {
+    PanelElement scope = element(kImagerScopeElement, "phasescope", 10, 232, 280, 50, dataBinding(r.scope));
+    scope.setField(styleText("compact", "on"));
+    p.elements.push_back(std::move(scope));
+  }
   return p;
 }
 

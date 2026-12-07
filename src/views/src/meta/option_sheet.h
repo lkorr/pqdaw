@@ -208,11 +208,12 @@ public:
 
   // BR.ui: placed over the plot (the area it was made with) or beside a face `faceW` × `faceH`, as wide as the face
   // (VZ.4: or `panelW` wide, for a narrow face such as the Level Meter's).
-  void place(Place where, float faceW, float faceH, float panelW = 0.0f) noexcept {
+  // SI.4: `y0`: the side sheet's top (a compact face's sheet is taller than the face: it ends at the face's bottom).
+  void place(Place where, float faceW, float faceH, float panelW = 0.0f, float y0 = 0.0f) noexcept {
     place_ = where;
     const float pw = panelW > 0.0f ? panelW : faceW;
-    if (where == Place::Right) area_ = {faceW + kSideGap, 0.0f, faceW + kSideGap + pw, faceH};
-    else if (where == Place::Left) area_ = {-kSideGap - pw, 0.0f, -kSideGap, faceH};
+    if (where == Place::Right) area_ = {faceW + kSideGap, y0, faceW + kSideGap + pw, y0 + faceH};
+    else if (where == Place::Left) area_ = {-kSideGap - pw, y0, -kSideGap, y0 + faceH};
     else area_ = over_;
     closePicker();
   }
