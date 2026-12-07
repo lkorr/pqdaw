@@ -1901,6 +1901,7 @@ void registerGeneric() {
     registerLaneElement(reg);  // FD.2
     registerSpreadElements(reg);  // FD.3
     registerArpElements(reg);  // AP.6
+    registerMatrixRouteElement(reg);  // LV.2
   });
 }
 

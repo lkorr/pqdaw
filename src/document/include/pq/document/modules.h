@@ -786,13 +786,19 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 // N and Stages are structural: ops::setLaneCount / ops::setMatrixStages (edit_ops.h "FD.4") rebuild what depends on
 // them and keep the stage groups, so cables and modules between the stages stay.
 // A cable that is not N lanes wide (a mono signal broadcasts) is refused at the Matrix's input (lanes.h bound).
-// Face (176 × 90): the name, the N chip, the Mix and Smear knobs, the Stages chip (the views' "stagecount"), Guard.
+// Face (176 × 90 closed): the name, the N chip, the Mix and Smear knobs, the Stages chip (the views' "stagecount"), Guard,
+// and (LV.2) the ROUTING chevron under Guard (a fold of look "chevron", kMatrixRouteFoldElement, folded by default: view
+// state; Panel::fit): open, the face grows by kMatrixRouteH and shows the views' "matrixroute" element
+// (kMatrixRouteElement; slot 0 the Mix control, slot 1 the group's kLaneCountSetting): N inputs → N outputs per Mix stage
+// as micro cables weighted by matrixMixWeights at the shown Mix, one bundle per stage with the per-lane delays between.
 enum class MatrixRole : uint8_t { None = 0, Mix, Smear, Guard, MixStage, DelayStage, GuardStage };
 inline constexpr std::string_view kMatrixRoleSetting = "matrixRole", kMatrixStagesSetting = "matrixStages",
                                   kMatrixStageSetting = "matrixStage";  // a stage group's number (1 …)
 inline constexpr uint32_t kMaxMatrixStages = 4;
 inline constexpr double kMatrixSmearMaxSeconds = 0.05, kMatrixDefaultSmearSeconds = 0.008;
 inline constexpr uint32_t kMatrixStagesElement = 7;  // the Stages chip's panel element id (the N chip: kLaneChipElement)
+inline constexpr uint32_t kMatrixRouteFoldElement = 9, kMatrixRouteElement = 10;  // LV.2: the chevron, the view
+inline constexpr float kMatrixFaceH = 90.0f, kMatrixRouteH = 104.0f;  // LV.2: the closed face, what the open view adds
 MatrixRole matrixRole(const Device& d) noexcept;
 // Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
@@ -802,6 +808,9 @@ uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept
 inline constexpr double kMatrixStageSlackSeconds = 0.002;
 // The Mix matrix at `mix` (the butterflies above, in double): out[i] = Σ_j m[i · lanes + j] · in[j]. The tests' reference.
 std::vector<double> matrixMixReference(uint32_t lanes, double mix);
+// The same into `out` (row-major, at least lanes² entries; lanes must be laneCountValid): no allocation. LV.2: the
+// routing view's weights. RT-safe.
+void matrixMixWeights(uint32_t lanes, double mix, std::span<double> out) noexcept;
 struct MatrixRoles {
   DeviceId group, mix, smear;            // the Matrix group, its value blocks
   DeviceId guardGroup, guard;            // the Guard group and its switch (a value block inside it)
