@@ -17,6 +17,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
 #include "../macro/macro_overlay.h"  // T8.1: MacroLamp
+#include "pq/views/prefs/audio_prefs.h"  // PX.1: CpuLoadCursor
 #include "pq/views/view_context.h"
 
 namespace pq::views::shell {
@@ -55,9 +56,12 @@ private:
   std::string text_;
 };
 
-// The control bar's CPU load readout ("CPU 13 %", Live's transport-bar meter; T3.x-fix-look). It reads
-// AudioPrefsPort::cpuLoad() at 2 Hz only while the transport plays (one last read when it stops), so a stopped
-// session has no timer: idle stays at zero frames. Without an audio port it shows "CPU –".
+// The control bar's CPU load readout ("CPU 13%", "CPU 0.4%" below 10 %: Live's transport-bar meter; T3.x-fix-look,
+// PX.1). It reads AudioPrefsPort::cpuLoad (the audio engine's share of each buffer period) at 2 Hz while the transport
+// plays or the engine is awake (a computer-keyboard / MIDI note or an audition while stopped), with one last reading
+// when both end; an idle session (stopped, engine asleep) has no timer and draws nothing. view_change::kTransport and
+// kSignal (the engine woke; also sent when the audio port is attached) re-arm it. Without an audio port, or with no
+// stream running, it shows "CPU –". Its info text adds the whole app's CPU use at the last reading.
 class CpuMeter : public ui::Control {
 public:
   explicit CpuMeter(ViewContext& ctx);
@@ -66,15 +70,20 @@ public:
   // T6.6: the info text ends with the plugin delay compensation total (read from the transport when hovered);
   // T6.x-fix-warp: and, when any, the Complex clips that played as Tones for want of a stretcher.
   ui::InfoText info() const override;
-  // The transport started or stopped (the control bar forwards view_change::kTransport).
-  void transportChanged();
+  // The transport started or stopped, or the engine woke (the control bar forwards view_change::kTransport and
+  // kSignal): starts the 2 Hz poll if it should run and does not, or takes the last reading and stops it.
+  void activityChanged();
   const std::string& text() const noexcept { return text_; }
+  bool polling() const noexcept { return timer_ != 0; }
 
 private:
+  bool active() const;  // the transport plays or the engine is awake
   void poll();
   ViewContext& ctx_;
   std::string text_ = "CPU \xE2\x80\x93";
   uint32_t timer_ = 0;
+  CpuLoadCursor cursor_;      // PX.1: this reader's interval (the Audio panel keeps its own)
+  double processLoad_ = -1.0; // PX.1: the whole app's CPU % at the last reading (< 0: none yet)
   // T5.4: the disk indicator. When streamed reads came late since the last poll, the meter reads "DISK" (in the
   // theme's arm (red) colour) for 2 s.
   uint64_t underruns_ = 0;

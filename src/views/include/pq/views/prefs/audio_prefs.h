@@ -210,6 +210,24 @@ struct AudioStatus {
   bool operator==(const AudioStatus&) const = default;
 };
 
+// PX.1: one reader's place in the load counters (opaque to the views: the port fills it on every cpuLoad call).
+struct CpuLoadCursor {
+  uint64_t opens = ~0ull, callbacks = 0;
+  double busyUs = 0.0;     // the stream's total callback time at the previous call
+  double processUs = 0.0;  // the process's total CPU time (user + kernel, all threads) at the previous call
+  int64_t atNs = 0;        // steady clock at the previous call; 0: none
+};
+
+// PX.1: the loads over one reader's interval, in percent.
+struct CpuLoad {
+  // Audio callback time / wall time: the share of each audio buffer period the engine spends computing it (Live's
+  // meaning; the workers' parallel time is inside it, as the callback waits for them). < 0: no stream runs.
+  double engine = -1.0;
+  // The whole app's CPU time (every thread: UI, audio, workers, plugins) / (wall time × logical cores): Task Manager's
+  // figure. < 0: unknown (no interval yet).
+  double process = -1.0;
+};
+
 class AudioPrefsPort {
 public:
   virtual ~AudioPrefsPort() = default;
@@ -222,9 +240,15 @@ public:
   // Applies and persists `s`: reopens the stream (asynchronously; status() follows).
   virtual void apply(const AudioSettings& s) = 0;
   virtual AudioStatus status() = 0;
-  // Audio callback time / buffer period over the interval since the previous call, in percent; 0 while no stream
-  // runs. The window calls it at 2 Hz while open.
-  virtual double cpuLoad() = 0;
+  // PX.1: the load since `reader`'s previous call (each reader keeps its own cursor, so the control-bar meter and the
+  // Audio panel do not take each other's intervals). The first call with a fresh cursor, or the first after the stream
+  // reopened, has no interval: engine reads 0. The window calls it at 2 Hz while open; the control-bar meter at 2 Hz
+  // while the transport plays or engineAwake().
+  virtual CpuLoad cpuLoad(CpuLoadCursor& reader) = 0;
+  // PX.1: true while the engine processes (awake, or within ProjectLink::kSignalWakeSeconds of a key / MIDI note /
+  // audition that wakes it); false while it sleeps (its callbacks are then near-free). An awake engine after a false
+  // reading notifies view_change::kSignal (KB.3), which is what re-arms the meter. UI thread.
+  virtual bool engineAwake() { return false; }
   // T5.4: streamed sample reads that came late (played silence) since the start: the control bar's disk indicator.
   virtual uint64_t diskUnderruns() { return 0; }
   // T6.x-fix-warp (M6 review H2): Complex clips that found no free stretcher and played as Tones meanwhile, since the
@@ -263,7 +287,9 @@ public:
   std::vector<Driver> drivers;
   AudioSettings current;
   AudioStatus running;
-  double load = 0.0;
+  double load = 0.0;         // cpuLoad().engine (< 0: no stream)
+  double processLoad = -1.0;  // PX.1: cpuLoad().process
+  bool awake = false;         // PX.1: engineAwake()
   uint64_t fallbacks = 0;  // T6.x-fix-warp: stretchFallbacks()
   bool tone = false;
   float toneDb = -36.0f, toneHz = 440.0f;
@@ -306,7 +332,11 @@ public:
     if (listener) listener();
   }
   AudioStatus status() override { return running; }
-  double cpuLoad() override { return load; }
+  CpuLoad cpuLoad(CpuLoadCursor& reader) override {
+    ++reader.callbacks;  // counts this reader's calls (tests: per-reader state)
+    return {load, processLoad};
+  }
+  bool engineAwake() override { return awake; }
   void setTestTone(bool on, float db, float hz) override {
     tone = on;
     toneDb = db;
@@ -474,6 +504,7 @@ private:
                *outChannels_ = nullptr, *cue_ = nullptr, *threads_ = nullptr;
   ui::Widget *outputRow_ = nullptr, *inputRow_ = nullptr, *panelRow_ = nullptr;
   ui::Label *outputLabel_ = nullptr, *statusLabel_ = nullptr, *latency_ = nullptr, *cpu_ = nullptr;
+  CpuLoadCursor cpuCursor_;  // PX.1
   ui::Button* panel_ = nullptr;
   ui::Toggle* tone_ = nullptr;
   ui::DragBox *toneDb_ = nullptr, *toneHz_ = nullptr;

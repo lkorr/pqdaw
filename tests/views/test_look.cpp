@@ -19,6 +19,7 @@
 #include "pq/views/prefs/audio_prefs.h"
 #include "pq/views/shell/shell.h"
 #include "../../src/views/src/common/labels.h"
+#include "../../src/views/src/shell/shell_widgets.h"  // PX.1: CpuMeter::polling
 #include "views_test_util.h"
 
 using namespace pq;
@@ -98,28 +99,66 @@ TEST_CASE("look: the control bar shows the selected track's tuning, else the fir
   CHECK(chip->text() == "Tuning A \xC2\xB7 12");
 }
 
-TEST_CASE("look: the CPU meter polls the audio port only while playing; a stopped session has no timer") {
+// PX.1 (the user's "the CPU meter doesn't seem to display the CPU usage"): it read "CPU –" until the first Play, froze while
+// notes were played with the transport stopped, and rounded an engine load under 1 % to "CPU 0 %". Through the shell's
+// own paths: attaching the port (kSignal), Space (kTransport), the engine waking for a note (ViewContext::signalWaking,
+// what the app's KB.3 notify calls), and the hover info.
+TEST_CASE("look: the CPU meter polls while playing or while the engine is awake; idle (stopped, asleep) has no timer") {
   Shellf f(nullptr);
+  auto& meter = *dynamic_cast<shell::CpuMeter*>(f.d.find("main/control-bar/cpu"));
+  CHECK(f.shell->cpuText() == "CPU \xE2\x80\x93");  // no audio port
   FakeAudioPrefsPort audio;
-  audio.load = 13.4;
-  f.ctx.setAudioPrefs(&audio);
+  audio.load = 0.42;
+  f.ctx.setAudioPrefs(&audio);  // the first reading at once (the engine asleep: no timer)
+  CHECK(f.shell->cpuText() == "CPU 0.4%");  // one decimal below 10 %
+  CHECK_FALSE(meter.polling());
   f.d.advance(1.0);
   CHECK(std::isinf(f.d.tree().nextWakeTime()));  // idle: nothing scheduled
-  CHECK(f.shell->cpuText() == "CPU \xE2\x80\x93");  // never read while stopped
+  audio.load = 13.4;
   CHECK(f.d.press("Space") == KeyResult::Action);  // play
   f.d.advance(0.1);
-  CHECK(f.shell->cpuText() == "CPU 13 %");
+  CHECK(f.shell->cpuText() == "CPU 13%");
+  CHECK(meter.polling());
   audio.load = 27.0;
   f.d.advance(0.6);
-  CHECK(f.shell->cpuText() == "CPU 27 %");
+  CHECK(f.shell->cpuText() == "CPU 27%");
   audio.load = 3.0;
-  CHECK(f.d.press("Space") == KeyResult::Action);  // stop: one last reading, then no timer
+  CHECK(f.d.press("Space") == KeyResult::Action);  // stop, the engine asleep: one last reading, then no timer
   f.d.advance(0.1);
-  CHECK(f.shell->cpuText() == "CPU 3 %");
+  CHECK(f.shell->cpuText() == "CPU 3.0%");
   audio.load = 50.0;
   f.d.advance(2.0);
-  CHECK(f.shell->cpuText() == "CPU 3 %");  // not read again while stopped
+  CHECK(f.shell->cpuText() == "CPU 3.0%");  // not read again while idle
   CHECK(std::isinf(f.d.tree().nextWakeTime()));
+  // A note played while stopped wakes the engine: the meter polls until it sleeps again, then reads once more.
+  audio.awake = true;
+  audio.load = 8.26;
+  audio.processLoad = 6.5;
+  f.ctx.signalWaking();
+  CHECK(f.shell->cpuText() == "CPU 8.3%");
+  CHECK(meter.polling());
+  audio.load = 11.0;
+  f.d.advance(0.6);
+  CHECK(f.shell->cpuText() == "CPU 11%");
+  CHECK(meter.polling());
+  audio.awake = false;
+  audio.load = 0.1;
+  f.d.advance(0.6);  // the last reading
+  CHECK(f.shell->cpuText() == "CPU 0.1%");
+  CHECK_FALSE(meter.polling());
+  CHECK(std::isinf(f.d.tree().nextWakeTime()));
+  // The hover info adds the whole app's CPU use (Task Manager's figure) at that reading.
+  f.d.move(f.d.center("main/control-bar/cpu"));
+  CHECK(f.shell->infoTitle() == "CPU Load Meter");
+  CHECK(f.shell->infoBody().find("used 6.5 % of all CPU cores") != std::string::npos);
+  // No stream running (the device failed): a dash, not "0 %".
+  audio.awake = true;
+  audio.load = -1.0;
+  f.ctx.signalWaking();
+  CHECK(f.shell->cpuText() == "CPU \xE2\x80\x93");
+  audio.awake = false;
+  f.d.advance(0.6);
+  CHECK_FALSE(meter.polling());
   f.ctx.setAudioPrefs(nullptr);
 }
 
