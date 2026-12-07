@@ -95,6 +95,8 @@ void NullDevice::processBlock(uint32_t frames, bool inputOverflow, bool outputUn
 void NullDevice::threadMain() noexcept {
   // Absolute deadlines k · bufferFrames / sampleRate after the start, measured with QPC: a late wake-up is followed
   // by an immediate catch-up callback, so the long-run callback rate is exact even with a coarse timer.
+  // PX.0: named like the WASAPI thread, so `--idle-check` counts it as the audio stream (PQ_NO_AUDIO_DEVICE runs).
+  SetThreadDescription(GetCurrentThread(), L"pqdaw audio (null device)");
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   LARGE_INTEGER freq{}, start{}, now{};
   QueryPerformanceFrequency(&freq);

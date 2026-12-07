@@ -112,6 +112,10 @@ public:
   // profiled frame whose slot has been waited for (updated in beginFrame, no extra waits).
   Status setProfiling(bool on);
   const GpuFrameStats& lastFrameStats() const noexcept { return lastStats_; }
+  // PX.0: every profiled frame's GPU time, summed as its slot is read back (never waited for: each slot is read in
+  // beginFrame after the fence the frame loop waits for anyway, one or two frames late).
+  const GpuTimeTotals& gpuTotals() const noexcept { return gpuTotals_; }
+  bool profiling() const noexcept { return profiling_; }
   // Forces a recreate at the next beginFrame (e.g. after a resize event).
   void invalidate() noexcept { dirty_ = true; }
   // T5.x-bugreport (F12): the last presented frame as RGBA8 (alpha 255), read back from the persistent image, so it is
@@ -161,6 +165,7 @@ private:
   std::unique_ptr<GpuProfiler> profiler_;
   bool profiling_ = false;
   GpuFrameStats lastStats_{};
+  GpuTimeTotals gpuTotals_{};
 };
 
 }  // namespace pq::ui

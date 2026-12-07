@@ -30,6 +30,7 @@
 #include "pq/app/sim_transport.h"
 #include "pq/app/startup.h"
 #include "pq/core/result.h"
+#include "pq/ui/gpu.h"
 #include "pq/ui/widget.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -65,6 +66,12 @@ public:
   int exitCode(int loopResult) const noexcept { return idleVerdict_ >= 0 ? idleVerdict_ : loopResult; }
 
   views::ViewContext& context() noexcept { return *ctx_; }
+
+  // PX.0: GPU time per frame in `--idle-check` (and the F12 report): the window profiles its frames (timestamp queries,
+  // read back a frame or two late, never waited for) when the check runs or PQ_GPU_PROFILE=1, and hands the shell its
+  // running totals (owned by the swapchain, which outlives the shell).
+  bool wantsGpuProfile() const noexcept;
+  void setGpuTotals(const ui::GpuTimeTotals* totals) noexcept { gpuTotals_ = totals; }
 
   // T5.x-bugreport: the F12 bug report (pq/app/bug_reporter.h); the window loop calls it for F12 and records every
   // input event the tree dispatched into it.
@@ -143,6 +150,8 @@ private:
   double cpuAtStart_ = 0, wallAtStart_ = 0;
   uint64_t cyclesAtStart_ = 0, tscAtStart_ = 0, uiCyclesAtStart_ = 0;
   std::vector<ThreadCycles> threadsAtStart_;
+  const ui::GpuTimeTotals* gpuTotals_ = nullptr;
+  ui::GpuTimeTotals gpuAtStart_{};
   int idleVerdict_ = -1;
   // T0.x-flake: the measurement starts only after 1 s without frames or events (settle), and a window that SDL
   // events reached (another program's windows taking focus or covering ours) is measured again.

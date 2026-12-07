@@ -414,7 +414,15 @@ Result<Swapchain::FrameStatus> Swapchain::beginFrame(VkExtent2D& extent) {
 
     if (VkResult e = vkWaitForFences(dev, 1, &inFlight_[slot_], VK_TRUE, UINT64_MAX); e != VK_SUCCESS)
       return vkError("vkWaitForFences", e);
-    if (profiling_) profiler_->read(slot_, lastStats_);  // that slot's previous frame has finished
+    if (profiling_ && profiler_->read(slot_, lastStats_)) {  // that slot's previous frame has finished
+      profiler_->forget(slot_);  // counted once, even when this frame is skipped and the slot read again
+      if (lastStats_.hasTimes) {
+        ++gpuTotals_.frames;
+        gpuTotals_.drawMs += lastStats_.drawMs;
+        gpuTotals_.copyMs += lastStats_.copyMs;
+        gpuTotals_.fragments += lastStats_.fragments;
+      }
+    }
     const VkResult r = vkAcquireNextImageKHR(dev, swapchain_, UINT64_MAX, acquired_[slot_], VK_NULL_HANDLE, &imageIndex_);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
       dirty_ = true;  // retry once with a fresh swapchain

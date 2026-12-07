@@ -83,6 +83,9 @@ target_compile_definitions(pq_app PRIVATE PQ_SOURCE_DIR=pq_build_source_dir)
 pq_add_executable(pqdaw
   SOURCES src/main.cpp
   DEPS pq_app shell32)
+# PX.0: a linker map beside pqdaw.exe (the binary is unchanged), so pq_sample_process profiles of a running app resolve
+# with tools/bench/symbolize_samples.py <samples> build/<preset>/src/app/pqdaw.map (docs/plans/OP.md §1).
+target_link_options(pqdaw PRIVATE /MAP)
 
 # T1b.4: the AOT seed (pq/app/jit_cache.h, QUESTIONS Q116). Right after every link, the new executable compiles
 # the stock units (a new project, default-instrument tracks; 44.1/48/88.2/96 kHz) for the baseline CPU into

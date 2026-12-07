@@ -4211,3 +4211,25 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   `softclip` are typed (or under Logic / Range) to keep the ring at twelve.
 - **Not done**: the panel editor's scope schema still lists three binding slots (27 named slots on every Oscilloscope
   element's inspector is a UI decision, not a rename); faces with many letters only grow (no scroll: AR follow-up).
+
+## Q?-PX.0-a · When the multithreaded engine engages (docs/plans/PX.md X1)
+- **Context**: with Auto threads (4 here) the session scenario plays at 19.2 % of a core against 13.5 % on one thread
+  (audio 12.8 vs 7.1 %, two runs); Operator 16 tracks 15.3 vs 11.8 %. The cost gate opens on absolute block cost and a
+  ≥ 10 % wall-time win, so a light project pays the pool's wake-ups for latency headroom it does not need.
+- **Options**: (a) parallel only when the serial block's EWMA exceeds ≈ 40 – 50 % of the block period (hysteresis);
+  (b) keep today's gate; (c) a preference.
+- **Choice until answered**: (b), nothing changed (PX.0 measures only); PX's proposal is (a).
+
+## Q?-PX.0-b · The playhead's frame rate (docs/plans/PX.md X2)
+- **Context**: each presented frame costs ≈ 0.57 ms of UI-thread CPU (mostly the driver's present path); the playhead
+  is the only thing still drawn at the display's rate (100 Hz here) after OP.2 moved meters / faces / analysers to the
+  30 Hz grid. A playing arrangement: 5.8 % UI at 86 frames / s, 2.6 % at 30.
+- **Options**: (a) the playhead on the readout grid (30 Hz default, 60 Hz with the existing Display setting); (b) at
+  most 60 Hz; (c) keep the display's rate.
+- **Choice until answered**: (c), nothing changed.
+
+## Q?-PX.0-c · Engine block 256 (re-opens Q?-OP.0-b; docs/plans/PX.md X3)
+- **Context**: OP.0 found 128 / 256-frame blocks "within noise at a device's cadence"; after OP.4 – OP.6 the per-block
+  share grew and 256 is now −23 % at cadence (session, default 16 × 4 voices, Operator 16 × 4 voices).
+- **Options**: (a) 256 whenever the device buffer is ≥ 256, 64 below; (b) keep 64 everywhere.
+- **Choice until answered**: (b). (a) changes param / automation stepping to 5.3 ms and live-vs-offline identity.
