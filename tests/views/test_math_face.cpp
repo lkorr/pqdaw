@@ -1174,3 +1174,60 @@ TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jac
   CHECK(u.equation() == "clip(A, B)");
   CHECK(wireFromTo(*u.ctx.doc(), u.g, u.vca) != nullptr);
 }
+
+// ---- MX.7: crash evidence for this executable ------------------------------------------------------------------------
+// `render: math-face-*` has segfaulted in a few full runs of pq_tests_views under load (MX.6: ~7 of 25, MX.7a: once) and
+// never when looked for (MX.7: 0 of 12 full and 100 single-file runs under a debugger, CPU load and a build), so nobody has a stack. A first-chance handler
+// for the whole executable: on the first access violation / illegal instruction / divide by zero it prints the faulting
+// address and the stack as module+offset, and whether the thread is the one that runs the tests (a driver thread is
+// not), then lets the exception go on to doctest's own handler. One print per process; no cost until a fault.
+#include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+void crashWhere(const void* addr, char* out, size_t n) {
+  HMODULE m = nullptr;
+  char path[MAX_PATH] = "?";
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(addr), &m) != 0 &&
+      m != nullptr && GetModuleFileNameA(m, path, MAX_PATH) != 0) {
+    const char* base = std::strrchr(path, 0x5C);  // the last backslash
+    std::snprintf(out, n, "%s+0x%llx", base != nullptr ? base + 1 : path,
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(m)));
+  } else {
+    std::snprintf(out, n, "%p (no module)", addr);
+  }
+}
+
+const DWORD gTestThread = GetCurrentThreadId();  // (static initialisation runs on the thread that runs the tests)
+
+LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
+  const EXCEPTION_RECORD& r = *x->ExceptionRecord;
+  if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION && r.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION &&
+      r.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO && r.ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)
+    return EXCEPTION_CONTINUE_SEARCH;
+  static std::atomic<bool> printed{false};
+  if (printed.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+  char w[MAX_PATH + 32];
+  crashWhere(r.ExceptionAddress, w, sizeof w);
+  std::fprintf(stderr, "\n[crash trace] first-chance exception 0x%08lX at %s on thread %lu (%s)\n", r.ExceptionCode, w, GetCurrentThreadId(),
+               GetCurrentThreadId() == gTestThread ? "the thread running the tests" : "ANOTHER thread, not the tests'");
+  if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2)
+    std::fprintf(stderr, "[crash trace] %s address 0x%llx\n", r.ExceptionInformation[0] == 0 ? "reading" : r.ExceptionInformation[0] == 1 ? "writing" : "executing",
+                 static_cast<unsigned long long>(r.ExceptionInformation[1]));
+  void* frames[62];
+  const USHORT n = CaptureStackBackTrace(0, 62, frames, nullptr);
+  for (USHORT i = 0; i < n; ++i) {
+    crashWhere(frames[i], w, sizeof w);
+    std::fprintf(stderr, "[crash trace]   #%u %s\n", static_cast<unsigned>(i), w);
+  }
+  std::fflush(stderr);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+const PVOID gCrashTrace = AddVectoredExceptionHandler(1, &crashTrace);
+
+}  // namespace

@@ -230,8 +230,8 @@ void checkFrame(std::string_view key, bool gate, double a, double b, double out,
 }
 
 // A set of Math modules, one per equation, A and B stepping through `values` (A every sample, B every 16), C and D typed;
-// each played on the interpreter and the JIT and read back through its own trace tap (the first two letters and Out of
-// the same samples). `check(equation index, a, b, out, ref, Check&)` judges a frame.
+// each played on the interpreter and the JIT and read back through its own trace tap (A, B when it has one, and Out —
+// the channel after its last letter's — of the same samples). `check(equation index, a, b, out, ref, Check&)` judges a frame.
 struct Sweep {
   Doc d;
   struct Mod {
@@ -299,7 +299,11 @@ struct Sweep {
         std::vector<float> a(n), b(n, 0.0f), out(n);
         REQUIRE(ring.read(1, from, n, a.data()) == n);
         if (hasB) REQUIRE(ring.read(2, from, n, b.data()) == n);
-        REQUIRE(ring.read(hasB ? 3 : 2, from, n, out.data()) == n);
+        // MX.7: the face's one tap carries every letter in order, then Out (panel.h "Trace taps").
+        uint32_t letters = 0;
+        for (uint32_t l = 0; l < kMathLetters; ++l) letters += m.expr.uses(l) ? 1 : 0;
+        REQUIRE(ring.channels() >= 2 + letters);
+        REQUIRE(ring.read(1 + letters, from, n, out.data()) == n);
         Check k;
         std::map<std::pair<float, float>, int> pairs;
         std::array<double, kMathLetters> v{};
