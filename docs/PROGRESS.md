@@ -2061,3 +2061,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views + pq_tests_document default tier pass; pqdaw builds; test_matrix_face.cpp (chevron by real dispatch, weights == reference N 2…16 × 5 Mix, Mix 0 identity, Mix 1 ±1/√N, orthonormal, cache). Goldens: matrix-face, matrix-face-stages3 re-recorded (chevron); new matrix-route-n4, matrix-route-n8-stages2.
 - Perf / CPU-efficiency check: 16 lanes × 4 stages Mix 1 = 1024 cables, 79 µs paint open vs 12.6 folded; weights recomputed only on N / Mix change.
 - Notes: no hover highlight; dense at 16 × 4; not checked live.
+
+## 2026-12-06 · CV.1 · task/CV.1-convolve (merged 279d1e4b)
+- Did: `convolve` atom (zero latency: 64-tap AVX2 head + non-uniform FFT partitions 64…8192, work spread over 64-frame ticks; PFFFT v1.3.1 added), off-thread IR prep (trim / reverse / stretch / resample / decay / normalise) on the Sampler's slot path, crossfaded swap, tail-aware sleep; `module:convolution` (Predelay → Convolver → Low / High Cut → Width → Gain → equal-power dry / wet), built-in noise IR, ops setConvolutionIr / setConvolutionPrep, minimal panel.
+- Verified: pq_tests_playback CV.1* 7/7 (interp == JIT, mid-play swap, sleep, 1/2/all-thread oracle), pq_tests_dsp CV.1* + slow 10 s (−100 dB vs double reference, block 1…2048, RtScope); -Affected -Slow 93/96 → 3 own test fixes re-run green; ship pq_bench_dsp links. No goldens.
+- Perf / CPU-efficiency check (ship, 128-frame stereo): 1 s IR 7.7 / 41 µs mean / worst, 3 s 8.9 / 45, 8 s 13.9 / 47 (unspread 12.2 / 563); largest partition 8192 by measurement.
+- Notes: CV.2 (face, IR picker / drop, procedural set, presets) next; no true stereo; parallel oracle in tests/app/test_convolution.cpp; not checked live.
