@@ -524,7 +524,8 @@ TEST_CASE("BR.X convolution: IR prep runs off the caller's thread — a run of p
   link.flush();
   REQUIRE(link.waitForSamples(30.0));
   auto keyNow = [&] {
-    return meta::convolverIrKey(findDevice(*s.store.current(), s.roles.convolver).device->metaAt("")->data.get());
+    const MetaInstance* m = findDevice(*s.store.current(), s.roles.convolver).device->metaAt("");
+    return meta::convolverIrKey(m != nullptr ? m->data.get() : nullptr);  // (no instance yet: the type's default)
   };
   const auto first = link.convolverIr(s.roles.convolver);
   REQUIRE(first != nullptr);
