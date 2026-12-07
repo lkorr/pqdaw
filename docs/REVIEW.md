@@ -3337,4 +3337,8 @@ Per display (how it was drawn → what was wrong → what changed):
   Wide and Pan work now. Scale / Boost take effect on release.
 - **Listen for (Wide):** whether 100 % sounds like "full stereo" without an echo on transients or a comb colour (8 ms +
   three all-passes); mono sum must be unchanged at every setting.
+- **Convolution Reverb, changed here:** it was fed the mono mid of a stereo cable (a left-only sound reverberated on
+  both sides at equal level). It now convolves L with the IR's left and R with its right, as its description says: a
+  hard-panned source keeps its side in the wet signal. Listen that the reverb still sounds wide enough on mono sources
+  (the built-in IRs are decorrelated L / R, so it should).
 - Not checked in a live pqdaw.exe.
