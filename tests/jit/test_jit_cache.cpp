@@ -358,6 +358,39 @@ TEST_CASE("jit cache: whatever code generation reads is in the key: other consta
   CHECK(again->counters().diskHits == 6);
 }
 
+// PX.5: a stage code is shared only with live code of the same IR compiled with the same options.
+TEST_CASE("jit cache: stage code: a different constant or option compiles the stage again; equal IR is shared") {
+  const char* text = "patch P { in x : audio\n param g = 0.5 [0..1]\n out y : audio\n y = tanh(x * %s) * g }";
+  auto withConst = [&](const char* k) {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, text, k);
+    return compileText(buf);
+  };
+  const Compiled p3 = withConst("3"), p4 = withConst("4");
+  auto c = makeCompiler({});
+  std::vector<std::unique_ptr<eng::ProgramImage>> alive;
+  auto compileWith = [&](const Compiled& p, jit::CompileOptions o) {
+    jit::CompileStats st;
+    auto img = c->compile(p.sched, o, &st);
+    REQUIRE(img.ok());
+    alive.push_back(std::move(img.value()));
+    return st;
+  };
+  const jit::CompileStats first = compileWith(p3, {});
+  REQUIRE(first.stagesCompiled >= 1);
+  CHECK(first.stagesShared == 0);
+  CHECK(compileWith(p4, {}).stagesCompiled >= 1);  // another constant: the stage holding it compiles again
+  jit::CompileOptions opt;
+  opt.optLevel = 2;
+  CHECK(compileWith(p3, opt).stagesShared == 0);
+  jit::CompileOptions contract;
+  contract.contract = true;
+  CHECK(compileWith(p3, contract).stagesShared == 0);
+  // The interpreter's bits with p3's stage code compiled and with it shared (live in `alive`).
+  checkAgainstInterpreter(p4, *c);
+  checkAgainstInterpreter(p3, *c);
+}
+
 TEST_CASE("jit cache: images that differ only in their voice code (T1b.2) never share code or an entry") {
   TempDir dir("voicecode");
   const std::vector<Compiled> fm = compileAll({text_util::casesDir() / "fm_voice.pqp"});

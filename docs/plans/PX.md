@@ -242,3 +242,21 @@ What moved:
   fill) at ≈ 4 per damaged pixel; cutting them needs occlusion culling in the tree's paint (a later task if wanted).
   The copy (X13) is unchanged. Unchanged analysis frames already repaint nothing (`analyse` / `SpectrumPlot::frame`
   compare the feed's end and the drawn levels).
+
+PX.5 (2026-12-07, ship, base = this worker's build of f1497c6f, 5 interleaved A/B rounds, median; rounds 1 – 2 ran at
+33 – 41 % load, 3 – 5 at 8 – 18 %). **Repeat measurement first** (a dev-only per-function dump, since removed): the
+fixture's 32 units hold 353 generated functions; only 12 (82 ms of 7.7 s of per-function compile) repeat an earlier
+unit's IR and none repeat within a unit (buffer offsets and per-track constants differ), so S2 cold cannot gain. In an
+edit, the functions holding the changed value change: FmSynth's `level` reparsed → 3 of 12 (45 of 250 ms), a device
+knob (a param) → 0, add / remove a device or an equation → all 12 (the layout moves). The edited unit's global effect
+chain is one function of ≈ 6000 IR instructions (≈ 60 % of the unit's machine code, the critical path), so the S6 gain
+depends on which stage holds the edit. Built: stage codes (a stage or pair function; a stage's ramp-mode functions)
+keyed by their own bitcode + options, shared with live images and a 32 MiB recently-used set.
+
+| Date | Task | Row | Before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-07 | PX.5 (X7) | S6 `pq_bench_project` JIT of the edited unit (642 ops; the edit alternates 0.30 / 0.35) | median **80 → 10 ms** (max 90 → 81) | the first edit recompiles 1 of 6 stage codes, here the global stage (the big one); every later edit finds both values' stage codes (an edit back costs IR generation + keying only) |
+| 2026-12-07 | PX.5 (X7) | S6 edit → audible | 2.67 → 2.61 ms | unchanged (interpreter path) |
+| 2026-12-07 | PX.5 (X7) | edit kinds (`pq_bench_project --edit-kinds 3`, unedited image alive): FmSynth constant / device knob / add device / remove device / equation | 77.4 → **37.5** (3 compiled, 3 shared) / 77.1 → **9.5** (0 / 6) / 83.8 → 84.5 / 73.7 → 75.7 / 76.6 → 78.6 ms | a structural edit changes every stage: + 1 – 3 % (keying, 6 objects instead of 2) |
+| 2026-12-07 | PX.5 (X7) | S2 `pq_bench_jit_cache` 30-track fixture: cold / no cache / warm, wall (worker CPU) | cold 961 (5238) → 972 (5251) ms; no cache 943 (5195) → 1007 (5491); warm 50 (282) → 61 (344) ms | cold unchanged as measured (1 % repeats); warm + 11 ms: 6 JITDylibs per unit to link instead of 1 |
+| 2026-12-07 | PX.5 (X7) | largest unit (807 ops) full compile, fresh compiler, 2 × 5 | 113.1 → 115.0 ms | the per-code split keeps the critical path (the global stage alone; its ramp copies are a code of their own) |

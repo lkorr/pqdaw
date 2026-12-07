@@ -539,7 +539,23 @@ namespace pq::jit {
 // a temporary file and renamed (MoveFileExW); readers share delete; invalid entries are deleted and recompiled;
 // `dir` is bounded (maxBytes, least recently used out to 3/4). CacheConfig::verify (tests): every hit regenerates the
 // IR and compares its hash. Static asserts on the Schedule structs' sizes make a new field fail to compile in
-// src/jit/src/cache.cpp until the key covers it. PF.4: an entry holds one object per part (format 4).
+// src/jit/src/cache.cpp until the key covers it. PF.4: an entry holds one object per part (format 4); PX.5: one per
+// stage code, with its stage key and the codes it calls (format 8).
+// PX.5 stage codes: on a miss the module is cut into stage codes — each stage (or pair) function, and the ramp-mode
+// functions one calls as a second code (so a big stage's ramp copies compile beside it) — each cloned into a module of
+// its own, its functions named "f_<i>", the functions it calls in another code declared under that code's symbols
+// ("pqs_<key>_<i>", callees keyed first), written as bitcode; the stage key = xxh3 of that bitcode + the image key's
+// options / target / LLVM / format / executable (detail::cacheKey), so any IR difference misses. A code whose key a
+// live StageCode has (Session::stageCodes, weak) is shared; Session::retained keeps the most recently used ones alive up
+// to 32 MiB of objects after their images are gone (an edit swaps the unit to an interpreted image before its JIT
+// compile starts). The rest compile from their bitcode (functions renamed "pqs_<key>_<i>" on reading; largest first,
+// this thread + one helper while no other compile runs), each into a JITDylib of its own that links its callees'.
+// A SharedCode (an image's code) holds its StageCodes; both are released through the gate (a StageCode dropped while
+// its releaser holds the gate exclusive is freed at once). Measured (bench/RESULTS.md, PX.5): stage functions repeat
+// across the 30-track fixture's units ≈ 1 % (offsets and constants differ), so a cold open gains nothing; an edit
+// changes the stages that hold what it changed: a constant in the voice code 77 → 37 ms, a device knob (a param) whose
+// image key changed 77 → 9.5 ms, a value edited back 80 → 10 ms; an edit that moves the memory layout (add / remove a
+// device, an equation) changes every stage: as before (+ 1 – 3 %).
 //
 // JIT threads (PF.4, survey #5/#7): compiles run concurrently on one Compiler. Shared: the LLJIT (ORC's session and
 // linking layer are thread-safe; each code object has its own JITDylib) and the session state (live codes, counters,
@@ -548,17 +564,15 @@ namespace pq::jit {
 // compile of a key another compile is running waits for it and shares its code (in-flight set), so 64 tracks of one
 // instrument still compile once. Code is released only while no compile runs (a shared/exclusive gate: compiles hold it
 // shared; a release that finds a compile running parks the code for the last one out, never waits: M1 review L6).
-// A module of >= 3000 generated IR instructions with two functions or more is split by function into 2 parts
-// (largest function first to the lighter part; local functions made external), each handed to a fresh context as
-// bitcode, optimised and compiled to its own object, both linked into one JITDylib; the parts run on a helper thread
-// while no other compile runs (an edit), one after the other otherwise. The split depends on the module only, so the
-// code is the same bytes whatever the thread count (tested on the disk entries). The functions' machine code is
-// unchanged by the split (bit-identical output). Rejected: FastISel for quick first images (survey #8): bit-identical,
+// PX.5 (replacing PF.4's split into 2 parts): every stage code is its own module and object; while no other compile
+// runs and the codes to compile hold >= 3000 IR instructions, a helper thread takes codes from the same queue (largest
+// first). An object depends on its stage code only, so the code is the same bytes whatever the thread count
+// (tested on the disk entries). Rejected: FastISel for quick first images (survey #8): bit-identical,
 // −16 % on the largest unit's quick image, but Operator, EQ Eight and Saturator then need stack probes (frames > 4 KiB).
 namespace pq::jit {
   struct CacheConfig { path dir; vector<path> readOnly; uint64_t maxBytes = 512 MiB; bool verify = false; };
   struct CacheCounters { compiles, memoryHits, diskHits, aotHits, stores, storeErrors, rejected, uncacheable, evicted…,
-                         verified, verifyMismatches, codesReleased, releasesDeferred; };   // "no JIT compile" = compiles unchanged (the test hook)
+                         stageCompiles, stageHits /* PX.5 */, verified, verifyMismatches, codesReleased, releasesDeferred; };   // "no JIT compile" = compiles unchanged (the test hook)
   // T1b.x-perf (M1 review L6): an image's code is released with its last image without waiting for a compile in
   // progress: freed at once when the compiler's lock is free, else parked and freed by the lock's holder as it lets go.
   enum class Target { Host, Baseline /* x86-64-v3 */ };    // CompilerConfig::target
@@ -1393,7 +1407,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 
 ## 4. Data and file formats
 - **Project**: a directory: `project.pqd` (JSON, UTF-8, `"schemaVersion"` first, currently 7 (3 = device chains (T4.1: every track's `"devices"`; 2 → 3 gives every MIDI track the default instrument with new ids); 4 = modulation wires (T4.7); 5 = user devices (T4.4-fix1: a device's own patch text, `"source"`); 6 = racks (T4.8: a device's `"rack"`); 7 = audio (T5.3: `"kind": "audio"` tracks, audio clips tagged `"kind": "audio"`, the top-level `"samples"` table; golden `tests/document/fixtures/audio/project.pqd`)) and ticks at PPQ 221,760, older files migrate on load (1 → 2 multiplies every tick by 8; `tools/fixtures/migrate_pqd_schema1.py` does the same to fixture text); layout in `pq/document/serialize.h` and the golden `tests/document/fixtures/full/project.pqd`: ticks and ids as integers, rationals as `"n/d"`, floating point as shortest round-trip numbers, embedded tuning definitions), `patches/*.pqp`, `samples/` (T5.8: samples are referenced where they are; Collect All and Save copies the used ones into `samples/imported/`), `cache/`.
-- **JIT cache entries** (T1b.4, `src/jit/src/cache.cpp`): `<32 hex digits of the key>.pqjit` in the user cache or the AOT seed: a 64-byte header (magic `PQJITCCH`, format version, key, payload size, xxh3-128 of the payload), then the stage function names, the pointer-table description (host slots, kernel offsets into the executable), the IR hash (verify), statistics and the COFF object. Valid only for the executable that wrote it (its file hash is part of the key). Deletable at any time.
+- **JIT cache entries** (T1b.4, `src/jit/src/cache.cpp`): `<32 hex digits of the key>.pqjit` in the user cache or the AOT seed: a 64-byte header (magic `PQJITCCH`, format version, key, payload size, xxh3-128 of the payload), then the stage function names, the pointer-table description (host slots, kernel offsets into the executable), the IR hash (verify), statistics and the COFF objects (PX.5, format 8: one per stage code, each with its stage key, IR instruction count and the objects of the codes it calls). Valid only for the executable that wrote it (its file hash is part of the key). Deletable at any time.
 - **Browser index** (T5.9, `pq/library/index_file.h`): `%LOCALAPPDATA%\pqdaw\library\index.pqi` (64-byte header: magic `PQLIBIDX`, version, snapshot sequence, counts, payload size and hash; then the places and every column of the index as raw 8-byte-aligned arrays and the string pool; written atomically at most every 5 s after changes) and `index.pqj` (the journal since that snapshot: `PQLIBJNL` header with the snapshot's sequence, then hashed records of relisted directories; a torn tail is dropped). Both are a cache: deletable, rebuilt by the next scan. `tags.json` next to them is user data (colour collections and free tags keyed by volume serial + NTFS file ID, path + size as the fallback).
 - **User library files** (T5.11, `pq/document/library_files.h`): one JSON format per kind, written and read by the project serializer's own device / clip / sample / tuning code (same strict reader, same `"schemaVersion"`; library files start at 7), each `{"format": "<kind>", "schemaVersion", "name", …}`: `.pqpreset` (`"devices"`: one device — a stock device's values, a user device with its `"source"`, or a rack with its nested chains, mappings, macro names and variations; the device object comes right after the name, so `"kind"` / `"rack"` sit in the first 4 KiB the indexer sniffs, Q153), `.pqdevice` (a user device: `"kind"`, `"patch"` (the stock patch it was forked from), `"origin"` (that stock file relative to `stdlib/`, so its imports resolve), `"source"` lines, optional `"panel"` lines), `.pqtuning` (`"colour"`, `"def"`: EDO / MOS / Scala exactly as a project embeds a main tuning), `.pqclip` (`"clip"`: a note or audio clip; an audio clip carries its one `"samples"` entry, its path relative to the .pqclip's folder when the file lies below it). A clip assigned to a main tuning is written with that tuning as a private one. Ids in a file are the saved entity's; loading gives fresh ids (`ops::cloneDevice`, `ops::placeClip`). The User Library (`Documents\pqdaw\User Library`) holds `Presets/<Device>/`, `Defaults/<Device>.pqpreset`, `Racks/`, `Devices/`, `Tunings/`, `Clips/` (+ `Clips/Samples/`), `Samples/`; `<Device>` is the device's display name, which also names a preset's device without reading the file (`views::Library::presetPatch`).
 - **Drag-out files** (T5.12; MF.3: MIDI clips as `<clip name>.mid` in the last Export MIDI mode): audio clips dragged to Explorer are rendered to `%TEMP%\pqdaw\dragout\<clip name>.wav` (32-bit float, or 24-bit PCM with the `views.dragOut24Bit` preference; `PQ_DRAGOUT_DIR` overrides the folder for tests), emptied at start and at exit.
