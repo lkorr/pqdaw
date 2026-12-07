@@ -2328,49 +2328,57 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
 }
 
 Panel mathPanel(const MathExpr& e, const MathRoles& r) {
-  // MX.6: the plain working face (modules.h "the Math module"): the equation across the top, a row per letter (jack,
-  // letter, typed value) on the left, the Out scope on the right, Tolerance / Oversample / Out below.
-  constexpr float kRow = 24.0f, kTop = 42.0f;
+  // MX.7 (modules.h "the Math module", "Its face"): the equation across the top; a row per letter on the left — jack,
+  // letter, typed value, a strip scope of that letter's signal —; the Out scope on the right; Tolerance / Oversample /
+  // the Out jack below. Width fixed; the height follows the number of letters.
+  constexpr float kRow = kMathRowPitch, kTop = kMathRowTop;
   std::vector<uint32_t> letters;
   for (uint32_t l = 0; l < kMathLetters; ++l)
     if (r.sides[l].valid()) letters.push_back(l);
   const float rows = static_cast<float>(letters.size()) * kRow;
-  const float scopeH = std::max(66.0f, rows - 6.0f);
-  const float foot = kTop + scopeH + 8.0f;
+  const float scopeH = std::max(70.0f, rows - 2.0f);  // (up to three rows: the least height)
+  const float foot = kTop + 1.0f + scopeH + 8.0f;
   Panel p;
   p.width = 300.0f;
   p.height = foot + 36.0f;
   p.elements.push_back(plate(p.width, p.height, 10.0));
-  PanelElement eq = element(2, "equation", 8, 8, 284, 26, dataBinding(r.group));
+  // (The element is taller than its box: the line under the box is where a refused equation's message shows.)
+  PanelElement eq = element(2, "equation", 8, 8, 284, 35, dataBinding(r.group));
   eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
   p.elements.push_back(std::move(eq));
-  // ONE trace tap: the first two letters' sides and the group's output (what the tap carries today), drawing the output.
-  {
-    std::vector<Binding> signals;
-    for (size_t i = 0; i < letters.size() && i < 2; ++i) signals.push_back(signalBinding(r.sides[letters[i]].in, "y"));
-    if (signals.empty()) signals.push_back(signalBinding(r.group, "y"));  // (a trace element has two signals or more)
-    signals.push_back(signalBinding(r.group, "y"));
-    PanelElement s = element(3, "scope", 104, kTop, 188, scopeH, signals.front());
-    for (size_t i = 1; i < signals.size(); ++i) s.bindings.push_back(signals[i]);
-    p.elements.push_back(styled(std::move(s), {styleText("trace", signals.size() == 2 ? "second" : "third"), styleText("scale", e.gate ? "gate" : "auto")}));
-  }
-  p.elements.push_back(styled(menu(element(4, "menu", 220, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
-                              {styleText("label", "Oversample")}));
+  // ONE trace tap (panel.h "Trace taps"): every letter's side in letter order, then the group's output. Every scope of
+  // the face binds the same signals in the same order and draws its own slot, so all of them show the same samples on
+  // Out's time base. Colours: every input strip the waveform green, Out the accent — the letter beside a strip names
+  // it; the tap's by-slot colours repeat every three slots, which on a face of rows would pair A with D.
+  std::vector<Binding> signals;
+  for (const uint32_t l : letters) signals.push_back(signalBinding(r.sides[l].in, "y"));
+  if (signals.empty()) signals.push_back(signalBinding(r.group, "y"));  // (a trace element has two signals or more)
+  signals.push_back(signalBinding(r.group, "y"));
+  auto scope = [&](uint32_t id, float x, float y, float w, float h, size_t slot, const char* name, const char* colour, bool gate) {
+    PanelElement s = element(id, "scope", x, y, w, h, signals.front());
+    s.bindings = signals;
+    return styled(std::move(s), {styleNumber("slot", static_cast<double>(slot)), styleText("name", name), styleText("colour", colour),
+                                 styleText("scale", gate ? "gate" : "auto")});
+  };
+  p.elements.push_back(scope(3, 156, kTop + 1.0f, 136, scopeH, signals.size() - 1, "Out", "third", e.gate));
   if (e.tolerance)
-    p.elements.push_back(styled(control(5, "number", 8, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
+    p.elements.push_back(styled(control(5, "number", 88, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
                                 {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
-  p.elements.push_back(styled(caption(6, 130, foot, 40, 12, "Out"), {styleText("align", "centre")}));
+  p.elements.push_back(styled(menu(element(4, "menu", 8, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
+                              {styleText("label", "Oversample")}));
+  p.elements.push_back(styled(caption(6, 244, foot + 8, 32, 12, "Out"), {styleText("align", "right")}));
   // MX.4: the inputs and Out are JACKS (panel.h "jack"): the project patch puts the closed block's pins on them — A the
   // group's main input (the chain input), another letter its child group's main input, Out the group's output.
   auto jack = [&](uint32_t id, float x, float y, Binding b) { return element(id, "jack", x, y, 10, 10, std::move(b)); };
-  p.elements.push_back(jack(7, 145, foot + 16, signalBinding(r.group, "y")));
+  p.elements.push_back(jack(7, 282, foot + 9, signalBinding(r.group, "y")));
   for (size_t i = 0; i < letters.size(); ++i) {
     const uint32_t l = letters[i], id = 10 + 3 * l;
     const float y = kTop + static_cast<float>(i) * kRow;
     const char name[2] = {static_cast<char>('A' + l), 0};
-    p.elements.push_back(jack(id, 8, y + 4, inputBinding(l == 0 ? r.group : r.sides[l].in)));
-    p.elements.push_back(caption(id + 1, 22, y + 3, 12, 12, name));
-    p.elements.push_back(control(id + 2, "number", 36, y, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+    p.elements.push_back(jack(id, 8, y + 6, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+    p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
+    p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+    p.elements.push_back(scope(kMathStripId + l, 100, y + 1, 50, 20, i, name, "first", false));
   }
   return p;
 }

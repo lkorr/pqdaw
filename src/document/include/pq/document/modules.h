@@ -507,7 +507,7 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //   sides    per letter used: a child group named by the letter (role kMathRoleSetting = 1 + the letter's index) that
 //            passes its In to its Out — its main input is the letter's JACK (a cable from anywhere; inputBinding) — and
 //            a value block of the same name and role in the Math group (the VCA curve: fine ±1 over the middle of the
-//            knob, out to ±20000; default 0) wired as the NORMAL of that input (model.h Wire::normal): the side reads
+//            knob, out to ±20000; 0 unless MathOptions::values says) wired as the NORMAL of that input (model.h Wire::normal): the side reads
 //            its typed value — and whatever modulates it — only while no cable reaches its jack; a cable REPLACES it.
 //            Depth cables into the value add in units (lower.h depthInUnits).
 //            A IS THE CHAIN INPUT: while the equation uses A, the Math group's In terminal is wired into A's jack.
@@ -529,12 +529,18 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //            branch): for |x| ≤ 1 d is 0 and the result is x bit for bit; beyond, sign(x)·(1 + e / (1 + e)) with
 //            e = |x| − 1 — continuous with slope 1 at ±1 (C1), monotonic, |out| < 2.
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
-// Its face (MX.6: the plain working face, rebuilt by mathPanel for the equation; MX.7 designs it): the "equation"
-// element across the top (the text; click: type a new one, right-click: the radial menu of templates); a row per letter
-// on the left — its jack, its letter, its typed value (a number box) —; the Out scope on the right: ONE trace tap
-// (panel.h "Trace taps") bound to the first two letters' sides and the group's output (as many as the tap carries
-// today: MX.7a), drawing the output — on a 0 / 1 scale while the equation gives a gate; below, Tolerance (only while the
-// equation has == or !=), Oversample and the Out jack. The height grows with the number of letters.
+// A FRESH module (the default MathOptions) is `A * B` with B typed 1: it passes its input. That 1 belongs to the default
+// preset's options, not to an operator: a letter an equation adds later starts at 0.
+// Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
+// across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
+// shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number
+// box), a strip scope of its signal —; the Out scope on the right, on a 0 / 1 scale while the equation gives a gate;
+// below, Tolerance (only while the equation has == or !=), Oversample and the Out jack. ONE trace tap (panel.h "Trace
+// taps") carries every letter's side in letter order and then the group's output: each scope binds all of them and
+// draws its slot (style `slot`; the strips green, Out the accent: style `colour`), so every strip is sample-aligned with
+// Out. Rows are kMathRowPitch apart from kMathRowTop; a row's strip is element kMathStripId + the letter's index.
+inline constexpr float kMathRowTop = 45.0f, kMathRowPitch = 24.0f;
+inline constexpr uint32_t kMathStripId = 100;
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
 inline constexpr std::string_view kMathDefaultEquation = "A * B";
@@ -558,7 +564,8 @@ struct MathOptions {
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Math"
   std::string_view equation = kMathDefaultEquation;  // (one that does not parse: the default)
-  std::vector<std::pair<char, double>> values;        // typed values by letter ('A' …), in units; others 0
+  // Typed values by letter ('A' …), in units; others 0. The default preset: B = 1, so a fresh `A * B` passes its input.
+  std::vector<std::pair<char, double>> values = {{'B', 1.0}};
   double tolerance = kMathDefaultTolerance;
   uint32_t oversample = 0;  // the group's `oversample` exponent (0: none)
   bool active = true;

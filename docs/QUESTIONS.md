@@ -4193,3 +4193,21 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   colour style. The panel editor's scope still lists three binding slots (A, B, Out); more are bound in code.
 - **Reader memory:** a wide tap's feed keeps 65536 frames per channel (1.4 s at 48 kHz; 7 MB for 27 signals) instead
   of the 4-channel feeds' 262144, allocated when a scope first shows it.
+
+## Q?-MX.7-a · Math face: small choices
+- **Strip colours**: every input strip draws in the waveform green, Out in the accent blue (scope style `colour`). The
+  tap's by-slot colours repeat every three slots, which down a column of rows would give A and D one colour and suggest
+  a pairing; the letter beside a strip names it. Option not taken: a colour per row (needs 26 distinguishable colours).
+- **A fresh module's B = 1** is the default of `MathOptions::values` (`{{'B', 1}}`), so it applies to anything built from
+  default options whose equation uses B, not only to `A * B`; a caller that sets `values` gets exactly what it sets, and
+  a letter added by typing starts at 0. Typing `A + B` into a fresh module therefore adds 1 until B is cabled or typed.
+- **The refused equation's message** sits on a line of its own under the box (the equation element is 35 high, its box
+  26), so the rows start at 45; the offending position is a red underline in the text (a stub after the end when the
+  text stops short).
+- **Out's jack** moved to the bottom right (inputs left, output right); Oversample is bottom left, Tolerance beside it.
+- **Ring mod** is `A * B`, which Arithmetic × already writes: the radial leaf's key is "ring: A * B" (keys are unique);
+  both write the same equation, and the menu opens to × for a module showing `A * B`.
+- **Functions** lists the one-argument functions on A and `if(A > 0, B, C)`; `ceil`, `tan`, `db`, `todb`, `not`,
+  `softclip` are typed (or under Logic / Range) to keep the ring at twelve.
+- **Not done**: the panel editor's scope schema still lists three binding slots (27 named slots on every Oscilloscope
+  element's inspector is a UI decision, not a rename); faces with many letters only grow (no scroll: AR follow-up).
