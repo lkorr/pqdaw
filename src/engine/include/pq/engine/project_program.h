@@ -138,7 +138,7 @@
 // buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC, EWMA, written by the task into
 // its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
 // pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
-// it, waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
+// it (PX.3: on a device pool, also while its serial load nears the deadline: ProjectConfig::parallelLoadPercent), waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
 // wall time at least 10 % below the serial path's (task costs measured on the pool are cold; a few heavy units woken
 // across parked workers can lose: voices16 paced). MT.5 (pq/engine/parallel_gate.h): every graph / topology change and
 // every ParallelGate::kRetrialEvery blocks re-trial after a fresh serial sample; an overrun guard sends a graph whose
@@ -300,6 +300,15 @@ struct ProjectConfig {
   // of its own (threshold 0) until setWorkers is called.
   static constexpr uint32_t kDefaultParallelMinMicros = 50;
   uint32_t parallelMinMicros = kDefaultParallelMinMicros;
+  // PX.3 (X1, Q?-PX.0-a): on a device pool (setWorkers(…, deadline = true)) the gate also needs the serial path's load
+  // to near the deadline: the EWMA of the serial graph's wall time at least parallelLoadPercent of the block's
+  // real-time period to go parallel, and once on the pool the measured task costs at least parallelReleasePercent
+  // (hysteresis) to stay (ParallelGate::loaded). The session scenario's serial block is ≈ 6 % of its period: the pool's
+  // wake-ups cost it +80 % audio CPU for headroom it did not need. 0: no load condition. Offline pools keep the
+  // wall-time rule alone (a render has no deadline, only throughput).
+  static constexpr uint32_t kDefaultParallelLoadPercent = 40, kDefaultParallelReleasePercent = 25;
+  uint32_t parallelLoadPercent = kDefaultParallelLoadPercent;
+  uint32_t parallelReleasePercent = kDefaultParallelReleasePercent;  // (clamped to parallelLoadPercent)
 };
 
 struct UnitStats {
@@ -474,8 +483,9 @@ public:
 
   // MT.1 (see "Parallel units"). Non-RT, while the audio thread does not run process(): the pool the blocks may run
   // on (null: every block on the calling thread). The pool must outlive its use: set null before destroying it.
-  // Setting the pool it already has changes nothing (MT.5, review L3: the gate's state is kept).
-  void setWorkers(AudioWorkers* workers);
+  // Setting the pool it already has changes nothing (MT.5, review L3: the gate's state is kept). `deadline` (PX.3): the
+  // pool serves a real-time device, so the gate asks for the serial load to near the deadline (parallelLoadPercent).
+  void setWorkers(AudioWorkers* workers, bool deadline = false);
   AudioWorkers* workers() const noexcept { return workers_; }
   // Audio thread (tests, benches): the last block ran on the pool; the tasks of the graph it runs.
   bool ranParallel() const noexcept { return parallel_; }
@@ -536,6 +546,10 @@ private:
   void runTask(uint32_t task, uint32_t worker) noexcept;
   void gatherEvents() noexcept;                             // the events task
   void judgeTrial(uint64_t ticks, uint32_t frames) noexcept;  // MT.1b / MT.5: the graph's wall time of the block
+  // PX.3: `percent` of this block's real-time period in TSC ticks (0 off a deadline pool: no load condition). RT-safe.
+  uint64_t loadTicks(uint32_t percent) const noexcept {
+    return deadline_ ? static_cast<uint64_t>(ticksPerFrame_ * blockFrames_) * percent / 100 : 0u;
+  }
   void meter(BusStore& b, uint32_t frames) noexcept;
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
     static_cast<ProjectProgram*>(self)->runTask(task, worker);
@@ -624,6 +638,7 @@ private:
   bool measure_ = false;                            // this block measures its tasks' costs
   bool poolable_ = false;                           // a pool is set and the graph fits it (wall times are measured)
   bool gate_ = false;                               // the cost estimate's verdict (its hysteresis)
+  bool deadline_ = false;                           // PX.3: the pool serves a device (the load condition applies)
   bool measureNow_ = false;                         // MT.5 (M5): a load jump: measure the next block's costs
   bool measureFresh_ = false;                       // this block's measurement replaces the costs (no EWMA)
   ParallelGate trial_;                              // MT.1b / MT.5: the wall-time verdicts (pq/engine/parallel_gate.h)

@@ -117,7 +117,10 @@ Arrows point at dependencies. A module may only include headers from modules bel
   popped per unit and the param block adopted if it needs a larger one; the delay lines' history-copy shares), the
   graph, a serial postamble (`afterUnits`: the recorder's internal sources; bus capture; bus values; the device output;
   stats). MT.0 §5's threshold: a block goes to the pool only while its measured work is ≥ `ProjectConfig::parallelMinMicros`
-  (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, waking the threads it can use (total / critical
+  (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, and (PX.3, on the device's pool only:
+  `setWorkers(…, deadline)`) while its serial load nears the deadline: serial wall-time EWMA ≥
+  `ProjectConfig::parallelLoadPercent` (40 %) of the block's real-time period to engage, measured task costs ≥
+  `parallelReleasePercent` (25 %) to stay (`ParallelGate::loaded`; leaving the pool takes a fresh serial sample), waking the threads it can use (total / critical
   path, ≥ 2); otherwise the graph runs in task order on the audio thread: exactly the serial path, no wake, no atomics
   beyond the old ones (every single-unit project). MT.1b: that estimate is only the gate (task costs measured on the
   pool are cold, so a few heavy units can pass it and lose); the graph's wall time is measured every block (TSC, serial

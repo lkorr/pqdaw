@@ -249,6 +249,69 @@ TEST_CASE("MT.5 parallel gate: trials, a fresh reference, re-trials, the overrun
   }
 }
 
+// PX.3 (X1): on a device pool the gate also asks ParallelGate::loaded(): the serial EWMA ≥ `engage` to go parallel,
+// the measured task costs on the pool ≥ `release` to stay. Synthetic times, budget (the block's period) 1000 ticks.
+namespace {
+struct LoadSim {
+  eng::ParallelGate g;
+  uint64_t block = 0;
+  static constexpr uint64_t kPeriod = 1000, kEngage = 400, kRelease = 250;  // 40 % / 25 % of the period
+  // `serialTicks`: the serial block's wall time; `poolTicks` / `poolTotal`: the pool's wall time and the graph's task
+  // costs measured there. Returns the blocks that ran on the pool.
+  uint32_t run(uint32_t blocks, uint64_t serialTicks, uint64_t poolTicks, uint64_t poolTotal) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < blocks; ++i, ++block) {
+      const bool open = g.loaded(poolTotal, kEngage, kRelease);
+      const bool pool = g.decide(block, open);
+      (void)g.judge(block, pool ? poolTicks : serialTicks, kPeriod, open, kEngage);
+      n += pool ? 1u : 0u;
+    }
+    return n;
+  }
+};
+}  // namespace
+
+TEST_CASE("PX.3 parallel gate: the pool engages only when the serial load nears the deadline, with hysteresis") {
+  using G = eng::ParallelGate;
+  SUBCASE("a light project (6 % of the period, the session scenario) never wakes the pool") {
+    LoadSim s;
+    CHECK(s.run(5000, 60, 20, 70) == 0);
+    CHECK(s.g.stats().trials == 0);
+  }
+  SUBCASE("under the engage level (35 %) it stays serial however much the pool would win") {
+    LoadSim s;
+    CHECK(s.run(5000, 350, 100, 380) == 0);
+  }
+  SUBCASE("a heavy project (60 % of the period) goes parallel at once and stays there") {
+    LoadSim s;
+    const uint32_t pool = s.run(2000, 600, 350, 650);
+    CHECK(pool >= 1990);  // the first block measures the serial EWMA, the second starts the trial
+    CHECK(s.g.stats().trials == 1);
+    CHECK(s.g.stats().losses == 0);
+    CHECK(s.run(100, 600, 350, 650) == 100);
+  }
+  SUBCASE("a heavy project the pool does not speed up still loses its trial (the trial is kept)") {
+    LoadSim s;
+    CHECK(s.run(G::kTrialBlocks + 1, 600, 580, 650) == G::kTrialBlocks);
+    CHECK(s.g.stats().losses == 1);
+    CHECK(s.run(G::kLossBlocks, 600, 580, 650) == 0);
+  }
+  SUBCASE("hysteresis: on the pool it stays down to the release level, then measures a fresh serial EWMA") {
+    LoadSim s;
+    s.run(100, 600, 350, 650);
+    CHECK(s.run(500, 300, 200, 300) == 500);  // 30 %: under engage, over release: stays parallel
+    const uint64_t retrials = s.g.stats().retrials;
+    CHECK(s.run(G::kSampleBlocks, 200, 150, 200) == 0);  // 20 %: leaves, the serial sample
+    CHECK(s.g.stats().retrials == retrials + 1);
+    CHECK(s.run(2000, 200, 150, 200) == 0);  // the fresh EWMA (20 %) is under engage: no flapping
+    CHECK(s.run(2000, 500, 300, 550) >= 1980);  // the load came back over engage (the EWMA climbs): parallel again
+  }
+  SUBCASE("engage 0 (no deadline: offline pools, tests) asks nothing of the load") {
+    eng::ParallelGate g;
+    CHECK(g.loaded(0, 0, 0));
+  }
+}
+
 TEST_CASE("MT.1 worker pool: every task runs once, after its predecessors, under RtScope and FTZ, at every thread count") {
   std::mt19937 rng(7);
   const uint32_t maxThreads = eng::AudioWorkers::logicalCores();
@@ -409,7 +472,8 @@ void afterUnits(void* user, int64_t, uint32_t frames) noexcept {  // RT-safe: th
 
 // `idleTracks` > 0: the stdlib reverb/delay project (idle_project_fixture.h) instead, compiled to sleep.
 std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool shortNotes = false,
-                             float silenceDb = -300.0f, uint32_t idleTracks = 0, uint32_t parallelMinMicros = 0) {
+                             float silenceDb = -300.0f, uint32_t idleTracks = 0, uint32_t parallelMinMicros = 0,
+                             uint32_t loadPercent = eng::ProjectConfig::kDefaultParallelLoadPercent, bool deadline = false) {
   auto r = std::make_unique<Rig>();
   eng::ProjectCompileOptions co = compileOptions(silenceDb);
   const graph::ProjectGraph* pg = nullptr;
@@ -436,6 +500,7 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
   pc.maxBlockFrames = kBlock;
   pc.numOut = 2;
   pc.parallelMinMicros = parallelMinMicros;  // 0: every block on the pool
+  pc.parallelLoadPercent = loadPercent;        // PX.3: with `deadline` (a device's pool)
   pc.afterUnits = {&afterUnits, r.get()};
   pc.numClipSlots = 4;
   for (uint32_t k = 0; k < (idleTracks > 0 ? idleTracks : o.numTracks); ++k) {
@@ -450,7 +515,7 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
   auto prog = eng::ProjectProgram::create(pc, build.layout);
   REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
   r->program = std::move(prog.value());
-  r->program->setWorkers(workers);
+  r->program->setWorkers(workers, deadline);
   for (uint32_t u = 0; u < build.images.size(); ++u) {
     auto pub = r->program->publish(u, std::move(build.images[u]));
     REQUIRE_MESSAGE(pub.ok(), (pub.ok() ? "" : pub.error().message));
@@ -1155,6 +1220,24 @@ TEST_CASE("MT.1 oracle: the stdlib reverb/delay project falls asleep unit by uni
 // one ≈ 1.4 ms preemption (measured about every 16 ms beside a running DAW and other builds: +1.0 … 1.7 ms) is enough
 // and the run shows 3 or 4 lost trials instead of 2. The schedule itself (loss stretch, doubling, the early end) is
 // tested with synthetic times in "MT.5 parallel gate" above; this case is the wiring to the measured ones.
+// PX.3: the wiring of the load condition to measured wall times (a device's pool: setWorkers(…, deadline = true)). This
+// rig's serial block is ≈ 0.27 ms against a 1.33 ms period (64 frames at 48 kHz): ≈ 20 %. At 1 % it is a heavy
+// project and the pool engages (a trial runs; whether it wins depends on the machine, so only the engagement is
+// checked); at 90 % it is light and no block may run on the pool. Off a deadline pool, 90 % asks nothing.
+TEST_CASE("PX.3 deadline load: the device's pool engages over the load level and never under it") {
+  auto w = pool(4);
+  auto heavy = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1, 1, true);
+  render(*heavy, kBlock * 400);
+  CHECK(heavy->res.violations == 0);
+  CHECK(heavy->program->stats().parallelBlocks >= eng::ParallelGate::kTrialBlocks);
+  auto light = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1, 90, true);
+  render(*light, kBlock * 400);
+  CHECK(light->program->stats().parallelBlocks == 0);
+  auto offline = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1, 90, false);
+  render(*offline, kBlock * 400);
+  CHECK(offline->program->stats().parallelBlocks >= eng::ParallelGate::kTrialBlocks);
+}
+
 TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial" *
           doctest::test_suite("perf")) {
   auto w = pool(4, 5, 300);

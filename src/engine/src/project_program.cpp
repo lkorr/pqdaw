@@ -1243,11 +1243,12 @@ Status ProjectProgram::pushGraphLocked(std::unique_ptr<Graph> g) {
   return Ok{};
 }
 
-void ProjectProgram::setWorkers(AudioWorkers* workers) {  // non-RT, the audio thread not running
+void ProjectProgram::setWorkers(AudioWorkers* workers, bool deadline) {  // non-RT, the audio thread not running
   std::lock_guard lock(mutex_);
   if (cfg_.clipTasks.threads != nullptr)  // MT.6: the clip tasks' scratch, per thread
     cfg_.clipTasks.threads(cfg_.clipTasks.user, workers != nullptr ? workers->threads() : 1u);
-  if (workers == workers_) return;  // MT.5 (L3): the same pool keeps its gate state
+  if (workers == workers_ && deadline == deadline_) return;  // MT.5 (L3): the same pool keeps its gate state
+  deadline_ = deadline;
   if (ownWorkers_ && workers != ownWorkers_.get()) ownWorkers_.reset();  // (its owner took over)
   workers_ = workers;
   const uint32_t n = workers != nullptr ? workers->threads() : 1u;
@@ -2218,7 +2219,9 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
     parallel_ = true;
     return;
   }
-  gate_ = g.total >= (gate_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6;
+  gate_ = g.total >= (gate_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6 &&
+          trial_.loaded(g.total, loadTicks(cfg_.parallelLoadPercent),
+                        loadTicks(std::min(cfg_.parallelReleasePercent, cfg_.parallelLoadPercent)));
   // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the
   // measured wall times decide (ParallelGate: trials, re-trials, the overrun guard).
   parallel_ = trial_.decide(stats_.blocks, gate_);
@@ -2229,7 +2232,7 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
 void ProjectProgram::judgeTrial(uint64_t ticks, uint32_t frames) noexcept {  // RT-safe
   if (!poolable_ || parallelMinTicks_ == 0) return;
   const auto budget = static_cast<uint64_t>(ticksPerFrame_ * frames);
-  if (trial_.judge(stats_.blocks, ticks, budget, gate_, parallelMinTicks_)) {
+  if (trial_.judge(stats_.blocks, ticks, budget, gate_, std::max(parallelMinTicks_, loadTicks(cfg_.parallelLoadPercent)))) {
     measureNow_ = true;
     rankIn_ = 1;  // (the next block measures; the one after it ranks with those costs)
   }

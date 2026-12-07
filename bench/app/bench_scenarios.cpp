@@ -6,6 +6,7 @@
 //   synth/…     one MIDI track, N held voices of an instrument (default instrument, Operator, Wavetable Synth)
 //   arp/…       one MIDI track, 16th-note chords (note-ons / offs every 16th: allocation, envelopes, releases)
 //   scale/…     N tracks of one instrument, 4 held voices each (with synth/… 16 tracks: the cost per track against N)
+//   heavy/…     PX.3: 64 Operator tracks × 64 voices (a serial block near half its period: the pool's load gate)
 //   fx/…        one MIDI track (default instrument, a held 3-note chord → Utility) + ONE module; cost = row − fx/none
 //   viz/…       the same with an analyser; "watched" = its analysis tap has a reader (a visible face)
 //   audio/…     8 audio tracks, one 60 s stereo clip each, per warp mode (plain and +300 cents)
@@ -466,6 +467,11 @@ int main(int argc, char** argv) {
         for (uint32_t t = 0; t < n; ++t) (void)p.midi(inst, 4);
       });
     }
+  // PX.3: a project whose serial block is about half its period (the device pool's load gate engages: open it in the
+  // app with PQ_BENCH_SAVE).
+  scenario(runner, "heavy/operator 64 tracks x 64 voices", [](Proj& p) {
+    for (uint32_t t = 0; t < 64; ++t) (void)p.midi("module:operator", 64);
+  });
   // ---- effects ----
   auto fxBase = [](Proj& p) {
     const TrackId id = p.midi("", 3);
