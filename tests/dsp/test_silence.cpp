@@ -203,7 +203,8 @@ TEST_CASE("dsp silence: every declaration holds for its kernel (T1.x-silence)") 
               // the host flushes it. DY.5: one with a tail (truepeak's FIR history) is exactly 0 after it.
               std::vector<float> fixedIn(numIn);
               for (uint32_t i = 1; i < numIn; ++i) fixedIn[i] = coefficient(atom, i, info, rng);
-              auto in = [&](uint32_t i, uint32_t, uint32_t) { return i == 0 ? silentValue(rng) : fixedIn[i]; };
+              // (SI.1: every input the rule names is silent — widen's two channels — the others held.)
+              auto in = [&](uint32_t i, uint32_t, uint32_t) { return i == 0 || ((si.inputs >> i) & 1u) != 0 ? silentValue(rng) : fixedIn[i]; };
               if (tail > 0) {
                 runKernel(k, state.data(), tail, r, in);
                 CHECK(pq::dsp::decayStateSmall(atom, state.data(), 0.0f));

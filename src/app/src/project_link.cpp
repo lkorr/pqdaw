@@ -2110,8 +2110,10 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     m.path = r.path;
     m.index = r.request.index;
     m.modulated = r.modulated;
-    if (m.kind == meta::ResourceKind::Sample && m.convolve != r.request.convolve) {  // CV.1: (re)built on publish
+    if (m.kind == meta::ResourceKind::Sample &&
+        (m.convolve != r.request.convolve || m.imager != r.request.imager)) {  // CV.1 / SI.1: (re)built on publish
       m.convolve = r.request.convolve;
+      m.imager = r.request.imager;
       m.samplePublished = false;
     }
     frameTableViews_[r.slot] = m.table.get();

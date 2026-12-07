@@ -21,6 +21,7 @@
 #include "pq/document/panel.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/meta/convolver.h"
+#include "pq/meta/imager.h"
 #include "pq/meta/noise.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/user_defaults.h"
@@ -29,7 +30,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 39> kModules = {{
+constexpr std::array<ModuleInfo, 40> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -167,6 +168,11 @@ constexpr std::array<ModuleInfo, 39> kModules = {{
      "A reverb that plays back a recorded space: the input convolved with an impulse response (a sample, or the "
      "built-in one), with no added latency. Predelay before it, Low Cut, High Cut, Width and Gain on the wet signal, and "
      "an equal-power dry / wet."},
+    // SI.1 (docs/plans/SI.md).
+    {ModuleKind::StereoImager, "stereo_imager", "Stereo Imager",
+     "Shapes the stereo image: Swap exchanges left and right; a pan curve over frequency moves each band between the "
+     "sides (an L/R EQ, linear or minimum phase, Scale turns it up, down or around); Wide spreads a mono signal with a "
+     "decorrelated copy that cancels in mono; Pan balances the result. Its displays show the output's image and phase."},
 }};
 
 struct Builder {
@@ -441,7 +447,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Spread:
     case ModuleKind::Matrix:
     case ModuleKind::Reverb:
-    case ModuleKind::Convolution: break;
+    case ModuleKind::Convolution:
+    case ModuleKind::StereoImager: break;
   }
   return {};
 }
@@ -631,7 +638,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Spread:
     case ModuleKind::Matrix:
     case ModuleKind::Reverb:
-    case ModuleKind::Convolution: break;
+    case ModuleKind::Convolution:
+    case ModuleKind::StereoImager: break;
   }
   return p;
 }
@@ -811,6 +819,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Matrix) return matrixBlocks(ids);
   if (k == ModuleKind::Reverb) return reverbBlocks(ids);
   if (k == ModuleKind::Convolution) return convolutionBlocks(ids);
+  if (k == ModuleKind::StereoImager) return stereoImagerBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -3983,6 +3992,181 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
     }
   info.complete = r.mix.valid() && r.predelay.valid() && r.lowCut.valid() && r.highCut.valid() && r.width.valid() &&
                   r.gain.valid();
+  return info;
+}
+
+// ---- SI.1: the Stereo Imager (modules.h) -----------------------------------------------------------------------------------
+
+ImagerRole imagerRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kImagerRoleSetting);
+  if (v == nullptr || v->value < 1.0 || v->value > 3.0 || v->value != std::floor(v->value)) return ImagerRole::None;
+  return static_cast<ImagerRole>(static_cast<uint8_t>(v->value));
+}
+
+dsp::Curve imagerCurve(ImagerRole role) {
+  switch (role) {
+    case ImagerRole::Wide: return detent(linear(-2.0, 2.0, dsp::CurveUnit::Percent), 0.0);
+    case ImagerRole::Pan: return detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0);
+    case ImagerRole::Swap:
+    case ImagerRole::None: break;
+  }
+  return stepped(2.0);
+}
+
+std::string_view imagerPresetName(ImagerPreset k) noexcept {
+  switch (k) {
+    case ImagerPreset::BassCentre: return "Bass Centre";
+    case ImagerPreset::Alternating: return "Alternating";
+    case ImagerPreset::Tilt: return "Tilt";
+    case ImagerPreset::Init: break;
+  }
+  return "Init";
+}
+
+dsp::ImagerCurve imagerPresetCurve(ImagerPreset k) {
+  dsp::ImagerCurve c;
+  switch (k) {
+    case ImagerPreset::BassCentre:  // the lows in the middle; from the low mids up, bands lean left and right in turn
+      c.nodes = {{150.0, 0.0}, {350.0, -0.35}, {900.0, 0.4}, {2400.0, -0.45}, {6000.0, 0.5}, {14000.0, -0.3}};
+      break;
+    case ImagerPreset::Alternating:  // octave-wide bands, alternately left and right
+      c.nodes = {{60.0, -0.6}, {125.0, 0.6}, {250.0, -0.6}, {500.0, 0.6}, {1000.0, -0.6}, {2000.0, 0.6},
+                 {4000.0, -0.6}, {8000.0, 0.6}, {16000.0, -0.6}};
+      break;
+    case ImagerPreset::Tilt:  // lows left, highs right
+      c.nodes = {{80.0, -0.7}, {12000.0, 0.7}};
+      break;
+    case ImagerPreset::Init: break;
+  }
+  return c;
+}
+
+Panel stereoImagerPanel(const StereoImagerRoles& r) {
+  Panel p;
+  p.width = kImagerPanelW;
+  p.height = kImagerPanelH;
+  const std::string y(kValueOutput);
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 8, 86, 12, "Stereo Imager"));
+  // The top row: Swap, the phase mode, Boost.
+  p.elements.push_back(button(control(kImagerSwapElement, "toggle", 100, 5, 46, 18, Sig{r.swap, y}), "Swap"));
+  {
+    PanelElement mode = element(kImagerModeElement, "tabs", 152, 6, 76, 16, settingBinding(r.eq, std::string(meta::kImagerModeSetting)));
+    mode.setField(styleText("items", "Lin|Min"));
+    p.elements.push_back(std::move(mode));
+  }
+  p.elements.push_back(button(element(kImagerBoostElement, "toggle", 234, 5, 56, 18, settingBinding(r.eq, "boost")), "Boost"));
+  // Scale | the Stereo Image (on the module's output) | Wide, Pan below.
+  p.elements.push_back(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale")));
+  p.elements.push_back(element(kImagerImageElement, "stereoimage", 40, 28, 220, 170, dataBinding(r.image)));
+  p.elements.push_back(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}));
+  p.elements.push_back(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y}));
+  // The Phase Scope (the spectral correlation meter), on the output too.
+  p.elements.push_back(element(kImagerScopeElement, "phasescope", 10, 232, 280, 150, dataBinding(r.scope)));
+  return p;
+}
+
+BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoImagerRoles* roles) {
+  StereoImagerRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, r.group);
+  auto knob = [&](const char* name, ImagerRole role, double value) {
+    const Sig s = k.val(name, imagerCurve(role), value);
+    addRole(k, s, kImagerRoleSetting, static_cast<double>(role));
+    return s;
+  };
+  const Sig swap = knob("Swap", ImagerRole::Swap, o.swap ? 1.0 : 0.0);
+  const Sig wide = knob("Wide", ImagerRole::Wide, std::clamp(o.wide, -2.0, 2.0));
+  const Sig pan = knob("Pan", ImagerRole::Pan, std::clamp(o.pan, -1.0, 1.0));
+  r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev;
+  auto channels = [&](const Sig& x, const char* what) {
+    const DeviceId l = k.block("channel", std::string(what) + " L", {{"x", x}});
+    k.setting(l, "index", 0.0);
+    const DeviceId rr = k.block("channel", std::string(what) + " R", {{"x", x}});
+    k.setting(rr, "index", 1.0);
+    return std::pair<Sig, Sig>{Sig{l, "out"}, Sig{rr, "out"}};
+  };
+
+  // Swap: x·(1 − s) + (R, L)·s through smoothed gains (a runtime switch: arithmetic, not a mux — a click crossfades).
+  const auto [inL, inR] = channels(k.in(), "in");
+  const Sig exchanged = k.op("pack", "R | L", {{"in0", inR}, {"in1", inL}});
+  const DeviceId direct = k.block("gain", "x (1 - swap)", {{"x", k.in()}, {"g", k.op("sub", "1 - swap", {{"a", k.k(1.0)}, {"b", swap}})}});
+  k.setting(direct, "start", 1.0);
+  const DeviceId swapped = k.block("gain_add", "+ (R, L) swap", {{"acc", Sig{direct, "out"}}, {"x", exchanged}, {"g", swap}});
+  k.setting(swapped, "start", 1.0);
+
+  // The L / R EQ: the Imager EQ engine (its data the curve, its setting the phase mode).
+  r.eq = k.b.add(std::string(kMetaDevicePrefix) + std::string(meta::kImagerType), "L/R EQ");
+  if (o.preset != ImagerPreset::Init || o.mode != dsp::ImagerMode::Linear)
+    if (const meta::Type* t = meta::findType(meta::kImagerType)) {
+      auto e = std::make_shared<Device>(*k.b.set.devices.back());
+      MetaInstance in = defaultMetaInstance(*t);
+      in.data = meta::imagerData(imagerPresetCurve(o.preset));
+      // (a chain meta device keeps its settings as the device's own: model.h)
+      if (o.mode == dsp::ImagerMode::Minimum) e->settings = {DeviceValue{std::string(meta::kImagerModeSetting), 1.0}};
+      e->meta = std::make_shared<const MetaMap>(MetaMap{MetaEntry{"", std::move(in)}});
+      k.b.set.devices.back() = std::move(e);
+    }
+  k.b.wire(swapped, "out", r.eq, "in");
+
+  // Wide: the widen atom on the EQ's channels.
+  const auto [eqL, eqR] = channels(Sig{r.eq, "out"}, "eq");
+  const DeviceId widen = k.block("widen", "Widen", {{"x", eqL}, {"xr", eqR}, {"g", wide}});
+
+  // Pan: the Balance law, a smoothed gain per channel (the Utility's way: a mono gain on each channel).
+  const Sig one = k.k(1.0);
+  const Sig gl = k.op("min", "min(1, 1 - pan)", {{"a", one}, {"b", k.op("sub", "1 - pan", {{"a", one}, {"b", pan}})}});
+  const Sig gr = k.op("min", "min(1, 1 + pan)", {{"a", one}, {"b", k.op("add", "1 + pan", {{"a", one}, {"b", pan}})}});
+  const DeviceId panL = k.block("gain", "L x pan", {{"x", Sig{widen, "out"}}, {"g", gl}});
+  k.setting(panL, "start", 1.0);
+  const DeviceId panR = k.block("gain", "R x pan", {{"x", Sig{widen, "right"}}, {"g", gr}});
+  k.setting(panR, "start", 1.0);
+  const DeviceId panned = k.block("pack", "(L, R)", {{"in0", Sig{panL, "out"}}, {"in1", Sig{panR, "out"}}});
+
+  // The analysers on the output (pass-through engines: their taps are what the face's displays read).
+  r.image = k.b.add(std::string(kMetaDevicePrefix) + "stereo_image", "Stereo Image");
+  r.scope = k.b.add(std::string(kMetaDevicePrefix) + "phase_scope", "Phase Scope");
+  k.b.wire(panned, "out", r.image, "in");
+  k.b.wire(r.image, "out", r.scope, "in");
+  k.out(Sig{r.scope, "out"});
+
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
+                            stereoImagerPanel(r));
+  if (roles != nullptr) *roles = r;
+  return k.finish(std::move(g));
+}
+
+std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  StereoImagerInfo info;
+  StereoImagerRoles& r = info.roles;
+  r.group = group;
+  for (const Device* d : groupMembers(loc.track->devices, group)) {
+    if (d->group != group) continue;  // (direct members only)
+    if (isMetaDevice(*d)) {
+      const std::string_view type = metaDeviceType(*d);
+      if (type == meta::kImagerType && !r.eq.valid()) r.eq = d->id;
+      if (type == "stereo_image" && !r.image.valid()) r.image = d->id;
+      if (type == "phase_scope" && !r.scope.valid()) r.scope = d->id;
+    }
+    if (!isValueDevice(*d)) continue;
+    DeviceId* slot = nullptr;
+    switch (imagerRole(*d)) {
+      case ImagerRole::Swap: slot = &r.swap; break;
+      case ImagerRole::Wide: slot = &r.wide; break;
+      case ImagerRole::Pan: slot = &r.pan; break;
+      case ImagerRole::None: break;
+    }
+    if (slot != nullptr && !slot->valid()) *slot = d->id;
+  }
+  if (!r.eq.valid()) return std::nullopt;
+  if (const Device* e = findDevice(p, r.eq).device) {
+    if (const MetaInstance* m = e->metaAt("")) info.curve = meta::imagerCurve(m->data.get());
+    if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value >= 0.5)
+      info.mode = dsp::ImagerMode::Minimum;
+  }
+  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.image.valid() && r.scope.valid();
   return info;
 }
 

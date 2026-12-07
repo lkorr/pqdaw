@@ -866,6 +866,12 @@ EditResult setSamplerSample(const Project& p, DeviceId sampler, SampleId sample,
 // crossfades in (the face names the IR from the data: modules.h convolutionIrName). Errors: NotFound (no such device
 // or sample), InvalidArgument (not a Convolution Reverb).
 EditResult setConvolutionIr(const Project& p, DeviceId group, SampleId sample);
+// SI.1: a Stereo Imager's pan curve (`group`: the group or its meta:imager_eq engine): its nodes (sanitised: sorted,
+// clamped, at most dsp::kImagerMaxNodes; scale and boost kept), or a whole preset (modules.h imagerPresetCurve: nodes,
+// scale 1, boost on). Data writes, one undo step each: no compile — the link re-designs the FIR pair off the audio
+// thread and the new engine fades in. Errors: NotFound (no such device), InvalidArgument (not a Stereo Imager).
+EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes);
+EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset);
 EditResult setConvolutionPrep(const Project& p, DeviceId group, const dsp::ConvPrep& prep);
 // CV.2: PRESET `k` (modules.h convPreset) on Convolution Reverb `group` (the group itself): built-in IR k (no sample),
 // the prep params back to the whole IR, and the preset's Predelay, Low Cut, High Cut, Width and Gain on the knobs (Mix

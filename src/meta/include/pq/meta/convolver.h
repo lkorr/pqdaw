@@ -5,7 +5,7 @@
 // IR. A native engine (`meta:convolver`, a leaf); the group puts predelay, filters, width, gain and dry / wet around it.
 //
 //   input    in    (stereo or mono audio; the chain input): convolved; a mono input feeds both channels
-//   output   out   stereo, wet only (zero latency)
+//   output   out   two channels (declared of the inferred width, so a stereo cable arrives per channel), wet only
 //   data     a record: sample (a SampleId value; 0: none — the built-in IR), builtin (CV.2: which one,
 //            pq/dsp/conv_irs.h ConvBuiltin 1 … 5; read without a sample) and the prep params (pq/dsp/convolve.h
 //            ConvPrep: start, length, decay in seconds, stretch 0.5 … 2, reverse 0 / 1) — data, not params: changing
