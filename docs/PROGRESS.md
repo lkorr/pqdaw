@@ -2127,3 +2127,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views 1261/1261, pq_tests_app 74/74; own release instance before/after via F12 shots. Goldens: 8 *-prefs (meter region only).
 - Perf / CPU-efficiency check: idle keeps zero timers / frames; a reading = one GetProcessTimes + one stats snapshot on the UI thread; audio thread unchanged.
 - Notes: engine figure excludes UI / plugin editors (process % only in the hover); polling while a stopped engine is awake covered by tests, not live.
+
+## 2026-12-07 · PX.0 · task/PX.0-scorecard (merged c9f13e93)
+- Did: scorecard S1–S7 baseline + 15 ranked findings X1–X15 (docs/plans/PX.md), bench/RESULTS rows, Q?-PX.0-a/b/c; harness: GPU timestamps per frame in --idle-check / F12 (PQ_GPU_PROFILE=1, Swapchain::gpuTotals), every thread's CPU % in --idle-check, null-device thread named, startup link-phase marks, pqdaw /MAP.
+- Verified: -Affected -Slow 74/75 after rebase; pq_tests_audio fails 2 PX.1 cases (test_audio_manager.cpp:811, :880), not this branch → fixed in PX.2.
+- Perf / CPU-efficiency check: harness off unless --idle-check / PQ_GPU_PROFILE; baseline S1 257 ms, S3 19.2 % of a core, S4 UI 8.7 %, S5 1101 ns/frame, S6 4.8 / 191 ms.
+- Notes: estimate with every finding ≈ 1.7–2× geometric mean, not 4×; floors: Vulkan init 150 ms, per-present kernel cost, vectorised kernels.
