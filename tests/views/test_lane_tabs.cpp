@@ -19,6 +19,10 @@
 //     end nearest the pointer, Random / Scatter / Even set the last control's shape (one step), Re-roll (Random only)
 //     the next seed, Clear the last control's spread, Shift-Clear every control's; the knob's ticks (every lane, an off
 //     lane hollow, the lane page's own shown) and band (faint on a lane page); goldens lane-spread-all / -lane
+//   - LV.1 lane values on every value control: a Delay Tap's tempo slider draws its lanes' ticks (8 for an Even spread on
+//     8 lanes, none between them: two shots compared), the spread tool's drag along its groove sets lo / hi (Ctrl: one
+//     end); on an EQ's strip slider and number box the same drag sets their range, three zooms; goldens
+//     lane-values-delay / lane-values-slider
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -856,4 +860,263 @@ TEST_CASE("lane tabs (SW-A-07): in the Device view's free rack (an embedded patc
   u.d.click({(cell.x0 + cell.x1) * 0.5f, (cell.y0 + cell.y1) * 0.5f});
   u.d.step();
   CHECK(toolOn(u, r.vca));
+}
+
+// ---- LV.1: lane values on every value control (elements_internal.h ValueElement::Track; FD.12's knob form on linear
+// controls): the tempo slider (a Delay Tap's Time), a slider and a number box (an EQ's strip), through real dispatch ---
+
+namespace {
+// Lanes → `query`'s module → Merge on 8 lanes (the Merge at column `mergeCol` of the module's row: clear of its face).
+struct LaneRig {
+  Ui u;
+  doc::DeviceId fan, mod, merge;
+  LaneRig(std::string_view query, std::string_view name, uint32_t mergeCol) {
+    fan = u.place(u.spot(0, 0), "lanes", "Lanes");
+    mod = placeNamed(u.spot(1, 1), query, name);
+    merge = u.place(u.spot(mergeCol, 1), "merge", "Merge");
+    cable(u, fan, mod);
+    cable(u, mod, merge);
+    settle(u);
+    REQUIRE(u.node(mod).maskLanes == 8);
+  }
+  // Tab at `w`, `query` typed, Down to the entry `name` ("eq" first highlights the primitive), Enter.
+  doc::DeviceId placeNamed(graph::Point2 w, std::string_view query, std::string_view name) {
+    const size_t h0 = u.history();
+    u.d.move(u.view().canvas().toDevice(w));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.step();
+    REQUIRE(u.menu() != nullptr);
+    u.d.type(query);
+    for (int k = 0; k < 12 && u.menu()->highlightedEntry() != nullptr && u.menu()->highlightedEntry()->name != name; ++k) {
+      u.d.press("Down");
+      u.d.step();
+    }
+    REQUIRE(u.menu()->highlightedEntry() != nullptr);
+    REQUIRE(u.menu()->highlightedEntry()->name == name);
+    u.d.press("Return");
+    u.d.step();
+    u.view().sync();
+    REQUIRE(u.history() == h0 + 1);
+    u.d.tree().layoutNow();
+    u.d.step();
+    return u.newest();
+  }
+  // Zoom `z`, the module's face point `focus` (its panel's units) at device (500, 400).
+  void zoom(double z, Vec2 focus = {0.0f, 0.0f}) {
+    const Node& n = u.node(mod);
+    circuit::CircuitCanvas::View v;
+    v.zoom = z;
+    v.x = n.x + focus.x * n.scale - 500.0 / z;
+    v.y = n.y + focus.y * n.scale - 400.0 / z;
+    u.view().canvas().setView(v);
+    settle(u);
+  }
+  void set(doc::DeviceId block, double v) {
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), block, std::string(doc::kValueParam), v)->command).ok());
+  }
+  void spread(doc::DeviceId block, double lo, double hi, doc::SpreadShape shape = doc::SpreadShape::Even, uint32_t seed = 1) {
+    doc::ops::LaneSpreadChange c;
+    c.lo = lo;
+    c.hi = hi;
+    c.shape = shape;
+    c.seed = seed;
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setLaneSpread(*u.ctx.doc(), block, c)->command).ok());
+  }
+  void tool(bool on) {
+    u.ctx.setLaneSpreadTool(on ? std::optional<ViewContext::LaneSpreadTool>(ViewContext::LaneSpreadTool{mod, true, {}, doc::SpreadShape::Even, 1})
+                               : std::nullopt);
+  }
+  Image shot() {
+    settle(u);
+    const double t0 = u.d.now();
+    while (u.d.now() - t0 < 5.0 && (u.view().canvas().cablesMoving() || u.d.tree().needsFrame())) u.d.advance(1.0 / 144.0);
+    u.d.advance(0.05);
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    return std::move(*img);
+  }
+};
+// Whether two shots differ at device point `p` (any channel by more than 40 within a pixel of it).
+bool differs(const Image& a, const Image& b, Vec2 p) {
+  for (int dy = -1; dy <= 1; ++dy)
+    for (int dx = -1; dx <= 1; ++dx) {
+      const auto x = static_cast<uint32_t>(std::lround(p.x) + dx), y = static_cast<uint32_t>(std::lround(p.y) + dy);
+      if (x >= a.width || y >= a.height) continue;
+      const uint8_t* pa = a.pixel(x, y);
+      const uint8_t* pb = b.pixel(x, y);
+      for (int c = 0; c < 3; ++c)
+        if (std::abs(static_cast<int>(pa[c]) - static_cast<int>(pb[c])) > 40) return true;
+    }
+  return false;
+}
+// The Delay Tap's tempo slider (tempo_slider.cpp: the groove 10 … w − 10, its centre 26 down the 168 × 64 panel).
+constexpr float kTapX0 = 10.0f, kTapX1 = 158.0f, kTapY = 26.0f;
+Vec2 tapAt(const LaneRig& r, double pos, float dy = 0.0f) {
+  return r.u.at(r.mod, {kTapX0 + (kTapX1 - kTapX0) * static_cast<float>(pos), kTapY + dy});
+}
+// The EQ strip's first element of kind `kind` bound to a control (the first slider: Band 1's Gain, vertical; the first
+// number box: Band 1's Frequency): its rect in the EQ's panel and its block.
+struct StripControl {
+  Rect r;
+  doc::DeviceId block;
+};
+StripControl stripControl(const Ui& u, doc::DeviceId eq, std::string_view kind) {
+  const doc::Panel* p = doc::findDevice(*u.ctx.doc(), eq).device->panel.get();
+  REQUIRE(p != nullptr);
+  for (const doc::PanelElement& e : p->elements)
+    if (e.kind == kind && !e.bindings.empty() && e.bindings[0].kind == doc::BindingKind::Control)
+      return {{e.x, e.y, e.x + e.w, e.y + e.h}, e.bindings[0].device};
+  FAIL("no " << std::string(kind) << " in the EQ's panel");
+  return {};
+}
+}  // namespace
+
+TEST_CASE("lane values (LV.1): a Delay Tap on 8 lanes with an Even spread on Time draws 8 ticks on its tempo slider (none between them); the spread tool's drag along the groove sets lo / hi (Ctrl: the end nearest the pointer) — real dispatch") {
+  LaneRig r("delay tap", "Delay Tap", 3);
+  Ui& u = r.u;
+  const doc::DeviceId time = test_blocks::member(*u.ctx.doc(), r.mod, "Time");
+  REQUIRE(time.valid());
+  const doc::Binding tb = doc::controlBinding(time, std::string(doc::kValueParam));
+  r.set(time, 0.5);
+  r.zoom(3.0, {84.0f, 26.0f});
+  REQUIRE(u.d.enableGpu().ok());
+  const Image plain = r.shot();
+  r.spread(time, -0.2, 0.2);
+  const Image spread = r.shot();
+  {
+    const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.mod, {});
+    panel::PanelTarget::LaneTick ticks[16];
+    REQUIRE(t->laneTicks(tb, ticks, 16) == 8);
+  }
+  // Each lane's tick crosses the groove (sampled just under it, above the range's bar): 8 places differ, the places
+  // half way between them (All's included: the handle is drawn alike in both) do not.
+  uint32_t hits = 0, between = 0;
+  for (uint32_t i = 0; i < 8; ++i) {
+    const double p = 0.5 - 0.2 + 0.4 * i / 7.0;
+    hits += differs(plain, spread, tapAt(r, p, 3.0f)) ? 1u : 0u;
+    if (i < 7) between += differs(plain, spread, tapAt(r, p + 0.2 / 7.0, 3.0f)) ? 1u : 0u;
+  }
+  CHECK(hits == 8);
+  CHECK(between == 0);
+
+  // The spread tool: a drag right along the groove widens the range around All (one undo step; All untouched), left
+  // narrows it; Ctrl from near the high end moves only that end.
+  r.tool(true);
+  settle(u);
+  const size_t h0 = u.history();
+  u.d.drag(tapAt(r, 0.5), {tapAt(r, 0.5).x + 60.0f, tapAt(r, 0.5).y}, 8);
+  settle(u);
+  CHECK(u.history() == h0 + 1);
+  doc::LaneSpread sp = spreadOf(u, time);
+  CHECK(sp.hi > 0.2 + 0.05);
+  CHECK(sp.lo == doctest::Approx(-sp.hi));
+  CHECK(allOf(u, time) == 0.5);
+  const double w = sp.hi;
+  u.d.drag(tapAt(r, 0.5), {tapAt(r, 0.5).x - 30.0f, tapAt(r, 0.5).y}, 6);
+  settle(u);
+  CHECK(u.history() == h0 + 2);
+  sp = spreadOf(u, time);
+  CHECK(sp.hi < w - 0.02);
+  CHECK(sp.lo == doctest::Approx(-sp.hi));
+  const double lo0 = sp.lo, hi0 = sp.hi;
+  u.d.drag(tapAt(r, 0.5 + hi0), {tapAt(r, 0.5 + hi0).x + 40.0f, tapAt(r, 0.5 + hi0).y}, 6, mod::kCtrl);
+  settle(u);
+  CHECK(u.history() == h0 + 3);
+  sp = spreadOf(u, time);
+  CHECK(sp.lo == doctest::Approx(lo0));
+  CHECK(sp.hi > hi0 + 0.02);
+  CHECK(allOf(u, time) == 0.5);
+  // Tool off: the same drag moves the time again.
+  r.tool(false);
+  settle(u);
+  u.d.drag(tapAt(r, 0.5), {tapAt(r, 0.5).x + 30.0f, tapAt(r, 0.5).y}, 6);
+  settle(u);
+  CHECK(allOf(u, time) > 0.5);
+  CHECK(spreadOf(u, time).hi == doctest::Approx(sp.hi));
+}
+
+TEST_CASE("lane values (LV.1): an EQ on 8 lanes — the spread tool's drag on a strip slider sets its lo / hi (up: wider, Ctrl: one end), on a number box too (up: wider) — real dispatch, three zooms") {
+  LaneRig r("eq", "EQ", 6);
+  Ui& u = r.u;
+  const StripControl gain = stripControl(u, r.mod, "slider");
+  const StripControl freq = stripControl(u, r.mod, "number");
+  for (const double zoom : {0.75, 1.0, 3.0}) {
+    CAPTURE(zoom);
+    r.zoom(zoom, {gain.r.x0, gain.r.y0});
+    if (spreadOf(u, gain.block).on || spreadOf(u, freq.block).on)
+      REQUIRE(u.ctx.store().dispatch(doc::ops::clearLaneSpread(*u.ctx.doc(), r.mod)->command).ok());
+    r.set(gain.block, 0.5);
+    r.tool(true);
+    settle(u);
+    // The slider (vertical, its groove 13 in from each end: position 0 at its foot): a drag up from the handle widens
+    // the range around All.
+    const float cx = (gain.r.x0 + gain.r.x1) * 0.5f, y0 = gain.r.y0 + 13.0f, y1 = gain.r.y1 - 13.0f;
+    auto at = [&](double p) { return u.at(r.mod, {cx, y1 - (y1 - y0) * static_cast<float>(p)}); };
+    const size_t h0 = u.history();
+    u.d.drag(at(0.5), {at(0.5).x, at(0.5).y - 6.0f * static_cast<float>(zoom)}, 6);
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+    doc::LaneSpread sp = spreadOf(u, gain.block);
+    REQUIRE(sp.on);
+    CHECK(sp.hi > 0.05);
+    CHECK(sp.hi < 0.4);
+    CHECK(sp.lo == doctest::Approx(-sp.hi));
+    CHECK(allOf(u, gain.block) == 0.5);
+    {
+      const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.mod, {});
+      panel::PanelTarget::LaneTick ticks[16];
+      CHECK(t->laneTicks(doc::controlBinding(gain.block, std::string(doc::kValueParam)), ticks, 16) == 8);
+    }
+    // Ctrl from near the low end, down: only lo moves (further down).
+    const double lo0 = sp.lo, hi0 = sp.hi;
+    u.d.drag(at(0.5 + lo0), {at(0.5 + lo0).x, at(0.5 + lo0).y + 5.0f * static_cast<float>(zoom)}, 6, mod::kCtrl);
+    settle(u);
+    CHECK(u.history() == h0 + 2);
+    sp = spreadOf(u, gain.block);
+    CHECK(sp.hi == doctest::Approx(hi0));
+    CHECK(sp.lo < lo0 - 0.02);
+    CHECK(allOf(u, gain.block) == 0.5);
+    // The number box (Band 1's Frequency): a drag up sets its range, not its value.
+    const double f0 = allOf(u, freq.block);
+    const Vec2 nb = u.at(r.mod, {(freq.r.x0 + freq.r.x1) * 0.5f, (freq.r.y0 + freq.r.y1) * 0.5f});
+    u.d.drag(nb, {nb.x, nb.y - 40.0f}, 6);
+    settle(u);
+    CHECK(u.history() == h0 + 3);
+    const doc::LaneSpread fs = spreadOf(u, freq.block);
+    REQUIRE(fs.on);
+    CHECK(fs.hi > 0.02);
+    CHECK(fs.lo == doctest::Approx(-fs.hi));
+    CHECK(allOf(u, freq.block) == f0);
+    r.tool(false);
+    settle(u);
+  }
+}
+
+namespace {
+void renderLaneRig(LaneRig& r, const char* golden, double zoom, Vec2 focus) {
+  Ui& u = r.u;
+  r.zoom(zoom, focus);
+  REQUIRE(u.d.enableGpu().ok());
+  checkImage(golden, r.shot());
+}
+}  // namespace
+
+TEST_CASE("render: lane-values-delay — a Delay Tap on 8 lanes (lane 3 off), an Even spread on Time, the spread tool on: ticks across the tempo slider, the range under it, the tool's outline") {
+  LaneRig r("delay tap", "Delay Tap", 3);
+  const doc::DeviceId time = test_blocks::member(*r.u.ctx.doc(), r.mod, "Time");
+  r.set(time, 0.45);
+  r.spread(time, -0.15, 0.25);
+  REQUIRE(r.u.ctx.store().dispatch(doc::ops::setLaneMask(*r.u.ctx.doc(), r.mod, 0b100u)->command).ok());
+  r.tool(true);
+  renderLaneRig(r, "lane-values-delay", 3.0, {84.0f, 32.0f});
+}
+
+TEST_CASE("render: lane-values-slider — an EQ on 8 lanes, Band 1's Gain (a strip slider) and Frequency (a number box) with Random spreads: ticks and the range on the slider, the number's strip, the node's lane ticks on the response") {
+  LaneRig r("eq", "EQ", 6);
+  const StripControl gain = stripControl(r.u, r.mod, "slider");
+  const StripControl freq = stripControl(r.u, r.mod, "number");
+  r.set(gain.block, 0.6);
+  r.spread(gain.block, -0.2, 0.15, doc::SpreadShape::Random, 3);
+  r.spread(freq.block, -0.1, 0.1, doc::SpreadShape::Random, 5);
+  renderLaneRig(r, "lane-values-slider", 1.75, {gain.r.x0 - 60.0f, gain.r.y0});
 }

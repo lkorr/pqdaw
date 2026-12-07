@@ -97,18 +97,35 @@ protected:
   void noteGestures(const FacePointer& e, PanelTarget& t);
 
   // ---- FD.12: the SPREAD TOOL (PanelTarget::spreadTool / spreadBand / laneTicks) on a round control: one at angle
-  // a0 + sweep · position about `c`, its track of radius `r` and `width` ----
+  // a0 + sweep · position about `c` (sweep may be negative), its track of radius `r` and `width` ----
   struct Arc {
     ui::Vec2 c;
     float r, width, a0, sweep;
   };
-  // A press with the tool on starts the RANGE DRAG (true: taken; one gesture, one undo step): a vertical drag moves both
-  // ends out (up) or in (down) by the same amount around All; with Ctrl only the end nearest the pointer's angle (on a
-  // zero-width range: the one the drag goes towards). Shift: fine. spreadMove: a move of it (true: taken).
-  bool spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a);
-  bool spreadMove(const FacePointer& e, PanelTarget& t, float axisPx);
+  // LV.1: on a LINEAR control: position 0 at p0, 1 at p1 (element-local), the track `width` across; the band on `side`
+  // of it (a unit vector across the track).
+  struct Track {
+    ui::Vec2 p0, p1;
+    float width;
+    ui::Vec2 side;
+  };
+  // A press with the tool on starts slot `slot`'s RANGE DRAG (true: taken; one gesture, one undo step): a drag along
+  // `dir` (spreadMove; up for a round control) moves both ends out, against it in, by the same amount around All; with
+  // Ctrl only the end nearest the pointer (its angle on the arc, its place along the track; on a zero-width range: the
+  // one the drag goes towards). Shift: fine. A second slot's press during the drag joins it (the XY pad: x and y).
+  bool spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a, size_t slot = 0);
+  bool spreadPress(const FacePointer& e, PanelTarget& t, const Track& k, size_t slot = 0);
+  // A move of slot `slot`'s range drag (true: taken): |dir| · axisPx device px along dir (device axes) = the whole range.
+  bool spreadMove(const FacePointer& e, PanelTarget& t, float axisPx, ui::Vec2 dir = {0.0f, -1.0f}, size_t slot = 0);
   // The band of the range outside the track and the lanes' ticks across it; the tool's ring while it is on.
-  void paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, ui::Rgba accent, ui::Rgba ink, float scale) const;
+  void paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, ui::Rgba accent, ui::Rgba ink, float scale, size_t slot = 0) const;
+  // LV.1: the same along a linear track: the ticks across it, the band beside it (on k.side), the tool's outline round it.
+  void paintLanes(ui::FacePainter& p, PanelTarget& t, const Track& k, ui::Rgba accent, ui::Rgba ink, float scale, size_t slot = 0) const;
+  // LV.1: where a slot's knob position shows on the kind's travel (the tempo slider's sync: the note value's place on
+  // the time scale); the position itself by default.
+  virtual double lanePlace(const PanelTarget& /*t*/, size_t /*slot*/, double position) const { return position; }
+  // LV.1: the hover info's spread line ("Spread 120 Hz … 480 Hz on 8 lanes."), empty without a spread.
+  std::string spreadText(const PanelTarget& t, size_t slot = 0) const;
   // ---- MD.2: DEPTH ARCS on every value control (pq/views/depth_arcs.h: one drawer, one gesture) ----
   // Where slot `slot`'s arcs go (element-local units; nullopt: none). A kind with a continuous control says.
   virtual std::optional<DepthTrack> depthTrack(size_t /*slot*/) const { return std::nullopt; }
@@ -129,9 +146,12 @@ protected:
   mutable float arcPpu_ = 0.0f;                      // MD.4: the device px per unit they were drawn at
   bool nearRings(ui::Vec2 l, size_t count, float pxPerUnit) const noexcept;
 
-  bool spread_ = false;  // the drag sets the range
-  int spreadEnd_ = 0;    // 0 both ends; −1 lo, +1 hi (Ctrl); 2: Ctrl, not chosen yet
-  double lo0_ = 0.0, hi0_ = 0.0;
+  bool spread_ = false;     // the drag sets the range (of the slots in spreadSlots_)
+  uint8_t spreadSlots_ = 0;
+  int spreadEnd_[kSlots] = {0, 0};  // 0 both ends; −1 lo, +1 hi (Ctrl); 2: Ctrl, not chosen yet
+  double lo0_[kSlots] = {0.0, 0.0}, hi0_[kSlots] = {0.0, 0.0};
+  // The range drag's start, the end chosen by Ctrl at knob position `p` (nullopt: no Ctrl); true: taken.
+  bool spreadBegin(const FacePointer& e, PanelTarget& t, size_t slot, std::optional<double> p);
 
   bool drag_ = false;
   bool wheel_ = false, keys_ = false;
