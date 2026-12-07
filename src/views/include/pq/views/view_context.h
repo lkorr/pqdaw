@@ -52,6 +52,9 @@ class TapRing;  // pq/core/tap_ring.h (TX.spectrum: the analysis taps)
 struct NoteStageStatus;  // pq/core/note_stage_status.h (AP.6)
 }
 
+namespace pq::dsp {
+struct ConvIrSummary;  // pq/dsp/conv_irs.h (CV.2)
+}  // namespace pq::dsp
 namespace pq::views {
 
 class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
@@ -500,6 +503,15 @@ public:
   // app's source (the playback link's statuses); null: none (no source, the device plays in no published chain yet).
   using NoteStatusSource = std::function<std::shared_ptr<const NoteStageStatus>(doc::DeviceId)>;
   void setNoteStatusSource(NoteStatusSource f) { noteStatusOf_ = std::move(f); }
+  // CV.2: what a Convolution Reverb's face shows of its IR (pq/dsp/conv_irs.h ConvIrSummary: the source's envelope,
+  // the prepared IR's RT60), by its Convolver engine block — the app's source (the playback link's, made where it
+  // prepares the IR); null: none (no source, or not prepared yet).
+  using ConvolverIrSource = std::function<std::shared_ptr<const dsp::ConvIrSummary>(doc::DeviceId)>;
+  void setConvolverIrSource(ConvolverIrSource f) { convIrOf_ = std::move(f); }
+  bool hasConvolverIrSource() const noexcept { return static_cast<bool>(convIrOf_); }
+  std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId engine) const {
+    return convIrOf_ ? convIrOf_(engine) : nullptr;
+  }
   std::shared_ptr<const NoteStageStatus> noteStageStatus(doc::DeviceId device) const {
     return noteStatusOf_ ? noteStatusOf_(device) : nullptr;
   }
@@ -1094,6 +1106,7 @@ private:
   std::function<std::shared_ptr<TapRing>(doc::DeviceId, std::string_view)> signalTapOf_;  // GU.7
   FaceVoices faceVoices_;  // GU.7
   NoteStatusSource noteStatusOf_;  // AP.6
+  ConvolverIrSource convIrOf_;      // CV.2
   CircuitOpener circuitOpener_;
   ViewPrefs viewPrefs_;
   std::function<void(const ViewPrefs&)> viewPrefsListener_;

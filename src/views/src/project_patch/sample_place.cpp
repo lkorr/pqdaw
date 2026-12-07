@@ -32,6 +32,16 @@ constexpr float kDropGap = 16.0f;
 
 bool isSamplerEngine(const doc::Device& d) { return doc::isMetaDevice(d) && doc::metaDeviceType(d) == "sampler"; }
 
+// CV.2: the Convolution Reverb group `d` is, or whose Convolver engine it is (invalid: neither).
+doc::DeviceId convolutionOf(const doc::Project& p, doc::DeviceId d) {
+  if (doc::convolutionInfo(p, d)) return d;
+  const doc::Device* x = doc::findDevice(p, d).device;
+  if (x != nullptr && doc::isMetaDevice(*x) && doc::metaDeviceType(*x) == "convolver" && x->group.valid() &&
+      doc::convolutionInfo(p, x->group))
+    return x->group;
+  return {};
+}
+
 // The audio files among a payload's paths (by extension: no file access while hovering).
 std::vector<std::string> audioPaths(const ui::DragPayload& p) {
   std::vector<std::string> out;
@@ -94,8 +104,10 @@ ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2
       h.at = w;
       h.band = b;
       h.files = static_cast<uint32_t>(audio.size());
-      if (const uint32_t n = canvas_->nodeAt(pos); n != kNone && patch_.nodes[n].device.valid())
+      if (const uint32_t n = canvas_->nodeAt(pos); n != kNone && patch_.nodes[n].device.valid()) {
         h.replace = samplerOf(patch_.nodes[n].device);
+        if (!h.replace.valid()) h.replace = convolutionOf(*ctx_.doc(), patch_.nodes[n].device);  // CV.2: its IR
+      }
     }
   }
   const bool changed = h.on != sampleHover_.on || h.replace != sampleHover_.replace || h.band != sampleHover_.band ||
@@ -154,7 +166,7 @@ void ProjectPatchView::commitSampleDrop() {
     return;
   }
   // The band or the sampler may have gone while the probes ran (an undo in between).
-  if (d.replace.valid() && !samplerOf(d.replace).valid()) d.replace = {};
+  if (d.replace.valid() && !samplerOf(d.replace).valid() && !convolutionOf(*ctx_.doc(), d.replace).valid()) d.replace = {};
   if (!doc::findTrackPtr(*ctx_.doc(), d.track)) {
     ctx_.setStatus("Drop: the track is gone");
     return;
@@ -209,6 +221,11 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
       slices = slicesOf(*a);
     }
     if (made.empty() && replace.valid()) {
+      if (convolutionOf(k.doc(), replace).valid()) {  // CV.2: dropped on a Convolution Reverb: the file is its IR
+        if (!k.add(doc::ops::setConvolutionIr(k.doc(), replace, sid))) break;
+        made.push_back({replace, sid, false, i});
+        break;  // (one IR: the other files are not placed)
+      }
       if (!k.add(doc::ops::setSamplerSample(k.doc(), replace, sid, root, std::move(slices)))) break;
       made.push_back({replace, sid, false, i});
       continue;
@@ -233,7 +250,8 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     return {};
   }
   const bool replaced = !made.front().placed;
-  const char* label = replaced && made.size() == 1 ? "Replace Sample" : made.size() == 1 ? "Drop Sampler" : "Drop Samplers";
+  const bool ir = replaced && convolutionOf(*start, made.front().sampler).valid();  // CV.2
+  const char* label = ir ? "Set Convolution IR" : replaced && made.size() == 1 ? "Replace Sample" : made.size() == 1 ? "Drop Sampler" : "Drop Samplers";
   const std::vector<Place> before = places();
   for (const Made& m : made)
     if (m.placed) setSpawnScale(m.sampler);  // its size on screen as at zoom 1 (as a spawn)
@@ -287,7 +305,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
       applyAnalysis(ctx, sampler, engine, data.get(), sample, key, a);
     });
   }
-  ctx.setStatus(made.size() == 1 ? (replaced ? "Sample replaced" : "Sampler placed")
+  ctx.setStatus(ir ? std::string("Convolution IR set") : made.size() == 1 ? (replaced ? "Sample replaced" : "Sampler placed")
                                  : std::to_string(made.size()) + " samplers placed");
   return out;
 }

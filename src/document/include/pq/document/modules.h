@@ -34,6 +34,7 @@
 #include "pq/document/ids.h"
 #include "pq/document/model.h"
 #include "pq/document/panel.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/curve.h"
 #include "pq/meta/sampler.h"
 
@@ -967,19 +968,32 @@ std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group);
 //   1) · π/2) + wet · sin(Mix · π/2): `sine` of the phase Mix / 4) ─► Out
 // The panel knobs are value blocks of the group (kConvRoleSetting): Mix, Predelay, Low Cut, High Cut, Width, Gain — live,
 // no re-prep. The IR and its prep params (start, length, stretch, decay, reverse) are the Convolver's data
-// (ops::setConvolutionIr / setConvolutionPrep): a change re-prepares the IR off the audio thread and crossfades. No
-// sample: the built-in IR (dsp::defaultIr; CV.2 makes it a set). Panel (CV.1, minimal; CV.2 replaces it): the caption,
-// the IR's name (element kConvIrElement, "Built-in IR" without a sample) and the six knobs.
+// (ops::setConvolutionIr / setConvolutionPrep / setConvolutionPreset): a change re-prepares the IR off the audio thread
+// and crossfades. No sample: the data's BUILT-IN IR (CV.2, pq/dsp/conv_irs.h: Room, Hall, Plate, Chamber, Spring).
+// PRESETS (CV.2, the way the Reverb has them): one per built-in (convPreset) — choosing one (the face's IR menu,
+// ops::setConvolutionPreset) plays that built-in with its Predelay, Low Cut, High Cut, Width and Gain; Mix (the send
+// level) and nothing else stays; the prep params go back to the whole IR. A new Convolution Reverb is the Hall preset.
+// FACE (CV.2, 332 × 220; docs/plans/CV.md "Face"): the caption and the IR MENU (kConvIrElement, the views' `convirmenu`:
+// the IR's name — the sample's, or the built-in's — a click opens the presets and "Sample…"), the IR DISPLAY
+// (kConvDisplayElement, `convir`: the source IR's decay envelope, the trimmed parts dimmed, the kept part mirrored when
+// reversed, the measured RT60; a sample dropped on the face is the IR), the prep row (data knobs of the Convolver,
+// meta::DataFieldSpec: Start, Length, Stretch, Decay knobs and the Reverse switch) and the live row (the six knobs).
 enum class ConvRole : uint8_t { None = 0, Mix, Predelay, LowCut, HighCut, Width, Gain };
 inline constexpr std::string_view kConvRoleSetting = "convRole";
-inline constexpr uint32_t kConvIrElement = 3;  // the IR name's panel element id
+inline constexpr uint32_t kConvIrElement = 3;       // the IR menu's panel element id
+inline constexpr uint32_t kConvDisplayElement = 4;  // the IR display's
+inline constexpr float kConvPanelW = 332.0f, kConvPanelH = 220.0f;
 inline constexpr double kConvPredelayMax = 0.25;
 inline constexpr double kConvLowCutMin = 20.0, kConvLowCutMax = 2000.0, kConvHighCutMin = 1000.0, kConvHighCutMax = 20000.0;
 inline constexpr double kConvGainMin = -24.0, kConvGainMax = 12.0;
 inline constexpr double kConvDefaultMix = 0.35;
-inline constexpr std::string_view kConvBuiltInName = "Built-in IR";
 ConvRole convRole(const Device& d) noexcept;
 dsp::Curve convCurve(ConvRole role);
+struct ConvPresetValues {
+  dsp::ConvBuiltin builtin;
+  double predelay, lowCut, highCut, width, gain;  // seconds, Hz, Hz, 0 … 2, dB
+};
+const ConvPresetValues& convPreset(dsp::ConvBuiltin k) noexcept;
 struct ConvolutionRoles {
   DeviceId group, convolver;                             // the group, the engine
   DeviceId mix, predelay, lowCut, highCut, width, gain;  // the panel's value blocks
@@ -988,17 +1002,23 @@ struct ConvolutionOptions {
   DeviceId id;           // the group's (invalid: a fresh one)
   DeviceId inGroup;      // the group it sits in, or none
   std::string name;      // "" = "Convolution Reverb"
-  uint32_t sample = 0;   // the IR (a SampleId value; 0: the built-in IR)
-  std::string irName;    // its name on the panel ("" = kConvBuiltInName)
+  uint32_t sample = 0;   // the IR (a SampleId value; 0: the preset's built-in IR)
+  dsp::ConvBuiltin preset = dsp::kConvDefaultBuiltin;  // the knobs' values and the built-in
   bool active = true;
 };
 BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o = {}, ConvolutionRoles* roles = nullptr);
-Panel convolutionPanel(const ConvolutionRoles& r, std::string_view irName);
+Panel convolutionPanel(const ConvolutionRoles& r);
 // The Convolution Reverb `group` is (by its Convolver and role blocks), nullopt: not one. `complete`: all six knobs found.
+// `sample` / `builtin`: its IR (the Convolver's data).
 struct ConvolutionInfo {
   ConvolutionRoles roles;
   bool complete = false;
+  uint32_t sample = 0;
+  dsp::ConvBuiltin builtin = dsp::kConvDefaultBuiltin;
 };
+// The name the face shows for the IR of Convolver data `data` (the sample's display name or file stem; a missing
+// sample's id; the built-in's name).
+std::string convolutionIrName(const Project& p, const meta::DataValue* data);
 std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives

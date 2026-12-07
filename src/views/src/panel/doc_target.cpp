@@ -44,6 +44,8 @@
 #include "pq/views/meta/face_targets.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/group_responses.h"
+#include "pq/views/browser/sample_picker.h"
+#include "pq/views/sample_drop.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views::panel {
@@ -131,6 +133,20 @@ public:
   std::shared_ptr<const NoteStageStatus> noteStatus(doc::DeviceId device) const override {  // AP.6
     return ctx_.noteStageStatus(device);
   }
+  std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId engine) const override {  // CV.2
+    return ctx_.convolverIr(engine);
+  }
+  bool convolverIrSource() const override { return ctx_.hasConvolverIrSource(); }
+  bool pickSample(ui::Vec2 at, std::string label, SampleEditBuilder build) override {  // CV.2
+    ui::Widget* host = host_ ? host_() : nullptr;
+    if (host == nullptr) return false;
+    SamplePickerOptions o;
+    ViewContext& ctx = ctx_;  // (lives longer than any picker: the callback holds no target)
+    o.onChoose = [&ctx, label = std::move(label), build = std::move(build)](const std::string& path) {
+      (void)views::withSampleFile(ctx, path, label, build);
+    };
+    return openSamplePicker(*host, at, ctx_, std::move(o)) != nullptr;
+  }
   std::optional<bool> notePreview() const override { return ctx_.notePreview(); }  // AP.7
   void setNotePreview(bool on) override { ctx_.setNotePreview(on); }
   void setFoldOpen(uint32_t id, bool open) override {
@@ -157,6 +173,13 @@ public:
         return devices::storedPosition(r.param, d);
       case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
       case How::Active: return d.active ? 1.0 : 0.0;
+      case How::MetaData: {  // CV.2: a data knob: the record's field (absent: the field's default)
+        double v = r.def;
+        if (const doc::MetaInstance* m = d.metaAt(b.meta); m != nullptr && m->data != nullptr)
+          if (const meta::DataValue* x = m->data->field(b.name); x != nullptr && x->kind == meta::DataValue::Kind::Number)
+            v = x->number;
+        return dsp::curvePosition(r.info.curve, v, 0.0);
+      }
       case How::GroupSetting:
       case How::Const:
       case How::MetaSetting: {
@@ -325,6 +348,7 @@ public:
       case How::GroupSetting:
       case How::Const: dispatch(doc::ops::setDeviceSetting(p, b.device, b.name, std::nullopt)); break;
       case How::MetaSetting: dispatch(doc::ops::setMetaSetting(p, b.device, b.meta, r.type->id, b.name, std::nullopt)); break;
+      case How::MetaData: dispatch(settingEdit(b, r, dsp::curvePosition(r.info.curve, r.def, 0.0))); break;  // CV.2
       case How::Active: {
         const doc::DeviceId one[] = {b.device};
         dispatch(doc::ops::setDevicesActive(p, one, true));
@@ -613,7 +637,7 @@ public:
   }
 
 private:
-  enum class How : uint8_t { None, Param, MetaParam, GroupSetting, Const, MetaSetting, Active };
+  enum class How : uint8_t { None, Param, MetaParam, GroupSetting, Const, MetaSetting, Active, MetaData };  // CV.2: a data knob
   struct Resolved {
     doc::Binding b;
     uint64_t rev = 0;
@@ -820,6 +844,21 @@ private:
       } else if (!b.meta.empty() || doc::isMetaDevice(*d)) {  // NZ.1: a native engine's own settings too (path "")
         const meta::Type* t = metaTypeAt(ctx_, b.device, b.meta);
         const int32_t k = t != nullptr ? t->settingIndex(b.name) : -1;
+        if (const int32_t f = k < 0 && t != nullptr ? t->dataFieldIndex(b.name) : -1; f >= 0) {
+          // CV.2: a DATA KNOB (meta::DataFieldSpec): a field of the engine's data record, previewed like a setting and
+          // committed once per gesture as a data write (no recompile).
+          const meta::DataFieldSpec& fs = t->dataFields[static_cast<size_t>(f)];
+          r.how = How::MetaData;
+          r.type = t;
+          r.index = static_cast<size_t>(f);
+          r.def = fs.def;
+          i.label = std::string(fs.label.empty() ? fs.name : fs.label);
+          i.curve = meta::dataFieldCurve(fs);
+          i.steps = fs.steps >= 2 ? static_cast<int32_t>(fs.steps) : 0;
+          i.isSwitch = fs.steps == 2 && fs.min == 0.0 && fs.max == 1.0;
+          i.valid = true;
+          return;
+        }
         if (k < 0) return;
         const meta::SettingSpec& ss = t->settings[static_cast<size_t>(k)];
         r.how = How::MetaSetting;
@@ -906,6 +945,24 @@ private:
       return doc::ops::setDevicesActive(p, one, v >= 0.5);
     }
     if (r.how == How::MetaSetting) return doc::ops::setMetaSetting(p, b.device, b.meta, r.type->id, b.name, v);
+    if (r.how == How::MetaData) {  // CV.2: the record with the field set (a whole switch's value rounded)
+      const doc::MetaInstance* m = r.device != nullptr ? r.device->metaAt(b.meta) : nullptr;
+      meta::DataValue rec = m != nullptr && m->data != nullptr && m->data->kind == meta::DataValue::Kind::Record ? *m->data
+                            : r.type->defaultData != nullptr                                                   ? *r.type->defaultData()
+                                                                                                            : meta::DataValue::record({});
+      const double x = r.info.steps >= 2 ? std::round(v) : v;
+      bool found = false;
+      for (auto& [k, f] : rec.fields)
+        if (k == b.name) {
+          f = meta::DataValue::num(x);
+          found = true;
+        }
+      if (!found) {
+        rec.fields.emplace_back(b.name, meta::DataValue::num(x));
+        std::sort(rec.fields.begin(), rec.fields.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+      }
+      return doc::ops::setMetaData(p, b.device, b.meta, r.type->id, std::make_shared<const meta::DataValue>(std::move(rec)));
+    }
     return doc::ops::setDeviceSetting(p, b.device, b.name, v);
   }
   void dispatch(const doc::ops::EditResult& e) {

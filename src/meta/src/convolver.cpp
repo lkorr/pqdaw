@@ -1,8 +1,9 @@
-// The Convolver engine (CV.1): pq/meta/convolver.h.
+// The Convolver engine (CV.1; CV.2: the built-in choice, the data knobs, the IR key): pq/meta/convolver.h.
 #include "pq/meta/convolver.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <string>
 
@@ -16,7 +17,18 @@ constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthStereo}}};
 // Body node ids (the convolve atom's fixed: its state key survives every re-expansion).
 enum : uint32_t { kConv, kLeft, kRight, kIndex0, kIndex1, kPack };
 
-constexpr const char* kPrepFields[] = {"start", "length", "stretch", "decay", "reverse"};
+constexpr const char* kNumberFields[] = {"start", "length", "stretch", "decay", "reverse", "builtin"};
+
+// CV.2: the face's knobs over the prep params (Start / Length / Decay in seconds, Stretch a ratio, Reverse a switch).
+constexpr DataFieldSpec kDataFields[] = {
+    {"start", "Start", 0.0, 0.0, 10.0, 0, dsp::CurvePreset::Exp0, 9.0, dsp::CurveUnit::Seconds},
+    {"length", "Length", dsp::kConvMaxSeconds, 0.01, dsp::kConvMaxSeconds, 0, dsp::CurvePreset::Exponential, 0.0,
+     dsp::CurveUnit::Seconds},
+    {"stretch", "Stretch", 1.0, 0.5, 2.0, 0, dsp::CurvePreset::Octave, 0.0, dsp::CurveUnit::None},
+    {"decay", "Decay", dsp::kConvMaxSeconds, 0.05, dsp::kConvMaxSeconds, 0, dsp::CurvePreset::Exponential, 0.0,
+     dsp::CurveUnit::Seconds},
+    {"reverse", "Reverse", 0.0, 0.0, 1.0, 2, dsp::CurvePreset::Linear, 0.0, dsp::CurveUnit::None},
+};
 
 Status body(Builder& bld) {
   using P = Builder::PortRef;
@@ -44,7 +56,7 @@ std::string dataProblem(const DataValue& v) {
   if (s == nullptr || s->kind != DataValue::Kind::Number || !(s->number >= 0.0) || s->number > 4294967295.0 ||
       s->number != std::floor(s->number))
     return "convolver data: `sample` must be a sample id (a whole number ≥ 0)";
-  for (const char* f : kPrepFields)
+  for (const char* f : kNumberFields)
     if (const DataValue* x = v.field(f); x != nullptr && (x->kind != DataValue::Kind::Number || !std::isfinite(x->number)))
       return std::string("convolver data: `") + f + "` must be a number";
   return {};
@@ -59,7 +71,7 @@ SampleBinding sampleBinding(const DataValue* data, uint32_t index) {
   if (index != 0) return {};
   SampleBinding b;
   b.sample = convolverSample(data);
-  b.prep = convolverPrepVector(convolverPrep(data));
+  b.prep = convolverPrepVector(convolverPrep(data), convolverBuiltin(data));
   return b;
 }
 
@@ -70,6 +82,7 @@ Type makeType() {
   t.version = 1;
   t.inputs = kInputs;
   t.outputs = kOutputs;
+  t.dataFields = kDataFields;
   t.chainInput = 0;
   t.resources = &resources;
   t.body = &body;
@@ -92,28 +105,41 @@ const Type& convolverType() noexcept {
   return t;
 }
 
+dsp::ConvPrep convolverDefaultPrep() noexcept {
+  dsp::ConvPrep p;
+  p.length = dsp::kConvMaxSeconds;
+  p.decay = dsp::kConvMaxSeconds;
+  return p;
+}
+
 uint32_t convolverSample(const DataValue* data) noexcept {
   const double s = number(data, "sample", 0.0);
   return s >= 0.0 && s <= 4294967295.0 ? static_cast<uint32_t>(s) : 0u;
 }
 
+dsp::ConvBuiltin convolverBuiltin(const DataValue* data) noexcept {
+  return dsp::convBuiltinOf(number(data, "builtin", static_cast<double>(dsp::kConvDefaultBuiltin)));
+}
+
 dsp::ConvPrep convolverPrep(const DataValue* data) noexcept {
+  const dsp::ConvPrep d = convolverDefaultPrep();
   dsp::ConvPrep p;
-  p.start = std::max(0.0, number(data, "start", 0.0));
-  p.length = std::max(0.0, number(data, "length", 0.0));
-  p.stretch = std::clamp(number(data, "stretch", 1.0), 0.5, 2.0);
-  p.decay = std::max(0.0, number(data, "decay", 0.0));
+  p.start = std::max(0.0, number(data, "start", d.start));
+  p.length = std::max(0.0, number(data, "length", d.length));
+  p.stretch = std::clamp(number(data, "stretch", d.stretch), 0.5, 2.0);
+  p.decay = std::max(0.0, number(data, "decay", d.decay));
   p.reverse = number(data, "reverse", 0.0) >= 0.5;
   return p;
 }
 
-DataPtr convolverData(uint32_t sample, const dsp::ConvPrep& prep) {
-  return std::make_shared<const DataValue>(DataValue::record({{"sample", DataValue::num(static_cast<double>(sample))},
-                                                              {"start", DataValue::num(prep.start)},
-                                                              {"length", DataValue::num(prep.length)},
-                                                              {"stretch", DataValue::num(prep.stretch)},
+DataPtr convolverData(uint32_t sample, const dsp::ConvPrep& prep, dsp::ConvBuiltin builtin) {
+  return std::make_shared<const DataValue>(DataValue::record({{"builtin", DataValue::num(static_cast<double>(builtin))},
                                                               {"decay", DataValue::num(prep.decay)},
-                                                              {"reverse", DataValue::num(prep.reverse ? 1.0 : 0.0)}}));
+                                                              {"length", DataValue::num(prep.length)},
+                                                              {"reverse", DataValue::num(prep.reverse ? 1.0 : 0.0)},
+                                                              {"sample", DataValue::num(static_cast<double>(sample))},
+                                                              {"start", DataValue::num(prep.start)},
+                                                              {"stretch", DataValue::num(prep.stretch)}}));
 }
 
 DataPtr convolverWith(const DataValue* data, std::string_view name, DataValue v) {
@@ -128,9 +154,9 @@ DataPtr convolverWith(const DataValue* data, std::string_view name, DataValue v)
   return std::make_shared<const DataValue>(std::move(out));
 }
 
-std::vector<float> convolverPrepVector(const dsp::ConvPrep& p) {
+std::vector<float> convolverPrepVector(const dsp::ConvPrep& p, dsp::ConvBuiltin builtin) {
   return {static_cast<float>(p.start), static_cast<float>(p.length), static_cast<float>(p.stretch),
-          static_cast<float>(p.decay), p.reverse ? 1.0f : 0.0f};
+          static_cast<float>(p.decay), p.reverse ? 1.0f : 0.0f, static_cast<float>(builtin)};
 }
 
 dsp::ConvPrep convolverPrepOf(const std::vector<float>& v) noexcept {
@@ -143,5 +169,24 @@ dsp::ConvPrep convolverPrepOf(const std::vector<float>& v) noexcept {
   p.reverse = v[4] >= 0.5f;
   return p;
 }
+
+dsp::ConvBuiltin convolverBuiltinOf(const std::vector<float>& v) noexcept {
+  return v.size() < 6 ? dsp::kConvDefaultBuiltin : dsp::convBuiltinOf(v[5]);
+}
+
+uint64_t convolverIrKey(const SampleBinding& b) noexcept {
+  uint64_t h = 1469598103934665603ull;  // FNV-1a over the sample and the prep floats' bits
+  auto mix = [&](uint32_t x) {
+    for (int i = 0; i < 4; ++i) {
+      h ^= (x >> (8 * i)) & 0xFFu;
+      h *= 1099511628211ull;
+    }
+  };
+  mix(b.sample);
+  for (const float f : b.prep) mix(std::bit_cast<uint32_t>(f));
+  return h;
+}
+
+uint64_t convolverIrKey(const DataValue* data) { return convolverIrKey(sampleBinding(data, 0)); }
 
 }  // namespace pq::meta

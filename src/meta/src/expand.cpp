@@ -66,6 +66,16 @@ int32_t Type::paramIndex(std::string_view n) const noexcept {
     if (params[i].name == n) return static_cast<int32_t>(i);
   return -1;
 }
+int32_t Type::dataFieldIndex(std::string_view n) const noexcept {
+  for (size_t i = 0; i < dataFields.size(); ++i)
+    if (dataFields[i].name == n) return static_cast<int32_t>(i);
+  return -1;
+}
+dsp::Curve dataFieldCurve(const DataFieldSpec& f) noexcept {
+  dsp::Curve c = dsp::curvePreset(f.curve, f.min, f.max, f.curveK);
+  c.unit = f.unit;
+  return c;
+}
 int32_t Type::settingIndex(std::string_view n) const noexcept {
   for (size_t i = 0; i < settings.size(); ++i)
     if (settings[i].name == n) return static_cast<int32_t>(i);

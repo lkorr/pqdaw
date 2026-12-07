@@ -26,7 +26,7 @@
 // right (true stereo, a 4-channel IR, is not v1: QUESTIONS Q?-CV.1).
 //
 // ---- Swaps --------------------------------------------------------------------------------------------------------------
-// An engine is built off the audio thread from a prepared IR (prepareIr / defaultIr) and published on the instance's
+// An engine is built off the audio thread from a prepared IR (prepareIr; conv_irs.h builtinIr) and published on the instance's
 // SampleSlot (setConvolver). The engine it replaces becomes the new one's PREVIOUS: for kConvFadeFrames the audio thread
 // runs both and crossfades (equal power) from the old to the new, then marks the fade done; the slot's sweep retires
 // the old one. The new engine starts with empty history (its tail builds up from the swap on, under the fade).
@@ -35,7 +35,7 @@
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
 // window, delay-line spectrum and output-ring entry that saw a non-zero input has been used up): the atom's sleep rule.
 //
-// Threads: build / prepareIr / defaultIr allocate (non-RT). process / run / reset touch only the engine's own memory:
+// Threads: build / prepareIr allocate (non-RT). process / run / reset touch only the engine's own memory:
 // RT-safe, one thread at a time (the unit that owns the slot).
 
 #include <atomic>
@@ -54,16 +54,15 @@ inline constexpr uint32_t kConvBlock = 64;            // B: head taps, the small
 inline constexpr uint32_t kConvMaxPartition = 8192;   // the largest partition (FFT 16384; bench/RESULTS.md CV.1)
 inline constexpr double kConvMaxSeconds = 20.0;       // the longest prepared IR
 inline constexpr uint32_t kConvFadeFrames = 2048;     // the swap crossfade
-inline constexpr double kConvDefaultRt60 = 1.8;       // defaultIr's decay (seconds to −60 dB)
 inline constexpr double kConvEnergy = 1.0;            // a prepared IR's energy per channel (Σ h²): 0 dB for white noise
 
 // What prepareIr does to an IR (docs/plans/CV.md "Prep params"): all in seconds of the file (start, length) or of the
 // prepared IR (decay).
 struct ConvPrep {
   double start = 0.0;    // the first second kept
-  double length = 0.0;   // seconds kept from start (≤ 0: to the end)
+  double length = 0.0;   // seconds kept from start (≤ 0, or more than there is: to the end)
   double stretch = 1.0;  // the IR played this many times as long (resampled: 0.5 … 2)
-  double decay = 0.0;    // > 0: an extra exponential fade, −60 dB after `decay` seconds; ≤ 0: none
+  double decay = 0.0;    // > 0: an extra exponential fade, −60 dB after `decay` seconds; ≤ 0 or ≥ kConvMaxSeconds: none
   bool reverse = false;  // the kept part backwards
   friend bool operator==(const ConvPrep&, const ConvPrep&) = default;
 };
@@ -81,9 +80,7 @@ struct ConvIr {
 // kConvMaxSeconds, normalised. An empty or all-zero IR gives channels 0.
 ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, double fileRate, double engineRate,
                  const ConvPrep& prep);
-// Non-RT: the built-in IR a new Convolution Reverb plays (CV.1; CV.2 extends this into a set): stereo noise (two
-// seeds, deterministic) under an exponential decay of kConvDefaultRt60, a 2 ms onset ramp, to −72 dB; normalised.
-ConvIr defaultIr(double engineRate);
+// (The built-in IRs a Convolution Reverb plays without a sample: pq/dsp/conv_irs.h builtinIr, CV.2.)
 // Non-RT: normalises `ir` in place to kConvEnergy per channel (channels 0 when it has no energy).
 void normaliseIr(ConvIr& ir);
 

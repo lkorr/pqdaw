@@ -9,6 +9,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/dsp/atoms.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/curve.h"
 #include "pq/core/voice_tap.h"
@@ -40,7 +41,7 @@ TEST_CASE("rt: every atom kernel and initState are allocation-free") {
   pq::EpochReclaimer sampleReclaimer(1);
   pq::dsp::SampleSlot sampleSlot;
   REQUIRE(sampleSlot.publish(pq::dsp::SampleData::source(sd.value(), 44100.0, {10.0f, 100.0f}), 48000.0, sampleReclaimer).ok());
-  sampleSlot.setConvolver(pq::dsp::ConvEngine::build(pq::dsp::defaultIr(48000.0)), sampleReclaimer);  // CV.1: convolve
+  sampleSlot.setConvolver(pq::dsp::ConvEngine::build(pq::dsp::builtinIr(pq::dsp::kConvDefaultBuiltin, 48000.0)), sampleReclaimer);  // CV.1: convolve
   // T2.6: a 2-note MOS table (one interval: degree 1 = g − ⌊g/P⌋·P), so tuning_hz takes its lookup paths.
   const double bounds[] = {0.0, 1.0}, windows[] = {1e-6, 1e-6};
   const int32_t tk[] = {0, 1}, tm[] = {0, 0}, tinv[] = {0, 1};

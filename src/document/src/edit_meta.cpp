@@ -9,7 +9,6 @@
 #include "pq/dsp/warp_voice.h"
 
 #include <algorithm>
-#include <filesystem>
 #include <cmath>
 
 namespace pq::doc::ops {
@@ -149,32 +148,39 @@ const meta::DataValue* convolverDataOf(const Project& p, DeviceId engine) {
 EditResult setConvolutionIr(const Project& p, DeviceId group, SampleId sample) {
   Result<ConvolverAt> at = convolverAt(p, group);
   if (!at) return std::move(at).error();
-  const SampleRef* ref = sample.valid() ? findSample(p, sample) : nullptr;
-  if (sample.valid() && ref == nullptr) return notFound("sample not found");
+  if (sample.valid() && findSample(p, sample) == nullptr) return notFound("sample not found");
   const meta::DataValue* old = convolverDataOf(p, at->engine);
   Result<Edit> data = setMetaData(p, at->engine, "", "convolver",
-                                  meta::convolverData(sample.valid() ? sample.value : 0, meta::convolverPrep(old)));
+                                  meta::convolverData(sample.valid() ? sample.value : 0, meta::convolverPrep(old),
+                                                      meta::convolverBuiltin(old)));
   if (!data) return std::move(data).error();
   Edit e = makeEdit("Set Convolution IR");
   e.devices.push_back(at->engine);
   e.tracks.push_back(at->track->id);
   for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
-  // The panel's IR name (CV.1's minimal panel: its kConvIrElement label).
-  if (at->group.valid()) {
-    const Device* g = findDevice(p, at->group).device;
-    if (g != nullptr && g->panel != nullptr) {
-      Panel panel = *g->panel;
-      const std::string name = ref == nullptr ? std::string(kConvBuiltInName)
-                               : !ref->displayName.empty() ? ref->displayName
-                                                           : std::filesystem::path(ref->path).stem().string();
-      bool changed = false;
-      for (PanelElement& el : panel.elements)
-        if (el.id == kConvIrElement) {
-          el.setField(styleText("text", name));
-          changed = true;
-        }
-      if (changed) batchOf(e).commands.push_back(SetGroupPanel{at->group, std::make_shared<const Panel>(std::move(panel))});
-    }
+  return e;
+}
+
+EditResult setConvolutionPreset(const Project& p, DeviceId group, dsp::ConvBuiltin k) {
+  const std::optional<ConvolutionInfo> info = convolutionInfo(p, group);
+  if (!info) return findDevice(p, group).device == nullptr ? notFound("device not found") : invalid("not a Convolution Reverb");
+  const ConvPresetValues& pv = convPreset(k);
+  Result<Edit> data = setMetaData(p, info->roles.convolver, "", "convolver",
+                                  meta::convolverData(0, meta::convolverDefaultPrep(), pv.builtin));
+  if (!data) return std::move(data).error();
+  Edit e = makeEdit("Convolution Preset");
+  e.devices.push_back(info->roles.convolver);
+  e.tracks.push_back(findDevice(p, group).track->id);
+  for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
+  const std::pair<DeviceId, std::pair<ConvRole, double>> knobs[] = {
+      {info->roles.predelay, {ConvRole::Predelay, pv.predelay}}, {info->roles.lowCut, {ConvRole::LowCut, pv.lowCut}},
+      {info->roles.highCut, {ConvRole::HighCut, pv.highCut}},    {info->roles.width, {ConvRole::Width, pv.width}},
+      {info->roles.gain, {ConvRole::Gain, pv.gain}}};
+  for (const auto& [block, rv] : knobs) {
+    if (!block.valid()) continue;
+    const dsp::Curve c = convCurve(rv.first);
+    batchOf(e).commands.push_back(SetDeviceParam{block, std::string(kValueParam),
+                                                 std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, rv.second), 0.0), 0.0, 1.0)});
   }
   return e;
 }

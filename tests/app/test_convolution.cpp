@@ -2,9 +2,12 @@
 // the link (the lowering, the Convolver's slot, the IR prepared off the audio thread), every block under RtScope:
 //   silence    nothing in, exactly nothing out; Mix 0 passes the input
 //   built-in   an impulse at Mix 1 with the filters open: no added latency (exactly 0 before the impulse, sound on its
-//              frame), the built-in IR's energy (normalised to 1 per channel) and shape (correlation with dsp::defaultIr)
+//              frame), the built-in IR's energy (normalised to 1 per channel) and shape (correlation with dsp::builtinIr)
 //   sample     a stereo 44.1 kHz WAV as the IR (ops::setConvolutionIr): each channel's impulse where the IR's is, at the
-//              engine rate; the panel names it; Stretch 2 (ops::setConvolutionPrep) moves them twice as late
+//              engine rate; the face names it; Stretch 2 (ops::setConvolutionPrep) moves them twice as late
+//   presets    CV.2: each built-in through its preset (ops::setConvolutionPreset), the knobs opened: the measured RT60
+//              of the module's impulse response within 10 % of the built-in's nominal one; the link's IR summary
+//              (ProjectLink::convolverIr) carries the data's key and the same RT60
 //   backends   the JIT plays the interpreter's samples (to rounding)
 //   swap       a prep change while noise plays re-prepares the IR and crossfades: no step larger than the signal's own
 //   sleep      behind an instrument the tail ends in exact silence and every unit falls asleep, the same samples whether
@@ -29,6 +32,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/modules.h"
 #include "pq/document/store.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
 #include "pq/engine/offline_render.h"
 #include "pq/engine/wav_file.h"
@@ -171,6 +175,7 @@ struct Song {
       REQUIRE(info->complete);
       roles = info->roles;
       set(roles.mix, 1.0);
+      open();
       if (t > 0) set(roles.predelay, 0.01 * t);
     }
   }
@@ -188,6 +193,15 @@ struct Song {
     REQUIRE_MESSAGE(p.ok(), (p.ok() ? std::string() : p.error().message));
     REQUIRE(store.dispatch(p->command).ok());
     return g;
+  }
+  // The knobs around the convolution neutral: no predelay, the filters open, Width 1, Gain 0 dB (a new module is the
+  // Hall preset).
+  void open() {
+    set(roles.predelay, 0.0);
+    set(roles.lowCut, kConvLowCutMin);
+    set(roles.highCut, kConvHighCutMax);
+    set(roles.width, 1.0);
+    set(roles.gain, 0.0);
   }
   void set(DeviceId valueBlock, double units) {
     const dsp::Curve& c = *findDevice(*store.current(), valueBlock).device->curve(kValueParam);
@@ -301,11 +315,13 @@ TEST_CASE("CV.1 convolution: silence in, exactly silence out; Mix 0 passes the i
 
 TEST_CASE("CV.1 convolution: the built-in IR at Mix 1 — no added latency, its energy and its shape") {
   Song s(Source::Impulse);
-  const Rendered r = render(s, 2.5);
+  s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, dsp::ConvBuiltin::Plate));  // (dense from its first ms)
+  s.open();
+  const Rendered r = render(s, 2.6);
   CHECK(peak(r.L, 0, kStart) == 0.0);  // nothing before the impulse
   CHECK(r.L[kStart] != 0.0f);          // the IR's first sample on the impulse's own frame
   CHECK(r.R[kStart] != 0.0f);
-  const dsp::ConvIr ir = dsp::defaultIr(kRate);
+  const dsp::ConvIr ir = dsp::builtinIr(dsp::ConvBuiltin::Plate, kRate);
   for (uint32_t c = 0; c < 2; ++c) {
     const std::vector<float>& y = c == 0 ? r.L : r.R;
     const double e = energy(y, kStart);
@@ -316,7 +332,7 @@ TEST_CASE("CV.1 convolution: the built-in IR at Mix 1 — no added latency, its 
     CHECK(e > 0.6);
     CHECK(e < 1.05);
     CHECK(corr > 0.9);
-    CHECK(energy(y, kStart + static_cast<size_t>(2.3 * kRate)) < 1e-6 * e);  // the tail has ended by 2.3 s (RT60 1.8)
+    CHECK(energy(y, kStart + ir.frames() + 2 * dsp::kConvMaxPartition) == 0.0);  // the tail has ended with the IR
   }
 }
 
@@ -328,15 +344,9 @@ TEST_CASE("CV.1 convolution: a stereo 44.1 kHz sample as the IR; the panel names
   ch[1][882] = -1.0f;
   const SampleId id = s.addIr(ch, 44100, "pq_cv1_ir");
   s.run(ops::setConvolutionIr(*s.store.current(), s.conv, id));
-  const Device* g = findDevice(*s.store.current(), s.conv).device;
-  REQUIRE(g->panel != nullptr);
-  bool named = false;
-  for (const PanelElement& e : g->panel->elements)
-    if (e.id == kConvIrElement)
-      for (const StyleField& f : e.style)
-        if (f.name == "text") named = f.text == "hall";
-  CHECK(named);
-  CHECK(meta::convolverSample(findDevice(*s.store.current(), s.roles.convolver).device->metaAt("")->data.get()) == id.value);
+  auto data = [&] { return findDevice(*s.store.current(), s.roles.convolver).device->metaAt("")->data.get(); };
+  CHECK(convolutionIrName(*s.store.current(), data()) == "hall");
+  CHECK(meta::convolverSample(data()) == id.value);
   {
     const Rendered r = render(s, 0.1);
     const size_t l = argmaxAbs(r.L), rr = argmaxAbs(r.R);
@@ -345,7 +355,7 @@ TEST_CASE("CV.1 convolution: a stereo 44.1 kHz sample as the IR; the panel names
     CHECK(std::abs(static_cast<long long>(rr - kStart) - 960) <= 1);
     CHECK(r.R[rr] < 0.0f);
   }
-  dsp::ConvPrep p;
+  dsp::ConvPrep p = meta::convolverDefaultPrep();
   p.stretch = 2.0;
   s.run(ops::setConvolutionPrep(*s.store.current(), s.conv, p));
   {
@@ -353,12 +363,9 @@ TEST_CASE("CV.1 convolution: a stereo 44.1 kHz sample as the IR; the panel names
     CHECK(std::abs(static_cast<long long>(argmaxAbs(r.L) - kStart) - 960) <= 2);
     CHECK(std::abs(static_cast<long long>(argmaxAbs(r.R) - kStart) - 1920) <= 2);
   }
-  // Back to the built-in IR: its name again.
+  // Back to the built-in IR (the module's, the Hall): its name again.
   s.run(ops::setConvolutionIr(*s.store.current(), s.conv, SampleId{}));
-  for (const PanelElement& e : findDevice(*s.store.current(), s.conv).device->panel->elements)
-    if (e.id == kConvIrElement)
-      for (const StyleField& f : e.style)
-        if (f.name == "text") CHECK(f.text == std::string(kConvBuiltInName));
+  CHECK(convolutionIrName(*s.store.current(), data()) == "Hall");
 }
 
 TEST_CASE("CV.1 convolution: the JIT plays the interpreter's samples") {
@@ -384,7 +391,7 @@ TEST_CASE("CV.1 convolution: a prep change while noise plays crossfades to the n
   bool swapped = false;
   const Rendered r = renderWith(s, 1.5, false, 64, [&](int64_t t) {
     if (t == swapAt) {
-      dsp::ConvPrep p;
+      dsp::ConvPrep p = meta::convolverDefaultPrep();
       p.decay = 0.2;  // a much shorter tail: the new engine sounds different
       s.run(ops::setConvolutionPrep(*s.store.current(), s.conv, p));
       swapped = true;
@@ -417,10 +424,10 @@ TEST_CASE("CV.1 convolution: a prep change while noise plays crossfades to the n
 
 TEST_CASE("CV.1 convolution: behind an instrument the tail ends in exact silence, every unit asleep, idle or not the same samples") {
   namespace dyn = dynamics_fixture;
-  dyn::NoteRig r("convolution", {{0, kPpq / 4}, {8 * kPpq, kPpq / 4}});
+  dyn::NoteRig r("convolution", {{0, kPpq / 4}, {14 * kPpq, kPpq / 4}});
   r.set("Mix", 1.0);
-  const double asleep = dyn::checkSleeps(r.store.current(), 8.0, 3.5);
-  MESSAGE("the built-in IR (" << dsp::kConvDefaultRt60 * 1.2 << " s) asleep at " << asleep << " s");
+  const double asleep = dyn::checkSleeps(r.store.current(), 14.0, 5.0);
+  MESSAGE("the Hall's IR (" << dsp::builtinIr(dsp::ConvBuiltin::Hall, kRate).frames() / kRate << " s) asleep at " << asleep << " s");
 }
 
 TEST_CASE("CV.1 oracle: two tracks of Convolution Reverb render bit for bit the same at 1, 2 and every-core threads") {
@@ -458,4 +465,50 @@ TEST_CASE("CV.1 oracle: two tracks of Convolution Reverb render bit for bit the 
         CHECK(std::memcmp(r[c].data(), ref[c].data(), r[c].size() * sizeof(float)) == 0);
       }
     }
+}
+
+TEST_CASE("CV.2 convolution presets: each built-in's impulse response through the module — measured RT60 within 10 % of its target; the link's IR summary") {
+  for (uint32_t k = 1; k <= dsp::kConvBuiltinCount; ++k) {
+    const auto b = static_cast<dsp::ConvBuiltin>(k);
+    const dsp::ConvBuiltinInfo& info = dsp::convBuiltinInfo(b);
+    CAPTURE(info.name);
+    Song s(Source::Impulse);
+    s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, b));
+    {
+      const std::optional<ConvolutionInfo> ci = convolutionInfo(*s.store.current(), s.conv);
+      REQUIRE(ci.has_value());
+      CHECK(ci->builtin == b);
+      CHECK(ci->sample == 0);
+      const ConvPresetValues& pv = convPreset(b);
+      const Device* hc = findDevice(*s.store.current(), s.roles.highCut).device;
+      CHECK(valueBlockUnits(*hc) == doctest::Approx(pv.highCut).epsilon(1e-6));
+    }
+    s.open();  // (the preset's filters would colour the decay: the IR itself is measured)
+    const uint32_t frames = dsp::builtinIr(b, kRate).frames();
+    const Rendered r = render(s, static_cast<double>(frames) / kRate + 0.1);
+    dsp::ConvIr out;
+    out.rate = kRate;
+    out.channels = 2;
+    out.ch[0].assign(r.L.begin() + kStart, r.L.end());
+    out.ch[1].assign(r.R.begin() + kStart, r.R.end());
+    const double rt = dsp::measureRt60(out);
+    MESSAGE(info.name << ": target " << info.rt60 << " s, measured through the module " << rt << " s");
+    CHECK(std::fabs(rt / info.rt60 - 1.0) < 0.10);
+  }
+  // The link's summary of the IR it prepared: the data's key, the source's envelope and length, the same RT60.
+  Song s(Source::Silence);
+  s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, dsp::ConvBuiltin::Chamber));
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sampleRate = kRate;
+  auto l = app::ProjectLink::create(c, s.store.current());
+  REQUIRE(l.ok());
+  REQUIRE((*l)->waitForSamples(30.0));
+  const auto sum = (*l)->convolverIr(s.roles.convolver);
+  REQUIRE(sum != nullptr);
+  const meta::DataValue* data = findDevice(*s.store.current(), s.roles.convolver).device->metaAt("")->data.get();
+  CHECK(sum->key == meta::convolverIrKey(data));
+  CHECK(sum->seconds == doctest::Approx(dsp::builtinIr(dsp::ConvBuiltin::Chamber, kRate).frames() / kRate));
+  CHECK(sum->peak[0] > 0.1f);
+  CHECK(std::fabs(sum->rt60 / dsp::convBuiltinInfo(dsp::ConvBuiltin::Chamber).rt60 - 1.0) < 0.10);
 }

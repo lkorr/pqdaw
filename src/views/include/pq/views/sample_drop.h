@@ -14,6 +14,7 @@
 // UI thread only.
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -87,5 +88,11 @@ struct SamplePlace {
   Ticks at = 0;
 };
 Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::string& path, const SamplePlace* where = nullptr);
+
+// CV.2: audio file `path` as a sample of the project — its table entry (the one already resolving to that file, else a
+// new one) — and the edit `build` makes with it (on the project that holds the entry), ONE undo step named `label`.
+// Probed first as placeSample does (waits up to 10 s). The status line says what failed; the use count goes up.
+using SampleEditBuilder = std::function<doc::ops::EditResult(const doc::Project&, doc::SampleId)>;
+Status withSampleFile(ViewContext& ctx, const std::string& path, const std::string& label, const SampleEditBuilder& build);
 
 }  // namespace pq::views

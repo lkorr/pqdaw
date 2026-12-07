@@ -71,6 +71,22 @@ struct SettingSpec {
   uint32_t steps = 0;  // n discrete values min … max (0: any value; settings are usually choices)
 };
 
+// CV.2: a DATA KNOB — a number field of the instance's data record that a panel control shows and edits like a
+// setting (a Setting binding on the engine naming the field, when no setting has that name): its value is a data
+// write (no recompile; the document's MetaData class), committed once per gesture. The knob's curve: `curve` (with
+// `curveK`) over min … max, `steps` ≥ 2: whole steps (2 over 0 … 1: a switch), read out in `unit`. A record without the
+// field reads `def`.
+struct DataFieldSpec {
+  std::string_view name;
+  std::string_view label;
+  double def = 0.0, min = 0.0, max = 1.0;
+  uint32_t steps = 0;
+  dsp::CurvePreset curve = dsp::CurvePreset::Linear;
+  double curveK = 0.0;
+  dsp::CurveUnit unit = dsp::CurveUnit::None;
+};
+dsp::Curve dataFieldCurve(const DataFieldSpec& f) noexcept;
+
 // What an unwired input reads. TMM.10-fix1 (SPEC §15 2026-11-01 "notes are a signal"): no default reads the note's
 // pitch (the old VoiceHz / VoicePhase): a module hears a note only through a wire — in a circuit `voice.hz`, in a
 // chain the wire from the note source (Form::ChainNotes).
@@ -179,6 +195,7 @@ struct Type {
   std::span<const InputSpec> inputs;
   std::span<const ParamSpec> params;
   std::span<const SettingSpec> settings;
+  std::span<const DataFieldSpec> dataFields;  // CV.2: the data knobs (none: the data has no knob)
   std::span<const OutputSpec> outputs;  // at least one; the first is the call's value
   // TMM.10-fix1: the input a chain wires the previous stage's signal into (−1: none), like a device's audio `in`. Any
   // type may sit anywhere in any chain; what arrives there decides the form (Form). A device may plug the chain into
@@ -225,6 +242,7 @@ struct Type {
 
   int32_t paramIndex(std::string_view n) const noexcept;    // −1: none
   int32_t settingIndex(std::string_view n) const noexcept;  // −1: none
+  int32_t dataFieldIndex(std::string_view n) const noexcept;  // −1: none (CV.2)
   int32_t inputIndex(std::string_view n) const noexcept;    // −1: none
 };
 // TMM.10-fix1: the input a chain feeds in `context` (ExpandContext::chainInput resolved against the type; −1: none).

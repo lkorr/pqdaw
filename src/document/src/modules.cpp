@@ -3,6 +3,7 @@
 #include "pq/document/modules.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -3838,21 +3839,51 @@ dsp::Curve convCurve(ConvRole role) {
   return linear(0.0, 1.0, dsp::CurveUnit::Percent);
 }
 
-Panel convolutionPanel(const ConvolutionRoles& r, std::string_view irName) {
+namespace {
+// CV.2: the presets, one per built-in (convPreset).
+constexpr ConvPresetValues kConvPresets[dsp::kConvBuiltinCount] = {
+    {dsp::ConvBuiltin::Room, 0.0, 120.0, 12000.0, 0.9, 0.0},
+    {dsp::ConvBuiltin::Hall, 0.02, 80.0, 9000.0, 1.2, 0.0},
+    {dsp::ConvBuiltin::Plate, 0.01, 150.0, 14000.0, 1.0, 0.0},
+    {dsp::ConvBuiltin::Chamber, 0.012, 100.0, 10000.0, 1.0, 0.0},
+    {dsp::ConvBuiltin::Spring, 0.0, 150.0, 6000.0, 0.6, 0.0},
+};
+}  // namespace
+
+const ConvPresetValues& convPreset(dsp::ConvBuiltin k) noexcept {
+  return kConvPresets[static_cast<size_t>(dsp::convBuiltinOf(static_cast<double>(k))) - 1];
+}
+
+Panel convolutionPanel(const ConvolutionRoles& r) {
   Panel p;
-  p.width = 332.0f;
-  p.height = 92.0f;
+  p.width = kConvPanelW;
+  p.height = kConvPanelH;
   p.elements.push_back(plate(p.width, p.height, 8.0));
-  p.elements.push_back(caption(2, 10, 7, 120, 12, "Convolution Reverb"));
-  const std::string name(irName.empty() ? kConvBuiltInName : irName);
-  PanelElement ir = caption(kConvIrElement, 136, 7, 186, 12, name.c_str());
-  ir.setField(styleText("align", "right"));
-  p.elements.push_back(std::move(ir));
+  p.elements.push_back(caption(2, 10, 7, 130, 12, "Convolution Reverb"));
+  // The IR: its menu (name ▾) and its display, both on the engine's data.
+  p.elements.push_back(element(kConvIrElement, "convirmenu", 150, 5, 172, 14, dataBinding(r.convolver)));
+  p.elements.push_back(element(kConvDisplayElement, "convir", 10, 24, 312, 70, dataBinding(r.convolver)));
+  // The prep row: the Convolver's data knobs (a change re-prepares the IR once per gesture), Reverse a switch.
+  const char* prep[] = {"start", "length", "stretch", "decay"};
+  for (uint32_t i = 0; i < std::size(prep); ++i)
+    p.elements.push_back(element(5 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 98, 52, 58, settingBinding(r.convolver, prep[i])));
+  p.elements.push_back(button(element(9, "toggle", 228, 118, 84, 18, settingBinding(r.convolver, "reverse")), "Reverse"));
+  // The live row.
   const std::string y(kValueOutput);
   const DeviceId knobs[] = {r.mix, r.predelay, r.lowCut, r.highCut, r.width, r.gain};
   for (uint32_t i = 0; i < std::size(knobs); ++i)
-    p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
+    p.elements.push_back(control(10 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 158, 52, 58, Sig{knobs[i], y}));
   return p;
+}
+
+std::string convolutionIrName(const Project& p, const meta::DataValue* data) {
+  const uint32_t s = meta::convolverSample(data);
+  if (s == 0) return std::string(dsp::convBuiltinInfo(meta::convolverBuiltin(data)).name);
+  const SampleRef* ref = findSample(p, SampleId{s});
+  if (ref == nullptr) return "Sample " + std::to_string(s);
+  if (!ref->displayName.empty()) return ref->displayName;
+  const std::u8string stem = std::filesystem::path(std::u8string(ref->path.begin(), ref->path.end())).stem().u8string();
+  return std::string(stem.begin(), stem.end());
 }
 
 BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, ConvolutionRoles* roles) {
@@ -3864,10 +3895,11 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
     addRole(k, s, kConvRoleSetting, static_cast<double>(role));
     return s;
   };
-  const Sig mix = knob("Mix", ConvRole::Mix, kConvDefaultMix), predelay = knob("Predelay", ConvRole::Predelay, 0.0);
-  const Sig lowCut = knob("Low Cut", ConvRole::LowCut, kConvLowCutMin);
-  const Sig highCut = knob("High Cut", ConvRole::HighCut, kConvHighCutMax);
-  const Sig width = knob("Width", ConvRole::Width, 1.0), gain = knob("Gain", ConvRole::Gain, 0.0);
+  const ConvPresetValues& pv = convPreset(o.preset);
+  const Sig mix = knob("Mix", ConvRole::Mix, kConvDefaultMix), predelay = knob("Predelay", ConvRole::Predelay, pv.predelay);
+  const Sig lowCut = knob("Low Cut", ConvRole::LowCut, pv.lowCut);
+  const Sig highCut = knob("High Cut", ConvRole::HighCut, pv.highCut);
+  const Sig width = knob("Width", ConvRole::Width, pv.width), gain = knob("Gain", ConvRole::Gain, pv.gain);
   r.mix = mix.dev, r.predelay = predelay.dev, r.lowCut = lowCut.dev, r.highCut = highCut.dev, r.width = width.dev;
   r.gain = gain.dev;
 
@@ -3876,11 +3908,11 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
   k.setting(pre, "max", kConvPredelayMax);
   k.setting(pre, "fade", kDelayTapFadeSeconds);
   r.convolver = k.b.add(std::string(kMetaDevicePrefix) + "convolver", "Convolver");
-  if (o.sample != 0)
+  if (o.sample != 0 || o.preset != dsp::kConvDefaultBuiltin)
     if (const meta::Type* t = meta::findType("convolver")) {
       auto e = std::make_shared<Device>(*k.b.set.devices.back());
       MetaInstance in = defaultMetaInstance(*t);
-      in.data = meta::convolverData(o.sample);
+      in.data = meta::convolverData(o.sample, meta::convolverDefaultPrep(), convPreset(o.preset).builtin);
       e->meta = std::make_shared<const MetaMap>(MetaMap{MetaEntry{"", std::move(in)}});
       k.b.set.devices.back() = std::move(e);
     }
@@ -3916,7 +3948,7 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
   k.out(out);
 
   DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
-                            convolutionPanel(r, o.irName));
+                            convolutionPanel(r));
   if (roles != nullptr) *roles = r;
   return k.finish(std::move(g));
 }
@@ -3944,6 +3976,11 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
     if (slot != nullptr && !slot->valid()) *slot = d->id;
   }
   if (!r.convolver.valid()) return std::nullopt;
+  if (const Device* e = findDevice(p, r.convolver).device)
+    if (const MetaInstance* m = e->metaAt("")) {
+      info.sample = meta::convolverSample(m->data.get());
+      info.builtin = meta::convolverBuiltin(m->data.get());
+    }
   info.complete = r.mix.valid() && r.predelay.valid() && r.lowCut.valid() && r.highCut.valid() && r.width.valid() &&
                   r.gain.valid();
   return info;

@@ -213,6 +213,7 @@
 #include "pq/core/tap_ring.h"
 #include "pq/core/grain_tap.h"
 #include "pq/core/voice_tap.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/curve.h"
 #include "pq/dsp/frame_table_slot.h"
 #include "pq/dsp/sample_slot.h"
@@ -620,6 +621,11 @@ public:
   // AP.6: the status a note device's stage writes for its panel (pq/core/note_stage_status.h: the lanes' current steps,
   // the pattern), one per note device of a published note chain, kept across republishes; null: none. UI thread.
   std::shared_ptr<const NoteStageStatus> noteStageStatus(doc::DeviceId device) const;
+  // CV.2: what the face of Convolution Reverb engine `device` (its meta:convolver block) shows of its IR — the source's
+  // envelope and length, the prepared IR's measured RT60 (pq/dsp/conv_irs.h ConvIrSummary), made where the IR is
+  // prepared (refreshMetaSamples) and stamped with meta::convolverIrKey of the data it was prepared from; null: none yet.
+  // Any thread (a short lock).
+  std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId device) const;
   // AP.7 (tests: Engine::setEventProbe): the event slot track `id` plays in; nullopt: none yet.
   std::optional<uint32_t> eventSlotOf(doc::TrackId id) const;
   static constexpr uint32_t kAnalysisTapFrames = 16384;
@@ -931,6 +937,7 @@ private:
   // Unchanged bindings publish nothing. UI thread (or the thread that runs the compiles when there is no compile
   // thread); scheduleSampleRefresh() gets it there from a compile.
   void refreshMetaSamples();
+  std::shared_ptr<const dsp::ConvIr> convBuiltin(dsp::ConvBuiltin k);  // CV.2: built-in k at the engine rate (kept)
   void scheduleSampleRefresh();
   std::atomic<bool> sampleRefreshDue_{false};
   void prefetchAt(Ticks tick);    // UI thread: streams for the clips under `tick` (and the loop start)
@@ -1195,6 +1202,12 @@ private:
   };
   std::vector<PublishedNotes> noteChains_;
   std::unordered_map<uint32_t, std::shared_ptr<NoteStageStatus>> noteStatus_;  // AP.6: by device id. UI thread
+  // CV.2: the built-in IRs at the engine rate (generated once each, on first use), and each convolver's IR summary
+  // by device id (convIrMutex_).
+  std::array<std::shared_ptr<const dsp::ConvIr>, dsp::kConvBuiltinCount> convBuiltins_{};
+  double convBuiltinRate_ = 0.0;
+  mutable std::mutex convIrMutex_;
+  std::unordered_map<uint32_t, std::shared_ptr<const dsp::ConvIrSummary>> convIr_;
   uint32_t noteEpoch_ = 0;  // AP.8a (M9): bumped per project reset; in the high half of every published stage's key
   std::mutex busValueMutex_;
   std::unordered_map<uint32_t, uint32_t> busValueOf_;  // AP.2b: wire id → bus value index
