@@ -88,8 +88,9 @@ void addStartupNote(std::string note) {
   gNotes.push_back(std::move(note));
 }
 
-void markStartupPhase(const char* name) noexcept {
-  const double ms = msSinceProcessCreation();
+void markStartupPhase(const char* name) noexcept { markStartupPhaseAt(name, msSinceProcessCreation()); }
+
+void markStartupPhaseAt(const char* name, double ms) noexcept {
 #ifdef _WIN32
   const uint32_t tid = GetCurrentThreadId();
 #else

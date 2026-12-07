@@ -52,7 +52,7 @@ const float* toneSineTable() noexcept { return sineTable().data(); }
 AudioOutput::AudioOutput(engine::Engine& engine, OutputConfig config, DeviceFactory factory)
     : engine_(&engine), factory_(std::move(factory)), config_(config) {
   (void)sineTable();  // built here, never on the audio thread
-  ticksPerUs_ = engine::tscFrequencyHz() / 1e6;  // calibrated here (~20 ms once), never on the audio thread
+  ticksPerUs_ = engine::tscFrequencyHz() / 1e6;  // calibrated by then (PX.2: started in main()); never on the audio thread
   traceCursor_ = engine::streamTrace().head();
   traceT0_ = engine::readTsc();
   engine.setWakeHook(&AudioOutput::onWake, this);

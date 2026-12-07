@@ -167,3 +167,27 @@ playhead's rate (30 Hz with the readout grid, 60 Hz, or the display); X3 the eng
 buffer allows).
 
 ## Results
+
+PX.2 (2026-12-07, ship, same method as §Baseline: own instances, null device, PQ_NO_MIDI, scratch settings / caches,
+1280 × 800, median of 9 warm starts after one warm-up). "Before" is PX.0's baseline (load 5 – 10 %); this worker's own
+ship build of main 5faaf276 measured 296 / 396 ms at 26 – 34 % load (another worker building), so it is not the
+reference.
+
+| Metric | Before | After | Ratio |
+|---|---|---|---|
+| S1 new project → first present | 257 ms | **203 ms** (min 196, max 209; load 2 – 7 %) | 0.79 |
+| S2-app session project → first present | 310 ms | **215 ms** (min 203, max 246; load 2 – 25 %) | 0.69 |
+| UI thread work after the Vulkan join (S1) | 70 ms (183 → 257) | 25 ms (178 → 203: swapchain 5, renderer 3, layout + paint 15) | 0.36 |
+| `link: audio device manager` | 32 ms (TSC calibration sleep) + 9 ms (tone tables) | 0.8 ms | 0.02 |
+| Real audio device + MIDI (WinMM) on, session project | MIDI inputs 57 ms on the UI thread | 0.2 ms (opened after the first frame); 217 ms first present | — |
+| X15 exe + DLL load + CRT start / static initialization (S1) | 22 ms not split | 10 ms / 11 – 13 ms | — |
+
+What moved: X4 `engine::startTscCalibration()` in `main()` (a detached thread; `tscFrequencyHz()`'s magic static makes
+any earlier reader wait, none is on the audio thread); X5 fonts on the UI thread, then `ShellApp::create` (link,
+project, views, audio) before the Vulkan join, swapchain / renderer / scene textures after it; the tone preview's
+band-limited tables read one exact sine period at (k·i) mod N instead of 2.6 M sin / cos calls (9 → 0.9 ms, found in the
+link phase's leftover); the MIDI ports open in the first `onFramePresented`. The critical path is now the Vulkan worker
+alone (vkCreateInstance 118 – 147 ms, vkCreateDevice 36 – 47 ms): the UI thread is done with the shell at 116 ms (S1) /
+192 ms (S2-app, Vulkan at 185). X15: the user segment of static initialization (".CRT$XCU": LLVM's registrations, the
+VST3 SDK's ≈ 70, ours) is all 11.8 ms; the CRT / STL library segment is < 0.1 ms. Nothing in it is cheap to defer
+(LLVM is linked statically; deferring means a DLL), so it is recorded only.

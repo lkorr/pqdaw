@@ -1,6 +1,7 @@
 #include "pq/engine/callback_stats.h"
 
 #include <array>
+#include <thread>
 
 #include <windows.h>
 
@@ -23,8 +24,16 @@ double calibrateTsc() {
 }  // namespace
 
 double tscFrequencyHz() {
+  // A magic static: the first caller calibrates, concurrent callers wait for it (PX.2: startTscCalibration's thread is
+  // normally that first caller, so later readers find the value ready).
   static const double hz = calibrateTsc();
   return hz;
+}
+
+void startTscCalibration() {
+  // PX.2 (X4): the calibration's Sleep(20) (≈ 31 ms with the 15.6 ms timer tick) used to run on the UI thread in
+  // AudioOutput's constructor. Detached: it only sleeps and stores one double; the process may exit while it sleeps.
+  std::thread([] { (void)tscFrequencyHz(); }).detach();
 }
 
 bool tscIsInvariant() {

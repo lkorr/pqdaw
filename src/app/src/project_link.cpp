@@ -3250,7 +3250,9 @@ bool ProjectLink::signalLive(bool lit) const noexcept {  // UI thread
     const uint64_t a = signalActivity_.load(std::memory_order_seq_cst);
     if (a == signalSeen_) return false;
     signalSeen_ = a;
-    signalUntil_ = now + kSignalWakeSeconds;
+    // PX.2: from when the activity happened, not from when this reader first saw it (a reader that had not polled for
+    // a while — the CPU meter after a stop — used to count a stale activity as 2 s of fresh life).
+    signalUntil_ = std::min(now, signalActivityAt_.load(std::memory_order_relaxed)) + kSignalWakeSeconds;
     return true;
   };
   (void)seen();
@@ -3260,6 +3262,7 @@ bool ProjectLink::signalLive(bool lit) const noexcept {  // UI thread
 }
 
 void ProjectLink::signalActivity() noexcept {  // any thread
+  signalActivityAt_.store(nowSeconds(), std::memory_order_relaxed);  // ordered before the count (seq_cst below)
   signalActivity_.fetch_add(1, std::memory_order_seq_cst);
   if (!signalIdle_.load(std::memory_order_seq_cst) || !signalIdle_.exchange(false, std::memory_order_seq_cst)) return;
   if (auto fn = signalNotify_.load(std::memory_order_acquire)) fn(signalNotifyUser_.load(std::memory_order_relaxed));

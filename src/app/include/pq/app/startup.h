@@ -22,6 +22,8 @@ double msSinceProcessCreation() noexcept;
 // the first frame when startupLogEnabled() (environment PQ_STARTUP_LOG set and not "0").
 inline constexpr uint32_t kMaxStartupPhases = 48;
 void markStartupPhase(const char* name) noexcept;
+// The same with a time taken earlier (ms after process creation), e.g. PX.2's stamp at the first dynamic initializer.
+void markStartupPhaseAt(const char* name, double ms) noexcept;
 // A detail line printed under the table (e.g. how the Vulkan device time splits).
 void addStartupNote(std::string note);
 std::string startupPhaseReport();

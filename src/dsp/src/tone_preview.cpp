@@ -25,29 +25,39 @@ std::vector<float> buildTables() {
   constexpr uint32_t N = TonePreview::kTableSize;
   std::vector<float> t(static_cast<size_t>(1 + 2 * TonePreview::kBands) * kStride);
   auto at = [&](int table, uint32_t i) -> float& { return t[static_cast<size_t>(table) * kStride + i]; };
-  for (uint32_t i = 0; i <= N; ++i) at(0, i) = static_cast<float>(std::sin(2.0 * kPi * i / N));
+  // PX.2: every harmonic's phase k·θ_i is a whole step of the table, so sin(kθ) and cos(2kθ) are reads of one exact
+  // (double) sine period at (k·i) mod N: up to 2.6 M sin / cos calls (9 ms in AudioOutput's constructor on the UI thread at startup) become reads (0.9 ms).
+  std::vector<double> sine(N);
+  for (uint32_t i = 0; i < N; ++i) sine[i] = std::sin(2.0 * kPi * i / N);
+  auto sinStep = [&](uint64_t m) { return sine[m & (N - 1)]; };
+  auto cosStep = [&](uint64_t m) { return sine[(m + N / 4) & (N - 1)]; };
+  for (uint32_t i = 0; i <= N; ++i) at(0, i) = static_cast<float>(sinStep(i));
   for (int b = 0; b < TonePreview::kBands; ++b) {
     // The band's highest fundamental: its harmonics are weighted there. The fundamental itself always sounds at full
     // level (it is the pitch asked for, at most 20 kHz); only the harmonics k ≥ 2 fade out under the cut.
     const double fb = bandTop(b);
+    // The band's coefficients, once (the terms stop at the first one weighted 0).
+    double semiC[kMaxTerms], triC[kMaxTerms];
+    int semiN = 0, triN = 0;
+    for (int k = 1; k <= kMaxTerms; ++k) {
+      const double w = weight(2.0 * k * fb);
+      if (w <= 0.0) break;
+      semiC[semiN++] = (2.0 / kPi) * w / (4.0 * k * k - 1.0);
+    }
+    for (int n = 0; n < kMaxTerms; ++n) {
+      const int k = 2 * n + 1;
+      const double w = k == 1 ? 1.0 : weight(k * fb);
+      if (w <= 0.0) break;
+      triC[triN++] = ((n & 1) ? -1.0 : 1.0) * w / (static_cast<double>(k) * k);
+    }
     for (uint32_t i = 0; i <= N; ++i) {
-      const double th = 2.0 * kPi * i / N;
       // Semisine (a half-wave rectified sine, DC removed): ½ sin θ − (2/π) Σ cos(2kθ) / (4k² − 1), peak-normalised.
-      double semi = 0.5 * std::sin(th);
-      for (int k = 1; k <= kMaxTerms; ++k) {
-        const double w = weight(2.0 * k * fb);
-        if (w <= 0.0) break;
-        semi -= (2.0 / kPi) * w * std::cos(2.0 * k * th) / (4.0 * k * k - 1.0);
-      }
+      double semi = 0.5 * sinStep(i);
+      for (int j = 0; j < semiN; ++j) semi -= semiC[j] * cosStep(2ull * (j + 1) * i);
       at(1 + b, i) = static_cast<float>(semi / (1.0 - 1.0 / kPi));
       // Triangle: (8 / π²) Σ (−1)^n sin(kθ) / k², k = 2n + 1.
       double tri = 0.0;
-      for (int n = 0; n < kMaxTerms; ++n) {
-        const int k = 2 * n + 1;
-        const double w = k == 1 ? 1.0 : weight(k * fb);
-        if (w <= 0.0) break;
-        tri += ((n & 1) ? -1.0 : 1.0) * w * std::sin(k * th) / (static_cast<double>(k) * k);
-      }
+      for (int j = 0; j < triN; ++j) tri += triC[j] * sinStep(static_cast<uint64_t>(2 * j + 1) * i);
       at(1 + TonePreview::kBands + b, i) = static_cast<float>(tri * 8.0 / (kPi * kPi));
     }
   }
