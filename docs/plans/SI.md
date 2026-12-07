@@ -12,6 +12,10 @@
   - **Scale** −200 … +200 % (left slider, default 100): p_eff(f) = clamp(scale · p(f), −1, 1). Negative mirrors.
   - **Cut + boost**, constant power: gL = √2·cos((p_eff+1)·π/4), gR = √2·sin((p_eff+1)·π/4) (centre = 0 dB both, full
     pan = +3 dB / floor). Floor the cut at −48 dB.
+  - **Boost toggle** (face button "Boost", DATA `boost`, default on; user 2026-12-06 follow-up): off = **cut only** —
+    the same gain *ratio* (same image position) normalised so the louder side is 0 dB: g_near = 1,
+    g_far = min(gL, gR) / max(gL, gR) (floor −48 dB). Nothing ever gets louder; panned regions lose level. A prep
+    input like Mode. Test: max(gL, gR) = 0 dB at every p, ratio equal to the constant-power ratio.
   - **Phase mode** (toggle on the face; DATA): **Linear** — symmetric FIR per channel, L and R stay phase-aligned so
     the mono sum only changes level; latency = (taps−1)/2, reported with the `latency` atom (Limiter precedent).
     **Minimum** — the same magnitudes as a minimum-phase FIR (homomorphic / cepstral), zero latency. One code path:
