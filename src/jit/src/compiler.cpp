@@ -38,6 +38,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <list>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -128,14 +129,36 @@ llvm::ModulePassManager lightPipeline() {
   return mpm;
 }
 
-// One image's machine code: its own JITDylib (so two copies of one object, e.g. a disk entry loaded while a fresh
-// compile of the same key is alive, never collide on symbol names), the stage functions, and the pointer-table slots
-// after the host's. Shared by every live image with the same key; released with the last of them (CodeReleaser: while
-// no compile runs in the session, never waiting for one — M1 review L6).
-struct SharedCode {
+// PX.5: a stage code: the machine code of a stage (or pair) function, or of the ramp-mode functions one calls, in its
+// own JITDylib, keyed by its own IR (canonical names) and the compile options / target / binary (the stage key).
+// Shared by every image code that contains an equal one (an edit recompiles only the stages it changed, equal stages
+// of other units compile once) and released with the last of them, or later (Session::retained); through the gate,
+// as SharedCode.
+struct StageCode {
   detail::Key key;
+  std::string sym;  // its first function's symbol (stageSymbol(key, 0)): a stage code's stage function
   llvm::orc::ExecutionSession* es = nullptr;
   llvm::orc::JITDylib* jd = nullptr;
+  detail::StageFn fn = nullptr;
+  std::vector<uint8_t> object;  // the COFF object (for the unit's disk entry)
+  uint32_t irInstructions = 0;  // after optimisation
+  bool stackProbes = false;
+  std::vector<std::shared_ptr<StageCode>> deps;  // the stage codes of the functions it calls (its JITDylib links them)
+  // (a stage code of ramp-mode functions: `fn` is its first; its stage function finds the others by symbol)
+  StageCode() = default;
+  StageCode(const StageCode&) = delete;
+  StageCode& operator=(const StageCode&) = delete;
+  ~StageCode() {
+    if (es != nullptr && jd != nullptr) llvm::consumeError(es->removeJITDylib(*jd));
+  }
+};
+
+// One image's machine code: its stage codes, the stage functions, and the pointer-table slots after the host's.
+// Shared by every live image with the same key; released with the last of them (CodeReleaser: while no compile runs
+// in the session, never waiting for one — M1 review L6), which lets go of its stage codes.
+struct SharedCode {
+  detail::Key key;
+  std::vector<std::shared_ptr<StageCode>> parts;  // PX.5: its distinct stage codes (callees before their callers)
   std::vector<detail::StageFn> fns;
   std::vector<detail::StageFn> pairFns;  // per stage: the two-group function or null (T1b.2)
   uint32_t pairedStages = 0;
@@ -151,9 +174,6 @@ struct SharedCode {
   SharedCode() = default;
   SharedCode(const SharedCode&) = delete;
   SharedCode& operator=(const SharedCode&) = delete;
-  ~SharedCode() {
-    if (es != nullptr && jd != nullptr) llvm::consumeError(es->removeJITDylib(*jd));
-  }
 };
 
 }  // namespace
@@ -185,6 +205,7 @@ struct Compiler::Session {
   std::shared_mutex llvmGate;
   std::mutex releaseMutex;                 // guards `released` only (held for a push or a swap)
   std::vector<SharedCode*> released;       // codes whose last image is gone, waiting for the gate
+  std::vector<StageCode*> releasedStages;  // PX.5: stage codes whose last unit code is gone, waiting for the gate
   std::atomic<bool> pendingRelease{false};
   std::atomic<uint64_t> releasesDeferred{0};
   std::atomic<bool> poisoned{false};  // TMM.13-fix1 L10: LLVM ran out of memory inside a compile (see onLlvmBadAlloc)
@@ -199,6 +220,38 @@ struct Compiler::Session {
   // Live code by key (weak: an image's code lives as long as its images). Every code is released while LLJIT
   // lives (~Session).
   std::unordered_map<detail::Key, std::weak_ptr<SharedCode>, detail::KeyHash> codes;
+  // PX.5: live stage codes by stage key (weak: a stage code lives as long as a unit code that links it, or `retained`).
+  std::unordered_map<detail::Key, std::weak_ptr<StageCode>, detail::KeyHash> stageCodes;
+
+  // PX.5: the stage codes images used most recently, kept alive after their images are gone up to kRetainedStageBytes
+  // of objects (least recently used out). An edit replaces the unit's JIT image with an interpreted one before the new
+  // JIT compile starts (engine::ProjectProgram), so the stages it did not change would otherwise be gone by then.
+  // `retainMutex` guards these only; codes it lets go are dropped after it is released (their deleters take `mutex`).
+  static constexpr uint64_t kRetainedStageBytes = uint64_t{32} << 20;
+  std::mutex retainMutex;
+  std::list<std::shared_ptr<StageCode>> retained;
+  std::unordered_map<const StageCode*, std::list<std::shared_ptr<StageCode>>::iterator> retainedAt;
+  uint64_t retainedBytes = 0;
+  void retain(const std::vector<std::shared_ptr<StageCode>>& parts) {
+    std::vector<std::shared_ptr<StageCode>> out;
+    {
+      std::lock_guard lock(retainMutex);
+      for (const std::shared_ptr<StageCode>& p : parts) {
+        if (const auto it = retainedAt.find(p.get()); it != retainedAt.end()) {
+          retained.splice(retained.end(), retained, it->second);
+          continue;
+        }
+        retainedAt[p.get()] = retained.insert(retained.end(), p);
+        retainedBytes += p->object.size();
+      }
+      while (retainedBytes > kRetainedStageBytes && retained.size() > parts.size()) {
+        retainedBytes -= retained.front()->object.size();
+        retainedAt.erase(retained.front().get());
+        out.push_back(std::move(retained.front()));
+        retained.pop_front();
+      }
+    }
+  }
   // Keys an LLVM compile is running for: another compile of the same key waits for it and shares its code (64 tracks
   // of one instrument compile once, not once per compile thread).
   std::unordered_set<detail::Key, detail::KeyHash> inflight;
@@ -210,32 +263,63 @@ struct Compiler::Session {
   uint64_t dirBytes = 0;
   uint32_t storesSinceScan = 0;
 
-  // The gate held exclusive: frees one code (its JITDylib) and forgets its key unless a newer code took it.
+  // The gate held exclusive: frees one image code (letting go of its stage codes) and forgets its key unless a newer
+  // code took it.
   void freeCode(SharedCode* c) noexcept {
     {
       std::lock_guard lock(mutex);
       if (auto it = codes.find(c->key); it != codes.end() && it->second.expired()) codes.erase(it);
       ++counters.codesReleased;
     }
+    delete c;  // lets go of its stage codes: freed here (exclusiveBy: this thread holds the gate) unless shared
+  }
+  // The gate held exclusive: frees one stage code (its JITDylib) and forgets its key unless a newer code took it.
+  void freeStage(StageCode* c) noexcept {
+    {
+      std::lock_guard lock(mutex);
+      if (auto it = stageCodes.find(c->key); it != stageCodes.end() && it->second.expired()) stageCodes.erase(it);
+    }
     if (poisoned.load()) c->es = nullptr;  // L10: LLVM's locks may be held: its code is leaked, never removed
     delete c;
   }
   // The gate held exclusive: frees what releases parked meanwhile.
   void drainReleased() noexcept {
-    std::vector<SharedCode*> list;
-    {
-      std::lock_guard lock(releaseMutex);
-      list.swap(released);
-      pendingRelease.store(false);
+    for (;;) {
+      std::vector<SharedCode*> list;
+      std::vector<StageCode*> stages;
+      {
+        std::lock_guard lock(releaseMutex);
+        list.swap(released);
+        stages.swap(releasedStages);
+        pendingRelease.store(false);
+      }
+      if (list.empty() && stages.empty()) return;
+      for (SharedCode* c : list) freeCode(c);
+      for (StageCode* c : stages) freeStage(c);
     }
-    for (SharedCode* c : list) freeCode(c);
   }
+  // PX.5: the session whose gate this thread holds EXCLUSIVE (a release freeing codes): a stage code dropped then is
+  // freed at once (its deleter must not try_lock the gate this thread holds).
+  static const Session*& exclusiveBy() noexcept {
+    thread_local const Session* s = nullptr;
+    return s;
+  }
+  struct Exclusive {  // the gate is held exclusive by this thread (taken by the caller)
+    const Session* outer;
+    explicit Exclusive(const Session& s) : outer(exclusiveBy()) { exclusiveBy() = &s; }
+    ~Exclusive() { exclusiveBy() = outer; }
+    Exclusive(const Exclusive&) = delete;
+    Exclusive& operator=(const Exclusive&) = delete;
+  };
   // After a compile let go of the gate: frees parked codes if no compile runs now. A release that parks after our
   // drain either finds the gate free and drains itself, or we see its flag here and drain again; a compile still
   // running drains when it leaves.
   void drainIfIdle() noexcept {
     while (pendingRelease.load() && llvmGate.try_lock()) {
-      drainReleased();
+      {
+        Exclusive ex(*this);
+        drainReleased();
+      }
       llvmGate.unlock();
     }
   }
@@ -296,11 +380,18 @@ struct Compiler::Session {
 
   ~Session() {
     codes.clear();
-    for (SharedCode* c : released) {  // every image is gone (each holds the session): nothing races this
-      if (poisoned.load()) c->es = nullptr;
-      delete c;
+    {
+      Exclusive ex(*this);  // every image is gone (each holds the session): nothing races this
+      retainedAt.clear();
+      retained.clear();
+      for (SharedCode* c : released) delete c;
+      released.clear();
+      for (StageCode* c : releasedStages) {
+        if (poisoned.load()) c->es = nullptr;
+        delete c;
+      }
+      releasedStages.clear();
     }
-    released.clear();
     if (poisoned.load()) {  // L10: LLJIT's state is not trusted (its locks may be held): leaked, not destroyed
       (void)jit.release();
       for (auto& tm : tms) (void)tm.release();
@@ -316,8 +407,11 @@ struct CodeReleaser {
   Compiler::Session* s = nullptr;
   void operator()(SharedCode* c) const noexcept {
     if (Compiler::Session::heldBy() != s && s->llvmGate.try_lock()) {  // (held shared by this thread: park it)
-      s->freeCode(c);
-      s->drainReleased();
+      {
+        Compiler::Session::Exclusive ex(*s);
+        s->freeCode(c);
+        s->drainReleased();
+      }
       s->llvmGate.unlock();
       return;
     }
@@ -333,6 +427,38 @@ struct CodeReleaser {
 
 std::shared_ptr<SharedCode> newCode(Compiler::Session& s) {
   return std::shared_ptr<SharedCode>(new SharedCode, CodeReleaser{&s});
+}
+
+// PX.5: the deleter of a StageCode (no unit code links it any more): freed at once while this thread holds the gate
+// exclusive (a unit code being freed) or can take it, else parked for the last compile to leave, like a SharedCode.
+// Not counted in CacheCounters::codesReleased / releasesDeferred (those count unit codes).
+struct StageReleaser {
+  Compiler::Session* s = nullptr;
+  void operator()(StageCode* c) const noexcept {
+    if (Compiler::Session::exclusiveBy() == s) {
+      s->freeStage(c);
+      return;
+    }
+    if (Compiler::Session::heldBy() != s && s->llvmGate.try_lock()) {
+      {
+        Compiler::Session::Exclusive ex(*s);
+        s->freeStage(c);
+        s->drainReleased();
+      }
+      s->llvmGate.unlock();
+      return;
+    }
+    {
+      std::lock_guard lock(s->releaseMutex);
+      s->releasedStages.push_back(c);
+      s->pendingRelease.store(true);
+    }
+    if (Compiler::Session::heldBy() != s) s->drainIfIdle();
+  }
+};
+
+std::shared_ptr<StageCode> newStageCode(Compiler::Session& s) {
+  return std::shared_ptr<StageCode>(new StageCode, StageReleaser{&s});
 }
 
 // Keeps an image's machine code (and the session that releases it) alive. Members are destroyed in reverse order:
@@ -437,23 +563,16 @@ Result<Key> irDigest(const graph::Schedule& schedule, const detail::HostLayout& 
   return detail::hashBytes(text.data(), text.size());
 }
 
-// PF.4 (survey #7): a module of at least kSplitInstructions generated IR instructions and two functions or more is
-// compiled as kSplitParts modules (its functions balanced by IR instructions), each optimised and compiled to its own
-// object, all linked into one JITDylib. The split depends on the module only (never on the threads or the load), so
-// the code is the same bytes every time. Measured on the 30-track fixture's largest unit (bench/RESULTS.md, PF.4):
-// 161 → 113 ms with the parts in parallel; 3 or more parts gained nothing more (its largest function is then the
-// critical path) and only added code.
-constexpr uint32_t kSplitParts = 2;
-constexpr uint32_t kSplitInstructions = 3000;
-uint32_t splitParts(const llvm::Module& m) {
-  uint32_t defs = 0, instructions = 0;
-  for (const llvm::Function& f : m)
-    if (!f.isDeclaration()) {
-      ++defs;
-      instructions += static_cast<uint32_t>(f.getInstructionCount());
-    }
-  return defs >= 2 && instructions >= kSplitInstructions ? std::min(kSplitParts, defs) : 1;
-}
+// PF.4 (survey #7) / PX.5: every stage code is compiled to its own object. While a compile is the session's
+// only one (an edit: its latency matters) and its stage codes to compile hold at least kParallelInstructions IR
+// instructions, a helper thread takes codes too (largest first, from a shared queue); with other compiles running
+// every core is busy already. An object depends on its stage code's IR only, so the code is the same bytes whatever the
+// threads. 3 or more threads gained nothing on the 30-track fixture (PF.4: its largest function is the critical path).
+constexpr uint64_t kParallelInstructions = 3000;
+
+// PX.5: the symbol of function `index` of a stage code in its object (0: the stage function).
+std::string stageSymbol(const detail::Key& key, uint32_t index) { return "pqs_" + key.hex() + "_" + std::to_string(index); }
+
 
 bool insideBinary(const void* p, const detail::BinaryIdentity& bin) noexcept {
   const auto a = reinterpret_cast<uintptr_t>(p);
@@ -563,6 +682,57 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     std::lock_guard lock(s.mutex);
     ++(s.counters.*field);
   };
+  // PX.5: the stage code of `stageKey`: a live one (shared), else `object` linked into a JITDylib of its own (its top
+  // function looked up now: no linking on the audio thread) and registered. Null if the object does not link.
+  auto linkStage = [&](const Key& stageKey, const std::vector<uint8_t>& object, uint32_t irInstructions,
+                       const std::vector<std::shared_ptr<StageCode>>& deps) -> std::shared_ptr<StageCode> {
+    {
+      std::lock_guard lock(s.mutex);
+      if (auto it = s.stageCodes.find(stageKey); it != s.stageCodes.end())
+        if (std::shared_ptr<StageCode> live = it->second.lock()) return live;
+    }
+    auto c = newStageCode(s);
+    c->key = stageKey;
+    c->sym = stageSymbol(stageKey, 0);
+    c->object = object;
+    c->irInstructions = irInstructions;
+    const llvm::StringRef bytes(reinterpret_cast<const char*>(object.data()), object.size());
+    auto file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes, "pq_stage"));
+    if (!file) {
+      llvm::consumeError(file.takeError());
+      return nullptr;
+    }
+    for (const llvm::object::SymbolRef& sym : (*file)->symbols()) {
+      auto name = sym.getName();
+      if (!name) {
+        llvm::consumeError(name.takeError());
+        return nullptr;
+      }
+      if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") c->stackProbes = true;
+    }
+    auto jd = s.jit->createJITDylib("pq_code" + std::to_string(s.nextId.fetch_add(1)));
+    if (!jd) {
+      llvm::consumeError(jd.takeError());
+      return nullptr;
+    }
+    c->es = &s.jit->getExecutionSession();
+    c->jd = &*jd;  // from here `c` owns the JITDylib: released if anything below fails
+    c->deps = deps;
+    for (const std::shared_ptr<StageCode>& d : deps) c->jd->addToLinkOrder(*d->jd);  // the functions it calls
+    if (llvm::Error err = s.jit->addObjectFile(*c->jd, llvm::MemoryBuffer::getMemBufferCopy(bytes, "pq_stage"))) {
+      llvm::consumeError(std::move(err));
+      return nullptr;
+    }
+    auto fn = s.jit->lookup(*c->jd, c->sym);
+    if (!fn) {
+      llvm::consumeError(fn.takeError());
+      return nullptr;
+    }
+    c->fn = fn->toPtr<detail::StageFn>();
+    std::lock_guard lock(s.mutex);
+    s.stageCodes[stageKey] = c;
+    return c;
+  };
 
   detail::GenOptions go;
   go.contract = options.contract;
@@ -584,6 +754,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     image->host_.setMeterUnits(detail::meterUnits(schedule, image->layout_, go));  // T4.5
     image->tab_.assign(t.begin(), t.end());
     image->codeOwner_ = std::make_shared<ImageCode>(session_, code);
+    s.retain(code->parts);  // PX.5: most recently used
     st.source = source;
     st.objectBytes = code->objectBytes;
     st.objects = code->objects;
@@ -677,30 +848,22 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       code->irKey = k;
       code->baselineIr = k != key || s.baseline;
       if (!verified(*code)) return nullptr;
+      // PX.5: one object per function (callees first); a function some live code already has is shared, not linked.
       bool linked = true;
-      if (!e.objects.empty()) {  // (a schedule without stages has no code)
-        auto jd = s.jit->createJITDylib("pq_code" + std::to_string(s.nextId.fetch_add(1)));
-        if (!jd) {
-          llvm::consumeError(jd.takeError());
-          return nullptr;
-        }
-        code->es = &s.jit->getExecutionSession();
-        code->jd = &*jd;
-        for (const std::vector<uint8_t>& o : e.objects) {
-          llvm::Error err = s.jit->addObjectFile(
-              *code->jd, llvm::MemoryBuffer::getMemBufferCopy(
-                             llvm::StringRef(reinterpret_cast<const char*>(o.data()), o.size()), "pq_cached"));
-          linked = linked && !err;
-          llvm::consumeError(std::move(err));
-        }
+      std::unordered_map<std::string, detail::StageFn> bySym;
+      for (size_t i = 0; linked && i < e.objects.size(); ++i) {
+        std::vector<std::shared_ptr<StageCode>> deps;
+        for (const uint32_t d : e.objectDeps[i]) deps.push_back(code->parts[d]);  // (validated: d < i)
+        auto part = linkStage(e.objectKeys[i], e.objects[i], e.objectInstructions[i], deps);
+        linked = part != nullptr;
+        if (!linked) break;
+        bySym[part->sym] = part->fn;
+        code->parts.push_back(std::move(part));
       }
       auto lookUp = [&](const std::string& name, detail::StageFn& fn) {
-        auto sym = s.jit->lookup(*code->jd, name);  // links the object now: no codegen
-        if (!sym) {
-          llvm::consumeError(sym.takeError());
-          return false;
-        }
-        fn = sym->toPtr<detail::StageFn>();
+        const auto it = bySym.find(name);
+        if (it == bySym.end()) return false;
+        fn = it->second;
         return true;
       };
       code->fns.assign(e.stageFunctions.size(), nullptr);
@@ -715,11 +878,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       if (!linked) {
         count(&CacheCounters::rejected);
         if (writable) std::filesystem::remove(detail::entryPath(dir, k), fsError);
-        return nullptr;  // ~SharedCode removes the JITDylib
+        return nullptr;  // its new stage codes are released with it
       }
+      for (const auto& part : code->parts) code->stackProbes = code->stackProbes || part->stackProbes;
       code->objectBytes = e.objectBytes;
       code->objects = static_cast<uint32_t>(e.objects.size());
-      code->stackProbes = e.stackProbes;
       code->irInstructions = e.irInstructions;
       code->inlinedOps = e.inlinedOps;
       code->calledOps = e.calledOps;
@@ -801,94 +964,170 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
                                                                                           : llvm::OptimizationLevel::O3);
     mpm.run(m, mam);
   };
-  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
-  const uint32_t parts = splitParts(*mod);
-  if (parts <= 1) {
-    t1 = clock::now();
-    optimise(*mod, **tm);
-    st.optimiseMs = msSince(t1);
-    // Developer aid (compiler.h): PQ_JIT_DUMP=<path prefix> writes each image's optimised IR and its assembly.
-    if (const char* dump = std::getenv("PQ_JIT_DUMP"); dump != nullptr && *dump != '\0') {
-      std::error_code ec;
-      llvm::raw_fd_ostream os(std::string(dump) + std::to_string(id) + ".ll", ec);
-      if (!ec) mod->print(os, nullptr);
-      llvm::raw_fd_ostream as(std::string(dump) + std::to_string(id) + ".s", ec);
-      if (!ec) {
-        llvm::legacy::PassManager pm;
-        auto clone = llvm::CloneModule(*mod);
-        if (!(*tm)->addPassesToEmitFile(pm, as, nullptr, llvm::CodeGenFileType::AssemblyFile)) pm.run(*clone);
+  // PX.5: the module as stage codes. A stage (or pair) function is one; the ramp-mode functions it calls are another,
+  // together (so a big stage's ramp-mode copies compile beside it, not after it, and small ones share one object).
+  // Each is keyed by its own IR: its functions cloned into a module of their own, named "f_<i>", the functions they call
+  // in another stage code declared under that code's symbols ("pqs_<key>_<i>": callees are keyed first), written as
+  // bitcode (attributes and metadata included; bitcode round-trips the IR, so different IR never gets one key) + the
+  // options, target, LLVM version, format and executable (detail::cacheKey). A stage code some live (or recently used)
+  // image has already is shared: an edit recompiles only the stages it changed, equal stages of different units compile
+  // once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
+  // own that links the JITDylibs of the codes it calls; on up to two threads while no other compile runs.
+  struct Group {
+    std::vector<llvm::Function*> fns;  // [0] the stage function (a ramp-mode group: its functions)
+    std::vector<uint32_t> callees;     // groups whose functions these call (earlier in `groups`)
+    Key key;
+    int32_t sameAs = -1;  // an earlier group of this module with the same key
+    std::shared_ptr<StageCode> code;
+    uint32_t instructions = 0;
+    llvm::SmallVector<char, 0> bitcode;  // (misses) the group's module, for a fresh context
+    std::vector<uint8_t> object;
+    uint32_t irInstructions = 0;  // after optimisation
+  };
+  std::vector<Group> groups;  // callees before their callers
+  std::unordered_map<const llvm::Function*, std::pair<uint32_t, uint32_t>> placeOf;  // function → (group, index)
+  auto definedCallees = [](llvm::Function& f) {
+    std::vector<llvm::Function*> out;
+    for (llvm::BasicBlock& bb : f)
+      for (llvm::Instruction& in : bb)
+        if (auto* call = llvm::dyn_cast<llvm::CallBase>(&in))
+          if (llvm::Function* callee = call->getCalledFunction(); callee != nullptr && !callee->isDeclaration() &&
+                                                                  std::find(out.begin(), out.end(), callee) == out.end())
+            out.push_back(callee);
+    return out;
+  };
+  auto addGroup = [&](llvm::Function* top) -> uint32_t {
+    if (const auto it = placeOf.find(top); it != placeOf.end()) return it->second.first;
+    // The ramp-mode functions it calls (and theirs, if any), in first-call order.
+    Group helpers;
+    std::vector<llvm::Function*> stack = definedCallees(*top);
+    std::reverse(stack.begin(), stack.end());
+    while (!stack.empty()) {
+      llvm::Function* f = stack.back();
+      stack.pop_back();
+      if (placeOf.contains(f) || std::find(helpers.fns.begin(), helpers.fns.end(), f) != helpers.fns.end()) continue;
+      helpers.fns.push_back(f);
+      std::vector<llvm::Function*> more = definedCallees(*f);
+      stack.insert(stack.end(), more.rbegin(), more.rend());
+    }
+    Group gr;
+    gr.fns = {top};
+    if (!helpers.fns.empty()) {
+      const auto h = static_cast<uint32_t>(groups.size());
+      for (uint32_t i = 0; i < helpers.fns.size(); ++i) {
+        placeOf[helpers.fns[i]] = {h, i};
+        helpers.instructions += static_cast<uint32_t>(helpers.fns[i]->getInstructionCount());
       }
+      groups.push_back(std::move(helpers));
     }
-    for (const llvm::Function& f : *mod) st.irInstructions += static_cast<uint32_t>(f.getInstructionCount());
-    t1 = clock::now();
-    if (!gen->stageFunctions.empty()) {
-      auto obj = llvm::orc::SimpleCompiler(**tm)(*mod);
-      if (!obj) return llvmError("compiling the module", obj.takeError());
-      objects.push_back(std::move(*obj));
-    }
-    st.machineCodeMs = msSince(t1);
-  } else {
-    // PF.4 (splitParts): the functions in `parts` modules (largest first, each to the lightest part), handed to fresh
-    // contexts as bitcode. The parts run on helper threads only while this is the session's only compile (an edit's:
-    // its latency is what the split is for); with other compiles running every core is busy already, so they run
-    // here, one after the other (the same objects either way).
-    t1 = clock::now();
-    std::vector<llvm::Function*> defs;
-    for (llvm::Function& f : *mod)
-      if (!f.isDeclaration()) defs.push_back(&f);
-    std::vector<size_t> order(defs.size());
-    for (size_t k = 0; k < order.size(); ++k) order[k] = k;
-    std::stable_sort(order.begin(), order.end(),
-                     [&](size_t a, size_t b) { return defs[a]->getInstructionCount() > defs[b]->getInstructionCount(); });
-    std::vector<uint64_t> load(parts, 0);
-    std::unordered_map<const llvm::GlobalValue*, uint32_t> partOf;
-    for (size_t k : order) {
-      const auto p = static_cast<uint32_t>(std::min_element(load.begin(), load.end()) - load.begin());
-      load[p] += defs[k]->getInstructionCount() + 1;
-      partOf[defs[k]] = p;
-      if (defs[k]->hasLocalLinkage()) defs[k]->setLinkage(llvm::GlobalValue::ExternalLinkage);  // called across parts
-    }
-    std::vector<llvm::SmallVector<char, 0>> bitcode(parts);
-    for (uint32_t p = 0; p < parts; ++p) {
-      llvm::ValueToValueMapTy vmap;
-      auto part = llvm::CloneModule(*mod, vmap, [&](const llvm::GlobalValue* gv) {
-        const auto it = partOf.find(gv);
-        return it != partOf.end() && it->second == p;
-      });
-      llvm::raw_svector_ostream os(bitcode[p]);
-      llvm::WriteBitcodeToFile(*part, os);
-    }
-    mod.reset();
-    ctx.reset();
-    const double splitMs = msSince(t1);
-    struct Part {
-      std::unique_ptr<llvm::MemoryBuffer> object;
-      uint32_t irInstructions = 0;
-      double optimiseMs = 0, machineCodeMs = 0;
-      std::string error;
-      std::exception_ptr thrown;
-    };
-    std::vector<Part> out(parts);
-    const int priority = GetThreadPriority(GetCurrentThread());
-    auto work = [&](uint32_t p) {
-      Part& r = out[p];
-      try {
-        auto machine = s.leaseTm();
-        if (!machine) {
-          r.error = machine.error().message;
-          return;
+    gr.instructions = static_cast<uint32_t>(top->getInstructionCount());
+    groups.push_back(std::move(gr));
+    const auto g = static_cast<uint32_t>(groups.size() - 1);
+    placeOf[top] = {g, 0};
+    return g;
+  };
+  std::vector<uint32_t> stageGroup(gen->stageFunctions.size()), pairGroup(gen->stageFunctions.size(), UINT32_MAX);
+  for (size_t k = 0; k < gen->stageFunctions.size(); ++k) {
+    stageGroup[k] = addGroup(mod->getFunction(gen->stageFunctions[k]));
+    if (!gen->pairFunctions[k].empty()) pairGroup[k] = addGroup(mod->getFunction(gen->pairFunctions[k]));
+  }
+  for (uint32_t g = 0; g < groups.size(); ++g)  // the groups each group's functions call (always earlier ones)
+    for (llvm::Function* f : groups[g].fns)
+      for (llvm::Function* callee : definedCallees(*f))
+        if (const uint32_t c = placeOf.at(callee).first;
+            c != g && std::find(groups[g].callees.begin(), groups[g].callees.end(), c) == groups[g].callees.end()) {
+          if (c > g) return Error{ErrorCode::Unknown, "jit: a stage function calls a later one", {}};
+          groups[g].callees.push_back(c);
         }
+  auto origin = [&](uint32_t g) { return groups[g].sameAs >= 0 ? static_cast<uint32_t>(groups[g].sameAs) : g; };
+  t1 = clock::now();
+  std::unordered_map<Key, uint32_t, detail::KeyHash> firstOf;
+  std::vector<uint32_t> misses;
+  uint64_t missInstructions = 0;
+  for (uint32_t g = 0; g < groups.size(); ++g) {
+    Group& gr = groups[g];
+    const std::unordered_set<const llvm::GlobalValue*> in(gr.fns.begin(), gr.fns.end());
+    llvm::ValueToValueMapTy vmap;
+    std::unique_ptr<llvm::Module> one = llvm::CloneModule(*mod, vmap, [&](const llvm::GlobalValue* gv) { return in.contains(gv); });
+    for (const uint32_t c : gr.callees)  // declared under their stage codes' symbols
+      for (uint32_t i = 0; i < groups[c].fns.size(); ++i) {
+        auto* decl = llvm::cast<llvm::Function>(vmap[groups[c].fns[i]]);
+        const std::string name = stageSymbol(groups[c].key, i);
+        if (llvm::Function* same = one->getFunction(name); same != nullptr && same != decl) {  // (never expected)
+          decl->replaceAllUsesWith(same);
+          decl->eraseFromParent();
+        } else {
+          decl->setName(name);
+        }
+      }
+    for (auto it = one->begin(); it != one->end();) {  // the module's other functions, declared by the clone
+      llvm::Function& f = *it++;
+      if (f.isDeclaration() && f.use_empty()) f.eraseFromParent();
+    }
+    one->setModuleIdentifier("pq_stage");
+    one->setSourceFileName("pq_stage");
+    std::vector<llvm::Function*> fs;
+    for (llvm::Function* f : gr.fns) {
+      fs.push_back(llvm::cast<llvm::Function>(vmap[f]));
+      fs.back()->setLinkage(llvm::GlobalValue::ExternalLinkage);  // (ramp-mode functions: called from another object)
+    }
+    for (uint32_t i = 0; i < fs.size(); ++i) fs[i]->setName("f_" + std::to_string(i));
+    {
+      llvm::raw_svector_ostream os(gr.bitcode);
+      llvm::WriteBitcodeToFile(*one, os);
+    }
+    gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
+    if (const auto [it, fresh] = firstOf.emplace(gr.key, g); !fresh) {
+      gr.sameAs = static_cast<int32_t>(it->second);
+      gr.bitcode = {};
+      continue;
+    }
+    {
+      std::lock_guard lock(s.mutex);
+      if (auto it = s.stageCodes.find(gr.key); it != s.stageCodes.end()) gr.code = it->second.lock();
+    }
+    if (gr.code) {
+      gr.bitcode = {};
+      continue;
+    }
+    misses.push_back(g);  // (its functions get their symbols, stageSymbol, when its bitcode is read to compile it)
+    missInstructions += gr.instructions;
+  }
+  mod.reset();  // the IR and its context go before the compiles
+  ctx.reset();
+  st.codegenMs += msSince(t1);
+  // Largest first: with two threads the last group to start is a small one.
+  std::stable_sort(misses.begin(), misses.end(), [&](uint32_t a, uint32_t b) { return groups[a].instructions > groups[b].instructions; });
+
+  struct Worker {
+    double optimiseMs = 0, machineCodeMs = 0;
+    std::string error;
+    std::exception_ptr thrown;
+  };
+  std::atomic<size_t> nextMiss{0};
+  auto work = [&](Worker& w) {
+    try {
+      auto machine = s.leaseTm();
+      if (!machine) {
+        w.error = machine.error().message;
+        return;
+      }
+      for (size_t q; (q = nextMiss.fetch_add(1)) < misses.size();) {
+        Group& gr = groups[misses[q]];
         llvm::LLVMContext c;
-        auto m = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(bitcode[p].data(), bitcode[p].size()), "pq_part"), c);
+        auto m = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(gr.bitcode.data(), gr.bitcode.size()), "pq_stage"), c);
         if (!m) {
-          r.error = llvm::toString(m.takeError());
+          w.error = llvm::toString(m.takeError());
           return;
         }
+        for (uint32_t i = 0; i < gr.fns.size(); ++i)  // "f_<i>" → what its callers declare
+          if (llvm::Function* f = (*m)->getFunction("f_" + std::to_string(i))) f->setName(stageSymbol(gr.key, i));
         auto t = clock::now();
         optimise(**m, **machine);
-        r.optimiseMs = msSince(t);
-        if (const char* dump = std::getenv("PQ_JIT_DUMP"); dump != nullptr && *dump != '\0') {  // per part
-          const std::string base = std::string(dump) + std::to_string(id) + "_part" + std::to_string(p);
+        w.optimiseMs += msSince(t);
+        // Developer aid (compiler.h): PQ_JIT_DUMP=<path prefix> writes each compiled group's optimised IR and assembly.
+        if (const char* dump = std::getenv("PQ_JIT_DUMP"); dump != nullptr && *dump != '\0') {
+          const std::string base = std::string(dump) + std::to_string(id) + "_" + gr.key.hex();
           std::error_code ec;
           llvm::raw_fd_ostream os(base + ".ll", ec);
           if (!ec) (*m)->print(os, nullptr);
@@ -899,46 +1138,42 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
             if (!(*machine)->addPassesToEmitFile(pm, as, nullptr, llvm::CodeGenFileType::AssemblyFile)) pm.run(*clone);
           }
         }
-        for (const llvm::Function& f : **m) r.irInstructions += static_cast<uint32_t>(f.getInstructionCount());
+        for (const llvm::Function& f : **m) gr.irInstructions += static_cast<uint32_t>(f.getInstructionCount());
         t = clock::now();
         auto obj = llvm::orc::SimpleCompiler(**machine)(**m);
         if (!obj) {
-          r.error = llvm::toString(obj.takeError());
+          w.error = llvm::toString(obj.takeError());
           return;
         }
-        r.object = std::move(*obj);
-        r.machineCodeMs = msSince(t);
-      } catch (...) {
-        r.thrown = std::current_exception();
+        const auto* b = reinterpret_cast<const uint8_t*>((*obj)->getBufferStart());
+        gr.object.assign(b, b + (*obj)->getBufferSize());
+        w.machineCodeMs += msSince(t);
       }
-    };
-    const bool parallel = s.active.load() == 1;
-    std::vector<std::thread> helpers;
-    std::vector<uint32_t> here = {0};  // the parts this thread compiles
-    for (uint32_t p = 1; p < parts; ++p) {
-      bool started = false;
-      if (parallel) try {
-          helpers.emplace_back([&, p] {
-            SetThreadPriority(GetCurrentThread(), priority);
-            work(p);
-          });
-          started = true;
-        } catch (const std::system_error&) {  // no thread: compiled here
-        }
-      if (!started) here.push_back(p);
+    } catch (...) {
+      w.thrown = std::current_exception();
     }
-    for (uint32_t p : here) work(p);
-    for (std::thread& h : helpers) h.join();
-    for (Part& r : out) {
-      if (r.thrown) std::rethrow_exception(r.thrown);
-      if (!r.error.empty()) return Error{ErrorCode::Unknown, "jit: compiling a part: " + r.error, {}};
-      st.irInstructions += r.irInstructions;
-      st.optimiseMs = parallel ? std::max(st.optimiseMs, r.optimiseMs) : st.optimiseMs + r.optimiseMs;
-      st.machineCodeMs = parallel ? std::max(st.machineCodeMs, r.machineCodeMs) : st.machineCodeMs + r.machineCodeMs;
-      objects.push_back(std::move(r.object));
-    }
-    st.codegenMs += splitMs;
+  };
+  const bool parallel = s.active.load() == 1 && misses.size() >= 2 && missInstructions >= kParallelInstructions;
+  Worker here, helper;
+  {
+    std::thread helperThread;
+    if (parallel) try {
+        const int priority = GetThreadPriority(GetCurrentThread());
+        helperThread = std::thread([&, priority] {
+          SetThreadPriority(GetCurrentThread(), priority);
+          work(helper);
+        });
+      } catch (const std::system_error&) {  // no thread: all compiled here
+      }
+    work(here);
+    if (helperThread.joinable()) helperThread.join();
   }
+  for (Worker* w : {&here, &helper}) {
+    if (w->thrown) std::rethrow_exception(w->thrown);
+    if (!w->error.empty()) return Error{ErrorCode::Unknown, "jit: compiling a stage function: " + w->error, {}};
+  }
+  st.optimiseMs = parallel ? std::max(here.optimiseMs, helper.optimiseMs) : here.optimiseMs;
+  st.machineCodeMs = parallel ? std::max(here.machineCodeMs, helper.machineCodeMs) : here.machineCodeMs;
 
   // The code may be shared and stored only if every pointer-table slot it added is inside the executable (functions,
   // static data): those are the same in every image of this key and at the same offset in every run of this binary.
@@ -954,43 +1189,40 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   if (!cacheable) count(&CacheCounters::uncacheable);
   const bool store = cacheable && !cc.dir.empty() && storeEntry;
 
-  // Link the object(s) into the code's JITDylib.
+  // Link each compiled group into a JITDylib of its own (stage functions looked up now, not on the audio thread).
   t1 = clock::now();
-  std::vector<std::vector<uint8_t>> stored;  // a copy for the disk cache
-  mod.reset();  // the IR and its context go before the link
-  ctx.reset();
-  if (!objects.empty()) {
-    auto jd = s.jit->createJITDylib("pq_code" + std::to_string(s.nextId.fetch_add(1)));
-    if (!jd) return llvmError("creating a JITDylib", jd.takeError());
-    code->es = &s.jit->getExecutionSession();
-    code->jd = &*jd;  // from here `code` owns the JITDylib: released if anything below fails
+  for (uint32_t g = 0; g < groups.size(); ++g) {  // callees first
+    Group& gr = groups[g];
+    if (gr.code || gr.sameAs >= 0) continue;
+    std::vector<std::shared_ptr<StageCode>> deps;
+    for (const uint32_t c : gr.callees) deps.push_back(groups[origin(c)].code);
+    gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps);
+    if (!gr.code) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   }
-  code->objects = static_cast<uint32_t>(objects.size());
-  for (std::unique_ptr<llvm::MemoryBuffer>& obj : objects) {
-    code->objectBytes += obj->getBufferSize();
-    auto file = llvm::object::ObjectFile::createObjectFile(obj->getMemBufferRef());
-    if (!file) return llvmError("reading the object", file.takeError());
-    for (const llvm::object::SymbolRef& sym : (*file)->symbols()) {
-      auto name = sym.getName();
-      if (!name) return llvmError("reading the object", name.takeError());
-      if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") code->stackProbes = true;
-    }
-    if (store) {
-      const auto* b = reinterpret_cast<const uint8_t*>(obj->getBufferStart());
-      stored.emplace_back(b, b + obj->getBufferSize());
-    }
-    if (auto err = s.jit->addObjectFile(*code->jd, std::move(obj))) return llvmError("adding the object", std::move(err));
+  uint32_t distinct = 0;
+  for (const Group& gr : groups) distinct += gr.sameAs < 0 ? 1u : 0u;
+  {
+    std::lock_guard lock(s.mutex);
+    s.counters.stageCompiles += misses.size();
+    s.counters.stageHits += distinct - misses.size();
   }
+  st.stagesCompiled = static_cast<uint32_t>(misses.size());
+  st.stagesShared = distinct - static_cast<uint32_t>(misses.size());
+  auto stageCode = [&](uint32_t g) -> const std::shared_ptr<StageCode>& { return groups[origin(g)].code; };
+  for (const Group& gr : groups)
+    if (gr.sameAs < 0) {
+      code->parts.push_back(gr.code);
+      code->objectBytes += gr.code->object.size();
+      code->stackProbes = code->stackProbes || gr.code->stackProbes;
+      st.irInstructions += gr.code->irInstructions;
+    }
+  code->objects = static_cast<uint32_t>(code->parts.size());
   code->fns.assign(gen->stageFunctions.size(), nullptr);
   code->pairFns.assign(gen->stageFunctions.size(), nullptr);
   for (size_t k = 0; k < gen->stageFunctions.size(); ++k) {
-    auto sym = s.jit->lookup(*code->jd, gen->stageFunctions[k]);  // links the object now, not on the audio thread
-    if (!sym) return llvmError("looking up a stage function", sym.takeError());
-    code->fns[k] = sym->toPtr<detail::StageFn>();
-    if (gen->pairFunctions[k].empty()) continue;
-    auto pair = s.jit->lookup(*code->jd, gen->pairFunctions[k]);
-    if (!pair) return llvmError("looking up a pair function", pair.takeError());
-    code->pairFns[k] = pair->toPtr<detail::StageFn>();
+    code->fns[k] = stageCode(stageGroup[k])->fn;
+    if (pairGroup[k] == UINT32_MAX) continue;
+    code->pairFns[k] = stageCode(pairGroup[k])->fn;
     ++code->pairedStages;
   }
   st.machineCodeMs += msSince(t1);
@@ -1004,8 +1236,10 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   tc = clock::now();
   if (store) {
     detail::Entry e;
-    e.stageFunctions = gen->stageFunctions;
-    e.pairFunctions = gen->pairFunctions;
+    for (size_t k = 0; k < gen->stageFunctions.size(); ++k) {
+      e.stageFunctions.push_back(stageCode(stageGroup[k])->sym);
+      e.pairFunctions.push_back(pairGroup[k] == UINT32_MAX ? std::string() : stageCode(pairGroup[k])->sym);
+    }
     e.hostSlots = hostSlots;
     for (const void* p : code->fnSlots) e.fnOffsets.push_back(reinterpret_cast<uintptr_t>(p) - bin.base);
     e.irHash = irHash;
@@ -1015,7 +1249,16 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     e.calledOps = code->calledOps;
     e.chainedOps = code->chainedOps;
     e.stackProbes = code->stackProbes;
-    e.objects = std::move(stored);
+    std::unordered_map<Key, uint32_t, detail::KeyHash> partOf;
+    for (const auto& part : code->parts) {
+      std::vector<uint32_t> deps;
+      for (const auto& d : part->deps) deps.push_back(partOf.at(d->key));  // (callees come first)
+      partOf.emplace(part->key, static_cast<uint32_t>(e.objects.size()));
+      e.objects.push_back(part->object);
+      e.objectKeys.push_back(part->key);
+      e.objectInstructions.push_back(part->irInstructions);
+      e.objectDeps.push_back(std::move(deps));
+    }
     const uint64_t written = detail::writeEntry(cc.dir, key, e);
     std::lock_guard storeLock(s.storeMutex);
     const bool sized = s.sizedDir == cc.dir;

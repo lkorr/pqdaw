@@ -23,7 +23,8 @@
 // itself).
 //
 // Developer aid: with the environment variable PQ_JIT_DUMP=<path prefix>, compile() writes every image's optimised
-// IR (<prefix><n>.ll) and assembly (<prefix><n>.s), n = the image's number in this process (T1b.2).
+// IR and assembly per stage code it compiles (<prefix><n>_<stage key>.ll / .s), n = the image's number in
+// this process (T1b.2; PX.5: per group).
 //
 // Compile cache (T1b.4, pq/jit/cache.h): compile() first looks the machine code up in memory (a live image with the
 // same key shares it), then on disk (CacheConfig), and runs LLVM only on a miss. A cached image is bit-identical in
@@ -33,9 +34,12 @@
 // writes the cache directory). PF.4: any number of threads may compile at once (engine::BackgroundCompiler's pool):
 // each compile has its own LLVM context and a TargetMachine of its own, they share the LLJIT and the cache; a compile
 // of a key another compile is running waits for it and shares its code. The machine code does not depend on how many
-// compile at once. A module of >= 3000 IR instructions is split by function into two parts compiled to two objects,
-// in parallel while no other compile runs (an edit's latency: the 30-track fixture's largest unit 161 → 113 ms), one
-// after the other otherwise; the split depends on the module only. The returned image's process() is RT-safe. An image
+// compile at once. PX.5: an image's code is one object per stage code (a stage or pair function; the ramp-mode
+// functions one calls), keyed by its own IR and the options; a stage code equal to one a live image has (or a recently
+// used one: up to 32 MiB of them stay alive after their images are gone) is shared, not compiled, so an edit compiles
+// only the stages it changed (a constant in the 30-track fixture's voice code 77 → 37 ms). The codes to compile run
+// on two threads while no other compile runs (an edit's latency), on this one otherwise; each object depends on its
+// code only. The returned image's process() is RT-safe. An image
 // keeps its machine code alive on its own (it may outlive the Compiler); destroy it off the audio thread. Destroying it
 // never waits for a compile in progress (M1 review L6): its code is released at once when no compile runs, else by
 // the last running compile when it ends.
@@ -96,7 +100,10 @@ struct CompileStats {
   uint32_t chainedOps = 0;      // inline ops that run in a chain: one loop over frames for several regions (OP.5)
   uint32_t pairedStages = 0;    // voice stages that got a two-group function (VoiceCode::Pairs*, T1b.2)
   uint64_t objectBytes = 0;     // size of the machine-code object(s) linked
-  uint32_t objects = 0;         // machine-code objects linked: 2 for a module split by function (PF.4), else 0 or 1
+  uint32_t objects = 0;         // machine-code objects linked: PX.5, one per distinct stage code
+  uint32_t stagesCompiled = 0;  // PX.5 (fresh compiles): stage codes (a stage or pair function, a stage's ramp-mode
+                                // functions) compiled by LLVM …
+  uint32_t stagesShared = 0;    // … and taken from live code (an edit's unchanged stages, equal stages of other units)
   bool stackProbes = false;     // the object calls __chkstk: some stage function has a frame > 4 KiB, whose guard-page
                                 // probes may fault on the audio thread the first time (must stay false; tests/jit)
   bool refine = false;          // CompileOptions::quickFirst gave a first image: compile without it for the final one

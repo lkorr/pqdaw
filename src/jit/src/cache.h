@@ -58,7 +58,10 @@ struct Entry {
   uint64_t objectBytes = 0;
   uint32_t irInstructions = 0, inlinedOps = 0, calledOps = 0, chainedOps = 0;
   bool stackProbes = false;
-  std::vector<std::vector<uint8_t>> objects;  // the COFF object(s): PF.4, one per part of a split module
+  std::vector<std::vector<uint8_t>> objects;  // the COFF objects: PX.5, one per distinct generated function …
+  std::vector<Key> objectKeys;                // … its stage key (its top function is "pqs_" + key) …
+  std::vector<uint32_t> objectInstructions;   // … its optimised IR instructions (statistics) …
+  std::vector<std::vector<uint32_t>> objectDeps;  // … and the objects (earlier ones) of the functions it calls
 };
 
 enum class ReadResult { Miss, Hit, Rejected };

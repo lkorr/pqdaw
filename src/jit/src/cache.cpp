@@ -52,8 +52,9 @@ namespace g = pq::graph;
 
 // Entry format: bump kFormat whenever the payload layout or the meaning of a key field changes.
 constexpr char kMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'C', 'C', 'H'};
-constexpr uint32_t kFormat = 7;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
-                                 // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3)
+constexpr uint32_t kFormat = 8;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
+                                 // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3);
+                                 // 8: one object per stage code, with its stage key and the codes it calls (PX.5)
 constexpr uint32_t kHeaderBytes = 64;
 constexpr uint64_t kMaxPayload = uint64_t{256} << 20;
 constexpr const wchar_t* kExt = L".pqjit";
@@ -475,11 +476,22 @@ bool parsePayload(const uint8_t* p, size_t n, Entry& e) {
   e.stackProbes = probes != 0;
   // A schedule without stages has no code (and no object); a split module has one object per part (PF.4).
   uint32_t objects = 0;
-  if (!r.get(objects) || (objects == 0) != (stages == 0) || objects > 64) return false;
+  if (!r.get(objects) || (objects == 0) != (stages == 0) || objects > (1u << 16)) return false;
   e.objects.assign(objects, {});
-  for (std::vector<uint8_t>& o : e.objects) {
+  e.objectKeys.assign(objects, {});
+  e.objectInstructions.assign(objects, 0);
+  e.objectDeps.assign(objects, {});
+  for (uint32_t i = 0; i < objects; ++i) {
+    std::vector<uint8_t>& o = e.objects[i];
     uint64_t objLen = 0;
     const uint8_t* obj = nullptr;
+    uint32_t deps = 0;
+    if (!r.get(e.objectKeys[i].lo) || !r.get(e.objectKeys[i].hi) || !r.get(e.objectInstructions[i]) || !r.get(deps) ||
+        deps > i)
+      return false;
+    e.objectDeps[i].assign(deps, 0);
+    for (uint32_t& d : e.objectDeps[i])
+      if (!r.get(d) || d >= i) return false;
     if (!r.get(objLen) || objLen == 0 || objLen > kMaxPayload || !r.bytes(static_cast<size_t>(objLen), obj)) return false;
     o.assign(obj, obj + objLen);
   }
@@ -509,8 +521,20 @@ std::vector<uint8_t> payloadOf(const Entry& e) {
   s.put(e.calledOps), s.put(e.chainedOps), s.put(static_cast<uint8_t>(e.stackProbes));
   s.put(static_cast<uint32_t>(e.objects.size()));
   std::vector<uint8_t> out = s.bytes();
-  for (const std::vector<uint8_t>& o : e.objects) {
+  for (size_t i = 0; i < e.objects.size(); ++i) {
+    const std::vector<uint8_t>& o = e.objects[i];
+    const uint64_t key[2] = {e.objectKeys[i].lo, e.objectKeys[i].hi};
     const uint64_t len = o.size();
+    const auto* k = reinterpret_cast<const uint8_t*>(key);
+    out.insert(out.end(), k, k + sizeof key);
+    const auto* n = reinterpret_cast<const uint8_t*>(&e.objectInstructions[i]);
+    out.insert(out.end(), n, n + sizeof(uint32_t));
+    const std::vector<uint32_t>& deps = e.objectDeps[i];
+    const auto count = static_cast<uint32_t>(deps.size());
+    const auto* c = reinterpret_cast<const uint8_t*>(&count);
+    out.insert(out.end(), c, c + sizeof count);
+    const auto* d = reinterpret_cast<const uint8_t*>(deps.data());
+    out.insert(out.end(), d, d + deps.size() * sizeof(uint32_t));
     const auto* l = reinterpret_cast<const uint8_t*>(&len);
     out.insert(out.end(), l, l + sizeof len);
     out.insert(out.end(), o.begin(), o.end());

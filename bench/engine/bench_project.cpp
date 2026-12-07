@@ -18,12 +18,16 @@
 //                 private memory above the start
 //   largest unit  PF.4, with --largest N (only that): N fresh compiles of the largest unit's final image (an edit of it
 //                 waits for one): median time and its phases
+//   edit kinds   PX.5, with --edit-kinds N (only that): the edited unit's JIT for several kinds of edit, the unedited
+//                image alive (its unchanged stage functions are shared)
 // Usage: pq_bench_project [--rounds N] [--whole-jit] [--threads-sweep [--sweep-rounds N] [--sweep-threads 1|2|4|6]] [--largest N]
+//                         [--edit-kinds N]
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -375,7 +379,11 @@ int largestUnit(const e::ProjectCompiler& units, int rounds) {
     if (!first.ok()) return 31;
     quick.push_back(qs.totalMs);
     o.quickFirst = false;
-    auto img = jc.value()->compile(*units.unit(big).schedule, o, &st);
+    // A compiler of its own: the quick image may be the final one already (a unit whose pairs are not most of it), and
+    // the first compile's stage code would be shared (PX.5).
+    auto jf = jit::Compiler::create();
+    if (!jf.ok()) return 30;
+    auto img = jf.value()->compile(*units.unit(big).schedule, o, &st);
     if (!img.ok()) return 31;
     total.push_back(st.totalMs);
     gen.push_back(st.codegenMs);
@@ -394,6 +402,80 @@ int largestUnit(const e::ProjectCompiler& units, int rounds) {
   return 0;
 }
 
+// PX.5, with --edit-kinds N (only that): track 10's unit edited in several ways (patch text variants, built as a
+// project of their own); per kind N rounds of: a fresh Compiler compiles the unedited unit (the image that plays),
+// then, with it alive, the edited one (what the edit waits for). Median time of the edited compile and how many of its
+// stage codes were compiled / shared with the playing image.
+int editKinds(const project_fixture::Options& fo, int rounds) {
+  auto unitOf = [&](const std::string& text, std::unique_ptr<project_fixture::Project>& p,
+                    std::unique_ptr<e::ProjectCompiler>& c) -> uint32_t {
+    p = project_fixture::makeProject(fo);
+    if (!p) std::exit(45);
+    const graph::Patch* tp = project_fixture::parseInto(*p, text, "track_edit.pqp", nullptr);
+    if (tp == nullptr) std::exit(46);
+    p->graph.tracks[kEditTrack].patch = tp;
+    c = std::make_unique<e::ProjectCompiler>(options(nullptr));
+    if (!c->build(p->graph).ok()) std::exit(47);
+    return c->partition().unitOf[kEditTrack];
+  };
+  auto compile = [&](jit::Compiler& jc, const e::ProjectCompiler& c, uint32_t u, jit::CompileStats& st) {
+    jit::CompileOptions o;
+    o.maxBlockFrames = kBlock;
+    o.maxVoiceGroups = c.imageVoiceGroups(u);
+    auto img = jc.compile(*c.unit(u).schedule, o, &st);
+    if (!img.ok()) std::exit(48);
+    return std::move(img.value());
+  };
+  struct Variant {
+    const char* name;
+    std::string text;
+  };
+  auto replaced = [](std::string s, const std::string& a, const std::string& b) {
+    const size_t p = s.find(a);
+    if (p == std::string::npos) std::exit(44);
+    return s.replace(p, a.size(), b);
+  };
+  const std::string t0 = project_fixture::trackText(kEditTrack, fo.effects);
+  const Variant variants[] = {
+      {"none", t0},
+      {"synth-constant", replaced(t0, "level: 0.15", "level: 0.3")},  // the S6 edit (a constant in FmSynth's voice code)
+      {"effect-knob", [&] {  // e27 on track 10 is a Comp: its ratio (a param of the device) to 9.5
+         std::string s = t0;
+         const size_t c = s.find("ratio: ", s.find("  e27 = ")) + 7;
+         s.replace(c, s.find(')', c) - c, "9.5");
+         return s;
+       }()},
+      {"add-effect", project_fixture::trackText(kEditTrack, fo.effects + 1)},
+      {"remove-effect", project_fixture::trackText(kEditTrack, fo.effects - 1)},
+      {"equation", replaced(t0, " * vol\n", " * vol * 0.9\n")},
+  };
+  std::unique_ptr<project_fixture::Project> p0;
+  std::unique_ptr<e::ProjectCompiler> c0;
+  const uint32_t u0 = unitOf(t0, p0, c0);
+  for (const Variant& v : variants) {
+    std::unique_ptr<project_fixture::Project> p1;
+    std::unique_ptr<e::ProjectCompiler> c1;
+    const uint32_t u1 = unitOf(v.text, p1, c1);
+    std::vector<double> ms;
+    jit::CompileStats st;
+    for (int r = 0; r < rounds; ++r) {
+      auto jc = jit::Compiler::create();
+      if (!jc.ok()) return 41;
+      jit::CompileStats bs;
+      auto playing = compile(*jc.value(), *c0, u0, bs);
+      auto edited = compile(*jc.value(), *c1, u1, st);
+      ms.push_back(st.totalMs);
+    }
+    std::sort(ms.begin(), ms.end());
+    std::printf("BENCH edit-kind %-16s %4u ops: JIT of the edited unit median %6.1f ms (min %6.1f; %s): %u stage codes "
+                "compiled, %u shared; IR generation %.1f, IR passes %.1f, machine code %.1f ms\n",
+                v.name, c1->unit(u1).ops, ms[ms.size() / 2], ms.front(),
+                st.source == jit::CompileStats::Source::Compiled ? "compiled" : "whole image shared", st.stagesCompiled,
+                st.stagesShared, st.codegenMs, st.optimiseMs, st.machineCodeMs);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -402,12 +484,14 @@ int main(int argc, char** argv) {
   int sweepRounds = 1;
   uint32_t sweepOnly = 0;
   int largest = 0;
+  int editRounds = 0;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) rounds = std::max(1, std::atoi(argv[++i]));
     if (std::strcmp(argv[i], "--whole-jit") == 0) wholeJit = true;
     if (std::strcmp(argv[i], "--threads-sweep") == 0) sweep = true;
     if (std::strcmp(argv[i], "--largest") == 0 && i + 1 < argc) largest = std::max(1, std::atoi(argv[++i]));
     if (std::strcmp(argv[i], "--sweep-rounds") == 0 && i + 1 < argc) sweepRounds = std::max(1, std::atoi(argv[++i]));
+    if (std::strcmp(argv[i], "--edit-kinds") == 0 && i + 1 < argc) editRounds = std::max(1, std::atoi(argv[++i]));
     if (std::strcmp(argv[i], "--sweep-threads") == 0 && i + 1 < argc) sweepOnly = static_cast<uint32_t>(std::atoi(argv[++i]));
   }
   bench::pinCurrentThread(bench::cpuTopology().coreMask(1));
@@ -416,6 +500,7 @@ int main(int argc, char** argv) {
   DenormalGuard dg;
   bench::SystemLoad load;
   const project_fixture::Options fo{30, 28, 3, 5};
+  if (editRounds > 0) return editKinds(fo, editRounds);
   auto proj = project_fixture::makeProject(fo);
   if (!proj) return 1;
   auto jc = jit::Compiler::create();

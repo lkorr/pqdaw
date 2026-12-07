@@ -1,10 +1,12 @@
-// PF.4: parallel JIT compiles (the BackgroundCompiler pool on one jit::Compiler) and big units split by function into
-// two objects. On a generated per-track project (tests/engine/project_fixture.h) whose units are big enough to be
-// split:
+// PF.4: parallel JIT compiles (the BackgroundCompiler pool on one jit::Compiler); PX.5: an image is one object per
+// stage code (a stage or pair function; a stage's ramp-mode functions), shared with live or recent code of the same IR. On a generated per-track project
+// (tests/engine/project_fixture.h):
 //   - the same machine code whatever the number of compile threads: the disk-cache entries written by one worker and
 //     by six are the same files, byte for byte (the cache key unchanged);
-//   - split images, and split images reloaded from the disk cache, play exactly what the interpreted project plays;
-//   - none of them needs stack probes.
+//   - images of several objects, and the same reloaded from the disk cache, play exactly what the interpreted project
+//     plays; none of them needs stack probes;
+//   - an edit of one constant compiles only the stage groups it changed, shares the rest with the playing images, and
+//     the edited project plays exactly what the interpreter plays.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -36,7 +38,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const project_fixture::Options kFixture{4, 12, 3, 1};  // 4 FM instruments, 12 effects each: units over the split size
+const project_fixture::Options kFixture{4, 12, 3, 1};  // 4 FM instruments, 12 effects each
 
 struct TempDir {
   fs::path path;
@@ -76,7 +78,7 @@ std::unique_ptr<jit::Compiler> compilerWith(const fs::path& dir) {
 struct Backend {
   jit::Compiler* compiler = nullptr;
   std::mutex m;
-  uint32_t images = 0, split = 0, probes = 0;
+  uint32_t images = 0, split = 0, probes = 0, stagesCompiled = 0, stagesShared = 0;
   std::vector<jit::CompileStats::Source> sources;
   static pq::Result<std::unique_ptr<eng::ProgramImage>> build(void* self, const g::Schedule& s, uint32_t maxBlock,
                                                               uint32_t groups, const eng::Resources* res) {
@@ -91,21 +93,40 @@ struct Backend {
     ++b.images;
     b.split += st.objects >= 2 ? 1u : 0u;
     b.probes += st.stackProbes ? 1u : 0u;
+    b.stagesCompiled += st.stagesCompiled;
+    b.stagesShared += st.stagesShared;
     b.sources.push_back(st.source);
     return img;
   }
 };
 
-// The fixture played for a while; `backend` null: interpreted.
-std::vector<float> render(Backend* backend) {
-  auto proj = project_fixture::makeProject(kFixture);
-  REQUIRE(proj != nullptr);
+// Track 1's FmSynth `level` constant (0.15 → 0.3): a constant inside the voice code, so a new unit key.
+constexpr uint32_t kEditTrack = 1;
+void editLevel(project_fixture::Project& p) {
+  std::string text = project_fixture::trackText(kEditTrack, kFixture.effects);
+  const size_t at = text.find("level: 0.15");
+  REQUIRE(at != std::string::npos);
+  text.replace(at, 11, "level: 0.3");
+  const g::Patch* tp = project_fixture::parseInto(p, text, "track_edit.pqp", nullptr);
+  REQUIRE(tp != nullptr);
+  p.graph.tracks[kEditTrack].patch = tp;
+}
+
+eng::ProjectCompileOptions compileOptions(Backend* backend) {
   eng::ProjectCompileOptions co;
   co.sampleRate = 48000.0;
   co.maxBlockFrames = 64;
   co.voice.maxVoices = 8;
   if (backend != nullptr) co.backend = {&Backend::build, backend};
-  eng::ProjectCompiler compiler(co);
+  return co;
+}
+
+// The fixture (`edit` applied) played for a while; `backend` null: interpreted.
+std::vector<float> render(Backend* backend, void (*edit)(project_fixture::Project&) = nullptr) {
+  auto proj = project_fixture::makeProject(kFixture);
+  REQUIRE(proj != nullptr);
+  if (edit != nullptr) edit(*proj);
+  eng::ProjectCompiler compiler(compileOptions(backend));
   auto b = compiler.build(proj->graph);
   REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
   std::vector<std::unique_ptr<eng::NoteListSource>> notes;
@@ -218,7 +239,7 @@ TEST_CASE("PF.4: the same machine code with 1 and 6 compile threads (disk entrie
   CHECK(a->counters().compiles == b->counters().compiles);
 }
 
-TEST_CASE("PF.4: split and disk-cached split images play exactly what the interpreter plays; no stack probes") {
+TEST_CASE("PF.4: images of several objects, also from the disk cache, play exactly what the interpreter plays; no stack probes") {
   const std::vector<float> reference = render(nullptr);
   float peak = 0.0f;
   for (float v : reference) peak = std::max(peak, std::fabs(v));
@@ -229,10 +250,10 @@ TEST_CASE("PF.4: split and disk-cached split images play exactly what the interp
     Backend fresh;
     fresh.compiler = c.get();
     CHECK(sameBits(render(&fresh), reference));
-    CHECK(fresh.split >= 1);  // some unit is big enough to be split into two objects
-    CHECK(fresh.split < fresh.images);  // and some is not
+    CHECK(fresh.split >= 1);  // some unit has several stage objects
+    CHECK(fresh.split < fresh.images);  // and some has one (the master)
     CHECK(fresh.probes == 0);
-    MESSAGE("fixture: " << fresh.images << " unit images, " << fresh.split << " split");
+    MESSAGE("fixture: " << fresh.images << " unit images, " << fresh.split << " of several objects");
   }
   auto c = compilerWith(dir.path);  // a new process, as far as the cache is concerned: every image from disk
   Backend disk;
@@ -240,5 +261,36 @@ TEST_CASE("PF.4: split and disk-cached split images play exactly what the interp
   CHECK(sameBits(render(&disk), reference));
   CHECK(c->counters().compiles == 0);
   CHECK(std::count(disk.sources.begin(), disk.sources.end(), jit::CompileStats::Source::Disk) >= 1);
-  CHECK(disk.split >= 1);  // the split units' entries hold both objects
+  CHECK(disk.split >= 1);  // their entries hold every object
+}
+
+TEST_CASE("PX.5: an edit compiles only the stage functions it changed; the edited project plays what the interpreter plays") {
+  const std::vector<float> reference = render(nullptr, &editLevel);
+  auto c = compilerWith({});
+  Backend be;
+  be.compiler = c.get();
+  {
+    // The unedited project's JIT images; gone before the edited project compiles, as in the app (an edit swaps the
+    // unit to an interpreted image first): their stage code is kept by the compiler's recently-used set.
+    auto proj = project_fixture::makeProject(kFixture);
+    REQUIRE(proj != nullptr);
+    eng::ProjectCompiler playing(compileOptions(&be));
+    REQUIRE(playing.build(proj->graph).ok());
+  }
+  REQUIRE(be.stagesCompiled > 0);
+  const uint64_t unitCompiles = c->counters().compiles;
+  const uint64_t stageCompiles = c->counters().stageCompiles;
+  Backend edited;
+  edited.compiler = c.get();
+  CHECK(sameBits(render(&edited, &editLevel), reference));
+  CHECK(c->counters().compiles == unitCompiles + edited.images);  // every unit's image is built again …
+  // … but LLVM runs only for the edited track's stage groups that hold the constant (its voice code).
+  const uint64_t compiledNow = c->counters().stageCompiles - stageCompiles;
+  CHECK(compiledNow >= 1);
+  CHECK(edited.stagesCompiled == compiledNow);
+  CHECK(compiledNow * 4 < be.stagesCompiled);
+  CHECK(edited.stagesShared >= be.stagesCompiled - compiledNow);
+  CHECK(edited.probes == 0);
+  MESSAGE("edit: " << compiledNow << " stage groups compiled, " << edited.stagesShared << " shared (the unedited project compiled "
+                   << be.stagesCompiled << ")");
 }
