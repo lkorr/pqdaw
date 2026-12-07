@@ -23,10 +23,10 @@ constexpr const char* kNumberFields[] = {"start", "length", "stretch", "decay", 
 constexpr DataFieldSpec kDataFields[] = {
     {"start", "Start", 0.0, 0.0, 10.0, 0, dsp::CurvePreset::Exp0, 9.0, dsp::CurveUnit::Seconds},
     {"length", "Length", dsp::kConvMaxSeconds, 0.01, dsp::kConvMaxSeconds, 0, dsp::CurvePreset::Exponential, 0.0,
-     dsp::CurveUnit::Seconds},
+     dsp::CurveUnit::Seconds, "Full"},  // (the top: the whole IR from Start)
     {"stretch", "Stretch", 1.0, 0.5, 2.0, 0, dsp::CurvePreset::Octave, 0.0, dsp::CurveUnit::None},
     {"decay", "Decay", dsp::kConvMaxSeconds, 0.05, dsp::kConvMaxSeconds, 0, dsp::CurvePreset::Exponential, 0.0,
-     dsp::CurveUnit::Seconds},
+     dsp::CurveUnit::Seconds, "Off"},  // (the top: no extra fade)
     {"reverse", "Reverse", 0.0, 0.0, 1.0, 2, dsp::CurvePreset::Linear, 0.0, dsp::CurveUnit::None},
 };
 

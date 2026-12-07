@@ -289,13 +289,14 @@ TEST_CASE("sample picker: Tab over a lane, type, arrow (audition), Enter — the
   CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Tight.wav")) == 1);
 }
 
-TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit and stops the audition; hovering auditions") {
+TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit and stops the audition; hovering only highlights") {
   Fixture f("click");
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "snare");
   REQUIRE(m->rows().size() == 1);
   const size_t h0 = f.history();
-  // Hovering a row moves the highlight there and plays it; Esc closes: no edit, the preview stopped.
+  // Hovering a row moves the highlight there (BR.X: without playing it); an arrow plays; Esc closes: no edit, the
+  // preview stopped.
   f.d.press("Backspace");
   f.d.press("Backspace");
   f.d.press("Backspace");
@@ -305,10 +306,15 @@ TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit
   f.d.tree().layoutNow();
   const IRect r2 = m->rowRect(2);
   REQUIRE_FALSE(r2.empty());
+  const size_t played0 = f.preview.played.size();
   f.d.move({static_cast<float>(r2.x + r2.w / 3), static_cast<float>(r2.y + r2.h / 2)});
   CHECK(m->highlighted() == 2);
-  REQUIRE(f.preview.played.size() == 1);
-  CHECK(f.preview.played[0].path == f.index->path(f.entry("Snare.wav")));
+  CHECK(f.preview.played.size() == played0);
+  f.d.press("Up");
+  f.d.press("Down");
+  CHECK(m->highlighted() == 2);
+  REQUIRE(f.preview.played.size() == played0 + 2);
+  CHECK(f.preview.played.back().path == f.index->path(f.entry("Snare.wav")));
   CHECK(f.preview.isPlaying);
   CHECK(f.d.press("Escape") == KeyResult::Widget);
   f.d.step();
@@ -527,4 +533,129 @@ TEST_CASE("render: arrangement-sample-picker (Tab in the arrangement: the most u
   ImageDiff d;
   CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
   MESSAGE(std::string(name) << ": " << pq::ui::test::describe(d));
+}
+
+TEST_CASE("BR.X sample picker: hover never auditions; after the arrows a nudge of the mouse keeps their highlight, a real move takes it") {
+  Fixture f("hover");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
+  REQUIRE(m->rows().size() == 4);
+  f.d.tree().layoutNow();
+  const IRect r1 = m->rowRect(1), r3 = m->rowRect(3);
+  const size_t played0 = f.preview.played.size();
+  // A sweep across every row: highlighted on the way, nothing played.
+  for (int32_t i = 0; i < 4; ++i) {
+    const IRect r = m->rowRect(i);
+    f.d.move({static_cast<float>(r.x + r.w / 3), static_cast<float>(r.y + r.h / 2)});
+    CHECK(m->highlighted() == i);
+  }
+  CHECK(f.preview.played.size() == played0);
+  // The pointer rests on row 1; the arrows go to row 3 and play it.
+  const Vec2 rest{static_cast<float>(r1.x + r1.w / 3), static_cast<float>(r1.y + r1.h / 2)};
+  f.d.move(rest);
+  REQUIRE(m->highlighted() == 1);
+  f.d.press("Down");
+  f.d.press("Down");
+  CHECK(m->highlighted() == 3);
+  CHECK(f.preview.played.size() == played0 + 2);
+  // A nudge (2 px): the keyboard's row stays, nothing plays again.
+  f.d.move({rest.x + 2.0f, rest.y + 1.0f});
+  CHECK(m->highlighted() == 3);
+  CHECK(f.preview.played.size() == played0 + 2);
+  // A real move: hover takes over (no audition).
+  f.d.move({static_cast<float>(r3.x + r3.w / 3), static_cast<float>(r1.y + r1.h / 2) - 12.0f});
+  f.d.move(rest);
+  CHECK(m->highlighted() == 1);
+  CHECK(f.preview.played.size() == played0 + 2);
+  f.d.press("Escape");
+}
+
+TEST_CASE("BR.X sample picker: the panic chord and the F-keys pass through; held Tab does not flip the sort; the pill with no text") {
+  Fixture f("keys");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
+  // What a focused text field lets through is not kept from the app's bindings (the panic; F12, which the app's window
+  // loop takes before the tree anyway; Ctrl+S goes the same way, not pressed here: no save in a test).
+  for (const char* chord : {"F12", "Ctrl+Shift+Space"}) {
+    CAPTURE(chord);
+    CHECK(f.d.press(chord) != KeyResult::Widget);
+    CHECK(f.picker() == m);
+  }
+  CHECK(f.d.press("Ctrl+A") == KeyResult::Widget);  // (the field's own: kept)
+  // No text: the list is the most used first, so the pill shows Most used and neither Tab nor a click changes it.
+  f.ctx.setViewPrefs([&] { ViewPrefs p = f.ctx.viewPrefs(); p.samplePickerSort = SampleSort::Relevance; return p; }());
+  CHECK(m->shownSort() == SampleSort::MostUsed);
+  f.d.press("Tab");
+  CHECK(m->sort() == SampleSort::Relevance);
+  f.d.tree().layoutNow();
+  const IRect sr = m->sortRect(SampleSort::MostUsed);
+  f.d.click({static_cast<float>(sr.x + sr.w / 2), static_cast<float>(sr.y + sr.h / 2)});
+  CHECK(m->sort() == SampleSort::Relevance);
+  CHECK(f.picker() == m);
+  // With text: Tab switches; its auto-repeat (Tab held) does not.
+  REQUIRE(f.d.type("k"));
+  REQUIRE(f.pumpUntil([&] { return Fixture::delivered(*m, "k") && m->query() == "k"; }));
+  CHECK(m->shownSort() == SampleSort::Relevance);
+  f.d.press("Tab");
+  CHECK(m->sort() == SampleSort::MostUsed);
+  for (int i = 0; i < 5; ++i) (void)f.d.keyDown(key::kTab, mod::kNone, true);
+  CHECK(m->sort() == SampleSort::MostUsed);
+  CHECK(m->shownSort() == SampleSort::MostUsed);
+  f.d.press("Escape");
+}
+
+TEST_CASE("BR.X sample picker: a new index from the indexer keeps the highlighted sample and the scroll") {
+  Fixture f("reindex");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "k");
+  REQUIRE(m->rows().size() >= 3);
+  f.d.press("Down");
+  f.d.press("Down");
+  const int32_t hi = m->highlighted();
+  const std::string name = m->rowName(hi);
+  REQUIRE_FALSE(name.empty());
+  // A background scan publishes a new index (one more file): the same query runs again over it.
+  makeWav(f.dir / "lib" / "Drums" / "Kick Another.wav", 0.2);
+  library::ScanRequest req;
+  req.places = {{u8(f.dir / "lib"), library::PlaceKind::Folder, "Lib"}};
+  library::DiskSource disk;
+  auto idx = library::rebuild(nullptr, req, disk, {}).index;
+  REQUIRE(idx != nullptr);
+  REQUIRE(idx->entryCount() == 5);
+  f.ctx.library().setIndex(idx);
+  REQUIRE(f.pumpUntil([&] { return m->index() == idx; }));
+  CHECK(m->rowName(m->highlighted()) == name);  // the same sample, wherever its row is now
+  f.d.press("Escape");
+}
+
+TEST_CASE("BR.X sample picker: Tab with the pointer outside the arrangement places on the selected track at the insert marker; the help says so") {
+  Fixture f("outside");
+  f.focusArrangement(f.drums, 0);
+  f.ctx.setSelectedTrack(f.other);
+  f.ctx.setStartMarker(6 * kBar);
+  // The pointer over a lane: the help names the lane.
+  {
+    SamplePicker* m = f.openAndType(f.at(f.drums, 2 * kBar), "");
+    CHECK(std::string(m->info().body).find("lane under the pointer") != std::string::npos);
+    f.d.press("Escape");
+    f.d.step();
+    f.d.tree().setFocus(f.arr);  // (the keyboard back on the arrangement, as before the Tab)
+  }
+  // The pointer outside the arrangement (over the window's top edge): the panel opens, Enter places at the marker.
+  f.d.move({3.0f, 3.0f});
+  REQUIRE(f.d.press("Tab") == KeyResult::Widget);
+  f.d.step();
+  SamplePicker* m = f.picker();
+  REQUIRE(m != nullptr);
+  CHECK(std::string(m->info().body).find("selected track at the insert marker") != std::string::npos);
+  REQUIRE(f.d.type("break"));
+  REQUIRE(f.pumpUntil([&] { return m->query() == "break" && m->rows().size() == 1 && Fixture::delivered(*m, "break"); }));
+  const size_t h0 = f.history();
+  f.d.press("Return");
+  f.d.step();
+  CHECK(f.history() == h0 + 1);
+  CHECK(f.track(f.drums).clips.empty());
+  const doc::Track& t = f.track(f.other);
+  REQUIRE(t.clips.size() == 1);
+  CHECK(t.clips[0].audio->start == 6 * kBar);
 }

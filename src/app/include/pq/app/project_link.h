@@ -547,7 +547,8 @@ public:
   void setUiPoster(std::function<void(std::function<void()>)> post);
   // UI thread: waits (at most the timeout) until every sample load requested so far has finished, then publishes the
   // audio sequences again if any did, and until the mips those publishes asked for are built (T5.x-perf-audio: a
-  // render reads the same frames whatever the timing). flush() calls it. False on timeout.
+  // render reads the same frames whatever the timing). flush() calls it. BR.X: and until the IR prep jobs are done.
+  // False on timeout.
   bool waitForSamples(double timeoutSeconds = 60.0);
   // T5.7: starts loading a file a drag brings in (the views' sample preloader: ViewContext::setSamplePreloader), so it
   // is in the pool when the drop commits and plays at once. `absPath` is in doc::absoluteSamplePath form (the path a
@@ -623,9 +624,12 @@ public:
   std::shared_ptr<const NoteStageStatus> noteStageStatus(doc::DeviceId device) const;
   // CV.2: what the face of Convolution Reverb engine `device` (its meta:convolver block) shows of its IR — the source's
   // envelope and length, the prepared IR's measured RT60 (pq/dsp/conv_irs.h ConvIrSummary), made where the IR is
-  // prepared (refreshMetaSamples) and stamped with meta::convolverIrKey of the data it was prepared from; null: none yet.
+  // prepared (the IR prep job) and stamped with meta::convolverIrKey of the data it was prepared from; null: none yet.
   // Any thread (a short lock).
   std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId device) const;
+  // BR.X tests: holds the IR prep thread (jobs wait, latest wins per slot) / lets it go; the preparations it has run.
+  void holdIrPrep(bool hold);
+  uint64_t irPrepsRun() const;
   // AP.7 (tests: Engine::setEventProbe): the event slot track `id` plays in; nullopt: none yet.
   std::optional<uint32_t> eventSlotOf(doc::TrackId id) const;
   static constexpr uint32_t kAnalysisTapFrames = 16384;
@@ -937,7 +941,29 @@ private:
   // Unchanged bindings publish nothing. UI thread (or the thread that runs the compiles when there is no compile
   // thread); scheduleSampleRefresh() gets it there from a compile.
   void refreshMetaSamples();
-  std::shared_ptr<const dsp::ConvIr> convBuiltin(dsp::ConvBuiltin k);  // CV.2: built-in k at the engine rate (kept)
+  std::shared_ptr<const dsp::ConvIr> convBuiltin(dsp::ConvBuiltin k, double rate);  // CV.2: built-in k at `rate` (kept)
+  // BR.X: a Convolution Reverb's IR prep (prepareIr, its summary, ConvEngine::build, setConvolver), off the UI thread:
+  // refreshMetaSamples submits one job per slot — a newer one replaces a waiting one (latest wins: a run of data edits
+  // prepares once per job the thread gets to) — and the IR prep thread runs it; without a compile thread (tests,
+  // export) the caller runs it at once. The thread also sweeps slots whose new engine waits for a running fade
+  // (SampleSlot::setConvolver) until it is in.
+  struct ConvJob {
+    uint32_t meta = 0;                      // the instance's meta slot id (its summary is kept while it is live)
+    std::shared_ptr<dsp::SampleSlot> slot;
+    std::shared_ptr<const void> owner;      // keeps ch alive (the published sample's pin)
+    const float* ch[2]{};
+    uint32_t channels = 0, frames = 0;      // 0 channels and builtin 0: silence
+    double rate = 48000.0, engineRate = 48000.0;
+    dsp::ConvBuiltin builtin{};             // ≠ 0: the built-in IR (no sample)
+    dsp::ConvPrep prep;
+    uint64_t key = 0;
+    uint32_t device = 0;
+  };
+  void submitConvJob(ConvJob job);
+  void runConvJob(const ConvJob& job);
+  void convMain();
+  dsp::ConvIrEnvelope convEnvelope(const float* const* ch, uint32_t channels, uint32_t frames, double rate,
+                                   const std::shared_ptr<const void>& owner);
   void scheduleSampleRefresh();
   std::atomic<bool> sampleRefreshDue_{false};
   void prefetchAt(Ticks tick);    // UI thread: streams for the clips under `tick` (and the loop start)
@@ -1204,8 +1230,26 @@ private:
   std::unordered_map<uint32_t, std::shared_ptr<NoteStageStatus>> noteStatus_;  // AP.6: by device id. UI thread
   // CV.2: the built-in IRs at the engine rate (generated once each, on first use), and each convolver's IR summary
   // by device id (convIrMutex_).
+  std::mutex convBuiltinMutex_;  // BR.X: the IR prep thread's (and the caller's without one)
   std::array<std::shared_ptr<const dsp::ConvIr>, dsp::kConvBuiltinCount> convBuiltins_{};
   double convBuiltinRate_ = 0.0;
+  // BR.X: the IR prep thread's queue (convMutex_), the slots it sweeps for a waiting engine and its envelope cache
+  // (its own).
+  mutable std::mutex convMutex_;
+  std::condition_variable convCv_;
+  std::vector<ConvJob> convJobs_;
+  bool convQuit_ = false, convBusy_ = false, convHold_ = false;
+  uint64_t convRuns_ = 0;
+  std::thread convThread_;
+  std::vector<std::shared_ptr<dsp::SampleSlot>> convWaiting_;
+  struct ConvEnvCache {
+    std::weak_ptr<const void> owner;  // (expired: the data may be gone, the entry is stale)
+    const float* data = nullptr;
+    uint32_t channels = 0, frames = 0;
+    double rate = 0.0;
+    dsp::ConvIrEnvelope env;
+  };
+  std::vector<ConvEnvCache> convEnv_;  // the newest last, at most a few
   mutable std::mutex convIrMutex_;
   std::unordered_map<uint32_t, std::shared_ptr<const dsp::ConvIrSummary>> convIr_;
   uint32_t noteEpoch_ = 0;  // AP.8a (M9): bumped per project reset; in the high half of every published stage's key

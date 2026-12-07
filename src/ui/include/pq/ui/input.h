@@ -177,6 +177,17 @@ constexpr bool isPrintableKey(const KeyEvent& e) noexcept {
          (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == 0;
 }
 
+// SW-A-02: the chords a focused text field lets through to the bindings: Esc, Enter, the F-keys, Ctrl+S /
+// Ctrl+Shift+S (save) and Ctrl+Shift+Space (panic). Everything else stays in the field. (UiTree::dispatchKey; a
+// text-entry widget that would otherwise keep every key, e.g. the sample picker, returns false for these: BR.X.)
+constexpr bool passesTextField(const KeyEvent& e) noexcept {
+  const Mods m = static_cast<Mods>(e.mods & mod::kChordMask);
+  if (e.key == key::kEscape || e.key == key::kReturn) return true;
+  if (e.key >= key::kF1 && e.key < key::kF1 + 12) return true;
+  if (e.key == 's' && (m == mod::kCtrl || m == (mod::kCtrl | mod::kShift))) return true;
+  return e.key == key::kSpace && m == (mod::kCtrl | mod::kShift);
+}
+
 // --- chords ---------------------------------------------------------------------------------------------
 struct Chord {
   Key key = key::kUnknown;

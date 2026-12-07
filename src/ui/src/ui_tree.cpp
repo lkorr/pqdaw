@@ -660,18 +660,6 @@ bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) con
   return false;
 }
 
-namespace {
-// SW-A-02: the chords a focused text field lets through to the bindings: Esc, Enter, the F-keys, Ctrl+S /
-// Ctrl+Shift+S (save) and Ctrl+Shift+Space (panic). Everything else stays in the field.
-bool passesTextField(const KeyEvent& e) noexcept {
-  const Mods m = static_cast<Mods>(e.mods & mod::kChordMask);
-  if (e.key == key::kEscape || e.key == key::kReturn) return true;
-  if (e.key >= key::kF1 && e.key < key::kF1 + 12) return true;
-  if (e.key == 's' && (m == mod::kCtrl || m == (mod::kCtrl | mod::kShift))) return true;
-  return e.key == key::kSpace && m == (mod::kCtrl | mod::kShift);
-}
-}  // namespace
-
 void UiTree::setWheelRun(Widget* w) {
   if (wheelRun_ != w) finishWheelRun();
   wheelRun_ = w;

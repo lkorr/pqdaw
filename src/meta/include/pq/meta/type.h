@@ -84,6 +84,9 @@ struct DataFieldSpec {
   dsp::CurvePreset curve = dsp::CurvePreset::Linear;
   double curveK = 0.0;
   dsp::CurveUnit unit = dsp::CurveUnit::None;
+  // BR.X: set, the value at max reads (and is typed as) this word instead of a number — a top that means something
+  // else (the Convolver's Decay at max: "Off", no fade; Length: "Full", the whole IR).
+  std::string_view maxLabel;
 };
 dsp::Curve dataFieldCurve(const DataFieldSpec& f) noexcept;
 

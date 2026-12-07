@@ -3305,3 +3305,20 @@ Per display (how it was drawn → what was wrong → what changed):
   dark, Plate bright and dense, Chamber mid-forward, Spring a dispersive "boing" train); the Spring is synthetic.
 - **Golden:** tests/views/golden/convolution-face.png (the Hall, Start 0.15 s, Length 2.4 s). Not checked in a live
   pqdaw.exe.
+
+## 2026-12-07 · BR.X · audit fixes (Convolution Reverb, sample picker, depth in units) 👁
+- **Convolution face:** Decay and Length at their top now read **Off** / **Full** (typing "off" / "full" sets them).
+  Start past the IR's end shows "Start is past the IR end" on the display (the wet signal is silent; not clamped).
+  IR edits no longer stall the UI: the IR is prepared on a background thread (the display may show the new trim a
+  moment before the RT60 updates); a second edit during a swap's 43 ms fade waits for it instead of clicking.
+- **Sample picker (Tab):** hovering the list only highlights — the arrows and a click audition; a nudge of the mouse after
+  arrowing does not move the highlight. With no search text the sort pill shows **Most used**, dimmed, and Tab / clicks
+  do nothing (the list is most-used-first there anyway); holding Tab no longer flips the sort. A background scan keeps
+  your highlighted row and scroll. Ctrl+S and the panic chord work while it is open. The help line says where Enter puts
+  the sample (the lane under the pointer / the selected track at the insert marker / "Set Convolution IR"). Tab with the
+  pointer outside the arrangement places at the insert marker, not on a random lane.
+- **Depth in units (VCA / Math number knobs):** the arc follows the pointer while dragged (the drag is scaled by how much
+  knob travel one unit spans there, at least a quarter of the travel for ±1), and an arc is drawn at least 4 % of the
+  travel wide so it stays visible and grabbable where the curve is coarse. The depth itself still tops out at ±1 unit
+  (MX.5's design).
+- **Not checked in a live pqdaw.exe.**

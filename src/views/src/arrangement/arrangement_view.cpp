@@ -374,10 +374,11 @@ ArrangementView::ClipHover ArrangementView::clipHover() const noexcept {
 }
 
 // SP.1: the sample picker at device point `at`: over a lane, a placement lands there (the track and the snapped time a
-// drop at `at` would take: FileDrop::spotAt); elsewhere on the selected track at the insert marker.
-SamplePicker* ArrangementView::openSamplePicker(ui::Vec2 at) {
+// drop at `at` would take: FileDrop::spotAt); elsewhere on the selected track at the insert marker. BR.X: `atPointer`
+// false (the pointer is not over the view: `at` only places the panel) — always the insert marker.
+SamplePicker* ArrangementView::openSamplePicker(ui::Vec2 at, bool atPointer) {
   SamplePickerOptions o;
-  if (lanesViewport().contains(at))
+  if (atPointer && lanesViewport().contains(at))
     if (const auto spot = arrangement::FileDrop::spotAt(*this, surfaces_->own(), at); spot && spot->spot.track.valid())
       o.where = SamplePlace{spot->spot.track, spot->at};
   o.onPlaced = [this, alive = std::weak_ptr<char>(pickerLife_)](const std::vector<doc::ClipRef>& made) {
@@ -397,9 +398,11 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     if ((f == nullptr || !f->acceptsTextInput()) && !tree()->captured()) {
       const Vec2 p = tree()->pointerPos();
       const IRect r = rect();
-      // The pointer outside the arrangement (the keyboard came here another way): at the view's upper left.
-      const Vec2 at = r.contains(p) ? p : Vec2{static_cast<float>(r.x + r.w / 4), static_cast<float>(r.y + r.h / 4)};
-      return openSamplePicker(at) != nullptr;
+      // The pointer outside the arrangement (the keyboard came here another way): the panel at the view's upper left,
+      // placing on the selected track at the insert marker (BR.X: not on whatever lane that point happens to be over).
+      const bool inside = r.contains(p);
+      const Vec2 at = inside ? p : Vec2{static_cast<float>(r.x + r.w / 4), static_cast<float>(r.y + r.h / 4)};
+      return openSamplePicker(at, inside) != nullptr;
     }
   }
   if (e.down && e.key == key::kEscape && ruler_->cancelDrag()) {

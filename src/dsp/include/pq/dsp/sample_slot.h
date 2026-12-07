@@ -35,7 +35,7 @@
 // CV.1: likewise a Convolution Reverb's engine (pq/dsp/convolve.h: the prepared IR and its history; setConvolver /
 // convolver()), the `convolve` atom's whole state: the link prepares it off the audio thread from the published sample
 // (or the built-in IR when none) and the instance's prep params; the engine it replaces fades out inside the new one
-// and is retired by sweep() once faded.
+// and is retired by sweep() once faded; an engine set while that fade runs waits for it (setConvolver).
 //
 // ---- Threads ------------------------------------------------------------------------------------------------------
 // publish() / sweep(): any non-RT thread (serialised internally); the reclaimer must have every thread that runs
@@ -144,9 +144,12 @@ public:
   GrainTap* grainTap() const noexcept { return grainTap_.load(std::memory_order_acquire); }
 
   // CV.1, non-RT: makes `engine` (may be null) the instance's convolution engine. The current one becomes its previous
-  // (crossfaded out by the audio thread, retired by sweep() once faded; with a null engine it is retired at once); an
-  // older previous still fading is cut and retired. convolverView(): the current one (non-RT: what the link compares).
+  // (crossfaded out by the audio thread, retired by sweep() once faded; with a null engine it is retired at once).
+  // BR.X: while the current one is still fading in, `engine` waits instead (a fade is never cut: no click) — latest
+  // wins: a newer one replaces it unpublished — and sweep() swaps it in once the fade is done. convolverPending(): one
+  // waits (the caller keeps sweeping). convolverView(): the current one (non-RT: what the link compares).
   void setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer);
+  bool convolverPending() const;
   const ConvEngine* convolverView() const noexcept { return conv_.load(std::memory_order_acquire); }
   // RT-safe: the engine (null: none), valid until the caller's next quiescent state; only the audio thread runs it.
   ConvEngine* convolver() const noexcept { return conv_.load(std::memory_order_acquire); }
@@ -172,11 +175,13 @@ public:
 private:
   static void deleteEntry(void* p) noexcept { delete static_cast<Entry*>(p); }
   void retireOld(std::chrono::steady_clock::time_point now, EpochReclaimer& reclaimer);  // writeMutex_ held
+  void swapConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer);   // writeMutex_ held
   std::atomic<const Entry*> entry_{nullptr};
   std::atomic<SamplerStretch*> stretch_{nullptr};  // SM.5 (owned)
   std::atomic<GrainTap*> grainTap_{nullptr};       // SM.6 (grainOwner_ holds it)
   std::atomic<ConvEngine*> conv_{nullptr};         // CV.1 (owned; its previous is owned by it)
   std::shared_ptr<GrainTap> grainOwner_;
+  std::unique_ptr<ConvEngine> convPending_;        // BR.X: the newest engine, waiting for a fade (writeMutex_)
   mutable std::mutex writeMutex_;
   EntryDeleter deleter_ = &deleteEntry;
   double keepSeconds_ = kSampleKeepSeconds;

@@ -614,7 +614,7 @@ public:
   // at the pointer; this opens it at device point `at`: over a track's lane a placement lands on that track at the
   // snapped time of `at` (as a file dropped there), elsewhere on the selected track at the insert marker. The clips it
   // places are selected. Null without an overlay layer.
-  SamplePicker* openSamplePicker(ui::Vec2 at);
+  SamplePicker* openSamplePicker(ui::Vec2 at, bool atPointer = true);  // (BR.X: false: never a lane spot)
 
   // Internal (the view's own widgets).
   arrangement::Model& model() const noexcept { return *model_; }

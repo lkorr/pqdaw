@@ -101,10 +101,11 @@ std::vector<double> diffuse(const Recipe& r, double rate, uint32_t n, uint32_t s
     const double k = -kLn1000 / (r.rt60 * r.bandMul[b] * rate);
     const auto on = static_cast<uint32_t>(r.onset * rate);
     const double tau = std::max(r.buildUp * rate, 1.0);
-    for (uint32_t i = on; i < n; ++i) {
-      const double t = static_cast<double>(i - on);
-      out[i] += r.bandGain[b] * band[i] * std::exp(k * t) * (1.0 - std::exp(-(t + 1.0) / tau));
-    }
+    // exp(k·t) and exp(−(t + 1) / tau) as running products (double: no audible drift over 20 s).
+    const double decayStep = std::exp(k), buildStep = std::exp(-1.0 / tau);
+    double decay = 1.0, build = buildStep;
+    for (uint32_t i = on; i < n; ++i, decay *= decayStep, build *= buildStep)
+      out[i] += r.bandGain[b] * band[i] * decay * (1.0 - build);
   }
   // Early reflections: single taps of either sign, later ones fainter (≈ 1 / distance) and decaying with the room.
   const double k = -kLn1000 / (r.rt60 * rate);
@@ -196,45 +197,65 @@ double measureRt60(const ConvIr& ir) {
   // Schroeder: the energy still to come from each frame on, in dB of the whole.
   for (uint32_t i = n - 1; i-- > 0;) e[i] += e[i + 1];
   if (!(e[0] > 0.0)) return 0.0;
-  auto fit = [&](double hi, double lo) -> double {
-    // A least-squares line through the frames whose decay lies in [lo, hi] dB (every frame: exact, and cheap).
+  // Least-squares lines through the frames whose decay lies in [−35, −5] dB (T30) and [−25, −5] dB (T20), every frame
+  // (exact), in one pass: the dB thresholds as energies, so a frame above −5 dB costs a compare and only a fitted frame
+  // takes a log.
+  struct Fit {
     double sx = 0, sy = 0, sxx = 0, sxy = 0, m = 0;
     bool reached = false;
-    for (uint32_t i = 0; i < n; ++i) {
-      const double db = 10.0 * std::log10(std::max(e[i] / e[0], 1e-30));
-      if (db > hi) continue;
-      if (db < lo) {
-        reached = true;
-        break;
-      }
-      const double t = static_cast<double>(i) / ir.rate;
-      sx += t, sy += db, sxx += t * t, sxy += t * db, m += 1.0;
+    void add(double t, double db) noexcept { sx += t, sy += db, sxx += t * t, sxy += t * db, m += 1.0; }
+    double rt() const noexcept {
+      if (!reached || m < 8.0) return 0.0;
+      const double slope = (m * sxy - sx * sy) / (m * sxx - sx * sx);  // dB per second
+      return slope < 0.0 ? -60.0 / slope : 0.0;
     }
-    if (!reached || m < 8.0) return 0.0;
-    const double slope = (m * sxy - sx * sy) / (m * sxx - sx * sx);  // dB per second
-    return slope < 0.0 ? -60.0 / slope : 0.0;
-  };
-  const double t30 = fit(-5.0, -35.0);
-  return t30 > 0.0 ? t30 : fit(-5.0, -25.0);
+  } t30, t20;
+  const double top = e[0] * std::pow(10.0, -0.5), mid = e[0] * std::pow(10.0, -2.5), low = e[0] * std::pow(10.0, -3.5);
+  const double inv = 1.0 / e[0], invRate = 1.0 / ir.rate;
+  for (uint32_t i = 0; i < n; ++i) {
+    if (e[i] > top) continue;
+    if (e[i] < low) {
+      t30.reached = t20.reached = true;
+      break;
+    }
+    const double t = static_cast<double>(i) * invRate;
+    const double db = 10.0 * std::log10(std::max(e[i] * inv, 1e-30));
+    t30.add(t, db);
+    if (e[i] < mid) t20.reached = true;
+    else t20.add(t, db);
+  }
+  const double r30 = t30.rt();
+  return r30 > 0.0 ? r30 : t20.rt();
 }
 
-ConvIrSummary summariseIr(const float* const* in, uint32_t channels, uint32_t frames, double rate, const ConvIr& prepared,
-                          uint64_t key) {
+ConvIrEnvelope convIrEnvelope(const float* const* in, uint32_t channels, uint32_t frames, double rate) {
+  ConvIrEnvelope env;
+  const uint32_t ch = std::min(channels, 2u);
+  if (in == nullptr || ch == 0 || frames == 0 || !(rate > 0.0)) return env;
+  env.seconds = static_cast<double>(frames) / rate;
+  // Bin b holds the frames i with ⌊i · bins / frames⌋ = b: [⌈b · frames / bins⌉, ⌈(b + 1) · frames / bins⌉).
+  const uint64_t f = frames;
+  for (uint32_t b = 0; b < kConvEnvelopeBins; ++b) {
+    const auto i0 = static_cast<uint32_t>((b * f + kConvEnvelopeBins - 1) / kConvEnvelopeBins);
+    const auto i1 = static_cast<uint32_t>(((b + 1) * f + kConvEnvelopeBins - 1) / kConvEnvelopeBins);
+    float p = 0.0f;
+    for (uint32_t c = 0; c < ch; ++c)
+      for (uint32_t i = i0; i < i1; ++i) p = std::max(p, std::fabs(in[c][i]));
+    env.peak[b] = p;
+  }
+  const float top = *std::max_element(env.peak.begin(), env.peak.end());
+  if (top > 0.0f)
+    for (float& v : env.peak) v /= top;
+  return env;
+}
+
+ConvIrSummary summariseIr(const ConvIrEnvelope& source, const ConvIr& prepared, uint64_t key) {
   ConvIrSummary s;
   s.key = key;
   s.rt60 = measureRt60(prepared);
   s.preparedSeconds = prepared.rate > 0.0 ? static_cast<double>(prepared.frames()) / prepared.rate : 0.0;
-  const uint32_t ch = std::min(channels, 2u);
-  if (in == nullptr || ch == 0 || frames == 0 || !(rate > 0.0)) return s;
-  s.seconds = static_cast<double>(frames) / rate;
-  for (uint32_t c = 0; c < ch; ++c)
-    for (uint32_t i = 0; i < frames; ++i) {
-      const auto b = static_cast<uint32_t>(static_cast<uint64_t>(i) * kConvEnvelopeBins / frames);
-      s.peak[b] = std::max(s.peak[b], std::fabs(in[c][i]));
-    }
-  const float top = *std::max_element(s.peak.begin(), s.peak.end());
-  if (top > 0.0f)
-    for (float& v : s.peak) v /= top;
+  s.peak = source.peak;
+  s.seconds = source.seconds;
   return s;
 }
 

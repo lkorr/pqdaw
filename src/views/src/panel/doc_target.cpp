@@ -19,6 +19,7 @@
 //   ghost     (bug-mod-ghost) where live modulation has a control now (ViewContext::liveModulation: the tap of its param
 //             through its curve), for every host the panel is drawn in; the responses' driven controls read it.
 
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -142,6 +143,7 @@ public:
     if (host == nullptr) return false;
     SamplePickerOptions o;
     ViewContext& ctx = ctx_;  // (lives longer than any picker: the callback holds no target)
+    o.chooseText = label;  // BR.X: the help text's "Enter chooses it (Set Convolution IR)"
     o.onChoose = [&ctx, label = std::move(label), build = std::move(build)](const std::string& path) {
       (void)views::withSampleFile(ctx, path, label, build);
     };
@@ -215,6 +217,7 @@ public:
       return r.info.choices[i];
     }
     if (r.info.isSwitch) return v >= 0.5 ? "On" : "Off";
+    if (!r.maxLabel.empty() && v >= r.info.curve.max - 1e-9 * std::fabs(r.info.curve.max)) return r.maxLabel;  // BR.X
     std::string s = formatUnits(r.info.curve, v);
     if (!r.unit.empty()) s += " " + r.unit;
     return s;
@@ -234,6 +237,9 @@ public:
     }
     for (size_t i = 0; i < r.info.choices.size(); ++i)
       if (r.info.choices[i] == text) return dsp::curvePosition(r.info.curve, r.info.curve.min + static_cast<double>(i), hint);
+    if (!r.maxLabel.empty() && text.size() == r.maxLabel.size() &&  // BR.X: the top's word, any case
+        std::equal(text.begin(), text.end(), r.maxLabel.begin(), [](char a, char c) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(c)); }))
+      return 1.0;
     // A number in the curve's units, with an optional suffix: k (× 1000), ms (seconds), % (a fraction).
     const std::string s(text);
     char* end = nullptr;
@@ -649,6 +655,7 @@ private:
     size_t index = 0;
     double def = 0.0;
     std::string unit;
+    std::string maxLabel;  // BR.X: a data knob's top word (meta::DataFieldSpec::maxLabel)
     doc::DevicePtr seenDevice, seenGroup;  // what it was resolved from (held: compared by identity)
   };
   struct Pending {
@@ -852,6 +859,7 @@ private:
           r.type = t;
           r.index = static_cast<size_t>(f);
           r.def = fs.def;
+          r.maxLabel = std::string(fs.maxLabel);
           i.label = std::string(fs.label.empty() ? fs.name : fs.label);
           i.curve = meta::dataFieldCurve(fs);
           i.steps = fs.steps >= 2 ? static_cast<int32_t>(fs.steps) : 0;

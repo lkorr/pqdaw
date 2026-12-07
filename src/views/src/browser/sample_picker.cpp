@@ -69,7 +69,7 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
     });
   });
   libSub_ = ctx_.observe([this](uint32_t bits) {
-    if ((bits & view_change::kLibrary) && ctx_.library().index() != index_) submit();  // the indexer published
+    if ((bits & view_change::kLibrary) && ctx_.library().index() != searchIndex_) submit();  // the indexer published
   });
   submit();
 }
@@ -78,7 +78,7 @@ SamplePicker::~SamplePicker() = default;
 
 SampleSort SamplePicker::sort() const noexcept { return ctx_.viewPrefs().samplePickerSort; }
 
-void SamplePicker::setSort(SampleSort s) {
+void SamplePicker::setSort(SampleSort s) {  // (with no text the order is Most used whatever this says)
   if (s == sort()) return;
   ViewPrefs p = ctx_.viewPrefs();
   p.samplePickerSort = s;
@@ -92,22 +92,25 @@ void SamplePicker::setQuery(std::string q) {
 }
 
 void SamplePicker::submit() {
+  // BR.X: a new index is searched while the rows stay those of the old one (with its index) until the result comes.
   Library& lib = ctx_.library();
-  const std::shared_ptr<const library::Index> idx = lib.index();
-  if (idx != index_) {
-    index_ = idx;
-    tags_ = lib.entryTags(idx);
+  if (const std::shared_ptr<const library::Index> idx = lib.index(); idx != searchIndex_) {
+    searchIndex_ = idx;
+    searchTags_ = lib.entryTags(idx);
+  }
+  if (!searchIndex_) {
+    index_.reset();
     result_.reset();
     rows_.clear();
     hi_ = -1;
     scroll_ = 0;
     markDirty();
+    return;
   }
-  if (!index_) return;
   library::SearchQuery q;
   q.text = buf_.text();
   q.filter.kinds = 1u << static_cast<uint32_t>(library::ItemKind::Sample);
-  ticket_ = searcher_->submit(index_, tags_, std::move(q));
+  ticket_ = searcher_->submit(searchIndex_, searchTags_, std::move(q));
 }
 
 void SamplePicker::waitForSearch() {
@@ -116,12 +119,18 @@ void SamplePicker::waitForSearch() {
 }
 
 void SamplePicker::apply(std::shared_ptr<const library::SearchResult> r) {
-  if (!r || r->index != index_ || closing_ || r == result_) return;
+  if (!r || r->index != searchIndex_ || closing_ || r == result_) return;
+  // The same text over a new index (the indexer published): keep the highlighted sample and the scroll.
+  const bool keep = result_ != nullptr && index_ != nullptr && index_ != searchIndex_ && result_->query.text == r->query.text;
+  std::string kept;
+  if (keep && hi_ >= 0 && hi_ < static_cast<int32_t>(rows_.size())) kept = index_->path(rows_[static_cast<size_t>(hi_)].entry);
+  index_ = searchIndex_;
   result_ = std::move(r);
-  rebuildRows();
+  rebuildRows(keep ? &kept : nullptr);
 }
 
-void SamplePicker::rebuildRows() {
+void SamplePicker::rebuildRows(const std::string* keepPath) {
+  const int32_t keptRow = hi_, keptScroll = scroll_;
   rows_.clear();
   if (result_ && index_) {
     const library::Index& ix = *index_;
@@ -150,6 +159,19 @@ void SamplePicker::rebuildRows() {
   }
   scroll_ = 0;
   hi_ = rows_.empty() ? -1 : 0;
+  if (keepPath != nullptr && keptRow >= 0 && !rows_.empty()) {
+    int32_t row = std::min(keptRow, static_cast<int32_t>(rows_.size()) - 1);
+    if (!keepPath->empty())
+      for (size_t i = 0; i < rows_.size(); ++i)
+        if (index_->path(rows_[i].entry) == *keepPath) {
+          row = static_cast<int32_t>(i);
+          break;
+        }
+    hi_ = row;
+    // The highlighted row where it was on screen (the rows above it may have changed).
+    scroll_ = std::clamp(keptScroll + (row - keptRow) * metrics().rowH, 0, std::max(0, contentHeight() - listRect().h));
+    ensureVisible(row);
+  }
   markDirty();
 }
 
@@ -295,14 +317,22 @@ void SamplePicker::close() {
 bool SamplePicker::onPointer(const ui::PointerEvent& e) {
   switch (e.type) {
     case ui::PointerType::Move: {
-      if (const int32_t r = rowAt(e.pos); r >= 0) setHighlighted(r, true);
+      // BR.X: hover highlights, it does not audition (sweeping across the list would play every row); after the keys
+      // moved the highlight, only a real move of the pointer takes it (a nudge leaves the keyboard's choice).
+      pointer_ = e.pos;
+      if (!hoverArmed_) {
+        const float slop = static_cast<float>(tree() ? tree()->uiScale().px(kHoverSlop) : static_cast<int32_t>(kHoverSlop));
+        if (std::fabs(e.pos.x - armAt_.x) < slop && std::fabs(e.pos.y - armAt_.y) < slop) return true;
+        hoverArmed_ = true;
+      }
+      if (const int32_t r = rowAt(e.pos); r >= 0) setHighlighted(r, false);
       return true;
     }
     case ui::PointerType::Down: {
       if (e.button != ui::PointerButton::Left) return true;
       for (const SampleSort s : {SampleSort::Relevance, SampleSort::MostUsed})
         if (sortRect(s).contains(e.pos)) {
-          setSort(s);
+          if (!sortInert()) setSort(s);
           return true;
         }
       if (const int32_t r = rowAt(e.pos); r >= 0) {
@@ -329,8 +359,13 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
   const int32_t n = static_cast<int32_t>(rows_.size());
   const int32_t page = std::max(1, listRect().h / std::max(1, metrics().rowH) - 1);
   auto move = [&](int32_t to) {
-    if (n > 0) setHighlighted(std::clamp(to, 0, n - 1), true);
+    if (n <= 0) return;
+    hoverArmed_ = false;  // (a small move of the mouse now does not take the highlight back)
+    armAt_ = pointer_;
+    setHighlighted(std::clamp(to, 0, n - 1), true);
   };
+  // BR.X: what a focused text field lets through (F12's bug report, Ctrl+S, the panic) is not kept from the bindings.
+  if (e.key != ui::key::kEscape && e.key != ui::key::kReturn && ui::passesTextField(e)) return false;
   switch (e.key) {
     case ui::key::kEscape: close(); return true;
     case ui::key::kReturn: (void)choose(); return true;
@@ -338,8 +373,9 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
     case ui::key::kDown: move(hi_ + 1); return true;
     case ui::key::kPageUp: move(hi_ - page); return true;
     case ui::key::kPageDown: move(hi_ + page); return true;
-    case ui::key::kTab:  // the node menu's Tab cycles its tabs; here the two orders
-      setSort(sort() == SampleSort::Relevance ? SampleSort::MostUsed : SampleSort::Relevance);
+    case ui::key::kTab:  // the node menu's Tab cycles its tabs; here the two orders (not on auto-repeat: holding the Tab
+                         // that opened the picker must not flip it; not with no text: BR.X)
+      if (!e.repeat && !sortInert()) setSort(sort() == SampleSort::Relevance ? SampleSort::MostUsed : SampleSort::Relevance);
       return true;
     default: break;
   }
@@ -367,10 +403,18 @@ bool SamplePicker::onText(const ui::TextEvent& e) {
 }
 
 ui::InfoText SamplePicker::info() const {
-  return {"Sample picker",
-          "Type to search the library's samples. Up / Down choose and play the sample, Enter places it on the lane under "
-          "the pointer (else on the selected track at the insert marker), Tab switches Relevance / Most used, Esc closes."};
+  // BR.X: what Enter does, by mode.
+  std::string enter = opt_.onChoose ? "Enter chooses it" + (opt_.chooseText.empty() ? std::string() : " (" + opt_.chooseText + ")")
+                      : opt_.where  ? std::string("Enter places it on the lane under the pointer")
+                                    : std::string("Enter places it on the selected track at the insert marker");
+  infoBody_ = "Type to search the library's samples. Up / Down choose and play the sample, " + enter +
+              ", Tab switches Relevance / Most used (with search text), Esc closes.";
+  return {"Sample picker", infoBody_};
 }
+
+bool SamplePicker::sortInert() const noexcept { return blank(buf_.text()); }
+
+SampleSort SamplePicker::shownSort() const noexcept { return sortInert() ? SampleSort::MostUsed : sort(); }
 
 // ---- painting -------------------------------------------------------------------------------------------------------
 
@@ -413,17 +457,20 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
     // One pill, the chosen half lit (the highlighted row's glow and accent).
     const IRect both{sortA.x, sortA.y, sortB.right() - sortA.x, sortA.h};
     const float rad = static_cast<float>(both.h) * 0.5f;
-    ctx.dl.addRoundedRectStroke(both.toRect(), rad, ui::mulAlpha(F.frame, 0.8f), pm.hair);
-    const SampleSort cur = sort();
+    // BR.X: what the list shows (with no text, Most used, quiet: nothing to switch).
+    const float quiet = sortInert() ? 0.45f : 1.0f;
+    ctx.dl.addRoundedRectStroke(both.toRect(), rad, ui::mulAlpha(F.frame, 0.8f * quiet), pm.hair);
+    const SampleSort cur = shownSort();
     for (const SampleSort s : {SampleSort::Relevance, SampleSort::MostUsed}) {
       const IRect sr = sortRect(s);
       const bool on = s == cur;
       if (on) {
         const IRect in{sr.x + ctx.scale.px(2), sr.y + ctx.scale.px(2), sr.w - ctx.scale.px(4), sr.h - ctx.scale.px(4)};
-        ctx.dl.addRoundedRectFilled(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.glow, 0.16f));
-        ctx.dl.addRoundedRectStroke(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.signal, 0.28f), pm.hair);
+        ctx.dl.addRoundedRectFilled(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.glow, 0.16f * quiet));
+        ctx.dl.addRoundedRectStroke(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.signal, 0.28f * quiet), pm.hair);
       }
-      paint::text(ctx, f->small, sr, kSortNames[static_cast<size_t>(s)], on ? ui::lerp(th->text.primary, F.signal, 0.25f) : F.ink,
+      const Rgba ink = on ? ui::lerp(th->text.primary, F.signal, 0.25f) : F.ink;
+      paint::text(ctx, f->small, sr, kSortNames[static_cast<size_t>(s)], sortInert() ? ui::mulAlpha(ink, 0.55f) : ink,
                   ui::TextAlign::Center);
     }
   }

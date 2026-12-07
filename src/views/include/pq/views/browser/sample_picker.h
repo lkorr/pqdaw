@@ -8,13 +8,16 @@
 //                samples, on its worker thread: a keystroke submits and returns; the rows shown are the last finished
 //                result's until the new one arrives (through the context's UI poster).
 //   sort         Relevance (the search's order) | Most used (use count descending, then the search's order), in the
-//                header (a click, or Tab / Shift+Tab); the choice is ViewPrefs::samplePickerSort (the app saves it).
-//                With no text the list is the most-used samples first (Library::usedSamples), then the rest in index
-//                order, whichever sort is chosen.
+//                header (a click, or Tab / Shift+Tab; a key's auto-repeat does not toggle it); the choice is
+//                ViewPrefs::samplePickerSort (the app saves it). With no text the list is the most-used samples first
+//                (Library::usedSamples), then the rest in index order: there is nothing to be relevant to, so the pill
+//                shows Most used, quiet, and neither a click nor Tab changes it (BR.X).
 //   list         one row per sample: its name, and quiet secondary text — its folder, length, tempo and root key when
 //                the probe knows them, and how often it was used. Up / Down / PageUp / PageDown / Ctrl+Home / Ctrl+End
-//                move the highlight, hovering moves it too, the wheel scrolls.
-//   audition     the highlight moving (keys or hover) plays that sample through the browser's preview
+//                move the highlight, hovering moves it too (once the pointer has moved a few px since the keys moved
+//                it: a nudge of the mouse does not take the highlight back), the wheel scrolls. A new index from the
+//                indexer (a background scan) re-runs the search and keeps the highlighted sample and the scroll.
+//   audition     the highlight moving by keys plays that sample through the browser's preview (hover only highlights)
 //                (Library::playPreview: the same on / off setting, Raw / Sync, volume, cue bus); closing stops it.
 //   place        Enter or a click places the highlighted sample (CV.2: or hands it to SamplePickerOptions::onChoose) through placeSample (pq/views/sample_drop.h: the
 //                browser's Enter) — at `where` (the lane under the pointer when the picker opened, snapped like a drop
@@ -23,6 +26,8 @@
 // CPU: nothing here is proportional to the index on the UI thread — a keystroke is a submit; a result builds at most
 // kMaxRows rows (a hash lookup per row for its use count; Most used is a stable sort of those); painting shapes the
 // visible rows only. No timers; frames only during the open animation; idle, it repaints nothing.
+// Keys: it keeps every key from the arrangement behind except what a focused text field lets through (ui::passesTextField:
+// F-keys such as F12's bug report, Ctrl+S, Ctrl+Shift+Space panic).
 // UI thread only (the Searcher's worker apart).
 
 #include <cstdint>
@@ -46,6 +51,7 @@ struct SamplePickerOptions {
   std::function<void()> onClosed;                                  // closed for any reason (before a placement's onPlaced)
   // CV.2: set, choosing a sample hands its file here INSTEAD of placing a clip (the Convolution Reverb's IR menu).
   std::function<void(const std::string& path)> onChoose;
+  std::string chooseText;  // BR.X: with onChoose, what Enter does, for the help text (e.g. "Set Convolution IR")
 };
 
 class SamplePicker : public ui::Control {
@@ -67,6 +73,7 @@ public:
   std::string rowName(int32_t row) const;       // the file name
   std::string rowDetail(int32_t row) const;     // the secondary text
   int32_t highlighted() const noexcept { return hi_; }  // −1 none
+  SampleSort shownSort() const noexcept;  // BR.X: the order the list is in (Most used with no text): what the pill lights
   // Moves the highlight; `audition`: as a key does (plays it when the preview is on).
   void setHighlighted(int32_t row, bool audition = false);
   // Places the highlighted row (as Enter does). False: nothing highlighted.
@@ -82,6 +89,7 @@ public:
   static constexpr uint32_t kMaxRows = library::kMaxResults;
   static constexpr float kWidth = 580.0f, kHeight = 452.0f;  // logical px (at most the window less a margin)
   static constexpr float kPointerGap = 12.0f;                // as the node menu's
+  static constexpr float kHoverSlop = 4.0f;                  // BR.X: logical px the pointer moves before hover takes over
   void finishOpening() noexcept;        // shown at once (scenes, goldens)
   float openProgress() const noexcept;  // 0 … 1
 
@@ -102,7 +110,10 @@ private:
   int32_t contentHeight() const noexcept;
   void submit();                                                  // the query changed (or the index)
   void apply(std::shared_ptr<const library::SearchResult> r);     // a finished result → rows
-  void rebuildRows();                                             // from result_ (a new result, another sort)
+  // From result_ (a new result, another sort). `keepPath` set: the same query again (a new index): the highlighted
+  // sample (by that path) and the scroll stay; otherwise the first row, from the top.
+  void rebuildRows(const std::string* keepPath = nullptr);
+  bool sortInert() const noexcept;  // BR.X: no text: the list is Most used whatever the sort
   void ensureVisible(int32_t row);
   int32_t rowAt(ui::Vec2 p) const noexcept;
   void audition(int32_t row);
@@ -112,17 +123,21 @@ private:
   ViewContext& ctx_;
   SamplePickerOptions opt_;
   ui::TextBuffer buf_;
-  std::shared_ptr<const library::Index> index_;
-  std::shared_ptr<const library::EntryTags> tags_;
+  std::shared_ptr<const library::Index> index_;        // the rows' (the last applied result's)
+  std::shared_ptr<const library::Index> searchIndex_;  // the one searched (index_ once its result arrives: BR.X)
+  std::shared_ptr<const library::EntryTags> searchTags_;
   std::unique_ptr<library::Searcher> searcher_;
   std::shared_ptr<const library::SearchResult> result_;  // the last finished one (of index_)
   uint64_t ticket_ = 0;
   std::vector<Row> rows_;
   int32_t hi_ = -1;
   int32_t scroll_ = 0;  // device px
+  bool hoverArmed_ = true;  // BR.X: false after a key moved the highlight, until the pointer moves kHoverSlop from armAt_
+  ui::Vec2 armAt_{}, pointer_{-1e9f, -1e9f};
   bool closing_ = false;
   double openAt_ = -1.0;  // the open animation's clock (menu_parts)
   ViewContext::Subscription libSub_;
+  mutable std::string infoBody_;  // (info()'s text: InfoText holds views)
   std::shared_ptr<char> life_ = std::make_shared<char>();
 };
 
