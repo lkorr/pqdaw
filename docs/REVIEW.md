@@ -3373,3 +3373,17 @@ Per display (how it was drawn → what was wrong → what changed):
   pair per lane" has to mean lane pairs (0+1, 2+3, …), and splitting pairs for any N needs either new width rules in
   the compiler or the module carrying its own N like Merge.
 - Not checked in a live pqdaw.exe.
+
+## MX.7 · Math face 👁 (2026-12-07)
+- **Reach it**: Tab menu → Math on any track (it spawns closed as its face). Fresh: `A * B` with B typed 1, so audio passes.
+- **Look at**: the equation box across the top; under it a row per letter — jack, letter, value box, a small green scope
+  strip of that input —; the big Out scope (blue) on the right; below: Tolerance (only with `==` / `!=`), Oversample, the
+  Out jack at the right. Strips and Out are the same samples on one time base (triggered on the first letter).
+- **Try**: click the box, type `A*(1-B)`, Enter (two rows). Type `A*(1-B) + C*D`: the face grows to four rows. Type
+  `A + (B` and Enter: the box stays open, the message under it, a red mark where the bracket is missing; fix, Enter.
+  A very long equation shrinks, then ends in "…" (hover shows all of it); while typing it scrolls with the caret.
+- **Right-click the box**: the radial menu, now with **Functions** (sin, tanh, abs, … , if) and **Patching** (duck
+  `A * (1 - B)`, xfade `lerp(A, B, C)`, ring `A * B`).
+- **Judge**: strip colour (all inputs green, Out blue — not a colour per row); row pitch 24 at 1:1; Out jack moved to the
+  bottom right; whether five or more letters (face 208+ tall) still reads at your usual zoom.
+- Goldens: tests/views/golden/math-face-{1var,2var,gate,4var,error}-{1x,2x}.png.

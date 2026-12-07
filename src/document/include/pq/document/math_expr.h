@@ -102,9 +102,11 @@ struct MathFunction {
 std::vector<MathFunction> mathFunctions();
 
 // Ready-made equations (the face's radial menu writes one; in menu order, grouped by category): the two-input
-// operations the module had before equations, each still one pick away.
+// operations the module had before equations, each still one pick away; "Functions" (MX.7: the one-argument functions
+// on A, and if); "Patching" (MX.7: the duck A * (1 - B), the crossfade lerp(A, B, C), ring mod A * B — the one
+// equation that is listed twice, also as Arithmetic ×).
 struct MathTemplate {
-  std::string_view category;  // "Compare", "Logic", "Arithmetic", "Range", "Geometry"
+  std::string_view category;  // "Compare", "Logic", "Arithmetic", "Range", "Geometry", "Functions", "Patching"
   std::string_view label;     // the leaf's short symbol: ">", "mod", "fold"
   std::string_view equation;  // canonical text
   std::string_view words;     // search words

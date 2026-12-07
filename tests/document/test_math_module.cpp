@@ -109,7 +109,8 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
   for (const MathSide& s : {a, b}) {
     CHECK(d.dev(s.in).group == g);
     CHECK(d.dev(s.value).group == g);  // MX.5: the sides' normals sit in the Math group
-    CHECK(valueBlockUnits(d.dev(s.value)) == doctest::Approx(0.0).epsilon(1e-12));
+    // MX.7: the default preset types B = 1 (a fresh A * B passes its input; a letter added later starts at 0: below).
+    CHECK(valueBlockUnits(d.dev(s.value)) == doctest::Approx(s.value == b.value ? 1.0 : 0.0).epsilon(1e-12));
     // MX.5: each value is its side's NORMAL (a normal cable into the child group's main input), no add atom.
     const auto n = std::find_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == s.value; });
     REQUIRE(n != wiresOf(d.doc()).end());

@@ -10,7 +10,10 @@
 //   style    `trace` first | second | third | all (which slot it draws; colours: slot 0 the waveform green, 1 salmon,
 //            2 the accent blue, then again); `slot` (MX.7a) ≥ 0: the slot it draws, whatever `trace` says — any slot of
 //            a tap of up to doc::kMaxTraceSignals signals (a slot the tap does not have draws nothing); `scale` auto |
-//            gate (a 0 / 1 trace: 0 at the bottom rule, 1 at the top rule).
+//            gate (a 0 / 1 trace: 0 at the bottom rule, 1 at the top rule); `colour` (MX.7) auto (by slot, as above) |
+//            first | second | third: that colour whatever the slot (a face of many strips says which are inputs and
+//            which the output instead of repeating three colours down its rows); `name` (MX.7): what the hover info
+//            calls the trace ("" = A / B / Out / Trace n by slot).
 //   slots    (MX.7a) the window copies slot 0 (the trigger's) and the slots its scopes draw, not all of a wide tap.
 //   range    (BR.A) auto: −1 … 1 by default; a value beyond it widens the range SLOWLY to what the drawn signals spanned
 //            over the last ~5 s (RangeTracker: the min / max of each frame shown into 20 buckets of 0.25 s, the range
@@ -47,6 +50,7 @@ namespace {
 
 constexpr std::string_view kTraces[] = {"first", "second", "third", "all"};
 constexpr std::string_view kScales[] = {"auto", "gate"};
+constexpr std::string_view kColourChoices[] = {"auto", "first", "second", "third"};
 constexpr float kInset = 3.0f;    // the plot inside the box (units)
 constexpr double kEnvelopeSpp = 4.0;  // denser than this: the min / max envelope
 
@@ -272,7 +276,7 @@ public:
     dl.pushClip({d.x0, d.y0 - 2.0f * ft.scale, d.x1, d.y1 + 2.0f * ft.scale});
     const int which = traceIndex();
     for (int k = 0; k < static_cast<int>(window_->slots()); ++k)
-      if (which < 0 || which == k) paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), kColours[k % 3]);
+      if (which < 0 || which == k) paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), colourOf(k));
     dl.popClip();
     seen_ = window_->version();
   }
@@ -310,7 +314,8 @@ public:
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
     static constexpr const char* kNames[] = {"A", "B", "Out"};
     const int which = traceIndex();
-    title = which < 0 ? "Scope: Traces" : which < 3 ? std::string("Scope: ") + kNames[which] : "Scope: Trace " + std::to_string(which + 1);
+    if (const std::string_view name = txt("name", ""); !name.empty()) title = "Scope: " + std::string(name);
+    else title = which < 0 ? "Scope: Traces" : which < 3 ? std::string("Scope: ") + kNames[which] : "Scope: Trace " + std::to_string(which + 1);
     body = "The signals on one time base, aligned to the first.";
     (void)t;
   }
@@ -333,6 +338,13 @@ private:
     for (int k = 0; k < 4; ++k)
       if (s == kTraces[k]) return k == 3 ? -1 : k;
     return 0;
+  }
+  // Slot k's colour: the `colour` style's, else by slot.
+  Rgba colourOf(int k) const noexcept {
+    const std::string_view c = txt("colour", "auto");
+    for (int i = 0; i < 3; ++i)
+      if (c == kColourChoices[i + 1]) return kColours[i];
+    return kColours[k % 3];
   }
   Rect plot() const noexcept { return {kInset, kInset, desc_.w - kInset, desc_.h - kInset}; }
   // The y of value v (gate: 0 … 1 bottom to top; auto: the range lo … hi bottom to top, −1 … 1 by default), units.
@@ -418,6 +430,8 @@ std::span<const StyleSpec> traceScopeStyle() noexcept {
       {"trace", StyleSpec::Type::Choice, 0, "first", kTraces},
       {"slot", StyleSpec::Type::Number, -1.0, {}, {}, -1.0, 31.0},  // MX.7a: ≥ 0: this slot (over `trace`)
       {"scale", StyleSpec::Type::Choice, 0, "auto", kScales},
+      {"colour", StyleSpec::Type::Choice, 0, "auto", kColourChoices},  // MX.7
+      {"name", StyleSpec::Type::Text, 0, ""},                          // MX.7
   };
   return kStyle;
 }

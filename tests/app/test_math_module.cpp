@@ -329,7 +329,7 @@ TEST_CASE("MX.6 Math: every old two-input op as its equation against the referen
     const auto ts = mathTemplates();
     CHECK(std::any_of(ts.begin(), ts.end(), [&](const MathTemplate& t) { return t.equation == o.equation; }));
   }
-  CHECK(mathTemplates().size() == std::size(kOldOps) + 1);  // + the duck, A * (1 - B) (below)
+  CHECK(mathTemplates().size() == std::size(kOldOps) + 12 + 3);  // + MX.7's Functions (12) and Patching (duck, crossfade, ring mod)
   Sweep s;
   s.build(equations, kEdges);
   s.play([&](size_t i, double a, double b, double out, double ref, Check& c) { checkFrame(kOldOps[i].key, s.mods[i].expr.gate, a, b, out, ref, c); });

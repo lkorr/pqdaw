@@ -1,25 +1,32 @@
-// MX.6 (docs/plans/MX.md "MX.6 / MX.7"; MX.3 – MX.5 before it): the Math module's face.
+// MX.7 (docs/plans/MX.md "MX.6 / MX.7", "MX.7 Face"; MX.3 – MX.6 before it): the Math module's face.
 //   - REAL DISPATCH in the shell's project patch view (the module spawns closed as its panel): a click on the equation
-//     box types in it — Enter sets the equation (ops::setMathEquation: one undo step; undo restores the text, the sides
-//     and the blocks), a text that does not parse changes nothing and leaves the box open, Esc cancels; a right-click
-//     opens the radial menu of ready-made equations (the current one opened to): a pick by hovering a category then
-//     clicking a leaf, and a pick by typing and Enter, each write that equation; the scene rebuilds inside the handler
-//     and the rebuilt box answers again. A value typed into the A box is one undo step, a param write (no recompile).
+//     box types in it — Enter sets the equation (ops::setMathEquation: one undo step; the face has a row per letter;
+//     undo restores the text, the sides and the blocks), a text that does not parse changes nothing and leaves the box
+//     open, Esc cancels; an equation with C adds a third jack that takes a cable; a right-click opens the radial menu of
+//     ready-made equations (the current one opened to; Functions and Patching among the categories): a pick by hovering
+//     a category then clicking a leaf, and a pick by typing and Enter, each write that equation; the scene rebuilds
+//     inside the handler and the rebuilt box answers again. A value typed into the A box is one undo step, a param write
+//     (no recompile).
+//   - THE EQUATION BOX on the face alone (real dispatch through the panel host): a refused equation keeps the box open
+//     with the parser's message and the offending offset; a stored equation too long for the box is drawn smaller, then
+//     cut with an ellipsis.
 //   - WHAT THE EQUATION SHOWS: Tolerance only while it has == or !=; the Out scope on a 0 / 1 scale while it gives a
-//     gate; a row (jack, letter, value) per letter.
-//   - TRACES: the Out scope is one consumer of the one trace tap; the feed is acquired at the first paint, never while
+//     gate; a row (jack, letter, value, strip scope) per letter, every scope bound to the same signals (the letters in
+//     order, then Out) and drawing its own slot; a five-letter face's strips each follow their own letter's signal.
+//   - TRACES: the scopes are one consumer of the one trace tap; the feed is acquired at the first paint, never while
 //     the face is not painted, and let go when painting stops.
-//   - MX.4 JACKS: A, B and Out are the closed block's pins on the face's "jack" elements (present unwired, no orbit,
-//     sockets in the scene); a cable dragged onto B wires B's input (one undo step), one from Out wires another block;
-//     the scene rebuilt under a held cable (the equation set mid-drag) neither crashes nor loses the drop.
-//   - GOLDENS (signals flowing: A a sine, B a slower sine, Out the equation's result, through a manual feed):
-//     math-face-gt (A > B: the gate trace), math-face-clip (clip(A, B)), math-face-eq (A == B: Tolerance shown),
-//     math-face-letters (four letters: the face grown), each at 1x and 2x.
+//   - MX.4 JACKS: the letters and Out are the closed block's pins on the face's "jack" elements (present unwired, no
+//     orbit, sockets in the scene); a cable dragged onto B wires B's input (one undo step), one from Out wires another
+//     block; the scene rebuilt under a held cable (the equation set mid-drag) neither crashes nor loses the drop.
+//   - GOLDENS (signals flowing through a manual feed: A a sine, B a slower sine, further letters their own sines, Out
+//     the equation's result): math-face-1var (tanh(3A)), -2var (A * (1 - B)), -gate (A == B: the gate trace, Tolerance
+//     shown), -4var (the face grown), -error (a refused equation in the open box), each at 1x and 2x.
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -42,6 +49,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/trace_scope.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -55,12 +63,13 @@ using namespace pq::views::project_patch;
 namespace {
 
 constexpr double kSr = 48000.0;
-// The default face (A * B; modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from y 42, 24 apart — the jack
-// 8, y + 4, 10 × 10 and the value box 36, y, 60 × 18 —; Out's jack 145, 132.
+// The default face (A * B; modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from doc::kMathRowTop,
+// doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 131.
 constexpr Vec2 kEquation{150.0f, 21.0f};
-constexpr Vec2 kValueA{66.0f, 51.0f};
-constexpr Vec2 kValueB{66.0f, 75.0f};
-constexpr Vec2 kJackA{13.0f, 51.0f}, kJackB{13.0f, 75.0f}, kJackOut{150.0f, 137.0f};
+constexpr float kRowMid = 11.0f;
+constexpr Vec2 rowAt(float x, int row) { return {x, doc::kMathRowTop + doc::kMathRowPitch * static_cast<float>(row) + kRowMid}; }
+constexpr Vec2 kValueA = rowAt(66.0f, 0), kValueB = rowAt(66.0f, 1);
+constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 136.0f};
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
@@ -217,6 +226,11 @@ public:
   void reset(const doc::Binding& b) override { in_->reset(b); }
   uint64_t revision() const override { return in_->revision(); }
   const doc::Project* project() const override { return in_->project(); }
+  void notice(std::string_view m) override { in_->notice(m); }
+  void bindingsChanged() override { in_->bindingsChanged(); }
+  Widget* menuHost() const noexcept override { return in_->menuHost(); }
+  bool replaced(const doc::Binding& b) const override { return in_->replaced(b); }
+  bool run(const EditBuilder& build) override { return in_->run(build); }
   devices::SpectrumFeed* traceFeed(const doc::PanelElement& e) override { return doc::elementTraces(e).empty() ? nullptr : feed_; }
 
 private:
@@ -231,55 +245,50 @@ struct Clock {
   }
 };
 
-// The face alone in a plain tree (as Standalone does a panel), its scopes on a manual feed of the trace tap's four
-// channels (beat, A, B, Out).
+// A letter's test signal: A = 0.8·sin(2π·110 t), B = 0.4·sin(2π·27.5 t), a further letter its own sine.
+double letterSignal(uint32_t l, double t) {
+  if (l == 0) return 0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t);
+  if (l == 1) return 0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t);
+  return 0.6 * std::sin(2.0 * std::numbers::pi * 55.0 * static_cast<double>(1 + l % 4) * t + 0.7 * static_cast<double>(l));
+}
+
+// The face alone in a plain tree (as Standalone does a panel), its scopes on a manual feed of the face's trace tap: the
+// beat, the equation's letters in order, Out (panel.h "Trace taps": up to three signals the 4-channel ring, the last
+// signal again in a channel left over; more: a ring of 1 + n channels).
 struct FaceRig {
   FakeTransport port;
   ViewContext ctx{port};
   doc::DeviceId g;
-  TapRing tap{4, 1u << 16, 4096};
-  devices::SpectrumFeed feed{tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{}};
+  std::vector<uint32_t> letters;  // the equation's, in order
+  std::unique_ptr<TapRing> tap;
+  std::unique_ptr<devices::SpectrumFeed> feed;
   std::unique_ptr<TestDriver> d;
   panel::GroupPanelFace* face = nullptr;
+  float scale = 1.0f;
   uint64_t at = 0;
   double clock = 1.0;
+  std::function<double(uint32_t, double)> signal = letterSignal;
 
-  // inputScopes: the panel given two more trace scopes — the tap's first and second signal (A, B) beside the face's Out
-  // scope —, as any panel can place them (trace_element.cpp).
-  FaceRig(std::string_view equation, float scale, bool inputScopes = false) {
+  FaceRig(std::string_view equation, float scale_) : scale(scale_) {
     MetaFace::setClock(+[]() -> double { return Clock::now(); });
     ctx.setDeviceLibrary(&devLib());
     g = buildMath(ctx.store(), equation);
-    if (inputScopes) {
-      doc::Panel wide = *doc::findDevice(*ctx.doc(), g).device->panel;
-      const doc::PanelElement* out = nullptr;
-      for (const doc::PanelElement& e : wide.elements)
-        if (e.kind == "scope") out = &e;
-      REQUIRE(out != nullptr);
-      REQUIRE(out->bindings.size() == 3);
-      doc::PanelElement a = *out, b = *out;
-      a.id = wide.nextId();
-      a.y = wide.height;
-      a.w = 90.0f;
-      a.setField(doc::styleText("trace", "first"));
-      b = a;
-      b.id = a.id + 1;
-      b.x = a.x + 96.0f;
-      b.setField(doc::styleText("trace", "second"));
-      wide.elements.push_back(a);
-      wide.elements.push_back(b);
-      wide.height += a.h + 8.0f;
-      for (doc::PanelElement& e : wide.elements)
-        if (e.id == 1) e.h = wide.height;  // the plate
-      REQUIRE(ctx.store().dispatch(doc::SetGroupPanel{g, std::make_shared<const doc::Panel>(std::move(wide))}).ok());
-    }
+    const doc::MathExpr expr = *doc::parseMathExpr(equation);
+    for (uint32_t l = 0; l < doc::kMathLetters; ++l)
+      if (expr.uses(l)) letters.push_back(l);
     const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
     REQUIRE(p != nullptr);
+    const std::vector<doc::PanelTap> taps = doc::panelTaps(*p);
+    REQUIRE(taps.size() == 1);  // the face's one tap
+    const size_t signals = taps[0].traces.size() + 1;
+    REQUIRE(signals == std::max<size_t>(2, letters.size() + 1));
+    tap = std::make_unique<TapRing>(static_cast<uint32_t>(signals <= 3 ? 4 : 1 + signals), 1u << 16, 4096);
+    feed = std::make_unique<devices::SpectrumFeed>(*tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
     panel::PanelHost* host = nullptr;
     auto f = std::make_unique<panel::GroupPanelFace>(
         panel::docPanelSource(ctx, g),
-        std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }), &feed));
+        std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }), feed.get()));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));
     d->tree().layoutNow();
@@ -288,28 +297,38 @@ struct FaceRig {
     d->tree().setRoot(std::make_unique<Widget>());
     MetaFace::setClock(nullptr);
   }
-  // `seconds` of A = 0.8·sin(2π·110 t), B = 0.4·sin(2π·27.5 t), Out = the equation's reference (other letters 0.5).
-  void stream(std::string_view equation, double seconds) {
+  // `seconds` of the letters' signals and Out = the equation's reference of them, in steps of `step` frames; `each`
+  // (optional) runs after every step (a test that polls and paints as it streams).
+  void stream(std::string_view equation, double seconds, uint32_t step = 4096, const std::function<void()>& each = {}) {
     const std::optional<doc::MathExpr> expr = doc::parseMathExpr(equation);
     REQUIRE(expr.has_value());
-    std::array<double, doc::kMathLetters> v;
-    v.fill(0.5);
-    const auto n = static_cast<uint32_t>(seconds * kSr);
-    std::vector<float> beat(4096), a(4096), b(4096), out(4096);
-    for (uint32_t i = 0; i < n; i += 4096) {
-      const uint32_t k = std::min<uint32_t>(4096, n - i);
+    REQUIRE(step <= 4096);
+    std::array<double, doc::kMathLetters> v{};
+    const uint32_t channels = tap->channels();
+    const auto n = static_cast<uint32_t>(seconds * kSr + 0.5);
+    std::vector<std::vector<float>> x(channels, std::vector<float>(step));
+    std::vector<const float*> ch(channels);
+    for (uint32_t c = 0; c < channels; ++c) ch[c] = x[c].data();
+    for (uint32_t i = 0; i < n; i += step) {
+      const uint32_t k = std::min<uint32_t>(step, n - i);
       for (uint32_t j = 0; j < k; ++j) {
         const double t = static_cast<double>(at + j) / kSr;
-        a[j] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
-        b[j] = static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t));
-        beat[j] = static_cast<float>(t * 2.0);
-        v[0] = a[j], v[1] = b[j];
-        out[j] = static_cast<float>(doc::mathExprReference(*expr, v, doc::kMathDefaultTolerance));
+        x[0][j] = static_cast<float>(t * 2.0);
+        for (size_t s = 0; s < letters.size(); ++s) {
+          x[1 + s][j] = static_cast<float>(signal(letters[s], t));
+          v[letters[s]] = x[1 + s][j];
+        }
+        const auto out = static_cast<float>(doc::mathExprReference(*expr, v, doc::kMathDefaultTolerance));
+        for (size_t c = 1 + letters.size(); c < channels; ++c) x[c][j] = out;
       }
-      const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
-      tap.write(ch, 4, k);
+      tap->write(ch.data(), channels, k);
       at += k;
-      (void)feed.step(clock += static_cast<double>(k) / kSr);
+      const double dt = static_cast<double>(k) / kSr;
+      (void)feed->step(clock += dt);
+      if (each) {
+        Clock::now() += dt;
+        each();
+      }
     }
   }
   bool gpu = false;
@@ -321,8 +340,15 @@ struct FaceRig {
     REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
     return std::move(*img);
   }
+  // A face position (panel units) in the driver's device px.
+  Vec2 px(Vec2 local) const { return {local.x * scale, local.y * scale}; }
   int32_t index(uint32_t id) const { return face->indexOf(id); }
   bool shown(uint32_t id) const { return face->shown(static_cast<size_t>(index(id))); }
+  const panel::Element& element(uint32_t id) const {
+    REQUIRE(index(id) >= 0);
+    return face->element(static_cast<size_t>(index(id)));
+  }
+  panel::test::EquationState box() const { return *panel::test::equationState(element(2)); }
 };
 
 Image faceImage(std::string_view equation, float scale) {
@@ -335,45 +361,66 @@ Image faceImage(std::string_view equation, float scale) {
 
 }  // namespace
 
-TEST_CASE("math face: a click on the equation box types in it; Enter sets the equation — one undo step, the letters' sides "
-          "follow, undo restores — real dispatch") {
+TEST_CASE("math face: a click on the equation box types in it; Enter sets the equation — one undo step, the circuit "
+          "changed, a row per letter, undo restores — real dispatch") {
   MathUi u;
   CHECK_FALSE(u.view().groupOpen(u.g));
   CHECK(u.node().groupPanel);
   REQUIRE(u.equation() == "A * B");
   const doc::MathInfo before = *doc::mathInfo(*u.ctx.doc(), u.g);
   const size_t h0 = u.history();
+  // The rows of the face now: the letters whose jack, value box and strip scope the panel has.
+  auto rows = [&] {
+    std::string r;
+    const doc::Panel& p = *doc::findDevice(*u.ctx.doc(), u.g).device->panel;
+    for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
+      int parts = 0;
+      for (const doc::PanelElement& e : p.elements)
+        parts += (e.id == 10 + 3 * l && e.kind == "jack") || (e.id == 12 + 3 * l && e.kind == "number") ||
+                 (e.id == doc::kMathStripId + l && e.kind == "scope");
+      CHECK((parts == 0 || parts == 3));
+      if (parts == 3) r.push_back(static_cast<char>('A' + l));
+    }
+    return r;
+  };
+  CHECK(rows() == "AB");
   u.openBox();
-  u.d.type("a*(1-b) + c");
+  u.d.type("A*(1-B)");
   CHECK(u.equation() == "A * B");  // nothing until Enter
   CHECK(u.history() == h0);
   u.d.press("Enter");
   u.d.step();
-  CHECK(u.equation() == "A * (1 - B) + C");
+  CHECK(u.equation() == "A * (1 - B)");
   CHECK(u.history() == h0 + 1);
   CHECK(u.structural >= 1);
-  const doc::MathInfo after = *doc::mathInfo(*u.ctx.doc(), u.g);
-  CHECK(after.roles.op != before.roles.op);
-  CHECK(after.roles.sides[0].in == before.roles.sides[0].in);  // A, B and Tolerance kept
-  CHECK(after.roles.sides[1].value == before.roles.sides[1].value);
-  CHECK(after.roles.tolerance == before.roles.tolerance);
-  CHECK(after.roles.sides[2].valid());  // C: a new input
-  // The face grew a row and the block a pin: C's jack is an input of the closed block.
-  const Node& n = u.node();
-  const int32_t c = n.input("@" + std::to_string(after.roles.sides[2].in.value));
-  REQUIRE(c >= 0);
-  CHECK(n.inputs[static_cast<size_t>(c)].jack);
-  // The rebuilt box answers again: append to the stored text.
+  CHECK(rows() == "AB");  // two rows
+  const doc::MathInfo duck = *doc::mathInfo(*u.ctx.doc(), u.g);
+  CHECK(duck.roles.op != before.roles.op);  // the circuit changed: a sub and a mul in place of the mul
+  CHECK(duck.roles.sides[0].in == before.roles.sides[0].in);  // A, B and Tolerance kept
+  CHECK(duck.roles.sides[1].value == before.roles.sides[1].value);
+  CHECK(duck.roles.tolerance == before.roles.tolerance);
+  // The rebuilt box answers again: append to the stored text — C is a third row and a pin of the closed block.
   u.d.click(u.at(kEquation));
-  u.d.type(" * 2");
+  u.d.type(" + c * 2");
   u.d.press("Enter");
   u.d.step();
   CHECK(u.equation() == "A * (1 - B) + C * 2");
   CHECK(u.history() == h0 + 2);
+  CHECK(rows() == "ABC");
+  const doc::MathInfo after = *doc::mathInfo(*u.ctx.doc(), u.g);
+  CHECK(after.roles.sides[2].valid());
+  const Node& n = u.node();
+  const int32_t c = n.input("@" + std::to_string(after.roles.sides[2].in.value));
+  REQUIRE(c >= 0);
+  CHECK(n.inputs[static_cast<size_t>(c)].jack);
   REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B)");
+  CHECK(rows() == "AB");
   REQUIRE(u.ctx.store().undo());
   u.d.step();
   CHECK(u.equation() == "A * B");
+  CHECK(rows() == "AB");
   CHECK(doc::mathInfo(*u.ctx.doc(), u.g)->roles.op == before.roles.op);
   CHECK_FALSE(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2].valid());
   CHECK(u.history() == h0);
@@ -428,6 +475,10 @@ TEST_CASE("math face: a right-click on the equation box opens the radial menu of
   CHECK(m.labelOf(m.openItem(0)) == "Arithmetic");  // the current equation opened to
   CHECK(m.find("hypot(A, B)") >= 0);
   CHECK(m.find("Geometry") >= 0);
+  CHECK(m.find("Functions") >= 0);  // MX.7
+  CHECK(m.find("Patching") >= 0);
+  CHECK(m.find("sin(A)") >= 0);
+  CHECK(m.find("lerp(A, B, C)") >= 0);
   u.d.move(u.bubble("Range"));
   CHECK(m.labelOf(m.openItem(0)) == "Range");
   const Vec2 max = u.bubble("max(A, B)");
@@ -491,6 +542,43 @@ TEST_CASE("math face: typing filters the menu and Enter picks; the scene rebuild
   CHECK(u.history() == h0 + 3);
 }
 
+TEST_CASE("MX.7 math face: the radial menu's Patching category — the crossfade by hovering the category and clicking the "
+          "leaf (a third letter: a third row), ring mod by typing — each writes its equation — real dispatch") {
+  MathUi u;
+  const size_t h0 = u.history();
+  RadialMenu& m = u.open();
+  u.d.move(u.bubble("Patching"));
+  CHECK(m.labelOf(m.openItem(0)) == "Patching");
+  const Vec2 xfade = u.bubble("lerp(A, B, C)");
+  u.d.move(xfade);
+  u.d.click(xfade);
+  u.d.step();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.equation() == "lerp(A, B, C)");
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2].valid());
+  // Ring mod is A * B (the equation × writes too: its leaf has a key of its own).
+  RadialMenu& m2 = u.open();
+  u.d.type("ring");
+  REQUIRE(m2.resultCount() == 1);
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.equation() == "A * B");
+  CHECK(u.history() == h0 + 2);
+  CHECK_FALSE(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2].valid());
+  // A function from Functions.
+  RadialMenu& m3 = u.open();
+  u.d.move(u.bubble("Functions"));
+  CHECK(m3.labelOf(m3.openItem(0)) == "Functions");
+  const Vec2 tanh = u.bubble("tanh(A)");
+  u.d.move(tanh);
+  u.d.click(tanh);
+  u.d.step();
+  CHECK(u.equation() == "tanh(A)");
+  CHECK(u.history() == h0 + 3);
+}
+
 TEST_CASE("math face: a value typed into the A box is one undo step, a param write (no recompile) — real dispatch") {
   MathUi u;
   const doc::DeviceId a = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[0].value;
@@ -519,38 +607,178 @@ TEST_CASE("math face: a value typed into the A box is one undo step, a param wri
 }
 
 TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out scope on a 0 / 1 scale while it gives a "
-          "gate; a jack and a value box per letter") {
+          "gate; a jack, a value box and a strip scope per letter — every scope bound to the same signals (the letters "
+          "in order, then Out), each drawing its own slot") {
   std::vector<std::string> equations;
   for (const doc::MathTemplate& t : doc::mathTemplates()) equations.emplace_back(t.equation);
-  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + y + z", "1 + 1"}) equations.emplace_back(e);
+  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + y + z", "1 + 1", "A + B * C - D / E", "B"}) equations.emplace_back(e);
   for (const std::string& text : equations) {
     CAPTURE(text);
     const doc::MathExpr expr = *doc::parseMathExpr(text);
     FaceRig r(text, 1.0f);
     (void)r.face->worldSize();
+    const doc::MathInfo mi = *doc::mathInfo(*r.ctx.doc(), r.g);
     CHECK((r.index(5) >= 0) == expr.tolerance);  // Tolerance
     if (expr.tolerance) CHECK(r.shown(5));
     REQUIRE(r.index(3) >= 0);  // the Out scope
     CHECK(r.shown(3));
-    CHECK(r.face->element(static_cast<size_t>(r.index(3))).desc().text("scale", "") == (expr.gate ? "gate" : "auto"));
+    const doc::PanelElement& out = r.element(3).desc();
+    CHECK(out.text("scale", "") == (expr.gate ? "gate" : "auto"));
+    // The one tap's signals: every letter's side in order, then the group's output (the output twice without a letter).
+    std::vector<doc::DeviceId> signals;
+    for (const uint32_t l : r.letters) signals.push_back(mi.roles.sides[l].in);
+    if (signals.empty()) signals.push_back(r.g);
+    signals.push_back(r.g);
+    auto bound = [&](const doc::PanelElement& e) {
+      std::vector<doc::DeviceId> b;
+      for (const doc::Binding& x : e.bindings) {
+        CHECK(x.kind == doc::BindingKind::Signal);
+        b.push_back(x.device);
+      }
+      return b;
+    };
+    CHECK(bound(out) == signals);
+    CHECK(out.number("slot", -1.0) == static_cast<double>(signals.size() - 1));
     REQUIRE(r.index(2) >= 0);  // the equation box, showing the canonical text
-    CHECK(r.face->element(static_cast<size_t>(r.index(2))).desc().text(doc::kMathEquationField, "") == doc::mathExprText(expr));
+    CHECK(r.element(2).desc().text(doc::kMathEquationField, "") == doc::mathExprText(expr));
+    size_t row = 0;
     for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
+      CAPTURE(l);
       CHECK((r.index(10 + 3 * l) >= 0) == expr.uses(l));  // its jack
       CHECK((r.index(12 + 3 * l) >= 0) == expr.uses(l));  // its value box
+      CHECK((r.index(doc::kMathStripId + l) >= 0) == expr.uses(l));  // its strip scope
+      if (!expr.uses(l)) continue;
+      const doc::PanelElement& strip = r.element(doc::kMathStripId + l).desc();
+      CHECK(strip.kind == "scope");
+      CHECK(bound(strip) == signals);
+      CHECK(strip.number("slot", -1.0) == static_cast<double>(row));  // the row's own signal
+      CHECK(strip.text("scale", "") == "auto");
+      // The row's parts sit on its line, the strip beside the value box.
+      const float y = doc::kMathRowTop + doc::kMathRowPitch * static_cast<float>(row);
+      const doc::PanelElement& jack = r.element(10 + 3 * l).desc();
+      const doc::PanelElement& box = r.element(12 + 3 * l).desc();
+      CHECK(jack.y + jack.h * 0.5f == doctest::Approx(y + kRowMid));
+      CHECK(box.y + box.h * 0.5f == doctest::Approx(y + kRowMid));
+      CHECK(strip.y + strip.h * 0.5f == doctest::Approx(y + kRowMid));
+      CHECK(strip.x >= box.x + box.w);
+      CHECK(strip.x + strip.w <= out.x);
+      ++row;
+    }
+    // The face is as tall as its rows need, and everything is inside it.
+    const doc::Panel& p = *doc::findDevice(*r.ctx.doc(), r.g).device->panel;
+    for (const doc::PanelElement& e : p.elements) {
+      CHECK(e.x >= 0.0f);
+      CHECK(e.y >= 0.0f);
+      CHECK(e.x + e.w <= p.width);
+      CHECK(e.y + e.h <= p.height);
     }
   }
 }
 
-TEST_CASE("math face: the scope is ONE consumer of the trace tap — acquired at the first paint, never while unpainted, "
+TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip follows its own letter's signal (its auto "
+          "range settles on that signal's amplitude), Out's on the sum") {
+  const std::string eq = "A + B + C + D + E";
+  FaceRig r(eq, 1.0f);
+  // Letter i: amplitude 2 + i (past the scopes' default ±1, so each strip's range tells which signal it draws), all in
+  // phase: Out peaks at their sum, 20.
+  r.signal = [](uint32_t l, double t) { return (2.0 + l) * std::sin(2.0 * std::numbers::pi * 110.0 * t); };
+  REQUIRE(r.letters.size() == 5);
+  REQUIRE(r.tap->channels() == 7);  // the beat, five letters, Out
+  CHECK(r.feed->consumers() == 0);
+  (void)r.render();
+  CHECK(r.feed->consumers() == 1);  // six scopes, one window on the tap
+  r.stream(eq, 3.0, 2400, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+  });
+  for (uint32_t l = 0; l < 5; ++l) {
+    CAPTURE(l);
+    const auto range = panel::test::traceRange(r.element(doc::kMathStripId + l));
+    REQUIRE(range.has_value());
+    const float amp = 2.0f + static_cast<float>(l);
+    CHECK(range->second == doctest::Approx(amp).epsilon(0.03));
+    CHECK(range->first == doctest::Approx(-amp).epsilon(0.03));
+  }
+  const auto out = panel::test::traceRange(r.element(3));
+  REQUIRE(out.has_value());
+  CHECK(out->second == doctest::Approx(20.0).epsilon(0.03));
+  CHECK(out->first == doctest::Approx(-20.0).epsilon(0.03));
+  CHECK(r.feed->consumers() == 1);
+}
+
+TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open with the parser's message and the "
+          "offending offset, the module untouched; fixed and entered it is set; a stored equation too long for the box "
+          "is drawn smaller, then cut with an ellipsis — real dispatch through the panel host") {
+  FaceRig r("A * B", 1.0f);
+  (void)r.render();
+  CHECK_FALSE(r.box().typing);
+  CHECK(r.box().drawn == "A * B");
+  CHECK(r.box().drawnPx == doctest::Approx(12.0));
+  const doc::Snapshot was = r.ctx.doc();
+  r.d->click(r.px(kEquation));
+  REQUIRE(r.box().typing);
+  CHECK(r.box().text == "A * B");  // opens on the stored text
+  r.d->type(" + (C");
+  r.d->press("Enter");
+  r.d->step();
+  CHECK(r.ctx.doc() == was);  // refused
+  panel::test::EquationState st = r.box();
+  REQUIRE(st.typing);  // still open
+  CHECK(st.text == "A * B + (C");
+  CHECK_FALSE(st.error.empty());
+  doc::MathExprError err;
+  REQUIRE_FALSE(doc::parseMathExpr("A * B + (C", &err).has_value());
+  CHECK(st.error.find(err.message) != std::string::npos);
+  CHECK(st.errorAt == err.offset);
+  (void)r.render();  // (the message and the mark are painted: golden math-face-error)
+  // Typing clears the message; the fixed text is set.
+  r.d->type(")");
+  CHECK(r.box().error.empty());
+  r.d->press("Enter");
+  r.d->step();
+  CHECK(equationOf(*r.ctx.doc(), r.g) == "A * B + C");
+  (void)r.render();
+  CHECK_FALSE(r.box().typing);  // (the rebuilt element)
+  CHECK(r.box().drawn == "A * B + C");
+  // A longer equation is drawn smaller …
+  const std::string longer = "A * (1 - B) + C * (1 - D) + E * (1 - F) + G * (1 - H) + I";
+  auto set = [&](const std::string& text) {
+    const doc::ops::EditResult e = doc::ops::setMathEquation(*r.ctx.doc(), r.ctx.store().ids(), r.g, text);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(r.ctx.store().dispatch(e->command).ok());
+  };
+  set(longer);
+  r.d->step();
+  (void)r.render();
+  CHECK(r.box().drawn == longer);
+  CHECK(r.box().drawnPx < 12.0f);
+  CHECK(r.box().drawnPx >= 8.0f);
+  // … and one that does not fit at the smallest size is cut with an ellipsis (the hover info has all of it).
+  std::string huge = "A";
+  for (char c = 'B'; c <= 'Z'; ++c) huge += std::string(" + ") + c + " * " + c;
+  set(huge);
+  r.d->step();
+  (void)r.render();
+  const std::string drawn = r.box().drawn;
+  CHECK(r.box().drawnPx == doctest::Approx(8.0));
+  REQUIRE(drawn.size() > 3);
+  CHECK(drawn.substr(drawn.size() - 3) == "\xE2\x80\xA6");
+  CHECK(huge.rfind(drawn.substr(0, drawn.size() - 3), 0) == 0);  // a prefix of the text
+  CHECK(drawn.size() > 40);                                      // (most of the box's width used)
+  std::string title, body;
+  r.element(2).describe(r.face->target(), title, body);
+  CHECK(body.find(huge) != std::string::npos);
+}
+
+TEST_CASE("math face: the scopes are ONE consumer of the trace tap — acquired at the first paint, never while unpainted, "
           "let go when painting stops") {
   FaceRig r("A > B", 1.0f);
   for (int k = 0; k < 3; ++k) (void)r.face->pollVoices();
-  CHECK(r.feed.consumers() == 0);  // never painted: nothing read
-  CHECK_FALSE(r.tap.wanted());
+  CHECK(r.feed->consumers() == 0);  // never painted: nothing read
+  CHECK_FALSE(r.tap->wanted());
   (void)r.render();
-  CHECK(r.feed.consumers() == 1);  // the Out scope (a gate): one window on the tap
-  CHECK(r.tap.wanted());
+  CHECK(r.feed->consumers() == 1);  // the Out scope (a gate) and the two strips: one window on the tap
+  CHECK(r.tap->wanted());
   r.stream("A > B", 0.1);
   CHECK(r.face->pollVoices());
   // Not painted any more (the host hidden): a poll after 0.5 s asks for one repaint; none comes — let go.
@@ -558,8 +786,8 @@ TEST_CASE("math face: the scope is ONE consumer of the trace tap — acquired at
   CHECK(r.face->pollVoices());
   Clock::now() += 0.1;
   CHECK_FALSE(r.face->pollVoices());
-  CHECK(r.feed.consumers() == 0);
-  CHECK_FALSE(r.tap.wanted());
+  CHECK(r.feed->consumers() == 0);
+  CHECK_FALSE(r.tap->wanted());
 }
 
 TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the trace tap streams, the canvas keeps "
@@ -626,20 +854,32 @@ TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the tra
   }
 }
 
-TEST_CASE("render: math-face-gt / -clip / -eq / -letters (MX.6 plain face: a compare's gate, a range function, == with "
-          "Tolerance, four letters; signals flowing), 1x and 2x") {
+TEST_CASE("render: math-face-1var / -2var / -gate / -4var / -error (MX.7 face: one, two and four rows with their strips, "
+          "a compare's gate with Tolerance, a refused equation in the open box; signals flowing), 1x and 2x") {
   for (const float s : {1.0f, 2.0f}) {
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
-    checkImage("math-face-gt" + sfx, faceImage("A > B", s));
-    checkImage("math-face-clip" + sfx, faceImage("clip(A, B)", s));
-    checkImage("math-face-eq" + sfx, faceImage("A == B", s));
-    checkImage("math-face-letters" + sfx, faceImage("A * (1 - B) + C * D", s));
+    checkImage("math-face-1var" + sfx, faceImage("tanh(3A)", s));
+    checkImage("math-face-2var" + sfx, faceImage("A * (1 - B)", s));
+    checkImage("math-face-gate" + sfx, faceImage("A == B", s));
+    checkImage("math-face-4var" + sfx, faceImage("A * (1 - B) + C * D", s));
+    // The error state: typed through the host, Enter refused.
+    FaceRig r("A * (1 - B)", s);
+    (void)r.render();
+    r.stream("A * (1 - B)", 0.5);
+    CHECK(r.face->pollVoices());
+    r.d->click(r.px(kEquation));
+    r.d->type(" + sin(C");
+    r.d->press("Enter");
+    r.d->step();
+    REQUIRE(r.box().typing);
+    REQUIRE_FALSE(r.box().error.empty());
+    checkImage("math-face-error" + sfx, r.render());
   }
 }
 
 TEST_CASE("BR.A: a trace scope shows −1 … 1; a value beyond it widens the range slowly to what it spanned over the last "
           "~5 s, and the range relaxes back to ±1 once those extremes age out") {
-  FaceRig r("A + B", 1.0f, true);  // (a scope per signal: A, B and Out)
+  FaceRig r("A + B", 1.0f);  // (a scope per signal: A's and B's strips, Out)
   (void)r.render();  // the first paint acquires the feed
   std::vector<const panel::Element*> scopes;
   for (size_t i = 0; i < r.face->elementCount(); ++i)
@@ -659,9 +899,9 @@ TEST_CASE("BR.A: a trace scope shows −1 … 1; a value beyond it widens the ra
         out[j] = a[j] + b[j];
       }
       const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
-      r.tap.write(ch, 4, kStep);
+      r.tap->write(ch, 4, kStep);
       r.at += kStep;
-      (void)r.feed.step(r.clock += 0.05);
+      (void)r.feed->step(r.clock += 0.05);
       Clock::now() += 0.05;
       (void)r.face->pollVoices();  // (the host's frame tick: the feed read, a repaint asked)
       (void)r.render();
@@ -850,6 +1090,53 @@ TEST_CASE("MX.5 math face: the Envelope Follower's Out jack (its output is Env) 
   CHECK(d->depth());
   CHECK_FALSE(d->bipolar);
   CHECK(doc::depthInUnits(*u.ctx.doc(), *d));  // MX.5: in units on B's number curve
+}
+
+TEST_CASE("MX.7 math face: an equation typed with C adds a third jack on the closed face, and a cable dragged onto it is "
+          "a wire into C's input (one undo step; C's typed value replaced) — real dispatch") {
+  MathUi u(true);
+  const size_t h0 = u.history();
+  u.d.click(u.at(kEquation));  // (the caret after the stored A * B)
+  u.d.type(" + C");
+  u.d.press("Enter");
+  u.d.step();
+  REQUIRE(u.equation() == "A * B + C");
+  REQUIRE(u.history() == h0 + 1);
+  const doc::MathSide c = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2];
+  REQUIRE(c.valid());
+  // C's pin sits on its jack, in the third row.
+  const Node& n = u.node();
+  const int32_t pin = n.input("@" + std::to_string(c.in.value));
+  REQUIRE(pin >= 0);
+  CHECK(n.inputs[static_cast<size_t>(pin)].jack);
+  const graph::Point2 at = inPortPoint(n, static_cast<size_t>(pin));
+  CHECK(std::fabs(at.x - (n.x + kJackC.x * n.scale)) < 0.01f);
+  CHECK(std::fabs(at.y - (n.y + kJackC.y * n.scale)) < 0.01f);
+  bool docked = false;
+  std::optional<Vec2> vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  if (!vcaOut || !docked) {
+    u.view().fitAll(false);
+    u.d.tree().layoutNow();
+    u.d.step();
+    vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  }
+  REQUIRE(vcaOut);
+  REQUIRE(docked);
+  REQUIRE(u.view().canvas().pinAt(u.at(kJackC)).valid());
+  CHECK(u.view().canvas().pinAt(u.at(kJackC)).input);
+  REQUIRE(wiresInto(*u.ctx.doc(), c.in, doc::kMainPort) == 0);
+  u.d.drag(*vcaOut, u.at(kJackC), 8);
+  u.d.step();
+  CHECK(wiresInto(*u.ctx.doc(), c.in, doc::kMainPort) == 1);
+  const doc::Wire* w = wireFromTo(*u.ctx.doc(), u.vca, c.in);
+  REQUIRE(w != nullptr);
+  CHECK(u.history() == h0 + 2);
+  for (const doc::Wire& x : doc::wiresOf(*u.ctx.doc()))
+    if (x.normal && x.from == c.value) CHECK(doc::normalOverridden(*u.ctx.doc(), x));  // C is the cable now
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(wiresInto(*u.ctx.doc(), c.in, doc::kMainPort) == 0);
+  CHECK(u.equation() == "A * B + C");
 }
 
 TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jack (the equation set mid-drag) — no crash, "
