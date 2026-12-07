@@ -1114,3 +1114,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.7 Math face: equation field, variable rows, radial writes equations** *(merged a2af41cd; Q?-MX.7-a; open: render segfault not reproduced — crash trace armed in pq_tests_views; scope schema 3 slots; no scroll for many letters; not checked live)* 👁 (plan §MX.7; after MX.6 + MX.7a) *(merged 8b779eb8; E5 partial (no retire while asleep); U10 drag scaled by the travel one unit spans, depth stays ±1 unit — Q?-BR.X-a; U4's F12 was already handled by the window loop)*
 - [x] **SI.4 Stereo Imager: compact Phase Scope (⅓ height, +3 … −inf), slider markers at ±100 % / 0** 👁 (plan SI.4 A, B; user 2026-12-07) *(merged 9a61f500; `compact` phasescope style, slider `marks`, engine elements forward face popups)*
 - [ ] **SI.5 Stereo Imager (and Convolution Reverb) on lane cables** (plan SI.4 C; blocked on the user's choice, Q?-SI.4-a: lane pairs + which mechanism)
+
+## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
+- [ ] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
+- [ ] **PX.1 CPU meter shows the engine load whenever audio runs; per-reader deltas; process CPU in the hover info** (plan PX.1; reproduce first)
