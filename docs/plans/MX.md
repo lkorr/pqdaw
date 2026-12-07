@@ -89,3 +89,95 @@ menu → the circuit changed and undo restores it; type a value → it lowers. G
 
 ## Lanes
 - Lane w1: MX.1 → MX.3. Lane w2: MX.2 (MX.3 starts after both have merged).
+
+---
+
+# MX.6 / MX.7: typed equations, N inputs (user 2026-12-07)
+
+User: "you should be able to click on the math symbol and just type entire math equations, letters a b c d etc that you
+type will be the input nodes … make many variables if you so choose that then spawn more input nodes for each. so when
+making a sidechain … I'd have it be A*(1-B) and B will be the envelope follower."
+
+Decisions (asked 2026-12-07, the user said yes to the restated design):
+- **The equation is the only truth.** The fixed op list, `MathOpInfo` codes, `kMathOpSetting` and `ops::setMathOp` are
+  deleted (rule 6: no second path, no load conversion). One edit, `ops::setMathEquation(p, ids, group, text)` (one undo
+  step), parses the text and rebuilds the atom subgraph. Default on spawn: `A*B`.
+- **Variables are single letters A–Z**, case-insensitive (shown upper case). Anything longer is a function or constant.
+  Each letter used gets what A and B have today (MX.5): a pass-through child group whose main input is the jack, a value
+  block that is its normal (typed value until a cable arrives; default 0), a role. Inputs are ordered alphabetically.
+- **A is the chain input**: when the equation uses A, the group's In terminal feeds A (as today). Other letters are
+  jacks only. An equation without A leaves the group's In unread.
+- **Changing the equation**: a new letter adds its side; a letter no longer used loses its side and the cables into it
+  (same undo step); surviving letters keep child group, value, cables, Depth cables (ids unchanged). The wire from Out
+  is kept.
+- **Face**: equation in a text field across the top (click → type; Enter / focus loss commits, Esc cancels);
+  right-click opens the MX.1 radial whose leaves WRITE an equation (`fold(A, B)`). Left column: one row per variable
+  (jack, letter, value box, a tiny scope strip); the face grows taller with the variable count. The Out scope the big
+  box on the right, Out jack, Oversample; Tolerance only while the equation has `==` / `!=`.
+- **A bad equation** changes nothing: the field stays open showing the error (message + position).
+
+## Grammar (MX.6)
+Precedence low → high: `or` `xor` → `and` → comparisons `< > <= >= == !=` (also `=`, `≤ ≥ ≠`) → `+ -` → `* / %`
+→ unary `- not !` → `^` (right-assoc) → call / primary. `&&` `||` accepted for and / or. Primary: number (`1`, `.5`,
+`1e-3`), letter, `pi`, `(expr)`, `name(args)`. **Implicit multiply**: number·letter, number·`(`, letter·`(`, `)`·`(`,
+`)`·letter, number·function (`2A`, `A(1-B)`, `2sin(A)`); two adjacent letters (`AB`) are an error naming the fix
+(`A*B`), so a typo is not silently a product.
+Functions (arity): `sin cos tan tanh exp log sqrt abs sign floor ceil round frac` (1), `min max` (2+), `mod pow
+atan2 hypot avg absdiff wrap fold` (2), `clip` (2: ±|b|; 3: lo, hi), `softclip` (1), `lerp(a, b, t)`,
+`if(c, x, y)`, `not(x)`, `nand nor xnor` (2), `db(x)` = db_to_gain, `todb(x)` = gain_to_db. sin / cos / tan in radians.
+Semantics, unchanged from "Semantics" above: a value > 0 is true; comparisons and logic give 0 / 1 as a real wherever
+arithmetic reads them (`A*(B>0.5)`), and stay a gate when they are the whole output (the Out scope's 0 / 1 scale);
+`==` / `!=` use the Tolerance block; no NaN / Inf out (÷ |b| < 1e-9 → 0, mod 0 → a, pow = sign(a)·|a|^b with
+0^negative → 0, log(x ≤ 0) and sqrt(x < 0) → 0, wrap / fold / clip by 0 → 0). The reference evaluator applies the same
+rules in double.
+
+## MX.6 Equation → atoms, N inputs (document; starts after BR.X, which touches Math)
+- `pq/document/math_expr.h` (+ .cpp): tokenizer, recursive-descent parser → a small AST; errors as {message, offset};
+  the variables used; `mathExprReference(ast, values[26], tolerance)` (double; the tests' oracle); canonical print
+  (what the face shows: upper-case letters, single spaces around binary operators).
+- Compiler AST → `BlockSet` of atoms in the group (replaces `mathOpBlocks`): **constant folding**, **common
+  subexpression sharing** (hash-consing: `A*B + A*B` is one `mul`), `x*y + z` → `muladd`, `x^2` → `mul`, small integer
+  powers by repeated mul, `x*1`, `x+0`, `--x` removed, `cos(x)` = `sin(x + π/2)` unless a cos atom is cheaper to add
+  (then add it on both backends like atan2). The guards (÷, mod, pow, log, sqrt) are emitted only where the divisor /
+  argument is not a constant that makes them moot (`A/2` is a `mul` by 0.5). Rule 1: count atoms per equation in a test
+  (`A*(1-B)` is at most 2 arithmetic atoms).
+- Storage: the canonical text. Settings are numbers, so add the smallest honest string home — worker's choice between a
+  `std::string text` on `Device` (serialize, reader, ==, checks) and the equation element's `styleText`; say which and
+  why in PROGRESS. The atoms are what runs; a hand-edited circuit keeps the stored text (Q?-MX.2-a stands).
+- `MathRoles` / `mathInfo` / `MathOptions` generalised: sides keyed by letter (role setting = 1 + letter index; Tolerance
+  gets its own number). `mathBlocks` takes `equation`. The panel is rebuilt by the same edit (`SetGroupPanel`, as
+  `setLaneCount` does): MX.6 lays out a plain working face (equation shown as text in the old circle's place, a row per
+  variable with jack + value box, Out scope) so the module is usable and its tests pass before MX.7.
+- Update every user of the old API (tests/app/test_envelope_follower_module.cpp, test_lanes.cpp, both test_matrix.cpp,
+  racks.cpp setting classification, catalog text). Matrix Guard uses `softClip(Kit&, Sig)`: keep that helper shared with
+  the compiler.
+- Tests: parser (precedence, implicit multiply, every error); compile vs `mathExprReference` over a value sweep incl.
+  edge cases for every function and a set of mixed equations, on both backends; atom counts; variable add / remove
+  keeps the ids, values and cables of surviving letters, drops the cables of a removed letter, undo restores all;
+  save / load; `A*(1-B)` with an Envelope Follower into B ducks (extend test_envelope_follower_module). A parallel
+  scenario only if the existing Math one no longer renders it.
+- Verification row: "Document model, lowering…" → `-Affected` once after the rebase; plus `-Slow` only if an atom is
+  added (cos).
+
+## MX.7a Trace tap: N signals (engine; parallel to MX.6, other lane)
+The `signal_tap` atom carries beat + 3 signals (panel.h "Trace taps", panel.cpp slot loop, lower.cpp `PortRef ch[3]`).
+Generalise to beat + N (N ≤ 27: 26 variables + Out) in ONE ring so every strip is sample-aligned with Out and shares
+the trigger: channel count a compile-time property of the tap instance (ring sized off-thread), the per-sample write
+specialised / vectorised over channels, no cost change for the existing 1–3 signal taps (bench before / after), an
+off-screen face still costs what it costs today. Verification row: DSP / engine → `-Affected -Slow`, ship link of
+pq_bench_dsp.
+
+## MX.7 Face 👁 (after MX.6 and MX.7a)
+- `mathop` element becomes the equation field ("matheq"): draws the canonical text (shrinks to fit, then ellipsis;
+  full text while editing), left-click starts typing with `FaceTypeIn` (null filter), commit → `setMathEquation`;
+  on an error stays open, error text under the field and the offending span marked. Capture only target + group id in
+  handlers (the element dies when the panel rebuilds).
+- Right-click → radial (categories as before + Functions); a leaf writes its template (`A > B`, `fold(A, B)`; a
+  "Patching" category: duck `A*(1-B)`, crossfade `lerp(A, B, C)`, ring mod `A*B`).
+- Rows: jack, letter, value box, scope strip (style `trace` slot i of the one tap); Out scope right, gate scale when the
+  output is a gate. Panel height = f(rows); width fixed. Rows keep 1:1 legibility at default Device height up to 4
+  variables; beyond that the face scales as other tall panels do (AR follow-up "tall-panel scroll").
+- Tests through real dispatch: click → type `A*(1-B)` → Enter → two rows, circuit changed, undo restores; typing `C`
+  adds a third jack that takes a cable; a bad equation leaves the circuit; right-click radial pick writes an equation.
+  Goldens: 1, 2, 4 variables, error state, 1× and 2× (the old math-face-* goldens are replaced). REVIEW entry.
+- Verification row: UI behaviour → `-Target pq_tests_views -TestRegex pq_tests_views`.
