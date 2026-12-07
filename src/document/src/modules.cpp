@@ -3349,8 +3349,16 @@ uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexc
 
 std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
   if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
-  const double s = std::sin(mix * kQuarterTurn), c = std::sqrt(std::max(1.0 - s * s, 0.0));
   std::vector<double> m(static_cast<size_t>(lanes) * lanes, 0.0);
+  matrixMixWeights(lanes, mix, m);
+  return m;
+}
+
+void matrixMixWeights(uint32_t lanes, double mix, std::span<double> out) noexcept {  // RT-safe
+  if (!laneCountValid(lanes) || out.size() < static_cast<size_t>(lanes) * lanes) return;
+  const double s = std::sin(mix * kQuarterTurn), c = std::sqrt(std::max(1.0 - s * s, 0.0));
+  double* m = out.data();
+  std::fill(m, m + static_cast<size_t>(lanes) * lanes, 0.0);
   for (uint32_t i = 0; i < lanes; ++i) m[static_cast<size_t>(i) * lanes + i] = 1.0;
   for (uint32_t span = 1; span < lanes; span *= 2)
     for (uint32_t i = 0; i < lanes; ++i) {
@@ -3364,7 +3372,6 @@ std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
         b[j] = t * x + c * y;
       }
     }
-  return m;
 }
 
 DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage) {
@@ -3472,6 +3479,21 @@ Panel matrixPanel(const MatrixRoles& r) {
   p.elements.push_back(std::move(cap));
   p.elements.push_back(element(kMatrixStagesElement, "stagecount", 120, 38, 48, 14, settingBinding(r.group, std::string(kMatrixStagesSetting))));
   p.elements.push_back(button(control(8, "toggle", 120, 62, 48, 16, Sig{r.guard, y}), "Guard"));
+  // LV.2: the routing chevron under Guard; its section (everything below the closed face) is the routing view. Fit: the
+  // closed face is 176 × kMatrixFaceH as before, open it grows by kMatrixRouteH (the plate spans both).
+  p.height = kMatrixFaceH + kMatrixRouteH;
+  p.fit = true;
+  p.elements.front().h = p.height;
+  PanelElement chevron = element(kMatrixRouteFoldElement, std::string(kFoldKind).c_str(), 136, kMatrixFaceH - 10.0f, 16, 10, {});
+  chevron.bindings.clear();
+  chevron.setField(styleText("look", "chevron"));
+  chevron.setField(styleNumber("open", 0.0));
+  chevron.setField(styleText("title", "Routing"));
+  p.elements.push_back(std::move(chevron));
+  PanelElement route = element(kMatrixRouteElement, "matrixroute", 6, kMatrixFaceH + 2.0f, p.width - 12.0f, kMatrixRouteH - 8.0f,
+                               controlBinding(r.mix, std::string(kValueParam)));
+  route.bindings.push_back(settingBinding(r.group, std::string(kLaneCountSetting)));
+  p.elements.push_back(std::move(route));
   return p;
 }
 

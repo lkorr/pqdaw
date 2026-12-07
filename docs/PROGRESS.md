@@ -2055,3 +2055,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier pass (new real-dispatch cases in test_lane_tabs.cpp: 8 ticks on a Delay Tap, spread drag on tempo slider / slider / number at three zooms); pqdaw builds; FD.12 goldens unchanged. New goldens lane-values-delay / -slider.
 - Perf / CPU-efficiency check: UI thread only; fixed arrays, nothing drawn when no ticks; liveKey already hashed ticks.
 - Notes: skipped discrete controls, arp StepLane (note-stage params), Q on the EQ plot; XY spread drag untested; not checked live.
+
+## 2026-12-06 · LV.2 · task/LV.2-matrix-view (merged)
+- Did: Matrix face "Routing" chevron (SM.10 fold, view state, no undo step) unfolds `matrixroute` below (face 176 × 90 → 194): N in / out dots, one micro cable per weight (sign = colour, |w| = alpha / width, < 1e-3 hidden), one bundle per Stage with per-lane delay bars, masked lanes dimmed, live Mix incl. ghost; weights from new `doc::matrixMixWeights` (fixed array) shared with `matrixMixReference`.
+- Verified: pq_tests_views + pq_tests_document default tier pass; pqdaw builds; test_matrix_face.cpp (chevron by real dispatch, weights == reference N 2…16 × 5 Mix, Mix 0 identity, Mix 1 ±1/√N, orthonormal, cache). Goldens: matrix-face, matrix-face-stages3 re-recorded (chevron); new matrix-route-n4, matrix-route-n8-stages2.
+- Perf / CPU-efficiency check: 16 lanes × 4 stages Mix 1 = 1024 cables, 79 µs paint open vs 12.6 folded; weights recomputed only on N / Mix change.
+- Notes: no hover highlight; dense at 16 × 4; not checked live.

@@ -3264,6 +3264,7 @@ Per display (how it was drawn → what was wrong → what changed):
   it; take Env from its Out jack (new "Out" caption under Env) into Math In B or an Oscilloscope, or drag the Env dot onto
   a knob. Lookahead delays what Env meets (the pad is ducked from the kick's first sample).
 - **Math face scopes** keep moving at any zoom (they froze when no other live display was on screen).
+<<<<<<< HEAD
 ## 2026-12-06 · LV.1 · a spread's lanes on every value control
 - **What changed:** the "all spread" lane values (FD.12) now show on linear controls as they do on the VCA dial: the
   Delay Tap's tempo slider (the shown control: Time, or Sync at its note values' places), sliders (the EQ strip's
@@ -3282,3 +3283,14 @@ Per display (how it was drawn → what was wrong → what changed):
   lane-values-slider.png (EQ: Band 1 Gain slider + Frequency number box, Random spreads, the node's ticks).
 - **Look for:** the number box's strip is small (ticks 3.5 px); the gain ticks on the response node pile up near the node
   for a narrow range. Not checked in a live pqdaw.exe.
+=======
+## 2026-12-06 · LV.2 · Matrix routing view
+- **Where:** a small chevron under Guard on the Matrix face. Click it: the block grows downward (same place) and shows the
+  routing — input dots left, output dots right, a micro cable for every input → output weight at the current Mix.
+- **Read it:** orange = adds, blue = subtracts; brighter / thicker = more. Mix 0: straight lines only; Mix 1: every lane
+  to every lane at equal strength. Stages > 1: one bundle per stage ("Mix 1", "Mix 2" …), with each lane's delay drawn
+  as a bar between them. Lanes switched off by the lane mask are dimmed. A modulated Mix draws a ghost of the cables.
+- **Look for:** 16 lanes × 4 stages is dense (lines get thin); say if you want a taller view or a cap. Folding is view
+  state (not undoable). No hover highlight (left out). The Matrix face goldens moved only by the chevron. Not checked
+  in a live pqdaw.exe.
+>>>>>>> origin/task/LV.2-matrix-view

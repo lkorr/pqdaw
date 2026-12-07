@@ -6,9 +6,15 @@
 //     step); opened, the Matrix shows its stage groups (Mix 1, Delays 1, Mix 2, Guard) as blocks; a cable dragged from
 //     Lanes' output onto its input is a lane cable.
 //   - GOLDENS: matrix-face (one stage) and matrix-face-stages3 (Smear shown), 2×.
+//   - LV.2: the ROUTING chevron through real dispatch (the block grows by kMatrixRouteH, never an undo step); the view's
+//     weights (MatrixRouteWeights) against doc::matrixMixReference — the reference tests/app/test_matrix.cpp checks
+//     against the RENDERED matrix (measureMatrix, N = 2 … 16) — plus identity at Mix 0, a ±1/√N fan at Mix 1, rows
+//     orthonormal, and the cache (recomputed only when N or Mix moves); the paint time at 16 lanes × 4 stages; goldens
+//     matrix-route-n4 (Mix 0.5, one stage) and matrix-route-n8-stages2 (Mix 1), 2×.
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -21,13 +27,17 @@
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
+#include "pq/ui/draw_list.h"
+#include "pq/ui/face_painter.h"
 #include "pq/ui/image.h"
+#include "pq/ui/theme.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/circuit/node_catalog.h"
 #include "pq/views/circuit/node_menu.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/panel/matrix_route.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -175,31 +185,41 @@ struct Ui {
   }
 };
 
-// The Matrix's face alone in a plain tree (as Standalone does a panel), 2×.
-Image faceImage(uint32_t stages) {
+// The Matrix's face alone (as Standalone does a panel); `route`: its routing view unfolded (the fold's view state).
+struct FaceRig {
   FakeTransport port;
   ViewContext ctx{port};
-  ctx.setDeviceLibrary(&devLib());
-  doc::DocumentStore& st = ctx.store();
-  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Face");
-  REQUIRE(t.ok());
-  REQUIRE(st.dispatch(t->command).ok());
-  doc::IdSource local;
-  doc::MatrixOptions o;
-  o.stages = stages;
-  o.mix = 0.7;
-  auto e = doc::ops::pasteBlocks(*st.current(), st.ids(), t->tracks.at(0), doc::matrixBlocks(local, o));
-  REQUIRE(e.ok());
-  REQUIRE(st.dispatch(e->command).ok());
-  const doc::DeviceId g = e->devices.at(0);
-  const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
-  REQUIRE(p != nullptr);
-  constexpr float kScale = 2.0f;
-  TestDriver d(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
+  doc::DeviceId g;
+  std::unique_ptr<panel::GroupPanelFace> face;
   panel::PanelHost* host = nullptr;
-  auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
-                                                   panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
-  host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
+  FaceRig(const doc::MatrixOptions& o, bool route) {
+    ctx.setDeviceLibrary(&devLib());
+    doc::DocumentStore& st = ctx.store();
+    auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Face");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    doc::IdSource local;
+    auto e = doc::ops::pasteBlocks(*st.current(), st.ids(), t->tracks.at(0), doc::matrixBlocks(local, o));
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    g = e->devices.at(0);
+    REQUIRE(doc::findDevice(*ctx.doc(), g).device->panel != nullptr);
+    if (route) st.view().panelWindows[g.value].setFoldOpen(doc::kMatrixRouteFoldElement, true);
+    face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+                                                   panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
+    (void)face->sync();
+  }
+};
+
+// The face in a plain tree, 2×.
+Image faceImage(const doc::MatrixOptions& o, bool route = false) {
+  FaceRig r(o, route);
+  const Vec2 size = r.face->worldSize();
+  CHECK(size.x == doctest::Approx(176.0f));
+  CHECK(size.y == doctest::Approx(route ? doc::kMatrixFaceH + doc::kMatrixRouteH : doc::kMatrixFaceH));
+  constexpr float kScale = 2.0f;
+  TestDriver d(static_cast<uint32_t>(size.x * kScale), static_cast<uint32_t>(size.y * kScale), kScale);
+  r.host = &d.setRoot<panel::PanelHost>("panel", std::move(r.face));
   d.tree().layoutNow();
   REQUIRE(d.enableGpu().ok());
   d.advance(0.05);
@@ -208,6 +228,12 @@ Image faceImage(uint32_t stages) {
   Image out = std::move(*img);
   d.tree().setRoot(std::make_unique<Widget>());
   return out;
+}
+Image faceImage(uint32_t stages) {
+  doc::MatrixOptions o;
+  o.stages = stages;
+  o.mix = 0.7;
+  return faceImage(o);
 }
 
 }  // namespace
@@ -311,4 +337,128 @@ TEST_CASE("matrix: Tab, the name, Enter places it; the N chip, the Stages chip, 
 TEST_CASE("render: the Matrix's face matches its goldens") {
   checkImage("matrix-face", faceImage(1));
   checkImage("matrix-face-stages3", faceImage(3));
+}
+
+// ---- LV.2: the routing view -----------------------------------------------------------------------------------------
+
+TEST_CASE("matrix routing (LV.2, real dispatch): the chevron under Guard unfolds the routing view (the block grows in "
+          "place) and folds it again; never an undo step") {
+  Ui u;
+  const doc::DeviceId g = u.place(u.spot(1, 0), "matrix", "Matrix");
+  const Node n0 = u.node(g);  // (the block's height: the face's and the frame's)
+  const size_t h0 = u.history();
+  const Vec2 chevron{144.0f, doc::kMatrixFaceH - 5.0f};
+  u.d.click(u.at(g, chevron));
+  u.settle();
+  const auto& windows = u.ctx.store().view().panelWindows;
+  REQUIRE(windows.count(g.value) == 1);
+  CHECK(windows.at(g.value).foldOpen(doc::kMatrixRouteFoldElement) == std::optional<bool>(true));
+  CHECK(u.history() == h0);
+  const Node n1 = u.node(g);
+  CHECK((n1.h - n0.h) / n1.scale == doctest::Approx(doc::kMatrixRouteH));
+  CHECK(n1.x == doctest::Approx(n0.x));
+  CHECK(n1.y == doctest::Approx(n0.y));
+  // The controls above did not move: the Guard toggle still switches Guard.
+  const doc::MatrixInfo m = u.info(g);
+  u.d.click(u.at(g, kGuard));
+  u.settle();
+  CHECK(u.units(m.roles.guard) == 0.0);
+  CHECK(u.history() == h0 + 1);
+  // Folded again: the face as it was.
+  u.d.click(u.at(g, chevron));
+  u.settle();
+  CHECK(windows.at(g.value).foldOpen(doc::kMatrixRouteFoldElement) == std::optional<bool>(false));
+  CHECK(u.node(g).h == doctest::Approx(n0.h));
+  CHECK(u.history() == h0 + 1);
+}
+
+TEST_CASE("matrix routing (LV.2): the drawn weights are the engine's Mix matrix; Mix 0 the identity, Mix 1 the full fan; "
+          "computed only when N or Mix changes") {
+  // doc::matrixMixReference is what tests/app/test_matrix.cpp compares the RENDERED matrix with (an impulse per lane
+  // through the compiled Matrix, N = 2 … 16); the view's weights must be it.
+  for (const uint32_t n : {2u, 4u, 8u, 16u}) {
+    CAPTURE(n);
+    panel::MatrixRouteWeights w;
+    for (const double mix : {0.0, 0.3, 0.5, 0.77, 1.0}) {
+      CAPTURE(mix);
+      CHECK(w.update(n, mix));
+      CHECK_FALSE(w.update(n, mix));  // cached
+      const std::vector<double> ref = doc::matrixMixReference(n, mix);
+      double worst = 0.0;
+      for (uint32_t i = 0; i < n; ++i)
+        for (uint32_t j = 0; j < n; ++j) worst = std::max(worst, std::abs(w.weight(i, j) - ref[static_cast<size_t>(i) * n + j]));
+      CHECK(worst == 0.0);
+      // Rows orthonormal (the matrix is a rotation at every Mix).
+      for (uint32_t a = 0; a < n; ++a)
+        for (uint32_t b = 0; b < n; ++b) {
+          double dot = 0.0;
+          for (uint32_t j = 0; j < n; ++j) dot += w.weight(a, j) * w.weight(b, j);
+          CHECK(dot == doctest::Approx(a == b ? 1.0 : 0.0).epsilon(1e-12));
+        }
+    }
+    CHECK(w.computations() == 5);
+    CHECK(w.update(n, 0.0));
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t j = 0; j < n; ++j) CHECK(w.weight(i, j) == (i == j ? 1.0 : 0.0));  // exactly the identity
+    CHECK(w.shownCount() == n);  // straight lines only
+    CHECK(w.update(n, 1.0));
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t j = 0; j < n; ++j) CHECK(std::abs(w.weight(i, j)) == doctest::Approx(1.0 / std::sqrt(static_cast<double>(n))));
+    CHECK(w.shownCount() == n * n);  // the full Hadamard fan
+  }
+  panel::MatrixRouteWeights w;
+  CHECK(w.update(4, 0.2));
+  CHECK(w.update(8, 0.2));  // N changed: recomputed
+  CHECK_FALSE(w.update(8, 0.2));
+  CHECK(w.update(8, 7.0));  // clamped to 1
+  CHECK(w.mix() == 1.0);
+  CHECK_FALSE(w.update(8, 1.0));
+}
+
+TEST_CASE("matrix routing (LV.2): paint time of the open face at 16 lanes x 4 stages, Mix 1 (1024 cables)") {
+  doc::MatrixOptions o;
+  o.lanes = 16;
+  o.stages = 4;
+  o.mix = 1.0;
+  auto th = loadTheme(defaultThemePath());
+  REQUIRE(th.ok());
+  DrawList dl;
+  const auto timed = [&](bool route) {
+    FaceRig r(o, route);
+    FaceEnv env;
+    env.theme = &*th;
+    double best = 1e9;
+    size_t vertices = 0;
+    for (int k = 0; k < 200; ++k) {
+      dl.reset(800, 800);
+      FacePainter p(dl, {{0.0f, 0.0f}, 2.0f});
+      const auto t0 = std::chrono::steady_clock::now();
+      r.face->paintLive(p, env);
+      best = std::min(best, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+      vertices = dl.vertices().size();
+    }
+    return std::pair<double, size_t>{best, vertices};
+  };
+  const auto [closedUs, closedV] = timed(false);
+  const auto [openUs, openV] = timed(true);
+  MESSAGE("matrix face paint (best of 200): folded " << closedUs << " us, " << closedV << " vertices; routing open (16 x 4) "
+                                                     << openUs << " us, " << openV << " vertices");
+  CHECK(openV > closedV);
+}
+
+TEST_CASE("render: the Matrix's routing view matches its goldens") {
+  {
+    doc::MatrixOptions o;
+    o.lanes = 4;
+    o.stages = 1;
+    o.mix = 0.5;
+    checkImage("matrix-route-n4", faceImage(o, true));
+  }
+  {
+    doc::MatrixOptions o;
+    o.lanes = 8;
+    o.stages = 2;
+    o.mix = 1.0;
+    checkImage("matrix-route-n8-stages2", faceImage(o, true));
+  }
 }
