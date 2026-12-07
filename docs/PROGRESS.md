@@ -2145,3 +2145,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after the rebase 69/71; pq_tests_views (NVIDIA-thread SIGSEGV, known) and pq_tests_app (BR.S editor timing) passed on re-run; ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: S3 session Auto 26.8 / 36.5 → 14.8 / 15.0 % of a core (pool no longer wakes); S5 session 1193 → 1073 ns/frame (median, 5 A/B); heavy project still parallel. Machine shared (builds + Ableton): indicative.
 - Notes: Q?-PX.0-a open (40 / 25 % is the reversible default).
+
+## 2026-12-07 · PX.4 · task/PX.4-device-view-frame (merged)
+- Did: main loop: a timer due < 2 ms is slept for on the pacer's high-res timer (SDL_WaitEventTimeout truncated to whole ms and returned at once: ≈ 17 000 waits/s while playing); Face::movedRects: polls / face clocks damage only moved elements' live rects; RealFft on PFFFT. X12 measured: MAILBOX kept (FIFO adds an NVIDIA thread, whole process ≈ 1 point worse).
+- Verified: -Affected 39/43 then the 4 re-run green (6 analyser goldens re-recorded: FFT rounding; lint false positive marked; 2 chaos-pool timing flakes under load). New test "panel host (PX.4)".
+- Perf / CPU-efficiency check: S4 UI 9.2–11.7 → 3.7–5.5 % (wait fix alone 8.4 → 4.4 %), fragments 368 k → 303 k, GPU 0.33 → 0.31 ms/frame; S3 UI 5.7 → 2.2 % (quiet pair); fft 2048 6035 → 1854 ns.
+- Notes: face layer caching skipped by measurement; remaining S4 GPU ≈ 4× overdraw inside plots (occlusion culling).
