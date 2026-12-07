@@ -36,6 +36,7 @@ struct ConvIrShown {
   double seconds = 0.0;              // the source's length
   double start = 0.0, end = 0.0;     // the kept part (source seconds)
   bool reverse = false;
+  bool pastEnd = false;              // BR.X: Start is at or past the source's end: nothing kept, the wet signal silent
   double rt60 = 0.0;                 // the readout (0: "—")
   std::vector<ui::Vec2> kept;        // the kept part's envelope, element-local, left to right
   uint64_t builds = 0;               // polylines built so far (the cache)

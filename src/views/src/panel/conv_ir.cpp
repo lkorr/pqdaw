@@ -84,6 +84,10 @@ public:
       }
     }
     if (env.ghost) return;
+    if (shown_.pastEnd) {  // BR.X: said, not clamped: the wet signal is silent until Start comes back inside the IR
+      p.line({w - kPad, kTop}, {w - kPad, base}, 1.0f, ui::mulAlpha(th.face.handle, 0.8f));
+      p.text({w * 0.5f, h * 0.45f}, "Start is past the IR end", kTextPx, ui::mulAlpha(th.face.ink, 0.75f));
+    }
     char buf[48];
     if (shown_.rt60 > 0.0) std::snprintf(buf, sizeof buf, "RT60 %.2f s", shown_.rt60);
     else std::snprintf(buf, sizeof buf, "RT60 \xE2\x80\x94");
@@ -130,7 +134,8 @@ public:
     title = "Impulse response";
     body = "The IR's decay (its level in dB over its whole length). Start and Length keep the lit part, the dim rest is "
            "trimmed away; Reverse plays the kept part backwards (drawn mirrored), Decay fades it out. RT60: the time the "
-           "prepared IR takes to fall 60 dB (500 Hz \xE2\x80\xA6 2 kHz). Drop a sample on the reverb to make it the IR.";
+           "prepared IR takes to fall 60 dB (500 Hz \xE2\x80\xA6 2 kHz). A Start past the IR's end keeps nothing (the reverb "
+           "is silent, and the display says so). Drop a sample on the reverb to make it the IR.";
   }
 
   const ConvIrShown& shown() const noexcept { return shown_; }
@@ -187,6 +192,7 @@ private:
     shown_.start = std::min(prep_.start, s.seconds);
     shown_.end = prep_.length > 0.0 ? std::min(s.seconds, shown_.start + prep_.length) : s.seconds;
     shown_.reverse = prep_.reverse;
+    shown_.pastEnd = prep_.start >= s.seconds;  // (prepareIr keeps nothing: an empty IR)
     constexpr uint32_t n = dsp::kConvEnvelopeBins;
     const double bin = s.seconds / n;
     auto peakAt = [&](double sec) {  // the source's envelope at `sec` (its bin)

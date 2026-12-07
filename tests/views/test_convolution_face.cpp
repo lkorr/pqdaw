@@ -106,7 +106,7 @@ struct FakeIrSource {
     }
     const float* ch[2] = {src.ch[0].data(), src.channels > 1 ? src.ch[1].data() : nullptr};
     const dsp::ConvIr ir = dsp::prepareIr(ch, src.channels, src.frames(), src.rate, 48000.0, meta::convolverPrep(data));
-    auto sum = std::make_shared<const dsp::ConvIrSummary>(dsp::summariseIr(ch, src.channels, src.frames(), src.rate, ir, key));
+    auto sum = std::make_shared<const dsp::ConvIrSummary>(dsp::summariseIr(dsp::convIrEnvelope(ch, src.channels, src.frames(), src.rate), ir, key));
     cache[key] = sum;
     ++made;
     return sum;
@@ -480,3 +480,44 @@ TEST_CASE("CV.2 convolution face: \"Sample…\" opens the sample picker; Return 
 }
 
 TEST_CASE("render: the Convolution Reverb's face matches its golden") { checkImage("convolution-face", faceImage()); }
+
+TEST_CASE("BR.X convolution face: Decay / Length at their top read Off / Full (typed too); a Start past the IR's end is said on the display; the picker's help names the IR") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  u.settle();
+  panel::PanelTarget& t = u.face(g).target();
+  const doc::DeviceId engine = u.info(g).roles.convolver;
+  const doc::Binding decay = doc::settingBinding(engine, "decay"), length = doc::settingBinding(engine, "length");
+  CHECK(t.format(decay, 1.0) == "Off");
+  CHECK(t.format(length, 1.0) == "Full");
+  CHECK(t.format(decay, 0.5).find(" s") != std::string::npos);  // below the top: seconds
+  CHECK(t.format(doc::settingBinding(engine, "start"), 1.0).find(" s") != std::string::npos);  // (no word: a number)
+  REQUIRE(t.parse(decay, "off").has_value());
+  CHECK(*t.parse(decay, "off") == 1.0);
+  CHECK(*t.parse(length, "Full") == 1.0);
+  // Start past the Hall's end (10 s against its ~4 s): nothing kept — said, not clamped.
+  CHECK_FALSE(u.shown(g).pastEnd);
+  dsp::ConvPrep p = meta::convolverDefaultPrep();
+  p.start = 10.0;
+  auto r = doc::ops::setConvolutionPrep(*u.ctx.doc(), g, p);
+  REQUIRE(r.ok());
+  REQUIRE(u.ctx.store().dispatch(r->command).ok());
+  u.settle();
+  u.d.advance(0.1);
+  u.settle();
+  const panel::ConvIrShown past = u.shown(g);
+  CHECK(past.pastEnd);
+  CHECK(past.start == doctest::Approx(past.seconds));
+  CHECK(past.kept.empty());
+  CHECK(meta::convolverPrep(u.data(g)).start == 10.0);  // (the data keeps what was set)
+  // "Sample…": the picker's help says what Enter does here (no clip placed).
+  u.d.click(u.at(g, kMenu));
+  u.settle();
+  u.choose("Sample\xE2\x80\xA6");
+  SamplePicker* sp = dynamic_cast<SamplePicker*>(u.shell->overlay().top());
+  REQUIRE(sp != nullptr);
+  const std::string help(sp->info().body);
+  CHECK(help.find("Set Convolution IR") != std::string::npos);
+  CHECK(help.find("places it") == std::string::npos);
+  u.d.press("Escape");
+}
