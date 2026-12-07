@@ -701,6 +701,9 @@ bool paceBeforeFrame(WindowApp& app) {
   return true;
 }
 
+// PX.4: below this, the main loop's wait for the next widget timer is a precise sleep, not SDL's wait (see there).
+constexpr double kPreciseWait = 0.002;
+
 int interactive(WindowApp& app) {
   SDL_AddEventWatch(&WindowApp::liveResizeWatch, &app);
   // PX.0: GPU timestamps per frame only when asked (--idle-check, PQ_GPU_PROFILE=1): a few query commands per frame.
@@ -718,9 +721,15 @@ int interactive(WindowApp& app) {
       SDL_Event e;
       // Sleep until the next event (theme-file changes arrive as one, dev) or the widget tree's next timer.
       const double wake = app.ui ? app.ui->nextWakeTime() : std::numeric_limits<double>::infinity();
-      const bool got = std::isfinite(wake)
-                           ? SDL_WaitEventTimeout(&e, static_cast<Sint32>(std::clamp(std::ceil((wake - app.now()) * 1000.0), 0.0, 1e6)))
-                           : SDL_WaitEvent(&e);
+      const double left = wake - app.now();
+      // PX.4: SDL's wait truncates what is left of its timeout to whole ms after its own pump, so a wait under ~1 ms
+      // returns at once: the last millisecond before every timer (a readout tick, a face's clock) was ≈ 20 polls
+      // (17 000 waits a second in a playing Device view). A timer due within kPreciseWait is slept for on the
+      // pacer's high-resolution timer instead (events then wait for the pump below: at most that long).
+      bool got = false;
+      if (!std::isfinite(wake)) got = SDL_WaitEvent(&e);
+      else if (left < kPreciseWait) app.pacer.sleep(left);
+      else got = SDL_WaitEventTimeout(&e, static_cast<Sint32>(std::min(std::ceil(left * 1000.0), 1e6)));
       if (got) app.handle(e);
     }
     pump(app);

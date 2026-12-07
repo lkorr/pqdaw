@@ -462,6 +462,50 @@ TEST_CASE("panel host (OP.2): a voice wake after every frame keeps a live panel 
   d.tree().setRoot(std::make_unique<Widget>());
 }
 
+// PX.4: a voice poll that moved the Noise display damaged the whole panel host (every knob and chip repainted at the
+// readout rate); it damages the moved element's live rects only (the face's well, inside the display's section).
+TEST_CASE("panel host (PX.4): a moving voice trace damages only its display's live rect, not the panel") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  const doc::EngineRoles r = buildNoise(ctx.store());
+  WalkVoices walk;
+  walk.maxReads = 1000000;
+  ctx.setFaceVoices([&walk](doc::DeviceId, std::string_view) -> VoiceTapReader* { return &walk; });
+  const doc::PanelPtr p = doc::findDevice(*ctx.doc(), r.group).device->panel;
+  TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
+  panel::PanelHost* host = nullptr;
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group),
+                                                      panel::makeDocPanelTarget(ctx, r.group, [&host]() -> Widget* { return host; }));
+  host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
+  d.tree().layoutNow();
+  REQUIRE(d.step());
+  host->wakeVoices();
+  d.advance(0.3);  // settled: the trace moving at the readout rate
+  const IRect hr = host->rect();
+  const int64_t hostArea = int64_t(hr.w) * hr.h;
+  // The tree's clock alone (no paint): the voice timer fires, the poll moves the trace, its damage waits for the frame.
+  uint32_t polls = 0;
+  for (double t = d.now(); t < d.now() + 0.2 && polls < 3; t += 0.001) {
+    d.tree().update(t);
+    if (!d.tree().damage().needsFrame()) continue;
+    ++polls;
+    CHECK_FALSE(d.tree().damage().full());
+    const int64_t a = d.tree().damage().area();
+    CHECK(a > 0);
+    CHECK(a * 4 < hostArea);  // the well, not the panel
+    for (const ClipRect& c : d.tree().damage().rects()) {
+      CHECK(c.x0 >= hr.x);
+      CHECK(c.y0 >= hr.y);
+      CHECK(c.x1 <= hr.right());
+      CHECK(c.y1 <= hr.bottom());
+    }
+    d.tree().damage().clear();
+  }
+  CHECK(polls >= 2);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
 // BR.U: a panel's Meter repainted at every poll while its feed ran — 30 times a second through every silence and every
 // steady level of a playing project (a compressor's reduction meter at rest). It repaints when a bar or its peak line
 // moves. Here one meter alone on a panel, its signal a tap written by hand (the project's own feed: a worker thread).

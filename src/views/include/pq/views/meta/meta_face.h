@@ -366,6 +366,10 @@ public:
   virtual void setPopupOverFace(bool /*on*/) {}
   // The face-local rects that change while voices sound (the host damages only these, at the readout rate).
   virtual void liveRects(std::vector<ui::Rect>& out) const = 0;
+  // PX.4: the face-local rects the polls since the last call moved (frameTick, pollVoices, update: a group panel's
+  // elements that answered true, each its own live rects), appended, and forgets them. False: not known (the host
+  // damages liveRects). A host that damages after a poll asks this first, so nothing piles up.
+  virtual bool movedRects(std::vector<ui::Rect>& /*out*/) { return false; }
   // Whether the live layer moves now (a voice sounds): the host keeps its readout-rate repaint going.
   virtual bool animating() const noexcept { return false; }
   // The voice reader the face shows (null: none) and its poll (true: what the face shows changed).

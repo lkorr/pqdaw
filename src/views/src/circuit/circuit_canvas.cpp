@@ -591,7 +591,6 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (!facesShown || !scene) return;
     bool live = false;
     ui::UiTree* tr = self.tree();
-    const ui::IRect cr = self.rect();
     const uint64_t built = facesBuilt;
     for (size_t i = 0; i < faces.size() && built == facesBuilt; ++i) {
       Hosted& h = faces[i];
@@ -599,29 +598,43 @@ struct CircuitCanvas::Impl final : FaceHost {
       const bool vis = faceVisible(h);
       showFace(h, vis);  // SM.10
       if (!vis) continue;
-      const bool ticked = h.face->frameTick() | h.face->pollGhosts();  // DT.1, bug-mod-ghost: a compare each
+      const bool frame = h.face->frameTick();  // DT.1: a compare per element
+      const bool ghosts = h.face->pollGhosts();  // bug-mod-ghost
+      const bool ticked = frame | ghosts;
       if (built != facesBuilt) break;  // BR.B: rebuilt by a face's call
       live = live || h.face->ticking() || h.face->ghostsLive();
       if (rd == nullptr && !ticked) continue;
       const bool polled = rd != nullptr && h.face->pollVoices();
       if (built != facesBuilt) break;  // BR.B
       if ((ticked | polled) && tr != nullptr) {
-        SceneNode n = scene->nodes[h.node];
-        n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
         faceRects.clear();
-        h.face->liveRects(faceRects);
-        const float k = h.scale;
-        for (const ui::Rect& lr : faceRects) {
-          const ui::Rect d{devX(n.x + lr.x0 * k) - 2.0f, devY(n.y + lr.y0 * k) - 2.0f, devX(n.x + lr.x1 * k) + 2.0f,
-                           devY(n.y + lr.y1 * k) + 2.0f};
-          const ui::Rect c{std::max(d.x0, static_cast<float>(cr.x)), std::max(d.y0, static_cast<float>(cr.y)),
-                           std::min(d.x1, static_cast<float>(cr.right())), std::min(d.y1, static_cast<float>(cr.bottom()))};
-          tr->damage().add(c);
+        // PX.4: a group panel's elements that moved (not the whole panel); a moved ghost repaints the live rects.
+        if (!h.face->movedRects(faceRects) || ghosts) {
+          faceRects.clear();
+          h.face->liveRects(faceRects);
         }
+        damageFaceRects(h, faceRects);
       }
       live = live || (rd != nullptr && (rd->live() || h.face->animating()));
     }
     if (live && faceTimer == 0 && tr != nullptr) faceTimer = self.requestReadoutTimer();
+  }
+
+  // Face-local rects of face h, damaged in device px (grown by 2 for anti-aliasing, clipped to the canvas).
+  void damageFaceRects(const Hosted& h, const std::vector<ui::Rect>& rects) {
+    ui::UiTree* tr = self.tree();
+    if (tr == nullptr || !scene) return;
+    SceneNode n = scene->nodes[h.node];
+    n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
+    const ui::IRect cr = self.rect();
+    const float k = h.scale;
+    for (const ui::Rect& lr : rects) {
+      const ui::Rect d{devX(n.x + lr.x0 * k) - 2.0f, devY(n.y + lr.y0 * k) - 2.0f, devX(n.x + lr.x1 * k) + 2.0f,
+                       devY(n.y + lr.y1 * k) + 2.0f};
+      const ui::Rect c{std::max(d.x0, static_cast<float>(cr.x)), std::max(d.y0, static_cast<float>(cr.y)),
+                       std::min(d.x1, static_cast<float>(cr.right())), std::min(d.y1, static_cast<float>(cr.bottom()))};
+      if (c.x1 > c.x0 && c.y1 > c.y0) tr->damage().add(c);
+    }
   }
 
   // Draws every visible face: static layers from tiles (or directly), then jacks and the live layer.
@@ -765,7 +778,11 @@ struct CircuitCanvas::Impl final : FaceHost {
         self.requestFrame();
         return;
       }
-      if (changed && facesShown && !scene->nodes[faces[i].node].hidden) damageFace(faces[i]);
+      if (changed && facesShown && !scene->nodes[faces[i].node].hidden) {
+        faceRects.clear();  // PX.4: a group panel's elements that moved; another face its whole rect
+        if (faces[i].face->movedRects(faceRects)) damageFaceRects(faces[i], faceRects);
+        else damageFace(faces[i]);
+      }
       due = std::min(due, faces[i].face->nextWake());
     }
     if (due <= now) {
