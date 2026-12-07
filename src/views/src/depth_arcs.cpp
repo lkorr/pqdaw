@@ -297,6 +297,7 @@ void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthA
   const float l = len(t.dragDir);
   dir_ = l > 0.0f ? ui::Vec2{t.dragDir.x / l, t.dragDir.y / l} : ui::Vec2{0.0f, -1.0f};
   px_ = std::max({t.dragUnits * e.pxPerUnit, t.dragPx * e.uiScale, 1e-3f});
+  if (a.unitTravel > 0.0f) px_ *= std::clamp(a.unitTravel, kDepthMinUnitTravel, 1.0f);  // BR.X: depth in units
   g.beginDepth(a.wire);
 }
 
@@ -428,7 +429,17 @@ void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc
       const double p0 = std::clamp(pos, 0.0, 1.0), u0 = dsp::evalCurveUnits(*curve, p0);
       auto posOf = [&](double d) { return std::clamp(dsp::curvePosition(*curve, dsp::curveOutput(*curve, u0 + d), p0), 0.0, 1.0); };
       const double mag = std::fabs(a.depth);
-      const double endPos = posOf(a.depth), hiPos = posOf(mag), loPos = posOf(-mag);
+      double endPos = posOf(a.depth), hiPos = posOf(mag), loPos = posOf(-mag);
+      a.unitTravel = static_cast<float>(0.5 * std::fabs(posOf(1.0) - posOf(-1.0)));
+      if (mag > 0.0) {  // BR.X: at least kDepthMinUnitArc of the travel (on the side the depth goes)
+        auto widen = [&](double q, double sign) {
+          return std::clamp(p0 + sign * std::max(std::fabs(q - p0), kDepthMinUnitArc), 0.0, 1.0);
+        };
+        const double up = posOf(1.0) >= posOf(-1.0) ? 1.0 : -1.0;  // (the curve's direction)
+        endPos = widen(endPos, a.depth > 0.0 ? up : -up);
+        hiPos = widen(hiPos, up);
+        loPos = widen(loPos, -up);
+      }
       a.end = static_cast<float>(endPos);
       a.lo = static_cast<float>(a.bipolar ? loPos : std::min(p0, endPos));
       a.hi = static_cast<float>(a.bipolar ? hiPos : std::max(p0, endPos));

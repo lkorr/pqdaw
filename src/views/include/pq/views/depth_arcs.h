@@ -45,6 +45,9 @@ struct DepthArc {
   bool bipolar = false;
   bool focused = false;  // in the focus: drawn bright, on top (outermost), with its handle
   bool overLo = false, overHi = false;  // MD.5: the range runs past that end of the travel (drawn: a tick across it)
+  // BR.X: depth in units (MX.5): the knob travel one unit spans at the knob's value (the mean of both sides); 0: the
+  // depth is knob travel. The drag scales by it (the arc's end follows the pointer).
+  float unitTravel = 0.0f;
   ui::Rgba colour = 0;
   friend bool operator==(const DepthArc&, const DepthArc&) = default;
 };
@@ -74,6 +77,9 @@ private:
 // any is in `focus`, sorted), in wire id order, then `last` (the cable last touched), then the focused ones (outermost).
 // Cleared first. MD.4: through `index` (a few compares when the device has no Depth cable).
 // MX.5: `curve` (optional) is the control's; on a number curve (doc::depthInUnits) the arcs reach pos ± depth UNITS.
+// BR.X: such an arc spans at least kDepthMinUnitArc of the travel (where the curve is coarse — a VCA dial far out on its
+// log part — one unit is a sliver: it stays visible and grabbable; its depth is what it is).
+inline constexpr double kDepthMinUnitArc = 0.04;
 void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc::WireId> focus, doc::DeviceId device,
                std::string_view param, double pos, std::vector<DepthArc>& out, doc::WireId last = {},
                const dsp::Curve* curve = nullptr);
@@ -178,13 +184,16 @@ std::optional<size_t> depthArcAt(const DepthTrack& t, ui::Vec2 l, size_t count, 
 std::string depthArcsHelp(std::span<const DepthArc> arcs, const DepthGestures& g);
 
 // The gestures on an arc, the same on every control:
-//   drag           sets its depth along the control's own drag law; Shift: fine (a tenth) — MD.5: pressing or releasing
+//   drag           sets its depth along the control's own drag law; Shift: fine (a tenth). BR.X: depth in units — the
+//                  law × the travel one unit spans there (DepthArc::unitTravel, at least kDepthMinUnitTravel), so the arc
+//                  follows the pointer (the depth stays within ±1 unit: MX.5, the document's clamp). MD.5: pressing or releasing
 //                  Shift mid-drag carries on from where the depth is (it jumped: the whole delta was rescaled). A press
 //                  released where it began, or a drag back to the depth it started at, leaves no undo step.
 //   double-click   MD.5: its default depth (DepthGestures::resetDepth, one step)
 //   Alt+click      flips its polarity — MD.5: on the RELEASE, and only when the pointer has not moved (kDepthClickPx): an
 //                  Alt+drag that begins on an arc flips nothing (Alt+drag pans a canvas; on an arc it does nothing).
 inline constexpr float kDepthClickPx = 3.0f;  // device px × the UI scale
+inline constexpr float kDepthMinUnitTravel = 0.25f;  // BR.X: a depth-in-units drag's slowest (±1 unit over a quarter)
 // MD.5: the pointer over an arc (a hand: grab it) — not the control's own drag cursor.
 inline constexpr ui::Cursor kDepthCursor = ui::Cursor::Pointer;
 class DepthArcDrag {

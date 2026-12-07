@@ -180,7 +180,11 @@ void exercise(Spec spec) {
     constexpr float kD = 20.0f;
     const double depth0 = r.wire().amount;
     const float ppu = r.pxPerUnit();
-    const double hi = std::min(1.0, depth0 + kD / std::max(r.s.units * ppu, r.s.floorPx));
+    // BR.X: depth in units (the VCA's dial) — the law × the travel one unit spans there (≥ kDepthMinUnitTravel): faster
+    // than the travel law, so the arc's end follows the pointer.
+    const bool unitsDrag = doc::depthInUnits(*u.ctx.doc(), r.wire());
+    const double travelHi = std::min(1.0, depth0 + kD / std::max(r.s.units * ppu, r.s.floorPx));
+    const double hi = std::min(1.0, depth0 + kD / (std::max(r.s.units * ppu, r.s.floorPx) * (unitsDrag ? kDepthMinUnitTravel : 1.0f)));
     const double lo = std::min(1.0, depth0 + kD / std::max(r.s.unitsHi * ppu, r.s.floorPx));
     size_t h0 = u.history();
     const Vec2 a = r.onArc();
@@ -189,6 +193,7 @@ void exercise(Spec spec) {
     CHECK(r.wire().amount >= lo - 2e-3);
     CHECK(r.wire().amount <= hi + 2e-3);
     CHECK(r.wire().amount > depth0);
+    if (unitsDrag) CHECK(r.wire().amount > travelHi + 2e-3);
     REQUIRE(u.history() == h0 + 1);
     REQUIRE(u.ctx.store().undo());
     settle(u);
@@ -376,4 +381,44 @@ TEST_CASE("MD.2 depth arcs: the Wavetable face's own Fold knob (bug report 2026-
   (void)face->onPointer(ptr(FacePointer::Kind::Up, 0.0f, mod::kAlt));
   CHECK(wire().bipolar == !bi0);
   face.reset();
+}
+
+TEST_CASE("BR.X depth in units: on a VCA curve far out on its log part an arc still spans kDepthMinUnitArc (visible, grabbable)") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Arcs");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  auto add = [&](const char* id) {
+    auto e = doc::ops::addDevice(*st.current(), st.ids(), t->tracks.at(0), id, doc::DeviceKind::AudioEffect, doc::ops::kOffPath);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    return e->devices.at(0);
+  };
+  const doc::DeviceId g = add("module:vca");
+  const doc::DeviceId b = test_blocks::member(*st.current(), g, doc::kVcaValueName);
+  const doc::DeviceId lfo = add("module:lfo");
+  auto w = doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, std::string(doc::kMainPort), b, std::string(doc::kValueParam), 0.5, true);
+  REQUIRE(w.ok());
+  REQUIRE(st.dispatch(w->command).ok());
+  const dsp::Curve c = dsp::curvePreset(dsp::CurvePreset::Vca, -500.0, 500.0);
+  REQUIRE(doc::depthInUnits(c));
+  for (const double value : {100.0, -300.0, 0.0}) {
+    CAPTURE(value);
+    const double pos = dsp::curvePosition(c, value, 0.5);
+    DepthWireIndex index;
+    std::vector<DepthArc> out;
+    depthArcs(*ctx.doc(), index, {}, b, doc::kValueParam, pos, out, {}, &c);
+    REQUIRE(out.size() == 1);
+    const DepthArc& a = out[0];
+    // bipolar: both sides, each at least the minimum (or to the end of the travel)
+    CHECK(a.hi - pos >= std::min(kDepthMinUnitArc, 1.0 - pos) - 1e-6);
+    CHECK(pos - a.lo >= std::min(kDepthMinUnitArc, pos) - 1e-6);
+    CHECK(a.lo < pos);
+    CHECK(a.hi > pos);
+    if (value != 0.0) CHECK(a.unitTravel < 0.01f);  // one unit: a sliver there (the drag's floor applies)
+    else CHECK(a.unitTravel > 0.1f);                // the fine zone: the arc as it is
+  }
 }
