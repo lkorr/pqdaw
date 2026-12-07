@@ -228,5 +228,12 @@ bool truePeakStateFlush(void* state) noexcept;
 // tail (the output is then exactly 0: nothing to flush).
 KernelFn findConvolveKernel(Atom a, uint32_t lanes) noexcept;
 bool convolveStateSmall(const void* state) noexcept;
+// SI.1 (kernels_widen.cpp): widen (1 lane); its state is its header + the lines (sized by the rate), small once
+// every line word is ≤ eps (or the lines are empty: `cold`).
+KernelFn findWidenKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
+size_t widenStateBytes(double sampleRate) noexcept;
+void widenStateInit(void* state, double sampleRate) noexcept;
+bool widenStateSmall(const void* state, float eps, bool historySmall) noexcept;
+bool widenStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail

@@ -820,6 +820,105 @@ patch M {
 
 TEST_CASE("VP.5 oracle: pitch out (MPE, Tuning, Raw) with gliding notes, on the pool") { oracle(pitchOutScenario); }
 
+// SI.1: the widen atom on the pool. Three tracks, each noise through a `widen` whose g is a param that moves every few
+// blocks (the compiler's ramp into its block input, the g = 0 fast path and the lines' cold start included), and a
+// fourth reading two of them through another; the master sums. Each unit's lines are its own state: bit for bit.
+Result widenScenario(eng::AudioWorkers* w) {
+  const char* text = R"(
+patch WA {
+  param g = 0 [-2..2]
+  out out : audio global stereo
+  a = noise(seed: 11) * 0.3
+  b = noise(seed: 12) * 0.3
+  x = widen(a, b, g)
+  out = pack(x, x.right)
+}
+patch WB {
+  param g = 1 [-2..2]
+  out out : audio global stereo
+  a = noise(seed: 21) * 0.3
+  x = widen(a, a, g)
+  out = pack(x, x.right)
+}
+patch WC {
+  param g = -0.5 [-2..2]
+  in in : audio global stereo
+  out out : audio global stereo
+  x = widen(channel(in, 0), channel(in, 1), g)
+  out = pack(x, x.right)
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "widen.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 240;
+  const float steps[] = {0.0f, 1.0f, 2.0f, 0.0f, -1.5f, 0.4f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 20 == 1)  // (after a block: the images are in) every unit's g: a different step of the list (0 among them: the
+                      // lines empty and refill)
+      for (uint32_t u = 0; u < 3; ++u) {  // (each patch's one param)
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 20 + u) % 6];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("SI.1 oracle: widen on three tracks and one reading two of them, g stepping (0 included), on the pool") { oracle(widenScenario); }
+
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);

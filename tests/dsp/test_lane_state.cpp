@@ -95,6 +95,7 @@ TEST_CASE("dsp lane state: every stateful atom declares which state bytes are pe
     CHECK(lane.perLaneBytes % (4 * kLanes) == 0);  // whole [8] arrays
     CHECK(lane.perLaneBytes <= info.stateSize);
     if (info.resource != pq::dsp::Resource::None) continue;  // needs a table; covered by the declaration checks only
+    if (info.oneLane) continue;  // SI.1: widen has no 8-lane kernel (global audio only): no lanes to permute
     // The kernel itself says which words are per lane: permute the lanes of the inputs and of the state.
     pq::dsp::StateInit init;
     init.lanes = kLanes;

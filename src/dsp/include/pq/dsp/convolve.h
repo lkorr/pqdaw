@@ -32,6 +32,12 @@
 // the old one. The new engine starts with empty history (its tail builds up from the swap on, under the fade). A swap
 // that arrives while a fade runs waits on the slot until it is done (latest wins: SampleSlot::setConvolver); a fade
 // that starts (or still runs) after the atom's tail of silent input is skipped (skipFade: both outputs are 0).
+// SI.1: setSwap gives an engine a warm-up (frames it runs unheard before its fade starts: a filter's history) and a
+// linear fade of its own length (the Stereo Imager's EQ: two filters of the same signal).
+//
+// ---- Unit impulses (SI.1) --------------------------------------------------------------------------------------------------
+// An IR that is exactly one tap of 1 at index d on every channel (a flat Stereo Imager curve) is run as a pure delay of
+// d frames (d = 0: a copy): the input's bits, at a copy's cost (bench/RESULTS.md SI.1).
 //
 // ---- Silence --------------------------------------------------------------------------------------------------------------
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
@@ -109,7 +115,10 @@ public:
   uint32_t tailFrames() const noexcept { return tail_; }
   uint32_t levels() const noexcept { return static_cast<uint32_t>(levels_.size()); }
 
-  // The swap (SampleSlot::setConvolver, non-RT, before this engine is published): `prev` is run and faded out.
+  // Non-RT, before this engine is published: how it comes in when it replaces another (default: no warm-up,
+  // kConvFadeFrames, equal power). warmFrames: the old engine alone that long while this one fills its history.
+  void setSwap(uint32_t warmFrames, uint32_t fadeFrames, bool linear) noexcept;
+  // The swap (SampleSlot's, before this engine is the slot's current one): `prev` is run and faded out.
   void adoptPrevious(ConvEngine* prev) noexcept;
   // Non-RT: the previous engine once its fade is done (the caller retires it), else null; detachPrevious: whatever it
   // is (a newer swap cuts a running fade).
@@ -119,7 +128,7 @@ public:
   // calls it after its tail of silent input: the old engine's output would be 0 from here on).
   void skipFade() noexcept {
     if (prev_.load(std::memory_order_relaxed) == nullptr) return;
-    fadePos_ = kConvFadeFrames;
+    fadePos_ = warm_ + fadeLen_;
     fadeDone_.store(true, std::memory_order_release);
   }
   bool fading() const noexcept { return prev_.load(std::memory_order_acquire) != nullptr && !fadeDone_.load(std::memory_order_acquire); }
@@ -162,6 +171,13 @@ private:
   std::atomic<ConvEngine*> prev_{nullptr};  // owned
   std::atomic<bool> fadeDone_{false};
   uint32_t fadePos_ = 0;
+  uint32_t warm_ = 0, fadeLen_ = kConvFadeFrames;  // setSwap
+  bool linear_ = false;
+  // SI.1: the IR is a unit impulse at tap delay_ on every channel (−1: it is not): process is a copy (0) or a delay
+  // line of its own ([2][delayMask_ + 1]), bit-exact, instead of the FIR head and the partitions.
+  int32_t delay_ = -1;
+  uint32_t delayMask_ = 0;
+  AlignedBuffer<float> delayRing_;
 };
 
 }  // namespace pq::dsp

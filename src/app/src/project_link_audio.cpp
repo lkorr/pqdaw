@@ -15,8 +15,10 @@
 #include "pq/app/project_link.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
+#include "pq/dsp/imager.h"
 #include "pq/dsp/resample.h"
 #include "pq/meta/convolver.h"
+#include "pq/meta/imager.h"
 #include "pq/engine/clip_player.h"
 #include "pq/media/transients.h"
 
@@ -349,6 +351,7 @@ void ProjectLink::refreshMetaSamples() {
     meta::SampleBinding binding;
     std::string path;
     bool convolve = false;  // CV.1
+    uint8_t imager = 0;     // SI.1
     doc::DeviceId device;   // CV.2: whose IR summary
   };
   std::vector<Want> wants;
@@ -369,6 +372,7 @@ void ProjectLink::refreshMetaSamples() {
       w.slot = m.sample;
       w.binding = m.type->sampleBinding(data.get(), m.index);
       w.convolve = m.convolve;
+      w.imager = m.imager;
       w.device = m.device;
       wants.push_back(std::move(w));
     }
@@ -395,7 +399,7 @@ void ProjectLink::refreshMetaSamples() {
       std::lock_guard lock(mutex_);
       const MetaSlot& m = metaSlots_[w.id];
       same = m.sample == w.slot && m.samplePublished && m.samplePath == w.path && m.binding == w.binding &&
-             m.sampleRate == cfg_.sampleRate;
+             m.sampleRate == cfg_.sampleRate && m.imager == w.imager;
     }
     if (same) continue;
     media::PinRef pin;
@@ -459,7 +463,13 @@ void ProjectLink::refreshMetaSamples() {
       job.prep = meta::convolverPrepOf(w.binding.prep);
       job.key = meta::convolverIrKey(w.binding);
       job.device = w.device.value;
-      if (src.level[0].ch[0] != nullptr && src.level[0].length > 0) {
+      // SI.1: a Stereo Imager's L / R FIR pair instead: designed by the same job from the curve in the binding (no
+      // sample, no summary).
+      job.imager = w.imager;
+      if (w.imager != 0) job.curve = w.binding.prep;
+      if (w.imager != 0) {
+        // (nothing of the slot's sample)
+      } else if (src.level[0].ch[0] != nullptr && src.level[0].length > 0) {
         job.owner = src.owner;
         job.ch[0] = src.level[0].ch[0];
         job.ch[1] = src.level[0].ch[1];
@@ -481,7 +491,7 @@ void ProjectLink::refreshMetaSamples() {
       m.samplePath = w.path;
       m.binding = w.binding;
       m.sampleRate = cfg_.sampleRate;
-      m.samplePublished = true;
+      m.samplePublished = m.imager == w.imager;  // (SI.1: a compile changed the mode meanwhile: designed again)
       lanes = m.stretchLanes;
     }
     ensureStretch(*w.slot, lanes);  // SM.5: the stretchers follow the published sample's channels
@@ -550,6 +560,19 @@ dsp::ConvIrEnvelope ProjectLink::convEnvelope(const float* const* ch, uint32_t c
 }
 
 void ProjectLink::runConvJob(const ConvJob& job) {
+  if (job.imager != 0) {
+    // SI.1: the pair comes in after a warm-up (its history; Linear: its delay too) under a linear fade; a change that
+    // arrives during a swap waits on the slot, the newest only (SampleSlot::setConvolver).
+    const dsp::ImagerMode mode = job.imager == 2 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;
+    const dsp::ImagerDesign design = dsp::designImager(meta::imagerCurveOf(job.curve), mode, job.engineRate);
+    auto engine = dsp::ConvEngine::build(design.ir);
+    engine->setSwap(design.latency + dsp::kImagerWarmFrames, dsp::kImagerFadeFrames, true);
+    job.slot->setConvolver(std::move(engine), sampleReclaimer_);
+    if (cfg_.compileThread && job.slot->convolverPending() &&
+        std::find(convWaiting_.begin(), convWaiting_.end(), job.slot) == convWaiting_.end())
+      convWaiting_.push_back(job.slot);
+    return;
+  }
   const float* ch[2] = {job.ch[0], job.ch[1]};
   uint32_t channels = job.channels, frames = job.frames;
   double rate = job.rate;

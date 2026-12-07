@@ -276,6 +276,27 @@ struct alignas(32) ConvolveState {
   uint32_t pad[5];
 };
 
+// SI.1: widen (1 lane; kernels_widen.cpp): the header of its four lines (the pre-delay, three all-passes), which follow
+// it in the state block as float rings of power-of-two capacity (dsp::stateBytes: sized by the sample rate). `pos` is
+// the common write index; `cold`: every ring word is 0 (as initialised, or emptied by a call with g = 0 / a flush).
+inline constexpr double kWidenDelaySeconds[4] = {0.008, 0.00131, 0.00217, 0.00343};
+inline constexpr float kWidenAllpassGain = 0.55f;
+// The lines' delays in frames at `sampleRate` (clamped to 8 kHz … 12.288 MHz: a 16× region at 768 kHz), each ≥ 1.
+constexpr uint32_t widenDelayFrames(uint32_t line, double sampleRate) noexcept {
+  const double sr = sampleRate < 8000.0 ? 8000.0 : sampleRate > 12288000.0 ? 12288000.0 : sampleRate;
+  const double d = kWidenDelaySeconds[line & 3u] * sr + 0.5;
+  return d < 1.0 ? 1u : static_cast<uint32_t>(d);
+}
+struct alignas(32) WidenState {
+  uint32_t delay[4];
+  uint32_t mask[4];
+  uint32_t offset[4];  // each ring's first float, from the end of this header
+  uint32_t floats;     // all four rings
+  uint32_t pos;
+  uint32_t cold;
+  uint32_t pad;
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -435,6 +456,7 @@ static_assert(sizeof(SampleScrubState) == 32);
 static_assert(sizeof(SamplerWarpState) == kSamplerWarpWords * 32 + 32 + kSamplerWarpScratchFloats * 4);
 static_assert(sizeof(ParamRampState) == 160);
 static_assert(sizeof(ConvolveState) == 32);
+static_assert(sizeof(WidenState) == 64);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

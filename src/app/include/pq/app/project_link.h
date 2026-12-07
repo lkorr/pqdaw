@@ -958,6 +958,8 @@ private:
     dsp::ConvPrep prep;
     uint64_t key = 0;
     uint32_t device = 0;
+    uint8_t imager = 0;        // SI.1: ≠ 0: a Stereo Imager's FIR pair (1 Linear, 2 Minimum) designed from `curve`
+    std::vector<float> curve;  //       (meta::imagerPrepVector) instead of an IR
   };
   void submitConvJob(ConvJob job);
   void runConvJob(const ConvJob& job);
@@ -1323,6 +1325,7 @@ private:
     bool samplePublished = false;
     uint32_t stretchLanes = 0;  // SM.5: the stretchers its lowering asks for (0: none)
     bool convolve = false;      // CV.1: the slot carries a convolution engine (built after each publish)
+    uint8_t imager = 0;         // SI.1: that engine is a Stereo Imager's FIR pair (1 Linear, 2 Minimum; 0: an IR)
     std::shared_ptr<GrainTap> grainTap;  // SM.6: a GrainTap request's tap (hung on its instance's sample slot)
   };
   using MetaKey = std::tuple<uint32_t, std::string, uint32_t>;  // device, path, request index

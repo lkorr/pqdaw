@@ -3322,3 +3322,19 @@ Per display (how it was drawn → what was wrong → what changed):
   travel wide so it stays visible and grabbable where the curve is coarse. The depth itself still tops out at ±1 unit
   (MX.5's design).
 - **Not checked in a live pqdaw.exe.**
+
+## 2026-12-07 · SI.1 · Stereo Imager engine + plain panel (the draw-on-image face is SI.2)
+- **Where:** Tab menu / browser → "Stereo Imager". Panel: Swap, Lin | Min, Boost on top; Scale slider left of the Stereo
+  Image display, Wide right of it, Pan below, the Phase Scope under that (both displays show the module's output).
+- **L/R EQ is a FIR, not a bank of bells:** you said "bell filters"; the drawn pan curve is turned into one filter pair
+  (2047 taps at 48 kHz) — in Minimum mode that is what an ideal bell bank converges to, it takes any curve without a
+  band fit, and Linear mode comes from the same design. Measured: within 0.1 dB of the drawn gains from 200 Hz up,
+  within 0.7 dB below (features narrower than ~100 Hz are smoothed).
+- **Lin** delays the track by 21.3 ms (reported: other tracks are compensated); **Min** has no latency. A new module
+  is Lin (Q?-SI.1-b).
+- **Not yet reachable in the app:** the curve itself. SI.1 has no curve editor, and no existing panel element can list
+  the presets (Init, Bass Centre, Alternating, Tilt: `ops::setImagerPreset`), so the EQ stays flat until SI.2. Swap,
+  Wide and Pan work now. Scale / Boost take effect on release.
+- **Listen for (Wide):** whether 100 % sounds like "full stereo" without an echo on transients or a comb colour (8 ms +
+  three all-passes); mono sum must be unchanged at every setting.
+- Not checked in a live pqdaw.exe.

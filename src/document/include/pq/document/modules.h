@@ -36,6 +36,7 @@
 #include "pq/document/panel.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/dsp/curve.h"
+#include "pq/dsp/imager.h"
 #include "pq/meta/sampler.h"
 
 namespace pq::doc {
@@ -59,7 +60,8 @@ enum class ModuleKind : uint8_t {
   Matrix,                                   // FD.4
   Reverb,                                   // FD.6
   EnvelopeFollower,                         // EF.1
-  Convolution                               // CV.1
+  Convolution,                              // CV.1
+  StereoImager                              // SI.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -1020,6 +1022,66 @@ struct ConvolutionInfo {
 // sample's id; the built-in's name).
 std::string convolutionIrName(const Project& p, const meta::DataValue* data);
 std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group);
+
+// ---- SI.1: the Stereo Imager (docs/plans/SI.md; pq/meta/imager.h, pq/dsp/imager.h, pq/dsp/atoms.h "Stereo") -----------
+// A stock device that is a GROUP around the Imager EQ engine (`meta:imager_eq`). Stereo in, stereo out; opened, it shows
+// (all in the group), in signal order:
+//   In ─► Swap     out = gain(x, 1 − s) + gain_add(·, (R, L), s), s the Swap switch 0 / 1: a runtime value (no recompile)
+//                  through the smoothed gains (2 ms), so a click on it crossfades L and R; at rest one multiply by 1 and a
+//                  pass-through
+//      ─► L/R EQ   the Imager EQ engine: a drawn pan curve p(f) as an FIR pair on the `convolve` atom (pq/meta/imager.h:
+//                  its DATA record {nodes: [{freq, pan}], scale, boost} and its `mode` setting 0 Linear / 1 Minimum; the
+//                  Linear mode's latency is reported: PDC follows, a mode change recompiles like the Limiter's Lookahead)
+//      ─► Wide     the `widen` atom: L + g·D(M), R − g·D(M), M the mid, D a decorrelator, g = Wide (−2 … +2: the knob's
+//                  −200 … +200 %, default 0 = bit-transparent and free; the mono sum is the input's at every g)
+//      ─► Pan      the mixer's Balance law (lower.h PanMode::Balance: 0 dB at the centre, never above it): a smoothed
+//                  `gain` per channel, L by min(1, 1 − p), R by min(1, 1 + p)
+//      ─► Stereo Image ─► Phase Scope (the analysers' pass-through engines `meta:stereo_image`, `meta:phase_scope`: the
+//                  face's two displays tap the module's OUTPUT) ─► Out
+// The value blocks carry kImagerRoleSetting (Swap, Wide, Pan). Sleep: a silent input lets the gains settle, the
+// convolve atom's tail run out and the widen lines decay — the unit sleeps like the Convolution Reverb's.
+// PANEL (SI.1: plain, from existing elements; SI.2 replaces the middle with the draw-on-image curve editor): Swap, the
+// Lin | Min chips (the engine's `mode` setting) and Boost (the engine's `boost` data knob) on top; the Scale slider
+// (the engine's `scale` data knob) left of the Stereo Image display, the Wide slider right of it, the Pan slider under
+// it, the Phase Scope display at the bottom. Element ids: kImager*Element.
+// PRESETS (imagerPresetCurve; ops::setImagerPreset): Init (flat), Bass Centre (lows held in the middle, highs spread
+// left / right by band), Alternating (bands alternate sides), Tilt (lows left, highs right).
+enum class ImagerRole : uint8_t { None = 0, Swap, Wide, Pan };
+inline constexpr std::string_view kImagerRoleSetting = "imagerRole";
+inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 392.0f;
+inline constexpr uint32_t kImagerSwapElement = 3, kImagerModeElement = 4, kImagerBoostElement = 5, kImagerScaleElement = 6,
+                          kImagerImageElement = 7, kImagerWideElement = 8, kImagerPanElement = 9, kImagerScopeElement = 10;
+enum class ImagerPreset : uint8_t { Init = 0, BassCentre, Alternating, Tilt };
+inline constexpr uint32_t kImagerPresetCount = 4;
+std::string_view imagerPresetName(ImagerPreset k) noexcept;
+dsp::ImagerCurve imagerPresetCurve(ImagerPreset k);
+ImagerRole imagerRole(const Device& d) noexcept;
+dsp::Curve imagerCurve(ImagerRole role);
+struct StereoImagerRoles {
+  DeviceId group, eq;         // the group, the Imager EQ engine (its data: the curve; its setting `mode`)
+  DeviceId swap, wide, pan;   // the panel's value blocks
+  DeviceId image, scope;      // the Stereo Image and Phase Scope engines (on the module's output)
+};
+struct StereoImagerOptions {
+  DeviceId id;           // the group's (invalid: a fresh one)
+  DeviceId inGroup;      // the group it sits in, or none
+  std::string name;      // "" = "Stereo Imager"
+  ImagerPreset preset = ImagerPreset::Init;
+  dsp::ImagerMode mode = dsp::ImagerMode::Linear;
+  double wide = 0.0, pan = 0.0;  // −2 … 2, −1 … 1
+  bool swap = false;
+  bool active = true;
+};
+BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o = {}, StereoImagerRoles* roles = nullptr);
+Panel stereoImagerPanel(const StereoImagerRoles& r);
+// The Stereo Imager `group` is (by its Imager EQ engine and role blocks), nullopt: not one. `complete`: every role found.
+struct StereoImagerInfo {
+  StereoImagerRoles roles;
+  bool complete = false;
+  dsp::ImagerCurve curve;                          // the engine's data
+  dsp::ImagerMode mode = dsp::ImagerMode::Linear;  // its setting
+};
+std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId group);
 
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).

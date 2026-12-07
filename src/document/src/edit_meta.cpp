@@ -3,6 +3,7 @@
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/convolver.h"
+#include "pq/meta/imager.h"
 #include "pq/meta/sampler.h"
 #include "pq/document/modules.h"
 #include "pq/document/midi_key.h"
@@ -196,6 +197,51 @@ EditResult setConvolutionPrep(const Project& p, DeviceId group, const dsp::ConvP
   e.tracks.push_back(at->track->id);
   for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
   return e;
+}
+
+// ---- SI.1: a Stereo Imager's curve ----------------------------------------------------------------------------------------
+
+namespace {
+
+struct ImagerAt {
+  DeviceId engine;
+  const Track* track = nullptr;
+};
+Result<ImagerAt> imagerAt(const Project& p, DeviceId device) {
+  const DeviceLoc l = findDevice(p, device);
+  if (!l.track) return notFound("device not found");
+  ImagerAt at;
+  at.track = l.track;
+  if (isMetaDevice(*l.device) && metaDeviceType(*l.device) == meta::kImagerType) at.engine = device;
+  else if (std::optional<StereoImagerInfo> info = stereoImagerInfo(p, device)) at.engine = info->roles.eq;
+  if (!at.engine.valid()) return invalid("not a Stereo Imager");
+  return at;
+}
+
+EditResult imagerDataEdit(const Project& p, const ImagerAt& at, meta::DataPtr value, const char* name) {
+  Result<Edit> data = setMetaData(p, at.engine, "", meta::kImagerType, std::move(value));
+  if (!data) return std::move(data).error();
+  Edit e = makeEdit(name);
+  e.devices.push_back(at.engine);
+  e.tracks.push_back(at.track->id);
+  for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
+  return e;
+}
+
+}  // namespace
+
+EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes) {
+  Result<ImagerAt> at = imagerAt(p, group);
+  if (!at) return std::move(at).error();
+  const Device* d = findDevice(p, at->engine).device;
+  const MetaInstance* in = d != nullptr ? d->metaAt("") : nullptr;
+  return imagerDataEdit(p, *at, meta::imagerWithNodes(in != nullptr ? in->data.get() : nullptr, std::move(nodes)), "Set Imager Curve");
+}
+
+EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset) {
+  Result<ImagerAt> at = imagerAt(p, group);
+  if (!at) return std::move(at).error();
+  return imagerDataEdit(p, *at, meta::imagerData(imagerPresetCurve(preset)), "Imager Preset");
 }
 
 // ---- SM.12: slicing, Slice to Notes ----------------------------------------------------------------------------------

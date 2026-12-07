@@ -211,6 +211,8 @@ constexpr PortSpec pGranular[] = {{"sample", kRConst},
 // CV.1: convolve (pq/dsp/atoms.h "Tables"): a stereo effect, global audio only (its engine is the slot's).
 constexpr PortSpec pConvolve[] = {{"sample", kRConst}, {"x", kGlobalRA}, {"right", kGlobalRA}};
 constexpr PortSpec pConvolveOut[] = {{"out", kGlobalRA}, {"right", kGlobalRA}};
+// SI.1: widen (pq/dsp/atoms.h "Stereo"): a stereo effect, global audio only.
+constexpr PortSpec pWiden[] = {{"x", kGlobalRA}, {"xr", kGlobalRA}, {"g", kGlobalRA}};
 constexpr PortSpec pReduce[] = {{"x", kAny}};
 constexpr PortSpec pReduceOut[] = {{"out", kGlobalAny}};
 constexpr PortSpec pMulAdd[] = {{"a", kR}, {"b", kR}, {"c", kR}};
@@ -509,6 +511,8 @@ const AtomSignature kAtoms[] = {
      "stereo granulator over the sample: Classic / Loop / Cloud grains with sprays, shapes, freeze and harmonic ratios"},
     {"convolve", C::Sample, pConvolve, pConvolveOut, sizeof(dsp::ConvolveState), kStateful, 0, {},
      "stereo convolution with the slot's impulse response (zero latency; partitioned FFT)"},
+    {"widen", C::Memory, pWiden, pConvolveOut, sizeof(dsp::WidenState), kStateful | kVariableState, 0, {},
+     "stereo widener: out = x + g·D(mid), right = right − g·D(mid), D a delay through all-passes (the mono sum is kept)"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

@@ -4079,3 +4079,23 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   (20 s) mean "the whole IR" / "no extra fade", so no knob position is a hidden "off". The display reads
   `dsp::ConvIrSummary` made by the link where it prepares the IR (the source's envelope, the prepared IR's RT60).
   RT60 is T30 of the 500 Hz … 2 kHz band. All reversible (no files exist).
+
+## Q?-SI.1-a · Stereo Imager: the phase mode is the engine's setting, not a data field
+- **Context:** the plan lists Mode with the DATA (a prep input) and also says a mode change follows the Limiter's
+  Lookahead (the reported latency changes). The latency a patch reports is the compiler's (`lead` / `latency` frames
+  are literals), and a type's body never sees its data.
+- **Options:** mode in the data with a fixed reported latency (Minimum would then be delayed to match: no zero-latency
+  mode); mode as the engine's SETTING (structural: a change recompiles, PDC follows); both (two truths).
+- **Choice:** the setting `mode` of `meta:imager_eq` (0 Linear, 1 Minimum). The curve, Scale and Boost stay data. The
+  face binds it like any setting (the Lin | Min chips). Reversible (no files exist).
+
+## Q?-SI.1-b · Stereo Imager: defaults and what SI.1's plain panel cannot do
+- **Context / choice:** a new module is Linear (the plan's first mode: L and R stay phase-aligned; 1023 frames at
+  48 kHz, compensated by PDC) — say if Minimum (zero latency) should be the default. The FIR is 2·round(21.3 ms · rate)
+  + 1 taps (2047 at 48 kHz, 1881 at 44.1: the same 21.3 ms and the same resolution in Hz at every rate, so the `lead`
+  atom's seconds give the exact latency) rather than "2048 at both". Wide's decorrelator: 8 ms, then three Schroeder
+  all-passes (1.31 / 2.17 / 3.43 ms, gain 0.55) — tune by ear in SI.2 if it colours.
+- **Open until SI.2:** the presets (Init, Bass Centre, Alternating, Tilt) are reachable only through
+  `ops::setImagerPreset` — the plain panel has no existing element that could list them, so in the app the curve stays
+  flat until the SI.2 face draws one. Scale and Boost are data knobs: heard when the gesture is committed (CV.2's rule),
+  not while dragging.

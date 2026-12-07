@@ -10,6 +10,7 @@ pq_add_module(pq_meta
     src/registry.cpp
     src/sampler.cpp         # SM.2: the Sampler engine
     src/convolver.cpp       # CV.1: the Convolver engine (the Convolution Reverb's convolve atom)
+    src/imager.cpp          # SI.1: the Imager EQ engine (the Stereo Imager's L / R FIR pair on the convolve atom)
     src/table_builder.cpp
     src/spectrum.cpp
     src/oscilloscope.cpp

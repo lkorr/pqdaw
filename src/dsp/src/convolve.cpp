@@ -189,6 +189,20 @@ std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPart
   e->work_ = AlignedBuffer<float>(2 * static_cast<size_t>(pmax));
   e->fade_ = AlignedBuffer<float>(2 * kFadeChunk);
   e->tail_ = L == 0 ? 0u : used + B;
+  // SI.1: a unit impulse at tap d on every channel, nothing else (a flat Stereo Imager curve: d = 0 in Minimum mode,
+  // its latency in Linear mode): a pure delay, run as one — the input bit for bit, d frames late, on a ring of its own.
+  bool unit = L > 0;
+  for (uint32_t c = 0; c < e->irChannels_ && unit; ++c) {
+    for (uint32_t i = 0; i + 1 < L && unit; ++i) unit = ir.ch[c][i] == 0.0f;
+    unit = unit && ir.ch[c][L - 1] == 1.0f;
+  }
+  if (unit) {
+    e->delay_ = static_cast<int32_t>(L - 1);
+    e->delayMask_ = std::bit_ceil(L) - 1;
+    e->delayRing_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->delayMask_ + 1));
+    std::fill(e->delayRing_.data(), e->delayRing_.data() + e->delayRing_.size(), 0.0f);
+    e->tail_ = L;
+  }
   return e;
 }
 
@@ -199,6 +213,7 @@ ConvEngine::~ConvEngine() {
 }
 
 void ConvEngine::reset() noexcept {  // RT-safe
+  std::fill(delayRing_.data(), delayRing_.data() + delayRing_.size(), 0.0f);
   std::fill(in_.data(), in_.data() + in_.size(), 0.0f);
   std::fill(acc_.data(), acc_.data() + acc_.size(), 0.0f);
   for (Level& L : levels_) {
@@ -209,6 +224,12 @@ void ConvEngine::reset() noexcept {  // RT-safe
     L.windowEnd = 0;
   }
   now_ = 0;
+}
+
+void ConvEngine::setSwap(uint32_t warmFrames, uint32_t fadeFrames, bool linear) noexcept {
+  warm_ = warmFrames;
+  fadeLen_ = std::max(fadeFrames, 1u);
+  linear_ = linear;
 }
 
 void ConvEngine::adoptPrevious(ConvEngine* prev) noexcept {
@@ -299,6 +320,25 @@ void ConvEngine::process(const float* inL, const float* inR, float* outL, float*
     std::fill(outR, outR + frames, 0.0f);
     return;
   }
+  if (delay_ == 0) {
+    std::memcpy(outL, inL, frames * sizeof(float));
+    std::memcpy(outR, inR, frames * sizeof(float));
+    return;
+  }
+  if (delay_ > 0) {
+    const auto d = static_cast<uint32_t>(delay_), mask = delayMask_;
+    float* rl = delayRing_.data();
+    float* rr = rl + mask + 1;
+    auto w = static_cast<uint32_t>(now_);
+    for (uint32_t i = 0; i < frames; ++i, ++w) {  // (the ring holds more than d frames: read before the write)
+      outL[i] = rl[(w - d) & mask];
+      outR[i] = rr[(w - d) & mask];
+      rl[w & mask] = inL[i];
+      rr[w & mask] = inR[i];
+    }
+    now_ += frames;
+    return;
+  }
   const float* in[2] = {inL, inR};
   float* out[2] = {outL, outR};
   uint32_t done = 0;
@@ -337,26 +377,40 @@ uint32_t ConvEngine::run(const float* inL, const float* inR, float* outL, float*
   }
   float* fl = fade_.data();
   float* fr = fade_.data() + kFadeChunk;
-  constexpr double kQuarter = std::numbers::pi / 2.0 / kConvFadeFrames;
+  // warm_ frames of the old engine alone (this one runs unheard: its history fills), then the crossfade over fadeLen_:
+  // equal power (two different reverbs), or linear (SI.1: two filters of the same signal).
+  const double step = 1.0 / fadeLen_;
+  const uint32_t total = warm_ + fadeLen_;
   for (uint32_t done = 0; done < frames;) {
     const uint32_t n = std::min(frames - done, kFadeChunk);
     process(inL + done, inR + done, outL + done, outR + done, n);
     p->process(inL + done, inR + done, fl, fr, n);
     for (uint32_t i = 0; i < n; ++i) {
       const uint32_t pos = fadePos_ + i;
-      if (pos >= kConvFadeFrames) {
+      if (pos >= total) {
         // the old engine is out: its share is 0
+      } else if (pos < warm_) {
+        outL[done + i] = fl[i];
+        outR[done + i] = fr[i];
       } else {
-        const double th = (pos + 0.5) * kQuarter;
-        const auto gn = static_cast<float>(std::sin(th)), go = static_cast<float>(std::cos(th));
+        const double t = (pos - warm_ + 0.5) * step;
+        float gn, go;
+        if (linear_) {
+          gn = static_cast<float>(t);
+          go = static_cast<float>(1.0 - t);
+        } else {
+          const double th = t * (std::numbers::pi / 2.0);
+          gn = static_cast<float>(std::sin(th));
+          go = static_cast<float>(std::cos(th));
+        }
         outL[done + i] = gn * outL[done + i] + go * fl[i];
         outR[done + i] = gn * outR[done + i] + go * fr[i];
       }
     }
-    fadePos_ = std::min(fadePos_ + n, kConvFadeFrames);
+    fadePos_ = std::min(fadePos_ + n, total);
     done += n;
   }
-  if (fadePos_ >= kConvFadeFrames) fadeDone_.store(true, std::memory_order_release);
+  if (fadePos_ >= total) fadeDone_.store(true, std::memory_order_release);
   return std::max(tail_, p->tail_);
 }
 

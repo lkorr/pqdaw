@@ -259,6 +259,20 @@
 //                                     (ConvEngine::tailFrames, ≈ the IR's length + 2 periods of its largest partition)
 //                                     of exactly silent input its output is exactly 0.
 // Cubic = 4-point, 3rd-order Hermite (Catmull-Rom); linear = 2-point.
+// Stereo (SI.1; kernels_widen.cpp; docs/plans/SI.md "Wide"):
+//   widen (xL, xR, g) → (outL, outR)  outL = xL + g·D(M), outR = xR − g·D(M), M = (xL + xR) / 2, D a decorrelator: a
+//                                     delay of kWidenDelaySeconds[0] (8 ms) through three Schroeder all-passes (w[n] =
+//                                     x[n] + c·w[n − d], y[n] = w[n − d] − c·w[n], c = kWidenAllpassGain, d =
+//                                     kWidenDelaySeconds[1 … 3]: 1.31, 2.17, 3.43 ms; whole samples at the node's rate),
+//                                     so |D| = 1 at every frequency and a transient is smeared, not echoed. The two
+//                                     outputs get the SAME term with opposite signs: outL + outR = xL + xR (the mono
+//                                     sum is the input's, to the rounding of the two adds), and −g is +g with the
+//                                     outputs' roles exchanged. Any input a block or a Spl value (a param g: its ramp block while it moves).
+//                                     A call whose g is 0 throughout copies its input (bit-exact) and computes nothing;
+//                                     the lines are then emptied once, so the effect returns from silence. One lane only
+//                                     (an effect, like convolve). State: the four lines (sized by the rate:
+//                                     stateBytes). Silence: a Memory atom whose state decays (hasDecayState): silent
+//                                     input and every line word ≤ eps → flushed, output exactly 0.
 // Tuning (T2.6, SPEC §3.3; pq/dsp/tuning_table.h):
 //   tuning_hz (degree, equave, hz, cents, generator, period, stretch, reference) → (hz, cents)
 //                                     the pitch of Degree `degree` of equave `equave` in the resource's EDO / MOS
@@ -432,6 +446,8 @@ enum class Atom : uint16_t {
   DelayWhole, DelayReadWhole,
   // CV.1: partitioned convolution with the slot's IR (see "Tables" above; appended)
   Convolve,
+  // SI.1: the stereo widener (see "Stereo" above; appended)
+  Widen,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);
@@ -542,7 +558,8 @@ uint32_t maxDelayFramesLimit(uint32_t lanes) noexcept;  // RT-safe
 uint32_t windowFramesLimit(uint32_t lanes) noexcept;  // RT-safe
 
 // Bytes of state (0 for stateless atoms). For delay lines: header + ring (≤ sizeof(DelayState) + kMaxDelayRingBytes), computed in
-// size_t. svf (EQ.1b): kSvfHeaderBytes + svfSections sections of `lanes` lanes (≤ sizeof(SvfState)). Not RT-relevant.
+// size_t. svf (EQ.1b): kSvfHeaderBytes + svfSections sections of `lanes` lanes (≤ sizeof(SvfState)). widen (SI.1): its
+// header + four lines sized by StateInit::sampleRate. Not RT-relevant.
 size_t stateBytes(Atom a, const StateInit& init) noexcept;
 
 // Which bytes of an atom's 8-lane state block belong to one voice lane (M1 review L7): what the VoiceEngine resets at

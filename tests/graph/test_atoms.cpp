@@ -79,6 +79,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "granular",
       // CV.1: partitioned convolution with the slot's IR.
       "convolve",
+      // SI.1: the stereo widener (a decorrelated mid added to L, subtracted from R).
+      "widen",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).
       "plugin",
       // MX.5: a lookahead's lead (x as it is, reporting latency).
