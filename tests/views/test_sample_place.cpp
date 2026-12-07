@@ -6,6 +6,7 @@
 //   Basic Synth       on a MIDI band whose path has an instrument: placed unwired, the path as it was
 //   audio track       placed unwired at the drop point
 //   replace           dropped on a Sampler: its sample is the new file, no block added, one step
+//   convolution IR    CV.2: dropped on a Convolution Reverb: the file is its IR (no block added, one step, undoable)
 //   several files     one Sampler each, the second under the first, one step
 //   Esc               a browser drag over the circuit shows the ghost; Esc ends it, nothing placed
 #include <doctest/doctest.h>
@@ -23,6 +24,7 @@
 #include "pq/meta/registry.h"
 #include "pq/document/modules.h"
 #include "pq/media/wav_file.h"
+#include "pq/meta/convolver.h"
 #include "pq/meta/sampler.h"
 #include "pq/ui/drag.h"
 #include "pq/ui/test_driver.h"
@@ -337,6 +339,47 @@ TEST_CASE("SM.8 sample drop: a file dropped on a Sampler replaces its sample (no
   REQUIRE(f.ctx.undo());
   CHECK(f.sampleOf(made[0]) == first);
   CHECK(std::fabs(1200.0 * std::log2(f.rootOf(made[0]) / 440.0)) < 5.0);
+}
+
+TEST_CASE("CV.2 sample drop: a file dropped on a Convolution Reverb is its IR (no block added; one undo step)") {
+  Fixture f;
+  const std::string a = toneWav("conv", "Plate Hit.wav");
+  doc::IdSource local;
+  auto e = doc::ops::pasteBlocks(*f.ctx.doc(), f.ctx.store().ids(), f.loop, doc::convolutionBlocks(local));
+  REQUIRE(e.ok());
+  REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  const doc::DeviceId g = e->devices.at(0);
+  f.d.step();
+  f.view().sync();
+  f.d.tree().layoutNow();
+  auto irOf = [&] {
+    const std::optional<doc::ConvolutionInfo> info = doc::convolutionInfo(*f.ctx.doc(), g);
+    REQUIRE(info.has_value());
+    return info->sample;
+  };
+  CHECK(irOf() == 0);
+  const size_t n = f.devices(f.loop), h = f.history();
+  (void)f.onCircuit(f.loop);  // (the band framed)
+  const Vec2 on = f.onNode(g);
+  {  // hovering it: the reverb is the target
+    DragPayload p;
+    p.kind = DragKind::Files;
+    p.paths = {a};
+    f.d.tree().dragEnter(p, on, 0);
+    (void)f.d.tree().dragMove(on, 0);
+    CHECK(f.view().sampleDropHover().replace == g);
+    f.d.tree().dragExit();
+  }
+  CHECK(f.dropFiles({a}, on) == DropEffect::Copy);
+  CHECK(f.history() == h + 1);
+  CHECK(f.devices(f.loop) == n);  // no Sampler placed
+  const uint32_t s = irOf();
+  REQUIRE(s != 0);
+  CHECK(doc::findSample(*f.ctx.doc(), doc::SampleId{s})->displayName == "Plate Hit");
+  const doc::Device* engine = doc::findDevice(*f.ctx.doc(), doc::convolutionInfo(*f.ctx.doc(), g)->roles.convolver).device;
+  CHECK(doc::convolutionIrName(*f.ctx.doc(), engine->metaAt("")->data.get()) == "Plate Hit");
+  REQUIRE(f.ctx.undo());
+  CHECK(irOf() == 0);
 }
 
 TEST_CASE("SM.8 sample drop: several files make one Sampler each, the second under the first; one undo step") {

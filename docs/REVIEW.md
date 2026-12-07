@@ -3291,3 +3291,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Look for:** 16 lanes × 4 stages is dense (lines get thin); say if you want a taller view or a cap. Folding is view
   state (not undoable). No hover highlight (left out). The Matrix face goldens moved only by the chevron. Not checked
   in a live pqdaw.exe.
+## 2026-12-06 · CV.2 · Convolution Reverb face 👁
+- **Where:** Tab → "Convolution Reverb". The face (332 × 220): the IR's name at the top right (click it: Room, Hall,
+  Plate, Chamber, Spring, then "Sample…"), the IR display under it, a row of IR knobs (Start, Length, Stretch, Decay,
+  Reverse) and the six live knobs (Mix, Predelay, Low Cut, High Cut, Width, Gain).
+- **The built-ins are presets:** choosing one sets its IR and Predelay / Low Cut / High Cut / Width / Gain; Mix stays.
+  "Sample…" opens the sample picker (Tab in the arrangement's picker); Enter / click makes that file the IR (no clip).
+  Dropping a sample from the browser or Explorer onto the reverb does the same.
+- **Display:** the IR's decay in dB over its whole length; the parts Start / Length cut off are dim, the kept part lit;
+  Reverse draws the kept part mirrored with a ◀; Decay bends its tail down. RT60 (measured from the prepared IR) top
+  right, the IR's length bottom right. The IR knobs move the display while dragged; the IR is re-prepared on release.
+- **Listen for:** whether the five built-ins sound distinct enough (Room short with early reflections, Hall long and
+  dark, Plate bright and dense, Chamber mid-forward, Spring a dispersive "boing" train); the Spring is synthetic.
+- **Golden:** tests/views/golden/convolution-face.png (the Hall, Start 0.15 s, Length 2.4 s). Not checked in a live
+  pqdaw.exe.

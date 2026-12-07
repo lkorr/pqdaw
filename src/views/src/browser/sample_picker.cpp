@@ -273,7 +273,12 @@ bool SamplePicker::choose() {
   ViewContext& ctx = ctx_;
   const std::optional<SamplePlace> where = opt_.where;
   const auto onPlaced = opt_.onPlaced;
+  const auto onChoose = opt_.onChoose;
   close();
+  if (onChoose) {  // CV.2: the opener uses the file (no clip placed)
+    onChoose(path);
+    return true;
+  }
   auto made = placeSample(ctx, path, where ? &*where : nullptr);
   if (made && onPlaced) onPlaced(*made);
   return true;

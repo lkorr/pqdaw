@@ -1082,7 +1082,8 @@ public:
     bool on = false;
     graph::Point2 at{0.0f, 0.0f};  // world: where the first sampler's centre goes
     uint32_t band = kNone;
-    doc::DeviceId replace;         // a Sampler under the pointer (its sample is replaced)
+    doc::DeviceId replace;         // a Sampler under the pointer (its sample is replaced); CV.2: or a Convolution
+                                   // Reverb (the first file is its IR: ops::setConvolutionIr, one undo step)
     uint32_t files = 0;            // the audio files dragged
   };
   const SampleDropHover& sampleDropHover() const noexcept { return sampleHover_; }

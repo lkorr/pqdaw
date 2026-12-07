@@ -49,6 +49,9 @@
 
 namespace pq {
 struct NoteStageStatus;  // pq/core/note_stage_status.h (AP.6)
+namespace dsp {
+struct ConvIrSummary;  // pq/dsp/conv_irs.h (CV.2)
+}
 }
 
 namespace pq::views {
@@ -195,6 +198,17 @@ public:
   // The status the stage of note device `device` writes (pq/core/note_stage_status.h); null: none (no engine, the
   // device in no published chain yet). The document's target asks the ViewContext's source.
   virtual std::shared_ptr<const NoteStageStatus> noteStatus(doc::DeviceId /*device*/) const { return nullptr; }
+  // ---- CV.2: the Convolution Reverb's IR (the `convir` display, the `convirmenu` menu) ----
+  // What the link made of Convolver engine `engine`'s IR (ViewContext::convolverIr: the source's envelope, the prepared
+  // IR's RT60); null: none (no source, or not prepared yet). convolverIrSource: a source exists (an IR not prepared yet
+  // will arrive: the display polls for it).
+  virtual std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId /*engine*/) const { return nullptr; }
+  virtual bool convolverIrSource() const { return false; }
+  // SP.1's sample picker beside device point `at` (of the menu host); the chosen sample's file becomes a sample of the
+  // project and the edit `build` makes with it is dispatched, one undo step named `label` (views::withSampleFile; no
+  // clip placed). False: no host to open it in.
+  using SampleEditBuilder = std::function<doc::ops::EditResult(const doc::Project&, doc::SampleId)>;
+  virtual bool pickSample(ui::Vec2 /*at*/, std::string /*label*/, SampleEditBuilder /*build*/) { return false; }
   // ---- AP.7: the roll preview switch (ViewContext::notePreview: ONE view setting, also on the roll's clip box) ----
   // nullopt: none here (no context: a fixed panel, tests without one).
   virtual std::optional<bool> notePreview() const { return std::nullopt; }

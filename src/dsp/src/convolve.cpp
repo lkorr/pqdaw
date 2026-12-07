@@ -25,15 +25,6 @@ constexpr uint32_t kLevelPartitions = 6;   // level l ≥ 1: [2P, 8P): the next 
 
 enum ItemKind : uint8_t { kFwd = 0, kMac = 1, kInv = 2 };
 
-uint32_t hash32(uint32_t x) noexcept {  // lowbias32
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
-
 // Estimated cost units (convolve.h "The algorithm"): an FFT of n reals, a multiply-add of n floats.
 double fftCost(uint32_t n) noexcept { return 0.5 * n * std::log2(static_cast<double>(n)); }
 double macCost(uint32_t n) noexcept { return static_cast<double>(n); }
@@ -96,7 +87,7 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
     const auto step32 = static_cast<int64_t>(std::llround(step * 4294967296.0));
     sincResample(t, ins, ch, static_cast<int64_t>(pad) << 32, step32, outFrames, nullptr, 1.0f, outs);
   }
-  if (prep.decay > 0.0 && std::isfinite(prep.decay)) {
+  if (prep.decay > 0.0 && prep.decay < kConvMaxSeconds) {  // (≥ kConvMaxSeconds: none, CV.2's knob top)
     const double k = -std::log(1000.0) / (prep.decay * engineRate);
     for (uint32_t c = 0; c < ch; ++c)
       for (uint32_t i = 0; i < outFrames; ++i) ir.ch[c][i] = static_cast<float>(ir.ch[c][i] * std::exp(k * i));
@@ -105,27 +96,6 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
   size_t len = outFrames;
   while (len > 0 && std::all_of(ir.ch, ir.ch + ch, [&](const std::vector<float>& v) { return v[len - 1] == 0.0f; })) --len;
   for (uint32_t c = 0; c < ch; ++c) ir.ch[c].resize(len);
-  normaliseIr(ir);
-  return ir;
-}
-
-ConvIr defaultIr(double engineRate) {
-  ConvIr ir;
-  ir.rate = engineRate;
-  ir.channels = 2;
-  const double rt60 = kConvDefaultRt60;
-  const auto frames = static_cast<uint32_t>(std::ceil(rt60 * 1.2 * engineRate));  // to −72 dB
-  const double k = -std::log(1000.0) / (rt60 * engineRate);
-  const double ramp = 0.002 * engineRate;
-  for (uint32_t c = 0; c < 2; ++c) {
-    ir.ch[c].resize(frames);
-    const uint32_t seed = c == 0 ? 0x5EED0001u : 0x5EED0002u;
-    for (uint32_t i = 0; i < frames; ++i) {
-      const double u = static_cast<double>(hash32(i * 2654435761u ^ seed)) / 2147483648.0 - 1.0;  // [−1, 1)
-      const double onset = i < ramp ? (i + 1.0) / ramp : 1.0;
-      ir.ch[c][i] = static_cast<float>(u * onset * std::exp(k * i));
-    }
-  }
   normaliseIr(ir);
   return ir;
 }

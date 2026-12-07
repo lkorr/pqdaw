@@ -7,7 +7,9 @@
 //   swap        a new engine on the slot: the first frame after the swap is the old engine's (to the fade's first
 //               step), the fade is the equal-power mix of the two, after it the new engine's alone
 //   silence     after the engine's tail of silent input the output is exactly 0 and the atom's state says so
-//   prep        trim / length / reverse / stretch / resample / decay / normalisation; the default IR
+//   prep        trim / length / reverse / stretch / resample / decay / normalisation
+//   built-ins   CV.2 (pq/dsp/conv_irs.h): each deterministic, stereo, decorrelated, normalised, its measured RT60 within
+//               10 % of its nominal one; measureRt60 of a known exponential decay; summariseIr's envelope
 //   rt          process, run, the kernel and a swap's fade allocate nothing (RtScope)
 #include <doctest/doctest.h>
 
@@ -21,6 +23,7 @@
 #include "pq/core/epoch_reclaimer.h"
 #include "pq/dsp/atom_state.h"
 #include "pq/dsp/atoms.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/sample_slot.h"
 
@@ -261,7 +264,7 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   CHECK(decayStateSmall(Atom::Convolve, &st2, 0.0f));
 }
 
-TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay, normalisation; the default IR") {
+TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay, normalisation") {
   const double fs = 48000.0;
   std::vector<float> ramp(1000);
   for (uint32_t i = 0; i < 1000; ++i) ramp[i] = static_cast<float>(i + 1);
@@ -311,12 +314,60 @@ TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay
     CHECK(prepareIr(z, 1, 100, fs, fs, ConvPrep{}).channels == 0);
     CHECK(prepareIr(z, 1, 0, fs, fs, ConvPrep{}).channels == 0);
   }
-  const ConvIr d = defaultIr(fs), d2 = defaultIr(fs);
-  REQUIRE(d.channels == 2);
-  CHECK(d.ch[0] == d2.ch[0]);  // deterministic
-  CHECK(d.ch[0] != d.ch[1]);   // decorrelated channels
-  CHECK(d.frames() == static_cast<uint32_t>(std::ceil(kConvDefaultRt60 * 1.2 * fs)));
-  CHECK(energy(d) == doctest::Approx(kConvEnergy).epsilon(1e-6));
+}
+
+TEST_CASE("CV.2 built-in IRs: deterministic, stereo and decorrelated, normalised; measured RT60 within 10 % of nominal") {
+  for (const double fs : {48000.0, 44100.0}) {
+    for (uint32_t k = 1; k <= kConvBuiltinCount; ++k) {
+      const ConvBuiltin b = static_cast<ConvBuiltin>(k);
+      const ConvBuiltinInfo& info = convBuiltinInfo(b);
+      CAPTURE(info.name);
+      CAPTURE(fs);
+      const ConvIr d = builtinIr(b, fs), d2 = builtinIr(b, fs);
+      REQUIRE(d.channels == 2);
+      CHECK(d.ch[0] == d2.ch[0]);  // deterministic
+      CHECK(d.ch[0] != d.ch[1]);   // decorrelated channels
+      double e = 0.0;
+      for (uint32_t c = 0; c < 2; ++c)
+        for (const float v : d.ch[c]) e += static_cast<double>(v) * v;
+      CHECK(e / 2.0 == doctest::Approx(kConvEnergy).epsilon(1e-5));
+      const double rt = measureRt60(d);
+      MESSAGE(info.name << " @ " << fs << ": nominal " << info.rt60 << " s, measured " << rt << " s, " << d.frames() << " frames");
+      CHECK(std::fabs(rt / info.rt60 - 1.0) < 0.10);
+    }
+  }
+  // Each sounds different: no two share an RT60 within 10 %, or they differ in spectrum (Plate vs Spring).
+  CHECK(convBuiltinInfo(ConvBuiltin::Room).rt60 < convBuiltinInfo(ConvBuiltin::Chamber).rt60);
+  CHECK(convBuiltinOf(0.0) == kConvDefaultBuiltin);
+  CHECK(convBuiltinOf(9.0) == kConvDefaultBuiltin);
+  CHECK(convBuiltinOf(3.0) == ConvBuiltin::Plate);
+}
+
+TEST_CASE("CV.2 measureRt60: an exponentially decaying noise of known RT60; summariseIr's envelope") {
+  const double fs = 48000.0;
+  for (const double rt : {0.3, 1.0, 4.0}) {
+    ConvIr ir;
+    ir.rate = fs;
+    ir.channels = 1;
+    const auto n = static_cast<uint32_t>(rt * 1.3 * fs);
+    std::mt19937 rng(7);
+    std::normal_distribution<float> g(0.0f, 1.0f);
+    ir.ch[0].resize(n);
+    for (uint32_t i = 0; i < n; ++i) ir.ch[0][i] = static_cast<float>(g(rng) * std::exp(-6.907755 * i / (rt * fs)));
+    CHECK(measureRt60(ir) == doctest::Approx(rt).epsilon(0.05));
+    const float* ch[1] = {ir.ch[0].data()};
+    const ConvIrSummary s = summariseIr(ch, 1, n, fs, ir, 42);
+    CHECK(s.key == 42);
+    CHECK(s.seconds == doctest::Approx(n / fs));
+    CHECK(*std::max_element(s.peak.begin(), s.peak.end()) == 1.0f);
+    CHECK(s.peak.front() > 0.5f);
+    CHECK(s.peak.back() < 0.01f);  // −60 dB at rt, the last bin near −78 dB
+  }
+  ConvIr flat;
+  flat.rate = fs;
+  flat.channels = 1;
+  flat.ch[0].assign(20, 1.0f);
+  CHECK(measureRt60(flat) == 0.0);  // too short to tell
 }
 
 TEST_CASE("CV.1 convolve: process, run, a swap's fade and the kernel allocate nothing (RtScope)") {

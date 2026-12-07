@@ -219,4 +219,55 @@ Result<std::vector<doc::ClipRef>> placeSample(ViewContext& ctx, const std::strin
   return done;
 }
 
+Status withSampleFile(ViewContext& ctx, const std::string& path, const std::string& label, const SampleEditBuilder& build) {
+  FileProbes& probes = ctx.fileProbes();
+  const std::string paths[1] = {path};
+  (void)probes.request(paths);
+  if (!probes.wait(paths, std::chrono::seconds(10))) {
+    ctx.setStatus("Could not read " + path + " in time");
+    return Error{ErrorCode::Io, "the file was not read in time", {}};
+  }
+  const ProbedFile f = probes.snapshot(paths)[0];
+  if (f.state != ProbedFile::State::Ready) {
+    ctx.setStatus("Could not read " + f.displayName + ": " + f.error);
+    return Error{ErrorCode::Io, f.error.empty() ? std::string("unreadable") : f.error, {}};
+  }
+  doc::Snapshot snap = ctx.doc();
+  doc::Batch batch{label, {}};
+  doc::SampleId sid;
+  for (const doc::SampleResolution& r : ctx.sampleResolutions())
+    if (!sid.valid() && !r.path.empty() && r.path == f.absPath && doc::findSample(*snap, r.id) != nullptr) sid = r.id;
+  if (!sid.valid()) {  // a new table entry (as a drop makes)
+    doc::SampleRef s;
+    s.id = ctx.store().ids().sample();
+    s.path = doc::storedSamplePath(f.absPath, ctx.projectDir());
+    s.contentHash = f.contentHash;
+    s.size = f.size;
+    s.frames = f.frames;
+    s.rate = f.rate;
+    s.channels = f.channels;
+    s.displayName = f.displayName;
+    const doc::Command add{doc::AddSample{s}};
+    doc::ChangeSet cs;
+    auto next = doc::apply(snap, add, cs);
+    if (!next) return std::move(next).error();
+    snap = std::move(*next);
+    batch.commands.push_back(add);
+    sid = s.id;
+  }
+  const doc::ops::EditResult e = build(*snap, sid);
+  if (!e) {
+    ctx.setStatus(label + ": " + e.error().message);
+    return e.error();
+  }
+  if (!e->empty()) batch.commands.push_back(e->command);
+  if (Status st = ctx.store().dispatch(batch.commands.size() == 1 ? batch.commands.front() : doc::Command(std::move(batch))); !st) {
+    ctx.setStatus(label + ": " + st.error().message);
+    return st;
+  }
+  ctx.library().noteSampleUse(f.absPath, f.size);
+  ctx.setStatus(f.displayName + ": " + label);
+  return Ok{};
+}
+
 }  // namespace pq::views

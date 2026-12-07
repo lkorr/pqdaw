@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "pq/app/project_link.h"
+#include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/resample.h"
 #include "pq/meta/convolver.h"
@@ -348,6 +349,7 @@ void ProjectLink::refreshMetaSamples() {
     meta::SampleBinding binding;
     std::string path;
     bool convolve = false;  // CV.1
+    doc::DeviceId device;   // CV.2: whose IR summary
   };
   std::vector<Want> wants;
   {
@@ -367,6 +369,7 @@ void ProjectLink::refreshMetaSamples() {
       w.slot = m.sample;
       w.binding = m.type->sampleBinding(data.get(), m.index);
       w.convolve = m.convolve;
+      w.device = m.device;
       wants.push_back(std::move(w));
     }
   }
@@ -447,19 +450,35 @@ void ProjectLink::refreshMetaSamples() {
       src.harmonics = w.binding.harmonics;
     }
     // CV.1: a Convolution Reverb's engine, prepared here (off the audio thread) from the sample (none: the built-in IR;
-    // a file that could not load: silence) and the prep params, before the source moves into the slot.
+    // a file that could not load: silence) and the prep params, before the source moves into the slot. CV.2: the
+    // built-in chosen by the data (generated once per engine rate and kept), and the IR's summary for the face.
     std::unique_ptr<dsp::ConvEngine> conv;
     if (w.convolve) {
       dsp::ConvIr ir;
+      const dsp::ConvPrep prep = meta::convolverPrepOf(w.binding.prep);
+      const float* chs[2] = {nullptr, nullptr};
+      uint32_t channels = 0, frames = 0;
+      double rate = cfg_.sampleRate;
+      std::shared_ptr<const dsp::ConvIr> builtin;  // (held while its channels are read)
       if (src.level[0].ch[0] != nullptr && src.level[0].length > 0) {
-        const float* chs[2] = {src.level[0].ch[0], src.level[0].ch[1]};
-        ir = dsp::prepareIr(chs, std::min(src.channels, 2u), static_cast<uint32_t>(src.level[0].length), src.fileRate,
-                            cfg_.sampleRate, meta::convolverPrepOf(w.binding.prep));
+        chs[0] = src.level[0].ch[0];
+        chs[1] = src.level[0].ch[1];
+        channels = std::min(src.channels, 2u);
+        frames = static_cast<uint32_t>(src.level[0].length);
+        rate = src.fileRate;
       } else if (w.binding.sample == 0) {  // the built-in IR, through the same prep
-        const dsp::ConvIr d = dsp::defaultIr(cfg_.sampleRate);
-        const float* chs[2] = {d.ch[0].data(), d.ch[1].data()};
-        ir = dsp::prepareIr(chs, d.channels, d.frames(), cfg_.sampleRate, cfg_.sampleRate,
-                            meta::convolverPrepOf(w.binding.prep));
+        builtin = convBuiltin(meta::convolverBuiltinOf(w.binding.prep));
+        chs[0] = builtin->ch[0].data();
+        chs[1] = builtin->ch[1].data();
+        channels = builtin->channels;
+        frames = builtin->frames();
+      }
+      if (channels > 0) ir = dsp::prepareIr(chs, channels, frames, rate, cfg_.sampleRate, prep);
+      auto summary = std::make_shared<const dsp::ConvIrSummary>(
+          dsp::summariseIr(chs, channels, frames, rate, ir, meta::convolverIrKey(w.binding)));
+      {
+        std::lock_guard lock(convIrMutex_);
+        convIr_[w.device.value] = std::move(summary);
       }
       conv = dsp::ConvEngine::build(ir);
     }
@@ -483,6 +502,23 @@ void ProjectLink::refreshMetaSamples() {
   sampleReclaimer_.collect();
 }
 
+
+// CV.2: built-in IR `k` at the engine rate (UI / compile thread: refreshMetaSamples' caller).
+std::shared_ptr<const dsp::ConvIr> ProjectLink::convBuiltin(dsp::ConvBuiltin k) {
+  if (convBuiltinRate_ != cfg_.sampleRate) {
+    convBuiltins_ = {};
+    convBuiltinRate_ = cfg_.sampleRate;
+  }
+  auto& slot = convBuiltins_[static_cast<size_t>(k) - 1];
+  if (!slot) slot = std::make_shared<const dsp::ConvIr>(dsp::builtinIr(k, cfg_.sampleRate));
+  return slot;
+}
+
+std::shared_ptr<const dsp::ConvIrSummary> ProjectLink::convolverIr(doc::DeviceId device) const {
+  std::lock_guard lock(convIrMutex_);
+  const auto it = convIr_.find(device.value);
+  return it != convIr_.end() ? it->second : nullptr;
+}
 
 bool ProjectLink::waitForSamples(double timeoutSeconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);

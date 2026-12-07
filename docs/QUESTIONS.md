@@ -4064,3 +4064,18 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   128-frame block, p99 / mean 1.9 / 2.0 / 4.6).
 - **Options:** true stereo now or later; per-voice convolution or global only; the largest partition.
 - **Choice:** later; global only (`convolve`'s ports are global audio: a per-voice expansion does not type); 8192.
+
+## Q?-CV.2-a · Convolution Reverb face: presets vs built-ins, prep params as knobs, the IR display's data
+- **Context:** CV.2 asks for built-in IRs (a device setting like the IR source), an IR menu (built-ins + "Sample…"),
+  presets "the way the Reverb has them" (a choice that sets the knobs), knobs for the prep params (the Convolver's data,
+  not params: CV.1 Q?-CV.1-a), and a display of the IR "from the prepared IR the document side already has".
+- **Options:** presets as a separate chip beside the IR menu, or the built-ins ARE the presets; prep knobs as value
+  blocks (a param the link would watch), as a face-only control, or as a general "data knob" binding; the display's
+  data computed in the views (a second prep on the UI thread) or handed over by the link.
+- **Choice:** one menu: picking a built-in is its preset (the IR + Predelay / Low Cut / High Cut / Width / Gain; Mix
+  stays, as the Reverb's preset keeps Mix); "Sample…" sets only the IR. The built-in is a field of the Convolver's data
+  (`builtin`), beside `sample`. Prep knobs: `meta::Type::dataFields` — a Setting binding naming a data field, previewed
+  and committed once per gesture as a data write (one re-prep per drag, not per move). Length and Decay at their top
+  (20 s) mean "the whole IR" / "no extra fade", so no knob position is a hidden "off". The display reads
+  `dsp::ConvIrSummary` made by the link where it prepares the IR (the source's envelope, the prepared IR's RT60).
+  RT60 is T30 of the 500 Hz … 2 kHz band. All reversible (no files exist).

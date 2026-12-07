@@ -2053,6 +2053,7 @@ void registerGeneric() {
     registerSpreadElements(reg);  // FD.3
     registerArpElements(reg);  // AP.6
     registerMatrixRouteElement(reg);  // LV.2
+    registerConvElements(reg);  // CV.2
   });
 }
 

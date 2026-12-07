@@ -16,7 +16,7 @@
 //                move the highlight, hovering moves it too, the wheel scrolls.
 //   audition     the highlight moving (keys or hover) plays that sample through the browser's preview
 //                (Library::playPreview: the same on / off setting, Raw / Sync, volume, cue bus); closing stops it.
-//   place        Enter or a click places the highlighted sample through placeSample (pq/views/sample_drop.h: the
+//   place        Enter or a click places the highlighted sample (CV.2: or hands it to SamplePickerOptions::onChoose) through placeSample (pq/views/sample_drop.h: the
 //                browser's Enter) — at `where` (the lane under the pointer when the picker opened, snapped like a drop
 //                there) or on the selected track at the insert marker. One undo step. Esc closes without placing.
 //
@@ -44,6 +44,8 @@ struct SamplePickerOptions {
   std::optional<SamplePlace> where;  // the lane spot under the pointer; none: the selected track at the insert marker
   std::function<void(const std::vector<doc::ClipRef>&)> onPlaced;  // the clips made (the opener selects them)
   std::function<void()> onClosed;                                  // closed for any reason (before a placement's onPlaced)
+  // CV.2: set, choosing a sample hands its file here INSTEAD of placing a clip (the Convolution Reverb's IR menu).
+  std::function<void(const std::string& path)> onChoose;
 };
 
 class SamplePicker : public ui::Control {
