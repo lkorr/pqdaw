@@ -52,6 +52,7 @@
 #include <vector>
 
 #include "elements_internal.h"
+#include "pq/ui/overlay.h"
 #include "pq/views/devices/analysis.h"
 
 namespace pq::views::panel {
@@ -155,6 +156,9 @@ constexpr Section kSections[] = {
     {"waterfall", "Waterfall", "waterfall", {0.0f, 0.0f, 320.0f, 190.0f}, true},                    // VZ.7
     {"stereospectrogram", "Stereo Spectrogram", "stereo_spectrogram", {0.0f, 0.0f, 300.0f, 200.0f}, true},  // VZ.7
 };
+// SI.4: `compact` (off / on): the face's compact variant (MetaFace::setCompact; the Phase Scope's strip).
+constexpr std::array<std::string_view, 2> kOffOn = {"off", "on"};
+constexpr StyleSpec kCompactStyle[] = {{"compact", StyleSpec::Type::Choice, 0, "off", kOffOn}};
 const Section* sectionOf(std::string_view kind) noexcept {
   for (const Section& s : kSections)
     if (s.kind == kind) return &s;
@@ -163,7 +167,7 @@ const Section* sectionOf(std::string_view kind) noexcept {
 
 class EngineSection final : public Element {
 public:
-  EngineSection(const doc::PanelElement& d, const Section& s) : Element(d), sec_(s) {}
+  EngineSection(const doc::PanelElement& d, const Section& s) : Element(d), sec_(s), r_(s.r) {}
   ~EngineSection() override {
     if (face_ && pressed_) face_->cancelDrag();
   }
@@ -172,6 +176,12 @@ public:
     host_ = host;
     face_.reset();
     if (const doc::Binding* b = binding()) face_ = t.engineFace(*b, sec_.type, host);
+    // SI.4: style `compact` — the face's compact variant where it has one (the section is then that whole face).
+    r_ = sec_.r;
+    if (face_ && face_->setCompact(desc_.text("compact", "off") == "on")) {
+      const Vec2 size = face_->worldSize();
+      r_ = {0.0f, 0.0f, size.x, size.y};
+    }
     if (face_) face_->attach(host);
     if (face_ && shown_ >= 0) face_->setShown(shown_ == 1);
   }
@@ -201,9 +211,9 @@ public:
     const Fit f = fit();
     const ui::FaceTransform& t = p.transform();
     ui::DrawList& dl = p.drawList();
-    dl.pushClip({t.origin.x + f.ox * t.scale, t.origin.y + f.oy * t.scale, t.origin.x + (f.ox + sec_.r.width() * f.k) * t.scale,
-                 t.origin.y + (f.oy + sec_.r.height() * f.k) * t.scale});
-    ui::FacePainter q = p.at({{t.origin.x + (f.ox - sec_.r.x0 * f.k) * t.scale, t.origin.y + (f.oy - sec_.r.y0 * f.k) * t.scale},
+    dl.pushClip({t.origin.x + f.ox * t.scale, t.origin.y + f.oy * t.scale, t.origin.x + (f.ox + r_.width() * f.k) * t.scale,
+                 t.origin.y + (f.oy + r_.height() * f.k) * t.scale});
+    ui::FacePainter q = p.at({{t.origin.x + (f.ox - r_.x0 * f.k) * t.scale, t.origin.y + (f.oy - r_.y0 * f.k) * t.scale},
                               t.scale * f.k});
     for (uint32_t layer = 0; layer < face_->staticLayerCount(); ++layer) {
       const Rgba col = face_->staticLayerColour(*env.theme, layer);
@@ -224,7 +234,7 @@ public:
   // ---- interaction ----
   bool interactive() const noexcept override { return face_ != nullptr; }
   bool hit(Vec2 local) const noexcept override { return part(local, 1.0f) != Face::kNone; }
-  bool onPointer(const FacePointer& e, PanelTarget& /*t*/) override {
+  bool onPointer(const FacePointer& e, PanelTarget& t) override {
     if (!face_) return false;
     using K = FacePointer::Kind;
     const Fit f = fit();
@@ -235,6 +245,7 @@ public:
       case K::Down: {
         const int32_t pt = part(e.local, x.pxPerUnit);
         if (pt == Face::kNone) return false;
+        if (e.button == ui::PointerButton::Right && openCommands(e, x, t)) return true;
         (void)face_->setHoveredPart(pt);
         hover_ = pt;
         const bool used = face_->onPointer(x);
@@ -285,6 +296,29 @@ public:
     face_->describe(face_->hoveredPart() != Face::kNone ? face_->hoveredPart() : Face::kFrame, title, body);
   }
 
+  // ---- the face's floating popup (an analyser's settings sheet beside it), at this section's fit ----
+  std::optional<Rect> popupRect() const noexcept override {
+    if (!face_) return std::nullopt;
+    const std::optional<Rect> r = face_->popupRect();
+    if (!r) return std::nullopt;
+    const Fit f = fit();
+    return Rect{f.ox + (r->x0 - r_.x0) * f.k, f.oy + (r->y0 - r_.y0) * f.k, f.ox + (r->x1 - r_.x0) * f.k, f.oy + (r->y1 - r_.y0) * f.k};
+  }
+  void paintPopup(ui::FacePainter& p, const ElementEnv& env) override {
+    if (!face_ || env.theme == nullptr) return;
+    const Fit f = fit();
+    const ui::FaceTransform& t = p.transform();
+    ui::FacePainter q = p.at({{t.origin.x + (f.ox - r_.x0 * f.k) * t.scale, t.origin.y + (f.oy - r_.y0 * f.k) * t.scale}, t.scale * f.k});
+    FaceEnv fe;
+    fe.theme = env.theme;
+    fe.hovered = env.hovered;
+    fe.uiScale = env.uiScale;
+    face_->paintPopup(q, fe);
+  }
+  void setPopupOverFace(bool on) override {
+    if (face_) face_->setPopupOverFace(on);
+  }
+
   // ---- voices, analysis ----
   VoiceTapReader* voiceReader(PanelTarget& /*t*/) const override { return face_ ? face_->voices() : nullptr; }
   // (A face shared by several sections is polled by each: the first poll of a frame reads the records, the others
@@ -309,8 +343,8 @@ public:
     for (size_t k = 0; k < type.params.size(); ++k) {
       const std::optional<Rect> r = face_->paramRect(k);
       if (!r || !inside({(r->x0 + r->x1) * 0.5f, (r->y0 + r->y1) * 0.5f})) continue;
-      const Rect er{f.ox + (r->x0 - sec_.r.x0) * f.k, f.oy + (r->y0 - sec_.r.y0) * f.k, f.ox + (r->x1 - sec_.r.x0) * f.k,
-                    f.oy + (r->y1 - sec_.r.y0) * f.k};
+      const Rect er{f.ox + (r->x0 - r_.x0) * f.k, f.oy + (r->y0 - r_.y0) * f.k, f.ox + (r->x1 - r_.x0) * f.k,
+                    f.oy + (r->y1 - r_.y0) * f.k};
       fn(doc::controlBinding(b->device, std::string(type.params[k].name), b->meta), er);
     }
   }
@@ -330,7 +364,7 @@ public:
     std::optional<ControlAnchor> a = face_->controlAnchor(want.name);
     if (!a || !inside(a->at)) return std::nullopt;
     const Fit f = fit();
-    a->at = {f.ox + (a->at.x - sec_.r.x0) * f.k, f.oy + (a->at.y - sec_.r.y0) * f.k};
+    a->at = {f.ox + (a->at.x - r_.x0) * f.k, f.oy + (a->at.y - r_.y0) * f.k};
     a->radius *= f.k;
     a->clear *= f.k;
     return a;
@@ -341,20 +375,42 @@ private:
     float k = 1.0f, ox = 0.0f, oy = 0.0f;
   };
   Fit fit() const noexcept {
-    const doc::EmbedFit e = doc::embedFit(desc_.w, desc_.h, sec_.r.width(), sec_.r.height());
+    const doc::EmbedFit e = doc::embedFit(desc_.w, desc_.h, r_.width(), r_.height());
     return {e.k, e.x, e.y};
   }
-  Vec2 toFace(Vec2 l, const Fit& f) const noexcept { return {sec_.r.x0 + (l.x - f.ox) / f.k, sec_.r.y0 + (l.y - f.oy) / f.k}; }
-  bool inside(Vec2 fl) const noexcept { return fl.x >= sec_.r.x0 && fl.x <= sec_.r.x1 && fl.y >= sec_.r.y0 && fl.y <= sec_.r.y1; }
+  Vec2 toFace(Vec2 l, const Fit& f) const noexcept { return {r_.x0 + (l.x - f.ox) / f.k, r_.y0 + (l.y - f.oy) / f.k}; }
+  bool inside(Vec2 fl) const noexcept { return fl.x >= r_.x0 && fl.x <= r_.x1 && fl.y >= r_.y0 && fl.y <= r_.y1; }
   // The face's part under element-local `l` inside the section (kNone: none of the section's; the frame counts only
   // for a display, whose plot is the frame of its face).
   int32_t part(Vec2 l, float ppu) const noexcept {
     if (!face_) return Face::kNone;
     const Vec2 fl = toFace(l, fit());
+    if (const std::optional<Rect> pop = face_->popupRect(); pop && fl.x >= pop->x0 && fl.x <= pop->x1 && fl.y >= pop->y0 && fl.y <= pop->y1)
+      return face_->hitTest(fl, ppu);  // (the face's open popup reaches outside the section)
     if (!inside(fl)) return Face::kNone;
     const int32_t p = face_->hitTest(fl, ppu);
     if (p == Face::kFrame && !sec_.display) return Face::kNone;
     return p;
+  }
+  // SI.4: the face's commands (MetaFace::commands: what a compact face's chips did) as a context menu at a right press.
+  // False: the face has none here (the host's menu).
+  bool openCommands(const FacePointer& e, const FacePointer& atFace, PanelTarget& t) {
+    ui::Widget* host = t.menuHost();
+    if (host == nullptr) return false;
+    std::vector<MetaFace::Command> cmds;
+    face_->commands(cmds);
+    if (cmds.empty()) return false;
+    std::vector<ui::MenuItem> menu;
+    for (MetaFace::Command& c : cmds) {
+      ui::MenuItem item = ui::MenuItem::item(std::move(c.label), [face = std::weak_ptr<MetaFace>(face_), id = c.id, atFace, host] {
+        const std::shared_ptr<MetaFace> f = face.lock();
+        if (f && f->runCommand(id, atFace)) host->markDirty();
+      });
+      item.checked = c.checked;
+      menu.push_back(std::move(item));
+    }
+    (void)ui::openContextMenu(*host, e.device, std::move(menu));
+    return true;
   }
   void paintMissing(ui::FacePainter& p, const ElementEnv& env) const {
     const Rect box{0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f};
@@ -363,6 +419,7 @@ private:
     p.text({desc_.w * 0.5f, desc_.h * 0.5f}, sec_.label, 7.0f, env.theme->face.ink);
   }
   const Section& sec_;
+  Rect r_;  // the face rect shown (the section's; SI.4: a compact face's whole rect)
   std::shared_ptr<MetaFace> face_;
   FaceHost* host_ = nullptr;
   bool pressed_ = false;
@@ -535,7 +592,8 @@ void registerEngineElements(void (*reg)(std::string_view, std::string_view, std:
   for (size_t i = 0; i < std::size(kSections); ++i) {
     const Section& s = kSections[i];
     const bool scope = s.kind == "scope";  // MX.3: its trace slots and style (a trace scope's)
-    reg(s.kind, s.label, scope ? traceScopeStyle() : std::span<const StyleSpec>{},
+    const bool compact = s.kind == "phasescope";  // SI.4: the kinds whose face has a compact variant
+    reg(s.kind, s.label, scope ? traceScopeStyle() : compact ? std::span<const StyleSpec>(kCompactStyle) : std::span<const StyleSpec>{},
         scope ? std::span<const std::string_view>(kScopeSlots)
               : s.display ? std::span<const std::string_view>(kSignalSlot) : std::span<const std::string_view>(kEngineSlot),
         s.r.width(), s.r.height(), kMake[i]);

@@ -1032,7 +1032,7 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 // lows centred: a mono source spread across the image).
 enum class ImagerRole : uint8_t { None = 0, Swap, Wide, Pan };
 inline constexpr std::string_view kImagerRoleSetting = "imagerRole";
-inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 392.0f;
+inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 292.0f;
 inline constexpr uint32_t kImagerSwapElement = 3, kImagerModeElement = 4, kImagerBoostElement = 5, kImagerScaleElement = 6,
                           kImagerImageElement = 7, kImagerWideElement = 8, kImagerPanElement = 9, kImagerScopeElement = 10,
                           kImagerCurveElement = 11;  // SI.2: the pan curve over the image

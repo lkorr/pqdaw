@@ -3358,3 +3358,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Changed elsewhere:** the Convolution Reverb's Start / Length / Stretch / Decay / Reverse are now heard while
   dragged too (same mechanism; Q?-SI.2-b).
 - Not checked in a live pqdaw.exe; Wide's decorrelator not tuned by ear.
+
+## 2026-12-07 · SI.4 · Stereo Imager: compact Phase Scope, slider dots (lane cables NOT done)
+- **Where:** Tab menu → "Stereo Imager". The panel is 100 units shorter (300 × 292).
+- **Phase Scope:** now a strip a third as tall: +3 dB at the top, −inf at the bottom on one compressed scale (0 dB
+  sits at about three quarters of the height, −6 dB just under half), labels +3 / 0 / -inf only. No SET / FREEZE chips
+  on it: **right-click the strip** → Settings, Freeze (checked while on). Settings opens the sheet beside the strip.
+  Hover still reads frequency + dB. The stand-alone Phase Scope module is unchanged.
+- **Dots:** small dots left of the Scale and Wide grooves at −100 %, 0, +100 %, and above Pan at 0. Say if they
+  should be brighter or larger (they use the tick colour, radius 1.1).
+- **Also changed:** a display inside a module panel now shows its settings sheet when it opens beside the display
+  (it was placed there but never drawn or clickable).
+- **Not done — lane cables (C):** needs your decision first, see Q?-SI.4-a: a lane is one mono channel, so "a stereo
+  pair per lane" has to mean lane pairs (0+1, 2+3, …), and splitting pairs for any N needs either new width rules in
+  the compiler or the module carrying its own N like Merge.
+- Not checked in a live pqdaw.exe.

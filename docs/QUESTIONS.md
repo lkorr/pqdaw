@@ -4145,3 +4145,35 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   exactly on a period boundary may land on the range's other end).
 - The radial menu moved to a right-click (the left click types); its leaves are `mathTemplates()` — the 29 old ops plus
   `A * (1 - B)`.
+
+## Q?-SI.4-a · 2026-12-07 · SI.4 · Stereo Imager / Convolution Reverb on a lane cable: not built — what a "stereo pair per lane" is, and what the atoms lack
+- Context: SI.4 C asks that on an N-lane cable the module "process each lane as its own stereo pair" and output N
+  lanes, by making `convolve` and `widen` lane-capable "through the general mechanism" (no per-module case in the
+  lowering). In the model a lane is ONE mono channel (ARCHITECTURE "Lane cables": N channels in total; Lanes puts L on
+  the even lanes, R on the odd; a 2-lane cable is a stereo cable), and the general mechanism is "one op per channel,
+  state per channel" for element-wise atoms. A left / right effect has no per-channel meaning, so the task as written
+  cannot be met by the atoms alone. Stopped before any code for C (the task said to stop rather than improvise).
+- What blocks it, exactly:
+  1. Semantics (needs the user): the only reading that fits the model is PAIRS — lanes (2k, 2k + 1) are the L / R of
+     imager k, so N = 4 is two imagers, not four. "Lane k equals the 1-lane module on lane k alone" has no meaning for
+     a mono lane.
+  2. De-interleaving: the group (and the `meta:imager_eq` / Convolver engine bodies) split In with `channel` picks of
+     literal index 0 / 1. Taking the evens and the odds of a cable of ANY N needs either (a) new width-generic alias
+     atoms (evens / odds: W → W/2, interleave: W → 2W) — new rules in `graph/infer.cpp`, `schedule.cpp`
+     `markLiveChannels` and the document estimate `laneWidths` (how widths are assigned: core), or (b) the module
+     carrying its own N (group setting `lanes`, inside rebuilt by `setLaneCount`, a seventh entry in
+     `laneCableModules`' per-type table) — the per-module case the task rules out.
+  3. `convolve`: its engine is the SampleSlot's (one per slot) and a kernel has no channel identity (`KernelArgs` /
+     `StateInit` carry none), so per-pair engines need a channel index from the compiler into the state, N/2 engine
+     states on the slot over ONE shared set of IR spectra (ConvEngine split into shared read-only partitions + per-pair
+     history; needed for the Reverb: N/2 × a 20 s IR otherwise), and the link learning the pair count from the
+     compile to prepare them off-thread. `widen` alone is easy: its three ports inferred instead of mono makes it
+     element-wise over pairs with its existing per-channel state.
+- Options: (A) pairs + generic evens / odds / interleave aliases (general, touches inference); (B) pairs + the module
+  as an N-module like Merge (small, per-module); (C) declare both modules `stereo_in` (FD.5-b): a lane cable is cut
+  with "merge the lanes first" instead of whatever it does now — two lines, no per-lane processing.
+- Choice: none made; A + B of SI.4 are done, C waits for a yes on the pair semantics and on (A) / (B) / (C). Not
+  verified by a run: what the module does on a lane cable today (the task says it collapses to 1 lane).
+- Also: the `oneLane` flag and the skip in tests/dsp/test_lane_state.cpp are about 8-lane VOICE kernels (SIMD lanes of a
+  voice group), not lane cables: a lane cable's channels are separate 1-lane ops in the global context, so an 8-lane
+  `widen` / `convolve` kernel would not make the module lane-capable, and that skip stays correct either way.

@@ -157,16 +157,16 @@ public:
       if (wakeHost_) wakeHost_();
     }
     const bool labels = kLabelPx * p.transform().scale >= kLabelMinDevicePx * env.uiScale;
-    chipsShown_ = labels;  // (hitTest: a chip not drawn is not there)
+    chipsShown_ = labels && !compact_;  // (hitTest: a chip not drawn is not there; SI.4: a compact face has none)
     p.drawList().pushClip(deviceRect(p, well()));
     paintBody(p, th, labels && !coversBody());
     p.drawList().popClip();
-    if (labels) {
+    if (chipsShown_) {
       chip(p, setChip(), "SET", sheet_, th);
       if (hasClear()) chip(p, clearChip(), "CLEAR", false, th);
       chip(p, freezeChip(), "FREEZE", frozen_, th);
-      if (coversBody()) paintSheet(p, th);
     }
+    if (labels && coversBody()) paintSheet(p, th);
     for (const FaceJack& j : env.jacks) {  // leads in and out: the signal passes through unchanged
       if (!j.visible) continue;
       const float x0 = j.input ? 5.0f : well().x1, x1 = j.input ? well().x0 : w_ - 5.0f;
@@ -197,7 +197,7 @@ public:
       if (hasClear() && inside(clearChip(), l)) return kClearPart;
       if (inside(freezeChip(), l)) return kFreezePart;
     }
-    if (sheet_ && chipsShown_) {
+    if (sheet_ && (chipsShown_ || compact_)) {
       const int32_t part = panel_.hit(l, rows_.size());
       if (part >= 0) return part == sheet::kBody ? kSheetPart : part;
     }
@@ -215,25 +215,7 @@ public:
         const int32_t part = hitTest(e.local, e.pxPerUnit);
         if (sheet::isPicker(part)) return sheet::pickerDown(panel_, opts_, *this, part, e.local);
         panel_.closePicker();  // (a press anywhere else keeps the colour)
-        if (part == kFreezePart) {
-          frozen_ = !frozen_;
-          if (!frozen_ && acquired_) (void)read(clockNow());
-          if (wakeHost_) wakeHost_();
-          return true;
-        }
-        if (part == kClearPart) {
-          if (acquired_) clearMeasurement(*feed_);
-          cleared();
-          if (wakeHost_) wakeHost_();
-          return true;
-        }
-        if (part == kSetPart) {
-          sheet_ = !sheet_;
-          if (sheet_)
-            panel_.place(sheet::choosePlace(e.device.x - e.local.x * e.pxPerUnit, e.pxPerUnit, w_, sheetW(), e.room.x0, e.room.x1, hostOver_),
-                         w_, h_, sheetW());
-          return true;
-        }
+        if (part == kFreezePart || part == kClearPart || part == kSetPart) return chipPress(part, e);
         if (part >= kRowBase) return rowDown(static_cast<uint32_t>(part - kRowBase), e);
         if (sheet::isTab(part)) {
           panel_.tab = sheet::tabOf(part);
@@ -371,6 +353,19 @@ public:
     }
   }
 
+  // SI.4: a compact face has no chips: they are its host's menu commands (MetaFace::commands).
+  void commands(std::vector<Command>& out) const override {
+    if (!compact_) return;
+    out.push_back({"Settings", kSetPart, sheet_});
+    if (hasClear()) out.push_back({"Clear", kClearPart, false});
+    out.push_back({"Freeze", kFreezePart, frozen_});
+  }
+  bool runCommand(int32_t id, const FacePointer& at) override {
+    if (id != kSetPart && id != kFreezePart && !(id == kClearPart && hasClear())) return false;
+    panel_.closePicker();
+    return chipPress(id, at);
+  }
+
   // Tests.
   bool acquiredForTest() const noexcept { return acquired_; }
   bool frozenForTest() const noexcept { return frozen_; }
@@ -421,7 +416,35 @@ protected:
   virtual bool hasClear() const noexcept { return true; }
   virtual float sheetW() const noexcept { return std::max(w_, 220.0f); }
 
-  Rect well() const noexcept { return {6.0f, 6.0f, w_ - 6.0f, h_ - 6.0f}; }
+  // What a chip does (its press; SI.4: a compact face's menu command). `e`: where the sheet is placed from.
+  bool chipPress(int32_t part, const FacePointer& e) {
+    if (part == kFreezePart) {
+      frozen_ = !frozen_;
+      if (!frozen_ && acquired_) (void)read(clockNow());
+    } else if (part == kClearPart) {
+      if (acquired_) clearMeasurement(*feed_);
+      cleared();
+    } else if (part == kSetPart) {
+      sheet_ = !sheet_;
+      if (sheet_) {
+        sheet::Place where = sheet::choosePlace(e.device.x - e.local.x * e.pxPerUnit, e.pxPerUnit, w_, sheetW(), e.room.x0, e.room.x1, hostOver_);
+        // SI.4: a compact face has no plot a sheet fits over: beside it always, at the full face's height, ending at
+        // the strip's bottom.
+        if (compact_ && where == sheet::Place::Over) where = sheet::Place::Right;
+        const float sh = sheetH();
+        panel_.place(where, w_, sh, sheetW(), h_ - sh);
+      }
+      if (!compact_) return true;  // (a chip's press repaints its host; a menu command wakes it)
+    }
+    if (wakeHost_) wakeHost_();
+    return true;
+  }
+  virtual float sheetH() const noexcept { return h_; }  // a side sheet's height (a compact face: its full variant's)
+
+  Rect well() const noexcept {
+    const float m = compact_ ? 3.0f : 6.0f;
+    return {m, m, w_ - m, h_ - m};
+  }
   Rect freezeChip() const noexcept { return {w_ - 49.0f, kChipY0, w_ - 11.0f, kChipY1}; }
   Rect clearChip() const noexcept { return {w_ - 84.0f, kChipY0, w_ - 52.0f, kChipY1}; }
   Rect setChip() const noexcept {
@@ -479,6 +502,7 @@ protected:
   Vec2 hover_{-1.0f, -1.0f};
   bool lineDrag_ = false, editing_ = false;
   bool chipsShown_ = true, wheelRun_ = false;
+  bool compact_ = false;  // SI.4: the face's compact variant (MetaFace::setCompact; a face that has one sets it and h_)
   double lastWheel_ = 0.0;
   mutable FeedFrames frames_;
   std::function<void()> wakeHost_;

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../../src/views/src/meta/faces.h"  // the Stereo Image face's state (its FREEZE chip)
+#include "../../src/views/src/meta/option_sheet.h"  // SI.4: the settings sheet's parts
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
@@ -608,6 +609,89 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   CHECK(u.info(g).curve.scale == 1.0);
   CHECK(u.history() == h1 + 1);
   CHECK(u.shown(g).eff.empty());
+}
+
+TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a third of the height, no chips); Freeze and Settings are its right-click menu — real dispatch") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  panel::GroupPanelFace& f = u.face(g);
+  const int32_t i = f.indexOf(doc::kImagerScopeElement);
+  REQUIRE(i >= 0);
+  const Rect r = f.element(static_cast<size_t>(i)).rect();
+  CHECK(r.y1 - r.y0 == 50.0f);  // (150 before SI.4)
+  CHECK(r.y1 <= doc::kImagerPanelH - 8.0f);
+  const std::shared_ptr<MetaFace> scope = f.target().engineFace(doc::dataBinding(u.info(g).roles.scope), "phase_scope", nullptr);
+  REQUIRE(scope != nullptr);
+  CHECK(scope->worldSize().x == 280.0f);
+  CHECK(scope->worldSize().y == 50.0f);
+  StereoShown st;
+  REQUIRE(stereoShown(*scope, st));
+  CHECK_FALSE(st.frozen);
+
+  // No chips: a click where FREEZE was (and anywhere along the strip's top) changes nothing.
+  for (const float dx : {30.0f, 62.0f, 100.0f}) {
+    u.d.click(u.at(g, {r.x1 - dx, r.y0 + 15.0f}));
+    u.settle();
+    REQUIRE(stereoShown(*scope, st));
+    CHECK_FALSE(st.frozen);
+    CHECK_FALSE(scope->popupRect().has_value());
+  }
+  CHECK(u.menu() == nullptr);
+
+  // The right-click menu: Settings, Freeze (unchecked).
+  const Vec2 mid = u.at(g, {0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)});
+  auto open = [&] {
+    u.d.click(mid, mod::kNone, PointerButton::Right);
+    u.settle();
+    REQUIRE(u.menu() != nullptr);
+    REQUIRE(u.menu()->items().size() == 2);
+    CHECK(u.menu()->items()[0].label == "Settings");
+    CHECK(u.menu()->items()[1].label == "Freeze");
+  };
+  open();
+  CHECK_FALSE(u.menu()->items()[0].checked);
+  CHECK_FALSE(u.menu()->items()[1].checked);
+  u.choose("Freeze");
+  REQUIRE(stereoShown(*scope, st));
+  CHECK(st.frozen);
+  open();
+  CHECK(u.menu()->items()[1].checked);
+  u.choose("Freeze");
+  REQUIRE(stereoShown(*scope, st));
+  CHECK_FALSE(st.frozen);
+
+  // Settings: the sheet opens BESIDE the strip (never over it), at the full face's height, ending at the strip's
+  // bottom; a press on one of its rows reaches the face (FFT size cycles); Settings again closes it.
+  open();
+  u.choose("Settings");
+  {
+    const std::optional<Rect> pop = scope->popupRect();
+    REQUIRE(pop.has_value());
+    CHECK((pop->x0 >= 280.0f || pop->x1 <= 0.0f));
+    CHECK(pop->y1 - pop->y0 == 150.0f);
+    CHECK(pop->y1 == 50.0f);
+    REQUIRE(stereoShown(*scope, st));
+    // The ANALYSIS tab, then its second row (Window: a click steps it).
+    auto press = [&](int32_t part) {
+      for (float y = pop->y0 + 1.0f; y < pop->y1; y += 1.0f)
+        for (float x = pop->x0 + 1.0f; x < pop->x1; x += 2.0f)
+          if (scope->hitTest({x, y}, 1.0f) == part) {
+            u.d.click(u.at(g, {r.x0 + x, r.y0 + y}));
+            u.settle();
+            return true;
+          }
+      return false;
+    };
+    const dsp::SpecWindow win0 = st.config.window;
+    REQUIRE(press(sheet::kTabBase));
+    REQUIRE(press(sheet::kRowBase + 1));
+    REQUIRE(stereoShown(*scope, st));
+    CHECK(st.config.window != win0);
+  }
+  open();
+  CHECK(u.menu()->items()[0].checked);
+  u.choose("Settings");
+  CHECK_FALSE(scope->popupRect().has_value());
 }
 
 TEST_CASE("render: the Stereo Imager's face matches its golden") { checkImage("stereo-imager-face", faceImage()); }

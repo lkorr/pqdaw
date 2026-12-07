@@ -7,12 +7,14 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <numbers>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -912,16 +914,50 @@ public:
       {"track", StyleSpec::Type::Number, 4.0, {}, {}, 1.0, 16.0},
       {"handle", StyleSpec::Type::Choice, 0, "bar", kHandles},
       {"origin", StyleSpec::Type::Number, 0.0, {}, {}, 0.0, 1.0},  // where the value fill starts, as the knob's (0.5: bipolar)
+      // SI.4: marked positions, a small dot beside the groove at each (left of a vertical groove, above a horizontal
+      // one): a list of travel positions 0 … 1 as `origin`'s, separated by spaces ("0.25 0.5 0.75": −100 %, 0, +100 % of
+      // a linear ±200 % control). "": none.
+      {"marks", StyleSpec::Type::Text, 0, ""},
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"readout", StyleSpec::Type::Choice, 0, "below", kReadouts},
       {"label", StyleSpec::Type::Text, 0, ""},
   };
   bool interactive() const noexcept override { return true; }
-  uint32_t staticLayerCount() const noexcept override { return 1; }
-  Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return th.face.track; }
-  void paintStatic(ui::FacePainter& p, uint32_t) const override {
+  uint32_t staticLayerCount() const noexcept override { return txt("marks", "").empty() ? 1 : 2; }
+  Rgba staticLayerColour(const ui::Theme& th, uint32_t layer) const noexcept override { return layer == 0 ? th.face.track : th.face.tick; }
+  void paintStatic(ui::FacePainter& p, uint32_t layer) const override {
     const G g = geom();
-    p.roundedRect(g.groove, std::min(g.groove.x1 - g.groove.x0, g.groove.y1 - g.groove.y0) * 0.5f, ui::rgba(255, 255, 255));
+    if (layer == 0) {
+      p.roundedRect(g.groove, std::min(g.groove.x1 - g.groove.x0, g.groove.y1 - g.groove.y0) * 0.5f, ui::rgba(255, 255, 255));
+      return;
+    }
+    // SI.4: the marks, clear of the handle (which reaches g.half + 3 from the centre line).
+    std::array<float, kMaxMarks> m;
+    const size_t n = marks(m);
+    const float off = g.half + 5.5f;
+    for (size_t i = 0; i < n; ++i) {
+      const Vec2 c = at(g, m[i]);
+      p.disc(g.vertical ? Vec2{c.x - off, c.y} : Vec2{c.x, c.y - off}, 1.1f, ui::rgba(255, 255, 255));
+    }
+  }
+  // SI.4: the `marks` style's positions (at most kMaxMarks; what is not a number in 0 … 1 is left out).
+  static constexpr size_t kMaxMarks = 16;
+  size_t marks(std::array<float, kMaxMarks>& out) const noexcept {
+    const std::string_view s = txt("marks", "");
+    size_t n = 0;
+    for (size_t i = 0; i < s.size() && n < kMaxMarks;) {
+      if (s[i] == ' ' || s[i] == ',' || s[i] == '|') {
+        ++i;
+        continue;
+      }
+      size_t j = i;
+      while (j < s.size() && s[j] != ' ' && s[j] != ',' && s[j] != '|') ++j;
+      double v = 0.0;
+      const auto r = std::from_chars(s.data() + i, s.data() + j, v);
+      if (r.ec == std::errc{} && r.ptr == s.data() + j && v >= 0.0 && v <= 1.0) out[n++] = static_cast<float>(v);
+      i = j;
+    }
+    return n;
   }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
