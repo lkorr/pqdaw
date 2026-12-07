@@ -1,0 +1,67 @@
+# SI: Stereo Imager module (user 2026-12-06: "create a stereo imaging meta module … integrated with the stereo image visualizer"; answers the same day: EQ phase switchable, cut + boost, freehand + nodes, Wide as Wider does it)
+
+## Design
+- `module:stereo_imager` ("Stereo Imager"), a stock module group like Convolution Reverb: atoms + a panel. Stereo in,
+  stereo out. Signal order: **Swap → L/R EQ → Wide → Pan**; the face's analysers tap the output.
+- **Swap** (button, top of the face): exchanges L and R. Param, click-free (short crossfade).
+- **L/R EQ** — a drawn *pan curve*: pan position p(f) ∈ [−1, +1] over log frequency (20 Hz … 20 kHz), the same axes
+  as the Stereo Image display it is drawn on, so the curve sits where a mono source lands on the image.
+  - Stored in the device's DATA record as **nodes** `{freq, pan}` (the one truth; ≤ 64, sorted by freq); the curve is
+    a monotone cubic through them in log f, flat beyond the end nodes, p = 0 with no nodes. Freehand painting is a
+    face gesture that writes nodes (SI.2); the DSP only knows nodes.
+  - **Scale** −200 … +200 % (left slider, default 100): p_eff(f) = clamp(scale · p(f), −1, 1). Negative mirrors.
+  - **Cut + boost**, constant power: gL = √2·cos((p_eff+1)·π/4), gR = √2·sin((p_eff+1)·π/4) (centre = 0 dB both, full
+    pan = +3 dB / floor). Floor the cut at −48 dB.
+  - **Phase mode** (toggle on the face; DATA): **Linear** — symmetric FIR per channel, L and R stay phase-aligned so
+    the mono sum only changes level; latency = (taps−1)/2, reported with the `latency` atom (Limiter precedent).
+    **Minimum** — the same magnitudes as a minimum-phase FIR (homomorphic / cepstral), zero latency. One code path:
+    both are a 2-channel FIR pair run by the existing `dsp::ConvEngine` (CV.1; separate L / R IRs, **no** energy
+    normalisation here). The user said "bell filters"; a min-phase FIR of the drawn magnitude is what an ideal bell
+    bank converges to, takes any curve without a band fit, and shares the engine — say so in REVIEW.
+  - FIR length: 2048 taps at 44.1 / 48 kHz, scaled by rate (≈ 21 ms linear-phase latency); design by frequency
+    sampling on a ≥ 4× oversampled grid + window. Low-frequency resolution is limited (~50 Hz transition): fine for a
+    pan curve; state the measured error in PROGRESS.
+  - Nodes, Scale and Mode are **prep** inputs: re-design off-thread (never on audio workers), hand over like the
+    convolver IR (`SampleSlot::setConvolver`-style atomic swap + crossfade, epoch reclaim). One re-prep per drag
+    frame at most (coalesce). Scale is a data knob (CV.2's data-field knob binding), not sample-rate automatable.
+    A flat curve (all p_eff = 0) = EQ bypassed bit-exactly in Minimum mode, pure delay in Linear mode.
+  - Mode change alters latency: follow whatever the Limiter does when Lookahead changes.
+- **Wide** −200 … +200 % (right slider, default 0), modelled on Infected Mushroom / Polyverse *Wider* (algorithm
+  unpublished: "all-pass and comb filters", "cancels itself out in mono", "stereo input OK if the sides are similar"):
+  M = (L+R)/2, D = decorrelator(M): `outL = L + g·D`, `outR = R − g·D`, g = wide/100. The mono sum is the input's mono
+  sum **exactly** (the ±g·D terms cancel); existing side content passes. Negative g = the same effect with L / R
+  exchanged. With D a delay this is literally complementary combs (1 ± g·z⁻ᴺ); to avoid an audible echo on transients
+  D = short delay (≈ 8–12 ms) through a few all-passes (dispersion). |g| ≤ 1 = "full stereo at 100 %", up to 2 as in
+  Wider. g = 0 → bit-transparent. Smoothed param (automatable). Prefer one native atom (`widen`) over a patch of
+  delay + svf atoms if it measures cheaper; no feedback paths with mutable shared state.
+- **Pan** −100 … +100 (bottom slider, default 0): the project's existing balance / pan law atom, last in the chain.
+- **Sleep**: silent input + tails (FIR length, decorrelator) → unit sleeps, as Convolution does.
+- **Face** (SI.2, 👁): Swap button on top; centre = the existing Stereo Image analyser face (`stereoimage` element,
+  frequency up, pan across) with the curve + nodes drawn over it and a dashed centre line; left = Scale slider;
+  right = Wide slider (0 at the middle, labelled "Wide"); below the image = Pan slider (L … R); under that the Phase
+  Scope (`phasescope` element — the spectral correlation meter); Phase-mode toggle (Lin / Min) by the Swap button.
+  - **Draw**: drag on empty image area paints freehand; on release the stroke replaces the curve over the
+    frequency span it covered and is simplified (Ramer–Douglas–Peucker in the display space, tolerance ≈ 1.5 px,
+    cap 64 nodes total) into nodes. One undo step per stroke. While dragging, the DSP follows (coalesced re-prep).
+  - **Nodes**: drag a node (freq + pan; Shift = fine; Ctrl = lock frequency); double-click a node deletes it;
+    double-click empty = add a node on the curve; right-click → "Reset curve". Lane values / radial where the
+    panel's general mechanisms give them for free — no special cases.
+  - The curve is drawn at p(f) and, when Scale ≠ 100 %, a second brighter line at p_eff(f) (what is heard).
+
+## SI.1 Engine + module (DSP; verification `-Affected -Slow` + ship `pq_bench_dsp` link once)
+- `dsp` design: nodes + scale + mode → L / R FIR pair (`src/dsp/…/imager.h`), the `widen` kernel, the module group +
+  DATA record + prep / handover in the link, a plain panel from existing elements (sliders, `stereoimage`,
+  `phasescope`, buttons) so the module is usable and testable before SI.2; ARCHITECTURE atom / module sections.
+- Tests: FIR magnitude vs the target curve (error bound stated, ≥ 200 Hz within 0.5 dB); Linear: L / R phase equal,
+  latency reported = measured; Minimum: zero latency, min-phase property; flat curve bypass; constant power
+  (gL² + gR² = 2) across p; Wide: mono sum null ≤ −120 dB vs input for g ∈ {−2, −1, 0.5, 1, 2} on stereo noise,
+  g = 0 bit-exact, −g = L/R exchange of +g for mono input, correlation falls monotonically with |g|; Swap; Pan;
+  interpreter == JIT; RtScope allocation trap; test_parallel scenario; prep swap mid-playback clickless; sleep.
+- Bench (ship): the module per 128 block at 48 kHz, both modes; RESULTS.md.
+
+## SI.2 Face: draw-on-image curve editor (views; 👁; after SI.1; verification `pq_tests_views` default tier)
+- Curve overlay element on the Stereo Image face, freehand → nodes, node edits, layout per the sketch
+  (`docs/plans/SI_sketch.png` if present, else the Face bullets above), presets (Init, a few useful curves: "Bass
+  centre, highs wide", "Alternating bands").
+- Tests through real window dispatch (ui-tests rule): paint a stroke → nodes + one undo step; node drag / delete /
+  add; Scale mirrors; golden of the face. No playback suites.
