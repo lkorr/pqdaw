@@ -57,6 +57,7 @@
 
 #include "elements_internal.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/modules.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
@@ -1349,6 +1350,7 @@ private:
       // Wires drive a control of the band: its modulation (a knob's ring): the swept range along the control's axis,
       // or a ring when the host has no live range.
       paintModulation(p, th, t, b, c);
+      if (!b.off) paintLanes(p, th, t, b, c, col);
       if (!b.off) {
         p.beginGlow();
         p.glow(c, sel || hot ? 12.0f : 9.0f, ui::mulAlpha(col, sel || hot ? 0.45f : 0.3f));
@@ -1361,6 +1363,35 @@ private:
       else p.disc(c, 4.4f, col);
       p.text(c, std::to_string(i + 1), 4.8f, b.off ? col : th.device.bandText);
     }
+  }
+  // LV.1 (ValueElement::paintLanes on a node): the lanes of a band whose Frequency / Gain is lane-plural — a tick each
+  // across the node's row at its frequency, across its column at its gain (off: a hollow dot; the lane shown on its page:
+  // longer, in the ink), a spread's range a faint bar beside them. Nothing without lanes (laneTicks: 0).
+  void paintLanes(ui::FacePainter& p, const ui::Theme& th, PanelTarget& t, const BandRef& b, Vec2 c, Rgba col) {
+    auto axis = [&](const doc::Binding& x, bool horizontal) {
+      if (!x.bound()) return;
+      PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
+      const uint32_t n = t.laneTicks(x, ticks, doc::kMaxLaneTabs);
+      if (n == 0) return;
+      const dsp::Curve& cv = t.info(x).curve;
+      auto at = [&](double pos) {
+        const double u = dsp::evalCurveUnits(cv, std::clamp(pos, 0.0, 1.0));
+        return horizontal ? xOf(u) : yOf(u);
+      };
+      auto pt = [&](float along, float across) { return horizontal ? Vec2{along, c.y + across} : Vec2{c.x + across, along}; };
+      if (const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(x)) {
+        const float a0 = at(sb->lo), a1 = at(sb->hi);
+        p.line(pt(a0, 8.5f), pt(a1, 8.5f), 1.6f, ui::mulAlpha(col, sb->lanePage ? 0.25f : 0.6f));
+      }
+      for (uint32_t i = 0; i < n; ++i) {
+        const float a = at(ticks[i].position);
+        if (ticks[i].off) p.ring(pt(a, 0.0f), 1.6f, 0.9f, ui::mulAlpha(th.device.bandText, 0.7f));
+        else if (ticks[i].shown) p.line(pt(a, -6.0f), pt(a, 6.0f), 1.8f, th.face.handle);
+        else p.line(pt(a, -4.0f), pt(a, 4.0f), 1.2f, ui::mulAlpha(col, 0.85f));
+      }
+    };
+    axis(b.freq, true);
+    if (b.hasGain()) axis(b.gain, false);
   }
   void paintModulation(ui::FacePainter& p, const ui::Theme& th, PanelTarget& t, const BandRef& b, Vec2 c) {
     bool any = false;

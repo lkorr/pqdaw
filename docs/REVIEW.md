@@ -3264,3 +3264,21 @@ Per display (how it was drawn → what was wrong → what changed):
   it; take Env from its Out jack (new "Out" caption under Env) into Math In B or an Oscilloscope, or drag the Env dot onto
   a knob. Lookahead delays what Env meets (the pad is ducked from the kick's first sample).
 - **Math face scopes** keep moving at any zoom (they froze when no other live display was on screen).
+## 2026-12-06 · LV.1 · a spread's lanes on every value control
+- **What changed:** the "all spread" lane values (FD.12) now show on linear controls as they do on the VCA dial: the
+  Delay Tap's tempo slider (the shown control: Time, or Sync at its note values' places), sliders (the EQ strip's
+  Gain), rich arcs and the XY pad (x along the bottom edge, y up the left) draw a tick per lane across the track (an
+  off lane a hollow dot, the lane on its page long and bright, ticks on a dark underlay so they read over the fill), the
+  range as a bar beside the track (under a horizontal one, left of a vertical one) and, with Spread on, a thin outline
+  round the track. With Spread on, dragging along the track sets the range (right / up wider; Ctrl: the nearest end).
+- **Number boxes** have no track: a thin strip along the box's foot (the box's width = the travel) with the range as a
+  faint bar and a short tick per lane; the digits move up 2 px to clear it. The range in units ("Spread 100 Hz … 180 Hz
+  on 8 lanes.") is in the hover info (bottom left) of every value control. With Spread on, the box is outlined in the
+  accent and an up-drag sets the range.
+- **EQ response display:** a band whose Frequency / Gain is spread shows its lanes as ticks through its node (along the
+  row for frequency, the column for gain) with a faint range bar; the drag there still moves the band (set the range on
+  the strip's controls).
+- **Goldens:** tests/views/golden/lane-values-delay.png (Delay Tap, Even spread, lane 3 off, tool on),
+  lane-values-slider.png (EQ: Band 1 Gain slider + Frequency number box, Random spreads, the node's ticks).
+- **Look for:** the number box's strip is small (ticks 3.5 px); the gain ticks on the response node pile up near the node
+  for a narrow range. Not checked in a live pqdaw.exe.

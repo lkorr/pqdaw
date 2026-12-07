@@ -1050,6 +1050,8 @@ public:
     p.arc(g.c, g.r, std::min(a0, a1), std::max(a0, a1), std::max(0.5f, g.track - 2.0f), col);
     const float hr0 = g.r - g.track * 0.5f - 1.0f, hr1 = g.r + g.track * 0.5f + 1.0f;
     p.line(polar(g, hr0, a1), polar(g, hr1, a1), drag_ ? 2.5f : 2.0f, driven ? th.face.valueDriven : th.face.handle);
+    // LV.1: the lanes as ticks across the track, a spread's range as a band outside it (ValueElement::paintLanes).
+    if (!env.ghost) paintLanes(p, t, lanesArc(), col, th.face.handle, 1.0f);
     paintDepth(p, env);  // MD.2: the focused cables' depth arcs outside the track, over its ticks
     if (txt("readout", "none") == "corner" && b != nullptr && info != nullptr) {
       const bool moved = std::abs(v - defaultPos(*info)) > 1e-9 || hot;
@@ -1086,6 +1088,7 @@ public:
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
       if (depthPress(e, t)) return true;  // MD.2: a press on a depth arc: its depth, Alt: its polarity
       if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the arcs: the host's)
+      if (spreadPress(e, t, lanesArc())) return true;  // LV.1: the spread tool's range drag
       if (e.clicks >= 2) {
         t.reset(*b);
         return true;
@@ -1098,6 +1101,7 @@ public:
       const std::string_view ax = txt("drag", "vertical");
       const float dx = ax == "vertical" ? 0.0f : 1.0f, dy = ax == "horizontal" ? 0.0f : 1.0f;
       const float px = static_cast<float>(num("dragPx", 150.0)) * e.uiScale;
+      if (spreadMove(e, t, px, {dx, -dy})) return true;  // LV.1: the range, not the value (the arc's own axis and law)
       const double d = (static_cast<double>(e.device.x) - startDev_.x) * dx - (static_cast<double>(e.device.y) - startDev_.y) * dy;
       double p = travelled(t, e, 0, d, px);  // (Shift: fine; TX.detent: held at the curve's detents)
       if (t.info(*b).curve.mode == dsp::CurveMode::Wrap) p -= std::floor(p);
@@ -1137,6 +1141,10 @@ private:
             static_cast<float>(std::clamp(num("radius", 39.0), 2.0, 1024.0)), static_cast<float>(std::clamp(num("track", 7.0), 0.5, 32.0))};
   }
   float angle(float t) const noexcept { return deg(static_cast<float>(num("start", 150.0)) + static_cast<float>(num("sweep", 90.0)) * t); }
+  ValueElement::Arc lanesArc() const noexcept {  // LV.1
+    const G g = geom();
+    return ValueElement::Arc{g.c, g.r, g.track, angle(0.0f), angle(1.0f) - angle(0.0f)};
+  }
   // MD.2: the depth arcs just outside the track and its ticks, along its own sweep; a drag on one along the arc's drag
   // axis, `dragPx` for the whole travel (as its value).
   std::optional<DepthTrack> depthTrack(size_t slot) const override {

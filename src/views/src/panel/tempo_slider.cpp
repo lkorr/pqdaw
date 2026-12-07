@@ -231,6 +231,9 @@ public:
     const Rgba cap = hot ? ui::lerp(th.face.handle, th.face.value, 0.35f) : th.face.handle;
     p.roundedRect({hx - 3.0f, g.y0 - 4.0f, hx + 3.0f, g.y1 + 4.0f}, 2.0f, ui::mulAlpha(th.face.body, 0.9f));
     p.roundedRect({hx - 2.0f, g.y0 - 3.0f, hx + 2.0f, g.y1 + 3.0f}, 1.5f, on >= 0 ? accent : cap);
+    // LV.1: the shown control's lanes as ticks across the groove (the sync's at their note values' places on the time
+    // scale), a spread's range as a bar under it (ValueElement::paintLanes).
+    if (!env.ghost) paintLanes(p, t, lanesTrack(), accent, th.face.handle, 1.0f, sync ? kSync : kTime);
     // The readout (shrunk to fit left of the buttons).
     const float ry = g.y1 + 12.0f;
     const float room = buttonsLeft(t) - 4.0f - g.x0;
@@ -293,6 +296,7 @@ public:
       body += crossfade(t) ? " Crossfade: a jump of the time crossfades two read heads (no pitch)."
                            : " Repitch: a change of the time bends the pitch as the read head glides (tape).";
     if (microOpen()) body += " The bar below: whole samples (click the number to type one).";
+    body += spreadText(t, syncMode(t) ? kSync : kTime);  // LV.1
   }
 
   // Live tempo: while the transport plays, each host frame compares the playhead's tempo with the one the markings
@@ -370,6 +374,7 @@ public:
       const bool sync = syncMode(t);
       const size_t slot = sync ? kSync : kTime;
       if (binding(slot) == nullptr || !editable(t, slot)) return false;
+      if (spreadPress(e, t, lanesTrack(), slot)) return true;  // LV.1: the spread tool's range drag (the shown control's)
       if (e.clicks >= 2 && !sync) {
         t.reset(*binding(kTime));
         return true;
@@ -381,6 +386,11 @@ public:
       lastSync_ = sync ? syncIndex(t) : 0;
       t.begin(*binding(slot), sync ? "Delay Sync" : "Delay Time");
       return true;
+    }
+    if (e.kind == K::Move && spread_) {  // LV.1: the range, not the value (right: wider; the groove's length: the range)
+      const Rect g = groove();
+      const float len = (g.x1 - g.x0) * e.pxPerUnit;
+      return spreadMove(e, t, len, {1.0f, 0.0f}, kTime) || spreadMove(e, t, len, {1.0f, 0.0f}, kSync);
     }
     if (e.kind == K::Move && drag_ && dragMicro_) {
       const Rect mg = microGroove();
@@ -491,6 +501,22 @@ private:
   Rect groove() const noexcept {
     const float gy = std::min(desc_.h - 22.0f, 26.0f);
     return {10.0f, gy - 2.0f, std::max(11.0f, desc_.w - 10.0f), gy + 2.0f};
+  }
+  // LV.1: the groove's centre line for the lanes' ticks, the spread's bar under it (above it are the markings).
+  Track lanesTrack() const noexcept {
+    const Rect g = groove();
+    const float gy = (g.y0 + g.y1) * 0.5f;
+    return Track{{g.x0, gy}, {g.x1, gy}, g.y1 - g.y0, {0.0f, 1.0f}};
+  }
+  // LV.1: a sync lane's knob position → its note value's place on the time scale (as the knob's: shownPosition), from
+  // the markings laid out last.
+  double lanePlace(const PanelTarget& t, size_t slot, double position) const override {
+    if (slot != kSync || binding(kSync) == nullptr) return position;
+    const BoundInfo& i = bound(t, kSync);
+    if (!i.valid || marks_.bpm <= 0.0) return position;
+    const double v = std::round(dsp::evalCurve(i.curve, std::clamp(position, 0.0, 1.0)));
+    const auto k = static_cast<uint32_t>(std::clamp(v, 0.0, static_cast<double>(kSyncs - 1)));
+    return marks_.syncIn[k] ? marks_.syncPos[k] : placeOf(t, doc::noteValueSeconds(k, marks_.bpm));
   }
 
   struct Marks {

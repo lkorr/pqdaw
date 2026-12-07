@@ -147,54 +147,83 @@ uint64_t Element::liveKey(const PanelTarget& t) const {
 
 // ---- FD.12: the spread tool's drag, the band and the lane ticks (elements_internal.h "SPREAD") ------------------------
 
-bool ValueElement::spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a) {
-  const doc::Binding* b = binding();
+bool ValueElement::spreadBegin(const FacePointer& e, PanelTarget& t, size_t slot, std::optional<double> p) {
+  const doc::Binding* b = slot < kSlots ? binding(slot) : nullptr;
   if (b == nullptr || e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left || !t.spreadTool(*b)) return false;
   const std::optional<PanelTarget::SpreadBand> band = t.spreadBand(*b);
-  const double all = band ? band->all : pos(t);
-  lo0_ = band ? band->lo - all : 0.0;
-  hi0_ = band ? band->hi - all : 0.0;
-  spreadEnd_ = 0;
-  if ((e.mods & ui::mod::kCtrl) != 0) {  // (Ctrl, not Alt: Alt + a press pans the canvas under every face)
-    // The end nearest the pointer's angle on the arc (both at one place: the one the drag goes towards, chosen then).
-    const double tau = 2.0 * std::numbers::pi;
-    double ang = std::atan2(static_cast<double>(e.local.y - a.c.y), static_cast<double>(e.local.x - a.c.x)) - a.a0;
-    ang = std::fmod(std::fmod(ang, tau) + tau, tau);
-    const double at = ang / std::max(1e-3, static_cast<double>(a.sweep));
-    const double p = at > 1.0 ? (at - 1.0 < (tau / a.sweep - at) ? 1.0 : 0.0) : at;  // past the travel: its nearer end
-    const double dLo = std::abs(p - std::clamp(all + lo0_, 0.0, 1.0)), dHi = std::abs(p - std::clamp(all + hi0_, 0.0, 1.0));
-    spreadEnd_ = hi0_ - lo0_ < 1e-9 ? 2 : dLo < dHi ? -1 : 1;
+  const double all = band ? band->all : pos(t, slot);
+  double& lo0 = lo0_[slot];
+  double& hi0 = hi0_[slot];
+  lo0 = band ? band->lo - all : 0.0;
+  hi0 = band ? band->hi - all : 0.0;
+  spreadEnd_[slot] = 0;
+  if ((e.mods & ui::mod::kCtrl) != 0 && p) {  // (Ctrl, not Alt: Alt + a press pans the canvas under every face)
+    // The end nearest the pointer on the travel (both at one place: the one the drag goes towards, chosen then).
+    const double dLo = std::abs(*p - lanePlace(t, slot, std::clamp(all + lo0, 0.0, 1.0)));
+    const double dHi = std::abs(*p - lanePlace(t, slot, std::clamp(all + hi0, 0.0, 1.0)));
+    spreadEnd_[slot] = hi0 - lo0 < 1e-9 ? 2 : dLo < dHi ? -1 : 1;
   }
-  startDrag(t, e, "Spread");
+  if (!drag_) {
+    drag_ = true;
+    startDev_ = e.device;
+    for (size_t s = 0; s < kSlots; ++s) start_[s] = pos(t, s);
+    spreadSlots_ = 0;
+  }
+  t.begin(*b, "Spread");  // (a second slot joining: its own begin inside the one gesture, as the XY pad's y)
   spread_ = true;
+  spreadSlots_ |= static_cast<uint8_t>(1u << slot);
   return true;
 }
 
-bool ValueElement::spreadMove(const FacePointer& e, PanelTarget& t, float axisPx) {
-  if (!spread_ || !drag_ || e.kind != FacePointer::Kind::Move) return false;
-  const double axis = std::max(4.0, static_cast<double>(axisPx));
-  double d = -(static_cast<double>(e.device.y) - startDev_.y) / axis;  // up: wider (or that end up)
-  if ((e.mods & ui::mod::kShift) != 0) d *= 0.1;
-  int end = spreadEnd_;
-  if (end == 2) end = d >= 0.0 ? 1 : -1;  // (Ctrl on a zero-width range: the end the drag goes towards)
-  double lo = lo0_, hi = hi0_;
-  if (end == 0) {
-    lo = lo0_ - d;
-    hi = hi0_ + d;
-    if (lo > hi) lo = hi = 0.5 * (lo0_ + hi0_);  // narrowed past nothing: zero width at its middle
-  } else if (end > 0) {
-    hi = std::max(lo0_, hi0_ + d);
-  } else {
-    lo = std::min(hi0_, lo0_ + d);
+bool ValueElement::spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a, size_t slot) {
+  std::optional<double> p;
+  if ((e.mods & ui::mod::kCtrl) != 0) {  // the pointer's angle as a place on the travel (past it: its nearer end)
+    const double tau = 2.0 * std::numbers::pi;
+    const double sweep = std::max(1e-3, static_cast<double>(std::abs(a.sweep)));
+    double ang = std::atan2(static_cast<double>(e.local.y - a.c.y), static_cast<double>(e.local.x - a.c.x)) - a.a0;
+    if (a.sweep < 0.0f) ang = -ang;
+    ang = std::fmod(std::fmod(ang, tau) + tau, tau);
+    const double at = ang / sweep;
+    p = at > 1.0 ? (at - 1.0 < (tau / sweep - at) ? 1.0 : 0.0) : at;
   }
-  t.setSpread(*binding(), std::clamp(lo, -1.0, 1.0), std::clamp(hi, -1.0, 1.0));
+  return spreadBegin(e, t, slot, p);
+}
+
+bool ValueElement::spreadPress(const FacePointer& e, PanelTarget& t, const Track& k, size_t slot) {
+  std::optional<double> p;
+  if ((e.mods & ui::mod::kCtrl) != 0) {  // the pointer projected onto the track
+    const float dx = k.p1.x - k.p0.x, dy = k.p1.y - k.p0.y, len2 = std::max(1e-6f, dx * dx + dy * dy);
+    p = std::clamp(static_cast<double>(((e.local.x - k.p0.x) * dx + (e.local.y - k.p0.y) * dy) / len2), 0.0, 1.0);
+  }
+  return spreadBegin(e, t, slot, p);
+}
+
+bool ValueElement::spreadMove(const FacePointer& e, PanelTarget& t, float axisPx, Vec2 dir, size_t slot) {
+  if (!spread_ || !drag_ || e.kind != FacePointer::Kind::Move || slot >= kSlots || (spreadSlots_ >> slot & 1u) == 0) return false;
+  const double axis = std::max(4.0, static_cast<double>(axisPx));
+  double d = ((static_cast<double>(e.device.x) - startDev_.x) * dir.x + (static_cast<double>(e.device.y) - startDev_.y) * dir.y) / axis;
+  if ((e.mods & ui::mod::kShift) != 0) d *= 0.1;
+  int end = spreadEnd_[slot];
+  if (end == 2) end = d >= 0.0 ? 1 : -1;  // (Ctrl on a zero-width range: the end the drag goes towards)
+  const double lo0 = lo0_[slot], hi0 = hi0_[slot];
+  double lo = lo0, hi = hi0;
+  if (end == 0) {
+    lo = lo0 - d;
+    hi = hi0 + d;
+    if (lo > hi) lo = hi = 0.5 * (lo0 + hi0);  // narrowed past nothing: zero width at its middle
+  } else if (end > 0) {
+    hi = std::max(lo0, hi0 + d);
+  } else {
+    lo = std::min(hi0, lo0 + d);
+  }
+  t.setSpread(*binding(slot), std::clamp(lo, -1.0, 1.0), std::clamp(hi, -1.0, 1.0));
   return true;
 }
 
-void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, Rgba accent, Rgba ink, float scale) const {
-  const doc::Binding* b = binding();
+void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, Rgba accent, Rgba ink, float scale, size_t slot) const {
+  const doc::Binding* b = binding(slot);
   if (b == nullptr) return;
-  auto angle = [&](double v) { return a.a0 + a.sweep * static_cast<float>(std::clamp(v, 0.0, 1.0)); };
+  auto angle = [&](double v) { return a.a0 + a.sweep * static_cast<float>(lanePlace(t, slot, std::clamp(v, 0.0, 1.0))); };
   auto pt = [&](float r, float an) { return Vec2{a.c.x + r * std::cos(an), a.c.y + r * std::sin(an)}; };
   const float outer = a.r + a.width * 0.5f;
   // The spread tool is on: a thin dashed-looking ring outside the track says a drag sets the range.
@@ -204,7 +233,7 @@ void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, 
     const float a0 = angle(sb->lo), a1 = angle(sb->hi);
     const float rb = outer + 3.5f * scale;
     const Rgba col = ui::mulAlpha(accent, sb->lanePage ? 0.3f : 0.85f);
-    if (a1 > a0 + 1e-4f) p.arc(a.c, rb, a0, a1, 2.6f * scale, col, ui::LineCap::Round);
+    if (std::abs(a1 - a0) > 1e-4f) p.arc(a.c, rb, std::min(a0, a1), std::max(a0, a1), 2.6f * scale, col, ui::LineCap::Round);
     for (const float an : {a0, a1}) p.line(pt(rb - 2.2f * scale, an), pt(rb + 2.2f * scale, an), 1.2f * scale, col);
   }
   // The lanes: a short tick across the track each (off: a hollow dot; the lane shown on its page: long and bright).
@@ -221,6 +250,61 @@ void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Arc& a, 
       p.line(pt(r0, an), pt(r1, an), 1.2f * scale, ui::mulAlpha(accent, 0.75f));
     }
   }
+}
+
+void ValueElement::paintLanes(ui::FacePainter& p, PanelTarget& t, const Track& k, Rgba accent, Rgba ink, float scale, size_t slot) const {
+  const doc::Binding* b = binding(slot);
+  if (b == nullptr) return;
+  auto at = [&](double v) {
+    const float f = static_cast<float>(lanePlace(t, slot, std::clamp(v, 0.0, 1.0)));
+    return Vec2{k.p0.x + (k.p1.x - k.p0.x) * f, k.p0.y + (k.p1.y - k.p0.y) * f};
+  };
+  auto off = [&](Vec2 c, float by) { return Vec2{c.x + k.side.x * by, c.y + k.side.y * by}; };
+  const float half = k.width * 0.5f;
+  // The spread tool is on: a thin outline round the track (the arc's ring) says a drag sets the range.
+  if (t.spreadTool(*b)) {
+    const float pad = half + 5.0f * scale;
+    const Rect r{std::min(k.p0.x, k.p1.x) - pad, std::min(k.p0.y, k.p1.y) - pad, std::max(k.p0.x, k.p1.x) + pad,
+                 std::max(k.p0.y, k.p1.y) + pad};
+    outlineRect(p, r, pad, 1.0f * scale, ui::mulAlpha(accent, 0.45f));
+  }
+  // The range: a bar beside the track (on its side), lo .. hi around All, end caps across; faint on a lane page.
+  if (const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(*b)) {
+    const float ob = half + 3.5f * scale;
+    const Vec2 e0 = off(at(sb->lo), ob), e1 = off(at(sb->hi), ob);
+    const Rgba col = ui::mulAlpha(accent, sb->lanePage ? 0.3f : 0.85f);
+    if (std::abs(e1.x - e0.x) + std::abs(e1.y - e0.y) > 1e-3f) p.line(e0, e1, 2.6f * scale, col);
+    for (const Vec2 e : {e0, e1}) p.line(off(e, -2.2f * scale), off(e, 2.2f * scale), 1.2f * scale, col);
+  }
+  // The lanes: a short tick across the track each (off: a hollow dot; the lane shown on its page: long and bright), on a
+  // dark underlay so that it reads over the track's fill (a slider's fill is the accent).
+  PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
+  const uint32_t n = t.laneTicks(*b, ticks, doc::kMaxLaneTabs);
+  const float r0 = -half - 1.5f * scale, r1 = half + 1.5f * scale;
+  const Rgba under = ui::rgba(0, 0, 0, 110);
+  for (uint32_t i = 0; i < n; ++i)
+    if (!ticks[i].off) p.line(off(at(ticks[i].position), r0), off(at(ticks[i].position), r1), 2.6f * scale, under);
+  for (uint32_t i = 0; i < n; ++i) {
+    const Vec2 c = at(ticks[i].position);
+    if (ticks[i].off) {
+      p.ring(c, 1.6f * scale, 0.9f * scale, ui::mulAlpha(ink, 0.7f));
+    } else if (ticks[i].shown) {
+      p.line(off(c, r0 - 1.5f * scale), off(c, r1 + 2.0f * scale), 2.0f * scale, ink);
+    } else {
+      p.line(off(c, r0), off(c, r1), 1.2f * scale, ui::mulAlpha(accent, 0.75f));
+    }
+  }
+}
+
+std::string ValueElement::spreadText(const PanelTarget& t, size_t slot) const {
+  const doc::Binding* b = binding(slot);
+  if (b == nullptr) return {};
+  const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(*b);
+  if (!sb) return {};
+  PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
+  const uint32_t n = t.laneTicks(*b, ticks, doc::kMaxLaneTabs);
+  return " Spread " + t.format(*b, std::clamp(sb->lo, 0.0, 1.0)) + " … " + t.format(*b, std::clamp(sb->hi, 0.0, 1.0)) + " on " +
+         std::to_string(n) + " lanes.";
 }
 
 std::optional<double> PanelTarget::ghostPosition(const doc::Binding& b) const {
@@ -385,6 +469,7 @@ void ValueElement::endDrag(PanelTarget& t) {
   if (!drag_) return;
   drag_ = false;
   spread_ = false;
+  spreadSlots_ = 0;
   t.end();
 }
 void ValueElement::cancelDrag(PanelTarget& t) {
@@ -395,6 +480,7 @@ void ValueElement::cancelDrag(PanelTarget& t) {
   if (!drag_) return;
   drag_ = false;
   spread_ = false;
+  spreadSlots_ = 0;
   t.cancel();
 }
 double ValueElement::quantise(const PanelTarget& t, double p, size_t slot) const {
@@ -438,6 +524,8 @@ void ValueElement::describe(const PanelTarget& t, std::string& title, std::strin
     body += " Wheel: steps; type a number to enter a value; Delete: default.";
     if (t.info(*binding()).curveSwitched) body += " Off its default curve (right-click: Knob Curve).";
   }
+  if (!body.empty())  // LV.1: a spread's range in its units (every value control; the number box's only text of it)
+    for (size_t slot = 0; slot < kSlots; ++slot) body += spreadText(t, slot);
   // MD.1 / MD.2: the arcs' sources, depths and polarities first.
   for (size_t slot = kSlots; slot-- > 0;)
     if (const doc::Binding* b = binding(slot); b != nullptr && depthTrack(slot))
@@ -863,6 +951,8 @@ public:
       p.roundedRect({h.x - 3.0f, h.y - g.half - 3.0f, h.x + 3.0f, h.y + g.half + 3.0f}, 2.0f, ui::mulAlpha(th.face.body, 0.9f));
       p.roundedRect({h.x - 2.0f, h.y - g.half - 2.0f, h.x + 2.0f, h.y + g.half + 2.0f}, 1.5f, cap);
     }
+    // LV.1: the lanes as ticks across the groove, a spread's range as a bar beside it (ValueElement::paintLanes).
+    if (!env.ghost) paintLanes(p, t, lanes(g), accent, th.face.handle, 1.0f);
     const std::string& label = labelText(t);
     if (!label.empty()) p.textAligned({g.vertical ? desc_.w * 0.5f : 2.0f, 5.0f}, label, kLabelPx, th.face.ink, g.vertical ? 0.5f : 0.0f);
     if (txt("readout", "below") != "none" && binding() != nullptr)
@@ -877,6 +967,7 @@ public:
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
       if (depthPress(e, t)) return true;  // MD.2: a press on a depth band: its depth (Alt: its polarity)
       if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the bands: the host's)
+      if (spreadPress(e, t, lanes(geom()))) return true;  // LV.1: the spread tool's range drag
       if (e.clicks >= 2) {
         t.reset(*binding());
         return true;
@@ -888,6 +979,8 @@ public:
     if (e.kind == K::Move && drag_) {
       const G g = geom();
       const float len = (g.vertical ? g.groove.y1 - g.groove.y0 : g.groove.x1 - g.groove.x0) * e.pxPerUnit;
+      // LV.1: the range, not the value (along the groove: up / right wider; its length on screen = the whole range)
+      if (spreadMove(e, t, len, g.vertical ? Vec2{0.0f, -1.0f} : Vec2{1.0f, 0.0f})) return true;
       t.setPosition(*binding(), quantise(t, g.vertical ? dragged(t, e, 0, 0.0f, 1.0f, len) : dragged(t, e, 0, 1.0f, 0.0f, len)));
       return true;
     }
@@ -939,6 +1032,12 @@ private:
                       : Vec2{g.groove.x0 + (g.groove.x1 - g.groove.x0) * f, (g.groove.y0 + g.groove.y1) * 0.5f};
   }
   std::string hint() const override { return " Drag along it (Shift: fine), double-click: default."; }
+  // LV.1: the groove's centre line for the lanes' ticks; the spread's bar on the side away from the depth bands (left
+  // of a vertical groove, above a horizontal one).
+  static Track lanes(const G& g) noexcept {
+    const Vec2 a = at(g, 0.0), b = at(g, 1.0);
+    return Track{a, b, 2.0f * g.half, g.vertical ? Vec2{-1.0f, 0.0f} : Vec2{0.0f, -1.0f}};
+  }
   // MD.2: the depth bands beside the groove (right of a vertical one, under a horizontal one), clear of the handle; a
   // drag along the groove sets the depth, its length on screen the whole travel (the slider's own law).
   std::optional<DepthTrack> depthTrack(size_t slot) const override {
@@ -1018,7 +1117,9 @@ public:
     if (binding() != nullptr && t.replaced(*binding())) accent = ui::mulAlpha(th.face.ink, 0.35f);
     if (env.hovered || drag_ || typing_) outlineRect(p, r, 3.0f, 1.25f, typing_ ? th.circuit.selected : th.face.hover);
     const float px = static_cast<float>(std::clamp(num("size", 8.5), 4.0, 32.0));
-    const Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
+    Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
+    // LV.1: the lanes' strip under the digits (they move up to clear it).
+    if (paintStrip(p, t, accent, th.face.handle)) c.y -= std::min(2.0f, (r.y1 - r.y0) * 0.1f);
     if (typing_) p.text(c, text_.shown(), px, th.face.ink);
     else if (binding() != nullptr) p.text(c, shownText(t, pos(t)), px, accent);
     const std::string& label = labelText(t);
@@ -1031,6 +1132,7 @@ public:
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
       if (typing_) return true;
+      if (spreadPress(e, t, strip())) return true;  // LV.1: the spread tool's range drag (up: wider, as its value's)
       if (e.clicks >= 2) {  // SW.7 (SW-A-14): the default, as every value control (the first click's drag has ended)
         t.reset(*binding());
         return true;
@@ -1042,6 +1144,7 @@ public:
       startDrag(t, e, "Panel Number");
       return true;
     }
+    if (spreadMove(e, t, 300.0f * e.uiScale)) return true;  // LV.1: the range, not the value
     if (e.kind == K::Move && drag_) {
       const BoundInfo& i = bound(t);
       // A step per 6 px for a stepped value, else 300 px per range.
@@ -1102,6 +1205,37 @@ private:
     return {0.5f, top + 0.5f, desc_.w - 0.5f, desc_.h - 0.5f};
   }
   bool labelRow() const noexcept { return txt("label", "") != "-" && desc_.h >= 26.0f; }
+  // LV.1: the number's MULTI-VALUE FORM (it has no track): a thin strip along the box's foot, the box's width the
+  // travel — the spread's range a faint bar on it, the lanes a short tick each (off: a hollow dot; the lane shown on its
+  // page: taller, in the ink), the box's outline in the accent while the spread tool is on. The range in units is the
+  // hover info's (ValueElement::spreadText). true: there were ticks.
+  Track strip() const noexcept {
+    const Rect r = box();
+    const float y = r.y1 - 3.5f;
+    return Track{{r.x0 + 4.0f, y}, {r.x1 - 4.0f, y}, 1.0f, {0.0f, 1.0f}};
+  }
+  bool paintStrip(ui::FacePainter& p, PanelTarget& t, Rgba accent, Rgba ink) const {
+    const doc::Binding* b = binding();
+    if (b == nullptr) return false;
+    PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
+    const uint32_t n = t.laneTicks(*b, ticks, doc::kMaxLaneTabs);
+    if (t.spreadTool(*b)) outlineRect(p, box(), 3.0f, 1.0f, ui::mulAlpha(accent, 0.6f));
+    if (n == 0) return false;
+    const Track k = strip();
+    auto x = [&](double v) { return k.p0.x + (k.p1.x - k.p0.x) * static_cast<float>(std::clamp(v, 0.0, 1.0)); };
+    const float y = k.p0.y;
+    if (const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(*b)) {
+      const float x0 = x(sb->lo), x1 = x(sb->hi);
+      p.line({x0, y}, {std::max(x1, x0 + 0.5f), y}, 1.6f, ui::mulAlpha(accent, sb->lanePage ? 0.2f : 0.4f));
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+      const float xi = x(ticks[i].position);
+      if (ticks[i].off) p.ring({xi, y}, 1.2f, 0.8f, ui::mulAlpha(ink, 0.7f));
+      else if (ticks[i].shown) p.line({xi, y - 3.0f}, {xi, y + 2.0f}, 1.6f, ink);
+      else p.line({xi, y - 2.0f}, {xi, y + 1.5f}, 1.0f, ui::mulAlpha(accent, 0.9f));
+    }
+    return true;
+  }
   void commit(PanelTarget& t) {
     typing_ = false;
     const doc::Binding* b = binding();
@@ -1444,6 +1578,8 @@ public:
     p.disc(h, 1.8f, th.face.handle);
     paintDepth(p, env, 0);  // MD.2: x's bands along the bottom edge, y's up the left edge
     paintDepth(p, env, 1);
+    if (!env.ghost)  // LV.1: x's lanes as ticks along the bottom edge, y's up the left edge, their ranges inside
+      for (size_t slot = 0; slot < 2; ++slot) paintLanes(p, t, lanes(slot), accent, th.face.handle, 1.0f, slot);
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
@@ -1451,12 +1587,21 @@ public:
       if (e.button != ui::PointerButton::Left || !editable(t, 0)) return false;
       if (depthPress(e, t)) return true;  // MD.2
       if ((e.mods & ui::mod::kAlt) != 0 && (arcCount_[0] != 0 || arcCount_[1] != 0)) return false;
+      // LV.1: the spread tool's range drag: x's range by the horizontal drag, y's by the vertical (one gesture).
+      const bool sx = spreadPress(e, t, lanes(0), 0);
+      if (spreadPress(e, t, lanes(1), 1) || sx) return true;
       startDrag(t, e, "Panel XY");
       if (const doc::Binding* by = binding(1)) t.begin(*by, "Panel XY");
       jump(t, e.local);  // the handle goes where it was pressed
       return true;
     }
     if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the pad's width / height on screen: the whole travel)
+    if (spread_ && e.kind == K::Move) {  // LV.1: the ranges, not the values (the pad's width / height: the whole range)
+      const Rect r = pad();
+      spreadMove(e, t, (r.x1 - r.x0) * e.pxPerUnit, {1.0f, 0.0f}, 0);
+      spreadMove(e, t, (r.y1 - r.y0) * e.pxPerUnit, {0.0f, -1.0f}, 1);
+      return true;
+    }
     if (e.kind == K::Move && drag_) {
       jump(t, e.local);
       return true;
@@ -1483,6 +1628,12 @@ private:
     if (const doc::Binding* by = binding(1)) t.setPosition(*by, quantise(t, y, 1));
   }
   std::string hint() const override { return " Drag the handle: x and y."; }
+  // LV.1: x's lanes along the bottom edge, y's up the left one (their bars inside the pad).
+  Track lanes(size_t slot) const noexcept {
+    const Rect r = pad();
+    if (slot == 0) return Track{{r.x0, r.y1 - 2.5f}, {r.x1, r.y1 - 2.5f}, 2.0f, {0.0f, -1.0f}};
+    return Track{{r.x0 + 2.5f, r.y1}, {r.x0 + 2.5f, r.y0}, 2.0f, {1.0f, 0.0f}};
+  }
   // MD.2: inside the pad, x's bands along its bottom edge, y's up its left edge.
   std::optional<DepthTrack> depthTrack(size_t slot) const override {
     const Rect r = pad();
