@@ -10,9 +10,23 @@
 #include "pq/app/commands.h"
 #include "pq/app/jit_cache.h"
 #include "pq/app/startup.h"
+#include "pq/engine/callback_stats.h"
 #include "pq/plugins/scanner.h"
 
+// PX.2 (X15): a stamp at the first C++ dynamic initializer (".CRT$XCC", before the libraries' and LLVM's ".CRT$XCU"
+// ones), so the startup log splits "exe + DLL load, CRT start" from "static initialization" (up to main()).
+#pragma warning(push)
+#pragma warning(disable : 4074)  // initializers put in the compiler-reserved area: intended
+#pragma init_seg(compiler)
+#pragma warning(pop)
+
 namespace {
+struct FirstInitializer {
+  double ms;
+  FirstInitializer() noexcept : ms(pq::app::msSinceProcessCreation()) {}
+};
+const FirstInitializer gFirstInitializer;  // lint-static-ok: written once before main(), read once in main()
+
 std::string utf8(const wchar_t* w) {
   const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
   std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
@@ -34,7 +48,8 @@ int main(int argc, char** argv) {
     return rc;
   }
   pq::app::markProcessStart();  // first-frame timing (T3.7)
-  pq::app::markStartupPhase("main() entered (exe load + CRT start)");
+  pq::app::markStartupPhaseAt("first static initializer (exe + DLLs loaded, CRT start)", gFirstInitializer.ms);
+  pq::app::markStartupPhase("main() entered (static initialization done)");
   const std::vector<std::string_view> args(argv + 1, argv + argc);
   auto opts = pq::app::parseCli(args);
   pq::app::markStartupPhase("command line parsed");
@@ -44,8 +59,10 @@ int main(int argc, char** argv) {
   }
   // T1b.4: the modes that JIT-compile use the user's compile cache and the AOT seed next to the executable.
   using pq::app::Mode;
-  if (opts->mode == Mode::Window || opts->mode == Mode::WindowSelfTest || opts->mode == Mode::Play || opts->mode == Mode::Render)
+  if (opts->mode == Mode::Window || opts->mode == Mode::WindowSelfTest || opts->mode == Mode::Play || opts->mode == Mode::Render) {
+    pq::engine::startTscCalibration();  // PX.2 (X4): its ≈ 31 ms sleep off the UI thread, done long before a stream opens
     pq::app::configureJitCache();
+  }
   switch (opts->mode) {
     case Mode::Help: std::fputs(pq::app::usage().c_str(), stdout); return 0;
     case Mode::Screenshot: return pq::app::runScreenshot(*opts);

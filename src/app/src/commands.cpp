@@ -547,11 +547,16 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   }
   wo.hidden = hidden;
 
-  // T0.7-fix6: startup in parallel. The Vulkan instance + device (loading the driver) are created on a worker while
-  // SDL starts video and creates the window on this thread (SW.8: the only thread in Vulkan meanwhile: the window is
-  // not an SDL Vulkan window, so SDL does not load the loader or run its layers); the fonts and the theme load on a second worker once the
-  // window's display scale is known, while the swapchain and the renderer are made here. Both are joined before
-  // anything uses them (the joiners also run on every error return).
+  // T0.7-fix6 / PX.2 (X5): startup in parallel. The Vulkan instance + device (loading the driver, ≈ 100 ms) are created
+  // on a worker while this thread starts SDL video, creates the window, loads the fonts + theme (the display scale is
+  // known once the window exists) and builds everything that needs only the fonts: the playback link, the project,
+  // the views and their wiring (ShellApp::create). Only the swapchain, the renderer, the scene textures and the first
+  // paint wait for the worker. Nothing before the join touches Vulkan: there is no GpuContext or Renderer yet, and the
+  // paint resources have no tile cache or texture pool (null until the renderer exists), so a view cannot reach one
+  // (SW.8: this thread must not be in the Vulkan loader meanwhile: the window is not an SDL Vulkan window, so SDL does
+  // not load the loader or run its layers; RivaTuner's layer crashed with two threads in it). The atlas the fonts fill
+  // here is handed to the renderer after the join, so it is never shared between threads. The joiner also runs on
+  // every error return.
   struct Joiner {
     std::thread t;
     ~Joiner() { join(); }
@@ -568,7 +573,7 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     markStartupPhase("Vulkan instance + device");
   };
   Joiner gpuThread;
-  // PQ_STARTUP_SERIAL=1: the old order (device after the window, fonts after the renderer), for A/B measurement.
+  // PQ_STARTUP_SERIAL=1: the old order (the device after the views), for A/B measurement.
   const char* serialEnv = std::getenv("PQ_STARTUP_SERIAL");
   const bool serial = serialEnv && *serialEnv && *serialEnv != '0';
   if (!serial) gpuThread.t = std::thread(createGpu);
@@ -583,46 +588,12 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   app->scaleOverride = o.scale;
   app->scale = UiScale(o.scale > 0.0f ? o.scale : app->window->displayScale());
   auto atlas = std::make_shared<Atlas>();
-  std::optional<Result<SceneTextures>> text;
-  Joiner fontThread;
-  auto loadFonts = [&] {
-    text.emplace(createSceneText(atlas, app->scale));
-    markStartupPhase("fonts + theme");
-  };
-  if (!serial) fontThread.t = std::thread(loadFonts);
-
-  gpuThread.join();
-  if (serial) createGpu();
-  if (!*gpuEarly) return std::move(*gpuEarly).error();
-  app->gpu = std::move(**gpuEarly);
   {
-    const GpuContext::CreateTimes& ct = app->gpu->createTimes();
-    char note[160];
-    std::snprintf(note, sizeof note, "Vulkan: vkCreateInstance %.1f ms, choose device %.1f ms, vkCreateDevice %.1f ms, VMA + pool %.1f ms",
-                  ct.instance, ct.choose, ct.device, ct.rest);
-    addStartupNote(note);
+    auto text = createSceneText(atlas, app->scale);
+    if (!text) return std::move(text).error();
+    app->textures = std::move(*text);  // text only until the renderer adds its textures (same object: `res` stays valid)
   }
-  app->refreshDisplayPeriod();
-  auto sc = Swapchain::create(*app->gpu, *app->window, 2);
-  if (!sc) return std::move(sc).error();
-  app->swapchain = std::move(*sc);
-  markStartupPhase("swapchain");
-  app->pipelineCacheFile = pipelineCachePath();
-  app->pipelineCacheAtStart = loadPipelineCache(app->pipelineCacheFile);
-  RendererOptions ro;
-  ro.pipelineCache = app->pipelineCacheAtStart;
-  ro.atlas = atlas;
-  auto renderer = Renderer::create(*app->gpu, app->swapchain->format(), 2, ro);
-  if (!renderer) return std::move(renderer).error();
-  app->renderer = std::move(*renderer);
-  markStartupPhase(app->renderer->pipelineCacheReused() ? "renderer (pipelines from the disk cache)" : "renderer (pipelines compiled)");
-  fontThread.join();
-  if (serial) loadFonts();
-  if (!*text) return std::move(*text).error();
-  auto tex = createSceneTextures(*app->renderer, std::move(**text));
-  if (!tex) return std::move(tex).error();
-  app->textures = *tex;
-  markStartupPhase("scene textures");
+  markStartupPhase("fonts + theme");
   app->layered = sceneIsLayered(o.scene);
   app->overlayAnimating = app->layered && o.animate;
   app->damage.setAnimating(!app->layered && o.animate);
@@ -649,6 +620,37 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     app->shell = std::move(*shell);
     markStartupPhase("shell app ready");
   }
+
+  gpuThread.join();
+  if (serial) createGpu();
+  if (!*gpuEarly) return std::move(*gpuEarly).error();
+  app->gpu = std::move(**gpuEarly);
+  {
+    const GpuContext::CreateTimes& ct = app->gpu->createTimes();
+    char note[160];
+    std::snprintf(note, sizeof note, "Vulkan: vkCreateInstance %.1f ms, choose device %.1f ms, vkCreateDevice %.1f ms, VMA + pool %.1f ms",
+                  ct.instance, ct.choose, ct.device, ct.rest);
+    addStartupNote(note);
+  }
+  app->refreshDisplayPeriod();
+  auto sc = Swapchain::create(*app->gpu, *app->window, 2);
+  if (!sc) return std::move(sc).error();
+  app->swapchain = std::move(*sc);
+  markStartupPhase("swapchain");
+  app->pipelineCacheFile = pipelineCachePath();
+  app->pipelineCacheAtStart = loadPipelineCache(app->pipelineCacheFile);
+  RendererOptions ro;
+  ro.pipelineCache = app->pipelineCacheAtStart;
+  ro.atlas = atlas;
+  auto renderer = Renderer::create(*app->gpu, app->swapchain->format(), 2, ro);
+  if (!renderer) return std::move(renderer).error();
+  app->renderer = std::move(*renderer);
+  markStartupPhase(app->renderer->pipelineCacheReused() ? "renderer (pipelines from the disk cache)" : "renderer (pipelines compiled)");
+  auto tex = createSceneTextures(*app->renderer, std::move(app->textures));
+  if (!tex) return std::move(tex).error();
+  app->textures = std::move(*tex);
+  app->res = paintResources(app->textures);  // now with the tile cache and the texture pool
+  markStartupPhase("scene textures");
 #ifndef NDEBUG
   if (!hidden) {
     app->themeWatch = std::make_unique<ThemeFileWatcher>(defaultThemePath());

@@ -376,7 +376,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       AudioOutput* out = &app->audio_->output();
       app->midi_->setOpenListener([out](bool on) { out->setKeepRunning(on); });
       app->audio_->setMidi(app->midi_.get());
-      app->midi_->refresh();
+      // PX.2: the ports are listed and opened right after the first frame (onFramePresented): WinMM's enumeration and
+      // opens took ≈ 57 ms on the UI thread here, on the critical path once the views are built beside Vulkan.
     }
     // VP.11: the MTS-ESP master (LibMTS loaded when the switch is on or Preferences asks; registered when on).
     markStartupPhase("  link: MIDI inputs");
@@ -960,6 +961,7 @@ void ShellApp::onFramePresented() {
   std::printf("pqdaw: %s\n", firstFrameReport().c_str());
   if (startupLogEnabled()) std::printf("%s", startupPhaseReport().c_str());
   std::fflush(stdout);
+  if (midi_) midi_->refresh();  // PX.2: the MIDI inputs open after the first frame (see create)
   // T0.7-fix6: tools/bench/startup.ps1 times repeated starts; PQ_STARTUP_EXIT=1 quits after the first frame.
   if (const char* e = std::getenv("PQ_STARTUP_EXIT"); e && *e && *e != '0') {
     SDL_Event q{};

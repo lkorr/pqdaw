@@ -1444,6 +1444,7 @@ private:
   bool signalLive(bool lit) const noexcept;
   static void onEngineWake(void* self) noexcept { static_cast<ProjectLink*>(self)->signalActivity(); }
   std::atomic<uint64_t> signalActivity_{0};
+  std::atomic<double> signalActivityAt_{0.0};  // PX.2: nowSeconds() of the last activity (stored before the count)
   mutable std::atomic<bool> signalIdle_{false};  // a live() returned false since the last notify: the next activity notifies
   std::atomic<void (*)(void*)> signalNotify_{nullptr};
   std::atomic<void*> signalNotifyUser_{nullptr};

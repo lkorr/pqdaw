@@ -15,8 +15,13 @@ namespace pq::engine {
 inline uint64_t readTsc() noexcept { return __rdtsc(); }  // RT-safe
 
 // TSC ticks per second, calibrated once against QueryPerformanceCounter over ~20 ms on first call (blocks the
-// caller for that long: call it off the audio thread, e.g. when opening a stream). Thread-safe.
+// caller for that long: call it off the audio thread, e.g. when opening a stream). Thread-safe: a caller during the
+// calibration waits for it. Never reached from the audio thread (every reader sets up a stream, a pool or a report).
 double tscFrequencyHz();
+
+// PX.2: starts the calibration on a background thread now (main() of the app), so the first real reader (AudioOutput's
+// constructor on the UI thread, ≈ 200 ms later) finds it done instead of sleeping ≈ 31 ms on the critical path.
+void startTscCalibration();
 
 // True if the CPU reports an invariant TSC (CPUID 0x80000007 EDX bit 8): constant rate across P-/C-states and
 // synchronised across cores, so audio-thread timestamps are comparable even if the thread migrates.

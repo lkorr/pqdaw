@@ -447,16 +447,18 @@ views::CpuLoad AudioDeviceManager::cpuLoad(views::CpuLoadCursor& c) {
     load.process = std::clamp((proc - c.processUs) / (dtUs * logicalCores()) * 100.0, 0.0, 100.0);
   c.processUs = proc;
   c.atNs = now;
-  if (!output_->running()) {
-    c.opens = ~0ull;
-    return load;  // engine < 0: no stream
-  }
+  // PX.2: the stream's totals are taken on every read, running or not, so the first read after a resume measures the
+  // callbacks since the last read (it used to forget the cursor while suspended and then read 0 for one interval: a
+  // key that restarted the stream showed "0 %"). A new device (opens changed) or reset totals (fewer callbacks) began
+  // after the last read: all of their time falls in this interval.
+  const bool running = output_->running();
   const uint64_t opens = output_->status().opens;
   const auto cs = output_->callbackStats();
   const double busy = cs.meanDurationUs * static_cast<double>(cs.callbacks);
-  load.engine = 0.0;
-  if (opens == c.opens && cs.callbacks >= c.callbacks && dtUs > 0.0)
-    load.engine = std::clamp((busy - c.busyUs) / dtUs * 100.0, 0.0, 999.0);
+  if (running) {  // else engine < 0: no stream
+    const double since = opens == c.opens && cs.callbacks >= c.callbacks ? c.busyUs : 0.0;
+    load.engine = dtUs > 0.0 ? std::clamp((busy - since) / dtUs * 100.0, 0.0, 999.0) : 0.0;
+  }
   c.opens = opens;
   c.callbacks = cs.callbacks;
   c.busyUs = busy;
