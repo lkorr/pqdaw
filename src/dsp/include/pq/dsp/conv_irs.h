@@ -64,9 +64,15 @@ struct ConvIrSummary {
   double preparedSeconds = 0.0;                 // the prepared IR's length
   uint64_t key = 0;                             // what it was made from (pq/meta/convolver.h convolverIrKey)
 };
-// Non-RT: `in` = `channels` (1 or 2) pointers to the source's `frames` frames at `rate`, `prepared` what prepareIr made
-// of them.
-ConvIrSummary summariseIr(const float* const* in, uint32_t channels, uint32_t frames, double rate, const ConvIr& prepared,
-                          uint64_t key);
+// The source's part of a summary: its envelope and length (independent of the prep params: the link keeps it per
+// source, so a prep edit does not rescan the source).
+struct ConvIrEnvelope {
+  std::array<float, kConvEnvelopeBins> peak{};
+  double seconds = 0.0;
+};
+// Non-RT: `in` = `channels` (1 or 2) pointers to the source's `frames` frames at `rate` (one pass, no division per frame).
+ConvIrEnvelope convIrEnvelope(const float* const* in, uint32_t channels, uint32_t frames, double rate);
+// Non-RT: the summary of `prepared` (what prepareIr made of the source whose envelope is `source`).
+ConvIrSummary summariseIr(const ConvIrEnvelope& source, const ConvIr& prepared, uint64_t key);
 
 }  // namespace pq::dsp

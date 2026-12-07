@@ -45,11 +45,33 @@ void SampleSlot::setGrainTap(std::shared_ptr<GrainTap> tap, EpochReclaimer& recl
 void SampleSlot::setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer) {
   std::lock_guard lock(writeMutex_);
   ConvEngine* cur = conv_.load(std::memory_order_acquire);
+  if (engine == nullptr) {  // no engine: at once (the current one and whatever it still fades are retired together)
+    convPending_.reset();
+    conv_.store(nullptr, std::memory_order_release);
+    if (cur != nullptr) reclaimer.retire(cur);
+    return;
+  }
+  // A fade still running is never cut (a click): the newest engine waits, replacing any older one that waited and was
+  // never published; sweep() swaps it in once the fade is done.
+  if (cur != nullptr && cur->fading()) {
+    convPending_ = std::move(engine);
+    return;
+  }
+  convPending_.reset();
+  swapConvolver(std::move(engine), reclaimer);
+}
+
+void SampleSlot::swapConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer) {  // writeMutex_ held
+  ConvEngine* cur = conv_.load(std::memory_order_acquire);
   if (cur != nullptr)
-    if (ConvEngine* older = cur->detachPrevious()) reclaimer.retire(older);  // a fade still running is cut
-  if (engine != nullptr) engine->adoptPrevious(cur);  // (before it is published)
-  else if (cur != nullptr) reclaimer.retire(cur);
+    if (ConvEngine* faded = cur->takeFadedPrevious()) reclaimer.retire(faded);
+  engine->adoptPrevious(cur);  // (before it is published)
   conv_.store(engine.release(), std::memory_order_release);
+}
+
+bool SampleSlot::convolverPending() const {
+  std::lock_guard lock(writeMutex_);
+  return convPending_ != nullptr;
 }
 
 SampleSlot::~SampleSlot() {
@@ -143,8 +165,10 @@ Status SampleSlot::publish(SampleSource src, double engineRate, EpochReclaimer& 
 void SampleSlot::sweep(EpochReclaimer& reclaimer) {
   std::lock_guard lock(writeMutex_);
   retireOld(std::chrono::steady_clock::now(), reclaimer);
-  if (ConvEngine* cur = conv_.load(std::memory_order_acquire))  // CV.1: a faded-out previous engine
+  if (ConvEngine* cur = conv_.load(std::memory_order_acquire)) {  // CV.1: a faded-out previous engine
     if (ConvEngine* old = cur->takeFadedPrevious()) reclaimer.retire(old);
+    if (convPending_ != nullptr && !cur->fading()) swapConvolver(std::move(convPending_), reclaimer);  // BR.X
+  }
 }
 
 uint32_t SampleSlot::entries() const {

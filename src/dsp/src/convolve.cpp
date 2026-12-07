@@ -58,7 +58,7 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
   if (ch == 0 || frames == 0 || in == nullptr || !(fileRate > 0.0) || !(engineRate > 0.0)) return ir;
   // Trim (file frames).
   const double startF = std::isfinite(prep.start) ? std::max(prep.start, 0.0) * fileRate : 0.0;
-  const uint32_t s0 = static_cast<uint32_t>(std::min<double>(std::round(startF), frames));
+  uint32_t s0 = static_cast<uint32_t>(std::min<double>(std::round(startF), frames));
   uint32_t n = frames - s0;
   if (prep.length > 0.0 && std::isfinite(prep.length))
     n = static_cast<uint32_t>(std::min<double>(n, std::max(1.0, std::round(prep.length * fileRate))));
@@ -67,15 +67,24 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
   const double step = fileRate / (engineRate * stretch);  // source frames per prepared frame
   const double maxOut = kConvMaxSeconds * engineRate;
   const uint32_t outFrames = static_cast<uint32_t>(std::min(maxOut, std::ceil(static_cast<double>(n) / step)));
+  const bool copy = std::abs(step - 1.0) < 1e-12;  // same rate, no stretch: a copy
+  const SincTable* t = copy ? nullptr : &prepareSincTable(ResampleQuality::High, sincStretchQ(step));
+  // Only the source the kept output reads (the 20 s cap): its frames plus the resampler's taps past the last one; with
+  // Reverse the kept part plays from its right end, so the right end is what stays.
+  const double need = std::ceil(static_cast<double>(outFrames) * step) + 1.0 + (copy ? 0.0 : t->taps + t->center);
+  if (need < n) {
+    const auto n2 = static_cast<uint32_t>(need);
+    if (prep.reverse) s0 += n - n2;
+    n = n2;
+  }
   ir.channels = ch;
   for (uint32_t c = 0; c < ch; ++c) ir.ch[c].assign(outFrames, 0.0f);
-  if (std::abs(step - 1.0) < 1e-12) {  // same rate, no stretch: a copy
+  if (copy) {
     for (uint32_t c = 0; c < ch; ++c)
       for (uint32_t i = 0; i < outFrames; ++i)
         ir.ch[c][i] = in[c][prep.reverse ? s0 + n - 1 - i : s0 + i];
   } else {
-    const SincTable& t = prepareSincTable(ResampleQuality::High, sincStretchQ(step));
-    const uint32_t pad = t.taps + t.center + 16;
+    const uint32_t pad = t->taps + t->center + 16;
     std::vector<float> src[2];
     for (uint32_t c = 0; c < ch; ++c) {
       src[c].assign(static_cast<size_t>(n) + 2 * pad, 0.0f);
@@ -85,12 +94,15 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
     const float* ins[2] = {src[0].data(), ch > 1 ? src[1].data() : src[0].data()};
     float* outs[2] = {ir.ch[0].data(), ch > 1 ? ir.ch[1].data() : scratch.data()};
     const auto step32 = static_cast<int64_t>(std::llround(step * 4294967296.0));
-    sincResample(t, ins, ch, static_cast<int64_t>(pad) << 32, step32, outFrames, nullptr, 1.0f, outs);
+    sincResample(*t, ins, ch, static_cast<int64_t>(pad) << 32, step32, outFrames, nullptr, 1.0f, outs);
   }
   if (prep.decay > 0.0 && prep.decay < kConvMaxSeconds) {  // (≥ kConvMaxSeconds: none, CV.2's knob top)
-    const double k = -std::log(1000.0) / (prep.decay * engineRate);
-    for (uint32_t c = 0; c < ch; ++c)
-      for (uint32_t i = 0; i < outFrames; ++i) ir.ch[c][i] = static_cast<float>(ir.ch[c][i] * std::exp(k * i));
+    // exp(k·i) as a running product (double: no drift that matters over 20 s).
+    const double r = std::exp(-std::log(1000.0) / (prep.decay * engineRate));
+    for (uint32_t c = 0; c < ch; ++c) {
+      double g = 1.0;
+      for (uint32_t i = 0; i < outFrames; ++i, g *= r) ir.ch[c][i] = static_cast<float>(ir.ch[c][i] * g);
+    }
   }
   // Trailing exact zeros cost CPU and change nothing.
   size_t len = outFrames;

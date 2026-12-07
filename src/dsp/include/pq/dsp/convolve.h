@@ -29,7 +29,9 @@
 // An engine is built off the audio thread from a prepared IR (prepareIr; conv_irs.h builtinIr) and published on the instance's
 // SampleSlot (setConvolver). The engine it replaces becomes the new one's PREVIOUS: for kConvFadeFrames the audio thread
 // runs both and crossfades (equal power) from the old to the new, then marks the fade done; the slot's sweep retires
-// the old one. The new engine starts with empty history (its tail builds up from the swap on, under the fade).
+// the old one. The new engine starts with empty history (its tail builds up from the swap on, under the fade). A swap
+// that arrives while a fade runs waits on the slot until it is done (latest wins: SampleSlot::setConvolver); a fade
+// that starts (or still runs) after the atom's tail of silent input is skipped (skipFade: both outputs are 0).
 //
 // ---- Silence --------------------------------------------------------------------------------------------------------------
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
@@ -113,6 +115,13 @@ public:
   // is (a newer swap cuts a running fade).
   ConvEngine* takeFadedPrevious() noexcept;
   ConvEngine* detachPrevious() noexcept { return prev_.exchange(nullptr, std::memory_order_acq_rel); }
+  // RT-safe (the audio thread, BR.X): ends a fade at once — exact when both engines' histories are silent (the atom
+  // calls it after its tail of silent input: the old engine's output would be 0 from here on).
+  void skipFade() noexcept {
+    if (prev_.load(std::memory_order_relaxed) == nullptr) return;
+    fadePos_ = kConvFadeFrames;
+    fadeDone_.store(true, std::memory_order_release);
+  }
   bool fading() const noexcept { return prev_.load(std::memory_order_acquire) != nullptr && !fadeDone_.load(std::memory_order_acquire); }
 
 private:

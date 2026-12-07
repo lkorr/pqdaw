@@ -29,6 +29,9 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   const auto* slot = static_cast<const SampleSlot*>(a.resource);
   ConvEngine* e = slot != nullptr ? slot->convolver() : nullptr;
   const uint32_t n = a.frames;
+  // BR.X: after the tail of silent input every history is empty (the old engine's output would stay 0): a fade has
+  // nothing to cross, so it ends now (and a swap waiting for it — a unit that slept through it — goes in next sweep).
+  if (e != nullptr && st.tail != 0 && st.silent >= st.tail && e->fading()) e->skipFade();  // (tail 0: unknown, a reset)
   if (anyNonZero(a.in[0], n) || anyNonZero(a.in[1], n)) st.silent = 0;
   else st.silent += n;
   if (e == nullptr) {

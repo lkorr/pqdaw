@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <random>
@@ -209,6 +210,100 @@ TEST_CASE("CV.1 convolve: a swapped engine crossfades from the old one (equal po
   reclaimer.unregisterReader(id);
 }
 
+TEST_CASE("BR.X convolve: swaps inside a running fade never cut it; the newest waits and fades in after (latest wins)") {
+  pq::EpochReclaimer reclaimer(1);
+  const auto id = *reclaimer.registerReader();
+  SampleSlot slot;
+  const ConvIr a = noiseIr(6000, 2, 1), b = noiseIr(9000, 2, 2), c = noiseIr(4000, 2, 3), d = noiseIr(7000, 2, 4);
+  slot.setConvolver(ConvEngine::build(a), reclaimer);
+  const size_t n = 24000, swapB = 7000, swapC = 7600, swapD = 8100;  // C and D both inside B's fade
+  std::vector<float> xl(n), xr(n);
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (size_t i = 0; i < n; ++i) xl[i] = u(rng), xr[i] = u(rng);
+  std::vector<float> yl(n), yr(n), al(n), ar(n), bl(n, 0.0f), br(n, 0.0f);
+  ConvEngine::build(a)->process(xl.data(), xr.data(), al.data(), ar.data(), static_cast<uint32_t>(n));
+  ConvEngine::build(b)->process(xl.data() + swapB, xr.data() + swapB, bl.data() + swapB, br.data() + swapB,
+                                static_cast<uint32_t>(n - swapB));
+  const ConvEngine* engineB = nullptr;
+  size_t dAt = 0;  // where D was published
+  size_t pos = 0;
+  const uint32_t blocks[] = {100, 37, 256};
+  for (size_t k = 0; pos < n; ++k) {
+    if (pos == swapB) {
+      slot.setConvolver(ConvEngine::build(b), reclaimer);
+      engineB = slot.convolverView();
+    }
+    if (pos == swapC) slot.setConvolver(ConvEngine::build(c), reclaimer);
+    if (pos == swapD) slot.setConvolver(ConvEngine::build(d), reclaimer);
+    if (pos > swapB && dAt == 0) CHECK(slot.convolverView() == engineB);  // C and D wait while B fades in
+    uint32_t len = static_cast<uint32_t>(std::min<size_t>(blocks[k % 3], n - pos));
+    for (const size_t at : {swapB, swapC, swapD})
+      if (pos < at) len = static_cast<uint32_t>(std::min<size_t>(len, at - pos));
+    slot.convolver()->run(xl.data() + pos, xr.data() + pos, yl.data() + pos, yr.data() + pos, len);
+    pos += len;
+    reclaimer.quiescent(id);
+    const ConvEngine* before = slot.convolverView();
+    slot.sweep(reclaimer);  // (the link's poll: the waiting engine goes in once B's fade is done)
+    if (slot.convolverView() != before && dAt == 0) dAt = pos;
+  }
+  REQUIRE(dAt >= swapB + kConvFadeFrames);
+  CHECK_FALSE(slot.convolverPending());
+  CHECK(slot.convolverView()->irFrames() == d.frames());  // D, the newest; C was never published
+  // A -> B: the whole equal-power fade, uncut by C and D's swaps.
+  double worst = 0.0;
+  for (size_t i = swapB; i < swapB + kConvFadeFrames; ++i) {
+    const double th = (i - swapB + 0.5) * 3.14159265358979323846 / 2.0 / kConvFadeFrames;
+    worst = std::max(worst, std::fabs(yl[i] - (std::sin(th) * bl[i] + std::cos(th) * al[i])));
+  }
+  CHECK(worst < 1e-5);
+  // B alone until D goes in, then B -> D: equal power from B's output.
+  std::vector<float> dl(n, 0.0f), dr(n, 0.0f);
+  ConvEngine::build(d)->process(xl.data() + dAt, xr.data() + dAt, dl.data() + dAt, dr.data() + dAt, static_cast<uint32_t>(n - dAt));
+  worst = 0.0;
+  for (size_t i = swapB + kConvFadeFrames; i < dAt; ++i) worst = std::max(worst, static_cast<double>(std::fabs(yl[i] - bl[i])));
+  for (size_t i = dAt; i < std::min(n, dAt + kConvFadeFrames); ++i) {
+    const double th = (i - dAt + 0.5) * 3.14159265358979323846 / 2.0 / kConvFadeFrames;
+    worst = std::max(worst, std::fabs(yl[i] - (std::sin(th) * dl[i] + std::cos(th) * bl[i])));
+  }
+  CHECK(worst < 1e-5);
+  slot.setConvolver(nullptr, reclaimer);
+  reclaimer.quiescent(id);
+  reclaimer.collect();
+  reclaimer.unregisterReader(id);
+}
+
+TEST_CASE("BR.X convolve atom: a swap after the tail of silent input does not fade (nothing to cross)") {
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  slot.setConvolver(ConvEngine::build(noiseIr(3000, 2, 6)), reclaimer);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  REQUIRE(fn != nullptr);
+  ConvolveState st{};
+  StateInit init;
+  initState(Atom::Convolve, &st, init);
+  std::vector<float> xl(512, 0.0f), xr(512, 0.0f), yl(512), yr(512);
+  const float* ins[2] = {xl.data(), xr.data()};
+  float* outs[2] = {yl.data(), yr.data()};
+  const KernelArgs args{ins, outs, &st, &slot, 512, 2, 2, 0};
+  xl[0] = 1.0f;
+  fn(args);
+  xl[0] = 0.0f;
+  slot.setConvolver(ConvEngine::build(noiseIr(2000, 2, 7)), reclaimer);
+  fn(args);  // not silent for the tail yet: the fade runs
+  CHECK(slot.convolver()->fading());
+  while (!decayStateSmall(Atom::Convolve, &st, 0.0f)) fn(args);
+  fn(args);  // silent past the tail: the fade has nothing to cross and ends
+  CHECK_FALSE(slot.convolver()->fading());
+  slot.sweep(reclaimer);
+  slot.setConvolver(ConvEngine::build(noiseIr(2500, 2, 8)), reclaimer);  // published at once (no fade to wait for)
+  CHECK_FALSE(slot.convolverPending());
+  CHECK(slot.convolverView()->irFrames() == 2500);
+  CHECK(slot.convolver()->fading());
+  fn(args);  // still silent: this fade is skipped at its first call
+  CHECK_FALSE(slot.convolver()->fading());
+}
+
 TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the output is exactly 0 and the state is small") {
   pq::EpochReclaimer reclaimer(1);
   SampleSlot slot;
@@ -308,6 +403,31 @@ TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay
     const ConvIr ir = prepareIr(f, 1, 48000, fs, fs, p);
     CHECK(ir.ch[0][24000] / ir.ch[0][0] == doctest::Approx(0.001).epsilon(1e-3));  // −60 dB at 0.5 s
   }
+  {  // BR.X: a source longer than the 20 s cap: only what the kept output reads is copied (the start, or the end with
+     // Reverse), and the result is the same as from that part alone (copy and resample paths)
+    const uint32_t n = static_cast<uint32_t>(26.0 * fs);
+    std::vector<float> x(n);
+    for (uint32_t i = 0; i < n; ++i) x[i] = static_cast<float>(std::sin(0.001 * i) + 0.25 * std::sin(0.37 * i));
+    const float* f[1] = {x.data()};
+    const auto cap = static_cast<uint32_t>(kConvMaxSeconds * fs);
+    for (const bool rev : {false, true}) {
+      ConvPrep p;
+      p.reverse = rev;
+      const ConvIr ir = prepareIr(f, 1, n, fs, fs, p);
+      REQUIRE(ir.frames() == cap);
+      const double k = ir.ch[0][1] / x[rev ? n - 2 : 1];  // (x[0] = 0)
+      CHECK(ir.ch[0][cap - 1] == doctest::Approx(k * x[rev ? n - cap : cap - 1]).epsilon(1e-5));
+      p.stretch = 1.25;  // resampled: the same as from the 17 s it reads (16 s and the taps past them)
+      const ConvIr a = prepareIr(f, 1, n, fs, fs, p);
+      const uint32_t part = static_cast<uint32_t>(17.0 * fs);
+      const float* g[1] = {x.data() + (rev ? n - part : 0)};
+      const ConvIr b = prepareIr(g, 1, part, fs, fs, p);
+      REQUIRE(a.frames() == b.frames());
+      double worst = 0.0;
+      for (uint32_t i = 0; i < a.frames(); ++i) worst = std::max(worst, static_cast<double>(std::fabs(a.ch[0][i] - b.ch[0][i])));
+      CHECK(worst < 1e-6);
+    }
+  }
   {
     std::vector<float> zeros(100, 0.0f);
     const float* z[1] = {zeros.data()};
@@ -356,12 +476,27 @@ TEST_CASE("CV.2 measureRt60: an exponentially decaying noise of known RT60; summ
     for (uint32_t i = 0; i < n; ++i) ir.ch[0][i] = static_cast<float>(g(rng) * std::exp(-6.907755 * i / (rt * fs)));
     CHECK(measureRt60(ir) == doctest::Approx(rt).epsilon(0.05));
     const float* ch[1] = {ir.ch[0].data()};
-    const ConvIrSummary s = summariseIr(ch, 1, n, fs, ir, 42);
+    const ConvIrSummary s = summariseIr(convIrEnvelope(ch, 1, n, fs), ir, 42);
     CHECK(s.key == 42);
     CHECK(s.seconds == doctest::Approx(n / fs));
     CHECK(*std::max_element(s.peak.begin(), s.peak.end()) == 1.0f);
     CHECK(s.peak.front() > 0.5f);
     CHECK(s.peak.back() < 0.01f);  // −60 dB at rt, the last bin near −78 dB
+  }
+  {  // BR.X: the envelope's bins without a division per frame = floor(i * bins / frames) (odd lengths, fewer frames than bins)
+    for (const uint32_t n : {1u, 7u, 255u, 257u, 1000u, 48001u}) {
+      std::vector<float> x(n);
+      for (uint32_t i = 0; i < n; ++i) x[i] = static_cast<float>((i * 2654435761u) % 1000u) / 1000.0f;
+      std::array<float, kConvEnvelopeBins> ref{};
+      for (uint32_t i = 0; i < n; ++i) {
+        const auto b = static_cast<uint32_t>(static_cast<uint64_t>(i) * kConvEnvelopeBins / n);
+        ref[b] = std::max(ref[b], x[i]);
+      }
+      const float top = *std::max_element(ref.begin(), ref.end());
+      const float* c1[1] = {x.data()};
+      const ConvIrEnvelope env = convIrEnvelope(c1, 1, n, fs);
+      for (uint32_t b = 0; b < kConvEnvelopeBins; ++b) REQUIRE(env.peak[b] == (top > 0.0f ? ref[b] / top : 0.0f));
+    }
   }
   ConvIr flat;
   flat.rate = fs;
