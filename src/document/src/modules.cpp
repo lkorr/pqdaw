@@ -2336,7 +2336,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r) {
   for (uint32_t l = 0; l < kMathLetters; ++l)
     if (r.sides[l].valid()) letters.push_back(l);
   const float rows = static_cast<float>(letters.size()) * kRow;
-  const float scopeH = std::max(68.0f, rows - 2.0f);
+  const float scopeH = std::max(70.0f, rows - 2.0f);  // (up to three rows: the least height)
   const float foot = kTop + 1.0f + scopeH + 8.0f;
   Panel p;
   p.width = 300.0f;

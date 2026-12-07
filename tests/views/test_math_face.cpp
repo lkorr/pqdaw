@@ -64,12 +64,12 @@ namespace {
 
 constexpr double kSr = 48000.0;
 // The default face (A * B; modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from doc::kMathRowTop,
-// doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 131.
+// doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 133.
 constexpr Vec2 kEquation{150.0f, 21.0f};
 constexpr float kRowMid = 11.0f;
 constexpr Vec2 rowAt(float x, int row) { return {x, doc::kMathRowTop + doc::kMathRowPitch * static_cast<float>(row) + kRowMid}; }
 constexpr Vec2 kValueA = rowAt(66.0f, 0), kValueB = rowAt(66.0f, 1);
-constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 136.0f};
+constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 138.0f};
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
