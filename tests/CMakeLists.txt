@@ -657,7 +657,8 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_group_response.cpp  # EQ.2: a group's analytic In -> Out response (lowered once, knobs re-read)
     document/test_group_transfer.cpp  # DY.3: a group's static In -> Out curve (exact vs scalar, z1 -> none, knobs re-read)
     document/test_delay_tap.cpp  # DT.1: the Delay Tap's time law, note values, its group
-    document/test_math_module.cpp  # MX.2: the Math module (ops table, roles, op swap one undo step + save / load, the trace tap's lowering)
+    document/test_math_module.cpp  # MX.6: the Math module (sides by letter, the equation edit one undo step + save / load, letters added / removed, the trace tap's lowering)
+    document/test_math_expr.cpp  # MX.6: the equation parser (precedence, implicit multiply, errors), reference rules, compiled atoms vs reference, atom counts
     document/test_lanes.cpp  # FD.2: lane cables (the lane modules, laneWidths' estimate and bound groups, setLaneCount, the lowering's rules, the refusal words)
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)
     document/test_matrix.cpp  # FD.4: the Matrix (its chain and atoms per N / stage count, stage times, the Mix reference, setLaneCount / setMatrixStages, the input bound) and the soft clip reference

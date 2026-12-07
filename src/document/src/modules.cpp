@@ -127,9 +127,10 @@ constexpr std::array<ModuleInfo, 40> kModules = {{
      "kick."},
     // MX.2 (docs/plans/MX.md).
     {ModuleKind::Math, "math", "Math",
-     "Two inputs, A and B, each plus a typed value, combined by one op you pick: compare (< > ≤ ≥ == ≠, giving a 0 / 1 "
-     "gate), logic (and, or, xor, nand, nor, xnor, not), arithmetic (+ − × ÷ mod pow average |A − B|), range (min, "
-     "max, clip, wrap, fold, soft clip) or geometry (atan2, hypot). Scopes show A, B and the output on one time base."},
+     "One typed equation of up to 26 inputs: every letter A–Z it uses is an input jack with a typed value (A is the "
+     "chain input). A * (1 - B) ducks A by an envelope in B; comparisons and logic give a 0 / 1 gate. Functions: sin "
+     "cos tan tanh exp log sqrt abs sign floor ceil round frac min max mod pow atan2 hypot avg absdiff clip wrap fold "
+     "softclip lerp if db todb. The scope shows the output."},
     // SM.3 (docs/plans/SM.md).
     {ModuleKind::Sampler, "sampler", "Sampler",
      "Plays one sample per note: Classic (looped while held), One-Shot or Slice (a slice per key from C1), at the note's "
@@ -2250,45 +2251,11 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
 
 }  // namespace pq::doc
 
-// ---- MX.2: the Math module (modules.h "the Math module"; docs/plans/MX.md) -------------------------------------------
+// ---- MX.2 / MX.6: the Math module (modules.h "the Math module"; pq/document/math_expr.h; docs/plans/MX.md) ------------
 
 namespace pq::doc {
 
 namespace {
-
-constexpr MathOpInfo kMathOps[] = {
-    {"lt", 1, MathCategory::Compare, "<", "A < B", 2, true, false},
-    {"gt", 2, MathCategory::Compare, ">", "A > B", 2, true, false},
-    {"le", 3, MathCategory::Compare, "≤", "A ≤ B", 2, true, false},
-    {"ge", 4, MathCategory::Compare, "≥", "A ≥ B", 2, true, false},
-    {"eq", 5, MathCategory::Compare, "==", "A == B", 2, true, true},
-    {"ne", 6, MathCategory::Compare, "≠", "A ≠ B", 2, true, true},
-    {"and", 10, MathCategory::Logic, "and", "A and B", 2, true, false, 1.0},
-    {"or", 11, MathCategory::Logic, "or", "A or B", 2, true, false},
-    {"xor", 12, MathCategory::Logic, "xor", "A xor B", 2, true, false},
-    {"nand", 13, MathCategory::Logic, "nand", "A nand B", 2, true, false, 1.0},
-    {"nor", 14, MathCategory::Logic, "nor", "A nor B", 2, true, false},
-    {"xnor", 15, MathCategory::Logic, "xnor", "A xnor B", 2, true, false},
-    {"not", 16, MathCategory::Logic, "not", "not A", 1, true, false},
-    {"add", 20, MathCategory::Arithmetic, "+", "A + B", 2, false, false},
-    {"sub", 21, MathCategory::Arithmetic, "−", "A − B", 2, false, false},
-    {"mul", 22, MathCategory::Arithmetic, "×", "A × B", 2, false, false, 1.0},
-    {"div", 23, MathCategory::Arithmetic, "÷", "A ÷ B", 2, false, false, 1.0},
-    {"mod", 24, MathCategory::Arithmetic, "mod", "A mod B", 2, false, false},
-    {"pow", 25, MathCategory::Arithmetic, "pow", "A pow B", 2, false, false, 1.0},
-    {"avg", 26, MathCategory::Arithmetic, "avg", "average (A + B) / 2", 2, false, false},
-    {"absdiff", 27, MathCategory::Arithmetic, "|A−B|", "|A − B|", 2, false, false},
-    {"min", 30, MathCategory::Range, "min", "min(A, B)", 2, false, false},
-    {"max", 31, MathCategory::Range, "max", "max(A, B)", 2, false, false},
-    {"clip", 32, MathCategory::Range, "clip", "clip A to ±|B|", 2, false, false, 1.0},
-    {"wrap", 33, MathCategory::Range, "wrap", "wrap A into ±|B|", 2, false, false, 1.0},
-    {"fold", 34, MathCategory::Range, "fold", "fold A into ±|B|", 2, false, false, 1.0},
-    {"softclip", 35, MathCategory::Range, "soft", "soft clip A (linear to ±1, bounded by ±2)", 1, false, false},  // FD.4
-    {"atan2", 40, MathCategory::Geometry, "atan2", "atan2(A, B)", 2, false, false, 1.0},
-    {"hypot", 41, MathCategory::Geometry, "hypot", "hypot(A, B)", 2, false, false},
-};
-
-constexpr double kFloatMax = 3.4028234663852886e38;
 
 // FD.4 (modules.h "soft clip"): c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c. Six atoms, element-wise (per lane on
 // a lane cable), no branch; |x| ≤ 1 gives d = 0 and x itself.
@@ -2299,240 +2266,148 @@ Sig softClip(Kit& k, const Sig& x) {
   return k.op("add", "soft clip", {{"a", c}, {"b", k.op("div", "over / (1 + |over|)", {{"a", d}, {"b", den}})}});
 }
 
-
-}  // namespace
-
-std::span<const MathOpInfo> mathOpInfos() noexcept { return kMathOps; }
-
-const MathOpInfo* findMathOp(std::string_view key) noexcept {
-  for (const MathOpInfo& m : kMathOps)
-    if (m.key == key) return &m;
-  return nullptr;
-}
-
-const MathOpInfo* mathOpOfCode(double code) noexcept {
-  for (const MathOpInfo& m : kMathOps)
-    if (static_cast<double>(m.code) == code) return &m;
-  return nullptr;
-}
-
-std::string_view mathCategoryName(MathCategory c) noexcept {
-  switch (c) {
-    case MathCategory::Compare: return "Compare";
-    case MathCategory::Logic: return "Logic";
-    case MathCategory::Arithmetic: return "Arithmetic";
-    case MathCategory::Range: return "Range";
-    case MathCategory::Geometry: return "Geometry";
-  }
-  return {};
-}
-
-MathRole mathRole(const Device& d) noexcept {
-  const DeviceValue* v = d.setting(kMathRoleSetting);
-  if (v == nullptr || v->value < 1.0 || v->value > 3.0) return MathRole::None;
-  return static_cast<MathRole>(static_cast<uint8_t>(v->value));
-}
-
-double mathOpReference(std::string_view key, double a, double b, double tolerance) noexcept {
-  auto gate = [](bool x) { return x ? 1.0 : 0.0; };
-  auto frac = [](double x) { return x - std::floor(x); };
-  const double m = std::fabs(b);
-  const bool ta = a > 0.0, tb = b > 0.0;
-  if (key == "lt") return gate(a < b);
-  if (key == "gt") return gate(a > b);
-  if (key == "le") return gate(a <= b);
-  if (key == "ge") return gate(a >= b);
-  if (key == "eq") return gate(std::fabs(a - b) <= tolerance);
-  if (key == "ne") return gate(std::fabs(a - b) > tolerance);
-  if (key == "and") return gate(ta && tb);
-  if (key == "or") return gate(ta || tb);
-  if (key == "xor") return gate(ta != tb);
-  if (key == "nand") return gate(!(ta && tb));
-  if (key == "nor") return gate(!(ta || tb));
-  if (key == "xnor") return gate(ta == tb);
-  if (key == "not") return gate(!ta);
-  if (key == "add") return a + b;
-  if (key == "sub") return a - b;
-  if (key == "mul") return a * b;
-  if (key == "div") return m < static_cast<double>(static_cast<float>(kMathDivEpsilon)) ? 0.0 : a / b;  // (the atom's float)
-  if (key == "mod") {
-    if (b == 0.0) return a;
-    const double r = a - b * std::floor(a / b);
-    if (static_cast<float>(r) == static_cast<float>(b)) return 0.0;  // the atom's rule: the same point of the period
-    return std::clamp(r, std::min(b, 0.0), std::max(b, 0.0));
-  }
-  if (key == "pow") return a == 0.0 ? 0.0 : (a < 0.0 ? -1.0 : 1.0) * std::min(std::pow(std::fabs(a), b), kFloatMax);
-  if (key == "avg") return (a + b) / 2.0;
-  if (key == "absdiff") return std::fabs(a - b);
-  if (key == "min") return std::min(a, b);
-  if (key == "max") return std::max(a, b);
-  if (key == "clip") return std::clamp(a, -m, m);
-  if (key == "wrap") return m == 0.0 ? 0.0 : frac((a + m) / (2.0 * m)) * 2.0 * m - m;
-  if (key == "fold") return m == 0.0 ? 0.0 : m - std::fabs(4.0 * m * frac((a + m) / (4.0 * m)) - 2.0 * m);
-  if (key == "softclip") {
-    const double c = std::clamp(a, -1.0, 1.0), d = a - c;
-    return c + d / (1.0 + std::fabs(d));
-  }
-  if (key == "atan2") return std::atan2(a, b);
-  if (key == "hypot") return std::sqrt(a * a + b * b);
-  return 0.0;
-}
-
-BlockSet mathOpBlocks(IdSource& ids, const MathOpInfo& op, DeviceId group, DeviceId a, DeviceId b, DeviceId tolerance) {
-  Kit k(ids, group);
-  const Sig A{a, std::string(kMainPort)}, B{b, std::string(kMainPort)}, T{tolerance, std::string(kValueOutput)};
-  auto op1 = [&](std::string_view atom, std::string name, const Sig& x) { return k.op(atom, std::move(name), {{"x", x}}); };
-  auto op2 = [&](std::string_view atom, std::string name, const Sig& x, const Sig& y) {
-    return k.op(atom, std::move(name), {{"a", x}, {"b", y}});
-  };
-  const std::string_view key = op.key;
-  Sig out;
-  if (op.category == MathCategory::Compare) {
-    if (op.tolerance) {  // |A − B| ≤ Tolerance (==), > (≠)
-      const Sig d = op1("abs", "|A - B|", op2("sub", "A - B", A, B));
-      out = op2(key == "eq" ? "le" : "gt", std::string(op.symbol), d, T);
-    } else {
-      out = op2(key, std::string(op.symbol), A, B);
-    }
-  } else if (op.category == MathCategory::Logic) {
-    // Truth is > 0. A wire never carries a bool into a block (lower.h "Invalid": a bool param), so the logic is written
-    // on the reals: A ∧ B = min(A, B) > 0, A ∨ B = max(A, B) > 0, their negations ≤ 0; xor / xnor compare the two
-    // truths (each a gate reaching a real input: 0 / 1).
-    const Sig zero = k.k(0.0);
-    if (key == "not") {
-      out = op2("le", "not A", A, zero);
-    } else if (key == "and" || key == "nand") {
-      out = op2(key == "and" ? "gt" : "le", std::string(key), op2("min", "min(A, B)", A, B), zero);
-    } else if (key == "or" || key == "nor") {
-      out = op2(key == "or" ? "gt" : "le", std::string(key), op2("max", "max(A, B)", A, B), zero);
-    } else {
-      const Sig ta = op2("gt", "A > 0", A, zero), tb = op2("gt", "B > 0", B, zero);
-      out = op2(key == "xor" ? "ne" : "eq", std::string(key), ta, tb);
-    }
-  } else if (key == "add" || key == "sub" || key == "mul" || key == "min" || key == "max") {
-    out = op2(key, std::string(op.symbol), A, B);
-  } else if (key == "div") {  // |B| < 1e-9 → 0
-    const Sig small = op2("lt", "|B| < 1e-9", op1("abs", "|B|", B), k.k(kMathDivEpsilon));
-    out = k.op("mux", "÷", {{"index", small}, {"in0", op2("div", "A / B", A, B)}, {"in1", k.k(0.0)}});
-  } else if (key == "mod") {  // floored; B = 0 → A; an overflowed quotient clamped into [min(B, 0), max(B, 0)]
-    const Sig r = op2("mod", "A mod B", A, B);
-    const Sig lo = op2("min", "min(B, 0)", B, k.k(0.0)), hi = op2("max", "max(B, 0)", B, k.k(0.0));
-    const Sig c = k.op("clip", "into [B, 0]", {{"x", r}, {"lo", lo}, {"hi", hi}});
-    out = k.op("mux", "mod", {{"index", op2("eq", "B == 0", B, k.k(0.0))}, {"in0", c}, {"in1", A}});
-  } else if (key == "pow") {  // sign(A)·min(|A|^B, FLT_MAX)
-    const Sig p = op2("min", "<= FLT_MAX", op2("pow", "|A|^B", op1("abs", "|A|", A), B), k.k(kFloatMax));
-    out = op2("mul", "pow", op1("sign", "sign(A)", A), p);
-  } else if (key == "avg") {
-    out = k.op("lerp", "avg", {{"a", A}, {"b", B}, {"t", k.k(0.5)}});
-  } else if (key == "absdiff") {
-    out = op1("abs", "|A - B|", op2("sub", "A - B", A, B));
-  } else if (key == "clip") {
-    const Sig m = op1("abs", "|B|", B);
-    out = k.op("clip", "clip", {{"x", A}, {"lo", op1("neg", "-|B|", m)}, {"hi", m}});
-  } else if (key == "wrap") {  // frac((A + m) / 2m)·2m − m
-    const Sig m = op1("abs", "|B|", B);
-    const Sig d = op2("add", "2|B|", m, m);
-    const Sig f = op1("frac", "frac", op2("div", "(A + |B|) / 2|B|", op2("add", "A + |B|", A, m), d));
-    out = k.op("muladd", "wrap", {{"a", f}, {"b", d}, {"c", op1("neg", "-|B|", m)}});
-  } else if (key == "fold") {  // m − |4m·frac((A + m) / 4m) − 2m|
-    const Sig m = op1("abs", "|B|", B);
-    const Sig d = op2("mul", "4|B|", m, k.k(4.0));
-    const Sig f = op1("frac", "frac", op2("div", "(A + |B|) / 4|B|", op2("add", "A + |B|", A, m), d));
-    const Sig t = k.op("muladd", "tri", {{"a", f}, {"b", d}, {"c", op2("mul", "-2|B|", m, k.k(-2.0))}});
-    out = op2("sub", "fold", m, op1("abs", "|tri|", t));
-  } else if (key == "softclip") {
-    out = softClip(k, A);
-  } else if (key == "atan2") {
-    out = k.op("atan2", "atan2", {{"y", A}, {"x", B}});
-  } else if (key == "hypot") {
-    out = op1("sqrt", "hypot", k.op("muladd", "A^2 + B^2", {{"a", A}, {"b", A}, {"c", op2("mul", "B^2", B, B)}}));
-  }
-  k.out(out);
+// The Kit's blocks and wires as a set (no group device: they go into an existing group).
+BlockSet taken(Kit& k) {
   BlockSet set;
   for (DevicePtr& d : k.b.set.devices) set.devices.push_back(std::move(d));
   set.wires = std::move(k.b.set.wires);
   return set;
 }
 
+}  // namespace
+
+uint32_t mathRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kMathRoleSetting);
+  if (v == nullptr || !(v->value >= 1.0) || v->value > static_cast<double>(kMathToleranceRole)) return 0;
+  return static_cast<uint32_t>(v->value);
+}
+
+BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side) {
+  Kit k(ids, group);
+  // (MX.5) A child group that passes its In to its Out; the typed value (a value block of the Math group on the VCA's
+  // curve) is the NORMAL of the child group's main input (model.h Wire::normal): what the side reads while no cable
+  // reaches that input. A cable replaces it (A = the cable, not the cable + the value).
+  const char name[2] = {static_cast<char>('A' + letter), 0};
+  const double role = static_cast<double>(1 + letter);
+  side.in = childGroup(k, ids, name, [&](DeviceId) { k.out(k.in()); });
+  k.setting(side.in, std::string(kMathRoleSetting), role);
+  const Sig v = k.val(name, vcaCurve(), value);
+  side.value = v.dev;
+  k.setting(v.dev, std::string(kMathRoleSetting), role);
+  k.b.wire(v.dev, v.port, side.in, kMainPort);
+  k.b.set.wires.back().normal = true;
+  if (letter == 0) k.b.wire(group, kGroupInPort, side.in, kMainPort);  // A is the chain input
+  return taken(k);
+}
+
+BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles) {
+  Kit k(ids, roles.group);
+  const MathProgram program = mathExprCompile(e);
+  std::vector<Sig> sig(program.nodes.size());
+  for (size_t i = 0; i < program.nodes.size(); ++i) {
+    const MathAtom& a = program.nodes[i];
+    switch (a.kind) {
+      case MathAtom::Kind::Constant: sig[i] = k.k(a.value); break;
+      case MathAtom::Kind::Variable: sig[i] = Sig{roles.sides[a.letter].in, std::string(kMainPort)}; break;
+      case MathAtom::Kind::Tolerance: sig[i] = Sig{roles.tolerance, std::string(kValueOutput)}; break;
+      case MathAtom::Kind::SoftClip: sig[i] = softClip(k, sig[static_cast<size_t>(a.in[0])]); break;
+      case MathAtom::Kind::Atom: {
+        const DeviceId id = k.b.atom(a.atom, std::string(a.atom));
+        for (size_t p = 0; p < a.in.size(); ++p)
+          if (a.in[p] >= 0) {
+            const Sig& s = sig[static_cast<size_t>(a.in[p])];
+            k.b.wire(s.dev, s.port, id, a.ports[p]);
+          }
+        sig[i] = Sig{id, "out"};
+        break;
+      }
+    }
+  }
+  if (!sig.empty()) k.out(sig.back());
+  return taken(k);
+}
+
+Panel mathPanel(const MathExpr& e, const MathRoles& r) {
+  // MX.6: the plain working face (modules.h "the Math module"): the equation across the top, a row per letter (jack,
+  // letter, typed value) on the left, the Out scope on the right, Tolerance / Oversample / Out below.
+  constexpr float kRow = 24.0f, kTop = 42.0f;
+  std::vector<uint32_t> letters;
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (r.sides[l].valid()) letters.push_back(l);
+  const float rows = static_cast<float>(letters.size()) * kRow;
+  const float scopeH = std::max(66.0f, rows - 6.0f);
+  const float foot = kTop + scopeH + 8.0f;
+  Panel p;
+  p.width = 300.0f;
+  p.height = foot + 36.0f;
+  p.elements.push_back(plate(p.width, p.height, 10.0));
+  PanelElement eq = element(2, "equation", 8, 8, 284, 26, dataBinding(r.group));
+  eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+  p.elements.push_back(std::move(eq));
+  // ONE trace tap: the first two letters' sides and the group's output (what the tap carries today), drawing the output.
+  {
+    std::vector<Binding> signals;
+    for (size_t i = 0; i < letters.size() && i < 2; ++i) signals.push_back(signalBinding(r.sides[letters[i]].in, "y"));
+    if (signals.empty()) signals.push_back(signalBinding(r.group, "y"));  // (a trace element has two signals or more)
+    signals.push_back(signalBinding(r.group, "y"));
+    PanelElement s = element(3, "scope", 104, kTop, 188, scopeH, signals.front());
+    for (size_t i = 1; i < signals.size(); ++i) s.bindings.push_back(signals[i]);
+    p.elements.push_back(styled(std::move(s), {styleText("trace", signals.size() == 2 ? "second" : "third"), styleText("scale", e.gate ? "gate" : "auto")}));
+  }
+  p.elements.push_back(styled(menu(element(4, "menu", 220, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
+                              {styleText("label", "Oversample")}));
+  if (e.tolerance)
+    p.elements.push_back(styled(control(5, "number", 8, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
+                                {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
+  p.elements.push_back(styled(caption(6, 130, foot, 40, 12, "Out"), {styleText("align", "centre")}));
+  // MX.4: the inputs and Out are JACKS (panel.h "jack"): the project patch puts the closed block's pins on them — A the
+  // group's main input (the chain input), another letter its child group's main input, Out the group's output.
+  auto jack = [&](uint32_t id, float x, float y, Binding b) { return element(id, "jack", x, y, 10, 10, std::move(b)); };
+  p.elements.push_back(jack(7, 145, foot + 16, signalBinding(r.group, "y")));
+  for (size_t i = 0; i < letters.size(); ++i) {
+    const uint32_t l = letters[i], id = 10 + 3 * l;
+    const float y = kTop + static_cast<float>(i) * kRow;
+    const char name[2] = {static_cast<char>('A' + l), 0};
+    p.elements.push_back(jack(id, 8, y + 4, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+    p.elements.push_back(caption(id + 1, 22, y + 3, 12, 12, name));
+    p.elements.push_back(control(id + 2, "number", 36, y, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+  }
+  return p;
+}
+
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, MathRoles* roles) {
-  const MathOpInfo* op = findMathOp(o.op);
-  if (op == nullptr) op = findMathOp(kMathDefaultOp);
+  std::optional<MathExpr> e = parseMathExpr(o.equation);
+  if (!e) e = parseMathExpr(kMathDefaultEquation);
   MathRoles r;
   r.group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, r.group);
-  // A and B (MX.5): a child group each that passes its In to its Out; the typed value (a value block of the Math group on
-  // the VCA's curve) is the NORMAL of the child group's main input (model.h Wire::normal): what the side reads while no
-  // cable reaches that input. A cable replaces it (A = the cable, not the cable + the value).
-  auto side = [&](const char* name, MathRole role, double value, DeviceId& val) {
-    const DeviceId g = childGroup(k, ids, name, [&](DeviceId) { k.out(k.in()); });
-    k.setting(g, std::string(kMathRoleSetting), static_cast<double>(role));
-    const Sig v = k.val(name, vcaCurve(), value);
-    val = v.dev;
-    k.setting(v.dev, std::string(kMathRoleSetting), static_cast<double>(role));
-    k.b.wire(v.dev, v.port, g, kMainPort);
-    k.b.set.wires.back().normal = true;
-    return g;
+  auto append = [&](BlockSet set, std::vector<DeviceId>* made = nullptr) {
+    for (DevicePtr& d : set.devices) {
+      if (made != nullptr) made->push_back(d->id);
+      k.b.set.devices.push_back(std::move(d));
+    }
+    for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
   };
-  r.inA = side("A", MathRole::A, o.a, r.a);
-  r.inB = side("B", MathRole::B, o.b.value_or(op->bDefault), r.b);  // MX.4: the op's B default
-  k.b.wire(r.group, kGroupInPort, r.inA, kMainPort);
+  for (uint32_t l = 0; l < kMathLetters; ++l) {
+    if (!e->uses(l)) continue;
+    double value = 0.0;
+    for (const auto& [letter, v] : o.values)
+      if (letter == static_cast<char>('A' + l) || letter == static_cast<char>('a' + l)) value = v;
+    append(mathSideBlocks(ids, r.group, l, value, r.sides[l]));
+  }
   const Sig tol = k.val("Tolerance", dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, 1.0, 10.0), o.tolerance);
   r.tolerance = tol.dev;
-  k.setting(r.tolerance, std::string(kMathRoleSetting), static_cast<double>(MathRole::Tolerance));
-  BlockSet ops = mathOpBlocks(ids, *op, r.group, r.inA, r.inB, r.tolerance);
-  for (DevicePtr& d : ops.devices) {
-    r.op.push_back(d->id);
-    k.b.set.devices.push_back(std::move(d));
-  }
-  for (Wire& w : ops.wires) k.b.set.wires.push_back(std::move(w));
-  // MX.3: the face (docs/plans/MX.md "Layout"; modules.h "the Math module"): In A / In B top corners with their typed
-  // values below, the output scope the wide top box, the A and B scopes left and right of the op circle (one trace tap:
-  // every scope is bound to A, B and Out and shows one of them), Out bottom centre; Tolerance only while == or ≠, the
-  // output drawn as a 0 / 1 gate while the op gives a gate (both by the op element's value: its op's code).
-  Panel p;
-  p.width = 300.0f;
-  p.height = 194.0f;
-  p.elements.push_back(plate(p.width, p.height, 10.0));
-  std::vector<double> gateCodes, levelCodes, toleranceCodes;
-  for (const MathOpInfo& m : mathOpInfos()) {
-    (m.gate ? gateCodes : levelCodes).push_back(static_cast<double>(m.code));
-    if (m.tolerance) toleranceCodes.push_back(static_cast<double>(m.code));
-  }
-  constexpr uint32_t kOpElement = 7;
-  auto trace = [&](uint32_t id, float x, float y, float w, float h, const char* show, const char* scale) {
-    PanelElement e = element(id, "scope", x, y, w, h, signalBinding(r.inA, "y"));
-    e.bindings.push_back(signalBinding(r.inB, "y"));
-    e.bindings.push_back(signalBinding(r.group, "y"));
-    return styled(std::move(e), {styleText("trace", show), styleText("scale", scale)});
-  };
-  // MX.4: In A, In B and Out are JACKS (panel.h "jack"): the project patch puts the closed block's pins on them — In A the
-  // group's main input, In B the child group B's main input (the module's second input), Out the group's output.
-  auto jack = [&](uint32_t id, float x, float y, Binding b) { return element(id, "jack", x - 1, y - 1, 10, 10, std::move(b)); };
-  p.elements.push_back(shownWhen(trace(2, 88, 8, 124, 58, "third", "auto"), kOpElement, levelCodes));
-  p.elements.push_back(control(3, "number", 8, 22, 72, 18, Sig{r.a, std::string(kValueOutput)}));
-  p.elements.push_back(shownWhen(styled(control(4, "number", 8, 120, 72, 28, tol), {styleText("label", "Tolerance"), styleNumber("decimals", 4)}), kOpElement,
-                                 toleranceCodes));
-  p.elements.push_back(control(5, "number", 220, 22, 72, 18, Sig{r.b, std::string(kValueOutput)}));
-  p.elements.push_back(styled(menu(element(6, "menu", 220, 120, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
-                              {styleText("label", "Oversample")}));
-  p.elements.push_back(element(kOpElement, "mathop", 110, 72, 80, 80, settingBinding(r.group, std::string(kMathOpSetting))));
-  p.elements.push_back(shownWhen(trace(8, 88, 8, 124, 58, "third", "gate"), kOpElement, gateCodes));
-  p.elements.push_back(trace(9, 8, 46, 72, 66, "first", "auto"));
-  p.elements.push_back(trace(10, 220, 46, 72, 66, "second", "auto"));
-  p.elements.push_back(jack(11, 9, 9, inputBinding(r.group)));
-  p.elements.push_back(caption(12, 21, 7, 40, 12, "In A"));
-  p.elements.push_back(jack(13, 283, 9, inputBinding(r.inB)));
-  p.elements.push_back(styled(caption(14, 239, 7, 40, 12, "In B"), {styleText("align", "right")}));
-  p.elements.push_back(styled(caption(15, 130, 158, 40, 12, "Out"), {styleText("align", "centre")}));
-  p.elements.push_back(jack(16, 146, 174, signalBinding(r.group, "y")));
-  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Math") : o.name, o.active, std::move(p));
-  auto gd = std::make_shared<Device>(*g);
-  gd->settings.push_back(DeviceValue{std::string(kMathOpSetting), static_cast<double>(op->code)});
-  if (o.oversample > 0)
+  k.setting(r.tolerance, std::string(kMathRoleSetting), static_cast<double>(kMathToleranceRole));
+  append(mathEquationBlocks(ids, *e, r), &r.op);
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Math") : o.name, o.active, mathPanel(*e, r));
+  if (o.oversample > 0) {
+    auto gd = std::make_shared<Device>(*g);
     gd->settings.push_back(DeviceValue{std::string(kGroupOversample), static_cast<double>(std::min(o.oversample, kMaxGroupOversample))});
-  std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+    std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+    g = std::move(gd);
+  }
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(gd));
+  return k.finish(std::move(g));
 }
 
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
@@ -2542,23 +2417,25 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
   info.roles.group = group;
   const std::vector<DevicePtr>& list = loc.track->devices;
   for (const Device* d : groupMembers(list, group)) {
-    const MathRole role = mathRole(*d);
-    if (isGroupDevice(*d)) {
-      if (role != MathRole::A && role != MathRole::B) continue;
-      (role == MathRole::A ? info.roles.inA : info.roles.inB) = d->id;
-    } else if ((role == MathRole::A || role == MathRole::B) && isValueDevice(*d)) {
-      (role == MathRole::A ? info.roles.a : info.roles.b) = d->id;  // MX.5: the side's normal
-    } else if (role == MathRole::Tolerance && isValueDevice(*d)) {
+    const uint32_t role = mathRole(*d);
+    if (role >= 1 && role <= kMathLetters) {
+      if (isGroupDevice(*d)) info.roles.sides[role - 1].in = d->id;
+      else if (isValueDevice(*d)) info.roles.sides[role - 1].value = d->id;  // MX.5: the side's normal
+    } else if (role == kMathToleranceRole && isValueDevice(*d)) {
       info.roles.tolerance = d->id;
-    } else if (role == MathRole::None && (isAtomDevice(*d) || isValueDevice(*d))) {
+    } else if (role == 0 && (isAtomDevice(*d) || isValueDevice(*d))) {
       info.roles.op.push_back(d->id);
     }
   }
-  if (!info.roles.inA.valid() || !info.roles.inB.valid() || !info.roles.a.valid() || !info.roles.b.valid() ||
-      !info.roles.tolerance.valid())
-    return std::nullopt;
-  const DeviceValue* code = loc.device->setting(kMathOpSetting);
-  info.op = code != nullptr ? mathOpOfCode(code->value) : nullptr;
+  if (!info.roles.tolerance.valid()) return std::nullopt;
+  for (MathSide& s : info.roles.sides)
+    if (!s.valid()) s = {};  // (half a side — a hand-deleted block — is no side)
+  if (loc.device->hasPanel())
+    for (const PanelElement& e : loc.device->panel->elements)
+      if (e.kind == kMathEquationKind) {
+        info.equation = std::string(e.text(kMathEquationField, ""));
+        break;
+      }
   return info;
 }
 

@@ -1123,12 +1123,16 @@ EditResult setBandBypass(const Project& p, DeviceId band, bool bypass);
 // marked (kBandSoloSetting); soloing another band unsolos the first. Unsolo restores them. Settings: undo and save keep it.
 EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 
-// ---- MX.2: the Math module (pq/document/modules.h "the Math module"; docs/plans/MX.md) -----------------------------
-// The op of Math group `math` swapped for `key` (mathOpInfos): its op blocks (direct atoms and unroled value blocks)
-// removed, mathOpBlocks placed, kMathOpSetting set — one undo step, a structural change (one recompile; the engine
-// hot-swaps click-free). A, B, Tolerance, the wires into them and from the group's Out stay. Edit::devices: the new op's
-// blocks. The same op again rebuilds it (a hand-edited circuit restored).
-EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string_view key);
+// ---- MX.6: the Math module (pq/document/modules.h "the Math module"; math_expr.h; docs/plans/MX.md) ----------------
+// The equation of Math group `math` set to `text` (parseMathExpr; a text that does not parse is refused with the
+// parser's message and offset, nothing changed): the equation's blocks (direct atoms and unroled value blocks) removed
+// and mathEquationBlocks placed; a letter the new equation adds gets its side (child group, value 0, normal; A also the
+// wire from the group's In), a letter it no longer uses loses its side and every cable into it; surviving letters keep
+// child group, value block and cables (ids unchanged), Tolerance and the wires from the group's Out stay; the panel is
+// rebuilt (mathPanel: the canonical text on its equation element) — one undo step, a structural change (one recompile;
+// the engine hot-swaps click-free). Edit::devices: the new blocks. The same text again rebuilds it (a hand-edited
+// circuit restored).
+EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
 
 // ---- FD.2: lane cables (pq/document/modules.h "lane cables"; docs/plans/FD.md) -------------------------------------
 // The lane count of lane module `module` (a Lanes, Merge, Unpack or Pack group: laneModuleInfo) set to `lanes` (2, 4,

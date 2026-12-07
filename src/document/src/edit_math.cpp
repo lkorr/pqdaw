@@ -1,44 +1,50 @@
-// MX.2: the Math module's op swap (pq/document/edit_ops.h "MX.2"; pq/document/modules.h "the Math module").
-#include <algorithm>
-#include <cmath>
+// MX.6: the Math module's equation edit (pq/document/edit_ops.h "MX.6"; pq/document/modules.h "the Math module").
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/math_expr.h"
 #include "pq/document/modules.h"
-#include "pq/dsp/curve.h"
 
 namespace pq::doc::ops {
 
 using namespace detail;
 
-EditResult setMathOp(const Project& p, IdSource& ids, DeviceId math, std::string_view key) {
+EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text) {
   const std::optional<MathInfo> info = mathInfo(p, math);
   if (!info) return invalid("not a Math module");
-  const MathOpInfo* op = findMathOp(key);
-  if (op == nullptr) return invalid("no Math op '" + std::string(key) + "'");
+  MathExprError err;
+  const std::optional<MathExpr> e = parseMathExpr(text, &err);
+  if (!e) return invalid(err.message + " (at " + std::to_string(err.offset + 1) + ")");
   const Track* track = findDevice(p, math).track;
-  Edit out = makeEdit("Math Op");
+  Edit out = makeEdit("Math Equation");
   Steps k(p);
-  // The old op's blocks go (their wires with them: into the group's Out, from A / B / Tolerance), the new op's come.
-  PQ_DOC_TRY(k.removeAll(info->roles.op));
-  const BlockSet set = mathOpBlocks(ids, *op, math, info->roles.inA, info->roles.inB, info->roles.tolerance);
-  PQ_DOC_TRY(k.addBlocks(track->id, set));
-  for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
-  PQ_DOC_TRY(k.add(SetDeviceSetting{math, std::string(kMathOpSetting), static_cast<double>(op->code)}));
-  // MX.4 (Q?-BR.B-b): B's typed value follows the op's default while it is still the old op's (a value the user set is
-  // kept). Compared in units, to a hair (a position round trip through the curve is not exact).
-  if (const Device* b = info->roles.b.valid() ? findDevice(p, info->roles.b).device : nullptr;
-      b != nullptr && info->op != nullptr && info->op->bDefault != op->bDefault && b->curve(kValueParam) != nullptr) {
-    const double now = valueBlockUnits(*b), was = info->op->bDefault;
-    if (std::fabs(now - was) <= 1e-6 * std::max(1.0, std::fabs(was))) {
-      const dsp::Curve& c = *b->curve(kValueParam);
-      const DeviceValue* pos = b->param(kValueParam);
-      const double to = dsp::curvePosition(c, dsp::curveOutput(c, op->bDefault), pos != nullptr ? pos->value : 0.0);
-      PQ_DOC_TRY(k.add(SetDeviceParam{b->id, std::string(kValueParam), std::clamp(to, 0.0, 1.0)}));
-    }
+  // The old equation's blocks go (their wires with them: into the group's Out, from the sides and Tolerance), and the
+  // sides of the letters no longer used (the cables into their jacks and values with them).
+  std::vector<DeviceId> gone = info->roles.op;
+  MathRoles roles = info->roles;
+  roles.op.clear();
+  for (uint32_t l = 0; l < kMathLetters; ++l) {
+    MathSide& s = roles.sides[l];
+    if (!s.valid() || e->uses(l)) continue;
+    gone.push_back(s.value);
+    gone.push_back(s.in);
+    s = {};
   }
+  PQ_DOC_TRY(k.removeAll(gone));
+  auto place = [&](const BlockSet& set) -> Status {
+    PQ_DOC_TRY(k.addBlocks(track->id, set));
+    for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
+    return ok();
+  };
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (e->uses(l) && !roles.sides[l].valid()) {
+      PQ_DOC_TRY(place(mathSideBlocks(ids, math, l, 0.0, roles.sides[l])));
+    }
+  PQ_DOC_TRY(place(mathEquationBlocks(ids, *e, roles)));
+  PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles))}));
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
