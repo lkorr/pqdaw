@@ -12,7 +12,10 @@ namespace pq::meta {
 namespace {
 
 constexpr std::array<InputSpec, 1> kInputs = {{{"in", "In", InputDefault::Zero, graph::Kind::Real, Reads::Signal}}};
-constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthStereo}}};
+// SI.1: the width INFERRED, not "stereo" — a meta module with a fixed-width output is handed the MID of a stereo cable
+// (the document lowering's takesMid rule), which put a left-only input's reverb on both sides. The body's pack is two
+// channels either way.
+constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer}}};
 
 // Body node ids (the convolve atom's fixed: its state key survives every re-expansion).
 enum : uint32_t { kConv, kLeft, kRight, kIndex0, kIndex1, kPack };

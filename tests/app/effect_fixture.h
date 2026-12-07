@@ -23,7 +23,7 @@ constexpr double kRate = 48000.0;
 constexpr size_t kStart = 4096;  // where the impulse is / the noise starts
 
 // A source group: an impulse at kStart on both channels, noise from kStart on (two seeds), or silence.
-enum class Source { Impulse, Noise, Silence };
+enum class Source { Impulse, Noise, Silence, NoiseLeft };  // NoiseLeft: the noise on the left channel only, right exactly 0
 struct SourceKit {
   IdSource& ids;
   BlockSet set;
@@ -112,6 +112,11 @@ struct SourceKit {
       out = atom("pack");
       wire(op2("mul", op2("mul", noise(3), g), konst(0.5), "out", kValueOutput), "out", out, "in0");
       wire(op2("mul", op2("mul", noise(7), g), konst(0.5), "out", kValueOutput), "out", out, "in1");
+    } else if (s == Source::NoiseLeft) {
+      const DeviceId g = gate();
+      out = atom("pack");
+      wire(op2("mul", op2("mul", noise(3), g), konst(0.5), "out", kValueOutput), "out", out, "in0");
+      wire(op2("mul", noise(7), konst(0.0), "out", kValueOutput), "out", out, "in1");
     } else {
       out = op2("mul", noise(3), konst(0.0), "out", kValueOutput);
     }

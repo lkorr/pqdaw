@@ -218,6 +218,18 @@ TEST_CASE("CV.1 convolution: silence in, exactly silence out; Mix 0 passes the i
   CHECK(worst < 1e-6);
 }
 
+TEST_CASE("CV.1 convolution: a left-only input at Mix 1 gives wet on the left only (L with the IR's L, R with its R)") {
+  // (SI.1's finding: the lowering hands a meta module with a fixed-width output the MID of a stereo cable — lower.cpp
+  // takesMid — which would put the left input's reverb on both sides.)
+  Song s(Source::NoiseLeft);
+  s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, dsp::ConvBuiltin::Plate));
+  s.open();
+  const Rendered r = render(s, 0.5);
+  MESSAGE("wet peaks: L " << peak(r.L) << ", R " << peak(r.R));
+  CHECK(peak(r.L) > 0.05);
+  CHECK(peak(r.R) == 0.0);
+}
+
 TEST_CASE("CV.1 convolution: the built-in IR at Mix 1 — no added latency, its energy and its shape") {
   Song s(Source::Impulse);
   s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, dsp::ConvBuiltin::Plate));  // (dense from its first ms)
