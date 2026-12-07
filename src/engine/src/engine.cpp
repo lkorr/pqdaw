@@ -122,7 +122,7 @@ void Engine::setProgram(std::unique_ptr<ProjectProgram> program) {
   program_ = std::move(program);
   // MT.6: a program made with projectConfig() renders the clip slots in its graph; the hook's player only records.
   timeline_->clipPlayer().setDeferred(program_ != nullptr && program_->clipTasks());
-  if (program_) program_->setWorkers(workers_);  // MT.1
+  if (program_) program_->setWorkers(workers_, true);  // MT.1; PX.3: the device's pool (a deadline)
 }
 
 void Engine::onClipSlot(void* self, uint32_t slot, uint32_t worker) noexcept {  // RT-safe (any thread)
@@ -145,7 +145,7 @@ void Engine::onClipThreads(void* self, uint32_t threads) {  // non-RT, the audio
 
 void Engine::setWorkers(AudioWorkers* workers) {  // MT.1, non-RT (the audio thread not running)
   workers_ = workers != nullptr ? workers : testWorkers_.get();
-  if (program_) program_->setWorkers(workers);
+  if (program_) program_->setWorkers(workers, true);  // PX.3: the device's pool (a deadline)
 }
 
 bool Engine::post(const TransportCommand& c) noexcept {  // UI thread (wait-free push + wake hook)
@@ -618,7 +618,7 @@ void Engine::beginOffline() {  // non-RT
 
 void Engine::endOffline() {  // non-RT
   if (offlineDepth_ == 0 || --offlineDepth_ != 0) return;
-  if (program_) program_->setWorkers(workers_);
+  if (program_) program_->setWorkers(workers_, true);  // PX.3: back on the device's pool
 }
 
 }  // namespace pq::engine

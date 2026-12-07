@@ -4219,6 +4219,10 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options**: (a) parallel only when the serial block's EWMA exceeds ≈ 40 – 50 % of the block period (hysteresis);
   (b) keep today's gate; (c) a preference.
 - **Choice until answered**: (b), nothing changed (PX.0 measures only); PX's proposal is (a).
+- **PX.3 (reversible default, still open)**: (a) is in: on the device's pool the gate engages when the serial wall
+  time's EWMA reaches `ProjectConfig::kDefaultParallelLoadPercent` (40 %) of the block's period and releases below
+  `kDefaultParallelReleasePercent` (25 %, measured task costs on the pool); the wall-time trial stays; offline renders
+  keep the old rule. Changing the level is one constant; (c) would make it a preference.
 
 ## Q?-PX.0-b · The playhead's frame rate (docs/plans/PX.md X2)
 - **Context**: each presented frame costs ≈ 0.57 ms of UI-thread CPU (mostly the driver's present path); the playhead

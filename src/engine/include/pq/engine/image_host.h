@@ -395,6 +395,8 @@ private:
     bool skip = false;               // asleep and SleepMode::On: the backends skip its regions
     bool converges = false;          // AU.dsp: holds a Converged state
     bool settled = false;            // AU.dsp: its other states were flushed before the block that just ran
+    bool clean = false;              // PX.3 (X8): its states' small / flushed are all false (nothing to reset on a wake)
+    bool hasDelay = false;           // PX.3 (X8): holds a Delay state (an awake block moves its ring positions)
     uint32_t rampLeft = 0;           // AU.dsp (M1): frames its params' ramps still move
     uint32_t* flag = nullptr;        // in aux (the generated code's copy of `skip`)
     uint32_t firstTap = 0, numTaps = 0;  // BR.C: into segTaps_ (its regions' analysis taps)
@@ -421,6 +423,8 @@ private:
   bool outCopy(const graph::Schedule& s, const graph::OutputRef& o, uint32_t slot, uint32_t group);
 
   float* resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t frames) noexcept;
+
+  void transportRamp(ExtRun& e, const TransportSnapshot& tr, uint32_t frames) noexcept;  // PX.3: RT-safe
   void resolveExternals(const ProcessContext& ctx, uint32_t frames) noexcept;
   void copyOut(const OutCopy& c, float* dst, uint32_t frames, bool voice) noexcept;
   // A global out: the copy and its silence check in one pass (T5.x-perf-audio). Returns whether dst is all ±0.
@@ -475,6 +479,7 @@ private:
   Table<StageRun> stages_{rtHeap()};
   Table<uint32_t> stageSegFirst_{rtHeap()};  // per stage + 1 sentinel: its first segment (segments in stage order)
   Table<OutCopy> outs_{rtHeap()};            // voice stage copies (via StageRun), then the global ones
+  uint32_t asleepSegs_ = 0;  // PX.3 (X8): segments of segs_ asleep (decideSleep keeps it; sleepReports reads it)
   Table<SegRun> segs_{rtHeap()};
   Table<const float*> globalRampRem_{rtHeap()};  // TX.smooth: lane 0's frames left of each global param ramp
   Table<VoiceTap*> voiceTaps_{rtHeap()};     // TMM.2 (tapLayout)
@@ -487,6 +492,7 @@ private:
   Table<uint8_t> rampStage_{rtHeap()};
   Table<uint8_t> rampOn_{rtHeap()};
   Table<uint32_t> rampLeft_{rtHeap()};
+  bool rampsLive_ = true;  // PX.3 (X8): some rampOn_ is set (decideRamps' last pass); false: all 0, as every rampLeft_
   Table<uint32_t> rampFrames_{rtHeap()};
   Table<uint32_t> rampFirst_{rtHeap()};
   Table<uint32_t> rampCount_{rtHeap()};

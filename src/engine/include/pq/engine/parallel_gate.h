@@ -18,6 +18,11 @@
 // - Load jump (MT.5, review M5): a serial block over the threshold and over twice the serial EWMA while the cost
 //   gate is closed asks the program to re-measure the task costs at once and re-rank (judge() returns true), instead
 //   of waiting up to kMeasureEvery + kRankEvery blocks.
+// - Deadline load (PX.3, X1): on a device pool the cost gate also asks loaded(): on the serial path, the serial wall
+//   time's EWMA at least `engage` ticks (ProjectConfig::parallelLoadPercent of the block's real-time period); once on
+//   the pool, the graph's measured task costs at least `release` (parallelReleasePercent: hysteresis). A light project
+//   never pays the pool's wake-ups for headroom it does not need; one whose serial block nears the deadline still goes
+//   parallel, through the trial above.
 
 #include <algorithm>
 #include <cstdint>
@@ -51,6 +56,9 @@ public:
       serialUntil_ = 0;
       lossBlocks_ = kLossBlocks;
     }
+    // PX.3: leaving the pool because the gate closed (the load fell under the release level): the serial EWMA is as
+    // old as the run on the pool, so measure a fresh one before loaded() reads it (no flapping on a stale value).
+    if (pool_ && !gateOpen) sample(block);
     const bool pool = gateOpen && block >= serialUntil_;
     if (pool && !pool_) trialN_ = 0, trialSum_ = 0;
     pool_ = pool;
@@ -102,6 +110,14 @@ public:
   void retrial(uint64_t block, bool topology) noexcept {
     sample(block);
     if (topology) lossBlocks_ = kLossBlocks;
+  }
+
+  // RT-safe (PX.3): whether the load asks for the pool, before decide(). Serial (the last decide()): the serial EWMA
+  // against `engage`; on the pool (no serial measurement there): `poolTotal`, the graph's task costs measured on the
+  // pool, against `release` (≤ engage). engage 0: always.
+  bool loaded(uint64_t poolTotal, uint64_t engage, uint64_t release) const noexcept {
+    if (engage == 0) return true;
+    return pool_ ? poolTotal >= release : serialWall_ >= engage;
   }
 
   const Stats& stats() const noexcept { return stats_; }

@@ -97,6 +97,12 @@ void MtsTables::process(std::span<const float> params) noexcept {  // RT-safe
   if (!out_) return;
   const uint64_t epoch = epoch_.load(std::memory_order_acquire);
   const MtsTableImage* img = current_.load(std::memory_order_acquire);
+  // PX.3 (X8): no tables wanted (no MTS-ESP master, no plugin in MtsEsp mode) and none left to clear: one load, not a
+  // walk of the 16 tables' states (each on its own cache lines) every block.
+  if (img == nullptr && idle_) {
+    done_.store(epoch, std::memory_order_release);
+    return;
+  }
   const bool fresh = img != seen_;
   bool listed[kMtsTables] = {};
   if (img != nullptr) {
@@ -132,6 +138,7 @@ void MtsTables::process(std::span<const float> params) noexcept {  // RT-safe
     written_.fetch_add(1, std::memory_order_relaxed);
   }
   seen_ = img;
+  idle_ = img == nullptr;  // (every table unlisted: all cleared above)
   done_.store(epoch, std::memory_order_release);
 }
 

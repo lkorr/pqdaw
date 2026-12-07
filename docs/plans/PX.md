@@ -191,3 +191,12 @@ alone (vkCreateInstance 118 – 147 ms, vkCreateDevice 36 – 47 ms): the UI thr
 192 ms (S2-app, Vulkan at 185). X15: the user segment of static initialization (".CRT$XCU": LLVM's registrations, the
 VST3 SDK's ≈ 70, ours) is all 11.8 ms; the CRT / STL library segment is < 0.1 ms. Nothing in it is cheap to defer
 (LLVM is linked statically; deferring means a DLL), so it is recorded only.
+
+PX.3 (2026-12-07, ship, base = this worker's build of 5faaf276, interleaved with the change):
+
+| Date | Task | Row | Before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-07 | PX.3 (X1) | S3 session playing, whole process, Auto (4) / 1 thread | Auto 26.8 / 36.5 → **14.8 / 15.0 %** (workers 13.1 / 21.2 → 0.0 %); 1 thread 22.1 / 37.9 → 15.3 / 14.2 % | 2 runs each, interleaved; machine shared (another worker's builds + a running Ableton: base rows inflated, PX.0 had Auto 19.0, 1 thread 13.4). The robust figure: the pool no longer wakes for the session (its serial block ≈ 6 % of the period) |
+| 2026-12-07 | PX.3 (X1) | S3b Operator 16 × 4 v, Auto / 1 thread | Auto 22.2 / 22.0 → 13.8 / 18.2 % (workers 10.2 / 9.7 → 0 / 1.9 %); 1 thread 18.5 / 15.7 → 16.4 / 19.0 % | the second "after" ran under a load burst (494 frames): the serial EWMA crossed 40 % and a trial ran, as designed |
+| 2026-12-07 | PX.3 (X1) | heavy: new `heavy/operator 64 tracks x 64 voices` (serial 52 % of a core hot, 59 % at cadence), app Auto | base: device 18.8 % + workers 49.2 %; after: device 23.7 % + workers 62.4 % (1 thread: device 72.5 %) | parallel still engages over the load level (tests: "PX.3 deadline load", "PX.3 parallel gate") |
+| 2026-12-07 | PX.3 (X8) | S5 hot, ns per frame, 5 interleaved A/B rounds, median (min) | session 1193 (1086) → 1073 (1059); Operator 16 × 4 v 1329 (1223) → 1287 (1255); default 16 × 4 v 479 (457) → 462 (431); Operator 16 v 120 (118) → 126 (123); default 16 v 44.0 (42.6) → 43.4 (42.0) | at-cadence rows too noisy to read on the shared machine (spreads of 40 %). Profile (session, PQ_BENCH_SAMPLE): `sleepReports` 1.8 % → gone, `decideSleep` 3.6 → 1.0 – 2.5 % (what is left is a cache miss on the SegRun / SegSource rows), `resolveGlobal`'s per-frame transport ramp 1.6 % → 0.1 % (`transportRamp`, 4 frames per pass), `decideRamps` 0.4 → 0.02 %; engine share 24.7 → 23.0 % |

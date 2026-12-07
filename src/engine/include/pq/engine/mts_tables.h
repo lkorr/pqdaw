@@ -149,6 +149,7 @@ private:
   std::vector<Retired> retired_;                // UI thread
   // Audio thread.
   const MtsTableImage* seen_ = nullptr;
+  bool idle_ = false;               // PX.3 (X8): no image and every table cleared: process() has nothing to do
   std::unique_ptr<State[]> state_;  // kMtsTables
   std::atomic<uint64_t> computed_{0}, written_{0};
 };

@@ -1211,6 +1211,7 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
   paramBits_.assign(params_.size(), 0);
   paramChanged_.assign(params_.size(), 1);
   dormantCapable_ = plan.dormantCapable;
+  asleepSegs_ = 0;
   if (mode == SleepMode::Off || plan.segments.empty() || plan.regions.size() != s.regions.size()) {
     segs_.clear();
     return true;
@@ -1263,6 +1264,7 @@ bool ImageHost::sleepLayout(const g::Schedule& s, SleepMode mode) {
           (e.tag.lanes != 1 || !dsp::hasConvergeState(static_cast<dsp::Atom>(e.tag.kernel))))
         return fail("converging sleep state is not a global follower");
       r.converges = r.converges || st.kind == g::SleepStateKind::Converged;
+      r.hasDelay = r.hasDelay || st.kind == g::SleepStateKind::Delay;
       if (e.size < need) return fail("sleep state smaller than its kind");
       SegState ss;
       ss.ptr = globalState() + e.offset;
@@ -1365,6 +1367,7 @@ bool ImageHost::regionFillsSilent(uint32_t region, uint32_t frames) const noexce
 // since the segment last woke is exactly at rest (silent input keeps it there) and is not looked at again; Converged
 // states are checked only after a block that ran from the flushed others (g.settled): asleep once none moved in it.
 bool ImageHost::segmentQuiescent(SegRun& g) noexcept {  // RT-safe
+  g.clean = false;  // (it may set small / flushed)
   bool quiet = true;
   for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
     SegState& st = segStates_[k];
@@ -1476,16 +1479,21 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     // AU.dsp (RB-DY M1): per segment, from its own params' changes (rampLeft; the stage's ramps of other params keep
     // it awake no longer).
     bool changed = false;
-    for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k) changed = paramChanged_[segParams_[k]] != 0;
+    if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
+      for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k) changed = paramChanged_[segParams_[k]] != 0;
     if (changed && anyRamps_ && rampStage_[stage]) g.rampLeft = rampFrames_[stage];
     changed = changed || g.rampLeft != 0;
     if (!silentIn || changed) {
-      if (g.asleep) ++sleepStats_.wakes;
+      if (g.asleep) ++sleepStats_.wakes, --asleepSegs_;
       g.asleep = false;
       g.settled = false;
-      for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) segStates_[k].small = segStates_[k].flushed = false;
+      // PX.3 (X8): an awake segment whose states nothing marked since its last reset skips the walk.
+      if (!g.clean) {
+        for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) segStates_[k].small = segStates_[k].flushed = false;
+        g.clean = true;
+      }
       // This block writes the delay lines: count it as loud (the next look starts after it).
-      for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) {
+      for (uint32_t k = g.firstState; g.hasDelay && k < g.firstState + g.numStates; ++k) {
         SegState& st = segStates_[k];
         if (st.kind != g::SleepStateKind::Delay) continue;
         const uint32_t w = reinterpret_cast<const dsp::DelayState*>(st.ptr)->writePos + frames;
@@ -1495,6 +1503,7 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     } else if (!g.asleep && segmentQuiescent(g)) {
       g.asleep = true;
       ++sleepStats_.sleeps;
+      ++asleepSegs_;
     }
     if (g.asleep) ++sleepStats_.asleepBlocks;
     g.skip = g.asleep && sleepMode_ == SleepMode::On;
@@ -1507,16 +1516,50 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
 }
 
 void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent) noexcept {  // RT-safe
-  bool asleep = sleepMode_ != SleepMode::Off || !planSegments_;  // Off: tails are never known to be done
-  for (const SegRun& g : segs_) asleep = asleep && g.asleep;
+  // PX.3 (X8): the asleep count decideSleep keeps, not a walk of every segment.
+  const bool asleep = (sleepMode_ != SleepMode::Off || !planSegments_) && asleepSegs_ == segs_.size();  // Off: never done
   ctx.tailsDone = asleep;
-  bool settled = true;
-  for (const float* rem : globalRampRem_) settled = settled && *rem == 0.0f;
-  ctx.dormant = asleep && outsSilent && !anyVoice && dormantCapable_ && settled && sleepMode_ != SleepMode::Off;
+  bool dormant = asleep && outsSilent && !anyVoice && dormantCapable_ && sleepMode_ != SleepMode::Off;
+  for (size_t k = 0; dormant && k < globalRampRem_.size(); ++k) dormant = *globalRampRem_[k] == 0.0f;
+  ctx.dormant = dormant;
   firstBlock_ = false;
 }
 
 // ---- per block --------------------------------------------------------------------------------------------------
+
+// PX.3 (X8): an audio-rate transport.beat / bar phase, four frames at a time in double (the scalar rampValue's exact
+// arithmetic: beat + f · beatsPerFrame, then (beat − barStart) / beatsPerBar, its fraction), not one frame per pass
+// with the source re-tested (the session scenario's most sampled host function).
+void ImageHost::transportRamp(ExtRun& e, const TransportSnapshot& tr, uint32_t frames) noexcept {  // RT-safe
+  const bool beatOnly = e.src == Src::TransportBeat;
+  const double bpb = tr.beatsPerBar > 0.0 ? tr.beatsPerBar : 4.0;
+  const __m256d beat0 = _mm256_set1_pd(tr.beat), step = _mm256_set1_pd(tr.beatsPerFrame);
+  const __m256d bar0 = _mm256_set1_pd(tr.barStartBeat), bars = _mm256_set1_pd(bpb);
+  const __m128 one = _mm_set1_ps(1.0f), below = _mm_set1_ps(0.99999994f);
+  __m256d idx = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+  const __m256d four = _mm256_set1_pd(4.0);
+  uint32_t f = 0;
+  for (; f + 4 <= frames; f += 4, idx = _mm256_add_pd(idx, four)) {
+    const __m256d beat = _mm256_add_pd(beat0, _mm256_mul_pd(idx, step));
+    if (beatOnly) {
+      _mm_storeu_ps(e.own + f, _mm256_cvtpd_ps(beat));
+      continue;
+    }
+    const __m256d b = _mm256_div_pd(_mm256_sub_pd(beat, bar0), bars);
+    const __m128 ph = _mm256_cvtpd_ps(_mm256_sub_pd(b, _mm256_floor_pd(b)));
+    _mm_storeu_ps(e.own + f, _mm_blendv_ps(below, ph, _mm_cmplt_ps(ph, one)));
+  }
+  for (; f < frames; ++f) {
+    const double beat = tr.beat + static_cast<double>(f) * tr.beatsPerFrame;
+    if (beatOnly) {
+      e.own[f] = static_cast<float>(beat);
+      continue;
+    }
+    const double b = (beat - tr.barStartBeat) / bpb;
+    const float ph = static_cast<float>(b - std::floor(b));
+    e.own[f] = ph < 1.0f ? ph : 0.99999994f;
+  }
+}
 
 float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
   const TransportSnapshot& tr = ctx.transport;
@@ -1556,7 +1599,7 @@ float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t f
         splat8(e.own, rampValue(0));
         return e.own;
       }
-      for (uint32_t f = 0; f < frames; ++f) e.own[f] = rampValue(f);
+      transportRamp(e, tr, frames);
       return e.own;
     default: return zeros_;
   }
@@ -1722,7 +1765,10 @@ void ImageHost::decideRamps() noexcept {  // RT-safe
     extsChanged = extsChanged || bits != extBits_[x];
     extBits_[x] = bits;
   }
+  // PX.3 (X8): at rest (nothing changed, no ramp left from earlier blocks) every rampOn_ stays 0: no pass.
+  if (!firstBlock_ && !paramsChanged_ && !extsChanged && !rampsLive_) return;
   const auto K = static_cast<uint32_t>(rampStage_.size());
+  bool live = false;
   for (uint32_t k = 0; k < K; ++k) {
     if (!rampStage_[k]) continue;
     bool changed = firstBlock_;
@@ -1736,7 +1782,9 @@ void ImageHost::decideRamps() noexcept {  // RT-safe
     }
     if (changed) rampLeft_[k] = rampFrames_[k];
     rampOn_[k] = rampLeft_[k] != 0 ? 1 : 0;
+    live = live || rampOn_[k] != 0;
   }
+  rampsLive_ = live;
 }
 
 void ImageHost::resolveExternals(const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
