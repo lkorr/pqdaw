@@ -4099,3 +4099,25 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   `ops::setImagerPreset` — the plain panel has no existing element that could list them, so in the app the curve stays
   flat until the SI.2 face draws one. Scale and Boost are data knobs: heard when the gesture is committed (CV.2's rule),
   not while dragging.
+
+## Q?-SI.2-a · Stereo Imager face: the curve is drawn at the image position, not at linear pan
+- **Context:** the plan wants the curve "where a mono source lands on the image". The Stereo Image display shows
+  (R² − L²)/(R² + L²); with the imager's constant-power gains a pan p lands at sin(p·π/2) (p = 0.5 shows at 0.71), not
+  at p.
+- **Options:** x = p (the curve and the picture disagree except at 0 and ±1); x = the image position (they agree; the
+  stored pan of a drawn point is (2/π)·asin(x)).
+- **Choice:** the image position, through `dsp::imagerGains` (`pan_curve.cpp` `imagePos` / `panOfPos`: two functions
+  to change). Scale acts on p, so on screen it is not a plain horizontal stretch; negative Scale is still an exact
+  mirror. Reversible (the data stores pan).
+
+## Q?-SI.2-b · Stereo Imager face: small choices
+- A node cannot be dragged past its neighbours in frequency (it stops 0.1 % short); Ctrl holds the frequency it had at
+  the press. A press that travels under 3 px is a click (no stroke, no undo step).
+- The curve takes the pointer over the image's plot, so the display's own hover readout (frequency + note) is replaced
+  by the curve's (frequency · pan); the SET / FREEZE chips keep their clicks. The curve is not drawn while the
+  display's settings sheet covers the plot.
+- Data knobs (Scale, Boost, and the Convolution Reverb's Start / Length / Stretch / Decay / Reverse) are now written
+  while dragged — one undo step, heard at once; the IR / filter prep is latest-wins. Say if the Convolution knobs
+  should go back to on-release (a long IR re-prepares continuously during a drag).
+- New preset "Pseudo Stereo" (third-octave bands alternately 50 % left / right from 250 Hz, lows centred).
+- Not done: Wide's decorrelator was not tuned by ear (Q?-SI.1-b left that to SI.2; no listening here).

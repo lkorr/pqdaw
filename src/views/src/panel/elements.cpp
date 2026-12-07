@@ -2054,6 +2054,7 @@ void registerGeneric() {
     registerArpElements(reg);  // AP.6
     registerMatrixRouteElement(reg);  // LV.2
     registerConvElements(reg);  // CV.2
+    registerPanCurveElement(reg);  // SI.2
   });
 }
 

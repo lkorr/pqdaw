@@ -3342,3 +3342,19 @@ Per display (how it was drawn → what was wrong → what changed):
   hard-panned source keeps its side in the wet signal. Listen that the reverb still sounds wide enough on mono sources
   (the built-in IRs are decorrelated L / R, so it should).
 - Not checked in a live pqdaw.exe.
+
+## 2026-12-07 · SI.2 · Stereo Imager face: draw the pan curve on the Stereo Image
+- **Where:** Tab menu → "Stereo Imager". The Stereo Image in the middle now carries the pan curve (dashed centre line).
+- **Try:** drag on the picture to draw — up is frequency, across is left … right; the stroke replaces the curve over
+  the frequencies it covered and becomes a few nodes on release (one undo). Drag a node (Shift fine, Ctrl keeps its
+  frequency), double-click a node to delete, double-click the empty picture to add one, right-click for Reset curve
+  and the presets (Init, Bass Centre, Alternating, Tilt, Pseudo Stereo).
+- **Scale** (left, −200 … +200 %): off 100 % the drawn curve dims and a brighter line shows what is heard; negative
+  mirrors it. **Wide** right (0 in the middle), **Pan** under the picture, Phase Scope below. Double-click a slider =
+  its default.
+- **Listen for:** the sound follows while you draw and while you drag Scale / Boost (short crossfades, no clicks, no
+  zipper); a mono source should sit where the curve is on the picture (the curve is drawn at the picture's position,
+  Q?-SI.2-a). Pseudo Stereo on a mono source: wide without an echo (the bands under ~100 Hz wide are smoothed).
+- **Changed elsewhere:** the Convolution Reverb's Start / Length / Stretch / Decay / Reverse are now heard while
+  dragged too (same mechanism; Q?-SI.2-b).
+- Not checked in a live pqdaw.exe; Wide's decorrelator not tuned by ear.

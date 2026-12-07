@@ -13,6 +13,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/lane_element.cpp  # FD.2: the lane modules' N chip
   src/panel/matrix_route.cpp  # LV.2: the Matrix's routing view
   src/panel/conv_ir.cpp  # CV.2: the Convolution Reverb's IR display and IR menu
+  src/panel/pan_curve.cpp  # SI.2: the pan curve drawn on a Stereo Image display (the Stereo Imager's face)
   src/panel/spread_element.cpp  # FD.3: the Spread module's line (ticks between Min / Max handles) and shape cells
   src/panel/arp_elements.cpp  # AP.6: the arpeggiator panel's step lanes, pattern view, glide shape, presets
   src/panel/tempo_slider.cpp  # DT.1: the tempo-marked time slider (the Delay Tap's face)

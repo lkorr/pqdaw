@@ -9,7 +9,9 @@
 //             the document stores (GU.1). A drag is one store gesture of param writes (one undo step, no compile).
 //   setting   an instrument group's polyphony (doc::groupSettings), a patch's `real const` input, a meta module's
 //             setting. Inside a gesture its positions are a preview; end() commits it once (one Structural step: one
-//             recompile).
+//             recompile). A DATA KNOB (CV.2: a Setting binding naming a field of an engine's data record) is not a
+//             preview (SI.2): begin() opens the store gesture and every position is a data write inside it — heard
+//             while dragged, one undo step, never a compile.
 //   curve     ops::setParamCurve inside the gesture (no compile within the curve's class).
 //   macro     (GU.13, the old device panel's T4.8) a control a rack's macro drives (a Travel wire from the macro's value
 //             block) shows where the macro puts it and, edited, turns the macro (the inverse of the mapping); the mapped
@@ -258,7 +260,9 @@ public:
     const Resolved& r = resolved(b);
     if (!r.info.valid) return;
     inGesture_ = true;
-    if (r.info.setting) return;  // a preview until end()
+    // A setting: a preview until end() — but SI.2: a DATA KNOB is written (and heard) while it is dragged, inside the
+    // store gesture (a data write never recompiles; the link's prep job is latest-wins).
+    if (r.info.setting && r.how != How::MetaData) return;
     if (!storeGesture_ && !ctx_.store().inGesture()) storeGesture_ = ctx_.store().beginGesture(label).ok();
   }
 
@@ -269,6 +273,10 @@ public:
     if (r.info.setting) {
       if (!inGesture_) {
         setOnce(b, position, "Panel Setting");
+        return;
+      }
+      if (r.how == How::MetaData && ctx_.store().inGesture()) {  // SI.2: a data knob follows the drag (one undo step)
+        dispatch(settingEdit(b, r, position));
         return;
       }
       for (Pending& p : pending_)

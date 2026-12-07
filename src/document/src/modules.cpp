@@ -4018,6 +4018,7 @@ std::string_view imagerPresetName(ImagerPreset k) noexcept {
     case ImagerPreset::BassCentre: return "Bass Centre";
     case ImagerPreset::Alternating: return "Alternating";
     case ImagerPreset::Tilt: return "Tilt";
+    case ImagerPreset::PseudoStereo: return "Pseudo Stereo";
     case ImagerPreset::Init: break;
   }
   return "Init";
@@ -4036,6 +4037,12 @@ dsp::ImagerCurve imagerPresetCurve(ImagerPreset k) {
     case ImagerPreset::Tilt:  // lows left, highs right
       c.nodes = {{80.0, -0.7}, {12000.0, 0.7}};
       break;
+    case ImagerPreset::PseudoStereo: {  // SI.2: third-octave bands alternately half left / half right; the lows centred
+      c.nodes.push_back({160.0, 0.0});
+      double f = 250.0;
+      for (int i = 0; f < 17000.0; ++i, f *= 1.2599210498948732) c.nodes.push_back({f, (i % 2 == 0) ? -0.5 : 0.5});
+      break;
+    }
     case ImagerPreset::Init: break;
   }
   return c;
@@ -4059,8 +4066,15 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
   // Scale | the Stereo Image (on the module's output) | Wide, Pan below.
   p.elements.push_back(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale")));
   p.elements.push_back(element(kImagerImageElement, "stereoimage", 40, 28, 220, 170, dataBinding(r.image)));
+  {  // SI.2: the pan curve, drawn and edited on the image (the views' `pancurve`: the engine's data, the display under it)
+    PanelElement curve = element(kImagerCurveElement, "pancurve", 40, 28, 220, 170, dataBinding(r.eq));
+    curve.bindings.push_back(dataBinding(r.image));
+    p.elements.push_back(std::move(curve));
+  }
   p.elements.push_back(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}));
   p.elements.push_back(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y}));
+  p.elements.push_back(caption(12, 31, 211, 8, 12, "L"));  // SI.2 (the sketch): the Pan slider's ends
+  p.elements.push_back(caption(13, 263, 211, 8, 12, "R"));
   // The Phase Scope (the spectral correlation meter), on the output too.
   p.elements.push_back(element(kImagerScopeElement, "phasescope", 10, 232, 280, 150, dataBinding(r.scope)));
   return p;
