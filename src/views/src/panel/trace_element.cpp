@@ -8,7 +8,10 @@
 //            span, the Oscilloscope's defaults) — computed once per feed update, whichever scope polls first; the
 //            panel repaints whole after a poll, so all of them draw the same samples.
 //   style    `trace` first | second | third | all (which slot it draws; colours: slot 0 the waveform green, 1 salmon,
-//            2 the accent blue); `scale` auto | gate (a 0 / 1 trace: 0 at the bottom rule, 1 at the top rule).
+//            2 the accent blue, then again); `slot` (MX.7a) ≥ 0: the slot it draws, whatever `trace` says — any slot of
+//            a tap of up to doc::kMaxTraceSignals signals (a slot the tap does not have draws nothing); `scale` auto |
+//            gate (a 0 / 1 trace: 0 at the bottom rule, 1 at the top rule).
+//   slots    (MX.7a) the window copies slot 0 (the trigger's) and the slots its scopes draw, not all of a wide tap.
 //   range    (BR.A) auto: −1 … 1 by default; a value beyond it widens the range SLOWLY to what the drawn signals spanned
 //            over the last ~5 s (RangeTracker: the min / max of each frame shown into 20 buckets of 0.25 s, the range
 //            eased toward theirs — out with τ 0.4 s, back toward ±1 with τ 1.2 s as old extremes age out). Per frame:
@@ -120,7 +123,8 @@ public:
     all.push_back(s);
     return s;
   }
-  explicit TraceWindow(devices::SpectrumFeed& f) : feed_(&f), serial_(f.serial()) {}
+  explicit TraceWindow(devices::SpectrumFeed& f)
+      : feed_(&f), serial_(f.serial()), ch_(std::max<uint32_t>(f.scopeChannels(), 2u) - 1u) {}
   ~TraceWindow() {
     if (users_ > 0) feed_->release(devices::kWantScope);
   }
@@ -128,15 +132,24 @@ public:
   TraceWindow& operator=(const TraceWindow&) = delete;
 
   bool is(const devices::SpectrumFeed* f) const noexcept { return f == feed_ && f != nullptr && f->serial() == serial_; }
-  void acquire() {
+  // `slot`: the one the scope draws (−1: all of them). The window reads it from now on (until its last scope lets go).
+  void acquire(int slot) {
     if (users_++ == 0) feed_->acquire(devices::kWantScope);
+    const uint32_t want = slot < 0 ? ~0u : slot < 32 ? 1u << slot : 0u;
+    if ((wanted_ | want) != wanted_) {
+      wanted_ |= want;
+      end_ = 0;  // (the next update reads the new slot's frames too)
+    }
   }
   void release() {
     if (users_ > 0 && --users_ == 0) {
       feed_->release(devices::kWantScope);
       end_ = 0;
+      wanted_ = 1u;
     }
   }
+  // The tap's signals (its channels after the clock).
+  size_t slots() const noexcept { return ch_.size(); }
   bool acquired() const noexcept { return users_ > 0; }
   // MX.5 (bug 2026-12-06_10-03-18): live while the feed's worker still has something to show (scopeEnd's `settled`),
   // not only while its source says it plays (setSourceLive, which a trace tap's feed never hears): the host keeps
@@ -155,8 +168,12 @@ public:
     end_ = end;
     const double sr = feed_->config().sampleRate;
     const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>({end, kMaxFrames, tracker_.need(sr)}));
-    for (auto& c : ch_) c.resize(n);
-    float* out[4] = {nullptr, ch_[0].data(), ch_[1].data(), ch_[2].data()};
+    float* out[devices::SpectrumFeed::kMaxScopeChannels] = {};
+    for (size_t k = 0; k < ch_.size(); ++k) {
+      const bool read = k >= 32 || ((wanted_ >> k) & 1u) != 0;
+      ch_[k].resize(read ? n : 0);
+      out[k + 1] = read ? ch_[k].data() : nullptr;
+    }
     const uint32_t got = n > 0 ? feed_->scopeRead(end - n, n, out) : 0;
     (void)got;
     for (auto& c : ch_)  // (frames not held read NaN in a 4-channel tap's channel 1: no signal there)
@@ -170,7 +187,7 @@ public:
   uint64_t version() const noexcept { return version_; }
   // Slot k's samples of the frame shown (empty: none).
   std::span<const float> shown(size_t k) const noexcept {
-    if (frame_.span < 2 || k >= ch_.size()) return {};
+    if (frame_.span < 2 || k >= ch_.size() || ch_[k].size() < static_cast<size_t>(frame_.start) + frame_.span) return {};
     return std::span<const float>(ch_[k]).subspan(frame_.start, frame_.span);
   }
 
@@ -180,7 +197,8 @@ private:
   int users_ = 0;
   uint64_t end_ = 0, version_ = 0;
   bool settled_ = false;
-  std::array<std::vector<float>, 3> ch_;
+  uint32_t wanted_ = 1u;  // bit k: slot k is read (slot 0 always: the trigger runs on it)
+  std::vector<std::vector<float>> ch_;  // per slot (the tap's channel 1 + k)
   dsp::ScopeTracker tracker_;
   dsp::ScopeFrame frame_;
 };
@@ -224,7 +242,7 @@ public:
     probe_ = 0.0;
     if (!sync(*env.target)) return;
     if (!held_) {
-      window_->acquire();
+      window_->acquire(traceIndex());
       // MX.5: sound after a settled stretch wakes the scope (the feed's watch posts it): live again, a frame asked for.
       window_->feed().addWaker(this, [this] {
         if (window_) window_->unsettle();
@@ -239,8 +257,8 @@ public:
         ranged_ = window_->version();
         float lo = 0.0f, hi = 0.0f;
         const int which = traceIndex();
-        for (int k = 0; k < 3; ++k)
-          if (which == 3 || which == k)
+        for (int k = 0; k < static_cast<int>(window_->slots()); ++k)
+          if (which < 0 || which == k)
             for (const float v : window_->shown(static_cast<size_t>(k))) lo = std::min(lo, v), hi = std::max(hi, v);
         range_.add(lo, hi, painted_);
       }
@@ -253,8 +271,8 @@ public:
     ui::DrawList& dl = p.drawList();
     dl.pushClip({d.x0, d.y0 - 2.0f * ft.scale, d.x1, d.y1 + 2.0f * ft.scale});
     const int which = traceIndex();
-    for (int k = 0; k < 3; ++k)
-      if (which == 3 || which == k) paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), kColours[k]);
+    for (int k = 0; k < static_cast<int>(window_->slots()); ++k)
+      if (which < 0 || which == k) paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), kColours[k % 3]);
     dl.popClip();
     seen_ = window_->version();
   }
@@ -290,8 +308,9 @@ public:
   }
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
-    static constexpr const char* kNames[] = {"A", "B", "Out", "Traces"};
-    title = std::string("Scope: ") + kNames[traceIndex()];
+    static constexpr const char* kNames[] = {"A", "B", "Out"};
+    const int which = traceIndex();
+    title = which < 0 ? "Scope: Traces" : which < 3 ? std::string("Scope: ") + kNames[which] : "Scope: Trace " + std::to_string(which + 1);
     body = "The signals on one time base, aligned to the first.";
     (void)t;
   }
@@ -307,10 +326,12 @@ private:
 
   static double clock() { return MetaFace::clockNow(); }
   bool gate() const noexcept { return txt("scale", "auto") == "gate"; }
+  // The slot it draws; −1: all of them.
   int traceIndex() const noexcept {
+    if (const double slot = num("slot", -1.0); slot >= 0.0) return static_cast<int>(std::min(slot, 31.0));  // MX.7a
     const std::string_view s = txt("trace", "first");
     for (int k = 0; k < 4; ++k)
-      if (s == kTraces[k]) return k;
+      if (s == kTraces[k]) return k == 3 ? -1 : k;
     return 0;
   }
   Rect plot() const noexcept { return {kInset, kInset, desc_.w - kInset, desc_.h - kInset}; }
@@ -395,6 +416,7 @@ private:
 std::span<const StyleSpec> traceScopeStyle() noexcept {
   static constexpr StyleSpec kStyle[] = {
       {"trace", StyleSpec::Type::Choice, 0, "first", kTraces},
+      {"slot", StyleSpec::Type::Number, -1.0, {}, {}, -1.0, 31.0},  // MX.7a: ≥ 0: this slot (over `trace`)
       {"scale", StyleSpec::Type::Choice, 0, "auto", kScales},
   };
   return kStyle;

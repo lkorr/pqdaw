@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
+#include "pq/core/tap_ring.h"
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/latency_plan.h"
 #include "pq/engine/note_list.h"
@@ -931,6 +933,114 @@ patch M {
 }
 
 TEST_CASE("SI.1 oracle: widen on three tracks and one reading two of them, g stepping (0 included), on the pool") { oracle(widenScenario); }
+
+// MX.7a: the n-signal analysis tap (trace_tap) on the pool. Three tracks, each a phasor and eight signals made from its
+// own noise into its OWN watched ring of 9 channels (a unit writes only its tap), a fourth reading two of them into a
+// ring of 28 channels (27 signals); the master sums. What the rings hold is part of the result: bit for bit, every
+// channel the same frames, at every thread count.
+Result traceTapScenario(eng::AudioWorkers* w) {
+  auto taps9 = [](uint32_t slot, uint32_t seed) {
+    std::string t = "  ph = phasor(" + std::to_string(100 + 37 * slot) + ")\n  n = noise(seed: " + std::to_string(seed) + ") * 0.3\n";
+    t += "  t = trace_tap(" + std::to_string(slot) + ", ph";
+    for (uint32_t i = 0; i < 8; ++i) t += ", n * " + std::to_string(i + 1) + " + ph";
+    t += ")\n";
+    return t;
+  };
+  std::string text;
+  text += "patch TA {\n  out out : audio global stereo\n" + taps9(1, 11) + "  out = pack(n, n * ph)\n}\n";
+  text += "patch TB {\n  out out : audio global stereo\n" + taps9(2, 12) + "  out = pack(n * ph, n)\n}\n";
+  text += "patch TC {\n  in in : audio global stereo\n  out out : audio global stereo\n  l = channel(in, 0)\n  r = channel(in, 1)\n"
+          "  t = trace_tap(3, l";
+  for (uint32_t i = 0; i < 27; ++i) text += std::string(", ") + (i % 2 == 0 ? "l" : "r") + " * " + std::to_string(i + 2);
+  text += ")\n  out = pack(l * 0.5, r * 0.5)\n}\n";
+  text += "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "trace_tap.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  constexpr uint32_t kBlocks = 60;
+  constexpr uint32_t kFrames = kBlocks * kBlock;
+  const uint32_t cap = std::bit_ceil(std::max(2u * kFrames, 4u * kBlock));  // (holds the whole render)
+  pq::TapRing ra(9, cap, kBlock), rb(9, cap, kBlock), rc(28, cap, kBlock);
+  std::vector<pq::TapRing*> rings = {nullptr, &ra, &rb, &rc};
+  eng::Resources res;
+  res.signalTaps = rings;
+  for (pq::TapRing* r : {&ra, &rb, &rc}) r->addReader();
+  eng::ProjectCompileOptions co = compileOptions();
+  co.resources = &res;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  // The rings: every frame of every channel.
+  std::vector<float> x(kFrames), first(kFrames);
+  for (pq::TapRing* ring : {&ra, &rb, &rc}) {
+    const uint64_t n = ring->written();
+    CHECK(n == kFrames);
+    REQUIRE(n <= kFrames);
+    for (uint32_t c = 0; c < ring->channels(); ++c) {
+      REQUIRE(ring->read(c, 0, static_cast<uint32_t>(n), x.data()) == n);
+      out.out.insert(out.out.end(), x.begin(), x.begin() + static_cast<std::ptrdiff_t>(n));
+    }
+    ring->removeReader();
+  }
+  // Aligned: TC's slot i is its first channel's frame times i + 2 (even i) — the same frame of the same signal.
+  const uint32_t n = static_cast<uint32_t>(rc.written());
+  REQUIRE(rc.read(0, 0, n, first.data()) == n);
+  float peak = 0.0f;
+  for (uint32_t f = 0; f < n; ++f) peak = std::max(peak, std::fabs(first[f]));
+  CHECK(peak > 0.05f);
+  for (const uint32_t i : {0u, 12u, 26u}) {
+    REQUIRE(rc.read(1 + i, 0, n, x.data()) == n);
+    uint32_t wrong = 0;
+    for (uint32_t f = 0; f < n; ++f) wrong += x[f] != first[f] * static_cast<float>(i + 2);
+    CHECK(wrong == 0);
+  }
+  return out;
+}
+
+TEST_CASE("MX.7a oracle: trace_tap (9 and 28 channels), each unit into its own watched ring, on the pool") { oracle(traceTapScenario); }
 
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {

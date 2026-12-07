@@ -34,6 +34,7 @@ constexpr ArgMap kWavetablePos[] = {{U::Input, 0}, {U::Input, 1}, {U::Resource, 
 constexpr ArgMap kVoiceTap[] = {{U::Input, 0}, {U::Resource, 0}};                       // x, slot
 constexpr ArgMap kSignalTap[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // inL, inR, outL, outR,
                                  {U::Resource, 0}};                                            // slot (TX.spectrum)
+constexpr ArgMap kTraceTap[] = {{U::Resource, 0}, {U::Input, 0}};                       // slot, x… (MX.7a)
 constexpr ArgMap kWavetableLive[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // phase, position,
                                      {U::Input, 4}, {U::Resource, 0}, {U::Input, 5}, {U::Input, 6}};  // warp, fold,
                                                                                         // sync, table, mode, corr
@@ -91,6 +92,7 @@ constexpr Special kSpecial[] = {
     {"wavetable_pos", kWavetablePos},
     {"voice_tap", kVoiceTap},
     {"signal_tap", kSignalTap},
+    {"trace_tap", kTraceTap},
     {"wavetable_live", kWavetableLive},
     {"wavetable_shape", kWavetableShape},
     {"noise", kNoise},

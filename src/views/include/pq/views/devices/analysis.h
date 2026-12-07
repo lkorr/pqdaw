@@ -16,7 +16,8 @@
 //              with scopeRead and runs its own trigger, pq/dsp/scope.h). Channels as the tap's: a 4-channel tap's four
 //              (the Oscilloscope module taps the transport's beat, the lowest voice's pitch, its L and R; pq/meta/
 //              oscilloscope.h), a 2-channel tap's two. kScopeFrames frames (5.5 s at 48 kHz). A consumer that wants
-//              only the scope costs no spectrum analysis.
+//              only the scope costs no spectrum analysis. MX.7a: a wide tap (> 4 channels: a trace_tap's, the beat and
+//              one signal per channel) keeps all of them, kWideScopeFrames each.
 //   Spectrogram TX.spectrogram: finished columns of PQ Meter's reassigned spectrogram (pq/dsp/spectrogram.h: three
 //              FFTs per hop, the low chain, the leakage mask, consensus, the tent splat) on the channel the consumer asks
 //              for, at the hop its span and width ask for (setSpectrogram), kept in a ring of kGramRing columns with
@@ -71,10 +72,12 @@
 // Threads: acquire / release / snapshot / wakers on the UI thread; the worker its own; setSourceLive any.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -234,14 +237,18 @@ public:
   uint64_t snapshot(uint64_t seq, SpectrumSnapshot& out, bool& settled) const;
 
   // ---- TX.scope: the history (kWantScope) ----
-  static constexpr uint32_t kScopeFrames = 1u << 18;
-  uint32_t scopeChannels() const noexcept { return std::min<uint32_t>(4, tap_.channels()); }
+  // MX.7a: a WIDE tap (more than 4 channels: a trace_tap's ring — the beat, then one signal per channel; pq/document/
+  // panel.h "Trace taps") keeps every channel, kWideScopeFrames of each (1.4 s at 48 kHz: more than a trace window
+  // reads; 27 signals at kScopeFrames would be 29 MB a tap). Its only analysis is this history.
+  static constexpr uint32_t kScopeFrames = 1u << 18, kWideScopeFrames = 1u << 16, kMaxScopeChannels = 32;
+  uint32_t scopeChannels() const noexcept { return std::min<uint32_t>(kMaxScopeChannels, tap_.channels()); }
+  uint32_t scopeFrames() const noexcept { return wide() ? kWideScopeFrames : kScopeFrames; }  // the history's length
   // UI thread: frames appended so far (free-running; the history holds the last kScopeFrames of them) and whether the
   // worker has nothing new to show (settled: the last 2.2 s appended were silent, or nothing is wanted).
   uint64_t scopeEnd(bool& settled) const;
-  // Copies frames [from, from + n) of the history into out[c] (c < scopeChannels(); a null out[c] is skipped); frames
-  // no longer (or not yet) held read as 0 (NaN in channels 0 and 1 of a 4-channel tap: "no clock, no note"). Returns
-  // the frames that were held.
+  // Copies frames [from, from + n) of the history into out[c] (c < scopeChannels(): `out` has that many entries; a null
+  // out[c] is skipped); frames no longer (or not yet) held read as 0 (NaN in channels 0 and 1 of a 4-channel tap: "no
+  // clock, no note"; in channel 0 of a wide tap). Returns the frames that were held.
   uint32_t scopeRead(uint64_t from, uint32_t n, float* const* out) const;
 
   // ---- TX.spectrogram: the column ring (kWantSpectrogram) ----
@@ -336,7 +343,8 @@ private:
   uint32_t runFft_ = 0;          // worker: the FFT size in force
   dsp::SpectrumAnalyzer axis_;  // the same axis, for the UI's mapping (never pushed to)
   std::unique_ptr<dsp::TransferAnalyzer> transfer_;  // worker thread (4-channel taps)
-  std::vector<float> ch_[4], mono_, monoIn_, spec_;  // spec_: the output spectrum's channel when it is not the mid
+  std::array<std::vector<float>, kMaxScopeChannels> ch_;  // (a wide tap: all of its channels; else at most four)
+  std::vector<float> mono_, monoIn_, spec_;  // spec_: the output spectrum's channel when it is not the mid
   uint64_t pos_ = 0;
   double lastData_ = 0.0, lastSilence_ = 0.0;
   bool decaying_ = false;
@@ -356,7 +364,12 @@ private:
   bool settled_ = true;
   // TX.scope: the history (scopeMutex_; allocated by the first scope consumer).
   mutable std::mutex scopeMutex_;
-  std::vector<float> scope_[4];
+  std::array<std::vector<float>, kMaxScopeChannels> scope_;
+  bool wide() const noexcept { return tap_.channels() > 4; }
+  // What a frame that is not held reads in channel c.
+  float scopeNone(uint32_t c) const noexcept {
+    return (wide() ? c == 0 : c < 2 && tap_.channels() >= 4) ? std::numeric_limits<float>::quiet_NaN() : 0.0f;
+  }
   uint64_t scopeEnd_ = 0;
   uint64_t scopeQuiet_ = 0;  // frames appended since the last non-silent one (worker)
   // TX.spectrogram: requests (UI, under gramMutex_), the analyser (the worker's alone) and the ring (worker writes,

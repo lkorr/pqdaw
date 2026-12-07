@@ -975,6 +975,9 @@ public:
 
   // An input given as kPending is left unconnected (T4.8: a rack param's consumer, connected once its value is built).
   PortRef atom(std::string_view name, std::initializer_list<PortRef> ins, uint32_t id, uint16_t repeat = 0) {
+    return atom(name, std::span<const PortRef>(ins.begin(), ins.size()), id, repeat);
+  }
+  PortRef atom(std::string_view name, std::span<const PortRef> ins, uint32_t id, uint16_t repeat = 0) {
     const NodeIndex n = take(p_.addAtom(graph::atomId(name), repeat), id);
     uint16_t i = 0;
     for (const PortRef& in : ins) {
@@ -3772,33 +3775,34 @@ void panelTapsOf(Build& b) {
     return l;
   };
   std::unordered_set<uint64_t> traced;  // the first signals of the trace taps made (one per first signal)
-  auto record = [&](const PanelTap& t, const std::string& path, uint32_t slot) {
+  auto record = [&](const PanelTap& t, const std::string& path, uint32_t slot, uint32_t channels = 0) {
     LoweredProject::MetaResource m;
     m.track = b.track != nullptr ? b.track->id : TrackId{};
     m.device = t.device;
     m.path = path;
     m.request = meta::ResourceRequest{t.kind == ElementTap::Voice ? meta::ResourceKind::VoiceTap : meta::ResourceKind::SignalTap, 0};
+    m.request.channels = static_cast<uint8_t>(channels);  // MX.7a: a trace_tap's ring (0: the 4-channel one)
     m.slot = slot;
     b.resources->push_back(std::move(m));
   };
   for (const PanelTap& t : want) {
-    if (!t.traces.empty()) {  // MX.2 (panel.h "Trace taps"): signal_tap(beat, s0[0], s1[0], s2[0]) on one ring
+    if (!t.traces.empty()) {  // MX.2 / MX.7a (panel.h "Trace taps"): beat and channel 0 of every signal on one ring
       uint32_t k0 = 0, p0 = 0;
       const PortRef x0 = tappable(t.device, t.port, k0, p0);
       if (x0.node == graph::kNone) continue;
       const uint32_t id = t.device.value;
       const uint64_t first = (static_cast<uint64_t>(id) << 1) | p0;
       if (traced.count(first) != 0) continue;
-      PortRef ch[3] = {channel0(id, p0, x0), {}, {}};
+      if (t.traces.size() + 1 > kMaxTraceSignals) continue;
+      std::vector<PortRef> ch{channel0(id, p0, x0)};
       bool ok = true;
       for (size_t i = 0; i < t.traces.size() && ok; ++i) {
         uint32_t ki = 0, pi = 0;
         const PortRef xi = tappable(t.traces[i].first, t.traces[i].second, ki, pi);
         ok = xi.node != graph::kNone;
-        if (ok) ch[i + 1] = channel0(t.traces[i].first.value, pi, xi);
+        if (ok) ch.push_back(channel0(t.traces[i].first.value, pi, xi));
       }
       if (!ok) continue;
-      if (t.traces.size() == 1) ch[2] = ch[1];
       const std::string path = traceTapPath(t);
       const uint32_t slot = b.o.metaSlotOf(t.device, path, 0);
       if (slot == 0) continue;
@@ -3806,9 +3810,18 @@ void panelTapsOf(Build& b) {
       // Its own nodes: TuningNode k 12 + 2·p0 (the beat) and 13 + 2·p0 (the tap) of the first signal's device (a single
       // tap of output p takes 6p … 6p + 5 < 12).
       const PortRef beat = b.ir.atom("transport.beat", {}, nodeIdFor(NodeRole::TuningNode, id, 12 + 2 * p0));
-      b.ir.atom("signal_tap", {beat, ch[0], ch[1], ch[2], b.ir.literal(static_cast<double>(slot))},
-                nodeIdFor(NodeRole::TuningNode, id, 13 + 2 * p0));
-      record(t, path, slot);
+      const PortRef sl = b.ir.literal(static_cast<double>(slot));
+      if (ch.size() <= 3) {  // the 4-channel ring: signal_tap(beat, s0[0], s1[0], s2[0]) (s1 again when there are two)
+        b.ir.atom("signal_tap", {beat, ch[0], ch[1], ch.size() == 2 ? ch[1] : ch[2], sl},
+                  nodeIdFor(NodeRole::TuningNode, id, 13 + 2 * p0));
+        record(t, path, slot);
+      } else {  // MX.7a: trace_tap(slot, beat, s0[0], …): a ring of 1 + n channels
+        std::vector<PortRef> ins{sl, beat};
+        ins.insert(ins.end(), ch.begin(), ch.end());
+        b.ir.atom("trace_tap", std::span<const PortRef>(ins), nodeIdFor(NodeRole::TuningNode, id, 13 + 2 * p0),
+                  static_cast<uint16_t>(ins.size() - 1));
+        record(t, path, slot, static_cast<uint32_t>(ins.size() - 1));
+      }
       continue;
     }
     const auto it = at.find(t.device.value);

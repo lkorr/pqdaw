@@ -157,6 +157,8 @@ struct ResourceRequest {
   // SI.1 (with `convolve`): the engine is a Stereo Imager's FIR pair, designed by the link from the binding's prep
   // vector (pq/meta/imager.h imagerPrepVector; pq/dsp/imager.h): 1 Linear, 2 Minimum; 0: a Convolver's IR.
   uint8_t imager = 0;
+  // MX.7a (a SignalTap request): the ring's channel count (a trace_tap's inputs); 0: dsp::kSignalTapChannels.
+  uint8_t channels = 0;
   friend bool operator==(const ResourceRequest&, const ResourceRequest&) = default;
 };
 

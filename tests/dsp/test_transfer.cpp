@@ -328,3 +328,103 @@ TEST_CASE("signal_tap: nothing unwatched; watched, the four channels per call; S
   for (uint32_t f = 0; f < 64; ++f) CHECK(out[f] == 36.0f * static_cast<float>(f));
   tap.removeReader();
 }
+
+// MX.7a: trace_tap — n inputs (the call's numIn, its Spl bits in splMask) into the ring's n channels in one write.
+TEST_CASE("trace_tap: n = 1, 3, 4, 8, 27, 32 channels per call, aligned; Spl inputs repeated; 8 lanes summed; nothing unwatched") {
+  using pq::dsp::Atom;
+  const pq::dsp::KernelFn k1 = pq::dsp::findKernel(Atom::TraceTap, 1, 0);
+  const pq::dsp::KernelFn k8 = pq::dsp::findKernel(Atom::TraceTap, 8, 0);
+  REQUIRE(k1 != nullptr);
+  REQUIRE(k8 != nullptr);
+  CHECK(pq::dsp::findKernel(Atom::TraceTap, 1, 0x5u) == k1);  // any Spl mask: read at run time
+  CHECK(pq::dsp::kernelInfo(Atom::TraceTap).resource == pq::dsp::Resource::SignalTap);
+  constexpr uint32_t kFrames = 200;  // (not a multiple of 8, more than the 8-lane kernel's chunk)
+  for (const uint32_t n : {1u, 3u, 4u, 8u, 27u, 32u}) {
+    CAPTURE(n);
+    pq::TapRing tap(n, 4096, 1024);
+    std::vector<std::vector<float>> x(n, std::vector<float>(kFrames)), x8(n, std::vector<float>(kFrames * 8));
+    std::vector<const float*> in(n), in8(n);
+    const float pattern[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    for (uint32_t c = 0; c < n; ++c) {
+      for (uint32_t f = 0; f < kFrames; ++f) {
+        x[c][f] = static_cast<float>(c * 1000 + f);
+        for (uint32_t l = 0; l < 8; ++l) x8[c][f * 8 + l] = static_cast<float>((c + 1) * (l + 1)) * static_cast<float>(f);
+      }
+      in[c] = x[c].data();
+      in8[c] = x8[c].data();
+    }
+    pq::dsp::KernelArgs args;
+    args.resource = &tap;
+    args.frames = kFrames;
+    args.in = in.data();
+    args.numIn = static_cast<uint16_t>(n);
+    {
+      pq::RtScope rt;
+      k1(args);  // unwatched: one load, no copy
+      k8(args);
+    }
+    CHECK(tap.written() == 0);
+    tap.addReader();
+    {
+      pq::RtScope rt;
+      k1(args);
+    }
+    REQUIRE(tap.written() == kFrames);
+    std::vector<float> out(kFrames);
+    for (uint32_t c = 0; c < n; ++c) {
+      REQUIRE(tap.read(c, 0, kFrames, out.data()) == kFrames);
+      CHECK(out == x[c]);
+    }
+    // The last input as a param-rate pattern: its value repeated; the others as before, the same frames.
+    const uint32_t last = n - 1;
+    const float spl[8] = {7, 7, 7, 7, 7, 7, 7, 7};
+    in[last] = spl;
+    args.splMask = 1u << last;
+    {
+      pq::RtScope rt;
+      k1(args);
+    }
+    REQUIRE(tap.written() == 2 * kFrames);
+    REQUIRE(tap.read(last, kFrames, kFrames, out.data()) == kFrames);
+    for (const float v : out) CHECK(v == 7.0f);
+    if (n > 1) {
+      REQUIRE(tap.read(0, kFrames, kFrames, out.data()) == kFrames);
+      CHECK(out == x[0]);
+    }
+    // A voice group: the lanes summed per frame (a pattern: its 8 lanes summed, repeated).
+    in8[last] = pattern;
+    args.in = in8.data();
+    {
+      pq::RtScope rt;
+      k8(args);
+    }
+    REQUIRE(tap.written() == 3 * kFrames);
+    for (uint32_t c = 0; c < n; ++c) {
+      REQUIRE(tap.read(c, 2 * kFrames, kFrames, out.data()) == kFrames);
+      uint32_t wrong = 0;
+      for (uint32_t f = 0; f < kFrames; ++f)
+        wrong += out[f] != (c == last ? 36.0f : 36.0f * static_cast<float>(c + 1) * static_cast<float>(f));
+      CHECK(wrong == 0);
+    }
+    tap.removeReader();
+  }
+  // A ring narrower than the call keeps its channels; a wider one repeats the last input.
+  pq::TapRing narrow(2, 4096, 1024), wider(5, 4096, 1024);
+  std::vector<float> a(64, 1.0f), b(64, 2.0f), c3(64, 3.0f), out(64);
+  const float* in[3] = {a.data(), b.data(), c3.data()};
+  pq::dsp::KernelArgs args;
+  args.frames = 64;
+  args.in = in;
+  args.numIn = 3;
+  for (pq::TapRing* t : {&narrow, &wider}) {
+    t->addReader();
+    args.resource = t;
+    k1(args);
+    REQUIRE(t->written() == 64);
+    for (uint32_t ch = 0; ch < t->channels(); ++ch) {
+      REQUIRE(t->read(ch, 0, 64, out.data()) == 64);
+      CHECK(out[63] == static_cast<float>(std::min(ch, 2u) + 1));
+    }
+    t->removeReader();
+  }
+}

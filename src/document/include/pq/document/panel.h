@@ -236,13 +236,20 @@ bool panelBinds(const Panel& p, DeviceId d) noexcept;
 //           its group's In: the live level's dot)
 // The tap's slot is LowerOptions::metaSlotOf(device, tapPath(kind, port), 0), listed in LoweredProject::metaResources
 // (type "", VoiceTap / SignalTap). Several displays of one output share one tap.
-// MX.2 TRACE TAPS: a "scope" element whose slots 0 and 1 (and 2) are all Signals shows several signals on ONE time base
-// (the Math module's A, B and Out): it gets one signal_tap(transport.beat, s0[0], s1[0], s2[0]) — channel 0 of each
-// signal (s1 again when there are two), one ring, so the frames of all traces are the same samples and the face triggers
-// and times every trace from s0. Requested under slot 0's device as traceTapPath(e) ("#trace:<port0>|<device1>:<port1>
-// …"); the outputs are those a single tap may take (the first two of their blocks). One trace tap per first signal: a
-// second element starting at the same output with other traces gets none. Unwatched it costs what one Oscilloscope's
-// tap does (one relaxed load per block).
+// MX.2 TRACE TAPS: a "scope" element whose slots 0 and 1 (and 2, …) are all Signals shows several signals on ONE time
+// base (the Math module's variables and Out): its slots 0 … n − 1 up to the first that is not a Signal are its n traces
+// (2 ≤ n ≤ kMaxTraceSignals), and it gets ONE tap of channel 0 of each — one ring, written in one call per block, so the
+// frames of all traces are the same samples and the face triggers and times every trace from s0. Ring channel 0 is
+// transport.beat, channel 1 + i is slot i:
+//   n ≤ 3   signal_tap(transport.beat, s0[0], s1[0], s2[0]) (s1 again when there are two): the 4-channel ring
+//   n > 3   (MX.7a) trace_tap(slot, transport.beat, s0[0], …, s(n−1)[0]): a ring of 1 + n channels
+//           (meta::ResourceRequest::channels)
+// Requested under slot 0's device as traceTapPath(e) ("#trace:<port0>|<device1>:<port1>…"); the outputs are those a
+// single tap may take (the first two of their blocks). One trace tap per first signal: a second element starting at the
+// same output with other traces gets none — elements that show different slots of one tap bind the SAME signals in the
+// same order and choose their slot by style (the trace scope's `trace` / `slot`). Unwatched it costs what one
+// Oscilloscope's tap does (one relaxed load per block), whatever n.
+inline constexpr size_t kMaxTraceSignals = 27;  // 26 variables + Out (beat + 27 ≤ dsp::kTraceTapMaxChannels)
 enum class ElementTap : uint8_t { None, Voice, Signal };
 ElementTap elementTap(std::string_view kind) noexcept;
 // The name path a tap is requested under: "#voice:<port>" / "#signal:<port>" (no meta path starts with '#').
