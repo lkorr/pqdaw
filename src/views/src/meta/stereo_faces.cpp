@@ -446,6 +446,17 @@ public:
   ~StereoImageFace() override {
     if (tex_ != 0 && pool_) pool_->destroy(tex_);
   }
+  // SI.2: the plot's mapping as paintBody uses it (the one mapping: what is drawn over the image shares it).
+  StereoImagePlot plot() const noexcept {
+    StereoImagePlot m;
+    const dsp::CrossSpectrumConfig& cc = snap_.config;
+    m.axis = dsp::FreqAxis(cc.scale, cc.fMin, cc.fMax);
+    m.zoom = static_cast<float>(opts_[iZoom]);
+    m.plot = {8.0f, 8.0f, kW - 8.0f, kH - (plotLabels_ ? 16.0f : 8.0f)};
+    m.covered = coversBody();
+    return m;
+  }
+  bool plotAt(Vec2 l) const noexcept { return hitTest(l, 1.0f) == kPlotPart; }
 
 protected:
   float sheetW() const noexcept override { return 380.0f; }
@@ -544,14 +555,16 @@ protected:
     using namespace ui::signal_theme;
     const auto& pts = snap_.points;
     const dsp::CrossSpectrumConfig& cc = snap_.config;
-    const dsp::FreqAxis axis(cc.scale, cc.fMin, cc.fMax);
     const float floorDb = static_cast<float>(opts_[iFloor]), ceilDb = std::max(static_cast<float>(opts_[iCeil]), floorDb + 1.0f);
-    const float span = ceilDb - floorDb, fillA = static_cast<float>(opts_[iFill]), zoom = static_cast<float>(opts_[iZoom]);
+    const float span = ceilDb - floorDb, fillA = static_cast<float>(opts_[iFill]);
     const bool showLabels = labels && opts_.on(iLabels);
-    const float plotL = 8.0f, plotR = kW - 8.0f, plotT = 8.0f, plotB = kH - (showLabels ? 16.0f : 8.0f);
-    const float plotH = plotB - plotT, cx = 0.5f * (plotL + plotR), halfW = 0.5f * (plotR - plotL) - 1.0f;
-    auto yOfT = [&](float t) { return plotB - std::clamp(t, 0.0f, 1.0f) * plotH; };
-    auto xOf = [&](float pos) { return cx + std::clamp(pos * zoom, -1.0f, 1.0f) * halfW; };
+    plotLabels_ = showLabels;
+    const StereoImagePlot pm = plot();  // (SI.2: the mapping, shared with what is drawn over the image)
+    const dsp::FreqAxis& axis = pm.axis;
+    const float plotL = pm.plot.x0, plotR = pm.plot.x1, plotT = pm.plot.y0, plotB = pm.plot.y1;
+    const float plotH = plotB - plotT, cx = pm.cx(), halfW = pm.halfW();
+    auto yOfT = [&](float t) { return pm.yOfUnit(t); };
+    auto xOf = [&](float pos) { return pm.xOf(pos); };
     if (opts_.on(iGrid)) {
       dsp::FreqGridLine grid[10];
       const int n = dsp::freqGridLines(cc.scale, cc.fMin, cc.fMax, grid, 10);
@@ -803,6 +816,7 @@ protected:
   }
 
 private:
+  bool plotLabels_ = true;  // SI.2: the last paint drew the labels under the plot (the plot is shorter then)
   ui::Gradient custom_;
   std::array<double, 14> customKey_{-1.0};
   std::shared_ptr<ui::TexturePool> pool_;  // the glow / heat grid's texture (M7)
@@ -1072,6 +1086,18 @@ bool stereoShown(const MetaFace& f, StereoShown& out) {
     return true;
   }
   return false;
+}
+
+bool stereoImagePlot(const MetaFace& f, StereoImagePlot& out) {
+  const auto* s = dynamic_cast<const StereoImageFace*>(&f);
+  if (s == nullptr) return false;
+  out = s->plot();
+  return true;
+}
+
+bool stereoImagePlotAt(const MetaFace& f, ui::Vec2 l) {
+  const auto* s = dynamic_cast<const StereoImageFace*>(&f);
+  return s != nullptr && s->plotAt(l);
 }
 
 bool stereoTestControl(MetaFace& f, std::string_view key, double value) {

@@ -2,11 +2,13 @@
 
 // The built-in faces (TMM.4): their factories, registered by meta_face.cpp. Private to views.
 
+#include <algorithm>
 #include <memory>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "pq/dsp/freq_axis.h"
 #include "pq/ui/waveform.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/devices/spectrum_plot.h"
@@ -115,6 +117,27 @@ bool stereoShown(const MetaFace& f, StereoShown& out);
 bool stereoTestControl(MetaFace& f, std::string_view key, double value);
 // The analysis a Stereo Image / Phase Scope face with these options asks its feed for (scenes).
 dsp::CrossSpectrumConfig stereoRequest(std::string_view type, const meta::DataValue* data);
+
+// SI.2: the Stereo Image face's PLOT as its last paint laid it out (face units, 220 x 170) — the one mapping of pan
+// position to x and frequency to y: the face's own drawing uses it, and so does what is drawn over the image (the
+// panel's `pancurve` element, pq/views/panel/pan_curve.h). `covered`: the settings sheet covers the plot now.
+struct StereoImagePlot {
+  ui::Rect plot{8.0f, 8.0f, 212.0f, 154.0f};
+  dsp::FreqAxis axis{dsp::FreqScale::Log, 20.0f, 20000.0f};
+  float zoom = 1.0f;  // the X zoom option
+  bool covered = false;
+  float cx() const noexcept { return 0.5f * (plot.x0 + plot.x1); }
+  float halfW() const noexcept { return 0.5f * (plot.x1 - plot.x0) - 1.0f; }
+  float xOf(float pos) const noexcept { return cx() + std::clamp(pos * zoom, -1.0f, 1.0f) * halfW(); }  // pos: -1 left … +1 right
+  float yOfUnit(float t) const noexcept { return plot.y1 - std::clamp(t, 0.0f, 1.0f) * (plot.y1 - plot.y0); }
+  float yOf(float hz) const noexcept { return yOfUnit(axis.unit(hz)); }
+  float posAt(float x) const noexcept { return std::clamp(std::clamp((x - cx()) / halfW(), -1.0f, 1.0f) / zoom, -1.0f, 1.0f); }
+  float hzAt(float y) const noexcept { return axis.hz(std::clamp((plot.y1 - y) / (plot.y1 - plot.y0), 0.0f, 1.0f)); }
+};
+// False: `f` is not a Stereo Image face (`out` untouched).
+bool stereoImagePlot(const MetaFace& f, StereoImagePlot& out);
+// Whether face point `l` is on the plot itself (not on a chip, not under the open sheet).
+bool stereoImagePlotAt(const MetaFace& f, ui::Vec2 l);
 
 // VZ.6 (tests): a Band Levels / Waveform face as its last poll left it. False: neither.
 struct BandWaveShown {

@@ -1040,19 +1040,24 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 //                  face's two displays tap the module's OUTPUT) ─► Out
 // The value blocks carry kImagerRoleSetting (Swap, Wide, Pan). Sleep: a silent input lets the gains settle, the
 // convolve atom's tail run out and the widen lines decay — the unit sleeps like the Convolution Reverb's.
-// PANEL (SI.1: plain, from existing elements; SI.2 replaces the middle with the draw-on-image curve editor): Swap, the
-// Lin | Min chips (the engine's `mode` setting) and Boost (the engine's `boost` data knob) on top; the Scale slider
-// (the engine's `scale` data knob) left of the Stereo Image display, the Wide slider right of it, the Pan slider under
-// it, the Phase Scope display at the bottom. Element ids: kImager*Element.
-// PRESETS (imagerPresetCurve; ops::setImagerPreset): Init (flat), Bass Centre (lows held in the middle, highs spread
-// left / right by band), Alternating (bands alternate sides), Tilt (lows left, highs right).
+// PANEL (SI.2; docs/plans/SI_sketch.png): Swap, the Lin | Min chips (the engine's `mode` setting) and Boost (the
+// engine's `boost` data knob) on top; the Scale slider (the engine's `scale` data knob) left of the Stereo Image
+// display, the Wide slider right of it, the Pan slider under it (L … R), the Phase Scope display at the bottom. The PAN
+// CURVE is drawn and edited ON the Stereo Image: a `pancurve` element (kImagerCurveElement; the views'
+// pq/views/panel/pan_curve.h) over the display, bound to the engine's data and to the display it lies on. Element ids:
+// kImager*Element.
+// PRESETS (imagerPresetCurve; ops::setImagerPreset; the pan curve's right-click menu lists them): Init (flat), Bass
+// Centre (lows held in the middle, highs spread left / right by band), Alternating (bands alternate sides), Tilt (lows
+// left, highs right), Pseudo Stereo (SI.2: third-octave bands from 250 Hz up alternately half left / half right, the
+// lows centred: a mono source spread across the image).
 enum class ImagerRole : uint8_t { None = 0, Swap, Wide, Pan };
 inline constexpr std::string_view kImagerRoleSetting = "imagerRole";
 inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 392.0f;
 inline constexpr uint32_t kImagerSwapElement = 3, kImagerModeElement = 4, kImagerBoostElement = 5, kImagerScaleElement = 6,
-                          kImagerImageElement = 7, kImagerWideElement = 8, kImagerPanElement = 9, kImagerScopeElement = 10;
-enum class ImagerPreset : uint8_t { Init = 0, BassCentre, Alternating, Tilt };
-inline constexpr uint32_t kImagerPresetCount = 4;
+                          kImagerImageElement = 7, kImagerWideElement = 8, kImagerPanElement = 9, kImagerScopeElement = 10,
+                          kImagerCurveElement = 11;  // SI.2: the pan curve over the image
+enum class ImagerPreset : uint8_t { Init = 0, BassCentre, Alternating, Tilt, PseudoStereo };
+inline constexpr uint32_t kImagerPresetCount = 5;
 std::string_view imagerPresetName(ImagerPreset k) noexcept;
 dsp::ImagerCurve imagerPresetCurve(ImagerPreset k);
 ImagerRole imagerRole(const Device& d) noexcept;

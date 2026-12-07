@@ -3,8 +3,8 @@
 //   - Tab, "convolution", Enter places it (the Hall preset); a click on the IR menu opens the presets and "Sample…";
 //     a click on "Plate" runs ops::setConvolutionPreset (one undo step: the Plate IR, its knob values, Mix kept) and the
 //     IR display shows the Plate's IR (its length, its RT60)
-//   - the prep row: a drag on Start moves the display's kept part (its left edge) while the knob is held, one undo step
-//     on release (a data write); a click on Reverse mirrors the kept part (louder at its right end) — one step; the
+//   - the prep row: a drag on Start moves the display's kept part (its left edge) while the knob is held (SI.2: the
+//     data is written during the drag, inside the gesture), one undo step on release; a click on Reverse mirrors the kept part (louder at its right end) — one step; the
 //     display builds its polylines only when what it shows changes; while the IR is not prepared it polls and says so
 //   - "Sample…" opens the sample picker; Return on a row makes that file the IR (one undo step, the menu names it)
 //   - GOLDEN: convolution-face (the Hall), 2×.
@@ -406,7 +406,10 @@ TEST_CASE("CV.2 convolution face: Start and Reverse move the IR display (a data 
   u.settle();
   const panel::ConvIrShown held = u.shown(g);
   CHECK(held.start > 0.0);
-  CHECK(meta::convolverPrep(u.data(g)).start == 0.0);  // a preview until the release
+  // SI.2: a data knob is WRITTEN while it is dragged (heard at once; was: a preview until the release) — inside the
+  // gesture, so still no undo step until the release.
+  CHECK(meta::convolverPrep(u.data(g)).start == doctest::Approx(held.start).epsilon(1e-6));
+  CHECK(u.history() == h0);
   u.d.up({k.x, k.y - 32.0f});
   u.settle();
   CHECK(u.history() == h0 + 1);

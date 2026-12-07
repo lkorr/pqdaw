@@ -73,7 +73,8 @@ struct SettingSpec {
 
 // CV.2: a DATA KNOB — a number field of the instance's data record that a panel control shows and edits like a
 // setting (a Setting binding on the engine naming the field, when no setting has that name): its value is a data
-// write (no recompile; the document's MetaData class), committed once per gesture. The knob's curve: `curve` (with
+// write (no recompile; the document's MetaData class) made while it is dragged, inside the gesture (SI.2: heard at
+// once, one undo step). The knob's curve: `curve` (with
 // `curveK`) over min … max, `steps` ≥ 2: whole steps (2 over 0 … 1: a switch), read out in `unit`. A record without the
 // field reads `def`.
 struct DataFieldSpec {
