@@ -1103,3 +1103,6 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## SI · Stereo Imager (user 2026-12-06; plan docs/plans/SI.md)
 - [ ] **SI.1 Stereo Imager engine + module: Swap, drawn L/R pan-curve EQ (FIR, Linear / Minimum phase), Wider-style mono-safe Wide, Pan** (plan SI.1)
 - [ ] **SI.2 Stereo Imager face: draw the pan curve on the Stereo Image display (freehand → nodes), Scale / Wide / Pan sliders, Phase Scope** 👁 (plan SI.2; after SI.1)
+
+## BR.X · audit of the 2026-12-06 work (user 2026-12-06: "audit and check the recent work … UX design bugs … optimizations")
+- [ ] **BR.X Audit fixes for SP.1 / CV.1 / CV.2 / MX.5**: IR prep off the UI thread (latest wins, publish after a running fade, cap the copied source, cached envelope, no per-sample exp/log10, prune `convIr_`); Decay / Length top reads Off / Full; Start past the IR shows on the display; sample picker: hover highlights without audition, Tab fallback places at the insert marker, F12 / Ctrl+S / panic pass through, Tab repeat ignored, sort pill on an empty query, highlight kept across a re-search, IR help text; Depth in units drag scaled to the curve's range
