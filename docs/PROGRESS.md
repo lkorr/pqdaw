@@ -2049,3 +2049,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker -Affected -Slow 70/73 → 3 own failures fixed and re-run green; lookahead render ducks from the kick's first sample (480 frames at 10 ms, interp = JIT); after merging with BR.W: pq_tests_views default tier pass.
 - Perf / CPU-efficiency check: normals resolved at compile (one add per side per sample fewer); `lead` free; alignment only where cables are misaligned.
 - Notes: not aligned inside user groups / parallel paths into the mixer / voice context; old projects' Math / EF not converted; not checked live.
+
+## 2026-12-06 · LV.1 · task/LV.1-lane-values (merged d3553c6e)
+- Did: a spread's lane ticks + range band + spread drag on linear controls (`ValueElement::Track`, shares drag logic with the round version): tempo slider (ticks of Time or Sync, whichever is shown), Slider, rich Arc, XY pad, Number (tick strip at the foot, outline with the tool on), EQ response nodes (display only); hover info gives the range in units.
+- Verified: pq_tests_views default tier pass (new real-dispatch cases in test_lane_tabs.cpp: 8 ticks on a Delay Tap, spread drag on tempo slider / slider / number at three zooms); pqdaw builds; FD.12 goldens unchanged. New goldens lane-values-delay / -slider.
+- Perf / CPU-efficiency check: UI thread only; fixed arrays, nothing drawn when no ticks; liveKey already hashed ticks.
+- Notes: skipped discrete controls, arp StepLane (note-stage params), Q on the EQ plot; XY spread drag untested; not checked live.
