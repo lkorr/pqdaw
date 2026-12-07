@@ -2151,3 +2151,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected 39/43 then the 4 re-run green (6 analyser goldens re-recorded: FFT rounding; lint false positive marked; 2 chaos-pool timing flakes under load). New test "panel host (PX.4)".
 - Perf / CPU-efficiency check: S4 UI 9.2–11.7 → 3.7–5.5 % (wait fix alone 8.4 → 4.4 %), fragments 368 k → 303 k, GPU 0.33 → 0.31 ms/frame; S3 UI 5.7 → 2.2 % (quiet pair); fft 2048 6035 → 1854 ns.
 - Notes: face layer caching skipped by measurement; remaining S4 GPU ≈ 4× overdraw inside plots (occlusion culling).
+
+## 2026-12-07 · PX.5 · task/PX.5-jit-stage-cache (merged)
+- Did: measured stage-function repeats (1 % across the fixture's units; edits change only the stages holding the change, structural edits all); per-stage JIT code (stage / pair function + its ramp-mode functions) keyed by own bitcode + options, shared with live and 32 MiB recently-used code, cache format 8; pq_bench_project --edit-kinds; --largest fixed.
+- Verified: -Affected -Slow 50/50; pq_tests_jit 4/4 (stage-key misses, edit shares stages + bit-exact vs interpreter); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: S6 JIT median 80 → 10 ms; voice-code constant 77 → 37; knob 77 → 9.5; structural +1–3 %; S2 cold 961 → 972 (no gain, as measured), warm 50 → 61 ms (regression: 6 JITDylibs per unit). Indicative.
+- Notes: next lever: split the global effect-chain stage (≈ 60 % of a unit) for edit locality + parallel compile → PX.7.
