@@ -559,25 +559,30 @@ TEST_CASE("matrix: a cable that is not N lanes wide is bound at the Matrix's own
 }
 
 TEST_CASE("matrix: the soft clip reference — the identity inside ±1 exactly, slope 1 at ±1, monotonic, below 2") {
+  const std::optional<MathExpr> softclip = parseMathExpr("softclip(A)");
+  REQUIRE(softclip.has_value());
+  auto soft = [&](double x) {
+    std::array<double, kMathLetters> v{};
+    v[0] = x;
+    return mathExprReference(*softclip, v, 0.0);
+  };
   for (int i = -1000; i <= 1000; ++i) {
     const double x = i / 1000.0;
-    CHECK(mathOpReference("softclip", x, 0.0, 0.0) == x);
+    CHECK(soft(x) == x);
   }
-  CHECK(mathOpReference("softclip", 1.0 + 1e-6, 0.0, 0.0) == doctest::Approx(1.0 + 1e-6).epsilon(1e-9));  // C1: slope 1 at the knee
-  CHECK((mathOpReference("softclip", 1.001, 0.0, 0.0) - 1.0) / 0.001 == doctest::Approx(1.0).epsilon(2e-3));
+  CHECK(soft(1.0 + 1e-6) == doctest::Approx(1.0 + 1e-6).epsilon(1e-9));  // C1: slope 1 at the knee
+  CHECK((soft(1.001) - 1.0) / 0.001 == doctest::Approx(1.0).epsilon(2e-3));
   double last = -kSoftClipBound;
   for (double x = -1.0e6; x <= 1.0e6; x = x < -4.0 || x >= 4.0 ? (x < 0 ? x / 2.0 : x * 2.0) : x + 1.0 / 64.0) {
-    const double y = mathOpReference("softclip", x, 0.0, 0.0);
+    const double y = soft(x);
     CHECK(std::fabs(y) < kSoftClipBound);
     CHECK(y >= last);
-    CHECK(y == -mathOpReference("softclip", -x, 0.0, 0.0));  // odd
+    CHECK(y == -soft(-x));  // odd
     last = y;
   }
-  CHECK(mathOpReference("softclip", 2.0, 0.0, 0.0) == 1.5);   // 1 + 1 / (1 + 1)
-  CHECK(mathOpReference("softclip", -4.0, 0.0, 0.0) == -1.75);
-  const MathOpInfo* op = findMathOp("softclip");
-  REQUIRE(op != nullptr);
-  CHECK(op->category == MathCategory::Range);
-  CHECK(op->arity == 1);
-  CHECK_FALSE(op->gate);
+  CHECK(soft(2.0) == 1.5);   // 1 + 1 / (1 + 1)
+  CHECK(soft(-4.0) == -1.75);
+  CHECK_FALSE(softclip->gate);
+  CHECK(softclip->variables == 1u);  // reads A only
+  CHECK(mathExprCompile(*softclip).atomCount() == 6);
 }

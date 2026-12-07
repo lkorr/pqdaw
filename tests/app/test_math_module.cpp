@@ -1,15 +1,18 @@
-// MX.2 (docs/plans/MX.md "Semantics", "MX.2"; pq/document/modules.h "the Math module"):
-//   ops         every op of mathOpInfos() plays mathOpReference over every pair of 16 edge values for A and B (±0,
-//               ±1e-30, ±1e-9, ±1e18, …) on the interpreter and the JIT, read back through the module's own trace tap
-//               (A, B and Out of the same samples): gates exactly, arithmetic within float rounding, wrap / fold / mod in
-//               range where the quotient is past float resolution; nothing non-finite ever leaves. Every block runs
-//               under RtScope (the allocation trap).
+// MX.6 (docs/plans/MX.md "Semantics", "MX.6"; pq/document/modules.h "the Math module"; pq/document/math_expr.h):
+//   old ops     every two-input op the module had before equations (MX.2), as its equation, plays mathExprReference over
+//               every pair of 16 edge values for A and B (±0, ±1e-30, ±1e-9, ±1e18, …) on the interpreter and the JIT,
+//               read back through the module's own trace tap (A, B and Out of the same samples): gates exactly,
+//               arithmetic within float rounding, wrap / fold / mod in range where the quotient is past float resolution;
+//               nothing non-finite ever leaves. Every block runs under RtScope (the allocation trap).
+//   equations   every function, powers, guards, gates read by arithmetic, three and four inputs (C, D typed) over 16
+//               everyday values, the same way
 //   oversample  the group's `oversample` setting puts the module into one oversample region at its factor
 //   (perf)      an off-screen Math module (its trace tap unwatched) against a bare op and against the bare op plus an
 //               off-screen Oscilloscope module
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +29,7 @@
 #include "pq/core/tap_ring.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/lower.h"
+#include "pq/document/math_expr.h"
 #include "pq/document/modules.h"
 #include "pq/document/panel.h"
 #include "pq/dsp/curve.h"
@@ -82,16 +86,17 @@ struct Doc {
     return edit(ops::addDevice(doc(), store.ids(), track, std::string(kModuleItemPrefix) + std::string(key), DeviceKind::AudioEffect,
                                ops::kOffPath)).devices.at(0);
   }
-  // Math with op `op` and B typed 0 (MX.4: picking an op may set B to its default, e.g. clip 1; the sweep wired into B adds
-  // to the typed value, so it is held at 0 to play the edge values exactly).
-  DeviceId math(std::string_view op) {
+  // A Math module with equation `text` (its letters typed 0: the default).
+  DeviceId math(std::string_view text) {
     const DeviceId g = module("math");
-    edit(ops::setMathOp(doc(), store.ids(), g, op));
-    const DeviceId b = mathInfo(doc(), g)->roles.b;
-    const pq::dsp::Curve& c = *findDevice(doc(), b).device->curve(kValueParam);
-    edit(ops::setDeviceParam(doc(), b, std::string(kValueParam), pq::dsp::curvePosition(c, pq::dsp::curveOutput(c, 0.0), 0.5)));
-    REQUIRE(std::fabs(valueBlockUnits(*findDevice(doc(), b).device)) < 1e-12);
+    edit(ops::setMathEquation(doc(), store.ids(), g, text));
     return g;
+  }
+  // Value block `value` typed `units`.
+  void type(DeviceId value, double units) {
+    const pq::dsp::Curve& c = *findDevice(doc(), value).device->curve(kValueParam);
+    edit(ops::setDeviceParam(doc(), value, std::string(kValueParam), pq::dsp::curvePosition(c, pq::dsp::curveOutput(c, units), 0.5)));
+    REQUIRE(std::fabs(valueBlockUnits(*findDevice(doc(), value).device) - units) < 1e-6);
   }
   MathInfo info(DeviceId g) const {
     const std::optional<MathInfo> m = mathInfo(doc(), g);
@@ -166,6 +171,8 @@ void process(app::ProjectLink& link, uint32_t blocks, int64_t& t) {
 
 // 16 edge values (A steps every sample, B every 16 samples: 256 samples hold every pair).
 const std::vector<double> kEdges = {0.0, -0.0, 1e-30, -1e-30, 1e-9, -1e-9, 1e18, -1e18, 0.5, -0.5, 1.0, -1.0, 2.5, -3.0, 7.0, -0.25};
+// 16 everyday values for the equations beyond the old two-input ops (functions, powers, mixes).
+const std::vector<double> kValues = {0.0, 0.25, -0.25, 0.5, -0.5, 0.75, 1.0, -1.0, 1.5, -2.0, 2.5, -3.0, 7.0, 0.1, -0.3, 4.0};
 
 struct Check {
   uint64_t frames = 0, bad = 0, nonFinite = 0;
@@ -173,18 +180,31 @@ struct Check {
   std::string first;
 };
 
-// One frame of op `key`: Out against the reference (`tol` the Tolerance block's value).
-void checkFrame(std::string_view key, const MathOpInfo& op, double a, double b, double out, double tol, Check& c) {
+// The two-input operations the module had before equations (MX.2), each as its equation: `key` picks the tolerance rule.
+struct OldOp {
+  const char* key;
+  const char* equation;
+};
+constexpr OldOp kOldOps[] = {
+    {"lt", "A < B"},        {"gt", "A > B"},          {"le", "A <= B"},           {"ge", "A >= B"},        {"eq", "A == B"},
+    {"ne", "A != B"},       {"and", "A and B"},       {"or", "A or B"},           {"xor", "A xor B"},      {"nand", "nand(A, B)"},
+    {"nor", "nor(A, B)"},   {"xnor", "xnor(A, B)"},   {"not", "not A"},           {"add", "A + B"},        {"sub", "A - B"},
+    {"mul", "A * B"},       {"div", "A / B"},         {"mod", "A % B"},           {"pow", "pow(A, B)"},    {"avg", "avg(A, B)"},
+    {"absdiff", "absdiff(A, B)"},                     {"min", "min(A, B)"},       {"max", "max(A, B)"},    {"clip", "clip(A, B)"},
+    {"wrap", "wrap(A, B)"}, {"fold", "fold(A, B)"},   {"softclip", "softclip(A)"}, {"atan2", "atan2(A, B)"}, {"hypot", "hypot(A, B)"},
+};
+
+// One frame of an old op: Out against the reference (`ref`; `gate`: the equation gives a gate).
+void checkFrame(std::string_view key, bool gate, double a, double b, double out, double ref, Check& c) {
   ++c.frames;
   if (!std::isfinite(out)) {
     ++c.nonFinite;
     return;
   }
-  const double ref = mathOpReference(key, a, b, tol);
   const double m = std::fabs(b);
   bool ok = true;
   double err = 0.0;
-  if (op.gate) {
+  if (gate) {
     ok = out == ref;
   } else if ((key == "wrap" || key == "fold") && m > 0.0 && std::fabs(a) / m > 1024.0) {
     ok = std::fabs(out) <= m * (1.0 + 1e-6);  // the quotient is past float resolution: any point of the range
@@ -209,76 +229,151 @@ void checkFrame(std::string_view key, const MathOpInfo& op, double a, double b, 
   }
 }
 
-}  // namespace
-
-TEST_CASE("MX.2 Math: every op against its reference over the edge sweep, interpreter and JIT, read through its trace "
-          "tap; nothing non-finite out; RT-safe") {
+// A set of Math modules, one per equation, A and B stepping through `values` (A every sample, B every 16), C and D typed;
+// each played on the interpreter and the JIT and read back through its own trace tap (the first two letters and Out of
+// the same samples). `check(equation index, a, b, out, ref, Check&)` judges a frame.
+struct Sweep {
   Doc d;
-  const auto srcA = d.stepper(kRate / 16.0, kEdges);   // a new A every sample
-  const auto srcB = d.stepper(kRate / 256.0, kEdges);  // a new B every 16 samples
   struct Mod {
-    const MathOpInfo* op;
+    std::string text;
+    MathExpr expr;
     DeviceId group;
   };
   std::vector<Mod> mods;
-  for (const MathOpInfo& op : mathOpInfos()) {
-    const DeviceId g = d.math(op.key);
-    const MathInfo mi = d.info(g);
-    REQUIRE(mi.op == &op);
-    d.wire(srcA.first, srcA.second, g, std::string(kMainPort));         // A: the group's In
-    d.wire(srcB.first, srcB.second, mi.roles.inB, std::string(kMainPort));  // B: the second input
-    mods.push_back({&op, g});
-  }
-  const double tol = valueBlockUnits(d.dev(d.info(mods.front().group).roles.tolerance));
-  CHECK(tol == doctest::Approx(kMathDefaultTolerance).epsilon(1e-6));
-  // (MX.5: the A / B values are normals, replaced by the cables into both inputs: Inactive.)
-  for (const WireState& s : wireStates(d.doc(), library())) {
-    const Wire* w = findWire(d.doc(), s.id);
-    REQUIRE(w != nullptr);
-    CHECK(s.status == (w->normal ? WireStatus::Inactive : WireStatus::Lowered));
-  }
-  for (const bool jit : {false, true}) {
-    CAPTURE(jit);
-    auto link = makeLink(d.store.current(), jit);
-    std::vector<std::shared_ptr<TapRing>> rings;
-    for (const Mod& m : mods) {
-      const PanelElement& e = traceElement(d.dev(m.group));
-      rings.push_back(link->metaSignalTap(e.binding(0)->device, traceTapPath(e), 0));
-      REQUIRE_MESSAGE(rings.back() != nullptr, std::string(m.op->key));
-      rings.back()->addReader();
+  double c = 0.375, dv = -1.25, tol = 0.0;
+
+  void build(const std::vector<std::string>& equations, const std::vector<double>& values) {
+    REQUIRE(values.size() == 16);
+    const auto srcA = d.stepper(kRate / 16.0, values);   // a new A every sample
+    const auto srcB = d.stepper(kRate / 256.0, values);  // a new B every 16 samples
+    for (const std::string& text : equations) {
+      CAPTURE(text);
+      const DeviceId g = d.math(text);
+      const MathInfo mi = d.info(g);
+      std::optional<MathExpr> e = parseMathExpr(text);
+      REQUIRE(e.has_value());
+      REQUIRE(mi.equation == mathExprText(*e));
+      REQUIRE(e->uses(0));  // (the tap's first signal is A)
+      d.wire(srcA.first, srcA.second, g, std::string(kMainPort));  // A: the group's In
+      if (e->uses(1)) d.wire(srcB.first, srcB.second, mi.roles.sides[1].in, std::string(kMainPort));
+      if (e->uses(2)) d.type(mi.roles.sides[2].value, c);
+      if (e->uses(3)) d.type(mi.roles.sides[3].value, dv);
+      mods.push_back({text, std::move(*e), g});
     }
-    int64_t t = 0;
-    process(*link, 8, t);  // 512 frames: every (A, B) pair twice
-    CHECK(link->lastError().empty());
-    for (size_t i = 0; i < mods.size(); ++i) {
-      const std::string_view key = mods[i].op->key;
-      CAPTURE(key);
-      TapRing& ring = *rings[i];
-      const uint64_t n = ring.written();
-      REQUIRE(n >= 512);
-      std::vector<float> a(n), b(n), out(n);
-      REQUIRE(ring.read(1, 0, static_cast<uint32_t>(n), a.data()) == n);
-      REQUIRE(ring.read(2, 0, static_cast<uint32_t>(n), b.data()) == n);
-      REQUIRE(ring.read(3, 0, static_cast<uint32_t>(n), out.data()) == n);
-      Check c;
-      std::map<std::pair<float, float>, int> pairs;
-      for (uint64_t f = 0; f < n; ++f) {
-        checkFrame(key, *mods[i].op, a[f], b[f], out[f], tol, c);
-        ++pairs[{a[f], b[f]}];
+    tol = valueBlockUnits(d.dev(d.info(mods.front().group).roles.tolerance));
+    CHECK(tol == doctest::Approx(kMathDefaultTolerance).epsilon(1e-6));
+    // (MX.5: the A / B values are normals, replaced by the cables into the inputs: Inactive.)
+    for (const WireState& s : wireStates(d.doc(), library())) {
+      const Wire* w = findWire(d.doc(), s.id);
+      REQUIRE(w != nullptr);
+      CHECK(s.status == (normalOverridden(d.doc(), *w) ? WireStatus::Inactive : WireStatus::Lowered));
+    }
+  }
+
+  template <class F>
+  void play(F&& check) {
+    // C and D as the engine has them (a param is a float).
+    const double cf = static_cast<float>(c), df = static_cast<float>(dv);
+    for (const bool jit : {false, true}) {
+      CAPTURE(jit);
+      auto link = makeLink(d.store.current(), jit);
+      std::vector<std::shared_ptr<TapRing>> rings;
+      for (const Mod& m : mods) {
+        const PanelElement& e = traceElement(d.dev(m.group));
+        rings.push_back(link->metaSignalTap(e.binding(0)->device, traceTapPath(e), 0));
+        REQUIRE_MESSAGE(rings.back() != nullptr, m.text);
+        rings.back()->addReader();
       }
-      CHECK_MESSAGE(c.bad == 0, c.bad << " frames off (worst " << c.worst << "), first: " << c.first);
-      CHECK(c.nonFinite == 0);
-      CHECK(pairs.size() >= 15 * 15);  // (−0 and 0 compare equal as floats: 15 distinct values each)
-      ring.removeReader();
+      int64_t t = 0;
+      process(*link, 48, t);  // the last 512 frames (every (A, B) pair twice), past the typed values' start ramp
+      CHECK(link->lastError().empty());
+      for (size_t i = 0; i < mods.size(); ++i) {
+        const Mod& m = mods[i];
+        CAPTURE(m.text);
+        TapRing& ring = *rings[i];
+        const uint64_t written = ring.written();
+        constexpr uint32_t n = 512;
+        REQUIRE(written >= n);
+        const uint64_t from = written - n;
+        const bool hasB = m.expr.uses(1);
+        std::vector<float> a(n), b(n, 0.0f), out(n);
+        REQUIRE(ring.read(1, from, n, a.data()) == n);
+        if (hasB) REQUIRE(ring.read(2, from, n, b.data()) == n);
+        REQUIRE(ring.read(hasB ? 3 : 2, from, n, out.data()) == n);
+        Check k;
+        std::map<std::pair<float, float>, int> pairs;
+        std::array<double, kMathLetters> v{};
+        v[2] = cf, v[3] = df;
+        for (uint32_t f = 0; f < n; ++f) {
+          v[0] = a[f], v[1] = b[f];
+          check(i, static_cast<double>(a[f]), static_cast<double>(b[f]), static_cast<double>(out[f]), mathExprReference(m.expr, v, tol), k);
+          ++pairs[{a[f], b[f]}];
+        }
+        CHECK_MESSAGE(k.bad == 0, k.bad << " frames off (worst " << k.worst << "), first: " << k.first);
+        CHECK(k.nonFinite == 0);
+        CHECK(pairs.size() >= (hasB ? 15u * 15u : 15u));  // (−0 and 0 compare equal as floats)
+        ring.removeReader();
+      }
     }
   }
+};
+
+}  // namespace
+
+TEST_CASE("MX.6 Math: every old two-input op as its equation against the reference over the edge sweep, interpreter and "
+          "JIT, read through its trace tap; nothing non-finite out; RT-safe") {
+  std::vector<std::string> equations;
+  for (const OldOp& o : kOldOps) {
+    equations.emplace_back(o.equation);
+    // (each is one pick away on the face: a template)
+    const auto ts = mathTemplates();
+    CHECK(std::any_of(ts.begin(), ts.end(), [&](const MathTemplate& t) { return t.equation == o.equation; }));
+  }
+  CHECK(mathTemplates().size() == std::size(kOldOps) + 1);  // + the duck, A * (1 - B) (below)
+  Sweep s;
+  s.build(equations, kEdges);
+  s.play([&](size_t i, double a, double b, double out, double ref, Check& c) { checkFrame(kOldOps[i].key, s.mods[i].expr.gate, a, b, out, ref, c); });
 }
 
-TEST_CASE("MX.2 Math: the oversample setting puts the module into one region at its factor (2x, 4x); it plays the 1x "
-          "result for a static op (+)") {
+TEST_CASE("MX.6 Math: equations — every function, powers, guards, gates in arithmetic, three and four inputs — against "
+          "the reference, interpreter and JIT; nothing non-finite out; RT-safe") {
+  const std::vector<std::string> equations = {
+      "A * (1 - B)", "A / 2", "A", "-A", "A * B + C", "A - 2B", "2A + 1", "(A + B) * (A + B)", "A * B + A * B", "A * (B > 0.5)", "(A > B) + (A < B)",
+      "(A > B) * 2 - 1", "A / (1 + abs(B))", "1 / A", "A % 2", "A % -1.5",
+      "A ^ 2", "A ^ 3", "A ^ 4", "A ^ 7", "A ^ 8", "A ^ 0", "A ^ -1", "A ^ -2", "A ^ 0.5", "A ^ B", "2 ^ A", "(A * A + 1) ^ B", "A ^ 9", "A ^ 10",
+      "sin(A)", "cos(A)", "tan(A)", "tanh(A)", "exp(A)", "exp(100A)", "log(A)", "log(A * A + 1)", "sqrt(A)", "sqrt(A * A + B * B)", "abs(A)", "sign(A)",
+      "floor(A)", "ceil(A)", "round(A)", "frac(A)", "softclip(A * B)", "db(A)", "db(1000A)", "todb(A)", "todb(A - B)", "sin(2pi * A) * cos(B)",
+      "min(A, B, C)", "max(A, B, C, D)", "clip(A, -1, 1)", "clip(A, B, C)", "clip(A, 2)", "wrap(A, 1)", "fold(A, 0.5)", "wrap(A, 0)", "fold(2A, B)",
+      "lerp(A, B, C)", "lerp(A, B, 0.25)", "if(A > B, A, -B)", "if(A, B, C)", "if(A == B, 1, -1)", "if(A and B, C, D)", "avg(A, 1)", "hypot(A, 1)", "atan2(A, 1)",
+      "not (A < B)", "not A and not B", "A and B and C", "A or B or D", "(A > 0) and (B > 0)", "(A < B) xor (A > 0)", "A != B or C > 0", "(A > B) == (C > D)",
+      "A * (1 - B) + B * C",
+  };
+  Sweep s;
+  s.build(equations, kValues);
+  s.play([&](size_t i, double a, double b, double out, double ref, Check& c) {
+    ++c.frames;
+    if (!std::isfinite(out)) {
+      ++c.nonFinite;
+      return;
+    }
+    // Gates exactly; the rest within float rounding of the values the equation passes through (a few 1e-7 each).
+    const double err = std::fabs(out - ref);
+    const bool ok = s.mods[i].expr.gate ? out == ref : err <= 1e-5 * std::max({1.0, std::fabs(ref), std::fabs(a), std::fabs(b)});
+    if (!ok) {
+      if (c.bad++ == 0) {
+        char t[160];
+        std::snprintf(t, sizeof t, "A %.9g B %.9g out %.9g ref %.9g", a, b, out, ref);
+        c.first = t;
+      }
+      c.worst = std::max(c.worst, err);
+    }
+  });
+}
+
+TEST_CASE("MX.2 Math: the oversample setting puts the module into one region at its factor (2x, 4x)") {
   Doc d;
   const auto srcA = d.stepper(kRate / 64.0, {0.25, -0.5, 1.0, 0.75});
-  const DeviceId g = d.math("add");
+  const DeviceId g = d.math("A + B");
   d.wire(srcA.first, srcA.second, g, std::string(kMainPort));
   d.toMixer(g, std::string(kMainPort));
   for (const uint32_t e : {1u, 2u}) {
@@ -311,7 +406,7 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
   constexpr uint32_t kBlocks = 3000;
   // Projects with the same two audio-rate sources and kN instances, each output into the mixer. Every instance has its
   // own params (no two compute the same thing, so nothing is merged):
-  //   0  Math modules, op + (A + its value, B + its value, the sum; its trace tap unwatched)
+  //   0  Math modules, A + B (A + its value, B + its value, the sum; its trace tap unwatched)
   //   1  the same arithmetic as bare blocks: add(srcA, vA), add(srcB, vB), their sum
   //   2  1 plus an off-screen Oscilloscope module on the sum
   //   3  a bare op: add(srcA, v) alone
@@ -326,11 +421,11 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
     };
     for (uint32_t i = 0; i < kN; ++i) {
       if (variant == 0) {
-        const DeviceId g = d->math("add");
+        const DeviceId g = d->math("A + B");
         const MathInfo mi = d->info(g);
-        d->cmd(SetDeviceParam{mi.roles.a, std::string(kValueParam), 0.5 + 0.001 * (i + 1)});
+        d->cmd(SetDeviceParam{mi.roles.sides[0].value, std::string(kValueParam), 0.5 + 0.001 * (i + 1)});
         d->wire(a.first, a.second, g, std::string(kMainPort));
-        d->wire(b.first, b.second, mi.roles.inB, std::string(kMainPort));
+        d->wire(b.first, b.second, mi.roles.sides[1].in, std::string(kMainPort));
         d->toMixer(g, std::string(kMainPort));
       } else if (variant == 3) {
         const DeviceId x = d->atom("add");
@@ -356,7 +451,7 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
     }
     return d;
   };
-  const char* names[4] = {"Math module (op +, off-screen)", "its arithmetic as bare blocks",
+  const char* names[4] = {"Math module (A + B, off-screen)", "its arithmetic as bare blocks",
                           "bare blocks + Oscilloscope module (off-screen)", "one bare add"};
   double ns[4] = {};
   for (int v = 0; v < 4; ++v) {

@@ -165,8 +165,9 @@ struct Duck {
   TrackId kick, pad;
   DeviceId mod, util, math;
   WireId cable;
-  // math (MX.5): instead of the Utility, a Math module (×) on the pad's path, the follower's OUTPUT cabled into In B.
-  explicit Duck(bool withMath = false) {
+  // math (MX.5): instead of the Utility, a Math module with `equation` on the pad's path, the follower's OUTPUT cabled
+  // into its B jack; B typed 1 (MX.6: a letter starts at 0), what B is while nothing is cabled.
+  explicit Duck(bool withMath = false, std::string_view equation = "A * B") {
     store.setDeviceLibrary(&library());
     auto track = [&](const char* name, bool burst) {
       const TrackId t = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, name)).tracks.at(0);
@@ -183,7 +184,11 @@ struct Duck {
     mod = test_blocks::addModule(store, pad, "envelope_follower", ops::kOffPath);  // MX.5: its output is Env, no audio
     if (withMath) {
       math = test_blocks::addModule(store, pad, "math");
-      run(store, ops::setMathOp(*store.current(), store.ids(), math, "mul"));
+      run(store, ops::setMathEquation(*store.current(), store.ids(), math, equation));
+      const DeviceId b = mathInfo(*store.current(), math)->roles.sides[1].value;
+      const dsp::Curve& c = *findDevice(*store.current(), b).device->curve(kValueParam);
+      REQUIRE(store.dispatch(SetDeviceParam{b, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, 1.0), 0.5)}).ok());
+      CHECK(valueBlockUnits(*findDevice(*store.current(), b).device) == doctest::Approx(1.0).epsilon(1e-6));
     } else {
       util = test_blocks::addModule(store, pad, "utility");
     }
@@ -206,7 +211,7 @@ struct Duck {
     if (withMath) {
       const std::optional<MathInfo> mi = mathInfo(*store.current(), math);
       REQUIRE(mi.has_value());
-      cable = run(store, ops::connectWire(*store.current(), store.ids(), mod, std::string(kMainPort), mi->roles.inB, std::string(kMainPort))).wires.at(0);
+      cable = run(store, ops::connectWire(*store.current(), store.ids(), mod, std::string(kMainPort), mi->roles.sides[1].in, std::string(kMainPort))).wires.at(0);
       return;
     }
     // Env → the Utility's Gain: the user's cable from the Env element (its binding: the module's output, the `lead` of
@@ -326,11 +331,42 @@ TEST_CASE("MX.5 Env as a cable: the follower's output into Math In B, the pad in
       for (size_t i = 0; i < out[c].size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(out[c][i]) - jit[c][i]));
     CHECK(diff <= 1e-5);
   }
-  // Nothing into In B: B is its typed value again (1, x's default) and the pad passes.
+  // Nothing into In B: B is its typed value again (1) and the pad passes.
   REQUIRE(d.store.dispatch(RemoveWire{d.cable}).ok());
   setValue(d.store, d.mod, "Lookahead", 0.0);
   const golden::Channels out = render(d.store.current(), frames);
   CHECK(out[0][static_cast<size_t>(kBeat / 2)] == doctest::Approx(0.5).epsilon(1e-5));  // (past the knobs' start ramp)
+}
+
+TEST_CASE("MX.6 the sidechain duck as an equation: A * (1 - B), the follower's output into B — the pad passes while the "
+          "kick is silent, ducks under the burst by its level, comes back after; two atoms; interpreter and JIT agree") {
+  Duck d(true, "A*(1-B)");
+  const MathInfo mi = *mathInfo(*d.store.current(), d.math);
+  CHECK(mi.equation == "A * (1 - B)");
+  std::vector<std::string> atoms;
+  for (const DeviceId x : mi.roles.op)
+    if (isAtomDevice(*findDevice(*d.store.current(), x).device)) atoms.emplace_back(atomDeviceName(*findDevice(*d.store.current(), x).device));
+  std::sort(atoms.begin(), atoms.end());
+  CHECK(atoms == std::vector<std::string>{"mul", "sub"});  // (rule 1) the duck is a subtract and a multiply
+  const uint32_t frames = static_cast<uint32_t>(2 * kBeat);
+  const golden::Channels out = render(d.store.current(), frames);
+  const size_t n0 = onsetOf(out[1]);
+  CHECK(std::fabs(static_cast<double>(n0) - kBeat) <= 1.0);
+  CHECK(out[0][n0 - 1000] == doctest::Approx(0.5).epsilon(1e-4));  // Env 0: A * (1 - 0)
+  CHECK(out[0][n0 - 1] == doctest::Approx(0.5).epsilon(1e-4));
+  // Under the burst Env is its level (0.8: peak, gain 0 dB, linear): the pad at 0.5 * (1 - 0.8).
+  MESSAGE("the pad 50 ms into the burst: " << out[0][n0 + 2400]);
+  CHECK(out[0][n0 + 2400] == doctest::Approx(0.1).epsilon(0.05));
+  CHECK(out[0][frames - 100] == doctest::Approx(0.5).epsilon(1e-3));  // 0.5 beat after the burst: released
+  const golden::Channels jit = render(d.store.current(), frames, true);
+  double diff = 0.0;
+  for (size_t c = 0; c < 2; ++c)
+    for (size_t i = 0; i < out[c].size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(out[c][i]) - jit[c][i]));
+  CHECK(diff <= 1e-5);
+  // The cable pulled: B is its typed 1 and the pad is silent (A * (1 - 1)).
+  REQUIRE(d.store.dispatch(RemoveWire{d.cable}).ok());
+  const golden::Channels off = render(d.store.current(), frames);
+  CHECK(std::fabs(off[0][static_cast<size_t>(kBeat / 2)]) < 1e-6f);
 }
 
 TEST_CASE("EF.1 CPU: nothing reads Env: no follower; the switches lower as literals") {

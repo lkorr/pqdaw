@@ -259,8 +259,8 @@ std::pair<DeviceId, std::string> moduleChain(Circuit& c, DeviceId in, std::strin
   c.wire(bandGroup, kMainPort, eqGroup, kMainPort);
   MathOptions mo;
   mo.inGroup = c.group;
-  mo.op = "mul";
-  mo.b = 0.5;
+  mo.equation = "A * B";
+  mo.values = {{'B', 0.5}};
   MathRoles mr;
   c.take(mathBlocks(c.ids, mo, &mr));
   c.wire(eqGroup, kMainPort, mr.group, kMainPort);

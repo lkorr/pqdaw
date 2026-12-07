@@ -1,0 +1,426 @@
+// MX.6 (docs/plans/MX.md "Grammar", "MX.6"; pq/document/math_expr.h):
+//   parser     precedence and associativity, implicit multiply, every spelling of an operator, the canonical text and
+//              its round trip, every error with its offset
+//   reference  the documented edge rules (÷ 0, mod 0, pow, log, sqrt, wrap / fold / clip by 0 …)
+//   compiler   the program of atoms against the reference over a value sweep for every function, every template and a
+//              set of mixed equations (a small interpreter of the atoms' raw semantics, in double); atom counts (rule 1)
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <ostream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "pq/document/math_expr.h"
+
+using namespace pq::doc;
+
+namespace {
+
+MathExpr parsed(std::string_view text) {
+  MathExprError err;
+  const std::optional<MathExpr> e = parseMathExpr(text, &err);
+  REQUIRE_MESSAGE(e.has_value(), std::string(text) << ": " << err.message << " at " << err.offset);
+  return *e;
+}
+std::string canon(std::string_view text) { return mathExprText(parsed(text)); }
+MathExprError errorOf(std::string_view text) {
+  MathExprError err;
+  CHECK_FALSE(parseMathExpr(text, &err).has_value());
+  return err;
+}
+std::array<double, kMathLetters> vals(double a = 0.0, double b = 0.0, double c = 0.0, double d = 0.0) {
+  std::array<double, kMathLetters> v{};
+  v[0] = a, v[1] = b, v[2] = c, v[3] = d;
+  return v;
+}
+double ref(std::string_view text, double a = 0.0, double b = 0.0, double c = 0.0, double tol = kMathDefaultTolerance) {
+  return mathExprReference(parsed(text), vals(a, b, c), tol);
+}
+
+// The program run on doubles with the atoms' RAW semantics (pq/dsp/atoms.h): what the blocks compute, to float rounding.
+double run(const MathProgram& p, const std::array<double, kMathLetters>& v, double tol) {
+  std::vector<double> x(p.nodes.size(), 0.0);
+  for (size_t i = 0; i < p.nodes.size(); ++i) {
+    const MathAtom& a = p.nodes[i];
+    auto in = [&](size_t k) { return x[static_cast<size_t>(a.in[k])]; };
+    auto gate = [](bool b) { return b ? 1.0 : 0.0; };
+    switch (a.kind) {
+      case MathAtom::Kind::Constant: x[i] = a.value; continue;
+      case MathAtom::Kind::Variable: x[i] = v[a.letter]; continue;
+      case MathAtom::Kind::Tolerance: x[i] = tol; continue;
+      case MathAtom::Kind::SoftClip: {
+        const double c = std::clamp(in(0), -1.0, 1.0), d = in(0) - c;
+        x[i] = c + d / (1.0 + std::fabs(d));
+        continue;
+      }
+      case MathAtom::Kind::Atom: break;
+    }
+    for (size_t k = 0; k < 3; ++k) CHECK((a.in[k] >= 0) == !a.ports[k].empty());
+    const std::string_view n = a.atom;
+    if (n == "add") x[i] = in(0) + in(1);
+    else if (n == "sub") x[i] = in(0) - in(1);
+    else if (n == "mul") x[i] = in(0) * in(1);
+    else if (n == "div") x[i] = in(0) / in(1);
+    else if (n == "mod") {
+      const double r = in(0) - in(1) * std::floor(in(0) / in(1));
+      x[i] = static_cast<float>(r) == static_cast<float>(in(1)) ? 0.0 : r;
+    } else if (n == "min") x[i] = std::min(in(0), in(1));
+    else if (n == "max") x[i] = std::max(in(0), in(1));
+    else if (n == "pow") x[i] = std::pow(in(0), in(1));
+    else if (n == "lt") x[i] = gate(in(0) < in(1));
+    else if (n == "le") x[i] = gate(in(0) <= in(1));
+    else if (n == "gt") x[i] = gate(in(0) > in(1));
+    else if (n == "ge") x[i] = gate(in(0) >= in(1));
+    else if (n == "eq") x[i] = gate(in(0) == in(1));
+    else if (n == "ne") x[i] = gate(in(0) != in(1));
+    else if (n == "neg") x[i] = -in(0);
+    else if (n == "abs") x[i] = std::fabs(in(0));
+    else if (n == "sign") x[i] = in(0) > 0.0 ? 1.0 : in(0) < 0.0 ? -1.0 : 0.0;
+    else if (n == "floor") x[i] = std::floor(in(0));
+    else if (n == "frac") x[i] = std::isfinite(in(0)) ? in(0) - std::floor(in(0)) : 0.0;  // (the kernel clamps: no NaN)
+    else if (n == "tan") x[i] = std::tan(in(0));
+    else if (n == "tanh") x[i] = std::tanh(in(0));
+    else if (n == "exp") x[i] = std::exp(in(0));
+    else if (n == "log") x[i] = std::log(in(0));
+    else if (n == "sqrt") x[i] = std::sqrt(in(0));
+    else if (n == "sin") x[i] = std::sin(in(0));
+    else if (n == "clip") x[i] = std::min(std::max(in(0), in(1)), in(2));
+    else if (n == "muladd") x[i] = in(0) * in(1) + in(2);
+    else if (n == "lerp") x[i] = in(0) + (in(1) - in(0)) * in(2);
+    else if (n == "atan2") x[i] = std::atan2(in(0), in(1));
+    else if (n == "mux") x[i] = in(0) >= 1.0 ? in(2) : in(1);
+    else if (n == "db_to_gain") x[i] = std::pow(10.0, in(0) / 20.0);
+    else if (n == "gain_to_db") x[i] = 20.0 * std::log10(in(0));
+    else FAIL("unknown atom " << std::string(n));
+    CHECK(a.gate == (n == "lt" || n == "le" || n == "gt" || n == "ge" || n == "eq" || n == "ne"));
+  }
+  return x.empty() ? 0.0 : x.back();
+}
+
+const std::vector<double> kSweep = {0.0, 1e-12, -1e-12, 1e-9, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 2.5, -3.0, 7.0, -7.5, 100.0, -1000.0};
+
+// The compiled program of `text` against the reference over every (A, B) of the sweep, C and D fixed.
+void checkCompiled(std::string_view text, double c = 0.75, double d = -1.25) {
+  CAPTURE(text);
+  const MathExpr e = parsed(text);
+  const MathProgram p = mathExprCompile(e);
+  REQUIRE_FALSE(p.nodes.empty());
+  for (size_t i = 0; i < p.nodes.size(); ++i)  // operands come first
+    for (const int32_t x : p.nodes[i].in) CHECK(x < static_cast<int32_t>(i));
+  size_t bad = 0;
+  std::string first;
+  for (const double a : kSweep)
+    for (const double b : kSweep) {
+      const double want = mathExprReference(e, vals(a, b, c, d), kMathDefaultTolerance);
+      const double got = run(p, vals(a, b, c, d), kMathDefaultTolerance);
+      const bool ok = std::isfinite(got) && std::fabs(got - want) <= 1e-9 * std::max({1.0, std::fabs(want)});
+      if (!ok && bad++ == 0) first = "A " + std::to_string(a) + " B " + std::to_string(b) + " got " + std::to_string(got) + " want " + std::to_string(want);
+    }
+  CHECK_MESSAGE(bad == 0, bad << " points off; first: " << first);
+}
+
+size_t atoms(std::string_view text) { return mathExprCompile(parsed(text)).atomCount(); }
+
+}  // namespace
+
+TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
+  CHECK(canon("a*b") == "A * B");
+  CHECK(canon("A*(1-B)") == "A * (1 - B)");
+  CHECK(canon("a+b*c") == "A + B * C");
+  CHECK(canon("(a+b)*c") == "(A + B) * C");
+  CHECK(canon("a-b-c") == "A - B - C");
+  CHECK(canon("a-(b-c)") == "A - (B - C)");
+  CHECK(canon("a/b/c") == "A / B / C");
+  CHECK(canon("a^b^c") == "A ^ B ^ C");  // right associative
+  CHECK(canon("(a^b)^c") == "(A ^ B) ^ C");
+  CHECK(canon("-a^2") == "-A ^ 2");  // −(A²)
+  CHECK(canon("(-a)^2") == "(-A) ^ 2");
+  CHECK(canon("2^-a") == "2 ^ -A");
+  CHECK(canon("a<b and c>d or e") == "A < B and C > D or E");
+  CHECK(canon("a or b and c") == "A or B and C");
+  CHECK(canon("(a or b) and c") == "(A or B) and C");
+  CHECK(canon("a xor b or c") == "A xor B or C");
+  CHECK(canon("not a > b") == "not A > B");  // (not A) > B
+  CHECK(canon("not (a > b)") == "not (A > B)");
+  CHECK(canon("!a") == "not A");
+  CHECK(canon("a+b<c*d") == "A + B < C * D");
+  CHECK(canon("a % b") == "A % B");
+  CHECK(canon("+a") == "A");
+  CHECK(canon("--a") == "--A");
+  CHECK(canon("  fold( a ,b )") == "fold(A, B)");
+  CHECK(canon("MIN(a,b,c)") == "min(A, B, C)");
+  CHECK(canon("if(a>b, c, 0)") == "if(A > B, C, 0)");
+  CHECK(canon("1e-3 + .5 + 2.50 + 1E2") == "0.001 + 0.5 + 2.5 + 100");
+  CHECK(canon("pi*a") == "pi * A");
+  // Every spelling of an operator.
+  CHECK(canon("a=b") == "A == B");
+  CHECK(canon("a==b") == "A == B");
+  CHECK(canon("a!=b") == "A != B");
+  CHECK(canon("a<>b") == "A != B");
+  CHECK(canon("a \xE2\x89\xA0 b") == "A != B");
+  CHECK(canon("a \xE2\x89\xA4 b") == "A <= B");
+  CHECK(canon("a \xE2\x89\xA5 b") == "A >= B");
+  CHECK(canon("a && b || c") == "A and B or C");
+  CHECK(canon("a \xC3\x97 b \xC3\xB7 c \xE2\x88\x92 d") == "A * B / C - D");
+  CHECK(canon("2\xCF\x80") == "2 * pi");
+  // Flags.
+  CHECK(parsed("A*(1-B)").variables == 0b11u);
+  CHECK(parsed("z + c").variables == ((1u << 25) | (1u << 2)));
+  CHECK(parsed("1+1").variables == 0u);
+  CHECK(parsed("A == B").tolerance);
+  CHECK(parsed("C * (A != B)").tolerance);
+  CHECK_FALSE(parsed("A <= B").tolerance);
+  for (const char* gate : {"A < B", "A == B", "A and B", "not A", "nand(A, B)", "xnor(A, B)", "A xor B", "(A > B)"}) CHECK(parsed(gate).gate);
+  for (const char* real : {"A * (B > 0.5)", "if(A > B, 1, 0)", "A", "-(A > B)", "min(A, B)"}) CHECK_FALSE(parsed(real).gate);
+  // The canonical text parses to itself.
+  for (const char* s : {"A*(1-B)", "-a^2", "2^-a", "(a^b)^c", "a-(b-c)", "not (a > b) and c", "a/(b*c)", "a*(b/c)", "-(a+b)", "(a<b)<c", "a<(b<c)",
+                        "clip(a, -1, 1) + lerp(a,b,.25)", "1e-9*a", "1e20 + a", "(a or b) xor c", "not not a", "-(-a)", "2(a+b)(c+d)"}) {
+    const std::string once = canon(s);
+    CHECK(canon(once) == once);
+  }
+  for (const MathTemplate& t : mathTemplates()) CHECK(canon(t.equation) == t.equation);
+}
+
+TEST_CASE("MX.6 parser: implicit multiply for the pairs that read as a product; the others are errors naming the fix") {
+  CHECK(canon("2A") == "2 * A");
+  CHECK(canon("2(A+1)") == "2 * (A + 1)");
+  CHECK(canon("A(1-B)") == "A * (1 - B)");
+  CHECK(canon("(A+1)(B+1)") == "(A + 1) * (B + 1)");
+  CHECK(canon("(A+1)B") == "(A + 1) * B");
+  CHECK(canon("2sin(A)") == "2 * sin(A)");
+  CHECK(canon("2pi") == "2 * pi");
+  CHECK(canon("2 pi A") == "2 * pi * A");
+  CHECK(canon("1/2A") == "1 / 2 * A");  // the precedence of *
+  CHECK(canon("2A^2") == "2 * A ^ 2");
+  CHECK(canon("A^2B") == "A ^ 2 * B");
+  CHECK(canon("-2A") == "-2 * A");
+  CHECK(canon("2e") == "2 * E");  // (no digits after the e: the letter)
+  CHECK(canon("2e3") == "2000");
+  MathExprError e = errorOf("AB");
+  CHECK(e.offset == 0);
+  CHECK(e.message.find("A*B") != std::string::npos);
+  e = errorOf("1 + a b");
+  CHECK(e.offset == 6);
+  CHECK(e.message.find("A*B") != std::string::npos);
+  e = errorOf("A 2");
+  CHECK(e.offset == 2);
+  CHECK(e.message.find("*") != std::string::npos);
+  CHECK(errorOf("(A)2").offset == 3);
+  CHECK(errorOf("A sin(B)").offset == 2);
+  CHECK(errorOf("sin(A) sin(B)").offset == 7);
+  CHECK(errorOf("2 3").offset == 2);
+}
+
+TEST_CASE("MX.6 parser: every error has a message and the offset of what is wrong") {
+  struct Bad {
+    const char* text;
+    size_t offset;
+    const char* says;
+  };
+  const Bad bad[] = {
+      {"", 0, "empty"},
+      {"   ", 0, "empty"},
+      {"A +", 3, "value expected"},
+      {"* A", 0, "value expected"},
+      {"(A + B", 6, "')' expected"},
+      {"A + B)", 5, "unexpected"},
+      {"A $ B", 2, "unexpected '$'"},
+      {"foo(A)", 0, "unknown name 'foo'"},
+      {"Asin(B)", 0, "unknown name"},
+      {"sin A", 4, "'(' expected"},
+      {"sin()", 0, "takes 1 value"},
+      {"sin(A, B)", 0, "takes 1 value"},
+      {"min(A)", 0, "2 or more"},
+      {"clip(A)", 0, "2 or 3"},
+      {"lerp(A, B)", 0, "takes 3 values"},
+      {"if(A, B)", 0, "takes 3 values"},
+      {"max(A,)", 6, "value expected"},
+      {"A,B", 1, "unexpected"},
+      {"A ^", 3, "value expected"},
+      {"1..2", 2, "operator is missing"},
+      {"A == ", 5, "value expected"},
+      {"not", 3, "value expected"},
+      {"A \xC2\xA7 B", 2, "unexpected"},
+  };
+  for (const Bad& b : bad) {
+    CAPTURE(b.text);
+    const MathExprError e = errorOf(b.text);
+    CHECK(e.offset == b.offset);
+    CHECK_MESSAGE(e.message.find(b.says) != std::string::npos, e.message);
+  }
+  // Every function: known, arity checked.
+  std::set<std::string_view> names;
+  for (const MathFunction& f : mathFunctions()) {
+    CAPTURE(f.name);
+    CHECK(names.insert(f.name).second);
+    std::string call = std::string(f.name) + "(";
+    for (uint8_t i = 0; i < f.minArgs; ++i) call += (i ? ", " : "") + std::string(1, static_cast<char>('A' + i));
+    CHECK(canon(call + ")") == call + ")");
+    CHECK_FALSE(parseMathExpr(std::string(f.name) + "()").has_value());
+    if (f.maxArgs != 255) {
+      std::string over = std::string(f.name) + "(";
+      for (uint8_t i = 0; i <= f.maxArgs; ++i) over += (i ? ", " : "") + std::string("A");
+      CHECK_FALSE(parseMathExpr(over + ")").has_value());
+    }
+  }
+  CHECK(names.size() == 32);
+}
+
+TEST_CASE("MX.6 reference: the documented rules (no NaN / Inf out)") {
+  CHECK(ref("A / B", 1.0, 1e-10) == 0.0);
+  CHECK(ref("A / B", 1.0, 4.0) == 0.25);
+  CHECK(ref("A % B", 2.5, 0.0) == 2.5);
+  CHECK(ref("A % B", -0.5, 2.0) == 1.5);
+  CHECK(ref("mod(A, B)", 0.5, -2.0) == -1.5);
+  CHECK(ref("pow(A, B)", 0.0, -2.0) == 0.0);
+  CHECK(ref("pow(A, B)", -8.0, 1.0 / 3.0) == doctest::Approx(-2.0));
+  CHECK(ref("A ^ B", -2.0, 2.0) == doctest::Approx(-4.0));  // a variable exponent: sign(a)·|a|^b
+  CHECK(ref("A ^ 2", -2.0) == 4.0);                         // a whole-number constant: the true power
+  CHECK(ref("A ^ (1 + 1)", -2.0) == 4.0);
+  CHECK(ref("pow(A, 3)", -2.0) == -8.0);
+  CHECK(ref("A ^ 0", 0.0) == 1.0);
+  CHECK(ref("A ^ -1", 4.0) == 0.25);
+  CHECK(ref("A ^ -1", 0.0) == 0.0);
+  CHECK(ref("A ^ -2", -2.0) == 0.25);
+  CHECK(ref("A ^ 0.5", 4.0) == doctest::Approx(2.0));
+  CHECK(ref("A ^ 0.5", -4.0) == doctest::Approx(-2.0));
+  CHECK(ref("A ^ 10", -2.0) == doctest::Approx(1024.0));
+  CHECK(ref("A ^ 11", -2.0) == doctest::Approx(-2048.0));
+  CHECK(ref("-A ^ 2", 3.0) == -9.0);
+  CHECK(ref("2 ^ 3 ^ 2") == 512.0);
+  CHECK(ref("log(A)", 0.0) == 0.0);
+  CHECK(ref("log(A)", -1.0) == 0.0);
+  CHECK(ref("log(A)", std::exp(1.0)) == doctest::Approx(1.0));
+  CHECK(ref("sqrt(A)", -4.0) == 0.0);
+  CHECK(ref("sqrt(A)", 9.0) == 3.0);
+  CHECK(std::isfinite(ref("exp(A)", 1e6)));
+  CHECK(std::isfinite(ref("db(A)", 1e6)));
+  CHECK(ref("db(A)", 20.0) == doctest::Approx(10.0));
+  CHECK(ref("todb(A)", 0.0) == doctest::Approx(-200.0));
+  CHECK(ref("todb(A)", -10.0) == doctest::Approx(20.0));
+  CHECK(ref("wrap(A, B)", 1.5, 1.0) == doctest::Approx(-0.5));
+  CHECK(ref("fold(A, B)", 1.5, 1.0) == doctest::Approx(0.5));
+  CHECK(ref("fold(A, B)", -3.5, 1.0) == doctest::Approx(0.5));
+  CHECK(ref("clip(A, B)", 3.0, -2.0) == 2.0);
+  CHECK(ref("clip(A, B)", 3.0, 0.0) == 0.0);
+  CHECK(ref("clip(A, -1, 0.5)", 3.0) == 0.5);
+  CHECK(ref("wrap(A, B)", 3.0, 0.0) == 0.0);
+  CHECK(ref("fold(A, B)", 3.0, 0.0) == 0.0);
+  CHECK(ref("A == B", 1.0, 1.0005, 0.0, 1e-3) == 1.0);
+  CHECK(ref("A != B", 1.0, 1.0005, 0.0, 1e-3) == 0.0);
+  CHECK(ref("A == B", 1.0, 1.0005, 0.0, 0.0) == 0.0);
+  CHECK(ref("not A", 0.0) == 1.0);
+  CHECK(ref("A and B", 0.5, -0.5) == 0.0);
+  CHECK(ref("A or B", 0.5, -0.5) == 1.0);
+  CHECK(ref("A xor B", 0.5, 0.5) == 0.0);
+  CHECK(ref("A * (B > 0.5)", 3.0, 0.75) == 3.0);
+  CHECK(ref("A * (B > 0.5)", 3.0, 0.25) == 0.0);
+  CHECK(ref("A * (1 - B)", 0.5, 0.25) == 0.375);
+  CHECK(ref("if(A > B, C, 7)", 1.0, 0.0, 3.0) == 3.0);
+  CHECK(ref("if(A > B, C, 7)", 0.0, 1.0, 3.0) == 7.0);
+  CHECK(ref("ceil(A)", 1.25) == 2.0);
+  CHECK(ref("ceil(A)", -1.25) == -1.0);
+  CHECK(ref("round(A)", 1.5) == 2.0);
+  CHECK(ref("round(A)", -1.5) == -1.0);
+  CHECK(ref("frac(A)", -0.25) == 0.75);
+  CHECK(ref("cos(A)", 0.0) == 1.0);
+  CHECK(ref("softclip(A)", 0.5) == 0.5);
+  CHECK(ref("softclip(A)", 2.0) == 1.5);
+  CHECK(ref("lerp(A, B, C)", 2.0, 4.0, 0.25) == 2.5);
+  CHECK(ref("avg(A, B)", 1.0, 2.0) == 1.5);
+  CHECK(ref("hypot(A, B)", 3.0, 4.0) == 5.0);
+  CHECK(ref("atan2(A, B)", 1.0, 0.0) == doctest::Approx(1.5707963267948966));
+  CHECK(ref("2pi") == doctest::Approx(6.283185307179586));
+}
+
+TEST_CASE("MX.6 compiler: the atoms compute the reference — every function, every template, mixed equations") {
+  for (const MathTemplate& t : mathTemplates()) checkCompiled(t.equation);
+  for (const MathFunction& f : mathFunctions()) {
+    std::string call = std::string(f.name) + "(";
+    for (uint8_t i = 0; i < f.minArgs; ++i) call += (i ? ", " : "") + std::string(1, static_cast<char>('A' + i));
+    checkCompiled(call + ")");
+  }
+  for (const char* s : {
+           "A", "-A", "7", "A + 0", "A * 1", "A * 0", "A - A", "--A", "A * -1", "0 - A", "A / 2", "A / 0", "A / 1e-12", "2 / A", "A / (1 + abs(B))",
+           "A * (1 - B)", "A * B + C", "C + A * B", "A * B - C", "A * B + C * D", "A - 2B", "2A + 1", "(A + 1) * 2", "2 * A * 3", "-A * -B", "A + -B", "-A + B", "A - -B",
+           "A ^ 2", "A ^ 3", "A ^ 4", "A ^ 5", "A ^ 6", "A ^ 7", "A ^ 8", "A ^ 9", "A ^ 10", "A ^ 0", "A ^ 1", "A ^ -1", "A ^ -2", "A ^ -3", "A ^ 0.5", "A ^ B", "2 ^ A", "(A*A + 1) ^ B", "pow(A, 2)",
+           "A % 2", "A % -2", "A % 0", "2 % A", "mod(A, B) + 1",
+           "log(A * A + 1)", "log(abs(A))", "sqrt(A * A + B * B)", "sqrt(abs(A))", "sqrt(A - B)", "exp(A / 100)", "exp(A)", "db(A)", "todb(A - B)",
+           "sin(A) + cos(B)", "cos(A + pi / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2pi * A)",
+           "A < B", "not (A < B)", "not (A <= B)", "not (A == B)", "not (A != B)", "not not A", "not A and not B", "A and B and C", "A or B or C", "(A > 0) and (B > 0)",
+           "A > 0 or B < 0", "(A < B) xor (A > 0)", "A xor 1", "A xor 0", "A and 1", "A and 0", "A or 1", "A or 0", "nand(A, 1)", "nor(A, 0)", "xnor(A, 1)", "xnor(A, 0)",
+           "A * (B > 0.5)", "(A > B) + (A < B)", "(A > B) * 2 - 1", "-(A > B)", "abs(A > B)", "(A == B) + 1", "A == 1", "A != B or C > 0",
+           "if(A > B, A, B)", "if(A, B, C)", "if(1, A, B)", "if(0, A, B)", "if(A, B, B)", "if(not A, B, C)", "if(A == B, 1, -1)", "if(A and B, C, D)",
+           "min(A, B, C)", "max(A, B, C, D)", "min(A, A)", "clip(A, -1, 1)", "clip(A, B, C)", "clip(A, 0)", "clip(A, 2)", "clip(A, B) * 2",
+           "wrap(A, 1)", "wrap(A, 2.5)", "wrap(A, 0)", "fold(A, 1)", "fold(A, 0.5)", "fold(A, 0)", "wrap(A, -B)", "fold(2A, B)",
+           "lerp(A, B, 0)", "lerp(A, B, 1)", "lerp(A, B, C)", "avg(A, 1)", "absdiff(A, 1)", "hypot(A, 1)", "atan2(A, 1)", "softclip(A * B)", "softclip(2)",
+           "ceil(A / 2)", "round(A * B)", "floor(A) + frac(A)", "sign(A) * abs(A)", "abs(-A)", "abs(abs(A))", "abs(A * A)",
+           "A * B + A * B", "(A + B) * (A + B)", "sin(A) * sin(A)", "A * (1 - B) + B * C",
+           "Z + C", "(A > B) == (C > D)",
+       })
+    checkCompiled(s);
+}
+
+TEST_CASE("MX.6 compiler: atom counts — folded constants, shared subexpressions, muladd, guards only where needed") {
+  // (rule 1: what the equation costs is what it has to)
+  CHECK(atoms("A * B") == 1);
+  CHECK(atoms("A * (1 - B)") == 2);
+  CHECK(atoms("A / 2") == 1);  // a mul by 0.5
+  CHECK(mathExprCompile(parsed("A / 2")).count("mul") == 1);
+  CHECK(atoms("A") == 0);
+  CHECK(atoms("7") == 0);
+  CHECK(atoms("2 * 3 + 1") == 0);
+  CHECK(atoms("A * 1") == 0);
+  CHECK(atoms("A + 0") == 0);
+  CHECK(atoms("--A") == 0);
+  CHECK(atoms("A * (2 - 1)") == 0);
+  CHECK(atoms("A * B + C") == 1);  // muladd
+  CHECK(mathExprCompile(parsed("A * B + C")).count("muladd") == 1);
+  CHECK(atoms("2A + 1") == 1);
+  CHECK(atoms("(A + 1) * 2") == 1);
+  CHECK(atoms("A - 2B") == 1);
+  CHECK(atoms("A * B + A * B") == 2);  // one mul, shared, + one muladd … (the mul feeds the muladd's c)
+  CHECK(atoms("(A + B) * (A + B)") == 2);
+  CHECK(atoms("sin(A) * sin(A)") == 2);
+  CHECK(atoms("A ^ 2") == 1);
+  CHECK(atoms("A ^ 3") == 2);
+  CHECK(atoms("A ^ 4") == 2);
+  CHECK(atoms("A ^ 8") == 3);
+  CHECK(atoms("A ^ 1") == 0);
+  CHECK(atoms("A / B") == 4);            // abs, lt, div, mux: the guard
+  CHECK(atoms("A / (1 + abs(B))") == 3);  // the divisor is ≥ 1: no guard
+  CHECK(atoms("A % 2") == 2);            // mod, clip
+  CHECK(atoms("A % B") == 6);
+  CHECK(atoms("sqrt(A)") == 2);          // max(A, 0), sqrt
+  CHECK(atoms("sqrt(abs(A))") == 2);     // abs, sqrt
+  CHECK(atoms("hypot(A, B)") == 3);      // mul, muladd, sqrt
+  CHECK(atoms("log(A * A + 1)") == 2);   // muladd, log
+  CHECK(atoms("log(A)") == 3);           // gt, log, mux
+  CHECK(atoms("cos(A)") == 2);           // add, sin
+  CHECK(atoms("A > B") == 1);
+  CHECK(atoms("not (A > B)") == 1);      // le
+  CHECK(atoms("A == B") == 3);           // sub, abs, le
+  CHECK(atoms("A and B") == 2);          // min, gt
+  CHECK(atoms("A and B and C") == 3);    // min, min, gt
+  CHECK(atoms("nand(A, B)") == 2);
+  CHECK(atoms("not A") == 1);
+  CHECK(atoms("A xor B") == 3);
+  CHECK(atoms("A * (B > 0.5)") == 2);
+  CHECK(atoms("if(A > B, A, B)") == 2);  // gt, mux
+  CHECK(atoms("avg(A, B)") == 1);
+  CHECK(atoms("clip(A, B)") == 3);       // abs, neg, clip
+  CHECK(atoms("clip(A, 1)") == 1);
+  CHECK(atoms("wrap(A, 1)") == 3);       // muladd, frac, muladd
+  CHECK(atoms("wrap(A, B)") == 7);
+  CHECK(atoms("fold(A, B)") == 9);
+  CHECK(atoms("softclip(A)") == 6);
+  CHECK(atoms("atan2(A, B)") == 1);
+  for (const MathTemplate& t : mathTemplates()) {
+    CAPTURE(t.equation);
+    CHECK(atoms(t.equation) <= 9);
+  }
+}

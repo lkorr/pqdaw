@@ -23,15 +23,18 @@
 //
 // Not RT code.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pq/core/result.h"
 #include "pq/document/ids.h"
+#include "pq/document/math_expr.h"
 #include "pq/document/model.h"
 #include "pq/document/panel.h"
 #include "pq/dsp/conv_irs.h"
@@ -497,106 +500,83 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 inline constexpr double kEnvelopeFollowerDbRange = 60.0;
 BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
-// ---- MX.2: the Math module (docs/plans/MX.md "Semantics"; its face MX.3) ----------------------------------------------
-// A group combining two signals by one op picked from five categories. Built only from atom and value blocks:
-//   A        the child group "A": its In (wired from the Math group's In terminal) passed to its Out; role kMathRoleSetting 1
-//   B        the child group "B": its In is the module's SECOND INPUT (a cable from anywhere into the child group's main
-//            input; inputBinding) passed to its Out; role 2
-//   values   MX.5: the value blocks "A" and "B" (roles 1, 2; in the Math group; the VCA curve: fine ±1 over the middle of
-//            the knob, out to ±20000) are the NORMALS of the child groups' main inputs (model.h Wire::normal): a side
-//            reads its typed value — and whatever modulates it — only while no cable reaches its jack; a cable REPLACES
-//            it (In A fed: A = the cable; Env into In B: B = Env). Depth cables into them add in units (lower.h
-//            depthInUnits). Defaults A 0, B the op's bDefault
-//   Tolerance a value block (role 3; 0 … 1 on an Exp0 curve, default 1e-3) read by == and ≠ only
-//   the op  the group's direct atom blocks and its unroled value blocks (constants): the op's minimal subgraph of
-//            atoms, A → … → the group's Out. Which op it is: the group setting kMathOpSetting (the op's `code`, a
-//            number: settings are numbers). ops::setMathOp swaps the subgraph (one undo step) and keeps A, B,
-//            Tolerance, the wires into them and from Out; B's typed value becomes the new op's bDefault only while it is
-//            still the old op's (MX.4: a value the user set is kept). A hand-edited circuit keeps the stored op's name (no
-//            recognition pass: QUESTIONS Q?-MX.2-a).
-// The ops (truth on audio: x > 0; compares and logic give gates, 0 / 1 where they reach a real input):
-//   Compare     A < B, A > B, A ≤ B, A ≥ B, A == B (|A − B| ≤ Tolerance), A ≠ B (|A − B| > Tolerance)
-//   Logic       and, or, xor, nand, nor, xnor (of A > 0, B > 0), not A (A ≤ 0) — on reals: and = min(A, B) > 0, or =
-//               max(A, B) > 0 (a wire never carries a bool into a block), xor / xnor compare the two truths
-//   Arithmetic  A + B, A − B, A × B, A ÷ B, A mod B, A pow B, average lerp(A, B, ½), |A − B|
-//   Range       min, max, clip A to ±|B|, wrap A into [−|B|, |B|), fold A into [−|B|, |B|], FD.4 soft clip A (B unused:
-//               the Matrix's Guard — A inside ±1 exactly as it is, beyond it bent towards ±2: "soft clip" below)
-//   Geometry    atan2(A, B) (the atan2 atom: the angle of (x = B, y = A)), hypot(A, B) = sqrt(A² + B²)
-// NO NaN / INF OUT for finite inputs (an audio module must not blow up a mix):
-//   ÷        |B| < 1e-9 → 0, else A / B (finite while |A / B| fits a float)
-//   mod      floored (the result has B's sign: the `mod` atom); B = 0 → A; a quotient too large for a float (|A| ≫
-//            |B|) gives a value clamped into [min(B, 0), max(B, 0)]
-//   pow      sign(A)·|A|^B, capped at ±FLT_MAX: 0^anything → 0 (the sign), 0^negative too
-//   wrap     (frac((A + m) / 2m) − ½)·2m, m = |B|: B = 0 → 0; a quotient past float resolution gives some value in range
-//   fold     m − |4m·frac((A + m) / 4m) − 2m|: B = 0 → 0
-//   clip     clip(A, −|B|, |B|): B = 0 → 0
-//   atan2    never NaN (the atom); hypot, ×, +, − overflow only where float arithmetic does (|A|, |B| beyond ~1e19)
-//   soft clip  c + d / (1 + |d|), c = clip(A, −1, 1), d = A − c (six atoms, no branch): for |A| ≤ 1 d is 0 and the
-//            result is A bit for bit; beyond, sign(A)·(1 + e / (1 + e)) with e = |A| − 1 — continuous with slope 1 at
-//            ±1 (C1), monotonic, |out| < 2 (= sign(A)·(min(|A|, 1) + e / (1 + e)), e = max(|A| − 1, 0), written without
-//            the sign and the max)
+// ---- MX.2 / MX.6: the Math module (docs/plans/MX.md "Semantics", "MX.6 / MX.7"; pq/document/math_expr.h) ------------
+// A group computing ONE TYPED EQUATION of up to 26 inputs (math_expr.h: the grammar and what every operator and function
+// gives): `A * (1 - B)`, `fold(A, B)`, `if(A > B, C, 0)`. The equation is the only truth of what the module is; each
+// letter A–Z it uses is an input jack with a typed value. Built only from atom and value blocks:
+//   sides    per letter used: a child group named by the letter (role kMathRoleSetting = 1 + the letter's index) that
+//            passes its In to its Out — its main input is the letter's JACK (a cable from anywhere; inputBinding) — and
+//            a value block of the same name and role in the Math group (the VCA curve: fine ±1 over the middle of the
+//            knob, out to ±20000; default 0) wired as the NORMAL of that input (model.h Wire::normal): the side reads
+//            its typed value — and whatever modulates it — only while no cable reaches its jack; a cable REPLACES it.
+//            Depth cables into the value add in units (lower.h depthInUnits).
+//            A IS THE CHAIN INPUT: while the equation uses A, the Math group's In terminal is wired into A's jack.
+//            Other letters are jacks only; an equation without A leaves the group's In unread.
+//   Tolerance a value block (role kMathToleranceRole; 0 … 1 on an Exp0 curve, default 1e-3) read by == and != only
+//   the equation  the group's direct atom blocks and its unroled value blocks (constants): mathExprCompile's program
+//            placed as blocks (mathEquationBlocks) — constants folded, common subexpressions one block, `x*y + z` one
+//            muladd, guards only where a constant does not make them moot (A / 2 is one mul; A * (1 - B) a sub and a
+//            mul) — sides → … → the group's Out. A comparison or logic as the outermost operation leaves a gate on Out.
+//   the text the canonical equation (mathExprText) is the `text` style field of the panel's "equation" element (the
+//            one string home: settings are numbers; the panel is rebuilt with every equation anyway, in the same undo
+//            step). ops::setMathEquation parses a new text and rebuilds: the equation's blocks are swapped, a new
+//            letter gets its side, a letter no longer used loses its side and the cables into it, surviving letters
+//            keep child group, value, cables (ids unchanged), the wires from Out stay. A hand-edited circuit keeps the
+//            stored text (no recognition pass: QUESTIONS Q?-MX.2-a).
+// NO NaN / INF OUT for finite inputs: math_expr.h "SEMANTICS" (÷ by |b| < 1e-9 → 0, mod 0 → a, pow, log, sqrt, wrap /
+// fold / clip by 0 → 0 …).
+//   soft clip  softclip(x) and the Matrix's Guard: c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c (six atoms, no
+//            branch): for |x| ≤ 1 d is 0 and the result is x bit for bit; beyond, sign(x)·(1 + e / (1 + e)) with
+//            e = |x| − 1 — continuous with slope 1 at ±1 (C1), monotonic, |out| < 2.
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
-// SCOPES: the panel's "scope" element bound to THREE signals — A's, B's and the Math group's output (slots 0, 1, 2) — is
-// one trace tap (panel.h "Trace taps"): one ring, sample-aligned, so the face triggers and times all three from A.
-// Its face (MX.3; 300 × 194): "In A" / "In B" top corners with their typed values (number boxes: drag or type) below,
-// the output scope the wide top box, the A and B scopes left and right of the op circle (a "mathop" element on the
-// kMathOpSetting setting: its symbol; a click opens the radial menu of mathOpInfos, a pick is ops::setMathOp), Out
-// bottom centre (MX.4: In A, In B and Out are "jack" elements — the group's main input, B's main input, the group's
-// output "y" — so a cable plugs into them on the closed block), Tolerance (shown while the op reads it) and Oversample under the scopes. Every scope element is bound
-// to A, B and Out (one trace tap) and draws one of them (style `trace`); the output's is two elements shown by the op's
-// code: `scale` gate (0 / 1) while the op gives a gate, auto otherwise.
-enum class MathCategory : uint8_t { Compare, Logic, Arithmetic, Range, Geometry };
-struct MathOpInfo {
-  std::string_view key;     // "gt", "hypot" … (the op's name in code and tests)
-  uint8_t code = 0;         // its kMathOpSetting value (stable, never reused)
-  MathCategory category = MathCategory::Compare;
-  std::string_view symbol;  // drawn in the circle: ">", "≤", "mod", "atan2"
-  std::string_view name;    // "A > B", "A mod B", "not A"
-  uint8_t arity = 2;        // 2, or 1 (not A: B is unused)
-  bool gate = false;        // its output is a gate (0 / 1)
-  bool tolerance = false;   // it reads Tolerance (== and ≠)
-  // MX.4 (QUESTIONS Q?-BR.B-b): B's typed value when the op is new — the op's identity where B = 0 would make it
-  // degenerate (a constant or a near-constant out): 1 for ×, ÷, pow (A^1 = A), and / nand (B true), clip / wrap / fold
-  // (±1: audio passes), atan2 (atan A, a soft clip); 0 for the rest (compares against 0, +, −, mod (B = 0 → A), avg, |A − B|,
-  // min / max, or / nor / xor / xnor, hypot, not A).
-  double bDefault = 0.0;
-};
+// Its face (MX.6: the plain working face, rebuilt by mathPanel for the equation; MX.7 designs it): the "equation"
+// element across the top (the text; click: type a new one, right-click: the radial menu of templates); a row per letter
+// on the left — its jack, its letter, its typed value (a number box) —; the Out scope on the right: ONE trace tap
+// (panel.h "Trace taps") bound to the first two letters' sides and the group's output (as many as the tap carries
+// today: MX.7a), drawing the output — on a 0 / 1 scale while the equation gives a gate; below, Tolerance (only while the
+// equation has == or !=), Oversample and the Out jack. The height grows with the number of letters.
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
-std::span<const MathOpInfo> mathOpInfos() noexcept;  // in menu order: by category, then as listed above
-const MathOpInfo* findMathOp(std::string_view key) noexcept;
-const MathOpInfo* mathOpOfCode(double code) noexcept;
-std::string_view mathCategoryName(MathCategory c) noexcept;  // "Compare" …
-inline constexpr std::string_view kMathOpSetting = "mathOp", kMathRoleSetting = "mathRole";
-inline constexpr std::string_view kMathDefaultOp = "gt";
-inline constexpr double kMathDivEpsilon = 1e-9, kMathDefaultTolerance = 1e-3;
-enum class MathRole : uint8_t { None = 0, A, B, Tolerance };
-MathRole mathRole(const Device& d) noexcept;
-// The Math module's double reference of op `key` (what the atoms compute, to float rounding): the tests' reference.
-double mathOpReference(std::string_view key, double a, double b, double tolerance) noexcept;
+inline constexpr std::string_view kMathRoleSetting = "mathRole";
+inline constexpr std::string_view kMathDefaultEquation = "A * B";
+inline constexpr std::string_view kMathEquationKind = "equation", kMathEquationField = "text";  // the panel element, its field
+inline constexpr uint32_t kMathToleranceRole = kMathLetters + 1;
+// 0: none; 1 … 26: the side of letter 'A' + role − 1; kMathToleranceRole.
+uint32_t mathRole(const Device& d) noexcept;
+struct MathSide {
+  DeviceId in;     // the child group (its main input: the jack; its main output: the letter's signal)
+  DeviceId value;  // the value block, the jack's normal
+  bool valid() const noexcept { return in.valid() && value.valid(); }
+};
 struct MathRoles {
   DeviceId group;
-  DeviceId inA, inB;              // the child groups (their main output: A, B)
-  DeviceId a, b, tolerance;       // the value blocks (a, b: the child groups' normals, MX.5)
-  std::vector<DeviceId> op;       // the op's blocks (atoms and constants)
+  std::array<MathSide, kMathLetters> sides;  // by letter; invalid: not used
+  DeviceId tolerance;
+  std::vector<DeviceId> op;  // the equation's blocks (atoms and constants)
 };
 struct MathOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Math"
-  std::string_view op = kMathDefaultOp;
-  double a = 0.0, tolerance = kMathDefaultTolerance;  // in units
-  std::optional<double> b;                            // in units; none: the op's bDefault
+  std::string_view equation = kMathDefaultEquation;  // (one that does not parse: the default)
+  std::vector<std::pair<char, double>> values;        // typed values by letter ('A' …), in units; others 0
+  double tolerance = kMathDefaultTolerance;
   uint32_t oversample = 0;  // the group's `oversample` exponent (0: none)
   bool active = true;
 };
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o = {}, MathRoles* roles = nullptr);
-// The op subgraph of `op` inside group `group` reading `a`, `b` (the child groups' main outputs) and `tolerance` (a value
-// block), its result wired into the group's Out terminal: what mathBlocks and ops::setMathOp place.
-BlockSet mathOpBlocks(IdSource& ids, const MathOpInfo& op, DeviceId group, DeviceId a, DeviceId b, DeviceId tolerance);
-// The Math group `group` (found by its role blocks), nullopt: not one. `op` is every direct atom / unroled value block.
+// One side of Math group `group`: letter's child group, its value block (typed `value`, in units), the normal between
+// them and, for A, the wire from the group's In terminal.
+BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side);
+// The blocks of equation `e` inside `roles.group`, reading its sides and Tolerance, the result wired into the group's
+// Out terminal: what mathBlocks and ops::setMathEquation place.
+BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles);
+// The face of a Math group with equation `e` (its canonical text stored on the equation element).
+Panel mathPanel(const MathExpr& e, const MathRoles& roles);
+// The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op` is every direct atom / unroled
+// value block; `equation` the stored text ("" when the panel lost its equation element).
 struct MathInfo {
   MathRoles roles;
-  const MathOpInfo* op = nullptr;  // the stored op (null: the setting names none)
+  std::string equation;
 };
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
 

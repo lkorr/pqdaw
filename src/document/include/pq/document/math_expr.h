@@ -1,0 +1,133 @@
+#pragma once
+
+// MX.6 (docs/plans/MX.md "MX.6 / MX.7", "Grammar"): the Math module's typed equation — text → AST → atoms.
+//
+//   parseMathExpr      text → MathExpr (a small AST), or an error {message, byte offset}
+//   mathExprText       the canonical text (what the face shows and the module stores): upper-case letters, one space
+//                      around binary operators, `not X`, `-X`, functions lower case `fold(A, B)`, the fewest brackets
+//                      the precedence allows; parse(text(e)) is e again
+//   mathExprReference  the equation's value in double: the tests' oracle (the rules below)
+//   mathExprCompile    AST → MathProgram: a DAG of stateless atoms (pq/graph atoms), constants folded, common
+//                      subexpressions shared, guards only where a constant does not make them moot. modules.cpp
+//                      (mathEquationBlocks) places it as blocks.
+//
+// GRAMMAR, precedence low → high:
+//   or xor (also ||)  →  and (&&)  →  < > <= >= == != (also = ≤ ≥ ≠)  →  + -  →  * / %  →  unary - not !  →  ^ (right
+//   associative; its right side may be a unary: 2^-A)  →  primary
+//   primary: a number (1, .5, 1e-3), a letter A–Z (case-insensitive: a VARIABLE, an input jack of the module), pi,
+//   (expr), name(args).
+//   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
+//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); pi counts as a number. Two adjacent letters (AB) are an error naming the fix (A*B).
+//   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb (1 argument);
+//   min max (2 or more); mod pow atan2 hypot avg absdiff wrap fold nand nor xnor (2); clip (2: ±|b|; 3: lo, hi);
+//   lerp(a, b, t); if(c, x, y). sin / cos / tan / atan2 in radians.
+//
+// SEMANTICS (reals; the atoms compute them in float32):
+//   truth      x > 0. Comparisons and logic give a GATE: 0 / 1 wherever arithmetic reads it (A*(B>0.5)); an equation
+//              whose outermost operation is one outputs a gate (MathExpr::gate).
+//   == !=      |a − b| ≤ Tolerance / > Tolerance (the module's Tolerance block; MathExpr::tolerance says it is read)
+//   NO NaN / INF OUT for finite inputs, except where plain float + − × overflows (|x| beyond ~1e19 squared):
+//     a / b    |b| < 1e-9 → 0
+//     a % b, mod(a, b)   floored (the sign of b); b = 0 → a; a quotient past float resolution: some value in
+//              [min(b, 0), max(b, 0)]
+//     a ^ b, pow(a, b)   b a whole-number CONSTANT (A^2, A^-1, A^(1+1)): the true power (A^2 ≥ 0; repeated multiplies
+//              up to the 8th; a negative one is 1 / A^n by the / rule); otherwise sign(a)·|a|^b capped at ±FLT_MAX
+//              (0^anything → 0) — Q?-MX.6-a
+//     log(x)   x ≤ 0 → 0;  sqrt(x)  x < 0 → 0
+//     exp(x)   x capped at 88 (e^88 ≈ 1.65e38);  db(x) = 10^(x/20), x capped at 770
+//     todb(x)  20·log10(max(|x|, 1e-10)): −200 dB at 0
+//     clip(a, b) = clip(a, −|b|, |b|); clip(x, lo, hi) = min(max(x, lo), hi)
+//     wrap(a, b) into [−|b|, |b|), fold(a, b) into [−|b|, |b|]: b = 0 → 0
+//     softclip(x)  c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c (modules.h "soft clip")
+//     ceil(x) = −floor(−x); round(x) = floor(x + ½); avg = (a + b) / 2; absdiff = |a − b|; hypot = sqrt(a² + b²);
+//     cos(x) = sin(x + π/2); atan2(y, x) the atan2 atom (never NaN); if(c, x, y) = c > 0 ? x : y
+//     and / or / nand / nor / xor / xnor / not of truths; and = min(a, b) > 0, or = max(a, b) > 0 on the reals.
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pq::doc {
+
+inline constexpr uint32_t kMathLetters = 26;
+inline constexpr double kMathDivEpsilon = 1e-9, kMathDefaultTolerance = 1e-3;
+inline constexpr double kMathExpCap = 88.0, kMathDbCap = 770.0, kMathToDbFloor = 1e-10;
+inline constexpr int kMathMaxMulPower = 8;  // x^n by multiplies up to here
+
+struct MathExprError {
+  std::string message;
+  size_t offset = 0;  // byte offset into the text
+};
+
+enum class MathOp : uint8_t {
+  Number, Variable, Pi,
+  Neg, Not,
+  Add, Sub, Mul, Div, Mod, Pow,
+  Lt, Gt, Le, Ge, Eq, Ne,
+  And, Or, Xor,
+  Call,
+};
+
+struct MathNode {
+  MathOp op = MathOp::Number;
+  double number = 0.0;      // Number
+  uint8_t letter = 0;       // Variable: 0 … 25
+  std::string_view fn;      // Call: the function's name (a static string)
+  std::vector<int32_t> args;  // operand node indices
+};
+
+struct MathExpr {
+  std::vector<MathNode> nodes;
+  int32_t root = -1;
+  uint32_t variables = 0;  // bit i: letter 'A' + i is used
+  bool tolerance = false;  // == or != appears (the Tolerance block is read)
+  bool gate = false;       // the outermost operation is a comparison or logic: the output is a gate
+  bool uses(uint32_t letter) const noexcept { return (variables >> letter & 1u) != 0; }
+};
+
+std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* error = nullptr);
+std::string mathExprText(const MathExpr& e);
+// `values[i]` the value of letter 'A' + i.
+double mathExprReference(const MathExpr& e, const std::array<double, kMathLetters>& values, double tolerance);
+
+// The function names the grammar knows (the face's hints; the tests cover each).
+struct MathFunction {
+  std::string_view name;
+  uint8_t minArgs = 1, maxArgs = 1;  // maxArgs 255: any number from minArgs
+};
+std::vector<MathFunction> mathFunctions();
+
+// Ready-made equations (the face's radial menu writes one; in menu order, grouped by category): the two-input
+// operations the module had before equations, each still one pick away.
+struct MathTemplate {
+  std::string_view category;  // "Compare", "Logic", "Arithmetic", "Range", "Geometry"
+  std::string_view label;     // the leaf's short symbol: ">", "mod", "fold"
+  std::string_view equation;  // canonical text
+  std::string_view words;     // search words
+};
+std::span<const MathTemplate> mathTemplates() noexcept;
+
+// ---- The compiled equation -------------------------------------------------------------------------------------------
+struct MathAtom {
+  enum class Kind : uint8_t { Constant, Variable, Tolerance, Atom, SoftClip };
+  Kind kind = Kind::Constant;
+  std::string_view atom;                   // Atom: the pq/graph atom's name ("mul", "muladd", "mux", "gt" …)
+  std::array<std::string_view, 3> ports{};  // Atom: its input ports, in the order of `in`
+  std::array<int32_t, 3> in{-1, -1, -1};   // Atom / SoftClip: operand indices (earlier in MathProgram::nodes)
+  double value = 0.0;                      // Constant
+  uint8_t letter = 0;                      // Variable
+  bool gate = false;                       // Atom: its output is a bool (a comparison)
+};
+struct MathProgram {
+  std::vector<MathAtom> nodes;  // only what the output reads, operands before their users; the last is the output
+  // The atom blocks it places (a SoftClip is modules.cpp softClip: 6).
+  size_t atomCount() const noexcept;
+  size_t count(std::string_view atom) const noexcept;
+};
+MathProgram mathExprCompile(const MathExpr& e);
+
+}  // namespace pq::doc

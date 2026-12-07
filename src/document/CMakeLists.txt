@@ -31,6 +31,7 @@ pq_add_module(pq_doc
     src/edit_racks.cpp
     src/edit_eq.cpp
     src/edit_math.cpp
+    src/math_expr.cpp
     src/racks.cpp
     src/edit_groups.cpp
     src/edit_blocks.cpp

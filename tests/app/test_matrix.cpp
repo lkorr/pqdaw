@@ -588,7 +588,7 @@ TEST_CASE("math: Soft Clip passes a signal inside ±1 bit for bit and keeps a ho
     if (clip) {
       MathOptions o;
       o.inGroup = c.group;
-      o.op = "softclip";
+      o.equation = "softclip(A)";
       MathRoles r;
       c.take(mathBlocks(ids, o, &r));
       c.wire(from, "out", r.group, kMainPort);
@@ -611,9 +611,14 @@ TEST_CASE("math: Soft Clip passes a signal inside ±1 bit for bit and keeps a ho
   CHECK(peak(held.L) / base().gain > 1.9);
   // Against the reference, sample by sample (past the track's fade-in at the start of playback: the mixer is after
   // the clip).
+  const std::optional<MathExpr> softclip = parseMathExpr("softclip(A)");
+  REQUIRE(softclip.has_value());
   double worst = 0.0;
-  for (size_t i = kStart; i < hot.L.size(); ++i)
-    worst = std::max(worst, std::fabs(held.L[i] / base().gain - mathOpReference("softclip", hot.L[i] / base().gain, 0.0, 0.0)));
+  for (size_t i = kStart; i < hot.L.size(); ++i) {
+    std::array<double, kMathLetters> v{};
+    v[0] = hot.L[i] / base().gain;
+    worst = std::max(worst, std::fabs(held.L[i] / base().gain - mathExprReference(*softclip, v, 0.0)));
+  }
   CHECK(worst < 1e-5);
 }
 

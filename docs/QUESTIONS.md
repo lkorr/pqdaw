@@ -4121,3 +4121,27 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   should go back to on-release (a long IR re-prepares continuously during a drag).
 - New preset "Pseudo Stereo" (third-octave bands alternately 50 % left / right from 250 Hz, lows centred).
 - Not done: Wide's decorrelator was not tuned by ear (Q?-SI.1-b left that to SI.2; no listening here).
+
+## Q?-MX.6-a · Math equations: `^` with a whole-number constant is the true power
+- **Context:** the plan keeps MX.2's pow = sign(a)·|a|^b (no NaN for a negative base) and also wants `x^2` → one `mul`.
+  They disagree for even exponents: sign(A)·|A|² is A·|A|, not A².
+- **Options:** always sign-preserving (`A^2` of −2 is −4: wrong for anyone typing a square); always the true power (a
+  variable exponent then needs a parity test per sample); the true power when the exponent is a whole-number CONSTANT
+  (`A^2`, `A^-1`, `pow(A, 3)`, `A^(1+1)`), sign-preserving otherwise (`A^B`, `A^0.5`).
+- **Choice:** the third (math_expr.h "SEMANTICS"; the reference and the compiler share the rule). `A^B` with B = 2
+  therefore differs from `A^2` for A < 0. Reversible: one function each in the reference and the compiler.
+
+## Q?-MX.6-b · Math equations: small choices
+- **A new letter's typed value is 0** (the plan). A fresh Math (`A * B`) on a track is therefore silent until B is typed
+  or cabled (MX.4 had given × a B default of 1 for this reason; per-op defaults went with the ops). Say if a letter
+  should start at 1, or the default equation should be `A`.
+- The equation text lives in the panel's equation element (`text` style field), not in a new Device field: a user who
+  deletes that element in the panel editor loses the shown text (not the circuit); setting an equation rebuilds it.
+- Implicit multiply has the precedence of `*` (`1/2A` is (1/2)·A). `not` binds tighter than comparisons
+  (`not A > B` is (not A) > B), as the plan's precedence list says.
+- Beyond the plan's guards: `exp` caps its argument at 88 and `db` at 770 (finite in float); `todb(x)` reads |x| floored
+  at 1e-10 (−200 dB), `clip(x, lo, hi)` with lo > hi gives hi (the atom's min(max(x, lo), hi)).
+- A constant divisor is a multiply by its reciprocal (`A/3` may differ from a true division in the last bit; `wrap(A, k)`
+  exactly on a period boundary may land on the range's other end).
+- The radial menu moved to a right-click (the left click types); its leaves are `mathTemplates()` — the 29 old ops plus
+  `A * (1 - B)`.
