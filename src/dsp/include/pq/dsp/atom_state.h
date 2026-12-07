@@ -268,6 +268,14 @@ struct alignas(32) GranularState {
   uint32_t pad[6];
 };
 
+// CV.1: convolve (1 lane): the engine lives on the slot (pq/dsp/convolve.h); the state keeps the silence count for the
+// sleep rule — frames of exactly silent input since the last non-zero one, and the engine's tail at the last call.
+struct alignas(32) ConvolveState {
+  uint64_t silent;
+  uint32_t tail;
+  uint32_t pad[5];
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -426,6 +434,7 @@ static_assert(sizeof(SampleReadState) == 160);
 static_assert(sizeof(SampleScrubState) == 32);
 static_assert(sizeof(SamplerWarpState) == kSamplerWarpWords * 32 + 32 + kSamplerWarpScratchFloats * 4);
 static_assert(sizeof(ParamRampState) == 160);
+static_assert(sizeof(ConvolveState) == 32);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

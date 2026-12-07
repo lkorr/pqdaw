@@ -121,6 +121,7 @@ struct SampleBinding {
   std::vector<float> slices;
   std::vector<float> markers;  // SM.4: warp markers, (frame, beat) pairs
   std::vector<float> harmonics;  // SM.6: harmonic grains' (n, d) pairs
+  std::vector<float> prep;       // CV.1: a convolver's prep params (pq/meta/convolver.h convolverPrepVector)
   friend bool operator==(const SampleBinding&, const SampleBinding&) = default;
 };
 struct ResourceRequest {
@@ -129,6 +130,9 @@ struct ResourceRequest {
   // SM.5 (a Sample request): the expansion plays Complex / Complex Pro, so the slot needs a stretcher per voice lane
   // (pq/dsp/sampler_stretch.h; the link builds them before the image and frees them when no request asks).
   bool stretch = false;
+  // CV.1 (a Sample request): the slot carries a convolution engine (dsp::SampleSlot::setConvolver), built by the link
+  // from the published sample (none: the built-in IR) and the binding's prep params.
+  bool convolve = false;
   friend bool operator==(const ResourceRequest&, const ResourceRequest&) = default;
 };
 

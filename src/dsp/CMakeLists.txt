@@ -46,8 +46,10 @@ pq_add_module(pq_dsp
     src/warp_voice.cpp
     src/stretch_pool.cpp  # T6.5 (SM.5: moved from pq_engine): the phase-vocoder stretchers (signalsmith-stretch)
     src/sampler_stretch.cpp  # SM.5: the Sampler's Complex / Complex Pro voices (a stretcher per voice lane)
+    src/convolve.cpp  # CV.1: the convolution engine (non-uniformly partitioned, PFFFT)
+    src/kernels_convolve.cpp  # CV.1: the convolve atom
   DEPS pq_core
-  PRIVATE_DEPS pq_signalsmith
+  PRIVATE_DEPS pq_signalsmith pq_pffft
 )
 # T6.5: signalsmith-stretch is third-party code instantiated in this TU alone: its warnings off there (/bigobj: the
 # library's templates exceed MSVC's default section count).

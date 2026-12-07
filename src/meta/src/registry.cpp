@@ -5,6 +5,7 @@
 
 #include "pq/graph/patch_file.h"
 #include "pq/meta/band_wave.h"
+#include "pq/meta/convolver.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/loudness.h"
 #include "pq/meta/noise.h"
@@ -50,6 +51,7 @@ struct Registry {
     types.push_back(&waterfallType());          // VZ.7
     types.push_back(&stereoSpectrogramType());  // VZ.7
     types.push_back(&samplerType());            // SM.2
+    types.push_back(&convolverType());          // CV.1
   }
 };
 

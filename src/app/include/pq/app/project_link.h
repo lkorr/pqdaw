@@ -1265,6 +1265,7 @@ private:
     double sampleRate = 0;
     bool samplePublished = false;
     uint32_t stretchLanes = 0;  // SM.5: the stretchers its lowering asks for (0: none)
+    bool convolve = false;      // CV.1: the slot carries a convolution engine (built after each publish)
     std::shared_ptr<GrainTap> grainTap;  // SM.6: a GrainTap request's tap (hung on its instance's sample slot)
   };
   using MetaKey = std::tuple<uint32_t, std::string, uint32_t>;  // device, path, request index

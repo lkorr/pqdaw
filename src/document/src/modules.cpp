@@ -18,6 +18,8 @@
 
 #include "pq/document/meta.h"
 #include "pq/document/panel.h"
+#include "pq/dsp/svf_design.h"
+#include "pq/meta/convolver.h"
 #include "pq/meta/noise.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/user_defaults.h"
@@ -26,7 +28,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 38> kModules = {{
+constexpr std::array<ModuleInfo, 39> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -159,6 +161,11 @@ constexpr std::array<ModuleInfo, 38> kModules = {{
      "delays of scattered lengths, a damping shelf and a second Matrix. Size sets the delay lengths, Decay the time "
      "the tail takes to fall 60 dB, Damp how much faster the highs die, Mod a slow wobble of the delay times. Room, "
      "Hall and Plate are three patches behind the same panel; open the group to see and change the modules."},
+    // CV.1 (docs/plans/CV.md).
+    {ModuleKind::Convolution, "convolution", "Convolution Reverb",
+     "A reverb that plays back a recorded space: the input convolved with an impulse response (a sample, or the "
+     "built-in one), with no added latency. Predelay before it, Low Cut, High Cut, Width and Gain on the wet signal, and "
+     "an equal-power dry / wet."},
 }};
 
 struct Builder {
@@ -432,7 +439,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Pack:
     case ModuleKind::Spread:
     case ModuleKind::Matrix:
-    case ModuleKind::Reverb: break;
+    case ModuleKind::Reverb:
+    case ModuleKind::Convolution: break;
   }
   return {};
 }
@@ -621,7 +629,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Pack:
     case ModuleKind::Spread:
     case ModuleKind::Matrix:
-    case ModuleKind::Reverb: break;
+    case ModuleKind::Reverb:
+    case ModuleKind::Convolution: break;
   }
   return p;
 }
@@ -800,6 +809,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Spread) return spreadBlocks(ids);
   if (k == ModuleKind::Matrix) return matrixBlocks(ids);
   if (k == ModuleKind::Reverb) return reverbBlocks(ids);
+  if (k == ModuleKind::Convolution) return convolutionBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -3803,6 +3813,139 @@ std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group) {
     if (slot != nullptr && !slot->valid()) *slot = d->id;
   }
   info.complete = r.size.valid() && r.decay.valid() && r.damp.valid() && r.mod.valid() && r.predelay.valid() && r.mix.valid();
+  return info;
+}
+
+// ---- CV.1: the Convolution Reverb (modules.h "the Convolution Reverb"; docs/plans/CV.md) -------------------------------------
+
+ConvRole convRole(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kConvRoleSetting);
+  if (v == nullptr || v->value < 1.0 || v->value > 6.0 || v->value != std::floor(v->value)) return ConvRole::None;
+  return static_cast<ConvRole>(static_cast<uint8_t>(v->value));
+}
+
+dsp::Curve convCurve(ConvRole role) {
+  switch (role) {
+    case ConvRole::Predelay:
+      return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, kConvPredelayMax, std::log2(81.0)), dsp::CurveUnit::Seconds);
+    case ConvRole::LowCut: return octave(kConvLowCutMin, kConvLowCutMax, dsp::CurveUnit::Hz);
+    case ConvRole::HighCut: return octave(kConvHighCutMin, kConvHighCutMax, dsp::CurveUnit::Hz);
+    case ConvRole::Width: return detent(linear(0.0, 2.0, dsp::CurveUnit::Percent), 1.0);
+    case ConvRole::Gain: return detent(gainDb(kConvGainMin, kConvGainMax), 0.0);
+    case ConvRole::Mix:
+    case ConvRole::None: break;
+  }
+  return linear(0.0, 1.0, dsp::CurveUnit::Percent);
+}
+
+Panel convolutionPanel(const ConvolutionRoles& r, std::string_view irName) {
+  Panel p;
+  p.width = 332.0f;
+  p.height = 92.0f;
+  p.elements.push_back(plate(p.width, p.height, 8.0));
+  p.elements.push_back(caption(2, 10, 7, 120, 12, "Convolution Reverb"));
+  const std::string name(irName.empty() ? kConvBuiltInName : irName);
+  PanelElement ir = caption(kConvIrElement, 136, 7, 186, 12, name.c_str());
+  ir.setField(styleText("align", "right"));
+  p.elements.push_back(std::move(ir));
+  const std::string y(kValueOutput);
+  const DeviceId knobs[] = {r.mix, r.predelay, r.lowCut, r.highCut, r.width, r.gain};
+  for (uint32_t i = 0; i < std::size(knobs); ++i)
+    p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
+  return p;
+}
+
+BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, ConvolutionRoles* roles) {
+  ConvolutionRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, r.group);
+  auto knob = [&](const char* name, ConvRole role, double value) {
+    const Sig s = k.val(name, convCurve(role), value);
+    addRole(k, s, kConvRoleSetting, static_cast<double>(role));
+    return s;
+  };
+  const Sig mix = knob("Mix", ConvRole::Mix, kConvDefaultMix), predelay = knob("Predelay", ConvRole::Predelay, 0.0);
+  const Sig lowCut = knob("Low Cut", ConvRole::LowCut, kConvLowCutMin);
+  const Sig highCut = knob("High Cut", ConvRole::HighCut, kConvHighCutMax);
+  const Sig width = knob("Width", ConvRole::Width, 1.0), gain = knob("Gain", ConvRole::Gain, 0.0);
+  r.mix = mix.dev, r.predelay = predelay.dev, r.lowCut = lowCut.dev, r.highCut = highCut.dev, r.width = width.dev;
+  r.gain = gain.dev;
+
+  // In → Predelay (a jump of the time crossfades, as the Delay Tap's) → the Convolver.
+  const DeviceId pre = k.block("delay_fade", "Predelay", {{"x", k.in()}, {"time", predelay}, {"crossfade", k.k(1.0)}});
+  k.setting(pre, "max", kConvPredelayMax);
+  k.setting(pre, "fade", kDelayTapFadeSeconds);
+  r.convolver = k.b.add(std::string(kMetaDevicePrefix) + "convolver", "Convolver");
+  if (o.sample != 0)
+    if (const meta::Type* t = meta::findType("convolver")) {
+      auto e = std::make_shared<Device>(*k.b.set.devices.back());
+      MetaInstance in = defaultMetaInstance(*t);
+      in.data = meta::convolverData(o.sample);
+      e->meta = std::make_shared<const MetaMap>(MetaMap{MetaEntry{"", std::move(in)}});
+      k.b.set.devices.back() = std::move(e);
+    }
+  // Predelay 0 (the knob's bottom): the input itself, so the module adds no latency (delay_fade's least is a sample).
+  const Sig on = k.op("gt", "Predelay > 0", {{"a", predelay}, {"b", k.k(0.0)}});
+  const Sig into = k.op("select", "predelayed", {{"cond", on}, {"a", Sig{pre, "out"}}, {"b", k.in()}});
+  k.b.wire(into.dev, into.port, r.convolver, "in");
+  const Sig wet{r.convolver, "out"};
+
+  // Low Cut, High Cut (Butterworth: Q 0.707), then Width (a · x + b · swap(x)) and Gain.
+  const DeviceId lc = k.block("svf", "Low Cut", {{"x", wet}, {"cutoff", lowCut}, {"q", k.k(0.7071)}, {"gain", k.k(1.0)}});
+  k.setting(lc, "mode", static_cast<double>(dsp::SvfMode::Highpass));
+  const DeviceId hc =
+      k.block("svf", "High Cut", {{"x", Sig{lc, "out"}}, {"cutoff", highCut}, {"q", k.k(0.7071)}, {"gain", k.k(1.0)}});
+  k.setting(hc, "mode", static_cast<double>(dsp::SvfMode::Lowpass));
+  const Sig cut{hc, "out"};
+  const DeviceId left = k.block("channel", "L", {{"x", cut}});
+  k.setting(left, "index", 0.0);
+  const DeviceId right = k.block("channel", "R", {{"x", cut}});
+  k.setting(right, "index", 1.0);
+  const Sig swapped = k.op("pack", "R | L", {{"in0", Sig{right, "out"}}, {"in1", Sig{left, "out"}}});
+  const Sig a = k.op("muladd", "(1 + w) / 2", {{"a", width}, {"b", k.k(0.5)}, {"c", k.k(0.5)}});
+  const Sig b = k.op("muladd", "(1 - w) / 2", {{"a", width}, {"b", k.k(-0.5)}, {"c", k.k(0.5)}});
+  const Sig wide = k.op("muladd", "width", {{"a", cut}, {"b", a}, {"c", k.op("mul", "swap · b", {{"a", swapped}, {"b", b}})}});
+  const Sig level = k.op("mul", "gain", {{"a", wide}, {"b", gain}});
+
+  // Dry / wet, equal power: sin(Mix · π/2) on the wet, sin((Mix + 1) · π/2) = cos(Mix · π/2) on the dry.
+  const Sig phase = k.op("mul", "Mix / 4", {{"a", mix}, {"b", k.k(0.25)}});
+  const Sig gw = k.op("sine", "wet gain", {{"phase", phase}});
+  const Sig gd = k.op("sine", "dry gain", {{"phase", k.op("add", "+ 1/4", {{"a", phase}, {"b", k.k(0.25)}})}});
+  const Sig out =
+      k.op("muladd", "dry/wet", {{"a", k.in()}, {"b", gd}, {"c", k.op("mul", "wet level", {{"a", level}, {"b", gw}})}});
+  k.out(out);
+
+  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
+                            convolutionPanel(r, o.irName));
+  if (roles != nullptr) *roles = r;
+  return k.finish(std::move(g));
+}
+
+std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  ConvolutionInfo info;
+  ConvolutionRoles& r = info.roles;
+  r.group = group;
+  for (const Device* d : groupMembers(loc.track->devices, group)) {
+    if (d->group != group) continue;  // (direct members only)
+    if (isMetaDevice(*d) && metaDeviceType(*d) == "convolver" && !r.convolver.valid()) r.convolver = d->id;
+    if (!isValueDevice(*d)) continue;
+    DeviceId* slot = nullptr;
+    switch (convRole(*d)) {
+      case ConvRole::Mix: slot = &r.mix; break;
+      case ConvRole::Predelay: slot = &r.predelay; break;
+      case ConvRole::LowCut: slot = &r.lowCut; break;
+      case ConvRole::HighCut: slot = &r.highCut; break;
+      case ConvRole::Width: slot = &r.width; break;
+      case ConvRole::Gain: slot = &r.gain; break;
+      case ConvRole::None: break;
+    }
+    if (slot != nullptr && !slot->valid()) *slot = d->id;
+  }
+  if (!r.convolver.valid()) return std::nullopt;
+  info.complete = r.mix.valid() && r.predelay.valid() && r.lowCut.valid() && r.highCut.valid() && r.width.valid() &&
+                  r.gain.valid();
   return info;
 }
 

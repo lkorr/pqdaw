@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "pq/dsp/convolve.h"
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/document/commands.h"
@@ -859,6 +860,13 @@ EditResult setMetaData(const Project& p, DeviceId device, std::string path, std:
 // Errors: NotFound (no such device or sample), InvalidArgument (not a Sampler, a slice < 0 or not finite).
 EditResult setSamplerSample(const Project& p, DeviceId sampler, SampleId sample, std::optional<double> rootHz,
                             std::vector<float> slices);
+// CV.1: a Convolution Reverb's IR (`group`: the group or its meta:convolver engine): the engine's sample (invalid: the
+// built-in IR; its prep params kept) and the panel's IR name (modules.h kConvIrElement: the sample's display name) in ONE
+// undo step; and its prep params (pq/dsp/convolve.h ConvPrep, the sample kept). Data writes: no compile — the link
+// re-prepares the IR off the audio thread and the new engine crossfades in. Errors: NotFound (no such device or
+// sample), InvalidArgument (not a Convolution Reverb).
+EditResult setConvolutionIr(const Project& p, DeviceId group, SampleId sample);
+EditResult setConvolutionPrep(const Project& p, DeviceId group, const dsp::ConvPrep& prep);
 // SM.12 (docs/plans/SM.md "SM.12"): SLICING — how a Sampler's slice table is made, a data write (no recompile). The
 // engine's data keeps the way (`sliceBy`) and its amounts (`sensitivity`, `sliceBeats`, `sliceCount`) for the panel.
 //   Manual     the slices as they are (drawn in the editor)

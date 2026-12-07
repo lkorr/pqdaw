@@ -248,6 +248,16 @@
 //                                     first reset. The slot's GrainTap (SampleSlot::grainTap) gets the live grains.
 //   sample_scrub (pos) → (out, right)  (cubic) a read of the newest entry at pos ∈ [0, 1] of its length (outside: 0),
 //                                     both channels, at the mip level of the block's fastest |Δpos| · length per sample.
+//   convolve (xL, xR) → (outL, outR)  CV.1 (pq/dsp/convolve.h): the convolution of x with the slot's engine's IR
+//                                     (SampleSlot::convolver: built off the audio thread from the slot's sample and
+//                                     the instance's prep params, or the built-in IR), zero latency, non-uniformly
+//                                     partitioned (a direct 64-tap head, then FFT partitions 64 … 8192 whose work is
+//                                     spread evenly over 64-frame ticks). Mono IR: both channels; stereo: L → L, R →
+//                                     R. A swapped engine crossfades from the old one over kConvFadeFrames. No engine:
+//                                     0. One lane only (an effect: a voice context finds no kernel), x Blk only. Silence:
+//                                     a Memory atom whose state decays (hasDecayState): after the engine's tail
+//                                     (ConvEngine::tailFrames, ≈ the IR's length + 2 periods of its largest partition)
+//                                     of exactly silent input its output is exactly 0.
 // Cubic = 4-point, 3rd-order Hermite (Catmull-Rom); linear = 2-point.
 // Tuning (T2.6, SPEC §3.3; pq/dsp/tuning_table.h):
 //   tuning_hz (degree, equave, hz, cents, generator, period, stretch, reference) → (hz, cents)
@@ -420,6 +430,8 @@ enum class Atom : uint16_t {
   Granular,
   // FD.6: the whole-sample delay read and its split read (see "Memory" above; appended)
   DelayWhole, DelayReadWhole,
+  // CV.1: partitioned convolution with the slot's IR (see "Tables" above; appended)
+  Convolve,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);
@@ -446,6 +458,7 @@ struct KernelInfo {
   Resource resource;
   bool inPlaceOk;         // output 0 may alias an input (element-wise stateless atoms)
   bool readsLanes = false;  // SM.14: reads KernelArgs::laneMask (stateful per-lane kernels that stop a freed lane)
+  bool oneLane = false;     // CV.1: a 1-lane kernel only (convolve: global audio, its ports say so; 8 lanes: none)
 };
 
 const KernelInfo& kernelInfo(Atom a) noexcept;  // RT-safe

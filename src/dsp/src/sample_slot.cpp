@@ -2,6 +2,7 @@
 #include "pq/dsp/sample_slot.h"
 
 #include "pq/core/grain_tap.h"
+#include "pq/dsp/convolve.h"
 #include "pq/dsp/sampler_stretch.h"
 
 #include <algorithm>
@@ -41,8 +42,19 @@ void SampleSlot::setGrainTap(std::shared_ptr<GrainTap> tap, EpochReclaimer& recl
   grainOwner_ = std::move(tap);
 }
 
+void SampleSlot::setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer) {
+  std::lock_guard lock(writeMutex_);
+  ConvEngine* cur = conv_.load(std::memory_order_acquire);
+  if (cur != nullptr)
+    if (ConvEngine* older = cur->detachPrevious()) reclaimer.retire(older);  // a fade still running is cut
+  if (engine != nullptr) engine->adoptPrevious(cur);  // (before it is published)
+  else if (cur != nullptr) reclaimer.retire(cur);
+  conv_.store(engine.release(), std::memory_order_release);
+}
+
 SampleSlot::~SampleSlot() {
   delete stretch_.load(std::memory_order_acquire);  // SM.5
+  delete conv_.load(std::memory_order_acquire);     // CV.1 (and its previous)
   // No image reads the slot any more (they hold it alive): every entry still on the chain is ours.
   const Entry* e = entry_.load(std::memory_order_acquire);
   while (e != nullptr) {
@@ -131,6 +143,8 @@ Status SampleSlot::publish(SampleSource src, double engineRate, EpochReclaimer& 
 void SampleSlot::sweep(EpochReclaimer& reclaimer) {
   std::lock_guard lock(writeMutex_);
   retireOld(std::chrono::steady_clock::now(), reclaimer);
+  if (ConvEngine* cur = conv_.load(std::memory_order_acquire))  // CV.1: a faded-out previous engine
+    if (ConvEngine* old = cur->takeFadedPrevious()) reclaimer.retire(old);
 }
 
 uint32_t SampleSlot::entries() const {

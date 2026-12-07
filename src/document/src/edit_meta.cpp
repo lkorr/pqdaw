@@ -2,11 +2,14 @@
 #include "edit_common.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
+#include "pq/meta/convolver.h"
 #include "pq/meta/sampler.h"
+#include "pq/document/modules.h"
 #include "pq/document/midi_key.h"
 #include "pq/dsp/warp_voice.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <cmath>
 
 namespace pq::doc::ops {
@@ -109,6 +112,85 @@ EditResult setSamplerSample(const Project& p, DeviceId sampler, SampleId sample,
   return e;
 }
 
+
+// ---- CV.1: a Convolution Reverb's IR and prep params ---------------------------------------------------------------------
+
+namespace {
+
+struct ConvolverAt {
+  DeviceId engine, group;  // group invalid: the engine stands alone
+  const Track* track = nullptr;
+};
+Result<ConvolverAt> convolverAt(const Project& p, DeviceId device) {
+  const DeviceLoc l = findDevice(p, device);
+  if (!l.track) return notFound("device not found");
+  auto isEngine = [](const Device& d) { return isMetaDevice(d) && metaDeviceType(d) == "convolver"; };
+  ConvolverAt at;
+  at.track = l.track;
+  if (isEngine(*l.device)) {
+    at.engine = device;
+    if (l.device->group.valid() && convolutionInfo(p, l.device->group)) at.group = l.device->group;
+  } else if (std::optional<ConvolutionInfo> info = convolutionInfo(p, device)) {
+    at.engine = info->roles.convolver;
+    at.group = device;
+  }
+  if (!at.engine.valid()) return invalid("not a Convolution Reverb");
+  return at;
+}
+
+const meta::DataValue* convolverDataOf(const Project& p, DeviceId engine) {
+  const Device* d = findDevice(p, engine).device;
+  const MetaInstance* in = d != nullptr ? d->metaAt("") : nullptr;
+  return in != nullptr ? in->data.get() : nullptr;
+}
+
+}  // namespace
+
+EditResult setConvolutionIr(const Project& p, DeviceId group, SampleId sample) {
+  Result<ConvolverAt> at = convolverAt(p, group);
+  if (!at) return std::move(at).error();
+  const SampleRef* ref = sample.valid() ? findSample(p, sample) : nullptr;
+  if (sample.valid() && ref == nullptr) return notFound("sample not found");
+  const meta::DataValue* old = convolverDataOf(p, at->engine);
+  Result<Edit> data = setMetaData(p, at->engine, "", "convolver",
+                                  meta::convolverData(sample.valid() ? sample.value : 0, meta::convolverPrep(old)));
+  if (!data) return std::move(data).error();
+  Edit e = makeEdit("Set Convolution IR");
+  e.devices.push_back(at->engine);
+  e.tracks.push_back(at->track->id);
+  for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
+  // The panel's IR name (CV.1's minimal panel: its kConvIrElement label).
+  if (at->group.valid()) {
+    const Device* g = findDevice(p, at->group).device;
+    if (g != nullptr && g->panel != nullptr) {
+      Panel panel = *g->panel;
+      const std::string name = ref == nullptr ? std::string(kConvBuiltInName)
+                               : !ref->displayName.empty() ? ref->displayName
+                                                           : std::filesystem::path(ref->path).stem().string();
+      bool changed = false;
+      for (PanelElement& el : panel.elements)
+        if (el.id == kConvIrElement) {
+          el.setField(styleText("text", name));
+          changed = true;
+        }
+      if (changed) batchOf(e).commands.push_back(SetGroupPanel{at->group, std::make_shared<const Panel>(std::move(panel))});
+    }
+  }
+  return e;
+}
+
+EditResult setConvolutionPrep(const Project& p, DeviceId group, const dsp::ConvPrep& prep) {
+  Result<ConvolverAt> at = convolverAt(p, group);
+  if (!at) return std::move(at).error();
+  const meta::DataValue* old = convolverDataOf(p, at->engine);
+  Result<Edit> data = setMetaData(p, at->engine, "", "convolver", meta::convolverData(meta::convolverSample(old), prep));
+  if (!data) return std::move(data).error();
+  Edit e = makeEdit("Set Convolution IR Prep");
+  e.devices.push_back(at->engine);
+  e.tracks.push_back(at->track->id);
+  for (Command& c : batchOf(*data).commands) batchOf(e).commands.push_back(std::move(c));
+  return e;
+}
 
 // ---- SM.12: slicing, Slice to Notes ----------------------------------------------------------------------------------
 

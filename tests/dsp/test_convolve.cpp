@@ -1,0 +1,349 @@
+// CV.1 (docs/plans/CV.md "CV.1"; pq/dsp/convolve.h): the convolution engine and the `convolve` atom —
+//   impulse     an impulse in gives the IR out (error ≤ −100 dB of its peak) for IR lengths 1, B − 1, B, B + 1, a few
+//               levels' worth and 10 s, at block sizes 16 … 2048 and odd ones (1, 17, 333, 1000)
+//   reference   white noise through mono and stereo IRs against a double-precision direct convolution (≤ −100 dB of
+//               the output's peak), across every level and the largest partition
+//   latency     zero: a one-tap IR passes the input bit for bit, the first output of an impulse is h[0]
+//   swap        a new engine on the slot: the first frame after the swap is the old engine's (to the fade's first
+//               step), the fade is the equal-power mix of the two, after it the new engine's alone
+//   silence     after the engine's tail of silent input the output is exactly 0 and the atom's state says so
+//   prep        trim / length / reverse / stretch / resample / decay / normalisation; the default IR
+//   rt          process, run, the kernel and a swap's fade allocate nothing (RtScope)
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <random>
+#include <vector>
+
+#include "pq/core/alloc_trap.h"
+#include "pq/core/epoch_reclaimer.h"
+#include "pq/dsp/atom_state.h"
+#include "pq/dsp/atoms.h"
+#include "pq/dsp/convolve.h"
+#include "pq/dsp/sample_slot.h"
+
+using namespace pq::dsp;
+
+namespace {
+
+ConvIr noiseIr(uint32_t frames, uint32_t channels, uint32_t seed, double rate = 48000.0) {
+  ConvIr ir;
+  ir.channels = channels;
+  ir.rate = rate;
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  const double k = -6.9 / std::max(1.0, 0.5 * frames);  // a decay, so late partitions are small (as in a reverb)
+  for (uint32_t c = 0; c < channels; ++c) {
+    ir.ch[c].resize(frames);
+    for (uint32_t i = 0; i < frames; ++i) ir.ch[c][i] = static_cast<float>(u(rng) * std::exp(k * i));
+  }
+  return ir;
+}
+
+// Runs `in` (two channels) through `e` in blocks of `block` (cycling through `blocks` when given).
+std::vector<std::vector<float>> render(ConvEngine& e, const std::vector<std::vector<float>>& in, uint32_t block,
+                                       const std::vector<uint32_t>& blocks = {}) {
+  const size_t n = in[0].size();
+  std::vector<std::vector<float>> out(2, std::vector<float>(n, 0.0f));
+  size_t pos = 0;
+  for (size_t b = 0; pos < n; ++b) {
+    const uint32_t len = static_cast<uint32_t>(std::min<size_t>(blocks.empty() ? block : blocks[b % blocks.size()], n - pos));
+    e.process(in[0].data() + pos, in[1].data() + pos, out[0].data() + pos, out[1].data() + pos, len);
+    pos += len;
+  }
+  return out;
+}
+
+double peakOf(const std::vector<float>& v) {
+  double p = 0.0;
+  for (float x : v) p = std::max(p, static_cast<double>(std::fabs(x)));
+  return p;
+}
+
+// Impulse at frame 0 on both channels; the output must be the IR (channel c of a stereo IR, the one channel of a mono).
+void checkImpulse(const ConvIr& ir, uint32_t block, const std::vector<uint32_t>& blocks = {},
+                  uint32_t maxPartition = kConvMaxPartition, bool spread = true) {
+  auto e = ConvEngine::build(ir, maxPartition, spread);
+  const size_t n = ir.frames() + 3 * kConvMaxPartition;
+  std::vector<std::vector<float>> in(2, std::vector<float>(n, 0.0f));
+  in[0][0] = in[1][0] = 1.0f;
+  const auto out = render(*e, in, block, blocks);
+  for (uint32_t c = 0; c < 2; ++c) {
+    const std::vector<float>& h = ir.ch[ir.channels == 2 ? c : 0];
+    double err = 0.0;
+    for (size_t i = 0; i < n; ++i) err = std::max(err, std::fabs(out[c][i] - (i < h.size() ? h[i] : 0.0)));
+    const double rel = err / peakOf(h);
+    INFO("IR " << ir.frames() << " frames, block " << block << (blocks.empty() ? "" : " (mixed)") << ", max partition "
+               << maxPartition << (spread ? "" : " unspread") << ", channel " << c
+               << ": worst error " << 20.0 * std::log10(std::max(rel, 1e-30)) << " dB of the peak");
+    CHECK(rel <= 1e-5);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("CV.1 convolve: an impulse gives the IR (≤ −100 dB) for IR lengths 1, B − 1, B, B + 1, levels, at block sizes 16 … 2048 and odd") {
+  const std::vector<uint32_t> lengths = {1, kConvBlock - 1, kConvBlock, kConvBlock + 1, 8 * kConvBlock + 5, 40000};
+  const std::vector<uint32_t> blocks = {16, 64, 128, 256, 512, 2048, 1, 17, 333, 1000};
+  for (uint32_t len : lengths)
+    for (uint32_t ch : {1u, 2u}) {
+      const ConvIr ir = noiseIr(len, ch, len * 7 + ch);
+      for (uint32_t b : blocks) {
+        if (b == 1 && len > 1000) continue;  // (frame by frame: covered by the shorter IRs)
+        checkImpulse(ir, b);
+      }
+      checkImpulse(ir, 0, {5, 64, 300, 1, 2048, 63, 65});  // a different size every call
+    }
+  // Other largest partitions (the level layout for any power of two) and the unspread schedule (the bench's).
+  const ConvIr ir = noiseIr(70000, 2, 3);
+  for (uint32_t p : {64u, 128u, 1024u, 4096u, 16384u}) checkImpulse(ir, 0, {100, 64, 7}, p);
+  checkImpulse(ir, 128, {}, kConvMaxPartition, false);
+}
+
+TEST_CASE("CV.1 convolve: a 10 s stereo IR — an impulse gives it (≤ −100 dB) at blocks 16, 333, 2048" * doctest::test_suite("slow")) {
+  const ConvIr ir = noiseIr(480000, 2, 99);
+  for (uint32_t b : {16u, 333u, 2048u}) checkImpulse(ir, b);
+}
+
+TEST_CASE("CV.1 convolve: white noise against a double-precision direct convolution, mono and stereo IRs") {
+  for (uint32_t ch : {1u, 2u})
+    for (uint32_t len : {300u, 7000u, 60000u}) {  // level 0; levels 0 … 2; the largest partition
+      const ConvIr ir = noiseIr(len, ch, 11 * len + ch);
+      auto e = ConvEngine::build(ir);
+      const size_t n = 30000;
+      std::vector<std::vector<float>> in(2, std::vector<float>(n));
+      std::mt19937 rng(5);
+      std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+      for (auto& v : in)
+        for (float& x : v) x = u(rng);
+      const auto out = render(*e, in, 0, {128, 77, 512, 1});
+      for (uint32_t c = 0; c < 2; ++c) {
+        const std::vector<float>& h = ir.ch[ch == 2 ? c : 0];
+        double err = 0.0, peak = 0.0;
+        for (size_t i = 0; i < n; i += 7) {  // every 7th output (the reference is O(n · len))
+          double ref = 0.0;
+          for (size_t k = 0; k < h.size() && k <= i; ++k) ref += static_cast<double>(h[k]) * in[c][i - k];
+          err = std::max(err, std::fabs(out[c][i] - ref));
+          peak = std::max(peak, std::fabs(ref));
+        }
+        INFO("IR " << len << " × " << ch << ", channel " << c << ": " << 20.0 * std::log10(err / peak) << " dB");
+        CHECK(err / peak <= 1e-5);
+      }
+    }
+}
+
+TEST_CASE("CV.1 convolve: zero latency — a one-tap IR passes the input bit for bit; an impulse's first output is h[0]") {
+  ConvIr one;
+  one.channels = 1;
+  one.ch[0] = {1.0f};
+  auto e = ConvEngine::build(one);
+  std::vector<std::vector<float>> in(2, std::vector<float>(5000));
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (auto& v : in)
+    for (float& x : v) x = u(rng);
+  const auto out = render(*e, in, 0, {100, 7, 64});
+  CHECK(out[0] == in[0]);
+  CHECK(out[1] == in[1]);
+  const ConvIr ir = noiseIr(5000, 2, 4);
+  auto f = ConvEngine::build(ir);
+  std::vector<std::vector<float>> imp(2, std::vector<float>(64, 0.0f));
+  imp[0][0] = imp[1][0] = 1.0f;
+  const auto o = render(*f, imp, 64);
+  CHECK(o[0][0] == ir.ch[0][0]);
+  CHECK(o[1][0] == ir.ch[1][0]);
+}
+
+TEST_CASE("CV.1 convolve: a swapped engine crossfades from the old one (equal power), then plays alone") {
+  pq::EpochReclaimer reclaimer(1);
+  const auto id = *reclaimer.registerReader();
+  SampleSlot slot;
+  const ConvIr a = noiseIr(6000, 2, 1), b = noiseIr(9000, 2, 2);
+  slot.setConvolver(ConvEngine::build(a), reclaimer);
+  // References: the old engine alone and the new engine alone (fresh, from the swap on).
+  auto oldOnly = ConvEngine::build(a);
+  auto newOnly = ConvEngine::build(b);
+  const size_t n = 20000, swapAt = 7000;
+  std::vector<float> xl(n), xr(n);
+  std::mt19937 rng(8);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (size_t i = 0; i < n; ++i) xl[i] = u(rng), xr[i] = u(rng);
+  std::vector<float> yl(n), yr(n), ol(n), orr(n), nl(n, 0.0f), nr(n, 0.0f);
+  oldOnly->process(xl.data(), xr.data(), ol.data(), orr.data(), static_cast<uint32_t>(n));
+  newOnly->process(xl.data() + swapAt, xr.data() + swapAt, nl.data() + swapAt, nr.data() + swapAt, static_cast<uint32_t>(n - swapAt));
+  size_t pos = 0;
+  const uint32_t blocks[] = {128, 31, 500};
+  for (size_t k = 0; pos < n; ++k) {
+    if (pos == swapAt) slot.setConvolver(ConvEngine::build(b), reclaimer);
+    uint32_t len = static_cast<uint32_t>(std::min<size_t>(blocks[k % 3], n - pos));
+    if (pos < swapAt) len = static_cast<uint32_t>(std::min<size_t>(len, swapAt - pos));
+    slot.convolver()->run(xl.data() + pos, xr.data() + pos, yl.data() + pos, yr.data() + pos, len);
+    pos += len;
+    reclaimer.quiescent(id);
+  }
+  for (size_t i = 0; i < swapAt; ++i) REQUIRE(yl[i] == ol[i]);
+  double worstFade = 0.0, worstAfter = 0.0;
+  for (size_t i = swapAt; i < n; ++i) {
+    const size_t f = i - swapAt;
+    if (f < kConvFadeFrames) {
+      const double th = (f + 0.5) * 3.14159265358979323846 / 2.0 / kConvFadeFrames;
+      worstFade = std::max(worstFade, std::fabs(yl[i] - (std::sin(th) * nl[i] + std::cos(th) * ol[i])));
+    } else {
+      worstAfter = std::max(worstAfter, static_cast<double>(std::fabs(yl[i] - nl[i])));
+    }
+  }
+  CHECK(worstFade < 1e-5);
+  CHECK(worstAfter == 0.0);
+  // The first frame after the swap is the old engine's to within the fade's first step (sin(π/4/2048) ≈ 4e−4).
+  CHECK(std::fabs(yl[swapAt] - ol[swapAt]) <= 1e-3 * (std::fabs(ol[swapAt]) + std::fabs(nl[swapAt])) + 1e-6);
+  CHECK_FALSE(slot.convolver()->fading());
+  slot.sweep(reclaimer);  // the faded engine is retired
+  reclaimer.quiescent(id);
+  CHECK(reclaimer.pending() >= 1);
+  reclaimer.collect();
+  reclaimer.unregisterReader(id);
+}
+
+TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the output is exactly 0 and the state is small") {
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  const ConvIr ir = noiseIr(30000, 2, 6);
+  slot.setConvolver(ConvEngine::build(ir), reclaimer);
+  const uint32_t tail = slot.convolver()->tailFrames();
+  CHECK(tail >= ir.frames());
+  CHECK(tail <= ir.frames() + 3 * kConvMaxPartition + 2 * kConvBlock);
+  const KernelInfo& info = kernelInfo(Atom::Convolve);
+  CHECK(info.oneLane);
+  CHECK(findKernel(Atom::Convolve, 8, 0) == nullptr);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  REQUIRE(fn != nullptr);
+  CHECK(hasDecayState(Atom::Convolve));
+  ConvolveState st{};
+  StateInit init;
+  initState(Atom::Convolve, &st, init);
+  constexpr uint32_t kB = 256;
+  std::vector<float> xl(kB, 0.0f), xr(kB, 0.0f), yl(kB), yr(kB);
+  const float* ins[2] = {xl.data(), xr.data()};
+  float* outs[2] = {yl.data(), yr.data()};
+  const KernelArgs args{ins, outs, &st, &slot, kB, 2, 2, 0};
+  xl[3] = 1.0f;
+  xr[10] = -0.5f;
+  fn(args);
+  xl[3] = 0.0f;
+  xr[10] = 0.0f;
+  uint64_t silent = 0;
+  bool small = false, nonZeroAfterSmall = false, sounded = false;
+  for (uint32_t b = 0; b < (tail + 20000) / kB; ++b) {
+    fn(args);
+    silent += kB;
+    for (uint32_t i = 0; i < kB; ++i) {
+      if (yl[i] != 0.0f || yr[i] != 0.0f) {
+        sounded = true;
+        if (small) nonZeroAfterSmall = true;
+      }
+    }
+    const bool s = decayStateSmall(Atom::Convolve, &st, 1e-9f);
+    if (s && !small) MESSAGE("small after " << silent << " silent frames (tail " << tail << ")");
+    if (!s) CHECK(silent < tail);
+    small = small || s;
+  }
+  CHECK(sounded);
+  CHECK(small);
+  CHECK_FALSE(nonZeroAfterSmall);
+  // No engine: silence and an immediately small state.
+  SampleSlot empty;
+  ConvolveState st2{};
+  const KernelArgs a2{ins, outs, &st2, &empty, kB, 2, 2, 0};
+  fn(a2);
+  CHECK(peakOf(yl) == 0.0);
+  CHECK(decayStateSmall(Atom::Convolve, &st2, 0.0f));
+}
+
+TEST_CASE("CV.1 convolve prep: trim, length, reverse, stretch, resampling, decay, normalisation; the default IR") {
+  const double fs = 48000.0;
+  std::vector<float> ramp(1000);
+  for (uint32_t i = 0; i < 1000; ++i) ramp[i] = static_cast<float>(i + 1);
+  const float* one[1] = {ramp.data()};
+  auto energy = [](const ConvIr& ir) {
+    double e = 0.0;
+    for (uint32_t c = 0; c < ir.channels; ++c)
+      for (float v : ir.ch[c]) e += static_cast<double>(v) * v;
+    return e / ir.channels;
+  };
+  {
+    const ConvIr ir = prepareIr(one, 1, 1000, fs, fs, ConvPrep{});
+    REQUIRE(ir.channels == 1);
+    CHECK(ir.frames() == 1000);
+    CHECK(energy(ir) == doctest::Approx(kConvEnergy).epsilon(1e-6));
+    CHECK(ir.ch[0][999] / ir.ch[0][0] == doctest::Approx(1000.0).epsilon(1e-5));
+  }
+  {
+    ConvPrep p;
+    p.start = 100.0 / fs;
+    p.length = 300.0 / fs;
+    p.reverse = true;
+    const ConvIr ir = prepareIr(one, 1, 1000, fs, fs, p);
+    REQUIRE(ir.frames() == 300);
+    CHECK(ir.ch[0][0] / ir.ch[0][299] == doctest::Approx(400.0 / 101.0).epsilon(1e-5));  // frames 399 … 100, backwards
+  }
+  {
+    ConvPrep p;
+    p.stretch = 2.0;
+    const ConvIr ir = prepareIr(one, 1, 1000, fs, fs, p);
+    CHECK(ir.frames() >= 1999);
+    CHECK(ir.frames() <= 2001 + 64);
+    const ConvIr r = prepareIr(one, 1, 1000, 44100.0, fs, ConvPrep{});  // 44.1 kHz → 48 kHz: 1000 · 48 / 44.1 frames
+    CHECK(std::abs(static_cast<double>(r.frames()) - 1000.0 * 48000.0 / 44100.0) <= 64.0);
+  }
+  {
+    std::vector<float> flat(48000, 1.0f);
+    const float* f[1] = {flat.data()};
+    ConvPrep p;
+    p.decay = 0.5;
+    const ConvIr ir = prepareIr(f, 1, 48000, fs, fs, p);
+    CHECK(ir.ch[0][24000] / ir.ch[0][0] == doctest::Approx(0.001).epsilon(1e-3));  // −60 dB at 0.5 s
+  }
+  {
+    std::vector<float> zeros(100, 0.0f);
+    const float* z[1] = {zeros.data()};
+    CHECK(prepareIr(z, 1, 100, fs, fs, ConvPrep{}).channels == 0);
+    CHECK(prepareIr(z, 1, 0, fs, fs, ConvPrep{}).channels == 0);
+  }
+  const ConvIr d = defaultIr(fs), d2 = defaultIr(fs);
+  REQUIRE(d.channels == 2);
+  CHECK(d.ch[0] == d2.ch[0]);  // deterministic
+  CHECK(d.ch[0] != d.ch[1]);   // decorrelated channels
+  CHECK(d.frames() == static_cast<uint32_t>(std::ceil(kConvDefaultRt60 * 1.2 * fs)));
+  CHECK(energy(d) == doctest::Approx(kConvEnergy).epsilon(1e-6));
+}
+
+TEST_CASE("CV.1 convolve: process, run, a swap's fade and the kernel allocate nothing (RtScope)") {
+  REQUIRE(pq::alloc_trap::installed());
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  slot.setConvolver(ConvEngine::build(noiseIr(50000, 2, 1)), reclaimer);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  ConvolveState st{};
+  std::vector<float> xl(2048, 0.1f), xr(2048, -0.2f), yl(2048), yr(2048);
+  const float* ins[2] = {xl.data(), xr.data()};
+  float* outs[2] = {yl.data(), yr.data()};
+  KernelArgs args{ins, outs, &st, &slot, 0, 2, 2, 0};
+  const uint32_t sizes[] = {1, 64, 333, 2048, 17, 2047};
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t r = 0; r < 60; ++r) {
+            args.frames = sizes[r % 6];
+            fn(args);
+          }
+        }) == 0);
+  slot.setConvolver(ConvEngine::build(noiseIr(20000, 1, 2)), reclaimer);  // (off the audio thread)
+  CHECK(slot.convolver()->fading());
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t r = 0; r < 60; ++r) {
+            args.frames = sizes[r % 6];
+            fn(args);
+          }
+        }) == 0);
+  CHECK_FALSE(slot.convolver()->fading());
+}

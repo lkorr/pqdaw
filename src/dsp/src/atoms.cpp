@@ -145,6 +145,8 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     // FD.6 (kernels_memory.cpp): delay's line read at the nearest whole sample; its split read (with delay:write).
     st("delay_whole", 2, 0, 0, sizeof(DelayState), kB0 | kB1),
     {"delay_whole:read", 1, 1, false, false, 0, 0, kB0, 0, sizeof(DelayState), Resource::None, false},
+    // CV.1 (kernels_convolve.cpp): xL, xR blocks → outL, outR; the engine is the slot's (1 lane only).
+    {"convolve", 2, 2, false, false, 0, 0, 0, 0, sizeof(ConvolveState), Resource::Sample, false, false, true},
 };
 
 bool isDelay(Atom a) noexcept {
@@ -238,6 +240,7 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   if (KernelFn f = findNoiseStepKernel(a, lanes, spec)) return f;
   if (KernelFn f = findDynamicsKernel(a, lanes, spec)) return f;
   if (KernelFn f = findSampleKernel(a, lanes, spec)) return f;
+  if (KernelFn f = findConvolveKernel(a, lanes)) return f;  // CV.1
   return findTableKernel(a, lanes, spec);
 }
 
@@ -294,6 +297,7 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     // 8-lane kernel after a lane reset or move).
     case Atom::Follow: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(FollowState))};
     case Atom::Window: return {LaneState::Whole, 0};
+    case Atom::Convolve: return {LaneState::Whole, 0};  // CV.1: one lane only (its engine is the slot's)
     case Atom::TruePeak: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(TruePeakState))};  // DY.5: h[k·8 + lane]
     case Atom::OversampleUp:
     case Atom::OversampleDown:
@@ -366,6 +370,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Follow:
     case Atom::Window:
     case Atom::TruePeak: return {R::Memory, i0, 0};  // DY.5: a FIR (tail 11), checked by value like the decaying ones
+    case Atom::Convolve: return {R::Memory, i0 | i1, 0};  // CV.1: its silence count (decayStateSmall)
     case Atom::Z1Read:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
@@ -395,7 +400,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 }
 
 bool hasDecayState(Atom a) noexcept {  // RT-safe
-  return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak;
+  return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -404,6 +409,7 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Follow: return detail::followStateSmall(state, eps);
     case Atom::Window: return detail::windowStateSmall(state, eps, historySmall);
     case Atom::TruePeak: return detail::truePeakStateSmall(state, eps);
+    case Atom::Convolve: return detail::convolveStateSmall(state);  // CV.1: silent for the engine's tail
     default: return false;
   }
 }
