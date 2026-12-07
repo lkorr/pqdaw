@@ -911,6 +911,7 @@ public:
       {"orientation", StyleSpec::Type::Choice, 0, "auto", kOrient},
       {"track", StyleSpec::Type::Number, 4.0, {}, {}, 1.0, 16.0},
       {"handle", StyleSpec::Type::Choice, 0, "bar", kHandles},
+      {"origin", StyleSpec::Type::Number, 0.0, {}, {}, 0.0, 1.0},  // where the value fill starts, as the knob's (0.5: bipolar)
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"readout", StyleSpec::Type::Choice, 0, "below", kReadouts},
       {"label", StyleSpec::Type::Text, 0, ""},
@@ -930,9 +931,11 @@ public:
     const bool ok = editable(t);
     const Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : ui::lerp(th.face.track, th.face.value, 0.35f);
     const Vec2 h = at(g, v);
+    // The fill: from the origin (the travel's start; 0.5 on a bipolar control: nothing filled at its centre) to the handle.
+    const Vec2 o = at(g, std::clamp(num("origin", 0.0), 0.0, 1.0));
     Rect fill = g.groove;
-    if (g.vertical) fill.y0 = h.y;
-    else fill.x1 = h.x;
+    if (g.vertical) fill.y0 = std::min(h.y, o.y), fill.y1 = std::max(h.y, o.y);
+    else fill.x0 = std::min(h.x, o.x), fill.x1 = std::max(h.x, o.x);
     const float rr = std::min(g.groove.x1 - g.groove.x0, g.groove.y1 - g.groove.y0) * 0.5f;
     // GU.5: a cable drives the control — its modulation ring: an outline round the groove. MD.2: the focused cables'
     // depth bands beside the groove replace it while they show.
