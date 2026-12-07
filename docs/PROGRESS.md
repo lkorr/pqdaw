@@ -2109,3 +2109,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `build.ps1 -Target pq_tests_views,pq_tests_app -TestRegex "pq_tests_views|pq_tests_app"` 2/2 (before the merge with MX.6; QUESTIONS.md append conflict only); golden stereo-imager-face re-recorded. -Affected killed for low memory, not re-run.
 - Perf / CPU-efficiency check: no hot path; marks are a static layer absent when empty.
 - Notes: C (lane cables) NOT built — Q?-SI.4-a: a lane is one mono channel (L evens, R odds), so it needs the user's choice of semantics (lane pairs) and of mechanism; not checked live.
+
+## 2026-12-07 · MX.7a · task/MX.7a-trace-tap-n (merged 6160238e)
+- Did: variadic atom `trace_tap(slot, x0, …)` (1–32 inputs, one ring channel each, one `TapRing::write` per call); a scope's Signal slots 0…n−1 (n ≤ `doc::kMaxTraceSignals` = 27) lower to one tap: n ≤ 3 still `signal_tap` (untouched), n > 3 `trace_tap` with a 1+n-channel ring sized off-thread. Scope style `slot` = i picks the trace; wide `SpectrumFeed` keeps every channel. ARCHITECTURE "Trace taps" updated.
+- Verified: `scripts/build.sh -Affected -Slow` after the rebase 94/96 (pq_tests_app OpenGL probe: passed on re-run; pq_tests_playback_s1 test_ji_playback.cpp:620 wall-clock bound 25 ms read 31.9 ms under a second build, 24.6 ms alone, not measured on main); ship pq_bench_dsp links. After the merge with MX.6: pq_tests_views, pq_tests_app, pq_tests_document 3/3.
+- Perf / CPU-efficiency check: `signal_tap` watched unchanged (release 0.64–0.69 → 0.65 ns/sample); ship `trace_tap` watched n=4 0.617, n=28 5.218 ns/sample (≈ 0.19 per channel), unwatched 0.017 (one relaxed load for any n). bench/RESULTS row added.
+- Notes: panel editor's scope schema still lists three binding slots; the 4-channel feed's silence test still ignores slot 0 (left as it was); Q?-MX.7a-a. Not checked live.
