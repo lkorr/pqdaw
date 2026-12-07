@@ -63,10 +63,12 @@ TEST_CASE("dsp atoms: kernel table is complete and consistent") {
     const auto& info = pq::dsp::kernelInfo(a);
     REQUIRE(info.name != nullptr);
     CHECK(names.insert(info.name).second);
-    // The specialised inputs are a prefix, and every legal mask has a kernel for both lane counts.
+    // The specialised inputs are a prefix, and every legal mask has a kernel for both lane counts (CV.1: a oneLane
+    // kernel at 1 lane only).
     CHECK((info.splSpecMask & (info.splSpecMask + 1)) == 0);
     for (uint32_t lanes : {1u, 8u})
-      for (uint32_t m = 0; m <= info.splSpecMask; ++m) CHECK(pq::dsp::findKernel(a, lanes, m | info.splRequired) != nullptr);
+      for (uint32_t m = 0; m <= info.splSpecMask; ++m)
+        CHECK((pq::dsp::findKernel(a, lanes, m | info.splRequired) != nullptr) == (lanes == 1 || !info.oneLane));
     CHECK(pq::dsp::findKernel(a, 4, info.splRequired) == nullptr);
     if (info.splRequired) CHECK(pq::dsp::findKernel(a, 8, 0) == nullptr);
   }

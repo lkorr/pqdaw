@@ -4060,7 +4060,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 ## Q?-CV.1-b · Convolution Reverb: channels, contexts, largest partition
 - **Context:** CV.md: mono IR → both channels, stereo IR → L→L, R→R, true stereo (4 channels) not v1. The engine is
   per instance (on its sample slot), so the atom runs once: a voice context has no kernel. Partition sizes trade mean CPU
-  against per-block flatness (bench/RESULTS.md CV.1: 8 s IR, largest 4096 / 8192 / 16384: mean 17.8 / 13.6 / 11.2 µs a
-  128-frame block, worst / mean 3.5 / 3.4 / 6.5, check preset).
+  against per-block flatness (bench/RESULTS.md CV.1, ship: 8 s IR, largest 4096 / 8192 / 16384: mean 16.5 / 13.9 / 11.0 µs a
+  128-frame block, p99 / mean 1.9 / 2.0 / 4.6).
 - **Options:** true stereo now or later; per-voice convolution or global only; the largest partition.
 - **Choice:** later; global only (`convolve`'s ports are global audio: a per-voice expansion does not type); 8192.

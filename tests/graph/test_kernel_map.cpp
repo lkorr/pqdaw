@@ -86,9 +86,9 @@ TEST_CASE("kernel map: every registry atom is lowered to a matching kernel or ex
     if (sig.has(atom_flags::kVariableState)) CHECK(dsp::stateBytes(m.kernel, init) > info.stateSize);
     else CHECK(dsp::stateBytes(m.kernel, init) == info.stateSize);
 
-    // A kernel exists for both lane counts with the required splats.
+    // A kernel exists for both lane counts with the required splats (CV.1: a oneLane kernel, global audio, at 1 only).
     CHECK(dsp::findKernel(m.kernel, 1, info.splRequired) != nullptr);
-    CHECK(dsp::findKernel(m.kernel, 8, info.splRequired) != nullptr);
+    CHECK((dsp::findKernel(m.kernel, 8, info.splRequired) != nullptr) == !info.oneLane);
   }
   CHECK(kernels + elsewhere == reg.size());
   // Every kernel but the 8 split feedback kernels (DT.2: delay_fade:read; FD.6: delay_whole:read), the block fill and
