@@ -173,6 +173,19 @@ TEST_CASE("MT.5 parallel gate: trials, a fresh reference, re-trials, the overrun
     CHECK(l.g.stats().losses == 2);
     CHECK(l.run(2 * G::kLossBlocks, 1000, 950) == 0);             // doubled
   }
+  SUBCASE("a loss stretch ends early when the serial path gets 50 % heavier than at the loss") {  // SI.3
+    GateSim s;
+    s.run(20, 1000, 0, false);
+    s.run(G::kTrialBlocks, 1000, 950);
+    CHECK(s.g.stats().losses == 1);
+    CHECK(s.run(100, 1000, 950) == 0);
+    CHECK(s.run(200, 1400, 950) == 0);         // 40 % heavier: the stretch goes on
+    const uint32_t pool = s.run(100, 2000, 950);  // the EWMA passes 1500 within a few blocks: a trial at once
+    CHECK(pool >= 90);
+    CHECK(pool < 100);
+    CHECK(s.g.stats().trials == 2);  // judged against the heavier serial path: it wins (950 < 0.9 × the EWMA)
+    CHECK(s.g.stats().losses == 1);
+  }
   SUBCASE("no fresh serial reference: a trial does not pass by default, it measures one first") {
     GateSim s;
     CHECK(s.run(G::kTrialBlocks, 1000, 950) == G::kTrialBlocks);  // gate open from the start: nothing to judge by
@@ -1027,7 +1040,13 @@ TEST_CASE("MT.1 oracle: the stdlib reverb/delay project falls asleep unit by uni
 // MT.1b: the cost estimate only opens the gate; a trial on the pool that is not ≥ 10 % faster than the serial path
 // sends the graph back to the serial path (1024 blocks, then 2048, …). Here every pool task waits a random
 // 0 … 300 µs first (the oracle's injected delay) while the serial path runs undisturbed: every trial must lose.
-TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial") {
+// `perf` (SI.3): the exact counts hold only on a quiet machine. The gate judges real wall times, and it ends a loss
+// stretch early when the serial EWMA rises 50 % above its value at the loss; this rig's serial block is ≈ 0.27 ms, so
+// one ≈ 1.4 ms preemption (measured about every 16 ms beside a running DAW and other builds: +1.0 … 1.7 ms) is enough
+// and the run shows 3 or 4 lost trials instead of 2. The schedule itself (loss stretch, doubling, the early end) is
+// tested with synthetic times in "MT.5 parallel gate" above; this case is the wiring to the measured ones.
+TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial" *
+          doctest::test_suite("perf")) {
   auto w = pool(4, 5, 300);
   auto r = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1);  // a 1 µs threshold: the gate opens
   render(*r, kBlock * 1600);

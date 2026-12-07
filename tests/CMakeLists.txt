@@ -489,7 +489,7 @@ pq_add_test(pq_tests_note_stage
   DEPS pq_engine)
 
 # T1.x-arch1: per-track compile units (partition, composition, the project runner, per-unit hot swap).
-pq_add_test(pq_tests_project
+pq_add_test(pq_tests_project PERF  # MT.1b: the parallel threshold on measured wall times (perf)
   SOURCES
     engine/test_project.cpp
     engine/test_project_silence.cpp  # T1.x-silence: dormant units, silent buses, the engine's gate waits for tails
