@@ -13,7 +13,9 @@
 #include <unordered_map>
 
 #include "pq/app/project_link.h"
+#include "pq/dsp/convolve.h"
 #include "pq/dsp/resample.h"
+#include "pq/meta/convolver.h"
 #include "pq/engine/clip_player.h"
 #include "pq/media/transients.h"
 
@@ -345,6 +347,7 @@ void ProjectLink::refreshMetaSamples() {
     std::shared_ptr<dsp::SampleSlot> slot;
     meta::SampleBinding binding;
     std::string path;
+    bool convolve = false;  // CV.1
   };
   std::vector<Want> wants;
   {
@@ -363,6 +366,7 @@ void ProjectLink::refreshMetaSamples() {
       w.id = id;
       w.slot = m.sample;
       w.binding = m.type->sampleBinding(data.get(), m.index);
+      w.convolve = m.convolve;
       wants.push_back(std::move(w));
     }
   }
@@ -442,8 +446,26 @@ void ProjectLink::refreshMetaSamples() {
       src.markers = w.binding.markers;
       src.harmonics = w.binding.harmonics;
     }
+    // CV.1: a Convolution Reverb's engine, prepared here (off the audio thread) from the sample (none: the built-in IR;
+    // a file that could not load: silence) and the prep params, before the source moves into the slot.
+    std::unique_ptr<dsp::ConvEngine> conv;
+    if (w.convolve) {
+      dsp::ConvIr ir;
+      if (src.level[0].ch[0] != nullptr && src.level[0].length > 0) {
+        const float* chs[2] = {src.level[0].ch[0], src.level[0].ch[1]};
+        ir = dsp::prepareIr(chs, std::min(src.channels, 2u), static_cast<uint32_t>(src.level[0].length), src.fileRate,
+                            cfg_.sampleRate, meta::convolverPrepOf(w.binding.prep));
+      } else if (w.binding.sample == 0) {  // the built-in IR, through the same prep
+        const dsp::ConvIr d = dsp::defaultIr(cfg_.sampleRate);
+        const float* chs[2] = {d.ch[0].data(), d.ch[1].data()};
+        ir = dsp::prepareIr(chs, d.channels, d.frames(), cfg_.sampleRate, cfg_.sampleRate,
+                            meta::convolverPrepOf(w.binding.prep));
+      }
+      conv = dsp::ConvEngine::build(ir);
+    }
     if (Status st = w.slot->publish(std::move(src), cfg_.sampleRate, sampleReclaimer_); !st.ok())
       setError(st.error().message);
+    if (w.convolve) w.slot->setConvolver(std::move(conv), sampleReclaimer_);
     uint32_t lanes = 0;
     {
       std::lock_guard lock(mutex_);

@@ -299,6 +299,7 @@ bool rackValueSetting(std::string_view name) noexcept {
   if (name == kValueRangedSetting || name == kSpreadRoleSetting) return true;  // FD.3 (model.h, modules.h)
   if (name == kMatrixRoleSetting) return true;                          // FD.4 (modules.h)
   if (name == kReverbRoleSetting) return true;                          // FD.6 (modules.h)
+  if (name == kConvRoleSetting) return true;                            // CV.1 (modules.h)
   return name.size() > kVariationPrefix.size() && name.substr(0, kVariationPrefix.size()) == kVariationPrefix;
 }
 bool rackGroupSetting(std::string_view name) noexcept {

@@ -77,6 +77,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "sampler_warp",
       // SM.6: the Sampler's granulator.
       "granular",
+      // CV.1: partitioned convolution with the slot's IR.
+      "convolve",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).
       "plugin",
       // MX.5: a lookahead's lead (x as it is, reporting latency).

@@ -36,6 +36,7 @@ void addNoiseBenches(pq::bench::Runner& runner);       // bench_noise.cpp (NZ.1)
 void addArpBenches(pq::bench::Runner& runner);         // bench_arp.cpp (AP.1)
 void addScopeBenches(pq::bench::Runner& runner);       // bench_scope.cpp (OP.6)
 void addPluginBenches(pq::bench::Runner& runner);      // bench_plugin.cpp (VP.4)
+void addConvolveBenches(pq::bench::Runner& runner);    // bench_convolve.cpp (CV.1)
 void printOversampleTable();
 
 namespace {
@@ -261,9 +262,10 @@ int main(int argc, char** argv) {
     // NZ.1: noise_step needs its consts and a configuration per row (bench_noise.cpp).
     // DY.1: window needs its length / op (the " (L …)" rows below).
     // SM.4: sampler_warp needs a triggered voice and its 16 inputs (bench_warp.cpp: sampler_warp/*); SM.6 granular
-    // likewise (bench_warp.cpp: granular/*).
+    // likewise (bench_warp.cpp: granular/*). CV.1: convolve needs an engine on its slot and is 1-lane only
+    // (bench_convolve.cpp: convolve/*).
     if (!noFixture && !converter && a != Atom::Svf && a != Atom::NoiseStep && a != Atom::Window && a != Atom::SamplerWarp &&
-        a != Atom::Granular)
+        a != Atom::Granular && a != Atom::Convolve)
       add(a, 0, "");
   }
   // Buffer ⊗ param: the second input is a Spl pattern (one vector load per block).
@@ -341,6 +343,7 @@ int main(int argc, char** argv) {
   addArpBenches(runner);
   addScopeBenches(runner);
   addPluginBenches(runner);
+  addConvolveBenches(runner);
   const int code = runner.main(static_cast<int>(args.size()), args.data());
   printOversampleTable();
   if (code != 0 || rows.empty()) return code;

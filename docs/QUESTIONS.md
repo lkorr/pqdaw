@@ -4045,3 +4045,22 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (a) the VCA preset (a typed number) adds Depth in units, 100 % = ±1; (b) any curve whose span passes a
   threshold (would hit Hz knobs, where % of travel is right); (c) a per-control flag.
 - **Choice:** (a), one predicate (`lower.h depthInUnits`). A control whose curve the user switched to VCA follows it.
+
+## Q?-CV.1-a · Convolution Reverb: where the IR's prep params live, and what a swap does to the tail
+- **Context:** CV.md lists Start, Length, Stretch, Decay, Reverse as "prep params" (re-prep off-thread). Knob params
+  would reach the engine as runtime values the audio thread cannot act on (a re-prep is an off-thread job), and a
+  setting would recompile. A re-prepared engine starts with empty history.
+- **Options:** (a) fields of the Convolver's data (a data edit: the link re-prepares, no compile; CV.2's face edits
+  them); (b) settings (a recompile per drag); (c) params the link watches. For the swap: (i) crossfade the old engine out
+  (it keeps convolving) while the new one's tail builds; (ii) prime the new one with the old input history (an FFT of
+  every partition at the swap: a CPU spike on the audio thread, or a second off-thread pass racing the input).
+- **Choice:** (a) + (i): `ops::setConvolutionPrep` / `setConvolutionIr`, kConvFadeFrames (2048) equal power. A swap
+  during a running fade cuts the older fade (retired at once). Not in CV.1's panel (CV.2: the face).
+
+## Q?-CV.1-b · Convolution Reverb: channels, contexts, largest partition
+- **Context:** CV.md: mono IR → both channels, stereo IR → L→L, R→R, true stereo (4 channels) not v1. The engine is
+  per instance (on its sample slot), so the atom runs once: a voice context has no kernel. Partition sizes trade mean CPU
+  against per-block flatness (bench/RESULTS.md CV.1, ship: 8 s IR, largest 4096 / 8192 / 16384: mean 16.5 / 13.9 / 11.0 µs a
+  128-frame block, p99 / mean 1.9 / 2.0 / 4.6).
+- **Options:** true stereo now or later; per-voice convolution or global only; the largest partition.
+- **Choice:** later; global only (`convolve`'s ports are global audio: a per-voice expansion does not type); 8192.

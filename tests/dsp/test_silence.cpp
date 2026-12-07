@@ -160,7 +160,10 @@ TEST_CASE("dsp silence: every declaration holds for its kernel (T1.x-silence)") 
     INFO(name);
     if (si.rule == SilenceRule::None) continue;
     ++declared;
-    CHECK(info.resource == pq::dsp::Resource::None);  // no declaration may depend on a table
+    // No declaration may depend on a table. CV.1: convolve's state counts its silent input and records the engine's tail
+    // itself (decayStateSmall reads only the state; tests/dsp/test_convolve.cpp runs it with an engine; here, without
+    // one, its output is 0).
+    CHECK((info.resource == pq::dsp::Resource::None || atom == Atom::Convolve));
     uint32_t numIn = 0, numOut = 0;
     arity(atom, info, numIn, numOut);
     pq::dsp::StateInit init;

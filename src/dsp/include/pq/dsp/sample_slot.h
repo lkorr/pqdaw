@@ -32,6 +32,10 @@
 // (setStretch: the old bank is retired through the reclaimer), read by sampler_warp once per call (stretch()). Only
 // the audio thread uses a bank (its claims and vocoders); null for every other setting. SM.6: likewise the instance's
 // GrainTap (setGrainTap / grainTap(): the granular atom's live grains for the face), only in Granular mode.
+// CV.1: likewise a Convolution Reverb's engine (pq/dsp/convolve.h: the prepared IR and its history; setConvolver /
+// convolver()), the `convolve` atom's whole state: the link prepares it off the audio thread from the published sample
+// (or the built-in IR when none) and the instance's prep params; the engine it replaces fades out inside the new one
+// and is retired by sweep() once faded.
 //
 // ---- Threads ------------------------------------------------------------------------------------------------------
 // publish() / sweep(): any non-RT thread (serialised internally); the reclaimer must have every thread that runs
@@ -54,6 +58,7 @@
 namespace pq::dsp {
 
 class SamplerStretch;  // pq/dsp/sampler_stretch.h (SM.5)
+class ConvEngine;      // pq/dsp/convolve.h (CV.1)
 }  // namespace pq::dsp
 namespace pq {
 class GrainTap;  // pq/core/grain_tap.h (SM.6)
@@ -138,6 +143,14 @@ public:
   void setGrainTap(std::shared_ptr<GrainTap> tap, EpochReclaimer& reclaimer);
   GrainTap* grainTap() const noexcept { return grainTap_.load(std::memory_order_acquire); }
 
+  // CV.1, non-RT: makes `engine` (may be null) the instance's convolution engine. The current one becomes its previous
+  // (crossfaded out by the audio thread, retired by sweep() once faded; with a null engine it is retired at once); an
+  // older previous still fading is cut and retired. convolverView(): the current one (non-RT: what the link compares).
+  void setConvolver(std::unique_ptr<ConvEngine> engine, EpochReclaimer& reclaimer);
+  const ConvEngine* convolverView() const noexcept { return conv_.load(std::memory_order_acquire); }
+  // RT-safe: the engine (null: none), valid until the caller's next quiescent state; only the audio thread runs it.
+  ConvEngine* convolver() const noexcept { return conv_.load(std::memory_order_acquire); }
+
   // RT-safe: the current entry (valid until the caller's next quiescent state).
   const Entry* acquire() const noexcept { return entry_.load(std::memory_order_acquire); }
   // RT-safe: the entry of `generation` (its low 32 bits) on the chain from `newest`, or null (gone).
@@ -162,6 +175,7 @@ private:
   std::atomic<const Entry*> entry_{nullptr};
   std::atomic<SamplerStretch*> stretch_{nullptr};  // SM.5 (owned)
   std::atomic<GrainTap*> grainTap_{nullptr};       // SM.6 (grainOwner_ holds it)
+  std::atomic<ConvEngine*> conv_{nullptr};         // CV.1 (owned; its previous is owned by it)
   std::shared_ptr<GrainTap> grainOwner_;
   mutable std::mutex writeMutex_;
   EntryDeleter deleter_ = &deleteEntry;

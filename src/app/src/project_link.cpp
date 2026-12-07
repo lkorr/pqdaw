@@ -2101,6 +2101,10 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     m.path = r.path;
     m.index = r.request.index;
     m.modulated = r.modulated;
+    if (m.kind == meta::ResourceKind::Sample && m.convolve != r.request.convolve) {  // CV.1: (re)built on publish
+      m.convolve = r.request.convolve;
+      m.samplePublished = false;
+    }
     frameTableViews_[r.slot] = m.table.get();
     voiceTapViews_[r.slot] = m.kind == meta::ResourceKind::VoiceTap ? m.tap.get() : nullptr;
     signalTapViews_[r.slot] = m.kind == meta::ResourceKind::SignalTap ? m.ring.get() : nullptr;

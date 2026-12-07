@@ -1,0 +1,381 @@
+// The convolution engine (CV.1): pq/dsp/convolve.h.
+
+#include "pq/dsp/convolve.h"
+
+#include <immintrin.h>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+
+#include <pffft/pffft.h>
+
+#include "pq/dsp/resample.h"
+
+namespace pq::dsp {
+
+namespace {
+
+constexpr uint32_t B = kConvBlock;
+constexpr uint32_t kFadeChunk = 256;
+constexpr uint32_t kLevel0Partitions = 7;  // taps [B, 8B): level 1 (4B) may start at 2 · 4B
+constexpr uint32_t kLevelPartitions = 6;   // level l ≥ 1: [2P, 8P): the next (4P) starts at 2 · 4P
+
+enum ItemKind : uint8_t { kFwd = 0, kMac = 1, kInv = 2 };
+
+uint32_t hash32(uint32_t x) noexcept {  // lowbias32
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// Estimated cost units (convolve.h "The algorithm"): an FFT of n reals, a multiply-add of n floats.
+double fftCost(uint32_t n) noexcept { return 0.5 * n * std::log2(static_cast<double>(n)); }
+double macCost(uint32_t n) noexcept { return static_cast<double>(n); }
+
+}  // namespace
+
+// ---- IR preparation ----------------------------------------------------------------------------------------------------
+
+void normaliseIr(ConvIr& ir) {
+  if (ir.channels == 0) return;
+  double e = 0.0;
+  for (uint32_t c = 0; c < ir.channels; ++c)
+    for (const float v : ir.ch[c]) e += static_cast<double>(v) * v;
+  e /= ir.channels;
+  if (!(e > 0.0) || !std::isfinite(e)) {
+    ir.channels = 0;
+    ir.ch[0].clear();
+    ir.ch[1].clear();
+    return;
+  }
+  const double g = std::sqrt(kConvEnergy / e);
+  for (uint32_t c = 0; c < ir.channels; ++c)
+    for (float& v : ir.ch[c]) v = static_cast<float>(v * g);
+}
+
+ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, double fileRate, double engineRate,
+                 const ConvPrep& prep) {
+  ConvIr ir;
+  ir.rate = engineRate;
+  const uint32_t ch = std::min(channels, 2u);
+  if (ch == 0 || frames == 0 || in == nullptr || !(fileRate > 0.0) || !(engineRate > 0.0)) return ir;
+  // Trim (file frames).
+  const double startF = std::isfinite(prep.start) ? std::max(prep.start, 0.0) * fileRate : 0.0;
+  const uint32_t s0 = static_cast<uint32_t>(std::min<double>(std::round(startF), frames));
+  uint32_t n = frames - s0;
+  if (prep.length > 0.0 && std::isfinite(prep.length))
+    n = static_cast<uint32_t>(std::min<double>(n, std::max(1.0, std::round(prep.length * fileRate))));
+  if (n == 0) return ir;
+  const double stretch = std::isfinite(prep.stretch) ? std::clamp(prep.stretch, 0.5, 2.0) : 1.0;
+  const double step = fileRate / (engineRate * stretch);  // source frames per prepared frame
+  const double maxOut = kConvMaxSeconds * engineRate;
+  const uint32_t outFrames = static_cast<uint32_t>(std::min(maxOut, std::ceil(static_cast<double>(n) / step)));
+  ir.channels = ch;
+  for (uint32_t c = 0; c < ch; ++c) ir.ch[c].assign(outFrames, 0.0f);
+  if (std::abs(step - 1.0) < 1e-12) {  // same rate, no stretch: a copy
+    for (uint32_t c = 0; c < ch; ++c)
+      for (uint32_t i = 0; i < outFrames; ++i)
+        ir.ch[c][i] = in[c][prep.reverse ? s0 + n - 1 - i : s0 + i];
+  } else {
+    const SincTable& t = prepareSincTable(ResampleQuality::High, sincStretchQ(step));
+    const uint32_t pad = t.taps + t.center + 16;
+    std::vector<float> src[2];
+    for (uint32_t c = 0; c < ch; ++c) {
+      src[c].assign(static_cast<size_t>(n) + 2 * pad, 0.0f);
+      for (uint32_t i = 0; i < n; ++i) src[c][pad + i] = in[c][prep.reverse ? s0 + n - 1 - i : s0 + i];
+    }
+    std::vector<float> scratch(ch == 1 ? outFrames : 0, 0.0f);
+    const float* ins[2] = {src[0].data(), ch > 1 ? src[1].data() : src[0].data()};
+    float* outs[2] = {ir.ch[0].data(), ch > 1 ? ir.ch[1].data() : scratch.data()};
+    const auto step32 = static_cast<int64_t>(std::llround(step * 4294967296.0));
+    sincResample(t, ins, ch, static_cast<int64_t>(pad) << 32, step32, outFrames, nullptr, 1.0f, outs);
+  }
+  if (prep.decay > 0.0 && std::isfinite(prep.decay)) {
+    const double k = -std::log(1000.0) / (prep.decay * engineRate);
+    for (uint32_t c = 0; c < ch; ++c)
+      for (uint32_t i = 0; i < outFrames; ++i) ir.ch[c][i] = static_cast<float>(ir.ch[c][i] * std::exp(k * i));
+  }
+  // Trailing exact zeros cost CPU and change nothing.
+  size_t len = outFrames;
+  while (len > 0 && std::all_of(ir.ch, ir.ch + ch, [&](const std::vector<float>& v) { return v[len - 1] == 0.0f; })) --len;
+  for (uint32_t c = 0; c < ch; ++c) ir.ch[c].resize(len);
+  normaliseIr(ir);
+  return ir;
+}
+
+ConvIr defaultIr(double engineRate) {
+  ConvIr ir;
+  ir.rate = engineRate;
+  ir.channels = 2;
+  const double rt60 = kConvDefaultRt60;
+  const auto frames = static_cast<uint32_t>(std::ceil(rt60 * 1.2 * engineRate));  // to −72 dB
+  const double k = -std::log(1000.0) / (rt60 * engineRate);
+  const double ramp = 0.002 * engineRate;
+  for (uint32_t c = 0; c < 2; ++c) {
+    ir.ch[c].resize(frames);
+    const uint32_t seed = c == 0 ? 0x5EED0001u : 0x5EED0002u;
+    for (uint32_t i = 0; i < frames; ++i) {
+      const double u = static_cast<double>(hash32(i * 2654435761u ^ seed)) / 2147483648.0 - 1.0;  // [−1, 1)
+      const double onset = i < ramp ? (i + 1.0) / ramp : 1.0;
+      ir.ch[c][i] = static_cast<float>(u * onset * std::exp(k * i));
+    }
+  }
+  normaliseIr(ir);
+  return ir;
+}
+
+// ---- The engine ----------------------------------------------------------------------------------------------------------
+
+std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPartition, bool spread) {
+  std::unique_ptr<ConvEngine> e(new ConvEngine());
+  uint32_t maxP = B;
+  while (maxP * 2 <= std::max(maxPartition, B)) maxP *= 2;
+  e->rate_ = ir.rate;
+  e->irChannels_ = ir.frames() > 0 ? std::min(ir.channels, 2u) : 0u;
+  e->irFrames_ = e->irChannels_ > 0 ? ir.frames() : 0u;
+  const uint32_t hch = std::max(e->irChannels_, 1u);
+  const uint32_t L = e->irFrames_;
+  auto tap = [&](uint32_t c, uint32_t i) { return i < L ? ir.ch[c][i] : 0.0f; };
+  e->head_ = AlignedBuffer<float>(static_cast<size_t>(hch) * B);
+  for (uint32_t c = 0; c < e->irChannels_; ++c)
+    for (uint32_t i = 0; i < B; ++i) e->head_[c * B + i] = tap(c, i);
+  // The levels.
+  uint32_t S = B, P = B, used = B;
+  for (uint32_t l = 0; S < L; ++l) {
+    const uint32_t need = (L - S + P - 1) / P;
+    const uint32_t K = P == maxP ? need : std::min(need, l == 0 ? kLevel0Partitions : kLevelPartitions);
+    Level lv;
+    lv.P = P;
+    lv.S = S;
+    lv.K = K;
+    lv.T = l == 0 || !spread ? 1u : P / B;
+    lv.setup = pffft_new_setup(static_cast<int>(2 * P), PFFFT_REAL);
+    const size_t N = 2 * static_cast<size_t>(P);
+    lv.H = AlignedBuffer<float>(static_cast<size_t>(K) * hch * N);
+    lv.X = AlignedBuffer<float>(static_cast<size_t>(K) * 2 * N);
+    lv.Y = AlignedBuffer<float>(2 * N);
+    lv.Tm = AlignedBuffer<float>(2 * N);
+    AlignedBuffer<float> seg(N), work(N);
+    const float scale = 1.0f / static_cast<float>(N);
+    for (uint32_t k = 0; k < K; ++k)
+      for (uint32_t c = 0; c < e->irChannels_; ++c) {
+        for (uint32_t i = 0; i < P; ++i) seg[i] = tap(c, S + k * P + i) * scale;
+        std::fill(seg.data() + P, seg.data() + N, 0.0f);
+        pffft_transform(lv.setup, seg.data(), lv.H.data() + (static_cast<size_t>(k) * hch + c) * N, work.data(), PFFFT_FORWARD);
+      }
+    // One period's work, cut into T ticks by estimated cost (the midpoint rule: order kept, every tick near the mean).
+    // The older spectra's multiply-adds first (they need nothing of this period), then this window's forward transforms,
+    // its own multiply-add, the inverse transforms: a level's FFTs land late in its period, away from the boundary
+    // where every smaller level's period starts too.
+    for (uint16_t k = 1; k < K; ++k)
+      for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, k, k == 1});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kFwd, c, 0, 0});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, 0, K == 1});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kInv, c, 0, 0});
+    std::vector<double> cost;
+    double total = 0.0;
+    for (const Item& it : lv.items) {
+      cost.push_back(it.kind == kMac ? macCost(static_cast<uint32_t>(N)) : fftCost(static_cast<uint32_t>(N)) + (it.kind == kInv ? P : 0));
+      total += cost.back();
+    }
+    lv.tickEnd.assign(lv.T, 0);
+    double cum = 0.0;
+    for (size_t i = 0; i < lv.items.size(); ++i) {
+      const auto t = std::min<uint32_t>(lv.T - 1, static_cast<uint32_t>((cum + 0.5 * cost[i]) / total * lv.T));
+      for (uint32_t u = t; u < lv.T; ++u) lv.tickEnd[u] = static_cast<uint32_t>(i + 1);
+      cum += cost[i];
+    }
+    lv.tick = lv.T;  // idle until its first boundary
+    e->levels_.push_back(std::move(lv));
+    used = std::max(used, S + (K + 1) * P);
+    S += K * P;
+    if (P < maxP) P = std::min(4 * P, maxP);  // (S = 8 · the old P ≥ 2 · the new one)
+  }
+  const uint32_t pmax = e->levels_.empty() ? B : e->levels_.back().P;
+  e->R_ = std::bit_ceil(3 * pmax + 2 * B);
+  uint32_t ahead = 2 * B;  // the output ring holds what the levels add ahead of the read: up to S frames
+  for (const Level& lv : e->levels_) ahead = std::max(ahead, lv.S + 2 * B);
+  e->A_ = std::bit_ceil(ahead);
+  e->in_ = AlignedBuffer<float>(2 * 2 * static_cast<size_t>(e->R_));
+  e->acc_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->A_));
+  e->work_ = AlignedBuffer<float>(2 * static_cast<size_t>(pmax));
+  e->fade_ = AlignedBuffer<float>(2 * kFadeChunk);
+  e->tail_ = L == 0 ? 0u : used + B;
+  return e;
+}
+
+ConvEngine::~ConvEngine() {
+  delete prev_.load(std::memory_order_acquire);
+  for (Level& L : levels_)
+    if (L.setup != nullptr) pffft_destroy_setup(L.setup);
+}
+
+void ConvEngine::reset() noexcept {  // RT-safe
+  std::fill(in_.data(), in_.data() + in_.size(), 0.0f);
+  std::fill(acc_.data(), acc_.data() + acc_.size(), 0.0f);
+  for (Level& L : levels_) {
+    std::fill(L.X.data(), L.X.data() + L.X.size(), 0.0f);
+    std::fill(L.Y.data(), L.Y.data() + L.Y.size(), 0.0f);
+    L.slot = 0;
+    L.tick = L.T;
+    L.windowEnd = 0;
+  }
+  now_ = 0;
+}
+
+void ConvEngine::adoptPrevious(ConvEngine* prev) noexcept {
+  prev_.store(prev, std::memory_order_release);
+  fadePos_ = 0;
+  fadeDone_.store(prev == nullptr, std::memory_order_release);
+}
+
+ConvEngine* ConvEngine::takeFadedPrevious() noexcept {
+  if (!fadeDone_.load(std::memory_order_acquire)) return nullptr;
+  return prev_.exchange(nullptr, std::memory_order_acq_rel);
+}
+
+void ConvEngine::headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexcept {  // RT-safe
+  // x[t0 + i − k] = p[(B − 1) + i − k]: the window [t0 − B + 1, t0 + n) is contiguous in the mirrored ring.
+  const float* p = in_.data() + static_cast<size_t>(c) * 2 * R_ + ((t0 - (B - 1)) & (R_ - 1)) + (B - 1);
+  const float* h = head_.data() + static_cast<size_t>(irChannels_ == 2 ? c : 0) * B;
+  uint32_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    const float* q = p + i;
+    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
+    for (uint32_t k = 0; k < B; k += 4) {
+      a0 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k), _mm256_loadu_ps(q - k), a0);
+      a1 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 1), _mm256_loadu_ps(q - k - 1), a1);
+      a2 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 2), _mm256_loadu_ps(q - k - 2), a2);
+      a3 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 3), _mm256_loadu_ps(q - k - 3), a3);
+    }
+    _mm256_storeu_ps(out + i, _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(a2, a3)));
+  }
+  for (; i < n; ++i) {  // the vector path's arithmetic lane by lane: any split of the frames gives the same bits
+    const float* q = p + i;
+    float a[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t k = 0; k < B; k += 4)
+      for (uint32_t j = 0; j < 4; ++j) a[j] = std::fma(h[k + j], *(q - k - j), a[j]);
+    out[i] = (a[0] + a[1]) + (a[2] + a[3]);
+  }
+}
+
+void ConvEngine::runItem(Level& L, const Item& it) noexcept {  // RT-safe
+  const size_t N = 2 * static_cast<size_t>(L.P);
+  const uint32_t hch = std::max(irChannels_, 1u);
+  float* Y = L.Y.data() + it.ch * N;
+  switch (it.kind) {
+    case kFwd: {
+      const float* src = in_.data() + static_cast<size_t>(it.ch) * 2 * R_ + ((L.windowEnd - 2 * L.P) & (R_ - 1));
+      pffft_transform(L.setup, src, L.X.data() + (static_cast<size_t>(L.slot) * 2 + it.ch) * N, work_.data(), PFFFT_FORWARD);
+      break;
+    }
+    case kMac: {
+      const uint32_t xs = (L.slot + L.K - it.k) % L.K;
+      const float* X = L.X.data() + (static_cast<size_t>(xs) * 2 + it.ch) * N;
+      const float* H = L.H.data() + (static_cast<size_t>(it.k) * hch + (hch == 2 ? it.ch : 0)) * N;
+      if (it.first) pffft_zconvolve(L.setup, X, H, Y);
+      else pffft_zconvolve_accumulate(L.setup, X, H, Y, 1.0f);
+      break;
+    }
+    default: {
+      float* T = L.Tm.data() + it.ch * N;
+      pffft_transform(L.setup, Y, T, work_.data(), PFFFT_BACKWARD);
+      // The valid half, for the times [windowEnd − P + S, windowEnd + S) (a multiple of P: no wrap in the ring).
+      float* acc = acc_.data() + static_cast<size_t>(it.ch) * A_ + ((L.windowEnd - L.P + L.S) & (A_ - 1));
+      const float* v = T + L.P;
+      for (uint32_t i = 0; i < L.P; i += 8)
+        _mm256_storeu_ps(acc + i, _mm256_add_ps(_mm256_loadu_ps(acc + i), _mm256_load_ps(v + i)));
+      break;
+    }
+  }
+}
+
+void ConvEngine::tick() noexcept {  // RT-safe
+  const uint64_t t = now_;
+  for (Level& L : levels_) {
+    if (t % L.P == 0) {  // a window ends: a new period
+      L.windowEnd = t;
+      L.slot = L.slot + 1 == L.K ? 0 : L.slot + 1;
+      L.tick = 0;
+    }
+    if (L.tick >= L.T) continue;
+    const uint32_t from = L.tick == 0 ? 0u : L.tickEnd[L.tick - 1], to = L.tickEnd[L.tick];
+    for (uint32_t i = from; i < to; ++i) runItem(L, L.items[i]);
+    ++L.tick;
+  }
+}
+
+void ConvEngine::process(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames) noexcept {  // RT-safe
+  if (irChannels_ == 0) {
+    std::fill(outL, outL + frames, 0.0f);
+    std::fill(outR, outR + frames, 0.0f);
+    return;
+  }
+  const float* in[2] = {inL, inR};
+  float* out[2] = {outL, outR};
+  uint32_t done = 0;
+  while (done < frames) {
+    const auto phase = static_cast<uint32_t>(now_ & (B - 1));
+    const uint32_t n = std::min(frames - done, B - phase);
+    const auto w = static_cast<uint32_t>(now_ & (R_ - 1));
+    for (uint32_t c = 0; c < 2; ++c) {
+      float* ring = in_.data() + static_cast<size_t>(c) * 2 * R_;
+      std::memcpy(ring + w, in[c] + done, n * sizeof(float));
+      std::memcpy(ring + w + R_, in[c] + done, n * sizeof(float));
+      float* o = out[c] + done;
+      headFir(c, now_, o, n);
+      float* acc = acc_.data() + static_cast<size_t>(c) * A_ + (now_ & (A_ - 1));
+      uint32_t i = 0;
+      for (; i + 8 <= n; i += 8) {
+        _mm256_storeu_ps(o + i, _mm256_add_ps(_mm256_loadu_ps(o + i), _mm256_loadu_ps(acc + i)));
+        _mm256_storeu_ps(acc + i, _mm256_setzero_ps());
+      }
+      for (; i < n; ++i) {
+        o[i] += acc[i];
+        acc[i] = 0.0f;
+      }
+    }
+    now_ += n;
+    done += n;
+    if ((now_ & (B - 1)) == 0) tick();
+  }
+}
+
+uint32_t ConvEngine::run(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames) noexcept {  // RT-safe
+  ConvEngine* p = prev_.load(std::memory_order_acquire);
+  if (p == nullptr || fadeDone_.load(std::memory_order_relaxed)) {
+    process(inL, inR, outL, outR, frames);
+    return tail_;
+  }
+  float* fl = fade_.data();
+  float* fr = fade_.data() + kFadeChunk;
+  constexpr double kQuarter = std::numbers::pi / 2.0 / kConvFadeFrames;
+  for (uint32_t done = 0; done < frames;) {
+    const uint32_t n = std::min(frames - done, kFadeChunk);
+    process(inL + done, inR + done, outL + done, outR + done, n);
+    p->process(inL + done, inR + done, fl, fr, n);
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t pos = fadePos_ + i;
+      if (pos >= kConvFadeFrames) {
+        // the old engine is out: its share is 0
+      } else {
+        const double th = (pos + 0.5) * kQuarter;
+        const auto gn = static_cast<float>(std::sin(th)), go = static_cast<float>(std::cos(th));
+        outL[done + i] = gn * outL[done + i] + go * fl[i];
+        outR[done + i] = gn * outR[done + i] + go * fr[i];
+      }
+    }
+    fadePos_ = std::min(fadePos_ + n, kConvFadeFrames);
+    done += n;
+  }
+  if (fadePos_ >= kConvFadeFrames) fadeDone_.store(true, std::memory_order_release);
+  return std::max(tail_, p->tail_);
+}
+
+}  // namespace pq::dsp

@@ -342,6 +342,24 @@ add_library(pq_signalsmith INTERFACE)
 target_include_directories(pq_signalsmith SYSTEM INTERFACE
   ${signalsmith_stretch_SOURCE_DIR}/include ${signalsmith_linear_SOURCE_DIR}/include)
 
+# --- PFFFT (FFTPACK licence, BSD-style): the `convolve` atom's FFT (CV.1) ------------------------------------------
+# marton78/pffft v1.3.1 (2026-11-20), the tag archive, SHA-256 pinned. Populated only (its CMake project builds
+# benchmarks, tests, double precision and the PFDSP library); pqdaw compiles the float transform alone as the static
+# `pq_pffft` (SSE 4-wide; /MT via CMAKE_MSVC_RUNTIME_LIBRARY, warnings off). Measured against pq/dsp/fft.h and
+# signalsmith-linear in bench/dsp/bench_convolve.cpp (bench/RESULTS.md, CV.1).
+pq_fetch_declare(pffft
+  URL      https://github.com/marton78/pffft/archive/refs/tags/v1.3.1.tar.gz
+  URL_HASH SHA256=a816b45130762d6db3a1687cfdbd38b9189fce4a3309e781d2f6ab5c1bc034bf
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR  pq-no-cmake
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(pffft)
+add_library(pq_pffft STATIC ${pffft_SOURCE_DIR}/src/pffft.c ${pffft_SOURCE_DIR}/src/pffft_common.c)
+target_include_directories(pq_pffft PRIVATE ${pffft_SOURCE_DIR}/include/pffft ${pffft_SOURCE_DIR}/src)
+target_include_directories(pq_pffft SYSTEM PUBLIC ${pffft_SOURCE_DIR}/include)
+target_compile_definitions(pq_pffft PUBLIC PFFFT_STATIC_DEFINE PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+target_compile_options(pq_pffft PRIVATE /W0 /arch:AVX2)
+
 # --- VST3 SDK (MIT since 3.8.0) + CLAP (MIT): plugin hosting for pq_plugins (VP.3) ----------------------------------
 # VST3: the SDK repository is a set of git submodules, so its tag archive is empty; the three submodules we need are
 # pinned one by one, as GitHub tag archives of v3.8.1_build_84 (2026-08-11), SHA-256 pinned, each extracted into one
