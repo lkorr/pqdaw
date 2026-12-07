@@ -432,6 +432,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     pool_ = std::make_unique<media::SamplePool>(pc);
     pool_->startDiskThread();
     loader_ = std::thread([this] { loaderMain(); });
+    if (cfg_.compileThread) convThread_ = std::thread([this] { convMain(); });  // BR.X: the IR prep thread
   }
   paramCapacity_ = kInitialParams;
   if (Status s = makeEngine(); !s.ok()) return s;
@@ -697,6 +698,14 @@ ProjectLink::~ProjectLink() {
   }
   loadCv_.notify_all();
   if (loader_.joinable()) loader_.join();
+  {  // BR.X: no IR prep after this (a running one finishes first)
+    std::lock_guard lock(convMutex_);
+    convQuit_ = true;
+  }
+  convCv_.notify_all();
+  if (convThread_.joinable()) convThread_.join();
+  convJobs_.clear();
+  convWaiting_.clear();
   engageDisk(false);
   recording_.reset();  // T6.7: a running session is committed; no disk-thread pump after this
   // The engine before the tuning tables: its images point into them, and its timeline clears the automation taps
@@ -2122,6 +2131,10 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
       continue;
     }
     metaSlots_[it->second].live = false;
+    if (metaSlots_[it->second].convolve) {  // BR.X: its IR summary goes with it
+      std::lock_guard l2(convIrMutex_);
+      convIr_.erase(std::get<0>(it->first));
+    }
     metaFree_.push_back(it->second);
     if (tables_) tables_->forget(it->second);  // TMM.16: a later instance on this id never previews over its table
     it = metaIds_.erase(it);

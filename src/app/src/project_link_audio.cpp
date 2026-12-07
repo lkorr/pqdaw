@@ -449,42 +449,30 @@ void ProjectLink::refreshMetaSamples() {
       src.markers = w.binding.markers;
       src.harmonics = w.binding.harmonics;
     }
-    // CV.1: a Convolution Reverb's engine, prepared here (off the audio thread) from the sample (none: the built-in IR;
-    // a file that could not load: silence) and the prep params, before the source moves into the slot. CV.2: the
-    // built-in chosen by the data (generated once per engine rate and kept), and the IR's summary for the face.
-    std::unique_ptr<dsp::ConvEngine> conv;
+    // CV.1: a Convolution Reverb's engine, from the sample (none: the built-in IR; a file that could not load: silence)
+    // and the prep params. BR.X: prepared by the IR prep job (off this thread), which holds the sample's pin.
+    ConvJob job;
     if (w.convolve) {
-      dsp::ConvIr ir;
-      const dsp::ConvPrep prep = meta::convolverPrepOf(w.binding.prep);
-      const float* chs[2] = {nullptr, nullptr};
-      uint32_t channels = 0, frames = 0;
-      double rate = cfg_.sampleRate;
-      std::shared_ptr<const dsp::ConvIr> builtin;  // (held while its channels are read)
+      job.meta = w.id;
+      job.slot = w.slot;
+      job.engineRate = job.rate = cfg_.sampleRate;
+      job.prep = meta::convolverPrepOf(w.binding.prep);
+      job.key = meta::convolverIrKey(w.binding);
+      job.device = w.device.value;
       if (src.level[0].ch[0] != nullptr && src.level[0].length > 0) {
-        chs[0] = src.level[0].ch[0];
-        chs[1] = src.level[0].ch[1];
-        channels = std::min(src.channels, 2u);
-        frames = static_cast<uint32_t>(src.level[0].length);
-        rate = src.fileRate;
+        job.owner = src.owner;
+        job.ch[0] = src.level[0].ch[0];
+        job.ch[1] = src.level[0].ch[1];
+        job.channels = std::min(src.channels, 2u);
+        job.frames = static_cast<uint32_t>(src.level[0].length);
+        job.rate = src.fileRate;
       } else if (w.binding.sample == 0) {  // the built-in IR, through the same prep
-        builtin = convBuiltin(meta::convolverBuiltinOf(w.binding.prep));
-        chs[0] = builtin->ch[0].data();
-        chs[1] = builtin->ch[1].data();
-        channels = builtin->channels;
-        frames = builtin->frames();
+        job.builtin = meta::convolverBuiltinOf(w.binding.prep);
       }
-      if (channels > 0) ir = dsp::prepareIr(chs, channels, frames, rate, cfg_.sampleRate, prep);
-      auto summary = std::make_shared<const dsp::ConvIrSummary>(
-          dsp::summariseIr(chs, channels, frames, rate, ir, meta::convolverIrKey(w.binding)));
-      {
-        std::lock_guard lock(convIrMutex_);
-        convIr_[w.device.value] = std::move(summary);
-      }
-      conv = dsp::ConvEngine::build(ir);
     }
     if (Status st = w.slot->publish(std::move(src), cfg_.sampleRate, sampleReclaimer_); !st.ok())
       setError(st.error().message);
-    if (w.convolve) w.slot->setConvolver(std::move(conv), sampleReclaimer_);
+    if (w.convolve) submitConvJob(std::move(job));
     uint32_t lanes = 0;
     {
       std::lock_guard lock(mutex_);
@@ -503,15 +491,148 @@ void ProjectLink::refreshMetaSamples() {
 }
 
 
-// CV.2: built-in IR `k` at the engine rate (UI / compile thread: refreshMetaSamples' caller).
-std::shared_ptr<const dsp::ConvIr> ProjectLink::convBuiltin(dsp::ConvBuiltin k) {
-  if (convBuiltinRate_ != cfg_.sampleRate) {
+// CV.2: built-in IR `k` at `rate` (the IR prep job).
+std::shared_ptr<const dsp::ConvIr> ProjectLink::convBuiltin(dsp::ConvBuiltin k, double rate) {
+  std::lock_guard lock(convBuiltinMutex_);
+  if (convBuiltinRate_ != rate) {
     convBuiltins_ = {};
-    convBuiltinRate_ = cfg_.sampleRate;
+    convBuiltinRate_ = rate;
   }
-  auto& slot = convBuiltins_[static_cast<size_t>(k) - 1];
-  if (!slot) slot = std::make_shared<const dsp::ConvIr>(dsp::builtinIr(k, cfg_.sampleRate));
+  auto& slot = convBuiltins_[static_cast<size_t>(dsp::convBuiltinOf(static_cast<double>(k))) - 1];
+  if (!slot) slot = std::make_shared<const dsp::ConvIr>(dsp::builtinIr(k, rate));
   return slot;
+}
+
+// ---- BR.X: the IR prep job ----------------------------------------------------------------------------------------
+
+void ProjectLink::submitConvJob(ConvJob job) {
+  if (!cfg_.compileThread) {  // tests, export: at once, on the caller (a render reads the same frames whatever the timing)
+    runConvJob(job);
+    {
+      std::lock_guard lock(convMutex_);
+      ++convRuns_;
+    }
+    return;
+  }
+  {
+    std::lock_guard lock(convMutex_);
+    auto it = std::find_if(convJobs_.begin(), convJobs_.end(), [&](const ConvJob& j) { return j.slot == job.slot; });
+    if (it != convJobs_.end()) *it = std::move(job);  // latest wins: the waiting one is never prepared
+    else convJobs_.push_back(std::move(job));
+  }
+  convCv_.notify_all();
+}
+
+dsp::ConvIrEnvelope ProjectLink::convEnvelope(const float* const* ch, uint32_t channels, uint32_t frames, double rate,
+                                              const std::shared_ptr<const void>& owner) {
+  // The source's envelope does not depend on the prep params: a prep edit finds it here (keyed by the data, valid
+  // while its owner lives, so the memory cannot have been reused).
+  for (auto it = convEnv_.begin(); it != convEnv_.end(); ++it)
+    if (it->data == ch[0] && it->channels == channels && it->frames == frames && it->rate == rate &&
+        !it->owner.expired() && it->owner.lock() == owner) {
+      ConvEnvCache hit = std::move(*it);
+      convEnv_.erase(it);
+      convEnv_.push_back(std::move(hit));
+      return convEnv_.back().env;
+    }
+  ConvEnvCache e;
+  e.owner = owner;
+  e.data = ch[0];
+  e.channels = channels;
+  e.frames = frames;
+  e.rate = rate;
+  e.env = dsp::convIrEnvelope(ch, channels, frames, rate);
+  constexpr size_t kKept = 8;
+  std::erase_if(convEnv_, [](const ConvEnvCache& c) { return c.owner.expired(); });
+  if (convEnv_.size() >= kKept) convEnv_.erase(convEnv_.begin());
+  convEnv_.push_back(std::move(e));
+  return convEnv_.back().env;
+}
+
+void ProjectLink::runConvJob(const ConvJob& job) {
+  const float* ch[2] = {job.ch[0], job.ch[1]};
+  uint32_t channels = job.channels, frames = job.frames;
+  double rate = job.rate;
+  std::shared_ptr<const void> owner = job.owner;
+  if (job.builtin != dsp::ConvBuiltin{}) {  // generated once per engine rate and kept; held while its channels are read
+    auto builtin = convBuiltin(job.builtin, job.engineRate);
+    ch[0] = builtin->ch[0].data();
+    ch[1] = builtin->ch[1].data();
+    channels = builtin->channels;
+    frames = builtin->frames();
+    rate = job.engineRate;
+    owner = std::move(builtin);
+  }
+  dsp::ConvIr ir;
+  if (channels > 0) ir = dsp::prepareIr(ch, channels, frames, rate, job.engineRate, job.prep);
+  const dsp::ConvIrEnvelope env = channels > 0 ? convEnvelope(ch, channels, frames, rate, owner) : dsp::ConvIrEnvelope{};
+  auto summary = std::make_shared<const dsp::ConvIrSummary>(dsp::summariseIr(env, ir, job.key));
+  {  // kept only while the instance lives (a device deleted meanwhile has its summary dropped: syncMetaSlots)
+    std::lock_guard lock(mutex_);
+    const MetaSlot& m = metaSlots_[job.meta];
+    if (m.live && m.sample == job.slot) {
+      std::lock_guard l2(convIrMutex_);
+      convIr_[job.device] = std::move(summary);
+    }
+  }
+  job.slot->setConvolver(dsp::ConvEngine::build(ir), sampleReclaimer_);
+  if (cfg_.compileThread && job.slot->convolverPending() &&  // (without the thread: the next refresh sweeps)
+      std::find(convWaiting_.begin(), convWaiting_.end(), job.slot) == convWaiting_.end())
+    convWaiting_.push_back(job.slot);
+}
+
+void ProjectLink::convMain() {
+  // Between jobs, while an engine waits for a fade: sweep its slot every few ms (a fade is 2048 frames), backing off
+  // when nothing moves (a unit asleep, the audio stopped) to a few sweeps a second.
+  auto delay = std::chrono::milliseconds(5);
+  for (;;) {
+    ConvJob job;
+    bool have = false;
+    {
+      std::unique_lock lock(convMutex_);
+      auto ready = [&] { return convQuit_ || (!convJobs_.empty() && !convHold_); };
+      if (convWaiting_.empty()) convCv_.wait(lock, ready);
+      else convCv_.wait_for(lock, delay, ready);
+      if (convQuit_) return;
+      if (!convJobs_.empty() && !convHold_) {
+        job = std::move(convJobs_.front());
+        convJobs_.erase(convJobs_.begin());
+        convBusy_ = true;
+        have = true;
+      }
+    }
+    if (have) {
+      runConvJob(job);
+      job = ConvJob{};  // (the pin goes here, not under the lock)
+      delay = std::chrono::milliseconds(5);
+    }
+    const size_t before = convWaiting_.size();
+    std::erase_if(convWaiting_, [&](const std::shared_ptr<dsp::SampleSlot>& slot) {
+      slot->sweep(sampleReclaimer_);
+      return !slot->convolverPending();
+    });
+    if (!have && convWaiting_.size() == before) delay = std::min(delay * 2, std::chrono::milliseconds(250));
+    sampleReclaimer_.collect();
+    {
+      std::lock_guard lock(convMutex_);
+      if (have) ++convRuns_;
+      convBusy_ = false;
+    }
+    convCv_.notify_all();
+  }
+}
+
+void ProjectLink::holdIrPrep(bool hold) {
+  {
+    std::lock_guard lock(convMutex_);
+    convHold_ = hold;
+  }
+  convCv_.notify_all();
+}
+
+uint64_t ProjectLink::irPrepsRun() const {
+  std::lock_guard lock(convMutex_);
+  return convRuns_;
 }
 
 std::shared_ptr<const dsp::ConvIrSummary> ProjectLink::convolverIr(doc::DeviceId device) const {
@@ -531,6 +652,10 @@ bool ProjectLink::waitForSamples(double timeoutSeconds) {
     }
     takeLoadedSamples();
     if (!ok) return false;
+    {  // BR.X: the IR prep jobs those publishes submitted
+      std::unique_lock lock(convMutex_);
+      if (!convCv_.wait_until(lock, until, [&] { return convQuit_ || (convJobs_.empty() && !convBusy_); })) return false;
+    }
     std::lock_guard lock(loadMutex_);
     if (loadsPending_ == 0) return true;
   }

@@ -512,3 +512,40 @@ TEST_CASE("CV.2 convolution presets: each built-in's impulse response through th
   CHECK(sum->peak[0] > 0.1f);
   CHECK(std::fabs(sum->rt60 / dsp::convBuiltinInfo(dsp::ConvBuiltin::Chamber).rt60 - 1.0) < 0.10);
 }
+
+TEST_CASE("BR.X convolution: IR prep runs off the caller's thread — a run of prep edits returns at once and prepares once (latest wins)") {
+  Song s(Source::Silence);
+  app::LinkConfig c;  // compileThread on: the app's configuration
+  c.sampleRate = kRate;
+  auto l = app::ProjectLink::create(c, s.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  app::ProjectLink& link = **l;
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link.onDocumentChange(e); });
+  link.flush();
+  REQUIRE(link.waitForSamples(30.0));
+  auto keyNow = [&] {
+    return meta::convolverIrKey(findDevice(*s.store.current(), s.roles.convolver).device->metaAt("")->data.get());
+  };
+  const auto first = link.convolverIr(s.roles.convolver);
+  REQUIRE(first != nullptr);
+  CHECK(first->key == keyNow());
+  // Held: the edits only queue (a refresh that prepared on this thread would have replaced the summary already).
+  link.holdIrPrep(true);
+  const uint64_t runs = link.irPrepsRun();
+  for (int i = 1; i <= 5; ++i) {
+    dsp::ConvPrep p = meta::convolverDefaultPrep();
+    p.decay = 0.1 * i;
+    s.run(ops::setConvolutionPrep(*s.store.current(), s.conv, p));
+  }
+  CHECK(link.convolverIr(s.roles.convolver) == first);
+  CHECK(link.irPrepsRun() == runs);
+  link.holdIrPrep(false);
+  REQUIRE(link.waitForSamples(30.0));
+  CHECK(link.irPrepsRun() == runs + 1);  // five edits, one preparation: the newest
+  const auto last = link.convolverIr(s.roles.convolver);
+  REQUIRE(last != nullptr);
+  CHECK(last->key == keyNow());
+  CHECK(last->seconds == doctest::Approx(first->seconds));  // (the source's envelope: the cached one)
+  CHECK(last->peak == first->peak);
+  s.store.unsubscribe(sub);
+}
