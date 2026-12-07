@@ -2133,3 +2133,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 74/75 after rebase; pq_tests_audio fails 2 PX.1 cases (test_audio_manager.cpp:811, :880), not this branch → fixed in PX.2.
 - Perf / CPU-efficiency check: harness off unless --idle-check / PQ_GPU_PROFILE; baseline S1 257 ms, S3 19.2 % of a core, S4 UI 8.7 %, S5 1101 ns/frame, S6 4.8 / 191 ms.
 - Notes: estimate with every finding ≈ 1.7–2× geometric mean, not 4×; floors: Vulkan init 150 ms, per-present kernel cost, vectorised kernels.
+
+## 2026-12-07 · PX.2 · task/PX.2-startup (merged)
+- Did: fixed PX.1's two pq_tests_audio failures in the code (cpuLoad totals kept across a suspend; signalLive window from the activity's time); X4 TSC calibration on a thread from main(); X5 link / project / views built beside the Vulkan worker, GPU work after the join, order checked in startup_repeat.cmake; tone tables 9 → 0.9 ms; MIDI ports open after the first frame; X15 measured (exe + CRT 10 ms, static init 11–13 ms, not deferred).
+- Verified: pq_tests_audio 26/26; pq_tests_dsp tone tests 7/7; startup_repeat order check; -Affected -Slow 96/96.
+- Perf / CPU-efficiency check: ship, median of 9: S1 257 → 203 ms (1.27×), S2-app 310 → 215 ms (1.44×); real audio + MIDI add ≈ 0 to the critical path (was 57 ms of MIDI).
+- Notes: the critical path is now Vulkan instance + device creation alone (≈ 155–190 ms).

@@ -1118,5 +1118,5 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
 - [x] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
 - [x] **PX.1 CPU meter shows the engine load whenever audio runs; per-reader deltas; process CPU in the hover info** (plan PX.1; reproduce first) *(merged; root cause: polled only while playing, sub-1 % rounded to 0, shared delta state)*
-- [ ] **PX.2 Startup: fix PX.1's pq_tests_audio cases (test_audio_manager.cpp:811, :880); TSC calibration off the UI thread (X4); link / project / views built while Vulkan starts (X5); measure static init (X15)** (plan PX Findings X4, X5, X15)
+- [x] **PX.2 Startup: fix PX.1's pq_tests_audio cases (test_audio_manager.cpp:811, :880); TSC calibration off the UI thread (X4); link / project / views built while Vulkan starts (X5); measure static init (X15)** (plan PX Findings X4, X5, X15)
 - [ ] **PX.3 Engine: parallel only when the serial block nears the deadline (X1, threshold ≈ 40 % with hysteresis, Q?-PX.0-a pending); per-unit housekeeping only on change, MtsTables only when enabled (X8)** (plan PX Findings X1, X8)
