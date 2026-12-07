@@ -11,7 +11,7 @@
 //   level l  partitions of P = 4^l·B from tap S = 2P on, 6 per level (256 … 4096), then all remaining ones at the
 //            largest size (maxPartition = kConvMaxPartition = 8192, from tap 32768): each period of P frames computes
 //            the window that just ended, its work SPREAD over the P / B ticks of the next period, which is what S ≥ 2P
-//            leaves time for. 8192 measured best: 4096 costs 30 % more on average, 16384 halves the flatness
+//            leaves time for. 8192 measured best: 4096 costs 19 % more on average, 16384 more than doubles p99 / mean
 // The internal clock ticks every B frames whatever the caller's block size (any frames per call, odd ones too): a tick
 // runs level 0 and one slice of every larger level. A slice is a fixed part of the period's work list (forward FFT per
 // channel, one partition's spectral multiply-add per channel, inverse FFT per channel) cut at build time by estimated
