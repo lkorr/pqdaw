@@ -1933,6 +1933,11 @@ private:
       }
     }
     std::sort(kins_.begin(), kins_.end(), [](const KIn& a, const KIn& b) { return a.k < b.k; });
+    if (m.kernel == dsp::Atom::TraceTap && kins_.size() > dsp::kTraceTapMaxChannels) {  // MX.7a: its Spl mask's bits
+      report(n, ErrorCode::Unsupported,
+             label(n) + " takes at most " + std::to_string(dsp::kTraceTapMaxChannels) + " signals");
+      return;
+    }
     // A split read takes every kernel input but x (registry input 0). Built once per node: every channel's read
     // op needs the same list (M1 review H2: compacting kins_ in place inside the channel loop gave channel 1 and
     // up the inputs (time, time)).

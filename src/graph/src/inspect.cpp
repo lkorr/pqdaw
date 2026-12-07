@@ -62,6 +62,7 @@ float opCostWeight(const Schedule& s, uint32_t op) noexcept {
     case Atom::Noise: return 4.0f;
     case Atom::VoiceTap: return 1.0f;      // one relaxed load unwatched
     case Atom::SignalTap: return 0.25f;    // TX.spectrum: one relaxed load per block unwatched
+    case Atom::TraceTap: return 0.25f;     // MX.7a: the same
     case Atom::Curve: return 6.0f;         // GU.1: an expm1 / log1p (≈ 0.7 ns/sample per voice); linear: 1 (bench_atoms)
     case Atom::ParamRamp: return 0.001f;   // TX.smooth: a compare per block at rest (per sample only while a param moves)
     case Atom::WavetablePos: return 12.0f;  // TMM.1's read (≈ 2–3 ns/sample, a level gather + 6 points)

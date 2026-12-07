@@ -4121,3 +4121,19 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   should go back to on-release (a long IR re-prepares continuously during a drag).
 - New preset "Pseudo Stereo" (third-octave bands alternately 50 % left / right from 250 Hz, lows centred).
 - Not done: Wide's decorrelator was not tuned by ear (Q?-SI.1-b left that to SI.2; no listening here).
+
+## Q?-MX.7a-a · Trace tap with n signals: a second (variadic) atom, and how a scope picks its slot
+- **Context:** `signal_tap` has four fixed inputs, each a template specialisation (Blk / Spl), and every analyser
+  (Spectrum, Oscilloscope, loudness, …) relies on its 4-channel layout. A Math face needs up to 27 aligned traces.
+- **Options:** (a) make `signal_tap` variadic (one mechanism, but every existing tap's kernel, the svf-chain sink and
+  the 4-channel readers change); (b) several 4-input taps writing parts of one ring (alignment then depends on the
+  ops running in one slice: fragile); (c) a new variadic atom `trace_tap(slot, x…)` next to it, ring channels = inputs.
+- **Choice:** (c). Trace taps of 2 – 3 signals still lower to `signal_tap` (nothing existing moves: same kernels, same
+  ring, same tests); more than 3 lower to `trace_tap` with a ring of 1 + n channels. Moving the 2 – 3 case onto
+  `trace_tap` later is a three-line change in `lower.cpp` (it would drop the duplicated third channel). Limits: 27
+  signals per tap (`doc::kMaxTraceSignals`), 32 inputs per atom (the Spl mask's bits).
+- **Slot choice:** the scope's `trace` style keeps first / second / third / all; a new number style `slot` (≥ 0)
+  picks any slot and wins over `trace`. Colours repeat every three slots (green, salmon, blue) — MX.7 may want a
+  colour style. The panel editor's scope still lists three binding slots (A, B, Out); more are bound in code.
+- **Reader memory:** a wide tap's feed keeps 65536 frames per channel (1.4 s at 48 kHz; 7 MB for 27 signals) instead
+  of the 4-channel feeds' 262144, allocated when a scope first shows it.

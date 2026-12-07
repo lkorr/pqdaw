@@ -73,6 +73,9 @@ constexpr PortSpec pVoiceTap[] = {{"x", kR}, {"slot", kRConst, true, 0.0f}};
 // TX.spectrum: signal_tap copies a device's input (inL, inR) and output (outL, outR) into the analysis tap `slot`.
 constexpr PortSpec pSignalTap[] = {{"inL", kGlobalRA},  {"inR", kGlobalRA, true, 0.0f}, {"outL", kGlobalRA, true, 0.0f},
                                    {"outR", kGlobalRA, true, 0.0f}, {"slot", kRConst, true, 0.0f}};
+// MX.7a: trace_tap copies its signals (x repeats: ≥ 1, ≤ dsp::kTraceTapMaxChannels) into the analysis tap `slot`, one
+// ring channel per signal, sample-aligned.
+constexpr PortSpec pTraceTap[] = {{"slot", kRConst, true, 0.0f}, {"x", kGlobalRA}};
 // TMM.8 (pq/dsp/wave_live.h): the Wavetable's live warp / fold / sync read (mode: 0 Bend, 1 Mirror, 2 Pulse width;
 // corr 1: band-limited corrections of its jumps and kinks, output delayed 4 samples) and Shape mode's ADAA read.
 constexpr PortSpec pWavetableLive[] = {{"phase", kR},
@@ -522,6 +525,8 @@ const AtomSignature kAtoms[] = {
      "samples x per voice into a meta module's voice tap (its face's dots); costs nothing unwatched"},
     {"signal_tap", C::Io, pSignalTap, kNoPorts, 0, kSideEffect, 0, {},
      "copies a device's input and output into an analysis tap (spectrum, response); costs nothing unwatched"},
+    {"trace_tap", C::Io, pTraceTap, kNoPorts, 0, kSideEffect | kVariadicInputs, 1, {},
+     "copies its signals (x, x, …) into one analysis tap, a channel each, sample-aligned; costs nothing unwatched"},
     {"clipPlayer", C::Io, pClipPlayer, pGlobalAudioN, 0, kStateful | kVariableState | kNeedsTransport, 0, {},
      "native warp-engine playback of clip (SPEC §9.4)"},
     // VP.4: one call per block into the plugin slot (engine-owned instance; never per voice, never in a loop).

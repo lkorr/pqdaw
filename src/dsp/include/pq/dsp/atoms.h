@@ -356,6 +356,12 @@
 //                                     L / R) into the SignalTap resource's ring (null: nothing) while a reader is
 //                                     registered (TapRing::wanted: unwatched one relaxed load per call). Every input
 //                                     may be Spl or Blk (a param-rate input is repeated); 8 lanes: the lanes summed.
+//   trace_tap (x0, x1, …) → (nothing)  MX.7a: the same sink for n inputs (1 ≤ n ≤ kTraceTapMaxChannels, fixed per
+//                                     instance: the op's input count): input i goes to channel i of the SignalTap
+//                                     resource's ring, all in ONE write per call, so the channels are sample-aligned
+//                                     (a ring of fewer channels drops the rest, one of more repeats the last).
+//                                     Unwatched: one relaxed load per call. Every input Spl or Blk (read from
+//                                     KernelArgs::splMask); 8 lanes: the lanes summed.
 // Control curves (GU.1; kernels_curve.cpp; the model, its double evaluator and the coefficient form in pq/dsp/curve.h):
 //   curve (x, convert) → value        a driven control's curve at knob position x (any rate): the slot's CurveData
 //                                     (Resource::Curve, a dsp::CurveSlot: one acquire load per call), clamp / wrap /
@@ -448,13 +454,17 @@ enum class Atom : uint16_t {
   Convolve,
   // SI.1: the stereo widener (see "Stereo" above; appended)
   Widen,
+  // MX.7a: the n-input analysis tap (see "Analysis taps" above; appended)
+  TraceTap,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);
 inline constexpr uint32_t kSignalTapChannels = 4;  // signal_tap's inputs: in L, in R, out L, out R
+inline constexpr uint32_t kTraceTapMaxChannels = 32;  // MX.7a: trace_tap's inputs (the bits of KernelArgs::splMask)
 
 // TMM.2: FrameTable = a dsp::FrameTableSlot (frame_table_slot.h), VoiceTap = a pq::VoiceTap (pq/core/voice_tap.h).
-// TX.spectrum: SignalTap = a pq::TapRing of kSignalTapChannels channels (pq/core/tap_ring.h).
+// TX.spectrum: SignalTap = a pq::TapRing (pq/core/tap_ring.h): kSignalTapChannels channels for signal_tap, the input
+// count for trace_tap (MX.7a).
 // GU.1: Curve = a dsp::CurveSlot (curve.h).
 // SW.1: Plugin is no kernel's: a `plugin` op's slot (engine::PluginSlot), named only to ask its owner's keepAlive.
 enum class Resource : uint8_t { None, Wavetable, Shaper, Sample, Tuning, FrameTable, VoiceTap, SignalTap, Curve, Plugin };

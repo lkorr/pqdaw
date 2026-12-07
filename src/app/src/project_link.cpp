@@ -2085,8 +2085,11 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
   for (const doc::LoweredProject::MetaResource& r : resources) {
     if (r.slot == 0 || r.slot >= kMetaSlots) continue;
     MetaSlot& m = metaSlots_[r.slot];
-    if (!m.live || m.kind != r.request.kind) {  // a new id, or a reused one: a new object (the old one lives on in the
-      m = MetaSlot{};                           // images that hold it)
+    // MX.7a: a SignalTap request's ring has its channel count (a trace_tap's inputs; 0: signal_tap's four).
+    const uint32_t tapChannels = r.request.channels != 0 ? r.request.channels : dsp::kSignalTapChannels;
+    if (!m.live || m.kind != r.request.kind ||  // a new id, or a reused one: a new object (the old one lives on in the
+        (m.kind == meta::ResourceKind::SignalTap && m.ring && m.ring->channels() != tapChannels)) {  // images that hold it)
+      m = MetaSlot{};
       m.kind = r.request.kind;
       if (m.kind == meta::ResourceKind::FrameTable) {
         metaFresh_.push_back(r.slot);  // TMM.8-fix: its table is built before the image that reads it is published
@@ -2097,7 +2100,7 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
       } else if (m.kind == meta::ResourceKind::GrainTap) {  // SM.6: hung on the instance's sample slot (syncMetaStretchers)
         m.grainTap = std::make_shared<GrainTap>(GrainTapConfig{engine::voiceGroupsFor(std::max(cfg_.maxVoices, 1u)), 8});
       } else if (m.kind == meta::ResourceKind::SignalTap) {  // TX.spectrum: written per engine block
-        m.ring = std::make_shared<TapRing>(dsp::kSignalTapChannels, kAnalysisTapFrames,
+        m.ring = std::make_shared<TapRing>(tapChannels, kAnalysisTapFrames,
                                            std::clamp<uint32_t>(cfg_.blockFrames, 1u, kAnalysisTapFrames / 4));
         tapsFresh_ = true;
       } else {

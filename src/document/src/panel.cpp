@@ -359,7 +359,7 @@ std::vector<std::pair<DeviceId, std::string>> elementTraces(const PanelElement& 
     return b != nullptr && b->kind == BindingKind::Signal && b->device.valid() && !b->name.empty() ? b : nullptr;
   };
   if (signal(0) == nullptr) return out;
-  for (size_t slot = 1; slot < 3; ++slot) {
+  for (size_t slot = 1; slot < kMaxTraceSignals; ++slot) {
     const Binding* b = signal(slot);
     if (b == nullptr) break;
     out.emplace_back(b->device, b->name);

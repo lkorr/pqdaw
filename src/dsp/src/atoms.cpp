@@ -149,6 +149,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"convolve", 2, 2, false, false, 0, 0, 0, 0, sizeof(ConvolveState), Resource::Sample, false, false, true},
     // SI.1 (kernels_widen.cpp): xL, xR, g (each a block or a Spl value) → outL, outR (1 lane only).
     {"widen", 3, 2, false, false, 0, 0, kB0 | kB1 | kB2, 0, sizeof(WidenState), Resource::None, false, false, true},
+    // MX.7a (kernels_signal_tap.cpp): the n-input analysis-tap sink (n = the op's input count ≥ 1; any input Spl or
+    // Blk, read from KernelArgs::splMask).
+    {"trace_tap", 1, 0, true, false, 0, 0, 0, 0, 0, Resource::SignalTap, false},
 };
 
 bool isDelay(Atom a) noexcept {

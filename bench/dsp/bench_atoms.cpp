@@ -333,6 +333,25 @@ int main(int argc, char** argv) {
       c.measure([&] { fn(a); }, kFrames, lanes == 1 ? "ns/sample" : "ns/frame(8 voices)", lanes == 1 ? "L1" : "L8");
     }
   });
+  // MX.7a: trace_tap with a reader, n channels in one write (4: signal_tap's count, for comparison; 28: a Math face's
+  // 26 variables + Out + the clock). Unwatched it is the relaxed load of "atom/trace_tap" above (a null tap).
+  runner.add("atom/trace_tap (watched)", [](pq::bench::Context& c) {
+    constexpr uint32_t kMax = 28;
+    pq::AlignedBuffer<float> in(kMax * kFrames * 8);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = std::sin(0.01f * static_cast<float>(i));
+    for (uint32_t n : {4u, kMax}) {
+      pq::TapRing ring(n, 8192, 1024);
+      ring.addReader();
+      for (uint32_t lanes : {1u, 8u}) {
+        const float* ins[kMax];
+        for (uint32_t ch = 0; ch < n; ++ch) ins[ch] = in.data() + ch * kFrames * 8;
+        const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::TraceTap, lanes, 0);
+        const pq::dsp::KernelArgs a{ins, nullptr, nullptr, &ring, kFrames, static_cast<uint16_t>(n), 0, 0};
+        const std::string label = std::string(lanes == 1 ? "L1" : "L8") + " n=" + std::to_string(n);
+        c.measure([&] { fn(a); }, kFrames, lanes == 1 ? "ns/sample" : "ns/frame(8 voices)", label.c_str());
+      }
+    }
+  });
   addResampleBenches(runner);
   addWarpBenches(runner);
   addFrameTableBenches(runner);

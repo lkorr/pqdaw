@@ -43,8 +43,7 @@ SpectrumFeed::SpectrumFeed(TapRing& tap, const dsp::SpectrumConfig& config, Manu
       in_(std::make_unique<dsp::SpectrumAnalyzer>(tap.channels() >= 4 ? config : axisOnly(config))), axis_(axisOnly(config)) {
   static std::atomic<uint64_t> serials{0};
   serial_ = serials.fetch_add(1, std::memory_order_relaxed) + 1;
-  const uint32_t nch = std::min<uint32_t>(4, tap_.channels());
-  for (uint32_t c = 0; c < nch; ++c) ch_[c].resize(kChunk);
+  for (uint32_t c = 0; c < scopeChannels(); ++c) ch_[c].resize(kChunk);
   mono_.resize(std::max<uint32_t>(kChunk, cfg_.hop * 32));
   if (tap_.channels() >= 4) monoIn_.resize(mono_.size());  // the transfer analyser: made when first wanted (work)
   snap_.axis = out_->axis();
@@ -84,7 +83,7 @@ void SpectrumFeed::acquire(uint32_t wants) {
     {
       std::lock_guard lock(scopeMutex_);
       for (uint32_t c = 0; c < scopeChannels(); ++c)
-        if (scope_[c].empty()) scope_[c].assign(kScopeFrames, c < 2 && tap_.channels() >= 4 ? std::nanf("") : 0.0f);
+        if (scope_[c].empty()) scope_[c].assign(scopeFrames(), scopeNone(c));
     }
     wantScope_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -235,13 +234,14 @@ uint64_t SpectrumFeed::scopeEnd(bool& settled) const {
 
 uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) const {
   std::lock_guard lock(scopeMutex_);
-  const uint64_t oldest = scopeEnd_ > kScopeFrames ? scopeEnd_ - kScopeFrames : 0;
+  const uint32_t cap = scopeFrames();  // (the history's length: this tap's)
+  const uint64_t oldest = scopeEnd_ > cap ? scopeEnd_ - cap : 0;
   // The held part [a, b) of the request, copied in at most two runs per channel; the rest reads "none".
   const uint64_t a = std::clamp(from, oldest, scopeEnd_), b = std::clamp(from + n, oldest, scopeEnd_);
   const uint32_t held = b > a ? static_cast<uint32_t>(b - a) : 0;
   for (uint32_t c = 0; c < scopeChannels(); ++c) {
     if (out[c] == nullptr) continue;
-    const float none = c < 2 && tap_.channels() >= 4 ? std::nanf("") : 0.0f;
+    const float none = scopeNone(c);
     const std::vector<float>& h = scope_[c];
     if (h.empty() || held == 0) {
       std::fill(out[c], out[c] + n, none);
@@ -249,8 +249,8 @@ uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) c
     }
     const auto lead = static_cast<uint32_t>(a - from);
     std::fill(out[c], out[c] + lead, none);
-    const auto pos = static_cast<uint32_t>(a & (kScopeFrames - 1));
-    const uint32_t first = std::min(held, kScopeFrames - pos);
+    const auto pos = static_cast<uint32_t>(a & (cap - 1));
+    const uint32_t first = std::min(held, cap - pos);
     std::copy(h.begin() + pos, h.begin() + pos + first, out[c] + lead);
     std::copy(h.begin(), h.begin() + (held - first), out[c] + lead + first);
     std::fill(out[c] + lead + held, out[c] + n, none);
@@ -260,13 +260,14 @@ uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) c
 
 void SpectrumFeed::scopeAppend(const float* const* ch, uint32_t n, bool quiet) {
   std::lock_guard lock(scopeMutex_);
+  const uint32_t cap = scopeFrames();
   for (uint32_t c = 0; c < scopeChannels(); ++c) {
     std::vector<float>& h = scope_[c];
     if (h.empty()) return;
-    const auto pos = static_cast<uint32_t>(scopeEnd_ & (kScopeFrames - 1));
-    const uint32_t first = std::min(n, kScopeFrames - pos);
+    const auto pos = static_cast<uint32_t>(scopeEnd_ & (cap - 1));
+    const uint32_t first = std::min(n, cap - pos);
     if (ch[c] == nullptr) {  // no data for this channel (silence appended while nothing arrives): "none"
-      const float none = c < 2 && tap_.channels() >= 4 ? std::nanf("") : 0.0f;
+      const float none = scopeNone(c);
       std::fill(h.begin() + pos, h.begin() + pos + first, none);
       std::fill(h.begin(), h.begin() + (n - first), none);
       continue;
@@ -791,6 +792,7 @@ uint32_t SpectrumFeed::work(double now) {
   const bool four = tap_.channels() >= 4;
   const uint32_t oL = four ? 2 : 0, oR = four ? 3 : (tap_.channels() > 1 ? 1 : 0);
   const bool scope = (want & kWantScope) != 0;
+  const bool wideScope = scope && wide();  // MX.7a: the history keeps every channel of a wide tap
   const bool readMonoIn = four && (want & (kWantInput | kWantResponse)) != 0;
   const bool gram = (want & kWantSpectrogram) != 0;
   // A scope keeps every channel of the tap; a spectrogram reads the beat in channel 0 (TX.spectrogram).
@@ -944,6 +946,8 @@ uint32_t SpectrumFeed::work(double now) {
     uint32_t k = tap_.read(oL, pos_, n, ch_[oL].data());
     if (oR != oL) k = std::min(k, tap_.read(oR, pos_, n, ch_[oR].data()));
     if (readIn) k = std::min({k, tap_.read(0, pos_, n, ch_[0].data()), tap_.read(1, pos_, n, ch_[1].data())});
+    if (wideScope)  // MX.7a: a wide tap's other signals
+      for (uint32_t c = 4; c < scopeChannels(); ++c) k = std::min(k, tap_.read(c, pos_, n, ch_[c].data()));
     if (k == 0) {  // overwritten while reading: start again from what is still there
       pos_ = tap_.oldestReadable();
       continue;
@@ -964,21 +968,21 @@ uint32_t SpectrumFeed::work(double now) {
       for (uint32_t i = 0; i < k; ++i) monoIn_[i] = 0.5f * (ch_[0][i] + ch_[1][i]);
     // (A scope's channels 0 and 1 are a clock and a pitch, not a signal: they never count as sound.)
     // A scope shows L, R and side too: silence there is both channels silent (a pure side signal's mono is 0).
-    const bool quiet = (scope || gram || spec != mono_.data() ? silent(ch_[oL].data(), k) && silent(ch_[oR].data(), k) : silent(mono_.data(), k)) &&
-                       (!readMonoIn || silent(monoIn_.data(), k));
+    bool quiet = (scope || gram || spec != mono_.data() ? silent(ch_[oL].data(), k) && silent(ch_[oR].data(), k) : silent(mono_.data(), k)) &&
+                 (!readMonoIn || silent(monoIn_.data(), k));
+    if (wideScope) {  // MX.7a: every channel after the clock is a signal
+      quiet = true;
+      for (uint32_t c = 1; c < scopeChannels() && quiet; ++c) quiet = silent(ch_[c].data(), k);
+    }
     pos_ += k;
     data = true;
     sound = sound || !quiet;
     // Settled and silent: nothing to show, nothing to compute (the analysers already rest at the floor).
     if (quiet && wasSettled && !sound) continue;
     if (scope) {
-      const float* sc[4] = {ch_[oL].data(), ch_[oR].data(), nullptr, nullptr};
-      if (four) {
-        sc[0] = ch_[0].data();
-        sc[1] = ch_[1].data();
-        sc[2] = ch_[2].data();
-        sc[3] = ch_[3].data();
-      }
+      const float* sc[kMaxScopeChannels] = {ch_[oL].data(), ch_[oR].data()};
+      if (four)
+        for (uint32_t c = 0; c < scopeChannels(); ++c) sc[c] = ch_[c].data();  // (a wide tap: all of them)
       scopeAppend(sc, k, quiet);
     }
     if (gram) {
@@ -1028,8 +1032,9 @@ uint32_t SpectrumFeed::work(double now) {
     if (frames >= cfg_.hop) {
       std::fill(mono_.begin(), mono_.begin() + frames, 0.0f);
       if (scope) {  // the trace flattens (no clock, no note: nothing played)
-        const float* sc[4] = {mono_.data(), mono_.data(), mono_.data(), mono_.data()};
-        if (four) sc[0] = sc[1] = nullptr;
+        const float* sc[kMaxScopeChannels];
+        for (const float*& s : sc) s = mono_.data();
+        if (four) sc[0] = sc[1] = nullptr;  // (a wide tap's channel 1 is a signal: its "none" is 0, the same)
         scopeAppend(sc, frames, true);
       }
       if (gram) gramPush(mono_.data(), nullptr, frames);  // the picture scrolls on in time (no clock: no beat)

@@ -460,7 +460,9 @@ bool ImageHost::validate(const g::Schedule& s) {
             const dsp::KernelInfo& ki = dsp::kernelInfo(op.kernel);
             if (!ki.variadicIn && op.numIn != ki.numIn) return fail(opName(i) + ": wrong input count");
             if (!ki.variadicOut && op.numOut != ki.numOut) return fail(opName(i) + ": wrong output count");
-            if (ki.variadicIn && op.numIn < 2) return fail(opName(i) + ": mux without data inputs");
+            if (ki.variadicIn && op.numIn < ki.numIn) return fail(opName(i) + ": too few inputs");  // (mux: no data)
+            if (op.kernel == dsp::Atom::TraceTap && op.numIn > dsp::kTraceTapMaxChannels)
+              return fail(opName(i) + ": too many inputs");
             if (ki.variadicOut && op.numOut < 1) return fail(opName(i) + ": demux without outputs");
             if (ki.stateSize > 0 && op.state == g::kNone) return fail(opName(i) + " has no state entry");
             if (op.state != g::kNone && op.state >= s.state.entries.size()) return fail(opName(i) + " has an invalid state entry");
