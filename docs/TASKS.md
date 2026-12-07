@@ -1117,4 +1117,4 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 
 ## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
 - [ ] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
-- [ ] **PX.1 CPU meter shows the engine load whenever audio runs; per-reader deltas; process CPU in the hover info** (plan PX.1; reproduce first)
+- [x] **PX.1 CPU meter shows the engine load whenever audio runs; per-reader deltas; process CPU in the hover info** (plan PX.1; reproduce first) *(merged; root cause: polled only while playing, sub-1 % rounded to 0, shared delta state)*
