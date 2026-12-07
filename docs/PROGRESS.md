@@ -2067,3 +2067,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_playback CV.1* 7/7 (interp == JIT, mid-play swap, sleep, 1/2/all-thread oracle), pq_tests_dsp CV.1* + slow 10 s (−100 dB vs double reference, block 1…2048, RtScope); -Affected -Slow 93/96 → 3 own test fixes re-run green; ship pq_bench_dsp links. No goldens.
 - Perf / CPU-efficiency check (ship, 128-frame stereo): 1 s IR 7.7 / 41 µs mean / worst, 3 s 8.9 / 45, 8 s 13.9 / 47 (unspread 12.2 / 563); largest partition 8192 by measurement.
 - Notes: CV.2 (face, IR picker / drop, procedural set, presets) next; no true stereo; parallel oracle in tests/app/test_convolution.cpp; not checked live.
+
+## 2026-12-06 · CV.2 · task/CV.2-convolution-face (merged)
+- Did: procedural built-in IRs Room / Hall / Plate / Chamber / Spring (4-band noise with per-band RT60, early reflections, Spring as dispersive chirps), cached per rate on the prep path; built-ins as presets (`ops::setConvolutionPreset`, Hall default); face: IR menu + "Sample…" (SamplePicker onChoose), IR display (dB decay, trims dimmed, reverse, Decay fade, RT60), prep + live knob rows; sample drop = IR; general data-field knob binding (`meta::Type::dataFields`).
+- Verified: pq_tests_views + pq_tests_document default tier pass; pq_tests_dsp CV.* 10/10, pq_tests_playback CV.* 8/8 (RT60 per built-in within 3 %); real-dispatch tests for menu, Start / Reverse, Sample…, drop; pqdaw builds. New golden convolution-face.
+- Perf / CPU-efficiency check: IR generation and display summary off the audio thread, cached; display curves rebuilt only on change; prep knobs re-prep once per drag.
+- Notes: prep runs on the link's sample-refresh thread (UI when compiles run there): tens of ms per long-sample change; Length / Decay max reads "20.00 s" not "Off"; not listened to / not checked live.
