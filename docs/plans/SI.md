@@ -69,3 +69,21 @@
   centre, highs wide", "Alternating bands").
 - Tests through real window dispatch (ui-tests rule): paint a stroke → nodes + one undo step; node drag / delete /
   add; Scale mirrors; golden of the face. No playback suites.
+
+## SI.4 Compact Phase Scope, slider markers, lane cables (user 2026-12-07; verification: A/B views tier, C `-Affected -Slow`)
+- **A. Compact Phase Scope in the Stereo Imager** (user: "way way smaller … just show from +3 to −inf, compress that
+  range a lil bit … vertically like 1/3 the space it does now"): a compact option of the `phasescope` element (not a
+  change to the stand-alone Phase Scope module): one strip about a third of today's height, y axis +3 dB at the top to
+  −inf at the bottom on a compressed (warped) scale, minimal labels (+3, 0, −inf), SET / FREEZE chips only if they
+  still fit without covering the trace (else in the right-click menu). The panel shrinks by the freed height.
+- **B. Slider markers**: small dots / ticks beside the Scale and Wide grooves at +100 %, 0 % and −100 %, and at 0 on
+  Pan. A general slider style (list of marked values), as the VCA dial's ticks precedent if one exists.
+- **C. Lane (plural / Matrix) cables**: on an N-lane cable the module must process every lane (each lane its own
+  stereo pair through EQ → Wide → Pan with the shared settings, lane values / spread where the general mechanism
+  gives them) and output N lanes; today it collapses to 1 lane. Read how the lane-capable stock modules do it
+  (Q?-FD.5-b "which modules are stereo-only on a lane cable", Q?-FD.9-a/-b, FD.10 lane pages) and what stops this
+  one: the `convolve` atom is "global context only" (Q?-CV.1-b) and `widen` is 1-lane-only (SI.1 note). Make the
+  atoms lane-capable (N engines / states prepared off-thread, one shared FIR design) rather than special-casing the
+  module; the Convolution Reverb gains the same if it falls out. Displays: follow the lane-page mechanism the other
+  analyser elements use (sum, or the selected lane's page). Tests: N = 4 lane cable in → 4 lanes out, lane k equals
+  the 1-lane module run on lane k alone; interpreter == JIT; a test_parallel scenario; RtScope.

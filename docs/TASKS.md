@@ -1112,3 +1112,4 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **MX.6 Equation → atoms, N inputs** (plan §MX.6; after BR.X): parser + folding / sharing compiler replacing the fixed op list, variables A–Z as sides (jack + normal value), `ops::setMathEquation`, default `A*B`, working plain face
 - [ ] **MX.7a Trace tap with N signals** (plan §MX.7a; parallel to MX.6): `signal_tap` beyond 3 signals in one ring, no cost change for 1–3
 - [ ] **MX.7 Math face: equation field, variable rows, radial writes equations** 👁 (plan §MX.7; after MX.6 + MX.7a) *(merged 8b779eb8; E5 partial (no retire while asleep); U10 drag scaled by the travel one unit spans, depth stays ±1 unit — Q?-BR.X-a; U4's F12 was already handled by the window loop)*
+- [ ] **SI.4 Stereo Imager: compact Phase Scope (⅓ height, +3 … −inf), slider markers at ±100 % / 0, works on lane (Matrix) cables instead of collapsing to 1 lane** 👁 (plan SI.4; user 2026-12-07)
