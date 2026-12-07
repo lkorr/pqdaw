@@ -2139,3 +2139,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_audio 26/26; pq_tests_dsp tone tests 7/7; startup_repeat order check; -Affected -Slow 96/96.
 - Perf / CPU-efficiency check: ship, median of 9: S1 257 → 203 ms (1.27×), S2-app 310 → 215 ms (1.44×); real audio + MIDI add ≈ 0 to the critical path (was 57 ms of MIDI).
 - Notes: the critical path is now Vulkan instance + device creation alone (≈ 155–190 ms).
+
+## 2026-12-07 · PX.3 · task/PX.3-engine-overhead (merged)
+- Did: X1 parallel only when the serial load nears the deadline on device pools (EWMA ≥ 40 % of the period to engage, task costs < 25 % to release, fresh sample on release; trial kept; offline unchanged). X8: asleep count instead of a walk in sleepReports, sleep / ramp passes only on change, transport ramp 4-wide, MtsTables idle fast path. Bench row heavy/operator 64 tracks x 64 voices.
+- Verified: -Affected -Slow after the rebase 69/71; pq_tests_views (NVIDIA-thread SIGSEGV, known) and pq_tests_app (BR.S editor timing) passed on re-run; ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: S3 session Auto 26.8 / 36.5 → 14.8 / 15.0 % of a core (pool no longer wakes); S5 session 1193 → 1073 ns/frame (median, 5 A/B); heavy project still parallel. Machine shared (builds + Ableton): indicative.
+- Notes: Q?-PX.0-a open (40 / 25 % is the reversible default).
