@@ -1101,7 +1101,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **CV.2 Convolution Reverb face: IR waveform, IR drop / picker, procedural built-in IRs (Room / Hall / Plate / Chamber / Spring)** 👁 (plan CV.2; after CV.1) *(merged; built-ins = presets (IR + Predelay / cuts / Width / Gain, Mix kept), RT60 within 3 % of target; face 332 × 220 with IR display, menu + "Sample…" via SamplePicker, drop a sample = IR; prep knobs via general data-field knob binding, one re-prep per drag; open: prep runs on the link's refresh thread (can be UI), Length / Decay 20 s read "20.00 s" not "Off"; Q?-CV.2-a)*
 
 ## SI · Stereo Imager (user 2026-12-06; plan docs/plans/SI.md)
-- [ ] **SI.1 Stereo Imager engine + module: Swap, drawn L/R pan-curve EQ (FIR, Linear / Minimum phase), Wider-style mono-safe Wide, Pan** (plan SI.1)
+- [x] **SI.1 Stereo Imager engine + module: Swap, drawn L/R pan-curve EQ (FIR, Linear / Minimum phase), Wider-style mono-safe Wide, Pan** (plan SI.1) *(merged 47a8ac43; FIR pair on ConvEngine, 2047 taps at 48 kHz, Boost toggle (cut only when off), native `widen` atom, mode = engine setting; module ≈ 3.9 µs / 128 block; Convolver fed the mono mid — fixed (`kWidthInfer`); EQ not settable in the app until SI.2; Q?-SI.1-a, -b)*
 - [ ] **SI.2 Stereo Imager face: draw the pan curve on the Stereo Image display (freehand → nodes), Scale / Wide / Pan sliders, Phase Scope** 👁 (plan SI.2; after SI.1)
 
 ## BR.X · audit of the 2026-12-06 work (user 2026-12-06: "audit and check the recent work … UX design bugs … optimizations")
