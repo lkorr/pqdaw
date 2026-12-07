@@ -69,6 +69,10 @@ public:
   // ---- painting ----
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override;
   void liveRects(std::vector<ui::Rect>& out) const override;
+  // PX.4: the shown elements whose pollVoices / frameTick / update answered true since the last call (and every other
+  // element showing the same engine face: Element::liveSource), each its Element::liveRects; false (nothing appended)
+  // while a popup is open — the host then repaints the panel.
+  bool movedRects(std::vector<ui::Rect>& out) override;
   bool needsPrepare(float pxPerUnit) const noexcept override;
   bool prepare(float pxPerUnit) override;
   void attach(FaceHost* host) override;
@@ -197,6 +201,9 @@ private:
   float tilesWanted_ = 0.0f;  // the scale the last paint missed tiles at (0: none missing)
   Stats stats_;
   std::vector<uint64_t> liveKeys_;  // GU.13: per element, its live key at the last changedRects (0: hidden)
+  std::vector<uint8_t> moved_;      // PX.4: per element, its live layer moved since the last movedRects
+  std::vector<ui::Rect> movedScratch_;
+  void markMoved(size_t i);
   // bug-mod-ghost: whether a control on the panel is modulated (cached per target revision and panel), whether the last
   // paint's displays read a ghost, the modulation serial at the last pollGhosts.
   bool modulatedControls() const;
@@ -351,6 +358,10 @@ private:
   FacePointer pointerOf(const ui::PointerEvent& e) const;
   void ghostTick();  // bug-mod-ghost
   void pumpFace();   // BR.U: Face::update at the tree's clock, the next wake armed
+  // PX.4: a poll moved the face: damage Face::movedRects (the elements that moved), else the whole panel.
+  void damageMoved();
+  void damageFaceRects(const std::vector<ui::Rect>& rs);  // face-local rects, mapped and clipped to the widget
+  std::vector<ui::Rect> movedRects_;
   std::unique_ptr<Face> face_;
   int32_t hover_ = Face::kNone;
   bool captured_ = false;

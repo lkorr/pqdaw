@@ -417,7 +417,11 @@ VoiceTapReader* GroupPanelFace::voices() const noexcept {
 
 bool GroupPanelFace::pollVoices() {
   bool changed = false;
-  for (const std::unique_ptr<Element>& e : elements_) changed = e->pollVoices(*target_) || changed;
+  for (size_t i = 0; i < elements_.size(); ++i)
+    if (elements_[i]->pollVoices(*target_)) {
+      markMoved(i);
+      changed = true;
+    }
   return changed;
 }
 
@@ -425,7 +429,11 @@ bool GroupPanelFace::frameTick() { return tickElements(); }
 
 bool GroupPanelFace::update(double now) {
   bool changed = false;
-  for (const std::unique_ptr<Element>& e : elements_) changed = e->update(now) || changed;
+  for (size_t i = 0; i < elements_.size(); ++i)
+    if (elements_[i]->update(now)) {
+      markMoved(i);
+      changed = true;
+    }
   return changed;
 }
 
@@ -471,8 +479,45 @@ bool GroupPanelFace::pollGhosts() {
 
 bool GroupPanelFace::tickElements() {
   bool changed = false;
-  for (const std::unique_ptr<Element>& e : elements_) changed = e->frameTick(*target_) || changed;
+  for (size_t i = 0; i < elements_.size(); ++i)
+    if (elements_[i]->frameTick(*target_)) {
+      markMoved(i);
+      changed = true;
+    }
   return changed;
+}
+
+void GroupPanelFace::markMoved(size_t i) {
+  if (moved_.size() != elements_.size()) moved_.assign(elements_.size(), 0);
+  moved_[i] = 1;
+}
+
+bool GroupPanelFace::movedRects(std::vector<Rect>& out) {
+  if (moved_.size() != elements_.size() || popupRect()) {
+    moved_.clear();
+    return false;
+  }
+  // A face shown by several sections answers only the first poll of a frame: every section showing it moved.
+  for (size_t i = 0; i < elements_.size(); ++i)
+    if (moved_[i] == 1)
+      if (const void* src = elements_[i]->liveSource())
+        for (size_t j = 0; j < elements_.size(); ++j)
+          if (moved_[j] == 0 && elements_[j]->liveSource() == src) moved_[j] = 2;
+  std::vector<int8_t>& memo = freshMemo();
+  constexpr float kOut = 2.0f;  // anti-aliasing past the rect
+  for (size_t i = 0; i < elements_.size(); ++i) {
+    if (moved_[i] == 0 || !shownNow(i, memo)) continue;
+    const Rect r = elements_[i]->rect();
+    movedScratch_.clear();
+    elements_[i]->liveRects(movedScratch_);
+    for (const Rect& l : movedScratch_) {
+      const Rect d{std::max(r.x0 + l.x0, r.x0) - kOut, std::max(r.y0 + l.y0, r.y0) - kOut, std::min(r.x0 + l.x1, r.x1) + kOut,
+                   std::min(r.y0 + l.y1, r.y1) + kOut};
+      if (d.x1 > d.x0 && d.y1 > d.y0) out.push_back(d);
+    }
+  }
+  std::fill(moved_.begin(), moved_.end(), uint8_t{0});
+  return true;
 }
 
 bool GroupPanelFace::animating() const noexcept {
@@ -1275,7 +1320,7 @@ void PanelHost::wakeVoices() {  // OP.2
 
 void PanelHost::transportChanged() {
   if (!visible()) return;
-  if (face_->frameTick()) markDirty();
+  if (face_->frameTick()) damageMoved();
   ghostTick();
   if (voiceTimer_ == 0 && (face_->ticking() || face_->ghostsLive()) && tree() != nullptr) voiceTimer_ = requestReadoutTimer();
 }
@@ -1304,9 +1349,10 @@ void PanelHost::onTimer(uint32_t id) {
   voiceTimer_ = 0;
   VoiceTapReader* v = face_->voices();
   if (!visible()) return;
-  if (face_->frameTick()) markDirty();  // DT.1: a tempo slider while the transport plays
-  ghostTick();                          // bug-mod-ghost
-  if (v != nullptr && face_->pollVoices()) markDirty();
+  bool moved = face_->frameTick();  // DT.1: a tempo slider while the transport plays
+  ghostTick();                     // bug-mod-ghost
+  moved = (v != nullptr && face_->pollVoices()) || moved;
+  if (moved) damageMoved();
   if ((v != nullptr && (v->live() || face_->animating())) || face_->ticking() || face_->ghostsLive())
     voiceTimer_ = requestReadoutTimer();
 }
@@ -1370,19 +1416,31 @@ void PanelHost::notifyChanged(bool elsewhere) {
     // GU.13: only the elements whose shown values changed are repainted (the rest of the panel is not damaged).
     std::vector<Rect> rs;
     if (!g->sync() && g->changedRects(rs, elsewhere) && !g->popupRect()) {
-      const ui::FaceTransform t = transform();
-      for (const Rect& r : rs) {
-        const Vec2 a = t.map({r.x0, r.y0}), z = t.map({r.x1, r.y1});
-        const ui::IRect d = ui::intersect(ui::IRect{static_cast<int32_t>(std::floor(a.x)), static_cast<int32_t>(std::floor(a.y)),
-                                                    static_cast<int32_t>(std::ceil(z.x) - std::floor(a.x)),
-                                                    static_cast<int32_t>(std::ceil(z.y) - std::floor(a.y))},
-                                          rect());
-        if (!d.empty()) tree()->damage().add(d.toRect());
-      }
+      damageFaceRects(rs);
       return;
     }
   }
   markDirty();
+}
+
+void PanelHost::damageFaceRects(const std::vector<Rect>& rs) {
+  const ui::FaceTransform t = transform();
+  for (const Rect& r : rs) {
+    const Vec2 a = t.map({r.x0, r.y0}), z = t.map({r.x1, r.y1});
+    const ui::IRect d = ui::intersect(ui::IRect{static_cast<int32_t>(std::floor(a.x)), static_cast<int32_t>(std::floor(a.y)),
+                                                static_cast<int32_t>(std::ceil(z.x) - std::floor(a.x)),
+                                                static_cast<int32_t>(std::ceil(z.y) - std::floor(a.y))},
+                                      rect());
+    if (!d.empty()) tree()->damage().add(d.toRect());
+  }
+}
+
+// PX.4: a poll or the face's clock moved the face: only what moved is repainted (a panel's elements that moved: an
+// analyser's plot, not the panel around it); a face that cannot tell, its whole rect.
+void PanelHost::damageMoved() {
+  movedRects_.clear();
+  if (tree() != nullptr && face_->movedRects(movedRects_)) damageFaceRects(movedRects_);
+  else markDirty();
 }
 
 void PanelHost::paint(ui::PaintContext& ctx) {
@@ -1418,7 +1476,7 @@ void PanelHost::onFrame(double /*now*/) {
 void PanelHost::pumpFace() {
   if (tree() == nullptr || !visible()) return;
   const double now = tree()->now();
-  if (face_->update(now)) markDirty();
+  if (face_->update(now)) damageMoved();
   const double due = face_->nextWake();
   if (updateTimer_ != 0) {
     cancelTimer(updateTimer_);

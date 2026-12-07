@@ -200,3 +200,45 @@ PX.3 (2026-12-07, ship, base = this worker's build of 5faaf276, interleaved with
 | 2026-12-07 | PX.3 (X1) | S3b Operator 16 × 4 v, Auto / 1 thread | Auto 22.2 / 22.0 → 13.8 / 18.2 % (workers 10.2 / 9.7 → 0 / 1.9 %); 1 thread 18.5 / 15.7 → 16.4 / 19.0 % | the second "after" ran under a load burst (494 frames): the serial EWMA crossed 40 % and a trial ran, as designed |
 | 2026-12-07 | PX.3 (X1) | heavy: new `heavy/operator 64 tracks x 64 voices` (serial 52 % of a core hot, 59 % at cadence), app Auto | base: device 18.8 % + workers 49.2 %; after: device 23.7 % + workers 62.4 % (1 thread: device 72.5 %) | parallel still engages over the load level (tests: "PX.3 deadline load", "PX.3 parallel gate") |
 | 2026-12-07 | PX.3 (X8) | S5 hot, ns per frame, 5 interleaved A/B rounds, median (min) | session 1193 (1086) → 1073 (1059); Operator 16 × 4 v 1329 (1223) → 1287 (1255); default 16 × 4 v 479 (457) → 462 (431); Operator 16 v 120 (118) → 126 (123); default 16 v 44.0 (42.6) → 43.4 (42.0) | at-cadence rows too noisy to read on the shared machine (spreads of 40 %). Profile (session, PQ_BENCH_SAMPLE): `sleepReports` 1.8 % → gone, `decideSleep` 3.6 → 1.0 – 2.5 % (what is left is a cache miss on the SegRun / SegSource rows), `resolveGlobal`'s per-frame transport ramp 1.6 % → 0.1 % (`transportRamp`, 4 frames per pass), `decideRamps` 0.4 → 0.02 %; engine share 24.7 → 23.0 % |
+
+PX.4 (2026-12-07, ship, §Baseline method, MAILBOX unless named; base = this worker's ship build of 95bd7599 (before
+PX.3: the engine threads differ, the UI thread does not), interleaved with the change, 3 rounds, runs listed in order; load at a run's start / end 0 – 60 %, two runs
+touched 100 % at one end — another worker building):
+
+| Metric | Before | After | Ratio |
+|---|---|---|---|
+| S4 Device view playing, UI thread | 11.6 / 9.2 / 11.7 % (PX.0: 8.7) | **5.5 / 3.7 / 3.7 %**, 999 – 1001 frames | 0.43 of PX.0 |
+| S4 whole process | 14.0 / 11.5 / 13.9 % | 7.9 / 5.5 / 5.4 % | 0.47 |
+| S4 GPU fragments per frame | 368 k (4 runs), 467 k (2 runs: the scope's state) | **303 – 304 k** (all 6) | 0.82 |
+| S4 GPU per frame (runs at the same clocks) | 0.33 – 0.34 ms (draw 0.18 – 0.19 + copy 0.14 – 0.16) | 0.30 – 0.32 ms (draw 0.167 + copy 0.14 – 0.16) | draw 0.89 |
+| S3 session playing, arrangement, UI thread | 5.4 / 7.2 / 5.7 % (PX.0: 6.1), 877 – 935 frames | **3.7 / 5.4 / 2.2 %** (2.2 the quiet pair: 2 – 3 % load), 845 – 863 frames (PX.0: 854 – 873) | 0.36 – 0.75 |
+| X12 FIFO vs MAILBOX, after, S4 (UI / whole) | MAILBOX 5.5 / 3.7 / 3.7 · 7.9 / 5.5 / 5.4 % | FIFO 3.8 / 3.0 / 3.0 · 8.3 / 6.9 / 6.3 % | UI −20 %, whole +15 % |
+| X12, after, S3 (UI; NVIDIA thread) | MAILBOX 3.7 / 5.4 / 2.2 %; 0.08 % | FIFO 2.7 / 1.9 / 1.5 %; **1.47 – 1.53 %** | — |
+
+What moved:
+- **The main loop's wait spun** (found by counting loop passes: 933 000 waits for 3 557 frames in one S4 run, ≈ 17 000 a
+  second). SDL's `SDL_WaitEventTimeout` pumps, then waits `MsgWaitForMultipleObjects` with what is left of the timeout
+  truncated to whole ms: under 1 ms that is 0 and it returns at once, so the last millisecond before every widget
+  timer (readout ticks, the Spectrum's ease, the playhead) was ≈ 20 polls through win32u / ntdll — the kernel time
+  §Baseline saw as "UI thread kernel 6.3 %". A wake due within 2 ms is now slept for on the pacer's high-resolution
+  timer (`kPreciseWait`, commands.cpp); waits drop to 6 400 per run. This alone took S4's UI thread 8.4 → 4.4 % (one
+  run each); it applies to every playing view (S3 too).
+- **Damage per moved element** (`Face::movedRects`): a panel poll / face clock that moved damaged the whole
+  `PanelHost` (the Spectrum's and Oscilloscope's panel bodies, 240 × 190 px); a group panel now reports the elements
+  that answered true (and every section sharing their face), each its `Element::liveRects`; an engine section maps
+  its face's live rects into the section; the Spectrum's and Oscilloscope's live rects are their plots (labels and
+  chips are inside them). The canvas hosts (`pollFaces`, `pumpFaces`) use the same call. Spectrum damage 45 600 →
+  31 464 px a frame, the scope's 36 700 → 30 000 (clipped by the row).
+- **RealFft on PFFFT** (ordered real transform, split re / im out; n < 32 a direct DFT): `convolve/fft pq` 2048 /
+  8192 / 32768 = 1854 / 10 861 / 52 759 ns (CV.1's radix-2: 6035 / 25 595 / 148 319; the deinterleave costs ≈ 40 % over
+  raw unordered PFFFT); `scope/frame` tone / noise 94 / 93 µs (OP.6: 125 – 190 / 215 – 332). In S4's samples the
+  analysers' FFT went from 0.82 % of a core (`RealFft::forward` + `complexFft`) to 0.12 % (`radf4_ps`).
+- **X12 verdict: MAILBOX stays.** FIFO lowers the UI thread by ≈ 0.7 pt in all 6 pairs but adds an NVIDIA driver
+  thread (nvoglv64, 1.5 % of a core) that MAILBOX does not have: the whole process is ≈ 1 pt worse, at the same frame
+  counts. Input latency / pacing were not the deciding factor.
+- Not done, by measurement: caching the faces' static parts — inside a panel the analysers' static layers are three
+  rounded rects (not in the samples), and in the canvas they already come from tiles. The remaining S4 fragments are
+  overdraw inside the plots (row background, panel plate, face body, display well, the Spectrum's band backdrop, its
+  fill) at ≈ 4 per damaged pixel; cutting them needs occlusion culling in the tree's paint (a later task if wanted).
+  The copy (X13) is unchanged. Unchanged analysis frames already repaint nothing (`analyse` / `SpectrumPlot::frame`
+  compare the feed's end and the drawn levels).

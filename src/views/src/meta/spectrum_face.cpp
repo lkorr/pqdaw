@@ -404,8 +404,10 @@ public:
       outline(p, env.selected ? th.circuit.selected : th.circuit.hover);
   }
 
-  // (A side sheet is not live: it changes only through its own presses, which repaint the host.)
-  void liveRects(std::vector<Rect>& out) const override { out.push_back({0.0f, 0.0f, kW, kH}); }
+  // (A side sheet is not live: it changes only through its own presses, which repaint the host.) PX.4: the plot alone
+  // (the curves, the tone rule, the labels and chips over it); the frame, leads and outline change only with presses,
+  // hover and selection, which repaint the whole face.
+  void liveRects(std::vector<Rect>& out) const override { out.push_back(kPlot); }
 
   // BR.ui: the sheet beside the face is a floating panel (the plot stays in view while its options change).
   std::optional<Rect> popupRect() const noexcept override {

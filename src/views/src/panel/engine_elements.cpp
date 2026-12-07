@@ -325,6 +325,19 @@ public:
   // find nothing new — the reader's serial — and the panel repaints once.)
   bool pollVoices(PanelTarget& /*t*/) override { return face_ && face_->pollVoices(); }
   bool animating() const noexcept override { return face_ && face_->animating(); }
+  // PX.4: the face's live rects inside this section (an analyser's plot, not its whole face), element-local.
+  void liveRects(std::vector<Rect>& out) const override {
+    if (!face_) return Element::liveRects(out);
+    const size_t from = out.size();
+    face_->liveRects(out);
+    const Fit f = fit();
+    for (size_t i = from; i < out.size(); ++i) {
+      const Rect r = out[i];
+      out[i] = {std::max(0.0f, f.ox + (r.x0 - r_.x0) * f.k), std::max(0.0f, f.oy + (r.y0 - r_.y0) * f.k),
+                std::min(desc_.w, f.ox + (r.x1 - r_.x0) * f.k), std::min(desc_.h, f.oy + (r.y1 - r_.y0) * f.k)};
+    }
+  }
+  const void* liveSource() const noexcept override { return face_.get(); }
 
   // ---- wires into the engine's params: they end on the face's control inside this section ----
   const doc::Binding* controlAt(Vec2 local) const override {

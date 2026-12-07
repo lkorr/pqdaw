@@ -381,6 +381,10 @@ public:
   virtual void setShown(bool /*shown*/) {}
   // GU.5b: the face-local rects (element-local) its live layer changes while voices sound (default: its rect).
   virtual void liveRects(std::vector<ui::Rect>& out) const { out.push_back({0.0f, 0.0f, desc_.w, desc_.h}); }
+  // PX.4: what the live layer shows when it is shared with other elements (an engine section: its face, polled by each
+  // section but answering true only to the first poll of a frame): the panel damages every element with the same
+  // source when one moves. Null: its own.
+  virtual const void* liveSource() const noexcept { return nullptr; }
   // GU.6: elements that hold a panel of their own (an embedded child panel, kind doc::kEmbedKind):
   //   bind          called by the face once the element is made (and when the face gets a host): its target (lives as
   //                 long as the face) and host (its tree's tile atlas).
