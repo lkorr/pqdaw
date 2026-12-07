@@ -171,6 +171,12 @@ struct WindowApp {
     info.frameBuildMs = lastTiming.buildMs;
     info.frameEndMs = lastTiming.endMs;
     info.framesPresented = framesPresented;
+    if (swapchain->profiling()) {  // PX.0 (PQ_GPU_PROFILE=1)
+      const GpuTimeTotals& g = swapchain->gpuTotals();
+      info.gpuFramesTimed = g.frames;
+      info.gpuMeanMs = g.frames ? (g.drawMs + g.copyMs) / static_cast<double>(g.frames) : 0.0;
+      info.gpuLastMs = swapchain->lastFrameStats().drawMs + swapchain->lastFrameStats().copyMs;
+    }
     Result<Image> frame = Error{ErrorCode::InvalidArgument, "no shot for this key", {}};
     if (bug->wantsShot(shift)) {
       const auto t0 = Clock::now();
@@ -695,6 +701,13 @@ bool paceBeforeFrame(WindowApp& app) {
 
 int interactive(WindowApp& app) {
   SDL_AddEventWatch(&WindowApp::liveResizeWatch, &app);
+  // PX.0: GPU timestamps per frame only when asked (--idle-check, PQ_GPU_PROFILE=1): a few query commands per frame.
+  if (app.shell && app.shell->wantsGpuProfile()) {
+    if (Status s = app.swapchain->setProfiling(true); s)
+      app.shell->setGpuTotals(&app.swapchain->gpuTotals());
+    else
+      std::fprintf(stderr, "pqdaw: GPU profiling unavailable: %s\n", s.error().message.c_str());
+  }
   while (!app.quit) {
     // Idle = blocked in the OS wait: no frames, no timers, ≈0% CPU. A minimised window never draws, so
     // pending damage or animation must not turn this into a spin either.

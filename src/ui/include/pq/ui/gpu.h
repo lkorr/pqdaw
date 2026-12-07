@@ -114,6 +114,14 @@ struct GpuFrameStats {
   bool hasFragments = false;   // the device has pipeline statistics queries
 };
 
+// PX.0: GPU time summed over the profiled frames read back so far (each frame once), so a caller can take the mean
+// GPU ms per frame and per second over any interval from two snapshots (`--idle-check`, the F12 report).
+struct GpuTimeTotals {
+  uint64_t frames = 0;  // frames whose timestamps were read back
+  double drawMs = 0, copyMs = 0;
+  uint64_t fragments = 0;
+};
+
 // Per-frame-slot query pools for GpuFrameStats. A target calls begin() at the start of a slot's command
 // buffer, drawn() after its render pass, end() after its present copy (or right after drawn()), and read()
 // once the slot's fence has signalled (non-blocking; false when the results are not available).

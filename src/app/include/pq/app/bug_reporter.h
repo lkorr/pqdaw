@@ -57,6 +57,9 @@ struct BugWindowInfo {
   double frameBeginMs = 0, frameBuildMs = 0, frameEndMs = 0;  // the last frame's parts (WindowApp::lastTiming)
   uint32_t framesPresented = 0;
   double readbackMs = 0;    // reading the frame back for this shot
+  // PX.0: GPU time per frame (timestamp queries) while the window profiles (PQ_GPU_PROFILE=1); 0 frames = off.
+  uint64_t gpuFramesTimed = 0;
+  double gpuMeanMs = 0, gpuLastMs = 0;
 };
 
 // Where reports go: $PQ_BUG_REPORTS_DIR; else <checkout>/bug_reports when the executable lies inside a source checkout

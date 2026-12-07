@@ -212,6 +212,13 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
   std::snprintf(b, sizeof b, "; present mode %s; last frame: wait + acquire %.2f ms, build %.2f ms, submit + present %.2f ms; %u frames presented; readback %.1f ms\n",
                 info.presentMode.c_str(), info.frameBeginMs, info.frameBuildMs, info.frameEndMs, info.framesPresented, info.readbackMs);
   s += "- GPU: " + info.gpu + b;
+  if (info.gpuFramesTimed != 0) {
+    std::snprintf(b, sizeof b, "- GPU time: %.3f ms the last timed frame, %.3f ms mean over %llu frames\n", info.gpuLastMs,
+                  info.gpuMeanMs, static_cast<unsigned long long>(info.gpuFramesTimed));
+    s += b;
+  } else {
+    s += "- GPU time: not profiled (PQ_GPU_PROFILE=1 times every frame)\n";
+  }
   PROCESS_MEMORY_COUNTERS_EX pm{};
   pm.cb = sizeof pm;
   if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm))

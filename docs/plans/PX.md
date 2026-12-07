@@ -46,6 +46,124 @@ Filed from PX.0's ranking, two workers at a time, largest measured win first; re
 
 ## Baseline
 
+PX.0, 2026-12-07, ship build of main 705398a7 + the PX.0 harness (off unless asked; nothing on a hot path changed).
+i7-11700F, RTX 3060 Ti (driver 610.88), 100 Hz primary display, window 1280 × 800, own instances only:
+`PQ_NO_AUDIO_DEVICE=1` (null device, 256 frames), `PQ_NO_MIDI=1` (also skips the plugin scan), scratch
+`PQ_SETTINGS_DIR`, `PQ_BUG_REPORTS_DIR`, `LOCALAPPDATA` (pipeline cache), `PQ_JIT_CACHE_DIR`. A second worker built in
+pqdaw-w1 throughout: system load is given per row; rows taken above 25 % were re-run when it fell.
+
+Harness added by PX.0:
+- `--idle-check` (and any run with `PQ_GPU_PROFILE=1`) times every frame on the GPU (timestamp queries, read back in
+  `beginFrame` after the fence the loop waits for anyway: never a stall) and prints `GPU: N frames timed, X ms per
+  frame (draw + copy), Y ms per s, fragments per frame`; it prints every thread's CPU with its % of a core (up to 12,
+  UI thread first). The F12 report's context has a "GPU time" line (`PQ_GPU_PROFILE=1`). `Swapchain::gpuTotals()`.
+- The null device's thread is named `pqdaw audio (null device)`, so `--idle-check` books it as the audio stream.
+- `PQ_STARTUP_LOG=1` (existing) splits the link phase: attach / views wired / audio device manager / MIDI / previews.
+- `pqdaw.map` is always written (`/MAP`; the binary is unchanged) for `pq_sample_process` + `symbolize_samples.py`.
+  The /MAP hunk left `bench/support/op_profile.patch`; the rest of that patch no longer applies (engine.cpp and
+  project_program.cpp moved with MT): the stage split of OP §2.2 needs it rebased first.
+
+Commands (scripts in the worker's scratchpad, reproduced here):
+
+```powershell
+# S1 / S2-app: 5–9 starts, PQ_STARTUP_EXIT=1 PQ_STARTUP_LOG=1 (as tools/bench/startup.ps1, plus the env above)
+pqdaw.exe --size 1280x800 --project tests/views/fixtures/empty            # median of the "first frame … after process creation"
+# S3 / S4 / S7: the OP scenarios saved with PQ_BENCH_SAVE=<dir> (session, viz/5 analysers…, synth/operator 16 tracks)
+$env:PQ_BUGREPORT_SCRIPT='wait;key:space;wait'; pqdaw.exe --project <dir>/session-12-midi---4-audio---master-limiter --size 1280x800 --idle-check 10
+$env:PQ_BUGREPORT_SCRIPT='wait;click:1028,124;wait;click:1251,789;wait;key:space;wait'   # S4: track 1, Device view (checked with an F12 shot)
+# settings.json "audio": { "audioThreads": 0 (Auto = 4 here) | 1 }; PQ_REFRESH_HZ=30|60 for the frame-rate sweep
+$env:PQ_BENCH_CADENCE=1; pq_bench_scenarios.exe --filter "^(session/…|synth/…)$"         # S5
+pq_bench_jit_cache.exe; pq_bench_project.exe                                              # S2, S6
+pq_sample_process <pid> 8 s.txt; python tools/bench/symbolize_samples.py s.txt build/ship/src/app/pqdaw.map
+```
+
+### Scorecard baseline
+
+| # | Metric | Baseline | Load |
+|---|---|---|---|
+| S1 | New project, process creation → first present | warm caches **257 – 265 ms** (medians of 7 / 9; min 249, max 307); cold JIT + pipeline cache 289 ms; OS file cache cold (first start after a link) 1054 ms (one start) | 5 – 31 % |
+| S2 | 30-track fixture open → every unit on JIT (`pq_bench_jit_cache`) | no cache 1061 ms, **cold cache 1154 ms** (32 compiles, median 214 ms, 6.4 s of worker CPU), **warm 21 ms** | 25 % |
+| S2 | App: session project → first present (playable: units start interpreted) | **310 ms** warm, 308 ms cold JIT (its compiles then run on in the background: the process takes ≈ 0.2 s longer to exit) | 0 – 2 % |
+| S3 | Session playing, arrangement, whole process | **19.0 / 19.2 %** of a core (Auto threads = 4: UI 6.1 / 6.0, device thread 4.6 / 4.7, 3 workers 7.9 / 8.1); 1 thread: 13.4 / 13.5 % (UI 6.1, audio 7.1); 854 – 873 frames per 10 s; GPU 0.22 ms per frame, 18.6 – 19.0 ms per s | 2 – 23 % |
+| S3b | Operator 16 tracks × 4 voices playing | Auto 15.3 % (audio 10.2: device 3.6 + workers 6.6), 1 thread 11.8 % (audio 6.4); 747 – 777 frames | 0 – 2 % |
+| S4 | Device view (Basic Synth face, Spectrum, Oscilloscope, arp + 5 analysers) playing | UI thread **8.7 / 11.6 / 8.7 %** (whole 10.6 / 14.0 / 10.6 %), 999 – 1001 frames; **GPU 0.33 – 0.42 ms per frame (draw 0.19 – 0.32 + copy 0.10 – 0.14), 33 – 42 ms per s**, 0.37 – 0.47 M fragments per frame | 0 – 6 % |
+| S5 | `pq_bench_scenarios`, at cadence (256 frames every 5.33 ms) / hot, ns per frame | session **1302 / 1101** (6.25 / 5.28 %) at cadence, 1059 / 1037 hot; table below | 20 – 25 % |
+| S6 | `pq_bench_project` edit → audible / JIT of the edited unit (642 ops) | **4.76 ms** (front end 2.92, interpreter build 0.50) / **191 ms** (max 230); the edited unit interpreted meanwhile doubles the block (485 → 976 µs) | 52 % (indicative) |
+| S7 | Idle, window open, stopped | new project: 0 frames, UI 0.18 ms per 10 s, whole 0.24 % (null device's stream 0.15 %, driver 0.08 %); session stopped: 0 frames, 0.19 % | 1 – 9 % |
+
+S5 detail (ship, block 64, at cadence / hot, ns per frame): default 1 / 16 / 64 voices 100 / 133 / 169 vs 32 / 41 / 58;
+Operator 1 / 16 / 64 v 169 / 242 / 260 vs 72 / 115 / 163; Wavetable 108 / 222 / 231 vs 53 / 78 / 116; Operator 16 tracks
+× 4 v 1364 vs 1179; default 16 × 4 v 464; arp + 5 analysers watched 127 vs 45. Engine block @128 / @256 at cadence:
+session 927 / 848 (−16 / −23 % against 1101 in the same run), default 16 × 4 v 359 @256 (−23 %), Operator 16 × 4 v
+1049 @256 (−23 %); fx/none 53, fx/eq 70, fx/eq ×8 145.
+
+S1 split (median start, 257 ms, load 5 – 10 %; ms after process creation):
+
+| Mark | ms | + ms | |
+|---|---|---|---|
+| main() entered (exe load, 62 MB, + CRT and static init) | 22 | 22 | UI |
+| SDL video init / window created | 36 / 81 | 13 / 45 | UI (window 24 ms when Vulkan is not starting beside it) |
+| fonts + theme | 99 | 19 | worker |
+| **Vulkan instance + device** (vkCreateInstance 113 – 128, vkCreateDevice 33 – 38) | 183 | 83 after the window | worker, the critical path |
+| swapchain / renderer (pipeline cache hit) / scene textures | 188 / 190 / 191 | 5 / 3 / 1 | UI |
+| playback engine (default project from the AOT seed) | 203 | 12 | UI |
+| project loaded / views built | 205 / 206 | 2 / 1 | UI (session project: project loaded **+41 ms**, attach +19) |
+| link: **audio device manager** (`AudioOutput` ctor → `tscFrequencyHz()` → `Sleep(20)`) | 239 | **32** | UI |
+| shell ready / first layout + paint / presented | 243 / 256 / 257 | 4 / 13 / 1 | UI |
+
+Frame-rate sweep (`PQ_REFRESH_HZ`, 1 audio thread, load ≤ 12 %): session arrangement 300 / 580 / 862 frames per 10 s →
+UI 2.6 / 4.4 / 5.8 % ⇒ **0.57 ms of UI-thread CPU per presented frame**, ≈ 0.9 % with no frames. Device view: 300 /
+600 / 999 frames → UI 5.4 / 5.6 / 8.7 %. Sampled (pq_sample_process): the arrangement's UI thread is kernel 4.4 %,
+user 1.6 % while playing, and under 0.5 % of its samples are in pqdaw's code (the rest in the present / wait system
+calls: win32u, ntdll); the Device view's UI thread is kernel 6.3 %, user 7.8 %: `RealFft::forward` +
+`complexFft` 0.8 %, `memcpy` 0.2, `smoothPolyline` 0.2, NVIDIA user-mode 1.3, the rest under 0.1 % each. The F12 times
+of a playing frame: wait + acquire 0.01 ms, build 0.08, submit + present 0.15 (wall).
+
+Engine profile (`PQ_BENCH_SAMPLE`, session, 16 500 samples): JIT code 22.2 %, `sineL8` 8.3, `chainLoop<4>` 6.2 +
+`chainLoopPairs<4>` 2.8 + `svfChain` 1.5 + `Svf::settle` 0.7 (EQ sections), `reduceKernel` 6.0, `tuningHz8` 3.3,
+`signalTap1` 3.0, `runChain` 2.5, `VoiceEngine::process` 2.5, `Follow::run` 2.2, `curveKernel` 1.6, host housekeeping
+per unit and block ≈ 20 % (`sleepReports` 3.7, `ImageHost::run` 2.3, `runUnit` 2.3, `levelOf` 2.3, `decideSleep`
+2.1, `meter` 1.7, `begin` 1.4, `initReducers` 1.3, `copyGlobalOut` 1.3, `decideRamps` 1.3, `MtsTables::process` 1.3,
+`runTask` 1.1, `resolveGlobal` 1.0). Operator 16 × 4 v: JIT code 46 %, `sineL8` 13.3, `reduceKernel` 9.4, `tuningHz8`
+4.6, `ImageHost::run` 4.0, `runUnit` 3.0.
+
 ## Findings
+
+Ranked by measured share × confidence ÷ effort. "Gain" is on the named S-row against the baseline above.
+
+| # | Where | Measured | Change | Gain | Size | Risk |
+|---|---|---|---|---|---|---|
+| X1 | MT cost gate: `ProjectProgram` "parallel only when the work pays" (`project_program.cpp` ≈ 2214) + `parallel_gate.h` | the pool (Auto = 4) costs **+5.7 % of a core** on the session (audio 7.1 → 12.8 %, +80 %), +3.5 % on Operator 16 × 4 (6.4 → 10.2 %), two runs each; the gate opens on absolute block cost (≈ 50 µs) and a ≥ 10 % wall-time win, while the session's serial block is 6 % of its period | go parallel only when the serial path's load approaches the deadline (e.g. EWMA of serial block wall time > 40 – 50 % of the block's period, with hysteresis), so a light project never pays fork-join wake-ups; the existing trial stays | S3 19.2 → 13.5 % (**1.42×**), S3b 15.3 → 11.8 % | S | headroom under heavy load unchanged (the pool still engages there); the threshold is a choice: Q |
+| X2 | Playhead at the display rate: `ArrangementView::schedulePlayhead` (`arrangement_view.cpp` 1266: one frame per device px, ≥ 1/144 s) and the other playheads | **0.57 ms UI CPU per presented frame**, ≈ 75 % kernel (present / acquire / waits); the playing arrangement presents 86 frames per s for the playhead alone; faces / meters already on OP.2's 30 Hz grid | the playhead on the readout grid (30 Hz default / 60 Hz setting, as OP.2), or steps of ≥ 3 px at 100 Hz | S3 UI 5.8 → 2.6 % (2.2×), whole 19.2 → ≈ 16 (with X1: 13.5 → 10.3); S4 UI 8.7 → 5.4 % (1.6×) | S | visible: a 30 Hz playhead moves in ~3 px steps at this zoom: user decision (Q) |
+| X3 | Engine block 64 → 256 (OP F11, Q?-OP.0-b), `LinkConfig::blockFrames` | at cadence now **−23 %** for the session (1101 → 848), default 16 × 4 v and Operator 16 × 4 v (OP measured "noise" at cadence before OP.4 – OP.6 shrank the per-sample part; the per-block part is ≈ 20 % of the session today) | 256 (or min(256, device buffer)) when the device buffer is ≥ 256; 64 kept for small buffers | S5 1.3×, S3 audio −23 % | S – M | live vs 64-frame offline param stepping no longer identical (allowed: bit exactness not required), automation / block-rate modulation resolution 5.3 ms, latency through the adapter on buffers < 256: user decision (re-open Q?-OP.0-b) |
+| X4 | Startup: `AudioOutput::AudioOutput` → `tscFrequencyHz()` → `calibrateTsc()` `Sleep(20)` (`callback_stats.cpp`) | **32 ms** on the UI thread's critical path (Sleep(20) rounds to the 15.6 ms tick) | calibrate on a thread started in `main()` (or from CPUID 0x15 where it reports the crystal), joined only by the first real reader | S1 −32 ms (12 %), S2-app −29 ms | S | none |
+| X5 | Startup ordering (`openWindowApp`, `commands.cpp` ≈ 560 – 650; `ShellApp::create`) | after Vulkan is ready (183 ms) the UI thread still runs ≈ 70 ms serially (engine from the seed 12, link 34 incl. X4, views / shell 5, layout + paint 13); with a project + 41 ms load + 19 ms attach; the UI thread idles 100 ms waiting for Vulkan meanwhile | build the playback link, load the project, build the views (text metrics need only the fonts, done at ≈ 100 ms) while the Vulkan worker runs; only swapchain / renderer / first paint after the join | S1 ≈ 257 → ≈ 200 ms with X4; S2-app 310 → ≈ 210 | M | SW.8's startup race history: the views must not touch Vulkan before the join (Renderer-owned textures) |
+| X6 | **Floor**: `GpuContext::create` | vkCreateInstance 113 – 128 ms + vkCreateDevice 33 – 38 ms (NVIDIA ICD); serial order 112 – 123 vs parallel 118 – 141 (contention small); implicit layers (OBS, RTSS, Steam) off via `VK_LOADER_LAYERS_DISABLE=~implicit~`: −7 ms (6 A/B pairs) | none proposed (turning off the user's overlay layers for 7 ms is not worth it) | S1 cannot go under ≈ 22 + 150 + 15 ms ≈ 190 ms: **S1 at most ≈ 1.35×** | — | — |
+| X7 | JIT machine code (S2 cold, S6): `jit::Compiler` (PF.4: machine code ≈ 80 % of a unit's compile) | edited unit 191 ms; fixture cold 1154 ms wall / 6.4 s CPU for 32 units | an object cache per stage function (key = the function's IR hash + target), so an edit recompiles only the stages it changed and equal stages across units / tracks compile once; first step: measure how many stage functions repeat in the fixture and in an edit | S6 JIT 191 → 50 – 80 ms (est.), S2 cold 1.5 – 3× (unknown until the repeat count is measured) | L | cache-key correctness (the existing cache's rules); confidence medium-low |
+| X8 | Per-unit per-block host work (`ImageHost` begin / resolve / sleep / ramps / reducers / copyGlobalOut, `runUnit`, `runTask`, `levelOf`, `meter`, `MtsTables::process`) | ≈ 20 % of the session's audio thread; `MtsTables::process` 1.3 % with no MTS-ESP client | skip `MtsTables` unless the master is enabled; per-unit sleep / ramp / meter bookkeeping only for units whose state changed; X3 amortises the same cost | S5 −5 – 10 % | M | low |
+| X9 | Device-view frame cost at 30 Hz: analysers (`SpectrumPlot`, `ScopeFace::analyse`, `RealFft` — pq/dsp's own radix FFT), faces | UI 5.4 % at 300 frames (≈ 1.8 ms per face frame); GPU draw 1 ms per frame with 0.86 M fragments (the whole panel row repainted) | PFFFT for the analysers (CV.1 measured it faster than `pq/dsp/fft.h`), damage only the plot rectangles, cache the static parts of faces as a layer | S4 UI −20 – 30 %, GPU −30 – 50 % | M | goldens of faces move only if paint order changes |
+| X10 | Kernels on an AVX-512 host: `sineL8` (8 – 13 %), `reduceKernel` (6 – 9 %), `tuningHz8` (3 – 5 %) | AVX2 loops, already vector; `sineL8` is a separate load / polynomial / store pass over a voice stage's phase | fuse the sine read into the JIT stage loop (no store / reload), zmm variants for voice pairs | S5 −5 – 10 % on synth-heavy projects | M | low; benefit uncertain (memory-bound passes) |
+| X11 | OP.7 SVF interleave (EQ sections) | EQ code ≈ 10 – 11 % of the session (`chainLoop` 6.2, pairs 2.8, `svfChain` 1.5) | as OP.7 (prototype on `origin/task/OP.7-svf-interleave`) | S5 ≈ −5 % | M | low |
+| X12 | Present mode (`window.cpp` 234: MAILBOX first) | ONE run each: FIFO UI 4.6 % vs MAILBOX 5.8 % at the same 870 frames; IMMEDIATE run spoiled by load | re-measure (interleaved ×3); switch only if it holds | S3 / S4 UI −0 – 20 % | S | input-latency / pacing behaviour (T0.7 chose MAILBOX) |
+| X13 | GPU present copy (`Swapchain::endFrame`: persistent image → swapchain image, full surface) | 0.10 – 0.16 ms of 0.22 ms GPU per arrangement frame; GPU totals 19 – 42 ms per s = 2 – 4 % of a 3060 Ti at its idle clocks | none now: copying only damage needs preserved swapchain images (not guaranteed); X2 / X9 cut the frame count and the fragments instead | — | — | **floor-ish** |
+| X14 | OP F10 (settled envelopes) | `curveKernel` 1.2 – 1.6 %; the envelope share inside JIT stages not measured | not now (L, core-structure change, small visible share) | — | L | — |
+| X15 | exe load + CRT + static init: 21 – 25 ms (62 MB exe with LLVM linked statically) | not split | measure static-init time (a timestamp at the first dynamic initializer) before deciding (delay-load LLVM's registrations?) | S1 ≤ 10 ms | S to measure | — |
+
+Also checked: OP F2 / OP.2 holds (faces, meters, analysers poll on the 30 Hz grid; the frames above 30 per s are the
+playhead's: X2). OP.7 not started, OP.8 never run (this table replaces it). The S7 idle stays ≈ 0 (no regression).
+The in-app serial audio thread (7.1 % for the session) is ≈ 1.8 % above the cadence bench (5.3 %): the null device's
+256-frame callbacks through the block adapter, meters read by the UI; not separated. Not measured: a real WASAPI /
+ASIO device, MIDI start-up, the plugin scan (both skipped by `PQ_NO_MIDI`), displays above 100 Hz (X2's saving grows
+with the refresh rate), GPU time at load (the GPU idles at low clocks, which inflates its per-frame times).
+
+**What "4×" looks like on this evidence** (all of X1 – X5, X7 – X11): S1 ≈ 1.35× (driver floor X6), S2 ≈ 1.5× app /
+1.5 – 3× cold JIT (X7 unproven), S3 ≈ 2.4× (19.2 → ≈ 8 %), S4 ≈ 2× UI / 1.5× GPU, S5 ≈ 1.5×, S6 ≈ 1.5× edit →
+audible / 2.5 – 4× JIT: geometric mean ≈ **1.7 – 2×**, not 4×. Rows 4× needs, and what blocks them: S1 (the
+Vulkan driver's 150 ms), S5 (vectorised kernels and memory-bound host work; only a block-size or a structural change
+like F10 moves it far), S3 / S4 (the per-present kernel cost: 4× needs ≤ 25 presents per second while playing).
+
+Questions (Q?-PX.0-a … -c, for the user): X1's threshold (parallel only above ≈ 40 – 50 % serial load?); X2 the
+playhead's rate (30 Hz with the readout grid, 60 Hz, or the display); X3 the engine block (256 when the device
+buffer allows).
 
 ## Results

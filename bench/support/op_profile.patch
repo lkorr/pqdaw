@@ -1,15 +1,3 @@
-diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
-index 23dbca71..28b14bf2 100644
---- a/src/app/CMakeLists.txt
-+++ b/src/app/CMakeLists.txt
-@@ -76,6 +76,7 @@ pq_add_executable(pqdaw
- # the stock units (a new project, default-instrument tracks; 44.1/48/88.2/96 kHz) for the baseline CPU into
- # <exe dir>/jit-aot, which it reads at run time: its entries are keyed by this very binary, so they are rebuilt with
- # it (well under a second in release). Ship the directory next to pqdaw.exe.
-+target_link_options(pqdaw PRIVATE /MAP)  # OP.0 THROWAWAY
- option(PQ_JIT_AOT_SEED "Compile the JIT AOT seed (stock units) next to pqdaw.exe after each link" ON)
- if(PQ_JIT_AOT_SEED)
-   add_custom_command(TARGET pqdaw POST_BUILD
 diff --git a/src/engine/include/pq/engine/op_profile.h b/src/engine/include/pq/engine/op_profile.h
 new file mode 100644
 index 00000000..c376d2d4

@@ -296,6 +296,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       pushUser(type, kRunOnUi, new std::function<void()>(std::move(fn)));
     });
     app->link_->attach(*app->ctx_);
+    markStartupPhase("  link: attach");  // PX.0: the split of the link phase
     // KB.3: engine activity after the meters went quiet (a key, MIDI in) re-arms them; posted from the producer's
     // thread (the MIDI callback's too: no allocation here).
     app->link_->setSignalNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kSignalWake); },
@@ -356,7 +357,9 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
         app->faceChain_ = chain;
       }
     }
+    markStartupPhase("  link: views wired (faces, meters, recovery)");
     app->audio_ = std::make_unique<AudioDeviceManager>(*app->link_, audio, ManagerHooks{}, o.device);
+    markStartupPhase("  link: audio device manager");
     // The output notifies from its threads: post to the UI thread, which polls the manager (follows a device rate
     // change, refreshes the preferences window).
     app->audio_->setUiNotify([](void* self) { pushUser(static_cast<ShellApp*>(self)->userEvent_, kAudioChanged); }, app.get());
@@ -376,6 +379,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       app->midi_->refresh();
     }
     // VP.11: the MTS-ESP master (LibMTS loaded when the switch is on or Preferences asks; registered when on).
+    markStartupPhase("  link: MIDI inputs");
     app->mts_ = std::make_unique<MtsEspMaster>();
     app->audio_->setMtsEsp(app->mts_.get());
     // T4.4: the circuit editor's patch preview plays through the same device, attached only while it plays.
@@ -395,6 +399,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
         [type = app->userEvent_](std::function<void()> fn) { pushUser(type, kRunOnUi, new std::function<void()>(std::move(fn))); });
     app->ctx_->library().setPreview(app->browserPreview_.get());
     // VZ.3: the Spectrum's / Spectrogram's tone preview, out of the output's monitor pair (never the project).
+    markStartupPhase("  link: MTS-ESP, patch preview, browser preview");
     app->tone_ = std::make_unique<ToneService>(app->audio_->output());
     app->ctx_->setTonePort(app->tone_.get());
     // VP.4: the plugin scan in the background (the cache first; children only for new or changed files), so the
@@ -755,6 +760,7 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
         tscAtStart_ = tscNow();
         uiCyclesAtStart_ = currentThreadCycles();
         wallAtStart_ = static_cast<double>(SDL_GetTicksNS()) * 1e-6;
+        if (gpuTotals_) gpuAtStart_ = *gpuTotals_;
         startTimer(userEvent_, kIdleEnd, idleSeconds_);
         break;
       case kIdleEnd: {
@@ -798,9 +804,23 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
                     "(GetProcessTimes: %.1f ms) -> %s\n",
                     frames, wall * 1e-3, ms(ownCycles), ownPct, ms(uiCycles), ms(audioCycles), audioPct, cpu, pct,
                     coarseCpu, ok ? "ok" : "FAILED (want 0 frames, < 0.1 % for pqdaw's threads, < 0.5 % for the audio stream)");
-        for (size_t i = 0; i < threads.size() && i < 6; ++i)
-          std::printf("  thread %u [%ls]%s%ls: %.3f ms\n", threads[i].threadId, threads[i].module.c_str(),
-                      threads[i].description.empty() ? "" : " ", threads[i].description.c_str(), ms(threads[i].cycles));
+        // PX.0: every thread that ran (up to 12) with its share of one core, so the whole-process figure splits by thread.
+        std::printf("  UI thread: %.3f ms = %.3f %%\n", ms(uiCycles), 100.0 * ms(uiCycles) / wall);
+        for (size_t i = 0; i < threads.size() && i < 12; ++i)
+          std::printf("  thread %u [%ls]%s%ls: %.3f ms = %.3f %%\n", threads[i].threadId, threads[i].module.c_str(),
+                      threads[i].description.empty() ? "" : " ", threads[i].description.c_str(), ms(threads[i].cycles),
+                      100.0 * ms(threads[i].cycles) / wall);
+        if (gpuTotals_) {  // PX.0: GPU time of the frames read back meanwhile (a frame or two late at each end)
+          const uint64_t gf = gpuTotals_->frames - gpuAtStart_.frames;
+          const double draw = gpuTotals_->drawMs - gpuAtStart_.drawMs, copy = gpuTotals_->copyMs - gpuAtStart_.copyMs;
+          const double n = static_cast<double>(gf);
+          if (gf != 0)
+            std::printf("  GPU: %llu frames timed, %.3f ms per frame (draw %.3f + copy %.3f), %.2f ms per s, %.0f fragments per frame\n",
+                        static_cast<unsigned long long>(gf), (draw + copy) / n, draw / n, copy / n, 1000.0 * (draw + copy) / wall,
+                        static_cast<double>(gpuTotals_->fragments - gpuAtStart_.fragments) / n);
+          else
+            std::printf("  GPU: no frame timed\n");
+        }
         const uint64_t outsideEvents = events_ - eventsAtStart_ - 1;  // minus this timer's
         std::printf("  %llu SDL events reached the shell during the measurement\n",
                     static_cast<unsigned long long>(outsideEvents));
@@ -952,6 +972,12 @@ void ShellApp::onFramePresented() {
     startTimer(userEvent_, kIdleStart, 1.0);
   }
   if (!bugScript_.empty()) startTimer(userEvent_, kBugScript, 1.5);  // the window settles first
+}
+
+bool ShellApp::wantsGpuProfile() const noexcept {
+  if (idleSeconds_ > 0) return true;
+  const char* e = std::getenv("PQ_GPU_PROFILE");
+  return e && *e && *e != '0';
 }
 
 // PQ_BUGREPORT_SCRIPT (pq/app/bug_reporter.h): one step per tick, through the same paths as a user (F12 and pointer
