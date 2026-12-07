@@ -454,7 +454,12 @@ public:
   // no Plugins tab.
   void setPluginScanPort(PluginScanPort* p) noexcept { pluginScan_ = p; }
   PluginScanPort* pluginScanPort() const noexcept { return pluginScan_; }
-  void setAudioPrefs(AudioPrefsPort* p) noexcept { audioPrefs_ = p; }
+  // PX.1: attaching one notifies view_change::kSignal, so the control-bar CPU meter takes its first reading (and polls
+  // if the engine is awake) without waiting for the first play or note.
+  void setAudioPrefs(AudioPrefsPort* p) {
+    audioPrefs_ = p;
+    if (p != nullptr) notify(view_change::kSignal);
+  }
   AudioPrefsPort* audioPrefs() const noexcept { return audioPrefs_; }
   // EX.2: the app's export job, for the Export Audio window (Ctrl+Shift+R); null in tests and scenes without one.
   void setExportPort(ExportPort* p) noexcept { exportPort_ = p; }

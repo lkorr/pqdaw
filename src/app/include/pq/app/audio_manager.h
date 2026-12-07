@@ -89,7 +89,8 @@ public:
   views::AudioSettings settings() override { return settings_; }
   void apply(const views::AudioSettings& s) override;
   views::AudioStatus status() override;
-  double cpuLoad() override;
+  views::CpuLoad cpuLoad(views::CpuLoadCursor& reader) override;  // PX.1: per reader
+  bool engineAwake() override;                                     // PX.1: ProjectLink::modulationLive
   uint64_t diskUnderruns() override;  // T5.4: the link's sample pool
   uint64_t stretchFallbacks() override;  // T6.x-fix-warp: the link's clip player
   void setTestTone(bool on, float levelDb, float hz) override;
@@ -142,10 +143,6 @@ private:
   std::string lastError_;
   bool opening_ = false;
   uint32_t requestedInputs_ = 0;  // T6.7b: wantedInputs() at the last open (what was asked for)  // T6.7b: inside open() (a link callback during a rate change does not reopen)
-  // cpuLoad's previous sample
-  uint64_t loadOpens_ = ~0ull, loadCallbacks_ = 0;
-  double loadBusyUs_ = 0.0;
-  std::chrono::steady_clock::time_point loadAt_{};
 };
 
 }  // namespace pq::app

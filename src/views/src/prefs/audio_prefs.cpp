@@ -1171,9 +1171,10 @@ void PreferencesWindow::updateReadouts(bool force) {
                         fmtMs((st.inputChannels > 0 ? st.inputLatencyMs : 0.0) + st.outputLatencyMs));
     }
   }
-  const double load = port_.cpuLoad();
+  const CpuLoad load = port_.cpuLoad(cpuCursor_);  // PX.1: its own cursor (the control-bar meter keeps another)
   char b[32];
-  std::snprintf(b, sizeof b, "%.1f %%", std::max(0.0, load));
+  if (load.engine < 0.0) std::snprintf(b, sizeof b, "\xE2\x80\x94");  // no stream
+  else std::snprintf(b, sizeof b, "%.1f %%", load.engine);
   if (cpu_->text() != b) cpu_->setText(b);
 }
 

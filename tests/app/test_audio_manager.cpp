@@ -778,12 +778,23 @@ TEST_CASE("manager: the stream keeps running while the app is in the foreground;
   AudioDeviceManager m(*link, AudioSettings{}, hooks);
   REQUIRE(waitUntil(m, [&] { return m.status().state == views::AudioStatus::State::Running; }));
   link->play(0);
-  (void)m.cpuLoad();
+  // PX.1: each reader (the control-bar meter, the Audio panel) keeps its own cursor: a read through one does not take
+  // the other's interval (they used to share one, so the panel's read right after the meter's saw a ~0 interval).
+  views::CpuLoadCursor meter, panel;
+  (void)m.cpuLoad(meter);
+  (void)m.cpuLoad(panel);
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  const double load = m.cpuLoad();
-  MESSAGE("callback load while playing on the null device: " << load << " %");
-  CHECK(load > 0.0);
-  CHECK(load < 100.0);
+  const views::CpuLoad load = m.cpuLoad(meter);
+  const views::CpuLoad other = m.cpuLoad(panel);
+  MESSAGE("callback load while playing on the null device: " << load.engine << " % (the panel's reader: " << other.engine
+          << " %); the process: " << load.process << " % of all cores");
+  CHECK(load.engine > 0.0);
+  CHECK(load.engine < 100.0);
+  CHECK(other.engine > 0.0);
+  CHECK(other.engine < 100.0);
+  CHECK(load.process >= 0.0);  // GetProcessTimes over the interval / logical cores
+  CHECK(load.process <= 100.0);
+  CHECK(m.engineAwake());  // playing
   link->stop();
   // AU.stream: quiet → the engine sleeps (50 ms); in the foreground the stream keeps running (it used to stop after
   // 1 s, so every Play restarted the driver).
@@ -796,7 +807,8 @@ TEST_CASE("manager: the stream keeps running while the app is in the foreground;
   m.output().setForeground(false);
   REQUIRE(waitUntil(m, [&] { return m.status().state == views::AudioStatus::State::Suspended; }, 15.0));
   CHECK(std::chrono::duration<double>(clock_t_::now() - bg).count() >= 0.5);
-  CHECK(m.cpuLoad() == 0.0);
+  CHECK(m.cpuLoad(meter).engine < 0.0);  // no stream: the meter shows "CPU –"
+  CHECK_FALSE(m.engineAwake());
   CHECK(m.output().suspensions() == 1);
   // Back in the foreground: it restarts at once (and pre-rolls while the user reaches for Play).
   m.output().setForeground(true);
@@ -854,10 +866,18 @@ TEST_CASE("KB.3: a keyboard note after the engine slept, or after the stream sus
   auto keySounds = [&](const char* when) {
     INFO(when);
     notified = 0;
+    // PX.1: the control-bar CPU meter polls while engineAwake() (re-armed by the same notify), so a note played while
+    // stopped is measured, not the frozen reading of the last playback.
+    CHECK_FALSE(m.engineAwake());
+    views::CpuLoadCursor cpu;
+    (void)m.cpuLoad(cpu);
     link.liveKey(1, 0, 100.0f, true);
     CHECK(notified.load() == 1);  // the views re-arm their polls
     CHECK(link.live());          // and keep polling until the audio thread has woken the engine
+    CHECK(m.engineAwake());
     CHECK(waitUntil(m, [&] { return peakDb() > -48.0f; }, 5.0));
+    CHECK(m.engineAwake());
+    CHECK(m.cpuLoad(cpu).engine > 0.0);  // the stream has run since the key: the engine's share is measured
     link.liveKey(1, 2, 100.0f, true);  // while the polls run: no second notify
     CHECK(notified.load() == 1);
     link.liveKey(1, 0, 0.0f, false);
@@ -865,6 +885,7 @@ TEST_CASE("KB.3: a keyboard note after the engine slept, or after the stream sus
     REQUIRE(viewsStop());  // the release decays, the engine sleeps, the meter falls below the floor
     CHECK(peakDb() <= kMeterFloorDb);
     CHECK(link.engine().asleep());
+    CHECK_FALSE(m.engineAwake());  // the CPU meter stops polling too
   };
 
   // The user's case: stopped for a few seconds (the engine asleep, the stream running in the foreground).
@@ -1255,12 +1276,13 @@ TEST_CASE("live: switch WASAPI shared -> exclusive -> ASIO on this machine's dev
   h.persist = false;
   AudioDeviceManager m(*link, AudioSettings{}, h);
   m.setTestTone(true, -30.0f, 440.0f);
+  views::CpuLoadCursor cpuReader;
   auto settle = [&](const std::string& what) {
     (void)waitUntil(m, [&] { return m.status().state != views::AudioStatus::State::Opening; }, 10.0);
     const bool ok = waitUntil(m, [&] { return m.status().state == views::AudioStatus::State::Running; }, 0.5);
     const views::AudioStatus st = m.status();
     MESSAGE(what << ": " << std::string(ok ? "running" : "NOT running") << " on '" << st.deviceName << "' " << st.sampleRate << " Hz, "
-                 << st.bufferFrames << " frames, out latency " << st.outputLatencyMs << " ms, cpu " << m.cpuLoad() << " % "
+                 << st.bufferFrames << " frames, out latency " << st.outputLatencyMs << " ms, cpu " << m.cpuLoad(cpuReader).engine << " % "
                  << st.message);
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     return ok;

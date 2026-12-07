@@ -262,9 +262,17 @@ void CpuMeter::poll() {
   std::string t = "CPU \xE2\x80\x93";
   bool disk = false;
   if (port) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "CPU %.0f %%", std::clamp(port->cpuLoad(), 0.0, 999.0));
-    t = buf;
+    const CpuLoad load = port->cpuLoad(cursor_);
+    processLoad_ = load.process;
+    if (load.engine >= 0.0) {
+      // PX.1: an engine that idles or plays a light project uses well under 1 % of the buffer; a whole number read
+      // "CPU 0 %" there, which looked like a meter that does not measure. One decimal below 10 %, no space
+      // before the sign ("CPU 0.4%" fits the meter as "CPU 13%" does).
+      const double e = std::min(load.engine, 999.0);
+      char buf[32];
+      std::snprintf(buf, sizeof buf, e < 9.95 ? "CPU %.1f%%" : "CPU %.0f%%", e);
+      t = buf;
+    }
     const uint64_t u = port->diskUnderruns();  // T5.4: the disk indicator
     const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                std::chrono::steady_clock::now().time_since_epoch()).count()) * 1e-3;
@@ -285,10 +293,16 @@ void CpuMeter::poll() {
 ui::InfoText CpuMeter::info() const {  // T6.6: the PDC total, read when hovered
   const double ms = ctx_.transport().outputLatencyMs();
   char buf[160];
-  std::snprintf(buf, sizeof buf, " Plugin delay compensation: the output is %.1f ms behind the transport.", ms);
-  infoBody_ = "How much of the audio callback's time the engine uses while it plays (the share of each audio buffer "
-              "spent computing it). It updates twice a second during playback. It reads DISK for two seconds when the "
+  infoBody_ = "How much of each audio buffer's time the audio engine spends computing it (100 % is the limit: past it the "
+              "audio drops out). It updates twice a second while the engine runs (playback, or notes played while "
+              "stopped) and holds its last reading while the engine sleeps. It reads DISK for two seconds when the "
               "disk could not deliver a streamed sample in time (that part played silence).";
+  if (processLoad_ >= 0.0) {  // PX.1: Task Manager's figure, for comparison
+    std::snprintf(buf, sizeof buf, " The whole app (interface, audio, plugins) used %.1f %% of all CPU cores' time at "
+                  "that reading.", processLoad_);
+    infoBody_ += buf;
+  }
+  std::snprintf(buf, sizeof buf, " Plugin delay compensation: the output is %.1f ms behind the transport.", ms);
   infoBody_ += buf;
   // M6 review H2: a Complex clip that found every stretcher busy plays as Tones until one frees (the pool is sized from
   // the project's Complex clips, so this is rare): say so instead of failing silently.
@@ -302,15 +316,23 @@ ui::InfoText CpuMeter::info() const {  // T6.6: the PDC total, read when hovered
   return {"CPU Load Meter", infoBody_};
 }
 
-void CpuMeter::transportChanged() {
-  const bool playing = ctx_.transport().playhead().playing;
-  if (playing && timer_ == 0) {
+bool CpuMeter::active() const {
+  if (ctx_.transport().playhead().playing) return true;
+  AudioPrefsPort* port = ctx_.audioPrefs();
+  return port != nullptr && port->engineAwake();
+}
+
+void CpuMeter::activityChanged() {
+  const bool on = active();
+  if (on && timer_ == 0) {
     poll();
     timer_ = requestTimer(0.5);
-  } else if (!playing && timer_ != 0) {
+  } else if (!on && timer_ != 0) {
     cancelTimer(timer_);
     timer_ = 0;
     poll();  // the last reading
+  } else if (!on && text_ == "CPU \xE2\x80\x93") {
+    poll();  // PX.1: the first reading (the port was just attached): idle shows the engine's idle load, not a dash
   }
 }
 
@@ -318,7 +340,7 @@ void CpuMeter::onTimer(uint32_t id) {
   if (id != timer_) return;
   timer_ = 0;
   poll();
-  if (ctx_.transport().playhead().playing) timer_ = requestTimer(0.5);
+  if (active()) timer_ = requestTimer(0.5);  // else that was the last reading
 }
 
 void CpuMeter::paint(PaintContext& ctx) {
@@ -612,8 +634,9 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   viewSub_ = ctx_.observe([this](uint32_t what) {
     if (what & view_change::kTransport) {
       refreshTransport();
-      cpu_->transportChanged();
+      cpu_->activityChanged();
     }
+    if (what & view_change::kSignal) cpu_->activityChanged();  // PX.1: the engine woke (a note while stopped)
     if (what & view_change::kGrid) grid_->setText(ctx_.gridLabel());
     if (what & (view_change::kSelection | view_change::kProject)) refreshTuningChip();
     if (what & (view_change::kMacro | view_change::kDetailClip | view_change::kLayout)) macroLamp_->refresh();  // T8.1

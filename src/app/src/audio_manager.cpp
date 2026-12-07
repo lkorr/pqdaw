@@ -1,5 +1,8 @@
 // The audio device manager (T3.18): pq/app/audio_manager.h describes it.
 #include "pq/app/audio_manager.h"
+
+#include <windows.h>  // PX.1: GetProcessTimes
+
 #include "pq/app/mts_esp.h"
 #include "pq/app/midi_input.h"
 
@@ -411,26 +414,56 @@ views::AudioStatus AudioDeviceManager::status() {
 uint64_t AudioDeviceManager::diskUnderruns() { return link_.diskUnderruns(); }  // T5.4
 uint64_t AudioDeviceManager::stretchFallbacks() { return link_.stretchFallbacks(); }  // T6.x-fix-warp (M6 review H2)
 
-double AudioDeviceManager::cpuLoad() {
-  const auto now = std::chrono::steady_clock::now();
+namespace {
+
+// PX.1: the process's CPU time so far (user + kernel, every thread), in µs. One syscall (UI thread, ≤ 2 Hz per reader).
+double processCpuUs() {
+  FILETIME created, exited, kernel, user;
+  if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1.0;
+  auto us = [](const FILETIME& f) {
+    return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 0.1;  // 100 ns
+  };
+  return us(kernel) + us(user);
+}
+
+double logicalCores() {
+  static const double n = [] {  // lint-static-ok: UI thread, computed once
+    const DWORD c = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    return c > 0 ? static_cast<double>(c) : 1.0;
+  }();
+  return n;
+}
+
+}  // namespace
+
+// PX.1: per reader (the cursor), so the control-bar meter and the Audio panel each get their own interval.
+views::CpuLoad AudioDeviceManager::cpuLoad(views::CpuLoadCursor& c) {
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double dtUs = c.atNs != 0 ? static_cast<double>(now - c.atNs) * 1e-3 : 0.0;
+  views::CpuLoad load;
+  const double proc = processCpuUs();
+  if (dtUs > 0.0 && proc >= 0.0 && c.processUs > 0.0)
+    load.process = std::clamp((proc - c.processUs) / (dtUs * logicalCores()) * 100.0, 0.0, 100.0);
+  c.processUs = proc;
+  c.atNs = now;
   if (!output_->running()) {
-    loadOpens_ = ~0ull;
-    return 0.0;
+    c.opens = ~0ull;
+    return load;  // engine < 0: no stream
   }
   const uint64_t opens = output_->status().opens;
   const auto cs = output_->callbackStats();
   const double busy = cs.meanDurationUs * static_cast<double>(cs.callbacks);
-  double load = 0.0;
-  if (opens == loadOpens_ && cs.callbacks >= loadCallbacks_) {
-    const double dt = std::chrono::duration<double, std::micro>(now - loadAt_).count();
-    if (dt > 0.0) load = std::clamp((busy - loadBusyUs_) / dt * 100.0, 0.0, 999.0);
-  }
-  loadOpens_ = opens;
-  loadCallbacks_ = cs.callbacks;
-  loadBusyUs_ = busy;
-  loadAt_ = now;
+  load.engine = 0.0;
+  if (opens == c.opens && cs.callbacks >= c.callbacks && dtUs > 0.0)
+    load.engine = std::clamp((busy - c.busyUs) / dtUs * 100.0, 0.0, 999.0);
+  c.opens = opens;
+  c.callbacks = cs.callbacks;
+  c.busyUs = busy;
   return load;
 }
+
+bool AudioDeviceManager::engineAwake() { return link_.modulationLive(); }  // PX.1: awake, or just woken (KB.3)
 
 void AudioDeviceManager::setTestTone(bool on, float levelDb, float hz) { output_->setTestTone(on, levelDb, hz); }
 
