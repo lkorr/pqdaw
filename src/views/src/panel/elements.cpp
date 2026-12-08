@@ -211,12 +211,11 @@ bool ValueElement::spreadMove(const FacePointer& e, PanelTarget& t, float axisPx
   double lo = lo0, hi = hi0;
   if (end == 0) {
     lo = lo0 - d;
-    hi = hi0 + d;
-    if (lo > hi) lo = hi = 0.5 * (lo0 + hi0);  // narrowed past nothing: zero width at its middle
+    hi = hi0 + d;  // (SL.4: narrowed past nothing, the ends cross: the lanes in reversed order)
   } else if (end > 0) {
-    hi = std::max(lo0, hi0 + d);
+    hi = hi0 + d;  // (SL.4: past the other end too)
   } else {
-    lo = std::min(hi0, lo0 + d);
+    lo = lo0 + d;
   }
   t.setSpread(*binding(slot), std::clamp(lo, -1.0, 1.0), std::clamp(hi, -1.0, 1.0));
   return true;
@@ -305,8 +304,8 @@ std::string ValueElement::spreadText(const PanelTarget& t, size_t slot) const {
   if (!sb) return {};
   PanelTarget::LaneTick ticks[doc::kMaxLaneTabs];
   const uint32_t n = t.laneTicks(*b, ticks, doc::kMaxLaneTabs);
-  return " Spread " + t.format(*b, std::clamp(sb->lo, 0.0, 1.0)) + " … " + t.format(*b, std::clamp(sb->hi, 0.0, 1.0)) + " on " +
-         std::to_string(n) + " lanes.";
+  return " Spread " + t.format(*b, std::clamp(sb->lo, 0.0, 1.0)) + " … " + t.format(*b, std::clamp(sb->hi, 0.0, 1.0)) +
+         (sb->lo > sb->hi ? " (reversed)" : "") + " on " + std::to_string(n) + " lanes.";
 }
 
 std::optional<double> PanelTarget::ghostPosition(const doc::Binding& b) const {

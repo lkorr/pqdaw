@@ -110,9 +110,10 @@ protected:
     ui::Vec2 side;
   };
   // A press with the tool on starts slot `slot`'s RANGE DRAG (true: taken; one gesture, one undo step): a drag along
-  // `dir` (spreadMove; up for a round control) moves both ends out, against it in, by the same amount around All; with
+  // `dir` (spreadMove; up for a round control) moves both ends out, against it in, by the same amount around All (SL.4:
+  // in past zero width the ends cross, the lanes in reversed order; on a reversed range up narrows first); with
   // Ctrl only the end nearest the pointer (its angle on the arc, its place along the track; on a zero-width range: the
-  // one the drag goes towards). Shift: fine. A second slot's press during the drag joins it (the XY pad: x and y).
+  // one the drag goes towards), free to cross the other. Shift: fine. A second slot's press during the drag joins it (the XY pad: x and y).
   bool spreadPress(const FacePointer& e, PanelTarget& t, const Arc& a, size_t slot = 0);
   bool spreadPress(const FacePointer& e, PanelTarget& t, const Track& k, size_t slot = 0);
   // A move of slot `slot`'s range drag (true: taken): |dir| · axisPx device px along dir (device axes) = the whole range.

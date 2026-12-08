@@ -595,10 +595,16 @@ TEST_CASE("FD.12 setLaneSpread / clearLaneSpread: the params, the classes, one u
   }
   spread(d, c.time, -0.1, 0.3);
   CHECK(d.store.history().cursor() == cursor + 2);
-  // lo > hi: swapped. The same again: nothing.
+  // SL.4: lo > hi is kept (no longer swapped, on the user's request: a spread dragged past 0 inverts) — the lanes in
+  // reversed order (lane 0 at All + 0.3, lane 7 at All − 0.1), one step. The same again: nothing. Back: one more step.
   spread(d, c.time, 0.3, -0.1);
-  CHECK(d.dev(c.time).param("value__sp_lo")->value == -0.1);
-  CHECK(d.dev(c.time).param("value__sp_hi")->value == 0.3);
+  CHECK(d.store.history().cursor() == cursor + 3);
+  CHECK(d.dev(c.time).param("value__sp_lo")->value == 0.3);
+  CHECK(d.dev(c.time).param("value__sp_hi")->value == -0.1);
+  for (uint32_t i = 0; i < 8; ++i) CHECK(d.at(c.time, i) == doctest::Approx(0.5 + 0.3 - 0.4 * i / 7.0));
+  CHECK(ops::setLaneSpread(d.doc(), c.time, ends(0.3, -0.1))->empty());
+  spread(d, c.time, -0.1, 0.3);
+  CHECK(d.store.history().cursor() == cursor + 4);
   CHECK(ops::setLaneSpread(d.doc(), c.time, ends(-0.1, 0.3))->empty());
   // The shape and the seed: param writes (SW-B-09: the fractions are the lowering's runtime params), stored or not.
   for (const char* name : {"value__sp_shape", "value__sp_seed"}) {
@@ -795,4 +801,14 @@ TEST_CASE("FD.12 responses: an EQ band's response per lane follows its spread - 
   d.setAll(freq, 0.45);
   r.update(d.doc());
   CHECK(mag(7) != a7);
+  // SL.4: a reversed spread (lo > hi) is the lanes in reversed order through the lowering: lane 0 plays the old high
+  // end, lane 7 the old low end (a param write: no prepare).
+  d.setAll(freq, 0.5);
+  spread(d, freq, 0.3, -0.3);
+  r.update(d.doc());
+  const std::vector<double> b0 = mag(0), b7 = mag(7);
+  for (size_t k = 0; k < hz.size(); ++k) {
+    CHECK(b0[k] == doctest::Approx(a7[k]).epsilon(1e-6));
+    CHECK(b7[k] == doctest::Approx(a0[k]).epsilon(1e-6));
+  }
 }

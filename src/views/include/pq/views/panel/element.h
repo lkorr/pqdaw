@@ -233,7 +233,7 @@ public:
   };
   virtual uint32_t laneTicks(const doc::Binding& /*b*/, LaneTick* /*out*/, uint32_t /*cap*/) const { return 0; }
   // FD.12 (ViewContext::laneSpreadTool; docs/plans/FD.md "FD.12"): control `b`'s SPREAD on its face — All's knob
-  // position and the range's ends as knob positions (All + lo, All + hi; not clamped) — and whether a lane page shows
+  // position and the range's ends as knob positions (All + lo, All + hi; not clamped; SL.4: lo > hi when reversed) — and whether a lane page shows
   // (the band is faint there); nullopt: none (no spread, no lanes, a ghost pass).
   struct SpreadBand {
     double all = 0.0, lo = 0.0, hi = 0.0;
