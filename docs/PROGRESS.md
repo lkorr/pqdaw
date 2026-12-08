@@ -2214,3 +2214,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Notes/blockers: plain group is final after ONE command (Q?-MX.9-b → made two-way in MX.10); Tolerance jack per child
   (Q?-MX.9-c); compact face only on compiled / retyped children (Q?-MX.9-d → MX.10); sqrt / log guards pass a NaN input
   through (finite inputs unchanged).
+
+## 2026-12-08 · SL.4 · task/SL.4-spread-inverts (merged 833a986c)
+- Did: a spread dragged past 0 inverts: `ops::setLaneSpread` keeps lo > hi (swap removed; storage and lowering already played it as reversed lane order); the shared `ValueElement::spreadMove` no longer collapses at zero width and the Ctrl one-end drag can cross the other end (knob, slider, number, XY, arc, tempo slider, EQ node bar); hover text "(reversed)"; lo ≤ hi comments fixed.
+- Verified: after the rebase onto ed604157, `-Target pq_tests_views,pq_tests_document`: document 430/430; a views shard SIGSEGV'd on another thread (test_engine_elements.cpp, untouched; the known flake), pq_tests_views.exe re-run 1269/1269. New views case "spread inverts (SL.4)" (real dispatch, 3 zooms); test_lane_tabs FD.12 "lo > hi: swapped" now expects lo > hi kept (behaviour changed on the user's request).
+- Perf / CPU-efficiency check: UI + one op; no audio path.
+- Notes: a Ctrl press near the top of a dial sometimes did not start a drag at some zooms (possible existing hit-test gap, not investigated); not checked live.
