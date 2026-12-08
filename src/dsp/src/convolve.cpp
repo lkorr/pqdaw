@@ -114,8 +114,8 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
 
 // ---- The engine ----------------------------------------------------------------------------------------------------------
 
-std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPartition, bool spread) {
-  std::unique_ptr<ConvEngine> e(new ConvEngine());
+std::shared_ptr<const ConvKernel> ConvKernel::build(const ConvIr& ir, uint32_t maxPartition, bool spread) {
+  std::shared_ptr<ConvKernel> e(new ConvKernel());
   uint32_t maxP = B;
   while (maxP * 2 <= std::max(maxPartition, B)) maxP *= 2;
   e->rate_ = ir.rate;
@@ -140,9 +140,6 @@ std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPart
     lv.setup = pffft_new_setup(static_cast<int>(2 * P), PFFFT_REAL);
     const size_t N = 2 * static_cast<size_t>(P);
     lv.H = AlignedBuffer<float>(static_cast<size_t>(K) * hch * N);
-    lv.X = AlignedBuffer<float>(static_cast<size_t>(K) * 2 * N);
-    lv.Y = AlignedBuffer<float>(2 * N);
-    lv.Tm = AlignedBuffer<float>(2 * N);
     AlignedBuffer<float> seg(N), work(N);
     const float scale = 1.0f / static_cast<float>(N);
     for (uint32_t k = 0; k < K; ++k)
@@ -173,21 +170,16 @@ std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPart
       for (uint32_t u = t; u < lv.T; ++u) lv.tickEnd[u] = static_cast<uint32_t>(i + 1);
       cum += cost[i];
     }
-    lv.tick = lv.T;  // idle until its first boundary
     e->levels_.push_back(std::move(lv));
     used = std::max(used, S + (K + 1) * P);
     S += K * P;
     if (P < maxP) P = std::min(4 * P, maxP);  // (S = 8 · the old P ≥ 2 · the new one)
   }
-  const uint32_t pmax = e->levels_.empty() ? B : e->levels_.back().P;
-  e->R_ = std::bit_ceil(3 * pmax + 2 * B);
+  e->pmax_ = e->levels_.empty() ? B : e->levels_.back().P;
+  e->R_ = std::bit_ceil(3 * e->pmax_ + 2 * B);
   uint32_t ahead = 2 * B;  // the output ring holds what the levels add ahead of the read: up to S frames
   for (const Level& lv : e->levels_) ahead = std::max(ahead, lv.S + 2 * B);
   e->A_ = std::bit_ceil(ahead);
-  e->in_ = AlignedBuffer<float>(2 * 2 * static_cast<size_t>(e->R_));
-  e->acc_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->A_));
-  e->work_ = AlignedBuffer<float>(2 * static_cast<size_t>(pmax));
-  e->fade_ = AlignedBuffer<float>(2 * kFadeChunk);
   e->tail_ = L == 0 ? 0u : used + B;
   // SI.1: a unit impulse at tap d on every channel, nothing else (a flat Stereo Imager curve: d = 0 in Minimum mode,
   // its latency in Linear mode): a pure delay, run as one — the input bit for bit, d frames late, on a ring of its own.
@@ -199,28 +191,75 @@ std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPart
   if (unit) {
     e->delay_ = static_cast<int32_t>(L - 1);
     e->delayMask_ = std::bit_ceil(L) - 1;
-    e->delayRing_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->delayMask_ + 1));
-    std::fill(e->delayRing_.data(), e->delayRing_.data() + e->delayRing_.size(), 0.0f);
     e->tail_ = L;
   }
   return e;
 }
 
-ConvEngine::~ConvEngine() {
-  delete prev_.load(std::memory_order_acquire);
+ConvKernel::~ConvKernel() {
   for (Level& L : levels_)
     if (L.setup != nullptr) pffft_destroy_setup(L.setup);
+}
+
+size_t ConvKernel::bytes() const noexcept {
+  size_t n = head_.size();
+  for (const Level& L : levels_) n += L.H.size();
+  return n * sizeof(float);
+}
+
+std::unique_ptr<ConvEngine> ConvEngine::build(const ConvIr& ir, uint32_t maxPartition, bool spread) {
+  return build(ConvKernel::build(ir, maxPartition, spread));
+}
+
+std::unique_ptr<ConvEngine> ConvEngine::build(std::shared_ptr<const ConvKernel> kernel) {
+  std::unique_ptr<ConvEngine> e(new ConvEngine());
+  const ConvKernel& k = *kernel;
+  e->levels_.resize(k.levels_.size());
+  for (size_t i = 0; i < k.levels_.size(); ++i) {
+    const ConvKernel::Level& kl = k.levels_[i];
+    const size_t N = 2 * static_cast<size_t>(kl.P);
+    Level& lv = e->levels_[i];
+    lv.X = AlignedBuffer<float>(static_cast<size_t>(kl.K) * 2 * N);
+    lv.Y = AlignedBuffer<float>(2 * N);
+    lv.Tm = AlignedBuffer<float>(2 * N);
+    lv.tick = kl.T;  // idle until its first boundary
+  }
+  e->R_ = k.R_;
+  e->A_ = k.A_;
+  e->irChannels_ = k.irChannels_;
+  e->tail_ = k.tail_;
+  e->in_ = AlignedBuffer<float>(2 * 2 * static_cast<size_t>(e->R_));
+  e->acc_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->A_));
+  e->work_ = AlignedBuffer<float>(2 * static_cast<size_t>(k.pmax_));
+  e->fade_ = AlignedBuffer<float>(2 * kFadeChunk);
+  e->delay_ = k.delay_;
+  e->delayMask_ = k.delayMask_;
+  if (k.delay_ >= 0) {
+    e->delayRing_ = AlignedBuffer<float>(2 * static_cast<size_t>(e->delayMask_ + 1));
+    std::fill(e->delayRing_.data(), e->delayRing_.data() + e->delayRing_.size(), 0.0f);
+  }
+  e->k_ = std::move(kernel);
+  return e;
+}
+
+ConvEngine::~ConvEngine() { delete prev_.load(std::memory_order_acquire); }
+
+size_t ConvEngine::historyBytes() const noexcept {
+  size_t n = in_.size() + acc_.size() + work_.size() + fade_.size() + delayRing_.size();
+  for (const Level& L : levels_) n += L.X.size() + L.Y.size() + L.Tm.size();
+  return n * sizeof(float);
 }
 
 void ConvEngine::reset() noexcept {  // RT-safe
   std::fill(delayRing_.data(), delayRing_.data() + delayRing_.size(), 0.0f);
   std::fill(in_.data(), in_.data() + in_.size(), 0.0f);
   std::fill(acc_.data(), acc_.data() + acc_.size(), 0.0f);
-  for (Level& L : levels_) {
+  for (size_t i = 0; i < levels_.size(); ++i) {
+    Level& L = levels_[i];
     std::fill(L.X.data(), L.X.data() + L.X.size(), 0.0f);
     std::fill(L.Y.data(), L.Y.data() + L.Y.size(), 0.0f);
     L.slot = 0;
-    L.tick = L.T;
+    L.tick = k_->levels_[i].T;
     L.windowEnd = 0;
   }
   now_ = 0;
@@ -246,7 +285,7 @@ ConvEngine* ConvEngine::takeFadedPrevious() noexcept {
 void ConvEngine::headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexcept {  // RT-safe
   // x[t0 + i − k] = p[(B − 1) + i − k]: the window [t0 − B + 1, t0 + n) is contiguous in the mirrored ring.
   const float* p = in_.data() + static_cast<size_t>(c) * 2 * R_ + ((t0 - (B - 1)) & (R_ - 1)) + (B - 1);
-  const float* h = head_.data() + static_cast<size_t>(irChannels_ == 2 ? c : 0) * B;
+  const float* h = k_->head_.data() + static_cast<size_t>(irChannels_ == 2 ? c : 0) * B;
   uint32_t i = 0;
   for (; i + 8 <= n; i += 8) {
     const float* q = p + i;
@@ -268,31 +307,31 @@ void ConvEngine::headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexce
   }
 }
 
-void ConvEngine::runItem(Level& L, const Item& it) noexcept {  // RT-safe
-  const size_t N = 2 * static_cast<size_t>(L.P);
+void ConvEngine::runItem(const ConvKernel::Level& K, Level& L, const Item& it) noexcept {  // RT-safe
+  const size_t N = 2 * static_cast<size_t>(K.P);
   const uint32_t hch = std::max(irChannels_, 1u);
   float* Y = L.Y.data() + it.ch * N;
   switch (it.kind) {
     case kFwd: {
-      const float* src = in_.data() + static_cast<size_t>(it.ch) * 2 * R_ + ((L.windowEnd - 2 * L.P) & (R_ - 1));
-      pffft_transform(L.setup, src, L.X.data() + (static_cast<size_t>(L.slot) * 2 + it.ch) * N, work_.data(), PFFFT_FORWARD);
+      const float* src = in_.data() + static_cast<size_t>(it.ch) * 2 * R_ + ((L.windowEnd - 2 * K.P) & (R_ - 1));
+      pffft_transform(K.setup, src, L.X.data() + (static_cast<size_t>(L.slot) * 2 + it.ch) * N, work_.data(), PFFFT_FORWARD);
       break;
     }
     case kMac: {
-      const uint32_t xs = (L.slot + L.K - it.k) % L.K;
+      const uint32_t xs = (L.slot + K.K - it.k) % K.K;
       const float* X = L.X.data() + (static_cast<size_t>(xs) * 2 + it.ch) * N;
-      const float* H = L.H.data() + (static_cast<size_t>(it.k) * hch + (hch == 2 ? it.ch : 0)) * N;
-      if (it.first) pffft_zconvolve(L.setup, X, H, Y);
-      else pffft_zconvolve_accumulate(L.setup, X, H, Y, 1.0f);
+      const float* H = K.H.data() + (static_cast<size_t>(it.k) * hch + (hch == 2 ? it.ch : 0)) * N;
+      if (it.first) pffft_zconvolve(K.setup, X, H, Y);
+      else pffft_zconvolve_accumulate(K.setup, X, H, Y, 1.0f);
       break;
     }
     default: {
       float* T = L.Tm.data() + it.ch * N;
-      pffft_transform(L.setup, Y, T, work_.data(), PFFFT_BACKWARD);
+      pffft_transform(K.setup, Y, T, work_.data(), PFFFT_BACKWARD);
       // The valid half, for the times [windowEnd − P + S, windowEnd + S) (a multiple of P: no wrap in the ring).
-      float* acc = acc_.data() + static_cast<size_t>(it.ch) * A_ + ((L.windowEnd - L.P + L.S) & (A_ - 1));
-      const float* v = T + L.P;
-      for (uint32_t i = 0; i < L.P; i += 8)
+      float* acc = acc_.data() + static_cast<size_t>(it.ch) * A_ + ((L.windowEnd - K.P + K.S) & (A_ - 1));
+      const float* v = T + K.P;
+      for (uint32_t i = 0; i < K.P; i += 8)
         _mm256_storeu_ps(acc + i, _mm256_add_ps(_mm256_loadu_ps(acc + i), _mm256_load_ps(v + i)));
       break;
     }
@@ -301,15 +340,18 @@ void ConvEngine::runItem(Level& L, const Item& it) noexcept {  // RT-safe
 
 void ConvEngine::tick() noexcept {  // RT-safe
   const uint64_t t = now_;
-  for (Level& L : levels_) {
-    if (t % L.P == 0) {  // a window ends: a new period
+  const ConvKernel::Level* kernel = k_->levels_.data();
+  for (size_t l = 0; l < levels_.size(); ++l) {
+    const ConvKernel::Level& K = kernel[l];
+    Level& L = levels_[l];
+    if (t % K.P == 0) {  // a window ends: a new period
       L.windowEnd = t;
-      L.slot = L.slot + 1 == L.K ? 0 : L.slot + 1;
+      L.slot = L.slot + 1 == K.K ? 0 : L.slot + 1;
       L.tick = 0;
     }
-    if (L.tick >= L.T) continue;
-    const uint32_t from = L.tick == 0 ? 0u : L.tickEnd[L.tick - 1], to = L.tickEnd[L.tick];
-    for (uint32_t i = from; i < to; ++i) runItem(L, L.items[i]);
+    if (L.tick >= K.T) continue;
+    const uint32_t from = L.tick == 0 ? 0u : K.tickEnd[L.tick - 1], to = K.tickEnd[L.tick];
+    for (uint32_t i = from; i < to; ++i) runItem(K, L, K.items[i]);
     ++L.tick;
   }
 }

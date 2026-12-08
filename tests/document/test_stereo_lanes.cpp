@@ -11,12 +11,18 @@
 //               offsets kept; setLaneCount keeps the kind and refuses 16 stereo lanes; a Reverb is refused
 //   lowering    a lane mask / a lane offset / a live spread on N stereo lanes: packs over 2N channels, params per lane
 //   reasons     the refusal words by kind
+// SL.3 (docs/plans/SL.md "SL.3"; lanes.h "REPLICATED GROUPS"):
+//   estimate    a module bound to a left / right pair on stereo lanes is replicated (not bound), on the cable; bound on
+//               mono lanes; a lane module and the Reverb are not replicated
+//   lowering    the lowered project names the document's cables and blocks only; an engine's resource is asked once per
+//               lane (index | lane << 8: a slot each); a control stays one runtime param, a lane value one more
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../support/blocks.h"
@@ -554,9 +560,128 @@ TEST_CASE("SL.1 laneRefusal: the words by kind") {
   const WireId c = d.wire(mono, kMainPort, merge, kMainPort);
   const LaneWidths w = laneWidths(d.doc());
   CHECK(w.boundOf(compA) == 2);
-  CHECK(w.boundOf(compB) == 2);  // (SL.1: still refused on stereo lanes; SL.3 runs it per lane)
+  CHECK(w.boundOf(compB) == 0);  // (SL.3: on stereo lanes it runs per lane — it was bound, refused, in SL.1)
+  CHECK(w.replicatedOf(compB) == 4);
   const LaneRefusalCable ra = laneRefusalCable(d.doc(), w, a), rb = laneRefusalCable(d.doc(), w, b), rc = laneRefusalCable(d.doc(), w, c);
   CHECK((!ra.stereoLanes && ra.stereoModule));
-  CHECK((rb.stereoLanes && rb.stereoModule));
+  CHECK((rb.stereoLanes && !rb.stereoModule));  // (SL.3: nothing to refuse there)
   CHECK((!rc.stereoLanes && !rc.stereoModule));
+}
+
+// ---- SL.3 (docs/plans/SL.md "SL.3"; lanes.h "REPLICATED GROUPS"; lower.h "Replicated groups") --------------------------
+
+TEST_CASE("SL.3 laneWidths: a module bound to a left / right pair is replicated on stereo lanes, bound on mono lanes") {
+  for (const char* key : {"compressor", "limiter", "utility", "envelope_follower", "stereo_imager", "convolution"}) {
+    CAPTURE(key);
+    Doc d;
+    const DeviceId st = d.lanes(LaneModule::Lanes, 4, true), m = d.module(key), merge = d.lanes(LaneModule::Merge, 4, true);
+    d.wire(st, kMainPort, m, kMainPort);
+    const WireId after = d.wire(m, kMainPort, merge, kMainPort);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(m) == 4);
+    CHECK(w.boundOf(m) == 0);
+    CHECK(w.conflicts.empty());
+    // It is ON the cable: N lanes, stereo — its lane mask and its controls' lane tabs — and what leaves it is the cable.
+    CHECK(w.onShape(m) == LaneShape{4, true});
+    CHECK(w.shapeOf(after) == LaneShape{4, true});
+    CHECK(w.boundOf(merge) == 0);
+    // Not replicated when asked not to (the lowering's fallback): bound.
+    const LaneWidths plain = laneWidths(d.doc(), false);
+    CHECK(plain.replicated.empty());
+    CHECK(plain.boundOf(m) == 2);
+    // On mono lanes: bound, as before.
+    Doc e;
+    const DeviceId mono = e.lanes(LaneModule::Lanes, 8, false), n = e.module(key);
+    e.wire(mono, kMainPort, n, kMainPort);
+    const LaneWidths v = laneWidths(e.doc());
+    CHECK(v.replicated.empty());
+    CHECK(v.boundOf(n) == 2);
+  }
+  // Not a lane module (a second Lanes reads two channels: bound, refused), and not the Reverb (no pair declared, no
+  // `channel` block on its In: whatever it does on a lane cable is what it did before SL.3).
+  for (const int which : {0, 1}) {
+    CAPTURE(which);
+    Doc d;
+    const DeviceId st = d.lanes(LaneModule::Lanes, 4, true);
+    const DeviceId m = which == 0 ? d.lanes(LaneModule::Lanes, 4, true) : d.module("reverb");
+    d.wire(st, kMainPort, m, kMainPort);
+    const LaneWidths w = laneWidths(d.doc());
+    CHECK(w.replicatedOf(m) == 0);
+    if (which == 0) CHECK(w.boundOf(m) == 2);
+  }
+}
+
+TEST_CASE("SL.3 lowering: a replicated module names the document's ids only; an engine's resource once per lane, a slot each") {
+  Doc d;
+  const DeviceId st = d.lanes(LaneModule::Lanes, 4, true), m = d.module("convolution"), merge = d.lanes(LaneModule::Merge, 4, true);
+  d.wire(st, kMainPort, m, kMainPort);
+  d.wire(m, kMainPort, merge, kMainPort);
+  const std::optional<ConvolutionInfo> info = convolutionInfo(d.doc(), m);
+  REQUIRE(info);
+  // The link's side: a slot per (device, path, index) asked.
+  std::map<std::tuple<uint32_t, std::string, uint32_t>, uint32_t> slots;
+  LowerOptions lo;
+  lo.library = &library().library();
+  lo.devices = &library();
+  lo.clipSlotOf = [](TrackId) { return 0u; };
+  lo.metaSlotOf = [&](DeviceId dev, std::string_view path, uint32_t index) {
+    const auto [it, fresh] = slots.try_emplace({dev.value, std::string(path), index}, static_cast<uint32_t>(slots.size() + 1));
+    return it->second;
+  };
+  auto low = lower(d.doc(), lo);
+  REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+  // Every cable of the document has a state, and nothing else has one; none is refused.
+  std::vector<WireId> have, want;
+  for (const WireState& s : low->wires) {
+    have.push_back(s.id);
+    CHECK(s.status != WireStatus::Refused);
+  }
+  for (const Wire& w : wiresOf(d.doc())) want.push_back(w.id);
+  CHECK(have == want);
+  CHECK(low->missingDevices.empty());
+  // Every param is a document block's.
+  for (const LoweredParam& p : low->params)
+    if (p.ref && p.ref->kind == ParamKind::DeviceParam) CHECK(findDevice(d.doc(), DeviceId{p.ref->owner}).device != nullptr);
+  // The Convolver's sample slot: asked once per lane, as (the engine, "", index | lane << 8) — four slots, one engine.
+  std::set<uint32_t> lanesSeen, slotsSeen;
+  for (const LoweredProject::MetaResource& r : low->metaResources) {
+    if (!r.request.convolve) continue;
+    CHECK(r.device == info->roles.convolver);
+    CHECK(r.request.index == 0);
+    CHECK(slots.at({r.device.value, r.path, r.request.index | (r.instance << 8)}) == r.slot);
+    lanesSeen.insert(r.instance);
+    slotsSeen.insert(r.slot);
+  }
+  CHECK(lanesSeen == std::set<uint32_t>{0, 1, 2, 3});
+  CHECK(slotsSeen.size() == 4);
+  // Every wire end names a document cable.
+  for (const WireEnd& e : low->wireEnds) CHECK(findWire(d.doc(), e.wire) != nullptr);
+  // The same project lowers to the same patches (the instances' ids are a function of the document's).
+  auto again = lower(d.doc(), lo);
+  REQUIRE(again.ok());
+  REQUIRE(again->patches.size() == low->patches.size());
+  for (size_t i = 0; i < low->patches.size(); ++i) CHECK(again->patches[i]->hash == low->patches[i]->hash);
+}
+
+TEST_CASE("SL.3 lowering: a control of a replicated module is one runtime param; a lane value adds one per lane") {
+  Doc d;
+  const DeviceId st = d.lanes(LaneModule::Lanes, 4, true), m = d.module("compressor"), merge = d.lanes(LaneModule::Merge, 4, true);
+  d.wire(st, kMainPort, m, kMainPort);
+  d.wire(m, kMainPort, merge, kMainPort);
+  const DeviceId threshold = test_blocks::member(d.doc(), m, "Threshold");
+  REQUIRE(threshold.valid());
+  auto keysOf = [&](const LoweredProject& low) {
+    std::multiset<std::string> keys;
+    const std::string dev = "dev" + std::to_string(threshold.value) + ":";
+    for (const LoweredParam& p : low.params)
+      if (p.key.starts_with(dev)) keys.insert(p.key.substr(dev.size()));
+    return keys;
+  };
+  CHECK(keysOf(d.lowered()) == std::multiset<std::string>{"value"});
+  // Its lane tabs are the cable's 4 lanes.
+  const DeviceLoc loc = findDevice(d.doc(), threshold);
+  CHECK(laneTabsOwner(laneWidths(d.doc()), loc.list(), *loc.device).module == m);
+  CHECK(laneTabsWidth(laneWidths(d.doc()), loc.list(), *loc.device) == 4);
+  d.edit(ops::setLaneParam(d.doc(), threshold, 2, 0.3));
+  CHECK(keysOf(d.lowered()) == std::multiset<std::string>{"value@pos", "value__l2@pos"});
 }

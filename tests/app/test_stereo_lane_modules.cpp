@@ -1,0 +1,411 @@
+// SL.3 (docs/plans/SL.md "SL.3"; pq/document/lower.h "Replicated groups"): a module bound to a left / right pair on a
+// cable of STEREO LANES runs once per lane. Through the link (the interpreter, every block inside RtScope; two cases
+// also through the JIT), for the Utility, the Compressor, the Limiter, the Envelope Follower, an EQ in L/R and in M/S
+// mode, the Stereo Imager (a curve, Wide ≠ 0; Linear and Minimum) and the Convolution Reverb:
+//   - N = 4 stereo lanes in, each its own signal → lane k out IS the plain stereo module run on lane k's signal alone
+//     (measured: the same bits; asserted within kSame of the peak)
+//   - a lane value on lane k changes lane k — to what the plain module gives with its knob there — and no other lane
+//   - a lane mask on the module: the lanes it leaves out pass their input, the others are processed
+//   - the JIT renders it to the interpreter's bits
+//   - a Convolution Reverb / a Stereo Imager on 8 stereo lanes: 8 engines, each its own history, ONE prepared IR
+//   - mono lanes are still refused, with the words that say what to do
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstring>
+#include <functional>
+
+#include "lanes_fixture.h"
+
+using namespace pq;
+using namespace pq::doc;
+using namespace lanes_fixture;
+
+namespace {
+
+constexpr uint32_t kN = 4;
+constexpr double kSame = 1e-6;  // of the peak (measured: 0)
+
+DeviceId op2(Circuit& c, const char* name, DeviceId a, DeviceId b, std::string_view portA = "out", std::string_view portB = "out") {
+  const DeviceId o = c.atom(name);
+  c.wire(a, portA, o, "a");
+  c.wire(b, portB, o, "b");
+  return o;
+}
+void setting(Circuit& c, DeviceId id, const char* name, double v) {
+  for (DevicePtr& d : c.set.devices)
+    if (d->id == id) {
+      auto n = std::make_shared<Device>(*d);
+      n->settings.push_back(DeviceValue{name, v});
+      std::sort(n->settings.begin(), n->settings.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
+      d = std::move(n);
+    }
+}
+DeviceId channel(Circuit& c, DeviceId from, std::string_view port, uint32_t index) {
+  const DeviceId ch = c.atom("channel");
+  if (index != 0) setting(c, ch, "index", static_cast<double>(index));
+  c.wire(from, port, ch, "x");
+  return ch;
+}
+DeviceId pair(Circuit& c, DeviceId l, DeviceId r) {
+  const DeviceId p = c.atom("pack");
+  c.wire(l, "out", p, "in0");
+  c.wire(r, "out", p, "in1");
+  return p;
+}
+LaneModuleRoles lanes(Circuit& c, LaneModule kind, uint32_t n, bool stereo, DeviceId in = {}, std::string_view port = "out") {
+  LaneModuleOptions o;
+  o.inGroup = c.group;
+  o.lanes = n;
+  o.stereo = stereo;
+  LaneModuleRoles r;
+  c.take(laneModuleBlocks(c.ids, kind, o, &r));
+  if (in.valid()) c.wire(in, port, r.group, kMainPort);
+  return r;
+}
+
+// A deterministic signal (phasors start at 0 whatever the blocks' ids): gain · sin(2π hz t) · (0.25 + 0.75 |sin(2π lfo t)|).
+DeviceId tone(Circuit& c, double hz, double lfo, double gain) {
+  auto osc = [&](double f) {
+    const DeviceId ph = c.atom("phasor"), s = c.atom("sine");
+    c.wire(c.konst(f), kValueOutput, ph, "hz");
+    c.wire(ph, "out", s, "phase");
+    return s;
+  };
+  const DeviceId mag = c.atom("abs");
+  c.wire(osc(lfo), "out", mag, "x");
+  const DeviceId env = op2(c, "add", op2(c, "mul", mag, c.konst(0.75), "out", kValueOutput), c.konst(0.25), "out", kValueOutput);
+  return op2(c, "mul", op2(c, "mul", osc(hz), env), c.konst(gain), "out", kValueOutput);
+}
+// Lane i's stereo signal: its own pitches, its own movement, its own level (lane 0 the loudest: above 0 dBFS).
+DeviceId source(Circuit& c, uint32_t i) {
+  const double f = 140.0 * std::pow(1.6, static_cast<double>(i));
+  return pair(c, tone(c, f, 3.0 + i, 1.5 / (1.0 + i)), tone(c, f * 1.37, 4.3 + 1.7 * i, 1.1 / (1.0 + 0.7 * i)));
+}
+
+using Make = std::function<DeviceId(Circuit&)>;       // the module, made in the case (not wired): its group
+using Edit = std::function<void(Song&, DeviceId)>;    // edits once it is placed (the module's pasted id)
+struct Case {
+  std::string name;
+  Make make;
+  Edit edit;
+  uint32_t blocks = 150;
+};
+
+void run(Song& s, const ops::EditResult& e) {
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  const Status st = s.store.dispatch(e->command);
+  REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+}
+// The placed block that was `was` in the set (through a cable of the set that ends on it).
+DeviceId pastedOf(const Song& s, const Circuit& c, DeviceId was) {
+  for (const Wire& w : c.set.wires) {
+    if (w.to != was && w.from != was) continue;
+    const Wire* now = findWire(*s.store.current(), s.idOf(w.id));
+    REQUIRE(now != nullptr);
+    return w.to == was ? now->to : now->from;
+  }
+  FAIL("no wire of the set ends on the block");
+  return {};
+}
+// The block of the placed case whose name is `name` (the first in the set's order).
+DeviceId named(const Song& s, const Circuit& c, std::string_view name) {
+  for (const DevicePtr& d : c.set.devices)
+    if (d->name == name) return pastedOf(s, c, d->id);
+  FAIL("no block of that name");
+  return {};
+}
+
+struct Out {
+  Rendered r;
+  DeviceId module;  // pasted
+};
+// The N lanes → the module → lane `lane`'s pair.
+Out onLanes(const Case& k, uint32_t lane, const std::function<void(Song&, const Circuit&, DeviceId)>& extra = {}, bool jit = false,
+            uint32_t n = kN) {
+  Song s;
+  IdSource ids;
+  Circuit c(ids);
+  const LaneModuleRoles p = lanes(c, LaneModule::Pack, n, true);
+  for (uint32_t i = 0; i < n; ++i) c.wire(source(c, i), "out", p.lane[i], kMainPort);
+  const DeviceId m = k.make(c);
+  const WireId in = c.wire(p.group, kMainPort, m, kMainPort);
+  const LaneModuleRoles u = lanes(c, LaneModule::Unpack, n, true, m, kMainPort);
+  c.out(u.lane[lane], "out");
+  s.place(c.set);
+  Out o;
+  o.module = pastedOf(s, c, m);
+  if (k.edit) k.edit(s, o.module);
+  if (extra) extra(s, c, o.module);
+  o.r = render(s, k.blocks, {s.idOf(in)}, jit);
+  CAPTURE(o.r.error);
+  REQUIRE(o.r.error.empty());
+  REQUIRE(o.r.cut[0].empty());
+  return o;
+}
+// Lane `lane`'s signal alone → the module → its output as a pair (a mono output on both channels, as a lane gives it).
+Out alone(const Case& k, uint32_t lane, const std::function<void(Song&, const Circuit&, DeviceId)>& extra = {}) {
+  Song s;
+  IdSource ids;
+  Circuit c(ids);
+  const DeviceId m = k.make(c);
+  c.wire(source(c, lane), "out", m, kMainPort);
+  c.out(pair(c, channel(c, m, kMainPort, 0), channel(c, m, kMainPort, 1)), "out");
+  s.place(c.set);
+  Out o;
+  o.module = pastedOf(s, c, m);
+  if (k.edit) k.edit(s, o.module);
+  if (extra) extra(s, c, o.module);
+  o.r = render(s, k.blocks);
+  CAPTURE(o.r.error);
+  REQUIRE(o.r.error.empty());
+  return o;
+}
+
+double maxDiff(const std::vector<float>& a, const std::vector<float>& b) {
+  REQUIRE(a.size() == b.size());
+  double m = 0.0;
+  for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::fabs(static_cast<double>(a[i]) - b[i]));
+  return m;
+}
+bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+template <class Options, class F>
+Make stock(F blocks, Options o = {}) {
+  return [blocks, o](Circuit& c) mutable {
+    Options x = o;
+    x.inGroup = c.group;
+    BlockSet m = blocks(c.ids, x);
+    const DeviceId g = m.devices.front()->id;
+    c.take(std::move(m));
+    return g;
+  };
+}
+// A knob of the placed case at `position` (its value block by name).
+void knob(Song& s, const Circuit& c, std::string_view name, double position) {
+  run(s, ops::setDeviceParam(*s.store.current(), named(s, c, name), std::string(kValueParam), position));
+}
+
+Case utilityCase() {
+  return Case{"Utility", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return utilityBlocks(i, o); }), {}};
+}
+Case compressorCase() {
+  return Case{"Compressor", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return compressorBlocks(i, o); }), {}};
+}
+Case limiterCase() {
+  return Case{"Limiter", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return limiterBlocks(i, o); }), {}};
+}
+Case followerCase() {
+  return Case{"Envelope Follower",
+              stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return envelopeFollowerBlocks(i, o); }), {}};
+}
+Case eqCase(EqMode mode) {
+  Case k{mode == EqMode::LeftRight ? "EQ L/R" : "EQ M/S",
+         stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return eqBlocks(i, o); }), {}};
+  k.edit = [mode](Song& s, DeviceId eq) {
+    // Two bands on A, the mode (B = a copy of A), then B made different: left ≠ right, mid ≠ side.
+    run(s, ops::addBand(*s.store.current(), s.store.ids(), eq, 0, 4, 400.0, 9.0));
+    run(s, ops::addBand(*s.store.current(), s.store.ids(), eq, 0, 4, 3000.0, -6.0));
+    run(s, ops::setEqMode(*s.store.current(), s.store.ids(), eq, mode));
+    run(s, ops::addBand(*s.store.current(), s.store.ids(), eq, 1, 4, 900.0, 12.0));
+  };
+  return k;
+}
+Case imagerCase(dsp::ImagerMode mode) {
+  StereoImagerOptions o;
+  o.preset = ImagerPreset::BassCentre;  // (a curve that is not flat)
+  o.mode = mode;
+  o.wide = 0.8;
+  o.pan = -0.2;
+  return Case{mode == dsp::ImagerMode::Linear ? "Stereo Imager (Linear)" : "Stereo Imager (Minimum)",
+              stock<StereoImagerOptions>([](IdSource& i, const StereoImagerOptions& x) { return stereoImagerBlocks(i, x); }, o), {}};
+}
+Case convolutionCase() {
+  return Case{"Convolution Reverb",
+              stock<ConvolutionOptions>([](IdSource& i, const ConvolutionOptions& x) { return convolutionBlocks(i, x); }), {}, 220};
+}
+
+// Lane k of the module on N lanes against the module alone on lane k's signal.
+void perLane(const Case& k) {
+  CAPTURE(k.name);
+  double worst = 0.0, loudest = 0.0;
+  std::vector<float> first;
+  for (uint32_t lane = 0; lane < kN; ++lane) {
+    CAPTURE(lane);
+    const Rendered a = onLanes(k, lane).r, b = alone(k, lane).r;
+    const double p = std::max(peak(b.L), peak(b.R));
+    CHECK(p > 1e-3);  // (it sounds)
+    CHECK(maxDiff(a.L, b.L) <= kSame * p);
+    CHECK(maxDiff(a.R, b.R) <= kSame * p);
+    worst = std::max({worst, maxDiff(a.L, b.L) / p, maxDiff(a.R, b.R) / p});
+    loudest = std::max(loudest, p);
+    // Every lane its own signal: lane 1 … are not lane 0's output.
+    if (lane == 0) first = a.L;
+    else CHECK(maxDiff(a.L, first) > 1e-3);
+  }
+  MESSAGE(k.name << ": lane k on 4 stereo lanes vs the module alone, largest difference / peak = " << worst);
+}
+
+}  // namespace
+
+TEST_CASE("SL.3 per lane: a Utility, a Compressor and a Limiter on 4 stereo lanes — lane k is the module alone on lane k") {
+  perLane(utilityCase());
+  perLane(compressorCase());
+  perLane(limiterCase());
+}
+
+TEST_CASE("SL.3 per lane: an Envelope Follower on 4 stereo lanes follows each lane (its Env on both channels of the lane)") {
+  perLane(followerCase());
+}
+
+TEST_CASE("SL.3 per lane: an EQ in L/R and in M/S mode on 4 stereo lanes — lane k is the EQ alone on lane k") {
+  perLane(eqCase(EqMode::LeftRight));
+  perLane(eqCase(EqMode::MidSide));
+}
+
+TEST_CASE("SL.3 per lane: a Stereo Imager (a curve, Wide 80 %, Pan) on 4 stereo lanes, Linear and Minimum") {
+  perLane(imagerCase(dsp::ImagerMode::Linear));
+  perLane(imagerCase(dsp::ImagerMode::Minimum));
+}
+
+TEST_CASE("SL.3 per lane: a Convolution Reverb on 4 stereo lanes — lane k is the reverb alone on lane k") {
+  perLane(convolutionCase());
+}
+
+TEST_CASE("SL.3 lane values: a lane value on lane k of a Compressor / a Utility / a Stereo Imager changes lane k only") {
+  struct Knob {
+    Case k;
+    std::string name;
+    double position;  // lane kLane's
+  };
+  constexpr uint32_t kLane = 2;
+  const Knob knobs[] = {{compressorCase(), "Threshold", 0.15}, {utilityCase(), "Gain", 0.2}, {imagerCase(dsp::ImagerMode::Minimum), "Wide", 0.05}};
+  for (const Knob& kn : knobs) {
+    CAPTURE(kn.k.name);
+    auto offset = [&](Song& s, const Circuit& c, DeviceId) {
+      run(s, ops::setLaneParam(*s.store.current(), named(s, c, kn.name), kLane, kn.position));
+    };
+    auto moved = [&](Song& s, const Circuit& c, DeviceId) { knob(s, c, kn.name, kn.position); };
+    for (uint32_t lane = 0; lane < kN; ++lane) {
+      CAPTURE(lane);
+      const Rendered was = onLanes(kn.k, lane).r, now = onLanes(kn.k, lane, offset).r;
+      const double p = std::max(peak(was.L), peak(was.R));
+      if (lane != kLane) {
+        // (not the same bits: a control with a lane value is computed in the patch, in float, no longer by the link)
+        CHECK(maxDiff(now.L, was.L) <= 1e-5 * p);
+        CHECK(maxDiff(now.R, was.R) <= 1e-5 * p);
+        continue;
+      }
+      CHECK(std::max(maxDiff(now.L, was.L), maxDiff(now.R, was.R)) > 1e-2 * p);  // lane k moved …
+      const Rendered want = alone(kn.k, lane, moved).r;                          // … to the plain module's sound there
+      const double q = std::max(peak(want.L), peak(want.R));
+      CHECK(maxDiff(now.L, want.L) <= 1e-4 * q);
+      CHECK(maxDiff(now.R, want.R) <= 1e-4 * q);
+    }
+  }
+}
+
+TEST_CASE("SL.3 lane mask: a Compressor that leaves lane 1 out passes lane 1's input and compresses the others") {
+  const Case k = compressorCase();
+  auto mask = [](Song& s, const Circuit&, DeviceId module) {
+    run(s, ops::setLaneMask(*s.store.current(), module, uint32_t{1} << 1));
+  };
+  // Lane 1: the source itself, bit for bit.
+  {
+    const Rendered a = onLanes(k, 1, mask).r;
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    c.out(source(c, 1), "out");
+    s.place(c.set);
+    const Rendered b = render(s, k.blocks);
+    REQUIRE(b.error.empty());
+    CHECK(sameBits(a.L, b.L));
+    CHECK(sameBits(a.R, b.R));
+  }
+  // Lane 0: compressed as without the mask.
+  {
+    const Rendered a = onLanes(k, 0, mask).r, b = onLanes(k, 0).r;
+    CHECK(sameBits(a.L, b.L));
+    CHECK(sameBits(a.R, b.R));
+  }
+}
+
+TEST_CASE("SL.3 JIT: a Compressor and a Stereo Imager on 4 stereo lanes render to the interpreter's bits") {
+  for (const Case& k : {compressorCase(), imagerCase(dsp::ImagerMode::Linear)}) {
+    CAPTURE(k.name);
+    for (const uint32_t lane : {0u, 3u}) {
+      CAPTURE(lane);
+      const Rendered a = onLanes(k, lane).r, b = onLanes(k, lane, {}, true).r;
+      CHECK(peak(a.L) > 1e-3);
+      CHECK(sameBits(a.L, b.L));
+      CHECK(sameBits(a.R, b.R));
+    }
+  }
+}
+
+TEST_CASE("SL.3 memory: a Convolution Reverb / a Stereo Imager on 8 stereo lanes is 8 engines on ONE prepared IR") {
+  for (const bool imager : {false, true}) {
+    CAPTURE(imager);
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const LaneModuleRoles p = lanes(c, LaneModule::Pack, 8, true);
+    for (uint32_t i = 0; i < 8; ++i) c.wire(source(c, i % 4), "out", p.lane[i], kMainPort);
+    DeviceId engine, m;
+    if (imager) {
+      StereoImagerOptions o;
+      o.inGroup = c.group;
+      o.preset = ImagerPreset::Tilt;
+      StereoImagerRoles r;
+      c.take(stereoImagerBlocks(ids, o, &r));
+      engine = r.eq, m = r.group;
+    } else {
+      ConvolutionOptions o;
+      o.inGroup = c.group;
+      ConvolutionRoles r;
+      c.take(convolutionBlocks(ids, o, &r));
+      engine = r.convolver, m = r.group;
+    }
+    c.wire(p.group, kMainPort, m, kMainPort);
+    c.out(lanes(c, LaneModule::Merge, 8, true, m, kMainPort).group, kMainPort);
+    s.place(c.set);
+    Player player(s.store.current());
+    std::vector<float> L, R;
+    player.run(40, L, R);
+    CHECK(player.link->lastError().empty());
+    CHECK(peak(L) > 1e-3);
+    const app::ProjectLink::ConvolverMemory mem = player.link->convolverMemory(pastedOf(s, c, engine));
+    CHECK(mem.engines == 8);
+    CHECK(mem.kernels == 1);
+    CHECK(mem.kernelBytes > 0);
+    CHECK(mem.historyBytes > 0);
+    // One IR + 8 histories, against 8 × (an IR + a history) for 8 separate modules.
+    const size_t shared = mem.kernelBytes + mem.historyBytes, apart = 8 * mem.kernelBytes + mem.historyBytes;
+    MESSAGE(std::string(imager ? "Stereo Imager" : "Convolution Reverb") << " on 8 stereo lanes: IR " << mem.kernelBytes << " B once, histories "
+                                                                 << mem.historyBytes << " B (" << mem.historyBytes / 8 << " B a lane); "
+                                                                 << shared << " B against " << apart << " B unshared");
+    CHECK(shared < apart);
+  }
+}
+
+TEST_CASE("SL.3 refusal: mono lanes into a Stereo Imager, a Convolution Reverb, a Compressor still say what to do") {
+  for (const int which : {0, 1, 2}) {
+    CAPTURE(which);
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const LaneModuleRoles fan = lanes(c, LaneModule::Lanes, 8, false, c.impulse());
+    const Case k = which == 0 ? imagerCase(dsp::ImagerMode::Minimum) : which == 1 ? convolutionCase() : compressorCase();
+    const DeviceId m = k.make(c);
+    const WireId in = c.wire(fan.group, kMainPort, m, kMainPort);
+    c.out(m, kMainPort);
+    s.place(c.set);
+    const Rendered r = render(s, 70, {s.idOf(in)});
+    CAPTURE(r.error);
+    CHECK(r.error.empty());
+    CHECK(r.cut[0] == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
+  }
+}

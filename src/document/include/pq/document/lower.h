@@ -585,7 +585,47 @@ struct WireState {
 // out (the project is lowered as if it were not there), and lists it Refused / LaneKind in LoweredProject::wires; the
 // playback link shows it like every cut cable, with lanes.h kLaneKindRefusal. A project without stereo lanes has no
 // kinds to follow and lowers to the IR it always did.
-// A module bound to a left / right pair (FD.5 above) is refused on a stereo-lane cable too (SL.3 will run it per lane).
+// ---- Replicated groups (SL.3; docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lanes.h) ------------
+// A group bound to a LEFT / RIGHT PAIR (FD.5 above: it declares kStereoInputSetting, or a `channel` block reads its In
+// terminal and it is bound at 2) that a cable of N STEREO lanes reaches is not refused: it runs ONCE PER LANE, on that
+// lane's pair, and gives N stereo lanes back (LaneWidths::replicated). One mechanism, nothing per module: before
+// anything else is looked at, the project is rewritten (src/lane_replicate.h, kept with the main paths) into the
+// ordinary project "Unpack → N copies of the module → Pack" would be —
+//     G.In → channel(2k), channel(2k + 1) → pack → INSTANCE k → channel 0, channel 1 → pack → … → pack → G.Out
+// (all aliases: no op; channel 1 of a mono output is that output: a mono module gives its lane both channels) — and
+// lowered as any project. Instance 0 is the document's blocks and cables (their ids, state, taps); instance k ≥ 1 a
+// copy with ids base · k + the original's (base: a power of two above every id nodes are made from — a copy's state
+// key is the same in every lowering), separate state, and cables planned where the cables they copy are (a loop's z⁻¹
+// sits on the same cable in every lane). So lane k is, bit for bit, the module alone on lane k's signal.
+//   SETTINGS   a control (a value block) is NOT copied: one knob, one runtime param, one automation lane, one tap. It
+//              is per lane exactly as a control on a lane cable is ("Lane tabs", CONTROLS above: its lane offsets and
+//              live spread, a lane cable into it, a cable from a block of the instances — lane k's signal on lane k);
+//              instance k reads channel 2k of it. A control with no lane value and no cable into it is read directly
+//              (a literal one still folds: "Structural value blocks").
+//   ANALYSERS  a native engine that passes its input on (meta::Type::analyser) is not copied either: every lane is
+//              wired into it (cables into one input add: its display shows the SUM of the lanes) and its readers read
+//              its input's cables per lane. A display on a block's signal (a meter, a scope: panel taps) shows
+//              instance 0 — the FIRST lane, as every display on a lane cable does (its tap reads channels 0 and 1).
+//   RESOURCES  an engine of instance k asks LowerOptions::metaSlotOf for (the document's engine, path,
+//              index | k << 8) and lists MetaResource::instance k: a slot of its own (its history, its table) named
+//              by the document's device. What the slots can share is the link's: one prepared IR for the N
+//              convolution engines of a Convolution Reverb or a Stereo Imager (dsp::ConvKernel).
+//   EDGE       a cable of the same N stereo lanes into a block of the instances (same track) is split by lane; any
+//              other cable goes to every instance; a cable out of a block of the instances carries the lanes packed
+//              as pairs (N stereo lanes: a Compressor's reduction is per lane).
+//   LANE MASK  the group is ON the cable: a masked-out lane passes its input, and its instance is not computed.
+//   LATENCY    every instance is the same circuit: the group's latency is one instance's.
+//   COST       the scheduler runs one op per channel either way, so N instances cost per sample exactly what widening
+//              the inside to 2N channels would (and what N modules cost); widening would only save compile time, and
+//              cannot be general (an engine's body, `convolve`, `widen` have fixed left / right ports).
+// What names a cable or a block after the lowering names the document's (LoweredProject::wires, wireEnds,
+// missingDevices, MetaResource::device). NOT replicated — still bound, refused with a reason: mono lanes ("N mono lanes
+// into a stereo input: switch the lanes to Stereo, or merge them first"); a lane module; a group bound only through an
+// engine or a nested group (the Noise module); a group holding a hosted plugin; and any group when the ids
+// do not fit (ids past ≈ 8 million). A block with runtime params of its own inside a hand-built replicated group (a
+// native engine's knobs: the stock modules have none — their controls are value blocks) is copied with its params
+// (keys of its copies' ids, written at every compile and full param pass; a knob turn or automation reaches instance
+// 0 between them).
 // ---- Lane mask (FD.5; docs/plans/FD.md "FD.5"; pq/document/lanes.h "Lane mask") -------------------------------------
 // A module on a lane cable (lanes.h LaneWidths::on: a group whose In and Out carry the N lanes, an atom block) with the
 // setting kLaneMaskSetting processes only some lanes. The module itself is lowered as always — at the cable's width,
@@ -788,6 +828,10 @@ struct LoweredProject {
     std::string type;
     meta::ResourceRequest request;
     uint32_t slot = 0;
+    // SL.3 ("Replicated groups" above): the lane instance this is the engine's resource of (0: the engine itself, or
+    // its first lane). An instance k ≥ 1 names the same `device`, path, type and data; its slot is its own
+    // (LowerOptions::metaSlotOf was asked for index | k << 8).
+    uint32_t instance = 0;
     meta::DataPtr data;  // the instance's (or the type's default)
     std::vector<uint8_t> modulated;  // TMM.8: per param of the type, 1 = modulated (its table must not bake it)
     // (TMM.8-fix: LowerOptions::metaSlotOf is asked for index | variant << 16, meta::Type::tableVariant; `request.index`

@@ -49,6 +49,7 @@ Type makeType(std::string_view id, std::string_view name) {
   t.inputs = kInputs;
   t.outputs = kOutputs;
   t.chainInput = 0;
+  t.analyser = true;  // SL.3: out = in, and taps
   t.resources = &resources;
   t.body = &body;
   t.defaultData = &defaultData;

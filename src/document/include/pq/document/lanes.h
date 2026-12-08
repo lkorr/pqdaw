@@ -133,8 +133,21 @@ struct LaneWidths {
   // it) takes 2 as well, and is bound while a lane cable reaches it: its left / right logic would read the first two
   // lanes and ignore the rest. (Not derived from the cables: the detector reads In through a sidechain mux, and an EQ in
   // Stereo mode still holds its unused L/R blocks.)
+  // SL.3: bound while a MONO-lane cable (or a plain lane cable without a kind) reaches it; on stereo lanes such a group
+  // runs once per lane (`replicated` below) unless it cannot (a lane module, a group bound through an engine or a nested
+  // group only — the Noise module —, a group holding a hosted plugin).
   std::vector<std::pair<DeviceId, uint16_t>> bound;
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
+  // SL.3 (docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lower.h "Replicated groups"): REPLICATED
+  // GROUPS (sorted by device id) with their lane count N — the groups bound to a LEFT / RIGHT PAIR (they declare
+  // kStereoInputSetting, or a `channel` block reads their In terminal and every cable out of it ends as `bound` says, at
+  // 2) whose main input gets a cable of N STEREO lanes: the lowering plays the group's inside once per lane, on that
+  // lane's pair, and gives its N outputs back as N stereo lanes. So here such a group is not bound, what leaves it is
+  // as wide as what reaches it and of the same kind (it is ON the lane cable: `on`, lane mask, lane tabs), and the
+  // estimate of the cables INSIDE it is the lane cable's wherever In's signal is passed on (2N channels: N instances of
+  // a stereo signal). A group inside a replicated group may be listed too (the lowering replicates the outermost).
+  std::vector<std::pair<DeviceId, uint16_t>> replicated;
+  uint16_t replicatedOf(DeviceId group) const noexcept;  // N, or 0: not replicated
   // FD.5 (lane mask, below): the modules ON A LANE CABLE (sorted by device id) with its lane count N — a switched-on
   // group whose main input and Out terminal both carry the same lane cable (wider than stereo), and a switched-on atom
   // block (not pack / channel) whose output does. These are the modules a lane mask applies to and the views draw the
@@ -147,7 +160,9 @@ struct LaneWidths {
   bool empty() const noexcept { return wide.empty() && bound.empty(); }
   friend bool operator==(const LaneWidths&, const LaneWidths&) = default;
 };
-LaneWidths laneWidths(const Project& p);
+// `replicate` false: no group runs per lane (LaneWidths::replicated empty: such groups are bound) — what the lowering
+// falls back to when it cannot make the instances (lower.h "Replicated groups").
+LaneWidths laneWidths(const Project& p, bool replicate = true);
 
 // FD.3 (modules.h "Spread", N on connect): the lane count a signal wired into `to`.`param` MEETS — walking forward
 // from that input through value blocks, atom blocks and groups (into a group's main input: out of its In terminal;
@@ -187,7 +202,11 @@ struct LaneCableEdges {
 LaneCableEdges laneCableEdges(const Project& p, DeviceId module);
 
 // FD.5: a group whose main input is a left / right pair by nature (1: yes): bound to stereo on a lane cable (above).
+// SL.3: on a cable of stereo lanes it runs once per lane (LaneWidths::replicated).
 inline constexpr std::string_view kStereoInputSetting = "stereo_in";
+// SL.3: the lowering's own mark on its copy of a replicated group (its value: N) — never stored in a document. Such a
+// group passes its input's kind on (its inside is the lowering's N instances between channel picks and packs).
+inline constexpr std::string_view kLaneReplicaSetting = "lanes_rep";
 
 // ---- Lane mask (FD.5; docs/plans/FD.md "FD.5"; lower.h "Lane mask") -------------------------------------------------
 // Any module on a lane cable (LaneWidths::on) can be limited to some of its lanes: the others pass from its main input
@@ -305,7 +324,9 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable, bool ster
 //   stereoModule  it enters a module bound to a left / right pair (LaneWidths::bound at 2 that is no lane module: the
 //                 Compressor, the Limiter, an EQ in L/R or M/S mode, the Utility …):
 //                   mono lanes    "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first"
-//                   stereo lanes  "4 stereo lanes into a stereo input: merge the lanes first (a Merge module)"
+//                   stereo lanes  (SL.3: not refused — the module runs per lane, LaneWidths::replicated; only one that
+//                                 cannot, a group holding a plugin:) "4 stereo lanes into a stereo input: merge the
+//                                 lanes first (a Merge module)"
 struct LaneRefusalCable {
   bool stereoLanes = false, stereoModule = false;
 };

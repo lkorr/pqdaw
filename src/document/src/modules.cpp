@@ -3928,8 +3928,9 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
       k.op("muladd", "dry/wet", {{"a", k.in()}, {"b", gd}, {"c", k.op("mul", "wet level", {{"a", level}, {"b", gw}})}});
   k.out(out);
 
-  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
-                            convolutionPanel(r));
+  // SL.3: a left / right effect (the Convolver's two channels, Width): on stereo lanes once per lane, mono lanes refused.
+  DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
+                                        convolutionPanel(r)));
   if (roles != nullptr) *roles = r;
   return k.finish(std::move(g));
 }
@@ -4129,8 +4130,9 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   k.b.wire(r.image, "out", r.scope, "in");
   k.out(Sig{r.scope, "out"});
 
-  DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
-                            stereoImagerPanel(r));
+  // SL.3: a left / right effect by nature: on stereo lanes once per lane, mono lanes refused (lanes.h kStereoInputSetting).
+  DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
+                                        stereoImagerPanel(r)));
   if (roles != nullptr) *roles = r;
   return k.finish(std::move(g));
 }

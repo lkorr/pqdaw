@@ -236,6 +236,10 @@
 #include "pq/views/transport_port.h"
 #include "pq/views/view_context.h"
 
+namespace pq::dsp {
+class ConvKernel;  // pq/dsp/convolve.h (SL.3: a prepared IR, shared by the engines that read it)
+}
+
 namespace pq::app {
 
 class MtsEspMaster;
@@ -627,6 +631,17 @@ public:
   // prepared (the IR prep job) and stamped with meta::convolverIrKey of the data it was prepared from; null: none yet.
   // Any thread (a short lock).
   std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId device) const;
+  // SL.3 (doc lower.h "Replicated groups"): what the convolution engines of engine block `device` hold — one engine per
+  // lane instance (a Convolution Reverb or a Stereo Imager on N stereo lanes: N; else 1), each on a slot of its own
+  // with its own history, all reading ONE prepared IR (dsp::ConvKernel: `kernels` 1, its bytes counted once). Tests and
+  // diagnostics: call it without a compile thread, or while holdIrPrep(true) (it reads the slots' current engines).
+  struct ConvolverMemory {
+    uint32_t engines = 0;     // slots with an engine
+    uint32_t kernels = 0;     // distinct prepared IRs among them
+    size_t kernelBytes = 0;   // of the distinct IRs
+    size_t historyBytes = 0;  // of every engine
+  };
+  ConvolverMemory convolverMemory(doc::DeviceId device) const;
   // BR.X tests: holds the IR prep thread (jobs wait, latest wins per slot) / lets it go; the preparations it has run.
   void holdIrPrep(bool hold);
   uint64_t irPrepsRun() const;
@@ -963,6 +978,24 @@ private:
   };
   void submitConvJob(ConvJob job);
   void runConvJob(const ConvJob& job);
+  // SL.3: the prepared IRs in use, by what they were prepared from — a job whose IR some engine already reads builds
+  // only an engine (its history) on that kernel: the N lane instances of one Convolution Reverb, and any two reverbs
+  // with the same IR and prep, share one. Held weakly (an IR no engine reads any more is gone); the IR prep thread's
+  // (the caller's without one), like convEnv_.
+  struct ConvKernelCache {
+    uint64_t key = 0;        // meta::convolverIrKey of the binding, or the hash of an imager's curve vector
+    uint8_t imager = 0;
+    double engineRate = 0.0;
+    const float* data = nullptr;  // the source's first channel (null: an imager, silence)
+    uint32_t channels = 0, frames = 0;
+    double rate = 0.0;
+    std::weak_ptr<const void> owner;  // (the source is still the one `data` named)
+    bool owned = false;
+    std::weak_ptr<const dsp::ConvKernel> kernel;
+    std::shared_ptr<const dsp::ConvIrSummary> summary;  // an IR's (null: an imager)
+    uint32_t latency = 0;                               // an imager's
+  };
+  std::vector<ConvKernelCache> convKernels_;
   void convMain();
   dsp::ConvIrEnvelope convEnvelope(const float* const* ch, uint32_t channels, uint32_t frames, double rate,
                                    const std::shared_ptr<const void>& owner);
