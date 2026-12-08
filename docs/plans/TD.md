@@ -1,0 +1,152 @@
+# TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08)
+
+User request (2026-12-08):
+1. Tab menu (circuit view): hide atoms, show what is now called "meta modules" first, and call them just "Modules".
+2. A multiband splitter module, up to 5 bands, with a good UI for placing the crossovers (inspired by Live 13's
+   Multiband Rack).
+3. A transient detector that sends a 1-sample bang. Fed into an Envelope, the bang starts an envelope on each detected
+   transient. It needs lookahead. Detection is to work like LHI Audio ST4b, which the user rates above everything else.
+
+User answers: the bang drives an Envelope through a new **Trigger mode** on the Envelope. Atoms are gone from the tabs
+but **still found by search**. The splitter has **one output port per band**. ST4b was studied from its binary (the
+user's choice).
+
+Order: lane A TM.1 → MB.1 → MB.2; lane B TD.1 → TD.2.
+
+## TM.1 Tab menu: "Modules" first, atoms search-only (views)
+- `src/views/src/circuit/node_catalog.cpp` + header: the tab now named "Meta modules" becomes **"Modules"** and is
+  the **first tab, selected when the menu opens**. In "All", modules come first. Every user-facing string that says
+  "meta module" (tooltips, `" (a meta module)."`, panel text) now says "module". Code identifiers keep their names:
+  renaming them is churn with nothing to show for it.
+- Atoms: remove the Atoms tab, and keep atoms out of "All" and "Recent" while the query is empty. A non-empty
+  query still finds atoms, ranked **after** any module, instrument or effect that also matches.
+- Tests through real dispatch (open the menu with Tab in a circuit view, check the first tab, type an atom's name, and
+  place it). Verification: UI behaviour row (pq_tests_views default tier).
+
+## MB.1 Multiband Split module (document + DSP)
+- `module:multiband_split`, user-visible name **"Multiband Split"**. Stereo in. **Bands 2–5** (stepped, default 3).
+  **One stereo output port per band**, named Low / Low-Mid / Mid / High-Mid / High (with 2 bands: Low / High, with 3:
+  Low / Mid / High, and so on). Ports appear and disappear with the band count, the way Math's variable jacks do
+  (MX.6). Wires on a removed port are dropped, like Math's.
+- Crossover frequencies are params (log, 20 Hz – 20 kHz, smoothed, automatable), kept strictly increasing with at
+  least 1/6 octave between neighbours (clamped in the lowering, not just in the UI). Defaults: 2 bands 500 Hz; 3 bands
+  200 / 2 kHz; 4 bands 125 / 450 / 3.5 kHz (ST4b's); 5 bands 100 / 400 / 1.5 k / 5 kHz.
+- **Slope** 6 | 12 | 24 dB/oct, default 24. These are the filters ST4b uses, all minimum phase, with Simper TPT SVF
+  sections (`g = tan(πf/fs)`, so modulation is safe):
+  - 24 dB: Linkwitz-Riley 4 (two Butterworth sections, k = √2).
+  - 12 dB: Linkwitz-Riley 2 (k = 2, high side inverted).
+  - 6 dB: a one-pole split, high = x − low (sums exactly to x).
+- **Phase-compensated tree**: the bands sum to an allpass of the input (exactly the input for 6 dB). Each band also
+  runs through the allpass (LP + HP of that crossover) of every crossover that did not split it. That is ST4b's
+  structure: split at the middle frequency, then split each half, with each half going through the other split's
+  allpass. Use a balanced tree for N bands.
+- Per band: **Gain** (dB, ±24, smoothed), **Mute**, **Solo** (solo silences the other ports; several can be soloed).
+  Solo and Mute are params, not view state.
+- Lane cables: stereo-bound, replicated per stereo lane by SL.3's `lane_replicate` (check that it handles a module
+  with several outputs; if not, extend it generally, not as a special case).
+- CPU: one native crossover-tree kernel (an atom with N outputs, or the cheapest existing atom composition, measured)
+  rather than a pile of generic `svf` atoms, if the atom route costs more. L and R go in one SIMD register pair. Only
+  the active band count's sections run (a literal mux on Bands, like the Compressor's switches). Add a bench row
+  `multiband/{3,5} bands 24 dB` to pq_bench_dsp or pq_bench_playback.
+- Tests:
+  - Sum of the bands vs the input: magnitude flat to ±0.01 dB, 20 Hz–20 kHz, for every slope and 2–5 bands; 6 dB
+    sums to the input to 1e-6.
+  - Each band's −6 dB (LR) / −3 dB points at its crossovers.
+  - Solo / mute / gain behave as described.
+  - Moving a crossover at audio rate gives no NaN or blow-up.
+  - RtScope on the kernel.
+  - A parallel-pool scenario if the renders don't already cover the module.
+- Verification row: DSP / engine (`-Affected -Slow`, plus the ship link of pq_bench_dsp).
+
+## MB.2 Multiband Split face 👁 (views; after MB.1)
+Live 13's Multiband Rack (in public beta since 2026-11): a "filter display" with draggable dots, where X moves a band's
+range and Y sets its gain. Each band has Volume, Pan and Solo, and there are three crossover modes. It is capped at 3
+bands and its dots do two jobs at once, and reviewers called both of those weak points. We take the gesture and the
+clarity, not those limits.
+- **Filter display** across the width: log frequency 20 Hz – 20 kHz, with a dB grid.
+  - Each band's response curve is drawn in its band colour, its region tinted faintly.
+  - A live input **spectrum** sits faintly behind the curves (the PFFFT analyser from PX.4), the way EQ Eight does it.
+  - One **handle per crossover**: a thin vertical line with a grab knob on the axis. Drag X to move the frequency,
+    double-click to reset, Shift for fine. The frequency shows while dragging.
+  - One **dot per band**, at its centre on the curve. Drag Y for the band's gain.
+- **Bands** chips 2 | 3 | 4 | 5 and **Slope** chips 6 | 12 | 24 in the header.
+- **Band rows** under the display, one per band in its colour: name, a Gain knob, S and M buttons, and the
+  frequency range as text ("125 Hz – 450 Hz").
+- Look: pqdaw's panel language (thin lines, the existing palette). Choose band colours from the theme's accent ramp,
+  low = warm to high = cool, legible in light and dark.
+- Goldens: 3 bands default, 5 bands, one band soloed. Gesture tests through real dispatch (drag a crossover, drag a
+  band dot, click S). Add a REVIEW.md entry. Verification row: UI behaviour (pq_tests_views).
+
+## TD.1 Transient Detector module + Envelope Trigger mode (DSP + document)
+Reference: `tools/fixtures/st4b_detector_model.py` (`Detector.run` gives the transient amount s ∈ [0, 0.995] per
+sample). It was reconstructed from ST4b's binary and matches the plugin to within 0.005 dB mean gain error at 44.1, 48
+and 96 kHz. Each stage, with every coefficient `coef(T) = 1 − exp(−1/(T·fs))`:
+1. **Sidechain prefilter.** An SVF with `g = tan(π·1000/fs)`, `k = 18.1`, and ST4b's non-textbook
+   `a1 = 1/(1 + k·g²)`; output `hp = x − v2 − k·v1`. That is a resonant boost of +23.6 dB at 1 kHz at 48 kHz
+   (−9.5 dB at 20 Hz, +10.8 dB at 5 kHz).
+   - **Our choice (Q?-TD.1-a): fix it to its 48 kHz shape at every sample rate.** In ST4b the peak drifts to
+     +29.9 dB at 96 kHz. Compute the coefficients so the response at fs equals the 48 kHz response (pre-warp from
+     48k). At 48 kHz this is bit-for-bit the model.
+2. **Rectifier.** `r = (sqrt(hp² + 0.03) − sqrt(0.03)) · 1.188094`.
+3. **Fast envelope env1.** Adaptive attack from the peak hold:
+   - `q = clamp((r − 3.2·env1)/PK − 0.92, 0, 1)`, `a = P + (1 − P)·0.18·q²` with P = coef(10.37 ms).
+   - Rise/fall blend: `w = (clamp((r − env1)/env1, −1, 1) + 1)/2`, `c = w·a + (1 − w)·R1`.
+   - R1 release = 19 ms (ST4b's mid bands).
+4. **Peak hold PK.** Decays by exp(−1/(27 ms·fs)) per sample except during a 28 ms hold. A new peak (≥ the decayed
+   value) restarts the hold. X = 1 at a new peak (if r > 1e-6), else X *= (1 − P).
+5. **Slow envelope env2.** Attack 37 ms; release `R2·(1 − 0.35·sqrt(X))` with R2 = 29 ms; the same blend.
+   Y smooths env2 again with the same coefficient; `mix = 0.88·env2 + 0.12·Y`.
+6. **Amount.** `t = 1.6·(env1/mix − 1.6)`, `u = t + t³·(0.16489087 + 0.00985468·t²)`,
+   `s = max(0, 0.5·u/sqrt(1 + u²) + 0.495)`. Guard divisions as the model does (x/0 → 0).
+
+ST4b runs this on each band and channel. Ours runs on the (optionally sidechained) input, per channel. The two
+channels' amounts are linked by max(sL, sR) for the one bang output.
+
+- **Module `module:transient_detector`, "Transient Detector".** Stereo audio in (Sidechain section like the Envelope
+  Follower: `sidechainSection` / `sidechainPanel`).
+  - **Bang** out: a Bool, 1 for exactly one sample.
+  - **Amount** out: s, 0–1, a modulation source (`modsource` + jack).
+  - Bang logic: a rising edge when s ≥ **Threshold** (0–1, default 0.6; check it against drums with the model and tune
+    the default) while armed. It re-arms when s < Threshold − 0.1 **and** **Retrigger** ms (default 30, range
+    5–500) have passed since the last bang.
+  - **Sensitivity**: the default threshold is tuned by measurement. A **Focus** knob that scales the prefilter centre
+    (250 Hz – 4 kHz, default 1 kHz) is allowed if it costs nothing per sample (coefficients per block, smoothed).
+  - **Lookahead** 0 / 1 / 2 / 5 / 10 ms (default 2 ms, ST4b's latency is 2 samples), done exactly as the Envelope
+    Follower does it: the `lead` atom on both outputs, reported latency, aligned cables (ARCHITECTURE "Aligned
+    cables"). So the bang fires at, or Lookahead before, the transient's first sample in the aligned audio.
+  - No audio passes through (EF precedent).
+- **Detector kernel.** One native atom, per sample, state in float with double where the model needs it (find out what
+  float32 costs against the model: s within 1e-3 of the float64 model on the test signals is enough; say what you
+  measured). L and R in one SIMD lane pair: one sqrt pair and three reciprocals per sample, no transcendentals per
+  sample (coefficients from fs and params once per block). Make the reciprocals exact divides, or fast reciprocals
+  if the 1e-3 check holds. RT-safe, RtScope test.
+- **Envelope Trigger mode.** The Envelope module gets **Mode Gate | Trigger** (stepped, default Gate, so nothing
+  changes for notes).
+  - In Trigger, a rising edge on the gate input (sum > 0, as now) starts a one-shot attack → decay → release. Sustain
+    is skipped: release starts when decay reaches the sustain level, or for a zero sustain at the end of decay. Gate
+    length is ignored.
+  - A retrigger restarts the attack from the current level (no click).
+  - It must work at global (track) rate and in voices. In a voice the Envelope is also the note's amplitude (lower.cpp
+    ~3117): in Trigger mode the release-ramp rules still apply on note-off.
+  - Do it in the existing envelope atom / kernel as one mode branch per block (a literal mux), with no per-sample cost
+    in Gate mode.
+- Tests:
+  - Atom vs `st4b_detector_model.py` at 48 kHz on fixtures (generate with the model: clicks, 0.1–50 ms attack bursts,
+    two hits 5 / 20 / 50 / 100 ms apart, level steps, a sustained tone, and a short synthetic drum loop). s must be
+    within 1e-3.
+  - At 96 kHz, the fixed-shape prefilter: the response peak is +23.6 ± 0.2 dB at 1 kHz.
+  - Bang count on the drum loop = the hits. No bang on a sustained tone. A bang at most Retrigger apart.
+  - Lookahead alignment in a render: Transient Detector Bang → Envelope (Trigger) → Utility gain on the same track's
+    delayed audio, with the envelope's start sample at or before the hit's.
+  - Envelope Trigger: shape with a 1-sample gate, retrigger with no step, and Gate mode unchanged (existing tests).
+- Verification row: DSP / engine (`-Affected -Slow` + the ship link of pq_bench_dsp). Bench row
+  `transient_detector/stereo`.
+
+## TD.2 Transient Detector face 👁 (views; after TD.1)
+- Scrolling trace (the `scope` element, two traces: the input level in grey, Amount in the accent colour) with the
+  **Threshold** as a horizontal line you drag on the scope, plus **bang ticks**: short vertical marks at each bang.
+  A Bang `jack` + Amount `modsource`.
+- Knobs: Threshold, Retrigger, Focus (if TD.1 added it); `tabs` Lookahead; the Sidechain section.
+- Envelope face: the Mode Gate | Trigger chips.
+- Goldens: the default face and the face with ticks. Add a REVIEW.md entry. Verification row: UI behaviour
+  (pq_tests_views).

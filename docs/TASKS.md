@@ -1138,3 +1138,10 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **MX.11 Circuit area on the Math face** 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
 - [ ] **MX.12 Function plot** 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
+
+## TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08; plan docs/plans/TD.md)
+- [ ] **TM.1 Tab menu: "Modules" (was "Meta modules") first and selected; atoms gone from tabs / All / Recent, still found by search (ranked last)** (plan TD §TM.1)
+- [ ] **MB.1 Multiband Split: 2–5 bands, one stereo port per band, LR4 / LR2 / 1-pole crossovers (ST4b's), phase-compensated tree, per-band Gain / Mute / Solo** (plan TD §MB.1; after TM.1, same lane)
+- [ ] **MB.2 Multiband Split face: filter display with crossover handles (X) and band dots (Y gain), spectrum behind, band rows** 👁 (plan TD §MB.2; after MB.1)
+- [ ] **TD.1 Transient Detector (ST4b's detector, fixture `tools/fixtures/st4b_detector_model.py`): Bang + Amount outs, Threshold / Retrigger / Lookahead (`lead`), sidechain; Envelope Mode Gate | Trigger** (plan TD §TD.1)
+- [ ] **TD.2 Transient Detector face: scope with draggable threshold + bang ticks; Envelope Mode chips** 👁 (plan TD §TD.2; after TD.1)
