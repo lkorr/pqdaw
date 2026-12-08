@@ -235,5 +235,10 @@ size_t widenStateBytes(double sampleRate) noexcept;
 void widenStateInit(void* state, double sampleRate) noexcept;
 bool widenStateSmall(const void* state, float eps, bool historySmall) noexcept;
 bool widenStateFlush(void* state) noexcept;
+// TD.1 (kernels_transient.cpp): transient (1 lane); its state decays under silence (every envelope word ≤ eps).
+KernelFn findTransientKernel(Atom a, uint32_t lanes) noexcept;
+void transientStateInit(void* state, double sampleRate) noexcept;
+bool transientStateSmall(const void* state, float eps) noexcept;
+bool transientStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail

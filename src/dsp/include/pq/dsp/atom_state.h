@@ -297,6 +297,20 @@ struct alignas(32) WidenState {
   uint32_t pad;
 };
 
+// TD.1: transient (1 lane; kernels_transient.cpp, pq/dsp/transient.h): the detector's state per channel [L, R] in
+// double, the coefficients (from the rate at init; the prefilter's per call from Focus), and the bang's arming.
+struct alignas(32) TransientState {
+  double s1[2], s2[2];          // the prefilter's integrators
+  double env1[2], pk[2], x[2];  // the fast envelope, the peak hold, X (1 at a new peak, decaying)
+  double env2[2], y[2];         // the slow envelope and its smoothing
+  double cnt[2];                // hold samples left
+  double a1, a2, a3;            // the prefilter at `focus`
+  double fs, focus;             // the rate; the Focus the prefilter was computed for (0: none yet)
+  double p, r1, d, a2c, r2, hold;  // P, R1, the peak decay, env2's attack, R2, the hold in samples
+  uint32_t armed;               // the bang may fire
+  uint32_t since;               // frames since the last bang (saturating)
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -457,6 +471,7 @@ static_assert(sizeof(SamplerWarpState) == kSamplerWarpWords * 32 + 32 + kSampler
 static_assert(sizeof(ParamRampState) == 160);
 static_assert(sizeof(ConvolveState) == 32);
 static_assert(sizeof(WidenState) == 64);
+static_assert(sizeof(TransientState) == 224);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

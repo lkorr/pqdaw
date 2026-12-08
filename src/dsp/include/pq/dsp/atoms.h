@@ -273,6 +273,19 @@
 //                                     (an effect, like convolve). State: the four lines (sized by the rate:
 //                                     stateBytes). Silence: a Memory atom whose state decays (hasDecayState): silent
 //                                     input and every line word ≤ eps → flushed, output exactly 0.
+//   transient (xL, xR, threshold, retrigger, focus) → (out, bang)
+//                                     TD.1 (kernels_transient.cpp; pq/dsp/transient.h, docs/plans/TD.md): LHI Audio
+//                                     ST4b's transient detector on each channel (its arithmetic in double, the pair in
+//                                     one SSE2 vector; the prefilter keeps its 48 kHz shape at every rate), the
+//                                     amounts linked by max(sL, sR): out = s ∈ [0, 0.995] (0 where the slow envelope is
+//                                     exactly 0). bang (Bool) is true for one sample when out reaches `threshold`
+//                                     (clamped 0 … 1; out > 0) while armed; it re-arms once out < max(threshold − 0.1,
+//                                     threshold / 2) and `retrigger` frames (clamped 5 … 500 ms) have passed since the
+//                                     last bang. `focus` the prefilter's centre in Hz (250 … 4000, ≤ 0.45·rate;
+//                                     coefficients per call when it moves). xL, xR blocks; threshold, retrigger, focus
+//                                     Spl (read once per call). One lane only. State: TransientState (fixed size; the
+//                                     rate's coefficients from StateInit::sampleRate). Silence: a Memory atom whose
+//                                     state decays (hasDecayState): flushed, a silent input gives out 0, bang false.
 // Tuning (T2.6, SPEC §3.3; pq/dsp/tuning_table.h):
 //   tuning_hz (degree, equave, hz, cents, generator, period, stretch, reference) → (hz, cents)
 //                                     the pitch of Degree `degree` of equave `equave` in the resource's EDO / MOS
@@ -456,6 +469,8 @@ enum class Atom : uint16_t {
   Widen,
   // MX.7a: the n-input analysis tap (see "Analysis taps" above; appended)
   TraceTap,
+  // TD.1: the transient detector (see "Stereo" above; appended)
+  Transient,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

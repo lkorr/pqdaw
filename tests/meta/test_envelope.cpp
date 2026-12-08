@@ -2,8 +2,11 @@
 // back), bit-identity with stdlib msenv (mode None) when every curve is 0 on both backends, the curves' shapes against
 // the continuous-time law the face draws (attack / decay / release reach their goals at their times; concave and convex
 // sides of a straight line), clicks-free early releases with curves, `in` as a VCA, amount, and the tap's encoding.
+// TD.1: Mode Trigger — a one-sample gate plays the whole shape (released at the sustain level), retriggers rise from the
+// current level, a voice plays a one-shot.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -33,8 +36,9 @@ fs::path writeTemp(const std::string& name, const std::string& text) {
 
 std::vector<float> render(const fs::path& file, const std::string& notes, double seconds,
                           std::vector<std::pair<std::string, float>> params = {},
-                          pqc::Backend backend = pqc::Backend::Interpreter) {
+                          pqc::Backend backend = pqc::Backend::Interpreter, const std::string& patch = {}) {
   pqc::RenderOptions o;
+  o.patch = patch;
   o.notes = notes;
   o.seconds = seconds;
   o.params = std::move(params);
@@ -276,4 +280,95 @@ TEST_CASE("envelope: early releases, retriggers and curve drags never click; in 
   for (size_t i = 0; i < base.size(); i += 97) CHECK(half[i] == doctest::Approx(base[i] * 0.25f).epsilon(1e-6));
   fs::remove(env);
   fs::remove(vca);
+}
+
+// ---- TD.1: Mode Trigger --------------------------------------------------------------------------------------------
+
+namespace {
+
+// The expansion (Mode `mode`; voice context or not) as a subcircuit `e`, called by `root`.
+std::string envWith(double mode, bool voiced, const std::string& root) {
+  ExpandContext c;
+  c.voice = voiced;
+  const std::vector<double> settings{mode};
+  c.settings = settings;
+  auto e = expand(envelopeType(), c, "e");
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  return graph::print(e->patch) + "\n" + root;
+}
+
+// A global envelope whose gate is a one-sample pulse every 1 / hz seconds (the first at sample 0).
+std::string pulsedRoot(double hz) {
+  return "patch R {\n  out out : audio\n  env1 = e(1, rise(phasor(" + std::to_string(hz) + ") < 0.5))\n  out = env1\n}\n";
+}
+
+}  // namespace
+
+TEST_CASE("TD.1 envelope Trigger: a one-sample gate plays attack → decay → release (the face's law); Gate releases at once") {
+  const double a = 0.01, d = 0.05, sus = 0.5, r = 0.1;
+  const std::vector<std::pair<std::string, float>> params = {{"env1__attack", static_cast<float>(a)}, {"env1__decay", static_cast<float>(d)},
+                                                             {"env1__sustain", static_cast<float>(sus)}, {"env1__release", static_cast<float>(r)}};
+  const fs::path trig = writeTemp("trig.pqp", envWith(1.0, false, pulsedRoot(1.0)));
+  const fs::path gate = writeTemp("gate1.pqp", envWith(0.0, false, pulsedRoot(1.0)));
+  for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
+    CAPTURE(compile::backendLabel(b));
+    const std::vector<float> y = render(trig, "", 0.5, params, b, "R");
+    const EnvSegmentLaw al = envAttackLaw(0.0), dl = envFallLaw(0.0), rl = envFallLaw(0.0);
+    // Attack: linear 0 → 1 over a; the peak at a.
+    CHECK(y[at(a / 2)] == doctest::Approx(envAttackLevel(al, 0.5)).epsilon(0.01));
+    CHECK(y[at(a)] == doctest::Approx(1.0).epsilon(0.005));
+    // Decay toward the sustain level as in Gate mode (held): half-way through the decay.
+    CHECK(y[at(a + d / 2)] == doctest::Approx(envFallLevel(dl, 1.0, sus, 1.0 - sus, 0.5)).epsilon(0.01));
+    // It arrives (−80 dB of the span) at a + d; the release starts there from the sustain level.
+    const double rel0 = a + d;
+    CHECK(y[at(rel0 + r / 2)] == doctest::Approx(envFallLevel(rl, sus, 0.0, 1.0, 0.5)).epsilon(0.03));
+    CHECK(y[at(rel0 + r)] < 1e-3f * 1.2f);
+    CHECK(y[at(0.45)] < 1e-5f);
+    // Gate mode with the same one-sample gate: released after one sample, never above the attack's first steps.
+    const std::vector<float> g = render(gate, "", 0.5, params, b, "R");
+    CHECK(*std::max_element(g.begin(), g.end()) < 0.01f);
+  }
+  // Sustain 0: released at the decay's end; sustain 1: released at the attack's peak.
+  {
+    const std::vector<float> y = render(trig, "", 0.5, {{"env1__attack", 0.01f}, {"env1__decay", 0.05f}, {"env1__sustain", 0.0f}, {"env1__release", 0.1f}}, pqc::Backend::Interpreter, "R");
+    CHECK(y[at(0.035)] == doctest::Approx(envFallLevel(envFallLaw(0.0), 1.0, 0.0, 1.0, 0.5)).epsilon(0.01));
+    CHECK(y[at(0.07)] < 2e-4f);
+  }
+  {
+    const std::vector<float> y = render(trig, "", 0.5, {{"env1__attack", 0.01f}, {"env1__decay", 0.05f}, {"env1__sustain", 1.0f}, {"env1__release", 0.1f}}, pqc::Backend::Interpreter, "R");
+    CHECK(y[at(0.01 + 0.05)] == doctest::Approx(envFallLevel(envFallLaw(0.0), 1.0, 0.0, 1.0, 0.5)).epsilon(0.03));
+  }
+  fs::remove(trig);
+  fs::remove(gate);
+}
+
+TEST_CASE("TD.1 envelope Trigger: a retrigger restarts the attack from the current level (no step); voices play one-shots") {
+  // Pulses every 125 ms into a 1 s release: each retrigger lands mid-release and rises from there.
+  const fs::path trig = writeTemp("trigr.pqp", envWith(1.0, false, pulsedRoot(8.0)));
+  for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
+    CAPTURE(compile::backendLabel(b));
+    const std::vector<float> y = render(trig, "", 0.6, {{"env1__attack", 0.02f}, {"env1__decay", 0.03f}, {"env1__sustain", 0.4f}, {"env1__release", 1.0f}}, b, "R");
+    // No step larger than the shape's own: the attack's 1 / (a·sr), the decay's first (1 − sus)·ln(10⁴) / (d·sr).
+    const float attackStep = 1.0f / (0.02f * 48000.0f);
+    const float bound = std::max(attackStep, 0.6f * 9.2103404f / (0.03f * 48000.0f)) * 1.01f;
+    float jump = 0.0f;
+    for (size_t i = 1; i < y.size(); ++i) jump = std::max(jump, std::fabs(y[i] - y[i - 1]));
+    CHECK(jump <= bound);
+    // At each retrigger (125, 250, 375 ms: mid-release) the level rises from where it was by at most an attack step.
+    for (const double t : {0.125, 0.25, 0.375}) {
+      const size_t p = at(t);
+      CAPTURE(t);
+      CHECK(y[p - 1] > 0.1f);
+      CHECK(y[p - 1] < 0.4f);
+      CHECK(y[p + 1] > y[p - 1]);
+      CHECK(y[p + 1] - y[p - 1] <= 2.0f * attackStep * 1.01f);
+    }
+  }
+  fs::remove(trig);
+  // In voices (the gate the voice's): a held note plays the one-shot and is silent while still held.
+  const fs::path voiced = writeTemp("trigv.pqp", envWith(1.0, true, "patch R {\n  out out : audio voice mono\n  env1 = e()\n  out = env1\n}\n"));
+  const std::vector<float> y = render(voiced, "60@0.05:0.6", 0.8, {{"env1__attack", 0.01f}, {"env1__decay", 0.05f}, {"env1__sustain", 0.5f}, {"env1__release", 0.1f}}, pqc::Backend::Interpreter, "R");
+  CHECK(*std::max_element(y.begin(), y.end()) == doctest::Approx(1.0).epsilon(0.01));
+  CHECK(y[at(0.05 + 0.01 + 0.05 + 0.25)] < 1e-4f);  // released at the decay's end, the note still held (until 0.65 s)
+  fs::remove(voiced);
 }

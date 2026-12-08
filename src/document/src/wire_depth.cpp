@@ -61,7 +61,8 @@ struct Follow {
     auto hull = [](double a0, double a1, double a2, double a3) {
       return SourceRange{std::min(std::min(a0, a1), std::min(a2, a3)), std::max(std::max(a0, a1), std::max(a2, a3))};
     };
-    if (a == "phasor" || a == "frac" || a == "gate_to_real") return SourceRange{0.0, 1.0};
+    // (TD.1: transient's amount and bang are 0 … 1.)
+    if (a == "phasor" || a == "frac" || a == "gate_to_real" || a == "transient") return SourceRange{0.0, 1.0};
     if (a == "lead" || a == "latency") return in("x");  // MX.5: x as it is (a lookahead's lead; a delay)
     if (a == "abs") {
       const std::optional<SourceRange> x = in("x");

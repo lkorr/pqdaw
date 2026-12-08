@@ -65,7 +65,8 @@ enum class ModuleKind : uint8_t {
   Reverb,                                   // FD.6
   EnvelopeFollower,                         // EF.1
   Convolution,                              // CV.1
-  StereoImager                              // SI.1
+  StereoImager,                             // SI.1
+  TransientDetector                         // TD.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -500,6 +501,29 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // Sleep: on a silent input the level is 0, the follower decays to 0 and the region sleeps like the Compressor's.
 inline constexpr double kEnvelopeFollowerDbRange = 60.0;
 BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+// ---- TD.1: the Transient Detector (docs/plans/TD.md "TD.1"; pq/dsp/transient.h) ---------------------------------------
+// A group of atom and value blocks around the `transient` atom (LHI Audio ST4b's detector): stereo in, NO audio out (EF
+// precedent). Its pieces:
+//   detector  det = the Envelope Follower's sidechain section (sidechainSection without Listen: In, or lerp(In, SC, Mix)
+//             with Sidechain on); its two channels (`channel` 0 / 1) each through a `lead` of Lookahead, into
+//             transient(L, R, Threshold, Retrigger, Focus)
+//   outputs   Out (the group's main output) = Bang, the atom's `bang`: a Bool, true for exactly one sample when the
+//             transient Amount reaches Threshold (re-armed below max(Threshold − 0.1, Threshold / 2) once Retrigger has
+//             passed). Amount = the atom's `out`, 0 … 1 (wire_depth: a unipolar source), on the panel's Amount
+//             modsource (drag onto a knob: a Depth cable) and its Amount jack (a plain cable from the atom's output).
+//   controls  Threshold 0 … 1 (default kTransientThreshold 0.5, tuned on the fixtures), Retrigger 5 … 500 ms (30 ms),
+//             Focus 250 Hz … 4 kHz (1 kHz: the prefilter's centre; coefficients per block), Lookahead 0 / 1 / 2 / 5 /
+//             10 ms (2 ms; a stepped curve feeding the leads' const `time`: a change recompiles)
+//   lookahead the `lead`s REPORT Lookahead as latency on both outputs (they follow the leads), so the cables that meet
+//             them at a top-level block are aligned (lower.h "Aligned cables"; the track reports it, PDC): the bang fires
+//             at, or up to Lookahead before, the transient's first sample in the aligned audio (its detection delay is
+//             ≤ 54 samples on the drum fixture at the default Threshold).
+// Bang into an Envelope's gate in Mode Trigger (pq/meta/envelope.h) starts a one-shot per transient.
+// Panel (minimal: TD.2 makes the face): the Amount scope, Amount (modsource + jack) and Bang (jack), knobs Threshold,
+// Retrigger, Focus; Lookahead chips; the Sidechain section. Sleep: the atom's state decays under silence and is flushed
+// (Amount exactly 0, no bang); with nothing reading the outputs nothing is scheduled.
+BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
 // ---- MX.2 / MX.6: the Math module (docs/plans/MX.md "Semantics", "MX.6 / MX.7"; pq/document/math_expr.h) ------------
 // A group computing ONE TYPED EQUATION of up to 26 inputs (math_expr.h: the grammar and what every operator and function

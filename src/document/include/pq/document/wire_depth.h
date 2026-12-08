@@ -6,7 +6,8 @@
 //   a note source's output     gate, velocity 0 … 1; Hz is a physical unit (`units`: a new cable from it starts Raw)
 //   a value block              its curve's range (a macro: 0 … 1)
 //   a group's main output / Out what reaches its Out terminal, when exactly one cable does (followed through nested groups)
-//   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real 0 … 1; abs ≥ 0; neg,
+//   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real, TD.1 transient
+//                              0 … 1; abs ≥ 0; neg,
 //                              mul, add, sub, min, max from their inputs' ranges (one Raw cable per input, followed);
 //                              clip between two constants or knobs: lo … hi (EF.1: the Envelope Follower's Env);
 //                              a signal times a knob (a value block: a level) keeps the signal's range — the Phase

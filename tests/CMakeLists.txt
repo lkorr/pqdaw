@@ -181,6 +181,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_reverb.cpp  # FD.6: the Reverb renders (RT60 at 500 Hz vs Decay per preset, damping, no ringing mode, echo density, mono, silence + sleep, interp vs JIT, 60 s stability)
     app/test_eq_render.cpp  # EQ.3: a band == a plain svf bit for bit per type; the EQ's L/R and M/S == Stereo with equal chains; chain B costs nothing in Stereo
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
+    app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)
     app/test_envelope_follower_module.cpp  # EF.1: the Envelope Follower (attack / release, Peak / RMS / dB, Env declared 0 … 1, a sidechain ducking a pad ahead of the burst with Lookahead, latency, literals, sleep; interp == JIT)
     app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost
     app/test_trace_tap.cpp  # MX.7a: panel scopes bound to 4 / 8 / 27 signals: one trace_tap, slots aligned through the link (interp + JIT)
@@ -604,6 +605,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_oversample.cpp  # TMM.6: the oversample region's rate converters
     dsp/test_wave_live.cpp  # TMM.8: wavetable_live / wavetable_shape (baked agreement, the alias proof, ADAA)
     dsp/test_curve.cpp  # GU.1: control curves (presets vs the old knob laws, the inverse, the curve atom vs evalCurve)
+    dsp/test_transient.cpp  # TD.1: the transient atom vs the ST4b model (fixtures), the fixed prefilter shape, bangs, silence, RtScope
     dsp/test_svf.cpp  # EQ.1: the svf atom (impulse response == svfResponse, lanes, matched vs analog, stability, splits)
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)

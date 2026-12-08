@@ -216,6 +216,14 @@ constexpr PortSpec pConvolve[] = {{"sample", kRConst}, {"x", kGlobalRA}, {"right
 constexpr PortSpec pConvolveOut[] = {{"out", kGlobalRA}, {"right", kGlobalRA}};
 // SI.1: widen (pq/dsp/atoms.h "Stereo"): a stereo effect, global audio only.
 constexpr PortSpec pWiden[] = {{"x", kGlobalRA}, {"xr", kGlobalRA}, {"g", kGlobalRA}};
+// TD.1: transient (pq/dsp/atoms.h "Stereo"): a stereo detector, global audio in; the amount (audio) and the bang (a
+// one-sample Bool); threshold, retrigger (seconds), focus (Hz) read once per block.
+constexpr PortSpec pTransient[] = {{"x", kGlobalRA},
+                                   {"xr", kGlobalRA},
+                                   {"threshold", kRParamBound, true, 0.5f},
+                                   {"retrigger", kRParamBound, true, 0.03f},
+                                   {"focus", kRParamBound, true, 1000.0f}};
+constexpr PortSpec pTransientOut[] = {{"out", kGlobalRA}, {"bang", portType(Kind::Bool, Rate::Audio, Poly::Global, kWidthMono)}};
 constexpr PortSpec pReduce[] = {{"x", kAny}};
 constexpr PortSpec pReduceOut[] = {{"out", kGlobalAny}};
 constexpr PortSpec pMulAdd[] = {{"a", kR}, {"b", kR}, {"c", kR}};
@@ -516,6 +524,8 @@ const AtomSignature kAtoms[] = {
      "stereo convolution with the slot's impulse response (zero latency; partitioned FFT)"},
     {"widen", C::Memory, pWiden, pConvolveOut, sizeof(dsp::WidenState), kStateful | kVariableState, 0, {},
      "stereo widener: out = x + g·D(mid), right = right − g·D(mid), D a delay through all-passes (the mono sum is kept)"},
+    {"transient", C::Memory, pTransient, pTransientOut, sizeof(dsp::TransientState), kStateful, 0, {},
+     "transient detector (ST4b's): out = the transient amount 0 … 1 of the louder channel, bang one sample at Threshold"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

@@ -48,6 +48,12 @@ namespace pq::meta {
 const Type& envelopeType() noexcept;
 
 // Params, in Type::params order.
+// Settings (TD.1): Mode 0 Gate (the gate holds the sustain; as msenv), 1 Trigger (the gate's rising edge starts a
+// one-shot attack → decay → release: released once the decay reaches the sustain level, within 1e-4 of its span, or for
+// a zero sustain at its end; the gate's length is ignored; a retrigger restarts the attack from the current level, no
+// click; `done` also waits for the gate to be off, so in a voice the note-off rules hold). Gate mode's body is the one
+// before TD.1, node for node: Trigger costs nothing unless chosen (≈ 7 ops per sample when it is).
+enum EnvelopeSetting : uint32_t { kEnvMode, kEnvSettings };
 enum EnvelopeParam : uint32_t { kEnvAttack, kEnvDecay, kEnvSustain, kEnvRelease, kEnvACurve, kEnvDCurve, kEnvRCurve,
                                 kEnvAmount, kEnvParams };
 inline constexpr double kEnvMaxSeconds = 60.0;

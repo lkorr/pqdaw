@@ -1,6 +1,7 @@
 // GU.4: the built-in modules (group presets): pq/document/modules.h.
 #include "pq/document/lanes.h"
 #include "pq/document/modules.h"
+#include "pq/dsp/transient.h"
 #include "pq/document/math_plot.h"
 
 #include <algorithm>
@@ -32,7 +33,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 40> kModules = {{
+constexpr std::array<ModuleInfo, 41> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -176,6 +177,13 @@ constexpr std::array<ModuleInfo, 40> kModules = {{
      "Shapes the stereo image: Swap exchanges left and right; a pan curve over frequency moves each band between the "
      "sides (an L/R EQ, linear or minimum phase, Scale turns it up, down or around); Wide spreads a mono signal with a "
      "decorrelated copy that cancels in mono; Pan balances the result. Its displays show the output's image and phase."},
+    // TD.1 (docs/plans/TD.md).
+    {ModuleKind::TransientDetector, "transient_detector", "Transient Detector",
+     "Finds the transients of its input (or of a sidechain cable from any track): Out gives a one-sample bang at each "
+     "hit, Amount how strongly the signal is attacking (0 … 1, a modulation source). Threshold sets how strong a "
+     "transient must be, Retrigger the shortest time between bangs, Focus the frequency it listens around. Lookahead "
+     "(up to 10 ms) delays the audio it meets, so the bang lands on the hit. Cable Out into an Envelope's gate in "
+     "Trigger mode to play an envelope per hit."},
 }};
 
 struct Builder {
@@ -451,7 +459,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Matrix:
     case ModuleKind::Reverb:
     case ModuleKind::Convolution:
-    case ModuleKind::StereoImager: break;
+    case ModuleKind::StereoImager:
+    case ModuleKind::TransientDetector: break;
   }
   return {};
 }
@@ -642,7 +651,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Matrix:
     case ModuleKind::Reverb:
     case ModuleKind::Convolution:
-    case ModuleKind::StereoImager: break;
+    case ModuleKind::StereoImager:
+    case ModuleKind::TransientDetector: break;
   }
   return p;
 }
@@ -823,6 +833,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Reverb) return reverbBlocks(ids);
   if (k == ModuleKind::Convolution) return convolutionBlocks(ids);
   if (k == ModuleKind::StereoImager) return stereoImagerBlocks(ids);
+  if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -2249,6 +2260,62 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(element(22, "jack", 279, 46, 10, 10, signalBinding(group, "y")));
   p.elements.push_back(styled(caption(23, 272, 57, 24, 10, "Out"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p))));
+}
+
+// ---- TD.1: the Transient Detector (modules.h "the Transient Detector") -------------------------------------------------
+
+BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  // The controls (the panel's labels are the blocks' names).
+  const Sig threshold = k.val("Threshold", linear(0.0, 1.0), dsp::kTransientThreshold);
+  const Sig retrigger = k.val("Retrigger", octave(dsp::kTransientRetriggerMin, dsp::kTransientRetriggerMax, dsp::CurveUnit::Seconds),
+                              dsp::kTransientRetrigger);
+  const Sig focus = k.val("Focus", octave(dsp::kTransientFocusMin, dsp::kTransientFocusMax, dsp::CurveUnit::Hz), dsp::kTransientFocusHz);
+  constexpr std::array<double, 5> kLookaheads = {0.0, 0.001, 0.002, 0.005, 0.010};
+  const Sig lookahead = k.val("Lookahead", choiceCurve(kLookaheads, 0.001, dsp::CurveUnit::Seconds), 0.002);
+  // The detector hears In or the sidechain; each channel through a `lead` of Lookahead (the atom's outputs follow them,
+  // so both report it as latency: lower.h "Aligned cables").
+  const SidechainSection sc = sidechainSection(k, ids, false);
+  auto channel = [&](double index, const char* name) {
+    const DeviceId c = k.block("channel", name, {{"x", sc.det}});
+    k.setting(c, "index", index);
+    const DeviceId lead = k.block("lead", std::string(name) + " lookahead", {{"x", Sig{c, "out"}}, {"time", lookahead}});
+    k.setting(lead, "frames", 0.0);
+    return Sig{lead, "out"};
+  };
+  const Sig left = channel(0.0, "L"), right = channel(1.0, "R");
+  const DeviceId det = k.block("transient", "Detector",
+                               {{"x", left}, {"xr", right}, {"threshold", threshold}, {"retrigger", retrigger}, {"focus", focus}});
+  const Sig amount{det, "out"}, bang{det, "bang"};
+  k.out(bang);
+  // The panel (minimal; TD.2 makes the face): the Amount scope, Amount (modsource + jack), Bang (Out's jack), the knobs,
+  // the Lookahead chips, the sidechain section.
+  Panel p;
+  p.width = 434.0f;
+  p.height = 182.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  p.elements.push_back(styled(element(2, "scope", 8, 8, 252, 64, signalBinding(amount.dev, amount.port)),
+                              {styleText("trace", "all"), styleText("scale", "gate")}));
+  p.elements.push_back(styled(element(3, "modsource", 266, 8, 30, 30, signalBinding(amount.dev, amount.port)), {styleText("label", "Amount")}));
+  constexpr float kCol = 54.0f;
+  p.elements.push_back(control(4, "knob", 8, 78, 52, 58, threshold));
+  p.elements.push_back(control(5, "knob", 8 + kCol, 78, 52, 58, retrigger));
+  p.elements.push_back(control(6, "knob", 8 + 2 * kCol, 78, 52, 58, focus));
+  PanelElement cap = caption(7, 8, 146, 286, 10, "Lookahead");
+  cap.setField(styleNumber("size", 7.5));
+  p.elements.push_back(std::move(cap));
+  PanelElement chips = control(8, "tabs", 8, 158, 286, 16, lookahead);
+  chips.setField(styleText("items", "0 ms|1 ms|2 ms|5 ms|10 ms"));
+  p.elements.push_back(std::move(chips));
+  // The jacks (panel.h "jack": the project patch puts the closed block's pin for that output on it): Amount (the atom's
+  // output) and Bang (the group's Out).
+  p.elements.push_back(element(9, "jack", 182, 88, 10, 10, signalBinding(amount.dev, amount.port)));
+  p.elements.push_back(styled(caption(10, 170, 99, 34, 10, "Amount"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
+  p.elements.push_back(element(11, "jack", 232, 88, 10, 10, signalBinding(group, "y")));
+  p.elements.push_back(styled(caption(12, 220, 99, 34, 10, "Bang"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
+  sidechainPanel(p, sc, 306.0f, 13);
+  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p))));
 }
 
 }  // namespace pq::doc
