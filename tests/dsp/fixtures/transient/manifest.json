@@ -1,0 +1,65 @@
+{
+ "rate": 48000,
+ "generator": "tools/fixtures/gen_transient_fixtures.py",
+ "signals": [
+  {
+   "name": "clicks",
+   "frames": 38400,
+   "onsets": [
+    1440,
+    12000,
+    22560,
+    33120
+   ]
+  },
+  {
+   "name": "bursts",
+   "frames": 60000,
+   "onsets": [
+    480,
+    12480,
+    24480,
+    36480,
+    48480
+   ]
+  },
+  {
+   "name": "pairs",
+   "frames": 48000,
+   "onsets": [
+    480,
+    720,
+    12480,
+    13440,
+    24480,
+    26880,
+    36480,
+    41280
+   ]
+  },
+  {
+   "name": "steps",
+   "frames": 38400,
+   "onsets": []
+  },
+  {
+   "name": "tone",
+   "frames": 28800,
+   "onsets": []
+  },
+  {
+   "name": "drums",
+   "frames": 96000,
+   "onsets": [
+    2400,
+    14400,
+    26400,
+    38400,
+    50400,
+    62400,
+    74400,
+    86400
+   ]
+  }
+ ]
+}

@@ -14,6 +14,10 @@ constexpr std::array<InputSpec, 2> kInputs = {{
     {"in", "Signal in (a VCA)", InputDefault::One, graph::Kind::Real},
     {"gate", "Gate", InputDefault::VoiceGate, graph::Kind::Bool, Reads::Gate},
 }};
+// TD.1: Mode Gate | Trigger (a structural choice: the body is built for one, the other costs nothing).
+constexpr std::array<SettingSpec, kEnvSettings> kSettings = {{
+    {"mode", "Mode", 0.0, 0.0, 1.0, 2},  // Gate, Trigger
+}};
 constexpr std::array<ParamSpec, kEnvParams> kParams = {{
     {"attack", "Attack", 0.005, 0.0, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
     {"decay", "Decay", 0.4, 0.001, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
@@ -30,7 +34,7 @@ constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer, 0.0
 // Body node ids. The stateful nodes (whose state keys must survive every re-expansion) have fixed ids; every other
 // node takes the next id from kSeq in build order (the body has no settings, so the order is the same in every
 // expansion of one version).
-enum : uint32_t { kStart0, kLvl, kZAtt, kTap, kSeq = 16 };
+enum : uint32_t { kStart0, kLvl, kZAtt, kTap, kHeld, kSeq = 16 };
 
 // Build helpers: each node a fresh id; values read more than once get a name, so the printed expansion parses back to
 // the same graph (pq/meta/type.h Builder::bind).
@@ -117,13 +121,26 @@ Status body(Builder& bld) {
 
   // ---- per sample: msenv (mode None, soft start, Initial 0, Peak 1, End 0) with the curves ----
   const P start0 = b.named(bld.atom("rise", {gate}, kStart0), "start0");
-  const P target = b.named(b.op("select", {gate, sus, b.k(0.0)}), "target");  // held ? sus : end
-  const P coef = b.op("select", {gate, dl.coef, rl.coef});                   // held ? dcoef : rcoef
-  const P startH = b.op("and", {gate, start0});                              // held && start
   const P lvl = b.named(bld.atom("z1", {P{graph::kNone, 0}}, kLvl), "lvl");  // z1(next)
-  const P bb = b.named(b.op("max", {lvl, b.op("select", {start0, b.k(0.0), b.k(-2.0)})}), "b");
   const P zAtt = bld.atom("z1", {P{graph::kNone, 0}}, kZAtt);                // z1(att)
-  const P inAtt = b.named(b.op("or", {startH, b.op("and", {gate, zAtt})}), "inAtt");
+  // TD.1: Trigger mode — the envelope's own `held` replaces the gate: set by the gate's rising edge, held through the
+  // attack and the decay, released once the decay has reached the sustain level (within 1e-4 of the decay's span, −80
+  // dB: msenv's own "arrived"; a zero sustain: the decay's end), so the gate's length is ignored. Gate mode builds
+  // none of it (the literal choice of the setting).
+  const bool trigger = std::lround(bld.setting(kEnvMode)) == 1;
+  P held = gate;
+  if (trigger) {
+    const P zHeld = bld.atom("z1", {P{graph::kNone, 0}}, kHeld);
+    const P arrived = b.op("le", {b.op("sub", {lvl, sus}), b.op("mul", {b.op("sub", {b.k(1.0), sus}), b.k(1e-4)})});
+    const P decayDone = b.op("and", {b.op("not", {zAtt}), arrived});
+    held = b.named(b.op("or", {start0, b.op("and", {zHeld, b.op("not", {decayDone})})}), "held");
+    bld.patch().connect(held, graph::PortRef{zHeld.node, 0});
+  }
+  const P target = b.named(b.op("select", {held, sus, b.k(0.0)}), "target");  // held ? sus : end
+  const P coef = b.op("select", {held, dl.coef, rl.coef});                   // held ? dcoef : rcoef
+  const P startH = b.op("and", {held, start0});                              // held && start
+  const P bb = b.named(b.op("max", {lvl, b.op("select", {start0, b.k(0.0), b.k(-2.0)})}), "b");
+  const P inAtt = b.named(b.op("or", {startH, b.op("and", {held, zAtt})}), "inAtt");
   const P dist = b.op("sub", {b.k(1.0), bb});  // peak − b
   // The attack only rises (levels stay in [0, 1]: dist ≥ 0, and the step is ≥ 0 on every curve), so msenv's
   // clip(dist, −rate, rate) is min(dist, rate) and its |dist| ≤ rate is dist ≤ step: the same values, fewer ops.
@@ -133,7 +150,7 @@ Status body(Builder& bld) {
   const P e = b.named(b.op("sub", {bb, target}), "e");
   // (target − sign(e)·w) + (b − target)·coef: two fused multiply-adds; with w = 0 the first is target exactly and the
   // second msenv's target + (b − target)·coef (the same single rounding).
-  const P negW = b.op("select", {gate, dl.w, rl.w});
+  const P negW = b.op("select", {held, dl.w, rl.w});
   const P pulled = b.op("add", {target, b.op("mul", {b.op("sign", {e}), negW})});
   const P n1 = b.op("add", {pulled, b.op("mul", {e, coef})});
   const P dr = b.op("clip", {n1, b.op("min", {bb, target}), b.op("max", {bb, target})});
@@ -141,10 +158,13 @@ Status body(Builder& bld) {
   const P att = b.named(b.op("and", {inAtt, b.op("not", {reach})}), "att");
   bld.patch().connect(next, graph::PortRef{lvl.node, 0});
   bld.patch().connect(att, graph::PortRef{zAtt.node, 0});
-  bld.done(b.op("and", {b.op("not", {gate}), b.op("lt", {next, b.k(1e-4)})}));
+  // Done: released and below −80 dB (Trigger: and the gate off too, so a held note's voice waits for its note-off and
+  // the note-off release rules apply as in Gate mode).
+  const P off = trigger ? b.op("not", {b.op("or", {held, gate})}) : b.op("not", {gate});
+  bld.done(b.op("and", {off, b.op("lt", {next, b.k(1e-4)})}));
   bld.output(0, b.op("mul", {b.op("mul", {next, amt}), in}));
   // The face's dots: 0.4 · level, + 0.5 once released (EnvelopeTap), into the instance's voice tap.
-  const P tapX = b.op("add", {b.op("mul", {next, b.k(0.4)}), b.op("select", {gate, b.k(0.0), b.k(0.5)})});
+  const P tapX = b.op("add", {b.op("mul", {next, b.k(0.4)}), b.op("select", {held, b.k(0.0), b.k(0.5)})});
   b.named(bld.atom("voice_tap", {tapX, bld.slot(0)}, kTap), "tap");
   return Ok{};
 }
@@ -158,6 +178,7 @@ Type makeType() {
   t.version = 1;
   t.inputs = kInputs;
   t.params = kParams;
+  t.settings = kSettings;
   t.outputs = kOutputs;
   // TMM.10-fix1: the chain feeds `in` (a VCA on the previous stage's signal). At the note source it has no signal for
   // `in` (Reads::Signal): it plays its envelope per note (its level, a DC). No exclusion: what it does follows the wire.
