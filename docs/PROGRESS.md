@@ -2157,3 +2157,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 50/50; pq_tests_jit 4/4 (stage-key misses, edit shares stages + bit-exact vs interpreter); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: S6 JIT median 80 → 10 ms; voice-code constant 77 → 37; knob 77 → 9.5; structural +1–3 %; S2 cold 961 → 972 (no gain, as measured), warm 50 → 61 ms (regression: 6 JITDylibs per unit). Indicative.
 - Notes: next lever: split the global effect-chain stage (≈ 60 % of a unit) for edit locality + parallel compile → PX.7.
+
+## 2026-12-07 · PX.1b · main (orchestrator)
+- Did: CPU meter reads two decimals always ("CPU 0.42%", user 2026-12-07); meter 64 → 84 px so "CPU 12.34%" fits. Q?-PX.0-a/b/c answered (40 % gate settled; playhead stays at the display's rate; block 256 yes → PX.8).
+- Verified: pq_tests_views default tier pass; 158 goldens re-recorded — each diff checked to lie in the control-bar row (shifted by the wider meter), incl. sampler-panel-radial (crop of the bar's position readout).
+- Perf / CPU-efficiency check: no change (same 2 Hz poll).

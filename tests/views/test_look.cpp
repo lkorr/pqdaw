@@ -110,41 +110,41 @@ TEST_CASE("look: the CPU meter polls while playing or while the engine is awake;
   FakeAudioPrefsPort audio;
   audio.load = 0.42;
   f.ctx.setAudioPrefs(&audio);  // the first reading at once (the engine asleep: no timer)
-  CHECK(f.shell->cpuText() == "CPU 0.4%");  // one decimal below 10 %
+  CHECK(f.shell->cpuText() == "CPU 0.42%");  // two decimals
   CHECK_FALSE(meter.polling());
   f.d.advance(1.0);
   CHECK(std::isinf(f.d.tree().nextWakeTime()));  // idle: nothing scheduled
   audio.load = 13.4;
   CHECK(f.d.press("Space") == KeyResult::Action);  // play
   f.d.advance(0.1);
-  CHECK(f.shell->cpuText() == "CPU 13%");
+  CHECK(f.shell->cpuText() == "CPU 13.40%");
   CHECK(meter.polling());
   audio.load = 27.0;
   f.d.advance(0.6);
-  CHECK(f.shell->cpuText() == "CPU 27%");
+  CHECK(f.shell->cpuText() == "CPU 27.00%");
   audio.load = 3.0;
   CHECK(f.d.press("Space") == KeyResult::Action);  // stop, the engine asleep: one last reading, then no timer
   f.d.advance(0.1);
-  CHECK(f.shell->cpuText() == "CPU 3.0%");
+  CHECK(f.shell->cpuText() == "CPU 3.00%");
   audio.load = 50.0;
   f.d.advance(2.0);
-  CHECK(f.shell->cpuText() == "CPU 3.0%");  // not read again while idle
+  CHECK(f.shell->cpuText() == "CPU 3.00%");  // not read again while idle
   CHECK(std::isinf(f.d.tree().nextWakeTime()));
   // A note played while stopped wakes the engine: the meter polls until it sleeps again, then reads once more.
   audio.awake = true;
   audio.load = 8.26;
   audio.processLoad = 6.5;
   f.ctx.signalWaking();
-  CHECK(f.shell->cpuText() == "CPU 8.3%");
+  CHECK(f.shell->cpuText() == "CPU 8.26%");
   CHECK(meter.polling());
   audio.load = 11.0;
   f.d.advance(0.6);
-  CHECK(f.shell->cpuText() == "CPU 11%");
+  CHECK(f.shell->cpuText() == "CPU 11.00%");
   CHECK(meter.polling());
   audio.awake = false;
   audio.load = 0.1;
   f.d.advance(0.6);  // the last reading
-  CHECK(f.shell->cpuText() == "CPU 0.1%");
+  CHECK(f.shell->cpuText() == "CPU 0.10%");
   CHECK_FALSE(meter.polling());
   CHECK(std::isinf(f.d.tree().nextWakeTime()));
   // The hover info adds the whole app's CPU use (Task Manager's figure) at that reading.

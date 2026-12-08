@@ -266,11 +266,11 @@ void CpuMeter::poll() {
     processLoad_ = load.process;
     if (load.engine >= 0.0) {
       // PX.1: an engine that idles or plays a light project uses well under 1 % of the buffer; a whole number read
-      // "CPU 0 %" there, which looked like a meter that does not measure. One decimal below 10 %, no space
-      // before the sign ("CPU 0.4%" fits the meter as "CPU 13%" does).
+      // "CPU 0 %" there, which looked like a meter that does not measure. Two decimals (user 2026-12-07), no space
+      // before the sign ("CPU 0.42%").
       const double e = std::min(load.engine, 999.0);
       char buf[32];
-      std::snprintf(buf, sizeof buf, e < 9.95 ? "CPU %.1f%%" : "CPU %.0f%%", e);
+      std::snprintf(buf, sizeof buf, "CPU %.2f%%", e);
       t = buf;
     }
     const uint64_t u = port->diskUnderruns();  // T5.4: the disk indicator
@@ -603,7 +603,7 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   chip.setOffersProjectDefault(true);  // TU.3
   tuningChip_ = &chip;
   gap(*this, 6);
-  cpu_ = &sized(add<CpuMeter>(ctx_), 64, 17);
+  cpu_ = &sized(add<CpuMeter>(ctx_), 84, 17);
   gap(*this, 6);
   grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 96);
   grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. Ctrl+1 / Ctrl+2 make it narrower / "

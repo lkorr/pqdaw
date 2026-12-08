@@ -4223,6 +4223,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   time's EWMA reaches `ProjectConfig::kDefaultParallelLoadPercent` (40 %) of the block's period and releases below
   `kDefaultParallelReleasePercent` (25 %, measured task costs on the pool); the wall-time trial stays; offline renders
   keep the old rule. Changing the level is one constant; (c) would make it a preference.
+- **User 2026-12-07**: (a) at 40 % is fine. Settled.
 
 ## Q?-PX.0-b · The playhead's frame rate (docs/plans/PX.md X2)
 - **Context**: each presented frame costs ≈ 0.57 ms of UI-thread CPU (mostly the driver's present path); the playhead
@@ -4231,9 +4232,11 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options**: (a) the playhead on the readout grid (30 Hz default, 60 Hz with the existing Display setting); (b) at
   most 60 Hz; (c) keep the display's rate.
 - **Choice until answered**: (c), nothing changed.
+- **User 2026-12-07**: (c) keep the display's rate. X2 dropped.
 
 ## Q?-PX.0-c · Engine block 256 (re-opens Q?-OP.0-b; docs/plans/PX.md X3)
 - **Context**: OP.0 found 128 / 256-frame blocks "within noise at a device's cadence"; after OP.4 – OP.6 the per-block
   share grew and 256 is now −23 % at cadence (session, default 16 × 4 voices, Operator 16 × 4 voices).
 - **Options**: (a) 256 whenever the device buffer is ≥ 256, 64 below; (b) keep 64 everywhere.
 - **Choice until answered**: (b). (a) changes param / automation stepping to 5.3 ms and live-vs-offline identity.
+- **User 2026-12-07**: (a), provided nothing evaluated once per block becomes audibly coarser (PX.8 checks each).
