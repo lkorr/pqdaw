@@ -957,6 +957,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     float glow = 0.0f;  // 0 … 1 (the loose cable: none)
     bool poly = false, sel = false, hov = false;
     uint8_t lanes = 0;  // FD.2: a lane cable's lane count (WireStyle::lanes)
+    bool lanesStereo = false;  // SL.2: … of stereo lanes (WireStyle::lanesStereo)
   };
   std::vector<CableDraw> cdraw;
   std::vector<Vec2> cpts, cnrm;
@@ -2302,6 +2303,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     d.glow = c.glow;
     d.poly = ws.poly;
     d.lanes = ws.lanes;
+    d.lanesStereo = ws.lanesStereo;
     d.alpha = sw.inactive && !d.sel && !d.hov ? kInactiveAlpha : 1.0f;
     if (fadeOn && bx.x1 >= fade.x0 && bx.x0 <= fade.x1 && bx.y1 >= fade.y0 && bx.y0 <= fade.y1)
       for (const Point2 q : P)
@@ -2329,6 +2331,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     d.col = colourOf(l.style, false);
     d.poly = l.style.poly;
     d.lanes = l.style.lanes;
+    d.lanesStereo = l.style.lanesStereo;
     d.sel = l.snap;
     d.flip = P.back().x < P.front().x ? -1.0f : 1.0f;
     d.w = d.plugA = d.plugB = w;
@@ -2428,8 +2431,8 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
         ui::TextSystem& ts = *ctx.res.text;
         const ui::FontId font = ctx.res.uiFonts->small;
         const float px = static_cast<float>(ts.metrics(font).pixelSize);
-        char buf[8];
-        std::snprintf(buf, sizeof buf, "%u", static_cast<unsigned>(d.lanes));
+        char buf[12];  // SL.2: stereo lanes: "4 st"
+        std::snprintf(buf, sizeof buf, d.lanesStereo ? "%u st" : "%u", static_cast<unsigned>(d.lanes));
         const ui::TextRun run = ts.shape(font, buf);
         const float bw = static_cast<float>(run.advance) + 8.0f * us, bh = px + 3.0f * us;
         if (arc[d.count - 1] >= 5.0f * bw) {
@@ -3465,7 +3468,7 @@ ui::InfoText CircuitCanvas::info() const {
     m.infoBody = ws.boolean ? "bool" : "real";
     m.infoBody += ws.rate == WireRate::Const ? ", const" : (ws.rate == WireRate::Param ? ", param rate" : ", audio rate");
     if (ws.poly) m.infoBody += ", per voice";
-    if (ws.lanes != 0) m.infoBody += ", " + std::to_string(ws.lanes) + " lanes";  // FD.2
+    if (ws.lanes != 0) m.infoBody += ", " + std::to_string(ws.lanes) + (ws.lanesStereo ? " stereo lanes" : " lanes");  // FD.2, SL.2
     if (ws.modulation) m.infoBody += ", modulating a parameter";
     return {m.infoTitle, m.infoBody};
   }

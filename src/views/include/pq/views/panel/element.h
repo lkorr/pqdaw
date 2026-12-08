@@ -218,6 +218,10 @@ public:
   // selected); nullopt: All (the master page). The document's target reads and edits the lane's position then (its
   // offset from All); the response displays draw that lane's channel.
   virtual std::optional<uint32_t> laneShown() const { return std::nullopt; }
+  // SL.2: the CHANNEL of the module's cable that carries the lane shown (its first: a stereo lane's left —
+  // doc::LaneShape::of; both channels of a lane play the same control values); nullopt as laneShown. Mono lanes: the
+  // lane itself. What a display that draws one channel of the group's response draws on a lane's page.
+  virtual std::optional<uint32_t> laneChannelShown() const { return laneShown(); }
   // FD.11 / FD.12: the LANE TICKS a knob draws on its arc — the knob positions of control `b`'s lanes (lanes.h "Lane
   // tabs": clamp01(All + spread + offset)), at most `cap` of them into `out`; their count. With a spread: every lane, on
   // the master page and on a lane page (that lane `shown`); without one: on the master page the lanes whose offset

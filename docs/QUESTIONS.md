@@ -4288,3 +4288,15 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) leave both to SL.2 / SL.3 (cells on the other faces or in the block menu; replication makes the
   advice true); (2) add a block-menu entry "Stereo lanes / Mono lanes" on every lane module now.
 - **Choice:** (1).
+
+## Q?-SL.2-a · 2026-12-07 · SL.2 · Where Stereo | Mono is per lane module, the badge wording, the N chip's 16
+- **Context:** SL.2 puts the kind switch beyond the Matrix. Lanes / Merge (120 wide) take the two cells beside their
+  name. Unpack / Pack (152 wide: jack, name, N chip in the top row) and Spread (168: name, N chip) have no room without
+  a taller face or a narrower N chip.
+- **Options:** (1) cells on Lanes / Merge / Matrix, and a checked block-menu item "Stereo Lanes" on every lane module
+  (the only place on Unpack / Pack / Spread); (2) a taller Unpack / Pack / Spread face with a second row; (3) menu only
+  outside the Matrix.
+- **Choice:** (1). Also chosen, all one-liners to change: the cable badge of stereo lanes reads "4 st" (readout / info:
+  "4 stereo lanes"); on stereo lanes the N chip keeps its 16 cell in place, faint and inert, rather than dropping it (the
+  cells do not move under the pointer when the kind changes); a selected lane tab whose lane disappears (16 mono →
+  8 stereo, tab 9 … 16) goes back to All, as on any narrowing (SW-A-05), not clamped to the last lane.

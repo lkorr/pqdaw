@@ -1818,4 +1818,11 @@ ViewContext::LaneOwner ViewContext::laneOwner(doc::DeviceId block) const {
   return {o.module, o.lanes, m != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*m), o.lanes) : 0u};
 }
 
+doc::LaneShape ViewContext::laneShapeOn(doc::DeviceId module) const {
+  const doc::Snapshot s = doc();
+  if (s == nullptr) return {};
+  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
+  return owners_->widths.onShape(module);
+}
+
 }  // namespace pq::views

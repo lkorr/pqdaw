@@ -322,7 +322,9 @@ struct Edge {
   bool typeError = false;
   // FD.2 (pq/document/lanes.h): the wire is a lane cable of this many lanes (> 2: the document's estimate); 0: not one.
   // Drawn as a ribbon with its count (circuit::WireStyle::lanes), said in its readout.
+  // SL.2: `lanesStereo`: they are stereo lanes (doc::LaneWidths::shapeOf: `lanes` pairs on 2 · lanes channels).
   uint8_t lanes = 0;
+  bool lanesStereo = false;
   bool silent = false;                  // Send: its level is −∞ (lowered, plays nothing); BR.patch-io: an input not monitored
   bool delayed = false;                 // an automatic 1-sample delay (a delayed send or wire)
   bool pre = false;                     // Send: pre-fader
