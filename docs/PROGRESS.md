@@ -2261,3 +2261,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
   static 0.03 ms, biquad 0.22, one-pole B=0.01 0.74, never-settling worst 3.6 ms (on the UI thread).
 - Notes/blockers: goldens new math-plot-{steps,response,nocurve}; re-recorded math-face-{1var,2var,gate,4var,error},
   math-area-{face,zoomed} (face 96 taller). Not checked live.
+
+## 2026-12-08 · TD.1 · task/TD.1-transient-detector
+- Did: `transient` atom (ST4b's detector, double SSE2 L/R pair, prefilter fixed to its 48 kHz shape, Amount = max(sL, sR), 1-sample Bang with 30 ms Retrigger, re-arm max(thr − 0.1, thr/2), Focus per block); `module:transient_detector` (EF sidechain section, `lead` Lookahead 0/1/2/5/10 ms default 2, Bang out, Amount modsource + jack, minimal panel); Envelope Mode Gate | Trigger (Gate = old nodes; Trigger one-shot A→D→R, retrigger from current level); fixtures from tools/fixtures/gen_transient_fixtures.py; parallel scenario; bench row.
+- Verified: pq_tests_dsp TD.1 6/6 + atom silence/lane/RT 54/54; pq_tests_meta 54/54; pq_tests_playback TD.1 2/2; -Affected -Slow 95/96 → 2 expected lowering goldens re-recorded (Envelope key carries Mode), pq_tests_document 451/451; ship pq_bench_dsp link OK.
+- Perf / CPU-efficiency check: atom vs float64 model ≤ 7.7e-6; float32 rejected (0.97 error on the tone fade-in: sqrt cancellation); ship 2.72 µs / 128 frames (≈ 21 ns per stereo frame, ≈ 0.1 % of a core); latency-bound on the env1 divide chain.
+- Notes: Threshold default 0.5 (sweep: every drum bang inside the 2 ms Lookahead up to 0.55); Amount 0 where the model's mix is 0 (sleepable); global audio only; Envelope Mode chips → TD.2; not checked live.

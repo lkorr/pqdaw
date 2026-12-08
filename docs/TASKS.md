@@ -1143,7 +1143,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **TM.1 Tab menu: "Modules" (was "Meta modules") first and selected; atoms gone from tabs / All / Recent, still found by search (ranked last)** (plan TD §TM.1)
 - [ ] **MB.1 Multiband Split: 2–5 bands, one stereo port per band, LR4 / LR2 / 1-pole crossovers (ST4b's), phase-compensated tree, per-band Gain / Mute / Solo** (plan TD §MB.1; after TM.1, same lane)
 - [ ] **MB.2 Multiband Split face: filter display with crossover handles (X) and band dots (Y gain), spectrum behind, band rows** 👁 (plan TD §MB.2; after MB.1)
-- [ ] **TD.1 Transient Detector (ST4b's detector, fixture `tools/fixtures/st4b_detector_model.py`): Bang + Amount outs, Threshold / Retrigger / Lookahead (`lead`), sidechain; Envelope Mode Gate | Trigger** (plan TD §TD.1)
+- [x] **TD.1 Transient Detector (ST4b's detector, fixture `tools/fixtures/st4b_detector_model.py`): Bang + Amount outs, Threshold / Retrigger / Lookahead (`lead`), sidechain; Envelope Mode Gate | Trigger** (plan TD §TD.1) *(merged; Threshold default 0.5 from a sweep; Q?-TD.1-a; atom ≈ 21 ns per stereo frame; no live check)*
 - [ ] **TD.2 Transient Detector face: scope with draggable threshold + bang ticks; Envelope Mode chips** 👁 (plan TD §TD.2; after TD.1)
 - [x] **SL.4 Spread past 0 inverts the lane order (all spread gestures)** (plan SL.4; user 2026-12-08) *(merged 833a986c; open: a Ctrl press near the top of a dial sometimes misses at some zooms)*
 - [ ] **SL.5 Per-lane DATA for meta engines: Stereo Imager curve per lane, Scale (any data knob) with lane values + spread** 👁 (plan SL.5; user 2026-12-08; design accepted by the user)
