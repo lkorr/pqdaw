@@ -320,6 +320,10 @@ struct SetMetaParam { DeviceId device; std::string path; std::string param; std:
 struct SetMetaSetting { DeviceId device; std::string path; std::string setting; std::optional<double> value; };
 // MetaData (never a compile; ChangeSet::metaData lists the instance). The instance must exist; equal data is a no-op.
 struct SetMetaData { DeviceId device; std::string path; meta::DataPtr data; };
+// SL.5 (lanes.h "Lane data"): the instance's lane data replaced — its data knobs' lane offsets / spreads (`values`,
+// MetaInstance::laneValues) and its lanes' own records (`data`, MetaInstance::laneData). MetaData, like SetMetaData
+// (never a compile; ChangeSet::metaData lists the instance). The instance must exist; the same lane data is a no-op.
+struct SetMetaLanes { DeviceId device; std::string path; std::vector<DeviceValue> values; std::vector<MetaLaneData> data; };
 
 // ---- Compound --------------------------------------------------------------------------------------------------
 struct Command;
@@ -347,7 +351,7 @@ using CommandVariant = std::variant<
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
     SetPluginParamConfigured,
     SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap,
-    AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData,
+    AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData, SetMetaLanes,
     Batch>;
 
 struct Command {

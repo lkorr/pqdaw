@@ -30,17 +30,26 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "pq/document/ids.h"
+#include "pq/document/model.h"  // (SL.5: DeviceValue, MetaInstance in spans)
+#include "pq/meta/data.h"
+
+namespace pq::meta {
+struct Type;
+}
 
 namespace pq::doc {
 
 struct Project;
 struct Device;
+struct DeviceValue;
+struct MetaInstance;
 enum class SpreadShape : uint8_t;  // modules.h (FD.3)
 
 // ---- SL.1 (docs/plans/SL.md "Design"): STEREO LANES ------------------------------------------------------------------
@@ -263,6 +272,11 @@ std::string_view laneParamBase(std::string_view name) noexcept;
 uint32_t laneOffsetMask(const Device& d) noexcept;
 // Lane `lane`'s offset of value block `d` (0: none).
 double laneOffset(const Device& d, uint32_t lane);
+// SL.5: the same mechanism over any list of values (sorted by name, unique) for the control named `base` — a value
+// block's params with base "value" (the overloads on a Device), a meta instance's laneValues with a data knob's name
+// (MetaInstance::laneValues; "Lane data" below). `base` "" in laneOffsetMask: any control.
+uint32_t laneOffsetMask(std::span<const DeviceValue> values, std::string_view base = {}) noexcept;
+double laneOffset(std::span<const DeviceValue> values, std::string_view base, uint32_t lane);
 // FD.12: value block `d`'s spread (on: lo or hi stored; else lo = hi = 0).
 struct LaneSpread {
   bool on = false;
@@ -273,8 +287,10 @@ struct LaneSpread {
   double at(uint32_t lane, uint32_t lanes) const noexcept;
 };
 LaneSpread laneSpread(const Device& d) noexcept;
+LaneSpread laneSpread(std::span<const DeviceValue> values, std::string_view base) noexcept;  // SL.5 (above)
 // Lane `lane`'s knob position for All at `all` on a cable of `lanes` lanes: clamp01(all + spread + its offset).
 double lanePosition(const Device& d, uint32_t lane, double all, uint32_t lanes);
+double lanePosition(std::span<const DeviceValue> values, std::string_view base, uint32_t lane, double all, uint32_t lanes);
 // The lane count N the controls of block `d` (on track list `list`, its own track's blocks) have tabs for: the N of
 // `d` itself when it is on a lane cable (widths.on), else of the innermost group holding it that is; 0: none.
 // SL.1: N is in LANES (LaneWidths::on).
@@ -291,10 +307,43 @@ LaneTabsOwner laneTabsOwner(const LaneWidths& widths, const std::vector<std::sha
 // The value blocks whose controls belong to module `module` (lane tabs): the module itself when it is a value block,
 // else every value block inside it at any depth; in list order. Empty: not found.
 std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module);
-// The lanes (bit i: lane i) for which some control of `module` has an offset (the tabs' "own values" mark).
+// The lanes (bit i: lane i) for which some control of `module` has an offset (the tabs' "own values" mark). SL.5: or
+// a native engine of it lane data (a data knob's offset, an own record: laneDataEngines).
 uint32_t moduleLaneOffsets(const Project& p, DeviceId module);
-// FD.12: whether some control of `module` has a spread (the Spread column's Clear).
+// FD.12: whether some control of `module` has a spread (the Spread column's Clear). SL.5: a data knob's too.
 bool moduleHasSpread(const Project& p, DeviceId module);
+
+// ---- SL.5: Lane data (docs/plans/SL.md "SL.5"; lower.h "Replicated groups") ------------------------------------------
+// A native engine's DATA record (model.h "Meta modules": its `data`) is the ALL record. On a replicated group (each
+// lane its own instance of the engine) a lane can differ in two ways, stored in the instance (MetaInstance):
+//   data knobs    a number field the type declares as a knob (meta::Type::dataFields: the Imager's Scale / Boost, the
+//                 Convolver's prep knobs) has lane offsets and a live spread exactly as a value block's control
+//                 ("Lane tabs" above), in MetaInstance::laneValues named `<field>__l<i>`, `<field>__sp_lo|hi|shape|seed`,
+//                 in the field's KNOB space (meta::dataFieldCurve):
+//                     lane i's field = curve(clamp01(position(All's field) + spread i + offset i))
+//                 (a stepped knob's value on its nearest step).
+//   own record    lane i's whole record (MetaInstance::laneData): the face's lane page edits it (the Imager's curve on
+//                 lane tab k; its first edit copies All's record in). Its data knobs are NOT its own: they are always
+//                 All's (then the lane's offset / spread above), so the All knob moves every lane — an own record is
+//                 stored without them (ops strip them).
+// Lane i of N (metaLaneData) = its own record if it has one, else All's; data knobs resolved as above. A lane with
+// neither plays All's record itself (the same pointer: the link prepares it once — identical records share one
+// prepared resource, project_link.h ConvKernelCache). A lane at or above N is ignored (ops::setLaneCount drops it).
+// The views reach the lanes through the same tabs, ticks, band and spread tool as a value block's (panel/doc_target).
+// Not RT code (the lowering and the link's prep, off the audio thread).
+//
+// What instance `lane` of `lanes` plays of `inst` (null: none stored) of type `t`: the record above; `lanes` 0 (the
+// engine is not replicated) or a lane ≥ lanes: All's (the type's default when the instance has none).
+meta::DataPtr metaLaneData(const meta::Type& t, const MetaInstance* inst, uint32_t lane, uint32_t lanes);
+// The native engines of `module` with lane data (`d` itself when it is one, else those inside it at any depth whose
+// "" instance — a native engine's state — has laneValues or laneData), list order.
+std::vector<const Device*> laneDataEngines(const Project& p, DeviceId module);
+// The lanes (bit i) with lane data of `inst`: an offset of any data knob, or an own record.
+uint32_t metaLaneMask(const MetaInstance& inst) noexcept;
+// Whether some data knob of `inst` has a spread.
+bool metaHasSpread(const MetaInstance& inst) noexcept;
+// The spread of a CONTROL: value block `d`'s (`field` ""), or data knob `field` of native engine `d` (off: none).
+LaneSpread controlSpread(const Device& d, std::string_view field) noexcept;
 
 // FD.5 (Q?-FD.3-c): where a width refusal INSIDE a module is shown. The compiler cuts the cable on which two lane counts
 // meet; when that cable lies inside a group (both its ends are the group's blocks) the user sees nothing on the closed

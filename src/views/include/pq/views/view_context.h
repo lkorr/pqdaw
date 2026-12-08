@@ -563,6 +563,7 @@ public:
     doc::DeviceId last;
     doc::SpreadShape shape = doc::SpreadShape::Even;
     uint32_t seed = 1;  // (doc::kLaneSpreadSeed)
+    std::string lastField;  // SL.5: `last` is a native engine and this its data knob ("": a value block's control)
     friend bool operator==(const LaneSpreadTool&, const LaneSpreadTool&) = default;
   };
   std::optional<LaneSpreadTool> laneSpreadTool() const noexcept { return spreadTool_; }

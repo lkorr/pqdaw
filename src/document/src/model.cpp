@@ -183,9 +183,16 @@ const dsp::Curve* Device::curve(std::string_view param) const noexcept {  // GU.
 const DeviceValue* MetaInstance::param(std::string_view key) const noexcept { return findValue(params, key); }
 const DeviceValue* MetaInstance::setting(std::string_view key) const noexcept { return findValue(settings, key); }
 
+bool operator==(const MetaLaneData& a, const MetaLaneData& b) noexcept { return a.lane == b.lane && meta::dataEqual(a.data, b.data); }
+
+const meta::DataValue* MetaInstance::laneRecord(uint32_t lane) const noexcept {
+  const auto it = std::lower_bound(laneData.begin(), laneData.end(), lane, [](const MetaLaneData& e, uint32_t l) { return e.lane < l; });
+  return it != laneData.end() && it->lane == lane ? it->data.get() : nullptr;
+}
+
 bool operator==(const MetaInstance& a, const MetaInstance& b) noexcept {
   return a.type == b.type && a.version == b.version && a.params == b.params && a.settings == b.settings &&
-         meta::dataEqual(a.data, b.data);
+         meta::dataEqual(a.data, b.data) && a.laneValues == b.laneValues && a.laneData == b.laneData;
 }
 
 const MetaInstance* Device::metaAt(std::string_view path) const noexcept {

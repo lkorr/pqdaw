@@ -23,6 +23,7 @@
 #include "checks.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/lanes.h"
 #include "pq/document/library_files.h"
 #include "pq/document/meta.h"
 #include "knob_positions.h"
@@ -824,6 +825,18 @@ private:
     if (m.data) {
       w_.key("data");
       dataValue(PathSeg(&at, "data"), *m.data);
+    }
+    values("laneValues", m.laneValues);  // SL.5 (lanes.h "Lane data")
+    if (!m.laneData.empty()) {
+      const PathSeg lat(&at, "laneData");
+      w_.key("laneData");
+      w_.beginObject(false);
+      for (const MetaLaneData& x : m.laneData) {
+        const std::string lane = std::to_string(x.lane);
+        w_.key(lane);
+        dataValue(PathSeg(&lat, lane), *x.data);
+      }
+      w_.endObject();
     }
     w_.endObject();
   }
@@ -2665,7 +2678,7 @@ private:
   }
 
   MetaInstance metaInstance(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"type", "version", "params", "settings", "data"};
+    static constexpr std::string_view K[] = {"type", "version", "params", "settings", "data", "laneValues", "laneData"};
     Members mm(r_, at, K);
     MetaInstance inst;
     for (int k; (k = mm.next()) >= 0;) {
@@ -2676,6 +2689,25 @@ private:
         case 2: inst.params = deviceValues(f); break;
         case 3: inst.settings = deviceValues(f); break;
         case 4: inst.data = std::make_shared<const meta::DataValue>(dataValue(f, 0)); break;
+        case 5: inst.laneValues = deviceValues(f); break;  // SL.5
+        case 6: {
+          r_.beginObject(f);
+          std::string_view key;
+          std::string lane;  // outlives the PathSeg that names it
+          while (r_.nextKey(f, key)) {
+            lane.assign(key);
+            const PathSeg l(&f, lane);
+            uint32_t v = 0;
+            const bool digits = !lane.empty() && lane.size() <= 2 && std::all_of(lane.begin(), lane.end(), [](char c) { return c >= '0' && c <= '9'; });
+            if (digits) v = static_cast<uint32_t>(std::stoul(lane));
+            if (!digits || v >= kMaxLaneTabs) r_.failValue(l, "a lane is 0 … " + std::to_string(kMaxLaneTabs - 1));
+            inst.laneData.push_back(MetaLaneData{v, std::make_shared<const meta::DataValue>(dataValue(l, 0))});
+          }
+          std::sort(inst.laneData.begin(), inst.laneData.end(), [](const MetaLaneData& a, const MetaLaneData& b) { return a.lane < b.lane; });
+          for (size_t i = 1; i < inst.laneData.size(); ++i)
+            if (inst.laneData[i - 1].lane == inst.laneData[i].lane) r_.failValue(f, "lane " + std::to_string(inst.laneData[i].lane) + " twice");
+          break;
+        }
       }
     }
     mm.require({0, 1});
@@ -2693,6 +2725,12 @@ private:
         if (!up) r_.failValue(vat, "cannot upgrade " + inst.type + " version " + std::to_string(inst.version) + ": " +
                                        up.error().message);
         inst.data = std::move(up.value());
+        for (MetaLaneData& x : inst.laneData) {  // SL.5: its lanes' own records too
+          Result<meta::DataPtr> lane = t->upgradeData(x.data, inst.version);
+          if (!lane) r_.failValue(vat, "cannot upgrade " + inst.type + " version " + std::to_string(inst.version) + ": " +
+                                           lane.error().message);
+          x.data = std::move(lane.value());
+        }
       }
       inst.version = t->version;
     }

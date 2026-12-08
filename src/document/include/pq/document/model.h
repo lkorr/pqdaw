@@ -797,14 +797,29 @@ struct ControlCurve {
 // meta device means nothing (what reaches its main input decides: the cables); what the device plays always follows
 // from the signal reaching it (pq/document/meta.h chainStages), never from the kind.
 inline constexpr std::string_view kMetaDevicePrefix = "meta:";
+// SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): lane `lane`'s own DATA record (a whole-record override of the
+// instance's `data`, the All record).
+struct MetaLaneData {
+  uint32_t lane = 0;
+  meta::DataPtr data;  // never null
+};
+bool operator==(const MetaLaneData& a, const MetaLaneData& b) noexcept;  // data deep
 struct MetaInstance {
   std::string type;
   uint32_t version = 0;
   std::vector<DeviceValue> params;    // sorted by name, unique
   std::vector<DeviceValue> settings;  // sorted by name, unique
   meta::DataPtr data;
+  // SL.5 (lanes.h "Lane data"): the data's LANES on a replicated group (lower.h "Replicated groups") — per data knob
+  // (meta::Type::dataFields) the lane offsets and live spread named as a value block's (`<field>__l<i>`,
+  // `<field>__sp_lo|hi|shape|seed`; sorted by name, unique), and whole-record overrides per lane (sorted by lane,
+  // unique). Data, like `data`: an edit is the MetaData change class (SetMetaLanes), never a compile.
+  std::vector<DeviceValue> laneValues;
+  std::vector<MetaLaneData> laneData;
   const DeviceValue* param(std::string_view name) const noexcept;
   const DeviceValue* setting(std::string_view name) const noexcept;
+  const meta::DataValue* laneRecord(uint32_t lane) const noexcept;  // lane's own record (null: it follows All)
+  bool hasLanes() const noexcept { return !laneValues.empty() || !laneData.empty(); }
 };
 bool operator==(const MetaInstance& a, const MetaInstance& b) noexcept;  // data deep
 struct MetaEntry {

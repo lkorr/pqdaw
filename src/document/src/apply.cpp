@@ -2704,6 +2704,30 @@ Res apply_(const Snapshot& s, const SetMetaData& c, ChangeSet& cs) {
   return r;
 }
 
+Res apply_(const Snapshot& s, const SetMetaLanes& c, ChangeSet& cs) {  // SL.5
+  const DeviceLoc loc = findDevice(*s, c.device);
+  if (!loc.track) return notFound("device not found");
+  const MetaInstance* inst = loc.device->metaAt(c.path);
+  if (inst == nullptr) return notFound("meta module '" + c.path + "' has no state");
+  if (inst->laneValues == c.values && inst->laneData == c.data) return s;
+  MetaInstance next = *inst;
+  next.laneValues = c.values;
+  next.laneData = c.data;
+  PQ_DOC_TRY(checkMetaInstance(*loc.device, c.path, next));
+  const bool marks = metaLaneMask(*inst) != metaLaneMask(next) || metaHasSpread(*inst) != metaHasSpread(next);
+  Res r = editMeta(s, c.device, cs, kChangeMetaData, [&](MetaMap& m) -> Status {
+    metaEntry(m, c.path)->instance = std::move(next);
+    return ok();
+  });
+  if (r) {
+    cs.metaData.push_back(MetaRef{c.device, c.path});
+    // The lane tabs' "own values" marks and the Spread column's Clear show which lanes / knobs have lane data: Meta
+    // (a view rebuilds) when that changes — not for a value moved within it (a drag).
+    if (marks) cs.mark(kChangeMeta);
+  }
+  return r;
+}
+
 // ---- Batch ---------------------------------------------------------------------------------------------------------
 
 Res applyAny(const Snapshot& s, const Command& c, ChangeSet& cs);
@@ -2954,7 +2978,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
     "Move Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
-    "Edit Meta Module Data",
+    "Edit Meta Module Data", "Lane Data",
     "Batch"};
 
 }  // namespace

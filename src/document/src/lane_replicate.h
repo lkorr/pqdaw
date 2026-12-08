@@ -41,6 +41,7 @@
 // Cost: linear in the replicated groups' blocks and cables × N. Not RT code.
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "pq/document/ids.h"
@@ -68,6 +69,10 @@ struct LaneReplicas {
   uint32_t lane(uint32_t id) const noexcept { return synthetic(id) && !helper(id) ? id / base : 0u; }
   uint32_t original(uint32_t id) const noexcept { return synthetic(id) && !helper(id) ? id % base : id; }
   uint32_t anchorOf(uint32_t helperWire) const noexcept;  // 0: not a helper cable
+  // SL.5: the lane count N of the replicated group a block of the instances belongs to (instance 0's id or a copy's;
+  // 0: none) — what a native engine's lane data is resolved over (lanes.h metaLaneData).
+  std::vector<std::pair<uint32_t, uint32_t>> members;  // (document block id, N), ascending id
+  uint32_t lanes(uint32_t id) const noexcept;
 };
 
 // `out` = `p` with the outermost groups of widths.replicated replicated (widths: laneWidths(p)); `rep` describes the ids

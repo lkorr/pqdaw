@@ -1338,6 +1338,9 @@ private:
     doc::DeviceId device;
     std::string path;
     uint32_t index = 0;
+    // SL.5: the lane instance it serves of a replicated group of `lanes` lanes (0 / 0: the engine itself): its data is
+    // that lane's record (doc::metaLaneData), resolved again from each newer document without a compile.
+    uint32_t instance = 0, lanes = 0;
     uint64_t wanted = 0;     // the key of the job last submitted (0: none)
     // TMM.16: the keys of the jobs submitted most recently for this slot (a ring). A delivered table is published when
     // its key is one of them: the builder delivers per slot in submission order, so a table for an older state that

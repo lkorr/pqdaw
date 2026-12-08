@@ -3449,3 +3449,14 @@ Per display (how it was drawn → what was wrong → what changed):
   inner block does nothing (its size is the area's). Deep nesting needs a lot of zoom (max zoom 8: Q?-MX.11-b).
 - **Judge**: whether 132 units is the right height for the area on the full face, whether the socket labels read, and
   whether the inner faces should stay hidden (outlines) at the zoom where the outer face is comfortable to read.
+
+## SL.5 · Stereo Imager: its own curve and Scale per lane 👁 (2026-12-08)
+- **Reach it**: Lanes (Stereo, 4) → Stereo Imager → Merge. Click a lane tab on the Imager (e.g. lane 3).
+- **Now**: drawing on the image on lane 3's page draws **lane 3's own curve** (All's curve shows faintly behind it;
+  the tab gets the "own values" mark). The right-click menu on that page has **Reset lane curve** (back to All); its
+  presets and Reset curve apply to that lane. On All's page the curve is All's, as before.
+- **Try**: Spread (the column's cell) then drag the **Scale** slider: Scale spreads over the lanes (ticks on the
+  slider); on a lane page Scale / Boost set that lane only. Reset Lane / Copy Lane to All include the curves.
+- **Judge / known**: a lane's Scale and Boost are always All's plus that lane's offset / spread, even when the lane has
+  its own curve (Q?-SL.5-a). The Convolution Reverb's prep knobs get lane tabs and spread through the same mechanism
+  (not tested by render). Not checked in a live pqdaw.exe.

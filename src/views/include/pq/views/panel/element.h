@@ -222,6 +222,9 @@ public:
   // doc::LaneShape::of; both channels of a lane play the same control values); nullopt as laneShown. Mono lanes: the
   // lane itself. What a display that draws one channel of the group's response draws on a lane's page.
   virtual std::optional<uint32_t> laneChannelShown() const { return laneShown(); }
+  // SL.5: the lane count N of the lane cable block `device`'s module is on (0: none) — what a face that shows a native
+  // engine's lane data resolves it over (doc::metaLaneData: a data knob's spread).
+  virtual uint32_t laneCount(doc::DeviceId /*device*/) const { return 0; }
   // FD.11 / FD.12: the LANE TICKS a knob draws on its arc — the knob positions of control `b`'s lanes (lanes.h "Lane
   // tabs": clamp01(All + spread + offset)), at most `cap` of them into `out`; their count. With a spread: every lane, on
   // the master page and on a lane page (that lane `shown`); without one: on the master page the lanes whose offset

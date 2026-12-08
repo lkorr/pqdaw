@@ -37,6 +37,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/graph/atoms.h"
+#include "pq/meta/imager.h"
 
 using namespace pq::doc;
 
@@ -684,4 +685,156 @@ TEST_CASE("SL.3 lowering: a control of a replicated module is one runtime param;
   CHECK(laneTabsWidth(laneWidths(d.doc()), loc.list(), *loc.device) == 4);
   d.edit(ops::setLaneParam(d.doc(), threshold, 2, 0.3));
   CHECK(keysOf(d.lowered()) == std::multiset<std::string>{"value@pos", "value__l2@pos"});
+}
+
+// ---- SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): a native engine's lane data ---------------------------------
+
+namespace {
+
+std::vector<pq::dsp::ImagerNode> nodesA() { return {{120.0, -0.8}, {900.0, 0.0}, {6000.0, 0.7}}; }
+std::vector<pq::dsp::ImagerNode> nodesB() { return {{200.0, 0.6}, {4000.0, -0.5}}; }
+double scaleOf(const pq::meta::DataPtr& d) { return pq::meta::imagerCurve(d.get()).scale; }
+// The Scale knob's value at knob position `pos` (its declared curve: −2 … +2, linear).
+double scaleAt(double pos) { return -2.0 + 4.0 * std::clamp(pos, 0.0, 1.0); }
+
+struct ImagerOnLanes {
+  Doc d;
+  DeviceId fan, m, engine, merge;
+  ImagerOnLanes() {
+    fan = d.lanes(LaneModule::Lanes, 4, true);
+    m = d.module("stereo_imager");
+    merge = d.lanes(LaneModule::Merge, 4, true);
+    d.wire(fan, kMainPort, m, kMainPort);
+    d.wire(m, kMainPort, merge, kMainPort);
+    const std::optional<StereoImagerInfo> info = stereoImagerInfo(d.doc(), m);
+    REQUIRE(info);
+    engine = info->roles.eq;
+  }
+  const MetaInstance& inst() const {
+    const MetaInstance* x = d.dev(engine).metaAt("");
+    REQUIRE(x != nullptr);
+    return *x;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("SL.5 metaLaneData: a lane's own record, the data knobs' offsets and spread in knob space; no lane data: All itself") {
+  const pq::meta::Type& t = pq::meta::imagerType();
+  MetaInstance in = defaultMetaInstance(t);
+  in.data = pq::meta::imagerWithNodes(in.data.get(), nodesA());
+  // Nothing per lane: every lane plays All's record — the same pointer (the link prepares it once).
+  for (uint32_t k = 0; k < 4; ++k) CHECK(metaLaneData(t, &in, k, 4) == in.data);
+  CHECK(metaLaneData(t, nullptr, 0, 4) != nullptr);  // (no state: the type's default)
+  // Scale spread −0.2 … +0.2 (Even) around All's 100 % (knob 0.75); lane 2 has Boost off; lane 1 its own curve.
+  in.laneValues = {{laneSpreadParamName("scale", LaneSpreadPart::Hi), 0.2}, {laneSpreadParamName("scale", LaneSpreadPart::Lo), -0.2},
+                   {laneParamName("boost", 2), -1.0}};
+  std::sort(in.laneValues.begin(), in.laneValues.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
+  in.laneData = {MetaLaneData{1, pq::meta::imagerWithNodes(nullptr, nodesB())}};
+  for (uint32_t k = 0; k < 4; ++k) {
+    CAPTURE(k);
+    const pq::meta::DataPtr x = metaLaneData(t, &in, k, 4);
+    const pq::dsp::ImagerCurve c = pq::meta::imagerCurve(x.get());
+    const double t01 = spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, k);
+    CHECK(c.scale == doctest::Approx(scaleAt(0.75 - 0.2 + 0.4 * t01)));
+    CHECK(c.boost == (k != 2));
+    CHECK(c.nodes.size() == (k == 1 ? nodesB().size() : nodesA().size()));
+  }
+  CHECK(scaleOf(metaLaneData(t, &in, 0, 4)) == doctest::Approx(0.2));  // (−0.2 of the knob's 4 units: −80 % from 100 %)
+  CHECK(scaleOf(metaLaneData(t, &in, 3, 4)) == doctest::Approx(1.8));
+  // Reversed (lo > hi, SL.4): the lanes the other way round.
+  for (DeviceValue& v : in.laneValues) {
+    if (v.name == laneSpreadParamName("scale", LaneSpreadPart::Lo)) v.value = 0.2;
+    if (v.name == laneSpreadParamName("scale", LaneSpreadPart::Hi)) v.value = -0.2;
+  }
+  CHECK(scaleOf(metaLaneData(t, &in, 0, 4)) == doctest::Approx(1.8));
+  // Not replicated (N 0), or a lane past N: All's.
+  CHECK(metaLaneData(t, &in, 1, 0) == in.data);
+  CHECK(metaLaneData(t, &in, 5, 4) == in.data);
+  CHECK(metaLaneMask(in) == 0b0110u);
+  CHECK(metaHasSpread(in));
+}
+
+TEST_CASE("SL.5 ops: a Stereo Imager on 4 stereo lanes — a lane's curve, a data knob's spread and lane value: one undo step each, "
+          "saved and loaded; refusals") {
+  ImagerOnLanes x;
+  Doc& d = x.d;
+  const pq::meta::DataPtr all = metaLaneData(pq::meta::imagerType(), d.dev(x.engine).metaAt(""), 0, 0);
+  // Lane 1's own curve: the first edit copies All's record in (its data knobs left out: they are All's).
+  d.step(ops::setImagerCurve(d.doc(), x.m, nodesA(), 1u));
+  REQUIRE(x.inst().laneRecord(1) != nullptr);
+  CHECK(pq::meta::imagerCurve(x.inst().laneRecord(1)).nodes.size() == nodesA().size());
+  CHECK(x.inst().laneRecord(1)->field("scale") == nullptr);
+  CHECK(x.inst().laneRecord(1)->field("boost") == nullptr);
+  CHECK(pq::meta::dataEqual(x.inst().data, all));  // All untouched
+  d.step(ops::setImagerPreset(d.doc(), x.m, ImagerPreset::Tilt, 3u));
+  CHECK(x.inst().laneRecord(3) != nullptr);
+  // Scale's spread and Boost's lane value: the instance's lane values, named as a value block's.
+  ops::LaneSpreadChange c;
+  c.lo = 0.1, c.hi = -0.1;  // (reversed: kept as it is)
+  d.step(ops::setMetaFieldSpread(d.doc(), x.engine, "scale", c));
+  CHECK(laneSpread(x.inst().laneValues, "scale").lo == 0.1);
+  CHECK(laneSpread(x.inst().laneValues, "scale").hi == -0.1);
+  d.step(ops::setMetaLaneField(d.doc(), x.engine, "boost", 2, 0.0));
+  CHECK(laneOffset(x.inst().laneValues, "boost", 2) == -1.0);
+  CHECK(moduleLaneOffsets(d.doc(), x.m) == 0b1110u);  // the tabs' "own values" marks
+  CHECK(moduleHasSpread(d.doc(), x.m));
+  // Refused: a lane past the cable's N, a field that is no data knob, a block that is no engine; a bad lane value.
+  CHECK_FALSE(ops::setMetaLaneData(d.doc(), x.engine, 4, all).ok());
+  CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.engine, "nodes", 0, 0.5).ok());
+  CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.m, "scale", 0, 0.5).ok());
+  CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {{"wide__l1", 0.5}}, {}}).ok());
+  CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {{"scale__l1", 1.5}}, {}}).ok());
+  CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {}, {MetaLaneData{2, std::make_shared<const pq::meta::DataValue>(pq::meta::DataValue::num(1.0))}}}).ok());
+  // The lowering: instance k plays lane k's record, over N = 4; instance 0 (nothing of its own but the spread) its own.
+  {
+    const LoweredProject low = d.lowered();
+    std::set<uint32_t> seen;
+    for (const LoweredProject::MetaResource& r : low.metaResources) {
+      if (r.device != x.engine || !r.request.convolve) continue;
+      CAPTURE(r.instance);
+      seen.insert(r.instance);
+      CHECK(r.lanes == 4);
+      CHECK(pq::meta::dataEqual(r.data, metaLaneData(pq::meta::imagerType(), &x.inst(), r.instance, 4)));
+      const pq::dsp::ImagerCurve cv = pq::meta::imagerCurve(r.data.get());
+      CHECK(cv.boost == (r.instance != 2));
+      if (r.instance == 1) CHECK(cv.nodes.size() == nodesA().size());
+      CHECK(cv.scale == doctest::Approx(scaleAt(0.75 + 0.1 - 0.2 * spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, r.instance))));
+    }
+    CHECK(seen == std::set<uint32_t>{0, 1, 2, 3});
+  }
+  // Reset Lane 2: its Boost offset goes; lane 1's curve stays.
+  d.step(ops::resetLane(d.doc(), x.m, 2));
+  CHECK(laneOffsetMask(x.inst().laneValues) == 0u);
+  CHECK(x.inst().laneRecord(1) != nullptr);
+  // Reset lane curve (setMetaLaneData null): lane 3 follows All again.
+  d.step(ops::setMetaLaneData(d.doc(), x.engine, 3, nullptr));
+  CHECK(x.inst().laneRecord(3) == nullptr);
+  // Copy Lane 1 to All: All := lane 1's record (its curve, its Scale through the spread); no lane data, no spread left.
+  const pq::meta::DataPtr lane1 = metaLaneData(pq::meta::imagerType(), &x.inst(), 1, 4);
+  d.step(ops::copyLaneToAll(d.doc(), x.m, 1));
+  CHECK(pq::meta::dataEqual(x.inst().data, lane1));
+  CHECK_FALSE(x.inst().hasLanes());
+  CHECK(moduleLaneOffsets(d.doc(), x.m) == 0u);
+  CHECK_FALSE(moduleHasSpread(d.doc(), x.m));
+}
+
+TEST_CASE("SL.5 lane count: N 4 → 2 drops the lanes that are gone (own records and offsets); a module-wide Clear Spread clears "
+          "a data knob's") {
+  ImagerOnLanes x;
+  Doc& d = x.d;
+  d.edit(ops::setImagerCurve(d.doc(), x.m, nodesA(), 1u));
+  d.edit(ops::setImagerCurve(d.doc(), x.m, nodesB(), 3u));
+  d.edit(ops::setMetaLaneField(d.doc(), x.engine, "scale", 2, 0.3));
+  ops::LaneSpreadChange c;
+  c.lo = -0.1, c.hi = 0.1;
+  d.edit(ops::setMetaFieldSpread(d.doc(), x.engine, "scale", c));
+  d.step(ops::clearLaneSpread(d.doc(), x.m));
+  CHECK_FALSE(metaHasSpread(x.inst()));
+  CHECK(laneOffsetMask(x.inst().laneValues) == 0b0100u);
+  d.step(ops::setLaneCount(d.doc(), d.store.ids(), x.fan, 2));
+  REQUIRE(d.count(x.fan) == 2);
+  CHECK(x.inst().laneRecord(1) != nullptr);
+  CHECK(x.inst().laneRecord(3) == nullptr);
+  CHECK(laneOffsetMask(x.inst().laneValues) == 0u);
 }

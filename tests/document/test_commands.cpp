@@ -884,6 +884,17 @@ std::vector<Case> cases() {
                  CHECK(cs.devices == std::vector<DeviceId>{mt.dev});
                  CHECK(metaAt(f, mt.dev, "")->data->field("values")->floats.size() == 2);
                }});
+  c.push_back({"SetMetaLanes (SL.5: a lane's own record)", [withMeta](Fixture& f) -> Command {
+                 withMeta(f);
+                 return SetMetaLanes{mt.dev, "", {},
+                                     {MetaLaneData{1, std::make_shared<const pq::meta::DataValue>(pq::meta::DataValue::record(
+                                                          {{"values", pq::meta::DataValue::floatArray({3.0f})}}))}}};
+               }, static_cast<uint8_t>(M | D), [metaAt](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.metaData == std::vector<MetaRef>{MetaRef{mt.dev, ""}});
+                 CHECK(cs.devices == std::vector<DeviceId>{mt.dev});
+                 REQUIRE(metaAt(f, mt.dev, "")->laneRecord(1) != nullptr);
+                 CHECK(metaAt(f, mt.dev, "")->laneRecord(0) == nullptr);
+               }});
   c.push_back({"SetParamCurve (GU.1: a control's curve; Structural when its class changes)", [withChain](Fixture& f) -> Command {
                  withChain(f);
                  return SetParamCurve{chain.fx, "gain", pq::dsp::curvePreset(pq::dsp::CurvePreset::Exponential, -70.0, 35.0), true};

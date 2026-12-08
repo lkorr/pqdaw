@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -178,11 +179,10 @@ public:
       case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
       case How::Active: return d.active ? 1.0 : 0.0;
       case How::MetaData: {  // CV.2: a data knob: the record's field (absent: the field's default)
-        double v = r.def;
-        if (const doc::MetaInstance* m = d.metaAt(b.meta); m != nullptr && m->data != nullptr)
-          if (const meta::DataValue* x = m->data->field(b.name); x != nullptr && x->kind == meta::DataValue::Kind::Number)
-            v = x->number;
-        return dsp::curvePosition(r.info.curve, v, 0.0);
+        // SL.5: on a lane's page the lane's own position (lanes.h "Lane data": All + its spread + its offset).
+        if (const std::optional<LaneControl> lc = lane_ ? laneControl(b, r) : std::nullopt)
+          return doc::lanePosition(lc->values, lc->base, *lane_, lc->all, spreadLanes(*lc, b.device));
+        return dataPosition(b, r);
       }
       case How::GroupSetting:
       case How::Const:
@@ -362,7 +362,13 @@ public:
       case How::GroupSetting:
       case How::Const: dispatch(doc::ops::setDeviceSetting(p, b.device, b.name, std::nullopt)); break;
       case How::MetaSetting: dispatch(doc::ops::setMetaSetting(p, b.device, b.meta, r.type->id, b.name, std::nullopt)); break;
-      case How::MetaData: dispatch(settingEdit(b, r, dsp::curvePosition(r.info.curve, r.def, 0.0))); break;  // CV.2
+      case How::MetaData:
+        if (lane_ && laneControl(b, r)) {  // SL.5: the lane's offset goes: it is All again
+          dispatch(doc::ops::setMetaLaneField(p, b.device, b.name, *lane_, std::nullopt));
+          break;
+        }
+        dispatch(settingEdit(b, r, dsp::curvePosition(r.info.curve, r.def, 0.0)));  // CV.2
+        break;
       case How::Active: {
         const doc::DeviceId one[] = {b.device};
         dispatch(doc::ops::setDevicesActive(p, one, true));
@@ -553,18 +559,18 @@ public:
   uint32_t laneTicks(const doc::Binding& b, LaneTick* out, uint32_t cap) const override {  // FD.11 / FD.12
     sync();
     const Resolved& r = resolved(b);
-    if (!r.info.valid || r.how != How::Param || r.device == nullptr || !lanes(b, *r.device) || mapped(b) != nullptr) return 0;
-    const doc::Device& d = *r.device;
-    const doc::LaneSpread sp = doc::laneSpread(d);
-    const uint32_t mask = doc::laneOffsetMask(d);
+    const std::optional<LaneControl> lc = r.info.valid ? laneControl(b, r) : std::nullopt;  // SL.5: a data knob too
+    if (!lc) return 0;
+    const doc::LaneSpread sp = doc::laneSpread(lc->values, lc->base);
+    const uint32_t mask = doc::laneOffsetMask(lc->values, lc->base);
     if (!sp.on && (mask == 0 || lane_)) return 0;  // (FD.11: offsets alone tick on the master page only)
     const ViewContext::LaneOwner o = ctx_.laneOwner(b.device);
     if (o.lanes == 0) return 0;
-    const double all = devices::storedPosition(r.param, d);
+    const double all = lc->all;
     uint32_t n = 0;
     for (uint32_t i = 0; i < std::min<uint32_t>(o.lanes, doc::kMaxLaneTabs) && n < cap; ++i) {
       if (!sp.on && (mask >> i & 1u) == 0) continue;
-      const double v = std::clamp(all + sp.at(i, o.lanes) + doc::laneOffset(d, i), 0.0, 1.0);
+      const double v = std::clamp(all + sp.at(i, o.lanes) + doc::laneOffset(lc->values, lc->base, i), 0.0, 1.0);
       if (!sp.on && v == all) continue;
       out[n++] = LaneTick{static_cast<float>(v), (o.off >> i & 1u) != 0, lane_ && *lane_ == i};
     }
@@ -573,34 +579,40 @@ public:
   std::optional<SpreadBand> spreadBand(const doc::Binding& b) const override {  // FD.12
     sync();
     const Resolved& r = resolved(b);
-    if (!r.info.valid || r.how != How::Param || r.device == nullptr || !lanes(b, *r.device) || mapped(b) != nullptr) return std::nullopt;
-    const doc::LaneSpread sp = doc::laneSpread(*r.device);
+    const std::optional<LaneControl> lc = r.info.valid ? laneControl(b, r) : std::nullopt;  // SL.5: a data knob too
+    if (!lc) return std::nullopt;
+    const doc::LaneSpread sp = doc::laneSpread(lc->values, lc->base);
     if (!sp.on || ctx_.laneOwner(b.device).lanes == 0) return std::nullopt;
-    const double all = devices::storedPosition(r.param, *r.device);
-    return SpreadBand{all, all + sp.lo, all + sp.hi, lane_.has_value()};
+    return SpreadBand{lc->all, lc->all + sp.lo, lc->all + sp.hi, lane_.has_value()};
   }
   bool spreadTool(const doc::Binding& b) const override {  // FD.12
     sync();
     if (!spreadOn_) return false;
     const Resolved& r = resolved(b);
-    return r.info.valid && r.how == How::Param && r.device != nullptr && lanes(b, *r.device) && mapped(b) == nullptr;
+    return r.info.valid && laneControl(b, r).has_value();
   }
   void setSpread(const doc::Binding& b, double lo, double hi) override {  // FD.12
     if (!spreadTool(b) || ctx_.doc() == nullptr) return;
+    const Resolved& r = resolved(b);
+    const std::optional<LaneControl> lc = laneControl(b, r);
     const std::optional<ViewContext::LaneSpreadTool> tool = ctx_.laneSpreadTool();
     doc::ops::LaneSpreadChange c;
     c.lo = lo;
     c.hi = hi;
-    if (tool && !doc::laneSpread(*resolved(b).device).on) {  // a new spread: the tool's shape and seed
+    if (tool && !doc::laneSpread(lc->values, lc->base).on) {  // a new spread: the tool's shape and seed
       c.shape = tool->shape;
       c.seed = tool->seed;
     }
+    const bool meta = lc->meta;
     const bool own = !inGesture_;
     if (own) begin(b, "Spread");
-    dispatch(doc::ops::setLaneSpread(*ctx_.doc(), b.device, c));
-    if (tool && tool->last != b.device) {  // the control the column's shape, re-roll and Clear act on now
+    // SL.5: a data knob's spread is its engine's lane data (one store gesture, as a control's)
+    dispatch(meta ? doc::ops::setMetaFieldSpread(*ctx_.doc(), b.device, b.name, c) : doc::ops::setLaneSpread(*ctx_.doc(), b.device, c));
+    const std::string field = meta ? b.name : std::string();
+    if (tool && (tool->last != b.device || tool->lastField != field)) {  // the control the column's shape, re-roll and Clear act on now
       ViewContext::LaneSpreadTool t = *tool;
       t.last = b.device;
+      t.lastField = field;
       ctx_.setLaneSpreadTool(t);
     }
     if (own) end();
@@ -609,6 +621,7 @@ public:
     sync();
     return lane_;
   }
+  uint32_t laneCount(doc::DeviceId device) const override { return ctx_.laneOwner(device).lanes; }  // SL.5
   std::optional<uint32_t> laneChannelShown() const override {  // SL.2
     sync();
     if (!lane_) return std::nullopt;
@@ -762,6 +775,37 @@ private:
   }
   // FD.12: the lane count a spread of `d` is placed over (0 without a spread: lanePosition then needs none).
   uint32_t spreadLanes(const doc::Device& d) const { return doc::laneSpread(d).on ? ctx_.laneOwner(d.id).lanes : 0u; }
+  // FD.10 / SL.5: a control's LANES — where its lane offsets and spread are stored (lanes.h "Lane tabs", "Lane data"):
+  // a value block's `value` (its params), a native engine's data knob (its "" instance's laneValues, by the field's
+  // name); `all`: All's knob position. None: the control has no lanes (any other, a macro-mapped one).
+  struct LaneControl {
+    std::span<const doc::DeviceValue> values;
+    std::string_view base;
+    double all = 0.0;
+    bool meta = false;  // a data knob
+  };
+  std::optional<LaneControl> laneControl(const doc::Binding& b, const Resolved& r) const {
+    if (r.device == nullptr) return std::nullopt;
+    const doc::Device& d = *r.device;
+    if (r.how == How::Param && lanes(b, d) && mapped(b) == nullptr)
+      return LaneControl{d.params, doc::kValueParam, devices::storedPosition(r.param, d), false};
+    if (r.how == How::MetaData && b.meta.empty() && doc::isMetaDevice(d)) {
+      const doc::MetaInstance* m = d.metaAt("");
+      return LaneControl{m != nullptr ? std::span<const doc::DeviceValue>(m->laneValues) : std::span<const doc::DeviceValue>(), b.name,
+                         dataPosition(b, r), true};
+    }
+    return std::nullopt;
+  }
+  uint32_t spreadLanes(const LaneControl& lc, doc::DeviceId device) const {
+    return doc::laneSpread(lc.values, lc.base).on ? ctx_.laneOwner(device).lanes : 0u;
+  }
+  // CV.2: a data knob's All position: its record's field (absent: the field's default).
+  double dataPosition(const doc::Binding& b, const Resolved& r) const {
+    double v = r.def;
+    if (const doc::MetaInstance* m = r.device != nullptr ? r.device->metaAt(b.meta) : nullptr; m != nullptr && m->data != nullptr)
+      if (const meta::DataValue* x = m->data->field(b.name); x != nullptr && x->kind == meta::DataValue::Kind::Number) v = x->number;
+    return dsp::curvePosition(r.info.curve, v, 0.0);
+  }
   // FD.10: whether control `b` of `d` has lanes (a value block's `value`).
   static bool lanes(const doc::Binding& b, const doc::Device& d) noexcept {
     return b.kind == doc::BindingKind::Control && b.meta.empty() && b.name == doc::kValueParam && doc::isValueDevice(d);
@@ -970,6 +1014,11 @@ private:
       return doc::ops::setDevicesActive(p, one, v >= 0.5);
     }
     if (r.how == How::MetaSetting) return doc::ops::setMetaSetting(p, b.device, b.meta, r.type->id, b.name, v);
+    if (r.how == How::MetaData && lane_ && laneControl(b, r)) {  // SL.5: a lane page: the lane's offset from All
+      doc::ops::EditResult e = doc::ops::setMetaLaneField(p, b.device, b.name, *lane_, std::clamp(position, 0.0, 1.0));
+      if (e) return e;
+      ctx_.setStatus(e.error().message);
+    }
     if (r.how == How::MetaData) {  // CV.2: the record with the field set (a whole switch's value rounded)
       const doc::MetaInstance* m = r.device != nullptr ? r.device->metaAt(b.meta) : nullptr;
       meta::DataValue rec = m != nullptr && m->data != nullptr && m->data->kind == meta::DataValue::Kind::Record ? *m->data

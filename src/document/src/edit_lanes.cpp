@@ -10,7 +10,9 @@
 #include "edit_paths.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
+#include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/meta/registry.h"
 
 namespace pq::doc::ops {
 
@@ -222,6 +224,185 @@ EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off) {
   return out;
 }
 
+// ---- SL.5: lane data of a native engine (edit_ops.h "SL.5"; lanes.h "Lane data") --------------------------------------
+
+namespace {
+
+struct EngineLanes {
+  const Device* device = nullptr;
+  const meta::Type* type = nullptr;
+  const MetaInstance* inst = nullptr;  // its "" state (null: none stored — the type's default, no lanes)
+};
+Result<EngineLanes> engineLanes(const Project& p, DeviceId engine) {
+  const Device* d = findDevice(p, engine).device;
+  if (d == nullptr) return notFound("device not found");
+  if (!isMetaDevice(*d)) return invalid("only a native engine has lane data");
+  EngineLanes e;
+  e.device = d;
+  e.type = meta::findType(metaDeviceType(*d));
+  if (e.type == nullptr) return invalid("unknown meta module type");
+  e.inst = d->metaAt("");
+  return e;
+}
+std::vector<DeviceValue> laneValuesOf(const EngineLanes& e) { return e.inst != nullptr ? e.inst->laneValues : std::vector<DeviceValue>{}; }
+std::vector<MetaLaneData> laneDataOf(const EngineLanes& e) { return e.inst != nullptr ? e.inst->laneData : std::vector<MetaLaneData>{}; }
+// `values` (sorted, unique) with `name` set to `v` (nullopt: removed); false: nothing changed.
+bool setValueIn(std::vector<DeviceValue>& values, std::string_view name, std::optional<double> v) {
+  const auto it = std::lower_bound(values.begin(), values.end(), name, [](const DeviceValue& x, std::string_view n) { return x.name < n; });
+  const bool here = it != values.end() && it->name == name;
+  if (!v) {
+    if (!here) return false;
+    values.erase(it);
+    return true;
+  }
+  if (here) {
+    if (it->value == *v) return false;
+    it->value = *v;
+    return true;
+  }
+  values.insert(it, DeviceValue{std::string(name), *v});
+  return true;
+}
+// `values` without the spread params of `field` (every field's with `field` empty); false: none there.
+bool dropSpreads(std::vector<DeviceValue>& values, std::string_view field) {
+  return std::erase_if(values, [&](const DeviceValue& v) {
+           std::string_view base;
+           LaneSpreadPart part{};
+           return parseLaneSpreadParam(v.name, base, part) && (field.empty() || base == field);
+         }) != 0;
+}
+// The step that gives `e` this lane state (its "" state added first when the engine has none stored).
+Status putLanes(Steps& k, const EngineLanes& e, std::vector<DeviceValue> values, std::vector<MetaLaneData> data) {
+  if (e.inst == nullptr) {
+    if (values.empty() && data.empty()) return ok();
+    PQ_DOC_TRY(k.add(AddMetaInstance{e.device->id, "", defaultMetaInstance(*e.type)}));
+  } else if (e.inst->laneValues == values && e.inst->laneData == data) {
+    return ok();
+  }
+  return k.add(SetMetaLanes{e.device->id, "", std::move(values), std::move(data)});
+}
+// The lane count N of the cable engine `d`'s module is on (lanes.h laneTabsWidth; 0: none).
+uint32_t engineLaneCount(const Project& p, const LaneWidths& widths, const Device& d) {
+  const DeviceLoc l = findDevice(p, d.id);
+  return l.device != nullptr ? laneTabsWidth(widths, l.list(), *l.device) : 0u;
+}
+Status laneInRange(const Project& p, const Device& d, uint32_t lane, uint32_t* lanes = nullptr) {
+  if (lane >= kMaxLaneTabs) return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  const uint32_t n = engineLaneCount(p, laneWidths(p), d);
+  if (lanes != nullptr) *lanes = n;
+  if (lane >= n)
+    return invalid(n == 0 ? std::string("this module is on no lane cable")
+                          : "lane " + std::to_string(lane + 1) + " is past the cable's " + std::to_string(n) + " lanes");
+  return ok();
+}
+const meta::DataFieldSpec* knobOf(const meta::Type& t, std::string_view field) {
+  const int32_t i = t.dataFieldIndex(field);
+  return i >= 0 ? &t.dataFields[static_cast<size_t>(i)] : nullptr;
+}
+// All's knob position of data knob `f` of `e`.
+double allPosition(const EngineLanes& e, const meta::DataFieldSpec& f) {
+  const meta::DataPtr all = metaLaneData(*e.type, e.inst, 0, 0);
+  const meta::DataValue* x = all != nullptr && all->kind == meta::DataValue::Kind::Record ? all->field(f.name) : nullptr;
+  const double v = x != nullptr && x->kind == meta::DataValue::Kind::Number ? x->number : f.def;
+  return std::clamp(dsp::curvePosition(meta::dataFieldCurve(f), v, 0.0), 0.0, 1.0);
+}
+// `data` without the type's data knobs (an own record's knobs are All's).
+meta::DataPtr withoutKnobs(const meta::Type& t, meta::DataPtr data) {
+  if (data == nullptr || data->kind != meta::DataValue::Kind::Record) return data;
+  meta::DataValue rec = *data;
+  std::erase_if(rec.fields, [&](const auto& f) { return t.dataFieldIndex(f.first) >= 0; });
+  if (rec.fields.size() == data->fields.size()) return data;
+  return std::make_shared<const meta::DataValue>(std::move(rec));
+}
+}  // namespace
+
+EditResult setMetaLaneData(const Project& p, DeviceId engine, uint32_t lane, meta::DataPtr data) {
+  Result<EngineLanes> e = engineLanes(p, engine);
+  if (!e) return std::move(e).error();
+  if (data != nullptr) PQ_DOC_TRY(laneInRange(p, *e->device, lane));
+  else if (lane >= kMaxLaneTabs) return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  std::vector<MetaLaneData> lanes = laneDataOf(*e);
+  const auto it = std::lower_bound(lanes.begin(), lanes.end(), lane, [](const MetaLaneData& x, uint32_t l) { return x.lane < l; });
+  const bool here = it != lanes.end() && it->lane == lane;
+  const bool reset = data == nullptr;
+  if (reset) {
+    if (here) lanes.erase(it);
+  } else {
+    data = withoutKnobs(*e->type, std::move(data));
+    if (here) it->data = std::move(data);
+    else lanes.insert(it, MetaLaneData{lane, std::move(data)});
+  }
+  Edit out = makeEdit(reset ? "Reset Lane Data" : "Lane Data");
+  out.devices.push_back(engine);
+  Steps k(p);
+  PQ_DOC_TRY(putLanes(k, *e, laneValuesOf(*e), std::move(lanes)));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult setMetaLaneField(const Project& p, DeviceId engine, const std::string& field, uint32_t lane, std::optional<double> position) {
+  Result<EngineLanes> e = engineLanes(p, engine);
+  if (!e) return std::move(e).error();
+  const meta::DataFieldSpec* f = knobOf(*e->type, field);
+  if (f == nullptr) return invalid("'" + field + "' is not a data knob of " + std::string(e->type->id));
+  std::vector<DeviceValue> values = laneValuesOf(*e);
+  std::optional<double> offset;
+  if (position) {
+    uint32_t n = 0;
+    PQ_DOC_TRY(laneInRange(p, *e->device, lane, &n));
+    const double spread = laneSpread(values, field).at(lane, n);
+    offset = std::clamp(std::clamp(*position, 0.0, 1.0) - allPosition(*e, *f) - spread, -1.0, 1.0);
+  } else if (lane >= kMaxLaneTabs) {
+    return invalid("a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+  }
+  Edit out = makeEdit(position ? "Lane Value" : "Reset Lane Value");
+  out.devices.push_back(engine);
+  Steps k(p);
+  if (setValueIn(values, laneParamName(field, lane), offset)) PQ_DOC_TRY(putLanes(k, *e, std::move(values), laneDataOf(*e)));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult setMetaFieldSpread(const Project& p, DeviceId engine, const std::string& field, const LaneSpreadChange& change) {
+  Result<EngineLanes> e = engineLanes(p, engine);
+  if (!e) return std::move(e).error();
+  if (knobOf(*e->type, field) == nullptr) return invalid("'" + field + "' is not a data knob of " + std::string(e->type->id));
+  if (change.shape && static_cast<uint8_t>(*change.shape) > static_cast<uint8_t>(SpreadShape::Scatter)) return invalid("no such Spread shape");
+  if (change.seed && *change.seed > kSpreadMaxSeed) return invalid("a spread's seed is 0 ... " + std::to_string(kSpreadMaxSeed));
+  std::vector<DeviceValue> values = laneValuesOf(*e);
+  const LaneSpread now = laneSpread(values, field);
+  // (lo > hi is kept: the lanes in reversed order — SL.4)
+  const double lo = std::clamp(change.lo.value_or(now.lo), -1.0, 1.0), hi = std::clamp(change.hi.value_or(now.hi), -1.0, 1.0);
+  if (now.on || change.lo || change.hi) {
+    setValueIn(values, laneSpreadParamName(field, LaneSpreadPart::Lo), lo);
+    setValueIn(values, laneSpreadParamName(field, LaneSpreadPart::Hi), hi);
+  }
+  const SpreadShape shape = change.shape.value_or(now.shape);
+  const uint32_t seed = change.seed.value_or(now.seed);
+  setValueIn(values, laneSpreadParamName(field, LaneSpreadPart::Shape),
+             shape != SpreadShape::Even ? std::optional<double>(static_cast<double>(shape)) : std::nullopt);
+  setValueIn(values, laneSpreadParamName(field, LaneSpreadPart::Seed),
+             shape == SpreadShape::Random && seed != kLaneSpreadSeed ? std::optional<double>(static_cast<double>(seed)) : std::nullopt);
+  Edit out = makeEdit("Spread");
+  out.devices.push_back(engine);
+  Steps k(p);
+  PQ_DOC_TRY(putLanes(k, *e, std::move(values), laneDataOf(*e)));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult clearMetaFieldSpread(const Project& p, DeviceId engine, const std::string& field) {
+  Result<EngineLanes> e = engineLanes(p, engine);
+  if (!e) return std::move(e).error();
+  Edit out = makeEdit("Clear Spread");
+  out.devices.push_back(engine);
+  Steps k(p);
+  std::vector<DeviceValue> values = laneValuesOf(*e);
+  if (dropSpreads(values, field)) PQ_DOC_TRY(putLanes(k, *e, std::move(values), laneDataOf(*e)));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
 // ---- FD.10: lane tabs (edit_ops.h "FD.10"; lanes.h "Lane tabs") ------------------------------------------------------
 
 EditResult setLaneParam(const Project& p, DeviceId block, uint32_t lane, std::optional<double> position) {
@@ -298,6 +479,31 @@ EditResult dropLanes(const Project& p, DeviceId module, const char* label, const
     for (std::string& n : names) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
     out.devices.push_back(d->id);
   }
+  // SL.5 (lanes.h "Lane data"): the module's native engines' lane data — data knobs' offsets and spreads, own records.
+  for (const Device* d : laneDataEngines(p, module)) {
+    Result<EngineLanes> e = engineLanes(k.doc(), d->id);
+    if (!e || e->inst == nullptr) continue;
+    const bool spread = copyFrom && metaHasSpread(*e->inst);
+    if (copyFrom && ((metaLaneMask(*e->inst) >> *copyFrom & 1u) != 0 || spread)) {  // All := the lane's record
+      if (!widths) widths = laneWidths(p);
+      const uint32_t n = std::max(engineLaneCount(p, *widths, *d), *copyFrom + 1);
+      meta::DataPtr now = metaLaneData(*e->type, e->inst, *copyFrom, n);
+      if (!meta::dataEqual(now, e->inst->data)) PQ_DOC_TRY(k.add(SetMetaData{d->id, "", std::move(now)}));
+      e = engineLanes(k.doc(), d->id);
+      if (!e || e->inst == nullptr) continue;
+    }
+    std::vector<DeviceValue> values = laneValuesOf(*e);
+    std::erase_if(values, [&](const DeviceValue& v) {
+      std::string_view base;
+      uint32_t lane = 0;
+      return parseLaneParam(v.name, base, lane) && drop(lane);
+    });
+    if (spread) dropSpreads(values, {});
+    std::vector<MetaLaneData> data = laneDataOf(*e);
+    std::erase_if(data, [&](const MetaLaneData& x) { return drop(x.lane); });
+    PQ_DOC_TRY(putLanes(k, *e, std::move(values), std::move(data)));
+    out.devices.push_back(d->id);
+  }
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
@@ -362,6 +568,18 @@ EditResult clearLaneSpread(const Project& p, DeviceId module, DeviceId block) {
   std::vector<const Device*> blocks;
   if (block.valid()) blocks.push_back(findDevice(p, block).device);
   else blocks = laneTabBlocks(p, module);
+  // SL.5: a native engine's data knobs (the module's engines, or `block` when it is one).
+  std::vector<const Device*> engines;
+  if (!block.valid()) engines = laneDataEngines(p, module);
+  else if (isMetaDevice(*blocks.front())) engines = blocks;
+  for (const Device* d : engines) {
+    Result<EngineLanes> e = engineLanes(k.doc(), d->id);
+    if (!e || e->inst == nullptr) continue;
+    std::vector<DeviceValue> values = e->inst->laneValues;
+    if (!dropSpreads(values, {})) continue;
+    PQ_DOC_TRY(putLanes(k, *e, std::move(values), e->inst->laneData));
+    out.devices.push_back(d->id);
+  }
   for (const Device* d : blocks) {
     std::vector<std::string> names;
     for (const DeviceValue& v : d->params) {
@@ -550,6 +768,30 @@ EditResult setCableShape(const Project& p, IdSource& ids, DeviceId module, uint3
         if (parseLaneParam(v.name, base, lane) && lane >= lanes) gone.push_back(v.name);
       }
       for (std::string& n : gone) PQ_DOC_TRY(k.add(SetDeviceParam{d->id, std::move(n), std::nullopt}));
+    }
+  }
+  // SL.5 (lanes.h "Lane data"): the same for native engines' lane data (offsets and own records of the lanes gone).
+  std::vector<const Device*> engines;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices)
+      if (const MetaInstance* m = isMetaDevice(*d) ? d->metaAt("") : nullptr; m != nullptr && m->hasLanes()) engines.push_back(d.get());
+  });
+  if (!engines.empty()) {
+    const LaneWidths before = laneWidths(p), after = laneWidths(k.doc());
+    for (const Device* d : engines) {
+      const uint32_t n0 = engineLaneCount(p, before, *d), n1 = engineLaneCount(k.doc(), after, *d);
+      if (n0 == 0 || n0 == n1) continue;
+      Result<EngineLanes> e = engineLanes(k.doc(), d->id);
+      if (!e || e->inst == nullptr) continue;
+      std::vector<DeviceValue> values = e->inst->laneValues;
+      std::erase_if(values, [&](const DeviceValue& v) {
+        std::string_view base;
+        uint32_t lane = 0;
+        return parseLaneParam(v.name, base, lane) && lane >= lanes;
+      });
+      std::vector<MetaLaneData> data = e->inst->laneData;
+      std::erase_if(data, [&](const MetaLaneData& x) { return x.lane >= lanes; });
+      PQ_DOC_TRY(putLanes(k, *e, std::move(values), std::move(data)));
     }
   }
   batchOf(out).commands = std::move(k.commands);

@@ -832,6 +832,10 @@ struct LoweredProject {
     // its first lane). An instance k ≥ 1 names the same `device`, path, type and data; its slot is its own
     // (LowerOptions::metaSlotOf was asked for index | k << 8).
     uint32_t instance = 0;
+    // SL.5: the N of the replicated group the engine runs in (0: not replicated). `data` is lane `instance`'s record
+    // (lanes.h metaLaneData: its own record, data knobs' lane offsets and spread); the link resolves it the same way
+    // after a data edit (no compile).
+    uint32_t lanes = 0;
     meta::DataPtr data;  // the instance's (or the type's default)
     std::vector<uint8_t> modulated;  // TMM.8: per param of the type, 1 = modulated (its table must not bake it)
     // (TMM.8-fix: LowerOptions::metaSlotOf is asked for index | variant << 16, meta::Type::tableVariant; `request.index`

@@ -870,8 +870,10 @@ EditResult setConvolutionIr(const Project& p, DeviceId group, SampleId sample);
 // clamped, at most dsp::kImagerMaxNodes; scale and boost kept), or a whole preset (modules.h imagerPresetCurve: nodes,
 // scale 1, boost on). Data writes, one undo step each: no compile — the link re-designs the FIR pair off the audio
 // thread and the new engine fades in. Errors: NotFound (no such device), InvalidArgument (not a Stereo Imager).
-EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes);
-EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset);
+// SL.5 (lanes.h "Lane data"): with `lane`, lane `lane`'s own record instead (setMetaLaneData; the first edit of a lane
+// starts from All's record: its nodes as All has them).
+EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes, std::optional<uint32_t> lane = std::nullopt);
+EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset, std::optional<uint32_t> lane = std::nullopt);
 EditResult setConvolutionPrep(const Project& p, DeviceId group, const dsp::ConvPrep& prep);
 // CV.2: PRESET `k` (modules.h convPreset) on Convolution Reverb `group` (the group itself): built-in IR k (no sample),
 // the prep params back to the whole IR, and the preset's Predelay, Low Cut, High Cut, Width and Gain on the knobs (Mix
@@ -1205,6 +1207,25 @@ EditResult setLaneSpread(const Project& p, DeviceId block, const LaneSpreadChang
 // The spread of `block` removed (lo, hi, shape, seed; nothing when it has none) — or, with `block` invalid, of every
 // control of module `module`. One undo step, Structural.
 EditResult clearLaneSpread(const Project& p, DeviceId module, DeviceId block = {});
+// SL.5 (pq/document/lanes.h "Lane data"; docs/plans/SL.md "SL.5"): the LANE DATA of native engine `engine` (a
+// "meta:<type>" block; its own state, path ""), one SetMetaLanes each (MetaData: never a compile; the link prepares
+// the lanes whose record changed). Refused (InvalidArgument) for a block that is no native engine, a lane at or past
+// the N of the cable its module is on (a removal always goes), a field that is no data knob of its type.
+// setMetaLaneData: lane `lane`'s own record (null: removed — the lane follows All); stored without the type's data
+// knobs (they are All's: lanes.h). Data that equals what the lane plays from All alone is stored all the same (an own
+// record stays the lane's until it is reset).
+EditResult setMetaLaneData(const Project& p, DeviceId engine, uint32_t lane, meta::DataPtr data);
+// Data knob `field` on lane `lane`'s page at knob position `position`: its offset becomes position − All − spread i
+// (nullopt: removed), as setLaneParam does for a value block.
+EditResult setMetaLaneField(const Project& p, DeviceId engine, const std::string& field, uint32_t lane, std::optional<double> position);
+// Data knob `field`'s live spread, as setLaneSpread (ends −1 … 1; lo > hi is kept: the lanes in reversed order).
+EditResult setMetaFieldSpread(const Project& p, DeviceId engine, const std::string& field, const LaneSpreadChange& change);
+// The spread of data knob `field` (every data knob's with `field` empty) of `engine` removed.
+EditResult clearMetaFieldSpread(const Project& p, DeviceId engine, const std::string& field = {});
+// resetLane / copyLaneToAll / resetAllLanes / clearLaneSpread (module-wide) / setLaneCount / setLaneStereo treat the
+// lane data of the module's engines (lanes.h laneDataEngines) as its controls' lane values: Reset Lane drops lane i's
+// offsets and own record; Copy Lane to All makes lane i's resolved record (metaLaneData) All's and drops every lane's
+// data and spread; a smaller N drops the lanes that are gone.
 
 // ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
 // What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …

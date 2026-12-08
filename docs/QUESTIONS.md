@@ -4434,3 +4434,16 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   drop Y / Z as letters (24 letters).
 - **Choice:** (1) and keep Y / Z as letters: the most reversible; MX.13's rational form may give the inner loop a
   name.
+
+
+## Q?-SL.5-a · 2026-12-08 · SL.5 · Where a data knob's lane values live, and whose data knobs an own lane record has
+- **Context:** the plan stores a data knob's lane offsets / spread "in the instance's settings". An instance's settings
+  are structural (a change recompiles) and a native engine's own ("") instance holds none by rule (checks.cpp); lane
+  data must be the MetaData class (no compile, the link re-prepares). And an own lane record (the Imager's curve on tab
+  k) is a whole record: if it kept its own Scale / Boost, turning All's Scale would stop moving that lane.
+- **Options:** (1) a separate list `MetaInstance::laneValues` with the value-block names, edited by one MetaData command
+  `SetMetaLanes`; an own record never holds the data knobs (ops strip them, the resolution takes All's + the lane's
+  offset / spread); (2) the settings list with a per-name class (lane names MetaData, others Structural) and own records
+  keeping their knobs.
+- **Choice:** (1): names and resolution exactly as the plan; only the list differs. A lane's Scale is All's + its
+  offset / spread on every lane, own curve or not.

@@ -9,6 +9,12 @@
 //   - the JIT renders it to the interpreter's bits
 //   - a Convolution Reverb / a Stereo Imager on 8 stereo lanes: 8 engines, each its own history, ONE prepared IR
 //   - mono lanes are still refused, with the words that say what to do
+// SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): the Stereo Imager's DATA per lane —
+//   - own curves on lanes 1 and 3: lane k IS the plain Imager with lane k's curve (Linear and Minimum); the others All's
+//   - a Scale spread (Even) over 4 lanes: lane k is the plain Imager at the scale the spread gives it; a Boost lane value
+//     moves that lane only
+//   - the JIT renders lane data to the interpreter's bits
+//   - 8 engines: lanes with equal records share ONE prepared kernel; a lane's data edit (no compile) re-prepares it
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -16,6 +22,7 @@
 #include <functional>
 
 #include "lanes_fixture.h"
+#include "pq/meta/imager.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -408,4 +415,155 @@ TEST_CASE("SL.3 refusal: mono lanes into a Stereo Imager, a Convolution Reverb, 
     CHECK(r.error.empty());
     CHECK(r.cut[0] == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
   }
+}
+
+// ---- SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): the Stereo Imager's DATA per lane -----------------------------
+
+namespace {
+
+std::vector<dsp::ImagerNode> curveA() { return {{150.0, -0.9}, {1200.0, 0.4}, {7000.0, 0.8}}; }
+std::vector<dsp::ImagerNode> curveB() { return {{300.0, 0.7}, {3000.0, -0.6}}; }
+DeviceId engineOf(const Song& s, DeviceId module) {
+  const std::optional<StereoImagerInfo> info = stereoImagerInfo(*s.store.current(), module);
+  REQUIRE(info);
+  return info->roles.eq;
+}
+// All's record of the placed Imager with one data knob set to `v`.
+void setKnob(Song& s, DeviceId module, const char* field, double v) {
+  const DeviceId eq = engineOf(s, module);
+  const MetaInstance* in = findDevice(*s.store.current(), eq).device->metaAt("");
+  meta::DataValue rec = *in->data;
+  for (auto& [k, f] : rec.fields)
+    if (k == field) f = meta::DataValue::num(v);
+  run(s, ops::setMetaData(*s.store.current(), eq, "", std::string(meta::kImagerType), std::make_shared<const meta::DataValue>(std::move(rec))));
+}
+double allScale(const Song& s, DeviceId module) { return stereoImagerInfo(*s.store.current(), module)->curve.scale; }
+// Lane `lane` of the Imager on 4 lanes with `onLanes` edits against the plain Imager with `plain` edits.
+void sameAsPlain(const Case& k, uint32_t lane, const std::function<void(Song&, const Circuit&, DeviceId)>& onLaneEdits,
+                 const std::function<void(Song&, const Circuit&, DeviceId)>& plain, double* moved = nullptr) {
+  CAPTURE(lane);
+  const Rendered a = onLanes(k, lane, onLaneEdits).r, b = alone(k, lane, plain).r;
+  const double p = std::max(peak(b.L), peak(b.R));
+  CHECK(p > 1e-3);
+  CHECK(maxDiff(a.L, b.L) <= kSame * p);
+  CHECK(maxDiff(a.R, b.R) <= kSame * p);
+  if (moved != nullptr) {  // how far the lane is from the module without lane data (that it changed at all)
+    const Rendered was = onLanes(k, lane).r;
+    *moved = std::max(maxDiff(a.L, was.L), maxDiff(a.R, was.R)) / p;
+  }
+}
+
+}  // namespace
+
+TEST_CASE("SL.5 per-lane curves: a Stereo Imager on 4 stereo lanes with its own curves on lanes 1 and 3 — lane k is the plain "
+          "Imager with lane k's curve (Linear and Minimum)") {
+  for (const dsp::ImagerMode mode : {dsp::ImagerMode::Minimum, dsp::ImagerMode::Linear}) {
+    const Case k = imagerCase(mode);
+    CAPTURE(k.name);
+    auto curves = [](Song& s, const Circuit&, DeviceId m) {
+      run(s, ops::setImagerCurve(*s.store.current(), m, curveA(), 1u));
+      run(s, ops::setImagerCurve(*s.store.current(), m, curveB(), 3u));
+    };
+    for (uint32_t lane = 0; lane < kN; ++lane) {
+      double moved = 0.0;
+      if (lane == 1)
+        sameAsPlain(k, lane, curves, [](Song& s, const Circuit&, DeviceId m) { run(s, ops::setImagerCurve(*s.store.current(), m, curveA())); }, &moved);
+      else if (lane == 3)
+        sameAsPlain(k, lane, curves, [](Song& s, const Circuit&, DeviceId m) { run(s, ops::setImagerCurve(*s.store.current(), m, curveB())); }, &moved);
+      else
+        sameAsPlain(k, lane, curves, {}, &moved);
+      if (lane == 1 || lane == 3) CHECK(moved > 1e-2);  // (its own curve is heard)
+      else CHECK(moved == 0.0);                          // (All's: untouched)
+    }
+  }
+}
+
+TEST_CASE("SL.5 Scale spread Even over 4 stereo lanes: lane k is the plain Imager at the scale its spread gives; a Boost lane value "
+          "is that lane's only") {
+  const Case k = imagerCase(dsp::ImagerMode::Minimum);
+  constexpr double kLo = -0.2, kHi = 0.2;
+  auto spread = [](Song& s, const Circuit&, DeviceId m) {
+    ops::LaneSpreadChange c;
+    c.lo = kLo, c.hi = kHi;
+    run(s, ops::setMetaFieldSpread(*s.store.current(), engineOf(s, m), "scale", c));
+  };
+  for (uint32_t lane = 0; lane < kN; ++lane) {
+    // Scale's knob: linear over −2 … +2; lane k at All's position + lo + (hi − lo) · t_k.
+    auto plain = [lane](Song& s, const Circuit&, DeviceId m) {
+      const double all = (allScale(s, m) + 2.0) / 4.0;
+      const double pos = std::clamp(all + kLo + (kHi - kLo) * spreadFraction(SpreadShape::Even, kN, kLaneSpreadSeed, lane), 0.0, 1.0);
+      setKnob(s, m, "scale", -2.0 + 4.0 * pos);
+    };
+    double moved = 0.0;
+    sameAsPlain(k, lane, spread, plain, &moved);
+    CHECK(moved > 1e-3);  // (every lane of an Even spread of ±0.2 around 100 % is off 100 %)
+  }
+  // Boost off on lane 2 only.
+  auto boost = [](Song& s, const Circuit&, DeviceId m) { run(s, ops::setMetaLaneField(*s.store.current(), engineOf(s, m), "boost", 2, 0.0)); };
+  for (uint32_t lane = 0; lane < kN; ++lane) {
+    double moved = 0.0;
+    if (lane == 2) sameAsPlain(k, lane, boost, [](Song& s, const Circuit&, DeviceId m) { setKnob(s, m, "boost", 0.0); }, &moved);
+    else sameAsPlain(k, lane, boost, {}, &moved);
+    if (lane == 2) CHECK(moved > 1e-3);
+    else CHECK(moved == 0.0);
+  }
+}
+
+TEST_CASE("SL.5 JIT: a Stereo Imager with per-lane curves and a Scale spread renders to the interpreter's bits") {
+  const Case k = imagerCase(dsp::ImagerMode::Linear);
+  auto edits = [](Song& s, const Circuit&, DeviceId m) {
+    run(s, ops::setImagerCurve(*s.store.current(), m, curveA(), 2u));
+    ops::LaneSpreadChange c;
+    c.lo = 0.1, c.hi = -0.15;
+    run(s, ops::setMetaFieldSpread(*s.store.current(), engineOf(s, m), "scale", c));
+  };
+  for (const uint32_t lane : {0u, 2u}) {
+    CAPTURE(lane);
+    const Rendered a = onLanes(k, lane, edits).r, b = onLanes(k, lane, edits, true).r;
+    CHECK(peak(a.L) > 1e-3);
+    CHECK(sameBits(a.L, b.L));
+    CHECK(sameBits(a.R, b.R));
+  }
+}
+
+TEST_CASE("SL.5 kernels: a Stereo Imager on 8 stereo lanes — lanes with the same record share one prepared kernel; a lane edit "
+          "re-prepares that lane only") {
+  Song s;
+  IdSource ids;
+  Circuit c(ids);
+  const LaneModuleRoles p = lanes(c, LaneModule::Pack, 8, true);
+  for (uint32_t i = 0; i < 8; ++i) c.wire(source(c, i % 4), "out", p.lane[i], kMainPort);
+  StereoImagerOptions o;
+  o.inGroup = c.group;
+  o.preset = ImagerPreset::Tilt;
+  StereoImagerRoles r;
+  c.take(stereoImagerBlocks(ids, o, &r));
+  c.wire(p.group, kMainPort, r.group, kMainPort);
+  c.out(lanes(c, LaneModule::Merge, 8, true, r.group, kMainPort).group, kMainPort);
+  s.place(c.set);
+  const DeviceId g = pastedOf(s, c, r.group), eq = engineOf(s, g);
+  // Lanes 1 and 5 the same own curve, lane 6 another: three records (All's, A, B) over eight engines.
+  run(s, ops::setImagerCurve(*s.store.current(), g, curveA(), 1u));
+  run(s, ops::setImagerCurve(*s.store.current(), g, curveA(), 5u));
+  run(s, ops::setImagerCurve(*s.store.current(), g, curveB(), 6u));
+  Player player(s.store.current());
+  std::vector<float> L, R;
+  player.run(40, L, R);
+  CHECK(player.link->lastError().empty());
+  CHECK(peak(L) > 1e-3);
+  app::ProjectLink::ConvolverMemory mem = player.link->convolverMemory(eq);
+  CHECK(mem.engines == 8);
+  CHECK(mem.kernels == 3);
+  // Lane 6 given curve A too (a data edit: no compile): two kernels — lane 6 re-prepared onto A's.
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { player.link->onDocumentChange(e); });
+  player.link->flush();
+  const uint64_t compiles = player.link->stats().compiles;
+  run(s, ops::setImagerCurve(*s.store.current(), g, curveA(), 6u));
+  player.link->flush();
+  CHECK(player.link->stats().compiles == compiles);
+  player.run(40, L, R);
+  CHECK(player.link->lastError().empty());
+  mem = player.link->convolverMemory(eq);
+  CHECK(mem.engines == 8);
+  CHECK(mem.kernels == 2);
 }

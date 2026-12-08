@@ -230,17 +230,31 @@ EditResult imagerDataEdit(const Project& p, const ImagerAt& at, meta::DataPtr va
 
 }  // namespace
 
-EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes) {
+// SL.5: lane `lane`'s own record set to `value` (lanes.h "Lane data"), under the imager edit's name.
+EditResult imagerLaneEdit(const Project& p, const ImagerAt& at, uint32_t lane, meta::DataPtr value, const char* name) {
+  Result<Edit> data = setMetaLaneData(p, at.engine, lane, std::move(value));
+  if (!data) return std::move(data).error();
+  batchOf(*data).label = name;
+  return data;
+}
+
+EditResult setImagerCurve(const Project& p, DeviceId group, std::vector<dsp::ImagerNode> nodes, std::optional<uint32_t> lane) {
   Result<ImagerAt> at = imagerAt(p, group);
   if (!at) return std::move(at).error();
   const Device* d = findDevice(p, at->engine).device;
   const MetaInstance* in = d != nullptr ? d->metaAt("") : nullptr;
+  if (lane) {  // SL.5: the lane's own record (its first edit starts from All's)
+    const meta::DataValue* own = in != nullptr ? in->laneRecord(*lane) : nullptr;
+    const meta::DataValue* from = own != nullptr ? own : in != nullptr ? in->data.get() : nullptr;
+    return imagerLaneEdit(p, *at, *lane, meta::imagerWithNodes(from, std::move(nodes)), "Set Imager Curve");
+  }
   return imagerDataEdit(p, *at, meta::imagerWithNodes(in != nullptr ? in->data.get() : nullptr, std::move(nodes)), "Set Imager Curve");
 }
 
-EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset) {
+EditResult setImagerPreset(const Project& p, DeviceId group, ImagerPreset preset, std::optional<uint32_t> lane) {
   Result<ImagerAt> at = imagerAt(p, group);
   if (!at) return std::move(at).error();
+  if (lane) return imagerLaneEdit(p, *at, *lane, meta::imagerData(imagerPresetCurve(preset)), "Imager Preset");  // SL.5
   return imagerDataEdit(p, *at, meta::imagerData(imagerPresetCurve(preset)), "Imager Preset");
 }
 

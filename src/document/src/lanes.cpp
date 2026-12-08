@@ -2,6 +2,8 @@
 #include "pq/document/lanes.h"
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -213,23 +215,31 @@ std::string_view laneParamBase(std::string_view name) noexcept {
   return name;
 }
 
-double laneOffset(const Device& d, uint32_t lane) {
+namespace {
+const DeviceValue* valueOf(std::span<const DeviceValue> values, std::string_view name) noexcept {
+  const auto it = std::lower_bound(values.begin(), values.end(), name, [](const DeviceValue& v, std::string_view n) { return v.name < n; });
+  return it != values.end() && it->name == name ? &*it : nullptr;
+}
+}  // namespace
+
+double laneOffset(std::span<const DeviceValue> values, std::string_view base, uint32_t lane) {
   if (lane >= kMaxLaneTabs) return 0.0;
-  const DeviceValue* v = d.param(laneParamName(kValueParam, lane));
+  const DeviceValue* v = valueOf(values, laneParamName(base, lane));
   return v != nullptr ? v->value : 0.0;
 }
+double laneOffset(const Device& d, uint32_t lane) { return laneOffset(d.params, kValueParam, lane); }
 
 double LaneSpread::at(uint32_t lane, uint32_t lanes) const noexcept {
   if (!on) return 0.0;
   return lo + (hi - lo) * static_cast<double>(spreadFraction(shape, lanes, seed, lane));
 }
 
-LaneSpread laneSpread(const Device& d) noexcept {
+LaneSpread laneSpread(std::span<const DeviceValue> values, std::string_view base) noexcept {
   LaneSpread s;
-  for (const DeviceValue& v : d.params) {  // (sorted by name: the four sit together; a scan is as cheap)
-    std::string_view base;
+  for (const DeviceValue& v : values) {  // (sorted by name: the four sit together; a scan is as cheap)
+    std::string_view b;
     LaneSpreadPart part{};
-    if (!parseLaneSpreadParam(v.name, base, part) || base != kValueParam) continue;
+    if (!parseLaneSpreadParam(v.name, b, part) || b != base) continue;
     switch (part) {
       case LaneSpreadPart::Lo: s.on = true, s.lo = v.value; break;
       case LaneSpreadPart::Hi: s.on = true, s.hi = v.value; break;
@@ -239,20 +249,25 @@ LaneSpread laneSpread(const Device& d) noexcept {
   }
   return s;
 }
+LaneSpread laneSpread(const Device& d) noexcept { return laneSpread(d.params, kValueParam); }
 
+double lanePosition(std::span<const DeviceValue> values, std::string_view base, uint32_t lane, double all, uint32_t lanes) {
+  return std::clamp(all + laneSpread(values, base).at(lane, lanes) + laneOffset(values, base, lane), 0.0, 1.0);
+}
 double lanePosition(const Device& d, uint32_t lane, double all, uint32_t lanes) {
-  return std::clamp(all + laneSpread(d).at(lane, lanes) + laneOffset(d, lane), 0.0, 1.0);
+  return lanePosition(d.params, kValueParam, lane, all, lanes);
 }
 
-uint32_t laneOffsetMask(const Device& d) noexcept {
+uint32_t laneOffsetMask(std::span<const DeviceValue> values, std::string_view base) noexcept {
   uint32_t m = 0;
-  for (const DeviceValue& v : d.params) {
-    std::string_view base;
+  for (const DeviceValue& v : values) {
+    std::string_view b;
     uint32_t lane = 0;
-    if (parseLaneParam(v.name, base, lane)) m |= uint32_t{1} << lane;
+    if (parseLaneParam(v.name, b, lane) && (base.empty() || b == base)) m |= uint32_t{1} << lane;
   }
   return m;
 }
+uint32_t laneOffsetMask(const Device& d) noexcept { return laneOffsetMask(d.params); }
 
 LaneTabsOwner laneTabsOwner(const LaneWidths& widths, const std::vector<DevicePtr>& list, const Device& d) {
   if (widths.on.empty()) return {};
@@ -289,12 +304,100 @@ std::vector<const Device*> laneTabBlocks(const Project& p, DeviceId module) {
 uint32_t moduleLaneOffsets(const Project& p, DeviceId module) {
   uint32_t m = 0;
   for (const Device* d : laneTabBlocks(p, module)) m |= laneOffsetMask(*d);
+  for (const Device* d : laneDataEngines(p, module)) m |= metaLaneMask(*d->metaAt(""));  // SL.5
   return m;
 }
 
 bool moduleHasSpread(const Project& p, DeviceId module) {
   for (const Device* d : laneTabBlocks(p, module))
     if (laneSpread(*d).on) return true;
+  for (const Device* d : laneDataEngines(p, module))  // SL.5
+    if (metaHasSpread(*d->metaAt(""))) return true;
+  return false;
+}
+
+// ---- SL.5: lane data --------------------------------------------------------------------------------------------------
+
+namespace {
+// `rec` (a record) with field `name` set to number `v`.
+void setNumber(meta::DataValue& rec, std::string_view name, double v) {
+  for (auto& [k, f] : rec.fields)
+    if (k == name) {
+      f = meta::DataValue::num(v);
+      return;
+    }
+  const auto at = std::lower_bound(rec.fields.begin(), rec.fields.end(), name, [](const auto& f, std::string_view n) { return f.first < n; });
+  rec.fields.emplace(at, std::string(name), meta::DataValue::num(v));
+}
+double numberOr(const meta::DataValue* rec, std::string_view name, double def) noexcept {
+  const meta::DataValue* f = rec != nullptr && rec->kind == meta::DataValue::Kind::Record ? rec->field(name) : nullptr;
+  return f != nullptr && f->kind == meta::DataValue::Kind::Number ? f->number : def;
+}
+}  // namespace
+
+meta::DataPtr metaLaneData(const meta::Type& t, const MetaInstance* inst, uint32_t lane, uint32_t lanes) {
+  const bool own = inst != nullptr && inst->type == t.id;
+  meta::DataPtr all = own && inst->data != nullptr ? inst->data : t.defaultData != nullptr ? t.defaultData() : nullptr;
+  if (!own || !inst->hasLanes() || lanes == 0 || lane >= lanes || lane >= kMaxLaneTabs) return all;
+  const meta::DataValue* record = inst->laneRecord(lane);
+  std::optional<meta::DataValue> out;
+  if (record != nullptr && record->kind == meta::DataValue::Kind::Record) out = *record;
+  for (const meta::DataFieldSpec& f : t.dataFields) {
+    const double offset = laneOffset(inst->laneValues, f.name, lane);
+    const LaneSpread spread = laneSpread(inst->laneValues, f.name);
+    const double allValue = numberOr(all.get(), f.name, f.def);
+    if (offset == 0.0 && !spread.on) {
+      if (out) setNumber(*out, f.name, allValue);  // (an own record's knobs are All's)
+      continue;
+    }
+    const dsp::Curve curve = meta::dataFieldCurve(f);
+    const double pos = std::clamp(dsp::curvePosition(curve, allValue, 0.0) + spread.at(lane, lanes) + offset, 0.0, 1.0);
+    double v = dsp::evalCurve(curve, pos);
+    if (f.steps >= 2 && f.max != f.min) {  // a stepped knob: its nearest step
+      const double step = (f.max - f.min) / static_cast<double>(f.steps - 1);
+      v = f.min + std::round((v - f.min) / step) * step;
+    }
+    if (!out) out = all != nullptr && all->kind == meta::DataValue::Kind::Record ? *all : meta::DataValue::record({});
+    setNumber(*out, f.name, v);
+  }
+  if (!out) return all;
+  return std::make_shared<const meta::DataValue>(std::move(*out));
+}
+
+std::vector<const Device*> laneDataEngines(const Project& p, DeviceId module) {
+  std::vector<const Device*> out;
+  const DeviceLoc l = findDevice(p, module);
+  if (l.device == nullptr) return out;
+  auto has = [](const Device& d) {
+    const MetaInstance* m = isMetaDevice(d) ? d.metaAt("") : nullptr;
+    return m != nullptr && m->hasLanes();
+  };
+  if (has(*l.device)) out.push_back(l.device);
+  if (!isGroupDevice(*l.device)) return out;
+  for (const Device* d : groupMembersDeep(l.list(), module))
+    if (has(*d)) out.push_back(d);
+  return out;
+}
+
+uint32_t metaLaneMask(const MetaInstance& inst) noexcept {
+  uint32_t m = laneOffsetMask(inst.laneValues);
+  for (const MetaLaneData& x : inst.laneData)
+    if (x.lane < kMaxLaneTabs) m |= uint32_t{1} << x.lane;
+  return m;
+}
+
+LaneSpread controlSpread(const Device& d, std::string_view field) noexcept {
+  if (field.empty()) return laneSpread(d);
+  const MetaInstance* m = d.metaAt("");
+  return m != nullptr ? laneSpread(m->laneValues, field) : LaneSpread{};
+}
+
+bool metaHasSpread(const MetaInstance& inst) noexcept {
+  for (const DeviceValue& v : inst.laneValues) {
+    std::string_view base;
+    LaneSpreadPart part{};
+    if (parseLaneSpreadParam(v.name, base, part) && (part == LaneSpreadPart::Lo || part == LaneSpreadPart::Hi)) return true;
+  }
   return false;
 }
 

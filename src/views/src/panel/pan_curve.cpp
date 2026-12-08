@@ -15,6 +15,7 @@
 #include "../meta/faces.h"
 #include "elements_internal.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/model.h"
 #include "pq/document/modules.h"
 #include "pq/meta/imager.h"
@@ -107,6 +108,7 @@ public:
     const Vec2 centre[2] = {{shown_.centreX, plot.y0}, {shown_.centreX, plot.y1}};
     p.dashed(centre, 0.8f, 3.0f, 3.0f, ui::rgba(255, 255, 255, 110));
     const Rgba shade = ui::rgba(6, 8, 12, 150);  // under a line: it reads over any picture
+    if (shown_.ghost.size() >= 2) p.polyline(shown_.ghost, 1.0f, ui::mulAlpha(th.face.handle, 0.3f));  // SL.5: All's, behind
     if (shown_.eff.size() >= 2) {  // Scale is not 100 %: the drawn curve dimmed, what is heard bright
       p.polyline(shown_.line, 1.0f, ui::mulAlpha(th.face.handle, 0.5f));
       p.polyline(shown_.eff, 2.6f, shade);
@@ -269,7 +271,9 @@ public:
     body = "Where each frequency is panned, drawn on the stereo image (up: frequency; across: left \xE2\x80\xA6 right). Drag on "
            "the picture to draw: the stroke replaces the curve over the frequencies it covers. Drag a node to move it "
            "(Shift: fine; Ctrl: keep its frequency); double-click a node to delete it, the empty picture to add one. "
-           "Right-click: Reset curve and the presets. With Scale off 100 % the brighter line is what is heard.";
+           "Right-click: Reset curve and the presets. With Scale off 100 % the brighter line is what is heard. On a lane's "
+           "page (its tab) the lane's own curve is drawn and edited, All's faintly behind it; Reset lane curve gives the lane "
+           "back to All.";
   }
 
   // ---- tests ----
@@ -316,16 +320,31 @@ private:
   }
 
   // The engine's curve (decoded when its data changes: the data is immutable, held so its address is not reused).
+  // SL.5: on a lane page (PanelTarget::laneShown) the lane's record (doc::metaLaneData: its own record, else All's; its
+  // Scale / Boost with their lane offsets and spread), All's curve kept for the ghost behind it.
   const dsp::ImagerCurve& curve(const PanelTarget& t) const {
-    meta::DataPtr d;
+    Source src;
+    const doc::MetaInstance* in = nullptr;
     if (const doc::Binding* b = binding()) {
       const doc::Project* p = t.project();
       const doc::Device* dev = p != nullptr ? doc::findDevice(*p, b->device).device : nullptr;
-      if (const doc::MetaInstance* in = dev != nullptr ? dev->metaAt(b->meta) : nullptr) d = in->data;
+      in = dev != nullptr ? dev->metaAt(b->meta) : nullptr;
+      if (in != nullptr) src.all = in->data;
+      if (const std::optional<uint32_t> lane = t.laneShown(); lane && dev != nullptr) {
+        src.lane = lane;
+        src.lanes = std::max(t.laneCount(dev->id), *lane + 1);
+        if (in != nullptr) {
+          src.values = in->laneValues;
+          for (const doc::MetaLaneData& x : in->laneData)
+            if (x.lane == *lane) src.own = x.data;
+        }
+      }
     }
-    if (!decoded_ || d != data_) {
-      data_ = std::move(d);
-      curve_ = meta::imagerCurve(data_.get());
+    if (!decoded_ || !(src == src_)) {
+      src_ = std::move(src);
+      const meta::DataPtr shown = src_.lane ? doc::metaLaneData(meta::imagerType(), in, *src_.lane, src_.lanes) : src_.all;
+      curve_ = meta::imagerCurve(shown.get());
+      ghost_ = src_.own != nullptr ? std::optional<dsp::ImagerCurve>(meta::imagerCurve(src_.all.get())) : std::nullopt;
       decoded_ = true;
       ++rev_;
     }
@@ -341,6 +360,8 @@ private:
     ++shown_.builds;
     shown_.nodes = c.nodes;
     shown_.scale = c.scale;
+    shown_.lane = src_.lane;  // SL.5
+    shown_.ownLane = src_.own != nullptr;
     shown_.plot = m.rect();
     shown_.centreX = m.xOfPan(0.0);
     // Sample points: evenly up the axis, and every node's own frequency (its turn is drawn exactly).
@@ -352,6 +373,7 @@ private:
     std::sort(units_.begin(), units_.end());
     shown_.line.clear();
     shown_.eff.clear();
+    shown_.ghost.clear();
     const bool scaled = c.scale != 1.0;
     for (const float u : units_) {
       const double hz = m.plot.axis.hz(u);
@@ -359,6 +381,7 @@ private:
       const double pan = dsp::imagerPan(c.nodes, hz);
       shown_.line.push_back({m.xOfPan(pan), y});
       if (scaled) shown_.eff.push_back({m.xOfPan(std::clamp(c.scale * pan, -1.0, 1.0)), y});
+      if (ghost_) shown_.ghost.push_back({m.xOfPan(dsp::imagerPan(ghost_->nodes, hz)), y});  // SL.5: All's, as drawn
     }
     shown_.handles.clear();
     for (const dsp::ImagerNode& n : c.nodes) shown_.handles.push_back({m.xOfPan(n.pan), m.yOfHz(n.freq)});
@@ -376,9 +399,11 @@ private:
     return at;
   }
 
+  // SL.5: on a lane page, the lane's own record (its first edit copies All's in: ops::setImagerCurve).
   void write(PanelTarget& t, std::vector<dsp::ImagerNode> nodes) {
     const doc::DeviceId engine = binding()->device;
-    (void)t.run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, std::move(nodes)); });
+    const std::optional<uint32_t> lane = t.laneShown();
+    (void)t.run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, std::move(nodes), lane); });
   }
 
   // ---- the freehand stroke: x per row of y (a function of frequency: the latest x of a row wins) ----
@@ -438,25 +463,32 @@ private:
     const doc::DeviceId engine = b->device;
     PanelTarget* target = &t;
     const std::vector<dsp::ImagerNode>& nodes = curve(t).nodes;
+    // SL.5: on a lane page every item edits the lane's own record (presets too); "Reset lane curve" gives it back to All.
+    const std::optional<uint32_t> lane = t.laneShown();
     std::vector<ui::MenuItem> menu;
     if (at >= 0 && static_cast<size_t>(at) < nodes.size()) {
       std::vector<dsp::ImagerNode> next = nodes;
       next.erase(next.begin() + at);
-      menu.push_back(ui::MenuItem::item("Delete node", [target, engine, next = std::move(next)] {
-        (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, next); });
+      menu.push_back(ui::MenuItem::item("Delete node", [target, engine, lane, next = std::move(next)] {
+        (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, next, lane); });
       }));
       menu.push_back(ui::MenuItem::sep());
     }
-    ui::MenuItem reset = ui::MenuItem::item("Reset curve", [target, engine] {
-      (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, {}); });
+    ui::MenuItem reset = ui::MenuItem::item("Reset curve", [target, engine, lane] {
+      (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerCurve(p, engine, {}, lane); });
     });
     reset.enabled = !nodes.empty();
     menu.push_back(std::move(reset));
+    if (lane && src_.own != nullptr) {
+      menu.push_back(ui::MenuItem::item("Reset lane curve", [target, engine, lane] {
+        (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setMetaLaneData(p, engine, *lane, nullptr); });
+      }));
+    }
     menu.push_back(ui::MenuItem::sep());
     for (uint32_t k = 0; k < doc::kImagerPresetCount; ++k) {
       const auto preset = static_cast<doc::ImagerPreset>(k);
-      menu.push_back(ui::MenuItem::item(std::string(doc::imagerPresetName(preset)), [target, engine, preset] {
-        (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerPreset(p, engine, preset); });
+      menu.push_back(ui::MenuItem::item(std::string(doc::imagerPresetName(preset)), [target, engine, preset, lane] {
+        (void)target->run([&](const doc::Project& p, doc::IdSource&) { return doc::ops::setImagerPreset(p, engine, preset, lane); });
       }));
     }
     (void)ui::openContextMenu(*host, e.device, std::move(menu));
@@ -464,7 +496,19 @@ private:
   }
 
   std::shared_ptr<MetaFace> image_;  // the Stereo Image face under the element (shared with its `stereoimage` element)
-  mutable meta::DataPtr data_;
+  // What the shown curve was decoded from (the data are immutable, held so their addresses are not reused). SL.5: on a
+  // lane page also the lane, N, the data knobs' lane values and the lane's own record.
+  struct Source {
+    meta::DataPtr all, own;
+    std::optional<uint32_t> lane;
+    uint32_t lanes = 0;
+    std::vector<doc::DeviceValue> values;
+    bool operator==(const Source& o) const noexcept {
+      return all == o.all && own == o.own && lane == o.lane && lanes == o.lanes && values == o.values;
+    }
+  };
+  mutable Source src_;
+  mutable std::optional<dsp::ImagerCurve> ghost_;  // SL.5: All's curve behind a lane's own
   mutable dsp::ImagerCurve curve_;
   mutable bool decoded_ = false;
   mutable uint64_t rev_ = 0;
