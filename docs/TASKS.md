@@ -1140,7 +1140,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
 
 ## TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08; plan docs/plans/TD.md)
-- [ ] **TM.1 Tab menu: "Modules" (was "Meta modules") first and selected; atoms gone from tabs / All / Recent, still found by search (ranked last)** (plan TD §TM.1)
+- [x] **TM.1 Tab menu: "Modules" (was "Meta modules") first and selected; atoms gone from tabs / All / Recent, still found by search (ranked last)** (plan TD §TM.1) *(merged; typing before picking a tab searches All (Q?-TM.1-a); an exact name ranks first, atoms included)*
 - [ ] **MB.1 Multiband Split: 2–5 bands, one stereo port per band, LR4 / LR2 / 1-pole crossovers (ST4b's), phase-compensated tree, per-band Gain / Mute / Solo** (plan TD §MB.1; after TM.1, same lane)
 - [ ] **MB.2 Multiband Split face: filter display with crossover handles (X) and band dots (Y gain), spectrum behind, band rows** 👁 (plan TD §MB.2; after MB.1)
 - [x] **TD.1 Transient Detector (ST4b's detector, fixture `tools/fixtures/st4b_detector_model.py`): Bang + Amount outs, Threshold / Retrigger / Lookahead (`lead`), sidechain; Envelope Mode Gate | Trigger** (plan TD §TD.1) *(merged; Threshold default 0.5 from a sweep; Q?-TD.1-a; atom ≈ 21 ns per stereo frame; no live check)*

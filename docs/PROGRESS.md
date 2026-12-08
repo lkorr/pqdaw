@@ -2279,3 +2279,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_dsp 349/349 after fixing 2 saw-assuming tests; pq_tests_meta wavetable* 14/14; -Affected -Slow (retried at 4/2 after a low-memory kill) 83/85 → playback_s1/s2 fixtures stale since TD.2 re-recorded (Envelope panel only; wav kept), 2/2; ship pq_bench_dsp OK.
 - Perf / CPU-efficiency check: ship ns / 8-voice frame: saw 16.2 (was ≈ 134), sine 27.7 (≈ 136), triangle / square / drawn ≈ 138 unchanged. Aliasing (worst bin, ×2): saw −150.5 exact vs −75.5 table; exact square −40.9 vs table −90.1, triangle −60.4 vs −107 → table kept for them.
 - Notes: Q?-WS.1-a (exact set, level 0 vs speed rule; BLEP/BLAMP at breakpoints proposed), Q?-WS.1-b (modulated Shape keeps the speed band); not checked live.
+
+## 2026-12-08 · TM.1 · task/TM.1-tab-menu-modules
+- Did: tabs Modules (first, opens selected), All, Instruments, Audio / MIDI effects, Visualisers, Plugins, User library, Recent; no Atoms tab, atoms hidden with an empty query, listed after other matches when searching; an exact name (case-folded, matching case breaks ties) ranks first, atoms included; typing before a tab is picked searches All, clearing returns to Modules (Q?-TM.1-a); user-facing "meta module" → "module".
+- Verified: pq_tests_views default tier 1288/1288 (35 skipped); pq_tests_library 26/26; real-dispatch tests (tab order, no atoms on open, search + place, exact-name Enter). Goldens: project-node-menu (+ -midi, -plugins), browser-panel / -search / -plugins / -hotswap (label only).
+- Perf / CPU-efficiency check: no hot path; atoms skipped in the scan, one comparison in the sort.
+- Notes: not checked live.
