@@ -194,6 +194,9 @@ void registerTransferElement(void (*reg)(std::string_view kind, std::string_view
 void registerMathElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // MX.11: the circuit area (circuit_element.cpp, kind "circuit").
+// MX.12: the Math face's function plot (math_plot_element.cpp, kind "mathplot").
+void registerMathPlotElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                         std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 void registerCircuitElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                         std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // FD.2: the lane modules' N chip (lane_element.cpp, kind "lanecount").
@@ -217,6 +220,29 @@ void registerArpElements(void (*reg)(std::string_view kind, std::string_view lab
 // MX.3: a "scope" bound to several signals (doc::elementTraces) is a trace scope (trace_element.cpp); its style fields.
 std::span<const StyleSpec> traceScopeStyle() noexcept;
 std::unique_ptr<Element> makeTraceScope(const doc::PanelElement& desc);
+// MX.12: the NEWEST sample of every signal of a trace tap — the trace scopes' shared window of it (trace_element.cpp
+// TraceWindow: one read of the ring per feed update, whoever polls first), so a display beside the scopes costs no read
+// of its own. `twin`: a trace scope's element (kind "scope", the tap's signals as its bindings) naming the tap.
+// hold() in a paint (acquires the window), poll() per host poll (true: new frames), letGo() when no longer painted.
+class TraceTail {
+public:
+  TraceTail();
+  ~TraceTail();
+  TraceTail(const TraceTail&) = delete;
+  TraceTail& operator=(const TraceTail&) = delete;
+  bool hold(PanelTarget& t, const doc::PanelElement& twin);  // false: no feed
+  bool poll(PanelTarget& t, const doc::PanelElement& twin);
+  void letGo();
+  bool held() const noexcept;
+  bool live() const noexcept;
+  float newest(size_t slot) const noexcept;  // NaN: none
+  VoiceTapReader* reader(PanelTarget& t, const doc::PanelElement& twin) const;  // Element::voiceReader
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  uint64_t seen_ = 0;
+};
 
 // The curve editor (curve_element.cpp).
 std::span<const StyleSpec> curveElementStyle() noexcept;

@@ -121,7 +121,7 @@ bool mathExprFeedbackDelayed(const MathExpr& e);
 // MX.10: the reference of an equation WITH state, one sample per step(): every delay holds its operand's last n values,
 // y the last results; all 0 after construction and reset() (the engine's z1 starts at 0 and resets with the other
 // stateful atoms). Same rules as mathExprReference otherwise (double). For an equation without delays step() is
-// mathExprReference.
+// mathExprReference. Copyable (a copy carries the state: MX.12's plot forks one after a settling run).
 class MathExprSimulator {
 public:
   explicit MathExprSimulator(MathExpr e);
@@ -135,6 +135,7 @@ private:
   std::vector<std::vector<double>> history_;   // by node: a ring of its operand's last n values
   std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
   std::vector<double> now_;                    // by node: this sample's delayed value
+  std::vector<double> in_;                     // by delay node: its operand this sample (step's scratch)
 };
 
 // The function names the grammar knows (the face's hints; the tests cover each).

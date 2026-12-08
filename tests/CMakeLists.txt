@@ -666,6 +666,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_delay_tap.cpp  # DT.1: the Delay Tap's time law, note values, its group
     document/test_math_module.cpp  # MX.6: the Math module (sides by letter, the equation edit one undo step + save / load, letters added / removed, the trace tap's lowering)
     document/test_math_circuit.cpp  # MX.9: equation <-> circuit of single-op Math modules (round trip, scheduled atom counts, inner edits + undo, plain group, save / load, depth)
+    document/test_math_plot.cpp  # MX.12: the Math face's plot data (static curve with clean steps; response vs analytic one-pole / biquad; nonlinear, unstable)
     document/test_math_expr.cpp  # MX.6: the equation parser (precedence, implicit multiply, errors), reference rules, compiled atoms vs reference, atom counts
     document/test_lanes.cpp  # FD.2: lane cables (the lane modules, laneWidths' estimate and bound groups, setLaneCount, the lowering's rules, the refusal words)
     document/test_spread.cpp  # FD.3: Spread (shapes, Scatter's ratio rule, setSpread one undo step, N on connect, ranged value blocks, a sub-blocked delay loop)

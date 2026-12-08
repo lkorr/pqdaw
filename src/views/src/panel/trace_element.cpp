@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -189,6 +190,10 @@ public:
     return true;
   }
   uint64_t version() const noexcept { return version_; }
+  // MX.12: slot k's newest sample (NaN: none read).
+  float newest(size_t k) const noexcept {
+    return k < ch_.size() && !ch_[k].empty() ? ch_[k].back() : std::numeric_limits<float>::quiet_NaN();
+  }
   // Slot k's samples of the frame shown (empty: none).
   std::span<const float> shown(size_t k) const noexcept {
     if (frame_.span < 2 || k >= ch_.size() || ch_[k].size() < static_cast<size_t>(frame_.start) + frame_.span) return {};
@@ -424,6 +429,66 @@ private:
 };
 
 }  // namespace
+
+// ---- MX.12: TraceTail (elements_internal.h) ----
+struct TraceTail::Impl {
+  std::shared_ptr<TraceWindow> window;
+  bool held = false;
+  struct Reader final : VoiceTapReader {
+    TraceWindow* window = nullptr;
+    uint32_t read(std::span<FaceVoice>) override { return 0; }
+    uint64_t serial() const noexcept override { return 0; }
+    bool live() const noexcept override { return window != nullptr && window->live(); }
+  } reader;
+  bool sync(PanelTarget& t, const doc::PanelElement& twin) {
+    devices::SpectrumFeed* f = t.traceFeed(twin);
+    if (window && window->is(f)) return true;
+    letGo();
+    window.reset();
+    if (f == nullptr) return false;
+    window = TraceWindow::of(*f);
+    return true;
+  }
+  void letGo() {
+    if (held && window) window->release();
+    held = false;
+  }
+};
+
+TraceTail::TraceTail() : impl_(std::make_unique<Impl>()) {}
+TraceTail::~TraceTail() { impl_->letGo(); }
+
+bool TraceTail::hold(PanelTarget& t, const doc::PanelElement& twin) {
+  if (!impl_->sync(t, twin)) return false;
+  if (!impl_->held) {
+    impl_->window->acquire(-1);  // (every slot: the face's strips and its Out scope read them all already)
+    impl_->held = true;
+    (void)impl_->window->update();
+  }
+  return true;
+}
+
+bool TraceTail::poll(PanelTarget& t, const doc::PanelElement& twin) {
+  if (!impl_->held) return false;
+  if (!impl_->sync(t, twin)) return true;  // (its feed went)
+  const uint64_t before = seen_;
+  (void)impl_->window->update();  // (shared: whichever reader polls first reads the ring)
+  seen_ = impl_->window->version();
+  return seen_ != before;
+}
+
+void TraceTail::letGo() { impl_->letGo(); }
+bool TraceTail::held() const noexcept { return impl_->held; }
+bool TraceTail::live() const noexcept { return impl_->held && impl_->window && impl_->window->live(); }
+
+float TraceTail::newest(size_t slot) const noexcept {
+  return impl_->held && impl_->window ? impl_->window->newest(slot) : std::numeric_limits<float>::quiet_NaN();
+}
+
+VoiceTapReader* TraceTail::reader(PanelTarget& t, const doc::PanelElement& twin) const {
+  impl_->reader.window = impl_->held ? impl_->window.get() : nullptr;
+  return impl_->held || t.traceFeed(twin) != nullptr ? &impl_->reader : nullptr;
+}
 
 std::span<const StyleSpec> traceScopeStyle() noexcept {
   static constexpr StyleSpec kStyle[] = {

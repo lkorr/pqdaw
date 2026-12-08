@@ -1485,11 +1485,12 @@ double MathExprSimulator::step(const std::array<double, kMathLetters>& values, d
   ev.y = out;
   // Every delay's operand this sample (y = this result), all read before any ring moves: a delay inside another's
   // operand gives its value of this sample.
-  std::vector<double> in(delayNodes_.size());
-  for (size_t k = 0; k < delayNodes_.size(); ++k) in[k] = ev.at(e_.nodes[static_cast<size_t>(delayNodes_[k])].args[0]);
+  // (MX.12: the operands in a member: a step allocates nothing — the face's plot runs thousands of them)
+  in_.resize(delayNodes_.size());
+  for (size_t k = 0; k < delayNodes_.size(); ++k) in_[k] = ev.at(e_.nodes[static_cast<size_t>(delayNodes_[k])].args[0]);
   for (size_t k = 0; k < delayNodes_.size(); ++k) {
     const size_t i = static_cast<size_t>(delayNodes_[k]);
-    history_[i][at_[i]] = in[k];
+    history_[i][at_[i]] = in_[k];
     at_[i] = (at_[i] + 1) % static_cast<uint32_t>(history_[i].size());
   }
   return out;
