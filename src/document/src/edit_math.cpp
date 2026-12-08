@@ -1,4 +1,4 @@
-// MX.6: the Math module's equation edit (pq/document/edit_ops.h "MX.6"; pq/document/modules.h "the Math module").
+// MX.6 / MX.9: the Math module's equation edit (pq/document/edit_ops.h "MX.6"; pq/document/modules.h "the Math module").
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,11 +18,13 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
   MathExprError err;
   const std::optional<MathExpr> e = parseMathExpr(text, &err);
   if (!e) return invalid(err.message + " (at " + std::to_string(err.offset + 1) + ")");
-  const Track* track = findDevice(p, math).track;
+  const DeviceLoc loc = findDevice(p, math);
+  const Track* track = loc.track;
   Edit out = makeEdit("Math Equation");
   Steps k(p);
-  // The old equation's blocks go (their wires with them: into the group's Out, from the sides and Tolerance), and the
-  // sides of the letters no longer used (the cables into their jacks and values with them).
+  // The old equation's blocks go — a leaf's atoms and constants, else the child modules with all inside them (their
+  // wires with them: into the group's Out, from the sides and the Tolerance jack) —, the sides of the letters no longer
+  // used (the cables into their jacks and values with them) and the Tolerance jack of an equation without == / !=.
   std::vector<DeviceId> gone = info->roles.op;
   MathRoles roles = info->roles;
   roles.op.clear();
@@ -33,18 +35,58 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
     gone.push_back(s.in);
     s = {};
   }
+  if (roles.toleranceIn.valid() && !e->tolerance) {
+    gone.push_back(roles.toleranceIn);
+    roles.toleranceIn = {};
+  }
+  // (The cables into Out go by themselves: one from a side that stays — the equation was a letter — would add to the
+  // new result.)
+  for (const Wire& w : wiresOf(p))
+    if (w.to == math && w.param == kGroupOutPort) {
+      PQ_DOC_TRY(k.add(RemoveWire{w.id}));
+    }
   PQ_DOC_TRY(k.removeAll(gone));
   auto place = [&](const BlockSet& set) -> Status {
     PQ_DOC_TRY(k.addBlocks(track->id, set));
-    for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
+    for (const DevicePtr& d : set.devices)
+      if (d->group == math) out.devices.push_back(d->id);
     return ok();
   };
   for (uint32_t l = 0; l < kMathLetters; ++l)
     if (e->uses(l) && !roles.sides[l].valid()) {
       PQ_DOC_TRY(place(mathSideBlocks(ids, math, l, 0.0, roles.sides[l])));
     }
+  if (e->tolerance && !roles.toleranceIn.valid()) {
+    PQ_DOC_TRY(place(mathToleranceBlocks(ids, math, roles.tolerance, roles.toleranceIn)));
+    // MX.9: inside a Math module the Tolerance is the enclosing one's — a cable from its jack, made on the way up where
+    // an enclosing module has none yet (its equation is about to read == through this one). (Read from `p`: the
+    // scratch document's modules are mid-edit — no expression until the new blocks are in.)
+    DeviceId inner = roles.toleranceIn;
+    for (DeviceId at = loc.device->group; at.valid();) {
+      const std::optional<MathInfo> outer = mathInfo(p, at);
+      if (!outer) break;
+      DeviceId jack = outer->roles.toleranceIn;
+      const bool had = jack.valid();
+      if (!had) {
+        PQ_DOC_TRY(k.addBlocks(track->id, mathToleranceBlocks(ids, at, outer->roles.tolerance, jack)));
+      }
+      Wire w;
+      w.id = ids.wire();
+      w.from = jack;
+      w.port = std::string(kMainPort);
+      w.to = inner;
+      w.param = std::string(kMainPort);
+      PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
+      if (had) break;  // (it is cabled to those around it already)
+      inner = jack;
+      at = findDevice(p, at).device->group;
+    }
+  }
   PQ_DOC_TRY(place(mathEquationBlocks(ids, *e, roles)));
-  PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles))}));
+  // The face: compact inside a Math module (modules.h mathPanel), as the module's was otherwise.
+  const bool child = loc.device->group.valid() && mathInfo(p, loc.device->group).has_value();
+  const bool compact = child || (loc.device->hasPanel() && mathPanelCompact(*loc.device->panel));
+  PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles, compact))}));
   batchOf(out).commands = std::move(k.commands);
   return out;
 }

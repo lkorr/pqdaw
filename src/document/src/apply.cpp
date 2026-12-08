@@ -3069,6 +3069,146 @@ Snapshot finishPanels(const Snapshot& s, ChangeSet& cs) {
   return np ? Snapshot(std::move(np)) : s;
 }
 
+// MX.9 (modules.h "the Math module", TWO-WAY; docs/plans/MX.md "MX.9" "Sync, one hook"): after the whole command, every
+// Math group whose inside the command changed — a block, a cable or a group in it added, removed or edited; the typed
+// value of a module inside it — and every Math group around such a one has its equation printed again from its circuit
+// (mathCircuitEquation) and stored on its panel (mathPanel rebuilt for the new text). A circuit that is no expression
+// makes the group a plain group: the equation element leaves its panel, its Tolerance block loses the role. Part of the
+// command (one undo step); no edit knows about it. Free while the touched tracks hold no Math module; a knob turn
+// costs one device lookup unless the knob is a typed value inside a module inside a Math module.
+Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
+  // The devices of the tracks the command touched (a cable edit names no track: its ends' tracks), and which of their
+  // groups are Math modules (the group of a Tolerance block).
+  struct Side {
+    const Project& p;
+    std::unordered_map<uint32_t, const Device*> device;
+    std::unordered_set<uint32_t> math;
+    std::unordered_set<const Track*> seen;
+    void add(const Track* t) {
+      if (t == nullptr || !seen.insert(t).second) return;
+      for (const DevicePtr& d : t->devices) {
+        device.emplace(d->id.value, d.get());
+        if (!d->settings.empty() && d->group.valid() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) math.insert(d->group.value);
+      }
+    }
+    const Device* find(DeviceId id, bool search) {
+      auto it = device.find(id.value);
+      if (it == device.end() && search) {
+        add(findDevice(p, id).track);
+        it = device.find(id.value);
+      }
+      return it != device.end() ? it->second : nullptr;
+    }
+  };
+  Side now{*s, {}, {}, {}}, was{*before, {}, {}, {}};
+  std::vector<DeviceId> at;  // the groups whose inside changed
+  // Free while no touched track holds a Math module: a scan of those tracks' blocks, nothing built. (A cable edit
+  // names no track: its ends' tracks; a batch of many cables: the whole project.)
+  bool any = false;
+  if (cs.structural() && (!cs.devices.empty() || !cs.wires.empty())) {
+    const auto holdsMath = [](const Track* t) {
+      if (t != nullptr)
+        for (const DevicePtr& d : t->devices)
+          if (!d->settings.empty() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) return true;
+      return false;
+    };
+    for (const Project* p : {s.get(), before.get()}) {
+      for (const TrackId id : cs.tracks) any = any || holdsMath(findTrackPtr(*p, id));
+      if (any || cs.wires.empty()) continue;
+      if (cs.wires.size() > 16) {
+        forEachTrack(*p, [&](const Track& t, const Track*) { any = any || holdsMath(&t); });
+        continue;
+      }
+      for (const WireId w : cs.wires)
+        if (const Wire* x = findWire(*p, w))
+          for (const DeviceId end : {x->from, x->to})
+            if (end.valid() && !any) any = holdsMath(findDevice(*p, end).track);
+    }
+  }
+  if (any) {
+    for (Side* side : {&now, &was}) {
+      for (const TrackId id : cs.tracks) side->add(findTrackPtr(side->p, id));
+      const auto note = [&](DeviceId id, bool search) {
+        const Device* d = side->find(id, search);
+        if (d == nullptr) return;
+        if (isGroupDevice(*d)) at.push_back(d->id);
+        if (d->group.valid()) at.push_back(d->group);
+      };
+      for (const DeviceId d : cs.devices) note(d, false);
+      for (const WireId w : cs.wires)
+        if (const Wire* x = findWire(side->p, w)) {
+          if (x->from.valid()) note(x->from, true);
+          if (x->to.valid()) note(x->to, true);
+        }
+    }
+  }
+  // A knob: only a value block right inside a Math circuit matters (two scans of its track, nothing built).
+  for (const ParamRef& r : cs.params) {
+    if (r.kind != ParamKind::DeviceParam) continue;
+    const DeviceLoc l = findDevice(*s, DeviceId{r.owner});
+    if (l.device == nullptr || !isValueDevice(*l.device) || !l.device->group.valid()) continue;
+    const uint32_t role = mathRole(*l.device);
+    if (role == kMathToleranceRole) continue;
+    DeviceId reads = l.device->group;  // role 0: a value block of a circuit
+    if (role != 0) {  // a typed value: the module AROUND its module prints it (a module's own letters are its inputs)
+      reads = {};
+      for (const DevicePtr& d : l.track->devices)
+        if (d->id == l.device->group) reads = d->group;
+    }
+    if (!reads.valid()) continue;
+    for (const DevicePtr& d : l.track->devices)
+      if (d->group == reads && !d->settings.empty() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) {
+        at.push_back(reads);
+        break;
+      }
+  }
+  if (at.empty()) return s;
+  std::sort(at.begin(), at.end());
+  at.erase(std::unique(at.begin(), at.end()), at.end());
+  std::vector<DeviceId> math;  // the Math groups among them and around them
+  for (const DeviceId g : at) {
+    DeviceId x = g;
+    for (uint32_t depth = 0; x.valid() && depth <= kMaxGroupDepth; ++depth) {
+      const Device* d = now.find(x, true);
+      if (d == nullptr) break;  // (a group the command removed)
+      if (now.math.count(x.value) != 0 && std::find(math.begin(), math.end(), x) == math.end()) math.push_back(x);
+      x = d->group;
+    }
+  }
+  if (math.empty()) return s;
+  MathCircuits circuits(*s);
+  Snapshot cur = s;
+  for (const DeviceId m : math) {
+    const std::optional<MathInfo> info = mathInfo(*s, m);
+    const std::optional<std::string> text = circuits.equation(m);
+    if (text && *text == info->equation) continue;
+    const Device& g = *findDevice(*s, m).device;
+    const std::optional<MathExpr> e = text ? parseMathExpr(*text) : std::nullopt;
+    PanelPtr panel;
+    if (e) {
+      panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, g.hasPanel() && mathPanelCompact(*g.panel)));
+    } else if (g.hasPanel()) {  // a plain group: the equation element goes, the rest of the face stays
+      Panel plain = *g.panel;
+      std::erase_if(plain.elements, [](const PanelElement& x) { return x.kind == kMathEquationKind; });
+      if (!plain.empty()) panel = std::make_shared<const Panel>(std::move(plain));
+    }
+    const auto taps = [](const PanelPtr& x) { return x ? panelTaps(*x) : std::vector<PanelTap>{}; };
+    const ChangeFlag cls = taps(panel) == taps(g.panel) ? kChangeMeta : kChangeStructural;
+    if (Res r = editDeviceAt(cur, m, cs, cls, [&](Device& d) {
+          d.panel = panel;
+          return ok();
+        }))
+      cur = std::move(r).value();
+    if (e) continue;
+    if (Res r = editDeviceAt(cur, info->roles.tolerance, cs, kChangeMeta, [&](Device& d) {
+          std::erase_if(d.settings, [](const DeviceValue& v) { return v.name == kMathRoleSetting; });
+          return ok();
+        }))
+      cur = std::move(r).value();
+  }
+  return cur;
+}
+
 // T5.3: after the whole command (a Batch's steps may separate two clips and join them again), the crossfades whose
 // clips are no longer adjacent are dropped, on the audio tracks the command touched.
 Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
@@ -3152,6 +3292,10 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
     cur = finishControlMappings(cur, changes);  // VP.9
+    changes.normalize();
+  }
+  if (cur != s && (changes.structural() || !changes.params.empty())) {  // MX.9: a Math group's text follows its circuit
+    cur = finishMath(s, cur, changes);
     changes.normalize();
   }
   if (cur != s && changes.has(kChangeSequence)) {

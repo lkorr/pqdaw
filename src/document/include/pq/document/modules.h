@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -512,17 +513,36 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //            Depth cables into the value add in units (lower.h depthInUnits).
 //            A IS THE CHAIN INPUT: while the equation uses A, the Math group's In terminal is wired into A's jack.
 //            Other letters are jacks only; an equation without A leaves the group's In unread.
-//   Tolerance a value block (role kMathToleranceRole; 0 … 1 on an Exp0 curve, default 1e-3) read by == and != only
-//   the equation  the group's direct atom blocks and its unroled value blocks (constants): mathExprCompile's program
-//            placed as blocks (mathEquationBlocks) — constants folded, common subexpressions one block, `x*y + z` one
-//            muladd, guards only where a constant does not make them moot (A / 2 is one mul; A * (1 - B) a sub and a
-//            mul) — sides → … → the group's Out. A comparison or logic as the outermost operation leaves a gate on Out.
+//   Tolerance a value block (role kMathToleranceRole; 0 … 1 on an Exp0 curve, default 1e-3) read by == and != only.
+//            MX.9: while the equation has == or != the Tolerance has a JACK like a letter's — a pass-through child group
+//            of the same role (MathRoles::toleranceIn) whose normal the value block is; the equation reads the jack. A
+//            Math module inside a Math module gets the enclosing one's Tolerance through it (a cable from the outer
+//            jack: one Tolerance control for the whole equation). The face shows no jack for it.
+//   the equation  MX.9 (docs/plans/MX.md "MX.9–MX.12 · Math is a container of Math modules"): ONE MATH MODULE PER
+//            OPERATION. An equation of at most one operation (`A * B`, `1 - A`, `clip(A, -1, 1)`, `A ^ 2`, `2 * pi * A`;
+//            constant operands are part of the operation) is a LEAF: the group's direct atom blocks and its unroled
+//            value blocks (constants) — mathExprCompile's program placed as blocks: constants folded, guards only
+//            where a constant does not make them moot (A / 2 is one mul). An equation with more operations holds one
+//            CHILD MATH MODULE per operator / function call (math_expr.h mathExprModules: equal subexpressions are one
+//            child feeding several; each child a full Math group built by mathBlocks with its own single-operation
+//            equation, letters in operand order, sides, normals and a compact face without scopes — no trace tap),
+//            cabled sides → children → the group's Out (a child's A through its main input, its other letters through
+//            their jacks). Groups flatten (lower.h "GROUPS"), so what the engine schedules is the atoms of every
+//            operation; what reaches across two operations is the optimiser's (pq/graph/optimise.h: `x * y + z` one
+//            muladd, −(−x), x + (−y) …), not this module's. A comparison or logic as the outermost operation leaves a
+//            gate on Out.
 //   the text the canonical equation (mathExprText) is the `text` style field of the panel's "equation" element (the
 //            one string home: settings are numbers; the panel is rebuilt with every equation anyway, in the same undo
-//            step). ops::setMathEquation parses a new text and rebuilds: the equation's blocks are swapped, a new
-//            letter gets its side, a letter no longer used loses its side and the cables into it, surviving letters
-//            keep child group, value, cables (ids unchanged), the wires from Out stay. A hand-edited circuit keeps the
-//            stored text (no recognition pass: QUESTIONS Q?-MX.2-a).
+//            step). ops::setMathEquation parses a new text and rebuilds: the equation's blocks (atoms, constants, child
+//            groups with all inside them) are swapped, a new letter gets its side, a letter no longer used loses its
+//            side and the cables into it, surviving letters keep child group, value, cables (ids unchanged), the wires
+//            from Out stay.
+//   TWO-WAY (MX.9)  the circuit inside is the truth and the text follows it: after every command that changes blocks,
+//            cables or typed values inside a Math group, the equation is printed again from the circuit
+//            (mathCircuitEquation) and stored, in the same undo step, for that group and every Math group around it
+//            (apply.cpp finishMath: the one place; no edit knows about it). A circuit that is no expression any more
+//            makes the group a PLAIN GROUP: the equation element leaves the panel and the Tolerance block loses its
+//            role (mathInfo: not a Math module); everything else stays. One way — only undo brings the equation back.
 // NO NaN / INF OUT for finite inputs: math_expr.h "SEMANTICS" (÷ by |b| < 1e-9 → 0, mod 0 → a, pow, log, sqrt, wrap /
 // fold / clip by 0 → 0 …).
 //   soft clip  softclip(x) and the Matrix's Guard: c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c (six atoms, no
@@ -556,8 +576,11 @@ struct MathSide {
 struct MathRoles {
   DeviceId group;
   std::array<MathSide, kMathLetters> sides;  // by letter; invalid: not used
-  DeviceId tolerance;
-  std::vector<DeviceId> op;  // the equation's blocks (atoms and constants)
+  DeviceId tolerance;    // the Tolerance value block
+  DeviceId toleranceIn;  // MX.9: its jack (a child group; what == / != read), invalid while the equation has neither
+  // The equation's blocks: a leaf's atoms and constants; else the child Math modules (MX.9: every direct member
+  // without a role that is an atom, a value block or a group).
+  std::vector<DeviceId> op;
 };
 struct MathOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
@@ -569,23 +592,59 @@ struct MathOptions {
   double tolerance = kMathDefaultTolerance;
   uint32_t oversample = 0;  // the group's `oversample` exponent (0: none)
   bool active = true;
+  bool compact = false;  // MX.9: the compact face (mathPanel): a module inside a Math module
 };
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o = {}, MathRoles* roles = nullptr);
+// MX.9: the same for a parsed equation (`o.equation` unread).
+BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, MathRoles* roles = nullptr);
 // One side of Math group `group`: letter's child group, its value block (typed `value`, in units), the normal between
 // them and, for A, the wire from the group's In terminal.
 BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side);
-// The blocks of equation `e` inside `roles.group`, reading its sides and Tolerance, the result wired into the group's
-// Out terminal: what mathBlocks and ops::setMathEquation place.
+// MX.9: the Tolerance jack of Math group `group` (a pass-through child group, `tolerance` — the value block — its
+// normal); its id in `jack`.
+BlockSet mathToleranceBlocks(IdSource& ids, DeviceId group, DeviceId tolerance, DeviceId& jack);
+// The blocks of equation `e` inside `roles.group`, reading its sides and its Tolerance jack, the result wired into the
+// group's Out terminal: what mathBlocks and ops::setMathEquation place. A leaf's atoms, else the child Math modules and
+// the cables between them (MX.9, above).
 BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles);
-// The face of a Math group with equation `e` (its canonical text stored on the equation element).
-Panel mathPanel(const MathExpr& e, const MathRoles& roles);
-// The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op` is every direct atom / unroled
-// value block; `equation` the stored text ("" when the panel lost its equation element).
+// The face of a Math group with equation `e` (its canonical text stored on the equation element). `compact` (MX.9: a
+// module inside a Math module): the equation, a row per letter (jack, letter, typed value) and the Out jack — no scope,
+// so no trace tap: an equation's inside costs what its atoms cost.
+Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false);
+// Whether `panel` is a Math module's compact face (no scope on it).
+bool mathPanelCompact(const Panel& panel) noexcept;
+// The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op`: above; `equation` the stored
+// text ("" when the panel lost its equation element).
 struct MathInfo {
   MathRoles roles;
   std::string equation;
 };
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
+// MX.9 (above "TWO-WAY"): the equation Math group `group`'s inner circuit computes, canonical (mathExprText), or nullopt
+// when the inside is not a pure expression. A LEAF prints its stored equation while what its Out reads is exactly that
+// equation's blocks. Otherwise the circuit is walked back from the Out terminal: a letter's side prints the letter; a
+// child Math module its own (printed) equation with each of its letters replaced by what is cabled into that input
+// (several cables into one input: their sum, as the engine adds them; none: the input's typed value, to 6 digits; the
+// brackets the precedence asks for); an unroled value block nothing drives its value. A shared child prints once per
+// use. Not printable: a block of any other kind on the way (an atom, a non-Math group, a cable from outside the group),
+// a switched-off child, nothing into Out, a loop, a typed value something modulates. What Out does not read is not
+// looked at (a block added inside and not cabled yet changes nothing). Whose Tolerance a child's == reads is no part
+// of the text. O(what Out reads).
+std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group);
+// The same for several groups of one project (finishMath: a group and those around it), sharing the wire index and
+// every group's result.
+class MathCircuits {
+public:
+  explicit MathCircuits(const Project& p);
+  ~MathCircuits();
+  MathCircuits(const MathCircuits&) = delete;
+  MathCircuits& operator=(const MathCircuits&) = delete;
+  std::optional<std::string> equation(DeviceId group);
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 // ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (docs/plans/FD.md "Design", "FD.2"; lanes.h; lower.h "Lane cables") --
 // A LANE CABLE is a cable N channels wide (N = 2, 4, 8, 16 in total, not per ear): every block on it runs once per lane

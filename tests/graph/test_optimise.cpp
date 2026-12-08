@@ -602,6 +602,110 @@ TEST_CASE("optimise: x·0 and x+0 when the analysis proves them exact") {
   checkEquivalent(r);
 }
 
+TEST_CASE("optimise: MX.9 — negations into add / sub / mul, a gate read as a number and tested again, a comparison and a "
+          "max(c, x) a lower bound decides: exact for NaN, ±inf and −0 too") {
+  // s and t step through an ordinary signal, NaN, +inf, −inf, −0 and +0 (every pair of them over the run).
+  const char* src = R"(patch M {
+  in x : audio
+  in y : audio
+  out o1 : audio
+  out o2 : audio
+  out o3 : audio
+  out o4 : audio
+  out o5 : audio
+  out o6 : audio
+  out o7 : audio
+  out o8 : audio
+  out o9 : audio
+  out o10 : audio
+  out o11 : audio
+  out o12 : audio
+  out o13 : audio
+  out o14 : audio
+  out o15 : audio
+  out o16 : audio
+  zero = x - x
+  nan = zero / zero
+  inf = 1 / zero
+  s = mux(floor(phasor(4800Hz) * 6), x, nan, inf, -inf, -zero, zero)
+  t = mux(floor(phasor(6857Hz) * 6), y, nan, inf, -inf, -zero, zero)
+  o1 = s + -t
+  o2 = -s + t
+  o3 = s - -t
+  o4 = -s * -t
+  o5 = gate_to_real(gate_to_real(s > t) > 0)
+  o6 = gate_to_real(gate_to_real(s > t) <= 0)
+  o7 = gate_to_real(min(gate_to_real(s > 0), gate_to_real(t > 0)) > 0)
+  o8 = gate_to_real(max(gate_to_real(s > 0), gate_to_real(t > 0)) >= 0.5)
+  o9 = gate_to_real(0.5 < gate_to_real(s > t))
+  o10 = mux(gate_to_real(abs(abs(t) + 1) < 0.000000001), s / (abs(t) + 1), 0)
+  o11 = sqrt(max(0, abs(s)))
+  o12 = sqrt(max(0, s * s + t * t))
+  o13 = mux(gate_to_real(s * s + 1 <= 0), log(s * s + 1), 0)
+  o14 = gate_to_real(abs(s) < 0) + gate_to_real(abs(s) <= 0)
+  o15 = sqrt(max(abs(s), 0))
+  o16 = gate_to_real(gate_to_real(s > t) > 1) + gate_to_real(s * t + 1 <= 0)
+})";
+  Run on;
+  OptimiseOptions o = sr48k();
+  o.fuseMulAdd = false;  // (the rewrites themselves; fusion rounds once instead of twice)
+  optimiseText(on, src, o);
+  checkInvariants(on.before, on.after);
+  const TypedPatch& a = on.after;
+  auto drives = [&](std::string_view out) { return atomName(a, driver(a, node(a, out), 0)); };
+  CHECK(drives("o1") == "sub");
+  CHECK(drives("o2") == "sub");
+  CHECK(drives("o3") == "add");
+  CHECK(drives("o4") == "mul");
+  // s > t is one comparison (CSE), read by o5 and o9 as it is and by o6 through a not.
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o5"), 0), 0)) == "gt");
+  CHECK(driver(a, node(a, "o9"), 0) == driver(a, node(a, "o5"), 0));
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o6"), 0), 0)) == "not");
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o7"), 0), 0)) == "and");
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o8"), 0), 0)) == "or");
+  CHECK(countAtom(a, "min") == 0);
+  CHECK(drives("o10") == "div");  // the guard and its mux are gone: |t| + 1 is never below 1
+  CHECK(drives("o11") == "sqrt");
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o11"), 0), 0)) == "abs");
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o12"), 0), 0)) == "add");  // a square plus a square: no max
+  CHECK(drives("o13") == "log");
+  // Left alone: |s| ≤ 0 (true at 0), max(x, c) with the literal second (a NaN x gives c), a gate > 1 (no rule), a
+  // comparison of a product whose bound is unknown.
+  CHECK(countAtom(a, "le") == 2);
+  CHECK(countAtom(a, "max") == 1);
+  CHECK(atomName(a, driver(a, driver(a, node(a, "o15"), 0), 0)) == "max");
+  CHECK(countAtom(a, "mux") == 2);  // s and t only
+  CHECK(countAtom(on.before, "mux") == 4);
+  CHECK(countAtom(on.before, "max") == 4);
+  // Every output, sample by sample, against the patch as written (inferred, not optimised): the same value — both
+  // NaN, or the same bits (−0 is not +0).
+  auto s1 = schedule(on.after), s0 = schedule(on.before);
+  REQUIRE(s1.ok());
+  REQUIRE_MESSAGE(s0.ok(), (s0.ok() ? std::string() : s0.error().message));
+  REQUIRE(sched_exec::supported(on.after));
+  REQUIRE(sched_exec::supported(on.before));
+  sched_exec::Executor e1(s1.value(), 64), e0(s0.value(), 64);
+  uint64_t nans = 0, infs = 0, negZeros = 0, differ = 0;
+  for (uint64_t b = 0; b < 64; ++b) {
+    const auto r1 = e1.block(b * 64), r0 = e0.block(b * 64);
+    REQUIRE(r1.size() == r0.size());
+    REQUIRE(r1.size() == 16);
+    for (size_t k = 0; k < r1.size(); ++k)
+      for (size_t f = 0; f < 64; ++f) {
+        const float v1 = r1[k][f], v0 = r0[k][f];
+        nans += std::isnan(v0);
+        infs += std::isinf(v0);
+        negZeros += v0 == 0.0f && std::signbit(v0);
+        const bool same = (std::isnan(v1) && std::isnan(v0)) || std::bit_cast<uint32_t>(v1) == std::bit_cast<uint32_t>(v0);
+        if (!same && differ++ < 5) MESSAGE("output " << k + 1 << " frame " << b * 64 + f << ": " << v1 << " vs " << v0);
+      }
+  }
+  CHECK(differ == 0);
+  CHECK(nans > 1000);  // (the special values did reach the outputs)
+  CHECK(infs > 500);
+  CHECK(negZeros > 100);
+}
+
 TEST_CASE("optimise: replacements never change a value's poly or width") {
   Run r;
   optimiseText(r, R"(patch P {

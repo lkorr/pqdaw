@@ -139,4 +139,42 @@ struct MathProgram {
 };
 MathProgram mathExprCompile(const MathExpr& e);
 
+// ---- MX.9: one module per operation (docs/plans/MX.md "MX.9"; modules.h "the Math module") ---------------------------
+// An equation with more than one operation is a circuit of single-operation Math modules. mathExprModules splits the
+// AST: one module per operator / function call that reads a letter (or the Tolerance: == and !=), equal ones shared
+// (`(A + B) * (A + B)` is one `A + B` module feeding both inputs of an `A * A`). A module's own equation names its
+// operands A, B, C, D, F … (no E) in operand order — the same operand twice is one letter — with constant operands
+// kept as written (`1 - A`, `2 * pi * A`, `clip(A, -1, 1)`, `A ^ 2`): substituting the modules' equations into each
+// other gives the equation back (mathExprText of it), which is how a circuit prints (modules.h mathCircuitEquation).
+// A min / max of more than 25 different operands is nested (min(min(25 of them), the rest)).
+struct MathOperand {
+  bool module = false;  // true: the output of MathModules::nodes[index]; false: letter 'A' + index of the equation
+  uint32_t index = 0;
+  friend bool operator==(const MathOperand&, const MathOperand&) noexcept = default;
+};
+struct MathModule {
+  MathExpr equation;                // one operation
+  std::vector<MathOperand> inputs;  // what its letters read, in letter order (A, B, C, D, F …)
+};
+struct MathModules {
+  // Operands before their users; the last gives the equation's value. Empty: the equation is a constant or one letter.
+  // One node: a single operation.
+  std::vector<MathModule> nodes;
+  // A LEAF: at most one operation — its module holds the atoms, nothing is split.
+  bool leaf() const noexcept { return nodes.size() <= 1; }
+};
+MathModules mathExprModules(const MathExpr& e);
+// The k-th letter a module names its operands by (0 → A … 3 → D, 4 → F …: E is the constant); k < 25.
+constexpr uint32_t mathOperandLetter(uint32_t k) noexcept { return k < 4 ? k : k + 1; }
+
+// Putting an equation together from parts (the circuit's printer): a number (a negative one as -x: a Number node is
+// never negative), a letter, a sum, and a copy of `src`'s tree with each letter l replaced by node letters[l] of `dst`
+// (an index it already holds; unread where src does not use the letter). Each returns the new node's index.
+// mathExprSetRoot ends it (the root, and the letters / Tolerance / gate the tree under it reads).
+int32_t mathExprAddNumber(MathExpr& dst, double v);
+int32_t mathExprAddVariable(MathExpr& dst, uint32_t letter);
+int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b);
+int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters);
+void mathExprSetRoot(MathExpr& e, int32_t root);
+
 }  // namespace pq::doc
