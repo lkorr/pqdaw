@@ -36,7 +36,7 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
   };
   auto meta = [&](std::string_view id) -> doc::ops::EditResult {
     const meta::Type* t = meta::findType(id);
-    if (t == nullptr) return Error{ErrorCode::NotFound, "no meta module '" + std::string(id) + "'", {}};
+    if (t == nullptr) return Error{ErrorCode::NotFound, "no module '" + std::string(id) + "'", {}};
     const std::string patch = std::string(doc::kMetaDevicePrefix) + std::string(id);
     if (!plain)
       if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->patch == patch) {

@@ -4486,3 +4486,15 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   (level 0 aliases more even with ADAA on rough curves) argue against reading level 0 there.
 - **Options:** (1) unchanged; (2) a `shape` const input selecting level 0 / exact curves (an atom signature change).
 - **Choice:** (1).
+
+## Q?-TM.1-a · 2026-12-08 · TM.1 · Where a typed query finds atoms
+- Context: TM.1 makes Modules the tab the menu opens on and atoms search-only ("a non-empty query still finds atoms").
+  Searching only in All would make typing an atom's name on the opening tab list nothing (the circuit editor's usual
+  case: Tab, type `tanh`).
+  The same holds for instruments, effects and the User Library: a search on Modules would miss them.
+- Options: (a) atoms in All only, the query stays in Modules; (b) until the user picks a tab, a query searches All
+  (All lit; clearing the query returns to Modules); (c) atoms listed in Modules too.
+- Choice: (b): atoms only in All, after every other matching category (compatible rows still first). A picked tab
+  keeps filtering as before. A cable menu where no module can take the cable (Tab over a notes cable: only note
+  devices) opens on All, by the entries' compatibility (no per-filter rule). Recent drops atoms only while the query
+  is empty.

@@ -216,7 +216,7 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
   // else the previous device's signal); it replaces nothing (ops::addMetaDevice).
   {
     items.push_back(ui::MenuItem::sep());
-    ui::MenuItem head = ui::MenuItem::item("Meta Modules");
+    ui::MenuItem head = ui::MenuItem::item("Modules");
     head.enabled = false;
     items.push_back(std::move(head));
     for (const meta::Type* t : metaModuleTypes()) {

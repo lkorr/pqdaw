@@ -214,7 +214,7 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
   }
   if (patch.starts_with(doc::kMetaDevicePrefix)) {  // TMM.10: a chain meta device, its kind from the slot
     const meta::Type* t = meta::findType(patch.substr(doc::kMetaDevicePrefix.size()));
-    if (t == nullptr) return Error{ErrorCode::NotFound, "unknown meta module '" + std::string(patch) + "'", {}};
+    if (t == nullptr) return Error{ErrorCode::NotFound, "unknown module '" + std::string(patch) + "'", {}};
     auto k = doc::ops::metaDeviceKindAt(p, *t, at.track, at.index);
     if (!k) return std::move(k).error();
     if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->patch == patch) {
@@ -287,7 +287,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
     if (!with) with = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch);
     if (!with && patch.starts_with(doc::kMetaDevicePrefix)) {  // TMM.10: a fresh meta device: the type's default state
       const meta::Type* t = meta::findType(patch.substr(doc::kMetaDevicePrefix.size()));
-      if (t == nullptr) return Error{ErrorCode::NotFound, "unknown meta module '" + std::string(patch) + "'", {}};
+      if (t == nullptr) return Error{ErrorCode::NotFound, "unknown module '" + std::string(patch) + "'", {}};
       auto m = std::make_shared<doc::Device>(*doc::makeDevice(doc::DeviceId{1}, std::string(patch), cur->kind));
       m->meta = std::make_shared<const doc::MetaMap>(doc::MetaMap{doc::MetaEntry{"", doc::defaultMetaInstance(*t)}});
       with = std::move(m);

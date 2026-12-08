@@ -362,7 +362,7 @@ TEST_CASE("meta devices (views): the device menu's Meta Modules — the kind fol
   bool header = false;
   int32_t wtItem = -1;
   for (size_t i = 0; i < menu.size(); ++i) {
-    header = header || menu[i].label == "Meta Modules";
+    header = header || menu[i].label == "Modules";
     if (header && menu[i].label == "   Wavetable") wtItem = static_cast<int32_t>(i);
   }
   CHECK(header);
