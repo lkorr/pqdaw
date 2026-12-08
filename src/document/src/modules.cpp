@@ -522,14 +522,18 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       p.elements.push_back(rich(9, "warpmode", 20, 225, 168, 16));
       break;
     }
-    case ModuleKind::Envelope: {  // 208 × 128 (views envelope_face.cpp)
+    case ModuleKind::Envelope: {  // 208 × 128 (views envelope_face.cpp); TD.2: the Mode chips under the shape
       p.width = 208.0f;
       p.height = 128.0f;
       p.elements.push_back(plate(p.width, p.height, 12.0));
-      p.elements.push_back(rich(2, "envelope", 6, 6, 178, 116));
+      p.elements.push_back(rich(2, "envelope", 6, 6, 178, 98));
       PanelElement amt = plainControl(3, "slider", 184, 12, 16, 104, engine, "amount");
       amt.setField(styleText("orientation", "vertical"));
       p.elements.push_back(std::move(amt));
+      // TD.2: Mode Gate | Trigger (the engine's setting: Trigger plays a one-shot per rising edge of the gate).
+      PanelElement mode = element(4, "tabs", 6, 108, 178, 14, settingBinding(engine, "mode"));
+      mode.setField(styleText("items", "Gate|Trigger"));
+      p.elements.push_back(std::move(mode));
       break;
     }
     case ModuleKind::Oscilloscope:
@@ -2289,31 +2293,41 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
                                {{"x", left}, {"xr", right}, {"threshold", threshold}, {"retrigger", retrigger}, {"focus", focus}});
   const Sig amount{det, "out"}, bang{det, "bang"};
   k.out(bang);
-  // The panel (minimal; TD.2 makes the face): the Amount scope, Amount (modsource + jack), Bang (Out's jack), the knobs,
-  // the Lookahead chips, the sidechain section.
+  // TD.2: the input level the face's scope shows beside Amount: max(|L|, |R|) of what the detector hears (after the
+  // leads: in time with Amount and the bangs). Three element-wise atoms; computed for the scope's tap only.
+  const Sig level = k.op("max", "level", {{"a", k.op("abs", "|L|", {{"x", left}})}, {"b", k.op("abs", "|R|", {{"x", right}})}});
+  // The face (TD.2): the scrolling scope — the level (grey), Amount (accent) and the bangs as ticks, the Threshold as a
+  // line dragged on it —, the knobs, Amount (modsource + jack) and Bang (Out's jack), the Lookahead chips, the sidechain
+  // section.
   Panel p;
   p.width = 434.0f;
   p.height = 182.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
-  p.elements.push_back(styled(element(2, "scope", 8, 8, 252, 64, signalBinding(amount.dev, amount.port)),
-                              {styleText("trace", "all"), styleText("scale", "gate")}));
-  p.elements.push_back(styled(element(3, "modsource", 266, 8, 30, 30, signalBinding(amount.dev, amount.port)), {styleText("label", "Amount")}));
-  constexpr float kCol = 54.0f;
-  p.elements.push_back(control(4, "knob", 8, 78, 52, 58, threshold));
-  p.elements.push_back(control(5, "knob", 8 + kCol, 78, 52, 58, retrigger));
-  p.elements.push_back(control(6, "knob", 8 + 2 * kCol, 78, 52, 58, focus));
-  PanelElement cap = caption(7, 8, 146, 286, 10, "Lookahead");
-  cap.setField(styleNumber("size", 7.5));
-  p.elements.push_back(std::move(cap));
-  PanelElement chips = control(8, "tabs", 8, 158, 286, 16, lookahead);
-  chips.setField(styleText("items", "0 ms|1 ms|2 ms|5 ms|10 ms"));
-  p.elements.push_back(std::move(chips));
+  PanelElement scope = element(2, "scope", 8, 8, 286, 72, signalBinding(level.dev, level.port));
+  scope.bindings.push_back(signalBinding(amount.dev, amount.port));
+  scope.bindings.push_back(signalBinding(bang.dev, bang.port));
+  scope.bindings.push_back(controlBinding(threshold.dev, std::string(kValueParam)));  // the level line (after the signals)
+  p.elements.push_back(styled(std::move(scope), {styleText("trace", "all"), styleText("scale", "gate"), styleText("mode", "scroll"),
+                                                 styleNumber("seconds", 2.0), styleText("colours", "grey|accent|ink"),
+                                                 styleNumber("ticks", 2.0), styleText("name", "Amount")}));
+  constexpr float kCol = 54.0f, kRow = 86.0f;
+  p.elements.push_back(control(4, "knob", 8, kRow, 52, 58, threshold));
+  p.elements.push_back(control(5, "knob", 8 + kCol, kRow, 52, 58, retrigger));
+  p.elements.push_back(control(6, "knob", 8 + 2 * kCol, kRow, 52, 58, focus));
+  p.elements.push_back(styled(element(3, "modsource", 176, kRow + 2, 34, 40, signalBinding(amount.dev, amount.port)),
+                              {styleText("label", "Amount"), styleText("colour", "accent")}));
   // The jacks (panel.h "jack": the project patch puts the closed block's pin for that output on it): Amount (the atom's
   // output) and Bang (the group's Out).
-  p.elements.push_back(element(9, "jack", 182, 88, 10, 10, signalBinding(amount.dev, amount.port)));
-  p.elements.push_back(styled(caption(10, 170, 99, 34, 10, "Amount"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
-  p.elements.push_back(element(11, "jack", 232, 88, 10, 10, signalBinding(group, "y")));
-  p.elements.push_back(styled(caption(12, 220, 99, 34, 10, "Bang"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
+  p.elements.push_back(element(9, "jack", 225, kRow + 10, 10, 10, signalBinding(amount.dev, amount.port)));
+  p.elements.push_back(styled(caption(10, 213, kRow + 22, 34, 10, "Amount"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
+  p.elements.push_back(element(11, "jack", 267, kRow + 10, 10, 10, signalBinding(group, "y")));
+  p.elements.push_back(styled(caption(12, 255, kRow + 22, 34, 10, "Bang"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
+  PanelElement cap = caption(7, 8, 148, 286, 10, "Lookahead");
+  cap.setField(styleNumber("size", 7.5));
+  p.elements.push_back(std::move(cap));
+  PanelElement chips = control(8, "tabs", 8, 160, 286, 16, lookahead);
+  chips.setField(styleText("items", "0 ms|1 ms|2 ms|5 ms|10 ms"));
+  p.elements.push_back(std::move(chips));
   sidechainPanel(p, sc, 306.0f, 13);
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p))));
 }

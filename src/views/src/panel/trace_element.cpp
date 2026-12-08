@@ -15,6 +15,17 @@
 //            which the output instead of repeating three colours down its rows); `name` (MX.7): what the hover info
 //            calls the trace ("" = A / B / Out / Trace n by slot).
 //   slots    (MX.7a) the window copies slot 0 (the trigger's) and the slots its scopes draw, not all of a wide tap.
+//   scroll   (TD.2) style `mode` trigger (the frame above) | scroll: the newest `seconds` (0.25 … 10, default 2)
+//            across the width, the newest at the right edge. Each poll folds only the frames new since the last into
+//            kScrollColumns min / max columns per drawn slot (ScrollHistory): no history of samples, no re-read of it.
+//   colours  (TD.2) `colours` "a|b|c": slot k's colour, overriding `colour` — first / second / third (the slot
+//            colours), grey (a quiet reference trace), or a theme token (accent, value, signal, …).
+//   ticks    (TD.2) `ticks` = slot k ≥ 0: that slot (a 0 / 1 signal: a bang, a gate) is drawn as short vertical marks
+//            at the top of the plot where it is > 0.5, not as a trace.
+//   level    (TD.2) a CONTROL binding after the signals (doc::elementTraces stops at it: no tap): a horizontal line at
+//            the control's value on the scope's scale, dragged up and down (one gesture: one undo step; Shift: fine) —
+//            a threshold drawn over what it is the threshold of. The scope is interactive only within kLevelHit of
+//            the line, so a press elsewhere still moves the block.
 //   range    (BR.A) auto: −1 … 1 by default; a value beyond it widens the range SLOWLY to what the drawn signals spanned
 //            over the last ~5 s (RangeTracker: the min / max of each frame shown into 20 buckets of 0.25 s, the range
 //            eased toward theirs — out with τ 0.4 s, back toward ±1 with τ 1.2 s as old extremes age out). Per frame:
@@ -52,6 +63,7 @@ namespace {
 constexpr std::string_view kTraces[] = {"first", "second", "third", "all"};
 constexpr std::string_view kScales[] = {"auto", "gate"};
 constexpr std::string_view kColourChoices[] = {"auto", "first", "second", "third"};
+constexpr std::string_view kModes[] = {"trigger", "scroll"};  // TD.2
 constexpr float kInset = 3.0f;    // the plot inside the box (units)
 constexpr double kEnvelopeSpp = 4.0;  // denser than this: the min / max envelope
 
@@ -194,6 +206,11 @@ public:
   float newest(size_t k) const noexcept {
     return k < ch_.size() && !ch_[k].empty() ? ch_[k].back() : std::numeric_limits<float>::quiet_NaN();
   }
+  // TD.2: the frame after the newest read (free-running, as SpectrumFeed::scopeEnd) and slot k's newest frames read
+  // (its last sample is frame end() − 1; empty: not read).
+  uint64_t end() const noexcept { return end_; }
+  std::span<const float> tail(size_t k) const noexcept { return k < ch_.size() ? std::span<const float>(ch_[k]) : std::span<const float>{}; }
+  double sampleRate() const noexcept { return feed_->config().sampleRate; }
   // Slot k's samples of the frame shown (empty: none).
   std::span<const float> shown(size_t k) const noexcept {
     if (frame_.span < 2 || k >= ch_.size() || ch_[k].size() < static_cast<size_t>(frame_.start) + frame_.span) return {};
@@ -210,6 +227,85 @@ private:
   std::vector<std::vector<float>> ch_;  // per slot (the tap's channel 1 + k)
   dsp::ScopeTracker tracker_;
   dsp::ScopeFrame frame_;
+};
+
+// TD.2: the scroll mode's history — per slot, kScrollColumns columns of min / max over `seconds`, folded from the frames
+// each update adds (TraceWindow::tail): one pass over the new frames, nothing re-read.
+class ScrollHistory {
+public:
+  static constexpr int kColumns = 512;
+  // Folds the window's frames new since the last call. `slots`: bit k = slot k is kept.
+  void feed(const TraceWindow& w, double seconds, uint32_t slots) {
+    const double fpc = std::max(1.0, seconds * w.sampleRate() / kColumns);
+    const size_t n = w.slots();
+    if (fpc != fpc_ || n != lo_.size() || slots != slots_) reset(fpc, n, slots);
+    const uint64_t end = w.end();
+    if (end < end_) end_ = end;  // (a new stream)
+    uint64_t count = end - end_;
+    end_ = end;
+    size_t avail = SIZE_MAX;
+    for (size_t k = 0; k < n; ++k)
+      if (keeps(k)) avail = std::min(avail, w.tail(k).size());
+    if (avail == SIZE_MAX) avail = 0;
+    const auto take = static_cast<size_t>(std::min<uint64_t>(count, avail));
+    advance(static_cast<double>(count - take));  // frames the window no longer holds: empty columns
+    for (size_t i = avail - take; i < avail; ++i) {
+      for (size_t k = 0; k < n; ++k)
+        if (keeps(k)) {
+          const float v = w.tail(k)[i];
+          float& lo = lo_[k][static_cast<size_t>(head_)];
+          float& hi = hi_[k][static_cast<size_t>(head_)];
+          lo = std::min(lo, v);
+          hi = std::max(hi, v);
+        }
+      advance(1.0);
+    }
+  }
+  // Slot k's column `age` (0: the newest, still filling); false: empty (no frame in it yet).
+  bool column(size_t k, int age, float& lo, float& hi) const noexcept {
+    if (k >= lo_.size() || lo_[k].empty() || age < 0 || age >= kColumns) return false;
+    const auto c = static_cast<size_t>((head_ - age + kColumns) % kColumns);
+    lo = lo_[k][c];
+    hi = hi_[k][c];
+    return lo <= hi;
+  }
+  // Where the newest column is filled to (0 … 1 of a column): the plot scrolls smoothly by it.
+  float fill() const noexcept { return static_cast<float>(acc_ / fpc_); }
+
+private:
+  bool keeps(size_t k) const noexcept { return k >= 32 || ((slots_ >> k) & 1u) != 0; }
+  void reset(double fpc, size_t n, uint32_t slots) {
+    fpc_ = fpc;
+    slots_ = slots;
+    acc_ = 0.0;
+    head_ = 0;
+    lo_.assign(n, {});
+    hi_.assign(n, {});
+    for (size_t k = 0; k < n; ++k)
+      if (keeps(k)) {
+        lo_[k].assign(kColumns, kEmptyLo);
+        hi_[k].assign(kColumns, kEmptyHi);
+      }
+  }
+  // `frames` more frames: whole columns passed are closed and the next ones emptied.
+  void advance(double frames) {
+    acc_ += frames;
+    int steps = 0;
+    while (acc_ >= fpc_ && steps <= kColumns) {
+      acc_ -= fpc_;
+      head_ = (head_ + 1) % kColumns;
+      for (size_t k = 0; k < lo_.size(); ++k)
+        if (!lo_[k].empty()) lo_[k][static_cast<size_t>(head_)] = kEmptyLo, hi_[k][static_cast<size_t>(head_)] = kEmptyHi;
+      ++steps;
+    }
+    if (acc_ >= fpc_) acc_ = std::fmod(acc_, fpc_);  // (more than the whole width passed: all empty already)
+  }
+  static constexpr float kEmptyLo = std::numeric_limits<float>::infinity(), kEmptyHi = -std::numeric_limits<float>::infinity();
+  double fpc_ = 0.0, acc_ = 0.0;
+  uint64_t end_ = 0;
+  uint32_t slots_ = 0;
+  int head_ = 0;
+  std::vector<std::vector<float>> lo_, hi_;
 };
 
 class TraceScope final : public Element {
@@ -241,6 +337,10 @@ public:
   }
 
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
+    paintTraces(p, env);
+    paintLevel(p, env);
+  }
+  void paintTraces(ui::FacePainter& p, const ElementEnv& env) {
     const ui::Theme& th = *env.theme;
     const Rect r = plot();
     if (env.target == nullptr || env.ghost) {
@@ -261,14 +361,25 @@ public:
       held_ = true;
       (void)window_->update();  // a scope that just appeared draws its first frame complete
     }
+    if (scroll() && window_->version() != scrolled_) {  // TD.2: fold the frames new since the last paint
+      scrolled_ = window_->version();
+      history_.feed(*window_, seconds(), drawnSlots());
+    }
     if (!gate()) {  // BR.A: the range follows what the shown traces spanned
       if (window_->version() != ranged_) {
         ranged_ = window_->version();
         float lo = 0.0f, hi = 0.0f;
         const int which = traceIndex();
         for (int k = 0; k < static_cast<int>(window_->slots()); ++k)
-          if (which < 0 || which == k)
-            for (const float v : window_->shown(static_cast<size_t>(k))) lo = std::min(lo, v), hi = std::max(hi, v);
+          if (which < 0 || which == k) {
+            if (scroll()) {
+              float clo = 0.0f, chi = 0.0f;
+              for (int a = 0; a < ScrollHistory::kColumns; ++a)
+                if (history_.column(static_cast<size_t>(k), a, clo, chi)) lo = std::min(lo, clo), hi = std::max(hi, chi);
+            } else {
+              for (const float v : window_->shown(static_cast<size_t>(k))) lo = std::min(lo, v), hi = std::max(hi, v);
+            }
+          }
         range_.add(lo, hi, painted_);
       }
       (void)range_.step(painted_);
@@ -279,11 +390,65 @@ public:
                  ft.origin.y + r.y1 * ft.scale};
     ui::DrawList& dl = p.drawList();
     dl.pushClip({d.x0, d.y0 - 2.0f * ft.scale, d.x1, d.y1 + 2.0f * ft.scale});
-    const int which = traceIndex();
-    for (int k = 0; k < static_cast<int>(window_->slots()); ++k)
-      if (which < 0 || which == k) paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), colourOf(k));
+    const int which = traceIndex(), ticks = tickSlot();
+    for (int k = 0; k < static_cast<int>(window_->slots()); ++k) {
+      if ((which >= 0 && which != k) || k == ticks) continue;
+      const Rgba col = colourOf(th, k);
+      if (scroll()) paintScroll(dl, d, ft.scale, static_cast<size_t>(k), col);
+      else paintTrace(dl, d, ft.scale, window_->shown(static_cast<size_t>(k)), col);
+    }
+    if (ticks >= 0 && ticks < static_cast<int>(window_->slots()) && (which < 0 || which == ticks))  // (over the traces)
+      paintTicks(dl, d, ft.scale, ticks, colourOf(th, ticks));
     dl.popClip();
     seen_ = window_->version();
+  }
+
+  // ---- TD.2: the level line (a Control binding after the signals) ----
+  bool interactive() const noexcept override { return levelBinding() != nullptr; }
+  bool hit(Vec2 l) const noexcept override {
+    return levelBinding() != nullptr && levelY_ == levelY_ && l.x >= 0.0f && l.x <= desc_.w && std::fabs(l.y - levelY_) <= kLevelHit;
+  }
+  ui::Cursor cursor() const noexcept override { return ui::Cursor::ResizeNS; }
+  bool dragging() const noexcept override { return drag_; }
+  void cancelDrag(PanelTarget& t) override {
+    if (!drag_) return;
+    drag_ = false;
+    t.cancel();
+  }
+  bool onPointer(const FacePointer& e, PanelTarget& t) override {
+    using K = FacePointer::Kind;
+    const doc::Binding* b = levelBinding();
+    if (b == nullptr) return false;
+    if (e.kind == K::Down && e.button == ui::PointerButton::Left) {
+      const BoundInfo& i = t.info(*b);
+      if (!i.valid || !i.editable) return false;
+      if (e.clicks >= 2) {  // a double-click: the default (one step)
+        t.reset(*b);
+        return true;
+      }
+      drag_ = true;
+      grabDev_ = e.device.y;
+      grabValue_ = valueOf(t, *b);
+      t.begin(*b, "Threshold");
+      return true;
+    }
+    if (e.kind == K::Move && drag_) {
+      // The value under the pointer, relative to the grab (the line does not jump to the press); Shift: a tenth.
+      const Rect r = plot();
+      const float span = gate() ? 1.0f : range_.hi() - range_.lo();
+      const float perUnit = (r.y1 - r.y0) * e.pxPerUnit / std::max(span, 1e-6f);  // device px per value unit
+      const float fine = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
+      const double v = grabValue_ - static_cast<double>((e.device.y - grabDev_) / perUnit * fine);
+      const BoundInfo& i = t.info(*b);
+      t.setPosition(*b, std::clamp(dsp::curvePosition(i.curve, dsp::curveOutput(i.curve, v), t.position(*b)), 0.0, 1.0));
+      return true;
+    }
+    if (e.kind == K::Up && drag_) {
+      drag_ = false;
+      t.end();
+      return true;
+    }
+    return e.kind == K::Move;  // (hover over the line: the cursor)
   }
   std::pair<float, float> range() const noexcept { return {range_.lo(), range_.hi()}; }  // (tests)
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
@@ -321,7 +486,9 @@ public:
     const int which = traceIndex();
     if (const std::string_view name = txt("name", ""); !name.empty()) title = "Scope: " + std::string(name);
     else title = which < 0 ? "Scope: Traces" : which < 3 ? std::string("Scope: ") + kNames[which] : "Scope: Trace " + std::to_string(which + 1);
-    body = "The signals on one time base, aligned to the first.";
+    body = scroll() ? "The signals scrolling: the newest at the right." : "The signals on one time base, aligned to the first.";
+    if (const doc::Binding* b = levelBinding(); b != nullptr && t.info(*b).valid)
+      body += " The line is " + t.info(*b).label + ": drag it up or down (Shift: fine; double-click: default).";
     (void)t;
   }
 
@@ -336,6 +503,93 @@ private:
 
   static double clock() { return MetaFace::clockNow(); }
   bool gate() const noexcept { return txt("scale", "auto") == "gate"; }
+  bool scroll() const noexcept { return txt("mode", "trigger") == "scroll"; }  // TD.2
+  double seconds() const noexcept { return std::clamp(num("seconds", 2.0), 0.25, 10.0); }
+  int tickSlot() const noexcept { return static_cast<int>(std::clamp(num("ticks", -1.0), -1.0, 31.0)); }
+  // The slots the scope draws (bit k).
+  uint32_t drawnSlots() const noexcept {
+    const int which = traceIndex();
+    return which < 0 ? ~0u : 1u << which;
+  }
+  // TD.2: the level line's binding — the first binding after the signals, when it is a Control.
+  const doc::Binding* levelBinding() const noexcept {
+    const doc::Binding* b = binding(1 + doc::elementTraces(desc_).size());
+    return b != nullptr && b->kind == doc::BindingKind::Control && b->device.valid() ? b : nullptr;
+  }
+  static double valueOf(const PanelTarget& t, const doc::Binding& b) {
+    const BoundInfo& i = t.info(b);
+    return i.valid ? dsp::evalCurveUnits(i.curve, std::clamp(t.position(b), 0.0, 1.0)) : 0.0;
+  }
+  void paintLevel(ui::FacePainter& p, const ElementEnv& env) {
+    const doc::Binding* b = levelBinding();
+    levelY_ = std::numeric_limits<float>::quiet_NaN();
+    if (b == nullptr || env.target == nullptr || !env.target->info(*b).valid) return;
+    const Rect r = plot();
+    const float y = yOf(static_cast<float>(valueOf(*env.target, *b)));
+    levelY_ = y;
+    const ui::Theme& th = *env.theme;
+    const Rgba c = ui::mulAlpha(th.face.handle, drag_ || env.hovered ? 1.0f : 0.8f);
+    // A dashed line across the plot and a grip at the right end.
+    constexpr float kDash = 4.0f, kGap = 2.5f;
+    for (float x = r.x0; x < r.x1; x += kDash + kGap) p.line({x, y}, {std::min(x + kDash, r.x1), y}, drag_ ? 1.4f : 1.0f, c);
+    p.disc({r.x1 - 3.0f, y}, 2.6f, c);
+  }
+  void paintScroll(ui::DrawList& dl, const Rect& d, float scale, size_t k, Rgba col) {
+    const Rect r = plot();
+    auto y = [&](float v) { return d.y0 + (yOf(v) - r.y0) * scale; };
+    const float w = d.x1 - d.x0, colW = w / static_cast<float>(ScrollHistory::kColumns);
+    const float shift = history_.fill() * colW;  // the newest column's share of its width: a smooth scroll
+    up_.clear();
+    dn_.clear();
+    auto flush = [&] {
+      if (up_.size() >= 2) ui::scopeEnvelope(dl, up_.data(), dn_.data(), static_cast<uint32_t>(up_.size()), col, 1.1f * scale, 0.0f);
+      up_.clear();
+      dn_.clear();
+    };
+    for (int a = ScrollHistory::kColumns - 1; a >= 0; --a) {
+      float lo = 0.0f, hi = 0.0f;
+      if (!history_.column(k, a, lo, hi)) {
+        flush();
+        continue;
+      }
+      float yHi = y(hi), yLo = y(lo);
+      if (yLo - yHi < 0.5f) {
+        const float m = 0.5f * (yHi + yLo);
+        yHi = m - 0.25f;
+        yLo = m + 0.25f;
+      }
+      const float px = d.x1 - (static_cast<float>(a) + 0.5f) * colW - shift + colW;
+      up_.push_back({px, yHi});
+      dn_.push_back({px, yLo});
+    }
+    flush();
+  }
+  // Slot k as marks at the top of the plot where it is > 0.5 (a column of the scroll history, a sample of the frame).
+  void paintTicks(ui::DrawList& dl, const Rect& d, float scale, int k, Rgba col) {
+    // A faint line through the plot (where in the traces it fell) and a bold mark at its top edge, above the traces.
+    const float top = d.y0 - 2.0f * scale, len = 7.0f * scale;
+    const Rgba faint = ui::mulAlpha(col, 0.3f);
+    auto mark = [&](float x) {
+      const Vec2 line[2] = {{x, d.y0}, {x, d.y1}};
+      ui::scopeTrace(dl, line, faint, 1.0f * scale, 0.0f);
+      const Vec2 pts[2] = {{x, top}, {x, top + len}};
+      ui::scopeTrace(dl, pts, col, 2.4f * scale, 0.0f);
+    };
+    const float w = d.x1 - d.x0;
+    if (scroll()) {
+      const float colW = w / static_cast<float>(ScrollHistory::kColumns), shift = history_.fill() * colW;
+      for (int a = 0; a < ScrollHistory::kColumns; ++a) {
+        float lo = 0.0f, hi = 0.0f;
+        if (history_.column(static_cast<size_t>(k), a, lo, hi) && hi > 0.5f) mark(d.x1 - (static_cast<float>(a) + 0.5f) * colW - shift + colW);
+      }
+      return;
+    }
+    const std::span<const float> x = window_->shown(static_cast<size_t>(k));
+    if (x.size() < 2) return;
+    const float step = w / static_cast<float>(x.size() - 1);
+    for (size_t i = 0; i < x.size(); ++i)
+      if (x[i] > 0.5f) mark(d.x0 + static_cast<float>(i) * step);
+  }
   // The slot it draws; −1: all of them.
   int traceIndex() const noexcept {
     if (const double slot = num("slot", -1.0); slot >= 0.0) return static_cast<int>(std::min(slot, 31.0));  // MX.7a
@@ -344,8 +598,29 @@ private:
       if (s == kTraces[k]) return k == 3 ? -1 : k;
     return 0;
   }
-  // Slot k's colour: the `colour` style's, else by slot.
-  Rgba colourOf(int k) const noexcept {
+  // Slot k's colour: TD.2 its entry of `colours`, else the `colour` style's, else by slot.
+  Rgba colourOf(const ui::Theme& th, int k) const noexcept {
+    const std::string_view list = txt("colours", "");
+    std::string_view entry;
+    {
+      size_t at = 0;
+      for (int i = 0; at <= list.size() && !list.empty(); ++i) {
+        const size_t bar = list.find('|', at);
+        const std::string_view e = list.substr(at, bar == std::string_view::npos ? std::string_view::npos : bar - at);
+        if (i == k) {
+          entry = e;
+          break;
+        }
+        if (bar == std::string_view::npos) break;
+        at = bar + 1;
+      }
+    }
+    if (!entry.empty() && entry != "auto") {
+      for (int i = 0; i < 3; ++i)
+        if (entry == kColourChoices[i + 1]) return kColours[i];
+      if (entry == "grey") return ui::rgba(150, 156, 166, 200);
+      return themeToken(th, entry, kColours[k % 3]);
+    }
     const std::string_view c = txt("colour", "auto");
     for (int i = 0; i < 3; ++i)
       if (c == kColourChoices[i + 1]) return kColours[i];
@@ -424,6 +699,14 @@ private:
   double painted_ = 0.0, probe_ = 0.0;
   uint64_t seen_ = 0, ranged_ = 0;
   RangeTracker range_;  // BR.A: the auto range
+  ScrollHistory history_;  // TD.2: the scroll mode's columns
+  uint64_t scrolled_ = 0;
+  // TD.2: the level line — where it was drawn (element-local y; NaN: none), a drag from the press.
+  static constexpr float kLevelHit = 4.0f;
+  float levelY_ = std::numeric_limits<float>::quiet_NaN();
+  bool drag_ = false;
+  float grabDev_ = 0.0f;
+  double grabValue_ = 0.0;
   mutable Reader reader_;
   std::vector<Vec2> up_, dn_, pts_;
 };
@@ -497,6 +780,10 @@ std::span<const StyleSpec> traceScopeStyle() noexcept {
       {"scale", StyleSpec::Type::Choice, 0, "auto", kScales},
       {"colour", StyleSpec::Type::Choice, 0, "auto", kColourChoices},  // MX.7
       {"name", StyleSpec::Type::Text, 0, ""},                          // MX.7
+      {"mode", StyleSpec::Type::Choice, 0, "trigger", kModes},          // TD.2
+      {"seconds", StyleSpec::Type::Number, 2.0, {}, {}, 0.25, 10.0},    // TD.2: the scroll span
+      {"colours", StyleSpec::Type::Text, 0, ""},                        // TD.2: per slot ("a|b|c")
+      {"ticks", StyleSpec::Type::Number, -1.0, {}, {}, -1.0, 31.0},     // TD.2: the slot drawn as marks
   };
   return kStyle;
 }

@@ -3471,3 +3471,16 @@ Per display (how it was drawn → what was wrong → what changed):
   (dB, 20 Hz … Nyquist); `tanh(A + 0.9 * y[-1])` — "nonlinear with memory: no single curve"; `A + y[-1]` — "unstable".
 - Open: whether the extra face height is too much next to the circuit area on 4-letter faces (a fold / toggle for the
   plot would be the next step); goldens math-plot-{steps,response,nocurve}-{1x,2x}.
+
+## 2026-12-08 · TD.2 · Transient Detector face, Envelope Mode chips 👁
+- Transient Detector (434 × 182): a 2 s scrolling scope across the top-left — the input level in grey, Amount in the
+  accent colour, a short ink mark at the top edge (and a faint line through the plot) at each bang. The Threshold is the
+  dashed line on the scope: grab it and drag up / down (Shift: fine, double-click: default); a press elsewhere on the
+  scope still moves the block. Below: Threshold / Retrigger / Focus knobs, the Amount source (drag onto a knob), the
+  Amount and Bang jacks, the Lookahead chips; the Sidechain section on the right.
+- Envelope: Gate | Trigger chips under the shape. The panel kept its 208 × 128 so the Wavetable Synth / Operator /
+  Sampler embeds keep their scale; the shape display is 98 tall instead of 116, so the envelope face is drawn ~15 %
+  smaller, centred (look at it in the Operator and Wavetable Synth tabs).
+- Open: whether the scroll span (2 s) and the tick colour (ink) read well on real drums; the scroll / ticks / level-line
+  styles are general trace-scope features, so other faces can use them. Goldens transient-detector-panel,
+  transient-detector-ticks, module-envelope-panel (moved). Not checked in a live pqdaw.exe.
