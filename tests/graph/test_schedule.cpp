@@ -467,7 +467,8 @@ TEST_CASE("schedule: a stage's inline items stay together: kernel calls between 
 }
 
 TEST_CASE("schedule: solve blocks (audio rate in a loop, param rate in the control region, previous-solution state)") {
-  CHECK(dumpOf(kDiode) == R"(schedule 'D': 1 stages, 1 regions, 4 ops; buffers: 2 block, 0 pattern; state: 0 B global, 0 B per voice group
+  // (MX.10: x − y·0.1 is one muladd(y, −0.1, x), the optimiser's fusion pass)
+  CHECK(dumpOf(kDiode) == R"(schedule 'D': 1 stages, 1 regions, 3 ops; buffers: 2 block, 0 pattern; state: 0 B global, 0 B per voice group
 params:
   p0 'drive' real = 4 [1..20]
 externals:
@@ -475,11 +476,10 @@ externals:
 buffers: b0=blk1 b1=blk1
 stage 0 global
   region 0 loop, sub-block 1
-    solve #0 (8 iterations): ops #0..#3; unknowns 'v'=b0 (init e0); equations b0 == b1
-    #0 tanh/1 (b0) -> b1  tanh#8
-    #1 mul/1 (~p0, b1) -> b1  mul#7
-    #2 mul/1 (b1, ~0.1) -> b1  mul#6
-    #3 sub/1 (e0, b1) -> b1  sub#5
+    solve #0 (8 iterations): ops #0..#2; unknowns 'v'=b0 (init e0); equations b0 == b1
+    #0 tanh/1 (b0) -> b1  tanh#6
+    #1 mul/1 (~p0, b1) -> b1  mul#5
+    #2 muladd/1 (b1, ~-0.1, e0) -> b1  muladd#8
 outputs:
   out 'y' ch0 <- b0 (global)
 )");
