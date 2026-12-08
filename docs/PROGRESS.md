@@ -2199,3 +2199,18 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `-Affected -Slow` after the rebase 95/96 (the failure: the worker's own new assertion that the Reverb is bound on a lane cable — it is neither bound nor replicated; corrected, pq_tests_document -Slow 2/2); pq_tests_playback "SL.3*" 10/10 (1914 assertions, before the rebase); ship pq_bench_dsp + pq_bench_scenarios link. After the merge with SL.2 (doc conflicts only): `-Target pq_tests_views,pq_tests_document` 2/2; release pqdaw.exe rebuilt.
 - Perf / CPU-efficiency check (ship, pq_bench_scenarios, ns per 64-frame block, one run): Compressor on 8 stereo lanes 5103 vs 8 modules 5779; Stereo Imager 34297 vs 33897; Lanes only 3271. Convolution Reverb on 8 lanes: one 3.3 MB IR + 8 × 4.8 MB history = 41.9 MB vs 64.8 MB unshared.
 - Notes: per lane verified (N = 4, difference 0): Utility, Compressor, Limiter, Envelope Follower, EQ L/R, EQ M/S, Stereo Imager Lin / Min, Convolution Reverb. Not verified / not done: the Reverb is not replicated; sidechain split by lane and a replicated group's sleep have no render test; block-signal displays (Compressor / Limiter meters, EF scope) show the first lane, analyser engines the sum; groups holding a plugin, > 8 lanes refused. Q?-SL.3-a, -b, -c. Not checked live.
+
+## 2026-12-08 · MX.9 · task/MX.9-math-container
+- Did: an equation with more than one operation is a circuit of child `module:math` groups, one per operator / function
+  call (`mathExprModules`: shared subexpressions, constants kept as written, compact child face without trace tap); a
+  single operation places atoms as before. `mathCircuitEquation` prints a circuit back. Sync = `finishMath` in
+  `apply.cpp finishCommand` (re-print for the touched Math group and those around it, same undo step; not printable →
+  plain group). Cross-operation rewrites in `graph::optimise`, value-exact only. Fixed: retyping a bare-letter equation
+  left the old cable into Out.
+- Verified: `./scripts/build.ps1 -Affected -Slow` after the rebase onto 07a32fb0: 96/96; ship link of pq_bench_dsp.
+- Perf / CPU-efficiency check: scheduled atoms per equation equal the one-module program on the MX.6 set except 16
+  (12 cost more, +13 atoms together: joined constants, `not (comparison)`, chained and / or, pow guard; Q?-MX.9-a). No
+  bench covers a multi-op Math; lowering time with ~8× more blocks per equation not measured.
+- Notes/blockers: plain group is final after ONE command (Q?-MX.9-b → made two-way in MX.10); Tolerance jack per child
+  (Q?-MX.9-c); compact face only on compiled / retyped children (Q?-MX.9-d → MX.10); sqrt / log guards pass a NaN input
+  through (finite inputs unchanged).
