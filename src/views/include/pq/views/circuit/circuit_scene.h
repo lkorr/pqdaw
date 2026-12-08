@@ -94,6 +94,11 @@ struct SceneNode {
   // TX.orbit-ports: the block's outline (world units: a circle for a round face, a rounded rect otherwise), which its
   // orbiting pins (ScenePin::orbit) sit just outside of. Unset (invalid) for nodes without orbiting pins.
   Outline outline;
+  // MX.11 (a node drawn small inside another: the project patch view's circuit areas): its own levels of detail by the
+  // canvas zoom. Below `minZoom` it takes no pointer (its pins, body, face and cables are not hit: what is under it is);
+  // below `boxZoom` it is drawn as its box outline only (no body, face, face layout or tiles, cables, sockets or labels;
+  // nothing at all while that box is under a device pixel). 0: always (every other node).
+  float minZoom = 0.0f, boxZoom = 0.0f;
 };
 
 struct SceneWire {

@@ -563,6 +563,12 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 // Out. Rows are kMathRowPitch apart from kMathRowTop; a row's strip is element kMathStripId + the letter's index.
 inline constexpr float kMathRowTop = 45.0f, kMathRowPitch = 24.0f;
 inline constexpr uint32_t kMathStripId = 100;
+// MX.11 (docs/plans/MX.md "MX.11"; panel.h kCircuitKind): a module of more than one operation has a CIRCUIT AREA
+// (element kMathCircuitId) — its interior, drawn by the project patch as real blocks: on the full face across it under
+// the rows and the Out scope, kMathCircuitH tall (the foot under it); on the compact face under the rows,
+// kMathCompactCircuitH tall. A single operation (a leaf) has none.
+inline constexpr uint32_t kMathCircuitId = 9;
+inline constexpr float kMathCircuitH = 132.0f, kMathCompactCircuitH = 96.0f;
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
 inline constexpr std::string_view kMathDefaultEquation = "A * B";

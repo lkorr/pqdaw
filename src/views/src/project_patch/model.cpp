@@ -212,6 +212,17 @@ struct Builder {
     std::vector<std::pair<uint32_t, graph::Point2>> rel;
   };
   std::vector<Capsule> capsules;
+  // MX.11 (project_patch.h Node "CIRCUIT AREAS"): each closed group drawn with a circuit area — its node, the area's rect
+  // on its panel (panel units), its kids at their places in the group (its own units, as a capsule's members') and the
+  // box they span there; placed in the area once the group has its place (layout(): placeAreas). Outer areas before the
+  // areas of their kids (an entry is made before its kids are built).
+  struct Area {
+    uint32_t node = kNone;
+    float rx = 0, ry = 0, rw = 0, rh = 0;
+    std::vector<std::pair<uint32_t, graph::Point2>> rel;
+  };
+  std::vector<Area> areas;
+  uint32_t inArea = 0;  // > 0: building an area's kids (a group there is drawn closed)
   // PF.2: whether device `d` is `g` or inside it at any depth (its group chain, as doc::groupContains, by hash).
   bool within(doc::DeviceId d, doc::DeviceId g) const {
     uint32_t x = d.value;
@@ -681,8 +692,10 @@ struct Builder {
   // (the In terminal's) follow. PF.2: the layouter's result is cached by the view (ModelCache) under the exact
   // bytes of its inputs (`key`), so a re-layout that leaves this group's contents as they were (another block resized,
   // a nudge elsewhere) does not lay it out again; never per frame.
+  // MX.11: `asIn` — members drawn as the In terminal's sockets (a circuit area's left-out members): what they feed is
+  // laid out as fed by In.
   void circuitLayout(const doc::Device& g, const doc::Track& t, const std::vector<uint32_t>& kids, Node& c,
-                     std::vector<graph::Point2>& rel) {
+                     std::vector<graph::Point2>& rel, std::span<const doc::DeviceId> asIn = {}) {
     const size_t n = kids.size();
     // The proxy patch's port counts (as graph::Patch makes them): the In terminal an Input node (1 in, 1 out), the Out
     // terminal an Output node (1 in), a block a subcircuit of its ports.
@@ -718,6 +731,7 @@ struct Builder {
     }
     // The wires among the contents (one into a block inside a nested group counts as into that group).
     auto kidOf = [&](doc::DeviceId d, std::string_view port, bool source) -> int32_t {
+      if (!asIn.empty() && std::find(asIn.begin(), asIn.end(), d) != asIn.end()) return source ? 0 : -1;
       if (d == g.id) {
         if (port != (source ? doc::kGroupInPort : doc::kGroupOutPort)) return -1;
         return source ? 0 : static_cast<int32_t>(n) - 1;
@@ -921,6 +935,143 @@ struct Builder {
     }
   }
 
+  // MX.11: the circuit area of panel `pnl` (panel.h kCircuitKind; its first, the one drawn into), null: none.
+  static const doc::PanelElement* circuitArea(const doc::Panel& pnl) noexcept {
+    for (const doc::PanelElement& e : pnl.elements)
+      if (e.kind == doc::kCircuitKind) return &e;
+    return nullptr;
+  }
+
+  // MX.11 (project_patch.h Node "CIRCUIT AREAS"): closed group `g`'s node `ci` holds its interior in circuit area `e` —
+  // `shown` the members drawn as blocks there (in list order), `left` those it leaves out (the face shows them). Its
+  // In / Out socket strips, its kids (each a block as anywhere: a group closed, recursively with its own area) and their
+  // places in the group: the circuit layout's, or the one stored there. Placed in the area by placeAreas.
+  void areaContents(uint32_t ci, uint32_t band, const doc::Device& g, const doc::Track& t, const graph::Patch* tp,
+                    const doc::PanelElement& e, const std::vector<const doc::Device*>& members, const std::vector<doc::DeviceId>& shown,
+                    const std::vector<doc::DeviceId>& left) {
+    auto member = [&](doc::DeviceId id) -> const doc::Device* {
+      for (const doc::Device* d : members)
+        if (d->id == id) return d;
+      return nullptr;
+    };
+    const size_t ai = areas.size();
+    areas.emplace_back();  // (before the kids: an outer area is placed before its kids' own)
+    areas[ai].node = ci;
+    areas[ai].rx = e.x, areas[ai].ry = e.y, areas[ai].rw = e.w, areas[ai].rh = e.h;
+    // (copied: out.nodes grows below)
+    const bool lowered = out.nodes[ci].lowered;
+    const graph::NodeId call = out.nodes[ci].call;
+    auto terminal = [&](bool in) {
+      Node k;
+      k.kind = NodeKind::Terminal;
+      k.band = band;
+      k.device = g.id;
+      k.group = true;  // (its sockets' "<port>@<id>" name the left-out member: a cable drawn from one is that member's)
+      k.title = in ? "In" : "Out";
+      if (!in) k.inputs.push_back({std::string(doc::kGroupOutPort), ""});
+      k.w = m::kTerminalW;
+      k.h = m::kTerminalH;
+      k.lowered = lowered;
+      k.call = call;
+      k.capsule = ci;
+      return k;
+    };
+    // In's sockets: each left-out member's port that feeds a shown block or the group's Out (by the track's wires, in
+    // the order the area names the members).
+    Node in = terminal(true);
+    auto inShown = [&](doc::DeviceId d) {
+      for (const doc::DeviceId k : shown)
+        if (within(d, k)) return true;
+      return false;
+    };
+    const std::vector<const doc::Wire*>& wires = wiresOn(t);
+    for (const doc::DeviceId l : left)
+      for (const doc::Wire* wp : wires) {
+        const doc::Wire& w = *wp;
+        if (w.fromNoteSource() || w.from != l || statusOf(w.id) == doc::WireStatus::Invalid) continue;
+        if (!(w.to == g.id ? w.param == doc::kGroupOutPort : !w.toMixer() && inShown(w.to))) continue;
+        const std::string key = w.port + "@" + std::to_string(w.from.value);  // (portKey on the group's block)
+        if (in.output(key) >= 0) continue;
+        const doc::Device* d = member(l);
+        in.outputs.push_back({key, d != nullptr ? d->name : std::string()});
+      }
+    std::vector<uint32_t> kids;
+    kids.push_back(addNode(std::move(in)));
+    ++inArea;
+    for (const doc::DeviceId id : shown) {
+      const doc::Device* d = member(id);
+      if (d == nullptr) continue;
+      const uint32_t k = doc::isGroupDevice(*d) ? groupNode(band, *d, t, tp) : addNode(deviceNode(band, *d, tp));
+      out.nodes[k].pendingScale = 1.0f;  // (its size is the area's: a stored scale is not read inside it)
+      out.nodes[k].capsule = ci;
+      kids.push_back(k);
+    }
+    --inArea;
+    kids.push_back(addNode(terminal(false)));
+    Node probe;
+    std::vector<graph::Point2> rel;
+    circuitLayout(g, t, kids, probe, rel, left);
+    Node& o = out.nodes[ci];
+    o.areaIn = kids.front();
+    o.areaOut = kids.back();
+    for (size_t i = 1; i + 1 < kids.size(); ++i) {
+      graph::Point2 r = rel[i];
+      const doc::DeviceId d = out.nodes[kids[i]].device;
+      if (const std::optional<graph::Point2> at = placeIn(d, g.id)) r = *at;
+      else if (opt.layoutCache != nullptr) opt.layoutCache->placed.push_back({d.value, g.id.value, r.x, r.y, false, out.nodes[kids[i]].w, out.nodes[kids[i]].h});
+      o.areaKids.push_back(kids[i]);
+      areas[ai].rel.push_back({kids[i], r});
+    }
+  }
+
+  // MX.11: every area's kids and sockets where its group is now (layout(), after every block has its place and scale;
+  // outer areas first, so a kid that holds an area of its own is placed and scaled before that area is). Each kid at its
+  // own size × the area's scale, the box they span (with the sockets' room) centred in the area.
+  void placeAreas() {
+    for (const Area& a : areas) {
+      Node& o = out.nodes[a.node];
+      const float S = o.scale;
+      o.areaX = o.x + a.rx * S, o.areaY = o.y + a.ry * S, o.areaW = a.rw * S, o.areaH = a.rh * S;
+      float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f;
+      for (size_t i = 0; i < a.rel.size(); ++i) {
+        const Node& k = out.nodes[a.rel[i].first];
+        const graph::Point2 r = a.rel[i].second;
+        if (i == 0) x0 = r.x, y0 = r.y, x1 = r.x + k.w, y1 = r.y + k.h;
+        x0 = std::min(x0, r.x), y0 = std::min(y0, r.y), x1 = std::max(x1, r.x + k.w), y1 = std::max(y1, r.y + k.h);
+      }
+      const float iw = x1 - x0 + 2.0f * m::kAreaSideRoom, ih = y1 - y0 + 2.0f * m::kAreaPad;
+      const float k = std::max(1e-4f, std::min({o.areaW / iw, o.areaH / ih, S}));
+      o.areaScale = k;
+      const float ox = o.areaX + (o.areaW - iw * k) * 0.5f + (m::kAreaSideRoom - x0) * k;
+      const float oy = o.areaY + (o.areaH - ih * k) * 0.5f + (m::kAreaPad - y0) * k;
+      const float minZoom = m::kAreaEditZoom / k, boxZoom = m::kAreaDetailZoom / k;
+      for (const auto& [kid, r] : a.rel) {
+        Node& n = out.nodes[kid];
+        if (n.scale != 1.0f) {  // (a model built once: never; kept exact if a kid ever came here scaled)
+          const float back = 1.0f / n.scale;
+          scaleBy(n, back);
+        }
+        scaleBy(n, k);
+        n.x = ox + r.x * k;
+        n.y = oy + r.y * k;
+        n.frameScale = k;
+        n.minZoom = minZoom, n.boxZoom = boxZoom;
+      }
+      for (const uint32_t t : {o.areaIn, o.areaOut}) {
+        Node& n = out.nodes[t];
+        const bool in = t == o.areaIn;
+        n.x = in ? o.areaX : o.areaX + o.areaW;
+        n.y = o.areaY;
+        n.w = 0.0f;
+        n.h = o.areaH;
+        n.scale = k;
+        n.minZoom = minZoom, n.boxZoom = boxZoom;
+        std::vector<Port>& ports = in ? n.outputs : n.inputs;
+        for (size_t i = 0; i < ports.size(); ++i) ports[i].y = o.areaH * static_cast<float>(i + 1) / static_cast<float>(ports.size() + 1);
+      }
+    }
+  }
+
   uint32_t groupNode(uint32_t band, const doc::Device& g, const doc::Track& t, const graph::Patch* tp) {
     Node c;
     c.kind = NodeKind::Device;
@@ -928,7 +1079,7 @@ struct Builder {
     c.device = g.id;
     c.active = g.active;
     c.group = true;
-    c.groupOpen = !closedGroup(g.id);
+    c.groupOpen = inArea == 0 && !closedGroup(g.id);  // MX.11: in a circuit area every group is closed
     // A top-level group: its stage says it (the notes reach its In: IG.1-2's rule, no extra pass); a nested one (rare)
     // asks the voice contexts, made once per build at the first nested group.
     if (!g.group.valid()) {
@@ -1038,6 +1189,28 @@ struct Builder {
       c.inputs.insert(c.inputs.end(), cd.ins.begin(), cd.ins.end());
       c.outputs.insert(c.outputs.end(), cd.outs.begin(), cd.outs.end());
       c.inner = cd.inner;
+      // MX.11: a circuit area draws the members it does not leave out as blocks of their own: what is inside them is
+      // theirs (a wire to one ends on it, not on this block), so neither it nor its crossing ports are this block's.
+      const doc::PanelElement* area = g.hasPanel() ? circuitArea(*g.panel) : nullptr;
+      std::vector<doc::DeviceId> shown, left;
+      if (area != nullptr) {
+        for (size_t s = 1; s < area->bindings.size(); ++s)
+          if (area->bindings[s].kind == doc::BindingKind::Data && area->bindings[s].device.valid()) left.push_back(area->bindings[s].device);
+        for (const doc::Device* d : members)
+          if (std::find(left.begin(), left.end(), d->id) == left.end()) shown.push_back(d->id);
+        auto inShown = [&](doc::DeviceId d) {
+          for (const doc::DeviceId k : shown)
+            if (within(d, k)) return true;
+          return false;
+        };
+        std::erase_if(c.inner, inShown);
+        auto keyInShown = [&](const Port& q) {
+          const size_t at = q.name.rfind('@');
+          return at != std::string::npos && inShown(doc::DeviceId{static_cast<uint32_t>(std::stoul(q.name.substr(at + 1)))});
+        };
+        for (std::vector<Port>* ports : {&c.inputs, &c.outputs})  // (the group's own main port first: kept)
+          if (!ports->empty()) ports->erase(std::remove_if(ports->begin() + 1, ports->end(), keyInShown), ports->end());
+      }
       // GU.5: drawn as its panel, a wire into a control inside the group that an element shows ends on that element (no
       // pin: TX.mod-all's anchored port, its key "<name>@<id>" as the panel face answers it). Anchored ports go last, so
       // the pins' rows stay where they were.
@@ -1083,7 +1256,10 @@ struct Builder {
         c.miniWires.clear();
         panelBlock(c, *g.panel, g.id, &t.devices);
       }
-      return addNode(scaled(std::move(c)));
+      c.circuit = area != nullptr;
+      const uint32_t ci = addNode(scaled(std::move(c)));
+      if (area != nullptr) areaContents(ci, band, g, t, tp, *area, members, shown, left);
+      return ci;
     }
     // Opened: the capsule first, then In, the members (a nested group recursively: its capsule and contents), Out.
     // BR.patch-io: the capsule has the closed block's ports (the connections crossing its frame), each a socket on its
@@ -1473,6 +1649,10 @@ struct Builder {
         }
       } else {
         a = nodeOf(w.from);
+        // MX.11: from a member a circuit area leaves out into what it draws: out of its socket on the area's left edge.
+        if (a != kNone && out.nodes[a].circuit && out.nodes[a].device != w.from && out.nodes[a].areaIn != kNone &&
+            out.nodes[out.nodes[a].areaIn].output(portKey(out.nodes[out.nodes[a].areaIn], w.from, w.port)) >= 0)
+          a = out.nodes[a].areaIn;
         // TX.groups: the In terminal of an opened group.
         if (a != kNone && out.nodes[a].group && out.nodes[a].device == w.from && w.port == doc::kGroupInPort && out.nodes[a].groupOpen)
           a = out.nodes[a].groupIn;
@@ -1496,6 +1676,10 @@ struct Builder {
         b = nodeOf(w.to);
         if (b != kNone && out.nodes[b].group && out.nodes[b].device == w.to && w.param == doc::kGroupOutPort && out.nodes[b].groupOpen)
           b = out.nodes[b].groupOut;  // TX.groups: the Out terminal
+        // MX.11: into the group's Out from inside its circuit area: onto the socket on the area's right edge.
+        else if (b != kNone && out.nodes[b].circuit && out.nodes[b].device == w.to && w.param == doc::kGroupOutPort &&
+                 out.nodes[b].areaOut != kNone && a != b)
+          b = out.nodes[b].areaOut;
         if (b != kNone)
           toPort = w.param.empty() && out.nodes[b].device == w.to ? out.nodes[b].mainIn
                                                                   : out.nodes[b].input(portKey(out.nodes[b], w.to, w.param));
@@ -1568,8 +1752,12 @@ struct Builder {
       addEdge(k, a, fromPort, b, toPort, std::move(e));
       return;
     }
+    // (MX.11: a circuit area's group is no frame: a wire into a block in it crosses only the opened capsules round it)
     auto chain = [&](uint32_t n, std::vector<uint32_t>& v) {
-      for (uint32_t c = out.nodes[n].capsule; c != kNone && v.size() <= doc::kMaxGroupDepth + 1; c = out.nodes[c].capsule) v.push_back(c);
+      uint32_t guard = 0;
+      for (uint32_t c = out.nodes[n].capsule; c != kNone && v.size() <= doc::kMaxGroupDepth + 1 && guard++ < 4 * doc::kMaxGroupDepth;
+           c = out.nodes[c].capsule)
+        if (out.nodes[c].groupOpen) v.push_back(c);
     };
     std::vector<uint32_t> up, down;  // innermost first
     chain(a, up);
@@ -2004,6 +2192,7 @@ struct Builder {
     }
     placeLanes();
     alignMixers();  // TL.7
+    placeAreas();   // MX.11: the circuit areas' insides where their groups are now
     // Group containers: the group's band and its members' (inner groups first: they nest).
     for (uint32_t i = static_cast<uint32_t>(out.bands.size()); i-- > 0;) {
       Band& b = out.bands[i];
@@ -2485,6 +2674,15 @@ struct Builder {
   // An opened capsule's contents — its terminals, its members and (GU.2) a nested capsule's contents, any depth.
   void contentsOf(uint32_t cap, std::vector<uint32_t>& order) const {
     const Node& c = out.nodes[cap];
+    if (c.circuit) {  // MX.11: a circuit area's sockets and blocks (and theirs)
+      if (c.areaIn != kNone) order.push_back(c.areaIn);
+      for (const uint32_t k : c.areaKids) {
+        order.push_back(k);
+        contentsOf(k, order);
+      }
+      if (c.areaOut != kNone) order.push_back(c.areaOut);
+      return;
+    }
     if (!c.group || !c.groupOpen) return;
     if (c.groupIn != kNone) order.push_back(c.groupIn);
     for (const uint32_t k : c.members) {
@@ -2535,6 +2733,9 @@ struct Builder {
       if (n.groupIn != kNone) n.groupIn = map[n.groupIn];
       if (n.groupOut != kNone) n.groupOut = map[n.groupOut];
       for (uint32_t& k : n.members) k = map[k];
+      if (n.areaIn != kNone) n.areaIn = map[n.areaIn];  // MX.11
+      if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
+      for (uint32_t& k : n.areaKids) k = map[k];
     }
     for (const uint32_t i : order)
       if (out.nodes[i].capsule == kNone) band.devices.push_back(map[i]);
@@ -2590,6 +2791,9 @@ struct Builder {
       if (n.groupIn != kNone) n.groupIn = map[n.groupIn];
       if (n.groupOut != kNone) n.groupOut = map[n.groupOut];
       for (uint32_t& k : n.members) k = map[k];
+      if (n.areaIn != kNone) n.areaIn = map[n.areaIn];  // MX.11
+      if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
+      for (uint32_t& k : n.areaKids) k = map[k];
     }
     band.devices.push_back(map[cap]);
     band.x0 = c.x, band.x1 = c.x + c.w, band.y = c.y, band.h = c.h;
@@ -2654,6 +2858,8 @@ void markDeadEnds(ProjectPatch& pp, const doc::Project& project, DocDerived& der
     const Flags& f = it->second;
     const bool in = f.audioIn && !f.inRead, out = f.outFed && !f.outRead;
     if (n.kind == NodeKind::Terminal) {
+      // MX.11: a circuit area's sockets are its left-out members' ports, and its Out is a closed block's (no mark)
+      if (n.capsule < pp.nodes.size() && pp.nodes[n.capsule].circuit) continue;
       if (!n.outputs.empty()) n.outputs[0].deadEnd = in;  // In: its port is the group's In
       if (!n.inputs.empty()) n.inputs[0].deadEnd = out;   // Out
       continue;
@@ -2701,8 +2907,12 @@ std::string checkAgainstGraph(const ProjectPatch& pp, const doc::Project& projec
     // TX.groups: an opened group's members are blocks of the band too (inside its capsule).
     // GU.2: and a nested capsule's members (any depth).
     std::vector<uint32_t> blocks = b.devices;
-    for (size_t i = 0; i < blocks.size(); ++i)
-      if (const Node& d = pp.nodes[blocks[i]]; d.group && d.groupOpen) blocks.insert(blocks.end(), d.members.begin(), d.members.end());
+    // MX.11: and the blocks a circuit area draws (any depth).
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      const Node& d = pp.nodes[blocks[i]];
+      if (d.group && d.groupOpen) blocks.insert(blocks.end(), d.members.begin(), d.members.end());
+      else if (d.circuit) blocks.insert(blocks.end(), d.areaKids.begin(), d.areaKids.end());
+    }
     uint32_t calls = 0;
     for (graph::NodeIndex n = 0; n < tp.nodeCount(); ++n) {
       const std::string& name = tp.nodeName(n);

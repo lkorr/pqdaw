@@ -1,0 +1,497 @@
+// MX.11 (docs/plans/MX.md "MX.11"; pq/views/project_patch/project_patch.h Node "CIRCUIT AREAS"): the circuit area on
+// the Math face — a Math module of more than one operation holds its interior IN its face, real blocks fitted into the
+// area; zoomed out a miniature, zoomed in editable in place. Everything through REAL DISPATCH in the shell's project
+// patch view (pointer and keys through the window), each edit then undone:
+//   - at the face's normal size a press on the area is the face's: it selects the Math module, types nothing into an
+//     inner equation, and no inner jack takes a cable;
+//   - zoomed in (Ctrl+wheel over the area), a cable dragged from one inner module's Out onto another's input changes
+//     the outer equation (MX.9's sync), as do deleting an inner module (click it, Delete) and typing an inner
+//     module's equation; Tab adds a node into the Math group;
+//   - an inner module given an equation of several operations shows its own area (two levels);
+//   - level of detail: under the area's detail zoom its inner faces are boxes (not painted, not laid out), from it they
+//     are painted; inner modules carry no trace taps.
+//   - GOLDENS: the face at zoom 1 with its area, the area zoomed in, two levels, each at 1x and 2x.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "../ui/golden_check.h"
+#include "pq/document/devices.h"
+#include "pq/document/edit_ops.h"
+#include "pq/document/math_expr.h"
+#include "pq/document/modules.h"
+#include "pq/ui/image.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/circuit/node_catalog.h"
+#include "pq/views/circuit/node_menu.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/panel/group_panel_face.h"
+#include "pq/views/panel/math_equation.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/shell.h"
+#include "views_test_util.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+using namespace pq::views::project_patch;
+
+namespace {
+
+// A + B (1 - A), sin(A), A * B, A + B: four inner modules (math_expr.h mathExprModules).
+constexpr std::string_view kEquation = "A * (1 - B) + sin(C)";
+constexpr Vec2 kInnerEquation{90.0f, 21.0f};  // the compact face's equation box (8, 8, 164 × 26)
+
+const doc::DeviceLibrary& devLib() {
+  static std::unique_ptr<doc::DeviceLibrary> lib = [] {
+    auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+doc::DeviceId buildMath(doc::DocumentStore& st, std::string_view equation) {
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Math")).tracks.at(0);
+  doc::IdSource local;
+  doc::MathRoles l;
+  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, {}, &l)));
+  const doc::DeviceId g = e.devices.at(l.group.value - 1);
+  (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), g, equation));
+  return g;
+}
+
+std::string equationOf(const doc::Project& p, doc::DeviceId g) {
+  const std::optional<doc::MathInfo> mi = doc::mathInfo(p, g);
+  return mi ? mi->equation : std::string();
+}
+
+void checkImage(const std::string& name, const Image& img) {
+  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+  if (!ref) {
+    (void)writePng(name + ".actual.png", img);
+    FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+    return;
+  }
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, img, *ref, true, &d));
+  MESSAGE(name << ": " << pq::ui::test::describe(d));
+}
+
+struct AreaUi {
+  FakeTransport port;
+  ViewContext ctx{port};
+  TestDriver d;
+  std::unique_ptr<Shell> shell;
+  doc::DeviceId g;
+
+  explicit AreaUi(std::string_view equation = kEquation, uint32_t w = 1600, uint32_t h = 900, float scale = 1.0f) : d(w, h, scale) {
+    ctx.setDeviceLibrary(&devLib());
+    g = buildMath(ctx.store(), equation);
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+    shell = std::move(*s);
+    d.tree().layoutNow();
+    view().setPushAnimated(false);
+    view().setShown(true, false);
+    view().canvas().setCablesAnimated(false);
+    d.tree().layoutNow();
+    look(1.0);
+    d.tree().setFocus(&view().canvas());
+  }
+  ~AreaUi() { d.tree().setRoot(std::make_unique<Widget>()); }
+  ProjectPatchView& view() const {
+    ProjectPatchView* v = findProjectPatch(*shell);
+    REQUIRE(v != nullptr);
+    return *v;
+  }
+  ProjectCanvas& canvas() const { return view().canvas(); }
+  const ProjectPatch& pp() const { return view().patch(); }
+  uint32_t owner() const {
+    const uint32_t n = pp().nodeOf(g);
+    REQUIRE(n != kNone);
+    return n;
+  }
+  const Node& node() const { return pp().nodes[owner()]; }
+  std::string equation() const { return equationOf(*ctx.doc(), g); }
+  size_t history() const { return ctx.store().history().cursor(); }
+  // The view at `zoom` with the Math module's top-left 40 units in.
+  void look(double zoom) {
+    const Node& n = node();
+    circuit::CircuitCanvas::View v;
+    v.zoom = zoom;
+    v.x = n.x - 40.0;
+    v.y = n.y - 40.0;
+    canvas().setView(v);
+    d.tree().layoutNow();
+    d.step();
+  }
+  // The inner module (a kid of `area`'s node; the outer module's by default) whose equation is `eq`.
+  uint32_t kid(std::string_view eq, uint32_t area = kNone) const {
+    const Node& o = pp().nodes[area == kNone ? owner() : area];
+    for (const uint32_t k : o.areaKids)
+      if (equationOf(*ctx.doc(), pp().nodes[k].device) == eq) return k;
+    FAIL("no inner module " << eq);
+    return kNone;
+  }
+  Vec2 dev(graph::Point2 w) const { return canvas().toDevice(w); }
+  // Whether the equation box on model node `n`'s face is open for typing.
+  bool typing(uint32_t n) const {
+    const uint32_t v = view().scene().sceneNode[n];
+    REQUIRE(v != kNone);
+    auto* f = dynamic_cast<panel::GroupPanelFace*>(canvas().hostedFace(v));
+    REQUIRE(f != nullptr);
+    const int32_t i = f->indexOf(2);
+    REQUIRE(i >= 0);
+    return panel::test::equationState(f->element(static_cast<size_t>(i)))->typing;
+  }
+  Vec2 local(uint32_t n, Vec2 l) const {
+    const Node& k = pp().nodes[n];
+    return dev({k.x + l.x * k.scale, k.y + l.y * k.scale});
+  }
+  Vec2 outJack(uint32_t n) const { return dev(canvas().portWorld(n, 0, false)); }
+  Vec2 inJack(uint32_t n) const { return dev(canvas().portWorld(n, static_cast<uint32_t>(pp().nodes[n].mainIn), true)); }
+  // Ctrl+wheel over the area's centre until what is inside shows at `scale` on screen (the area editable: ≥ 0.75).
+  void zoomIn(double scale = 1.0) {
+    const Node& o = node();
+    const Vec2 at = dev({o.areaX + o.areaW * 0.5f, o.areaY + o.areaH * 0.5f});
+    for (int i = 0; i < 80 && canvas().view().zoom * node().areaScale < scale; ++i) {
+      const double z0 = canvas().view().zoom;
+      d.wheel(at, 1.0f, 0.0f, mod::kCtrl);
+      d.step();
+      REQUIRE(canvas().view().zoom > z0);  // (a notch up zooms in)
+    }
+    REQUIRE(canvas().view().zoom * node().areaScale >= scale);
+    d.advance(0.3);  // (the zoom settles: faces laid out at it)
+  }
+};
+
+}  // namespace
+
+TEST_CASE("MX.11 circuit area: a Math module of several operations holds its inner modules as real blocks in its face's "
+          "area — sockets for its letters, Out on the right, every inner module compact (no trace tap)") {
+  AreaUi u;
+  const Node& o = u.node();
+  REQUIRE(o.circuit);
+  REQUIRE(o.groupPanel);
+  CHECK(o.areaKids.size() == 4);
+  REQUIRE(o.areaIn != kNone);
+  REQUIRE(o.areaOut != kNone);
+  // The letters' sockets on the area's left edge (A, B, C: each feeds an inner module), Out on its right edge.
+  const Node& in = u.pp().nodes[o.areaIn];
+  CHECK(in.outputs.size() == 3);
+  CHECK(in.x == doctest::Approx(o.areaX));
+  CHECK(u.pp().nodes[o.areaOut].x == doctest::Approx(o.areaX + o.areaW));
+  // Inside the area, inside the face; scaled down to fit (never above the face's own scale).
+  for (const uint32_t k : o.areaKids) {
+    const Node& n = u.pp().nodes[k];
+    CHECK(n.capsule == u.owner());
+    CHECK(n.x >= o.areaX - 0.01f);
+    CHECK(n.x + n.w <= o.areaX + o.areaW + 0.01f);
+    CHECK(n.y >= o.areaY - 0.01f);
+    CHECK(n.y + n.h <= o.areaY + o.areaH + 0.01f);
+    CHECK(n.scale == doctest::Approx(o.areaScale));
+    const doc::Device* d = doc::findDevice(*u.ctx.doc(), n.device).device;
+    REQUIRE(d != nullptr);
+    REQUIRE(d->hasPanel());
+    CHECK(doc::panelTaps(*d->panel).empty());  // no trace tap inside
+  }
+  CHECK(o.areaScale < 1.0f);
+  // Every inner wire is drawn: the cables of the circuit (sides → modules → Out) are edges of the model.
+  size_t inner = 0;
+  for (const Edge& e : u.pp().edges)
+    if (u.pp().nodes[e.from].capsule == u.owner() && u.pp().nodes[e.to].capsule == u.owner()) ++inner;
+  CHECK(inner >= 6);  // B→1-A, A→A*B, (1-A)→A*B, C→sin, A*B→+, sin→+, +→Out
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+}
+
+TEST_CASE("MX.11 circuit area at the face's normal size: a press on it is the face's — it selects the module, types into "
+          "no inner equation, takes no cable onto an inner jack; nothing changes — real dispatch") {
+  AreaUi u;
+  REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaEditZoom);
+  const size_t h0 = u.history();
+  const std::string eq0 = u.equation();
+  const uint32_t sine = u.kid("sin(A)");
+  // The inner equation box: the press is the module's (its node), and no box opens.
+  const Vec2 box = u.local(sine, kInnerEquation);
+  CHECK(u.canvas().nodeAt(box) == u.owner());
+  u.d.click(box);
+  u.d.step();
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{u.g});
+  CHECK_FALSE(u.typing(u.kid("sin(A)")));
+  CHECK(u.history() == h0);
+  CHECK(u.equation() == eq0);
+  // An inner jack is no pin at this size.
+  const ProjectCanvas::PinHit hit = u.canvas().pinAt(u.inJack(u.kid("A + B")));
+  CHECK((!hit.valid() || u.pp().nodes[hit.node].capsule != u.owner()));
+  // A drag from an inner Out jack moves the module (a nudge, view state), wires nothing.
+  const Node before = u.node();
+  u.d.drag(u.outJack(u.kid("A * B")), u.outJack(u.kid("sin(A)")), 6);
+  u.d.step();
+  CHECK(u.history() == h0);
+  CHECK(u.equation() == eq0);
+  CHECK((u.node().x != before.x || u.node().y != before.y));
+}
+
+TEST_CASE("MX.11 circuit area zoomed in: a cable dragged between two inner modules rewrites the outer equation (one undo "
+          "step); undo restores — real dispatch") {
+  AreaUi u;
+  u.zoomIn();
+  const std::string eq0 = u.equation();
+  const size_t h0 = u.history();
+  const uint32_t from = u.kid("sin(A)"), to = u.kid("1 - A");
+  // The jacks take the pointer now.
+  const ProjectCanvas::PinHit src = u.canvas().pinAt(u.outJack(from));
+  REQUIRE(src.valid());
+  CHECK(src.node == from);
+  u.d.drag(u.outJack(from), u.inJack(to), 10);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  const std::string eq1 = u.equation();
+  CHECK(eq1 != eq0);
+  CHECK(doc::parseMathExpr(eq1).has_value());
+  CHECK(eq1.find("sin(C)") != std::string::npos);
+  MESSAGE("after the cable: " << eq1);
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == eq0);
+}
+
+TEST_CASE("MX.11 circuit area zoomed in: an inner module selected and deleted rewrites the outer equation (its input "
+          "there reads its typed value); undo restores — real dispatch") {
+  AreaUi u;
+  u.zoomIn();
+  const std::string eq0 = u.equation();
+  const size_t h0 = u.history();
+  const uint32_t sine = u.kid("sin(A)");
+  const doc::DeviceId sd = u.pp().nodes[sine].device;
+  // A press on its frame (left of the equation box, above the jacks: no control, no cable there) selects it.
+  const Vec2 frame = u.local(sine, {4.0f, 26.0f});
+  REQUIRE(u.canvas().nodeAt(frame) == sine);
+  u.d.click(frame);
+  u.d.step();
+  REQUIRE(u.view().selectedDevices() == std::vector<doc::DeviceId>{sd});
+  u.d.press("Delete");
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::findDevice(*u.ctx.doc(), sd).device == nullptr);
+  const std::string eq1 = u.equation();
+  CHECK(eq1 != eq0);
+  CHECK(eq1.find("sin") == std::string::npos);
+  MESSAGE("after the delete: " << eq1);
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == eq0);
+  CHECK(doc::findDevice(*u.ctx.doc(), sd).device != nullptr);
+}
+
+TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its box rewrites the outer equation; one "
+          "with several operations gets its own area (two levels); undo restores — real dispatch") {
+  AreaUi u;
+  u.zoomIn();
+  const std::string eq0 = u.equation();
+  const size_t h0 = u.history();
+  const uint32_t sine = u.kid("sin(A)");
+  u.d.click(u.local(sine, kInnerEquation));
+  u.d.step();
+  REQUIRE(u.typing(sine));
+  for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
+  u.d.type("cos(A)");
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.equation() == "A * (1 - B) + cos(C)");
+  // Two operations inside: that module holds its own area, its two modules in it.
+  const uint32_t cosine = u.kid("cos(A)");
+  u.d.click(u.local(cosine, kInnerEquation));
+  u.d.step();
+  for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
+  u.d.type("cos(2 * A)");
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.history() == h0 + 2);
+  CHECK(u.equation() == "A * (1 - B) + cos(2 * C)");
+  const uint32_t nested = u.kid("cos(2 * A)");
+  CHECK(u.pp().nodes[nested].circuit);
+  CHECK(u.pp().nodes[nested].areaKids.size() == 2);
+  CHECK(u.pp().nodes[nested].areaScale < u.node().areaScale);
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  REQUIRE(u.ctx.store().undo());
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == eq0);
+}
+
+TEST_CASE("MX.11 circuit area zoomed in: Tab over the area adds the chosen node INTO the Math module — real dispatch") {
+  AreaUi u;
+  u.zoomIn();
+  const size_t members0 = doc::groupMembers(doc::findDevice(*u.ctx.doc(), u.g).track->devices, u.g).size();
+  const std::string eq0 = u.equation();
+  const Node& o = u.node();
+  // Empty room in the area on the canvas: no block, pin or cable under it (only the Math module's face).
+  const ui::IRect cr = u.canvas().rect();
+  std::optional<Vec2> spot;
+  for (float fy = 0.95f; fy > 0.05f && !spot; fy -= 0.05f)
+    for (float fx = 0.05f; fx < 0.95f && !spot; fx += 0.05f) {
+      const Vec2 q = u.dev({o.areaX + o.areaW * fx, o.areaY + o.areaH * fy});
+      if (q.x < static_cast<float>(cr.x) + 4.0f || q.y < static_cast<float>(cr.y) + 4.0f || q.x > static_cast<float>(cr.right()) - 4.0f ||
+          q.y > static_cast<float>(cr.bottom()) - 4.0f)
+        continue;
+      const circuit::CanvasHit h = u.canvas().hitTest(q);
+      if (h.kind == circuit::CanvasHit::Kind::Node && h.index == u.view().scene().sceneNode[u.owner()] && u.canvas().nodeAt(q) == u.owner())
+        spot = q;
+    }
+  REQUIRE(spot.has_value());
+  const Vec2 at = *spot;
+  CHECK(u.canvas().areaAt(u.canvas().toWorld(at)) == u.owner());
+  u.d.move(at);
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  circuit::NodeMenu* m = nullptr;
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;)
+    m = dynamic_cast<circuit::NodeMenu*>(&u.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  int32_t row = -1;
+  for (int32_t i = 0; i < static_cast<int32_t>(m->rows().size()) && row < 0; ++i) {
+    const circuit::NodeMenu::Row& r = m->rows()[static_cast<size_t>(i)];
+    if (r.kind == circuit::NodeMenu::Row::Kind::Entry && m->catalog().entries[r.entry].name == "VCA") row = i;
+  }
+  REQUIRE(row >= 0);
+  m->setHighlighted(row);
+  REQUIRE(u.d.press("Return") == KeyResult::Widget);
+  u.d.step();
+  u.view().sync();
+  INFO("status: " << u.ctx.status());
+  const auto members = doc::groupMembers(doc::findDevice(*u.ctx.doc(), u.g).track->devices, u.g);
+  CHECK(members.size() == members0 + 1);
+  // (Not cabled: the circuit's text stays.)
+  CHECK(u.equation() == eq0);
+  CHECK(u.node().areaKids.size() == 5);
+}
+
+TEST_CASE("MX.11 circuit area level of detail: under its detail zoom its inner faces are boxes — not painted, not laid "
+          "out —; from it they are painted") {
+  AreaUi u;
+  REQUIRE(u.d.enableGpu().ok());
+  auto panels = [&] {
+    u.canvas().markDirty();
+    REQUIRE(u.d.render().ok());
+    return u.canvas().stats().panelsPainted;
+  };
+  auto innerShown = [&] {
+    size_t n = 0;
+    for (const uint32_t k : u.node().areaKids) n += u.canvas().faceVisible(u.view().scene().sceneNode[k]) ? 1u : 0u;
+    return n;
+  };
+  u.look(0.5);
+  REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaDetailZoom);
+  const uint32_t far = panels();
+  CHECK(innerShown() == 0);  // boxes: not on screen as faces (no layout, tiles or polls)
+  u.zoomIn(metrics::kAreaDetailZoom * 1.2);
+  CHECK(innerShown() == 4);
+  CHECK(panels() >= 5);  // the Math face and its four inner faces
+  (void)far;
+}
+
+TEST_CASE("MX.11 circuit area: the frame of a patch with a 20-operation Math module zoomed out vs a one-operation one "
+          "(the same face without an area)" * doctest::test_suite("perf")) {
+  const std::string big = "sin(A) * cos(B) + tanh(A * B) - abs(C) * (1 - D) + min(A, B) * max(C, D) + sqrt(abs(A)) + B * C * D";
+  REQUIRE(doc::mathExprModules(*doc::parseMathExpr(big)).nodes.size() >= 20);
+  auto frameMs = [&](std::string_view eq) {
+    AreaUi u(eq);
+    REQUIRE(u.d.enableGpu().ok());
+    u.look(1.0);
+    std::vector<double> ms;
+    for (int i = 0; i < 40; ++i) {
+      u.canvas().markDirty();
+      const auto t0 = std::chrono::steady_clock::now();
+      REQUIRE(u.d.render().ok());
+      ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    std::sort(ms.begin(), ms.end());
+    size_t inner = 0;
+    for (const uint32_t k : u.node().areaKids) inner += u.canvas().faceVisible(u.view().scene().sceneNode[k]) ? 1u : 0u;
+    CHECK(inner == 0);  // at this size the inner faces are boxes
+    return std::pair{ms[20], u.canvas().stats().panelsPainted};
+  };
+  const auto [leaf, leafPanels] = frameMs("A * B");
+  const auto [area, areaPanels] = frameMs(big);
+  MESSAGE("canvas frame at zoom 1 (median of 40): one-operation face " << leaf << " ms (" << leafPanels << " panels), 20-operation "
+                                                                        << "face with its area " << area << " ms (" << areaPanels << " panels)");
+}
+
+TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1 with its circuit area, the area zoomed "
+          "in, an inner module of two operations with its own area), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    AreaUi u(kEquation, static_cast<uint32_t>(1200 * s), static_cast<uint32_t>(800 * s), s);
+    REQUIRE(u.d.enableGpu().ok());
+    // The canvas region round a world rect, in device px (the driver's image).
+    auto shot = [&](float x0, float y0, float x1, float y1) {
+      u.d.advance(0.3);
+      auto img = u.d.render();
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+      const ui::IRect cr = u.canvas().rect();
+      const Vec2 a = u.dev({x0, y0}), b = u.dev({x1, y1});
+      const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right());
+      const int32_t iy0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
+      const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), ix0 + 1, cr.right());
+      const int32_t iy1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), iy0 + 1, cr.bottom());
+      Image out;
+      out.width = static_cast<uint32_t>(ix1 - ix0);
+      out.height = static_cast<uint32_t>(iy1 - iy0);
+      out.rgba.resize(size_t{out.width} * out.height * 4);
+      for (uint32_t y = 0; y < out.height; ++y)
+        for (uint32_t x = 0; x < out.width; ++x) {
+          const uint8_t* p = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+          std::copy(p, p + 4, out.pixel(x, y));
+        }
+      return out;
+    };
+    {
+      const Node& o = u.node();
+      checkImage("math-area-face" + sfx, shot(o.x - 16.0f, o.y - 16.0f, o.x + o.w + 16.0f, o.y + o.h + 16.0f));
+    }
+    u.zoomIn(1.0);
+    {
+      const Node& o = u.node();
+      checkImage("math-area-zoomed" + sfx, shot(o.areaX - 8.0f * o.areaScale, o.areaY - 8.0f * o.areaScale,
+                                                 o.areaX + o.areaW + 8.0f * o.areaScale, o.areaY + o.areaH + 8.0f * o.areaScale));
+    }
+    // An inner module of two operations (typed through its box), the view on it.
+    const uint32_t sine = u.kid("sin(A)");
+    u.d.click(u.local(sine, kInnerEquation));
+    u.d.step();
+    for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
+    u.d.type("sin(2 * A)");
+    u.d.press("Enter");
+    u.d.step();
+    const uint32_t nested = u.kid("sin(2 * A)");
+    REQUIRE(u.pp().nodes[nested].circuit);
+    {
+      // The view centred on it, zoomed so its own area's inside is drawn in full.
+      const Node& n = u.pp().nodes[nested];
+      circuit::CircuitCanvas::View v;
+      v.zoom = 0.9 / n.areaScale;  // (its inner blocks drawn in full; the glyphs of its own face not huge)
+      const ui::IRect cr = u.canvas().rect();
+      v.x = n.x + n.w * 0.5 - cr.w / (2.0 * v.zoom * s);
+      v.y = n.y + n.h * 0.5 - cr.h / (2.0 * v.zoom * s);
+      u.canvas().setView(v);
+      u.d.tree().layoutNow();
+      u.d.step();
+      const Node& m = u.pp().nodes[u.kid("sin(2 * A)")];
+      checkImage("math-area-nested" + sfx, shot(m.x - 8.0f * m.scale, m.y - 8.0f * m.scale, m.x + m.w + 8.0f * m.scale, m.y + m.h + 8.0f * m.scale));
+    }
+  }
+}

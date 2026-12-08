@@ -2087,6 +2087,7 @@ void registerGeneric() {
     registerCableSource(reg);  // DY.2
     registerTransferElement(reg);  // DY.3
     registerMathElement(reg);  // MX.3
+    registerCircuitElement(reg);  // MX.11
     registerLaneElement(reg);  // FD.2
     registerSpreadElements(reg);  // FD.3
     registerArpElements(reg);  // AP.6

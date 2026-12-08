@@ -259,6 +259,9 @@ public:
   // BR.B: the block a cable dropped (or hovering) at a device point goes to: nodeAt, but an opened group's frame is the
   // space inside it, not a block (a drop there opens the node menu, as on the empty canvas; its sockets are pins).
   uint32_t wireDropAt(ui::Vec2 device) const;
+  // MX.11: the innermost group whose circuit area holds world point `w` while its inside is editable (project_patch.h
+  // Node "CIRCUIT AREAS"), never `skip` or one inside it; kNone: none.
+  uint32_t areaAt(graph::Point2 w, uint32_t skip = 0xFFFFFFFFu) const;
   // The band under a device point, kNone: none.
   uint32_t bandAt(ui::Vec2 device) const;
   // World rect → device rect.

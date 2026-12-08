@@ -4394,3 +4394,28 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) that, MX.11 decides the rest (its plan: every single-op module compact); (2) the hook re-faces a
   module whenever it moves in or out of a Math module.
 - **Choice:** (1).
+
+## Q?-MX.11-a · 2026-12-08 · MX.11 · Which members a circuit area leaves out, and its scale after an edit inside
+- **Context:** the area must not draw what the face already shows (a Math module's letter sides, typed values,
+  Tolerance). Its blocks are fitted into the area; a drag, a Tab-add or a delete inside changes what they span.
+- **Options:** which members: (1) the area element's own Data bindings name them (general: any group's panel could
+  carry an area); (2) Math roles (`mathRole`). Scale: (a) refit after every change (the inside always fits, the scale
+  moves after a drop); (b) the layouter's scale kept, places clamped into the area.
+- **Choice:** (1) and (a). A drop inside lands where it was dropped in the group's units, then the area refits (a block
+  dragged toward the edge makes the whole inside a little smaller). (b) clamps fight the push-apart; reversible.
+
+## Q?-MX.11-b · 2026-12-08 · MX.11 · How deep an area can be edited
+- **Context:** an inner module is editable from on-screen scale 0.75 (zoom × the area's scale). The canvas zoom stops at
+  8 (CircuitCanvas::kMaxZoom). The full face's area holds a 4-module circuit at ≈ 0.3; a compact face's area inside that
+  at ≈ 0.3 × 0.4: zoom ≈ 6 — still reachable; a third level, or a long equation's (20 modules: ≈ 0.1) nested area, is not.
+- **Options:** (1) leave kMaxZoom (deep insides are reached by opening nothing — they stay miniatures); (2) raise
+  kMaxZoom (32) for the project patch; (3) a minimum area scale (the face grows instead).
+- **Choice:** (1) for now; (2) is one constant if the user wants deeper editing.
+
+## Q?-MX.11-c · 2026-12-08 · MX.11 · The area follows the printed equation, not the circuit
+- **Context:** `mathPanel` gives the face an area when the equation has more than one operation (mathExprModules). A
+  circuit edited down to ONE child module (its text one operation) prints a leaf-looking equation: the face rebuilt by
+  `finishMath` then has no area, so that child is not drawn (it still plays).
+- **Options:** (1) as is (rare: it needs an inner edit that leaves exactly one module); (2) `finishMath` passes "has
+  child modules" to `mathPanel` (an argument; MX.10 owns that code now).
+- **Choice:** (1), (2) after MX.10 lands.

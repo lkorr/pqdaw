@@ -10,6 +10,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/transfer_element.cpp  # DY.3: the static transfer curve display
   src/panel/trace_element.cpp  # MX.3: the trace scope (a scope of several signals on one tap)
   src/panel/math_element.cpp  # MX.3: the Math module's op circle
+  src/panel/circuit_element.cpp  # MX.11: a group's circuit area (its interior, drawn by the project patch)
   src/panel/lane_element.cpp  # FD.2: the lane modules' N chip
   src/panel/matrix_route.cpp  # LV.2: the Matrix's routing view
   src/panel/conv_ir.cpp  # CV.2: the Convolution Reverb's IR display and IR menu

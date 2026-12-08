@@ -367,7 +367,9 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   CHECK(ac.roles.sides[2].value == c.value);
   CHECK(wiresInto(a.in) == intoA);
   CHECK(binds(b.in, BindingKind::Input) == 0);
-  CHECK(d.dev(g).panel->height == tall);  // (two rows either way under the scope's least height)
+  // (two rows either way under the scope's least height; MX.11: A * (1 - B) + C — several operations — has the circuit
+  // area, A + C none)
+  CHECK(d.dev(g).panel->height + kMathCircuitH + 8.0f == tall);
   REQUIRE(d.store.undo());
   CHECK(*d.store.current() == *withB);
   CHECK(wiresFrom(src) == srcWires);
@@ -440,4 +442,54 @@ TEST_CASE("MX.2 trace tap: the lowering gives the trace element one signal_tap u
     for (pq::graph::NodeIndex n = 0; n < lp->patch.nodeCount(); ++n)
       if (lp->patch.node(n).kind == pq::graph::NodeKind::Atom && pq::graph::atomSignature(lp->patch.node(n).atom).name == "signal_tap") ++sinks;
   CHECK(sinks == 1);
+}
+
+TEST_CASE("MX.11 the circuit area: a face of several operations has one (slot 0 the group, the letters' sides and values "
+          "and Tolerance left out), on the full face and the compact one; one operation has none") {
+  auto area = [](const Panel& p) -> const PanelElement* {
+    for (const PanelElement& e : p.elements)
+      if (e.kind == kCircuitKind) return &e;
+    return nullptr;
+  };
+  for (const bool compact : {false, true}) {
+    IdSource ids;
+    MathOptions o;
+    o.compact = compact;
+    o.equation = "A * (1 - B) + sin(C)";
+    MathRoles r;
+    const BlockSet set = mathBlocks(ids, o, &r);
+    const Device* g = nullptr;
+    for (const DevicePtr& d : set.devices)
+      if (d->id == r.group) g = d.get();
+    REQUIRE(g != nullptr);
+    REQUIRE(g->hasPanel());
+    CHECK(checkPanel(*g->panel).ok());
+    CHECK(mathPanelCompact(*g->panel) == compact);
+    const PanelElement* e = area(*g->panel);
+    REQUIRE(e != nullptr);
+    CHECK(e->id == kMathCircuitId);
+    CHECK(e->h == (compact ? kMathCompactCircuitH : kMathCircuitH));
+    CHECK(e->x >= 0.0f);
+    CHECK(e->x + e->w <= g->panel->width);
+    CHECK(e->y + e->h <= g->panel->height);
+    REQUIRE(e->binding(0) != nullptr);
+    CHECK(e->binding(0)->kind == BindingKind::Data);
+    CHECK(e->binding(0)->device == r.group);
+    std::vector<DeviceId> left;
+    for (size_t s = 1; s < e->bindings.size(); ++s) left.push_back(e->bindings[s].device);
+    for (const uint32_t l : {0u, 1u, 2u}) {
+      CHECK(std::count(left.begin(), left.end(), r.sides[l].in) == 1);
+      CHECK(std::count(left.begin(), left.end(), r.sides[l].value) == 1);
+    }
+    CHECK(std::count(left.begin(), left.end(), r.tolerance) == 1);
+    // The child modules (the circuit) are not left out.
+    for (const DeviceId op : r.op) CHECK(std::count(left.begin(), left.end(), op) == 0);
+    // One operation: no area (and the face as before).
+    IdSource ids2;
+    o.equation = "A * B";
+    MathRoles r2;
+    const BlockSet leaf = mathBlocks(ids2, o, &r2);
+    for (const DevicePtr& d : leaf.devices)
+      if (d->id == r2.group) CHECK(area(*d->panel) == nullptr);
+  }
 }

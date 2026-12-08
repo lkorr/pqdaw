@@ -204,6 +204,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     sn.w = n.w;
     sn.h = n.h;
     sn.scale = n.scale;  // TX.resize: its face or panel drawn at it
+    sn.minZoom = n.minZoom, sn.boxZoom = n.boxZoom;  // MX.11: inside a circuit area
     // TL.1: a lane is no block (the view draws it; its cables leave its top edge), a folded band's blocks are hidden.
     // BR.patch-io: frame sockets and a band's input socket are no blocks either: only their pins, drawn as sockets.
     const bool socket = n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn;  // RT.3
@@ -270,6 +271,21 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     sn.pinCount = static_cast<uint32_t>(sc.pins.size()) - sn.firstPin;
     if (n.orbitIn.on || n.orbitOut.on || (n.outline.round && n.outline.valid())) sn.outline = n.outline;  // TX.orbit-ports; SM.9: a round body's hit
     sc.nodes.push_back(sn);
+    // MX.11: a circuit area's In sockets are named (the member each brings in: a letter), right of the socket.
+    if (!n.folded && n.kind == NodeKind::Terminal && n.capsule < pp.nodes.size() && pp.nodes[n.capsule].circuit && !n.outputs.empty())
+      for (uint32_t k = 0; k < sn.pinCount; ++k) {
+        const ScenePin& pin = sc.pins[sn.firstPin + k];
+        if (pin.input || pin.port >= n.outputs.size() || n.outputs[pin.port].label.empty()) continue;
+        SceneLabel lb;
+        lb.x0 = pin.x + 5.0f * n.scale;
+        lb.x1 = pin.x + 40.0f * n.scale;
+        lb.y = pin.y - 9.0f * n.scale;
+        lb.text = addString(n.outputs[pin.port].label);
+        lb.align = SceneLabel::Align::Left;
+        lb.role = SceneLabel::Role::Pin;
+        lb.node = v;
+        sc.labels.push_back(lb);
+      }
     if (hidden) continue;  // TL.1: no face, no labels
     if (n.face != nullptr) sc.faces.push_back({v, n.face, std::string(), n.device.value});  // TMM.4: the device itself
     // GU.3: a closed group with a panel is drawn as it (GroupPanelFace: the view's panelMaker makes it; a new size is a

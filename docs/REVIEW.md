@@ -3431,3 +3431,21 @@ Per display (how it was drawn → what was wrong → what changed):
 ## 2026-12-08 · SL.4 · spread past 0 inverts
 - **Try**: Spread tool on, drag a knob up (range opens), then down past where it closes: the ends cross and the lanes'
   ticks run the other way (hover text says "(reversed)"); Ctrl-drag one end past the other does the same. Not checked live.
+
+## MX.11 · The circuit area on the Math face 👁 (2026-12-08)
+- **Reach it**: Tab → Math, type an equation with more than one operation (`A * (1 - B) + sin(C)`). The face grows a
+  framed **circuit area** across its width, under the letter rows and the Out scope, over Oversample / Tolerance / Out
+  (284 × 132 on the full face; 164 × 96 on an inner module's compact face). One-operation equations look as before.
+- **What is in it**: the inner Math modules as real blocks with their own (compact) faces and cables, the letters
+  entering through sockets on the area's left edge (labelled A, B, …), Out leaving on its right edge. No open / close:
+  **Ctrl+wheel into the area**. Zoomed out the inside is outlines only, then faces, and once the inner faces are about
+  3/4 size on screen they become editable.
+- **Try (zoomed in)**: drag a cable from one inner module's Out jack to another's input — the equation at the top
+  rewrites itself; click an inner module and press Delete; click an inner equation box and type `cos(2 * A)` (that
+  module then gets its own area: two levels); Tab over empty area space adds a node into the Math module. Ctrl+Z undoes
+  each. At normal size a click on the area just selects / drags the whole module.
+- **Decided**: the area always fits its inside (after a drop or an add the inside rescales a little: Q?-MX.11-a);
+  dragging an inner block out of the area takes it out of the Math module (as out of an opened group); S-resizing an
+  inner block does nothing (its size is the area's). Deep nesting needs a lot of zoom (max zoom 8: Q?-MX.11-b).
+- **Judge**: whether 132 units is the right height for the area on the full face, whether the socket labels read, and
+  whether the inner faces should stay hidden (outlines) at the zoom where the outer face is comfortable to read.

@@ -200,10 +200,17 @@ bool ProjectPatchView::placeTarget(graph::Point2 at, doc::TrackId& track, doc::D
   } else {
     band = patch_.bandOf(track);
   }
-  for (const Node& n : patch_.nodes)
-    if (n.group && n.groupOpen && (band == kNone || n.band == band) && at.x >= n.x && at.x <= n.x + n.w && at.y >= n.y &&
-        at.y <= n.y + n.h && (!scope_.valid() || n.device == scope_ || doc::groupContains(doc::findTrackPtr(p, track)->devices, scope_, n.device)))
+  // (the innermost: nested capsules and circuit areas come after what holds them)
+  const double zoom = canvas_->view().zoom;
+  for (const Node& n : patch_.nodes) {
+    if (!(band == kNone || n.band == band) || n.folded) continue;
+    if (scope_.valid() && n.device != scope_ && !doc::groupContains(doc::findTrackPtr(p, track)->devices, scope_, n.device)) continue;
+    if (n.group && n.groupOpen && at.x >= n.x && at.x <= n.x + n.w && at.y >= n.y && at.y <= n.y + n.h) group = n.device;
+    // MX.11: into a circuit area under the pointer while its inside is editable (its blocks take the pointer there).
+    if (n.circuit && zoom * static_cast<double>(n.areaScale) >= static_cast<double>(metrics::kAreaEditZoom) && at.x >= n.areaX &&
+        at.x <= n.areaX + n.areaW && at.y >= n.areaY && at.y <= n.areaY + n.areaH && zoom >= static_cast<double>(n.minZoom))
       group = n.device;
+  }
   return true;
 }
 

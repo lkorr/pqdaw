@@ -200,7 +200,9 @@ public:
   void hideFaces();
   // TX.block-drag: a face on a node scaled below this (SceneNode::scale: a block shrunk to a miniature) is drawn but has
   // no controls — presses, hover and wire drops there are the block's (select, move, open), so a tiny block can be
-  // grabbed. Zoom never changes it (a face far out keeps its controls, as before).
+  // grabbed. Zoom never changes it (a face far out keeps its controls, as before). MX.11: a node with SceneNode::minZoom
+  // (inside a circuit area) goes by that instead — its controls from that zoom on; SceneNode::boxZoom: below it the
+  // node is drawn as its box outline only (face, cables, sockets, labels left out; not laid out, no tiles, no polls).
   static constexpr float kFaceMiniatureScale = 0.25f;
 
   // ---- TX.cables ----

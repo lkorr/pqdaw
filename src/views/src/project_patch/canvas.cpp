@@ -146,6 +146,7 @@ ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Input) continue;  // TL.1; BR.patch-io: a band's input socket is drawn only
+    if (view().zoom < n.minZoom) continue;  // MX.11: in a circuit area too small to edit (the press is its face's)
     // TX.orbit-ports: an orbiting port sits outside the block (a port's width at its scale).
     const float out = n.orbitIn.on || n.orbitOut.on ? 2.0f * (circuit::kOrbitPortR + circuit::kOrbitGap) * n.scale : 0.0f;
     if (w.x < n.x - reach - out || w.x > n.x + n.w + reach + out) continue;
@@ -170,7 +171,8 @@ ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
       const float sx = side == 0 ? px + inset : px - inset;  // the drawn socket's x (= px without a face)
       for (size_t k = 0; k < ports.size(); ++k) {
         if (side == 0 && ports[k].anchored) continue;  // TX.mod-all: no pin (its wire ends on the face's control)
-        if (n.kind == NodeKind::Terminal && k > 0) continue;  // BR.patch-io (above)
+        // BR.patch-io (above); MX.11: a circuit area's sockets are each a member's port (pressed, dropped on)
+        if (n.kind == NodeKind::Terminal && k > 0 && !(n.capsule < pp.nodes.size() && pp.nodes[n.capsule].circuit)) continue;
         if (ports[k].jack) {  // MX.4: a panel's jack — on its socket (a port's size, at least a few px)
           const graph::Point2 at = side == 0 ? inPortPoint(n, k) : outPortPoint(n, k);
           const float dd = std::max(std::fabs(w.x - at.x), std::fabs(w.y - at.y));
@@ -219,6 +221,7 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn) continue;  // TL.1; BR.patch-io: sockets only (RT.3: audioInAt)
+    if (view().zoom < n.minZoom) continue;  // MX.11: in a circuit area too small to edit
     float x0 = n.x, x1 = n.x + n.w, y0 = n.y, y1 = n.y + n.h;
     if (n.kind == NodeKind::Device) {
       if (n.w < minW) x0 = n.x + (n.w - minW) * 0.5f, x1 = x0 + minW;
@@ -230,6 +233,20 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
     return i;
   }
   return kNone;
+}
+
+uint32_t ProjectCanvas::areaAt(graph::Point2 w, uint32_t skip) const {
+  const ProjectPatch& pp = view_.patch();
+  const double zoom = view().zoom;
+  uint32_t at = kNone;
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (!n.circuit || n.folded || i == skip || insideNode(pp, i, skip) || zoom < n.minZoom ||
+        zoom * static_cast<double>(n.areaScale) < static_cast<double>(metrics::kAreaEditZoom))
+      continue;
+    if (w.x >= n.areaX && w.x <= n.areaX + n.areaW && w.y >= n.areaY && w.y <= n.areaY + n.areaH) at = i;
+  }
+  return at;
 }
 
 uint32_t ProjectCanvas::wireDropAt(Vec2 d) const {
@@ -2570,11 +2587,13 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
           if (const uint32_t dn = pp.nodeOf(d); dn != kNone && (dn == i || insideNode(pp, i, dn))) ours = true;
         if (!ours) into = i;
       }
+      // MX.11: blocks moved together inside the circuit area they are in stay in it (a nudge).
+      if (const uint32_t a = areaAt(w, dragNode_); a != kNone && pp.nodes[a].band == b && (into == kNone || a > into)) into = a;
       const bool allIn = into != kNone && std::all_of(dragDevices_.begin(), dragDevices_.end(), [&](doc::DeviceId d) {
                            const uint32_t dn = pp.nodeOf(d);
                            return dn != kNone && pp.nodes[dn].capsule == into;
                          });
-      if (into != kNone && !allIn) {
+      if (into != kNone && !allIn && !pp.nodes[into].circuit) {
         (void)v.moveIntoGroup(dragDevices_, pp.nodes[into].device, dx, dy);
         return;
       }
@@ -2610,6 +2629,12 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
           w.y >= c.y && w.y <= c.y + c.h)
         into = i;
     }
+    if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (into == kNone || a > into)) into = a;  // MX.11
+    if (into != kNone && into != moved.capsule && pp.nodes[into].circuit) {  // MX.11: into a circuit area
+      const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
+      if (v.setDeviceGroup(device, pp.nodes[into].device)) v.placeAt(device, at);
+      return;
+    }
     if (into != kNone && into != moved.capsule) {  // BR.H: into a group: where it was dropped, fitted
       const doc::DeviceId one[] = {device};
       (void)v.moveIntoGroup(one, pp.nodes[into].device, w.x - start.x, w.y - start.y);
@@ -2642,8 +2667,15 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
       if (i != dragNode_ && !insideNode(pp, i, dragNode_) && pp.nodes[i].group && pp.nodes[i].groupOpen &&
           pp.nodes[i].band == b && under(pp.nodes[i]))
         into = i;
+    // MX.11: a circuit area (editable) under the drop holds it as a capsule does (an area inside a capsule: the area).
+    if (const uint32_t a = areaAt(w, dragNode_); a != kNone && pp.nodes[a].band == b && (into == kNone || a > into)) into = a;
     if (moved.capsule != kNone && into == moved.capsule) {
       v.nudge(moved.device.value, w.x - start.x, w.y - start.y);
+      return;
+    }
+    if (into != kNone && pp.nodes[into].circuit && now != nullptr && now->id == band.track) {  // MX.11: into another area
+      const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
+      if (v.setDeviceGroup(moved.device, pp.nodes[into].device)) v.placeAt(moved.device, at);
       return;
     }
     if (into != kNone && now != nullptr && now->id == band.track) {  // BR.H: where it was dropped, fitted
@@ -3019,6 +3051,9 @@ void ProjectCanvas::updateGrow() {
               w.y >= c.y && w.y <= c.y + c.h && !insideNode(pp, i, dragNode_))
             found = i;
         }
+        // MX.11: an editable circuit area holds a drop as a capsule does (finishDeviceMove)
+        if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (band == kNone || pp.nodes[a].band == band) && (found == kNone || a > found))
+          found = a;
         return found;
       };
       if (v.freeRack()) {

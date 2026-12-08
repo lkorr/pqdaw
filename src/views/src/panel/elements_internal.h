@@ -193,6 +193,9 @@ void registerTransferElement(void (*reg)(std::string_view kind, std::string_view
 // MX.6: the Math module's equation box (math_element.cpp, kind "equation").
 void registerMathElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+// MX.11: the circuit area (circuit_element.cpp, kind "circuit").
+void registerCircuitElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                        std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // FD.2: the lane modules' N chip (lane_element.cpp, kind "lanecount").
 void registerLaneElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
