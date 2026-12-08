@@ -2273,3 +2273,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier pass; pq_tests_document pass after re-recording the stale `audio` fixture; test_transient_face 4/4 through real dispatch. Goldens: 2 new, 28 moved by the taller Envelope panel (orchestrator viewed envelope, operator, detector).
 - Perf / CPU-efficiency check: scroll folds only new frames into 512 min/max columns; level line no tap; level trace = 3 element-wise atoms.
 - Notes: embedded Envelope (WT Synth, Operator, Sampler) draws ≈ 12 % smaller; tick colour `ink` (grey) — REVIEW asks; not checked live.
+
+## 2026-12-08 · WS.1 · task/WS.1-wavetable-exact-curves
+- Did: Shape mode reads smooth piecewise-polynomial curves (no jump / corner inside the range: saw, sine, sine tables, smooth crossfade morphs) in closed form + closed-form ADAA, detected at table build; ends clamp to the end values (saw = clamped identity); other curves keep the speed-chosen level; MSVC /O2 miscompile in the builder worked around; Phase mode and wavetable_live unchanged.
+- Verified: pq_tests_dsp 349/349 after fixing 2 saw-assuming tests; pq_tests_meta wavetable* 14/14; -Affected -Slow (retried at 4/2 after a low-memory kill) 83/85 → playback_s1/s2 fixtures stale since TD.2 re-recorded (Envelope panel only; wav kept), 2/2; ship pq_bench_dsp OK.
+- Perf / CPU-efficiency check: ship ns / 8-voice frame: saw 16.2 (was ≈ 134), sine 27.7 (≈ 136), triangle / square / drawn ≈ 138 unchanged. Aliasing (worst bin, ×2): saw −150.5 exact vs −75.5 table; exact square −40.9 vs table −90.1, triangle −60.4 vs −107 → table kept for them.
+- Notes: Q?-WS.1-a (exact set, level 0 vs speed rule; BLEP/BLAMP at breakpoints proposed), Q?-WS.1-b (modulated Shape keeps the speed band); not checked live.
