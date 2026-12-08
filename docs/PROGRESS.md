@@ -2234,3 +2234,16 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
   with area 6.3 ms (render incl. readback, median of 40).
 - Notes/blockers: goldens new math-area-{face,zoomed,nested}, re-recorded math-face-{1var,2var,4var,error} (taller
   face). Untested: drag an inner block, drop from outside; S-resize inside no effect. Q?-MX.11-a…c. Not checked live.
+
+## 2026-12-08 · MX.10 · task/MX.10-math-delays
+- Did: Math-ness two-way (unprintable inside → text "" + `reason` / `last` on the equation element; text returns when
+  printable); compact face follows context (re-faced in the same undo step). Delays: `X[-n]`, `z^-n` (a factor),
+  lower-case `y` (own Out); delay module `A[-1]` = one z1, chains shared; printer bounded (delay-free loop → reason).
+  `MathExprSimulator` stateful reference; optimiser fuses `c − x·K` → muladd. Engine fix: a region holding only trace
+  taps after a per-sample loop slept from block 1, so a feedback module's tap read 0.
+- Verified: `-Affected -Slow` after rebase onto dce8e9a0: 70/71 — the miss a wall-clock check (wavetable save+load
+  32 vs 20 ms under load); pq_tests_document re-run alone 439/439. No ship link of pq_bench_dsp (no kernel / codegen).
+- Perf / CPU-efficiency check: delay module = one z1; one-pole muladd+mul+sub+z1, biquad mul + 4 muladd + 4 z1
+  (asserted, equal to a one-module compile); MX.9 exception list 16 → 15.
+- Notes/blockers: lower-case y / z reserved (Y, Z inputs); Q?-MX.10-a (child with its own `y`); no separate
+  engine-level reset test for delay state.
