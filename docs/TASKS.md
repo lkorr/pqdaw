@@ -1129,7 +1129,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 
 ## SL · Stereo lanes (user 2026-12-07; plan docs/plans/SL.md; design restated and accepted)
 - [x] **SL.1 Stereo-lane flag over the whole lane cable (lane k = channels 2k, 2k+1), per-lane indexing in the lowering, Matrix stereo mix (same N × N on L and on R), "Stereo | Mono" toggle on the Matrix** (plan SL.1) *(merged 71041fcb; `lanes_stereo` + `LaneShape`, `setLaneStereo`, Matrix = mono butterfly per ear (plain rotations cancel, measured), Stereo | Mono cells on the Matrix face; Q?-SL.1-a, -b, -c)*
-- [ ] **SL.2 Views count lanes: tabs, Spread column, mask dots, response displays, routing view, N chip** 👁 (plan SL.2; after SL.1)
+- [x] **SL.2 Views count lanes: tabs, Spread column, mask dots, response displays, routing view, N chip** 👁 (plan SL.2; after SL.1) *(merged f2b0febf; N chip 2 | 4 | 8 on stereo, cells on Lanes / Merge, "Stereo Lanes" in every lane module's block menu, badge "4 st", response lane page fixed; Q?-SL.2-a)*
 - [ ] **SL.3 Every stereo-bound module (Compressor, Limiter, Envelope Follower, EQ L/R · M/S, Utility, Stereo Imager, Convolution Reverb) runs once per stereo lane — one general replication in the lowering; shared IR for `convolve`** (plan SL.3; after SL.1)
 
 ## MX.9–MX.12 · Math is a container of Math modules: inner circuit, delays, plot (user 2026-12-08; plan docs/plans/MX.md "MX.9–MX.12"; design restated and accepted)
