@@ -8,7 +8,6 @@ namespace {
 // ln 2 and log2 e as float (the fast variants are built on exp2/log2).
 constexpr float kLn2 = 0.693147180559945309f;
 constexpr float kLog2e = 1.44269504088896341f;
-constexpr float kTwoPi = 6.28318530717958648f;
 constexpr float kBelowOne = 0.99999994f;  // nextafter(1, 0)
 
 #define PQ_UNARY(Name, expr)                                                    \
@@ -95,9 +94,9 @@ PQ_UNARY(GainToDbOpPlain, S::exactGainToDb(x))
 PQ_MEMO(GainToDbOp, GainToDbOpPlain)
 PQ_UNARY(GainToDbFastOp, S::mul(S::fastLog2(x), S::set(6.02059991327962390f)))  // 20·log10(2)
 PQ_UNARY(ConstOp, x)
-// sine(phase): reduce to r in [−0.5, 0.5] cycles first, so the radian argument stays in [−π, π] where
-// fast_sin is most accurate, whatever the phase input's range.
-PQ_UNARY(SinePhaseOp, S::fastSin(S::mul(S::sub(x, S::round(x)), S::set(kTwoPi))))
+// sine(phase): reduce to r in [−0.5, 0.5] cycles first (exact, whatever the phase input's range), then sin(2πr) as
+// fastSinPi(2r) (PX.6: in half turns, no radian reduction).
+PQ_UNARY(SinePhaseOp, S::fastSinPi(S::add(S::sub(x, S::round(x)), S::sub(x, S::round(x)))))
 
 PQ_TERNARY(ClipOp, S::min(S::max(a, b), c))
 PQ_TERNARY(LerpOp, S::fma(c, S::sub(b, a), a))

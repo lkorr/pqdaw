@@ -901,9 +901,57 @@ struct PairUnits<U, U> {
   __forceinline void iter(uint32_t, uint32_t) noexcept {}
 };
 
+// PX.6: the same for a chain of single units reading Blk x (a mono EQ: each band reads the one before, so no two calls
+// pair): lane 0 only. The generic chainLoop keeps its per-unit arrays in memory and branches on `pair` per unit and
+// frame (its share of the session was 4× the pairs' per section).
+template <uint32_t K, uint32_t U>
+struct SingleUnits {
+  __m128 ic1, ic2;
+  Coefs<S1> c;
+  const float* x;
+  float* o;
+  SingleUnits<K + 1, U> next;
+
+  __forceinline void load(const ChainUnit* units) noexcept {
+    using Ly = Layout<1>;
+    const ChainUnit& u = units[K];
+    auto ld = [&](uint32_t f) noexcept { return _mm_load_ss(Ly::at(*u.st[0], 0, f, 0)); };
+    ic1 = ld(kIc1);
+    ic2 = ld(kIc2);
+    c = {ld(kD1), ld(kB1), ld(kB2), ld(kM0), ld(kH1), ld(kH2)};
+    x = u.x[0] + (U - 1 - K);
+    o = u.out[0] + (U - 1 - K);
+    next.load(units);
+  }
+  __forceinline void store(const ChainUnit* units) const noexcept {
+    using Ly = Layout<1>;
+    const ChainUnit& u = units[K];
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc1, 0), ic1);
+    _mm_store_ss(Ly::at(*u.st[0], 0, kIc2, 0), ic2);
+    next.store(units);
+  }
+  template <bool kEdge>
+  __forceinline void iter(uint32_t T, uint32_t frames) noexcept {
+    const ptrdiff_t j = static_cast<ptrdiff_t>(T) - static_cast<ptrdiff_t>(U - 1);
+    if constexpr (kEdge) {
+      if (T >= K && T - K < frames) _mm_store_ss(o + j, step<S1>(_mm_load_ss(x + j), ic1, ic2, c));
+    } else {
+      _mm_store_ss(o + j, step<S1>(_mm_load_ss(x + j), ic1, ic2, c));
+    }
+    next.template iter<kEdge>(T, frames);
+  }
+};
 template <uint32_t U>
-void chainLoopPairs(const ChainUnit* units, uint32_t frames) noexcept {
-  PairUnits<0, U> p;
+struct SingleUnits<U, U> {
+  __forceinline void load(const ChainUnit*) noexcept {}
+  __forceinline void store(const ChainUnit*) const noexcept {}
+  template <bool kEdge>
+  __forceinline void iter(uint32_t, uint32_t) noexcept {}
+};
+
+template <class Units, uint32_t U>
+void chainLoopUniform(const ChainUnit* units, uint32_t frames) noexcept {
+  Units p;
   p.load(units);
   const uint32_t last = frames + U - 1;
   uint32_t T = 0;
@@ -913,11 +961,23 @@ void chainLoopPairs(const ChainUnit* units, uint32_t frames) noexcept {
   p.store(units);
 }
 
+template <uint32_t U>
+void chainLoopPairs(const ChainUnit* units, uint32_t frames) noexcept {
+  chainLoopUniform<PairUnits<0, U>, U>(units, frames);
+}
+template <uint32_t U>
+void chainLoopSingles(const ChainUnit* units, uint32_t frames) noexcept {
+  chainLoopUniform<SingleUnits<0, U>, U>(units, frames);
+}
+
 using ChainLoopFn = void (*)(const ChainUnit*, uint32_t) noexcept;
 constexpr ChainLoopFn kChainLoops[] = {&chainLoop<1>, &chainLoop<2>, &chainLoop<3>, &chainLoop<4>,
                                        &chainLoop<5>, &chainLoop<6>, &chainLoop<7>, &chainLoop<8>};
 constexpr ChainLoopFn kChainLoopsPairs[] = {&chainLoopPairs<1>, &chainLoopPairs<2>, &chainLoopPairs<3>, &chainLoopPairs<4>,
                                             &chainLoopPairs<5>, &chainLoopPairs<6>, &chainLoopPairs<7>, &chainLoopPairs<8>};
+constexpr ChainLoopFn kChainLoopsSingles[] = {&chainLoopSingles<1>, &chainLoopSingles<2>, &chainLoopSingles<3>,
+                                              &chainLoopSingles<4>, &chainLoopSingles<5>, &chainLoopSingles<6>,
+                                              &chainLoopSingles<7>, &chainLoopSingles<8>};
 constexpr uint32_t kChainUnitsMax = 8;
 
 // Whether call `a` runs as one float section at param rate (what its kernel's run decides, without changing state).
@@ -988,11 +1048,12 @@ void runChain(const KernelArgs* const* calls, uint32_t n) noexcept {
     }
     units[u++] = ChainUnit{{x, nullptr}, {xs, 0u}, {a.out[0], nullptr}, {static_cast<SvfState*>(a.state), nullptr}, false};
   }
-  for (uint32_t i = 0; i < u; ++i) pairs = pairs && units[i].pair;
+  bool singles = pairs;  // every x Blk so far
+  for (uint32_t i = 0; i < u; ++i) pairs = pairs && units[i].pair, singles = singles && !units[i].pair;
   const uint32_t frames = calls[0]->frames;
   for (uint32_t u0 = 0; u0 < u; u0 += kChainUnitsMax) {
     const uint32_t m = u - u0 < kChainUnitsMax ? u - u0 : kChainUnitsMax;
-    (pairs ? kChainLoopsPairs : kChainLoops)[m - 1](units + u0, frames);
+    (pairs ? kChainLoopsPairs : singles ? kChainLoopsSingles : kChainLoops)[m - 1](units + u0, frames);
   }
   for (uint32_t k = 0; k < n; ++k) Svf::guard<S1>(*static_cast<SvfState*>(calls[k]->state), 1);
 }

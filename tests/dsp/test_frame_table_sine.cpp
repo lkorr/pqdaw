@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <string>
@@ -15,6 +16,7 @@
 
 #include "frame_table_fixtures.h"
 #include "pq/core/alloc_trap.h"
+#include "pq/core/cpu.h"
 #include "pq/dsp/frame_table.h"
 #include "pq/dsp/frame_table_build.h"
 
@@ -312,3 +314,35 @@ TEST_CASE("frameTableSineCoefs: the lanes' coefficients when the readers take th
   CHECK_FALSE(frameTableSineCoefs(build({ftfix::basic(BasicCycle::Saw)}).view(), pos8, 8, dc, amp, th));
 }
 
+
+// PX.6: the AVX-512 sine path (`wide`, taken where the host has AVX-512) gives the AVX2 path's bits and reader state,
+// for odd and even frame counts (the 2-frame / 16-sample steps and their tails) and odd phases (NaN, ±inf, large).
+TEST_CASE("frame table sine path: the AVX-512 readers match the AVX2 readers bit for bit (PX.6)") {
+  if (!pq::cpuFeatures().avx512f) {
+    MESSAGE("skipped: no AVX-512 on this host");
+    return;
+  }
+  const FrameTable t = build({withDc(ftfix::fromHarmonics({{1, {0.7, 0.9}}}), 0.2f)});
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> uni(-3.0f, 3.0f);
+  for (const uint32_t lanes : {1u, 8u})
+    for (const uint32_t frames : {1u, 2u, 3u, 15u, 16u, 17u, 31u, 64u, 67u}) {
+      std::vector<float> phase(frames * lanes), pos(8, 0.0f), a(frames * lanes), b(frames * lanes);
+      for (float& p : phase) p = uni(rng);
+      phase[0] = std::numeric_limits<float>::quiet_NaN();
+      if (phase.size() > 3) phase[3] = std::numeric_limits<float>::infinity();
+      if (phase.size() > 5) phase[5] = 123456.789f;
+      FrameReadState sa{}, sb{};
+      if (lanes == 1) {
+        readFrameTableL1(t.view(), sa, phase.data(), pos.data(), false, frames, a.data(), false);
+        readFrameTableL1(t.view(), sb, phase.data(), pos.data(), false, frames, b.data(), true);
+      } else {
+        readFrameTableL8(t.view(), sa, phase.data(), pos.data(), false, frames, a.data(), false);
+        readFrameTableL8(t.view(), sb, phase.data(), pos.data(), false, frames, b.data(), true);
+      }
+      CAPTURE(lanes);
+      CAPTURE(frames);
+      CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+      CHECK(std::memcmp(&sa, &sb, sizeof sa) == 0);
+    }
+}

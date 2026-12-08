@@ -192,16 +192,14 @@ void runL8(const FrameTableView& t, FrameReadState& st, const float* phase, cons
 
 // ---- TMM.12-fix1: the sine path --------------------------------------------------------------------------------
 
-constexpr float kTwoPi = 6.28318530717958648f;  // as the sine atom (kernels_math.cpp)
-
 struct SineCoef {
-  __m256 dc, amp, th;
+  __m256 dc, amp, th2;  // th2 = 2θ (half turns: sinPi's argument)
 };
 
 // The lanes' frame coefficients for a Spl position u (per lane); false when a lane blends two frames.
 __forceinline bool sinePick(const FrameTableView& t, __m256 u, SineCoef& c) noexcept {
   if (t.frames <= 1) {
-    c = {_mm256_set1_ps(t.sine[0]), _mm256_set1_ps(t.sine[1]), _mm256_set1_ps(t.sine[2])};
+    c = {_mm256_set1_ps(t.sine[0]), _mm256_set1_ps(t.sine[1]), _mm256_set1_ps(2.0f * t.sine[2])};
     return true;
   }
   __m256i k;
@@ -209,16 +207,18 @@ __forceinline bool sinePick(const FrameTableView& t, __m256 u, SineCoef& c) noex
   detail::ft::framePosition<S8>(t, u, k, w);
   if (_mm256_movemask_ps(_mm256_cmp_ps(w, _mm256_setzero_ps(), _CMP_NEQ_UQ)) != 0) return false;
   const __m256i i = _mm256_slli_epi32(k, 2);
-  c = {_mm256_i32gather_ps(t.sine, i, 4), _mm256_i32gather_ps(t.sine + 1, i, 4), _mm256_i32gather_ps(t.sine + 2, i, 4)};
+  const __m256 th = _mm256_i32gather_ps(t.sine + 2, i, 4);
+  c = {_mm256_i32gather_ps(t.sine, i, 4), _mm256_i32gather_ps(t.sine + 1, i, 4), _mm256_add_ps(th, th)};
   return true;
 }
 
-// dc + a·sin(2π(r + θ)), r = p − round(p) ∈ [−½, ½] (exact; ±inf / NaN → 0, phase 0 as splitPhase reads them). In a
-// feedback loop this is on the loop's latency path: no separate frac. RT-safe.
+// dc + a·sin(2π(r + θ)), r = p − round(p) ∈ [−½, ½] (exact; ±inf / NaN → 0, phase 0 as splitPhase reads them),
+// as dc + a·sinPi(2r + 2θ) (PX.6: the argument in half turns, no radian reduction; 2r + 2θ is 2·(r + θ) exactly). In
+// a feedback loop this is on the loop's latency path: no separate frac. RT-safe.
 __forceinline __m256 sineStep(__m256 p, const SineCoef& c) noexcept {
   __m256 r = _mm256_sub_ps(p, _mm256_round_ps(p, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
   r = _mm256_and_ps(r, _mm256_cmp_ps(r, r, _CMP_ORD_Q));
-  return _mm256_fmadd_ps(c.amp, fastSin(_mm256_mul_ps(_mm256_add_ps(r, c.th), _mm256_set1_ps(kTwoPi))), c.dc);
+  return _mm256_fmadd_ps(c.amp, fastSinPi(_mm256_fmadd_ps(r, _mm256_set1_ps(2.0f), c.th2)), c.dc);
 }
 
 void sineL1(FrameReadState& st, const float* phase, uint32_t frames, float* out,
@@ -252,14 +252,79 @@ void sineL8(FrameReadState& st, const float* phase, uint32_t frames, float* out,
   _mm256_store_ps(st.prevPhase, last);
 }
 
+// PX.6: the sine path with AVX-512 (runtime dispatch only: the readers take it when `wide`, which the kernel lookup
+// sets from pq::cpuFeatures().avx512f; prebuilt code never requires it). Two frames of a voice group, or 16 samples of
+// one signal, per 512-bit step, with sineStep's operations in the same order (the same bits). Measured on an
+// i7-11700F (a standalone loop of the step, clang -O2): 1.58 ns per 8 lanes against 2.24 for AVX2.
+struct V16 {
+  using F = __m512;
+  using I = __m512i;
+  static F set(float v) noexcept { return _mm512_set1_ps(v); }
+  static F add(F a, F b) noexcept { return _mm512_add_ps(a, b); }
+  static F sub(F a, F b) noexcept { return _mm512_sub_ps(a, b); }
+  static F mul(F a, F b) noexcept { return _mm512_mul_ps(a, b); }
+  static F fma(F a, F b, F c) noexcept { return _mm512_fmadd_ps(a, b, c); }
+  static F bxor(F a, F b) noexcept { return _mm512_castsi512_ps(_mm512_xor_si512(_mm512_castps_si512(a), _mm512_castps_si512(b))); }
+  template <int N> static I shl(I x) noexcept { return _mm512_slli_epi32(x, N); }
+  static F asF(I x) noexcept { return _mm512_castsi512_ps(x); }
+  static I asI(F x) noexcept { return _mm512_castps_si512(x); }
+};
+
+struct SineCoef16 {
+  __m512 dc, amp, th2;
+};
+
+__forceinline SineCoef16 wide16(const SineCoef& c) noexcept {  // the 8 lanes' coefficients in both halves
+  return {_mm512_broadcast_f32x8(c.dc), _mm512_broadcast_f32x8(c.amp), _mm512_broadcast_f32x8(c.th2)};
+}
+
+__forceinline __m512 sineStep16(__m512 p, const SineCoef16& c) noexcept {
+  __m512 r = _mm512_sub_ps(p, _mm512_roundscale_ps(p, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+  r = _mm512_maskz_mov_ps(_mm512_cmp_ps_mask(r, r, _CMP_ORD_Q), r);
+  return _mm512_fmadd_ps(c.amp, pq::detail::fm::sinPi<V16>(_mm512_fmadd_ps(r, _mm512_set1_ps(2.0f), c.th2)), c.dc);
+}
+
+void sineL8Wide(FrameReadState& st, const float* phase, uint32_t frames, float* out,
+                const SineCoef& c) noexcept {  // RT-safe
+  const SineCoef16 w = wide16(c);
+  uint32_t f = 0;
+  for (; f + 2 <= frames; f += 2) {
+    const std::size_t o = static_cast<std::size_t>(f) * 8;
+    _mm512_storeu_ps(out + o, sineStep16(_mm512_loadu_ps(phase + o), w));
+  }
+  if (f < frames) _mm256_storeu_ps(out + static_cast<std::size_t>(f) * 8, sineStep(_mm256_loadu_ps(phase + f * 8), c));
+  const __m256 last = _mm256_loadu_ps(phase + static_cast<std::size_t>(frames - 1) * 8);
+  const __m256 before = frames > 1 ? _mm256_loadu_ps(phase + static_cast<std::size_t>(frames - 2) * 8)
+                                   : _mm256_load_ps(st.prevPhase);
+  _mm256_store_ps(st.prevDelta, detail::ft::phaseDelta<S8>(last, before));
+  _mm256_store_ps(st.prevPhase, last);
+}
+
+void sineL1Wide(FrameReadState& st, const float* phase, uint32_t frames, float* out,
+                const SineCoef& c) noexcept {  // RT-safe
+  const SineCoef16 w = wide16(c);
+  const uint32_t wideEnd = frames & ~15u;
+  for (uint32_t n = 0; n < wideEnd; n += 16) _mm512_storeu_ps(out + n, sineStep16(_mm512_loadu_ps(phase + n), w));
+  const uint32_t rest = frames - wideEnd;
+  if (rest > 0) {  // the tail through the AVX2 reader (its own state update included)
+    FrameReadState tail = st;
+    sineL1(tail, phase + wideEnd, rest, out + wideEnd, c);
+  }
+  const float before = frames > 1 ? phase[frames - 2] : st.prevPhase[0];
+  st.prevDelta[0] =
+      _mm256_cvtss_f32(detail::ft::phaseDelta<S8>(_mm256_set1_ps(phase[frames - 1]), _mm256_set1_ps(before)));
+  st.prevPhase[0] = phase[frames - 1];
+}
+
 }  // namespace
 
 void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out) noexcept {  // RT-safe
+                      bool positionPerSample, uint32_t frames, float* out, bool wide) noexcept {  // RT-safe
   if (frames == 0) return;
   if (t.sine != nullptr && (t.frames <= 1 || !positionPerSample)) {
     SineCoef c;
-    if (sinePick(t, _mm256_set1_ps(position[0]), c)) return sineL1(st, phase, frames, out, c);
+    if (sinePick(t, _mm256_set1_ps(position[0]), c))
+      return wide ? sineL1Wide(st, phase, frames, out, c) : sineL1(st, phase, frames, out, c);
   }
   const FramePick spl = pickFrames(t, _mm256_set1_ps(position[0]));
   if (positionPerSample) runL1<2>(t, st, phase, position, frames, out, spl);
@@ -268,11 +333,12 @@ void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* 
 }
 
 void readFrameTableL8(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out) noexcept {  // RT-safe
+                      bool positionPerSample, uint32_t frames, float* out, bool wide) noexcept {  // RT-safe
   if (frames == 0) return;
   if (t.sine != nullptr && (t.frames <= 1 || !positionPerSample)) {
     SineCoef c;
-    if (sinePick(t, _mm256_loadu_ps(position), c)) return sineL8(st, phase, frames, out, c);
+    if (sinePick(t, _mm256_loadu_ps(position), c))
+      return wide ? sineL8Wide(st, phase, frames, out, c) : sineL8(st, phase, frames, out, c);
   }
   const FramePick spl = pickFrames(t, _mm256_loadu_ps(position));
   if (positionPerSample) runL8<2>(t, st, phase, position, frames, out, spl);
@@ -290,7 +356,7 @@ bool frameTableSineCoefs(const FrameTableView& t, const float* position, uint32_
   if (!sinePick(t, u, c)) return false;
   _mm256_storeu_ps(dc, c.dc);
   _mm256_storeu_ps(amp, c.amp);
-  _mm256_storeu_ps(th, c.th);
+  _mm256_storeu_ps(th, _mm256_mul_ps(c.th2, _mm256_set1_ps(0.5f)));  // θ (exact)
   return true;
 }
 

@@ -101,6 +101,7 @@ float wide1(__m256 (*f)(__m256), float x) {  // lane 0 of the AVX2 version
 __m256 wExp2(__m256 x) { return pq::fastExp2(x); }
 __m256 wLog2(__m256 x) { return pq::fastLog2(x); }
 __m256 wSin(__m256 x) { return pq::fastSin(x); }
+__m256 wSinPi(__m256 x) { return pq::fastSinPi(x); }
 __m256 wTan(__m256 x) { return pq::fastTan(x); }
 __m256 wTanh(__m256 x) { return pq::fastTanh(x); }
 
@@ -189,6 +190,28 @@ TEST_CASE("fast_math: fastSin absolute error over |x| <= kFastSinMaxArg" * docte
   report("fastSin", s);
   CHECK(s.simdMismatches == 0);
   CHECK(s.maxAbs <= pq::kFastSinMaxAbsErr);
+}
+
+TEST_CASE("fast_math: fastSinPi absolute error over |h| <= kFastSinPiMaxArg (PX.6)" * doctest::test_suite("slow")) {
+  std::vector<float> xs = linspace(-pq::kFastSinPiMaxArg, pq::kFastSinPiMaxArg, 2'000'000);
+  append(xs, linspace(-2.0f, 2.0f, 2'000'000));
+  append(xs, withNegatives(bitSweep(1e-30f, 2.0f, 1009)));
+  const auto s = sweep(xs, [](float h) { return pq::fastSinPi(h); }, wSinPi, [](float h, float y) {
+    return absRel(y, std::sin(3.14159265358979323846 * static_cast<double>(h)));
+  });
+  report("fastSinPi", s);
+  CHECK(s.simdMismatches == 0);
+  CHECK(s.maxAbs <= pq::kFastSinPiMaxAbsErr);
+}
+
+TEST_CASE("fast_math: fastSinPi special values (PX.6)") {
+  CHECK(pq::fastSinPi(0.0f) == 0.0f);
+  CHECK(pq::fastSinPi(1.0f) == 0.0f);
+  CHECK(std::fabs(pq::fastSinPi(0.5f) - 1.0f) <= pq::kFastSinPiMaxAbsErr);
+  CHECK(std::fabs(pq::fastSinPi(-0.5f) + 1.0f) <= pq::kFastSinPiMaxAbsErr);
+  CHECK(std::isnan(pq::fastSinPi(kInf)));
+  CHECK(std::isnan(pq::fastSinPi(kNaN)));
+  CHECK(std::isnan(wide1(wSinPi, -kInf)));
 }
 
 TEST_CASE("fast_math: fastSin special values and small-argument exactness") {

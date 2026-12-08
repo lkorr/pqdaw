@@ -348,10 +348,18 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
   const uint32_t frames = a.frames;
 
   if (v == nullptr || unmodulated(*v, x, 8)) {  // no table, or exactly the definition: the notes' own pitches
-    for (uint32_t t = 0; t < frames; ++t) {
-      _mm256_storeu_ps(oh + t * 8, _mm256_loadu_ps(hz.p + t * hz.ts));
-      _mm256_storeu_ps(oc + t * 8, _mm256_loadu_ps(ce.p + t * ce.ts));
-    }
+    // PX.6: a block buffer is one contiguous copy (the loop reloaded the In8 fields every frame: they may alias oh).
+    auto copy = [frames](float* o, const In8& in) noexcept {
+      if (in.ts == 8) {
+        std::memcpy(o, in.p, static_cast<std::size_t>(frames) * 8 * sizeof(float));
+        return;
+      }
+      const float* p = in.p;
+      const uint32_t ts = in.ts;
+      for (uint32_t t = 0; t < frames; ++t) _mm256_storeu_ps(o + t * 8, _mm256_loadu_ps(p + t * ts));
+    };
+    copy(oh, hz);
+    copy(oc, ce);
     return;
   }
   const __m256 zero = _mm256_setzero_ps();

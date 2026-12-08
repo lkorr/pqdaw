@@ -125,6 +125,7 @@ struct S8 {
   static F fastExp2(F x) noexcept { return pq::fastExp2(x); }
   static F fastLog2(F x) noexcept { return pq::fastLog2(x); }
   static F fastSin(F x) noexcept { return pq::fastSin(x); }
+  static F fastSinPi(F h) noexcept { return pq::fastSinPi(h); }  // sin(π·h), PX.6
   static F fastTan(F x) noexcept { return pq::fastTan(x); }
   static F fastTanh(F x) noexcept { return pq::fastTanh(x); }
   static F fastAtan2(F y, F x) noexcept { return pq::fastAtan2(y, x); }  // MX.2
@@ -253,6 +254,7 @@ struct S1 {
   static F fastExp2(F x) noexcept { return pq::detail::fm::exp2<pq::detail::fm::V4>(x); }
   static F fastLog2(F x) noexcept { return pq::detail::fm::log2<pq::detail::fm::V4>(x); }
   static F fastSin(F x) noexcept { return pq::detail::fm::sin<pq::detail::fm::V4>(x); }
+  static F fastSinPi(F h) noexcept { return pq::detail::fm::sinPi<pq::detail::fm::V4>(h); }
   static F fastTan(F x) noexcept { return pq::detail::fm::tan<pq::detail::fm::V4>(x); }
   static F fastTanh(F x) noexcept { return pq::detail::fm::tanh<pq::detail::fm::V4>(x); }
   static F fastAtan2(F y, F x) noexcept { return pq::detail::fm::atan2<pq::detail::fm::V4>(y, x); }  // MX.2

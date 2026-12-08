@@ -10,7 +10,7 @@
 namespace pq::dsp::detail {
 namespace {
 
-constexpr float kTwoPiOver2p32 = 1.46291807926715968e-09f;  // 2π / 2^32
+constexpr float k2pm31 = 4.656612873077392578125e-10f;     // 2^-31
 constexpr float k2pm24 = 5.9604644775390625e-08f;           // 2^-24
 constexpr float k2pm23 = 1.1920928955078125e-07f;           // 2^-23
 
@@ -21,8 +21,8 @@ inline typename S::F phaseToUnit(typename S::I ph) noexcept {  // RT-safe: top 2
   return S::mul(S::toFloat(S::template srli<8>(ph)), S::set(k2pm24));
 }
 template <class S>
-inline typename S::F phaseToSine(typename S::I ph) noexcept {  // RT-safe: phase as signed → [−π, π) → sin
-  return S::fastSin(S::mul(S::toFloat(ph), S::set(kTwoPiOver2p32)));
+inline typename S::F phaseToSine(typename S::I ph) noexcept {  // RT-safe: phase as signed → [−1, 1) half turns → sin
+  return S::fastSinPi(S::mul(S::toFloat(ph), S::set(k2pm31)));  // PX.6: sin(π·h), exact scaling
 }
 
 template <bool kSine>

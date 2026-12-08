@@ -40,9 +40,9 @@
 // the frame's peak, i.e. a float-rounded sine) carries per frame {dc, amplitude a, phase offset θ ∈ [−½, ½)}, its
 // continuous wave dc + a·sin(2π(φ + θ)). When every lane reads one frame (F = 1, or a Spl position with no lane
 // blending) the readers then compute r = phase − round(phase) (exact; ±inf / NaN → 0: phase 0 as above),
-// dc + a·fastSin(2π(r + θ)) instead of the level lookup and the rows: the `sine` atom's evaluation (exactly it for
-// θ = 0, dc = 0, a = 1: a sine keyframe; a phase at exactly k + ½ may read sin(−π) for sin(π), 1.7e-7 apart).
-// Accuracy (tests/dsp/test_frame_table_sine.cpp): within 3.4e-7 of the exact sine (fastSin's 1.5e-7, r + θ's rounding
+// dc + a·sin(2π(r + θ)) instead of the level lookup and the rows, as dc + a·fastSinPi(2r + 2θ) (PX.6): the `sine`
+// atom's evaluation (exactly it for θ = 0, dc = 0, a = 1: a sine keyframe).
+// Accuracy (tests/dsp/test_frame_table_sine.cpp): within 3.4e-7 of the exact sine (fastSinPi's 1.44e-7, r + θ's rounding
 // ≤ 2^−25 cycles); the rows' read itself deviates from it by up to 1.6e-6 (−116 dBFS peak: the interpolator's gain
 // ripple over the fraction, which the pre-emphasis corrects only on average), so the two paths differ by ≤ 1.6e-6 peak,
 // ≈ 3e-7 RMS (−130 dBFS): a switch between them (a blend starting, a table swap) is inaudible. The reader state is
@@ -57,7 +57,7 @@
 // ---- Cost (bench/RESULTS.md, ship) ------------------------------------------------------------------------------
 // Per step: one 8-lane gather (the level), 16 four-float loads, 12 shuffles, the polynomial; a blend doubles the
 // loads and shuffles. The frame choice is made once per block when the position is a Spl pattern. A sine table's
-// step: the phase split, fastSin (a degree-3 polynomial after a two-constant reduction) and one FMA.
+// step: the phase split, fastSinPi (a magic-number round and a degree-4 odd polynomial in half turns) and one FMA.
 
 #include <cstdint>
 #include <span>
@@ -185,12 +185,14 @@ uint32_t frameTableLevel(const FrameTableView& t, float inc) noexcept;
 
 // L1: `frames` samples of one signal. phase[n]; position[n] when positionPerSample, else position[0] for the
 // whole block (a Spl pattern). Vectorised over time (8 samples per AVX2 step; any `frames`). RT-safe.
+// PX.6 `wide`: the sine path with AVX-512 (the same bits; only where pq::cpuFeatures().avx512f, decided by the
+// caller off the audio thread — the kernel lookup).
 void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out) noexcept;
+                      bool positionPerSample, uint32_t frames, float* out, bool wide = false) noexcept;
 // L8: one voice group, buffers frame-major with the 8 voices interleaved (phase[n·8 + v]); position is frames·8
 // floats when positionPerSample, else 8 per-voice floats for the block. RT-safe.
 void readFrameTableL8(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
-                      bool positionPerSample, uint32_t frames, float* out) noexcept;
+                      bool positionPerSample, uint32_t frames, float* out, bool wide = false) noexcept;
 
 // TMM.12-fix1: the sine path's per-lane coefficients for a block, as the readers take them ("Sine tables"): lanes 1
 // or 8; position = `lanes` floats (a Spl pattern), or null for a per-sample position. Writes 8 floats each to dc, amp,
