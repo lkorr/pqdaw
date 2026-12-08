@@ -124,10 +124,10 @@ KernelFn wavetablePosOf(uint32_t m) noexcept {
     default: return &wavetablePosK<L, true, true, kWide>;
   }
 }
-// PX.6: the readers' AVX-512 sine path where the host has it (the lookup runs off the audio thread).
+// PX.6: the readers' AVX-512 sine path where the host has it (F + DQ: _mm512_broadcast_f32x8; the lookup runs off the\n// audio thread).
 template <uint32_t L>
 KernelFn wavetablePosFor(uint32_t m) noexcept {
-  return cpuFeatures().avx512f ? wavetablePosOf<L, true>(m) : wavetablePosOf<L, false>(m);
+  return cpuFeatures().avx512f && cpuFeatures().avx512dq ? wavetablePosOf<L, true>(m) : wavetablePosOf<L, false>(m);
 }
 
 }  // namespace

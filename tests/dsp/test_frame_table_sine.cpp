@@ -318,7 +318,7 @@ TEST_CASE("frameTableSineCoefs: the lanes' coefficients when the readers take th
 // PX.6: the AVX-512 sine path (`wide`, taken where the host has AVX-512) gives the AVX2 path's bits and reader state,
 // for odd and even frame counts (the 2-frame / 16-sample steps and their tails) and odd phases (NaN, ±inf, large).
 TEST_CASE("frame table sine path: the AVX-512 readers match the AVX2 readers bit for bit (PX.6)") {
-  if (!pq::cpuFeatures().avx512f) {
+  if (!pq::cpuFeatures().avx512f || !pq::cpuFeatures().avx512dq) {
     MESSAGE("skipped: no AVX-512 on this host");
     return;
   }

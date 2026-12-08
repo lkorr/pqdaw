@@ -348,10 +348,11 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
   const uint32_t frames = a.frames;
 
   if (v == nullptr || unmodulated(*v, x, 8)) {  // no table, or exactly the definition: the notes' own pitches
-    // PX.6: a block buffer is one contiguous copy (the loop reloaded the In8 fields every frame: they may alias oh).
+    // PX.6: a block buffer is one contiguous copy (the loop reloaded the In8 fields every frame: they may alias oh,
+    // hence memmove: an in-place input is legal).
     auto copy = [frames](float* o, const In8& in) noexcept {
       if (in.ts == 8) {
-        std::memcpy(o, in.p, static_cast<std::size_t>(frames) * 8 * sizeof(float));
+        std::memmove(o, in.p, static_cast<std::size_t>(frames) * 8 * sizeof(float));
         return;
       }
       const float* p = in.p;

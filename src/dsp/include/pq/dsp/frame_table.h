@@ -185,7 +185,7 @@ uint32_t frameTableLevel(const FrameTableView& t, float inc) noexcept;
 
 // L1: `frames` samples of one signal. phase[n]; position[n] when positionPerSample, else position[0] for the
 // whole block (a Spl pattern). Vectorised over time (8 samples per AVX2 step; any `frames`). RT-safe.
-// PX.6 `wide`: the sine path with AVX-512 (the same bits; only where pq::cpuFeatures().avx512f, decided by the
+// PX.6 `wide`: the sine path with AVX-512 (the same bits; only where pq::cpuFeatures().avx512f and .avx512dq, decided by the
 // caller off the audio thread — the kernel lookup).
 void readFrameTableL1(const FrameTableView& t, FrameReadState& st, const float* phase, const float* position,
                       bool positionPerSample, uint32_t frames, float* out, bool wide = false) noexcept;

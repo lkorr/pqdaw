@@ -253,7 +253,7 @@ void sineL8(FrameReadState& st, const float* phase, uint32_t frames, float* out,
 }
 
 // PX.6: the sine path with AVX-512 (runtime dispatch only: the readers take it when `wide`, which the kernel lookup
-// sets from pq::cpuFeatures().avx512f; prebuilt code never requires it). Two frames of a voice group, or 16 samples of
+// sets from pq::cpuFeatures().avx512f && .avx512dq (the broadcast is DQ); prebuilt code never requires it). Two frames of a voice group, or 16 samples of
 // one signal, per 512-bit step, with sineStep's operations in the same order (the same bits). Measured on an
 // i7-11700F (a standalone loop of the step, clang -O2): 1.58 ns per 8 lanes against 2.24 for AVX2.
 struct V16 {
