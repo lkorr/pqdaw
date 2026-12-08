@@ -4240,3 +4240,13 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options**: (a) 256 whenever the device buffer is ≥ 256, 64 below; (b) keep 64 everywhere.
 - **Choice until answered**: (b). (a) changes param / automation stepping to 5.3 ms and live-vs-offline identity.
 - **User 2026-12-07**: (a), provided nothing evaluated once per block becomes audibly coarser (PX.8 checks each).
+
+## Q?-MX.8-a · 2026-12-07 · MX.8 · Math: `e` is Euler's number, so E is not an input letter
+- **Context:** the user asked for the constants e and pi. Variables are single letters, case-insensitive, so `e` cannot be
+  both the constant and the fifth input.
+- **Options:** (1) `e` / `E` is the constant; the 25 inputs are A–D, F–Z; the canonical text prints it lower case. (2) keep
+  E an input and spell the constant `euler` or `exp(1)`. (3) case decides (lower `e` constant, upper `E` input): the user
+  types equations in lower case, so every `a*e` would silently be the constant anyway.
+- **Choice:** (1). Reversible: `kConstants` in math_expr.cpp. Also added: tau, phi (π τ φ typed as glyphs too).
+- Left out: asinh / acosh / atanh, sec / csc / cot (say if wanted). sinh / cosh clip x to ±87 (finite in float); asin /
+  acos clip to ±1; cbrt and trunc are sign(x)·f(|x|).

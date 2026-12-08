@@ -2168,3 +2168,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_jit 167/167 (incl. slow; new PX.7 test); -Affected -Slow 69/71 — the 2 failures = playback goldens missed by PX.1b's re-record (fixed on main after the merge); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: S6 80 → 39 ms; add / remove / equation edits 91 / 82 / 85 → 42 / 46 / 41 ms; largest unit 115 → 62 ms; S2 cold parity, warm 68 → 64 ms; split units +0.5 % ns/block, S5 within noise. Indicative.
 - Notes: adding a device still recompiles every part (scheduler buffer allocation moves); warm open not back to 50 ms (9 objects per unit).
+
+
+## 2026-12-07 · MX.8 · task/MX.8-math-functions (merged)
+- Did: Math equations: constants pi, tau, e, phi (π τ φ; `e` / `E` is Euler's number, no longer an input letter — 25 inputs A–D, F–Z) and functions sinh cosh asin acos atan ln log2 log10 exp2 trunc cbrt, all from existing atoms (no kernel / JIT change); radial categories Trig and Exp & Log. Done by the orchestrator in pqdaw-w3 (both lanes held by the PX run).
+- Verified: pq_tests_document, pq_tests_app (new functions vs the reference, interpreter and JIT) passed; pq_tests_views 1261/1262 → the radial filter test typed "hyp" (now also sinh, cosh), changed to "hypo", re-run passed. Tests that used E as an input or expected `Asin(B)` unknown were updated. Several runs were killed for memory and re-run.
+- Perf / CPU-efficiency check: atom counts asserted — sinh / cosh 5 (one exp, its reciprocal shared: sinh + cosh 7), atan 1, asin / acos 6, log2 of a positive argument 3, constants fold (A * e is one mul).
+- Notes: Q?-MX.8-a (E reserved; inverse hyperbolics left out). Not checked live.
