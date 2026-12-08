@@ -2162,3 +2162,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: CPU meter reads two decimals always ("CPU 0.42%", user 2026-12-07); meter 64 → 84 px so "CPU 12.34%" fits. Q?-PX.0-a/b/c answered (40 % gate settled; playhead stays at the display's rate; block 256 yes → PX.8).
 - Verified: pq_tests_views default tier pass; 158 goldens re-recorded — each diff checked to lie in the control-bar row (shifted by the wider meter), incl. sampler-panel-radial (crop of the bar's position readout).
 - Perf / CPU-efficiency check: no change (same 2 Hz poll).
+
+## 2026-12-07 · PX.7 · task/PX.7-jit-split-global (merged)
+- Did: global stage > ≈ 1200 IR instr split into part functions (each a stage code with its ramp copies; up to 4 compile threads); parts address meter / sleep / tail scratch / ramp buffers / own table slots via a relocation record; constants through tagged table slots; no LSR in parts; one lookup links an image's new objects.
+- Verified: pq_tests_jit 167/167 (incl. slow; new PX.7 test); -Affected -Slow 69/71 — the 2 failures = playback goldens missed by PX.1b's re-record (fixed on main after the merge); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: S6 80 → 39 ms; add / remove / equation edits 91 / 82 / 85 → 42 / 46 / 41 ms; largest unit 115 → 62 ms; S2 cold parity, warm 68 → 64 ms; split units +0.5 % ns/block, S5 within noise. Indicative.
+- Notes: adding a device still recompiles every part (scheduler buffer allocation moves); warm open not back to 50 ms (9 objects per unit).
