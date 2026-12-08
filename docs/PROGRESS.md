@@ -2247,3 +2247,17 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
   (asserted, equal to a one-module compile); MX.9 exception list 16 → 15.
 - Notes/blockers: lower-case y / z reserved (Y, Z inputs); Q?-MX.10-a (child with its own `y`); no separate
   engine-level reset test for delay state.
+
+## 2026-12-08 · MX.12 · task/MX.12-math-plot
+- Did: `mathplot` element on the full Math face (284 × 88, under rows + Out scope, above the circuit area): static Out
+  over A (or the first letter) −1…1, auto-fit y, bisected steps, live dot; with delays on the plotted letter or `y`:
+  magnitude response 20 Hz–Nyquist from `MathExprSimulator`'s impulse response after a linearity check, else a label
+  (nonlinear with memory / unstable / too slow to settle). Cabled letters read live values from the shared trace tap
+  (`TraceTail`). New element, not `transfer` (dB In→Out only, no letter choice, no response mode).
+- Verified: `pq_tests_views` 1316 cases pass; `pq_tests_document` 448 pass (origin/main unchanged at push). One-pole and
+  biquad within 0.01 dB of analytic.
+- Perf / CPU-efficiency check: recompute only on equation / typed value / rate change, cabled values ≤ 15 Hz when they
+  move; paint draws cached points, no allocation; tap released 0.5 s after the last paint. Compute (check preset):
+  static 0.03 ms, biquad 0.22, one-pole B=0.01 0.74, never-settling worst 3.6 ms (on the UI thread).
+- Notes/blockers: goldens new math-plot-{steps,response,nocurve}; re-recorded math-face-{1var,2var,gate,4var,error},
+  math-area-{face,zoomed} (face 96 taller). Not checked live.
