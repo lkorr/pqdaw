@@ -71,7 +71,7 @@ Supersedes SI.5 and Q?-SI.4-a (the "pairs" question: answered — a stereo lane 
 - Tests (real dispatch): drag out, back through 0, past it → lane order reversed (ticks and the lowered per-lane
   value), one undo step; Ctrl one-end crossing.
 
-## SL.5 Per-lane DATA for meta engines: Stereo Imager curve + Scale per lane (user 2026-12-08: "draw unique curves to each … apply a spread to the scale"; document model change — design restated to the user, waits for a yes)
+## SL.5 Per-lane DATA for meta engines: Stereo Imager curve + Scale per lane (user 2026-12-08: "draw unique curves to each … apply a spread to the scale"; document model change — design restated to the user and accepted 2026-12-08)
 - A meta engine's DATA record stays the All record. New: optional whole-record lane overrides on the instance
   (lane i → record), and per-field lane offsets + spread for numeric data fields stored in the instance's settings
   with the value-block naming (`<field>__l<i>`, `<field>__sp_lo/hi/shape/seed`), resolved per lane exactly like a
