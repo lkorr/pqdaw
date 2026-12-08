@@ -94,7 +94,20 @@
 // (HostLayout::meterOff) and its timing count incremented. The region code itself is the same with or without a meter.
 //
 // No relocations against process code: functions, resources and special-op records are reached through `tab`
-// (PtrTable slots), buffers/params/state through the base pointers. Not RT code: runs on the compiler thread.
+// (PtrTable slots), buffers/params/state through the base pointers; PX.7: constants' patterns through table slots too
+// (kAuxSlotTag: their aux offsets, resolved per image), loaded where a call passes them, so an index that moved (the
+// constants are numbered in the patch's node order) does not change the code. Not RT code: runs on the compiler thread.
+//
+// Parts (PX.7): a global stage whose units (after its Control regions, ramp check and ramp prologue) cost more than
+// GenOptions::partCost (≈ IR instructions) is cut, from its start with a fixed threshold, into part functions of about
+// that cost, which the stage function calls in order (`ramp` = the block's ramp mode, `vstate` = a relocation record
+// on its stack). Units hand values on through memory only, so a cut changes no value (bit-identical). Each part is a
+// stage code of its own (compiler.cpp; its ramp-mode copies in the same code): the parts compile in parallel on an
+// edit, and an edit recompiles only the parts it changed. A part addresses what moves when the layout changes past it
+// relative to the record (sleep flags, meter flag and words, buf's tail scratch, the ramp buffers, its own table slots
+// numbered from 0), so a change past a part (an op added at the end of the chain) keeps its code. Not covered: the
+// buffers before the ramps, state, params and host slots are absolute; a device added to the chain moves them (the
+// scheduler places its LFOs and param patterns in the stage before the voices), so every part changes then.
 
 #include <llvm/IR/Module.h>
 
@@ -120,11 +133,17 @@ struct GenOptions {
   bool scalarLanes = false;
   bool pairs = false;
   bool pairsZmm = false;
+  // PX.7: a global stage whose units cost more than this (codegen.cpp unitCost, ≈ IR instructions) is split into part
+  // functions of about this cost each; 0: never split (tests, A/B).
+  uint32_t partCost = kDefaultPartCost;
+  static constexpr uint32_t kDefaultPartCost = 1200;
 };
 
 struct GenResult {
   std::vector<std::string> stageFunctions;  // per Schedule::stages entry
   std::vector<std::string> pairFunctions;   // per Schedule::stages entry: the two-group function, or empty
+  // PX.7: the part functions of split global stages (each its own stage code: compiled in parallel, shared by key).
+  std::vector<std::string> partFunctions;
   uint32_t inlinedOps = 0;   // ops generated inline
   uint32_t calledOps = 0;    // ops that call a dsp kernel or runtime helper
   uint32_t chainedOps = 0;   // ops of chains (regions fused into one loop over frames, with the ops joined at their edges)

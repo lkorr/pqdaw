@@ -657,8 +657,6 @@ bool ImageHost::layoutMemory(const g::Schedule& s, uint32_t extraBufFloats) {
   uint32_t aux = 0;
   L_.paramOff = aux;
   aux += static_cast<uint32_t>(s.params.size()) * 8;
-  L_.constOff = aux;
-  aux += static_cast<uint32_t>(s.constants.size()) * 8;
   L_.extOwnOff.clear();
   for (const g::External& x : s.externals) {
     L_.extOwnOff.push_back(aux);
@@ -672,6 +670,10 @@ bool ImageHost::layoutMemory(const g::Schedule& s, uint32_t extraBufFloats) {
   aux += kFloatAlign;
   L_.zeroOff = aux;
   aux += B * 8;
+  // PX.7: the constants last, so a constant added or removed moves nothing else in aux (the JIT's sleep and meter flags
+  // stay where they were; its generated code reads constants from patterns of its own).
+  L_.constOff = aux;
+  aux += static_cast<uint32_t>(s.constants.size()) * 8;
   L_.auxFloats = aux;
   // State: global arena, then one block per voice group.
   const g::StateLayout& SL = s.state;

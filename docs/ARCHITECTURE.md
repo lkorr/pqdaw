@@ -556,6 +556,19 @@ namespace pq::jit {
 // changes the stages that hold what it changed: a constant in the voice code 77 → 37 ms, a device knob (a param) whose
 // image key changed 77 → 9.5 ms, a value edited back 80 → 10 ms; an edit that moves the memory layout (add / remove a
 // device, an equation) changes every stage: as before (+ 1 – 3 %).
+// PX.7 parts: a global stage whose units cost more than GenOptions::partCost (1200 ≈ IR instructions) is cut from its
+// start, with that fixed threshold, into part functions (codegen.h "Parts"; the 30-track fixture's effect chain: 4 of
+// ≈ 1300 – 1700 IR instructions); the stage function keeps the Control regions, the ramp check and prologue, and calls
+// the parts in order (`ramp` = the block's ramp mode, `vstate` = a relocation record on its stack). Each part (with its
+// ramp-mode copies) is a stage code of its own (LSR off: "pq-no-lsr"). A part addresses what moves with the layout past
+// it relative to the record: sleep flags, meter flag / words, buf's tail scratch (solve, call, memo), the ramp buffers
+// (allocated last) and its own pointer-table slots numbered from 0; every function reaches constants' patterns through
+// table slots (kAuxSlotTag: an aux offset, resolved per image in attach; constants are now last in aux), loaded where a
+// call passes them, since constant indices follow the node order. So an effect constant compiles its part + the stage
+// function, and an op added at the end of the chain keeps the parts before it; a device added to the chain still moves
+// every part's buffers (the scheduler puts its LFO and param patterns in the stage before the voices: a stable buffer
+// allocation would be the next step). A new image's objects are linked by one lookup (linkPending). Measured
+// (bench/RESULTS.md, PX.7).
 //
 // JIT threads (PF.4, survey #5/#7): compiles run concurrently on one Compiler. Shared: the LLJIT (ORC's session and
 // linking layer are thread-safe; each code object has its own JITDylib) and the session state (live codes, counters,
@@ -565,8 +578,8 @@ namespace pq::jit {
 // instrument still compile once. Code is released only while no compile runs (a shared/exclusive gate: compiles hold it
 // shared; a release that finds a compile running parks the code for the last one out, never waits: M1 review L6).
 // PX.5 (replacing PF.4's split into 2 parts): every stage code is its own module and object; while no other compile
-// runs and the codes to compile hold >= 3000 IR instructions, a helper thread takes codes from the same queue (largest
-// first). An object depends on its stage code only, so the code is the same bytes whatever the thread count
+// runs and the codes to compile hold >= 3000 IR instructions, helper threads (PX.7: up to 3) take codes from one queue
+// (largest first). An object depends on its stage code only, so the code is the same bytes whatever the thread count
 // (tested on the disk entries). Rejected: FastISel for quick first images (survey #8): bit-identical,
 // −16 % on the largest unit's quick image, but Operator, EQ Eight and Saturator then need stack probes (frames > 4 KiB).
 namespace pq::jit {

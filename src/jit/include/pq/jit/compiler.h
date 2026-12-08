@@ -37,9 +37,10 @@
 // compile at once. PX.5: an image's code is one object per stage code (a stage or pair function; the ramp-mode
 // functions one calls), keyed by its own IR and the options; a stage code equal to one a live image has (or a recently
 // used one: up to 32 MiB of them stay alive after their images are gone) is shared, not compiled, so an edit compiles
-// only the stages it changed (a constant in the 30-track fixture's voice code 77 → 37 ms). The codes to compile run
-// on two threads while no other compile runs (an edit's latency), on this one otherwise; each object depends on its
-// code only. The returned image's process() is RT-safe. An image
+// only the stages it changed (a constant in the 30-track fixture's voice code 77 → 37 ms). PX.7: a big global stage
+// (an effect chain) is split into part functions, each a stage code of its own, so an effect edit compiles one part and
+// an edit that moves the layout only past a part keeps it. The codes to compile run on up to four threads while no
+// other compile runs (an edit's latency), on this one otherwise; each object depends on its code only. The returned image's process() is RT-safe. An image
 // keeps its machine code alive on its own (it may outlive the Compiler); destroy it off the audio thread. Destroying it
 // never waits for a compile in progress (M1 review L6): its code is released at once when no compile runs, else by
 // the last running compile when it ends.

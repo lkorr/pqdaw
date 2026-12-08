@@ -294,3 +294,75 @@ TEST_CASE("PX.5: an edit compiles only the stage functions it changed; the edite
   MESSAGE("edit: " << compiledNow << " stage groups compiled, " << edited.stagesShared << " shared (the unedited project compiled "
                    << be.stagesCompiled << ")");
 }
+
+namespace {
+
+// PX.7: one unit's final image, built from the fixture with track `track`'s text replaced by `text`.
+struct UnitImage {
+  std::unique_ptr<eng::ProgramImage> image;
+  jit::CompileStats stats;
+};
+UnitImage unitImage(jit::Compiler& c, const project_fixture::Options& fo, uint32_t track, const std::string& text) {
+  auto proj = project_fixture::makeProject(fo);
+  REQUIRE(proj != nullptr);
+  const g::Patch* tp = project_fixture::parseInto(*proj, text, "track_px7.pqp", nullptr);
+  REQUIRE(tp != nullptr);
+  proj->graph.tracks[track].patch = tp;
+  eng::ProjectCompiler units(compileOptions(nullptr));  // interpreted: the schedules
+  REQUIRE(units.build(proj->graph).ok());
+  const uint32_t u = units.partition().unitOf[track];
+  jit::CompileOptions o;
+  o.maxBlockFrames = 64;
+  o.maxVoiceGroups = units.imageVoiceGroups(u);
+  UnitImage out;
+  auto img = c.compile(*units.unit(u).schedule, o, &out.stats);
+  REQUIRE(img.ok());
+  out.image = std::move(img.value());
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("PX.7: a split global stage: an effect edit compiles only its part; an op added at the end of the chain keeps the parts before it") {
+  // One track with a long effect chain: its global stage is cut into part functions, each a stage code of its own.
+  const project_fixture::Options fo{2, 28, -1, -1};
+  constexpr uint32_t kTrack = 1;
+  const std::string base = project_fixture::trackText(kTrack, fo.effects);
+  auto c = compilerWith({});
+  const UnitImage playing = unitImage(*c, fo, kTrack, base);  // alive while the edits compile (as in the app's edit)
+  const uint32_t codes = playing.stats.stagesCompiled + playing.stats.stagesShared;
+  CHECK(playing.stats.objects >= 6);  // voice code, stage function, its parts (and their ramp-mode copies)
+  CHECK(!playing.stats.stackProbes);
+
+  // A constant of an effect in the middle of the chain (e7 of track 1: a Drive's drive) changes only the part that holds
+  // it and the stage function that calls the parts by key.
+  std::string knob = base;
+  const size_t at = knob.find("drive: ", knob.find("  e7 = Drive("));
+  REQUIRE(at != std::string::npos);
+  knob.replace(at + 7, knob.find(',', at) - at - 7, "2.71");
+  const UnitImage edited = unitImage(*c, fo, kTrack, knob);
+  CHECK(edited.stats.source == jit::CompileStats::Source::Compiled);
+  CHECK(edited.stats.stagesCompiled >= 1);
+  CHECK(edited.stats.stagesCompiled <= 3);  // the part, the stage function (and the part's ramp-mode copies)
+  CHECK(edited.stats.stagesShared + 3 >= codes);
+
+  // A layout move: an op added at the end of the chain (`y = f * vol * 0.9`) adds a buffer and moves the buffer tail
+  // (meter words, solve / call / memo scratch), the ramp buffers and the codegen's pointer-table slots. The parts
+  // address those relative to their stage function's record, so the parts before the edit keep their keys.
+  std::string eq = base;
+  const size_t v = eq.find(" * vol\n");
+  REQUIRE(v != std::string::npos);
+  eq.replace(v, 7, " * vol * 0.9\n");
+  const UnitImage moved = unitImage(*c, fo, kTrack, eq);
+  CHECK(moved.stats.source == jit::CompileStats::Source::Compiled);
+  CHECK(moved.stats.stagesShared >= 3);
+  CHECK(moved.stats.stagesCompiled * 2 < moved.stats.stagesCompiled + moved.stats.stagesShared);
+  // (An effect added to the chain moves buffers before every part: the scheduler puts its LFO and param patterns in the
+  // stage before the voices, so every part changes; only the voice code may stay.)
+  const UnitImage added = unitImage(*c, fo, kTrack, project_fixture::trackText(kTrack, fo.effects + 1));
+  CHECK(added.stats.source == jit::CompileStats::Source::Compiled);
+  MESSAGE("parts: " << codes << " stage codes; effect constant: " << edited.stats.stagesCompiled << " compiled, "
+                    << edited.stats.stagesShared << " shared; equation at the end: " << moved.stats.stagesCompiled
+                    << " compiled, " << moved.stats.stagesShared << " shared; effect added: " << added.stats.stagesCompiled
+                    << " compiled, " << added.stats.stagesShared << " shared");
+}
