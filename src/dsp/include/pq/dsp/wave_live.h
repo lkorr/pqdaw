@@ -55,6 +55,20 @@
 // levels × two endpoints) + one value read when a lane falls back.
 //
 // wavetable_live chooses levels from base-rate speeds × liveSpeedScale; wavetable_shape from its held speed × liveHeadroom.
+// WS.1, exact curves: over a table with FrameTableView::exact (a smooth piecewise-polynomial / sine curve per frame:
+// frame_table.h "Exact curves" — the saw, the sine, sine tables, crossfades between them) the kernel reads no rows. Per
+// lane and sample, with [lo, hi] = the sorted u₀, u₁ and [clo, chi] them clamped to [0, 1], the output is the mean of
+// the curve extended by its LIMITS g(0⁺) below 0 and g(1⁻) above 1 (so the saw is the clamped identity, not T(0) = 0
+// past the clamp): the pieces under clo and chi are counted from the frame's breakpoints; one piece gives the
+// polynomial's mean in closed form, c0 + c1·(a + b)/2 + c2·(a² + ab + b²)/3 + c3·(a + b)(a² + b²)/4 in the piece's
+// local x (its value when a = b: a fresh lane, a still input, no kShapeAdaaMin fallback); two pieces give the parts of
+// the outer ones plus the stored integrals of the whole pieces between, over the width (no difference of large
+// antiderivatives: a tiny step keeps its precision); the sine term adds a·sin(2π(m + θ))·sinc(π(chi − clo)) (m the
+// midpoint; fastSinPi); the parts outside [0, 1] add g(0⁺)·(below) + g(1⁻)·(above) over hi − lo. Frames blend by
+// evaluating both (the blend of exact curves is exact). Within ≈ 3e-7 of the double evaluation (tests). Cost: a saw
+// or sine table ≈ 1/10 resp. 1/6 of the table read (bench/RESULTS.md WS.1). The held speed is still kept for the voice
+// tap. Every other table reads as above, with the held-speed level: the richest level (level 0) measured worse
+// aliasing on rough curves and at the wrap edge (QUESTIONS WS.1-a).
 // RT: both kernels are RT-safe (no allocation; the residual tables are built at static initialisation).
 
 #include <cmath>

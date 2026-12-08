@@ -4,7 +4,9 @@
 //   - the alias proof: the region's output against the 64× double-precision reference with warp / fold / sync
 //     modulated at audio rate (wave_live_rig.h), at os 4 / 8 (16 in the slow tier), and the corrections' share;
 //   - Shape mode's alias suite (sine inputs, bin-exact, AliasMeter) at os 2 (|x| ≤ 1) and driven ×4 at os 4;
-//   - swaps crossfade; nothing allocates.
+//   - swaps crossfade; nothing allocates;
+//   - WS.1: exact curves (basic cycles, node curves, crossfade morphs, sine tables) against a double reference, the saw
+//     as the clamped identity, the fallbacks to the table, and a curve-fidelity measure of the table path.
 // The measured numbers are recorded in docs/QUESTIONS.md (TMM.8) and bench/RESULTS.md; the bounds checked here are
 // those measurements with a 2 dB margin (a regression shows), not the plan's targets where those are not reached.
 #include <doctest/doctest.h>
@@ -417,6 +419,13 @@ TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, 
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr a = build({ftfix::basic(BasicCycle::Saw)}, kSr, {}, true);
   const TablePtr b = build({ftfix::basic(BasicCycle::Square), ftfix::basic(BasicCycle::Triangle)}, kSr, {}, true);
+  // WS.1: a and c are exact (c: a crossfade, read between frames at position 0.25), b is not (a spectral morph).
+  ftfix::SpecHolder ch({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Sine)}, kSr, 64, GapMode::Crossfade);
+  ch.spec.antiderivative = true;
+  const TablePtr c = std::make_shared<const FrameTable>(FrameTableBuilder{}.build(ch.spec).value());
+  REQUIRE(a->view().exact != nullptr);
+  REQUIRE(b->view().exact == nullptr);
+  REQUIRE(c->view().exact != nullptr);
   pq::EpochReclaimer rec;
   FrameTableSlot slot(a);
   slot.tap()->addReader();
@@ -439,7 +448,7 @@ TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, 
   uint64_t violations = 0;
   double peak = 0;
   for (uint32_t round = 0; round < 8; ++round) {
-    if (round % 2) slot.publish(round % 4 == 1 ? b : a, rec);  // outside the scope (it allocates by design)
+    if (round % 2) slot.publish(round % 4 == 1 ? b : c, rec);  // outside the scope (it allocates by design)
     violations += pq::alloc_trap::countRtViolations([&] {
       for (uint32_t li = 0; li < 2; ++li) {
         const uint32_t lanes = li == 0 ? 1u : 8u;
@@ -586,7 +595,9 @@ PQ_SLOW_MOD(0u, true, "(50 ms envelope, automation)")
 // ---- Shape mode ---------------------------------------------------------------------------------------------------
 
 TEST_CASE("wavetable_shape: a still input reads the curve; ADAA is the mean of the curve over each step") {
-  const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr, {}, true);
+  // WS.1: a drawn curve (not piecewise polynomial: the table path; the saw is exact now, tested below).
+  const TablePtr t = build({ftfix::drawnFixture(1)[0]}, kSr, {}, true);
+  REQUIRE(t->view().exact == nullptr);
   FrameTableSlot slot(t);
   ShapeRegion r(1, kSr);
   // A ramp in x from −1.5 to 1.5 (through the clamp on both sides), slow enough for the full-band level.
@@ -675,6 +686,20 @@ TEST_CASE("wavetable_shape (BR.wt): a small input round a low point shapes the c
 
 namespace {
 
+// WS.1: a saw-like drawn curve that is not exactly piecewise polynomial (a saw plus a small sine), so Shape mode reads
+// it from the table: what the table path's level rule is measured on.
+ftfix::Cycle sawLike() {
+  ftfix::Cycle c = ftfix::basic(BasicCycle::Saw);
+  for (size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(0.95 * c[i] + 0.05 * std::sin(kTwoPi * 3.0 * i / c.size()));
+  return c;
+}
+
+ftfix::Cycle perturbed(BasicCycle b) {
+  ftfix::Cycle c = ftfix::basic(b);
+  for (size_t i = 0; i < c.size(); ++i) c[i] += static_cast<float>(1e-5 * std::sin(kTwoPi * i / c.size()));
+  return c;
+}
+
 void shapeSuite(double sr, uint32_t N, const std::vector<uint32_t>& ks,
                 const std::vector<std::pair<double, uint32_t>>& drive,
                 const std::vector<std::tuple<std::string, double, uint32_t, double>>& bounds) {
@@ -683,6 +708,9 @@ void shapeSuite(double sr, uint32_t N, const std::vector<uint32_t>& ks,
       {"saw", {ftfix::basic(BasicCycle::Saw)}},
       {"square", {ftfix::basic(BasicCycle::Square)}},
       {"drawn", {ftfix::drawnFixture(1)[0]}},
+      {"sawlike", {sawLike()}},
+      // The saw through the table (a 1e-5 ripple: not the basic cycle any more), for the comparison with the exact.
+      {"saw (table)", {perturbed(BasicCycle::Saw)}},
   };
   for (const auto& [name, cyc] : curves) {
     const TablePtr t = build(cyc, sr, {}, true);
@@ -710,12 +738,58 @@ void shapeSuite(double sr, uint32_t N, const std::vector<uint32_t>& ks,
   }
 }
 
+// WS.1: how faithfully Shape mode plays a curve: a 0.9 sine at ≈ 1 kHz (48 kHz, os 2) through the curve, each output
+// harmonic against the ideal g(x(t))'s (double, bin-exact), and the loudest non-harmonic bin. The table path's old
+// speed-chosen level truncated the curve's Fourier series (stairs: wrong harmonics); exact curves and level 0 keep it.
+struct Fidelity {
+  double harmonicDb = 0, quietError = 0, aliasDb = -400;
+};
+Fidelity shapeFidelity(const ftfix::Cycle& cycle, const std::function<double(double)>& g, double amp, uint32_t k0,
+                       uint32_t os = 2, double sr = kSr) {
+  constexpr uint32_t N = 1u << 15;
+  const TablePtr t = build({cycle}, sr, {}, true);
+  FrameTableSlot slot(t);
+  ShapeRegion r(os, sr);
+  const std::vector<float> y = renderShape(r, slot, amp, k0, N);
+  std::vector<double> re(N), im(N, 0.0);
+  for (uint32_t n = 0; n < N; ++n) re[n] = g(amp * std::sin(kTwoPi * static_cast<double>((uint64_t{n} * k0) % N) / N));
+  pq::dsp::fftInPlace(re, im, false);
+  pq::test::AliasMeter meter(N);
+  // The ADAA's droop (the mean over one region sample, a box of width 1/(os·sr)) is part of the method, not an error.
+  const auto want = [&](uint32_t h) {
+    const double a = 2.0 * std::hypot(re[h * k0], im[h * k0]) / N;
+    const double x = std::numbers::pi * h * k0 / static_cast<double>(N) / os;
+    return a * (x == 0.0 ? 1.0 : std::sin(x) / x);
+  };
+  const pq::test::AliasReport rep = meter.measure(y, k0, sr, want);
+  return {rep.worstHarmonicDb, rep.worstQuietError, rep.worstAliasDb};
+}
+
 }  // namespace
+
+TEST_CASE("wavetable_shape (WS.1): curve fidelity, a 0.9 sine at 1 kHz through saw-like curves") {
+  constexpr uint32_t k0 = 683;  // 1000.5 Hz at 48 kHz, N = 2^15
+  const auto saw = [](double x) { return x; };
+  const auto sawLikeG = [](double x) { return 0.95 * x + 0.05 * std::sin(kTwoPi * 3.0 * (x + 1.0) * 0.5); };
+  const Fidelity a = shapeFidelity(ftfix::basic(BasicCycle::Saw), saw, 0.9, k0);
+  const Fidelity b = shapeFidelity(sawLike(), sawLikeG, 0.9, k0);
+  MESSAGE("saw: harmonic error " << a.harmonicDb << " dB, quiet error " << 20 * std::log10(a.quietError + 1e-30)
+                                 << " dBFS, alias " << a.aliasDb << " dBFS");
+  MESSAGE("sawlike: harmonic error " << b.harmonicDb << " dB, quiet error " << 20 * std::log10(b.quietError + 1e-30)
+                                     << " dBFS, alias " << b.aliasDb << " dBFS");
+  // The exact saw: every harmonic as the ideal (the identity: none but the fundamental), nothing else.
+  CHECK(a.harmonicDb < 0.01);
+  CHECK(a.quietError < 1e-6);
+  CHECK(a.aliasDb < -140.0);
+  // The saw-like curve stays on the table with the held-speed level (QUESTIONS WS.1-a): its stairs are measured here
+  // (8.5 dB on the 1 kHz case at the time of WS.1) so a change of the level rule shows.
+  CHECK(b.aliasDb < -87.0);
+}
 
 TEST_CASE("wavetable_shape: the alias suite (48 kHz, sine inputs 100 Hz - 5 kHz)") {
   shapeSuite(kSr, 1u << 15, {69u, 273u, 1093u, 3415u}, {{1.0, 2}, {4.0, 4}},
-             {{"saw", 1.0, 2, -73}, {"square", 1.0, 2, -88}, {"drawn", 1.0, 2, -92},
-              {"saw", 4.0, 4, -65}, {"square", 4.0, 4, -59}, {"drawn", 4.0, 4, -82}});
+             {{"saw", 1.0, 2, -140}, {"square", 1.0, 2, -88}, {"drawn", 1.0, 2, -92},
+              {"saw", 4.0, 4, -72}, {"square", 4.0, 4, -59}, {"drawn", 4.0, 4, -82}});
 }
 
 TEST_CASE("wavetable_shape: the alias suite, 44.1 / 96 kHz, amplitudes 0.5 / 1 / 4, os 2 / 4 / 8" *
@@ -775,5 +849,363 @@ TEST_CASE("wavetable_live: a control that turns param-rate after an audio-rate b
     const std::vector<float> asParams = render(true), perSample = render(false);
     CAPTURE(static_cast<int>(mode));
     CHECK(std::memcmp(asParams.data(), perSample.data(), asParams.size() * sizeof(float)) == 0);
+  }
+}
+
+// ---- WS.1: exact curves -------------------------------------------------------------------------------------------
+
+namespace {
+
+// The extended curve's antiderivative in double: g(0⁺)·u below 0, ∫_0^u g on [0, 1], ∫_0^1 g + g(1⁻)·(u − 1) above.
+double exactG(const ExactCycle& e, double u) {
+  auto inner = [&](double v) {
+    double s = 0;
+    for (uint32_t k = 0; k < e.pieces; ++k) {
+      const double a = e.start[k], b = std::min(e.start[k + 1], v);
+      if (b <= a) break;
+      const double w = b - a;
+      const auto& c = e.c[k];
+      s += w * (c[0] + w * (c[1] / 2 + w * (c[2] / 3 + w * c[3] / 4)));
+    }
+    if (e.sineAmp != 0)
+      s -= e.sineAmp / kTwoPi * (std::cos(kTwoPi * (v + e.sineTheta)) - std::cos(kTwoPi * e.sineTheta));
+    return s;
+  };
+  const double sn = e.sineAmp * std::sin(kTwoPi * e.sineTheta);
+  if (u < 0) return (e.c[0][0] + sn) * u;
+  if (u <= 1) return inner(u);
+  const uint32_t l = e.pieces - 1;
+  const double x = 1.0 - e.start[l];
+  const double g1 = e.c[l][0] + x * (e.c[l][1] + x * (e.c[l][2] + x * e.c[l][3])) + sn;
+  return inner(1.0) + g1 * (u - 1.0);
+}
+// The ADAA output the kernel computes, in double: the extended curve's mean over [u0, u1] (its value when equal).
+double exactRef(const ExactCycle& e, double u0, double u1) {
+  if (u0 == u1) {
+    if (u0 <= 0) return exactG(e, -1.0) / -1.0;
+    if (u0 >= 1) return exactG(e, 2.0) - exactG(e, 1.0);
+    return exactCycleValue(e, u0);
+  }
+  return (exactG(e, u1) - exactG(e, u0)) / (u1 - u0);
+}
+
+ftfix::Cycle cycleOfExact(const ExactCycle& e) {
+  ftfix::Cycle c(kKeyframeCycle);
+  for (uint32_t i = 0; i < kKeyframeCycle; ++i) c[i] = static_cast<float>(exactCycleValue(e, static_cast<double>(i) / kKeyframeCycle));
+  return c;
+}
+
+TablePtr buildSpec(const FrameTableSpec& spec) {
+  FrameTableBuilder b;
+  auto t = b.build(spec);
+  REQUIRE_MESSAGE(t.ok(), (t.ok() ? "" : t.error().message));
+  return std::make_shared<const FrameTable>(std::move(t.value()));
+}
+
+// The kernel at the base rate (no region), `lanes` lanes, x[n·lanes + l], a per-lane Spl position.
+std::vector<float> runShape(const FrameTableSlot& slot, uint32_t lanes, const std::vector<float>& x, const float* pos) {
+  alignas(32) static const float kZeros[8] = {};
+  if (pos == nullptr) pos = kZeros;
+  State st(Atom::WavetableShape, lanes, kSr);
+  const auto frames = static_cast<uint32_t>(x.size() / lanes);
+  std::vector<float> y(x.size());
+  for (uint32_t f0 = 0; f0 < frames; f0 += 64) {
+    const uint32_t m = std::min(64u, frames - f0);
+    const float* ins[2] = {x.data() + static_cast<size_t>(f0) * lanes, pos};
+    float* outs[1] = {y.data() + static_cast<size_t>(f0) * lanes};
+    KernelArgs a{ins, outs, st.mem.data(), &slot, m, 2, 1, 2u};
+    findKernel(Atom::WavetableShape, lanes, 2u)(a);
+  }
+  return y;
+}
+
+// An input that exercises everything: slow and fast sines, through the clamp, steps, constants, tiny moves.
+std::vector<float> wildInput(uint32_t n, uint32_t seed) {
+  std::vector<float> x(n);
+  uint64_t z = seed * 0x9E3779B97F4A7C15ull + 1;
+  double hold = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    z = z * 6364136223846793005ull + 1442695040888963407ull;
+    const double r = static_cast<double>(z >> 11) / 9007199254740992.0;
+    const uint32_t part = (i / 512 + seed) % 5;
+    double v = 0;
+    switch (part) {
+      case 0: v = 0.9 * std::sin(kTwoPi * 0.003 * i); break;               // slow
+      case 1: v = 1.4 * std::sin(kTwoPi * 0.07 * i + 0.3); break;          // fast, through the clamp
+      case 2: v = 2.0 * r - 1.0; break;                                    // jumps
+      case 3: if (i % 37 == 0) hold = 2.6 * r - 1.3; v = hold; break;      // steps and constants
+      default: v = 0.5 + 1e-5 * std::sin(0.1 * i); break;                  // tiny moves
+    }
+    x[i] = static_cast<float>(v);
+  }
+  return x;
+}
+
+// Worst |kernel − double reference| over a run (the reference from the float u the kernel forms).
+double worstVsRef(const ExactCycle& e, const std::vector<float>& x, const std::vector<float>& y) {
+  double worst = 0;
+  for (size_t i = 0; i < x.size(); ++i) {
+    const double u1 = std::fma(x[i], 0.5f, 0.5f), u0 = i > 0 ? std::fma(x[i - 1], 0.5f, 0.5f) : u1;
+    worst = std::max(worst, std::fabs(exactRef(e, u0, u1) - y[i]));
+  }
+  return worst;
+}
+
+}  // namespace
+
+TEST_CASE("wavetable_shape (WS.1): the saw is the clamped identity; its ADAA is the input delayed half a sample") {
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr, {}, true);
+  REQUIRE(t->view().exact != nullptr);
+  CHECK(t->view().exactBreaks == 0u);
+  FrameTableSlot slot(t);
+  // Still inputs: the curve itself, the clamp beyond ±1.
+  for (const float v : {-3.0f, -1.0f, -0.731f, 0.0f, 0.37f, 0.999f, 1.0f, 2.5f}) {
+    const std::vector<float> y = runShape(slot, 1, std::vector<float>(16, v), nullptr);
+    CAPTURE(v);
+    CHECK(std::fabs(y[15] - std::clamp(v, -1.0f, 1.0f)) <= 1e-6f);
+  }
+  // A slow sine: y[n] = (x[n − 1] + x[n]) / 2.
+  std::vector<float> x(4096);
+  for (uint32_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(0.8 * std::sin(kTwoPi * 100.0 * i / kSr));
+  const std::vector<float> y = runShape(slot, 1, x, nullptr);
+  double worst = 0;
+  for (uint32_t i = 1; i < x.size(); ++i) worst = std::max(worst, std::fabs(0.5 * (x[i - 1] + x[i]) - y[i]));
+  MESSAGE("saw: ADAA vs the half-sample mean " << worst);
+  CHECK(worst < 1e-6);
+  // A full-scale 1 kHz sine through the region (×2): no harmonic and nothing else above −120 dBFS.
+  constexpr uint32_t N = 1u << 15, k0 = 683;
+  ShapeRegion r(2, kSr);
+  const std::vector<float> out = renderShape(r, slot, 1.0, k0, N);
+  pq::test::AliasMeter meter(N);
+  const pq::test::AliasReport rep = meter.measure(out, k0, kSr, [](uint32_t h) { return h >= 2 ? 0.0 : -1.0; });
+  MESSAGE("saw, full-scale 1 kHz: harmonics ≥ 2 at most " << 20 * std::log10(rep.worstQuietError + 1e-30)
+                                                         << " dBFS, non-harmonic " << rep.worstAliasDb << " dBFS");
+  CHECK(rep.harmonicsChecked > 10u);
+  CHECK(rep.worstQuietError < 1e-6);
+  CHECK(rep.worstAliasDb < -120.0);
+}
+
+namespace {
+
+// A smooth (C1) piecewise cubic: the Hermite spline through (u, value, slope) knots; four pieces.
+ExactCycle splineCurve() {
+  const double u[5] = {0.0, 0.2, 0.45, 0.8, 1.0}, v[5] = {-0.4, 0.9, -0.2, 0.35, 0.1}, m[5] = {1.5, -2.0, 0.5, 3.0, -1.0};
+  ExactCycle e;
+  e.pieces = 4;
+  for (uint32_t k = 0; k < 4; ++k) {
+    const double h = u[k + 1] - u[k], d = (v[k + 1] - v[k]) / h;
+    e.start[k] = u[k];
+    e.c[k] = {v[k], m[k], (3.0 * d - 2.0 * m[k] - m[k + 1]) / h, (m[k] + m[k + 1] - 2.0 * d) / (h * h)};
+  }
+  e.start[4] = 1.0;
+  return e;
+}
+
+}  // namespace
+
+TEST_CASE("wavetable_shape (WS.1): smooth exact curves against a double reference; jumps and kinks stay on the table") {
+  // Node curves (as the Wavetable's node tool makes them: value = −1 + 2y): straight segments and integer powers
+  // have a polynomial form; other shapes have none.
+  Curve c;
+  c.min = -1.0;
+  c.max = 1.0;
+  c.preset = CurvePreset::Custom;
+  c.segments = 4;
+  c.points[0] = {0.0, 0.5};
+  c.points[1] = {0.2, 1.0};
+  c.points[2] = {0.45, 0.1};
+  c.points[3] = {0.8, 0.3};
+  c.points[4] = {1.0, 0.5};
+  c.shapes[0] = {CurveShape::Linear, 0.0};
+  c.shapes[1] = {CurveShape::Power, 1.0};             // q = 2
+  c.shapes[2] = {CurveShape::Power, std::log2(3.0)};  // q = 3
+  c.shapes[3] = {CurveShape::Power, 0.0};             // straight
+  const std::optional<ExactCycle> nodes = curveExact(c);
+  REQUIRE(nodes.has_value());
+  CHECK(nodes->pieces == 4u);
+  for (uint32_t i = 0; i < kKeyframeCycle; i += 97) {
+    const double u = static_cast<double>(i) / kKeyframeCycle;
+    CHECK(exactCycleValue(*nodes, u) == doctest::Approx(evalCurveUnits(c, u)).epsilon(1e-12));
+  }
+  for (const CurveSegment sg : {CurveSegment{CurveShape::Power, 0.5}, CurveSegment{CurveShape::SCurve, 3.0},
+                                CurveSegment{CurveShape::Exp, 2.0}, CurveSegment{CurveShape::Log, -2.0}}) {
+    Curve d = c;
+    d.shapes[1] = sg;
+    CHECK_FALSE(curveExact(d).has_value());
+  }
+  auto tableFor = [](const ftfix::Cycle& cycle, const ExactCycle* given) {
+    const Keyframe key{0.0f, cycle, given};
+    FrameTableSpec spec;
+    spec.keyframes = {&key, 1};
+    spec.denseFrames = 1;
+    spec.sampleRate = kSr;
+    spec.antiderivative = true;
+    return buildSpec(spec);
+  };
+  // Smooth curves: the sine (found by the builder) and a C1 spline (given), against the double reference.
+  const ExactCycle spline = splineCurve();
+  for (const auto& [name, e, cycle, given] :
+       {std::tuple{"sine", *basicCycleExact(BasicCycle::Sine), ftfix::basic(BasicCycle::Sine), false},
+        std::tuple{"spline", spline, cycleOfExact(spline), true}}) {
+    const std::string label = name;
+    CAPTURE(label);
+    const TablePtr t = tableFor(cycle, given ? &e : nullptr);
+    REQUIRE(t->view().exact != nullptr);
+    FrameTableSlot slot(t);
+    double worst = 0;
+    for (uint32_t seed = 0; seed < 5; ++seed) {
+      const std::vector<float> x = wildInput(4096, seed);
+      worst = std::max(worst, worstVsRef(e, x, runShape(slot, 1, x, nullptr)));
+    }
+    MESSAGE(label << ": kernel vs the double reference " << worst);
+    CHECK(worst < 1e-6);
+  }
+  // Interior jumps and kinks (square, pulse, triangle, the node polygon) read through the table: exactly, through
+  // first-order ADAA at ×2, they alias far more than the band-limited curve (the alias suite above).
+  for (const BasicCycle b : {BasicCycle::Square, BasicCycle::Pulse25, BasicCycle::Triangle})
+    CHECK(tableFor(ftfix::basic(b), nullptr)->view().exact == nullptr);
+  CHECK(tableFor(cycleOfExact(*nodes), &*nodes)->view().exact == nullptr);
+  // A given form that does not reproduce the cycle is refused; a smooth cycle without one is not found.
+  const ExactCycle saw = *basicCycleExact(BasicCycle::Saw);
+  CHECK(tableFor(cycleOfExact(spline), &saw)->view().exact == nullptr);
+  CHECK(tableFor(cycleOfExact(spline), nullptr)->view().exact == nullptr);
+}
+
+TEST_CASE("wavetable_shape (WS.1): crossfade morphs stay exact (8 lanes == 1 lane); spectral morph, bake, noise fall back") {
+  const ExactCycle es = *basicCycleExact(BasicCycle::Saw), ep = splineCurve(), en = *basicCycleExact(BasicCycle::Sine);
+  const ftfix::Cycle saw = ftfix::basic(BasicCycle::Saw), sp = cycleOfExact(ep), sine = ftfix::basic(BasicCycle::Sine);
+  ftfix::SpecHolder h({saw, sp, sine}, kSr, 64, GapMode::Crossfade);
+  h.keys[1].exact = &ep;
+  h.spec.antiderivative = true;
+  const TablePtr t = buildSpec(h.spec);
+  REQUIRE(t->view().exact != nullptr);
+  CHECK(t->view().exactBreaks == 3u);
+  CHECK(t->view().exactSine == 1u);
+  FrameTableSlot slot(t);
+  // Per lane a position (between dense frames, on one, on a keyframe, the ends); the reference blends the keyframes
+  // as the dense frames do (frame d at d/63 blends its gap's two keyframes at 0, ½, 1) and the frames as the kernel
+  // does (the pair and weight from the position: framePosition, its 2^−20 snap).
+  alignas(32) const float pos[8] = {0.0f, 0.1234f, 0.25f, 0.5f, 0.61803f, 0.75f, 0.9876f, 1.0f};
+  constexpr uint32_t F = 4096;
+  std::vector<float> x8(F * 8);
+  for (uint32_t l = 0; l < 8; ++l) {
+    const std::vector<float> x = wildInput(F, l + 3);
+    for (uint32_t i = 0; i < F; ++i) x8[i * 8 + l] = x[i];
+  }
+  const std::vector<float> y8 = runShape(slot, 8, x8, pos);
+  auto frameWeights = [](uint32_t d, double (&wk)[3]) {
+    const double u = d / 63.0;
+    const double s = u <= 0.5 ? 2.0 * u : 2.0 * u - 1.0;
+    wk[0] = u <= 0.5 ? 1 - s : 0;
+    wk[1] = u <= 0.5 ? s : 1 - s;
+    wk[2] = u <= 0.5 ? 0 : s;
+  };
+  double worst = 0;
+  bool same = true;
+  for (uint32_t l = 0; l < 8; ++l) {
+    std::vector<float> x(F);
+    for (uint32_t i = 0; i < F; ++i) x[i] = x8[i * 8 + l];
+    const std::vector<float> y1 = runShape(slot, 1, x, &pos[l]);
+    for (uint32_t i = 0; i < F; ++i) same = same && y1[i] == y8[i * 8 + l];
+    const double fp = static_cast<double>(pos[l]) * 63.0;
+    double kf = std::floor(fp), fw = fp - kf;
+    if (fw >= 1.0 - 0x1p-20) kf += 1.0, fw = 0.0;
+    if (fw <= 0x1p-20) fw = 0.0;
+    double wa[3], wb[3] = {0, 0, 0}, kw[3];
+    frameWeights(static_cast<uint32_t>(kf), wa);
+    if (fw > 0) frameWeights(static_cast<uint32_t>(kf) + 1, wb);
+    for (int q = 0; q < 3; ++q) kw[q] = (1 - fw) * wa[q] + fw * wb[q];
+    double w = 0;
+    for (uint32_t i = 0; i < F; ++i) {
+      const double u1 = std::fma(x[i], 0.5f, 0.5f), u0 = i > 0 ? std::fma(x[i - 1], 0.5f, 0.5f) : u1;
+      const double want = kw[0] * exactRef(es, u0, u1) + kw[1] * exactRef(ep, u0, u1) + kw[2] * exactRef(en, u0, u1);
+      w = std::max(w, std::fabs(want - y1[i]));
+    }
+    CAPTURE(pos[l]);
+    CHECK(w < 2e-6);
+    worst = std::max(worst, w);
+  }
+  MESSAGE("crossfade morph: kernel vs the blended double reference " << worst);
+  CHECK(same);
+  // A spectral morph between different shapes is not piecewise polynomial: the table path; between equal shapes it
+  // is that shape.
+  ftfix::SpecHolder spm({saw, sine}, kSr, 64, GapMode::Spectral);
+  spm.spec.antiderivative = true;
+  CHECK(buildSpec(spm.spec)->view().exact == nullptr);
+  ftfix::SpecHolder eqs({saw, saw}, kSr, 64, GapMode::Spectral);
+  eqs.spec.antiderivative = true;
+  CHECK(buildSpec(eqs.spec)->view().exact != nullptr);
+  // A crossfade into a curve with a jump: the table path.
+  ftfix::SpecHolder sq({saw, ftfix::basic(BasicCycle::Square)}, kSr, 64, GapMode::Crossfade);
+  sq.spec.antiderivative = true;
+  CHECK(buildSpec(sq.spec)->view().exact == nullptr);
+  // A baked warp: the table path; Noise: the table path; a Phase-mode table (no antiderivative): none.
+  ftfix::SpecHolder wb({saw}, kSr, 1);
+  wb.spec.antiderivative = true;
+  wb.spec.bake.warp = 0.3f;
+  CHECK(buildSpec(wb.spec)->view().exact == nullptr);
+  CHECK(build({ftfix::basic(BasicCycle::Noise)}, kSr, {}, true)->view().exact == nullptr);
+  CHECK(build({saw}, kSr)->view().exact == nullptr);
+  // removeDc subtracts the exact mean; normalise scales by the samples' peak.
+  ftfix::Cycle shifted = saw;
+  for (float& v : shifted) v = 0.5f * v + 0.3f;
+  ExactCycle shiftedExact = es;
+  shiftedExact.c[0] = {-0.2, 1.0, 0.0, 0.0};  // 0.5·(2u − 1) + 0.3
+  ftfix::SpecHolder dc({shifted}, kSr, 1);
+  dc.keys[0].exact = &shiftedExact;
+  dc.spec.antiderivative = true;
+  dc.spec.removeDc = true;
+  {
+    FrameTableSlot s(buildSpec(dc.spec));
+    REQUIRE(s.acquire()->view.exact != nullptr);
+    CHECK(runShape(s, 1, std::vector<float>(8, 0.4f), nullptr)[7] == doctest::Approx(0.2f).epsilon(1e-6));
+  }
+  ftfix::Cycle half = saw;
+  for (float& v : half) v *= 0.5f;
+  ExactCycle halfSaw = es;
+  halfSaw.c[0] = {-0.5, 1.0, 0.0, 0.0};
+  ftfix::SpecHolder nm({half}, kSr, 1);
+  nm.keys[0].exact = &halfSaw;
+  nm.spec.antiderivative = true;
+  nm.spec.normalise = true;
+  {
+    FrameTableSlot s(buildSpec(nm.spec));
+    REQUIRE(s.acquire()->view.exact != nullptr);
+    CHECK(runShape(s, 1, std::vector<float>(8, 0.4f), nullptr)[7] == doctest::Approx(0.4f).epsilon(1e-6));
+  }
+}
+
+TEST_CASE("wavetable_shape (WS.1): a sine table (any phase, DC, spectral morph between sines) is exact") {
+  // Two sines of different phase and level morphed spectrally: every dense frame a sine (step 6), so exact.
+  ftfix::Cycle a(kKeyframeCycle), b(kKeyframeCycle);
+  for (uint32_t i = 0; i < kKeyframeCycle; ++i) {
+    const double u = static_cast<double>(i) / kKeyframeCycle;
+    a[i] = static_cast<float>(0.2 + 0.7 * std::sin(kTwoPi * (u + 0.1)));
+    b[i] = static_cast<float>(-0.1 + 0.9 * std::sin(kTwoPi * (u - 0.3)));
+  }
+  ftfix::SpecHolder h({a, b}, kSr, 16);
+  h.spec.antiderivative = true;
+  const TablePtr t = buildSpec(h.spec);
+  REQUIRE(t->view().sine != nullptr);
+  REQUIRE(t->view().exact != nullptr);
+  CHECK(t->view().exactSine == 1u);
+  FrameTableSlot slot(t);
+  for (const uint32_t frame : {0u, 7u, 15u}) {
+    const float p = static_cast<float>(frame) / 15.0f;
+    const float* sc = t->view().sine + 4 * frame;
+    ExactCycle e;
+    e.pieces = 1;
+    e.start[1] = 1.0;
+    e.c[0][0] = sc[0];
+    e.sineAmp = sc[1];
+    e.sineTheta = sc[2];
+    double worst = 0;
+    for (uint32_t seed = 0; seed < 3; ++seed) {
+      const std::vector<float> x = wildInput(4096, seed);
+      worst = std::max(worst, worstVsRef(e, x, runShape(slot, 1, x, &p)));
+    }
+    CAPTURE(frame);
+    MESSAGE("sine frame " << frame << ": kernel vs the double reference " << worst);
+    CHECK(worst < 2e-6);
   }
 }

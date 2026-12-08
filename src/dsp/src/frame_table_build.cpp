@@ -67,7 +67,173 @@ void interpWeights(double x, double* w) noexcept {
 
 Error invalid(std::string msg) { return Error{ErrorCode::InvalidArgument, std::move(msg), {}}; }
 
+// Where dense frame d of F sits (step 2): the gap's first keyframe a, the keyframe it copies when t = 0 (a, or a + 1
+// when it sits on that one within kSnap), and t, its position in the gap (0: a copy).
+struct DensePlace {
+  uint32_t a = 0, copy = 0;
+  double t = 0.0;
+};
+DensePlace densePlace(const FrameTableSpec& spec, uint32_t d) noexcept {
+  const uint32_t keys = static_cast<uint32_t>(spec.keyframes.size());
+  const uint32_t frames = spec.denseFrames;
+  const double u = frames > 1 ? static_cast<double>(d) / (frames - 1) : 0.0;
+  // The gap: the last keyframe at or before u whose successor is after u.
+  DensePlace p;
+  while (p.a + 1 < keys && static_cast<double>(spec.keyframes[p.a + 1].position) <= u) ++p.a;
+  const double pa = spec.keyframes[p.a].position;
+  if (p.a + 1 < keys && u > pa) p.t = (u - pa) / (static_cast<double>(spec.keyframes[p.a + 1].position) - pa);
+  constexpr double kSnap = 1e-7;  // a dense frame on a keyframe (within float position rounding) is that keyframe
+  p.copy = p.a;
+  if (p.t > 1.0 - kSnap) p.copy = p.a + 1, p.t = 0.0;
+  if (p.t <= kSnap) p.t = 0.0;
+  return p;
+}
+
+// ---- WS.1: exact curves (step 7) ---------------------------------------------------------------------------------
+double polyAt(const std::array<double, 4>& c, double x) noexcept { return c[0] + x * (c[1] + x * (c[2] + x * c[3])); }
+
+// The polynomial c (in x = u - from) re-centred on x' = u - to.
+std::array<double, 4> recentre(const std::array<double, 4>& c, double from, double to) noexcept {
+  const double d = to - from;
+  return {c[0] + d * (c[1] + d * (c[2] + d * c[3])), c[1] + d * (2.0 * c[2] + 3.0 * d * c[3]), c[2] + 3.0 * d * c[3],
+          c[3]};
+}
+
+uint32_t pieceAt(const ExactCycle& e, double u) noexcept {
+  uint32_t k = 0;
+  while (k + 1 < e.pieces && e.start[k + 1] <= u) ++k;
+  return k;
+}
+
+// (1 − t)·a + t·b; false when the merged breakpoints exceed kExactMaxPieces.
+bool mergeExact(const ExactCycle& a, const ExactCycle& b, double t, ExactCycle& out) noexcept {
+  ExactCycle m;
+  uint32_t i = 1, j = 1, n = 0;
+  m.start[0] = 0.0;
+  while (true) {
+    const double s = m.start[n];
+    const uint32_t ka = pieceAt(a, s), kb = pieceAt(b, s);
+    const std::array<double, 4> ca = recentre(a.c[ka], a.start[ka], s), cb = recentre(b.c[kb], b.start[kb], s);
+    for (int q = 0; q < 4; ++q) m.c[n][q] = (1.0 - t) * ca[q] + t * cb[q];
+    while (i < a.pieces && a.start[i] <= s) ++i;
+    while (j < b.pieces && b.start[j] <= s) ++j;
+    const double na = i < a.pieces ? a.start[i] : 1.0, nb = j < b.pieces ? b.start[j] : 1.0;
+    const double next = std::min(na, nb);
+    ++n;
+    if (next >= 1.0) break;
+    if (n >= kExactMaxPieces) return false;
+    m.start[n] = next;
+  }
+  m.pieces = n;
+  m.start[n] = 1.0;
+  const std::complex<double> za = std::polar(a.sineAmp, kTwoPi * a.sineTheta);
+  const std::complex<double> zb = std::polar(b.sineAmp, kTwoPi * b.sineTheta);
+  const std::complex<double> z = (1.0 - t) * za + t * zb;
+  m.sineAmp = std::abs(z);
+  m.sineTheta = m.sineAmp > 0.0 ? std::arg(z) / kTwoPi : 0.0;
+  out = m;
+  return true;
+}
+
+// The integral over [0, 1] of the polynomial part (the sine's is 0).
+double exactMean(const ExactCycle& e) noexcept {
+  double m = 0.0;
+  for (uint32_t k = 0; k < e.pieces; ++k) {
+    const double w = e.start[k + 1] - e.start[k];
+    const auto& c = e.c[k];
+    m += w * (c[0] + w * (c[1] / 2.0 + w * (c[2] / 3.0 + w * c[3] / 4.0)));
+  }
+  return m;
+}
+
+// Whether e reproduces the cycle's samples (u = i / n) within 1e-6 of max(1, peak).
+bool exactMatches(const ExactCycle& e, std::span<const float> cycle) noexcept {
+  if (e.pieces < 1 || e.pieces > kExactMaxPieces) return false;
+  float peak = 1.0f;
+  for (const float v : cycle) peak = std::max(peak, std::fabs(v));
+  const double tol = 1e-6 * peak;
+  const double n = static_cast<double>(cycle.size());
+  uint32_t k = 0;
+  for (std::size_t i = 0; i < cycle.size(); ++i) {
+    const double u = static_cast<double>(i) / n;
+    while (k + 1 < e.pieces && e.start[k + 1] <= u) ++k;
+    double v = polyAt(e.c[k], u - e.start[k]);
+    if (e.sineAmp != 0.0) v += e.sineAmp * std::sin(kTwoPi * (u + e.sineTheta));
+    if (!(std::fabs(v - static_cast<double>(cycle[i])) <= tol)) return false;
+  }
+  return true;
+}
+
+// Whether e is C1 inside (0, 1): at every interior breakpoint the value and the slope continue (within 1e-6 of their
+// scale). A jump or a kink read exactly through first-order ADAA aliases far more at ×2 than the table's band-limited
+// curve does (WS.1, tests/dsp/test_wave_live.cpp's alias suite: square −41 vs −90 dBFS, triangle −60 vs −107), so only
+// smooth curves take the exact path.
+bool exactSmooth(const ExactCycle& e) noexcept {
+  for (uint32_t k = 1; k < e.pieces; ++k) {
+    const double w = e.start[k] - e.start[k - 1];
+    const auto& l = e.c[k - 1];
+    const double v = polyAt(l, w), s = l[1] + w * (2.0 * l[2] + 3.0 * w * l[3]);
+    const double vr = e.c[k][0], sr = e.c[k][1];
+    if (!(std::fabs(v - vr) <= 1e-6 * std::max({1.0, std::fabs(v), std::fabs(vr)}))) return false;
+    if (!(std::fabs(s - sr) <= 1e-6 * std::max({1.0, std::fabs(s), std::fabs(sr)}))) return false;
+  }
+  return true;
+}
+
 }  // namespace
+
+double exactCycleValue(const ExactCycle& e, double u) noexcept {
+  if (e.pieces == 0) return 0.0;
+  const uint32_t k = pieceAt(e, u);
+  double v = polyAt(e.c[k], u - e.start[k]);
+  if (e.sineAmp != 0.0) v += e.sineAmp * std::sin(kTwoPi * (u + e.sineTheta));
+  return v;
+}
+
+std::optional<ExactCycle> basicCycleExact(BasicCycle shape) noexcept {
+  ExactCycle e;
+  auto piece = [&](double start, double c0, double c1) {
+    e.start[e.pieces] = start;
+    e.c[e.pieces] = {c0, c1, 0.0, 0.0};
+    ++e.pieces;
+  };
+  switch (shape) {
+    case BasicCycle::Sine: piece(0.0, 0.0, 0.0), e.sineAmp = 1.0; break;
+    case BasicCycle::Triangle: piece(0.0, 0.0, 4.0), piece(0.25, 1.0, -4.0), piece(0.75, -1.0, 4.0); break;
+    case BasicCycle::Saw: piece(0.0, -1.0, 2.0); break;
+    case BasicCycle::Square: piece(0.0, 1.0, 0.0), piece(0.5, -1.0, 0.0); break;
+    case BasicCycle::Pulse25: piece(0.0, 1.0, 0.0), piece(0.25, -1.0, 0.0); break;
+    case BasicCycle::Noise: return std::nullopt;
+  }
+  e.start[e.pieces] = 1.0;
+  return e;
+}
+
+std::optional<ExactCycle> curveExact(const Curve& c) noexcept {
+  if (!validCurve(c) || c.mode != CurveMode::Clip || c.step != 0.0 || c.output != CurveOutput::None ||
+      c.segments < 1 || c.segments > kExactMaxPieces)
+    return std::nullopt;
+  ExactCycle e;
+  e.pieces = c.segments;
+  for (uint32_t i = 0; i < c.segments; ++i) {
+    const SegmentCoeffs s = segmentCoeffs(c, i);
+    e.start[i] = c.points[i].t;
+    switch (s.shape) {
+      case CurveShape::Linear: e.c[i] = {s.a, s.b, 0.0, 0.0}; break;
+      case CurveShape::Power: {
+        // a + b·(x/w)^q: a polynomial only for an integer q (2^bend: bend 0, 1 or log2 3).
+        const double q = std::round(s.e);
+        if (q < 1.0 || q > 3.0 || std::fabs(s.e - q) > 1e-12) return std::nullopt;
+        e.c[i] = {s.a, 0.0, 0.0, 0.0};
+        e.c[i][static_cast<size_t>(q)] = s.b * std::pow(s.c, q);
+        break;
+      }
+      default: return std::nullopt;  // Exp, Log, SCurve, Joined: transcendental
+    }
+  }
+  e.start[c.segments] = 1.0;
+  return e;
+}
 
 struct FrameTableBuilder::Impl {
   // ---- sized arenas (allocated only when a spec needs more than the current size) ----
@@ -116,6 +282,10 @@ struct FrameTableBuilder::Impl {
   void levels(FrameTable& out, bool antiderivative);
   void edges(FrameTable& out);
   void sines(FrameTable& out);
+  void exacts(const FrameTableSpec& spec, FrameTable& out);
+  // WS.1 (step 7): each keyframe's exact description (valid where keyHasExact), capKeys entries.
+  std::vector<ExactCycle> keyExact;
+  std::vector<uint8_t> keyHasExact;
   Status run(const FrameTableSpec& spec, FrameTable& out, bool all);  // TMM.16: the steps over `sel`
   // TMM.8-fix: the live-band bake (FrameTableSpec::liveBand).
   Status ensureLive(const FrameTableSpec& spec);
@@ -169,6 +339,8 @@ Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
     keySpec.resize(static_cast<std::size_t>(capKeys) * kBins);
     keyMag.resize(keySpec.size());
     keyArg.resize(keySpec.size());
+    keyExact.resize(capKeys);
+    keyHasExact.resize(capKeys);
   }
   if (spec.denseFrames > capFrames) {
     capFrames = spec.denseFrames;
@@ -233,23 +405,14 @@ void FrameTableBuilder::Impl::keyframeSpectra(const FrameTableSpec& spec) {
 }
 
 void FrameTableBuilder::Impl::denseFrames(const FrameTableSpec& spec) {
-  const uint32_t keys = static_cast<uint32_t>(spec.keyframes.size());
-  const uint32_t frames = spec.denseFrames;
   for (uint32_t si = 0; si < selCount; ++si) {
     const uint32_t d = sel[si];
-    const double u = frames > 1 ? static_cast<double>(d) / (frames - 1) : 0.0;
     Cd* out = dense.data() + static_cast<std::size_t>(d) * kBins;
-    // The gap: the last keyframe at or before u whose successor is after u.
-    uint32_t a = 0;
-    while (a + 1 < keys && static_cast<double>(spec.keyframes[a + 1].position) <= u) ++a;
-    const double pa = spec.keyframes[a].position;
-    double t = 0.0;
-    if (a + 1 < keys && u > pa) t = (u - pa) / (static_cast<double>(spec.keyframes[a + 1].position) - pa);
-    constexpr double kSnap = 1e-7;  // a dense frame on a keyframe (within float position rounding) is that keyframe
-    uint32_t copy = a;
-    if (t > 1.0 - kSnap) copy = a + 1, t = 0.0;
-    const Cd* ka = keySpec.data() + static_cast<std::size_t>(copy) * kBins;
-    if (t <= kSnap) {
+    const DensePlace place = densePlace(spec, d);
+    const uint32_t a = place.a;
+    const double t = place.t;
+    const Cd* ka = keySpec.data() + static_cast<std::size_t>(place.copy) * kBins;
+    if (t == 0.0) {
       std::copy(ka, ka + kBins, out);
       continue;
     }
@@ -672,6 +835,109 @@ void FrameTableBuilder::Impl::sines(FrameTable& out) {
   out.setSine(true);
 }
 
+// WS.1 (step 7): the exact descriptions (frame_table.h "Exact curves"), every frame or none.
+void FrameTableBuilder::Impl::exacts(const FrameTableSpec& spec, FrameTable& out) {
+  float* q = out.mutableExact();
+  if (q == nullptr) return;
+  const uint32_t frames = out.frames();
+  const auto keys = static_cast<uint32_t>(spec.keyframes.size());
+  const bool sine = out.isSine();
+  if (!sine) {
+    if (spec.bake.active()) {
+      out.setExact(false);
+      return;
+    }
+    static constexpr BasicCycle kBasics[] = {BasicCycle::Saw, BasicCycle::Square, BasicCycle::Triangle,
+                                             BasicCycle::Sine, BasicCycle::Pulse25};
+    for (uint32_t k = 0; k < keys; ++k) {
+      const Keyframe& kf = spec.keyframes[k];
+      bool has = kf.exact != nullptr && exactMatches(*kf.exact, kf.cycle);
+      if (has) keyExact[k] = *kf.exact;
+      for (const BasicCycle b : kBasics) {
+        if (has) break;
+        const std::optional<ExactCycle> e = basicCycleExact(b);
+        if (e && exactMatches(*e, kf.cycle)) keyExact[k] = *e, has = true;
+      }
+      keyHasExact[k] = has ? 1 : 0;
+      if (!has || !spec.normalise) continue;
+      float peak = 0;  // the gain keyframeSpectra applies
+      for (const float v : kf.cycle) peak = std::max(peak, std::fabs(v));
+      const double g = peak > 0 ? 1.0 / peak : 1.0;
+      ExactCycle& e = keyExact[k];
+      for (uint32_t p = 0; p < e.pieces; ++p)
+        for (double& c : e.c[p]) c *= g;
+      e.sineAmp *= g;
+    }
+  }
+  uint32_t breaks = 0;
+  bool anySine = false;
+  ExactCycle e;
+  for (uint32_t d = 0; d < frames; ++d) {
+    if (sine) {  // step 6's {dc, a, θ}: the dense spectra themselves (after bake and removeDc)
+      const float* sc = out.view().sine + 4 * static_cast<std::size_t>(d);
+      e = ExactCycle{};
+      e.pieces = 1;
+      e.start[1] = 1.0;
+      e.c[0][0] = sc[0];
+      e.sineAmp = sc[1];
+      e.sineTheta = sc[2];
+    } else {
+      const DensePlace pl = densePlace(spec, d);
+      const GapMode mode = spec.gaps.empty() ? GapMode::Spectral : spec.gaps[pl.a];
+      bool ok = false;
+      if (pl.t == 0.0) {
+        ok = keyHasExact[pl.copy] != 0;
+        if (ok) e = keyExact[pl.copy];
+      } else if (keyHasExact[pl.a] != 0 && keyHasExact[pl.a + 1] != 0) {
+        if (mode == GapMode::Crossfade) {
+          ok = mergeExact(keyExact[pl.a], keyExact[pl.a + 1], pl.t, e);
+        } else if (keyExact[pl.a] == keyExact[pl.a + 1]) {  // a spectral morph between equal shapes is that shape
+          e = keyExact[pl.a];
+          ok = true;
+        }
+      }
+      if (!ok || !exactSmooth(e)) {
+        out.setExact(false);
+        return;
+      }
+      if (spec.removeDc) {
+        const double m = exactMean(e);
+        for (uint32_t p = 0; p < e.pieces; ++p) e.c[p][0] -= m;
+      }
+    }
+    float* f = q + static_cast<std::size_t>(d) * kExactStride;
+    std::fill(f, f + kExactStride, 0.0f);
+    double cum = 0.0;
+    for (uint32_t k = 0; k < e.pieces; ++k) {
+      const double s0 = e.start[k], w = e.start[k + 1] - s0;
+      const auto& c = e.c[k];
+      f[kExStart + k] = static_cast<float>(s0);
+      f[kExEnd + k] = static_cast<float>(e.start[k + 1]);
+      f[kExC0 + k] = static_cast<float>(c[0]);
+      f[kExC1 + k] = static_cast<float>(c[1]);
+      f[kExC2 + k] = static_cast<float>(c[2]);
+      f[kExC3 + k] = static_cast<float>(c[3]);
+      f[kExCum + k] = static_cast<float>(cum);
+      cum += w * (c[0] + w * (c[1] / 2.0 + w * (c[2] / 3.0 + w * c[3] / 4.0)));
+      f[kExCumEnd + k] = static_cast<float>(cum);
+    }
+    // (Two loops: MSVC 17.14 /O2 miscompiled the one-loop form `j + 1 < pieces ? start[j + 1] : 2`, storing 0 in
+    // the first entry.)
+    for (uint32_t j = 0; j < kExactMaxPieces; ++j) f[kExBreak + j] = 2.0f;
+    for (uint32_t k = 1; k < e.pieces; ++k) f[kExBreak + k - 1] = static_cast<float>(e.start[k]);
+    const double sn = e.sineAmp * std::sin(kTwoPi * e.sineTheta);
+    const uint32_t last = e.pieces - 1;
+    f[kExEdge0] = static_cast<float>(e.c[0][0] + sn);
+    f[kExEdge1] = static_cast<float>(polyAt(e.c[last], 1.0 - e.start[last]) + sn);
+    const double th = e.sineTheta - std::floor(e.sineTheta + 0.5);  // [−½, ½)
+    f[kExSineAmp] = static_cast<float>(e.sineAmp);
+    f[kExSineTh2] = static_cast<float>(2.0 * th);
+    breaks = std::max(breaks, last);
+    anySine = anySine || e.sineAmp != 0.0;
+  }
+  out.setExact(true, breaks, anySine);
+}
+
 uint32_t frameBakeResolution(const FrameTableSpec& spec) noexcept {
   const FrameBake& b = spec.bake;
   if (!b.active()) return spec.bakeResolution;
@@ -763,7 +1029,10 @@ Status FrameTableBuilder::Impl::run(const FrameTableSpec& spec, FrameTable& out,
     if (all) sines(out);
     else out.setSine(false);  // TMM.16: the other frames' spectra are not known here (their rows are right: read them)
   }
-  if (spec.antiderivative) edges(out);
+  if (spec.antiderivative) {
+    edges(out);
+    exacts(spec, out);
+  }
   lastFrames = spec.denseFrames;
   return Ok{};
 }
@@ -804,6 +1073,15 @@ uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {
   for (std::size_t g = 0; g < spec.gaps.size(); ++g) mix(static_cast<uint64_t>(spec.gaps[g]) + (g << 8));
   for (const Keyframe& k : spec.keyframes) {
     mix(bits(k.position));
+    if (k.exact != nullptr) {  // WS.1: a given exact form changes the table (step 7)
+      const ExactCycle& e = *k.exact;
+      mix(0x5753ull + (static_cast<uint64_t>(e.pieces) << 16));
+      for (uint32_t p = 0; p <= e.pieces && p <= kExactMaxPieces; ++p) mix(std::bit_cast<uint64_t>(e.start[p]));
+      for (uint32_t p = 0; p < e.pieces && p < kExactMaxPieces; ++p)
+        for (const double c : e.c[p]) mix(std::bit_cast<uint64_t>(c));
+      mix(std::bit_cast<uint64_t>(e.sineAmp));
+      mix(std::bit_cast<uint64_t>(e.sineTheta));
+    }
     const float* c = k.cycle.data();
     for (std::size_t i = 0; i + 1 < k.cycle.size(); i += 2) mix(bits(c[i]) | bits(c[i + 1]) << 32);
     if (k.cycle.size() % 2) mix(bits(c[k.cycle.size() - 1]));

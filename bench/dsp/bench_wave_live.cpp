@@ -177,6 +177,63 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
           kFrames, "ns/frame(8 voices)");
     };
   };
+  // WS.1: wavetable_shape alone at the ×2 region rate (128 frames per base block, 8 voices, x a 0.9 sine at 300 Hz +
+  // 10 % per voice) over one-keyframe Shape-mode tables: the basic cycles (exact curves since WS.1) and a drawn cycle
+  // (a smoothed random walk: the table path).
+  auto shapeOf = [](int which) {
+    return [which](pq::bench::Context& c) {
+      constexpr uint32_t os = 2;
+      const uint32_t m = kFrames * os;
+      std::vector<float> cyc(pq::dsp::kKeyframeCycle);
+      if (which < 4) {
+        static constexpr pq::dsp::BasicCycle kShapes[] = {pq::dsp::BasicCycle::Saw, pq::dsp::BasicCycle::Triangle,
+                                                          pq::dsp::BasicCycle::Square, pq::dsp::BasicCycle::Sine};
+        const auto b = pq::dsp::basicCycle(kShapes[which]);
+        cyc.assign(b.begin(), b.end());
+      } else {
+        uint64_t z = 12345;
+        double acc = 0, peak = 0;
+        std::vector<double> w(cyc.size());
+        for (double& v : w) {
+          z = z * 6364136223846793005ull + 1442695040888963407ull;
+          v = acc += static_cast<double>(z >> 11) / 9007199254740992.0 - 0.5;
+        }
+        const double drift = (w.back() - w.front()) / static_cast<double>(w.size() - 1);
+        for (size_t i = 0; i < w.size(); ++i) peak = std::max(peak, std::fabs(w[i] -= drift * static_cast<double>(i)));
+        for (size_t i = 0; i < w.size(); ++i) cyc[i] = static_cast<float>(w[i] / peak);
+      }
+      pq::dsp::FrameTableBuilder b;
+      const pq::dsp::Keyframe keys[] = {{0.0f, cyc}};
+      pq::dsp::FrameTableSpec spec;
+      spec.keyframes = keys;
+      spec.denseFrames = 1;
+      spec.sampleRate = kRate;
+      spec.antiderivative = true;
+      // Leaked, as the slots above (a slot outlives every kernel call that reads it).
+      auto* slot = new pq::dsp::FrameTableSlot(std::make_shared<const pq::dsp::FrameTable>(b.build(spec).value()));
+      pq::AlignedBuffer<float> x(kBlocks * m * 8), y(m * 8);
+      for (uint32_t n = 0; n < kBlocks * m; ++n)
+        for (uint32_t l = 0; l < 8; ++l)
+          x[n * 8 + l] = static_cast<float>(0.9 * std::sin(2.0 * 3.14159265 * 300.0 * (1.0 + 0.1 * l) * n / (kRate * os)));
+      alignas(32) float pos[8] = {};
+      Kernel sk(Atom::WavetableShape, 2u, kRate * os);
+      uint32_t blk = 0;
+      c.measure(
+          [&] {
+            const float* si[2] = {x.data() + static_cast<size_t>(blk) * m * 8, pos};
+            float* so[1] = {y.data()};
+            sk.fn(pq::dsp::KernelArgs{si, so, sk.state.data(), slot, m, 2, 1, 2u});
+            blk = (blk + 1) % kBlocks;
+            pq::bench::doNotOptimize(y[0]);
+          },
+          kFrames, "ns/frame(8 voices)");
+    };
+  };
+  runner.add("wavetable_shape/saw", shapeOf(0));
+  runner.add("wavetable_shape/triangle", shapeOf(1));
+  runner.add("wavetable_shape/square", shapeOf(2));
+  runner.add("wavetable_shape/sine", shapeOf(3));
+  runner.add("wavetable_shape/drawn", shapeOf(4));
   runner.add("wavelive/shape region os 2 (ADAA)", shape(0));
   runner.add("wavelive/shape atom (ADAA)", shape(1));
   runner.add("wavelive/shaper atom (plain, no ADAA)", shape(2));

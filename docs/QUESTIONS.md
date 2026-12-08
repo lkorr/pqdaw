@@ -4457,3 +4457,32 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   of the 48 kHz filter (`pq/dsp/transient.h`), written so that at 48 kHz the coefficients are the model's bit for bit.
   The peak is +23.6 ± 0.2 dB at 1 kHz at 44.1, 48 and 96 kHz (tests/dsp/test_transient.cpp). The envelope times are
   ST4b's in seconds at every rate (as the model computes them).
+
+## Q?-WS.1-a · 2026-12-08 · WS.1 · Shape mode: which curves read exactly, and the table path's level
+- **Context:** the plan had every BasicCycle but Noise (and polynomial node curves) read in closed form with the
+  existing first-order ADAA, and the other curves from the richest level (level 0). Measured (tests/dsp/test_wave_live.cpp
+  alias suite, worst non-harmonic bin < 20 kHz over sine inputs 100 Hz – 5 kHz; "table" = the held-speed level):
+  saw 48 kHz amp 1 ×2: exact −150.5 vs table −75.5 dBFS; amp 4 ×4: −74.8 vs −67.6 (the table's saw has the wrap
+  jump at the clamp) — but square amp 1 ×2: exact −40.9 vs table −90.1; triangle amp 1 ×2: −60.4 vs −107.0; pulse
+  −39.1. Level 0 for non-exact curves: drawn fixture amp 1 ×2 −94.2 → −52.1, saw-like (saw + small sine) amp 1 ×2
+  −76.0 → −44.7 (the wrap jump at u = 0/1 read at full band); inside the range (amp 0.9, 1 kHz) level 0 wins on both
+  (harmonic error 8.5 → 0.09 dB, alias −89 → −97). Held-speed scales ½ … ⅛ were worse than either on some case.
+- **Options:** (1) exact only for smooth (C1) curves, the rest on the held-speed table as before; (2) exact for all
+  piecewise polynomials, accepting the aliasing of exact steps / corners; (3) exact for all, plus band-limited step /
+  ramp corrections at each breakpoint crossing (the kernel knows the crossing time and the jumps exactly, as
+  wavetable_live's corrections do; costs a 4-sample delay) or second-order ADAA; (4) level 0 for interior reads with
+  the held-speed level only near the wrap edges / for rough curves (a build-time roughness measure).
+- **Choice:** (1), the most reversible: the saw (the reported "bitcrushed" curve: now the clamped identity, no
+  harmonic above −177 dBFS for a full-scale 1 kHz sine), the sine, sine tables and crossfades of them are exact;
+  square, pulse, triangle and every node-tool curve (periodic polygons and integer powers always kink inside) stay on
+  the table with the old level rule, so they keep their stairs on fast inputs (the saw-like fidelity case: 8.5 dB).
+  The descriptions (`basicCycleExact`, `curveExact`, `Keyframe::exact`) and the general K-piece kernel are in place,
+  so (3) is a kernel-side change.
+
+## Q?-WS.1-b · 2026-12-08 · WS.1 · Modulated Shape mode (wavetable_live) keeps its |Δu| band
+- **Context:** with a modulated fold / warp / sync, Shape mode reads through `wavetable_live` (no ADAA): the plan asked
+  for the same level change there. The kernel cannot tell a Shape read from an oscillator read (both are a phase u),
+  and without ADAA the |Δu|-following band is its only anti-aliasing besides the oversampling; the measurements above
+  (level 0 aliases more even with ADAA on rough curves) argue against reading level 0 there.
+- **Options:** (1) unchanged; (2) a `shape` const input selecting level 0 / exact curves (an atom signature change).
+- **Choice:** (1).

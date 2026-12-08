@@ -229,8 +229,19 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   out.data = data;
   out.keys.clear();
   out.gaps.clear();
-  for (const DataValue* k : refs.keys)
+  out.exact.clear();
+  out.exact.reserve(refs.keys.size());
+  for (const DataValue* k : refs.keys) {
     out.keys.push_back(dsp::Keyframe{static_cast<float>(k->field("pos")->number), k->field("cycle")->floats});
+    // WS.1: a node-drawn keyframe whose segments are polynomials is an exact curve in Shape mode (the builder checks
+    // it against the cycle; basic shapes it finds itself).
+    if (const DataValue* nodes = k->field("nodes"); nodes != nullptr && nodes->kind == DataValue::Kind::Floats)
+      if (const std::optional<dsp::Curve> c = wavetableNodeCurve(nodes->floats))
+        if (const std::optional<dsp::ExactCycle> e = dsp::curveExact(*c)) {
+          out.exact.push_back(*e);
+          out.keys.back().exact = &out.exact.back();
+        }
+  }
   if (refs.gaps != nullptr)
     for (const DataValue& g : refs.gaps->items)
       out.gaps.push_back(g.text == kCrossfade ? dsp::GapMode::Crossfade : dsp::GapMode::Spectral);

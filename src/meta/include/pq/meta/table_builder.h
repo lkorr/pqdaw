@@ -68,6 +68,9 @@ struct TableJob {
   DataPtr data;                       // keeps the cycles alive
   std::vector<dsp::Keyframe> keys;    // cycles: spans into data
   std::vector<dsp::GapMode> gaps;
+  // WS.1: exact curve forms the keys point at (Keyframe::exact; reserved before the pointers are taken, so moving
+  // the job keeps them valid).
+  std::vector<dsp::ExactCycle> exact;
   dsp::FrameTableSpec spec;           // keyframes / gaps: set by finish()
   uint64_t key = 0;                   // identity: equal keys build identical tables
   float focus = -1.0f;                // TMM.16: the position the table is read at (0 … 1; < 0 unknown): what a
