@@ -49,6 +49,17 @@
 // updated exactly as by the rows' read (the previous phase and |Δphase|), so a later general read chooses the same
 // levels.
 //
+// ---- Exact curves (WS.1; Shape mode only) -------------------------------------------------------------------------
+// A table built with FrameTableSpec::antiderivative whose every dense frame is exactly a smooth (C1) piecewise
+// polynomial (degree ≤ 3, ≤ kExactMaxPieces pieces) plus at most one sine term a·sin(2π(u + θ)) carries that
+// description per frame
+// (FrameTableView::exact; the builder's step 7). wavetable_shape then evaluates the curve and its ADAA mean in closed
+// form instead of reading rows (pq/dsp/wave_live.h "wavetable_shape"). Per frame kExactStride floats: per piece k its
+// start, end, coefficients c0 … c3 in x = u − start (local, so a piece far from 0 keeps its precision), the integral
+// of the polynomial part from 0 to its start and to its end (one double rounded once: equal where pieces meet); the
+// interior breakpoints padded with 2 (never ≤ a clamped u); the curve's limits at 0⁺ and 1⁻ (what the clamp holds);
+// the sine's amplitude and 2θ (half turns: fastSinPi's argument).
+//
 // ---- Memory -----------------------------------------------------------------------------------------------------
 // Floats per frame: 28 864 at 48 kHz (64 frames: 7.05 MiB), 48 704 at 44.1 kHz (11.9 MiB: the closer level spacing
 // there needs 38 levels), 16 408 at ≥ 88.2 kHz (4.0 MiB). Rows carry 4 guard samples on each side (the wrapped
@@ -72,6 +83,12 @@ inline constexpr uint32_t kFrameTableMaxHarmonic = 1023;
 inline constexpr uint32_t kFrameTableMaxFrames = 256;
 inline constexpr uint32_t kFrameTableGuard = 4;     // samples before and after each row
 inline constexpr double kFrameTableLevelEps = 1e-3;
+
+// WS.1 (see "Exact curves"): the per-frame layout of FrameTableView::exact.
+inline constexpr uint32_t kExactMaxPieces = 32;
+inline constexpr uint32_t kExStart = 0, kExEnd = 32, kExC0 = 64, kExC1 = 96, kExC2 = 128, kExC3 = 160, kExCum = 192,
+                          kExCumEnd = 224, kExBreak = 256, kExEdge0 = 288, kExEdge1 = 289, kExSineAmp = 290,
+                          kExSineTh2 = 291, kExactStride = 296;
 
 // The level structure for one sample rate (off-thread; shared by every table built for that rate).
 struct FrameTableLayout {
@@ -123,6 +140,11 @@ struct FrameTableView {
   const float* levelEdge = nullptr;
   // TMM.12-fix1 ("Sine tables" above): per frame {dc, amplitude, θ, 0} when every frame is a sine; null otherwise.
   const float* sine = nullptr;
+  // WS.1 ("Exact curves" above): per frame kExactStride floats when every frame is exact; null otherwise. exactBreaks:
+  // the most interior breakpoints of any frame (pieces − 1); exactSine: some frame has a sine term.
+  const float* exact = nullptr;
+  uint32_t exactBreaks = 0;
+  uint32_t exactSine = 0;
 };
 
 class FrameTable {
@@ -139,7 +161,7 @@ public:
   uint32_t frames() const noexcept { return view_.frames; }
   bool hasAntiderivative() const noexcept { return view_.adData != nullptr; }
   std::size_t bytes() const noexcept {
-    return (data_.size() + ad_.size() + extra_.size() + sine_.size()) * sizeof(float) +
+    return (data_.size() + ad_.size() + extra_.size() + sine_.size() + exact_.size()) * sizeof(float) +
            info_.size() * sizeof(uint32_t) + layout_.bucketLevel.size();
   }
   // Level j of frame k: len_j samples (the guards sit at [−4, 0) and [len, len + 4)).
@@ -154,12 +176,23 @@ public:
   float* mutableSine() noexcept { return sine_.data(); }
   void setSine(bool on) noexcept { view_.sine = on ? sine_.data() : nullptr; }
   bool isSine() const noexcept { return view_.sine != nullptr; }
+  // WS.1 (builder; antiderivative tables only: null otherwise): the exact descriptions (kExactStride floats per frame)
+  // and whether the readers use them.
+  float* mutableExact() noexcept { return exact_.size() > 0 ? exact_.data() : nullptr; }
+  void setExact(bool on, uint32_t breaks = 0, bool sine = false) noexcept {
+    on = on && exact_.size() > 0;
+    view_.exact = on ? exact_.data() : nullptr;
+    view_.exactBreaks = on ? breaks : 0;
+    view_.exactSine = on && sine ? 1u : 0u;
+  }
+  bool isExact() const noexcept { return view_.exact != nullptr; }
 
 private:
   AlignedBuffer<float> data_;
   AlignedBuffer<float> ad_;     // TMM.8: antiderivative rows (Shape mode)
   AlignedBuffer<float> extra_;  // TMM.8: bucketTop, bucketInvSpan, then frameDc, levelEdge (Shape mode)
   AlignedBuffer<float> sine_;   // TMM.12-fix1: {dc, amplitude, θ, 0} per frame
+  AlignedBuffer<float> exact_;  // WS.1: kExactStride floats per frame (antiderivative tables)
   std::size_t dcOffset_ = 0, edgeOffset_ = 0;
   AlignedBuffer<uint32_t> info_;
   FrameTableLayout layout_;

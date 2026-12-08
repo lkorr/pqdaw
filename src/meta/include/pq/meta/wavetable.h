@@ -77,8 +77,9 @@ uint8_t wavetableLiveControls(std::span<const double> settings, std::span<const 
 struct WavetableKeyframe {
   float position = 0.0f;     // [0, 1], non-decreasing along the list
   std::vector<float> cycle;  // dsp::kKeyframeCycle samples
-  // bug-wavetable: the node tool's form of the cycle (wavetableNodeData; empty: none) — an editing aid only: the
-  // cycle is what sounds (the table never reads it), and every edit but the node tool's drops it.
+  // bug-wavetable: the node tool's form of the cycle (wavetableNodeData; empty: none) — an editing aid: the cycle is
+  // what sounds, and every edit but the node tool's drops it. WS.1: when its segments are polynomials the table job
+  // passes it as the cycle's exact form (dsp::Keyframe::exact; the builder checks it against the cycle).
   std::vector<float> nodes;
 };
 struct WavetableData {

@@ -135,10 +135,52 @@ TEST_CASE("wavetable (bug-wavetable): a keyframe's nodes — stored with it, val
   WavetableData bad = d;
   bad.keyframes[0].nodes.resize(6);
   CHECK_FALSE(wavetableDataProblem(*wavetableData(bad)).empty());
-  // The table job never reads them: the same spec cycles with and without.
+  // The table job's cycles are the same with and without (WS.1: polynomial nodes also pass as an exact form, which
+  // the builder checks against the cycle; these have an S-curve, so none).
   const TableJob a = jobFor(v, {}), b = jobFor(wavetableData(plain), {});
   REQUIRE(a.keys.size() == 1u);
   CHECK(std::equal(a.keys[0].cycle.begin(), a.keys[0].cycle.end(), b.keys[0].cycle.begin(), b.keys[0].cycle.end()));
+  CHECK(a.keys[0].exact == nullptr);
+}
+
+TEST_CASE("wavetable (WS.1): Shape mode's table — basic cycles found exact, node curves passed as exact forms") {
+  // A saw keyframe in Shape mode: an exact (closed-form) curve; in Phase mode no exact data (no antiderivative).
+  WavetableData d;
+  d.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
+  const DataPtr saw = wavetableData(d);
+  dsp::FrameTableBuilder b;
+  const TableJob shape = jobFor(saw, {}, {1.0});
+  CHECK(b.build(shape.spec).value().view().exact != nullptr);
+  CHECK(b.build(jobFor(saw, {}).spec).value().view().exact == nullptr);
+  // A node-drawn keyframe whose segments are polynomials (straight, q = 2) carries its exact form to the builder; the
+  // builder verifies it against the cycle and, the polygon having interior kinks, keeps it on the table.
+  dsp::Curve c;
+  c.min = -1.0;
+  c.max = 1.0;
+  c.preset = dsp::CurvePreset::Custom;
+  c.segments = 3;
+  c.points[0] = {0.0, 0.5};
+  c.points[1] = {0.25, 0.9};
+  c.points[2] = {0.7, 0.2};
+  c.points[3] = {1.0, 0.5};
+  c.shapes[1] = {dsp::CurveShape::Power, 1.0};
+  const std::optional<dsp::Curve> stored = wavetableNodeCurve(wavetableNodeData(c));
+  REQUIRE(stored.has_value());
+  WavetableData n;
+  n.keyframes.push_back({0.0f, std::vector<float>(dsp::kKeyframeCycle)});
+  for (uint32_t i = 0; i < dsp::kKeyframeCycle; ++i)
+    n.keyframes[0].cycle[i] = static_cast<float>(dsp::evalCurveUnits(*stored, static_cast<double>(i) / dsp::kKeyframeCycle));
+  n.keyframes[0].nodes = wavetableNodeData(c);
+  const TableJob nj = jobFor(wavetableData(n), {}, {1.0});
+  REQUIRE(nj.keys.size() == 1u);
+  REQUIRE(nj.keys[0].exact != nullptr);
+  CHECK(nj.keys[0].exact->pieces == 3u);
+  CHECK(dsp::exactCycleValue(*nj.keys[0].exact, 0.5) == doctest::Approx(dsp::evalCurveUnits(*stored, 0.5)).epsilon(1e-12));
+  CHECK(b.build(nj.spec).value().view().exact == nullptr);
+  // Moving the job keeps the pointer valid (it points into the job's own forms).
+  TableJob moved = jobFor(wavetableData(n), {}, {1.0});
+  const TableJob m2 = std::move(moved);
+  CHECK(m2.keys[0].exact == &m2.exact[0]);
 }
 
 TEST_CASE("wavetable: data round trip, validation, the default") {

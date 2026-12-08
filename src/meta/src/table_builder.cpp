@@ -132,6 +132,9 @@ void TableBuilder::forget(uint32_t target) {
 void TableBuilder::copyJob(const TableJob& from, TableJob& to) {
   to.data = from.data;
   to.keys = from.keys;
+  to.exact = from.exact;  // WS.1: the copy's keys point into its own exact forms
+  for (dsp::Keyframe& k : to.keys)
+    if (k.exact != nullptr) k.exact = to.exact.data() + (k.exact - from.exact.data());
   to.gaps = from.gaps;
   to.spec = from.spec;
   to.key = from.key;

@@ -32,14 +32,29 @@
 // 6. Sine tables (TMM.12-fix1; frame_table.h "Sine tables"): when every dense frame is DC + harmonic 1 (the RMS of
 //    harmonics 2 … 1023 ≤ 1e-7 of the frame's peak), each frame's {dc, amplitude, θ} for the readers' sine path.
 //    Not with the live-band bake (its rows are the live read, not the spectra).
+// 7. Exact curves (WS.1; with `antiderivative` only: frame_table.h "Exact curves"). Each keyframe's exact description
+//    is its Keyframe::exact, else the basic cycle (BasicCycle except Noise) its samples are; either is used only when
+//    it reproduces every sample within 1e-6 of max(1, peak), and is scaled by `normalise`'s gain. A dense frame is
+//    exact when it copies an exact keyframe, crossfades two (the descriptions merged: breakpoints united, the
+//    polynomials re-centred and blended, the sines' phasors blended), or lies in a Spectral gap between two equal
+//    ones; `removeDc` subtracts the exact mean. A sine table (step 6) is exact as its {dc, a, θ}. Only SMOOTH frames
+//    are kept: C1 inside (0, 1) (value and slope continue at every interior breakpoint). A jump or a kink read exactly
+//    through first-order ADAA aliases far more at ×2 than the band-limited table curve (measured: square −41 vs −90
+//    dBFS, triangle −60 vs −107; QUESTIONS WS.1-a), so the square, the pulse, the triangle and the node tool's
+//    polygons stay on the table; the saw (one piece: the clamped identity) and the sine qualify. A bake, a spectral
+//    morph between different shapes, a non-polynomial or non-smooth keyframe, or more than kExactMaxPieces merged
+//    pieces leave the table without exact curves (every frame or none).
 // Build time (bench/RESULTS.md): 64 frames ≈ 10 ms, with a single baked control ≈ 65 ms (one thread).
 
+#include <array>
 #include <complex>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 
 #include "pq/core/result.h"
+#include "pq/dsp/curve.h"
 #include "pq/dsp/frame_table.h"
 #include "pq/dsp/wave_warp.h"
 
@@ -55,10 +70,31 @@ inline constexpr double kOppositePhaseTol = 1e-3;
 inline constexpr uint32_t kMaxKeyframes = 256;
 
 enum class GapMode : uint8_t { Spectral, Crossfade };
+// Basic cycles (TMM.1; basicCycle below).
+enum class BasicCycle : uint8_t { Sine, Triangle, Saw, Square, Pulse25, Noise };
+
+// WS.1: a cycle that is exactly a piecewise polynomial of degree ≤ 3 plus at most one sine (step 7): on
+// [start[k], start[k + 1]) it is Σ_j c[k][j]·(u − start[k])^j + sineAmp·sin(2π(u + sineTheta)), u ∈ [0, 1).
+struct ExactCycle {
+  uint32_t pieces = 0;  // 1 … kExactMaxPieces (0: none)
+  std::array<double, kExactMaxPieces + 1> start{};  // start[0] = 0 < start[1] < … < start[pieces] = 1
+  std::array<std::array<double, 4>, kExactMaxPieces> c{};
+  double sineAmp = 0, sineTheta = 0;
+  friend bool operator==(const ExactCycle&, const ExactCycle&) = default;
+};
+// The value at u ∈ [0, 1) (the piece whose start ≤ u). RT-safe.
+double exactCycleValue(const ExactCycle& e, double u) noexcept;
+// The basic cycle's description (basicCycle's samples are it at u = i / n); none for Noise.
+std::optional<ExactCycle> basicCycleExact(BasicCycle shape) noexcept;
+// A node curve's (pq/meta/wavetable.h wavetableNodeData: a Clip-mode curve, no step, no output conversion, value in
+// its units) description when every segment is a polynomial: Linear (or any shape with a straight bend) and Power
+// with q = 2^bend an integer 1 … 3. Exp, Log, SCurve, Joined and other powers have none (they stay on the table).
+std::optional<ExactCycle> curveExact(const Curve& c) noexcept;
 
 struct Keyframe {
   float position = 0;               // [0, 1], non-decreasing along the spec
   std::span<const float> cycle;     // kKeyframeCycle samples (finite)
+  const ExactCycle* exact = nullptr;  // WS.1: the cycle's exact form when the caller knows one (step 7; verified)
 };
 
 // Static warp / fold / sync baked into the table; 0 = not applied (wave_warp.h for the ranges).
@@ -138,7 +174,6 @@ private:
 // Basic cycles (TMM.1, the Wavetable module's Basic Shapes): n samples, amplitude 1, phase 0 at the start (saw rises
 // −1 → 1; square and pulse are +1 first). Noise is uniform white noise from `seed`, mean removed, peak 1. Naive (not
 // band-limited): the builder band-limits. Not RT-safe.
-enum class BasicCycle : uint8_t { Sine, Triangle, Saw, Square, Pulse25, Noise };
 AlignedBuffer<float> basicCycle(BasicCycle shape, uint32_t n = kKeyframeCycle, uint64_t seed = 1);
 
 }  // namespace pq::dsp

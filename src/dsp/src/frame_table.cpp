@@ -113,6 +113,7 @@ Result<FrameTable> FrameTable::allocate(const FrameTableLayout& layout, uint32_t
     t.ad_ = AlignedBuffer<float>(static_cast<std::size_t>(frames) * layout.frameStride + 8);
     t.dcOffset_ = 2 * static_cast<std::size_t>(kFrameLevelBuckets);
     t.edgeOffset_ = t.dcOffset_ + frames;
+    t.exact_ = AlignedBuffer<float>(static_cast<std::size_t>(frames) * kExactStride);  // WS.1: unused until setExact
   }
   t.sine_ = AlignedBuffer<float>(4 * static_cast<std::size_t>(frames));  // TMM.12-fix1: unused until setSine
   t.view_.data = t.data_.data();
@@ -148,7 +149,9 @@ Result<FrameTable> FrameTable::clone() const {
   copy(ad_, c.ad_);
   copy(extra_, c.extra_);
   copy(sine_, c.sine_);
+  copy(exact_, c.exact_);
   c.setSine(isSine());
+  c.setExact(isExact(), view_.exactBreaks, view_.exactSine != 0);
   return t;
 }
 

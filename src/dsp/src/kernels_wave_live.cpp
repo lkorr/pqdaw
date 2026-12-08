@@ -6,7 +6,9 @@
 // product, the warp, the level pair (4 gathers), two reads per tap (Mirror: two taps), the fold (two sines, only
 // when fold can be non-zero). With corrections, one vector add / load / store on the ring per frame and a scalar
 // pass only on the frames where a lane has an event (a few per cycle). Shape: four antiderivative reads and the
-// ADAA division per frame, a value read only when a lane falls back to the midpoint.
+// ADAA division per frame, a value read only when a lane falls back to the midpoint; WS.1 over exact curves no reads: a
+// piece count (one compare per breakpoint), the closed-form mean (broadcast coefficients for a one-piece one-frame
+// table), a second piece only where a step crosses a breakpoint.
 
 #include <immintrin.h>
 
@@ -882,8 +884,151 @@ __forceinline typename S::F edgeValue(const FrameTableView& t, typename S::I lev
   return e;
 }
 
+// ---- WS.1: exact curves (frame_table.h "Exact curves") ------------------------------------------------------------
+// The mean of c0 + c1·x + c2·x² + c3·x³ over x ∈ [a, b] (or its value at a = b), cancellation-free:
+// c0 + c1·(a + b)/2 + c2·(a² + ab + b²)/3 + c3·(a + b)(a² + b²)/4.
+template <class S>
+__forceinline typename S::F polyMean(const typename S::F (&c)[4], typename S::F a, typename S::F b) noexcept {
+  const auto sab = S::add(a, b);
+  const auto q = S::fma(a, a, S::mul(b, b));
+  auto m = S::fma(S::mul(c[3], S::set(0.25f)), S::mul(sab, q), c[0]);
+  m = S::fma(S::mul(c[2], S::set(1.0f / 3.0f)), S::fma(a, b, q), m);
+  return S::fma(S::mul(c[1], S::set(0.5f)), sab, m);
+}
+
+template <class S>
+__forceinline void coefsAt(const float* e, typename S::I idx, typename S::F (&c)[4]) noexcept {
+  c[0] = S::gather(e + kExC0, idx);
+  c[1] = S::gather(e + kExC1, idx);
+  c[2] = S::gather(e + kExC2, idx);
+  c[3] = S::gather(e + kExC3, idx);
+}
+
+// sin(πw)/(πw) for w ∈ [0, 1] (1 at 0; the series below 2^−10, where the quotient would lose digits).
+template <class S>
+__forceinline typename S::F sincPi(typename S::F w) noexcept {
+  const auto x = S::mul(w, S::set(3.14159265358979f));
+  const auto series = S::fnma(S::mul(x, x), S::set(1.0f / 6.0f), S::set(1.0f));
+  const auto q = S::div(S::fastSinPi(w), S::max(S::set(1e-30f), x));
+  return S::select(S::lt(w, S::set(0x1p-10f)), series, q);
+}
+
+// The ADAA output of one exact frame (base fb = frame·kExactStride) over [lo, hi] (sorted; clo / chi clamped to
+// [0, 1]): the mean of the curve extended by its limits g(0⁺) below 0 and g(1⁻) above 1. The pieces under clo and
+// chi are found by counting the frame's breakpoints ≤ them; the same piece gives the mean directly, different pieces
+// the integral as (part of the first) + (the whole pieces between, from the stored running integrals) + (part of the
+// last), divided by the width: no difference of two large antiderivative values, so a tiny step keeps its precision.
+template <class S>
+__forceinline typename S::F exactMean(const FrameTableView& t, typename S::I fb, bool oneFrame, typename S::F lo,
+                                      typename S::F hi, typename S::F clo, typename S::F chi) noexcept {
+  using F = typename S::F;
+  using I = typename S::I;
+  const float* e = t.exact;
+  I k0 = S::seti(0), k1 = S::seti(0);
+  for (uint32_t j = 0; j < t.exactBreaks; ++j) {
+    const F b = oneFrame ? S::set(e[kExBreak + j]) : S::gather(e + kExBreak + j, fb);
+    k0 = S::subi(k0, S::asI(S::le(b, clo)));
+    k1 = S::subi(k1, S::asI(S::le(b, chi)));
+  }
+  const I i0 = S::addi(fb, k0);
+  F c[4], s0;
+  if (oneFrame && t.exactBreaks == 0) {  // one piece of one frame (a saw, a sine): broadcasts, no gathers
+    c[0] = S::set(e[kExC0]);
+    c[1] = S::set(e[kExC1]);
+    c[2] = S::set(e[kExC2]);
+    c[3] = S::set(e[kExC3]);
+    s0 = S::set(e[kExStart]);
+  } else {
+    coefsAt<S>(e, i0, c);
+    s0 = S::gather(e + kExStart, i0);
+  }
+  const F w = S::sub(chi, clo);
+  F y = polyMean<S>(c, S::sub(clo, s0), S::sub(chi, s0));
+  const F cross = S::asF(S::xori(S::eqi(k0, k1), S::seti(-1)));
+  if (S::any(cross)) {
+    const I i1 = S::addi(fb, k1);
+    const F end0 = S::gather(e + kExEnd, i0);
+    const F left = S::mul(S::sub(end0, clo), polyMean<S>(c, S::sub(clo, s0), S::sub(end0, s0)));
+    F d[4];
+    coefsAt<S>(e, i1, d);
+    const F s1 = S::gather(e + kExStart, i1);
+    const F x1 = S::sub(chi, s1);
+    const F right = S::mul(x1, polyMean<S>(d, S::zero(), x1));
+    const F mid = S::sub(S::gather(e + kExCum, i1), S::gather(e + kExCumEnd, i0));
+    const F yc = S::div(S::add(S::add(left, right), mid), S::select(cross, w, S::set(1.0f)));
+    y = S::select(cross, yc, y);
+  }
+  if (t.exactSine) {  // + a·sin(2π(m + θ))·sinc(πw), m = (clo + chi)/2: the sine's mean over [clo, chi]
+    const F amp = oneFrame ? S::set(e[kExSineAmp]) : S::gather(e + kExSineAmp, fb);
+    const F th2 = oneFrame ? S::set(e[kExSineTh2]) : S::gather(e + kExSineTh2, fb);
+    y = S::fma(S::mul(amp, S::fastSinPi(S::add(S::add(clo, chi), th2))), sincPi<S>(w), y);
+  }
+  // Outside [0, 1]: the lengths below 0 and above 1 at the limits there.
+  const F below = S::sub(S::min(hi, S::zero()), S::min(lo, S::zero()));
+  const F above = S::sub(S::max(hi, S::set(1.0f)), S::max(lo, S::set(1.0f)));
+  const F outside = S::bor(S::gt(below, S::zero()), S::gt(above, S::zero()));
+  if (S::any(outside)) {
+    const F e0 = oneFrame ? S::set(e[kExEdge0]) : S::gather(e + kExEdge0, fb);
+    const F e1 = oneFrame ? S::set(e[kExEdge1]) : S::gather(e + kExEdge1, fb);
+    const F total = S::fma(e1, above, S::fma(e0, below, S::mul(y, w)));
+    const F yo = S::div(total, S::select(outside, S::sub(hi, lo), S::set(1.0f)));
+    y = S::select(outside, yo, y);
+  }
+  return y;
+}
+
+// Shape mode over exact frames: per sample the ADAA mean over [u₀, u₁] in closed form (the value at u₁ for a fresh
+// lane), frames blended by their weight (both evaluated: the blend of exact curves is exact). The held speed is kept
+// for the voice tap's increment only.
+template <class S>
+void shapeRunExact(const FrameTableView& t, WavetableShapeState& st, const ShapeArgs& a, uint32_t n,
+                   float* out) noexcept {
+  using F = typename S::F;
+  using I = typename S::I;
+  constexpr uint32_t W = S::kW;
+  const F half = S::set(0.5f), one = S::set(1.0f), zero = S::zero(), big = S::set(1e6f);
+  const bool oneFrame = t.frames <= 1;
+  const I stride = S::seti(static_cast<int32_t>(kExactStride));
+  for (uint32_t f = 0; f < n; ++f) {
+    const size_t o = static_cast<size_t>(f) * W;
+    const F primed = S::load(st.primed);
+    const F x = S::load(a.x + (a.xSpl ? 0 : o));
+    const F u1 = S::fma(x, half, half);
+    const F u0 = S::select(primed, S::load(st.prevU), u1);
+    // NaN input: read as u = 0.5 (x = 0); ±inf held to ±1e6 (the mean stays finite).
+    const F u1s = S::min(S::max(S::select(S::eq(u1, u1), u1, half), S::neg(big)), big);
+    const F u0s = S::min(S::max(S::select(S::eq(u0, u0), u0, half), S::neg(big)), big);
+    const F cu1 = S::min(S::max(u1s, zero), one);
+    const F cu0 = S::min(S::max(u0s, zero), one);
+    S::store(st.hold, S::max(S::abs(S::sub(cu1, cu0)), S::mul(S::load(st.hold), S::set(a.decay))));
+    const F lo = S::min(u0s, u1s), hi = S::max(u0s, u1s);
+    const F clo = S::min(cu0, cu1), chi = S::max(cu0, cu1);
+    I fb = S::seti(0);
+    F wf = zero;
+    bool blend = false;
+    if (!oneFrame) {
+      I k;
+      detail::ft::framePosition<S>(t, S::load(a.pos + (a.posSpl ? 0 : o)), k, wf);
+      fb = S::muli(k, stride);
+      blend = S::any(S::ne(wf, zero));
+    }
+    F y = exactMean<S>(t, fb, oneFrame, lo, hi, clo, chi);
+    if (blend) {  // lanes at w = 0 (also a lane on the last frame) evaluate their own frame again: weight 0
+      const I fb1 = S::addi(fb, S::andi(S::asI(S::ne(wf, zero)), stride));
+      y = S::fma(wf, S::sub(exactMean<S>(t, fb1, false, lo, hi, clo, chi), y), y);
+    }
+    S::store(out + o, y);
+    S::store(st.prevU, u1s);
+    S::store(st.primed, S::ones());
+  }
+}
+
 template <class S>
 void shapeRun(const FrameTableView& t, WavetableShapeState& st, const ShapeArgs& a, uint32_t n, float* out) noexcept {
+  if (t.exact != nullptr) {
+    shapeRunExact<S>(t, st, a, n, out);
+    return;
+  }
   using F = typename S::F;
   using I = typename S::I;
   constexpr uint32_t W = S::kW;
