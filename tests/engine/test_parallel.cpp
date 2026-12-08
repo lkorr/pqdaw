@@ -999,6 +999,116 @@ patch M {
 
 TEST_CASE("SI.1 oracle: widen on three tracks and one reading two of them, g stepping (0 included), on the pool") { oracle(widenScenario); }
 
+// SL.1: what the lowering makes of a STEREO-LANE cable, on the pool — per unit a stereo pair fanned out to 4 stereo
+// lanes (8 channels: L R L R …), the Matrix's Mix of 4 lanes on the left channels and on the right ones (the butterflies
+// of (2i + e, 2j + e), Mix a param that moves every few blocks), one whole-sample delay on the 8 channels with a lane's
+// time on both of its channels, a lane mask (lane 1's two channels pass around the delay) and Merge's fold-down. Two
+// source tracks, a third doing the same to their sum, the master: each unit's 8 delay lines are its own state.
+Result stereoLanesScenario(eng::AudioWorkers* w) {
+  const char* body = R"(
+  s = sin(mix * 0.7853981633974483)
+  c = sqrt(max(1 - s * s, 0))
+  x = (l, r, l, r, l, r, l, r)
+  p0 = c * x[0] - s * x[2]
+  p1 = c * x[1] - s * x[3]
+  p2 = s * x[0] + c * x[2]
+  p3 = s * x[1] + c * x[3]
+  p4 = c * x[4] - s * x[6]
+  p5 = c * x[5] - s * x[7]
+  p6 = s * x[4] + c * x[6]
+  p7 = s * x[5] + c * x[7]
+  q0 = c * p0 + s * p6
+  q1 = c * p1 + s * p7
+  q6 = c * p6 - s * p0
+  q7 = c * p7 - s * p1
+  q2 = c * p2 - s * p4
+  q3 = c * p3 - s * p5
+  q4 = s * p2 + c * p4
+  q5 = s * p3 + c * p5
+  m = (q0, q1, q2, q3, q4, q5, q6, q7)
+  d = delay_whole(m, (t0, t0, t1, t1, t2, t2, t3, t3), 20ms)
+  y = (d[0], d[1], m[2], m[3], d[4], d[5], d[6], d[7])
+  out = ((y[0] + y[2] + y[4] + y[6]) * 0.5, (y[1] + y[3] + y[5] + y[7]) * 0.5)
+}
+)";
+  const std::string text =
+      std::string("patch LA {\n  param mix = 1 [0..1]\n  out out : audio global stereo\n"
+                  "  l = noise(seed: 31) * 0.3\n  r = noise(seed: 32) * 0.3\n"
+                  "  t0 = 3ms\n  t1 = 1.1ms\n  t2 = 4.7ms\n  t3 = 2ms\n") + body +
+      std::string("patch LB {\n  param mix = 0.4 [0..1]\n  out out : audio global stereo\n"
+                  "  l = noise(seed: 41) * 0.3\n  r = noise(seed: 42) * 0.3\n"
+                  "  t0 = 0.5ms\n  t1 = 6.3ms\n  t2 = 2.9ms\n  t3 = 9ms\n") + body +
+      std::string("patch LC {\n  param mix = 0.7 [0..1]\n  in in : audio global stereo\n  out out : audio global stereo\n"
+                  "  l = channel(in, 0)\n  r = channel(in, 1)\n"
+                  "  t0 = 7ms\n  t1 = 0.2ms\n  t2 = 1.9ms\n  t3 = 5.2ms\n") + body +
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "stereo_lanes.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 240;
+  const float steps[] = {1.0f, 0.0f, 0.55f, 1.0f, 0.2f, 0.8f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 20 == 1)  // (after a block: the images are in) every unit's Mix: a different step of the list
+      for (uint32_t u = 0; u < 3; ++u) {  // (each patch's one param)
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 20 + u) % 6];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("SL.1 oracle: stereo lanes (4 lanes on 8 channels: the Mix per ear, per-lane delays, a lane mask, Merge) on the pool") {
+  oracle(stereoLanesScenario);
+}
+
 // MX.7a: the n-signal analysis tap (trace_tap) on the pool. Three tracks, each a phasor and eight signals made from its
 // own noise into its OWN watched ring of 9 channels (a unit writes only its tap), a fourth reading two of them into a
 // ring of 28 channels (27 signals); the master sums. What the rings hold is part of the result: bit for bit, every

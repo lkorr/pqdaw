@@ -2840,11 +2840,48 @@ std::string_view laneModuleName(LaneModule m) noexcept {
   return {};
 }
 
-double laneMergeGain(uint32_t lanes) noexcept { return 1.0 / std::sqrt(std::max(1.0, static_cast<double>(lanes) * 0.5)); }
+double laneMergeGain(uint32_t lanes, bool stereo) noexcept {
+  return 1.0 / std::sqrt(std::max(1.0, static_cast<double>(lanes) * (stereo ? 1.0 : 0.5)));
+}
+
+namespace {
+
+// SL.1: the (N, kind) a lane module is built for: an N the kind does not have is the default, 16 stereo lanes are 8.
+LaneShape builtShape(uint32_t lanes, bool stereo) noexcept {
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  if (stereo && lanes > kMaxStereoLaneCount) lanes = kMaxStereoLaneCount;
+  return {static_cast<uint16_t>(lanes), stereo};
+}
+
+// SL.1: a stereo Pack's lane block: the child group `id` of `module` named `name` — In's two channels packed (a mono
+// input: both; a stereo one: its pair), so its output is exactly a stereo lane. Its face: a name plate.
+void laneJackGroup(IdSource& ids, BlockSet& into, DeviceId id, DeviceId module, const std::string& name) {
+  auto g = std::make_shared<Device>(*makeGroup(id));
+  g->name = name;
+  g->group = module;
+  Panel p;
+  p.width = 40.0f;
+  p.height = 24.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  p.elements.push_back(styled(caption(2, 4, 6, 32, 12, name.c_str()), {styleText("align", "centre")}));
+  g->panel = std::make_shared<const Panel>(std::move(p));
+  into.devices.push_back(std::move(g));
+  Kit k(ids, id);
+  const DeviceId l = k.block("channel", "L", {{"x", k.in()}});
+  const DeviceId r = k.block("channel", "R", {{"x", k.in()}});
+  k.setting(r, "index", 1.0);
+  k.out(k.op("pack", "stereo", {{"in0", Sig{l, "out"}}, {"in1", Sig{r, "out"}}}));
+  for (DevicePtr& d : k.b.set.devices) into.devices.push_back(std::move(d));
+  for (Wire& w : k.b.set.wires) into.wires.push_back(std::move(w));
+}
+
+}  // namespace
 
 BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> keep,
-                          LaneModuleRoles* roles) {
-  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+                          LaneModuleRoles* roles, bool stereo) {
+  const LaneShape shape = builtShape(lanes, stereo);
+  lanes = shape.lanes;
+  const uint32_t width = shape.channels();  // (Lanes and Merge are the same circuit for both kinds, `width` channels wide)
   Kit k(ids, group);
   LaneModuleRoles r;
   r.group = group;
@@ -2857,20 +2894,24 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
   switch (kind) {
     case LaneModule::Lanes: {
       // L and R (a mono input: both), side by side, then doubled: L R L R … — L on the even lanes, R on the odd ones.
-      Sig s = k.op("pack", "2 lanes", {{"in0", out(channel("L", k.in(), 0))}, {"in1", out(channel("R", k.in(), 1))}});
-      for (uint32_t n = 4; n <= lanes; n *= 2) s = k.op("pack", std::to_string(n) + " lanes", {{"in0", s}, {"in1", s}});
+      // (SL.1: stereo lanes: the same layout — every lane is the pair.)
+      Sig s = k.op("pack", stereo ? "1 lane" : "2 lanes", {{"in0", out(channel("L", k.in(), 0))}, {"in1", out(channel("R", k.in(), 1))}});
+      for (uint32_t n = 4; n <= width; n *= 2)
+        s = k.op("pack", std::to_string(stereo ? n / 2 : n) + " lanes", {{"in0", s}, {"in1", s}});
       k.out(s);
       break;
     }
     case LaneModule::Merge: {
+      // The even channels to L, the odd ones to R (mono lanes: the even and the odd lanes; SL.1 stereo lanes: every
+      // lane's left and right).
       Sig ear[2];
-      for (uint32_t i = 0; i < lanes; ++i) {
-        const Sig c = out(channel("lane " + std::to_string(i + 1), k.in(), i));
+      for (uint32_t i = 0; i < width; ++i) {
+        const Sig c = out(channel(stereo ? "lane " + std::to_string(i / 2 + 1) + (i & 1u ? " R" : " L") : "lane " + std::to_string(i + 1), k.in(), i));
         Sig& e = ear[i & 1u];
         e = i < 2 ? c : k.op("add", i & 1u ? "R +" : "L +", {{"a", e}, {"b", c}});
       }
-      if (lanes > 2) {  // (N = 2: × 1)
-        const Sig g = k.k(laneMergeGain(lanes));
+      if (width > 2) {  // (2 channels: × 1)
+        const Sig g = k.k(laneMergeGain(lanes, stereo));
         ear[0] = k.op("mul", "L", {{"a", ear[0]}, {"b", g}});
         ear[1] = k.op("mul", "R", {{"a", ear[1]}, {"b", g}});
       }
@@ -2878,21 +2919,41 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
       break;
     }
     case LaneModule::Unpack:
-      for (uint32_t i = 0; i < lanes; ++i)
-        r.lane.push_back(i < keep.size() ? keep[i] : channel(std::to_string(i + 1), k.in(), i));
+      for (uint32_t i = 0; i < lanes; ++i) {
+        if (!stereo) {
+          r.lane.push_back(i < keep.size() ? keep[i] : channel(std::to_string(i + 1), k.in(), i));
+          continue;
+        }
+        // SL.1: a stereo lane's jack: the pack of its two channels (the picks are made again for a kept pack too).
+        const LaneChannels ch = shape.of(i);
+        const DeviceId pair = i < keep.size() ? keep[i] : k.b.atom("pack", std::to_string(i + 1));
+        k.b.wire(channel(std::to_string(i + 1) + " L", k.in(), ch.first), "out", pair, "in0");
+        k.b.wire(channel(std::to_string(i + 1) + " R", k.in(), ch.first + 1u), "out", pair, "in1");
+        r.lane.push_back(pair);
+      }
       break;
     case LaneModule::Pack: {
       // Each input's first channel (a stereo cable plugged in gives its left: the cable out is exactly N wide), packed
-      // pairwise up to the one lane cable.
+      // pairwise up to the one lane cable. SL.1 stereo lanes: each input's pair (laneJackGroup), 2N wide.
       std::vector<Sig> level;
       for (uint32_t i = 0; i < lanes; ++i) {
+        if (stereo) {
+          if (i < keep.size()) {
+            r.lane.push_back(keep[i]);
+          } else {
+            r.lane.push_back(ids.device());
+            laneJackGroup(ids, k.b.set, r.lane.back(), group, std::to_string(i + 1));
+          }
+          level.push_back(Sig{r.lane.back(), std::string(kMainPort)});
+          continue;
+        }
         r.lane.push_back(i < keep.size() ? keep[i] : k.b.atom("channel", std::to_string(i + 1)));
         level.push_back(out(r.lane.back()));
       }
-      for (uint32_t width = 2; level.size() > 1; width *= 2) {
+      for (uint32_t n = 2; level.size() > 1; n *= 2) {
         std::vector<Sig> next;
         for (size_t i = 0; i + 1 < level.size(); i += 2)
-          next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
+          next.push_back(k.op("pack", std::to_string(n) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
         level = std::move(next);
       }
       k.out(level.front());
@@ -2902,7 +2963,8 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
   }
   BlockSet set;
   for (DevicePtr& d : k.b.set.devices) {
-    if (std::find(r.lane.begin(), r.lane.end(), d->id) == r.lane.end()) r.inner.push_back(d->id);
+    // (inner: the module's own blocks — not what is inside a stereo Pack's lane groups)
+    if (d->group == group && std::find(r.lane.begin(), r.lane.end(), d->id) == r.lane.end()) r.inner.push_back(d->id);
     set.devices.push_back(std::move(d));
   }
   set.wires = std::move(k.b.set.wires);
@@ -2911,7 +2973,7 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
   return set;
 }
 
-Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> laneBlocks) {
+Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span<const DeviceId> laneBlocks, bool stereo) {
   const bool jacks = kind == LaneModule::Unpack || kind == LaneModule::Pack;
   Panel p;
   auto chip = [&](float x, float y, float w) {
@@ -2942,7 +3004,9 @@ Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span
     const float cx = 8.0f + kPitch * (static_cast<float>(i % kPerRow) + 0.5f);
     const float cy = 36.0f + kRow * static_cast<float>(i / kPerRow);
     p.elements.push_back(element(kLaneJackBase + i, "jack", cx - 5, cy - 5, 10, 10,
-                                 unpack ? signalBinding(laneBlocks[i], "out") : inputBinding(laneBlocks[i], "x")));
+                                 unpack   ? signalBinding(laneBlocks[i], "out")
+                                 : stereo ? inputBinding(laneBlocks[i])  // SL.1: the lane group's main input
+                                          : inputBinding(laneBlocks[i], "x")));
     p.elements.push_back(
         styled(caption(kLaneJackBase + kMaxLaneCount + i, cx - 8, cy + 6, 16, 9, std::to_string(i + 1).c_str()), {styleText("align", "centre")}));
   }
@@ -2950,15 +3014,16 @@ Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span
 }
 
 BlockSet laneModuleBlocks(IdSource& ids, LaneModule kind, const LaneModuleOptions& o, LaneModuleRoles* roles) {
-  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t lanes = builtShape(o.lanes, o.stereo).lanes;
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   LaneModuleRoles r;
-  BlockSet inside = laneModuleInside(ids, kind, group, lanes, {}, &r);
+  BlockSet inside = laneModuleInside(ids, kind, group, lanes, {}, &r, o.stereo);
   DevicePtr g = groupDevice(group, o.inGroup, o.name.empty() ? std::string(laneModuleName(kind)) : o.name, o.active,
-                            laneModulePanel(kind, group, lanes, r.lane));
+                            laneModulePanel(kind, group, lanes, r.lane, o.stereo));
   auto gd = std::make_shared<Device>(*g);
   gd->settings.push_back(DeviceValue{std::string(kLaneModuleSetting), static_cast<double>(kind)});
   gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  if (o.stereo) gd->settings.push_back(DeviceValue{std::string(kLaneStereoSetting), 1.0});  // SL.1 (none: mono lanes)
   std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
   BlockSet out;
   out.devices.push_back(std::move(gd));
@@ -2978,6 +3043,7 @@ std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group) {
   LaneModuleInfo info;
   info.kind = static_cast<LaneModule>(static_cast<uint8_t>(kind->value));
   info.lanes = count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  info.stereo = laneStereoOf(*loc.device);
   info.roles.group = group;
   const std::vector<const Device*> members = groupMembers(loc.track->devices, group);
   auto member = [&](DeviceId d) {
@@ -3067,12 +3133,15 @@ SpreadRole spreadRole(const Device& d) noexcept {
 }
 
 BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max, SpreadShape shape, uint32_t lanes, uint32_t seed,
-                      SpreadRoles* roles) {
-  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+                      SpreadRoles* roles, bool stereo) {
+  const LaneShape built = builtShape(lanes, stereo);
+  lanes = built.lanes;
   Kit k(ids, group);
-  // The t_i (literals: an undriven constant lowers as its value), packed pairwise into the one lane cable.
+  // The t_i (literals: an undriven constant lowers as its value), packed pairwise into the one lane cable. SL.1: a
+  // stereo lane's value on each of its channels.
   std::vector<Sig> level;
-  for (const float t : spreadFractions(shape, lanes, seed)) level.push_back(k.k(static_cast<double>(t)));
+  for (const float t : spreadFractions(shape, lanes, seed))
+    for (uint32_t c = 0; c < built.perLane(); ++c) level.push_back(k.k(static_cast<double>(t)));
   for (uint32_t width = 2; level.size() > 1; width *= 2) {
     std::vector<Sig> next;
     for (size_t i = 0; i + 1 < level.size(); i += 2)
@@ -3115,7 +3184,7 @@ Panel spreadPanel(DeviceId group, DeviceId min, DeviceId max) {
 }
 
 BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o, SpreadRoles* roles) {
-  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t lanes = builtShape(o.lanes, o.stereo).lanes;
   const uint32_t seed = std::min(o.seed, kSpreadMaxSeed);
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
@@ -3127,10 +3196,11 @@ BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o, SpreadRoles* roles)
   addRole(k, min, kValueRangedSetting, 1.0);
   addRole(k, max, kValueRangedSetting, 1.0);
   SpreadRoles r;
-  BlockSet inside = spreadInside(ids, group, min.dev, max.dev, o.shape, lanes, seed, &r);
+  BlockSet inside = spreadInside(ids, group, min.dev, max.dev, o.shape, lanes, seed, &r, o.stereo);
   DevicePtr g = groupDevice(group, o.inGroup, o.name.empty() ? std::string("Spread") : o.name, o.active, spreadPanel(group, min.dev, max.dev));
   auto gd = std::make_shared<Device>(*g);
   gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  if (o.stereo) gd->settings.push_back(DeviceValue{std::string(kLaneStereoSetting), 1.0});  // SL.1
   gd->settings.push_back(DeviceValue{std::string(kSpreadShapeSetting), static_cast<double>(o.shape)});
   gd->settings.push_back(DeviceValue{std::string(kSpreadSeedSetting), static_cast<double>(seed)});
   std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
@@ -3153,6 +3223,7 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group) {
   const double lanes = spreadSetting(*loc.device, kLaneCountSetting, 0.0), seed = spreadSetting(*loc.device, kSpreadSeedSetting, 0.0);
   info.lanes = lanes >= 1.0 && lanes <= kMaxLaneCount ? static_cast<uint32_t>(lanes) : 0u;
   info.seed = seed >= 0.0 && seed <= kSpreadMaxSeed ? static_cast<uint32_t>(seed) : 0u;
+  info.stereo = laneStereoOf(*loc.device);
   info.roles.group = group;
   for (const Device* m : groupMembers(loc.track->devices, group)) {
     if (m->group != group) continue;  // (direct members only)
@@ -3297,8 +3368,9 @@ DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32
   return g;
 }
 
-BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, DeviceId mix) {
-  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, DeviceId mix, bool stereo) {
+  const LaneShape shape = builtShape(lanes, stereo);
+  lanes = shape.lanes;
   Kit k(ids, stageGroup);
   // The rotation, once for every butterfly of the stage: s = sin(Mix · 45°), c = √(max(1 − s², 0)) (c² + s² = 1 whatever
   // the sine's last bits; the max keeps a sine one ulp above 1 from a NaN), −s for the fused subtraction.
@@ -3307,9 +3379,11 @@ BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, Dev
   const Sig ns = k.op("neg", "-s", {{"x", s}});
   const Sig c = k.op("sqrt", "c", {{"x", k.op("max", ">= 0", {{"a", k.op("muladd", "1 - s²", {{"a", ns}, {"b", s}, {"c", k.k(1.0)}})},
                                                              {"b", k.k(0.0)}})}});
+  // x: the cable's channels (SL.1 stereo lanes: lane i's L and R side by side — LaneShape::of).
   std::vector<Sig> x;
-  for (uint32_t i = 0; i < lanes; ++i) {
-    const DeviceId ch = k.block("channel", "lane " + std::to_string(i + 1), {{"x", k.in()}});
+  for (uint32_t i = 0; i < shape.channels(); ++i) {
+    const DeviceId ch = k.block("channel", stereo ? "lane " + std::to_string(i / 2 + 1) + (i & 1u ? " R" : " L") : "lane " + std::to_string(i + 1),
+                                {{"x", k.in()}});
     if (i != 0) k.setting(ch, "index", static_cast<double>(i));
     x.push_back(Sig{ch, "out"});
   }
@@ -3320,18 +3394,23 @@ BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, Dev
     for (uint32_t i = 0; i < lanes; ++i) {
       if ((i & span) != 0) continue;
       const uint32_t j = matrixButterflyPartner(lanes, span, i);
-      const Sig a = x[i], b = x[j];
       const bool back = matrixButterflyTurnsBack(lanes, span, i);
-      const std::string pair = std::to_string(i + 1) + "·" + std::to_string(j + 1);
-      x[i] = k.op("muladd", pair + " a", {{"a", back ? s : ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
-      x[j] = k.op("muladd", pair + " b", {{"a", back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
+      // SL.1: the lanes' butterfly on each of their channels (mono lanes: the one; stereo: L with L, R with R).
+      for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
+        const uint32_t ia = shape.of(i).first + ch, ib = shape.of(j).first + ch;
+        const Sig a = x[ia], b = x[ib];
+        const std::string pair = std::to_string(i + 1) + "·" + std::to_string(j + 1) + (stereo ? (ch == 0 ? " L" : " R") : "");
+        x[ia] = k.op("muladd", pair + " a", {{"a", back ? s : ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
+        x[ib] = k.op("muladd", pair + " b", {{"a", back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
+      }
     }
   k.out(packed(k, std::move(x)));
   return insideOf(k);
 }
 
-BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, uint32_t stage, DeviceId smear) {
-  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, uint32_t stage, DeviceId smear, bool stereo) {
+  const LaneShape shape = builtShape(lanes, stereo);
+  lanes = shape.lanes;
   stage = std::clamp<uint32_t>(stage, 1, kMaxMatrixStages - 1);
   Kit k(ids, stageGroup);
   // The lanes' fractions of the span (constants: literals), packed; × the span Smear · 2^(stage − 1).
@@ -3344,10 +3423,12 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
     std::snprintf(label, sizeof label, format, v);
     return Sig{k.b.value(label, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0), std::string(kValueOutput)};
   };
-  for (uint32_t i = 0; i < lanes; ++i) {
-    level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
-    cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
-  }
+  // (SL.1: a stereo lane's time and cell on both of its channels: its L and R are delayed alike.)
+  for (uint32_t i = 0; i < lanes; ++i)
+    for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
+      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+      cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
+    }
   const double scale = static_cast<double>(1u << (stage - 1));
   Sig span{smear, std::string(kValueOutput)};
   if (stage > 1) span = k.op("mul", "span = Smear · " + std::to_string(1u << (stage - 1)), {{"a", span}, {"b", k.k(scale)}});
@@ -3375,7 +3456,9 @@ Panel matrixPanel(const MatrixRoles& r) {
   p.height = 90.0f;
   p.elements.push_back(plate(p.width, p.height, 8.0));
   p.elements.push_back(caption(2, 10, 7, 60, 12, "Matrix"));
-  p.elements.push_back(element(kLaneChipElement, "lanecount", 68, 5, 100, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
+  // SL.1: the N chip (lanes) and the Stereo | Mono cells share the top row.
+  p.elements.push_back(element(kLaneChipElement, "lanecount", 46, 5, 58, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
+  p.elements.push_back(element(kLaneStereoElement, "lanestereo", 108, 5, 60, 14, settingBinding(r.group, std::string(kLaneStereoSetting))));
   const std::string y(kValueOutput);
   p.elements.push_back(control(4, "knob", 8, 26, 52, 58, Sig{r.mix, y}));
   p.elements.push_back(shownWhen(control(5, "knob", 62, 26, 52, 58, Sig{r.smear, y}), kMatrixStagesElement, {2.0, 3.0, 4.0}));
@@ -3403,7 +3486,7 @@ Panel matrixPanel(const MatrixRoles& r) {
 }
 
 BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o, MatrixRoles* roles) {
-  const uint32_t lanes = laneCountValid(o.lanes) ? o.lanes : kDefaultLaneCount;
+  const uint32_t lanes = builtShape(o.lanes, o.stereo).lanes;
   const uint32_t stages = std::clamp<uint32_t>(o.stages, 1, kMaxMatrixStages);
   MatrixRoles r;
   r.group = o.id.valid() ? o.id : ids.device();
@@ -3429,13 +3512,13 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o, MatrixRoles* roles)
   for (uint32_t s = 1; s <= stages; ++s) {
     if (s > 1) {
       const DeviceId d = stageGroup(MatrixRole::DelayStage, s - 1);
-      take(matrixDelayInside(ids, d, lanes, s - 1, r.smear));
+      take(matrixDelayInside(ids, d, lanes, s - 1, r.smear, o.stereo));
       k.b.wire(at.dev, at.port, d, kMainPort);
       at = Sig{d, main};
       r.delayStage.push_back(d);
     }
     const DeviceId m = stageGroup(MatrixRole::MixStage, s);
-    take(matrixMixInside(ids, m, lanes, r.mix));
+    take(matrixMixInside(ids, m, lanes, r.mix, o.stereo));
     k.b.wire(at.dev, at.port, m, kMainPort);
     at = Sig{m, main};
     r.mixStage.push_back(m);
@@ -3447,6 +3530,7 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o, MatrixRoles* roles)
   DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Matrix") : o.name, o.active, matrixPanel(r));
   auto gd = std::make_shared<Device>(*g);
   gd->settings.push_back(DeviceValue{std::string(kLaneCountSetting), static_cast<double>(lanes)});
+  if (o.stereo) gd->settings.push_back(DeviceValue{std::string(kLaneStereoSetting), 1.0});  // SL.1 (none: mono lanes)
   gd->settings.push_back(DeviceValue{std::string(kMatrixStagesSetting), static_cast<double>(stages)});
   std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
   if (roles != nullptr) *roles = r;
@@ -3464,6 +3548,7 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group) {
   MatrixInfo info;
   info.stages = static_cast<uint32_t>(stages->value);
   info.lanes = count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  info.stereo = laneStereoOf(*loc.device);
   MatrixRoles& r = info.roles;
   r.group = group;
   r.mixStage.assign(info.stages, DeviceId{});
@@ -3487,7 +3572,7 @@ std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group) {
     }
   }
   auto all = [](const std::vector<DeviceId>& v) { return std::all_of(v.begin(), v.end(), [](DeviceId d) { return d.valid(); }); };
-  info.complete = laneCountValid(info.lanes) && r.mix.valid() && r.smear.valid() && r.guardGroup.valid() && r.guard.valid() &&
+  info.complete = laneShapeValid(info.lanes, info.stereo) && r.mix.valid() && r.smear.valid() && r.guardGroup.valid() && r.guard.valid() &&
                   all(r.mixStage) && all(r.delayStage);
   return info;
 }

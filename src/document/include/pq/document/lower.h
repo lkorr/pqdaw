@@ -521,7 +521,9 @@ enum class WireStatus : uint8_t { Lowered, Delayed, Inactive, Invalid, Refused }
 // back into per-note blocks, a cable leaving a group back into it) or through two instrument tracks (one voice table
 // per unit); TX.cross-track's TwoInstruments is folded into it.
 // WI.2: Type is a wire LowerOptions::cutWires named (see "Cut wires" below).
-enum class WireRefusal : uint8_t { None, VoiceLoop, Type };  // why a Refused wire is (see above)
+// SL.1: LaneKind is a cable on which mono lanes meet stereo lanes ("Lane cables" KINDS below; lanes.h
+// LaneWidths::conflicts), left out by the lowering itself.
+enum class WireRefusal : uint8_t { None, VoiceLoop, Type, LaneKind };  // why a Refused wire is (see above)
 struct WireState {
   WireId id;
   WireStatus status = WireStatus::Lowered;
@@ -572,6 +574,18 @@ struct WireState {
 // an EQ in L/R or M/S mode) is bound to stereo as well (LaneWidths::bound): refused, "merge the lanes first".
 // NOT COVERED: Noise is one mono instance (broadcast onto a lane cable it is the same noise on every lane); across
 // tracks a control gets a lane cable's first lane.
+// KINDS (SL.1; docs/plans/SL.md; lanes.h "STEREO LANES"): a lane cable has MONO lanes (lane k = channel k) or STEREO
+// lanes (lane k = channels 2k, 2k + 1; the lane modules' kLaneStereoSetting, ops::setLaneStereo). To the compiler both
+// are a cable of W channels — every block still runs once per channel — so the kind changes nothing above; what it
+// changes is which channels a LANE is, in the two per-lane features below ("Lane mask", "Lane tabs": a lane's bit /
+// value on each of its channels, through lanes.h LaneShape / laneChannels) and in the lane modules' own circuits
+// (modules.h). The estimate follows the kind along the cable (LaneWidths::shapeOf / onShape). Where a mono-lane cable
+// MEETS a stereo-lane cable (LaneWidths::conflicts — the widths may well agree: 8 mono lanes and 4 stereo lanes are
+// both 8 channels, so the compiler cannot refuse it) the lowering leaves that cable out, exactly as a cut wire is left
+// out (the project is lowered as if it were not there), and lists it Refused / LaneKind in LoweredProject::wires; the
+// playback link shows it like every cut cable, with lanes.h kLaneKindRefusal. A project without stereo lanes has no
+// kinds to follow and lowers to the IR it always did.
+// A module bound to a left / right pair (FD.5 above) is refused on a stereo-lane cable too (SL.3 will run it per lane).
 // ---- Lane mask (FD.5; docs/plans/FD.md "FD.5"; pq/document/lanes.h "Lane mask") -------------------------------------
 // A module on a lane cable (lanes.h LaneWidths::on: a group whose In and Out carry the N lanes, an atom block) with the
 // setting kLaneMaskSetting processes only some lanes. The module itself is lowered as always — at the cable's width,
@@ -579,6 +593,7 @@ struct WireState {
 // (the chain, every wire: outOf) by
 //     pack(lane 0, …, lane N − 1),   lane i = channel(the module's output, i)        when lane i is processed
 //                                             channel(what drives its main input, i)  when it is not
+// (SL.1: on a cable of stereo lanes the pack is over the 2N channels, channels 2i and 2i + 1 by lane i's bit)
 // — `channel` and `pack` are scheduler aliases, so this is no op, and a lane that passes is its input bit for bit. The
 // compiler then finds that nothing reads the module's other channels and emits NO op and NO state for them (graph
 // schedule.h "Live channels": per-channel liveness, through the module's inside, its feedback loops included). So:
@@ -606,6 +621,8 @@ struct WireState {
 //     position = clip(d<id>__value + lerp(lo, hi, pack(t 0, …, t N − 1)) + pack(o 0, …, o N − 1), 0, 1)
 //       lo / hi = d<id>__value__sp_lo / _hi;  t i = d<id>__value__sp_t<i>               (the spread's term: with one)
 //       o i     = d<id>__value__l<i>  (lane i's offset), 0 (none)                          (the offsets': with one)
+// (SL.1: on a cable of N stereo lanes the two packs are 2N wide — t i and o i on channels 2i and 2i + 1 — and the
+// params stay one per lane: N of each)
 // then everything after (the wires' sum, the `curve` atom, the add / units stages) element-wise as for a lane cable into
 // the control, which adds on top per lane; the modulation tap reads the first lane. All (d<id>__value, the knob
 // position: "@pos") broadcasts over the packs, so a knob turn on All, its automation and its macros move every lane and

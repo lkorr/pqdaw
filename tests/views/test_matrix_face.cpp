@@ -75,7 +75,9 @@ Vec2 chipCell(float x, float y, float w, uint32_t k) {
   const float cell = (w - 6.0f) / 4.0f;
   return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
 }
-Vec2 lanesCell(uint32_t lanes) { return chipCell(68.0f, 5.0f, 100.0f, lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u); }
+// (SL.1: the N chip is 58 wide from x = 46, the Stereo | Mono cells 60 wide from x = 108.)
+Vec2 lanesCell(uint32_t lanes) { return chipCell(46.0f, 5.0f, 58.0f, lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u); }
+Vec2 kindCell(bool stereo) { return {108.0f + (stereo ? 14.5f : 45.5f), 12.0f}; }
 Vec2 stagesCell(uint32_t stages) { return chipCell(120.0f, 38.0f, 48.0f, stages - 1); }
 constexpr Vec2 kMixKnob{34.0f, 50.0f}, kSmearKnob{88.0f, 50.0f}, kGuard{144.0f, 70.0f};
 
@@ -323,6 +325,36 @@ TEST_CASE("matrix: Tab, the name, Enter places it; the N chip, the Stages chip, 
   CHECK(u.history() == h0 + 1);
   CHECK(doc::laneWidths(*u.ctx.doc()).of(cable->id) == 8);
   CHECK(doc::laneWidths(*u.ctx.doc()).boundOf(g) == 0);
+
+  // SL.1: the Stereo | Mono cells — "Stereo": one undo step for the whole cable (the Lanes before it too), N stays 8,
+  // the cable is 16 channels of 8 stereo lanes; the lit cell does nothing; "Mono" brings 8 mono lanes back.
+  CHECK_FALSE(u.info(g).stereo);
+  h0 = u.history();
+  u.d.click(u.at(g, kindCell(true)));
+  u.settle();
+  CHECK(u.info(g).stereo);
+  CHECK(u.info(g).lanes == 8);
+  CHECK(u.info(g).complete);
+  CHECK(u.history() == h0 + 1);
+  {
+    const doc::Device* f = doc::findDevice(*u.ctx.doc(), fan).device;
+    REQUIRE(f != nullptr);
+    CHECK(doc::laneStereoOf(*f));
+    const doc::LaneWidths w = doc::laneWidths(*u.ctx.doc());
+    CHECK(w.of(cable->id) == 16);
+    CHECK(w.shapeOf(cable->id) == doc::LaneShape{8, true});
+    CHECK(w.conflicts.empty());
+    CHECK(w.boundOf(g) == 0);
+  }
+  u.d.click(u.at(g, kindCell(true)));
+  u.settle();
+  CHECK(u.history() == h0 + 1);
+  u.d.click(u.at(g, kindCell(false)));
+  u.settle();
+  CHECK_FALSE(u.info(g).stereo);
+  CHECK(u.info(g).lanes == 8);
+  CHECK(u.history() == h0 + 2);
+  CHECK(doc::laneWidths(*u.ctx.doc()).shapeOf(cable->id) == doc::LaneShape{8, false});
 
   // Opened, the Matrix shows its chain: the stage groups are blocks of the patch (closed groups themselves).
   u.view().setGroupOpen(g, true);

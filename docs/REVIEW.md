@@ -3387,3 +3387,14 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Judge**: strip colour (all inputs green, Out blue — not a colour per row); row pitch 24 at 1:1; Out jack moved to the
   bottom right; whether five or more letters (face 208+ tall) still reads at your usual zoom.
 - Goldens: tests/views/golden/math-face-{1var,2var,gate,4var,error}-{1x,2x}.png.
+
+## SL.1 · Stereo lanes: the Matrix's Stereo | Mono cells 👁 (2026-12-07)
+- **Reach it**: Tab menu → Lanes, Matrix, Merge on a track, cabled in that order. The Matrix face's top row is now the
+  name, a narrower N chip and two cells **Stereo | Mono** (Mono lit).
+- **Try**: click Stereo — Lanes, Matrix and Merge all switch in one undo step, N stays, the cable's badge still says the
+  lane count. A hard-left sound stays left through the Matrix. Click Mono to go back.
+- **Judge**: the top row's fit (the N chip went from 100 to 58 wide to make room); the cells' wording.
+- **Known, for SL.2 / SL.3**: only the Matrix has the cells; the N chip still offers 16 on stereo lanes (refused);
+  an EQ's response display on a lane tab shows the wrong channel on stereo lanes; Compressor / Limiter / EQ L/R / Utility
+  are still refused on stereo lanes. Not checked in a live pqdaw.exe.
+- Goldens: tests/views/golden/matrix-face*.png, matrix-route*.png (the top row only).

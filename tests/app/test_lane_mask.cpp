@@ -319,7 +319,8 @@ TEST_CASE("lane mask: a feedback loop around a masked Delay Tap plays; the passi
 }
 
 TEST_CASE("lane mask: stereo-only modules and a mismatched Spread refuse with a reason on the cable the user sees") {
-  constexpr const char* kMerge = "8 lanes into a stereo input: merge the lanes first (a Merge module)";
+  // (SL.1: the plan's words for a module bound to a left / right pair on mono lanes)
+  constexpr const char* kMerge = "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first";
   for (const int which : {0, 1, 2}) {
     CAPTURE(which);
     Song s;
