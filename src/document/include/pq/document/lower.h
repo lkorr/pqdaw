@@ -621,7 +621,7 @@ struct WireState {
 // What names a cable or a block after the lowering names the document's (LoweredProject::wires, wireEnds,
 // missingDevices, MetaResource::device). NOT replicated — still bound, refused with a reason: mono lanes ("N mono lanes
 // into a stereo input: switch the lanes to Stereo, or merge them first"); a lane module; a group bound only through an
-// engine or a nested group (the Noise module, the Reverb); a group holding a hosted plugin; and any group when the ids
+// engine or a nested group (the Noise module); a group holding a hosted plugin; and any group when the ids
 // do not fit (ids past ≈ 8 million). A block with runtime params of its own inside a hand-built replicated group (a
 // native engine's knobs: the stock modules have none — their controls are value blocks) is copied with its params
 // (keys of its copies' ids, written at every compile and full param pass; a knob turn or automation reaches instance

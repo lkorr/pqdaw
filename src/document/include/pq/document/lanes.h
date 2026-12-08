@@ -135,7 +135,7 @@ struct LaneWidths {
   // Stereo mode still holds its unused L/R blocks.)
   // SL.3: bound while a MONO-lane cable (or a plain lane cable without a kind) reaches it; on stereo lanes such a group
   // runs once per lane (`replicated` below) unless it cannot (a lane module, a group bound through an engine or a nested
-  // group only — the Noise module, the Reverb —, a group holding a hosted plugin).
+  // group only — the Noise module —, a group holding a hosted plugin).
   std::vector<std::pair<DeviceId, uint16_t>> bound;
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
   // SL.3 (docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lower.h "Replicated groups"): REPLICATED

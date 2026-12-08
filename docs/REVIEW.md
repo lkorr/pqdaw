@@ -3408,6 +3408,6 @@ Per display (how it was drawn → what was wrong → what changed):
   untouched and cost nothing); on **Mono** lanes the cable is still refused and says to switch the lanes to Stereo.
 - **Judge / known**: the Stereo Imager's image and phase scope show the **sum of the lanes**; the Compressor's and
   Limiter's meters and the Envelope Follower's scope show the **first lane** (Q?-SL.3-b: max over lanes, or the selected
-  lane page, would need more). The Reverb module itself is still refused on a lane cable (Q?-SL.3-a). A new Stereo
+  lane page, would need more). The Reverb module is not run per lane (out of scope: Q?-SL.3-a; untested on a lane cable). A new Stereo
   Imager / Convolution Reverb on MONO lanes is now refused instead of playing something undefined. Not checked in a
   live pqdaw.exe.

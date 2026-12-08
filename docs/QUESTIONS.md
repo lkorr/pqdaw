@@ -4302,8 +4302,10 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   `base · k + id` (base a power of two above the project's ids: stable until the ids pass it — then lanes 2 … N start
   from silence once). Controls and analysers are shared, not copied (below).
 - **Limits (refused as before, with the SL.1 words):** more than 8 lanes; ids past ≈ 8 million; a group holding a
-  hosted plugin (one instance exists); a group bound only through an engine or a nested group — the Noise module, and
-  the **Reverb** (its In feeds its inner Lanes: "out of scope" in the plan; say if it should run per lane too).
+  hosted plugin (one instance exists); a group bound only through an engine or a nested group (the Noise module).
+- **The Reverb** is not replicated either (the plan: "out of scope"): it declares no pair and no `channel` block reads
+  its In, so the estimate neither binds nor replicates it — what it does on a stereo-lane cable is what it did before
+  SL.3 (no test of mine renders it). Say if it should run per lane: declaring `stereo_in` on it would do it.
 
 ## Q?-SL.3-b · 2026-12-07 · SL.3 · What is shared between the lanes of a replicated module
 - **Controls** (value blocks): ONE block — one knob, runtime param, automation lane, tap — read per lane through the

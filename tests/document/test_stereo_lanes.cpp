@@ -13,7 +13,7 @@
 //   reasons     the refusal words by kind
 // SL.3 (docs/plans/SL.md "SL.3"; lanes.h "REPLICATED GROUPS"):
 //   estimate    a module bound to a left / right pair on stereo lanes is replicated (not bound), on the cable; bound on
-//               mono lanes, and a lane module or the Reverb is not replicated
+//               mono lanes; a lane module and the Reverb are not replicated
 //   lowering    the lowered project names the document's cables and blocks only; an engine's resource is asked once per
 //               lane (index | lane << 8: a slot each); a control stays one runtime param, a lane value one more
 #include <doctest/doctest.h>
@@ -597,7 +597,8 @@ TEST_CASE("SL.3 laneWidths: a module bound to a left / right pair is replicated 
     CHECK(v.replicated.empty());
     CHECK(v.boundOf(n) == 2);
   }
-  // Not a lane module (a second Lanes reads two channels: bound, refused), not the Reverb (bound through its inner Lanes).
+  // Not a lane module (a second Lanes reads two channels: bound, refused), and not the Reverb (no pair declared, no
+  // `channel` block on its In: whatever it does on a lane cable is what it did before SL.3).
   for (const int which : {0, 1}) {
     CAPTURE(which);
     Doc d;
@@ -606,7 +607,7 @@ TEST_CASE("SL.3 laneWidths: a module bound to a left / right pair is replicated 
     d.wire(st, kMainPort, m, kMainPort);
     const LaneWidths w = laneWidths(d.doc());
     CHECK(w.replicatedOf(m) == 0);
-    CHECK(w.boundOf(m) == 2);
+    if (which == 0) CHECK(w.boundOf(m) == 2);
   }
 }
 
