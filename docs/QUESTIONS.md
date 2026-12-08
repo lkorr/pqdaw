@@ -4421,6 +4421,8 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) as is (rare: it needs an inner edit that leaves exactly one module); (2) `finishMath` passes "has
   child modules" to `mathPanel` (an argument; MX.10 owns that code now).
 - **Choice:** (1), (2) after MX.10 lands.
+- **Decided (MX.10):** (2) — `MathRoles::children` (the group holds child modules); the area also shows while the module has
+  no equation (the inside is where it is mended).
 
 ## Q?-MX.10-a · 2026-12-08 · MX.10 · A module inside with a y of its own; lower-case letters
 - **Context:** the printer substitutes each child's equation into its parent. A child whose own equation has y (typed

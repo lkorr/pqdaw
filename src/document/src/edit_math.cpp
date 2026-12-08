@@ -28,6 +28,7 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
   std::vector<DeviceId> gone = info->roles.op;
   MathRoles roles = info->roles;
   roles.op.clear();
+  roles.children = false;
   for (uint32_t l = 0; l < kMathLetters; ++l) {
     MathSide& s = roles.sides[l];
     if (!s.valid() || e->uses(l)) continue;
@@ -82,7 +83,11 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
       at = findDevice(p, at).device->group;
     }
   }
-  PQ_DOC_TRY(place(mathEquationBlocks(ids, *e, roles)));
+  {
+    const BlockSet blocks = mathEquationBlocks(ids, *e, roles);
+    for (const DevicePtr& d : blocks.devices) roles.children = roles.children || (d->group == math && isGroupDevice(*d));
+    PQ_DOC_TRY(place(blocks));
+  }
   // The face follows context (modules.h mathPanel, MX.10): compact directly inside a Math module, full elsewhere.
   const bool compact = loc.device->group.valid() && mathInfo(p, loc.device->group).has_value();
   PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles, compact))}));

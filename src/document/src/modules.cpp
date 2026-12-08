@@ -2407,7 +2407,10 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
     if (r.sides[l].valid()) letters.push_back(l);
   // MX.11 (panel.h kCircuitKind): the circuit area of a module of more than one operation — the group's interior, every
   // member but the letters' sides and typed values and the Tolerance (they are on the face already).
-  const bool circuit = !mathExprModules(e).leaf();
+  // MX.10 (Q?-MX.11-c): the area follows the circuit — child modules inside (an edit may leave one whose text reads as a
+  // single operation; y[-1] alone is one delay module), and shows whatever is inside while there is no equation (so it
+  // can be mended there).
+  const bool circuit = r.children || e.root < 0 || e.feedback || !mathExprModules(e).leaf();
   auto circuitArea = [&](float x, float y, float w, float h) {
     PanelElement c = element(kMathCircuitId, kCircuitKind.data(), x, y, w, h, dataBinding(r.group));
     for (const uint32_t l : letters) {
@@ -2509,7 +2512,10 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, Math
   Kit k(ids, r.group);
   auto append = [&](BlockSet set, std::vector<DeviceId>* made = nullptr) {
     for (DevicePtr& d : set.devices) {
-      if (made != nullptr && d->group == r.group) made->push_back(d->id);
+      if (made != nullptr && d->group == r.group) {
+        made->push_back(d->id);
+        r.children = r.children || isGroupDevice(*d);
+      }
       k.b.set.devices.push_back(std::move(d));
     }
     for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
@@ -2556,6 +2562,7 @@ std::optional<MathInfo> mathInfoOf(const std::vector<DevicePtr>& list, const Dev
       else if (isGroupDevice(*d)) info.roles.toleranceIn = d->id;  // MX.9: its jack
     } else if (role == 0 && (isAtomDevice(*d) || isValueDevice(*d) || isGroupDevice(*d))) {
       info.roles.op.push_back(d->id);
+      info.roles.children = info.roles.children || isGroupDevice(*d);
     }
   }
   if (!info.roles.tolerance.valid()) return std::nullopt;

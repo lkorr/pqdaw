@@ -606,6 +606,7 @@ struct MathRoles {
   // The equation's blocks: a leaf's atoms and constants; else the child Math modules (MX.9: every direct member
   // without a role that is an atom, a value block or a group).
   std::vector<DeviceId> op;
+  bool children = false;  // MX.10: `op` holds a group (a circuit of modules: the face's area shows it, whatever it prints)
 };
 struct MathOptions {
   DeviceId id;       // the group's (invalid: a fresh one)

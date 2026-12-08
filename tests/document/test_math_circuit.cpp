@@ -860,6 +860,11 @@ TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into O
   d.step([&] { d.wire(extra, "out", li.roles.op[0], "b"); });  // (a second cable into the mul's b)
   CHECK(d.math(leaf).has_value());
   CHECK(d.text(leaf).empty());
+  {  // (no equation: the face's circuit area shows what is inside, so it can be mended there — Q?-MX.11-c)
+    size_t areas = 0;
+    for (const PanelElement& e : d.dev(leaf).panel->elements) areas += e.kind == kCircuitKind ? 1 : 0;
+    CHECK(areas == 1);
+  }
   REQUIRE(d.store.undo());
   CHECK(d.text(leaf) == "A * B");
   // The same text typed again rebuilds the leaf (the extra block goes).
