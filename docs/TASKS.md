@@ -1145,3 +1145,5 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **MB.2 Multiband Split face: filter display with crossover handles (X) and band dots (Y gain), spectrum behind, band rows** 👁 (plan TD §MB.2; after MB.1)
 - [ ] **TD.1 Transient Detector (ST4b's detector, fixture `tools/fixtures/st4b_detector_model.py`): Bang + Amount outs, Threshold / Retrigger / Lookahead (`lead`), sidechain; Envelope Mode Gate | Trigger** (plan TD §TD.1)
 - [ ] **TD.2 Transient Detector face: scope with draggable threshold + bang ticks; Envelope Mode chips** 👁 (plan TD §TD.2; after TD.1)
+- [ ] **SL.4 Spread past 0 inverts the lane order (all spread gestures)** (plan SL.4; user 2026-12-08)
+- [ ] **SL.5 Per-lane DATA for meta engines: Stereo Imager curve per lane, Scale (any data knob) with lane values + spread** 👁 (plan SL.5; user 2026-12-08; waits for the user's yes on the design)

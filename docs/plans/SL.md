@@ -61,3 +61,28 @@ Supersedes SI.5 and Q?-SI.4-a (the "pairs" question: answered — a stereo lane 
   signal alone (float tolerance); a lane value on lane k changes only lane k; interpreter == JIT; RtScope;
   test_parallel scenario; convolver memory for N = 8 ≈ one IR + 8 histories (asserted).
 - Bench (ship): Stereo Imager and Compressor on 8 stereo lanes vs 8 separate modules.
+
+## SL.4 Spread past 0 inverts (user 2026-12-08: "dragging it one way spreads the values over a region, but if i drag it the other way down to 0 and past that it should invert"; views + one op; `pq_tests_views` + `pq_tests_document`)
+- Storage and lowering already allow lo > hi (= lanes in reversed order). Remove `if (lo > hi) swap` in
+  `ops::setLaneSpread` (edit_lanes.cpp) and let the shared spread drag (`ValueElement::spreadBegin / spreadMove`,
+  panel/elements.cpp) cross zero width instead of collapsing / clamping, for the symmetric drag and the Ctrl one-end
+  drag. Comments that say lo ≤ hi; hover text shows the direction (e.g. "−20 % … +20 % (reversed)").
+- Every element using the shared gesture gets it (knob, slider, number, XY, arc, tempo slider, EQ node bar).
+- Tests (real dispatch): drag out, back through 0, past it → lane order reversed (ticks and the lowered per-lane
+  value), one undo step; Ctrl one-end crossing.
+
+## SL.5 Per-lane DATA for meta engines: Stereo Imager curve + Scale per lane (user 2026-12-08: "draw unique curves to each … apply a spread to the scale"; document model change — design restated to the user, waits for a yes)
+- A meta engine's DATA record stays the All record. New: optional whole-record lane overrides on the instance
+  (lane i → record), and per-field lane offsets + spread for numeric data fields stored in the instance's settings
+  with the value-block naming (`<field>__l<i>`, `<field>__sp_lo/hi/shape/seed`), resolved per lane exactly like a
+  value block (`clamp01(All + spread_i + off_i)` in the field's knob space). One general mechanism: any data knob
+  (Imager Scale / Boost, Convolution prep knobs) gets lane tabs + spread; any data-editing face that reads the shown
+  lane can edit a lane's record.
+- Instance k of a replicated group (SL.3) gets lane k's resolved record; the link prepares per instance off-thread
+  (`MetaSlot` learns its instance), identical records share one kernel through `ConvKernelCache`.
+- Stereo Imager face: on lane tab k the curve editor edits lane k's record (first edit copies All's curve into it);
+  All's curve drawn as a faint ghost behind it; lanes without their own curve follow All; the lane-tab "own values"
+  mark, Reset lane / Copy lane to All include these overrides; `setLaneCount` / Stereo ↔ Mono drops lanes that no
+  longer exist (as value-block lane values do).
+- Tests: per-lane curves → lane k's rendered output equals the plain module with that curve; Scale spread Even over
+  4 lanes → lanes get the expected scales; undo per gesture; JIT == interpreter; the panel through real dispatch.
