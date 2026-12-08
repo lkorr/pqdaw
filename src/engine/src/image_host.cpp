@@ -183,7 +183,18 @@ void reduceKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
       if (gain[f * 8 + last] != 0.0f) out[f] = in[f * inStride + last];
     return;
   }
-  // Highest / Lowest / Loudest and bool any / all keep the block lane mask: their comparisons skip NaN.
+  // Highest / Lowest / Loudest and bool any / all: per frame over the lanes whose gain is ≠ 0 (PX.8: a lane that starts
+  // at frame k counts from k — not from the block's start, a timing that would grow with the block —, a parked voice
+  // not at all); a frame without such a lane keeps the block lane mask (the lanes' own values, as before). Their
+  // comparisons skip NaN.
+  if (gain != nullptr) {
+    const __m256 z = _mm256_setzero_ps();
+    for (uint32_t f = 0; f < a.frames; ++f) {
+      const uint32_t live = mask & static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(gain + f * 8), z, _CMP_NEQ_OQ)));
+      out[f] = reduceFrame(ri, in + f * inStride, out[f], live != 0 ? live : mask, last);
+    }
+    return;
+  }
   for (uint32_t f = 0; f < a.frames; ++f) out[f] = reduceFrame(ri, in + f * inStride, out[f], mask, last);
 }
 
@@ -1546,32 +1557,38 @@ void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent
 void ImageHost::transportRamp(ExtRun& e, const TransportSnapshot& tr, uint32_t frames) noexcept {  // RT-safe
   const bool beatOnly = e.src == Src::TransportBeat;
   const double bpb = tr.beatsPerBar > 0.0 ? tr.beatsPerBar : 4.0;
-  const __m256d beat0 = _mm256_set1_pd(tr.beat), step = _mm256_set1_pd(tr.beatsPerFrame);
   const __m256d bar0 = _mm256_set1_pd(tr.barStartBeat), bars = _mm256_set1_pd(bpb);
   const __m128 one = _mm_set1_ps(1.0f), below = _mm_set1_ps(0.99999994f);
-  __m256d idx = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
   const __m256d four = _mm256_set1_pd(4.0);
-  uint32_t f = 0;
-  for (; f + 4 <= frames; f += 4, idx = _mm256_add_pd(idx, four)) {
-    const __m256d beat = _mm256_add_pd(beat0, _mm256_mul_pd(idx, step));
-    if (beatOnly) {
-      _mm_storeu_ps(e.own + f, _mm256_cvtpd_ps(beat));
-      continue;
+  // Frames [from, to) on the line beat0 + (f − from) · step (PX.8: a jump inside the block starts a second line).
+  auto line = [&](uint32_t from, uint32_t to, double beat0, double step) noexcept {
+    const __m256d b0 = _mm256_set1_pd(beat0), st = _mm256_set1_pd(step);
+    __m256d idx = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+    uint32_t f = from;
+    for (; f + 4 <= to; f += 4, idx = _mm256_add_pd(idx, four)) {
+      const __m256d beat = _mm256_add_pd(b0, _mm256_mul_pd(idx, st));
+      if (beatOnly) {
+        _mm_storeu_ps(e.own + f, _mm256_cvtpd_ps(beat));
+        continue;
+      }
+      const __m256d b = _mm256_div_pd(_mm256_sub_pd(beat, bar0), bars);
+      const __m128 ph = _mm256_cvtpd_ps(_mm256_sub_pd(b, _mm256_floor_pd(b)));
+      _mm_storeu_ps(e.own + f, _mm_blendv_ps(below, ph, _mm_cmplt_ps(ph, one)));
     }
-    const __m256d b = _mm256_div_pd(_mm256_sub_pd(beat, bar0), bars);
-    const __m128 ph = _mm256_cvtpd_ps(_mm256_sub_pd(b, _mm256_floor_pd(b)));
-    _mm_storeu_ps(e.own + f, _mm_blendv_ps(below, ph, _mm_cmplt_ps(ph, one)));
-  }
-  for (; f < frames; ++f) {
-    const double beat = tr.beat + static_cast<double>(f) * tr.beatsPerFrame;
-    if (beatOnly) {
-      e.own[f] = static_cast<float>(beat);
-      continue;
+    for (; f < to; ++f) {
+      const double beat = beat0 + static_cast<double>(f - from) * step;
+      if (beatOnly) {
+        e.own[f] = static_cast<float>(beat);
+        continue;
+      }
+      const double b = (beat - tr.barStartBeat) / bpb;
+      const float ph = static_cast<float>(b - std::floor(b));
+      e.own[f] = ph < 1.0f ? ph : 0.99999994f;
     }
-    const double b = (beat - tr.barStartBeat) / bpb;
-    const float ph = static_cast<float>(b - std::floor(b));
-    e.own[f] = ph < 1.0f ? ph : 0.99999994f;
-  }
+  };
+  const uint32_t j = std::min(tr.jumpFrame, frames);
+  line(0, j, tr.beat, tr.beatsPerFrame);
+  if (j < frames) line(j, frames, tr.jumpBeat, tr.jumpBeatsPerFrame);
 }
 
 float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t frames) noexcept {  // RT-safe
@@ -1580,7 +1597,7 @@ float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t f
     return chans != nullptr && e.index < count && chans[e.index] != nullptr ? chans[e.index] : zeros_;
   };
   auto rampValue = [&](uint32_t f) noexcept -> float {
-    const double beat = tr.beat + static_cast<double>(f) * tr.beatsPerFrame;
+    const double beat = tr.beatAt(f);
     if (e.src == Src::TransportBeat) return static_cast<float>(beat);
     const double bars = (beat - tr.barStartBeat) / (tr.beatsPerBar > 0.0 ? tr.beatsPerBar : 4.0);
     const float ph = static_cast<float>(bars - std::floor(bars));
@@ -1604,7 +1621,7 @@ float* ImageHost::resolveGlobal(ExtRun& e, const ProcessContext& ctx, uint32_t f
         splat8(e.own, dsp::boolMask(tr.playing));
         return e.own;
       }
-      for (uint32_t f = 0; f < frames; ++f) e.own[f] = dsp::boolMask(tr.playing);
+      for (uint32_t f = 0; f < frames; ++f) e.own[f] = dsp::boolMask(tr.playingAt(f));  // PX.8: a count-in's end
       return e.own;
     case Src::TransportBeat:
     case Src::TransportBarPhase:

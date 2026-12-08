@@ -73,6 +73,19 @@ struct TransportSnapshot {
   bool loopActive = false;
   double loopStartBeat = 0.0, loopEndBeat = 0.0;
   int64_t loopStartSample = 0, loopEndSample = 0;
+  // PX.8: a jump of the song position inside the block — an arrangement-loop wrap, or the transport starting where a
+  // count-in ends — at frame jumpFrame (kNoJump: none): from that frame the position is jumpBeat + (f − jumpFrame) ·
+  // jumpBeatsPerFrame (and playing). transport.beat / bar phase follow it per frame (the first jump of a block: a loop
+  // shorter than a block wraps again only from the next block on); the fields above still describe frame 0.
+  static constexpr uint32_t kNoJump = 0xFFFFFFFFu;
+  uint32_t jumpFrame = kNoJump;
+  double jumpBeat = 0.0, jumpBeatsPerFrame = 0.0;
+  // The song position in beats at block frame f (the ramp transport.beat carries). RT-safe.
+  double beatAt(uint32_t f) const noexcept {
+    return f < jumpFrame ? beat + static_cast<double>(f) * beatsPerFrame
+                         : jumpBeat + static_cast<double>(f - jumpFrame) * jumpBeatsPerFrame;
+  }
+  bool playingAt(uint32_t f) const noexcept { return f < jumpFrame ? playing : true; }
 };
 
 // One voice group (8 lanes) for this block, filled by the VoiceEngine (voices.h, T1.8) or a test harness.

@@ -166,6 +166,55 @@ Questions (Q?-PX.0-a … -c, for the user): X1's threshold (parallel only above 
 playhead's rate (30 Hz with the readout grid, 60 Hz, or the display); X3 the engine block (256 when the device
 buffer allows).
 
+### X3 inventory (PX.8): what the engine evaluates once per block, at 64 and at 256 frames
+
+User 2026-12-07 (Q?-PX.0-c): block 256 when the device buffer is ≥ 256 (64 below), provided nothing evaluated once per
+block becomes audibly coarser. Every per-block decision found in the engine, the host and the app (code read:
+`image_host`, `voices`, `timeline`, `automation`, `live_input`, `clip_player`, `note_stage` / `arp`, `plugin_slot`,
+`project_program`, `audio_output`, `block_adapter`, `audio_workers`); "audible?" is measured where a measurement exists
+(tests/app/test_block_size.cpp, renders at blocks 16 (reference) / 64 / 256 in 256-frame images), else argued.
+**Sub-blocks** (`Timeline::subBlocksAhead` → `Engine::process`): a block in which an automation lane moves (a segment
+between different values or a jump, from `AutomationImage::movesIn`'s merged intervals; PDC-shifted lanes included),
+the arrangement loop wraps, or a count-in ends runs as 64-frame sub-blocks, each exactly as a 64-frame device block.
+A block that applies a transport command (Play, Locate) is not foreseen (the command is taken inside the block).
+
+| Item | Rate today (64) | At 256 | Audible? | Action |
+|---|---|---|---|---|
+| Note on / off, Pitch / Gain events (timeline, auditions, note stages) | sample-accurate: voice.gate / trigger / hz / cents and the lane gain per sample from the event's frame | same | no: one note at 4 off-grid starts: the same onset sample at 16 / 64 / 256 (0 samples); max \|256 − 64\| 3.1e-5 (16 against either: 4.6e-3 in a note's first frames, the note-on's param ramps, the same at 64) | none |
+| Live MIDI / keyboard | stamp → engine time + one device period (+ the FIFO): frame-exact, drained once per block | same (latency = the device period, not the block) | no (0 samples) | none |
+| Param-rate voice signals (velocity, release, ratio, key, …; pressure / timbre at the block's end) | per lane per block, read by audio-rate ops through the 20 ms param ramps | a retrigger / note-off's value applies to up to 255 earlier frames of that lane (was 63) | no: those frames are the old note's sustain / release under the 20 ms ramp; MPE expression is ramped like any param | none |
+| Params (knobs, macros, mixer, wire amounts, control mappings) | value per block; every audio-rate read ramped linearly over 20 ms (TX.smooth) | targets every 5.3 ms (UI drags / MIDI CC arrive at 60 – 1000 Hz anyway) | no: the ramp, not the block, sets the smoothness | none |
+| Automation lanes (`Timeline::writeAutomatedParams`: one value per lane per block) | the lane's value every 1.33 ms, then the 20 ms ramp | whole 256 blocks would step every 5.33 ms: measurably coarser | **kept at 64**: a block in which any lane moves runs as 64-frame sub-blocks; blocks where every lane holds run whole (nothing changes there) | sub-blocks (the lane is read at the (sub-)block's frame 0, as before) |
+| Tuning-param automation (tuning node tap) | per sample | same | — | none |
+| Unramped discrete inputs (mux / demux index, counts, follower times, delay_fade delay, noise_step design) under automation | a change applies at a 64-frame block: within the block | the same 64-frame granularity (the moving block runs as sub-blocks) | not coarser | sub-blocks |
+| transport.beat / barPhase / playing (synced LFOs, MSEG sync) | per-frame ramp from frame 0's snapshot; a loop wrap or a count-in's end inside the block showed only from the next block (≤ 63 frames late) | would be ≤ 255 frames (5.3 ms) late: a synced LFO's reset off the loop's downbeat | **made frame-exact at every block**: `TransportSnapshot::jumpFrame` (the block's first jump); and such a block runs as 64-frame sub-blocks anyway (everything else per block in it as at 64) | fixed |
+| Tempo within a block | bpm of frame 0, beat ramp linear in the block | error ½ · Δ(beats/frame) · N² at a block end: 2.1e-5 beats for 60 → 240 BPM over 2 s (1.3e-6 at 64) | no (a 1/16-beat LFO's phase off by 3e-4 cycles, re-anchored every block) | none |
+| Voice reducers voice_highest / lowest / loudest, bool any / all | block lane mask: a lane starting at frame k counts its reset values from frame 0 (Q61's open gap) | from 255 frames before the onset (e.g. voice_lowest of an envelope drops 5.3 ms early) | yes in principle (a modulation edge early by up to a block) | **made per frame**: the lanes with gain ≠ 0, the block mask in a frame without one |
+| Voice end, compaction, steal "Quietest" | at the block end (end: CPU only; compaction bit-exact; quietest from the last block's peak) | same, coarser by a block | no (nothing audible depends on when a free lane is reclaimed) | none |
+| Deferred note start (headroom lanes exhausted: > polyphony + 8 voices at once) | at the first block after the victim's 3 ms fade: 144 – 207 frames late | 144 – 399 frames | overload path only (counted: VoiceStats::deferredStarts) | none (noted) |
+| Note-stage (arp) params modulated by a cable | the bus's last value per block | value up to a block old at a step | no: discrete steps take a value ≤ 5.3 ms old; step times themselves are frame-exact (song runs) | none |
+| Clip player | RePitch on a fixed song-time grid (kRePitchGrid), stretch schedules in song time: block-independent | same | — | none |
+| Image swap / crossfade, transport commands (Play, Stop, Locate) | at the next block's frame 0 | ≤ 5.3 ms later after the UI event | no (UI latency; the positions themselves are exact) | none |
+| Swap glide of an edited sounding note (bug-live-shape) | min(5 ms, rest of block) = ≤ 1.3 ms | up to the intended 5 ms | better | none |
+| Meters, analysis taps, voice taps, playhead reports | per block (meters peak / ms; taps written per block; voice-tap stride block / 8; reports every block) | per 5.3 ms; read at ≤ 100 Hz | no (visual) | voice-tap stride fixed at 8 frames (the faces' glow density unchanged) |
+| Sleep / idle-unit decisions, MT gate | per block, from the whole block's inputs (a waking source runs its whole block) | same | no (exact) | none |
+| Plugins (VST3 / CLAP) | process per engine block; changed params as one point at offset 0 | block = 256 (setupProcessing max 64 → 256); automated params as at 64 (a moving lane's block runs as 64-frame sub-blocks, the plugin gets 64-frame calls there); knob / CC points every 5.3 ms | as every host at a 256 buffer; plugins smooth their own params | none |
+| MT worker dispatch (MT.1) | one task-graph dispatch per block (≤ 2 wakes) | one per 256 block (four per split block); units still touch only their own memory | no (scheduling, not signal) | none |
+| MTS-ESP tables (master) | per block | per 5.3 ms | no (clients read per their own block) | none |
+| Block adapter / latency / PDC | 64 direct when it divides the buffer, else FIFO +64 | buffer < 256: 64 as before; ≥ 256: the largest divisor in [64, 256] (multiple of 16: 256, 240 for 480, 192 for 384) direct, else 64 as before: no added latency (Q?-PX.8-a); PDC is per unit, independent of the block | — | `engine::engineBlockFor`, chosen at every device (re)open; images 64 / 256 (`engineImageBlockFor`; a change of geometry rebuilds the engine as a rate change does) |
+| Offline render (export, freeze, clip waves, note previews) | 64 | 256 (`LinkConfig::blockFrames`) | as a ≥ 256-buffer device plays it; a 64-buffer device differs only by the param stepping above (bit exactness not required) | 256: the speed (S5 row), and the common live case |
+
+Measured (PX.8, tests/app/test_block_size.cpp, check build, against 16-frame blocks): Utility Gain 0 ↔ −24 dB every
+62.5 ms: error −40.21 dB @64 / −40.22 dB @256 (gain max deviation 0.152 / 0.152 dB, stepping 0.0025 / 0.0025 dB rms);
+Low Pass 200 Hz ↔ 10 kHz every 0.25 s: −51.42 / −51.42 dB; a gain jump off the block grid: 256 = 64 bit for bit, one
+split block in 2 s; a synced LFO across a wrap at frame 128 of a 256 block: max |256 − 16| = 0; one note at four
+off-grid starts: same onset sample at 16 / 64 / 256, max |256 − 64| 3.1e-5.
+Gain (release, pq_bench_scenarios, ns per frame at 64 → 256, three runs on a shared machine): session (12 MIDI + 4 audio
++ limiter) 1151 → 864, 1023 → 788, 966 → 807 (**−16 … −25 %, ≈ −23 %**); default 16 × 4 voices 435 → 345, 440 → 336
+(−21 … −24 %); Operator 16 × 4 voices 1185 → 1136, 1223 → 1098, 1147 → 1058 (−4 … −10 %). In direct mode a 256 / 512
+device buffer's callback runs 1 / 2 blocks of 256 instead of 4 / 8 of 64, so its load moves by the same ratio. Blocks
+in which automation moves run as 64-frame sub-blocks and cost what 64 costs (the check itself: one binary search).
+
 ## Results
 
 PX.2 (2026-12-07, ship, same method as §Baseline: own instances, null device, PQ_NO_MIDI, scratch settings / caches,

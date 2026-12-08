@@ -64,7 +64,9 @@
 // moveBudgetFrames together with the block's compaction (which gets what is left); a Sync that does not fit, or
 // whose note or source is not sounding, is refused (refusedSyncs). The same gain is handed to the image (VoiceGroupIO::gain): audio-rate
 // voice_sum and voice sends inside the patch select and weight lanes by it, voice_last reads its lane only where
-// the gain ≠ 0 (docs/QUESTIONS.md Q61 option A); voice_highest / lowest / loudest keep the block lane mask.
+// the gain ≠ 0 (docs/QUESTIONS.md Q61 option A); voice_highest / lowest / loudest (and bool any / all) take per frame
+// the lanes whose gain ≠ 0, the block lane mask in a frame without one (PX.8: a lane counts from its onset, whatever
+// the block).
 // Stealing (live voices ≥ maxVoices): released voices are taken before held ones; among them the oldest
 // (StealPolicy::Oldest) or the quietest (StealPolicy::Quietest: lowest peak of the monitored outputs over the last
 // block; ties → oldest). The victim fades in its lane; the new note starts in a free lane at its frame. Without a

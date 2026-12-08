@@ -15,8 +15,9 @@
 //   mostly idle/64 tracks, 4 sounding   60 MIDI tracks without notes + 4 with a held chord
 //   session/…   a mixed project: 12 MIDI tracks (3 instruments × 4, 4 voices each, EQ + Compressor), 4 Beats-warped
 //               audio tracks with an EQ, a Limiter on the master
-// Block size: the engine's image block (LinkConfig::blockFrames). The app runs 64 whatever the device buffer is (the
-// BlockAdapter re-blocks), so "256" rows are what a larger engine block WOULD cost, not what the app does today.
+// Block size: the engine block the rows run ("@256": 256 frames; none: 64), in images of that block (LinkConfig::
+// blockFrames). PX.8: the app's images are 256 frames and the engine runs 256 (or a divisor ≥ 64 of the buffer) / 64 by the device buffer
+// (engine::engineBlockFor): "@64 in 256" rows run 64-frame blocks in 256-frame images (a device buffer < 256).
 // Every row prints "% of a core" = ns per block / the block's period at 48 kHz.
 // Sampling profile (no admin rights, no external profiler): with PQ_BENCH_SAMPLE=<file> every scenario then runs 4 s
 // more while a second thread suspends the audio thread ~4000 times a second and records its instruction pointer; the
@@ -181,12 +182,12 @@ struct Rig {
   std::vector<std::shared_ptr<TapRing>> taps;
   // sleepMs: the engine's idle gate (the app: 250); play: start the transport; baseline: the units compiled for
   // x86-64-v3 (what the AOT seed next to pqdaw.exe holds for the stock units: jit::Target::Baseline) instead of the host.
-  Rig(Proj& p, uint32_t blockFrames, bool play = true, float sleepMs = 0.0f, bool baseline = false)
+  Rig(Proj& p, uint32_t blockFrames, bool play = true, float sleepMs = 0.0f, bool baseline = false, uint32_t imageFrames = 0)
       : block(blockFrames), l(blockFrames), r(blockFrames) {
     app::LinkConfig c;
     c.compileThread = false;
     c.sleepAfterMs = sleepMs;
-    c.blockFrames = blockFrames;
+    c.blockFrames = imageFrames != 0 ? imageFrames : blockFrames;
     c.maxVoices = 64;
     c.jit = true;
     if (baseline) {
@@ -317,8 +318,9 @@ private:
 
 template <class Build>
 void scenario(bench::Runner& runner, std::string name, Build build, uint32_t blockFrames = 64, bool play = true, float sleepMs = 0.0f,
-              bool baseline = false) {
-  if (blockFrames != 64) name += " @" + std::to_string(blockFrames);
+              bool baseline = false, uint32_t imageFrames = 0) {
+  if (imageFrames != 0 && imageFrames != blockFrames) name += " @" + std::to_string(blockFrames) + " in " + std::to_string(imageFrames);
+  else if (blockFrames != 64) name += " @" + std::to_string(blockFrames);
   if (baseline) name += " (x86-64-v3 code)";
   runner.add(name, [=](bench::Context& c) {
     Proj p;
@@ -331,7 +333,7 @@ void scenario(bench::Runner& runner, std::string name, Build build, uint32_t blo
       std::filesystem::create_directories(to, ec);
       if (!saveProject(to, p.store).ok()) std::fprintf(stderr, "  (could not save %s)\n", to.c_str());
     }
-    Rig rig(p, blockFrames, play, sleepMs, baseline);
+    Rig rig(p, blockFrames, play, sleepMs, baseline, imageFrames);
     if (!play && sleepMs > 0.0f) {  // how long the stopped project takes to fall asleep (tails, releases), up to 2 min
       double seconds = 1.0;  // the rig's own second after the stop
       for (; !rig.link->engine().asleep() && seconds < 120.0; seconds += 0.25)
@@ -454,13 +456,13 @@ int main(int argc, char** argv) {
   for (const uint32_t v : {8u, 16u, 64u})
     scenario(runner, "synth/default " + std::to_string(v) + " voices", [=](Proj& p) { (void)p.midi("", v); }, 64, true, 0.0f, true);
   scenario(runner, "synth/operator 64 voices", [](Proj& p) { (void)p.midi("module:operator", 64); }, 64, true, 0.0f, true);
-  for (const uint32_t bf : {64u, 32u, 128u, 256u}) {
+  for (const uint32_t bf : {64u, 32u, 128u, 256u, 0u}) {  // 0: PX.8's 64 in 256
     scenario(runner, "synth/default 16 tracks x 4 voices", [](Proj& p) {
       for (uint32_t t = 0; t < 16; ++t) (void)p.midi("", 4);
-    }, bf);
+    }, bf != 0 ? bf : 64, true, 0.0f, false, bf != 0 ? 0 : 256);
     scenario(runner, "synth/operator 16 tracks x 4 voices", [](Proj& p) {
       for (uint32_t t = 0; t < 16; ++t) (void)p.midi("module:operator", 4);
-    }, bf);
+    }, bf != 0 ? bf : 64, true, 0.0f, false, bf != 0 ? 0 : 256);
   }
   // How the cost per track grows with the number of tracks (the units' code and buffers against the caches).
   for (const char* inst : {"", "module:operator"})
@@ -626,6 +628,11 @@ int main(int argc, char** argv) {
   });
   // ---- a mixed session ----
   for (const uint32_t bf : {64u, 32u, 128u, 256u}) scenario(runner, "session/12 midi + 4 audio + master limiter", session, bf);
+  // PX.8: a device buffer < 256 (64-frame blocks in the app's 256-frame images) against 64 in 64.
+  scenario(runner, "session/12 midi + 4 audio + master limiter", session, 64, true, 0.0f, false, 256);
+  scenario(runner, "heavy/operator 64 tracks x 64 voices", [](Proj& p) {
+    for (uint32_t t = 0; t < 64; ++t) (void)p.midi("module:operator", 64);
+  }, 256);
   scenario(runner, "session/12 midi + 4 audio + master limiter", session, 64, true, 0.0f, true);
   return runner.main(argc, argv);
 }

@@ -17,6 +17,19 @@
 
 namespace pq::app {
 
+uint32_t deviceEngineBlock(uint32_t deviceFrames, uint32_t imageFrames) {
+  uint32_t cap = imageFrames;
+  if (const char* e = std::getenv("PQ_ENGINE_BLOCK"); e != nullptr && *e != '\0') {
+    const long n = std::strtol(e, nullptr, 10);
+    if (n >= 1 && static_cast<uint32_t>(n) < cap) cap = static_cast<uint32_t>(n);
+  }
+  return engine::engineBlockFor(deviceFrames, cap);
+}
+
+uint32_t deviceImageBlock(uint32_t deviceFrames) {
+  return engine::engineImageBlockFor(deviceEngineBlock(deviceFrames));
+}
+
 namespace {
 
 double residentClock() {  // PF.9b: ResidentMemory's seconds
@@ -478,7 +491,8 @@ void AudioOutput::onStreamChanged(void* self, const engine::StreamInfo& info) {
   bool prepared = true;
   if (outs != o.engineOuts_ || clickOuts != o.clickOuts_ || info.bufferFrames != o.status().stream.bufferFrames ||
       std::min(info.inputChannels, engine::kMaxChannels) != o.engineIns_)
-    prepared = o.prepareAdapter(info.inputChannels, info.outputChannels, eng.config().blockFrames, info.bufferFrames);
+    prepared = o.prepareAdapter(info.inputChannels, info.outputChannels,
+                                deviceEngineBlock(info.bufferFrames, eng.config().blockFrames), info.bufferFrames);
   // T6.4: live notes play one device period (plus the adapter's FIFO) after their stamp: a constant latency.
   eng.liveInput().setLatency(info.bufferFrames + o.adapter_.latencyFrames());
   // T6.7: the record latency's device part (input and output paths, each with the adapter's FIFO).
@@ -584,7 +598,7 @@ void AudioOutput::openFallback(const OutputConfig& c, std::string why) {
   sc.bufferFrames = 256;
   silence_.store(false, std::memory_order_relaxed);
   auto opened = null->open(sc, {&AudioOutput::onDevice, this});
-  if (!opened || !prepareAdapter(0, 2, eng.config().blockFrames, 256)) {
+  if (!opened || !prepareAdapter(0, 2, deviceEngineBlock(256, eng.config().blockFrames), 256)) {
     std::fprintf(stderr, "pqdaw: audio unavailable: playback is silent and does not advance\n");
     fallback_ = true;
     {
@@ -613,7 +627,6 @@ void AudioOutput::openFallback(const OutputConfig& c, std::string why) {
 
 bool AudioOutput::openDevice(const OutputConfig& c) {
   engine::Engine& eng = *engine_.load();
-  const uint32_t block = eng.config().blockFrames;
   const uint32_t engineRate = static_cast<uint32_t>(std::lround(eng.config().sampleRate));
   std::string why;
   if (factory_.allowEnvDisable && std::getenv("PQ_NO_AUDIO_DEVICE") != nullptr) {
@@ -645,6 +658,8 @@ bool AudioOutput::openDevice(const OutputConfig& c) {
         why = opened.error().message;
       } else {
         const engine::StreamInfo& si = *opened;
+        // PX.8: the engine block follows the device buffer (engine::engineBlockFor: up to 256 from a 256-frame buffer on).
+        const uint32_t block = deviceEngineBlock(si.bufferFrames, eng.config().blockFrames);
         if (!prepareAdapter(si.inputChannels, si.outputChannels, block, si.bufferFrames)) {
           why = "invalid stream configuration";
           dev->close();

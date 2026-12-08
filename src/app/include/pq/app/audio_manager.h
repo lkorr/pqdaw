@@ -79,6 +79,7 @@ public:
   AudioOutput& output() noexcept { return *output_; }
   ProjectLink& link() noexcept { return link_; }
   uint64_t rateChanges() const noexcept { return rateChanges_; }
+  uint64_t engineRebuilds() const noexcept { return engineRebuilds_; }  // PX.8: rate or engine-block changes
   const std::string& lastError() const noexcept { return lastError_; }
 
   // ---- views::AudioPrefsPort (UI thread) ----
@@ -144,6 +145,9 @@ private:
   std::optional<std::vector<engine::AsioDriverEntry>> asioCache_;
   uint64_t seenHardware_ = 0, seenRevision_ = 0;
   uint64_t rateChanges_ = 0;
+  uint64_t engineRebuilds_ = 0;  // PX.8: rate or block changes that rebuilt the engine
+  // PX.8: the buffer asked for at the last stream seen, and the one the stream ran (0: none yet).
+  uint32_t bufferAsked_ = 0, bufferGot_ = 0;
   std::string lastError_;
   bool opening_ = false;
   uint32_t requestedInputs_ = 0;  // T6.7b: wantedInputs() at the last open (what was asked for)  // T6.7b: inside open() (a link callback during a rate change does not reopen)

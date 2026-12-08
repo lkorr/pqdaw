@@ -98,6 +98,15 @@ AudioDeviceManager::AudioDeviceManager(ProjectLink& link, const views::AudioSett
   requestedInputs_ = wantedInputs();
   c.sampleRate = engineRate(link_);
   settings_.sampleRate = c.sampleRate;
+  // PX.8: the images for the buffer asked for, before the first open (the app's link is usually made at it already).
+  if (const uint32_t block = deviceImageBlock(settings_.bufferFrames); block != link_.config().blockFrames) {
+    if (Status st = link_.setBlockFrames(block); !st.ok()) {
+      lastError_ = st.error().message;
+      std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());
+    } else {
+      ++engineRebuilds_;
+    }
+  }
   output_ = std::make_unique<AudioOutput>(link_.engine(), c, hooks_.factory);
   output_->setCuePair(settings_.cueOutput);
   output_->setNotify(&AudioDeviceManager::onOutput, this);
@@ -173,6 +182,20 @@ bool AudioDeviceManager::poll() {
     save();
     changed = true;
   }
+  // PX.8: the stream runs a buffer whose engine block wants images of another block than the engine's (the driver's
+  // own buffer, a fallback to the null device): rebuild at it and reopen, once per buffer seen.
+  if ((st.state == OutputStatus::State::Running || st.state == OutputStatus::State::Suspended ||
+       st.state == OutputStatus::State::Fallback) && st.stream.bufferFrames != 0 && !st.rateMismatch) {
+    const bool seen = bufferAsked_ == settings_.bufferFrames && bufferGot_ == st.stream.bufferFrames;
+    bufferAsked_ = settings_.bufferFrames;
+    bufferGot_ = st.stream.bufferFrames;
+    if (!seen && deviceImageBlock(bufferGot_) != link_.config().blockFrames) {
+      std::printf("pqdaw: audio: the device runs %u-frame buffers: the engine follows (%u-frame images)\n", bufferGot_,
+                  deviceImageBlock(bufferGot_));
+      open(settings_);
+      changed = true;
+    }
+  }
   if (changed) {  // T6.7b: the strips list the device's inputs; a bound learnt from the opened driver may differ
     link_.setAvailableInputs(std::max(deviceInputs(), st.stream.inputChannels));
     onInputUse();
@@ -229,13 +252,18 @@ void AudioDeviceManager::reinitialiseMtsEsp() {
 
 void AudioDeviceManager::open(const views::AudioSettings& s) {
   opening_ = true;
-  if (s.sampleRate != engineRate(link_)) {
+  // PX.8: the images' block for the device's buffer — the one it ran at for these settings when known (a driver that
+  // chose its own, shared WASAPI's period, the null device's 256), else the one asked for.
+  const uint32_t block = deviceImageBlock(s.bufferFrames == bufferAsked_ && bufferGot_ != 0 ? bufferGot_ : s.bufferFrames);
+  const bool rate = s.sampleRate != engineRate(link_);
+  if (rate || block != link_.config().blockFrames) {
     output_->close();  // the old engine is not called again
-    if (Status st = link_.setSampleRate(s.sampleRate); !st.ok()) {
+    if (Status st = link_.setEngine(s.sampleRate, block); !st.ok()) {
       lastError_ = st.error().message;
       std::fprintf(stderr, "pqdaw: audio: %s\n", lastError_.c_str());
     } else {
-      ++rateChanges_;
+      rateChanges_ += rate ? 1u : 0u;
+      ++engineRebuilds_;
     }
     output_->rebind(link_.engine());
   }

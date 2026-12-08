@@ -127,6 +127,7 @@ struct EngineStats {
   uint64_t auditions = 0;
   uint64_t auditionOffs = 0;    // audition note-offs sent
   uint64_t panics = 0;          // M6 review L16: panic() requests taken
+  uint64_t subBlockSplits = 0;  // PX.8: blocks run as kEngineSubBlockFrames sub-blocks (Timeline::subBlocksAhead)
 };
 
 class Engine {
@@ -237,6 +238,10 @@ public:
   void setEventProbe(uint32_t slot, EventProbe* probe);
 
   // ---- Audio thread ----
+  // One engine block (any frame count up to the config's blockFrames). PX.8: a block larger than
+  // kEngineSubBlockFrames in which the timeline foresees a change that one value per block would make coarser
+  // (Timeline::subBlocksAhead) runs as consecutive sub-blocks of kEngineSubBlockFrames (the last one shorter), each
+  // exactly as a device calling with that block would run it. RT-safe.
   void process(const AudioBlock& block) noexcept;  // RT-safe
   AudioCallback callback() noexcept { return {&Engine::onBlock, this}; }
   const EngineStats& stats() const noexcept { return stats_; }
@@ -316,6 +321,7 @@ private:
   static void onHook(void* self, int64_t sampleTime, uint32_t frames, TransportSnapshot& transport,
                      std::span<float> params) noexcept;  // T6.6: the timeline's hook, then the metronome
   void mixClicks(const AudioBlock& block) noexcept;     // T6.6
+  void processBlock(const AudioBlock& block) noexcept;  // PX.8: process() for one (sub-)block. RT-safe.
 
   EngineConfig cfg_;
   std::unique_ptr<Timeline> timeline_;

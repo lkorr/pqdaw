@@ -4762,3 +4762,13 @@ undo step), a drop line shows the slot, release commits; back between the neighb
 stacked display (no draw tool) now takes a vertical drag as TILT (down raises the view, 0 … +45°, double-click resets,
 view state), so a press on the display no longer selects / moves the Wavetable module in the patch canvas (its frame,
 header and other empty face areas still do). Say if the drag direction should be reversed.
+
+## Q?-PX.8-a · Engine block 256: buffers ≥ 256 that 256 does not divide
+- **Context**: PX.8 (docs/plans/PX.md "X3 inventory"). "256 when the device buffer is ≥ 256" literally would put a 480 /
+  384 buffer (shared WASAPI at 48 kHz, some ASIO drivers) in the adapter's FIFO mode at 256: +256 frames of latency and
+  one or two engine blocks per callback (a load that alternates).
+- **Options**: (1) the largest divisor of the buffer in [64, 256] that is a multiple of 16 (480 → 240, 384 → 192;
+  direct, no added latency); (2) 256 through the FIFO; (3) 64 unless 256 divides the buffer.
+- **Choice until answered**: (1) (`engine::engineBlockFor`). Below 256 the block is 64 as decided.
+  The one coarser item the inventory found — automation, discrete inputs
+  included — runs as 64-frame sub-blocks in the blocks where it moves, so nothing is left open there.

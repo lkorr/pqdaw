@@ -115,6 +115,13 @@ struct DeviceFactory {
   WorkingSetApi* workingSet = nullptr;
 };
 
+// PX.8: the engine block for a device buffer of `deviceFrames`: engine::engineBlockFor up to the images' block
+// `imageFrames`, capped by PQ_ENGINE_BLOCK=<n> when set (measurements: 64 runs the pre-PX.8 block). Any thread.
+uint32_t deviceEngineBlock(uint32_t deviceFrames, uint32_t imageFrames = engine::kEngineMaxBlockFrames);
+// The images' block for that device (LinkConfig::blockFrames, ProjectLink::setBlockFrames):
+// engine::engineImageBlockFor(deviceEngineBlock(deviceFrames)) — 64 or 256. Any thread.
+uint32_t deviceImageBlock(uint32_t deviceFrames);
+
 class AudioOutput {
 public:
   static constexpr float kMaxToneDb = -12.0f;

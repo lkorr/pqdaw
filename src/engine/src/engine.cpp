@@ -11,6 +11,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
+#include "pq/engine/block_adapter.h"
 #include "render_loop.h"
 
 namespace pq::engine {
@@ -375,8 +376,54 @@ void Engine::mixClicks(const AudioBlock& block) noexcept {  // RT-safe
   if (metronome_->pending()) metronome_->render(block.frameTime, block.frames, block.out, main);
 }
 
+// EX.1: the capture's chunk buffers (renderOffline allocates them before the loop) and the write position in them.
+struct Engine::CaptureRun {
+  const BusCapture* cap = nullptr;
+  std::vector<AlignedBuffer<float>> bufs;     // per bus: width channels of `chunk` frames
+  std::vector<std::vector<float*>> channels;  // per bus: its channel pointers
+  std::vector<ProjectProgram::CaptureTap> taps;
+  uint32_t pos = 0;                           // frames of the current chunk captured
+};
+
 void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
   ++stats_.blocks;
+  if (device.frames <= kEngineSubBlockFrames || program_ == nullptr || !timeline_->subBlocksAhead(device.frames)) {
+    processBlock(device);
+    return;
+  }
+  // PX.8: the block as sub-blocks, each run as a device calling with kEngineSubBlockFrames would run it (pointers into
+  // the device's buffers: frame offsets that are multiples of 16 keep their alignment).
+  ++stats_.subBlockSplits;
+  const float* in[kMaxChannels];
+  float* out[kMaxChannels];
+  const uint32_t numIn = std::min(device.numIn, kMaxChannels), numOut = std::min(device.numOut, kMaxChannels);
+  for (uint32_t f = 0; f < device.frames;) {
+    const uint32_t n = std::min(kEngineSubBlockFrames, device.frames - f);
+    for (uint32_t c = 0; c < numIn; ++c) in[c] = device.in[c] != nullptr ? device.in[c] + f : nullptr;
+    for (uint32_t c = 0; c < numOut; ++c) out[c] = device.out[c] + f;
+    AudioBlock sub = device;
+    sub.in = numIn != 0 ? in : device.in;
+    sub.numIn = numIn;
+    sub.out = out;
+    sub.numOut = numOut;
+    sub.frames = n;
+    sub.frameTime = device.frameTime + f;
+    sub.hostOffset = device.hostOffset + static_cast<int32_t>(f);
+    if (capture_ != nullptr) {  // EX.1: an offline capture writes this sub-block at its offset in the chunk
+      const uint64_t ran = program_->stats().blocks;
+      program_->setCaptureOffset(capture_->pos + f);
+      processBlock(sub);
+      if (program_->stats().blocks == ran)  // asleep: the program did not run, the sub-block is silence
+        for (const ProjectProgram::CaptureTap& t : capture_->taps)
+          for (uint16_t c = 0; c < t.width; ++c) std::memset(t.dst[c] + capture_->pos + f, 0, sizeof(float) * n);
+    } else {
+      processBlock(sub);
+    }
+    f += n;
+  }
+}
+
+void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
   // The engine's own time base (T3.17-fix1, M3 review M15b): monotonic whatever the device does (a reopened device
   // starts its frame count at 0 again), so audition note-offs and the units' sample time never go back.
   AudioBlock block = device;
@@ -505,15 +552,6 @@ void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
     quietFrames_ = 0;
   }
 }
-
-// EX.1: the capture's chunk buffers (renderOffline allocates them before the loop) and the write position in them.
-struct Engine::CaptureRun {
-  const BusCapture* cap = nullptr;
-  std::vector<AlignedBuffer<float>> bufs;     // per bus: width channels of `chunk` frames
-  std::vector<std::vector<float*>> channels;  // per bus: its channel pointers
-  std::vector<ProjectProgram::CaptureTap> taps;
-  uint32_t pos = 0;                           // frames of the current chunk captured
-};
 
 void Engine::onCaptureBlock(void* self, const AudioBlock& b) noexcept {  // RT-safe
   Engine& e = *static_cast<Engine*>(self);

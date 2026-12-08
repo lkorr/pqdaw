@@ -77,11 +77,18 @@ public:
   double valueAt(uint32_t lane, double tick) const noexcept {
     return evalAutomation(points(lane), tick, lanes_[lane].emptyValue);
   }
+  // PX.8: whether some lane's value moves (a segment between different values, or a jump) anywhere in the ticks
+  // [t0, t1) — a binary search over the image's merged motion intervals. RT-safe.
+  bool movesIn(double t0, double t1) const noexcept;
+  bool anyMotion() const noexcept { return !moveBegin_.empty(); }
+  uint32_t maxShift() const noexcept { return maxShift_; }  // the largest Lane::shift
 
 private:
   std::vector<Lane> lanes_;
   std::vector<AutomationPoint> points_;
   std::vector<uint32_t> shifted_;
+  std::vector<Ticks> moveBegin_, moveEnd_;  // PX.8: disjoint closed tick intervals of motion, ascending
+  uint32_t maxShift_ = 0;
 };
 
 // The ticks of a run of consecutive samples: tick(i) = first + step · i under a constant tempo (exact up to

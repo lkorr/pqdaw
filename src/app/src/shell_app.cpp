@@ -219,6 +219,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     const double t0 = msSinceMainEntry();
     LinkConfig lc;
     lc.sampleRate = audio.sampleRate;
+    lc.blockFrames = deviceImageBlock(audio.bufferFrames);  // PX.8 (the device manager follows the stream's buffer)
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
