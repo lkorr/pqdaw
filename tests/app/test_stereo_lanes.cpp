@@ -228,6 +228,71 @@ TEST_CASE("stereo lanes: Lanes -> Matrix -> Merge with noise on the left only �
     }
 }
 
+// Q?-SL.1-a, measured: the same chain with PLAIN rotations (every butterfly of lanes (i, i + span) turned the same way,
+// Mix 1: a' = (a − b) / √2, b' = (a + b) / √2, per ear) around per-lane delays is SILENT after the Merge — which is why
+// the stereo Matrix runs the mono-lane pattern on each ear instead (the case above: it sounds).
+TEST_CASE("stereo lanes: plain rotations instead — Lanes -> Mix -> per-lane delays -> Mix -> Merge at Mix 1 cancels to silence") {
+  constexpr uint32_t n = 4;
+  auto plainMix = [&](Circuit& c, DeviceId from, std::string_view port) {
+    std::vector<DeviceId> x;
+    for (uint32_t i = 0; i < 2 * n; ++i) x.push_back(channel(c, from, port, i));
+    const DeviceId k = c.konst(std::sqrt(0.5));
+    for (uint32_t span = 1; span < n; span *= 2)
+      for (uint32_t i = 0; i < n; ++i) {
+        if ((i & span) != 0) continue;
+        for (uint32_t ear = 0; ear < 2; ++ear) {
+          const uint32_t a = 2 * i + ear, b = 2 * (i + span) + ear;
+          const DeviceId lo = op2(c, "mul", op2(c, "sub", x[a], x[b]), k, "out", kValueOutput);
+          const DeviceId hi = op2(c, "mul", op2(c, "add", x[a], x[b]), k, "out", kValueOutput);
+          x[a] = lo, x[b] = hi;
+        }
+      }
+    std::vector<DeviceId> level = x;
+    while (level.size() > 1) {
+      std::vector<DeviceId> next;
+      for (size_t i = 0; i + 1 < level.size(); i += 2) next.push_back(pair(c, level[i], level[i + 1]));
+      level = std::move(next);
+    }
+    return level.front();
+  };
+  auto play = [&](bool second) {
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const DeviceId left = burst(c, window(c, 256.0), 7);
+    const LaneModuleRoles fan = lanes(c, LaneModule::Lanes, n, true, pair(c, left, c.konst(0.0), "out", kValueOutput));
+    const DeviceId m1 = plainMix(c, fan.group, kMainPort);
+    // A lane's delay on both of its channels: 1, 3, 4 and 2 ms.
+    const LaneModuleRoles tp = lanes(c, LaneModule::Pack, n, true);
+    const double ms[n] = {1.0, 3.0, 4.0, 2.0};
+    for (uint32_t i = 0; i < n; ++i) c.wire(c.konst(ms[i] / 1000.0), kValueOutput, tp.lane[i], kMainPort);
+    const DeviceId times = tp.group;
+    const DeviceId delay = c.atom("delay_whole");
+    setting(c, delay, "max", 0.05);
+    c.wire(m1, "out", delay, "x");
+    c.wire(times, kMainPort, delay, "time");
+    const DeviceId last = second ? plainMix(c, delay, "out") : delay;
+    const LaneModuleRoles merge = lanes(c, LaneModule::Merge, n, true, last, "out");
+    c.out(merge.group, kMainPort);
+    s.place(c.set);
+    std::vector<WireId> all;
+    for (const Wire& w : wiresOf(*s.store.current())) all.push_back(w.id);
+    const Rendered r = render(s, 160, all);
+    CAPTURE(r.error);
+    REQUIRE(r.error.empty());
+    for (const std::string& why : r.cut) CHECK_MESSAGE(why.empty(), why);  // (no cable of the hand-built chain is cut)
+    return r;
+  };
+  // The control: one Mix and the delays sound (everything is on the last lane, delayed 2 ms).
+  const Rendered one = play(false);
+  CHECK(peak(one.L) > 0.1);
+  const Rendered r = play(true);
+  MESSAGE("plain rotations at Mix 1: Mix -> delays -> Merge peak L " << peak(one.L) << "; Mix -> delays -> Mix -> Merge peak L "
+                                                                    << peak(r.L) << ", peak R " << peak(r.R));
+  CHECK(peak(r.L) < 1.0e-5 * peak(one.L));  // below −100 dB of the one-stage chain
+  CHECK(peak(r.R) == 0.0);
+}
+
 TEST_CASE("stereo lanes: the energy on the lane cable after the Matrix is the energy before it, Stages 1 … 4") {
   for (const double mix : {1.0, 0.3})
     for (uint32_t stages = 1; stages <= 4; ++stages) {

@@ -569,11 +569,11 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       }
   }
   // SL.1 (lanes.h "STEREO LANES"): the KIND of every lane cable, only when some lane module is set to stereo lanes (else
-  // all are mono lanes: nothing to follow). A kind starts at what makes a lane cable — a lane module's output (its own
-  // setting), a `pack` block (the innermost lane module holding it, else mono) — and at everything inside a lane module
-  // (the module's kind); from there it passes forward along the cables wider than stereo to the blocks and group sides
-  // that have none yet. A lane cable that brings the other kind to a place that has one is a CONFLICT: it is listed and
-  // passes nothing on. Each place gets its kind once: linear in devices + wires.
+  // all are mono lanes: nothing to follow). A kind starts at a lane module's output (its own setting) and at everything
+  // inside a lane module (the module's kind); from there it passes forward along the cables wider than stereo to the
+  // blocks and group sides that have none yet. A bare `pack` block outside every lane module has NO kind (a hand-built
+  // cable: counted as mono lanes, and it may meet either kind). A lane cable that brings the other kind to a place that
+  // has one is a CONFLICT: it is listed and passes nothing on. Each place gets its kind once: linear in devices + wires.
   std::vector<WireId> conflicts;
   if (anyStereoLanes) {
     std::vector<uint32_t> walk;
@@ -591,8 +591,6 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         d.kindIn = d.laneIn ? d.kindOut : owner;
       } else if (owner != kNoKind) {
         d.kindIn = d.kindOut = owner;
-      } else if (d.rule == Rule::Pack) {
-        d.kindOut = kMonoLanes;
       }
       if (d.kindIn != kNoKind || d.kindOut != kNoKind) walk.push_back(k);
     }

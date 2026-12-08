@@ -105,8 +105,9 @@ struct LaneWidths {
   uint16_t of(WireId w) const noexcept;
   // SL.1: the wires of `wide` that are STEREO-LANE cables (sorted by wire id), and a wire's shape — its lane count N
   // and kind ({0, false}: no lane cable). A cable's kind is that of the lane module that made it (Lanes, Pack, Matrix,
-  // Spread: kLaneStereoSetting; a bare `pack` block: that of the innermost lane module holding it, else mono) and
-  // passes on with the width: through atom blocks, controls and groups.
+  // Spread: kLaneStereoSetting; a block inside a lane module: that module's) and passes on with the width: through atom
+  // blocks, controls and groups. A cable from a bare `pack` block outside every lane module has no kind: it counts as
+  // mono lanes here and conflicts with neither kind.
   std::vector<WireId> stereoWires;
   LaneShape shapeOf(WireId w) const noexcept;
   // SL.1: the cables on which a mono-lane cable MEETS a stereo-lane cable (sorted by wire id): a lane cable into the
