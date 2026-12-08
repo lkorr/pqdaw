@@ -1131,3 +1131,10 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **SL.1 Stereo-lane flag over the whole lane cable (lane k = channels 2k, 2k+1), per-lane indexing in the lowering, Matrix stereo mix (same N × N on L and on R), "Stereo | Mono" toggle on the Matrix** (plan SL.1) *(merged 71041fcb; `lanes_stereo` + `LaneShape`, `setLaneStereo`, Matrix = mono butterfly per ear (plain rotations cancel, measured), Stereo | Mono cells on the Matrix face; Q?-SL.1-a, -b, -c)*
 - [ ] **SL.2 Views count lanes: tabs, Spread column, mask dots, response displays, routing view, N chip** 👁 (plan SL.2; after SL.1)
 - [ ] **SL.3 Every stereo-bound module (Compressor, Limiter, Envelope Follower, EQ L/R · M/S, Utility, Stereo Imager, Convolution Reverb) runs once per stereo lane — one general replication in the lowering; shared IR for `convolve`** (plan SL.3; after SL.1)
+
+## MX.9–MX.12 · Math is a container of Math modules: inner circuit, delays, plot (user 2026-12-08; plan docs/plans/MX.md "MX.9–MX.12"; design restated and accepted)
+- [ ] **MX.9 Equation ↔ circuit of single-op Math modules** (plan §MX.9): one child Math module per operation, cross-operation peepholes (muladd …) as a pass over the flattened graph, circuit → equation printer, one sync hook (inner edit rewrites the equation; not printable → plain group)
+- [ ] **MX.10 Delays: `z^-n`, `X[-n]`, `y` feedback** (plan §MX.10; after MX.9): delay = single-op Math holding `z1`, stateful reference evaluator, one-pole + biquad tests
+- [ ] **MX.11 Circuit area on the Math face** 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
+- [ ] **MX.12 Function plot** 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
+- [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)

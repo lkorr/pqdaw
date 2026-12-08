@@ -181,3 +181,104 @@ pq_bench_dsp.
   adds a third jack that takes a cable; a bad equation leaves the circuit; right-click radial pick writes an equation.
   Goldens: 1, 2, 4 variables, error state, 1× and 2× (the old math-face-* goldens are replaced). REVIEW entry.
 - Verification row: UI behaviour → `-Target pq_tests_views -TestRegex pq_tests_views`.
+
+---
+
+# MX.9–MX.12 · Math is a container of Math modules (user 2026-12-08)
+
+User: "within the math module will be an area you can zoom into that reveals more math modules connecting to other
+modules, creating a circuit view. math modules are actually groups in disguise that you can create quickly by typing in
+equations." Decisions (asked 2026-12-08):
+- **One Math module per operation.** `A*(1-B) + sin(C)` holds four child Math modules (`1-A`, `A*B`, `sin(A)`,
+  `A+B`), each a full `module:math` group with its own local equation and letters. A single-op module holds its atom(s)
+  and is where the recursion ends. Constants live in the child's equation (`1-A`, `A*0.5`), not as loose value blocks.
+- **Two-way.** The inner circuit is editable; the outer equation text is regenerated from it. An inner circuit that is
+  no longer a pure expression (a non-Math child, an unconnected Out, a delay-free loop) turns the module into a plain
+  group: the equation field goes, nothing else changes.
+- **The circuit lives visibly inside the face** (user: "you aren't opening the group up to reveal the atomic components,
+  rather you're zooming into a container that holds the circuit"). Math only; no change to how other groups open.
+- **Delays in both notations**: `z^-1` (operator) and `X[-1]` (index); lowercase `y` is the module's own output.
+- **Plot of the function** next to the scope; a frequency response when the equation has delays.
+- Not in this run: the rational form `(B + C*z^-1) / (1 + D*z^-1)` (division by a polynomial in z read as feedback) →
+  follow-up MX.13, unscheduled.
+
+Facts the design rests on (verify in code, don't re-derive): nested groups flatten into one atom graph with bit-equal
+output (`lower.h:450-467`, tests/app/test_nested_groups.cpp:265; depth limits `kMaxGroupDepth`,
+`kMaxSubcircuitDepth = 64`); a `z1` atom exists (src/dsp/src/atoms.cpp:60) and lowering inserts an automatic z1 only on
+a wire closing a delay-FREE cycle (`lower.h:309-329`); the `transfer` element draws a group's static curve
+(`transfer_element.cpp`, `graph::StaticTransfer`) and `response` draws frequency responses.
+
+Order: MX.9 → MX.10 ‖ MX.11 → MX.12.
+
+## MX.9 Equation ↔ circuit of single-op Math modules (document + lowering)
+- **Compile** (`math_expr.cpp`, `modules.cpp mathEquationBlocks`): the AST becomes a DAG of *module nodes*, one per
+  operator / function call, after the existing folding and sharing (constant subtrees fold to a number; equal subtrees
+  are ONE module feeding several). A node's local equation uses letters in operand order (`A`, `B`, …) with constant
+  operands inlined (`1-A`, `clip(A, -1, 1)`, `A^2`). `setMathEquation` on a module whose equation is a single operation
+  places atoms exactly as today (the leaf); on anything larger it places child `module:math` groups (built by the same
+  `mathBlocks`, so each child has sides, normals, panel) and wires them. Children get a generated left → right layered
+  layout. Variadic `min/max(a, b, c)` = one module with three inputs.
+- **Peepholes move to where flattening happens**: `x*y + z` → `muladd`, and any other cross-operation rewrite the
+  compiler does today (`x*1`, `--x`, ÷ const), must still happen for the flattened graph. Put them in one general pass
+  over the flattened atom graph (graph / lowering side, both backends), not in the Math compiler; the per-module guards
+  (÷, mod, pow, log, sqrt) stay per module. Rule 1: the existing atom-count tests (`A*(1-B)` ≤ 2 arithmetic atoms) must
+  hold on the FLATTENED graph, and the pass-through side groups of children must cost nothing (assert scheduled atom
+  count == today's for a set of equations; bench the Math scenario before / after on `release`).
+- **Print** (`mathCircuitEquation(project, group) → optional<string>`): walk back from Out through child Math modules
+  (substituting each child's equation, parenthesising by precedence), side letters, and constants; a shared module prints
+  twice. Unwired child inputs print their normal value. Not printable → nullopt.
+- **Sync, one hook**: after any committed edit that changes blocks / wires / child equations inside a `module:math`
+  group, re-print and store it (same undo step), walking up through enclosing Math groups; new unbound inputs inside
+  (a wire from a new side) add letters. nullopt → the group stops being Math: `module:math` marker and the equation
+  element removed, sides / panel otherwise kept (a plain group; one-way, undo restores). Find the single place edits
+  commit; no per-op special cases (memory: general mechanisms).
+- Retyping the outer equation rebuilds the children (surviving letters keep ids / cables as in MX.6); hand-placed child
+  positions are not preserved across a retype.
+- Tests: compile → print round trip is canonical-stable over the MX.6 equation set; flattened output vs
+  `mathExprReference` on both backends (reuse the MX.6 sweep); atom counts as above; inner edits through `ops::`
+  (rewire, delete a child, change a child's equation, add a child, wire a non-Math block in → plain group; undo each);
+  save / load; nesting depth of a long equation stays within the group limits (a child is one level; say what the worst
+  case is).
+- Verification row: DSP / JIT / lowering → `-Affected -Slow`, ship link of pq_bench_dsp.
+
+## MX.10 Delays: `z^-n`, `X[-n]`, `y` (document; after MX.9)
+- Grammar: lowercase `z` only as `z^-n` (n a positive integer literal ≤ 16; `z`, `z^1`, `z^0.5` are errors: "only
+  z^-1, z^-2 …"). `z^-n` is a factor: it delays the product of the other factors of its term (`C*A*z^-1` =
+  delay(C·A); `z^-1*A` the same). Postfix index `X[-n]` on a letter, `y`, or `(expr)` delays exactly that operand.
+  `y` = this module's Out; every path from `y` back to Out must pass a delay, else error "y needs a delay (y[-1])".
+  `Y` upper case stays an ordinary input letter; `e`, `z`, `y` lower case are reserved (MX.8 precedent).
+- Circuit: a delay is a single-op Math module with equation `A*z^-1` holding one `z1` atom (check `atomBlockAllowed`
+  admits it); `z^-n` is a chain of n, shared between equal operands (`A[-2]` reuses `A[-1]`'s module). `y` is a wire from
+  the last module's output back in; confirm lowering adds NO automatic z1 to a loop that already holds one, and that the
+  printer emits `y[-n]` for it (round trip). Canonical print: index form.
+- `mathExprReference` becomes a per-sample simulator with state for equations with delays; tests: a one-pole
+  (`A*B + y[-1]*(1-B)`) and a biquad typed as a difference equation against a double reference over an impulse and a
+  sine sweep, both backends; state resets where other stateful atoms reset; denormals (rule 3); parallel scenario in
+  tests/engine/test_parallel.cpp (a feature the existing tests don't render).
+- Verification row: DSP / lowering → `-Affected -Slow`.
+
+## MX.11 Circuit area on the Math face 👁 (views; after MX.9, parallel to MX.10)
+- A `circuit` panel element (general element, used by `mathPanel` for any Math module with more than one operation):
+  a framed region of the face that IS the group's interior — the child modules as real scene nodes (their own faces,
+  recursively), the wires, and the group's letters / Out as terminals on the region's left / right edge. At the face's
+  normal size it is a miniature (the existing level-of-detail steps: boxes → symbols → titles and pins); zooming the
+  canvas into it (Ctrl+wheel, as anywhere) brings it to full detail. No open / close state, no mode.
+- Interactive once its on-screen scale passes the "titles and pins" level: drag modules, wire, delete, Tab-add inside
+  (lands in this group), type a child's equation; below that level clicks belong to the face. Every edit goes through
+  the ordinary `ops::`, so MX.9's sync rewrites the equation field live.
+- Single-op modules get a compact face: equation field + jacks + value boxes, no circuit region, no scopes (keeps a
+  long equation's interior cheap to draw; rule 1: nothing inside is laid out or drawn while it is under the smallest
+  level of detail, and child faces carry no trace taps).
+- Tests through real window dispatch (memory: ui-tests-real-dispatch): zoom in, drag a wire between two inner modules →
+  outer equation text changes; delete an inner module; type into an inner equation; a click at miniature scale does
+  not edit. Goldens: face at 1×, zoomed interior, nested two levels. REVIEW entry.
+- Verification row: UI behaviour → `-Target pq_tests_views -TestRegex pq_tests_views`.
+
+## MX.12 Function plot 👁 (views + panel; after MX.10)
+- The Math face gains a plot beside the Out scope: the existing `transfer` element in linear units (x = A over −1 … 1,
+  y auto-fit to the curve, other letters held at their current values, live dot at the current A / Out). An equation
+  without A plots against its first letter.
+- With delays the static curve does not exist: show the magnitude response instead (log frequency, dB), computed from
+  the linearised circuit around the current values via what `response` already uses; if the circuit is not linear in
+  the plotted input, say so in the plot ("nonlinear + memory: no single curve") rather than draw something false.
+- Verification row: UI behaviour → pq_tests_views; goldens for static, response, and the no-curve state.
