@@ -933,14 +933,25 @@ struct Compiler {
     }
     return result;
   }
+  // MX.9: the two guards below are written so that a graph which knows more about x than this equation does (x is
+  // another module's |y|, y² + 1 …) can drop them EXACTLY (pq/graph/optimise.h): the same value for every x, a NaN too.
+  //   sqrt  max(0, x), the constant FIRST: the max atom is a > b ? a : b, so for x ≥ 0 (and for a NaN x) it is x itself
+  //   log   mux(x ≤ 0, log x, 0): for x > 0 the comparison is false — as for a NaN x, which gives log's NaN
+  // (For a NaN input the module gives NaN; the rules promise no NaN for FINITE inputs.)
   int32_t sqrt(int32_t x) {
     if (isC(x)) return cst(std::sqrt(std::max(c(x), 0.0)));
-    return at("sqrt", lb(x) >= 0.0 ? x : maxOf(x, cst(0.0)));
+    if (lb(x) >= 0.0) return at("sqrt", x);
+    MathAtom floor0;
+    floor0.kind = Kind::Atom;
+    floor0.atom = "max";
+    floor0.ports = portsOf("max").ports;
+    floor0.in = {cst(0.0), x, -1};
+    return at("sqrt", intern(floor0));
   }
   int32_t log(int32_t x) {
     if (isC(x)) return cst(c(x) > 0.0 ? std::log(c(x)) : 0.0);
     if (lb(x) > 0.0) return at("log", x);
-    return at("mux", at("gt", x, cst(0.0)), cst(0.0), at("log", x));
+    return at("mux", at("le", x, cst(0.0)), at("log", x), cst(0.0));
   }
   int32_t softClip(int32_t x) {
     if (isC(x)) return cst(softClipOf(c(x)));
@@ -1112,6 +1123,154 @@ struct Compiler {
 };
 
 }  // namespace
+
+// ---- MX.9: one module per operation (math_expr.h) ---------------------------------------------------------------------
+namespace {
+
+// Copies the tree under node `i` of `src` into `dst` (operands first); a letter l becomes node letters[l] of dst when
+// `letters` is given.
+int32_t copyTree(MathExpr& dst, const MathExpr& src, int32_t i, const std::array<int32_t, kMathLetters>* letters) {
+  const MathNode& n = src.nodes[static_cast<size_t>(i)];
+  if (n.op == MathOp::Variable && letters != nullptr) return (*letters)[n.letter];
+  MathNode c;
+  c.op = n.op;
+  c.number = n.number;
+  c.letter = n.letter;
+  c.fn = n.fn;
+  c.args.reserve(n.args.size());
+  for (const int32_t a : n.args) c.args.push_back(copyTree(dst, src, a, letters));
+  dst.nodes.push_back(std::move(c));
+  return static_cast<int32_t>(dst.nodes.size() - 1);
+}
+
+struct Splitter {
+  const MathExpr& e;
+  std::vector<char> constant;
+  MathModules out;
+  std::vector<std::string> keys;  // by module: its equation's text and what its letters read
+
+  struct Ref {
+    enum class Kind : uint8_t { Constant, Letter, Module } kind = Kind::Constant;
+    int32_t at = 0;  // Constant: the node of `e`; Letter: the letter; Module: its index
+    bool input() const noexcept { return kind != Kind::Constant; }
+    MathOperand operand() const noexcept { return {kind == Kind::Module, static_cast<uint32_t>(at)}; }
+  };
+
+  Ref ref(int32_t i) {
+    if (constant[static_cast<size_t>(i)] != 0) return {Ref::Kind::Constant, i};
+    const MathNode& n = e.nodes[static_cast<size_t>(i)];
+    if (n.op == MathOp::Variable) return {Ref::Kind::Letter, n.letter};
+    std::vector<Ref> args;
+    args.reserve(n.args.size());
+    for (const int32_t a : n.args) args.push_back(ref(a));
+    return module(n, std::move(args));
+  }
+
+  // How many different inputs the first `count` operands are.
+  static size_t inputsOf(const std::vector<Ref>& args, size_t count) {
+    std::vector<MathOperand> seen;
+    for (size_t k = 0; k < count; ++k)
+      if (args[k].input() && std::find(seen.begin(), seen.end(), args[k].operand()) == seen.end()) seen.push_back(args[k].operand());
+    return seen.size();
+  }
+
+  // The module of operation `proto` (its op / function) on `args`.
+  Ref module(const MathNode& proto, std::vector<Ref> args) {
+    constexpr size_t kMost = kMathLetters - 1;  // (25 letters: no E)
+    if (inputsOf(args, args.size()) > kMost) {  // min / max of more operands than letters: nested
+      size_t head = 2;
+      while (head < args.size() && inputsOf(args, head + 1) <= kMost) ++head;
+      std::vector<Ref> rest{module(proto, std::vector<Ref>(args.begin(), args.begin() + static_cast<std::ptrdiff_t>(head)))};
+      rest.insert(rest.end(), args.begin() + static_cast<std::ptrdiff_t>(head), args.end());
+      return module(proto, std::move(rest));
+    }
+    MathModule m;
+    MathNode op;
+    op.op = proto.op;
+    op.fn = proto.fn;
+    for (const Ref& a : args) {
+      if (!a.input()) {
+        op.args.push_back(copyTree(m.equation, e, a.at, nullptr));
+        continue;
+      }
+      const size_t k = static_cast<size_t>(std::find(m.inputs.begin(), m.inputs.end(), a.operand()) - m.inputs.begin());
+      if (k == m.inputs.size()) m.inputs.push_back(a.operand());
+      op.args.push_back(mathExprAddVariable(m.equation, mathOperandLetter(static_cast<uint32_t>(k))));
+    }
+    m.equation.nodes.push_back(std::move(op));
+    mathExprSetRoot(m.equation, static_cast<int32_t>(m.equation.nodes.size() - 1));
+    std::string key = mathExprText(m.equation);
+    for (const MathOperand& in : m.inputs) key += (in.module ? "|m" : "|l") + std::to_string(in.index);
+    for (size_t i = 0; i < keys.size(); ++i)
+      if (keys[i] == key) return {Ref::Kind::Module, static_cast<int32_t>(i)};
+    keys.push_back(std::move(key));
+    out.nodes.push_back(std::move(m));
+    return {Ref::Kind::Module, static_cast<int32_t>(out.nodes.size() - 1)};
+  }
+};
+
+}  // namespace
+
+MathModules mathExprModules(const MathExpr& e) {
+  if (e.root < 0) return {};
+  Splitter s{e, constantNodes(e), {}, {}};
+  (void)s.ref(e.root);  // (the root's module is made last: no tree is equal to one that holds it)
+  return std::move(s.out);
+}
+
+int32_t mathExprAddNumber(MathExpr& dst, double v) {
+  MathNode n;
+  n.op = MathOp::Number;
+  n.number = std::fabs(v);
+  dst.nodes.push_back(std::move(n));
+  int32_t at = static_cast<int32_t>(dst.nodes.size() - 1);
+  if (v < 0.0) {
+    MathNode neg;
+    neg.op = MathOp::Neg;
+    neg.args = {at};
+    dst.nodes.push_back(std::move(neg));
+    ++at;
+  }
+  return at;
+}
+
+int32_t mathExprAddVariable(MathExpr& dst, uint32_t letter) {
+  MathNode n;
+  n.op = MathOp::Variable;
+  n.letter = static_cast<uint8_t>(letter);
+  dst.nodes.push_back(std::move(n));
+  return static_cast<int32_t>(dst.nodes.size() - 1);
+}
+
+int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b) {
+  MathNode n;
+  n.op = MathOp::Add;
+  n.args = {a, b};
+  dst.nodes.push_back(std::move(n));
+  return static_cast<int32_t>(dst.nodes.size() - 1);
+}
+
+int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters) {
+  return src.root < 0 ? -1 : copyTree(dst, src, src.root, &letters);
+}
+
+void mathExprSetRoot(MathExpr& e, int32_t root) {
+  e.root = root;
+  e.variables = 0;
+  e.tolerance = false;
+  e.gate = false;
+  if (root < 0) return;
+  std::vector<char> used(e.nodes.size(), 0);
+  used[static_cast<size_t>(root)] = 1;
+  for (size_t i = static_cast<size_t>(root) + 1; i-- > 0;) {  // (operands come before their users)
+    if (used[i] == 0) continue;
+    const MathNode& n = e.nodes[i];
+    if (n.op == MathOp::Variable) e.variables |= 1u << n.letter;
+    if (n.op == MathOp::Eq || n.op == MathOp::Ne) e.tolerance = true;
+    for (const int32_t a : n.args) used[static_cast<size_t>(a)] = 1;
+  }
+  e.gate = gateNode(e.nodes[static_cast<size_t>(root)]);
+}
 
 std::span<const MathTemplate> mathTemplates() noexcept { return kTemplates; }
 

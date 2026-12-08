@@ -242,24 +242,39 @@ struct Sweep {
   std::vector<Mod> mods;
   double c = 0.375, dv = -1.25, tol = 0.0;
 
-  void build(const std::vector<std::string>& equations, const std::vector<double>& values) {
+  std::pair<DeviceId, std::string> srcA, srcB;
+  void sources(const std::vector<double>& values) {
     REQUIRE(values.size() == 16);
-    const auto srcA = d.stepper(kRate / 16.0, values);   // a new A every sample
-    const auto srcB = d.stepper(kRate / 256.0, values);  // a new B every 16 samples
+    srcA = d.stepper(kRate / 16.0, values);   // a new A every sample
+    srcB = d.stepper(kRate / 256.0, values);  // a new B every 16 samples
+  }
+  // Math module `g` joins the set as it is: its stored equation is what it has to play (MX.9: the text its circuit
+  // prints). A and B from the sources, C and D typed.
+  void add(DeviceId g) {
+    const MathInfo mi = d.info(g);
+    std::optional<MathExpr> e = parseMathExpr(mi.equation);
+    REQUIRE(e.has_value());
+    REQUIRE(e->uses(0));  // (the tap's first signal is A)
+    d.wire(srcA.first, srcA.second, g, std::string(kMainPort));  // A: the group's In
+    if (e->uses(1)) d.wire(srcB.first, srcB.second, mi.roles.sides[1].in, std::string(kMainPort));
+    if (e->uses(2)) d.type(mi.roles.sides[2].value, c);
+    if (e->uses(3)) d.type(mi.roles.sides[3].value, dv);
+    REQUIRE(d.info(g).equation == mi.equation);  // (cables into a module's own letters change no text)
+    mods.push_back({mi.equation, std::move(*e), g});
+  }
+  void build(const std::vector<std::string>& equations, const std::vector<double>& values) {
+    sources(values);
     for (const std::string& text : equations) {
       CAPTURE(text);
       const DeviceId g = d.math(text);
-      const MathInfo mi = d.info(g);
       std::optional<MathExpr> e = parseMathExpr(text);
       REQUIRE(e.has_value());
-      REQUIRE(mi.equation == mathExprText(*e));
-      REQUIRE(e->uses(0));  // (the tap's first signal is A)
-      d.wire(srcA.first, srcA.second, g, std::string(kMainPort));  // A: the group's In
-      if (e->uses(1)) d.wire(srcB.first, srcB.second, mi.roles.sides[1].in, std::string(kMainPort));
-      if (e->uses(2)) d.type(mi.roles.sides[2].value, c);
-      if (e->uses(3)) d.type(mi.roles.sides[3].value, dv);
-      mods.push_back({text, std::move(*e), g});
+      REQUIRE(d.info(g).equation == mathExprText(*e));
+      add(g);
     }
+    finish();
+  }
+  void finish() {
     tol = valueBlockUnits(d.dev(d.info(mods.front().group).roles.tolerance));
     CHECK(tol == doctest::Approx(kMathDefaultTolerance).epsilon(1e-6));
     // (MX.5: the A / B values are normals, replaced by the cables into the inputs: Inactive.)
@@ -299,9 +314,13 @@ struct Sweep {
         std::vector<float> a(n), b(n, 0.0f), out(n);
         REQUIRE(ring.read(1, from, n, a.data()) == n);
         if (hasB) REQUIRE(ring.read(2, from, n, b.data()) == n);
-        // MX.7: the face's one tap carries every letter in order, then Out (panel.h "Trace taps").
+        // MX.7: the face's one tap carries every letter in order, then Out (panel.h "Trace taps"). MX.9: every letter
+        // the module HAS a side for — an equation its circuit prints may no longer read one of them.
+        const MathInfo sides = d.info(m.group);
         uint32_t letters = 0;
-        for (uint32_t l = 0; l < kMathLetters; ++l) letters += m.expr.uses(l) ? 1 : 0;
+        for (uint32_t l = 0; l < kMathLetters; ++l) letters += sides.roles.sides[l].valid() ? 1 : 0;
+        REQUIRE(sides.roles.sides[0].valid());
+        REQUIRE((!hasB || sides.roles.sides[1].valid()));
         REQUIRE(ring.channels() >= 2 + letters);
         REQUIRE(ring.read(1 + letters, from, n, out.data()) == n);
         Check k;
@@ -355,6 +374,12 @@ TEST_CASE("MX.6 Math: equations — every function, powers, guards, gates in ari
       // MX.8
       "sinh(A)", "cosh(A)", "sinh(4A)", "cosh(5A)", "sinh(100A)", "cosh(100A)", "asin(A)", "acos(A)", "asin(A / 4)", "acos(0.999A)", "atan(A)", "atan(A * B)", "ln(A)", "log2(A)",
       "log10(A)", "exp2(A)", "exp2(100A)", "trunc(A)", "trunc(2.5A)", "cbrt(A)", "cbrt(A - B)", "e ^ A", "A * e", "sin(tau * A)", "phi * A + e",
+      // MX.9: circuits of several modules — shared ones, what the optimiser rewrites between two operations (a negation
+      // into the next add / mul, a gate tested by the next operation, guards a known bound removes), nesting
+      "A * (1 - B) + sin(C)", "(A + B) * (A + B) + (A + B)", "softclip(softclip(A) + B)", "sqrt(abs(A)) + log(A * A + 1)", "sqrt(A * A + B * B) / (1 + abs(B))",
+      "A + -B", "-A + B", "A - -B", "-A * -B", "-(A - B)", "abs(A * A) + abs(A > B)", "if(A > B and C > D, A, B)", "not (A > B) or (A == B)", "(A > 0) and (B > 0)",
+      "A and B and C", "A or B or C", "not not A", "if(not (A < B), A, -B)", "max(A, B, C) - min(A, B, C)", "(A * A + 1) ^ B", "2 * A * 3 + (A + 1) * 2 + (A - 2B)",
+      "sin(cos(tanh(A * B + C) - D) * 2) + A % 2", "if(A == B, C, D) + (A != B)",
   };
   Sweep s;
   s.build(equations, kValues);
@@ -371,6 +396,75 @@ TEST_CASE("MX.6 Math: equations — every function, powers, guards, gates in ari
       if (c.bad++ == 0) {
         char t[160];
         std::snprintf(t, sizeof t, "A %.9g B %.9g out %.9g ref %.9g", a, b, out, ref);
+        c.first = t;
+      }
+      c.worst = std::max(c.worst, err);
+    }
+  });
+}
+
+TEST_CASE("MX.9 Math: a circuit edited by hand plays the equation it prints — a child retyped (into a nest), a cable "
+          "replaced by a typed value, two cables summed into one input, a module added and cabled in — against the "
+          "reference, interpreter and JIT") {
+  Sweep s;
+  Doc& d = s.d;
+  s.sources(kValues);
+  IdSource& ids = d.store.ids();
+  auto child = [&](DeviceId g, std::string_view equation) {
+    for (const DeviceId x : d.info(g).roles.op)
+      if (const std::optional<MathInfo> m = mathInfo(d.doc(), x); m && m->equation == equation) return x;
+    FAIL("no child " << std::string(equation));
+    return DeviceId{};
+  };
+  auto cableInto = [&](DeviceId to) {
+    for (const Wire& w : wiresOf(d.doc()))
+      if (w.to == to && w.param == kMainPort && !w.normal) return w.id;
+    FAIL("no cable");
+    return WireId{};
+  };
+  // 1: as typed (the control).
+  const DeviceId plain = d.math("A * (1 - B) + sin(C)");
+  // 2: a child retyped, another retyped into a nest of its own.
+  const DeviceId retyped = d.math("A * (1 - B) + sin(C)");
+  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "sin(A)"), "tanh(2A)"));
+  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "1 - A"), "1 - abs(A) * A"));
+  CHECK(d.info(retyped).equation == "A * (1 - abs(B) * B) + tanh(2 * C)");
+  // 3: B's cable into `1 - A` taken away and its value typed; C cabled into the product's B beside what is there.
+  const DeviceId rewired = d.math("A * (1 - B) + sin(C)");
+  {
+    const DeviceId one = child(rewired, "1 - A"), prod = child(rewired, "A * B");
+    const WireId gone[] = {cableInto(one)};
+    d.edit(ops::deleteWires(d.doc(), gone));
+    d.type(d.info(one).roles.sides[0].value, 0.25);
+    d.wire(d.info(rewired).roles.sides[2].in, std::string(kMainPort), d.info(prod).roles.sides[1].in, std::string(kMainPort));
+    CHECK(d.info(rewired).equation == "A * (1 - 0.25 + C) + sin(C)");
+  }
+  // 4: a fresh module (A * B, B typed 1) added inside, fed A, summed into Out beside the result; its B typed.
+  const DeviceId grown = d.math("A * (1 - B) + sin(C)");
+  {
+    const DeviceId extra = d.module("math");
+    d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), extra, grown));
+    d.wire(d.info(grown).roles.sides[0].in, std::string(kMainPort), extra, std::string(kMainPort));
+    d.type(d.info(extra).roles.sides[1].value, -0.5);
+    d.wire(extra, std::string(kMainPort), grown, std::string(kGroupOutPort));
+    CHECK(d.info(grown).equation == "A * (1 - B) + sin(C) + A * -0.5");
+  }
+  for (const DeviceId g : {plain, retyped, rewired, grown}) {
+    CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(d.info(g).equation));
+    s.add(g);
+  }
+  s.finish();
+  s.play([&](size_t i, double a, double b, double out, double ref, Check& c) {
+    ++c.frames;
+    if (!std::isfinite(out)) {
+      ++c.nonFinite;
+      return;
+    }
+    const double err = std::fabs(out - ref);
+    if (err > 1e-5 * std::max({1.0, std::fabs(ref), std::fabs(a), std::fabs(b)})) {
+      if (c.bad++ == 0) {
+        char t[200];
+        std::snprintf(t, sizeof t, "%s: A %.9g B %.9g out %.9g ref %.9g", s.mods[i].text.c_str(), a, b, out, ref);
         c.first = t;
       }
       c.worst = std::max(c.worst, err);

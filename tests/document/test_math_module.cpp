@@ -245,10 +245,16 @@ TEST_CASE("MX.6 setMathEquation: one undo step, save / load round trip; Toleranc
     REQUIRE(expr.has_value());
     CHECK(mi.equation == mathExprText(*expr));
     for (uint32_t l = 0; l < kMathLetters; ++l) CHECK(mi.roles.sides[l].valid() == expr->uses(l));
-    const MathProgram program = mathExprCompile(*expr);
-    size_t blocks = 0;
-    for (const DeviceId x : mi.roles.op) blocks += isAtomDevice(d.dev(x)) ? 1 : 0;
-    CHECK(blocks == program.atomCount());
+    // MX.9: a leaf (at most one operation) places the compiled program's atoms; anything larger one child Math
+    // module per operation (tests/document/test_math_circuit.cpp).
+    const MathModules modules = mathExprModules(*expr);
+    size_t blocks = 0, groups = 0;
+    for (const DeviceId x : mi.roles.op) {
+      blocks += isAtomDevice(d.dev(x)) ? 1 : 0;
+      groups += isGroupDevice(d.dev(x)) ? 1 : 0;
+    }
+    CHECK(blocks == (modules.leaf() ? mathExprCompile(*expr).atomCount() : 0));
+    CHECK(groups == (modules.leaf() ? 0 : modules.nodes.size()));
     CHECK(checkPanel(*d.dev(g).panel).ok());
     CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
     CHECK(panelTaps(*d.dev(g).panel).size() == 1);

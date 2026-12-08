@@ -20,7 +20,10 @@
 //        `sr` folds when the sample rate is known. Params, inputs, stateful and side-effecting atoms are never folded.
 //      - algebraic simplification, value-exact in float32 (no nnan/ninf/nsz, see optimise.cpp for the list): x·1,
 //        x/1, x+(−0), x−(+0), x+(+0) and x−(−0) when x cannot be −0, x·(±0) when x is provably finite and ≥ +0 (so the
-//        sign of the zero is known), x/2^k → x·2^−k, x·(−1) → −x, −(−x), !!x, bool identities, select/mux with a
+//        sign of the zero is known), x/2^k → x·2^−k, x·(−1) → −x, −(−x), !!x, bool identities, MX.9: x + (−y) →
+//        x − y, x − (−y) → x + y, (−x)·(−y) → x·y, a gate read as a number and tested again (gate_to_real(b) > 0 → b,
+//        ≤ 0 → !b, min / max of two such > 0 → and / or), a comparison a known lower bound decides (|y| + 1 < 1e-9 is
+//        false), max(c, x) of an x never below the literal c — what a circuit of single-operation Math modules leaves between two operations —, select/mux with a
 //        literal selector, channel of a mono value or of a pack, a voice reducer of a global value; pow(x, 2) → x·x
 //        is the one approximate-function (afn) rewrite.
 //      - select sinking: f(…, select(c, a, b), …) → select(c, f(…, a, …), f(…, b, …)), also through mux and nested

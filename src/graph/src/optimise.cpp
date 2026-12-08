@@ -13,6 +13,18 @@
 //   pow(x, 1) → x           pow(x, 2) → x · x (afn: x·x is the correctly rounded square; the CRT pow is within a
 //                           few ulp of it)
 //   −(−x) → x   !!x → x     abs(abs x) → abs x     abs(−x) → abs x     min/max(x, x) → x
+//   abs(x) → x              when x's sign bit is clear (MX.9: a gate read as a number, a square)
+//   x + (−y) → x − y        (−x) + y → y − x               x − (−y) → x + y        (−x) · (−y) → x · y
+//                           (MX.9; IEEE defines x − y as x + (−y). Not where the other operand of the add is a
+//                           product: that add is the fusion pass's, x·y + (−z) stays one muladd)
+//   gate_to_real(b) > c, ≥ d → b;  gate_to_real(b) ≤ c, < d → !b   for literals 0 ≤ c < 1, 0 < d ≤ 1 (the value is
+//                           exactly 0 or 1; either side of the comparison);
+//   min(gate_to_real a, gate_to_real b) > c → a && b;  max(…) > c → a || b   (the same, ≥ d too) — MX.9: a comparison
+//                           read as a number by the next operation's truth test costs no second comparison
+//   x < c, x ≤ c' → false (c > x, c' ≥ x too) when x is never below a known bound L (L ≥ c, L > c'): NaN compares
+//                           false as well. MX.9: the guard of a division by 1 + |y| folds, and its mux with it
+//   max(c, x) → x           for a literal c FIRST and x never below it (max is a > b ? a : b: an equal or NaN x is the
+//                           result either way; max(x, c) is not the same for a NaN x). MX.9: sqrt's max(0, ·) of |y|
 //   x && true, x || false, x ^^ false → x;  x && false → false;  x || true → true;  x ^^ true → !x;
 //   x && x, x || x → x;  x ^^ x → false
 //   select(literal, a, b) → a or b;  select(c, a, a) → a;  mux(literal i, …) → in[clamp(floor i)] (NaN → in0)
@@ -31,6 +43,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -60,7 +73,16 @@ Rate maxRate(Rate a, Rate b) noexcept { return a < b ? b : a; }
 struct Facts {
   bool finite = false;     // never ±inf or NaN
   bool signClear = false;  // the sign bit is clear whenever the value is not NaN (so it is never −0)
+  // MX.9: the value is never below this unless it is NaN (−inf: nothing known). Computed with the runtime's own float
+  // operations, which round monotonically; a denormal bound is moved down (FTZ / DAZ flush the value to 0).
+  float least = -std::numeric_limits<float>::infinity();
 };
+
+float leastOf(float bound) noexcept {
+  if (std::isnan(bound)) return -std::numeric_limits<float>::infinity();
+  if (std::fpclassify(bound) == FP_SUBNORMAL) return bound > 0.0f ? 0.0f : -std::numeric_limits<float>::min();
+  return bound;
+}
 
 using detail::kMaxFoldPorts;
 
@@ -129,8 +151,9 @@ struct WNode {
 struct Atoms {
   AtomId add, sub, mul, div, neg, pow, abs, min, max, muladd, and_, or_, xor_, not_, select, mux, channel, pack, sr;
   AtomId phasor, gateToReal, noise, sineHz, sine, sin, tanh, fastTanh, sign, counter, floor, frac, clip,
-      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency, lead;
+      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency, lead, lt, le, gt, ge;
   Atoms() {
+    lt = atomId("lt"); le = atomId("le"); gt = atomId("gt"); ge = atomId("ge");
     add = atomId("add"); sub = atomId("sub"); mul = atomId("mul"); div = atomId("div"); neg = atomId("neg");
     pow = atomId("pow"); abs = atomId("abs"); min = atomId("min"); max = atomId("max"); muladd = atomId("muladd");
     and_ = atomId("and"); or_ = atomId("or"); xor_ = atomId("xor"); not_ = atomId("not");
@@ -403,7 +426,7 @@ private:
   static Facts constFacts(const Constant& c) noexcept {
     if (c.kind == Kind::Bool) return {};
     const auto f = static_cast<float>(c.value());
-    return {std::isfinite(f), !std::signbit(f)};
+    return {std::isfinite(f), !std::signbit(f), leastOf(f)};
   }
 
   // The literal driving input i of n (a Const node, or the default of an unconnected optional input), as the
@@ -442,10 +465,36 @@ private:
     if (d != kNone) return facts_[d];
     float v;
     if (!lit(n, i, v)) return {};
-    return {std::isfinite(v), !std::signbit(v)};
+    return {std::isfinite(v), !std::signbit(v), leastOf(v)};
   }
 
   Facts atomFacts(uint32_t n) {
+    const A& A_ = a_;
+    const WNode& w = nodes_[n];
+    const AtomId at = w.atom;
+    auto f = [&](uint32_t i) { return inFacts(n, i); };
+    Facts r = atomFactsBase(n);
+    // MX.9: a square's sign bit is clear (x · x, and x · x + c for such a c).
+    if ((at == A_.mul || at == A_.muladd) && in(n, 0) != kNone && in(n, 0) == in(n, 1))
+      r.signClear = at == A_.mul || f(2).signClear;
+    // MX.9: the lower bound (Facts::least). abs, a square, sums and products of values that are never negative.
+    constexpr float kNoBound = -std::numeric_limits<float>::infinity();
+    if (at == A_.phasor || at == A_.gateToReal || at == A_.frac || at == A_.exp || at == A_.fastExp) r.least = 0.0f;
+    else if (at == A_.abs) r.least = std::max(f(0).least, 0.0f);
+    else if (at == A_.add) r.least = f(0).least > kNoBound && f(1).least > kNoBound ? leastOf(f(0).least + f(1).least) : kNoBound;
+    else if (at == A_.mul || at == A_.muladd) {
+      const float a = f(0).least, b = f(1).least;
+      const bool square = in(n, 0) != kNone && in(n, 0) == in(n, 1);
+      // (The product's bound a step down, not below 0: a fused product is not rounded before the sum.)
+      float m = square ? 0.0f : a >= 0.0f && b >= 0.0f ? std::max(0.0f, leastOf(std::nextafter(a * b, kNoBound))) : kNoBound;
+      if (at == A_.muladd) m = m > kNoBound && f(2).least > kNoBound ? leastOf(m + f(2).least) : kNoBound;
+      r.least = m;
+    } else if (at == A_.min || at == A_.max) r.least = std::min(f(0).least, f(1).least);  // (one of the two, or NaN)
+    else if (at == A_.channel) r.least = f(0).least;
+    return r;
+  }
+
+  Facts atomFactsBase(uint32_t n) {
     const A& A_ = a_;
     const WNode& w = nodes_[n];
     const AtomId at = w.atom;
@@ -782,14 +831,33 @@ private:
         if (litIs(n, 1 - k, kNegZero) || (litIs(n, 1 - k, kPosZero) && factsOf(x).signClear))
           if (replaceNode(n, x)) return simplified(true);
       }
+      // MX.9: x + (−y) → x − y (either side). A product on the other side is left to the fusion pass (one muladd).
+      for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t x = k == 0 ? a : b, y = k == 0 ? b : a;
+        if (x == kNone || !ownerAtom(y, A_.neg) || in(owner(y), 0) == kNone || ownerAtom(x, A_.mul)) continue;
+        rewrite(n, A_.sub, {x, in(owner(y), 0)});
+        ++st_.simplified;
+        return simplify(n);
+      }
       return false;
     }
     if (at == A_.sub) {
       if (a != kNone && (litIs(n, 1, kPosZero) || (litIs(n, 1, kNegZero) && factsOf(a).signClear)))
         return simplified(replaceNode(n, a));
+      if (a != kNone && ownerAtom(b, A_.neg) && in(owner(b), 0) != kNone) {  // MX.9: x − (−y) → x + y
+        rewrite(n, A_.add, {a, in(owner(b), 0)});
+        ++st_.simplified;
+        return simplify(n);
+      }
       return false;
     }
+    if (at == A_.lt || at == A_.le || at == A_.gt || at == A_.ge) return simplifyCompare(n);
     if (at == A_.mul) {
+      if (ownerAtom(a, A_.neg) && ownerAtom(b, A_.neg) && in(owner(a), 0) != kNone && in(owner(b), 0) != kNone) {
+        rewrite(n, A_.mul, {in(owner(a), 0), in(owner(b), 0)});  // MX.9: (−x) · (−y) → x · y
+        ++st_.simplified;
+        return simplify(n);
+      }
       for (uint32_t k = 0; k < 2; ++k) {
         const uint32_t x = k == 0 ? a : b;
         if (x == kNone) continue;
@@ -862,6 +930,7 @@ private:
     }
     if (at == A_.abs) {
       if (ownerAtom(a, A_.abs)) return simplified(replaceNode(n, a));
+      if (a != kNone && factsOf(a).signClear) return simplified(replaceNode(n, a));  // MX.9: |x| of an x whose sign bit is clear
       if (ownerAtom(a, A_.neg) && in(owner(a), 0) != kNone) {
         rewrite(n, A_.abs, {in(owner(a), 0)});
         ++st_.simplified;
@@ -871,6 +940,10 @@ private:
     }
     if (at == A_.min || at == A_.max) {
       if (a != kNone && a == b) return simplified(replaceNode(n, a));
+      // MX.9: max(c, x) → x when x is never below the literal c. Exact with the literal FIRST only: max is
+      // a > b ? a : b, so an equal x (a zero of the other sign too) and a NaN x come out as x either way.
+      float c = 0.0f;
+      if (at == A_.max && b != kNone && lit(n, 0, c) && !std::isnan(c) && factsOf(b).least >= c) return simplified(replaceNode(n, b));
       return false;
     }
     if (at == A_.and_ || at == A_.or_ || at == A_.xor_) {
@@ -933,6 +1006,51 @@ private:
     }
     const AtomSignature& sig = sigOf(at);
     if (isVoiceReducer(sig) && a != kNone && outT_[a].poly == Poly::Global) return simplified(replaceNode(n, a));
+    return false;
+  }
+
+  // MX.9: a comparison against a literal (lt / le / gt / ge; the literal on either side).
+  bool simplifyCompare(uint32_t n) {
+    const A& A_ = a_;
+    const AtomId at = nodes_[n].atom;
+    float c = 0.0f;
+    uint32_t x = kNone;
+    // As `x OP c`: with the literal first, a < b is b > a.
+    bool less = at == A_.lt || at == A_.le, strict = at == A_.lt || at == A_.gt;
+    if (lit(n, 1, c) && in(n, 0) != kNone) {
+      x = in(n, 0);
+    } else if (lit(n, 0, c) && in(n, 1) != kNone) {
+      x = in(n, 1);
+      less = !less;
+    } else {
+      return false;
+    }
+    if (std::isnan(c)) return false;
+    // x < c, x ≤ c: never, when x is not below a bound at / above c (NaN compares false too).
+    const float least = factsOf(x).least;
+    if (less && (strict ? least >= c : least > c))
+      return simplified(replaceNode(n, literal(Constant::boolean(false), hashMix(nodes_[n].key, 0xB02), nodes_[n].origin)));
+    const auto atomOf = [&](uint32_t d, AtomId want) {
+      return d != kNone && nodes_[owner(d)].kind == NodeKind::Atom && nodes_[owner(d)].atom == want && !nodes_[owner(d)].replaced;
+    };
+    const auto gate = [&](uint32_t d) { return atomOf(d, A_.gateToReal) ? in(owner(d), 0) : kNone; };
+    // The comparison splits 0 from 1: on a value that is exactly 0 or 1 it is the gate (greater) or its inverse.
+    const bool splits = strict == !less ? (c >= 0.0f && c < 1.0f) : (c > 0.0f && c <= 1.0f);  // x > c, x ≤ c : x ≥ c, x < c
+    if (!splits) return false;
+    if (const uint32_t g = gate(x); g != kNone) {
+      if (!less) return simplified(replaceNode(n, g));
+      rewrite(n, A_.not_, {g});
+      ++st_.simplified;
+      return simplify(n);
+    }
+    if (!less && (atomOf(x, A_.min) || atomOf(x, A_.max))) {  // min of two gates is their and, max their or
+      const uint32_t m = owner(x);
+      const uint32_t g0 = gate(in(m, 0)), g1 = gate(in(m, 1));
+      if (g0 == kNone || g1 == kNone) return false;
+      rewrite(n, nodes_[m].atom == A_.min ? A_.and_ : A_.or_, {g0, g1});
+      ++st_.simplified;
+      return simplify(n);
+    }
     return false;
   }
 

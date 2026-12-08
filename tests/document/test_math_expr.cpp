@@ -468,11 +468,11 @@ TEST_CASE("MX.6 compiler: atom counts — folded constants, shared subexpression
   CHECK(atoms("A / (1 + abs(B))") == 3);  // the divisor is ≥ 1: no guard
   CHECK(atoms("A % 2") == 2);            // mod, clip
   CHECK(atoms("A % B") == 6);
-  CHECK(atoms("sqrt(A)") == 2);          // max(A, 0), sqrt
+  CHECK(atoms("sqrt(A)") == 2);          // max(0, A), sqrt
   CHECK(atoms("sqrt(abs(A))") == 2);     // abs, sqrt
   CHECK(atoms("hypot(A, B)") == 3);      // mul, muladd, sqrt
   CHECK(atoms("log(A * A + 1)") == 2);   // muladd, log
-  CHECK(atoms("log(A)") == 3);           // gt, log, mux
+  CHECK(atoms("log(A)") == 3);           // le, log, mux
   CHECK(atoms("cos(A)") == 2);           // add, sin
   CHECK(atoms("A > B") == 1);
   CHECK(atoms("not (A > B)") == 1);      // le
