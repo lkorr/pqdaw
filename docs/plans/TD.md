@@ -11,7 +11,7 @@ User answers: the bang drives an Envelope through a new **Trigger mode** on the 
 but **still found by search**. The splitter has **one output port per band**. ST4b was studied from its binary (the
 user's choice).
 
-Order: lane A TM.1 → MB.1 → MB.2; lane B TD.1 → TD.2.
+Order: lane A TM.1 → MB.1 → MB.2; lane B TD.1 → TD.2 → WS.1.
 
 ## TM.1 Tab menu: "Modules" first, atoms search-only (views)
 - `src/views/src/circuit/node_catalog.cpp` + header: the tab now named "Meta modules" becomes **"Modules"** and is
@@ -150,3 +150,51 @@ channels' amounts are linked by max(sL, sR) for the one bang output.
 - Envelope face: the Mode Gate | Trigger chips.
 - Goldens: the default face and the face with ticks. Add a REVIEW.md entry. Verification row: UI behaviour
   (pq_tests_views).
+
+## WS.1 Wavetable Shape mode: exact curves instead of speed-chosen band-limited tables (user 2026-12-08; after TD.1 / MB.1)
+User: a saw used as the Wavetable's distortion curve sounds bitcrushed; use exact closed forms where a shape has one
+(saw = ramp, square = x > 0, sine = minimax polynomial) instead of a LUT, for quality and CPU.
+**Cause (Explore 2026-12-08).** Shape mode (`wavetable_shape`, `shapeRun` in kernels_wave_live.cpp:886) picks a
+mip level from the held input speed. A full-scale input at f keeps only ≈ 0.58·sr/(πf) harmonics, so the curve is the
+saw's Fourier partial sum: Gibbs ripple with that many wiggles across x, i.e. stairs. For a **curve**, a band-limited
+version is the wrong thing to read. A waveshaper's aliasing is handled by ADAA plus oversampling (both are already
+there), not by low-passing the curve. In Shape mode, basicCycle Saw is g(u) = 2u − 1 = x: exactly the identity.
+**Oscillator mode is not the problem and stays on tables.** A raw phase ramp as an oscillator aliases badly. The
+mip tables keep every harmonic below 20 kHz with ≥ 130 dB image rejection, so "more harmonics" there would only
+alias. PolyBLEP is cheaper but audibly worse at high notes. The sine already has its analytic path
+(frame_table.h:38-50; `fastSinPi`, a minimax polynomial, ≈ 1.4e-7).
+- **Exact piecewise curves.** In Shape mode, a frame that is exactly piecewise polynomial is evaluated in closed form
+  together with its closed-form antiderivative for the existing first-order ADAA: y = ΔG/Δu, and the midpoint
+  value when |Δu| is tiny.
+  - "Exactly piecewise polynomial" covers every BasicCycle except Noise: Saw = one linear piece; Square / Pulse25 =
+    flat pieces with steps; Triangle = three linear pieces; Sine = `fastSinPi` with antiderivative −cos/(2π) via
+    `fastCos` (or the same minimax family).
+  - It also covers a keyframe drawn with the node tool (its `dsp::Curve` segments), if their segment shapes have
+    closed-form integrals. Find out which do; curved segments without one stay on the table.
+  - Detect it off-thread when the table is built: the keyframe equals `basicCycle(s)` (as `WavetableModel::shapeOf`
+    does), or comes from nodes. Store a small piecewise-polynomial description (breakpoints + coefficients, ≤ some
+    fixed count) beside the frame table, like the sine shortcut's {dc, a, θ}. A general mechanism, not per-shape
+    branches in the kernel: the kernel evaluates "piecewise polynomial of degree ≤ 3 with K pieces", and the sine
+    is its own case.
+  - Morph between two exact frames by crossfade: the blend is exact too (merge the breakpoints at build time per dense
+    frame, or evaluate both and lerp). Spectral morph, warp, fold and sync baked into the frames: whatever is not
+    piecewise any more falls back to the table.
+  - Phase offset (x + phase): apply it to u before the piecewise evaluation, with the wrap as an extra breakpoint.
+- **Non-exact frames in Shape mode.** Read the **richest level** (level 0, 1023 harmonics, ADAA + oversampling
+  handle the aliasing) instead of the speed-chosen one. Measure aliasing and CPU before and after on a saw-like
+  drawn curve and a sine sweep input. If level 0 measurably aliases more than the current choice on smooth curves,
+  say so with numbers and keep the speed rule only where it wins (Q).
+  - `wavetable_live` (modulated Shape mode, no ADAA): same change. Exact curves get ADAA there too if it fits.
+- **CPU.** The exact path replaces the 6-point gather + polynomial per sample with a piece search (branchless compare
+  over ≤ 8 breakpoints, AVX2 over 8 samples / voices) + a cubic. Bench `wavetable_shape/{saw,triangle,square,sine,drawn}`
+  before and after in pq_bench_dsp (release A/B, ship for RESULTS.md).
+- Tests:
+  - Saw in Shape mode == identity (clamped) to 1e-6 before ADAA, and the ADAA output equals the input delayed half
+    a sample for a slow sine.
+  - A full-scale 1 kHz sine through the saw curve: no harmonic above −120 dBFS (was: the ripple's partials).
+  - Square: y = sign-like with ADAA, aliasing at ×2 oversampling below the current table path's.
+  - Triangle and node curves vs a double-precision reference.
+  - Morph between saw and square, crossfade mode, exact at the frame blend.
+  - Fallback for spectral morph and warp.
+  - RtScope on the kernels; a parallel scenario if new tables are published.
+- Verification row: DSP kernels (`-Affected -Slow` + the ship link of pq_bench_dsp).
