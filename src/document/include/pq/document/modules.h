@@ -551,6 +551,8 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
 // A FRESH module (the default MathOptions) is `A * B` with B typed 1: it passes its input. That 1 belongs to the default
 // preset's options, not to an operator: a letter an equation adds later starts at 0.
+// A module INSIDE a Math module has the COMPACT face (MX.9; mathPanel `compact`, 180 wide): the equation, a row per
+// letter (jack, letter, typed value) and the Out jack with the same element ids, no scope — so no trace tap.
 // Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
 // across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
 // shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number

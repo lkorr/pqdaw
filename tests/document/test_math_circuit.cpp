@@ -777,6 +777,16 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, leaf, "A * B")); });
   CHECK(findDevice(d.doc(), extra).device == nullptr);
   CHECK(d.info(leaf).roles.op.size() == 1);
+  // The Tolerance block taken out by hand: no Math module any more, and its face shows no equation.
+  {
+    const DeviceId gone[] = {li.roles.tolerance};
+    d.step([&] { d.edit(ops::deleteDevices(d.doc(), gone)); });
+    CHECK_FALSE(d.math(leaf).has_value());
+    CHECK(equationElements(leaf) == 0);
+    CHECK(d.dev(leaf).hasPanel());
+    REQUIRE(d.store.undo());
+    CHECK(d.text(leaf) == "A * B");
+  }
 }
 
 TEST_CASE("MX.9 Tolerance: one control for the whole equation — a module inside reads the enclosing one's through its "

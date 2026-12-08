@@ -1123,15 +1123,20 @@ EditResult setBandBypass(const Project& p, DeviceId band, bool bypass);
 // marked (kBandSoloSetting); soloing another band unsolos the first. Unsolo restores them. Settings: undo and save keep it.
 EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 
-// ---- MX.6: the Math module (pq/document/modules.h "the Math module"; math_expr.h; docs/plans/MX.md) ----------------
+// ---- MX.6 / MX.9: the Math module (pq/document/modules.h "the Math module"; math_expr.h; docs/plans/MX.md) ----------
 // The equation of Math group `math` set to `text` (parseMathExpr; a text that does not parse is refused with the
-// parser's message and offset, nothing changed): the equation's blocks (direct atoms and unroled value blocks) removed
-// and mathEquationBlocks placed; a letter the new equation adds gets its side (child group, value 0, normal; A also the
-// wire from the group's In), a letter it no longer uses loses its side and every cable into it; surviving letters keep
-// child group, value block and cables (ids unchanged), Tolerance and the wires from the group's Out stay; the panel is
-// rebuilt (mathPanel: the canonical text on its equation element) — one undo step, a structural change (one recompile;
-// the engine hot-swaps click-free). Edit::devices: the new blocks. The same text again rebuilds it (a hand-edited
-// circuit restored).
+// parser's message and offset, nothing changed): the equation's blocks (its direct atoms, unroled value blocks and —
+// MX.9 — child groups with all inside them) removed, every cable into its Out with them, and mathEquationBlocks placed
+// (a leaf's atoms; else one child Math module per operation, hand-placed positions not kept); a letter the new equation
+// adds gets its side (child group, value 0, normal; A also the wire from the group's In), a letter it no longer uses
+// loses its side and every cable into it; surviving letters keep child group, value block and cables (ids unchanged),
+// Tolerance and the wires from the group's Out stay; the Tolerance jack comes with == / != and goes without (MX.9:
+// inside a Math module it is cabled from the enclosing one's, made there too where missing, up through every Math
+// module around); the panel is rebuilt (mathPanel: the canonical text on its equation element; the compact face inside
+// a Math module, or when the module's face was compact) — one undo step, a structural change (one recompile; the
+// engine hot-swaps click-free). Edit::devices: the new blocks directly in `math`. The same text again rebuilds it (a
+// hand-edited circuit restored). Typed into a module INSIDE a Math module, the texts of the modules around follow in
+// the same step (apply.cpp finishMath). Refused where the children would nest past kMaxGroupDepth.
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
 
 // ---- FD.2: lane cables (pq/document/modules.h "lane cables"; docs/plans/FD.md) -------------------------------------

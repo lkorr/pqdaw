@@ -4350,3 +4350,47 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   made from (sample, prep, rate; an imager's curve + mode): a job whose IR an engine already reads builds only a
   history. So two separate reverbs with the same IR share it too. The history is as large as the spectra (the ring of
   input spectra), so 8 lanes are ≈ 1 IR + 8 histories ≈ 9 units against 16.
+
+## Q?-MX.9-a · 2026-12-08 · MX.9 · Which cross-operation rewrites the general pass does, and what a split equation costs
+- **Context:** before MX.9 one module compiled the whole equation and rewrote across operations freely ("for finite
+  inputs"). Now each operation is its own module and what reaches across two is `graph::optimise`, which is
+  value-exact for every input (NaN, ±inf, −0) and serves every circuit. It already fused `x*y + z`; MX.9 adds the exact
+  ones (negations into add / sub / mul, a gate tested again, guards a known lower bound decides, |x| of a sign-clear x).
+  Over the MX.6 set (every equation reading A) all schedule the one-module program's atoms but 16 (table in
+  tests/document/test_math_circuit.cpp): 12 cost more, +13 atoms together — `2 * A * 3`, `(A + 1) * 2`, `A - 2B` (constants
+  of two operations joined: rounding), `not (A < B)` and its kin (+1: a `not` instead of the flipped comparison: differs
+  for a NaN), `A and B and C`, `(A > 0) and (B > 0)` (+1: a gate's truth test), `(A*A + 1) ^ B` (+2: pow's sign guard).
+- **Options:** (1) leave them (exact pass only); (2) contraction-class rules in the optimiser (`x − k·y` → muladd, as
+  `x·y + z` is fused today): closes `A - 2B`, moves the last bits of every circuit with that shape (goldens);
+  (3) a finite-math flag on nodes that come from Math modules, letting the pass assume no NaN there: closes the `not`,
+  gate and pow rows, costs a per-node policy in the optimiser; (4) count a chain of one operator with constants
+  (`2 * A * 3`) as ONE operation in the split.
+- **Choice:** (1). The idioms that matter (`A * (1 - B)`, `x*y + z`, `if(A > B, …)`, `A / (1 + abs(B))`, `sqrt(a² + b²)`,
+  `log(a² + 1)`) cost what they did.
+
+## Q?-MX.9-b · 2026-12-08 · MX.9 · A plain group is final after ONE command
+- **Context:** the plan makes the plain group one-way (undo restores). The hook runs after every command, so an edit
+  the views make as two commands — take a cable off Out, put another on — passes through "nothing into Out" and loses
+  the equation although the end state is an expression. A Batch is one command and is safe (setMathEquation is one).
+- **Options:** (1) as planned; MX.11's gestures on the circuit area must be one Batch each (or dispatchReplacing);
+  (2) keep a marker on a group that was Math and print again when its inside becomes an expression (two-way).
+- **Choice:** (1); (2) is a small change in `finishMath` if the views cannot batch.
+
+## Q?-MX.9-c · 2026-12-08 · MX.9 · Tolerance inside a circuit
+- **Context:** each child module is a full Math module with its own Tolerance block; the equation has one Tolerance.
+  Chosen mechanism: a Tolerance JACK (a pass-through child group, the value its normal) on every module whose equation
+  has == / !=, cabled from the enclosing module's jack by the compile and by setMathEquation. A Math module pasted or
+  dragged into another keeps its own Tolerance until its equation is typed there (no cable is made: the hook has no
+  ids); the printed text does not say whose Tolerance a child reads.
+- **Options:** (1) that; (2) the hook copies the outer Tolerance value down (no jack; a modulated Tolerance would not
+  follow); (3) refuse to print a child whose jack is not cabled (it would go plain on a paste).
+- **Choice:** (1).
+
+## Q?-MX.9-d · 2026-12-08 · MX.9 · Which modules get the compact face
+- **Context:** children must not carry trace taps (each costs what an off-screen Oscilloscope does), so the modules a
+  compile places get a compact face (equation, jack / letter / value rows, Out jack; 180 wide). A module added inside
+  by hand (Tab) is spawned with the full face and keeps it until its equation is typed (then compact: it sits in a Math
+  module); a compact module dragged out keeps the compact face.
+- **Options:** (1) that, MX.11 decides the rest (its plan: every single-op module compact); (2) the hook re-faces a
+  module whenever it moves in or out of a Math module.
+- **Choice:** (1).

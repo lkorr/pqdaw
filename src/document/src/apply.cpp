@@ -3175,9 +3175,23 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
       x = d->group;
     }
   }
-  if (math.empty()) return s;
-  MathCircuits circuits(*s);
   Snapshot cur = s;
+  // A touched group that shows an equation and is no Math module (its Tolerance block was taken out): a plain group too.
+  for (const DeviceId g : at) {
+    const Device* d = now.find(g, true);
+    if (d == nullptr || !d->hasPanel() || now.math.count(g.value) != 0) continue;
+    if (std::none_of(d->panel->elements.begin(), d->panel->elements.end(), [](const PanelElement& x) { return x.kind == kMathEquationKind; })) continue;
+    Panel plain = *d->panel;
+    std::erase_if(plain.elements, [](const PanelElement& x) { return x.kind == kMathEquationKind; });
+    PanelPtr panel = plain.empty() ? nullptr : std::make_shared<const Panel>(std::move(plain));
+    if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& x) {
+          x.panel = panel;
+          return ok();
+        }))
+      cur = std::move(r).value();
+  }
+  if (math.empty()) return cur;
+  MathCircuits circuits(*s);
   for (const DeviceId m : math) {
     const std::optional<MathInfo> info = mathInfo(*s, m);
     const std::optional<std::string> text = circuits.equation(m);

@@ -343,9 +343,11 @@ TEST_CASE("MX.6 the sidechain duck as an equation: A * (1 - B), the follower's o
   Duck d(true, "A*(1-B)");
   const MathInfo mi = *mathInfo(*d.store.current(), d.math);
   CHECK(mi.equation == "A * (1 - B)");
+  // MX.9: two operations, two child modules (`1 - A`, `A * B`) — and all the atoms inside the module, at any depth:
+  CHECK(mi.roles.op.size() == 2);
   std::vector<std::string> atoms;
-  for (const DeviceId x : mi.roles.op)
-    if (isAtomDevice(*findDevice(*d.store.current(), x).device)) atoms.emplace_back(atomDeviceName(*findDevice(*d.store.current(), x).device));
+  for (const Device* x : groupMembersDeep(findDevice(*d.store.current(), d.math).track->devices, d.math))
+    if (isAtomDevice(*x)) atoms.emplace_back(atomDeviceName(*x));
   std::sort(atoms.begin(), atoms.end());
   CHECK(atoms == std::vector<std::string>{"mul", "sub"});  // (rule 1) the duck is a subtract and a multiply
   const uint32_t frames = static_cast<uint32_t>(2 * kBeat);
