@@ -333,7 +333,8 @@ TEST_CASE("MX.6 Math: every old two-input op as its equation against the referen
     const auto ts = mathTemplates();
     CHECK(std::any_of(ts.begin(), ts.end(), [&](const MathTemplate& t) { return t.equation == o.equation; }));
   }
-  CHECK(mathTemplates().size() == std::size(kOldOps) + 12 + 3);  // + MX.7's Functions (12) and Patching (duck, crossfade, ring mod)
+  // + MX.7's Functions (12) and Patching (duck, crossfade, ring mod), MX.8's Trig (6) and Exp & Log (4)
+  CHECK(mathTemplates().size() == std::size(kOldOps) + 12 + 3 + 6 + 4);
   Sweep s;
   s.build(equations, kEdges);
   s.play([&](size_t i, double a, double b, double out, double ref, Check& c) { checkFrame(kOldOps[i].key, s.mods[i].expr.gate, a, b, out, ref, c); });
@@ -351,6 +352,9 @@ TEST_CASE("MX.6 Math: equations — every function, powers, guards, gates in ari
       "lerp(A, B, C)", "lerp(A, B, 0.25)", "if(A > B, A, -B)", "if(A, B, C)", "if(A == B, 1, -1)", "if(A and B, C, D)", "avg(A, 1)", "hypot(A, 1)", "atan2(A, 1)",
       "not (A < B)", "not A and not B", "A and B and C", "A or B or D", "(A > 0) and (B > 0)", "(A < B) xor (A > 0)", "A != B or C > 0", "(A > B) == (C > D)",
       "A * (1 - B) + B * C",
+      // MX.8
+      "sinh(A)", "cosh(A)", "sinh(4A)", "cosh(5A)", "sinh(100A)", "cosh(100A)", "asin(A)", "acos(A)", "asin(A / 4)", "acos(0.999A)", "atan(A)", "atan(A * B)", "ln(A)", "log2(A)",
+      "log10(A)", "exp2(A)", "exp2(100A)", "trunc(A)", "trunc(2.5A)", "cbrt(A)", "cbrt(A - B)", "e ^ A", "A * e", "sin(tau * A)", "phi * A + e",
   };
   Sweep s;
   s.build(equations, kValues);

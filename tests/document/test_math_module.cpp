@@ -381,11 +381,12 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   CHECK(d.info(g).roles.sides[2].in == c.in);
 
   // Many letters: the face grows with them; every jack and box bound; a constant equation has none.
-  d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "a+b+c+d+e+f+g+h"));
+  d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "a+b+c+d+f+g+h+i"));  // (not e: Euler's number, MX.8)
   CHECK(d.dev(g).panel->height > tall);
   CHECK(checkPanel(*d.dev(g).panel).ok());
   const MathInfo many = d.info(g);
-  for (uint32_t l = 0; l < 8; ++l) {
+  for (uint32_t l = 0; l < 9; ++l) {
+    if (l == 4) continue;
     REQUIRE(many.roles.sides[l].valid());
     CHECK(binds(many.roles.sides[l].value, BindingKind::Control) == 1);
   }

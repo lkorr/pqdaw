@@ -14,11 +14,14 @@
 // GRAMMAR, precedence low → high:
 //   or xor (also ||)  →  and (&&)  →  < > <= >= == != (also = ≤ ≥ ≠)  →  + -  →  * / %  →  unary - not !  →  ^ (right
 //   associative; its right side may be a unary: 2^-A)  →  primary
-//   primary: a number (1, .5, 1e-3), a letter A–Z (case-insensitive: a VARIABLE, an input jack of the module), pi,
-//   (expr), name(args).
+//   primary: a number (1, .5, 1e-3), a letter A–Z except E (case-insensitive: a VARIABLE, an input jack of the module),
+//   a constant, (expr), name(args).
+//   CONSTANTS (MX.8): pi (π), tau (τ = 2π), e (Euler's number: the single letter e / E is the constant, never a
+//   variable — the 25 variables are A–D, F–Z; the canonical text prints it lower case), phi (φ, the golden ratio).
 //   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
-//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); pi counts as a number. Two adjacent letters (AB) are an error naming the fix (A*B).
-//   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb (1 argument);
+//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); a constant counts as a number (2pi, 2e). Two adjacent letters (AB) are an error naming the fix (A*B).
+//   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb, and MX.8: sinh cosh
+//   asin acos atan ln log2 log10 exp2 trunc cbrt (1 argument);
 //   min max (2 or more); mod pow atan2 hypot avg absdiff wrap fold nand nor xnor (2); clip (2: ±|b|; 3: lo, hi);
 //   lerp(a, b, t); if(c, x, y). sin / cos / tan / atan2 in radians.
 //
@@ -35,6 +38,10 @@
 //              (0^anything → 0) — Q?-MX.6-a
 //     log(x)   x ≤ 0 → 0;  sqrt(x)  x < 0 → 0
 //     exp(x)   x capped at 88 (e^88 ≈ 1.65e38);  db(x) = 10^(x/20), x capped at 770
+//     ln = log; log2(x), log10(x): log(x) scaled (x ≤ 0 → 0); exp2(x) = exp(x·ln 2), the product capped at 88
+//     sinh(x), cosh(x)   (t ∓ 1/t) / 2, t = e^x, x clipped to ±87 (finite; one exp)
+//     asin(x), acos(x)   x clipped to ±1, by the atan2 atom against sqrt((1 − x)(1 + x)); atan(x) = atan2(x, 1)
+//     trunc(x) = sign(x)·floor(|x|); cbrt(x) = sign(x)·|x|^(1/3)
 //     todb(x)  20·log10(max(|x|, 1e-10)): −200 dB at 0
 //     clip(a, b) = clip(a, −|b|, |b|); clip(x, lo, hi) = min(max(x, lo), hi)
 //     wrap(a, b) into [−|b|, |b|), fold(a, b) into [−|b|, |b|]: b = 0 → 0
@@ -55,7 +62,7 @@ namespace pq::doc {
 
 inline constexpr uint32_t kMathLetters = 26;
 inline constexpr double kMathDivEpsilon = 1e-9, kMathDefaultTolerance = 1e-3;
-inline constexpr double kMathExpCap = 88.0, kMathDbCap = 770.0, kMathToDbFloor = 1e-10;
+inline constexpr double kMathExpCap = 88.0, kMathDbCap = 770.0, kMathToDbFloor = 1e-10, kMathSinhCap = 87.0;
 inline constexpr int kMathMaxMulPower = 8;  // x^n by multiplies up to here
 
 struct MathExprError {
@@ -64,7 +71,7 @@ struct MathExprError {
 };
 
 enum class MathOp : uint8_t {
-  Number, Variable, Pi,
+  Number, Variable, Constant,
   Neg, Not,
   Add, Sub, Mul, Div, Mod, Pow,
   Lt, Gt, Le, Ge, Eq, Ne,
@@ -74,9 +81,9 @@ enum class MathOp : uint8_t {
 
 struct MathNode {
   MathOp op = MathOp::Number;
-  double number = 0.0;      // Number
-  uint8_t letter = 0;       // Variable: 0 … 25
-  std::string_view fn;      // Call: the function's name (a static string)
+  double number = 0.0;      // Number; Constant: its value
+  uint8_t letter = 0;       // Variable: 0 … 25 (never 4: e is the constant)
+  std::string_view fn;      // Call: the function's name; Constant: its name "pi", "tau", "e", "phi" (static strings)
   std::vector<int32_t> args;  // operand node indices
 };
 
@@ -106,7 +113,7 @@ std::vector<MathFunction> mathFunctions();
 // on A, and if); "Patching" (MX.7: the duck A * (1 - B), the crossfade lerp(A, B, C), ring mod A * B — the one
 // equation that is listed twice, also as Arithmetic ×).
 struct MathTemplate {
-  std::string_view category;  // "Compare", "Logic", "Arithmetic", "Range", "Geometry", "Functions", "Patching"
+  std::string_view category;  // "Compare" … "Geometry", "Functions", "Trig", "Exp & Log" (MX.8), "Patching"
   std::string_view label;     // the leaf's short symbol: ">", "mod", "fold"
   std::string_view equation;  // canonical text
   std::string_view words;     // search words
