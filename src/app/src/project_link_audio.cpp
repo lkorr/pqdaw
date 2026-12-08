@@ -3,6 +3,7 @@
 // Beats / Tones / Texture settings) and the transient analysis Beats slices at (on the loader thread, cached by content
 // hash in <project>/cache/analysis and in memory: media::loadOrDetectTransients).
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -560,13 +561,41 @@ dsp::ConvIrEnvelope ProjectLink::convEnvelope(const float* const* ch, uint32_t c
 }
 
 void ProjectLink::runConvJob(const ConvJob& job) {
+  // SL.3: the kernel some engine already reads for the same source and prep (ConvKernelCache), or null.
+  std::erase_if(convKernels_, [](const ConvKernelCache& c) { return c.kernel.expired(); });
+  auto cached = [&](const ConvKernelCache& want, const std::shared_ptr<const void>& owner) -> const ConvKernelCache* {
+    for (const ConvKernelCache& c : convKernels_)
+      if (c.key == want.key && c.imager == want.imager && c.engineRate == want.engineRate && c.data == want.data &&
+          c.channels == want.channels && c.frames == want.frames && c.rate == want.rate && c.owned == (owner != nullptr) &&
+          (owner == nullptr || c.owner.lock() == owner))
+        return &c;
+    return nullptr;
+  };
   if (job.imager != 0) {
     // SI.1: the pair comes in after a warm-up (its history; Linear: its delay too) under a linear fade; a change that
     // arrives during a swap waits on the slot, the newest only (SampleSlot::setConvolver).
-    const dsp::ImagerMode mode = job.imager == 2 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;
-    const dsp::ImagerDesign design = dsp::designImager(meta::imagerCurveOf(job.curve), mode, job.engineRate);
-    auto engine = dsp::ConvEngine::build(design.ir);
-    engine->setSwap(design.latency + dsp::kImagerWarmFrames, dsp::kImagerFadeFrames, true);
+    ConvKernelCache want;
+    want.imager = job.imager;
+    want.engineRate = job.engineRate;
+    want.key = 0xcbf29ce484222325ull;  // FNV-1a over the curve vector's bits
+    for (const float v : job.curve) want.key = (want.key ^ std::bit_cast<uint32_t>(v)) * 0x100000001b3ull;
+    std::shared_ptr<const dsp::ConvKernel> kernel;
+    uint32_t latency = 0;
+    if (const ConvKernelCache* hit = cached(want, nullptr)) {
+      kernel = hit->kernel.lock();
+      latency = hit->latency;
+    }
+    if (!kernel) {
+      const dsp::ImagerMode mode = job.imager == 2 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;
+      const dsp::ImagerDesign design = dsp::designImager(meta::imagerCurveOf(job.curve), mode, job.engineRate);
+      kernel = dsp::ConvKernel::build(design.ir);
+      latency = design.latency;
+      want.kernel = kernel;
+      want.latency = latency;
+      convKernels_.push_back(std::move(want));
+    }
+    auto engine = dsp::ConvEngine::build(std::move(kernel));
+    engine->setSwap(latency + dsp::kImagerWarmFrames, dsp::kImagerFadeFrames, true);
     job.slot->setConvolver(std::move(engine), sampleReclaimer_);
     if (cfg_.compileThread && job.slot->convolverPending() &&
         std::find(convWaiting_.begin(), convWaiting_.end(), job.slot) == convWaiting_.end())
@@ -586,10 +615,33 @@ void ProjectLink::runConvJob(const ConvJob& job) {
     rate = job.engineRate;
     owner = std::move(builtin);
   }
-  dsp::ConvIr ir;
-  if (channels > 0) ir = dsp::prepareIr(ch, channels, frames, rate, job.engineRate, job.prep);
-  const dsp::ConvIrEnvelope env = channels > 0 ? convEnvelope(ch, channels, frames, rate, owner) : dsp::ConvIrEnvelope{};
-  auto summary = std::make_shared<const dsp::ConvIrSummary>(dsp::summariseIr(env, ir, job.key));
+  ConvKernelCache want;
+  want.key = job.key;
+  want.engineRate = job.engineRate;
+  want.data = channels > 0 ? ch[0] : nullptr;
+  want.channels = channels;
+  want.frames = channels > 0 ? frames : 0u;
+  want.rate = channels > 0 ? rate : 0.0;
+  std::shared_ptr<const dsp::ConvKernel> kernel;
+  std::shared_ptr<const dsp::ConvIrSummary> summary;
+  if (const ConvKernelCache* hit = cached(want, channels > 0 ? owner : nullptr)) {
+    kernel = hit->kernel.lock();
+    summary = hit->summary;
+  }
+  if (!kernel) {
+    dsp::ConvIr ir;
+    if (channels > 0) ir = dsp::prepareIr(ch, channels, frames, rate, job.engineRate, job.prep);
+    const dsp::ConvIrEnvelope env = channels > 0 ? convEnvelope(ch, channels, frames, rate, owner) : dsp::ConvIrEnvelope{};
+    summary = std::make_shared<const dsp::ConvIrSummary>(dsp::summariseIr(env, ir, job.key));
+    kernel = dsp::ConvKernel::build(ir);
+    want.kernel = kernel;
+    want.summary = summary;
+    if (channels > 0 && owner != nullptr) {
+      want.owner = owner;
+      want.owned = true;
+    }
+    convKernels_.push_back(std::move(want));
+  }
   {  // kept only while the instance lives (a device deleted meanwhile has its summary dropped: syncMetaSlots)
     std::lock_guard lock(mutex_);
     const MetaSlot& m = metaSlots_[job.meta];
@@ -598,7 +650,7 @@ void ProjectLink::runConvJob(const ConvJob& job) {
       convIr_[job.device] = std::move(summary);
     }
   }
-  job.slot->setConvolver(dsp::ConvEngine::build(ir), sampleReclaimer_);
+  job.slot->setConvolver(dsp::ConvEngine::build(std::move(kernel)), sampleReclaimer_);
   if (cfg_.compileThread && job.slot->convolverPending() &&  // (without the thread: the next refresh sweeps)
       std::find(convWaiting_.begin(), convWaiting_.end(), job.slot) == convWaiting_.end())
     convWaiting_.push_back(job.slot);
@@ -656,6 +708,26 @@ void ProjectLink::holdIrPrep(bool hold) {
 uint64_t ProjectLink::irPrepsRun() const {
   std::lock_guard lock(convMutex_);
   return convRuns_;
+}
+
+ProjectLink::ConvolverMemory ProjectLink::convolverMemory(doc::DeviceId device) const {
+  ConvolverMemory out;
+  std::vector<const dsp::ConvKernel*> seen;
+  std::lock_guard lock(mutex_);
+  for (const auto& [key, id] : metaIds_) {
+    const MetaSlot& m = metaSlots_[id];
+    if (std::get<0>(key) != device.value || !m.live || !m.convolve || !m.sample) continue;
+    const dsp::ConvEngine* e = m.sample->convolverView();
+    if (e == nullptr) continue;
+    ++out.engines;
+    out.historyBytes += e->historyBytes();
+    const dsp::ConvKernel* k = e->kernel().get();
+    if (std::find(seen.begin(), seen.end(), k) != seen.end()) continue;
+    seen.push_back(k);
+    ++out.kernels;
+    out.kernelBytes += k->bytes();
+  }
+  return out;
 }
 
 std::shared_ptr<const dsp::ConvIrSummary> ProjectLink::convolverIr(doc::DeviceId device) const {

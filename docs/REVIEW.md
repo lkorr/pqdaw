@@ -3398,3 +3398,16 @@ Per display (how it was drawn → what was wrong → what changed):
   an EQ's response display on a lane tab shows the wrong channel on stereo lanes; Compressor / Limiter / EQ L/R / Utility
   are still refused on stereo lanes. Not checked in a live pqdaw.exe.
 - Goldens: tests/views/golden/matrix-face*.png, matrix-route*.png (the top row only).
+
+## SL.3 · Compressor, Limiter, EQ L/R, Utility, Stereo Imager, Convolution Reverb on stereo lanes 👁 (2026-12-08)
+- **Reach it**: a track with Lanes → Matrix → Merge, the Matrix set to **Stereo**. Put a Compressor (or Limiter, EQ in
+  L/R or M/S, Utility, Envelope Follower, Stereo Imager, Convolution Reverb) on the cable between Matrix and Merge.
+- **Before**: the cable into it turned red ("merge the lanes first"). **Now** it plays: one instance per lane, each
+  with its own detector / filters / tail, all sharing the module's knobs.
+- **Try**: a lane tab on a knob (Threshold on lane 3) changes that lane only; the lane dots switch lanes off (they pass
+  untouched and cost nothing); on **Mono** lanes the cable is still refused and says to switch the lanes to Stereo.
+- **Judge / known**: the Stereo Imager's image and phase scope show the **sum of the lanes**; the Compressor's and
+  Limiter's meters and the Envelope Follower's scope show the **first lane** (Q?-SL.3-b: max over lanes, or the selected
+  lane page, would need more). The Reverb module itself is still refused on a lane cable (Q?-SL.3-a). A new Stereo
+  Imager / Convolution Reverb on MONO lanes is now refused instead of playing something undefined. Not checked in a
+  live pqdaw.exe.

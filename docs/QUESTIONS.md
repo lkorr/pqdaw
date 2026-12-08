@@ -4288,3 +4288,51 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) leave both to SL.2 / SL.3 (cells on the other faces or in the block menu; replication makes the
   advice true); (2) add a block-menu entry "Stereo lanes / Mono lanes" on every lane module now.
 - **Choice:** (1).
+
+## Q?-SL.3-a · 2026-12-07 · SL.3 · How a module runs per stereo lane: N instances in the lowered project, not widened atoms
+- **Context:** "one general mechanism in the lowering, no per-module table". Two ways: (1) rewrite the project the
+  lowering reads into Unpack → N copies of the group's inside → Pack (`src/document/src/lane_replicate.h`); (2) widen
+  the inside's atoms to 2N channels.
+- **Per sample they cost the same:** the scheduler emits one scalar op per channel either way (schedule.h "Live
+  channels"), so N stereo instances are exactly the 2N ops a widened inside would be. Widening would save compile time
+  only (N × the IR nodes: a Compressor on 8 lanes is ≈ 8 × its blocks), and cannot be general: an engine's body
+  (`meta:imager_eq`, the Convolver), `convolve` and `widen` have fixed left / right ports, and a mono side signal (a
+  detector's gain) into a stereo op needs per-atom knowledge of which channels are one instance's.
+- **Choice:** (1). Instance 0 is the document's blocks (ids, state, taps); instance k is a copy with ids
+  `base · k + id` (base a power of two above the project's ids: stable until the ids pass it — then lanes 2 … N start
+  from silence once). Controls and analysers are shared, not copied (below).
+- **Limits (refused as before, with the SL.1 words):** more than 8 lanes; ids past ≈ 8 million; a group holding a
+  hosted plugin (one instance exists); a group bound only through an engine or a nested group — the Noise module, and
+  the **Reverb** (its In feeds its inner Lanes: "out of scope" in the plan; say if it should run per lane too).
+
+## Q?-SL.3-b · 2026-12-07 · SL.3 · What is shared between the lanes of a replicated module
+- **Controls** (value blocks): ONE block — one knob, runtime param, automation lane, tap — read per lane through the
+  existing lane mechanism (lane values / spread / a lane cable into it: 2N channels, instance k takes channel 2k). So a
+  knob turn stays one param write. A cable from a block INSIDE the module into one of its own controls is packed per
+  lane (lane k's signal modulates lane k).
+- **Analysers** (`meta::Type::analyser`: Stereo Image, Phase Scope, Spectrum, …): ONE engine fed every lane (cables into
+  one input add): the Stereo Imager's two displays show the **sum of the lanes**. Cost: N − 1 adds per channel per
+  analyser. A display on a block's signal (the Compressor's GR and Out meters, its transfer dot, the Envelope Follower's
+  scope) shows the **first lane** — as every display on a lane cable does today (a tap reads channels 0 / 1); a sum of
+  gain reductions would mean nothing. Options: a max over lanes for meters, or the lane page SL.2 selects (needs the
+  selection to reach the lowering: it is view state today). Not built.
+- **A side output** (the Compressor's GR source, a cable from any block inside to outside): the lanes packed as N stereo
+  lanes, so into a control of a module on the same cable it modulates per lane; into a plain stereo module it is
+  refused like any lane cable ("merge the lanes first").
+- **A sidechain** from the same track that is a cable of the same N stereo lanes is split by lane; any other cable
+  (another track's, a stereo or mono one) feeds every instance. A cross-track lane cable is not split.
+- **Not shared, a gap:** a block with runtime params of its own (a native engine's knobs) inside a HAND-BUILT replicated
+  group: its copies have their own params (written at every compile / full param pass); a knob turn or automation
+  between compiles reaches lane 1 only. No stock module has such a block (their controls are value blocks). Closing it
+  means one shared root param for the copies in the lowering's site code.
+- **Also:** the Convolution Reverb and the Stereo Imager now DECLARE `stereo_in` (new modules only: no migration), so
+  on MONO lanes they are refused ("switch the lanes to Stereo, or merge them first") instead of doing whatever they did.
+
+## Q?-SL.3-c · 2026-12-07 · SL.3 · One prepared IR for every engine that reads it
+- **Context:** N lanes of a Convolution Reverb must not hold N IRs. `dsp::ConvEngine` is split: `ConvKernel` (head taps,
+  partition spectra, FFT setups: read-only, shared_ptr) + the engine's history.
+- **Choice:** each lane instance has a sample slot of its own (asked as `index | lane << 8`; the kernel and the
+  `convolve` atom are unchanged: no instance index in the state), and the link keys prepared kernels by what they were
+  made from (sample, prep, rate; an imager's curve + mode): a job whose IR an engine already reads builds only a
+  history. So two separate reverbs with the same IR share it too. The history is as large as the spectra (the ring of
+  input spectra), so 8 lanes are ≈ 1 IR + 8 histories ≈ 9 units against 16.

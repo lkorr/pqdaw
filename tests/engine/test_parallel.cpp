@@ -21,7 +21,10 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
+#include "pq/core/epoch_reclaimer.h"
 #include "pq/core/tap_ring.h"
+#include "pq/dsp/convolve.h"
+#include "pq/dsp/sample_slot.h"
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/latency_plan.h"
 #include "pq/engine/note_list.h"
@@ -1107,6 +1110,123 @@ Result stereoLanesScenario(eng::AudioWorkers* w) {
 
 TEST_CASE("SL.1 oracle: stereo lanes (4 lanes on 8 channels: the Mix per ear, per-lane delays, a lane mask, Merge) on the pool") {
   oracle(stereoLanesScenario);
+}
+
+// SL.3: what the lowering makes of a module bound to a left / right pair on a cable of STEREO LANES, on the pool — per
+// unit a stereo pair fanned out to 4 stereo lanes at 4 levels, and per lane one INSTANCE on the lane's pair: a linked
+// follower and its gain (a compressor's shape), widen (its own lines), and convolve on a sample slot of its own — every
+// engine of the three units built on ONE kernel (dsp::ConvKernel: the IR's spectra are read by several workers at
+// once, each engine's history is its own) — then the lanes packed and folded down. Two source tracks, a third doing the
+// same to their sum, the master.
+Result laneModulesScenario(eng::AudioWorkers* w) {
+  auto unit = [](const char* name, const std::string& head, uint32_t firstSlot) {
+    std::string t = std::string("patch ") + name + " {\n  param g = 0.6 [-2..2]\n" + head;
+    for (uint32_t k = 0; k < 4; ++k) {
+      const std::string i = std::to_string(k), lvl = std::to_string(1.0 / (1.0 + k));
+      t += "  a" + i + " = l * " + lvl + "\n  b" + i + " = r * " + lvl + "\n";
+      t += "  e" + i + " = follow(max(abs(a" + i + "), abs(b" + i + ")), 2ms, 60ms)\n";
+      t += "  c" + i + " = 1 / (1 + 6 * e" + i + ")\n";
+      t += "  w" + i + " = widen(a" + i + " * c" + i + ", b" + i + " * c" + i + ", g)\n";
+      t += "  v" + i + " = convolve(" + std::to_string(firstSlot + k) + ", w" + i + ", w" + i + ".right)\n";
+    }
+    t += "  y = (v0, v0.right, v1, v1.right, v2, v2.right, v3, v3.right)\n";
+    t += "  out = ((y[0] + y[2] + y[4] + y[6]) * 0.5, (y[1] + y[3] + y[5] + y[7]) * 0.5)\n}\n";
+    return t;
+  };
+  const std::string text =
+      unit("RA", "  out out : audio global stereo\n  l = noise(seed: 51) * 0.3\n  r = noise(seed: 52) * 0.3\n", 1) +
+      unit("RB", "  out out : audio global stereo\n  l = noise(seed: 61) * 0.3\n  r = noise(seed: 62) * 0.3\n", 5) +
+      unit("RC", "  in in : audio global stereo\n  out out : audio global stereo\n  l = channel(in, 0)\n  r = channel(in, 1)\n", 9) +
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "lane_modules.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  // The IR (a decaying noise, 0.3 s: several partition levels), prepared once; 12 slots, an engine each on that kernel.
+  pq::dsp::ConvIr ir;
+  ir.channels = 2;
+  ir.rate = kSr;
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+  for (auto& ch : ir.ch) {
+    ch.resize(14400);
+    for (size_t i = 0; i < ch.size(); ++i) ch[i] = uni(rng) * std::exp(-6.9f * static_cast<float>(i) / 7200.0f) * 0.05f;
+  }
+  const std::shared_ptr<const pq::dsp::ConvKernel> kernel = pq::dsp::ConvKernel::build(ir);
+  pq::EpochReclaimer reclaimer(1);
+  std::vector<std::unique_ptr<pq::dsp::SampleSlot>> slots;
+  std::vector<const pq::dsp::SampleSlot*> views{nullptr};
+  for (uint32_t i = 0; i < 12; ++i) {
+    slots.push_back(std::make_unique<pq::dsp::SampleSlot>());
+    slots.back()->setConvolver(pq::dsp::ConvEngine::build(kernel), reclaimer);
+    views.push_back(slots.back().get());
+  }
+  CHECK(kernel.use_count() == 13);
+  eng::Resources res;
+  res.samples = views;
+  eng::ProjectCompileOptions co = compileOptions();
+  co.resources = &res;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 200;
+  const float steps[] = {0.6f, 0.0f, 1.5f, -1.0f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 25 == 1)  // (after a block: the images are in) every unit's widen g
+      for (uint32_t u = 0; u < 3; ++u) {
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 25 + u) % 4];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.01f);
+  return out;
+}
+
+TEST_CASE("SL.3 oracle: a module per stereo lane (follower gain, widen, convolve: 12 engines on one kernel) on the pool") {
+  oracle(laneModulesScenario);
 }
 
 // MX.7a: the n-signal analysis tap (trace_tap) on the pool. Three tracks, each a phasor and eight signals made from its

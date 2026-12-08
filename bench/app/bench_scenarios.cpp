@@ -9,6 +9,8 @@
 //   heavy/…     PX.3: 64 Operator tracks × 64 voices (a serial block near half its period: the pool's load gate)
 //   fx/…        one MIDI track (default instrument, a held 3-note chord → Utility) + ONE module; cost = row − fx/none
 //   viz/…       the same with an analyser; "watched" = its analysis tap has a reader (a visible face)
+//   lanes/…     SL.3: fx/… with Lanes (stereo, 8) → a Compressor / a Stereo Imager ON the lane cable → Merge, against 8
+//               of the module between Unpack and Pack, and the lanes alone
 //   audio/…     8 audio tracks, one 60 s stereo clip each, per warp mode (plain and +300 cents)
 //   mostly idle/64 tracks, 4 sounding   60 MIDI tracks without notes + 4 with a held chord
 //   session/…   a mixed project: 12 MIDI tracks (3 instruments × 4, 4 voices each, EQ + Compressor), 4 Beats-warped
@@ -51,6 +53,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
+#include "pq/document/modules.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/engine/wav_file.h"
@@ -531,6 +534,88 @@ int main(int argc, char** argv) {
         for (int t = 0; t < 8; ++t) (void)p.audio(w.warp, cents);
       });
     }
+  // ---- SL.3: a module bound to a left / right pair on 8 stereo lanes ----
+  // "<module> on 8 stereo lanes": Lanes (stereo, 8) → the module ON the lane cable (the lowering plays it once per lane)
+  // → Merge. "8 <module>s apart": the same by hand — Lanes → Unpack → 8 modules, one per stereo jack → Pack → Merge.
+  // "lanes only": Lanes → Merge (what both rows share). The module's cost on 8 lanes = its row − "lanes only".
+  enum class LaneFx { None, Compressor, Imager };
+  auto laneCase = [fxBase](Proj& p, LaneFx fx, bool apart) {
+    const TrackId track = fxBase(p);
+    IdSource local;
+    BlockSet set;
+    const DeviceId group = local.device();
+    {
+      auto g = std::make_shared<Device>(*makeGroup(group));
+      g->name = "lanes";
+      set.devices.push_back(std::move(g));
+    }
+    auto take = [&](BlockSet b) {
+      for (DevicePtr& d : b.devices) set.devices.push_back(std::move(d));
+      for (Wire& w : b.wires) set.wires.push_back(std::move(w));
+    };
+    auto wire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param) {
+      Wire w;
+      w.id = local.wire();
+      w.from = from;
+      w.port = std::string(port);
+      w.to = to;
+      w.param = std::string(param);
+      set.wires.push_back(std::move(w));
+    };
+    auto lane = [&](LaneModule kind) {
+      LaneModuleOptions o;
+      o.inGroup = group;
+      o.lanes = 8;
+      o.stereo = true;
+      LaneModuleRoles r;
+      take(laneModuleBlocks(local, kind, o, &r));
+      return r;
+    };
+    auto module = [&] {
+      BlockSet b;
+      if (fx == LaneFx::Compressor) {
+        StockModuleOptions o;
+        o.inGroup = group;
+        b = compressorBlocks(local, o);
+      } else {
+        StereoImagerOptions o;
+        o.inGroup = group;
+        o.preset = ImagerPreset::BassCentre;  // (a curve that is not flat: the FIR pair runs)
+        o.wide = 0.8;
+        b = stereoImagerBlocks(local, o);
+      }
+      const DeviceId m = b.devices.front()->id;
+      take(std::move(b));
+      return m;
+    };
+    const DeviceId fan = lane(LaneModule::Lanes).group, merge = lane(LaneModule::Merge).group;
+    wire(group, kGroupInPort, fan, kMainPort);
+    wire(merge, kMainPort, group, kGroupOutPort);
+    if (fx == LaneFx::None) {
+      wire(fan, kMainPort, merge, kMainPort);
+    } else if (!apart) {
+      const DeviceId m = module();
+      wire(fan, kMainPort, m, kMainPort);
+      wire(m, kMainPort, merge, kMainPort);
+    } else {
+      const LaneModuleRoles un = lane(LaneModule::Unpack), pk = lane(LaneModule::Pack);
+      wire(fan, kMainPort, un.group, kMainPort);
+      for (uint32_t i = 0; i < 8; ++i) {
+        const DeviceId m = module();
+        wire(un.lane[i], "out", m, kMainPort);
+        wire(m, kMainPort, pk.lane[i], kMainPort);
+      }
+      wire(pk.group, kMainPort, merge, kMainPort);
+    }
+    std::sort(set.wires.begin(), set.wires.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
+    const ops::Edit pasted = p.run(ops::pasteBlocks(*p.store.current(), p.ids, track, set));
+    (void)p.run(ops::insertOnPath(*p.store.current(), p.ids, pasted.devices.at(0), 2));  // (after the instrument and the Utility)
+  };
+  scenario(runner, "lanes/8 stereo lanes only", [=](Proj& p) { laneCase(p, LaneFx::None, false); });
+  scenario(runner, "lanes/compressor on 8 stereo lanes", [=](Proj& p) { laneCase(p, LaneFx::Compressor, false); });
+  scenario(runner, "lanes/8 compressors apart", [=](Proj& p) { laneCase(p, LaneFx::Compressor, true); });
+  scenario(runner, "lanes/stereo imager on 8 stereo lanes", [=](Proj& p) { laneCase(p, LaneFx::Imager, false); });
+  scenario(runner, "lanes/8 stereo imagers apart", [=](Proj& p) { laneCase(p, LaneFx::Imager, true); });
   // ---- many tracks, few sounding ----
   for (const uint32_t bf : {64u, 256u})
     scenario(runner, "mostly idle/64 tracks, 4 sounding", [](Proj& p) {

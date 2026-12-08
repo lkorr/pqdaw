@@ -533,3 +533,69 @@ TEST_CASE("CV.1 convolve: process, run, a swap's fade and the kernel allocate no
         }) == 0);
   CHECK_FALSE(slot.convolver()->fading());
 }
+
+// SL.3 (convolve.h "One IR, several engines"): N engines on one kernel — each its own history, the IR's data once.
+TEST_CASE("SL.3 convolve: 8 engines on one kernel give 8 independent convolutions; the memory is one IR + 8 histories") {
+  const ConvIr ir = noiseIr(96000, 2, 11);  // 2 s: every level and several partitions of the largest
+  const std::shared_ptr<const ConvKernel> kernel = ConvKernel::build(ir);
+  constexpr uint32_t kEngines = 8;
+  const size_t n = 3 * 48000;
+  std::vector<std::unique_ptr<ConvEngine>> shared;
+  for (uint32_t i = 0; i < kEngines; ++i) shared.push_back(ConvEngine::build(kernel));
+  for (const auto& e : shared) CHECK(e->kernel().get() == kernel.get());
+  // Each engine its own input, run interleaved block by block (as the lanes of one unit are): its output is what an
+  // engine of its own, alone, gives — bit for bit.
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  std::vector<std::vector<std::vector<float>>> in(kEngines, std::vector<std::vector<float>>(2, std::vector<float>(n)));
+  for (auto& x : in)
+    for (auto& ch : x)
+      for (float& v : ch) v = u(rng);
+  std::vector<std::vector<std::vector<float>>> out(kEngines, std::vector<std::vector<float>>(2, std::vector<float>(n, 0.0f)));
+  const uint32_t sizes[] = {64, 128, 333, 17, 2048};
+  size_t pos = 0;
+  for (size_t b = 0; pos < n; ++b) {
+    const uint32_t len = static_cast<uint32_t>(std::min<size_t>(sizes[b % 5], n - pos));
+    for (uint32_t i = 0; i < kEngines; ++i)
+      shared[i]->process(in[i][0].data() + pos, in[i][1].data() + pos, out[i][0].data() + pos, out[i][1].data() + pos, len);
+    pos += len;
+  }
+  for (const uint32_t i : {0u, 3u, 7u}) {
+    CAPTURE(i);
+    auto own = ConvEngine::build(ir);
+    const auto want = render(*own, in[i], 256);
+    CHECK(out[i][0] == want[0]);
+    CHECK(out[i][1] == want[1]);
+  }
+  // The memory: the IR's data is the kernel's, once; an engine holds its history only.
+  const size_t irBytes = kernel->bytes(), history = shared[0]->historyBytes();
+  CHECK(irBytes >= 2 * 96000 * sizeof(float));  // (the spectra: at least the taps themselves)
+  CHECK(history > 0);
+  for (const auto& e : shared) CHECK(e->historyBytes() == history);
+  const size_t all = irBytes + kEngines * history, apart = kEngines * (irBytes + history);
+  MESSAGE("2 s stereo IR: kernel " << irBytes << " B, a history " << history << " B; 8 engines " << all << " B shared, "
+                                   << apart << " B as 8 engines of their own");
+  CHECK(all + (kEngines - 1) * irBytes == apart);
+  CHECK(kernel.use_count() == 1 + kEngines);  // (nothing else copies it)
+  // An engine outlives the others and the caller's reference: the kernel lives while one reads it.
+  std::unique_ptr<ConvEngine> last = std::move(shared.back());
+  shared.clear();
+  std::weak_ptr<const ConvKernel> weak = last->kernel();
+  CHECK(weak.use_count() == 2);
+  last.reset();
+  CHECK(weak.use_count() == 1);
+}
+
+TEST_CASE("SL.3 convolve: an engine on a shared kernel allocates nothing while it runs (RtScope)") {
+  REQUIRE(pq::alloc_trap::installed());
+  const std::shared_ptr<const ConvKernel> kernel = ConvKernel::build(noiseIr(50000, 2, 3));
+  auto a = ConvEngine::build(kernel), b = ConvEngine::build(kernel);
+  std::vector<float> xl(2048, 0.1f), xr(2048, -0.2f), yl(2048), yr(2048);
+  const uint32_t sizes[] = {1, 64, 333, 2048, 17, 2047};
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t r = 0; r < 60; ++r) {
+            a->process(xl.data(), xr.data(), yl.data(), yr.data(), sizes[r % 6]);
+            b->process(xr.data(), xl.data(), yl.data(), yr.data(), sizes[r % 6]);
+          }
+        }) == 0);
+}

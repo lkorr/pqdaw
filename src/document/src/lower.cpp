@@ -1,6 +1,8 @@
 // Project → graph lowering (T3.17; IR with stable ids T3.17-fix2): pq/document/lower.h describes the signal flow.
 #include "pq/document/lower.h"
 
+#include "lane_replicate.h"
+
 #include <algorithm>
 #include <functional>
 #include <deque>
@@ -118,6 +120,9 @@ struct Flow {
   std::vector<DevicePtr> list;  // flowOrder: the path, then the blocks off it
 };
 struct Cables {
+  // SL.3 (lower.h "Replicated groups"; lane_replicate.h): the ids the lowering made for the groups it plays once per
+  // stereo lane (`base` then holds the project with them; none: nothing replicated).
+  LaneReplicas replicas;
   // AP.2 (lower.h "Note devices"): the note devices dissolved (note_devices.h) — `base` is the project without them (the
   // original itself when it has none), what everything below is made from.
   NoteDissolve notes;
@@ -223,7 +228,29 @@ std::shared_ptr<const Cables> cablesOf(const Project& p0, const graph::PatchLibr
   c->notes = dissolveNoteDevices(p);
   if (c->notes.any) c->base = withoutNoteDevices(p, c->notes);
   else if (plain) c->base = std::move(*plain);
-  const Project& b = c->notes.any || plain ? c->base : p;  // AP.2: the project as its note devices leave it
+  // SL.3 (lower.h "Replicated groups"): the groups a cable of stereo lanes reaches that are bound to a left / right pair
+  // are played once per lane — `base` is then the project with their instances (lane_replicate.h). Not while lane kinds
+  // conflict (lower() leaves those cables out and comes here again), and not when the instances cannot be made (the
+  // groups are then bound: refused).
+  LaneWidths lanes0;
+  bool estimated = false;
+  {
+    const Project& b0 = c->notes.any || plain ? c->base : p;
+    if (!wiresOf(b0).empty()) {
+      lanes0 = laneWidths(b0);  // FD.2
+      estimated = true;
+      if (!lanes0.replicated.empty()) {
+        Project made;
+        if (lanes0.conflicts.empty() && replicateLanes(b0, lanes0, made, c->replicas)) {
+          c->base = std::move(made);
+          estimated = false;  // (the estimate of the project as lowered: below)
+        } else if (lanes0.conflicts.empty()) {
+          lanes0 = laneWidths(b0, false);
+        }
+      }
+    }
+  }
+  const Project& b = c->notes.any || plain || c->replicas.any() ? c->base : p;  // AP.2: the project as its note devices leave it
   c->q = withGroupsOff(b);
   const MainLinks mainLinks(b);  // one pass over the wires for every track's path
   forEachTrack(c->q, [&](const Track& t, const Track*) {  // (q's tracks: GU.11 a switched-off group's blocks are off)
@@ -246,7 +273,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p0, const graph::PatchLibr
     }
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
-  c->lanes = laneWidths(b);  // FD.2
+  c->lanes = estimated ? std::move(lanes0) : laneWidths(b, false);  // FD.2 (SL.3: of the instances, when there are any)
   WireList rest;
   rest.reserve(wires.size());
   // PF.6: every device by id once (findDevice per device walks the whole project).
@@ -491,22 +518,29 @@ private:
     std::vector<uint32_t> slots;
     // TMM.8-fix: the table's structural variant rides in the index's upper bits (meta::Type::tableVariant).
     const uint32_t variant = type.tableVariant != nullptr ? type.tableVariant(resolved, modulated) & 0xFFFFu : 0u;
+    // SL.3 (lower.h "Replicated groups"): an engine of lane instance k ≥ 1 is the document's engine `owner` once more —
+    // the same data, a slot of its own (asked for as index | k << 8: its own state, tap or history; what can be shared
+    // between the instances' slots is the link's to share).
+    const LaneReplicas* reps = u_.callees.cables != nullptr && u_.callees.cables->replicas.any() ? &u_.callees.cables->replicas : nullptr;
+    const uint32_t instance = reps != nullptr ? reps->lane(d.id.value) : 0u;
+    const DeviceId owner{reps != nullptr ? reps->original(d.id.value) : d.id.value};
     for (const meta::ResourceRequest& r : requests) {
       if (slots.size() <= r.index) slots.resize(r.index + 1, 0);
-      slots[r.index] = slotOf_ != nullptr && *slotOf_ ? (*slotOf_)(d.id, path, r.index | (variant << 16)) : 0;
+      slots[r.index] = slotOf_ != nullptr && *slotOf_ ? (*slotOf_)(owner, path, r.index | (instance << 8) | (variant << 16)) : 0;
     }
     c.slots = slots;
     const uint64_t key = meta::expansionKey(type, c);
     auto e = meta::expand(type, c, meta::instanceName(type, d.id.value, path, key));
     if (!e) {
-      u_.errors.push_back({d.id, e.error().message, false});
+      u_.errors.push_back({owner, e.error().message, false});
       return nullptr;
     }
     const MetaInstance* inst = d.metaAt(path);
     for (const meta::ResourceRequest& r : e->resources) {
       LoweredProject::MetaResource m;
       m.track = t.id;
-      m.device = d.id;
+      m.device = owner;
+      m.instance = instance;
       m.path = path;
       m.type = std::string(type.id);
       m.request = r;
@@ -1991,13 +2025,23 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // TX.groups-fix1: chain links (Wire::chain: a grouped series' links) are planned before every other wire, as a chain's
   // own links are (they are in `adj` already): a loop through a grouped series keeps its delay on the wire that had it.
   // The result is in id order again (below).
+  // SL.3 (lower.h "Replicated groups"): the helper cables of a replicated group (its picks and packs) are taken with
+  // the chain links — they are never the cable that closes a loop —, and a lane instance's copy of a cable where the
+  // cable it copies is: in every instance the loop's delay is on the cable the plain module has it on.
+  const LaneReplicas* reps = lib != nullptr && lib->cables != nullptr && lib->cables->replicas.any() ? &lib->cables->replicas : nullptr;
+  auto first = [&](const Wire& w) { return w.chain || (reps != nullptr && reps->helper(w.id.value)); };
   std::vector<const Wire*> order;
   order.reserve(wires.size());
   for (const Wire& w : wires)
-    if (w.chain) order.push_back(&w);
+    if (first(w)) order.push_back(&w);
   const bool anyChain = !order.empty();
+  const size_t rest = order.size();
   for (const Wire& w : wires)
-    if (!w.chain) order.push_back(&w);
+    if (!first(w)) order.push_back(&w);
+  if (reps != nullptr)
+    std::stable_sort(order.begin() + static_cast<std::ptrdiff_t>(rest), order.end(), [&](const Wire* a, const Wire* b) {
+      return reps->original(a->id.value) < reps->original(b->id.value);
+    });
   // EQ.3 (lower.h "Structural value blocks"): a mux block whose `index` is one wire from a literal value block and whose
   // picked input is one wire lowers as that wire: every wire out of it starts at the picked input's source instead (the
   // mux block stays, unread). Each branch keeps its own width (a stereo In and a mono channel, the EQ's matrix), which
@@ -2585,7 +2629,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       wp.states.push_back(st);
       wp.wires.push_back(lw);
     }
-  if (anyChain || anyAudioIn) {  // back to id order (lower.h: sums into one input follow it, after the chain links)
+  if (anyChain || anyAudioIn || reps != nullptr) {  // back to id order (lower.h: sums into one input follow it, after the chain links)
     std::stable_sort(wp.states.begin(), wp.states.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
     std::stable_sort(wp.wires.begin(), wp.wires.end(), [](const LWire& a, const LWire& b) { return a.wire->id < b.wire->id; });
   }
@@ -4801,6 +4845,13 @@ std::optional<Project> frozenProject(const Project& p, const LowerOptions& o, Fr
 // path's own connections; Inactive on a track that is not lowered).
 std::vector<WireState> withLinks(std::vector<WireState> states, const Cables& c, const Plan& pl) {
   auto byId = [](const WireState& a, const WireState& b) { return a.id < b.id; };
+  // SL.3 (lower.h "Replicated groups"): the document's cables only — a cable of a replicated group's inside is its
+  // first instance's (the same id); one that carries nothing there (behind an unfed analyser) is Inactive.
+  if (c.replicas.any()) {
+    std::erase_if(states, [&](const WireState& s) { return c.replicas.synthetic(s.id.value); });
+    for (const WireId w : c.replicas.dropped) states.push_back(WireState{w, WireStatus::Inactive});
+    std::sort(states.begin(), states.end(), byId);
+  }
   if (!c.links.empty()) {
     for (const auto& [w, t] : c.links)
       states.push_back(WireState{w, pl.indexOf.count(t.value) != 0 ? WireStatus::Lowered : WireStatus::Inactive});
@@ -5064,6 +5115,37 @@ out.wires = withLinks(wp.states, *cables, pl);
     out.audioInTaps.push_back({pl.nodes[i].track->id, i, it != sourceOf.end() ? it->second : graph::kNone});
   }
   out.graph.output = {pl.master, "out"};
+  // SL.3 (lower.h "Replicated groups"): what names a cable or a block names the DOCUMENT's — a lane instance's copy is
+  // the cable / block it copies; a helper cable is the cable it is part of, or every cable into the block it serves (the
+  // lane cable into the group, the cables into a control).
+  if (const LaneReplicas& reps = cables->replicas; reps.any()) {
+    std::vector<WireEnd> ends;
+    ends.reserve(out.wireEnds.size());
+    for (WireEnd e : out.wireEnds) {
+      const uint32_t id = e.wire.value;
+      if (!reps.synthetic(id)) {
+        ends.push_back(e);
+      } else if (!reps.helper(id)) {
+        e.wire = WireId{reps.original(id)};
+        ends.push_back(e);
+      } else if (const uint32_t anchor = reps.anchorOf(id); anchor != 0) {
+        if (findWire(p, WireId{anchor}) != nullptr) {
+          e.wire = WireId{anchor};
+          ends.push_back(e);
+        } else {
+          for (const Wire& w : wiresOf(p))
+            if (w.to.value == anchor && !w.toMixer() && !w.toRecordInput() && w.param != kGroupOutPort) {
+              e.wire = w.id;
+              ends.push_back(e);
+            }
+        }
+      }
+    }
+    out.wireEnds = std::move(ends);
+    for (DeviceId& d : out.missingDevices) d = DeviceId{reps.original(d.value)};
+    std::sort(out.missingDevices.begin(), out.missingDevices.end());
+    out.missingDevices.erase(std::unique(out.missingDevices.begin(), out.missingDevices.end()), out.missingDevices.end());
+  }
   // GU.1: without the link's slots the lowering numbered its driven controls' slots itself: it owns them (the graph
   // carries them to whoever compiles it).
   if (!o.curveSlotOf && !out.curves.empty()) {

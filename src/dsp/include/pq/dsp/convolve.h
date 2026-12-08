@@ -43,8 +43,16 @@
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
 // window, delay-line spectrum and output-ring entry that saw a non-zero input has been used up): the atom's sleep rule.
 //
-// Threads: build / prepareIr allocate (non-RT). process / run / reset touch only the engine's own memory:
-// RT-safe, one thread at a time (the unit that owns the slot).
+// ---- One IR, several engines (SL.3) ----------------------------------------------------------------------------------------
+// What an engine reads of its IR — the head taps, every partition's spectrum, the FFT setups, the work lists — is a
+// ConvKernel: built once, never written again, shared (shared_ptr) by every engine built from it. What an engine owns
+// is its HISTORY: the input rings, each level's ring of input spectra, the accumulators, the output ring, its clock and
+// its swap state. N engines of one kernel (a Convolution Reverb on N stereo lanes: one engine per lane, each on its own
+// SampleSlot) cost one IR plus N histories — bytes() / historyBytes() say how much — and may run on different threads
+// at once (the kernel is read-only; PFFFT setups are: pffft.h).
+//
+// Threads: build / prepareIr allocate (non-RT). process / run / reset touch only the engine's own memory and read its
+// kernel: RT-safe, one thread at a time per engine (the unit that owns the slot).
 
 #include <atomic>
 #include <cstdint>
@@ -92,10 +100,55 @@ ConvIr prepareIr(const float* const* in, uint32_t channels, uint32_t frames, dou
 // Non-RT: normalises `ir` in place to kConvEnergy per channel (channels 0 when it has no energy).
 void normaliseIr(ConvIr& ir);
 
-class ConvEngine {
+// SL.3: a prepared IR as the engines read it (see "One IR, several engines" above). Immutable once built.
+class ConvKernel {
 public:
   // Non-RT. maxPartition: a power of two ≥ kConvBlock (benches and tests try others); spread false:
   // every level's period computed at once at its boundary (the bench's comparison: the spikes spreading removes).
+  static std::shared_ptr<const ConvKernel> build(const ConvIr& ir, uint32_t maxPartition = kConvMaxPartition, bool spread = true);
+  ~ConvKernel();
+  ConvKernel(const ConvKernel&) = delete;
+  ConvKernel& operator=(const ConvKernel&) = delete;
+  uint32_t irFrames() const noexcept { return irFrames_; }
+  uint32_t channels() const noexcept { return irChannels_; }
+  double sampleRate() const noexcept { return rate_; }
+  uint32_t tailFrames() const noexcept { return tail_; }
+  uint32_t levels() const noexcept { return static_cast<uint32_t>(levels_.size()); }
+  // The bytes of the IR's data: the head taps and every partition's spectrum (what N engines share).
+  size_t bytes() const noexcept;
+
+private:
+  friend class ConvEngine;
+  ConvKernel() = default;
+  struct Item {
+    uint8_t kind = 0;  // 0 forward FFT, 1 multiply-add (k), 2 inverse FFT + add to the output ring
+    uint8_t ch = 0;
+    uint16_t k = 0;
+    uint8_t first = 0;  // a multiply-add that starts the period's sum (writes instead of adding)
+  };
+  struct Level {
+    uint32_t P = 0, S = 0, K = 0, T = 0;  // partition, first tap, partitions, ticks per period
+    PFFFT_Setup* setup = nullptr;         // size 2P (read-only: shared by the engines)
+    AlignedBuffer<float> H;               // [k][irCh][2P] spectra (scaled)
+    std::vector<Item> items;              // one period's work, in order
+    std::vector<uint32_t> tickEnd;        // items[tickEnd[t − 1] … tickEnd[t]) run at tick t of the period
+  };
+  std::vector<Level> levels_;
+  AlignedBuffer<float> head_;   // [irCh][B] taps 0 … B − 1
+  uint32_t R_ = 0, A_ = 0;      // an engine's ring sizes (powers of two)
+  uint32_t pmax_ = 0;           // the largest partition (an engine's pffft work: 2 · pmax_)
+  uint32_t irFrames_ = 0, irChannels_ = 0, tail_ = 0;
+  double rate_ = 48000.0;
+  // SI.1: the IR is a unit impulse at tap delay_ on every channel (−1: it is not): an engine's process is a copy (0) or
+  // a delay line of its own ([2][delayMask_ + 1]), bit-exact, instead of the FIR head and the partitions.
+  int32_t delay_ = -1;
+  uint32_t delayMask_ = 0;
+};
+
+class ConvEngine {
+public:
+  // Non-RT: an engine with empty history on `kernel` (not null), or on a kernel of its own built from `ir`.
+  static std::unique_ptr<ConvEngine> build(std::shared_ptr<const ConvKernel> kernel);
   static std::unique_ptr<ConvEngine> build(const ConvIr& ir, uint32_t maxPartition = kConvMaxPartition, bool spread = true);
   ~ConvEngine();
   ConvEngine(const ConvEngine&) = delete;
@@ -109,11 +162,14 @@ public:
   // RT-safe: empty history (as built). O(size).
   void reset() noexcept;
 
-  uint32_t irFrames() const noexcept { return irFrames_; }
-  uint32_t channels() const noexcept { return irChannels_; }
-  double sampleRate() const noexcept { return rate_; }
-  uint32_t tailFrames() const noexcept { return tail_; }
-  uint32_t levels() const noexcept { return static_cast<uint32_t>(levels_.size()); }
+  uint32_t irFrames() const noexcept { return k_->irFrames_; }
+  uint32_t channels() const noexcept { return k_->irChannels_; }
+  double sampleRate() const noexcept { return k_->rate_; }
+  uint32_t tailFrames() const noexcept { return k_->tail_; }
+  uint32_t levels() const noexcept { return static_cast<uint32_t>(k_->levels_.size()); }
+  // SL.3: the IR it reads (shared), and the bytes of its own history (rings, input spectra, accumulators, scratch).
+  const std::shared_ptr<const ConvKernel>& kernel() const noexcept { return k_; }
+  size_t historyBytes() const noexcept;
 
   // Non-RT, before this engine is published: how it comes in when it replaces another (default: no warm-up,
   // kConvFadeFrames, equal power). warmFrames: the old engine alone that long while this one fills its history.
@@ -135,46 +191,35 @@ public:
 
 private:
   ConvEngine() = default;
-  struct Item {
-    uint8_t kind = 0;  // 0 forward FFT, 1 multiply-add (k), 2 inverse FFT + add to the output ring
-    uint8_t ch = 0;
-    uint16_t k = 0;
-    uint8_t first = 0;  // a multiply-add that starts the period's sum (writes instead of adding)
-  };
+  using Item = ConvKernel::Item;
+  // A level's history (its kernel level: k_->levels_[i]).
   struct Level {
-    uint32_t P = 0, S = 0, K = 0, T = 0;  // partition, first tap, partitions, ticks per period
-    PFFFT_Setup* setup = nullptr;         // size 2P
-    AlignedBuffer<float> H;               // [k][irCh][2P] spectra (scaled)
     AlignedBuffer<float> X;               // [k][2][2P] input spectra, a ring of K
     AlignedBuffer<float> Y;               // [2][2P] accumulated spectrum
     AlignedBuffer<float> Tm;              // [2][2P] inverse transform
-    std::vector<Item> items;              // one period's work, in order
-    std::vector<uint32_t> tickEnd;        // items[tickEnd[t − 1] … tickEnd[t]) run at tick t of the period
     uint32_t slot = 0;                    // ring index of the newest spectrum
     uint32_t tick = 0;                    // ticks of the current period done (T: idle until the next boundary)
     uint64_t windowEnd = 0;               // the time the current period's window ends
   };
   void tick() noexcept;
-  void runItem(Level& L, const Item& it) noexcept;
+  void runItem(const ConvKernel::Level& K, Level& L, const Item& it) noexcept;
   void headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexcept;
 
-  std::vector<Level> levels_;
-  AlignedBuffer<float> head_;   // [irCh][B] taps 0 … B − 1
+  std::shared_ptr<const ConvKernel> k_;  // the IR (read-only, shared)
+  std::vector<Level> levels_;   // per kernel level
   AlignedBuffer<float> in_;     // [2][2R] mirrored input rings
   AlignedBuffer<float> acc_;    // [2][A] output ring
   AlignedBuffer<float> work_;   // pffft work (2 · maxPartition)
   AlignedBuffer<float> fade_;   // [2][kFadeChunk] the previous engine's output during a fade
-  uint32_t R_ = 0, A_ = 0;      // ring sizes (powers of two)
-  uint32_t irFrames_ = 0, irChannels_ = 0, tail_ = 0;
-  double rate_ = 48000.0;
+  uint32_t R_ = 0, A_ = 0;      // ring sizes (the kernel's: copies, read every frame)
+  uint32_t irChannels_ = 0, tail_ = 0;
   uint64_t now_ = 0;            // frames processed (the clock: a tick when it reaches a multiple of B)
   std::atomic<ConvEngine*> prev_{nullptr};  // owned
   std::atomic<bool> fadeDone_{false};
   uint32_t fadePos_ = 0;
   uint32_t warm_ = 0, fadeLen_ = kConvFadeFrames;  // setSwap
   bool linear_ = false;
-  // SI.1: the IR is a unit impulse at tap delay_ on every channel (−1: it is not): process is a copy (0) or a delay
-  // line of its own ([2][delayMask_ + 1]), bit-exact, instead of the FIR head and the partitions.
+  // SI.1 (ConvKernel::delay_: copies): a unit-impulse IR's delay line.
   int32_t delay_ = -1;
   uint32_t delayMask_ = 0;
   AlignedBuffer<float> delayRing_;

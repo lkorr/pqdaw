@@ -2136,7 +2136,9 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
       continue;
     }
     metaSlots_[it->second].live = false;
-    if (metaSlots_[it->second].convolve) {  // BR.X: its IR summary goes with it
+    // BR.X: its IR summary goes with it (SL.3: with the engine's own slot — a lane instance's, index | k << 8, goes
+    // when the lanes do, the engine and its summary stay).
+    if (metaSlots_[it->second].convolve && (std::get<2>(it->first) & 0xFF00u) == 0) {
       std::lock_guard l2(convIrMutex_);
       convIr_.erase(std::get<0>(it->first));
     }
@@ -2481,7 +2483,11 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       }
       for (const doc::WireId o : outer) {
         const doc::LaneRefusalCable kind = doc::laneRefusalCable(p, *widths, o);
-        std::string words = doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
+        // SL.3: the cable enters a module bound to a left / right pair (the clash was found inside it): the words for
+        // that — on mono lanes "switch the lanes to Stereo, or merge them first".
+        std::string words = kind.stereoModule
+                                ? doc::laneRefusal("width mismatch: ch(" + std::to_string(widths->of(o)) + ") into stereo input", kind)
+                                : doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
         targets.emplace_back(o, words.empty() ? doc::laneRefusal(f.message, kind) : std::move(words));
       }
     }
