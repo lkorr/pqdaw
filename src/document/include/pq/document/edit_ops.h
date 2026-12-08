@@ -1132,11 +1132,12 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // loses its side and every cable into it; surviving letters keep child group, value block and cables (ids unchanged),
 // Tolerance and the wires from the group's Out stay; the Tolerance jack comes with == / != and goes without (MX.9:
 // inside a Math module it is cabled from the enclosing one's, made there too where missing, up through every Math
-// module around); the panel is rebuilt (mathPanel: the canonical text on its equation element; the compact face inside
-// a Math module, or when the module's face was compact) — one undo step, a structural change (one recompile; the
-// engine hot-swaps click-free). Edit::devices: the new blocks directly in `math`. The same text again rebuilds it (a
-// hand-edited circuit restored). Typed into a module INSIDE a Math module, the texts of the modules around follow in
-// the same step (apply.cpp finishMath). Refused where the children would nest past kMaxGroupDepth.
+// module around); the panel is rebuilt (mathPanel: the canonical text on its equation element; the compact face
+// directly inside a Math module, the full one elsewhere — MX.10) — one undo step, a structural change (one recompile;
+// the engine hot-swaps click-free). Edit::devices: the new blocks directly in `math`. The same text again rebuilds it (a
+// hand-edited circuit restored; also a module in the no-equation state, MX.10). Typed into a module INSIDE a Math
+// module, the texts of the modules around follow in the same step (apply.cpp finishMath). Refused where the children
+// would nest past kMaxGroupDepth. MX.10: delays (X[-n], z^-n) become delay modules, y a cable back (modules.h).
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
 
 // ---- FD.2: lane cables (pq/document/modules.h "lane cables"; docs/plans/FD.md) -------------------------------------

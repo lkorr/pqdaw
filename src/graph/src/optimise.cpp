@@ -1300,8 +1300,33 @@ private:
           if (const uint32_t d = in(v, i); d != kNone) ++uses[d];
     uint32_t fused = 0;
     for (uint32_t v = 0; v < n0; ++v) {
-      if (!nodes_[v].alive || nodes_[v].replaced || nodes_[v].kind != NodeKind::Atom || nodes_[v].atom != a_.add)
+      if (!nodes_[v].alive || nodes_[v].replaced || nodes_[v].kind != NodeKind::Atom) continue;
+      if (nodes_[v].atom == a_.sub) {  // MX.10: c − x·K → muladd(x, −K, c) for a literal K (−(x·K) = x·(−K) exactly)
+        const uint32_t c = in(v, 0), m = in(v, 1), o = out(v);
+        if (c == kNone || m == kNone || uses[m] != 1) continue;
+        const uint32_t mn = owner(m);
+        if (nodes_[mn].kind != NodeKind::Atom || nodes_[mn].atom != a_.mul || nodes_[mn].replaced) continue;
+        if (nodes_[mn].origin.region != nodes_[v].origin.region || !(outT_[m] == outT_[o])) continue;
+        for (uint32_t k = 0; k < 2; ++k) {
+          const uint32_t kk = in(mn, k), x = in(mn, 1 - k);
+          if (kk == kNone || x == kNone || nodes_[owner(kk)].kind != NodeKind::Const) continue;
+          const Constant& lit = consts_[nodes_[owner(kk)].payload];
+          if (lit.kind != Kind::Real) continue;
+          const uint32_t neg = literal(Constant::real(-lit.value()), hashMix(nodes_[v].key, 0x5B7A), nodes_[v].origin);
+          const uint32_t ins[3] = {x, neg, c};
+          const uint32_t f = addNode(NodeKind::Atom, a_.muladd, ins, 1, outT_[o], nodes_[v].key, nodes_[v].origin);
+          if (!replaceNode(v, out(f))) {
+            nodes_[f].alive = false;
+            continue;
+          }
+          uses.resize(outT_.size(), 0);
+          ++fused;
+          ++st_.fused;
+          break;
+        }
         continue;
+      }
+      if (nodes_[v].atom != a_.add) continue;
       const uint32_t o = out(v);
       for (uint32_t k = 0; k < 2; ++k) {
         const uint32_t m = in(v, k), c = in(v, 1 - k);

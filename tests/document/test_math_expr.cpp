@@ -4,6 +4,8 @@
 //   reference  the documented edge rules (÷ 0, mod 0, pow, log, sqrt, wrap / fold / clip by 0 …)
 //   compiler   the program of atoms against the reference over a value sweep for every function, every template and a
 //              set of mixed equations (a small interpreter of the atoms' raw semantics, in double); atom counts (rule 1)
+//   delays     MX.10: X[-n], z^-n, y — canonical forms and every error; MathExprSimulator against hand-written
+//              difference equations and the compiled z1 chains
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -54,6 +56,7 @@ double run(const MathProgram& p, const std::array<double, kMathLetters>& v, doub
       case MathAtom::Kind::Constant: x[i] = a.value; continue;
       case MathAtom::Kind::Variable: x[i] = v[a.letter]; continue;
       case MathAtom::Kind::Tolerance: x[i] = tol; continue;
+      case MathAtom::Kind::Output: FAIL("y in a stateless program"); continue;
       case MathAtom::Kind::SoftClip: {
         const double c = std::clamp(in(0), -1.0, 1.0), d = in(0) - c;
         x[i] = c + d / (1.0 + std::fabs(d));
@@ -171,7 +174,7 @@ TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
   CHECK(canon("2\xCF\x80") == "2 * pi");
   // Flags.
   CHECK(parsed("A*(1-B)").variables == 0b11u);
-  CHECK(parsed("z + c").variables == ((1u << 25) | (1u << 2)));
+  CHECK(parsed("Z + c").variables == ((1u << 25) | (1u << 2)));  // (MX.10: lower-case z is the delay operator)
   CHECK(parsed("1+1").variables == 0u);
   CHECK(parsed("A == B").tolerance);
   CHECK(parsed("C * (A != B)").tolerance);
@@ -295,13 +298,17 @@ TEST_CASE("MX.8 constants: pi, tau, e, phi — e is the constant, not a letter; 
   CHECK(canon("E^a + TAU*b + Phi") == "e ^ A + tau * B + phi");
   CHECK(canon("log2(a) + log10(b) + exp2(c) + atan2(a, b)") == "log2(A) + log10(B) + exp2(C) + atan2(A, B)");
   CHECK_FALSE(parseMathExpr("log 2").has_value());  // (a space: not log2 — and log needs its bracket)
-  // The letters: every one but E.
-  for (char c = 'a'; c <= 'z'; ++c) {
+  // The letters: every one but E (upper case; MX.10: lower-case y and z are the output and the delay operator).
+  for (char c = 'A'; c <= 'Z'; ++c) {
     const std::optional<MathExpr> x = parseMathExpr(std::string(1, c));
     REQUIRE(x.has_value());
-    CHECK((x->variables != 0) == (c != 'e'));
-    if (c != 'e') CHECK(x->uses(static_cast<uint32_t>(c - 'a')));
+    CHECK((x->variables != 0) == (c != 'E'));
+    if (c != 'E') CHECK(x->uses(static_cast<uint32_t>(c - 'A')));
+    const char l = static_cast<char>(c - 'A' + 'a');
+    if (l != 'y' && l != 'z') CHECK(parseMathExpr(std::string(1, l))->variables == x->variables);
   }
+  CHECK_FALSE(parseMathExpr("y").has_value());
+  CHECK_FALSE(parseMathExpr("z").has_value());
   const MathProgram p = mathExprCompile(*parseMathExpr("A * e"));
   CHECK(p.atomCount() == 1);
   CHECK(p.count("mul") == 1);
@@ -496,4 +503,197 @@ TEST_CASE("MX.6 compiler: atom counts — folded constants, shared subexpression
     CAPTURE(t.equation);
     CHECK(atoms(t.equation) <= 9);
   }
+}
+
+// ---- MX.10: delays (math_expr.h "DELAYS") ---------------------------------------------------------------------------
+
+TEST_CASE("MX.10 parser: X[-n], z^-n as a factor, y; the index form is canonical; Y / Z stay letters") {
+  struct Same {
+    const char* text;
+    const char* canonical;
+  };
+  const Same same[] = {
+      {"A[-1]", "A[-1]"},
+      {"a[-1]", "A[-1]"},
+      {"A[-1][-2]", "A[-3]"},
+      {"(A[-1])[-1]", "A[-2]"},
+      {"A*z^-1", "A[-1]"},
+      {"C*A*z^-1", "(C * A)[-1]"},
+      {"z^-1*C*A", "(C * A)[-1]"},
+      {"C*z^-1*A", "(C * A)[-1]"},
+      {"A*z^-1*z^-2", "A[-3]"},
+      {"A + B*z^-1", "A + B[-1]"},
+      {"A/B*z^-1", "(A / B)[-1]"},
+      {"-A*z^-1", "(-A)[-1]"},
+      {"2z^-1 A", "(2 * A)[-1]"},
+      {"(A+B)[-2]", "(A + B)[-2]"},
+      {"2A[-1]", "2 * A[-1]"},
+      {"-A[-1]", "-A[-1]"},
+      {"A[-1]^2", "A[-1] ^ 2"},
+      {"y[-1]", "y[-1]"},
+      {"(y[-1])[-1]", "y[-2]"},
+      {"(y + A)[-1]", "(y + A)[-1]"},
+      {"y*z^-1", "y[-1]"},
+      {"A*B + y[-1]*(1-B)", "A * B + y[-1] * (1 - B)"},
+      {"A*B + y[-1](1-B)", "A * B + y[-1] * (1 - B)"},
+      {"0.2A + 0.3A[-1] + 0.2A[-2] + 0.5y[-1] - 0.25y[-2]", "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]"},
+      {"A[-16]", "A[-16]"},
+      {"Y + Z", "Y + Z"},
+      {"y[-1] + Y", "y[-1] + Y"},
+  };
+  for (const Same& s : same) {
+    CAPTURE(s.text);
+    CHECK(canon(s.text) == s.canonical);
+    CHECK(canon(s.canonical) == s.canonical);  // (the canonical text parses as itself)
+  }
+  CHECK(parsed("A[-1]").delays);
+  CHECK_FALSE(parsed("A[-1]").feedback);
+  CHECK(parsed("A + y[-1]").feedback);
+  CHECK(parsed("A + y[-1]").delays);
+  CHECK_FALSE(parsed("A * B").delays);
+  CHECK(parsed("Y + Z").variables == ((1u << 24) | (1u << 25)));
+  CHECK(parsed("y[-1] + A").variables == 1u);
+  CHECK(mathExprFeedbackDelayed(parsed("A + y[-1]")));
+  CHECK(mathExprFeedbackDelayed(parsed("A")));
+}
+
+TEST_CASE("MX.10 parser: every delay error has a message and the offset of what is wrong") {
+  struct Bad {
+    const char* text;
+    size_t offset;
+    const char* says;
+  };
+  const Bad bad[] = {
+      {"z", 0, "only z^-1"},
+      {"A*z", 2, "only z^-1"},
+      {"A*z^1", 2, "only z^-1"},
+      {"A*z^0.5", 2, "only z^-1"},
+      {"A*z^-0", 5, "only z^-1"},
+      {"A*z^-1.5", 5, "only z^-1"},
+      {"A*z^-B", 5, "only z^-1"},
+      {"A*z^-17", 5, "at most 16"},
+      {"A*z^-9*z^-8", 2, "at most 16"},
+      {"z^-1", 0, "other factors"},
+      {"A + z^-1", 4, "other factors"},
+      {"A/z^-1", 2, "not after / or %"},
+      {"A%z^-1", 2, "not after / or %"},
+      {"A^z^-1", 2, "factor of a product"},
+      {"-z^-1*A", 1, "factor of a product"},
+      {"sin(z)", 4, "only z^-1"},
+      {"y", 0, "y needs a delay (y[-1])"},
+      {"A + y", 4, "y needs a delay"},
+      {"A * y[-1] + y", 12, "y needs a delay"},
+      {"(y + A)[-1] + 2y", 15, "y needs a delay"},
+      {"A[1]", 2, "an index is [-1]"},
+      {"A[-1", 4, "']' expected"},
+      {"A[-B]", 3, "an index is"},
+      {"A[-0]", 3, "an index is"},
+      {"A[-17]", 3, "at most 16"},
+      {"A[-10][-7]", 6, "at most 16"},
+      {"2[-1]", 1, "goes on a letter"},
+      {"pi[-1]", 2, "goes on a letter"},
+      {"sin(A)[-1]", 6, "goes on a letter"},
+      {"A]", 1, "unexpected"},
+      {"Ay", 0, "for a product write A*y"},
+      {"A y", 2, "operator is missing"},
+  };
+  for (const Bad& b : bad) {
+    CAPTURE(b.text);
+    const MathExprError e = errorOf(b.text);
+    CHECK(e.offset == b.offset);
+    CHECK_MESSAGE(e.message.find(b.says) != std::string::npos, e.message);
+  }
+}
+
+namespace {
+// The compiled program with state (z1 atoms; Output = this sample's result, read only by a z1), one sample per call.
+struct StatefulRun {
+  const MathProgram& p;
+  std::vector<double> z;  // by node: a z1's stored input
+  explicit StatefulRun(const MathProgram& prog) : p(prog), z(prog.nodes.size(), 0.0) {}
+  double step(const std::array<double, kMathLetters>& v) {
+    std::vector<double> x(p.nodes.size(), 0.0);
+    for (size_t i = 0; i < p.nodes.size(); ++i) {
+      const MathAtom& a = p.nodes[i];
+      auto in = [&](size_t k) { return x[static_cast<size_t>(a.in[k])]; };
+      switch (a.kind) {
+        case MathAtom::Kind::Constant: x[i] = a.value; break;
+        case MathAtom::Kind::Variable: x[i] = v[a.letter]; break;
+        case MathAtom::Kind::Output: break;  // (read after the result: below)
+        case MathAtom::Kind::Atom:
+          if (a.atom == "z1") x[i] = z[i];
+          else if (a.atom == "add") x[i] = in(0) + in(1);
+          else if (a.atom == "sub") x[i] = in(0) - in(1);
+          else if (a.atom == "mul") x[i] = in(0) * in(1);
+          else if (a.atom == "muladd") x[i] = in(0) * in(1) + in(2);
+          else if (a.atom == "neg") x[i] = -in(0);
+          else FAIL("atom " << std::string(a.atom));
+          break;
+        default: FAIL("kind"); break;
+      }
+    }
+    const double out = x.back();
+    for (size_t i = 0; i < p.nodes.size(); ++i) {
+      const MathAtom& a = p.nodes[i];
+      if (a.kind != MathAtom::Kind::Atom || a.atom != "z1") continue;
+      const MathAtom& from = p.nodes[static_cast<size_t>(a.in[0])];
+      z[i] = from.kind == MathAtom::Kind::Output ? out : x[static_cast<size_t>(a.in[0])];
+    }
+    return out;
+  }
+};
+}  // namespace
+
+TEST_CASE("MX.10 reference with state: the simulator is the difference equation (a one-pole, a biquad, delays inside "
+          "delays); the compiled program's z1 chains agree; reset; the stateless reference reads every delay as 0") {
+  // Inputs: an impulse, then a sine sweep.
+  std::vector<double> a(400, 0.0), b(400, 0.0);
+  a[0] = 1.0;
+  for (size_t n = 200; n < 400; ++n) a[n] = std::sin(0.001 * static_cast<double>((n - 200) * (n - 200)));
+  for (size_t n = 0; n < 400; ++n) b[n] = 0.05 + 0.9 * static_cast<double>(n % 37) / 37.0;
+  // One-pole: y[n] = A·B + y[n−1]·(1 − B).
+  {
+    MathExprSimulator sim(parsed("A * B + y[-1] * (1 - B)"));
+    const MathProgram prog = mathExprCompile(parsed("A * B + y[-1] * (1 - B)"));
+    CHECK(prog.count("z1") == 1);
+    StatefulRun run(prog);
+    double y1 = 0.0;
+    for (size_t n = 0; n < a.size(); ++n) {
+      const double want = a[n] * b[n] + y1 * (1.0 - b[n]);
+      CHECK(sim.step(vals(a[n], b[n]), kMathDefaultTolerance) == doctest::Approx(want).epsilon(1e-12));
+      CHECK(run.step(vals(a[n], b[n])) == doctest::Approx(want).epsilon(1e-12));
+      y1 = want;
+    }
+    sim.reset();
+    CHECK(sim.step(vals(1.0, 0.5), kMathDefaultTolerance) == 0.5);  // (the state is 0 again)
+  }
+  // A biquad typed as a difference equation.
+  {
+    const char* text = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
+    MathExprSimulator sim(parsed(text));
+    const MathProgram prog = mathExprCompile(parsed(text));
+    CHECK(prog.count("z1") == 4);  // (A[-2] reuses A[-1]'s z1; y[-2] y[-1]'s)
+    StatefulRun run(prog);
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (size_t n = 0; n < a.size(); ++n) {
+      const double want = 0.2 * a[n] + 0.3 * x1 + 0.2 * x2 + 0.5 * y1 - 0.25 * y2;
+      CHECK(sim.step(vals(a[n]), kMathDefaultTolerance) == doctest::Approx(want).epsilon(1e-12));
+      CHECK(run.step(vals(a[n])) == doctest::Approx(want).epsilon(1e-12));
+      x2 = x1, x1 = a[n], y2 = y1, y1 = want;
+    }
+  }
+  // Delays inside a delay's operand: (C·A)[-2] + (A[-1] + y[-1])[-1] = C·A[n−2] + A[n−2] + y[n−2].
+  {
+    MathExprSimulator sim(parsed("(C * A)[-2] + (A[-1] + y[-1])[-1]"));
+    std::vector<double> y;
+    for (size_t n = 0; n < 60; ++n) {
+      const double an2 = n >= 2 ? a[n + 198] : 0.0, yn2 = n >= 2 ? y[n - 2] : 0.0;
+      const double want = 0.5 * an2 + an2 + yn2;
+      CHECK(sim.step(vals(a[n + 200], 0.0, 0.5), kMathDefaultTolerance) == doctest::Approx(want).epsilon(1e-12));
+      y.push_back(want);
+    }
+  }
+  // Without state: every delay and y read 0 (the first sample).
+  CHECK(ref("A[-1] + A", 2.0) == 2.0);
+  CHECK(ref("A * B + y[-1] * (1 - B)", 2.0, 0.5) == 1.0);
 }

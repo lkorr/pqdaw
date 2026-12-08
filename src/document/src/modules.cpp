@@ -2317,6 +2317,7 @@ BlockSet mathLeafBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles
   Kit k(ids, roles.group);
   const MathProgram program = mathExprCompile(e);
   std::vector<Sig> sig(program.nodes.size());
+  std::vector<std::pair<DeviceId, std::string_view>> fedBack;  // MX.10: inputs that read y (the result: wired last)
   for (size_t i = 0; i < program.nodes.size(); ++i) {
     const MathAtom& a = program.nodes[i];
     switch (a.kind) {
@@ -2324,18 +2325,24 @@ BlockSet mathLeafBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles
       case MathAtom::Kind::Variable: sig[i] = Sig{roles.sides[a.letter].in, std::string(kMainPort)}; break;
       case MathAtom::Kind::Tolerance: sig[i] = Sig{roles.toleranceIn, std::string(kMainPort)}; break;
       case MathAtom::Kind::SoftClip: sig[i] = softClip(k, sig[static_cast<size_t>(a.in[0])]); break;
+      case MathAtom::Kind::Output: break;
       case MathAtom::Kind::Atom: {
         const DeviceId id = k.b.atom(a.atom, std::string(a.atom));
-        for (size_t p = 0; p < a.in.size(); ++p)
-          if (a.in[p] >= 0) {
-            const Sig& s = sig[static_cast<size_t>(a.in[p])];
-            k.b.wire(s.dev, s.port, id, a.ports[p]);
+        for (size_t p = 0; p < a.in.size(); ++p) {
+          if (a.in[p] < 0) continue;
+          if (program.nodes[static_cast<size_t>(a.in[p])].kind == MathAtom::Kind::Output) {
+            fedBack.emplace_back(id, a.ports[p]);
+            continue;
           }
+          const Sig& s = sig[static_cast<size_t>(a.in[p])];
+          k.b.wire(s.dev, s.port, id, a.ports[p]);
+        }
         sig[i] = Sig{id, "out"};
         break;
       }
     }
   }
+  for (const auto& [id, port] : fedBack) k.b.wire(sig.back().dev, sig.back().port, id, port);
   if (!sig.empty()) k.out(sig.back());
   return taken(k);
 }
@@ -2344,25 +2351,31 @@ BlockSet mathLeafBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles
 
 BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles) {
   const MathModules modules = mathExprModules(e);
-  if (modules.leaf()) return mathLeafBlocks(ids, e, roles);
+  // (MX.10: an equation with y is always a circuit — y is a cable from the last module back in.)
+  if (modules.leaf() && !e.feedback) return mathLeafBlocks(ids, e, roles);
   // MX.9: one child Math module per operation (each a leaf), cabled sides → children → Out.
   Kit k(ids, roles.group);
   std::vector<DeviceId> child(modules.nodes.size());
+  std::vector<MathRoles> childRoles(modules.nodes.size());
   for (size_t i = 0; i < modules.nodes.size(); ++i) {
     const MathModule& m = modules.nodes[i];
     MathOptions o;
     o.inGroup = roles.group;
     o.values.clear();
     o.compact = true;
-    MathRoles cr;
-    BlockSet set = mathBlocks(ids, o, m.equation, &cr);
-    child[i] = cr.group;
+    BlockSet set = mathBlocks(ids, o, m.equation, &childRoles[i]);
+    child[i] = childRoles[i].group;
     for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
     for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
+  }
+  // The cables (after every child is placed: MX.10's y reads the last one).
+  for (size_t i = 0; i < modules.nodes.size(); ++i) {
+    const MathModule& m = modules.nodes[i];
+    const MathRoles& cr = childRoles[i];
     for (size_t n = 0; n < m.inputs.size(); ++n) {
       const MathOperand& in = m.inputs[n];
       const uint32_t letter = mathOperandLetter(static_cast<uint32_t>(n));
-      const DeviceId from = in.module ? child[in.index] : roles.sides[in.index].in;
+      const DeviceId from = in.output ? child.back() : in.module ? child[in.index] : roles.sides[in.index].in;
       // (A is the child's chain input: through its main input, as its face's A jack is.)
       k.b.wire(from, kMainPort, letter == 0 ? cr.group : cr.sides[letter].in, kMainPort);
     }
@@ -2378,7 +2391,13 @@ bool mathPanelCompact(const Panel& panel) noexcept {
   return true;
 }
 
-Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
+Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last) {
+  // MX.10: no equation (e empty): the text "", why and the last equation beside it.
+  const auto noEquation = [&](PanelElement& eq) {
+    if (e.root >= 0) return;
+    eq.setField(styleText(std::string(kMathReasonField), std::string(reason)));
+    if (!last.empty()) eq.setField(styleText(std::string(kMathLastField), std::string(last)));
+  };
   // MX.7 (modules.h "the Math module", "Its face"): the equation across the top; a row per letter on the left — jack,
   // letter, typed value, a strip scope of that letter's signal —; the Out scope on the right; Tolerance / Oversample /
   // the Out jack below. Width fixed; the height follows the number of letters.
@@ -2411,6 +2430,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
     if (circuit) p.elements.push_back(circuitArea(8, p.height - 6.0f - kMathCompactCircuitH, 164, kMathCompactCircuitH));
     PanelElement eq = element(2, "equation", 8, 8, 164, 35, dataBinding(r.group));
     eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+    noEquation(eq);
     p.elements.push_back(std::move(eq));
     p.elements.push_back(styled(caption(6, 128, kTop + 5, 30, 12, "Out"), {styleText("align", "right")}));
     p.elements.push_back(element(7, "jack", 162, kTop + 6, 10, 10, signalBinding(r.group, "y")));
@@ -2438,6 +2458,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
   // (The element is taller than its box: the line under the box is where a refused equation's message shows.)
   PanelElement eq = element(2, "equation", 8, 8, 284, 35, dataBinding(r.group));
   eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+  noEquation(eq);
   p.elements.push_back(std::move(eq));
   // ONE trace tap (panel.h "Trace taps"): every letter's side in letter order, then the group's output. Every scope of
   // the face binds the same signals in the same order and draws its own slot, so all of them show the same samples on
@@ -2454,7 +2475,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
                                  styleText("scale", gate ? "gate" : "auto")});
   };
   p.elements.push_back(scope(3, 156, kTop + 1.0f, 136, scopeH, signals.size() - 1, "Out", "third", e.gate));
-  if (e.tolerance)
+  if (e.root >= 0 ? e.tolerance : r.toleranceIn.valid())  // (no equation: while the module has a Tolerance jack)
     p.elements.push_back(styled(control(5, "number", 88, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
                                 {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
   p.elements.push_back(styled(menu(element(4, "menu", 8, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
@@ -2544,6 +2565,10 @@ std::optional<MathInfo> mathInfoOf(const std::vector<DevicePtr>& list, const Dev
     for (const PanelElement& e : g.panel->elements)
       if (e.kind == kMathEquationKind) {
         info.equation = std::string(e.text(kMathEquationField, ""));
+        if (info.equation.empty()) {
+          info.reason = std::string(e.text(kMathReasonField, ""));
+          info.last = std::string(e.text(kMathLastField, ""));
+        }
         break;
       }
   return info;
@@ -2565,7 +2590,11 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
 struct MathCircuits::Impl {
   const Project& p;
   std::unordered_map<uint32_t, std::vector<const Wire*>> into;       // the wires by target device (in id order)
-  std::unordered_map<uint32_t, std::optional<MathExpr>> done;        // by group
+  struct Done {
+    std::optional<MathExpr> e;
+    std::string why;  // e null: why (modules.h kMathReasonField)
+  };
+  std::unordered_map<uint32_t, Done> done;                           // by group
   std::unordered_map<const Track*, DeviceIndex> indices;             // by track
   const std::vector<const Wire*> none{};
 
@@ -2591,7 +2620,15 @@ struct MathCircuits::Impl {
     MathExpr out;
     std::unordered_map<uint32_t, int32_t> made;  // a child's node of `out`
     std::vector<uint32_t> open;                  // the children being printed (meeting one again: a loop)
+    DeviceId root;                               // MX.10: the one child Out reads (met again inside: y), or none
+    int32_t y = -1;                              // its y node of `out`
+    std::string why;                             // the first reason it is not printable
   };
+  // (The reasons the face shows for a module with no equation: modules.h kMathReasonField.)
+  static int32_t no(Walk& w, std::string_view why) {
+    if (w.why.empty()) w.why = why;
+    return -1;
+  }
 
   static double sixDigits(double v) {
     char s[40];
@@ -2620,7 +2657,7 @@ struct MathCircuits::Impl {
   // What reaches letter `l`'s input of child `c`: its cables' sum, else its typed value.
   int32_t childInput(Walk& w, const MathInfo& c, uint32_t l) {
     const MathSide& side = c.roles.sides[l];
-    if (!side.valid()) return -1;
+    if (!side.valid()) return no(w, "a module inside lost an input");
     std::vector<const Wire*> cables;
     const Wire* normal = nullptr;
     bool chained = false;  // the child's In terminal feeds this input (A): cables into the child's main input reach it
@@ -2637,30 +2674,40 @@ struct MathCircuits::Impl {
     if (normal == nullptr || normal->from != side.value) return mathExprAddNumber(w.out, 0.0);
     const Device* v = w.index.find(side.value);
     const std::optional<double> value = v != nullptr ? typed(*v) : std::nullopt;
-    return value ? mathExprAddNumber(w.out, *value) : -1;
+    return value ? mathExprAddNumber(w.out, *value) : no(w, "a typed value inside is modulated");
   }
 
   // The value cable `x` carries as a node of w.out, or −1.
   int32_t source(Walk& w, const Wire& x) {
-    if (x.fromNoteSource() || x.fromMixerOut() || !x.from.valid() || !x.raw()) return -1;
+    static constexpr std::string_view kForeign = "a block that is no Math module is on the way to Out";
+    if (x.fromNoteSource() || x.fromMixerOut() || !x.from.valid() || !x.raw()) return no(w, "a cable from outside the module");
     const Device* d = w.index.find(x.from);
-    if (d == nullptr || d->group != w.info.roles.group || !d->active) return -1;
+    if (d == nullptr || d->group != w.info.roles.group) return no(w, "a cable from outside the module");
+    if (!d->active) return no(w, "a switched-off block is on the way to Out");
     const uint32_t role = mathRole(*d);
     if (isValueDevice(*d)) {
-      if (role != 0 || !mainOutName(x.port)) return -1;
+      if (role != 0 || !mainOutName(x.port)) return no(w, kForeign);
       const std::optional<double> value = typed(*d);
-      return value ? mathExprAddNumber(w.out, *value) : -1;
+      return value ? mathExprAddNumber(w.out, *value) : no(w, "a typed value inside is modulated");
     }
-    if (!isGroupDevice(*d) || !mainOutName(x.port)) return -1;
+    if (!isGroupDevice(*d) || !mainOutName(x.port)) return no(w, kForeign);
     if (role >= 1 && role <= kMathLetters)
-      return w.info.roles.sides[role - 1].in == d->id ? mathExprAddVariable(w.out, role - 1) : -1;
-    if (role != 0) return -1;
+      return w.info.roles.sides[role - 1].in == d->id ? mathExprAddVariable(w.out, role - 1) : no(w, kForeign);
+    if (role != 0) return no(w, kForeign);
     if (const auto it = w.made.find(d->id.value); it != w.made.end()) return it->second;
-    if (std::find(w.open.begin(), w.open.end(), d->id.value) != w.open.end()) return -1;  // a loop
-    const MathExpr* e = equation(d->id);
-    if (e == nullptr) return -1;
+    if (std::find(w.open.begin(), w.open.end(), d->id.value) != w.open.end()) {
+      // MX.10: a loop back to what Out reads is y (whether a delay is on the way: print() checks); any other loop is not
+      // an equation.
+      if (d->id != w.root) return no(w, "a loop that does not run through Out");
+      if (w.y < 0) w.y = mathExprAddOutput(w.out);
+      return w.y;
+    }
     const std::optional<MathInfo> c = mathInfoOf(w.track.devices, *d);
-    if (!c) return -1;
+    if (!c) return no(w, kForeign);
+    const MathExpr* e = equation(d->id);
+    if (e == nullptr) return no(w, "a module inside has no equation");
+    // (A module inside with a y of its own: its y is its own Out, which the text of this one has no name for.)
+    if (e->feedback) return no(w, "a module inside feeds back on itself (y)");
     w.open.push_back(d->id.value);
     std::array<int32_t, kMathLetters> letters;
     letters.fill(-1);
@@ -2764,43 +2811,55 @@ struct MathCircuits::Impl {
     return match(match, static_cast<int32_t>(program.nodes.size() - 1), out);
   }
 
-  std::optional<MathExpr> print(DeviceId g) {
+  Done print(DeviceId g) {
     const DeviceLoc loc = findDevice(p, g);
-    if (loc.device == nullptr) return std::nullopt;
+    if (loc.device == nullptr) return {std::nullopt, "no such module"};
     const std::optional<MathInfo> info = mathInfoOf(loc.track->devices, *loc.device);
-    if (!info) return std::nullopt;
+    if (!info) return {std::nullopt, "not a Math module"};
     const DeviceIndex& index = indexOf(*loc.track);
-    if (std::optional<MathExpr> stored = parseMathExpr(info->equation); stored && mathExprModules(*stored).leaf() && leafMatches(*info, *stored, index))
-      return stored;
-    Walk w{*info, *loc.track, index, {}, {}, {}};
+    // (A leaf's atoms print as the text they are the blocks of: the stored one, or in the no-equation state the last.)
+    if (std::optional<MathExpr> stored = parseMathExpr(info->equation.empty() ? info->last : info->equation);
+        stored && !stored->feedback && mathExprModules(*stored).leaf() && leafMatches(*info, *stored, index))
+      return {std::move(stored), {}};
+    Walk w{*info, *loc.track, index, {}, {}, {}, {}, -1, {}};
     std::vector<const Wire*> outs;
     for (const Wire* x : wiresInto(g))
       if (x->param == kGroupOutPort) outs.push_back(x);
+    if (outs.empty()) return {std::nullopt, "nothing reaches Out"};
+    if (outs.size() == 1) w.root = outs[0]->from;
     const int32_t root = sum(w, outs);
-    if (root < 0) return std::nullopt;
+    if (root < 0) return {std::nullopt, w.why.empty() ? std::string("not an equation") : w.why};
     mathExprSetRoot(w.out, root);
-    return std::move(w.out);
+    if (!mathExprFeedbackDelayed(w.out)) return {std::nullopt, "a loop without a delay (y needs y[-1])"};
+    return {std::move(w.out), {}};
   }
 
-  // The group's equation (kept), or null.
-  const MathExpr* equation(DeviceId g) {
+  // The group's result (kept).
+  const Done& result(DeviceId g) {
     auto it = done.find(g.value);
     if (it == done.end()) {
-      std::optional<MathExpr> e = print(g);  // (children only: the recursion is as deep as the groups nest)
-      it = done.emplace(g.value, std::move(e)).first;
+      Done d = print(g);  // (children only: the recursion is as deep as the groups nest)
+      it = done.emplace(g.value, std::move(d)).first;
     }
-    return it->second ? &*it->second : nullptr;
+    return it->second;
+  }
+  const MathExpr* equation(DeviceId g) {
+    const Done& d = result(g);
+    return d.e ? &*d.e : nullptr;
   }
 };
 
 MathCircuits::MathCircuits(const Project& p) : impl_(std::make_unique<Impl>(p)) {}
 MathCircuits::~MathCircuits() = default;
-std::optional<std::string> MathCircuits::equation(DeviceId group) {
-  const MathExpr* e = impl_->equation(group);
-  return e != nullptr ? std::optional<std::string>(mathExprText(*e)) : std::nullopt;
+std::optional<std::string> MathCircuits::equation(DeviceId group, std::string* why) {
+  const Impl::Done& d = impl_->result(group);
+  if (why != nullptr) *why = d.e ? std::string() : d.why;
+  return d.e ? std::optional<std::string>(mathExprText(*d.e)) : std::nullopt;
 }
 
-std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group) { return MathCircuits(p).equation(group); }
+std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group, std::string* why) {
+  return MathCircuits(p).equation(group, why);
+}
 
 // ---- SM.3: the Sampler ----------------------------------------------------------------------------------------------
 

@@ -83,9 +83,8 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
     }
   }
   PQ_DOC_TRY(place(mathEquationBlocks(ids, *e, roles)));
-  // The face: compact inside a Math module (modules.h mathPanel), as the module's was otherwise.
-  const bool child = loc.device->group.valid() && mathInfo(p, loc.device->group).has_value();
-  const bool compact = child || (loc.device->hasPanel() && mathPanelCompact(*loc.device->panel));
+  // The face follows context (modules.h mathPanel, MX.10): compact directly inside a Math module, full elsewhere.
+  const bool compact = loc.device->group.valid() && mathInfo(p, loc.device->group).has_value();
   PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles, compact))}));
   batchOf(out).commands = std::move(k.commands);
   return out;

@@ -1337,6 +1337,97 @@ Result traceTapScenario(eng::AudioWorkers* w) {
 
 TEST_CASE("MX.7a oracle: trace_tap (9 and 28 channels), each unit into its own watched ring, on the pool") { oracle(traceTapScenario); }
 
+// MX.10: stateful Math on the pool — what a Math module with delays lowers to: a one-pole (A·B + z1(y)·(1 − B), y its own
+// result) and a biquad typed as a difference equation (z1 chains on the input and on y) in each of two tracks fed gated
+// noise (silent half the time: the tails decay through the subnormal range, flushed on every worker), a third reading
+// both through another one-pole, the master; the coefficient B steps (a param). Every thread count: bit for bit; no
+// subnormal sample out.
+Result mathDelayScenario(eng::AudioWorkers* w) {
+  auto unit = [](const char* name, const std::string& head) {
+    std::string t = std::string("patch ") + name + " {\n  param b = 0.3 [0..1]\n" + head;
+    t += "  y = x * b + z1(y) * (1 - b)\n";
+    t += "  x1 = z1(x)\n  x2 = z1(x1)\n";
+    t += "  q = 0.2 * x + 0.3 * x1 + 0.2 * x2 + 0.5 * z1(q) - 0.25 * z1(z1(q))\n";
+    t += "  out = pack(y, q)\n}\n";
+    return t;
+  };
+  const std::string text =
+      unit("DA", "  out out : audio global stereo\n  x = noise(seed: 71) * 0.4 * (phasor(40) < 0.5)\n") +
+      unit("DB", "  out out : audio global stereo\n  x = noise(seed: 72) * 0.4 * (phasor(55) < 0.5)\n") +
+      unit("DC", "  in in : audio global stereo\n  out out : audio global stereo\n  x = channel(in, 0) + channel(in, 1)\n") +
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "math_delays.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 200;
+  const float steps[] = {0.3f, 0.02f, 0.9f, 0.5f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 25 == 1)  // (after a block: the images are in) every unit's b
+      for (uint32_t u = 0; u < 3; ++u) {
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 25 + u) % 4];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  uint32_t subnormal = 0;
+  for (float v : out.out) {
+    peak = std::max(peak, std::fabs(v));
+    subnormal += std::fpclassify(v) == FP_SUBNORMAL ? 1 : 0;
+  }
+  CHECK(peak > 0.01f);
+  CHECK(subnormal == 0);
+  return out;
+}
+
+TEST_CASE("MX.10 oracle: stateful Math (one-poles and biquads: z1 feedback on y and z1 chains) on three tracks, on the pool") {
+  oracle(mathDelayScenario);
+}
+
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);

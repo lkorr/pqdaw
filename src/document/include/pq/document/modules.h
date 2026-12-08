@@ -540,9 +540,19 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //   TWO-WAY (MX.9)  the circuit inside is the truth and the text follows it: after every command that changes blocks,
 //            cables or typed values inside a Math group, the equation is printed again from the circuit
 //            (mathCircuitEquation) and stored, in the same undo step, for that group and every Math group around it
-//            (apply.cpp finishMath: the one place; no edit knows about it). A circuit that is no expression any more
-//            makes the group a PLAIN GROUP: the equation element leaves the panel and the Tolerance block loses its
-//            role (mathInfo: not a Math module); everything else stays. One way — only undo brings the equation back.
+//            (apply.cpp finishMath: the one place; no edit knows about it). MX.10: a circuit that is momentarily no
+//            expression (a cable off Out, a half-wired module, a foreign block in the way, a loop without a delay)
+//            leaves the module a Math module in the NO-EQUATION STATE: the equation element's text is "" and its
+//            kMathReasonField says why (a short sentence for the face, e.g. "nothing reaches Out"); MathInfo::equation
+//            is "" and MathInfo::reason that sentence. Sides, Tolerance, face and everything inside stay. As soon as a
+//            later command makes the inside an expression again its text comes back; typing an equation into the field
+//            in that state rebuilds the inside as usual. (Only taking the Tolerance block itself out ends Math-ness: the
+//            group is then a plain group and its face loses the equation element.)
+//   delays   MX.10 (math_expr.h "DELAYS"): X[-n] / z^-n is a chain of n DELAY MODULES — single-operation Math modules
+//            with the equation `A[-1]`, one z1 atom each (a MathExpr whose root is MathOp::Delay; MathExpr::delays says
+//            an equation has any) —; y is a cable from the module Out reads back into the circuit (an equation with y
+//            is never a leaf). Lowering adds no automatic delay to such a loop: the z1 is on it. The printer turns a
+//            loop back to the module Out reads into y and refuses one without a delay on the way.
 // NO NaN / INF OUT for finite inputs: math_expr.h "SEMANTICS" (÷ by |b| < 1e-9 → 0, mod 0 → a, pow, log, sqrt, wrap /
 // fold / clip by 0 → 0 …).
 //   soft clip  softclip(x) and the Matrix's Guard: c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c (six atoms, no
@@ -552,7 +562,10 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 // A FRESH module (the default MathOptions) is `A * B` with B typed 1: it passes its input. That 1 belongs to the default
 // preset's options, not to an operator: a letter an equation adds later starts at 0.
 // A module INSIDE a Math module has the COMPACT face (MX.9; mathPanel `compact`, 180 wide): the equation, a row per
-// letter (jack, letter, typed value) and the Out jack with the same element ids, no scope — so no trace tap.
+// letter (jack, letter, typed value) and the Out jack with the same element ids, no scope — so no trace tap. The face
+// FOLLOWS CONTEXT (MX.10): a Math module directly inside a Math module has the compact face, anywhere else the full
+// one; finishMath re-faces a module whenever a command moves it in or out (Tab-add inside, paste, drag out), in the
+// same undo step.
 // Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
 // across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
 // shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number
@@ -573,6 +586,10 @@ inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below 
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
 inline constexpr std::string_view kMathDefaultEquation = "A * B";
 inline constexpr std::string_view kMathEquationKind = "equation", kMathEquationField = "text";  // the panel element, its field
+// MX.10: the equation element's field saying why a Math module has no equation (its text ""), absent otherwise; and
+// the equation it last had (a leaf's atoms are only recognised against a text: when they are that text's blocks again
+// it prints again).
+inline constexpr std::string_view kMathReasonField = "reason", kMathLastField = "last";
 inline constexpr uint32_t kMathToleranceRole = kMathLetters + 1;
 // 0: none; 1 … 26: the side of letter 'A' + role − 1; kMathToleranceRole.
 uint32_t mathRole(const Device& d) noexcept;
@@ -617,15 +634,20 @@ BlockSet mathToleranceBlocks(IdSource& ids, DeviceId group, DeviceId tolerance, 
 BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles);
 // The face of a Math group with equation `e` (its canonical text stored on the equation element). `compact` (MX.9: a
 // module inside a Math module): the equation, a row per letter (jack, letter, typed value) and the Out jack — no scope,
-// so no trace tap: an equation's inside costs what its atoms cost.
-Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false);
+// so no trace tap: an equation's inside costs what its atoms cost. MX.10: `e` empty (root < 0) is the no-equation
+// state: text "", `reason` in kMathReasonField, `last` in kMathLastField; the Tolerance control shows while the module
+// has a Tolerance jack.
+Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false, std::string_view reason = {},
+                std::string_view last = {});
 // Whether `panel` is a Math module's compact face (no scope on it).
 bool mathPanelCompact(const Panel& panel) noexcept;
 // The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op`: above; `equation` the stored
-// text ("" when the panel lost its equation element).
+// text ("" in the no-equation state, or when the panel lost its equation element).
 struct MathInfo {
   MathRoles roles;
   std::string equation;
+  std::string reason;  // MX.10: equation "": why (kMathReasonField)
+  std::string last;    // MX.10: equation "": the equation it last had (kMathLastField)
 };
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
 // MX.9 (above "TWO-WAY"): the equation Math group `group`'s inner circuit computes, canonical (mathExprText), or nullopt
@@ -635,10 +657,12 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
 // (several cables into one input: their sum, as the engine adds them; none: the input's typed value, to 6 digits; the
 // brackets the precedence asks for); an unroled value block nothing drives its value. A shared child prints once per
 // use. Not printable: a block of any other kind on the way (an atom, a non-Math group, a cable from outside the group),
-// a switched-off child, nothing into Out, a loop, a typed value something modulates. What Out does not read is not
-// looked at (a block added inside and not cabled yet changes nothing). Whose Tolerance a child's == reads is no part
-// of the text. O(what Out reads).
-std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group);
+// a switched-off child, nothing into Out, a typed value something modulates, a loop other than MX.10's y (a cable back
+// from the ONE module Out reads: printed y, and every y must pass a delay module), a module inside with a y of its own.
+// What Out does not read is not looked at (a block added inside and not cabled yet changes nothing). Whose Tolerance a
+// child's == reads is no part of the text. O(what Out reads): every child is printed once per walk, a loop ends it.
+// `why` (MX.10): when not printable, the first reason met (the face's kMathReasonField).
+std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group, std::string* why = nullptr);
 // The same for several groups of one project (finishMath: a group and those around it), sharing the wire index and
 // every group's result.
 class MathCircuits {
@@ -647,7 +671,7 @@ public:
   ~MathCircuits();
   MathCircuits(const MathCircuits&) = delete;
   MathCircuits& operator=(const MathCircuits&) = delete;
-  std::optional<std::string> equation(DeviceId group);
+  std::optional<std::string> equation(DeviceId group, std::string* why = nullptr);
 
 private:
   struct Impl;

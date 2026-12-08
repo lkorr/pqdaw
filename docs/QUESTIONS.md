@@ -4375,6 +4375,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) as planned; MX.11's gestures on the circuit area must be one Batch each (or dispatchReplacing);
   (2) keep a marker on a group that was Math and print again when its inside becomes an expression (two-way).
 - **Choice:** (1); (2) is a small change in `finishMath` if the views cannot batch.
+- **Decided (MX.10):** (2) — the no-equation state (text "", a reason); the one-way plain group is gone.
 
 ## Q?-MX.9-c · 2026-12-08 · MX.9 · Tolerance inside a circuit
 - **Context:** each child module is a full Math module with its own Tolerance block; the equation has one Tolerance.
@@ -4394,6 +4395,7 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) that, MX.11 decides the rest (its plan: every single-op module compact); (2) the hook re-faces a
   module whenever it moves in or out of a Math module.
 - **Choice:** (1).
+- **Decided (MX.10):** (2) — compact exactly when directly inside a Math module.
 
 ## Q?-MX.11-a · 2026-12-08 · MX.11 · Which members a circuit area leaves out, and its scale after an edit inside
 - **Context:** the area must not draw what the face already shows (a Math module's letter sides, typed values,
@@ -4419,3 +4421,14 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Options:** (1) as is (rare: it needs an inner edit that leaves exactly one module); (2) `finishMath` passes "has
   child modules" to `mathPanel` (an argument; MX.10 owns that code now).
 - **Choice:** (1), (2) after MX.10 lands.
+
+## Q?-MX.10-a · 2026-12-08 · MX.10 · A module inside with a y of its own; lower-case letters
+- **Context:** the printer substitutes each child's equation into its parent. A child whose own equation has y (typed
+  `A + y[-1]` into a module inside a bigger one) has a y that means the CHILD's Out, which the parent's text cannot
+  name (its y is the parent's Out). Separately, y and z became case-sensitive (lower case: the output and the delay
+  operator; Y and Z stay letters), as e already was (e / E both the constant).
+- **Options:** (1) such a parent has no equation (reason "a module inside feeds back on itself (y)"), its child keeps
+  its text; (2) print the child inline as a recursion the grammar does not have; (3) make y / z case-insensitive and
+  drop Y / Z as letters (24 letters).
+- **Choice:** (1) and keep Y / Z as letters: the most reversible; MX.13's rational form may give the inner loop a
+  name.

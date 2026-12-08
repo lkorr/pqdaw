@@ -3072,10 +3072,11 @@ Snapshot finishPanels(const Snapshot& s, ChangeSet& cs) {
 // MX.9 (modules.h "the Math module", TWO-WAY; docs/plans/MX.md "MX.9" "Sync, one hook"): after the whole command, every
 // Math group whose inside the command changed — a block, a cable or a group in it added, removed or edited; the typed
 // value of a module inside it — and every Math group around such a one has its equation printed again from its circuit
-// (mathCircuitEquation) and stored on its panel (mathPanel rebuilt for the new text). A circuit that is no expression
-// makes the group a plain group: the equation element leaves its panel, its Tolerance block loses the role. Part of the
-// command (one undo step); no edit knows about it. Free while the touched tracks hold no Math module; a knob turn
-// costs one device lookup unless the knob is a typed value inside a module inside a Math module.
+// (mathCircuitEquation) and stored on its panel (mathPanel rebuilt for the new text). MX.10: a circuit that is no
+// expression puts the module in the no-equation state (text "", the printer's reason beside it; still a Math module),
+// and a module whose face does not fit where it sits (compact directly inside a Math module, full elsewhere) is
+// re-faced. Part of the command (one undo step); no edit knows about it. Free while the touched tracks hold no Math
+// module; a knob turn costs one device lookup unless the knob is a typed value inside a module inside a Math module.
 Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
   // The devices of the tracks the command touched (a cable edit names no track: its ends' tracks), and which of their
   // groups are Math modules (the group of a Tolerance block).
@@ -3194,28 +3195,22 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
   MathCircuits circuits(*s);
   for (const DeviceId m : math) {
     const std::optional<MathInfo> info = mathInfo(*s, m);
-    const std::optional<std::string> text = circuits.equation(m);
-    if (text && *text == info->equation) continue;
+    std::string why;
+    const std::optional<std::string> text = circuits.equation(m, &why);
     const Device& g = *findDevice(*s, m).device;
+    // MX.10: the face follows context — compact directly inside a Math module, full anywhere else.
+    const bool compact = g.group.valid() && now.math.count(g.group.value) != 0;
+    const bool faced = g.hasPanel() && mathPanelCompact(*g.panel) == compact;
+    // MX.10 (modules.h "TWO-WAY"): not printable is the no-equation state — text "", the reason beside it; still Math.
+    if (faced && (text ? *text == info->equation : info->equation.empty() && info->reason == why)) continue;
     const std::optional<MathExpr> e = text ? parseMathExpr(*text) : std::nullopt;
-    PanelPtr panel;
-    if (e) {
-      panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, g.hasPanel() && mathPanelCompact(*g.panel)));
-    } else if (g.hasPanel()) {  // a plain group: the equation element goes, the rest of the face stays
-      Panel plain = *g.panel;
-      std::erase_if(plain.elements, [](const PanelElement& x) { return x.kind == kMathEquationKind; });
-      if (!plain.empty()) panel = std::make_shared<const Panel>(std::move(plain));
-    }
+    const std::string_view last = info->equation.empty() ? info->last : info->equation;
+    const PanelPtr panel = std::make_shared<const Panel>(
+        e ? mathPanel(*e, info->roles, compact) : mathPanel(MathExpr{}, info->roles, compact, why, last));
     const auto taps = [](const PanelPtr& x) { return x ? panelTaps(*x) : std::vector<PanelTap>{}; };
     const ChangeFlag cls = taps(panel) == taps(g.panel) ? kChangeMeta : kChangeStructural;
     if (Res r = editDeviceAt(cur, m, cs, cls, [&](Device& d) {
           d.panel = panel;
-          return ok();
-        }))
-      cur = std::move(r).value();
-    if (e) continue;
-    if (Res r = editDeviceAt(cur, info->roles.tolerance, cs, kChangeMeta, [&](Device& d) {
-          std::erase_if(d.settings, [](const DeviceValue& v) { return v.name == kMathRoleSetting; });
           return ok();
         }))
       cur = std::move(r).value();
