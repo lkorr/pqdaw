@@ -10,8 +10,11 @@
 //               sides and jacks costing nothing; the equations that cost more now are listed with what they cost
 //   inner edits rewire, typed values, two cables into one input, delete a child, add a child, a child's equation
 //               (also into a nest), Tolerance through nested modules — the text follows in the same undo step, for
-//               every Math group around the edit; a non-Math block in the way or nothing into Out → a plain group;
-//               undo restores each
+//               every Math group around the edit; a non-Math block in the way or nothing into Out → MX.10's
+//               no-equation state (still a Math module; the text returns with the expression); undo restores each
+//   face        MX.10: compact directly inside a Math module, full elsewhere (moved in / out, pasted)
+//   delays      MX.10: z^-n / X[-n] / y as delay modules and a cable back; round trip; no automatic z1 on a loop that
+//               holds one; scheduled atoms of a one-pole and a biquad
 //   file        save / load keeps the circuit and its text
 //   depth       a typed equation is two group levels deep whatever its length; the limit refuses cleanly
 #include <doctest/doctest.h>
@@ -158,7 +161,9 @@ struct Doc {
 
 using Histogram = std::map<std::string, int>;
 
-// The kernel ops the engine schedules for the project, by registry atom (param ramps and the like: "(kernel)").
+// The atoms the engine schedules for the project, by registry atom (param ramps and the like: "(kernel)"): one per
+// node and channel — MX.10: a z1 inside a feedback loop runs as a split read / write pair of kernels on one state, one
+// atom.
 Histogram scheduled(const Doc& d) {
   const LoweredProject low = d.lowered();
   pq::engine::ProjectCompileOptions co;
@@ -168,11 +173,14 @@ Histogram scheduled(const Doc& d) {
   auto build = compiler.build(low.graph);
   REQUIRE_MESSAGE(build.ok(), (build.ok() ? std::string() : build.error().message));
   Histogram h;
-  for (uint32_t u = 0; u < compiler.numUnits(); ++u)
+  for (uint32_t u = 0; u < compiler.numUnits(); ++u) {
+    std::set<std::pair<uint32_t, uint32_t>> seen;  // (node, channel)
     for (const pq::graph::Op& op : compiler.unit(u).schedule->ops) {
       if (op.kind != pq::graph::OpKind::Kernel) continue;
+      if (op.node != pq::graph::kNone && !seen.insert({op.node, op.channel}).second) continue;  // (a split pair)
       ++h[op.atom == 0xFFFF ? std::string("(kernel)") : std::string(pq::graph::atomSignature(op.atom).name)];
     }
+  }
   return h;
 }
 
@@ -486,11 +494,11 @@ TEST_CASE("MX.9 scheduled atoms: what the engine runs for an equation split into
   // The whole MX.6 set: every equation that reads A schedules exactly its one-module program, but these. Costlier
   // where the one-module compiler rewrote ACROSS two operations in a way that is not value-exact for every input, so
   // no general pass may do it (QUESTIONS Q?-MX.9-a):
-  //   constants of two operations joined (2 · A · 3 → A · 6; (A + 1) · 2 and A − 2B as one muladd): rounding
+  //   constants of two operations joined (2 · A · 3 → A · 6; (A + 1) · 2 as one muladd): rounding (MX.10: A − 2B is
+  //   the fusion pass's now, c − x·K → muladd(x, −K, c), the same contract as x·y + z)
   //   `not` of a comparison flipped (not (A < B) → A ≥ B: differs for a NaN), a gate's truth test merged into the
   //   and / or of the next operation (A and B and C), pow's sign · |x|^y of a base known positive (differs for a NaN)
   const std::map<std::string, std::string> differs = {
-      {"A - 2B", "mul:1 sub:1"},                                  // 2 (one module: 1, a muladd)
       {"(A + 1) * 2", "add:1 mul:1"},                             // 2 (1, a muladd)
       {"2 * A * 3", "mul:2"},                                     // 2 (1)
       {"(A*A + 1) ^ B", "min:1 mul:1 muladd:1 pow:1 sign:1"},     // 5 (3)
@@ -529,7 +537,7 @@ TEST_CASE("MX.9 scheduled atoms: what the engine runs for an equation split into
   }
   CHECK(seen == differs.size());
   CHECK(same >= 240);
-  CHECK(more == 12);  // atoms a sample over the 16 listed equations together
+  CHECK(more == 11);  // atoms a sample over the 15 listed equations together
 }
 
 TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable taken away, a typed value, a cable added, two "
@@ -624,6 +632,7 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
   const DeviceId extra = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), extra, g)); });
   CHECK(d.text(g) == "A * (1 - (C + B)) + 0");
+  CHECK(mathPanelCompact(*d.dev(extra).panel));  // (MX.10: inside a Math module, the compact face)
   d.step([&] { d.wire(sideA, kMainPort, extra, kMainPort); });
   CHECK(d.text(g) == "A * (1 - (C + B)) + 0");
   const DeviceId sumB = d.info(sum).roles.sides[1].in;
@@ -653,8 +662,9 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
   CHECK(d.info(g).roles.op.size() == 5);  // + `A * B`, and `A + B` twice: C + B (letters in operand order) and the sum
 }
 
-TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Out, a loop, a switched-off child, an edited "
-          "leaf — the equation goes, everything else stays; undo restores") {
+TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into Out, a loop, a switched-off child, an "
+          "edited leaf — the module stays a Math module with no text and a reason, everything else stays; the text "
+          "comes back when the inside is an expression again; undo / redo through both") {
   Doc d;
   IdSource& ids = d.store.ids();
   const DeviceId g = d.module("A * (1 - B) + sin(C)", 0);
@@ -668,28 +678,43 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
       for (const PanelElement& e : d.dev(x).panel->elements) n += e.kind == kMathEquationKind ? 1 : 0;
     return n;
   };
-  // What a plain group is, and that undo brings the Math module back whole.
-  auto plain = [&](auto&& edit) {
-    const Snapshot before = d.store.current();
+  auto reasonOnFace = [&](DeviceId x) {
+    for (const PanelElement& e : d.dev(x).panel->elements)
+      if (e.kind == kMathEquationKind) return std::string(e.text(kMathReasonField, ""));
+    return std::string();
+  };
+  // The no-equation state, reached in one step (undo / redo checked by step()); `says` is part of the reason. The
+  // module is still Math: its marker, sides and face stay, an equation can be typed into it.
+  auto noEquation = [&](auto&& edit, std::string_view says) {
     const size_t elements = d.dev(g).panel->elements.size();
     const size_t members = groupMembersDeep(findDevice(d.doc(), g).track->devices, g).size();
     d.step(edit);
-    CHECK_FALSE(d.math(g).has_value());
-    CHECK(mathCircuitEquation(d.doc(), g) == std::nullopt);
-    CHECK(equationElements(g) == 0);
-    CHECK(d.dev(g).panel->elements.size() == elements - 1);  // the rest of the face stays
+    const std::optional<MathInfo> mi = d.math(g);
+    REQUIRE(mi.has_value());
+    CHECK(mi->equation.empty());
+    CHECK_MESSAGE(mi->reason.find(says) != std::string::npos, mi->reason);
+    CHECK(reasonOnFace(g) == mi->reason);
+    std::string why;
+    CHECK(mathCircuitEquation(d.doc(), g, &why) == std::nullopt);
+    CHECK(why == mi->reason);
+    CHECK(equationElements(g) == 1);
+    CHECK(d.dev(g).panel->elements.size() == elements);  // the face stays (no Tolerance on either)
+    CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
     CHECK(checkPanel(*d.dev(g).panel).ok());
-    CHECK(mathRole(d.dev(gi.roles.tolerance)) == 0);  // the marker
-    CHECK(isValueDevice(d.dev(gi.roles.tolerance)));
+    CHECK(mathRole(d.dev(gi.roles.tolerance)) == kMathToleranceRole);  // the marker
     for (uint32_t l = 0; l < 3; ++l) CHECK(mathRole(d.dev(gi.roles.sides[l].in)) == l + 1);  // the sides stay
-    CHECK_FALSE(ops::setMathEquation(d.doc(), ids, g, "A + B").ok());  // no Math module any more
+    CHECK(ops::setMathEquation(d.doc(), ids, g, "A + B").ok());  // still a Math module (not applied)
     CHECK(d.math(one).has_value());  // the modules inside are what they were
     d.lowered();
-    const size_t now = groupMembersDeep(findDevice(d.doc(), g).track->devices, g).size();
-    REQUIRE(d.store.undo());
-    CHECK(*d.store.current() == *before);
-    CHECK(d.text(g) == text);
-    return now - members;
+    return groupMembersDeep(findDevice(d.doc(), g).track->devices, g).size() - members;
+  };
+  // And back: the text is the circuit's again.
+  auto back = [&](auto&& edit, const std::string& want) {
+    d.step(edit);
+    CHECK(d.text(g) == want);
+    CHECK(d.info(g).reason.empty());
+    CHECK(reasonOnFace(g).empty());
+    CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(want));
   };
   // An atom added inside and cabled from a letter: Out does not read it, nothing changes.
   const DeviceId neg = d.block(std::string(kAtomDevicePrefix) + "neg");
@@ -697,33 +722,92 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
   d.step([&] { d.wire(sideC, kMainPort, neg, "x"); });
   CHECK(d.text(g) == text);
   CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(text));
-  // … cabled into a module Out reads: a block that is no Math module is on the way.
+  // … cabled into a module Out reads: a block that is no Math module is on the way; its cable taken out again: back.
   const DeviceId sumB = d.info(sum).roles.sides[1].in;
-  CHECK(plain([&] { d.wire(neg, "out", sumB, kMainPort); }) == 0);
-  // … or straight into Out.
-  plain([&] { d.wire(neg, "out", g, kGroupOutPort); });
-  // Nothing into Out.
+  WireId foreign;
+  CHECK(noEquation([&] { foreign = d.wire(neg, "out", sumB, kMainPort); }, "no Math module") == 0);
+  {
+    const WireId gone[] = {foreign};
+    back([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, text);
+  }
+  // … or straight into Out (beside the sum).
+  {
+    noEquation([&] { foreign = d.wire(neg, "out", g, kGroupOutPort); }, "no Math module");
+    const WireId gone[] = {foreign};
+    back([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, text);
+  }
+  // The foreign block moved out of the module (its cables into the circuit go with it, as across a group's border).
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), neg, DeviceId{})); });
+  CHECK(d.text(g) == text);
+  // Nothing into Out: the cable taken off, then put back — two commands, as the circuit area makes them.
   {
     const std::vector<Wire> out = d.cablesInto(g, kGroupOutPort);
     REQUIRE(out.size() == 1);
     const WireId gone[] = {out[0].id};
-    plain([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
+    noEquation([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, "nothing reaches Out");
+    back([&] { d.wire(sum, kMainPort, g, kGroupOutPort); }, text);
+  }
+  // A half-wired state: Out cabled from `1 - A` instead (two edits): an expression at every step.
+  {
+    const std::vector<Wire> out = d.cablesInto(g, kGroupOutPort);
+    REQUIRE(out.size() == 1);
+    const WireId gone[] = {out[0].id};
+    noEquation([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, "nothing reaches Out");
+    back([&] { d.wire(one, kMainPort, g, kGroupOutPort); }, "1 - B");
+    REQUIRE(d.store.undo());
+    REQUIRE(d.store.undo());
+    CHECK(d.text(g) == text);
+  }
+  // Typing an equation into the field in that state rebuilds the inside as usual.
+  {
+    const std::vector<Wire> out = d.cablesInto(g, kGroupOutPort);
+    const WireId gone[] = {out.at(0).id};
+    noEquation([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, "nothing reaches Out");
+    d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A * (1 - B) + sin(C)")); });
+    CHECK(d.text(g) == text);
+    CHECK(d.info(g).roles.op.size() == 4);
+    REQUIRE(d.store.undo());
+    REQUIRE(d.store.undo());
+    CHECK(d.text(g) == text);
   }
   // The module Out reads deleted (Out reads nothing).
   {
     const DeviceId gone[] = {sum};
-    plain([&] { d.edit(ops::deleteDevices(d.doc(), gone)); });
+    noEquation([&] { d.edit(ops::deleteDevices(d.doc(), gone)); }, "nothing reaches Out");
+    REQUIRE(d.store.undo());
   }
-  // A loop: the sum back into `1 - A`, which it reads through the product.
-  plain([&] { d.wire(sum, kMainPort, one, kMainPort); });
+  // A loop that does not run through Out: the sum back into `1 - A`, which it reads through the product. MX.10: the sum
+  // IS what Out reads, so this is y without a delay.
+  {
+    WireId loop;
+    noEquation([&] { loop = d.wire(sum, kMainPort, one, kMainPort); }, "without a delay");
+    const WireId gone[] = {loop};
+    back([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, text);
+  }
+  // … and one between two modules Out reads through: `sin(A)` into `1 - A` and `1 - A` into `sin(A)`.
+  {
+    WireId loop;
+    d.step([&] { loop = d.wire(one, kMainPort, sine, kMainPort); });
+    CHECK(d.text(g) == "A * (1 - B) + sin(C + (1 - B))");
+    noEquation([&] { d.wire(sine, kMainPort, one, kMainPort); }, "loop that does not run through Out");
+    REQUIRE(d.store.undo());
+    REQUIRE(d.store.undo());
+    CHECK(d.text(g) == text);
+  }
   // A switched-off module on the way.
   {
     const DeviceId off[] = {sine};
-    plain([&] { d.edit(ops::setDevicesActive(d.doc(), off, false)); });
+    noEquation([&] { d.edit(ops::setDevicesActive(d.doc(), off, false)); }, "switched-off");
+    back([&] { d.edit(ops::setDevicesActive(d.doc(), off, true)); }, text);
   }
   // A cable from outside the group into a module inside.
   const DeviceId outside = d.block(std::string(kValueDevice));
-  plain([&] { d.wire(outside, kValueOutput, sumB, kMainPort); });
+  {
+    WireId in;
+    noEquation([&] { in = d.wire(outside, kValueOutput, sumB, kMainPort); }, "outside");
+    const WireId gone[] = {in};
+    back([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, text);
+  }
   // Something modulating a typed value the text would print: `sin(A)`'s input uncabled, a cable into its value.
   {
     const std::vector<Wire> in = d.cablesInto(sine, kMainPort);
@@ -735,33 +819,37 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
     const std::string was = d.text(g);
     const Snapshot before = d.store.current();
     d.wire(outside, kValueOutput, value, kValueParam);
-    CHECK_FALSE(d.math(g).has_value());
+    CHECK(d.math(g).has_value());
+    CHECK(d.text(g).empty());
+    CHECK(d.info(g).reason.find("modulated") != std::string::npos);
     REQUIRE(d.store.undo());
     CHECK(*d.store.current() == *before);
     CHECK(d.text(g) == was);
     REQUIRE(d.store.undo());
     CHECK(d.text(g) == text);
   }
-  // A plain group around a module: the modules inside keep their text; a Math module around a plain group is plain.
+  // A module inside with no equation: the one around it has none either; both come back together.
   {
-    const Snapshot before = d.store.current();
     DeviceId sub;  // inside the leaf `1 - A`: its sub atom
     for (const DeviceId x : d.info(one).roles.op)
       if (isAtomDevice(d.dev(x))) sub = x;
     REQUIRE(sub.valid());
     const std::vector<Wire> in = d.cablesInto(sub, "b");
     REQUIRE(in.size() == 1);
-    const WireId gone[] = {in[0].id};
+    const Wire cut = in[0];
+    const WireId gone[] = {cut.id};
     d.step([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
-    CHECK_FALSE(d.math(one).has_value());  // the leaf's blocks are no longer its equation's
-    CHECK_FALSE(d.math(g).has_value());    // and the module around it reads a group that is no Math module
-    CHECK(d.math(sum).has_value());
-    REQUIRE(d.store.undo());
-    CHECK(*d.store.current() == *before);
+    CHECK(d.text(one).empty());  // the leaf's blocks are no longer its equation's
+    CHECK(d.info(one).reason.find("no Math module") != std::string::npos);
+    CHECK(mathPanelCompact(*d.dev(one).panel));  // (inside a Math module: still the compact face)
+    CHECK(d.text(g).empty());  // and the module around it reads a module with no equation
+    CHECK(d.info(g).reason.find("a module inside has no equation") != std::string::npos);
+    CHECK(d.text(sum) == "A + B");
+    d.step([&] { d.wire(cut.from, cut.port, sub, "b"); });
     CHECK(d.text(one) == "1 - A");
     CHECK(d.text(g) == text);
   }
-  // A leaf: a block added inside and not read changes nothing; its own blocks edited make it plain.
+  // A leaf: a block added inside and not read changes nothing; its own blocks edited leave it without an equation.
   const DeviceId leaf = d.module("A * B");
   const MathInfo li = d.info(leaf);
   REQUIRE(li.roles.op.size() == 1);
@@ -770,14 +858,20 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
   d.step([&] { d.wire(li.roles.sides[1].in, kMainPort, extra, "x"); });
   CHECK(d.text(leaf) == "A * B");
   d.step([&] { d.wire(extra, "out", li.roles.op[0], "b"); });  // (a second cable into the mul's b)
-  CHECK_FALSE(d.math(leaf).has_value());
+  CHECK(d.math(leaf).has_value());
+  CHECK(d.text(leaf).empty());
+  {  // (no equation: the face's circuit area shows what is inside, so it can be mended there — Q?-MX.11-c)
+    size_t areas = 0;
+    for (const PanelElement& e : d.dev(leaf).panel->elements) areas += e.kind == kCircuitKind ? 1 : 0;
+    CHECK(areas == 1);
+  }
   REQUIRE(d.store.undo());
   CHECK(d.text(leaf) == "A * B");
   // The same text typed again rebuilds the leaf (the extra block goes).
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, leaf, "A * B")); });
   CHECK(findDevice(d.doc(), extra).device == nullptr);
   CHECK(d.info(leaf).roles.op.size() == 1);
-  // The Tolerance block taken out by hand: no Math module any more, and its face shows no equation.
+  // The Tolerance block taken out by hand: no Math module any more, and its face shows no equation (the one way out).
   {
     const DeviceId gone[] = {li.roles.tolerance};
     d.step([&] { d.edit(ops::deleteDevices(d.doc(), gone)); });
@@ -786,6 +880,59 @@ TEST_CASE("MX.9 plain group: a non-Math block on the way to Out, nothing into Ou
     CHECK(d.dev(leaf).hasPanel());
     REQUIRE(d.store.undo());
     CHECK(d.text(leaf) == "A * B");
+  }
+}
+
+TEST_CASE("MX.10 face follows context: a Math module directly inside a Math module has the compact face, anywhere else "
+          "the full one — moved in, moved out, pasted inside; the same undo step") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module("A * (1 - B) + sin(C)", 0);
+  const DeviceId sine = d.child(g, "sin(A)");
+  CHECK(mathPanelCompact(*d.dev(sine).panel));
+  CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
+  // A fresh module (full face) moved in: compact, in the one step.
+  const DeviceId fresh = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
+  CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, g)); });
+  CHECK(mathPanelCompact(*d.dev(fresh).panel));
+  CHECK(d.text(fresh) == "A * B");
+  // Its equation typed there: still compact (setMathEquation applies the same rule).
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B")); });
+  CHECK(mathPanelCompact(*d.dev(fresh).panel));
+  // Dragged out: the full face again (with its trace tap).
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, DeviceId{})); });
+  CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
+  CHECK(d.text(fresh) == "A - B");
+  // A child of the equation dragged out: full; back in: compact. The outer text follows the circuit meanwhile.
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, DeviceId{})); });
+  CHECK_FALSE(mathPanelCompact(*d.dev(sine).panel));
+  CHECK(d.text(g) == "A * (1 - B) + C");  // (BR.K: a block leaving a group, its cable in → out rejoins)
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, g)); });
+  CHECK(mathPanelCompact(*d.dev(sine).panel));
+  // A module inside a plain group inside a Math module: not DIRECTLY inside — full.
+  const DeviceId plain = d.block(std::string(kGroupDevice));
+  d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), plain, g));
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, plain)); });
+  CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
+  // A copy of a top-level module (full face) pasted inside: compact; pasted at the top level: full.
+  {
+    const DeviceId top = d.module("A + 1");
+    CHECK_FALSE(mathPanelCompact(*d.dev(top).panel));
+    const DeviceId copied[] = {top};
+    const pq::Result<BlockSet> set = ops::copyBlocks(d.doc(), copied);
+    REQUIRE(set.ok());
+    auto pasted = [&](const ops::Edit& e, DeviceId into) {
+      for (const DeviceId x : e.devices)
+        if (d.dev(x).group == into && mathInfo(d.doc(), x).has_value()) return x;
+      FAIL("no pasted module");
+      return DeviceId{};
+    };
+    ops::Edit in;
+    d.step([&] { in = d.edit(ops::pasteBlocks(d.doc(), ids, d.track, *set, g)); });
+    CHECK(mathPanelCompact(*d.dev(pasted(in, g)).panel));
+    ops::Edit out = d.edit(ops::pasteBlocks(d.doc(), ids, d.track, *set));
+    CHECK_FALSE(mathPanelCompact(*d.dev(pasted(out, DeviceId{})).panel));
   }
 }
 
@@ -881,4 +1028,174 @@ TEST_CASE("MX.9 depth: a typed equation is two group levels deep whatever its le
   CHECK(levels == kMaxGroupDepth - 2);         // (a typed equation is 2 deep; each equation typed into a module inside adds one)
   CHECK(mathCircuitEquation(d.doc(), top) == std::optional<std::string>(want));
   d.lowered();
+}
+
+// ---- MX.10: delays ----------------------------------------------------------------------------------------------------
+
+TEST_CASE("MX.10 delay modules: X[-n] is a chain of n `A[-1]` modules (one z1 each), shared; y reads the last module") {
+  {
+    const MathModules m = mathExprModules(parsed("A[-1] + A[-2]"));
+    REQUIRE(m.nodes.size() == 3);
+    CHECK(mathExprText(m.nodes[0].equation) == "A[-1]");
+    CHECK(m.nodes[0].inputs == std::vector<MathOperand>{{false, 0}});
+    CHECK(mathExprText(m.nodes[1].equation) == "A[-1]");
+    CHECK(m.nodes[1].inputs == std::vector<MathOperand>{{true, 0}});  // A[-2] reuses A[-1]'s module
+    CHECK(mathExprText(m.nodes[2].equation) == "A + B");
+    CHECK(mathExprCompile(m.nodes[0].equation).count("z1") == 1);
+    CHECK(mathExprCompile(m.nodes[0].equation).atomCount() == 1);
+  }
+  {
+    const MathModules m = mathExprModules(parsed("A * B + y[-1] * (1 - B)"));
+    REQUIRE(m.nodes.size() == 5);
+    size_t delays = 0;
+    for (const MathModule& x : m.nodes) {
+      if (mathExprText(x.equation) != "A[-1]") continue;
+      ++delays;
+      CHECK(x.inputs == std::vector<MathOperand>{{false, 0, true}});  // y: the last module's output
+    }
+    CHECK(delays == 1);
+    CHECK(mathExprText(m.nodes.back().equation) == "A + B");
+  }
+  {
+    const MathModules m = mathExprModules(parsed("y[-1]"));  // one delay module reading itself
+    REQUIRE(m.nodes.size() == 1);
+    CHECK(m.nodes[0].inputs == std::vector<MathOperand>{{false, 0, true}});
+  }
+  const MathModules d = mathExprModules(parsed("(C * A)[-2]"));
+  REQUIRE(d.nodes.size() == 3);
+  CHECK(mathExprText(d.nodes[0].equation) == "A * B");
+}
+
+TEST_CASE("MX.10 delays round trip: typed with delays and y, stored canonical, printed back from the circuit (y[-n] for "
+          "the cable back); lowering puts no automatic z1 on a loop that holds a delay module; save / load") {
+  const char* equations[] = {
+      "A[-1]", "A[-3]", "A + A[-1]", "A[-1] * A[-2]", "(A * B)[-1]", "C*A*z^-1", "y[-1]", "y[-2] + A", "(A + y[-1])[-1]",
+      "A * B + y[-1] * (1 - B)", "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]", "sin(A[-1]) + y[-1] * 0.5",
+      "(A > y[-1]) * 2",
+  };
+  Doc d;
+  std::vector<std::pair<DeviceId, std::string>> made;
+  for (const char* text : equations) {
+    CAPTURE(text);
+    const DeviceId g = d.module(text);
+    const std::string want = canon(text);
+    CHECK(d.text(g) == want);
+    CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(want));
+    // The delay modules: equation A[-1], one z1 atom, nothing else.
+    const MathExpr e = parsed(want);
+    size_t z1 = 0;
+    for (const DeviceId c : d.info(g).roles.op) {
+      const std::optional<MathInfo> ci = mathInfo(d.doc(), c);
+      if (!ci) {
+        z1 += isAtomDevice(d.dev(c)) && atomDeviceName(d.dev(c)) == "z1" ? 1 : 0;  // (a leaf: A[-1] itself)
+        continue;
+      }
+      if (ci->equation != "A[-1]") continue;
+      REQUIRE(ci->roles.op.size() == 1);
+      CHECK(atomDeviceName(d.dev(ci->roles.op[0])) == "z1");
+      ++z1;
+    }
+    CHECK(z1 == mathExprCompile(e).count("z1"));
+    made.emplace_back(g, want);
+  }
+  // No wire is delayed by lowering: every loop holds its z1.
+  for (const WireState& s : wireStates(d.doc(), library())) {
+    const Wire* w = findWire(d.doc(), s.id);
+    REQUIRE(w != nullptr);
+    CHECK(s.status == (normalOverridden(d.doc(), *w) ? WireStatus::Inactive : WireStatus::Lowered));
+  }
+  d.lowered();
+  pq::Result<std::string> file = serializeProject(d.doc());
+  REQUIRE(file.ok());
+  pq::Result<LoadedProject> back = parseProject(*file);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  CHECK(*back->project == d.doc());
+  for (const auto& [g, want] : made) CHECK(mathCircuitEquation(*back->project, g) == std::optional<std::string>(want));
+}
+
+TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; a delay-free loop has no equation; "
+          "taking the delay out and putting it back") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  // (Off the main path: mono. On it the track's stereo reaches A and every atom runs per channel — two z1 a delay.)
+  const DeviceId g = d.module("A + sin(B)");
+  const DeviceId sum = d.child(g, "A + B"), sine = d.child(g, "sin(A)");
+  {  // (its Out into the mixer: read, so scheduled)
+    Wire w;
+    w.from = g;
+    w.port = std::string(kMainPort);
+    w.mixer = d.track;
+    d.edit(ops::connect(d.doc(), d.store.ids(), w));
+  }
+  const int base = scheduled(d)["z1"];  // (what the project schedules without a delay of ours)
+  // A delay module (typed A[-1] at the top, a leaf: one z1) moved in.
+  const DeviceId delay = d.module("A[-1]");
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), delay, g)); });
+  CHECK(d.text(g) == "A + sin(B)");  // (Out does not read it yet)
+  // The sum (what Out reads) into the delay, the delay into the sine instead of B: y[-1].
+  d.step([&] { d.wire(sum, kMainPort, delay, kMainPort); });
+  const std::vector<Wire> b = d.cablesInto(sine, kMainPort);
+  REQUIRE(b.size() == 1);
+  {
+    const WireId gone[] = {b[0].id};
+    d.step([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
+  }
+  CHECK(d.text(g) == "A + sin(0)");
+  WireId in;
+  d.step([&] { in = d.wire(delay, kMainPort, sine, kMainPort); });
+  CHECK(d.text(g) == "A + sin(y[-1])");
+  // Lowered without an automatic z1: the loop holds the delay module's.
+  for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status != WireStatus::Delayed);
+  CHECK(scheduled(d)["z1"] == base + 1);
+  // Typing what it prints rebuilds the same circuit.
+  {
+    const Snapshot before = d.store.current();
+    d.edit(ops::setMathEquation(d.doc(), ids, g, d.text(g)));
+    CHECK(d.text(g) == "A + sin(y[-1])");
+    CHECK(scheduled(d)["z1"] == base + 1);
+    REQUIRE(d.store.undo());
+    CHECK(*d.store.current() == *before);
+  }
+  // The delay switched off (or its cable taken): a loop without a delay — no equation, and lowering delays a wire.
+  {
+    const WireId gone[] = {in};
+    d.step([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
+    CHECK(d.text(g) == "A + sin(0)");
+    d.step([&] { d.wire(sum, kMainPort, sine, kMainPort); });  // the sum straight back: delay-free
+    CHECK(d.math(g).has_value());
+    CHECK(d.text(g).empty());
+    CHECK(d.info(g).reason.find("without a delay") != std::string::npos);
+    size_t delayed = 0;
+    for (const WireState& s : wireStates(d.doc(), library())) delayed += s.status == WireStatus::Delayed ? 1 : 0;
+    CHECK(delayed == 1);  // (the engine's rule for a delay-free loop: one automatic z1)
+    d.lowered();
+    REQUIRE(d.store.undo());
+    CHECK(d.text(g) == "A + sin(0)");
+  }
+}
+
+TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 and feedback no hidden atom — the one-pole and "
+          "the biquad schedule what the one-module compile places") {
+  struct Want {
+    const char* text;
+    Histogram atoms;
+  };
+  const Want wants[] = {
+      {"A * B + y[-1] * (1 - B)", {{"muladd", 1}, {"mul", 1}, {"sub", 1}, {"z1", 1}}},
+      {"A[-1]", {{"z1", 1}}},
+      {"A[-3]", {{"z1", 3}}},
+      {"y[-1] + A", {{"add", 1}, {"z1", 1}}},
+  };
+  for (const Want& w : wants) {
+    CAPTURE(w.text);
+    const Histogram got = cost(w.text);
+    CHECK_MESSAGE(got == w.atoms, shown(got));
+    CHECK_MESSAGE(got == program(w.text), shown(got) << " vs the one-module compile " << shown(program(w.text)));
+  }
+  // The biquad: 4 z1 (A[-1], A[-2], y[-1], y[-2] as two chains) and the arithmetic the one-module compile places.
+  const char* biquad = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
+  const Histogram got = cost(biquad);
+  MESSAGE("biquad scheduled: " << shown(got) << "; one-module compile: " << shown(program(biquad)));
+  CHECK(got.at("z1") == 4);
+  CHECK(got == program(biquad));
 }

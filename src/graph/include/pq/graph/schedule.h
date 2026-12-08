@@ -425,8 +425,11 @@ struct StateLayout {
 //     x is Z: a de-zippered coefficient's change term), or neither;
 //   - a Block or Loop region of a global stage is sleepable when it has no solve block, its every stateful op keeps
 //     its state under H (a memory atom with a Z input: z1, delay lines, rise/fall/change; a z1 of a K value; a gain /
-//     gain_add with a Z signal and K target and time) and its sends carry Z values; stateless ops may compute
-//     anything that only sleepable ops of its segment read;
+//     gain_add with a Z signal and K target and time) and its sends carry Z values — MX.10: and its analysis taps
+//     (signal_tap, trace_tap) record no value that is not Z from a region that always runs (they give nothing anyone
+//     reads, so a region of taps alone, as after a per-sample loop they record, slept from the first block; a tap of
+//     its own sleeping segment's values records that segment's fills, as before); stateless ops may compute anything
+//     that only sleepable ops of its segment read;
 //   - sleepable regions that exchange values (directly or through stateless ops outside them) form one SEGMENT; every
 //     value a segment produces that something outside it reads (later regions, later stages, the image's outputs)
 //     must be Z, else the region producing it is not sleepable (repeated until stable);

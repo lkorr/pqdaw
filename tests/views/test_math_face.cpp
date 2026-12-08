@@ -611,7 +611,7 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
           "in order, then Out), each drawing its own slot") {
   std::vector<std::string> equations;
   for (const doc::MathTemplate& t : doc::mathTemplates()) equations.emplace_back(t.equation);
-  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + y + z", "1 + 1", "A + B * C - D / F", "2e * A + phi", "B"}) equations.emplace_back(e);
+  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + Y + Z", "1 + 1", "A + B * C - D / F", "2e * A + phi", "B"}) equations.emplace_back(e);
   for (const std::string& text : equations) {
     CAPTURE(text);
     const doc::MathExpr expr = *doc::parseMathExpr(text);

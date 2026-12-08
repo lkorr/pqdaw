@@ -472,6 +472,89 @@ TEST_CASE("MX.9 Math: a circuit edited by hand plays the equation it prints — 
   });
 }
 
+// MX.10: equations with delays played from the first sample, read back through each module's trace tap (its letters and
+// Out, every frame since the start), against MathExprSimulator fed the same recorded inputs: a one-pole and a biquad
+// typed as difference equations, each over an impulse train and a sine sweep, on the interpreter and the JIT. Both
+// links start fresh, so this is also the state's start (0, as every stateful atom's at an image's start). The decaying
+// tails between the impulses pass through the subnormal range in double; on the audio thread (DenormalGuard: FTZ / DAZ,
+// what the engine's threads and workers run under) no frame of Out is subnormal.
+TEST_CASE("MX.10 Math: a one-pole and a biquad typed with delays and y play the stateful reference from the first "
+          "sample — an impulse train and a stepped sine sweep, interpreter and JIT; no subnormal out; RT-safe") {
+  const char* onePole = "A * B + y[-1] * (1 - B)";
+  const char* biquad = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
+  for (const char* text : {onePole, biquad})
+    for (const bool sweeping : {false, true}) {
+      CAPTURE(std::string(text));
+      CAPTURE(sweeping);
+      // One module per project (a fresh link: the state starts at 0 with the image).
+      Doc d;
+      std::pair<DeviceId, std::string> src;
+      if (!sweeping) {  // a one-sample 1 every 64 samples
+        std::vector<double> pulse(64, 0.0);
+        pulse[0] = 1.0;
+        src = d.stepper(kRate / 64.0, pulse);
+      } else {  // a sine stepping up through 16 frequencies, 50 Hz … 12 kHz, 256 samples each
+        std::vector<double> hz(16);
+        for (size_t i = 0; i < hz.size(); ++i) hz[i] = 50.0 * std::pow(240.0, static_cast<double>(i) / 15.0);
+        const std::pair<DeviceId, std::string> f = d.stepper(kRate / 4096.0, hz);
+        const DeviceId sine = d.atom("sine_hz");
+        d.wire(f.first, f.second, sine, "hz");
+        src = {sine, "out"};
+      }
+      const DeviceId g = d.math(text);
+      d.wire(src.first, src.second, g, std::string(kMainPort));
+      if (std::string_view(text) == onePole) d.type(d.info(g).roles.sides[1].value, sweeping ? 0.3 : 0.5);  // B
+      REQUIRE(d.info(g).equation == mathExprText(*parseMathExpr(text)));
+      const MathInfo mi = d.info(g);
+      uint32_t letters = 0;
+      for (uint32_t l = 0; l < kMathLetters; ++l) letters += mi.roles.sides[l].valid() ? 1 : 0;
+      constexpr uint32_t kBlocks = 64;  // 4096 frames (the tap ring holds them all: compared from the first)
+      const uint32_t n = kBlocks * kBlock;
+      for (const bool jit : {false, true}) {
+        CAPTURE(jit);
+        auto link = makeLink(d.store.current(), jit);
+        const PanelElement& e = traceElement(d.dev(g));
+        const std::shared_ptr<TapRing> ring = link->metaSignalTap(e.binding(0)->device, traceTapPath(e), 0);
+        REQUIRE(ring != nullptr);
+        ring->addReader();
+        int64_t t = 0;
+        process(*link, kBlocks, t);
+        CHECK(link->lastError().empty());
+        REQUIRE(ring->written() == n);  // (every frame since the first)
+        REQUIRE(ring->oldestReadable() == 0);
+        std::vector<float> a(n), b(n, 0.0f), out(n);
+        REQUIRE(ring->read(1, 0, n, a.data()) == n);
+        if (letters > 1) REQUIRE(ring->read(2, 0, n, b.data()) == n);
+        REQUIRE(ring->read(1 + letters, 0, n, out.data()) == n);
+        ring->removeReader();
+        MathExprSimulator sim(*parseMathExpr(text));
+        std::array<double, kMathLetters> v{};
+        double worst = 0.0, peak = 0.0, input = 0.0;
+        uint32_t bad = 0, subnormal = 0, nonFinite = 0, ones = 0, firstBad = n;
+        for (uint32_t f = 0; f < n; ++f) {
+          v[0] = a[f], v[1] = b[f];
+          const double want = sim.step(v, kMathDefaultTolerance);
+          peak = std::max(peak, std::fabs(want));
+          input = std::max(input, std::fabs(static_cast<double>(a[f])));
+          ones += a[f] == 1.0f ? 1 : 0;
+          if (!std::isfinite(out[f])) ++nonFinite;
+          if (std::fpclassify(out[f]) == FP_SUBNORMAL) ++subnormal;
+          const double err = std::fabs(static_cast<double>(out[f]) - want);
+          worst = std::max(worst, err);
+          if (err > 1e-5 * std::max(1.0, std::fabs(want))) {
+            if (bad++ == 0) firstBad = f;
+          }
+        }
+        CHECK_MESSAGE(bad == 0, bad << " frames off from frame " << firstBad << ", worst " << worst);
+        CHECK(nonFinite == 0);
+        CHECK(subnormal == 0);
+        CHECK(input > 0.5);
+        CHECK(peak > 0.05);
+        if (!sweeping) CHECK(ones >= n / 64 - 2);  // (one 1 per 64 frames once the stepper's hz has ramped in)
+      }
+    }
+}
+
 TEST_CASE("MX.2 Math: the oversample setting puts the module into one region at its factor (2x, 4x)") {
   Doc d;
   const auto srcA = d.stepper(kRate / 64.0, {0.25, -0.5, 1.0, 0.75});

@@ -297,3 +297,49 @@ patch Exp {
   CHECK(g.numParams == 2);  // t (the follower's input), mix (the smoother's target)
   CHECK(c.sched.sleep.dormantCapable);
 }
+
+namespace {
+// The sleep segment of the region holding the (one) op of kernel `k`, kNone: it always runs.
+uint32_t segmentOf(const Schedule& s, pq::dsp::Atom k) {
+  for (uint32_t r = 0; r < s.regions.size(); ++r)
+    for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps; ++i)
+      if (s.ops[i].kind == OpKind::Kernel && s.ops[i].kernel == k) return r < s.sleep.regions.size() ? s.sleep.regions[r].segment : kNone;
+  FAIL("no such op");
+  return kNone;
+}
+}  // namespace
+
+TEST_CASE("sleep plan (MX.10): an analysis tap sleeps only while what it records is silent — a tap after a per-sample "
+          "loop that an LFO drives stays awake; a tap of the silent input sleeps with it") {
+  {
+    Compiled c;  // (a Math module with y[-1]: its face's tap reads the loop's output and the LFO it is fed)
+    compile(c, R"(
+patch Loop {
+  in    x : audio
+  out   y : audio
+  a = 0.5 * sine(phasor(5Hz))
+  q = a * 0.2 + z1(q) * 0.8
+  t = signal_tap(a, q, q, q, 1)
+  u = trace_tap(2, a, q, a)
+  y = x
+}
+)");
+    CHECK(segmentOf(c.sched, pq::dsp::Atom::SignalTap) == kNone);
+    CHECK(segmentOf(c.sched, pq::dsp::Atom::TraceTap) == kNone);
+  }
+  {
+    Compiled c;  // a tap of the input (and of a delay of it): silent with it, so it sleeps with its segment
+    compile(c, R"(
+patch Quiet {
+  in    x : audio
+  out   y : audio
+  d = z1(x) * 0.5
+  t = signal_tap(x, x, d, d, 1)
+  y = d
+}
+)");
+    const uint32_t g = segmentOf(c.sched, pq::dsp::Atom::SignalTap);
+    REQUIRE(g != kNone);
+    CHECK(c.sched.sleep.segments[g].numSources == 1);  // the root input
+  }
+}

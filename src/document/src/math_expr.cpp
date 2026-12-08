@@ -109,6 +109,7 @@ const MathFunction* findFunction(std::string_view name) noexcept {
 // ---- tokens -----------------------------------------------------------------------------------------------------------
 enum class T : uint8_t {
   Num, Var, Const, Fn, LP, RP, Comma, Plus, Minus, Star, Slash, Percent, Caret, Lt, Gt, Le, Ge, Eq, Ne, And, Or, Xor, Not, End,
+  Z, Out, LB, RB,  // MX.10: lower-case z (the delay operator), lower-case y (the module's Out), [ ]
 };
 struct Token {
   T kind = T::End;
@@ -184,6 +185,8 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
         push(T::Const, at, j - at);
         out.back().number = k->value;
         out.back().text = k->name;  // (the canonical spelling: a static string)
+      } else if (name.size() == 1 && (s[at] == 'z' || s[at] == 'y')) {  // MX.10: case-sensitive (Y, Z are letters)
+        push(s[at] == 'z' ? T::Z : T::Out, at, 1);
       } else if (name.size() == 1) {
         push(T::Var, at, 1);
         out.back().letter = static_cast<uint8_t>(name[0] - 'a');
@@ -201,7 +204,9 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
       } else {
         std::string shown(s.substr(at, j - at));
         if (name.size() == 2) {
-          const char a = static_cast<char>(name[0] - 'a' + 'A'), b = static_cast<char>(name[1] - 'a' + 'A');
+          // (MX.10: a lower-case y or z stays lower case — the output, the delay — as typed)
+          auto shownLetter = [&](size_t k) { return shown[k] == 'y' || shown[k] == 'z' ? shown[k] : static_cast<char>(name[k] - 'a' + 'A'); };
+          const char a = shownLetter(0), b = shownLetter(1);
           return fail("'" + shown + "' is not a name: for a product write " + std::string(1, a) + "*" + std::string(1, b), at);
         }
         return fail("unknown name '" + shown + "'", at);
@@ -232,7 +237,7 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
         {"\xE2\x88\x92", T::Minus},
         {"<", T::Lt},   {">", T::Gt},   {"=", T::Eq},       {"!", T::Not},      {"+", T::Plus},    {"-", T::Minus},
         {"*", T::Star}, {"/", T::Slash}, {"%", T::Percent}, {"^", T::Caret},    {"(", T::LP},      {")", T::RP},
-        {",", T::Comma},
+        {",", T::Comma}, {"[", T::LB},    {"]", T::RB},
     };
     bool found = false;
     for (const Sym& sym : kSyms)
@@ -282,6 +287,74 @@ struct Parser {
   }
   std::string describe(const Token& t) const {
     return t.kind == T::End ? std::string("the end") : "'" + std::string(t.text) + "'";
+  }
+  std::vector<std::pair<int32_t, size_t>> outputs;  // MX.10: each y node and its offset (the error points at it)
+
+  // MX.10: `x` delayed by n more samples (a delay of a delay is one delay of the sum).
+  int32_t delayed(int32_t x, uint32_t n, size_t at) {
+    MathNode& m = e.nodes[static_cast<size_t>(x)];
+    const uint32_t total = n + (m.op == MathOp::Delay ? static_cast<uint32_t>(m.number) : 0u);
+    if (total > kMathMaxDelay) return fail("at most " + std::to_string(kMathMaxDelay) + " samples back", at);
+    if (m.op == MathOp::Delay) {
+      m.number = static_cast<double>(total);
+      return x;
+    }
+    const int32_t d = node(MathOp::Delay, {x});
+    e.nodes[static_cast<size_t>(d)].number = static_cast<double>(n);
+    return d;
+  }
+  // MX.10: the whole number n of a delay (cur() is its `-`), 1 … kMathMaxDelay; 0: failed with `message`.
+  uint32_t samplesBack(std::string_view message) {
+    if (cur().kind != T::Minus) {
+      fail(std::string(message), cur().offset);
+      return 0;
+    }
+    advance();
+    const Token t = cur();
+    if (t.kind != T::Num || t.number != std::floor(t.number) || t.number < 1.0) {
+      fail(std::string(message), t.offset);
+      return 0;
+    }
+    if (t.number > kMathMaxDelay) {
+      fail("at most " + std::to_string(kMathMaxDelay) + " samples back", t.offset);
+      return 0;
+    }
+    advance();
+    return static_cast<uint32_t>(t.number);
+  }
+  // MX.10: z^-n (cur() is the z).
+  uint32_t parseZ() {
+    static constexpr std::string_view kOnly = "only z^-1, z^-2 … z^-16 (z is the delay; the letter is upper case: Z)";
+    const size_t at = cur().offset;
+    advance();
+    if (cur().kind != T::Caret) {
+      fail(std::string(kOnly), at);
+      return 0;
+    }
+    advance();
+    if (cur().kind != T::Minus) {
+      fail(std::string(kOnly), at);
+      return 0;
+    }
+    return samplesBack(kOnly);
+  }
+  // MX.10: postfix [-n] after operand `x` (a letter, y or a bracket), any number of them.
+  int32_t indexed(int32_t x) {
+    while (!failed && cur().kind == T::LB) {
+      const size_t at = cur().offset;
+      advance();
+      const uint32_t n = samplesBack("an index is [-1], [-2] … [-16]: that many samples back");
+      if (failed) return -1;
+      if (cur().kind != T::RB) return fail("']' expected, not " + describe(cur()), cur().offset);
+      advance();
+      x = delayed(x, n, at);
+    }
+    return failed ? -1 : x;
+  }
+  // (MX.10) An index goes on a letter, y or a bracket only.
+  int32_t noIndex(int32_t n) {
+    if (cur().kind == T::LB) return fail("[-n] goes on a letter, y or (…): write (…)[-n]", cur().offset);
+    return n;
   }
 
   int32_t parseOr() {
@@ -340,33 +413,55 @@ struct Parser {
     return failed ? -1 : l;
   }
   int32_t parseTerm() {
-    int32_t l = parseUnary();
-    while (!failed) {
-      const T k = cur().kind;
+    // MX.10: a z^-n factor delays the product of the term's other factors (math_expr.h "DELAYS").
+    int32_t l = -1;
+    uint32_t delay = 0;
+    size_t zAt = 0;
+    for (bool first = true; !failed; first = false) {
       MathOp op = MathOp::Mul;
-      if (k == T::Star || k == T::Slash || k == T::Percent) {
-        op = k == T::Star ? MathOp::Mul : k == T::Slash ? MathOp::Div : MathOp::Mod;
-        advance();
-      } else if (k == T::Num || k == T::Var || k == T::Const || k == T::Fn || k == T::LP) {
-        // Implicit multiply: only the pairs that read as a product (math_expr.h "IMPLICIT MULTIPLY").
-        const bool number = last == T::Num || last == T::Const;
-        const bool ok = (number && (k == T::Var || k == T::LP || k == T::Fn || k == T::Const)) || (last == T::Var && k == T::LP) ||
-                        (last == T::RP && (k == T::LP || k == T::Var));
-        if (!ok) {
-          if (last == T::Var && k == T::Var) {
-            const std::string a(1, static_cast<char>('A' + toks[pos - 1].letter)), b(1, static_cast<char>('A' + cur().letter));
-            return fail("two letters in a row: for a product write " + a + "*" + b, cur().offset);
+      if (!first) {
+        const T k = cur().kind;
+        if (k == T::Star || k == T::Slash || k == T::Percent) {
+          op = k == T::Star ? MathOp::Mul : k == T::Slash ? MathOp::Div : MathOp::Mod;
+          advance();
+        } else if (k == T::Num || k == T::Var || k == T::Const || k == T::Fn || k == T::LP || k == T::Z || k == T::Out) {
+          // Implicit multiply: only the pairs that read as a product (math_expr.h "IMPLICIT MULTIPLY"; y and z read as
+          // letters, `]` as `)`).
+          const bool number = last == T::Num || last == T::Const;
+          const bool letter = k == T::Var || k == T::Out || k == T::Z;
+          const bool ok = (number && (letter || k == T::LP || k == T::Fn || k == T::Const)) ||
+                          ((last == T::Var || last == T::Out) && k == T::LP) || ((last == T::RP || last == T::RB) && (k == T::LP || letter));
+          if (!ok) {
+            if (last == T::Var && k == T::Var) {
+              const std::string a(1, static_cast<char>('A' + toks[pos - 1].letter)), b(1, static_cast<char>('A' + cur().letter));
+              return fail("two letters in a row: for a product write " + a + "*" + b, cur().offset);
+            }
+            return fail("an operator is missing before " + describe(cur()) + " (write * for a product)", cur().offset);
           }
-          return fail("an operator is missing before " + describe(cur()) + " (write * for a product)", cur().offset);
+        } else {
+          break;
         }
-      } else {
-        break;
       }
+      if (cur().kind == T::Z) {
+        if (op != MathOp::Mul) return fail("z^-n delays a product: write it as a factor (A * z^-1), not after / or %", cur().offset);
+        if (delay == 0) zAt = cur().offset;
+        const uint32_t n = parseZ();
+        if (failed) return -1;
+        delay += n;
+        if (delay > kMathMaxDelay) return fail("at most " + std::to_string(kMathMaxDelay) + " samples back", zAt);
+        continue;
+      }
+      if (l < 0 && op != MathOp::Mul) return fail("z^-n delays a product: write (1 / A) * z^-1", cur().offset);
       const int32_t r = parseUnary();
       if (failed) return -1;
-      l = node(op, {l, r});
+      l = l < 0 ? r : node(op, {l, r});
     }
-    return failed ? -1 : l;
+    if (failed) return -1;
+    if (delay > 0) {
+      if (l < 0) return fail("z^-n delays the other factors of its term: write A * z^-1", zAt);
+      return delayed(l, delay, zAt);
+    }
+    return l;
   }
   int32_t parseUnary() {
     const T k = cur().kind;
@@ -398,21 +493,28 @@ struct Parser {
         advance();
         const int32_t n = node(MathOp::Number, {});
         e.nodes[static_cast<size_t>(n)].number = t.number;
-        return n;
+        return noIndex(n);
       }
       case T::Var: {
         advance();
         const int32_t n = node(MathOp::Variable, {});
         e.nodes[static_cast<size_t>(n)].letter = t.letter;
         e.variables |= 1u << t.letter;
-        return n;
+        return indexed(n);
       }
+      case T::Out: {  // MX.10
+        advance();
+        const int32_t n = node(MathOp::Output, {});
+        outputs.emplace_back(n, t.offset);
+        return indexed(n);
+      }
+      case T::Z: return fail("z^-n is a factor of a product: write A * z^-1", t.offset);
       case T::Const: {
         advance();
         const int32_t n = node(MathOp::Constant, {});
         e.nodes[static_cast<size_t>(n)].number = t.number;
         e.nodes[static_cast<size_t>(n)].fn = t.text;
-        return n;
+        return noIndex(n);
       }
       case T::LP: {
         advance();
@@ -420,7 +522,7 @@ struct Parser {
         if (failed) return -1;
         if (cur().kind != T::RP) return fail("')' expected, not " + describe(cur()), cur().offset);
         advance();
-        return x;
+        return indexed(x);
       }
       case T::Fn: {
         advance();
@@ -446,7 +548,7 @@ struct Parser {
         advance();
         const int32_t n = node(MathOp::Call, std::move(args));
         e.nodes[static_cast<size_t>(n)].fn = t.fn->name;
-        return n;
+        return noIndex(n);
       }
       default: return fail("a value expected, not " + describe(t), t.offset);
     }
@@ -529,6 +631,16 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
       out += " ^ ";
       print(e, n.args[1], 6, out);
       break;
+    case MathOp::Output: out.push_back('y'); break;
+    case MathOp::Delay: {  // MX.10: the index form; brackets unless a letter or y
+      const MathOp x = e.nodes[static_cast<size_t>(n.args[0])].op;
+      const bool bare = x == MathOp::Variable || x == MathOp::Output;
+      if (!bare) out.push_back('(');
+      print(e, n.args[0], 0, out);
+      if (!bare) out.push_back(')');
+      out += "[-" + std::to_string(static_cast<uint32_t>(n.number)) + "]";
+      break;
+    }
     case MathOp::Call:
       out += n.fn;
       out.push_back('(');
@@ -555,7 +667,7 @@ std::vector<char> constantNodes(const MathExpr& e) {
   std::vector<char> c(e.nodes.size(), 0);
   for (size_t i = 0; i < e.nodes.size(); ++i) {  // (operands come before their users)
     const MathNode& n = e.nodes[i];
-    bool k = n.op != MathOp::Variable && n.op != MathOp::Eq && n.op != MathOp::Ne;
+    bool k = n.op != MathOp::Variable && n.op != MathOp::Eq && n.op != MathOp::Ne && n.op != MathOp::Delay && n.op != MathOp::Output;
     for (const int32_t a : n.args) k = k && c[static_cast<size_t>(a)] != 0;
     c[i] = k ? 1 : 0;
   }
@@ -592,6 +704,9 @@ struct Eval {
   const std::array<double, kMathLetters>& values;
   double tol;
   const std::vector<char>& constant;
+  // MX.10: a Delay node's value this sample, by node (null: 0, the first sample), and y's.
+  const std::vector<double>* delayed = nullptr;
+  double y = 0.0;
 
   double pow(int32_t base, int32_t exponent) const {
     const double a = at(base);
@@ -625,6 +740,8 @@ struct Eval {
       case MathOp::And: return gate(truth(0) && truth(1));
       case MathOp::Or: return gate(truth(0) || truth(1));
       case MathOp::Xor: return gate(truth(0) != truth(1));
+      case MathOp::Delay: return delayed != nullptr ? (*delayed)[static_cast<size_t>(i)] : 0.0;
+      case MathOp::Output: return y;
       case MathOp::Call: break;
     }
     const std::string_view f = n.fn;
@@ -715,7 +832,7 @@ constexpr Ports kPorts[] = {
     {"tanh", {"x"}},       {"exp", {"x"}},       {"log", {"x"}},       {"sqrt", {"x"}},       {"sin", {"x"}},
     {"clip", {"x", "lo", "hi"}},                 {"muladd", {"a", "b", "c"}},                 {"lerp", {"a", "b", "t"}},
     {"atan2", {"y", "x"}},                       {"mux", {"index", "in0", "in1"}},            {"db_to_gain", {"db"}},
-    {"gain_to_db", {"gain"}},
+    {"gain_to_db", {"gain"}},                    {"z1", {"x"}},
 };
 const Ports& portsOf(std::string_view atom) noexcept {
   for (const Ports& p : kPorts)
@@ -1042,6 +1159,23 @@ struct Compiler {
       case MathOp::And: { const int32_t x = arg(0), y = arg(1); return logicAnd(x, y, false); }
       case MathOp::Or: { const int32_t x = arg(0), y = arg(1); return logicOr(x, y, false); }
       case MathOp::Xor: { const int32_t x = arg(0), y = arg(1); return logicXor(x, y, false); }
+      case MathOp::Delay: {  // MX.10: a chain of z1 atoms (never folded: a delayed constant is 0 at first)
+        int32_t x = arg(0);
+        for (uint32_t k = 0; k < static_cast<uint32_t>(m.number); ++k) {
+          MathAtom a;
+          a.kind = Kind::Atom;
+          a.atom = "z1";
+          a.ports = portsOf("z1").ports;
+          a.in = {x, -1, -1};
+          x = intern(a);
+        }
+        return x;
+      }
+      case MathOp::Output: {
+        MathAtom a;
+        a.kind = Kind::Output;
+        return intern(a);
+      }
       case MathOp::Call: break;
     }
     const std::string_view f = m.fn;
@@ -1132,6 +1266,16 @@ namespace {
 int32_t copyTree(MathExpr& dst, const MathExpr& src, int32_t i, const std::array<int32_t, kMathLetters>* letters) {
   const MathNode& n = src.nodes[static_cast<size_t>(i)];
   if (n.op == MathOp::Variable && letters != nullptr) return (*letters)[n.letter];
+  if (n.op == MathOp::Delay) {  // MX.10: a delay of a delay is one delay of the sum (a new node: the inner may be shared)
+    const int32_t x = copyTree(dst, src, n.args[0], letters);
+    const MathNode& in = dst.nodes[static_cast<size_t>(x)];
+    MathNode c;
+    c.op = MathOp::Delay;
+    c.number = n.number + (in.op == MathOp::Delay ? in.number : 0.0);
+    c.args = {in.op == MathOp::Delay ? in.args[0] : x};
+    dst.nodes.push_back(std::move(c));
+    return static_cast<int32_t>(dst.nodes.size() - 1);
+  }
   MathNode c;
   c.op = n.op;
   c.number = n.number;
@@ -1150,16 +1294,28 @@ struct Splitter {
   std::vector<std::string> keys;  // by module: its equation's text and what its letters read
 
   struct Ref {
-    enum class Kind : uint8_t { Constant, Letter, Module } kind = Kind::Constant;
+    enum class Kind : uint8_t { Constant, Letter, Module, Output } kind = Kind::Constant;
     int32_t at = 0;  // Constant: the node of `e`; Letter: the letter; Module: its index
     bool input() const noexcept { return kind != Kind::Constant; }
-    MathOperand operand() const noexcept { return {kind == Kind::Module, static_cast<uint32_t>(at)}; }
+    MathOperand operand() const noexcept {
+      if (kind == Kind::Output) return {false, 0, true};
+      return {kind == Kind::Module, static_cast<uint32_t>(at)};
+    }
   };
 
   Ref ref(int32_t i) {
     if (constant[static_cast<size_t>(i)] != 0) return {Ref::Kind::Constant, i};
     const MathNode& n = e.nodes[static_cast<size_t>(i)];
     if (n.op == MathOp::Variable) return {Ref::Kind::Letter, n.letter};
+    if (n.op == MathOp::Output) return {Ref::Kind::Output, 0};
+    if (n.op == MathOp::Delay) {  // MX.10: a chain of one-sample delay modules (each `A[-1]`), shared like any module
+      MathNode one;
+      one.op = MathOp::Delay;
+      one.number = 1.0;
+      Ref r = ref(n.args[0]);
+      for (uint32_t k = 0; k < static_cast<uint32_t>(n.number); ++k) r = module(one, {r});
+      return r;
+    }
     std::vector<Ref> args;
     args.reserve(n.args.size());
     for (const int32_t a : n.args) args.push_back(ref(a));
@@ -1188,6 +1344,7 @@ struct Splitter {
     MathNode op;
     op.op = proto.op;
     op.fn = proto.fn;
+    op.number = proto.number;  // (a Delay's samples)
     for (const Ref& a : args) {
       if (!a.input()) {
         op.args.push_back(copyTree(m.equation, e, a.at, nullptr));
@@ -1200,7 +1357,7 @@ struct Splitter {
     m.equation.nodes.push_back(std::move(op));
     mathExprSetRoot(m.equation, static_cast<int32_t>(m.equation.nodes.size() - 1));
     std::string key = mathExprText(m.equation);
-    for (const MathOperand& in : m.inputs) key += (in.module ? "|m" : "|l") + std::to_string(in.index);
+    for (const MathOperand& in : m.inputs) key += in.output ? std::string("|y") : (in.module ? "|m" : "|l") + std::to_string(in.index);
     for (size_t i = 0; i < keys.size(); ++i)
       if (keys[i] == key) return {Ref::Kind::Module, static_cast<int32_t>(i)};
     keys.push_back(std::move(key));
@@ -1254,11 +1411,20 @@ int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int
   return src.root < 0 ? -1 : copyTree(dst, src, src.root, &letters);
 }
 
+int32_t mathExprAddOutput(MathExpr& dst) {
+  MathNode n;
+  n.op = MathOp::Output;
+  dst.nodes.push_back(std::move(n));
+  return static_cast<int32_t>(dst.nodes.size() - 1);
+}
+
 void mathExprSetRoot(MathExpr& e, int32_t root) {
   e.root = root;
   e.variables = 0;
   e.tolerance = false;
   e.gate = false;
+  e.delays = false;
+  e.feedback = false;
   if (root < 0) return;
   std::vector<char> used(e.nodes.size(), 0);
   used[static_cast<size_t>(root)] = 1;
@@ -1267,9 +1433,66 @@ void mathExprSetRoot(MathExpr& e, int32_t root) {
     const MathNode& n = e.nodes[i];
     if (n.op == MathOp::Variable) e.variables |= 1u << n.letter;
     if (n.op == MathOp::Eq || n.op == MathOp::Ne) e.tolerance = true;
+    if (n.op == MathOp::Delay) e.delays = true;
+    if (n.op == MathOp::Output) e.feedback = true;
     for (const int32_t a : n.args) used[static_cast<size_t>(a)] = 1;
   }
   e.gate = gateNode(e.nodes[static_cast<size_t>(root)]);
+}
+
+bool mathExprFeedbackDelayed(const MathExpr& e) {
+  if (!e.feedback || e.root < 0) return true;
+  // Whether each node is reached from the root without passing a delay (users before operands: walk down by index).
+  std::vector<char> direct(e.nodes.size(), 0);
+  direct[static_cast<size_t>(e.root)] = 1;
+  for (size_t i = static_cast<size_t>(e.root) + 1; i-- > 0;) {
+    if (direct[i] == 0) continue;
+    const MathNode& n = e.nodes[i];
+    if (n.op == MathOp::Output) return false;
+    if (n.op == MathOp::Delay) continue;
+    for (const int32_t a : n.args) direct[static_cast<size_t>(a)] = 1;
+  }
+  return true;
+}
+
+// ---- MX.10: the reference with state ------------------------------------------------------------------------------
+MathExprSimulator::MathExprSimulator(MathExpr e) : e_(std::move(e)) {
+  if (e_.root < 0) return;
+  constant_ = constantNodes(e_);
+  std::vector<char> used(e_.nodes.size(), 0);
+  used[static_cast<size_t>(e_.root)] = 1;
+  for (size_t i = static_cast<size_t>(e_.root) + 1; i-- > 0;) {
+    if (used[i] == 0) continue;
+    if (e_.nodes[i].op == MathOp::Delay) delayNodes_.push_back(static_cast<int32_t>(i));
+    for (const int32_t a : e_.nodes[i].args) used[static_cast<size_t>(a)] = 1;
+  }
+  history_.resize(e_.nodes.size());
+  at_.assign(e_.nodes.size(), 0);
+  now_.assign(e_.nodes.size(), 0.0);
+  for (const int32_t i : delayNodes_) history_[static_cast<size_t>(i)].assign(static_cast<size_t>(e_.nodes[static_cast<size_t>(i)].number), 0.0);
+}
+
+void MathExprSimulator::reset() {
+  for (std::vector<double>& h : history_) std::fill(h.begin(), h.end(), 0.0);
+  std::fill(at_.begin(), at_.end(), 0u);
+}
+
+double MathExprSimulator::step(const std::array<double, kMathLetters>& values, double tolerance) {
+  if (e_.root < 0) return 0.0;
+  for (const int32_t i : delayNodes_) now_[static_cast<size_t>(i)] = history_[static_cast<size_t>(i)][at_[static_cast<size_t>(i)]];
+  Eval ev{e_, values, tolerance, constant_, &now_, 0.0};
+  const double out = ev.at(e_.root);  // (y is read only under a delay: not here)
+  ev.y = out;
+  // Every delay's operand this sample (y = this result), all read before any ring moves: a delay inside another's
+  // operand gives its value of this sample.
+  std::vector<double> in(delayNodes_.size());
+  for (size_t k = 0; k < delayNodes_.size(); ++k) in[k] = ev.at(e_.nodes[static_cast<size_t>(delayNodes_[k])].args[0]);
+  for (size_t k = 0; k < delayNodes_.size(); ++k) {
+    const size_t i = static_cast<size_t>(delayNodes_[k]);
+    history_[i][at_[i]] = in[k];
+    at_[i] = (at_[i] + 1) % static_cast<uint32_t>(history_[i].size());
+  }
+  return out;
 }
 
 std::span<const MathTemplate> mathTemplates() noexcept { return kTemplates; }
@@ -1289,9 +1512,21 @@ std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* erro
   if (p.failed) return failed(std::move(p.err));
   if (p.cur().kind != T::End) return failed({"unexpected " + p.describe(p.cur()), p.cur().offset});
   p.e.root = root;
-  for (const MathNode& n : p.e.nodes)
+  for (const MathNode& n : p.e.nodes) {
     if (n.op == MathOp::Eq || n.op == MathOp::Ne) p.e.tolerance = true;
+    if (n.op == MathOp::Delay) p.e.delays = true;
+    if (n.op == MathOp::Output) p.e.feedback = true;
+  }
   p.e.gate = gateNode(p.e.nodes[static_cast<size_t>(root)]);
+  if (p.e.feedback) {  // MX.10: every y under a delay (the parser's tree: each node has one user)
+    std::vector<char> late(p.e.nodes.size(), 0);
+    for (size_t i = p.e.nodes.size(); i-- > 0;) {
+      const MathNode& n = p.e.nodes[i];
+      for (const int32_t a : n.args) late[static_cast<size_t>(a)] = (late[i] != 0 || n.op == MathOp::Delay) ? 1 : 0;
+    }
+    for (const auto& [node, offset] : p.outputs)
+      if (late[static_cast<size_t>(node)] == 0) return failed({"y needs a delay (y[-1])", offset});
+  }
   return std::move(p.e);
 }
 

@@ -14,8 +14,17 @@
 // GRAMMAR, precedence low → high:
 //   or xor (also ||)  →  and (&&)  →  < > <= >= == != (also = ≤ ≥ ≠)  →  + -  →  * / %  →  unary - not !  →  ^ (right
 //   associative; its right side may be a unary: 2^-A)  →  primary
-//   primary: a number (1, .5, 1e-3), a letter A–Z except E (case-insensitive: a VARIABLE, an input jack of the module),
-//   a constant, (expr), name(args).
+//   primary: a number (1, .5, 1e-3), a letter A–Z except E (a VARIABLE, an input jack of the module; a–x lower case
+//   are the same letters, but lower-case e, y and z are reserved: below), a constant, (expr), name(args), y.
+//   DELAYS (MX.10; docs/plans/MX.md "MX.10"): an equation with delays has STATE (it is a difference equation).
+//     X[-n]   postfix on a letter, y or (expr): that operand n samples ago (n a whole number 1 … kMathMaxDelay; 0 before
+//             the first n samples). A[-1][-1] is A[-2]. Not on a number, constant or call (write (…)[-n]).
+//     z^-n    a FACTOR of a product: it delays the product of the other factors of its term — C*A*z^-1 and z^-1*C*A are
+//             (C * A)[-1]; two z factors add. Only z^-1 … z^-16 (z, z^1, z^0.5 are errors); not after / or %, not alone.
+//     y       lower case: this module's own Out (feedback). Every path from y to the result must pass a delay, else the
+//             error "y needs a delay (y[-1])". Upper-case Y and Z are ordinary input letters (so y and z, like e, are
+//             case-sensitive: e / E the constant, y the output, z the delay operator, Y / Z variables).
+//     The canonical text uses the index form: A * B + y[-1] * (1 - B), (C * A)[-1].
 //   CONSTANTS (MX.8): pi (π), tau (τ = 2π), e (Euler's number: the single letter e / E is the constant, never a
 //   variable — the 25 variables are A–D, F–Z; the canonical text prints it lower case), phi (φ, the golden ratio).
 //   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
@@ -64,6 +73,7 @@ inline constexpr uint32_t kMathLetters = 26;
 inline constexpr double kMathDivEpsilon = 1e-9, kMathDefaultTolerance = 1e-3;
 inline constexpr double kMathExpCap = 88.0, kMathDbCap = 770.0, kMathToDbFloor = 1e-10, kMathSinhCap = 87.0;
 inline constexpr int kMathMaxMulPower = 8;  // x^n by multiplies up to here
+inline constexpr uint32_t kMathMaxDelay = 16;  // MX.10: z^-n, X[-n]: n ≤ this (a chain of n one-sample delay modules)
 
 struct MathExprError {
   std::string message;
@@ -77,11 +87,13 @@ enum class MathOp : uint8_t {
   Lt, Gt, Le, Ge, Eq, Ne,
   And, Or, Xor,
   Call,
+  Delay,   // MX.10: args[0] `number` samples ago (a whole number ≥ 1)
+  Output,  // MX.10: y, the module's own Out (only under a Delay)
 };
 
 struct MathNode {
   MathOp op = MathOp::Number;
-  double number = 0.0;      // Number; Constant: its value
+  double number = 0.0;      // Number; Constant: its value; Delay: how many samples back
   uint8_t letter = 0;       // Variable: 0 … 25 (never 4: e is the constant)
   std::string_view fn;      // Call: the function's name; Constant: its name "pi", "tau", "e", "phi" (static strings)
   std::vector<int32_t> args;  // operand node indices
@@ -93,13 +105,37 @@ struct MathExpr {
   uint32_t variables = 0;  // bit i: letter 'A' + i is used
   bool tolerance = false;  // == or != appears (the Tolerance block is read)
   bool gate = false;       // the outermost operation is a comparison or logic: the output is a gate
+  bool delays = false;     // MX.10: a delay (X[-n], z^-n) appears: the equation has state
+  bool feedback = false;   // MX.10: y appears
   bool uses(uint32_t letter) const noexcept { return (variables >> letter & 1u) != 0; }
 };
 
 std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* error = nullptr);
 std::string mathExprText(const MathExpr& e);
-// `values[i]` the value of letter 'A' + i.
+// `values[i]` the value of letter 'A' + i. For an equation with delays: its value at the FIRST sample (every delay and y
+// read 0); MathExprSimulator runs it over time.
 double mathExprReference(const MathExpr& e, const std::array<double, kMathLetters>& values, double tolerance);
+// MX.10: whether every path from y to the result passes a delay (true when there is no y). The parser refuses an
+// equation where it does not; a printed circuit (modules.h mathCircuitEquation) with such a loop is not printable.
+bool mathExprFeedbackDelayed(const MathExpr& e);
+// MX.10: the reference of an equation WITH state, one sample per step(): every delay holds its operand's last n values,
+// y the last results; all 0 after construction and reset() (the engine's z1 starts at 0 and resets with the other
+// stateful atoms). Same rules as mathExprReference otherwise (double). For an equation without delays step() is
+// mathExprReference.
+class MathExprSimulator {
+public:
+  explicit MathExprSimulator(MathExpr e);
+  double step(const std::array<double, kMathLetters>& values, double tolerance);
+  void reset();
+
+private:
+  MathExpr e_;
+  std::vector<char> constant_;
+  std::vector<int32_t> delayNodes_;            // the Delay nodes the result reads
+  std::vector<std::vector<double>> history_;   // by node: a ring of its operand's last n values
+  std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
+  std::vector<double> now_;                    // by node: this sample's delayed value
+};
 
 // The function names the grammar knows (the face's hints; the tests cover each).
 struct MathFunction {
@@ -122,9 +158,10 @@ std::span<const MathTemplate> mathTemplates() noexcept;
 
 // ---- The compiled equation -------------------------------------------------------------------------------------------
 struct MathAtom {
-  enum class Kind : uint8_t { Constant, Variable, Tolerance, Atom, SoftClip };
+  // Output (MX.10): the program's own result — y; only an Atom's operand under a z1.
+  enum class Kind : uint8_t { Constant, Variable, Tolerance, Atom, SoftClip, Output };
   Kind kind = Kind::Constant;
-  std::string_view atom;                   // Atom: the pq/graph atom's name ("mul", "muladd", "mux", "gt" …)
+  std::string_view atom;                   // Atom: the pq/graph atom's name ("mul", "muladd", "mux", "gt", "z1" …)
   std::array<std::string_view, 3> ports{};  // Atom: its input ports, in the order of `in`
   std::array<int32_t, 3> in{-1, -1, -1};   // Atom / SoftClip: operand indices (earlier in MathProgram::nodes)
   double value = 0.0;                      // Constant
@@ -147,9 +184,13 @@ MathProgram mathExprCompile(const MathExpr& e);
 // kept as written (`1 - A`, `2 * pi * A`, `clip(A, -1, 1)`, `A ^ 2`): substituting the modules' equations into each
 // other gives the equation back (mathExprText of it), which is how a circuit prints (modules.h mathCircuitEquation).
 // A min / max of more than 25 different operands is nested (min(min(25 of them), the rest)).
+// MX.10: a delay X[-n] is a chain of n DELAY MODULES, each the one-operation equation `A[-1]` (one z1 atom), shared like
+// any module (A[-1] + A[-2] is two modules, the second reading the first); y is an operand that reads the LAST module
+// (the equation's result: `output`), so A * B + y[-1] * (1 - B) has a delay module whose A reads the sum's module.
 struct MathOperand {
   bool module = false;  // true: the output of MathModules::nodes[index]; false: letter 'A' + index of the equation
   uint32_t index = 0;
+  bool output = false;  // MX.10: y — the output of the last module (module and index unread)
   friend bool operator==(const MathOperand&, const MathOperand&) noexcept = default;
 };
 struct MathModule {
@@ -160,7 +201,8 @@ struct MathModules {
   // Operands before their users; the last gives the equation's value. Empty: the equation is a constant or one letter.
   // One node: a single operation.
   std::vector<MathModule> nodes;
-  // A LEAF: at most one operation — its module holds the atoms, nothing is split.
+  // A LEAF: at most one operation — its module holds the atoms, nothing is split. (An equation with y is never placed
+  // as a leaf: modules.cpp mathEquationBlocks; `y[-1]` alone is one delay module reading itself.)
   bool leaf() const noexcept { return nodes.size() <= 1; }
 };
 MathModules mathExprModules(const MathExpr& e);
@@ -169,12 +211,14 @@ constexpr uint32_t mathOperandLetter(uint32_t k) noexcept { return k < 4 ? k : k
 
 // Putting an equation together from parts (the circuit's printer): a number (a negative one as -x: a Number node is
 // never negative), a letter, a sum, and a copy of `src`'s tree with each letter l replaced by node letters[l] of `dst`
-// (an index it already holds; unread where src does not use the letter). Each returns the new node's index.
+// (an index it already holds; unread where src does not use the letter; a delay of a delay is one delay of the sum), y.
+// Each returns the new node's index.
 // mathExprSetRoot ends it (the root, and the letters / Tolerance / gate the tree under it reads).
 int32_t mathExprAddNumber(MathExpr& dst, double v);
 int32_t mathExprAddVariable(MathExpr& dst, uint32_t letter);
 int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b);
 int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters);
+int32_t mathExprAddOutput(MathExpr& dst);
 void mathExprSetRoot(MathExpr& e, int32_t root);
 
 }  // namespace pq::doc

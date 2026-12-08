@@ -41,7 +41,9 @@
 //      already types `tan(π·cutoff/sr)` param when `cutoff` is unmodulated; this keeps that true after rewrites.
 //      Reassociation (`(x·a)·b` → `x·(a·b)`) would hoist more but is not exact in float32, so it is not done.
 //   3. Fusion (contract): add(mul(a, b), c) → muladd(a, b, c) when the mul has no other consumer and the same rate,
-//      poly and width as the add (a param-rate mul feeding an audio add stays hoisted).
+//      poly and width as the add (a param-rate mul feeding an audio add stays hoisted); MX.10: sub(c, mul(x, K)) →
+//      muladd(x, −K, c) for a literal K, the same conditions (a Math circuit's `c − K·x` across two modules: what the
+//      one-module compile places).
 //
 // Invariants kept (T1.5/T1.7 rely on them): no Subcircuit nodes; `types` parallel to the port array and concrete;
 // every input's type is its driver's output type (unconnected: const, global, mono); `stateKey`/`origin` per node,

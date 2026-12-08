@@ -45,6 +45,12 @@ constexpr uint32_t kSolveWrite = kNone - 1;  // lastWriter of a solve unknown's 
 
 bool isZero(float v) noexcept { return (std::bit_cast<uint32_t>(v) & 0x7FFFFFFFu) == 0; }
 
+// MX.10: an analysis-tap sink (signal_tap, trace_tap). It gives nothing anyone reads, so nothing else stops its region
+// from sleeping: a region of taps alone — the taps a scheduler puts after a per-sample loop they read — slept from the
+// first block, its ring read 0. A tap now keeps its region awake while it records a value that is not silent and comes
+// from a region that always runs (what it records from its own sleeping segment is that segment's fill, as before).
+bool isTapSink(Atom a) noexcept { return a == Atom::SignalTap || a == Atom::TraceTap; }
+
 bool isDelayAtom(Atom a) noexcept {
   switch (a) {
     case Atom::DelayLinear: case Atom::DelayCubic: case Atom::DelayAllpass: case Atom::DelayReadLinear:
@@ -554,6 +560,15 @@ private:
       case OpKind::Reduce: return false;
       case OpKind::Plugin: return false;  // VP.4: the plugin's own state (its tail: the slot's idle rule)
       case OpKind::Kernel: {
+        if (isTapSink(op.kernel)) {  // MX.10 (isTapSink): not while it records a live value of an always-running region
+          for (uint32_t k = 0; k < op.numIn; ++k) {
+            const In& x = in(i, k);
+            if (x.kind != InKind::Value) continue;
+            const uint32_t from = valOp_[x.value];
+            if (!Z_[from] && (regionOf_[from] == kNone || !cand_[regionOf_[from]])) return false;
+          }
+          return true;
+        }
         if (dsp::kernelInfo(op.kernel).stateSize == 0) return true;
         SleepStateKind k{};
         return stateKind(i, k);
