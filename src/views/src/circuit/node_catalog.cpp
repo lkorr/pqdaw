@@ -572,8 +572,20 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
     int32_t& b = best[h.compatible ? 1 : 0][static_cast<size_t>(c.entries[h.entry].category)];
     b = std::max(b, h.score);
   }
+  // TM.1: an entry whose name is the query exactly (folded, the terms joined by one space) comes first, atoms too; of
+  // two such (the Noise module, the noise atom) the one whose case matches too.
+  std::string whole, raw;
+  for (const std::string& t : terms) whole += (whole.empty() ? "" : " ") + t;
+  for (const char ch : query)
+    if (ch != ' ' || (!raw.empty() && raw.back() != ' ')) raw.push_back(ch);
+  while (!raw.empty() && raw.back() == ' ') raw.pop_back();
+  auto exact = [&](const NodeHit& h) -> int {
+    const NodeEntry& e = c.entries[h.entry];
+    return whole.empty() || e.foldedName != whole ? 0 : e.name == raw ? 2 : 1;
+  };
   std::stable_sort(out.begin(), out.end(), [&](const NodeHit& a, const NodeHit& b) {
     if (a.compatible != b.compatible) return a.compatible;
+    if (const int ea = exact(a), eb = exact(b); ea != eb) return ea > eb;
     const NodeCategory ca = c.entries[a.entry].category, cb = c.entries[b.entry].category;
     if (ca != cb) {
       // TM.1: atoms after every other matching category (the enum's last; an empty query has none).

@@ -4497,4 +4497,5 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: (b): atoms only in All, after every other matching category (compatible rows still first). A picked tab
   keeps filtering as before. A cable menu where no module can take the cable (Tab over a notes cable: only note
   devices) opens on All, by the entries' compatibility (no per-filter rule). Recent drops atoms only while the query
-  is empty.
+  is empty. An exact name match (case-folded) comes first, atoms included (coordinator, 2026-12-08), after the
+  compatible-first split.

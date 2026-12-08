@@ -209,15 +209,6 @@ struct Ui {
       if (auto* m = dynamic_cast<NodeMenu*>(&shell->overlay().child(i))) return m;
     return nullptr;
   }
-  // TM.1: Down until the open menu highlights the entry named `name` (atoms come after every matching module).
-  void downTo(std::string_view name) {
-    NodeMenu* m = menu();
-    REQUIRE(m != nullptr);
-    for (int k = 0; k < 256 && (m->highlightedEntry() == nullptr || m->highlightedEntry()->name != name); ++k)
-      if (d.press("Down") != KeyResult::Widget) break;
-    REQUIRE(m->highlightedEntry() != nullptr);
-    REQUIRE(m->highlightedEntry()->name == name);
-  }
   // Searches the open menu and places the entry named `name` (Enter).
   void pick(std::string_view query, std::string_view name) {
     NodeMenu* m = menu();
@@ -438,13 +429,31 @@ TEST_CASE("node search (TM.1): atoms are search-only — none with an empty quer
     REQUIRE(recQ.size() == 1);
     CHECK(&c->entries[recQ[0].entry] == tanh);
     clearRecentNodes();
-    // A query: atoms in All, after every matching module / instrument / effect; never in another tab.
+    // The exact name first, whatever the case, ahead of the modules that match too.
+    for (const std::string_view q : {"tanh", "TANH", "noise", "abs"}) {
+      const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
+      REQUIRE_FALSE(hits.empty());
+      CHECK_MESSAGE(c->entries[hits.front().entry].category == NodeCategory::Atoms, q << ": " << c->entries[hits.front().entry].name);
+      std::string folded(q);
+      for (char& ch : folded) ch = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+      CHECK(c->entries[hits.front().entry].foldedName == folded);
+    }
+    {  // Two exact names (the Noise module, the noise atom): the case decides.
+      const auto lower = searchNodes(*c, "noise", NodeTab::All, NodeFilter::None);
+      const auto upper = searchNodes(*c, "Noise", NodeTab::All, NodeFilter::None);
+      REQUIRE(lower.size() >= 2);
+      CHECK(c->entries[lower.front().entry].name == "noise");
+      if (c->entries[lower[1].entry].name == "Noise") CHECK(c->entries[upper.front().entry].name == "Noise");
+    }
+    // A query: atoms in All, after every matching module / instrument / effect (but an exact name, first); never in
+    // another tab.
     for (const std::string_view q : {"delay", "noise", "env", "filter", "tanh", "sine"}) {
       const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
       bool seenAtom = false, atom = false;
       for (const NodeHit& h : hits) {
         const bool a = c->entries[h.entry].category == NodeCategory::Atoms;
         atom = atom || a;
+        if (c->entries[h.entry].foldedName == q) continue;  // an exact name: first (above)
         if (a) seenAtom = true;
         else CHECK_MESSAGE(!seenAtom, q << ": " << c->entries[h.entry].name << " after an atom");
       }
@@ -637,7 +646,6 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
   REQUIRE(u.d.press("Tab") == KeyResult::Widget);
   frame();
   u.d.type("tanh");
-  u.downTo("tanh");
   frame();
   REQUIRE(u.d.keyDown(key::kReturn) == KeyResult::Widget);
   frame();
@@ -651,7 +659,6 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
   u.d.move(u.centre(u.newest()));
   REQUIRE(u.d.press("Tab") == KeyResult::Widget);
   u.d.type("abs");
-  u.downTo("abs");
   frame();
   REQUIRE(u.d.press("Return") == KeyResult::Widget);
   for (int i = 0; i < 4; ++i) {
@@ -822,8 +829,7 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
     frame();
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    u.downTo("tanh");
-    frame();
+      frame();
     REQUIRE(u.d.press("Return") == KeyResult::Widget);
     settle();
     CHECK(u.history() == ++h);
@@ -851,8 +857,7 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
     frame();
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    u.downTo("tanh");
-    frame();
+      frame();
     REQUIRE(u.d.press("Return") == KeyResult::Widget);
     settle();
     CHECK(u.history() == ++h);
@@ -876,8 +881,7 @@ TEST_CASE("project patch: an undo during a block drag or a cable drag ends the g
     u.d.move(u.dev(at));
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");  // (GU.10: an atom block — its output is `out`; "saturator" is a module now)
-    u.downTo("tanh");
-    REQUIRE(u.d.press("Return") == KeyResult::Widget);
+      REQUIRE(u.d.press("Return") == KeyResult::Widget);
     frame();
     u.view().sync();
     const size_t h0 = u.history();
@@ -912,8 +916,7 @@ TEST_CASE("project patch: an undo during a block drag or a cable drag ends the g
     u.d.move(u.dev(at));
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    u.downTo("tanh");
-    REQUIRE(u.d.press("Return") == KeyResult::Widget);
+      REQUIRE(u.d.press("Return") == KeyResult::Widget);
     frame();
     u.view().sync();
     const doc::DeviceId other = u.newest();
@@ -1741,22 +1744,9 @@ TEST_CASE("node menu: the circuit editor — Tab at the pointer, an atom, a meta
   CHECK(m->tab() == NodeTab::All);
   d.press("Backspace");
   CHECK(m->tab() == NodeTab::MetaModules);
-  // Typing an atom's name searches All (no tab picked yet) and lists it, after any module that matches; the keys reach
-  // it and Return places it.
+  // Typing an atom's name searches All (no tab picked yet); its exact name comes first, so Return places it.
   d.type("noise");
   CHECK(m->tab() == NodeTab::All);
-  int32_t at0 = -1;
-  for (int32_t i = 0; i < static_cast<int32_t>(m->rows().size()); ++i) {
-    const auto& row = m->rows()[static_cast<size_t>(i)];
-    if (row.kind != NodeMenu::Row::Kind::Entry) continue;
-    if (row.category == NodeCategory::Atoms) {
-      if (at0 < 0 && m->catalog().entries[row.entry].name == "noise") at0 = i;
-    } else {
-      CHECK(at0 < 0);  // no module after the atom
-    }
-  }
-  REQUIRE(at0 >= 0);
-  for (int k = 0; k < 64 && m->highlighted() != at0; ++k) d.press("Down");
   REQUIRE(m->highlightedEntry() != nullptr);
   CHECK(m->highlightedEntry()->name == "noise");
   d.press("Return");
@@ -1819,7 +1809,6 @@ TEST_CASE("node menu: the circuit editor — Tab at the pointer, an atom, a meta
         break;
       }
     d.type("abs");
-    for (int k = 0; k < 256 && (wm->highlightedEntry() == nullptr || wm->highlightedEntry()->name != "abs"); ++k) d.press("Down");
     REQUIRE(wm->highlightedEntry() != nullptr);
     CHECK(wm->highlightedEntry()->name == "abs");
     d.press("Return");
