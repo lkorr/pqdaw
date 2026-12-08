@@ -36,6 +36,7 @@
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/midi_export.h"
 #include "pq/document/model.h"
 #include "pq/document/pitch_resolve.h"
@@ -580,6 +581,9 @@ public:
     uint32_t off = 0;  // the module's lanes that are off (doc::laneMaskOn: bits below N)
   };
   LaneOwner laneOwner(doc::DeviceId block) const;
+  // SL.2: the shape of the lane cable module `module` is on (doc::LaneWidths::onShape, the same estimate: its lane count
+  // N and whether the lanes are stereo — lane k's channels are shape.of(k)); {0, false}: not on a lane cable.
+  doc::LaneShape laneShapeOn(doc::DeviceId module) const;
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }

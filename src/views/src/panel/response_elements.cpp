@@ -295,7 +295,7 @@ struct Derived {
   }
 };
 
-// FD.10: H at point k on lane `ch` (In ch → Out ch; a narrower response: its last channel).
+// FD.10: H at point k on channel `ch` — the shown lane's (In ch → Out ch; a narrower response: its last channel).
 std::complex<double> laneAt(const GroupResponses::Curve& c, uint32_t k, uint16_t ch) noexcept {
   return c.at(k, std::min<uint16_t>(ch, static_cast<uint16_t>(c.in - 1)), std::min<uint16_t>(ch, static_cast<uint16_t>(c.out - 1)));
 }
@@ -523,7 +523,9 @@ public:
   // solid ones are (the delay from the shifted grid's second evaluation, which also gives an unwrapped phase its turns)
   // and drawn translucent on the solid curves' scales (as laid out by the last live paint).
   // FD.10: the lane the target's controls show (ViewContext::laneTab), 0 for All: the channel the curves are drawn of.
-  static uint16_t laneOf(const PanelTarget& t) noexcept { return static_cast<uint16_t>(t.laneShown().value_or(0)); }
+  // SL.2: the lane's CHANNEL on the module's cable (PanelTarget::laneChannelShown: stereo lane k is channels 2k, 2k + 1
+  // with the same control values, drawn by its left) — not the lane index.
+  static uint16_t laneOf(const PanelTarget& t) { return static_cast<uint16_t>(t.laneChannelShown().value_or(0)); }
   void paintGhostStrips(ui::FacePainter& p, const ui::Theme& th, GroupResponses& r, uint16_t lane) {
     const bool phase = area_[kPhase].open, delay = area_[kDelay].open;
     if (!phase && !delay) return;

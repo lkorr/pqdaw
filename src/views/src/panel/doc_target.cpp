@@ -609,6 +609,11 @@ public:
     sync();
     return lane_;
   }
+  std::optional<uint32_t> laneChannelShown() const override {  // SL.2
+    sync();
+    if (!lane_) return std::nullopt;
+    return static_cast<uint32_t>(laneShape_.of(*lane_).first);
+  }
   const doc::DeviceLibrary* deviceLibrary() const override { return ctx_.deviceLibrary(); }
 
   bool run(const EditBuilder& build) override {
@@ -747,7 +752,11 @@ private:
       return false;
     };
     lane_.reset();
-    if (const std::optional<ViewContext::LaneTab> t = ctx_.laneTab(); t && holds(t->module)) lane_ = t->lane;
+    laneShape_ = {};
+    if (const std::optional<ViewContext::LaneTab> t = ctx_.laneTab(); t && holds(t->module)) {
+      lane_ = t->lane;
+      laneShape_ = ctx_.laneShapeOn(t->module);  // SL.2: the tab module's cable (lane → channels)
+    }
     const std::optional<ViewContext::LaneSpreadTool> tool = ctx_.laneSpreadTool();
     spreadOn_ = tool && tool->on && holds(tool->module);
   }
@@ -997,6 +1006,7 @@ private:
   mutable uint64_t rev_ = 0;
   mutable uint64_t laneSerial_ = ~uint64_t{0};  // FD.10: ViewContext::laneTabSerial at the last sync
   mutable std::optional<uint32_t> lane_;        // the lane this panel shows (none: All)
+  mutable doc::LaneShape laneShape_;            // SL.2: … on a cable of this shape (lane_ only)
   mutable bool spreadOn_ = false;               // FD.12: the spread tool is on for this panel's module
   mutable std::unordered_map<uint32_t, const doc::DevicePtr*> devs_;  // into the held snapshot's list
   mutable uint64_t generation_ = 0;

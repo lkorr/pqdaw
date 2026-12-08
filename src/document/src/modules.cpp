@@ -2984,7 +2984,9 @@ Panel laneModulePanel(LaneModule kind, DeviceId group, uint32_t lanes, std::span
     p.width = 120.0f;
     p.height = 46.0f;
     p.elements.push_back(plate(p.width, p.height, 8.0));
-    p.elements.push_back(caption(2, 10, 7, 100, 12, name.c_str()));
+    // SL.2: the Stereo | Mono cells beside the name (the Matrix's, matrixPanel), the N chip under both.
+    p.elements.push_back(caption(2, 10, 7, 40, 12, name.c_str()));
+    p.elements.push_back(element(kLaneStereoElement, "lanestereo", 52, 5, 58, 14, settingBinding(group, std::string(kLaneStereoSetting))));
     p.elements.push_back(chip(10, 25, 100));
     return p;
   }

@@ -3398,3 +3398,19 @@ Per display (how it was drawn → what was wrong → what changed):
   an EQ's response display on a lane tab shows the wrong channel on stereo lanes; Compressor / Limiter / EQ L/R / Utility
   are still refused on stereo lanes. Not checked in a live pqdaw.exe.
 - Goldens: tests/views/golden/matrix-face*.png, matrix-route*.png (the top row only).
+
+## SL.2 · Stereo lanes in the views 👁 (2026-12-07)
+- **Reach it**: Tab menu → Lanes, Matrix, Merge on a track, cabled in that order; click **Stereo** on any of the three.
+- **Look at**: Lanes and Merge now have the **Stereo | Mono** cells too, beside their name (the N chip under them as
+  before). Unpack, Pack and Spread have no room on the face: right-click the block → **Stereo Lanes** (a check mark; it
+  is in the menu of every lane module, the Matrix too).
+- **Try**: on stereo lanes the N chip's **16** is faint and does nothing (2 | 4 | 8 only). The cable badge reads
+  **"4 st"** (hover: "4 stereo lanes"). A module between Lanes and Merge has N tabs, not 2N; a tab edits the lane (both
+  its channels), a double-click switches the lane off. With a lane tab selected, switching Stereo ↔ Mono keeps the tab
+  (16 mono → Stereo makes 8 lanes: a tab on lanes 9 – 16 goes back to All).
+- **Judge**: the "4 st" badge wording; the faint 16 (rather than removing the cell: the cells do not move when the kind
+  changes); Stereo | Mono squeezed beside "Lanes" / "Merge" (58 wide); menu-only on Unpack / Pack / Spread.
+- **Fixed**: an EQ's response display on a lane tab now draws that lane on stereo lanes (it drew channel k, half the
+  time another lane).
+- Goldens: new `stereo-lanes-rack`, `lanes-face-lanes-stereo`; moved on purpose (the new cells on Lanes / Merge):
+  see the PROGRESS entry. Not checked in a live pqdaw.exe.

@@ -14,7 +14,10 @@
 // kReverbPresetSetting, 1 … 3; a click runs doc::ops::setReverb). On a Reverb the N chip runs setLaneCount as elsewhere.
 // SL.1: "lanestereo" is the same chip with two named cells, Stereo | Mono (a Setting binding on a lane module's
 // kLaneStereoSetting: 1 Stereo, absent Mono; a click runs doc::ops::setLaneStereo — the whole lane cable, one undo
-// step). The N chip counts LANES either way (on stereo lanes 16 is refused by the op: 16 channels at most).
+// step). The N chip counts LANES either way.
+// SL.2: on a cable of stereo lanes (the bound module's kLaneStereoSetting) the N chip offers 2 | 4 | 8 only: its 16
+// cell stays where it is (the cells do not move under the pointer when the kind changes), faint, and does nothing —
+// 16 stereo lanes would be 32 channels (doc::laneShapeValid; the op refuses it too).
 // UI thread only.
 
 #include <algorithm>
@@ -71,15 +74,18 @@ public:
     for (size_t k = 0; k < cells_; ++k) {
       const Rect c = cell(k);
       const bool on = count(k) == n;
+      const bool offered = env.target == nullptr || this->offered(*env.target, k);  // SL.2
       if (on) p.roundedRect(c, 3.0f, th.face.value);
-      else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) p.roundedRect(c, 3.0f, ui::mulAlpha(th.face.hover, 0.35f));
-      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, cellText(k), kChipPx, on ? th.face.body : th.face.ink);
+      else if (offered && env.hovered && static_cast<int32_t>(k) == hoverCell_) p.roundedRect(c, 3.0f, ui::mulAlpha(th.face.hover, 0.35f));
+      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, cellText(k), kChipPx,
+             on ? th.face.body : offered ? th.face.ink : ui::mulAlpha(th.face.ink, 0.28f));
     }
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
   uint64_t liveKey(const PanelTarget& t) const override {
-    return (static_cast<uint64_t>(lanesOf(t)) << 8) | static_cast<uint64_t>(static_cast<uint8_t>(hoverCell_ + 1));
+    const uint64_t n = lanesOf(t);  // (first: it fills stereo_)
+    return (n << 8) | (stereo_ ? 0x10000u : 0u) | static_cast<uint64_t>(static_cast<uint8_t>(hoverCell_ + 1));
   }
 
   bool interactive() const noexcept override { return true; }
@@ -95,7 +101,7 @@ public:
     const doc::Binding* b = binding();
     if (k < 0 || b == nullptr) return k >= 0;
     const uint32_t n = count(static_cast<size_t>(k));
-    if (n == lanesOf(t)) return true;
+    if (n == lanesOf(t) || !offered(t, static_cast<size_t>(k))) return true;
     const doc::DeviceId group = b->device;
     if (kind_) {
       (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneStereo(p, ids, group, n != 0); });
@@ -131,8 +137,11 @@ public:
              "open the Matrix to patch between the stages.";
       return;
     }
-    title = "Lanes: " + std::to_string(lanesOf(t));
-    body = "How many lanes the cable has (2, 4, 8 or 16, in total). Click to change; the modules on a lane cable run once per lane.";
+    title = "Lanes: " + std::to_string(lanesOf(t)) + (stereo_ ? " stereo" : "");
+    body = stereo_ ? "How many stereo lanes the cable has (2, 4 or 8: a left / right pair each, 16 channels at most). Click to "
+                     "change; the modules on a lane cable run once per lane."
+                   : "How many lanes the cable has (2, 4, 8 or 16, in total). Click to change; the modules on a lane cable run "
+                     "once per lane.";
   }
   std::optional<double> selection(const PanelTarget& t) const override {
     const uint32_t n = lanesOf(t);
@@ -161,7 +170,14 @@ private:
     }
     return -1;
   }
-  // The lane count the bound setting holds (cached per document and target revision).
+  // SL.2: whether cell k can be chosen — the N chip's counts on the bound module's kind of lanes (the others: all).
+  bool offered(const PanelTarget& t, size_t k) const {
+    if (stages_ || preset_ || kind_) return true;
+    (void)lanesOf(t);
+    return doc::laneShapeValid(count(k), stereo_);
+  }
+  // The lane count the bound setting holds (cached per document and target revision). SL.2: with stereo_, whether the
+  // bound module has stereo lanes.
   uint32_t lanesOf(const PanelTarget& t) const {
     const doc::Project* p = t.project();
     if (p == nullptr) return 0;
@@ -170,15 +186,19 @@ private:
     of_ = p;
     rev_ = rev;
     lanes_ = 0;
+    stereo_ = false;
     if (const doc::Binding* b = binding())
-      if (const doc::Device* d = doc::findDevice(*p, b->device).device)
+      if (const doc::Device* d = doc::findDevice(*p, b->device).device) {
+        stereo_ = doc::laneStereoOf(*d);
         if (const doc::DeviceValue* v = d->setting(b->name); v != nullptr && v->value >= 1.0 && v->value <= doc::kMaxLaneCount)
           lanes_ = static_cast<uint32_t>(v->value);
+      }
     return lanes_;
   }
   mutable const doc::Project* of_ = nullptr;
   mutable uint64_t rev_ = 0;
   mutable uint32_t lanes_ = 0;
+  mutable bool stereo_ = false;  // SL.2: the bound module has stereo lanes (with lanes_)
   int32_t hoverCell_ = -1;
   bool stages_ = false;  // FD.4: the Matrix's Stages chip
   bool preset_ = false;  // FD.6: the Reverb's preset chip

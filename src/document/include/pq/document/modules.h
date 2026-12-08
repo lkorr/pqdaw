@@ -603,7 +603,8 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
 // "lanecount" element on that setting) runs ops::setLaneCount, which rebuilds the inside (edit_ops.h "FD.2"). A Merge or
 // an Unpack whose N differs from its cable's, like a lane cable into Lanes, is refused at the module's input (lanes.h
 // LaneWidths::bound: they read In channel by channel): the cable is cut and says so.
-// Faces: Lanes / Merge 120 × 46 (the name, the N chip); Unpack / Pack 152 wide (the name, the chip, the main jack — In
+// Faces: Lanes / Merge 120 × 46 (the name, SL.2 the Stereo | Mono cells beside it — kLaneStereoElement —, the N chip
+// under both); Unpack / Pack (no room for the cells: the block menu's Stereo Lanes) 152 wide (the name, the chip, the main jack — In
 // for Unpack, Out for Pack — and the lane jacks eight to a row, numbered). Lane i's jack is panel element
 // kLaneJackBase + i, bound to lane i's block: ops::setLaneCount keeps the blocks (and so the cables) of the lanes that
 // stay.

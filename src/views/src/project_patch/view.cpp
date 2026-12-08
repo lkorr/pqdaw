@@ -767,7 +767,11 @@ void ProjectPatchView::rebuild() {
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
   if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
     for (Edge& e : patch_.edges)
-      if (e.wire.valid()) e.lanes = static_cast<uint8_t>(std::min<uint16_t>(lanes.shapeOf(e.wire).lanes, 255));  // (SL.1: lanes, not channels)
+      if (e.wire.valid()) {  // (SL.1: lanes, not channels; SL.2: and their kind)
+        const doc::LaneShape shape = lanes.shapeOf(e.wire);
+        e.lanes = static_cast<uint8_t>(std::min<uint16_t>(shape.lanes, 255));
+        e.lanesStereo = shape.stereo;
+      }
     // FD.5: the modules on a lane cable and their masks (the lane dots).
     if (!lanes.on.empty())
       for (Node& n : patch_.nodes) {
@@ -2773,6 +2777,18 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
           items.push_back(ui::MenuItem::item("Wrap in Lanes / Merge", [this, d] {
             (void)apply(doc::ops::wrapInLanes(*ctx_.doc(), ctx_.store().ids(), d), "Wrap in Lanes / Merge");
           }));
+      // SL.2: the kind of a lane module's cable (ops::setLaneStereo: the whole cable, one undo step) — on every module
+      // with an N on a lane cable (Lanes, Merge, Unpack, Pack, Matrix, Spread; not the Reverb: its lanes are inside it),
+      // so a cable without a Matrix can be switched, and the faces without room for the Stereo | Mono cells have it.
+      if (const doc::Device* dev = doc::findDevice(*ctx_.doc(), d).device;
+          dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr && !doc::laneCableModules(*ctx_.doc(), d).empty()) {
+        const bool stereo = doc::laneStereoOf(*dev);
+        ui::MenuItem it = ui::MenuItem::item("Stereo Lanes", [this, d, stereo] {
+          (void)apply(doc::ops::setLaneStereo(*ctx_.doc(), ctx_.store().ids(), d, !stereo), stereo ? "Mono Lanes" : "Stereo Lanes");
+        });
+        it.checked = stereo;
+        items.push_back(std::move(it));
+      }
       if (n.capsule != kNone) {  // GU.2: out into the group around its capsule (or out of every group)
         const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), patch_.nodes[n.capsule].device);
         const doc::DeviceId outer = l.device != nullptr ? l.device->group : doc::DeviceId{};
@@ -3082,7 +3098,7 @@ void ProjectPatchView::pollReadout() {
     case EdgeKind::Chain:
       readout_.title = from.name + ": " + patch_.nodes[e.from].title + " \xE2\x86\x92 " + patch_.nodes[e.to].title;
       readout_.value = "audio";
-      if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + " lanes";  // FD.2
+      if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + (e.lanesStereo ? " stereo lanes" : " lanes");  // FD.2, SL.2
       if (const std::string* err = e.typeError ? ctx_.wireError(e.wire) : nullptr)  // (a cut link: the compiler's reason)
         readout_.value += ", not played: " + *err;
       break;
@@ -3141,7 +3157,7 @@ void ProjectPatchView::pollReadout() {
         static constexpr const char* kReducers[] = {"sum", "last", "highest", "lowest", "loudest"};
         readout_.value += std::string(" \xC2\xB7 per voice (into a global param: ") + kReducers[static_cast<size_t>(w->reducer)] + ")";
       }
-      if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + " lanes";  // FD.2
+      if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + (e.lanesStereo ? " stereo lanes" : " lanes");  // FD.2, SL.2
       if (e.delayed) readout_.value += ", z\xE2\x81\xBB\xC2\xB9";
       if (e.status == doc::WireStatus::Inactive) readout_.value += ", inactive";
       if (const std::string* err = e.typeError ? ctx_.wireError(e.wire) : nullptr)  // WI.2: the compiler's message
