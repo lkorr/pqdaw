@@ -46,7 +46,7 @@ using ui::Vec2;
 
 namespace {
 
-constexpr std::string_view kSlots[] = {"group", "oversample", "tolerance"};
+constexpr std::string_view kSlots[] = {"group", "tolerance"};
 constexpr StyleSpec kStyle[] = {{"equation", StyleSpec::Type::Text, 0, ""}, {"letters", StyleSpec::Type::Text, 0, ""}};
 constexpr uint32_t kStaticPoints = 256, kResponsePoints = 160;
 constexpr float kPad = 4.0f, kLabelPx = 5.0f;
@@ -85,6 +85,14 @@ public:
     twin_.kind = "scope";
     for (size_t s = doc::kMathPlotValueSlot + letters_.size(); s < desc_.bindings.size(); ++s) twin_.bindings.push_back(desc_.bindings[s]);
     traces_ = twin_.bindings.size() >= 2;
+    // What it reads, as bindings of its own (the panel's Data slots only name the blocks: the plot is no control of
+    // them): each letter's typed value, the Tolerance, the group's oversampling.
+    for (size_t i = 0; i < letters_.size(); ++i) {
+      const doc::Binding* b = binding(doc::kMathPlotValueSlot + i);
+      values_.push_back(doc::controlBinding(b != nullptr ? b->device : doc::DeviceId{}, std::string(doc::kValueParam)));
+    }
+    if (const doc::Binding* b = binding(1)) tolerance_ = doc::controlBinding(b->device, std::string(doc::kValueParam));
+    if (const doc::Binding* b = binding(0)) oversample_ = doc::settingBinding(b->device, std::string(doc::kGroupOversample));
     for (size_t i = 0; i < letters_.size(); ++i)
       if (letters_[i] == setup_.letter) xSlot_ = static_cast<int>(i);
     outSlot_ = static_cast<int>(twin_.bindings.size()) - 1;
@@ -204,10 +212,9 @@ private:
     const double u = std::clamp((y - lo_) / span, -1.0, 2.0);
     return r.y1 - static_cast<float>(u) * r.height();
   }
-  double value(const PanelTarget& t, size_t slot) const {
-    const doc::Binding* b = binding(slot);
-    if (b == nullptr) return 0.0;
-    return dsp::evalCurveUnits(t.info(*b).curve, std::clamp(t.position(*b), 0.0, 1.0));
+  static double value(const PanelTarget& t, const doc::Binding& b) {
+    if (!b.device.valid()) return 0.0;
+    return dsp::evalCurveUnits(t.info(b).curve, std::clamp(t.position(b), 0.0, 1.0));
   }
 
   // The values now; a new curve when they moved (see the file comment).
@@ -218,19 +225,19 @@ private:
     for (size_t i = 0; i < letters_.size(); ++i) {
       const uint32_t l = letters_[i];
       if (l == setup_.letter) continue;  // (the plotted one: unread)
-      const doc::Binding* b = binding(doc::kMathPlotValueSlot + i);
-      if (b == nullptr) continue;
-      if (t.replaced(*b)) {
+      const doc::Binding& b = values_[i];
+      if (!b.device.valid()) continue;
+      if (t.replaced(b)) {
         if (const float x = tail_.newest(i); std::isfinite(x)) {
           v[l] = x;
           live[l] = true;
           continue;
         }
       }
-      v[l] = value(t, doc::kMathPlotValueSlot + i);
+      v[l] = value(t, b);
     }
-    const double tol = value(t, 2);
-    const double os = std::exp2(std::round(std::clamp(value(t, 1), 0.0, 3.0)));
+    const double tol = value(t, tolerance_);
+    const double os = std::exp2(std::round(std::clamp(value(t, oversample_), 0.0, 3.0)));
     const double rate = t.sampleRate();
     bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_, moved = false;
     for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
@@ -341,6 +348,8 @@ private:
   doc::PanelElement twin_;
   bool traces_ = false;
   int xSlot_ = -1, outSlot_ = 0;   // the plotted letter's and Out's slots of the tap
+  std::vector<doc::Binding> values_;  // each letter's typed value (Control), in `letters_` order
+  doc::Binding tolerance_, oversample_;
   TraceTail tail_;
   double painted_ = 0.0;
   // The values the curve was computed at.

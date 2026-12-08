@@ -698,7 +698,10 @@ TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into O
     CHECK(mathCircuitEquation(d.doc(), g, &why) == std::nullopt);
     CHECK(why == mi->reason);
     CHECK(equationElements(g) == 1);
-    CHECK(d.dev(g).panel->elements.size() == elements);  // the face stays (no Tolerance on either)
+    // The face stays (no Tolerance on either) but for the function plot: MX.12 — the reason is what it shows instead.
+    CHECK(d.dev(g).panel->elements.size() == elements - 1);
+    CHECK(std::none_of(d.dev(g).panel->elements.begin(), d.dev(g).panel->elements.end(),
+                       [](const PanelElement& e) { return e.kind == kMathPlotKind; }));
     CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
     CHECK(checkPanel(*d.dev(g).panel).ok());
     CHECK(mathRole(d.dev(gi.roles.tolerance)) == kMathToleranceRole);  // the marker

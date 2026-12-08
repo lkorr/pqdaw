@@ -2485,12 +2485,11 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   p.elements.push_back(scope(3, 156, kTop + 1.0f, 136, scopeH, signals.size() - 1, "Out", "third", e.gate));
   if (plot) {
     PanelElement f = element(kMathPlotId, kMathPlotKind.data(), 8, plotY, 284, kMathPlotH, dataBinding(r.group));
-    f.bindings.push_back(settingBinding(r.group, std::string(kGroupOversample)));
-    f.bindings.push_back(controlBinding(r.tolerance, std::string(kValueParam)));
+    f.bindings.push_back(dataBinding(r.tolerance));
     std::string names;
     for (const uint32_t l : letters) {
       names.push_back(static_cast<char>('A' + l));
-      f.bindings.push_back(controlBinding(r.sides[l].value, std::string(kValueParam)));
+      f.bindings.push_back(dataBinding(r.sides[l].value));
     }
     for (const Binding& b : signals) f.bindings.push_back(b);
     f.setField(styleText("equation", mathExprText(e)));
