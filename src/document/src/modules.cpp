@@ -2386,13 +2386,29 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
   std::vector<uint32_t> letters;
   for (uint32_t l = 0; l < kMathLetters; ++l)
     if (r.sides[l].valid()) letters.push_back(l);
+  // MX.11 (panel.h kCircuitKind): the circuit area of a module of more than one operation — the group's interior, every
+  // member but the letters' sides and typed values and the Tolerance (they are on the face already).
+  const bool circuit = !mathExprModules(e).leaf();
+  auto circuitArea = [&](float x, float y, float w, float h) {
+    PanelElement c = element(kMathCircuitId, kCircuitKind.data(), x, y, w, h, dataBinding(r.group));
+    for (const uint32_t l : letters) {
+      c.bindings.push_back(dataBinding(r.sides[l].in));
+      c.bindings.push_back(dataBinding(r.sides[l].value));
+    }
+    if (r.tolerance.valid()) c.bindings.push_back(dataBinding(r.tolerance));
+    if (r.toleranceIn.valid()) c.bindings.push_back(dataBinding(r.toleranceIn));
+    return c;
+  };
   if (compact) {
     // MX.9 (a module inside a Math module): the equation, a row per letter (jack, letter, typed value), the Out jack.
     // No scope: no trace tap, so the module costs its atoms. The same element ids as the full face's.
     Panel p;
     p.width = 180.0f;
     p.height = kTop + std::max(1.0f, static_cast<float>(letters.size())) * kRow + 6.0f;
+    // MX.11: a module of several operations (one typed inside, by hand) holds its own circuit under its rows.
+    if (circuit) p.height += kMathCompactCircuitH + 2.0f;
     p.elements.push_back(plate(p.width, p.height, 10.0));
+    if (circuit) p.elements.push_back(circuitArea(8, p.height - 6.0f - kMathCompactCircuitH, 164, kMathCompactCircuitH));
     PanelElement eq = element(2, "equation", 8, 8, 164, 35, dataBinding(r.group));
     eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
     p.elements.push_back(std::move(eq));
@@ -2410,11 +2426,15 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact) {
   }
   const float rows = static_cast<float>(letters.size()) * kRow;
   const float scopeH = std::max(70.0f, rows - 2.0f);  // (up to three rows: the least height)
-  const float foot = kTop + 1.0f + scopeH + 8.0f;
+  // MX.11: a module of several operations holds its circuit across the face under the rows and the Out scope, over the
+  // foot (the rows, the scope and the foot as without it).
+  const float area = kTop + 1.0f + scopeH + 8.0f;
+  const float foot = area + (circuit ? kMathCircuitH + 8.0f : 0.0f);
   Panel p;
   p.width = 300.0f;
   p.height = foot + 36.0f;
   p.elements.push_back(plate(p.width, p.height, 10.0));
+  if (circuit) p.elements.push_back(circuitArea(8, area, 284, kMathCircuitH));
   // (The element is taller than its box: the line under the box is where a refused equation's message shows.)
   PanelElement eq = element(2, "equation", 8, 8, 284, 35, dataBinding(r.group));
   eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));

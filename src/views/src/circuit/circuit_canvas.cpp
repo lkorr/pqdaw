@@ -341,6 +341,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   std::vector<uint32_t> nodeStamp, segStamp;
   uint32_t stamp = 0;
   std::vector<uint32_t> visNodes, visSegs;
+  std::vector<uint32_t> boxNodes;  // MX.11: visible nodes under their boxZoom (drawn as their box outlines)
   std::vector<Vec2> pts, offA, offB;
 
   // info text
@@ -533,8 +534,10 @@ struct CircuitCanvas::Impl final : FaceHost {
       for (size_t i = faces.size(); i-- > 0;) {
         const uint8_t k = layerOf(faces[i].node);
         if ((lift == 1 ? k != 1 : lift == 2 ? k < kShiftLayer0 : k != 0)) continue;
-        if (faces[i].scale < kFaceMiniatureScale) continue;  // TX.block-drag: a miniature has no controls (it is the block)
         const SceneNode& n = scene->nodes[faces[i].node];
+        // TX.block-drag: a miniature has no controls (it is the block); MX.11: a face in a circuit area has them from
+        // its zoom on (below it the press is the area's face's).
+        if (n.minZoom > 0.0f ? view.zoom < n.minZoom : faces[i].scale < kFaceMiniatureScale) continue;
         const Point2 o = shiftOf(faces[i].node);
         const float x = w.x - o.x, y = w.y - o.y;
         if (!n.hidden && x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return static_cast<int32_t>(i);
@@ -568,6 +571,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
 
   bool faceVisible(const Hosted& h) const noexcept {
+    if (boxed(h.node)) return false;  // MX.11: drawn as its box (not laid out, no tiles, no polls)
     SceneNode n = scene->nodes[h.node];
     n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
     const ui::IRect r = self.rect();
@@ -653,6 +657,10 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (x1 < static_cast<float>(clip.x) - 2.0f || x0 > static_cast<float>(clip.right()) + 2.0f ||
           y1 < static_cast<float>(clip.y) - 2.0f || y0 > static_cast<float>(clip.bottom()) + 2.0f)
         continue;
+      if (boxed(h.node)) {  // MX.11: too small for its face: its box
+        boxOutline(ctx.dl, h.node, ui::mulAlpha(th.circuit.symbolStroke, 0.8f));
+        continue;
+      }
       Face& f = *h.face;
       const Vec2 o{std::round(x0), std::round(y0)};
       if (f.needsPrepare(sc)) missing = true;  // TX.panel-faces: a panel's layout at this scale (built in onFrame)
@@ -853,6 +861,15 @@ struct CircuitCanvas::Impl final : FaceHost {
   uint8_t layerOf(uint32_t v) const noexcept { return v < liftNode.size() ? liftNode[v] : 0; }
   bool lifted(uint32_t v) const noexcept { return layerOf(v) != 0; }  // moved by the drag (lifted or shifted)
   bool showNode(uint32_t v) const noexcept { return paintPass < 0 || layerOf(v) == static_cast<uint8_t>(paintPass); }
+  // MX.11 (SceneNode::minZoom / boxZoom): a node too small on screen now to take the pointer, to be drawn in full.
+  bool inert(uint32_t v) const noexcept { return scene && v < scene->nodes.size() && view.zoom < scene->nodes[v].minZoom; }
+  bool boxed(uint32_t v) const noexcept { return scene && v < scene->nodes.size() && view.zoom < scene->nodes[v].boxZoom; }
+  // Its box outline (MX.11: a boxed node; nothing while it is under a device pixel).
+  void boxOutline(ui::DrawList& dl, uint32_t v, Rgba col) const {
+    const SceneNode& n = scene->nodes[v];  // (a lifted pass shifts the view itself)
+    const ui::Rect r{std::round(devX(n.x)), std::round(devY(n.y)), std::round(devX(n.x + n.w)), std::round(devY(n.y + n.h))};
+    if (r.x1 - r.x0 >= 2.0f && r.y1 - r.y0 >= 2.0f) dl.addRectStroke(r, col, 1.0f);
+  }
   bool showWire(uint32_t w) const noexcept {
     if (paintPass < 0 || liftWire.empty()) return paintPass <= 0;
     return liftWire[w] == static_cast<uint8_t>(paintPass);
@@ -1469,6 +1486,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       const float pad = 8.0f / std::max(s(), 1e-3f);
       for (uint32_t i = 0; i < cables.size(); ++i) {
         const CableSim::Box& b = sim.bounds(i);
+        if (boxed(cables[i].fromNode) || boxed(cables[i].toNode)) continue;  // MX.11: not drawn
         if (b.x1 >= w0.x - pad && b.x0 <= w1.x + pad && b.y1 >= w0.y - pad && b.y0 <= w1.y + pad) glowWires.push_back(cables[i].wire);
       }
     }
@@ -1555,6 +1573,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     uint32_t best = UINT32_MAX;
     for (uint32_t k = cgBegin[cell]; k < cgBegin[cell + 1]; ++k) {
       const uint32_t i = cgItems[k];
+      if (inert(cables[i].fromNode) || inert(cables[i].toNode)) continue;  // MX.11: too small to take the pointer
       const CableSim::Box& b = sim.bounds(i);
       if (w.x < b.x0 - reach || w.x > b.x1 + reach || w.y < b.y0 - reach || w.y > b.y1 + reach) continue;
       const std::span<const Point2> p = sim.points(i);
@@ -1701,6 +1720,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   void collectVisible(float wx0, float wy0, float wx1, float wy1) {
     visNodes.clear();
     visSegs.clear();
+    boxNodes.clear();
     const CircuitScene& sc = *scene;
     const SpatialGrid& g = sc.grid;
     uint32_t c0, r0, c1, r1;
@@ -1716,7 +1736,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     };
     if (cells * 2 >= static_cast<uint64_t>(g.cols) * g.rows) {  // most of the scene: a linear pass, no dedupe
       for (uint32_t i = 0; i < sc.nodes.size(); ++i)
-        if (!sc.nodes[i].hidden && nodeIn(i)) visNodes.push_back(i);
+        if (!sc.nodes[i].hidden && nodeIn(i)) (boxed(i) ? boxNodes : visNodes).push_back(i);
       for (uint32_t i = 0; i < sc.segments.size(); ++i)
         if (segIn(i)) visSegs.push_back(i);
       return;
@@ -1733,7 +1753,7 @@ struct CircuitCanvas::Impl final : FaceHost {
           const uint32_t i = g.nodeItems[k];
           if (nodeStamp[i] == stamp) continue;
           nodeStamp[i] = stamp;
-          if (!sc.nodes[i].hidden && nodeIn(i)) visNodes.push_back(i);  // (BR.patch-io: a body-less node's sockets are in the grid)
+          if (!sc.nodes[i].hidden && nodeIn(i)) (boxed(i) ? boxNodes : visNodes).push_back(i);  // (BR.patch-io: a body-less node's sockets are in the grid)
         }
         for (uint32_t k = g.segBegin[cell]; k < g.segBegin[cell + 1]; ++k) {
           const uint32_t i = g.segItems[k];
@@ -1745,6 +1765,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     // Paint order independent of the cell walk (partial repaints equal full ones).
     std::sort(visNodes.begin(), visNodes.end());
     std::sort(visSegs.begin(), visSegs.end());
+    std::sort(boxNodes.begin(), boxNodes.end());
   }
 
   // ---- tiles ------------------------------------------------------------------------------------------------------
@@ -1976,7 +1997,7 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
   for (const std::span<const uint32_t> set : {std::span<const uint32_t>(m.dragNodes), std::span<const uint32_t>(m.shiftNodes)}) {
     for (const uint32_t v : set) {
       const SceneNode& n = sc.nodes[v];
-      if (n.hidden) continue;
+      if (n.hidden || m.inert(v)) continue;
       const Point2 l{w.x - m.shiftOf(v).x, w.y - m.shiftOf(v).y};
       for (uint32_t p = 0; p < n.pinCount; ++p) {
         const ScenePin& pin = sc.pins[n.firstPin + p];
@@ -2001,7 +2022,7 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
     for (uint32_t c = c0; c <= c1; ++c) {
       const uint32_t cell = r * sc.grid.cols + c;
       for (uint32_t k = sc.grid.nodeBegin[cell]; k < sc.grid.nodeBegin[cell + 1]; ++k) {
-        if (m.lifted(sc.grid.nodeItems[k])) continue;
+        if (m.lifted(sc.grid.nodeItems[k]) || m.inert(sc.grid.nodeItems[k])) continue;  // (MX.11: too small)
         const SceneNode& n = sc.nodes[sc.grid.nodeItems[k]];
         for (uint32_t p = 0; p < n.pinCount; ++p) {
           const ScenePin& pin = sc.pins[n.firstPin + p];
@@ -2029,13 +2050,13 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
     for (size_t i = set.size(); i-- > 0;) {
       const SceneNode& n = sc.nodes[set[i]];
       const float lx = w.x - m.shiftOf(set[i]).x, ly = w.y - m.shiftOf(set[i]).y;
-      if (!n.hidden && lx >= n.x && lx <= n.x + n.w && ly >= n.y && ly <= n.y + n.h && inRoundBody(n, {lx, ly})) return {CanvasHit::Kind::Node, set[i]};
+      if (!n.hidden && !m.inert(set[i]) && lx >= n.x && lx <= n.x + n.w && ly >= n.y && ly <= n.y + n.h && inRoundBody(n, {lx, ly})) return {CanvasHit::Kind::Node, set[i]};
     }
   sc.grid.cellRange(w.x, w.y, w.x, w.y, c0, r0, c1, r1);
   const uint32_t cell = r0 * sc.grid.cols + c0;
   for (uint32_t k = sc.grid.nodeBegin[cell + 1]; k-- > sc.grid.nodeBegin[cell];) {
     const uint32_t i = sc.grid.nodeItems[k];
-    if (m.lifted(i)) continue;
+    if (m.lifted(i) || m.inert(i)) continue;
     const SceneNode& n = sc.nodes[i];
     if (!n.hidden && w.x >= n.x && w.x <= n.x + n.w && w.y >= n.y && w.y <= n.y + n.h && inRoundBody(n, w)) return {CanvasHit::Kind::Node, i};
   }
@@ -2288,7 +2309,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     const CableSim::Box& bx = sim.bounds(i);
     if (bx.x1 < w0.x - pad || bx.x0 > w1.x + pad || bx.y1 < w0.y - pad || bx.y0 > w1.y + pad) continue;
     const CableRef& c = cables[i];
-    if (!picked(c)) continue;
+    if (!picked(c) || boxed(c.fromNode) || boxed(c.toNode)) continue;  // MX.11: inside an area drawn as boxes: none
     const SceneWire& sw = sc.wires[c.wire];
     const std::span<const Point2> P = sim.points(i);
     CableDraw d;
@@ -2521,7 +2542,7 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
   thread_local std::vector<PortDraw> draws;
   draws.clear();
   for (const OrbitRef& o : orbits) {
-    if (!showNode(o.node) || sc.nodes[o.node].hidden) continue;
+    if (!showNode(o.node) || sc.nodes[o.node].hidden || boxed(o.node)) continue;
     const Point2 p = orbitPos(o, true);
     if (p.x < w0.x - pad || p.x > w1.x + pad || p.y < w0.y - pad || p.y > w1.y + pad) continue;
     const float r = kOrbitPortR * nodeScale(o.node) * s();
@@ -2538,7 +2559,7 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
   // BR.patch-io: sockets, drawn as the ports are (where their node's layer has them now).
   for (const SocketRef& k : sockets) {
     const ScenePin& pin = sc.pins[k.pin];
-    if (!pin.visible || !showNode(pin.node)) continue;
+    if (!pin.visible || !showNode(pin.node) || boxed(pin.node)) continue;  // (MX.11)
     const Point2 sh = shiftOf(pin.node);
     const Point2 p{pin.x + sh.x, pin.y + sh.y};
     if (p.x < w0.x - pad || p.x > w1.x + pad || p.y < w0.y - pad || p.y > w1.y + pad) continue;
@@ -2752,9 +2773,11 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   if (lod != Lod::Far) {
     if (m.paintPass >= 1) {  // the lifted blocks (TX.drag-grow: or a shift layer's nodes) and the wires between them
       m.visNodes.clear();
+      m.boxNodes.clear();
       for (const uint32_t v : m.nodesOfLayer(static_cast<uint8_t>(m.paintPass))) {
         const SceneNode& n = sc.nodes[v];
-        if (!n.hidden && n.x <= w1.x + pad && n.x + n.w >= w0.x - pad && n.y - 12.0f <= w1.y + pad && n.y + n.h >= w0.y - pad) m.visNodes.push_back(v);
+        if (!n.hidden && n.x <= w1.x + pad && n.x + n.w >= w0.x - pad && n.y - 12.0f <= w1.y + pad && n.y + n.h >= w0.y - pad)
+          (m.boxed(v) ? m.boxNodes : m.visNodes).push_back(v);
       }
       m.visSegs.clear();
       for (const uint32_t g : m.liftSegs)
@@ -2951,6 +2974,9 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       const float y0 = o.y + bw, y1 = o.y + std::round(16.0f * s) - std::ceil(bw * 0.5f);
       if (x1 > x0 && y1 > y0) dl.addRectFilled({x0, y0, x1, y1}, dimIf(v, C.subcircuitTitle));
     }
+    // MX.11: nodes too small on screen for their detail: their outlines (a faced one: paintFaces).
+    for (const uint32_t v : m.boxNodes)
+      if (!m.faced(v)) m.boxOutline(dl, v, strokeOf(v));
   }
 
   // ---- TMM.4: faces, at every level of detail ----
@@ -2975,7 +3001,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       const SceneWire& sw = sc.wires[w];
       if (sw.control == UINT32_MAX || sw.cable || sw.hidden || sw.pointCount < 2 || sw.toPin >= sc.pins.size() || !m.showWire(w)) continue;
       const uint32_t v = sc.pins[sw.toPin].node;
-      if (!m.faced(v)) continue;
+      if (!m.faced(v) || m.boxed(v)) continue;
       const SceneNode& n = sc.nodes[v];
       if (n.hidden || n.x > w1.x + pad || n.x + n.w < w0.x - pad || n.y > w1.y + pad || n.y + n.h < w0.y - pad) continue;
       const auto& hosted = m.faces[static_cast<size_t>(m.faceOf[v])];
@@ -3033,7 +3059,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     const bool pins = m.view.zoom >= kPinLabelZoom;
     for (const SceneLabel& lb : sc.labels) {
       if (lb.role == SceneLabel::Role::Pin && !pins) continue;
-      if (lb.node != UINT32_MAX ? !m.showNode(lb.node) : m.paintPass >= 1) continue;  // TX.block-drag
+      if (lb.node != UINT32_MAX ? !m.showNode(lb.node) || m.boxed(lb.node) : m.paintPass >= 1) continue;  // TX.block-drag; MX.11
       if (lb.node != UINT32_MAX && lb.role != SceneLabel::Role::Caption && m.faced(lb.node)) continue;  // TMM.4: label-free
       if (lb.node != UINT32_MAX && lb.node < m.nodeStamp.size()) {
         const SceneNode& n = sc.nodes[lb.node];

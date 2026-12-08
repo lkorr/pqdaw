@@ -2408,6 +2408,8 @@ std::vector<ProjectPatchView::Place> ProjectPatchView::places() const {
   out.reserve(patch_.nodes.size());
   for (const Node& n : patch_.nodes) {
     if (n.kind != NodeKind::Device || !n.device.valid() || n.band >= patch_.bands.size()) continue;
+    // MX.11: a block in a circuit area is where the area's fit puts its place (its place is kept as it is).
+    if (n.capsule != kNone && n.capsule < patch_.nodes.size() && patch_.nodes[n.capsule].circuit) continue;
     graph::Point2 o{patch_.bands[n.band].x0, patch_.bands[n.band].y};
     if (n.capsule != kNone && n.capsule < patch_.nodes.size()) o = {patch_.nodes[n.capsule].frameX0, patch_.nodes[n.capsule].frameY0};
     const bool capsule = n.group && n.groupOpen;

@@ -280,6 +280,27 @@ struct Node {
   };
   std::vector<MiniBox> mini;
   std::vector<graph::Point2> miniWires;  // pairs of points (unit square): a straight line per wire
+  // MX.11 CIRCUIT AREAS (docs/plans/MX.md "MX.11"; pq/document/panel.h kCircuitKind): a closed group drawn as its panel
+  // whose panel has a circuit area (`circuit`: a Math module of more than one operation) holds its interior IN that area
+  // as real nodes — no open / close state, no mode. Its members but those the area's bindings leave out (on the face
+  // already: letters, typed values, Tolerance) are blocks of the model (`areaKids`: their `capsule` is the group's node,
+  // so a drag of the group carries them and the push keeps them apart among themselves; a member that is a group is
+  // drawn closed there, recursively with its own area), laid out by the group's circuit layout (circuitLayout; a place
+  // stored in the group, doc::PatchNudge::placeIn, wins) and fitted into the area, centred, `areaScale` world units per
+  // unit of their places (never larger than the group's own scale: Node::frameScale of each). What a left-out member
+  // feeds into them or into the group's Out enters through the sockets of `areaIn` (a Terminal strip on the area's left
+  // edge: one output per such member and port, keyed "<port>@<member id>", labelled by the member's name), the group's
+  // Out through `areaOut` (on its right edge). (areaX, areaY, areaW, areaH): the area in world units.
+  // LEVEL OF DETAIL from the on-screen scale of what is inside (canvas zoom × areaScale), the circuit canvas's steps:
+  // under metrics::kAreaDetailZoom its blocks are drawn as box outlines (no faces, cables, sockets or labels: nothing
+  // laid out or drawn), from it in full; from metrics::kAreaEditZoom they take the pointer (drag, wire, delete, Tab adds
+  // into the group, a child's equation typed) — below that every press on the area is the face's. `minZoom` / `boxZoom`
+  // on each node in an area (its kids and sockets, any depth): the canvas zooms where those steps begin (0: always).
+  bool circuit = false;
+  float areaX = 0.0f, areaY = 0.0f, areaW = 0.0f, areaH = 0.0f, areaScale = 1.0f;
+  uint32_t areaIn = 0xFFFFFFFFu, areaOut = 0xFFFFFFFFu;
+  std::vector<uint32_t> areaKids;
+  float minZoom = 0.0f, boxZoom = 0.0f;
   // TX.orbit-ports (pq/views/circuit/orbit.h): a closed device block's main input (inputs[mainIn]) and main output
   // (outputs[0]) orbit its outline (circle for a round face, the rounded rect of its face / panel / body otherwise): `at`
   // is the settled port (the angle that makes its cables shortest, or the pinned one: doc::PatchNudge's pins), where
@@ -455,6 +476,11 @@ inline constexpr float kTuningOpenW = 320.0f, kTuningOpenH = 432.0f, kTuningHead
 inline constexpr float kTuningWheelW = 560.0f;
 inline constexpr float kTuningGap = 40.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
+// MX.11 (Node "CIRCUIT AREAS"): the on-screen scales (canvas zoom × the area's scale) where an area's inside is drawn in
+// full (circuit::CircuitCanvas::kFarZoom's step) and edited (kNearZoom's: titles and pins); the margin round its blocks
+// inside the area, in the units of their places (the sockets' room left and right, a pad above and below).
+inline constexpr float kAreaDetailZoom = 0.3f, kAreaEditZoom = 0.75f;
+inline constexpr float kAreaSideRoom = 28.0f, kAreaPad = 12.0f;
 inline constexpr float kValueKnobW = 48.0f, kValueKnobH = 56.0f;      // GU.5b: a value block's knob
 inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title strip (above the editor's picture)
 // BR.S: a node editor's foot (under its picture and strip): its resize grip sits there, not over the picture's corner

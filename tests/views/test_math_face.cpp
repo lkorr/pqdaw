@@ -746,6 +746,12 @@ TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open 
     const doc::ops::EditResult e = doc::ops::setMathEquation(*r.ctx.doc(), r.ctx.store().ids(), r.g, text);
     REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
     REQUIRE(r.ctx.store().dispatch(e->command).ok());
+    // (The host's window grows with the face — MX.11: an equation of several operations adds the circuit area — so the
+    // panel is drawn at its own size, as on the canvas at zoom 1, not shrunk into the first face's window.)
+    const doc::Panel* p = doc::findDevice(*r.ctx.doc(), r.g).device->panel.get();
+    REQUIRE(p != nullptr);
+    r.d->resize(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
+    r.d->tree().layoutNow();
   };
   set(longer);
   r.d->step();

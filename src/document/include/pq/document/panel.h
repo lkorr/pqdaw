@@ -204,6 +204,15 @@ class DeviceIndex;  // model.h (FD.8): the same with `list`'s index, for callers
 PanelPtr prunePanel(const PanelPtr& panel, const DeviceIndex& index, DeviceId group);
 // A copy with every binding's device mapped through `map` (old → new; an id not in it is kept as it is).
 Panel remapPanel(const Panel& p, std::span<const std::pair<DeviceId, DeviceId>> map);
+// ---- MX.11: the circuit area ---------------------------------------------------------------------------------------
+// An element of kind kCircuitKind is a framed region of the face that IS its group's interior (docs/plans/MX.md
+// "MX.11"): the project patch draws the group's members inside it as real blocks (their own faces, their cables), fitted
+// into the rect, its level of detail and its interaction from their on-screen scale (zoomed out a miniature, zoomed in
+// editable in place). Slot 0: a Data binding naming the group. Every further slot: a Data binding naming a member the
+// region does NOT draw (it is on the face already: a Math module's letters and their typed values, its Tolerance); what
+// such a member outputs into a drawn block, or into the group's Out, enters the region through a socket on its left
+// edge (the group's Out a socket on its right edge). The document never interprets it.
+inline constexpr std::string_view kCircuitKind = "circuit";
 // ---- GU.6: embedded child panels ---------------------------------------------------------------------------------
 // A child group left whole on its parent's panel is an element of kind kEmbedKind bound (slot 0) to the child by a Panel
 // binding: the child's panel drawn live inside the element's rect (its own elements, the same controls). The child's
