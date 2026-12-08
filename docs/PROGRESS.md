@@ -2267,3 +2267,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_dsp TD.1 6/6 + atom silence/lane/RT 54/54; pq_tests_meta 54/54; pq_tests_playback TD.1 2/2; -Affected -Slow 95/96 → 2 expected lowering goldens re-recorded (Envelope key carries Mode), pq_tests_document 451/451; ship pq_bench_dsp link OK.
 - Perf / CPU-efficiency check: atom vs float64 model ≤ 7.7e-6; float32 rejected (0.97 error on the tone fade-in: sqrt cancellation); ship 2.72 µs / 128 frames (≈ 21 ns per stereo frame, ≈ 0.1 % of a core); latency-bound on the env1 divide chain.
 - Notes: Threshold default 0.5 (sweep: every drum bang inside the 2 ms Lookahead up to 0.55); Amount 0 where the model's mix is 0 (sleepable); global audio only; Envelope Mode chips → TD.2; not checked live.
+
+## 2026-12-08 · TD.2 · task/TD.2-transient-face
+- Did: Transient Detector face (2 s scrolling scope: level grey, Amount accent, bang ticks, draggable dashed Threshold line; Threshold / Retrigger / Focus, Amount modsource + Amount / Bang jacks, Lookahead tabs, Sidechain); Envelope Gate | Trigger chips; scope `mode` trigger | scroll, `seconds`, `colours`, `ticks`, level line from a Control binding (no extra tap) — general.
+- Verified: pq_tests_views default tier pass; pq_tests_document pass after re-recording the stale `audio` fixture; test_transient_face 4/4 through real dispatch. Goldens: 2 new, 28 moved by the taller Envelope panel (orchestrator viewed envelope, operator, detector).
+- Perf / CPU-efficiency check: scroll folds only new frames into 512 min/max columns; level line no tap; level trace = 3 element-wise atoms.
+- Notes: embedded Envelope (WT Synth, Operator, Sampler) draws ≈ 12 % smaller; tick colour `ink` (grey) — REVIEW asks; not checked live.
