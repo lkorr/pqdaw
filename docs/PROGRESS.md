@@ -2220,3 +2220,17 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: after the rebase onto ed604157, `-Target pq_tests_views,pq_tests_document`: document 430/430; a views shard SIGSEGV'd on another thread (test_engine_elements.cpp, untouched; the known flake), pq_tests_views.exe re-run 1269/1269. New views case "spread inverts (SL.4)" (real dispatch, 3 zooms); test_lane_tabs FD.12 "lo > hi: swapped" now expects lo > hi kept (behaviour changed on the user's request).
 - Perf / CPU-efficiency check: UI + one op; no audio path.
 - Notes: a Ctrl press near the top of a dial sometimes did not start a drag at some zooms (possible existing hit-test gap, not investigated); not checked live.
+
+## 2026-12-08 · MX.11 · task/MX.11-math-circuit-area
+- Did: general `circuit` panel element (`panel.h kCircuitKind`, views `circuit_element.cpp`); `mathPanel` adds it to
+  every multi-operation Math module (284×132 full face, 164×96 compact). The interior is real scene content (project
+  patch `Node::areaKids`, nested areas recursive), fitted into the area; letters enter on the left edge, Out leaves on the
+  right. Per-node LOD (`SceneNode::minZoom` / `boxZoom`): outline below on-screen 0.3, no pointer below 0.75.
+- Verified: `-Target pq_tests_views -TestRegex pq_tests_views` after rebase onto fc1f0909: 1277/1277;
+  `pq_tests_document`: pass. New tests/views/test_math_circuit_area.cpp through real window dispatch (wire, delete,
+  inner equation, Tab-add, miniature click does not edit; undo each).
+- Perf / CPU-efficiency check: inner faces not laid out / painted / polled below the detail zoom (asserted for a
+  20-op module at zoom 1); inner faces compact, no trace taps (asserted); frame at zoom 1: 1-op face 5.2 ms vs 20-op
+  with area 6.3 ms (render incl. readback, median of 40).
+- Notes/blockers: goldens new math-area-{face,zoomed,nested}, re-recorded math-face-{1var,2var,4var,error} (taller
+  face). Untested: drag an inner block, drop from outside; S-resize inside no effect. Q?-MX.11-a…c. Not checked live.

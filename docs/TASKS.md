@@ -1135,7 +1135,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 ## MX.9–MX.12 · Math is a container of Math modules: inner circuit, delays, plot (user 2026-12-08; plan docs/plans/MX.md "MX.9–MX.12"; design restated and accepted)
 - [x] **MX.9 Equation ↔ circuit of single-op Math modules** *(merged; Q?-MX.9-a…d; open: 12 equations +13 atoms, plain group one-way → MX.10)* (plan §MX.9): one child Math module per operation, cross-operation peepholes (muladd …) as a pass over the flattened graph, circuit → equation printer, one sync hook (inner edit rewrites the equation; not printable → plain group)
 - [ ] **MX.10 Delays: `z^-n`, `X[-n]`, `y` feedback** (plan §MX.10; after MX.9): delay = single-op Math holding `z1`, stateful reference evaluator, one-pole + biquad tests
-- [ ] **MX.11 Circuit area on the Math face** 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
+- [x] **MX.11 Circuit area on the Math face** *(merged; Q?-MX.11-a…c; open: inner drag / drop-in untested, max zoom 8 limits deep editing, not checked live)* 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
 - [ ] **MX.12 Function plot** 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
 
