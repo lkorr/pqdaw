@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "kernels_common.h"
+#include "pq/core/cpu.h"
 #include "pq/core/voice_tap.h"
 #include "pq/dsp/frame_table.h"
 #include "pq/dsp/frame_table_slot.h"
@@ -24,16 +25,16 @@ constexpr uint32_t kFadeChunk = kFrameTableFadeChunk;
 
 static_assert(sizeof(FrameReadState) == offsetof(WavetablePosState, generation));
 
-template <uint32_t L, bool kPosSpl>
+template <uint32_t L, bool kPosSpl, bool kWide>
 inline void readSpan(const FrameTableView& t, FrameReadState& st, const float* phase, const float* pos, uint32_t n,
                      float* out) noexcept {  // RT-safe
-  if constexpr (L == 1) readFrameTableL1(t, st, phase, pos, !kPosSpl, n, out);
-  else readFrameTableL8(t, st, phase, pos, !kPosSpl, n, out);
+  if constexpr (L == 1) readFrameTableL1(t, st, phase, pos, !kPosSpl, n, out, kWide);
+  else readFrameTableL8(t, st, phase, pos, !kPosSpl, n, out, kWide);
 }
 
 // n frames, crossfaded while the state's fade runs (AU.fold: from the table it played to the newest, chunk by chunk;
 // a fade that ends inside the call is followed by the next one if a newer table waits).
-template <uint32_t L, bool kPosSpl>
+template <uint32_t L, bool kPosSpl, bool kWide>
 void readFading(const FrameTableSlot::Entry& newest, WavetablePosState& s, FrameReadState& rs, const float* phase,
                 const float* pos, uint32_t n, float* out) noexcept {  // RT-safe
   const uint32_t fadeFrames = frameTableFadeFrames(newest.view.sampleRate);
@@ -44,22 +45,22 @@ void readFading(const FrameTableSlot::Entry& newest, WavetablePosState& s, Frame
     const float* ps = kPosSpl ? pos : pos + static_cast<size_t>(f0) * L;
     float* o = out + static_cast<size_t>(f0) * L;
     if (fd.from == nullptr) {
-      readSpan<L, kPosSpl>(fd.to->view, rs, ph, ps, n - f0, o);
+      readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, n - f0, o);
       return;
     }
     uint32_t m = n - f0 < kFadeChunk ? n - f0 : kFadeChunk;
     if (s.fadeLeft < m) m = s.fadeLeft;
     alignas(32) float old[kFadeChunk * L];
     FrameReadState ro = rs;  // the reader state depends only on the phases: both reads see the same history
-    readSpan<L, kPosSpl>(fd.from->view, ro, ph, ps, m, old);
-    readSpan<L, kPosSpl>(fd.to->view, rs, ph, ps, m, o);
+    readSpan<L, kPosSpl, kWide>(fd.from->view, ro, ph, ps, m, old);
+    readSpan<L, kPosSpl, kWide>(fd.to->view, rs, ph, ps, m, o);
     frameTableFadeMix(o, old, m, L, fadeFrames, s.fadeLeft);
     s.fadeLeft -= m;
     f0 += m;
   }
 }
 
-template <uint32_t L, bool kPhaseSpl, bool kPosSpl>
+template <uint32_t L, bool kPhaseSpl, bool kPosSpl, bool kWide>
 void wavetablePosK(const KernelArgs& a) noexcept {  // RT-safe
   if (a.frames == 0) return;
   auto& s = *static_cast<WavetablePosState*>(a.state);
@@ -77,12 +78,12 @@ void wavetablePosK(const KernelArgs& a) noexcept {  // RT-safe
       for (uint32_t l = 0; l < L; ++l) buf[f * L + l] = phase[l];
     for (uint32_t done = 0; done < a.frames;) {
       const uint32_t n = a.frames - done < kChunk ? a.frames - done : kChunk;
-      readFading<L, kPosSpl>(e, s, rs, buf, kPosSpl ? pos : pos + static_cast<size_t>(done) * L, n,
+      readFading<L, kPosSpl, kWide>(e, s, rs, buf, kPosSpl ? pos : pos + static_cast<size_t>(done) * L, n,
                              out + static_cast<size_t>(done) * L);
       done += n;
     }
   } else {
-    readFading<L, kPosSpl>(e, s, rs, phase, pos, a.frames, out);
+    readFading<L, kPosSpl, kWide>(e, s, rs, phase, pos, a.frames, out);
   }
   std::memcpy(&s, &rs, sizeof(rs));
   VoiceTap* tap = slot.tap();
@@ -90,6 +91,8 @@ void wavetablePosK(const KernelArgs& a) noexcept {  // RT-safe
   // TMM.12-fix1: whether the JIT may compute this block's next frames inline (atom_state.h WavetablePosState).
   s.sineOn = !watched && s.fadeLeft == 0 && s.generation == e.generation &&
              frameTableSineCoefs(e.view, kPosSpl ? pos : nullptr, L, s.sineDc, s.sineAmp, s.sineTh);
+  if (s.sineOn)  // PX.6: the inline frames take 2θ (half turns: fastSinPi's argument)
+    for (float& th : s.sineTh) th += th;
   if (!watched) return;
   float position[8];
   const float* lastPos = kPosSpl ? pos : pos + static_cast<size_t>(a.frames - 1) * L;
@@ -112,14 +115,19 @@ void voiceTapK(const KernelArgs& a) noexcept {  // RT-safe
   tap->write(s.group, L, x, kSpl ? 0u : L, a.frames, false, nullptr, inc);
 }
 
+template <uint32_t L, bool kWide>
+KernelFn wavetablePosOf(uint32_t m) noexcept {
+  switch (m & 3u) {
+    case 0: return &wavetablePosK<L, false, false, kWide>;
+    case 1: return &wavetablePosK<L, true, false, kWide>;
+    case 2: return &wavetablePosK<L, false, true, kWide>;
+    default: return &wavetablePosK<L, true, true, kWide>;
+  }
+}
+// PX.6: the readers' AVX-512 sine path where the host has it (F + DQ: _mm512_broadcast_f32x8; the lookup runs off the\n// audio thread).
 template <uint32_t L>
 KernelFn wavetablePosFor(uint32_t m) noexcept {
-  switch (m & 3u) {
-    case 0: return &wavetablePosK<L, false, false>;
-    case 1: return &wavetablePosK<L, true, false>;
-    case 2: return &wavetablePosK<L, false, true>;
-    default: return &wavetablePosK<L, true, true>;
-  }
+  return cpuFeatures().avx512f && cpuFeatures().avx512dq ? wavetablePosOf<L, true>(m) : wavetablePosOf<L, false>(m);
 }
 
 }  // namespace

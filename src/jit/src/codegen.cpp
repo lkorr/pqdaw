@@ -44,9 +44,8 @@ using llvm::Value;
 // The kernels' constants (src/dsp/src/kernels_math.cpp, kernels_gen.cpp), as the same float literals.
 constexpr float kLn2 = 0.693147180559945309f;
 constexpr float kLog2e = 1.44269504088896341f;
-constexpr float kTwoPi = 6.28318530717958648f;
 constexpr float kBelowOne = 0.99999994f;
-constexpr float kTwoPiOver2p32 = 1.46291807926715968e-09f;
+constexpr float k2pm31 = 4.656612873077392578125e-10f;  // 2^-31
 constexpr float k2pm24 = 5.9604644775390625e-08f;
 
 // Code-size caps for fused runs (opCost units ≈ instructions per chunk; T1b.1-fix1, measured in bench/RESULTS.md).
@@ -1913,7 +1912,7 @@ private:
       case Atom::GainToDbFast: out(v.mul(pq::detail::fm::log2<IrFm>(a[0]), v.cf(6.02059991327962390f))); return;
       case Atom::Const: out(a[0]); return;
       case Atom::SinePhase:
-        out(pq::detail::fm::sin<IrFm>(v.mul(v.sub(a[0], v.round(a[0])), v.cf(kTwoPi))));
+        out(pq::detail::fm::sinPi<IrFm>(v.add(v.sub(a[0], v.round(a[0])), v.sub(a[0], v.round(a[0])))));  // dsp SinePhaseOp
         return;
       case Atom::Clip: out(v.min(v.max(a[0], a[1]), a[2])); return;
       case Atom::Lerp: out(v.fma(a[2], v.sub(a[1], a[0]), a[0])); return;
@@ -2112,7 +2111,7 @@ private:
             B_.CreateAlignedLoad(f32_, B_.CreateConstInBoundsGEP1_64(llvm::Type::getInt8Ty(C_), statePtr(sp), 40), llvm::Align(8)), v.width());
         ph = v.selecti(v.asI(a[1]), v.ci(0), ph);
         if (op.kernel == Atom::Phasor) out(v.mul(v.toFloat(v.srli(ph, 8)), v.cf(k2pm24)));
-        else out(pq::detail::fm::sin<IrFm>(v.mul(v.toFloat(ph), v.cf(kTwoPiOver2p32))));
+        else out(pq::detail::fm::sinPi<IrFm>(v.mul(v.toFloat(ph), v.cf(k2pm31))));  // dsp phaseToSine
         // dsp PhasorK::increment: NaN hz → 0 Hz, then clamped to ±sr/2.
         Value* h = v.min(v.max(v.band(v.eq(a[0], a[0]), a[0]), v.neg(halfSr)), halfSr);
         ph = v.addi(ph, v.roundMulToInt(h, scale));
@@ -2180,15 +2179,15 @@ private:
     llvm::BasicBlock* join = llvm::BasicBlock::Create(C_, "wt_join", F_);
     llvm::MDBuilder md(C_);
     B_.CreateCondBr(on, fast, slow, md.createBranchWeights(63, 1));
-    // Inline: dc + amp·sin(2π(r + θ)), r = p − round(p), NaN → 0 (frame_table_read.cpp sineStep).
+    // Inline: dc + amp·sinPi(2r + 2θ), r = p − round(p), NaN → 0 (frame_table_read.cpp sineStep; sineTh holds 2θ).
     B_.SetInsertPoint(fast);
     using S = dsp::WavetablePosState;
     auto off = [](std::size_t o) { return static_cast<uint32_t>(o); };
     Value* r = v.sub(p, v.round(p));
     r = v.band(r, v.eq(r, r));
-    Value* x = v.mul(v.add(r, ldF(sp, off(offsetof(S, sineTh)), v)), v.cf(kTwoPi));
+    Value* h = v.fma(r, v.cf(2.0f), ldF(sp, off(offsetof(S, sineTh)), v));
     Value* yFast =
-        v.fma(ldF(sp, off(offsetof(S, sineAmp)), v), pq::detail::fm::sin<IrS>(x), ldF(sp, off(offsetof(S, sineDc)), v));
+        v.fma(ldF(sp, off(offsetof(S, sineAmp)), v), pq::detail::fm::sinPi<IrS>(h), ldF(sp, off(offsetof(S, sineDc)), v));
     // The reader state (frame_table_ops.h phaseDelta): |Δphase| wrapped to [0, ½], NaN → 0; then the phase.
     Value* d = v.sub(p, ldF(sp, off(offsetof(S, prevPhase)), v));
     d = v.max(v.abs(v.sub(d, v.round(d))), v.zero());

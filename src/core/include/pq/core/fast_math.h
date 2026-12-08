@@ -47,6 +47,11 @@ inline constexpr float kFastLog2MaxRelErrNear1 = 4.0e-7f; // measured 3.2e-7
 inline constexpr float kFastSinMaxArg = 65536.0f;
 inline constexpr float kFastSinMaxAbsErr = 1.5e-7f;  // measured 1.15e-7
 //
+// fastSinPi(h) PX.6: sin(π·h), h in half turns, domain |h| ≤ kFastSinPiMaxArg: max absolute error kFastSinPiMaxAbsErr
+//              against sin(π·double(h)). NaN / ±inf → NaN. The oscillators' sine (phase in turns: h = 2·frac).
+inline constexpr float kFastSinPiMaxArg = 2097152.0f;   // 2^21
+inline constexpr float kFastSinPiMaxAbsErr = 1.5e-7f;  // 1.44e-7 over [−½, ½] (float emulation)
+//
 // fastTan(x)   domain |x| < π/2 (intended for the bilinear prewarp g = tan(π·fc/fs), fc < fs/2): max relative
 //              error kFastTanMaxRelErr, including right up to the pole. Input is clamped to ±kFastTanMaxArg (the
 //              largest float below π/2), so for any non-NaN input the result is finite (|tan| ≤ ~1.4e7):
@@ -195,6 +200,25 @@ inline typename S::F sin(typename S::F x) noexcept {  // RT-safe
   return S::bxor(s, sign);
 }
 
+// PX.6: sin(π·h), h in half turns, |h| ≤ 2^21. The oscillators' and the wavetable sine path's argument comes in
+// turns, so no radian reduction is needed: m = h + 1.5·2^23 rounds h to the nearest integer k in its low mantissa
+// bits (ties to even, as roundNearest), k = m − 1.5·2^23, t = h − k ∈ [−½, ½] (exact), sin(πh) = (−1)^k·sin(πt) with
+// the sign from m's lowest bit; sin(πt) = t·(π + t²·Q(t²)), Q = sin's P above with its coefficients scaled by π^(2i+3)
+// (max absolute error 1.44e-7 against sin(π·double(h)): 7 FP ops + 2 integer ops fewer than sin(2π·x) by the
+// radian route — one multiply, the radian round and two reduction FMAs, the float → int conversion).
+template <class S>
+inline typename S::F sinPi(typename S::F h) noexcept {  // RT-safe
+  const auto m = S::add(h, S::set(12582912.0f));
+  const auto t = S::sub(h, S::sub(m, S::set(12582912.0f)));
+  const auto u = S::mul(t, t);
+  auto q = S::set(0.07815085351467133f);
+  q = S::fma(q, u, S::set(-0.5985425710678101f));
+  q = S::fma(q, u, S::set(2.550116777420044f));
+  q = S::fma(q, u, S::set(-5.167712211608887f));
+  const auto s = S::mul(S::fma(q, u, S::set(3.14159274101257324f)), t);
+  return S::bxor(s, S::asF(S::template shl<31>(S::asI(m))));
+}
+
 // tan(x) for |x| < π/2. tan(x) = x·P(x²) / ((π/2 − x)(π/2 + x)): the pole is factored out explicitly, so
 // P(u), degree 4 in u = x² (minimax relative, 4.7e-8), is smooth over the whole interval and the relative
 // error stays flat up to the pole. π/2 ± x use a two-constant split (the first subtraction is exact near the
@@ -273,6 +297,7 @@ inline typename S::F atan2(typename S::F y, typename S::F x) noexcept {  // RT-s
 inline float fastExp2(float x) noexcept { return _mm_cvtss_f32(detail::fm::exp2<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastLog2(float x) noexcept { return _mm_cvtss_f32(detail::fm::log2<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastSin(float x) noexcept { return _mm_cvtss_f32(detail::fm::sin<detail::fm::V4>(_mm_set_ss(x))); }
+inline float fastSinPi(float h) noexcept { return _mm_cvtss_f32(detail::fm::sinPi<detail::fm::V4>(_mm_set_ss(h))); }
 inline float fastTan(float x) noexcept { return _mm_cvtss_f32(detail::fm::tan<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastTanh(float x) noexcept { return _mm_cvtss_f32(detail::fm::tanh<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastAtan2(float y, float x) noexcept {
@@ -284,6 +309,7 @@ inline float fastAtan2(float y, float x) noexcept {
 inline __m256 fastExp2(__m256 x) noexcept { return detail::fm::exp2<detail::fm::V8>(x); }
 inline __m256 fastLog2(__m256 x) noexcept { return detail::fm::log2<detail::fm::V8>(x); }
 inline __m256 fastSin(__m256 x) noexcept { return detail::fm::sin<detail::fm::V8>(x); }
+inline __m256 fastSinPi(__m256 h) noexcept { return detail::fm::sinPi<detail::fm::V8>(h); }
 inline __m256 fastTan(__m256 x) noexcept { return detail::fm::tan<detail::fm::V8>(x); }
 inline __m256 fastTanh(__m256 x) noexcept { return detail::fm::tanh<detail::fm::V8>(x); }
 inline __m256 fastAtan2(__m256 y, __m256 x) noexcept { return detail::fm::atan2<detail::fm::V8>(y, x); }

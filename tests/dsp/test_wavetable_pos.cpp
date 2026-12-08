@@ -443,7 +443,7 @@ TEST_CASE("wavetable_pos: sineOn and the lanes' coefficients (the JIT's inline f
   for (uint32_t l = 0; l < 8; ++l) {
     CHECK(k.st().sineDc[l] == sine->view().sine[0]);
     CHECK(k.st().sineAmp[l] == sine->view().sine[1]);
-    CHECK(k.st().sineTh[l] == sine->view().sine[2]);
+    CHECK(k.st().sineTh[l] == 2.0f * sine->view().sine[2]);  // PX.6: 2θ, the inline frames' half-turn offset
   }
   // A tap reader: the kernel writes the tap, so every frame must call it.
   slot.tap()->addReader();

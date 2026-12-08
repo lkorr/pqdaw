@@ -585,6 +585,11 @@ TEST_CASE("svf (SW.2): svfChain gives the bits of its calls in order (stereo EQ 
   // Singles (a channel reading its neighbour's output), a pattern x, in place, 9 units (more than one loop).
   checkChain({svfM(b1, 0, 2), svfM(b2, 2, 3), svfM(lo, -1, 4), svfM(hi, 3, 3), svfM(b1, 1, 5), svfM(b2, 0, 6),
               svfM(lo, 5, 5), svfM(hi, 6, 7), svfM(b1, 7, 7), svfM(b2, 4, 4), svfM(lo, 1, 2), svfM(hi, 0, 6)});
+  // PX.6: a mono EQ (each band reads the one before, all x Blk: no call pairs, the SingleUnits loop), one in place;
+  // and 9 such units (two loops).
+  checkChain({svfM(lo, 0, 2), svfM(b1, 2, 3), svfM(b2, 3, 3), svfM(hi, 3, 4)});
+  checkChain({svfM(lo, 0, 2), svfM(b1, 2, 3), svfM(b2, 3, 4), svfM(hi, 4, 5), svfM(lo, 5, 6), svfM(b1, 6, 7),
+              svfM(b2, 7, 2), svfM(hi, 2, 3), svfM(lo, 3, 4)});
   // Not chainable: four sections, a moving cutoff.
   ChainMember ramp = svfM(b2, 3, 5);
   ramp.rampCutoff = true;

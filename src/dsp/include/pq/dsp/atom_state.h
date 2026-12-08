@@ -133,7 +133,7 @@ struct alignas(32) WavetablePosState {
   uint64_t fromGen;
   float sineDc[8];
   float sineAmp[8];
-  float sineTh[8];
+  float sineTh[8];  // 2θ (half turns: fastSinPi's argument is 2r + 2θ)
 };
 
 // wavetable_live (TMM.8, pq/dsp/wave_live.h): per lane the previous phase, |Δphase|, synced phase ψ and its
