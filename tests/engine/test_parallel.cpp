@@ -1002,6 +1002,104 @@ patch M {
 
 TEST_CASE("SI.1 oracle: widen on three tracks and one reading two of them, g stepping (0 included), on the pool") { oracle(widenScenario); }
 
+// TD.1: the transient atom on the pool. Three tracks of noise bursts through a `transient` whose threshold is a param
+// stepping every few blocks (amount and bang out), a fourth detecting two of them; the master sums. Each unit's detector
+// state is its own: bit for bit.
+Result transientScenario(eng::AudioWorkers* w) {
+  const char* text = R"(
+patch WA {
+  param g = 0.5 [0..1]
+  out out : audio global stereo
+  a = noise(seed: 11) * gate_to_real(phasor(4) < 0.1) * 0.5
+  b = noise(seed: 12) * gate_to_real(phasor(5) < 0.1) * 0.5
+  x = transient(a, b, g)
+  out = pack(x, gate_to_real(x.bang))
+}
+patch WB {
+  param g = 0.3 [0..1]
+  out out : audio global stereo
+  a = noise(seed: 21) * gate_to_real(phasor(3) < 0.05) * 0.4
+  x = transient(a, a, g, focus: 3000)
+  out = pack(x, gate_to_real(x.bang))
+}
+patch WC {
+  param g = 0.7 [0..1]
+  in in : audio global stereo
+  out out : audio global stereo
+  x = transient(channel(in, 0), channel(in, 1), g)
+  out = pack(x, gate_to_real(x.bang))
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+ auto pr = graph::parseDetailed(text, "transient.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 240;
+  const float steps[] = {0.5f, 0.2f, 0.9f, 0.0f, 0.6f, 0.4f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 20 == 1)  // (after a block: the images are in) every unit's threshold: a different step of the list
+      for (uint32_t u = 0; u < 3; ++u) {  // (each patch's one param)
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 20 + u) % 6];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("TD.1 oracle: transient on three tracks and one reading two of them, the threshold stepping, on the pool") { oracle(transientScenario); }
+
 // SL.1: what the lowering makes of a STEREO-LANE cable, on the pool — per unit a stereo pair fanned out to 4 stereo
 // lanes (8 channels: L R L R …), the Matrix's Mix of 4 lanes on the left channels and on the right ones (the butterflies
 // of (2i + e, 2j + e), Mix a param that moves every few blocks), one whole-sample delay on the 8 channels with a lane's

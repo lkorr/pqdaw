@@ -4447,3 +4447,13 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   keeping their knobs.
 - **Choice:** (1): names and resolution exactly as the plan; only the list differs. A lane's Scale is All's + its
   offset / spread on every lane, own curve or not.
+
+## Q?-TD.1-a · 2026-12-08 · TD.1 · The Transient Detector's prefilter at rates other than 48 kHz
+- **Context:** ST4b's sidechain SVF computes a1 = 1 / (1 + k·g²) (no k·g term): the textbook SVF with damping g·(k − 1),
+  so its resonance follows the rate — +23.6 dB at 1 kHz at 48 kHz, +29.9 dB at 96 kHz — and the detector hears a
+  different signal at each rate.
+- **Options:** (1) ST4b's filter as it is (rate-dependent detection); (2) fixed to its 48 kHz shape at every rate.
+- **Choice:** (2) (decided with the task): g = tan(π·fc / fs) prewarped at fc and the damping tan(π·fc / 48 kHz)·(k − 1)
+  of the 48 kHz filter (`pq/dsp/transient.h`), written so that at 48 kHz the coefficients are the model's bit for bit.
+  The peak is +23.6 ± 0.2 dB at 1 kHz at 44.1, 48 and 96 kHz (tests/dsp/test_transient.cpp). The envelope times are
+  ST4b's in seconds at every rate (as the model computes them).
