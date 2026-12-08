@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include "pq/app/project_link.h"
+#include "pq/document/lanes.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/imager.h"
@@ -364,10 +365,9 @@ void ProjectLink::refreshMetaSamples() {
         continue;
       const doc::Device* d = doc::findDevice(p, m.device).device;
       if (d == nullptr) continue;  // gone in the newest snapshot; the next compile frees the slot
-      const doc::MetaInstance* inst = d->metaAt(m.path);
-      meta::DataPtr data;
-      if (inst != nullptr && inst->type == m.type->id && inst->data != nullptr) data = inst->data;
-      else if (m.type->defaultData != nullptr) data = m.type->defaultData();
+      // SL.5: a lane instance's own record (doc::metaLaneData) — a data edit of one lane re-prepares that lane only
+      // (the others' bindings are unchanged: `same` below).
+      const meta::DataPtr data = doc::metaLaneData(*m.type, d->metaAt(m.path), m.instance, m.lanes);
       Want w;
       w.id = id;
       w.slot = m.sample;

@@ -23,6 +23,12 @@ uint32_t LaneReplicas::anchorOf(uint32_t helperWire) const noexcept {
   return it != helperWires.end() && it->id == helperWire ? it->anchor : 0u;
 }
 
+uint32_t LaneReplicas::lanes(uint32_t id) const noexcept {
+  const uint32_t o = original(id);
+  const auto it = std::lower_bound(members.begin(), members.end(), o, [](const auto& m, uint32_t x) { return m.first < x; });
+  return it != members.end() && it->first == o ? it->second : 0u;
+}
+
 namespace {
 
 // Ids the lowering makes nodes from stay below (2^32 − kEntityNodeBase) / 48 ≈ 89.4 million (lower.h nodeIdFor).
@@ -147,10 +153,13 @@ public:
     rep_.helperBase = base_ * kMaxReplicaLanes;
     rep_.helperWires = std::move(anchors_);  // (made in ascending id order)
     rep_.dropped = std::move(dropped_);
+    std::sort(members_.begin(), members_.end());
+    rep_.members = std::move(members_);
     return true;
   }
 
 private:
+  std::vector<std::pair<uint32_t, uint32_t>> members_;  // SL.5: LaneReplicas::members
   uint32_t helperId() { return next_ < kIdLimit ? next_++ : next_; }
   uint32_t copyId(uint32_t id, uint32_t k) const noexcept { return k == 0 ? id : base_ * k + id; }
 
@@ -239,6 +248,7 @@ private:
         replaced_[m->id.value] = std::move(x);
       }
       if (roles_.at(m->id.value) != Role::Cloned) continue;
+      members_.emplace_back(m->id.value, g.n);  // SL.5
       for (uint32_t k = 1; k < g.n; ++k) {
         auto x = std::make_shared<Device>(*m);
         x->id = DeviceId{copyId(m->id.value, k)};

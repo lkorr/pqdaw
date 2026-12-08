@@ -2112,6 +2112,8 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     m.device = r.device;
     m.path = r.path;
     m.index = r.request.index;
+    m.instance = r.instance;  // SL.5
+    m.lanes = r.lanes;
     m.modulated = r.modulated;
     if (m.kind == meta::ResourceKind::Sample &&
         (m.convolve != r.request.convolve || m.imager != r.request.imager)) {  // CV.1 / SI.1: (re)built on publish
@@ -2287,9 +2289,7 @@ void ProjectLink::refreshMetaTables() {
   auto dataOf = [](const MetaSlot& m, const doc::Project& p) -> meta::DataPtr {
     const doc::Device* d = doc::findDevice(p, m.device).device;
     if (d == nullptr) return nullptr;
-    const doc::MetaInstance* inst = d->metaAt(m.path);
-    const bool own = inst != nullptr && inst->type == m.type->id && inst->data != nullptr;
-    return own ? inst->data : m.type->defaultData != nullptr ? m.type->defaultData() : nullptr;
+    return doc::metaLaneData(*m.type, d->metaAt(m.path), m.instance, m.lanes);  // SL.5: its lane's record
   };
   auto tableSlot = [](const MetaSlot& m) {
     return m.live && m.kind == meta::ResourceKind::FrameTable && m.table && m.type != nullptr && m.type->frameTable != nullptr;

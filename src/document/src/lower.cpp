@@ -545,7 +545,9 @@ private:
       m.type = std::string(type.id);
       m.request = r;
       m.slot = r.index < slots.size() ? slots[r.index] : 0;
-      m.data = inst != nullptr ? inst->data : type.defaultData != nullptr ? type.defaultData() : nullptr;
+      // SL.5 (lanes.h "Lane data"): lane `instance`'s record of the N the engine is replicated over (none: All's).
+      m.lanes = reps != nullptr ? reps->lanes(d.id.value) : 0u;
+      m.data = metaLaneData(type, inst, instance, m.lanes);
       m.modulated = modulated;
       u_.metaResources.push_back(std::move(m));
     }

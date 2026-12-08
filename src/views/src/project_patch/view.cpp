@@ -1374,11 +1374,22 @@ ViewContext::LaneSpreadTool toolOf(const ViewContext& ctx, doc::DeviceId module)
   return t;
 }
 // The tool's last control, while it is still one of the module's controls (and, `withSpread`, has a spread).
+// SL.5: a native engine's data knob (t.lastField) as well as a value block.
 const doc::Device* lastControl(const doc::Project& p, const ViewContext::LaneSpreadTool& t, bool withSpread) {
   if (!t.last.valid()) return nullptr;
+  if (!t.lastField.empty()) {
+    const doc::DeviceLoc l = doc::findDevice(p, t.last);
+    if (l.device == nullptr || !doc::isMetaDevice(*l.device) || !doc::groupContains(l.list(), t.module, t.last)) return nullptr;
+    return !withSpread || doc::controlSpread(*l.device, t.lastField).on ? l.device : nullptr;
+  }
   for (const doc::Device* d : doc::laneTabBlocks(p, t.module))
     if (d->id == t.last) return !withSpread || doc::laneSpread(*d).on ? d : nullptr;
   return nullptr;
+}
+// The spread change of the last control (a value block's or, SL.5, a data knob's).
+doc::ops::EditResult spreadEdit(const doc::Project& p, const ViewContext::LaneSpreadTool& t, const doc::Device& d,
+                                const doc::ops::LaneSpreadChange& c) {
+  return t.lastField.empty() ? doc::ops::setLaneSpread(p, d.id, c) : doc::ops::setMetaFieldSpread(p, d.id, t.lastField, c);
 }
 }  // namespace
 
@@ -1394,11 +1405,11 @@ bool ProjectPatchView::setSpreadShape(doc::DeviceId module, doc::SpreadShape sha
   if (p == nullptr) return false;
   ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
   bool ok = true;
-  if (const doc::Device* d = lastControl(*p, t, true); d != nullptr && doc::laneSpread(*d).shape != shape) {
+  if (const doc::Device* d = lastControl(*p, t, true); d != nullptr && doc::controlSpread(*d, t.lastField).shape != shape) {
     doc::ops::LaneSpreadChange c;
     c.shape = shape;
     if (shape == doc::SpreadShape::Random) c.seed = t.seed;
-    ok = apply(doc::ops::setLaneSpread(*p, d->id, c), "Spread Shape");
+    ok = apply(spreadEdit(*p, t, *d, c), "Spread Shape");
   }
   t.shape = shape;
   ctx_.setLaneSpreadTool(t);
@@ -1410,13 +1421,13 @@ bool ProjectPatchView::rerollSpread(doc::DeviceId module) {
   if (p == nullptr) return false;
   ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
   const doc::Device* d = lastControl(*p, t, true);
-  const uint32_t next = doc::spreadNextSeed(d != nullptr ? doc::laneSpread(*d).seed : t.seed);
+  const uint32_t next = doc::spreadNextSeed(d != nullptr ? doc::controlSpread(*d, t.lastField).seed : t.seed);
   bool ok = true;
   if (d != nullptr) {
     doc::ops::LaneSpreadChange c;
     c.shape = doc::SpreadShape::Random;
     c.seed = next;
-    ok = apply(doc::ops::setLaneSpread(*p, d->id, c), "Re-roll Spread");
+    ok = apply(spreadEdit(*p, t, *d, c), "Re-roll Spread");
   }
   t.seed = next;
   ctx_.setLaneSpreadTool(t);
@@ -1428,6 +1439,7 @@ bool ProjectPatchView::clearSpread(doc::DeviceId module, bool every) {
   if (p == nullptr) return false;
   const ViewContext::LaneSpreadTool t = toolOf(ctx_, module);
   const doc::Device* d = every ? nullptr : lastControl(*p, t, true);
+  if (d != nullptr && !t.lastField.empty()) return apply(doc::ops::clearMetaFieldSpread(*p, d->id, t.lastField), "Clear Spread");  // SL.5
   return apply(doc::ops::clearLaneSpread(*p, module, d != nullptr ? d->id : doc::DeviceId{}), "Clear Spread");
 }
 

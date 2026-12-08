@@ -1233,7 +1233,7 @@ doc::SpreadShape ProjectCanvas::spreadShapeShown(doc::DeviceId module) const {
   if (t->last.valid())
     if (const doc::Project* p = view_.context().doc().get())
       if (const doc::Device* d = doc::findDevice(*p, t->last).device)
-        if (const doc::LaneSpread sp = doc::laneSpread(*d); sp.on) return sp.shape;
+        if (const doc::LaneSpread sp = doc::controlSpread(*d, t->lastField); sp.on) return sp.shape;  // SL.5: a data knob's too
   return t->shape;
 }
 

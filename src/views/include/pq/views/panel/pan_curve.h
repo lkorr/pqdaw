@@ -34,6 +34,7 @@
 // (PanCurveShown::builds); a paint draws them, one dashed line and one text run. UI thread only.
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "pq/dsp/imager.h"
@@ -50,6 +51,12 @@ struct PanCurveShown {
   std::vector<ui::Vec2> line;     // p(f), element-local, low frequency first
   std::vector<ui::Vec2> eff;      // p_eff(f); empty while Scale is 100 %
   std::vector<ui::Vec2> handles;  // one per node
+  // SL.5: on a lane page (PanelTarget::laneShown) the lane's record is shown and edited (doc::metaLaneData); `lane`
+  // its index, `ownLane` whether it has its own record, `ghost` All's curve p(f) drawn faintly behind it (empty: on
+  // All, or the lane follows All).
+  std::optional<uint32_t> lane;
+  bool ownLane = false;
+  std::vector<ui::Vec2> ghost;
   ui::Rect plot;                  // the image's plot, element-local
   float centreX = 0.0f;           // the dashed centre line's x
   uint64_t builds = 0;            // polylines built so far (the cache)

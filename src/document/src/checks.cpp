@@ -737,6 +737,32 @@ Status checkMetaInstance(const Device& d, std::string_view path, const MetaInsta
     if (t->dataProblem == nullptr) return invalid(at + ": " + inst.type + " keeps no data");
     if (std::string p = t->dataProblem(*inst.data); !p.empty()) return invalid(at + ": data: " + p);
   }
+  // SL.5 (lanes.h "Lane data"): a data knob's lane offsets and spread; the lanes' own records.
+  PQ_DOC_TRY(checkValues(inst.laneValues, "laneValues"));
+  for (const DeviceValue& v : inst.laneValues) {
+    std::string_view base;
+    uint32_t lane = 0;
+    LaneSpreadPart part{};
+    const bool offset = parseLaneParam(v.name, base, lane), spread = !offset && parseLaneSpreadParam(v.name, base, part);
+    if ((!offset && !spread) || t->dataFieldIndex(base) < 0)
+      return invalid(at + ": '" + v.name + "' is no lane value of a data knob of " + inst.type + " (<knob>__l<lane>, <knob>__sp_*)");
+    if (offset || part == LaneSpreadPart::Lo || part == LaneSpreadPart::Hi) {
+      if (!finiteIn(v.value, -1.0, 1.0)) return invalid(at + ": '" + v.name + "': a lane offset / a spread's end is in [-1, 1]");
+    } else if (!(v.value >= 0.0 && std::floor(v.value) == v.value &&
+                 v.value <= (part == LaneSpreadPart::Shape ? static_cast<double>(SpreadShape::Scatter) : static_cast<double>(kSpreadMaxSeed)))) {
+      return invalid(at + ": a spread's shape is 0 … 2 and its seed a whole number 0 … " + std::to_string(kSpreadMaxSeed));
+    }
+  }
+  for (size_t i = 0; i < inst.laneData.size(); ++i) {
+    const MetaLaneData& x = inst.laneData[i];
+    const std::string lat = at + ": lane " + std::to_string(x.lane + 1) + "'s data: ";
+    if (i > 0 && !(inst.laneData[i - 1].lane < x.lane)) return invalid(at + ": lane data must be sorted by lane, one per lane");
+    if (x.lane >= kMaxLaneTabs) return invalid(at + ": a lane cable has at most " + std::to_string(kMaxLaneTabs) + " lanes");
+    if (x.data == nullptr) return invalid(lat + "none (a lane without its own data has no entry)");
+    if (t->dataProblem == nullptr) return invalid(at + ": " + inst.type + " keeps no data");
+    if (std::string p = meta::dataProblem(*x.data); !p.empty()) return invalid(lat + p);
+    if (std::string p = t->dataProblem(*x.data); !p.empty()) return invalid(lat + p);
+  }
   return ok();
 }
 
