@@ -46,8 +46,9 @@ constexpr uint32_t kSolveWrite = kNone - 1;  // lastWriter of a solve unknown's 
 bool isZero(float v) noexcept { return (std::bit_cast<uint32_t>(v) & 0x7FFFFFFFu) == 0; }
 
 // MX.10: an analysis-tap sink (signal_tap, trace_tap). It gives nothing anyone reads, so nothing else stops its region
-// from sleeping: like a send it must carry silence (every input Z) for that, else a region of taps alone — the taps a
-// scheduler puts after a per-sample loop they read — would sleep from the first block and its ring read 0.
+// from sleeping: a region of taps alone — the taps a scheduler puts after a per-sample loop they read — slept from the
+// first block, its ring read 0. A tap now keeps its region awake while it records a value that is not silent and comes
+// from a region that always runs (what it records from its own sleeping segment is that segment's fill, as before).
 bool isTapSink(Atom a) noexcept { return a == Atom::SignalTap || a == Atom::TraceTap; }
 
 bool isDelayAtom(Atom a) noexcept {
@@ -316,11 +317,6 @@ private:
     const Op& op = s_.ops[i];
     if (op.kind == OpKind::Broadcast || op.kind == OpKind::Send) return op.numIn >= 1 && inZ(in(i, 0));
     if (op.kind != OpKind::Kernel) return false;
-    if (isTapSink(op.kernel)) {  // silent while everything it records is
-      for (uint32_t k = 0; k < op.numIn; ++k)
-        if (!inZ(in(i, k))) return false;
-      return true;
-    }
     if (equalK(i)) return true;
     const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
     const uint32_t mask = op.numIn >= 32 ? si.inputs : si.inputs & ((1u << op.numIn) - 1u);
@@ -511,7 +507,6 @@ private:
       const In& x = in(i, k);
       return x.kind == InKind::Value || (x.kind == InKind::Source && inZ(x));
     }
-    if (isTapSink(op.kernel)) return inZ(in(i, k));  // (MX.10: every input it records)
     if (equalK(i)) return false;
     const dsp::SilenceInfo si = dsp::silenceInfo(op.kernel);
     if (si.rule == SilenceRule::Any || si.rule == SilenceRule::MulAdd) {
@@ -565,7 +560,15 @@ private:
       case OpKind::Reduce: return false;
       case OpKind::Plugin: return false;  // VP.4: the plugin's own state (its tail: the slot's idle rule)
       case OpKind::Kernel: {
-        if (isTapSink(op.kernel)) return Z_[i] != 0;  // MX.10: like a send, it sleeps only while it carries silence
+        if (isTapSink(op.kernel)) {  // MX.10 (isTapSink): not while it records a live value of an always-running region
+          for (uint32_t k = 0; k < op.numIn; ++k) {
+            const In& x = in(i, k);
+            if (x.kind != InKind::Value) continue;
+            const uint32_t from = valOp_[x.value];
+            if (!Z_[from] && (regionOf_[from] == kNone || !cand_[regionOf_[from]])) return false;
+          }
+          return true;
+        }
         if (dsp::kernelInfo(op.kernel).stateSize == 0) return true;
         SleepStateKind k{};
         return stateKind(i, k);
