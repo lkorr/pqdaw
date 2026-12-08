@@ -1113,7 +1113,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.7a Trace tap with N signals** *(merged 6160238e; Q?-MX.7a-a; open: panel editor scope schema lists 3 slots)* (plan §MX.7a; parallel to MX.6): `signal_tap` beyond 3 signals in one ring, no cost change for 1–3
 - [x] **MX.7 Math face: equation field, variable rows, radial writes equations** *(merged a2af41cd; Q?-MX.7-a; open: render segfault not reproduced — crash trace armed in pq_tests_views; scope schema 3 slots; no scroll for many letters; not checked live)* 👁 (plan §MX.7; after MX.6 + MX.7a) *(merged 8b779eb8; E5 partial (no retire while asleep); U10 drag scaled by the travel one unit spans, depth stays ±1 unit — Q?-BR.X-a; U4's F12 was already handled by the window loop)*
 - [x] **SI.4 Stereo Imager: compact Phase Scope (⅓ height, +3 … −inf), slider markers at ±100 % / 0** 👁 (plan SI.4 A, B; user 2026-12-07) *(merged 9a61f500; `compact` phasescope style, slider `marks`, engine elements forward face popups)*
-- [ ] **SI.5 Stereo Imager (and Convolution Reverb) on lane cables** (plan SI.4 C; blocked on the user's choice, Q?-SI.4-a: lane pairs + which mechanism)
+- [x] ~~SI.5 Stereo Imager (and Convolution Reverb) on lane cables~~ *(superseded by SL.3: the user chose stereo lanes, 2026-12-07)*
 
 ## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
 - [x] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
@@ -1125,3 +1125,8 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [ ] **PX.6 Synth / EQ kernels: fuse the sine read into JIT stage loops or zmm voice-pair variants (sineL8, reduceKernel, tuningHz8; X10); OP.7 SVF section interleave (X11)** (plan PX Findings X10, X11; OP.md F3 / OP.7)
 - [x] **PX.7 JIT: split the global effect-chain stage (≈ 60 % of a unit's code) into per-device functions compiled in parallel (S2 cold, S6 first / structural edits); win back PX.5's warm-open regression (50 → 61 ms: one JITDylib per stage code)** (plan PX §Results PX.5)
 - [ ] **PX.8 Engine block 256 when the device buffer is ≥ 256 (64 below), user 2026-12-07 (Q?-PX.0-c): first list everything evaluated once per block (params without in-block ramps, block-rate modulation / LFOs, automation, sidechain / follower updates, note timing, voice allocation, meters) and keep anything audibly coarser at 5.3 ms sub-block** (plan PX Findings X3)
+
+## SL · Stereo lanes (user 2026-12-07; plan docs/plans/SL.md; design restated and accepted)
+- [ ] **SL.1 Stereo-lane flag over the whole lane cable (lane k = channels 2k, 2k+1), per-lane indexing in the lowering, Matrix stereo mix (same N × N on L and on R), "Stereo | Mono" toggle on the Matrix** (plan SL.1)
+- [ ] **SL.2 Views count lanes: tabs, Spread column, mask dots, response displays, routing view, N chip** 👁 (plan SL.2; after SL.1)
+- [ ] **SL.3 Every stereo-bound module (Compressor, Limiter, Envelope Follower, EQ L/R · M/S, Utility, Stereo Imager, Convolution Reverb) runs once per stereo lane — one general replication in the lowering; shared IR for `convolve`** (plan SL.3; after SL.1)
