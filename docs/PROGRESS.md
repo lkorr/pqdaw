@@ -2175,3 +2175,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document, pq_tests_app (new functions vs the reference, interpreter and JIT) passed; pq_tests_views 1261/1262 → the radial filter test typed "hyp" (now also sinh, cosh), changed to "hypo", re-run passed. Tests that used E as an input or expected `Asin(B)` unknown were updated. Several runs were killed for memory and re-run.
 - Perf / CPU-efficiency check: atom counts asserted — sinh / cosh 5 (one exp, its reciprocal shared: sinh + cosh 7), atan 1, asin / acos 6, log2 of a positive argument 3, constants fold (A * e is one mul).
 - Notes: Q?-MX.8-a (E reserved; inverse hyperbolics left out). Not checked live.
+
+## 2026-12-07 · PX.6 · task/PX.6-kernels (merged)
+- Did: sine in half turns (fastSinPi) for the wavetable sine path, sine and sine_hz; AVX-512 wavetable sine readers on a runtime F+DQ gate (the TU stays /arch:AVX2); mono svf chains with state in registers; unmodulated tuning_hz as one memmove per output.
+- Verified: -Affected -Slow 95/96 (pq_tests_document save+load timing 20.146 vs 20 ms under load, passed on rerun with pq_tests_dsp 2/2); ship pq_bench_dsp /LTCG link OK.
+- Perf / CPU-efficiency check: wavetable sine read 3.00→2.35 ns/frame, AVX-512 wavetable_pos 2.63→1.96, sine 2.46→2.01, sine_hz 4.98→4.47; test session: sine −4.4 %, AVX-512 −6.7 %, svf singles −5.3 %, tuning −2.8 %.
+- Notes: project_playback.wav re-recorded (max diff 8.9e-8, −141 dBFS); CV.1 latency check now at the IR's first non-zero sample (same no-latency claim).
