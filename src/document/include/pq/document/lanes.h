@@ -229,7 +229,7 @@ constexpr uint32_t laneMaskOn(uint32_t off, uint32_t lanes) noexcept {
 // Device::params like any param (saved, pasted, undone, carried by presets with it):
 //   value__l<i>     lane i's own offset from All, in normalised knob space (−1 … 1; laneParamName)
 //   value__sp_lo    the spread's low end, an offset from All (−1 … 1; laneSpreadParamName)   } the spread is ON while
-//   value__sp_hi    its high end (−1 … 1; lo ≤ hi)                                          } either is stored
+//   value__sp_hi    its high end (−1 … 1; SL.4: lo > hi = the lanes reversed)              } either is stored
 //   value__sp_shape its shape, SpreadShape (Even / Random / Scatter: 0 … 2; none: Even)
 //   value__sp_seed  its seed, Random only (0 … kSpreadMaxSeed; none: kLaneSpreadSeed)
 // Lane i of N plays

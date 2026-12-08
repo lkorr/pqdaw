@@ -3427,3 +3427,7 @@ Per display (how it was drawn → what was wrong → what changed):
   lane page, would need more). The Reverb module is not run per lane (out of scope: Q?-SL.3-a; untested on a lane cable). A new Stereo
   Imager / Convolution Reverb on MONO lanes is now refused instead of playing something undefined. Not checked in a
   live pqdaw.exe.
+
+## 2026-12-08 · SL.4 · spread past 0 inverts
+- **Try**: Spread tool on, drag a knob up (range opens), then down past where it closes: the ends cross and the lanes'
+  ticks run the other way (hover text says "(reversed)"); Ctrl-drag one end past the other does the same. Not checked live.

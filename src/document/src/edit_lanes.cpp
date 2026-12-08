@@ -327,8 +327,8 @@ EditResult setLaneSpread(const Project& p, DeviceId block, const LaneSpreadChang
     return invalid("no such Spread shape");
   if (change.seed && *change.seed > kSpreadMaxSeed) return invalid("a spread's seed is 0 ... " + std::to_string(kSpreadMaxSeed));
   const LaneSpread now = laneSpread(*d);
-  double lo = std::clamp(change.lo.value_or(now.lo), -1.0, 1.0), hi = std::clamp(change.hi.value_or(now.hi), -1.0, 1.0);
-  if (lo > hi) std::swap(lo, hi);
+  // (SL.4: lo > hi is kept: the lanes in reversed order.)
+  const double lo = std::clamp(change.lo.value_or(now.lo), -1.0, 1.0), hi = std::clamp(change.hi.value_or(now.hi), -1.0, 1.0);
   Edit out = makeEdit("Spread");
   out.devices.push_back(block);
   Steps k(p);

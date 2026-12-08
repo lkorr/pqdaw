@@ -603,6 +603,93 @@ TEST_CASE("spread column: Spread toggles the tool (Esc / again: off), a knob dra
   }
 }
 
+TEST_CASE("spread inverts (SL.4): a drag back through zero width and past it reverses the lanes (lo > hi, ticks reversed, one undo step); a Ctrl drag takes its end past the other — three zooms; real dispatch") {
+  Rig r;
+  Ui& u = r.u;
+  const doc::Binding knob = doc::controlBinding(r.value, std::string(doc::kValueParam));
+  auto ticksOf = [&](panel::PanelTarget::LaneTick (&out)[16]) {
+    const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.vca, {});
+    return t->laneTicks(knob, out, 16);
+  };
+  for (const double zoom : {0.75, 1.0, 3.0}) {
+    CAPTURE(zoom);
+    r.zoom(zoom);
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), r.value, std::string(doc::kValueParam), 0.5)->command).ok());
+    settle(u);
+    if (!toolOn(u, r.vca)) u.d.click(cellAt(u, r.vca, SB::Tool));
+    settle(u);
+    REQUIRE(toolOn(u, r.vca));
+    // Out: a normal range around All.
+    const size_t h0 = u.history();
+    u.d.drag(r.knob(), r.knobBy(-30.0f), 8);
+    settle(u);
+    REQUIRE(u.history() == h0 + 1);
+    doc::LaneSpread sp = spreadOf(u, r.value);
+    const double w = sp.hi;
+    REQUIRE(w > 0.02);
+    CHECK(sp.lo == doctest::Approx(-w));
+    // Back in, through zero width, as far again past it (one drag): the ends cross — lo = +w, hi = −w — one step.
+    u.d.drag(r.knob(), r.knobBy(60.0f), 12);
+    settle(u);
+    CHECK(u.history() == h0 + 2);
+    sp = spreadOf(u, r.value);
+    CHECK(sp.lo > sp.hi);
+    CHECK(sp.lo == doctest::Approx(w).epsilon(0.05));
+    CHECK(sp.hi == doctest::Approx(-w).epsilon(0.05));
+    CHECK(allOf(u, r.value) == 0.5);
+    // The lanes in reversed order: lane 0 at All + lo (the top), lane 7 at All + hi, descending; the band's ends so.
+    {
+      panel::PanelTarget::LaneTick ticks[16];
+      REQUIRE(ticksOf(ticks) == 8);
+      CHECK(ticks[0].position == doctest::Approx(0.5 + sp.lo));
+      CHECK(ticks[7].position == doctest::Approx(0.5 + sp.hi));
+      for (int i = 0; i < 7; ++i) CHECK(ticks[i].position > ticks[i + 1].position);
+      const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.vca, {});
+      const std::optional<panel::PanelTarget::SpreadBand> band = t->spreadBand(knob);
+      REQUIRE(band.has_value());
+      CHECK(band->lo > band->hi);
+      for (uint32_t i = 0; i < 8; ++i)
+        CHECK(doc::lanePosition(*doc::findDevice(*u.ctx.doc(), r.value).device, i, 0.5, 8) == doctest::Approx(ticks[i].position));
+    }
+    // Undo: the range before the drag (one step).
+    REQUIRE(u.ctx.undo());
+    settle(u);
+    sp = spreadOf(u, r.value);
+    CHECK(sp.lo == doctest::Approx(-w));
+    CHECK(sp.hi == doctest::Approx(w));
+    // Ctrl from near the high end, down three times as far as it is wide: it passes the low end (lo stays): reversed.
+    const Vec2 at = dialAt(r, 0.5 + w + 0.05);
+    u.d.drag(at, {at.x, at.y + 90.0f}, 12, mod::kCtrl);
+    settle(u);
+    CHECK(u.history() == h0 + 2);
+    sp = spreadOf(u, r.value);
+    CHECK(sp.lo == doctest::Approx(-w));
+    CHECK(sp.hi < sp.lo - 0.02);
+    {
+      panel::PanelTarget::LaneTick ticks[16];
+      REQUIRE(ticksOf(ticks) == 8);
+      CHECK(ticks[0].position > ticks[7].position);
+    }
+    // And the low end (now the upper one) down past the high one: in order again. All at 0.8 first (a param write, its
+    // own step) so that the knob's usual press point (position 0.75) is nearest the low end at 0.8 + lo.
+    REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), r.value, std::string(doc::kValueParam), 0.8)->command).ok());
+    settle(u);
+    REQUIRE(std::abs(0.75 - (0.8 + sp.lo)) < std::abs(0.75 - (0.8 + sp.hi)));
+    const Vec2 lo = r.knob();
+    const double hi1 = sp.hi;
+    u.d.drag(lo, {lo.x, lo.y + 90.0f}, 12, mod::kCtrl);
+    settle(u);
+    CHECK(u.history() == h0 + 4);
+    sp = spreadOf(u, r.value);
+    CHECK(sp.hi == doctest::Approx(hi1));
+    CHECK(sp.lo < sp.hi - 0.02);
+    (void)u.ctx.store().dispatch(doc::ops::clearLaneSpread(*u.ctx.doc(), r.vca, r.value)->command);
+    settle(u);
+  }
+  u.ctx.setLaneSpreadTool(std::nullopt);
+  settle(u);
+}
+
 TEST_CASE("spread knob: on a lane page the band is faint and that lane's tick is the shown one; an off lane is a hollow tick; a page edit is the lane's offset on top of the spread") {
   Rig r;
   Ui& u = r.u;

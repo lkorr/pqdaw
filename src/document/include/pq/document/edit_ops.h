@@ -1189,8 +1189,8 @@ EditResult copyLaneToAll(const Project& p, DeviceId module, uint32_t lane);
 // Every offset of every control of `module` removed (each lane is All plus its spread: the spread stays). One undo step.
 EditResult resetAllLanes(const Project& p, DeviceId module);
 // FD.12 (pq/document/lanes.h "Lane tabs"; docs/plans/FD.md "FD.12"): the LIVE SPREAD of a control.
-// setLaneSpread: value block `block`'s spread ends set to `lo` / `hi` (offsets from All, clamped to −1 … 1, swapped
-// when lo > hi) — 0 / 0 keeps the spread on at zero width (a drag back to the middle; clearLaneSpread removes it).
+// setLaneSpread: value block `block`'s spread ends set to `lo` / `hi` (offsets from All, clamped to −1 … 1; SL.4: lo
+// > hi is kept, the lanes in reversed order) — 0 / 0 keeps the spread on at zero width (a drag back to the middle; clearLaneSpread removes it).
 // `shape` / `seed` (nullopt: as stored) set its shape and Random's seed (0 … kSpreadMaxSeed). One step: making the
 // spread (its first end stored) is Structural (one recompile); moving an end, and (SW-B-09) a shape or seed change
 // (its fractions are runtime params), are Param writes (no compile), as a knob drag on All. Refused for a block that is no value block or
