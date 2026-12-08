@@ -47,6 +47,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_set>
+#include <functional>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -103,12 +104,13 @@ void initialiseLlvmOnce() {
 //
 // PF.1: Loop Strength Reduction runs here, on small functions only, instead of in the machine-code pipeline (which runs
 // it on every loop; -disable-lsr, initialiseLlvmOnce). On the long global stages it cost ~15 % of a compile and
-// gained nothing; on small voice loops it still pays (fm_osc x8: 1.15 vs 1.40 ns/voice-sample without it).
+// gained nothing; on small voice loops it still pays (fm_osc x8: 1.15 vs 1.40 ns/voice-sample without it). PX.7: nor
+// on the parts of a split global stage ("pq-no-lsr", codegen.cpp), which are small functions of the same long code.
 constexpr unsigned kLsrMaxInstructions = 2000;
 struct SmallFunctionLsr : llvm::PassInfoMixin<SmallFunctionLsr> {
   llvm::FunctionToLoopPassAdaptor lsr = llvm::createFunctionToLoopPassAdaptor(llvm::LoopStrengthReducePass());
   llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager& fam) {
-    if (f.getInstructionCount() > kLsrMaxInstructions) return llvm::PreservedAnalyses::all();
+    if (f.getInstructionCount() > kLsrMaxInstructions || f.hasFnAttribute("pq-no-lsr")) return llvm::PreservedAnalyses::all();
     return lsr.run(f, fam);
   }
 };
@@ -567,12 +569,18 @@ Result<Key> irDigest(const graph::Schedule& schedule, const detail::HostLayout& 
 // only one (an edit: its latency matters) and its stage codes to compile hold at least kParallelInstructions IR
 // instructions, a helper thread takes codes too (largest first, from a shared queue); with other compiles running
 // every core is busy already. An object depends on its stage code's IR only, so the code is the same bytes whatever the
-// threads. 3 or more threads gained nothing on the 30-track fixture (PF.4: its largest function is the critical path).
+// threads. 3 or more threads gained nothing on the 30-track fixture (PF.4: its largest function is the critical path);
+// PX.7 split that function (a global stage's parts), so an edit now uses up to 1 + kCompileHelpers threads.
 constexpr uint64_t kParallelInstructions = 3000;
+// PX.7: helper threads of one compile (with this one: 4 threads; a split global stage is 4 – 8 parts).
+constexpr size_t kCompileHelpers = 3;
 
 // PX.5: the symbol of function `index` of a stage code in its object (0: the stage function).
 std::string stageSymbol(const detail::Key& key, uint32_t index) { return "pqs_" + key.hex() + "_" + std::to_string(index); }
 
+
+// PX.7: a code slot that holds an aux offset (detail::kAuxSlotTag), not a pointer.
+bool auxSlot(const void* p) noexcept { return (reinterpret_cast<uintptr_t>(p) & detail::kAuxSlotTag) != 0; }
 
 bool insideBinary(const void* p, const detail::BinaryIdentity& bin) noexcept {
   const auto a = reinterpret_cast<uintptr_t>(p);
@@ -684,6 +692,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   };
   // PX.5: the stage code of `stageKey`: a live one (shared), else `object` linked into a JITDylib of its own (its top
   // function looked up now: no linking on the audio thread) and registered. Null if the object does not link.
+  // PX.7: a new code's function is looked up later, with every other new code of this image, by linkPending (one lookup:
+  // ORC links their objects together, measured: one lookup per object was most of a warm open's time).
+  std::vector<std::shared_ptr<StageCode>> pending;
   auto linkStage = [&](const Key& stageKey, const std::vector<uint8_t>& object, uint32_t irInstructions,
                        const std::vector<std::shared_ptr<StageCode>>& deps) -> std::shared_ptr<StageCode> {
     {
@@ -723,15 +734,35 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       llvm::consumeError(std::move(err));
       return nullptr;
     }
-    auto fn = s.jit->lookup(*c->jd, c->sym);
-    if (!fn) {
-      llvm::consumeError(fn.takeError());
-      return nullptr;
-    }
-    c->fn = fn->toPtr<detail::StageFn>();
-    std::lock_guard lock(s.mutex);
-    s.stageCodes[stageKey] = c;
+    pending.push_back(c);
     return c;
+  };
+  // Looks up the functions of the codes linkStage made (their objects are linked now, not on the audio thread) and
+  // registers them for sharing. False if any does not link (the caller drops them).
+  auto linkPending = [&]() -> bool {
+    if (pending.empty()) return true;
+    llvm::orc::ExecutionSession& es = s.jit->getExecutionSession();
+    std::vector<llvm::orc::JITDylib*> jds;
+    llvm::orc::SymbolLookupSet names;
+    for (const auto& c : pending) {
+      jds.push_back(c->jd);
+      names.add(s.jit->mangleAndIntern(c->sym));
+    }
+    auto found = es.lookup(llvm::orc::makeJITDylibSearchOrder(jds), std::move(names));
+    std::vector<std::shared_ptr<StageCode>> done = std::move(pending);
+    pending.clear();
+    if (!found) {
+      llvm::consumeError(found.takeError());
+      return false;
+    }
+    for (const auto& c : done) {
+      const auto it = found->find(s.jit->mangleAndIntern(c->sym));
+      if (it == found->end()) return false;
+      c->fn = it->second.getAddress().toPtr<detail::StageFn>();
+    }
+    std::lock_guard lock(s.mutex);
+    for (const auto& c : done) s.stageCodes[c->key] = c;
+    return true;
   };
 
   detail::GenOptions go;
@@ -746,7 +777,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // Hands `code` to the image (its stage and pair functions, its pointer table: the host's slots + the code's).
   auto attach = [&](const std::shared_ptr<SharedCode>& code, Source source) -> Result<std::unique_ptr<engine::ProgramImage>> {
     std::vector<const void*>& t = tab.ptrs();
-    t.insert(t.end(), code->fnSlots.begin(), code->fnSlots.end());
+    t.resize(hostSlots);  // (a compile left its own slots here: the code's, unresolved)
+    for (const void* p : code->fnSlots)  // (PX.7: an aux slot resolved to this image's aux block)
+      t.push_back(auxSlot(p) ? image->host_.aux() + (reinterpret_cast<uintptr_t>(p) & ~detail::kAuxSlotTag) : p);
     image->fns_.assign(code->fns.begin(), code->fns.end());
     image->pairFns_.assign(code->pairFns.begin(), code->pairFns.end());
     image->scalarLanes_ = go.scalarLanes;
@@ -834,7 +867,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       if (r == detail::ReadResult::Miss) return nullptr;
       bool ok = r == detail::ReadResult::Hit && e.hostSlots == hostSlots && e.stageFunctions.size() == schedule.stages.size() &&
                 e.pairFunctions.size() == schedule.stages.size();
-      for (uint64_t off : e.fnOffsets) ok = ok && off < bin.size;
+      for (uint64_t off : e.fnOffsets) ok = ok && ((off & detail::kAuxSlotTag) != 0 || off < bin.size);
       if (!ok) {  // did not validate, or validated but does not describe this schedule (never expected)
         count(&CacheCounters::rejected);
         if (writable && r == detail::ReadResult::Hit) std::filesystem::remove(detail::entryPath(dir, k), fsError);
@@ -843,7 +876,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       auto code = newCode(s);
       code->key = key;
       code->hostSlots = hostSlots;
-      for (uint64_t off : e.fnOffsets) code->fnSlots.push_back(reinterpret_cast<const void*>(bin.base + off));
+      for (uint64_t off : e.fnOffsets)
+        code->fnSlots.push_back(reinterpret_cast<const void*>((off & detail::kAuxSlotTag) != 0 ? off : bin.base + off));
       code->irHash = e.irHash;
       code->irKey = k;
       code->baselineIr = k != key || s.baseline;
@@ -857,9 +891,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         auto part = linkStage(e.objectKeys[i], e.objects[i], e.objectInstructions[i], deps);
         linked = part != nullptr;
         if (!linked) break;
-        bySym[part->sym] = part->fn;
         code->parts.push_back(std::move(part));
       }
+      if (!linked) pending.clear();  // (released with `code`)
+      else if (!linkPending()) linked = false;
+      for (size_t i = 0; linked && i < code->parts.size(); ++i) bySym[code->parts[i]->sym] = code->parts[i]->fn;
       auto lookUp = [&](const std::string& name, detail::StageFn& fn) {
         const auto it = bySym.find(name);
         if (it == bySym.end()) return false;
@@ -972,7 +1008,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // options, target, LLVM version, format and executable (detail::cacheKey). A stage code some live (or recently used)
   // image has already is shared: an edit recompiles only the stages it changed, equal stages of different units compile
   // once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
-  // own that links the JITDylibs of the codes it calls; on up to two threads while no other compile runs.
+  // own that links the JITDylibs of the codes it calls; on up to four threads while no other compile runs (PX.7: a split
+  // global stage's parts are codes of their own, each with its ramp-mode functions).
   struct Group {
     std::vector<llvm::Function*> fns;  // [0] the stage function (a ramp-mode group: its functions)
     std::vector<uint32_t> callees;     // groups whose functions these call (earlier in `groups`)
@@ -996,8 +1033,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
             out.push_back(callee);
     return out;
   };
-  auto addGroup = [&](llvm::Function* top) -> uint32_t {
+  // PX.7: a split global stage's part functions are stage codes of their own (each with its ramp-mode functions as
+  // another), so they compile in parallel and an edit recompiles only the parts it changed.
+  std::unordered_set<const llvm::Function*> partFns;
+  for (const std::string& name : gen->partFunctions) partFns.insert(mod->getFunction(name));
+  std::function<uint32_t(llvm::Function*)> addGroup = [&](llvm::Function* top) -> uint32_t {
     if (const auto it = placeOf.find(top); it != placeOf.end()) return it->second.first;
+    for (llvm::Function* callee : definedCallees(*top))
+      if (partFns.contains(callee)) addGroup(callee);
     // The ramp-mode functions it calls (and theirs, if any), in first-call order.
     Group helpers;
     std::vector<llvm::Function*> stack = definedCallees(*top);
@@ -1005,13 +1048,28 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     while (!stack.empty()) {
       llvm::Function* f = stack.back();
       stack.pop_back();
-      if (placeOf.contains(f) || std::find(helpers.fns.begin(), helpers.fns.end(), f) != helpers.fns.end()) continue;
+      if (placeOf.contains(f) || partFns.contains(f) || std::find(helpers.fns.begin(), helpers.fns.end(), f) != helpers.fns.end())
+        continue;
       helpers.fns.push_back(f);
       std::vector<llvm::Function*> more = definedCallees(*f);
       stack.insert(stack.end(), more.rbegin(), more.rend());
     }
     Group gr;
     gr.fns = {top};
+    // PX.7: a part's ramp-mode functions (and a split stage function's prologue) are in its own code: parts are small
+    // enough to compile beside each other, and every object costs its link (a warm open is mostly linking).
+    bool calls = partFns.contains(top);
+    for (llvm::Function* callee : definedCallees(*top)) calls = calls || partFns.contains(callee);
+    if (calls) {
+      const auto g = static_cast<uint32_t>(groups.size());
+      gr.fns.insert(gr.fns.end(), helpers.fns.begin(), helpers.fns.end());
+      for (uint32_t i = 0; i < gr.fns.size(); ++i) {
+        placeOf[gr.fns[i]] = {g, i};
+        gr.instructions += static_cast<uint32_t>(gr.fns[i]->getInstructionCount());
+      }
+      groups.push_back(std::move(gr));
+      return g;
+    }
     if (!helpers.fns.empty()) {
       const auto h = static_cast<uint32_t>(groups.size());
       for (uint32_t i = 0; i < helpers.fns.size(); ++i) {
@@ -1153,27 +1211,30 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       w.thrown = std::current_exception();
     }
   };
+  // PX.7: up to kCompileHelpers helper threads (one per code beyond the first) while no other compile runs.
   const bool parallel = s.active.load() == 1 && misses.size() >= 2 && missInstructions >= kParallelInstructions;
-  Worker here, helper;
+  const size_t helpers = parallel ? std::min<size_t>(misses.size() - 1, kCompileHelpers) : 0;
+  std::vector<Worker> workers(1 + helpers);
   {
-    std::thread helperThread;
-    if (parallel) try {
+    std::vector<std::thread> threads;
+    if (helpers > 0) try {
         const int priority = GetThreadPriority(GetCurrentThread());
-        helperThread = std::thread([&, priority] {
-          SetThreadPriority(GetCurrentThread(), priority);
-          work(helper);
-        });
-      } catch (const std::system_error&) {  // no thread: all compiled here
+        for (size_t h = 1; h <= helpers; ++h)
+          threads.emplace_back([&, priority, h] {
+            SetThreadPriority(GetCurrentThread(), priority);
+            work(workers[h]);
+          });
+      } catch (const std::system_error&) {  // fewer threads: the rest compiled by those running
       }
-    work(here);
-    if (helperThread.joinable()) helperThread.join();
+    work(workers[0]);
+    for (std::thread& t : threads) t.join();
   }
-  for (Worker* w : {&here, &helper}) {
-    if (w->thrown) std::rethrow_exception(w->thrown);
-    if (!w->error.empty()) return Error{ErrorCode::Unknown, "jit: compiling a stage function: " + w->error, {}};
+  for (Worker& w : workers) {
+    if (w.thrown) std::rethrow_exception(w.thrown);
+    if (!w.error.empty()) return Error{ErrorCode::Unknown, "jit: compiling a stage function: " + w.error, {}};
+    st.optimiseMs = std::max(st.optimiseMs, w.optimiseMs);  // (the longest thread's)
+    st.machineCodeMs = std::max(st.machineCodeMs, w.machineCodeMs);
   }
-  st.optimiseMs = parallel ? std::max(here.optimiseMs, helper.optimiseMs) : here.optimiseMs;
-  st.machineCodeMs = parallel ? std::max(here.machineCodeMs, helper.machineCodeMs) : here.machineCodeMs;
 
   // The code may be shared and stored only if every pointer-table slot it added is inside the executable (functions,
   // static data): those are the same in every image of this key and at the same offset in every run of this binary.
@@ -1185,7 +1246,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   code->irKey = key;
   code->baselineIr = s.baseline;
   bool cacheable = bin.ok;
-  for (const void* p : code->fnSlots) cacheable = cacheable && insideBinary(p, bin);
+  for (const void* p : code->fnSlots) cacheable = cacheable && (auxSlot(p) || insideBinary(p, bin));
   if (!cacheable) count(&CacheCounters::uncacheable);
   const bool store = cacheable && !cc.dir.empty() && storeEntry;
 
@@ -1199,6 +1260,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps);
     if (!gr.code) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   }
+  if (!linkPending()) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   uint32_t distinct = 0;
   for (const Group& gr : groups) distinct += gr.sameAs < 0 ? 1u : 0u;
   {
@@ -1241,7 +1303,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       e.pairFunctions.push_back(pairGroup[k] == UINT32_MAX ? std::string() : stageCode(pairGroup[k])->sym);
     }
     e.hostSlots = hostSlots;
-    for (const void* p : code->fnSlots) e.fnOffsets.push_back(reinterpret_cast<uintptr_t>(p) - bin.base);
+    for (const void* p : code->fnSlots)
+      e.fnOffsets.push_back(auxSlot(p) ? reinterpret_cast<uintptr_t>(p) : reinterpret_cast<uintptr_t>(p) - bin.base);
     e.irHash = irHash;
     e.objectBytes = code->objectBytes;
     e.irInstructions = code->irInstructions;

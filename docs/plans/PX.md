@@ -260,3 +260,21 @@ keyed by their own bitcode + options, shared with live images and a 32 MiB recen
 | 2026-12-07 | PX.5 (X7) | edit kinds (`pq_bench_project --edit-kinds 3`, unedited image alive): FmSynth constant / device knob / add device / remove device / equation | 77.4 → **37.5** (3 compiled, 3 shared) / 77.1 → **9.5** (0 / 6) / 83.8 → 84.5 / 73.7 → 75.7 / 76.6 → 78.6 ms | a structural edit changes every stage: + 1 – 3 % (keying, 6 objects instead of 2) |
 | 2026-12-07 | PX.5 (X7) | S2 `pq_bench_jit_cache` 30-track fixture: cold / no cache / warm, wall (worker CPU) | cold 961 (5238) → 972 (5251) ms; no cache 943 (5195) → 1007 (5491); warm 50 (282) → 61 (344) ms | cold unchanged as measured (1 % repeats); warm + 11 ms: 6 JITDylibs per unit to link instead of 1 |
 | 2026-12-07 | PX.5 (X7) | largest unit (807 ops) full compile, fresh compiler, 2 × 5 | 113.1 → 115.0 ms | the per-code split keeps the critical path (the global stage alone; its ramp copies are a code of their own) |
+
+PX.7 (2026-12-07, ship, base = this worker's build of 85ed7b0f (PX.5 on main), 5 interleaved A/B rounds, median; rounds
+1 – 2 at 0 – 5 % load, 3 – 5 at 15 – 63 % (another worker, the user's Ableton): the quiet pair in brackets). Built: a
+global stage above 1200 ≈ IR instructions is cut into part functions (the fixture's effect chain: 4 of 1300 – 1700),
+each a stage code with its ramp-mode copies, compiled on up to 4 threads during an edit; parts address the layout tail,
+ramp buffers and their own table slots relative to a record from the stage function; constants' patterns through table
+slots (aux offsets resolved per image; constants last in aux); LSR off in parts; one lookup links an image's new objects.
+
+| Date | Task | Row | Before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-07 | PX.7 (X7) | S6 `pq_bench_project` JIT of the edited unit (642 ops) | median **80 → 39 ms**, max 85 → 42 | the first edit's global stage: its part + the stage function, in parallel with the rest of the edit |
+| 2026-12-07 | PX.7 (X7) | edit kinds (`--edit-kinds 3`): FmSynth constant / device knob / add effect / remove effect / equation | 41.4 → 38.4 / 10.0 → 10.2 / 91.3 → **41.5** / 82.4 → **45.8** / 85.0 → **40.9** ms | codes compiled / shared: 3/6, 0/9, 5/4, 9/0, 2/7 (before 3/3, 0/6, 6/0, 6/0, 6/0); add / remove effect still recompile every part but in parallel; the equation at the end keeps the parts before it |
+| 2026-12-07 | PX.7 (X7) | largest unit (807 ops) full compile, fresh compiler (`--largest 3`) | 115.5 → **61.5 ms** | the critical path is now a part, on 4 threads |
+| 2026-12-07 | PX.7 (X7) | `pq_bench_project` per-unit JIT (sequential, 32 units) / its largest unit | 2773 → 1713 ms / 111 → 67 ms | (one compile at a time: the parts run on 4 threads) |
+| 2026-12-07 | PX.7 (X7) | S2 `pq_bench_jit_cache` cold, wall (worker CPU) | 1210 (6736) → 1266 (7025); quiet pair 954 / 936 (5320 / 5317) → 958 / 957 (5342 / 5342) | parity: the open is pool-bound (6 compiles at once, no helpers); objects 2592 → 2858 KiB (more, smaller objects); without "pq-no-lsr" it was + 20 % CPU (LSR on the parts) |
+| 2026-12-07 | PX.7 (X7) | S2 warm, wall (worker CPU) | 68 (376) → **64 (360)**; quiet pair 74 / 60 (409 / 329) → 58 / 58 (323 / 328) | PX.5's regression (50 → 61, its measurement) is not fully won back: 9 objects per unit instead of 6 – 14 (ramp copies in their part's code, one lookup for an image's objects); a slab memory manager measured no gain (the link, not the memory, costs ≈ 0.4 ms per object) |
+| 2026-12-07 | PX.7 (X7) | audio path: fixture JIT steady state (30 split units), ns per block | quiet pair 305 100 / 307 300 → 308 100 / 307 800 (+ 0.5 %) | a call per part per block; constants' pointers loaded from the table at the call |
+| 2026-12-07 | PX.7 (X7) | S5 session / Operator 16 × 4 v, hot and at cadence, ns per frame (6 extra interleaved rounds) | session hot 1328 → 1062, cadence 1484 → 1371; Operator hot 1188 → 1189, cadence 1432 → 1425 | within noise (spreads 30 – 50 %; the session has no split stage) |

@@ -10,7 +10,9 @@
 //   buf    scratch buffers (Schedule::buffers; per-group copies for Buffer::perGroup), then the JIT's own scratch:
 //          Newton for n > 1 unknowns (u, r0 (maxN·8 each), J (maxN²·8), M (doubles)) and the pointer arrays of wide
 //          kernel calls. Written by generated code.
-//   aux    param patterns, constant patterns, global engine-source patterns/ramps, zeros. Read-only for generated
+//   aux    param patterns, global engine-source patterns/ramps, sleep flags, meter flag, zeros, constant patterns
+//          (PX.7: last, so a constant added moves nothing else; generated code reaches them through table slots,
+//          kAuxSlotTag). Read-only for generated
 //          code (the host writes params/sources before the stage calls).
 //   state  the global state arena, then one voice-state block per voice group (graph::StateLayout offsets).
 //   tab    the pointer table: kernel and helper function pointers, resources, special-op records.
@@ -78,6 +80,11 @@ struct HostLayout {
 // Whether buffer b is written in stage k by a voice-lane op (not a reducer's global accumulator) or as a solve
 // unknown: the stage's own voice values, which a pair function keeps per group (HostLayout::altOff).
 std::vector<uint8_t> stageLocalBuffers(const graph::Schedule& s, uint32_t stage);
+
+// PX.7: a pointer-table slot added by code generation whose value has this bit set is not a pointer but an offset in
+// floats into the image's aux block (a part function's constant patterns): image-independent in the code's slot list
+// and disk entry, resolved for each image (Compiler: attach).
+inline constexpr uint64_t kAuxSlotTag = uint64_t{1} << 63;
 
 // Pointer table under construction: one slot per distinct pointer.
 class PtrTable {
