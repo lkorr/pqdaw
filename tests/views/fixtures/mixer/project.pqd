@@ -125,11 +125,12 @@
           "name": "Envelope",
           "group": 6,
           "panel": {
-            "size": [208.0, 128.0],
+            "size": [208.0, 146.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 128.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 38}]},
-              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 38, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}}
+              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 38, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 38, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
           }
         },
@@ -240,11 +241,12 @@
           "name": "Envelope",
           "group": 48,
           "panel": {
-            "size": [208.0, 128.0],
+            "size": [208.0, 146.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 128.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 80}]},
-              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 80, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}}
+              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 80, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 80, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
           }
         },
@@ -366,11 +368,12 @@
               "name": "Envelope",
               "group": 90,
               "panel": {
-                "size": [208.0, 128.0],
+                "size": [208.0, 146.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 128.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 122}]},
-                  {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 122, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}}
+                  {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 122, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 122, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
                 ]
               }
             },
@@ -485,11 +488,12 @@
               "name": "Envelope",
               "group": 132,
               "panel": {
-                "size": [208.0, 128.0],
+                "size": [208.0, 146.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 128.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 164}]},
-                  {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 164, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}}
+                  {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 164, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 164, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
                 ]
               }
             },
@@ -597,11 +601,12 @@
           "name": "Envelope",
           "group": 174,
           "panel": {
-            "size": [208.0, 128.0],
+            "size": [208.0, 146.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 128.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 206}]},
-              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 206, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}}
+              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 206, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 206, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
           }
         },

@@ -128,7 +128,7 @@ dsp::Curve vcaCurve(double min = -20000.0, double max = 20000.0, double zone = 0
 //                "warpmode" (the warp-mode glyphs and the oversampling cell), bound to the engine's DATA; the phase
 //                slider and the fold / warp / sync knobs generic elements bound to its controls
 //   Envelope     "envelope" (the shape with its breakpoints and bends) bound to the engine's data; the amount slider a
-//                generic slider
+//                generic slider; TD.2: `tabs` Gate | Trigger under the shape, bound to the engine's setting Mode
 //   analysers    "scope" / "spectrum" / "spectrogram" / "levelmeter" / "lufsmeter" / "loudnesshistory" / "stereofield" / "stereoimage" /
 //                "phasescope" / VZ.6 "bandlevels" / "waveform" / VZ.7 "waterfall" / "stereospectrogram" filling the panel,
 //                bound to the engine's data (the display
@@ -520,8 +520,10 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //             at, or up to Lookahead before, the transient's first sample in the aligned audio (its detection delay is
 //             ≤ 54 samples on the drum fixture at the default Threshold).
 // Bang into an Envelope's gate in Mode Trigger (pq/meta/envelope.h) starts a one-shot per transient.
-// Panel (minimal: TD.2 makes the face): the Amount scope, Amount (modsource + jack) and Bang (jack), knobs Threshold,
-// Retrigger, Focus; Lookahead chips; the Sidechain section. Sleep: the atom's state decays under silence and is flushed
+// Panel (TD.2): a scrolling trace scope (2 s; views trace_element.cpp "scroll") of the input level max(|L|, |R|) after
+// the leads (grey; three element-wise atoms for the scope), Amount (accent) and the bangs as ticks, with the Threshold as
+// the scope's level line (its Control binding after the signals: dragged on the scope); knobs Threshold, Retrigger,
+// Focus; Amount (modsource + jack) and Bang (Out's jack); Lookahead chips; the Sidechain section. Sleep: the atom's state decays under silence and is flushed
 // (Amount exactly 0, no bang); with nothing reading the outputs nothing is scheduled.
 BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
