@@ -3,7 +3,7 @@
 //   goldens   transient-detector-panel (the default face: the empty scrolling scope with the Threshold line, the knobs,
 //             Amount / Bang, Lookahead 2 ms, the Sidechain section), transient-detector-ticks (2.5 s of bursts fed to
 //             its tap: the level in grey, Amount in the accent colour, a tick at each bang); the Envelope's own golden
-//             with its Mode chips is test_engine_elements.cpp's module-envelope-panel (moved on purpose)
+//             with its Mode chips (208 × 146 now) is test_engine_elements.cpp's module-envelope-panel (moved on purpose)
 //   scroll    the newest frames at the right edge, the oldest leave at the left; a bang between polls still ticks
 //   threshold a drag of the line on the scope sets Threshold (relative: the line does not jump to the press), one undo
 //             step; Shift is fine; a press away from the line is not the scope's (the block moves)

@@ -522,16 +522,16 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       p.elements.push_back(rich(9, "warpmode", 20, 225, 168, 16));
       break;
     }
-    case ModuleKind::Envelope: {  // 208 × 128 (views envelope_face.cpp); TD.2: the Mode chips under the shape
+    case ModuleKind::Envelope: {  // 208 × 146 (views envelope_face.cpp; TD.2: + the Mode chips under the shape)
       p.width = 208.0f;
-      p.height = 128.0f;
+      p.height = 146.0f;
       p.elements.push_back(plate(p.width, p.height, 12.0));
-      p.elements.push_back(rich(2, "envelope", 6, 6, 178, 98));
+      p.elements.push_back(rich(2, "envelope", 6, 6, 178, 116));
       PanelElement amt = plainControl(3, "slider", 184, 12, 16, 104, engine, "amount");
       amt.setField(styleText("orientation", "vertical"));
       p.elements.push_back(std::move(amt));
       // TD.2: Mode Gate | Trigger (the engine's setting: Trigger plays a one-shot per rising edge of the gate).
-      PanelElement mode = element(4, "tabs", 6, 108, 178, 14, settingBinding(engine, "mode"));
+      PanelElement mode = element(4, "tabs", 6, 124, 178, 16, settingBinding(engine, "mode"));
       mode.setField(styleText("items", "Gate|Trigger"));
       p.elements.push_back(std::move(mode));
       break;

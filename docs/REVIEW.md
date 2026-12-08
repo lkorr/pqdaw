@@ -3478,9 +3478,10 @@ Per display (how it was drawn → what was wrong → what changed):
   dashed line on the scope: grab it and drag up / down (Shift: fine, double-click: default); a press elsewhere on the
   scope still moves the block. Below: Threshold / Retrigger / Focus knobs, the Amount source (drag onto a knob), the
   Amount and Bang jacks, the Lookahead chips; the Sidechain section on the right.
-- Envelope: Gate | Trigger chips under the shape. The panel kept its 208 × 128 so the Wavetable Synth / Operator /
-  Sampler embeds keep their scale; the shape display is 98 tall instead of 116, so the envelope face is drawn ~15 %
-  smaller, centred (look at it in the Operator and Wavetable Synth tabs).
+- Envelope: Gate | Trigger chips under the shape; the panel grows from 208 × 128 to 208 × 146 (the shape keeps its
+  size). Where it is embedded (the Wavetable Synth's Envelope tab, the Operator, the Sampler) the embed rects were not
+  changed, so the whole Envelope panel is fitted ~12 % smaller there — look at those tabs; the alternative (shrinking the
+  shape inside a 128-tall panel) made the editor itself 15 % smaller everywhere.
 - Open: whether the scroll span (2 s) and the tick colour (ink) read well on real drums; the scroll / ticks / level-line
   styles are general trace-scope features, so other faces can use them. Goldens transient-detector-panel,
   transient-detector-ticks, module-envelope-panel (moved). Not checked in a live pqdaw.exe.
