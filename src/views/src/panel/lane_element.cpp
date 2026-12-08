@@ -12,6 +12,9 @@
 // kMatrixStagesSetting; a click runs doc::ops::setMatrixStages).
 // FD.6: "reverbpreset" is the same chip with three named cells, Room | Hall | Plate (a Setting binding on the Reverb's
 // kReverbPresetSetting, 1 … 3; a click runs doc::ops::setReverb). On a Reverb the N chip runs setLaneCount as elsewhere.
+// SL.1: "lanestereo" is the same chip with two named cells, Stereo | Mono (a Setting binding on a lane module's
+// kLaneStereoSetting: 1 Stereo, absent Mono; a click runs doc::ops::setLaneStereo — the whole lane cable, one undo
+// step). The N chip counts LANES either way (on stereo lanes 16 is refused by the op: 16 channels at most).
 // UI thread only.
 
 #include <algorithm>
@@ -23,6 +26,7 @@
 
 #include "elements_internal.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/model.h"
 #include "pq/document/modules.h"
 
@@ -42,12 +46,19 @@ constexpr float kChipPx = 7.5f;
 // FD.6: the Reverb's presets (the setting holds doc::ReverbPreset: 1 … 3).
 constexpr uint32_t kPresetCells = 3;
 
-enum class Chip : uint8_t { Lanes, Stages, ReverbPreset };
+// SL.1: the kind cells (the setting holds 1 for stereo lanes; none: mono).
+constexpr uint32_t kKindCells = 2;
+
+enum class Chip : uint8_t { Lanes, Stages, ReverbPreset, Stereo };
 
 class LaneCount final : public Element {
 public:
   LaneCount(const doc::PanelElement& d, Chip chip)
-      : Element(d), stages_(chip == Chip::Stages), preset_(chip == Chip::ReverbPreset), cells_(preset_ ? kPresetCells : kCells) {}
+      : Element(d),
+        stages_(chip == Chip::Stages),
+        preset_(chip == Chip::ReverbPreset),
+        kind_(chip == Chip::Stereo),
+        cells_(preset_ ? kPresetCells : kind_ ? kKindCells : kCells) {}
 
   uint32_t staticLayerCount() const noexcept override { return 1; }
   Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return ui::lerp(th.face.body, th.face.track, 0.6f); }
@@ -86,7 +97,9 @@ public:
     const uint32_t n = count(static_cast<size_t>(k));
     if (n == lanesOf(t)) return true;
     const doc::DeviceId group = b->device;
-    if (preset_) {
+    if (kind_) {
+      (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneStereo(p, ids, group, n != 0); });
+    } else if (preset_) {
       (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) {
         doc::ops::ReverbChange c;
         c.preset = static_cast<doc::ReverbPreset>(n);
@@ -98,6 +111,13 @@ public:
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    if (kind_) {
+      title = lanesOf(t) != 0 ? "Lanes: Stereo" : "Lanes: Mono";
+      body = "Stereo: every lane is a left / right pair, and left never mixes into right (twice the channels, about twice "
+             "the CPU). Mono: every lane is one channel; Lanes sends left to the even lanes and right to the odd ones. "
+             "Click to change: every module on this lane cable follows.";
+      return;
+    }
     if (preset_) {
       const uint32_t n = lanesOf(t);
       title = "Preset: " + (n >= 1 && n <= kPresetCells ? cellText(n - 1) : std::string("-"));
@@ -116,12 +136,16 @@ public:
   }
   std::optional<double> selection(const PanelTarget& t) const override {
     const uint32_t n = lanesOf(t);
-    return n != 0 ? std::optional<double>(static_cast<double>(n)) : std::nullopt;
+    return n != 0 || kind_ ? std::optional<double>(static_cast<double>(n)) : std::nullopt;
   }
 
 private:
-  uint32_t count(size_t k) const noexcept { return preset_ ? static_cast<uint32_t>(k) + 1u : stages_ ? kStageCounts[k] : doc::kLaneCounts[k]; }
+  uint32_t count(size_t k) const noexcept {
+    if (kind_) return k == 0 ? 1u : 0u;  // Stereo | Mono
+    return preset_ ? static_cast<uint32_t>(k) + 1u : stages_ ? kStageCounts[k] : doc::kLaneCounts[k];
+  }
   std::string cellText(size_t k) const {
+    if (kind_) return k == 0 ? "Stereo" : "Mono";
     if (preset_) return std::string(doc::reverbPreset(static_cast<doc::ReverbPreset>(k + 1)).name);
     return std::to_string(count(k));
   }
@@ -158,16 +182,19 @@ private:
   int32_t hoverCell_ = -1;
   bool stages_ = false;  // FD.4: the Matrix's Stages chip
   bool preset_ = false;  // FD.6: the Reverb's preset chip
+  bool kind_ = false;    // SL.1: the Stereo | Mono cells (lanesOf: 1 stereo, 0 mono)
   size_t cells_ = kCells;
 };
 
 constexpr std::string_view kStageSlots[] = {"stages"};
 
 constexpr std::string_view kPresetSlots[] = {"preset"};
+constexpr std::string_view kKindSlots[] = {"stereo"};
 
 std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Lanes); }
 std::unique_ptr<Element> makeStageCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Stages); }
 std::unique_ptr<Element> makeReverbPreset(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::ReverbPreset); }
+std::unique_ptr<Element> makeLaneStereo(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Stereo); }
 
 }  // namespace
 
@@ -176,6 +203,7 @@ void registerLaneElement(void (*reg)(std::string_view, std::string_view, std::sp
   reg("lanecount", "Lane Count", {}, kSlots, 100, 14, &makeLaneCount);
   reg("stagecount", "Stage Count", {}, kStageSlots, 48, 14, &makeStageCount);  // FD.4
   reg("reverbpreset", "Reverb Preset", {}, kPresetSlots, 138, 14, &makeReverbPreset);  // FD.6
+  reg("lanestereo", "Stereo Lanes", {}, kKindSlots, 60, 14, &makeLaneStereo);  // SL.1
 }
 
 }  // namespace pq::views::panel

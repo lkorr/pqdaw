@@ -767,7 +767,7 @@ void ProjectPatchView::rebuild() {
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
   if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
     for (Edge& e : patch_.edges)
-      if (e.wire.valid()) e.lanes = static_cast<uint8_t>(std::min<uint16_t>(lanes.of(e.wire), 255));
+      if (e.wire.valid()) e.lanes = static_cast<uint8_t>(std::min<uint16_t>(lanes.shapeOf(e.wire).lanes, 255));  // (SL.1: lanes, not channels)
     // FD.5: the modules on a lane cable and their masks (the lane dots).
     if (!lanes.on.empty())
       for (Node& n : patch_.nodes) {

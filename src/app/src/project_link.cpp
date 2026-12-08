@@ -2464,6 +2464,7 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
       if (ws.empty() && doc::findWire(p, doc::WireId{entity}) != nullptr) ws.push_back(doc::WireId{entity});
     }
     // FD.2: a lane cable's width error in the document's words ("8 lanes into a stereo input: merge the lanes first").
+    // (SL.1: counted by the cable's kind, and told to a stereo-bound module: lanes.h laneRefusalCable — per wire below.)
     const std::string laneWords = doc::laneRefusal(f.message);
     // FD.5: two lane counts meeting on a cable INSIDE a module are shown on the cable that brought one of them into it
     // (a 4-lane Spread's cable into a Delay Tap on 8 lanes), where the user sees it with the module closed.
@@ -2475,12 +2476,13 @@ bool ProjectLink::cutBlamed(const doc::Project& p, const doc::LoweredProject& lp
         outer = doc::laneBlameOuter(p, *widths, w);
       }
       if (outer.empty()) {
-        targets.emplace_back(w, laneWords);
+        targets.emplace_back(w, laneWords.empty() ? laneWords : doc::laneRefusal(f.message, doc::laneRefusalCable(p, *widths, w)));
         continue;
       }
       for (const doc::WireId o : outer) {
-        std::string words = doc::laneCountRefusal(f.message, widths->of(o));
-        targets.emplace_back(o, words.empty() ? laneWords : std::move(words));
+        const doc::LaneRefusalCable kind = doc::laneRefusalCable(p, *widths, o);
+        std::string words = doc::laneCountRefusal(f.message, widths->of(o), kind.stereoLanes);
+        targets.emplace_back(o, words.empty() ? doc::laneRefusal(f.message, kind) : std::move(words));
       }
     }
     for (const auto& [w, words] : targets) {
@@ -2643,6 +2645,24 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   // display draws the new structure as soon as it is lowered, whatever the build costs (or if it fails).
   shared = std::make_shared<const doc::LoweredProject>(std::move(lowered.value()));
   const doc::LoweredProject& lp = *shared;
+  // SL.1 (lower.h "Lane cables" KINDS): the cables the lowering left out because mono lanes meet stereo lanes on them
+  // join the cut set with that reason (shown like every cut cable; tried again once an edit touches their tracks). No
+  // new round: this lowering is already the project without them.
+  for (const doc::WireState& st : lp.wires) {
+    if (st.status != doc::WireStatus::Refused || st.reason != doc::WireRefusal::LaneKind || cut.count(st.id.value) != 0) continue;
+    const doc::Wire* x = doc::findWire(*s, st.id);
+    if (x == nullptr) continue;
+    auto trackOf = [&](doc::DeviceId d) {
+      const doc::DeviceLoc l = doc::findDevice(*s, d);
+      return l.track != nullptr ? l.track->id : doc::TrackId{};
+    };
+    CutWire c;
+    c.message = std::string(doc::kLaneKindRefusal);
+    c.from = x->fromNoteSource() ? x->noteSource : trackOf(x->from);
+    c.to = x->toMixer() ? x->mixer : trackOf(x->to);
+    cut.emplace(st.id.value, std::move(c));
+    added.push_back(st.id.value);
+  }
   if (serial != 0) handLowering(s, serial, shared);
   metaFresh_.clear();
   syncMetaSlots(lp.metaResources);  // before any image is built: resourceFor reads the slots by id

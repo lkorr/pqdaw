@@ -16,22 +16,33 @@ namespace pq::doc::ops {
 
 using namespace detail;
 
+namespace {
+constexpr std::string_view kStereoLaneCountText = "a cable of stereo lanes has 2, 4 or 8 lanes (16 channels)";
+// SL.1: kLaneStereoSetting of `module` set (1) or removed (mono lanes: no setting).
+SetDeviceSetting stereoSetting(DeviceId module, bool stereo) {
+  return SetDeviceSetting{module, std::string(kLaneStereoSetting), stereo ? std::optional<double>(1.0) : std::nullopt};
+}
+}  // namespace
+
 EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const SpreadChange& change) {
   const std::optional<SpreadInfo> info = spreadInfo(p, module);
   if (!info) return invalid("not a Spread module");
   const uint32_t lanes = change.lanes.value_or(info->lanes), seed = change.seed.value_or(info->seed);
   const SpreadShape shape = change.shape.value_or(info->shape);
+  const bool stereo = change.stereo.value_or(info->stereo);  // SL.1
   if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
   if (seed > kSpreadMaxSeed) return invalid("a Spread's seed is 0 … " + std::to_string(kSpreadMaxSeed));
   if (static_cast<uint8_t>(shape) > static_cast<uint8_t>(SpreadShape::Scatter)) return invalid("no such Spread shape");
   const Track* track = findDevice(p, module).track;
   Edit out = makeEdit("Spread");
   Steps k(p);
   PQ_DOC_TRY(k.removeAll(info->roles.inner));
-  const BlockSet set = spreadInside(ids, module, info->roles.min, info->roles.max, shape, lanes, seed);
+  const BlockSet set = spreadInside(ids, module, info->roles.min, info->roles.max, shape, lanes, seed, nullptr, stereo);
   PQ_DOC_TRY(k.addBlocks(track->id, set));
   for (const DevicePtr& d : set.devices) out.devices.push_back(d->id);
   if (lanes != info->lanes) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
+  if (stereo != info->stereo) PQ_DOC_TRY(k.add(stereoSetting(module, stereo)));
   if (shape != info->shape) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kSpreadShapeSetting), static_cast<double>(shape)}));
   if (seed != info->seed) PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kSpreadSeedSetting), static_cast<double>(seed)}));
   batchOf(out).commands = std::move(k.commands);
@@ -70,8 +81,9 @@ void append(BlockSet& to, BlockSet from) {
   to.wires.insert(to.wires.end(), std::make_move_iterator(from.wires.begin()), std::make_move_iterator(from.wires.end()));
 }
 
-// FD.4: the Matrix `info` given `lanes` lanes and `stages` stages (edit_ops.h "FD.4").
-EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& info, uint32_t lanes, uint32_t stages, const char* label) {
+// FD.4: the Matrix `info` given `lanes` lanes and `stages` stages (edit_ops.h "FD.4"). SL.1: and the kind `stereo`.
+EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& info, uint32_t lanes, uint32_t stages, const char* label,
+                          bool stereo) {
   const DeviceId matrix = info.roles.group;
   const DeviceLoc loc = findDevice(p, matrix);
   const TrackId track = loc.track->id;
@@ -79,7 +91,8 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
   Edit out = makeEdit(label);
   Steps k(p);
   const MatrixRoles& r = info.roles;
-  if (!info.complete || (lanes == info.lanes && stages == info.stages)) {
+  const bool reshaped = lanes != info.lanes || stereo != info.stereo;
+  if (!info.complete || (!reshaped && stages == info.stages)) {
     // The whole inside again (a chain that is no longer all there, or the same shape asked again: a hand-edited inside
     // restored): everything inside goes but the Mix and Smear blocks (their values, automation and cables stay).
     bool guardOn = true;
@@ -89,6 +102,7 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
     MatrixOptions o;
     o.id = matrix;
     o.lanes = lanes;
+    o.stereo = stereo;
     o.stages = stages;
     o.guard = guardOn;
     MatrixRoles made;
@@ -108,27 +122,29 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
     PQ_DOC_TRY(addBlocks(k, out, track, place));
     made.mix = mix, made.smear = smear;
     PQ_DOC_TRY(k.add(SetDeviceSetting{matrix, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
+    if (stereo != info.stereo) PQ_DOC_TRY(k.add(stereoSetting(matrix, stereo)));
     PQ_DOC_TRY(k.add(SetDeviceSetting{matrix, std::string(kMatrixStagesSetting), static_cast<double>(stages)}));
     PQ_DOC_TRY(k.add(SetGroupPanel{matrix, std::make_shared<const Panel>(matrixPanel(made))}));
     batchOf(out).commands = std::move(k.commands);
     return out;
   }
   // N: the inside of every Mix and Delays stage again (their groups, and so the cables between the stages, stay).
-  if (lanes != info.lanes) {
+  if (reshaped) {
     // (FD.8: every stage's old inside out, then every new inside in — two passes over the track, not two per stage)
     std::vector<DeviceId> old;
     BlockSet fresh;
     for (uint32_t s = 0; s < info.stages; ++s) {
       for (const Device* d : groupMembers(list, r.mixStage[s])) old.push_back(d->id);
-      if (s < stages) append(fresh, matrixMixInside(ids, r.mixStage[s], lanes, r.mix));
+      if (s < stages) append(fresh, matrixMixInside(ids, r.mixStage[s], lanes, r.mix, stereo));
     }
     for (uint32_t s = 0; s + 1 < info.stages; ++s) {
       for (const Device* d : groupMembers(list, r.delayStage[s])) old.push_back(d->id);
-      if (s + 1 < stages) append(fresh, matrixDelayInside(ids, r.delayStage[s], lanes, s + 1, r.smear));
+      if (s + 1 < stages) append(fresh, matrixDelayInside(ids, r.delayStage[s], lanes, s + 1, r.smear, stereo));
     }
     PQ_DOC_TRY(k.removeAll(old));
     PQ_DOC_TRY(addBlocks(k, out, track, fresh));
-    PQ_DOC_TRY(k.add(SetDeviceSetting{matrix, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
+    if (lanes != info.lanes) PQ_DOC_TRY(k.add(SetDeviceSetting{matrix, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
+    if (stereo != info.stereo) PQ_DOC_TRY(k.add(stereoSetting(matrix, stereo)));
   }
   if (stages > info.stages) {
     // New stages after the last Mix: every cable out of its main output now starts at the new last Mix.
@@ -143,8 +159,8 @@ EditResult setMatrixShape(const Project& p, IdSource& ids, const MatrixInfo& inf
       const DeviceId d = ids.device(), m = ids.device();
       fresh.devices.push_back(matrixStageGroup(d, matrix, MatrixRole::DelayStage, s - 1));
       fresh.devices.push_back(matrixStageGroup(m, matrix, MatrixRole::MixStage, s));
-      append(fresh, matrixDelayInside(ids, d, lanes, s - 1, r.smear));
-      append(fresh, matrixMixInside(ids, m, lanes, r.mix));
+      append(fresh, matrixDelayInside(ids, d, lanes, s - 1, r.smear, stereo));
+      append(fresh, matrixMixInside(ids, m, lanes, r.mix, stereo));
       fresh.wires.push_back(rewired(ids, Wire{}, at, kMainPort, d, kMainPort));
       fresh.wires.push_back(rewired(ids, Wire{}, d, kMainPort, m, kMainPort));
       at = m;
@@ -189,7 +205,8 @@ EditResult setMatrixStages(const Project& p, IdSource& ids, DeviceId matrix, uin
   const std::optional<MatrixInfo> info = matrixInfo(p, matrix);
   if (!info) return invalid("not a Matrix module");
   if (stages < 1 || stages > kMaxMatrixStages) return invalid("a Matrix has 1 … 4 stages");
-  return setMatrixShape(p, ids, *info, laneCountValid(info->lanes) ? info->lanes : kDefaultLaneCount, stages, "Matrix Stages");
+  return setMatrixShape(p, ids, *info, laneShapeValid(info->lanes, info->stereo) ? info->lanes : kDefaultLaneCount, stages, "Matrix Stages",
+                        info->stereo);
 }
 
 EditResult setLaneMask(const Project& p, DeviceId module, uint32_t off) {
@@ -433,63 +450,81 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
 
 namespace {
 
-// One module's N (edit_ops.h "FD.2"): what setLaneCount does to each module of the cable.
-EditResult setOneLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
+// One module's N and kind (edit_ops.h "FD.2", "SL.1"): what setLaneCount / setLaneStereo do to each module of the cable.
+EditResult setOneLaneShape(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes, bool stereo, const char* label) {
   if (const std::optional<MatrixInfo> matrix = matrixInfo(p, module)) {  // FD.4
     if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
-    return setMatrixShape(p, ids, *matrix, lanes, matrix->stages, "Lane Count");
+    if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
+    return setMatrixShape(p, ids, *matrix, lanes, matrix->stages, label, stereo);
   }
   if (spreadInfo(p, module)) {  // FD.3: the same N chip
     SpreadChange c;
     c.lanes = lanes;
+    c.stereo = stereo;
     return setSpread(p, ids, module, c);
   }
   const std::optional<LaneModuleInfo> info = laneModuleInfo(p, module);
   if (!info) return invalid("not a lane module (Lanes, Merge, Unpack, Pack, Matrix)");
   if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
   const Track* track = findDevice(p, module).track;
-  Edit out = makeEdit("Lane Count");
+  Edit out = makeEdit(label);
   Steps k(p);
   // The lane blocks that stay keep their cables (Unpack's outputs, Pack's inputs); everything else inside is rebuilt.
+  // SL.1: when the KIND changes every lane block is another block (a mono jack's `channel`, a stereo Unpack jack's
+  // `pack`, a stereo Pack jack's group): none is kept, and the cables on the jacks of the lanes that stay are made
+  // again on the new blocks (fresh wire ids; law, amount and polarity kept).
   const bool jacks = info->kind == LaneModule::Unpack || info->kind == LaneModule::Pack;
+  const bool unpack = info->kind == LaneModule::Unpack;
+  const bool rekind = stereo != info->stereo;
+  const size_t staying = std::min<size_t>(info->roles.lane.size(), lanes);
   std::vector<DeviceId> keep;
-  if (jacks) keep.assign(info->roles.lane.begin(), info->roles.lane.begin() + std::min<size_t>(info->roles.lane.size(), lanes));
+  if (jacks && !rekind) keep.assign(info->roles.lane.begin(), info->roles.lane.begin() + staying);
+  std::vector<std::pair<size_t, Wire>> moved;  // (lane, its jack's cable)
+  if (jacks && rekind)
+    for (size_t i = 0; i < staying; ++i)
+      for (const Wire& w : wiresOf(p)) {
+        const DeviceId block = info->roles.lane[i];
+        if (unpack ? (w.from == block && !w.fromNoteSource() && !w.fromMixerOut() && w.port != kGroupInPort)
+                   : (w.to == block && !w.toMixer() && w.param != kGroupOutPort))
+          moved.emplace_back(i, w);
+      }
   std::vector<DeviceId> old;
   for (const DeviceId d : info->roles.lane)
     if (std::find(keep.begin(), keep.end(), d) == keep.end()) old.push_back(d);
   old.insert(old.end(), info->roles.inner.begin(), info->roles.inner.end());
   PQ_DOC_TRY(k.removeAll(old));
   LaneModuleRoles roles;
-  const BlockSet set = laneModuleInside(ids, info->kind, module, lanes, keep, &roles);
+  BlockSet set = laneModuleInside(ids, info->kind, module, lanes, keep, &roles, stereo);
+  for (const auto& [lane, w] : moved) {
+    const DeviceId block = roles.lane[lane];
+    set.wires.push_back(unpack ? rewired(ids, w, block, "out", w.to, w.param)
+                               : rewired(ids, w, w.from, w.port, block, stereo ? kMainPort : std::string_view("x")));
+  }
   PQ_DOC_TRY(addBlocks(k, out, track->id, set));
   PQ_DOC_TRY(k.add(SetDeviceSetting{module, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
-  PQ_DOC_TRY(k.add(SetGroupPanel{module, std::make_shared<const Panel>(laneModulePanel(info->kind, module, lanes, roles.lane))}));
+  if (rekind) PQ_DOC_TRY(k.add(stereoSetting(module, stereo)));
+  PQ_DOC_TRY(k.add(SetGroupPanel{module, std::make_shared<const Panel>(laneModulePanel(info->kind, module, lanes, roles.lane, stereo))}));
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
 
-}  // namespace
-
-EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
-  if (reverbInfo(p, module)) {  // FD.6: the same N chip (its lane cables are inside it: the Reverb rebuilds them)
-    ReverbChange c;
-    c.lanes = lanes;
-    return setReverb(p, ids, module, c);
-  }
-  // FD.9: N is the cable's — every module with an N on the same lane cable takes it, in this one step. `module` itself
-  // is always rebuilt (the same N again restores a hand-edited inside); the others only when their N differs.
+// FD.9 / SL.1: N and the kind are the CABLE's — every module with an N on the lane cable of `module` given (lanes,
+// stereo) in one step: `module` itself always (the same shape again restores a hand-edited inside), the others when
+// theirs differs; then the lane offsets of the lanes that are gone dropped.
+EditResult setCableShape(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes, bool stereo, const char* label) {
   std::vector<DeviceId> cable = laneCableModules(p, module);
-  if (cable.empty()) return setOneLaneCount(p, ids, module, lanes);  // (not a lane module: its refusal)
-  Edit out = makeEdit("Lane Count");
+  if (cable.empty()) return setOneLaneShape(p, ids, module, lanes, stereo, label);  // (not a lane module: its refusal)
+  Edit out = makeEdit(label);
   Steps k(p);
-  auto countOf = [&](DeviceId d) {
+  auto same = [&](DeviceId d) {
     const Device* dev = findDevice(k.doc(), d).device;
     const DeviceValue* v = dev != nullptr ? dev->setting(kLaneCountSetting) : nullptr;
-    return v != nullptr ? static_cast<uint32_t>(v->value) : 0u;
+    return v != nullptr && static_cast<uint32_t>(v->value) == lanes && laneStereoOf(*dev) == stereo;
   };
   for (const DeviceId d : cable) {
-    if (d != module && countOf(d) == lanes) continue;
-    EditResult one = setOneLaneCount(k.doc(), ids, d, lanes);
+    if (d != module && same(d)) continue;
+    EditResult one = setOneLaneShape(k.doc(), ids, d, lanes, stereo, label);
     if (!one) return one.error();
     PQ_DOC_TRY(k.add(one));
     out.devices.insert(out.devices.end(), one->devices.begin(), one->devices.end());
@@ -521,12 +556,38 @@ EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32
   return out;
 }
 
+}  // namespace
+
+EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes) {
+  if (reverbInfo(p, module)) {  // FD.6: the same N chip (its lane cables are inside it: the Reverb rebuilds them)
+    ReverbChange c;
+    c.lanes = lanes;
+    return setReverb(p, ids, module, c);
+  }
+  // SL.1: the kind stays what `module` has (and the whole cable takes it with the N).
+  const Device* m = findDevice(p, module).device;
+  return setCableShape(p, ids, module, lanes, m != nullptr && laneStereoOf(*m), "Lane Count");
+}
+
+EditResult setLaneStereo(const Project& p, IdSource& ids, DeviceId module, bool stereo) {
+  const Device* m = findDevice(p, module).device;
+  if (m == nullptr) return notFound("device not found");
+  if (reverbInfo(p, module)) return invalid("The Reverb's lanes are inside it: open it and set them on its modules");
+  const DeviceValue* count = m->setting(kLaneCountSetting);
+  uint32_t lanes = count != nullptr && count->value >= 1.0 && count->value <= kMaxLaneCount ? static_cast<uint32_t>(count->value) : 0u;
+  if (!laneCountValid(lanes)) lanes = kDefaultLaneCount;
+  // N stays; 16 lanes become 8 stereo lanes (16 channels is the widest lane cable: QUESTIONS Q?-SL.1-b).
+  if (stereo && lanes > kMaxStereoLaneCount) lanes = kMaxStereoLaneCount;
+  return setCableShape(p, ids, module, lanes, stereo, stereo ? "Stereo Lanes" : "Mono Lanes");
+}
+
 EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module) {
   const Device* m = findDevice(p, module).device;
   const DeviceValue* count = m != nullptr ? m->setting(kLaneCountSetting) : nullptr;
   const uint32_t lanes = count != nullptr ? static_cast<uint32_t>(count->value) : 0u;
+  const bool stereo = m != nullptr && laneStereoOf(*m);  // SL.1: the Lanes / Merge made are of the cable's kind
   const LaneCableEdges edges = laneCableEdges(p, module);
-  if (!laneCountValid(lanes) || (edges.in.empty() && edges.out.empty()))
+  if (!laneShapeValid(lanes, stereo) || (edges.in.empty() && edges.out.empty()))
     return invalid("Nothing to wrap: no stereo cable enters or leaves this module's lane cable");
   Edit out = makeEdit("Wrap in Lanes / Merge");
   Steps k(p);
@@ -548,6 +609,7 @@ EditResult wrapInLanes(const Project& p, IdSource& ids, DeviceId module) {
     LaneModuleOptions o;
     o.inGroup = inGroup;
     o.lanes = lanes;
+    o.stereo = stereo;
     LaneModuleRoles roles;
     PQ_DOC_TRY(addBlocks(k, out, track, laneModuleBlocks(ids, entry ? LaneModule::Lanes : LaneModule::Merge, o, &roles)));
     group = roles.group;

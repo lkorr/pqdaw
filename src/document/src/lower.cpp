@@ -1641,9 +1641,11 @@ uint32_t audioInIndex(const graph::Patch& callee) noexcept {
 
 // FD.5 (lower.h "Lane mask"): the lane mask of lowered device `d`: its cable's lane count and the lanes it does NOT
 // process (bits below that count); lanes 0: no mask — not on a lane cable (lanes.h LaneWidths::on), every lane on,
-// switched off (it passes every lane already), or no main input to pass.
+// switched off (it passes every lane already), or no main input to pass. SL.1: `shape`: the cable's lanes and kind (a
+// bit is a LANE: both channels of a stereo lane).
 struct LaneMask {
   uint32_t lanes = 0, off = 0;
+  LaneShape shape;
 };
 LaneMask laneMaskOf(const Callees* lib, const LDev& d) noexcept {
   if (lib == nullptr || lib->cables == nullptr || lib->cables->lanes.on.empty() || d.device == nullptr || d.callee == nullptr ||
@@ -1651,10 +1653,11 @@ LaneMask laneMaskOf(const Callees* lib, const LDev& d) noexcept {
     return {};
   const uint32_t off = laneMaskOff(*d.device);
   if (off == 0) return {};
-  const uint32_t lanes = lib->cables->lanes.onOf(d.device->id);
+  const LaneShape shape = lib->cables->lanes.onShape(d.device->id);
+  const uint32_t lanes = shape.lanes;
   const uint32_t on = laneMaskOn(off, lanes);
   if (lanes == 0 || on == 0 || audioInIndex(*d.callee) == graph::kNone) return {};
-  return {lanes, on};
+  return {lanes, on, shape};
 }
 
 // FD.10 (lower.h "Lane tabs"; lanes.h "Lane tabs"): the lane offsets lowered device `d` plays — its module's lane
@@ -1663,6 +1666,7 @@ LaneMask laneMaskOf(const Callees* lib, const LDev& d) noexcept {
 // "Structural value blocks": the value is the patch's, one for all lanes), switched off or lowered in another patch.
 struct LaneTabs {
   uint32_t lanes = 0;
+  LaneShape shape;  // SL.1: the cable's lanes and kind (a lane's value goes to each of its channels)
   std::vector<std::pair<uint32_t, const DeviceValue*>> over;
   LaneSpread spread;  // FD.12 (on: its ends are runtime params)
 };
@@ -1675,9 +1679,12 @@ LaneTabs laneTabsOf(const Callees* lib, const Plan* pl, const LDev& d) {
   if (pl != nullptr && pl->isLiteral(d.device->id)) return {};
   const DeviceLoc l = findDevice(lib->cables->q, d.device->id);
   if (l.device == nullptr) return {};
-  const uint32_t n = std::min<uint32_t>(laneTabsWidth(lib->cables->lanes, l.list(), *l.device), kMaxLaneTabs);
-  if (n <= 2) return {};
+  LaneShape shape = laneTabsOwner(lib->cables->lanes, l.list(), *l.device).shape();
+  shape.lanes = static_cast<uint16_t>(std::min<uint32_t>(shape.lanes, kMaxLaneTabs));
+  const uint32_t n = shape.lanes;
+  if (shape.channels() <= graph::kWidthStereo) return {};
   LaneTabs t;
+  t.shape = shape;
   for (uint32_t lane = 0; lane < n; ++lane)
     if (const DeviceValue* v = d.device->param(laneParamName(kValueParam, lane))) t.over.emplace_back(lane, v);
   t.spread = spread;
@@ -2769,7 +2776,8 @@ void finishDones(Build& b) {
 }
 // The main output of device `k` (just called) behind its lane mask: pack(lane 0, …, lane N − 1), a processed lane the
 // call's output channel, any other lane the channel of what reaches the module's main input (connected in finishMasks).
-// All structural aliases: no op. No mask: nothing is made.
+// All structural aliases: no op. No mask: nothing is made. SL.1: the pack is over the cable's CHANNELS, each by its
+// lane's bit (LaneShape::laneOf: a stereo lane's two channels pass or are processed together).
 void maskDevice(Build& b, uint32_t k) {
   const LDev& d = b.td[k];
   const LaneMask m = laneMaskOf(b.lib, d);
@@ -2779,11 +2787,12 @@ void maskDevice(Build& b, uint32_t k) {
   Build::MaskPass pass;
   pass.call = b.calls[k];
   pass.pin = static_cast<uint16_t>(audioInIndex(*d.callee));
-  const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(m.lanes));
-  for (uint32_t i = 0; i < m.lanes; ++i) {
+  const uint32_t channels = m.shape.channels();
+  const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(channels));
+  for (uint32_t i = 0; i < channels; ++i) {
     const NodeIndex ch = b.ir.pooled("channel", 0);
     p.connect(b.ir.literal(static_cast<double>(i)), PortRef{ch, 1});
-    if ((m.off >> i & 1u) != 0) pass.picks.push_back(ch);
+    if ((m.off >> m.shape.laneOf(i) & 1u) != 0) pass.picks.push_back(ch);
     else p.connect(PortRef{b.calls[k], 0}, PortRef{ch, 0});
     p.connect(PortRef{ch, 0}, PortRef{pack, static_cast<uint16_t>(i)});
   }
@@ -2796,7 +2805,8 @@ void maskDevice(Build& b, uint32_t k) {
 // Spread module's fractions, root params d<id>__value__sp_t<i> declared 0 … 1, SW-B-09), the offsets' only with an
 // offset (a lane with one its own root param d<id>__value__l<i>, declared −1 … 1, any other 0). All broadcasts over the
 // packs; the lerp, the adds and the clip run once per block on N lanes. Nodes from the literal pool (stateless), but
-// the t i and their pack (the device id's own slots).
+// the t i and their pack (the device id's own slots). SL.1: the packs are over the cable's CHANNELS — lane i's t i and
+// offset on each of its channels (lanes.h laneChannels); the params stay one per LANE.
 PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
   graph::Patch& p = b.ir.patch();
   graph::ParamDecl decl;
@@ -2815,10 +2825,11 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
     fd.hasRange = true;
     fd.rangeMin = graph::Constant::real(0.0);
     fd.rangeMax = graph::Constant::real(1.0);
-    const PortRef frac = b.ir.atom("pack", {}, nodeIdFor(NodeRole::SendInput, device.value, 0), static_cast<uint16_t>(t.lanes));
-    for (uint32_t lane = 0; lane < t.lanes; ++lane)
-      p.connect(b.ir.paramDecl(prefix + laneSpreadFractionName(kValueParam, lane), fd, nodeIdFor(NodeRole::TuningNode, device.value, lane)),
-                PortRef{frac.node, static_cast<uint16_t>(lane)});
+    const PortRef frac = b.ir.atom("pack", {}, nodeIdFor(NodeRole::SendInput, device.value, 0), t.shape.channels());
+    for (uint32_t lane = 0; lane < t.lanes; ++lane) {
+      const PortRef ti = b.ir.paramDecl(prefix + laneSpreadFractionName(kValueParam, lane), fd, nodeIdFor(NodeRole::TuningNode, device.value, lane));
+      for (const uint16_t ch : laneChannels(t.shape, lane)) p.connect(ti, PortRef{frac.node, ch});
+    }
     const PortRef lo = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Lo), decl);
     const PortRef hi = b.ir.pooledParam(prefix + laneSpreadParamName(kValueParam, LaneSpreadPart::Hi), decl);
     const NodeIndex lerp = b.ir.pooled("lerp", 0);
@@ -2831,7 +2842,7 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
     sum = PortRef{add, 0};
   }
   if (!t.over.empty()) {
-    const NodeIndex pack = b.ir.pooled("pack", static_cast<uint16_t>(t.lanes));
+    const NodeIndex pack = b.ir.pooled("pack", t.shape.channels());
     size_t j = 0;
     for (uint32_t lane = 0; lane < t.lanes; ++lane) {
       PortRef src = b.c0();
@@ -2839,7 +2850,7 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
         src = b.ir.pooledParam(prefix + laneParamName(kValueParam, lane), decl);
         ++j;
       }
-      p.connect(src, PortRef{pack, static_cast<uint16_t>(lane)});
+      for (const uint16_t ch : laneChannels(t.shape, lane)) p.connect(src, PortRef{pack, ch});
     }
     const NodeIndex add = b.ir.pooled("add", 0);
     p.connect(sum, PortRef{add, 0});
@@ -4834,9 +4845,24 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
   std::optional<Project> frozenDoc;
   const Project& in = uncut ? *uncut : doc;  // (RT.2: its Audio In cables are cablesOf's: Cables::audioIns)
   if (o.frozenSlotOf) frozenDoc = frozenProject(in, o, fz);
-  const Project& p = frozenDoc ? *frozenDoc : in;
   // TX.all-free: the main paths, and the project as lowered (its other wires by name; lower.h "The main path").
-std::shared_ptr<const Cables> cables = cablesOf(p, o.library, o.devices);
+std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.library, o.devices);
+  // SL.1 (lower.h "Lane cables" KINDS; lanes.h LaneWidths::conflicts): the cables on which mono lanes meet stereo lanes
+  // are left out like cut wires — Refused / LaneKind — and the rest lowered again without them (error path only: a
+  // project whose lane cables agree pays nothing).
+  std::vector<WireId> kindCut;
+  std::optional<Project> agreed;
+  if (!cables->lanes.conflicts.empty()) {
+    kindCut = cables->lanes.conflicts;
+    const Project& had = frozenDoc ? *frozenDoc : in;
+    auto rest = std::make_shared<WireList>();
+    for (const Wire& w : wiresOf(had))
+      if (!std::binary_search(kindCut.begin(), kindCut.end(), w.id)) rest->push_back(w);
+    agreed.emplace(had);
+    agreed->wires = rest->empty() ? nullptr : std::shared_ptr<const WireList>(std::move(rest));
+    cables = cablesOf(*agreed, o.library, o.devices);
+  }
+  const Project& p = agreed ? *agreed : frozenDoc ? *frozenDoc : in;
   const Project& q = cables->q;
 UserCallees uc = makeCallees(q, cables, o.library, true, &o.metaSlotOf,
                                PluginLower{&o.pluginSlotOf, &o.pluginLatencyOf});  // TMM.3 meta modules, VP.4 plugins
@@ -4854,9 +4880,10 @@ PortDeps deps(lib->lib);
 const WirePlan wp = planWires(q, pl, devs, deps, lib);  // T4.7
 const OsRegions os = oversampledGroups(q);  // TX.group-oversample
 out.wires = withLinks(wp.states, *cables, pl);
-  if (!cut.empty() || !fz.dropped.empty()) {  // WI.2: the cut wires, Refused / Type; FZ.1: the frozen ones, Inactive
+  if (!cut.empty() || !fz.dropped.empty() || !kindCut.empty()) {  // WI.2: the cut wires, Refused / Type; FZ.1: the frozen ones, Inactive
     for (const WireId w : cut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::Type});
     for (const WireId w : fz.dropped) out.wires.push_back(WireState{w, WireStatus::Inactive});
+    for (const WireId w : kindCut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::LaneKind});  // SL.1
     std::sort(out.wires.begin(), out.wires.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
   }
   out.frozenKeep = std::move(fz.keep);

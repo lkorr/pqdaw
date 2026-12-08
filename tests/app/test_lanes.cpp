@@ -380,7 +380,8 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     const Rendered r = render(s, 70, {s.idOf(in)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
-    CHECK(r.cut[0] == "8 lanes into a stereo input: merge the lanes first (a Merge module)");
+    // (SL.1: the plan's words for a module bound to a left / right pair on mono lanes)
+    CHECK(r.cut[0] == "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first");
     CHECK(peak(r.L) == 0.0);
   }
   SUBCASE("a fixed-width native engine's module (Noise: mono)") {

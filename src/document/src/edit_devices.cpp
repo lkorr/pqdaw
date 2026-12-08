@@ -542,11 +542,12 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
   // FD.3 (modules.h "Spread", N on connect): a cable from a Spread's output takes the lane count of the lane cable its
   // signal meets, when the document can tell (lanes.h laneWidthAhead: what the target's signal joins, read before the
   // cable is in).
-  std::optional<uint32_t> adopt;
+  // SL.1: and its kind (N stereo lanes: the Spread gives each lane's value to both of its channels).
+  std::optional<LaneShape> adopt;
   if (from != nullptr && !w.toMixer() && isGroupDevice(*from) && w.port != kGroupInPort)
     if (const std::optional<SpreadInfo> spread = spreadInfo(p, from->id)) {
-      const uint32_t n = laneWidthAhead(p, w.to, w.param);
-      if (laneCountValid(n) && n != spread->lanes) adopt = n;
+      const LaneShape n = laneShapeAhead(p, w.to, w.param);
+      if (laneShapeValid(n.lanes, n.stereo) && (n.lanes != spread->lanes || n.stereo != spread->stereo)) adopt = n;
     }
   const DeviceId source = w.from;
   batchOf(e).commands.push_back(AddWire{std::move(w)});
@@ -554,7 +555,8 @@ EditResult addWire(const Project& p, IdSource& ids, Wire w, double amount) {
     Steps k(p);
     PQ_DOC_TRY(k.add(batchOf(e).commands.front()));
     SpreadChange c;
-    c.lanes = *adopt;
+    c.lanes = adopt->lanes;
+    c.stereo = adopt->stereo;
     EditResult set = setSpread(k.doc(), ids, source, c);
     if (!set) return set.error();
     for (Command& cmd : batchOf(*set).commands) batchOf(e).commands.push_back(std::move(cmd));

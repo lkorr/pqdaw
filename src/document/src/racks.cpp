@@ -311,6 +311,7 @@ bool rackGroupSetting(std::string_view name) noexcept {
          name == kSpreadShapeSetting || name == kSpreadSeedSetting ||                               // FD.3 (modules.h)
          name == kMatrixRoleSetting || name == kMatrixStagesSetting || name == kMatrixStageSetting ||  // FD.4 (modules.h)
          name == kLaneMaskSetting || name == kStereoInputSetting ||                                 // FD.5 (lanes.h)
+         name == kLaneStereoSetting ||                                                              // SL.1 (lanes.h)
          name == kReverbPresetSetting;                                                                // FD.6 (modules.h)
 }
 

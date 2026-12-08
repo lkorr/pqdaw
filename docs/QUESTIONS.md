@@ -4250,3 +4250,36 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Choice:** (1). Reversible: `kConstants` in math_expr.cpp. Also added: tau, phi (π τ φ typed as glyphs too).
 - Left out: asinh / acosh / atanh, sec / csc / cot (say if wanted). sinh / cosh clip x to ±87 (finite in float); asin /
   acos clip to ±1; cbrt and trunc are sign(x)·f(|x|).
+
+## Q?-SL.1-a · 2026-12-07 · SL.1 · The stereo Matrix uses the mono-lane butterfly turns per ear, not plain rotations
+- **Context:** docs/plans/SL.md says both "the same N × N mix on the L channels and on the R channels (butterflies on
+  (2i+c, 2·partner(i)+c))" and "in stereo mode use the plain orthogonal butterfly". They disagree, and the plain one is
+  wrong for the stock chain: Lanes gives every stereo lane the same pair, so an ear's N channels are EQUAL. Plain
+  rotations (all turned one way) send equal lanes into the last lane at Mix 1 (R·(1, 1) = (0, √2) per level); the next
+  Mix stage spreads that lane with signs whose sum is Π(c − s) = 0, so Lanes → Matrix (Stages 2, Mix 1, the default) →
+  Merge is silent. That is BR.N's bug, per ear.
+- **Options:** (1) each ear runs the N-lane mono pattern (`matrixButterflyPartner` / `matrixButterflyTurnsBack`,
+  `matrixMixWeights(N)`): an ear behaves as the mono Matrix does for a mono signal (tested: never silent; at 4 lanes the
+  first Mix passes it and the Delays / later stages diffuse it). (2) plain rotations as written. (3) a new sign search
+  for "N equal lanes per ear".
+- **Choice:** (1). Still exactly "the same N × N on L and on R, L never into R"; `matrixMixWeights` and the routing view
+  need no stereo case. Reversible: two functions in `matrixMixInside`. (3) could do better at 8 lanes (the mono pattern
+  fills 4 of 8 lanes for equal lanes after the first Mix), if wanted.
+
+## Q?-SL.1-b · 2026-12-07 · SL.1 · Stereo at 16 lanes becomes 8 stereo lanes
+- **Context:** the toggle keeps N and doubles the channels; 16 channels is the widest lane cable, so 16 mono lanes
+  cannot become 16 stereo lanes.
+- **Options:** (1) N becomes 8 (the same 16 channels; lane offsets 8 … 15 dropped as on any smaller N); (2) refuse and
+  ask for N ≤ 8 first.
+- **Choice:** (1). On a stereo cable the N chip refuses 16 ("a cable of stereo lanes has 2, 4 or 8 lanes (16
+  channels)"); SL.2 should not offer that cell there.
+
+## Q?-SL.1-c · 2026-12-07 · SL.1 · Where the Stereo | Mono cells are, and the mono-lane refusal before SL.3
+- **Context:** the cells are on the Matrix face only (the plan's required place). Lanes / Merge / Unpack / Pack / Spread
+  faces have no room for them without a new layout, so a lane cable without a Matrix cannot be switched from the UI
+  (the op takes any lane module). And until SL.3 the mono-lane refusal of a stereo-bound module ("… switch the lanes to
+  Stereo, or merge them first") points at a switch after which the module is still refused ("N stereo lanes into a
+  stereo input: merge the lanes first").
+- **Options:** (1) leave both to SL.2 / SL.3 (cells on the other faces or in the block menu; replication makes the
+  advice true); (2) add a block-menu entry "Stereo lanes / Mono lanes" on every lane module now.
+- **Choice:** (1).

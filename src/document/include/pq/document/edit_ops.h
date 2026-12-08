@@ -1145,7 +1145,22 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
 // the blocks in between and around a feedback loop, up to where the lane cable ends) is set to `lanes` in the same
 // undo step — `module` itself always (as above), the others when their N differs. On a Reverb only the Reverb (its lane
 // cables are inside it).
+// SL.1: the cable's KIND stays (`module`'s kLaneStereoSetting; every module set takes it with the N): on a cable of
+// stereo lanes N is 2, 4 or 8 — 16 is refused ("a cable of stereo lanes has 2, 4 or 8 lanes (16 channels)").
 EditResult setLaneCount(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes);
+// SL.1 (docs/plans/SL.md; pq/document/lanes.h "STEREO LANES"): the KIND of the lane cable of `module` (a Lanes, Merge,
+// Unpack, Pack, Matrix or Spread group) — stereo lanes (lane k = the channel pair 2k, 2k + 1) or mono lanes — set for
+// EVERY module with an N on that cable (lanes.h laneCableModules) in one undo step, as setLaneCount sets N: each
+// module's inside rebuilt for (N, kind), kLaneStereoSetting set (1) or removed (mono) and, for the lane modules, the
+// panel. N — the lane count — STAYS, so the cable's channels double or halve (8 mono lanes ↔ 8 stereo lanes = 16
+// channels); to Stereo from 16 lanes N becomes 8 (16 channels is the widest lane cable), and the lane offsets of
+// lanes 8 … 15 go as on any smaller N. `module` is always rebuilt, the others when their N or kind differs (so a cable
+// whose modules disagree — LaneWidths::conflicts — is healed by one call). Kept: the Matrix's stage groups, controls
+// and what is cabled between its stages; a Spread's Min and Max; the cables on the modules' own In and Out; the cables
+// on Unpack's / Pack's lane jacks (made again on the new lane blocks, fresh wire ids); lane masks, lane offsets and
+// spreads (they index lanes). Structural: one recompile; every channel's state starts fresh where its block is new.
+// Refused: not a lane module; a Reverb (its lanes are inside it).
+EditResult setLaneStereo(const Project& p, IdSource& ids, DeviceId module, bool stereo);
 // FD.5 (pq/document/lanes.h "Lane mask"): the lane mask of `module` (a group or an atom block) set to the off bits
 // `off` (bit i: lane i is not processed; 0: every lane — the setting is removed). One command, Structural (one
 // recompile; the lanes that stay processed keep their state: lower.h "Lane mask"). Nothing when it is `off` already.
@@ -1193,10 +1208,13 @@ EditResult clearLaneSpread(const Project& p, DeviceId module, DeviceId block = {
 // (a hand-edited inside restored). Edit::devices: the new blocks.
 // ops::addWire (connect, connectWire): a cable from a Spread's output into a target whose signal meets a lane cable of
 // N lanes (lanes.h laneWidthAhead) also sets the Spread to N, in the same step.
+// SL.1: `stereo`: its lanes' kind (N stereo lanes: each value on a lane's two channels; N = 2, 4, 8); N on connect
+// takes the kind of the cable met too (lanes.h laneShapeAhead).
 struct SpreadChange {
   std::optional<uint32_t> lanes;
   std::optional<SpreadShape> shape;
   std::optional<uint32_t> seed;
+  std::optional<bool> stereo;
 };
 EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const SpreadChange& change);
 // ---- FD.4: the Matrix (pq/document/modules.h "the Matrix"; docs/plans/FD.md "FD.4"; QUESTIONS Q?-FD.4-a) -------------

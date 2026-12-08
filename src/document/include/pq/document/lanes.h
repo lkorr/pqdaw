@@ -43,11 +43,78 @@ struct Project;
 struct Device;
 enum class SpreadShape : uint8_t;  // modules.h (FD.3)
 
+// ---- SL.1 (docs/plans/SL.md "Design"): STEREO LANES ------------------------------------------------------------------
+// A lane cable is a plain cable of W channels in one of two KINDS:
+//   mono lanes    lane k is channel k;                                             N = W lanes
+//   stereo lanes  lane k is the channel pair (2k, 2k + 1) — its left and right;    N = W / 2 lanes
+// The kind is the CABLE's, like N: the lane modules that make and end the cable (Lanes, Merge, Unpack, Pack, Matrix,
+// Spread — modules.h) carry the group setting kLaneStereoSetting (1: stereo lanes; none: mono), set over the whole
+// cable in one step by ops::setLaneStereo, and their kLaneCountSetting is N in LANES either way. The width alone cannot
+// tell 8 mono lanes from 4 stereo lanes, so the estimate below follows the kind along the cable (LaneWidths::shapeOf /
+// onShape) and reports the cables where the two kinds meet (LaneWidths::conflicts: refused, lower.h "Lane cables").
+// EVERYTHING that is "per lane" — a lane mask's bits, a control's lane offsets and spread, the Spread module's values,
+// the Matrix's mix and delay times, Pack / Unpack jacks, the views' tabs and dots — indexes LANES and reaches a lane's
+// channels through LaneShape (laneChannels): never `/ 2` on its own.
+inline constexpr std::string_view kLaneStereoSetting = "lanes_stereo";
+// The channels of one lane: `count` (1 or 2) from `first`; iterable (for (uint16_t c : laneChannels(shape, k)) …).
+struct LaneChannels {
+  uint16_t first = 0, count = 0;
+  struct Iterator {
+    uint16_t at = 0;
+    constexpr uint16_t operator*() const noexcept { return at; }
+    constexpr Iterator& operator++() noexcept { return ++at, *this; }
+    friend constexpr bool operator==(const Iterator&, const Iterator&) = default;
+  };
+  constexpr Iterator begin() const noexcept { return {first}; }
+  constexpr Iterator end() const noexcept { return {static_cast<uint16_t>(first + count)}; }
+  friend constexpr bool operator==(const LaneChannels&, const LaneChannels&) = default;
+};
+// The shape of a lane cable: its lane count N and its kind. lanes 0: not a lane cable.
+struct LaneShape {
+  uint16_t lanes = 0;
+  bool stereo = false;
+  constexpr bool valid() const noexcept { return lanes != 0; }
+  constexpr uint16_t perLane() const noexcept { return stereo ? uint16_t{2} : uint16_t{1}; }
+  // W: the cable's width in channels.
+  constexpr uint16_t channels() const noexcept { return static_cast<uint16_t>(lanes * perLane()); }
+  // Lane `lane`'s channels (mono: {lane}; stereo: {2·lane, 2·lane + 1} = its L, R).
+  constexpr LaneChannels of(uint32_t lane) const noexcept { return {static_cast<uint16_t>(lane * perLane()), perLane()}; }
+  // The lane channel `channel` belongs to.
+  constexpr uint32_t laneOf(uint32_t channel) const noexcept { return channel / perLane(); }
+  // The shape of a cable `channels` wide of kind `stereo` (an odd width cannot be stereo lanes: mono lanes).
+  static constexpr LaneShape ofWidth(uint32_t channels, bool stereo) noexcept {
+    const bool st = stereo && channels % 2 == 0;
+    return {static_cast<uint16_t>(st ? channels / 2 : channels), st};
+  }
+  friend constexpr bool operator==(const LaneShape&, const LaneShape&) = default;
+};
+// THE lane → channels helper (shape.of(lane)).
+constexpr LaneChannels laneChannels(const LaneShape& shape, uint32_t lane) noexcept { return shape.of(lane); }
+// Whether (N, kind) is a lane cable the lane modules make: mono 2, 4, 8, 16 lanes; stereo 2, 4, 8 (16 channels at most).
+constexpr bool laneShapeValid(uint32_t lanes, bool stereo) noexcept {
+  return lanes == 2 || lanes == 4 || lanes == 8 || (lanes == 16 && !stereo);
+}
+inline constexpr uint32_t kMaxStereoLaneCount = 8;
+// Whether device `d` (a lane module's group) carries the stereo-lanes setting.
+bool laneStereoOf(const Device& d) noexcept;
+
 struct LaneWidths {
-  // The wires estimated wider than stereo with their width, sorted by wire id.
+  // The wires estimated wider than stereo with their width IN CHANNELS, sorted by wire id.
   std::vector<std::pair<WireId, uint16_t>> wide;
-  // The estimated width of wire `w` when it is a lane cable (> 2), else 0.
+  // The estimated width (channels) of wire `w` when it is a lane cable (> 2), else 0.
   uint16_t of(WireId w) const noexcept;
+  // SL.1: the wires of `wide` that are STEREO-LANE cables (sorted by wire id), and a wire's shape — its lane count N
+  // and kind ({0, false}: no lane cable). A cable's kind is that of the lane module that made it (Lanes, Pack, Matrix,
+  // Spread: kLaneStereoSetting; a bare `pack` block: that of the innermost lane module holding it, else mono) and
+  // passes on with the width: through atom blocks, controls and groups.
+  std::vector<WireId> stereoWires;
+  LaneShape shapeOf(WireId w) const noexcept;
+  // SL.1: the cables on which a mono-lane cable MEETS a stereo-lane cable (sorted by wire id): a lane cable into the
+  // lane input of a Merge, an Unpack or a Matrix of the other kind, into a block inside a lane module of the other
+  // kind, or joining a lane cable of the other kind at one block (the cable that arrives second, walking from the
+  // cables' sources in device and wire order). The lowering leaves these out — Refused / LaneKind (lower.h "Lane
+  // cables") — and the kinds here are those of the project without them.
+  std::vector<WireId> conflicts;
   // BOUND GROUPS (sorted by device id): the groups whose main input gets a cable their inside cannot take, with the
   // width N that input takes — the lowering has such a group play its input-bound variant (model.h
   // groupInWidthPatchText), so the compiler refuses the cable where the user sees it (the group's own input) instead of
@@ -68,10 +135,14 @@ struct LaneWidths {
   std::vector<std::pair<DeviceId, uint16_t>> bound;
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
   // FD.5 (lane mask, below): the modules ON A LANE CABLE (sorted by device id) with its lane count N — a switched-on
-  // group whose main input and Out terminal both carry N > 2 lanes, and a switched-on atom block (not pack / channel)
-  // whose output does. These are the modules a lane mask applies to and the views draw the dots on.
+  // group whose main input and Out terminal both carry the same lane cable (wider than stereo), and a switched-on atom
+  // block (not pack / channel) whose output does. These are the modules a lane mask applies to and the views draw the
+  // dots on. SL.1: N counts LANES (a stereo-lane cable of 16 channels: 8); `stereoOn` (sorted) are those of them on a
+  // stereo-lane cable; onShape gives both.
   std::vector<std::pair<DeviceId, uint16_t>> on;
-  uint16_t onOf(DeviceId module) const noexcept;  // N, or 0: not on a lane cable
+  std::vector<DeviceId> stereoOn;
+  uint16_t onOf(DeviceId module) const noexcept;  // N lanes, or 0: not on a lane cable
+  LaneShape onShape(DeviceId module) const noexcept;  // {0, false}: not on a lane cable
   bool empty() const noexcept { return wide.empty() && bound.empty(); }
   friend bool operator==(const LaneWidths&, const LaneWidths&) = default;
 };
@@ -84,7 +155,10 @@ LaneWidths laneWidths(const Project& p);
 // behind it, then the delay line, which carries 8 lanes: 8. 0 when the document cannot tell: nothing ahead is a lane
 // cable (a branch ends at a stereo signal, a mixer, a fixed-width block or after kAheadDepth blocks), or two branches
 // meet different counts. Cost: laneWidths plus a walk over the blocks reached. Not RT code.
+// SL.1: laneWidthAhead is that cable's width in channels; laneShapeAhead its lane count N and kind ({0, false} as above;
+// two branches of the same width and different kinds are a clash too).
 uint32_t laneWidthAhead(const Project& p, DeviceId to, std::string_view param);
+LaneShape laneShapeAhead(const Project& p, DeviceId to, std::string_view param);
 
 // FD.9: N BELONGS TO THE CABLE. The modules that have an N (a lane count the user sets: Lanes, Merge, Unpack, Pack,
 // Matrix, Spread — modules.h) and sit on the SAME LANE CABLE as `module`, `module` among them, sorted by id; empty when
@@ -183,12 +257,15 @@ LaneSpread laneSpread(const Device& d) noexcept;
 double lanePosition(const Device& d, uint32_t lane, double all, uint32_t lanes);
 // The lane count N the controls of block `d` (on track list `list`, its own track's blocks) have tabs for: the N of
 // `d` itself when it is on a lane cable (widths.on), else of the innermost group holding it that is; 0: none.
+// SL.1: N is in LANES (LaneWidths::on).
 uint16_t laneTabsWidth(const LaneWidths& widths, const std::vector<std::shared_ptr<const Device>>& list, const Device& d);
 // The same walk, with the module it found (`d` itself or that group; invalid with N 0): whose lane mask and tabs the
-// control's lanes are.
+// control's lanes are. SL.1: `stereo`: that module's cable has stereo lanes (shape(): lane k's channels).
 struct LaneTabsOwner {
   DeviceId module;
   uint16_t lanes = 0;
+  bool stereo = false;
+  constexpr LaneShape shape() const noexcept { return {lanes, stereo}; }
 };
 LaneTabsOwner laneTabsOwner(const LaneWidths& widths, const std::vector<std::shared_ptr<const Device>>& list, const Device& d);
 // The value blocks whose controls belong to module `module` (lane tabs): the module itself when it is a value block,
@@ -208,8 +285,9 @@ bool moduleHasSpread(const Project& p, DeviceId module);
 // width (the refusal then stays where the compiler put it). Error path only; not RT code.
 std::vector<WireId> laneBlameOuter(const Project& p, const LaneWidths& widths, WireId inner);
 // The reason on such a cable: "4 lanes into a module that runs 8 lanes: give both the same lane count (the N chip)";
-// "" when `message` is not the compiler's "… ch(a) and ch(b) meet at …" with `cable` one of the two.
-std::string laneCountRefusal(std::string_view message, uint32_t cable);
+// "" when `message` is not the compiler's "… ch(a) and ch(b) meet at …" with `cable` (its width in channels) one of the
+// two. SL.1: `stereoLanes`: counted in stereo lanes ("4 stereo lanes into a module that runs 8 stereo lanes: …").
+std::string laneCountRefusal(std::string_view message, uint32_t cable, bool stereoLanes = false);
 
 // The reason shown on a cable the compiler cut for its width (lower.h "Cut wires"), in the document's words, from the
 // compiler's diagnostic `message` (graph/infer.cpp: "width mismatch: ch(8) into stereo input 'x' of …", "… ch(4) into
@@ -220,6 +298,21 @@ std::string laneCountRefusal(std::string_view message, uint32_t cable);
 //   stereo into such a module     "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge
 //                                  after it (its menu: Wrap in Lanes / Merge), or set its lane count to 2"  (FD.9)
 //   two widths at one block       "8 lanes and a stereo signal meet here: only a mono signal joins a lane cable …"
-std::string laneRefusal(std::string_view message);
+// SL.1: `cable` — the refused cable's kind and what it runs into (the widths in `message` are channels; lanes are
+// counted by the kind):
+//   stereoLanes   the cable (or the lane module it enters) has stereo lanes: "4 stereo lanes into …", counts halved
+//   stereoModule  it enters a module bound to a left / right pair (LaneWidths::bound at 2 that is no lane module: the
+//                 Compressor, the Limiter, an EQ in L/R or M/S mode, the Utility …):
+//                   mono lanes    "8 mono lanes into a stereo input: switch the lanes to Stereo, or merge them first"
+//                   stereo lanes  "4 stereo lanes into a stereo input: merge the lanes first (a Merge module)"
+struct LaneRefusalCable {
+  bool stereoLanes = false, stereoModule = false;
+};
+std::string laneRefusal(std::string_view message, LaneRefusalCable cable = {});
+// What laneRefusal is told about wire `w` of `p` (its kind by `widths`; whether its target is a stereo-bound module).
+LaneRefusalCable laneRefusalCable(const Project& p, const LaneWidths& widths, WireId w);
+// SL.1: the reason on a cable of LaneWidths::conflicts.
+inline constexpr std::string_view kLaneKindRefusal =
+    "Mono lanes meet stereo lanes here: give the whole lane cable one kind (Stereo | Mono on a Matrix)";
 
 }  // namespace pq::doc
