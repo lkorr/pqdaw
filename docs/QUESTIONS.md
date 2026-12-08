@@ -4265,6 +4265,11 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - **Choice:** (1). Still exactly "the same N × N on L and on R, L never into R"; `matrixMixWeights` and the routing view
   need no stereo case. Reversible: two functions in `matrixMixInside`. (3) could do better at 8 lanes (the mono pattern
   fills 4 of 8 lanes for equal lanes after the first Mix), if wanted.
+- **Measured** (tests/app/test_stereo_lanes.cpp, 4 stereo lanes, a noise burst on the left only): plain rotations built
+  from atoms, Mix 1 — Lanes → Mix → per-lane delays → Merge peaks at 0.929; with the second Mix before the Merge the
+  output is exactly 0 on both ears. The chosen pattern (the stock Matrix, Stages 1 … 4, Mix 1 and 0.55): the left keeps
+  more than a quarter of the dry burst's energy at every stage count, the right is exactly 0, and the lane cable's
+  energy after the Matrix is the energy before it within 0.1 dB.
 
 ## Q?-SL.1-b · 2026-12-07 · SL.1 · Stereo at 16 lanes becomes 8 stereo lanes
 - **Context:** the toggle keeps N and doubles the channels; 16 channels is the widest lane cable, so 16 mono lanes

@@ -69,7 +69,7 @@ Vec2 chipCell(float x, float y, float w, uint32_t lanes) {
   return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
 }
 Vec2 smallChip(uint32_t lanes) { return chipCell(10.0f, 25.0f, 100.0f, lanes); }   // Lanes, Merge
-Vec2 matrixChip(uint32_t lanes) { return chipCell(68.0f, 5.0f, 100.0f, lanes); }
+Vec2 matrixChip(uint32_t lanes) { return chipCell(46.0f, 5.0f, 58.0f, lanes); }  // (SL.1: narrower, beside Stereo | Mono)
 
 }  // namespace
 
