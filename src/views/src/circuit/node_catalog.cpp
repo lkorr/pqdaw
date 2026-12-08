@@ -203,7 +203,7 @@ void addMetas(NodeCatalog& c, std::vector<NodeEntry>& visualisers) {
     e.key = "meta:" + e.id;
     e.name = std::string(t->name);
     e.category = visualiser(t->id) ? NodeCategory::Visualisers : NodeCategory::MetaModules;
-    e.chip = visualiser(t->id) ? "VISUALISER" : "META MODULE";
+    e.chip = visualiser(t->id) ? "VISUALISER" : "MODULE";
     e.aliases = "meta_" + e.id + " meta module";
     e.description = std::string(metaDescription(t->id));
     for (const meta::InputSpec& in : t->inputs) e.inputs.push_back(std::string(in.label.empty() ? in.name : in.label));
@@ -214,7 +214,7 @@ void addMetas(NodeCatalog& c, std::vector<NodeEntry>& visualisers) {
     e.hasOut = !t->outputs.empty();
     e.takesNotes = e.hasIn;  // AR.1: a meta module with a chain input reads the notes there
     if (e.description.empty())
-      e.description = "A meta module with " + std::to_string(t->inputs.size()) + " inputs and " + std::to_string(t->params.size()) + " params.";
+      e.description = "A module with " + std::to_string(t->inputs.size()) + " inputs and " + std::to_string(t->params.size()) + " params.";
     finish(e);
     (e.category == NodeCategory::Visualisers ? visualisers : c.entries).push_back(std::move(e));
   }
@@ -327,7 +327,7 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
     e.chip = rack ? "RACK PRESET" : "PRESET";
     e.aliases = std::string(library::itemKindName(k)) + (e.instrument ? " instrument" : rack ? " rack" : " effect");
     e.description = std::string("A preset saved to the User Library") +
-                    (e.instrument ? " (an instrument)." : cat == library::Category::MetaModules ? " (a meta module)." : ".");
+                    (e.instrument ? " (an instrument)." : cat == library::Category::MetaModules ? " (a module)." : ".");
     e.hasIn = !e.instrument;
     e.hasOut = true;
     e.takesNotes = true;  // AR.1: a preset is a group or an engine (one that is not is refused when wired)
@@ -408,9 +408,8 @@ std::vector<std::string> gRecent;
 
 std::string_view tabName(NodeTab t) noexcept {
   switch (t) {
+    case NodeTab::MetaModules: return "Modules";
     case NodeTab::All: return "All";
-    case NodeTab::Atoms: return "Atoms";
-    case NodeTab::MetaModules: return "Meta modules";
     case NodeTab::Instruments: return "Instruments";
     case NodeTab::AudioEffects: return "Audio effects";
     case NodeTab::MidiEffects: return "MIDI effects";
@@ -426,12 +425,13 @@ std::string_view tabName(NodeTab t) noexcept {
 std::string_view categoryName(NodeCategory c) noexcept {
   if (c == NodeCategory::PluginInstruments) return "Plugin instruments";
   if (c == NodeCategory::PluginEffects) return "Plugin effects";
+  if (c == NodeCategory::Atoms) return "Atoms";
   return tabName(tabOf(c));
 }
 
 NodeTab tabOf(NodeCategory c) noexcept {
   switch (c) {
-    case NodeCategory::Atoms: return NodeTab::Atoms;
+    case NodeCategory::Atoms: return NodeTab::All;  // TM.1: search-only, no tab of their own
     case NodeCategory::MetaModules: return NodeTab::MetaModules;
     case NodeCategory::Instruments: return NodeTab::Instruments;
     case NodeCategory::AudioEffects: return NodeTab::AudioEffects;
@@ -552,15 +552,18 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
   if (tab == NodeTab::Recent) {
     for (const std::string& key : recent)
       for (uint32_t i = 0; i < c.entries.size(); ++i)
-        if (c.entries[i].key == key) consider(i);
+        if (c.entries[i].key == key && (!terms.empty() || c.entries[i].category != NodeCategory::Atoms)) consider(i);  // TM.1
     std::stable_sort(out.begin(), out.end(), [&](const NodeHit& a, const NodeHit& b) {
       if (a.compatible != b.compatible) return a.compatible;
       return !terms.empty() && a.score > b.score;
     });
     return out;
   }
-  for (uint32_t i = 0; i < c.entries.size(); ++i)
-    if (tab == NodeTab::All || tabOf(c.entries[i].category) == tab) consider(i);
+  const bool atoms = !terms.empty() && tab == NodeTab::All;  // TM.1: atoms have no tab: a query finds them in All
+  for (uint32_t i = 0; i < c.entries.size(); ++i) {
+    const NodeCategory cat = c.entries[i].category;
+    if (cat == NodeCategory::Atoms ? atoms : (tab == NodeTab::All || tabOf(cat) == tab)) consider(i);
+  }
   // Grouped by category; with a query the group holding the best match comes first (then the next best group …).
   int32_t best[2][static_cast<size_t>(NodeCategory::Count)];
   for (auto& row : best)
@@ -569,10 +572,24 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
     int32_t& b = best[h.compatible ? 1 : 0][static_cast<size_t>(c.entries[h.entry].category)];
     b = std::max(b, h.score);
   }
+  // TM.1: an entry whose name is the query exactly (folded, the terms joined by one space) comes first, atoms too; of
+  // two such (the Noise module, the noise atom) the one whose case matches too.
+  std::string whole, raw;
+  for (const std::string& t : terms) whole += (whole.empty() ? "" : " ") + t;
+  for (const char ch : query)
+    if (ch != ' ' || (!raw.empty() && raw.back() != ' ')) raw.push_back(ch);
+  while (!raw.empty() && raw.back() == ' ') raw.pop_back();
+  auto exact = [&](const NodeHit& h) -> int {
+    const NodeEntry& e = c.entries[h.entry];
+    return whole.empty() || e.foldedName != whole ? 0 : e.name == raw ? 2 : 1;
+  };
   std::stable_sort(out.begin(), out.end(), [&](const NodeHit& a, const NodeHit& b) {
     if (a.compatible != b.compatible) return a.compatible;
+    if (const int ea = exact(a), eb = exact(b); ea != eb) return ea > eb;
     const NodeCategory ca = c.entries[a.entry].category, cb = c.entries[b.entry].category;
     if (ca != cb) {
+      // TM.1: atoms after every other matching category (the enum's last; an empty query has none).
+      if ((ca == NodeCategory::Atoms) != (cb == NodeCategory::Atoms)) return cb == NodeCategory::Atoms;
       if (!terms.empty()) {
         const int32_t ba = best[a.compatible ? 1 : 0][static_cast<size_t>(ca)], bb = best[b.compatible ? 1 : 0][static_cast<size_t>(cb)];
         if (ba != bb) return ba > bb;
@@ -683,7 +700,7 @@ Result<std::string> specBlockPatch(std::string_view spec) {
     case graph::NodeKind::Param:
       return Error{ErrorCode::InvalidArgument, "a literal or a param is a Value block (place one from the menu)", {}};
     case graph::NodeKind::Subcircuit:
-      return Error{ErrorCode::InvalidArgument, "a meta module is placed as itself (its face)", {}};
+      return Error{ErrorCode::InvalidArgument, "a module is placed as itself (its face)", {}};
     default: return Error{ErrorCode::InvalidArgument, "a declaration (in, out, export) is a port of a patch, not a node", {}};
   }
 }

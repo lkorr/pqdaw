@@ -21,7 +21,13 @@ NodeMenu::NodeMenu(NodeMenuOptions options) : ui::Control("node-menu"), opt_(std
   setFocusable(true);
   setAcceptsTextInput(true);
   setVisualOverflow(ui::Insets::all(8));
-  tab_ = opt_.tab;
+  openTab_ = opt_.tab;
+  if (openTab_ == NodeTab::MetaModules && opt_.filter != NodeFilter::None) {
+    bool any = false;  // TM.1: a cable menu whose cable no module can take opens on All
+    for (const NodeHit& h : searchNodes(*opt_.catalog, "", openTab_, opt_.filter)) any = any || h.compatible;
+    if (!any) openTab_ = NodeTab::All;
+  }
+  tab_ = openTab_;
   refresh();
 }
 
@@ -88,6 +94,7 @@ void NodeMenu::setQuery(std::string q) {
 }
 
 void NodeMenu::setTab(NodeTab t) {
+  tabPicked_ = true;
   if (t == tab_) return;
   tab_ = t;
   refresh();
@@ -96,13 +103,14 @@ void NodeMenu::setTab(NodeTab t) {
 void NodeMenu::refresh() {
   const NodeCatalog& c = *opt_.catalog;
   const std::string& q = buf_.text();
+  bool blank = true;
+  for (const char ch : q) blank = blank && ch == ' ';
+  if (!tabPicked_) tab_ = blank ? openTab_ : NodeTab::All;  // TM.1: a search covers everything until a tab is picked
   const std::vector<std::string> recent = tab_ == NodeTab::Recent ? recentNodes() : std::vector<std::string>{};
   const std::vector<NodeHit> hits = searchNodes(c, q, tab_, opt_.filter, recent);
   rows_.clear();
   // A typed spec that names no entry exactly: offered first (Enter places it).
   specValid_ = false;
-  bool blank = true;
-  for (const char ch : q) blank = blank && ch == ' ';
   if (!blank && tab_ != NodeTab::Recent) {
     std::string folded;
     for (const char ch : q)
@@ -354,10 +362,6 @@ void glyph(ui::DrawList& dl, NodeTab t, Vec2 c, float sz, Rgba col, float lw) {
       for (int k = 0; k < 4; ++k)
         dl.addCircleFilled({c.x + ((k & 1) ? 0.42f : -0.42f) * h, c.y + ((k & 2) ? 0.42f : -0.42f) * h}, 0.2f * h, col);
       break;
-    case NodeTab::Atoms:
-      dl.addCircleStroke(c, 0.82f * h, col, lw);
-      dl.addCircleFilled(c, 0.28f * h, col);
-      break;
     case NodeTab::MetaModules:  // the phase accumulator's dial: an arc, a hub, a hand
       dl.addArcStroke(c, 0.82f * h, 2.4f, 2.4f + 4.6f, col, lw, ui::LineCap::Round);
       dl.addCircleFilled(c, 0.24f * h, col);
@@ -413,6 +417,13 @@ void glyph(ui::DrawList& dl, NodeTab t, Vec2 c, float sz, Rgba col, float lw) {
       break;
     case NodeTab::Count: break;
   }
+}
+// A category's glyph: its tab's, but the atoms' own (TM.1: they have no tab) — a ring and a dot.
+void glyph(ui::DrawList& dl, NodeCategory k, Vec2 c, float sz, Rgba col, float lw) {
+  if (k != NodeCategory::Atoms) return glyph(dl, tabOf(k), c, sz, col, lw);
+  const float h = 0.5f * sz;
+  dl.addCircleStroke(c, 0.82f * h, col, lw);
+  dl.addCircleFilled(c, 0.28f * h, col);
 }
 
 // A jack as the cables' plugs sit in it: a dark socket, a metal ring, the cable's colour at its core (device px).
@@ -488,7 +499,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
       for (char& ch : head) ch = static_cast<char>(ch >= 'a' && ch <= 'z' ? ch - 32 : ch);
       if (!row.compatible) head += "  \xC2\xB7  NOT CONNECTABLE";
       const Vec2 gc{static_cast<float>(rr.x + m.pad) + ctx.scale.exact(8.0f), static_cast<float>(rr.y + rr.h / 2) + ctx.scale.exact(2.0f)};
-      glyph(ctx.dl, tabOf(row.category), gc, ctx.scale.exact(9.0f), ui::mulAlpha(F.ink, 0.85f), std::max(1.0f, ctx.scale.exact(1.1f)));
+      glyph(ctx.dl, row.category, gc, ctx.scale.exact(9.0f), ui::mulAlpha(F.ink, 0.85f), std::max(1.0f, ctx.scale.exact(1.1f)));
       paint::text(ctx, f->small, IRect{rr.x, rr.y + ctx.scale.px(4), rr.w, rr.h - ctx.scale.px(4)}, head, F.ink, ui::TextAlign::Left,
                   m.pad + ctx.scale.px(18), m.pad);
       continue;
@@ -578,7 +589,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
     const IRect chip{in.x, y, cw, ctx.scale.px(18)};
     ctx.dl.addRoundedRectFilled(chip.toRect(), ctx.scale.exact(9.0f), ui::mulAlpha(tint, 0.12f));
     ctx.dl.addRoundedRectStroke(chip.toRect(), ctx.scale.exact(9.0f), ui::mulAlpha(tint, 0.7f), std::max(1.0f, std::round(ctx.scale.factor)));
-    glyph(ctx.dl, tabOf(e->category), {static_cast<float>(chip.x) + ctx.scale.exact(11.0f), static_cast<float>(chip.y + chip.h / 2)},
+    glyph(ctx.dl, e->category, {static_cast<float>(chip.x) + ctx.scale.exact(11.0f), static_cast<float>(chip.y + chip.h / 2)},
           ctx.scale.exact(9.0f), tint, std::max(1.0f, ctx.scale.exact(1.1f)));
     paint::text(ctx, f.small, chip, e->chip, tint, ui::TextAlign::Left, ctx.scale.px(20), ctx.scale.px(6));
     const std::string counts = std::to_string(e->params.size()) + (e->params.size() == 1 ? " param  \xC2\xB7  " : " params  \xC2\xB7  ") +

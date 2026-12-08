@@ -35,7 +35,9 @@ struct NodeMenuOptions {
   std::shared_ptr<const NodeCatalog> catalog;
   NodeFilter filter = NodeFilter::None;
   std::string title;  // shown left of the search box ("Add", "Connect Out →", "Insert on cable"); "" = "Add node"
-  NodeTab tab = NodeTab::All;
+  // TM.1: the tab it opens on (Modules; All when Modules has nothing `filter` can connect). Until a tab is picked
+  // (a click, Tab / Shift+Tab, setTab), a query searches All and lights it; clearing the query returns to this tab.
+  NodeTab tab = NodeTab::MetaModules;
   std::vector<graph::SubcircuitRef> callees;  // the circuit editor: its file's patches (typed specs may call them)
   std::function<void(const NodeEntry& e)> onPick;       // a catalog entry chosen (the menu then closes)
   std::function<void(const std::string& spec)> onSpec;  // a typed spec chosen
@@ -105,7 +107,9 @@ private:
 
   NodeMenuOptions opt_;
   ui::TextBuffer buf_;
-  NodeTab tab_ = NodeTab::All;
+  NodeTab tab_ = NodeTab::MetaModules;
+  NodeTab openTab_ = NodeTab::MetaModules;  // TM.1: the tab it opened on
+  bool tabPicked_ = false;                   // a tab was picked: queries stay in it
   std::vector<Row> rows_;
   int32_t hi_ = -1;
   int32_t scroll_ = 0;  // device px

@@ -2202,12 +2202,12 @@ const char* ProjectCanvas::dropRefusal(const PinHit& from, uint32_t to, bool onP
   const bool notes = isTrackSource(a) && isNoteSource(pp, a);  // a MIDI track's note source
   // TX.all-free-fix1: another track's mixer takes a block's output or a track's own audio (a send-like route).
   if (notes && t.kind == NodeKind::Mixer && t.band != a.band)
-    return "Wire: a track's notes go into blocks (an instrument's notes, a meta module's input); another track's mixer takes audio";
+    return "Wire: a track's notes go into blocks (an instrument's notes, a module's input); another track's mixer takes audio";
   if (notes && t.kind == NodeKind::Mixer && from.port != 0)
     return "Wire: a mixer takes audio (a block's output); a note output goes onto a parameter";
   // The notes (output 0) onto a pin that is not a main input, or onto a block's body (it would mean its param menu).
   if (notes && from.port == 0 && t.kind != NodeKind::Mixer && (onPin ? t.inputs[port].param : !onPin))
-    return "Wire: the notes go into a main input (an instrument's notes, a meta module's input); a parameter takes a note output (Hz, gate, velocity)";
+    return "Wire: the notes go into a main input (an instrument's notes, a module's input); a parameter takes a note output (Hz, gate, velocity)";
   // An instrument's notes input takes notes: a MIDI track's source (output 0) — TX.cross-track (SPEC §15 2026-11-03
   // "tracks are not walls"): any track's, which then plays it with its voices — no audio, no other output. AR.1: or the
   // main output of a block declared Notes out; an input DECLARED Notes has the declared rule (typeClashAt).
@@ -4054,7 +4054,7 @@ ui::InfoText ProjectCanvas::info() const {
     if (b.kind == doc::TrackKind::Midi)
       return {infoTitle_,
               "The track's note source: its lane, in Hz. Drag up from the lane's top edge for a cable of its notes (into an "
-              "instrument's or a meta module's input), from a chip for a note output (Hz, gate, velocity: per voice, onto any "
+              "instrument's or a module's input), from a chip for a note output (Hz, gate, velocity: per voice, onto any "
               "parameter); the cable leaves the lane where it was drawn from."};
     return {infoTitle_, "The track's audio: drag up from the lane's top edge for a cable of its clips' audio."};
   }

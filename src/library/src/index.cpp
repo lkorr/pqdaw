@@ -100,7 +100,7 @@ std::string_view categoryName(Category c) noexcept {
     case Category::Tunings: return "Tunings";
     case Category::Patches: return "Patches/Subcircuits";
     case Category::Grooves: return "Grooves";
-    case Category::MetaModules: return "Meta Modules";  // TMM.10
+    case Category::MetaModules: return "Modules";  // TMM.10
     case Category::NoteEffects: return "Note Effects";  // AP.2
     case Category::Plugins: return "Plugins";  // VP.7
     case Category::Count: break;

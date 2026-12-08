@@ -1772,7 +1772,7 @@ std::vector<ui::MenuItem> ProjectPatchView::addFreeDeviceItems(doc::TrackId trac
   if (ctx_.deviceLibrary() != nullptr) {
     (void)midi;  // GU.11: no stock device: the modules and the native engines (below) are what a track places
     addFree.push_back(ui::MenuItem::sep());
-    ui::MenuItem head = ui::MenuItem::item("Meta Modules");
+    ui::MenuItem head = ui::MenuItem::item("Modules");
     head.enabled = false;
     addFree.push_back(std::move(head));
     for (const meta::Type* t : metaModuleTypes(true)) {
@@ -2696,7 +2696,7 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
   // input takes the last device's signal; it replaces nothing).
   if (!add.empty()) {
     add.push_back(ui::MenuItem::sep());
-    ui::MenuItem head = ui::MenuItem::item("Meta Modules");
+    ui::MenuItem head = ui::MenuItem::item("Modules");
     head.enabled = false;
     add.push_back(std::move(head));
     for (const meta::Type* t : metaModuleTypes(true)) {

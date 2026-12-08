@@ -3,10 +3,11 @@
 // The node menu's catalog (TX.node-menu, SPEC §15 2026-11-02 "cables and the node menu"): everything that can be placed
 // as a node, with what the menu shows and what a cable can connect.
 //
-//   atoms         every leaf atom of the patch language (pq/graph/atoms.h; its one-line summary). At the project level
+//   atoms         (TM.1: no tab; found by search only) every leaf atom of the patch language (pq/graph/atoms.h; its
+//                 one-line summary). At the project level
 //                 only those that may be a block of their own (doc::atomBlockAllowed): such an atom is an atom block;
 //                 beside them the value block
-//   meta modules  every registered meta-module type with a face (pq/meta/registry.h); the analysers (Spectrum,
+//   meta modules  (the menu's "Modules" tab, first) every registered meta-module type with a face (pq/meta/registry.h); the analysers (Spectrum,
 //                 Oscilloscope, Spectrogram; VZ.4 Level Meter, LUFS Meter, Loudness History; VZ.5 Stereo Field,
 //                 Stereo Image, Phase Scope; VZ.6 Band Levels, Waveform; VZ.7 Waterfall, Stereo Spectrogram) under
 //                 Visualisers
@@ -53,17 +54,19 @@ class ViewContext;
 
 namespace pq::views::circuit {
 
-// The categories of the catalog in menu order (a tab each, but PB.2's two plugin categories share the Plugins tab).
+// The categories of the catalog in menu order (a tab each, but PB.2's two plugin categories share the Plugins tab;
+// TM.1: atoms have no tab and come last: search-only, see searchNodes).
 enum class NodeCategory : uint8_t {
-  Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Count
+  MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Atoms, Count
 };
-// The menu's tabs: All, every category (the plugins: one), Recent.
+// The menu's tabs (TM.1): Modules (the meta modules; first, and the one the menu opens on), All, every other category
+// (the plugins: one), Recent. No Atoms tab.
 enum class NodeTab : uint8_t {
-  All, Atoms, MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, Plugins, UserLibrary, Recent, Count
+  MetaModules, All, Instruments, AudioEffects, MidiEffects, Visualisers, Plugins, UserLibrary, Recent, Count
 };
 std::string_view tabName(NodeTab t) noexcept;
 std::string_view categoryName(NodeCategory c) noexcept;
-NodeTab tabOf(NodeCategory c) noexcept;
+NodeTab tabOf(NodeCategory c) noexcept;  // Atoms: All (their only tab, by search)
 
 // What an entry places.
 enum class NodeItem : uint8_t {
@@ -87,7 +90,7 @@ struct NodeEntry {
   std::string aliases;      // more words the search matches ("+ plus add")
   std::string description;  // one or two sentences
   std::string detail;       // PB.2: a row's secondary text (a plugin's vendor), "" none
-  std::string chip;         // the kind chip of the preview ("ATOM", "META MODULE", "INSTRUMENT" …)
+  std::string chip;         // the kind chip of the preview ("ATOM", "MODULE", "INSTRUMENT" …)
   std::vector<std::string> inputs, outputs;  // signal ports (params apart)
   struct Param {
     std::string name, value;  // label, default as text ("1 kHz", "0.7")
@@ -135,7 +138,10 @@ struct NodeHit {
 // The entries of `tab` matching `query` (every space-separated term fuzzy in the name or an alias, or a substring of the
 // description): compatible ones first, grouped by category (with a query the group holding the best match first, else
 // menu order), best score first inside a group, then the shorter name. An empty query lists the tab in catalog order
-// (compatible first); Recent lists `recent` (keys, newest first) in that order.
+// (compatible first); Recent lists `recent` (keys, newest first) in that order. TM.1: atoms are search-only — absent
+// while the query is empty; a query finds them in All, after every other category (NodeMenu: a query on the tab the
+// menu opened on searches All). An entry whose name IS the query (folded) comes first (among the compatible), atoms
+// included: "tanh" + Enter places the tanh atom; of two (Noise, noise) the one whose case matches too.
 std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, NodeTab tab, NodeFilter filter,
                                  std::span<const std::string> recent = {});
 

@@ -134,7 +134,7 @@ TEST_CASE("library: kinds, categories, folding") {
         Category::MetaModules);
   CHECK(categorize(ItemKind::Preset, PlaceKind::UserLibrary, "Defaults", "Phase Accumulator.pqpreset", Category::None) ==
         Category::MetaModules);
-  CHECK(categoryName(Category::MetaModules) == "Meta Modules");
+  CHECK(categoryName(Category::MetaModules) == "Modules");
   CHECK(std::size(kCategoryOrder) == static_cast<size_t>(Category::Count) - 1);  // every category once, None aside
 
 

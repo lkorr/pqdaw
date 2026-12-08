@@ -371,9 +371,14 @@ TEST_CASE("node search: fuzzy over names, aliases and descriptions; categories; 
   CHECK(first("vca") == "VCA");
   CHECK(first("phase acc") == "Phase Accumulator");  // every term
   CHECK(first("*") == "mul");               // an operator's symbol (alias)
-  CHECK(first("one-sample delay", NodeTab::Atoms) == "z1");  // descriptions (substrings)
+  {  // descriptions (substrings); TM.1: an atom after the modules that match too
+    const auto hits = searchNodes(*c, "one-sample delay", NodeTab::All, NodeFilter::None);
+    bool z1 = false;
+    for (const NodeHit& h : hits) z1 = z1 || c->entries[h.entry].name == "z1";
+    CHECK(z1);
+  }
   CHECK(first("spectrum", NodeTab::Visualisers) == "Spectrum");
-  CHECK(first("utility", NodeTab::Atoms).empty());  // the tab filters
+  CHECK(first("utility", NodeTab::Visualisers).empty());  // the tab filters
   CHECK(first("", NodeTab::MidiEffects) == "Arpeggiator");  // AR.1: the note device types (test_arp_placement.cpp)
   // Compatible first: from an output, nodes with an input before the rest (an instrument has none).
   {
@@ -399,6 +404,66 @@ TEST_CASE("node search: fuzzy over names, aliases and descriptions; categories; 
   clearRecentNodes();
 }
 
+TEST_CASE("node search (TM.1): atoms are search-only — none with an empty query, after every other category with one") {
+  for (const auto scope : {NodeCatalog::Scope::Project, NodeCatalog::Scope::Circuit}) {
+    const auto c = nodeCatalog(scope, &library());
+    bool anyAtom = false;
+    for (const NodeEntry& e : c->entries) anyAtom = anyAtom || e.category == NodeCategory::Atoms;
+    REQUIRE(anyAtom);
+    // Empty query: no atom in All, Modules or Recent (even one placed recently); All starts with the modules.
+    for (const NodeTab t : {NodeTab::All, NodeTab::MetaModules}) {
+      const auto hits = searchNodes(*c, "  ", t, NodeFilter::None);
+      REQUIRE_FALSE(hits.empty());
+      CHECK(c->entries[hits.front().entry].category == NodeCategory::MetaModules);
+      for (const NodeHit& h : hits) CHECK(c->entries[h.entry].category != NodeCategory::Atoms);
+    }
+    clearRecentNodes();
+    const NodeEntry* tanh = nullptr;
+    for (const NodeEntry& e : c->entries)
+      if (e.category == NodeCategory::Atoms && e.name == "tanh") tanh = &e;
+    REQUIRE(tanh != nullptr);
+    noteRecentNode(tanh->key);
+    const auto rec = recentNodes();
+    CHECK(searchNodes(*c, "", NodeTab::Recent, NodeFilter::None, rec).empty());
+    const auto recQ = searchNodes(*c, "tanh", NodeTab::Recent, NodeFilter::None, rec);  // a query still finds it
+    REQUIRE(recQ.size() == 1);
+    CHECK(&c->entries[recQ[0].entry] == tanh);
+    clearRecentNodes();
+    // The exact name first, whatever the case, ahead of the modules that match too.
+    for (const std::string_view q : {"tanh", "TANH", "noise", "abs"}) {
+      const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
+      REQUIRE_FALSE(hits.empty());
+      CHECK_MESSAGE(c->entries[hits.front().entry].category == NodeCategory::Atoms, q << ": " << c->entries[hits.front().entry].name);
+      std::string folded(q);
+      for (char& ch : folded) ch = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
+      CHECK(c->entries[hits.front().entry].foldedName == folded);
+    }
+    {  // Two exact names (the Noise module, the noise atom): the case decides.
+      const auto lower = searchNodes(*c, "noise", NodeTab::All, NodeFilter::None);
+      const auto upper = searchNodes(*c, "Noise", NodeTab::All, NodeFilter::None);
+      REQUIRE(lower.size() >= 2);
+      CHECK(c->entries[lower.front().entry].name == "noise");
+      if (c->entries[lower[1].entry].name == "Noise") CHECK(c->entries[upper.front().entry].name == "Noise");
+    }
+    // A query: atoms in All, after every matching module / instrument / effect (but an exact name, first); never in
+    // another tab.
+    for (const std::string_view q : {"delay", "noise", "env", "filter", "tanh", "sine"}) {
+      const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
+      bool seenAtom = false, atom = false;
+      for (const NodeHit& h : hits) {
+        const bool a = c->entries[h.entry].category == NodeCategory::Atoms;
+        atom = atom || a;
+        if (c->entries[h.entry].foldedName == q) continue;  // an exact name: first (above)
+        if (a) seenAtom = true;
+        else CHECK_MESSAGE(!seenAtom, q << ": " << c->entries[h.entry].name << " after an atom");
+      }
+      if (q == "tanh" || q == "noise") CHECK_MESSAGE(atom, q);
+      for (const NodeTab t : {NodeTab::MetaModules, NodeTab::Instruments})
+        for (const NodeHit& h : searchNodes(*c, q, t, NodeFilter::None)) CHECK(c->entries[h.entry].category != NodeCategory::Atoms);
+    }
+  }
+}
+
 TEST_CASE("node menu: Tab opens it at the pointer, typing goes in, keys move and switch tabs, Esc closes, Enter spawns") {
   Ui u;
   const graph::Point2 at = u.emptyWorld();
@@ -416,6 +481,7 @@ TEST_CASE("node menu: Tab opens it at the pointer, typing goes in, keys move and
   CHECK_MESSAGE(atPointer, "menu " << r.x << "," << r.y << " " << r.w << "x" << r.h << " pointer " << u.dev(at).x << "," << u.dev(at).y);
   CHECK((std::abs(static_cast<float>(r.y) - (u.dev(at).y + g)) <= 1.0f || r.bottom() == 900));
   CHECK(r.right() <= 1600);
+  CHECK(m->tab() == NodeTab::MetaModules);  // TM.1: it opens on Modules
   // Typing goes straight in (no click on the field).
   u.d.type("utl");
   CHECK(m->query() == "utl");
@@ -427,8 +493,9 @@ TEST_CASE("node menu: Tab opens it at the pointer, typing goes in, keys move and
   CHECK(m->highlighted() >= hi);
   u.d.press("Up");
   CHECK(m->highlighted() == hi);
+  CHECK(m->tab() == NodeTab::All);  // TM.1: it opened on Modules; a query searches All until a tab is picked
   u.d.press("Tab");
-  CHECK(m->tab() == NodeTab::Atoms);
+  CHECK(m->tab() == NodeTab::Instruments);
   u.d.press("Shift+Tab");
   CHECK(m->tab() == NodeTab::All);
   u.d.press("Backspace");
@@ -762,7 +829,7 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
     frame();
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    frame();
+      frame();
     REQUIRE(u.d.press("Return") == KeyResult::Widget);
     settle();
     CHECK(u.history() == ++h);
@@ -790,7 +857,7 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
     frame();
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    frame();
+      frame();
     REQUIRE(u.d.press("Return") == KeyResult::Widget);
     settle();
     CHECK(u.history() == ++h);
@@ -814,7 +881,7 @@ TEST_CASE("project patch: an undo during a block drag or a cable drag ends the g
     u.d.move(u.dev(at));
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");  // (GU.10: an atom block — its output is `out`; "saturator" is a module now)
-    REQUIRE(u.d.press("Return") == KeyResult::Widget);
+      REQUIRE(u.d.press("Return") == KeyResult::Widget);
     frame();
     u.view().sync();
     const size_t h0 = u.history();
@@ -849,7 +916,7 @@ TEST_CASE("project patch: an undo during a block drag or a cable drag ends the g
     u.d.move(u.dev(at));
     REQUIRE(u.d.press("Tab") == KeyResult::Widget);
     u.d.type("tanh");
-    REQUIRE(u.d.press("Return") == KeyResult::Widget);
+      REQUIRE(u.d.press("Return") == KeyResult::Widget);
     frame();
     u.view().sync();
     const doc::DeviceId other = u.newest();
@@ -1663,7 +1730,23 @@ TEST_CASE("node menu: the circuit editor — Tab at the pointer, an atom, a meta
   NodeMenu* m = menuOf();
   REQUIRE(m != nullptr);
   CHECK(m->catalog().scope == NodeCatalog::Scope::Circuit);
+  // TM.1: the first tab (topmost in the rail) is Modules, and it is the one open; there is no Atoms tab and an empty
+  // query lists no atom.
+  CHECK(m->tab() == NodeTab::MetaModules);
+  CHECK(tabName(NodeTab::MetaModules) == "Modules");
+  for (uint8_t t = 1; t < static_cast<uint8_t>(NodeTab::Count); ++t) {
+    CHECK(m->tabRect(NodeTab::MetaModules).y < m->tabRect(static_cast<NodeTab>(t)).y);
+    CHECK(tabName(static_cast<NodeTab>(t)) != "Atoms");
+  }
+  REQUIRE_FALSE(m->rows().empty());
+  for (const auto& row : m->rows()) CHECK(row.category != NodeCategory::Atoms);
+  d.type("x");  // a query lights All; cleared, the menu is back on Modules
+  CHECK(m->tab() == NodeTab::All);
+  d.press("Backspace");
+  CHECK(m->tab() == NodeTab::MetaModules);
+  // Typing an atom's name searches All (no tab picked yet); its exact name comes first, so Return places it.
   d.type("noise");
+  CHECK(m->tab() == NodeTab::All);
   REQUIRE(m->highlightedEntry() != nullptr);
   CHECK(m->highlightedEntry()->name == "noise");
   d.press("Return");

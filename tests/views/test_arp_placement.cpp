@@ -157,6 +157,13 @@ struct Fx {
       if (auto* m = dynamic_cast<NodeMenu*>(&shell->overlay().child(i))) return m;
     return nullptr;
   }
+  // TM.1: the menu opens on Modules; a click on its All tab (real dispatch) lists the MIDI effects too.
+  void showAll(NodeMenu& m) {
+    const IRect t = m.tabRect(NodeTab::All);
+    d.click({static_cast<float>(t.x + 20), static_cast<float>(t.y + t.h / 2)});
+    d.step();
+    REQUIRE(m.tab() == NodeTab::All);
+  }
   int32_t rowOf(const NodeMenu& m, std::string_view name) const {
     for (int32_t i = 0; i < static_cast<int32_t>(m.rows().size()); ++i) {
       const NodeMenu::Row& r = m.rows()[static_cast<size_t>(i)];
@@ -168,6 +175,7 @@ struct Fx {
   void pick(std::string_view name) {
     NodeMenu* m = menu();
     REQUIRE(m != nullptr);
+    if (rowOf(*m, name) < 0 && m->query().empty()) showAll(*m);
     const int32_t row = rowOf(*m, name);
     REQUIRE_MESSAGE(row >= 0, "no entry " << std::string(name));
     m->setHighlighted(row);
@@ -458,6 +466,7 @@ TEST_CASE("arp placement: Tab over a notes cable inserts it there; over an audio
   REQUIRE(notes != kNone);
   REQUIRE(f.pp().edges[notes].kind == EdgeKind::Notes);
   NodeMenu& m = f.tabAt(f.onCable(notes));
+  CHECK(m.tab() == NodeTab::All);  // TM.1: no module takes a notes cable through, so it opens on All
   // The insert menu: what has Notes in and out first, everything else not connectable.
   REQUIRE(m.highlightedEntry() != nullptr);
   CHECK(m.highlightedEntry()->name == "Arpeggiator");
@@ -510,6 +519,7 @@ TEST_CASE("arp placement: Tab over a notes cable inserts it there; over an audio
   REQUIRE(audio != kNone);
   REQUIRE(f.pp().edges[audio].kind == EdgeKind::Chain);
   NodeMenu& m2 = f.tabAt(f.onCable(audio));
+  f.showAll(m2);
   const int32_t row = f.rowOf(m2, "Arpeggiator");
   REQUIRE(row >= 0);
   CHECK_FALSE(m2.rows()[static_cast<size_t>(row)].compatible);
@@ -526,6 +536,8 @@ TEST_CASE("arp placement: the lane's notes dropped on empty canvas open the menu
   f.dragCable(f.laneTop(f.keys), to);
   NodeMenu* m = f.menu();
   REQUIRE_MESSAGE(m != nullptr, "status: " << f.ctx.status());
+  CHECK(m->tab() == NodeTab::MetaModules);  // TM.1: modules take notes too, so it opens on Modules
+  f.showAll(*m);
   const int32_t row = f.rowOf(*m, "Arpeggiator");
   REQUIRE(row >= 0);
   CHECK(m->rows()[static_cast<size_t>(row)].compatible);
