@@ -32,6 +32,7 @@ pq_add_module(pq_doc
     src/edit_eq.cpp
     src/edit_math.cpp
     src/math_expr.cpp
+    src/math_plot.cpp  # MX.12: the Math face's plot (static curve, magnitude response)
     src/racks.cpp
     src/edit_groups.cpp
     src/edit_blocks.cpp

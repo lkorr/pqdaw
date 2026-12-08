@@ -3460,3 +3460,14 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Judge / known**: a lane's Scale and Boost are always All's plus that lane's offset / spread, even when the lane has
   its own curve (Q?-SL.5-a). The Convolution Reverb's prep knobs get lane tabs and spread through the same mechanism
   (not tested by render). Not checked in a live pqdaw.exe.
+
+## 2026-12-08 · MX.12 · Function plot on the Math face 👁
+- Where: a full-width plot (284 × 88) across the Math face under the letter rows and the Out scope, above the circuit
+  area. Chosen over "beside the Out scope" because the right column is only 136 wide and, with 1–2 letters, 70 tall: a
+  plot there would be a thumbnail, and a log-frequency response needs width. The face grows by 96 units whenever the
+  equation reads a letter; compact (inner) faces and the no-equation state have no plot.
+- Look at: `A * (1 - B)` — a line whose slope follows B as you drag / type it; `A > B` or `floor(4A) / 4` — clean
+  vertical steps; the dot riding the curve while audio plays; `0.1 * A + 0.9 * y[-1]` — a lowpass magnitude response
+  (dB, 20 Hz … Nyquist); `tanh(A + 0.9 * y[-1])` — "nonlinear with memory: no single curve"; `A + y[-1]` — "unstable".
+- Open: whether the extra face height is too much next to the circuit area on 4-letter faces (a fold / toggle for the
+  plot would be the next step); goldens math-plot-{steps,response,nocurve}-{1x,2x}.

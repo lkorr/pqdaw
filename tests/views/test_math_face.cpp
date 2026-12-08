@@ -21,6 +21,10 @@
 //   - GOLDENS (signals flowing through a manual feed: A a sine, B a slower sine, further letters their own sines, Out
 //     the equation's result): math-face-1var (tanh(3A)), -2var (A * (1 - B)), -gate (A == B: the gate trace, Tolerance
 //     shown), -4var (the face grown), -error (a refused equation in the open box), each at 1x and 2x.
+//   - MX.12 FUNCTION PLOT: Out over A (a typed value through real dispatch moves it; computed once per change, never
+//     before the first paint; the live dot on the curve), a gate's vertical edge, the first letter without A, a one-pole's
+//     magnitude response, nonlinear / unstable labels, no plot on compact / no-equation / letterless faces; goldens
+//     math-plot-steps, -response, -nocurve at 1x and 2x.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -50,6 +54,7 @@
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/math_equation.h"
+#include "pq/views/panel/math_plot.h"
 #include "pq/views/panel/trace_scope.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -64,12 +69,13 @@ namespace {
 
 constexpr double kSr = 48000.0;
 // The default face (A * B; modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from doc::kMathRowTop,
-// doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 133.
+// doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 133
+// + the function plot's height and gap (MX.12).
 constexpr Vec2 kEquation{150.0f, 21.0f};
 constexpr float kRowMid = 11.0f;
 constexpr Vec2 rowAt(float x, int row) { return {x, doc::kMathRowTop + doc::kMathRowPitch * static_cast<float>(row) + kRowMid}; }
 constexpr Vec2 kValueA = rowAt(66.0f, 0), kValueB = rowAt(66.0f, 1);
-constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 138.0f};
+constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 138.0f + doc::kMathPlotH + 8.0f};  // (MX.12: under the plot)
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
@@ -304,6 +310,7 @@ struct FaceRig {
     REQUIRE(expr.has_value());
     REQUIRE(step <= 4096);
     std::array<double, doc::kMathLetters> v{};
+    doc::MathExprSimulator sim(*expr);  // (MX.12: an equation with delays streams its true Out)
     const uint32_t channels = tap->channels();
     const auto n = static_cast<uint32_t>(seconds * kSr + 0.5);
     std::vector<std::vector<float>> x(channels, std::vector<float>(step));
@@ -318,7 +325,7 @@ struct FaceRig {
           x[1 + s][j] = static_cast<float>(signal(letters[s], t));
           v[letters[s]] = x[1 + s][j];
         }
-        const auto out = static_cast<float>(doc::mathExprReference(*expr, v, doc::kMathDefaultTolerance));
+        const auto out = static_cast<float>(sim.step(v, doc::kMathDefaultTolerance));
         for (size_t c = 1 + letters.size(); c < channels; ++c) x[c][j] = out;
       }
       tap->write(ch.data(), channels, k);
@@ -1238,3 +1245,147 @@ LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
 const PVOID gCrashTrace = AddVectoredExceptionHandler(1, &crashTrace);
 
 }  // namespace
+
+// ---- MX.12: the function plot ---------------------------------------------------------------------------------------
+namespace {
+
+panel::test::MathPlotState plotOf(const FaceRig& r) {
+  REQUIRE(r.index(doc::kMathPlotId) >= 0);
+  return *panel::test::mathPlotState(r.element(doc::kMathPlotId));
+}
+// The value a plot point stands for (its y back through the plot's axis: element rect inset 4).
+double plotValue(const FaceRig& r, const panel::test::MathPlotState& s, float y) {
+  const doc::PanelElement& e = r.element(doc::kMathPlotId).desc();
+  const double y0 = 4.0, y1 = e.h - 4.0;
+  return s.lo + (y1 - y) / (y1 - y0) * (s.hi - s.lo);
+}
+// Types `text` into the value box of the face's row `row` (Ctrl+click: SW.7), through the host.
+void typeValue(FaceRig& r, int row, std::string_view text) {
+  r.d->click(r.px(rowAt(66.0f, row)), mod::kCtrl);
+  r.d->type(text);
+  r.d->press("Enter");
+  r.d->step();
+}
+
+}  // namespace
+
+TEST_CASE("MX.12 math face: the plot is Out over A from −1 to 1; a value typed into B's box (real dispatch) moves it; "
+          "the curve is computed only when a value changes, never per paint, and not before the face is painted") {
+  FaceRig r("A * (1 - B)", 1.0f);
+  REQUIRE(r.index(doc::kMathPlotId) >= 0);
+  CHECK(plotOf(r).evaluations == 0);  // (made, never painted: nothing computed)
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  CHECK(s.mode == panel::test::MathPlotState::Mode::Static);
+  REQUIRE(s.curve);
+  CHECK(s.evaluations == 1);
+  // B = 1 (the fresh module's A * B kept B's typed 1): Out = 0 everywhere — a flat line, the axis ±1 about it.
+  REQUIRE(s.points.size() >= 2);
+  CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(0.0).scale(1.0));
+  CHECK(plotValue(r, s, s.points.back().y) == doctest::Approx(0.0).scale(1.0));
+  CHECK(s.hi == doctest::Approx(1.0));
+  CHECK(s.lo == doctest::Approx(-1.0));
+  for (int k = 0; k < 3; ++k) (void)r.render();
+  CHECK(plotOf(r).evaluations == 1);  // repaints draw the cached curve
+  typeValue(r, 1, "0.75");
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.evaluations == 2);
+  CHECK(plotValue(r, s, s.points.back().y) == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(-0.25).epsilon(1e-3));
+  CHECK(s.hi > 0.25);  // (fitted to the curve, padded)
+  CHECK(s.hi < 0.35);
+  // The live dot: the tap's newest (A, Out) sample — B streamed at its typed 0.75 — on the curve.
+  r.signal = [](uint32_t l, double t) { return l == 0 ? 0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t) : 0.75; };
+  r.stream("A * (1 - B)", 0.2);
+  CHECK(r.face->pollVoices());
+  (void)r.render();
+  s = plotOf(r);
+  REQUIRE(s.dot);
+  CHECK(s.evaluations == 2);  // (B is typed, not cabled: the live samples do not move the curve)
+  // The curve's y at the dot's x (linear between the points).
+  const auto it = std::lower_bound(s.points.begin(), s.points.end(), s.dotAt.x, [](const Vec2& p, float x) { return p.x < x; });
+  REQUIRE(it != s.points.begin());
+  REQUIRE(it != s.points.end());
+  const Vec2 a = *(it - 1), b = *it;
+  const float yAt = a.y + (b.y - a.y) * (s.dotAt.x - a.x) / std::max(1e-6f, b.x - a.x);
+  CHECK(std::fabs(s.dotAt.y - yAt) < 0.3f);
+}
+
+TEST_CASE("MX.12 math face: a gate's plot steps cleanly (one vertical edge at the threshold); an equation without A plots "
+          "against its first letter") {
+  {
+    FaceRig r("A > B", 1.0f);
+    typeValue(r, 1, "0.25");
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    REQUIRE(s.curve);
+    size_t rises = 0;
+    for (size_t k = 0; k + 1 < s.points.size(); ++k)
+      if (std::fabs(s.points[k + 1].y - s.points[k].y) > 0.5f) {
+        ++rises;
+        CHECK(std::fabs(s.points[k + 1].x - s.points[k].x) < 0.01f);  // vertical: no slanted segment across a cell
+      }
+    CHECK(rises == 1);
+  }
+  {
+    FaceRig r("C * 2 + B", 1.0f);
+    (void)r.render();
+    CHECK(plotOf(r).letter == 1);  // B
+  }
+}
+
+TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response (a typed one-pole: 0 dB at 20 Hz, "
+          "falling); nonlinear with memory or unstable — no curve, the reason instead; no plot without an equation's "
+          "letter, none on the compact face") {
+  {
+    FaceRig r("A * B + y[-1] * (1 - B)", 1.0f);
+    typeValue(r, 1, "0.05");
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.mode == panel::test::MathPlotState::Mode::Response);
+    REQUIRE(s.curve);
+    CHECK(s.label.empty());
+    CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(0.0).epsilon(0.05).scale(1.0));
+    CHECK(plotValue(r, s, s.points.back().y) < -20.0);  // (B / (2 − B) at Nyquist: −32 dB)
+    for (size_t k = 0; k + 1 < s.points.size(); ++k) CHECK(s.points[k + 1].y >= s.points[k].y - 1e-3f);  // falling
+  }
+  {
+    FaceRig r("tanh(A + 0.9 * y[-1])", 1.0f);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK_FALSE(s.curve);
+    CHECK(s.label == "nonlinear with memory: no single curve");
+  }
+  {
+    FaceRig r("A + y[-1]", 1.0f);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK_FALSE(s.curve);
+    CHECK(s.label == "unstable: the response does not decay");
+  }
+  // The panel model: no letter, the compact face, the no-equation state — no plot.
+  doc::MathRoles roles;
+  doc::IdSource ids;
+  (void)doc::mathBlocks(ids, {}, *doc::parseMathExpr("A * B"), &roles);
+  auto plots = [](const doc::Panel& p) {
+    return std::count_if(p.elements.begin(), p.elements.end(), [](const doc::PanelElement& e) { return e.kind == doc::kMathPlotKind; });
+  };
+  CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B"), roles, false)) == 1);
+  CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B"), roles, true)) == 0);
+  CHECK(plots(doc::mathPanel(doc::MathExpr{}, roles, false, "nothing reaches Out", "A * B")) == 0);
+  doc::MathRoles none;
+  doc::IdSource ids2;
+  (void)doc::mathBlocks(ids2, {}, *doc::parseMathExpr("0.5"), &none);
+  CHECK(plots(doc::mathPanel(*doc::parseMathExpr("0.5"), none, false)) == 0);
+}
+
+TEST_CASE("render: math-plot-steps / -response / -nocurve (MX.12: a staircase's clean edges, a one-pole's magnitude "
+          "response, nonlinear with memory's label; signals flowing), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    checkImage("math-plot-steps" + sfx, faceImage("floor(4 * A) / 4", s));
+    checkImage("math-plot-response" + sfx, faceImage("0.1 * A + 0.9 * y[-1]", s));
+    checkImage("math-plot-nocurve" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s));
+  }
+}

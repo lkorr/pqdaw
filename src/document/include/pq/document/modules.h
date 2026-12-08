@@ -582,6 +582,18 @@ inline constexpr uint32_t kMathStripId = 100;
 // kMathCompactCircuitH tall. A single operation (a leaf) has none.
 inline constexpr uint32_t kMathCircuitId = 9;
 inline constexpr float kMathCircuitH = 132.0f, kMathCompactCircuitH = 96.0f;
+// MX.12 (docs/plans/MX.md "MX.12"; pq/document/math_plot.h): the FUNCTION PLOT (element kMathPlotId, kind kMathPlotKind)
+// on the full face only, across it under the rows and the Out scope (284 × kMathPlotH; the circuit area, then the foot,
+// under it), while the equation reads a letter. Static equations: Out over the plotted letter at −1 … 1; with memory in
+// it: the magnitude response. Its fields: `equation` (the canonical text) and `letters` (the face's letters in row
+// order, "AB"); its slots: 0 the group, 1 the Tolerance's value block, 2 … 2 + n − 1 each letter's value block (Data
+// bindings: they NAME what the plot reads — it is no control of them; the element reads their values, and the group's
+// oversampling, through bindings of its own), then the face's trace signals (the scopes' bindings: the plot reads the
+// newest samples of their one tap — the live dot, a cabled letter's value).
+inline constexpr uint32_t kMathPlotId = 8;
+inline constexpr float kMathPlotH = 88.0f;
+inline constexpr std::string_view kMathPlotKind = "mathplot";
+inline constexpr size_t kMathPlotValueSlot = 2;  // the first letter's value block
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
 inline constexpr std::string_view kMathDefaultEquation = "A * B";

@@ -1,6 +1,7 @@
 // GU.4: the built-in modules (group presets): pq/document/modules.h.
 #include "pq/document/lanes.h"
 #include "pq/document/modules.h"
+#include "pq/document/math_plot.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -2451,7 +2452,11 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   const float scopeH = std::max(70.0f, rows - 2.0f);  // (up to three rows: the least height)
   // MX.11: a module of several operations holds its circuit across the face under the rows and the Out scope, over the
   // foot (the rows, the scope and the foot as without it).
-  const float area = kTop + 1.0f + scopeH + 8.0f;
+  // MX.12: the function plot across the face under them while the equation reads a letter (not in the no-equation
+  // state: the reason is what the face shows); the circuit area under it.
+  const bool plot = e.root >= 0 && !letters.empty() && mathPlotSetup(e).mode != MathPlotMode::None;
+  const float plotY = kTop + 1.0f + scopeH + 8.0f;
+  const float area = plotY + (plot ? kMathPlotH + 8.0f : 0.0f);
   const float foot = area + (circuit ? kMathCircuitH + 8.0f : 0.0f);
   Panel p;
   p.width = 300.0f;
@@ -2478,6 +2483,19 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
                                  styleText("scale", gate ? "gate" : "auto")});
   };
   p.elements.push_back(scope(3, 156, kTop + 1.0f, 136, scopeH, signals.size() - 1, "Out", "third", e.gate));
+  if (plot) {
+    PanelElement f = element(kMathPlotId, kMathPlotKind.data(), 8, plotY, 284, kMathPlotH, dataBinding(r.group));
+    f.bindings.push_back(dataBinding(r.tolerance));
+    std::string names;
+    for (const uint32_t l : letters) {
+      names.push_back(static_cast<char>('A' + l));
+      f.bindings.push_back(dataBinding(r.sides[l].value));
+    }
+    for (const Binding& b : signals) f.bindings.push_back(b);
+    f.setField(styleText("equation", mathExprText(e)));
+    f.setField(styleText("letters", names));
+    p.elements.push_back(std::move(f));
+  }
   if (e.root >= 0 ? e.tolerance : r.toleranceIn.valid())  // (no equation: while the module has a Tolerance jack)
     p.elements.push_back(styled(control(5, "number", 88, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
                                 {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
