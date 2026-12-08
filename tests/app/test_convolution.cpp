@@ -235,12 +235,18 @@ TEST_CASE("CV.1 convolution: the built-in IR at Mix 1 — no added latency, its 
   s.run(ops::setConvolutionPreset(*s.store.current(), s.conv, dsp::ConvBuiltin::Plate));  // (dense from its first ms)
   s.open();
   const Rendered r = render(s, 2.6);
-  CHECK(peak(r.L, 0, kStart) == 0.0);  // nothing before the impulse
-  CHECK(r.L[kStart] != 0.0f);          // the IR's first sample on the impulse's own frame
-  CHECK(r.R[kStart] != 0.0f);
   const dsp::ConvIr ir = dsp::builtinIr(dsp::ConvBuiltin::Plate, kRate);
   for (uint32_t c = 0; c < 2; ++c) {
     const std::vector<float>& y = c == 0 ? r.L : r.R;
+    // No added latency: exactly nothing before the IR's first non-zero sample, sound on it. (PX.6: the Plate's first
+    // samples are 0; this checked y[kStart] ≠ 0, which held only through Mix 1's dry gain sin(π) ≈ −8.7e-8 — the
+    // sine in half turns makes it exactly 0.)
+    size_t first = 0;
+    while (first < ir.frames() && ir.ch[c][first] == 0.0f) ++first;
+    REQUIRE(first < ir.frames());
+    CAPTURE(first);
+    CHECK(peak(y, 0, kStart + first) == 0.0);
+    CHECK(y[kStart + first] != 0.0f);
     const double e = energy(y, kStart);
     double dot = 0.0;
     for (size_t i = 0; i < ir.frames() && kStart + i < y.size(); ++i) dot += static_cast<double>(y[kStart + i]) * ir.ch[c][i];
