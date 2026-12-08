@@ -505,7 +505,7 @@ TEST_CASE("math face: typing filters the menu and Enter picks; the scene rebuild
   MathUi u;
   const size_t h0 = u.history();
   RadialMenu& m = u.open();
-  u.d.type("hyp");
+  u.d.type("hypo");  // ("hyp" also finds MX.8's hyperbolic sinh and cosh)
   REQUIRE(m.resultCount() == 1);
   CHECK(m.keyOf(m.result(0)) == "hypot(A, B)");
   u.d.press("Enter");
@@ -611,7 +611,7 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
           "in order, then Out), each drawing its own slot") {
   std::vector<std::string> equations;
   for (const doc::MathTemplate& t : doc::mathTemplates()) equations.emplace_back(t.equation);
-  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + y + z", "1 + 1", "A + B * C - D / E", "B"}) equations.emplace_back(e);
+  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + y + z", "1 + 1", "A + B * C - D / F", "2e * A + phi", "B"}) equations.emplace_back(e);
   for (const std::string& text : equations) {
     CAPTURE(text);
     const doc::MathExpr expr = *doc::parseMathExpr(text);
@@ -677,10 +677,10 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
 
 TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip follows its own letter's signal (its auto "
           "range settles on that signal's amplitude), Out's on the sum") {
-  const std::string eq = "A + B + C + D + E";
+  const std::string eq = "A + B + C + D + F";  // (E is not a letter: e is Euler's number, MX.8)
   FaceRig r(eq, 1.0f);
   // Letter i: amplitude 2 + i (past the scopes' default ±1, so each strip's range tells which signal it draws), all in
-  // phase: Out peaks at their sum, 20.
+  // phase: Out peaks at their sum, 21.
   r.signal = [](uint32_t l, double t) { return (2.0 + l) * std::sin(2.0 * std::numbers::pi * 110.0 * t); };
   REQUIRE(r.letters.size() == 5);
   REQUIRE(r.tap->channels() == 7);  // the beat, five letters, Out
@@ -691,7 +691,7 @@ TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip foll
     (void)r.face->pollVoices();
     (void)r.render();
   });
-  for (uint32_t l = 0; l < 5; ++l) {
+  for (const uint32_t l : r.letters) {
     CAPTURE(l);
     const auto range = panel::test::traceRange(r.element(doc::kMathStripId + l));
     REQUIRE(range.has_value());
@@ -701,8 +701,8 @@ TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip foll
   }
   const auto out = panel::test::traceRange(r.element(3));
   REQUIRE(out.has_value());
-  CHECK(out->second == doctest::Approx(20.0).epsilon(0.03));
-  CHECK(out->first == doctest::Approx(-20.0).epsilon(0.03));
+  CHECK(out->second == doctest::Approx(21.0).epsilon(0.03));
+  CHECK(out->first == doctest::Approx(-21.0).epsilon(0.03));
   CHECK(r.feed->consumers() == 1);
 }
 
@@ -741,7 +741,7 @@ TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open 
   CHECK_FALSE(r.box().typing);  // (the rebuilt element)
   CHECK(r.box().drawn == "A * B + C");
   // A longer equation is drawn smaller …
-  const std::string longer = "A * (1 - B) + C * (1 - D) + E * (1 - F) + G * (1 - H) + I";
+  const std::string longer = "A * (1 - B) + C * (1 - D) + F * (1 - G) + H * (1 - I) + J";
   auto set = [&](const std::string& text) {
     const doc::ops::EditResult e = doc::ops::setMathEquation(*r.ctx.doc(), r.ctx.store().ids(), r.g, text);
     REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
@@ -755,7 +755,8 @@ TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open 
   CHECK(r.box().drawnPx >= 8.0f);
   // … and one that does not fit at the smallest size is cut with an ellipsis (the hover info has all of it).
   std::string huge = "A";
-  for (char c = 'B'; c <= 'Z'; ++c) huge += std::string(" + ") + c + " * " + c;
+  for (char c = 'B'; c <= 'Z'; ++c)
+    if (c != 'E') huge += std::string(" + ") + c + " * " + c;
   set(huge);
   r.d->step();
   (void)r.render();

@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
@@ -140,7 +142,7 @@ TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
   CHECK(canon("-a^2") == "-A ^ 2");  // −(A²)
   CHECK(canon("(-a)^2") == "(-A) ^ 2");
   CHECK(canon("2^-a") == "2 ^ -A");
-  CHECK(canon("a<b and c>d or e") == "A < B and C > D or E");
+  CHECK(canon("a<b and c>d or f") == "A < B and C > D or F");
   CHECK(canon("a or b and c") == "A or B and C");
   CHECK(canon("(a or b) and c") == "(A or B) and C");
   CHECK(canon("a xor b or c") == "A xor B or C");
@@ -198,7 +200,7 @@ TEST_CASE("MX.6 parser: implicit multiply for the pairs that read as a product; 
   CHECK(canon("2A^2") == "2 * A ^ 2");
   CHECK(canon("A^2B") == "A ^ 2 * B");
   CHECK(canon("-2A") == "-2 * A");
-  CHECK(canon("2e") == "2 * E");  // (no digits after the e: the letter)
+  CHECK(canon("2e") == "2 * e");  // (no digits after the e: Euler's number, MX.8)
   CHECK(canon("2e3") == "2000");
   MathExprError e = errorOf("AB");
   CHECK(e.offset == 0);
@@ -230,7 +232,7 @@ TEST_CASE("MX.6 parser: every error has a message and the offset of what is wron
       {"A + B)", 5, "unexpected"},
       {"A $ B", 2, "unexpected '$'"},
       {"foo(A)", 0, "unknown name 'foo'"},
-      {"Asin(B)", 0, "unknown name"},
+      {"Afoo(B)", 0, "unknown name"},
       {"sin A", 4, "'(' expected"},
       {"sin()", 0, "takes 1 value"},
       {"sin(A, B)", 0, "takes 1 value"},
@@ -267,7 +269,75 @@ TEST_CASE("MX.6 parser: every error has a message and the offset of what is wron
       CHECK_FALSE(parseMathExpr(over + ")").has_value());
     }
   }
-  CHECK(names.size() == 32);
+  CHECK(names.size() == 43);
+}
+
+TEST_CASE("MX.8 constants: pi, tau, e, phi — e is the constant, not a letter; the names with digits") {
+  const std::array<double, kMathLetters> v{};
+  auto value = [&](std::string_view text) {
+    const std::optional<MathExpr> e = parseMathExpr(text);
+    REQUIRE_MESSAGE(e.has_value(), std::string(text));
+    CHECK(e->variables == 0);
+    return mathExprReference(*e, v, 0.0);
+  };
+  CHECK(value("pi") == std::numbers::pi);
+  CHECK(value("tau") == 2.0 * std::numbers::pi);
+  CHECK(value("e") == std::numbers::e);
+  CHECK(value("E") == std::numbers::e);
+  CHECK(value("phi") == std::numbers::phi);
+  CHECK(value("\xCF\x84 - 2\xCF\x80") == 0.0);
+  CHECK(value("\xCF\x86 ^ 2 - \xCF\x86") == doctest::Approx(1.0));
+  CHECK(value("ln(e)") == doctest::Approx(1.0));
+  CHECK(value("log2(8) + log10(1000) + exp2(3)") == doctest::Approx(14.0));
+  CHECK(value("2e3") == 2000.0);  // (digits after the e: an exponent)
+  CHECK(value("2e") == 2.0 * std::numbers::e);
+  CHECK(value("e(1 + 1)") == 2.0 * std::numbers::e);  // (a constant multiplies like a number)
+  CHECK(canon("E^a + TAU*b + Phi") == "e ^ A + tau * B + phi");
+  CHECK(canon("log2(a) + log10(b) + exp2(c) + atan2(a, b)") == "log2(A) + log10(B) + exp2(C) + atan2(A, B)");
+  CHECK_FALSE(parseMathExpr("log 2").has_value());  // (a space: not log2 — and log needs its bracket)
+  // The letters: every one but E.
+  for (char c = 'a'; c <= 'z'; ++c) {
+    const std::optional<MathExpr> x = parseMathExpr(std::string(1, c));
+    REQUIRE(x.has_value());
+    CHECK((x->variables != 0) == (c != 'e'));
+    if (c != 'e') CHECK(x->uses(static_cast<uint32_t>(c - 'a')));
+  }
+  const MathProgram p = mathExprCompile(*parseMathExpr("A * e"));
+  CHECK(p.atomCount() == 1);
+  CHECK(p.count("mul") == 1);
+}
+
+TEST_CASE("MX.8 functions: the values, the guards, the atom counts") {
+  auto ref = [](std::string_view text, double a) {
+    std::array<double, kMathLetters> v{};
+    v[0] = a;
+    return mathExprReference(*parseMathExpr(text), v, 0.0);
+  };
+  CHECK(ref("sinh(A)", 1.0) == doctest::Approx(std::sinh(1.0)));
+  CHECK(ref("cosh(A)", -2.0) == doctest::Approx(std::cosh(2.0)));
+  CHECK(std::isfinite(ref("sinh(A)", 1e6)));
+  CHECK(std::isfinite(ref("cosh(A)", -1e6)));
+  CHECK(ref("sinh(A)", 1e6) < 3.4e38);
+  CHECK(ref("asin(A)", 0.5) == doctest::Approx(std::asin(0.5)));
+  CHECK(ref("asin(A)", 3.0) == doctest::Approx(std::numbers::pi / 2.0));
+  CHECK(ref("acos(A)", -3.0) == doctest::Approx(std::numbers::pi));
+  CHECK(ref("atan(A)", 1.0) == doctest::Approx(std::numbers::pi / 4.0));
+  CHECK(ref("ln(A)", -1.0) == 0.0);
+  CHECK(ref("log2(A)", 0.0) == 0.0);
+  CHECK(ref("log10(A)", 100.0) == doctest::Approx(2.0));
+  CHECK(std::isfinite(ref("exp2(A)", 1e6)));
+  CHECK(ref("trunc(A)", -2.5) == -2.0);
+  CHECK(ref("trunc(A)", 2.5) == 2.0);
+  CHECK(ref("cbrt(A)", -8.0) == doctest::Approx(-2.0));
+  auto atoms = [](std::string_view text) { return mathExprCompile(*parseMathExpr(text)).atomCount(); };
+  CHECK(atoms("sinh(A)") == 5);  // clip, exp, div, sub, mul
+  CHECK(atoms("cosh(A)") == 5);
+  CHECK(atoms("sinh(A) + cosh(A)") == 7);  // (the exp and its reciprocal shared: + sub, add, and one muladd for ·½ + ·½)
+  CHECK(atoms("atan(A)") == 1);
+  CHECK(atoms("asin(A)") == 6);  // clip, sub, add, mul, sqrt, atan2
+  CHECK(atoms("log2(A * A + 1)") == 3);  // muladd, log, mul (no guard: the argument is ≥ 1)
+  CHECK(atoms("ln(A)") == atoms("log(A)"));
+  CHECK(atoms("sinh(2) + asin(0.5) + cbrt(27)") == 0);  // folded
 }
 
 TEST_CASE("MX.6 reference: the documented rules (no NaN / Inf out)") {
@@ -350,6 +420,9 @@ TEST_CASE("MX.6 compiler: the atoms compute the reference — every function, ev
            "A ^ 2", "A ^ 3", "A ^ 4", "A ^ 5", "A ^ 6", "A ^ 7", "A ^ 8", "A ^ 9", "A ^ 10", "A ^ 0", "A ^ 1", "A ^ -1", "A ^ -2", "A ^ -3", "A ^ 0.5", "A ^ B", "2 ^ A", "(A*A + 1) ^ B", "pow(A, 2)",
            "A % 2", "A % -2", "A % 0", "2 % A", "mod(A, B) + 1",
            "log(A * A + 1)", "log(abs(A))", "sqrt(A * A + B * B)", "sqrt(abs(A))", "sqrt(A - B)", "exp(A / 100)", "exp(A)", "db(A)", "todb(A - B)",
+           "sinh(A)", "cosh(A)", "sinh(A) + cosh(A)", "sinh(A / 100) * B", "asin(A)", "acos(A)", "asin(A / 4)", "acos(A * B)", "atan(A)", "atan(A / B)",
+           "ln(A)", "log2(A)", "log10(A)", "log2(abs(A) + 1)", "exp2(A)", "exp2(A * B)", "trunc(A)", "trunc(A / 3)", "cbrt(A)", "cbrt(A - B)",
+           "e ^ A", "A * e", "tau * A", "sin(tau * A)", "phi * A + e", "A ^ e", "2pi + e + phi + tau",
            "sin(A) + cos(B)", "cos(A + pi / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2pi * A)",
            "A < B", "not (A < B)", "not (A <= B)", "not (A == B)", "not (A != B)", "not not A", "not A and not B", "A and B and C", "A or B or C", "(A > 0) and (B > 0)",
            "A > 0 or B < 0", "(A < B) xor (A > 0)", "A xor 1", "A xor 0", "A and 1", "A and 0", "A or 1", "A or 0", "nand(A, 1)", "nor(A, 0)", "xnor(A, 1)", "xnor(A, 0)",

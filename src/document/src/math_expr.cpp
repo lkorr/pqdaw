@@ -21,7 +21,27 @@ constexpr MathFunction kFunctions[] = {
     {"hypot", 2, 2}, {"avg", 2, 2},   {"absdiff", 2, 2}, {"wrap", 2, 2},  {"fold", 2, 2},     {"clip", 2, 3},
     {"lerp", 3, 3},  {"if", 3, 3},    {"nand", 2, 2},    {"nor", 2, 2},   {"xnor", 2, 2},     {"db", 1, 1},
     {"todb", 1, 1},  {"softclip", 1, 1},
+    // MX.8
+    {"sinh", 1, 1},  {"cosh", 1, 1},  {"asin", 1, 1},    {"acos", 1, 1},  {"atan", 1, 1},     {"ln", 1, 1},
+    {"log2", 1, 1},  {"log10", 1, 1}, {"exp2", 1, 1},    {"trunc", 1, 1}, {"cbrt", 1, 1},
 };
+
+// MX.8: the named constants (math_expr.h "CONSTANTS"). The single letter e is Euler's number, so E is not a variable.
+struct Constant {
+  std::string_view name;
+  double value;
+};
+constexpr Constant kConstants[] = {
+    {"pi", std::numbers::pi},
+    {"tau", 2.0 * std::numbers::pi},
+    {"e", std::numbers::e},
+    {"phi", std::numbers::phi},
+};
+const Constant* findConstant(std::string_view name) noexcept {
+  for (const Constant& c : kConstants)
+    if (c.name == name) return &c;
+  return nullptr;
+}
 
 constexpr MathTemplate kTemplates[] = {
     {"Compare", "<", "A < B", "lt less smaller below"},
@@ -65,6 +85,16 @@ constexpr MathTemplate kTemplates[] = {
     {"Functions", "round", "round(A)", "nearest integer step quantise"},
     {"Functions", "frac", "frac(A)", "fraction fractional part saw"},
     {"Functions", "if", "if(A > 0, B, C)", "choose switch select condition mux"},
+    {"Trig", "tan", "tan(A)", "tangent radians"},
+    {"Trig", "sinh", "sinh(A)", "hyperbolic sine"},
+    {"Trig", "cosh", "cosh(A)", "hyperbolic cosine"},
+    {"Trig", "asin", "asin(A)", "arcsine inverse sine"},
+    {"Trig", "acos", "acos(A)", "arccosine inverse cosine"},
+    {"Trig", "atan", "atan(A)", "arctangent inverse tangent"},
+    {"Exp & Log", "log2", "log2(A)", "logarithm base 2 octaves"},
+    {"Exp & Log", "log10", "log10(A)", "logarithm base 10 decades"},
+    {"Exp & Log", "exp2", "exp2(A)", "2 to the power octaves"},
+    {"Exp & Log", "cbrt", "cbrt(A)", "cube root"},
     {"Patching", "duck", "A * (1 - B)", "sidechain duck envelope"},
     {"Patching", "xfade", "lerp(A, B, C)", "crossfade mix blend lerp interpolate"},
     {"Patching", "ring", "A * B", "ring mod modulation am"},
@@ -78,7 +108,7 @@ const MathFunction* findFunction(std::string_view name) noexcept {
 
 // ---- tokens -----------------------------------------------------------------------------------------------------------
 enum class T : uint8_t {
-  Num, Var, Pi, Fn, LP, RP, Comma, Plus, Minus, Star, Slash, Percent, Caret, Lt, Gt, Le, Ge, Eq, Ne, And, Or, Xor, Not, End,
+  Num, Var, Const, Fn, LP, RP, Comma, Plus, Minus, Star, Slash, Percent, Caret, Lt, Gt, Le, Ge, Eq, Ne, And, Or, Xor, Not, End,
 };
 struct Token {
   T kind = T::End;
@@ -141,15 +171,22 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
       std::string name;
       while (j < s.size() && isLetter(s[j])) name.push_back(lower(s[j++]));
       const size_t at = i;
-      if (name == "atan" && j < s.size() && s[j] == '2') {  // the one name with a digit
-        name.push_back('2');
-        ++j;
+      if (name.size() > 1) {  // the names that end in digits: atan2, log2, log10, exp2
+        size_t k = j;
+        std::string digits;
+        while (k < s.size() && isDigit(s[k])) digits.push_back(s[k++]);
+        if (!digits.empty() && findFunction(name + digits) != nullptr) {
+          name += digits;
+          j = k;
+        }
       }
-      if (name.size() == 1) {
+      if (const Constant* k = findConstant(name)) {
+        push(T::Const, at, j - at);
+        out.back().number = k->value;
+        out.back().text = k->name;  // (the canonical spelling: a static string)
+      } else if (name.size() == 1) {
         push(T::Var, at, 1);
         out.back().letter = static_cast<uint8_t>(name[0] - 'a');
-      } else if (name == "pi") {
-        push(T::Pi, at, 2);
       } else if (name == "and") {
         push(T::And, at, 3);
       } else if (name == "or") {
@@ -172,6 +209,18 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
       continue;
     }
     auto starts = [&](std::string_view p) { return s.substr(i, p.size()) == p; };
+    static constexpr std::pair<std::string_view, std::string_view> kGreek[] = {{"\xCF\x80", "pi"}, {"\xCF\x84", "tau"}, {"\xCF\x86", "phi"}};
+    bool greek = false;
+    for (const auto& [glyph, name] : kGreek)
+      if (starts(glyph)) {
+        const Constant* k = findConstant(name);
+        push(T::Const, i, glyph.size());
+        out.back().number = k->value;
+        out.back().text = k->name;
+        greek = true;
+        break;
+      }
+    if (greek) continue;
     struct Sym {
       std::string_view text;
       T kind;
@@ -180,7 +229,7 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
         {"<=", T::Le},  {">=", T::Ge},  {"==", T::Eq},      {"!=", T::Ne},      {"<>", T::Ne},     {"&&", T::And},
         {"||", T::Or},  {"\xE2\x89\xA4", T::Le},            {"\xE2\x89\xA5", T::Ge},               {"\xE2\x89\xA0", T::Ne},
         {"\xC3\x97", T::Star},          {"\xC2\xB7", T::Star},                  {"\xC3\xB7", T::Slash},
-        {"\xE2\x88\x92", T::Minus},     {"\xCF\x80", T::Pi},
+        {"\xE2\x88\x92", T::Minus},
         {"<", T::Lt},   {">", T::Gt},   {"=", T::Eq},       {"!", T::Not},      {"+", T::Plus},    {"-", T::Minus},
         {"*", T::Star}, {"/", T::Slash}, {"%", T::Percent}, {"^", T::Caret},    {"(", T::LP},      {")", T::RP},
         {",", T::Comma},
@@ -298,10 +347,10 @@ struct Parser {
       if (k == T::Star || k == T::Slash || k == T::Percent) {
         op = k == T::Star ? MathOp::Mul : k == T::Slash ? MathOp::Div : MathOp::Mod;
         advance();
-      } else if (k == T::Num || k == T::Var || k == T::Pi || k == T::Fn || k == T::LP) {
+      } else if (k == T::Num || k == T::Var || k == T::Const || k == T::Fn || k == T::LP) {
         // Implicit multiply: only the pairs that read as a product (math_expr.h "IMPLICIT MULTIPLY").
-        const bool number = last == T::Num || last == T::Pi;
-        const bool ok = (number && (k == T::Var || k == T::LP || k == T::Fn || k == T::Pi)) || (last == T::Var && k == T::LP) ||
+        const bool number = last == T::Num || last == T::Const;
+        const bool ok = (number && (k == T::Var || k == T::LP || k == T::Fn || k == T::Const)) || (last == T::Var && k == T::LP) ||
                         (last == T::RP && (k == T::LP || k == T::Var));
         if (!ok) {
           if (last == T::Var && k == T::Var) {
@@ -358,9 +407,13 @@ struct Parser {
         e.variables |= 1u << t.letter;
         return n;
       }
-      case T::Pi:
+      case T::Const: {
         advance();
-        return node(MathOp::Pi, {});
+        const int32_t n = node(MathOp::Constant, {});
+        e.nodes[static_cast<size_t>(n)].number = t.number;
+        e.nodes[static_cast<size_t>(n)].fn = t.text;
+        return n;
+      }
       case T::LP: {
         advance();
         const int32_t x = parseOr();
@@ -462,7 +515,7 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
       break;
     }
     case MathOp::Variable: out.push_back(static_cast<char>('A' + n.letter)); break;
-    case MathOp::Pi: out += "pi"; break;
+    case MathOp::Constant: out += n.fn; break;
     case MathOp::Neg:
       out.push_back('-');
       print(e, n.args[0], 6, out);
@@ -554,7 +607,7 @@ struct Eval {
     switch (n.op) {
       case MathOp::Number: return n.number;
       case MathOp::Variable: return values[n.letter];
-      case MathOp::Pi: return std::numbers::pi;
+      case MathOp::Constant: return n.number;
       case MathOp::Neg: return -arg(0);
       case MathOp::Not: return gate(!truth(0));
       case MathOp::Add: return arg(0) + arg(1);
@@ -580,10 +633,19 @@ struct Eval {
     if (f == "tan") return std::tan(arg(0));
     if (f == "tanh") return std::tanh(arg(0));
     if (f == "exp") return std::exp(std::min(arg(0), kMathExpCap));
-    if (f == "log") {
+    if (f == "log" || f == "ln" || f == "log2" || f == "log10") {
       const double x = arg(0);
-      return x > 0.0 ? std::log(x) : 0.0;
+      if (x <= 0.0) return 0.0;
+      return f == "log2" ? std::log2(x) : f == "log10" ? std::log10(x) : std::log(x);
     }
+    if (f == "exp2") return std::exp(std::min(arg(0) * std::numbers::ln2, kMathExpCap));
+    if (f == "sinh") return std::sinh(std::clamp(arg(0), -kMathSinhCap, kMathSinhCap));
+    if (f == "cosh") return std::cosh(std::clamp(arg(0), -kMathSinhCap, kMathSinhCap));
+    if (f == "asin") return std::asin(std::clamp(arg(0), -1.0, 1.0));
+    if (f == "acos") return std::acos(std::clamp(arg(0), -1.0, 1.0));
+    if (f == "atan") return std::atan(arg(0));
+    if (f == "trunc") return std::trunc(arg(0));
+    if (f == "cbrt") return std::cbrt(arg(0));
     if (f == "sqrt") return std::sqrt(std::max(arg(0), 0.0));
     if (f == "abs") return std::fabs(arg(0));
     if (f == "sign") {
@@ -947,7 +1009,7 @@ struct Compiler {
     };
     switch (m.op) {
       case MathOp::Number: return cst(m.number);
-      case MathOp::Pi: return cst(std::numbers::pi);
+      case MathOp::Constant: return cst(m.number);
       case MathOp::Variable: return var(m.letter);
       case MathOp::Neg: return neg(arg(0));
       case MathOp::Not: return logicNot(arg(0));
@@ -978,7 +1040,23 @@ struct Compiler {
     if (f == "sin" || f == "tan" || f == "tanh" || f == "sign" || f == "floor" || f == "frac") return at(f, a[0]);
     if (f == "cos") return at("sin", add(a[0], cst(std::numbers::pi / 2.0)));
     if (f == "exp") return at("exp", minOf(a[0], cst(kMathExpCap)));
-    if (f == "log") return log(a[0]);
+    if (f == "log" || f == "ln") return log(a[0]);
+    if (f == "log2") return mul(log(a[0]), cst(1.0 / std::numbers::ln2));
+    if (f == "log10") return mul(log(a[0]), cst(1.0 / std::numbers::ln10));
+    if (f == "exp2") return at("exp", minOf(mul(a[0], cst(std::numbers::ln2)), cst(kMathExpCap)));
+    if (f == "sinh" || f == "cosh") {  // (t ∓ 1/t) / 2, t = e^x: one exp; x within ±87 so t and 1/t are normal floats
+      const int32_t t = at("exp", at("clip", a[0], cst(-kMathSinhCap), cst(kMathSinhCap)));
+      const int32_t r = at("div", cst(1.0), t);
+      return mul(at(f == "sinh" ? "sub" : "add", t, r), cst(0.5));
+    }
+    if (f == "asin" || f == "acos") {  // atan2 against sqrt((1 − c)(1 + c)), c = x clipped to ±1 (no cancellation near ±1)
+      const int32_t x = at("clip", a[0], cst(-1.0), cst(1.0));
+      const int32_t s = at("sqrt", at("mul", at("sub", cst(1.0), x), at("add", x, cst(1.0))));
+      return f == "asin" ? at("atan2", x, s) : at("atan2", s, x);
+    }
+    if (f == "atan") return at("atan2", a[0], cst(1.0));
+    if (f == "trunc") return mul(at("sign", a[0]), at("floor", abs(a[0])));
+    if (f == "cbrt") return mul(at("sign", a[0]), at("pow", abs(a[0]), cst(1.0 / 3.0)));
     if (f == "sqrt") return sqrt(a[0]);
     if (f == "abs") return abs(a[0]);
     if (f == "ceil") return neg(at("floor", neg(a[0])));

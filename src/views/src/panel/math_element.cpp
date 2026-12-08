@@ -198,7 +198,7 @@ public:
   ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : ui::Cursor::Pointer; }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     title = "Equation";
-    body = "Click to type an equation: every letter A-Z is an input (A*(1-B), fold(A, B), if(A > B, C, 0)). Enter sets it, Esc "
+    body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants. Enter sets it, Esc "
            "cancels. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;  // (the text does not fit the box: all of it here)
   }
