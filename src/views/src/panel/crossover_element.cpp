@@ -471,6 +471,31 @@ public:
       if (m_.xo[c] == want) return ControlAnchor{{xOf(m_.hz[c]), bot_() - kKnobH * 0.5f}, 5.0f, 0.0f};
     return Element::anchorFor(want, shownOnly);
   }
+  // MD.6 (MD.4 "rings everywhere"): the handles and dots are controls the panel's range rings visit — a crossover's
+  // knob on the axis, a band's dot — like an EQ's nodes. A crossover's range is a band under its knob along the plot's
+  // x (its own travel: x = the frequency), a Gain's the generic ring round its dot.
+  void visitControls(const ControlVisitor& fn) const override {
+    Element::visitControls(fn);
+    const float bot = bot_();
+    for (uint32_t c = 0; c + 1 < m_.count; ++c) {
+      if (!m_.xo[c].bound()) continue;
+      const float x = xOf(m_.hz[c]);
+      fn(m_.xo[c], {x - kKnobW * 0.5f, bot - kKnobH, x + kKnobW * 0.5f, bot});
+    }
+    for (uint32_t b = 0; b < m_.count; ++b) {
+      if (!m_.gain[b].bound()) continue;
+      const Vec2 d = dotPos(b);
+      fn(m_.gain[b], {d.x - kDotHalf, d.y - kDotHalf, d.x + kDotHalf, d.y + kDotHalf});
+    }
+  }
+  std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const Rect& r) const override {
+    for (uint32_t c = 0; c + 1 < m_.count; ++c)
+      if (m_.xo[c] == b) {
+        const float y = (r.y0 + r.y1) * 0.5f;
+        return DepthTrack::linear({0.0f, y}, {desc_.w, y}, {0.0f, 1.0f}, kKnobH * 0.5f + 2.5f).clipTo({0.0f, 0.0f, desc_.w, desc_.h});
+      }
+    return Element::depthTrackFor(b, r);
+  }
 
   // ---- the analyser (the input spectrum) ----
   VoiceTapReader* voiceReader(PanelTarget& t) const override {
@@ -508,7 +533,7 @@ public:
   }
 
 private:
-  static constexpr float kKnobW = 5.0f, kKnobH = 9.0f;
+  static constexpr float kKnobW = 5.0f, kKnobH = 9.0f, kDotHalf = 5.0f;
   struct Hot {
     enum Kind : uint8_t { None, Handle, Dot } kind = None;
     uint32_t index = 0;
