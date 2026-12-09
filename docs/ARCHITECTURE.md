@@ -325,7 +325,14 @@ namespace pq::graph {
   // fixpoint of constant folding (by the atom's own dsp kernel as Control regions run it: 8 lanes, lane 0; never
   // params), exact algebraic simplification, select sinking (pure ops below a select/mux when the copies drop below
   // audio rate), CSE (literals keyed by unit) and DCE; then rate refinement (pure atoms = max of their inputs' rates)
-  // and a·b + c → muladd fusion at equal rates. Stateful nodes keep stateKey, atom and types; replacements never
+  // and a·b + c → muladd fusion at equal rates. PF.9: a `delay_whole` with a literal time of 1 … kSmallDelayChain (4)
+  // whole samples and no `max` (a Math module's `X[-2]`) becomes that many `z1` in series — new stateful nodes with keys
+  // derived from the delay's; the same samples, state in a register instead of a ring (a ring in a feedback loop is a
+  // kernel call per sub-block of n frames: 7.0 → 0.9 ns / sample at n = 2; OptimiseOptions::smallDelayChains).
+  // Rates: a value is const / param (Control regions: once per block, memoised while its params rest, ramped where an
+  // audio op reads it — schedule.h "Param ramps") or audio; a cable from an audio-rate source makes its target audio
+  // rate whatever the source does (a phasor at 0 Hz is still an audio signal: no run-time uniformity, PF.9 notes).
+  // Otherwise stateful nodes keep stateKey, atom and types; replacements never
   // change kind/width/poly (T1b.x-perf, Q132: a constant select / mux whose picked arm is a literal of another poly or width becomes a literal of the select's own type, so a structural switch's off section is dead). Errors: a folded channel index out of range; an `smp` literal through arithmetic into
   // a duration input. OptimiseOptions: sampleRate (sr folds when known), maxPasses, fuseMulAdd.
   Result<TypedPatch> optimise(TypedPatch, const OptimiseOptions& = {}, OptimiseStats* = nullptr);
