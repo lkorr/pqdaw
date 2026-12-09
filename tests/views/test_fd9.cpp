@@ -176,7 +176,12 @@ TEST_CASE("lane count: a click on any N chip of a lane cable sets every module o
   CHECK(all(8));
 }
 
-TEST_CASE("matrix on a stereo cable: the refusal shows on the module, says why, and Wrap in Lanes / Merge fixes it; real dispatch") {
+// BR.Z2 (user 2026-12-07): this case asserted FD.9's decision — the stereo cable into the Matrix REFUSED ("A stereo signal
+// into a module set to 8 lanes …"). The requirement changed: that cable is fanned out to the Matrix's lanes (asserted
+// below on the document; tests/app/test_matrix_loop.cpp renders it). What the case still covers: how a refused input
+// shows on a closed module (with a refusal that still exists: another lane count), and the block menu's Wrap in Lanes /
+// Merge (the Merge is what the Matrix's lanes need before the mixer).
+TEST_CASE("matrix on a stereo cable: fanned out (BR.Z2); a refused input shows on the module and says why; Wrap in Lanes / Merge; real dispatch") {
   Ui u;
   const doc::DeviceId tap = u.place(u.spot(0, 0), "delay tap", "Delay Tap");
   const doc::DeviceId matrix = u.place(u.spot(1, 0), "matrix", "Matrix");
@@ -192,9 +197,15 @@ TEST_CASE("matrix on a stereo cable: the refusal shows on the module, says why, 
   settle(u);
   const doc::Wire* in = u.wireFromTo(tap, matrix);
   REQUIRE(in != nullptr);
-  // What the playback link reports for it (tests/app/test_matrix_loop.cpp renders the same patch through the link).
-  const std::string why = "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge after it (its menu: Wrap in "
-                          "Lanes / Merge), or set its lane count to 2";
+  // The document: the stereo cable is fanned out to the Matrix's 8 lanes — a plain cable, nothing bound.
+  {
+    const doc::LaneWidths lw = doc::laneWidths(*u.ctx.doc());
+    CHECK(lw.fanOf(in->id) == 8);
+    CHECK(lw.of(in->id) == 0);
+    CHECK(lw.bound.empty());
+  }
+  // A refusal as the playback link reports one for a module's input (here: as if 4 lanes reached the Matrix of 8).
+  const std::string why = "4 lanes into a module set to 8 lanes: set its lane count to 4";
   u.ctx.setWireErrors({{in->id, why}});
   settle(u);
   // On the closed module: its input is marked, and the block says why.

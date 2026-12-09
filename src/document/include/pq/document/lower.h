@@ -570,6 +570,18 @@ struct WireState {
 //               LaneWidths::bound: the Utility, Lanes, a Merge / Unpack of another N, the Noise module), plays Group /
 //               GroupVoice with its main input bound to the width it takes (devices.h groupInWidthPatch) while a cable
 //               of another width reaches it: refused at the group's own input, where the user sees it.
+//   FAN         (BR.Z2; user 2026-12-07, reversing FD.9's refusal) a STEREO cable (also from another track) into a signal
+//               input where W > 2 channels are expected (lanes.h LaneWidths::fanned: the main input of a group that
+//               reads its In at W channels and gets nothing wider — a Matrix / Merge / Unpack set to N lanes —, or an
+//               input of a block or group side a lane cable of W also reaches: an atom's, a Delay Tap's, a per-lane
+//               module's, a feedback sum's) is FANNED OUT as the Lanes module does it: the input reads
+//               pack(channel(x, 0), channel(x, 1), … W / 2 times) — mono lanes: L on the even lanes, R on the odd;
+//               stereo lanes: the pair on every lane. Aliases only: no op, no copy (the lanes read the source's two
+//               buffers). A wire's fan is its last step (after its reducer, z⁻¹ and alignment: on two channels; node
+//               ids: its mid slots); a main-path link's is before the block's call (the device's mid slots). A mono
+//               cable needs none (inference broadcasts it). The cable stays a plain stereo cable everywhere else (the
+//               views draw it so; it is not a lane cable for the three rules above). Still refused: lane cables of two
+//               different widths meeting, a lane cable into a stereo-bound group or a mixer.
 // Every refusal is the cut-wire path below: the cable is cut, drawn in the error colour, and says why in the document's
 // words (lanes.h laneRefusal: "8 lanes into a stereo input: merge the lanes first (a Merge module)"). Two widths meeting
 // at one block ("8 lanes and a stereo signal meet here") are blamed by the compiler too (infer.h TypeBlame): the cable
