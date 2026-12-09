@@ -1624,6 +1624,97 @@ TEST_CASE("MX.10 oracle: stateful Math (one-poles and biquads: z1 feedback on y 
   oracle(mathDelayScenario);
 }
 
+// MX.15: long delays on the pool — what a Math module's delay of n samples lowers to: a delay_whole whose time is a
+// constant and whose `max` is 0 (its ring sized from that constant at link: pq/graph schedule.cpp maxDelayFramesOf), in
+// feedback (combs of 100 and 37 samples) and feed-forward (a 3000-sample tap), in each of two tracks fed gated noise, a
+// third reading both through a comb of its own, the master; the feedback gain steps (a param). Every thread count: bit
+// for bit; no subnormal sample out.
+Result mathLongDelayScenario(eng::AudioWorkers* w) {
+  auto unit = [](const char* name, const std::string& head) {
+    std::string t = std::string("patch ") + name + " {\n  param g = 0.5 [0..0.9]\n" + head;
+    t += "  y = x + g * delay_whole(y, 100smp, 0)\n";
+    t += "  q = x + 0.7 * delay_whole(q, 37smp, 0) + 0.25 * delay_whole(x, 3000smp, 0)\n";
+    t += "  out = pack(y, q)\n}\n";
+    return t;
+  };
+  const std::string text =
+      unit("LA", "  out out : audio global stereo\n  x = noise(seed: 81) * 0.3 * (phasor(30) < 0.3)\n") +
+      unit("LB", "  out out : audio global stereo\n  x = noise(seed: 82) * 0.3 * (phasor(45) < 0.3)\n") +
+      unit("LC", "  in in : audio global stereo\n  out out : audio global stereo\n  x = channel(in, 0) + channel(in, 1)\n") +
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "math_long_delays.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  for (uint32_t k = 0; k < 3; ++k) g.wires.push_back({{k, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 200;
+  const float steps[] = {0.5f, 0.1f, 0.85f, 0.3f};
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k % 25 == 1)
+      for (uint32_t u = 0; u < 3; ++u) {
+        const std::span<float> params = program.params(compiler.partition().unitOf[u]);
+        REQUIRE(params.size() >= 1);
+        params[0] = steps[(k / 25 + u) % 4];
+      }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  uint32_t subnormal = 0;
+  for (float v : out.out) {
+    peak = std::max(peak, std::fabs(v));
+    subnormal += std::fpclassify(v) == FP_SUBNORMAL ? 1 : 0;
+  }
+  CHECK(peak > 0.01f);
+  CHECK(subnormal == 0);
+  return out;
+}
+
+TEST_CASE("MX.15 oracle: long delays (delay_whole of a constant time, max 0: combs in feedback, a 3000-sample tap) on "
+          "three tracks, on the pool") {
+  oracle(mathLongDelayScenario);
+}
+
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);

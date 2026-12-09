@@ -290,11 +290,13 @@ struct Parser {
   }
   std::vector<std::pair<int32_t, size_t>> outputs;  // MX.10: each y node and its offset (the error points at it)
 
+  // MX.15: the cap's message (the module's rate: an oversampled module's samples are shorter).
+  static constexpr std::string_view kTooFar = "at most 65536 samples back (at the module's rate: oversampling counts)";
   // MX.10: `x` delayed by n more samples (a delay of a delay is one delay of the sum).
   int32_t delayed(int32_t x, uint32_t n, size_t at) {
     MathNode& m = e.nodes[static_cast<size_t>(x)];
     const uint32_t total = n + (m.op == MathOp::Delay ? static_cast<uint32_t>(m.number) : 0u);
-    if (total > kMathMaxDelay) return fail("at most " + std::to_string(kMathMaxDelay) + " samples back", at);
+    if (total > kMathMaxDelay) return fail(std::string(kTooFar), at);
     if (m.op == MathOp::Delay) {
       m.number = static_cast<double>(total);
       return x;
@@ -316,7 +318,7 @@ struct Parser {
       return 0;
     }
     if (t.number > kMathMaxDelay) {
-      fail("at most " + std::to_string(kMathMaxDelay) + " samples back", t.offset);
+      fail(std::string(kTooFar), t.offset);
       return 0;
     }
     advance();
@@ -324,7 +326,7 @@ struct Parser {
   }
   // MX.10: z^-n (cur() is the z).
   uint32_t parseZ() {
-    static constexpr std::string_view kOnly = "only z^-1, z^-2 … z^-16 (z is the delay; the letter is upper case: Z)";
+    static constexpr std::string_view kOnly = "only z^-1, z^-2 … z^-65536 (z is the delay; the letter is upper case: Z)";
     const size_t at = cur().offset;
     advance();
     if (cur().kind != T::Caret) {
@@ -343,7 +345,7 @@ struct Parser {
     while (!failed && cur().kind == T::LB) {
       const size_t at = cur().offset;
       advance();
-      const uint32_t n = samplesBack("an index is [-1], [-2] … [-16]: that many samples back");
+      const uint32_t n = samplesBack("an index is [-1], [-2] … [-65536]: that many samples back");
       if (failed) return -1;
       if (cur().kind != T::RB) return fail("']' expected, not " + describe(cur()), cur().offset);
       advance();
@@ -448,7 +450,7 @@ struct Parser {
         const uint32_t n = parseZ();
         if (failed) return -1;
         delay += n;
-        if (delay > kMathMaxDelay) return fail("at most " + std::to_string(kMathMaxDelay) + " samples back", zAt);
+        if (delay > kMathMaxDelay) return fail(std::string(kTooFar), zAt);
         continue;
       }
       if (l < 0 && op != MathOp::Mul) return fail("z^-n delays a product: write (1 / A) * z^-1", cur().offset);
@@ -703,10 +705,13 @@ struct Eval {
   const MathExpr& e;
   const std::array<double, kMathLetters>& values;
   double tol;
-  const std::vector<char>& constant;
+  std::span<const char> constant;
   // MX.10: a Delay node's value this sample, by node (null: 0, the first sample), and y's.
   const std::vector<double>* delayed = nullptr;
   double y = 0.0;
+  // MX.15 (mathExprNodeValue): every node but `top` reads its value here.
+  const double* known = nullptr;
+  int32_t top = -1;
 
   double pow(int32_t base, int32_t exponent) const {
     const double a = at(base);
@@ -715,6 +720,7 @@ struct Eval {
     return signedPow(a, at(exponent));
   }
   double at(int32_t i) const {
+    if (known != nullptr && i != top) return known[i];
     const MathNode& n = e.nodes[static_cast<size_t>(i)];
     auto arg = [&](size_t k) { return at(n.args[k]); };
     auto gate = [](bool b) { return b ? 1.0 : 0.0; };
@@ -833,6 +839,7 @@ constexpr Ports kPorts[] = {
     {"clip", {"x", "lo", "hi"}},                 {"muladd", {"a", "b", "c"}},                 {"lerp", {"a", "b", "t"}},
     {"atan2", {"y", "x"}},                       {"mux", {"index", "in0", "in1"}},            {"db_to_gain", {"db"}},
     {"gain_to_db", {"gain"}},                    {"z1", {"x"}},
+    {"delay_whole", {"x", "time"}},              {"sr", {}},  // MX.15: a delay module of n > 1 samples
 };
 const Ports& portsOf(std::string_view atom) noexcept {
   for (const Ports& p : kPorts)
@@ -1159,17 +1166,28 @@ struct Compiler {
       case MathOp::And: { const int32_t x = arg(0), y = arg(1); return logicAnd(x, y, false); }
       case MathOp::Or: { const int32_t x = arg(0), y = arg(1); return logicOr(x, y, false); }
       case MathOp::Xor: { const int32_t x = arg(0), y = arg(1); return logicXor(x, y, false); }
-      case MathOp::Delay: {  // MX.10: a chain of z1 atoms (never folded: a delayed constant is 0 at first)
-        int32_t x = arg(0);
-        for (uint32_t k = 0; k < static_cast<uint32_t>(m.number); ++k) {
-          MathAtom a;
-          a.kind = Kind::Atom;
+      case MathOp::Delay: {  // (never folded: a delayed constant is 0 at first)
+        // MX.15: one sample is a z1 (no ring: cheaper, tests/dsp bench); n samples one `delay_whole` read n samples back:
+        // its time n / sr seconds (the compiler multiplies a time by the module's rate, oversampling counted, and folds
+        // it: exactly n after the read's rounding), its ring sized by that constant time (no `max`: pq/graph
+        // schedule.cpp maxDelayFramesOf).
+        const int32_t x = arg(0);
+        MathAtom a;
+        a.kind = Kind::Atom;
+        if (m.number == 1.0) {
           a.atom = "z1";
           a.ports = portsOf("z1").ports;
           a.in = {x, -1, -1};
-          x = intern(a);
+          return intern(a);
         }
-        return x;
+        MathAtom rate;
+        rate.kind = Kind::Atom;
+        rate.atom = "sr";
+        const int32_t seconds = at("div", cst(m.number), intern(rate));
+        a.atom = "delay_whole";
+        a.ports = portsOf("delay_whole").ports;
+        a.in = {x, seconds, -1};
+        return intern(a);
       }
       case MathOp::Output: {
         MathAtom a;
@@ -1308,14 +1326,6 @@ struct Splitter {
     const MathNode& n = e.nodes[static_cast<size_t>(i)];
     if (n.op == MathOp::Variable) return {Ref::Kind::Letter, n.letter};
     if (n.op == MathOp::Output) return {Ref::Kind::Output, 0};
-    if (n.op == MathOp::Delay) {  // MX.10: a chain of one-sample delay modules (each `A[-1]`), shared like any module
-      MathNode one;
-      one.op = MathOp::Delay;
-      one.number = 1.0;
-      Ref r = ref(n.args[0]);
-      for (uint32_t k = 0; k < static_cast<uint32_t>(n.number); ++k) r = module(one, {r});
-      return r;
-    }
     std::vector<Ref> args;
     args.reserve(n.args.size());
     for (const int32_t a : n.args) args.push_back(ref(a));
@@ -1470,25 +1480,6 @@ MathExprSimulator::MathExprSimulator(MathExpr e) : e_(std::move(e)) {
   at_.assign(e_.nodes.size(), 0);
   now_.assign(e_.nodes.size(), 0.0);
   for (const int32_t i : delayNodes_) history_[static_cast<size_t>(i)].assign(static_cast<size_t>(e_.nodes[static_cast<size_t>(i)].number), 0.0);
-  for (const int32_t i : delayNodes_) states_ += history_[static_cast<size_t>(i)].size();
-}
-
-void MathExprSimulator::state(std::span<double> out) const noexcept {
-  size_t k = 0;
-  for (const int32_t i : delayNodes_) {
-    const std::vector<double>& h = history_[static_cast<size_t>(i)];
-    const size_t at = at_[static_cast<size_t>(i)], n = h.size();
-    for (size_t j = 0; j < n && k < out.size(); ++j) out[k++] = h[(at + j) % n];
-  }
-}
-
-void MathExprSimulator::setState(std::span<const double> in) noexcept {
-  size_t k = 0;
-  for (const int32_t i : delayNodes_) {
-    std::vector<double>& h = history_[static_cast<size_t>(i)];
-    at_[static_cast<size_t>(i)] = 0;
-    for (double& x : h) x = k < in.size() ? in[k++] : 0.0;
-  }
 }
 
 void MathExprSimulator::reset() {
@@ -1510,9 +1501,21 @@ double MathExprSimulator::step(const std::array<double, kMathLetters>& values, d
   for (size_t k = 0; k < delayNodes_.size(); ++k) {
     const size_t i = static_cast<size_t>(delayNodes_[k]);
     history_[i][at_[i]] = in_[k];
-    at_[i] = (at_[i] + 1) % static_cast<uint32_t>(history_[i].size());
+    at_[i] = at_[i] + 1 == history_[i].size() ? 0u : at_[i] + 1;
   }
   return out;
+}
+
+std::vector<char> mathExprConstantNodes(const MathExpr& e) { return constantNodes(e); }
+
+double mathExprNodeValue(const MathExpr& e, int32_t i, std::span<const double> nodes, std::span<const char> constant,
+                         const std::array<double, kMathLetters>& values, double tolerance) {
+  const MathOp op = e.nodes[static_cast<size_t>(i)].op;
+  if (op == MathOp::Delay || op == MathOp::Output) return nodes[static_cast<size_t>(i)];
+  Eval ev{e, values, tolerance, constant, nullptr, 0.0};
+  ev.known = nodes.data();
+  ev.top = i;
+  return ev.at(i);
 }
 
 std::span<const MathTemplate> mathTemplates() noexcept { return kTemplates; }

@@ -3,11 +3,16 @@
 //   - STATIC: a line, a gate (its step two points at one x, at the threshold), clip (continuous: no step points), a
 //     held letter under a delay reads its held value.
 //   - RESPONSE: a typed one-pole and a biquad difference equation vs their analytic |H| (0.01 dB); a pure delay is 0 dB;
-//     the held offset is not part of H; tanh in the loop, a gate of x's past → Nonlinear; A + y[-1] → Unstable.
+//     the held offset is not part of H; tanh in the loop, a gate of x's past → Nonlinear; A + y[-1] → Unstable; a slow
+//     pole is a curve (MX.15: H from the expression, no decay run); a comb of 1000 samples, order > 64 Unchecked.
+//   - MX.15 TRANSFER: H(z) built from the expression (sparse in z^-1), its poles and zeros — one-pole, biquad, the combs
+//     (8 and 100 poles on radius 0.5^(1/n)), FIR, a pure delay, unstable, small-signal tanh at rest (also of a 50-sample
+//     loop), an unstable rest, no rest, held letters' delays, the cost.
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -140,7 +145,7 @@ TEST_CASE("MX.12 response: a typed one-pole and a biquad difference equation vs 
     const double b = 0.05;
     const MathResponse r = response("A * B + y[-1] * (1 - B)", letters({{'B', b}}), db, hz);
     REQUIRE(r.kind == MathResponseKind::Exact);
-    CHECK(r.length > 100);
+    CHECK(r.order == 1);
     for (size_t k = 0; k < hz.size(); ++k) CHECK(std::fabs(db[k] - analyticDb(hz[k], b, 0, 0, -(1 - b), 0)) < 0.01);
   }
   {
@@ -160,7 +165,7 @@ TEST_CASE("MX.12 response: a typed one-pole and a biquad difference equation vs 
     // A pure delay: 0 dB everywhere; the held offset C (added in) is not part of H.
     const MathResponse r = response("A[-3] + C", letters({{'C', 0.7}}), db, hz);
     REQUIRE(r.kind == MathResponseKind::Exact);
-    CHECK(r.length == 4);
+    CHECK(r.order == 3);
     for (const double d : db) CHECK(std::fabs(d) < 1e-9);
   }
   {
@@ -183,8 +188,18 @@ TEST_CASE("MX.12 response: nonlinear with memory → no curve; a pole on or outs
   CHECK(response("A + y[-1]", {}, db, hz).kind == MathResponseKind::Unstable);
   CHECK(response("A + 1.01 * y[-1]", {}, db, hz).kind == MathResponseKind::Unstable);
   CHECK(response("A - y[-2]", {}, db, hz).kind == MathResponseKind::Unstable);  // (poles at ±j: rings forever)
-  // A stable but very slow pole (|p| = 0.99999: ~1.6 M samples to −140 dB) does not settle within the cap.
-  CHECK(response("A + 0.99999 * y[-1]", {}, db, hz).kind == MathResponseKind::Unsettled);
+  // MX.15: a stable but very slow pole (|p| = 0.99999: ~1.6 M samples to −140 dB) is a curve now (H from the expression:
+  // no decay run): 51.6 dB at 20 Hz, its analytic value.
+  REQUIRE(response("A + 0.99999 * y[-1]", {}, db, hz).kind == MathResponseKind::Exact);
+  CHECK(db.front() == doctest::Approx(analyticDb(hz.front(), 1, 0, 0, -0.99999, 0)).epsilon(1e-9));
+  // A comb of 1000 samples whose feedback sums above 1 in magnitude needs its poles: past kMathRootsInline, Unchecked (the
+  // curve written, the face finds them on its background job).
+  const MathResponse c = response("A + 0.6 * y[-1000] + 0.5 * y[-999]", {}, db, hz);
+  CHECK(c.kind == MathResponseKind::Unchecked);
+  CHECK(c.order == 1000);
+  CHECK(std::isfinite(db[3]));
+  // Below 1: stable without them (Rouché), Exact.
+  CHECK(response("A + 0.5 * y[-1000]", {}, db, hz).kind == MathResponseKind::Exact);
 }
 
 TEST_CASE("MX.12 response: what a curve costs (reported, not asserted: wall clock)") {
@@ -194,11 +209,12 @@ TEST_CASE("MX.12 response: what a curve costs (reported, not asserted: wall cloc
     const auto t0 = std::chrono::steady_clock::now();
     const MathResponse r = response(eq, v, db, hz);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    MESSAGE(eq << ": " << ms << " ms, " << r.length << " samples, kind " << static_cast<int>(r.kind));
+    MESSAGE(eq << ": " << ms << " ms, order " << r.order << ", kind " << static_cast<int>(r.kind));
   };
   timed("A * B + y[-1] * (1 - B)", letters({{'B', 0.01}}));
   timed("B * A + C * A[-1] + D * A[-2] - F * y[-1] - G * y[-2]", letters({{'B', 0.1}, {'C', 0.2}, {'D', 0.1}, {'F', -1.2}, {'G', 0.5}}));
   timed("A + 0.99999 * y[-1]", {});
+  timed("A + 0.5 * y[-65536]", {});
   const auto t0 = std::chrono::steady_clock::now();
   (void)plotStatic("tanh(3 * A) * (A > B)", letters({{'B', 0.1}}), 256);
   MESSAGE("static tanh(3A)(A > B), 256 points: " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() << " ms");
@@ -229,12 +245,10 @@ void sameRoots(std::vector<Cx> got, const std::vector<Cx>& want, double tol, std
   }
 }
 
-// H(z) from the result's num / den.
-Cx evalH(const MathZPlane& z, Cx at) {
-  Cx n(0.0, 0.0), d(0.0, 0.0);
-  for (const double c : z.num) n = n * at + c;
-  for (const double c : z.den) d = d * at + c;
-  return n / d;
+// H(z) of the transfer behind `eq`.
+Cx evalH(std::string_view eq, Cx at, const std::array<double, kMathLetters>& v = {}) {
+  const MathExpr e = parse(eq);
+  return mathPlotTransfer(e, mathPlotSetup(e), v, kMathDefaultTolerance).at(at);
 }
 
 }  // namespace
@@ -261,30 +275,35 @@ TEST_CASE("MX.14 (bug 2026-12-08_17-25-29): a response plots against the first l
         MathResponseKind::Exact);
 }
 
-TEST_CASE("MX.14 z-plane: the simulator's state round-trips (every ring slot, oldest first)") {
-  MathExprSimulator sim(parse("A[-2] + 0.5 * y[-1]"));
-  REQUIRE(sim.stateSize() == 3);
-  std::array<double, kMathLetters> v{};
-  for (int n = 0; n < 5; ++n) {
-    v[0] = n + 1.0;
-    (void)sim.step(v, kMathDefaultTolerance);
-  }
-  std::vector<double> s(3), t(3);
-  sim.state(s);
-  CHECK(s[1] == 4.0);  // (A's ring after y's: A[n−2] = 4, A[n−1] = 5 — oldest first)
-  CHECK(s[2] == 5.0);
-  MathExprSimulator copy = sim;
-  MathExprSimulator other(parse("A[-2] + 0.5 * y[-1]"));
-  other.setState(s);
-  other.state(t);
-  CHECK(t == s);
-  v[0] = 0.25;
-  CHECK(other.step(v, kMathDefaultTolerance) == copy.step(v, kMathDefaultTolerance));
-  CHECK(other.step(v, kMathDefaultTolerance) == copy.step(v, kMathDefaultTolerance));
+TEST_CASE("MX.15 transfer: sparse terms from the expression — a 65536-sample comb is two terms, a delay of a held letter "
+          "none, a held offset not part of H, H(z) at any |z| without overflow") {
+  const MathExpr comb = parse("A + 0.5 * y[-65536]");
+  const MathTransfer t = mathPlotTransfer(comb, mathPlotSetup(comb), {}, kMathDefaultTolerance);
+  CHECK(t.kind == MathZKind::Exact);
+  CHECK(t.order == 65536);
+  REQUIRE(t.num.size() == 1);
+  CHECK(t.num[0].k == 0);
+  CHECK(t.num[0].c == 1.0);
+  REQUIRE(t.den.size() == 2);
+  CHECK(t.den[1].k == 65536);
+  CHECK(t.den[1].c == -0.5);
+  CHECK(t.stableBound);
+  // H = 1 / (1 − 0.5 z^-65536): → 0 inside |z| < 0.5^(1/65536) far enough, → 1 far outside, huge beside a pole.
+  CHECK(std::abs(t.at(Cx(0.5, 0.0))) < 1e-12);
+  CHECK(std::abs(t.at(Cx(1.3, 0.0)) - 1.0) < 1e-12);
+  CHECK(std::abs(t.at(Cx(std::pow(0.5, 1.0 / 65536.0) * (1.0 + 1e-12), 0.0))) > 1e3);
+  // Held letters: B[-3] a constant, C added in — H = 1 + 0.25 z^-2 whatever they are.
+  const MathExpr held = parse("A * B[-3] + 0.25 * A[-2] * B + C");
+  const MathTransfer h = mathPlotTransfer(held, mathPlotSetup(held), letters({{'B', 1.0}, {'C', 0.7}}), kMathDefaultTolerance);
+  CHECK(h.kind == MathZKind::Exact);
+  REQUIRE(h.num.size() == 2);
+  CHECK(h.num[1].k == 2);
+  CHECK(h.num[1].c == 0.25);
+  CHECK(h.den.size() == 1);
 }
 
 TEST_CASE("MX.14 z-plane: a one-pole and a biquad difference equation — poles and zeros vs analytic to 1e-9, exact, the "
-          "realisation minimal") {
+          "transfer minimal") {
   {
     const MathZPlane z = zplane("A * B + y[-1] * (1 - B)", letters({{'B', 0.05}}));
     CHECK(z.kind == MathZKind::Exact);
@@ -297,15 +316,14 @@ TEST_CASE("MX.14 z-plane: a one-pole and a biquad difference equation — poles 
     // (0.2 z² + 0.3 z + 0.2) / (z² − 0.5 z + 0.25)
     const MathZPlane z = zplane("0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]");
     CHECK(z.kind == MathZKind::Exact);
-    CHECK(z.states == 6);  // A[-1] 1, A[-2] 2, y[-1] 1, y[-2] 2 …
-    CHECK(z.order == 2);   // … minimal: 2
+    CHECK(z.order == 2);
     const double pim = std::sqrt(0.25 - 0.0625), zim = std::sqrt(0.16 - 0.09) / 0.4;
     sameRoots(z.poles, {Cx(0.25, pim), Cx(0.25, -pim)}, 1e-9, "biquad poles");
     sameRoots(z.zeros, {Cx(-0.75, zim), Cx(-0.75, -zim)}, 1e-9, "biquad zeros");
     // H on the unit circle = the difference equation's analytic response.
     for (const double f : {50.0, 1000.0, 9000.0}) {
       const double w = 2.0 * std::numbers::pi * f / kRate;
-      CHECK(20.0 * std::log10(std::abs(evalH(z, std::polar(1.0, w)))) ==
+      CHECK(20.0 * std::log10(std::abs(evalH("0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]", std::polar(1.0, w)))) ==
             doctest::Approx(analyticDb(f, 0.2, 0.3, 0.2, -0.5, 0.25)).epsilon(1e-9));
     }
   }
@@ -347,7 +365,8 @@ TEST_CASE("MX.14 z-plane: a comb (8 poles on radius 0.5^(1/8), 8 zeros at 0), an
   }
 }
 
-TEST_CASE("MX.14 z-plane: tanh in the loop — the small-signal pole at rest; a loop that never rests; over 32 states") {
+TEST_CASE("MX.14 z-plane: tanh in the loop — the small-signal pole at rest (MX.15: the rest is the fixed point, an unstable "
+          "one too); no rest; no order cap") {
   {
     const MathZPlane z = zplane("tanh(A + 0.9 * y[-1])");
     CHECK(z.kind == MathZKind::SmallSignal);
@@ -359,16 +378,71 @@ TEST_CASE("MX.14 z-plane: tanh in the loop — the small-signal pole at rest; a 
     for (int i = 0; i < 2000; ++i) y = std::tanh(0.9 * y + 0.5);
     sameRoots(w.poles, {Cx(0.9 * (1.0 - y * y), 0.0)}, 1e-8, "small-signal pole at a rest off 0");
   }
-  CHECK(zplane("tanh(A + B - 2 * y[-1])", letters({{'B', 0.1}})).kind == MathZKind::NoRest);  // (a 2-cycle)
-  CHECK(zplane("A[-16] + 0.5 * y[-16] + A[-1]").kind == MathZKind::TooLarge);  // (33 ring slots)
-  CHECK(zplane("A[-16] + 0.5 * y[-16]").kind == MathZKind::Exact);
+  {
+    // A loop that settles into a 2-cycle: its rest y* = tanh(0.1 − 2 y*) is unstable — the pole −2 (1 − y*²) past −1 says
+    // why it oscillates (MX.14 found no rest here: the simulator never stood still).
+    const MathZPlane w = zplane("tanh(A + B - 2 * y[-1])", letters({{'B', 0.1}}));
+    CHECK(w.kind == MathZKind::SmallSignal);
+    double y = 0.0;
+    for (int i = 0; i < 200; ++i) {
+      const double t = std::tanh(0.1 - 2.0 * y);
+      y -= (t - y) / (-2.0 * (1.0 - t * t) - 1.0);
+    }
+    sameRoots(w.poles, {Cx(-2.0 * (1.0 - y * y), 0.0)}, 1e-7, "unstable rest");
+    CHECK(w.unstable);
+  }
+  CHECK(zplane("softclip(A) + y[-1] + 1").kind == MathZKind::NoRest);  // (y = y + 1: no fixed point)
+  // MX.15: no order cap (MX.14's 32 ring slots).
+  const MathZPlane big = zplane("A[-16] + 0.5 * y[-16] + A[-1]");
+  CHECK(big.kind == MathZKind::Exact);
+  CHECK(big.poles.size() == 16);
+}
+
+TEST_CASE("MX.15 z-plane: a comb of 100 samples (100 poles on radius 0.5^(1/100) to 1e-9, 100 zeros at 0); the user's filter "
+          "of X unchanged; small-signal tanh around a 50-sample loop; over kMathMaxRoots no roots; a cancel") {
+  {
+    const MathZPlane z = zplane("A + 0.5 * y[-100]");
+    CHECK(z.kind == MathZKind::Exact);
+    CHECK(z.roots);
+    REQUIRE(z.poles.size() == 100);
+    std::vector<Cx> want;
+    for (int k = 0; k < 100; ++k) want.push_back(std::polar(std::pow(0.5, 1.0 / 100.0), 2.0 * std::numbers::pi * k / 100.0));
+    sameRoots(z.poles, want, 1e-9, "100-pole comb");
+    sameRoots(z.zeros, std::vector<Cx>(100, Cx(0.0, 0.0)), 1e-12, "comb zeros");
+    CHECK_FALSE(z.unstable);
+  }
+  {
+    const MathZPlane z = zplane("X - (A * X + X[-1] - A * y[-1])", letters({{'A', 0.6}}));
+    CHECK(z.kind == MathZKind::Exact);
+    sameRoots(z.poles, {Cx(0.6, 0.0)}, 1e-12, "the user's pole");
+    sameRoots(z.zeros, {Cx(1.0 / 0.4, 0.0)}, 1e-12, "the user's zero");
+  }
+  {
+    // tanh(A + 0.9 y[-50]) at rest 0: slope 1 → 50 poles on radius 0.9^(1/50).
+    const MathZPlane z = zplane("tanh(A + 0.9 * y[-50])");
+    CHECK(z.kind == MathZKind::SmallSignal);
+    std::vector<Cx> want;
+    for (int k = 0; k < 50; ++k) want.push_back(std::polar(std::pow(0.9, 1.0 / 50.0), 2.0 * std::numbers::pi * k / 50.0));
+    sameRoots(z.poles, want, 1e-8, "small-signal comb");
+  }
+  {
+    const MathExpr e = parse("A + 0.5 * y[-5000]");
+    const MathTransfer t = mathPlotTransfer(e, mathPlotSetup(e), {}, kMathDefaultTolerance);
+    MathZPlane z;
+    CHECK_FALSE(mathPlotRoots(t, z));
+    CHECK_FALSE(z.roots);
+    CHECK(z.order == 5000);
+    // (a cancel flag set before the start: false at once)
+    const MathExpr e2 = parse("A + 0.5 * y[-200]");
+    std::atomic<bool> cancel{true};
+    CHECK_FALSE(mathPlotRoots(mathPlotTransfer(e2, mathPlotSetup(e2), {}, kMathDefaultTolerance), z, &cancel));
+  }
 }
 
 TEST_CASE("MX.14 z-plane: redundant ring slots add no pole–zero pair (a duplicated delay, a held letter's past, a "
           "nonlinearity only of a held letter, a ring read times 0)") {
   {
     const MathZPlane z = zplane("A[-1] + A[-1]");  // 2 / z
-    CHECK(z.states == 2);
     CHECK(z.order == 1);
     sameRoots(z.poles, {Cx(0.0, 0.0)}, 1e-12, "duplicated delay");
     CHECK(z.zeros.empty());
@@ -377,7 +451,6 @@ TEST_CASE("MX.14 z-plane: redundant ring slots add no pole–zero pair (a duplic
   {
     // C's ring: x (A, the lowest delayed letter) never reaches it. H = z^-1 / (1 - 0.5 z^-1) = 1 / (z - 0.5).
     const MathZPlane z = zplane("A[-1] + C[-3] + 0.5 * y[-1]", letters({{'C', 0.7}}));
-    CHECK(z.states == 5);
     CHECK(z.order == 1);
     sameRoots(z.poles, {Cx(0.5, 0.0)}, 1e-12, "held letter's ring");
     CHECK(z.zeros.empty());
@@ -401,7 +474,8 @@ TEST_CASE("MX.14 z-plane: Aberth–Ehrlich roots (a cubic's, a double root, root
   sameRoots(mathPolyRoots(std::vector<double>{1.0, -100.01, 1.0}), {Cx(100.0, 0.0), Cx(0.01, 0.0)}, 1e-10, "100, 0.01");
 }
 
-TEST_CASE("MX.14 z-plane: what it costs at order 32 (reported, not asserted: wall clock)") {
+TEST_CASE("MX.15 z-plane: what it costs — the transfer at any order, the roots up to kMathMaxRoots (reported, not asserted: "
+          "wall clock)") {
   auto timed = [&](std::string_view eq, const std::array<double, kMathLetters>& v) {
     MathZPlane z;
     const auto t0 = std::chrono::steady_clock::now();
@@ -412,5 +486,17 @@ TEST_CASE("MX.14 z-plane: what it costs at order 32 (reported, not asserted: wal
   timed("A[-16] + 0.5 * y[-16]", {});
   timed("0.1 * A + 0.3 * A[-7] + 0.4 * y[-9] - 0.3 * y[-16]", {});
   timed("tanh(A[-16] + 0.5 * y[-16])", {});
-  timed("tanh(A + B - 2 * y[-1]) + 0 * A[-15] + 0 * A[-16]", letters({{'B', 0.1}}));  // (no rest: the whole search)
+  timed("A + 0.5 * y[-64]", {});
+  timed("A + 0.5 * y[-512]", {});
+  {
+    const MathExpr e = parse("A + 0.6 * y[-4096] + 0.3 * y[-4095]");
+    const auto t0 = std::chrono::steady_clock::now();
+    const MathTransfer t = mathPlotTransfer(e, mathPlotSetup(e), {}, kMathDefaultTolerance);
+    const auto t1 = std::chrono::steady_clock::now();
+    MathZPlane z;
+    (void)mathPlotRoots(t, z);
+    const auto t2 = std::chrono::steady_clock::now();
+    MESSAGE("order 4096: transfer " << std::chrono::duration<double, std::milli>(t1 - t0).count() << " ms, roots "
+                                    << std::chrono::duration<double, std::milli>(t2 - t1).count() << " ms, " << z.poles.size() << " poles");
+  }
 }

@@ -335,6 +335,44 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its
   CHECK(u.equation() == eq0);
 }
 
+TEST_CASE("MX.15 circuit area zoomed in: a delay module shows its n as \"1000 samples\"; typing 250 there rewrites the "
+          "outer equation (one undo step); a refused n changes nothing — real dispatch") {
+  AreaUi u("A + 0.5 * y[-1000]");
+  u.zoomIn();
+  const size_t h0 = u.history();
+  const uint32_t delay = u.kid("A[-1000]");
+  // The n element under its row (compact face: one row at 45, so it sits at 69 … 89).
+  const uint32_t v = u.view().scene().sceneNode[delay];
+  REQUIRE(v != kNone);
+  auto* f = dynamic_cast<panel::GroupPanelFace*>(u.canvas().hostedFace(v));
+  REQUIRE(f != nullptr);
+  const int32_t i = f->indexOf(doc::kMathDelayId);
+  REQUIRE(i >= 0);
+  REQUIRE(u.d.enableGpu().ok());
+  REQUIRE(u.d.render().ok());
+  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->drawn == "1000 samples");
+  const Vec2 n = u.local(delay, {110.0f, 79.0f});
+  u.d.click(n);
+  u.d.step();
+  REQUIRE(panel::test::equationState(f->element(static_cast<size_t>(i)))->typing);
+  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->text == "1000");
+  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
+  u.d.type("70000");  // (past the cap: refused, the box stays open)
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.history() == h0);
+  CHECK(u.equation() == "A + 0.5 * y[-1000]");
+  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
+  u.d.type("250");
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.equation() == "A + 0.5 * y[-250]");
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == "A + 0.5 * y[-1000]");
+}
+
 TEST_CASE("MX.11 circuit area zoomed in: Tab over the area adds the chosen node INTO the Math module — real dispatch") {
   AreaUi u;
   u.zoomIn();
@@ -545,4 +583,35 @@ TEST_CASE("BP.1 bypass button on a compact face (real dispatch): it shows while 
   u.d.step();
   CHECK(doc::findDevice(*u.ctx.doc(), n.device).device->active);
   CHECK(u.equation() == eq);
+}
+
+TEST_CASE("render: math-area-delay (MX.15: a comb's area zoomed in — the delay module's compact face with its n, \"1000 "
+          "samples\", under its row), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    AreaUi u("A + 0.5 * y[-1000]", static_cast<uint32_t>(1200 * s), static_cast<uint32_t>(800 * s), s);
+    REQUIRE(u.d.enableGpu().ok());
+    u.zoomIn(1.0);
+    u.d.advance(0.3);
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const Node& o = u.node();
+    const ui::IRect cr = u.canvas().rect();
+    const Vec2 a = u.dev({o.areaX - 8.0f * o.areaScale, o.areaY - 8.0f * o.areaScale});
+    const Vec2 b = u.dev({o.areaX + o.areaW + 8.0f * o.areaScale, o.areaY + o.areaH + 8.0f * o.areaScale});
+    const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right());
+    const int32_t iy0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
+    const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), ix0 + 1, cr.right());
+    const int32_t iy1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), iy0 + 1, cr.bottom());
+    Image out;
+    out.width = static_cast<uint32_t>(ix1 - ix0);
+    out.height = static_cast<uint32_t>(iy1 - iy0);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+        std::copy(p, p + 4, out.pixel(x, y));
+      }
+    checkImage("math-area-delay" + sfx, out);
+  }
 }

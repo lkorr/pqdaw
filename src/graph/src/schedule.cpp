@@ -2052,7 +2052,11 @@ private:
     writes_.clear();
   }
 
-  uint32_t maxDelayFramesOf(NodeIndex n) const {
+  // MX.15: a line whose `max` is 0 (unset) and whose time is ONE known value — a constant, every channel the same range
+  // [t, t] (pq/graph/value_range.h, after optimise() folded `sr`: the Math module's delay of n samples, n / sr seconds) —
+  // gets a ring of exactly that time: ⌈t⌉ frames (t in samples once durations are lowered; else t · sr). Anything else
+  // with max 0 keeps the minimum ring (the kernel clamps the read to it).
+  uint32_t maxDelayFramesOf(NodeIndex n) {
     double v = 0;
     Unit u = Unit::None;
     // T6.2: a `latency` node runs the delay line's kernel at time = frames (samples): its ring is ceil(frames); the
@@ -2065,6 +2069,16 @@ private:
     }
     const uint32_t maxInput = 2;
     if (!constInputQuiet(n, maxInput, v, u)) return 0;
+    if (!(v > 0.0) && ranges_) {
+      double t = 0.0;
+      for (uint32_t ch = 0; ch < std::max<uint32_t>(width_[n], 1u); ++ch) {
+        const ValueRange r = ranges_->input(n, 1, ch);
+        if (!(r.lo == r.hi) || !std::isfinite(r.hi) || !(r.hi > 0.0f)) return 0;
+        t = std::max(t, static_cast<double>(r.hi));
+      }
+      const double frames = std::ceil(tp_->durationsInSamples ? t : t * opt_.sampleRate * factor_[n]);
+      return frames > static_cast<double>(1u << 30) ? kNone : static_cast<uint32_t>(frames);
+    }
     const double frames = u == Unit::smp ? std::ceil(v) : std::ceil(v * opt_.sampleRate * factor_[n]);
     if (!(frames >= 0) || frames > static_cast<double>(1u << 30)) return kNone;
     return static_cast<uint32_t>(frames);

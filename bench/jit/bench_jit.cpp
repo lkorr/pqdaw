@@ -7,6 +7,7 @@
 //   loop_z1        one-pole feedback through z1 (per-sample loop, 3 ops)
 //   zdf_tanh       nonlinear ZDF one-pole: per-sample solve (6 Newton iterations; tangents since T1b.1-fix1)
 //   chain32_fast   chain32 with fast_ transcendentals (everything inline)
+//   mx15 …         MX.15: a delay of 16 samples as 16 chained z1 vs one delay_whole (feed-forward, feedback), and 1 sample
 // T1b.1-fix1: the same at the default IR level with contraction opted in (`+contract`) and at machine-code levels
 // 1–3 (`cgN`).
 // T1b.2 (`voice-code`): voice patches at 8 and 64 voices with every jit::VoiceCode — the scalar-lane baseline
@@ -692,6 +693,20 @@ int main(int argc, char** argv) {
         runBench(("oversample x" + std::to_string(n) + " tanh(x*8)").c_str(), mono(n), 0, 1);
         runBench(("oversample x" + std::to_string(n) + " voice osc+tanh x8").c_str(), voice(n), 8, 1);
       }
+    }
+    // MX.15: a Math module's delay of 16 samples — before, a chain of 16 z1 (one per delay module); now one delay_whole
+    // of a constant time (max 0: the ring from the constant) — feed-forward and in a feedback loop (16 z1: per sample;
+    // the delay_whole: sub-blocks of 16).
+    {
+      std::string chain = "x", loop = "c";
+      for (int i = 0; i < 16; ++i) chain = "z1(" + chain + ")", loop = "z1(" + loop + ")";
+      runBench("mx15 ff z1 x16", "patch F {\n  in x : audio\n  out y : audio\n  y = " + chain + "\n}\n", 0);
+      runBench("mx15 ff delay_whole 16", "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, 16smp, 0)\n}\n", 0);
+      runBench("mx15 fb z1 x16", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * " + loop + "\n  y = c\n}\n", 0);
+      runBench("mx15 fb delay_whole 16", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * delay_whole(c, 16smp, 0)\n  y = c\n}\n", 0);
+      runBench("mx15 fb delay_whole 65536", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * delay_whole(c, 65536smp, 0)\n  y = c\n}\n", 0);
+      runBench("mx15 ff z1 x1", "patch F {\n  in x : audio\n  out y : audio\n  y = z1(x)\n}\n", 0);
+      runBench("mx15 ff delay_whole 1", "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, 1smp, 0)\n}\n", 0);
     }
     // FD.1: delay bounds and the cut choice.
     runFd1("tap_lerp", kTapLerp);

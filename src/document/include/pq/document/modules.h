@@ -625,11 +625,17 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //            later command makes the inside an expression again its text comes back; typing an equation into the field
 //            in that state rebuilds the inside as usual. (Only taking the Tolerance block itself out ends Math-ness: the
 //            group is then a plain group and its face loses the equation element.)
-//   delays   MX.10 (math_expr.h "DELAYS"): X[-n] / z^-n is a chain of n DELAY MODULES — single-operation Math modules
-//            with the equation `A[-1]`, one z1 atom each (a MathExpr whose root is MathOp::Delay; MathExpr::delays says
-//            an equation has any) —; y is a cable from the module Out reads back into the circuit (an equation with y
-//            is never a leaf). Lowering adds no automatic delay to such a loop: the z1 is on it. The printer turns a
-//            loop back to the module Out reads into y and refuses one without a delay on the way.
+//   delays   MX.10 / MX.15 (math_expr.h "DELAYS"): X[-n] / z^-n is ONE DELAY MODULE — a single-operation Math module
+//            with the equation `A[-n]` (a MathExpr whose root is MathOp::Delay; MathExpr::delays says an equation has
+//            any): a z1 atom for n = 1, else a `delay_whole` atom read n samples back — its time a constant n / sr (sr
+//            the module's rate, oversampling counted: exactly n samples once the compiler folds it), its ring sized by
+//            that constant (no `max`: pq/graph schedule.cpp), n floats per lane allocated at link —; n is fixed (a
+//            constant, never a letter, never modulated). Its compact face shows n under its row (kMathDelayId: typed
+//            there, the module's equation is rewritten, and every one around it). y is a cable from the module Out
+//            reads back into the circuit (an equation with y is never a leaf). Lowering adds no automatic delay to such
+//            a loop: the z1 / delay_whole is on it (lower.cpp splitsLoops), so the loop's latency is exactly n. The
+//            printer turns a loop back to the module Out reads into y and refuses one without a delay on the way;
+//            delay modules in a row print as one delay of the sum, refused past kMathMaxDelay.
 // NO NaN / INF OUT for finite inputs: math_expr.h "SEMANTICS" (÷ by |b| < 1e-9 → 0, mod 0 → a, pow, log, sqrt, wrap /
 // fold / clip by 0 → 0 …).
 //   soft clip  softclip(x) and the Matrix's Guard: c + d / (1 + |d|), c = clip(x, −1, 1), d = x − c (six atoms, no
@@ -658,6 +664,10 @@ inline constexpr uint32_t kMathStripId = 100;
 // the rows and the Out scope, kMathCircuitH tall (the foot under it); on the compact face under the rows,
 // kMathCompactCircuitH tall. A single operation (a leaf) has none.
 inline constexpr uint32_t kMathCircuitId = 9;
+// MX.15: a delay module's n on its compact face: an "equation" element (kMathEquationKind) whose kMathDelayField names
+// the delayed letter ("A"): it shows and types n only (pq/views math_element.cpp); its caption is kMathDelayId + 1.
+inline constexpr uint32_t kMathDelayId = 96;
+inline constexpr std::string_view kMathDelayField = "delay";
 inline constexpr float kMathCircuitH = 132.0f, kMathCompactCircuitH = 96.0f;
 // MX.12 (docs/plans/MX.md "MX.12"; pq/document/math_plot.h): the FUNCTION PLOT (element kMathPlotId, kind kMathPlotKind)
 // on the full face only, across it under the rows and the Out scope (284 × kMathPlotH; the circuit area, then the foot,
@@ -731,6 +741,8 @@ Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false,
                 std::string_view last = {});
 // Whether `panel` is a Math module's compact face (no scope on it).
 bool mathPanelCompact(const Panel& panel) noexcept;
+// MX.15: the letter a delay module's equation `X[-n]` delays (0 = A), or −1 when `e` is no such single delay.
+int32_t mathDelayLetter(const MathExpr& e) noexcept;
 // The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op`: above; `equation` the stored
 // text ("" in the no-equation state, or when the panel lost its equation element).
 struct MathInfo {

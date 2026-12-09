@@ -4514,3 +4514,21 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   group goes with its cables (one undo step restores all). The default frequency tables are a fresh module's only.
 - The count is a group setting changed by the panel's chip (ops::setMultibandBands), not a value block: ports cannot
   appear from a knob.
+
+## Q?-MX.15-a · Small-signal rest: the fixed point, or where the simulator settles?
+- Context: MX.15 builds H(z) from the expression, so the small-signal operating point is no longer found by running the
+  simulator until it stands still (O(slots), hopeless at 65536-sample delays). It is now the steady-state fixed point
+  y* = R(y*) (every delay reading its operand's rest value), found by Newton.
+- Options: (a) the fixed point — an unstable rest is still a rest, and its poles (outside the circle) show WHY the
+  circuit oscillates (`tanh(A + B - 2 * y[-1])`: pole ≈ −2, labelled unstable); (b) keep MX.14's "no rest point" for a
+  circuit the simulator never settles (needs the long run again).
+- Choice: (a). "No rest point" now only when no fixed point exists (`softclip(A) + y[-1] + 1`). Reversible in
+  math_plot.cpp Linearise::restPoint.
+
+## Q?-MX.15-b · How the delay module's ring gets its size
+- Context: a Math delay of n samples is `delay_whole` with time n / sr; its `max` setting is in seconds and the
+  document does not know the sample rate (nor the oversampling at link).
+- Options: (a) a graph rule — `max` 0 with a time of ONE known value (value range [t, t]) sizes the ring to ⌈t⌉ frames
+  (schedule.cpp maxDelayFramesOf; general, any patch may use it); (b) a samples unit for document settings; (c) a max
+  in seconds at a worst-case rate (up to 24× the memory).
+- Choice: (a): exact, n floats per lane, no new document concept. A `max` > 0 behaves as before.

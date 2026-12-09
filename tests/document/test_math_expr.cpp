@@ -538,6 +538,8 @@ TEST_CASE("MX.10 parser: X[-n], z^-n as a factor, y; the index form is canonical
       {"A*B + y[-1](1-B)", "A * B + y[-1] * (1 - B)"},
       {"0.2A + 0.3A[-1] + 0.2A[-2] + 0.5y[-1] - 0.25y[-2]", "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]"},
       {"A[-16]", "A[-16]"},
+      {"A[-65536]", "A[-65536]"},             // (MX.15: the cap)
+      {"A*z^-40000*z^-25536", "A[-65536]"},
       {"Y + Z", "Y + Z"},
       {"y[-1] + Y", "y[-1] + Y"},
   };
@@ -571,8 +573,8 @@ TEST_CASE("MX.10 parser: every delay error has a message and the offset of what 
       {"A*z^-0", 5, "only z^-1"},
       {"A*z^-1.5", 5, "only z^-1"},
       {"A*z^-B", 5, "only z^-1"},
-      {"A*z^-17", 5, "at most 16"},
-      {"A*z^-9*z^-8", 2, "at most 16"},
+      {"A*z^-65537", 5, "at most 65536 samples back (at the module's rate"},
+      {"A*z^-40000*z^-25537", 2, "at most 65536"},
       {"z^-1", 0, "other factors"},
       {"A + z^-1", 4, "other factors"},
       {"A/z^-1", 2, "not after / or %"},
@@ -588,8 +590,8 @@ TEST_CASE("MX.10 parser: every delay error has a message and the offset of what 
       {"A[-1", 4, "']' expected"},
       {"A[-B]", 3, "an index is"},
       {"A[-0]", 3, "an index is"},
-      {"A[-17]", 3, "at most 16"},
-      {"A[-10][-7]", 6, "at most 16"},
+      {"A[-65537]", 3, "at most 65536"},
+      {"A[-60000][-5537]", 9, "at most 65536"},
       {"2[-1]", 1, "goes on a letter"},
       {"pi[-1]", 2, "goes on a letter"},
       {"sin(A)[-1]", 6, "goes on a letter"},
@@ -606,11 +608,14 @@ TEST_CASE("MX.10 parser: every delay error has a message and the offset of what 
 }
 
 namespace {
-// The compiled program with state (z1 atoms; Output = this sample's result, read only by a z1), one sample per call.
+// The compiled program with state (z1 atoms, MX.15 delay_whole atoms read time · sr samples back — sr 48 kHz here;
+// Output = this sample's result, read only by a delay), one sample per call.
 struct StatefulRun {
+  static constexpr double kSr = 48000.0;
   const MathProgram& p;
-  std::vector<double> z;  // by node: a z1's stored input
-  explicit StatefulRun(const MathProgram& prog) : p(prog), z(prog.nodes.size(), 0.0) {}
+  std::vector<double> z;                  // by node: a z1's stored input
+  std::vector<std::vector<double>> past;  // by node: a delay_whole's inputs so far, newest last
+  explicit StatefulRun(const MathProgram& prog) : p(prog), z(prog.nodes.size(), 0.0), past(prog.nodes.size()) {}
   double step(const std::array<double, kMathLetters>& v) {
     std::vector<double> x(p.nodes.size(), 0.0);
     for (size_t i = 0; i < p.nodes.size(); ++i) {
@@ -622,7 +627,12 @@ struct StatefulRun {
         case MathAtom::Kind::Output: break;  // (read after the result: below)
         case MathAtom::Kind::Atom:
           if (a.atom == "z1") x[i] = z[i];
-          else if (a.atom == "add") x[i] = in(0) + in(1);
+          else if (a.atom == "sr") x[i] = kSr;
+          else if (a.atom == "div") x[i] = in(0) / in(1);
+          else if (a.atom == "delay_whole") {
+            const auto n = static_cast<size_t>(std::floor(in(1) * kSr + 0.5));
+            x[i] = past[i].size() >= n ? past[i][past[i].size() - n] : 0.0;
+          } else if (a.atom == "add") x[i] = in(0) + in(1);
           else if (a.atom == "sub") x[i] = in(0) - in(1);
           else if (a.atom == "mul") x[i] = in(0) * in(1);
           else if (a.atom == "muladd") x[i] = in(0) * in(1) + in(2);
@@ -635,9 +645,11 @@ struct StatefulRun {
     const double out = x.back();
     for (size_t i = 0; i < p.nodes.size(); ++i) {
       const MathAtom& a = p.nodes[i];
-      if (a.kind != MathAtom::Kind::Atom || a.atom != "z1") continue;
+      if (a.kind != MathAtom::Kind::Atom || (a.atom != "z1" && a.atom != "delay_whole")) continue;
       const MathAtom& from = p.nodes[static_cast<size_t>(a.in[0])];
-      z[i] = from.kind == MathAtom::Kind::Output ? out : x[static_cast<size_t>(a.in[0])];
+      const double kept = from.kind == MathAtom::Kind::Output ? out : x[static_cast<size_t>(a.in[0])];
+      if (a.atom == "z1") z[i] = kept;
+      else past[i].push_back(kept);
     }
     return out;
   }
@@ -645,7 +657,8 @@ struct StatefulRun {
 }  // namespace
 
 TEST_CASE("MX.10 reference with state: the simulator is the difference equation (a one-pole, a biquad, delays inside "
-          "delays); the compiled program's z1 chains agree; reset; the stateless reference reads every delay as 0") {
+          "delays, MX.15 a comb of 100); the compiled program's delays agree; reset; the stateless reference reads every "
+          "delay as 0") {
   // Inputs: an impulse, then a sine sweep.
   std::vector<double> a(400, 0.0), b(400, 0.0);
   a[0] = 1.0;
@@ -672,7 +685,8 @@ TEST_CASE("MX.10 reference with state: the simulator is the difference equation 
     const char* text = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
     MathExprSimulator sim(parsed(text));
     const MathProgram prog = mathExprCompile(parsed(text));
-    CHECK(prog.count("z1") == 4);  // (A[-2] reuses A[-1]'s z1; y[-2] y[-1]'s)
+    CHECK(prog.count("z1") == 2);           // (A[-1], y[-1] …)
+    CHECK(prog.count("delay_whole") == 2);  // (… MX.15: A[-2], y[-2] one delay each)
     StatefulRun run(prog);
     double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
     for (size_t n = 0; n < a.size(); ++n) {
@@ -691,6 +705,20 @@ TEST_CASE("MX.10 reference with state: the simulator is the difference equation 
       const double want = 0.5 * an2 + an2 + yn2;
       CHECK(sim.step(vals(a[n + 200], 0.0, 0.5), kMathDefaultTolerance) == doctest::Approx(want).epsilon(1e-12));
       y.push_back(want);
+    }
+  }
+  // MX.15: a comb of 100 samples — the impulse comes back every 100 samples halved, exactly.
+  {
+    const char* text = "A + 0.5 * y[-100]";
+    MathExprSimulator sim(parsed(text));
+    const MathProgram prog = mathExprCompile(parsed(text));
+    CHECK(prog.count("delay_whole") == 1);
+    CHECK(prog.count("z1") == 0);
+    StatefulRun run(prog);
+    for (size_t n = 0; n < 450; ++n) {
+      const double want = n % 100 == 0 ? std::pow(0.5, static_cast<double>(n / 100)) : 0.0;
+      CHECK(sim.step(vals(n == 0 ? 1.0 : 0.0), kMathDefaultTolerance) == want);
+      CHECK(run.step(vals(n == 0 ? 1.0 : 0.0)) == want);
     }
   }
   // Without state: every delay and y read 0 (the first sample).

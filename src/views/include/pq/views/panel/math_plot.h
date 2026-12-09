@@ -34,7 +34,14 @@ struct MathPlotState {
   ui::Rect chips[2]{};            // Response, z-plane (element units; set at the first paint)
   std::vector<std::string> labels;
   std::vector<ui::Vec2> poleAt, zeroAt;  // the markers (element units)
+  // MX.15: the roots of an order above doc::kMathRootsInline come from a background job.
+  uint32_t order = 0;             // H's order
+  uint32_t spokes = 0;            // the polar mesh's spokes (grow with the order)
+  bool computing = false;         // a root job is running (its result lands at a later paint)
+  uint64_t jobs = 0;              // root jobs started so far
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
+// MX.15: blocks until the element's root job (if any) has finished; the next paint takes its result. False: not a plot.
+bool mathPlotWaitRoots(const Element& e);
 
 }  // namespace pq::views::panel::test

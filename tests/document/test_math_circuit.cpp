@@ -237,7 +237,11 @@ Histogram cost(std::string_view text, int* conversions = nullptr) {
 // places for a leaf).
 Histogram program(std::string_view text) {
   Histogram h;
-  for (const MathAtom& a : mathExprCompile(parsed(text)).nodes) {
+  const MathProgram prog = mathExprCompile(parsed(text));
+  for (const MathAtom& a : prog.nodes) {
+    // (MX.15: a delay's time n / sr is a constant the compiler folds — sr and its div schedule nothing)
+    const auto isSr = [&](int32_t i) { return i >= 0 && prog.nodes[static_cast<size_t>(i)].atom == "sr"; };
+    if (a.kind == MathAtom::Kind::Atom && (a.atom == "sr" || (a.atom == "div" && isSr(a.in[1])))) continue;
     if (a.kind == MathAtom::Kind::Atom) ++h[std::string(a.atom)];
     if (a.kind == MathAtom::Kind::SoftClip) {
       h["clip"] += 1, h["sub"] += 1, h["abs"] += 1, h["div"] += 1, h["add"] += 2;
@@ -1035,17 +1039,27 @@ TEST_CASE("MX.9 depth: a typed equation is two group levels deep whatever its le
 
 // ---- MX.10: delays ----------------------------------------------------------------------------------------------------
 
-TEST_CASE("MX.10 delay modules: X[-n] is a chain of n `A[-1]` modules (one z1 each), shared; y reads the last module") {
+TEST_CASE("MX.15 delay modules: X[-n] is ONE module `A[-n]` (a z1 for one sample, a delay_whole of n samples), shared; y "
+          "reads the last module") {
   {
     const MathModules m = mathExprModules(parsed("A[-1] + A[-2]"));
     REQUIRE(m.nodes.size() == 3);
     CHECK(mathExprText(m.nodes[0].equation) == "A[-1]");
     CHECK(m.nodes[0].inputs == std::vector<MathOperand>{{false, 0}});
-    CHECK(mathExprText(m.nodes[1].equation) == "A[-1]");
-    CHECK(m.nodes[1].inputs == std::vector<MathOperand>{{true, 0}});  // A[-2] reuses A[-1]'s module
+    CHECK(mathExprText(m.nodes[1].equation) == "A[-2]");
+    CHECK(m.nodes[1].inputs == std::vector<MathOperand>{{false, 0}});  // (no chain: both read A)
     CHECK(mathExprText(m.nodes[2].equation) == "A + B");
     CHECK(mathExprCompile(m.nodes[0].equation).count("z1") == 1);
     CHECK(mathExprCompile(m.nodes[0].equation).atomCount() == 1);
+    const MathProgram two = mathExprCompile(m.nodes[1].equation);
+    CHECK(two.count("z1") == 0);
+    CHECK(two.count("delay_whole") == 1);
+  }
+  {
+    const MathModules m = mathExprModules(parsed("A[-1000] + A[-1000] * B"));  // (equal delays: one module)
+    size_t delays = 0;
+    for (const MathModule& x : m.nodes) delays += mathExprText(x.equation) == "A[-1000]" ? 1 : 0;
+    CHECK(delays == 1);
   }
   {
     const MathModules m = mathExprModules(parsed("A * B + y[-1] * (1 - B)"));
@@ -1065,8 +1079,70 @@ TEST_CASE("MX.10 delay modules: X[-n] is a chain of n `A[-1]` modules (one z1 ea
     CHECK(m.nodes[0].inputs == std::vector<MathOperand>{{false, 0, true}});
   }
   const MathModules d = mathExprModules(parsed("(C * A)[-2]"));
-  REQUIRE(d.nodes.size() == 3);
+  REQUIRE(d.nodes.size() == 2);
   CHECK(mathExprText(d.nodes[0].equation) == "A * B");
+  CHECK(mathExprText(d.nodes[1].equation) == "A[-2]");
+}
+
+TEST_CASE("MX.15 a long delay: A[-1000] is one module (one delay_whole, its time 1000 / sr), prints back; its n typed on its "
+          "compact face rewrites the equation around it (two-way); the cap refuses 65537; delays in a row past the cap "
+          "print no equation") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module("A + 0.5 * y[-1000]");
+  CHECK(d.text(g) == "A + 0.5 * y[-1000]");
+  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>("A + 0.5 * y[-1000]"));
+  // The delay module: a leaf `A[-1000]`, one delay_whole (x from its A, time from a div of the constant 1000 by sr).
+  DeviceId delay;
+  for (const DeviceId c : d.info(g).roles.op)
+    if (const std::optional<MathInfo> ci = mathInfo(d.doc(), c); ci && ci->equation == "A[-1000]") delay = c;
+  REQUIRE(delay.valid());
+  int whole = 0, z1 = 0;
+  for (const DeviceId c : d.info(delay).roles.op) {
+    whole += isAtomDevice(d.dev(c)) && atomDeviceName(d.dev(c)) == "delay_whole" ? 1 : 0;
+    z1 += isAtomDevice(d.dev(c)) && atomDeviceName(d.dev(c)) == "z1" ? 1 : 0;
+  }
+  CHECK(whole == 1);
+  CHECK(z1 == 0);
+  // Its compact face: the n element (an equation element in delay mode) under the row.
+  const Panel& face = *d.dev(delay).panel;
+  const PanelElement* n = nullptr;
+  for (const PanelElement& e : face.elements)
+    if (e.id == kMathDelayId) n = &e;
+  REQUIRE(n != nullptr);
+  CHECK(n->kind == kMathEquationKind);
+  CHECK(n->text(kMathDelayField, "") == "A");
+  CHECK(n->text(kMathEquationField, "") == "A[-1000]");
+  CHECK(mathPanelCompact(face));
+  // Typing n there is the module's equation edit: the one around it follows (finishMath), one undo step.
+  d.edit(ops::setMathEquation(d.doc(), ids, delay, "A[-250]"));
+  CHECK(d.text(g) == "A + 0.5 * y[-250]");
+  for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status != WireStatus::Delayed);  // (no automatic z1)
+  REQUIRE(d.store.undo());
+  CHECK(d.text(g) == "A + 0.5 * y[-1000]");
+  // The cap.
+  MathExprError err;
+  CHECK_FALSE(parseMathExpr("A[-65537]", &err).has_value());
+  CHECK(err.message.find("at most 65536") != std::string::npos);
+  CHECK_FALSE(ops::setMathEquation(d.doc(), ids, g, "A[-65537]").ok());
+  CHECK(parseMathExpr("A[-65536]").has_value());
+  // Two delay modules in a row print as one delay of the sum — past the cap, no equation.
+  const DeviceId row = d.module("A[-40000] + B");
+  const DeviceId first = d.child(row, "A[-40000]");
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, first, "A[-30000]")); });
+  CHECK(d.text(row) == "A[-30000] + B");
+  const std::vector<Wire> old = d.cablesInto(first, kMainPort);  // (A's cable)
+  REQUIRE(old.size() == 1);
+  const DeviceId inner = d.module("A[-40000]");
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), inner, row)); });
+  d.step([&] { d.wire(old[0].from, old[0].port, inner, kMainPort); });
+  {
+    const WireId gone[] = {old[0].id};
+    d.step([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
+  }
+  d.step([&] { d.wire(inner, kMainPort, first, kMainPort); });  // A → 40000 → 30000: two in a row
+  CHECK(d.text(row).empty());
+  CHECK(d.info(row).reason.find("longer than 65536") != std::string::npos);
 }
 
 TEST_CASE("MX.10 delays round trip: typed with delays and y, stored canonical, printed back from the circuit (y[-n] for "
@@ -1084,21 +1160,25 @@ TEST_CASE("MX.10 delays round trip: typed with delays and y, stored canonical, p
     const std::string want = canon(text);
     CHECK(d.text(g) == want);
     CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(want));
-    // The delay modules: equation A[-1], one z1 atom, nothing else.
+    // The delay modules: equation A[-n], one z1 atom (n = 1) or one delay_whole (MX.15), one per delay.
     const MathExpr e = parsed(want);
-    size_t z1 = 0;
+    size_t delays = 0;
+    auto delayAtom = [&](DeviceId c) {
+      return isAtomDevice(d.dev(c)) && (atomDeviceName(d.dev(c)) == "z1" || atomDeviceName(d.dev(c)) == "delay_whole") ? 1u : 0u;
+    };
     for (const DeviceId c : d.info(g).roles.op) {
       const std::optional<MathInfo> ci = mathInfo(d.doc(), c);
       if (!ci) {
-        z1 += isAtomDevice(d.dev(c)) && atomDeviceName(d.dev(c)) == "z1" ? 1 : 0;  // (a leaf: A[-1] itself)
+        delays += delayAtom(c);  // (a leaf: A[-n] itself)
         continue;
       }
-      if (ci->equation != "A[-1]") continue;
-      REQUIRE(ci->roles.op.size() == 1);
-      CHECK(atomDeviceName(d.dev(ci->roles.op[0])) == "z1");
-      ++z1;
+      if (mathDelayLetter(*parseMathExpr(ci->equation)) < 0) continue;
+      size_t in = 0;
+      for (const DeviceId x : ci->roles.op) in += delayAtom(x);
+      CHECK(in == 1);
+      delays += in;
     }
-    CHECK(z1 == mathExprCompile(e).count("z1"));
+    CHECK(delays == mathExprCompile(e).count("z1") + mathExprCompile(e).count("delay_whole"));
     made.emplace_back(g, want);
   }
   // No wire is delayed by lowering: every loop holds its z1.
@@ -1177,8 +1257,8 @@ TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; 
   }
 }
 
-TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 and feedback no hidden atom — the one-pole and "
-          "the biquad schedule what the one-module compile places") {
+TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_whole (MX.15) and feedback no hidden atom — "
+          "the one-pole and the biquad schedule what the one-module compile places") {
   struct Want {
     const char* text;
     Histogram atoms;
@@ -1186,7 +1266,9 @@ TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 and feedba
   const Want wants[] = {
       {"A * B + y[-1] * (1 - B)", {{"muladd", 1}, {"mul", 1}, {"sub", 1}, {"z1", 1}}},
       {"A[-1]", {{"z1", 1}}},
-      {"A[-3]", {{"z1", 3}}},
+      {"A[-3]", {{"delay_whole", 1}}},
+      {"A[-1000]", {{"delay_whole", 1}}},
+      {"A + 0.5 * y[-100]", {{"muladd", 1}, {"delay_whole", 1}}},
       {"y[-1] + A", {{"add", 1}, {"z1", 1}}},
   };
   for (const Want& w : wants) {
@@ -1195,10 +1277,11 @@ TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 and feedba
     CHECK_MESSAGE(got == w.atoms, shown(got));
     CHECK_MESSAGE(got == program(w.text), shown(got) << " vs the one-module compile " << shown(program(w.text)));
   }
-  // The biquad: 4 z1 (A[-1], A[-2], y[-1], y[-2] as two chains) and the arithmetic the one-module compile places.
+  // The biquad: 2 z1 (A[-1], y[-1]) and 2 delay_whole (A[-2], y[-2]) and the arithmetic the one-module compile places.
   const char* biquad = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
   const Histogram got = cost(biquad);
   MESSAGE("biquad scheduled: " << shown(got) << "; one-module compile: " << shown(program(biquad)));
-  CHECK(got.at("z1") == 4);
+  CHECK(got.at("z1") == 2);
+  CHECK(got.at("delay_whole") == 2);
   CHECK(got == program(biquad));
 }
