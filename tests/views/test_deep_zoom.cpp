@@ -10,7 +10,10 @@
 //   - the ways in and out: double-click on an area, Backspace, the crumbs; F back to the whole project;
 //   - the zoom step's floor (the whole circuit with a margin) and cap;
 //   - nothing runs while the view stands still at depth (frames, rebuilds, cable placements).
-//   - GOLDENS: the view at depth 3 and at depth 8, a segment dragged inside an area.
+//   - the ROUND FACE of a single operation: a double-click opens the one-line bubble; a longer equation turns the module
+//     into the full face and back, each one undo step;
+//   - GOLDENS: the view at depth 3 and at depth 8, a segment dragged inside an area, the round faces (a sheet of
+//     operations idle / hovered / selected / bypassed beside a full face) at 1x and 2x.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -30,6 +33,7 @@
 #include "pq/ui/test_driver.h"
 #include "pq/views/circuit/ortho.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/panel/math_program_editor.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -44,9 +48,11 @@ using circuit::OrthoPath;
 
 namespace {
 
-// Each level: a module of two operations whose sin(A) is made the next level.
+// Each level: a module of three operations whose sin(A) is made the next level. (Three, with A read twice: the cable
+// from sin into the product bends — a free segment at every depth — and each level's area is a third or less of the
+// one around it.)
 constexpr std::string_view kTop = "sin(2 * A) + B";
-constexpr std::string_view kLevel = "sin(2 * A)";
+constexpr std::string_view kLevel = "sin(2 * A) * A";
 constexpr size_t kDepth = 8;
 
 const doc::DeviceLibrary& devLib() {
@@ -81,8 +87,11 @@ struct DeepUi {
   TestDriver d;
   std::unique_ptr<Shell> shell;
   std::vector<doc::DeviceId> level;  // level[0]: the Math module on the track; level[i]: nested i deep
+  std::vector<doc::DeviceId> more;   // further Math modules on the track (`extra`'s equations, in order)
 
-  explicit DeepUi(size_t depth = kDepth, uint32_t w = 1600, uint32_t h = 900, float scale = 1.0f) : d(w, h, scale) {
+  explicit DeepUi(size_t depth = kDepth, uint32_t w = 1600, uint32_t h = 900, float scale = 1.0f, std::string_view top = kTop,
+                  std::vector<std::string> extra = {})
+      : d(w, h, scale) {
     ctx.setDeviceLibrary(&devLib());
     doc::DocumentStore& st = ctx.store();
     auto run = [&](const doc::ops::EditResult& e) {
@@ -95,7 +104,14 @@ struct DeepUi {
     doc::MathRoles l;
     const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, {}, &l)));
     level.push_back(e.devices.at(l.group.value - 1));
-    (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), level[0], kTop));
+    (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), level[0], top));
+    for (const std::string& eq : extra) {
+      doc::IdSource loc;
+      doc::MathRoles r;
+      const doc::ops::Edit x = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(loc, {}, &r)));
+      more.push_back(x.devices.at(r.group.value - 1));
+      (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), more.back(), eq));
+    }
     for (size_t i = 1; i <= depth; ++i) {
       // The sin(A) module inside the level before: given two operations, it holds an area of its own.
       doc::DeviceId sine;
@@ -151,6 +167,7 @@ struct DeepUi {
     const Vec2 a = dev({n.x, n.y}), b = dev({n.x + n.w, n.y + n.h});
     return {a.x, a.y, b.x, b.y};
   }
+  Vec2 centre(const Node& n) const { return dev({n.x + n.w * 0.5f, n.y + n.h * 0.5f}); }
   Vec2 areaCentre(doc::DeviceId g) const {
     const Node& n = node(g);
     return dev({n.areaX + n.areaW * 0.5f, n.areaY + n.areaH * 0.5f});
@@ -392,7 +409,8 @@ TEST_CASE("MX.18 Ctrl+wheel into a Math module nested 8 deep and back out: the v
   // At full face detail: its blocks are painted as faces and take the pointer.
   u.d.advance(0.3);
   const uint32_t mul = u.kid(deep, "2 * A");
-  CHECK(u.canvas().nodeAt(u.dev({u.pp().nodes[mul].x + 4.0f, u.pp().nodes[mul].y + u.pp().nodes[mul].h - 4.0f})) == mul);
+  CHECK(u.pp().nodes[mul].mathOp);  // (a single operation: its round face)
+  CHECK(u.canvas().nodeAt(u.centre(u.pp().nodes[mul])) == mul);
   // And back out.
   const size_t in = reroots;
   worst = 0.0f;
@@ -432,7 +450,7 @@ TEST_CASE("MX.18 editing at depth 8 (real dispatch): a module dragged, a cable d
     const uint32_t mul = u.kid(deep, "2 * A");
     const doc::DeviceId md = u.pp().nodes[mul].device;
     const graph::Point2 was{u.pp().nodes[mul].x, u.pp().nodes[mul].y};
-    const Vec2 grab = u.dev({was.x + 4.0f, was.y + u.pp().nodes[mul].h - 4.0f});
+    const Vec2 grab = u.centre(u.pp().nodes[mul]);  // (its round face: a press on it is the block's)
     REQUIRE(u.canvas().nodeAt(grab) == mul);
     const size_t h0 = u.history();
     u.d.drag(grab, {grab.x - 30.0f, grab.y + 24.0f}, 8);
@@ -500,6 +518,200 @@ TEST_CASE("MX.18 editing at depth 8 (real dispatch): a module dragged, a cable d
     REQUIRE(u.ctx.redo());
     u.settle();
   }
+  // An equation typed: a double-click on the round 2 * A opens the one-line bubble; "3 * A" set there rewrites every
+  // level above; one undo step.
+  {
+    const uint32_t mul = u.kid(deep, "2 * A");
+    const doc::DeviceId md = u.pp().nodes[mul].device;
+    const size_t h0 = u.history();
+    u.d.doubleClick(u.centre(u.pp().nodes[mul]));
+    u.settle();
+    panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
+    REQUIRE(ed != nullptr);
+    CHECK(ed->oneLine());
+    for (int i = 0; i < 5; ++i) u.d.press("Backspace");
+    u.d.type("3 * A");
+    u.d.press("Enter");
+    u.settle();
+    CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
+    CHECK(u.history() == h0 + 1);
+    CHECK(equationOf(*u.ctx.doc(), md) == "3 * A");
+    CHECK(equationOf(*u.ctx.doc(), deep) == "sin(3 * A) * A");
+    CHECK(equationOf(*u.ctx.doc(), u.level[0]) != top0);
+    CHECK(u.view().root() == deep);
+    REQUIRE(u.ctx.undo());
+    u.settle();
+    CHECK(equationOf(*u.ctx.doc(), deep) == eq0);
+    CHECK(equationOf(*u.ctx.doc(), u.level[0]) == top0);
+  }
+}
+
+TEST_CASE("MX.18 round face (real dispatch): a click selects the module, a double-click opens the one-line bubble; a longer "
+          "equation typed there turns it into the full face (one undo step), and the full face typed back to one operation "
+          "turns round") {
+  DeepUi u(0, 1600, 900, 1.0f, "A * B");
+  const doc::DeviceId g = u.level[0];
+  auto look = [&] {
+    const Node& n = u.node(g);
+    circuit::CircuitCanvas::View v;
+    v.zoom = 2.0;
+    v.x = n.x - 100.0;
+    v.y = n.y - 100.0;
+    u.canvas().setView(v);
+    u.settle();
+  };
+  look();
+  {
+    const Node& n = u.node(g);
+    REQUIRE(n.mathOp);
+    CHECK(n.panelRound);
+    CHECK_FALSE(n.circuit);
+    CHECK(n.h == doctest::Approx(doc::kMathOpDiameter * n.scale));
+    CHECK(n.bypassHover);  // (BP.1: its Bypass button shows on hover)
+    CHECK(n.inputs.size() >= 2);
+  }
+  // A click: the block's (selected), no bubble.
+  u.d.click(u.centre(u.node(g)));
+  u.settle();
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{g});
+  CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
+  // A double-click: the bubble on its text; " + C" typed at its end, Enter.
+  const size_t h0 = u.history();
+  u.d.doubleClick(u.centre(u.node(g)));
+  u.settle();
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->oneLine());
+  CHECK(ed->text() == "A * B");
+  u.d.type(" + C");
+  u.d.press("Enter");
+  u.settle();
+  CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
+  CHECK(u.history() == h0 + 1);
+  CHECK(equationOf(*u.ctx.doc(), g) == "A * B + C");
+  CHECK_FALSE(u.node(g).mathOp);
+  CHECK(u.node(g).circuit);  // the full face, its two operations in its area — each a round module
+  for (const uint32_t k : u.node(g).areaKids) CHECK(u.pp().nodes[k].mathOp);
+  REQUIRE(u.ctx.undo());
+  u.settle();
+  CHECK(u.node(g).mathOp);
+  CHECK(equationOf(*u.ctx.doc(), g) == "A * B");
+  REQUIRE(u.ctx.redo());
+  u.settle();
+  REQUIRE_FALSE(u.node(g).mathOp);
+  // The full face's equation box: typed back to one operation.
+  look();
+  const size_t h1 = u.history();
+  const Node& n = u.node(g);
+  u.d.click(u.dev({n.x + 140.0f * n.scale, n.y + 21.0f * n.scale}));
+  u.settle();
+  for (int i = 0; i < 12; ++i) u.d.press("Backspace");
+  u.d.type("tanh(A)");
+  u.d.press("Enter");
+  u.settle();
+  CHECK(u.history() == h1 + 1);
+  CHECK(equationOf(*u.ctx.doc(), g) == "tanh(A)");
+  CHECK(u.node(g).mathOp);
+  REQUIRE(u.ctx.undo());
+  u.settle();
+  CHECK_FALSE(u.node(g).mathOp);
+}
+
+TEST_CASE("render: math-op-sheet (MX.18: the round faces — × + − ÷ sin tanh min z⁻¹ × 0.5 — idle, one hovered, one "
+          "selected, one bypassed, beside a full Math face), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    DeepUi u(0, static_cast<uint32_t>(1500 * s), static_cast<uint32_t>(700 * s), s, "A * (1 - B)",
+             {"A * B", "A + B", "A - B", "A / B", "sin(A)", "tanh(A)", "min(A, B)", "A[-1]", "A * 0.5", "1 - A", "A ^ 2", "A < B"});
+    // Where the track places them: in a row right of the full face.
+    const Node& full = u.node(u.level[0]);
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    auto grow = [&](const Node& n) { x0 = std::min(x0, n.x), y0 = std::min(y0, n.y), x1 = std::max(x1, n.x + n.w), y1 = std::max(y1, n.y + n.h); };
+    grow(full);
+    for (const doc::DeviceId m : u.more) {
+      REQUIRE(u.node(m).mathOp);
+      grow(u.node(m));
+    }
+    circuit::CircuitCanvas::View v;
+    const ui::IRect cr = u.canvas().rect();
+    v.zoom = std::min(2.0, 0.92 * std::min(static_cast<double>(cr.w / s / (x1 - x0)), (cr.h / s - 40.0) / (y1 - y0)));
+    v.x = (x0 + x1) * 0.5 - cr.w / s / v.zoom * 0.5;
+    v.y = (y0 + y1) * 0.5 - cr.h / s / v.zoom * 0.5;
+    u.canvas().setView(v);
+    u.settle();
+    // − bypassed, + selected, MIN hovered (its unconnected inputs' values show in place of the glyph).
+    REQUIRE(u.view().toggleDevicesActive(std::vector<doc::DeviceId>{u.more[2]}));
+    u.settle();
+    u.d.click(u.centre(u.node(u.more[1])));
+    u.settle();
+    u.d.move(u.centre(u.node(u.more[6])));
+    u.settle();
+    REQUIRE(u.d.enableGpu().ok());
+    u.d.advance(0.3);
+    auto img = u.d.render();
+    REQUIRE(img.ok());
+    const Vec2 a = u.dev({x0 - 12.0f, y0 - 12.0f}), b = u.dev({x1 + 12.0f, y1 + 12.0f});
+    const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right()), iy0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
+    const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), ix0 + 1, cr.right()), iy1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), iy0 + 1, cr.bottom());
+    Image out;
+    out.width = static_cast<uint32_t>(ix1 - ix0);
+    out.height = static_cast<uint32_t>(iy1 - iy0);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+        std::copy(p, p + 4, out.pixel(x, y));
+      }
+    checkImage("math-op-sheet" + sfx, out);
+  }
+}
+
+TEST_CASE("render: deep-zoom-depth3 / -depth8 (MX.18: the view rooted 3 and 8 levels inside nested Math modules: the "
+          "interior at full detail, the next level in its module's area, the container path) and math-area-segment-drag "
+          "(a cable's segment held mid-drag inside a circuit area)") {
+  {
+    DeepUi u(kDepth, 1200, 800);
+    u.go(3);
+    REQUIRE(u.view().enterInterior(u.level[3], false));
+    u.settle();
+    checkImage("deep-zoom-depth3", u.shotOfCanvas());
+    u.go(kDepth);
+    REQUIRE(u.view().enterInterior(u.level[kDepth], false));
+    u.settle();
+    checkImage("deep-zoom-depth8", u.shotOfCanvas());
+  }
+  {
+    DeepUi u(0, 1200, 800, 1.0f, "A * (1 - B) + sin(C)");
+    REQUIRE(u.view().enterInterior(u.level[0], false));
+    u.settle();
+    const DeepUi::Seg s = u.segmentIn(u.level[0]);
+    REQUIRE(s.edge != kNone);
+    const OrthoPath p0 = *u.canvas().cablePath(s.wire);
+    const bool vertical = p0.free[s.slot].vertical;
+    const float sign = p0.free[s.slot].hi - p0.free[s.slot].pos >= p0.free[s.slot].pos - p0.free[s.slot].lo ? 1.0f : -1.0f;
+    const Vec2 mid = u.dev(u.segMid(s));
+    REQUIRE(u.d.enableGpu().ok());
+    u.d.move(mid);
+    u.d.down(mid);
+    for (int i = 1; i <= 6; ++i) u.d.move(vertical ? Vec2{mid.x + sign * 3.0f * static_cast<float>(i), mid.y} : Vec2{mid.x, mid.y + sign * 3.0f * static_cast<float>(i)}, mod::kAlt);
+    REQUIRE(u.canvas().routingCable());
+    u.d.advance(0.3);
+    auto img = u.d.render();
+    REQUIRE(img.ok());
+    const ui::IRect cr = u.canvas().rect();
+    Image out;
+    out.width = static_cast<uint32_t>(cr.w);
+    out.height = static_cast<uint32_t>(cr.h);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(cr.x) + x, static_cast<uint32_t>(cr.y) + y);
+        std::copy(p, p + 4, out.pixel(x, y));
+      }
+    checkImage("math-area-segment-drag", out);
+    u.d.up(vertical ? Vec2{mid.x + sign * 18.0f, mid.y} : Vec2{mid.x, mid.y + sign * 18.0f}, PointerButton::Left, mod::kAlt);
+    u.settle();
+  }
 }
 
 TEST_CASE("MX.18 in and out (real dispatch): a double-click on an area shows that interior, Backspace goes one container "
@@ -533,9 +745,14 @@ TEST_CASE("MX.18 in and out (real dispatch): a double-click on an area shows tha
     CHECK(std::max((a.x1 - a.x0) / static_cast<float>(cr.w), (a.y1 - a.y0) / static_cast<float>(cr.h)) > 0.9f);
   }
   // Again on the nested module's area, twice: two levels further in; the view roots itself on the way.
-  u.d.doubleClick(u.areaCentre(u.level[1]));
+  // (Near the area's top-left corner: its middle may be on the next level's module, whose area would be entered.)
+  auto corner = [&](doc::DeviceId g) {
+    const Node& o = u.node(g);
+    return u.dev({o.areaX + o.areaW * 0.06f, o.areaY + o.areaH * 0.08f});
+  };
+  u.d.doubleClick(corner(u.level[1]));
   arrive();
-  u.d.doubleClick(u.areaCentre(u.level[2]));
+  u.d.doubleClick(corner(u.level[2]));
   arrive();
   CHECK(u.depth() >= 1);
   std::vector<ProjectPatchView::Crumb> cs = u.view().crumbs();

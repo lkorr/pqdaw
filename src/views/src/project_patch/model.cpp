@@ -1086,7 +1086,7 @@ struct Builder {
         n.x = ox + r.x * k;
         n.y = oy + r.y * k;
         n.frameScale = k;
-        n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
+        n.minZoom = minZoom, n.boxZoom = n.mathOp ? sketchZoom : boxZoom, n.sketchZoom = sketchZoom;
         n.level = static_cast<uint8_t>(o.level + 1);  // CB.2 (outer areas first: o's is set)
       }
       for (const uint32_t t : {o.areaIn, o.areaOut}) {
@@ -1113,6 +1113,7 @@ struct Builder {
     c.active = g.active;
     c.bypassable = true;  // BP.1: every group is a module
     // (a compact Math face: its equation box and no scopes — modules.h mathPanelCompact)
+    c.mathOp = g.panel != nullptr && doc::mathPanelOp(*g.panel);  // MX.18
     c.bypassHover = g.panel != nullptr && doc::mathPanelCompact(*g.panel) &&
                     std::any_of(g.panel->elements.begin(), g.panel->elements.end(), [](const doc::PanelElement& e) { return e.kind == "equation"; });
     c.group = true;

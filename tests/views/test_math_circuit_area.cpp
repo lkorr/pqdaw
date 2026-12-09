@@ -33,6 +33,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/math_equation.h"
+#include "pq/views/panel/math_program_editor.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -335,37 +336,40 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its
   CHECK(u.equation() == eq0);
 }
 
-TEST_CASE("MX.15 circuit area zoomed in: a delay module shows its n as \"1000 samples\"; typing 250 there rewrites the "
-          "outer equation (one undo step); a refused n changes nothing — real dispatch") {
+TEST_CASE("MX.15 / MX.18 circuit area zoomed in: a delay module is the round face z^-1000; a double-click opens its "
+          "one-line bubble, A[-250] typed there rewrites the outer equation (one undo step); a refused n changes nothing "
+          "— real dispatch") {
   AreaUi u("A + 0.5 * y[-1000]");
   u.zoomIn();
   const size_t h0 = u.history();
   const uint32_t delay = u.kid("A[-1000]");
-  // The n element under its row (compact face: one row at 45, so it sits at 69 … 89).
-  const uint32_t v = u.view().scene().sceneNode[delay];
-  REQUIRE(v != kNone);
-  auto* f = dynamic_cast<panel::GroupPanelFace*>(u.canvas().hostedFace(v));
-  REQUIRE(f != nullptr);
-  const int32_t i = f->indexOf(doc::kMathDelayId);
-  REQUIRE(i >= 0);
-  REQUIRE(u.d.enableGpu().ok());
-  REQUIRE(u.d.render().ok());
-  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->drawn == "1000 samples");
-  const Vec2 n = u.local(delay, {110.0f, 79.0f});
-  u.d.click(n);
+  CHECK(u.pp().nodes[delay].mathOp);
+  {
+    const doc::Device& dv = *doc::findDevice(*u.ctx.doc(), u.pp().nodes[delay].device).device;
+    REQUIRE(dv.hasPanel());
+    CHECK(dv.panel->find(2)->text(doc::kMathOpField, "") == "z");
+    CHECK(dv.panel->find(2)->text(doc::kMathOpAfterField, "") == "-1000");
+  }
+  // The circle's middle (the round face: kMathOpMargin + its radius across, its radius down).
+  const Vec2 mid = u.local(delay, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpDiameter * 0.5f});
+  u.d.doubleClick(mid);
   u.d.step();
-  REQUIRE(panel::test::equationState(f->element(static_cast<size_t>(i)))->typing);
-  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->text == "1000");
-  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
-  u.d.type("70000");  // (past the cap: refused, the box stays open)
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->oneLine());
+  CHECK(ed->text() == "A[-1000]");
+  for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
+  u.d.type("A[-70000]");  // (past the cap: refused, the bubble stays open)
   u.d.press("Enter");
   u.d.step();
   CHECK(u.history() == h0);
   CHECK(u.equation() == "A + 0.5 * y[-1000]");
-  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
-  u.d.type("250");
+  REQUIRE(panel::mathProgramEditorOf(u.canvas()) != nullptr);
+  for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
+  u.d.type("A[-250]");
   u.d.press("Enter");
   u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
   CHECK(u.history() == h0 + 1);
   CHECK(u.equation() == "A + 0.5 * y[-250]");
   REQUIRE(u.ctx.store().undo());

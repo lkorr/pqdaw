@@ -2735,6 +2735,12 @@ bool mathPanelCompact(const Panel& panel) noexcept {
   return true;
 }
 
+bool mathPanelOp(const Panel& panel) noexcept {
+  for (const PanelElement& e : panel.elements)
+    if (e.kind == kMathEquationKind && !e.text(kMathOpField, "").empty()) return true;
+  return false;
+}
+
 namespace {
 Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
                   const std::string& text, bool program, bool plotOk, const std::string& plotText);
@@ -2799,6 +2805,37 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     if (r.toleranceIn.valid()) c.bindings.push_back(dataBinding(r.toleranceIn));
     return c;
   };
+  // MX.18: a single operation with nothing inside is its round face, in a Math module or not.
+  if (const std::optional<MathSingleOp> op = !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
+    const float n = static_cast<float>(std::max<size_t>(1, letters.size()));
+    const float d = kMathOpDiameter + kMathOpPitch * std::max(0.0f, n - 2.0f), m = kMathOpMargin;  // a jack pitch past two
+    const float cx = m + d * 0.5f, cy = d * 0.5f, rad = d * 0.5f - 0.6f;
+    Panel p;
+    p.width = d + 2.0f * m;
+    p.height = d;
+    PanelElement body = element(1, "shape", m, 0, d, d, {});
+    body.bindings.clear();
+    body.setField(styleText("shape", "circle"));
+    body.setField(styleText("fill", "body"));
+    body.setField(styleText("stroke", "frame"));
+    body.setField(styleNumber("thickness", 1.25));
+    p.elements.push_back(std::move(body));
+    PanelElement eq = element(2, "equation", m, 0, d, d, dataBinding(r.group));
+    eq.setField(styleText(std::string(kMathEquationField), text));
+    eq.setField(styleText(std::string(kMathOpField), op->glyph));
+    if (!op->before.empty()) eq.setField(styleText(std::string(kMathOpBeforeField), op->before));
+    if (!op->after.empty()) eq.setField(styleText(std::string(kMathOpAfterField), op->after));
+    for (const uint32_t l : letters) eq.bindings.push_back(controlBinding(r.sides[l].value, std::string(kValueParam)));
+    p.elements.push_back(std::move(eq));
+    p.elements.push_back(element(7, "jack", cx + rad - 5.0f, cy - 5.0f, 10, 10, signalBinding(r.group, "y")));
+    for (size_t i = 0; i < letters.size(); ++i) {
+      const uint32_t l = letters[i], id = 10 + 3 * l;
+      const float y = cy + (static_cast<float>(i) - (n - 1.0f) * 0.5f) * kMathOpPitch;
+      const float x = cx - std::sqrt(std::max(0.0f, rad * rad - (y - cy) * (y - cy)));
+      p.elements.push_back(element(id, "jack", x - 5.0f, y - 5.0f, 10, 10, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+    }
+    return p;
+  }
   if (compact) {
     // MX.9 (a module inside a Math module): the equation, a row per letter (jack, letter, typed value), the Out jack.
     // No scope: no trace tap, so the module costs its atoms. The same element ids as the full face's.
@@ -2823,18 +2860,8 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
       p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
       p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
     }
-    // MX.15: a delay module (`X[-n]`) shows its n under the rows, typed in place: the module's equation rewritten (and
-    // with it every equation around it: finishMath).
-    if (const int32_t l = program ? -1 : mathDelayLetter(e); l >= 0 && !circuit) {
-      const float y = kTop + std::max(1.0f, static_cast<float>(letters.size())) * kRow;
-      p.height += kRow;
-      p.elements.front().h = p.height;  // (the plate)
-      p.elements.push_back(caption(kMathDelayId + 1, 8, y + 5, 40, 12, "Delay"));
-      PanelElement n = element(kMathDelayId, kMathEquationKind.data(), 48, y, 124, 20, dataBinding(r.group));
-      n.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
-      n.setField(styleText(std::string(kMathDelayField), std::string(1, static_cast<char>('A' + l))));
-      p.elements.push_back(std::move(n));
-    }
+    // (MX.18: a delay module `X[-n]` is a single operation — the round face above, z with −n raised; its n is typed
+    // with its equation. MX.15's row for n under the rows is gone.)
     return p;
   }
   const float rows = static_cast<float>(letters.size()) * kRow;

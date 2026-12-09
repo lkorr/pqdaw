@@ -29,7 +29,9 @@ class PanelTarget;
 class MathProgramEditor final : public ui::CodeEditor {
 public:
   // `stored`: the module's text now (a commit of that very program changes nothing); `text`: what the field opens on.
-  MathProgramEditor(PanelTarget& target, doc::DeviceId group, std::string text, std::string stored);
+  // MX.18 `oneLine` (a single operation's round face has no box to type in): a small bubble (kLineWidth × kLineHeight)
+  // in which Enter commits as Ctrl+Enter does (Shift+Enter: a new line — the bubble is the same editor).
+  MathProgramEditor(PanelTarget& target, doc::DeviceId group, std::string text, std::string stored, bool oneLine = false);
 
   // The text as a program: the edit and the bubble closes (true: `this` is gone); refused: marked, false.
   bool commit();
@@ -42,6 +44,8 @@ public:
   void paintOver(ui::PaintContext& ctx) override;
 
   static constexpr float kWidth = 460.0f, kHeight = 220.0f;  // logical px
+  static constexpr float kLineWidth = 260.0f, kLineHeight = 64.0f;  // MX.18: the one-line bubble
+  bool oneLine() const noexcept { return oneLine_; }
 
 private:
   struct Step {
@@ -60,11 +64,12 @@ private:
   std::vector<Step> undo_, redo_;
   std::string error_;
   size_t errorAt_ = 0;
+  bool oneLine_ = false;
 };
 
 // Opens the editor on `host`'s overlay layer below `anchor` (a rect of host's tree, device px). Null: no layer.
 MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anchor, PanelTarget& target, doc::DeviceId group,
-                                         std::string text, std::string stored);
+                                         std::string text, std::string stored, bool oneLine = false);
 // The open editor of `host`'s tree (the top popup), or null.
 MathProgramEditor* mathProgramEditorOf(const ui::Widget& host);
 

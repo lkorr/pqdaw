@@ -311,6 +311,9 @@ struct Node {
   // drop into the group), never drawn or hit itself (its face would be many times the view).
   double areaOx = 0.0, areaOy = 0.0;
   bool rootHost = false;
+  // MX.18: a Math module of a single operation drawn as its round face (doc::mathPanelOp): in a circuit area it is its
+  // face from the sketch level on (the circle and its glyph ARE the sketch: Node::boxZoom = sketchZoom).
+  bool mathOp = false;
   uint32_t areaIn = 0xFFFFFFFFu, areaOut = 0xFFFFFFFFu;
   std::vector<uint32_t> areaKids;
   float minZoom = 0.0f, boxZoom = 0.0f;

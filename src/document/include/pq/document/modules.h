@@ -642,8 +642,8 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //            any): a z1 atom for n = 1, else a `delay_whole` atom read n samples back — its time a constant n / sr (sr
 //            the module's rate, oversampling counted: exactly n samples once the compiler folds it), its ring sized by
 //            that constant (no `max`: pq/graph schedule.cpp), n floats per lane allocated at link —; n is fixed (a
-//            constant, never a letter, never modulated). Its compact face shows n under its row (kMathDelayId: typed
-//            there, the module's equation is rewritten, and every one around it). y is a cable from the module Out
+//            constant, never a letter, never modulated). It is a single operation: its face is the round one (MX.18,
+//            z⁻ⁿ; n is typed with its equation, every one around it follows). y is a cable from the module Out
 //            reads back into the circuit (an equation with y is never a leaf). Lowering adds no automatic delay to such
 //            a loop: the z1 / delay_whole is on it (lower.cpp splitsLoops), so the loop's latency is exactly n. The
 //            printer turns a loop back to the module Out reads into y and refuses one without a delay on the way;
@@ -676,10 +676,6 @@ inline constexpr uint32_t kMathStripId = 100;
 // the rows and the Out scope, kMathCircuitH tall (the foot under it); on the compact face under the rows,
 // kMathCompactCircuitH tall. A single operation (a leaf) has none.
 inline constexpr uint32_t kMathCircuitId = 9;
-// MX.15: a delay module's n on its compact face: an "equation" element (kMathEquationKind) whose kMathDelayField names
-// the delayed letter ("A"): it shows and types n only (pq/views math_element.cpp); its caption is kMathDelayId + 1.
-inline constexpr uint32_t kMathDelayId = 96;
-inline constexpr std::string_view kMathDelayField = "delay";
 inline constexpr float kMathCircuitH = 132.0f, kMathCompactCircuitH = 96.0f;
 // MX.12 (docs/plans/MX.md "MX.12"; pq/document/math_plot.h): the FUNCTION PLOT (element kMathPlotId, kind kMathPlotKind)
 // on the full face only, across it under the rows and the Out scope (284 × kMathPlotH; the circuit area, then the foot,
@@ -769,8 +765,19 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
 Panel mathPanel(const MathScript& s, const MathRoles& roles, bool compact = false);
 Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false, std::string_view reason = {},
                 std::string_view last = {});
-// Whether `panel` is a Math module's compact face (no scope on it).
+// Whether `panel` is a Math module's compact face (no scope on it; MX.18's round face has none either: mathPanelOp).
 bool mathPanelCompact(const Panel& panel) noexcept;
+// MX.18 (docs/plans/MX.md "MX.18"): the ROUND FACE of a single operation (math_expr.h mathSingleOp; no circuit inside)
+// — everywhere such a module is drawn, in a Math module or not, instead of the faces above: a circle kMathOpDiameter
+// across (larger for more than two inputs: kMathOpPitch a jack), the operation's glyph in it, the input jacks on its
+// left edge (the first letter on top), the Out jack on its right; no title, no rows, no scope, no plot. Its equation
+// element (id 2, kMathEquationKind: the stored text as on every Math face) carries the glyph in kMathOpField (non-empty:
+// this face) and the constant operands in kMathOpBeforeField / kMathOpAfterField; its bindings after the group's are
+// the letters' typed values in letter order (shown beside their jacks while hovered). The face follows the equation
+// both ways with every edit (apply.cpp finishMath: the same undo step as the text).
+inline constexpr std::string_view kMathOpField = "op", kMathOpBeforeField = "opBefore", kMathOpAfterField = "opAfter";
+inline constexpr float kMathOpDiameter = 40.0f, kMathOpPitch = 16.0f, kMathOpMargin = 6.0f;
+bool mathPanelOp(const Panel& panel) noexcept;
 // MX.15: the letter a delay module's equation `X[-n]` delays (0 = A), or −1 when `e` is no such single delay.
 int32_t mathDelayLetter(const MathExpr& e) noexcept;
 // The Math group `group` (found by its Tolerance block), nullopt: not one. `roles.op`: above; `equation` the stored

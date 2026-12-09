@@ -621,6 +621,10 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active)) {
         // Bypassed (deactivated, missing, on a deactivated track): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
+        if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
+          dl.addCircleFilled({(nr.x0 + nr.x1) * 0.5f, (nr.y0 + nr.y1) * 0.5f}, (nr.y1 - nr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
+          continue;
+        }
         dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
         if (text) {
           const char* why = n.missing ? "missing" : (!n.active ? "off" : "inactive");
