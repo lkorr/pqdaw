@@ -782,6 +782,10 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group);
 // child's == reads is no part of the text. O(what Out reads): every child is printed once per walk, a loop ends it.
 // `why` (MX.10): when not printable, the first reason met (the face's kMathReasonField).
 std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group, std::string* why = nullptr);
+// MX.16: `s` with every Math module that is in the no-equation state but whose circuit prints now given its text and
+// face (apply.cpp; the loader calls it: a project saved before programs printed shows them when opened). `s` itself
+// when there is none.
+Snapshot mathTextsRefreshed(const Snapshot& s);
 // The same for several groups of one project (finishMath: a group and those around it), sharing the wire index and
 // every group's result.
 class MathCircuits {

@@ -173,6 +173,7 @@ public:
     dot_ = false;
     if (env.target != nullptr) {
       painted_ = clock();
+      target_ = env.target;
       if (traces_) (void)tail_.hold(*env.target, twin_);
       refresh(*env.target);
     }
@@ -289,6 +290,29 @@ public:
   }
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return traces_ ? tail_.reader(t, twin_) : nullptr; }
   bool animating() const noexcept override { return tail_.live() || job_ != nullptr; }  // (a root job: paint until it lands)
+  // MX.16 (follow-up to BR.Y: "smooth"): while a cabled letter is live and H is short (its roots found inline), the plot
+  // follows it at DISPLAY rate — its own frame tick (Element::update, asked every frame while nextWake is now) polls the
+  // tap and repaints when a cabled value moved; a paint then computes the new curve (refresh). Nothing is computed
+  // while the values stand still (a poll and a compare per frame).
+  bool fast() const noexcept {
+    return target_ != nullptr && cabled_ && evaluated_ && hOrder_ <= doc::kMathRootsInline && tail_.held() && tail_.live() &&
+           clock() - painted_ <= 0.5;
+  }
+  bool update(double /*now*/) override {
+    if (!fast()) return false;
+    (void)tail_.poll(*target_, twin_);
+    for (size_t i = 0; i < letters_.size(); ++i) {
+      const uint32_t l = letters_[i];
+      if (!cabledLetter_[l]) continue;
+      const float x = tail_.newest(i);
+      if (std::isfinite(x) && std::fabs(static_cast<double>(x) - held_[l]) > 1e-5 * std::max(1.0, std::fabs(static_cast<double>(x)))) {
+        ++frameUpdates_;
+        return true;
+      }
+    }
+    return false;
+  }
+  double nextWake() const noexcept override { return fast() ? 0.0 : std::numeric_limits<double>::infinity(); }
 
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     const char x[2] = {static_cast<char>('A' + setup_.letter), 0};
@@ -343,6 +367,7 @@ public:
     s.computing = job_ != nullptr;
     s.jobs = jobs_;
     s.evalMicros = evalMicros_, s.projectMicros = projectMicros_;
+    s.frameUpdates = frameUpdates_;
     s.phase = curve_ && phase_;
     if (s.phase) {
       s.phasePoints = phasePts_;
@@ -417,6 +442,8 @@ private:
     }
     bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || z != zview_, moved = false;
     zview_ = z;
+    cabledLetter_ = live;
+    cabled_ = std::any_of(live.begin(), live.end(), [](bool b) { return b; });
     for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
       if (v[l] == held_[l]) continue;
       if (!live[l]) typed = true;
@@ -430,6 +457,7 @@ private:
       if (hOrder_ > doc::kMathRootsInline && (job_ != nullptr || now - evaluatedAt_ < kLiveInterval)) return;
     }
     held_ = v, tol_ = tol, rate_ = rate, os_ = os;
+    expr_->rate = rate * os;  // MX.16: what sr / nyquist read (the module's rate)
     evaluatedAt_ = now;
     evaluated_ = true;
     const auto t0 = std::chrono::steady_clock::now();
@@ -956,6 +984,11 @@ private:
   double phaseLo_ = -180.0, phaseHi_ = 0.0;
   bool phase_ = false, phaseWrapped_ = false;
   uint32_t hOrder_ = 0;  // H's order at the last evaluation (a cabled value's cadence: refresh)
+  // MX.16: display-rate updates (update()): the target of the last paint, which letters a cable holds now.
+  PanelTarget* target_ = nullptr;
+  std::array<bool, doc::kMathLetters> cabledLetter_{};
+  bool cabled_ = false;
+  uint64_t frameUpdates_ = 0;  // frame ticks that found a moved cabled value (the tests')
   double evalMicros_ = 0.0, projectMicros_ = 0.0;  // the last evaluation's / projection's wall time (reported by the tests)
   double hzRate_ = 0.0, nyquist_ = 24000.0;
   std::vector<Vec2> pts_;

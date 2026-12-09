@@ -3360,4 +3360,42 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
 }
 }  // namespace
 
+
+// MX.16 (modules.h): the Math modules in the no-equation state whose circuit prints NOW get their text and face (a
+// project saved before circuits of nested modules printed as programs: bug 2026-12-08_20-51-34 showed "?" for a valid
+// filter). One scan of the devices; nothing built unless such a module exists.
+Snapshot mathTextsRefreshed(const Snapshot& s) {
+  if (!s) return s;
+  std::unordered_set<uint32_t> math;
+  std::vector<DeviceId> stale;
+  forEachTrack(*s, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices) {
+      if (!d->settings.empty() && d->group.valid() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) math.insert(d->group.value);
+      if (!isGroupDevice(*d) || !d->hasPanel()) continue;
+      for (const PanelElement& e : d->panel->elements)
+        if (e.kind == kMathEquationKind && e.text(kMathEquationField, "").empty() && !e.text(kMathReasonField, "").empty()) stale.push_back(d->id);
+    }
+  });
+  std::erase_if(stale, [&](DeviceId g) { return math.count(g.value) == 0; });
+  if (stale.empty()) return s;
+  MathCircuits circuits(*s);
+  Snapshot cur = s;
+  ChangeSet cs;
+  for (const DeviceId g : stale) {
+    const std::optional<std::string> text = circuits.equation(g);
+    const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;
+    const std::optional<MathInfo> info = mathInfo(*s, g);
+    if (!e || !info) continue;
+    const Device& dev = *findDevice(*s, g).device;
+    const bool compact = dev.group.valid() && math.count(dev.group.value) != 0;
+    const PanelPtr panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, compact));
+    if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& d) {
+          d.panel = panel;
+          return ok();
+        }))
+      cur = std::move(r).value();
+  }
+  return cur;
+}
+
 }  // namespace pq::doc

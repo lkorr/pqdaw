@@ -906,13 +906,11 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
   d.store.setDeviceLibrary(&library());
   d.track = TrackId{7063};
   const DeviceId g{7110};
-  {
-    const MathInfo as = d.info(g);
-    CHECK(as.equation.empty());  // as filed: no equation …
-    CHECK(as.reason == "a module inside feeds back on itself (y)");
-  }
   const std::optional<std::string> printed = mathCircuitEquation(d.doc(), g);
   REQUIRE(printed.has_value());
+  // As filed its text was "" ("a module inside feeds back on itself (y)"): opened now, the module shows its program.
+  CHECK(d.info(g).equation == *printed);
+  CHECK(d.info(g).reason.empty());
   MESSAGE("the hand-built circuit prints as:\n" << *printed);
   MathExprError err;
   const std::optional<MathScript> program = parseMathScript(*printed, &err);

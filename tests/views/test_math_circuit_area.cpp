@@ -48,7 +48,7 @@ namespace {
 constexpr std::string_view kEquation = "A * (1 - B) + sin(C)";
 // The compact face's equation box (8, 8, 164 × 26), right of its text (TI.1: an opening click puts the caret where it lands —
 // here after the text).
-constexpr Vec2 kInnerEquation{160.0f, 21.0f};
+constexpr Vec2 kInnerEquation{140.0f, 21.0f};  // (MX.16: the box's right end, from 158.5, is the expand mark)
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {

@@ -1,0 +1,183 @@
+// MX.16: the Math module's program editor (pq/views/panel/math_program_editor.h).
+
+#include "pq/views/panel/math_program_editor.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+#include "pq/document/edit_ops.h"
+#include "pq/document/math_expr.h"
+#include "pq/ui/input.h"
+#include "pq/ui/overlay.h"
+#include "pq/views/panel/element.h"
+
+namespace pq::views::panel {
+
+namespace {
+
+// Numbers, names (functions, constants, variables) and operators of one line (no state across lines).
+uint32_t highlightMathLine(std::string_view line, uint32_t /*state*/, std::vector<ui::CodeSpan>& out) {
+  auto isName = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+  for (uint32_t i = 0; i < line.size();) {
+    const char c = line[i];
+    if (std::isdigit(static_cast<unsigned char>(c)) != 0 || (c == '.' && i + 1 < line.size() && std::isdigit(static_cast<unsigned char>(line[i + 1])) != 0)) {
+      uint32_t j = i;
+      while (j < line.size() && (std::isdigit(static_cast<unsigned char>(line[j])) != 0 || line[j] == '.')) ++j;
+      out.push_back({i, j, ui::CodeStyle::Number});
+      i = j;
+    } else if (std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_') {
+      uint32_t j = i;
+      while (j < line.size() && isName(line[j])) ++j;
+      const bool call = j < line.size() && line[j] == '(';
+      out.push_back({i, j, call ? ui::CodeStyle::Keyword : j - i > 1 ? ui::CodeStyle::Name : ui::CodeStyle::Text});
+      i = j;
+    } else if (c == ' ' || c == '\t') {
+      ++i;
+    } else {
+      out.push_back({i, i + 1, ui::CodeStyle::Punctuation});
+      ++i;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
+MathProgramEditor::MathProgramEditor(PanelTarget& target, doc::DeviceId group, std::string text, std::string stored)
+    : ui::CodeEditor("math-program"), target_(&target), group_(group), stored_(std::move(stored)), shadow_(text) {
+  setSize(ui::Length::fixed(kWidth), ui::Length::fixed(kHeight));
+  setHighlighter(highlightMathLine);
+  const uint32_t end = static_cast<uint32_t>(text.size());
+  setText(std::move(text), end);
+  onEdit = [this](uint32_t offset, uint32_t removed, std::string_view inserted, bool typing) { edited(offset, removed, inserted, typing); };
+}
+
+void MathProgramEditor::edited(uint32_t offset, uint32_t removed, std::string_view inserted, bool typing) {
+  Step s;
+  s.offset = offset;
+  s.removed = shadow_.substr(offset, removed);
+  s.inserted.assign(inserted);
+  s.typing = typing;
+  shadow_ = text();
+  redo_.clear();
+  // A run of typed characters on one line (each right after the last) is one step, with the selection its first replaced.
+  if (typing && removed == 0 && !undo_.empty() && !undo_.back().inserted.empty() && undo_.back().inserted.back() != '\n' &&
+      undo_.back().offset + undo_.back().inserted.size() == offset && inserted != "\n")
+    undo_.back().inserted += s.inserted;
+  else
+    undo_.push_back(std::move(s));
+  if (!error_.empty()) {  // (the mark belonged to the text before the edit)
+    error_.clear();
+    setMarks({});
+  }
+}
+
+void MathProgramEditor::apply(const Step& s, bool forward) {
+  const std::string& gone = forward ? s.removed : s.inserted;
+  const std::string& put = forward ? s.inserted : s.removed;
+  replace(s.offset, static_cast<uint32_t>(gone.size()), put, s.offset + static_cast<uint32_t>(put.size()));
+  shadow_ = text();
+  error_.clear();
+  setMarks({});
+}
+
+bool MathProgramEditor::onKey(const ui::KeyEvent& e) {
+  if (!e.down) return false;
+  const ui::Mods m = e.mods & ui::mod::kChordMask;
+  const bool ctrl = (m & ui::mod::kCtrl) != 0, shift = (m & ui::mod::kShift) != 0;
+  if (e.key == ui::key::kEscape) {
+    cancel();
+    return true;
+  }
+  if (e.key == ui::key::kReturn && ctrl) {
+    (void)commit();
+    return true;
+  }
+  if (ctrl && (e.key == 'z' || e.key == 'Z' || e.key == 'y' || e.key == 'Y')) {
+    const bool redo = e.key == 'y' || e.key == 'Y' || shift;
+    std::vector<Step>& from = redo ? redo_ : undo_;
+    if (!from.empty()) {
+      Step s = std::move(from.back());
+      from.pop_back();
+      apply(s, redo);
+      (redo ? undo_ : redo_).push_back(std::move(s));
+    }
+    return true;
+  }
+  (void)ui::CodeEditor::onKey(e);
+  return true;  // the bubble holds the keys (none reaches the canvas under it)
+}
+
+void MathProgramEditor::paintOver(ui::PaintContext& ctx) {
+  ui::CodeEditor::paintOver(ctx);
+  if (ctx.res.theme == nullptr) return;  // the bubble's rim (the field has none of its own)
+  const ui::IRect r = rect();
+  const float w = std::max(1.0f, std::round(ctx.scale.factor));
+  ctx.dl.addRectStroke({static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.right()), static_cast<float>(r.bottom())},
+                       ctx.res.theme->circuit.selected, w);
+}
+
+void MathProgramEditor::close() {
+  if (ui::OverlayLayer* layer = ui::OverlayLayer::of(*this)) layer->close(*this);
+}
+
+void MathProgramEditor::cancel() { close(); }
+
+bool MathProgramEditor::commit() {
+  doc::MathExprError err;
+  const std::optional<doc::MathScript> s = doc::parseMathScript(text(), &err);
+  if (!s) {
+    error_ = err.message;
+    errorAt_ = err.offset;
+    const uint32_t at = static_cast<uint32_t>(std::min(err.offset, text().size()));
+    ui::CodeMark mark;
+    mark.begin = at;
+    mark.end = at;
+    mark.message = err.message;
+    setMarks({mark});
+    reveal(at);
+    target_->notice("Equation: " + err.message);
+    return false;
+  }
+  PanelTarget* const target = target_;
+  const doc::DeviceId group = group_;
+  const bool same = doc::mathScriptText(*s) == stored_;
+  std::string text = this->text();
+  close();  // (`this` is gone)
+  if (!same)
+    (void)target->run([group, text = std::move(text)](const doc::Project& p, doc::IdSource& ids) {
+      return doc::ops::setMathEquation(p, ids, group, text);
+    });
+  return true;
+}
+
+MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anchor, PanelTarget& target, doc::DeviceId group,
+                                         std::string text, std::string stored) {
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(host);
+  if (layer == nullptr) return nullptr;
+  auto editor = std::make_unique<MathProgramEditor>(target, group, std::move(text), std::move(stored));
+  MathProgramEditor* const raw = editor.get();
+  ui::OverlayOptions o;
+  o.anchor = ui::OverlayLayer::anchorRect(host, anchor);
+  o.placement = ui::Placement::Below;
+  // (a press outside commits: the handler takes the press, so the layer's own dismiss does not run and a refused text
+  // keeps the bubble open)
+  o.onOutsidePointer = [raw](const ui::PointerEvent& e) {
+    if (e.type != ui::PointerType::Down) return false;
+    (void)raw->commit();
+    return true;
+  };
+  return static_cast<MathProgramEditor*>(&layer->open(std::move(editor), std::move(o)));
+}
+
+MathProgramEditor* mathProgramEditorOf(const ui::Widget& host) {
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(host);
+  return layer != nullptr ? dynamic_cast<MathProgramEditor*>(layer->top()) : nullptr;
+}
+
+}  // namespace pq::views::panel

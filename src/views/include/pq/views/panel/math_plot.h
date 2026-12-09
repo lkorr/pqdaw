@@ -44,6 +44,7 @@ struct MathPlotState {
   std::vector<ui::Vec2> phasePoints;  // element units, left to right
   double phaseLo = 0.0, phaseHi = 0.0;  // its axis (degrees: bottom, top of the plot)
   bool phaseWrapped = false;      // the principal value (more than 720° of travel), else unwrapped
+  uint64_t frameUpdates = 0;      // MX.16: frame ticks (Element::update) that found a moved cabled value and repainted
   double evalMicros = 0.0, projectMicros = 0.0;  // the last evaluation's / z-plane projection's wall time (µs)
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
