@@ -107,6 +107,11 @@ struct SceneNode {
   // `sketchZoom` the bare outline, as before. (0 with a boxZoom: a sketch at every zoom.)
   float sketchZoom = 0.0f;
   uint32_t sketch = UINT32_MAX;
+  // CB.2: how deep the node is nested in other nodes' faces (0: on the canvas itself; a block of a circuit area drawn
+  // on a module's face: that module's + 1). The canvas draws level by level — a level's signal cables (the level of
+  // their ends), then its blocks — so a block covers the cables that pass under it, and a cable inside a face's area
+  // lies on that face, under the area's blocks.
+  uint8_t level = 0;
 };
 
 struct SceneWire {

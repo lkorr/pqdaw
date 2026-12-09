@@ -478,6 +478,7 @@ bool LaneCanvas::buildAhead() {
 }
 
 bool LaneCanvas::onPointer(const PointerEvent& e) {
+  if (view_.panPointer(e)) return true;  // CB.2: a middle-button drag pans (nothing under it is pressed)
   if (e.type != PointerType::Wheel) {
     mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
     if (e.type != PointerType::Leave) pointer_ = e.pos;
@@ -512,6 +513,7 @@ bool LaneCanvas::onPointer(const PointerEvent& e) {
 // Capture lost without a release (a popup, the view hidden, the window losing focus): both editors drop their drag
 // (T3.x-fix-edit: the automation drag used to keep following the pointer, M3 review L19).
 void LaneCanvas::onCaptureLost() {
+  view_.endPan();
   view_.comper().abortDrag();
   view_.editor().abortDrag();
   view_.automation().abortDrag();
@@ -543,6 +545,7 @@ void LaneCanvas::modsChanged(Mods m) {
 }
 
 Cursor LaneCanvas::cursorAt(Vec2 p) const {
+  if (view_.panning()) return Cursor::Move;  // CB.2: the circuit canvas's pan cursor
   const ArrangementAutomation& au = view_.automation();
   const Editor& ed = view_.editor();
   if (const Cursor c = view_.comper().cursorAt(p); c != Cursor::Inherit && !ed.dragging() && !au.dragging()) return c;  // T6.10
@@ -1284,15 +1287,22 @@ void BottomTracks::paint(PaintContext& ctx) {
 
 BottomLanes::BottomLanes(ArrangementView& view) : Widget("lanes"), view_(view) {}
 
-void BottomLanes::onCaptureLost() { view_.automation().abortDrag(); }
+void BottomLanes::onCaptureLost() {
+  view_.endPan();
+  view_.automation().abortDrag();
+}
 
 void BottomLanes::onHoverChanged(bool hovered) {
   if (!hovered) view_.automation().clearHover();
 }
 
-Cursor BottomLanes::cursorAt(Vec2 p) const { return view_.automation().cursorAt(p, mods_).value_or(Cursor::Arrow); }
+Cursor BottomLanes::cursorAt(Vec2 p) const {
+  if (view_.panning()) return Cursor::Move;  // CB.2
+  return view_.automation().cursorAt(p, mods_).value_or(Cursor::Arrow);
+}
 
 bool BottomLanes::onPointer(const PointerEvent& e) {
+  if (view_.panPointer(e)) return true;  // CB.2
   if (e.type != PointerType::Wheel) {
     mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
     const bool handled = view_.automation().pointer(e);  // T3.15: automation mode over the rows

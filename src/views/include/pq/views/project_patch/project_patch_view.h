@@ -1039,9 +1039,17 @@ public:
     circuit::NodeItem item = circuit::NodeItem::Spec;
     std::string id;
     std::string name;
+    std::string equation;  // CB.2: a Math module (item Module, id "math") typed with this equation in the same step
   };
   static NodeChoice choiceOf(const circuit::NodeEntry& e);
   static NodeChoice specChoice(std::string spec);
+  // CB.2 (user 2026-12-09: "typing in 'zX' in tab menu while hovering over a cable should give you the option to just
+  // append a z-x delay to that cable"): the delay a node-menu query names — `z5`, `z-5`, `z^-5`, `z⁻5` (superscript
+  // digits too; any case, spaces around ignored) — 1 … doc::kMathMaxDelay samples; 0: the query is no delay (`z`,
+  // `z0`, anything else). delayChoice(n): the Math module whose equation is the single delay `A[-n]` (what the
+  // equation lowers to today: z1 for 1, a fixed delay line beyond), placed or inserted as any module is.
+  static uint32_t delayQuery(std::string_view query) noexcept;
+  static NodeChoice delayChoice(uint32_t samples);
   // How a spawned node arrives wired: from an output (a device's port, or a MIDI track's note output) into its main
   // input, or its main output into a param (or input) of a device.
   struct SpawnLink {

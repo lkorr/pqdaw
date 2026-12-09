@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,18 @@ struct NodeMenuOptions {
   std::vector<graph::SubcircuitRef> callees;  // the circuit editor: its file's patches (typed specs may call them)
   std::function<void(const NodeEntry& e)> onPick;       // a catalog entry chosen (the menu then closes)
   std::function<void(const std::string& spec)> onSpec;  // a typed spec chosen
+  // CB.2 (user 2026-12-09: "typing in 'zX' in tab menu while hovering over a cable should give you the option to just
+  // append a z-x delay to that cable"): a query the OPENER understands (the project patch view: `z5` — a Math module
+  // delaying 5 samples). `typed` answers a query with what it would place (nullopt: nothing); it is then offered as
+  // the first row — unless an entry's name is exactly the query (TM.1: an exact name ranks first) — and choosing it
+  // calls onTyped with the query.
+  struct TypedOffer {
+    std::string label;        // the row ("Delay z^-5 (5 samples)")
+    std::string chip;         // its kind, right in the row ("DELAY")
+    std::string description;  // the preview's text
+  };
+  std::function<std::optional<TypedOffer>(const std::string& query)> typed;
+  std::function<void(const std::string& query)> onTyped;
   std::function<void()> onClosed;                       // closed for any reason (after onPick / onSpec)
 };
 
@@ -54,7 +67,7 @@ public:
   NodeTab tab() const noexcept { return tab_; }
   void setTab(NodeTab t);
   struct Row {
-    enum class Kind : uint8_t { Header, Entry, Spec };
+    enum class Kind : uint8_t { Header, Entry, Spec, Typed };  // (Typed: NodeMenuOptions::typed's offer)
     Kind kind = Kind::Entry;
     uint32_t entry = 0;     // Entry: index into the catalog
     NodeCategory category = NodeCategory::Atoms;  // Header
@@ -65,6 +78,8 @@ public:
   void setHighlighted(int32_t row);
   const NodeEntry* highlightedEntry() const noexcept;
   bool specOffered() const noexcept { return specValid_; }
+  // CB.2: the opener's offer for the query (NodeMenuOptions::typed), when it is shown.
+  const NodeMenuOptions::TypedOffer* typedOffer() const noexcept { return typed_ ? &*typed_ : nullptr; }
   const NodeCatalog& catalog() const noexcept { return *opt_.catalog; }
   // Places the highlighted row (as Enter does). False: nothing highlighted.
   bool choose();
@@ -114,6 +129,7 @@ private:
   int32_t hi_ = -1;
   int32_t scroll_ = 0;  // device px
   bool specValid_ = false;
+  std::optional<NodeMenuOptions::TypedOffer> typed_;  // CB.2
   bool closing_ = false;
   double openAt_ = -1.0;  // the open animation's start (−1: not yet, −2: done)
 };

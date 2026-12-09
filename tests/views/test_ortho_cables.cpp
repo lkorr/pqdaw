@@ -837,3 +837,317 @@ TEST_CASE("render: ortho-lanes-2x — the same at 2×") {
   lanesScene(u);
   checkImage("ortho-lanes-2x", u.render());
 }
+
+// ---- CB.2: modules over cables, the thinner look, the arrows (docs/plans/CB.md "CB.2") -------------------------------
+
+namespace {
+// Whether the pixel at world point `w` of `img` is the audio cable's blue (the tube; the canvas, the faces and the
+// selection's amber are not).
+bool cableBlue(const Ui& u, const Image& img, Point2 w) {
+  const Vec2 p = u.dev(w);
+  const auto x = static_cast<uint32_t>(std::lround(p.x)), y = static_cast<uint32_t>(std::lround(p.y));
+  REQUIRE(x < img.width);
+  REQUIRE(y < img.height);
+  const uint8_t* c = img.pixel(x, y);
+  return c[2] > 180 && c[2] > c[0] + 50;
+}
+// Block `g` dragged by its body so that its centre lands on world point `to` (a real pointer drag).
+void dragBlockOnto(Ui& u, doc::DeviceId g, Point2 to) {
+  const Node nd = u.node(g);
+  // Where a press takes the block (not a control of its face, once the face is laid out; not a port).
+  Point2 grip{nd.x + 0.5f * nd.w, nd.y + 6.0f};
+  bool found = false;
+  for (float fy = 0.04f; fy < 1.0f && !found; fy += 0.04f)
+    for (float fx = 0.5f; fx < 1.0f && !found; fx += 0.04f) {
+      const Point2 q{nd.x + fx * nd.w, nd.y + fy * nd.h};
+      const circuit::CanvasHit hit = u.canvas().hitTest(u.dev(q));
+      if (hit.kind == circuit::CanvasHit::Kind::Node && hit.index == u.view().scene().sceneNode[u.pp().nodeOf(g)] &&
+          u.canvas().faceParamAt(u.dev(q)).param.empty())
+        grip = q, found = true;
+    }
+  REQUIRE(found);
+  const Vec2 from = u.dev(grip), by{(to.x - (nd.x + 0.5f * nd.w)), (to.y - (nd.y + 0.5f * nd.h))};
+  u.d.move(from);
+  u.d.down(from);
+  for (int i = 1; i <= 8; ++i) u.d.move({from.x + by.x * static_cast<float>(i) / 8.0f, from.y + by.y * static_cast<float>(i) / 8.0f});
+  u.d.up({from.x + by.x, from.y + by.y});
+  u.settle(true);
+}
+}  // namespace
+
+TEST_CASE("ortho cables (CB.2): a block dragged onto a cable covers it — hidden there, the press is the block's; its ends and "
+          "the rest still show and take the pointer; selected, it stays under") {
+  Ui u;
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(2.4f, 0), "vca", "VCA");
+  const doc::DeviceId c = u.place(u.spot(1.2f, 1), "vca", "VCA");
+  const doc::WireId ab = u.cable(a, b);
+  const OrthoPath p0 = u.path(ab);
+  REQUIRE(p0.n == 2);  // (one row: a straight cable)
+  const Point2 mid{0.5f * (p0.p[0].x + p0.p[1].x), p0.p[0].y};
+  const uint32_t w = u.wireOf(ab);
+  {
+    const circuit::CanvasHit hit = u.canvas().hitTest(u.dev(mid));
+    CHECK(hit.kind == circuit::CanvasHit::Kind::Wire);
+    CHECK(hit.index == w);
+    const Image img = u.render();
+    CHECK(cableBlue(u, img, mid));
+  }
+  // c onto the cable's middle.
+  dragBlockOnto(u, c, mid);
+  const Node nc = u.node(c);
+  REQUIRE(mid.x > nc.x + 0.3f * nc.w);
+  REQUIRE(mid.x < nc.x + 0.7f * nc.w);
+  REQUIRE(mid.y > nc.y + 0.3f * nc.h);
+  REQUIRE(mid.y < nc.y + 0.7f * nc.h);
+  const OrthoPath p = u.path(ab);
+  CHECK(p.n == 2);  // the cable did not move: it runs under the block
+  const uint32_t w1 = u.wireOf(ab);
+  // Under the block (a quarter in from its left edge, on the cable's line: the face's dark dial): no cable, no hit.
+  const Point2 under{nc.x + 0.25f * nc.w, mid.y}, left{nc.x - 30.0f, mid.y}, right{nc.x + nc.w + 30.0f, mid.y};
+  {
+    const circuit::CanvasHit hit = u.canvas().hitTest(u.dev(under));
+    CHECK(hit.kind == circuit::CanvasHit::Kind::Node);
+    CHECK(hit.index == u.view().scene().sceneNode[u.pp().nodeOf(c)]);
+    CHECK(u.canvas().cableSegmentAt(u.dev(under)).wire == UINT32_MAX);
+    CHECK(u.view().canvas().edgeAt(u.dev(under)) == kNone);
+    for (const Point2 q : {left, right}) {
+      const circuit::CanvasHit beside = u.canvas().hitTest(u.dev(q));
+      CHECK(beside.kind == circuit::CanvasHit::Kind::Wire);
+      CHECK(beside.index == w1);
+    }
+    // Its end stubs: just outside the blocks it connects.
+    const circuit::CanvasHit stubA = u.canvas().hitTest(u.dev({p.p[0].x + 12.0f, p.p[0].y}));
+    const circuit::CanvasHit stubB = u.canvas().hitTest(u.dev({p.p[1].x - 12.0f, p.p[1].y}));
+    CHECK(stubA.kind == circuit::CanvasHit::Kind::Wire);
+    CHECK(stubB.kind == circuit::CanvasHit::Kind::Wire);
+  }
+  {
+    u.canvas().clearSelection();
+    u.settle();
+    const Image img = u.render();
+    CHECK_FALSE(cableBlue(u, img, under));
+    CHECK(cableBlue(u, img, left));
+    CHECK(cableBlue(u, img, right));
+    CHECK(cableBlue(u, img, {p.p[0].x + 12.0f, p.p[0].y}));  // the stubs reach their jacks
+    CHECK(cableBlue(u, img, {p.p[1].x - 12.0f, p.p[1].y}));
+    checkImage("ortho-under-module", img);
+  }
+  // A press on the covered stretch selects the block, not the cable; no document change.
+  {
+    const size_t h0 = u.history();
+    u.d.move(u.dev(under));
+    u.d.click(u.dev(under));
+    u.settle();
+    CHECK_FALSE(u.canvas().wireSelected(u.wireOf(ab)));
+    CHECK(u.history() == h0);
+  }
+  // Selected (a click beside the block), the cable and its halo stay under the block.
+  {
+    u.d.move(u.dev(left));
+    u.d.click(u.dev(left));
+    u.settle();
+    REQUIRE(u.canvas().wireSelected(u.wireOf(ab)));
+    const Image img = u.render();
+    // What is drawn at the covered point is the block's face: the same pixel with the cable selected or not.
+    u.canvas().clearSelection();
+    u.settle();
+    const Image plain = u.render();
+    const Vec2 dp = u.dev(under);
+    for (int dy = -6; dy <= 6; ++dy)
+      for (int dx = -6; dx <= 6; ++dx) {
+        const auto x = static_cast<uint32_t>(std::lround(dp.x) + dx), y = static_cast<uint32_t>(std::lround(dp.y) + dy);
+        const uint8_t *s = img.pixel(x, y), *q = plain.pixel(x, y);
+        CHECK(std::abs(int(s[0]) - int(q[0])) + std::abs(int(s[1]) - int(q[1])) + std::abs(int(s[2]) - int(q[2])) <= 6);
+      }
+  }
+  // Moved away again, the cable is whole.
+  dragBlockOnto(u, c, {mid.x, mid.y + 220.0f});
+  {
+    const circuit::CanvasHit hit = u.canvas().hitTest(u.dev(mid));
+    CHECK(hit.kind == circuit::CanvasHit::Kind::Wire);
+    const Image img = u.render();
+    CHECK(cableBlue(u, img, mid));
+  }
+}
+
+TEST_CASE("ortho cables (CB.2): the segment being dragged stays on top of a block it is dragged over") {
+  Ui u;
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(2.4f, 1.6f), "vca", "VCA");
+  const doc::DeviceId c = u.place(u.spot(0.6f, 0.9f), "vca", "VCA");
+  const doc::WireId ab = u.cable(a, b);
+  const Node nc = u.node(c);
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.advance(0.3);
+  // The vertical dragged left until it runs through c's box: still on top (and still the pointer's) while held.
+  const float target = nc.x + 0.25f * nc.w;
+  u.dragSegment(ab, kOrthoMid, {target - u.pos(ab), 0.0f}, false, mod::kAlt);
+  CHECK(u.pos(ab) == doctest::Approx(target).epsilon(0.01));
+  const Point2 on{u.pos(ab), nc.y + 0.5f * nc.h};
+  {
+    auto held = u.d.render();
+    REQUIRE(held.ok());
+    CHECK(cableBlue(u, *held, on));
+  }
+  u.d.up(u.dev({target, u.segMid(ab, kOrthoMid).y}), PointerButton::Left, mod::kAlt);
+  u.settle();
+  u.canvas().clearSelection();
+  u.settle();
+  // Released: under the block.
+  const Image img = u.render();
+  CHECK_FALSE(cableBlue(u, img, on));
+  CHECK(u.canvas().hitTest(u.dev(on)).kind == circuit::CanvasHit::Kind::Node);
+}
+
+TEST_CASE("render: ortho-arrows-2x — three arrows on the straights of a long Z, two round a short jog, one on a short cable") {
+  Ui u(2.0f);
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(1.5f, 0.7f), "vca", "VCA");
+  const doc::DeviceId c = u.place(u.spot(2.6f, 0.6f), "vca", "VCA"), e = u.place(u.spot(3.4f, 0.6f), "vca", "VCA");
+  (void)u.cable(a, b);  // a long Z
+  (void)u.cable(b, c);  // a short jog
+  (void)u.cable(c, e);  // a short cable
+  u.canvas().clearSelection();
+  u.settle();
+  checkImage("ortho-arrows-2x", u.render());
+}
+
+// ---- CB.2 item 5 (user 2026-12-09: "typing in 'zX' in tab menu while hovering over a cable should give you the option
+// to just append a z-x delay to that cable") ------------------------------------------------------------------------
+
+TEST_CASE("node menu (CB.2): the delay a query names — z5, z-5, z^-5, z⁻5; 1 … 65536; z, z0 and names are none") {
+  CHECK(ProjectPatchView::delayQuery("z5") == 5);
+  CHECK(ProjectPatchView::delayQuery("Z5") == 5);
+  CHECK(ProjectPatchView::delayQuery("z-5") == 5);
+  CHECK(ProjectPatchView::delayQuery("z^-5") == 5);
+  CHECK(ProjectPatchView::delayQuery("z\xE2\x81\xBB" "5") == 5);                   // z⁻5
+  CHECK(ProjectPatchView::delayQuery("z\xE2\x81\xBB\xC2\xB9\xC2\xB2") == 12);      // z⁻¹²
+  CHECK(ProjectPatchView::delayQuery("z\xE2\x81\xBB\xE2\x81\xB4\xE2\x81\xB0") == 40);  // z⁻⁴⁰
+  CHECK(ProjectPatchView::delayQuery("  z12 ") == 12);
+  CHECK(ProjectPatchView::delayQuery("z1") == 1);
+  CHECK(ProjectPatchView::delayQuery("z65536") == doc::kMathMaxDelay);
+  CHECK(ProjectPatchView::delayQuery("z65537") == 0);
+  CHECK(ProjectPatchView::delayQuery("z99999999999999999999") == 0);
+  CHECK(ProjectPatchView::delayQuery("z") == 0);
+  CHECK(ProjectPatchView::delayQuery("z0") == 0);
+  CHECK(ProjectPatchView::delayQuery("z-") == 0);
+  CHECK(ProjectPatchView::delayQuery("z^5") == 0);
+  CHECK(ProjectPatchView::delayQuery("z5x") == 0);
+  CHECK(ProjectPatchView::delayQuery("z 5") == 0);
+  CHECK(ProjectPatchView::delayQuery("zebra") == 0);
+  CHECK(ProjectPatchView::delayQuery("5") == 0);
+  CHECK(ProjectPatchView::delayQuery("") == 0);
+  CHECK(ProjectPatchView::delayChoice(5).equation == "A[-5]");
+}
+
+TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the cable runs through a Math module A[-5]; one undo "
+          "step; z and z0 show the normal results; with no cable the delay is placed like any module") {
+  Ui u;
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(1.8f, 1), "vca", "VCA");
+  const doc::WireId ab = u.cable(a, b);
+  auto typedFirst = [&] {
+    circuit::NodeMenu* m = u.menu();
+    REQUIRE(m != nullptr);
+    return m->typedOffer() != nullptr && m->highlighted() >= 0 &&
+           m->rows()[static_cast<size_t>(m->highlighted())].kind == circuit::NodeMenu::Row::Kind::Typed && m->highlighted() == 0;
+  };
+  // A point on the cable: the middle of its longest segment.
+  auto onCable = [&](doc::WireId id) {
+    const OrthoPath& p = u.path(id);
+    Point2 best = p.p[0];
+    float len = -1.0f;
+    for (uint32_t i = 0; i + 1 < p.n; ++i)
+      if (const float l = std::fabs(p.p[i + 1].x - p.p[i].x) + std::fabs(p.p[i + 1].y - p.p[i].y); l > len)
+        len = l, best = {0.5f * (p.p[i].x + p.p[i + 1].x), 0.5f * (p.p[i].y + p.p[i + 1].y)};
+    return best;
+  };
+  const size_t h0 = u.history();
+  u.d.move(u.dev(onCable(ab)));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  // `z` alone: the normal search (no offer); `z0`: none either.
+  u.d.type("z");
+  CHECK(u.menu()->typedOffer() == nullptr);
+  u.d.type("0");
+  CHECK(u.menu()->typedOffer() == nullptr);
+  CHECK(u.d.press("Backspace") != KeyResult::Unhandled);
+  u.d.type("5");
+  REQUIRE(typedFirst());
+  CHECK(u.menu()->typedOffer()->label == "Delay z^-5 (5 samples)");
+  CHECK(u.history() == h0);
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.history() == h0 + 1);  // ONE undo step
+  u.settle();
+  const doc::DeviceId m = u.newest();
+  REQUIRE(m.valid());
+  CHECK(m != a);
+  CHECK(m != b);
+  {
+    const std::optional<std::string> eq = doc::mathCircuitEquation(*u.ctx.doc(), m);
+    REQUIRE(eq.has_value());
+    CHECK(*eq == "A[-5]");
+  }
+  CHECK(u.wired(a, m));
+  CHECK(u.wired(m, b));
+  CHECK_FALSE(u.wired(a, b));
+  // Undo: the cable as it was, the module gone.
+  REQUIRE(u.ctx.undo());
+  u.settle(true);
+  CHECK(u.history() == h0);
+  CHECK(u.wired(a, b));
+  CHECK(doc::findDevice(*u.ctx.doc(), m).device == nullptr);
+
+  // No cable under the pointer: the entry is there too and places the module free, unwired.
+  const Point2 empty = u.spot(0.9f, 1.9f);
+  u.d.move(u.dev(empty));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  u.d.type("z^-1");
+  REQUIRE(typedFirst());
+  CHECK(u.menu()->typedOffer()->label == "Delay z^-1 (1 sample)");
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.history() == h0 + 1);
+  u.settle();
+  const doc::DeviceId z1 = u.newest();
+  {
+    const std::optional<std::string> eq = doc::mathCircuitEquation(*u.ctx.doc(), z1);
+    REQUIRE(eq.has_value());
+    CHECK(*eq == "A[-1]");
+  }
+  CHECK(u.wired(a, b));
+  CHECK_FALSE(u.wired(a, z1));
+  CHECK_FALSE(u.wired(z1, b));
+  const Node& nz = u.node(z1);
+  CHECK(std::fabs(nz.x + 0.5f * nz.w - empty.x) < 0.5f * nz.w + 1.0f);  // at the pointer
+  CHECK(std::fabs(nz.y + 0.5f * nz.h - empty.y) < 0.5f * nz.h + 1.0f);
+
+  // A lane cable takes it too (the delay goes into the ribbon).
+  const doc::DeviceId fan = u.place(u.spot(0, 2.6f), "lanes", "Lanes"), merge = u.place(u.spot(2, 3.2f), "merge", "Merge");
+  const doc::WireId fm = u.cable(fan, merge);
+  const size_t h1 = u.history();
+  u.d.move(u.dev(onCable(fm)));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  u.d.type("z-300");
+  REQUIRE(typedFirst());
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  u.settle();
+  CHECK(u.history() == h1 + 1);
+  const doc::DeviceId zl = u.newest();
+  {
+    const std::optional<std::string> eq = doc::mathCircuitEquation(*u.ctx.doc(), zl);
+    REQUIRE(eq.has_value());
+    CHECK(*eq == "A[-300]");
+  }
+  CHECK(u.wired(fan, zl));
+  CHECK(u.wired(zl, merge));
+  CHECK_FALSE(u.wired(fan, merge));
+}

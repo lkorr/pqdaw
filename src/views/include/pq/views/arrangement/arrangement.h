@@ -357,6 +357,16 @@ public:
   void zoomAt(float anchorX, double factor);
   // Scrolls by device px (positive = later).
   void scrollByPx(double devicePx);
+  // CB.2 (user 2026-12-09: "clicking the mouse button should let you drag the view around like you can in circuit
+  // view"): a MIDDLE-button drag pans the view, as it pans the circuit canvas — in time and through the tracks, 1:1
+  // under the pointer, no inertia; over clips, lanes, automation and the ruler alike (their widgets hand every pointer
+  // event here first: true = taken), nothing selected or edited. The press captures the pointer (a handled Down), so
+  // the drag goes on outside the view; the cursor is the canvas's pan cursor (Move) meanwhile. The view is where the
+  // press had it + the pointer's way since (so after running into an end — tick 0, the last track — it comes back
+  // with the pointer, not ahead of it).
+  bool panPointer(const ui::PointerEvent& e);
+  bool panning() const noexcept { return panOn_; }
+  void endPan() noexcept { panOn_ = false; }
   // Device x of a tick / tick at a device x (lanes and ruler share the axis).
   float xOfTick(double tick) const noexcept;
   double tickAtX(float deviceX) const noexcept;
@@ -684,6 +694,11 @@ private:
 
   double appliedStart_ = 0.0;  // TL.1: the window's start the axis was last drawn at (change detection only)
   double pxPerTick_ = arrangement_metrics::kDefaultPxPerTick;
+  bool panOn_ = false;  // CB.2: the press, and the view as it was then (the pan is relative to them)
+  bool panAnchored_ = false;
+  ui::Vec2 panPress_{0, 0};
+  double panOrigin_ = 0.0;
+  int32_t panScrollY_ = 0;
   int32_t axisW_ = 0;          // TL.1: the lanes' width (device px) at the last layout that gave them one
   float axisScale_ = 1.0f;
   std::optional<double> pinnedPpt_;

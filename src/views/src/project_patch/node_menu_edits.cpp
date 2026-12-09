@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -139,6 +140,67 @@ ProjectPatchView::NodeChoice ProjectPatchView::specChoice(std::string spec) {
   return c;
 }
 
+// CB.2: `z<n>` with an optional `^`, an optional minus (ASCII or the superscript ⁻), digits ASCII or superscript.
+uint32_t ProjectPatchView::delayQuery(std::string_view q) noexcept {
+  while (!q.empty() && q.front() == ' ') q.remove_prefix(1);
+  while (!q.empty() && q.back() == ' ') q.remove_suffix(1);
+  if (q.size() < 2 || (q[0] != 'z' && q[0] != 'Z')) return 0;
+  q.remove_prefix(1);
+  const bool power = q.front() == '^';  // (z^5 would be an advance: a power needs its minus)
+  if (power) q.remove_prefix(1);
+  if (q.starts_with("-")) q.remove_prefix(1);
+  else if (q.starts_with("\xE2\x81\xBB")) q.remove_prefix(3);  // ⁻
+  else if (power) return 0;
+  if (q.empty()) return 0;
+  uint64_t n = 0;
+  while (!q.empty()) {
+    int digit = -1;
+    if (q[0] >= '0' && q[0] <= '9') {
+      digit = q[0] - '0';
+      q.remove_prefix(1);
+    } else if (q.starts_with("\xC2\xB9")) {  // ¹
+      digit = 1, q.remove_prefix(2);
+    } else if (q.starts_with("\xC2\xB2") || q.starts_with("\xC2\xB3")) {  // ² ³
+      digit = q[1] == '\xB2' ? 2 : 3, q.remove_prefix(2);
+    } else if (q.size() >= 3 && q[0] == '\xE2' && q[1] == '\x81' && (q[2] == '\xB0' || (q[2] >= '\xB4' && q[2] <= '\xB9'))) {  // ⁰ ⁴ … ⁹
+      digit = q[2] == '\xB0' ? 0 : 4 + (static_cast<unsigned char>(q[2]) - 0xB4), q.remove_prefix(3);
+    }
+    if (digit < 0) return 0;
+    n = n * 10 + static_cast<uint64_t>(digit);
+    if (n > doc::kMathMaxDelay) return 0;
+  }
+  return static_cast<uint32_t>(n);
+}
+
+ProjectPatchView::NodeChoice ProjectPatchView::delayChoice(uint32_t samples) {
+  NodeChoice c;
+  c.item = circuit::NodeItem::Module;
+  c.id = "math";
+  c.name = "Delay z^-" + std::to_string(samples);
+  c.equation = "A[-" + std::to_string(samples) + "]";
+  return c;
+}
+
+namespace {
+// CB.2: the node menu's typed offer for a delay query, and what choosing it places (`place`: the menu's own way —
+// spawned at the pointer, or inserted into the cable it was opened over).
+void offerDelay(circuit::NodeMenuOptions& o, std::function<void(const ProjectPatchView::NodeChoice&)> place) {
+  o.typed = [](const std::string& q) -> std::optional<circuit::NodeMenuOptions::TypedOffer> {
+    const uint32_t n = ProjectPatchView::delayQuery(q);
+    if (n == 0) return std::nullopt;
+    circuit::NodeMenuOptions::TypedOffer t;
+    t.label = "Delay z^-" + std::to_string(n) + " (" + std::to_string(n) + (n == 1 ? " sample)" : " samples)");
+    t.chip = "DELAY";
+    t.description = "A Math module whose equation is A[-" + std::to_string(n) + "]: its input " + std::to_string(n) +
+                    (n == 1 ? " sample" : " samples") + " late. Over a cable it goes into that cable.";
+    return t;
+  };
+  o.onTyped = [place = std::move(place)](const std::string& q) {
+    if (const uint32_t n = ProjectPatchView::delayQuery(q); n != 0) place(ProjectPatchView::delayChoice(n));
+  };
+}
+}  // namespace
+
 circuit::MainPorts ProjectPatchView::mainPorts(doc::DeviceId device) const {
   const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
   return d != nullptr ? doc::mainPortsOf(*d, ctx_.deviceLibrary()) : circuit::MainPorts{};
@@ -268,6 +330,11 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     }
     id = add->devices.front();
     if (!composed->add(add)) {
+      ctx_.setStatus(label + ": " + composed->why);
+      return {};
+    }
+    // CB.2: a Math module placed with its equation (the delay a `z5` query names), in the same step.
+    if (!c.equation.empty() && !composed->add(doc::ops::setMathEquation(composed->doc(), composed->ids(), id, c.equation))) {
       ctx_.setStatus(label + ": " + composed->why);
       return {};
     }
@@ -780,6 +847,10 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
       ctx_.setStatus(label + ": " + composed->why);
       return false;
     }
+    if (!c.equation.empty() && !composed->add(doc::ops::setMathEquation(composed->doc(), composed->ids(), id, c.equation))) {  // CB.2
+      ctx_.setStatus(label + ": " + composed->why);
+      return false;
+    }
   }
   Composer& k = *composed;
   if (group.valid() && !k.add(doc::SetDeviceGroup{id, group})) {
@@ -1046,6 +1117,9 @@ circuit::NodeMenu* ProjectPatchView::openSpawnMenu(Vec2 at, const SpawnLink& lin
   o.onSpec = [this, alive, world, link](const std::string& s) {
     if (!alive.expired()) (void)spawnNode(specChoice(s), world, link);
   };
+  offerDelay(o, [this, alive, world, link](const NodeChoice& c) {  // CB.2: `z5`
+    if (!alive.expired()) (void)spawnNode(c, world, link);
+  });
   // TX.node-menu-fix1: a cable dropped here hangs from its port to the menu until it closes; the spawned node's cable
   // then takes its motion over (the drop runs before the pick, the cable goes at the next frame).
   o.onClosed = [this, alive] {
@@ -1131,6 +1205,12 @@ circuit::NodeMenu* ProjectPatchView::openInsertMenu(uint32_t edge, Vec2 at) {
     if (alive.expired()) return;
     if (const uint32_t i = resolve(); i != kNone) (void)insertOnEdge(i, specChoice(s), world);
   };
+  // CB.2: `z5` over a cable: the delay goes into it (not a notes cable: a Math module takes no notes).
+  if (kind != EdgeKind::Notes)
+    offerDelay(o, [this, alive, resolve, world](const NodeChoice& c) {
+      if (alive.expired()) return;
+      if (const uint32_t i = resolve(); i != kNone) (void)insertOnEdge(i, c, world);
+    });
   circuit::NodeMenu* m = circuit::openNodeMenu(*canvas_, at, std::move(o));
   if (m == nullptr) {  // no overlay: nothing to show it in
     spawnMark_.reset();

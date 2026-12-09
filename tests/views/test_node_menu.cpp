@@ -1961,8 +1961,13 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
     CHECK(std::fabs(vca.x + vca.w * 0.5f - pointer.x) < 1.0f);  // nothing there: at the pointer
     // (CB.1: the cable's vertical is short and near the band's top: the block is kept inside the band, so it covers
     // the pointer rather than being centred on it — the rope used to sag to where there was room)
+    // CB.2 (checked with the numbers: pointer y 1068, block 138 tall at its spawn scale 1.15, band top 1000 + the 20 of
+    // its title strip): centred on the pointer its top would be at 999 — 21 above the title strip's bottom — and
+    // placeAt never puts a block above that ("never above its band's title strip"): so it is exactly there. Not the
+    // cable's doing: the rope only happened to sag further down the band.
     CHECK(pointer.y >= vca.y);
     CHECK(pointer.y <= vca.y + vca.h);
+    CHECK(std::fabs(vca.y - std::max(pointer.y - 0.5f * vca.h, lb.y + metrics::kTitle)) < 1.0f);
     // The lane's cable now into the VCA, still from the lane's left end.
     bool found = false;
     for (const Edge& f : q.edges)

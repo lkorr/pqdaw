@@ -289,4 +289,127 @@ void orthoLanes(std::span<const OrthoEnds> ends, std::span<const OrthoRoute> man
   }
 }
 
+// ---- CB.2: flow arrows ----
+namespace {
+struct Stretch {
+  float start = 0.0f, len = 0.0f;  // the segment's arc position and length (along the corners)
+  float lo = 0.0f, hi = -1.0f;     // its straight stretch for the mark (hi < lo: none)
+  float room = -1.0f;              // … how much of it is straight for the mark at all (the longest: by this)
+  bool ok() const noexcept { return hi >= lo; }
+};
+// The path's segments' straight stretches for a mark `half` long to each side, kept `clear` (≥ half) from the corners'
+// arcs where a segment has the room — else the middle of the room it has with `half`; returns the path's length.
+float stretchesOf(const graph::Point2* p, uint32_t n, float corner, float half, float clear, float endMargin, Stretch* st) noexcept {
+  float total = 0.0f;
+  const uint32_t m = n - 1;
+  for (uint32_t k = 0; k < m; ++k) {
+    st[k].start = total;
+    st[k].len = std::fabs(p[k + 1].x - p[k].x) + std::fabs(p[k + 1].y - p[k].y);  // (axis-aligned)
+    total += st[k].len;
+  }
+  auto radius = [&](uint32_t a, uint32_t b, float keep) {  // what the corner between segments a and b takes of each
+    const bool straightOn = (p[a].x == p[a + 1].x) == (p[b].x == p[b + 1].x) && st[a].len > 0.0f && st[b].len > 0.0f;
+    return straightOn ? 0.0f : std::min({corner, 0.5f * st[a].len, 0.5f * st[b].len}) + keep;
+  };
+  for (uint32_t k = 0; k < m; ++k) {
+    // The room it has at all (half clear), then — where that is roomy enough — the stretch kept `clear` of the arcs;
+    // else the middle of the room.
+    const float lo = k == 0 ? endMargin + half : radius(k - 1, k, half);
+    const float hi = st[k].len - (k + 1 == m ? endMargin + half : radius(k, k + 1, half));
+    st[k].room = st[k].len > 0.0f ? hi - lo : -1.0f;
+    const float more = std::max(clear, half) - half;
+    if (hi - lo >= 2.0f * more) st[k].lo = lo + more, st[k].hi = hi - more;
+    else st[k].lo = st[k].hi = 0.5f * (lo + hi);
+    if (st[k].room < 0.0f) st[k].room = -1.0f, st[k].hi = st[k].lo - 1.0f;
+  }
+  return total;
+}
+OrthoMark markOn(const graph::Point2* p, uint32_t k, const Stretch& s, float t) noexcept {
+  OrthoMark m;
+  const float f = s.len > 0.0f ? t / s.len : 0.0f;
+  m.at = {p[k].x + (p[k + 1].x - p[k].x) * f, p[k].y + (p[k + 1].y - p[k].y) * f};
+  m.seg = static_cast<uint8_t>(k);
+  m.dir = orthoDirOf(p[k + 1].x - p[k].x, p[k + 1].y - p[k].y);
+  return m;
+}
+bool straightAt(const graph::Point2* p, uint32_t n, const Stretch* st, float total, float frac, OrthoMark& out, bool* slid) noexcept {
+  const uint32_t m = n - 1;
+  const float d = std::clamp(frac, 0.0f, 1.0f) * total;
+  uint32_t k = 0;
+  while (k + 1 < m && d > st[k].start + st[k].len) ++k;
+  const float t = d - st[k].start;
+  if (slid != nullptr) *slid = !(st[k].ok() && t >= st[k].lo && t <= st[k].hi);
+  if (st[k].ok()) {
+    // On a corner's arc: the nearest straight place — on its own segment, or just past the corner on the next one
+    // (equally near: the one further from the path's middle, so the two thirds of a symmetric path stay symmetric).
+    const float own = std::clamp(t, st[k].lo, st[k].hi);
+    const float ownArc = st[k].start + own;
+    uint32_t j = k;
+    float at = own;
+    if (t < st[k].lo && k > 0 && st[k - 1].ok()) j = k - 1, at = st[k - 1].hi;
+    else if (t > st[k].hi && k + 1 < m && st[k + 1].ok()) j = k + 1, at = st[k + 1].lo;
+    if (j != k) {
+      const float otherArc = st[j].start + at;
+      const float d0 = std::fabs(ownArc - d), d1 = std::fabs(otherArc - d);
+      const bool other = d1 < d0 - 1e-3f || (d1 <= d0 + 1e-3f && std::fabs(otherArc - 0.5f * total) > std::fabs(ownArc - 0.5f * total));
+      if (!other) j = k, at = own;
+    }
+    out = markOn(p, j, st[j], at);
+    return true;
+  }
+  // Its segment has no straight stretch: the middle of the longer neighbour that has one (ties: the nearer corner's).
+  const bool before = k > 0 && st[k - 1].ok(), after = k + 1 < m && st[k + 1].ok();
+  if (!before && !after) return false;
+  const float lb = before ? st[k - 1].room : -1.0f, la = after ? st[k + 1].room : -1.0f;
+  const uint32_t j = lb > la || (lb == la && t < 0.5f * st[k].len) ? k - 1 : k + 1;
+  out = markOn(p, j, st[j], 0.5f * (st[j].lo + st[j].hi));
+  return true;
+}
+}  // namespace
+
+bool orthoStraightAt(const graph::Point2* p, uint32_t n, float frac, float corner, float half, float endMargin, OrthoMark& out,
+                     bool* slid) noexcept {
+  if (n < 2 || n > kOrthoMaxPoints) return false;
+  Stretch st[kOrthoMaxPoints];
+  const float total = stretchesOf(p, n, corner, half, half, endMargin, st);
+  return straightAt(p, n, st, total, frac, out, slid);
+}
+
+OrthoArrows orthoArrows(const graph::Point2* p, uint32_t n, float corner, float arrowLen, float endMargin) noexcept {
+  OrthoArrows out;
+  if (n < 2 || n > kOrthoMaxPoints || arrowLen <= 0.0f) return out;
+  Stretch st[kOrthoMaxPoints];
+  const float total = stretchesOf(p, n, corner, 0.5f * arrowLen, kOrthoArrowClear * arrowLen, endMargin, st);
+  if (total < kOrthoArrowOne * arrowLen) return out;
+  auto arcOf = [&](const OrthoMark& m) {
+    return st[m.seg].start + std::fabs(m.at.x - p[m.seg].x) + std::fabs(m.at.y - p[m.seg].y);
+  };
+  if (total >= kOrthoArrowsThree * arrowLen) {
+    OrthoMark got[3];
+    bool have[3] = {false, false, false}, slid[3] = {false, false, false}, keep[3] = {false, false, false};
+    const float fr[3] = {1.0f / 3.0f, 0.5f, 2.0f / 3.0f};
+    for (int i = 0; i < 3; ++i) {
+      have[i] = straightAt(p, n, st, total, fr[i], got[i], &slid[i]);
+      keep[i] = have[i] && !slid[i];  // those in their place stay
+    }
+    // Then those that slid (the thirds before the middle), each only clear of what is kept so far.
+    for (const int i : {0, 2, 1}) {
+      if (!have[i] || !slid[i]) continue;
+      bool clear = true;
+      for (int j = 0; j < 3; ++j)
+        if (keep[j] && (got[j].seg == got[i].seg || std::fabs(arcOf(got[j]) - arcOf(got[i])) < kOrthoArrowGap * arrowLen)) clear = false;
+      keep[i] = clear;
+    }
+    for (int i = 0; i < 3; ++i)
+      if (keep[i]) out.a[out.n++] = got[i];
+    if (out.n > 0) return out;
+  }
+  // One: the middle of the longest straight stretch.
+  int best = -1;
+  for (uint32_t k = 0; k + 1 < n; ++k)
+    if (st[k].ok() && (best < 0 || st[k].room > st[best].room)) best = static_cast<int>(k);
+  if (best >= 0) out.a[out.n++] = markOn(p, static_cast<uint32_t>(best), st[best], 0.5f * (st[best].lo + st[best].hi));
+  return out;
+}
+
 }  // namespace pq::views::circuit
