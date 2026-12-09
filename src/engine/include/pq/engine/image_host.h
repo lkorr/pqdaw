@@ -261,6 +261,8 @@ public:
   uint32_t numSegments() const noexcept { return static_cast<uint32_t>(segs_.size()); }
   bool segmentAsleep(uint32_t segment) const noexcept { return segment < segs_.size() && segs_[segment].asleep; }
   const SleepStats& sleepStats() const noexcept { return sleepStats_; }
+  // MX.19 (ProgramImage::stateReset): forget what the sleep plan and the param pass knew of the state. RT-safe.
+  void stateReset() noexcept;
   void countLoopSubBlocks(uint64_t subBlocks, uint64_t queries) noexcept {  // RT-safe: FD.1b (the interpreter)
     sleepStats_.loopSubBlocks += subBlocks;
     sleepStats_.loopBoundQueries += queries;

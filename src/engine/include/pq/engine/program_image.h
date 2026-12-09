@@ -244,6 +244,10 @@ public:
   virtual uint64_t rejectedBlocks() const noexcept = 0;
   // T1.x-silence: the image's sleep statistics (null: the image does not sleep). RT-safe.
   virtual const SleepStats* sleepStats() const noexcept { return nullptr; }
+  // MX.19: entries of stateArena() were just put back to their initial state (executeReset, at a block boundary on the
+  // audio thread): the image drops whatever it derived from the old state (sleep marks, a delay's scan positions) and
+  // runs its next block as a fresh image runs its first. RT-safe.
+  virtual void stateReset() noexcept {}
   // T4.5 (pq/engine/inspect.h): binds the image's probes (Schedule::probes, by id) to their taps and the image to a
   // cost meter. Not RT-safe: call before the image is published (the bound taps and meter must outlive it). False:
   // the image cannot be inspected (nothing is bound).

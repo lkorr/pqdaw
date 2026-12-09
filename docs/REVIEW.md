@@ -3718,3 +3718,13 @@ Per display (how it was drawn → what was wrong → what changed):
   hovering. (5) The path (crumbs) shows only while an area takes half the view. (6) A round A == B inside a Math module
   has no Tolerance control of its own (it reads the enclosing module's, as before).
 - Not checked live in the app.
+
+## 2026-12-09 · MX.19 · Math Reset (task/MX.19-math-reset)
+- **Math face**: a "Reset" button (caption "State") in the foot between Tolerance and Out. After a feedback loop blows up
+  (output stuck at inf / NaN), click it: the module plays again from rest at once — no recompile, no undo step. What the
+  blown-up signal reached and broke (a filter after it, the master) is cleared too; anything still healthy keeps its
+  state (a reverb tail, a sibling delay).
+- **Any block's menu**: "Reset State" does the same for that block (the compact faces inside a Math module use this).
+- Golden to look at: math-face-reset-1x (new); 42 Math goldens moved only by the button (2 viewed).
+- Unsure: (1) the button is always shown, never highlighted when stuck; (2) the caption "State" above "Reset".
+- Not checked live in the app.

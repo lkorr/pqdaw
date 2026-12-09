@@ -5211,6 +5211,8 @@ out.wires = withLinks(wp.states, *cables, pl);
   // SL.3 (lower.h "Replicated groups"): what names a cable or a block names the DOCUMENT's — a lane instance's copy is
   // the cable / block it copies; a helper cable is the cable it is part of, or every cable into the block it serves (the
   // lane cable into the group, the cables into a control).
+  out.replicaBase = cables->replicas.base;  // MX.19
+  out.replicaHelperBase = cables->replicas.helperBase;
   if (const LaneReplicas& reps = cables->replicas; reps.any()) {
     std::vector<WireEnd> ends;
     ends.reserve(out.wireEnds.size());

@@ -502,3 +502,27 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   is its face from the sketch level on (`Node::mathOp`: boxZoom = sketchZoom). MX.15's "Delay n" row is gone (a delay
   module is z⁻ⁿ; n is typed with its equation).
 - Tests: tests/views/test_deep_zoom.cpp (real dispatch), tests/document/test_math_circuit.cpp "MX.18 …".
+
+## MX.19 Reset: a module's running state back to rest, live (user 2026-12-09)
+- Why delete + undo "fixed" a blown-up loop: the recompile gave the track's unit an image whose unchanged nodes take
+  their state over BY KEY (T1.9), so it did not clear what the NaN reached further on (a one-pole after the module, the
+  master's state) either; only the deleted module came back fresh. Measured (tests/app/test_state_reset.cpp): after
+  `A + 1.5 · y[−1]` blew up, inf sat in its y[−1], in the one-pole it fed and in the master's one-pole; B back to 0.5
+  changes nothing (inf · 0.5).
+- Engine (general, any block): `ProjectProgram::resetState(unit, keys, downstream)` → the unit's own task, at its next
+  block not crossfading, writes `initStateEntry` (what a fresh image holds) into its CURRENT image's entries of those
+  keys — every voice group and channel — and the `downstream` keys too only while a bus channel it produced in the last
+  block was non-finite; `ProgramImage::stateReset` (sleep marks, delay scans, first-block param pass). No compile, no
+  swap, no fade; param ramps (side table) untouched.
+- Link (`project_link_reset.cpp`): the block, its members at any depth and the cables into them → own keys; what their
+  nodes reach in the unit → downstream keys; every unit reading a bus they write (returns, sends, the master), and so
+  on → downstream keys from its `in bus<k>` (orchestrator's call: a master that latched the NaN is what the button has
+  to fix; a healthy one keeps its state).
+- UI: "Reset" (caption "State") in the full face's foot, kind `reset` (panel.h kResetKind, modules.h kMathResetId); every
+  block menu's "Reset State". No undo step. The compact face has none (block menu). No "stuck" highlight (no cheap
+  signal without audio-thread work). No engine guard silences non-finite output today; none added.
+- Tests: tests/engine/test_parallel.cpp "MX.19 oracle" (bit for bit at every thread count; A after the reset == a fresh
+  A; per-voice lanes; C and the master reset only while non-finite; sibling untouched); tests/app/test_state_reset.cpp
+  (interp + JIT through the link: the equation from zero state, no compile / JIT image, the sibling comb's tail, the
+  healthy case); tests/views/test_math_reset.cpp (button and menu by real dispatch, golden math-face-reset-1x).
+- Not tested: a lane-replicated module's copies (mapped through `LoweredProject::replicaBase`, not exercised).

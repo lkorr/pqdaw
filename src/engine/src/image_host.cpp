@@ -19,6 +19,7 @@
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/oversample.h"
+#include "pq/engine/state_transfer.h"
 #include "pq/graph/atoms.h"
 
 namespace pq::engine::host {
@@ -713,18 +714,8 @@ bool ImageHost::layoutMemory(const g::Schedule& s, uint32_t extraBufFloats) {
     if (e.offset + e.size > limit) return fail("state entry outside its arena");
     if (e.side && e.tag.kernel != static_cast<uint16_t>(dsp::Atom::ParamRamp)) return fail("side state of another atom");
     if (e.tag.kernel == g::StateTag::kSolveGuess) continue;  // zeros
-    const auto atom = static_cast<dsp::Atom>(e.tag.kernel);
-    if (e.arena == g::Poly::Global) {
-      dsp::initState(atom, statePtr(e, 0), e.init);
-      continue;
-    }
-    for (uint32_t gi = 0; gi < G; ++gi) {
-      dsp::StateInit init = e.init;
-      // Voice groups get distinct noise: the group index is mixed into the seed (lanes are mixed by dsp).
-      if (atom == dsp::Atom::Noise) init.seed += gi * 0x9E3779B9u;
-      init.voiceGroup = gi;  // TMM.2: wavetable_pos / voice_tap write their group's tap record
-      dsp::initState(atom, statePtr(e, gi), init);
-    }
+    // (MX.19: initStateEntry is also what a state reset writes, so a reset entry is exactly a fresh one.)
+    for (uint32_t gi = 0; gi < (e.arena == g::Poly::Global ? 1u : G); ++gi) initStateEntry(e, statePtr(e, gi), gi);
   }
   return true;
 }
@@ -1515,6 +1506,26 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
       for (uint32_t k = g.firstTap; k < g.firstTap + g.numTaps; ++k) segTaps_[k]->write(&zero, 1, frames, 1u);
     }
   }
+}
+
+// MX.19: the arena was rewritten under the image (ProjectProgram::resetState): nothing it knew about its state holds.
+// Every segment wakes with no small / flushed marks and its delay scans start afresh (a reset ring's positions start
+// at 0 again), and the next block counts as a first one (every param changed: memo regions and ramps run as in a
+// fresh image's first block). The block after then decides sleep from the reset state as usual.
+void ImageHost::stateReset() noexcept {  // RT-safe
+  for (SegRun& g : segs_) {
+    g.asleep = false;
+    g.skip = false;
+    g.settled = false;
+    g.clean = true;
+    if (g.flag != nullptr) *g.flag = 0u;
+  }
+  asleepSegs_ = 0;
+  for (SegState& st : segStates_) {
+    st.known = false;
+    st.small = st.flushed = false;
+  }
+  firstBlock_ = true;
 }
 
 void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent) noexcept {  // RT-safe

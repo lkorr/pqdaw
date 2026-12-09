@@ -711,6 +711,18 @@ public:
   void listenMidiNotes(bool on) override;          // TU.2b: see "Live input" in the file comment
   std::span<const views::LiveMidiNote> liveMidiNotes() override { return midiHeld_; }
   void panic() override;                          // M6 review L16: engine::Engine::panic
+  // MX.19 (project_link_reset.cpp): TransportPort::resetDeviceState — the keys of every node the block, its members at
+  // any depth and the cables into them lowered to (in each unit running its track), reset at the unit's next block
+  // (engine::ProjectProgram::resetState). UI thread. Handed over at once unless a compile holds the compile path, then
+  // by the next drain (the worker's, or flush()).
+  bool resetDeviceState(uint32_t deviceId) override;
+  // MX.19: what a reset of a block hands one unit: the keys of the block's own nodes, and of the nodes its signal
+  // reaches downstream in that unit (reset only while the unit's output is non-finite: ProjectProgram "State reset").
+  struct ResetKeys {
+    uint32_t unit = 0;
+    std::vector<uint64_t> own, downstream;  // sorted, disjoint
+  };
+  std::vector<ResetKeys> resetKeys(uint32_t deviceId);  // (tests) UI thread
   // T6.6 / T6.7: Record (see "Recording" in the file comment).
   void record(Ticks from) override;
   std::optional<Ticks> recordingTick() override;  // AR.1: see "Recording" in the file comment
@@ -1066,6 +1078,15 @@ private:
   // room a publish needs; when it does not run (Engine::audioStopped), it stops at the first publish that needs it
   // and leaves the rest queued: ok() with `drained` false. An error drops the queue (a compile then rebuilds).
   Status drainDeferred(bool& drained);
+  // MX.19: a reset asked for: the track holding the block and the document entities whose nodes it resets (sorted).
+  struct ResetRequest {
+    uint32_t track = 0;
+    std::vector<uint32_t> entities;
+  };
+  ResetRequest resetRequest(uint32_t deviceId) const;  // UI thread (current_); entities empty: no such block
+  // compileMutex_ held: the keys of the request per unit of the current compile.
+  std::vector<ResetKeys> resetKeysLocked(const ResetRequest& r) const;
+  bool drainResets();  // compileMutex_ held: hands the queued requests over; true: none left waiting
   void setError(std::string message);
   void collectIdle();  // UI thread: collect() at most every 200 ms
   bool holdForJit(uint32_t unit, const std::shared_ptr<const graph::Schedule>& previous);  // compileMutex_ held
@@ -1516,7 +1537,8 @@ private:
   std::mutex compileMutex_;
   std::deque<Deferred> deferred_;                 // compileMutex_; see drainDeferred
   std::vector<ParkedJit> parked_;                 // compileMutex_ (M4 review M1)
-  std::atomic<bool> anyDeferred_{false};          // deferred_ or parked_ is not empty (read by the worker unlocked)
+  std::atomic<bool> anyDeferred_{false};          // deferred_ or parked_ (MX.19: or resetQueue_) is not empty (read by the worker unlocked)
+  std::vector<ResetRequest> resetQueue_;          // MX.19 (mutex_): resets not handed to the program yet
   std::vector<std::shared_ptr<const graph::Schedule>> jitDone_;  // schedules with a JIT image (or a failed JIT)
   std::vector<std::shared_ptr<const graph::Schedule>> jitFirst_;  // ... with a quick first JIT image only (Q111 C)
   // Schedules whose unit plays a JIT image: published ones, and held ones (interpretBudget: the unit still plays an

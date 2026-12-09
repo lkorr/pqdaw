@@ -2918,6 +2918,8 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
                                 {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
   p.elements.push_back(styled(menu(element(4, "menu", 8, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
                               {styleText("label", "Oversample")}));
+  // MX.19: Reset (the running state: a feedback loop that blew up plays again from rest; no undo step).
+  p.elements.push_back(styled(element(kMathResetId, kResetKind.data(), 168, foot, 56, 28, dataBinding(r.group)), {styleText("label", "State")}));
   p.elements.push_back(styled(caption(6, 244, foot + 8, 32, 12, "Out"), {styleText("align", "right")}));
   // MX.4: the inputs and Out are JACKS (panel.h "jack"): the project patch puts the closed block's pins on them — A the
   // group's main input (the chain input), another letter its child group's main input, Out the group's output.

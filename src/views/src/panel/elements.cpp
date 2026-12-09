@@ -2111,6 +2111,7 @@ void registerGeneric() {
     registerConvElements(reg);  // CV.2
     registerPanCurveElement(reg);  // SI.2
     registerCrossoverElements(reg);  // MB.2
+    registerResetElement(reg);  // MX.19
   });
 }
 

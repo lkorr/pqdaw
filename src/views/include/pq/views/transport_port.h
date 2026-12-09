@@ -47,6 +47,11 @@
 //   panic()             M6 review L16 (transport.panic, Ctrl+Shift+Space): all notes off on every instrument slot,
 //                       every held live note released, every live source's pitch bend and sustain reset. Default:
 //                       nothing.
+//   resetDeviceState(id) MX.19: the running state of block `id` and everything inside it (a group's members at any
+//                       depth, the cables between them: delays, filter memories, feedback, accumulators) back to what a
+//                       fresh compile starts with, at the next audio block, without a recompile; the rest of the project
+//                       keeps playing untouched. Not a document change (no undo step). False: nothing runs it now.
+//                       Default: false.
 //   outputLatencyMs()   T6.6: how late the output is behind the transport (the PDC total), ms. Default 0.
 //   trackLatencyMs(id)  T6.6: how late track `id`'s output is (its compensated latency, Track Delay included), ms.
 //   audioInputChannels()   T6.7: the open device's input channels (the strips' input chooser). Default 0.
@@ -148,6 +153,10 @@ public:
     return false;
   }
   virtual void panic() {}
+  virtual bool resetDeviceState(uint32_t deviceId) {  // MX.19
+    (void)deviceId;
+    return false;
+  }
   virtual double outputLatencyMs() { return 0.0; }
   virtual uint32_t audioInputChannels() { return 0; }
   virtual bool recordingOverlay(RecordingOverlay& out) {

@@ -19,6 +19,7 @@ pq_add_module(pq_app
     src/editor_capture.cpp  # VP.6: Windows.Graphics.Capture of the hidden editors → D3D11 shared textures
     src/gl_capture.cpp  # VP.6c: OpenGL presents of hidden editors copied in-process (swap hooks, NV_DX_interop2)
     src/project_link_cost.cpp
+    src/project_link_reset.cpp  # MX.19: a block state reset (no recompile)
     src/project_link_ji.cpp
     src/note_stage_render.cpp  # AP.7: the note devices offline (the roll preview, Flatten to clip)
     src/project_link_latency.cpp

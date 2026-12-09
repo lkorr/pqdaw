@@ -145,6 +145,22 @@
 // blocks on the pool keep running late (a preempted worker) back to the serial path; a serial block whose wall time
 // jumps while the gate is closed re-measures and re-ranks at once. Output is
 // bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
+//
+// ---- State reset (MX.19; pq/engine/state_transfer.h "State reset") -----------------------------------------------
+// resetState(unit, keys, downstream) (non-RT, serialised with publish) hands the unit two lists of state keys. In the
+// unit's own slot of the next image block in which it is not crossfading (MT.1: inside its task, so only the unit's
+// own memory is written, whatever thread runs it), the audio thread resets every entry of its CURRENT image's layout
+// with one of `keys` to the image's initial state (executeReset: every voice group, every channel) — and with one of
+// `downstream` too when a bus channel the unit produced in the last block holds a non-finite sample (a NaN / inf that
+// left the reset part has reached what it feeds and latched in its state; a finite output leaves them their state, a
+// reverb's tail). Then it tells the image
+// (ProgramImage::stateReset: its sleep marks and param pass start afresh) and runs the unit (an idle / dormant unit is
+// woken). Nothing is compiled, swapped or faded; the other units and the rest of the unit keep their state. Keys are
+// stable across recompiles, so a reset requested while an image of the unit is still queued resets the image current
+// when it is taken (a later swap carries the reset state over). Hand-over: one pointer per unit (Unit::reset), taken
+// by the unit's next run; a request while the previous one is untaken is refused (Overflow: retry). Cost: one atomic
+// load per unit per block; a taken reset is one pass over the layout plus initState of the reset entries (and a scan
+// of the unit's own bus channels' last block when `downstream` is not empty).
 
 #include <array>
 #include <atomic>
@@ -317,6 +333,10 @@ struct UnitStats {
   uint64_t transferBytes = 0;   // last swap
   uint64_t sequence = 0;        // the current image's publish sequence (1, 2, …)
   uint64_t idleBlocks = 0;      // image blocks skipped as an idle unit (T3.17-fix2)
+  uint64_t resets = 0;          // MX.19: state resets taken
+  uint32_t resetEntries = 0;    // MX.19: the last one's layout entries reset
+  uint64_t resetBytes = 0;      // MX.19: … and the bytes it wrote
+  uint64_t downstreamResets = 0;  // MX.19: resets that also reset the downstream keys (the output was non-finite)
 };
 
 struct ProjectStats {
@@ -433,6 +453,12 @@ public:
   uint64_t imagesFreed() const;
   // Non-RT: the unit's last published image (its stateLayout() is the next compile's ScheduleOptions::previous).
   const ProgramImage* lastPublished(uint32_t unit) const;
+  // MX.19 (see "State reset"). Non-RT (serialised with publish). The keys need not be sorted. Returns the request's
+  // sequence (1, 2, … per unit). Errors: no such unit (InvalidArgument); its previous reset not taken yet (Overflow:
+  // retry after a block).
+  Result<uint64_t> resetState(uint32_t unit, std::span<const uint64_t> keys, std::span<const uint64_t> downstream = {});
+  // Non-RT: the sequence of the unit's last reset the audio thread took (0: none yet).
+  uint64_t resetsTaken(uint32_t unit) const;
 
   // One device block (any frame count: split into image blocks of maxBlockFrames). RT-safe; run it with FTZ/DAZ.
   void process(const AudioBlock& block) noexcept;
@@ -507,6 +533,7 @@ private:
   struct Compensation;
   struct Graph;        // MT.1
   struct WorkerLocal;  // MT.1: what each thread of a block has for itself (its ProcessContext, its track inputs)
+  struct Reset;        // MX.19
   ProjectProgram(const ProjectConfig& config, ProjectLayout layout);
   static void onBlock(void* self, const AudioBlock& b) noexcept { static_cast<ProjectProgram*>(self)->process(b); }
   // RT.2: its slots' input pointers (in the table of the thread that ran it) back to null. RT-safe
@@ -539,6 +566,7 @@ private:
   float unitPeak(const Slot& s) const noexcept;
   bool computeQuiet() const noexcept;
   bool runUnit(Unit& u, const Slot& s, uint32_t frames, int64_t time, WorkerLocal& w) noexcept;  // true: a fade
+  void takeReset(Unit& u, const Slot& s) noexcept;  // MX.19: the unit's pending reset, if its image may take it now
   // MT.1, RT.
   void adoptGraphs() noexcept;
   void preamble(uint32_t frames, int64_t time) noexcept;  // the serial part before the graph

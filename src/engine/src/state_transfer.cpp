@@ -5,6 +5,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "pq/dsp/atoms.h"
+
 namespace pq::engine {
 
 namespace {
@@ -124,6 +126,43 @@ void executeTransfer(const TransferPlan& plan, const StateArena& from, const Sta
       for (const StateCopy& c : plan.sideVoice) std::memcpy(dst + c.dst, src + c.src, c.size);
     }
   }
+}
+
+void initStateEntry(const graph::StateEntry& e, std::byte* p, uint32_t group) noexcept {  // RT-safe
+  if (p == nullptr) return;
+  if (e.tag.kernel == graph::StateTag::kSolveGuess) {
+    std::memset(p, 0, e.size);
+    return;
+  }
+  const auto atom = static_cast<dsp::Atom>(e.tag.kernel);
+  if (e.arena == graph::Poly::Global) {
+    dsp::initState(atom, p, e.init);
+    return;
+  }
+  dsp::StateInit init = e.init;
+  // Voice groups get distinct noise: the group index is mixed into the seed (lanes are mixed by dsp).
+  if (atom == dsp::Atom::Noise) init.seed += group * 0x9E3779B9u;
+  init.voiceGroup = group;  // TMM.2: wavetable_pos / voice_tap write their group's tap record
+  dsp::initState(atom, p, init);
+}
+
+ResetCount executeReset(const graph::StateLayout& layout, std::span<const uint64_t> keys, const StateArena& arena) noexcept {  // RT-safe
+  ResetCount n;
+  for (const graph::StateEntry& e : layout.entries) {
+    if (e.side || !std::binary_search(keys.begin(), keys.end(), e.key)) continue;
+    if (e.arena == graph::Poly::Global) {
+      if (arena.global == nullptr) continue;
+      initStateEntry(e, arena.global + e.offset, 0);
+      n.bytes += e.size;
+    } else {
+      if (arena.voice == nullptr) continue;
+      for (uint32_t g = 0; g < arena.voiceGroups; ++g)
+        initStateEntry(e, arena.voice + static_cast<size_t>(g) * arena.voiceStride + e.offset, g);
+      n.bytes += static_cast<uint64_t>(e.size) * arena.voiceGroups;
+    }
+    ++n.entries;
+  }
+  return n;
 }
 
 }  // namespace pq::engine
