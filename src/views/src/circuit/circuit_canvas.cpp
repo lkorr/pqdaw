@@ -3472,6 +3472,7 @@ void CircuitCanvas::onTimer(uint32_t id) {
   m.settleTimer = 0;
   m.zooming = false;
   markDirty();  // the settled frame: stale tiles are wanted again (paint asks for the build)
+  requestFrame();  // CB.1: … and the faces prepare at the settled zoom (onFrame) whether or not anything else animates
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------
@@ -4294,6 +4295,10 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       const bool used = i >= 0 && m.faces[static_cast<size_t>(i)].face->onPointer(m.pointerOf(i, e, K::Wheel));
       m.faceWheel = used ? i : -1;
       if (used && tree() != nullptr) tree()->setWheelRun(this);  // the next press or key ends it
+      // CB.1: a wheel a face used may have changed only its own view state (the Sampler editor's zoom: no document
+      // change, so no rebuild repaints it): the face is drawn again. (It used to be repainted only by whatever else
+      // was animating — a rope still swinging after the block grew; a still canvas showed the old picture.)
+      if (used) damageFace(m.faces[static_cast<size_t>(i)].node, nullptr);
       return used;
     }
     case ui::PointerType::Leave: {

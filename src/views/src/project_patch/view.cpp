@@ -96,6 +96,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     if ((bits & view_change::kWaveforms) && shown()) {  // an overview or a sample window arrived or grew
       damageLanes();
       canvas_->markDirty();  // WF.1: and the faces that draw a sample (a Sampler's well and editor)
+      canvas_->wakeFaces();  // CB.1: … whose elements compare their state when polled (nothing else may be running frames)
       for (panel::PanelWindow* w : windows_)
         if (w->visible()) w->markDirty();
     }

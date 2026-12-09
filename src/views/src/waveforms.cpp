@@ -337,6 +337,7 @@ void Waveforms::clear() {
   windowBytes_ = 0;
   ++generation_;
   ++revision_;
+  ctx_.waveformsChanged();  // CB.1: what is drawn from them is drawn again (a still view has no other reason to)
 }
 
 void Waveforms::waitIdle() {

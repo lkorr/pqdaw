@@ -4608,7 +4608,8 @@ TEST_CASE("project patch (BR.F): a block's output onto its own input — a feedb
     CHECK(e->from == n);
     CHECK(e->to == n);
     CHECK(e->delayed);
-    // A cable in the scene, hanging under the block: its ports turned down (out bottom right, in bottom left).
+    // A cable in the scene, round under the block. CB.1: a signal cable — the orthogonal feedback path (out to the
+    // right, down, back under the block, up, into the input from the left), its ports on their default sides.
     const Node& b = u.pp().nodes[n];
     const ProjectScene& ps = u.view().scene();
     bool drawn = false;
@@ -4618,11 +4619,15 @@ TEST_CASE("project patch (BR.F): a block's output onto its own input — a feedb
       CHECK(x.cable);
       CHECK_FALSE(x.hidden);
       drawn = true;
-      CHECK(x.y1 > b.y + b.h);  // it sags below the block
+      CHECK(x.ortho);
+      CHECK(x.pointCount == 6);
+      CHECK(x.y1 >= b.y + b.h + circuit::kOrthoClearance * b.scale - 0.01f);  // it passes below the block
+      CHECK(x.x1 > b.x + b.w);
+      CHECK(x.x0 < b.x);
     }
     CHECK(drawn);
-    CHECK(b.orbitOut.at.y > b.y + 0.5f * b.h);
-    CHECK(b.orbitIn.at.y > b.y + 0.5f * b.h);
+    CHECK(b.orbitOut.at.y == doctest::Approx(b.outline.centre().y));
+    CHECK(b.orbitIn.at.y == doctest::Approx(b.outline.centre().y));
     CHECK(b.orbitOut.at.x > b.orbitIn.at.x);
   }
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
