@@ -23,10 +23,14 @@
 //            equation (`fold(A, B)`), the same edit.
 //            The commit and the pick touch only the target and the group id after the edit (the scene rebuilds inside
 //            it: this element is gone by then).
+//   delay    MX.15 (doc::kMathDelayField set: a delay module's n on its compact face): shows "n samples"; a click types n
+//            alone and Enter writes `X[-n]` (X the field's letter) — the same edit; no radial menu.
 // UI thread only.
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <span>
@@ -80,7 +84,7 @@ public:
       p.text({(r.x0 + r.x1) * 0.5f, cy}, fitted_, fittedPx_, stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
       // TI.1: the layout of what is shown, so a click that opens the box puts the caret where it lands (only when it is
       // the stored text, whole, at the size typing then keeps).
-      if (!cut_ && !stored().empty()) text_.layout(p, fitted_, r, look(th));
+      if (!cut_ && !stored().empty() && !delay()) text_.layout(p, fitted_, r, look(th));
       return;
     }
     // Typing (TI.1, FaceTypeIn): the text with its selection and blinking caret at one size, scrolled so the caret stays
@@ -124,10 +128,10 @@ public:
     if (typing_ && text_.pointer(e)) return true;  // TI.1: click / drag / double / triple click in the open box
     if (e.kind != FacePointer::Kind::Down) return false;
     if (e.button == ui::PointerButton::Left) {
-      if (!typing_) startTyping(std::string(stored()), &e);
+      if (!typing_) startTyping(typed(), delay() ? nullptr : &e);
       return true;
     }
-    if (e.button != ui::PointerButton::Right) return false;
+    if (e.button != ui::PointerButton::Right || delay()) return false;
     const doc::Binding* b = binding();
     ui::Widget* host = t.menuHost();
     if (b == nullptr || host == nullptr) return true;
@@ -173,7 +177,7 @@ public:
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
     if (!typing_) {
       if (e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == 0 && e.key == ui::key::kReturn) {
-        startTyping(std::string(stored()));
+        startTyping(typed());
         return true;
       }
       return false;
@@ -195,6 +199,12 @@ public:
   }
   ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : ui::Cursor::Pointer; }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
+    if (delay()) {
+      title = "Delay";
+      body = "How many samples back this delay reads (1 … 65536, at the module's rate). Click to type another: the "
+             "equations around it follow.";
+      return;
+    }
     title = "Equation";
     body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants. Enter sets it, Esc "
            "cancels. Right-click: ready-made equations.";
@@ -241,6 +251,12 @@ private:
     fittedText_.assign(text);
     fittedReason_.assign(reason);
     cut_ = false;
+    if (delay() && !text.empty()) {  // MX.15: "n samples" (once per text, like the rest of the fit)
+      fitted_ = samples() + " samples";
+      fittedPx_ = kMaxPx;
+      while (fittedPx_ > kMinPx && p.textWidth(fitted_, fittedPx_) > room) fittedPx_ = std::max(kMinPx, fittedPx_ - 0.5f);
+      return;
+    }
     if (text.empty()) {
       fittedPx_ = kMaxPx;
       fitted_ = "?";
@@ -277,6 +293,16 @@ private:
     return l;
   }
   std::string_view stored() const noexcept { return desc_.text(doc::kMathEquationField, ""); }
+  // MX.15: a delay module's n (kMathDelayField: its letter) — shown as "n samples", typed as n.
+  bool delay() const noexcept { return !desc_.text(doc::kMathDelayField, "").empty(); }
+  std::string samples() const {
+    const std::optional<doc::MathExpr> e = doc::parseMathExpr(stored());
+    if (!e || doc::mathDelayLetter(*e) < 0) return {};
+    char b[16];
+    std::snprintf(b, sizeof b, "%.0f", e->nodes[static_cast<size_t>(e->root)].number);
+    return b;
+  }
+  std::string typed() const { return delay() ? samples() : std::string(stored()); }
   // `press` (TI.1): the click that opened it — the caret where it landed when the box showed the stored text whole (at
   // the size typing then keeps, so nothing moves), else after the text.
   void startTyping(std::string text, const FacePointer* press = nullptr) {
@@ -297,7 +323,23 @@ private:
   void commit(PanelTarget& t, bool keepOpen) {
     const doc::Binding* b = binding();
     doc::MathExprError err;
-    const std::optional<doc::MathExpr> e = doc::parseMathExpr(text_.text(), &err);
+    // MX.15: a delay's n alone — written as X[-n]; anything but a whole number 1 … 65536 is refused here.
+    std::string text = text_.text();
+    if (delay()) {
+      const std::string_view letter = desc_.text(doc::kMathDelayField, "");
+      char* end = nullptr;
+      const double n = std::strtod(text.c_str(), &end);
+      const bool whole = end != text.c_str() && *end == 0 && n >= 1.0 && n <= doc::kMathMaxDelay && n == std::floor(n);
+      if (!whole) {
+        error_ = "a whole number of samples, 1 ... 65536";
+        errorAt_ = 0;
+        t.notice("Delay: " + error_);
+        if (!keepOpen) typing_ = false;
+        return;
+      }
+      text = std::string(letter) + "[-" + text + "]";
+    }
+    const std::optional<doc::MathExpr> e = doc::parseMathExpr(text, &err);
     if (!e) {
       error_ = err.message + " (at " + std::to_string(err.offset + 1) + ")";
       errorAt_ = err.offset;
@@ -307,7 +349,7 @@ private:
     }
     typing_ = false;
     if (b == nullptr || doc::mathExprText(*e) == stored()) return;  // nothing to change
-    (void)write(t, b->device, text_.text());  // (`this` may be gone now)
+    (void)write(t, b->device, std::move(text));  // (`this` may be gone now)
   }
 
   bool typing_ = false;

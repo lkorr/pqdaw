@@ -17,10 +17,11 @@
 //   primary: a number (1, .5, 1e-3), a letter A–Z except E (a VARIABLE, an input jack of the module; a–x lower case
 //   are the same letters, but lower-case e, y and z are reserved: below), a constant, (expr), name(args), y.
 //   DELAYS (MX.10; docs/plans/MX.md "MX.10"): an equation with delays has STATE (it is a difference equation).
-//     X[-n]   postfix on a letter, y or (expr): that operand n samples ago (n a whole number 1 … kMathMaxDelay; 0 before
-//             the first n samples). A[-1][-1] is A[-2]. Not on a number, constant or call (write (…)[-n]).
+//     X[-n]   postfix on a letter, y or (expr): that operand n samples ago (n a whole number 1 … kMathMaxDelay = 65536
+//             samples at the module's rate — an oversampled module's samples are shorter; 0 before the first n samples).
+//             A[-1][-1] is A[-2]. Not on a number, constant or call (write (…)[-n]).
 //     z^-n    a FACTOR of a product: it delays the product of the other factors of its term — C*A*z^-1 and z^-1*C*A are
-//             (C * A)[-1]; two z factors add. Only z^-1 … z^-16 (z, z^1, z^0.5 are errors); not after / or %, not alone.
+//             (C * A)[-1]; two z factors add. Only z^-1 … z^-65536 (z, z^1, z^0.5 are errors); not after / or %, not alone.
 //     y       lower case: this module's own Out (feedback). Every path from y to the result must pass a delay, else the
 //             error "y needs a delay (y[-1])". Upper-case Y and Z are ordinary input letters (so y and z, like e, are
 //             case-sensitive: e / E the constant, y the output, z the delay operator, Y / Z variables).
@@ -73,7 +74,9 @@ inline constexpr uint32_t kMathLetters = 26;
 inline constexpr double kMathDivEpsilon = 1e-9, kMathDefaultTolerance = 1e-3;
 inline constexpr double kMathExpCap = 88.0, kMathDbCap = 770.0, kMathToDbFloor = 1e-10, kMathSinhCap = 87.0;
 inline constexpr int kMathMaxMulPower = 8;  // x^n by multiplies up to here
-inline constexpr uint32_t kMathMaxDelay = 16;  // MX.10: z^-n, X[-n]: n ≤ this (a chain of n one-sample delay modules)
+// MX.10 / MX.15: z^-n, X[-n]: n ≤ this, in samples at the module's rate (one delay module of n samples: its ring is n floats
+// per lane, allocated when the project is linked)
+inline constexpr uint32_t kMathMaxDelay = 65536;
 
 struct MathExprError {
   std::string message;
@@ -119,20 +122,14 @@ double mathExprReference(const MathExpr& e, const std::array<double, kMathLetter
 // equation where it does not; a printed circuit (modules.h mathCircuitEquation) with such a loop is not printable.
 bool mathExprFeedbackDelayed(const MathExpr& e);
 // MX.10: the reference of an equation WITH state, one sample per step(): every delay holds its operand's last n values,
-// y the last results; all 0 after construction and reset() (the engine's z1 starts at 0 and resets with the other
+// y the last results; all 0 after construction and reset() (the engine's delays start at 0 and reset with the other
 // stateful atoms). Same rules as mathExprReference otherwise (double). For an equation without delays step() is
-// mathExprReference. Copyable (a copy carries the state: MX.12's plot forks one after a settling run).
+// mathExprReference. Copyable (a copy carries the state). A delay of n holds n doubles (MX.15: up to 65536).
 class MathExprSimulator {
 public:
   explicit MathExprSimulator(MathExpr e);
   double step(const std::array<double, kMathLetters>& values, double tolerance);
   void reset();
-  // MX.14: the state — every delay ring's slots, a fixed order (the rings in delayNodes_ order, each oldest first):
-  // stateSize() values; state() writes them to `out` (≥ stateSize()), setState() reads them back (the rings restarted at
-  // slot 0, which state() does not see). The z-plane view probes the circuit through these (math_plot.h).
-  size_t stateSize() const noexcept { return states_; }
-  void state(std::span<double> out) const noexcept;
-  void setState(std::span<const double> in) noexcept;
 
 private:
   MathExpr e_;
@@ -142,8 +139,15 @@ private:
   std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
   std::vector<double> now_;                    // by node: this sample's delayed value
   std::vector<double> in_;                     // by delay node: its operand this sample (step's scratch)
-  size_t states_ = 0;                          // the rings' slots in all
 };
+
+// MX.15 (math_plot.h "transfer"): node `i`'s value from its operands' values `nodes` (by node index), under the
+// reference rules; `constant` = mathExprConstantNodes(e) (a power's exponent: a constant whole number is the true
+// power). A Delay or Output node is not an operation: its value is the caller's (nodes[i] is returned).
+double mathExprNodeValue(const MathExpr& e, int32_t i, std::span<const double> nodes, std::span<const char> constant,
+                         const std::array<double, kMathLetters>& values, double tolerance);
+// Whether each node reads no input (no letter, no delay, no y, no Tolerance below it).
+std::vector<char> mathExprConstantNodes(const MathExpr& e);
 
 // The function names the grammar knows (the face's hints; the tests cover each).
 struct MathFunction {
@@ -192,9 +196,10 @@ MathProgram mathExprCompile(const MathExpr& e);
 // kept as written (`1 - A`, `2 * pi * A`, `clip(A, -1, 1)`, `A ^ 2`): substituting the modules' equations into each
 // other gives the equation back (mathExprText of it), which is how a circuit prints (modules.h mathCircuitEquation).
 // A min / max of more than 25 different operands is nested (min(min(25 of them), the rest)).
-// MX.10: a delay X[-n] is a chain of n DELAY MODULES, each the one-operation equation `A[-1]` (one z1 atom), shared like
-// any module (A[-1] + A[-2] is two modules, the second reading the first); y is an operand that reads the LAST module
-// (the equation's result: `output`), so A * B + y[-1] * (1 - B) has a delay module whose A reads the sum's module.
+// MX.15: a delay X[-n] is ONE DELAY MODULE, the one-operation equation `A[-n]` (a z1 atom for n = 1, else a `delay_whole`
+// of n samples: modules.cpp mathLeafBlocks), shared like any module (A[-1] + A[-2] is two modules, both reading A — the
+// MX.10 chains of A[-1] modules are gone); y is an operand that reads the LAST module (the equation's result: `output`),
+// so A * B + y[-1] * (1 - B) has a delay module whose A reads the sum's module.
 struct MathOperand {
   bool module = false;  // true: the output of MathModules::nodes[index]; false: letter 'A' + index of the equation
   uint32_t index = 0;

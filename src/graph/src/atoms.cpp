@@ -367,7 +367,8 @@ const AtomSignature kAtoms[] = {
     {"curve", C::Shaping, pCurve, pOutR, 0, kMath, 0, {}, "a control's curve: knob position → value (its slot's data)"},
 
     // Memory. delay*: time in seconds (the compiler multiplies by sr; the kernels take samples), max (const,
-    // seconds) sizes the buffer. The read is clamped to at least 1 (linear, cubic: linear below 2) or 1.5 (allpass)
+    // seconds) sizes the buffer (MX.15: max 0 and a time of one known value — a constant — size it to that time:
+    // schedule.cpp maxDelayFramesOf). The read is clamped to at least 1 (linear, cubic: linear below 2) or 1.5 (allpass)
     // samples, so every interpolation tap is ≥ 1 sample old: that is what makes x a delayed input (Q14).
     {"z1", C::Memory, pZ1, pOutAny, sizeof(dsp::Z1State), kStateful, 0, {}, "one-sample delay (starts at init)", rules::z1},
     {"delay", C::Memory, pDelay, pOutR, kDelayState, kStateful | kVariableState | kBroadcast, 0, {},

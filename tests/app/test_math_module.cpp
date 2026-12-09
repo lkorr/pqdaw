@@ -6,6 +6,7 @@
 //               nothing non-finite ever leaves. Every block runs under RtScope (the allocation trap).
 //   equations   every function, powers, guards, gates read by arithmetic, three and four inputs (C, D typed) over 16
 //               everyday values, the same way
+//   long delay  MX.15: a comb A + 0.5 · y[−n] plays its exact impulse response (one delay_whole, its ring from the constant)
 //   oversample  the group's `oversample` setting puts the module into one oversample region at its factor
 //   (perf)      an off-screen Math module (its trace tap unwatched) against a bare op and against the bare op plus an
 //               off-screen Oscilloscope module
@@ -553,6 +554,49 @@ TEST_CASE("MX.10 Math: a one-pole and a biquad typed with delays and y play the 
         if (!sweeping) CHECK(ones >= n / 64 - 2);  // (one 1 per 64 frames once the stepper's hz has ramped in)
       }
     }
+}
+
+// MX.15: a long delay is one delay_whole of n samples (its ring sized at link from the constant time, no automatic z1 on
+// the loop): the comb A + 0.5 · y[−n] fed one impulse gives exactly 1 at 0, 0.5 at n, 0.25 at 2n … and 0 everywhere
+// else, read back through the module's trace tap from the first frame — interpreter and JIT, every block under RtScope
+// (process()), on the test builds' chaos pool.
+TEST_CASE("MX.15 Math: a comb A + 0.5 * y[-n] (n = 100, 1000) plays its exact impulse response — interpreter and JIT; "
+          "RT-safe") {
+  for (const uint32_t n : {100u, 1000u}) {
+    CAPTURE(n);
+    Doc d;
+    const DeviceId pulse = d.atom("pulse");
+    d.wire(d.constant(4096.0 / kRate), std::string(kValueOutput), pulse, "period");  // (one pulse in the 4096 frames read)
+    const std::string text = "A + 0.5 * y[-" + std::to_string(n) + "]";
+    const DeviceId g = d.math(text);
+    d.wire(pulse, "out", g, std::string(kMainPort));
+    REQUIRE(d.info(g).equation == text);
+    constexpr uint32_t kBlocks = 64;
+    const uint32_t frames = kBlocks * kBlock;
+    for (const bool jit : {false, true}) {
+      CAPTURE(jit);
+      auto link = makeLink(d.store.current(), jit);
+      const PanelElement& e = traceElement(d.dev(g));
+      const std::shared_ptr<TapRing> ring = link->metaSignalTap(e.binding(0)->device, traceTapPath(e), 0);
+      REQUIRE(ring != nullptr);
+      ring->addReader();
+      int64_t t = 0;
+      process(*link, kBlocks, t);
+      CHECK(link->lastError().empty());
+      REQUIRE(ring->written() == frames);
+      std::vector<float> a(frames), out(frames);
+      REQUIRE(ring->read(1, 0, frames, a.data()) == frames);
+      REQUIRE(ring->read(2, 0, frames, out.data()) == frames);
+      ring->removeReader();
+      CHECK(a[0] == 1.0f);  // (the pulse at the first frame)
+      uint32_t bad = 0, firstBad = frames;
+      for (uint32_t f = 0; f < frames; ++f) {
+        const float want = f % n == 0 ? std::ldexp(1.0f, -static_cast<int>(f / n)) : 0.0f;
+        if (out[f] != want && bad++ == 0) firstBad = f;
+      }
+      CHECK_MESSAGE(bad == 0, bad << " frames off, the first " << firstBad << ": " << out[std::min(firstBad, frames - 1)]);
+    }
+  }
 }
 
 TEST_CASE("MX.2 Math: the oversample setting puts the module into one region at its factor (2x, 4x)") {

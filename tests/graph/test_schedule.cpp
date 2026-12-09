@@ -1822,6 +1822,59 @@ TEST_CASE("schedule: a delay line whose ring would pass 1 GiB is a located compi
   CHECK((two.find("test.pqp:3:") != std::string::npos || two.find("test.pqp:4:") != std::string::npos));
 }
 
+TEST_CASE("MX.15 schedule: a delay line with max 0 and a time of one known value gets a ring of that time (samples, "
+          "seconds × sr, an oversample region's rate); a time that is not one value keeps the minimum ring") {
+  const auto ring = [](std::string_view src) {
+    Compiled c;
+    compile(c, src);
+    const Schedule& s = ok(c);
+    int64_t frames = -1;
+    for (const StateEntry& e : s.state.entries)
+      if (e.tag.kernel == static_cast<uint16_t>(dsp::Atom::DelayWhole)) frames = e.init.maxDelayFrames;
+    return frames;
+  };
+  CHECK(ring("patch A {
+  out y : audio
+  y = delay_whole(sine_hz(100Hz), 3000smp, 0)
+}
+") == 3000);
+  CHECK(ring("patch B {
+  out y : audio
+  y = delay_whole(sine_hz(100Hz), 0.0625, 0)
+}
+") == 3000);  // (× 48 kHz)
+  CHECK(ring("patch C {
+  out y : audio
+  y = delay_whole(sine_hz(100Hz), 1000 / sr, 0)
+}
+") == 1000);  // (the Math module's)
+  CHECK(ring("patch D {
+  out y : audio
+  oversample(2) {
+    y = delay_whole(sine_hz(100Hz), 1000 / sr, 0)
+  }
+}
+") == 1000);
+  CHECK(ring("patch E {
+  out y : audio
+  oversample(2) {
+    y = delay_whole(sine_hz(100Hz), 0.0625, 0)
+  }
+}
+") == 6000);
+  CHECK(ring("patch F {
+  param t = 0.1 [0..1]
+  out y : audio
+  y = delay_whole(sine_hz(100Hz), t, 0)
+}
+") == 0);
+  CHECK(ring("patch G {
+  out y : audio
+  y = delay_whole(sine_hz(100Hz), 0.0625, 0.125)
+}
+") == 6000);  // (a max: as before)
+}
+
 TEST_CASE("schedule: invalid options and inputs") {
   Compiled c;
   compile(c, kChainA);

@@ -33,6 +33,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -1722,8 +1723,8 @@ TEST_CASE("MX.14 math face: a drag turns the z-plane (the cached grid re-project
   CHECK(s.el == doctest::Approx(35.0f));
 }
 
-TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point; the user's filter of X (bug "
-          "2026-12-08_17-25-29: plotted against X, exact)") {
+TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point (MX.15: no fixed point); the user's filter of X "
+          "(bug 2026-12-08_17-25-29: plotted against X, exact)") {
   auto has = [](const panel::test::MathPlotState& s, std::string_view l) { return std::find(s.labels.begin(), s.labels.end(), l) != s.labels.end(); };
   {
     FaceRig r("tanh(A + 0.9 * y[-1])", 1.0f);
@@ -1743,8 +1744,7 @@ TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point; the u
     CHECK(has(s, "unstable"));
   }
   {
-    FaceRig r("tanh(A + B - 2 * y[-1])", 1.0f);
-    typeValue(r, 1, "0.1");
+    FaceRig r("softclip(A) + y[-1] + 1", 1.0f);  // (y = y + 1 at rest: no fixed point)
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
     CHECK_FALSE(s.surface);
@@ -1781,5 +1781,110 @@ TEST_CASE("render: math-zplane-biquad / -topdown / -unstable / -smallsignal / -f
     }
     checkImage("math-zplane-smallsignal" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s));
     checkImage("math-zplane-filter" + sfx, faceImage("X - (A * X + X[-1] - A * y[-1])", s, [](FaceRig& r) { typeValue(r, 0, "0.6"); }));
+  }
+}
+
+// ---- MX.15: long delays ---------------------------------------------------------------------------------------------
+namespace {
+constexpr const char* kComb = "A + 0.5 * y[-100]";  // 100 poles on radius 0.5^(1/100), 100 peaks
+}  // namespace
+
+TEST_CASE("MX.15 math face: a comb of 100 samples — its poles come from the background job (\"computing poles ...\" until "
+          "they land at a later paint), the mesh has 256 spokes; a newer equation supersedes a running job; the response "
+          "is a curve at once (stable by its coefficients); past kMathMaxRoots no poles but a surface") {
+  auto has = [](const panel::test::MathPlotState& s, std::string_view l) { return std::find(s.labels.begin(), s.labels.end(), l) != s.labels.end(); };
+  {
+    FaceRig r(kComb, 1.0f);
+    (void)r.render();
+    panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.zplane);
+    REQUIRE(s.surface);
+    CHECK(s.order == 100);
+    CHECK(s.spokes == 256);
+    CHECK(s.jobs == 1);
+    if (s.computing) CHECK(has(s, "computing poles ..."));  // (the job may have landed already: a fast machine)
+    REQUIRE(panel::test::mathPlotWaitRoots(r.element(doc::kMathPlotId)));
+    (void)r.render();
+    s = plotOf(r);
+    CHECK_FALSE(s.computing);
+    CHECK_FALSE(has(s, "computing poles ..."));
+    CHECK(s.poles == 100);
+    CHECK(s.zeros == 100);
+    CHECK(s.poleAt.size() == 100);
+    CHECK_FALSE(s.unstable);
+    const uint64_t ev = s.evaluations;
+    // The response: a curve without a job.
+    showView(r, 0);
+    (void)r.render();
+    s = plotOf(r);
+    CHECK(s.curve);
+    CHECK(s.label.empty());
+    CHECK(s.evaluations == ev + 1);
+    CHECK(s.jobs == 1);
+  }
+  {
+    // A comb past the inline order whose stability needs its poles: the response curve shows "checking stability ..."
+    // until the job says unstable — then the curve goes.
+    FaceRig r("A + 0.6 * y[-100] + 0.5 * y[-99]", 1.0f);
+    showView(r, 0);
+    (void)r.render();
+    REQUIRE(panel::test::mathPlotWaitRoots(r.element(doc::kMathPlotId)));
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.jobs >= 1);
+    CHECK_FALSE(s.computing);
+    CHECK_FALSE(s.curve);
+    CHECK(s.label == "unstable: the response does not decay");
+  }
+  {
+    // A newer equation (the panel rebuilt: a new element) — its own job; the old plot's job was cancelled with it.
+    FaceRig r(kComb, 1.0f);
+    (void)r.render();
+    const doc::ops::EditResult edit = doc::ops::setMathEquation(*r.ctx.doc(), r.ctx.store().ids(), r.g, "A + 0.5 * y[-200]");
+    REQUIRE(edit.ok());
+    REQUIRE(r.ctx.store().dispatch(edit->command).ok());
+    (void)r.render();
+    (void)r.render();
+    REQUIRE(panel::test::mathPlotWaitRoots(r.element(doc::kMathPlotId)));
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.order == 200);
+    CHECK(s.spokes == 512);
+    CHECK(s.poles == 200);
+  }
+  {
+    FaceRig r("A + 0.5 * y[-5000]", 1.0f);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.surface);
+    CHECK(s.spokes == 1024);
+    CHECK(s.jobs == 0);
+    CHECK(s.poles == 0);
+    CHECK(has(s, "order 5000: too many poles to draw"));
+  }
+}
+
+TEST_CASE("MX.15 math face: turning a 1024-spoke z-plane re-sorts 26k quads (reported, not asserted: wall clock)") {
+  FaceRig r("A + 0.5 * y[-65536]", 1.0f);
+  (void)r.render();
+  REQUIRE(plotOf(r).spokes == 1024);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 10; ++i) {
+    turn(r, {4.0f, 0.0f});
+    (void)r.render();
+  }
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+  MESSAGE("a turn step at 1024 spokes (re-project, sort, paint, render): " << ms << " ms");
+  CHECK(plotOf(r).projections >= 10);
+}
+
+TEST_CASE("render: math-zplane-comb / math-plot-comb (MX.15: a 100-sample comb's 100 poles round the circle, its 100 "
+          "response peaks), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    checkImage("math-zplane-comb" + sfx, faceImage(kComb, s, [](FaceRig& r) {
+                 REQUIRE(panel::test::mathPlotWaitRoots(r.element(doc::kMathPlotId)));
+               }));
+    checkImage("math-plot-comb" + sfx, faceImage(kComb, s, [](FaceRig& r) { showView(r, 0); }));
   }
 }

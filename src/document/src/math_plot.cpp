@@ -1,4 +1,4 @@
-// MX.12: the Math face's plot of its equation (pq/document/math_plot.h); MX.14: its z-plane.
+// MX.12: the Math face's plot of its equation (pq/document/math_plot.h); MX.14 / MX.15: its transfer function, z-plane.
 
 #include "pq/document/math_plot.h"
 
@@ -13,22 +13,28 @@ namespace pq::doc {
 
 namespace {
 
-constexpr double kDecay = 1e-7;        // −140 dB of the peak: the impulse response has ended
-constexpr uint32_t kSettledRun = 256;  // … over this many samples in a row
-constexpr uint32_t kGrowthBlock = 4096;  // a block's peak not below the previous one's, twice: it does not decay
-constexpr uint32_t kCheck = 512;       // the linearity check's window
-constexpr uint32_t kBurst = 32;        // its pseudo-random burst
-constexpr double kScaled = -3.7;       // its scaled impulse
-constexpr double kLinearTol = 1e-7;    // relative
+using Cx = std::complex<double>;
+
 constexpr int kBisect = 40;            // a step's bisection (2^-40 of a grid cell)
 constexpr uint32_t kMaxSteps = 64;     // steps refined at most
+constexpr double kAffineTol = 1e-9;    // an operation's affine check, relative
+constexpr double kSmallStep = 1e-6;    // small-signal central differences (× max(1, |value|))
+constexpr double kCancel = 1e-9;       // a pole and a zero this close (× max(1, |p|)) cancel
+constexpr double kDropTerm = 1e-14;    // a term this small against the largest of its sum is rounding: dropped
+constexpr int kRestIterations = 100;   // Newton on the rest y*
 
-// Steps `sim` `n` times with x held at `x` (the other letters at `v`); the last output.
-double run(MathExprSimulator& sim, std::array<double, kMathLetters> v, uint32_t letter, double x, double tol, uint32_t n) {
-  v[letter] = x;
-  double y = 0.0;
-  for (uint32_t i = 0; i < n; ++i) y = sim.step(v, tol);
-  return y;
+// Every node's value at REST (math_plot.h "transfer"): a delay reads its operand's value, y reads `y`; `v` the letters
+// (the plotted one included: the caller sets it). Operands come before their users.
+void rest(const MathExpr& e, std::span<const char> constant, const std::array<double, kMathLetters>& v, double tol, double y,
+          std::vector<double>& out) {
+  out.assign(e.nodes.size(), 0.0);
+  const size_t n = static_cast<size_t>(e.root) + 1;
+  for (size_t i = 0; i < n; ++i) {
+    const MathNode& m = e.nodes[i];
+    if (m.op == MathOp::Delay) out[i] = out[static_cast<size_t>(m.args[0])];
+    else if (m.op == MathOp::Output) out[i] = y;
+    else out[i] = mathExprNodeValue(e, static_cast<int32_t>(i), out, constant, v, tol);
+  }
 }
 
 }  // namespace
@@ -72,11 +78,15 @@ void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<
   out.clear();
   if (s.mode != MathPlotMode::Static) return;
   points = std::max<uint32_t>(points, 2);
-  MathExprSimulator sim(e);
-  // (Out once every held delay has its held value: settle + 1 steps from a reset.)
+  // (Out once every held delay has its held value: the rest — a static setup's delays hold no x and no y, so that is
+  // the simulator's output after `settle` steps, at the cost of one pass over the nodes whatever the delays' lengths)
+  const std::vector<char> constant = mathExprConstantNodes(e);
+  std::vector<double> at;
+  std::array<double, kMathLetters> v = values;
   auto f = [&](double x) {
-    sim.reset();
-    return run(sim, values, s.letter, x, tolerance, s.settle + 1);
+    v[s.letter] = x;
+    rest(e, constant, v, tolerance, 0.0, at);
+    return at[static_cast<size_t>(e.root)];
   };
   std::vector<MathPlotPoint> grid(points);
   double lo = std::numeric_limits<double>::infinity(), hi = -lo;
@@ -111,336 +121,324 @@ void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<
   }
 }
 
-MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
-                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db) {
-  MathResponse r;
-  if (s.mode != MathPlotMode::Response || sampleRate <= 0.0) {
-    r.kind = MathResponseKind::Nonlinear;
-    return r;
-  }
-  std::array<double, kMathLetters> v = values;
-  v[s.letter] = 0.0;
-  // The settled state with x = 0 (every held delay holding its value), forked: the run with x = 0 (y0) and with an
-  // impulse (y1); h = y1 − y0.
-  MathExprSimulator base(e);
-  (void)run(base, v, s.letter, 0.0, tolerance, s.settle);
-  MathExprSimulator s0 = base, s1 = base;
-  std::vector<double> h, y0;
-  h.reserve(4096);
-  y0.reserve(4096);
-  double peak = 0.0, blockPeak = 0.0, lastBlock = -1.0;
-  uint32_t quiet = 0, held = 0;
-  std::array<double, kMathLetters> v1 = v;
-  auto stepOnce = [&](uint32_t n) {
-    v1[s.letter] = n == 0 ? 1.0 : 0.0;
-    const double a = s0.step(v, tolerance), b = s1.step(v1, tolerance);
-    y0.push_back(a);
-    h.push_back(b - a);
-    return b - a;
-  };
-  // The first kCheck samples, then the linearity check on them.
-  for (uint32_t n = 0; n < kCheck; ++n) {
-    const double x = stepOnce(n);
-    if (!std::isfinite(x) || !std::isfinite(y0.back())) {
-      r.kind = MathResponseKind::Unstable;
-      return r;
-    }
-    peak = std::max(peak, std::fabs(x));
-  }
-  {
-    // A scaled impulse, and a pseudo-random burst over the plotted range (a fixed LCG: the same check every time).
-    MathExprSimulator sa = base, sb = base;
-    std::array<double, kBurst> burst{};
-    uint32_t seed = 0x9E3779B9u;
-    for (double& b : burst) {
-      seed = seed * 1664525u + 1013904223u;
-      b = static_cast<double>(seed >> 8) / static_cast<double>(1u << 24) * 2.0 - 1.0;
-    }
-    std::array<double, kMathLetters> va = v, vb = v;
-    double scale = 0.0, worst = 0.0;
-    for (uint32_t n = 0; n < kCheck; ++n) {
-      va[s.letter] = n == 0 ? kScaled : 0.0;
-      vb[s.letter] = n < kBurst ? burst[n] : 0.0;
-      const double ya = sa.step(va, tolerance) - y0[n], yb = sb.step(vb, tolerance) - y0[n];
-      double conv = 0.0;
-      for (uint32_t k = 0; k <= std::min(n, kBurst - 1); ++k) conv += burst[k] * h[n - k];
-      const double ea = kScaled * h[n];
-      if (!std::isfinite(ya) || !std::isfinite(yb)) {
-        r.kind = MathResponseKind::Nonlinear;
-        return r;
-      }
-      scale = std::max({scale, std::fabs(y0[n]), std::fabs(ea), std::fabs(conv), std::fabs(ya), std::fabs(yb)});
-      worst = std::max({worst, std::fabs(ya - ea), std::fabs(yb - conv)});
-    }
-    if (worst > kLinearTol * scale) {
-      r.kind = MathResponseKind::Nonlinear;
-      return r;
-    }
-  }
-  // Then on to the end of the impulse response.
-  for (uint32_t n = 0;; ++n) {
-    if (n >= kCheck) {
-      const double x = stepOnce(n);
-      if (!std::isfinite(x) || std::fabs(x) > 1e15) {
-        r.kind = MathResponseKind::Unstable;
-        return r;
-      }
-      peak = std::max(peak, std::fabs(x));
-    }
-    const double a = std::fabs(h[n]);
-    blockPeak = std::max(blockPeak, a);
-    quiet = a <= kDecay * peak ? quiet + 1 : 0;
-    const uint32_t len = n + 1;
-    if (len >= s.settle + kSettledRun && quiet >= kSettledRun) break;  // (peak 0: x never reaches Out — H = 0)
-    if (len % kGrowthBlock == 0) {
-      held = lastBlock >= 0.0 && blockPeak >= lastBlock && blockPeak > kDecay * peak ? held + 1 : 0;
-      if (held >= 2) {
-        r.kind = MathResponseKind::Unstable;
-        r.length = len;
-        return r;
-      }
-      lastBlock = blockPeak;
-      blockPeak = 0.0;
-    }
-    if (len >= kMathResponseMaxLength) {
-      r.kind = MathResponseKind::Unsettled;
-      r.length = len;
-      return r;
-    }
-  }
-  // The sum runs to the last sample above the decay floor.
-  size_t len = h.size();
-  while (len > 0 && std::fabs(h[len - 1]) <= kDecay * peak) --len;
-  r.length = static_cast<uint32_t>(len);
-  const size_t m = std::min(hz.size(), db.size());
-  for (size_t k = 0; k < m; ++k) {
-    const double w = 2.0 * std::numbers::pi * hz[k] / sampleRate;
-    const std::complex<double> step(std::cos(w), -std::sin(w));
-    std::complex<double> z(1.0, 0.0), acc(0.0, 0.0);
-    for (size_t n = 0; n < len; ++n) {
-      acc += h[n] * z;
-      z *= step;
-      if ((n & 1023u) == 1023u) z /= std::abs(z);  // (the phasor kept on the unit circle)
-    }
-    const double mag = std::abs(acc);
-    db[k] = mag > 0.0 ? 20.0 * std::log10(mag) : -std::numeric_limits<double>::infinity();
-  }
-  return r;
-}
-
-// ---- MX.14: the z-plane ----------------------------------------------------------------------------------------------
+// ---- MX.15: the transfer function from the expression -----------------------------------------------------------------
 namespace {
 
-using Cx = std::complex<double>;
+using Poly = std::vector<MathTerm>;  // ascending k
 
-constexpr double kZLinearTol = 1e-8;  // the affine check, relative
-constexpr double kSmallStep = 1e-6;   // small-signal central differences (× max(1, |slot|))
-constexpr double kRestTol = 1e-11;    // the state stands still (× (1 + its size)): a rest this close linearises the same
-constexpr double kCancel = 1e-9;      // a pole and a zero this close (× max(1, |p|)) cancel
-constexpr double kExactRank = 1e-10;  // Krylov: a new direction smaller than this × ‖A‖ is none (exact probes) …
-constexpr double kSmallRank = 1e-7;   // … (small-signal probes: their noise is ~1e-10)
-
-// A dense n × n matrix, row-major.
-struct Mat {
-  size_t n = 0;
-  std::vector<double> a;
-  explicit Mat(size_t n_ = 0) : n(n_), a(n_ * n_, 0.0) {}
-  double& operator()(size_t r, size_t c) { return a[r * n + c]; }
-  double operator()(size_t r, size_t c) const { return a[r * n + c]; }
-};
-
-// One step of the circuit as a map: (state, x) → (Out, next state).
-struct StepMap {
-  MathExprSimulator sim;
-  std::array<double, kMathLetters> v;
-  uint32_t letter;
-  double tol;
-  double operator()(std::span<const double> s, double u, std::span<double> next) {
-    sim.setState(s);
-    v[letter] = u;
-    const double y = sim.step(v, tol);
-    sim.state(next);
-    return y;
+// a · sa + b · sb (either may be null), b shifted by `shift` samples; no zero coefficient.
+Poly combine(const Poly* a, double sa, const Poly* b, double sb, uint32_t shift = 0) {
+  Poly out;
+  const size_t na = a != nullptr ? a->size() : 0, nb = b != nullptr ? b->size() : 0;
+  out.reserve(na + nb);
+  size_t i = 0, j = 0;
+  while (i < na || j < nb) {
+    const uint64_t ka = i < na ? (*a)[i].k : UINT64_MAX, kb = j < nb ? static_cast<uint64_t>((*b)[j].k) + shift : UINT64_MAX;
+    MathTerm t;
+    if (ka < kb) t = {static_cast<uint32_t>(ka), sa * (*a)[i++].c};
+    else if (kb < ka) t = {static_cast<uint32_t>(kb), sb * (*b)[j++].c};
+    else t = {static_cast<uint32_t>(ka), sa * (*a)[i++].c + sb * (*b)[j++].c};
+    if (t.c != 0.0) out.push_back(t);
   }
-};
-
-// x' = A·x + B·u, y = C·x + D·u.
-struct Linear {
-  Mat A;
-  std::vector<double> B, C;
-  double D = 0.0;
-};
-
-double dot(std::span<const double> a, std::span<const double> b) {
-  double s = 0.0;
-  for (size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
-  return s;
-}
-
-void mul(const Mat& A, std::span<const double> x, std::span<double> out, bool transposed = false) {
-  for (size_t i = 0; i < A.n; ++i) {
-    double acc = 0.0;
-    for (size_t c = 0; c < A.n; ++c) acc += (transposed ? A(c, i) : A(i, c)) * x[c];
-    out[i] = acc;
-  }
-}
-
-// The linearisation at (s0, x = 0): central differences with step h(j) for slot j (h(n) for x).
-template <class Step>
-Linear probe(StepMap& f, std::span<const double> s0, Step h) {
-  const size_t n = s0.size();
-  Linear L;
-  L.A = Mat(n);
-  L.B.assign(n, 0.0);
-  L.C.assign(n, 0.0);
-  std::vector<double> sp(s0.begin(), s0.end()), sm = sp, np(n), nm(n);
-  for (size_t j = 0; j <= n; ++j) {
-    const double d = h(j);
-    double yp = 0.0, ym = 0.0;
-    if (j < n) {
-      sp[j] = s0[j] + d, sm[j] = s0[j] - d;
-      yp = f(sp, 0.0, np), ym = f(sm, 0.0, nm);
-      sp[j] = sm[j] = s0[j];
-    } else {
-      yp = f(sp, d, np), ym = f(sm, -d, nm);
-    }
-    const double k = 0.5 / d;
-    for (size_t i = 0; i < n; ++i) (j < n ? L.A(i, j) : L.B[i]) = (np[i] - nm[i]) * k;
-    (j < n ? L.C[j] : L.D) = (yp - ym) * k;
-  }
-  return L;
-}
-
-double frobenius(const Mat& m) {
-  double s = 0.0;
-  for (const double x : m.a) s += x * x;
-  return std::sqrt(s);
-}
-
-// An orthonormal basis of span{b, M·b, M²·b, …} (M = A or Aᵀ; Arnoldi, Gram–Schmidt twice): a direction whose new part
-// is at most `rank` × ‖A‖ ends it.
-std::vector<std::vector<double>> krylov(const Mat& A, std::span<const double> b, double rank, bool transposed) {
-  const size_t n = A.n;
-  std::vector<std::vector<double>> q;
-  const double nb = std::sqrt(dot(b, b)), floor = rank * std::max(frobenius(A), 1e-300);
-  if (!(nb > 0.0) || !std::isfinite(nb)) return q;
-  q.emplace_back(b.begin(), b.end());
-  for (double& x : q.back()) x /= nb;
-  std::vector<double> w(n);
-  while (q.size() < n) {
-    mul(A, q.back(), w, transposed);
-    for (int pass = 0; pass < 2; ++pass)
-      for (const std::vector<double>& qi : q) {
-        const double c = dot(qi, w);
-        for (size_t i = 0; i < n; ++i) w[i] -= c * qi[i];
-      }
-    const double nw = std::sqrt(dot(w, w));
-    if (!(nw > floor) || !std::isfinite(nw)) break;
-    q.emplace_back(w);
-    for (double& x : q.back()) x /= nw;
-  }
-  return q;
-}
-
-// The system restricted to the basis Q (its columns q): Qᵀ·A·Q, Qᵀ·B, C·Q.
-Linear restrict(const Linear& L, const std::vector<std::vector<double>>& q) {
-  const size_t n = L.A.n, k = q.size();
-  Linear R;
-  R.A = Mat(k);
-  R.B.assign(k, 0.0);
-  R.C.assign(k, 0.0);
-  R.D = L.D;
-  std::vector<double> aq(n);
-  for (size_t j = 0; j < k; ++j) {
-    mul(L.A, q[j], aq);
-    for (size_t i = 0; i < k; ++i) R.A(i, j) = dot(q[i], aq);
-    R.B[j] = dot(q[j], L.B);
-    R.C[j] = dot(L.C, q[j]);
-  }
-  return R;
-}
-
-// The characteristic polynomial of an upper Hessenberg matrix (descending coefficients, monic), by the recurrence
-// p_k = (z − h_kk)·p_{k−1} − Σ_{i<k} h_ik·(Π_{j=i+1..k} h_{j,j−1})·p_{i−1} (1-based).
-std::vector<double> charpolyHessenberg(const Mat& H) {
-  const size_t m = H.n;
-  std::vector<std::vector<double>> p(m + 1);  // ascending powers
-  p[0] = {1.0};
-  for (size_t k = 1; k <= m; ++k) {
-    std::vector<double>& pk = p[k];
-    pk.assign(k + 1, 0.0);
-    const std::vector<double>& prev = p[k - 1];
-    for (size_t d = 0; d < prev.size(); ++d) {
-      pk[d + 1] += prev[d];
-      pk[d] -= H(k - 1, k - 1) * prev[d];
-    }
-    double prod = 1.0;
-    for (size_t i = k - 1; i >= 1; --i) {  // (0-based: row i − 1, the product of the subdiagonal i … k − 1)
-      prod *= H(i, i - 1);
-      const double c = H(i - 1, k - 1) * prod;
-      if (c != 0.0)
-        for (size_t d = 0; d < p[i - 1].size(); ++d) pk[d] -= c * p[i - 1][d];
-    }
-  }
-  return {p[m].rbegin(), p[m].rend()};
-}
-
-// gain · Π (z − r), descending (the real parts: the roots of a real polynomial come in conjugate pairs).
-std::vector<double> fromRoots(std::span<const Cx> roots, double gain) {
-  std::vector<Cx> p{Cx(1.0, 0.0)};
-  for (const Cx r : roots) {
-    p.push_back(Cx(0.0, 0.0));
-    for (size_t i = p.size() - 1; i > 0; --i) p[i] -= r * p[i - 1];
-  }
-  std::vector<double> out(p.size());
-  for (size_t i = 0; i < p.size(); ++i) out[i] = gain * p[i].real();
   return out;
+}
+
+// What x and y do to one node: its value is P·x + Q·y (small signal).
+struct Lin {
+  Poly p, q;
+};
+Lin combine(const Lin& a, double sa, const Lin* b, double sb, uint32_t shift = 0) {
+  return {combine(&a.p, sa, b != nullptr ? &b->p : nullptr, sb, shift), combine(&a.q, sa, b != nullptr ? &b->q : nullptr, sb, shift)};
+}
+
+struct Linearise {
+  const MathExpr& e;
+  double tol;
+  std::vector<char> constant;
+  std::vector<char> dep;               // x or y below the node (through delays too)
+  std::array<double, kMathLetters> v;  // the letters, x = 0
+
+  Linearise(const MathExpr& ex, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double t)
+      : e(ex), tol(t), constant(mathExprConstantNodes(ex)), dep(ex.nodes.size(), 0), v(values) {
+    v[s.letter] = 0.0;
+    const size_t n = static_cast<size_t>(e.root) + 1;
+    for (size_t i = 0; i < n; ++i) {
+      const MathNode& m = e.nodes[i];
+      bool d = (m.op == MathOp::Variable && m.letter == s.letter) || m.op == MathOp::Output;
+      for (const int32_t a : m.args) d = d || dep[static_cast<size_t>(a)] != 0;
+      dep[i] = d ? 1 : 0;
+    }
+  }
+
+  // Node i's value with the operands' values `at`.
+  double value(size_t i, const std::vector<double>& at) const {
+    return mathExprNodeValue(e, static_cast<int32_t>(i), at, constant, v, tol);
+  }
+
+  // Every node's P, Q at the rest `r`. `exact`: each operation's slopes at unit steps, then the affine check (false when
+  // one fails); else central differences at ε (small signal).
+  bool run(std::vector<double> r, bool exact, std::vector<Lin>& lin) const {
+    lin.assign(e.nodes.size(), {});
+    const size_t n = static_cast<size_t>(e.root) + 1;
+    uint32_t seed = 0x2545F491u;  // (a fixed LCG: the same check every time)
+    auto rnd = [&] {
+      seed = seed * 1664525u + 1013904223u;
+      return static_cast<double>(seed >> 8) / static_cast<double>(1u << 24) * 2.0 - 1.0;
+    };
+    std::vector<std::pair<size_t, double>> g;  // (operand node, slope)
+    std::vector<double> saved;
+    for (size_t i = 0; i < n; ++i) {
+      if (dep[i] == 0) continue;
+      const MathNode& m = e.nodes[i];
+      const auto A = [&](size_t k) -> const Lin& { return lin[static_cast<size_t>(m.args[k])]; };
+      const auto D = [&](size_t k) { return dep[static_cast<size_t>(m.args[k])] != 0; };
+      const auto R = [&](size_t k) { return r[static_cast<size_t>(m.args[k])]; };
+      Lin& out = lin[i];
+      switch (m.op) {
+        case MathOp::Variable: out.p = {{0, 1.0}}; continue;
+        case MathOp::Output: out.q = {{0, 1.0}}; continue;
+        case MathOp::Neg: out = combine(A(0), -1.0, nullptr, 0.0); continue;
+        case MathOp::Add:
+        case MathOp::Sub: {
+          const double sb = m.op == MathOp::Add ? 1.0 : -1.0;
+          if (D(0) && D(1)) out = combine(A(0), 1.0, &A(1), sb);
+          else out = D(0) ? A(0) : combine(A(1), sb, nullptr, 0.0);
+          continue;
+        }
+        case MathOp::Mul:
+          if (D(0) && D(1)) {
+            if (exact) return false;
+            out = combine(A(0), R(1), &A(1), R(0));
+          } else {
+            out = D(0) ? combine(A(0), R(1), nullptr, 0.0) : combine(A(1), R(0), nullptr, 0.0);
+          }
+          continue;
+        case MathOp::Div: {
+          if (D(1) && exact) return false;
+          const double b = R(1);
+          if (std::fabs(b) < kMathDivEpsilon) continue;  // (÷ by |b| < 1e-9 is 0: so is its slope)
+          if (!D(1)) out = combine(A(0), 1.0 / b, nullptr, 0.0);
+          else if (!D(0)) out = combine(A(1), -R(0) / (b * b), nullptr, 0.0);
+          else out = combine(A(0), 1.0 / b, &A(1), -R(0) / (b * b));
+          continue;
+        }
+        case MathOp::Delay: out = combine(A(0), 0.0, &A(0), 1.0, static_cast<uint32_t>(m.number)); continue;
+        default: break;
+      }
+      // Any other operation: its slope in each operand x or y reaches, by central differences (r changed and restored).
+      g.clear();
+      for (size_t k = 0; k < m.args.size(); ++k) {
+        const size_t a = static_cast<size_t>(m.args[k]);
+        if (dep[a] == 0 || std::any_of(g.begin(), g.end(), [&](const auto& x) { return x.first == a; })) continue;
+        const double x0 = r[a], h = exact ? 1.0 : kSmallStep * std::max(1.0, std::fabs(x0));
+        r[a] = x0 + h;
+        const double up = value(i, r);
+        r[a] = x0 - h;
+        const double dn = value(i, r);
+        r[a] = x0;
+        g.emplace_back(a, (up - dn) / (2.0 * h));
+      }
+      if (exact) {
+        // Affine in them? Random combinations at three scales against the slopes.
+        const double f0 = value(i, r);
+        for (const double scale : {1.0, -3.7, 0.37}) {
+          double want = f0, big = std::fabs(f0);
+          saved.clear();
+          for (const auto& [a, slope] : g) {
+            const double u = rnd(), d = scale * (u < 0.0 ? -0.5 + 0.5 * u : 0.5 + 0.5 * u);  // (|d| ≥ scale / 2)
+            saved.push_back(r[a]);
+            r[a] += d;
+            want += slope * d;
+            big = std::max(big, std::fabs(slope * d));
+          }
+          const double got = value(i, r);
+          for (size_t k = 0; k < g.size(); ++k) r[g[k].first] = saved[k];
+          if (!std::isfinite(got) || !std::isfinite(want) ||
+              std::fabs(got - want) > kAffineTol * std::max({1.0, big, std::fabs(got)}))
+            return false;
+        }
+      }
+      for (const auto& [a, slope] : g)
+        if (slope != 0.0 && std::isfinite(slope)) out = combine(out, 1.0, &lin[a], slope);
+    }
+    return true;
+  }
+
+  // The rest: y* = R(y*), R the root's value at rest with y = y* (Newton, a halving line search). False: none found.
+  // `r`: every node's value there.
+  bool restPoint(std::vector<double>& r) const {
+    auto R = [&](double y) {
+      rest(e, constant, v, tol, y, r);
+      return r[static_cast<size_t>(e.root)];
+    };
+    if (!e.feedback) return std::isfinite(R(0.0));
+    double y = 0.0, g = R(y) - y;
+    for (int it = 0; it < kRestIterations; ++it) {
+      if (!std::isfinite(g)) return false;
+      if (std::fabs(g) <= 1e-13 * (1.0 + std::fabs(y))) {
+        (void)R(y);
+        return true;
+      }
+      const double h = kSmallStep * std::max(1.0, std::fabs(y));
+      const double dg = (R(y + h) - R(y - h)) / (2.0 * h) - 1.0;
+      if (!(std::fabs(dg) > 0.0) || !std::isfinite(dg)) return false;
+      const double step = -g / dg;
+      double lambda = 1.0;
+      bool better = false;
+      for (int half = 0; half < 40 && !better; ++half, lambda *= 0.5) {
+        const double yn = y + lambda * step, gn = R(yn) - yn;
+        if (std::isfinite(gn) && std::fabs(gn) < std::fabs(g)) {
+          y = yn, g = gn;
+          better = true;
+        }
+      }
+      if (!better) return false;
+    }
+    return false;
+  }
+};
+
+// Drops the terms at rounding level against the largest of `p`.
+void clean(Poly& p) {
+  double big = 0.0;
+  for (const MathTerm& t : p) big = std::max(big, std::fabs(t.c));
+  std::erase_if(p, [&](const MathTerm& t) { return std::fabs(t.c) <= kDropTerm * big; });
+}
+
+// Σ c · z^(K − k) (math_plot.h MathTransfer::at), z ≠ 0 given as ln |z| and arg z.
+Cx scaledSum(const Poly& p, double lr, double th, uint32_t K) {
+  Cx acc(0.0, 0.0);
+  for (const MathTerm& t : p) {
+    const double x = static_cast<double>(K) - static_cast<double>(t.k);
+    acc += t.c * std::polar(std::exp(x * lr), x * th);
+  }
+  return acc;
 }
 
 }  // namespace
 
-std::vector<std::complex<double>> mathPolyRoots(std::span<const double> c) {
-  std::vector<Cx> roots;
-  if (c.size() < 2 || c[0] == 0.0) return roots;
-  double big = 0.0;
-  for (const double x : c) big = std::max(big, std::fabs(x));
-  size_t m = c.size() - 1;
-  // Zero trailing coefficients (to rounding): roots at z = 0, a pure delay's.
-  while (m > 0 && std::fabs(c[m]) <= 1e-15 * big) {
-    roots.push_back(Cx(0.0, 0.0));
-    --m;
+void MathTransfer::at(Cx z, Cx& n, Cx& d) const noexcept {
+  const double r = std::abs(z);
+  if (!(r > 0.0)) {  // z = 0: what z^order · Σ c z^-k tends to — the term of k = order
+    n = d = Cx(0.0, 0.0);
+    for (const MathTerm& t : num) n += t.k == order ? Cx(t.c, 0.0) : Cx(0.0, 0.0);
+    for (const MathTerm& t : den) d += t.k == order ? Cx(t.c, 0.0) : Cx(0.0, 0.0);
+    return;
   }
-  if (m == 0) return roots;
-  std::vector<double> a(c.begin(), c.begin() + static_cast<std::ptrdiff_t>(m) + 1);
-  for (double& x : a) x /= c[0];
+  const uint32_t K = r < 1.0 ? order : 0u;
+  const double lr = std::log(r), th = std::arg(z);
+  n = scaledSum(num, lr, th, K);
+  d = scaledSum(den, lr, th, K);
+}
+
+Cx MathTransfer::at(Cx z) const noexcept {
+  Cx n, d;
+  at(z, n, d);
+  return n / d;
+}
+
+MathTransfer mathPlotTransfer(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
+                              double tolerance) {
+  MathTransfer t;
+  if (s.mode != MathPlotMode::Response || e.root < 0) return t;
+  const Linearise L(e, s, values, tolerance);
+  std::vector<double> r;
+  std::vector<Lin> lin;
+  rest(e, L.constant, L.v, tolerance, 0.0, r);  // (the held values; x and y 0: an affine circuit's point does not matter)
+  if (L.run(r, true, lin)) {
+    t.kind = MathZKind::Exact;
+  } else {
+    if (!L.restPoint(r)) {
+      t.kind = MathZKind::NoRest;
+      return t;
+    }
+    (void)L.run(r, false, lin);
+    t.kind = MathZKind::SmallSignal;
+  }
+  const Lin& root = lin[static_cast<size_t>(e.root)];
+  t.num = root.p;
+  clean(t.num);
+  Poly q = root.q;
+  clean(q);
+  t.den = combine(nullptr, 0.0, &q, -1.0);
+  t.den.insert(t.den.begin(), MathTerm{0, 1.0});  // (every y is under a delay: q has no k = 0)
+  double feedback = 0.0;
+  for (const MathTerm& x : t.den) {
+    t.order = std::max(t.order, x.k);
+    if (x.k > 0) feedback += std::fabs(x.c);
+  }
+  for (const MathTerm& x : t.num) t.order = std::max(t.order, x.k);
+  t.stableBound = feedback < 1.0;
+  t.gain = t.num.empty() ? 0.0 : t.num.front().c;
+  return t;
+}
+
+// ---- roots ----------------------------------------------------------------------------------------------------------
+namespace {
+
+struct Power {
+  uint32_t p = 0;
+  double c = 0.0;
+};
+
+// The roots of Σ c · z^p (ascending p, nonzero c) by Aberth–Ehrlich. False: cancelled.
+bool sparseRoots(std::vector<Power> t, std::vector<Cx>& roots, const std::atomic<bool>* cancel) {
+  roots.clear();
+  if (t.empty()) return true;
+  // Roots at z = 0: the lowest power (a pure delay's).
+  const uint32_t low = t.front().p;
+  for (uint32_t i = 0; i < low; ++i) roots.push_back(Cx(0.0, 0.0));
+  if (t.size() == 1) return true;
+  for (Power& x : t) x.p -= low;
+  const uint32_t m = t.back().p;
+  const double lead = t.back().c;
+  for (Power& x : t) x.c /= lead;
   if (m == 1) {
-    roots.push_back(Cx(-a[1], 0.0));
-    return roots;
+    roots.push_back(Cx(-t.front().c, 0.0));
+    return true;
   }
-  // Aberth–Ehrlich: start on the circle of the roots' geometric mean modulus (turned off any symmetry), Gauss–Seidel
-  // updates until every correction is at rounding level.
-  const double r = std::pow(std::fabs(a[m]), 1.0 / static_cast<double>(m));
+  const double md = static_cast<double>(m);
+  const double r0 = std::pow(std::fabs(t.front().c), 1.0 / md);
   std::vector<Cx> z(m);
-  for (size_t i = 0; i < m; ++i) z[i] = std::polar(r, 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(m) + 0.4);
-  // (a root whose correction fell to rounding level is done: later sweeps skip it — the cost follows the slow ones)
+  for (size_t i = 0; i < m; ++i) z[i] = std::polar(r0, 2.0 * std::numbers::pi * static_cast<double>(i) / md + 0.4);
+  // p(z) / p'(z) = z · S0 / S1, S0 = Σ c z^(p − E), S1 = Σ c p z^(p − E), E = m outside the unit circle and 0 inside (no
+  // overflow at any degree); |S0| at rounding level of Σ |c| |z|^(p − E) is a root.
+  auto newton = [&](Cx x, Cx& ratio, bool& converged) {
+    const double r = std::abs(x);
+    converged = false;
+    if (!(r > 0.0)) {
+      ratio = Cx(1e-3, 1e-3);
+      return;
+    }
+    const double E = r >= 1.0 ? md : 0.0, lr = std::log(r), th = std::arg(x);
+    Cx s0(0.0, 0.0), s1(0.0, 0.0);
+    double bound = 0.0;
+    for (const Power& w : t) {
+      const double x2 = static_cast<double>(w.p) - E, mag = std::exp(x2 * lr);
+      const Cx zp = std::polar(mag, x2 * th);
+      s0 += w.c * zp;
+      s1 += w.c * static_cast<double>(w.p) * zp;
+      bound += std::fabs(w.c) * mag;
+    }
+    converged = std::abs(s0) <= 8.0 * md * std::numeric_limits<double>::epsilon() * bound;
+    ratio = s1 == Cx(0.0, 0.0) ? Cx(1e-3 * std::max(1.0, r), 1e-3) : x * s0 / s1;
+  };
   std::vector<char> done(m, 0);
   size_t left = m;
   for (int it = 0; it < 500 && left > 0; ++it)
     for (size_t i = 0; i < m; ++i) {
+      if ((i & 63u) == 0 && cancel != nullptr && cancel->load(std::memory_order_relaxed)) return false;
       if (done[i] != 0) continue;
-      Cx p(1.0, 0.0), dp(0.0, 0.0);
-      for (size_t k = 1; k <= m; ++k) {
-        dp = dp * z[i] + p;
-        p = p * z[i] + a[k];
-      }
-      if (p == Cx(0.0, 0.0)) {
+      Cx ratio;
+      bool converged = false;
+      newton(z[i], ratio, converged);
+      if (converged) {
         done[i] = 1, --left;
         continue;
       }
       Cx sum(0.0, 0.0);
       for (size_t j = 0; j < m; ++j)
         if (j != i) sum += 1.0 / (z[i] - z[j]);
-      const Cx ratio = dp == Cx(0.0, 0.0) ? Cx(1e-3 * std::max(1.0, r), 1e-3) : p / dp;
       const Cx w = ratio / (1.0 - ratio * sum);
       if (!std::isfinite(w.real()) || !std::isfinite(w.imag())) continue;
       z[i] -= w;
@@ -450,121 +448,46 @@ std::vector<std::complex<double>> mathPolyRoots(std::span<const double> c) {
     if (std::fabs(x.imag()) <= 1e-13 * std::max(1.0, std::abs(x))) x = Cx(x.real(), 0.0);
     roots.push_back(x);
   }
+  return true;
+}
+
+// z^order · Σ c z^-k as powers, ascending.
+std::vector<Power> powers(const Poly& p, uint32_t order) {
+  std::vector<Power> out;
+  out.reserve(p.size());
+  for (auto it = p.rbegin(); it != p.rend(); ++it) out.push_back({order - it->k, it->c});
+  return out;
+}
+
+}  // namespace
+
+std::vector<std::complex<double>> mathPolyRoots(std::span<const double> c) {
+  std::vector<Cx> roots;
+  if (c.size() < 2 || c[0] == 0.0) return roots;
+  std::vector<Power> t;
+  const auto m = static_cast<uint32_t>(c.size() - 1);
+  for (uint32_t p = 0; p <= m; ++p)
+    if (const double x = c[m - p]; x != 0.0) t.push_back({p, x});
+  (void)sparseRoots(std::move(t), roots, nullptr);
   return roots;
 }
 
-MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance) {
-  MathZPlane z;
-  if (s.mode != MathPlotMode::Response) return z;
-  StepMap f{MathExprSimulator(e), values, s.letter, tolerance};
-  const size_t n = f.sim.stateSize();
-  z.states = static_cast<uint32_t>(n);
-  if (n > kMathZMaxStates) {
-    z.kind = MathZKind::TooLarge;
-    return z;
+bool mathPlotRoots(const MathTransfer& t, MathZPlane& out, const std::atomic<bool>* cancel) {
+  out = {};
+  out.kind = t.kind;
+  out.order = t.order;
+  out.gain = t.gain;
+  if ((t.kind != MathZKind::Exact && t.kind != MathZKind::SmallSignal) || t.order > kMathMaxRoots) return false;
+  if (t.num.empty()) {  // H = 0: x never reaches Out
+    out.roots = true;
+    return true;
   }
-  // Linear? Unit probes at the zero state (any state does for an affine step), checked along what x reaches.
-  std::vector<double> s0(n, 0.0);
-  Linear L = probe(f, s0, [](size_t) { return 1.0; });
-  std::vector<std::vector<double>> q = krylov(L.A, L.B, kExactRank, false);
-  bool linear = true;
-  {
-    std::vector<double> next0(n), next(n), sd(n);
-    const double y0 = f(s0, 0.0, next0);
-    uint32_t seed = 0x2545F491u;  // (a fixed LCG: the same check every time)
-    auto rnd = [&] {
-      seed = seed * 1664525u + 1013904223u;
-      return static_cast<double>(seed >> 8) / static_cast<double>(1u << 24) * 2.0 - 1.0;
-    };
-    for (const double scale : {1.0, -3.7, 0.37}) {
-      std::fill(sd.begin(), sd.end(), 0.0);
-      for (const std::vector<double>& qi : q) {
-        const double c = scale * rnd();
-        for (size_t i = 0; i < n; ++i) sd[i] += c * qi[i];
-      }
-      const double u = scale * rnd();
-      const double y = f(sd, u, next);
-      const double py = y0 + L.D * u + dot(L.C, sd);
-      double big = std::max({std::fabs(y), std::fabs(y0), std::fabs(py)}), worst = std::fabs(y - py);
-      for (size_t i = 0; i < n; ++i) {
-        double p = next0[i] + L.B[i] * u;
-        for (size_t c = 0; c < n; ++c) p += L.A(i, c) * sd[c];
-        big = std::max({big, std::fabs(p), std::fabs(next[i])});
-        worst = std::max(worst, std::fabs(next[i] - p));
-      }
-      if (!std::isfinite(y) || !std::isfinite(worst) || worst > kZLinearTol * big) {
-        linear = false;
-        break;
-      }
-    }
-  }
-  double rank = kExactRank;
-  if (linear) {
-    z.kind = MathZKind::Exact;
-  } else {
-    // The rest with x = 0: run until the state stands still.
-    f.sim.reset();
-    f.v[s.letter] = 0.0;
-    std::vector<double> prev(n, 0.0), cur(n);
-    bool rest = n == 0;
-    for (uint32_t t = 0; t < kMathRestMax && !rest; ++t) {
-      (void)f.sim.step(f.v, tolerance);
-      f.sim.state(cur);
-      double d = 0.0, mag = 0.0;
-      bool finite = true;
-      for (size_t i = 0; i < n; ++i) {
-        finite = finite && std::isfinite(cur[i]);
-        d = std::max(d, std::fabs(cur[i] - prev[i]));
-        mag = std::max(mag, std::fabs(cur[i]));
-      }
-      if (!finite) break;
-      rest = d <= kRestTol * (1.0 + mag);
-      prev.swap(cur);
-    }
-    if (!rest) {
-      z.kind = MathZKind::NoRest;
-      return z;
-    }
-    s0 = prev;
-    L = probe(f, s0, [&](size_t j) { return kSmallStep * (j < n ? std::max(1.0, std::fabs(s0[j])) : 1.0); });
-    rank = kSmallRank;
-    q = krylov(L.A, L.B, rank, false);
-    z.kind = MathZKind::SmallSignal;
-  }
-  // Minimal: what x reaches, then of that what Out sees (Arnoldi on Aᵀ from Cᵀ: Pᵀ·Aᵀ·P is upper Hessenberg).
-  const Linear R = restrict(L, q);
-  const std::vector<std::vector<double>> pb = krylov(R.A, R.C, rank, true);
-  const Linear M = restrict(R, pb);
-  const size_t m = pb.size();
-  z.order = static_cast<uint32_t>(m);
-  Mat H(m);  // Mᵀ, the rounding below the subdiagonal dropped
-  for (size_t i = 0; i < m; ++i)
-    for (size_t j = 0; j < m; ++j) H(i, j) = i > j + 1 ? 0.0 : M.A(j, i);
-  const std::vector<double> den = charpolyHessenberg(H);
-  // The impulse response's first m + 1 samples; num = den ∗ them, to degree m.
-  std::vector<double> h(m + 1), x(M.B), ax(m);
-  h[0] = M.D;
-  for (size_t t = 1; t <= m; ++t) {
-    h[t] = dot(M.C, x);
-    mul(M.A, x, ax);
-    x.swap(ax);
-  }
-  std::vector<double> num(m + 1, 0.0);
-  for (size_t t = 0; t <= m; ++t)
-    for (size_t i = 0; i <= t; ++i) num[t] += den[i] * h[t - i];
-  // Leading coefficients at rounding level: zeros at infinity (fewer finite zeros).
-  double big = 0.0;
-  for (const double c : num) big = std::max(big, std::fabs(c));
-  size_t lead = 0;
-  while (lead < num.size() && std::fabs(num[lead]) <= 1e-12 * big) ++lead;
-  std::vector<Cx> poles = mathPolyRoots(den), zeros;
-  if (lead < num.size()) {
-    z.gain = num[lead];
-    zeros = mathPolyRoots(std::span<const double>(num).subspan(lead));
-  }
-  if (z.gain == 0.0) poles.clear();  // H = 0: x never reaches Out
-  // A pole and a zero that coincide cancel (what the reduction left at rounding level).
+  if (!sparseRoots(powers(t.den, t.order), out.poles, cancel) || !sparseRoots(powers(t.num, t.order), out.zeros, cancel)) return false;
+  // A pole and a zero that coincide cancel (a common factor of num and den).
+  std::vector<Cx>& poles = out.poles;
+  std::vector<Cx>& zeros = out.zeros;
   for (size_t i = 0; i < poles.size();) {
+    if ((i & 63u) == 0 && cancel != nullptr && cancel->load(std::memory_order_relaxed)) return false;
     size_t best = zeros.size();
     double dist = kCancel * std::max(1.0, std::abs(poles[i]));
     for (size_t j = 0; j < zeros.size(); ++j)
@@ -576,12 +499,44 @@ MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::
       ++i;
     }
   }
-  for (const Cx p : poles) z.unstable = z.unstable || std::abs(p) >= 1.0 - 1e-12;
-  z.den = fromRoots(poles, 1.0);
-  z.num = fromRoots(zeros, z.gain);
-  z.poles = std::move(poles);
-  z.zeros = std::move(zeros);
+  for (const Cx p : poles) out.unstable = out.unstable || std::abs(p) >= 1.0 - 1e-12;
+  out.roots = true;
+  return true;
+}
+
+MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance) {
+  MathZPlane z;
+  (void)mathPlotRoots(mathPlotTransfer(e, s, values, tolerance), z);
   return z;
+}
+
+MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
+                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db) {
+  MathResponse r;
+  const MathTransfer t = mathPlotTransfer(e, s, values, tolerance);
+  r.order = t.order;
+  if (t.kind != MathZKind::Exact || sampleRate <= 0.0) {
+    r.kind = MathResponseKind::Nonlinear;
+    return r;
+  }
+  if (!t.stableBound) {
+    if (t.order <= kMathRootsInline) {
+      MathZPlane z;
+      (void)mathPlotRoots(t, z);
+      if (z.unstable) {
+        r.kind = MathResponseKind::Unstable;
+        return r;
+      }
+    } else {
+      r.kind = MathResponseKind::Unchecked;
+    }
+  }
+  const size_t m = std::min(hz.size(), db.size());
+  for (size_t k = 0; k < m; ++k) {
+    const double mag = std::abs(t.at(std::polar(1.0, 2.0 * std::numbers::pi * hz[k] / sampleRate)));
+    db[k] = mag > 0.0 ? 20.0 * std::log10(mag) : -std::numeric_limits<double>::infinity();
+  }
+  return r;
 }
 
 }  // namespace pq::doc

@@ -2674,6 +2674,14 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
   return taken(k);
 }
 
+int32_t mathDelayLetter(const MathExpr& e) noexcept {
+  if (e.root < 0) return -1;
+  const MathNode& n = e.nodes[static_cast<size_t>(e.root)];
+  if (n.op != MathOp::Delay || n.args.size() != 1) return -1;
+  const MathNode& x = e.nodes[static_cast<size_t>(n.args[0])];
+  return x.op == MathOp::Variable ? static_cast<int32_t>(x.letter) : -1;
+}
+
 bool mathPanelCompact(const Panel& panel) noexcept {
   for (const PanelElement& e : panel.elements)
     if (e.kind == "scope") return false;
@@ -2733,6 +2741,18 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
       p.elements.push_back(element(id, "jack", 8, y + 6, 10, 10, inputBinding(l == 0 ? r.group : r.sides[l].in)));
       p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
       p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+    }
+    // MX.15: a delay module (`X[-n]`) shows its n under the rows, typed in place: the module's equation rewritten (and
+    // with it every equation around it: finishMath).
+    if (const int32_t l = mathDelayLetter(e); l >= 0 && !circuit) {
+      const float y = kTop + std::max(1.0f, static_cast<float>(letters.size())) * kRow;
+      p.height += kRow;
+      p.elements.front().h = p.height;  // (the plate)
+      p.elements.push_back(caption(kMathDelayId + 1, 8, y + 5, 40, 12, "Delay"));
+      PanelElement n = element(kMathDelayId, kMathEquationKind.data(), 48, y, 124, 20, dataBinding(r.group));
+      n.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+      n.setField(styleText(std::string(kMathDelayField), std::string(1, static_cast<char>('A' + l))));
+      p.elements.push_back(std::move(n));
     }
     return p;
   }
@@ -3144,6 +3164,10 @@ struct MathCircuits::Impl {
     if (root < 0) return {std::nullopt, w.why.empty() ? std::string("not an equation") : w.why};
     mathExprSetRoot(w.out, root);
     if (!mathExprFeedbackDelayed(w.out)) return {std::nullopt, "a loop without a delay (y needs y[-1])"};
+    // MX.15: delay modules in a row print as one delay of the sum (copyTree), which may pass the cap.
+    for (const MathNode& n : w.out.nodes)
+      if (n.op == MathOp::Delay && n.number > static_cast<double>(kMathMaxDelay))
+        return {std::nullopt, "delays in a row longer than 65536 samples"};
     return {std::move(w.out), {}};
   }
 

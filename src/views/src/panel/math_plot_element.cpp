@@ -13,13 +13,17 @@
 //              newest (letter, Out) sample of the tap, while it falls inside the plot.
 //   response   (memory in x: a delay over it, y) |H| in dB over log frequency, 20 Hz … the base rate's Nyquist
 //              (evaluated at the module's oversampled rate), dB fitted in 6 dB steps (24 … 96 dB tall). No curve when
-//              the circuit is not linear in x or its response does not decay: a short label says which.
+//              the circuit is not linear in x or a pole is on / outside the unit circle: a short label says which. MX.15:
+//              H comes from the expression (doc::mathPlotTransfer); when its stability needs poles of an order above
+//              doc::kMathRootsInline the curve shows with "checking stability …" while the background job (below)
+//              finds them, and goes when they say unstable.
 //   z-plane    (MX.14; a response setup's DEFAULT view — the chips `Response | z-plane` at the top right switch; the
 //              choice, the camera: view state by element id through the target, PanelTarget::viewValue: kept across
-//              rebuilds, not saved) doc::mathPlotZPlane's poles and zeros, and |H(z)| in dB as a surface over the
-//              disc |z| ≤ 1.3: a POLAR mesh (26 rings × 128 spokes — the footprint is the same at every azimuth, so a
+//              rebuilds, not saved) //              doc::mathPlotTransfer's poles and zeros, and |H(z)| in dB as a surface over the
+//              disc |z| ≤ 1.3: a POLAR mesh (26 rings × S spokes — the footprint is the same at every azimuth, so a
 //              turn never rescales it, and ring 20 is the unit circle exactly, so the magnitude response traced in the
-//              curve colour lies on the mesh), heights clipped to an auto range (the 3rd … 97th percentile widened to the
+//              curve colour lies on the mesh; MX.15: S = 2 · order rounded up to a power of two, 128 … 1024, so a comb's
+//              peaks are resolved round the circle), heights clipped to an auto range (the 3rd … 97th percentile widened to the
 //              unit circle's, 12 … 60 dB: a pole's peak a flat plateau), each vertex tinted by height (display → signal
 //              → near white) and lit from a fixed key light, quads painter-sorted back to front. Floor: the rim, the axes
 //              and the unit circle under the mesh, each pole's shadow with a stalk up to its peak; over the mesh zeros ○
@@ -27,8 +31,12 @@
 //              shows them, not hidden under it; top-down they sit at their floor positions — the classic plot), a pole
 //              on / outside the unit circle in the arm colour; roots past the rim counted in a label. Orthographic camera, az −35°, el
 //              35°; a drag turns it (0.5° per px; el 0 … 90°, 90° = the classic top-down plot), a double-click resets.
-//              Labels: "small-signal at rest" (a nonlinear circuit's linearisation), "unstable"; "order > 32" and "no
-//              rest point" draw no surface.
+//              Labels: "small-signal at rest" (a nonlinear circuit's linearisation), "unstable"; "no rest point" draws
+//              no surface. MX.15 ROOTS: up to doc::kMathRootsInline found in the evaluation; up to doc::kMathMaxRoots
+//              on a BACKGROUND JOB (media::AnalysisWorker, the views' worker of sample analysis — one per plot, made
+//              at its first job): "computing poles …" until its result lands at a later paint (the plot animates
+//              while one runs), a newer evaluation cancels the running one (its flag, checked every 64 roots), the
+//              plot's end cancels and joins; above, "order N: too many poles to draw" (the surface still shows).
 //   cost       a curve is computed in the paint that first needs it — when the equation (a new element), a typed
 //              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at most
 //              15 times a second, and only when it moved — never per frame otherwise; a paint draws the cached points,
@@ -39,6 +47,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -53,6 +63,7 @@
 #include "pq/document/math_plot.h"
 #include "pq/document/modules.h"
 #include "pq/dsp/curve.h"
+#include "pq/media/waveform.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/panel/math_plot.h"
 
@@ -92,13 +103,14 @@ double niceStep(double span) {
 }
 
 // ---- MX.14: the z-plane's mesh and camera ----
-constexpr int kRings = 26, kSpokes = 128, kUnitRing = 20;  // ring k at radius kRim · k / kRings: ring 20 is |z| = 1
+constexpr int kRings = 26, kUnitRing = 20;  // ring k at radius kRim · k / kRings: ring 20 is |z| = 1
+constexpr int kMinSpokes = 128, kMaxSpokes = 1024;  // MX.15: 2 · order, a power of two, in this range
 constexpr double kRim = 1.3;
 constexpr float kHeight = 0.75f;  // the clipped range's height (world units; the rim's radius 1.3)
-constexpr int kVerts = (kRings + 1) * kSpokes, kQuads = kRings * kSpokes;
 constexpr float kAz0 = -35.0f, kEl0 = 35.0f, kTurn = 0.5f;  // degrees; degrees per px of drag
 constexpr float kChipPx = 5.0f, kChipH = 8.0f;
 constexpr const char* kChipText[2] = {"Response", "z-plane"};
+constexpr const char* kUnstableText = "unstable: the response does not decay";
 bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 
 // An orthographic camera: azimuth about the height axis, elevation over the floor; `scale` world → element units.
@@ -135,7 +147,10 @@ public:
       if (letters_[i] == setup_.letter) xSlot_ = static_cast<int>(i);
     outSlot_ = static_cast<int>(twin_.bindings.size()) - 1;
   }
-  ~MathPlot() override { tail_.letGo(); }
+  ~MathPlot() override {
+    tail_.letGo();
+    cancelJob();  // (worker_'s end joins: the job stops within 64 roots)
+  }
 
   // ---- static layer: the well ----
   uint32_t staticLayerCount() const noexcept override { return 1; }
@@ -164,6 +179,7 @@ public:
     if (xZero_) p.line({*xZero_, r.y0}, {*xZero_, r.y1}, 0.8f, th.device.displayGridMajor);
     if (yZero_) p.line({r.x0, *yZero_}, {r.x1, *yZero_}, 0.8f, th.device.displayGridMajor);
     for (const Label& l : labels_) p.textAligned(l.at, l.text, kLabelPx, th.device.displayText, l.align);
+    for (const Label& l : rootLabels_) p.textAligned(l.at, l.text, kLabelPx, th.device.displayText, l.align);
     ui::DrawList& dl = p.drawList();
     const ui::FaceTransform& ft = p.transform();
     dl.pushClip({ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale,
@@ -254,7 +270,7 @@ public:
     return tail_.poll(t, twin_);
   }
   VoiceTapReader* voiceReader(PanelTarget& t) const override { return traces_ ? tail_.reader(t, twin_) : nullptr; }
-  bool animating() const noexcept override { return tail_.live(); }
+  bool animating() const noexcept override { return tail_.live() || job_ != nullptr; }  // (a root job: paint until it lands)
 
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     const char x[2] = {static_cast<char>('A' + setup_.letter), 0};
@@ -301,7 +317,16 @@ public:
     for (const Label& l : labels_) s.labels.push_back(l.text);
     s.poleAt = poleP_;
     s.zeroAt = zeroP_;
+    for (const Label& l : rootLabels_) s.labels.push_back(l.text);
+    s.order = tf_.order;
+    s.spokes = static_cast<uint32_t>(spokes_);
+    s.computing = job_ != nullptr;
+    s.jobs = jobs_;
     return s;
+  }
+  // (test access: mathPlotWaitRoots)
+  void waitRoots() {
+    if (worker_) worker_->waitIdle();
   }
 
 private:
@@ -333,6 +358,10 @@ private:
   // The values now; a new curve when they moved (see the file comment).
   void refresh(PanelTarget& t) {
     if (!expr_ || setup_.mode == doc::MathPlotMode::None) return;
+    if (job_ != nullptr && job_->done.load(std::memory_order_acquire)) {  // MX.15: the background roots landed
+      const std::shared_ptr<RootJob> j = std::move(job_);
+      if (j->ok) takeRoots(std::move(j->out));
+    }
     std::array<double, doc::kMathLetters> v{};
     std::array<bool, doc::kMathLetters> live{};
     for (size_t i = 0; i < letters_.size(); ++i) {
@@ -375,6 +404,8 @@ private:
 
   void evaluate() {
     ++evaluations_;
+    cancelJob();
+    rootLabels_.clear();
     pts_.clear();
     xRules_.clear();
     yRules_.clear();
@@ -444,21 +475,53 @@ private:
         xRules_.push_back(xOf(hz));
         labels_.push_back({{xOf(hz), r.y1 - 2.5f}, hzLabel(hz), 0.5f});
       }
-    if (res.kind != doc::MathResponseKind::Exact) {
+    if (res.kind == doc::MathResponseKind::Nonlinear || res.kind == doc::MathResponseKind::Unstable) {
       lo_ = -24.0, hi_ = 6.0;
-      label_ = res.kind == doc::MathResponseKind::Nonlinear  ? "nonlinear with memory: no single curve"
-               : res.kind == doc::MathResponseKind::Unstable ? "unstable: the response does not decay"
-                                                            : "too slow to settle: no curve";
+      label_ = res.kind == doc::MathResponseKind::Nonlinear ? "nonlinear with memory: no single curve" : kUnstableText;
       return;
     }
+    if (res.kind == doc::MathResponseKind::Unchecked) {  // MX.15: the poles decide, off the UI thread
+      tf_ = doc::mathPlotTransfer(*expr_, setup_, held_, tol_);
+      startJob();
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "checking stability ...", 1.0f});  // (under the chips)
+    }
+    // MX.15: a long delay's response has more peaks than the plot has points (a comb of n: n / 2 across the band) — then
+    // each point's column holds the min and the max of |H| over enough sub-samples (4 per peak, ≤ 64), drawn as a
+    // zigzag between them (the band the peaks fill), instead of points that alias.
+    std::vector<double> colLo(kResponsePoints), colHi(kResponsePoints);
+    uint32_t sub = 1;
+    for (uint32_t k = 0; k + 1 < kResponsePoints; ++k)
+      sub = std::max(sub, static_cast<uint32_t>(std::ceil(4.0 * (hz_[k + 1] - hz_[k]) * res.order / (rate_ * os_))));
+    sub = std::min(sub, 64u);
+    for (uint32_t k = 0; k < kResponsePoints; ++k) colLo[k] = colHi[k] = db_[k];
+    if (sub > 1) {
+      dense_.resize(static_cast<size_t>(kResponsePoints) * sub);
+      for (uint32_t k = 0; k < kResponsePoints; ++k) {
+        const double a = k == 0 ? hz_[0] : std::sqrt(hz_[k - 1] * hz_[k]);
+        const double b = k + 1 == kResponsePoints ? hz_[k] : std::sqrt(hz_[k] * hz_[k + 1]);
+        for (uint32_t j = 0; j < sub; ++j) dense_[k * sub + j] = a * std::pow(b / a, (j + 0.5) / sub);
+      }
+      denseDb_.resize(dense_.size());
+      (void)doc::mathPlotResponse(*expr_, setup_, held_, tol_, rate_ * os_, dense_, denseDb_);
+      for (uint32_t k = 0; k < kResponsePoints; ++k) {
+        double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+        for (uint32_t j = 0; j < sub; ++j) lo = std::min(lo, denseDb_[k * sub + j]), hi = std::max(hi, denseDb_[k * sub + j]);
+        colLo[k] = lo, colHi[k] = hi;
+      }
+    }
     double top = -std::numeric_limits<double>::infinity(), bottom = -top;
-    for (const double d : db_)
-      if (std::isfinite(d)) top = std::max(top, d), bottom = std::min(bottom, d);
+    for (uint32_t k = 0; k < kResponsePoints; ++k) {
+      if (std::isfinite(colHi[k])) top = std::max(top, colHi[k]);
+      if (std::isfinite(colLo[k])) bottom = std::min(bottom, colLo[k]);
+    }
     if (!(top >= bottom)) top = 0.0, bottom = -24.0;  // (H = 0: x never reaches Out — the curve lies on the floor)
     double hi = std::ceil((top + 1.0) / 6.0) * 6.0, lo = std::floor((bottom - 1.0) / 6.0) * 6.0;
     lo = std::clamp(lo, hi - 96.0, hi - 24.0);
     lo_ = lo, hi_ = hi;
-    for (uint32_t k = 0; k < kResponsePoints; ++k) pts_.push_back({xOf(hz_[k]), yOf(std::isfinite(db_[k]) ? db_[k] : lo - 1e3)});
+    for (uint32_t k = 0; k < kResponsePoints; ++k) {
+      pts_.push_back({xOf(hz_[k]), yOf(std::isfinite(colHi[k]) ? colHi[k] : lo - 1e3)});
+      if (colLo[k] != colHi[k]) pts_.push_back({xOf(hz_[k]), yOf(std::isfinite(colLo[k]) ? colLo[k] : lo - 1e3)});
+    }
     curve_ = true;
     const double step = hi - lo > 48.0 ? 24.0 : hi - lo > 24.0 ? 12.0 : 6.0;
     for (double d = std::ceil(lo / step) * step; d <= hi + 1e-9; d += step) {
@@ -472,51 +535,57 @@ private:
   // ---- MX.14: the z-plane ----
   bool zShown() const noexcept { return setup_.mode == doc::MathPlotMode::Response && zview_; }
 
-  // The poles and zeros, |H| over the polar grid, its range, heights and shading (on change only).
+  // |H| over the polar grid, its range, heights and shading; the poles and zeros (here, or a job's) — on change only.
   void evaluateZ() {
     using Cx = std::complex<double>;
-    zp_ = doc::mathPlotZPlane(*expr_, setup_, held_, tol_);
+    tf_ = doc::mathPlotTransfer(*expr_, setup_, held_, tol_);
+    zp_ = {};
+    zp_.kind = tf_.kind;
+    zp_.order = tf_.order;
     camAz_ = std::numeric_limits<float>::quiet_NaN();  // (re-project at the next paint)
     recolour_ = true;
     poleW_.clear();
     zeroW_.clear();
+    poleP_.clear();
+    poleFloorP_.clear();
+    zeroP_.clear();
     const Rect r = plot();
     labels_.push_back({{r.x0 + 1.5f, r.y0 + 3.0f}, "z-plane", 0.0f});
-    switch (zp_.kind) {
-      case doc::MathZKind::TooLarge: label_ = "order > 32: no z-plane"; return;
+    switch (tf_.kind) {
       case doc::MathZKind::NoRest: label_ = "nonlinear, no rest point: no z-plane"; return;
       case doc::MathZKind::None: label_ = "no z-plane"; return;
       case doc::MathZKind::SmallSignal: labels_.push_back({{r.x0 + 1.5f, r.y0 + 10.0f}, "small-signal at rest", 0.0f}); break;
       case doc::MathZKind::Exact: break;
     }
-    if (zp_.unstable) labels_.push_back({{r.x0 + 1.5f, r.y0 + (zp_.kind == doc::MathZKind::SmallSignal ? 17.0f : 10.0f)}, "unstable", 0.0f});
-    // |H| in dB at every vertex (Horner on num / den).
-    gx_.resize(kVerts), gy_.resize(kVerts), gt_.resize(kVerts), shade_.resize(kVerts), zdb_.resize(kVerts);
-    gp_.resize(kVerts), depth_.resize(kVerts), cols_.resize(kVerts);
-    qd_.resize(kQuads), order_.resize(kQuads), idx_.resize(static_cast<size_t>(kQuads) * 6);
-    for (int q = 0; q < kQuads; ++q) order_[static_cast<size_t>(q)] = static_cast<uint32_t>(q);
-    auto horner = [](const std::vector<double>& c, Cx z) {
-      Cx v(0.0, 0.0);
-      for (const double x : c) v = v * z + x;
-      return v;
-    };
+    // The mesh: spokes enough for the order's angles (≥ 2 per pole of a comb), sized here (a paint allocates nothing).
+    spokes_ = std::clamp(static_cast<int>(std::bit_ceil(std::max(2u * tf_.order, 1u))), kMinSpokes, kMaxSpokes);
+    const size_t verts = static_cast<size_t>((kRings + 1) * spokes_), quads = static_cast<size_t>(kRings * spokes_);
+    gx_.resize(verts), gy_.resize(verts), gt_.resize(verts), shade_.resize(verts), zdb_.resize(verts);
+    gp_.resize(verts), depth_.resize(verts), cols_.resize(verts);
+    qd_.resize(quads), order_.resize(quads), idx_.resize(quads * 6);
+    for (size_t q = 0; q < quads; ++q) order_[q] = static_cast<uint32_t>(q);
+    rimP_.resize(static_cast<size_t>(spokes_) + 1), unitP_.resize(rimP_.size()), traceP_.resize(rimP_.size());
+    traceCols_.resize(rimP_.size()), traceBack_.resize(rimP_.size());
+    // |H| in dB at every vertex (the transfer's sparse sums: cost ∝ terms, not order).
     for (int k = 0; k <= kRings; ++k)
-      for (int a = 0; a < kSpokes; ++a) {
-        const size_t i = static_cast<size_t>(k * kSpokes + a);
-        const Cx z = std::polar(kRim * k / kRings, 2.0 * std::numbers::pi * a / kSpokes);
+      for (int a = 0; a < spokes_; ++a) {
+        const size_t i = static_cast<size_t>(k * spokes_ + a);
+        const Cx z = std::polar(kRim * k / kRings, 2.0 * std::numbers::pi * a / spokes_);
         gx_[i] = static_cast<float>(z.real()), gy_[i] = static_cast<float>(z.imag());
-        const double n = std::abs(horner(zp_.num, z)), d = std::abs(horner(zp_.den, z));
+        Cx nz, dz;
+        tf_.at(z, nz, dz);
+        const double n = std::abs(nz), d = std::abs(dz);
         zdb_[i] = d == 0.0 ? std::numeric_limits<double>::infinity() : n == 0.0 ? -std::numeric_limits<double>::infinity() : 20.0 * std::log10(n / d);
       }
     // The range: the 3rd … 97th percentile, widened to hold the unit circle's, in 6 dB steps, 12 … 60 dB (deeper: the relief
     // flattens into a slab with pits).
     std::vector<double> fin;
-    fin.reserve(kVerts);
+    fin.reserve(verts);
     double cLo = std::numeric_limits<double>::infinity(), cHi = -cLo;
     for (size_t i = 0; i < zdb_.size(); ++i)
       if (std::isfinite(zdb_[i])) {
         fin.push_back(zdb_[i]);
-        if (i / kSpokes == kUnitRing) cLo = std::min(cLo, zdb_[i]), cHi = std::max(cHi, zdb_[i]);
+        if (i / static_cast<size_t>(spokes_) == kUnitRing) cLo = std::min(cLo, zdb_[i]), cHi = std::max(cHi, zdb_[i]);
       }
     double lo = -24.0, hi = 0.0;
     if (!fin.empty()) {
@@ -536,8 +605,8 @@ private:
     // Shading: a fixed key light on the height field's normal (radial × tangential), in world units.
     const float lx = -0.45f, ly = -0.55f, lz = 0.70f, ln = std::sqrt(lx * lx + ly * ly + lz * lz);
     for (int k = 0; k <= kRings; ++k)
-      for (int a = 0; a < kSpokes; ++a) {
-        auto at = [&](int kk, int aa) { return static_cast<size_t>(std::clamp(kk, 0, kRings) * kSpokes + (aa + kSpokes) % kSpokes); };
+      for (int a = 0; a < spokes_; ++a) {
+        auto at = [&](int kk, int aa) { return static_cast<size_t>(std::clamp(kk, 0, kRings) * spokes_ + (aa + spokes_) % spokes_); };
         const int ka = std::max(k, 1);  // (the centre: the first ring's tangent)
         const size_t i = at(k, a), r0 = at(k - 1, a), r1 = at(k + 1, a);
         const size_t t0 = at(ka, a - 1), t1 = at(ka, a + 1);
@@ -549,26 +618,83 @@ private:
         const float lit = nn > 0.0f ? std::max(0.0f, (nx * lx + ny * ly + nz * lz) / (nn * ln)) : lz / ln;
         shade_[i] = 0.42f + 0.58f * lit;
       }
+    surface_ = true;
+    // The roots: here up to kMathRootsInline, on the job up to kMathMaxRoots, else none.
+    if (tf_.order <= doc::kMathRootsInline) {
+      doc::MathZPlane z;
+      (void)doc::mathPlotRoots(tf_, z);
+      takeRoots(std::move(z));
+    } else if (tf_.order <= doc::kMathMaxRoots) {
+      startJob();
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, "computing poles ...", 1.0f});
+    } else {
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, "order " + std::to_string(tf_.order) + ": too many poles to draw", 1.0f});
+    }
+  }
+
+  // The roots found (here or by the job): the z-plane's markers and labels, or the response's stability.
+  void takeRoots(doc::MathZPlane z) {
+    using Cx = std::complex<double>;
+    rootLabels_.clear();
+    const Rect r = plot();
+    if (!zShown()) {  // the response: its curve goes when they say unstable
+      if (z.roots && z.unstable) {
+        curve_ = false;
+        pts_.clear();
+        label_ = kUnstableText;
+      }
+      return;
+    }
+    zp_ = std::move(z);
+    poleW_.clear();
+    zeroW_.clear();
+    if (!zp_.roots) return;
+    if (zp_.unstable)
+      rootLabels_.push_back({{r.x0 + 1.5f, r.y0 + (zp_.kind == doc::MathZKind::SmallSignal ? 17.0f : 10.0f)}, "unstable", 0.0f});
     // The roots on the floor (those within the rim).
     int beyondP = 0, beyondZ = 0;
     for (const Cx p : zp_.poles) {
       if (std::abs(p) <= kRim) poleW_.push_back({static_cast<float>(p.real()), static_cast<float>(p.imag()), std::abs(p) >= 1.0 - 1e-12 ? 1.0f : 0.0f});
       else ++beyondP;
     }
-    for (const Cx z : zp_.zeros) {
-      if (std::abs(z) <= kRim) zeroW_.push_back({static_cast<float>(z.real()), static_cast<float>(z.imag()), 0.0f});
+    for (const Cx q : zp_.zeros) {
+      if (std::abs(q) <= kRim) zeroW_.push_back({static_cast<float>(q.real()), static_cast<float>(q.imag()), 0.0f});
       else ++beyondZ;
     }
     poleP_.resize(poleW_.size());
     poleFloorP_.resize(poleW_.size());
     zeroP_.resize(zeroW_.size());
+    // MX.15: markers shrink as roots crowd (a comb's ring of 100): 2.4 up to 16 roots, 1.2 from 64.
+    const float crowd = static_cast<float>(std::max(zp_.poles.size(), zp_.zeros.size()));
+    poleK_ = std::clamp(2.4f - 1.2f * (crowd - 16.0f) / 48.0f, 1.2f, 2.4f);
     if (beyondP + beyondZ > 0) {
-      std::string s;
-      if (beyondP > 0) s += std::to_string(beyondP) + (beyondP == 1 ? " pole" : " poles");
-      if (beyondZ > 0) s += (s.empty() ? "" : ", ") + std::to_string(beyondZ) + (beyondZ == 1 ? " zero" : " zeros");
-      labels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, s + " beyond |z| 1.3", 1.0f});
+      std::string t;
+      if (beyondP > 0) t += std::to_string(beyondP) + (beyondP == 1 ? " pole" : " poles");
+      if (beyondZ > 0) t += (t.empty() ? "" : ", ") + std::to_string(beyondZ) + (beyondZ == 1 ? " zero" : " zeros");
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, t + " beyond |z| 1.3", 1.0f});
     }
-    surface_ = true;
+    camAz_ = std::numeric_limits<float>::quiet_NaN();  // (the markers placed at the next paint)
+  }
+
+  // MX.15: the roots of tf_ on the plot's worker (made at the first job); a running one is cancelled first.
+  struct RootJob {
+    std::atomic<bool> cancel{false}, done{false};
+    bool ok = false;      // (written before `done`)
+    doc::MathZPlane out;  // (… likewise)
+  };
+  void startJob() {
+    cancelJob();
+    if (!worker_) worker_ = std::make_unique<media::AnalysisWorker>();
+    job_ = std::make_shared<RootJob>();
+    ++jobs_;
+    worker_->post([j = job_, t = tf_] {
+      j->ok = doc::mathPlotRoots(t, j->out, &j->cancel);
+      j->done.store(true, std::memory_order_release);
+    });
+  }
+  void cancelJob() {
+    if (job_ != nullptr) job_->cancel.store(true, std::memory_order_relaxed);
+    job_.reset();
   }
 
   // The camera's projection of the cached grid, the quads sorted back to front (in place: no allocation).
@@ -585,28 +711,29 @@ private:
     c.ox = (r.x0 + r.x1) * 0.5f;
     c.oy = (r.y0 + r.y1) * 0.5f + (top + bottom) * 0.5f * c.scale;
     for (size_t i = 0; i < gp_.size(); ++i) gp_[i] = c.map(gx_[i], gy_[i], gt_[i] * kHeight, depth_[i]);
-    auto v = [](int k, int s) { return static_cast<uint32_t>(k * kSpokes + (s % kSpokes)); };
+    const int S = spokes_;
+    auto v = [S](int k, int s) { return static_cast<uint32_t>(k * S + (s % S)); };
     for (int k = 0; k < kRings; ++k)
-      for (int s = 0; s < kSpokes; ++s)
-        qd_[static_cast<size_t>(k * kSpokes + s)] =
+      for (int s = 0; s < S; ++s)
+        qd_[static_cast<size_t>(k * S + s)] =
             depth_[v(k, s)] + depth_[v(k, s + 1)] + depth_[v(k + 1, s)] + depth_[v(k + 1, s + 1)];
     std::sort(order_.begin(), order_.end(), [&](uint32_t x, uint32_t y) { return qd_[x] > qd_[y]; });
     size_t o = 0;
     for (const uint32_t q : order_) {
-      const int k = static_cast<int>(q) / kSpokes, s = static_cast<int>(q) % kSpokes;
+      const int k = static_cast<int>(q) / S, s = static_cast<int>(q) % S;
       const uint32_t a0 = v(k, s), a1 = v(k, s + 1), b0 = v(k + 1, s), b1 = v(k + 1, s + 1);
       idx_[o++] = a0, idx_[o++] = b0, idx_[o++] = b1;
       idx_[o++] = a0, idx_[o++] = b1, idx_[o++] = a1;
     }
     // The floor (rim, unit circle, axes), the trace on the unit ring, the roots.
     float d = 0.0f;
-    for (int s = 0; s <= kSpokes; ++s) {
+    for (int s = 0; s <= S; ++s) {
       const size_t i = v(kUnitRing, s);
       const float cx = gx_[i], cy = gy_[i];
       rimP_[static_cast<size_t>(s)] = c.map(cx * rim, cy * rim, 0.0f, d);
       unitP_[static_cast<size_t>(s)] = c.map(cx, cy, 0.0f, d);
       traceP_[static_cast<size_t>(s)] = gp_[i];
-      traceBack_[static_cast<size_t>(s)] = depth_[i] > 0.0f;
+      traceBack_[static_cast<size_t>(s)] = depth_[i] > 0.0f ? 1 : 0;
     }
     axes_[0] = c.map(-rim, 0.0f, 0.0f, d), axes_[1] = c.map(rim, 0.0f, 0.0f, d);
     axes_[2] = c.map(0.0f, -rim, 0.0f, d), axes_[3] = c.map(0.0f, rim, 0.0f, d);
@@ -619,7 +746,8 @@ private:
 
   void paintZ(ui::FacePainter& p, const ui::Theme& th) {
     const Rect r = plot();
-    for (const Label& l : labels_)
+    for (const Label& l : labels_) p.textAligned(l.at, l.text, kLabelPx, th.device.displayText, l.align);
+    for (const Label& l : rootLabels_)
       p.textAligned(l.at, l.text, kLabelPx, l.text == "unstable" ? th.accent.arm : th.device.displayText, l.align);
     if (!surface_) {
       if (!label_.empty()) p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, label_, 7.0f, th.device.displayText);
@@ -649,20 +777,20 @@ private:
     p.mesh(gp_, cols_, idx_);
     // The unit circle on the surface: the magnitude response wrapped round (the far half dimmer).
     const Rgba c = th.device.curve;
-    for (size_t s = 0; s < traceP_.size(); ++s) traceCols_[s] = traceBack_[s] ? ui::mulAlpha(c, 0.55f) : c;
+    for (size_t s = 0; s < traceP_.size(); ++s) traceCols_[s] = traceBack_[s] != 0 ? ui::mulAlpha(c, 0.55f) : c;
     p.polyline(traceP_, 3.2f, ui::mulAlpha(c, 0.12f));
     p.polylineCols(traceP_, traceCols_, 1.3f);
     // Zeros ○ where the surface meets the floor, poles × on their peaks (their shadows on the floor below), drawn over
     // the mesh so they are always seen, dark-edged for contrast on the bright top.
     const Rgba edge = ui::withAlpha(th.device.display, 220), ink = ui::rgba(255, 255, 255, 240);
     for (const Vec2 z : zeroP_) {
-      p.ring(z, 2.4f, 2.2f, edge);
-      p.ring(z, 2.4f, 1.0f, ink);
+      p.ring(z, poleK_, 2.2f * poleK_ / 2.4f, edge);
+      p.ring(z, poleK_, 1.0f, ink);
     }
     for (size_t i = 0; i < poleP_.size(); ++i) {
       const Vec2 q = poleP_[i];
       const Rgba col = poleW_[i][2] > 0.5f ? th.accent.arm : ink;
-      constexpr float k = 2.4f;
+      const float k = poleK_;
       for (const float w : {2.4f, 1.1f}) {
         p.line({q.x - k, q.y - k}, {q.x + k, q.y + k}, w, w > 2.0f ? edge : col);
         p.line({q.x - k, q.y + k}, {q.x + k, q.y - k}, w, w > 2.0f ? edge : col);
@@ -704,7 +832,7 @@ private:
   uint64_t evaluations_ = 0;
   // The curve and its axes (element units), from the last evaluation.
   std::vector<doc::MathPlotPoint> raw_;
-  std::vector<double> hz_, db_;
+  std::vector<double> hz_, db_, dense_, denseDb_;  // (dense: MX.15's sub-samples of a many-peaked response)
   double hzRate_ = 0.0, nyquist_ = 24000.0;
   std::vector<Vec2> pts_;
   std::vector<float> xRules_, yRules_;
@@ -719,16 +847,23 @@ private:
   float az_ = kAz0, el_ = kEl0, az0_ = 0.0f, el0_ = 0.0f;
   float camAz_ = std::numeric_limits<float>::quiet_NaN(), camEl_ = 0.0f;
   uint64_t projections_ = 0, colourKey_ = 0;
+  doc::MathTransfer tf_;  // MX.15: H from the expression (the roots' job takes a copy)
   doc::MathZPlane zp_;
   double zLo_ = 0.0, zHi_ = 0.0;
+  int spokes_ = kMinSpokes;
+  float poleK_ = 2.4f;  // the root markers' half size (element units)
+  std::vector<Label> rootLabels_;  // what the roots say (unstable, beyond the rim, computing …): replaced when they land
+  std::shared_ptr<RootJob> job_;   // the running root job (null: none)
+  std::unique_ptr<media::AnalysisWorker> worker_;  // (a job holds its own copies: it reads nothing of the element)
+  uint64_t jobs_ = 0;
   std::vector<float> gx_, gy_, gt_, shade_, depth_, qd_;  // by vertex (gt_: height 0 … 1); qd_ by quad: its depth
   std::vector<double> zdb_;
   std::vector<Vec2> gp_;
   std::vector<Rgba> cols_;
   std::vector<uint32_t> order_, idx_;  // quads back to front; their triangles
-  std::array<Vec2, kSpokes + 1> rimP_{}, unitP_{}, traceP_{};
-  std::array<Rgba, kSpokes + 1> traceCols_{};
-  std::array<bool, kSpokes + 1> traceBack_{};
+  std::vector<Vec2> rimP_, unitP_, traceP_;  // (spokes_ + 1 each)
+  std::vector<Rgba> traceCols_;
+  std::vector<char> traceBack_;
   std::array<Vec2, 4> axes_{};
   std::vector<std::array<float, 3>> poleW_, zeroW_;  // x, y on the floor; poles: 1 = on / outside the unit circle
   std::vector<Vec2> poleP_, poleFloorP_, zeroP_;
@@ -751,6 +886,12 @@ std::optional<MathPlotState> mathPlotState(const Element& e) {
   const auto* m = dynamic_cast<const MathPlot*>(&e);
   if (m == nullptr) return std::nullopt;
   return m->state();
+}
+bool mathPlotWaitRoots(const Element& e) {
+  auto* m = dynamic_cast<const MathPlot*>(&e);
+  if (m == nullptr) return false;
+  const_cast<MathPlot*>(m)->waitRoots();  // (test access: blocks on the worker, changes nothing it draws)
+  return true;
 }
 }  // namespace test
 

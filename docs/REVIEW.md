@@ -3544,3 +3544,16 @@ Per display (how it was drawn → what was wrong → what changed):
   before it — unchanged).
 - Look at: goldens bypass-stock-module / -off, bypass-user-group, math-area-bypass-hover-1x; the corner square over
   faces whose top-right corner has a control near it (Saturator's Type menu, Utility's Gain label). Not checked live.
+
+## 2026-12-08 · MX.15 · long delays in the Math module 👁
+- What to look at: type `A + 0.5 * y[-100]` (or any `X[-n]` up to 65536) into a Math module. Inside (zoom into its
+  circuit area) the delay is ONE module whose compact face shows "100 samples" under its row; click that number, type
+  another, Enter: the outer equation follows (one undo step).
+- The z-plane of a 100-sample comb: 100 poles round the circle at radius 0.5^(1/100), 100 zeros at the centre, the mesh
+  with 256 spokes so the 100 peaks are resolved; above order 64 the poles come from a background job ("computing poles
+  ..." for a moment). Response: the comb's 100 peaks. Goldens math-zplane-comb-{1x,2x}, math-plot-comb-{1x,2x},
+  math-area-delay-{1x,2x}.
+- Behaviour change: a nonlinear loop that oscillates (e.g. `tanh(A + B - 2 * y[-1])`) now shows the small-signal poles of
+  its unstable rest point (labelled unstable) instead of "no rest point"; "no rest point" is now only for an equation
+  with no steady state at all (`softclip(A) + y[-1] + 1`). A very slow pole (`A + 0.99999 * y[-1]`) now draws its curve.
+- Not checked live in the app.
