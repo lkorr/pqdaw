@@ -304,6 +304,13 @@ struct Node {
   // on each node in an area (its kids and sockets, any depth): the canvas zooms where those steps begin (0: always).
   bool circuit = false;
   float areaX = 0.0f, areaY = 0.0f, areaW = 0.0f, areaH = 0.0f, areaScale = 1.0f;
+  // MX.18 (docs/plans/MX.md "MX.18"): the area's INTERIOR FRAME — a point q of the group's own units (its members'
+  // places) is drawn at (areaOx, areaOy) + q · areaScale in this model's world. What a view rooted in the group
+  // (LayoutOptions::root) converts through: in that model the same interior has origin (0, 0) and scale 1.
+  // `rootHost`: this node is the root's module in a rooted model — kept for its area (areaAt, the sockets' strips, a
+  // drop into the group), never drawn or hit itself (its face would be many times the view).
+  double areaOx = 0.0, areaOy = 0.0;
+  bool rootHost = false;
   uint32_t areaIn = 0xFFFFFFFFu, areaOut = 0xFFFFFFFFu;
   std::vector<uint32_t> areaKids;
   float minZoom = 0.0f, boxZoom = 0.0f;
@@ -447,6 +454,10 @@ struct ProjectPatch {
   // (its track) without source, mixer or strip, the capsule and what is inside it. TX.free-rack: or one track's free
   // devices (LayoutOptions::freeTrack: the Device view's free-device rack).
   bool scoped = false;
+  // MX.18: the model holds only the inside of one circuit area (LayoutOptions::root), in that interior's own units
+  // (origin its (0, 0), scale 1): node 0 is the group's module (Node::rootHost), then its sockets and blocks at every
+  // depth. `scoped` too (no bands, lanes or strips are drawn or hit).
+  bool rooted = false;
   uint32_t bandOf(doc::TrackId t) const noexcept;
   uint32_t nodeOf(doc::DeviceId d) const noexcept;  // a device inside a closed group: the group's block
 };
@@ -611,6 +622,12 @@ struct LayoutOptions {
   std::span<const doc::DeviceId> closedGroups;
   // TX.groups: only this group (opened) and its contents (ProjectPatch::scoped; the Device view's group panel).
   doc::DeviceId scope;
+  // MX.18 (unbounded zoom into nested circuits: a floating origin per container): only the inside of this group's
+  // circuit area, laid out in the group's own units (ProjectPatch::rooted) — the same blocks, places, sockets, cables
+  // and levels of detail as the area shows them in any outer model, × 1 / its areaScale about its origin, so float
+  // world coordinates stay exact however deep the group is nested. Ignored (an unrooted model) when the group has no
+  // node with a circuit area (gone, no area, inside a group drawn as a miniature). Wins over `scope` / `freeTrack`.
+  doc::DeviceId root;
   // TX.free-rack: only this track's blocks off its main path (TX.all-free) that are not group members (a group off the
   // path with its contents), and the wires among them (ProjectPatch::scoped; the Device view's free rack). Ignored with
   // `scope`.

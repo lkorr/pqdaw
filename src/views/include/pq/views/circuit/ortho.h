@@ -47,6 +47,9 @@ inline constexpr float kOrthoMinStub = 8.0f;     // the least a first / last stu
 inline constexpr float kOrthoClearance = 14.0f;  // a rail's distance past the blocks
 inline constexpr float kOrthoLane = 5.5f;        // between parallel segments of a bundle (centre to centre; CB.2: the thinner tube's)
 inline constexpr float kOrthoLaneWide = 9.5f;    // … for a lane cable's ribbon
+// MX.18: the least OrthoEnds::scale the lengths are worked out at (a guard against 0 only: a cable nested N areas deep
+// has the product of N area scales, and its offsets are in its own interior's units at any depth).
+inline constexpr float kOrthoMinScale = 1e-30f;
 inline constexpr float kOrthoCorner = 5.0f;      // corner radius (≤ half of either segment at the corner)
 inline constexpr uint32_t kOrthoMaxPoints = 6;
 

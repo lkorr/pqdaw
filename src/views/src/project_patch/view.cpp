@@ -78,6 +78,11 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   canvas_->onPinsMoved = [this] {
     if (ArrangementView* arr = laneArrangement()) arr->syncClipPopup();
   };
+  // MX.18: the view's zoom is relative to the interior it is rooted in (root.cpp): no fixed limits; a step's cap by
+  // what is under the pointer.
+  canvas_->setZoomLimits(1e-12, 1e12);
+  canvas_->onZoomCap = [this](ui::Vec2 device) { return zoomCapAt(device); };
+  canvas_->onViewMoved = [this] { viewMoved(); };
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state
@@ -192,6 +197,7 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     if (hideOthers) hideOthers();
     slot->setVisible(true);
     ensureTimeWindow();  // TL.1: the lanes show the arrangement's time window (set by it once it was laid out)
+    if (arr != nullptr) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
     (void)laneEditReady();  // TX.lane-edit: the windows get the arrangement's selection damage from now on
     stale_ = stale_ || built_ != ctx_.doc();
     if (!stale_) {  // TL.2: lanes shown / hidden in the arrangement meanwhile
@@ -399,6 +405,7 @@ void ProjectPatchView::captureArrangement() {
 
 void ProjectPatchView::onFrame(double now) {
   if (rebuildDeferred_ && shown()) sync();  // BR.B: a rebuild asked for during the canvas's paint
+  if (rootCheck_) rootCheck();  // MX.18: the view moved: the interior it is rooted in
   // GU.5: windows whose group went (hidden at once by syncWindows) are removed here, outside any event of theirs.
   if (windowsStale_) {
     windowsStale_ = false;
@@ -439,6 +446,11 @@ void ProjectPatchView::onFrame(double now) {
   }
   if (viewAnim_.active) {
     if (viewAnim_.start < 0.0) viewAnim_.start = now;
+    // MX.18: towards a container: where that is in the frame the view is rooted in now (the roots change on the way).
+    if (animTarget_.on) {
+      circuit::CircuitCanvas::View to;
+      if (animTargetView(to)) viewAnim_.to = to;
+    }
     const double p = std::clamp((now - viewAnim_.start) / kViewAnimSeconds, 0.0, 1.0);
     const double e = static_cast<double>(smooth(static_cast<float>(p)));
     // Zoom interpolated geometrically, the centre linearly in world units.
@@ -448,13 +460,21 @@ void ProjectPatchView::onFrame(double now) {
     const double hw = r.w / us * 0.5, hh = r.h / us * 0.5;
     const double cx0 = viewAnim_.from.x + hw / viewAnim_.from.zoom, cy0 = viewAnim_.from.y + hh / viewAnim_.from.zoom;
     const double cx1 = viewAnim_.to.x + hw / viewAnim_.to.zoom, cy1 = viewAnim_.to.y + hh / viewAnim_.to.zoom;
-    const double cx = cx0 + (cx1 - cx0) * e, cy = cy0 + (cy1 - cy0) * e;
+    double cx = cx0 + (cx1 - cx0) * e, cy = cy0 + (cy1 - cy0) * e;
+    // MX.18: into or out of an interior the zoom changes by orders of magnitude: the centre moves so that the far
+    // end's centre travels in a straight line ON SCREEN (linear in world units it would leave the canvas on the way).
+    if (animTarget_.on) {
+      const bool in = viewAnim_.to.zoom >= viewAnim_.from.zoom;
+      const double k = in ? viewAnim_.from.zoom * (1.0 - e) / z : viewAnim_.to.zoom * e / z;
+      cx = in ? cx1 - (cx1 - cx0) * k : cx0 + (cx1 - cx0) * k;
+      cy = in ? cy1 - (cy1 - cy0) * k : cy0 + (cy1 - cy0) * k;
+    }
     circuit::CircuitCanvas::View v;
     v.zoom = z;
     v.x = cx - hw / z;
     v.y = cy - hh / z;
     canvas_->setView(p >= 1.0 ? viewAnim_.to : v);
-    if (p >= 1.0) viewAnim_.active = false;
+    if (p >= 1.0) viewAnim_.active = false, animTarget_.on = false;
     else requestFrame();
   }
 }
@@ -629,7 +649,10 @@ void ProjectPatchView::rebuild() {
   if (!sameDoc) {
     if (focus_.valid() && doc::findDevice(*snap, focus_).device == nullptr) focus_ = {};
   }
+  // MX.18: a level of the root path whose group or area is gone (a delete, an undo): the nearest that is still there.
+  dropLostRoots(*snap);
   LayoutOptions opt;
+  opt.root = root();
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;
@@ -715,7 +738,9 @@ void ProjectPatchView::rebuild() {
   std::vector<Held> held;
   BandCables heldCables;
   std::unordered_map<uint32_t, float> heldHeights;  // track → its band's circuit height as shown
-  if (!sameDoc && fitted_) {
+  // (MX.18: not in a rooted model — it has no bands; the project's blocks keep their nudges untouched.)
+  const bool rootedBuild = patch_.rooted || opt.root.valid();
+  if (!sameDoc && fitted_ && !rootedBuild) {
     held = heldPlaces(), heldCables = bandCables();
     for (const Band& b : patch_.bands)
       if (!b.folded) heldHeights[b.track.value] = b.h - laneBlock(b);
@@ -737,7 +762,16 @@ void ProjectPatchView::rebuild() {
       if (it->second.empty()) nudges.erase(it);
     }
     layoutCache_.placed.clear();
-    if (pass > 0 || sameDoc) break;
+    // MX.18: the root has no block with an area in this document after all (inside a group drawn as a miniature): the
+    // project's frame.
+    if (opt.root.valid() && !patch_.rooted) {
+      rootPath_.clear();
+      rootLost_ = true;
+      opt.root = {};
+      --pass;
+      continue;
+    }
+    if (pass > 0 || sameDoc || rootedBuild) break;
     bool kept = holdPlaces(held, heldCables, heldHeights);  // BR.M (reads seenBlocks_ from before this change)
     if (shown.empty()) {
       if (!kept) break;
@@ -767,7 +801,8 @@ void ProjectPatchView::rebuild() {
     }
     if (!kept) break;
   }
-  if (!sameDoc) noteSeenBlocks();  // BR.M
+  if (!sameDoc && !patch_.rooted) noteSeenBlocks();  // BR.M
+  if (rootLost_) fitted_ = false;  // MX.18: the view was in a level that is gone: what is left, fitted
   if (ctx_.anyWireErrors())  // WI.2: the wires the playback link cut from its compile
     for (Edge& e : patch_.edges)
       if (e.wire.valid() && ctx_.wireError(e.wire) != nullptr) {
@@ -821,7 +856,9 @@ void ProjectPatchView::rebuild() {
   canvas_->setScene(scene_.scene, !fitted_ && !embedded(), true);
   if (!fitted_ && embedded()) fitEmbedded();  // TX.groups / TX.free-rack: a panel shows all of its contents
   if (fitted_) canvas_->setView(keep);
+  else if (patch_.rooted) canvas_->fitAll();  // (MX.18: a level lost: the interior that is left)
   fitted_ = true;
+  rootBuilt();  // MX.18
   std::vector<uint32_t> nodes, wires;
   for (const doc::DeviceId d : selDevices) {
     const uint32_t n = patch_.nodeOf(d);
@@ -955,6 +992,7 @@ ArrangementView* ProjectPatchView::arrangement() const noexcept { return arrange
 // ---- semantic zoom --------------------------------------------------------------------------------------------------
 
 void ProjectPatchView::animateViewTo(const circuit::CircuitCanvas::View& v) {
+  animTarget_ = {};
   viewAnim_.active = true;
   viewAnim_.start = -1.0;
   viewAnim_.from = canvas_->view();
@@ -988,6 +1026,7 @@ void ProjectPatchView::fitAll(bool animate) {
     return;
   }
   focus_ = {};  // (FD.9: the groups stay as the user left them)
+  leaveRoots();  // MX.18: the whole project
   sync();
   if (!canvas_->scene()) return;
   const circuit::CircuitScene& s = *canvas_->scene();
@@ -997,6 +1036,7 @@ void ProjectPatchView::fitAll(bool animate) {
 }
 
 void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
+  leaveRoots();
   sync();
   const uint32_t b = patch_.bandOf(track);
   if (b == kNone) return;
@@ -1019,6 +1059,7 @@ void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
   }
   if (on == groupOpen(device)) return;
   setGroupOpen(device, on);
+  leaveRoots();
   stale_ = true;
   sync();
   // Zoomed onto the opened device (semantic zoom: band → atoms); closing goes back to its band.
@@ -1061,6 +1102,10 @@ bool ProjectPatchView::deviceWorldRect(doc::DeviceId device, LaneRect& out) cons
 }
 
 void ProjectPatchView::frameDevice(doc::DeviceId device, bool animate) {
+  if (!rootPath_.empty()) {  // MX.18: in the project's frame
+    leaveRoots();
+    sync();
+  }
   LaneRect r;
   if (!deviceWorldRect(device, r)) return;
   const auto v = fitRect(canvas_->rect(), tree() ? tree()->scale() : 1.0f, r.x0, r.y0, r.x1, r.y1, 1.5, rulerInset());
@@ -1091,6 +1136,7 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
     animate = false;
     if (tree()) tree()->layoutNow();
   }
+  leaveRoots();
   sync();
   viewAnim_.active = false;
   focus_ = device.valid() ? device : doc::DeviceId{};

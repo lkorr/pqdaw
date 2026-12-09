@@ -211,7 +211,8 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     // TL.1: a lane is no block (the view draws it; its cables leave its top edge), a folded band's blocks are hidden.
     // BR.patch-io: frame sockets and a band's input socket are no blocks either: only their pins, drawn as sockets.
     const bool socket = n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn;  // RT.3
-    const bool hidden = n.kind == NodeKind::Lane || n.folded || socket;
+    // MX.18: a rooted model's root module is its area only (ProjectPatch::rooted): not drawn, no face.
+    const bool hidden = n.kind == NodeKind::Lane || n.folded || socket || n.rootHost;
     sn.hidden = hidden;
     sc.hiddenNodes += hidden ? 1u : 0u;
     sn.spec = v;
@@ -384,7 +385,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     if (title.node != UINT32_MAX) sc.labels.push_back(title);
     // TMM.13-fix2 (MM review "UI and aesthetic" 8): in a scoped canvas (the free-device rack, a group's panel) a face has
     // no chain around it to say what it is: its device's name rides on it, as a binding name does in a circuit.
-    if (pp.scoped && n.kind == NodeKind::Device && n.face != nullptr && !n.title.empty()) {
+    if (pp.scoped && !pp.rooted && n.kind == NodeKind::Device && n.face != nullptr && !n.title.empty()) {
       SceneLabel cap;
       cap.node = v;
       cap.text = addString(n.title.starts_with("meta:") ? std::string(n.face->name) : n.title);  // not the patch id

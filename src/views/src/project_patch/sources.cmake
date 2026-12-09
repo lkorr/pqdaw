@@ -4,6 +4,7 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/canvas.cpp
+  src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines
   src/project_patch/mixer_face.cpp  # TX.mixer-look: a track's mixer drawn as a face

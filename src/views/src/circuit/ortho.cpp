@@ -58,7 +58,7 @@ constexpr float kBig = 1.0e9f;
 
 OrthoPath orthoPath(const OrthoEnds& e, const OrthoRoute& offsets) noexcept {
   OrthoPath out;
-  const float k = std::max(e.scale, 1e-3f);
+  const float k = std::max(e.scale, kOrthoMinScale);
   const float stub = kOrthoStub * k, minStub = kOrthoMinStub * k, clear = kOrthoClearance * k;
   Frame f;
   switch (e.da) {
@@ -182,14 +182,14 @@ void orthoLanes(std::span<const OrthoEnds> ends, std::span<const OrthoRoute> man
   sc.pinnedGroup.clear();
   for (uint32_t i = 0; i < ends.size(); ++i) {
     const OrthoPath path = orthoPath(ends[i], i < manual.size() ? manual[i] : OrthoRoute{});
-    const float pitch = (ends[i].wide ? kOrthoLaneWide : kOrthoLane) * std::max(ends[i].scale, 1e-3f);
+    const float pitch = (ends[i].wide ? kOrthoLaneWide : kOrthoLane) * std::max(ends[i].scale, kOrthoMinScale);
     for (uint8_t s = 0; s < kOrthoSlots; ++s) {
       const OrthoPath::Free& fr = path.free[s];
       if (fr.seg == kOrthoNone) continue;
       const Point2 p = path.p[fr.seg], q = path.p[fr.seg + 1];
       Item it;
       it.cable = i, it.slot = s, it.want = fr.pos, it.key = fr.key, it.pitch = pitch;
-      it.raw = fr.base + (i < manual.size() ? manual[i].off[s] : 0.0f) * std::max(ends[i].scale, 1e-3f);
+      it.raw = fr.base + (i < manual.size() ? manual[i].off[s] : 0.0f) * std::max(ends[i].scale, kOrthoMinScale);
       it.lo = fr.vertical ? std::min(p.y, q.y) : std::min(p.x, q.x);
       it.hi = fr.vertical ? std::max(p.y, q.y) : std::max(p.x, q.x);
       sc.items[fr.vertical ? 0 : 1].push_back(it);
@@ -279,7 +279,7 @@ void orthoLanes(std::span<const OrthoEnds> ends, std::span<const OrthoRoute> man
             Item& it = items[sc.order[k]];
             it.at = at;
             if (k < b.last) at += 0.5f * (it.pitch + items[sc.order[k + 1]].pitch);
-            const float scale = std::max(ends[it.cable].scale, 1e-3f);
+            const float scale = std::max(ends[it.cable].scale, kOrthoMinScale);
             lanes[it.cable].off[it.slot] = (it.at - it.raw) / scale;  // (from its unclamped place: orthoPath adds it there)
           }
         }
