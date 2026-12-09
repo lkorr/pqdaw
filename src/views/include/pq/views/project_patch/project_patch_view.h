@@ -503,6 +503,7 @@ private:
   // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).
   CableSegment routeSeg_;
   bool routePress(const ui::PointerEvent& e);
+  bool cablesUnder(uint32_t node, ui::Vec2 device) const;  // MX.18: a press there is the cables' (canvas.cpp)
   ui::Vec2 press_{0, 0}, last_{0, 0};
   PinHit from_{};
   uint32_t dragNode_ = kNone;      // the device / mixer being dragged
@@ -558,6 +559,11 @@ private:
   ui::Cursor hoverCursor_ = ui::Cursor::Arrow;     // T4.16c: pressCursor at the last move
   ui::Cursor wireCursor_ = ui::Cursor::Crosshair;  // T4.16c: during a wire drag
   doc::WireClash hoverClash_ = doc::WireClash::None;  // WI.3: the clash the status line explains while hovering it
+  // MX.18: the container path at the canvas's top-left (ProjectPatchView::crumbs), drawn by paintOverlay; a press on a
+  // crumb goes there (crumbAt: its index, −1: none).
+  void paintCrumbs(ui::PaintContext& ctx);
+  int32_t crumbAt(ui::Vec2 device) const noexcept;
+  std::vector<ui::Rect> crumbRects_;
   mutable std::string infoTitle_;                  // TMM.10-fix2: a hovered note source's info (info() returns views)
   mutable std::string infoBody_;                   // PB.4: a hovered plugin block's info body
   // TX.lane-edit
@@ -1341,6 +1347,7 @@ public:
     uint64_t sharedLowerings = 0;  // PF.2: rebuilds that took the playback link's lowering instead of lowering
     uint64_t morphFrames = 0;
     double lastMorphPaintMs = 0.0;
+    uint64_t reroots = 0;  // MX.18: times the view changed the interior it is rooted in (a rebuild each)
     // Re-layouts without a lowering (a lane resize, a fold, a nudge) and the last one's wall time; playhead reads while
     // playing; lanes painted (with their clips).
     uint64_t relayouts = 0;
@@ -1372,6 +1379,42 @@ public:
   Stats& mutableStats() noexcept { return stats_; }  // the canvas counts what it paints
   void updateReadout(uint32_t edge);
   void animateViewTo(const circuit::CircuitCanvas::View& v);
+  // ---- MX.18 (docs/plans/MX.md "MX.18"; root.cpp): unbounded zoom into nested circuit areas ---------------------
+  // While the canvas shows nothing but the inside of one circuit area, the model is that interior alone in the group's
+  // own units (LayoutOptions::root) and the canvas's view is relative to it: `rootPath()` — the groups rooted in,
+  // outermost first — and the canvas's view are together where the view is. The view re-roots itself at the frame after
+  // it moved (rootCheck; tests call it), without anything moving on screen.
+  struct RootLevel {
+    doc::DeviceId id;
+    double ox = 0.0, oy = 0.0, k = 1.0;  // its interior in the frame it was entered from: origin and scale there
+    double ax = 0.0, ay = 0.0, aw = 0.0, ah = 0.0;  // its area in its own frame (as last built there)
+    double hx = 0.0, hy = 0.0, hw = 0.0, hh = 0.0;  // its module in the frame it was entered from
+  };
+  std::span<const RootLevel> rootPath() const noexcept { return rootPath_; }
+  doc::DeviceId root() const noexcept { return rootPath_.empty() ? doc::DeviceId{} : rootPath_.back().id; }
+  void rootCheck();
+  // The most a zoom step about `device` may reach (CircuitCanvas::onZoomCap): over a circuit area, far enough that the
+  // area covers the canvas about that point (the view roots there and the zoom is relative to it from then on);
+  // elsewhere 16.
+  double zoomCapAt(ui::Vec2 device) const;
+  // The view animated (or set) to show the whole inside of `group`'s circuit area — a block of the model, or a level
+  // of the path. False: no such area here.
+  bool enterInterior(doc::DeviceId group, bool animate = true);
+  // One container out: from the innermost area that takes at least half of the canvas to the area around it, or from
+  // the outermost to its module in the project. False: the view is in none.
+  bool leaveInterior(bool animate = true);
+  // The container path: the track, then each group from the outermost to the innermost area the view is in (as above).
+  // Empty: in none. goToCrumb(0): the outermost module framed in the project; i ≥ 1: that group's interior.
+  struct Crumb {
+    std::string name;
+    doc::DeviceId group;  // its interior (invalid: the project)
+    doc::DeviceId frame;  // the project's crumb: the module framed there
+  };
+  std::vector<Crumb> crumbs() const;
+  bool goToCrumb(size_t i, bool animate = true);
+  // Back to the project's frame (callers that set a view there next: fits, Open in Circuit View).
+  void leaveRoots();
+  void viewMoved();  // the canvas's onViewMoved
   // TX.panel-faces: the face of a panel entry of the scene (CircuitCanvas::panelMaker).
   std::unique_ptr<Face> makePanel(const circuit::SceneFace& f);
 
@@ -1631,6 +1674,22 @@ private:
     double start = -1.0;
     circuit::CircuitCanvas::View from, to;
   } viewAnim_;
+  // MX.18 (root.cpp)
+  struct AnimTarget {
+    bool on = false;
+    doc::DeviceId group;  // the interior of this group fitted
+    doc::DeviceId frame;  // or: this module framed in the project
+  } animTarget_;
+  std::vector<RootLevel> rootPath_;
+  bool rootCheck_ = false;  // the view moved: rootCheck at the next frame
+  bool rootLost_ = false;   // a rebuild dropped a level (its group or area is gone): what is left is fitted
+  void enterRoot(uint32_t node);
+  void exitRoot();
+  void dropLostRoots(const doc::Project& p);
+  void rootBuilt();  // after a rebuild: the canvas's look for a rooted / unrooted model
+  uint32_t containerNode() const;
+  bool animTargetView(circuit::CircuitCanvas::View& to) const;
+  bool goTo(AnimTarget t, bool animate);
   static constexpr double kViewAnimSeconds = 0.22;
 };
 

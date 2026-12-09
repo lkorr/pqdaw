@@ -339,6 +339,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_cables.cpp  # TX.cables: hanging cables (rest shape, rope sim, drag swing, hit tests on the curve, glow, goldens)
     views/test_ortho_path.cpp  # CB.1: the orthogonal path function (shapes, clamps, relative offsets, directions), lanes, rounded corners, CableSim never steps one
     views/test_ortho_cables.cpp  # CB.1: signal cables are orthogonal in the project patch view (which, gestures by real dispatch, undo, save / load, nothing while still), goldens
+    views/test_deep_zoom.cpp  # MX.18: unbounded zoom into nested circuit areas (re-rooting, continuity), cable gestures inside areas, editing at depth 8, goldens
     views/test_orbit_ports.cpp  # TX.orbit-ports: orbiting main ports, the round VCA's floating panel, Delete on a hovered cable
     views/test_free_rack.cpp  # TX.free-rack: the Device view's free-device rack (gestures, prefs), the signal-path cables, goldens, perf
     views/test_all_free_views.cpp  # TX.all-free: the Device view lists the main path; its gestures rewire; the patch view places anywhere

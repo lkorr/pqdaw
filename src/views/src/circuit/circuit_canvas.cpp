@@ -59,6 +59,9 @@ struct CircuitCanvas::Impl final : FaceHost {
   bool stubsNearOnly = false;  // T5.x-circuit-chain
   double pillMinZoom = 0.0;    // T5.x-circuit-chain
   bool fitLeft = false;        // TMM.13-fix2: setFitAlignLeft
+  double zoomMin = kMinZoom, zoomMax = kMaxZoom;  // MX.18: setZoomLimits
+  bool farOff = false;                             // MX.18: setFarLevel(false)
+
   Stats stats;
 
   Selection selection;
@@ -1212,6 +1215,14 @@ struct CircuitCanvas::Impl final : FaceHost {
   void pinsMoved() const {
     if (self.onPinsMoved) self.onPinsMoved();
   }
+  // MX.18: the least zoom a step reaches: the whole scene with a margin (half the zoom that fits it; at most 1).
+  double zoomFloor() const noexcept {
+    const ui::IRect& r = self.rect();
+    if (!scene || r.empty()) return zoomMin;
+    const double bw = std::max(1.0, static_cast<double>(scene->x1 - scene->x0)), bh = std::max(1.0, static_cast<double>(scene->y1 - scene->y0));
+    const double lw = r.w / static_cast<double>(uiScale()), lh = r.h / static_cast<double>(uiScale());
+    return std::max(zoomMin, std::min(1.0, 0.5 * std::min(lw / bw, lh / bh)));
+  }
   // Where orbit o is drawn now (shifted: by its block's lift offset).
   Point2 orbitPos(const OrbitRef& o, bool shifted) const noexcept {
     const SceneNode& n = scene->nodes[o.node];
@@ -1888,7 +1899,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     return static_cast<float>(self.rect().y) + static_cast<float>((static_cast<double>(wy) - view.y) * view.zoom) * uiScale();
   }
   Lod lod() const noexcept {
-    if (view.zoom < kFarZoom) return Lod::Far;
+    if (view.zoom < kFarZoom) return farOff ? Lod::Mid : Lod::Far;
     return view.zoom < kNearZoom ? Lod::Mid : Lod::Near;
   }
 
@@ -2108,7 +2119,7 @@ const CircuitCanvas::View& CircuitCanvas::view() const noexcept { return impl_->
 
 void CircuitCanvas::setView(const View& v) {
   View n = v;
-  n.zoom = std::clamp(n.zoom, kMinZoom, kMaxZoom);
+  n.zoom = std::clamp(n.zoom, impl_->zoomMin, impl_->zoomMax);
   if (n == impl_->view) return;
   const bool zoomChanged = n.zoom != impl_->view.zoom;
   impl_->view = n;
@@ -2116,13 +2127,27 @@ void CircuitCanvas::setView(const View& v) {
   if (zoomChanged) impl_->zoomed();
   else markDirty();
   impl_->pinsMoved();
+  if (onViewMoved) onViewMoved();
 }
+
+void CircuitCanvas::setZoomLimits(double min, double max) {
+  impl_->zoomMin = std::max(min, 1e-300);
+  impl_->zoomMax = std::max(max, impl_->zoomMin);
+}
+double CircuitCanvas::zoomFloor() const noexcept { return impl_->zoomFloor(); }
+void CircuitCanvas::setFarLevel(bool on) {
+  if (impl_->farOff == !on) return;
+  impl_->farOff = !on;
+  markDirty();
+}
+
 
 void CircuitCanvas::fitToRead() {
   const double z = impl_->view.zoom;
   impl_->fitReadable = true;
   impl_->fit();
   if (impl_->view.zoom != z) impl_->zoomed();
+  if (onViewMoved) onViewMoved();
 }
 
 void CircuitCanvas::fitAll() {
@@ -2130,11 +2155,16 @@ void CircuitCanvas::fitAll() {
   impl_->fitReadable = false;
   impl_->fit();
   if (impl_->view.zoom != z) impl_->zoomed();
+  if (onViewMoved) onViewMoved();
 }
 
 void CircuitCanvas::zoomAt(Vec2 device, double factor) {
   View v = impl_->view;
-  const double z = std::clamp(v.zoom * factor, kMinZoom, kMaxZoom);
+  // MX.18: a step stops at the floor (the whole scene with a margin) and the cap (the host's, about this point); a
+  // zoom already past one is not pulled back by a step the other way.
+  double z = v.zoom * factor;
+  if (factor > 1.0) z = std::min(z, std::max(v.zoom, onZoomCap ? onZoomCap(device) : impl_->zoomMax));
+  else z = std::max(z, std::min(v.zoom, impl_->zoomFloor()));
   if (z == v.zoom) return;
   const double sc = impl_->uiScale();
   const double lx = (device.x - rect().x) / sc, ly = (device.y - rect().y) / sc;  // logical px from the corner
@@ -4167,7 +4197,7 @@ bool CircuitCanvas::beginCableRoute(uint32_t wire, uint8_t slot) {
   rd.cable = i;
   rd.slot = slot;
   // The dragged segment starts where it is drawn (its lane becomes its own offset: nothing jumps under the pointer).
-  m.orthoManual[i].off[slot] = (path.free[slot].pos - path.free[slot].base) / std::max(m.sim.orthoEnds(i).scale, 1e-3f);
+  m.orthoManual[i].off[slot] = (path.free[slot].pos - path.free[slot].base) / std::max(m.sim.orthoEnds(i).scale, kOrthoMinScale);
   m.relane();
   m.placeOrthos();
   markDirty();
@@ -4183,13 +4213,13 @@ void CircuitCanvas::dragCableRoute(float world, bool snap) {
   if (fr.seg == kOrthoNone) return;  // (its shape changed under the drag: nothing to move)
   float at = world;
   if (snap) {
-    const float reach = kCableSnapPx * m.uiScale() / std::max(m.s(), 1e-3f);
+    const float reach = kCableSnapPx * m.uiScale() / std::max(m.s(), 1e-30f);
     float best = reach;
     for (const float q : rd.snaps)
       if (std::fabs(q - world) <= best) best = std::fabs(q - world), at = q;
   }
   at = std::clamp(at, fr.lo, fr.hi);
-  const float off = (at - fr.base) / std::max(m.sim.orthoEnds(rd.cable).scale, 1e-3f);
+  const float off = (at - fr.base) / std::max(m.sim.orthoEnds(rd.cable).scale, kOrthoMinScale);
   if (off == m.orthoManual[rd.cable].off[rd.slot]) return;
   m.orthoManual[rd.cable].off[rd.slot] = off;
   m.relane();

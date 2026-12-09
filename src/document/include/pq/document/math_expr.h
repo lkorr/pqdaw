@@ -234,6 +234,23 @@ struct MathModules {
   bool leaf() const noexcept { return nodes.size() <= 1; }
 };
 MathModules mathExprModules(const MathExpr& e);
+
+// ---- MX.18: a SINGLE OPERATION (docs/plans/MX.md "MX.18"; modules.h "the Math module": its compact round face) ----------
+// An equation that is ONE operation node whose operands are inputs or literals: one binary operator on two inputs or
+// on an input and a constant (`A * B`, `A * 0.5`, `1 - A`, `A ^ 2`, `A < B`), one unary operator or function of inputs
+// and constants (`-A`, `sin(A)`, `min(A, B, C)`, `clip(A, -1, 1)`), or one delay of an input (`A[-n]`). A constant
+// operand is any subtree that reads no input (`2 * pi` of `2 * pi * A`). Not one: a letter or a number alone, anything
+// with an operation under an operation that reads an input (`sin(2 * A)`, `2 * A * pi` = (2 * A) * pi), anything with y.
+// `glyph` names the operation — "+", "-", "*", "/", "mod", "^", "<", ">", "<=", ">=", "==", "!=", "and", "or", "xor",
+// "neg", "not", "z" (a delay), or the function's name —; `before` / `after` are its constant operands as written, those
+// in front of the first input and those behind it (several: joined with ", "); a delay's `after` is "-n". `inputs`: how
+// many different letters it reads (≥ 1).
+struct MathSingleOp {
+  std::string glyph, before, after;
+  uint32_t inputs = 0;
+  friend bool operator==(const MathSingleOp&, const MathSingleOp&) = default;
+};
+std::optional<MathSingleOp> mathSingleOp(const MathExpr& e);
 // The k-th letter a module names its operands by (0 → A … 3 → D, 4 → F …: E is the constant); k < 25.
 constexpr uint32_t mathOperandLetter(uint32_t k) noexcept { return k < 4 ? k : k + 1; }
 

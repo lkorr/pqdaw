@@ -41,7 +41,7 @@ bool isNoteSource(const ProjectPatch& pp, const Node& n) noexcept {
 // its sum), a wire's kMainPort source.
 bool isTrackSource(const Node& n) noexcept { return n.kind == NodeKind::Lane || n.kind == NodeKind::Sum; }
 // TL.1: a node the canvas draws and hits (a lane is no block; a folded band's blocks are hidden).
-bool shownNode(const Node& n) noexcept { return n.kind != NodeKind::Lane && !n.folded; }
+bool shownNode(const Node& n) noexcept { return n.kind != NodeKind::Lane && !n.folded && !n.rootHost; }  // (MX.18: a rooted model's root module)
 // Whether a press on output pin `pin` starts a wire: a device's (TX.patching: any output, its main one too), a mixer's
 // (route, sends), a track's source (TX.all-free: its own signal; a MIDI track's note outputs).
 bool wireSource(const ProjectPatch& pp, const Node& n) noexcept {
@@ -249,6 +249,18 @@ uint32_t ProjectCanvas::areaAt(graph::Point2 w, uint32_t skip) const {
   return at;
 }
 
+// CB.1 / MX.18: whether a press at `d`, over model node `node` (kNone: none), is a press on the cables there — empty
+// canvas, a lane, an opened group's inside, and the inside of a circuit area from the zoom where it is edited (the
+// node is then the module whose face holds the area; ONE rule for every interior, at any depth: areaAt).
+bool ProjectCanvas::cablesUnder(uint32_t node, Vec2 d) const {
+  if (node == kNone) return true;
+  const ProjectPatch& pp = view_.patch();
+  if (node >= pp.nodes.size()) return false;
+  const Node& n = pp.nodes[node];
+  if (n.kind == NodeKind::Lane || (n.group && n.groupOpen)) return true;
+  return n.circuit && areaAt(toWorld(d)) == node;
+}
+
 uint32_t ProjectCanvas::wireDropAt(Vec2 d) const {
   const uint32_t n = nodeAt(d);
   if (n == kNone) return kNone;
@@ -320,6 +332,9 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   const ProjectPatch& pp = view_.patch();
   ui::DrawList& dl = ctx.dl;
   const ui::IRect clip = ui::intersect(ctx.clip, rect());
+  // MX.18: a rooted model is the inside of a circuit area that covers the canvas: its plate (the circuit element's
+  // colour: panel/circuit_element.cpp).
+  if (pp.rooted && !clip.empty() && paintLayer() == 0) dl.addRectFilled(clip.toRect(), ui::lerp(th.face.body, th.circuit.background, 0.75f));
   const float s = deviceScale();
   const float us = ctx.scale.factor;
   const float bar = std::max(2.0f, std::round(3.0f * us));
@@ -606,6 +621,10 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active)) {
         // Bypassed (deactivated, missing, on a deactivated track): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
+        if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
+          dl.addCircleFilled({(nr.x0 + nr.x1) * 0.5f, (nr.y0 + nr.y1) * 0.5f}, (nr.y1 - nr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
+          continue;
+        }
         dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
         if (text) {
           const char* why = n.missing ? "missing" : (!n.active ? "off" : "inactive");
@@ -1360,6 +1379,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
   ui::DrawList& dl = ctx.dl;
   const float s = deviceScale();
   const float us = ctx.scale.factor;
+  paintCrumbs(ctx);  // MX.18: the container path (inside a circuit area)
   // Gestures. TX.node-menu-fix1: a new connection is drawn as the real cable (the canvas's loose cable, over the
   // blocks); here only what it would connect to: a soft ring on the port or control it snapped to, or the block whose
   // params a drop on its body would offer.
@@ -1512,6 +1532,14 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   // cable layer): a click on the block that is already selected changes no selection, so nothing else would (a few
   // compares when the focus is still this view's).
   if (e.type == ui::PointerType::Up && e.button == ui::PointerButton::Left) v.syncModulationFocus();
+  // MX.18: a press on a crumb of the container path goes there.
+  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left)
+    if (const int32_t c = crumbAt(e.pos); c >= 0) {
+      if (tree()) tree()->setFocus(this);
+      (void)v.goToCrumb(static_cast<size_t>(c));
+      swallowUp_ = true;
+      return true;
+    }
   if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) {
     if (v.readout().edge != kNone && (e.pos.x != pointer_.x || e.pos.y != pointer_.y)) markDirty();
     pointer_ = e.pos;
@@ -1734,7 +1762,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         node = kNone;
       // CB.1: a free segment of an orthogonal cable (not over a closed block: that press is the block's): a drag moves
       // it, a double-click returns it to its automatic place; the press selects the cable as any press on one.
-      if ((node == kNone || pp.nodes[node].kind == NodeKind::Lane || (pp.nodes[node].group && pp.nodes[node].groupOpen)) && routePress(e)) return true;
+      // MX.18: and inside a circuit area (the press is over the module that holds it: its interior's cables are hit before
+      // it, as an opened group's are).
+      if (cablesUnder(node, e.pos) && routePress(e)) return true;
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
           deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
@@ -1807,6 +1837,20 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         // PB.4: a double-click on a plugin block opens its editor (as its face's "Open editor").
         if (node != kNone && pp.nodes[node].kind == NodeKind::Device && pp.nodes[node].pluginFace) {
           openPluginEditor(v.context(), pp.nodes[node].device);
+          return true;
+        }
+        // MX.18: a double-click on a circuit area (its background, or anywhere on it while what is inside is too small
+        // to edit: the press is the module's then) shows that interior whole; on the root's own background: it again.
+        if (node != kNone && pp.nodes[node].circuit) {
+          const graph::Point2 w = toWorld(e.pos);
+          const Node& n = pp.nodes[node];
+          if (w.x >= n.areaX && w.x <= n.areaX + n.areaW && w.y >= n.areaY && w.y <= n.areaY + n.areaH) {
+            (void)v.enterInterior(n.device);
+            return true;
+          }
+        }
+        if (node == kNone && pp.rooted) {
+          (void)v.enterInterior(v.root());
           return true;
         }
         if (node == kNone) {
@@ -2517,7 +2561,7 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   // TX.orbit-ports: an orbiting input port slides along its block's edge.
   if (const PinHit pin = pinAt(pos); pin.valid() && pin.input && portOrbits(pp.nodes[pin.node], pin.port, true)) return ui::Cursor::Move;
   // CB.1: a free segment of an orthogonal cable: the resize cursor of the axis a drag moves it along.
-  if (node == kNone || pp.nodes[node].kind == NodeKind::Lane || (pp.nodes[node].group && pp.nodes[node].groupOpen))
+  if (cablesUnder(node, pos))
     if (const CableSegment sgm = cableSegmentAt(pos); sgm.free()) {
       const ProjectScene& ps = view_.scene();
       if (sgm.wire < ps.modelEdge.size() && ps.modelEdge[sgm.wire] < pp.edges.size() && pp.edges[ps.modelEdge[sgm.wire]].routable)
@@ -2776,7 +2820,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
   const Band& band = pp.bands[b];
   const Node& moved = pp.nodes[dragNode_];
   const graph::Point2 w = toWorld(pos);
-  if (pp.scoped && moved.group) return;  // TX.groups: a group panel holds the group itself still
+  if (pp.scoped && !pp.rooted && moved.group) return;  // TX.groups: a group panel holds the group itself still
   const doc::Track* now = doc::findDevice(*v.context().doc(), moved.device).track;
   const graph::Point2 start = toWorld(press_);
   // TX.groups: inside a capsule a block moves freely (a nudge); dragged out of it, it leaves the group; a block dropped
@@ -2993,8 +3037,12 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (mods == ui::mod::kNone && drag_ == Drag::None && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace) &&
       hovered().kind == circuit::CanvasHit::Kind::Wire && rect().contains(pointer_))
     if (const uint32_t edge = edgeAt(pointer_); edge != kNone && view_.deleteCable(edge)) return true;
-  if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace))
-    return view_.deleteSelection() || swallow;
+  if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
+    if (view_.deleteSelection()) return true;
+    // MX.18: Backspace with nothing to delete: one container out (from inside a circuit area to the one around it).
+    if (e.key == ui::key::kBackspace && drag_ == Drag::None && view_.leaveInterior()) return true;
+    return swallow;
+  }
 
   // TX.groups: Ctrl+G groups the selection, Ctrl+Shift+G ungroups (before the keymap: the Device view's Ctrl+G makes a
   // rack there).
@@ -3197,7 +3245,7 @@ void ProjectCanvas::updateGrow() {
         plan = under == moved.band ? Plan::InPlace : Plan::Band;
         break;
       }
-      if (pp.scoped && moved.group) break;
+      if (pp.scoped && !pp.rooted && moved.group) break;
       into = openUnder(under);
       if (moved.capsule != kNone) {
         if (into == moved.capsule) plan = Plan::InPlace;

@@ -33,6 +33,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/math_equation.h"
+#include "pq/views/panel/math_program_editor.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -46,9 +47,6 @@ namespace {
 
 // A + B (1 - A), sin(A), A * B, A + B: four inner modules (math_expr.h mathExprModules).
 constexpr std::string_view kEquation = "A * (1 - B) + sin(C)";
-// The compact face's equation box (8, 8, 164 × 26), right of its text (TI.1: an opening click puts the caret where it lands —
-// here after the text).
-constexpr Vec2 kInnerEquation{140.0f, 21.0f};  // (MX.16: the box's right end, from 158.5, is the expand mark)
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
@@ -148,19 +146,23 @@ struct AreaUi {
     return kNone;
   }
   Vec2 dev(graph::Point2 w) const { return canvas().toDevice(w); }
-  // Whether the equation box on model node `n`'s face is open for typing.
-  bool typing(uint32_t n) const {
-    const uint32_t v = view().scene().sceneNode[n];
-    REQUIRE(v != kNone);
-    auto* f = dynamic_cast<panel::GroupPanelFace*>(canvas().hostedFace(v));
-    REQUIRE(f != nullptr);
-    const int32_t i = f->indexOf(2);
-    REQUIRE(i >= 0);
-    return panel::test::equationState(f->element(static_cast<size_t>(i)))->typing;
-  }
   Vec2 local(uint32_t n, Vec2 l) const {
     const Node& k = pp().nodes[n];
     return dev({k.x + l.x * k.scale, k.y + l.y * k.scale});
+  }
+  // MX.18: the middle of an inner module's round face (one operation): a press there is the block's, a double-click
+  // opens its one-line bubble.
+  Vec2 mid(uint32_t n) const { return local(n, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpDiameter * 0.5f}); }
+  // MX.18: the bubble on inner module `n`'s equation (a double-click on its round face), the text erased, `eq` typed, Enter.
+  void retype(uint32_t n, std::string_view eq) {
+    d.doubleClick(mid(n));
+    d.step();
+    panel::MathProgramEditor* ed = panel::mathProgramEditorOf(canvas());
+    REQUIRE(ed != nullptr);
+    for (size_t i = ed->text().size(); i-- > 0;) d.press("Backspace");
+    d.type(eq);
+    d.press("Enter");
+    d.step();
   }
   Vec2 outJack(uint32_t n) const { return dev(canvas().portWorld(n, 0, false)); }
   Vec2 inJack(uint32_t n) const { return dev(canvas().portWorld(n, static_cast<uint32_t>(pp().nodes[n].mainIn), true)); }
@@ -221,17 +223,20 @@ TEST_CASE("MX.11 circuit area: a Math module of several operations holds its inn
 TEST_CASE("MX.11 circuit area at the face's normal size: a press on it is the face's — it selects the module, types into "
           "no inner equation, takes no cable onto an inner jack; nothing changes — real dispatch") {
   AreaUi u;
+  // (MX.18: the inner modules are round faces, so the area is drawn larger than before; under the edit zoom whatever
+  // the face's size.)
+  u.look(0.6 * metrics::kAreaEditZoom / u.node().areaScale);
   REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaEditZoom);
   const size_t h0 = u.history();
   const std::string eq0 = u.equation();
   const uint32_t sine = u.kid("sin(A)");
-  // The inner equation box: the press is the module's (its node), and no box opens.
-  const Vec2 box = u.local(sine, kInnerEquation);
+  // The inner module's face: the press is the outer module's (its node), and no bubble opens.
+  const Vec2 box = u.mid(sine);
   CHECK(u.canvas().nodeAt(box) == u.owner());
   u.d.click(box);
   u.d.step();
   CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{u.g});
-  CHECK_FALSE(u.typing(u.kid("sin(A)")));
+  CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
   CHECK(u.history() == h0);
   CHECK(u.equation() == eq0);
   // An inner jack is no pin at this size.
@@ -278,8 +283,8 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module selected and deleted re
   const size_t h0 = u.history();
   const uint32_t sine = u.kid("sin(A)");
   const doc::DeviceId sd = u.pp().nodes[sine].device;
-  // A press on its frame (left of the equation box, above the jacks: no control, no cable there) selects it.
-  const Vec2 frame = u.local(sine, {4.0f, 26.0f});
+  // A press on its round face (MX.18: the press is the block's) selects it.
+  const Vec2 frame = u.mid(sine);
   REQUIRE(u.canvas().nodeAt(frame) == sine);
   u.d.click(frame);
   u.d.step();
@@ -305,23 +310,11 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its
   const std::string eq0 = u.equation();
   const size_t h0 = u.history();
   const uint32_t sine = u.kid("sin(A)");
-  u.d.click(u.local(sine, kInnerEquation));
-  u.d.step();
-  REQUIRE(u.typing(sine));
-  for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
-  u.d.type("cos(A)");
-  u.d.press("Enter");
-  u.d.step();
+  u.retype(sine, "cos(A)");  // (MX.18: its round face's one-line bubble)
   CHECK(u.history() == h0 + 1);
   CHECK(u.equation() == "A * (1 - B) + cos(C)");
   // Two operations inside: that module holds its own area, its two modules in it.
-  const uint32_t cosine = u.kid("cos(A)");
-  u.d.click(u.local(cosine, kInnerEquation));
-  u.d.step();
-  for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
-  u.d.type("cos(2 * A)");
-  u.d.press("Enter");
-  u.d.step();
+  u.retype(u.kid("cos(A)"), "cos(2 * A)");
   CHECK(u.history() == h0 + 2);
   CHECK(u.equation() == "A * (1 - B) + cos(2 * C)");
   const uint32_t nested = u.kid("cos(2 * A)");
@@ -335,37 +328,40 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its
   CHECK(u.equation() == eq0);
 }
 
-TEST_CASE("MX.15 circuit area zoomed in: a delay module shows its n as \"1000 samples\"; typing 250 there rewrites the "
-          "outer equation (one undo step); a refused n changes nothing — real dispatch") {
+TEST_CASE("MX.15 / MX.18 circuit area zoomed in: a delay module is the round face z^-1000; a double-click opens its "
+          "one-line bubble, A[-250] typed there rewrites the outer equation (one undo step); a refused n changes nothing "
+          "— real dispatch") {
   AreaUi u("A + 0.5 * y[-1000]");
   u.zoomIn();
   const size_t h0 = u.history();
   const uint32_t delay = u.kid("A[-1000]");
-  // The n element under its row (compact face: one row at 45, so it sits at 69 … 89).
-  const uint32_t v = u.view().scene().sceneNode[delay];
-  REQUIRE(v != kNone);
-  auto* f = dynamic_cast<panel::GroupPanelFace*>(u.canvas().hostedFace(v));
-  REQUIRE(f != nullptr);
-  const int32_t i = f->indexOf(doc::kMathDelayId);
-  REQUIRE(i >= 0);
-  REQUIRE(u.d.enableGpu().ok());
-  REQUIRE(u.d.render().ok());
-  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->drawn == "1000 samples");
-  const Vec2 n = u.local(delay, {110.0f, 79.0f});
-  u.d.click(n);
+  CHECK(u.pp().nodes[delay].mathOp);
+  {
+    const doc::Device& dv = *doc::findDevice(*u.ctx.doc(), u.pp().nodes[delay].device).device;
+    REQUIRE(dv.hasPanel());
+    CHECK(dv.panel->find(2)->text(doc::kMathOpField, "") == "z");
+    CHECK(dv.panel->find(2)->text(doc::kMathOpAfterField, "") == "-1000");
+  }
+  // The circle's middle (the round face: kMathOpMargin + its radius across, its radius down).
+  const Vec2 mid = u.local(delay, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpDiameter * 0.5f});
+  u.d.doubleClick(mid);
   u.d.step();
-  REQUIRE(panel::test::equationState(f->element(static_cast<size_t>(i)))->typing);
-  CHECK(panel::test::equationState(f->element(static_cast<size_t>(i)))->text == "1000");
-  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
-  u.d.type("70000");  // (past the cap: refused, the box stays open)
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->oneLine());
+  CHECK(ed->text() == "A[-1000]");
+  for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
+  u.d.type("A[-70000]");  // (past the cap: refused, the bubble stays open)
   u.d.press("Enter");
   u.d.step();
   CHECK(u.history() == h0);
   CHECK(u.equation() == "A + 0.5 * y[-1000]");
-  for (size_t k = 0; k < 6; ++k) u.d.press("Backspace");
-  u.d.type("250");
+  REQUIRE(panel::mathProgramEditorOf(u.canvas()) != nullptr);
+  for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
+  u.d.type("A[-250]");
   u.d.press("Enter");
   u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
   CHECK(u.history() == h0 + 1);
   CHECK(u.equation() == "A + 0.5 * y[-250]");
   REQUIRE(u.ctx.store().undo());
@@ -421,7 +417,7 @@ TEST_CASE("MX.11 circuit area zoomed in: Tab over the area adds the chosen node 
 }
 
 TEST_CASE("MX.11 circuit area level of detail: under its detail zoom its inner faces are boxes — not painted, not laid "
-          "out —; from it they are painted") {
+          "out —; from it they are painted (MX.18: round faces from the sketch zoom)") {
   AreaUi u;
   REQUIRE(u.d.enableGpu().ok());
   auto panels = [&] {
@@ -434,10 +430,15 @@ TEST_CASE("MX.11 circuit area level of detail: under its detail zoom its inner f
     for (const uint32_t k : u.node().areaKids) n += u.canvas().faceVisible(u.view().scene().sceneNode[k]) ? 1u : 0u;
     return n;
   };
-  u.look(0.5);
-  REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaDetailZoom);
+  // Under the sketch zoom: outlines, no faces (no layout, tiles or polls).
+  u.look(0.8 * metrics::kAreaSketchZoom / u.node().areaScale);
   const uint32_t far = panels();
-  CHECK(innerShown() == 0);  // boxes: not on screen as faces (no layout, tiles or polls)
+  CHECK(innerShown() == 0);
+  // MX.18: from the sketch zoom on a round face (one operation) is its face — the same circle, smaller.
+  u.look(0.5 * metrics::kAreaDetailZoom / u.node().areaScale);
+  REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaDetailZoom);
+  CHECK(innerShown() == 4);
+  u.look(1.0);
   u.zoomIn(metrics::kAreaDetailZoom * 1.2);
   u.look(u.canvas().view().zoom);  // (BR.Y: the detail zoom is 0.75 now, not 0.3 — the area is larger on screen: the view back on the module)
   CHECK(innerShown() == 4);
@@ -463,7 +464,8 @@ TEST_CASE("MX.11 circuit area: the frame of a patch with a 20-operation Math mod
     std::sort(ms.begin(), ms.end());
     size_t inner = 0;
     for (const uint32_t k : u.node().areaKids) inner += u.canvas().faceVisible(u.view().scene().sceneNode[k]) ? 1u : 0u;
-    CHECK(inner == 0);  // at this size the inner faces are boxes
+    // (MX.18: every inner module is a round face, drawn as its face from the sketch zoom on; outlines under it)
+    CHECK(inner == (u.canvas().view().zoom * u.node().areaScale >= metrics::kAreaSketchZoom ? u.node().areaKids.size() : 0u));
     return std::pair{ms[20], u.canvas().stats().panelsPainted};
   };
   const auto [leaf, leafPanels] = frameMs("A * B");
@@ -511,13 +513,7 @@ TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1
                                                  o.areaX + o.areaW + 8.0f * o.areaScale, o.areaY + o.areaH + 8.0f * o.areaScale));
     }
     // An inner module of two operations (typed through its box), the view on it.
-    const uint32_t sine = u.kid("sin(A)");
-    u.d.click(u.local(sine, kInnerEquation));
-    u.d.step();
-    for (size_t i = 0; i < 8; ++i) u.d.press("Backspace");
-    u.d.type("sin(2 * A)");
-    u.d.press("Enter");
-    u.d.step();
+    u.retype(u.kid("sin(A)"), "sin(2 * A)");  // (MX.18: its round face's one-line bubble)
     const uint32_t nested = u.kid("sin(2 * A)");
     REQUIRE(u.pp().nodes[nested].circuit);
     {
@@ -537,7 +533,7 @@ TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1
   }
 }
 
-TEST_CASE("BP.1 bypass button on a compact face (real dispatch): it shows while the pointer is over the inner module; a "
+TEST_CASE("BP.1 bypass button on an inner module (MX.18: its round face; real dispatch): it shows while the pointer is over the inner module; a "
           "click bypasses that module, one undo step; render math-area-bypass-hover-1x") {
   AreaUi u(kEquation, 1200, 800, 1.0f);
   REQUIRE(u.d.enableGpu().ok());
@@ -545,7 +541,7 @@ TEST_CASE("BP.1 bypass button on a compact face (real dispatch): it shows while 
   const uint32_t k = u.kid("sin(A)");
   const Node n = u.pp().nodes[k];  // (a copy: the model is rebuilt by every edit)
   CHECK(n.bypassable);
-  CHECK(n.bypassHover);  // a compact face: no header, the button on hover
+  CHECK(n.bypassHover);  // a round face: no header, the button on hover
   CHECK_FALSE(u.node().bypassHover);  // the outer face: always
   LaneRect r;
   REQUIRE(u.view().bypassButton(n, r));
@@ -586,8 +582,8 @@ TEST_CASE("BP.1 bypass button on a compact face (real dispatch): it shows while 
   CHECK(u.equation() == eq);
 }
 
-TEST_CASE("render: math-area-delay (MX.15: a comb's area zoomed in — the delay module's compact face with its n, \"1000 "
-          "samples\", under its row), 1x and 2x") {
+TEST_CASE("render: math-area-delay (MX.15 / MX.18: a comb's area zoomed in — the delay module's round face, z with "
+          "−1000 raised), 1x and 2x") {
   for (const float s : {1.0f, 2.0f}) {
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
     AreaUi u("A + 0.5 * y[-1000]", static_cast<uint32_t>(1200 * s), static_cast<uint32_t>(800 * s), s);
@@ -620,9 +616,21 @@ TEST_CASE("render: math-area-delay (MX.15: a comb's area zoomed in — the delay
 // ---- BR.Y: sketches (bug 2026-12-08_20-36-25: inner modules were empty rectangles until zoomed far in) --------------
 TEST_CASE("BR.Y circuit area: under its detail zoom an inner module is a SKETCH — its equation fitted into its box, its "
           "cables drawn — not an empty outline; a still view fits no text again; far out (under the sketch zoom) the "
-          "bare outlines, no cables; from the detail zoom the real faces") {
+          "bare outlines, no cables; from the detail zoom the real faces (MX.18: a round one-operation face is its face "
+          "from the sketch zoom — the sketch is for the rest, here an inner module of two operations)") {
   AreaUi u;
   REQUIRE(u.d.enableGpu().ok());
+  {  // sin(A) given two operations: the compact face with its own circuit — not round, so a sketch under the detail zoom
+    doc::DocumentStore& st = u.ctx.store();
+    const auto e = doc::ops::setMathEquation(*st.current(), st.ids(), u.pp().nodes[u.kid("sin(A)")].device, "sin(2 * A)");
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    u.look(1.0);
+  }
+  auto roundKid = [&](uint32_t k) { return u.pp().nodes[k].mathOp; };
+  size_t sketched = 0;
+  for (const uint32_t k : u.node().areaKids) sketched += roundKid(k) ? 0u : 1u;
+  REQUIRE(sketched == 1);
   auto paint = [&] {
     u.canvas().markDirty();
     REQUIRE(u.d.render().ok());
@@ -642,19 +650,21 @@ TEST_CASE("BR.Y circuit area: under its detail zoom an inner module is a SKETCH 
     REQUIRE(sn.sketch < u.view().scene().scene->strings.size());
     CHECK(u.view().scene().scene->strings[sn.sketch] == equationOf(*u.ctx.doc(), u.pp().nodes[k].device));
     CHECK(sn.sketchZoom > 0.0f);
-    CHECK(sn.sketchZoom < sn.boxZoom);
+    if (roundKid(k)) CHECK(sn.sketchZoom == sn.boxZoom);  // (its face from the sketch level on)
+    else CHECK(sn.sketchZoom < sn.boxZoom);
   }
-  u.look(1.0);
+  u.look(0.4 * metrics::kAreaDetailZoom / u.node().areaScale);
   const double shown = u.canvas().view().zoom * u.node().areaScale;
   REQUIRE(shown < metrics::kAreaDetailZoom);
   REQUIRE(shown >= metrics::kAreaSketchZoom);
   const circuit::CircuitCanvas::Stats a = paint();
-  for (const uint32_t k : u.node().areaKids) CHECK_FALSE(u.canvas().faceVisible(u.view().scene().sceneNode[k]));  // (still no faces)
+  for (const uint32_t k : u.node().areaKids)  // (no faces but the round ones)
+    CHECK(u.canvas().faceVisible(u.view().scene().sceneNode[k]) == roundKid(k));
   const circuit::CircuitCanvas::Stats b = paint();
-  CHECK(b.sketchTexts - a.sketchTexts == u.node().areaKids.size());  // every inner module's equation drawn
+  CHECK(b.sketchTexts - a.sketchTexts == sketched);  // the sketched inner module's equation drawn
   CHECK(b.sketchFits == a.sketchFits);                               // … from its cached fit (a still view fits nothing)
   CHECK(b.cablesPainted >= inner);                                   // the inner cables drawn
-  MESSAGE("sketch level at zoom 1: on-screen scale " << shown << ", " << b.cablesPainted << " cables painted (" << inner
+  MESSAGE("sketch level: on-screen scale " << shown << ", " << b.cablesPainted << " cables painted (" << inner
                                                      << " inside the area, " << outer << " outside)");
   // Far out: bare outlines.
   u.look(metrics::kAreaSketchZoom * 0.8 / u.node().areaScale);

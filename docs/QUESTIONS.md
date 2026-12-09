@@ -4599,3 +4599,26 @@ Context: a new connection on the pointer is a rope (the loose cable); whether it
 is known only where it lands. Options: (1) it stays a rope until dropped, then the made cable is drawn as its kind
 (a small pop for a signal cable); (2) orthogonal while the pointer is over an input / empty canvas, a rope over a
 control. Chosen (1) for now (nothing to undo later); say if the pop bothers.
+
+## Q?-MX.18-a · a one-operation Math module on a track: round, or the full face?
+Context: the request says the round face is used "everywhere it appears as a module (project patch, group interiors,
+Math circuit areas)". Built first (a) round everywhere: on a track that removes the scopes, so the trace tap (the
+playback tests that read a module through it, MX.6 / BR.Y), the typed-value boxes, the plot / z-plane and Oversample of
+a fresh Math module (A * B), and ~35 tests of the full face (test_math_face, test_math_module, CB.2's z5 insertion) would
+need rewriting. Options: (a) round everywhere; (b) round directly inside a Math module (circuit areas, nested interiors,
+a delay module, a radial pick inside), the full face on a track. Taken: (b), the reversible one (`mathPanelOf`: one
+`compact &&`; the tests then need the rewrite above). Say if top-level single operations should be round too.
+
+## Q?-MX.18-b · the typed values on the round face
+Context: "unconnected-input normal values appear on hover or selection". Built: shown on hover, read-only, inside the
+rim (the glyph dims); not on selection (a panel element is not told its block is selected), not editable there (the
+equation is: "A * 0.5"). Options: (a) as built; (b) small number fields that appear on hover / selection beside the
+jacks (needs the canvas to tell faces about selection and room outside the circle). Taken: (a).
+
+## Q?-MX.18-c · where a re-root happens
+Context: the view roots itself in an interior only once that area covers the whole canvas (so nothing outside is
+drawn and nothing can pop). Before that it is drawn from the outer frame; a wheel step over an area may therefore pass
+through a high zoom relative to the outer frame (capped at 1024) when the pointer is near the area's edge — parts of
+the faces around the area are then drawn very large for a moment (their text is capped at 256 px). Options: (a) as
+built; (b) root earlier and draw the ancestors' faces from the rooted frame (they would need culling of huge faces).
+Taken: (a).

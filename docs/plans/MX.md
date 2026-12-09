@@ -453,3 +453,52 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
 - Not done (not small): the new edge point placed where the cable was released (the points are laid out evenly in
   member order: a stored position per point would be new document state); an inner output dropped on Out replacing
   what feeds it (cables into Out sum; a replace needs its own edit).
+
+## MX.18 Unbounded zoom into nested circuits; cables inside areas; the round face of one operation 👁 (user 2026-12-09)
+- **Cables inside areas** — cause: a press over a circuit area is over the module that holds it, and the CB.1 segment
+  press was offered only on empty canvas / a lane / an opened group. One rule now (`ProjectCanvas::cablesUnder`): also
+  inside an area from its edit level on (`areaAt`), at any depth; the press, the cursor and the double-click go through
+  it. Nothing else was missing: the cable hit test already runs before the blocks. Offsets were already ÷ the blocks'
+  scale (the interior's units); the 1e-3 floors on that scale are gone (`kOrthoMinScale`, the area scale's 1e-4 floor).
+- **Zoom: the view roots itself** (`src/views/src/project_patch/root.cpp`; `LayoutOptions::root`,
+  `ProjectPatch::rooted`, `Node::rootHost / areaOx / areaOy`). An interior nested N deep is drawn at the product of N
+  area scales (depth 8 of the test: 1.2e-4), far under what float32 world coordinates resolve. So while ONE circuit
+  area covers the whole canvas, the model is that interior alone in the group's own units (origin 0, scale 1:
+  `placeAreas` places the root's module from its interior, `pruneRoot` keeps its subtree) and the canvas view is
+  relative to it. Position = `rootPath()` (group ids, outermost first) + the local view, doubles. DOWN one level when an
+  area covers the canvas, UP as soon as the root's area does not, checked the frame after the view moved
+  (`CircuitCanvas::onViewMoved` → `rootCheck`), never inside an event, never while still. The view converts through
+  `areaOx / areaOy / areaScale` of the level's block in the outer model, so nothing moves on screen (test: < 0.002 px
+  across 9 re-roots each way). While rooted nothing outside the root is visible, so nothing outside is in the model:
+  the background is the area's plate, the Far level is off (`setFarLevel`), the ruler hidden. Wire stretches keep their
+  `hop`, so `Wire::route` reads the same in every frame.
+- **Precision budget**: rooted coordinates are the interior's own (hundreds of units; ulp ≤ 6e-5); a wheel step's cap
+  over an area (`zoomCapAt`) is the zoom at which that area covers the canvas about the pointer (≤ 1024), elsewhere 16
+  (`kLeafZoom`); so a world ulp is < 0.07 px at any depth, typically < 0.002. Depth is bounded only by
+  `doc::kMaxGroupDepth`.
+- **Limits**: `CircuitCanvas::setZoomLimits` (the project patch: none), a step's FLOOR `zoomFloor()` = half the zoom
+  that fits the whole scene, at most 1 (every circuit canvas: the wheel no longer zooms out past "the circuit with a
+  margin"; `setView` and the fits are not clamped by it), a step's cap `onZoomCap`.
+- **Level of detail** composes: `minZoom / boxZoom / sketchZoom` are thresholds on the on-screen scale ÷ the block's
+  scale in the model it is in; in a rooted model the root's blocks have scale 1, so they are the plain BR.Y numbers.
+- **In / out**: double-click on an area (or on anything in it too small to edit) → `enterInterior` (the interior
+  whole, animated; the centre moves in a straight line on screen); Backspace with nothing to delete →
+  `leaveInterior`; the crumbs at the top-left (`crumbs()`: track › group › …, shown while an area takes half the
+  canvas) → `goToCrumb`; F → the whole project. Fits, Open in Circuit View and showing the view leave the roots.
+- **Single operation** (`math_expr.h mathSingleOp`): ONE operation node whose operands are letters or constant
+  subtrees — binary / unary operator, function call, delay of a letter. Not: a letter or number alone, an operation
+  under an operation that reads an input, anything with y. Gives glyph + the constants before / after the first input.
+- **Round face** (`modules.cpp mathPanelOf`, `mathPanelOp`; `math_element.cpp` op mode): circle 40 across (16 a jack
+  past two inputs), 6 units of margin either side for the jacks: inputs on the left rim (first letter on top), Out on
+  the right. The equation element (id 2) carries `op` / `opBefore` / `opAfter`: + − × ÷ and comparisons as strokes,
+  functions in capitals, a power as x with its exponent raised, a delay as z with −n raised, a constant small on its
+  side ("× 0.5", "1 −"), a function's constants under its name. No strip, rows, scope, plot. Hover: ring, the typed
+  values of uncabled inputs ("A 0.50") on their jacks' rows in place of the glyph, BP.1's Bypass button; bypassed: the
+  circle veiled (no "off" plate). Double-click (or Enter): the one-line bubble
+  (`MathProgramEditor` oneLine: Enter sets); right-click: the radial menu, as on the box. A press is the block's.
+  Used directly inside a Math module (where the compact face was: circuit areas, nested interiors); on a track a single
+  operation keeps the full face (scopes, plot, typed values; Q?-MX.18-a). `finishMath` keeps
+  "round while the text stands" and rebuilds the face with the text, both ways, in the edit's undo step. In an area it
+  is its face from the sketch level on (`Node::mathOp`: boxZoom = sketchZoom). MX.15's "Delay n" row is gone (a delay
+  module is z⁻ⁿ; n is typed with its equation).
+- Tests: tests/views/test_deep_zoom.cpp (real dispatch), tests/document/test_math_circuit.cpp "MX.18 …".

@@ -3691,4 +3691,30 @@ Per display (how it was drawn → what was wrong → what changed):
   The piano roll does not pan this way yet (separate code). (2) A cable crossing an OPENED group's frame still shows
   on it (the frame is a backdrop, not a module); closed groups and panels cover. (3) A cable hidden completely under
   a big module gives no hint it is there. (4) The delay entry's label is plain "z^-5", not superscripts.
+
+## 2026-12-09 · MX.18 · deep zoom, cables inside Math areas, round one-operation faces 👁
+- Cables inside a Math module's circuit area now take every cable gesture (hover highlight, drag a segment, snap,
+  re-order, double-click reset, the menu's Automatic Route / Tidy): the press was being given to the Math module
+  around the area. Same at any nesting depth.
+- Zoom: Ctrl+wheel over a circuit area keeps going — into a Math module inside a Math module inside … (tested 8 deep)
+  until its inside fills the view at full detail, editable, and back out. Nothing should jump or shimmer on the way.
+  Also: double-click an area (or a small module in it) = show that interior whole; Backspace (nothing selected) = one
+  container out; the path at the top-left (track › Math › Math …) is clickable; F = whole project. Zooming OUT now
+  stops when the whole circuit with a margin is on screen (every circuit view). Zooming in where there is no
+  interior under the pointer stops at 16× (was 8×).
+- One-operation Math modules inside a Math module (A*B, A+B, sin(A), A*0.5, A[-1], min(A, B), A < B …) are small circles with the operation
+  as a glyph: + − × ÷, SIN / TANH / MIN in capitals, z with −1 raised, "× 0.5" with the constant small beside it.
+  Inputs on the left rim, output on the right. Hover: a ring, the typed values of uncabled inputs ("A 0.00") in place
+  of the glyph, the Bypass button; bypassed: the circle veiled.
+  Double-click: a one-line bubble to retype it (Enter sets; a longer equation turns it into the chunky face, and a
+  chunky one typed down to one operation turns round; one undo each). Right-click: the equation wheel as before.
+- Goldens to look at: math-op-sheet-1x / -2x (a Math module's area of round faces beside a compact one: + selected,
+  − bypassed, 1 − hovered), deep-zoom-depth3, deep-zoom-depth8, math-area-segment-drag; re-recorded (inner modules now
+  round): math-area-face / -zoomed / -nested / -delay / -sketch-z1..z3 (1x, 2x), math-area-bypass-hover-1x,
+  math-area-edge-input-1x.
+- Unsure, say what you prefer: (1) a one-operation module on a TRACK keeps its full face (scopes, plot, value boxes);
+  only those inside a Math module are round. Say if top-level ones should be round too (it costs their scopes). (2) Hover shows the uncabled inputs' values but they are not editable there, and "selected" does not show
+  them (only hover). (3) −A is drawn as "−" with one input; A^2 as x². (4) The typed values replace the glyph while
+  hovering. (5) The path (crumbs) shows only while an area takes half the view. (6) A round A == B inside a Math module
+  has no Tolerance control of its own (it reads the enclosing module's, as before).
 - Not checked live in the app.

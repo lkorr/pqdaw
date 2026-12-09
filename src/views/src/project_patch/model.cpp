@@ -224,6 +224,7 @@ struct Builder {
     std::vector<std::pair<uint32_t, graph::Point2>> rel;
   };
   std::vector<Area> areas;
+  uint32_t rootNode = kNone;  // MX.18: LayoutOptions::root's node (placeAreas), kNone: none
   uint32_t inArea = 0;  // > 0: building an area's kids (a group there is drawn closed)
   // PF.2: whether device `d` is `g` or inside it at any depth (its group chain, as doc::groupContains, by hash).
   bool within(doc::DeviceId d, doc::DeviceId g) const {
@@ -1051,10 +1052,29 @@ struct Builder {
         x0 = std::min(x0, r.x), y0 = std::min(y0, r.y), x1 = std::max(x1, r.x + k.w), y1 = std::max(y1, r.y + k.h);
       }
       const float iw = x1 - x0 + 2.0f * m::kAreaSideRoom, ih = y1 - y0 + 2.0f * m::kAreaPad;
-      const float k = std::max(1e-4f, std::min({o.areaW / iw, o.areaH / ih, S}));
+      // MX.18: no floor on the scale (an interior nested N deep is drawn at the product of N of these; the view roots
+      // itself in the interior it is inside, LayoutOptions::root, so what is on screen is never far from scale 1).
+      float k = std::max(1e-30f, std::min({o.areaW / iw, o.areaH / ih, S}));
+      if (opt.root.valid() && o.device == opt.root) {
+        // The root: its interior at scale 1 with its origin at (0, 0) — the module around it placed and sized from
+        // there (1 / its own fit; whatever an outer area made of it is not on screen and is pruned).
+        const float fit = std::max(1e-30f, std::min({a.rw / iw, a.rh / ih, 1.0f}));
+        scaleBy(o, 1.0f / (fit * o.scale));
+        const float R = o.scale;
+        o.areaW = a.rw * R, o.areaH = a.rh * R;
+        o.areaX = -((o.areaW - iw) * 0.5f + (m::kAreaSideRoom - x0));
+        o.areaY = -((o.areaH - ih) * 0.5f + (m::kAreaPad - y0));
+        o.x = o.areaX - a.rx * R, o.y = o.areaY - a.ry * R;
+        o.rootHost = true;
+        o.minZoom = o.boxZoom = o.sketchZoom = 0.0f;  // (what an outer area made of it: its area is edited at every zoom)
+        o.frameScale = 1.0f;
+        k = 1.0f;
+        rootNode = a.node;
+      }
       o.areaScale = k;
       const float ox = o.areaX + (o.areaW - iw * k) * 0.5f + (m::kAreaSideRoom - x0) * k;
       const float oy = o.areaY + (o.areaH - ih * k) * 0.5f + (m::kAreaPad - y0) * k;
+      o.areaOx = static_cast<double>(ox), o.areaOy = static_cast<double>(oy);
       const float minZoom = m::kAreaEditZoom / k, boxZoom = m::kAreaDetailZoom / k, sketchZoom = m::kAreaSketchZoom / k;
       for (const auto& [kid, r] : a.rel) {
         Node& n = out.nodes[kid];
@@ -1066,7 +1086,7 @@ struct Builder {
         n.x = ox + r.x * k;
         n.y = oy + r.y * k;
         n.frameScale = k;
-        n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
+        n.minZoom = minZoom, n.boxZoom = n.mathOp ? sketchZoom : boxZoom, n.sketchZoom = sketchZoom;
         n.level = static_cast<uint8_t>(o.level + 1);  // CB.2 (outer areas first: o's is set)
       }
       for (const uint32_t t : {o.areaIn, o.areaOut}) {
@@ -1093,6 +1113,7 @@ struct Builder {
     c.active = g.active;
     c.bypassable = true;  // BP.1: every group is a module
     // (a compact Math face: its equation box and no scopes — modules.h mathPanelCompact)
+    c.mathOp = g.panel != nullptr && doc::mathPanelOp(*g.panel);  // MX.18
     c.bypassHover = g.panel != nullptr && doc::mathPanelCompact(*g.panel) &&
                     std::any_of(g.panel->elements.begin(), g.panel->elements.end(), [](const doc::PanelElement& e) { return e.kind == "equation"; });
     c.group = true;
@@ -2725,7 +2746,8 @@ struct Builder {
     orbit();  // TX.orbit-ports: the main ports' places (the routes start there)
     route();
     fold();   // TL.1
-    if (opt.scope.valid()) prune();
+    if (rootNode != kNone) pruneRoot();  // MX.18
+    else if (opt.scope.valid()) prune();
     else if (opt.freeTrack.valid()) pruneFree();
   }
 
@@ -2812,6 +2834,57 @@ struct Builder {
       keep.edges.push_back(std::move(x));
     }
     keep.x0 = x0 - 8.0f, keep.y0 = y0 - 12.0f, keep.x1 = x1 + 8.0f, keep.y1 = y1 + 8.0f;
+    out = std::move(keep);
+  }
+
+  // MX.18 (LayoutOptions::root): only the root's module (node 0: Node::rootHost), the sockets and blocks of its circuit
+  // area at every depth and the cables among them; one band (the group's track) with nothing of its own. Each cable keeps
+  // its stretch (Edge::hop: where its offsets are stored is the same in every model).
+  void pruneRoot() {
+    ProjectPatch keep;
+    keep.scoped = true;
+    keep.rooted = true;
+    std::vector<uint32_t> map(out.nodes.size(), kNone);
+    std::vector<uint32_t> order{rootNode};
+    contentsOf(rootNode, order);
+    std::sort(order.begin(), order.end());  // model order (the module first: its contents are hit before it)
+    const Node& c = out.nodes[rootNode];
+    Band band = out.bands[c.band];
+    band.source = band.mixer = band.output = band.input = band.tuning = band.audioIn = kNone;
+    band.laneY = band.laneH = band.subH = 0.0f;
+    band.devices.clear();
+    band.parent = -1;
+    band.lastMember = kNone;
+    band.depth = 0;
+    band.folded = false;
+    for (const uint32_t i : order) {
+      map[i] = static_cast<uint32_t>(keep.nodes.size());
+      keep.nodes.push_back(out.nodes[i]);
+      keep.nodes.back().band = 0;
+      keep.nodes.back().folded = false;
+    }
+    for (Node& n : keep.nodes) {
+      n.capsule = n.capsule != kNone ? map[n.capsule] : kNone;  // (the root's own: outside, none)
+      n.groupIn = n.groupOut = kNone;
+      n.members.clear();
+      if (n.areaIn != kNone) n.areaIn = map[n.areaIn];
+      if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
+      for (uint32_t& k : n.areaKids) k = map[k];
+    }
+    band.devices.push_back(0);
+    band.x0 = c.areaX, band.x1 = c.areaX + c.areaW, band.y = c.areaY, band.h = c.areaH;
+    band.baseX1 = band.x1, band.baseH = band.h;
+    keep.bands.push_back(std::move(band));
+    for (const Edge& e : out.edges) {
+      if (map[e.from] == kNone || map[e.to] == kNone || e.from == rootNode || e.to == rootNode) continue;
+      Edge x = e;
+      x.from = map[e.from];
+      x.to = map[e.to];
+      x.graphWire = kNone;
+      x.drawnTo = kNone;
+      keep.edges.push_back(std::move(x));
+    }
+    keep.x0 = c.areaX, keep.y0 = c.areaY, keep.x1 = c.areaX + c.areaW, keep.y1 = c.areaY + c.areaH;
     out = std::move(keep);
   }
 

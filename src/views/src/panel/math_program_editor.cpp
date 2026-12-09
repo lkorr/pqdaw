@@ -48,9 +48,9 @@ uint32_t highlightMathLine(std::string_view line, uint32_t /*state*/, std::vecto
 
 }  // namespace
 
-MathProgramEditor::MathProgramEditor(PanelTarget& target, doc::DeviceId group, std::string text, std::string stored)
-    : ui::CodeEditor("math-program"), target_(&target), group_(group), stored_(std::move(stored)), shadow_(text) {
-  setSize(ui::Length::fixed(kWidth), ui::Length::fixed(kHeight));
+MathProgramEditor::MathProgramEditor(PanelTarget& target, doc::DeviceId group, std::string text, std::string stored, bool oneLine)
+    : ui::CodeEditor("math-program"), target_(&target), group_(group), stored_(std::move(stored)), shadow_(text), oneLine_(oneLine) {
+  setSize(ui::Length::fixed(oneLine ? kLineWidth : kWidth), ui::Length::fixed(oneLine ? kLineHeight : kHeight));
   setHighlighter(highlightMathLine);
   const uint32_t end = static_cast<uint32_t>(text.size());
   setText(std::move(text), end);
@@ -94,7 +94,7 @@ bool MathProgramEditor::onKey(const ui::KeyEvent& e) {
     cancel();
     return true;
   }
-  if (e.key == ui::key::kReturn && ctrl) {
+  if (e.key == ui::key::kReturn && (ctrl || (oneLine_ && !shift))) {  // MX.18: the one-line bubble: Enter
     (void)commit();
     return true;
   }
@@ -157,10 +157,10 @@ bool MathProgramEditor::commit() {
 }
 
 MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anchor, PanelTarget& target, doc::DeviceId group,
-                                         std::string text, std::string stored) {
+                                         std::string text, std::string stored, bool oneLine) {
   ui::OverlayLayer* layer = ui::OverlayLayer::of(host);
   if (layer == nullptr) return nullptr;
-  auto editor = std::make_unique<MathProgramEditor>(target, group, std::move(text), std::move(stored));
+  auto editor = std::make_unique<MathProgramEditor>(target, group, std::move(text), std::move(stored), oneLine);
   MathProgramEditor* const raw = editor.get();
   ui::OverlayOptions o;
   o.anchor = ui::OverlayLayer::anchorRect(host, anchor);

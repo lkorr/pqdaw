@@ -2,7 +2,9 @@
 #include "pq/document/math_expr.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
+#include <cstdio>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -1647,6 +1649,80 @@ std::optional<MathExpr> parseTokens(std::vector<Token> toks, MathExprError* erro
 std::string mathExprText(const MathExpr& e) {
   std::string out;
   if (e.root >= 0) print(e, e.root, 0, out);
+  return out;
+}
+
+// ---- MX.18: a single operation ----------------------------------------------------------------------------------------
+
+namespace {
+// Whether the subtree at `i` reads an input (a letter, y, anything delayed).
+bool readsInput(const MathExpr& e, int32_t i) {
+  const MathNode& n = e.nodes[static_cast<size_t>(i)];
+  if (n.op == MathOp::Variable || n.op == MathOp::Output || n.op == MathOp::Delay) return true;
+  for (const int32_t a : n.args)
+    if (readsInput(e, a)) return true;
+  return false;
+}
+std::string_view singleOpGlyph(const MathNode& n) noexcept {
+  switch (n.op) {
+    case MathOp::Neg: return "neg";
+    case MathOp::Not: return "not";
+    case MathOp::Add: return "+";
+    case MathOp::Sub: return "-";
+    case MathOp::Mul: return "*";
+    case MathOp::Div: return "/";
+    case MathOp::Mod: return "mod";
+    case MathOp::Pow: return "^";
+    case MathOp::Lt: return "<";
+    case MathOp::Gt: return ">";
+    case MathOp::Le: return "<=";
+    case MathOp::Ge: return ">=";
+    case MathOp::Eq: return "==";
+    case MathOp::Ne: return "!=";
+    case MathOp::And: return "and";
+    case MathOp::Or: return "or";
+    case MathOp::Xor: return "xor";
+    case MathOp::Call: return n.fn;
+    case MathOp::Delay: return "z";
+    case MathOp::Number:
+    case MathOp::Variable:
+    case MathOp::Constant:
+    case MathOp::Output: break;
+  }
+  return {};
+}
+}  // namespace
+
+std::optional<MathSingleOp> mathSingleOp(const MathExpr& e) {
+  if (e.root < 0 || e.feedback) return std::nullopt;
+  const MathNode& r = e.nodes[static_cast<size_t>(e.root)];
+  MathSingleOp out;
+  out.glyph = std::string(singleOpGlyph(r));
+  if (out.glyph.empty() || r.args.empty()) return std::nullopt;
+  if (r.op == MathOp::Delay) {
+    if (r.args.size() != 1 || e.nodes[static_cast<size_t>(r.args[0])].op != MathOp::Variable) return std::nullopt;
+    char n[32];
+    std::snprintf(n, sizeof n, "-%.0f", r.number);
+    out.after = n;
+    out.inputs = 1;
+    return out;
+  }
+  uint32_t letters = 0;
+  bool seen = false;
+  for (const int32_t a : r.args) {
+    const MathNode& n = e.nodes[static_cast<size_t>(a)];
+    if (n.op == MathOp::Variable) {
+      letters |= 1u << n.letter;
+      seen = true;
+      continue;
+    }
+    if (readsInput(e, a)) return std::nullopt;  // an operation under the operation
+    std::string& side = seen ? out.after : out.before;
+    if (!side.empty()) side += ", ";
+    print(e, a, 0, side);
+  }
+  if (!seen) return std::nullopt;
+  out.inputs = static_cast<uint32_t>(std::popcount(letters));
   return out;
 }
 

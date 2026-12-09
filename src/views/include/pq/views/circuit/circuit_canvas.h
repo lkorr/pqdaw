@@ -105,6 +105,22 @@ public:
   void fitToRead();
   void zoomAt(ui::Vec2 device, double factor);  // keeps the world point under `device` where it is
   void panBy(float dxDevice, float dyDevice);
+  // MX.18 (docs/plans/MX.md "MX.18"): the zoom's limits.
+  //  - setZoomLimits: what setView clamps to (default kMinZoom … kMaxZoom). A host that re-roots its scene (the project
+  //    patch view: the view's zoom is relative to the interior it is rooted in) sets them wide.
+  //  - A zoom STEP (zoomAt: the wheel, + / −) stops at a floor and a cap and never moves a zoom that is already past
+  //    one further out: the floor is where the whole scene with a margin is seen (half the zoom that fits it, at most
+  //    1, never under the limits' min) — more than that shows nothing; the cap is the limits' max, or what the host's
+  //    onZoomCap gives for a step about that device point (when set).
+  //  - setFarLevel(false): the Far level of detail (the cached far picture) is never used — the nodes' own levels
+  //    (SceneNode::boxZoom / sketchZoom) decide alone (a rooted scene shows what its outer scene showed).
+  //  - onViewMoved: the view changed (a set, a pan, a zoom, a fit). Not called while nothing moves. A host must not
+  //    replace the scene inside it (it may come from inside a pointer event): it notes it and acts at its next frame.
+  void setZoomLimits(double min, double max);
+  double zoomFloor() const noexcept;
+  void setFarLevel(bool on);
+  std::function<double(ui::Vec2 device)> onZoomCap;
+  std::function<void()> onViewMoved;
   float deviceScale() const noexcept;           // device px per world unit (zoom × UI scale)
   ui::Vec2 toDevice(graph::Point2 world) const noexcept;
   graph::Point2 toWorld(ui::Vec2 device) const noexcept;
