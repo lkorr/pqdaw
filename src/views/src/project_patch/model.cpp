@@ -2055,7 +2055,10 @@ struct Builder {
           bottom = std::max(bottom, row + out.nodes[d].h);
         }
       // TL.1: the lane under the circuit (a folded band: its title strip and its lane only).
-      b.h = (b.folded ? m::kTitle : roundUp4(bottom + m::kBandPad - y)) + laneBlock(b);
+      float circuitH = b.folded ? m::kTitle : roundUp4(bottom + m::kBandPad - y);
+      if (!b.folded && opt.bandHeights != nullptr)  // BR.Z: held across a document change
+        if (const auto it = opt.bandHeights->find(b.track.value); it != opt.bandHeights->end()) circuitH = it->second;
+      b.h = circuitH + laneBlock(b);
       // bug-spawn-resize: the blocks at their stored scales now, each in place — a block on the spine keeps its main pin
       // there (never over the title strip), any other its top-left; the mixer like a spine block, the master's Out on its
       // output. Every place and the band above were laid out at their own sizes: a resize moves nothing else (the band

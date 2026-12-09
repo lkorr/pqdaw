@@ -606,6 +606,11 @@ struct LayoutOptions {
   // arrangement's per-track shown lanes, ArrangementAutomation; their heights its lane heights, logical px = world
   // units). Absent: none. Ignored in a scoped model (no lanes).
   const std::unordered_map<uint32_t, float>* subLanes = nullptr;
+  // BR.Z: per track id, the height of its band's circuit (its strip without the lane block: Band::h − laneBlock) HELD
+  // from before a document change that moved none of its blocks (ProjectPatchView::holdPlaces): the band keeps that
+  // height (a block placed past it still grows it), whatever its path's and its off-path row's slots would take now —
+  // so the bands under it do not move either. Absent: the layout's own. Not for a folded band.
+  const std::unordered_map<uint32_t, float>* bandHeights = nullptr;
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the
