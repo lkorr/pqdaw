@@ -342,7 +342,8 @@ ElementTap elementTap(std::string_view kind) noexcept {
       kind == "levelmeter" || kind == "lufsmeter" || kind == "loudnesshistory" ||  // VZ.4
       kind == "stereofield" || kind == "stereoimage" || kind == "phasescope" ||    // VZ.5
       kind == "bandlevels" || kind == "waveform" ||                                   // VZ.6
-      kind == "waterfall" || kind == "stereospectrogram")                          // VZ.7
+      kind == "waterfall" || kind == "stereospectrogram" ||                        // VZ.7
+      kind == "crossover")                                                          // MB.2: the input spectrum
     return ElementTap::Signal;
   return ElementTap::None;
 }

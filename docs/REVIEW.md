@@ -3485,3 +3485,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - Open: whether the scroll span (2 s) and the tick colour (ink) read well on real drums; the scroll / ticks / level-line
   styles are general trace-scope features, so other faces can use them. Goldens transient-detector-panel,
   transient-detector-ticks, module-envelope-panel (moved). Not checked in a live pqdaw.exe.
+
+## 2026-12-08 · MB.2 · Multiband Split face 👁
+- The panel is 380 wide for every band count (it grows 24 per band row). Header: Bands 2 | 3 | 4 | 5, Slope 6 | 12 | 24.
+  The filter display: log 20 Hz – 20 kHz, +24 … −36 dB; each band's region tinted faintly and its curve in its colour
+  (Low coral, Low-Mid amber, Mid green, High-Mid cyan, High blue-violet: the colours follow the band's NAME, so "Mid" is
+  green at 3 and at 5 bands), the total (what Out carries) as a thin mint line, the input spectrum faint behind.
+- Crossover handle: the thin vertical line with a small knob on the axis — drag left / right (Shift: fine), its value
+  shows at the top while dragging, double-click: back to its default; it stops 1/6 octave short of its neighbours.
+  Band dot: on its curve at the band's centre — drag up / down for the gain (its dB shows), double-click: 0 dB.
+- Rows: swatch + name + gain (or "muted"), a small Gain knob in the band colour, S, M, the range text, the band's jack
+  at the right edge. A muted band, or the others while one is soloed, are dimmed on the display and in the row.
+- To look at: the curve weights against the spectrum, the handle knobs' size (5 × 9 units), whether the total line is
+  wanted. There is no light theme in the app yet, so "legible in light" is by choice of mid-lightness colours only.
+  Goldens multiband-split-face, multiband-split-face-5, multiband-split-face-solo. Not checked in a live pqdaw.exe.

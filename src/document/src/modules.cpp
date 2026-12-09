@@ -2484,31 +2484,41 @@ BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const Mu
   return out;
 }
 
+// MB.2 (docs/plans/TD.md "MB.2"): the face — the header's Bands (2 | 3 | 4 | 5: ops::setMultibandBands) and Slope chips,
+// the filter display across the width (views crossover_element.cpp "crossover": the bands' curves and regions over the
+// input spectrum, a handle per crossover, a dot per band's gain), then a row per band: its name and gain on its colour
+// ("crossoverband"), its Gain knob, S and M, its range, its jack (the band group's output) at the right edge.
 Panel multibandPanel(const MultibandInfo& r) {
-  constexpr float kCol = 64.0f, kKnob = 56.0f;
+  constexpr float kW = 380.0f, kDisplayY = 28.0f, kDisplayH = 150.0f, kRowsY = 184.0f, kRow = 24.0f;
   const uint32_t bands = std::clamp(r.bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  const Binding in = signalBinding(r.group, std::string(kGroupInPort));
   Panel p;
-  p.width = std::max(8.0f + static_cast<float>(bands) * kCol, 8.0f + 4.0f * kKnob + 104.0f) + 8.0f;
-  p.height = 230.0f;
+  p.width = kW;
+  p.height = kRowsY + static_cast<float>(bands) * kRow + 6.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
-  // The band count (an ops::setMultibandBands chip), the Slope, the crossovers.
-  p.elements.push_back(element(2, "bandcount", 8, 8, 76, 14, settingBinding(r.group, std::string(kMultibandBandsSetting))));
-  PanelElement slope = control(3, "tabs", 92, 8, 120, 14, Sig{r.slope, std::string(kValueOutput)});
+  auto label = [](uint32_t id, float x, const char* s) {
+    return styled(caption(id, x, 8, 34, 14, s), {styleNumber("size", 7.5)});
+  };
+  p.elements.push_back(label(4, 8, "Bands"));
+  p.elements.push_back(element(2, "bandcount", 40, 8, 76, 14, settingBinding(r.group, std::string(kMultibandBandsSetting))));
+  p.elements.push_back(label(5, 132, "Slope"));
+  PanelElement slope = control(3, "tabs", 162, 8, 120, 14, Sig{r.slope, std::string(kValueOutput)});
   slope.setField(styleText("items", "6 dB|12 dB|24 dB"));
   p.elements.push_back(std::move(slope));
-  for (uint32_t c = 0; c + 1 < bands; ++c)
-    p.elements.push_back(control(10 + c, "knob", 8 + static_cast<float>(c) * kKnob, 30, 52, 58, Sig{r.crossover[c], std::string(kValueOutput)}));
-  // Per band: its name, its jack (the child group's output), Gain, Mute, Solo.
+  p.elements.push_back(element(6, "crossover", 8, kDisplayY, kW - 16.0f, kDisplayH, in));
   for (uint32_t b = 0; b < bands; ++b) {
     const MultibandBand& band = r.band[b];
-    const float x = 8.0f + static_cast<float>(b) * kCol;
+    const float y = kRowsY + static_cast<float>(b) * kRow;
     const uint32_t id = 20 + 8 * b;
-    p.elements.push_back(styled(caption(id, x, 96, 60, 10, kMultibandNames[multibandNameIndex(bands, b)].data()),
-                                {styleText("align", "centre"), styleNumber("size", 7.5)}));
-    p.elements.push_back(element(id + 1, "jack", x + 25, 108, 10, 10, signalBinding(band.group, "y")));
-    p.elements.push_back(control(id + 2, "knob", x + 4, 122, 52, 58, Sig{band.gain, std::string(kValueOutput)}));
-    p.elements.push_back(button(control(id + 3, "toggle", x + 2, 186, 27, 16, Sig{band.mute, std::string(kValueOutput)}), "M"));
-    p.elements.push_back(button(control(id + 4, "toggle", x + 31, 186, 27, 16, Sig{band.solo, std::string(kValueOutput)}), "S"));
+    const std::string colour = "band" + std::to_string(multibandNameIndex(bands, b) + 1);
+    p.elements.push_back(styled(element(id, "crossoverband", 8, y, 92, 22, in), {styleNumber("band", b), styleText("part", "name")}));
+    p.elements.push_back(styled(control(id + 2, "knob", 106, y, 22, 22, Sig{band.gain, std::string(kValueOutput)}),
+                                {styleText("readout", "none"), styleText("label", "-"), styleText("colour", colour),
+                                 styleNumber("origin", 0.5), styleNumber("track", 2.5)}));
+    p.elements.push_back(button(control(id + 3, "toggle", 136, y + 3, 22, 16, Sig{band.solo, std::string(kValueOutput)}), "S"));
+    p.elements.push_back(button(control(id + 4, "toggle", 162, y + 3, 22, 16, Sig{band.mute, std::string(kValueOutput)}), "M"));
+    p.elements.push_back(styled(element(id + 5, "crossoverband", 194, y, 150, 22, in), {styleNumber("band", b), styleText("part", "range")}));
+    p.elements.push_back(element(id + 1, "jack", kW - 22.0f, y + 6, 10, 10, signalBinding(band.group, "y")));
   }
   return p;
 }
