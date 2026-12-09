@@ -4602,9 +4602,12 @@ control. Chosen (1) for now (nothing to undo later); say if the pop bothers.
 
 ## Q?-MX.18-a · a one-operation Math module on a track: round, or the full face?
 Context: the request says the round face is used "everywhere it appears as a module (project patch, group interiors,
-Math circuit areas)". On a track that removes the scopes (so the trace tap) and the typed-value boxes of e.g. a fresh
-Math module (A * B). Options: (a) round everywhere (built); (b) round only inside groups / areas, chunky on a track.
-Taken: (a), as written. Reversible: `mathPanelOf` decides in one `if`.
+Math circuit areas)". Built first (a) round everywhere: on a track that removes the scopes, so the trace tap (the
+playback tests that read a module through it, MX.6 / BR.Y), the typed-value boxes, the plot / z-plane and Oversample of
+a fresh Math module (A * B), and ~35 tests of the full face (test_math_face, test_math_module, CB.2's z5 insertion) would
+need rewriting. Options: (a) round everywhere; (b) round directly inside a Math module (circuit areas, nested interiors,
+a delay module, a radial pick inside), the full face on a track. Taken: (b), the reversible one (`mathPanelOf`: one
+`compact &&`; the tests then need the rewrite above). Say if top-level single operations should be round too.
 
 ## Q?-MX.18-b · the typed values on the round face
 Context: "unconnected-input normal values appear on hover or selection". Built: shown on hover, read-only, inside the
@@ -4619,9 +4622,3 @@ through a high zoom relative to the outer frame (capped at 1024) when the pointe
 the faces around the area are then drawn very large for a moment (their text is capped at 256 px). Options: (a) as
 built; (b) root earlier and draw the ancestors' faces from the rooted frame (they would need culling of huge faces).
 Taken: (a).
-
-## Q?-MX.18-d · settings a round face has no room for
-Context: the full face carries Tolerance (while the equation has == / !=) and Oversample; the round face of one
-operation carries neither, so `A == B` alone compares with the default Tolerance and never oversamples (the values stay
-in the document; a longer equation shows them again). Options: (a) as built; (b) comparisons stay chunky; (c) both in
-the hover / right-click menu of the round face. Taken: (a) (the request lists comparisons among the round ones).

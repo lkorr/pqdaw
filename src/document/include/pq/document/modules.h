@@ -768,7 +768,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false,
 // Whether `panel` is a Math module's compact face (no scope on it; MX.18's round face has none either: mathPanelOp).
 bool mathPanelCompact(const Panel& panel) noexcept;
 // MX.18 (docs/plans/MX.md "MX.18"): the ROUND FACE of a single operation (math_expr.h mathSingleOp; no circuit inside)
-// — everywhere such a module is drawn, in a Math module or not, instead of the faces above: a circle kMathOpDiameter
+// directly inside a Math module, instead of the compact face (on a track such a module keeps the full face): a circle kMathOpDiameter
 // across (larger for more than two inputs: kMathOpPitch a jack), the operation's glyph in it, the input jacks on its
 // left edge (the first letter on top), the Out jack on its right; no title, no rows, no scope, no plot. Its equation
 // element (id 2, kMathEquationKind: the stored text as on every Math face) carries the glyph in kMathOpField (non-empty:

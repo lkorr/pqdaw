@@ -132,17 +132,8 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
   CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.to == b.in && w.from != b.in; }) == 1);
   REQUIRE(mi.roles.op.size() == 1);  // A * B: one mul atom
   CHECK(atomDeviceName(d.dev(mi.roles.op[0])) == "mul");
-  // The panel: its bindings inside the group. A * B is one operation: MX.18's round face — no scope, no tap.
+  // The panel: its bindings inside the group; one tap, the trace of A, B and the group's Out.
   REQUIRE(d.dev(g).hasPanel());
-  CHECK(checkPanel(*d.dev(g).panel).ok());
-  CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
-  CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK(panelTaps(*d.dev(g).panel).empty());
-  // Given more than one operation (same letters, same sides): the full face — one tap, the trace of A, B and the
-  // group's Out.
-  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A * B * B"));
-  REQUIRE(d.info(g).roles.sides[0].in == a.in);
-  REQUIRE(d.info(g).roles.sides[1].in == b.in);
   CHECK(checkPanel(*d.dev(g).panel).ok());
   CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
   const std::vector<PanelTap> taps = panelTaps(*d.dev(g).panel);
@@ -266,7 +257,7 @@ TEST_CASE("MX.6 setMathEquation: one undo step, save / load round trip; Toleranc
     CHECK(groups == (modules.leaf() ? 0 : modules.nodes.size()));
     CHECK(checkPanel(*d.dev(g).panel).ok());
     CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
-    CHECK(panelTaps(*d.dev(g).panel).size() == (mathSingleOp(*expr) ? 0u : 1u));  // (MX.18: one operation is round)
+    CHECK(panelTaps(*d.dev(g).panel).size() == 1);
     intact = intact && expr->uses(0) && expr->uses(1);
     if (intact) CHECK(outside() == kept);
     CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == g && w.to == vca; }) == 1);
@@ -376,9 +367,9 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   CHECK(ac.roles.sides[2].value == c.value);
   CHECK(wiresInto(a.in) == intoA);
   CHECK(binds(b.in, BindingKind::Input) == 0);
-  // (MX.18: A + C is one operation — the round face, one circle across)
-  CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK(d.dev(g).panel->height == kMathOpDiameter);
+  // (two rows either way under the scope's least height; MX.11: A * (1 - B) + C — several operations — has the circuit
+  // area, A + C none)
+  CHECK(d.dev(g).panel->height + kMathCircuitH + 8.0f == tall);
   REQUIRE(d.store.undo());
   CHECK(*d.store.current() == *withB);
   CHECK(wiresFrom(src) == srcWires);
@@ -418,11 +409,7 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   // Tolerance is on the face only while the equation reads it.
   auto toleranceShown = [&] { return binds(d.info(g).roles.tolerance, BindingKind::Control) == 1; };
   CHECK_FALSE(toleranceShown());
-  // (MX.18: A == B alone is the round face — no Tolerance on it, the default applies; Q?-MX.18-d)
   d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "A == B"));
-  CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK_FALSE(toleranceShown());
-  d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "A == 2 * B"));
   CHECK(toleranceShown());
   CHECK(d.info(g).roles.tolerance == ab.roles.tolerance);
   // The scope draws a gate while the equation gives one.
@@ -440,7 +427,6 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
 TEST_CASE("MX.2 trace tap: the lowering gives the trace element one signal_tap under traceTapPath") {
   Doc d;
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
-  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A * B * B"));  // (MX.18: A * B alone is round — no trace)
   const MathInfo mi = d.info(g);
   const LoweredProject low = d.lowered(true);
   std::vector<std::string> paths;

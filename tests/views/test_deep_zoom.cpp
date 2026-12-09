@@ -546,17 +546,20 @@ TEST_CASE("MX.18 editing at depth 8 (real dispatch): a module dragged, a cable d
   }
 }
 
-TEST_CASE("MX.18 round face (real dispatch): a click selects the module, a double-click opens the one-line bubble; a longer "
-          "equation typed there turns it into the full face (one undo step), and the full face typed back to one operation "
-          "turns round") {
-  DeepUi u(0, 1600, 900, 1.0f, "A * B");
-  const doc::DeviceId g = u.level[0];
-  auto look = [&] {
+TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click selects the module, a double-click opens "
+          "the one-line bubble; a longer equation typed there turns it into the compact face with its own circuit (one undo "
+          "step), and that face typed back to one operation turns round; on the track the module keeps its full face") {
+  DeepUi u(0, 1600, 900, 1.0f, "A * (1 - B)", {"A * B"});
+  CHECK_FALSE(u.node(u.more[0]).mathOp);  // (on the track: the full face — Q?-MX.18-a)
+  REQUIRE(u.view().enterInterior(u.level[0], false));
+  u.settle();
+  const doc::DeviceId g = u.pp().nodes[u.kid(u.level[0], "A * B")].device;
+  auto look = [&] {  // the module at 2 px a unit
     const Node& n = u.node(g);
     circuit::CircuitCanvas::View v;
-    v.zoom = 2.0;
-    v.x = n.x - 100.0;
-    v.y = n.y - 100.0;
+    v.zoom = 2.0 / n.scale;
+    v.x = n.x - 100.0 / v.zoom;
+    v.y = n.y - 100.0 / v.zoom;
     u.canvas().setView(v);
     u.settle();
   };
@@ -590,7 +593,7 @@ TEST_CASE("MX.18 round face (real dispatch): a click selects the module, a doubl
   CHECK(u.history() == h0 + 1);
   CHECK(equationOf(*u.ctx.doc(), g) == "A * B + C");
   CHECK_FALSE(u.node(g).mathOp);
-  CHECK(u.node(g).circuit);  // the full face, its two operations in its area — each a round module
+  CHECK(u.node(g).circuit);  // the compact face, its two operations in its area — each a round module
   for (const uint32_t k : u.node(g).areaKids) CHECK(u.pp().nodes[k].mathOp);
   REQUIRE(u.ctx.undo());
   u.settle();
@@ -599,11 +602,11 @@ TEST_CASE("MX.18 round face (real dispatch): a click selects the module, a doubl
   REQUIRE(u.ctx.redo());
   u.settle();
   REQUIRE_FALSE(u.node(g).mathOp);
-  // The full face's equation box: typed back to one operation.
+  // The compact face's equation box (8, 8, 164 wide): typed back to one operation.
   look();
   const size_t h1 = u.history();
   const Node& n = u.node(g);
-  u.d.click(u.dev({n.x + 140.0f * n.scale, n.y + 21.0f * n.scale}));
+  u.d.click(u.dev({n.x + 90.0f * n.scale, n.y + 21.0f * n.scale}));
   u.settle();
   for (int i = 0; i < 12; ++i) u.d.press("Backspace");
   u.d.type("tanh(A)");
@@ -617,49 +620,50 @@ TEST_CASE("MX.18 round face (real dispatch): a click selects the module, a doubl
   CHECK_FALSE(u.node(g).mathOp);
 }
 
-TEST_CASE("render: math-op-sheet (MX.18: the round faces — × + − ÷ sin tanh min z⁻¹ × 0.5 — idle, one hovered, one "
-          "selected, one bypassed, beside a full Math face), 1x and 2x") {
+TEST_CASE("render: math-op-sheet (MX.18: the round faces inside a Math module's area — × + − ÷ sin tanh min z⁻¹ × 0.5 "
+          "1 − x² < — idle, one hovered, one selected, one bypassed, beside a compact face of two operations), 1x and 2x") {
+  constexpr std::string_view kSheet = "min(A * B + (C - D) / F, tanh(sin(G))) * 0.5 + (1 - H[-1]) ^ 2 * (A < B)";
   for (const float s : {1.0f, 2.0f}) {
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
-    DeepUi u(0, static_cast<uint32_t>(1500 * s), static_cast<uint32_t>(700 * s), s, "A * (1 - B)",
-             {"A * B", "A + B", "A - B", "A / B", "sin(A)", "tanh(A)", "min(A, B)", "A[-1]", "A * 0.5", "1 - A", "A ^ 2", "A < B"});
-    // Where the track places them: in a row right of the full face.
-    const Node& full = u.node(u.level[0]);
-    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-    auto grow = [&](const Node& n) { x0 = std::min(x0, n.x), y0 = std::min(y0, n.y), x1 = std::max(x1, n.x + n.w), y1 = std::max(y1, n.y + n.h); };
-    grow(full);
-    for (const doc::DeviceId m : u.more) {
-      REQUIRE(u.node(m).mathOp);
-      grow(u.node(m));
+    DeepUi u(0, static_cast<uint32_t>(1500 * s), static_cast<uint32_t>(800 * s), s, kSheet);
+    auto kid = [&](std::string_view eq) { return u.pp().nodes[u.kid(u.level[0], eq)].device; };
+    // One child given two operations: the compact face beside the round ones.
+    {
+      doc::DocumentStore& st = u.ctx.store();
+      const auto e = doc::ops::setMathEquation(*st.current(), st.ids(), kid("A < B"), "A < B * 0.5");
+      REQUIRE(e.ok());
+      REQUIRE(st.dispatch(e->command).ok());
+      u.settle();
     }
-    circuit::CircuitCanvas::View v;
-    const ui::IRect cr = u.canvas().rect();
-    v.zoom = std::min(2.0, 0.92 * std::min(static_cast<double>(cr.w / s / (x1 - x0)), (cr.h / s - 40.0) / (y1 - y0)));
-    v.x = (x0 + x1) * 0.5 - cr.w / s / v.zoom * 0.5;
-    v.y = (y0 + y1) * 0.5 - cr.h / s / v.zoom * 0.5;
-    u.canvas().setView(v);
+    REQUIRE(u.view().enterInterior(u.level[0], false));
     u.settle();
-    // − bypassed, + selected, MIN hovered (its unconnected inputs' values show in place of the glyph).
-    REQUIRE(u.view().toggleDevicesActive(std::vector<doc::DeviceId>{u.more[2]}));
+    size_t round = 0;
+    for (const uint32_t k : u.node(u.level[0]).areaKids) round += u.pp().nodes[k].mathOp ? 1 : 0;
+    CHECK(round >= 11);
+    // − bypassed, + selected, 1 − hovered (its input is cabled: the ring and the Bypass button, the glyph stays); × 0.5
+    // and the rest idle.
+    // (A switched-off module inside leaves the outer module with no equation — MX.10 —, so its face is laid out again:
+    // its interior shown whole once more.)
+    REQUIRE(u.view().toggleDevicesActive(std::vector<doc::DeviceId>{kid("A - B")}));
     u.settle();
-    u.d.click(u.centre(u.node(u.more[1])));
+    REQUIRE(u.view().enterInterior(u.level[0], false));
     u.settle();
-    u.d.move(u.centre(u.node(u.more[6])));
+    u.d.click(u.centre(u.node(kid("A + B"))));
+    u.settle();
+    u.d.move(u.centre(u.node(kid("1 - A"))));
     u.settle();
     REQUIRE(u.d.enableGpu().ok());
     u.d.advance(0.3);
     auto img = u.d.render();
     REQUIRE(img.ok());
-    const Vec2 a = u.dev({x0 - 12.0f, y0 - 12.0f}), b = u.dev({x1 + 12.0f, y1 + 12.0f});
-    const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right()), iy0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
-    const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), ix0 + 1, cr.right()), iy1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), iy0 + 1, cr.bottom());
+    const ui::IRect cr = u.canvas().rect();
     Image out;
-    out.width = static_cast<uint32_t>(ix1 - ix0);
-    out.height = static_cast<uint32_t>(iy1 - iy0);
+    out.width = static_cast<uint32_t>(cr.w);
+    out.height = static_cast<uint32_t>(cr.h);
     out.rgba.resize(size_t{out.width} * out.height * 4);
     for (uint32_t y = 0; y < out.height; ++y)
       for (uint32_t x = 0; x < out.width; ++x) {
-        const uint8_t* p = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(cr.x) + x, static_cast<uint32_t>(cr.y) + y);
         std::copy(p, p + 4, out.pixel(x, y));
       }
     checkImage("math-op-sheet" + sfx, out);

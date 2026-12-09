@@ -407,6 +407,7 @@ TEST_CASE("MX.9 round trip: every equation of the MX.6 set is stored canonical a
         for (const DeviceId x : ci.roles.op) CHECK_FALSE(isGroupDevice(d.dev(x)));
         REQUIRE(c.hasPanel());
         CHECK(mathPanelCompact(*c.panel));
+        CHECK(mathPanelOp(*c.panel) == mathSingleOp(parsed(ci.equation)).has_value());  // MX.18: one operation: round
         CHECK(panelTaps(*c.panel).empty());
         CHECK(checkPanel(*c.panel).ok());
         CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, c.id, *c.panel) == "");
@@ -419,15 +420,10 @@ TEST_CASE("MX.9 round trip: every equation of the MX.6 set is stored canonical a
       }
       CHECK(d.depthBelow(g) == 2);  // a child, its sides: whatever the equation's length
     }
-    // The module's own face: one trace tap, every binding alive — MX.18: a single operation is the round face (no scope,
-    // no tap), on a track too.
-    if (mathSingleOp(parsed(d.text(g)))) {
-      CHECK(mathPanelOp(*d.dev(g).panel));
-      CHECK(panelTaps(*d.dev(g).panel).empty());
-    } else {
-      CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-      CHECK(panelTaps(*d.dev(g).panel).size() == 1);
-    }
+    // The module's own face: one trace tap, every binding alive (MX.18: on a track a single operation too).
+    CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
+    CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
+    CHECK(panelTaps(*d.dev(g).panel).size() == 1);
     CHECK(checkPanel(*d.dev(g).panel).ok());
     CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
     for (const WireState& s : wireStates(d.doc(), library())) {
@@ -902,29 +898,31 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   IdSource& ids = d.store.ids();
   const DeviceId g = d.module("A * (1 - B) + sin(C)", 0);
   const DeviceId sine = d.child(g, "sin(A)");
-  CHECK(mathPanelOp(*d.dev(sine).panel));  // (MX.18: one operation — the round face, in a Math module or not)
+  CHECK(mathPanelCompact(*d.dev(sine).panel));
+  CHECK(mathPanelOp(*d.dev(sine).panel));  // (MX.18: one operation inside a Math module — the round face)
   CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-  // A fresh module given two operations (full face) moved in: compact, in the one step.
+  // A fresh module (full face) moved in: compact — round, A * B being one operation — in the one step.
   const DeviceId fresh = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
-  CHECK(mathPanelOp(*d.dev(fresh).panel));  // (A * B: round)
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A * (1 - B)")); });
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, g)); });
   CHECK(mathPanelCompact(*d.dev(fresh).panel));
-  CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
-  CHECK(d.text(fresh) == "A * (1 - B)");
-  // Its equation typed there: still compact (setMathEquation applies the same rule).
+  CHECK(mathPanelOp(*d.dev(fresh).panel));
+  CHECK(d.text(fresh) == "A * B");
+  // Its equation typed there: still compact (setMathEquation applies the same rule) — two operations: the row face.
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B * B")); });
   CHECK(mathPanelCompact(*d.dev(fresh).panel));
   CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B")); });
+  CHECK(mathPanelOp(*d.dev(fresh).panel));
   // Dragged out: the full face again (with its trace tap).
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, DeviceId{})); });
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
+  CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
   CHECK(panelTaps(*d.dev(fresh).panel).size() == 1);
-  CHECK(d.text(fresh) == canon("A - B * B"));
-  // A child of the equation dragged out and back in: round both ways. The outer text follows the circuit meanwhile.
+  CHECK(d.text(fresh) == "A - B");
+  // A child of the equation dragged out: full; back in: round. The outer text follows the circuit meanwhile.
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, DeviceId{})); });
-  CHECK(mathPanelOp(*d.dev(sine).panel));
+  CHECK_FALSE(mathPanelCompact(*d.dev(sine).panel));
   CHECK(d.text(g) == "A * (1 - B) + C");  // (BR.K: a block leaving a group, its cable in → out rejoins)
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, g)); });
   CHECK(mathPanelOp(*d.dev(sine).panel));
@@ -935,7 +933,7 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
   // A copy of a top-level module (full face) pasted inside: compact; pasted at the top level: full.
   {
-    const DeviceId top = d.module("A * 2 + 1");
+    const DeviceId top = d.module("A + 1");
     CHECK_FALSE(mathPanelCompact(*d.dev(top).panel));
     const DeviceId copied[] = {top};
     const pq::Result<BlockSet> set = ops::copyBlocks(d.doc(), copied);
@@ -1599,7 +1597,8 @@ TEST_CASE("MX.18 mathSingleOp: one operation node whose operands are inputs or l
   CHECK_FALSE(mathSingleOp(MathExpr{}).has_value());
 }
 
-TEST_CASE("MX.18 the round face follows the equation both ways, in a Math module or not, in the edit's undo step") {
+TEST_CASE("MX.18 the round face follows the equation both ways inside a Math module, in the edit's undo step; on a track a "
+          "single operation keeps the full face") {
   Doc d;
   IdSource& ids = d.store.ids();
   auto jacks = [&](DeviceId g) {
@@ -1612,65 +1611,66 @@ TEST_CASE("MX.18 the round face follows the equation both ways, in a Math module
       if (e.kind == kind) return true;
     return false;
   };
-  // On a track: a single operation is the round face — the circle, the equation (with its glyph), the jacks; nothing else.
-  const DeviceId g = d.module("A * B", 0);
-  REQUIRE(mathPanelOp(*d.dev(g).panel));
-  CHECK(d.dev(g).panel->elements.size() == 5);  // circle, equation, Out, A, B
-  CHECK(jacks(g) == 3);
-  CHECK_FALSE(has(g, "scope"));
-  CHECK_FALSE(has(g, std::string(kCircuitKind)));
-  CHECK(d.dev(g).panel->height == kMathOpDiameter);
-  CHECK(d.dev(g).panel->width == kMathOpDiameter + 2.0f * kMathOpMargin);
-  CHECK(d.text(g) == "A * B");
+  // On a track: the full face, also for one operation (Q?-MX.18-a).
+  const DeviceId top = d.module("A * B", 0);
+  CHECK_FALSE(mathPanelOp(*d.dev(top).panel));
+  CHECK(panelTaps(*d.dev(top).panel).size() == 1);
+  // Inside a Math module: a single operation is the round face — the circle, the equation (with its glyph), the jacks.
+  const DeviceId g = d.module("A * (1 - B)", 0);
+  const DeviceId one = d.child(g, "A * B");
+  REQUIRE(mathPanelOp(*d.dev(one).panel));
+  CHECK(d.dev(one).panel->elements.size() == 5);  // circle, equation, Out, A, B
+  CHECK(jacks(one) == 3);
+  CHECK_FALSE(has(one, "scope"));
+  CHECK_FALSE(has(one, std::string(kCircuitKind)));
+  CHECK(d.dev(one).panel->height == kMathOpDiameter);
+  CHECK(d.dev(one).panel->width == kMathOpDiameter + 2.0f * kMathOpMargin);
   {
-    const PanelElement* eq = d.dev(g).panel->find(2);
+    const PanelElement* eq = d.dev(one).panel->find(2);
     REQUIRE(eq != nullptr);
     CHECK(eq->kind == kMathEquationKind);
     CHECK(eq->text(kMathOpField, "") == "*");
+    CHECK(eq->text(kMathEquationField, "") == "A * B");
     CHECK(eq->bindings.size() == 3);  // the group, A's and B's typed values
   }
   // A constant operand: one jack, the constant on the element.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A * 0.5")); });
-  REQUIRE(mathPanelOp(*d.dev(g).panel));
-  CHECK(jacks(g) == 2);
-  CHECK(d.dev(g).panel->find(2)->text(kMathOpAfterField, "") == "0.5");
-  // Something more: the full face (scopes, the circuit area) in the same step; undo: round again.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A * (1 - B)")); });
-  CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
-  CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-  CHECK(has(g, std::string(kCircuitKind)));
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A * 0.5")); });
+  REQUIRE(mathPanelOp(*d.dev(one).panel));
+  CHECK(jacks(one) == 2);
+  CHECK(d.dev(one).panel->find(2)->text(kMathOpAfterField, "") == "0.5");
+  // Something more: the compact face with its own circuit, in the same step; undo: round again.
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A * (1 - B)")); });
+  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
+  CHECK(mathPanelCompact(*d.dev(one).panel));
+  CHECK(has(one, std::string(kCircuitKind)));
   REQUIRE(d.store.undo());
-  CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK(d.text(g) == "A * 0.5");
+  CHECK(mathPanelOp(*d.dev(one).panel));
+  CHECK(d.text(one) == "A * 0.5");
   REQUIRE(d.store.redo());
-  CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
-  // Its children are single operations: round, inside the Math module too.
-  for (const DeviceId c : d.info(g).roles.op) {
+  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
+  // Its children are single operations: round.
+  for (const DeviceId c : d.info(one).roles.op) {
     CAPTURE(d.text(c));
     CHECK(mathPanelOp(*d.dev(c).panel));
   }
-  // A child given two operations (its own circuit): the compact face; back to one: round.
-  const DeviceId one = d.child(g, "1 - A");
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "1 - sin(A)")); });
-  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
-  CHECK(mathPanelCompact(*d.dev(one).panel));
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "1 - A")); });
+  // Back to one operation: round.
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "sin(A)")); });
   CHECK(mathPanelOp(*d.dev(one).panel));
-  // A chunky module whose equation becomes one operation turns round.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "sin(A)")); });
-  CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK(jacks(g) == 2);
+  CHECK(jacks(one) == 2);
   // More inputs than two: a larger circle, a jack each.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "max(A, B, C, D)")); });
-  REQUIRE(mathPanelOp(*d.dev(g).panel));
-  CHECK(jacks(g) == 5);
-  CHECK(d.dev(g).panel->height > kMathOpDiameter);
-  // A letter alone is no operation: the full face.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A")); });
-  CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "max(A, B, C, D)")); });
+  REQUIRE(mathPanelOp(*d.dev(one).panel));
+  CHECK(jacks(one) == 5);
+  CHECK(d.dev(one).panel->height == kMathOpDiameter + 2.0f * kMathOpPitch);
   // A delay module is one: z with its n.
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A[-7]")); });
-  REQUIRE(mathPanelOp(*d.dev(g).panel));
-  CHECK(d.dev(g).panel->find(2)->text(kMathOpField, "") == "z");
-  CHECK(d.dev(g).panel->find(2)->text(kMathOpAfterField, "") == "-7");
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A[-7]")); });
+  REQUIRE(mathPanelOp(*d.dev(one).panel));
+  CHECK(d.dev(one).panel->find(2)->text(kMathOpField, "") == "z");
+  CHECK(d.dev(one).panel->find(2)->text(kMathOpAfterField, "") == "-7");
+  // Dragged out onto the track: the full face; back in: round — each in its one step.
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), one, DeviceId{})); });
+  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
+  CHECK(panelTaps(*d.dev(one).panel).size() == 1);
+  d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), one, g)); });
+  CHECK(mathPanelOp(*d.dev(one).panel));
 }
