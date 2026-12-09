@@ -65,6 +65,11 @@ MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const s
                               double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db,
                               std::span<double> phase = {});
 
+// MX.17: the response of a transfer function already built (an expression's or a program's: below).
+struct MathTransfer;
+MathResponse mathPlotResponse(const MathTransfer& t, double sampleRate, std::span<const double> hz, std::span<double> db,
+                              std::span<double> phase = {});
+
 // ---- MX.14 / MX.15: the transfer function, its poles and zeros (docs/plans/MX.md "MX.15") -----------------------------
 // H(z) from the plotted letter x to Out of a RESPONSE setup, built from the EXPRESSION (no state is probed: a delay of
 // 65536 samples is one term). Every node's small-signal value is P(z)·x + Q(z)·y, P and Q SPARSE polynomials in z^-1
@@ -105,6 +110,20 @@ struct MathTransfer {
   void at(std::complex<double> z, std::complex<double>& n, std::complex<double>& d) const noexcept;
 };
 MathTransfer mathPlotTransfer(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
+                              double tolerance);
+
+// MX.17 (docs/plans/MX.md "MX.17"): a PROGRAM's setup and transfer function. A program that is one expression
+// (mathScriptFlatten) is that expression's. Otherwise (a line feeds back on itself, or lines read each other from
+// above their definition) the setup is a RESPONSE of the first input letter read through a delay on any line (none —
+// the memory is all in lines —: X when the program reads it, else A, else the first input), and H is solved over the LINES: a line that x does not reach (the coefficient lines: W =
+// 2 pi A / sr, alpha = sin(W) / (2 Q) …) is a NUMBER — its value with the inputs held, x = 0 (the program's reference
+// run until it stands still) —; every line x reaches is linearised as an expression is (Exact when each is affine in x,
+// its own y and the lines it reads; else SmallSignal at the rest the run settled on, NoRest when it did not settle):
+// L_i = P_i · x + Q_i · L_i + Σ M_ij · L_j, P, Q, M sparse polynomials in z^-1 — a linear system over the lines, solved
+// for the last line by elimination (cross-multiplying, no division: the lines are few), H = num / den normalised to
+// den's constant term 1. Common factors of num and den show as pole–zero pairs, which mathPlotRoots cancels.
+MathPlotSetup mathPlotSetup(const MathScript& s);
+MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, const std::array<double, kMathLetters>& values,
                               double tolerance);
 
 struct MathZPlane {

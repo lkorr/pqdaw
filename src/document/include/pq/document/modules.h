@@ -763,8 +763,9 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
 // so no trace tap: an equation's inside costs what its atoms cost. MX.10: `e` empty (root < 0) is the no-equation
 // state: text "", `reason` in kMathReasonField, `last` in kMathLastField; the Tolerance control shows while the module
 // has a Tolerance jack.
-// MX.16: of a program (the equation element's text is all its lines; the plot shows while the program is one
-// expression, mathScriptFlatten; the circuit area always).
+// MX.16: of a program (the equation element's text is all its lines; the circuit area always). MX.17: the plot shows
+// for every program that has a setup (math_plot.h mathPlotSetup(MathScript)): its `equation` field is the program as
+// one expression where it is one, else the program's text.
 Panel mathPanel(const MathScript& s, const MathRoles& roles, bool compact = false);
 Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false, std::string_view reason = {},
                 std::string_view last = {});

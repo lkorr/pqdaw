@@ -1358,9 +1358,12 @@ TEST_CASE("MX.16 programs: a text of several lines is a container of one child M
     REQUIRE(o.size() == 1);
     CHECK(o[0].from == out);
   }
-  // The face: the program in the equation element, the circuit area, no plot (a line feeds back: no single expression).
+  // The face: the program in the equation element, the circuit area, and (MX.17) the plot — its `equation` the program's
+  // text (a line feeds back: no single expression; H is solved over the lines).
   CHECK(hasElement(d.dev(g), kCircuitKind));
-  CHECK_FALSE(hasElement(d.dev(g), kMathPlotKind));
+  REQUIRE(hasElement(d.dev(g), kMathPlotKind));
+  for (const PanelElement& e : d.dev(g).panel->elements)
+    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == std::string(kBandpassProgram));
   (void)d.lowered();
   // Typed again as printed: nothing changes. A one-line equation after it: the lines' modules go.
   d.edit(ops::setMathEquation(d.doc(), ids, g, *printed));

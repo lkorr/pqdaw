@@ -2737,11 +2737,12 @@ bool mathPanelCompact(const Panel& panel) noexcept {
 
 namespace {
 Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
-                  const std::string& text, bool program, bool plotOk);
+                  const std::string& text, bool program, bool plotOk, const std::string& plotText);
 }
 
 Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last) {
-  return mathPanelOf(e, r, compact, reason, last, mathExprText(e), false, true);
+  const std::string text = mathExprText(e);
+  return mathPanelOf(e, r, compact, reason, last, text, false, e.root >= 0 && mathPlotSetup(e).mode != MathPlotMode::None, text);
 }
 
 Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
@@ -2749,7 +2750,11 @@ Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
   // MX.16: a program. What the face asks of "the equation" — a gate? the Tolerance read? what the plot draws — from the
   // program as one expression where it is one (mathScriptFlatten), else from a stand-in that says "a circuit, no plot".
   std::optional<MathExpr> flat = mathScriptFlatten(s);
-  const bool plotOk = flat.has_value();
+  // MX.17: the plot shows for every program with a setup — one expression plots as that expression, any other
+  // (a line feeding back, a loop across lines) by its lines' linear system (math_plot.h "MX.17"): the plot element's
+  // `equation` is then the program's text.
+  const bool plotOk = mathPlotSetup(s).mode != MathPlotMode::None;
+  const std::string plotText = flat ? mathExprText(*flat) : mathScriptText(s);
   MathExpr e;
   if (flat) {
     e = std::move(*flat);
@@ -2759,12 +2764,12 @@ Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
   }
   e.tolerance = s.tolerance;
   e.gate = s.gate;
-  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk);
+  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk, plotText);
 }
 
 namespace {
 Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
-                  const std::string& text, bool program, bool plotOk) {
+                  const std::string& text, bool program, bool plotOk, const std::string& plotText) {
   // MX.10: no equation (e empty): the text "", why and the last equation beside it.
   const auto noEquation = [&](PanelElement& eq) {
     if (e.root >= 0) return;
@@ -2838,7 +2843,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   // foot (the rows, the scope and the foot as without it).
   // MX.12: the function plot across the face under them while the equation reads a letter (not in the no-equation
   // state: the reason is what the face shows); the circuit area under it.
-  const bool plot = plotOk && e.root >= 0 && !letters.empty() && mathPlotSetup(e).mode != MathPlotMode::None;
+  const bool plot = plotOk && e.root >= 0 && !letters.empty();
   const float plotY = kTop + 1.0f + scopeH + 8.0f;
   const float area = plotY + (plot ? kMathPlotH + 8.0f : 0.0f);
   const float foot = area + (circuit ? kMathCircuitH + 8.0f : 0.0f);
@@ -2876,7 +2881,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
       f.bindings.push_back(dataBinding(r.sides[l].value));
     }
     for (const Binding& b : signals) f.bindings.push_back(b);
-    f.setField(styleText("equation", mathExprText(e)));
+    f.setField(styleText("equation", plotText));
     f.setField(styleText("letters", names));
     p.elements.push_back(std::move(f));
   }
