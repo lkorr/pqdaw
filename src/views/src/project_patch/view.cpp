@@ -680,6 +680,7 @@ void ProjectPatchView::rebuild() {
   subHeights_.clear();
   for (const SubLaneSpec& sl : subSpecs_) subHeights_[sl.track.value] += sl.h;
   opt.subLanes = &subHeights_;
+  opt.bandHeights = &heldBandH_;  // BR.Z
   // Keep the selection (devices, wires) across the rebuild.
   std::vector<doc::DeviceId> selDevices = selectedDevices();
   std::vector<doc::WireId> selWires;
@@ -706,8 +707,18 @@ void ProjectPatchView::rebuild() {
   // (a reorder along its path) lays out as before (the new block makes its room in the series; a spawn here keeps the
   // others' places itself: keepPlaces). A group's members
   // are BR.H's above. Not across a reset (another project: ids mean other blocks).
+  // BR.Z (bug 2026-12-07_16-53-42 "deleting cables … modules fly around"): a CABLE change is such a change too — a
+  // cable deleted or drawn, a block taken off or put onto its path by it, their undo / redo: the band's blocks are the
+  // same and none of them moves (on or off the path now: a block that leaves the path stays where it is shown, its
+  // nudge now from its slot in the row under the path). Only a band that gains a block new to it still lays out.
   std::vector<Held> held;
-  if (!sameDoc && fitted_) held = heldPlaces();
+  BandCables heldCables;
+  std::unordered_map<uint32_t, float> heldHeights;  // track → its band's circuit height as shown
+  if (!sameDoc && fitted_) {
+    held = heldPlaces(), heldCables = bandCables();
+    for (const Band& b : patch_.bands)
+      if (!b.folded) heldHeights[b.track.value] = b.h - laneBlock(b);
+  }
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
     patch_ = buildProjectPatch(*snap, *lowered_, devlib, opt);
@@ -726,7 +737,7 @@ void ProjectPatchView::rebuild() {
     }
     layoutCache_.placed.clear();
     if (pass > 0 || sameDoc) break;
-    bool kept = holdPlaces(held);  // BR.M (reads seenBlocks_ from before this change)
+    bool kept = holdPlaces(held, heldCables, heldHeights);  // BR.M (reads seenBlocks_ from before this change)
     if (shown.empty()) {
       if (!kept) break;
       continue;
@@ -852,6 +863,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   if (e.kind == doc::StoreEventKind::Reset) {
     expandedMixers_.clear();
     seenBlocks_.clear();  // BR.M (another project)
+    heldBandH_.clear();   // BR.Z
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();
@@ -2468,7 +2480,30 @@ std::vector<ProjectPatchView::Held> ProjectPatchView::heldPlaces() const {
     if (n.kind != NodeKind::Device || !n.device.valid() || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
     const Band& b = patch_.bands[n.band];
     const bool capsule = n.group && n.groupOpen;
-    out.push_back({n.device.value, b.track.value, n.offPath, (capsule ? n.frameX0 : n.x) - b.x0, (capsule ? n.frameY0 : n.y) - b.y});
+    out.push_back({n.device.value, b.track.value, (capsule ? n.frameX0 : n.x) - b.x0, (capsule ? n.frameY0 : n.y) - b.y,
+                   capsule ? n.frameX1 - n.frameX0 : n.w, capsule ? n.frameY1 - n.frameY0 : n.h});
+  }
+  // BR.Z: the bands' mixers (device 0): an unplaced mixer follows the lanes' right end, which a cable change moves.
+  for (const Band& b : patch_.bands)
+    if (b.mixer != kNone && b.mixer < patch_.nodes.size())
+      out.push_back({0, b.track.value, patch_.nodes[b.mixer].x - b.x0, patch_.nodes[b.mixer].y - b.y, 0.0f, 0.0f});
+  return out;
+}
+
+// BR.Z: per band (by its track id) the document cables shown between its top-level blocks, its source, its mixer
+// (sorted wire ids; ids are never reused, so two equal lists are the same cables).
+ProjectPatchView::BandCables ProjectPatchView::bandCables() const {
+  BandCables out;
+  auto top = [&](uint32_t n) { return n < patch_.nodes.size() && patch_.nodes[n].capsule == kNone && patch_.nodes[n].band < patch_.bands.size(); };
+  for (const Edge& e : patch_.edges) {
+    if (!e.wire.valid() || !top(e.from) || !top(e.to)) continue;
+    const uint32_t a = patch_.bands[patch_.nodes[e.from].band].track.value, b = patch_.bands[patch_.nodes[e.to].band].track.value;
+    out[a].push_back(e.wire.value);
+    if (b != a) out[b].push_back(e.wire.value);
+  }
+  for (auto& [track, ids] : out) {
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   }
   return out;
 }
@@ -2476,42 +2511,94 @@ std::vector<ProjectPatchView::Held> ProjectPatchView::heldPlaces() const {
 void ProjectPatchView::noteSeenBlocks() {
   for (const Node& n : patch_.nodes)
     if (n.kind == NodeKind::Device && n.device.valid() && n.capsule == kNone && n.band < patch_.bands.size())
-      seenBlocks_[n.device.value] = {patch_.bands[n.band].track.value, n.offPath};
+      seenBlocks_[n.device.value] = patch_.bands[n.band].track.value;
 }
 
-bool ProjectPatchView::holdPlaces(const std::vector<Held>& before) {
+bool ProjectPatchView::holdPlaces(const std::vector<Held>& before, const BandCables& cablesBefore,
+                                  const std::unordered_map<uint32_t, float>& heightsBefore) {
   if (before.empty()) return false;
-  // The bands whose every top-level block was shown before on that band, on / off its path as now, and whose blocks
-  // changed (one went, or one it showed earlier came back): a band with the same blocks as before (a reorder along its
-  // path, a param change) lays out as it did.
+  // The bands whose every top-level block was shown before on that band, and whose blocks changed (one went, or one it
+  // showed earlier came back) or (BR.Z) whose cables did: a band with the same blocks and cables as before (a param
+  // change, a face that grew) lays out as it did.
   std::vector<uint8_t> holds(patch_.bands.size(), 1), changed(patch_.bands.size(), 0);
   std::vector<uint32_t> nowCount(patch_.bands.size(), 0);
   std::unordered_map<uint32_t, uint32_t> wasOn, wasCount;  // device → its track before; track → its blocks before
+  std::unordered_map<uint32_t, const Held*> wasAt;         // BR.Z: device → its place and size before
+  std::vector<uint8_t> sized(patch_.bands.size(), 0);      // BR.Z: a block of the band changed size
   wasOn.reserve(before.size());
-  for (const Held& h : before) wasOn[h.device] = h.track, ++wasCount[h.track];
+  for (const Held& h : before)
+    if (h.device != 0) wasOn[h.device] = h.track, ++wasCount[h.track], wasAt[h.device] = &h;
   for (const Node& n : patch_.nodes) {
     if (n.kind != NodeKind::Device || !n.device.valid() || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
     ++nowCount[n.band];
     const auto it = seenBlocks_.find(n.device.value);
-    if (it == seenBlocks_.end() || it->second.track != patch_.bands[n.band].track.value || it->second.offPath != n.offPath)
-      holds[n.band] = 0;
+    if (it == seenBlocks_.end() || it->second != patch_.bands[n.band].track.value) holds[n.band] = 0;
     if (const auto w = wasOn.find(n.device.value); w == wasOn.end() || w->second != patch_.bands[n.band].track.value)
       changed[n.band] = 1;  // back (an undo): not on this band before
+    if (const auto w = wasAt.find(n.device.value); w != wasAt.end()) {
+      const bool capsule = n.group && n.groupOpen;
+      const float nw = capsule ? n.frameX1 - n.frameX0 : n.w, nh = capsule ? n.frameY1 - n.frameY0 : n.h;
+      if (std::fabs(nw - w->second->w) >= 0.5f || std::fabs(nh - w->second->h) >= 0.5f) sized[n.band] = 1;
+    }
   }
+  bool relaid = false;
+  bool blocksChanged = false;  // some band lost a block or got one back (BR.M's change: mixers and heights follow, as before)
+  const BandCables cablesNow = bandCables();
+  static const std::vector<uint32_t> kNoCables;
+  auto cablesOf = [](const BandCables& c, uint32_t track) -> const std::vector<uint32_t>& {
+    const auto it = c.find(track);
+    return it != c.end() ? it->second : kNoCables;
+  };
   for (uint32_t b = 0; b < patch_.bands.size(); ++b) {
     const auto w = wasCount.find(patch_.bands[b].track.value);
     if ((w == wasCount.end() ? 0u : w->second) != nowCount[b]) changed[b] = 1;  // (no block new to it: one went)
+    if (changed[b] != 0) blocksChanged = true, relaid = heldBandH_.erase(patch_.bands[b].track.value) != 0 || relaid;
+    // BR.Z: its cables changed — unless a block of it changed size in the same change (a face that grew makes its
+    // room: laid out afresh, as before).
+    if (sized[b] == 0 && cablesOf(cablesBefore, patch_.bands[b].track.value) != cablesOf(cablesNow, patch_.bands[b].track.value))
+      changed[b] = 1;
+    // BR.Z: a band that lays out afresh (a block new to it) or whose blocks changed (above) takes its own height
+    // again; one held for its cables keeps the height it was shown at (below: else its path's or its off-path row's
+    // slots — where none of its blocks is any more — would grow or shrink it, and every band under it would move).
+    if (holds[b] == 0 && heldBandH_.erase(patch_.bands[b].track.value) != 0) relaid = true;  // (built with it: again)
     holds[b] &= changed[b];
   }
   auto& nudges = ctx_.store().view().patchNudges;
-  bool moved = false;
+  bool moved = relaid;
+  // BR.Z: a change of CABLES only (every band's blocks as before) also keeps the bands' heights and the mixers:
+  const bool cablesOnly = !blocksChanged && std::find(holds.begin(), holds.end(), uint8_t{1}) != holds.end();
+  for (uint32_t b = 0; cablesOnly && b < patch_.bands.size(); ++b) {
+    const Band& band = patch_.bands[b];
+    if (holds[b] == 0 || band.folded) continue;
+    const auto h = heightsBefore.find(band.track.value);
+    if (h == heightsBefore.end() || std::fabs(band.h - laneBlock(band) - h->second) < 0.5f) continue;
+    heldBandH_[band.track.value] = h->second;
+    moved = true;
+  }
+  // … no mixer moves either (the held band's own, and the others' that line up with it at the lanes' right end): one
+  // that would is PLACED where it was shown (PatchNudge::mixerPlaced, as a drag places it; its menu's Home lets it
+  // follow the lanes again). (Not when blocks went or came back: a spawn's undo takes the mixer back with it.)
+  if (cablesOnly)
+    for (const Held& h : before) {
+      if (h.device != 0) continue;
+      const uint32_t bi = patch_.bandOf(doc::TrackId{h.track});
+      if (bi == kNone || bi >= patch_.bands.size() || patch_.bands[bi].mixer == kNone) continue;
+      const Band& b = patch_.bands[bi];
+      const Node& mx = patch_.nodes[b.mixer];
+      if (std::fabs(mx.x - b.x0 - h.x) < 0.5f && std::fabs(mx.y - b.y - h.y) < 0.5f) continue;
+      doc::PatchNudge& nu = nudges[h.track];
+      nu.mixerPlaced = true;
+      nu.mixerX = h.x, nu.mixerY = h.y;
+      moved = true;
+    }
   for (const Held& h : before) {
+    if (h.device == 0) continue;
     const uint32_t i = patch_.nodeOf(doc::DeviceId{h.device});
     if (i == kNone || i >= patch_.nodes.size()) continue;
     const Node& n = patch_.nodes[i];
     if (n.kind != NodeKind::Device || n.device.value != h.device || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
     const Band& b = patch_.bands[n.band];
-    if (holds[n.band] == 0 || b.track.value != h.track || n.offPath != h.offPath) continue;
+    if (holds[n.band] == 0 || b.track.value != h.track) continue;
     const bool capsule = n.group && n.groupOpen;
     const float dx = h.x - ((capsule ? n.frameX0 : n.x) - b.x0), dy = h.y - ((capsule ? n.frameY0 : n.y) - b.y);
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
@@ -2555,7 +2642,8 @@ bool ProjectPatchView::keepPlaces(const std::vector<Place>& before) {
 void ProjectPatchView::resetLayout() {
   // TX.resize: the positions only; a block's size is the user's choice for that block (Reset Size / S + double-click).
   auto& nudges = ctx_.store().view().patchNudges;
-  bool changed = false;
+  bool changed = !heldBandH_.empty();
+  heldBandH_.clear();  // BR.Z: the bands at the layout's own heights again
   for (auto it = nudges.begin(); it != nudges.end();) {
     if (it->second.dx != 0.0f || it->second.dy != 0.0f || it->second.mixerPlaced || it->second.placeIn != 0) changed = true;
     it->second.dx = it->second.dy = 0.0f;

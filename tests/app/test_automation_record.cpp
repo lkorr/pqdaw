@@ -16,6 +16,7 @@
 #include "pq/core/rt_scope.h"
 #include "pq/document/automation_curve.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/tunings/tunings_panel.h"
 #include "pq/views/view_context.h"
@@ -234,4 +235,52 @@ TEST_CASE("automation recording: a Generator drag while recording writes the tun
   REQUIRE(a.link->recordCommits() == commits0 + 2);
   CHECK(a.theTrack().takes.size() == 1);
   CHECK(a.generatorLane() == nullptr);
+}
+
+// BR.Z (bug 2026-12-06_12-07-47 "after recording some audio there's leftover recording visual artifacts all over"):
+// through the real link. Space while recording stops the transport at once, but the session ends (and commits) only
+// at a playhead read after the engine took the stop — and no notification follows it. With nothing but the views' own
+// timers reading the port (the test reads no playhead itself), the take is committed and the arrangement's recording
+// overlay is gone.
+TEST_CASE("BR.Z recording: Stop by Space — the session's commit and the end of the arrangement's overlay need no "
+          "playhead read but the views' own") {
+  App a;
+  auto* view = dynamic_cast<views::ArrangementView*>(a.d.find("main/body/top/track-area/arrangement"));
+  REQUIRE(view != nullptr);
+  engine::LivePorts& ports = *a.link->livePorts();
+  const uint64_t commits0 = a.link->recordCommits();
+  // Engine blocks and UI time side by side: 20 ms of each per step.
+  auto pump = [&](double seconds) {
+    engine::Engine& e = a.link->engine();
+    float l[kBlock], r[kBlock];
+    float* outs[2] = {l, r};
+    for (int step = 0; step < static_cast<int>(std::lround(seconds / 0.02)); ++step) {
+      for (uint32_t b = 0; b < static_cast<uint32_t>(0.02 * kRate / kBlock); ++b) {
+        RtScope rt;
+        e.process(engine::AudioBlock{nullptr, 0, outs, 2, kBlock, 0, 0, 0});
+      }
+      e.collect();
+      a.d.advance(0.02);
+    }
+  };
+  a.d.tree().setFocus(view);
+  REQUIRE(a.d.press("F9") == ui::KeyResult::Action);
+  pump(0.3);
+  REQUIRE(view->recording().active);
+  REQUIRE(ports.push(0, midi(0x90, 64, 100)));
+  pump(0.2);
+  REQUIRE(ports.push(0, midi(0x80, 64, 0)));
+  pump(0.2);
+  CHECK_FALSE(view->recording().regions.empty());
+  CHECK_FALSE(view->recording().notes.empty());
+
+  REQUIRE(a.d.press("Space") == ui::KeyResult::Action);
+  pump(0.5);
+  CHECK(a.link->recordCommits() == commits0 + 1);
+  CHECK(a.theTrack().takes.size() == 1);
+  CHECK_FALSE(view->recording().active);
+  // Idle after it: no frames, no timers left.
+  const uint64_t frames = a.d.framesDrawn();
+  a.d.advance(1.0);
+  CHECK(a.d.framesDrawn() == frames);
 }

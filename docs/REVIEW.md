@@ -3573,4 +3573,21 @@ Per display (how it was drawn → what was wrong → what changed):
   to appear from scale 0.3 (unreadable 3 to 6 px text, not clickable); they now appear only at 0.75. Very small boxes
   (under 10 px tall) show no text, only box and cables. Goldens math-area-sketch-z{1,2,3}-{1x,2x} (the ticket's biquad
   at zoom 1, 2, 3.977); moved: math-area-face-{1x,2x}.
+
+## 2026-12-08 · BR.Z · recording leftovers, cable deletes, refused cables after a Merge, crossover rings 👁
+- Recording (ticket 12-06_12-07-47): record on an audio and a MIDI track, press Space. The red live waveform / red
+  note marks / red top edge must be gone as soon as the take's clips appear (within a frame or two of the stop), with
+  nothing red left on any row. Before, they stayed painted over the clips until the next transport action.
+- Circuit view (ticket 12-07_16-53-42): delete a cable — a main-path cable, the notes' cable, the one into the mixer, a
+  modulation cable; then Ctrl+Z. No module, group member, mixer or other track's module may move. Side effect to look
+  at: a mixer that had to be held where it was now counts as PLACED (it no longer follows the lanes' right end; its
+  menu's Home puts it back), and the band keeps the height it had (Reset Layout gives it the layout's own again).
+- Matrix + Merge (ticket 12-07_07-32-17): NOT what the ticket asks for yet — see Q?-BR.Z-a. What changed: the red "!"
+  cable is now consistent. With a Merge in the loop the cable back into the Matrix is red and says why (a stereo signal
+  into a module set to 8 lanes), also after deleting and redrawing it; before, redrawing looked like a fix but the
+  Matrix's own input stayed cut inside the closed module and it played nothing. Taking the Merge out makes the loop a
+  lane cable of 8 again in the same edit.
+- Multiband Split (MD.6): a cable into Crossover 1 / 2 shows its range as a band under the crossover's knob on the
+  frequency axis (drag it = depth, Alt+click = polarity), like an EQ node's frequency; a band's dot shows its Gain's
+  ring. No golden moved.
 - Not checked live in the app.

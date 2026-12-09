@@ -1581,13 +1581,30 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       auto in = [](const auto& v, uint32_t id) {
         return std::find_if(v.begin(), v.end(), [&](const auto& x) { return x.value == id; }) != v.end();
       };
+      // BR.Z (bug 2026-12-07_07-32-17): a CABLE edit touches the tracks of its ends too (a ChangeSet lists a wire
+      // change's wire, not its tracks): a cable added or removed changes what reaches the blocks around it, so the
+      // cuts on those tracks are tried again. Before, a cut inside a module outlived the cable that had caused it —
+      // delete the refused cable and the module's own input stayed cut; draw it again and it "worked", playing nothing.
+      std::vector<doc::TrackId> touched = c.tracks;
+      auto ends = [&](const doc::Project* q, doc::WireId w) {
+        const doc::Wire* x = q != nullptr ? doc::findWire(*q, w) : nullptr;
+        if (x == nullptr) return;
+        auto trackOf = [&](doc::DeviceId d) {
+          const doc::DeviceLoc l = doc::findDevice(*q, d);
+          return l.track != nullptr ? l.track->id : doc::TrackId{};
+        };
+        for (const doc::TrackId t : {x->fromNoteSource() ? x->noteSource : x->fromMixerOut() ? x->mixerOut : trackOf(x->from),
+                                     x->toMixer() ? x->mixer : x->toRecordInput() ? x->recordInput : trackOf(x->to)})
+          if (t.valid() && !in(touched, t.value)) touched.push_back(t);
+      };
+      for (const doc::WireId w : c.wires) ends(e.before.get(), w), ends(&p, w);
       for (auto it = cut_.begin(); it != cut_.end();)
-        if (in(c.wires, it->first) || in(c.tracks, it->second.from.value) || in(c.tracks, it->second.to.value) ||
+        if (in(c.wires, it->first) || in(touched, it->second.from.value) || in(touched, it->second.to.value) ||
             doc::findWire(p, doc::WireId{it->first}) == nullptr)
           it = cut_.erase(it);
         else
           ++it;
-      for (const doc::TrackId t : c.tracks) cutTouched_.push_back(t.value);
+      for (const doc::TrackId t : touched) cutTouched_.push_back(t.value);
       for (const doc::WireId w : c.wires) cutTouched_.push_back(w.value);
     }
   }

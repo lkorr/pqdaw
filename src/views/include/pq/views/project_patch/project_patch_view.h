@@ -1033,15 +1033,20 @@ public:
   bool keepPlaces(const std::vector<Place>& before);
   // BR.M: a re-layout after a document change holds the top-level blocks shown before it where they were (rebuild: a
   // dissolve, a delete, their undo / redo move no other block). A block is held only while it stays on the same band,
-  // top level, and on / off its path as it was, on a band that gained no block new to it (seenBlocks_) and whose blocks
-  // changed (one went or came back; the same blocks reordered lay out afresh).
+  // top level, on a band that gained no block new to it (seenBlocks_) and whose blocks changed (one went or came back)
+  // or — BR.Z — whose cables did (a cable deleted or drawn, a block going off or onto its path with it: bandCables;
+  // not when one of its blocks changed size in the same change: that band lays out afresh).
   struct Held {
-    uint32_t device = 0, track = 0;
-    bool offPath = false;
+    uint32_t device = 0, track = 0;  // device 0: the band's mixer (BR.Z)
     float x = 0.0f, y = 0.0f;  // from its band's top-left
+    float w = 0.0f, h = 0.0f;  // BR.Z: its size as shown (an opened group: its frame's)
   };
+  using BandCables = std::unordered_map<uint32_t, std::vector<uint32_t>>;  // track id → its top-level cables' wire ids, sorted
   std::vector<Held> heldPlaces() const;
-  bool holdPlaces(const std::vector<Held>& before);  // nudges the moved ones back (no re-layout); true: some moved
+  BandCables bandCables() const;
+  // Nudges the moved ones back (no re-layout); true: some moved.
+  bool holdPlaces(const std::vector<Held>& before, const BandCables& cablesBefore,
+                  const std::unordered_map<uint32_t, float>& heightsBefore);
   void noteSeenBlocks();  // seenBlocks_ += the top-level blocks of patch_
   // BR.H: how many world units one unit of block `entity`'s stored place is (Node::frameScale; 1 for a band or a block
   // outside any group), and a world move added to a stored place in those units.
@@ -1450,13 +1455,12 @@ private:
   // a loaded project's) starts CLOSED — drawn as its panel —, any other opened; after that only the user opens or closes
   // it (a panel made later does not close an opened group).
   std::vector<uint32_t> seenGroups_;
-  // BR.M: every top-level block this view has shown, by device id: its band's track and whether it was off its path
-  // when last shown (ids are never reused: a block an undo brings back is known; cleared on a reset).
-  struct SeenBlock {
-    uint32_t track = 0;
-    bool offPath = false;
-  };
-  std::unordered_map<uint32_t, SeenBlock> seenBlocks_;
+  // BR.M: every top-level block this view has shown, by device id: its band's track (ids are never reused: a block an
+  // undo brings back is known; cleared on a reset).
+  std::unordered_map<uint32_t, uint32_t> seenBlocks_;
+  // BR.Z: per track id, its band's circuit height held across document changes that moved none of its blocks
+  // (LayoutOptions::bandHeights; view state of this session only: a loaded project lays its bands out afresh).
+  std::unordered_map<uint32_t, float> heldBandH_;
   doc::DeviceId selectedGroup_;
   std::vector<uint32_t> focusKey_;  // MD.1: the selection's ids the focus was last set from
   std::vector<doc::WireId> focusSet_;  // MD.5: the focus as this view last set it (another writer's: the key is void)

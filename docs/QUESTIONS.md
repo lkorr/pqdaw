@@ -4532,3 +4532,21 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   (schedule.cpp maxDelayFramesOf; general, any patch may use it); (b) a samples unit for document settings; (c) a max
   in seconds at a worst-case rate (up to 24× the memory).
 - Choice: (a): exact, n floats per lane, no new document concept. A `max` > 0 behaves as before.
+
+## Q?-BR.Z-a · A stereo signal into a module set to N lanes: keep refusing it, or fan it out like Lanes?
+- Context: ticket 2026-12-07_07-32-17 (mono synth → Matrix 8 → Delay Tap → Merge → VCA → back into the Matrix). The
+  cable after the Merge is not a stale lane cable: it is derived as a plain stereo cable, and FD.9 REFUSES a stereo
+  signal into a module that reads N > 2 lanes ("add a Lanes module before it … or set its lane count to 2"). The user
+  expects it to "just auto-convert". "Deleting and recreating the cable fixes it" was the cut set going stale: the
+  redrawn cable was accepted only because the Matrix's inside input was still cut (it played nothing). BR.Z fixed that
+  staleness (cuts are re-derived on every cable edit), so the cable is now red consistently — the wish itself is open.
+- Options: (a) keep FD.9's refusal (now consistent; the message names the way out); (b) a stereo signal into a group
+  that reads its In at N > 2 channels is fanned out as the Lanes module does (L to the even lanes, R to the odd; the
+  same pair on every stereo lane), exactly as a mono signal already broadcasts — in the lowering (a GroupFan<N> variant
+  beside GroupIn<N>: `input = pack(x, x, …)`, no op) and lanes.h's estimate; no per-module rule. It drops FD.9's "!" +
+  "Wrap in Lanes / Merge" for the stereo case (tests/app/test_matrix_loop.cpp, tests/document/test_lanes.cpp,
+  tests/views/test_fd9.cpp assert the refusal) and a Merge fed stereo would then be × √(N / 2) instead of refused;
+  (c) as (b) and also where a stereo signal joins a lane cable at an atom ("8 lanes and a stereo signal meet here"),
+  which needs graph::infer to broadcast stereo → N (compiler, interpreter and JIT).
+- Choice: (a) for now — (b) reverses a decision the user made in FD.9, so it wants a yes first. Recommended: (b); about
+  half a day (document + lowering + one playback case), nothing on the audio thread.

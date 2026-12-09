@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2938,4 +2939,103 @@ TEST_CASE("BR.H: a selection dragged into an opened instrument group joins it sh
   // One undo step back.
   REQUIRE(u.ctx.undo());
   CHECK(u.ctx.doc() == before);
+}
+
+// BR.Z (bug 2026-12-07_16-53-42 "deleting cables in this view causes the topology to go crazy and modules fly around
+// everywhere"): a cable deleted through real dispatch (clicked, Delete) — a main-path link that takes every block after
+// it off the path, the notes' cable, the cable into the mixer, a modulation cable — moves no block, group member, mixer
+// or other band's block; nor does its undo or redo. (Before: only a band that lost or regained a BLOCK was held; a band
+// whose blocks went off / onto the path laid out afresh — in the ticket's project 5 to 9 blocks jumped up to 830 units.)
+TEST_CASE("node menu: deleting a cable moves no block — off the path or back on it, the blocks and mixers stay (undo, redo)") {
+  DissolveShape s;
+  Ui& u = s.u;
+  auto mixers = [&] {
+    std::vector<std::pair<uint32_t, graph::Point2>> out;
+    for (const Band& b : u.pp().bands)
+      if (b.mixer != kNone) out.push_back({b.track.value, {u.pp().nodes[b.mixer].x, u.pp().nodes[b.mixer].y}});
+    return out;
+  };
+  const auto mixers0 = mixers();
+  auto same = [&](const std::string& when) {
+    u.view().sync();
+    s.same(when.c_str());
+    const auto now = mixers();
+    REQUIRE(now.size() == mixers0.size());
+    for (size_t i = 0; i < now.size(); ++i) {
+      CHECK_MESSAGE(std::fabs(now[i].second.x - mixers0[i].second.x) < 0.5f, when << ": mixer of track " << now[i].first << " x " << mixers0[i].second.x << " -> " << now[i].second.x);
+      CHECK_MESSAGE(std::fabs(now[i].second.y - mixers0[i].second.y) < 0.5f, when << ": mixer of track " << now[i].first << " y " << mixers0[i].second.y << " -> " << now[i].second.y);
+    }
+  };
+  // Every cable of the Keys band between top-level ends (the notes' cable, the path's links, the one into the mixer,
+  // the LFO's modulation cable).
+  std::vector<doc::WireId> cables;
+  for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc())) {
+    auto top = [&](doc::DeviceId d) {
+      const doc::DeviceLoc l = doc::findDevice(*u.ctx.doc(), d);
+      return !d.valid() || (l.device != nullptr && !l.device->group.valid() && l.track->id == u.keys);
+    };
+    const bool mine = (w.fromNoteSource() && w.noteSource == u.keys) || (w.toMixer() && w.mixer == u.keys) ||
+                      (w.from.valid() && doc::findDevice(*u.ctx.doc(), w.from).track->id == u.keys);
+    if (mine && top(w.from) && top(w.to)) cables.push_back(w.id);
+  }
+  REQUIRE(cables.size() >= 6);
+  size_t offPath = 0, clicked = 0;
+  for (const doc::WireId w : cables) {
+    const doc::Wire x = *doc::findWire(*u.ctx.doc(), w);
+    const std::string what = "cable " + std::to_string(w.value) + " (" + std::to_string(x.from.value) + " -> " + std::to_string(x.to.value) + ")";
+    const size_t h0 = u.history();
+    const size_t path0 = u.path(u.keys).size();
+    u.view().sync();
+    u.d.step();
+    // Clicked and Delete where the canvas's own hit test finds the cable; a cable with no free point in the view (under
+    // a block, off screen) through the view's deleteCable (what its cut and its menu run).
+    const uint32_t edge = u.cableOf(w);
+    std::optional<Vec2> at;
+    {
+      const Edge& e = u.pp().edges[edge];
+      const ui::IRect cr = u.view().canvas().rect();
+      auto isFree = [&](Vec2 m) {
+        return m.x > static_cast<float>(cr.x + 4) && m.y > static_cast<float>(cr.y + 4) && m.x < static_cast<float>(cr.x + cr.w - 4) &&
+               m.y < static_cast<float>(cr.y + cr.h - 4) && u.view().canvas().edgeAt(m) == edge && u.clear(m);
+      };
+      for (size_t i = 0; i + 1 < e.points.size() && !at; ++i)
+        for (int k = 1; k < 8 && !at; ++k) {
+          const float t = static_cast<float>(k) / 8.0f;
+          const Vec2 m = u.dev({e.points[i].x + (e.points[i + 1].x - e.points[i].x) * t, e.points[i].y + (e.points[i + 1].y - e.points[i].y) * t});
+          if (isFree(m)) at = m;
+        }
+      if (!at && e.points.size() >= 2) {  // (a curved cable: a grid over its box)
+        float x0 = e.points.front().x, x1 = x0, y0 = e.points.front().y, y1 = y0;
+        for (const graph::Point2& q : e.points) x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
+        for (float gy = y0 - 40.0f; gy <= y1 + 40.0f && !at; gy += 3.0f)
+          for (float gx = x0; gx <= x1 && !at; gx += 3.0f) {
+            const Vec2 m = u.dev({gx, gy});
+            if (isFree(m)) at = m;
+          }
+      }
+    }
+    if (at) {
+      ++clicked;
+      u.d.move(*at);
+      u.d.click(*at);
+      u.d.tree().setFocus(&u.view().canvas());
+      u.d.press("Delete");
+    } else {
+      REQUIRE(u.view().deleteCable(edge));
+    }
+    u.d.step();
+    REQUIRE_MESSAGE(doc::findWire(*u.ctx.doc(), w) == nullptr, what);
+    CHECK(u.history() == h0 + 1);
+    if (u.path(u.keys).size() < path0) ++offPath;
+    same(what + " deleted");
+    REQUIRE(u.ctx.undo());
+    REQUIRE(doc::findWire(*u.ctx.doc(), w) != nullptr);
+    same(what + " undone");
+    REQUIRE(u.ctx.redo());
+    same(what + " redone");
+    REQUIRE(u.ctx.undo());
+    same(what + " back");
+  }
+  CHECK(offPath >= 3);  // (deletes that took blocks off the path were among them)
+  CHECK(clicked >= 3);  // (and real clicks + Delete)
 }

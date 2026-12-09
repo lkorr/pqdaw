@@ -19,6 +19,7 @@
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/controls.h"
+#include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
@@ -164,6 +165,98 @@ TEST_CASE("T6.7 arrangement: the live recording overlay is read while recording 
   f.d.advance(0.3);
   CHECK_FALSE(view->recording().active);
   f.d.step();
+}
+
+// BR.Z (bug 2026-12-06_12-07-47 "after recording some audio there's leftover recording visual artifacts all over"):
+// Stop while recording stops the TRANSPORT at once, but the session ends later (ProjectLink: once the engine took the
+// stop, at some later playhead() read) and nothing notifies that. The overlay must still go — the arrangement's lanes
+// are then pixel for pixel what they were before the recording, with or without a commit, and the view goes idle.
+TEST_CASE("BR.Z arrangement: a session that ends after the transport stopped takes its overlay with it (no notification)") {
+  for (const bool commit : {false, true}) {
+    CAPTURE(commit);
+    Fixture f;
+    auto* view = dynamic_cast<ArrangementView*>(f.d.find("main/body/top/track-area/arrangement"));
+    REQUIRE(view != nullptr);
+    REQUIRE(f.d.enableGpu().ok());
+    f.d.advance(0.1);
+    // The lanes' pixels (the view's own rect: the control bar's Record button and the status line are not its).
+    auto lanes = [&] {
+      auto img = f.d.render();
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+      const IRect r = view->rect();
+      Image out;
+      out.width = static_cast<uint32_t>(r.w);
+      out.height = static_cast<uint32_t>(r.h);
+      out.rgba.resize(size_t{out.width} * out.height * 4);
+      for (uint32_t y = 0; y < out.height; ++y)
+        std::copy_n(img->pixel(static_cast<uint32_t>(r.x), static_cast<uint32_t>(r.y) + y), size_t{out.width} * 4, out.pixel(0, y));
+      return out;
+    };
+    auto differing = [](const Image& a, const Image& b) { return compareImages(a, b, 0).pixelsOverTolerance; };
+    const Image before = lanes();
+
+    RecordingOverlay& ov = f.port.overlay;
+    ov.revision = 1;
+    ov.session = 1;
+    ov.active = true;
+    RecordingOverlay::Region g;
+    g.trackId = f.audio.value;
+    g.start = 0;
+    g.end = 4 * kPpq;
+    g.audio = true;
+    g.peakCount = 375;
+    ov.regions.push_back(g);
+    ov.peaks.push_back(std::vector<float>(750, 0.0f));
+    for (size_t i = 0; i < 375; ++i) ov.peaks[0][2 * i] = -0.5f, ov.peaks[0][2 * i + 1] = 0.5f;
+    RecordingOverlay::Note n;  // a note on the first MIDI track's row
+    doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+      if (n.trackId == 0 && t.kind == doc::TrackKind::Midi) n.trackId = t.id.value;
+    });
+    REQUIRE(n.trackId != 0);
+    n.start = kPpq;
+    n.length = kPpq;
+    n.hz = 440.0;
+    n.velocity = 0.8f;
+    ov.notes.push_back(n);
+    RecordingOverlay::Region mg;
+    mg.trackId = n.trackId;
+    mg.start = 0;
+    mg.end = 4 * kPpq;
+    ov.regions.push_back(mg);
+
+    f.d.press("F9");
+    f.d.advance(0.3);
+    REQUIRE(view->recording().active);
+    CHECK(differing(lanes(), before) > 100);  // the overlay is painted
+    // Stop: the transport is stopped, the session still records (the engine has not taken the stop yet).
+    f.d.press("Space");
+    f.d.advance(0.3);
+    CHECK_FALSE(f.port.playhead().playing);
+    CHECK(view->recording().active);
+    // The session ends — by itself (the port's next read says so), or with its commit (a document change).
+    ov.active = false;
+    ov.revision = 3;
+    if (commit) {
+      auto e = doc::ops::renameTrack(*f.ctx.doc(), f.audio, "Take");
+      REQUIRE(e.ok());
+      REQUIRE(f.ctx.store().dispatch(e->command).ok());
+      CHECK_FALSE(view->recording().active);  // with the change itself
+    }
+    f.d.advance(0.3);
+    CHECK_FALSE(view->recording().active);
+    const Image after = lanes();
+    if (!commit) CHECK(differing(after, before) == 0);  // nothing of the overlay left: what it was before the recording
+    // No stale pixel: a repaint of everything shows the same.
+    f.d.tree().damage().addAll();
+    CHECK(differing(lanes(), after) == 0);
+    CHECK(differing(after, before) < (commit ? 4000u : 1u));  // (the commit's own change: a track name)
+    // Idle: nothing reads the port any more.
+    const uint64_t reads = f.port.overlayReads;
+    const uint64_t frames = f.d.framesDrawn();
+    f.d.advance(1.0);
+    CHECK(f.port.overlayReads == reads);
+    CHECK(f.d.framesDrawn() == frames);
+  }
 }
 
 // ---- M6 review L13: recordings of a crashed run, offered at start ----------------------------------------------------
