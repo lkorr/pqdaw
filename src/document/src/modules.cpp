@@ -3413,11 +3413,18 @@ struct MathCircuits::Impl {
       }
       if (one && letter >= 0) name[i] = usable(std::string(1, static_cast<char>('A' + letter)));
     }
-    for (size_t k = 0; k < byId.size(); ++k) {
-      const uint32_t i = byId[k];
-      if (!name[i].empty()) continue;
-      for (size_t n = k + 1; name[i].empty(); ++n) name[i] = usable("m" + std::to_string(n));
-    }
+    std::vector<char> madeUp(w.builders.size(), 0);
+    auto number = [&](const std::vector<uint32_t>& order) {  // m<k>: the k-th line of `order`
+      for (const uint32_t i : order)
+        if (madeUp[i] != 0) name[i].clear();
+      for (size_t k = 0; k < order.size(); ++k) {
+        const uint32_t i = order[k];
+        if (!name[i].empty()) continue;
+        madeUp[i] = 1;
+        for (size_t n = k + 1; name[i].empty(); ++n) name[i] = usable("m" + std::to_string(n));
+      }
+    };
+    number(byId);
     auto lineText = [&](const Walk::Builder& b, const std::string& own) {
       std::array<std::string, kMathLetters> names;
       for (uint32_t l = 0; l < kMathLetters; ++l)
@@ -3438,6 +3445,7 @@ struct MathCircuits::Impl {
       std::vector<uint32_t> finished;
       for (const uint32_t i : w.finished)
         if (static_cast<int32_t>(i) != last) finished.push_back(i);
+      number(finished);
       s = parseMathScript(textIn(finished), &err);
     }
     if (!s) return {std::nullopt, err.message, {}, false};
