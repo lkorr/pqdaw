@@ -169,6 +169,11 @@ struct Node {
   std::string title;           // device display name, "Notes" / "Audio" (a lane), "Σ", "Mixer", "Out"
   bool lowered = true;         // Device: its call is in the track patch (active, in the library, of its kind)
   bool active = true;          // Device: its activator
+  // BP.1 (ProjectPatchView::bypassButton): a MODULE — any block but an atom or a value block (a stock module, a user
+  // group, a native engine, a plugin, a visualiser, a note device) — carries the Bypass button at its face's top right;
+  // `bypassHover`: its face has no header room (a compact single-operation Math face), so the button shows on hover only.
+  bool bypassable = false;
+  bool bypassHover = false;
   bool missing = false;        // Device: its patch is not in the library
   bool instrument = false;     // Device: an instrument
   // AP.2 (pq/document/note_devices.h): a NOTE DEVICE — never in the graph (the lowering dissolves it), so not `lowered`,

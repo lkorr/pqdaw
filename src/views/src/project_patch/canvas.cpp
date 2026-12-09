@@ -613,6 +613,26 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
     }
+    // BP.1: every module's Bypass button, over its face and over its veil (full strength while bypassed): the device
+    // chain activator's square, lit while the module is on.
+    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      const Node& n = pp.nodes[i];
+      if (!n.bypassable || !mine(n)) continue;
+      if (i < ps.sceneNode.size() && ps.sceneNode[i] == kNone && !(n.group && n.groupOpen)) continue;  // drawn as its atoms
+      LaneRect b;
+      if (!bypassShown(i, b)) continue;
+      if (n.group && n.groupOpen) {  // TX.drag-grow: at the grown frame's top-right, as the panel button
+        const WorldRect fr = frameNow(i);
+        const float ox = fr.x1 - (n.x + n.w), oy = fr.y0 - n.y;
+        b = {b.x0 + ox, b.y0 + oy, b.x1 + ox, b.y1 + oy};
+      }
+      const Rect r = snapRect(deviceRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
+      if (!overlaps(r, clip)) continue;
+      const float side = std::max(4.0f, std::round((r.x1 - r.x0) * (10.0f / 16.0f)));
+      const ui::IRect sq{static_cast<int32_t>(std::round((r.x0 + r.x1 - side) * 0.5f)), static_cast<int32_t>(std::round((r.y0 + r.y1 - side) * 0.5f)),
+                         static_cast<int32_t>(side), static_cast<int32_t>(side)};
+      paint::box(dl, sq, ctx.scale.exact(1.0f), n.active ? th.device.activatorOn : th.device.activatorOff, th.device.border);
+    }
   }
   if (level != Lod::Near) {
     // M4 review L13: every block labelled below the near level (the canvas writes titles in the blocks from Near): its
@@ -1486,12 +1506,22 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     if (v.readout().edge != kNone && (e.pos.x != pointer_.x || e.pos.y != pointer_.y)) markDirty();
     pointer_ = e.pos;
     if (drag_ == Drag::None) hoverSpreadColumn(e.pos);  // SW-A-06
+    if (drag_ == Drag::None) {  // BP.1: a compact face's Bypass button shows while the pointer is over it
+      uint32_t h = kNone;
+      if (scene() && rect().contains(e.pos))
+        if (const uint32_t n = nodeAt(e.pos); n != kNone && view_.patch().nodes[n].bypassHover) h = n;
+      if (h != bypassHover_) {
+        bypassHover_ = h;
+        markDirty();
+      }
+    }
     // FD.13: the info line names the lane tab or Spread cell under the pointer: a new one re-reads info().
     if (drag_ == Drag::None) {
       uint64_t key = 0;
       if (const SpreadHit sh = spreadButtonAt(e.pos); sh.valid()) key = (uint64_t{1} << 62) | (uint64_t{sh.node} << 8) | static_cast<uint8_t>(sh.button);
       else if (const LaneTabHit th = laneTabAt(e.pos); th.valid()) key = (uint64_t{2} << 62) | (uint64_t{th.node} << 8) | th.lane;
       else if (const uint32_t pg = lanePageAt(e.pos); pg != kNone) key = (uint64_t{3} << 62) | (uint64_t{pg} << 8);
+      else if (const uint32_t bp = bypassAt(e.pos); bp != kNone) key = (uint64_t{1} << 61) | (uint64_t{bp} << 8);  // BP.1
       if (key != laneInfoKey_) {
         laneInfoKey_ = key;
         infoChanged();
@@ -1608,6 +1638,15 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     swallowUp_ = false;
     return true;
   }
+  // BP.1: a module's Bypass button (before its face's controls: the button sits over the face's corner).
+  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
+    if (const uint32_t b = bypassAt(e.pos); b != kNone) {
+      if (tree()) tree()->setFocus(this);
+      (void)v.bypassPress(b);
+      swallowUp_ = true;
+      markDirty();
+      return true;
+    }
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       backWireHeld() && pressBackWire(e))
     return true;
@@ -2285,6 +2324,30 @@ bool ProjectCanvas::tuningWheelPress(Vec2 pos) {
   const doc::TrackId t = pp.bands[n.band].track;
   v.setTuningWheel(t, !v.tuningWheel(t));
   return true;
+}
+
+uint32_t ProjectCanvas::bypassAt(Vec2 pos) const {
+  if (!scene() || lod() == Lod::Far || !rect().contains(pos)) return kNone;
+  if (pinAt(pos).valid()) return kNone;  // a port orbiting over the corner keeps its press (a cable, a pin drag)
+  const ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  const uint32_t node = nodeAt(pos);
+  if (node == kNone || node >= pp.nodes.size()) return kNone;
+  const Node& n = pp.nodes[node];
+  if (node < v.scene().sceneNode.size() && v.scene().sceneNode[node] == kNone && !(n.group && n.groupOpen)) return kNone;  // drawn as its atoms
+  LaneRect b;
+  if (!bypassShown(node, b)) return kNone;
+  const graph::Point2 w = toWorld(pos);
+  return w.x >= b.x0 && w.x <= b.x1 && w.y >= b.y0 && w.y <= b.y1 ? node : kNone;
+}
+
+bool ProjectCanvas::bypassShown(uint32_t node, LaneRect& out) const {
+  const Node& n = view_.patch().nodes[node];
+  if (!shownNode(n) || !view_.bypassButton(n, out)) return false;
+  if (n.group && n.groupOpen && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin
+  const Rect d = deviceRect(out.x0, out.y0, out.x1 - out.x0, out.y1 - out.y0);
+  if (d.x1 - d.x0 < 8.0f) return false;  // too small to hit (far out)
+  return !n.bypassHover || !n.active || bypassHover_ == node;  // a compact face: on hover (or while bypassed)
 }
 
 Face* ProjectCanvas::stretchFace(uint32_t node) const {
@@ -3992,6 +4055,14 @@ ui::InfoText ProjectCanvas::info() const {
     return {infoTitle_,
             "The module on its lane cable, its page of controls: drag to move the module, click to select it. The tabs "
             "above pick the page — All or one lane; the column at its left spreads a knob over the lanes."};
+  }
+  if (const uint32_t bp = drag_ == Drag::None ? bypassAt(pointer_) : kNone; bp != kNone) {  // BP.1
+    const Node& n = view_.patch().nodes[bp];
+    infoTitle_ = std::string("Bypass (") + (n.active ? "on" : "off") + ")";
+    return {infoTitle_,
+            "Click: switches the module off (bypassed: its main input passes to its main output where both carry the same "
+            "signal; every other output gives its default; nothing of it runs) or on again. On a selected module: every "
+            "selected one. One undo step (0 does the same for the selection)."};
   }
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3
     return {"Stretch module",

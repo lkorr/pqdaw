@@ -3527,3 +3527,20 @@ Per display (how it was drawn → what was wrong → what changed):
   unit circle in red with "unstable". Judge: is the surface legible at the face's 284 × 88 size; is the height tint /
   lighting readable; should the disc reach further than 1.3 (roots beyond it are only counted)?
 - Goldens: math-zplane-{biquad,topdown,unstable,smallsignal,filter}-{1x,2x}; math-plot-response / -nocurve show the chips.
+## 2026-12-08 · BP.1 · Bypass button on every module face 👁
+- Every module in the circuit view (stock modules, user groups, native engines, plugins, visualisers, note devices; not
+  atoms or value blocks) has a small Bypass square at its face's top right — the device chain activator's look: yellow
+  while the module is on, grey when bypassed. Closed faces have no header, so it sits inside the face's top-right
+  corner (2 units in, 10-unit square, 14-unit hit box, scaled with the face). An opened group has it in its title strip,
+  left of the panel-window button; plugin editors / plugin faces left of their strip buttons.
+- Compact Math faces (inside a Math module) show it only while the pointer is over them — and always while bypassed,
+  so a bypassed one can be found again (the spec says hover only: say if it should hide then too).
+- Click: bypass / un-bypass that module, or the whole selection when it is selected; one undo step; works inside open
+  groups. A bypassed face keeps its "off" veil (dimmed) with the button drawn over it at full strength. Info line:
+  "Bypass (on/off)".
+- Sound: in a circuit a bypassed module passes its main input to its main output when both are the same signal
+  (Compressor, EQ, Multiband Out …); oscillators / envelopes / LFOs give silence; a Multiband Split's band jacks go
+  silent. In the device chain a bypassed device is still skipped (so a bypassed oscillator there passes what comes
+  before it — unchanged).
+- Look at: goldens bypass-stock-module / -off, bypass-user-group, math-area-bypass-hover-1x; the corner square over
+  faces whose top-right corner has a control near it (Saturator's Type menu, Utility's Gain label). Not checked live.

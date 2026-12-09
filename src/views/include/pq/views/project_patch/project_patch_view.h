@@ -517,6 +517,11 @@ private:
   Face* stretchFace(uint32_t node) const;
   // BR.tuning-outside: a left press on an opened tuning block's Wheel button toggles its wheel (true: taken).
   bool tuningWheelPress(ui::Vec2 pos);
+  // BP.1: the model node whose Bypass button is under a device point (kNone: none); whether node's button is drawn now
+  // (its hit box in `out`, world units); the compact face the pointer is over (its button shows on hover).
+  uint32_t bypassAt(ui::Vec2 pos) const;
+  bool bypassShown(uint32_t node, LaneRect& out) const;
+  uint32_t bypassHover_ = kNone;
   // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
   bool laneTabPointer(const ui::PointerEvent& e);
   void paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule);  // FD.13: the stacks of the modules in `capsule` (kNone: top level)
@@ -1208,6 +1213,16 @@ public:
   std::optional<std::pair<ui::Vec2, float>> controlDevice(const doc::Binding& b) const;
   // The panel-window button in an opened capsule's title strip (world units).
   static LaneRect panelButtonRect(const Node& capsule) noexcept;
+  // BP.1 (docs/plans/TD.md "BP.1"): the BYPASS BUTTON of a module's face (Node::bypassable; world units): the hit box in
+  // `out`, false when node `n` has none. It sits at the face's top right — in the title strip's right end where the face
+  // has one (an opened capsule: left of its panel-window button; a plugin's editor or plugin face: left of the strip's
+  // own buttons), else in the face's top-right corner (Node::bypassHover: a compact face shows it on hover only). The
+  // chain activator's look (a small square, lit while the module is active); none on the group whose circuit an embedded
+  // view shows (the Device view's title bar has its activator). A press: bypassPress.
+  bool bypassButton(const Node& n, LaneRect& out) const noexcept;
+  // The button of model node `node` pressed: ops::toggleDevicesActive on it, or on the selection when it is part of it
+  // (one undo step). False: nothing changed.
+  bool bypassPress(uint32_t node);
   void paintPanelLinks(ui::PaintContext& ctx);  // (the canvas's overlay)
   void paintAutomationWire(ui::PaintContext& ctx);  // TL.3 (the canvas's overlay)
   void paintLaneDrop(ui::PaintContext& ctx);        // TX.lane-drop: a drop's ghost clips over the lanes (the overlay)

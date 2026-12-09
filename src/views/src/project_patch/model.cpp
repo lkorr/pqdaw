@@ -14,6 +14,7 @@
 #include "pq/document/instrument_groups.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
+#include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
@@ -497,6 +498,7 @@ struct Builder {
     n.band = band;
     n.device = d.id;
     n.active = d.active;
+    n.bypassable = !doc::isAtomDevice(d) && !doc::isValueDevice(d);  // BP.1
     n.instrument = d.kind == doc::DeviceKind::Instrument;
     // TMM.10-fix1: a chain meta device takes notes exactly when the note source reaches its chain input (its stage;
     // unplugged, or after another device, it does not, whatever its kind): the note wire is drawn to it, or not.
@@ -1078,6 +1080,10 @@ struct Builder {
     c.band = band;
     c.device = g.id;
     c.active = g.active;
+    c.bypassable = true;  // BP.1: every group is a module
+    // (a compact Math face: its equation box and no scopes — modules.h mathPanelCompact)
+    c.bypassHover = g.panel != nullptr && doc::mathPanelCompact(*g.panel) &&
+                    std::any_of(g.panel->elements.begin(), g.panel->elements.end(), [](const doc::PanelElement& e) { return e.kind == "equation"; });
     c.group = true;
     c.groupOpen = inArea == 0 && !closedGroup(g.id);  // MX.11: in a circuit area every group is closed
     // A top-level group: its stage says it (the notes reach its In: IG.1-2's rule, no extra pass); a nested one (rare)

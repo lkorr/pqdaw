@@ -318,6 +318,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_convolution_face.cpp  # CV.2: the Convolution Reverb face by real dispatch (IR menu presets, Start / Reverse on the IR display, Sample… through the picker); golden convolution-face
     views/test_stereo_imager_face.cpp  # SI.2: the Stereo Imager face by real dispatch (freehand stroke = nodes + one undo step, a backtracking stroke, node drag / delete / add, the menu's presets and Reset, Scale live + mirrored); golden stereo-imager-face
     views/test_reverb_face.cpp  # FD.6: the Reverb placed by Tab / Enter, its preset chip, N chip and six knobs by real dispatch, opened it shows its modules; golden reverb-face
+    views/test_bypass_button.cpp  # BP.1: the Bypass button on every module face (real dispatch: click, selection, undo, capsule strip), goldens
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)
     views/test_delay_tap_face.cpp  # DT.1: the Delay Tap's tempo slider (gravity, magnet, ms / note switch, sync steps) by real dispatch, goldens
