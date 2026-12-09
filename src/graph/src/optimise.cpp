@@ -151,7 +151,7 @@ struct WNode {
 struct Atoms {
   AtomId add, sub, mul, div, neg, pow, abs, min, max, muladd, and_, or_, xor_, not_, select, mux, channel, pack, sr;
   AtomId phasor, gateToReal, noise, sineHz, sine, sin, tanh, fastTanh, sign, counter, floor, frac, clip,
-      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency, lead, lt, le, gt, ge;
+      exp, sqrt, fastExp, fastSqrt, voiceSum, gain, gainAdd, latency, lead, lt, le, gt, ge, delayWhole, z1;
   Atoms() {
     lt = atomId("lt"); le = atomId("le"); gt = atomId("gt"); ge = atomId("ge");
     add = atomId("add"); sub = atomId("sub"); mul = atomId("mul"); div = atomId("div"); neg = atomId("neg");
@@ -166,6 +166,8 @@ struct Atoms {
     voiceSum = atomId("voice_sum"); gain = atomId("gain"); gainAdd = atomId("gain_add");
     latency = atomId("latency");
     lead = atomId("lead");
+    delayWhole = atomId("delay_whole");
+    z1 = atomId("z1");
   }
 };
 
@@ -733,6 +735,40 @@ private:
     ++st_.simplified;
   }
 
+  // PF.9: delay_whole(x, t, max 0) with a literal time of 1 … kSmallDelayChain whole samples (the kernel's own
+  // rounding: ⌊t + ½⌋, at least 1) becomes that many z1s, x → z1 → … → z1: new nodes with their own state keys, the
+  // delay node replaced by the last. The same samples (a ring read n back, cleared at the start, is n one-sample
+  // registers), without the ring: both backends run a z1 inline with its state in a register, where a delay line in a
+  // feedback loop is a kernel call per sub-block of n frames (bench/RESULTS.md "PF.9").
+  bool expandSmallDelay(uint32_t n) {
+    if (!opt_.smallDelayChains || nodes_[n].nIn < 2 || nodes_[n].nOut != 1) return false;
+    const uint32_t x = in(n, 0), td = in(n, 1);
+    if (x == kNone || td == kNone || nodes_[owner(td)].kind != NodeKind::Const) return false;
+    const Constant& tc = consts_[nodes_[owner(td)].payload];
+    if (tc.kind != Kind::Real || !(tc.unit == Unit::smp || tp_.durationsInSamples)) return false;
+    if (nodes_[n].nIn > 2) {  // an explicit ring (max > 0) clamps the read: left to the kernel
+      const uint32_t md = in(n, 2);
+      if (md != kNone && (nodes_[owner(md)].kind != NodeKind::Const || consts_[nodes_[owner(md)].payload].value() != 0.0)) return false;
+    }
+    const auto t = static_cast<float>(tc.value());
+    if (!std::isfinite(t)) return false;
+    const float age = std::max(std::floor(t + 0.5f), 1.0f);
+    if (age > static_cast<float>(kSmallDelayChain)) return false;
+    // (Value copies: addNode grows the port arrays.)
+    const PortType xt = outT_[x], ot = outT_[out(n)];
+    if (xt.kind != ot.kind || xt.width != ot.width || xt.poly != ot.poly || xt.rate != ot.rate) return false;
+    const uint64_t key = nodes_[n].key;
+    const NodeOrigin origin = nodes_[n].origin;
+    uint32_t prev = x;
+    for (uint32_t i = 0; i < static_cast<uint32_t>(age); ++i) {
+      const uint32_t ins[2] = {prev, kNone};
+      prev = out(addNode(NodeKind::Atom, a_.z1, ins, 1, ot, hashMix(key, 0x21D0 + i), origin));
+    }
+    if (!replaceNode(n, prev)) return false;  // (the unused z1s are dead: removed by DCE)
+    ++st_.simplified;
+    return true;
+  }
+
   void visitAtom(uint32_t n) {
     const AtomSignature& sig = sigOf(nodes_[n].atom);
     for (uint32_t i = 0; i < nodes_[n].nIn; ++i) in(n, i);  // resolve
@@ -744,6 +780,7 @@ private:
       return;
     }
     if (nodes_[n].atom == a_.lead) foldLatencyTime(n);  // MX.5: its `time` into its frames, as a `latency`'s
+    if (nodes_[n].atom == a_.delayWhole && expandSmallDelay(n)) return;
     if (!isPure(sig)) {
       // T6.2: a `latency` of less than half a sample is a wire (the delay line's kernel reads at least 1 sample).
       // DY.1: first its `time` goes into the frames (latencyFrames: whole samples at the node's rate), so the kernel,

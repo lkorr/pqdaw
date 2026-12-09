@@ -1084,6 +1084,17 @@ void ShellApp::runBugScriptStep() {
     ev.text.text = typed.c_str();
     ev.text.timestamp = SDL_GetTicksNS();
     SDL_PushEvent(&ev);
+  } else if (step.rfind("keydown:", 0) == 0 || step.rfind("keyup:", 0) == 0) {  // PF.9: a key held across the steps that follow
+    const bool down = step[3] == 'd';
+    SDL_Event ev{};
+    ev.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    ev.key.windowID = SDL_GetWindowID(window_);
+    ev.key.key = SDL_GetKeyFromName(value(down ? "keydown:" : "keyup:").c_str());
+    ev.key.down = down;
+    ev.key.timestamp = SDL_GetTicksNS();
+    SDL_PushEvent(&ev);
+  } else if (step.rfind("every:", 0) == 0) {  // PF.9: seconds between the steps from here on ("every:0.01": a drag at 100 Hz)
+    bugScriptEvery_ = std::clamp(std::strtod(value("every:").c_str(), nullptr), 0.001, 10.0);
   } else if (step.rfind("key:", 0) == 0) {  // one plain key by name ("key:space")
     pushKey(SDL_GetKeyFromName(value("key:").c_str()), SDL_KMOD_NONE);
   } else if (step.rfind("text:", 0) == 0 && panel) {
@@ -1112,7 +1123,7 @@ void ShellApp::runBugScriptStep() {
     std::fprintf(stderr, "pqdaw: PQ_BUGREPORT_SCRIPT: step \"%s\" not understood (or no panel open)\n", step.c_str());
   }
   if (!again) bugScript_.pop_back();
-  if (!bugScript_.empty()) startTimer(userEvent_, kBugScript, 0.6);
+  if (!bugScript_.empty()) startTimer(userEvent_, kBugScript, bugScriptEvery_);
 }
 
 }  // namespace pq::app

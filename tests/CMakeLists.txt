@@ -147,6 +147,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_pass_through.cpp  # TX.scope-sound: an analyser (any pass-through) never changes the sound: chain, group, free
     app/test_free_instruments.cpp  # TX.all-free-fix1: instruments / racks anywhere play by their cables; cross-track mixer cables
     app/test_panel_link.cpp  # GU.3: a panel's edits through the link (a setting drag compiles once, a control / curve point never, a shape once)
+    app/test_math_drag.cpp  # PF.9: a knob dragged upstream of a Math circuit compiles nothing and never interrupts the audio
     app/test_parallel_playback.cpp  # MT.1: the determinism oracle over every project fixture (1 / 2 / every-core threads)
     app/test_nested_groups.cpp  # GU.2: nested groups / atom + value blocks / pasted block sets render as their references
     app/test_wire_isolation.cpp  # WI.2: one bad wire never fails a unit (cut wires, path breaks, retries)

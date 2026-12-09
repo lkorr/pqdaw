@@ -31,6 +31,10 @@
 //        are below audio rate: the copies run once per block, only the select per sample (adsr's coefficient
 //        `1 − exp(−1/max(time·sr, 1))` with `time = attacking ? a : gate ? d : r`). Exact: f's value is the same
 //        whichever arm is picked; evaluating it on every arm has no effect. Mono values only.
+//      - PF.9: a `delay_whole` with a literal time of 1 … kSmallDelayChain whole samples and no `max` (a Math module's
+//        `X[-2]`, MX.15) is that many `z1` in series (new stateful nodes, their keys derived from the delay's): the
+//        same samples, scalar state instead of a ring (a ring in a feedback loop costs a kernel call per sub-block of n
+//        frames). Needs the time in samples: an `smp` literal, or durations lowered at a known sample rate.
 //      - common subexpression elimination: pure atoms with the same atom and inputs (commutative inputs sorted,
 //        except min/max whose NaN behaviour is order-dependent) and equal literals of the same unit are merged.
 //        Stateful atoms, params and inputs are never merged.
@@ -47,7 +51,8 @@
 //
 // Invariants kept (T1.5/T1.7 rely on them): no Subcircuit nodes; `types` parallel to the port array and concrete;
 // every input's type is its driver's output type (unconnected: const, global, mono); `stateKey`/`origin` per node,
-// and every stateful node keeps its stateKey, atom, inputs' meaning and output types (state transfer by key); a
+// and every stateful node keeps its stateKey, atom, inputs' meaning and output types (state transfer by key; PF.9's
+// small delay is replaced by new z1 nodes with new keys, never rewritten in place); a
 // replacement never changes a value's kind, width or poly (a voice value is never replaced by a global one: the
 // voice reducers treat them differently), and never raises a rate.
 
@@ -59,11 +64,17 @@
 
 namespace pq::graph {
 
+// PF.9: the longest constant whole-sample delay optimise() writes as a chain of z1 (measured, bench/RESULTS.md "PF.9":
+// JIT ns / sample, chain vs delay line — in a feedback loop 0.87 vs 7.0 at 2, 0.76 vs 4.1 at 4, 0.71 vs 1.75 at 8;
+// feed-forward 0.72 vs 1.05 at 2, 0.96 vs 1.03 at 4, 1.27 vs 0.78 at 8: 4 is where the feed-forward forms meet).
+inline constexpr uint32_t kSmallDelayChain = 4;
+
 struct OptimiseOptions {
   double sampleRate = 0.0;      // > 0: the program is specialised for this rate and `sr` folds; 0: unknown
   bool lowerDurations = true;   // pass 0 (TypedPatch::durationsInSamples)
   bool fuseMulAdd = true;       // pass 3 (one rounding instead of two: the JIT's `contract` policy)
   bool sinkSelects = true;      // select sinking in the sweep (off: for comparisons and benchmarks)
+  bool smallDelayChains = true; // PF.9: a constant delay_whole of ≤ kSmallDelayChain samples → z1s (off: A/B, benchmarks)
   uint32_t maxPasses = 16;      // cap of the sweep fixpoint
   // T4.5 (out, optional; pq/graph/inspect.h): per flat port of the INPUT patch, the flat output port of the result that
   // carries the same value (kNone: an input port, or the value has no node any more: dead, or fused into another op).
