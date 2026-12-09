@@ -304,6 +304,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_math_face.cpp  # MX.3: the Math face (op circle → radial menu → op swap, typed values, visibility, one tap consumer) by real dispatch, goldens
     views/test_math_circuit_area.cpp  # MX.11: the circuit area on the Math face (inner modules as real blocks; LOD; edits inside by real dispatch), goldens
     views/test_transient_face.cpp  # TD.2: the Transient Detector face (goldens, the scroll scope with bang ticks, the Threshold line dragged), the Envelope Mode chips
+    views/test_multiband_face.cpp  # MB.2: the Multiband Split face (goldens 3 / 5 bands / solo, the analytic curves, handle / dot / S / Bands chip by real dispatch)
     views/test_trace_scope_wide.cpp  # MX.7a: a wide trace tap's feed (28 channels), 8 scopes each drawing its slot of one tap
     views/test_lanes_face.cpp  # FD.2: the lane modules placed by Tab / Enter, the N chip, lane jacks and a lane cable by real dispatch; face and cable goldens
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden

@@ -268,6 +268,13 @@ inline constexpr Rgba kBands[6] = {
     rgba(158, 242, 140), rgba(199, 153, 255), rgba(255, 140, 204),
 };
 
+// MB.2: the Multiband Split's band colours by band name (Low, Low-Mid, Mid, High-Mid, High): a warm → cool ramp at
+// even, middling lightness and saturation, so every band reads on the dark display well and on a light ground alike
+// (the panel tokens "band1" … "band5": pq/views/panel/element.h themeToken).
+inline constexpr Rgba kCrossoverBands[5] = {
+    rgba(238, 104, 76), rgba(232, 166, 60), rgba(142, 196, 84), rgba(60, 184, 208), rgba(128, 136, 246),
+};
+
 // Level meter (PQ Meter src/modules/level_meter.cpp draw()): bar well, RMS body (kWaveform / kWaveformR at
 // α200), zone tints above −18 dBFS (warn) and −6 dBFS (hot), the instantaneous-peak cap, the hold tick and
 // the clip lamp.

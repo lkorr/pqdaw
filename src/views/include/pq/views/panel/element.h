@@ -290,7 +290,7 @@ struct ElementSchema {
 };
 
 // The theme colour a token names ("value", "signal", "track", "handle", "ink", "frame", "tick", "hover", "glow",
-// "body", "accent" = value); unknown: `fallback`.
+// "body", "accent" = value; MB.2: "band1" … "band5", the Multiband Split's band colours Low … High); unknown: `fallback`.
 ui::Rgba themeToken(const ui::Theme& th, std::string_view token, ui::Rgba fallback) noexcept;
 
 class Element {

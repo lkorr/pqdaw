@@ -389,6 +389,8 @@ Rgba themeToken(const ui::Theme& th, std::string_view k, Rgba fallback) noexcept
   if (k == "driven") return f.valueDriven;
   if (k == "selected") return th.circuit.selected;
   if (k == "instrument") return th.circuit.wireAudio;
+  // MB.2: the Multiband Split's band colours (ui::signal_theme::kCrossoverBands: Low … High).
+  if (k.size() == 5 && k.starts_with("band") && k[4] >= '1' && k[4] <= '5') return ui::signal_theme::kCrossoverBands[k[4] - '1'];
   return fallback;
 }
 
@@ -2095,6 +2097,7 @@ void registerGeneric() {
     registerMatrixRouteElement(reg);  // LV.2
     registerConvElements(reg);  // CV.2
     registerPanCurveElement(reg);  // SI.2
+    registerCrossoverElements(reg);  // MB.2
   });
 }
 

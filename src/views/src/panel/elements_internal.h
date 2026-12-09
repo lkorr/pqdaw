@@ -214,6 +214,9 @@ void registerConvElements(void (*reg)(std::string_view kind, std::string_view la
 // SI.2: the pan curve drawn on a Stereo Image display (pan_curve.cpp, kind "pancurve").
 void registerPanCurveElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                          std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+// MB.2: the Multiband Split's filter display and band rows (crossover_element.cpp, kinds "crossover", "crossoverband").
+void registerCrossoverElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                           std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // AP.6: the arpeggiator panel's kinds (arp_elements.cpp: presets, steplane, arppattern, arpbend, arppulse).
 void registerArpElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
