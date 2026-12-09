@@ -46,7 +46,9 @@ namespace {
 
 // A + B (1 - A), sin(A), A * B, A + B: four inner modules (math_expr.h mathExprModules).
 constexpr std::string_view kEquation = "A * (1 - B) + sin(C)";
-constexpr Vec2 kInnerEquation{90.0f, 21.0f};  // the compact face's equation box (8, 8, 164 × 26)
+// The compact face's equation box (8, 8, 164 × 26), right of its text (TI.1: an opening click puts the caret where it lands —
+// here after the text).
+constexpr Vec2 kInnerEquation{160.0f, 21.0f};
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {

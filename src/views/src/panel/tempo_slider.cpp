@@ -328,6 +328,7 @@ public:
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     noteGestures(e, t);
+    if (typing_ && text_.pointer(e)) return true;  // TI.1: a click / drag in the type-in edits it
     if (!syncMode(t) && wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (typing_) commitTyping(t);
@@ -451,6 +452,10 @@ public:
     ValueElement::cancelDrag(t);
   }
   // DT.4: the micro bar's type-in (digits; Enter commits one undo step, Esc cancels, a click elsewhere commits).
+  bool dragging() const noexcept override { return ValueElement::dragging() || text_.selecting(); }
+  // TI.1: the type-in's caret blink while typing (the host repaints this element only).
+  bool update(double now) override { return text_.blink(now, typing_); }
+  double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
@@ -669,8 +674,8 @@ private:
     const Rect box = boxRect();
     p.roundedRect(box, 2.5f, ui::lerp(th.face.body, th.face.track, 0.6f));
     if (typing_) outlineRect(p, box, 2.5f, 1.0f, th.circuit.selected);
-    const std::string text = typing_ ? text_.shown() : samplesText(n) + " smp";
-    p.text({(box.x0 + box.x1) * 0.5f, (box.y0 + box.y1) * 0.5f}, text, kMarkTextPx, typing_ ? th.face.ink : (ok ? accent : th.face.ink));
+    if (typing_) text_.paint(p, th, box, {.px = kMarkTextPx, .ink = th.face.ink});  // TI.1: caret, selection
+    else p.text({(box.x0 + box.x1) * 0.5f, (box.y0 + box.y1) * 0.5f}, samplesText(n) + " smp", kMarkTextPx, ok ? accent : th.face.ink);
   }
   static bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 

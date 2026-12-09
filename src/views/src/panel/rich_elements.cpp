@@ -282,8 +282,14 @@ public:
     const bool readoutHot = hot_ == kValueText || edit_ == kValueText;
     p.roundedRect(rectAt(kReadout), 4.0f * s, ui::mulAlpha(th.face.body, 0.82f));
     p.roundedRect(rectAt(kReadout), 4.0f * s, typing ? th.face.track : (readoutHot ? th.face.hover : 0));
-    p.text(at({kC.x, kReadoutY}), edit_ == kValueText ? editShown() : markTyping ? markEditShown() : readout(t),
-           (markTyping ? 7.5f : kReadoutPx) * s, typing ? th.face.handle : accent);
+    if (typing) {  // TI.1: the type-in (caret, selection) in the pill, a marker's name before its typed place
+      const Rect pill = rectAt(kReadout);
+      const float cy = at({kC.x, kReadoutY}).y, h = (pill.y1 - pill.y0) * 0.5f;
+      const std::string prefix = markTyping ? markPrefix() : std::string();
+      editText_.paint(p, th, {pill.x0, cy - h, pill.x1, cy + h}, {.px = (markTyping ? 7.5f : kReadoutPx) * s, .ink = th.face.handle, .prefix = prefix});
+    } else {
+      p.text(at({kC.x, kReadoutY}), readout(t), kReadoutPx * s, accent);
+    }
     // The chevron: down while the popup is closed, up while it is open.
     const bool chevHot = hot_ == kChevron;
     p.roundedRect(rectAt(kChevRect), 4.0f * s, ui::mulAlpha(th.face.body, 0.82f));
@@ -325,10 +331,10 @@ public:
     }
     const float ry = at({0.0f, top + kRangeDy}).y;
     p.line({minRect().x1 + 2.0f * s, ry}, {maxRect().x0 - 2.0f * s, ry}, 1.0f * s, th.face.ink);
-    p.text(centreOf(minRect()), edit_ == kMinText ? editShown() : formatEnd(curve_.min), kRangePx * s,
-           ui::mulAlpha(th.face.handle, edit_ == kMinText ? 1.0f : 0.85f));
-    p.text(centreOf(maxRect()), edit_ == kMaxText ? editShown() : formatEnd(curve_.max), kRangePx * s,
-           ui::mulAlpha(th.face.handle, edit_ == kMaxText ? 1.0f : 0.85f));
+    if (edit_ == kMinText) editText_.paint(p, th, minRect(), {.px = kRangePx * s, .ink = th.face.handle});  // TI.1
+    else p.text(centreOf(minRect()), formatEnd(curve_.min), kRangePx * s, ui::mulAlpha(th.face.handle, 0.85f));
+    if (edit_ == kMaxText) editText_.paint(p, th, maxRect(), {.px = kRangePx * s, .ink = th.face.handle});
+    else p.text(centreOf(maxRect()), formatEnd(curve_.max), kRangePx * s, ui::mulAlpha(th.face.handle, 0.85f));
     // The curve box.
     const Rect bx = box();
     p.roundedRect(bx, 5.0f * s, ui::mulAlpha(th.face.track, 0.6f));
@@ -356,7 +362,8 @@ public:
     if (isMark(edit_)) {
       const Rect er{at({32.0f, 0.0f}).x, bx.y0 + 1.5f * s, at({88.0f, 0.0f}).x, bx.y0 + 10.5f * s};
       p.roundedRect(er, 3.0f * s, th.face.track);
-      p.text(centreOf(er), markEditShown(), 7.0f * s, th.face.handle);
+      const std::string prefix = markPrefix();
+      editText_.paint(p, th, er, {.px = 7.0f * s, .ink = th.face.handle, .prefix = prefix});  // TI.1
     }
     // Presets: each chip its curve (value against the knob, linear), a faint zero line, a dot at ×1.
     for (int i = 0; i < kPresets; ++i) {
@@ -394,6 +401,7 @@ public:
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     refresh(t);
+    if (edit_ != kNoPart && editText_.pointer(e)) return true;  // TI.1: a click / drag in the type-in edits it
     if (depthPointer(e, t)) return true;  // MD.2: the depth drag (the dial's own law)
     switch (e.kind) {
       case K::Down: {
@@ -428,7 +436,10 @@ public:
     }
     return false;
   }
-  bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_ || depth_.active(); }
+  bool dragging() const noexcept override { return dragPart_ != kNoPart || spread_ || depth_.active() || editText_.selecting(); }
+  // TI.1: the type-in's caret blink while a value is typed (the host repaints this element only).
+  bool update(double now) override { return editText_.blink(now, edit_ != kNoPart); }
+  double nextWake() const noexcept override { return editText_.blinkDue(edit_ != kNoPart); }
   void cancelDrag(PanelTarget& t) override {
     ValueElement::cancelDrag(t);  // FD.12: a range drag
     if (dragPart_ != kNoPart && begun_) t.cancel();
@@ -680,7 +691,6 @@ private:
     if (curve_.unit == dsp::CurveUnit::None && curve_.output == dsp::CurveOutput::None) return formatValue(dsp::evalCurve(curve_, pos_));
     return binding() != nullptr ? readoutText(t, pos_) : std::string();
   }
-  std::string editShown() const { return editText_.shown(); }
   // What may be typed where the caret is: digits and '.'; a value also 'k' (kilo) and a leading '-'; a marker '%' after
   // a digit. At most 12 characters.
   bool typeChar(char c) {
@@ -694,12 +704,13 @@ private:
     editText_.insert(std::string_view(&c, 1));
     return true;
   }
-  std::string markEditShown() const {
+  // What a marker's typed place shows before it: its value and ": " (TI.1: drawn as the type-in's prefix).
+  std::string markPrefix() const {
     const size_t i = static_cast<size_t>(markOf(edit_));
-    if (i >= marks_.size()) return editShown();
+    if (i >= marks_.size()) return {};
     std::string name = formatValue(marks_[i].value);
     if (pair_ && marks_[i].partner >= 0) name = "\xC2\xB1" + formatValue(std::abs(marks_[i].value));
-    return name + ": " + editShown();
+    return name + ": ";
   }
 
   // Which part a point is (element-local).

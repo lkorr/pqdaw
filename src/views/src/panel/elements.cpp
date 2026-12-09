@@ -751,7 +751,7 @@ public:
       const Rect box{1.0f, y - 5.5f, desc_.w - 1.0f, y + 5.5f};
       p.roundedRect(box, 2.0f, ui::lerp(th.face.body, th.face.track, 0.6f));
       outlineRect(p, box, 2.0f, 1.0f, th.circuit.selected);
-      p.text({desc_.w * 0.5f, y}, text_.shown(), kValuePx, th.face.ink);
+      text_.paint(p, th, box, {.px = kValuePx, .ink = th.face.ink});  // TI.1: caret, selection
     } else if (g.readoutY > 0.0f && binding() != nullptr) {
       p.text({desc_.w * 0.5f, g.readoutY}, readoutText(t, v), g.inside ? kLabelPx : kValuePx, ok ? accent : th.face.ink);
     }
@@ -759,6 +759,7 @@ public:
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     noteGestures(e, t);
+    if (typing_ && text_.pointer(e)) return true;  // TI.1: a click / drag in the type-in edits it
     if (wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (typing_) commit(t);
@@ -787,6 +788,10 @@ public:
     return false;
   }
   ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : ui::Cursor::ResizeNS; }
+  bool dragging() const noexcept override { return ValueElement::dragging() || text_.selecting(); }
+  // TI.1: the type-in's caret blink while typing (the host repaints this element only).
+  bool update(double now) override { return text_.blink(now, typing_); }
+  double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   // GU.13 (the old device panel's T4.17): after a press, a number key opens a type-in over the readout (Enter commits
   // one undo step, Esc cancels; an unparsable entry reverts); Delete / Up / Down as ValueElement::valueKey.
   bool wantsText() const noexcept override { return typing_; }
@@ -1160,7 +1165,10 @@ public:
     Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
     // LV.1: the lanes' strip under the digits (they move up to clear it).
     if (paintStrip(p, t, accent, th.face.handle)) c.y -= std::min(2.0f, (r.y1 - r.y0) * 0.1f);
-    if (typing_) p.text(c, text_.shown(), px, th.face.ink);
+    if (typing_) {  // TI.1: caret, selection
+      const float h = (r.y1 - r.y0) * 0.5f;
+      text_.paint(p, th, {r.x0, c.y - h, r.x1, c.y + h}, {.px = px, .ink = th.face.ink});
+    }
     else if (binding() != nullptr) p.text(c, shownText(t, pos(t)), px, accent);
     const std::string& label = labelText(t);
     if (!label.empty() && r.y0 > 6.0f) p.textAligned({r.x0, 4.5f}, label, kLabelPx, th.face.ink, 0.0f);
@@ -1168,6 +1176,7 @@ public:
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     noteGestures(e, t);
+    if (typing_ && text_.pointer(e)) return true;  // TI.1: a click / drag in the type-in edits it
     if (!typing_ && wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
@@ -1237,6 +1246,10 @@ public:
     if (typing_) commit(t);
   }
   ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : ui::Cursor::ResizeNS; }
+  bool dragging() const noexcept override { return ValueElement::dragging() || text_.selecting(); }
+  // TI.1: the type-in's caret blink while typing (the host repaints this element only).
+  bool update(double now) override { return text_.blink(now, typing_); }
+  double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool typing() const noexcept { return typing_; }
 
 private:

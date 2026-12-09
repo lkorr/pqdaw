@@ -970,6 +970,12 @@ int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
 }
 
 bool GroupPanelFace::onPointer(const FacePointer& e) {
+  const bool used = pointerImpl(e);
+  if (used && e.kind == FacePointer::Kind::Down) wakeFocused();  // TI.1: a press opened (or clicked in) a type-in
+  return used;
+}
+
+bool GroupPanelFace::pointerImpl(const FacePointer& e) {
   using K = FacePointer::Kind;
   (void)sync();
   auto local = [&](int32_t i) {
@@ -1113,11 +1119,24 @@ void GroupPanelFace::cancelDrag() {
   cable_ = cableTarget_ = -1;
 }
 
+// TI.1: after an input event the focused element may have work due (a type-in's caret blink restarted): the host pumps
+// (Face::update / nextWake) at its next frame. Nothing is asked while nothing is due.
+void GroupPanelFace::wakeFocused() {
+  if (host_ == nullptr || focus_ < 0 || static_cast<size_t>(focus_) >= elements_.size()) return;
+  if (elements_[static_cast<size_t>(focus_)]->nextWake() < std::numeric_limits<double>::infinity()) host_->faceNeedsUpdate(*this);
+}
+
 bool GroupPanelFace::onKey(const ui::KeyEvent& e) {
-  return focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onKey(e, *target_);
+  const bool used =
+      focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onKey(e, *target_);
+  if (used) wakeFocused();
+  return used;
 }
 bool GroupPanelFace::onText(const ui::TextEvent& e) {
-  return focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onText(e, *target_);
+  const bool used =
+      focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onText(e, *target_);
+  if (used) wakeFocused();
+  return used;
 }
 bool GroupPanelFace::wantsText() const noexcept {
   return focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->wantsText();

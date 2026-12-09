@@ -498,11 +498,12 @@ public:
       const Rect box{c.x0 - 3.0f, cy - 7.0f, c.x1 + 3.0f, cy + 7.0f};
       p.roundedRect(box, 2.5f, th.face.body);
       outlineRect(p, box, 2.5f, 1.25f, th.circuit.selected);
-      p.text({(box.x0 + box.x1) * 0.5f, cy}, text_.shown(), 8.0f, th.face.ink);
+      text_.paint(p, th, box, {.px = 8.0f, .ink = th.face.ink});  // TI.1: caret, selection
     }
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
+    if (typing_ && text_.pointer(e)) return true;  // TI.1: a click / drag in the type-in edits it
     if (e.kind == K::Wheel) return onWheel(e, t);
     if (e.kind == K::Move && !drag_) {
       const Part h = partAt(t, e.local);
@@ -600,6 +601,10 @@ public:
     drag_ = lengthDrag_ = false;
     t.cancel();
   }
+  bool dragging() const noexcept override { return ValueElement::dragging() || text_.selecting(); }
+  // TI.1: the type-in's caret blink while typing (the host repaints this element only).
+  bool update(double now) override { return text_.blink(now, typing_); }
+  double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;

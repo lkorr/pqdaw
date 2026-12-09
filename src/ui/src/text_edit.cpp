@@ -11,8 +11,6 @@ namespace pq::ui {
 
 namespace {
 
-constexpr double kBlinkSeconds = 0.53;
-
 bool isCont(char c) noexcept { return (static_cast<uint8_t>(c) & 0xC0) == 0x80; }
 
 enum class CharClass : uint8_t { Space, Word, Punct };
@@ -48,6 +46,9 @@ std::string sanitize(std::string_view s, size_t room) {
 void TextBuffer::setText(std::string text) {
   text_ = sanitize(text, maxBytes);
   caret_ = anchor_ = static_cast<uint32_t>(text_.size());
+  undo_.clear();
+  redo_.clear();
+  run_ = Run::None;
 }
 
 uint32_t TextBuffer::prevBoundary(uint32_t i) const noexcept {
@@ -84,7 +85,42 @@ uint32_t TextBuffer::wordRight(uint32_t i) const noexcept {
   return i;
 }
 
+void TextBuffer::recordEdit(Snap&& before, Run kind) {
+  if (before.text == text_) return;  // nothing changed: no step (a selection change is not one)
+  redo_.clear();
+  if (kind == Run::None || kind != run_ || undo_.empty()) {
+    if (undo_.size() >= kMaxUndo) undo_.erase(undo_.begin());
+    undo_.push_back(std::move(before));
+  }
+  run_ = kind;
+}
+
+bool TextBuffer::undo() {
+  run_ = Run::None;
+  if (undo_.empty()) return false;
+  redo_.push_back(snap());
+  Snap& s = undo_.back();
+  text_ = std::move(s.text);
+  caret_ = s.caret;
+  anchor_ = s.anchor;
+  undo_.pop_back();
+  return true;
+}
+
+bool TextBuffer::redo() {
+  run_ = Run::None;
+  if (redo_.empty()) return false;
+  undo_.push_back(snap());
+  Snap& s = redo_.back();
+  text_ = std::move(s.text);
+  caret_ = s.caret;
+  anchor_ = s.anchor;
+  redo_.pop_back();
+  return true;
+}
+
 void TextBuffer::setCaret(uint32_t byte, bool extend) {
+  run_ = Run::None;  // a move ends a typing / erasing run
   byte = std::min(byte, static_cast<uint32_t>(text_.size()));
   while (byte > 0 && byte < text_.size() && isCont(text_[byte])) --byte;
   caret_ = byte;
@@ -92,11 +128,13 @@ void TextBuffer::setCaret(uint32_t byte, bool extend) {
 }
 
 void TextBuffer::selectAll() {
+  run_ = Run::None;
   anchor_ = 0;
   caret_ = static_cast<uint32_t>(text_.size());
 }
 
 void TextBuffer::selectWordAt(uint32_t byte) {
+  run_ = Run::None;
   const auto n = static_cast<uint32_t>(text_.size());
   if (n == 0) return;
   byte = std::min(byte, n);
@@ -110,6 +148,12 @@ void TextBuffer::selectWordAt(uint32_t byte) {
   caret_ = b;
 }
 
+void TextBuffer::click(uint32_t byte, uint32_t clicks, bool extend) {
+  if (clicks >= 3) selectAll();
+  else if (clicks == 2) selectWordAt(byte);
+  else setCaret(byte, extend);
+}
+
 void TextBuffer::eraseSelection() {
   if (!hasSelection()) return;
   const uint32_t a = selBegin(), b = selEnd();
@@ -117,7 +161,7 @@ void TextBuffer::eraseSelection() {
   caret_ = anchor_ = a;
 }
 
-void TextBuffer::insert(std::string_view utf8) {
+void TextBuffer::insertRaw(std::string_view utf8) {
   eraseSelection();
   const size_t room = maxBytes > text_.size() ? maxBytes - text_.size() : 0;
   const std::string s = sanitize(utf8, room);
@@ -126,8 +170,22 @@ void TextBuffer::insert(std::string_view utf8) {
   anchor_ = caret_;
 }
 
+void TextBuffer::insert(std::string_view utf8) {
+  Snap before = snap();
+  if (hasSelection()) run_ = Run::None;  // typing over a selection starts a step; the typing after it continues it
+  insertRaw(utf8);
+  recordEdit(std::move(before), Run::Type);
+}
+
+void TextBuffer::paste(std::string_view utf8) {
+  Snap before = snap();
+  insertRaw(utf8);
+  recordEdit(std::move(before), Run::None);
+}
+
 void TextBuffer::moveLeft(bool word, bool extend) {
   if (hasSelection() && !extend && !word) {
+    run_ = Run::None;
     caret_ = anchor_ = selBegin();
     return;
   }
@@ -136,6 +194,7 @@ void TextBuffer::moveLeft(bool word, bool extend) {
 
 void TextBuffer::moveRight(bool word, bool extend) {
   if (hasSelection() && !extend && !word) {
+    run_ = Run::None;
     caret_ = anchor_ = selEnd();
     return;
   }
@@ -146,23 +205,39 @@ void TextBuffer::home(bool extend) { setCaret(0, extend); }
 void TextBuffer::end(bool extend) { setCaret(static_cast<uint32_t>(text_.size()), extend); }
 
 void TextBuffer::backspace(bool word) {
+  Snap before = snap();
+  const bool single = !word && !hasSelection();  // (a word or a selection erased is a step of its own)
+  if (!single) run_ = Run::None;
   if (hasSelection()) {
     eraseSelection();
-    return;
+  } else {
+    const uint32_t a = word ? wordLeft(caret_) : prevBoundary(caret_);
+    text_.erase(a, caret_ - a);
+    caret_ = anchor_ = a;
   }
-  const uint32_t a = word ? wordLeft(caret_) : prevBoundary(caret_);
-  text_.erase(a, caret_ - a);
-  caret_ = anchor_ = a;
+  recordEdit(std::move(before), single ? Run::Erase : Run::None);
 }
 
 void TextBuffer::del(bool word) {
+  Snap before = snap();
+  const bool single = !word && !hasSelection();
+  if (!single) run_ = Run::None;
   if (hasSelection()) {
     eraseSelection();
-    return;
+  } else {
+    const uint32_t b = word ? wordRight(caret_) : nextBoundary(caret_);
+    text_.erase(caret_, b - caret_);
+    anchor_ = caret_;
   }
-  const uint32_t b = word ? wordRight(caret_) : nextBoundary(caret_);
-  text_.erase(caret_, b - caret_);
-  anchor_ = caret_;
+  recordEdit(std::move(before), single ? Run::Erase : Run::None);
+}
+
+void TextBuffer::cut(Clipboard& clipboard) {
+  if (!hasSelection()) return;
+  clipboard.setText(selected());
+  Snap before = snap();
+  eraseSelection();
+  recordEdit(std::move(before), Run::None);
 }
 
 bool TextBuffer::handleKey(const KeyEvent& e, Clipboard& clipboard, bool& changed) {
@@ -171,7 +246,8 @@ bool TextBuffer::handleKey(const KeyEvent& e, Clipboard& clipboard, bool& change
   const Mods m = e.mods & mod::kChordMask;
   const bool ctrl = (m & mod::kCtrl) != 0, shift = (m & mod::kShift) != 0;
   if (m & (mod::kAlt | mod::kSuper)) return false;
-  const std::string before = (e.key == key::kBackspace || e.key == key::kDelete || (ctrl && (e.key == 'x' || e.key == 'v'))) ? text_ : std::string();
+  const bool editKey = e.key == key::kBackspace || e.key == key::kDelete || (ctrl && (e.key == 'x' || e.key == 'v'));
+  const std::string before = editKey ? text_ : std::string();
   switch (e.key) {
     case key::kLeft: moveLeft(ctrl, shift); return true;
     case key::kRight: moveRight(ctrl, shift); return true;
@@ -182,11 +258,15 @@ bool TextBuffer::handleKey(const KeyEvent& e, Clipboard& clipboard, bool& change
       changed = text_ != before;
       return true;
     case key::kDelete:  // Shift+Delete with a selection cuts it (Windows); without one it deletes
-      if (shift && hasSelection()) clipboard.setText(selected());
-      del(ctrl);
+      if (shift && hasSelection()) cut(clipboard);
+      else del(ctrl);
       changed = text_ != before;
       return true;
     default: break;
+  }
+  if (ctrl && (e.key == 'z' || e.key == 'y')) {  // TI.1: Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo
+    changed = (e.key == 'z' && !shift) ? undo() : redo();
+    return true;
   }
   if (!ctrl || shift) return false;
   switch (e.key) {
@@ -195,14 +275,11 @@ bool TextBuffer::handleKey(const KeyEvent& e, Clipboard& clipboard, bool& change
       if (hasSelection()) clipboard.setText(selected());
       return true;
     case 'x':
-      if (hasSelection()) {
-        clipboard.setText(selected());
-        eraseSelection();
-      }
+      cut(clipboard);
       changed = text_ != before;
       return true;
     case 'v':
-      insert(clipboard.text());
+      paste(clipboard.text());
       changed = text_ != before;
       return true;
     default: return false;
@@ -230,14 +307,14 @@ void TextEdit::setText(std::string text) {
 void TextEdit::restartBlink() {
   caretOn_ = true;
   if (blinkTimer_) cancelTimer(blinkTimer_);
-  blinkTimer_ = focused() ? requestTimer(kBlinkSeconds) : 0;
+  blinkTimer_ = focused() ? requestTimer(kCaretBlinkSeconds) : 0;
 }
 
 void TextEdit::onTimer(uint32_t id) {
   if (id != blinkTimer_) return;
   caretOn_ = !caretOn_;
   markDirty();
-  blinkTimer_ = focused() ? requestTimer(kBlinkSeconds) : 0;
+  blinkTimer_ = focused() ? requestTimer(kCaretBlinkSeconds) : 0;
 }
 
 void TextEdit::edited(bool changed) {
@@ -259,8 +336,7 @@ bool TextEdit::onPointer(const PointerEvent& e) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
       const uint32_t b = byteAtX(static_cast<int32_t>(std::lround(e.pos.x)));
-      if (e.clickCount >= 2) buf_.selectWordAt(b);
-      else buf_.setCaret(b, (e.mods & mod::kShift) != 0);
+      buf_.click(b, e.clickCount, (e.mods & mod::kShift) != 0);  // TI.1: 1 caret, 2 word, 3 all
       selecting_ = true;
       edited(false);
       return true;

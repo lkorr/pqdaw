@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <vector>
 #include <string_view>
 
 #include "pq/ui/color.h"
@@ -136,6 +137,14 @@ public:
   uint32_t textPixels(float px) const noexcept;
   // BR.S: the width text() gives the run, in world units (the shaped advance; the bar's extent where it draws a bar).
   float textWidth(std::string_view utf8, float px) const;
+  // TI.1: the caret stops of that run (a text field's caret and clicks: pq/views/face_type_in.h) — one per cluster plus
+  // the end, each its byte offset and its x from the run's left edge in world units — into `out` (cleared); returns
+  // textWidth. Where text() draws a bar: a stop per code point along the bar.
+  struct TextStop {
+    uint32_t byte = 0;
+    float x = 0.0f;
+  };
+  float textStops(std::string_view utf8, float px, std::vector<TextStop>& out) const;
 
 private:
   DrawList& dl_;

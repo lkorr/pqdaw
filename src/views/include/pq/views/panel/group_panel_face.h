@@ -188,6 +188,8 @@ private:
   bool conditionHolds(size_t i, std::vector<int8_t>& memo) const;  // SM.13: its `when` alone (folds aside)
   std::vector<int8_t>& freshMemo() const;  // memo_ cleared for this many elements (no allocation once grown)
   ui::TileAtlas* atlas() const noexcept;
+  bool pointerImpl(const FacePointer& e);
+  void wakeFocused();  // TI.1: the host pumps when the focused element has work due
 
   Source source_;
   std::unique_ptr<PanelTarget> target_;
