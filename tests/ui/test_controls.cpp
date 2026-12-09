@@ -842,6 +842,68 @@ TEST_CASE("text edit: clicks place the caret through TextRun hit testing; double
   // Shift+click extends.
   f.d.click({static_cast<float>(te.rect().x + pad + run.caretX(7)), y}, mod::kShift);
   CHECK(te.buffer().selected() == "Bass Tr");
+  // TI.1: a triple-click selects all.
+  f.d.down({xAfterBass, y}, PointerButton::Left, mod::kNone, 3);
+  f.d.up({xAfterBass, y}, PointerButton::Left, mod::kNone, 3);
+  CHECK(te.buffer().selected() == "Bass Track");
+}
+
+TEST_CASE("TI.1 text buffer undo: a run of typing or of Backspace is one step, a move ends a run, paste / cut / a word "
+          "erase are steps of their own; Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through a TextEdit; a new edit drops the redo") {
+  Fixture f;
+  auto& te = f.add<TextEdit>(200, 18, "name", "");
+  f.d.tree().setFocus(&te);
+  int changes = 0;
+  te.onChange = [&](const std::string&) { ++changes; };
+  f.d.type("A");
+  f.d.type("*");
+  f.d.type("B");  // one run
+  f.d.press("Left");  // a move ends it
+  f.d.type("C");
+  CHECK(te.text() == "A*CB");
+  f.d.press("End");
+  f.d.press("Backspace");
+  f.d.press("Backspace");  // one erase run
+  CHECK(te.text() == "A*");
+  f.d.tree().clipboard().setText("xy");
+  f.d.press("Ctrl+V");
+  CHECK(te.text() == "A*xy");
+  const int before = changes;
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Widget);  // the paste
+  CHECK(te.text() == "A*");
+  CHECK(changes == before + 1);  // onChange per undo
+  f.d.press("Ctrl+Z");  // the erase run
+  CHECK(te.text() == "A*CB");
+  CHECK(te.buffer().caret() == 4);  // the caret where it was before the step
+  f.d.press("Ctrl+Z");  // "C"
+  CHECK(te.text() == "A*B");
+  f.d.press("Ctrl+Z");  // "A*B"
+  CHECK(te.text().empty());
+  CHECK_FALSE(te.buffer().canUndo());
+  f.d.press("Ctrl+Z");  // nothing more: no change
+  CHECK(te.text().empty());
+  f.d.press("Ctrl+Y");
+  CHECK(te.text() == "A*B");
+  f.d.press("Ctrl+Shift+Z");
+  CHECK(te.text() == "A*CB");
+  CHECK(te.buffer().caret() == 4);
+  f.d.type("!");  // a new edit: no redo
+  CHECK_FALSE(te.buffer().canRedo());
+  f.d.press("Ctrl+Y");
+  CHECK(te.text() == "A*CB!");
+  // A word erase is a step of its own; so is a cut.
+  te.setText("alpha beta");
+  CHECK_FALSE(te.buffer().canUndo());  // setText: a new history
+  f.d.press("End");
+  f.d.press("Ctrl+Backspace");
+  CHECK(te.text() == "alpha ");
+  f.d.press("Ctrl+A");
+  f.d.press("Ctrl+X");
+  CHECK(te.text().empty());
+  f.d.press("Ctrl+Z");
+  CHECK(te.text() == "alpha ");
+  f.d.press("Ctrl+Z");
+  CHECK(te.text() == "alpha beta");
 }
 
 TEST_CASE("text edit: the caret blinks on a timer only while focused") {

@@ -9,8 +9,11 @@
 //   shown    not typing: the stored (canonical) text centred, as large as fits (kMaxPx down to kMinPx), then cut with
 //            an ellipsis (the hover info then gives all of it) — fitted once per scale (the element lives as long as
 //            its text), so a paint allocates nothing.
-//            typing: the whole text at one size with the caret; a text wider than the box scrolls to keep the caret in
-//            view.
+//            The no-equation state (MX.10): "?" and the reason (kMathReasonField) in small text. The fit is redone when
+//            the text changes (the element outlives it: bug 2026-12-08_17-25-29).
+//            typing: the whole text at one size as a text field (TI.1, pq/views/face_type_in.h: blinking caret bar,
+//            selection, click / drag / double / triple click, undo); a text wider than the box scrolls to keep the caret
+//            in view. A click that opens the box puts the caret where it lands when the box showed the stored text whole.
 //   click    left: type a new equation in the box (the stored text to start from). Enter commits — doc::ops::
 //            setMathEquation through PanelTarget::run, one undo step (the sides, the atoms and this panel rebuilt) —;
 //            Esc cancels; losing the focus commits a text that parses and drops one that does not. A text that does not
@@ -74,49 +77,42 @@ public:
     const float room = r.x1 - r.x0 - 2.0f * kPad, cy = (r.y0 + r.y1) * 0.5f;
     if (!typing_) {
       fit(p, room);
-      p.text({(r.x0 + r.x1) * 0.5f, cy}, fitted_, fittedPx_, th.face.value);
+      p.text({(r.x0 + r.x1) * 0.5f, cy}, fitted_, fittedPx_, stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
+      // TI.1: the layout of what is shown, so a click that opens the box puts the caret where it lands (only when it is
+      // the stored text, whole, at the size typing then keeps).
+      if (!cut_ && !stored().empty()) text_.layout(p, fitted_, r, look(th));
       return;
     }
-    // Typing: the whole text and the caret's bar at one size, scrolled so the caret stays in the box.
-    const std::string shown = text_.shown();
-    const size_t caret = std::min<size_t>(text_.caret(), text_.text().size());
-    const float total = p.textWidth(shown, kTypePx);
-    float left = (r.x0 + r.x1) * 0.5f - total * 0.5f;
-    if (total > room) {
-      const float caretX = p.textWidth(std::string_view(shown).substr(0, caret + 1), kTypePx);
-      scroll_ = std::clamp(scroll_, std::max(0.0f, caretX - room), std::max(0.0f, caretX - 6.0f));
-      scroll_ = std::clamp(scroll_, 0.0f, total - room);
-      left = r.x0 + kPad - scroll_;
-    } else {
-      scroll_ = 0.0f;
-    }
-    const ui::FaceTransform& ft = p.transform();
-    ui::DrawList& dl = p.drawList();
-    dl.pushClip({ft.origin.x + (r.x0 + 3.0f) * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + (r.x1 - 3.0f) * ft.scale,
-                 ft.origin.y + r.y1 * ft.scale});
-    p.textAligned({left, cy}, shown, kTypePx, th.face.ink, 0.0f);
+    // Typing (TI.1, FaceTypeIn): the text with its selection and blinking caret at one size, scrolled so the caret stays
+    // in the box.
+    text_.paint(p, th, r, look(th));
     if (!error_.empty()) {
-      // The offending position underlined: the glyph at the error's offset (the bar of the caret counted in), or a stub
-      // past the end when the text stops short.
-      const std::string_view sv(shown);
-      const size_t at = std::min(sv.size(), errorAt_ + (caret <= errorAt_ ? 1u : 0u));
+      // The offending position underlined: the glyph at the error's offset, or a stub past the end when the text stops
+      // short.
+      const ui::FaceTransform& ft = p.transform();
+      ui::DrawList& dl = p.drawList();
+      const std::string_view sv(text_.text());
+      const size_t at = std::min(sv.size(), errorAt_);
       size_t end = at;
       if (end < sv.size()) {
         ++end;
         while (end < sv.size() && (static_cast<unsigned char>(sv[end]) & 0xC0u) == 0x80u) ++end;
       }
-      const float x0 = left + p.textWidth(sv.substr(0, at), kTypePx);
-      const float x1 = end > at ? left + p.textWidth(sv.substr(0, end), kTypePx) : x0 + 5.0f;
-      const float y = cy + 0.62f * kTypePx;
+      dl.pushClip({ft.origin.x + (r.x0 + 3.0f) * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + (r.x1 - 3.0f) * ft.scale,
+                   ft.origin.y + r.y1 * ft.scale});
+      const float x0 = text_.xAt(static_cast<uint32_t>(at));
+      const float x1 = end > at ? text_.xAt(static_cast<uint32_t>(end)) : x0 + 5.0f;
+      const float y = cy + 0.62f * typePx_;
       p.line({x0 - 0.5f, y}, {std::max(x1, x0 + 3.0f) + 0.5f, y}, 1.3f, th.code.errorText);
-    }
-    dl.popClip();
-    if (!error_.empty()) {
+      dl.popClip();
       const float w = p.textWidth(error_, kErrorPx);
       const float px = w > room ? std::max(5.0f, kErrorPx * room / w) : kErrorPx;
       p.textAligned({r.x0 + kPad, (kBoxH + desc_.h) * 0.5f}, error_, px, th.code.errorText, 0.0f);
     }
   }
+  // TI.1: the caret's blink while typing (the host repaints this element only).
+  bool update(double now) override { return text_.blink(now, typing_); }
+  double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
@@ -125,9 +121,10 @@ public:
   bool interactive() const noexcept override { return true; }
   bool hit(Vec2 l) const noexcept override { return l.x >= 0.0f && l.y >= 0.0f && l.x <= desc_.w && l.y <= kBoxH; }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
+    if (typing_ && text_.pointer(e)) return true;  // TI.1: click / drag / double / triple click in the open box
     if (e.kind != FacePointer::Kind::Down) return false;
     if (e.button == ui::PointerButton::Left) {
-      if (!typing_) startTyping(std::string(stored()));
+      if (!typing_) startTyping(std::string(stored()), &e);
       return true;
     }
     if (e.button != ui::PointerButton::Right) return false;
@@ -165,6 +162,7 @@ public:
     *open_ = ui::openRadialMenu(*host, anchor, std::move(cats), std::move(o)) != nullptr;
     return true;
   }
+  bool dragging() const noexcept override { return text_.selecting(); }  // (the host captures a selecting drag)
   bool wantsText() const noexcept override { return typing_; }
   bool onText(const ui::TextEvent& e, PanelTarget&) override {
     if (!typing_) return false;
@@ -200,15 +198,28 @@ public:
     title = "Equation";
     body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants. Enter sets it, Esc "
            "cancels. Right-click: ready-made equations.";
-    if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;  // (the text does not fit the box: all of it here)
+    if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
+    if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now
+      const std::string_view why = desc_.text(doc::kMathReasonField, "");
+      if (!why.empty()) body = "No equation now: " + std::string(why) + ".\n" + body;
+    }  // (the text does not fit the box: all of it here)
+  }
+  std::vector<float> stopsOf() const {
+    std::vector<float> xs;
+    const std::string& laid = text_.laidText();
+    if (laid != (typing_ ? text_.text() : fitted_)) return xs;
+    for (uint32_t i = 0; i <= laid.size(); ++i) xs.push_back(text_.xAt(i));
+    return xs;
   }
   test::EquationState state() const {
-    return {typing_, typing_ ? text_.text() : std::string(), typing_ ? error_ : std::string(), errorAt_, fitted_, fittedPx_};
+    const ui::TextBuffer& b = text_.buffer();
+    return {typing_, typing_ ? text_.text() : std::string(), typing_ ? error_ : std::string(), errorAt_, fitted_, fittedPx_,
+            typing_ ? b.caret() : 0u, typing_ ? b.anchor() : 0u, typing_ && text_.caretShown(), stopsOf()};
   }
 
 private:
   static constexpr float kRadius = 5.0f, kBoxH = 26.0f, kPad = 6.0f;
-  static constexpr float kMaxPx = 12.0f, kMinPx = 8.0f, kTypePx = 11.0f, kErrorPx = 7.0f;
+  static constexpr float kMaxPx = 12.0f, kMinPx = 8.0f, kTypePx = 11.0f, kErrorPx = 7.0f, kReasonPx = 8.0f;
   Rect box() const noexcept { return {0.5f, 0.5f, desc_.w - 0.5f, std::min(desc_.h, kBoxH) - 0.5f}; }
   // A leaf's key in the radial menu: its equation; a later template with the same equation (ring mod is A * B, as × is)
   // gets its label in front, so keys stay unique.
@@ -218,14 +229,29 @@ private:
     return std::string(all[i].equation);
   }
   // The stored text as it is drawn while not typing: the largest size from kMaxPx down to kMinPx at which it fits `room`,
-  // and at kMinPx cut at a glyph with an ellipsis. Once per scale (text widths follow the device px size).
+  // and at kMinPx cut at a glyph with an ellipsis. Once per scale, room and text (bug 2026-12-08_17-25-29: the element
+  // outlives its text — a rewire passes through the no-equation state and back — so the text is part of the key).
+  // MX.10's no-equation state: "?" and the reason (kMathReasonField) in small text, fitted as the error line is.
   void fit(const ui::FacePainter& p, float room) {
     const float scale = p.transform().scale;
-    if (fittedAt_ == scale && fittedRoom_ == room) return;
-    fittedAt_ = scale, fittedRoom_ = room;
     const std::string_view text = stored();
+    const std::string_view reason = text.empty() ? desc_.text(doc::kMathReasonField, "") : std::string_view();
+    if (fittedAt_ == scale && fittedRoom_ == room && fittedText_ == text && fittedReason_ == reason) return;
+    fittedAt_ = scale, fittedRoom_ = room;
+    fittedText_.assign(text);
+    fittedReason_.assign(reason);
     cut_ = false;
-    fitted_.assign(text.empty() ? std::string_view("?") : text);
+    if (text.empty()) {
+      fittedPx_ = kMaxPx;
+      fitted_ = "?";
+      if (reason.empty()) return;
+      fitted_ = "? \xE2\x80\x94 ";  // ? — the reason
+      fitted_ += reason;
+      const float w = p.textWidth(fitted_, kReasonPx);
+      fittedPx_ = w > room ? std::max(5.0f, kReasonPx * room / w) : kReasonPx;
+      return;
+    }
+    fitted_.assign(text);
     fittedPx_ = kMaxPx;
     while (fittedPx_ > kMinPx && p.textWidth(fitted_, fittedPx_) > room) fittedPx_ = std::max(kMinPx, fittedPx_ - 0.5f);
     if (p.textWidth(fitted_, fittedPx_) <= room) return;
@@ -241,12 +267,25 @@ private:
       if (p.textWidth(fitted_, fittedPx_) <= room) return;
     }
   }
+  // TI.1: how the box's text is laid out (typing, and the closed box's text for an opening click).
+  FaceTypeIn::Look look(const ui::Theme& th) const noexcept {
+    FaceTypeIn::Look l;
+    l.px = typing_ ? typePx_ : fittedPx_;
+    l.ink = th.face.ink;
+    l.align = 0.5f;
+    l.pad = kPad;
+    return l;
+  }
   std::string_view stored() const noexcept { return desc_.text(doc::kMathEquationField, ""); }
-  void startTyping(std::string text) {
+  // `press` (TI.1): the click that opened it — the caret where it landed when the box showed the stored text whole (at
+  // the size typing then keeps, so nothing moves), else after the text.
+  void startTyping(std::string text, const FacePointer* press = nullptr) {
+    const bool whole = !cut_ && !stored().empty() && fittedText_ == stored();
     typing_ = true;
-    scroll_ = 0.0f;
     error_.clear();
-    text_.start(std::move(text));
+    typePx_ = whole ? fittedPx_ : kTypePx;
+    if (press != nullptr && whole) text_.startAt(std::move(text), *press);
+    else text_.start(std::move(text));
   }
   // The edit (one undo step). The element is gone when it returns true (the panel was rebuilt).
   static bool write(PanelTarget& t, doc::DeviceId group, std::string text) {
@@ -275,8 +314,9 @@ private:
   FaceTypeIn text_;
   std::string error_;
   size_t errorAt_ = 0;       // the error's byte offset in the typed text
-  float scroll_ = 0.0f;      // typing: how far a text wider than the box is scrolled (units)
+  float typePx_ = kTypePx;   // typing: the text's size (the closed box's when it showed the text whole)
   std::string fitted_;       // not typing: the text drawn (fit)
+  std::string fittedText_, fittedReason_;  // … for this stored text (and reason)
   float fittedPx_ = kMaxPx, fittedAt_ = 0.0f, fittedRoom_ = 0.0f;
   bool cut_ = false;         // fitted_ is cut short
   std::shared_ptr<bool> open_ = std::make_shared<bool>(false);

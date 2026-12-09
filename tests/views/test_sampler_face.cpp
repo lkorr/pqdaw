@@ -635,7 +635,12 @@ TEST_CASE("sampler root field (SW-A-27 / SW-A-02, real dispatch): UTF-8-safe Bac
   u.d.type("\xE2\x99\xAF");
   u.d.press("Backspace");
   u.d.type("0");
-  CHECK(u.d.press("Ctrl+Z") != KeyResult::Action);  // SW-A-02: the field keeps it, no undo behind it
+  // SW-A-02: the field keeps Ctrl+Z, no project undo behind it; TI.1: it is the field's own undo (the "0" typed after
+  // the Backspace), and Ctrl+Y redoes it.
+  CHECK(u.d.press("Ctrl+Z") != KeyResult::Action);
+  u.d.step();
+  CHECK(u.cursor() == h);
+  CHECK(u.d.press("Ctrl+Y") != KeyResult::Action);
   u.d.step();
   CHECK(u.cursor() == h);
   commit();

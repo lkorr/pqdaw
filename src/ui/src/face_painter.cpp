@@ -276,6 +276,25 @@ float FacePainter::textWidth(std::string_view utf8, float px) const {
   return px * 0.55f * static_cast<float>(utf8.size());
 }
 
+float FacePainter::textStops(std::string_view utf8, float px, std::vector<TextStop>& out) const {
+  out.clear();
+  const uint32_t dpx = textPixels(px);
+  const float perUnit = t_.len(1.0f);
+  if (!utf8.empty() && dpx != 0 && text_ != nullptr && perUnit > 0.0f)
+    if (auto f = text_->font(face_, dpx)) {
+      const TextRun run = text_->shape(*f, utf8);
+      out.reserve(run.carets.size());
+      for (const CaretStop& c : run.carets) out.push_back({c.byte, static_cast<float>(c.x) / perUnit});
+      return static_cast<float>(run.advance) / perUnit;
+    }
+  // The bar (or no text system): 0.55 em a byte, a stop at each code point's first byte.
+  const float per = px * 0.55f;
+  for (uint32_t i = 0; i < utf8.size(); ++i)
+    if ((static_cast<uint8_t>(utf8[i]) & 0xC0u) != 0x80u) out.push_back({i, per * static_cast<float>(i)});
+  out.push_back({static_cast<uint32_t>(utf8.size()), per * static_cast<float>(utf8.size())});
+  return per * static_cast<float>(utf8.size());
+}
+
 // ---- static layers ----------------------------------------------------------------------------------------------
 
 bool recordLayer(TileAtlas& atlas, DrawList& scratch, float w, float h, float scale,

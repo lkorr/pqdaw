@@ -304,7 +304,26 @@ public:
     return shape().contains(l) ? kFrame : kNone;
   }
   bool onPointer(const FacePointer& e) override;
-  bool dragging() const noexcept override { return drag_ != kNone; }
+  bool dragging() const noexcept override { return drag_ != kNone || typed_.selecting() || harmTyped_.selecting(); }
+  // TI.1: the type-ins' caret blink while one is open: only its field is repainted (with the live rects).
+  bool update(double now) override {
+    const bool a = typed_.blink(now, typing_), b = harmTyped_.blink(now, harmEdit_ >= 0);
+    blinked_ = blinked_ || a || b;
+    return a || b;
+  }
+  double nextWake() const noexcept override { return std::min(typed_.blinkDue(typing_), harmTyped_.blinkDue(harmEdit_ >= 0)); }
+  bool movedRects(std::vector<Rect>& out) override {
+    if (!blinked_) return false;
+    blinked_ = false;
+    liveRects(out);
+    if (typing_) out.push_back(kRootText);
+    if (harmEdit_ >= 0) out.push_back(harmCell(static_cast<size_t>(harmEdit_)));
+    return true;
+  }
+  // TI.1: after an input event, the host pumps while a type-in is open (its blink restarted).
+  void wakeTyping() {
+    if (host_ != nullptr && (typing_ || harmEdit_ >= 0)) host_->faceNeedsUpdate(*this);
+  }
   void cancelDrag() override {
     if (drag_ == kNone) return;
     if (drag_ == kPRuler) {  // WF.1: a view drag: the view as it was (nothing to undo)
@@ -320,10 +339,12 @@ public:
   bool onText(const ui::TextEvent& e) override {
     if (harmEdit_ >= 0) {  // SM.13: a ratio takes digits and one '/' (harmTyped_'s filter)
       harmTyped_.insert(e.text());
+      wakeTyping();
       return true;
     }
     if (!typing_) return false;
     typed_.insert(e.text());
+    wakeTyping();
     return true;
   }
   void attach(FaceHost* host) override { host_ = host; }  // SW-A-27: the clipboard of the host's tree
@@ -785,6 +806,9 @@ private:
   bool typing_ = false;    // the root field takes the keys
   int32_t picked_ = -1;    // SW.7: the slice / warp marker part last pressed (Delete removes it), else -1
   FaceTypeIn typed_;  // SW-A-27
+  bool blinked_ = false;  // TI.1: a type-in's caret blinked since the last movedRects
+  bool pointerImpl(const FacePointer& e);
+  bool keyImpl(const ui::KeyEvent& e);
   FaceHost* host_ = nullptr;
   mutable std::string rootCache_;
   mutable uint64_t rootKey_ = 0;
@@ -902,6 +926,17 @@ static const PitchGuide* nearestGuide(const MetaTarget& t, double hz, std::vecto
 }
 
 bool SamplerFace::onPointer(const FacePointer& e) {
+  // TI.1: a click / drag in an open type-in edits it; a press that opens one wakes the blink.
+  if ((typing_ && typed_.pointer(e)) || (harmEdit_ >= 0 && harmTyped_.pointer(e))) {
+    wakeTyping();
+    return true;
+  }
+  const bool used = pointerImpl(e);
+  if (used && e.kind == FacePointer::Kind::Down) wakeTyping();
+  return used;
+}
+
+bool SamplerFace::pointerImpl(const FacePointer& e) {
   using K = FacePointer::Kind;
   MetaTarget& t = target();
   syncScale(e.pxPerUnit);
@@ -1292,6 +1327,12 @@ void SamplerFace::commitRoot() {
 }
 
 bool SamplerFace::onKey(const ui::KeyEvent& e) {
+  const bool used = keyImpl(e);
+  if (used) wakeTyping();
+  return used;
+}
+
+bool SamplerFace::keyImpl(const ui::KeyEvent& e) {
   ui::Clipboard* cb = FaceTypeIn::clipboardOf(host_ != nullptr ? host_->hostWidget() : nullptr);
   if (harmEdit_ >= 0 && e.down) {  // SM.13: a ratio being typed
     if (e.key == ui::key::kEscape) {
@@ -2035,10 +2076,12 @@ void SamplerFace::paintHarm(ui::FacePainter& p, const ui::Theme& th) {
       const Vec2 ring[5] = {{r.x0, r.y0}, {r.x1, r.y0}, {r.x1, r.y1}, {r.x0, r.y1}, {r.x0, r.y0}};
       p.polyline(ring, 0.8f, th.circuit.selected);
     }
-    std::string text = editing ? harmTyped_.shown()
-                               : std::to_string(h[i].first) + (h[i].second != 1 ? "/" + std::to_string(h[i].second) : std::string());
-    p.text({(r.x0 + r.x1 - kHarmX) * 0.5f + 1.0f, (r.y0 + r.y1) * 0.5f}, text, 6.0f,
-           editing ? th.face.ink : ui::mulAlpha(th.face.value, dim));
+    if (editing) {  // TI.1: the type-in (caret, selection) left of the cell's ×
+      harmTyped_.paint(p, th, {r.x0 + 1.0f, r.y0, r.x1 - kHarmX + 1.0f, r.y1}, {.px = 6.0f, .ink = th.face.ink, .pad = 1.0f});
+    } else {
+      const std::string text = std::to_string(h[i].first) + (h[i].second != 1 ? "/" + std::to_string(h[i].second) : std::string());
+      p.text({(r.x0 + r.x1 - kHarmX) * 0.5f + 1.0f, (r.y0 + r.y1) * 0.5f}, text, 6.0f, ui::mulAlpha(th.face.value, dim));
+    }
     const float cx = r.x1 - kHarmX * 0.5f, cy = (r.y0 + r.y1) * 0.5f;  // the ×
     const Rgba xc = hotX ? th.face.hover : ui::mulAlpha(th.face.ink, 0.5f * dim);
     p.line({cx - 1.6f, cy - 1.6f}, {cx + 1.6f, cy + 1.6f}, 0.7f, xc);
@@ -2145,7 +2188,7 @@ void SamplerFace::paintRoot(ui::FacePainter& p, const ui::Theme& th) {
                         {kRootText.x0, kRootText.y1}, {kRootText.x0, kRootText.y0}};
   p.polyline(ring, 0.8f, frame);
   const Vec2 c{(kRootText.x0 + kRootText.x1) * 0.5f, (kRootText.y0 + kRootText.y1) * 0.5f};
-  if (typing_) p.text(c, typed_.shown(), 7.0f, th.face.ink);
+  if (typing_) typed_.paint(p, th, kRootText, {.px = 7.0f, .ink = th.face.ink});  // TI.1: caret, selection
   else p.text(c, rootLabel(), 7.0f, th.face.value);
   struct Cell {
     Rect r;

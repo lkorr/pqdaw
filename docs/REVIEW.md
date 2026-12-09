@@ -3499,3 +3499,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - To look at: the curve weights against the spectrum, the handle knobs' size (5 × 9 units), whether the total line is
   wanted. There is no light theme in the app yet, so "legible in light" is by choice of mid-lightness colours only.
   Goldens multiband-split-face, multiband-split-face-5, multiband-split-face-solo. Not checked in a live pqdaw.exe.
+
+## 2026-12-08 · TI.1 · face type-ins behave like text fields 👁
+- Every type-in a face draws (the Math equation box, panel knob / number type-ins, arp steps, the tempo micro bar, the
+  rich knob's value / range / markers, the sampler's root and ratios) now draws its text unchanged with a thin caret bar
+  in the ink colour (no more '|' character shifting the text), blinking at 0.53 s like the app's text fields, and a
+  selection highlight (theme text.selection) behind the glyphs.
+- Mouse: click places the caret, drag selects, Shift+click extends, double-click selects a word, triple-click all.
+  Clicking the closed Math box opens it with the caret where you clicked (the typed text now keeps the closed box's size,
+  12 px instead of 11, so nothing jumps). Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) undo / redo inside the box (a run of typing is
+  one step); Esc still drops the whole edit; Ctrl+Left/Right etc. verified through the window.
+- Bug 2026-12-08_17-25-29: the Math box no longer stays on "?" after a rewire; while the circuit is no equation it shows
+  "? — <reason>" in small text (e.g. "nothing reaches Out").
+- Look at: golden math-face-typing-{1x,2x} (selection + caret), math-face-error (moved: no '|', 12 px). Selection colour
+  on the light face bodies is the UI's text.selection — check it reads. Not checked in a live pqdaw.exe.

@@ -158,13 +158,22 @@ private:
 };
 
 // --- text buffer ----------------------------------------------------------------------------------------
+// TI.1: the caret's blink half-period (on for this long, off for this long), shared by every text field (TextEdit,
+// the faces' type-ins: pq/views/face_type_in.h). Any key or click shows it again and restarts the period.
+inline constexpr double kCaretBlinkSeconds = 0.53;
+
 // Editing state of a single-line UTF-8 buffer: caret and selection at code point boundaries, word moves,
-// clipboard. Shared by TextEdit and DragBox's type-in. Pure logic (no drawing, no tree). Painting maps byte
-// offsets to x with TextRun::caretX and clicks to bytes with TextRun::hitTest (cluster stops).
+// clipboard, undo. Shared by TextEdit, DragBox's type-in and the faces' type-ins (views::FaceTypeIn). Pure logic (no
+// drawing, no tree). Painting maps byte offsets to x with TextRun::caretX and clicks to bytes with TextRun::hitTest
+// (cluster stops).
+// TI.1 UNDO: every edit that changes the text is a step (the text, caret and selection before it); a run of typing
+// (insert) or of erasing (Backspace / Delete) with no caret move, click or other edit between is ONE step; a paste, a
+// cut, a word erase or an erase of a selection is a step of its own. Ctrl+Z undoes, Ctrl+Y / Ctrl+Shift+Z redoes (a new
+// edit drops the redo). setText starts a new history.
 class TextBuffer {
 public:
   const std::string& text() const noexcept { return text_; }
-  void setText(std::string text);  // caret to the end, no selection
+  void setText(std::string text);  // caret to the end, no selection, no history
   uint32_t caret() const noexcept { return caret_; }
   uint32_t anchor() const noexcept { return anchor_; }
   bool hasSelection() const noexcept { return caret_ != anchor_; }
@@ -175,28 +184,52 @@ public:
   void setCaret(uint32_t byte, bool extend);  // snapped to a code point boundary
   void selectAll();
   void selectWordAt(uint32_t byte);
-  void insert(std::string_view utf8);  // replaces the selection; stops at maxBytes (whole code points)
+  // TI.1: a press at `byte` with click count `clicks`: 1 places the caret (`extend`: Shift, the selection grows to it),
+  // 2 selects the word there, 3 or more selects all. A drag after it: setCaret(byte, true).
+  void click(uint32_t byte, uint32_t clicks, bool extend);
+  void insert(std::string_view utf8);  // typing: replaces the selection; stops at maxBytes (whole code points)
+  void paste(std::string_view utf8);   // the same as one undo step of its own
   void moveLeft(bool word, bool extend);
   void moveRight(bool word, bool extend);
   void home(bool extend);
   void end(bool extend);
   void backspace(bool word);
   void del(bool word);
-  // Editing keys: arrows, Home/End, Backspace/Delete (Ctrl: by word), Ctrl+A/C/X/V. Returns whether the key
-  // was an editing key (Enter/Esc/Tab are not). `changed` reports a text change.
+  void cut(Clipboard& clipboard);  // the selection to the clipboard and erased (one step); nothing without one
+  // TI.1: undo / redo (see above); false when there is nothing to undo / redo.
+  bool undo();
+  bool redo();
+  bool canUndo() const noexcept { return !undo_.empty(); }
+  bool canRedo() const noexcept { return !redo_.empty(); }
+  // Editing keys: arrows, Home/End, Backspace/Delete (Ctrl: by word), Ctrl+A/C/X/V, Ctrl+Z (undo), Ctrl+Y /
+  // Ctrl+Shift+Z (redo). Returns whether the key was an editing key (Enter/Esc/Tab are not). `changed` reports a text
+  // change.
   bool handleKey(const KeyEvent& e, Clipboard& clipboard, bool& changed);
 
   uint32_t maxBytes = 1024;
+  static constexpr size_t kMaxUndo = 200;  // the oldest steps go first
 
 private:
+  enum class Run : uint8_t { None, Type, Erase };  // what a step coalesces with (None: nothing)
+  struct Snap {
+    std::string text;
+    uint32_t caret = 0, anchor = 0;
+  };
   uint32_t prevBoundary(uint32_t i) const noexcept;
   uint32_t nextBoundary(uint32_t i) const noexcept;
   uint32_t wordLeft(uint32_t i) const noexcept;
   uint32_t wordRight(uint32_t i) const noexcept;
   void eraseSelection();
+  void insertRaw(std::string_view utf8);
+  // An edit: `before` is the state ahead of it; the history records it when the text changed (a run of `kind`
+  // continuing the last step adds nothing).
+  void recordEdit(Snap&& before, Run kind);
+  Snap snap() const { return {text_, caret_, anchor_}; }
 
   std::string text_;
   uint32_t caret_ = 0, anchor_ = 0;
+  std::vector<Snap> undo_, redo_;
+  Run run_ = Run::None;
 };
 
 // --- value controls -------------------------------------------------------------------------------------
@@ -403,9 +436,9 @@ private:
 
 // --- text edit ------------------------------------------------------------------------------------------
 // Single-line text field: click / drag to place the caret and select, double-click selects a word, Shift
-// extends; keys as TextBuffer; Enter commits (onCommit), Esc reverts to the last committed text (onCancel);
-// focus loss commits. Takes printable keys while focused (they never reach keymaps). The caret blinks with a
-// 0.53 s timer while focused (no per-frame work).
+// extends, a triple-click selects all (TextBuffer::click); keys as TextBuffer (undo / redo included); Enter commits
+// (onCommit), Esc reverts to the last committed text (onCancel); focus loss commits. Takes printable keys while focused
+// (they never reach keymaps). The caret blinks with a kCaretBlinkSeconds timer while focused (no per-frame work).
 class TextEdit : public Control {
 public:
   TextEdit(std::string name, std::string text = {});
