@@ -24,7 +24,12 @@
 //   - MX.12 FUNCTION PLOT: Out over A (a typed value through real dispatch moves it; computed once per change, never
 //     before the first paint; the live dot on the curve), a gate's vertical edge, the first letter without A, a one-pole's
 //     magnitude response, nonlinear / unstable labels, no plot on compact / no-equation / letterless faces; goldens
-//     math-plot-steps, -response, -nocurve at 1x and 2x.
+//     math-plot-steps, -response, -nocurve at 1x and 2x (the response ones in the Response view, picked on its chip).
+//   - MX.14 Z-PLANE (a response setup's default view): the chips switch (real dispatch) and the choice survives the
+//     panel's rebuild; a drag turns the camera (re-projects the cached grid, no H evaluated), up to the top-down plot
+//     (conjugate poles mirrored about the real axis), a double-click resets; small-signal / unstable / no-rest labels;
+//     the user's filter of X (bug 2026-12-08_17-25-29) plotted against X; goldens
+//     math-zplane-{biquad,topdown,unstable,smallsignal,filter} at 1x and 2x.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -44,6 +49,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/lower.h"
 #include "pq/document/math_expr.h"
+#include "pq/document/math_plot.h"
 #include "pq/document/modules.h"
 #include "pq/dsp/curve.h"
 #include "pq/ui/image.h"
@@ -363,9 +369,10 @@ struct FaceRig {
   panel::test::EquationState box() const { return *panel::test::equationState(element(2)); }
 };
 
-Image faceImage(std::string_view equation, float scale) {
+Image faceImage(std::string_view equation, float scale, const std::function<void(FaceRig&)>& before = {}) {
   FaceRig r(equation, scale);
   (void)r.render();          // the first paint acquires the feed (the tap gets a reader)
+  if (before) before(r);     // (MX.14: a view picked, the camera turned — real dispatch)
   r.stream(equation, 0.5);   // then the signals flow
   CHECK(r.face->pollVoices());
   return r.render();
@@ -1475,6 +1482,25 @@ double plotValue(const FaceRig& r, const panel::test::MathPlotState& s, float y)
   const double y0 = 4.0, y1 = e.h - 4.0;
   return s.lo + (y1 - y) / (y1 - y0) * (s.hi - s.lo);
 }
+// MX.14: a click on the plot's chip (0 Response, 1 z-plane), through the host; the chips are laid out at a paint.
+void showView(FaceRig& r, int chip) {
+  (void)r.render();
+  const panel::test::MathPlotState s = plotOf(r);
+  const Rect e = r.element(doc::kMathPlotId).rect(), c = s.chips[chip];
+  REQUIRE(c.x1 > c.x0);
+  r.d->click(r.px({e.x0 + (c.x0 + c.x1) * 0.5f, e.y0 + (c.y0 + c.y1) * 0.5f}));
+  r.d->step();
+}
+// The plot's centre (face units), and a drag from it by `by` (face units) — through the host.
+Vec2 plotCentre(const FaceRig& r) {
+  const Rect e = r.element(doc::kMathPlotId).rect();
+  return {(e.x0 + e.x1) * 0.5f, (e.y0 + e.y1) * 0.5f};
+}
+void turn(FaceRig& r, Vec2 by) {
+  const Vec2 c = plotCentre(r);
+  r.d->drag(r.px(c), r.px({c.x + by.x, c.y + by.y}), 6);
+  r.d->step();
+}
 // Types `text` into the value box of the face's row `row` (Ctrl+click: SW.7), through the host.
 void typeValue(FaceRig& r, int row, std::string_view text) {
   r.d->click(r.px(rowAt(66.0f, row)), mod::kCtrl);
@@ -1557,6 +1583,7 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
   {
     FaceRig r("A * B + y[-1] * (1 - B)", 1.0f);
     typeValue(r, 1, "0.05");
+    showView(r, 0);
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
     CHECK(s.mode == panel::test::MathPlotState::Mode::Response);
@@ -1568,6 +1595,7 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
   }
   {
     FaceRig r("tanh(A + 0.9 * y[-1])", 1.0f);
+    showView(r, 0);
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
     CHECK_FALSE(s.curve);
@@ -1575,6 +1603,7 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
   }
   {
     FaceRig r("A + y[-1]", 1.0f);
+    showView(r, 0);
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
     CHECK_FALSE(s.curve);
@@ -1601,7 +1630,156 @@ TEST_CASE("render: math-plot-steps / -response / -nocurve (MX.12: a staircase's 
   for (const float s : {1.0f, 2.0f}) {
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
     checkImage("math-plot-steps" + sfx, faceImage("floor(4 * A) / 4", s));
-    checkImage("math-plot-response" + sfx, faceImage("0.1 * A + 0.9 * y[-1]", s));
-    checkImage("math-plot-nocurve" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s));
+    checkImage("math-plot-response" + sfx, faceImage("0.1 * A + 0.9 * y[-1]", s, [](FaceRig& r) { showView(r, 0); }));
+    checkImage("math-plot-nocurve" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s, [](FaceRig& r) { showView(r, 0); }));
+  }
+}
+
+// ---- MX.14: the z-plane ---------------------------------------------------------------------------------------------
+namespace {
+constexpr const char* kBiquad = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]";  // poles 0.9 at ±27°
+}  // namespace
+
+TEST_CASE("MX.14 math face: a response setup opens on the z-plane; the chips switch (real dispatch) and the choice "
+          "survives the panel's rebuild; a static setup has neither chips nor surface") {
+  FaceRig r(kBiquad, 1.0f);
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  CHECK(s.zplane);
+  REQUIRE(s.surface);
+  CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::Exact));
+  CHECK(s.poles == 2);
+  CHECK(s.zeros == 2);
+  CHECK(s.poleAt.size() == 2);
+  CHECK(s.az == doctest::Approx(-35.0f));
+  CHECK(s.el == doctest::Approx(35.0f));
+  CHECK_FALSE(s.curve);
+  const uint64_t ev = s.evaluations;
+  showView(r, 0);
+  (void)r.render();
+  s = plotOf(r);
+  CHECK_FALSE(s.zplane);
+  CHECK(s.curve);  // (the magnitude response)
+  CHECK(s.evaluations == ev + 1);
+  // The panel rebuilt (a new equation, as the box writes it): still the Response view.
+  const doc::ops::EditResult edit = doc::ops::setMathEquation(*r.ctx.doc(), r.ctx.store().ids(), r.g, "0.5 * A + 0.5 * y[-1]");
+  REQUIRE(edit.ok());
+  REQUIRE(r.ctx.store().dispatch(edit->command).ok());
+  (void)r.render();
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.mode == panel::test::MathPlotState::Mode::Response);
+  CHECK_FALSE(s.zplane);
+  CHECK(s.curve);
+  showView(r, 1);
+  (void)r.render();
+  CHECK(plotOf(r).zplane);
+  CHECK(plotOf(r).surface);
+  // Static: no chips, no surface.
+  FaceRig st("A * (1 - B)", 1.0f);
+  (void)st.render();
+  const panel::test::MathPlotState ss = plotOf(st);
+  CHECK_FALSE(ss.zplane);
+  CHECK_FALSE(ss.surface);
+  CHECK(ss.chips[0].x1 == ss.chips[0].x0);  // (never laid out: not drawn)
+}
+
+TEST_CASE("MX.14 math face: a drag turns the z-plane (the cached grid re-projected, no H evaluated) up to the top-down "
+          "plot; a double-click resets the camera — real dispatch") {
+  FaceRig r(kBiquad, 1.0f);
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  const uint64_t ev = s.evaluations, pr = s.projections;
+  turn(r, {40.0f, 30.0f});  // +20° azimuth, +15° elevation
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.az == doctest::Approx(-15.0f));
+  CHECK(s.el == doctest::Approx(50.0f));
+  CHECK(s.evaluations == ev);      // (a turn evaluates nothing …)
+  CHECK(s.projections == pr + 1);  // (… one re-projection for the paint)
+  (void)r.render();
+  CHECK(plotOf(r).projections == pr + 1);  // (a repaint at rest: none)
+  // Up past the top: elevation stops at 90°; azimuth to 0 — the classic plot: Re to the right, Im up.
+  turn(r, {30.0f, 200.0f});
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.el == doctest::Approx(90.0f));
+  CHECK(s.az == doctest::Approx(0.0f));
+  REQUIRE(s.poleAt.size() == 2);
+  REQUIRE(s.zeroAt.size() == 2);
+  const Vec2 a = s.poleAt[0], b = s.poleAt[1];
+  CHECK(std::fabs(a.x - b.x) < 0.01f);  // (conjugates: one x, mirrored about the real axis)
+  CHECK(std::fabs(a.y - b.y) > 10.0f);
+  CHECK(std::fabs((a.y + b.y) * 0.5f - (s.zeroAt[0].y + s.zeroAt[1].y) * 0.5f) < 0.01f);  // (one real axis)
+  CHECK(a.x > s.zeroAt[0].x + 20.0f);  // (poles at Re 0.8 to the right of the zeros at Re −0.75)
+  CHECK(s.evaluations == ev);
+  // A double-click: the default camera.
+  r.d->doubleClick(r.px(plotCentre(r)));
+  r.d->step();
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.az == doctest::Approx(-35.0f));
+  CHECK(s.el == doctest::Approx(35.0f));
+}
+
+TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point; the user's filter of X (bug "
+          "2026-12-08_17-25-29: plotted against X, exact)") {
+  auto has = [](const panel::test::MathPlotState& s, std::string_view l) { return std::find(s.labels.begin(), s.labels.end(), l) != s.labels.end(); };
+  {
+    FaceRig r("tanh(A + 0.9 * y[-1])", 1.0f);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.surface);
+    CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::SmallSignal));
+    CHECK(has(s, "small-signal at rest"));
+  }
+  {
+    FaceRig r("A + 1.1 * y[-1]", 1.0f);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.surface);
+    CHECK(s.unstable);
+    CHECK(s.poleAt.size() == 1);  // (1.1: inside the rim, drawn)
+    CHECK(has(s, "unstable"));
+  }
+  {
+    FaceRig r("tanh(A + B - 2 * y[-1])", 1.0f);
+    typeValue(r, 1, "0.1");
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK_FALSE(s.surface);
+    CHECK(s.label == "nonlinear, no rest point: no z-plane");
+  }
+  {
+    FaceRig r("X - (A * X + X[-1] - A * y[-1])", 1.0f);
+    typeValue(r, 0, "0.6");  // (A's row)
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.letter == static_cast<uint32_t>('X' - 'A'));
+    CHECK(s.surface);
+    CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::Exact));
+    CHECK(s.poles == 1);
+    CHECK(s.zeros == 1);
+    CHECK(s.zeroAt.empty());                     // (the zero at 2.5: past the rim …)
+    CHECK(has(s, "1 zero beyond |z| 1.3"));      // (… counted)
+    showView(r, 0);
+    (void)r.render();
+    CHECK(plotOf(r).curve);  // (the response too: linear in X)
+  }
+}
+
+TEST_CASE("render: math-zplane-biquad / -topdown / -unstable / -smallsignal / -filter (MX.14: a resonant biquad's "
+          "surface at the default camera and from the top, an unstable pole, a nonlinear loop's small-signal pole, the "
+          "user's filter of X), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    checkImage("math-zplane-biquad" + sfx, faceImage(kBiquad, s));
+    checkImage("math-zplane-topdown" + sfx, faceImage(kBiquad, s, [](FaceRig& r) { turn(r, {70.0f, 200.0f}); }));
+    {
+      FaceRig r("A + 1.1 * y[-1]", s);  // (no stream: its Out runs away)
+      checkImage("math-zplane-unstable" + sfx, r.render());
+    }
+    checkImage("math-zplane-smallsignal" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s));
+    checkImage("math-zplane-filter" + sfx, faceImage("X - (A * X + X[-1] - A * y[-1])", s, [](FaceRig& r) { typeValue(r, 0, "0.6"); }));
   }
 }

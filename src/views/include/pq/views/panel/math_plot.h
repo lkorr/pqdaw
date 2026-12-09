@@ -23,6 +23,17 @@ struct MathPlotState {
   uint64_t evaluations = 0;       // curves computed so far (the face caches: not one per frame)
   bool dot = false;               // the live dot was drawn …
   ui::Vec2 dotAt{};               // … here (element units)
+  // MX.14: the z-plane view.
+  bool zplane = false;            // the z-plane shows (else the curve)
+  bool surface = false;           // the |H| surface was drawn (else `label` says why not)
+  uint8_t zkind = 0;              // doc::MathZKind
+  bool unstable = false;
+  size_t poles = 0, zeros = 0;    // all of them (on the floor: those within the rim, poleAt / zeroAt)
+  float az = 0.0f, el = 0.0f;     // the camera (degrees)
+  uint64_t projections = 0;       // re-projections of the cached grid so far (a turn: one per moved camera)
+  ui::Rect chips[2]{};            // Response, z-plane (element units; set at the first paint)
+  std::vector<std::string> labels;
+  std::vector<ui::Vec2> poleAt, zeroAt;  // the markers (element units)
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
 

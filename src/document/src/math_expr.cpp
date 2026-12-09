@@ -1470,6 +1470,25 @@ MathExprSimulator::MathExprSimulator(MathExpr e) : e_(std::move(e)) {
   at_.assign(e_.nodes.size(), 0);
   now_.assign(e_.nodes.size(), 0.0);
   for (const int32_t i : delayNodes_) history_[static_cast<size_t>(i)].assign(static_cast<size_t>(e_.nodes[static_cast<size_t>(i)].number), 0.0);
+  for (const int32_t i : delayNodes_) states_ += history_[static_cast<size_t>(i)].size();
+}
+
+void MathExprSimulator::state(std::span<double> out) const noexcept {
+  size_t k = 0;
+  for (const int32_t i : delayNodes_) {
+    const std::vector<double>& h = history_[static_cast<size_t>(i)];
+    const size_t at = at_[static_cast<size_t>(i)], n = h.size();
+    for (size_t j = 0; j < n && k < out.size(); ++j) out[k++] = h[(at + j) % n];
+  }
+}
+
+void MathExprSimulator::setState(std::span<const double> in) noexcept {
+  size_t k = 0;
+  for (const int32_t i : delayNodes_) {
+    std::vector<double>& h = history_[static_cast<size_t>(i)];
+    at_[static_cast<size_t>(i)] = 0;
+    for (double& x : h) x = k < in.size() ? in[k++] : 0.0;
+  }
 }
 
 void MathExprSimulator::reset() {

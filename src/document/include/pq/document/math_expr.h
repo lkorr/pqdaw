@@ -127,6 +127,12 @@ public:
   explicit MathExprSimulator(MathExpr e);
   double step(const std::array<double, kMathLetters>& values, double tolerance);
   void reset();
+  // MX.14: the state — every delay ring's slots, a fixed order (the rings in delayNodes_ order, each oldest first):
+  // stateSize() values; state() writes them to `out` (≥ stateSize()), setState() reads them back (the rings restarted at
+  // slot 0, which state() does not see). The z-plane view probes the circuit through these (math_plot.h).
+  size_t stateSize() const noexcept { return states_; }
+  void state(std::span<double> out) const noexcept;
+  void setState(std::span<const double> in) noexcept;
 
 private:
   MathExpr e_;
@@ -136,6 +142,7 @@ private:
   std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
   std::vector<double> now_;                    // by node: this sample's delayed value
   std::vector<double> in_;                     // by delay node: its operand this sample (step's scratch)
+  size_t states_ = 0;                          // the rings' slots in all
 };
 
 // The function names the grammar knows (the face's hints; the tests cover each).

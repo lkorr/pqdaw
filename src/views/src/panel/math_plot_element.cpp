@@ -14,19 +14,37 @@
 //   response   (memory in x: a delay over it, y) |H| in dB over log frequency, 20 Hz … the base rate's Nyquist
 //              (evaluated at the module's oversampled rate), dB fitted in 6 dB steps (24 … 96 dB tall). No curve when
 //              the circuit is not linear in x or its response does not decay: a short label says which.
+//   z-plane    (MX.14; a response setup's DEFAULT view — the chips `Response | z-plane` at the top right switch; the
+//              choice, the camera: view state by element id through the target, PanelTarget::viewValue: kept across
+//              rebuilds, not saved) doc::mathPlotZPlane's poles and zeros, and |H(z)| in dB as a surface over the
+//              disc |z| ≤ 1.3: a POLAR mesh (26 rings × 128 spokes — the footprint is the same at every azimuth, so a
+//              turn never rescales it, and ring 20 is the unit circle exactly, so the magnitude response traced in the
+//              curve colour lies on the mesh), heights clipped to an auto range (the 3rd … 97th percentile widened to the
+//              unit circle's, 12 … 60 dB: a pole's peak a flat plateau), each vertex tinted by height (display → signal
+//              → near white) and lit from a fixed key light, quads painter-sorted back to front. Floor: the rim, the axes
+//              and the unit circle under the mesh, each pole's shadow with a stalk up to its peak; over the mesh zeros ○
+//              where the surface meets the floor and poles × on their peaks (the range's top: drawn where the surface
+//              shows them, not hidden under it; top-down they sit at their floor positions — the classic plot), a pole
+//              on / outside the unit circle in the arm colour; roots past the rim counted in a label. Orthographic camera, az −35°, el
+//              35°; a drag turns it (0.5° per px; el 0 … 90°, 90° = the classic top-down plot), a double-click resets.
+//              Labels: "small-signal at rest" (a nonlinear circuit's linearisation), "unstable"; "order > 32" and "no
+//              rest point" draw no surface.
 //   cost       a curve is computed in the paint that first needs it — when the equation (a new element), a typed
 //              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at most
 //              15 times a second, and only when it moved — never per frame otherwise; a paint draws the cached points,
-//              rules and labels (no allocation). The tap's window is the trace scopes' (TraceTail): acquired at the
+//              rules and labels (no allocation); the z-plane's grid likewise, a turn only re-projects the cached
+//              vertices and re-sorts the quads in place (no allocation, no H evaluated). The tap's window is the trace scopes' (TraceTail): acquired at the
 //              first paint, let go after 0.5 s without one, so a face off screen computes and reads nothing.
 // UI thread only.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
@@ -73,6 +91,26 @@ double niceStep(double span) {
   return (f < 1.5 ? 1.0 : f < 3.5 ? 2.0 : f < 7.5 ? 5.0 : 10.0) * mag;
 }
 
+// ---- MX.14: the z-plane's mesh and camera ----
+constexpr int kRings = 26, kSpokes = 128, kUnitRing = 20;  // ring k at radius kRim · k / kRings: ring 20 is |z| = 1
+constexpr double kRim = 1.3;
+constexpr float kHeight = 0.75f;  // the clipped range's height (world units; the rim's radius 1.3)
+constexpr int kVerts = (kRings + 1) * kSpokes, kQuads = kRings * kSpokes;
+constexpr float kAz0 = -35.0f, kEl0 = 35.0f, kTurn = 0.5f;  // degrees; degrees per px of drag
+constexpr float kChipPx = 5.0f, kChipH = 8.0f;
+constexpr const char* kChipText[2] = {"Response", "z-plane"};
+bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
+
+// An orthographic camera: azimuth about the height axis, elevation over the floor; `scale` world → element units.
+struct Camera {
+  float ca = 1.0f, sa = 0.0f, ce = 1.0f, se = 0.0f, scale = 1.0f, ox = 0.0f, oy = 0.0f;
+  Vec2 map(float x, float y, float h, float& depth) const noexcept {
+    const float across = ca * x - sa * y, d = sa * x + ca * y;
+    depth = d * ce - h * se;  // (larger: farther)
+    return {ox + across * scale, oy - (d * se + h * ce) * scale};
+  }
+};
+
 class MathPlot final : public Element {
 public:
   explicit MathPlot(doc::PanelElement d) : Element(std::move(d)) {
@@ -114,6 +152,11 @@ public:
       if (traces_) (void)tail_.hold(*env.target, twin_);
       refresh(*env.target);
     }
+    if (zShown()) {
+      paintZ(p, th);
+      paintChips(p, th);
+      return;
+    }
     const Rect r = plot();
     // Rules (faint), the zero rules (brighter), labels — all cached at the evaluation.
     for (const float x : xRules_) p.line({x, r.y0}, {x, r.y1}, 0.6f, th.device.displayGrid);
@@ -144,10 +187,62 @@ public:
       p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, label_, 7.0f, th.device.displayText);
     }
     dl.popClip();
+    if (setup_.mode == doc::MathPlotMode::Response) paintChips(p, th);
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
+
+  // ---- MX.14: the chips, the camera ----
+  bool interactive() const noexcept override { return setup_.mode == doc::MathPlotMode::Response; }
+  // (the response view hits only on its chips — a press on the curve moves the block, as before; the z-plane turns)
+  bool hit(Vec2 l) const noexcept override {
+    if (!Element::hit(l) || setup_.mode != doc::MathPlotMode::Response) return false;
+    return zview_ || inside(chip_[0], l) || inside(chip_[1], l);
+  }
+  ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
+  bool dragging() const noexcept override { return drag_; }
+  void cancelDrag(PanelTarget& /*t*/) override { drag_ = false; }
+  bool onPointer(const FacePointer& e, PanelTarget& t) override {
+    using K = FacePointer::Kind;
+    if (setup_.mode != doc::MathPlotMode::Response) return false;
+    if (e.kind == K::Down) {
+      if (e.button != ui::PointerButton::Left) return false;
+      for (int c = 0; c < 2; ++c)
+        if (inside(chip_[c], e.local)) {
+          t.setViewValue(id(), "zplane", c == 1 ? 1.0 : 0.0);
+          drag_ = false;
+          return true;
+        }
+      if (!zview_) return false;
+      if (e.clicks >= 2) {  // back to the default camera
+        t.setViewValue(id(), "az", kAz0);
+        t.setViewValue(id(), "el", kEl0);
+        az_ = kAz0, el_ = kEl0;
+        drag_ = false;
+        return true;
+      }
+      drag_ = true;
+      from_ = e.device;
+      az0_ = az_, el0_ = el_;
+      return true;
+    }
+    if (e.kind == K::Move && drag_) {
+      const float px = 1.0f / std::max(e.uiScale, 1e-3f);  // (logical px: the same turn per pointer travel at any scale)
+      float az = az0_ + (e.device.x - from_.x) * px * kTurn;
+      az -= 360.0f * std::floor((az + 180.0f) / 360.0f);
+      const float el = std::clamp(el0_ + (e.device.y - from_.y) * px * kTurn, 0.0f, 90.0f);
+      t.setViewValue(id(), "az", az);
+      t.setViewValue(id(), "el", el);
+      az_ = az, el_ = el;
+      return true;
+    }
+    if (e.kind == K::Up && drag_) {
+      drag_ = false;
+      return true;
+    }
+    return false;
+  }
 
   // ---- the tap (the live dot, a cabled letter's value) ----
   bool pollVoices(PanelTarget& t) override {
@@ -163,7 +258,13 @@ public:
 
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     const char x[2] = {static_cast<char>('A' + setup_.letter), 0};
-    if (setup_.mode == doc::MathPlotMode::Response) {
+    if (setup_.mode == doc::MathPlotMode::Response && zview_) {
+      title = "Plot: z-plane";
+      body = std::string("The poles (x) and zeros (o) of the transfer function from ") + x +
+             " to Out (the other letters held), and its magnitude in dB as a surface over the complex plane; the unit "
+             "circle traced on it is the frequency response. A nonlinear equation shows its small-signal poles at rest. "
+             "Drag to turn (all the way up: the classic top-down plot), double-click to reset; Response shows the curve.";
+    } else if (setup_.mode == doc::MathPlotMode::Response) {
       title = "Plot: frequency response";
       body = std::string("The equation has memory in ") + x +
              ", so Out is no single function of it: its magnitude response from " + x +
@@ -188,6 +289,18 @@ public:
     s.evaluations = evaluations_;
     s.dot = dot_;
     s.dotAt = dotAt_;
+    s.zplane = zShown();
+    s.surface = surface_;
+    s.zkind = static_cast<uint8_t>(zp_.kind);
+    s.unstable = zp_.unstable;
+    s.poles = zp_.poles.size();
+    s.zeros = zp_.zeros.size();
+    s.az = az_, s.el = el_;
+    s.projections = projections_;
+    s.chips[0] = chip_[0], s.chips[1] = chip_[1];
+    for (const Label& l : labels_) s.labels.push_back(l.text);
+    s.poleAt = poleP_;
+    s.zeroAt = zeroP_;
     return s;
   }
 
@@ -239,7 +352,14 @@ private:
     const double tol = value(t, tolerance_);
     const double os = std::exp2(std::round(std::clamp(value(t, oversample_), 0.0, 3.0)));
     const double rate = t.sampleRate();
-    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_, moved = false;
+    // MX.14: the view and the camera (view state by element id: kept across the panel's rebuilds)
+    const bool z = setup_.mode == doc::MathPlotMode::Response && t.viewValue(id(), "zplane", 1.0) >= 0.5;
+    if (!drag_) {
+      az_ = static_cast<float>(t.viewValue(id(), "az", kAz0));
+      el_ = static_cast<float>(t.viewValue(id(), "el", kEl0));
+    }
+    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || z != zview_, moved = false;
+    zview_ = z;
     for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
       if (v[l] == held_[l]) continue;
       if (!live[l]) typed = true;
@@ -263,7 +383,14 @@ private:
     yZero_.reset();
     label_.clear();
     curve_ = false;
+    surface_ = false;
+    poleP_.clear();
+    zeroP_.clear();
     const Rect r = plot();
+    if (zShown()) {
+      evaluateZ();
+      return;
+    }
     if (setup_.mode == doc::MathPlotMode::Static) {
       doc::mathPlotStatic(*expr_, setup_, held_, tol_, kStaticPoints, raw_);
       double lo = std::numeric_limits<double>::infinity(), hi = -lo;
@@ -342,6 +469,224 @@ private:
     if (lo < 0.0 && hi > 0.0) yZero_ = yOf(0.0);
   }
 
+  // ---- MX.14: the z-plane ----
+  bool zShown() const noexcept { return setup_.mode == doc::MathPlotMode::Response && zview_; }
+
+  // The poles and zeros, |H| over the polar grid, its range, heights and shading (on change only).
+  void evaluateZ() {
+    using Cx = std::complex<double>;
+    zp_ = doc::mathPlotZPlane(*expr_, setup_, held_, tol_);
+    camAz_ = std::numeric_limits<float>::quiet_NaN();  // (re-project at the next paint)
+    recolour_ = true;
+    poleW_.clear();
+    zeroW_.clear();
+    const Rect r = plot();
+    labels_.push_back({{r.x0 + 1.5f, r.y0 + 3.0f}, "z-plane", 0.0f});
+    switch (zp_.kind) {
+      case doc::MathZKind::TooLarge: label_ = "order > 32: no z-plane"; return;
+      case doc::MathZKind::NoRest: label_ = "nonlinear, no rest point: no z-plane"; return;
+      case doc::MathZKind::None: label_ = "no z-plane"; return;
+      case doc::MathZKind::SmallSignal: labels_.push_back({{r.x0 + 1.5f, r.y0 + 10.0f}, "small-signal at rest", 0.0f}); break;
+      case doc::MathZKind::Exact: break;
+    }
+    if (zp_.unstable) labels_.push_back({{r.x0 + 1.5f, r.y0 + (zp_.kind == doc::MathZKind::SmallSignal ? 17.0f : 10.0f)}, "unstable", 0.0f});
+    // |H| in dB at every vertex (Horner on num / den).
+    gx_.resize(kVerts), gy_.resize(kVerts), gt_.resize(kVerts), shade_.resize(kVerts), zdb_.resize(kVerts);
+    gp_.resize(kVerts), depth_.resize(kVerts), cols_.resize(kVerts);
+    qd_.resize(kQuads), order_.resize(kQuads), idx_.resize(static_cast<size_t>(kQuads) * 6);
+    for (int q = 0; q < kQuads; ++q) order_[static_cast<size_t>(q)] = static_cast<uint32_t>(q);
+    auto horner = [](const std::vector<double>& c, Cx z) {
+      Cx v(0.0, 0.0);
+      for (const double x : c) v = v * z + x;
+      return v;
+    };
+    for (int k = 0; k <= kRings; ++k)
+      for (int a = 0; a < kSpokes; ++a) {
+        const size_t i = static_cast<size_t>(k * kSpokes + a);
+        const Cx z = std::polar(kRim * k / kRings, 2.0 * std::numbers::pi * a / kSpokes);
+        gx_[i] = static_cast<float>(z.real()), gy_[i] = static_cast<float>(z.imag());
+        const double n = std::abs(horner(zp_.num, z)), d = std::abs(horner(zp_.den, z));
+        zdb_[i] = d == 0.0 ? std::numeric_limits<double>::infinity() : n == 0.0 ? -std::numeric_limits<double>::infinity() : 20.0 * std::log10(n / d);
+      }
+    // The range: the 3rd … 97th percentile, widened to hold the unit circle's, in 6 dB steps, 12 … 60 dB (deeper: the relief
+    // flattens into a slab with pits).
+    std::vector<double> fin;
+    fin.reserve(kVerts);
+    double cLo = std::numeric_limits<double>::infinity(), cHi = -cLo;
+    for (size_t i = 0; i < zdb_.size(); ++i)
+      if (std::isfinite(zdb_[i])) {
+        fin.push_back(zdb_[i]);
+        if (i / kSpokes == kUnitRing) cLo = std::min(cLo, zdb_[i]), cHi = std::max(cHi, zdb_[i]);
+      }
+    double lo = -24.0, hi = 0.0;
+    if (!fin.empty()) {
+      auto q = [&](double f) {
+        const auto at = fin.begin() + static_cast<std::ptrdiff_t>(f * static_cast<double>(fin.size() - 1));
+        std::nth_element(fin.begin(), at, fin.end());
+        return *at;
+      };
+      lo = q(0.03), hi = q(0.97);
+      if (cHi >= cLo) lo = std::min(lo, cLo - 1.0), hi = std::max(hi, cHi + 1.0);
+      hi = std::ceil(hi / 6.0) * 6.0;
+      lo = std::clamp(std::floor(lo / 6.0) * 6.0, hi - 60.0, hi - 12.0);
+    }
+    zLo_ = lo, zHi_ = hi;
+    labels_.push_back({{r.x0 + 1.5f, r.y1 - 2.5f}, numLabel(lo) + " ... " + numLabel(hi) + " dB", 0.0f});
+    for (size_t i = 0; i < zdb_.size(); ++i) gt_[i] = static_cast<float>(std::clamp((zdb_[i] - lo) / (hi - lo), 0.0, 1.0));  // (±inf clip)
+    // Shading: a fixed key light on the height field's normal (radial × tangential), in world units.
+    const float lx = -0.45f, ly = -0.55f, lz = 0.70f, ln = std::sqrt(lx * lx + ly * ly + lz * lz);
+    for (int k = 0; k <= kRings; ++k)
+      for (int a = 0; a < kSpokes; ++a) {
+        auto at = [&](int kk, int aa) { return static_cast<size_t>(std::clamp(kk, 0, kRings) * kSpokes + (aa + kSpokes) % kSpokes); };
+        const int ka = std::max(k, 1);  // (the centre: the first ring's tangent)
+        const size_t i = at(k, a), r0 = at(k - 1, a), r1 = at(k + 1, a);
+        const size_t t0 = at(ka, a - 1), t1 = at(ka, a + 1);
+        const float rx = gx_[r1] - gx_[r0], ry = gy_[r1] - gy_[r0], rz = (gt_[r1] - gt_[r0]) * kHeight;
+        const float tx = gx_[t1] - gx_[t0], ty = gy_[t1] - gy_[t0], tz = (gt_[t1] - gt_[t0]) * kHeight;
+        float nx = ry * tz - rz * ty, ny = rz * tx - rx * tz, nz = rx * ty - ry * tx;
+        if (nz < 0.0f) nx = -nx, ny = -ny, nz = -nz;
+        const float nn = std::sqrt(nx * nx + ny * ny + nz * nz);
+        const float lit = nn > 0.0f ? std::max(0.0f, (nx * lx + ny * ly + nz * lz) / (nn * ln)) : lz / ln;
+        shade_[i] = 0.42f + 0.58f * lit;
+      }
+    // The roots on the floor (those within the rim).
+    int beyondP = 0, beyondZ = 0;
+    for (const Cx p : zp_.poles) {
+      if (std::abs(p) <= kRim) poleW_.push_back({static_cast<float>(p.real()), static_cast<float>(p.imag()), std::abs(p) >= 1.0 - 1e-12 ? 1.0f : 0.0f});
+      else ++beyondP;
+    }
+    for (const Cx z : zp_.zeros) {
+      if (std::abs(z) <= kRim) zeroW_.push_back({static_cast<float>(z.real()), static_cast<float>(z.imag()), 0.0f});
+      else ++beyondZ;
+    }
+    poleP_.resize(poleW_.size());
+    poleFloorP_.resize(poleW_.size());
+    zeroP_.resize(zeroW_.size());
+    if (beyondP + beyondZ > 0) {
+      std::string s;
+      if (beyondP > 0) s += std::to_string(beyondP) + (beyondP == 1 ? " pole" : " poles");
+      if (beyondZ > 0) s += (s.empty() ? "" : ", ") + std::to_string(beyondZ) + (beyondZ == 1 ? " zero" : " zeros");
+      labels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, s + " beyond |z| 1.3", 1.0f});
+    }
+    surface_ = true;
+  }
+
+  // The camera's projection of the cached grid, the quads sorted back to front (in place: no allocation).
+  void project() {
+    ++projections_;
+    camAz_ = az_, camEl_ = el_;
+    const Rect r = plot();
+    const float a = az_ * std::numbers::pi_v<float> / 180.0f, e = el_ * std::numbers::pi_v<float> / 180.0f;
+    Camera c;
+    c.ca = std::cos(a), c.sa = std::sin(a), c.ce = std::cos(e), c.se = std::sin(e);
+    // (the disc's footprint: ±rim across at every azimuth; up from −rim·sin el to rim·sin el + height·cos el)
+    const float rim = static_cast<float>(kRim), top = rim * c.se + kHeight * c.ce, bottom = -rim * c.se;
+    c.scale = std::min(r.width() / (2.0f * rim), (r.height() - 2.0f) / std::max(top - bottom, 1e-3f));
+    c.ox = (r.x0 + r.x1) * 0.5f;
+    c.oy = (r.y0 + r.y1) * 0.5f + (top + bottom) * 0.5f * c.scale;
+    for (size_t i = 0; i < gp_.size(); ++i) gp_[i] = c.map(gx_[i], gy_[i], gt_[i] * kHeight, depth_[i]);
+    auto v = [](int k, int s) { return static_cast<uint32_t>(k * kSpokes + (s % kSpokes)); };
+    for (int k = 0; k < kRings; ++k)
+      for (int s = 0; s < kSpokes; ++s)
+        qd_[static_cast<size_t>(k * kSpokes + s)] =
+            depth_[v(k, s)] + depth_[v(k, s + 1)] + depth_[v(k + 1, s)] + depth_[v(k + 1, s + 1)];
+    std::sort(order_.begin(), order_.end(), [&](uint32_t x, uint32_t y) { return qd_[x] > qd_[y]; });
+    size_t o = 0;
+    for (const uint32_t q : order_) {
+      const int k = static_cast<int>(q) / kSpokes, s = static_cast<int>(q) % kSpokes;
+      const uint32_t a0 = v(k, s), a1 = v(k, s + 1), b0 = v(k + 1, s), b1 = v(k + 1, s + 1);
+      idx_[o++] = a0, idx_[o++] = b0, idx_[o++] = b1;
+      idx_[o++] = a0, idx_[o++] = b1, idx_[o++] = a1;
+    }
+    // The floor (rim, unit circle, axes), the trace on the unit ring, the roots.
+    float d = 0.0f;
+    for (int s = 0; s <= kSpokes; ++s) {
+      const size_t i = v(kUnitRing, s);
+      const float cx = gx_[i], cy = gy_[i];
+      rimP_[static_cast<size_t>(s)] = c.map(cx * rim, cy * rim, 0.0f, d);
+      unitP_[static_cast<size_t>(s)] = c.map(cx, cy, 0.0f, d);
+      traceP_[static_cast<size_t>(s)] = gp_[i];
+      traceBack_[static_cast<size_t>(s)] = depth_[i] > 0.0f;
+    }
+    axes_[0] = c.map(-rim, 0.0f, 0.0f, d), axes_[1] = c.map(rim, 0.0f, 0.0f, d);
+    axes_[2] = c.map(0.0f, -rim, 0.0f, d), axes_[3] = c.map(0.0f, rim, 0.0f, d);
+    for (size_t i = 0; i < poleW_.size(); ++i) {  // (a pole on its peak — the range's top — its shadow on the floor)
+      poleP_[i] = c.map(poleW_[i][0], poleW_[i][1], kHeight, d);
+      poleFloorP_[i] = c.map(poleW_[i][0], poleW_[i][1], 0.0f, d);
+    }
+    for (size_t i = 0; i < zeroW_.size(); ++i) zeroP_[i] = c.map(zeroW_[i][0], zeroW_[i][1], 0.0f, d);
+  }
+
+  void paintZ(ui::FacePainter& p, const ui::Theme& th) {
+    const Rect r = plot();
+    for (const Label& l : labels_)
+      p.textAligned(l.at, l.text, kLabelPx, l.text == "unstable" ? th.accent.arm : th.device.displayText, l.align);
+    if (!surface_) {
+      if (!label_.empty()) p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, label_, 7.0f, th.device.displayText);
+      return;
+    }
+    if (!(camAz_ == az_ && camEl_ == el_)) project();
+    if (const uint64_t key = (static_cast<uint64_t>(th.device.display) << 32) | th.face.signal; recolour_ || key != colourKey_) {
+      // Height tint: deep (the display toward the signal colour) → the signal colour → near white; lit.
+      const Rgba c0 = ui::lerp(th.device.display, th.face.signal, 0.22f), c1 = th.face.signal, c2 = ui::lerp(th.face.signal, ui::rgba(255, 255, 255), 0.75f);
+      for (size_t i = 0; i < cols_.size(); ++i) {
+        const float t = gt_[i];
+        const Rgba c = t < 0.5f ? ui::lerp(c0, c1, t * 2.0f) : ui::lerp(c1, c2, (t - 0.5f) * 2.0f);
+        cols_[i] = ui::withAlpha(ui::scaleRgb(c, shade_[i]), 238);
+      }
+      recolour_ = false;
+      colourKey_ = key;
+    }
+    // Floor under the mesh: the rim, the axes, the unit circle.
+    p.polyline(rimP_, 0.6f, th.device.displayGrid);
+    p.line(axes_[0], axes_[1], 0.6f, th.device.displayGridMajor);
+    p.line(axes_[2], axes_[3], 0.6f, th.device.displayGridMajor);
+    p.polyline(unitP_, 0.8f, th.device.displayGridMajor);
+    for (size_t i = 0; i < poleP_.size(); ++i) {  // (each pole's shadow and the stalk up to its peak: under the mesh)
+      p.line(poleFloorP_[i], poleP_[i], 0.6f, th.device.displayGridMajor);
+      p.disc(poleFloorP_[i], 1.0f, th.device.displayGridMajor);
+    }
+    p.mesh(gp_, cols_, idx_);
+    // The unit circle on the surface: the magnitude response wrapped round (the far half dimmer).
+    const Rgba c = th.device.curve;
+    for (size_t s = 0; s < traceP_.size(); ++s) traceCols_[s] = traceBack_[s] ? ui::mulAlpha(c, 0.55f) : c;
+    p.polyline(traceP_, 3.2f, ui::mulAlpha(c, 0.12f));
+    p.polylineCols(traceP_, traceCols_, 1.3f);
+    // Zeros ○ where the surface meets the floor, poles × on their peaks (their shadows on the floor below), drawn over
+    // the mesh so they are always seen, dark-edged for contrast on the bright top.
+    const Rgba edge = ui::withAlpha(th.device.display, 220), ink = ui::rgba(255, 255, 255, 240);
+    for (const Vec2 z : zeroP_) {
+      p.ring(z, 2.4f, 2.2f, edge);
+      p.ring(z, 2.4f, 1.0f, ink);
+    }
+    for (size_t i = 0; i < poleP_.size(); ++i) {
+      const Vec2 q = poleP_[i];
+      const Rgba col = poleW_[i][2] > 0.5f ? th.accent.arm : ink;
+      constexpr float k = 2.4f;
+      for (const float w : {2.4f, 1.1f}) {
+        p.line({q.x - k, q.y - k}, {q.x + k, q.y + k}, w, w > 2.0f ? edge : col);
+        p.line({q.x - k, q.y + k}, {q.x + k, q.y - k}, w, w > 2.0f ? edge : col);
+      }
+    }
+  }
+
+  // `Response | z-plane` at the top right (their rects kept for the hit test).
+  void paintChips(ui::FacePainter& p, const ui::Theme& th) {
+    const Rect r = plot();
+    float x = r.x1 - 1.0f;
+    for (int c = 1; c >= 0; --c) {
+      const float w = p.textWidth(kChipText[c], kChipPx) + 6.0f;
+      chip_[c] = {x - w, r.y0 + 1.0f, x, r.y0 + 1.0f + kChipH};
+      x -= w + 2.0f;
+    }
+    const int on = zview_ ? 1 : 0;
+    for (int c = 0; c < 2; ++c) {
+      const Rect& k = chip_[c];
+      p.roundedRect(k, 2.0f, c == on ? ui::mulAlpha(th.device.curve, 0.22f) : ui::withAlpha(th.device.display, 200));
+      p.textAligned({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f}, kChipText[c], kChipPx, c == on ? th.device.curve : th.device.displayText, 0.5f);
+    }
+  }
+
   std::optional<doc::MathExpr> expr_;
   doc::MathPlotSetup setup_;
   std::vector<uint32_t> letters_;  // the face's letters, in row (slot) order
@@ -368,6 +713,26 @@ private:
   std::string label_;
   double lo_ = -1.0, hi_ = 1.0;
   bool curve_ = false;
+  // MX.14: the z-plane — the view, the camera, the cached grid (sized once) and its projection.
+  bool zview_ = true, drag_ = false, surface_ = false, recolour_ = true;
+  Vec2 from_{};
+  float az_ = kAz0, el_ = kEl0, az0_ = 0.0f, el0_ = 0.0f;
+  float camAz_ = std::numeric_limits<float>::quiet_NaN(), camEl_ = 0.0f;
+  uint64_t projections_ = 0, colourKey_ = 0;
+  doc::MathZPlane zp_;
+  double zLo_ = 0.0, zHi_ = 0.0;
+  std::vector<float> gx_, gy_, gt_, shade_, depth_, qd_;  // by vertex (gt_: height 0 … 1); qd_ by quad: its depth
+  std::vector<double> zdb_;
+  std::vector<Vec2> gp_;
+  std::vector<Rgba> cols_;
+  std::vector<uint32_t> order_, idx_;  // quads back to front; their triangles
+  std::array<Vec2, kSpokes + 1> rimP_{}, unitP_{}, traceP_{};
+  std::array<Rgba, kSpokes + 1> traceCols_{};
+  std::array<bool, kSpokes + 1> traceBack_{};
+  std::array<Vec2, 4> axes_{};
+  std::vector<std::array<float, 3>> poleW_, zeroW_;  // x, y on the floor; poles: 1 = on / outside the unit circle
+  std::vector<Vec2> poleP_, poleFloorP_, zeroP_;
+  std::array<Rect, 2> chip_{};
   bool dot_ = false;
   Vec2 dotAt_{};
 };

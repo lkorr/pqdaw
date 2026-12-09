@@ -287,7 +287,11 @@ Order: MX.9 → MX.10 ‖ MX.11 → MX.12.
 User: "if it's [a curve] with memory, e.g. an IIR filter, display a poles / complex-plane diagram, a 3D image, since the
 curve won't show." Note: an IIR filter is LINEAR with memory; poles and zeros exist only for linear time-invariant
 circuits. A nonlinear circuit with memory gets the poles of its small-signal linearisation, labelled as such.
-- **When**: every RESPONSE setup (mathPlotSetup: memory in the plotted letter or y). The `mathplot` element gains two
+- **When**: every RESPONSE setup (mathPlotSetup: memory in the plotted letter or y). **Plotted letter of a RESPONSE
+  setup** (added 2026-12-08, bug 2026-12-08_17-25-29): the first letter read through a delay (X[-n] / z^-n over an
+  expression that reads it; y ignored) — the signal a filter filters: `X - (A * X + X[-1] - A * y[-1])` is a filter of
+  X with coefficient A (linear in X, not in A; plotted against A it read "nonlinear"). None delayed (only y): A, else
+  the first letter, as before. Static setups unchanged. The `mathplot` element gains two
   chips, `Response | z-plane`; z-plane is the default for RESPONSE setups (the user's ask); the choice is view state
   (per module instance, not saved). Static setups unchanged.
 - **Extraction (document, `math_plot.{h,cpp}`)**: state space by probing `MathExprSimulator` — the state vector is every
@@ -299,6 +303,10 @@ circuits. A nonlinear circuit with memory gets the poles of its small-signal lin
   pairs closer than 1e-9 × scale (non-minimal realisations: unobservable ring slots); leading zeros/poles at z = 0 from
   pure delay kept (they are real). Order cap 32 states → "order > 32: no z-plane" label. Unstable circuits STILL show
   (that is the point: the pole outside |z| = 1 is drawn), labelled "unstable".
+- **As built**: the mesh is POLAR over the disc |z| ≤ 1.3 (26 rings × 128 spokes, ring 20 = the unit circle exactly)
+  instead of a square grid: the footprint is the same at every azimuth (a turn never rescales the view) and the traced
+  unit circle lies on mesh vertices. The realisation is made minimal (Krylov reductions) before the characteristic
+  polynomial, so redundant ring slots never reach the root finder; the 1e-9 cancellation stays as a safety net.
 - **Surface (views, `math_plot_element.cpp`)**: |H(z)| in dB over Re, Im ∈ [−1.3, 1.3], a ~48 × 48 grid evaluated by
   Horner on num / den, clipped to an auto range (≤ 100 dB span, peaks at poles clipped flat), height-tinted mesh
   (filled quads painter-sorted, or wireframe if the panel renderer has no filled polygons — check), the unit circle
