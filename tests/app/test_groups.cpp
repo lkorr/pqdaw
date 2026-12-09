@@ -646,14 +646,22 @@ TEST_CASE("groups-fix1: the last block off — Utility → Saturator (off); the 
   }
 }
 
+// BP.1 (lower.h "Free devices"): a switched-off block passes its main input on in a circuit only where that input takes
+// what its output gives. A Wavetable's chain input is a PHASE: switched off in a circuit it gives its default (silence),
+// while the chain still passes it by — grouping would change the sound, so Ctrl+G refuses that series (it used to round
+// trip when every switched-off free block passed its input on).
 TEST_CASE("groups-fix1: switched-off blocks inside a series pass their signal on, in a group as in the chain") {
-  SUBCASE("engines, at the note source: Wavetable → Wavetable (off) → Envelope") {
+  SUBCASE("engines, at the note source: Wavetable → Wavetable (off) → Envelope is refused (BP.1: an oscillator off is silent in a circuit)") {
     DocumentStore store;
     const Lead l = leadTrack(store, {"wavetable", "wavetable", "envelope"});
     REQUIRE(store.dispatch(playback_fixture::inUnits(store, SetDeviceParam{l.devs[0], "position", 0.5})).ok());
     REQUIRE(store.dispatch(playback_fixture::inUnits(store, SetDeviceParam{l.devs[2], "release", 0.05})).ok());
     REQUIRE(store.dispatch(SetDeviceActive{l.devs[1], false}).ok());
-    (void)roundTrip(store, {l.devs[0], l.devs[1], l.devs[2]}, "WT -> WT (off) -> Envelope", 48000);
+    auto e = group(store, {l.devs[0], l.devs[1], l.devs[2]});
+    CHECK_FALSE(e.ok());
+    // Switched on, the same series round trips.
+    REQUIRE(store.dispatch(SetDeviceActive{l.devs[1], true}).ok());
+    (void)roundTrip(store, {l.devs[0], l.devs[1], l.devs[2]}, "WT -> WT -> Envelope", 48000);
   }
 }
 

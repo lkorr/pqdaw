@@ -497,3 +497,52 @@ TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1
     }
   }
 }
+
+TEST_CASE("BP.1 bypass button on a compact face (real dispatch): it shows while the pointer is over the inner module; a "
+          "click bypasses that module, one undo step; render math-area-bypass-hover-1x") {
+  AreaUi u(kEquation, 1200, 800, 1.0f);
+  REQUIRE(u.d.enableGpu().ok());
+  u.zoomIn(1.0);
+  const uint32_t k = u.kid("sin(A)");
+  const Node n = u.pp().nodes[k];  // (a copy: the model is rebuilt by every edit)
+  CHECK(n.bypassable);
+  CHECK(n.bypassHover);  // a compact face: no header, the button on hover
+  CHECK_FALSE(u.node().bypassHover);  // the outer face: always
+  LaneRect r;
+  REQUIRE(u.view().bypassButton(n, r));
+  const Vec2 at = u.dev({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f});
+  u.d.move(at);
+  u.d.step();
+  CHECK(u.canvas().info().title == "Bypass (on)");
+  {
+    u.d.advance(0.3);
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const Vec2 a = u.dev({n.x - 6.0f * n.scale, n.y - 6.0f * n.scale}), b = u.dev({n.x + n.w + 6.0f * n.scale, n.y + n.h + 6.0f * n.scale});
+    const ui::IRect cr = u.canvas().rect();
+    const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right());
+    const int32_t iy0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
+    const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), ix0 + 1, cr.right());
+    const int32_t iy1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), iy0 + 1, cr.bottom());
+    Image out;
+    out.width = static_cast<uint32_t>(ix1 - ix0);
+    out.height = static_cast<uint32_t>(iy1 - iy0);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+        std::copy(p, p + 4, out.pixel(x, y));
+      }
+    checkImage("math-area-bypass-hover-1x", out);
+  }
+  const size_t h0 = u.history();
+  const std::string eq = u.equation();
+  u.d.click(at);
+  u.d.step();
+  CHECK_FALSE(doc::findDevice(*u.ctx.doc(), n.device).device->active);
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+  u.d.step();
+  CHECK(doc::findDevice(*u.ctx.doc(), n.device).device->active);
+  CHECK(u.equation() == eq);
+}

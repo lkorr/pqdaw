@@ -1934,6 +1934,38 @@ bool ProjectPatchView::toggleDevicesActive(std::span<const doc::DeviceId> device
   return apply(doc::ops::toggleDevicesActive(*ctx_.doc(), devices), "Device Activator");
 }
 
+bool ProjectPatchView::bypassButton(const Node& n, LaneRect& out) const noexcept {
+  if (n.kind != NodeKind::Device || !n.bypassable || n.folded || !n.device.valid()) return false;
+  if (n.device == scope_) return false;  // a group's own circuit in the Device view: its title bar has the activator
+  constexpr float kHit = 16.0f, kGap = 2.0f;  // the hit box (world units at the face's scale), as the strips' buttons
+  if (n.group && n.groupOpen) {  // the capsule's title strip, left of its panel-window button (where it has one)
+    const LaneRect p = panelButtonRect(n);
+    const float dx = embedded() ? 0.0f : kHit + 4.0f;
+    out = {p.x0 - dx, p.y0, p.x1 - dx, p.y1};
+    return true;
+  }
+  const float k = n.scale > 0.0f ? n.scale : 1.0f;
+  const float x1 = n.x + n.w, y0 = n.y;
+  if (n.editor || n.pluginFace) {  // left of the title strip's buttons (editor: configure, keys, pop-out, close)
+    const float skip = n.editor ? 4.0f * (kHit + kGap) : kHit + kGap;
+    const float r = x1 - (kGap + skip) * k;
+    out = {r - kHit * k, y0 + kGap * k, r, y0 + (kGap + kHit) * k};
+    return true;
+  }
+  constexpr float kCorner = 14.0f, kInset = 2.0f;  // a face's top-right corner (no header: over its plate)
+  out = {x1 - (kInset + kCorner) * k, y0 + kInset * k, x1 - kInset * k, y0 + (kInset + kCorner) * k};
+  return true;
+}
+
+bool ProjectPatchView::bypassPress(uint32_t node) {
+  if (node >= patch_.nodes.size()) return false;
+  const doc::DeviceId d = patch_.nodes[node].device;
+  if (!d.valid()) return false;
+  std::vector<doc::DeviceId> sel = selectedDevices();
+  if (std::find(sel.begin(), sel.end(), d) == sel.end()) sel.assign(1, d);
+  return toggleDevicesActive(sel);
+}
+
 std::vector<doc::DeviceId> ProjectPatchView::selectedDevices() const {
   std::vector<doc::DeviceId> out;
   if (selectedGroup_.valid()) out.push_back(selectedGroup_);  // TX.groups: an opened capsule (no scene node)
