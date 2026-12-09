@@ -8,6 +8,7 @@
 #include <complex>
 #include <limits>
 #include <numbers>
+#include <optional>
 
 namespace pq::doc {
 
@@ -144,11 +145,19 @@ Poly combine(const Poly* a, double sa, const Poly* b, double sb, uint32_t shift 
 }
 
 // What x and y do to one node: its value is P·x + Q·y (small signal).
+// MX.17 (a program's line): besides x and its own y a line reads other LINES — `more[k]`: what line-source k does to
+// the node (empty for an expression).
 struct Lin {
   Poly p, q;
+  std::vector<Poly> more;
 };
 Lin combine(const Lin& a, double sa, const Lin* b, double sb, uint32_t shift = 0) {
-  return {combine(&a.p, sa, b != nullptr ? &b->p : nullptr, sb, shift), combine(&a.q, sa, b != nullptr ? &b->q : nullptr, sb, shift)};
+  Lin out{combine(&a.p, sa, b != nullptr ? &b->p : nullptr, sb, shift), combine(&a.q, sa, b != nullptr ? &b->q : nullptr, sb, shift), {}};
+  const size_t n = std::max(a.more.size(), b != nullptr ? b->more.size() : size_t{0});
+  out.more.resize(n);
+  for (size_t k = 0; k < n; ++k)
+    out.more[k] = combine(k < a.more.size() ? &a.more[k] : nullptr, sa, b != nullptr && k < b->more.size() ? &b->more[k] : nullptr, sb, shift);
+  return out;
 }
 
 struct Linearise {
@@ -157,14 +166,30 @@ struct Linearise {
   std::vector<char> constant;
   std::vector<char> dep;               // x or y below the node (through delays too)
   std::array<double, kMathLetters> v;  // the letters, x = 0
+  // What each letter is: −1 held, 0 x, 1 + k line-source k (MX.17: a program's line reading other lines).
+  std::array<int32_t, kMathLetters> source;
+  size_t lines = 0;  // the line-sources
 
   Linearise(const MathExpr& ex, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double t)
-      : e(ex), tol(t), constant(mathExprConstantNodes(ex)), dep(ex.nodes.size(), 0), v(values) {
-    v[s.letter] = 0.0;
+      : Linearise(ex, oneSource(s.letter), 0, zeroed(values, s.letter), t) {}
+  static std::array<int32_t, kMathLetters> oneSource(uint32_t letter) {
+    std::array<int32_t, kMathLetters> src;
+    src.fill(-1);
+    src[letter] = 0;
+    return src;
+  }
+  static std::array<double, kMathLetters> zeroed(std::array<double, kMathLetters> values, uint32_t letter) {
+    values[letter] = 0.0;
+    return values;
+  }
+  // `values`: every letter at the operating point (x: 0; a line-source: that line's rest value).
+  Linearise(const MathExpr& ex, const std::array<int32_t, kMathLetters>& src, size_t lineSources,
+            const std::array<double, kMathLetters>& values, double t)
+      : e(ex), tol(t), constant(mathExprConstantNodes(ex)), dep(ex.nodes.size(), 0), v(values), source(src), lines(lineSources) {
     const size_t n = static_cast<size_t>(e.root) + 1;
     for (size_t i = 0; i < n; ++i) {
       const MathNode& m = e.nodes[i];
-      bool d = (m.op == MathOp::Variable && m.letter == s.letter) || m.op == MathOp::Output;
+      bool d = (m.op == MathOp::Variable && source[m.letter] >= 0) || m.op == MathOp::Output;
       for (const int32_t a : m.args) d = d || dep[static_cast<size_t>(a)] != 0;
       dep[i] = d ? 1 : 0;
     }
@@ -195,7 +220,14 @@ struct Linearise {
       const auto R = [&](size_t k) { return r[static_cast<size_t>(m.args[k])]; };
       Lin& out = lin[i];
       switch (m.op) {
-        case MathOp::Variable: out.p = {{0, 1.0}}; continue;
+        case MathOp::Variable:
+          if (source[m.letter] == 0) {
+            out.p = {{0, 1.0}};
+          } else {
+            out.more.resize(lines);
+            out.more[static_cast<size_t>(source[m.letter] - 1)] = {{0, 1.0}};
+          }
+          continue;
         case MathOp::Output: out.q = {{0, 1.0}}; continue;
         case MathOp::Neg: out = combine(A(0), -1.0, nullptr, 0.0); continue;
         case MathOp::Add:
@@ -407,6 +439,198 @@ MathTransfer mathPlotTransfer(const MathExpr& e, const MathPlotSetup& s, const s
   return t;
 }
 
+// ---- MX.17: a program's transfer function (math_plot.h "MX.17") --------------------------------------------------------
+namespace {
+
+Poly mul(const Poly& a, const Poly& b) {
+  Poly out;
+  for (const MathTerm& x : a) {
+    Poly shifted;
+    shifted.reserve(b.size());
+    for (const MathTerm& y : b) shifted.push_back({x.k + y.k, x.c * y.c});
+    out = combine(&out, 1.0, &shifted, 1.0);
+  }
+  return out;
+}
+
+// num / den as a MathTransfer of `kind` (den's constant term made 1; a common pure delay taken out).
+MathTransfer finished(Poly num, Poly den, MathZKind kind) {
+  MathTransfer t;
+  clean(num);
+  clean(den);
+  if (den.empty()) return t;
+  if (const uint32_t low = den.front().k; low > 0) {  // z^-low a factor of den: of num too, or H is no transfer
+    if (!num.empty() && num.front().k < low) return t;
+    for (MathTerm& x : num) x.k -= low;
+    for (MathTerm& x : den) x.k -= low;
+  }
+  const double c0 = den.front().c;
+  for (MathTerm& x : num) x.c /= c0;
+  for (MathTerm& x : den) x.c /= c0;
+  den.front().c = 1.0;
+  t.kind = kind;
+  t.num = std::move(num);
+  t.den = std::move(den);
+  double feedback = 0.0;
+  for (const MathTerm& x : t.den) {
+    t.order = std::max(t.order, x.k);
+    if (x.k > 0) feedback += std::fabs(x.c);
+  }
+  for (const MathTerm& x : t.num) t.order = std::max(t.order, x.k);
+  t.stableBound = feedback < 1.0;
+  t.gain = t.num.empty() ? 0.0 : t.num.front().c;
+  return t;
+}
+
+}  // namespace
+
+MathPlotSetup mathPlotSetup(const MathScript& s) {
+  if (s.lines.empty()) return {};
+  if (s.single()) return mathPlotSetup(s.lines[0].expr);
+  if (const std::optional<MathExpr> flat = mathScriptFlatten(s)) return mathPlotSetup(*flat);
+  MathPlotSetup out;
+  if (s.variables == 0) return out;
+  // The first input read through a delay on any line (the signal the filter filters); none (the memory is all in
+  // lines: a state-variable filter): X when the program reads it (the signal by convention), else A, else the first.
+  uint32_t mem = 0;
+  for (const MathScriptLine& line : s.lines) {
+    const MathExpr& e = line.expr;
+    if (e.root < 0) continue;
+    const size_t n = static_cast<size_t>(e.root) + 1;
+    std::vector<uint32_t> reads(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+      const MathNode& m = e.nodes[i];
+      if (m.op == MathOp::Variable && line.reads[m.letter] < 0) reads[i] = 1u << m.letter;
+      for (const int32_t a : m.args) reads[i] |= reads[static_cast<size_t>(a)];
+      if (m.op == MathOp::Delay) mem |= reads[i];
+    }
+  }
+  mem &= s.variables;
+  out.mode = MathPlotMode::Response;
+  out.letter = mem != 0 ? static_cast<uint32_t>(std::countr_zero(mem))
+               : s.uses('X' - 'A') ? static_cast<uint32_t>('X' - 'A') : s.uses(0) ? 0u : static_cast<uint32_t>(std::countr_zero(s.variables));
+  return out;
+}
+
+MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, const std::array<double, kMathLetters>& values,
+                              double tolerance) {
+  if (s.lines.empty() || setup.mode != MathPlotMode::Response) return {};
+  if (s.single()) return mathPlotTransfer(s.lines[0].expr, setup, values, tolerance);
+  if (const std::optional<MathExpr> flat = mathScriptFlatten(s)) return mathPlotTransfer(*flat, setup, values, tolerance);
+  const size_t n = s.lines.size();
+  // The lines x reaches (through any read, delayed or not).
+  std::vector<char> dep(n, 0);
+  for (bool more = true; more;) {
+    more = false;
+    for (size_t i = 0; i < n; ++i) {
+      if (dep[i] != 0) continue;
+      const MathScriptLine& line = s.lines[i];
+      bool d = false;
+      for (uint32_t l = 0; l < kMathLetters && !d; ++l)
+        if (line.expr.uses(l)) d = line.reads[l] < 0 ? l == setup.letter : dep[static_cast<size_t>(line.reads[l])] != 0;
+      if (d) dep[i] = 1, more = true;
+    }
+  }
+  if (dep[n - 1] == 0) return finished({}, {{0, 1.0}}, MathZKind::Exact);  // x never reaches Out: H = 0
+  // The operating point: the program's reference with x = 0, run until every line stands still.
+  std::array<double, kMathLetters> v = values;
+  v[setup.letter] = 0.0;
+  MathScriptSimulator sim(s);
+  sim.setRate(s.lines[0].expr.rate);
+  std::vector<double> at(n, 0.0);
+  bool settled = false;
+  uint32_t longest = 1;
+  for (const MathScriptLine& line : s.lines)
+    for (const MathNode& m : line.expr.nodes)
+      if (m.op == MathOp::Delay) longest = std::max(longest, static_cast<uint32_t>(m.number));
+  const uint32_t most = std::min<uint32_t>(1u << 16, 64u * longest + 4096u);
+  for (uint32_t step = 0, still = 0; step < most && !settled; ++step) {
+    (void)sim.step(v, tolerance);
+    bool same = true;
+    for (size_t i = 0; i < n; ++i) {
+      const double x = sim.line(i);
+      same = same && std::isfinite(x) && std::fabs(x - at[i]) <= 1e-12 * std::max(1.0, std::fabs(x));
+      at[i] = x;
+    }
+    still = same ? still + 1 : 0;
+    settled = still > longest;
+  }
+  // The lines x reaches, in order (the last line last): their rows of the system.
+  std::vector<int32_t> index(n, -1);
+  std::vector<size_t> rows;
+  for (size_t i = 0; i < n; ++i)
+    if (dep[i] != 0) {
+      index[i] = static_cast<int32_t>(rows.size());
+      rows.push_back(i);
+    }
+  const size_t m = rows.size();
+  std::vector<std::vector<Poly>> A(m, std::vector<Poly>(m));
+  std::vector<Poly> b(m);
+  auto build = [&](bool exact) {
+    for (size_t a = 0; a < m; ++a) {
+      const MathScriptLine& line = s.lines[rows[a]];
+      std::array<int32_t, kMathLetters> source;
+      source.fill(-1);
+      std::array<double, kMathLetters> lv = v;
+      for (uint32_t l = 0; l < kMathLetters; ++l) {
+        if (!line.expr.uses(l)) continue;
+        if (line.reads[l] < 0) {
+          if (l == setup.letter) source[l] = 0;
+          continue;
+        }
+        const size_t from = static_cast<size_t>(line.reads[l]);
+        lv[l] = at[from];
+        if (dep[from] != 0) source[l] = 1 + index[from];
+      }
+      const Linearise L(line.expr, source, m, lv, tolerance);
+      std::vector<double> r;
+      rest(line.expr, L.constant, lv, tolerance, at[rows[a]], r);
+      std::vector<Lin> lin;
+      if (!L.run(r, exact, lin)) return false;
+      Lin& root = lin[static_cast<size_t>(line.expr.root)];
+      root.more.resize(m);
+      // L_a = p · x + q · L_a + Σ more[c] · L_c   →   row a: (1 − q) L_a − Σ more[c] L_c = p x
+      for (size_t c = 0; c < m; ++c) A[a][c] = combine(nullptr, 0.0, &root.more[c], -1.0);
+      const Poly one{{0, 1.0}};
+      A[a][a] = combine(&one, 1.0, &root.q, -1.0);
+      A[a][a] = combine(&A[a][a], 1.0, &root.more[a], -1.0);
+      b[a] = root.p;
+    }
+    return true;
+  };
+  MathZKind kind = MathZKind::Exact;
+  if (!build(true)) {
+    MathTransfer none;
+    none.kind = MathZKind::NoRest;
+    if (!settled) return none;
+    if (!build(false)) return none;
+    kind = MathZKind::SmallSignal;
+  }
+  // Elimination, cross-multiplying (no division of polynomials): row r ← A[k][k] · row r − A[r][k] · row k.
+  for (size_t k = 0; k + 1 < m; ++k) {
+    if (A[k][k].empty()) {
+      size_t swap = k + 1;
+      while (swap + 1 < m && A[swap][k].empty()) ++swap;  // (never the last row: its variable is the answer)
+      if (swap + 1 >= m || A[swap][k].empty()) continue;
+      std::swap(A[k], A[swap]);
+      std::swap(b[k], b[swap]);
+    }
+    for (size_t r = k + 1; r < m; ++r) {
+      if (A[r][k].empty()) continue;
+      const Poly f = A[r][k], piv = A[k][k];
+      for (size_t c = k; c < m; ++c) {
+        const Poly x = mul(piv, A[r][c]), y = mul(f, A[k][c]);
+        A[r][c] = combine(&x, 1.0, &y, -1.0);
+        clean(A[r][c]);
+      }
+      const Poly x = mul(piv, b[r]), y = mul(f, b[k]);
+      b[r] = combine(&x, 1.0, &y, -1.0);
+      clean(b[r]);
+    }
+  }
+  return finished(std::move(b[m - 1]), std::move(A[m - 1][m - 1]), kind);
+}
+
 // ---- roots ----------------------------------------------------------------------------------------------------------
 namespace {
 
@@ -547,8 +771,12 @@ MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::
 MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
                               double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db,
                               std::span<double> phase) {
+  return mathPlotResponse(mathPlotTransfer(e, s, values, tolerance), sampleRate, hz, db, phase);
+}
+
+MathResponse mathPlotResponse(const MathTransfer& t, double sampleRate, std::span<const double> hz, std::span<double> db,
+                              std::span<double> phase) {
   MathResponse r;
-  const MathTransfer t = mathPlotTransfer(e, s, values, tolerance);
   r.order = t.order;
   if (t.kind != MathZKind::Exact || sampleRate <= 0.0) {
     r.kind = MathResponseKind::Nonlinear;

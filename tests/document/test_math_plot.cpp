@@ -22,6 +22,8 @@
 
 #include "pq/document/math_expr.h"
 #include "pq/document/math_plot.h"
+#include "pq/document/modules.h"
+#include "pq/document/serialize.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -591,4 +593,172 @@ TEST_CASE("BR.Y transfer: a short H's value by Horner equals the direct sum of i
         CHECK(std::abs(got - want) <= 1e-9 * std::max(1.0, std::abs(want)));
       }
   }
+}
+
+// ---- MX.17: a program's transfer function ----------------------------------------------------------------------------
+namespace {
+MathScript program(std::string_view text) {
+  MathExprError err;
+  const std::optional<MathScript> s = parseMathScript(text, &err);
+  REQUIRE_MESSAGE(s.has_value(), std::string(text) << ": " << err.message);
+  return *s;
+}
+// H(e^jw) of a program by its reference: the impulse response summed (the program must be linear in x and decay).
+std::complex<double> measured(const MathScript& s, uint32_t letter, std::array<double, kMathLetters> v, double hz, uint32_t n = 1u << 15) {
+  MathScriptSimulator sim(s);
+  std::complex<double> sum(0.0, 0.0);
+  const double w = 2.0 * std::numbers::pi * hz / kRate;
+  for (uint32_t k = 0; k < n; ++k) {
+    v[letter] = k == 0 ? 1.0 : 0.0;
+    sum += sim.step(v, kMathDefaultTolerance) * std::polar(1.0, -w * k);
+  }
+  return sum;
+}
+constexpr const char* kBandpassText =
+    "W = 2 * pi * A / sr\n"
+    "alpha = sin(W) / (2 * Q)\n"
+    "b1 = -2 * cos(W) / (1 + alpha)\n"
+    "a2 = (1 - alpha) / (1 + alpha)\n"
+    "ap = a2 * X + b1 * X[-1] + X[-2] - b1 * ap[-1] - a2 * ap[-2]\n"
+    "X - ap";
+// The band-pass X − allpass of the RBJ coefficients: H = (1 − a2)(1 − z^-2) / (1 + a1 z^-1 + a2 z^-2).
+struct Rbj {
+  double a1, a2;
+  Rbj(double fc, double q) {
+    const double w = 2.0 * std::numbers::pi * fc / kRate, alpha = std::sin(w) / (2.0 * q);
+    a1 = -2.0 * std::cos(w) / (1.0 + alpha);
+    a2 = (1.0 - alpha) / (1.0 + alpha);
+  }
+  std::complex<double> at(double hz) const {
+    const std::complex<double> z1 = std::polar(1.0, -2.0 * std::numbers::pi * hz / kRate), z2 = z1 * z1;
+    return (1.0 - a2) * (1.0 - z2) / (1.0 + a1 * z1 + a2 * z2);
+  }
+  std::complex<double> pole() const { return {-a1 / 2.0, std::sqrt(std::max(0.0, a2 - a1 * a1 / 4.0))}; }
+};
+// Whether `roots` holds `want` (to 1e-9).
+bool holds(const std::vector<std::complex<double>>& roots, std::complex<double> want) {
+  return std::any_of(roots.begin(), roots.end(), [&](std::complex<double> r) { return std::abs(r - want) < 1e-9; });
+}
+// `sign`: −1 for allpass − X (the same filter, inverted).
+void checkBandpass(const MathScript& s, char cutoff, char q, double fc, double qv, double sign = 1.0) {
+  CAPTURE(fc);
+  CAPTURE(qv);
+  const MathPlotSetup setup = mathPlotSetup(s);
+  REQUIRE(setup.mode == MathPlotMode::Response);
+  CHECK(setup.letter == static_cast<uint32_t>('X' - 'A'));  // the signal the filter filters
+  const std::array<double, kMathLetters> v = letters({{cutoff, fc}, {q, qv}});
+  const MathTransfer t = mathPlotTransfer(s, setup, v, kMathDefaultTolerance);
+  REQUIRE(t.kind == MathZKind::Exact);
+  CHECK(t.order == 2);
+  const Rbj want(fc, qv);
+  // The response: the analytic band-pass, magnitude and phase.
+  const std::vector<double> hz = logGrid(64);
+  std::vector<double> db(hz.size()), ph(hz.size());
+  const MathResponse r = mathPlotResponse(t, kRate, hz, db, ph);
+  CHECK(r.kind == MathResponseKind::Exact);
+  for (size_t k = 0; k < hz.size(); ++k) {
+    const std::complex<double> h = sign * want.at(hz[k]);
+    CHECK(std::abs(t.at(std::polar(1.0, 2.0 * std::numbers::pi * hz[k] / kRate)) - h) < 1e-9 * std::max(1.0, std::abs(h)));
+    CHECK(std::fabs(db[k] - 20.0 * std::log10(std::abs(h))) < 1e-6);
+  }
+  // Poles: the conjugate pair of 1 + a1 z^-1 + a2 z^-2; zeros: z = 1 and z = −1.
+  MathZPlane z;
+  REQUIRE(mathPlotRoots(t, z));
+  REQUIRE(z.roots);
+  CHECK_FALSE(z.unstable);
+  REQUIRE(z.poles.size() == 2);
+  REQUIRE(z.zeros.size() == 2);
+  CHECK(holds(z.poles, want.pole()));
+  CHECK(holds(z.poles, std::conj(want.pole())));
+  CHECK(holds(z.zeros, {1.0, 0.0}));
+  CHECK(holds(z.zeros, {-1.0, 0.0}));
+}
+}  // namespace
+
+TEST_CASE("MX.17 a program's H(z): the band-pass program (a line that feeds back on itself; coefficient lines of sin / cos "
+          "of the inputs) is Exact in X — the analytic RBJ band-pass's response, poles and zeros at two cutoff / Q "
+          "settings; it follows the rate (sr)") {
+  const MathScript s = program(kBandpassText);
+  CHECK_FALSE(mathScriptFlatten(s).has_value());
+  checkBandpass(s, 'A', 'Q', 1000.0, 2.0);
+  checkBandpass(s, 'A', 'Q', 5000.0, 0.7);
+  // At 96 kHz (an oversampled module) the same cutoff sits an octave lower on the circle.
+  MathScript fast = s;
+  for (MathScriptLine& l : fast.lines) l.expr.rate = 96000.0;
+  const MathTransfer t = mathPlotTransfer(fast, mathPlotSetup(fast), letters({{'A', 2000.0}, {'Q', 2.0}}), kMathDefaultTolerance);
+  REQUIRE(t.kind == MathZKind::Exact);
+  const Rbj want(1000.0, 2.0);  // (2 kHz at 96 kHz is the angle of 1 kHz at 48 kHz)
+  CHECK(std::abs(t.at(std::polar(1.0, 0.3)) - want.at(0.3 / (2.0 * std::numbers::pi) * kRate)) < 1e-9);
+}
+
+TEST_CASE("MX.17 a program's H(z): the hand-built nested circuit of bug 2026-12-08_20-51-34 (tests/app/fixtures/"
+          "mx16_bandpass) prints as a program, so it has the same plot — the analytic band-pass at two settings") {
+  const auto loaded = loadProject(std::string(PQ_TEST_DATA_DIR) + "/app/fixtures/mx16_bandpass");
+  REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+  const std::optional<std::string> text = mathCircuitEquation(*loaded->project, DeviceId{7110});
+  REQUIRE(text.has_value());
+  const MathScript s = program(*text);
+  REQUIRE(s.lines.size() == 6);
+  // (its inputs: A the cutoff in Hz, B the Q, X the signal; the rate is the literal 48000 its user typed)
+  CHECK(mathScriptLastLine(*text) == "m5 - X");  // (its user wired allpass − X: the band-pass inverted)
+  checkBandpass(s, 'A', 'B', 1000.0, 2.0, -1.0);
+  checkBandpass(s, 'A', 'B', 5000.0, 0.7, -1.0);
+}
+
+TEST_CASE("MX.17 a program's H(z): lines that read each other delayed (the state-variable filter: a linear system over "
+          "the lines) — H equals the reference's impulse response summed; a nonlinear line in the signal's path is "
+          "small-signal; a signal that never reaches Out gives H = 0; a one-expression program is its expression's") {
+  const MathScript svf = program("g = tan(pi * A / sr)\n"
+                                 "k = 1 / Q\n"
+                                 "d = 1 / (1 + g * (g + k))\n"
+                                 "v3 = X - s2[-1]\n"
+                                 "v1 = d * (s1[-1] + g * v3)\n"
+                                 "v2 = s2[-1] + g * v1\n"
+                                 "s1 = 2 * v1 - s1[-1]\n"
+                                 "s2 = 2 * v2 - s2[-1]\n"
+                                 "v1");
+  const MathPlotSetup setup = mathPlotSetup(svf);
+  REQUIRE(setup.mode == MathPlotMode::Response);
+  CHECK(setup.letter == static_cast<uint32_t>('X' - 'A'));
+  const std::array<double, kMathLetters> v = letters({{'A', 1500.0}, {'Q', 3.0}});
+  const MathTransfer t = mathPlotTransfer(svf, setup, v, kMathDefaultTolerance);
+  REQUIRE(t.kind == MathZKind::Exact);
+  for (const double hz : {100.0, 1500.0, 4000.0, 15000.0}) {
+    const std::complex<double> want = measured(svf, setup.letter, v, hz);
+    CHECK(std::abs(t.at(std::polar(1.0, 2.0 * std::numbers::pi * hz / kRate)) - want) < 1e-7 * std::max(1.0, std::abs(want)));
+  }
+  MathZPlane z;
+  REQUIRE(mathPlotRoots(t, z));
+  CHECK_FALSE(z.unstable);
+  CHECK(z.poles.size() == 2);  // (what the elimination multiplied in cancels: a second-order filter)
+  // The band-pass program against its reference too (the same check, another way).
+  const MathScript bp = program(kBandpassText);
+  const std::array<double, kMathLetters> bv = letters({{'A', 800.0}, {'Q', 1.5}});
+  const MathTransfer bt = mathPlotTransfer(bp, mathPlotSetup(bp), bv, kMathDefaultTolerance);
+  for (const double hz : {200.0, 800.0, 6000.0}) {
+    const std::complex<double> want = measured(bp, 'X' - 'A', bv, hz);
+    CHECK(std::abs(bt.at(std::polar(1.0, 2.0 * std::numbers::pi * hz / kRate)) - want) < 1e-7 * std::max(1.0, std::abs(want)));
+  }
+  // Nonlinear in the signal's path: the small-signal H at rest (tanh's slope 1 at 0: the pole 0.5).
+  const MathScript soft = program("g = tanh(X + 0.5 * g[-1])\ng * B");
+  const MathTransfer st = mathPlotTransfer(soft, mathPlotSetup(soft), letters({{'B', 2.0}}), kMathDefaultTolerance);
+  REQUIRE(st.kind == MathZKind::SmallSignal);
+  MathZPlane sz;
+  REQUIRE(mathPlotRoots(st, sz));
+  REQUIRE(sz.poles.size() == 1);
+  CHECK(std::abs(sz.poles[0] - std::complex<double>(0.5, 0.0)) < 1e-6);
+  CHECK(st.gain == doctest::Approx(2.0).epsilon(1e-6));
+  // The plotted letter never reaches Out: H = 0.
+  const MathScript apart = program("g = 0.5 * g[-1] + B\nu = X[-1] * 0\ng + u * 0");
+  const MathPlotSetup as = mathPlotSetup(apart);
+  CHECK(as.letter == static_cast<uint32_t>('X' - 'A'));
+  const MathTransfer at = mathPlotTransfer(apart, as, {}, kMathDefaultTolerance);
+  CHECK(at.kind == MathZKind::Exact);
+  CHECK(std::abs(at.at(std::polar(1.0, 0.7))) < 1e-12);
+  // One expression: exactly its expression's transfer.
+  const MathScript ff = program("g = A * 0.5\ng + 0.25 * y[-1]");
+  const MathExpr flat = *mathScriptFlatten(ff);
+  const MathTransfer a = mathPlotTransfer(ff, mathPlotSetup(ff), {}, kMathDefaultTolerance);
+  const MathTransfer b = mathPlotTransfer(flat, mathPlotSetup(flat), {}, kMathDefaultTolerance);
+  CHECK(std::abs(a.at(std::polar(1.0, 1.1)) - b.at(std::polar(1.0, 1.1))) < 1e-12);
 }

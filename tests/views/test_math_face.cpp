@@ -2204,3 +2204,57 @@ TEST_CASE("MX.16 math face: a cabled coefficient moves the z-plane at DISPLAY ra
   CHECK(plotOf(r).evaluations == still);
   CHECK(plotOf(r).frameUpdates == stillTicks);
 }
+
+// ---- MX.17: the plot of a program with a feedback line ---------------------------------------------------------------
+namespace {
+constexpr const char* kBandpassProgramText =
+    "W = 2 * pi * A / sr\n"
+    "alpha = sin(W) / (2 * Q)\n"
+    "b1 = -2 * cos(W) / (1 + alpha)\n"
+    "a2 = (1 - alpha) / (1 + alpha)\n"
+    "ap = a2 * X + b1 * X[-1] + X[-2] - b1 * ap[-1] - a2 * ap[-2]\n"
+    "X - ap";
+}  // namespace
+
+TEST_CASE("MX.17 math face: the band-pass PROGRAM (a line that feeds back on itself) has its plot — the z-plane with its "
+          "two poles and the zeros at 1 and -1, the Response peaking +6 dB at the typed cutoff; a new cutoff typed moves "
+          "it; render math-program-bandpass (z-plane) and math-program-bandpass-response, 1x and 2x") {
+  for (const float sc : {1.0f, 2.0f}) {
+    const std::string sfx = sc == 1.0f ? "-1x" : "-2x";
+    FaceRig r(kBandpassProgramText, sc);
+    REQUIRE(r.index(doc::kMathPlotId) >= 0);
+    typeValue(r, 0, "1000");  // A: the cutoff
+    typeValue(r, 1, "2");     // Q
+    (void)r.render();
+    panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.mode == panel::test::MathPlotState::Mode::Response);
+    CHECK(s.letter == static_cast<uint32_t>('X' - 'A'));
+    CHECK(s.zplane);
+    REQUIRE(s.surface);
+    CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::Exact));
+    CHECK(s.poles == 2);
+    CHECK(s.zeros == 2);
+    CHECK_FALSE(s.unstable);
+    CHECK(s.order == 2);
+    checkImage("math-program-bandpass" + sfx, r.render());
+    showView(r, 0);
+    (void)r.render();
+    s = plotOf(r);
+    REQUIRE(s.curve);
+    // The peak: +6.02 dB (X − allpass is twice the unity band-pass) at the response point nearest 1 kHz.
+    size_t top = 0;
+    for (size_t k = 0; k < s.points.size(); ++k)
+      if (s.points[k].y < s.points[top].y) top = k;
+    CHECK(responseHz(top, s.points.size()) == doctest::Approx(1000.0).epsilon(0.05));
+    CHECK(plotValue(r, s, s.points[top].y) == doctest::Approx(6.02).epsilon(0.02));
+    checkImage("math-program-bandpass-response" + sfx, r.render());
+    // The cutoff typed again: the coefficient lines are numbers at the held values — the peak follows.
+    typeValue(r, 0, "4000");
+    (void)r.render();
+    s = plotOf(r);
+    top = 0;
+    for (size_t k = 0; k < s.points.size(); ++k)
+      if (s.points[k].y < s.points[top].y) top = k;
+    CHECK(responseHz(top, s.points.size()) == doctest::Approx(4000.0).epsilon(0.05));
+  }
+}

@@ -1369,6 +1369,14 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
       const ui::Rgba ring = th.circuit.selected;
       dl.addCircleFilled(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(ring, 0.16f));
       dl.addCircleStroke(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(ring, 0.85f), std::max(1.0f, std::round(1.5f * us)));
+      // MX.17: the ghost of the input a release adds on a Math area's left edge: its point and "+ C".
+      if (drag_ == Drag::BackWire && edgeGhost_.valid() && ctx.res.text != nullptr && ctx.res.uiFonts != nullptr) {
+        dl.addCircleFilled(c, std::max(2.0f, 0.6f * cw), ring);
+        const char label[4] = {'+', ' ', static_cast<char>('A' + edgeGhost_.letter), 0};
+        const ui::FontId font = ctx.res.uiFonts->small;
+        const float px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
+        (void)ctx.res.text->draw(dl, font, {std::round(c.x + 1.9f * cw + 7.0f * us), std::round(c.y + 0.36f * px)}, label, ring);
+      }
     } else if (drag_ == Drag::Wire && hoverClash_ != doc::WireClash::None) {
       // WI.3: the no-drop state: the pin or control the cable would have joined (its declared type clashes), ringed in
       // the error colour; a mixer by its outline.
@@ -1815,6 +1823,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           portPin_ = kNone;
         }
       }
+      // MX.17: an input pin that sits still: a backwards cable out of it (as W + press draws one).
+      if (const PinHit pin = pinAt(e.pos); pin.valid() && pin.input && pin.node < pp.nodes.size() && drag_ == Drag::None &&
+                                           !portOrbits(pp.nodes[pin.node], pin.port, true) && pressBackWire(e)) {
+        backPlain_ = true;
+        return true;
+      }
       // An output pin: a new wire (a device's export or a note output → a param; a mixer's out / send → a Σ).
       if (const PinHit pin = pinAt(e.pos); pin.valid() && !pin.input) {
         const Node& n = pp.nodes[pin.node];
@@ -2092,6 +2106,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         }
         case Drag::BackWire:
           menuFromDrop_ = false;
+          edgeGhost_ = {};
+          // MX.17: a plain press on an input pin released where it was pressed: a click, no cable.
+          if (backPlain_ && std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) < drag::kClickSlop * us) {
+            clearLooseCable();
+            break;
+          }
           if (panel::PanelWindow* pw = v.panelWindowAt(e.pos)) {  // GU.5: a control dragged onto a panel window
             const doc::Binding b = doc::controlBinding(backDevice_, backParam_);
             (void)v.dropOnPanelWindow(*pw, std::span<const doc::Binding>(&b, 1), e.pos);
@@ -3517,12 +3537,16 @@ bool ProjectCanvas::resolveSource() {
 bool ProjectCanvas::pressBackWire(const ui::PointerEvent& e) {
   const ProjectPatch& pp = view_.patch();
   backDevice_ = {};
+  backModule_ = {};
+  backPlain_ = false;
+  edgeGhost_ = {};
   backParam_.clear();
   if (const PinHit pin = pinAt(e.pos); pin.valid() && pin.input && pin.node < pp.nodes.size()) {
     const Node& t = pp.nodes[pin.node];
     if (const Port* q = wireTarget(t, pin.port)) {
       backParam_ = q->name;
       backDevice_ = t.device;
+      backModule_ = t.device;
       if (const size_t at = backParam_.rfind('@'); at != std::string::npos && t.group) {
         backDevice_ = doc::DeviceId{static_cast<uint32_t>(std::stoul(backParam_.substr(at + 1)))};
         backParam_.resize(at);
@@ -3582,6 +3606,7 @@ void ProjectCanvas::updateLoose(Vec2 pos) {
   } else if (drag_ == Drag::BackWire && backDevice_.valid()) {
     port = backWorld_;
     style.modulation = true;
+    edgeGhost_ = {};
     // Snapped onto the output a release here would drive the param from: an output pin, or a block's main output.
     if (const PinHit pin = pinAt(pos); pin.valid() && !pin.input && pin.node < pp.nodes.size()) {
       const Node& n = pp.nodes[pin.node];
@@ -3591,7 +3616,13 @@ void ProjectCanvas::updateLoose(Vec2 pos) {
         style.notes = isNoteSource(pp, n);
         snapped = true;
       }
-    } else if (const uint32_t b = wireDropAt(pos); b != kNone && pp.nodes[b].kind == NodeKind::Device && pp.nodes[b].device != backDevice_) {
+    } else if (const EdgeInput ei = edgeInputAt(pos); ei.valid()) {  // MX.17: the area's left edge: a new input there
+      edgeGhost_ = ei;
+      to = ei.at;
+      style.modulation = false;
+      snapped = true;
+    } else if (const uint32_t b = wireDropAt(pos); b != kNone && pp.nodes[b].kind == NodeKind::Device && pp.nodes[b].device != backDevice_ &&
+                                                  pp.nodes[b].device != backModule_) {
       const Node& n = pp.nodes[b];
       const circuit::MainPorts mp = view_.mainPorts(n.device);
       if (const int32_t k = mp.out.empty() ? -1 : n.output(mp.out); k >= 0) {
@@ -3603,6 +3634,30 @@ void ProjectCanvas::updateLoose(Vec2 pos) {
     return;
   }
   setLooseCable(port, to, style, snapped);
+}
+
+ProjectCanvas::EdgeInput ProjectCanvas::edgeInputAt(Vec2 pos) const {
+  EdgeInput out;
+  if (!backModule_.valid()) return out;  // (asked during a backwards cable and at its release: drag_ is over by then)
+  const ProjectPatch& pp = view_.patch();
+  // The block the cable's pin is on, now (by its device: the model may have been rebuilt under the drag), and the Math
+  // module whose circuit area holds it.
+  const uint32_t n = pp.nodeOf(backModule_);
+  if (n == kNone || n >= pp.nodes.size()) return out;
+  const uint32_t owner = pp.nodes[n].capsule;
+  if (owner == kNone || owner >= pp.nodes.size() || !pp.nodes[owner].circuit) return out;
+  const Node& o = pp.nodes[owner];
+  const graph::Point2 w = toWorld(pos);
+  const float strip = kEdgeInputPx / std::max(1e-3f, deviceScale());
+  if (w.y < o.areaY || w.y > o.areaY + o.areaH || std::fabs(w.x - o.areaX) > strip) return out;
+  const doc::Project& p = *view_.context().doc();
+  const std::optional<uint32_t> letter = doc::ops::mathFreeLetter(p, o.device);
+  if (!letter) return out;
+  out.node = owner;
+  out.group = o.device;
+  out.at = {o.areaX, w.y};
+  out.letter = *letter;
+  return out;
 }
 
 void ProjectCanvas::finishBackWire(Vec2 pos) {
@@ -3630,10 +3685,18 @@ void ProjectCanvas::finishBackWire(Vec2 pos) {
     v.context().setStatus("Wire: drop a backwards cable on a device's output");
     return;
   }
+  // MX.17: onto the left edge of the Math module's circuit area the pin is in: a new input of that module.
+  if (const EdgeInput ei = edgeInputAt(pos); ei.valid()) {
+    (void)v.addMathInput(ei.group, backDevice_, backParam_);
+    return;
+  }
   // Onto a block: its main output (BR.B: inside an opened group, its frame is the space there).
   if (const uint32_t n = wireDropAt(pos); n != kNone) {
     const Node& nd = pp.nodes[n];
-    if (nd.kind != NodeKind::Device || nd.device == backDevice_) return;
+    if (nd.kind != NodeKind::Device || nd.device == backDevice_ || nd.device == backModule_) return;
+    // (MX.17: not the module whose circuit area the pin is in — its own output into its inside is no connection a drop
+    // on the area's empty space means)
+    if (const uint32_t inner = pp.nodeOf(backModule_); inner != kNone && inner < pp.nodes.size() && pp.nodes[inner].capsule == n) return;
     const circuit::MainPorts mp = v.mainPorts(nd.device);
     if (mp.out.empty()) {
       v.context().setStatus("Wire: " + nd.title + " has no output");

@@ -1142,6 +1142,18 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // would nest past kMaxGroupDepth. MX.10: delays (X[-n], z^-n) become delay modules, y a cable back (modules.h).
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
 
+// MX.17 (docs/plans/MX.md "MX.17"; bug 2026-12-08_20-57-19): programming inside a Math module by cables — a NEW INPUT
+// of Math module `math`, cabled into input (`to`, `param`) of a block inside it (an inner module's jack). The letter is
+// mathFreeLetter: the first of A, B, C, D, F … Z (never E: the constant) that is no input of the module yet and no
+// single-letter name of a module inside it (a line's variable). The edit adds that letter's side (its jack and typed
+// value, 0; letter A also the module's chain input) and the cable; the module's text and face follow in the same undo
+// step (finishMath: the letter appears in the line that reads it; a row on the face). `letter` (optional): the letter
+// taken. Refused: not a Math module, `to` not inside it, no letter free. An input that later ends up read by nothing
+// stays an input (its jack and row stay) until the module's text is typed again — setMathEquation drops the sides of
+// letters the text does not read, as it always did.
+std::optional<uint32_t> mathFreeLetter(const Project& p, DeviceId math);
+EditResult addMathInput(const Project& p, IdSource& ids, DeviceId math, DeviceId to, std::string_view param, uint32_t* letter = nullptr);
+
 // ---- MB.1: the Multiband Split's band count (pq/document/modules.h "the Multiband Split") ---------------------------
 // `group` (multibandInfo) gets `bands` (2 … 5) bands in one undo step, destroying no work (QUESTIONS Q?-MB.1-a): each
 // band added splits the widest band (octaves; the outer bands bounded at 20 Hz / 20 kHz) at its log-centre (≥ 1/6

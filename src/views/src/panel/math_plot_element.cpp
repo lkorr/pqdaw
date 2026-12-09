@@ -135,8 +135,14 @@ struct Camera {
 class MathPlot final : public Element {
 public:
   explicit MathPlot(doc::PanelElement d) : Element(std::move(d)) {
-    expr_ = doc::parseMathExpr(desc_.text("equation", ""));
+    // MX.17: the field is an equation, or a program's text (one that is no single expression: its H is solved over its
+    // lines, doc::mathPlotTransfer(MathScript) — always a response setup).
+    if (std::optional<doc::MathScript> s = doc::parseMathScript(desc_.text("equation", ""))) {
+      if (s->single()) expr_ = std::move(s->lines[0].expr);
+      else script_ = std::move(s);
+    }
     if (expr_) setup_ = doc::mathPlotSetup(*expr_);
+    if (script_) setup_ = doc::mathPlotSetup(*script_);
     const std::string_view names = desc_.text("letters", "");
     for (const char c : names)
       if (c >= 'A' && c <= 'Z') letters_.push_back(static_cast<uint32_t>(c - 'A'));
@@ -410,7 +416,7 @@ private:
 
   // The values now; a new curve when they moved (see the file comment).
   void refresh(PanelTarget& t) {
-    if (!expr_ || setup_.mode == doc::MathPlotMode::None) return;
+    if ((!expr_ && !script_) || setup_.mode == doc::MathPlotMode::None) return;
     if (job_ != nullptr && job_->done.load(std::memory_order_acquire)) {  // MX.15: the background roots landed
       const std::shared_ptr<RootJob> j = std::move(job_);
       if (j->ok) takeRoots(std::move(j->out));
@@ -457,7 +463,9 @@ private:
       if (hOrder_ > doc::kMathRootsInline && (job_ != nullptr || now - evaluatedAt_ < kLiveInterval)) return;
     }
     held_ = v, tol_ = tol, rate_ = rate, os_ = os;
-    expr_->rate = rate * os;  // MX.16: what sr / nyquist read (the module's rate)
+    if (expr_) expr_->rate = rate * os;  // MX.16: what sr / nyquist read (the module's rate)
+    if (script_)
+      for (doc::MathScriptLine& l : script_->lines) l.expr.rate = rate * os;
     evaluatedAt_ = now;
     evaluated_ = true;
     const auto t0 = std::chrono::steady_clock::now();
@@ -536,7 +544,8 @@ private:
     }
     db_.resize(kResponsePoints);
     rad_.resize(kResponsePoints);
-    const doc::MathResponse res = doc::mathPlotResponse(*expr_, setup_, held_, tol_, rate_ * os_, hz_, db_, rad_);
+    const doc::MathTransfer h = transfer();
+    const doc::MathResponse res = doc::mathPlotResponse(h, rate_ * os_, hz_, db_, rad_);
     hOrder_ = res.order;
     for (const double hz : {100.0, 1000.0, 10000.0})
       if (hz < nyquist_) {
@@ -549,7 +558,7 @@ private:
       return;
     }
     if (res.kind == doc::MathResponseKind::Unchecked) {  // MX.15: the poles decide, off the UI thread
-      tf_ = doc::mathPlotTransfer(*expr_, setup_, held_, tol_);
+      tf_ = h;
       startJob();
       rootLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "checking stability ...", 1.0f});  // (under the chips)
     }
@@ -572,7 +581,7 @@ private:
         for (uint32_t j = 0; j < sub; ++j) dense_[k * sub + j] = a * std::pow(b / a, (j + 0.5) / sub);
       }
       denseDb_.resize(dense_.size());
-      (void)doc::mathPlotResponse(*expr_, setup_, held_, tol_, rate_ * os_, dense_, denseDb_);
+      (void)doc::mathPlotResponse(h, rate_ * os_, dense_, denseDb_);
       for (uint32_t k = 0; k < kResponsePoints; ++k) {
         double lo = std::numeric_limits<double>::infinity(), hi = -lo;
         for (uint32_t j = 0; j < sub; ++j) lo = std::min(lo, denseDb_[k * sub + j]), hi = std::max(hi, denseDb_[k * sub + j]);
@@ -668,7 +677,7 @@ private:
   // |H| over the polar grid, its range, heights and shading; the poles and zeros (here, or a job's) — on change only.
   void evaluateZ() {
     using Cx = std::complex<double>;
-    tf_ = doc::mathPlotTransfer(*expr_, setup_, held_, tol_);
+    tf_ = transfer();
     zp_ = {};
     zp_.kind = tf_.kind;
     zp_.order = tf_.order;
@@ -956,6 +965,11 @@ private:
   }
 
   std::optional<doc::MathExpr> expr_;
+  std::optional<doc::MathScript> script_;  // MX.17: a program that is no single expression (then expr_ is empty)
+  // H at the held values: the equation's, or the program's.
+  doc::MathTransfer transfer() const {
+    return script_ ? doc::mathPlotTransfer(*script_, setup_, held_, tol_) : doc::mathPlotTransfer(*expr_, setup_, held_, tol_);
+  }
   doc::MathPlotSetup setup_;
   std::vector<uint32_t> letters_;  // the face's letters, in row (slot) order
   doc::PanelElement twin_;

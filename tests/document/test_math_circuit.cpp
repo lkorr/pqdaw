@@ -1358,9 +1358,12 @@ TEST_CASE("MX.16 programs: a text of several lines is a container of one child M
     REQUIRE(o.size() == 1);
     CHECK(o[0].from == out);
   }
-  // The face: the program in the equation element, the circuit area, no plot (a line feeds back: no single expression).
+  // The face: the program in the equation element, the circuit area, and (MX.17) the plot — its `equation` the program's
+  // text (a line feeds back: no single expression; H is solved over the lines).
   CHECK(hasElement(d.dev(g), kCircuitKind));
-  CHECK_FALSE(hasElement(d.dev(g), kMathPlotKind));
+  REQUIRE(hasElement(d.dev(g), kMathPlotKind));
+  for (const PanelElement& e : d.dev(g).panel->elements)
+    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == std::string(kBandpassProgram));
   (void)d.lowered();
   // Typed again as printed: nothing changes. A one-line equation after it: the lines' modules go.
   d.edit(ops::setMathEquation(d.doc(), ids, g, *printed));
@@ -1445,4 +1448,47 @@ TEST_CASE("MX.16 programs: a feed-forward program plots as its one expression; l
   REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
   CHECK(mathInfo(*loaded->project, g)->equation == svf);
   CHECK(mathCircuitEquation(*loaded->project, g) == std::optional<std::string>(svf));
+}
+
+// ---- MX.17: a new input by a cable (ops::addMathInput) ----------------------------------------------------------------
+TEST_CASE("MX.17 addMathInput: the next free letter (never E, no input's, no line's) with its jack and typed value, "
+          "cabled into an input inside; the text and the face follow in the one undo step; an input nothing reads "
+          "stays until the text is typed again; refusals") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module("A * (1 - B) + sin(C)", 0);
+  const DeviceId sine = d.child(g, "sin(A)"), one = d.child(g, "1 - A");
+  CHECK(ops::mathFreeLetter(d.doc(), g) == std::optional<uint32_t>(3));
+  uint32_t letter = 99;
+  WireId cable;
+  d.step([&] { cable = d.edit(ops::addMathInput(d.doc(), ids, g, sine, kMainPort, &letter)).wires.at(0); });
+  CHECK(letter == 3);
+  CHECK(d.text(g) == "A * (1 - B) + sin(C + D)");
+  const MathInfo gi = d.info(g);
+  REQUIRE(gi.roles.sides[3].valid());
+  CHECK(valueBlockUnits(d.dev(gi.roles.sides[3].value)) == doctest::Approx(0.0));
+  {
+    // Its row on the face: the jack (element 10 + 3 * letter) bound to its side.
+    bool jack = false;
+    for (const PanelElement& e : d.dev(g).panel->elements) jack = jack || (e.id == 10 + 3 * 3 && e.kind == "jack");
+    CHECK(jack);
+  }
+  (void)d.lowered();
+  // The next: F (E is the constant), here into a side jack's module input.
+  d.edit(ops::addMathInput(d.doc(), ids, g, one, kMainPort, &letter));
+  CHECK(letter == 5);
+  CHECK(d.text(g) == "A * (1 - (B + F)) + sin(C + D)");
+  // A line's single-letter name is no free letter.
+  const DeviceId p = d.module("C = A * 2\nC + B");
+  CHECK(ops::mathFreeLetter(d.doc(), p) == std::optional<uint32_t>(3));
+  // An input nothing reads any more (its cable taken away): it stays an input — until the text is typed again.
+  d.cmd(RemoveWire{cable});
+  CHECK(d.text(g) == "A * (1 - (B + F)) + sin(C)");
+  CHECK(d.info(g).roles.sides[3].valid());
+  d.edit(ops::setMathEquation(d.doc(), ids, g, "A * (1 - (B + F)) + sin(C) + 0"));
+  CHECK_FALSE(d.info(g).roles.sides[3].valid());
+  // Refused: a target outside the module; no Math module.
+  const DeviceId other = d.module("A * B");
+  CHECK_FALSE(ops::addMathInput(d.doc(), ids, g, other, kMainPort).ok());
+  CHECK_FALSE(ops::addMathInput(d.doc(), ids, d.info(g).roles.sides[0].value, sine, kMainPort).ok());
 }

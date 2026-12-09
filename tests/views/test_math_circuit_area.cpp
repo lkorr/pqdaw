@@ -709,3 +709,196 @@ TEST_CASE("render: math-area-sketch (BR.Y: the biquad of bug 2026-12-08_20-36-25
     }
   }
 }
+
+// ---- MX.17: cables out of inputs; a new input at the area's left edge (bug 2026-12-08_20-57-19) ------------------------
+namespace {
+// The edge point (an output of the area's In socket strip) labelled `letter`, in device px.
+Vec2 edgePoint(const AreaUi& u, std::string_view letter) {
+  const Node& o = u.node();
+  REQUIRE(o.areaIn != kNone);
+  const Node& in = u.pp().nodes[o.areaIn];
+  for (uint32_t i = 0; i < in.outputs.size(); ++i)
+    if (in.outputs[i].label == letter) return u.dev(u.canvas().portWorld(o.areaIn, i, false));
+  FAIL("no edge point " << letter);
+  return {};
+}
+// A point on the area's left edge at fraction `t` of its height (device px).
+Vec2 leftEdge(const AreaUi& u, float t) {
+  const Node& o = u.node();
+  return u.dev({o.areaX, o.areaY + o.areaH * t});
+}
+// The cables (not normals) into inner module `n`'s main input.
+size_t cablesIntoMain(const AreaUi& u, uint32_t n) {
+  size_t c = 0;
+  for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+    c += w.to == u.pp().nodes[n].device && w.param == doc::kMainPort && !w.normal ? 1 : 0;
+  return c;
+}
+}  // namespace
+
+TEST_CASE("MX.17 circuit area (real dispatch): a plain press on an inner module's INPUT jack draws a cable out of it — "
+          "released on an edge input point it reads that letter, on another module's output that module (as if drawn "
+          "the other way); released where pressed it was a click; each one undo step") {
+  AreaUi u;  // A * (1 - B) + sin(C)
+  u.zoomIn(1.0);
+  const uint32_t sine = u.kid("sin(A)");
+  REQUIRE(cablesIntoMain(u, sine) == 1);  // C
+  // A click on the jack: no cable, nothing changes.
+  const size_t h0 = u.history();
+  u.d.click(u.inJack(sine));
+  u.d.step();
+  CHECK(u.history() == h0);
+  CHECK(u.equation() == "A * (1 - B) + sin(C)");
+  // Out of the jack onto the edge point B: sin reads C + B.
+  u.d.drag(u.inJack(sine), edgePoint(u, "B"), 6);
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B) + sin(C + B)");
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B) + sin(C)");
+  // Out of the jack onto another inner module's output: that module feeds it.
+  const uint32_t one = u.kid("1 - A");
+  u.d.drag(u.inJack(u.kid("sin(A)")), u.outJack(one), 6);
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B) + sin(C + (1 - B))");
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B) + sin(C)");
+}
+
+TEST_CASE("MX.17 circuit area (real dispatch): a cable out of an inner input jack taken to the area's LEFT EDGE shows the "
+          "ghost of a new input (\"+ D\") and, released, adds it — the next free letter, its jack and typed value on the "
+          "face, cabled to that jack; the text follows; one undo step; undo takes it all back; the next one is F (never "
+          "E)") {
+  AreaUi u;
+  u.zoomIn(1.0);
+  {  // the area's left edge well inside the canvas
+    circuit::CircuitCanvas::View v = u.canvas().view();
+    v.x = u.node().areaX - 60.0;
+    u.canvas().setView(v);
+    u.d.tree().layoutNow();
+    u.d.step();
+  }
+  REQUIRE(u.d.enableGpu().ok());
+  const size_t h0 = u.history();
+  const float faceH = u.node().h;
+  // Held over the edge: the ghost point and its letter.
+  const Vec2 from = u.inJack(u.kid("sin(A)")), edge = leftEdge(u, 0.9f);
+  u.d.move(from);
+  u.d.down(from);
+  for (int i = 1; i <= 6; ++i) {
+    u.d.move({from.x + (edge.x - from.x) * static_cast<float>(i) / 6.0f, from.y + (edge.y - from.y) * static_cast<float>(i) / 6.0f});
+    u.d.step();
+  }
+  {
+    const ProjectCanvas::EdgeInput ghost = u.canvas().edgeGhost();
+    REQUIRE(ghost.valid());
+    CHECK(ghost.group == u.g);
+    CHECK(ghost.letter == 3);  // D
+    CHECK(ghost.at.x == doctest::Approx(u.node().areaX));
+    // The ghost and its "+ D", the cable snapped onto it (golden math-area-edge-input-1x: the area's left part).
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const Node& o = u.node();
+    const ui::IRect cr = u.canvas().rect();
+    const Vec2 p0 = u.dev({o.areaX - 14.0f, o.areaY - 4.0f}), p1 = u.dev({o.areaX + o.areaW * 0.6f, o.areaY + o.areaH + 4.0f});
+    const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(p0.x)), cr.x, cr.right());
+    const int32_t iy0 = std::clamp(static_cast<int32_t>(std::floor(p0.y)), cr.y, cr.bottom());
+    const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(p1.x)), ix0 + 1, cr.right());
+    const int32_t iy1 = std::clamp(static_cast<int32_t>(std::ceil(p1.y)), iy0 + 1, cr.bottom());
+    Image out;
+    out.width = static_cast<uint32_t>(ix1 - ix0);
+    out.height = static_cast<uint32_t>(iy1 - iy0);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* px = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+        std::copy(px, px + 4, out.pixel(x, y));
+      }
+    checkImage("math-area-edge-input-1x", out);
+  }
+  u.d.up(edge);
+  u.d.step();
+  INFO("no equation because: " << doc::mathInfo(*u.ctx.doc(), u.g)->reason << "; status: " << u.ctx.status());
+  CHECK(u.equation() == "A * (1 - B) + sin(C + D)");
+  CHECK(u.history() == h0 + 1);
+  {
+    const doc::MathInfo mi = *doc::mathInfo(*u.ctx.doc(), u.g);
+    REQUIRE(mi.roles.sides[3].valid());
+    // Its row on the face (the face grew), its typed value 0, its edge point in the area.
+    CHECK(u.node().h > faceH);
+    CHECK(doc::valueBlockUnits(*doc::findDevice(*u.ctx.doc(), mi.roles.sides[3].value).device) == doctest::Approx(0.0));
+    (void)edgePoint(u, "D");
+  }
+  // Undo: the input, its row and the cable go in one step.
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - B) + sin(C)");
+  CHECK_FALSE(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[3].valid());
+  CHECK(u.node().h == doctest::Approx(faceH));
+  REQUIRE(u.ctx.store().redo());
+  u.d.step();
+  // Again from another jack: D is taken, E is the constant — F.
+  u.zoomIn(1.0);
+  const uint32_t prod = u.kid("A * B");
+  {
+    const Vec2 a = u.inJack(prod), b = leftEdge(u, 0.7f);  // (between the points of C and D)
+    REQUIRE(u.canvas().rect().contains(a));
+    u.d.move(a);
+    u.d.down(a);
+    for (int i = 1; i <= 6; ++i) {
+      u.d.move({a.x + (b.x - a.x) * static_cast<float>(i) / 6.0f, a.y + (b.y - a.y) * static_cast<float>(i) / 6.0f});
+      u.d.step();
+    }
+    CHECK(u.canvas().edgeGhost().valid());
+    CHECK(u.canvas().edgeGhost().letter == 5);
+    u.d.up(b);
+    u.d.step();
+  }
+
+  CHECK(u.equation() == "(A + F) * (1 - B) + sin(C + D)");
+  CHECK(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[5].valid());
+  CHECK_FALSE(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[4].valid());
+}
+
+TEST_CASE("MX.17 circuit area: the face re-laid out UNDER the held cable (the module gains an input row mid-drag: the "
+          "patch and the scene are rebuilt) — no crash, the ghost follows the new layout and the release still adds "
+          "the input (real dispatch)") {
+  AreaUi u;
+  u.zoomIn(1.0);
+  const uint32_t sine = u.kid("sin(A)");
+  const doc::DeviceId sineDev = u.pp().nodes[sine].device;
+  const Vec2 from = u.inJack(sine);
+  u.d.move(from);
+  u.d.down(from);
+  u.d.move({from.x - 12.0f, from.y + 6.0f});
+  u.d.step();
+  // Mid-drag: another input appears on the module (D), cabled into the `1 - A` module: the face grows a row, every
+  // node index changes.
+  const uint32_t one = u.kid("1 - A");
+  const doc::ops::EditResult grow =
+      doc::ops::addMathInput(*u.ctx.doc(), u.ctx.store().ids(), u.g, u.pp().nodes[one].device, std::string(doc::kMainPort));
+  REQUIRE_MESSAGE(grow.ok(), (grow.ok() ? std::string() : grow.error().message));
+  REQUIRE(u.ctx.store().dispatch(grow->command).ok());
+  for (int i = 0; i < 3; ++i) {
+    u.d.move({from.x - 20.0f - 6.0f * static_cast<float>(i), from.y + 8.0f});
+    u.d.step();
+  }
+  REQUIRE(u.equation() == "A * (1 - (B + D)) + sin(C)");
+  const Vec2 edge = leftEdge(u, 0.92f);  // (where the edge is now)
+  u.d.move(edge);
+  u.d.step();
+  const ProjectCanvas::EdgeInput ghost = u.canvas().edgeGhost();
+  REQUIRE(ghost.valid());
+  CHECK(ghost.letter == 5);  // F: D was taken under the drag
+  u.d.up(edge);
+  u.d.step();
+  CHECK(u.equation() == "A * (1 - (B + D)) + sin(C + F)");
+  // (the cable went into the module the drag began on)
+  bool found = false;
+  for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+    found = found || (w.to == sineDev && w.from == doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[5].in);
+  CHECK(found);
+}

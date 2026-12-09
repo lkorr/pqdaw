@@ -1633,6 +1633,13 @@ bool ProjectPatchView::connect(doc::DeviceId from, const std::string& port, doc:
   return connectEnds(std::move(w));
 }
 
+bool ProjectPatchView::addMathInput(doc::DeviceId math, doc::DeviceId to, const std::string& param) {
+  uint32_t letter = 0;
+  if (!apply(doc::ops::addMathInput(*ctx_.doc(), ctx_.store().ids(), math, to, param, &letter), "Math Input")) return false;
+  ctx_.setStatus(std::string("Math: new input ") + static_cast<char>('A' + letter));
+  return true;
+}
+
 bool ProjectPatchView::connectNotes(doc::TrackId track, const std::string& port, doc::DeviceId to, const std::string& param) {
   doc::Wire w;
   w.noteSource = track;
