@@ -104,6 +104,9 @@ struct MathTransfer {
   double gain = 0.0;               // num's coefficient of its smallest k: z^N · num's leading one (den is monic in z)
   // Σ |den[k ≥ 1]| < 1: every pole inside the unit circle without finding one (|Σ q_k z^-k| < 1 on and outside it).
   bool stableBound = false;
+  // MX.17b: the steps of the program's reference run to find its rest point (a program's small-signal case only: 0
+  // for an expression and for a program linear in its signal — nothing is simulated per update there).
+  uint32_t settleSteps = 0;
   // H(z) for any z ≠ 0 (both sums scaled by z^K, K the order inside the unit circle and 0 outside: no overflow at any
   // order); also num and den so scaled (|H| = |n| / |d|).
   std::complex<double> at(std::complex<double> z) const noexcept;

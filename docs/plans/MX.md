@@ -440,3 +440,16 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   cable, as before: cables into one input sum). (4) An input nothing reads stays an input until the text is typed
   again (`setMathEquation` drops unread letters' sides: the existing rule).
 - **Verification row**: document + views → `-Affected`.
+
+## MX.17b A program's plot: no simulation per update (2026-12-09)
+- `mathPlotTransfer(MathScript)`: the lines the plotted input does not reach (the coefficient lines) are plain
+  evaluations at the held inputs, in line order (`rest()`: a delay reads its operand's held value); the lines it
+  reaches rest at 0 for the exact (affine) case. The program's reference is run to a standstill only when a
+  coefficient line has memory of its own (its own `y`, a read from above its definition) or for the small-signal case
+  (`MathTransfer::settleSteps`: 0 otherwise; asserted in tests/document/test_math_plot.cpp "MX.17b").
+- Measured (check preset, the band-pass program, cutoff moving): the transfer 17.4 → 7.6 µs per update (a one-line
+  biquad's: 2.2 µs), its roots 2.2 µs. No separate cache of the lines' structure: finding which lines x reaches and
+  the rows' shape is part of those 7.6 µs, against ~0.3 ms for the mesh.
+- Not done (not small): the new edge point placed where the cable was released (the points are laid out evenly in
+  member order: a stored position per point would be new document state); an inner output dropped on Out replacing
+  what feeds it (cables into Out sum; a replace needs its own edit).
