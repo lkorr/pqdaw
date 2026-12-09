@@ -1138,6 +1138,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.11 Circuit area on the Math face** *(merged; Q?-MX.11-a…c; open: inner drag / drop-in untested, max zoom 8 limits deep editing, not checked live)* 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
 - [x] **MX.12 Function plot** *(merged; own `mathplot` element; face 96 taller — user to judge; not checked live)* 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
 - [ ] **MX.14 z-plane view: poles / zeros + 3D |H(z)| surface for Math circuits with memory (small-signal for nonlinear), `Response | z-plane` chips** 👁 (plan §MX.14; user 2026-12-08)
+- [ ] **TI.1 Face type-ins as real text fields: blinking caret bar, selection highlight, click / drag / double-click, undo; Ctrl-arrows verified through dispatch (Math box + every FaceTypeIn)** 👁 (plan docs/plans/TI.md; user 2026-12-08)
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
 
 ## TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08; plan docs/plans/TD.md)
