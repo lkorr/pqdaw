@@ -3517,7 +3517,8 @@ Per display (how it was drawn → what was wrong → what changed):
 ## 2026-12-08 · MX.14 · z-plane view on the Math face 👁
 - Type a filter with memory (`0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]`): the plot opens on the
   z-plane — |H(z)| in dB as a lit, height-tinted surface over the disc |z| <= 1.3, the unit circle traced on it in the
-  curve colour (the frequency response wrapped round), poles x and zeros o on the floor. The chips at the top right
+  curve colour (the frequency response wrapped round), zeros o where it meets the floor, poles x on their peaks (a
+  stalk down to each shadow on the floor; top-down: the classic plot). The chips at the top right
   switch to the Response curve and back (remembered while the module's panel is rebuilt; not saved).
 - Drag to turn (sideways: azimuth; down: up to the top-down classic pole-zero plot at 90°), double-click resets.
 - Your bug case `X - (A * X + X[-1] - A * y[-1])` now plots against X (the first letter read through a delay), so it is
