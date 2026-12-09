@@ -2297,3 +2297,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 94/96 → bench smoke sweep excluded the one-lane atom (like transient / widen), TM.1 arp test row −1 fixed; re-runs pq_tests_views 1288/1288, smoke pass; DSP (flat ±0.01 dB every slope / count, 6 dB to 1e-6, sweeps, NaN, block-split identity, RtScope), module (interp == JIT, Solo / Mute / Gain, 3→4→5→3, undo), stereo lanes, parallel oracle; ship pq_bench_dsp link OK.
 - Perf / CPU-efficiency check: native 5.03 µs vs svf atoms ≥ 8.83 µs per 128 frames (5 bands 24 dB); whole tree per sample halved the per-stage version; ship 3 bands 24 dB 1.91 µs, 5 bands 6 dB 1.04 µs, 11.7 µs while a frequency ramps.
 - Notes: band count is a group setting (ports can't follow a value); face → MB.2; not checked live.
+
+## 2026-12-08 · MB.2 · task/MB.2-multiband-face
+- Did: Multiband Split face (380 wide): Bands chips, Slope tabs; `crossover` element (log 20 Hz–20 kHz, band curves + tinted regions + total from the kernel's split plans, input spectrum behind, crossover handles X with 1/6-octave stops / Shift / double-click, band dots Y = Gain, cable targets); `crossoverband` rows (name, Gain, S, M, range, band jack); band colours `kCrossoverBands` warm → cool keyed by name.
+- Verified: pq_tests_views (whole exe) pass; pq_tests_app pass; 7 MB.2 cases through real dispatch (handle drag / Shift / limit / reset, dot drag, S, Bands chip, undo). Goldens added: multiband-split-face, -5, -solo (orchestrator viewed); none changed.
+- Perf / CPU-efficiency check: curves recomputed only on a param / count / rate change (≈ 6k complex ops); paint = drawing only; spectrum polled per frame while live.
+- Notes: new elements rather than special cases in the EQ `response` element; no light theme exists to check; not checked live.
