@@ -1139,6 +1139,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.12 Function plot** *(merged; own `mathplot` element; face 96 taller — user to judge; not checked live)* 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
 - [x] **MX.14 z-plane view: poles / zeros + 3D |H(z)| surface for Math circuits with memory (small-signal for nonlinear), `Response | z-plane` chips** 👁 (plan §MX.14; user 2026-12-08) *(merged; polar mesh, poles on peaks; response setups plot the delayed letter; not checked live)*
 - [x] **TI.1 Face type-ins as real text fields: blinking caret bar, selection highlight, click / drag / double-click, undo; Ctrl-arrows verified through dispatch (Math box + every FaceTypeIn)** 👁 (plan docs/plans/TI.md; user 2026-12-08) *(merged 0129b17f; also bug 2026-12-08_17-25-29 fit cache + reason; undo in TextBuffer shared by TextEdit; not checked live)*
+- [ ] **MX.15 Long delays: `X[-n]` / `z^-n` = one fixed-length `delay_whole` Math module (cap 16 → 65536); z-plane / response from a sparse rational H(z) built from the expression (replaces state probing)** 👁 (plan §MX.15; user 2026-12-08)
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
 
 ## TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08; plan docs/plans/TD.md)

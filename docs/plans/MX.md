@@ -321,3 +321,38 @@ circuits. A nonlinear circuit with memory gets the poles of its small-signal lin
   small-signal (pole 0.9), redundant ring cancellation. Views — real-dispatch chip switch + drag rotate; goldens
   math-zplane-{biquad,topdown,unstable,smallsignal}.
 - Verification row: document + views → `-Affected`.
+
+## MX.15 Long delays: one fixed-length delay module per `z^-n` / `X[-n]`; z-plane from the equation (user 2026-12-08)
+User: "use delay modules within the math thing and have them fixed to that sample size." Today `z^-n` is a chain of n
+one-sample `z1` Math modules, so `kMathMaxDelay` = 16 (a comb, Karplus–Strong loop or short echo is out of reach).
+- **Circuit**: a delay of n samples is ONE single-op Math module `A[-n]` holding one `delay_whole` atom (the existing
+  integer-sample ring delay, src/graph atoms "delay_whole"), its length fixed at n (a setting / constant input, never
+  modulated, never a letter). n = 1 may stay `z1` (cheaper; decide by measurement, but print the same either way).
+  Printer: that module prints `A[-n]`; nested/adjacent delays fold as today (`X[-2][-3]` → `X[-5]`, the sum ≤ cap).
+  The inner face shows n as a number; editing it rewrites the outer equation (two-way, MX.9 sync hook). No chains of
+  z1 remain; no load conversion (no user projects).
+- **Cap**: `kMathMaxDelay` = 65536 samples (at the module's rate, oversampling counted; say so in the error text).
+  Ring memory per delay = n floats per lane / voice: preallocated at link, off the audio thread.
+- **Feedback**: `y` must still pass a delay — a `delay_whole` of n ≥ 1 counts as the loop's delay. Check lowering
+  accepts a loop broken by `delay_whole` without inserting an automatic z1 (and that the loop latency stays exactly n),
+  as MX.10 did for z1. Engine test: `A + 0.5*y[-100]` impulse response = 1 at 0, 0.5 at 100, 0.25 at 200 … exactly.
+- **Reference simulator** (`MathExprSimulator`): its per-node ring already handles n; keep it the oracle.
+- **Transfer function from the expression, not by probing state** (replaces MX.14's state-space probing, which is
+  O(slots³) and capped at 32): linearise each node at the operating point (Exact when linear in x — the existing check;
+  SmallSignal: each op's derivative at rest, from the simulator's rest values), compose symbolically: every node's
+  small-signal value = P(z)·x + Q(z)·y with P, Q SPARSE polynomials in z^-1 (term list: exponent → coefficient);
+  H = P / (1 − Q). Order = max exponent. Delete the probing path and its 32-slot cap.
+- **Uses of H**: the Response curve evaluates H(e^jω) directly (sparse: cost ∝ terms, not order), replacing the
+  impulse-response sum where H exists (keep the impulse path only if something still needs it — probably nothing;
+  Unstable / Unsettled labels then come from the poles, not from a decay run). The z-plane surface evaluates sparse H
+  on the mesh; spokes grow with order (≥ 2 per pole angle, capped ~1024; measure the rotate re-sort cost).
+- **Roots**: Aberth–Ehrlich on the sparse polynomials (good start: points on the circle of radius |c0/cn|^(1/n));
+  up to order ~64 on the UI thread as now; above, on a background job (off the audio thread; result posted back to
+  the element; "computing…" in the meantime; a newer request supersedes). Root cap 4096: above, poles / zeros are not
+  drawn ("order N: too many poles to draw"), the surface and response still are. Pole–zero cancellation as MX.14.
+- **Tests**: document — `A[-1000]` one module, prints back, two-way n edit; cap error at 65537; comb `A + 0.5*y[-100]`
+  100 poles on radius 0.5^(1/100) (to 1e-9); `X - (A*X + X[-1] - A*y[-1])` unchanged (MX.14's case); small-signal
+  `tanh(A + 0.9*y[-50])`. Engine — exact impulse response of the comb through the real engine (2-thread chaos pool,
+  parallel_test.h); RtScope on the delay module's process. Views — z-plane of a 100-pole comb golden; response golden of
+  the comb (100 peaks). Bench: one `delay_whole` vs n chained z1 at n = 16 (expect far cheaper).
+- **Verification row**: document model + lowering + engine → `-Affected -Slow`.
