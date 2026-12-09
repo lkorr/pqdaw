@@ -3557,3 +3557,20 @@ Per display (how it was drawn → what was wrong → what changed):
   its unstable rest point (labelled unstable) instead of "no rest point"; "no rest point" is now only for an equation
   with no steady state at all (`softclip(A) + y[-1] + 1`). A very slow pole (`A + 0.99999 * y[-1]`) now draws its curve.
 - Not checked live in the app.
+
+## 2026-12-08 · BR.Y · Math tickets round one 👁
+- Response plot (tickets 17-07-55): a second, mint line is the PHASE of the filter in degrees (legend under the chips,
+  e.g. "phase 0 ... -180 deg", ticks at the right edge). Type `A * X + X[-1] - A * y[-1]`, pick Response: the amber
+  magnitude stays flat at 0 dB (correct for an allpass) and the phase falls from 0 to -180. With A = 0.97 the fall sits
+  right under 24 kHz (nothing audible); A = -0.97 puts it at 232 Hz. Goldens math-plot-allpass-{1x,2x}; moved:
+  math-plot-response-{1x,2x} (the phase line added). No phase on dense combs (order above ~11) or in the z-plane view.
+- z-plane / Response with coefficients on cables (ticket 20-36-25): now recomputed at every readout tick the values moved
+  (30 Hz by default, 60 Hz with Preferences > Display at 60) instead of at most 15 a second. If 30 Hz is still not
+  smooth enough for you, the readout rate is the knob; say if the plot should run faster than the other scopes.
+- Inner modules in a Math face's circuit area (tickets 20-36-25, 20-51-34): no more empty rectangles. Until an inner
+  module is large enough to edit (on-screen scale 0.75) it is a sketch: its box with its equation fitted at 8 to 16 px
+  and its cables and jacks drawn; from 0.75 the real face, as before. Decision to check: the real miniature faces used
+  to appear from scale 0.3 (unreadable 3 to 6 px text, not clickable); they now appear only at 0.75. Very small boxes
+  (under 10 px tall) show no text, only box and cables. Goldens math-area-sketch-z{1,2,3}-{1x,2x} (the ticket's biquad
+  at zoom 1, 2, 3.977); moved: math-area-face-{1x,2x}.
+- Not checked live in the app.

@@ -58,9 +58,12 @@ struct MathResponse {
   uint32_t order = 0;  // H's order (the longest delay path, in samples)
 };
 // RESPONSE: |H| in dB at each of `hz` (`db[k]`; −inf where H is 0) for a circuit running at `sampleRate` (the module's,
-// its oversampling counted). Exact and Unchecked write `db`; Nonlinear and Unstable do not.
+// its oversampling counted). Exact and Unchecked write `db`; Nonlinear and Unstable do not. BR.Y: `phase` (empty: not
+// wanted; else as long as `db`) gets arg H in radians, the principal value −π … π (NaN where H is 0) — what an allpass
+// does while its magnitude stays flat.
 MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
-                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db);
+                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db,
+                              std::span<double> phase = {});
 
 // ---- MX.14 / MX.15: the transfer function, its poles and zeros (docs/plans/MX.md "MX.15") -----------------------------
 // H(z) from the plotted letter x to Out of a RESPONSE setup, built from the EXPRESSION (no state is probed: a delay of

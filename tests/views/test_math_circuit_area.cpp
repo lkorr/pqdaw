@@ -439,6 +439,7 @@ TEST_CASE("MX.11 circuit area level of detail: under its detail zoom its inner f
   const uint32_t far = panels();
   CHECK(innerShown() == 0);  // boxes: not on screen as faces (no layout, tiles or polls)
   u.zoomIn(metrics::kAreaDetailZoom * 1.2);
+  u.look(u.canvas().view().zoom);  // (BR.Y: the detail zoom is 0.75 now, not 0.3 — the area is larger on screen: the view back on the module)
   CHECK(innerShown() == 4);
   CHECK(panels() >= 5);  // the Math face and its four inner faces
   (void)far;
@@ -613,5 +614,98 @@ TEST_CASE("render: math-area-delay (MX.15: a comb's area zoomed in — the delay
         std::copy(p, p + 4, out.pixel(x, y));
       }
     checkImage("math-area-delay" + sfx, out);
+  }
+}
+
+// ---- BR.Y: sketches (bug 2026-12-08_20-36-25: inner modules were empty rectangles until zoomed far in) --------------
+TEST_CASE("BR.Y circuit area: under its detail zoom an inner module is a SKETCH — its equation fitted into its box, its "
+          "cables drawn — not an empty outline; a still view fits no text again; far out (under the sketch zoom) the "
+          "bare outlines, no cables; from the detail zoom the real faces") {
+  AreaUi u;
+  REQUIRE(u.d.enableGpu().ok());
+  auto paint = [&] {
+    u.canvas().markDirty();
+    REQUIRE(u.d.render().ok());
+    return u.canvas().stats();
+  };
+  // The cables inside the area (both ends on a kid or on one of the area's sockets).
+  auto inArea = [&](uint32_t n) {
+    const Node& o = u.node();
+    return n == o.areaIn || n == o.areaOut || std::find(o.areaKids.begin(), o.areaKids.end(), n) != o.areaKids.end();
+  };
+  uint32_t inner = 0, outer = 0;
+  for (const Edge& e : u.pp().edges) (inArea(e.from) && inArea(e.to) ? inner : outer) += 1;
+  REQUIRE(inner >= 4);
+  // The scene says what each sketch reads: the inner module's equation.
+  for (const uint32_t k : u.node().areaKids) {
+    const circuit::SceneNode& sn = u.view().scene().scene->nodes[u.view().scene().sceneNode[k]];
+    REQUIRE(sn.sketch < u.view().scene().scene->strings.size());
+    CHECK(u.view().scene().scene->strings[sn.sketch] == equationOf(*u.ctx.doc(), u.pp().nodes[k].device));
+    CHECK(sn.sketchZoom > 0.0f);
+    CHECK(sn.sketchZoom < sn.boxZoom);
+  }
+  u.look(1.0);
+  const double shown = u.canvas().view().zoom * u.node().areaScale;
+  REQUIRE(shown < metrics::kAreaDetailZoom);
+  REQUIRE(shown >= metrics::kAreaSketchZoom);
+  const circuit::CircuitCanvas::Stats a = paint();
+  for (const uint32_t k : u.node().areaKids) CHECK_FALSE(u.canvas().faceVisible(u.view().scene().sceneNode[k]));  // (still no faces)
+  const circuit::CircuitCanvas::Stats b = paint();
+  CHECK(b.sketchTexts - a.sketchTexts == u.node().areaKids.size());  // every inner module's equation drawn
+  CHECK(b.sketchFits == a.sketchFits);                               // … from its cached fit (a still view fits nothing)
+  CHECK(b.cablesPainted >= inner);                                   // the inner cables drawn
+  MESSAGE("sketch level at zoom 1: on-screen scale " << shown << ", " << b.cablesPainted << " cables painted (" << inner
+                                                     << " inside the area, " << outer << " outside)");
+  // Far out: bare outlines.
+  u.look(metrics::kAreaSketchZoom * 0.8 / u.node().areaScale);
+  const circuit::CircuitCanvas::Stats c = paint();
+  const circuit::CircuitCanvas::Stats d = paint();
+  CHECK(d.sketchTexts == c.sketchTexts);
+  CHECK(d.cablesPainted <= outer);
+  // From the detail zoom on: the real faces, no sketch text.
+  u.look(1.0);
+  u.zoomIn(metrics::kAreaDetailZoom * 1.2);
+  const circuit::CircuitCanvas::Stats e = paint();
+  const circuit::CircuitCanvas::Stats f = paint();
+  CHECK(f.sketchTexts == e.sketchTexts);
+  for (const uint32_t k : u.node().areaKids) CHECK(u.canvas().faceVisible(u.view().scene().sceneNode[k]));
+}
+
+TEST_CASE("render: math-area-sketch (BR.Y: the biquad of bug 2026-12-08_20-36-25 — its inner modules as sketches with "
+          "their equations and cables, at zoom 1, 2 and the ticket's 3.977), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    AreaUi u("A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]", static_cast<uint32_t>(1280 * s), static_cast<uint32_t>(800 * s), s);
+    REQUIRE(u.d.enableGpu().ok());
+    for (const double zoom : {1.0, 2.0, 3.977}) {
+      const Node& o = u.node();
+      circuit::CircuitCanvas::View v;
+      v.zoom = zoom;
+      const ui::IRect cr = u.canvas().rect();
+      v.x = o.areaX + o.areaW * 0.5 - cr.w / (2.0 * zoom * s);
+      v.y = o.areaY + o.areaH * 0.5 - cr.h / (2.0 * zoom * s);
+      u.canvas().setView(v);
+      u.d.tree().layoutNow();
+      u.d.step();
+      u.d.advance(0.3);
+      auto img = u.d.render();
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+      const Node& n = u.node();
+      const Vec2 p0 = u.dev({n.areaX - 6.0f, n.areaY - 6.0f}), p1 = u.dev({n.areaX + n.areaW + 6.0f, n.areaY + n.areaH + 6.0f});
+      const int32_t ix0 = std::clamp(static_cast<int32_t>(std::floor(p0.x)), cr.x, cr.right());
+      const int32_t iy0 = std::clamp(static_cast<int32_t>(std::floor(p0.y)), cr.y, cr.bottom());
+      const int32_t ix1 = std::clamp(static_cast<int32_t>(std::ceil(p1.x)), ix0 + 1, cr.right());
+      const int32_t iy1 = std::clamp(static_cast<int32_t>(std::ceil(p1.y)), iy0 + 1, cr.bottom());
+      Image out;
+      out.width = static_cast<uint32_t>(ix1 - ix0);
+      out.height = static_cast<uint32_t>(iy1 - iy0);
+      out.rgba.resize(size_t{out.width} * out.height * 4);
+      for (uint32_t y = 0; y < out.height; ++y)
+        for (uint32_t x = 0; x < out.width; ++x) {
+          const uint8_t* px = img->pixel(static_cast<uint32_t>(ix0) + x, static_cast<uint32_t>(iy0) + y);
+          std::copy(px, px + 4, out.pixel(x, y));
+        }
+      checkImage("math-area-sketch-z" + std::to_string(static_cast<int>(zoom)) + sfx, out);
+    }
   }
 }

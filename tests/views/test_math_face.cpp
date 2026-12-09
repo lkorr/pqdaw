@@ -36,6 +36,7 @@
 #include <chrono>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -228,7 +229,9 @@ struct MathUi {
 // The panel target with the trace scopes' feed (as the app's lowering tap gives one).
 class FeedTarget final : public panel::PanelTarget {
 public:
-  FeedTarget(std::unique_ptr<panel::PanelTarget> inner, devices::SpectrumFeed* feed) : in_(std::move(inner)), feed_(feed) {}
+  // `cabled` (BR.Y; may be null): while true every letter's value reads as replaced by a cable (its live value: the tap's).
+  FeedTarget(std::unique_ptr<panel::PanelTarget> inner, devices::SpectrumFeed* feed, const bool* cabled = nullptr)
+      : in_(std::move(inner)), feed_(feed), cabled_(cabled) {}
   const panel::BoundInfo& info(const doc::Binding& b) const override { return in_->info(b); }
   double position(const doc::Binding& b) const override { return in_->position(b); }
   std::string format(const doc::Binding& b, double p) const override { return in_->format(b, p); }
@@ -245,13 +248,14 @@ public:
   void notice(std::string_view m) override { in_->notice(m); }
   void bindingsChanged() override { in_->bindingsChanged(); }
   Widget* menuHost() const noexcept override { return in_->menuHost(); }
-  bool replaced(const doc::Binding& b) const override { return in_->replaced(b); }
+  bool replaced(const doc::Binding& b) const override { return (cabled_ != nullptr && *cabled_) || in_->replaced(b); }
   bool run(const EditBuilder& build) override { return in_->run(build); }
   devices::SpectrumFeed* traceFeed(const doc::PanelElement& e) override { return doc::elementTraces(e).empty() ? nullptr : feed_; }
 
 private:
   std::unique_ptr<panel::PanelTarget> in_;
   devices::SpectrumFeed* feed_;
+  const bool* cabled_ = nullptr;
 };
 
 struct Clock {
@@ -285,6 +289,7 @@ struct FaceRig {
   uint64_t at = 0;
   double clock = 1.0;
   std::function<double(uint32_t, double)> signal = letterSignal;
+  bool cabled = false;  // BR.Y: every letter cabled (FeedTarget)
 
   FaceRig(std::string_view equation, float scale_) : scale(scale_) {
     MetaFace::setClock(+[]() -> double { return Clock::now(); });
@@ -306,7 +311,7 @@ struct FaceRig {
     // constructor: the lambda outlives it)
     auto f = std::make_unique<panel::GroupPanelFace>(
         panel::docPanelSource(ctx, g),
-        std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }), feed.get()));
+        std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }), feed.get(), &cabled));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));
     d->tree().layoutNow();
@@ -1886,5 +1891,150 @@ TEST_CASE("render: math-zplane-comb / math-plot-comb (MX.15: a 100-sample comb's
                  REQUIRE(panel::test::mathPlotWaitRoots(r.element(doc::kMathPlotId)));
                }));
     checkImage("math-plot-comb" + sfx, faceImage(kComb, s, [](FaceRig& r) { showView(r, 0); }));
+  }
+}
+
+// ---- BR.Y: the response's phase; cabled values move the plot at every poll ------------------------------------------
+namespace {
+constexpr const char* kUserAllpass = "A * X + X[-1] - A * y[-1]";                         // bug 2026-12-08_17-07-55
+constexpr const char* kUserBiquad = "A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]";  // bug 2026-12-08_20-36-25
+
+// The phase (degrees) a point of the plot's phase curve stands for, and the frequency of the response's point k of n.
+double phaseValue(const FaceRig& r, const panel::test::MathPlotState& s, float y) {
+  const doc::PanelElement& e = r.element(doc::kMathPlotId).desc();
+  const double y0 = 4.0, y1 = e.h - 4.0;
+  return s.phaseLo + (y1 - y) / (y1 - y0) * (s.phaseHi - s.phaseLo);
+}
+double responseHz(size_t k, size_t n) { return 20.0 * std::pow(kSr * 0.5 / 20.0, static_cast<double>(k) / static_cast<double>(n - 1)); }
+// arg of (a + z^-1) / (1 + a z^-1) at `hz`, degrees (0 … −180: the first-order allpass).
+double allpassPhase(double a, double hz) {
+  const std::complex<double> z1 = std::polar(1.0, -2.0 * std::numbers::pi * hz / kSr);
+  return std::arg((a + z1) / (1.0 + a * z1)) * 180.0 / std::numbers::pi;
+}
+bool hasLabel(const panel::test::MathPlotState& s, std::string_view text) {
+  return std::find(s.labels.begin(), s.labels.end(), text) != s.labels.end();
+}
+}  // namespace
+
+TEST_CASE("BR.Y math face (bug 2026-12-08_17-07-55): the allpass A * X + X[-1] - A * y[-1] in the Response view — the "
+          "magnitude flat at 0 dB (correct: an allpass) and, new, its PHASE curve: 0 falling to -180 degrees, the "
+          "analytic allpass; at A = 0.97 the turn sits just under Nyquist (why nothing was heard), at -0.97 at 232 Hz") {
+  FaceRig r(kUserAllpass, 1.0f);
+  typeValue(r, 0, "0.97");
+  showView(r, 0);
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  CHECK(s.letter == static_cast<uint32_t>('X' - 'A'));  // (the signal the filter filters)
+  REQUIRE(s.curve);
+  for (const Vec2 p : s.points) CHECK(std::fabs(plotValue(r, s, p.y)) < 0.05);  // 0 dB everywhere
+  REQUIRE(s.phase);
+  CHECK_FALSE(s.phaseWrapped);
+  CHECK(s.phaseHi == doctest::Approx(0.0));
+  CHECK(s.phaseLo == doctest::Approx(-180.0));
+  CHECK(hasLabel(s, "phase 0 ... -180 deg"));
+  REQUIRE(s.phasePoints.size() == s.points.size());
+  double worst = 0.0;
+  for (size_t k = 0; k < s.phasePoints.size(); ++k)
+    worst = std::max(worst, std::fabs(phaseValue(r, s, s.phasePoints[k].y) - allpassPhase(0.97, responseHz(k, s.phasePoints.size()))));
+  CHECK(worst < 0.5);
+  // A = 0.97: the quarter turn (-90 degrees) is at 23.77 kHz — at 1 kHz the phase has moved 0.1 degree, at 10 kHz 1.3.
+  CHECK(allpassPhase(0.97, 1000.0) > -0.2);
+  CHECK(allpassPhase(0.97, 10000.0) > -2.0);
+  CHECK(phaseValue(r, s, s.phasePoints.back().y) == doctest::Approx(-180.0).epsilon(0.01));
+  const size_t mid = s.phasePoints.size() * 3 / 4;  // (about 4 kHz)
+  CHECK(phaseValue(r, s, s.phasePoints[mid].y) > -2.0);
+  // A = -0.97: the same equation turns at 232 Hz (the phase passes -90 there).
+  typeValue(r, 0, "-0.97");
+  (void)r.render();
+  s = plotOf(r);
+  REQUIRE(s.phase);
+  size_t at = 0;
+  for (size_t k = 0; k < s.phasePoints.size(); ++k)
+    if (std::fabs(responseHz(k, s.phasePoints.size()) - 232.0) < std::fabs(responseHz(at, s.phasePoints.size()) - 232.0)) at = k;
+  CHECK(phaseValue(r, s, s.phasePoints[at].y) == doctest::Approx(allpassPhase(-0.97, responseHz(at, s.phasePoints.size()))).epsilon(0.01));
+  CHECK(phaseValue(r, s, s.phasePoints[at].y) < -80.0);
+  CHECK(phaseValue(r, s, s.phasePoints[at].y) > -100.0);
+  for (const Vec2 p : s.points) CHECK(std::fabs(plotValue(r, s, p.y)) < 0.05);
+  // The z-plane view draws no phase; a dense comb (its phase turns faster than the plot has points) neither.
+  showView(r, 1);
+  (void)r.render();
+  CHECK_FALSE(plotOf(r).phase);
+  FaceRig comb("A + 0.5 * y[-100]", 1.0f);
+  showView(comb, 0);
+  (void)comb.render();
+  CHECK(plotOf(comb).curve);
+  CHECK_FALSE(plotOf(comb).phase);
+}
+
+TEST_CASE("BR.Y math face (bug 2026-12-08_20-36-25): a biquad with its coefficients on cables — the z-plane and the "
+          "response are computed again at EVERY poll that moved a value (60 a second here; it was held to 15), never "
+          "while the values stand still; what an evaluation costs (reported)") {
+  FaceRig r(kUserBiquad, 1.0f);
+  r.cabled = true;
+  auto moving = [](uint32_t l, double t) {
+    if (l == 0) return 0.6 + 0.3 * std::sin(2.0 * std::numbers::pi * 0.7 * t);    // A: the poles' radius squared, 0.3 … 0.9
+    if (l == 1) return -1.0 + 0.5 * std::sin(2.0 * std::numbers::pi * 0.45 * t);  // B
+    return 0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * t);                    // X
+  };
+  (void)r.render();
+  for (const int view : {1, 0}) {
+    CAPTURE(view);
+    showView(r, view);
+    r.signal = moving;
+    r.stream(kUserBiquad, 0.05, 800);  // (the tap's newest values in)
+    (void)r.face->pollVoices();
+    (void)r.render();
+    const uint64_t ev = plotOf(r).evaluations;
+    int polls = 0;
+    std::vector<double> evalUs, projUs;
+    r.stream(kUserBiquad, 0.5, 800, [&] {  // 800 frames: a poll every 1/60 s
+      (void)r.face->pollVoices();
+      (void)r.render();
+      ++polls;
+      const panel::test::MathPlotState s = plotOf(r);
+      evalUs.push_back(s.evalMicros);
+      projUs.push_back(s.projectMicros);
+    });
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(polls == 30);
+    CHECK(s.evaluations == ev + static_cast<uint64_t>(polls));  // one per poll (at 15 a second: 8)
+    if (view == 1) {
+      CHECK(s.surface);
+      CHECK(s.poles == 2);
+    } else {
+      CHECK(s.curve);
+      CHECK(s.phase);
+    }
+    std::sort(evalUs.begin(), evalUs.end());
+    std::sort(projUs.begin(), projUs.end());
+    if (view == 1)
+      MESSAGE("z-plane per poll: evaluation median " << evalUs[evalUs.size() / 2] << " us, worst " << evalUs.back()
+                                                     << " us; projection + sort median " << projUs[projUs.size() / 2] << " us, worst "
+                                                     << projUs.back() << " us");
+    else
+      MESSAGE("response per poll: evaluation median " << evalUs[evalUs.size() / 2] << " us, worst " << evalUs.back() << " us");
+    // The values standing still: polls and paints, no evaluation.
+    r.signal = [](uint32_t l, double) { return l == 0 ? 0.5 : l == 1 ? -0.8 : 0.25; };
+    r.stream(kUserBiquad, 0.1, 800, [&] {
+      (void)r.face->pollVoices();
+      (void)r.render();
+    });
+    const uint64_t still = plotOf(r).evaluations;
+    r.stream(kUserBiquad, 0.2, 800, [&] {
+      (void)r.face->pollVoices();
+      (void)r.render();
+    });
+    CHECK(plotOf(r).evaluations == still);
+  }
+}
+
+TEST_CASE("render: math-plot-allpass (BR.Y: the allpass in the Response view — the flat magnitude and the phase curve "
+          "with its legend), 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    checkImage("math-plot-allpass" + sfx, faceImage(kUserAllpass, s, [](FaceRig& r) {
+                 typeValue(r, 0, "-0.9");
+                 showView(r, 0);
+               }));
   }
 }

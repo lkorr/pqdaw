@@ -304,6 +304,9 @@ public:
     uint32_t chunksFromTiles = 0, chunksStretched = 0, chunksDirect = 0;
     uint64_t tilesBuilt = 0, tileFailures = 0, paints = 0;
     uint64_t faceHoverMoves = 0;  // BR.U: hover moves handed to a face (its hit test and onPointer): one a pointer move
+    // BR.Y (SceneNode::sketch): sketches drawn with their text so far, and texts fitted into their boxes so far (a
+    // still view fits none: a paint draws the cached run).
+    uint64_t sketchTexts = 0, sketchFits = 0;
   };
   const Stats& stats() const noexcept;
   bool zooming() const noexcept;

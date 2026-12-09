@@ -39,6 +39,12 @@ struct MathPlotState {
   uint32_t spokes = 0;            // the polar mesh's spokes (grow with the order)
   bool computing = false;         // a root job is running (its result lands at a later paint)
   uint64_t jobs = 0;              // root jobs started so far
+  // BR.Y: the response view's phase curve (in `labels` too: its legend "phase <top> ... <bottom> deg").
+  bool phase = false;             // drawn (a response curve that is no dense comb's band)
+  std::vector<ui::Vec2> phasePoints;  // element units, left to right
+  double phaseLo = 0.0, phaseHi = 0.0;  // its axis (degrees: bottom, top of the plot)
+  bool phaseWrapped = false;      // the principal value (more than 720° of travel), else unwrapped
+  double evalMicros = 0.0, projectMicros = 0.0;  // the last evaluation's / z-plane projection's wall time (µs)
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
 // MX.15: blocks until the element's root job (if any) has finished; the next paint takes its result. False: not a plot.

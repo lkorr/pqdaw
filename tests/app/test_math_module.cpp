@@ -701,3 +701,163 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
                                             << " ns/frame; over one bare add: " << ns[0] - ns[3] << " ns/frame");
   CHECK(ns[0] <= ns[2] * 1.15 + 0.02);  // the module's trace tap costs no more than an off-screen Oscilloscope
 }
+
+// BR.Y (bug 2026-12-08_20-35-18: "when I audio rate modulate the cutoff of the bandpass filter it explodes (only when it
+// goes really high) — mathematically correct behaviour or a bug?"). The user's circuit, module for module:
+//   W = 2 * pi * A / 48000        alpha = sin(W) / (2 * Q)        B = -2 * cos(W) / (1 + alpha)      A = (1 - alpha) / (1 + alpha)
+//   allpass = A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]   band-pass = X - allpass
+// The allpass's poles are inside the unit circle only while |A| < 1, i.e. alpha > 0, i.e. sin(W) > 0: a cutoff between 0
+// and Nyquist (24 kHz). Past Nyquist (or under 0 Hz) sin(W) < 0, alpha < 0, |A| > 1: the poles leave the circle and the
+// recursion grows without bound — in the reference (MathExprSimulator, double) exactly as in the engine. So: every
+// module is checked against its equation's reference from its own tapped inputs, with the cutoff stepped at audio rate
+//   - within 200 Hz … 18 kHz, a new cutoff every 64 samples: bounded, engine = reference;
+//   - within the same range but a new cutoff EVERY sample (jumps across the whole band at Q 2): the reference explodes
+//     too, with |A| < 1 on every frame — a direct form's two state values were made under the old coefficients, and a
+//     string of large jumps can pump them faster than the stable poles let them decay (stable at each instant is not
+//     stable while changing);
+//   - half the steps past Nyquist: the coefficient reaching the filter exceeds 1 on exactly those frames, the REFERENCE
+//     explodes, and the engine follows it (the maths, not a bug);
+//   - the same wild cutoff with W typed as 2 * pi * min(max(A, 20), 20000) / 48000 (the remedy): bounded again.
+TEST_CASE("BR.Y Math (bug 2026-12-08_20-35-18): the hand-built RBJ band-pass with its cutoff stepped at audio rate — each "
+          "module plays its equation's reference (interpreter and JIT); in range and stepped every 64 samples bounded; "
+          "past Nyquist the reference itself explodes (|A| > 1 exactly while the cutoff is past it), and so it does in "
+          "range when the cutoff jumps across the band every sample; the cutoff clamped in the equation: bounded") {
+  const char* wPlain = "2 * pi * A / 48000";
+  const char* wClamped = "2 * pi * min(max(A, 20), 20000) / 48000";
+  const char* alphaEq = "sin(W) / (2 * Q)";
+  const char* bEq = "-2 * cos(W) / (1 + A)";
+  const char* aEq = "(1 - A) / (1 + A)";
+  const char* filterEq = "A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]";
+  const char* outEq = "A - B";
+  const std::vector<double> inRange = {200.0, 9000.0, 1200.0, 18000.0, 450.0, 6000.0, 15000.0, 300.0,
+                                       12000.0, 800.0, 17000.0, 2500.0, 10000.0, 250.0, 14000.0, 4000.0};
+  const std::vector<double> wild = {200.0, 30000.0, 1200.0, 26000.0, 450.0, 41000.0, 15000.0, 25000.0,
+                                    12000.0, 33000.0, 17000.0, 28000.0, 10000.0, 45000.0, 14000.0, 36000.0};
+  struct Case {
+    const char* name;
+    const char* w;
+    const std::vector<double>* cutoff;
+    double stepHz;  // a new cutoff this often
+    bool explodes;
+  };
+  const Case cases[] = {
+      {"in range, a new cutoff every 64 samples", wPlain, &inRange, kRate / 64.0, false},
+      {"in range, a new cutoff every sample", wPlain, &inRange, kRate, true},
+      {"past Nyquist every other step", wPlain, &wild, kRate / 64.0, true},
+      {"past Nyquist every other step, clamped in the W equation", wClamped, &wild, kRate / 64.0, false},
+  };
+  constexpr uint32_t kBlocks = 64;
+  const uint32_t n = kBlocks * kBlock;
+  for (const Case& c : cases) {
+    CAPTURE(std::string(c.name));
+    Doc d;
+    const std::pair<DeviceId, std::string> cutoff = d.stepper(c.stepHz / 16.0, *c.cutoff);
+    const DeviceId sine = d.atom("sine_hz");
+    d.wire(d.constant(440.0), std::string(kValueOutput), sine, "hz");
+    auto side = [&](DeviceId g, char letter) { return d.info(g).roles.sides[static_cast<size_t>(letter - 'A')]; };
+    const DeviceId gW = d.math(c.w);
+    d.wire(cutoff.first, cutoff.second, gW, std::string(kMainPort));
+    const DeviceId gAlpha = d.math(alphaEq);
+    d.wire(gW, std::string(kMainPort), side(gAlpha, 'W').in, std::string(kMainPort));
+    d.type(side(gAlpha, 'Q').value, 2.0);
+    const DeviceId gB = d.math(bEq);
+    d.wire(gAlpha, std::string(kMainPort), gB, std::string(kMainPort));
+    d.wire(gW, std::string(kMainPort), side(gB, 'W').in, std::string(kMainPort));
+    const DeviceId gA = d.math(aEq);
+    d.wire(gAlpha, std::string(kMainPort), gA, std::string(kMainPort));
+    const DeviceId gF = d.math(filterEq);
+    d.wire(gA, std::string(kMainPort), gF, std::string(kMainPort));
+    d.wire(gB, std::string(kMainPort), side(gF, 'B').in, std::string(kMainPort));
+    d.wire(sine, "out", side(gF, 'X').in, std::string(kMainPort));
+    const DeviceId gOut = d.math(outEq);
+    d.wire(sine, "out", gOut, std::string(kMainPort));
+    d.wire(gF, std::string(kMainPort), side(gOut, 'B').in, std::string(kMainPort));
+    struct Mod {
+      DeviceId g;
+      const char* text;
+      std::vector<uint32_t> letters;        // the equation's, in order (the tap's slots 1 …; Out after them)
+      std::shared_ptr<TapRing> ring;
+      std::vector<std::vector<float>> in;   // by slot
+      std::vector<float> out;
+    };
+    std::vector<Mod> mods;
+    for (const auto& [g, text] : {std::pair{gW, c.w}, {gAlpha, alphaEq}, {gB, bEq}, {gA, aEq}, {gF, filterEq}, {gOut, outEq}}) {
+      REQUIRE(d.info(g).equation == mathExprText(*parseMathExpr(text)));
+      Mod m{g, text, {}, nullptr, {}, {}};
+      const MathExpr e = *parseMathExpr(text);
+      for (uint32_t l = 0; l < kMathLetters; ++l)
+        if (e.uses(l)) m.letters.push_back(l);
+      mods.push_back(std::move(m));
+    }
+    for (const bool jit : {false, true}) {
+      CAPTURE(jit);
+      auto link = makeLink(d.store.current(), jit);
+      for (Mod& m : mods) {
+        const PanelElement& e = traceElement(d.dev(m.g));
+        m.ring = link->metaSignalTap(e.binding(0)->device, traceTapPath(e), 0);
+        REQUIRE(m.ring != nullptr);
+        m.ring->addReader();
+      }
+      int64_t t = 0;
+      process(*link, kBlocks, t);
+      CHECK(link->lastError().empty());
+      for (Mod& m : mods) {
+        REQUIRE(m.ring->written() == n);
+        m.in.assign(m.letters.size(), std::vector<float>(n));
+        m.out.assign(n, 0.0f);
+        for (size_t s = 0; s < m.letters.size(); ++s) REQUIRE(m.ring->read(static_cast<uint32_t>(1 + s), 0, n, m.in[s].data()) == n);
+        REQUIRE(m.ring->read(static_cast<uint32_t>(1 + m.letters.size()), 0, n, m.out.data()) == n);
+        m.ring->removeReader();
+      }
+      // Every module against its equation's reference, from its own tapped inputs (compared while the reference is
+      // under 1e6: past that a float has no digits left for the comparison's tolerance to mean anything).
+      double filterPeak = 0.0, outPeak = 0.0;
+      uint32_t blewAt = n;
+      for (const Mod& m : mods) {
+        CAPTURE(std::string(m.text));
+        MathExprSimulator sim(*parseMathExpr(m.text));
+        std::array<double, kMathLetters> v{};
+        uint32_t bad = 0, firstBad = n;
+        double worst = 0.0;
+        for (uint32_t f = 0; f < n; ++f) {
+          for (size_t s = 0; s < m.letters.size(); ++s) v[m.letters[s]] = m.in[s][f];
+          const double want = sim.step(v, kMathDefaultTolerance);
+          if (m.g == gF) {
+            if (std::isfinite(want)) filterPeak = std::max(filterPeak, std::fabs(want));
+            if (blewAt == n && !(std::fabs(want) < 1e6)) blewAt = f;
+          }
+          if (m.g == gOut && std::isfinite(want)) outPeak = std::max(outPeak, std::fabs(want));
+          if (!(std::fabs(want) < 1e6)) break;
+          const double err = std::fabs(static_cast<double>(m.out[f]) - want);
+          worst = std::max(worst, err / std::max(1.0, std::fabs(want)));
+          if (err > 2e-3 * std::max(1.0, std::fabs(want)) && bad++ == 0) firstBad = f;
+        }
+        CHECK_MESSAGE(bad == 0, bad << " frames off from frame " << firstBad << ", worst relative " << worst);
+      }
+      // The coefficient reaching the filter leaves (−1, 1) on exactly the frames whose cutoff is past Nyquist.
+      const Mod& w = mods[0];
+      const Mod& filt = mods[4];
+      uint32_t past = 0, mismatched = 0;
+      for (uint32_t f = 0; f < n; ++f) {
+        const bool beyond = w.in[0][f] > 24000.0f, outside = std::fabs(filt.in[0][f]) > 1.0f;
+        past += beyond ? 1 : 0;
+        if (c.w == wPlain && beyond != outside) ++mismatched;
+        if (c.w == wClamped) CHECK(std::fabs(filt.in[0][f]) < 1.0f);
+      }
+      CHECK(mismatched == 0);
+      if (c.cutoff == &wild) CHECK(past > n / 3);
+      else CHECK(past == 0);
+      if (c.explodes) {
+        REQUIRE(blewAt < n);                                // the REFERENCE passes 1e6 …
+        CHECK(std::fabs(filt.out[blewAt]) > 1e5f);          // … and the engine is there with it (or already inf)
+        MESSAGE(std::string(c.name) << ": the reference passes 1e6 at frame " << blewAt << " (" << blewAt / kRate * 1000.0 << " ms)");
+      } else {
+        CHECK(blewAt == n);
+        CHECK(filterPeak < 8.0);
+        CHECK(outPeak < 8.0);
+        CHECK(outPeak > 0.05);
+        MESSAGE(std::string(c.name) << ": peak of the allpass " << filterPeak << ", of the band-pass " << outPeak);
+      }
+    }
+  }
+}

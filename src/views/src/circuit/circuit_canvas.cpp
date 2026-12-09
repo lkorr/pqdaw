@@ -657,8 +657,8 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (x1 < static_cast<float>(clip.x) - 2.0f || x0 > static_cast<float>(clip.right()) + 2.0f ||
           y1 < static_cast<float>(clip.y) - 2.0f || y0 > static_cast<float>(clip.bottom()) + 2.0f)
         continue;
-      if (boxed(h.node)) {  // MX.11: too small for its face: its box
-        boxOutline(ctx.dl, h.node, ui::mulAlpha(th.circuit.symbolStroke, 0.8f));
+      if (boxed(h.node)) {  // MX.11: too small for its face: its box (BR.Y: a sketch — its equation or name in it)
+        boxOutline(ctx.dl, h.node, ui::mulAlpha(th.circuit.symbolStroke, 0.8f), th, ctx.res.text);
         continue;
       }
       Face& f = *h.face;
@@ -864,11 +864,76 @@ struct CircuitCanvas::Impl final : FaceHost {
   // MX.11 (SceneNode::minZoom / boxZoom): a node too small on screen now to take the pointer, to be drawn in full.
   bool inert(uint32_t v) const noexcept { return scene && v < scene->nodes.size() && view.zoom < scene->nodes[v].minZoom; }
   bool boxed(uint32_t v) const noexcept { return scene && v < scene->nodes.size() && view.zoom < scene->nodes[v].boxZoom; }
-  // Its box outline (MX.11: a boxed node; nothing while it is under a device pixel).
-  void boxOutline(ui::DrawList& dl, uint32_t v, Rgba col) const {
+  // BR.Y (SceneNode::sketchZoom): boxed and too small even for its sketch — the bare outline, no cables, no sockets.
+  bool bare(uint32_t v) const noexcept { return boxed(v) && view.zoom < scene->nodes[v].sketchZoom; }
+  // BR.Y: a sketch's text as fitted into its box at the last paint (by node; valid while the box and the text are the
+  // same: a still view fits nothing — a paint is one cached run drawn).
+  struct SketchFit {
+    float w = -1.0f, h = -1.0f;
+    uint32_t text = UINT32_MAX;
+    float px = 0.0f;   // the size it is drawn at (device px; 0: no room)
+    std::string cut;   // the text cut with "..." (empty: whole)
+  };
+  std::vector<SketchFit> sketchFits;
+  // A boxed node (MX.11; nothing while it is under a device pixel): its outline, and from its sketchZoom on (BR.Y) the
+  // box filled with its text fitted — the largest of 16, 13, 11, 9, 8 px (× the UI scale) whose line fits the box's width
+  // and height, at 8 cut with "..." to the width; no text in a box too low for a line of 8.
+  void boxOutline(ui::DrawList& dl, uint32_t v, Rgba col, const ui::Theme& th, ui::TextSystem* ts) {
     const SceneNode& n = scene->nodes[v];  // (a lifted pass shifts the view itself)
     const ui::Rect r{std::round(devX(n.x)), std::round(devY(n.y)), std::round(devX(n.x + n.w)), std::round(devY(n.y + n.h))};
-    if (r.x1 - r.x0 >= 2.0f && r.y1 - r.y0 >= 2.0f) dl.addRectStroke(r, col, 1.0f);
+    const float w = r.x1 - r.x0, h = r.y1 - r.y0;
+    if (w < 2.0f || h < 2.0f) return;
+    if (bare(v)) {
+      dl.addRectStroke(r, col, 1.0f);
+      return;
+    }
+    dl.addRectFilled(r, ui::lerp(th.circuit.background, th.face.body, 0.85f));
+    dl.addRectStroke(r, col, 1.0f);
+    if (n.sketch >= scene->strings.size()) return;
+    const std::string& text = scene->strings[n.sketch];
+    if (sketchFits.size() != scene->nodes.size()) sketchFits.assign(scene->nodes.size(), SketchFit{});
+    SketchFit& f = sketchFits[v];
+    ui::FacePainter p(dl, {{0.0f, 0.0f}, 1.0f});  // (device px; the text system caches its runs)
+    p.setText(ts);
+    if (f.w != w || f.h != h || f.text != n.sketch) {
+      ++stats.sketchFits;
+      f.w = w, f.h = h, f.text = n.sketch;
+      f.px = 0.0f;
+      f.cut.clear();
+      const float us = uiScale(), avail = w - 6.0f * us;
+      for (const float size : {16.0f, 13.0f, 11.0f, 9.0f, 8.0f}) {
+        const float px = std::round(size * us);
+        if (h < px + 2.0f * us) continue;
+        if (p.textWidth(text, px) <= avail) {
+          f.px = px;
+          break;
+        }
+        if (size > 8.0f) continue;
+        // The smallest still too wide: the longest start that fits with "..." (whole UTF-8 characters).
+        size_t lo = 0, hi = text.size();
+        std::string trial;
+        auto fits = [&](size_t len) {
+          while (len > 0 && len < text.size() && (static_cast<unsigned char>(text[len]) & 0xC0u) == 0x80u) --len;
+          trial.assign(text, 0, len);
+          while (!trial.empty() && trial.back() == ' ') trial.pop_back();
+          trial += "...";
+          return p.textWidth(trial, px) <= avail;
+        };
+        while (lo < hi) {
+          const size_t mid = (lo + hi + 1) / 2;
+          if (fits(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        if (lo > 0 && fits(lo)) {
+          f.px = px;
+          f.cut = trial;
+        }
+      }
+    }
+    if (f.px > 0.0f) ++stats.sketchTexts;
+    if (f.px > 0.0f)
+      p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, f.cut.empty() ? std::string_view(text) : std::string_view(f.cut), f.px,
+             n.inactive ? ui::mulAlpha(th.face.value, 0.5f) : th.face.value);
   }
   bool showWire(uint32_t w) const noexcept {
     if (paintPass < 0 || liftWire.empty()) return paintPass <= 0;
@@ -1486,7 +1551,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       const float pad = 8.0f / std::max(s(), 1e-3f);
       for (uint32_t i = 0; i < cables.size(); ++i) {
         const CableSim::Box& b = sim.bounds(i);
-        if (boxed(cables[i].fromNode) || boxed(cables[i].toNode)) continue;  // MX.11: not drawn
+        if (bare(cables[i].fromNode) || bare(cables[i].toNode)) continue;  // MX.11: not drawn (BR.Y: a sketch's are)
         if (b.x1 >= w0.x - pad && b.x0 <= w1.x + pad && b.y1 >= w0.y - pad && b.y0 <= w1.y + pad) glowWires.push_back(cables[i].wire);
       }
     }
@@ -2309,7 +2374,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     const CableSim::Box& bx = sim.bounds(i);
     if (bx.x1 < w0.x - pad || bx.x0 > w1.x + pad || bx.y1 < w0.y - pad || bx.y0 > w1.y + pad) continue;
     const CableRef& c = cables[i];
-    if (!picked(c) || boxed(c.fromNode) || boxed(c.toNode)) continue;  // MX.11: inside an area drawn as boxes: none
+    if (!picked(c) || bare(c.fromNode) || bare(c.toNode)) continue;  // MX.11: inside an area drawn as bare boxes: none (BR.Y: sketches keep theirs)
     const SceneWire& sw = sc.wires[c.wire];
     const std::span<const Point2> P = sim.points(i);
     CableDraw d;
@@ -2542,7 +2607,7 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
   thread_local std::vector<PortDraw> draws;
   draws.clear();
   for (const OrbitRef& o : orbits) {
-    if (!showNode(o.node) || sc.nodes[o.node].hidden || boxed(o.node)) continue;
+    if (!showNode(o.node) || sc.nodes[o.node].hidden || bare(o.node)) continue;
     const Point2 p = orbitPos(o, true);
     if (p.x < w0.x - pad || p.x > w1.x + pad || p.y < w0.y - pad || p.y > w1.y + pad) continue;
     const float r = kOrbitPortR * nodeScale(o.node) * s();
@@ -2559,7 +2624,7 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
   // BR.patch-io: sockets, drawn as the ports are (where their node's layer has them now).
   for (const SocketRef& k : sockets) {
     const ScenePin& pin = sc.pins[k.pin];
-    if (!pin.visible || !showNode(pin.node) || boxed(pin.node)) continue;  // (MX.11)
+    if (!pin.visible || !showNode(pin.node) || bare(pin.node)) continue;  // (MX.11; BR.Y: a sketch has its sockets)
     const Point2 sh = shiftOf(pin.node);
     const Point2 p{pin.x + sh.x, pin.y + sh.y};
     if (p.x < w0.x - pad || p.x > w1.x + pad || p.y < w0.y - pad || p.y > w1.y + pad) continue;
@@ -2976,7 +3041,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     }
     // MX.11: nodes too small on screen for their detail: their outlines (a faced one: paintFaces).
     for (const uint32_t v : m.boxNodes)
-      if (!m.faced(v)) m.boxOutline(dl, v, strokeOf(v));
+      if (!m.faced(v)) m.boxOutline(dl, v, strokeOf(v), *theme, ctx.res.text);
   }
 
   // ---- TMM.4: faces, at every level of detail ----

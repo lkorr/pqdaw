@@ -99,6 +99,13 @@ struct SceneNode {
   // below `boxZoom` it is drawn as its box outline only (no body, face, face layout or tiles, cables, sockets or labels;
   // nothing at all while that box is under a device pixel). 0: always (every other node).
   float minZoom = 0.0f, boxZoom = 0.0f;
+  // BR.Y (bug 2026-12-08_20-36-25: "can't see the nodes unless I zoom in super close"): a boxed node from `sketchZoom`
+  // on is a SKETCH, not an empty outline — its box filled, `sketch` (into CircuitScene::strings; UINT32_MAX: none: a
+  // Math module's equation, else the block's name) fitted into it at a legible size (cut with "..." when even the
+  // smallest does not fit; none while the box is too low for a line), and its cables and sockets drawn. Below
+  // `sketchZoom` the bare outline, as before. (0 with a boxZoom: a sketch at every zoom.)
+  float sketchZoom = 0.0f;
+  uint32_t sketch = UINT32_MAX;
 };
 
 struct SceneWire {

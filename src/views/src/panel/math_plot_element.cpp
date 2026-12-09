@@ -12,7 +12,12 @@
 //              its value), a rule at 0 brighter on both axes, a step drawn as an edge (math_plot.h). The live dot: the
 //              newest (letter, Out) sample of the tap, while it falls inside the plot.
 //   response   (memory in x: a delay over it, y) |H| in dB over log frequency, 20 Hz … the base rate's Nyquist
-//              (evaluated at the module's oversampled rate), dB fitted in 6 dB steps (24 … 96 dB tall). No curve when
+//              (evaluated at the module's oversampled rate), dB fitted in 6 dB steps (24 … 96 dB tall). BR.Y (bug
+//              2026-12-08_17-07-55: an allpass's magnitude is a flat line — the face gave no sign it does anything):
+//              the PHASE of H too, in the response colour on its own scale (degrees, unwrapped from 20 Hz up, fitted
+//              in 90° steps and named in a legend under the chips, ticks at the right edge; past 720° of travel
+//              the principal value −180 … 180 with a break at each wrap), while the curve is not a dense comb's band
+//              (there the phase turns faster than the plot's points). No curve when
 //              the circuit is not linear in x or a pole is on / outside the unit circle: a short label says which. MX.15:
 //              H comes from the expression (doc::mathPlotTransfer); when its stability needs poles of an order above
 //              doc::kMathRootsInline the curve shows with "checking stability …" while the background job (below)
@@ -38,8 +43,11 @@
 //              while one runs), a newer evaluation cancels the running one (its flag, checked every 64 roots), the
 //              plot's end cancels and joins; above, "order N: too many poles to draw" (the surface still shows).
 //   cost       a curve is computed in the paint that first needs it — when the equation (a new element), a typed
-//              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at most
-//              15 times a second, and only when it moved — never per frame otherwise; a paint draws the cached points,
+//              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at EVERY poll
+//              of the tap that moved it (BR.Y, bug 2026-12-08_20-36-25: it was held to 15 a second — a coefficient
+//              on a cable moved the surface in steps; the tap is polled on the tree's readout grid, 30 or 60 Hz) —
+//              an H of an order above doc::kMathRootsInline, whose roots are a job, still at most 15 times a second
+//              and never while its job runs; nothing while no value moves; a paint draws the cached points,
 //              rules and labels (no allocation); the z-plane's grid likewise, a turn only re-projects the cached
 //              vertices and re-sorts the quads in place (no allocation, no H evaluated). The tap's window is the trace scopes' (TraceTail): acquired at the
 //              first paint, let go after 0.5 s without one, so a face off screen computes and reads nothing.
@@ -49,6 +57,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -79,7 +88,7 @@ constexpr std::string_view kSlots[] = {"group", "tolerance"};
 constexpr StyleSpec kStyle[] = {{"equation", StyleSpec::Type::Text, 0, ""}, {"letters", StyleSpec::Type::Text, 0, ""}};
 constexpr uint32_t kStaticPoints = 256, kResponsePoints = 160;
 constexpr float kPad = 4.0f, kLabelPx = 5.0f;
-constexpr double kLiveInterval = 1.0 / 15.0;  // a cabled letter's value: at most this often
+constexpr double kLiveInterval = 1.0 / 15.0;  // a cabled letter's value on an H whose roots are a job: at most this often
 constexpr double kLowHz = 20.0;
 
 std::string numLabel(double v) {
@@ -185,6 +194,13 @@ public:
     dl.pushClip({ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale,
                  ft.origin.y + r.y1 * ft.scale});
     const Rgba c = th.device.curve;
+    if (curve_ && phase_) {  // BR.Y: the phase, under the magnitude (its runs: one per stretch between wraps / gaps)
+      const std::span<const Vec2> all(phasePts_);
+      for (size_t i = 0; i + 1 < phaseRuns_.size(); ++i)
+        if (phaseRuns_[i + 1] - phaseRuns_[i] >= 2)
+          p.polyline(all.subspan(phaseRuns_[i], phaseRuns_[i + 1] - phaseRuns_[i]), 1.1f, ui::mulAlpha(th.device.response, 0.9f));
+      for (const float y : phaseTicks_) p.line({r.x1 - 3.0f, y}, {r.x1, y}, 0.8f, th.device.response);
+    }
     if (curve_ && pts_.size() >= 2) {
       // (a polyline, not a series: a step is two points at one x — a spline through them would overshoot)
       p.polyline(pts_, 4.0f, ui::mulAlpha(c, 0.1f));
@@ -203,6 +219,8 @@ public:
       p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, label_, 7.0f, th.device.displayText);
     }
     dl.popClip();
+    if (curve_ && phase_)
+      for (const Label& l : phaseLabels_) p.textAligned(l.at, l.text, kLabelPx, th.device.response, l.align);
     if (setup_.mode == doc::MathPlotMode::Response) paintChips(p, th);
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
@@ -284,7 +302,9 @@ public:
       title = "Plot: frequency response";
       body = std::string("The equation has memory in ") + x +
              ", so Out is no single function of it: its magnitude response from " + x +
-             " to Out instead (the other letters held at their values), exact while the equation is linear in " + x + ".";
+             " to Out instead (the other letters held at their values), exact while the equation is linear in " + x +
+             ". The second line is the phase in degrees (its range under the chips): an allpass leaves the magnitude flat and "
+             "turns only the phase.";
     } else {
       title = "Plot: Out over " + std::string(x);
       body = std::string("Out as ") + x + " goes from -1 to 1, the other letters at their typed values (a cabled letter at its live "
@@ -322,6 +342,14 @@ public:
     s.spokes = static_cast<uint32_t>(spokes_);
     s.computing = job_ != nullptr;
     s.jobs = jobs_;
+    s.evalMicros = evalMicros_, s.projectMicros = projectMicros_;
+    s.phase = curve_ && phase_;
+    if (s.phase) {
+      s.phasePoints = phasePts_;
+      s.phaseLo = phaseLo_, s.phaseHi = phaseHi_;
+      s.phaseWrapped = phaseWrapped_;
+      for (const Label& l : phaseLabels_) s.labels.push_back(l.text);
+    }
     return s;
   }
   // (test access: mathPlotWaitRoots)
@@ -395,11 +423,18 @@ private:
       else if (std::fabs(v[l] - held_[l]) > 1e-5 * std::max(1.0, std::fabs(v[l]))) moved = true;
     }
     const double now = clock();
-    if (!typed && !(moved && now - evaluatedAt_ >= kLiveInterval)) return;
+    if (!typed) {
+      if (!moved) return;
+      // BR.Y: a moved cabled value is a new curve now (this poll) — but for an H whose roots are a background job: never
+      // while that job runs (a restart per poll would never land one), and at most kLiveInterval apart.
+      if (hOrder_ > doc::kMathRootsInline && (job_ != nullptr || now - evaluatedAt_ < kLiveInterval)) return;
+    }
     held_ = v, tol_ = tol, rate_ = rate, os_ = os;
     evaluatedAt_ = now;
     evaluated_ = true;
+    const auto t0 = std::chrono::steady_clock::now();
     evaluate();
+    evalMicros_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
   }
 
   void evaluate() {
@@ -415,11 +450,14 @@ private:
     label_.clear();
     curve_ = false;
     surface_ = false;
+    phase_ = false;
+    hOrder_ = 0;
     poleP_.clear();
     zeroP_.clear();
     const Rect r = plot();
     if (zShown()) {
       evaluateZ();
+      hOrder_ = tf_.order;
       return;
     }
     if (setup_.mode == doc::MathPlotMode::Static) {
@@ -469,7 +507,9 @@ private:
       hzRate_ = rate_;
     }
     db_.resize(kResponsePoints);
-    const doc::MathResponse res = doc::mathPlotResponse(*expr_, setup_, held_, tol_, rate_ * os_, hz_, db_);
+    rad_.resize(kResponsePoints);
+    const doc::MathResponse res = doc::mathPlotResponse(*expr_, setup_, held_, tol_, rate_ * os_, hz_, db_, rad_);
+    hOrder_ = res.order;
     for (const double hz : {100.0, 1000.0, 10000.0})
       if (hz < nyquist_) {
         xRules_.push_back(xOf(hz));
@@ -488,7 +528,9 @@ private:
     // MX.15: a long delay's response has more peaks than the plot has points (a comb of n: n / 2 across the band) — then
     // each point's column holds the min and the max of |H| over enough sub-samples (4 per peak, ≤ 64), drawn as a
     // zigzag between them (the band the peaks fill), instead of points that alias.
-    std::vector<double> colLo(kResponsePoints), colHi(kResponsePoints);
+    std::vector<double>& colLo = colLo_;
+    std::vector<double>& colHi = colHi_;
+    colLo.resize(kResponsePoints), colHi.resize(kResponsePoints);
     uint32_t sub = 1;
     for (uint32_t k = 0; k + 1 < kResponsePoints; ++k)
       sub = std::max(sub, static_cast<uint32_t>(std::ceil(4.0 * (hz_[k + 1] - hz_[k]) * res.order / (rate_ * os_))));
@@ -530,6 +572,66 @@ private:
       if (yOf(d) < r.y1 - 8.0f && yOf(d) > r.y0 + 3.0f) labels_.push_back({{r.x0 + 1.5f, yOf(d) - 2.5f}, numLabel(d) + " dB", 0.0f});
     }
     if (lo < 0.0 && hi > 0.0) yZero_ = yOf(0.0);
+    if (sub == 1) evaluatePhase();
+  }
+
+  // BR.Y: the phase curve of the response just computed (rad_: arg H at hz_, −π … π, NaN where H is 0), in element units.
+  // Unwrapped from the first point up (each step the nearest turn: the points are close enough while the curve is not
+  // dense, `sub` 1 — under a quarter turn of pure delay between two); its axis in 90° steps, at least 180° tall. More
+  // than 720° of travel (a long delay): the principal value instead, a new run at every wrap.
+  void evaluatePhase() {
+    constexpr double kDeg = 180.0 / std::numbers::pi;
+    const Rect r = plot();
+    phasePts_.clear();
+    phaseRuns_.clear();
+    phaseTicks_.clear();
+    phaseLabels_.clear();
+    deg_.resize(kResponsePoints);
+    double prev = std::numeric_limits<double>::quiet_NaN(), lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    for (uint32_t k = 0; k < kResponsePoints; ++k) {
+      double d = rad_[k] * kDeg;
+      if (std::isfinite(d)) {
+        if (std::isfinite(prev)) d -= 360.0 * std::round((d - prev) / 360.0);
+        else if (d > 180.0 - 1e-6) d -= 360.0;  // (an inverting start reads −180, the lagging side)
+        prev = d;
+        lo = std::min(lo, d), hi = std::max(hi, d);
+      }
+      deg_[k] = d;
+    }
+    if (!(hi >= lo)) return;  // (H = 0 everywhere: no phase)
+    phaseWrapped_ = hi - lo > 720.0;
+    if (phaseWrapped_) {
+      for (uint32_t k = 0; k < kResponsePoints; ++k)
+        if (std::isfinite(deg_[k])) deg_[k] -= 360.0 * std::round(deg_[k] / 360.0);
+      lo = -180.0, hi = 180.0;
+    } else {
+      lo = std::floor((lo + 1e-6) / 90.0) * 90.0, hi = std::ceil((hi - 1e-6) / 90.0) * 90.0;
+      if (hi - lo < 180.0) {  // (a flat or small phase: 180° about it, 0 kept at the top for a lag)
+        if (hi > 0.0 && lo >= 0.0) hi = lo + 180.0;
+        else lo = hi - 180.0;
+      }
+    }
+    phaseLo_ = lo, phaseHi_ = hi;
+    auto yAt = [&](double d) { return r.y1 - static_cast<float>((d - lo) / (hi - lo)) * r.height(); };
+    phaseRuns_.push_back(0);
+    double last = std::numeric_limits<double>::quiet_NaN();
+    for (uint32_t k = 0; k < kResponsePoints; ++k) {
+      const double d = deg_[k];
+      const bool gap = !std::isfinite(d) || (std::isfinite(last) && std::fabs(d - last) > 180.0);
+      if (gap && phaseRuns_.back() != phasePts_.size()) phaseRuns_.push_back(phasePts_.size());
+      if (std::isfinite(d)) phasePts_.push_back({xOf(hz_[k]), yAt(d)});
+      last = d;
+    }
+    phaseRuns_.push_back(phasePts_.size());
+    // The legend under the chips (top … bottom of the plot), a tick and a number at each step in between at the right.
+    phaseLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "phase " + numLabel(hi) + " ... " + numLabel(lo) + " deg", 1.0f});
+    const double step = hi - lo > 360.0 ? 180.0 : 90.0;
+    for (double d = lo + step; d < hi - 1e-6; d += step) {
+      const float y = yAt(d);
+      phaseTicks_.push_back(y);
+      if (y > r.y0 + 22.0f && y < r.y1 - 8.0f) phaseLabels_.push_back({{r.x1 - 4.5f, y - 2.5f}, numLabel(d), 1.0f});
+    }
+    phase_ = true;
   }
 
   // ---- MX.14: the z-plane ----
@@ -566,11 +668,15 @@ private:
     for (size_t q = 0; q < quads; ++q) order_[q] = static_cast<uint32_t>(q);
     rimP_.resize(static_cast<size_t>(spokes_) + 1), unitP_.resize(rimP_.size()), traceP_.resize(rimP_.size());
     traceCols_.resize(rimP_.size()), traceBack_.resize(rimP_.size());
+    if (spokeZ_.size() != static_cast<size_t>(spokes_)) {  // (BR.Y: the spokes' directions once per mesh size, not per evaluation)
+      spokeZ_.resize(static_cast<size_t>(spokes_));
+      for (int a = 0; a < spokes_; ++a) spokeZ_[static_cast<size_t>(a)] = std::polar(1.0, 2.0 * std::numbers::pi * a / spokes_);
+    }
     // |H| in dB at every vertex (the transfer's sparse sums: cost ∝ terms, not order).
     for (int k = 0; k <= kRings; ++k)
       for (int a = 0; a < spokes_; ++a) {
         const size_t i = static_cast<size_t>(k * spokes_ + a);
-        const Cx z = std::polar(kRim * k / kRings, 2.0 * std::numbers::pi * a / spokes_);
+        const Cx z = (kRim * k / kRings) * spokeZ_[static_cast<size_t>(a)];
         gx_[i] = static_cast<float>(z.real()), gy_[i] = static_cast<float>(z.imag());
         Cx nz, dz;
         tf_.at(z, nz, dz);
@@ -579,7 +685,8 @@ private:
       }
     // The range: the 3rd … 97th percentile, widened to hold the unit circle's, in 6 dB steps, 12 … 60 dB (deeper: the relief
     // flattens into a slab with pits).
-    std::vector<double> fin;
+    std::vector<double>& fin = fin_;  // (BR.Y: kept: an evaluation per poll while a cabled value moves allocates nothing here)
+    fin.clear();
     fin.reserve(verts);
     double cLo = std::numeric_limits<double>::infinity(), cHi = -cLo;
     for (size_t i = 0; i < zdb_.size(); ++i)
@@ -640,6 +747,7 @@ private:
     if (!zShown()) {  // the response: its curve goes when they say unstable
       if (z.roots && z.unstable) {
         curve_ = false;
+        phase_ = false;
         pts_.clear();
         label_ = kUnstableText;
       }
@@ -753,7 +861,11 @@ private:
       if (!label_.empty()) p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, label_, 7.0f, th.device.displayText);
       return;
     }
-    if (!(camAz_ == az_ && camEl_ == el_)) project();
+    if (!(camAz_ == az_ && camEl_ == el_)) {
+      const auto t0 = std::chrono::steady_clock::now();
+      project();
+      projectMicros_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    }
     if (const uint64_t key = (static_cast<uint64_t>(th.device.display) << 32) | th.face.signal; recolour_ || key != colourKey_) {
       // Height tint: deep (the display toward the signal colour) → the signal colour → near white; lit.
       const Rgba c0 = ui::lerp(th.device.display, th.face.signal, 0.22f), c1 = th.face.signal, c2 = ui::lerp(th.face.signal, ui::rgba(255, 255, 255), 0.75f);
@@ -833,6 +945,18 @@ private:
   // The curve and its axes (element units), from the last evaluation.
   std::vector<doc::MathPlotPoint> raw_;
   std::vector<double> hz_, db_, dense_, denseDb_;  // (dense: MX.15's sub-samples of a many-peaked response)
+  std::vector<double> colLo_, colHi_, fin_;        // (scratch of an evaluation, kept)
+  std::vector<std::complex<double>> spokeZ_;       // the mesh's spoke directions (unit z), by spoke
+  // BR.Y: the response's phase (element units; runs: [phaseRuns_[i], phaseRuns_[i + 1]) of phasePts_ is one polyline).
+  std::vector<double> rad_, deg_;
+  std::vector<Vec2> phasePts_;
+  std::vector<size_t> phaseRuns_;
+  std::vector<float> phaseTicks_;
+  std::vector<Label> phaseLabels_;
+  double phaseLo_ = -180.0, phaseHi_ = 0.0;
+  bool phase_ = false, phaseWrapped_ = false;
+  uint32_t hOrder_ = 0;  // H's order at the last evaluation (a cabled value's cadence: refresh)
+  double evalMicros_ = 0.0, projectMicros_ = 0.0;  // the last evaluation's / projection's wall time (reported by the tests)
   double hzRate_ = 0.0, nyquist_ = 24000.0;
   std::vector<Vec2> pts_;
   std::vector<float> xRules_, yRules_;
