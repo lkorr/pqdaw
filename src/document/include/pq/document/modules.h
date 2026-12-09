@@ -722,6 +722,19 @@ struct MathOptions {
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o = {}, MathRoles* roles = nullptr);
 // MX.9: the same for a parsed equation (`o.equation` unread).
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, MathRoles* roles = nullptr);
+// MX.16 (math_expr.h "MX.16"; docs/plans/MX.md "MX.16"): a PROGRAM — a text of several lines. Its circuit is MX.9's
+// container: every line is one CHILD Math module (compact face) NAMED BY ITS VARIABLE (the last line's is "out"),
+// holding that line's expression (itself one module per operation inside, as any equation); a name read on a line is a
+// cable from that line's child into the reading child's input of the letter the line gave it (MathScriptLine::reads),
+// an input letter a cable from the module's side; the last child feeds Out. A line's own name delayed is its child's y;
+// a line read above its definition a cable back up (the delay is in the reading child: every loop holds one). The
+// module's sides are the program's inputs (MathScript::variables). A one-line script is exactly its equation's blocks.
+// Printed back (mathCircuitEquation): one line per inner Math module that is NAMED (anything but "Math"), feeds back on
+// itself, or is a circuit of several operations read at more than one place — every other inner module is put into the
+// text of what reads it, as before; lines in the order of their modules' ids (the order typed) when that is a valid
+// program, else operands first; a line's name is its module's when that is a usable one, else the one letter every
+// reader knows it by (when no input or line has it), else m1, m2 ….
+BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& s, MathRoles* roles = nullptr);
 // One side of Math group `group`: letter's child group, its value block (typed `value`, in units), the normal between
 // them and, for A, the wire from the group's In terminal.
 BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side);
@@ -732,11 +745,15 @@ BlockSet mathToleranceBlocks(IdSource& ids, DeviceId group, DeviceId tolerance, 
 // group's Out terminal: what mathBlocks and ops::setMathEquation place. A leaf's atoms, else the child Math modules and
 // the cables between them (MX.9, above).
 BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles);
+BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles);  // MX.16
 // The face of a Math group with equation `e` (its canonical text stored on the equation element). `compact` (MX.9: a
 // module inside a Math module): the equation, a row per letter (jack, letter, typed value) and the Out jack — no scope,
 // so no trace tap: an equation's inside costs what its atoms cost. MX.10: `e` empty (root < 0) is the no-equation
 // state: text "", `reason` in kMathReasonField, `last` in kMathLastField; the Tolerance control shows while the module
 // has a Tolerance jack.
+// MX.16: of a program (the equation element's text is all its lines; the plot shows while the program is one
+// expression, mathScriptFlatten; the circuit area always).
+Panel mathPanel(const MathScript& s, const MathRoles& roles, bool compact = false);
 Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false, std::string_view reason = {},
                 std::string_view last = {});
 // Whether `panel` is a Math module's compact face (no scope on it).

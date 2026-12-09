@@ -3130,7 +3130,16 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
   // Free while no touched track holds a Math module: a scan of those tracks' blocks, nothing built. (A cable edit
   // names no track: its ends' tracks; a batch of many cables: the whole project.)
   bool any = false;
-  if (cs.structural() && (!cs.devices.empty() || !cs.wires.empty())) {
+  // MX.16: a module inside a Math module RENAMED (no structural change): its name is its line's variable in the text
+  // around it (modules.h mathBlocks "Printed back").
+  bool renamed = false;
+  if (!cs.structural())
+    for (const DeviceId id : cs.devices) {
+      const Device* a = findDevice(*before, id).device;
+      const Device* b = findDevice(*s, id).device;
+      renamed = renamed || (a != nullptr && b != nullptr && b->group.valid() && a->name != b->name);
+    }
+  if ((cs.structural() || renamed) && (!cs.devices.empty() || !cs.wires.empty())) {
     const auto holdsMath = [](const Track* t) {
       if (t != nullptr)
         for (const DevicePtr& d : t->devices)
@@ -3227,7 +3236,7 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
     const bool faced = g.hasPanel() && mathPanelCompact(*g.panel) == compact;
     // MX.10 (modules.h "TWO-WAY"): not printable is the no-equation state — text "", the reason beside it; still Math.
     if (faced && (text ? *text == info->equation : info->equation.empty() && info->reason == why)) continue;
-    const std::optional<MathExpr> e = text ? parseMathExpr(*text) : std::nullopt;
+    const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;  // MX.16: a program's lines
     const std::string_view last = info->equation.empty() ? info->last : info->equation;
     const PanelPtr panel = std::make_shared<const Panel>(
         e ? mathPanel(*e, info->roles, compact) : mathPanel(MathExpr{}, info->roles, compact, why, last));
@@ -3327,7 +3336,7 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishControlMappings(cur, changes);  // VP.9
     changes.normalize();
   }
-  if (cur != s && (changes.structural() || !changes.params.empty())) {  // MX.9: a Math group's text follows its circuit
+  if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit
     cur = finishMath(s, cur, changes);
     changes.normalize();
   }

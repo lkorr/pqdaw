@@ -16,7 +16,7 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
   const std::optional<MathInfo> info = mathInfo(p, math);
   if (!info) return invalid("not a Math module");
   MathExprError err;
-  const std::optional<MathExpr> e = parseMathExpr(text, &err);
+  const std::optional<MathScript> e = parseMathScript(text, &err);  // MX.16: one line or several
   if (!e) return invalid(err.message + " (at " + std::to_string(err.offset + 1) + ")");
   const DeviceLoc loc = findDevice(p, math);
   const Track* track = loc.track;

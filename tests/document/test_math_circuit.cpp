@@ -1285,3 +1285,164 @@ TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_wh
   CHECK(got.at("delay_whole") == 2);
   CHECK(got == program(biquad));
 }
+
+// ---- MX.16: programs (several lines) ---------------------------------------------------------------------------------
+namespace {
+// The band-pass of bug 2026-12-08_20-51-34 as a program.
+constexpr const char* kBandpassProgram =
+    "W = 2 * pi * A / sr\n"
+    "alpha = sin(W) / (2 * Q)\n"
+    "b1 = -2 * cos(W) / (1 + alpha)\n"
+    "a2 = (1 - alpha) / (1 + alpha)\n"
+    "ap = a2 * X + b1 * X[-1] + X[-2] - b1 * ap[-1] - a2 * ap[-2]\n"
+    "X - ap";
+// The child of `g` named `name`.
+DeviceId named(const Doc& d, DeviceId g, std::string_view name) {
+  DeviceId found;
+  for (const DeviceId c : d.info(g).roles.op)
+    if (d.dev(c).name == name) {
+      CHECK_FALSE(found.valid());
+      found = c;
+    }
+  REQUIRE_MESSAGE(found.valid(), std::string(name));
+  return found;
+}
+bool hasElement(const Device& g, std::string_view kind) {
+  return g.hasPanel() && std::any_of(g.panel->elements.begin(), g.panel->elements.end(), [&](const PanelElement& e) { return e.kind == kind; });
+}
+}  // namespace
+
+TEST_CASE("MX.16 programs: a text of several lines is a container of one child Math module per line, named by its "
+          "variable and cabled as the lines read each other; it prints back from its circuit as the text typed; one "
+          "undo step; lowers") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, kBandpassProgram)); });
+  CHECK(d.text(g) == std::string(kBandpassProgram));
+  const std::optional<std::string> printed = mathCircuitEquation(d.doc(), g);
+  REQUIRE(printed.has_value());
+  CHECK(*printed == std::string(kBandpassProgram));
+  const MathInfo gi = d.info(g);
+  // The inputs: A, Q, X (W is a line; B went with the default equation).
+  for (uint32_t l = 0; l < kMathLetters; ++l) CHECK(gi.roles.sides[l].valid() == (l == 0 || l == 'Q' - 'A' || l == 'X' - 'A'));
+  CHECK(gi.roles.children);
+  CHECK(gi.roles.op.size() == 6);
+  const DeviceId w = named(d, g, "W"), alpha = named(d, g, "alpha"), b1 = named(d, g, "b1"), a2 = named(d, g, "a2"),
+                 ap = named(d, g, "ap"), out = named(d, g, "out");
+  CHECK(d.text(w) == "2 * pi * A / sr");
+  CHECK(d.text(alpha) == "sin(W) / (2 * Q)");
+  CHECK(d.text(b1) == "-2 * cos(W) / (1 + A)");
+  CHECK(d.text(a2) == "(1 - A) / (1 + A)");
+  CHECK(d.text(ap) == "A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]");
+  CHECK(d.text(out) == "X - A");
+  for (const DeviceId c : gi.roles.op) CHECK(mathPanelCompact(*d.dev(c).panel));
+  auto from = [&](DeviceId to) {
+    const std::vector<Wire> x = d.cablesInto(to, kMainPort);
+    REQUIRE(x.size() == 1);
+    return x[0].from;
+  };
+  CHECK(from(w) == gi.roles.sides[0].in);                                  // A: the cutoff
+  CHECK(from(d.info(alpha).roles.sides['W' - 'A'].in) == w);
+  CHECK(from(d.info(alpha).roles.sides['Q' - 'A'].in) == gi.roles.sides['Q' - 'A'].in);
+  CHECK(from(b1) == alpha);                                                // alpha is b1's A
+  CHECK(from(d.info(b1).roles.sides['W' - 'A'].in) == w);
+  CHECK(from(a2) == alpha);
+  CHECK(from(ap) == a2);
+  CHECK(from(d.info(ap).roles.sides[1].in) == b1);
+  CHECK(from(d.info(ap).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
+  CHECK(from(out) == ap);
+  CHECK(from(d.info(out).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
+  {
+    const std::vector<Wire> o = d.cablesInto(g, kGroupOutPort);
+    REQUIRE(o.size() == 1);
+    CHECK(o[0].from == out);
+  }
+  // The face: the program in the equation element, the circuit area, no plot (a line feeds back: no single expression).
+  CHECK(hasElement(d.dev(g), kCircuitKind));
+  CHECK_FALSE(hasElement(d.dev(g), kMathPlotKind));
+  (void)d.lowered();
+  // Typed again as printed: nothing changes. A one-line equation after it: the lines' modules go.
+  d.edit(ops::setMathEquation(d.doc(), ids, g, *printed));
+  CHECK(d.text(g) == std::string(kBandpassProgram));
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "A * B")); });
+  CHECK(d.text(g) == "A * B");
+  CHECK_FALSE(d.info(g).roles.children);
+  // Refused with the parser's message and place; nothing changes.
+  const auto bad = ops::setMathEquation(d.doc(), ids, g, "u = A * 2\nfoo + u");
+  REQUIRE_FALSE(bad.ok());
+  CHECK(bad.error().message.find("'foo' is not defined") != std::string::npos);
+  CHECK(d.text(g) == "A * B");
+}
+
+TEST_CASE("MX.16 programs printed from a circuit made by hand (bug 2026-12-08_20-51-34: \"a module inside feeds back on "
+          "itself (y)\"): unnamed inner modules that feed back, or are circuits read in more than one place, are lines "
+          "with made-up names; the text typed again is the same circuit's text") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module(kBandpassProgram, 0);
+  // As a user builds it: every inner module is just "Math".
+  for (const DeviceId c : d.info(g).roles.op) d.edit(ops::renameDevice(d.doc(), c, "Math"));
+  const std::string byHand =
+      "W = 2 * pi * A / sr\n"                                          // every reader has it as W, and W is no input
+      "m2 = sin(W) / (2 * Q)\n"                                        // its readers have it as A, an input's letter
+      "B = -2 * cos(W) / (1 + m2)\n"
+      "m4 = (1 - m2) / (1 + m2)\n"
+      "m5 = m4 * X + B * X[-1] + X[-2] - B * m5[-1] - m4 * m5[-2]\n"   // feeds back on itself: a line
+      "X - m5";
+  CHECK(d.text(g) == byHand);
+  CHECK(d.info(g).reason.empty());
+  // Typed as printed: the lines' modules are named now; the text stays.
+  d.edit(ops::setMathEquation(d.doc(), ids, g, byHand));
+  CHECK(d.text(g) == byHand);
+  CHECK(d.dev(named(d, g, "m5")).name == "m5");
+  // A single-use circuit inside stays part of the text of what reads it (as before MX.16) …
+  const DeviceId h = d.module("A * (1 - B) + sin(C)");
+  const DeviceId one = d.child(h, "1 - A");
+  d.edit(ops::setMathEquation(d.doc(), ids, one, "1 - A * A"));
+  CHECK(d.text(h) == "A * (1 - B * B) + sin(C)");
+  // … until it is named: then it is a line.
+  d.step([&] { d.edit(ops::renameDevice(d.doc(), one, "inv")); });
+  CHECK(d.text(h) == "inv = 1 - B * B\nA * inv + sin(C)");
+  d.step([&] { d.edit(ops::renameDevice(d.doc(), one, "Math")); });
+  CHECK(d.text(h) == "A * (1 - B * B) + sin(C)");
+  // A name that is no usable variable (a space; a function's name): a made-up one.
+  d.edit(ops::renameDevice(d.doc(), one, "my filter"));
+  CHECK(d.text(h) == "m1 = 1 - B * B\nA * m1 + sin(C)");
+  d.edit(ops::renameDevice(d.doc(), one, "sin"));
+  CHECK(d.text(h) == "m1 = 1 - B * B\nA * m1 + sin(C)");
+}
+
+TEST_CASE("MX.16 programs: a feed-forward program plots as its one expression; lines that read each other delayed (the "
+          "trapezoidal SVF: a loop across lines) lower and print back") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module("g = A * 2\ng + B[-1]", 0);
+  CHECK(d.text(g) == "G = A * 2\nG + B[-1]");
+  REQUIRE(hasElement(d.dev(g), kMathPlotKind));
+  for (const PanelElement& e : d.dev(g).panel->elements)
+    if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == "A * 2 + B[-1]");
+  const std::string svf =
+      "G = tan(pi * A / sr)\n"
+      "K = 1 / Q\n"
+      "D = 1 / (1 + G * (G + K))\n"
+      "v3 = X - s2[-1]\n"
+      "v1 = D * (s1[-1] + G * v3)\n"
+      "v2 = s2[-1] + G * v1\n"
+      "s1 = 2 * v1 - s1[-1]\n"
+      "s2 = 2 * v2 - s2[-1]\n"
+      "v1";
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, svf)); });
+  CHECK(d.text(g) == svf);
+  (void)d.lowered();
+  // The delay is in the reading line's module: v3's reads s2 through an A[-1] module of its own.
+  const DeviceId v3 = named(d, g, "v3");
+  CHECK(d.text(v3) == "X - S[-1]");
+  // Save / load keeps the program.
+  const auto file = serializeProject(d.doc());
+  REQUIRE(file.ok());
+  const auto loaded = parseProject(*file);
+  REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+  CHECK(mathInfo(*loaded->project, g)->equation == svf);
+  CHECK(mathCircuitEquation(*loaded->project, g) == std::optional<std::string>(svf));
+}
