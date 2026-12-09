@@ -282,3 +282,34 @@ Order: MX.9 → MX.10 ‖ MX.11 → MX.12.
   the linearised circuit around the current values via what `response` already uses; if the circuit is not linear in
   the plotted input, say so in the plot ("nonlinear + memory: no single curve") rather than draw something false.
 - Verification row: UI behaviour → pq_tests_views; goldens for static, response, and the no-curve state.
+
+## MX.14 z-plane view: poles, zeros, |H(z)| surface 👁 (user 2026-12-08; document + views)
+User: "if it's [a curve] with memory, e.g. an IIR filter, display a poles / complex-plane diagram, a 3D image, since the
+curve won't show." Note: an IIR filter is LINEAR with memory; poles and zeros exist only for linear time-invariant
+circuits. A nonlinear circuit with memory gets the poles of its small-signal linearisation, labelled as such.
+- **When**: every RESPONSE setup (mathPlotSetup: memory in the plotted letter or y). The `mathplot` element gains two
+  chips, `Response | z-plane`; z-plane is the default for RESPONSE setups (the user's ask); the choice is view state
+  (per module instance, not saved). Static setups unchanged.
+- **Extraction (document, `math_plot.{h,cpp}`)**: state space by probing `MathExprSimulator` — the state vector is every
+  delay ring slot; the simulator gains `state()` / `setState()` (span of doubles, fixed order). A, B, C, D from unit
+  perturbations of state and x at the held values with the x = 0 settled run subtracted (the affine offset is not
+  part of H). Linear (the existing check): exact. Nonlinear: central differences (ε = 1e-6) around the settled
+  operating point → kind `SmallSignal`, labelled "small-signal at rest". Then H(z) = num/den: den = charpoly(A), num from
+  den ∗ first n+1 impulse-response samples; poles / zeros = roots (Aberth–Ehrlich, complex double); cancel pole–zero
+  pairs closer than 1e-9 × scale (non-minimal realisations: unobservable ring slots); leading zeros/poles at z = 0 from
+  pure delay kept (they are real). Order cap 32 states → "order > 32: no z-plane" label. Unstable circuits STILL show
+  (that is the point: the pole outside |z| = 1 is drawn), labelled "unstable".
+- **Surface (views, `math_plot_element.cpp`)**: |H(z)| in dB over Re, Im ∈ [−1.3, 1.3], a ~48 × 48 grid evaluated by
+  Horner on num / den, clipped to an auto range (≤ 100 dB span, peaks at poles clipped flat), height-tinted mesh
+  (filled quads painter-sorted, or wireframe if the panel renderer has no filled polygons — check), the unit circle
+  traced ON the surface in the accent colour (it is the magnitude response wrapped round), poles × and zeros ○ on the
+  floor plane with the unit circle and axes. Fixed default camera (az −35°, el 35°); drag rotates (az free, el 0–90°;
+  90° = the classic top-down pole–zero plot), double-click resets. Recompute grid only on equation / held-value change;
+  rotation re-projects cached vertices (no allocation per paint).
+- **Cost**: UI thread, on change only; extraction ≤ n+1 simulator runs of the settle length + O(n³); grid 2.3k × order
+  complex Horner. Measure worst (order 32) and put it in PROGRESS.
+- **Tests**: document — one-pole, biquad (poles/zeros vs analytic to 1e-9), comb `A + 0.5*y[-8]` (8 poles on radius
+  0.5^(1/8)), FIR `A - A[-1]` (zero at 1, pole at 0), unstable `A + 1.1*y[-1]` (pole 1.1, shown), `tanh(A + 0.9*y[-1])`
+  small-signal (pole 0.9), redundant ring cancellation. Views — real-dispatch chip switch + drag rotate; goldens
+  math-zplane-{biquad,topdown,unstable,smallsignal}.
+- Verification row: document + views → `-Affected`.

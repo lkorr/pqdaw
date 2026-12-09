@@ -1137,6 +1137,7 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.10 Delays: `z^-n`, `X[-n]`, `y` feedback** *(merged; Math-ness two-way, face follows context; engine: trace-tap region sleep fix; Q?-MX.10-a)* (plan §MX.10; after MX.9): delay = single-op Math holding `z1`, stateful reference evaluator, one-pole + biquad tests
 - [x] **MX.11 Circuit area on the Math face** *(merged; Q?-MX.11-a…c; open: inner drag / drop-in untested, max zoom 8 limits deep editing, not checked live)* 👁 (plan §MX.11; after MX.9, parallel to MX.10): `circuit` element holding the live interior, zoom in to edit, compact single-op face
 - [x] **MX.12 Function plot** *(merged; own `mathplot` element; face 96 taller — user to judge; not checked live)* 👁 (plan §MX.12; after MX.10): linear `transfer` plot on the face, magnitude response when the equation has delays
+- [ ] **MX.14 z-plane view: poles / zeros + 3D |H(z)| surface for Math circuits with memory (small-signal for nonlinear), `Response | z-plane` chips** 👁 (plan §MX.14; user 2026-12-08)
 - [ ] **MX.13 Rational form `(B + C*z^-1) / (1 + D*z^-1)`** (not scheduled; user to confirm)
 
 ## TD · Transient Detector, Multiband Split, Tab menu "Modules" (user 2026-12-08; plan docs/plans/TD.md)
