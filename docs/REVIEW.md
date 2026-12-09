@@ -3513,3 +3513,17 @@ Per display (how it was drawn → what was wrong → what changed):
   "? — <reason>" in small text (e.g. "nothing reaches Out").
 - Look at: golden math-face-typing-{1x,2x} (selection + caret), math-face-error (moved: no '|', 12 px). Selection colour
   on the light face bodies is the UI's text.selection — check it reads. Not checked in a live pqdaw.exe.
+
+## 2026-12-08 · MX.14 · z-plane view on the Math face 👁
+- Type a filter with memory (`0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]`): the plot opens on the
+  z-plane — |H(z)| in dB as a lit, height-tinted surface over the disc |z| <= 1.3, the unit circle traced on it in the
+  curve colour (the frequency response wrapped round), zeros o where it meets the floor, poles x on their peaks (a
+  stalk down to each shadow on the floor; top-down: the classic plot). The chips at the top right
+  switch to the Response curve and back (remembered while the module's panel is rebuilt; not saved).
+- Drag to turn (sideways: azimuth; down: up to the top-down classic pole-zero plot at 90°), double-click resets.
+- Your bug case `X - (A * X + X[-1] - A * y[-1])` now plots against X (the first letter read through a delay), so it is
+  exact: one pole at A, a zero at 1 / (1 - A) — at A = 0.6 the zero (2.5) is off the disc and counted in a label.
+- `tanh(A + 0.9 * y[-1])` shows its small-signal pole at rest (labelled); `A + 1.1 * y[-1]` shows the pole outside the
+  unit circle in red with "unstable". Judge: is the surface legible at the face's 284 × 88 size; is the height tint /
+  lighting readable; should the disc reach further than 1.3 (roots beyond it are only counted)?
+- Goldens: math-zplane-{biquad,topdown,unstable,smallsignal,filter}-{1x,2x}; math-plot-response / -nocurve show the chips.
