@@ -560,6 +560,57 @@ private:
   const WiresTo& wiresTo_;
 };
 
+// BP.1 (lower.h "Free devices"): whether a switched-off device's MAIN INPUT takes the same signal shape as its main
+// output gives, so the bypass passes it on. Keyed on the declared signal, never on the module type:
+//   a meta module   its chain input is a real signal (meta::Reads::Signal) — not a gate, a phase or a frequency (an
+//                   envelope's or an oscillator's: what reaches it is not what it gives, so it gives its default)
+//   a group         every input its In terminal feeds inside passes (a meta input as above, a nested group's main input
+//                   followed, anything else is a signal); an In that feeds nothing: no main input (its default)
+//   any other       its root's first `in` and first `out` agree in kind (a bool gate is not a real signal)
+bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root, uint32_t depth = 0) {
+  if (isMetaDevice(d)) {
+    const meta::Type* type = meta::findType(metaDeviceType(d));
+    const int32_t i = type != nullptr ? metaChainInput(d, *type) : -1;
+    if (i < 0) return false;
+    const meta::InputSpec& s = type->inputs[static_cast<size_t>(i)];
+    return s.kind == graph::Kind::Real && s.reads == meta::Reads::Signal;
+  }
+  if (isGroupDevice(d)) {
+    if (depth > kMaxGroupDepth) return false;
+    bool any = false;
+    for (const Wire& w : wiresOf(p)) {
+      if (w.fromNoteSource() || w.toMixer() || w.from != d.id || w.port != kGroupInPort) continue;
+      any = true;
+      if (w.to == d.id) continue;  // In → Out
+      const Device* t = findDevice(p, w.to).device;
+      if (t == nullptr) continue;
+      if (isMetaDevice(*t)) {
+        const meta::Type* type = meta::findType(metaDeviceType(*t));
+        if (type == nullptr) continue;
+        for (const meta::InputSpec& s : type->inputs)
+          if (s.name == w.param && (s.kind != graph::Kind::Real || s.reads != meta::Reads::Signal)) return false;
+      } else if (isGroupDevice(*t) && w.param == kMainPort) {
+        if (!mainInputPasses(p, *t, nullptr, depth + 1)) return false;
+      }
+    }
+    return any;
+  }
+  if (root == nullptr) return false;
+  graph::Kind in = graph::Kind::Real, out = graph::Kind::Real;
+  bool hasIn = false, hasOut = false;
+  for (NodeIndex v = 0; v < root->nodeCount(); ++v) {
+    const graph::Node& n = root->node(v);
+    if (n.kind == graph::NodeKind::Input && !hasIn && root->outputType(v, 0).rate != graph::Rate::Const) {
+      in = root->outputType(v, 0).kind;
+      hasIn = true;
+    } else if (n.kind == graph::NodeKind::Output && !hasOut) {
+      out = root->inputType(v, 0).kind;
+      hasOut = true;
+    }
+  }
+  return hasIn && hasOut && (in == out || in == graph::Kind::Infer || out == graph::Kind::Infer);
+}
+
 // TX.all-free: `p` is the project as lowered (Cables::q), `cables` its main paths.
 UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, const graph::PatchLibrary* base,
                         bool combined, const MetaSlotOf* metaSlotOf = nullptr, PluginLower plugins = {}) {
@@ -706,9 +757,20 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
   // any poly, up to stereo; nothing else).
   if (combined && !wiresOf(p).empty()) {
     std::unordered_map<std::string, const graph::Patch*> made;
-    forEachDevice(p, [&](const Device& d, const Track&) {
+    forEachDevice(p, [&](const Device& d, const Track& t) {
       // (GU.11: a switched-off GROUP too — its x → y, what reaches it passes on, as a switched-off device's did.)
       if (d.active || !u.callees.isOffPath(d)) return;
+      // BP.1: a block inside a switched-off group is left out with it (withGroupsOff), never a pass of its own: the
+      // group's other outputs (a Multiband Split's band jacks) give the inactive default.
+      {
+        DeviceId g = d.group;
+        for (uint32_t depth = 0; g.valid() && depth <= kMaxGroupDepth; ++depth) {
+          const auto it = std::find_if(t.devices.begin(), t.devices.end(), [&](const DevicePtr& x) { return x->id == g; });
+          if (it == t.devices.end()) break;
+          if (!(*it)->active) return;
+          g = (*it)->group;
+        }
+      }
       std::string in, out;
       if (isMetaDevice(d)) {
         const meta::Type* type = meta::findType(metaDeviceType(d));
@@ -725,6 +787,8 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
         }
       }
       if (in.empty() || out.empty()) return;
+      // BP.1: only where its main input takes what its main output gives (an oscillator, an envelope: their default).
+      if (!mainInputPasses(p, d, isMetaDevice(d) ? nullptr : u.callees.find(d))) return;
       const bool read = std::any_of(wiresOf(p).begin(), wiresOf(p).end(),
                                     [&](const Wire& w) { return w.from == d.id && w.port == out && !w.fromNoteSource(); });
       if (!read) return;
