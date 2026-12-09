@@ -708,7 +708,13 @@ TEST_CASE("knob curves: an Add wire into the VCA's knob — on its law in positi
     connect(store, pa, "", vr.value, std::string(kValueParam));
     connect(store, pa, "", vca, "");  // the signal it multiplies, too
     const Lowered low = lowerIt(store);
-    for (const WireState& s : low.low.wires) CHECK(s.status == WireStatus::Lowered);
+    for (const WireState& s : low.low.wires) {
+      // VC.1: but the VCA's DC normal (modules.h "DC IN"): its block is off, and a cable is in the input anyway.
+      const Wire* w = findWire(*store.current(), s.id);
+      const Device* from = w != nullptr && w->normal ? findDevice(*store.current(), w->from).device : nullptr;
+      const bool dcNormal = s.status == WireStatus::Inactive && from != nullptr && from->name == kVcaDcName;
+      CHECK((s.status == WireStatus::Lowered || dcNormal));
+    }
     CHECK(addsInUnits(*findDevice(*store.current(), vr.value).device->curve(kValueParam)) == linear);
     const golden::Channels a = render(low, 4800);
     CHECK(peakOf(a) > 0.0f);

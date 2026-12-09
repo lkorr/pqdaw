@@ -4550,6 +4550,12 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   which needs graph::infer to broadcast stereo → N (compiler, interpreter and JIT).
 - Choice: (a) for now — (b) reverses a decision the user made in FD.9, so it wants a yes first. Recommended: (b); about
   half a day (document + lowering + one playback case), nothing on the audio thread.
+- **Answered 2026-12-08 (the user's ticket is the decision: "it should just auto convert … depending on the
+  topology"): fan out — BR.Z2.** Built as (b) and (c) in one rule of the document's estimate and the lowering, with no
+  compiler change: `LaneWidths::fanned` lists every stereo cable into an input where W > 2 channels are expected (a
+  group reading its In at W, or a block / group side a lane cable also reaches) and the lowering reads it there as
+  pack(L, R, L, R, …) — aliases, no op. Still refused: two lane cables of different widths meeting, lanes into a
+  stereo-bound module or a mixer.
 
 ## Q?-MX.16-a · `=` at the head of the last line
 Context: `name = expr` assigns on every line above the last; a single `=` is also the comparison (MX.6 alias of `==`).

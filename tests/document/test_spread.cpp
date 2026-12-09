@@ -40,6 +40,14 @@ using namespace pq::doc;
 
 namespace {
 
+// VC.1: the one wire that is not lowered in a circuit holding a VCA — its DC block's normal while DC in is off (the
+// block is switched off: modules.h "DC IN").
+bool vcaDcOff(const Project& p, const WireState& s) {
+  const Wire* w = findWire(p, s.id);
+  const Device* from = w != nullptr && w->normal ? findDevice(p, w->from).device : nullptr;
+  return s.status == WireStatus::Inactive && from != nullptr && !from->active && from->name == kVcaDcName;
+}
+
 const DeviceLibrary& library() {
   static std::unique_ptr<DeviceLibrary> lib = [] {
     auto r = loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
@@ -577,7 +585,7 @@ TEST_CASE("FD.3 schedule: a delay loop on a lane cable with Spread times runs in
     CHECK(laneWidths(d.doc()).of(e.wires.front()) == 8);
     for (const WireState& s : wireStates(d.doc(), library())) {
       CAPTURE(s.id.value);
-      CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Delayed));
+      CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Delayed || vcaDcOff(d.doc(), s)));
     }
     if (asked) asked->clear();
     subs = loopSubs(d, asked, runtimeBounds);

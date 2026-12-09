@@ -38,6 +38,14 @@ using namespace pq::doc;
 
 namespace {
 
+// VC.1: the one wire that is not lowered in a circuit holding a VCA — its DC block's normal while DC in is off (the
+// block is switched off: modules.h "DC IN").
+bool vcaDcOff(const Project& p, const WireState& s) {
+  const Wire* w = findWire(p, s.id);
+  const Device* from = w != nullptr && w->normal ? findDevice(p, w->from).device : nullptr;
+  return s.status == WireStatus::Inactive && from != nullptr && !from->active && from->name == kVcaDcName;
+}
+
 const DeviceLibrary& library() {
   static std::unique_ptr<DeviceLibrary> lib = [] {
     auto r = loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
@@ -380,11 +388,36 @@ TEST_CASE("FD.2 laneWidths: a feedback loop converges; a stereo loop through a p
     CHECK(lw.boundOf(comp) == 2);    // FD.5: its detector links left and right (kStereoInputSetting): refused (it was 0: Q?-FD.2-b)
     CHECK(lw.boundOf(fan4) == 0);    // nothing reaches it
   }
-  {  // a stereo cable into a Merge 8 / Unpack 8 with no pack block upstream is bound too (a channel past the second)
+  {  // BR.Z2 (was FD.9: "bound too"): a stereo cable into an Unpack 8 with no pack block upstream is FANNED OUT to its
+     // 8 channels (the requirement changed: user 2026-12-07) — not bound, and the cable stays a plain one
     Doc d;
     const DeviceId un8 = d.lanes(LaneModule::Unpack, 8), util = d.module("utility");
-    d.wire(util, kMainPort, un8, kMainPort);
-    CHECK(laneWidths(d.doc()).boundOf(un8) == 8);
+    const WireId w = d.wire(util, kMainPort, un8, kMainPort);
+    const LaneWidths lw = laneWidths(d.doc());
+    CHECK(lw.boundOf(un8) == 0);
+    CHECK(lw.fanOf(w) == 8);
+    CHECK(lw.of(w) == 0);
+  }
+  {  // BR.Z2: a stereo cable joining a lane cable at a block is fanned to that cable's width; into a control or a `pack`
+     // input it is not
+    Doc d;
+    const DeviceId fan = d.lanes(LaneModule::Lanes, 8), sum = d.atom("add"), util = d.module("utility"), pack = d.atom("pack");
+    const DeviceId tap = d.module("delay_tap"), time = test_blocks::member(d.doc(), tap, "Time");
+    REQUIRE(time.valid());
+    d.wire(fan, kMainPort, sum, "a");
+    const WireId joins = d.wire(util, kMainPort, sum, "b");
+    const WireId toTap = d.wire(sum, "out", tap, kMainPort);
+    const WireId alsoTap = d.wire(util, kMainPort, tap, kMainPort);
+    const WireId control = d.wire(util, kMainPort, time, kValueParam);
+    const WireId packed = d.wire(util, kMainPort, pack, "in0");
+    const LaneWidths lw = laneWidths(d.doc());
+    CHECK(lw.fanOf(joins) == 8);
+    CHECK(lw.fanOf(alsoTap) == 8);  // a group side that carries the lanes
+    CHECK(lw.of(toTap) == 8);
+    CHECK(lw.fanOf(toTap) == 0);
+    CHECK(lw.fanOf(control) == 0);
+    CHECK(lw.fanOf(packed) == 0);
+    CHECK(lw.bound.empty());
   }
   {  // across tracks a control gets a cable's first lane: what it feeds is not a lane cable
     Doc d;
@@ -397,6 +430,17 @@ TEST_CASE("FD.2 laneWidths: a feedback loop converges; a stereo loop through a p
     const LaneWidths lw = laneWidths(d.doc());
     CHECK(lw.of(across) == 8);  // the cable itself is 8 lanes at its source
     CHECK(lw.of(on) == 0);
+    (void)d.lowered();
+  }
+  {  // BR.Z2: a stereo cable from another track into a module set to 8 lanes is fanned out like one of its own track
+    Doc d;
+    const TrackId other = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "B")).tracks.at(0);
+    const DeviceId un8 = d.lanes(LaneModule::Unpack, 8);
+    const DeviceId util = test_blocks::addModule(d.store, other, "utility", ops::kOffPath);
+    const WireId across = d.wire(util, kMainPort, un8, kMainPort);
+    const LaneWidths lw = laneWidths(d.doc());
+    CHECK(lw.fanOf(across) == 8);
+    CHECK(lw.bound.empty());
     (void)d.lowered();
   }
 }
@@ -495,7 +539,7 @@ TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay ke
   d.step(ops::setLaneCount(d.doc(), d.store.ids(), fan, 16));
   CHECK(findDevice(d.doc(), extra).device == nullptr);
   CHECK(d.info(fan).roles.inner.size() == 2 + 4);
-  for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status == WireStatus::Lowered);
+  for (const WireState& s : wireStates(d.doc(), library())) CHECK((s.status == WireStatus::Lowered || vcaDcOff(d.doc(), s)));
   (void)d.lowered();
   // Refusals.
   CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), fan, 3).ok());

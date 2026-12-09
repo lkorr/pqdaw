@@ -135,7 +135,8 @@ struct LaneWidths {
   //     signal: 2), or
   //   - (FD.4) on the main input of an active group inside it that has an input width by this rule (the Matrix: its In
   //     feeds its first Mix stage, a group whose In feeds N `channel` blocks),
-  // and that N is ≥ 2; it is bound when what reaches its main input is wider than mono and not N wide. (A group that
+  // and that N is ≥ 2; it is bound when what reaches its main input is wider than mono and not N wide — BR.Z2: nor a
+  // stereo signal into N > 2 (even): that is fanned out (`fanned` below). (A group that
   // also passes In on, or whose engine runs per channel — the Wavetable's and the Envelope's modules —, has none: lanes
   // pass.) FD.5: a group that DECLARES its input a stereo pair (the group setting kStereoInputSetting: the Compressor
   // and the Limiter, whose detector links left and right, and an EQ while its mode is L/R or M/S — ops::setEqMode keeps
@@ -147,6 +148,22 @@ struct LaneWidths {
   // group only — the Noise module —, a group holding a hosted plugin).
   std::vector<std::pair<DeviceId, uint16_t>> bound;
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
+  // BR.Z2 (user 2026-12-07 "it should just auto convert … depending on the topology"; reverses FD.9's refusal): FANNED
+  // cables (sorted by wire id) with the width W in channels they are fanned out to — a STEREO cable (estimated 2
+  // channels; from its own track or another) into a signal input where W > 2 channels are expected, W even:
+  //   - the main input of a group that reads its In at W channels (the rule of `bound`: a Matrix, a Merge, an Unpack of
+  //     N lanes) while nothing wider than stereo reaches it — such a group is then NOT bound, and its In terminal
+  //     carries W;
+  //   - any input of a block or group side that carries a lane cable of W channels (a stereo cable joining a lane cable
+  //     at an atom block, at a Delay Tap on the lanes, at a module that runs per stereo lane, a loop's feedback sum).
+  // The lowering gives every lane pair the cable's (left, right) — pack(L, R, L, R, …), exactly what the Lanes module
+  // makes of a stereo signal (mono lanes: L on the even lanes, R on the odd; stereo lanes: the pair on every lane); a
+  // MONO cable needs nothing (the compiler broadcasts it). No op is scheduled for it (`pack` / `channel` are aliases).
+  // The cable itself stays a plain one (not in `wide`). Not fanned: a cable into a control (its first channel, as
+  // before), into a `pack` input or a fixed-width engine. Two lane cables of different widths meeting are refused as
+  // before.
+  std::vector<std::pair<WireId, uint16_t>> fanned;
+  uint16_t fanOf(WireId w) const noexcept;  // W, or 0: not fanned
   // SL.3 (docs/plans/SL.md "Every stereo-bound module runs per stereo lane"; lower.h "Replicated groups"): REPLICATED
   // GROUPS (sorted by device id) with their lane count N — the groups bound to a LEFT / RIGHT PAIR (they declare
   // kStereoInputSetting, or a `channel` block reads their In terminal and every cable out of it ends as `bound` says, at
@@ -166,7 +183,7 @@ struct LaneWidths {
   std::vector<DeviceId> stereoOn;
   uint16_t onOf(DeviceId module) const noexcept;  // N lanes, or 0: not on a lane cable
   LaneShape onShape(DeviceId module) const noexcept;  // {0, false}: not on a lane cable
-  bool empty() const noexcept { return wide.empty() && bound.empty(); }
+  bool empty() const noexcept { return wide.empty() && bound.empty() && fanned.empty(); }
   friend bool operator==(const LaneWidths&, const LaneWidths&) = default;
 };
 // `replicate` false: no group runs per lane (LaneWidths::replicated empty: such groups are bound) — what the lowering

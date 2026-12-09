@@ -438,7 +438,10 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     CHECK(r.error.empty());
     CHECK(r.cut[0] == "4 lanes into a module set to 8 lanes: set its lane count to 4");
   }
-  SUBCASE("two widths at one block: the second is cut, the first plays") {
+  // BR.Z2 (user 2026-12-07; this subcase asserted FD.2's "4 lanes and a stereo signal meet here: … the second is
+  // cut"): a stereo cable joining a lane cable is fanned out as Lanes does — L on the even lanes, R on the odd. Here
+  // L = imp, R = 0.5 · imp: Merge's left sums the even lanes (2 × (imp + imp)), its right the odd ones (2 × 1.5 · imp).
+  SUBCASE("a stereo cable joins a lane cable at a block: fanned out, both play") {
     Song s;
     IdSource ids;
     Circuit c(ids);
@@ -446,15 +449,32 @@ TEST_CASE("lanes: stereo-only and mismatched consumers refuse a lane cable with 
     const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, 4, imp);
     const DeviceId sum = c.atom("add");
     const WireId wide = c.wire(lanes.group, kMainPort, sum, "a");
-    const WireId narrow = c.wire(c.stereo(imp, 1.0), "out", sum, "b");
+    const WireId narrow = c.wire(c.stereo(imp, 0.5), "out", sum, "b");
     c.out(c.lanes(LaneModule::Merge, 4, sum).group, kMainPort);
     s.place(c.set);
     const Rendered r = render(s, 70, {s.idOf(wide), s.idOf(narrow)});
     CAPTURE(r.error);
     CHECK(r.error.empty());
     CHECK(r.cut[0].empty());
-    CHECK(r.cut[1].find("4 lanes and a stereo signal meet here") != std::string::npos);
-    CHECK(r.L[b0.index] == doctest::Approx(2.0 * laneMergeGain(4) * b0.gain).epsilon(1e-5));
+    CHECK(r.cut[1].empty());
+    CHECK(r.L[b0.index] == doctest::Approx(4.0 * laneMergeGain(4) * b0.gain).epsilon(1e-5));
+    CHECK(r.R[b0.index] == doctest::Approx(3.0 * laneMergeGain(4) * b0.gain).epsilon(1e-5));
+  }
+  SUBCASE("two lane counts at one block: the second is cut, the first plays") {
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const DeviceId imp = c.impulse();
+    const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, 4, imp);
+    const DeviceId sum = c.atom("add");
+    const WireId wide = c.wire(lanes.group, kMainPort, sum, "a");
+    const WireId other = c.wire(c.lanes(LaneModule::Lanes, 8, imp).group, kMainPort, sum, "b");
+    c.out(c.lanes(LaneModule::Merge, 4, sum).group, kMainPort);
+    s.place(c.set);
+    const Rendered r = render(s, 70, {s.idOf(wide), s.idOf(other)});
+    CAPTURE(r.error);
+    CHECK(r.error.empty());
+    CHECK((r.cut[0] + r.cut[1]).find("8 lanes and 4 lanes meet here") != std::string::npos);
   }
 }
 

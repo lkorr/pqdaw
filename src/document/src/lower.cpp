@@ -2834,6 +2834,7 @@ struct Build {
   const MainPath* path = nullptr;
   // FD.2 (lower.h "Lane cables"): whether wire `w` is a lane cable (estimated wider than stereo: pq/document/lanes.h).
   bool laneCable(WireId w) const noexcept;
+  uint16_t fanOf(WireId w) const noexcept;  // BR.Z2
   // FD.5 (lower.h "Lane mask"): per lowered device, its main output behind its lane mask (kPending: no mask — its
   // call's own output), and the masks' pass-through picks, wired to what reaches the module's main input once every
   // wire is in (finishMasks).
@@ -2852,6 +2853,21 @@ struct Build {
 
 bool Build::laneCable(WireId w) const noexcept {
   return lib != nullptr && lib->cables != nullptr && !lib->cables->lanes.empty() && lib->cables->lanes.of(w) != 0;
+}
+// BR.Z2 (lower.h "Lane cables" FAN; lanes.h LaneWidths::fanned): the channels stereo cable `w` is fanned out to (0: not).
+uint16_t Build::fanOf(WireId w) const noexcept {
+  return lib != nullptr && lib->cables != nullptr && !lib->cables->lanes.fanned.empty() ? lib->cables->lanes.fanOf(w) : uint16_t{0};
+}
+// `x` (a stereo signal; a mono one gives both) on `channels` channels as the Lanes module lays it out: L R L R … —
+// pack(channel(x, 0), channel(x, 1), …). `channel` and `pack` are aliases (no op is scheduled: the lanes read the
+// source's two buffers). Node ids: the three given (left, right, the pack).
+PortRef fanOut(Build& b, PortRef x, uint16_t channels, uint32_t idL, uint32_t idR, uint32_t idPack) {
+  const PortRef l = b.ir.atom("channel", {x, b.c0()}, idL);
+  const PortRef r = b.ir.atom("channel", {x, b.c1()}, idR);
+  std::vector<PortRef> ins;
+  ins.reserve(channels);
+  for (uint16_t c = 0; c + 1 < channels; c += 2) ins.push_back(l), ins.push_back(r);
+  return b.ir.atom("pack", std::span<const PortRef>(ins), idPack, static_cast<uint16_t>(ins.size()));
 }
 // FD.2 (lower.h "Lane cables"): `x`, what lane cable `w` brings to a mixer, through StereoOnly (node: the wire's kWMid
 // slot, unused there): the compiler refuses the lanes at exactly this edge, so the wire it blames — and the link cuts —
@@ -3056,6 +3072,13 @@ PortRef effectCall(Build& b, uint32_t k, PortRef x, uint16_t& width) {
                   nodeIdFor(NodeRole::Device, id, 5));
     width = graph::kWidthMono;
   }
+  // BR.Z2 (lower.h "Lane cables" FAN): the main-path link into this block is a stereo cable where lanes are expected
+  // (a Matrix of N on the path, a block a lane cable also reaches): fanned out. (The device's mid slots: a block that
+  // takes a mid has a fixed width and is never fanned into.)
+  if (x.node != graph::kNone && haveIn && b.path != nullptr)
+    if (const int32_t i = b.path->indexOf(d.device->id); i >= 0 && static_cast<size_t>(i) < b.path->links.size())
+      if (const uint16_t fan = b.fanOf(b.path->links[static_cast<size_t>(i)]); fan != 0)
+        x = fanOut(b, x, fan, nodeIdFor(NodeRole::Device, id, 2), nodeIdFor(NodeRole::Device, id, 3), nodeIdFor(NodeRole::Device, id, 5));
   const graph::NodeIndex c = callDevice(b.ir, d, b.wp);
   b.calls[k] = c;
   // TMM.10-fix1: a device without an audio `in` (an unplugged chain meta device) takes nothing: the signal so far ends
@@ -3523,6 +3546,10 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       }
       b.align[at->second].cables.push_back(c);
     }
+    // BR.Z2 (lower.h "Lane cables" FAN): a stereo cable into an input where lanes are expected: fanned out, last (its
+    // z⁻¹ and its alignment run on two channels). The mid slots are free: a block that takes a mid is never fanned into.
+    if (w.input && !w.toMixer && !w.toRecord && src.node != graph::kNone)
+      if (const uint16_t fan = b.fanOf(w.wire->id); fan != 0) src = fanOut(b, src, fan, wid(w, kWMidL), wid(w, kWMidR), wid(w, kWMid));
     return src;
   };
   // TX.patching: wires into INPUTS (model.h "Modulation wires", the Add law): the input reads what it read before (the
