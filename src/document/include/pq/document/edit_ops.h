@@ -1142,6 +1142,16 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // would nest past kMaxGroupDepth. MX.10: delays (X[-n], z^-n) become delay modules, y a cable back (modules.h).
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
 
+// ---- MB.1: the Multiband Split's band count (pq/document/modules.h "the Multiband Split") ---------------------------
+// `group` (multibandInfo) gets `bands` (2 … 5) bands in one undo step, destroying no work (QUESTIONS Q?-MB.1-a): each
+// band added splits the widest band (octaves; the outer bands bounded at 20 Hz / 20 kHz) at its log-centre (≥ 1/6
+// octave from its edges), the split band keeping its group as the lower half and a fresh group the upper; each band
+// removed is the TOP one (its group and cables go with the highest crossover; the band below reaches 20 kHz). Every
+// other band keeps its group (cables, Gain / Mute / Solo, automation) and every other crossover its value; the kept
+// blocks get their new positions' roles and names (Low … High, Crossover n); the wiring inside is built again
+// (multibandInside); Slope stays; the panel is rebuilt. The same count: an empty edit.
+EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, uint32_t bands);
+
 // ---- FD.2: lane cables (pq/document/modules.h "lane cables"; docs/plans/FD.md) -------------------------------------
 // The lane count of lane module `module` (a Lanes, Merge, Unpack or Pack group: laneModuleInfo) set to `lanes` (2, 4,
 // 8, 16): its inside rebuilt for that N (laneModuleInside), kLaneCountSetting and its panel set — one undo step, a

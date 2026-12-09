@@ -554,9 +554,12 @@ TEST_CASE("arp placement: the lane's notes dropped on empty canvas open the menu
   f.dragCable(f.mainOut(arp), to2);
   m = f.menu();
   REQUIRE_MESSAGE(m != nullptr, "status: " << f.ctx.status());
+  f.showAll(*m);  // (TM.1: it opens on Modules; the Arpeggiator is under All)
   for (const NodeMenu::Row& r : m->rows())
     if (r.kind == NodeMenu::Row::Kind::Entry) CHECK(r.compatible == m->catalog().entries[r.entry].takesNotes);
-  CHECK(m->rows()[static_cast<size_t>(f.rowOf(*m, "Arpeggiator"))].compatible);
+  const int32_t arpRow = f.rowOf(*m, "Arpeggiator");
+  REQUIRE(arpRow >= 0);
+  CHECK(m->rows()[static_cast<size_t>(arpRow)].compatible);
   f.d.press("Escape");
   f.d.step();
   CHECK(f.menu() == nullptr);

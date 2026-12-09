@@ -39,6 +39,7 @@ void addPluginBenches(pq::bench::Runner& runner);      // bench_plugin.cpp (VP.4
 void addConvolveBenches(pq::bench::Runner& runner);    // bench_convolve.cpp (CV.1)
 void addImagerBenches(pq::bench::Runner& runner);      // bench_imager.cpp (SI.1)
 void addTransientBenches(pq::bench::Runner& runner);   // bench_transient.cpp (TD.1)
+void addCrossoverBenches(pq::bench::Runner& runner);   // bench_crossover.cpp (MB.1)
 void printOversampleTable();
 
 namespace {
@@ -268,7 +269,8 @@ int main(int argc, char** argv) {
     // (bench_convolve.cpp: convolve/*).
     if (!noFixture && !converter && a != Atom::Svf && a != Atom::NoiseStep && a != Atom::Window && a != Atom::SamplerWarp &&
         a != Atom::Granular && a != Atom::Convolve && a != Atom::Widen &&  // SI.1: widen is 1-lane only (bench_imager.cpp)
-        a != Atom::Transient)  // TD.1: 1-lane only, Spl params (bench_transient.cpp)
+        a != Atom::Transient &&  // TD.1: 1-lane only, Spl params (bench_transient.cpp)
+        a != Atom::Crossover)  // MB.1: 1-lane only, 10 outputs (bench_crossover.cpp)
       add(a, 0, "");
   }
   // Buffer ⊗ param: the second input is a Spl pattern (one vector load per block).
@@ -368,6 +370,7 @@ int main(int argc, char** argv) {
   addConvolveBenches(runner);
   addImagerBenches(runner);
   addTransientBenches(runner);
+  addCrossoverBenches(runner);
   const int code = runner.main(static_cast<int>(args.size()), args.data());
   printOversampleTable();
   if (code != 0 || rows.empty()) return code;

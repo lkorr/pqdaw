@@ -52,6 +52,7 @@ pq_add_module(pq_dsp
     src/imager.cpp  # SI.1: the Stereo Imager's L / R FIR pair from its pan curve
     src/kernels_widen.cpp  # SI.1: the widen atom
     src/kernels_transient.cpp  # TD.1: the transient atom (ST4b's detector)
+    src/kernels_crossover.cpp  # MB.1: the crossover atom (the Multiband Split's tree)
   DEPS pq_core
   PRIVATE_DEPS pq_signalsmith pq_pffft
 )

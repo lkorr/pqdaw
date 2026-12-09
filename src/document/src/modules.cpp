@@ -1,6 +1,7 @@
 // GU.4: the built-in modules (group presets): pq/document/modules.h.
 #include "pq/document/lanes.h"
 #include "pq/document/modules.h"
+#include "pq/dsp/crossover.h"
 #include "pq/dsp/transient.h"
 #include "pq/document/math_plot.h"
 
@@ -33,7 +34,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 41> kModules = {{
+constexpr std::array<ModuleInfo, 42> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -184,6 +185,12 @@ constexpr std::array<ModuleInfo, 41> kModules = {{
      "transient must be, Retrigger the shortest time between bangs, Focus the frequency it listens around. Lookahead "
      "(up to 10 ms) delays the audio it meets, so the bang lands on the hit. Cable Out into an Envelope's gate in "
      "Trigger mode to play an envelope per hit."},
+    // MB.1 (docs/plans/TD.md).
+    {ModuleKind::MultibandSplit, "multiband_split", "Multiband Split",
+     "Splits its input into 2 to 5 frequency bands, each a stereo output of its own (Low, Mid, High …): cable a band "
+     "into any chain to process it alone. The crossovers are Linkwitz-Riley (24 or 12 dB/oct) or one-pole (6 dB/oct) "
+     "and phase compensated, so the bands add back up to the input with a flat response. Per band: Gain, Mute and "
+     "Solo; Out is the sum of the bands."},
 }};
 
 struct Builder {
@@ -460,7 +467,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Reverb:
     case ModuleKind::Convolution:
     case ModuleKind::StereoImager:
-    case ModuleKind::TransientDetector: break;
+    case ModuleKind::TransientDetector:
+    case ModuleKind::MultibandSplit: break;
   }
   return {};
 }
@@ -656,7 +664,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Reverb:
     case ModuleKind::Convolution:
     case ModuleKind::StereoImager:
-    case ModuleKind::TransientDetector: break;
+    case ModuleKind::TransientDetector:
+    case ModuleKind::MultibandSplit: break;
   }
   return p;
 }
@@ -838,6 +847,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::Convolution) return convolutionBlocks(ids);
   if (k == ModuleKind::StereoImager) return stereoImagerBlocks(ids);
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
+  if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -2330,6 +2340,193 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(std::move(chips));
   sidechainPanel(p, sc, 306.0f, 13);
   return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p))));
+}
+
+// ---- MB.1: the Multiband Split (modules.h "the Multiband Split") -------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kMultibandNames[kMultibandMaxBands] = {"Low", "Low-Mid", "Mid", "High-Mid", "High"};
+constexpr uint8_t kMultibandOrder[4][kMultibandMaxBands] = {{0, 4}, {0, 2, 4}, {0, 1, 3, 4}, {0, 1, 2, 3, 4}};
+
+double roleOf(const Device& d) noexcept {
+  const DeviceValue* v = d.setting(kMultibandRoleSetting);
+  return v != nullptr ? v->value : 0.0;
+}
+
+}  // namespace
+
+uint32_t multibandNameIndex(uint32_t bands, uint32_t b) noexcept {
+  bands = std::clamp(bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  return b < bands ? kMultibandOrder[bands - 2][b] : 0u;
+}
+
+std::string_view multibandName(uint32_t nameIndex) noexcept {
+  return nameIndex < kMultibandMaxBands ? kMultibandNames[nameIndex] : std::string_view{};
+}
+
+std::string multibandCrossoverName(uint32_t c) { return "Crossover " + std::to_string(c + 1); }
+
+std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group) {
+  const DeviceLoc loc = findDevice(p, group);
+  if (loc.device == nullptr || !isGroupDevice(*loc.device)) return std::nullopt;
+  const DeviceValue* n = loc.device->setting(kMultibandBandsSetting);
+  if (n == nullptr) return std::nullopt;
+  MultibandInfo r;
+  r.group = group;
+  r.bands = std::clamp(static_cast<uint32_t>(std::lround(n->value)), dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  const std::vector<DevicePtr>& list = loc.list();
+  for (const DevicePtr& d : list) {
+    if (d->group != group) continue;
+    const auto role = static_cast<int32_t>(roleOf(*d));
+    if (role == static_cast<int32_t>(MultibandRole::Slope)) r.slope = d->id;
+    const int32_t c = role - static_cast<int32_t>(MultibandRole::Crossover);
+    if (c >= 0 && c < static_cast<int32_t>(kMultibandMaxBands - 1) && isValueDevice(*d)) r.crossover[static_cast<size_t>(c)] = d->id;
+    const int32_t b = role - static_cast<int32_t>(MultibandRole::Band);
+    if (b >= 0 && b < static_cast<int32_t>(kMultibandMaxBands) && isGroupDevice(*d)) r.band[static_cast<size_t>(b)].group = d->id;
+  }
+  for (MultibandBand& b : r.band) {
+    if (!b.valid()) continue;
+    for (const DevicePtr& d : list) {
+      if (d->group != b.group || !isValueDevice(*d)) continue;
+      switch (static_cast<MultibandRole>(static_cast<int32_t>(roleOf(*d)))) {
+        case MultibandRole::Gain: b.gain = d->id; break;
+        case MultibandRole::Mute: b.mute = d->id; break;
+        case MultibandRole::Solo: b.solo = d->id; break;
+        default: break;
+      }
+    }
+  }
+  return r;
+}
+
+BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const MultibandInfo* keep, MultibandInfo& roles,
+                         std::span<const double> hz) {
+  bands = std::clamp(bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  Kit k(ids, group);
+  roles = MultibandInfo{};
+  roles.group = group;
+  roles.bands = bands;
+  auto role = [&](DeviceId d, MultibandRole r, uint32_t plus = 0) {
+    k.setting(d, std::string(kMultibandRoleSetting), static_cast<double>(static_cast<uint32_t>(r) + plus));
+  };
+  // Slope: 6 | 12 | 24 dB/oct into the atom's const `slope` (a structural value: a change recompiles).
+  if (keep != nullptr && keep->slope.valid()) {
+    roles.slope = keep->slope;
+  } else {
+    constexpr std::array<double, 3> kSlopes = {6.0, 12.0, 24.0};
+    roles.slope = k.val("Slope", choiceCurve(kSlopes, 6.0, dsp::CurveUnit::None), 24.0).dev;
+    role(roles.slope, MultibandRole::Slope);
+  }
+  const Sig slope{roles.slope, std::string(kValueOutput)};
+  // The crossovers (kept ones as they are; new ones at `hz` or the count's defaults; the atom keeps them 1/6 octave
+  // apart in 20 Hz … 20 kHz).
+  for (uint32_t c = 0; c + 1 < bands; ++c) {
+    if (keep != nullptr && keep->crossover[c].valid()) {
+      roles.crossover[c] = keep->crossover[c];
+      continue;
+    }
+    const double f = c < hz.size() ? hz[c] : dsp::crossoverDefaultHz(bands, c);
+    roles.crossover[c] = k.val(multibandCrossoverName(c), octave(dsp::kCrossoverMinHz, dsp::kCrossoverMaxHz, dsp::CurveUnit::Hz), f).dev;
+    role(roles.crossover[c], MultibandRole::Crossover, c);
+  }
+  // The split: In's channels into the tree.
+  const DeviceId chL = k.block("channel", "L", {{"x", k.in()}}), chR = k.block("channel", "R", {{"x", k.in()}});
+  k.setting(chL, "index", 0.0);
+  k.setting(chR, "index", 1.0);
+  const DeviceId tree = k.block("crossover", "Crossover", {{"x", Sig{chL, "out"}}, {"xr", Sig{chR, "out"}}, {"slope", slope}});
+  k.setting(tree, "bands", static_cast<double>(bands));
+  static constexpr const char* kFreqPorts[] = {"f1", "f2", "f3", "f4"};
+  for (uint32_t c = 0; c + 1 < bands; ++c) k.b.wire(roles.crossover[c], kValueOutput, tree, kFreqPorts[c]);
+  // The bands' child groups (kept ones as they are; new ones: In → Out, Gain, Mute, Solo).
+  for (uint32_t b = 0; b < bands; ++b) {
+    MultibandBand& band = roles.band[b];
+    if (keep != nullptr && keep->band[b].valid()) {
+      band = keep->band[b];
+      continue;
+    }
+    band.group = childGroup(k, ids, kMultibandNames[multibandNameIndex(bands, b)].data(), [&](DeviceId g) {
+      band.gain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), 0.0).dev;
+      band.mute = k.val("Mute", stepped(2), 0.0).dev;
+      band.solo = k.val("Solo", stepped(2), 0.0).dev;
+      role(band.gain, MultibandRole::Gain);
+      role(band.mute, MultibandRole::Mute);
+      role(band.solo, MultibandRole::Solo);
+      k.b.wire(g, kGroupInPort, g, kGroupOutPort);
+    });
+    role(band.group, MultibandRole::Band, b);
+  }
+  // Any Solo: the largest of the band switches (0 / 1).
+  auto valueOf = [](DeviceId d) { return Sig{d, std::string(kValueOutput)}; };
+  Sig anySolo = valueOf(roles.band[0].solo);
+  for (uint32_t b = 1; b < bands; ++b)
+    anySolo = k.op("max", "any Solo " + std::to_string(b), {{"a", anySolo}, {"b", valueOf(roles.band[b].solo)}});
+  const Sig one = k.k(1.0);
+  static constexpr const char* kPairPorts[][2] = {{"b1", "b1r"}, {"b2", "b2r"}, {"b3", "b3r"}, {"b4", "b4r"}, {"b5", "b5r"}};
+  for (uint32_t b = 0; b < bands; ++b) {
+    const MultibandBand& band = roles.band[b];
+    const std::string n = "band " + std::to_string(b + 1);
+    const Sig pair = k.op("pack", n + " (L, R)", {{"in0", Sig{tree, kPairPorts[b][0]}}, {"in1", Sig{tree, kPairPorts[b][1]}}});
+    // g = Gain · (1 − Mute) · (1 − any Solo · (1 − Solo)): param rate (the gain smooths it).
+    const Sig unmuted = k.op("sub", n + " 1 - Mute", {{"a", one}, {"b", valueOf(band.mute)}});
+    const Sig notSoloed = k.op("sub", n + " 1 - Solo", {{"a", one}, {"b", valueOf(band.solo)}});
+    const Sig heard = k.op("sub", n + " heard", {{"a", one}, {"b", k.op("mul", n + " soloed out", {{"a", anySolo}, {"b", notSoloed}})}});
+    const Sig g = k.op("mul", n + " g", {{"a", valueOf(band.gain)}, {"b", k.op("mul", n + " on", {{"a", unmuted}, {"b", heard}})}});
+    const DeviceId gd = k.block("gain", n + " x g", {{"x", pair}, {"g", g}});
+    k.setting(gd, "start", 1.0);
+    k.b.wire(gd, "out", band.group, kMainPort);
+    k.out(Sig{band.group, std::string(kMainPort)});
+  }
+  BlockSet out;
+  for (DevicePtr& d : k.b.set.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(k.b.set.wires);
+  std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
+  return out;
+}
+
+Panel multibandPanel(const MultibandInfo& r) {
+  constexpr float kCol = 64.0f, kKnob = 56.0f;
+  const uint32_t bands = std::clamp(r.bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  Panel p;
+  p.width = std::max(8.0f + static_cast<float>(bands) * kCol, 8.0f + 4.0f * kKnob + 104.0f) + 8.0f;
+  p.height = 230.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  // The band count (an ops::setMultibandBands chip), the Slope, the crossovers.
+  p.elements.push_back(element(2, "bandcount", 8, 8, 76, 14, settingBinding(r.group, std::string(kMultibandBandsSetting))));
+  PanelElement slope = control(3, "tabs", 92, 8, 120, 14, Sig{r.slope, std::string(kValueOutput)});
+  slope.setField(styleText("items", "6 dB|12 dB|24 dB"));
+  p.elements.push_back(std::move(slope));
+  for (uint32_t c = 0; c + 1 < bands; ++c)
+    p.elements.push_back(control(10 + c, "knob", 8 + static_cast<float>(c) * kKnob, 30, 52, 58, Sig{r.crossover[c], std::string(kValueOutput)}));
+  // Per band: its name, its jack (the child group's output), Gain, Mute, Solo.
+  for (uint32_t b = 0; b < bands; ++b) {
+    const MultibandBand& band = r.band[b];
+    const float x = 8.0f + static_cast<float>(b) * kCol;
+    const uint32_t id = 20 + 8 * b;
+    p.elements.push_back(styled(caption(id, x, 96, 60, 10, kMultibandNames[multibandNameIndex(bands, b)].data()),
+                                {styleText("align", "centre"), styleNumber("size", 7.5)}));
+    p.elements.push_back(element(id + 1, "jack", x + 25, 108, 10, 10, signalBinding(band.group, "y")));
+    p.elements.push_back(control(id + 2, "knob", x + 4, 122, 52, 58, Sig{band.gain, std::string(kValueOutput)}));
+    p.elements.push_back(button(control(id + 3, "toggle", x + 2, 186, 27, 16, Sig{band.mute, std::string(kValueOutput)}), "M"));
+    p.elements.push_back(button(control(id + 4, "toggle", x + 31, 186, 27, 16, Sig{band.solo, std::string(kValueOutput)}), "S"));
+  }
+  return p;
+}
+
+BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  MultibandInfo roles;
+  BlockSet inside = multibandInside(ids, group, 3, nullptr, roles);
+  DevicePtr g = stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Multiband Split") : o.name, o.active,
+                                        multibandPanel(roles)));
+  auto c = std::make_shared<Device>(*g);
+  c->settings.push_back(DeviceValue{std::string(kMultibandBandsSetting), 3.0});
+  std::sort(c->settings.begin(), c->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  BlockSet out;
+  out.devices.push_back(std::move(c));
+  for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(inside.wires);
+  return out;
 }
 
 }  // namespace pq::doc

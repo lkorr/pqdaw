@@ -311,6 +311,17 @@ struct alignas(32) TransientState {
   uint32_t since;               // frames since the last bang (saturating)
 };
 
+// MB.1: crossover (1 lane; kernels_crossover.cpp, pq/dsp/crossover.h): per SVF section of the tree its two integrator
+// states for [L, R] (16 sections: the 5-band 24 dB tree), the coefficients of the frequencies last seen, and the band
+// count / slope the sections ran with (a change clears them).
+struct alignas(32) CrossoverState {
+  double ic[16][4];      // per section: ic1 L, ic1 R, ic2 L, ic2 R (the one-pole uses ic1 only)
+  double coef[4][4];     // per crossover: a1, a2, a3 (SVF) or G (one-pole: [0]); k is the slope's
+  double fs;             // the rate
+  float seen[4];         // the raw frequency inputs the coefficients are for (NaN: none yet)
+  uint32_t bands, slope; // the tree the sections hold state for (0: none yet)
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -472,6 +483,7 @@ static_assert(sizeof(ParamRampState) == 160);
 static_assert(sizeof(ConvolveState) == 32);
 static_assert(sizeof(WidenState) == 64);
 static_assert(sizeof(TransientState) == 224);
+static_assert(sizeof(CrossoverState) == 672);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

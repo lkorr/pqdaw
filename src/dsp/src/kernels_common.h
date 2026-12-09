@@ -240,5 +240,10 @@ KernelFn findTransientKernel(Atom a, uint32_t lanes) noexcept;
 void transientStateInit(void* state, double sampleRate) noexcept;
 bool transientStateSmall(const void* state, float eps) noexcept;
 bool transientStateFlush(void* state) noexcept;
+// MB.1 (kernels_crossover.cpp): crossover (1 lane); its sections decay under silence (every integrator word ≤ eps).
+KernelFn findCrossoverKernel(Atom a, uint32_t lanes) noexcept;
+void crossoverStateInit(void* state, double sampleRate) noexcept;
+bool crossoverStateSmall(const void* state, float eps) noexcept;
+bool crossoverStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail
