@@ -532,29 +532,57 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
     }
   }
   if (dep[n - 1] == 0) return finished({}, {{0, 1.0}}, MathZKind::Exact);  // x never reaches Out: H = 0
-  // The operating point: the program's reference with x = 0, run until every line stands still.
+  // The operating point. MX.17b: the lines x does not reach (the coefficient lines) are PLAIN EVALUATIONS at the held
+  // inputs, in order — a delay there reads its operand's held value —; the lines x reaches rest at 0 for the exact
+  // (affine) case, where the rest does not matter. Only a coefficient line with memory of its own (its own y, a read
+  // from above its definition) or the small-signal case needs the program's reference run with x = 0 until every line
+  // stands still (`simulate`): never per update for a program linear in its signal.
   std::array<double, kMathLetters> v = values;
   v[setup.letter] = 0.0;
-  MathScriptSimulator sim(s);
-  sim.setRate(s.lines[0].expr.rate);
   std::vector<double> at(n, 0.0);
   bool settled = false;
-  uint32_t longest = 1;
-  for (const MathScriptLine& line : s.lines)
-    for (const MathNode& m : line.expr.nodes)
-      if (m.op == MathOp::Delay) longest = std::max(longest, static_cast<uint32_t>(m.number));
-  const uint32_t most = std::min<uint32_t>(1u << 16, 64u * longest + 4096u);
-  for (uint32_t step = 0, still = 0; step < most && !settled; ++step) {
-    (void)sim.step(v, tolerance);
-    bool same = true;
-    for (size_t i = 0; i < n; ++i) {
-      const double x = sim.line(i);
-      same = same && std::isfinite(x) && std::fabs(x - at[i]) <= 1e-12 * std::max(1.0, std::fabs(x));
-      at[i] = x;
+  uint32_t ran = 0;
+  auto simulate = [&] {
+    MathScriptSimulator sim(s);
+    sim.setRate(s.lines[0].expr.rate);
+    uint32_t longest = 1;
+    for (const MathScriptLine& line : s.lines)
+      for (const MathNode& m : line.expr.nodes)
+        if (m.op == MathOp::Delay) longest = std::max(longest, static_cast<uint32_t>(m.number));
+    const uint32_t most = std::min<uint32_t>(1u << 16, 64u * longest + 4096u);
+    std::fill(at.begin(), at.end(), 0.0);
+    for (uint32_t step = 0, still = 0; step < most && !settled; ++step) {
+      ++ran;
+      (void)sim.step(v, tolerance);
+      bool same = true;
+      for (size_t i = 0; i < n; ++i) {
+        const double x = sim.line(i);
+        same = same && std::isfinite(x) && std::fabs(x - at[i]) <= 1e-12 * std::max(1.0, std::fabs(x));
+        at[i] = x;
+      }
+      still = same ? still + 1 : 0;
+      settled = still > longest;
     }
-    still = same ? still + 1 : 0;
-    settled = still > longest;
+  };
+  bool plain = true;
+  {
+    std::vector<double> r;
+    for (size_t i = 0; i < n && plain; ++i) {
+      if (dep[i] != 0) continue;
+      const MathScriptLine& line = s.lines[i];
+      plain = !line.expr.feedback;
+      std::array<double, kMathLetters> lv = v;
+      for (uint32_t l = 0; l < kMathLetters && plain; ++l) {
+        if (!line.expr.uses(l) || line.reads[l] < 0) continue;
+        plain = static_cast<size_t>(line.reads[l]) < i;
+        if (plain) lv[l] = at[static_cast<size_t>(line.reads[l])];
+      }
+      if (!plain) break;
+      rest(line.expr, mathExprConstantNodes(line.expr), lv, tolerance, 0.0, r);
+      at[i] = r[static_cast<size_t>(line.expr.root)];
+    }
   }
+  if (!plain) simulate();
   // The lines x reaches, in order (the last line last): their rows of the system.
   std::vector<int32_t> index(n, -1);
   std::vector<size_t> rows;
@@ -602,6 +630,8 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
   if (!build(true)) {
     MathTransfer none;
     none.kind = MathZKind::NoRest;
+    if (plain) simulate();  // the small-signal case: the rest it is linearised at
+    none.settleSteps = ran;
     if (!settled) return none;
     if (!build(false)) return none;
     kind = MathZKind::SmallSignal;
@@ -628,7 +658,9 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
       clean(b[r]);
     }
   }
-  return finished(std::move(b[m - 1]), std::move(A[m - 1][m - 1]), kind);
+  MathTransfer out = finished(std::move(b[m - 1]), std::move(A[m - 1][m - 1]), kind);
+  out.settleSteps = ran;
+  return out;
 }
 
 // ---- roots ----------------------------------------------------------------------------------------------------------

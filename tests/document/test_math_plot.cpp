@@ -762,3 +762,55 @@ TEST_CASE("MX.17 a program's H(z): lines that read each other delayed (the state
   const MathTransfer b = mathPlotTransfer(flat, mathPlotSetup(flat), {}, kMathDefaultTolerance);
   CHECK(std::abs(a.at(std::polar(1.0, 1.1)) - b.at(std::polar(1.0, 1.1))) < 1e-12);
 }
+
+// ---- MX.17b: what a program's transfer costs -------------------------------------------------------------------------
+TEST_CASE("MX.17b a program's H(z): the linear case runs NO simulator (the coefficient lines are plain evaluations at the "
+          "held inputs; the rest point is found only for the small-signal case); what an update costs (reported)") {
+  const MathScript s = program(kBandpassText);
+  const MathPlotSetup setup = mathPlotSetup(s);
+  std::array<double, kMathLetters> v = letters({{'A', 1000.0}, {'Q', 2.0}});
+  const MathTransfer t = mathPlotTransfer(s, setup, v, kMathDefaultTolerance);
+  REQUIRE(t.kind == MathZKind::Exact);
+  CHECK(t.settleSteps == 0);  // no simulation for a program linear in its signal
+  // A coefficient line with a delay of a held input, and one that reads a line above: still plain evaluations.
+  // (X is the signal: the first input read through a delay; Z is held)
+  const MathScript held = program("c = Z[-3] * 0.5\nd = c + 0.25\ng = d * X[-1] + c * g[-1]\ng");
+  REQUIRE(mathPlotSetup(held).letter == static_cast<uint32_t>('X' - 'A'));
+  const MathTransfer ht = mathPlotTransfer(held, mathPlotSetup(held), letters({{'Z', 0.8}}), kMathDefaultTolerance);
+  REQUIRE(ht.kind == MathZKind::Exact);
+  CHECK(ht.settleSteps == 0);
+  MathZPlane hz;
+  REQUIRE(mathPlotRoots(ht, hz));
+  REQUIRE(hz.poles.size() == 1);
+  CHECK(std::abs(hz.poles[0] - std::complex<double>(0.4, 0.0)) < 1e-12);
+  CHECK(ht.gain == doctest::Approx(0.65));
+  // Nonlinear in the signal: the rest is needed — the simulator runs.
+  const MathScript soft = program("g = tanh(X + 0.5 * g[-1])\ng * B");
+  const MathTransfer st = mathPlotTransfer(soft, mathPlotSetup(soft), letters({{'B', 2.0}}), kMathDefaultTolerance);
+  CHECK(st.kind == MathZKind::SmallSignal);
+  CHECK(st.settleSteps > 0);
+  // The cost of an update with the cutoff moving (the transfer, then its roots).
+  constexpr int kRuns = 2000;
+  double sink = 0.0;
+  auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kRuns; ++i) {
+    v[0] = 500.0 + i;
+    sink += mathPlotTransfer(s, setup, v, kMathDefaultTolerance).gain;
+  }
+  const double transferUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kRuns;
+  t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kRuns; ++i) {
+    MathZPlane z;
+    (void)mathPlotRoots(t, z);
+    sink += z.gain;
+  }
+  const double rootsUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kRuns;
+  const MathExpr biquad = parse("B * A + C * A[-1] + D * A[-2] - F * y[-1] - G * y[-2]");
+  const MathPlotSetup bs = mathPlotSetup(biquad);
+  const std::array<double, kMathLetters> bv = letters({{'B', 0.2}, {'C', 0.3}, {'D', 0.2}, {'F', -1.6}, {'G', 0.81}});
+  t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kRuns; ++i) sink += mathPlotTransfer(biquad, bs, bv, kMathDefaultTolerance).gain;
+  const double biquadUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kRuns;
+  MESSAGE("band-pass program: transfer " << transferUs << " us, roots " << rootsUs << " us; a one-line biquad's transfer " << biquadUs
+                                         << " us (" << sink * 0.0 << ")");
+}

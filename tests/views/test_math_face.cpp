@@ -2258,3 +2258,47 @@ TEST_CASE("MX.17 math face: the band-pass PROGRAM (a line that feeds back on its
     CHECK(responseHz(top, s.points.size()) == doctest::Approx(4000.0).epsilon(0.05));
   }
 }
+
+// ---- MX.17b: what the band-pass program's plot costs per update --------------------------------------------------------
+TEST_CASE("MX.17b math face: the band-pass PROGRAM with its cutoff on a cable — the z-plane is computed again at every "
+          "poll the cutoff moved; what an update costs beside the one-line biquad's (reported)") {
+  auto perUpdate = [](const char* text, const std::function<double(uint32_t, double)>& signal, double& evalUs, double& projUs) {
+    FaceRig r(text, 1.0f);
+    r.cabled = true;
+    r.signal = signal;
+    (void)r.render();
+    r.stream(text, 0.05, 800);
+    (void)r.face->pollVoices();
+    (void)r.render();
+    const uint64_t ev = plotOf(r).evaluations;
+    std::vector<double> e, p;
+    int polls = 0;
+    r.stream(text, 0.5, 800, [&] {
+      (void)r.face->pollVoices();
+      (void)r.render();
+      ++polls;
+      e.push_back(plotOf(r).evalMicros);
+      p.push_back(plotOf(r).projectMicros);
+    });
+    CHECK(plotOf(r).surface);
+    CHECK(plotOf(r).poles == 2);
+    CHECK(plotOf(r).evaluations >= ev + static_cast<uint64_t>(polls));
+    std::sort(e.begin(), e.end());
+    std::sort(p.begin(), p.end());
+    evalUs = e[e.size() / 2];
+    projUs = p[p.size() / 2];
+  };
+  double pe = 0.0, pp = 0.0, be = 0.0, bp = 0.0;
+  perUpdate(kBandpassProgramText, [](uint32_t l, double t) {
+    if (l == 0) return 1500.0 + 1000.0 * std::sin(2.0 * std::numbers::pi * 0.7 * t);  // A: the cutoff, moving
+    if (l == static_cast<uint32_t>('Q' - 'A')) return 2.0;
+    return 0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+  }, pe, pp);
+  perUpdate(kUserBiquad, [](uint32_t l, double t) {
+    if (l == 0) return 0.6 + 0.3 * std::sin(2.0 * std::numbers::pi * 0.7 * t);
+    if (l == 1) return -1.0 + 0.5 * std::sin(2.0 * std::numbers::pi * 0.45 * t);
+    return 0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+  }, be, bp);
+  MESSAGE("z-plane update, median: band-pass program " << pe << " us evaluate + " << pp << " us project; one-line biquad " << be
+                                                       << " us + " << bp << " us");
+}
