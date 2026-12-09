@@ -269,7 +269,8 @@ int main(int argc, char** argv) {
     // (bench_convolve.cpp: convolve/*).
     if (!noFixture && !converter && a != Atom::Svf && a != Atom::NoiseStep && a != Atom::Window && a != Atom::SamplerWarp &&
         a != Atom::Granular && a != Atom::Convolve && a != Atom::Widen &&  // SI.1: widen is 1-lane only (bench_imager.cpp)
-        a != Atom::Transient)  // TD.1: 1-lane only, Spl params (bench_transient.cpp)
+        a != Atom::Transient &&  // TD.1: 1-lane only, Spl params (bench_transient.cpp)
+        a != Atom::Crossover)  // MB.1: 1-lane only, 10 outputs (bench_crossover.cpp)
       add(a, 0, "");
   }
   // Buffer ⊗ param: the second input is a Spl pattern (one vector load per block).
