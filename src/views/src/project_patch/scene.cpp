@@ -442,7 +442,10 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     // TMM.13-fix2 (M10): a note output's wire (Hz, gate, velocity into a param or an input) is a note wire.
     if (e.kind == EdgeKind::Modulation && pp.nodes[e.from].kind == NodeKind::Lane) style.notes = true;
     const bool cable = e.cable;
-    if (cable) {  // TX.cables: its rest shape between its two ends (the canvas animates it from there)
+    if (cable && e.ortho) {  // CB.1: an orthogonal cable: its two ends (routeOrthoWires below gives it its path)
+      cablePts.assign({e.points.front(), e.points.back()});
+      addWire(cablePts, style, netOf(e.net), k);
+    } else if (cable) {  // TX.cables: its rest shape between its two ends (the canvas animates it from there)
       const Point2 a = e.points.front(), b = e.points.back();
       const uint32_t n = circuit::cablePointCount(std::hypot(b.x - a.x, b.y - a.y));
       cablePts.resize(n);
@@ -456,7 +459,8 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     SceneWire& sw = sc.wires.back();
     sw.cable = cable;
     if (cable) sw.cableKey = cableKeyOf(pp, e);
-    if (cable && e.from == e.to) sw.cableSlack = circuit::kLoopCableSlack;
+    if (cable && e.ortho) sw.ortho = true, sw.dirA = e.dirA, sw.dirB = e.dirB, sw.route = e.route;  // CB.1
+    if (cable && !e.ortho && e.from == e.to) sw.cableSlack = circuit::kLoopCableSlack;
     const uint32_t a = out.sceneNode[e.from], b = out.sceneNode[e.to];
     sw.fromPin = a != kNone ? sc.nodes[a].firstPin + static_cast<uint32_t>(pp.nodes[e.from].inputs.size()) + e.fromPort : 0;
     sw.toPin = b != kNone ? sc.nodes[b].firstPin + e.toPort : 0;
@@ -597,6 +601,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
   }
 
   const float include[4] = {pp.x0, pp.y0, pp.x1, pp.y1};
+  circuit::routeOrthoWires(sc);  // CB.1: the signal cables' orthogonal paths (bundled), before the grid
   circuit::indexScene(sc, pp.bands.empty() ? nullptr : include);
   return out;
 }

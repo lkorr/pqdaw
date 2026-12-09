@@ -298,6 +298,16 @@ struct SetWireSignal { WireId wire; bool single = false; WireReducer reducer = W
 // TL.1 (model.h Wire::tap): where a source wire's cable leaves its track's lane (band-local world x; none: the view's
 // default). A source wire only; Meta (views only, never a compile).
 struct SetWireTap { WireId wire; std::optional<float> x; };
+// CB.1 (model.h WireRoute): the routes of these wires become these (each wire's whole Wire::route; empty: automatic;
+// trailing automatic entries are dropped) — one command, one undo step for a segment drag that moved its neighbours,
+// a reset, Tidy Cables. Meta (views only, never a compile).
+struct SetWireRoute {
+  struct One {
+    WireId wire;
+    std::vector<WireRoute> route;
+  };
+  std::vector<One> wires;
+};
 
 // ---- Meta modules (TMM.3; model.h "Meta modules") -----------------------------------------------------------------
 // An instance is addressed by (device, path); "" is a chain-level meta device itself (Device::patch "meta:<type>"). The
@@ -350,7 +360,7 @@ using CommandVariant = std::variant<
     SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
     SetPluginParamConfigured,
-    SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap,
+    SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap, SetWireRoute,
     AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData, SetMetaLanes,
     Batch>;
 

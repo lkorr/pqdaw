@@ -276,7 +276,7 @@ public:
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeSplice, Splice, Port,
-    LaneSize, Tap, LaneRuler, Stretch, Cut
+    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route
   };
   // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
   // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
@@ -499,6 +499,10 @@ private:
 
   ProjectPatchView& view_;
   Drag drag_ = Drag::None;
+  // CB.1: the free segment of an orthogonal cable pressed (Drag::MaybeRoute) or dragged (Drag::Route: the canvas's
+  // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).
+  CableSegment routeSeg_;
+  bool routePress(const ui::PointerEvent& e);
   ui::Vec2 press_{0, 0}, last_{0, 0};
   PinHit from_{};
   uint32_t dragNode_ = kNone;      // the device / mixer being dragged
@@ -795,6 +799,19 @@ public:
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);
+  // CB.1 (pq/views/circuit/ortho.h, doc::Wire::route): a signal cable's orthogonal path is arranged by dragging its
+  // free segments (ProjectCanvas: hover lights the segment and shows the resize cursor of its free axis; the drag
+  // moves it, snapping lightly beside the other segments and to its automatic place; the segments it meets make
+  // room). routeCables: a drag's result (the canvas's endCableRoute: scene wires and their offsets) stored on their
+  // document wires — one SetWireRoute, one undo step ("Route Cable"), a view-only change (no compile). False: nothing
+  // to store (not a document wire's own stretch) or refused. resetCableRoute: one segment (`slot`) of model edge
+  // `edge` back to automatic (a double-click on it). tidyCables: every offset of the selected cables — or, with none
+  // selected, of every cable in the view — reset ("Tidy Cables", one undo step); routedCables: how many that would be.
+  bool routeCables(std::span<const circuit::CircuitCanvas::CableRouted> routed);
+  bool resetCableRoute(uint32_t edge, uint8_t slot);
+  bool tidyCables();
+  size_t routedCables() const;
+  std::vector<doc::WireId> selectedCables() const;
   // FD.5 (doc lanes.h "Lane mask"): the lane mask of `module` (bit i of `off`: lane i is not processed; 0: every lane).
   // One undo step (doc::ops::setLaneMask): a double-click on a lane tab.
   bool setLaneMask(doc::DeviceId module, uint32_t off);

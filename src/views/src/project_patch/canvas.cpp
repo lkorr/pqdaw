@@ -553,17 +553,19 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
     const float ox = std::round((r.x0 + r.x1 - w) * 0.5f), oy = std::round((r.y0 + r.y1 - h) * 0.5f);
     auto at = [&](float u, float v) { return Vec2{ox + u * w, oy + v * h}; };
     const float lw = std::max(1.0f, std::round(us));
-    // TX.cable-look: hanging, as the group's cables are opened (their rest shape: a cached catenary, a few points).
+    // CB.1: orthogonal, as the group's cables are opened (the same path function at the miniature's size: a stub of a
+    // few px, sharp corners; a wire back to an earlier box runs under the two).
     const ui::Rgba wc = ui::mulAlpha(th.circuit.wireAudio, 0.8f);
     ui::FacePainter fp(dl, ui::FaceTransform{});
     for (size_t i = 0; i + 1 < n.miniWires.size(); i += 2) {
       const Vec2 a = at(n.miniWires[i].x, n.miniWires[i].y), b = at(n.miniWires[i + 1].x, n.miniWires[i + 1].y);
-      constexpr uint32_t kMiniCablePoints = 8;
-      graph::Point2 rest[kMiniCablePoints];
-      circuit::cableRest({a.x, a.y}, {b.x, b.y}, kMiniCablePoints, rest);
-      Vec2 line[kMiniCablePoints];
-      for (uint32_t q = 0; q < kMiniCablePoints; ++q) line[q] = {rest[q].x, rest[q].y};
-      fp.polyline(line, lw, wc);
+      circuit::OrthoEnds oe;
+      oe.a = {a.x, a.y}, oe.b = {b.x, b.y};
+      oe.scale = std::max(2.0f * us, 0.04f * w) / circuit::kOrthoStub;
+      const circuit::OrthoPath path = circuit::orthoPath(oe, {});
+      Vec2 line[circuit::kOrthoMaxPoints];
+      for (uint32_t q = 0; q < path.n; ++q) line[q] = {std::round(path.p[q].x) + 0.5f * lw, std::round(path.p[q].y) + 0.5f * lw};
+      fp.polyline(std::span<const Vec2>(line, path.n), lw, wc);
     }
     const bool names = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && level == Lod::Near;
     for (const Node::MiniBox& b : n.mini) {
@@ -1673,6 +1675,13 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
   if (!overFace && laneEdgePointer(e)) return true;  // TL.1: a lane's edges (resize, cable taps), the fold, the time wheel
   if (!overFace && laneRulerPointer(e)) return true;  // TL.4: a lane's scrub ruler (under its top edge)
+  // CB.1: a free segment of an orthogonal cable crossing a lane is the cable's (it is drawn over the lane, the cursor
+  // says so): before the lane's own editing.
+  if (!overFace && drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+      v.laneAt(e.pos) != kNone && (nodeAt(e.pos) == kNone || pp.nodes[nodeAt(e.pos)].kind == NodeKind::Lane) && routePress(e)) {
+    if (tree()) tree()->setFocus(this);
+    return true;
+  }
   if (!overFace && lanePointer(e)) return true;  // TX.lane-edit: a lane is the arrangement's editing surface
   // GU.5: a left press selects the control under it (a face's or panel's, a param pin, a value block): what P sends.
   // MD.3: not a press on a control's modulation range (its ring / band: the cable's depth, not the control).
@@ -1723,6 +1732,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       // (its ranges lit, its menu), not the capsule (a press on the capsule's empty inside still is the group's).
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && edgeAt(e.pos) != kNone && !pinAt(e.pos).valid())
         node = kNone;
+      // CB.1: a free segment of an orthogonal cable (not over a closed block: that press is the block's): a drag moves
+      // it, a double-click returns it to its automatic place; the press selects the cable as any press on one.
+      if ((node == kNone || pp.nodes[node].kind == NodeKind::Lane || (pp.nodes[node].group && pp.nodes[node].groupOpen)) && routePress(e)) return true;
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
           deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
@@ -2025,6 +2037,19 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             liftDrag();
           }
           break;
+        case Drag::MaybeRoute:  // CB.1
+          if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) < drag::kClickSlop * us) break;
+          if (!beginCableRoute(routeSeg_.wire, routeSeg_.slot)) {
+            drag_ = Drag::None;
+            break;
+          }
+          drag_ = Drag::Route;
+          [[fallthrough]];
+        case Drag::Route: {
+          const graph::Point2 w = toWorld(e.pos);
+          dragCableRoute(routeSeg_.vertical ? w.x : w.y, (e.mods & ui::mod::kAlt) == 0);
+          break;
+        }
         case Drag::MoveMixer: liftDrag(); break;
         case Drag::BackWire:  // TX.node-menu
           updateLoose(e.pos);
@@ -2171,6 +2196,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           }
           break;
         }
+        case Drag::Route: {  // CB.1: the offsets as drawn, stored (one undo step); not storable: back
+          const std::vector<CableRouted> routed = endCableRoute();
+          if (!v.routeCables(routed)) cancelCableRoute();
+          break;
+        }
+        case Drag::MaybeRoute: break;  // a click on the cable: selected at the press
         case Drag::MoveMixer: finishMixerMove(e.pos); break;  // TX.mixer-look
         case Drag::MaybeMoveMixer: break;                      // a click on the mixer's frame: nothing
         case Drag::Resize: (void)v.settleOverlaps(); break;  // applied while dragging; TX.block-drag: then the rule
@@ -2455,6 +2486,8 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
     case Drag::LaneRuler: return ui::Cursor::ResizeNS;  // TL.4: a drag zooms (sideways: scrolls), as the ruler's
     case Drag::Stretch: return ui::Cursor::ResizeEW;  // DT.3
     case Drag::Cut: return ui::Cursor::Crosshair;     // bug-wire-cut
+    case Drag::MaybeRoute:
+    case Drag::Route: return routeSeg_.vertical ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;  // CB.1
     case Drag::None: break;
   }
   // TL.1: over a lane's edges (what a press there grabs).
@@ -2483,6 +2516,13 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   if (const PinHit pin = pinAt(pos); pin.valid() && !pin.input && wireSource(pp, pp.nodes[pin.node])) return ui::Cursor::Crosshair;
   // TX.orbit-ports: an orbiting input port slides along its block's edge.
   if (const PinHit pin = pinAt(pos); pin.valid() && pin.input && portOrbits(pp.nodes[pin.node], pin.port, true)) return ui::Cursor::Move;
+  // CB.1: a free segment of an orthogonal cable: the resize cursor of the axis a drag moves it along.
+  if (node == kNone || pp.nodes[node].kind == NodeKind::Lane || (pp.nodes[node].group && pp.nodes[node].groupOpen))
+    if (const CableSegment sgm = cableSegmentAt(pos); sgm.free()) {
+      const ProjectScene& ps = view_.scene();
+      if (sgm.wire < ps.modelEdge.size() && ps.modelEdge[sgm.wire] < pp.edges.size() && pp.edges[ps.modelEdge[sgm.wire]].routable)
+        return sgm.vertical ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
+    }
   if (node == kNone) {
     if (const uint32_t b = bandAt(pos); b != kNone && toWorld(pos).y <= pp.bands[b].y + metrics::kTitle) return ui::Cursor::Move;
     return ui::Cursor::Arrow;
@@ -3338,6 +3378,7 @@ void ProjectCanvas::onCaptureLost() {
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit (as the arrangement's lanes: no partial edit)
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: back to the width at the press
   if (drag_ == Drag::Tap) view_.endTapDrag(false);  // TL.1: the cable back where it left the lane
+  if (drag_ == Drag::Route) cancelCableRoute();  // CB.1: the segment back where it was
   if (drag_ == Drag::LaneSize && laneTrack_.valid()) restoreLaneSize();
   if (drag_ == Drag::LaneRuler && view_.laneRuler() != nullptr) cancelLaneRuler(*view_.laneRuler());  // TL.4
   laneStart_.reset();
@@ -3360,6 +3401,7 @@ void ProjectCanvas::onInteractionCancelled() {
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: Esc: back to the width at the press
   if (drag_ == Drag::Tap) view_.endTapDrag(false);  // TL.1: Esc: the cable back where it left the lane
+  if (drag_ == Drag::Route) cancelCableRoute();  // CB.1: Esc: the segment back where it was
   if (drag_ == Drag::LaneSize && laneTrack_.valid()) restoreLaneSize();
   if (drag_ == Drag::LaneRuler && view_.laneRuler() != nullptr) cancelLaneRuler(*view_.laneRuler());  // TL.4
   laneStart_.reset();
@@ -3808,6 +3850,28 @@ void ProjectCanvas::cutResolve() {
     if (q.anchored && sn != kNone) c = faceControlPoint(sn, q.name, toWorld(pointer_));  // a face's control: its rim
     cutDstAt_ = c ? *c : portWorld(t.node, t.port, true);
   }
+}
+
+// CB.1: a left press on a free segment of an orthogonal cable whose route can be stored (a document wire's stretch).
+bool ProjectCanvas::routePress(const ui::PointerEvent& e) {
+  ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  if (pinAt(e.pos).valid()) return false;
+  const CableSegment sgm = cableSegmentAt(e.pos);
+  if (!sgm.free()) return false;
+  const ProjectScene& ps = v.scene();
+  const uint32_t edge = sgm.wire < ps.modelEdge.size() ? ps.modelEdge[sgm.wire] : kNone;
+  if (edge >= pp.edges.size() || !pp.edges[edge].routable) return false;
+  if (e.clickCount >= 2) {
+    (void)v.resetCableRoute(edge, sgm.slot);
+    swallowUp_ = false;
+    return true;
+  }
+  (void)CircuitCanvas::onPointer(e);  // selects the cable
+  press_ = last_ = e.pos;
+  routeSeg_ = sgm;
+  drag_ = Drag::MaybeRoute;
+  return true;
 }
 
 bool ProjectCanvas::startCut(uint32_t edge, Vec2 at) {

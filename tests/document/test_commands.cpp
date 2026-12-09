@@ -815,6 +815,13 @@ std::vector<Case> cases() {
                  CHECK(cs.wires == std::vector<WireId>{wire});
                  CHECK(findWire(f.doc(), wire)->tap == std::optional<float>(96.0f));
                }});
+  c.push_back({"SetWireRoute", [withWire](Fixture& f) -> Command {  // CB.1: a cable's orthogonal route (view only: Meta)
+                 withWire(f);
+                 return SetWireRoute{{{wire, {WireRoute{12.0f, 0.0f, -8.0f, 0.0f}}}}};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.wires == std::vector<WireId>{wire});
+                 CHECK(findWire(f.doc(), wire)->route == std::vector<WireRoute>{WireRoute{12.0f, 0.0f, -8.0f, 0.0f}});
+               }});
   c.push_back({"RemoveDevice (takes its wires)", [withWire](Fixture& f) -> Command {
                  withWire(f);
                  return RemoveDevice{chain.fx};

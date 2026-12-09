@@ -34,6 +34,7 @@
 #include "pq/graph/patch.h"
 #include "pq/graph/structure.h"
 #include "pq/views/circuit/orbit.h"
+#include "pq/views/circuit/ortho.h"
 #include "pq/views/circuit/symbols.h"
 
 namespace pq::views::circuit {
@@ -129,6 +130,14 @@ struct SceneWire {
   bool cable = false;
   uint64_t cableKey = 0;
   float cableSlack = 0.0f;  // BR.F: > 0 its rest length / chord (a loop round one block: kLoopCableSlack), else by chord
+  // CB.1 (pq/views/circuit/ortho.h): an ORTHOGONAL cable — a signal cable (every cable that does not end on a
+  // parameter's control). `cable` is set too (it is drawn over the blocks, hit, plugged, lit and keyed as a cable), but
+  // it is no rope: its points are the corners of its path (orthoPath of its ends, the directions its ports face —
+  // `dirA` out of the source, `dirB` the way it travels into the target; an orbiting port's by where it sits — its
+  // blocks' boxes, and `route`: the user's offsets + the bundle pass's lanes, routeOrthoWires), and nothing animates.
+  bool ortho = false;
+  OrthoDir dirA = OrthoDir::Right, dirB = OrthoDir::Right;
+  OrthoRoute route;  // the user's offsets (the document's; the lanes are derived)
   // TX.drag-grow: an end with no pin of its own (the project patch view's chain into / out of an opened capsule's frame
   // edge): the scene node it moves with (the capsule's In / Out terminal at that edge); UINT32_MAX: its pin's node.
   uint32_t fromNode = UINT32_MAX, toNode = UINT32_MAX;
@@ -227,6 +236,25 @@ struct SceneOptions {
 // patch with the layout that is drawn (for "tidy" and saving it back to text).
 std::shared_ptr<CircuitScene> buildScene(const graph::Patch& patch, const SceneOptions& options = {},
                                          graph::Patch* laidOut = nullptr);
+
+// The scene node a wire's end moves with (TX.drag-grow: SceneWire::fromNode / toNode, else its pin's); UINT32_MAX: none.
+inline uint32_t wireEndNode(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept {
+  const uint32_t n = to ? sw.toNode : sw.fromNode;
+  if (n != UINT32_MAX) return n;
+  const uint32_t p = to ? sw.toPin : sw.fromPin;
+  return p < sc.pins.size() ? sc.pins[p].node : UINT32_MAX;
+}
+// CB.1: an orthogonal wire's ends for orthoPath — from a to b (its points' ends, or where the canvas has them now), its
+// directions, its end nodes' boxes moved by shiftA / shiftB, the smaller of their scales (≤ 1), whether it is a ribbon.
+OrthoEnds orthoEndsOf(const CircuitScene& sc, const SceneWire& sw, graph::Point2 a, graph::Point2 b, graph::Point2 shiftA = {},
+                      graph::Point2 shiftB = {}) noexcept;
+// The direction a cable leaves (`input` false) or enters (true: the way it travels) a port orbiting `o` at `angle`:
+// the axis nearest the outline's normal there.
+OrthoDir orbitDir(const Outline& o, float angle, bool input) noexcept;
+// CB.1: the paths of a scene's orthogonal wires (SceneWire::ortho: each with two points so far, its ends): the bundle
+// pass over all of them, then each wire's points and segments (the scene's points / segments are rebuilt in order).
+// Before indexScene.
+void routeOrthoWires(CircuitScene& scene);
 
 // The derived parts of a scene whose nodes, pins, points, wires (with their nets), segments and labels are filled in:
 // junction dots (per net, where three or more directions meet), the bounds and the spatial grid. buildScene() ends

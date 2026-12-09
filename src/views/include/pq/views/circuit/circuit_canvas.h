@@ -243,6 +243,42 @@ public:
   // the scene; the host's paintUnderlay / paintNodeOverlay draw the parts of the nodes of that layer).
   uint8_t nodeLayer(uint32_t node) const noexcept;
   uint8_t paintLayer() const noexcept;
+  // ---- CB.1: orthogonal cables (SceneWire::ortho; pq/views/circuit/ortho.h) ----
+  // A signal cable is an orthogonal path, not a rope: placed when its ends, its offsets or its lanes change (the scene,
+  // a block's lift, a segment drag) and never animated — cablePlaces() counts the paths computed, cableLanePasses() the
+  // bundle passes (a still canvas adds to neither). Its segments: cableSegmentAt (the one under a device point:
+  // `slot` kOrthoNone for a stub, else the offset a drag there moves — `vertical`: along x). The hovered one is lit.
+  // A segment drag (the host's gesture): beginCableRoute(wire, slot), dragCableRoute(world coordinate on its free
+  // axis) on every move — the segment follows (snapping lightly, kCableSnapPx, to a lane beside the other segments
+  // running its way and to its automatic place; clamped so its stubs stay), the segments it meets make room (the
+  // bundle pass with it pinned) — then endCableRoute(): the offsets to store, the dragged cable's and those of the
+  // segments that made room (as drawn, so the bundle stays as arranged); the canvas shows them until the next scene.
+  // cancelCableRoute(): back to the scene's offsets.
+  static constexpr float kCableSnapPx = 5.0f;
+  struct CableSegment {
+    uint32_t wire = UINT32_MAX;  // the scene wire (UINT32_MAX: none, or not an orthogonal cable)
+    uint8_t seg = 0;             // its path's p[seg] → p[seg + 1]
+    uint8_t slot = kOrthoNone;   // the offset that moves it (kOrthoNone: a stub)
+    bool vertical = false;       // it is vertical (moves along x)
+    bool valid() const noexcept { return wire != UINT32_MAX; }
+    bool free() const noexcept { return wire != UINT32_MAX && slot != kOrthoNone; }
+  };
+  struct CableRouted {
+    uint32_t wire = 0;
+    OrthoRoute route;
+  };
+  CableSegment cableSegmentAt(ui::Vec2 device) const;
+  CableSegment hoveredCableSegment() const noexcept;
+  const OrthoPath* cablePath(uint32_t wire) const noexcept;  // null: not an orthogonal cable
+  OrthoRoute cableLanes(uint32_t wire) const noexcept;       // what the bundle pass added to its offsets
+  bool beginCableRoute(uint32_t wire, uint8_t slot);
+  void dragCableRoute(float world, bool snap = true);
+  std::vector<CableRouted> endCableRoute();
+  void cancelCableRoute();
+  bool routingCable() const noexcept;
+  uint64_t cablePlaces() const noexcept;
+  uint64_t cableLanePasses() const noexcept;
+
   // TX.node-menu-fix1: the LOOSE cable — a new connection being drawn out (a drag from an output, a backwards cable,
   // a cable kept on the pointer after a Ctrl-release): a real cable from world point `from` (its port) to `to` (the
   // pointer, or the port / control it snaps to), drawn as every cable (tube, plugs, `style`'s colour) over the blocks

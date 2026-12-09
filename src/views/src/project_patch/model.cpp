@@ -21,6 +21,7 @@
 #include "pq/graph/layout.h"
 #include "pq/graph/patch_file.h"
 #include "pq/meta/registry.h"
+#include "pq/views/circuit/circuit_scene.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -2459,6 +2460,14 @@ struct Builder {
     return o;
   }
 
+  // CB.1: whether edge e (a cable: isCable) is a SIGNAL cable — it does not end on a parameter (a param port, or a port
+  // landing on a control): orthogonal; else a modulation cable: the hanging rope.
+  bool signalCable(const Edge& e) const {
+    const Node& b = out.nodes[e.to];
+    const Port* tp = e.toPort < b.inputs.size() ? &b.inputs[e.toPort] : nullptr;
+    return tp == nullptr || !(tp->param || tp->anchored);
+  }
+
   // Which ports orbit, and the pinned ones (view state); then each port's angle toward its cables' other ends (an end
   // that orbits too: its block's centre; an anchored control: its centre; any other pin: the pin), with the spacing rule.
   void orbit() {
@@ -2493,8 +2502,17 @@ struct Builder {
     };
     // (port key = node · 2 + 0 input / 1 output, the other end), sorted by key.
     std::vector<std::pair<uint32_t, graph::Point2>> ends;
+    // CB.1: a port with a signal (orthogonal) cable keeps its default side — an input left, an output right, so the
+    // cable leaves and arrives horizontally; only modulation ropes turn a port toward their other ends (`quiet`: the
+    // port keys with a signal cable).
+    std::vector<uint32_t> quiet;
     for (const Edge& e : out.edges) {
       if (!isCable(e.kind, out.nodes[e.from].kind) || e.drawnTo != kNone) continue;  // (BR.input-port: a lane's: a trace)
+      if (signalCable(e)) {
+        if (portOrbits(out.nodes[e.from], e.fromPort, false)) quiet.push_back(e.from * 2 + 1);
+        if (portOrbits(out.nodes[e.to], e.toPort, true)) quiet.push_back(e.to * 2);
+        continue;
+      }
       if (e.from == e.to) {  // BR.F: a loop round one block: its ports turn down (out right, in left), the cable hangs under it
         const Node& m = out.nodes[e.from];
         const graph::Point2 below{m.x + 0.5f * m.w, m.y + 1.5f * m.h};
@@ -2504,6 +2522,10 @@ struct Builder {
       }
       if (portOrbits(out.nodes[e.from], e.fromPort, false)) ends.emplace_back(e.from * 2 + 1, anchorOf(e.to, e.toPort, true, e));
       if (portOrbits(out.nodes[e.to], e.toPort, true)) ends.emplace_back(e.to * 2, anchorOf(e.from, e.fromPort, false, e));
+    }
+    if (!quiet.empty()) {
+      std::sort(quiet.begin(), quiet.end());
+      std::erase_if(ends, [&](const auto& x) { return std::binary_search(quiet.begin(), quiet.end(), x.first); });
     }
     std::stable_sort(ends.begin(), ends.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<graph::Point2> pts(ends.size());
@@ -2607,6 +2629,8 @@ struct Builder {
         pts.push_back({a.x, std::round(a.y + m::kLaneRulerH + (a.h - m::kLaneRulerH) * 0.5f)});
         pts.push_back(inPin(out.nodes[e.drawnTo], 0));
         e.cable = true;
+        e.ortho = true;  // CB.1: notes: out of the lane's left end, up into the block's bottom
+        e.dirA = circuit::OrthoDir::Left, e.dirB = circuit::OrthoDir::Up;
         e.net = 1u << 30 | static_cast<uint32_t>(k);
         continue;
       }
@@ -2630,6 +2654,21 @@ struct Builder {
         const Port* tp = e.toPort < b.inputs.size() ? &b.inputs[e.toPort] : nullptr;
         pts.push_back(tp != nullptr && tp->anchored ? graph::Point2{b.x + tp->ax, b.y + tp->ay} : t);
         e.net = 1u << 30 | static_cast<uint32_t>(k);
+        e.ortho = signalCable(e);  // CB.1
+        if (e.ortho) {
+          e.dirA = a.kind == NodeKind::Lane ? circuit::OrthoDir::Up
+                   : portOrbits(a, e.fromPort, false) ? circuit::orbitDir(a.outline, a.orbitOut.angle, false) : circuit::OrthoDir::Right;
+          e.dirB = portOrbits(b, e.toPort, true) ? circuit::orbitDir(b.outline, b.orbitIn.angle, true) : circuit::OrthoDir::Right;
+          if (e.wire.valid())
+            if (const doc::Wire* dw = doc::findWire(p, e.wire); dw != nullptr) {
+              e.routable = true;
+              if (e.hop < dw->route.size()) {
+                const doc::WireRoute& r = dw->route[e.hop];
+                e.route.off[circuit::kOrthoMid] = r.mid, e.route.off[circuit::kOrthoFirst] = r.first;
+                e.route.off[circuit::kOrthoRail] = r.rail, e.route.off[circuit::kOrthoLast] = r.last;
+              }
+            }
+        }
         continue;
       }
       if (e.drawnTo != kNone) {

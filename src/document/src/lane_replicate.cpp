@@ -394,6 +394,7 @@ private:
     for (uint32_t k = 0; k < g.n; ++k) {
       Wire x = w;
       x.tap.reset();
+      x.route.clear();  // CB.1 (view only)
       if (path == 0) {
         x.id = WireId{copyId(w.id.value, k)};
       } else {  // (a second cable into the analyser behind it: its own ids)
