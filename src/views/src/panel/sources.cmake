@@ -14,6 +14,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/circuit_element.cpp  # MX.11: a group's circuit area (its interior, drawn by the project patch)
   src/panel/math_plot_element.cpp  # MX.12: the Math face's function plot (static curve / magnitude response)
   src/panel/lane_element.cpp  # FD.2: the lane modules' N chip
+  src/panel/reset_element.cpp  # MX.19: the Reset button (a block's running state, no undo step)
   src/panel/matrix_route.cpp  # LV.2: the Matrix's routing view
   src/panel/conv_ir.cpp  # CV.2: the Convolution Reverb's IR display and IR menu
   src/panel/crossover_element.cpp  # MB.2: the Multiband Split's filter display and band rows

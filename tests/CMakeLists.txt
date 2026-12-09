@@ -147,6 +147,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_pass_through.cpp  # TX.scope-sound: an analyser (any pass-through) never changes the sound: chain, group, free
     app/test_free_instruments.cpp  # TX.all-free-fix1: instruments / racks anywhere play by their cables; cross-track mixer cables
     app/test_panel_link.cpp  # GU.3: a panel's edits through the link (a setting drag compiles once, a control / curve point never, a shape once)
+    app/test_state_reset.cpp  # MX.19: Reset of a block's running state (explosion, interp + JIT, no compile, the rest untouched, voices, lanes)
     app/test_math_drag.cpp  # PF.9: a knob dragged upstream of a Math circuit compiles nothing and never interrupts the audio
     app/test_parallel_playback.cpp  # MT.1: the determinism oracle over every project fixture (1 / 2 / every-core threads)
     app/test_nested_groups.cpp  # GU.2: nested groups / atom + value blocks / pasted block sets render as their references
@@ -304,6 +305,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_lane_edit.cpp  # TX.lane-edit: the lane windows as the arrangement's editing surface (gestures, keys, automation), golden, perf
     views/test_nested_groups_view.cpp  # GU.2: capsules in capsules, the instrument group's look, nest / unnest, copy / paste, group presets from the node menu (real dispatch), golden
     views/test_group_panels.cpp  # GU.3: element goldens, a group drawn as its panel (circuit, Device view + inspector), every element edit through real dispatch
+    views/test_math_reset.cpp  # MX.19: the Math face's Reset button and the block menu's Reset State (real dispatch, no undo step), golden
     views/test_math_face.cpp  # MX.3: the Math face (op circle → radial menu → op swap, typed values, visibility, one tap consumer) by real dispatch, goldens
     views/test_math_circuit_area.cpp  # MX.11: the circuit area on the Math face (inner modules as real blocks; LOD; edits inside by real dispatch), goldens
     views/test_transient_face.cpp  # TD.2: the Transient Detector face (goldens, the scroll scope with bang ticks, the Threshold line dragged), the Envelope Mode chips

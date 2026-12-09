@@ -117,6 +117,9 @@ public:
   // GU.5: a mod source dragged onto a control — the real cable from output `from` (a Signal binding) into control `to`
   // (a Control binding): one undo step. False (and a notice saying why) when it cannot be made.
   virtual bool connect(const doc::Binding& /*from*/, const doc::Binding& /*to*/) { return false; }
+  // MX.19: the Reset button — the running state of the block a Data binding names (and everything inside it) back to a
+  // fresh compile's (TransportPort::resetDeviceState): no document change, no undo step. False: nothing runs it.
+  virtual bool resetState(const doc::Binding& /*b*/) { return false; }
   // GU.5b: the voices of a signal (a Signal binding: what each sounding voice's tap read; the phase orbit's dots), null
   // when nothing taps it (GU.7 makes the lowering tap a placed display's signal; until then only hosts that have a
   // reader, e.g. tests, show voices).

@@ -810,6 +810,9 @@ struct LoweredProject {
   std::vector<DeviceId> missingDevices;                       // bypassed: patch not in the library (or not its kind)
   std::vector<WireState> wires;                               // T4.7: every wire of the project, in id order
   std::vector<WireEnd> wireEnds;                              // WI.2: "Cut wires" above
+  // MX.19 ("Replicated groups" above): ids at or above replicaBase and below replicaHelperBase are lane copies — of the
+  // document entity id % replicaBase (0: nothing replicated); ids from replicaHelperBase are stateless helpers.
+  uint32_t replicaBase = 0, replicaHelperBase = 0;
   std::vector<ModulationTap> taps;                            // T4.7: one per modulated param (also graph.taps)
   std::vector<LoweredNoteMod> noteMods;                       // AP.2b: one per lowered cable into a note-device param
   std::vector<CurveSite> curves;                              // GU.1: one per driven control (its `curve` atom's slot)

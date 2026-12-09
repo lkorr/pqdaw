@@ -1992,7 +1992,8 @@ Status ProjectLink::drainDeferred(bool& drained) {
     pendingLatency_.reset();
     (void)applyLatency(job);
   }
-  anyDeferred_.store(!parked_.empty() || pendingLatency_.has_value(), std::memory_order_release);
+  const bool resetsLeft = !drainResets();  // MX.19: now that the program's units are the compiler's again
+  anyDeferred_.store(!parked_.empty() || pendingLatency_.has_value() || resetsLeft, std::memory_order_release);
   drained = true;  // every compile result is in (parked JIT images are optional: the interpreted ones play)
   engine_->wake();
   return Ok{};

@@ -192,6 +192,13 @@ struct ProjectProgram::Compensation {
   std::vector<std::shared_ptr<EventDelay>> ownedEvents;
 };
 
+// MX.19: one state reset request (see the header's "State reset").
+struct ProjectProgram::Reset {
+  uint64_t seq = 0;
+  std::vector<uint64_t> keys;        // sorted, unique
+  std::vector<uint64_t> downstream;  // sorted, unique: reset too while the unit's output is non-finite
+};
+
 struct ProjectProgram::Unit {  // (128-aligned: its ring)
   explicit Unit(uint32_t pending) : ring(pending) {}
   ~Unit() {
@@ -227,6 +234,12 @@ struct ProjectProgram::Unit {  // (128-aligned: its ring)
   // Hand-over.
   SpscRing<Packet*> ring;
   std::atomic<uint64_t> retiredThrough{0};
+  // MX.19: the reset waiting for the unit's next run (null: none; the audio thread clears it once taken), the sequence
+  // of the last one taken (written by the audio thread), the requests not known taken yet (non-RT, owned).
+  std::atomic<Reset*> reset{nullptr};
+  std::atomic<uint64_t> resetTaken{0};
+  std::vector<std::unique_ptr<Reset>> resets;
+  uint64_t nextReset = 1;
 };
 
 // A bus: `width` planar channels of `stride` floats at fixed addresses for its whole life (shared by every topology
@@ -1490,6 +1503,65 @@ const ProgramImage* ProjectProgram::lastPublished(uint32_t unit) const {
   return U.last != nullptr ? U.last->image.get() : nullptr;
 }
 
+Result<uint64_t> ProjectProgram::resetState(uint32_t unit, std::span<const uint64_t> keys, std::span<const uint64_t> downstream) {
+  std::lock_guard lock(mutex_);
+  if (unit >= units_.size()) return projectError(ErrorCode::InvalidArgument, "no unit " + std::to_string(unit));
+  Unit& U = *units_[unit];
+  const uint64_t taken = U.resetTaken.load(std::memory_order_acquire);
+  std::erase_if(U.resets, [&](const std::unique_ptr<Reset>& r) { return r->seq <= taken; });  // (no longer read)
+  if (!U.resets.empty())
+    return projectError(ErrorCode::Overflow, "unit '" + U.cfg.name + "': a state reset is pending; retry after a block");
+  auto r = std::make_unique<Reset>();
+  r->seq = U.nextReset++;
+  r->keys.assign(keys.begin(), keys.end());
+  std::sort(r->keys.begin(), r->keys.end());
+  r->keys.erase(std::unique(r->keys.begin(), r->keys.end()), r->keys.end());
+  r->downstream.assign(downstream.begin(), downstream.end());
+  std::sort(r->downstream.begin(), r->downstream.end());
+  r->downstream.erase(std::unique(r->downstream.begin(), r->downstream.end()), r->downstream.end());
+  const uint64_t seq = r->seq;
+  U.reset.store(r.get(), std::memory_order_release);
+  U.resets.push_back(std::move(r));
+  return seq;
+}
+
+uint64_t ProjectProgram::resetsTaken(uint32_t unit) const {
+  std::lock_guard lock(mutex_);
+  return unit < units_.size() ? units_[unit]->resetTaken.load(std::memory_order_acquire) : 0u;
+}
+
+// The audio thread (the unit's task), before the unit runs: a reset waiting for it is taken unless the unit crossfades
+// (its old image runs too: wait for the fade to end) or has no image yet (wait). The request is never read again after
+// resetTaken says so (resetState then frees it), so the clear below only compares pointers.
+void ProjectProgram::takeReset(Unit& U, const Slot& s) noexcept {  // RT-safe
+  Reset* r = U.reset.load(std::memory_order_acquire);
+  if (r == nullptr || U.cur == nullptr || U.fadeFrom != nullptr) return;
+  ProgramImage& image = *U.cur->image;
+  const StateArena arena = image.stateArena();
+  ResetCount n = executeReset(image.stateLayout(), std::span<const uint64_t>(r->keys.data(), r->keys.size()), arena);
+  bool broken = false;  // a bus channel it produced in the last block holds a NaN / inf (bounded: its channels x frames)
+  for (size_t c = 0; c < s.own.size() && !broken && !r->downstream.empty(); ++c)
+    for (uint32_t i = 0; i < lastFrames_ && !broken; ++i) broken = !std::isfinite(s.own[c][i]);
+  if (broken) {
+    const ResetCount d = executeReset(image.stateLayout(), std::span<const uint64_t>(r->downstream.data(), r->downstream.size()), arena);
+    n.entries += d.entries;
+    n.bytes += d.bytes;
+    ++U.stats.downstreamResets;
+  }
+  image.stateReset();
+  // The unit runs this block (its outputs follow from the reset state at once, not after an idle unit's hold).
+  U.quietBlocks = 0;
+  U.dormant = false;
+  U.tailsDone = false;
+  ++U.stats.resets;
+  U.stats.resetEntries = n.entries;
+  U.stats.resetBytes = n.bytes;
+  const uint64_t seq = r->seq;
+  Reset* expected = r;
+  U.reset.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);  // (a newer one stays)
+  U.resetTaken.store(seq, std::memory_order_release);
+}
+
 std::span<float> ProjectProgram::params(uint32_t unit) noexcept {  // RT-safe
   Packet* p = units_[unit]->cur;
   if (p == nullptr) return {};
@@ -1863,6 +1935,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     install(U, s, U.next);
     U.next = nullptr;
   }
+  takeReset(U, s);  // MX.19 (one load while none waits)
   Packet* p = U.cur;
   if (p == nullptr) return false;  // no image yet: its buses keep reading zeros
   Packet* old = U.fadeFrom;

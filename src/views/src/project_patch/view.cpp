@@ -3110,6 +3110,10 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     // VP.6: a plugin's editor — off, in its own window, or projected into this block.
     if (const doc::Device* pd = doc::findDevice(*ctx_.doc(), d).device; pd != nullptr && doc::isPluginDevice(*pd))
       items.push_back(pluginEditorMenu(ctx_, d));
+    // MX.19: the block's running state (and everything inside it) back to a fresh compile's: no undo step.
+    items.push_back(ui::MenuItem::item("Reset State", [this, d] {
+      if (!ctx_.transport().resetDeviceState(d.value)) ctx_.setStatus("Reset State: nothing plays this block now.");
+    }));
     items.push_back(ui::MenuItem::item("Delete", [this, d] {
       const doc::DeviceId one[1] = {d};
       (void)apply(doc::ops::deleteDevices(*ctx_.doc(), one), "Delete Device");

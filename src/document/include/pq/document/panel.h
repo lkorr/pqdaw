@@ -213,6 +213,11 @@ Panel remapPanel(const Panel& p, std::span<const std::pair<DeviceId, DeviceId>> 
 // such a member outputs into a drawn block, or into the group's Out, enters the region through a socket on its left
 // edge (the group's Out a socket on its right edge). The document never interprets it.
 inline constexpr std::string_view kCircuitKind = "circuit";
+// ---- MX.19: the Reset button ----------------------------------------------------------------------------------------
+// An element of kind kResetKind is a button that resets the running state of the block its slot 0 (a Data binding)
+// names — the block and everything inside it — to what a fresh compile starts with (no document change: pq/views
+// transport_port.h resetDeviceState). The Math module's full face has one in its foot (modules.h kMathResetId).
+inline constexpr std::string_view kResetKind = "reset";
 // ---- GU.6: embedded child panels ---------------------------------------------------------------------------------
 // A child group left whole on its parent's panel is an element of kind kEmbedKind bound (slot 0) to the child by a Panel
 // binding: the child's panel drawn live inside the element's rect (its own elements, the same controls). The child's

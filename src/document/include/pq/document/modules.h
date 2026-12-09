@@ -688,6 +688,9 @@ inline constexpr float kMathCircuitH = 132.0f, kMathCompactCircuitH = 96.0f;
 inline constexpr uint32_t kMathPlotId = 8;
 inline constexpr float kMathPlotH = 88.0f;
 inline constexpr std::string_view kMathPlotKind = "mathplot";
+// MX.19 (panel.h kResetKind): the full face's Reset button, in its foot between Tolerance and Out (the compact face has
+// none: a module inside a Math module is reset with the one around it, or from its block menu).
+inline constexpr uint32_t kMathResetId = 98;
 inline constexpr size_t kMathPlotValueSlot = 2;  // the first letter's value block
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";

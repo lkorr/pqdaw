@@ -174,6 +174,7 @@ public:
   StateArena stateArena() noexcept override { return host_.stateArena(); }
   uint64_t rejectedBlocks() const noexcept override { return host_.rejectedBlocks(); }
   const SleepStats* sleepStats() const noexcept override { return &host_.sleepStats(); }
+  void stateReset() noexcept override { host_.stateReset(); }  // MX.19, RT-safe
   bool bindInspect(const InspectBinding& b) override { return host_.bindInspect(b); }
   const CostMeter* boundMeter() const noexcept override { return host_.boundMeter(); }
 

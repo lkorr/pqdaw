@@ -465,6 +465,7 @@ public:
     return rev_;
   }
   void notice(std::string_view message) override { ctx_.setStatus(std::string(message)); }
+  bool resetState(const doc::Binding& b) override { return b.device.valid() && ctx_.transport().resetDeviceState(b.device.value); }  // MX.19
   // GU.6: a child group's panel (the group's track's list, indexed once per snapshot).
   doc::PanelPtr childPanel(const doc::Binding& b) const override {
     sync();

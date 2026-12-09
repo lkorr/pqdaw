@@ -1715,6 +1715,174 @@ TEST_CASE("MX.15 oracle: long delays (delay_whole of a constant time, max 0: com
   oracle(mathLongDelayScenario);
 }
 
+// MX.19 (ProjectProgram "State reset"): a feedback loop that blows up and its reset, on the pool. Track A: y = x + g ·
+// z1(y) on gated noise and a comb of 37 samples; B: the same comb on its own noise; C reads A and B through a one-pole
+// and a biquad; the master M is a one-pole of its own; V runs A's loop PER VOICE (8 held notes). `mode` 0: no reset;
+// 1: g = 1.5 from block 1 (A and V explode, C and M latch it), g = 0.5 at block 20 (its 20 ms ramp over by block 40;
+// still exploded: the loops hold inf), at block 40 A's and V's every key reset and C's and M's every key as DOWNSTREAM
+// keys (each taken only while that unit's output is non-finite: what the link sends for a reset of A's block), at
+// block 70 C's and M's again (finite by then: not taken); 2: A fresh with g = 0.5 from its first block, without param
+// ramps (the reference A's post-reset bus must equal). Result::buses = A's out bus channel 0 per block, ::after = B's,
+// ::captured = C's.
+static Result mathResetScenario(eng::AudioWorkers* w, int mode) {
+  auto unit = [](const char* name, const std::string& head) {
+    std::string t = std::string("patch ") + name + " {\n  param g = 0.5 [0..2]\n" + head;
+    t += "  y = x + g * z1(y)\n";
+    t += "  q = x + 0.7 * delay_whole(q, 37smp, 0)\n";
+    t += "  out = pack(y, q)\n}\n";
+    return t;
+  };
+  const std::string text =
+      unit("RA", "  out out : audio global stereo\n  x = noise(seed: 91) * 0.3 * (phasor(30) < 0.5)\n") +
+      unit("RB", "  out out : audio global stereo\n  x = noise(seed: 92) * 0.3 * (phasor(45) < 0.5)\n") +
+      "patch RC {\n  param b = 0.3 [0..1]\n  in in : audio global stereo\n  out out : audio global stereo\n"
+      "  x = channel(in, 0) + channel(in, 1)\n  y = x * b + z1(y) * (1 - b)\n"
+      "  q = 0.2 * x + 0.5 * z1(q) - 0.25 * z1(z1(q))\n  out = pack(y, q)\n}\n"
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n"
+      "  m = 0.5 * in + 0.5 * z1(m)\n  out = m\n}\n"
+      // V: the same loop PER VOICE (8 notes held: every lane of a voice group explodes; the reset clears every group)
+      "patch RV {\n  param g = 0.5 [0..2]\n  out out : audio global stereo\n"
+      "  x = voice.velocity * 0.2\n  y = x + g * z1(y)\n  out = pack(y, y)\n}\n";
+  auto pr = graph::parseDetailed(text, "math_reset.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "C", patches[2].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({4, "M", patches[3].get(), graph::TrackRole::Master, graph::kNone});
+  g.tracks.push_back({5, "V", patches[4].get(), graph::TrackRole::Instrument, 0});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{2, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{4, "out"}, {3, "in"}, graph::WireKind::Audio});
+  g.output = {3, "out"};
+  // (Mode 2's fresh A without param ramps: a fresh image fades its params in from its ramps' start over 20 ms, which a
+  // reset leaves alone — the ramps hold params, not signal, and are at rest at g = 0.5 by then.)
+  eng::ProjectCompileOptions co = compileOptions();
+  co.paramRamps = mode != 2;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  std::vector<eng::TimedNote> held;
+  for (uint32_t i = 0; i < 8; ++i) held.push_back({int64_t(i) * 37, 1 << 20, 110.0f * float(i + 1), 0.4f + 0.05f * float(i), 0.5f});
+  eng::NoteListSource notes(held);
+  pc.eventSources.push_back(notes.source());
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  const uint32_t uv = compiler.partition().unitOf[4];
+  const uint32_t ua = compiler.partition().unitOf[0], uc = compiler.partition().unitOf[2], um = compiler.partition().unitOf[3];
+  auto busOf = [&](const char* key) {
+    const auto& keys = program.layout().busKey;
+    const auto it = std::find(keys.begin(), keys.end(), std::string(key));
+    REQUIRE(it != keys.end());
+    return static_cast<uint32_t>(it - keys.begin());
+  };
+  const uint32_t busA = busOf("1:out"), busB = busOf("2:out"), busC = busOf("3:out"), busV = busOf("5:out");
+  bool vBroken = false, vAfter = true;  // V: non-finite before its reset; finite every block after it
+  auto keysOf = [&](uint32_t u) {
+    std::vector<uint64_t> k;
+    for (const graph::StateEntry& e : program.lastPublished(u)->stateLayout().entries) k.push_back(e.key);
+    return k;
+  };
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 100;
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (mode != 2 && (k == 1 || k == 20)) program.params(ua)[0] = program.params(uv)[0] = k == 1 ? 1.5f : 0.5f;
+    if (mode == 1 && k == 40) {
+      REQUIRE(program.resetState(ua, keysOf(ua)).ok());
+      REQUIRE(program.resetState(uc, {}, keysOf(uc)).ok());
+      REQUIRE(program.resetState(um, {}, keysOf(um)).ok());  // (the master latched it too)
+      REQUIRE(program.resetState(uv, keysOf(uv)).ok());
+    }
+    if (mode == 1 && k == 70) {
+      REQUIRE(program.resetState(uc, {}, keysOf(uc)).ok());
+      REQUIRE(program.resetState(um, {}, keysOf(um)).ok());
+    }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+    out.buses.insert(out.buses.end(), program.bus(busA, 0), program.bus(busA, 0) + kBlock);
+    out.after.insert(out.after.end(), program.bus(busB, 0), program.bus(busB, 0) + kBlock);
+    out.captured.insert(out.captured.end(), program.bus(busC, 0), program.bus(busC, 0) + kBlock);
+    bool fin = true;
+    for (uint32_t i = 0; i < kBlock; ++i) fin = fin && std::isfinite(program.bus(busV, 0)[i]);
+    if (k >= 30 && k < 40) vBroken = vBroken || !fin;
+    if (k >= 40) vAfter = vAfter && fin;
+  }
+  if (mode == 1) {
+    CHECK(program.resetsTaken(ua) == 1);
+    CHECK(program.resetsTaken(uc) == 2);
+    CHECK(program.unitStats(ua).resets == 1);
+    CHECK(program.unitStats(uc).resets == 2);
+    CHECK(program.unitStats(uc).downstreamResets == 1);  // (block 70: C's output was finite: its state kept)
+    CHECK(program.unitStats(um).downstreamResets == 1);  // (the master's likewise)
+    CHECK(program.unitStats(ua).swaps == 1);             // (no image swapped: the reset is in place)
+    CHECK(program.unitStats(uv).resets == 1);            // V: every voice group's lanes
+    CHECK(program.voices(uv) != nullptr);
+    CHECK(vBroken);
+    CHECK(vAfter);
+  }
+  out.fades = program.unitStats(ua).resets;
+  program.collect();
+  return out;
+}
+
+static bool allFinite(const std::vector<float>& v, size_t from, size_t to) {
+  for (size_t i = from; i < to && i < v.size(); ++i)
+    if (!std::isfinite(v[i])) return false;
+  return true;
+}
+
+TEST_CASE("MX.19 oracle: a Math-style feedback loop blows up, its state is reset in place (and what it fed, while that "
+          "is non-finite) — the same bits at every thread count; afterwards A plays exactly as a fresh A, B never notices") {
+  const Result reset = oracle([](eng::AudioWorkers* w) { return mathResetScenario(w, 1); });
+  const Result none = mathResetScenario(nullptr, 0);
+  const Result fresh = mathResetScenario(nullptr, 2);
+  constexpr size_t at = 40 * kBlock, end = 100 * kBlock;
+  // Blown up before the reset (inf / NaN in A, C and the output), still so after g went back to 0.5.
+  CHECK_FALSE(allFinite(reset.buses, 30 * kBlock, at));
+  CHECK_FALSE(allFinite(reset.captured, 30 * kBlock, at));
+  CHECK_FALSE(allFinite(none.buses, 90 * kBlock, end));  // (without the reset it never recovers)
+  // From the reset on: finite, A bit for bit what a fresh A plays from its first block, B untouched.
+  CHECK(allFinite(reset.buses, at, end));
+  CHECK(allFinite(reset.captured, at, end));
+  CHECK(allFinite(reset.out, 2 * at, 2 * end));
+  REQUIRE(fresh.buses.size() == end);
+  size_t off = 0;
+  for (size_t i = 0; i < end - at; ++i)
+    if (std::memcmp(&reset.buses[at + i], &fresh.buses[i], sizeof(float)) != 0) {
+      if (off++ == 0) MESSAGE("first frame off: " << i << " reset " << reset.buses[at + i] << " fresh " << fresh.buses[i]);
+    }
+  CHECK(off == 0);
+  CHECK(sameBits(reset.after, none.after));
+}
+
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);

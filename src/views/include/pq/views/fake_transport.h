@@ -14,7 +14,7 @@ namespace pq::views {
 
 class FakeTransport final : public TransportPort {
 public:
-  enum class Call : uint8_t { Play, Stop, Continue, Locate, SetLoop, Audition, ReleaseAuditions, LiveKey, Record, CaptureMidi, Panic };
+  enum class Call : uint8_t { Play, Stop, Continue, Locate, SetLoop, Audition, ReleaseAuditions, LiveKey, Record, CaptureMidi, Panic, ResetState };
   struct Record {
     Call call;
     Ticks tick = 0;          // Play, Record: from; Locate: the target
@@ -92,6 +92,10 @@ public:
     return captures;
   }
   void panic() override { calls.push_back({Call::Panic, 0, {}}); }  // M6 review L16
+  bool resetDeviceState(uint32_t deviceId) override {  // MX.19: `tick` holds the device id
+    calls.push_back({Call::ResetState, static_cast<Ticks>(deviceId), {}});
+    return true;
+  }
   double outputLatencyMs() override { return latencyMs; }  // T6.6
   uint32_t audioInputChannels() override { return inputs; }  // T6.7
   bool recordingOverlay(RecordingOverlay& out) override {   // T6.7: `overlay` whenever its revision moved

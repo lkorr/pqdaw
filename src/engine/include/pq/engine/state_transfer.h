@@ -21,6 +21,7 @@
 // Cost: memcpy of the transferred bytes (bench/RESULTS.md T1.9); nothing else.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -59,5 +60,28 @@ Result<TransferPlan> buildTransferPlan(const graph::StateLayout& from, const Sta
 // no voices, M1 review L8). RT-safe: memcpy only, bounded by the plan.
 void executeTransfer(const TransferPlan& plan, const StateArena& from, const StateArena& to,
                      const uint32_t* groupMask = nullptr, uint32_t maxGroups = UINT32_MAX) noexcept;
+
+// ---- State reset (MX.19) ----------------------------------------------------------------------------------------
+// Puts chosen entries of a running image's layout back to the state a fresh image of that layout starts with, in
+// place: what a recompile (delete + undo of a device) used to be the only way to get after a feedback loop blew up.
+// The entries are chosen by key (TypedPatch::stateKey: the caller maps a document device to the keys of its nodes;
+// keys are stable across recompiles, so the same keys reset whichever image of the unit runs); every channel and
+// voice group of a chosen key is reset. Side-table entries (param ramps) are left alone: they hold params, never a
+// signal. Executed on the audio thread at a block boundary (ProjectProgram::resetState).
+
+// Entry `e`'s initial state for voice group `group` (0 for a global entry) at `p`: dsp::initState with the seed and
+// group the image host builds the arena with (a solve guess: zeros). Exactly what ImageHost::build writes. RT-safe:
+// bounded by the entry's size (a memset plus a few header fields).
+void initStateEntry(const graph::StateEntry& e, std::byte* p, uint32_t group) noexcept;
+
+struct ResetCount {
+  uint32_t entries = 0;  // layout entries reset
+  uint64_t bytes = 0;    // bytes written (voice entries once per group)
+};
+
+// Writes the initial state of every entry of `layout` whose key is in `keys` (sorted ascending), side entries
+// excepted, into `arena` (voice entries into each of arena.voiceGroups groups). RT-safe: one pass over the layout
+// (a binary search per entry) plus initStateEntry per reset entry and group.
+ResetCount executeReset(const graph::StateLayout& layout, std::span<const uint64_t> keys, const StateArena& arena) noexcept;
 
 }  // namespace pq::engine
