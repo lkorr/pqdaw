@@ -5088,6 +5088,7 @@ Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& opt
                      {std::string(options.fileName), 0, 0}};
       out.project = std::make_shared<const Project>(std::move(p));
     }
+    if (out.project) out.project = mathTextsRefreshed(out.project);  // MX.16: circuits that print as programs now
     return out;
   } catch (const json::JsonFail& f) {
     return toError(f, body, options.fileName, !wasMigrated);

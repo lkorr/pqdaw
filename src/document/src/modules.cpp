@@ -5,6 +5,7 @@
 #include "pq/dsp/transient.h"
 #include "pq/document/math_plot.h"
 
+#include <deque>
 #include <algorithm>
 #include <filesystem>
 #include <array>
@@ -2674,6 +2675,37 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
   return taken(k);
 }
 
+BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles) {
+  if (s.single()) return mathEquationBlocks(ids, s.lines[0].expr, roles);
+  // MX.16: one child Math module per line, named by its variable; cables as the lines read each other.
+  Kit k(ids, roles.group);
+  std::vector<DeviceId> child(s.lines.size());
+  std::vector<MathRoles> childRoles(s.lines.size());
+  for (size_t i = 0; i < s.lines.size(); ++i) {
+    MathOptions o;
+    o.inGroup = roles.group;
+    o.values.clear();
+    o.compact = true;
+    o.name = s.lines[i].name.empty() ? std::string("out") : s.lines[i].name;
+    BlockSet set = mathBlocks(ids, o, s.lines[i].expr, &childRoles[i]);
+    child[i] = childRoles[i].group;
+    for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
+    for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
+  }
+  for (size_t i = 0; i < s.lines.size(); ++i) {
+    const MathScriptLine& line = s.lines[i];
+    const MathRoles& cr = childRoles[i];
+    for (uint32_t l = 0; l < kMathLetters; ++l) {
+      if (!line.expr.uses(l)) continue;
+      const DeviceId from = line.reads[l] < 0 ? roles.sides[l].in : child[static_cast<size_t>(line.reads[l])];
+      k.b.wire(from, kMainPort, l == 0 ? cr.group : cr.sides[l].in, kMainPort);
+    }
+    if (line.expr.tolerance) k.b.wire(roles.toleranceIn, kMainPort, cr.toleranceIn, kMainPort);
+  }
+  k.out(Sig{child.back(), std::string(kMainPort)});
+  return taken(k);
+}
+
 int32_t mathDelayLetter(const MathExpr& e) noexcept {
   if (e.root < 0) return -1;
   const MathNode& n = e.nodes[static_cast<size_t>(e.root)];
@@ -2688,7 +2720,36 @@ bool mathPanelCompact(const Panel& panel) noexcept {
   return true;
 }
 
+namespace {
+Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
+                  const std::string& text, bool program, bool plotOk);
+}
+
 Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last) {
+  return mathPanelOf(e, r, compact, reason, last, mathExprText(e), false, true);
+}
+
+Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
+  if (s.single()) return mathPanel(s.lines[0].expr, r, compact);
+  // MX.16: a program. What the face asks of "the equation" — a gate? the Tolerance read? what the plot draws — from the
+  // program as one expression where it is one (mathScriptFlatten), else from a stand-in that says "a circuit, no plot".
+  std::optional<MathExpr> flat = mathScriptFlatten(s);
+  const bool plotOk = flat.has_value();
+  MathExpr e;
+  if (flat) {
+    e = std::move(*flat);
+  } else {
+    mathExprSetRoot(e, mathExprAddNumber(e, 0.0));
+    e.feedback = true;
+  }
+  e.tolerance = s.tolerance;
+  e.gate = s.gate;
+  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk);
+}
+
+namespace {
+Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
+                  const std::string& text, bool program, bool plotOk) {
   // MX.10: no equation (e empty): the text "", why and the last equation beside it.
   const auto noEquation = [&](PanelElement& eq) {
     if (e.root >= 0) return;
@@ -2707,7 +2768,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   // MX.10 (Q?-MX.11-c): the area follows the circuit — child modules inside (an edit may leave one whose text reads as a
   // single operation; y[-1] alone is one delay module), and shows whatever is inside while there is no equation (so it
   // can be mended there).
-  const bool circuit = r.children || e.root < 0 || e.feedback || !mathExprModules(e).leaf();
+  const bool circuit = program || r.children || e.root < 0 || e.feedback || !mathExprModules(e).leaf();
   auto circuitArea = [&](float x, float y, float w, float h) {
     PanelElement c = element(kMathCircuitId, kCircuitKind.data(), x, y, w, h, dataBinding(r.group));
     for (const uint32_t l : letters) {
@@ -2729,7 +2790,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
     p.elements.push_back(plate(p.width, p.height, 10.0));
     if (circuit) p.elements.push_back(circuitArea(8, p.height - 6.0f - kMathCompactCircuitH, 164, kMathCompactCircuitH));
     PanelElement eq = element(2, "equation", 8, 8, 164, 35, dataBinding(r.group));
-    eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+    eq.setField(styleText(std::string(kMathEquationField), text));
     noEquation(eq);
     p.elements.push_back(std::move(eq));
     p.elements.push_back(styled(caption(6, 128, kTop + 5, 30, 12, "Out"), {styleText("align", "right")}));
@@ -2744,7 +2805,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
     }
     // MX.15: a delay module (`X[-n]`) shows its n under the rows, typed in place: the module's equation rewritten (and
     // with it every equation around it: finishMath).
-    if (const int32_t l = mathDelayLetter(e); l >= 0 && !circuit) {
+    if (const int32_t l = program ? -1 : mathDelayLetter(e); l >= 0 && !circuit) {
       const float y = kTop + std::max(1.0f, static_cast<float>(letters.size())) * kRow;
       p.height += kRow;
       p.elements.front().h = p.height;  // (the plate)
@@ -2762,7 +2823,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   // foot (the rows, the scope and the foot as without it).
   // MX.12: the function plot across the face under them while the equation reads a letter (not in the no-equation
   // state: the reason is what the face shows); the circuit area under it.
-  const bool plot = e.root >= 0 && !letters.empty() && mathPlotSetup(e).mode != MathPlotMode::None;
+  const bool plot = plotOk && e.root >= 0 && !letters.empty() && mathPlotSetup(e).mode != MathPlotMode::None;
   const float plotY = kTop + 1.0f + scopeH + 8.0f;
   const float area = plotY + (plot ? kMathPlotH + 8.0f : 0.0f);
   const float foot = area + (circuit ? kMathCircuitH + 8.0f : 0.0f);
@@ -2773,7 +2834,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   if (circuit) p.elements.push_back(circuitArea(8, area, 284, kMathCircuitH));
   // (The element is taller than its box: the line under the box is where a refused equation's message shows.)
   PanelElement eq = element(2, "equation", 8, 8, 284, 35, dataBinding(r.group));
-  eq.setField(styleText(std::string(kMathEquationField), mathExprText(e)));
+  eq.setField(styleText(std::string(kMathEquationField), text));
   noEquation(eq);
   p.elements.push_back(std::move(eq));
   // ONE trace tap (panel.h "Trace taps"): every letter's side in letter order, then the group's output. Every scope of
@@ -2826,13 +2887,24 @@ Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string
   return p;
 }
 
+}  // namespace
+
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, MathRoles* roles) {
-  std::optional<MathExpr> e = parseMathExpr(o.equation);
-  if (!e) e = parseMathExpr(kMathDefaultEquation);
-  return mathBlocks(ids, o, *e, roles);
+  std::optional<MathScript> s = parseMathScript(o.equation);
+  if (!s) s = parseMathScript(kMathDefaultEquation);
+  return mathBlocks(ids, o, *s, roles);
 }
 
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, MathRoles* roles) {
+  MathScript s;
+  s.lines.emplace_back();
+  s.lines[0].expr = e;
+  s.variables = e.variables;
+  s.tolerance = e.tolerance, s.gate = e.gate, s.delays = e.delays, s.feedback = e.feedback;
+  return mathBlocks(ids, o, s, roles);
+}
+
+BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, MathRoles* roles) {
   MathRoles r;
   r.group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, r.group);
@@ -2923,17 +2995,28 @@ std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
 struct MathCircuits::Impl {
   const Project& p;
   std::unordered_map<uint32_t, std::vector<const Wire*>> into;       // the wires by target device (in id order)
+  // A group's result: its text (MX.16: a program's lines), and that text as ONE expression where it is one (what a
+  // module around it puts into its own text: mathScriptFlatten).
   struct Done {
     std::optional<MathExpr> e;
-    std::string why;  // e null: why (modules.h kMathReasonField)
+    std::string why;  // no text: why (modules.h kMathReasonField)
+    std::string text; // the canonical text ("" none)
+    bool ok = false;  // it has a text (e may still be null: a program that is no single expression)
   };
+  std::unordered_map<uint32_t, std::vector<const Wire*>> outOf;      // MX.16: the wires by source device
   std::unordered_map<uint32_t, Done> done;                           // by group
   std::unordered_map<const Track*, DeviceIndex> indices;             // by track
   const std::vector<const Wire*> none{};
 
   explicit Impl(const Project& project) : p(project) {
-    for (const Wire& w : wiresOf(p))
+    for (const Wire& w : wiresOf(p)) {
       if (w.to.valid()) into[w.to.value].push_back(&w);
+      if (w.from.valid()) outOf[w.from.value].push_back(&w);
+    }
+  }
+  const std::vector<const Wire*>& wiresFrom(DeviceId d) const {
+    const auto it = outOf.find(d.value);
+    return it == outOf.end() ? none : it->second;
   }
   const std::vector<const Wire*>& wiresInto(DeviceId d) const {
     const auto it = into.find(d.value);
@@ -2950,11 +3033,24 @@ struct MathCircuits::Impl {
     const MathInfo& info;
     const Track& track;
     const DeviceIndex& index;
-    MathExpr out;
-    std::unordered_map<uint32_t, int32_t> made;  // a child's node of `out`
+    // MX.16: what is being written — the output's expression (builders[0]) or a line's: its tree, the children put
+    // into it, and the letters it reads other lines by.
+    struct Builder {
+      MathExpr e;
+      std::unordered_map<uint32_t, int32_t> made;  // a child's node of `e`
+      std::array<int32_t, kMathLetters> reads;     // per letter: −1 an input, else the line's slot (kOutSlot: the output)
+      int32_t y = -1;                              // its Output node
+      uint32_t child = 0;                          // a line: its module
+      bool done = false;
+      Builder() { reads.fill(-1); }
+    };
+    static constexpr int32_t kOutSlot = 1 << 20;
+    std::deque<Builder> builders;                // [0] the output; then the lines, in the order met
+    Builder* cur = nullptr;
+    std::unordered_map<uint32_t, uint32_t> lineOf;  // a line's module → its builder
+    std::vector<uint32_t> finished;              // the lines in the order they were finished (operands first)
     std::vector<uint32_t> open;                  // the children being printed (meeting one again: a loop)
     DeviceId root;                               // MX.10: the one child Out reads (met again inside: y), or none
-    int32_t y = -1;                              // its y node of `out`
     std::string why;                             // the first reason it is not printable
   };
   // (The reasons the face shows for a module with no equation: modules.h kMathReasonField.)
@@ -2982,7 +3078,7 @@ struct MathCircuits::Impl {
     for (const Wire* x : wires) {
       const int32_t v = source(w, *x);
       if (v < 0) return -1;
-      at = at < 0 ? v : mathExprAddSum(w.out, at, v);
+      at = at < 0 ? v : mathExprAddSum(w.cur->e, at, v);
     }
     return at;
   }
@@ -3004,13 +3100,74 @@ struct MathCircuits::Impl {
       for (const Wire* x : wiresInto(c.roles.group))
         if (mainInName(x->param) && !x->normal) cables.push_back(x);
     if (!cables.empty()) return sum(w, cables);
-    if (normal == nullptr || normal->from != side.value) return mathExprAddNumber(w.out, 0.0);
+    if (normal == nullptr || normal->from != side.value) return mathExprAddNumber(w.cur->e, 0.0);
     const Device* v = w.index.find(side.value);
     const std::optional<double> value = v != nullptr ? typed(*v) : std::nullopt;
-    return value ? mathExprAddNumber(w.out, *value) : no(w, "a typed value inside is modulated");
+    return value ? mathExprAddNumber(w.cur->e, *value) : no(w, "a typed value inside is modulated");
   }
 
-  // The value cable `x` carries as a node of w.out, or −1.
+  // MX.16: line `slot` as a node of the expression being written: one of its letters that no input of the module and
+  // no other line it reads has (its own line: its y).
+  int32_t lineRef(Walk& w, int32_t slot) {
+    Walk::Builder& b = *w.cur;
+    if (slot != Walk::kOutSlot && &w.builders[static_cast<size_t>(slot)] == &b) {
+      if (b.y < 0) b.y = mathExprAddOutput(b.e);
+      return b.y;
+    }
+    for (uint32_t l = 0; l < kMathLetters; ++l)
+      if (b.reads[l] == slot) return mathExprAddVariable(b.e, l);
+    for (uint32_t l = 0; l < kMathLetters; ++l) {
+      if (l == 4 || w.info.roles.sides[l].valid() || b.reads[l] >= 0) continue;
+      b.reads[l] = slot;
+      return mathExprAddVariable(b.e, l);
+    }
+    return no(w, "more names on one line than there are letters");
+  }
+  static uint32_t occurrences(const MathExpr& e, uint32_t letter) {
+    if (e.root < 0) return 0;
+    uint32_t n = 0;
+    std::vector<char> used(e.nodes.size(), 0);
+    used[static_cast<size_t>(e.root)] = 1;
+    for (size_t i = static_cast<size_t>(e.root) + 1; i-- > 0;) {
+      if (used[i] == 0) continue;
+      const MathNode& m = e.nodes[i];
+      if (m.op == MathOp::Variable && m.letter == letter) ++n;
+      for (const int32_t a : m.args) used[static_cast<size_t>(a)] = 1;
+    }
+    return n;
+  }
+  // Where cable `x` (out of a module inside) is read: the Math module and letter it feeds, or nullopt (Out, anything else).
+  std::optional<std::pair<DeviceId, uint32_t>> reader(Walk& w, const Wire& x) {
+    if (!x.to.valid() || x.toMixer() || !mainInName(x.param)) return std::nullopt;
+    const Device* to = w.index.find(x.to);
+    if (to == nullptr || !isGroupDevice(*to)) return std::nullopt;
+    const uint32_t role = mathRole(*to);
+    if (role >= 1 && role <= kMathLetters) return std::pair{to->group, role - 1};
+    if (role == 0 && to->group == w.info.roles.group && mathInfoOf(w.track.devices, *to)) return std::pair{to->id, 0u};  // its In: A
+    return std::nullopt;
+  }
+  // MX.16 (modules.h mathBlocks "Printed back"): whether inner module `d` (equation `e`) is a line of the program —
+  // named, feeding back on itself, or a circuit of several operations read at more than one place.
+  bool lineChild(Walk& w, const Device& d, const MathInfo& c, const MathExpr& e) {
+    if (d.name != "Math") return true;
+    if (e.feedback) return true;
+    if (!c.roles.children) return false;
+    uint32_t reads = 0;
+    for (const Wire* x : wiresFrom(d.id)) {
+      if (!mainOutName(x->port)) continue;
+      const std::optional<std::pair<DeviceId, uint32_t>> at = reader(w, *x);
+      if (!at || at->first == w.info.roles.group) {
+        ++reads;
+        continue;
+      }
+      if (at->first == d.id) continue;
+      const Done& by = result(at->first);
+      reads += by.e ? std::max(1u, occurrences(*by.e, at->second)) : 1u;
+    }
+    return reads > 1;
+  }
+
+  // The value cable `x` carries as a node of w.cur->e, or −1.
   int32_t source(Walk& w, const Wire& x) {
     static constexpr std::string_view kForeign = "a block that is no Math module is on the way to Out";
     if (x.fromNoteSource() || x.fromMixerOut() || !x.from.valid() || !x.raw()) return no(w, "a cable from outside the module");
@@ -3021,26 +3178,52 @@ struct MathCircuits::Impl {
     if (isValueDevice(*d)) {
       if (role != 0 || !mainOutName(x.port)) return no(w, kForeign);
       const std::optional<double> value = typed(*d);
-      return value ? mathExprAddNumber(w.out, *value) : no(w, "a typed value inside is modulated");
+      return value ? mathExprAddNumber(w.cur->e, *value) : no(w, "a typed value inside is modulated");
     }
     if (!isGroupDevice(*d) || !mainOutName(x.port)) return no(w, kForeign);
     if (role >= 1 && role <= kMathLetters)
-      return w.info.roles.sides[role - 1].in == d->id ? mathExprAddVariable(w.out, role - 1) : no(w, kForeign);
+      return w.info.roles.sides[role - 1].in == d->id ? mathExprAddVariable(w.cur->e, role - 1) : no(w, kForeign);
     if (role != 0) return no(w, kForeign);
-    if (const auto it = w.made.find(d->id.value); it != w.made.end()) return it->second;
+    if (const auto it = w.cur->made.find(d->id.value); it != w.cur->made.end()) return it->second;
+    // MX.16: a module that is a LINE of the program (lineChild) is read by its name: a letter of the expression being
+    // written that stands for it. Met again while it is being written: its own name (its y) or a read from above its
+    // line — whether a delay is on the way the program's parser says at the end.
+    if (const auto line = w.lineOf.find(d->id.value); line != w.lineOf.end()) return lineRef(w, static_cast<int32_t>(line->second));
     if (std::find(w.open.begin(), w.open.end(), d->id.value) != w.open.end()) {
       // MX.10: a loop back to what Out reads is y (whether a delay is on the way: print() checks); any other loop is not
       // an equation.
       if (d->id != w.root) return no(w, "a loop that does not run through Out");
-      if (w.y < 0) w.y = mathExprAddOutput(w.out);
-      return w.y;
+      if (w.cur != &w.builders[0]) return lineRef(w, Walk::kOutSlot);
+      if (w.cur->y < 0) w.cur->y = mathExprAddOutput(w.cur->e);
+      return w.cur->y;
     }
     const std::optional<MathInfo> c = mathInfoOf(w.track.devices, *d);
     if (!c) return no(w, kForeign);
-    const MathExpr* e = equation(d->id);
-    if (e == nullptr) return no(w, "a module inside has no equation");
-    // (A module inside with a y of its own: its y is its own Out, which the text of this one has no name for.)
-    if (e->feedback) return no(w, "a module inside feeds back on itself (y)");
+    const Done& inner = result(d->id);
+    if (!inner.ok) return no(w, "a module inside has no equation");
+    const MathExpr* e = inner.e ? &*inner.e : nullptr;
+    if (e == nullptr) return no(w, "a module inside is a program whose lines feed back: it has no single expression");
+    if (lineChild(w, *d, *c, *e)) {
+      const uint32_t slot = static_cast<uint32_t>(w.builders.size());
+      w.builders.emplace_back();
+      w.builders.back().child = d->id.value;
+      w.lineOf.emplace(d->id.value, slot);
+      Walk::Builder* const outer = w.cur;
+      w.cur = &w.builders[slot];
+      std::array<int32_t, kMathLetters> letters;
+      letters.fill(-1);
+      bool ok = true;
+      for (uint32_t l = 0; l < kMathLetters && ok; ++l)
+        if (e->uses(l)) ok = (letters[l] = childInput(w, *c, l)) >= 0;
+      if (ok) {
+        const int32_t at = mathExprAddCopy(w.cur->e, *e, letters);
+        mathExprSetRoot(w.cur->e, at);
+        w.cur->done = true;
+        w.finished.push_back(slot);
+      }
+      w.cur = outer;
+      return ok ? lineRef(w, static_cast<int32_t>(slot)) : -1;
+    }
     w.open.push_back(d->id.value);
     std::array<int32_t, kMathLetters> letters;
     letters.fill(-1);
@@ -3049,8 +3232,8 @@ struct MathCircuits::Impl {
       if (e->uses(l)) ok = (letters[l] = childInput(w, *c, l)) >= 0;
     w.open.pop_back();
     if (!ok) return -1;
-    const int32_t at = mathExprAddCopy(w.out, *e, letters);
-    w.made.emplace(d->id.value, at);
+    const int32_t at = mathExprAddCopy(w.cur->e, *e, letters);
+    w.cur->made.emplace(d->id.value, at);
     return at;
   }
 
@@ -3152,25 +3335,123 @@ struct MathCircuits::Impl {
     const DeviceIndex& index = indexOf(*loc.track);
     // (A leaf's atoms print as the text they are the blocks of: the stored one, or in the no-equation state the last.)
     if (std::optional<MathExpr> stored = parseMathExpr(info->equation.empty() ? info->last : info->equation);
-        stored && !stored->feedback && mathExprModules(*stored).leaf() && leafMatches(*info, *stored, index))
-      return {std::move(stored), {}};
-    Walk w{*info, *loc.track, index, {}, {}, {}, {}, -1, {}};
+        stored && !stored->feedback && mathExprModules(*stored).leaf() && leafMatches(*info, *stored, index)) {
+      std::string text = mathExprText(*stored);
+      return {std::move(stored), {}, std::move(text), true};
+    }
+    Walk w{*info, *loc.track, index, {}, nullptr, {}, {}, {}, {}, {}};
+    w.builders.emplace_back();
+    w.cur = &w.builders[0];
     std::vector<const Wire*> outs;
     for (const Wire* x : wiresInto(g))
       if (x->param == kGroupOutPort) outs.push_back(x);
-    if (outs.empty()) return {std::nullopt, "nothing reaches Out"};
+    if (outs.empty()) return {std::nullopt, "nothing reaches Out", {}, false};
     if (outs.size() == 1) w.root = outs[0]->from;
     const int32_t root = sum(w, outs);
-    if (root < 0) return {std::nullopt, w.why.empty() ? std::string("not an equation") : w.why};
-    mathExprSetRoot(w.out, root);
-    if (!mathExprFeedbackDelayed(w.out)) return {std::nullopt, "a loop without a delay (y needs y[-1])"};
+    if (root < 0) return {std::nullopt, w.why.empty() ? std::string("not an equation") : w.why, {}, false};
+    Walk::Builder& top = w.builders[0];
+    mathExprSetRoot(top.e, root);
     // MX.15: delay modules in a row print as one delay of the sum (copyTree), which may pass the cap.
-    for (const MathNode& n : w.out.nodes)
-      if (n.op == MathOp::Delay && n.number > static_cast<double>(kMathMaxDelay))
-        return {std::nullopt, "delays in a row longer than 65536 samples"};
-    return {std::move(w.out), {}};
+    for (const Walk::Builder& b : w.builders)
+      for (const MathNode& n : b.e.nodes)
+        if (n.op == MathOp::Delay && n.number > static_cast<double>(kMathMaxDelay))
+          return {std::nullopt, "delays in a row longer than 65536 samples", {}, false};
+    if (w.builders.size() == 1) {  // one expression, as before MX.16
+      if (!mathExprFeedbackDelayed(top.e)) return {std::nullopt, "a loop without a delay (y needs y[-1])", {}, false};
+      std::string text = mathExprText(top.e);
+      return {std::move(top.e), {}, std::move(text), true};
+    }
+    return program(w);
   }
 
+  // MX.16: the lines met, as a program's text (modules.h mathBlocks "Printed back"), parsed again: what the parser
+  // refuses (a loop without a delay) is no program.
+  Done program(Walk& w) {
+    // The output line: the output's own expression, or — when that is one line's name alone — that line.
+    int32_t last = Walk::kOutSlot;
+    {
+      const Walk::Builder& top = w.builders[0];
+      const MathNode& n = top.e.nodes[static_cast<size_t>(top.e.root)];
+      if (n.op == MathOp::Variable && top.reads[n.letter] >= 0 && top.reads[n.letter] != Walk::kOutSlot) last = top.reads[n.letter];
+    }
+    // The lines' names: the module's own when usable, else the one letter every reader has it under, else m<k>.
+    std::vector<uint32_t> slots;  // the lines above the output
+    for (uint32_t i = 1; i < w.builders.size(); ++i)
+      if (static_cast<int32_t>(i) != last) slots.push_back(i);
+    // (In the order of the modules' ids — the order a typed program's lines were made in: m<k> is the k-th line so.)
+    std::vector<uint32_t> byId = slots;
+    std::sort(byId.begin(), byId.end(), [&](uint32_t x, uint32_t y) { return w.builders[x].child < w.builders[y].child; });
+    std::vector<std::string> name(w.builders.size());
+    auto taken = [&](const std::string& n) {
+      if (n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' && w.info.roles.sides[static_cast<size_t>(n[0] - 'A')].valid()) return true;
+      return std::find(name.begin(), name.end(), n) != name.end();
+    };
+    auto usable = [&](std::string n) -> std::string {
+      if (n.empty() || !(std::isalpha(static_cast<unsigned char>(n[0])) || n[0] == '_')) return {};
+      for (const char c : n)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return {};
+      if (n.size() == 1) n[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n[0])));
+      // (what the parser would refuse as a name: a program with this line alone says)
+      MathExprError err;
+      if (!parseMathScript(n + " = 1\n" + n, &err)) return {};
+      return taken(n) ? std::string() : n;
+    };
+    for (const uint32_t i : byId) {
+      const Device* d = w.index.find(DeviceId{w.builders[i].child});
+      if (d != nullptr && d->name != "Math") name[i] = usable(d->name);
+    }
+    for (const uint32_t i : byId) {
+      if (!name[i].empty()) continue;
+      int32_t letter = -1;
+      bool one = true;
+      for (const Wire* x : wiresFrom(DeviceId{w.builders[i].child})) {
+        if (!mainOutName(x->port)) continue;  // (not its In terminal's cables inside it)
+        const std::optional<std::pair<DeviceId, uint32_t>> at = reader(w, *x);
+        if (!at || at->first == w.info.roles.group || at->first.value == w.builders[i].child) continue;
+        if (letter >= 0 && letter != static_cast<int32_t>(at->second)) one = false;
+        letter = static_cast<int32_t>(at->second);
+      }
+      if (one && letter >= 0) name[i] = usable(std::string(1, static_cast<char>('A' + letter)));
+    }
+    std::vector<char> madeUp(w.builders.size(), 0);
+    auto number = [&](const std::vector<uint32_t>& order) {  // m<k>: the k-th line of `order`
+      for (const uint32_t i : order)
+        if (madeUp[i] != 0) name[i].clear();
+      for (size_t k = 0; k < order.size(); ++k) {
+        const uint32_t i = order[k];
+        if (!name[i].empty()) continue;
+        madeUp[i] = 1;
+        for (size_t n = k + 1; name[i].empty(); ++n) name[i] = usable("m" + std::to_string(n));
+      }
+    };
+    number(byId);
+    auto lineText = [&](const Walk::Builder& b, const std::string& own) {
+      std::array<std::string, kMathLetters> names;
+      for (uint32_t l = 0; l < kMathLetters; ++l)
+        if (b.reads[l] >= 0) names[l] = b.reads[l] == Walk::kOutSlot || b.reads[l] == last ? std::string("y") : name[static_cast<size_t>(b.reads[l])];
+      std::string t = own.empty() ? std::string() : own + " = ";
+      return t + mathExprTextNamed(b.e, names, own);
+    };
+    auto textIn = [&](const std::vector<uint32_t>& order) {
+      std::string t;
+      for (const uint32_t i : order) t += lineText(w.builders[i], name[i]) + "\n";
+      return t + lineText(last == Walk::kOutSlot ? w.builders[0] : w.builders[static_cast<size_t>(last)], {});
+    };
+    // In the order of the modules' ids (the order a typed program's lines were made in) when that parses; else in the
+    // order the walk finished them (operands first).
+    MathExprError err;
+    std::optional<MathScript> s = parseMathScript(textIn(byId), &err);
+    if (!s) {
+      std::vector<uint32_t> finished;
+      for (const uint32_t i : w.finished)
+        if (static_cast<int32_t>(i) != last) finished.push_back(i);
+      number(finished);
+      s = parseMathScript(textIn(finished), &err);
+    }
+    if (!s) return {std::nullopt, err.message, {}, false};
+    std::string text = mathScriptText(*s);
+    return {mathScriptFlatten(*s), {}, std::move(text), true};
+  }
   // The group's result (kept).
   const Done& result(DeviceId g) {
     auto it = done.find(g.value);
@@ -3190,8 +3471,8 @@ MathCircuits::MathCircuits(const Project& p) : impl_(std::make_unique<Impl>(p)) 
 MathCircuits::~MathCircuits() = default;
 std::optional<std::string> MathCircuits::equation(DeviceId group, std::string* why) {
   const Impl::Done& d = impl_->result(group);
-  if (why != nullptr) *why = d.e ? std::string() : d.why;
-  return d.e ? std::optional<std::string>(mathExprText(*d.e)) : std::nullopt;
+  if (why != nullptr) *why = d.ok ? std::string() : d.why;
+  return d.ok ? std::optional<std::string>(d.text) : std::nullopt;
 }
 
 std::optional<std::string> mathCircuitEquation(const Project& p, DeviceId group, std::string* why) {

@@ -23,6 +23,11 @@
 //            equation (`fold(A, B)`), the same edit.
 //            The commit and the pick touch only the target and the group id after the edit (the scene rebuilds inside
 //            it: this element is gone by then).
+//   program  MX.16 (docs/plans/MX.md "MX.16"): a stored text of several lines shows its LAST line (the output) after
+//            an ellipsis, and the EXPAND MARK (three bars at the box's right end: always on a program, on a one-line
+//            box while hovered or typing). A click on the mark — or anywhere on a box that shows a program —, and
+//            Ctrl+Enter in the box (open or not), open the PROGRAM EDITOR bubble under the box with the whole text (the
+//            typed one when the box was open): pq/views/panel/math_program_editor.h. Not on a delay's n.
 //   delay    MX.15 (doc::kMathDelayField set: a delay module's n on its compact face): shows "n samples"; a click types n
 //            alone and Enter writes `X[-n]` (X the field's letter) — the same edit; no radial menu.
 // UI thread only.
@@ -46,6 +51,7 @@
 #include "pq/ui/radial_menu.h"
 #include "pq/views/face_type_in.h"
 #include "pq/views/panel/math_equation.h"
+#include "pq/views/panel/math_program_editor.h"
 
 namespace pq::views::panel {
 
@@ -78,13 +84,23 @@ public:
     const Rect r = box();
     const bool open = typing_ || *open_;
     if (env.hovered || open) outlineRect(p, r, kRadius, 1.4f, open ? th.circuit.selected : th.face.hover);
-    const float room = r.x1 - r.x0 - 2.0f * kPad, cy = (r.y0 + r.y1) * 0.5f;
+    const bool prog = program();
+    const float room = r.x1 - r.x0 - 2.0f * kPad - (prog ? kMarkW : 0.0f), cy = (r.y0 + r.y1) * 0.5f;
+    {  // (where the box is on screen: the program editor opens under it)
+      const ui::FaceTransform& ft = p.transform();
+      boxDev_ = {ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale, ft.origin.y + r.y1 * ft.scale};
+    }
+    if (!delay() && (prog || env.hovered || typing_)) {  // MX.16: the expand mark
+      const Rect m = mark();
+      const Rgba c = prog ? th.face.value : ui::mulAlpha(th.face.ink, 0.7f);
+      for (const float dy : {-3.0f, 0.0f, 3.0f}) p.line({m.x0 + 2.0f, cy + dy}, {m.x1 - 3.0f, cy + dy}, 1.0f, c);
+    }
     if (!typing_) {
       fit(p, room);
-      p.text({(r.x0 + r.x1) * 0.5f, cy}, fitted_, fittedPx_, stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
+      p.text({(r.x0 + r.x1 - (prog ? kMarkW : 0.0f)) * 0.5f, cy}, fitted_, fittedPx_, stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
       // TI.1: the layout of what is shown, so a click that opens the box puts the caret where it lands (only when it is
       // the stored text, whole, at the size typing then keeps).
-      if (!cut_ && !stored().empty() && !delay()) text_.layout(p, fitted_, r, look(th));
+      if (!cut_ && !stored().empty() && !delay() && !prog) text_.layout(p, fitted_, r, look(th));
       return;
     }
     // Typing (TI.1, FaceTypeIn): the text with its selection and blinking caret at one size, scrolled so the caret stays
@@ -128,6 +144,11 @@ public:
     if (typing_ && text_.pointer(e)) return true;  // TI.1: click / drag / double / triple click in the open box
     if (e.kind != FacePointer::Kind::Down) return false;
     if (e.button == ui::PointerButton::Left) {
+      // MX.16: the expand mark, or a box that shows a program: the editor bubble with the whole text.
+      if (!delay() && (program() || (e.local.x >= mark().x0 && !typing_))) {
+        openEditor(t, std::string(stored().empty() ? desc_.text(doc::kMathLastField, "") : stored()), &e);
+        return true;
+      }
       if (!typing_) startTyping(typed(), delay() ? nullptr : &e);
       return true;
     }
@@ -175,14 +196,26 @@ public:
     return true;
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
+    const bool ctrlEnter = e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == ui::mod::kCtrl && e.key == ui::key::kReturn;
     if (!typing_) {
+      if (ctrlEnter && !delay()) {  // MX.16
+        openEditor(t, std::string(stored()));
+        return true;
+      }
       if (e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == 0 && e.key == ui::key::kReturn) {
-        startTyping(typed());
+        if (program()) openEditor(t, std::string(stored()));
+        else startTyping(typed());
         return true;
       }
       return false;
     }
     if (!e.down) return false;
+    if (ctrlEnter && !delay()) {  // MX.16: on into the bubble with what was typed
+      std::string text = text_.text();
+      typing_ = false;
+      openEditor(t, std::move(text));
+      return true;
+    }
     if (e.key == ui::key::kEscape) {
       typing_ = false;
       return true;
@@ -206,8 +239,9 @@ public:
       return;
     }
     title = "Equation";
-    body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants. Enter sets it, Esc "
-           "cancels. Right-click: ready-made equations.";
+    body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants, sr and "
+           "nyquist the module's sample rate and half of it. Enter sets it, Esc cancels. Several lines (name = ..., the last line the "
+           "output): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
     if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now
       const std::string_view why = desc_.text(doc::kMathReasonField, "");
@@ -224,13 +258,37 @@ public:
   test::EquationState state() const {
     const ui::TextBuffer& b = text_.buffer();
     return {typing_, typing_ ? text_.text() : std::string(), typing_ ? error_ : std::string(), errorAt_, fitted_, fittedPx_,
-            typing_ ? b.caret() : 0u, typing_ ? b.anchor() : 0u, typing_ && text_.caretShown(), stopsOf()};
+            typing_ ? b.caret() : 0u, typing_ ? b.anchor() : 0u, typing_ && text_.caretShown(), stopsOf(),
+            doc::mathScriptLineCount(stored()), mark()};
   }
 
 private:
   static constexpr float kRadius = 5.0f, kBoxH = 26.0f, kPad = 6.0f;
   static constexpr float kMaxPx = 12.0f, kMinPx = 8.0f, kTypePx = 11.0f, kErrorPx = 7.0f, kReasonPx = 8.0f;
+  static constexpr float kMarkW = 13.0f;  // MX.16: the expand mark's strip at the box's right end
   Rect box() const noexcept { return {0.5f, 0.5f, desc_.w - 0.5f, std::min(desc_.h, kBoxH) - 0.5f}; }
+  Rect mark() const noexcept {
+    const Rect r = box();
+    return {r.x1 - kMarkW, r.y0, r.x1, r.y1};
+  }
+  // MX.16: the stored text is a program (several lines).
+  bool program() const noexcept { return !delay() && stored().find('\n') != std::string_view::npos; }
+  // The program editor under the box (as it was last painted), on `text`.
+  void openEditor(PanelTarget& t, std::string text, const FacePointer* press = nullptr) {
+    const doc::Binding* b = binding();
+    ui::Widget* host = t.menuHost();
+    if (b == nullptr || host == nullptr) return;
+    typing_ = false;
+    if (press != nullptr) {  // (the box where the press says it is: right also before a first paint)
+      const float k = press->pxPerUnit;
+      const Rect r = box();
+      const Vec2 o{press->device.x - press->local.x * k, press->device.y - press->local.y * k};
+      boxDev_ = {o.x + r.x0 * k, o.y + r.y0 * k, o.x + r.x1 * k, o.y + r.y1 * k};
+    }
+    const ui::IRect anchor{static_cast<int32_t>(std::floor(boxDev_.x0)), static_cast<int32_t>(std::floor(boxDev_.y0)),
+                           static_cast<int32_t>(std::ceil(boxDev_.x1 - boxDev_.x0)), static_cast<int32_t>(std::ceil(boxDev_.y1 - boxDev_.y0))};
+    (void)openMathProgramEditor(*host, anchor, t, b->device, std::move(text), std::string(stored()));
+  }
   // A leaf's key in the radial menu: its equation; a later template with the same equation (ring mod is A * B, as × is)
   // gets its label in front, so keys stay unique.
   static std::string leafKey(std::span<const doc::MathTemplate> all, size_t i) {
@@ -244,12 +302,16 @@ private:
   // MX.10's no-equation state: "?" and the reason (kMathReasonField) in small text, fitted as the error line is.
   void fit(const ui::FacePainter& p, float room) {
     const float scale = p.transform().scale;
-    const std::string_view text = stored();
-    const std::string_view reason = text.empty() ? desc_.text(doc::kMathReasonField, "") : std::string_view();
-    if (fittedAt_ == scale && fittedRoom_ == room && fittedText_ == text && fittedReason_ == reason) return;
+    const std::string_view all = stored();
+    const std::string_view reason = all.empty() ? desc_.text(doc::kMathReasonField, "") : std::string_view();
+    if (fittedAt_ == scale && fittedRoom_ == room && fittedText_ == all && fittedReason_ == reason) return;
     fittedAt_ = scale, fittedRoom_ = room;
-    fittedText_.assign(text);
+    fittedText_.assign(all);
     fittedReason_.assign(reason);
+    // MX.16: a program shows its last line (the output) after an ellipsis.
+    std::string lastLine;
+    if (program()) lastLine = "\xE2\x80\xA6 " + std::string(doc::mathScriptLastLine(all));
+    const std::string_view text = lastLine.empty() ? all : std::string_view(lastLine);
     cut_ = false;
     if (delay() && !text.empty()) {  // MX.15: "n samples" (once per text, like the rest of the fit)
       fitted_ = samples() + " samples";
@@ -339,7 +401,7 @@ private:
       }
       text = std::string(letter) + "[-" + text + "]";
     }
-    const std::optional<doc::MathExpr> e = doc::parseMathExpr(text, &err);
+    const std::optional<doc::MathScript> e = doc::parseMathScript(text, &err);  // (MX.16: one parser for one line or several)
     if (!e) {
       error_ = err.message + " (at " + std::to_string(err.offset + 1) + ")";
       errorAt_ = err.offset;
@@ -348,7 +410,7 @@ private:
       return;
     }
     typing_ = false;
-    if (b == nullptr || doc::mathExprText(*e) == stored()) return;  // nothing to change
+    if (b == nullptr || doc::mathScriptText(*e) == stored()) return;  // nothing to change
     (void)write(t, b->device, std::move(text));  // (`this` may be gone now)
   }
 
@@ -361,6 +423,7 @@ private:
   std::string fittedText_, fittedReason_;  // … for this stored text (and reason)
   float fittedPx_ = kMaxPx, fittedAt_ = 0.0f, fittedRoom_ = 0.0f;
   bool cut_ = false;         // fitted_ is cut short
+  Rect boxDev_{};            // MX.16: the box in device px at the last paint
   std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
 };
 

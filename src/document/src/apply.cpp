@@ -3130,7 +3130,16 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
   // Free while no touched track holds a Math module: a scan of those tracks' blocks, nothing built. (A cable edit
   // names no track: its ends' tracks; a batch of many cables: the whole project.)
   bool any = false;
-  if (cs.structural() && (!cs.devices.empty() || !cs.wires.empty())) {
+  // MX.16: a module inside a Math module RENAMED (no structural change): its name is its line's variable in the text
+  // around it (modules.h mathBlocks "Printed back").
+  bool renamed = false;
+  if (!cs.structural())
+    for (const DeviceId id : cs.devices) {
+      const Device* a = findDevice(*before, id).device;
+      const Device* b = findDevice(*s, id).device;
+      renamed = renamed || (a != nullptr && b != nullptr && b->group.valid() && a->name != b->name);
+    }
+  if ((cs.structural() || renamed) && (!cs.devices.empty() || !cs.wires.empty())) {
     const auto holdsMath = [](const Track* t) {
       if (t != nullptr)
         for (const DevicePtr& d : t->devices)
@@ -3227,7 +3236,7 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
     const bool faced = g.hasPanel() && mathPanelCompact(*g.panel) == compact;
     // MX.10 (modules.h "TWO-WAY"): not printable is the no-equation state — text "", the reason beside it; still Math.
     if (faced && (text ? *text == info->equation : info->equation.empty() && info->reason == why)) continue;
-    const std::optional<MathExpr> e = text ? parseMathExpr(*text) : std::nullopt;
+    const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;  // MX.16: a program's lines
     const std::string_view last = info->equation.empty() ? info->last : info->equation;
     const PanelPtr panel = std::make_shared<const Panel>(
         e ? mathPanel(*e, info->roles, compact) : mathPanel(MathExpr{}, info->roles, compact, why, last));
@@ -3327,7 +3336,7 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishControlMappings(cur, changes);  // VP.9
     changes.normalize();
   }
-  if (cur != s && (changes.structural() || !changes.params.empty())) {  // MX.9: a Math group's text follows its circuit
+  if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit
     cur = finishMath(s, cur, changes);
     changes.normalize();
   }
@@ -3350,5 +3359,43 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
   return cur;
 }
 }  // namespace
+
+
+// MX.16 (modules.h): the Math modules in the no-equation state whose circuit prints NOW get their text and face (a
+// project saved before circuits of nested modules printed as programs: bug 2026-12-08_20-51-34 showed "?" for a valid
+// filter). One scan of the devices; nothing built unless such a module exists.
+Snapshot mathTextsRefreshed(const Snapshot& s) {
+  if (!s) return s;
+  std::unordered_set<uint32_t> math;
+  std::vector<DeviceId> stale;
+  forEachTrack(*s, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices) {
+      if (!d->settings.empty() && d->group.valid() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) math.insert(d->group.value);
+      if (!isGroupDevice(*d) || !d->hasPanel()) continue;
+      for (const PanelElement& e : d->panel->elements)
+        if (e.kind == kMathEquationKind && e.text(kMathEquationField, "").empty() && !e.text(kMathReasonField, "").empty()) stale.push_back(d->id);
+    }
+  });
+  std::erase_if(stale, [&](DeviceId g) { return math.count(g.value) == 0; });
+  if (stale.empty()) return s;
+  MathCircuits circuits(*s);
+  Snapshot cur = s;
+  ChangeSet cs;
+  for (const DeviceId g : stale) {
+    const std::optional<std::string> text = circuits.equation(g);
+    const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;
+    const std::optional<MathInfo> info = mathInfo(*s, g);
+    if (!e || !info) continue;
+    const Device& dev = *findDevice(*s, g).device;
+    const bool compact = dev.group.valid() && math.count(dev.group.value) != 0;
+    const PanelPtr panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, compact));
+    if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& d) {
+          d.panel = panel;
+          return ok();
+        }))
+      cur = std::move(r).value();
+  }
+  return cur;
+}
 
 }  // namespace pq::doc

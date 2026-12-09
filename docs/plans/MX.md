@@ -356,3 +356,57 @@ one-sample `z1` Math modules, so `kMathMaxDelay` = 16 (a comb, Karplus–Strong 
   parallel_test.h); RtScope on the delay module's process. Views — z-plane of a 100-pole comb golden; response golden of
   the comb (100 peaks). Bench: one `delay_whole` vs n chained z1 at n = 16 (expect far cheaper).
 - **Verification row**: document model + lowering + engine → `-Affected -Slow`.
+
+## MX.16 Math programs: several lines, `sr` / `nyquist`, the plot at display rate (user 2026-12-08, bug 2026-12-08_20-51-34)
+User: a Math module built by hand from Math modules (W = 2 pi A / 48000 → alpha → coefficients → biquad → X − it) "is
+valid, makes a bandpass filter, but doesn't display the equations"; "type multiple lines of code … instantiate variables";
+"add a nyquist variable".
+- **Program text** (`math_expr.h` "MX.16": `MathScript`, `parseMathScript`, `mathScriptText`). Every line but the last
+  is `name = expression`; the last line is the output (an expression, or `out = expression`). Names: a letter, then
+  letters / digits / `_`; a single letter is the letter A–Z in either case. A single letter no line assigns is an
+  input, as before; an unassigned longer name is an error naming it. A name is read as it is only below its line;
+  delayed (`name[-n]`, or anywhere under a delay) from any line — its own (feedback on that line) or one above its
+  definition (a loop across lines: two states feeding each other, e.g. the trapezoidal SVF). `y` is the module's Out
+  (the last line) and, as any forward read, needs a delay. A line nobody reads is an error. One parser: a one-line text
+  is the one-line program (`MathScript::single()`: exactly its `MathExpr`).
+  - **`=`**: at the head of a line above the last, `name =` assigns. On the last line only `out =` does — `A = B` alone
+    is still the comparison (a gate), as before MX.16.
+- **Lowering = MX.9's container** (`modules.cpp` `mathEquationBlocks(MathScript)`): one child Math module per line,
+  NAMED by its variable (the last: "out"), holding the line's expression as its own equation — the line's letters are
+  that child's inputs (`MathScriptLine::reads`: which of them are other lines; a single-letter name keeps its letter, a
+  longer one takes a free letter of that line, its first letter when free); reading a name = a cable from that line's
+  child; the line's own name delayed = the child's `y`. A read from above the definition is a cable back up; the delay
+  sits in the reading child, so every loop holds a delay module (no automatic z1).
+- **Circuit → text** (`MathCircuits`, `modules.h` "Printed back"): an inner Math module is a LINE when it is named
+  (anything but "Math"), feeds back on itself, or is a circuit of several operations that is read at more than one
+  place; every other inner module is put into the text of what reads it, as MX.9 did (so a one-line equation still
+  prints as one line). Lines in the order of the modules' ids (= the order typed) when that parses, else operands
+  first. A line's name: the module's own when it is a usable name, else the one letter all its readers know it by
+  (when no input or line has that letter), else `m<k>` (k: its line). The text is parsed again: what the parser
+  refuses (a loop without a delay) is the no-equation state with the parser's reason. Renaming an inner module
+  reprints (finishMath). A program inside a program prints only while the inner one is a single expression
+  (`mathScriptFlatten`).
+- **Face**: the equation box stays one line: a program shows its LAST line after an ellipsis, and the EXPAND MARK
+  (three bars at the box's right end: always on a program, on hover / while typing otherwise). The mark, a click on a
+  box that shows a program, or Ctrl+Enter in the box (open: with what was typed) open the EDITOR BUBBLE under the box
+  (`pq/views/panel/math_program_editor.h`): `ui::CodeEditor` (the code font, line numbers, caret, selection, clipboard)
+  with its own undo (Ctrl+Z / Ctrl+Y); Enter = new line, Ctrl+Enter or a press outside = commit, Esc = cancel; a
+  refused text keeps the bubble open with the reason marked at the offending place (underline, gutter marker, message
+  at the end of that line). As built: `ui::CodeEditor` instead of a new field on `ui::TextBuffer` — it is the app's
+  multi-line editor already. Commit = `ops::setMathEquation` (one undo step). The plot shows while the program is one
+  expression (no line feeding back on itself, no loop across lines); the circuit area always.
+- **Opening an older project**: the loader gives every Math module in the no-equation state whose circuit prints now
+  its text (`mathTextsRefreshed`): the report's module shows its program when opened.
+- **Constants** `sr`, `nyquist` (= sr / 2): the rate the module RUNS at — the `sr` atom (a constant after
+  specialisation: it follows the device rate and the module's Oversample), never a number folded at type time; the
+  reference reads `MathExpr::rate` (the plot sets rate × oversample). Case-insensitive like `pi` (`S * R` is still two
+  inputs). They print back (a Constant node keeps its name).
+- **Plot at display rate** (follow-up to BR.Y): a cabled value moves the z-plane / Response every display frame for
+  orders ≤ 64 — the plot polls its tap in its own frame tick (`Element::update`, due every frame while a cabled
+  letter is live) and repaints when a value moved, not only on the readout grid.
+- **Tests**: document — parser / printer / errors with offsets / flatten / simulator (band-pass, SVF across lines);
+  lowering (children, names, cables), circuit → text by hand, rename, save / load. Engine — the report's project
+  (tests/app/fixtures/mx16_bandpass): prints as a program, the program typed again renders what the hand-built circuit
+  renders (interp + JIT, chaos pool) and the reference; the SVF program; `sr` at Oversample 1× / 2× / 4×. Views — the
+  bubble by real dispatch; goldens.
+- **Verification row**: document model + lowering → `-Affected -Slow`.

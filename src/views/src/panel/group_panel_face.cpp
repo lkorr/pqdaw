@@ -416,12 +416,16 @@ VoiceTapReader* GroupPanelFace::voices() const noexcept {
 }
 
 bool GroupPanelFace::pollVoices() {
-  bool changed = false;
-  for (size_t i = 0; i < elements_.size(); ++i)
+  bool changed = false, due = false;
+  for (size_t i = 0; i < elements_.size(); ++i) {
     if (elements_[i]->pollVoices(*target_)) {
       markMoved(i);
       changed = true;
     }
+    // MX.16: an element that wants its frame tick now (the Math plot following a cabled value at display rate).
+    due = due || elements_[i]->nextWake() <= 0.0;
+  }
+  if (due && host_ != nullptr) host_->faceNeedsUpdate(*this);
   return changed;
 }
 

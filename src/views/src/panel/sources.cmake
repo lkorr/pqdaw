@@ -10,6 +10,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/transfer_element.cpp  # DY.3: the static transfer curve display
   src/panel/trace_element.cpp  # MX.3: the trace scope (a scope of several signals on one tap)
   src/panel/math_element.cpp  # MX.3: the Math module's op circle
+  src/panel/math_program_editor.cpp  # MX.16: the Math module's program editor (the multi-line bubble)
   src/panel/circuit_element.cpp  # MX.11: a group's circuit area (its interior, drawn by the project patch)
   src/panel/math_plot_element.cpp  # MX.12: the Math face's function plot (static curve / magnitude response)
   src/panel/lane_element.cpp  # FD.2: the lane modules' N chip

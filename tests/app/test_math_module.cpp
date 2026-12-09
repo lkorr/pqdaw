@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
@@ -33,6 +34,7 @@
 #include "pq/document/math_expr.h"
 #include "pq/document/modules.h"
 #include "pq/document/panel.h"
+#include "pq/document/serialize.h"
 #include "pq/dsp/curve.h"
 #include "pq/engine/project_compile.h"
 #include "playback_fixture.h"
@@ -857,6 +859,209 @@ TEST_CASE("BR.Y Math (bug 2026-12-08_20-35-18): the hand-built RBJ band-pass wit
         CHECK(outPeak < 8.0);
         CHECK(outPeak > 0.05);
         MESSAGE(std::string(c.name) << ": peak of the allpass " << filterPeak << ", of the band-pass " << outPeak);
+      }
+    }
+  }
+}
+
+// ---- MX.16: programs through the engine --------------------------------------------------------------------------------
+namespace {
+// A module's trace tap after `blocks` blocks: the signals of its letters in order, then Out.
+struct Taps {
+  std::vector<std::vector<float>> in;
+  std::vector<float> out;
+};
+struct TapReader {
+  std::shared_ptr<TapRing> ring;
+  size_t letters = 0;
+  TapReader(app::ProjectLink& link, const Device& g, size_t letterCount) : letters(letterCount) {
+    const PanelElement& e = traceElement(g);
+    ring = link.metaSignalTap(e.binding(0)->device, traceTapPath(e), 0);
+    REQUIRE(ring != nullptr);
+    ring->addReader();
+  }
+  Taps read(uint32_t n) {
+    REQUIRE(ring->written() == n);
+    Taps t;
+    t.in.assign(letters, std::vector<float>(n));
+    t.out.assign(n, 0.0f);
+    for (size_t s = 0; s < letters; ++s) REQUIRE(ring->read(static_cast<uint32_t>(1 + s), 0, n, t.in[s].data()) == n);
+    REQUIRE(ring->read(static_cast<uint32_t>(1 + letters), 0, n, t.out.data()) == n);
+    ring->removeReader();
+    return t;
+  }
+};
+}  // namespace
+
+// The acceptance case (bug 2026-12-08_20-51-34; tests/app/fixtures/mx16_bandpass: the report's project.pqd as filed).
+// Its third track holds a Math module whose inside the user built by hand — W = 2 pi A / 48000, alpha = sin(W) / (2 Q),
+// the two coefficients, the biquad allpass with y, X minus it — and whose face said "? — a module inside feeds back on
+// itself (y)". Now it prints as a program; that program typed into a fresh module plays what the hand-built circuit
+// plays, sample for sample, and both play the program's reference.
+TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the report's project prints as a program; the "
+          "program typed into a new module renders the same audio as the hand-built circuit — interpreter and JIT — and "
+          "both the program's reference") {
+  Doc d;
+  REQUIRE(openProject((std::filesystem::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "mx16_bandpass").string(), d.store).ok());
+  d.store.setDeviceLibrary(&library());
+  d.track = TrackId{7063};
+  const DeviceId g{7110};
+  const std::optional<std::string> printed = mathCircuitEquation(d.doc(), g);
+  REQUIRE(printed.has_value());
+  // As filed its text was "" ("a module inside feeds back on itself (y)"): opened now, the module shows its program.
+  CHECK(d.info(g).equation == *printed);
+  CHECK(d.info(g).reason.empty());
+  MESSAGE("the hand-built circuit prints as:\n" << *printed);
+  MathExprError err;
+  const std::optional<MathScript> program = parseMathScript(*printed, &err);
+  REQUIRE_MESSAGE(program.has_value(), err.message);
+  CHECK(mathScriptText(*program) == *printed);
+  REQUIRE(program->lines.size() == 6);
+  CHECK(*printed == "W = 2 * pi * A / 48000\n"
+                    "m2 = sin(W) / (2 * B)\n"
+                    "m3 = (1 - m2) / (1 + m2)\n"
+                    "m4 = -2 * cos(W) / (1 + m2)\n"
+                    "m5 = m3 * X + m4 * X[-1] + X[-2] - m4 * m5[-1] - m3 * m5[-2]\n"
+                    "m5 - X");
+  // Its inputs: A the cutoff (Hz), B the Q, X the signal. Their cables in the project go; test sources come: a cutoff
+  // stepping through the band every 64 samples, Q 2, a 440 Hz sine.
+  const MathInfo gi = d.info(g);
+  for (const uint32_t l : {0u, 1u, static_cast<uint32_t>('X' - 'A')}) REQUIRE(gi.roles.sides[l].valid());
+  {
+    std::vector<WireId> gone;
+    for (const Wire& w : wiresOf(d.doc())) {
+      if (w.normal) continue;
+      const bool intoA = w.to == g && w.param == kMainPort;
+      const bool intoSide = (w.to == gi.roles.sides[1].in || w.to == gi.roles.sides['X' - 'A'].in || w.to == gi.roles.sides[0].in) &&
+                            w.param == kMainPort && w.from != g;  // (a jack's cables; not the In terminal's cable into A's jack)
+      if (intoA || intoSide) gone.push_back(w.id);
+    }
+    for (const WireId w : gone) d.cmd(RemoveWire{w});
+  }
+  const std::pair<DeviceId, std::string> cutoff =
+      d.stepper(kRate / 1024.0, {200.0, 9000.0, 1200.0, 18000.0, 450.0, 6000.0, 15000.0, 300.0, 12000.0, 800.0, 17000.0, 2500.0, 10000.0, 250.0, 14000.0, 4000.0});
+  const DeviceId sine = d.atom("sine_hz");
+  d.wire(d.constant(440.0), std::string(kValueOutput), sine, "hz");
+  const DeviceId q = d.constant(2.0);
+  auto feed = [&](DeviceId m) {
+    const MathInfo mi = d.info(m);
+    d.wire(cutoff.first, cutoff.second, m, std::string(kMainPort));
+    d.wire(q, std::string(kValueOutput), mi.roles.sides[1].in, std::string(kMainPort));
+    d.wire(sine, "out", mi.roles.sides['X' - 'A'].in, std::string(kMainPort));
+  };
+  feed(g);
+  CHECK(d.info(g).equation == *printed);  // (an edit at the module: its text is printed again and stored)
+  // The program typed into a fresh module.
+  const DeviceId typed = d.math(*printed);
+  CHECK(d.info(typed).equation == *printed);
+  feed(typed);
+  constexpr uint32_t kBlocks = 64;
+  const uint32_t n = kBlocks * kBlock;
+  for (const bool jit : {false, true}) {
+    CAPTURE(jit);
+    auto link = makeLink(d.store.current(), jit);
+    TapReader byHand(*link, d.dev(g), 3), byText(*link, d.dev(typed), 3);
+    int64_t t = 0;
+    process(*link, kBlocks, t);
+    CHECK(link->lastError().empty());
+    const Taps a = byHand.read(n), b = byText.read(n);
+    MathScriptSimulator sim(*program);
+    std::array<double, kMathLetters> v{};
+    uint32_t differ = 0, off = 0;
+    double peak = 0.0, worst = 0.0;
+    for (uint32_t f = 0; f < n; ++f) {
+      v[0] = a.in[0][f], v[1] = a.in[1][f], v['X' - 'A'] = a.in[2][f];
+      const double want = sim.step(v, kMathDefaultTolerance);
+      peak = std::max(peak, std::fabs(want));
+      worst = std::max(worst, std::fabs(static_cast<double>(a.out[f]) - want));
+      if (std::fabs(static_cast<double>(a.out[f]) - want) > 2e-3 * std::max(1.0, std::fabs(want))) ++off;
+      if (std::fabs(a.out[f] - b.out[f]) > 1e-5f * std::max(1.0f, std::fabs(a.out[f]))) ++differ;
+      CHECK(a.in[0][f] == b.in[0][f]);  // (the same inputs)
+    }
+    CHECK(differ == 0);  // the typed program == the hand-built circuit
+    CHECK(off == 0);     // … == the program's reference
+    CHECK(peak > 0.2);
+    CHECK(peak < 8.0);
+    MESSAGE("band-pass peak " << peak << ", worst distance to the reference " << worst);
+  }
+}
+
+// MX.16: a loop ACROSS lines (two states that feed each other: the trapezoidal state-variable filter) through the
+// engine against the program's reference, under a cutoff jumping across the band every sample — which the direct form
+// does not survive (bug 2026-12-08_20-35-18) — and sr at the module's Oversample setting.
+TEST_CASE("MX.16 programs: the state-variable filter (lines reading each other delayed) plays its reference — interpreter "
+          "and JIT — and stays bounded under every-sample cutoff jumps; sr is the rate the module runs at (Oversample)") {
+  const char* svf = "g = tan(pi * A / sr)\n"
+                    "k = 1 / Q\n"
+                    "d = 1 / (1 + g * (g + k))\n"
+                    "v3 = X - s2[-1]\n"
+                    "v1 = d * (s1[-1] + g * v3)\n"
+                    "v2 = s2[-1] + g * v1\n"
+                    "s1 = 2 * v1 - s1[-1]\n"
+                    "s2 = 2 * v2 - s2[-1]\n"
+                    "v1";
+  {
+    Doc d;
+    const std::pair<DeviceId, std::string> cutoff =
+        d.stepper(kRate / 16.0, {200.0, 9000.0, 1200.0, 18000.0, 450.0, 6000.0, 15000.0, 300.0, 12000.0, 800.0, 17000.0, 2500.0, 10000.0, 250.0, 14000.0, 4000.0});
+    const DeviceId sine = d.atom("sine_hz");
+    d.wire(d.constant(440.0), std::string(kValueOutput), sine, "hz");
+    const DeviceId g = d.math(svf);
+    const MathInfo gi = d.info(g);
+    d.wire(cutoff.first, cutoff.second, g, std::string(kMainPort));
+    d.type(gi.roles.sides['Q' - 'A'].value, 4.0);
+    d.wire(sine, "out", gi.roles.sides['X' - 'A'].in, std::string(kMainPort));
+    const MathScript program = *parseMathScript(gi.equation);
+    constexpr uint32_t kBlocks = 64;
+    const uint32_t n = kBlocks * kBlock;
+    for (const bool jit : {false, true}) {
+      CAPTURE(jit);
+      auto link = makeLink(d.store.current(), jit);
+      TapReader tap(*link, d.dev(g), 3);  // A, Q, X
+      int64_t t = 0;
+      process(*link, kBlocks, t);
+      CHECK(link->lastError().empty());
+      const Taps a = tap.read(n);
+      MathScriptSimulator sim(program);
+      std::array<double, kMathLetters> v{};
+      uint32_t off = 0;
+      double peak = 0.0;
+      for (uint32_t f = 0; f < n; ++f) {
+        v[0] = a.in[0][f], v['Q' - 'A'] = a.in[1][f], v['X' - 'A'] = a.in[2][f];
+        const double want = sim.step(v, kMathDefaultTolerance);
+        peak = std::max(peak, std::fabs(want));
+        if (std::fabs(static_cast<double>(a.out[f]) - want) > 2e-3 * std::max(1.0, std::fabs(want))) ++off;
+      }
+      CHECK(off == 0);
+      CHECK(peak > 0.05);
+      CHECK(peak < 8.0);
+    }
+  }
+  {
+    // sr: 96000 / sr is 2 at 48 kHz, 1 in a 2× module, 0.5 in a 4× one; nyquist half of sr.
+    Doc d;
+    const DeviceId g = d.math("A / sr + 0 * B");
+    const DeviceId h = d.math("A / nyquist + 0 * B");
+    const DeviceId probe = d.math("A / sr + 0 * B");  // … the same from a constant (a param-rate module)
+    d.wire(d.constant(96000.0), std::string(kValueOutput), probe, std::string(kMainPort));
+    const auto audio = d.stepper(kRate / 64.0, {96000.0, 96000.0, 96000.0, 96000.0});  // (an audio-rate A)
+    d.wire(audio.first, audio.second, g, std::string(kMainPort));
+    d.wire(audio.first, audio.second, h, std::string(kMainPort));
+    for (const uint32_t e : {0u, 1u, 2u}) {
+      CAPTURE(e);
+      d.edit(ops::setDeviceSetting(d.doc(), g, std::string(kGroupOversample), static_cast<double>(e)));
+      d.edit(ops::setDeviceSetting(d.doc(), h, std::string(kGroupOversample), static_cast<double>(e)));
+      d.edit(ops::setDeviceSetting(d.doc(), probe, std::string(kGroupOversample), static_cast<double>(e)));
+      for (const bool jit : {false, true}) {
+        CAPTURE(jit);
+        auto link = makeLink(d.store.current(), jit);
+        TapReader tg(*link, d.dev(g), 2), th(*link, d.dev(h), 2), tp(*link, d.dev(probe), 2);
+        int64_t t = 0;
+        process(*link, 32, t);
+        const Taps a = tg.read(32 * kBlock), b = th.read(32 * kBlock), c = tp.read(32 * kBlock);
+        CHECK(c.out.back() == doctest::Approx(2.0 / static_cast<double>(1u << e)).epsilon(1e-3));  // (a constant A: a param-rate module)
+        CHECK(a.out.back() == doctest::Approx(2.0 / static_cast<double>(1u << e)).epsilon(1e-3));
+        CHECK(b.out.back() == doctest::Approx(4.0 / static_cast<double>(1u << e)).epsilon(1e-3));
       }
     }
   }

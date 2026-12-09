@@ -64,6 +64,7 @@
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/math_plot.h"
+#include "pq/views/panel/math_program_editor.h"
 #include "pq/views/panel/trace_scope.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -295,9 +296,10 @@ struct FaceRig {
     MetaFace::setClock(+[]() -> double { return Clock::now(); });
     ctx.setDeviceLibrary(&devLib());
     g = buildMath(ctx.store(), equation);
-    const doc::MathExpr expr = *doc::parseMathExpr(equation);
+    const std::optional<doc::MathScript> expr = doc::parseMathScript(equation);  // (MX.16: one line or a program)
+    REQUIRE(expr.has_value());
     for (uint32_t l = 0; l < doc::kMathLetters; ++l)
-      if (expr.uses(l)) letters.push_back(l);
+      if (expr->uses(l)) letters.push_back(l);
     const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
     REQUIRE(p != nullptr);
     const std::vector<doc::PanelTap> taps = doc::panelTaps(*p);
@@ -323,11 +325,11 @@ struct FaceRig {
   // `seconds` of the letters' signals and Out = the equation's reference of them, in steps of `step` frames; `each`
   // (optional) runs after every step (a test that polls and paints as it streams).
   void stream(std::string_view equation, double seconds, uint32_t step = 4096, const std::function<void()>& each = {}) {
-    const std::optional<doc::MathExpr> expr = doc::parseMathExpr(equation);
+    const std::optional<doc::MathScript> expr = doc::parseMathScript(equation);
     REQUIRE(expr.has_value());
     REQUIRE(step <= 4096);
     std::array<double, doc::kMathLetters> v{};
-    doc::MathExprSimulator sim(*expr);  // (MX.12: an equation with delays streams its true Out)
+    doc::MathScriptSimulator sim(*expr);  // (MX.12: an equation with delays streams its true Out; MX.16: a program)
     const uint32_t channels = tap->channels();
     const auto n = static_cast<uint32_t>(seconds * kSr + 0.5);
     std::vector<std::vector<float>> x(channels, std::vector<float>(step));
@@ -2037,4 +2039,168 @@ TEST_CASE("render: math-plot-allpass (BR.Y: the allpass in the Response view —
                  showView(r, 0);
                }));
   }
+}
+
+// ---- MX.16: programs on the face — the editor bubble; the plot at display rate -----------------------------------------
+namespace {
+constexpr Vec2 kExpandMark{285.0f, 21.0f};  // the equation box's expand mark (the bars at its right end)
+constexpr const char* kTypedProgram = "g = A * 2\ng + B[-1]";
+}  // namespace
+
+TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubble on the module's text; lines typed with "
+          "Enter, Ctrl+Enter sets the program — one undo step; the box shows the last line; a click on the box opens the "
+          "bubble again; a refused text keeps it open with the reason at its place; Esc cancels; a press outside commits") {
+  MathUi u;
+  REQUIRE(u.equation() == "A * B");
+  u.d.click(u.at(kExpandMark));
+  u.d.step();
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.view().canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->text() == "A * B");
+  // Its own undo: typed characters are one step.
+  u.d.press("Ctrl+A");
+  u.d.type("g = A * 2");
+  CHECK(ed->text() == "g = A * 2");
+  u.d.press("Ctrl+Z");
+  CHECK(ed->text() == "A * B");  // (the typed run and the selection it replaced: one step)
+  CHECK_FALSE(ed->canUndo());
+  u.d.press("Ctrl+Y");
+  CHECK(ed->text() == "g = A * 2");
+  u.d.press("Enter");  // a new line, not a commit
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  u.d.type("g + B[-1]");
+  CHECK(ed->text() == std::string(kTypedProgram));
+  REQUIRE(u.d.enableGpu().ok());
+  {  // the bubble under the box (golden math-program-editor-1x)
+    u.d.advance(0.1);
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const ui::IRect er = ed->rect();
+    CHECK(er.w == static_cast<int32_t>(panel::MathProgramEditor::kWidth));
+    CHECK(er.h == static_cast<int32_t>(panel::MathProgramEditor::kHeight));
+    const int32_t x0 = std::max(0, er.x - 8), y0 = std::max(0, er.y - 48);
+    const int32_t x1 = std::min<int32_t>(static_cast<int32_t>(img->width), er.right() + 8), y1 = std::min<int32_t>(static_cast<int32_t>(img->height), er.bottom() + 8);
+    Image out;
+    out.width = static_cast<uint32_t>(x1 - x0);
+    out.height = static_cast<uint32_t>(y1 - y0);
+    out.rgba.resize(size_t{out.width} * out.height * 4);
+    for (uint32_t y = 0; y < out.height; ++y)
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* px = img->pixel(static_cast<uint32_t>(x0) + x, static_cast<uint32_t>(y0) + y);
+        std::copy(px, px + 4, out.pixel(x, y));
+      }
+    checkImage("math-program-editor-1x", out);
+  }
+  const size_t history = u.history();
+  u.d.press("Ctrl+Enter");
+  u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
+  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  CHECK(u.history() == history + 1);  // one undo step
+  // The box: the last line after an ellipsis; its lines.
+  u.d.advance(0.1);
+  {
+    const uint32_t v = u.view().scene().sceneNode[u.view().patch().nodeOf(u.g)];
+    auto* f = dynamic_cast<panel::GroupPanelFace*>(u.view().canvas().hostedFace(v));
+    REQUIRE(f != nullptr);
+    REQUIRE(u.d.render().ok());
+    const panel::test::EquationState s = *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
+    CHECK(s.lines == 2);
+    CHECK(s.drawn == "\xE2\x80\xA6 G + B[-1]");
+    CHECK_FALSE(s.typing);
+  }
+  // A click anywhere on a program's box: the bubble, with all of it.
+  u.d.click(u.at({100.0f, 21.0f}));
+  u.d.step();
+  ed = panel::mathProgramEditorOf(u.view().canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->text() == "G = A * 2\nG + B[-1]");
+  // Refused: the bubble stays, the reason at the offending place.
+  u.d.press("Ctrl+A");
+  u.d.type("g = A * 2");
+  u.d.press("Enter");
+  u.d.type("foo + g");
+  u.d.press("Ctrl+Enter");
+  u.d.step();
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  CHECK(ed->error() == "'foo' is not defined: a line foo = ... above gives it a value");
+  CHECK(ed->errorAt() == 10);
+  REQUIRE(ed->marks().size() == 1);
+  CHECK(ed->marks()[0].begin == 10);
+  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  // Esc: gone, nothing changed.
+  u.d.press("Escape");
+  u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
+  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  // Ctrl+Enter in the open one-line box goes on into the bubble with what was typed; a press outside commits.
+  REQUIRE(u.ctx.store().undo());
+  REQUIRE(u.equation() == "A * B");
+  u.d.step();
+  u.openBox();
+  u.d.type("A + 1");
+  u.d.press("Ctrl+Enter");
+  u.d.step();
+  ed = panel::mathProgramEditorOf(u.view().canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->text() == "A + 1");
+  u.d.click({1500.0f, 850.0f});  // far from the bubble and the module
+  u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
+  CHECK(u.equation() == "A + 1");
+}
+
+TEST_CASE("MX.16 math face: a program's face — the box with the last line, the plot of a feed-forward program (its one "
+          "expression), the circuit area with one module per line; render math-program-face, 1x and 2x") {
+  for (const float s : {1.0f, 2.0f}) {
+    const std::string sfx = s == 1.0f ? "-1x" : "-2x";
+    FaceRig r(kTypedProgram, s);
+    REQUIRE(r.index(doc::kMathPlotId) >= 0);  // feed-forward: one expression, plotted
+    (void)r.render();
+    const panel::test::MathPlotState ps = plotOf(r);
+    CHECK(ps.mode == panel::test::MathPlotState::Mode::Static);  // (Out over A; B's delay holds a held letter)
+    CHECK(ps.curve);
+    CHECK(r.box().lines == 2);
+    CHECK(r.box().drawn == "\xE2\x80\xA6 G + B[-1]");
+    checkImage("math-program-face" + sfx, r.render());
+  }
+}
+
+TEST_CASE("MX.16 math face: a cabled coefficient moves the z-plane at DISPLAY rate — the plot's own frame tick polls the "
+          "tap and a paint follows every frame the value moved (not only on the readout grid); nothing while it stands "
+          "still") {
+  FaceRig r(kUserBiquad, 1.0f);
+  r.cabled = true;
+  r.signal = [](uint32_t l, double t) {
+    if (l == 0) return 0.6 + 0.3 * std::sin(2.0 * std::numbers::pi * 0.7 * t);
+    if (l == 1) return -1.0 + 0.5 * std::sin(2.0 * std::numbers::pi * 0.45 * t);
+    return 0.5 * std::sin(2.0 * std::numbers::pi * 220.0 * t);
+  };
+  (void)r.render();
+  r.stream(kUserBiquad, 0.05, 800);
+  (void)r.face->pollVoices();
+  (void)r.render();
+  // From here NO readout poll (pollVoices is not called): only the face's frame tick (Face::update), as a host runs it
+  // every frame while Face::nextWake is due.
+  const uint64_t ev = plotOf(r).evaluations, fu = plotOf(r).frameUpdates;
+  int frames = 0;
+  r.stream(kUserBiquad, 0.25, 200, [&] {  // 200 frames of audio: a display frame every 1/240 s
+    CHECK(r.face->nextWake() <= 0.0);
+    if (r.face->update(Clock::now())) (void)r.render();
+    ++frames;
+  });
+  CHECK(frames == 60);
+  CHECK(plotOf(r).frameUpdates >= fu + 60);  // (the rig's host runs the tick too)
+  CHECK(plotOf(r).evaluations == ev + 60);  // a new surface every frame
+  // Standing still: the tick finds nothing; no paint, no evaluation.
+  r.signal = [](uint32_t l, double) { return l == 0 ? 0.5 : l == 1 ? -0.8 : 0.25; };
+  r.stream(kUserBiquad, 0.05, 200, [&] {
+    if (r.face->update(Clock::now())) (void)r.render();
+  });
+  const uint64_t still = plotOf(r).evaluations, stillTicks = plotOf(r).frameUpdates;
+  r.stream(kUserBiquad, 0.1, 200, [&] {
+    if (r.face->update(Clock::now())) (void)r.render();
+  });
+  CHECK(plotOf(r).evaluations == still);
+  CHECK(plotOf(r).frameUpdates == stillTicks);
 }

@@ -31,12 +31,21 @@ struct Constant {
   std::string_view name;
   double value;
 };
+// MX.16: sr and nyquist are the module's rate and half of it: `value` is what they read at 48 kHz (MathNode::number);
+// the reference reads MathExpr::rate, the engine its `sr` atom (rateScale).
 constexpr Constant kConstants[] = {
     {"pi", std::numbers::pi},
     {"tau", 2.0 * std::numbers::pi},
     {"e", std::numbers::e},
     {"phi", std::numbers::phi},
+    {"sr", 48000.0},
+    {"nyquist", 24000.0},
 };
+// A Constant node that is the rate (× this), else 0.
+double rateScale(const MathNode& n) noexcept {
+  if (n.op != MathOp::Constant) return 0.0;
+  return n.fn == "sr" ? 1.0 : n.fn == "nyquist" ? 0.5 : 0.0;
+}
 const Constant* findConstant(std::string_view name) noexcept {
   for (const Constant& c : kConstants)
     if (c.name == name) return &c;
@@ -118,13 +127,25 @@ struct Token {
   uint8_t letter = 0;
   const MathFunction* fn = nullptr;
   std::string_view text;
+  int32_t name = -1;  // MX.16: a Var that is a program's name (NameTable index); its letter is given after the scan
 };
+// MX.16: the names a program's line may read (its lines' variables, and y on a line that is not the last).
+using NameTable = std::vector<std::string>;
 
 bool isDigit(char c) noexcept { return c >= '0' && c <= '9'; }
 bool isLetter(char c) noexcept { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 char lower(char c) noexcept { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
-bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
+bool isNameChar(char c) noexcept { return isLetter(c) || isDigit(c) || c == '_'; }
+// Whether identifier `id` as typed is name `name` (a single letter: either case, but y and z only as themselves).
+bool sameName(std::string_view id, std::string_view name) noexcept {
+  if (id == name) return true;
+  if (id.size() != 1 || name.size() != 1) return false;
+  if (id[0] == 'y' || id[0] == 'z' || name[0] == 'y' || name[0] == 'z') return false;
+  return lower(id[0]) == lower(name[0]);
+}
+
+bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err, const NameTable* names = nullptr) {
   size_t i = 0;
   auto fail = [&](std::string m, size_t at) {
     err = {std::move(m), at};
@@ -167,6 +188,21 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
       out.back().number = v;
       continue;
     }
+    if (names != nullptr && (isLetter(c) || c == '_')) {  // MX.16: a whole identifier that is one of the program's names
+      size_t j = i;
+      while (j < s.size() && isNameChar(s[j])) ++j;
+      const std::string_view id = s.substr(i, j - i);
+      int32_t found = -1;
+      for (size_t k = 0; k < names->size() && found < 0; ++k)
+        if (sameName(id, (*names)[k])) found = static_cast<int32_t>(k);
+      if (found >= 0) {
+        const size_t at = i;
+        push(T::Var, at, j - at);
+        out.back().name = found;
+        continue;
+      }
+      if (c == '_') return fail("unknown name '" + std::string(id) + "'", i);
+    }
     if (isLetter(c)) {
       size_t j = i;
       std::string name;
@@ -208,6 +244,12 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err) {
           auto shownLetter = [&](size_t k) { return shown[k] == 'y' || shown[k] == 'z' ? shown[k] : static_cast<char>(name[k] - 'a' + 'A'); };
           const char a = shownLetter(0), b = shownLetter(1);
           return fail("'" + shown + "' is not a name: for a product write " + std::string(1, a) + "*" + std::string(1, b), at);
+        }
+        if (names != nullptr) {  // MX.16: in a program a longer name is a variable some line has to assign
+          size_t q = j;
+          while (q < s.size() && isNameChar(s[q])) ++q;
+          const std::string id(s.substr(at, q - at));
+          return fail("'" + id + "' is not defined: a line " + id + " = ... above gives it a value", at);
         }
         return fail("unknown name '" + shown + "'", at);
       }
@@ -606,8 +648,14 @@ std::string_view symbol(MathOp op) noexcept {
     default: return {};
   }
 }
-void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
+// MX.16: how a program's line prints its letters and its y (null: A–Z and y).
+struct PrintNames {
+  const std::array<std::string, kMathLetters>* letters = nullptr;
+  std::string_view output;
+};
+void print(const MathExpr& e, int32_t i, int minPrec, std::string& out, const PrintNames& names = {}) {
   const MathNode& n = e.nodes[static_cast<size_t>(i)];
+  auto print = [&names](const MathExpr& ex, int32_t at, int prec, std::string& to) { pq::doc::print(ex, at, prec, to, names); };
   const int p = precedence(n.op);
   const bool wrap = p < minPrec;
   if (wrap) out.push_back('(');
@@ -618,7 +666,10 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
       out.append(buf, r.ptr);
       break;
     }
-    case MathOp::Variable: out.push_back(static_cast<char>('A' + n.letter)); break;
+    case MathOp::Variable:
+      if (names.letters != nullptr && !(*names.letters)[n.letter].empty()) out += (*names.letters)[n.letter];
+      else out.push_back(static_cast<char>('A' + n.letter));
+      break;
     case MathOp::Constant: out += n.fn; break;
     case MathOp::Neg:
       out.push_back('-');
@@ -633,7 +684,10 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
       out += " ^ ";
       print(e, n.args[1], 6, out);
       break;
-    case MathOp::Output: out.push_back('y'); break;
+    case MathOp::Output:
+      if (names.output.empty()) out.push_back('y');
+      else out += names.output;
+      break;
     case MathOp::Delay: {  // MX.10: the index form; brackets unless a letter or y
       const MathOp x = e.nodes[static_cast<size_t>(n.args[0])].op;
       const bool bare = x == MathOp::Variable || x == MathOp::Output;
@@ -665,11 +719,14 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out) {
 
 // ---- reference --------------------------------------------------------------------------------------------------------
 // Whether node `i` reads no input: no variable and no Tolerance (== / !=) below it.
-std::vector<char> constantNodes(const MathExpr& e) {
+// MX.16: sr / nyquist are no constants here (their value is the rate where the module runs: nothing folds across them)
+// unless `rateToo` — the splitter's view: a part of the text that reads no input stays in its module as written.
+std::vector<char> constantNodes(const MathExpr& e, bool rateToo = false) {
   std::vector<char> c(e.nodes.size(), 0);
   for (size_t i = 0; i < e.nodes.size(); ++i) {  // (operands come before their users)
     const MathNode& n = e.nodes[i];
     bool k = n.op != MathOp::Variable && n.op != MathOp::Eq && n.op != MathOp::Ne && n.op != MathOp::Delay && n.op != MathOp::Output;
+    if (!rateToo && rateScale(n) != 0.0) k = false;
     for (const int32_t a : n.args) k = k && c[static_cast<size_t>(a)] != 0;
     c[i] = k ? 1 : 0;
   }
@@ -728,7 +785,7 @@ struct Eval {
     switch (n.op) {
       case MathOp::Number: return n.number;
       case MathOp::Variable: return values[n.letter];
-      case MathOp::Constant: return n.number;
+      case MathOp::Constant: return rateScale(n) != 0.0 ? e.rate * rateScale(n) : n.number;
       case MathOp::Neg: return -arg(0);
       case MathOp::Not: return gate(!truth(0));
       case MathOp::Add: return arg(0) + arg(1);
@@ -929,6 +986,14 @@ struct Compiler {
     a.kind = Kind::Tolerance;
     return intern(a);
   }
+  // MX.16: the rate where the module runs (the `sr` atom: no inputs), × scale.
+  int32_t rate(double scale) {
+    MathAtom a;
+    a.kind = Kind::Atom;
+    a.atom = "sr";
+    const int32_t sr = intern(a);
+    return scale == 1.0 ? sr : at("mul", sr, cst(scale));
+  }
   // The atom itself (constants folded, commutative operands in one order, shared with an equal one).
   int32_t at(std::string_view atom, int32_t x, int32_t y = -1, int32_t z = -1) {
     const bool allConst = isC(x) && (y < 0 || isC(y)) && (z < 0 || isC(z));
@@ -949,6 +1014,7 @@ struct Compiler {
     if (a.kind == Kind::Constant) return a.value;
     if (a.kind == Kind::SoftClip) return -2.0;
     if (a.kind != Kind::Atom) return kNone;
+    if (a.atom == "sr") return 1.0;  // (a rate: no guard for a division by it)
     if (a.gate || a.atom == "abs" || a.atom == "sqrt" || a.atom == "frac" || a.atom == "exp" || a.atom == "db_to_gain") return 0.0;
     if (a.atom == "mul" && a.in[0] == a.in[1]) return 0.0;
     if (a.atom == "mul") {
@@ -1144,7 +1210,7 @@ struct Compiler {
     };
     switch (m.op) {
       case MathOp::Number: return cst(m.number);
-      case MathOp::Constant: return cst(m.number);
+      case MathOp::Constant: return rateScale(m) != 0.0 ? rate(rateScale(m)) : cst(m.number);
       case MathOp::Variable: return var(m.letter);
       case MathOp::Neg: return neg(arg(0));
       case MathOp::Not: return logicNot(arg(0));
@@ -1380,7 +1446,7 @@ struct Splitter {
 
 MathModules mathExprModules(const MathExpr& e) {
   if (e.root < 0) return {};
-  Splitter s{e, constantNodes(e), {}, {}};
+  Splitter s{e, constantNodes(e, true), {}, {}};
   (void)s.ref(e.root);  // (the root's module is made last: no tree is equal to one that holds it)
   return std::move(s.out);
 }
@@ -1488,11 +1554,22 @@ void MathExprSimulator::reset() {
 }
 
 double MathExprSimulator::step(const std::array<double, kMathLetters>& values, double tolerance) {
-  if (e_.root < 0) return 0.0;
+  const double out = eval(values, tolerance);
+  commit(values, tolerance);
+  return out;
+}
+
+double MathExprSimulator::eval(const std::array<double, kMathLetters>& values, double tolerance) {
+  if (e_.root < 0) return out_ = 0.0;
   for (const int32_t i : delayNodes_) now_[static_cast<size_t>(i)] = history_[static_cast<size_t>(i)][at_[static_cast<size_t>(i)]];
   Eval ev{e_, values, tolerance, constant_, &now_, 0.0};
-  const double out = ev.at(e_.root);  // (y is read only under a delay: not here)
-  ev.y = out;
+  return out_ = ev.at(e_.root);  // (y is read only under a delay: not here)
+}
+
+void MathExprSimulator::commit(const std::array<double, kMathLetters>& values, double tolerance) {
+  if (e_.root < 0) return;
+  Eval ev{e_, values, tolerance, constant_, &now_, 0.0};
+  ev.y = out_;
   // Every delay's operand this sample (y = this result), all read before any ring moves: a delay inside another's
   // operand gives its value of this sample.
   // (MX.12: the operands in a member: a step allocates nothing — the face's plot runs thousands of them)
@@ -1503,7 +1580,6 @@ double MathExprSimulator::step(const std::array<double, kMathLetters>& values, d
     history_[i][at_[i]] = in_[k];
     at_[i] = at_[i] + 1 == history_[i].size() ? 0u : at_[i] + 1;
   }
-  return out;
 }
 
 std::vector<char> mathExprConstantNodes(const MathExpr& e) { return constantNodes(e); }
@@ -1522,14 +1598,28 @@ std::span<const MathTemplate> mathTemplates() noexcept { return kTemplates; }
 
 std::vector<MathFunction> mathFunctions() { return {std::begin(kFunctions), std::end(kFunctions)}; }
 
+namespace {
+std::optional<MathExpr> parseTokens(std::vector<Token> toks, MathExprError* error);
+}
+
 std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* error) {
-  Parser p;
+  std::vector<Token> toks;
   MathExprError err;
+  if (!tokenize(text, toks, err)) {
+    if (error != nullptr) *error = std::move(err);
+    return std::nullopt;
+  }
+  return parseTokens(std::move(toks), error);
+}
+
+namespace {
+std::optional<MathExpr> parseTokens(std::vector<Token> toks, MathExprError* error) {
+  Parser p;
+  p.toks = std::move(toks);
   auto failed = [&](MathExprError e) -> std::optional<MathExpr> {
     if (error != nullptr) *error = std::move(e);
     return std::nullopt;
   };
-  if (!tokenize(text, p.toks, err)) return failed(std::move(err));
   if (p.toks.front().kind == T::End) return failed({"the equation is empty", 0});
   const int32_t root = p.parseOr();
   if (p.failed) return failed(std::move(p.err));
@@ -1552,6 +1642,7 @@ std::optional<MathExpr> parseMathExpr(std::string_view text, MathExprError* erro
   }
   return std::move(p.e);
 }
+}  // namespace
 
 std::string mathExprText(const MathExpr& e) {
   std::string out;
@@ -1598,6 +1689,302 @@ MathProgram mathExprCompile(const MathExpr& e) {
     out.nodes.push_back(a);
   }
   return out;
+}
+
+
+// ---- MX.16: programs (math_expr.h "MX.16") ----------------------------------------------------------------------------
+namespace {
+
+struct RawLine {
+  size_t begin = 0, end = 0;   // the line's bytes in the text (no newline)
+  size_t rhs = 0;              // where its expression starts
+  std::string name;            // "" no assignment
+  size_t nameAt = 0;
+};
+
+// `name =` at the head of [begin, end) (a single =, not ==): the name and where the expression starts.
+bool assignment(std::string_view text, size_t begin, size_t end, std::string& name, size_t& nameAt, size_t& rhs) {
+  size_t i = begin;
+  while (i < end && (text[i] == ' ' || text[i] == '\t')) ++i;
+  if (i >= end || !(isLetter(text[i]) || text[i] == '_')) return false;
+  size_t j = i;
+  while (j < end && isNameChar(text[j])) ++j;
+  size_t k = j;
+  while (k < end && (text[k] == ' ' || text[k] == '\t')) ++k;
+  if (k >= end || text[k] != '=' || (k + 1 < end && text[k + 1] == '=')) return false;
+  name.assign(text.substr(i, j - i));
+  nameAt = i;
+  rhs = k + 1;
+  return true;
+}
+
+// Why `name` cannot be a line's variable ("" it can).
+std::string reservedName(std::string_view name) {
+  std::string low;
+  for (const char c : name) low.push_back(lower(c));
+  if (name == "y") return "y is the module's output";
+  if (name == "z") return "z is the delay operator";
+  if (low == "e") return "e is Euler's number";
+  if (low == "out") return "out is the last line";
+  if (findConstant(low) != nullptr) return "'" + std::string(name) + "' is a constant";
+  if (findFunction(low) != nullptr) return "'" + std::string(name) + "' is a function";
+  if (low == "and" || low == "or" || low == "xor" || low == "not") return "'" + std::string(name) + "' is an operator";
+  return {};
+}
+
+// Whether letter-reading node positions of `e` reached from the root without a delay include a letter of `mask`: the
+// first such letter, or −1.
+int32_t directRead(const MathExpr& e, uint32_t mask) {
+  if (e.root < 0 || mask == 0) return -1;
+  std::vector<char> direct(e.nodes.size(), 0);
+  direct[static_cast<size_t>(e.root)] = 1;
+  for (size_t i = static_cast<size_t>(e.root) + 1; i-- > 0;) {
+    if (direct[i] == 0) continue;
+    const MathNode& n = e.nodes[i];
+    if (n.op == MathOp::Variable && (mask >> n.letter & 1u) != 0) return n.letter;
+    if (n.op == MathOp::Delay) continue;
+    for (const int32_t a : n.args) direct[static_cast<size_t>(a)] = 1;
+  }
+  return -1;
+}
+
+}  // namespace
+
+std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* error) {
+  auto failed = [&](std::string m, size_t at) -> std::optional<MathScript> {
+    if (error != nullptr) *error = {std::move(m), at};
+    return std::nullopt;
+  };
+  // The lines (blank ones skipped).
+  std::vector<RawLine> raw;
+  for (size_t at = 0; at <= text.size();) {
+    size_t end = text.find('\n', at);
+    if (end == std::string_view::npos) end = text.size();
+    size_t stop = end;
+    if (stop > at && text[stop - 1] == '\r') --stop;
+    bool blank = true;
+    for (size_t i = at; i < stop; ++i) blank = blank && (text[i] == ' ' || text[i] == '\t');
+    if (!blank) {
+      RawLine l;
+      l.begin = at, l.end = stop, l.rhs = at;
+      raw.push_back(std::move(l));
+    }
+    at = end + 1;
+  }
+  if (raw.empty()) return failed("the equation is empty", 0);
+  for (size_t i = 0; i < raw.size(); ++i) {
+    RawLine& l = raw[i];
+    const bool last = i + 1 == raw.size();
+    std::string name;
+    size_t nameAt = 0, rhs = 0;
+    const bool assigns = assignment(text, l.begin, l.end, name, nameAt, rhs);
+    if (last) {  // the output: an expression (`out =` in front allowed; any other `X = …` is the comparison)
+      if (assigns && name == "out") l.rhs = rhs;
+      continue;
+    }
+    if (!assigns) return failed("a line above the last needs a name: name = ...", l.begin);
+    if (std::string why = reservedName(name); !why.empty()) return failed(why + ": pick another name", nameAt);
+    if (name.size() == 1) name[0] = static_cast<char>(lower(name[0]) - 'a' + 'A');
+    for (size_t k = 0; k < i; ++k)
+      if (raw[k].name == name) return failed("'" + name + "' has a line already", nameAt);
+    l.name = std::move(name);
+    l.nameAt = nameAt;
+    l.rhs = rhs;
+  }
+  MathScript s;
+  s.lines.resize(raw.size());
+  const size_t lastLine = raw.size() - 1;
+  std::vector<char> read(raw.size(), 0);
+  for (size_t i = 0; i < raw.size(); ++i) {
+    const RawLine& l = raw[i];
+    MathScriptLine& line = s.lines[i];
+    line.name = l.name;
+    // What this line may name: every line's variable, and y (the last line) on a line above it.
+    NameTable names;
+    std::vector<int32_t> lineOf;
+    for (size_t k = 0; k < raw.size(); ++k)
+      if (!raw[k].name.empty()) {
+        names.push_back(raw[k].name);
+        lineOf.push_back(static_cast<int32_t>(k));
+      }
+    if (i != lastLine) {
+      names.emplace_back("y");
+      lineOf.push_back(static_cast<int32_t>(lastLine));
+    }
+    std::vector<Token> toks;
+    MathExprError err;
+    auto shifted = [&](MathExprError e) { return failed(std::move(e.message), e.offset + l.rhs); };
+    const std::string_view rhs = text.substr(l.rhs, l.end - l.rhs);
+    if (!tokenize(rhs, toks, err, raw.size() > 1 ? &names : nullptr)) return shifted(std::move(err));
+    if (toks.front().kind == T::End) return failed(raw.size() > 1 ? "nothing after =" : "the equation is empty", l.rhs);
+    // The letters: an input keeps its own; a single-letter name is its letter; a longer name takes a free one (its
+    // first letter when free, else the first free from A).
+    uint32_t taken = 0;
+    for (const Token& t : toks)
+      if (t.kind == T::Var && t.name < 0) taken |= 1u << t.letter;
+    for (const std::string& n : names)  // (a single-letter name's letter is its own on every line)
+      if (n.size() == 1 && n != "y") taken |= 1u << (n[0] - 'A');
+    std::vector<int32_t> given(names.size(), -1);
+    std::array<size_t, kMathLetters> firstAt{};
+    for (const Token& t : toks) {
+      if (t.kind != T::Var || t.name < 0) continue;
+      const size_t k = static_cast<size_t>(t.name);
+      if (lineOf[k] == static_cast<int32_t>(i) || given[k] >= 0) continue;
+      const std::string& name = names[k];
+      int32_t letter = -1;
+      if (name.size() == 1 && name != "y") {
+        letter = name[0] - 'A';
+      } else {
+        const char c = lower(name[0]);
+        if (c >= 'a' && c <= 'z' && c != 'e' && (taken >> (c - 'a') & 1u) == 0) letter = c - 'a';
+        for (int32_t x = 0; letter < 0 && x < static_cast<int32_t>(kMathLetters); ++x)
+          if (x != 4 && (taken >> x & 1u) == 0) letter = x;
+        if (letter < 0) return failed("too many names on this line", l.rhs + t.offset);
+        taken |= 1u << letter;
+      }
+      given[k] = letter;
+      line.reads[static_cast<size_t>(letter)] = lineOf[k];
+      firstAt[static_cast<size_t>(letter)] = t.offset;
+      read[static_cast<size_t>(lineOf[k])] = 1;
+    }
+    for (Token& t : toks) {
+      if (t.kind != T::Var || t.name < 0) continue;
+      const size_t k = static_cast<size_t>(t.name);
+      if (lineOf[k] == static_cast<int32_t>(i)) {
+        t.kind = T::Out;  // its own name: this line's y
+      } else {
+        t.letter = static_cast<uint8_t>(given[k]);
+      }
+      t.name = -1;
+    }
+    std::optional<MathExpr> e = parseTokens(std::move(toks), &err);
+    if (!e) {
+      if (err.message == "y needs a delay (y[-1])" && !l.name.empty())
+        err.message = "'" + l.name + "' in its own line needs a delay (" + l.name + "[-1])";
+      return shifted(std::move(err));
+    }
+    line.expr = std::move(*e);
+    // A line read above (or at) its definition: only under a delay.
+    uint32_t forward = 0;
+    for (uint32_t x = 0; x < kMathLetters; ++x)
+      if (line.reads[x] >= static_cast<int32_t>(i)) forward |= 1u << x;
+    if (const int32_t x = directRead(line.expr, forward); x >= 0) {
+      const size_t from = static_cast<size_t>(line.reads[static_cast<size_t>(x)]);
+      const std::string name = raw[from].name.empty() ? std::string("y") : raw[from].name;
+      return failed("'" + name + "' gets its value on a later line: read it delayed (" + name + "[-1]) or move that line up",
+                    l.rhs + firstAt[static_cast<size_t>(x)]);
+    }
+  }
+  for (size_t i = 0; i + 1 < raw.size(); ++i)
+    if (read[i] == 0) return failed("'" + raw[i].name + "' is never read: nothing reaches the output from it", raw[i].nameAt);
+  // A line that only feeds itself and nothing below is caught above only when nothing reads it at all; one that reaches
+  // the output through others is fine. The program's own flags:
+  for (const MathScriptLine& line : s.lines) {
+    for (uint32_t x = 0; x < kMathLetters; ++x)
+      if (line.expr.uses(x) && line.reads[x] < 0) s.variables |= 1u << x;
+    s.tolerance = s.tolerance || line.expr.tolerance;
+    s.delays = s.delays || line.expr.delays;
+    s.feedback = s.feedback || line.expr.feedback;
+  }
+  s.gate = s.lines.back().expr.gate;
+  return s;
+}
+
+std::string mathExprTextNamed(const MathExpr& e, const std::array<std::string, kMathLetters>& names, std::string_view output) {
+  std::string out;
+  if (e.root >= 0) print(e, e.root, 0, out, PrintNames{&names, output});
+  return out;
+}
+
+std::string mathScriptText(const MathScript& s) {
+  if (s.lines.empty()) return {};
+  if (s.single()) return mathExprText(s.lines[0].expr);
+  std::string out;
+  for (size_t i = 0; i < s.lines.size(); ++i) {
+    const MathScriptLine& line = s.lines[i];
+    std::array<std::string, kMathLetters> names;
+    for (uint32_t x = 0; x < kMathLetters; ++x)
+      if (line.reads[x] >= 0) {
+        const std::string& n = s.lines[static_cast<size_t>(line.reads[x])].name;
+        names[x] = n.empty() ? std::string("y") : n;
+      }
+    if (i > 0) out.push_back('\n');
+    if (!line.name.empty()) out += line.name + " = ";
+    out += mathExprTextNamed(line.expr, names, line.name);
+  }
+  return out;
+}
+
+std::string_view mathScriptLastLine(std::string_view text) noexcept {
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
+  const size_t at = text.rfind('\n');
+  return at == std::string_view::npos ? text : text.substr(at + 1);
+}
+
+size_t mathScriptLineCount(std::string_view text) noexcept {
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
+  if (text.empty()) return 0;
+  return 1 + static_cast<size_t>(std::count(text.begin(), text.end(), '\n'));
+}
+
+std::optional<MathExpr> mathScriptFlatten(const MathScript& s) {
+  if (s.lines.empty()) return std::nullopt;
+  if (s.single()) return s.lines[0].expr;
+  MathExpr out;
+  out.rate = s.lines[0].expr.rate;
+  std::vector<int32_t> rootOf(s.lines.size(), -1);
+  std::array<int32_t, kMathLetters> input;
+  input.fill(-1);
+  for (size_t i = 0; i < s.lines.size(); ++i) {
+    const MathScriptLine& line = s.lines[i];
+    if (line.expr.feedback && i + 1 != s.lines.size()) return std::nullopt;
+    std::array<int32_t, kMathLetters> letters;
+    letters.fill(-1);
+    for (uint32_t x = 0; x < kMathLetters; ++x) {
+      if (!line.expr.uses(x)) continue;
+      if (line.reads[x] < 0) {
+        if (input[x] < 0) input[x] = mathExprAddVariable(out, x);
+        letters[x] = input[x];
+      } else {
+        if (line.reads[x] >= static_cast<int32_t>(i)) return std::nullopt;
+        letters[x] = rootOf[static_cast<size_t>(line.reads[x])];
+      }
+    }
+    rootOf[i] = mathExprAddCopy(out, line.expr, letters);
+  }
+  mathExprSetRoot(out, rootOf.back());
+  return out;
+}
+
+MathScriptSimulator::MathScriptSimulator(const MathScript& s) {
+  for (const MathScriptLine& l : s.lines) {
+    sims_.emplace_back(l.expr);
+    reads_.push_back(l.reads);
+  }
+  now_.assign(s.lines.size(), 0.0);
+}
+
+void MathScriptSimulator::reset() {
+  for (MathExprSimulator& m : sims_) m.reset();
+  std::fill(now_.begin(), now_.end(), 0.0);
+}
+
+void MathScriptSimulator::setRate(double rate) noexcept {
+  for (MathExprSimulator& m : sims_) m.setRate(rate);
+}
+
+double MathScriptSimulator::step(const std::array<double, kMathLetters>& values, double tolerance) {
+  auto valuesOf = [&](size_t i) {
+    std::array<double, kMathLetters> v = values;
+    for (uint32_t x = 0; x < kMathLetters; ++x)
+      if (reads_[i][x] >= 0) v[x] = now_[static_cast<size_t>(reads_[i][x])];
+    return v;
+  };
+  // Every line's value in order (a line read above its definition is under a delay: what its letter holds now is not
+  // read), then every ring moves on with this sample's values.
+  for (size_t i = 0; i < sims_.size(); ++i) now_[i] = sims_[i].eval(valuesOf(i), tolerance);
+  for (size_t i = 0; i < sims_.size(); ++i) sims_[i].commit(valuesOf(i), tolerance);
+  return now_.empty() ? 0.0 : now_.back();
 }
 
 }  // namespace pq::doc
