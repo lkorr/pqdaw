@@ -206,6 +206,17 @@ public:
   float newest(size_t k) const noexcept {
     return k < ch_.size() && !ch_[k].empty() ? ch_[k].back() : std::numeric_limits<float>::quiet_NaN();
   }
+  // MX.20: slot k's mean and RMS over its newest `frames` (fewer when fewer are read). False: none read.
+  bool level(size_t k, uint32_t frames, double& mean, double& rms) const noexcept {
+    if (k >= ch_.size() || ch_[k].empty()) return false;
+    const size_t n = std::min<size_t>(frames, ch_[k].size());
+    const float* x = ch_[k].data() + (ch_[k].size() - n);
+    double s = 0.0, s2 = 0.0;
+    for (size_t i = 0; i < n; ++i) s += x[i], s2 += static_cast<double>(x[i]) * x[i];
+    mean = s / static_cast<double>(n);
+    rms = std::sqrt(s2 / static_cast<double>(n));
+    return true;
+  }
   // TD.2: the frame after the newest read (free-running, as SpectrumFeed::scopeEnd) and slot k's newest frames read
   // (its last sample is frame end() − 1; empty: not read).
   uint64_t end() const noexcept { return end_; }
@@ -766,6 +777,10 @@ bool TraceTail::live() const noexcept { return impl_->held && impl_->window && i
 
 float TraceTail::newest(size_t slot) const noexcept {
   return impl_->held && impl_->window ? impl_->window->newest(slot) : std::numeric_limits<float>::quiet_NaN();
+}
+
+bool TraceTail::level(size_t slot, uint32_t frames, double& mean, double& rms) const noexcept {
+  return impl_->held && impl_->window && impl_->window->level(slot, frames, mean, rms);
 }
 
 VoiceTapReader* TraceTail::reader(PanelTarget& t, const doc::PanelElement& twin) const {

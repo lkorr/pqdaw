@@ -23,6 +23,7 @@ constexpr double kSmallStep = 1e-6;    // small-signal central differences (× m
 constexpr double kCancel = 1e-9;       // a pole and a zero this close (× max(1, |p|)) cancel
 constexpr double kDropTerm = 1e-14;    // a term this small against the largest of its sum is rounding: dropped
 constexpr int kRestIterations = 100;   // Newton on the rest y*
+constexpr double kStepCheck = 1e-4;    // MX.20: slopes at ε and 16 ε disagreeing by more (relative): a discontinuity
 
 // Every node's value at REST (math_plot.h "transfer"): a delay reads its operand's value, y reads `y`; `v` the letters
 // (the plotted one included: the caller sets it). Operands come before their users.
@@ -171,18 +172,14 @@ struct Linearise {
   size_t lines = 0;  // the line-sources
 
   Linearise(const MathExpr& ex, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double t)
-      : Linearise(ex, oneSource(s.letter), 0, zeroed(values, s.letter), t) {}
+      : Linearise(ex, oneSource(s.letter), 0, values, t) {}  // (MX.20: x at its level, values[s.letter])
   static std::array<int32_t, kMathLetters> oneSource(uint32_t letter) {
     std::array<int32_t, kMathLetters> src;
     src.fill(-1);
     src[letter] = 0;
     return src;
   }
-  static std::array<double, kMathLetters> zeroed(std::array<double, kMathLetters> values, uint32_t letter) {
-    values[letter] = 0.0;
-    return values;
-  }
-  // `values`: every letter at the operating point (x: 0; a line-source: that line's rest value).
+  // `values`: every letter at the operating point (x: its level; a line-source: that line's rest value).
   Linearise(const MathExpr& ex, const std::array<int32_t, kMathLetters>& src, size_t lineSources,
             const std::array<double, kMathLetters>& values, double t)
       : e(ex), tol(t), constant(mathExprConstantNodes(ex)), dep(ex.nodes.size(), 0), v(values), source(src), lines(lineSources) {
@@ -268,7 +265,18 @@ struct Linearise {
         r[a] = x0 - h;
         const double dn = value(i, r);
         r[a] = x0;
-        g.emplace_back(a, (up - dn) / (2.0 * h));
+        const double slope = (up - dn) / (2.0 * h);
+        if (!exact) {  // MX.20: a step at the operating point has no slope (it grows as ε shrinks): nothing to linearise
+          r[a] = x0 + 16.0 * h;
+          const double up16 = value(i, r);
+          r[a] = x0 - 16.0 * h;
+          const double dn16 = value(i, r);
+          r[a] = x0;
+          const double wide = (up16 - dn16) / (32.0 * h);
+          if (!std::isfinite(slope) || std::fabs(slope - wide) > kStepCheck * std::max({1.0, std::fabs(slope), std::fabs(wide)}))
+            return false;
+        }
+        g.emplace_back(a, slope);
       }
       if (exact) {
         // Affine in them? Random combinations at three scales against the slopes.
@@ -327,6 +335,39 @@ struct Linearise {
       if (!better) return false;
     }
     return false;
+  }
+
+  // MX.20: no rest — the y where the loop comes closest to one (the smallest |R(y) − y|): a scan of ±10^(−4 … 6) (from 0
+  // outward: a tie keeps the one nearest 0), then golden sections between the scan's neighbours. False: R nowhere finite.
+  // `r`: every node's value there.
+  bool closest(std::vector<double>& r) const {
+    auto G = [&](double y) {
+      rest(e, constant, v, tol, y, r);
+      const double g = std::fabs(r[static_cast<size_t>(e.root)] - y);
+      return std::isfinite(g) ? g : std::numeric_limits<double>::infinity();
+    };
+    std::vector<double> ys{0.0};
+    for (int k = 0; k <= 200; ++k) {
+      const double m = std::pow(10.0, -4.0 + 10.0 * k / 200.0);
+      ys.push_back(m);
+      ys.push_back(-m);
+    }
+    std::sort(ys.begin(), ys.end());
+    size_t best = 0;
+    double bestG = std::numeric_limits<double>::infinity(), bestAbs = 0.0;
+    for (size_t i = 0; i < ys.size(); ++i)
+      if (const double g = G(ys[i]); g < bestG || (g == bestG && std::fabs(ys[i]) < bestAbs)) best = i, bestG = g, bestAbs = std::fabs(ys[i]);
+    if (!std::isfinite(bestG)) return false;
+    double a = ys[best > 0 ? best - 1 : 0], b = ys[std::min(best + 1, ys.size() - 1)];
+    const double phi = 0.5 * (std::sqrt(5.0) - 1.0);
+    double c = b - phi * (b - a), d = a + phi * (b - a), gc = G(c), gd = G(d);
+    for (int it = 0; it < 80 && b - a > 1e-12 * std::max(1.0, std::fabs(a)); ++it) {
+      if (gc <= gd) b = d, d = c, gd = gc, c = b - phi * (b - a), gc = G(c);
+      else a = c, c = d, gc = gd, d = a + phi * (b - a), gd = G(d);
+    }
+    const double y = G(ys[best]) <= std::min(gc, gd) ? ys[best] : gc <= gd ? c : d;
+    (void)G(y);
+    return true;
   }
 };
 
@@ -411,16 +452,31 @@ MathTransfer mathPlotTransfer(const MathExpr& e, const MathPlotSetup& s, const s
   std::vector<double> r;
   std::vector<Lin> lin;
   rest(e, L.constant, L.v, tolerance, 0.0, r);  // (the held values; x and y 0: an affine circuit's point does not matter)
+  t.level = values[s.letter];
   if (L.run(r, true, lin)) {
     t.kind = MathZKind::Exact;
   } else {
+    t.kind = MathZKind::SmallSignal;
     if (!L.restPoint(r)) {
+      t.kind = MathZKind::Runaway;
+      if (!L.closest(r)) {
+        t.kind = MathZKind::NoRest;
+        return t;
+      }
+    }
+    if (!L.run(r, false, lin)) {
+      t = {};
       t.kind = MathZKind::NoRest;
       return t;
     }
-    (void)L.run(r, false, lin);
-    t.kind = MathZKind::SmallSignal;
   }
+  t.restY = r[static_cast<size_t>(e.root)];  // (y's value where it is read: the rest y*, or Runaway's closest y)
+  if (e.feedback)
+    for (size_t i = 0; i < r.size(); ++i)
+      if (e.nodes[i].op == MathOp::Output) {
+        t.restY = r[i];
+        break;
+      }
   const Lin& root = lin[static_cast<size_t>(e.root)];
   t.num = root.p;
   clean(t.num);
@@ -535,10 +591,10 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
   // The operating point. MX.17b: the lines x does not reach (the coefficient lines) are PLAIN EVALUATIONS at the held
   // inputs, in order — a delay there reads its operand's held value —; the lines x reaches rest at 0 for the exact
   // (affine) case, where the rest does not matter. Only a coefficient line with memory of its own (its own y, a read
-  // from above its definition) or the small-signal case needs the program's reference run with x = 0 until every line
-  // stands still (`simulate`): never per update for a program linear in its signal.
-  std::array<double, kMathLetters> v = values;
-  v[setup.letter] = 0.0;
+  // from above its definition) or the small-signal case needs the program's reference run with x held at its level
+  // (MX.20: values[setup.letter]) until every line stands still (`simulate`): never per update for a program linear in
+  // its signal.
+  const std::array<double, kMathLetters>& v = values;
   std::vector<double> at(n, 0.0);
   bool settled = false;
   uint32_t ran = 0;
@@ -632,9 +688,11 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
     none.kind = MathZKind::NoRest;
     if (plain) simulate();  // the small-signal case: the rest it is linearised at
     none.settleSteps = ran;
-    if (!settled) return none;
+    // MX.20: a run that never stood still but stayed finite (a limit cycle, a slow runaway): linearised at its last state.
+    const bool finite = std::all_of(at.begin(), at.end(), [](double x) { return std::isfinite(x); });
+    if (!settled && !finite) return none;
     if (!build(false)) return none;
-    kind = MathZKind::SmallSignal;
+    kind = settled ? MathZKind::SmallSignal : MathZKind::Runaway;
   }
   // Elimination, cross-multiplying (no division of polynomials): row r ← A[k][k] · row r − A[r][k] · row k.
   for (size_t k = 0; k + 1 < m; ++k) {
@@ -660,6 +718,8 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
   }
   MathTransfer out = finished(std::move(b[m - 1]), std::move(A[m - 1][m - 1]), kind);
   out.settleSteps = ran;
+  out.level = v[setup.letter];
+  out.restY = at[n - 1];
   return out;
 }
 
@@ -767,7 +827,8 @@ bool mathPlotRoots(const MathTransfer& t, MathZPlane& out, const std::atomic<boo
   out.kind = t.kind;
   out.order = t.order;
   out.gain = t.gain;
-  if ((t.kind != MathZKind::Exact && t.kind != MathZKind::SmallSignal) || t.order > kMathMaxRoots) return false;
+  if ((t.kind != MathZKind::Exact && t.kind != MathZKind::SmallSignal && t.kind != MathZKind::Runaway) || t.order > kMathMaxRoots)
+    return false;
   if (t.num.empty()) {  // H = 0: x never reaches Out
     out.roots = true;
     return true;
@@ -789,6 +850,8 @@ bool mathPlotRoots(const MathTransfer& t, MathZPlane& out, const std::atomic<boo
       ++i;
     }
   }
+  // (MX.20: Runaway is unstable by what it is — no rest at this level —, whatever its closest point's poles round to)
+  out.unstable = t.kind == MathZKind::Runaway;
   for (const Cx p : poles) out.unstable = out.unstable || std::abs(p) >= 1.0 - 1e-12;
   out.roots = true;
   return true;
@@ -810,10 +873,15 @@ MathResponse mathPlotResponse(const MathTransfer& t, double sampleRate, std::spa
                               std::span<double> phase) {
   MathResponse r;
   r.order = t.order;
-  if (t.kind != MathZKind::Exact || sampleRate <= 0.0) {
+  if (t.kind == MathZKind::Runaway) {  // MX.20: no rest at this level — no response there
+    r.kind = MathResponseKind::Runaway;
+    return r;
+  }
+  if ((t.kind != MathZKind::Exact && t.kind != MathZKind::SmallSignal) || sampleRate <= 0.0) {
     r.kind = MathResponseKind::Nonlinear;
     return r;
   }
+  if (t.kind == MathZKind::SmallSignal) r.kind = MathResponseKind::Local;  // (MX.20: the same linearisation as the z-plane)
   if (!t.stableBound) {
     if (t.order <= kMathRootsInline) {
       MathZPlane z;

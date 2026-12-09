@@ -3,6 +3,7 @@
 // MX.12: test access to the Math face's function plot (`mathplot`, math_plot_element.cpp): what it drew at its last
 // paint.
 
+#include <complex>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -46,6 +47,11 @@ struct MathPlotState {
   bool phaseWrapped = false;      // the principal value (more than 720° of travel), else unwrapped
   uint64_t frameUpdates = 0;      // MX.16: frame ticks (Element::update) that found a moved cabled value and repainted
   double evalMicros = 0.0, projectMicros = 0.0;  // the last evaluation's / z-plane projection's wall time (µs)
+  // MX.20: the operating point of the last H (doc::MathTransfer level, restY), whether the level is live (the tap's), and
+  // the poles found (z).
+  double level = 0.0, restY = 0.0;
+  bool levelLive = false;
+  std::vector<std::complex<double>> poleZ;
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
 // MX.15: blocks until the element's root job (if any) has finished; the next paint takes its result. False: not a plot.

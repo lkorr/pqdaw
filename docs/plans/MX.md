@@ -526,3 +526,34 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   (interp + JIT through the link: the equation from zero state, no compile / JIT image, the sibling comb's tail, the
   healthy case); tests/views/test_math_reset.cpp (button and menu by real dispatch, golden math-face-reset-1x).
 - Not tested: a lane-replicated module's copies (mapped through `LoweredProject::replicaBase`, not exercised).
+
+## MX.20 z-plane / Response of a circuit non-linear in its feedback, at its operating point 👁 (ticket 2026-12-09_09-27-16)
+- **Cause** (reproduced with the ticket's `A + y[-1] * B * y[-1]`, its project loaded): the linearisation zeroed the
+  plotted letter, so the rest was always y* = 0, where d(B·y²)/dy = 2·B·y = 0 — H = 1, no pole, for every B and every
+  input level. A correct linearisation at a useless point; the plot looked dead.
+- **Rule** (two sentences): a circuit non-linear in its signal is linearised at the rest it reaches with the plotted
+  input HELD AT ITS LEVEL — a cabled input's live RMS over the tap's newest 2048 frames (negative only when its mean is
+  clearly below 0, |mean| ≥ RMS / 4), else its typed value — and y at the fixed point y* = R(y*) there (Newton from 0).
+  When no fixed point exists at that level the plot says "no stable rest: unstable at this level" and shows the poles
+  where the loop comes closest to one (min |R(y) − y|: R' = 1 there, so a pole on the unit circle).
+- Why the input's level and not the output's RMS (the describing-function alternative): it keeps the point a true
+  equilibrium of the map (y* = A + B y*² → pole 2 B y*, the analytic Jacobian), it gives "no rest at this level"
+  exactly when the loop cannot hold a level (4 B A > 1), and a describing function of an even non-linearity (B y²) has
+  no fundamental gain at all. Q?-MX.20-a.
+- Labels: "small-signal at A = 0.2, y = 0.23" / "small-signal at A level 0.21 (live), y = 0.25"; ": no loop gain here"
+  when the loop has no slope at the point (A silent: honest flat plot, named as such). Runaway: the "no stable rest"
+  line, then the point. A step at the point (`(A > 0) + …` at A = 0: slopes at ε and 16 ε disagree) is NoRest.
+- **Response view**: the same H (`MathResponseKind::Local`, the curve written, the same label at the top left with
+  6 dB / 90° of headroom so the curves keep clear of it); Runaway: no curve, the same "no stable rest" text.
+- **Programs**: x held at its level in the reference run; a run that never stands still but stays finite (a limit
+  cycle) is Runaway, linearised at its last state.
+- **Responsiveness**: a cabled coefficient (B) already re-evaluated per poll / display frame (BR.Y, MX.16). The live
+  level is read per poll and per frame tick (`TraceTail::level`, 2048 floats: ~1 µs) and re-linearises only when it
+  moved by > 3 % (floor 1e-3) — and only while the last H was not Exact (an affine H never reads the level: the
+  biquad / band-pass paths are unchanged, settleSteps 0). A re-linearised z-plane costs ~0.35 ms (the whole surface:
+  transfer, 128 × 27 |H| samples, roots, shading), the transfer itself µs.
+- Tests: tests/document/test_math_plot.cpp "MX.20 …" (poles = 2 B y* at several B and levels, level 0, Runaway,
+  linear unchanged, programs); tests/views/test_math_face.cpp "MX.20 …" (real face: B on a cable moves the drawn pole,
+  steady level no evaluation, new level re-linearised, display-rate tick, linear circuit never reads it, Response the
+  same H). Goldens: math-zplane-square-loop, math-plot-square-loop (new); math-zplane-smallsignal (label),
+  math-plot-nocurve (now `(A > 0) + 0.5 * y[-1]`: tanh's loop has a local curve).

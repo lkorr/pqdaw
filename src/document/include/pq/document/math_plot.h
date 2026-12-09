@@ -14,8 +14,9 @@
 //             drawn as two points at one x (a vertical edge, no slanted segment across a grid cell).
 //   response  the magnitude response |H(e^jw)| from x to Out, from the TRANSFER FUNCTION built from the expression (below,
 //             MX.15): exact when the circuit is LINEAR in x at the held values (the check: every operation on the way is
-//             affine in what x and y reach, at the held values). Nonlinear: no curve. A pole on or outside the unit circle
-//             is Unstable (no curve: a magnitude there is no response). Stability needs no roots when the feedback's
+//             affine in what x and y reach, at the held values). Nonlinear: MX.20 — the small-signal (Local) curve at
+//             the operating point the z-plane uses (below), none when there is no rest at that level or no slope. A
+//             pole on or outside the unit circle is Unstable (no curve: a magnitude there is no response). Stability needs no roots when the feedback's
 //             coefficients sum below 1 in magnitude (Rouché); otherwise the poles decide — found here up to
 //             kMathRootsInline, above that the response is Unchecked (the curve is written; the face finds the poles on
 //             a background job and labels it then).
@@ -52,13 +53,15 @@ struct MathPlotPoint {
 void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
                     uint32_t points, std::vector<MathPlotPoint>& out);
 
-enum class MathResponseKind : uint8_t { Exact, Nonlinear, Unstable, Unchecked };
+// MX.20: Local — the small-signal response at the operating point (a SmallSignal transfer: math_plot.h "transfer"),
+// written like Exact; Runaway — no rest at this level (no curve); Nonlinear — nothing to linearise (NoRest / None).
+enum class MathResponseKind : uint8_t { Exact, Nonlinear, Unstable, Unchecked, Local, Runaway };
 struct MathResponse {
   MathResponseKind kind = MathResponseKind::Exact;
   uint32_t order = 0;  // H's order (the longest delay path, in samples)
 };
 // RESPONSE: |H| in dB at each of `hz` (`db[k]`; −inf where H is 0) for a circuit running at `sampleRate` (the module's,
-// its oversampling counted). Exact and Unchecked write `db`; Nonlinear and Unstable do not. BR.Y: `phase` (empty: not
+// its oversampling counted). Exact, Local and Unchecked write `db`; Nonlinear, Runaway and Unstable do not. BR.Y: `phase` (empty: not
 // wanted; else as long as `db`) gets arg H in radians, the principal value −π … π (NaN where H is 0) — what an allpass
 // does while its magnitude stays flat.
 MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
@@ -80,10 +83,18 @@ MathResponse mathPlotResponse(const MathTransfer& t, double sampleRate, std::spa
 //                function of one, a comparison fails the check: a probe at unit steps and at random combinations scaled
 //                1, −3.7, 0.37, relative 1e-9) — the rest point does not matter; held letters are constants, a delay over
 //                them reads their held value. An affine offset (a held letter added in) is not part of H.
-//   SmallSignal  otherwise: the derivatives at the REST with x = 0 — the steady state y* = R(y*), R the expression with
-//                every delay reading its operand's rest value and y = y* (Newton on y*, central differences, ε = 1e-6 ×
-//                max(1, |value|)) — labelled "small-signal at rest". An unstable rest is a rest too (its poles show why a
-//                circuit oscillates); NoRest: no y* found (no fixed point, or a discontinuity in the way).
+//   SmallSignal  otherwise: the derivatives at the OPERATING POINT — MX.20 (bug 2026-12-09_09-27-16): x held at its
+//                LEVEL, values[s.letter] (the caller's: the face passes the plotted input's live level or its typed
+//                value; it was 0 always, so `A + B · y[-1]²` linearised at y* = 0, where its loop has no slope, showed
+//                H = 1 whatever B), and y at the steady state y* = R(y*), R the expression with every delay reading its
+//                operand's rest value and y = y* (Newton on y* from 0, central differences, ε = 1e-6 × max(1, |value|)).
+//                An unstable rest is a rest too (its poles show why a circuit oscillates).
+//   Runaway      (MX.20) no y* at this level, R finite: linearised where the loop comes CLOSEST to a rest (the y of the
+//                smallest |R(y) − y|, a scan then a golden-section refinement) — there R's slope is 1, so a pole sits on
+//                the unit circle: "no stable rest: unstable at this level", poles drawn.
+//   NoRest       nothing to linearise: R not finite, or a slope across a discontinuity (a step of x or y at the operating
+//                point: the central difference at ε and at 16 ε disagree).
+// An affine (Exact) H does not depend on the level; `level` and `restY` record the point either way.
 // Orders: H's order N = the largest exponent of num or den. Poles = roots of z^N · den, zeros of z^N · num (descending:
 // exponent k is power N − k); a pure delay's roots at z = 0 are kept; the rest by Aberth–Ehrlich on the sparse
 // polynomial (complex double; started on the circle of radius |c_low / c_high|^(1/m); a root is done when |p| is at
@@ -95,7 +106,7 @@ struct MathTerm {
   uint32_t k = 0;  // c · z^-k
   double c = 0.0;
 };
-enum class MathZKind : uint8_t { Exact, SmallSignal, NoRest, None };
+enum class MathZKind : uint8_t { Exact, SmallSignal, NoRest, None, Runaway };
 inline constexpr uint32_t kMathRootsInline = 64, kMathMaxRoots = 4096;
 struct MathTransfer {
   MathZKind kind = MathZKind::None;
@@ -107,6 +118,8 @@ struct MathTransfer {
   // MX.17b: the steps of the program's reference run to find its rest point (a program's small-signal case only: 0
   // for an expression and for a program linear in its signal — nothing is simulated per update there).
   uint32_t settleSteps = 0;
+  // MX.20: the operating point — x's level (values[letter]) and y there (a program: its last line's value).
+  double level = 0.0, restY = 0.0;
   // H(z) for any z ≠ 0 (both sums scaled by z^K, K the order inside the unit circle and 0 outside: no overflow at any
   // order); also num and den so scaled (|H| = |n| / |d|).
   std::complex<double> at(std::complex<double> z) const noexcept;
@@ -125,6 +138,8 @@ MathTransfer mathPlotTransfer(const MathExpr& e, const MathPlotSetup& s, const s
 // L_i = P_i · x + Q_i · L_i + Σ M_ij · L_j, P, Q, M sparse polynomials in z^-1 — a linear system over the lines, solved
 // for the last line by elimination (cross-multiplying, no division: the lines are few), H = num / den normalised to
 // den's constant term 1. Common factors of num and den show as pole–zero pairs, which mathPlotRoots cancels.
+// MX.20: x is held at its level (values[setup.letter]) in the reference run; a run that does not stand still but stays
+// finite (a limit cycle, a slow runaway) is linearised at its last state: Runaway.
 MathPlotSetup mathPlotSetup(const MathScript& s);
 MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, const std::array<double, kMathLetters>& values,
                               double tolerance);

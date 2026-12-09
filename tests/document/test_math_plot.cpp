@@ -178,13 +178,20 @@ TEST_CASE("MX.12 response: a typed one-pole and a biquad difference equation vs 
   }
 }
 
-TEST_CASE("MX.12 response: nonlinear with memory → no curve; a pole on or outside the unit circle → Unstable") {
+TEST_CASE("MX.12 response: nonlinear with memory → (MX.20) the LOCAL curve at the operating point, none across a step; a "
+          "pole on or outside the unit circle → Unstable") {
   const std::vector<double> hz = logGrid(16);
   std::vector<double> db;
-  CHECK(response("tanh(A + 0.5 * y[-1])", {}, db, hz).kind == MathResponseKind::Nonlinear);
-  CHECK(response("A * A[-1]", {}, db, hz).kind == MathResponseKind::Nonlinear);
-  CHECK(response("(A > 0) + 0.5 * y[-1]", {}, db, hz).kind == MathResponseKind::Nonlinear);
-  CHECK(response("softclip(A + 0.9 * y[-1])", {}, db, hz).kind == MathResponseKind::Nonlinear);
+  // MX.20: the z-plane's linearisation (it was "no curve" while the z-plane showed the small-signal poles): tanh's slope
+  // 1 at rest 0 — the one-pole 0.5's curve.
+  REQUIRE(response("tanh(A + 0.5 * y[-1])", {}, db, hz).kind == MathResponseKind::Local);
+  for (size_t k = 0; k < hz.size(); ++k) CHECK(std::fabs(db[k] - analyticDb(hz[k], 1, 0, 0, -0.5, 0)) < 1e-6);
+  // A · A[-1] at A's level 0.5: H = 0.5 + 0.5 z^-1 (at level 0 it is H = 0, the floor).
+  REQUIRE(response("A * A[-1]", letters({{'A', 0.5}}), db, hz).kind == MathResponseKind::Local);
+  for (size_t k = 0; k < hz.size(); ++k)
+    if (const double want = analyticDb(hz[k], 0.5, 0.5, 0, 0, 0); want > -100.0) CHECK(std::fabs(db[k] - want) < 1e-6);
+  CHECK(response("(A > 0) + 0.5 * y[-1]", {}, db, hz).kind == MathResponseKind::Nonlinear);  // (a step at the point: no slope)
+  CHECK(response("softclip(A + 0.9 * y[-1])", {}, db, hz).kind == MathResponseKind::Local);
   // A gain on A that a HELD comparison gives is linear in A.
   CHECK(response("A * (B > 0.5) + 0.5 * y[-1]", letters({{'B', 1.0}}), db, hz).kind == MathResponseKind::Exact);
   CHECK(response("A + y[-1]", {}, db, hz).kind == MathResponseKind::Unstable);
@@ -393,7 +400,14 @@ TEST_CASE("MX.14 z-plane: tanh in the loop — the small-signal pole at rest (MX
     sameRoots(w.poles, {Cx(-2.0 * (1.0 - y * y), 0.0)}, 1e-7, "unstable rest");
     CHECK(w.unstable);
   }
-  CHECK(zplane("softclip(A) + y[-1] + 1").kind == MathZKind::NoRest);  // (y = y + 1: no fixed point)
+  {
+    // y = y + 1: no fixed point. MX.20: linearised where the loop comes closest to one (here anywhere: the slope is 1
+    // everywhere) — the pole on the unit circle, Runaway (it was NoRest, no surface).
+    const MathZPlane z = zplane("softclip(A) + y[-1] + 1");
+    CHECK(z.kind == MathZKind::Runaway);
+    sameRoots(z.poles, {Cx(1.0, 0.0)}, 1e-6, "runaway pole");
+    CHECK(z.unstable);
+  }
   // MX.15: no order cap (MX.14's 32 ring slots).
   const MathZPlane big = zplane("A[-16] + 0.5 * y[-16] + A[-1]");
   CHECK(big.kind == MathZKind::Exact);
@@ -813,4 +827,101 @@ TEST_CASE("MX.17b a program's H(z): the linear case runs NO simulator (the coeff
   const double biquadUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kRuns;
   MESSAGE("band-pass program: transfer " << transferUs << " us, roots " << rootsUs << " us; a one-line biquad's transfer " << biquadUs
                                          << " us (" << sink * 0.0 << ")");
+}
+
+
+// ---- MX.20 (bug 2026-12-09_09-27-16): the operating point of a circuit non-linear in its feedback --------------------
+TEST_CASE("MX.20 z-plane: A + y[-1] * B * y[-1] (the user's) is linearised at the rest it reaches with A held at its "
+          "LEVEL — the pole 2 B y* moves with B and with the level (it sat at y* = 0, H = 1, whatever B); at level 0 the "
+          "loop has no slope; past 4 B A = 1 no rest: Runaway, the pole on the unit circle; the Response the same H") {
+  const MathExpr e = parse("A + y[-1] * B * y[-1]");
+  const MathPlotSetup s = mathPlotSetup(e);
+  REQUIRE(s.mode == MathPlotMode::Response);
+  REQUIRE(s.letter == 0u);
+  const std::vector<double> hz = logGrid(16);
+  std::vector<double> db(hz.size());
+  std::vector<double> seen;
+  for (const double b : {0.3, 0.59, 0.8})
+    for (const double a : {0.05, 0.2}) {
+      CAPTURE(b);
+      CAPTURE(a);
+      const std::array<double, kMathLetters> v = letters({{'A', a}, {'B', b}});
+      const MathTransfer t = mathPlotTransfer(e, s, v, kMathDefaultTolerance);
+      REQUIRE(t.kind == MathZKind::SmallSignal);
+      const double y = (1.0 - std::sqrt(1.0 - 4.0 * b * a)) / (2.0 * b);  // the stable rest of y = a + b y²
+      CHECK(t.level == a);
+      CHECK(t.restY == doctest::Approx(y).epsilon(1e-10));
+      const MathZPlane z = mathPlotZPlane(e, s, v, kMathDefaultTolerance);
+      sameRoots(z.poles, {Cx(2.0 * b * y, 0.0)}, 1e-8, "2 B y*");  // the analytic Jacobian
+      CHECK_FALSE(z.unstable);
+      seen.push_back(z.poles.at(0).real());
+      // The Response: the same linearisation (one pole at 2 B y*, gain 1).
+      REQUIRE(mathPlotResponse(e, s, v, kMathDefaultTolerance, kRate, hz, db).kind == MathResponseKind::Local);
+      for (size_t k = 0; k < hz.size(); ++k) CHECK(std::fabs(db[k] - analyticDb(hz[k], 1, 0, 0, -2.0 * b * y, 0)) < 1e-6);
+    }
+  std::sort(seen.begin(), seen.end());
+  CHECK(std::adjacent_find(seen.begin(), seen.end(), [](double x, double y) { return std::fabs(x - y) < 1e-6; }) == seen.end());
+  {
+    // Level 0 (A silent): the rest is y* = 0, where B · y² has no slope — H = 1, no pole, whatever B (honest: the face
+    // names the point, so a flat plot reads as "no loop gain here", not as broken).
+    const MathTransfer t = mathPlotTransfer(e, s, letters({{'B', 0.59}}), kMathDefaultTolerance);
+    CHECK(t.kind == MathZKind::SmallSignal);
+    CHECK(t.restY == 0.0);
+    CHECK(t.den.size() == 1);
+  }
+  {
+    // 4 B A > 1: y = A + B y² has no fixed point — the loop runs away at this level. Linearised where it comes closest
+    // (y = 1 / (2 B), where the slope 2 B y is 1): the pole at z = 1.
+    const std::array<double, kMathLetters> v = letters({{'A', 0.5}, {'B', 0.59}});
+    const MathTransfer t = mathPlotTransfer(e, s, v, kMathDefaultTolerance);
+    REQUIRE(t.kind == MathZKind::Runaway);
+    CHECK(t.restY == doctest::Approx(1.0 / (2.0 * 0.59)).epsilon(1e-5));
+    const MathZPlane z = mathPlotZPlane(e, s, v, kMathDefaultTolerance);
+    REQUIRE(z.roots);
+    sameRoots(z.poles, {Cx(1.0, 0.0)}, 1e-5, "runaway pole");
+    CHECK(z.unstable);
+    CHECK(mathPlotResponse(e, s, v, kMathDefaultTolerance, kRate, hz, db).kind == MathResponseKind::Runaway);
+  }
+}
+
+TEST_CASE("MX.20 z-plane: linear circuits do not depend on the level (exact, no simulation); a program non-linear in its "
+          "signal settles with x at its level; one that never stands still is Runaway at its last state") {
+  // A biquad of A: the same H at level 0 and 0.7, exact.
+  const MathExpr bq = parse("0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]");
+  const MathPlotSetup bs = mathPlotSetup(bq);
+  const MathTransfer t0 = mathPlotTransfer(bq, bs, {}, kMathDefaultTolerance);
+  const MathTransfer t1 = mathPlotTransfer(bq, bs, letters({{'A', 0.7}}), kMathDefaultTolerance);
+  REQUIRE(t0.kind == MathZKind::Exact);
+  REQUIRE(t1.kind == MathZKind::Exact);
+  CHECK(std::abs(t0.at(std::polar(1.0, 0.7)) - t1.at(std::polar(1.0, 0.7))) < 1e-12);
+  // The band-pass program at a signal level: exact, the coefficient lines plain evaluations (MX.17b: no simulator).
+  const MathScript bp = program(kBandpassText);
+  const MathPlotSetup ps = mathPlotSetup(bp);
+  std::array<double, kMathLetters> v = letters({{'A', 1000.0}, {'Q', 2.0}});
+  v[ps.letter] = 0.5;
+  const MathTransfer pt = mathPlotTransfer(bp, ps, v, kMathDefaultTolerance);
+  CHECK(pt.kind == MathZKind::Exact);
+  CHECK(pt.settleSteps == 0);
+  // A program's line non-linear in X, X at 0.3: g* = tanh(0.3 + 0.5 g*), the pole 0.5 (1 − g*²).
+  const MathScript soft = program("g = tanh(X + 0.5 * g[-1])\ng * B");
+  const MathPlotSetup ss = mathPlotSetup(soft);
+  std::array<double, kMathLetters> sv = letters({{'B', 2.0}});
+  sv[ss.letter] = 0.3;
+  const MathTransfer st = mathPlotTransfer(soft, ss, sv, kMathDefaultTolerance);
+  REQUIRE(st.kind == MathZKind::SmallSignal);
+  double g = 0.0;
+  for (int i = 0; i < 4000; ++i) g = std::tanh(0.3 + 0.5 * g);
+  MathZPlane sz;
+  REQUIRE(mathPlotRoots(st, sz));
+  sameRoots(sz.poles, {Cx(0.5 * (1.0 - g * g), 0.0)}, 1e-8, "program pole at the level");
+  // A 2-cycle (tanh(X + 0.1 − 2 g[-1]): its rest is unstable, the run never stands still): Runaway, linearised at the
+  // run's last state — unstable by what it is (no rest at this level), whatever that state's one pole is.
+  const MathScript cyc = program("g = tanh(X + 0.1 - 2 * g[-1])\ng * B");
+  const MathPlotSetup cs = mathPlotSetup(cyc);
+  const MathTransfer ct = mathPlotTransfer(cyc, cs, letters({{'B', 1.0}}), kMathDefaultTolerance);
+  REQUIRE(ct.kind == MathZKind::Runaway);
+  MathZPlane cz;
+  REQUIRE(mathPlotRoots(ct, cz));
+  REQUIRE(cz.poles.size() == 1);
+  CHECK(cz.unstable);
 }

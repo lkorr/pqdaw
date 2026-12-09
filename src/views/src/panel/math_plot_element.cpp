@@ -36,8 +36,13 @@
 //              shows them, not hidden under it; top-down they sit at their floor positions — the classic plot), a pole
 //              on / outside the unit circle in the arm colour; roots past the rim counted in a label. Orthographic camera, az −35°, el
 //              35°; a drag turns it (0.5° per px; el 0 … 90°, 90° = the classic top-down plot), a double-click resets.
-//              Labels: "small-signal at rest" (a nonlinear circuit's linearisation), "unstable"; "no rest point" draws
-//              no surface. MX.15 ROOTS: up to doc::kMathRootsInline found in the evaluation; up to doc::kMathMaxRoots
+//              Labels: "small-signal at A = 0.3, y = 0.42" (MX.20: a nonlinear circuit's linearisation at its OPERATING
+//              POINT — the plotted letter at its level: a cabled one's live RMS over the tap's newest 2048 frames,
+//              negative only for a mean clearly below 0, else its typed value; y at the rest there; ": no loop gain
+//              here" when the loop has no slope at that point), "unstable"; "no stable rest: unstable at this level"
+//              (Runaway: the poles where the loop comes closest to a rest); "no rest point" draws no surface. The
+//              Response view draws the same linearisation, named the same. A live level re-linearises when it moves
+//              by more than 3 % (floor 1e-3), at display rate at most; an affine (Exact) H never reads it. MX.15 ROOTS: up to doc::kMathRootsInline found in the evaluation; up to doc::kMathMaxRoots
 //              on a BACKGROUND JOB (media::AnalysisWorker, the views' worker of sample analysis — one per plot, made
 //              at its first job): "computing poles …" until its result lands at a later paint (the plot animates
 //              while one runs), a newer evaluation cancels the running one (its flag, checked every 64 roots), the
@@ -90,6 +95,10 @@ constexpr uint32_t kStaticPoints = 256, kResponsePoints = 160;
 constexpr float kPad = 4.0f, kLabelPx = 5.0f;
 constexpr double kLiveInterval = 1.0 / 15.0;  // a cabled letter's value on an H whose roots are a job: at most this often
 constexpr double kLowHz = 20.0;
+// MX.20: the plotted letter's live level — over its newest frames on the tap (43 ms at 48 kHz) —, and how far it must
+// move (relative, with a floor) before a circuit non-linear in it is linearised again.
+constexpr uint32_t kLevelFrames = 2048;
+constexpr double kLevelMove = 0.03, kLevelFloor = 1e-3;
 
 std::string numLabel(double v) {
   char b[24];
@@ -120,6 +129,7 @@ constexpr float kAz0 = -35.0f, kEl0 = 35.0f, kTurn = 0.5f;  // degrees; degrees 
 constexpr float kChipPx = 5.0f, kChipH = 8.0f;
 constexpr const char* kChipText[2] = {"Response", "z-plane"};
 constexpr const char* kUnstableText = "unstable: the response does not decay";
+constexpr const char* kRunawayText = "no stable rest: unstable at this level";  // MX.20
 bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 
 // An orthographic camera: azimuth about the height axis, elevation over the floor; `scale` world → element units.
@@ -316,6 +326,10 @@ public:
         return true;
       }
     }
+    if (double level = 0.0; levelLive_ && byLevel_ && liveLevel(level) && levelMoved(level)) {  // MX.20
+      ++frameUpdates_;
+      return true;
+    }
     return false;
   }
   double nextWake() const noexcept override { return fast() ? 0.0 : std::numeric_limits<double>::infinity(); }
@@ -326,14 +340,17 @@ public:
       title = "Plot: z-plane";
       body = std::string("The poles (x) and zeros (o) of the transfer function from ") + x +
              " to Out (the other letters held), and its magnitude in dB as a surface over the complex plane; the unit "
-             "circle traced on it is the frequency response. A nonlinear equation shows its small-signal poles at rest. "
+             "circle traced on it is the frequency response. An equation non-linear in " + x + " shows its small-signal "
+             "poles at its operating point: " + x + " held at its level (a cabled " + x + ": its live RMS; else its typed "
+             "value) and y at the rest it settles to there (the label names both); with no rest at that level it says so "
+             "and shows the poles where the loop comes closest to one. "
              "Drag to turn (all the way up: the classic top-down plot), double-click to reset; Response shows the curve.";
     } else if (setup_.mode == doc::MathPlotMode::Response) {
       title = "Plot: frequency response";
       body = std::string("The equation has memory in ") + x +
              ", so Out is no single function of it: its magnitude response from " + x +
              " to Out instead (the other letters held at their values), exact while the equation is linear in " + x +
-             ". The second line is the phase in degrees (its range under the chips): an allpass leaves the magnitude flat and "
+             " (else its small-signal response at the operating point the z-plane names). The second line is the phase in degrees (its range under the chips): an allpass leaves the magnitude flat and "
              "turns only the phase.";
     } else {
       title = "Plot: Out over " + std::string(x);
@@ -374,6 +391,9 @@ public:
     s.jobs = jobs_;
     s.evalMicros = evalMicros_, s.projectMicros = projectMicros_;
     s.frameUpdates = frameUpdates_;
+    s.level = opLevel_, s.restY = opY_;
+    s.levelLive = levelLive_;
+    s.poleZ = zp_.poles;
     s.phase = curve_ && phase_;
     if (s.phase) {
       s.phasePoints = phasePts_;
@@ -413,6 +433,31 @@ private:
     if (!b.device.valid()) return 0.0;
     return dsp::evalCurveUnits(t.info(b).curve, std::clamp(t.position(b), 0.0, 1.0));
   }
+  // MX.20: the plotted letter's live level — its RMS over the newest kLevelFrames on the tap, negative only when its mean
+  // is clearly below 0 (|mean| >= RMS / 4: a DC or offset signal; audio round 0 counts as positive, so the sign does not
+  // flicker). False: the tap has none.
+  bool liveLevel(double& out) const noexcept {
+    double mean = 0.0, rms = 0.0;
+    if (xSlot_ < 0 || !tail_.level(static_cast<size_t>(xSlot_), kLevelFrames, mean, rms) || !std::isfinite(rms)) return false;
+    out = mean < 0.0 && -mean >= 0.25 * rms ? -rms : rms;
+    return true;
+  }
+  bool levelMoved(double level) const noexcept {
+    const double was = held_[setup_.letter];
+    return std::fabs(level - was) > kLevelMove * std::max({std::fabs(level), std::fabs(was), kLevelFloor});
+  }
+  // MX.20: where a non-linear H was linearised, for its label: "small-signal at A = 0.3, y = 0.42" (a live level:
+  // "A level 0.3 (live)"); a loop with no slope there says so (a flat plot that is right, not broken).
+  std::string operatingText(const doc::MathTransfer& h) const {
+    char b[112];
+    const char x = static_cast<char>('A' + setup_.letter);
+    auto g = [](double v) { return std::fabs(v) < 5e-4 ? 0.0 : v; };
+    if (levelLive_) std::snprintf(b, sizeof b, "small-signal at %c level %.2g (live), y = %.2g", x, g(h.level), g(h.restY));
+    else std::snprintf(b, sizeof b, "small-signal at %c = %.2g, y = %.2g", x, g(h.level), g(h.restY));
+    std::string out = b;
+    if (h.kind == doc::MathZKind::SmallSignal && h.den.size() == 1 && (script_ || (expr_ && expr_->feedback))) out += ": no loop gain here";
+    return out;
+  }
 
   // The values now; a new curve when they moved (see the file comment).
   void refresh(PanelTarget& t) {
@@ -437,6 +482,18 @@ private:
       }
       v[l] = value(t, b);
     }
+    // MX.20: the plotted letter's LEVEL — the operating point a circuit non-linear in it is linearised at (math_plot.h
+    // "transfer"): live (cabled, the tap reading) its level on the tap (liveLevel), else its typed value.
+    bool levelLive = false;
+    if (xSlot_ >= 0 && setup_.mode == doc::MathPlotMode::Response) {  // (a static plot sweeps it: unread)
+      const doc::Binding& b = values_[static_cast<size_t>(xSlot_)];
+      double level = 0.0;
+      if (b.device.valid()) {
+        if (t.replaced(b) && liveLevel(level)) levelLive = true;
+        else level = value(t, b);
+      }
+      v[setup_.letter] = level;
+    }
     const double tol = value(t, tolerance_);
     const double os = std::exp2(std::round(std::clamp(value(t, oversample_), 0.0, 3.0)));
     const double rate = t.sampleRate();
@@ -449,9 +506,16 @@ private:
     bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || z != zview_, moved = false;
     zview_ = z;
     cabledLetter_ = live;
-    cabled_ = std::any_of(live.begin(), live.end(), [](bool b) { return b; });
+    levelLive_ = levelLive;
+    cabled_ = std::any_of(live.begin(), live.end(), [](bool b) { return b; }) || (levelLive && byLevel_);
     for (uint32_t l = 0; l < doc::kMathLetters; ++l) {
       if (v[l] == held_[l]) continue;
+      if (l == setup_.letter && setup_.mode == doc::MathPlotMode::Response) {  // MX.20: the level (an affine H: unread)
+        if (!byLevel_) continue;
+        if (!levelLive) typed = true;
+        else if (levelMoved(v[l])) moved = true;
+        continue;
+      }
       if (!live[l]) typed = true;
       else if (std::fabs(v[l] - held_[l]) > 1e-5 * std::max(1.0, std::fabs(v[l]))) moved = true;
     }
@@ -545,6 +609,8 @@ private:
     db_.resize(kResponsePoints);
     rad_.resize(kResponsePoints);
     const doc::MathTransfer h = transfer();
+    byLevel_ = h.kind != doc::MathZKind::Exact;  // MX.20: re-linearised when the level moves
+    opLevel_ = h.level, opY_ = h.restY;
     const doc::MathResponse res = doc::mathPlotResponse(h, rate_ * os_, hz_, db_, rad_);
     hOrder_ = res.order;
     for (const double hz : {100.0, 1000.0, 10000.0})
@@ -552,11 +618,17 @@ private:
         xRules_.push_back(xOf(hz));
         labels_.push_back({{xOf(hz), r.y1 - 2.5f}, hzLabel(hz), 0.5f});
       }
-    if (res.kind == doc::MathResponseKind::Nonlinear || res.kind == doc::MathResponseKind::Unstable) {
+    if (res.kind == doc::MathResponseKind::Nonlinear || res.kind == doc::MathResponseKind::Unstable ||
+        res.kind == doc::MathResponseKind::Runaway) {
       lo_ = -24.0, hi_ = 6.0;
-      label_ = res.kind == doc::MathResponseKind::Nonlinear ? "nonlinear with memory: no single curve" : kUnstableText;
+      label_ = res.kind == doc::MathResponseKind::Nonlinear ? "nonlinear with memory: no single curve"
+               : res.kind == doc::MathResponseKind::Runaway ? kRunawayText
+                                                            : kUnstableText;
       return;
     }
+    // MX.20: a non-linear H is the z-plane's linearisation (the same operating point), named at the top left.
+    localTop_ = h.kind == doc::MathZKind::SmallSignal;
+    if (localTop_) labels_.push_back({{r.x0 + 1.5f, r.y0 + 3.0f}, operatingText(h), 0.0f});
     if (res.kind == doc::MathResponseKind::Unchecked) {  // MX.15: the poles decide, off the UI thread
       tf_ = h;
       startJob();
@@ -594,7 +666,9 @@ private:
       if (std::isfinite(colLo[k])) bottom = std::min(bottom, colLo[k]);
     }
     if (!(top >= bottom)) top = 0.0, bottom = -24.0;  // (H = 0: x never reaches Out — the curve lies on the floor)
-    double hi = std::ceil((top + 1.0) / 6.0) * 6.0, lo = std::floor((bottom - 1.0) / 6.0) * 6.0;
+    // (MX.20: a local curve keeps 6 dB more headroom: its operating-point label's row at the top)
+    double hi = std::ceil((top + 1.0) / 6.0) * 6.0 + (h.kind == doc::MathZKind::SmallSignal ? 6.0 : 0.0);
+    double lo = std::floor((bottom - 1.0) / 6.0) * 6.0;
     lo = std::clamp(lo, hi - 96.0, hi - 24.0);
     lo_ = lo, hi_ = hi;
     for (uint32_t k = 0; k < kResponsePoints; ++k) {
@@ -647,6 +721,7 @@ private:
         if (hi > 0.0 && lo >= 0.0) hi = lo + 180.0;
         else lo = hi - 180.0;
       }
+      if (localTop_) hi += 90.0;  // (MX.20: the operating-point label's row at the top, as the magnitude's 6 dB)
     }
     phaseLo_ = lo, phaseHi_ = hi;
     auto yAt = [&](double d) { return r.y1 - static_cast<float>((d - lo) / (hi - lo)) * r.height(); };
@@ -678,6 +753,8 @@ private:
   void evaluateZ() {
     using Cx = std::complex<double>;
     tf_ = transfer();
+    byLevel_ = tf_.kind != doc::MathZKind::Exact;  // MX.20: re-linearised when the level moves
+    opLevel_ = tf_.level, opY_ = tf_.restY;
     zp_ = {};
     zp_.kind = tf_.kind;
     zp_.order = tf_.order;
@@ -693,7 +770,11 @@ private:
     switch (tf_.kind) {
       case doc::MathZKind::NoRest: label_ = "nonlinear, no rest point: no z-plane"; return;
       case doc::MathZKind::None: label_ = "no z-plane"; return;
-      case doc::MathZKind::SmallSignal: labels_.push_back({{r.x0 + 1.5f, r.y0 + 10.0f}, "small-signal at rest", 0.0f}); break;
+      case doc::MathZKind::SmallSignal: labels_.push_back({{r.x0 + 1.5f, r.y0 + 10.0f}, operatingText(tf_), 0.0f}); break;
+      case doc::MathZKind::Runaway:  // MX.20: no rest at this level — the poles where the loop comes closest to one
+        labels_.push_back({{r.x0 + 1.5f, r.y0 + 10.0f}, kRunawayText, 0.0f});
+        labels_.push_back({{r.x0 + 1.5f, r.y0 + 17.0f}, operatingText(tf_), 0.0f});
+        break;
       case doc::MathZKind::Exact: break;
     }
     // The mesh: spokes enough for the order's angles (≥ 2 per pole of a comb), sized here (a paint allocates nothing).
@@ -794,7 +875,7 @@ private:
     poleW_.clear();
     zeroW_.clear();
     if (!zp_.roots) return;
-    if (zp_.unstable)
+    if (zp_.unstable && zp_.kind != doc::MathZKind::Runaway)  // (Runaway's own label says so)
       rootLabels_.push_back({{r.x0 + 1.5f, r.y0 + (zp_.kind == doc::MathZKind::SmallSignal ? 17.0f : 10.0f)}, "unstable", 0.0f});
     // The roots on the floor (those within the rim).
     int beyondP = 0, beyondZ = 0;
@@ -1002,6 +1083,10 @@ private:
   PanelTarget* target_ = nullptr;
   std::array<bool, doc::kMathLetters> cabledLetter_{};
   bool cabled_ = false;
+  // MX.20: the plotted letter's level is live (the tap's); the last H depends on it (an affine one, Exact, does not).
+  bool levelLive_ = false, byLevel_ = false;
+  double opLevel_ = 0.0, opY_ = 0.0;
+  bool localTop_ = false;  // MX.20: the response is local — its label's row kept free at the top (both scales)  // (the last H's operating point: the tests')
   uint64_t frameUpdates_ = 0;  // frame ticks that found a moved cabled value (the tests')
   double evalMicros_ = 0.0, projectMicros_ = 0.0;  // the last evaluation's / projection's wall time (reported by the tests)
   double hzRate_ = 0.0, nyquist_ = 24000.0;
