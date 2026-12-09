@@ -554,6 +554,9 @@ public:
   // T6.7: the running recording session as the lanes draw it (TransportPort::recordingOverlay, read with the playhead
   // while recording; its regions on the recorded tracks' rows, without touching the document).
   const RecordingOverlay& recording() const noexcept { return recording_; }
+  // BR.Z: stopped with the overlay still active (the session ends once the engine took the stop): the view reads the
+  // port again this often until it is not.
+  static constexpr double kRecordingEndPoll = 1.0 / 30.0;
   // Locates (the ruler click): start marker + port.locate, `tick` snapped when the grid snaps.
   void locateAt(Ticks tick, bool snapToGrid = true);
 

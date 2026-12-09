@@ -442,6 +442,9 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
   // FZ.3: a structural change may freeze or unfreeze a track: its status is read at the next poll (after the playback
   // link, which listens after the views, planned its render).
   if (e.kind == doc::StoreEventKind::Reset || e.changes.structural()) scheduleFreezePoll(0.0);
+  // BR.Z: a session's commit is a document change: the overlay it replaces goes with it (same repaint), whoever
+  // asked the port for the playhead that ended the session.
+  if (recording_.active) readRecording();
   if (e.kind == doc::StoreEventKind::Reset) {
     model_->clear();
     zoomStack_.clear();
@@ -1256,6 +1259,14 @@ void ArrangementView::refreshTransport() {
     playhead_.reset();
   }
   followStart_ = followHeld_ = false;
+  // BR.Z (bug 2026-12-06_12-07-47): Stop while recording — the transport is stopped at once (the port answers
+  // optimistically), but the SESSION ends only when the engine has taken the stop, and nothing notifies that: the
+  // overlay stayed painted over the committed clips. While the overlay is still active the view keeps asking (the
+  // port's playhead() is what ends the session and commits it); a handful of reads, none once it is inactive.
+  if (recording_.active) {
+    if (!playheadTimer_) playheadTimer_ = requestTimer(kRecordingEndPoll);
+    return;
+  }
   if (playheadTimer_) {
     cancelTimer(playheadTimer_);
     playheadTimer_ = 0;
