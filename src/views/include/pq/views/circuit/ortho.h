@@ -45,8 +45,8 @@ namespace pq::views::circuit {
 inline constexpr float kOrthoStub = 14.0f;       // an S / U / N path's automatic stub out of / into a port
 inline constexpr float kOrthoMinStub = 8.0f;     // the least a first / last stub may be (clamps)
 inline constexpr float kOrthoClearance = 14.0f;  // a rail's distance past the blocks
-inline constexpr float kOrthoLane = 7.0f;        // between parallel segments of a bundle (centre to centre)
-inline constexpr float kOrthoLaneWide = 12.0f;   // … for a lane cable's ribbon
+inline constexpr float kOrthoLane = 5.5f;        // between parallel segments of a bundle (centre to centre; CB.2: the thinner tube's)
+inline constexpr float kOrthoLaneWide = 9.5f;    // … for a lane cable's ribbon
 inline constexpr float kOrthoCorner = 5.0f;      // corner radius (≤ half of either segment at the corner)
 inline constexpr uint32_t kOrthoMaxPoints = 6;
 
@@ -132,6 +132,37 @@ void orthoRounded(const V* p, uint32_t n, float radius, uint32_t steps, float mi
 
 // Distance from w to the path's segments; `seg` receives the nearest segment.
 float orthoDistance(const OrthoPath& path, graph::Point2 w, uint32_t* seg = nullptr) noexcept;
+
+// CB.2 (user 2026-12-09: "the arrows always happen directly in the center which looks weird since that's the inflection
+// point; there should probably be two arrows in the 1/3 and 2/3 point as well as the halfway point"): where a path's
+// flow arrows sit. Any units (the canvas passes device px): `corner` the corners' radius (at each corner ≤ half of
+// either segment, as orthoRounded), `arrowLen` an arrow's length, `endMargin` what the plugs cover at the two ends.
+//   - an arrow sits only on a STRAIGHT stretch, and not hugging a bend: on a segment between its corners' arcs,
+//     kOrthoArrowClear arrow lengths clear of them where the segment has that room (else in the middle of what room
+//     it has, at least half an arrow clear; no room for that: none on that segment), and `endMargin` + an arrow clear
+//     of the path's ends;
+//   - a path of at least kOrthoArrowsThree arrow lengths carries three, at 1/3, 1/2 and 2/3 of its length (measured
+//     along the corners); one that lands on a corner's arc slides to the nearest straight place (on its own segment
+//     or just past the corner; equally near: away from the path's middle), or — its segment having no straight stretch
+//     (a short jog) — to the middle of the longer neighbouring segment that has one; an arrow that had to slide goes when it would come nearer than kOrthoArrowGap arrow lengths to another, or
+//     onto a segment that already carries one (that stretch already says which way);
+//   - a shorter path (≥ kOrthoArrowOne arrow lengths) carries one, in the middle of its longest straight stretch;
+//     shorter still: none.
+inline constexpr float kOrthoArrowsThree = 30.0f, kOrthoArrowOne = 7.0f, kOrthoArrowGap = 3.0f, kOrthoArrowClear = 2.0f;
+struct OrthoMark {
+  graph::Point2 at;
+  uint8_t seg = 0;  // p[seg] → p[seg + 1]
+  OrthoDir dir = OrthoDir::Right;
+};
+struct OrthoArrows {
+  OrthoMark a[3];  // in path order
+  uint8_t n = 0;
+};
+OrthoArrows orthoArrows(const graph::Point2* p, uint32_t n, float corner, float arrowLen, float endMargin) noexcept;
+// The place at `frac` of the path's length for a mark `half` long to each side, slid off the corners by the rule
+// above (`slid` receives whether it left its place). False: the path has no straight stretch that long there.
+bool orthoStraightAt(const graph::Point2* p, uint32_t n, float frac, float corner, float half, float endMargin, OrthoMark& out,
+                     bool* slid = nullptr) noexcept;
 
 // ---- implementation of the template --------------------------------------------------------------------------------
 namespace ortho_detail {

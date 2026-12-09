@@ -206,6 +206,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     sn.scale = n.scale;  // TX.resize: its face or panel drawn at it
     sn.minZoom = n.minZoom, sn.boxZoom = n.boxZoom;  // MX.11: inside a circuit area
     sn.sketchZoom = n.sketchZoom;                    // BR.Y: … a sketch while boxed
+    sn.level = n.level;                              // CB.2: its cables lie on the area's face, under the area's blocks
     if (n.boxZoom > 0.0f && !n.sketch.empty()) sn.sketch = addString(n.sketch);
     // TL.1: a lane is no block (the view draws it; its cables leave its top edge), a folded band's blocks are hidden.
     // BR.patch-io: frame sockets and a band's input socket are no blocks either: only their pins, drawn as sockets.

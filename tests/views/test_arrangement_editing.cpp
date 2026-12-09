@@ -1080,3 +1080,87 @@ TEST_CASE("arrangement editing: the arrangement-selection scene is a range selec
   CHECK(std::find(piano.begin(), piano.end(), std::pair<Ticks, std::string>{4 * kBar, "Just Chords"}) != piano.end());
   d.tree().setRoot(std::make_unique<Widget>());
 }
+
+// CB.2 (user 2026-12-09: "in arrangement view, clicking the mouse button should let you drag the view around like you can
+// in circuit view"): the circuit canvas pans with a middle-button drag; so does the arrangement.
+TEST_CASE("arrangement (CB.2, real dispatch): a middle-button drag pans the view in time and through the tracks, 1:1 under "
+          "the pointer — on a clip, on the ruler, past the view's edge — and selects, edits and records nothing") {
+  Fixture f;
+  const doc::ClipRef drums = f.clip("Drums", 0), bassA = f.clip("Bass", 0);
+  f.d.click(f.title(drums, kBar));  // a selection that must survive
+  REQUIRE(f.selected(drums));
+  const std::optional<TickRange> time0 = f.arr->timeSelection();
+  const size_t h0 = f.history();
+  const doc::Snapshot doc0 = f.ctx.doc();
+  const double k = f.arr->devicePxPerTick();
+  const Vec2 from = f.body(bassA, 2 * kBar);
+  const double tick0 = f.arr->tickAtX(from.x), origin0 = f.arr->originTick();
+  const int32_t y0 = f.arr->scrollY();
+
+  f.d.move(from);
+  CHECK(f.d.tree().cursor() != Cursor::Move);
+  REQUIRE(f.d.down(from, PointerButton::Middle));
+  CHECK(f.arr->panning());
+  CHECK(f.d.tree().cursor() == Cursor::Move);  // the circuit canvas's pan cursor
+  CHECK(f.arr->originTick() == origin0);       // the press alone moves nothing
+  for (int i = 1; i <= 6; ++i) f.d.move({from.x - 15.0f * static_cast<float>(i), from.y - 5.0f * static_cast<float>(i)});
+  // 90 px left, 30 px up: the view shows 90 px later and 30 px further down; the tick that was under the pointer still is.
+  CHECK(f.arr->originTick() == doctest::Approx(origin0 + 90.0 / k));
+  CHECK(f.arr->scrollY() == y0 + 30);
+  CHECK(f.arr->tickAtX(from.x - 90.0f) == doctest::Approx(tick0));
+  CHECK(f.d.tree().cursor() == Cursor::Move);
+  // Out of the view, over the transport bar (the press captured the pointer): it goes on.
+  CHECK(f.d.widgetAt({from.x - 120.0f, 5.0f}) != f.d.widgetAt(from));
+  f.d.move({from.x - 120.0f, 5.0f});
+  CHECK(f.arr->originTick() == doctest::Approx(origin0 + 120.0 / k));
+  CHECK(f.d.tree().cursor() == Cursor::Move);
+  // Back right and down: 1:1 both ways.
+  f.d.move({from.x - 20.0f, from.y - 10.0f});
+  CHECK(f.arr->originTick() == doctest::Approx(origin0 + 20.0 / k));
+  CHECK(f.arr->scrollY() == y0 + 10);
+  REQUIRE(f.d.up({from.x - 20.0f, from.y - 10.0f}, PointerButton::Middle));
+  CHECK_FALSE(f.arr->panning());
+  CHECK(f.d.tree().captured() == nullptr);
+  // A move after the release pans nothing.
+  f.d.move({from.x + 60.0f, from.y + 20.0f});
+  CHECK(f.arr->originTick() == doctest::Approx(origin0 + 20.0 / k));
+  CHECK(f.d.tree().cursor() != Cursor::Move);
+  // Nothing selected, edited or recorded: the same document, the same history, the same selection.
+  CHECK(f.ctx.doc() == doc0);
+  CHECK(f.history() == h0);
+  CHECK(f.arr->selection().clips.size() == 1);
+  CHECK(f.selected(drums));
+  CHECK_FALSE(f.selected(bassA));
+  CHECK(f.arr->timeSelection() == time0);
+
+  // On the ruler: the same pan (no loop brace drawn, no locator moved, the playhead where it was).
+  {
+    const IRect lv = f.arr->lanesViewport();
+    const Vec2 rp{static_cast<float>(lv.x + lv.w / 2), static_cast<float>(lv.y - 6)};
+    const double o1 = f.arr->originTick();
+    const doc::LoopRegion loop0 = f.ctx.doc()->loop;
+    f.d.move(rp);
+    REQUIRE(f.d.down(rp, PointerButton::Middle));
+    f.d.move({rp.x - 25.0f, rp.y});
+    f.d.move({rp.x - 50.0f, rp.y + 4.0f});
+    REQUIRE(f.d.up({rp.x - 50.0f, rp.y + 4.0f}, PointerButton::Middle));
+    CHECK(f.arr->originTick() == doctest::Approx(o1 + 50.0 / k));
+    CHECK(f.ctx.doc() == doc0);
+    CHECK(f.ctx.doc()->loop.start == loop0.start);
+    CHECK(f.history() == h0);
+  }
+  // Capture lost mid-pan (the window loses focus): the pan ends; the next move is a hover.
+  {
+    const Vec2 p = f.body(f.clip("Bass", 1), kBar);
+    f.d.move(p);
+    REQUIRE(f.d.down(p, PointerButton::Middle));
+    f.d.move({p.x - 10.0f, p.y});
+    f.d.tree().releaseCapture();
+    CHECK_FALSE(f.arr->panning());
+    const double o2 = f.arr->originTick();
+    f.d.move({p.x - 80.0f, p.y});
+    CHECK(f.arr->originTick() == o2);
+    (void)f.d.up({p.x - 80.0f, p.y}, PointerButton::Middle);
+  }
+  CHECK(f.history() == h0);
+}

@@ -435,3 +435,162 @@ TEST_CASE("ortho: CableSim holds an orthogonal cable as its path — placed only
   CHECK(sim.previousBounds(0).y1 == 180.0f);
   CHECK_FALSE(sim.awake());
 }
+
+// ---- CB.2: flow arrows (user 2026-12-09: "there should probably be two arrows in the 1/3 and 2/3 point as well as the
+// halfway point") ---------------------------------------------------------------------------------------------------
+
+namespace {
+// Every arrow of `ar` lies on a segment of p, its direction that segment's, at least `clear` from each of the path's
+// corners (the corner's arc + half an arrow).
+void checkOnStraights(const Point2* p, uint32_t n, const OrthoArrows& ar, float clear) {
+  for (uint8_t i = 0; i < ar.n; ++i) {
+    const OrthoMark& m = ar.a[i];
+    REQUIRE(m.seg + 1u < n);
+    const Point2 a = p[m.seg], b = p[m.seg + 1];
+    CHECK(m.at.x >= std::min(a.x, b.x));
+    CHECK(m.at.x <= std::max(a.x, b.x));
+    CHECK(m.at.y >= std::min(a.y, b.y));
+    CHECK(m.at.y <= std::max(a.y, b.y));
+    CHECK(m.dir == orthoDirOf(b.x - a.x, b.y - a.y));
+    for (uint32_t k = 1; k + 1 < n; ++k) CHECK(std::fabs(m.at.x - p[k].x) + std::fabs(m.at.y - p[k].y) >= clear - 1e-3f);
+    if (i > 0) CHECK(m.seg >= ar.a[i - 1].seg);  // in path order
+  }
+}
+}  // namespace
+
+TEST_CASE("ortho arrows: a long path carries three — at 1/3, 1/2 and 2/3 of its length, pointing along it") {
+  const float len = 8.0f, corner = 5.0f, margin = 10.0f;
+  {
+    const Point2 p[2] = {{0, 0}, {600, 0}};
+    const OrthoArrows ar = orthoArrows(p, 2, corner, len, margin);
+    REQUIRE(ar.n == 3);
+    CHECK(ar.a[0].at.x == doctest::Approx(200.0f));
+    CHECK(ar.a[1].at.x == doctest::Approx(300.0f));
+    CHECK(ar.a[2].at.x == doctest::Approx(400.0f));
+    for (int i = 0; i < 3; ++i) {
+      CHECK(ar.a[i].at.y == 0.0f);
+      CHECK(ar.a[i].dir == OrthoDir::Right);
+    }
+  }
+  {
+    // A Z whose legs differ: 1/3 on the first leg, 1/2 and 2/3 where they fall (the vertical, the last leg).
+    const Point2 p[4] = {{0, 0}, {240, 0}, {240, 120}, {600, 120}};  // 240 + 120 + 360 = 720
+    const OrthoArrows ar = orthoArrows(p, 4, corner, len, margin);
+    REQUIRE(ar.n == 3);
+    CHECK(ar.a[0].seg == 0);
+    CHECK(ar.a[0].at.x == doctest::Approx(240.0f - corner - kOrthoArrowClear * len));  // 1/3 = 240: the corner itself → well off its arc
+    CHECK(ar.a[1].seg == 1);
+    CHECK(ar.a[1].at.y == doctest::Approx(120.0f - corner - kOrthoArrowClear * len));  // 1/2 = 360: the second corner → back onto the vertical
+    CHECK(ar.a[1].dir == OrthoDir::Down);
+    CHECK(ar.a[2].seg == 2);
+    CHECK(ar.a[2].at.x == doctest::Approx(240.0f + 120.0f));               // 2/3 = 480: 120 along the last leg
+    checkOnStraights(p, 4, ar, corner + 0.5f * len);
+  }
+  {
+    // Leftwards and upwards: the directions follow the path.
+    const Point2 p[3] = {{0, 0}, {-300, 0}, {-300, -500}};
+    const OrthoArrows ar = orthoArrows(p, 3, corner, len, margin);
+    REQUIRE(ar.n == 3);
+    CHECK(ar.a[0].dir == OrthoDir::Left);
+    CHECK(ar.a[1].dir == OrthoDir::Up);
+    CHECK(ar.a[2].dir == OrthoDir::Up);
+    checkOnStraights(p, 3, ar, corner + 0.5f * len);
+    // An L whose halfway point is its one corner: the middle arrow would slide onto a leg that carries a third — two.
+    const Point2 l[3] = {{0, 0}, {-400, 0}, {-400, -400}};
+    const OrthoArrows al = orthoArrows(l, 3, corner, len, margin);
+    REQUIRE(al.n == 2);
+    CHECK(al.a[0].dir == OrthoDir::Left);
+    CHECK(al.a[1].dir == OrthoDir::Up);
+    checkOnStraights(l, 3, al, corner + 0.5f * len);
+  }
+}
+
+TEST_CASE("ortho arrows: never on a corner — one that lands on an arc slides to the nearest straight place, symmetric paths stay symmetric") {
+  const float len = 8.0f, corner = 5.0f, margin = 10.0f;
+  // A symmetric Z: 1/3 and 2/3 land exactly on the two corners.
+  const Point2 z[4] = {{0, 0}, {300, 0}, {300, 300}, {600, 300}};
+  const OrthoArrows ar = orthoArrows(z, 4, corner, len, margin);
+  REQUIRE(ar.n == 3);
+  const float off = corner + kOrthoArrowClear * len;  // not hugging the bend: two arrow lengths off its arc
+  CHECK(ar.a[0].seg == 0);
+  CHECK(ar.a[0].at.x == doctest::Approx(300.0f - off));  // before the first corner
+  CHECK(ar.a[1].seg == 1);
+  CHECK(ar.a[1].at.y == doctest::Approx(150.0f));        // the middle of the vertical
+  CHECK(ar.a[2].seg == 2);
+  CHECK(ar.a[2].at.x == doctest::Approx(300.0f + off));  // after the second corner
+  checkOnStraights(z, 4, ar, off);
+
+  // A sweep of shapes (Z, feedback S, U) and sizes: every arrow on a straight stretch, clear of every corner.
+  for (float w = 60.0f; w <= 700.0f; w += 37.0f)
+    for (float h = 12.0f; h <= 400.0f; h += 29.0f) {
+      const Point2 zz[4] = {{0, 0}, {0.4f * w, 0}, {0.4f * w, h}, {w, h}};
+      checkOnStraights(zz, 4, orthoArrows(zz, 4, corner, len, margin), std::min({corner + 0.5f * len, 0.5f * h + 0.5f * len}));
+      const Point2 ss[6] = {{0, 0}, {14, 0}, {14, h}, {-w, h}, {-w, 20}, {-w + 14, 20}};
+      const OrthoArrows as = orthoArrows(ss, 6, corner, len, 2.0f);
+      checkOnStraights(ss, 6, as, std::min({corner, 0.5f * h, 0.5f * std::fabs(h - 20.0f)}) + 0.5f * len);
+      for (uint8_t i = 0; i < as.n; ++i) {  // none on the short stubs' arcs: on a stretch with room for it
+        const Point2 a = ss[as.a[i].seg], b = ss[as.a[i].seg + 1];
+        CHECK(std::fabs(b.x - a.x) + std::fabs(b.y - a.y) >= len);
+      }
+    }
+}
+
+TEST_CASE("ortho arrows: a short jog carries none itself (the middle arrow goes); a short cable carries one, a tiny one none") {
+  const float len = 8.0f, corner = 5.0f, margin = 10.0f;
+  {
+    // H 143, V 14, H 143: the halfway point is the jog — its two arcs leave no straight stretch an arrow long; it
+    // would slide onto a leg that already carries one: two arrows, symmetric.
+    const Point2 p[4] = {{0, 0}, {143, 0}, {143, 14}, {286, 14}};
+    const OrthoArrows ar = orthoArrows(p, 4, corner, len, margin);
+    REQUIRE(ar.n == 2);
+    CHECK(ar.a[0].seg == 0);
+    CHECK(ar.a[0].at.x == doctest::Approx(100.0f));
+    CHECK(ar.a[1].seg == 2);
+    CHECK(ar.a[1].at.x == doctest::Approx(186.0f));
+    // A jog with room between its arcs (20: 5 + 10 + 5) carries the middle arrow.
+    const Point2 q[4] = {{0, 0}, {140, 0}, {140, 20}, {280, 20}};
+    const OrthoArrows aq = orthoArrows(q, 4, corner, len, margin);
+    REQUIRE(aq.n == 3);
+    CHECK(aq.a[1].seg == 1);
+    CHECK(aq.a[1].at.y == doctest::Approx(10.0f));
+  }
+  {
+    // Shorter than kOrthoArrowsThree arrow lengths: one, in the middle of its longest straight stretch.
+    const float total = (kOrthoArrowsThree - 1.0f) * len;
+    const Point2 s[2] = {{0, 0}, {total, 0}};
+    const OrthoArrows one = orthoArrows(s, 2, corner, len, margin);
+    REQUIRE(one.n == 1);
+    CHECK(one.a[0].at.x == doctest::Approx(0.5f * total));
+    const Point2 z[4] = {{0, 0}, {30, 0}, {30, 90}, {70, 90}};  // 160 long: the vertical is the longest
+    const OrthoArrows oz = orthoArrows(z, 4, corner, len, margin);
+    REQUIRE(oz.n == 1);
+    CHECK(oz.a[0].seg == 1);
+    CHECK(oz.a[0].at.y == doctest::Approx(45.0f));
+    CHECK(oz.a[0].dir == OrthoDir::Down);
+    // At the threshold: three.
+    const Point2 t[2] = {{0, 0}, {kOrthoArrowsThree * len, 0}};
+    CHECK(orthoArrows(t, 2, corner, len, margin).n == 3);
+  }
+  {
+    // Under kOrthoArrowOne arrow lengths: none; nor on a path whose every stretch is under an arrow long.
+    const Point2 s[2] = {{0, 0}, {(kOrthoArrowOne - 0.5f) * len, 0}};
+    CHECK(orthoArrows(s, 2, corner, len, margin).n == 0);
+    const Point2 st[6] = {{0, 0}, {12, 0}, {12, 12}, {24, 12}, {24, 24}, {96, 24}};
+    const OrthoArrows a = orthoArrows(st, 6, corner, len, 30.0f);  // (the plugs take 30 of the last leg's 72)
+    CHECK(a.n <= 1);
+    if (a.n == 1) CHECK(a.a[0].seg == 4);
+  }
+  // orthoStraightAt: a wider mark (a lane badge) by the same rule.
+  {
+    const Point2 p[4] = {{0, 0}, {40, 0}, {40, 200}, {300, 200}};
+    OrthoMark m;
+    bool slid = false;
+    REQUIRE(orthoStraightAt(p, 4, 0.08f, corner, 10.0f, 4.0f, m, &slid));  // 40 of 500: the first corner
+    CHECK(slid);
+    CHECK(((m.seg == 0 && m.at.x <= 40.0f - corner - 10.0f) || (m.seg == 1 && m.at.y >= corner + 10.0f)));
+    REQUIRE(orthoStraightAt(p, 4, 0.3f, corner, 10.0f, 4.0f, m, &slid));  // 150: on the vertical
+    CHECK_FALSE(slid);
+    CHECK(m.seg == 1);
+    CHECK(m.at.y == doctest::Approx(110.0f));
+  }
+}

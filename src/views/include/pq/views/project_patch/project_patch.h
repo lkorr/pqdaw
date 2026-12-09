@@ -307,6 +307,7 @@ struct Node {
   uint32_t areaIn = 0xFFFFFFFFu, areaOut = 0xFFFFFFFFu;
   std::vector<uint32_t> areaKids;
   float minZoom = 0.0f, boxZoom = 0.0f;
+  uint8_t level = 0;  // CB.2: how many areas it is nested in (circuit::SceneNode::level: drawn on its group's face)
   // BR.Y: between metrics::kAreaSketchZoom and kAreaDetailZoom (on-screen scale, as above) a block in an area is a
   // SKETCH (circuit::SceneNode::sketch): its box with `sketch` — its panel's equation (a Math module: the text of its
   // "equation" element), else its name — fitted legibly, its cables and sockets drawn; under kAreaSketchZoom the bare

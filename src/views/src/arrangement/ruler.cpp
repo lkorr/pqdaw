@@ -148,6 +148,7 @@ bool Ruler::resolveLocatorGrab() {
 }
 
 Cursor Ruler::cursorAt(Vec2 p) const {
+  if (view_ && view_->panning()) return Cursor::Move;  // CB.2
   if (!pressed_ && !inRange(p.x)) return Cursor::Inherit;  // TL.1: off the lanes (the canvas under it)
   const Grab g = pressed_ ? grab_.grab : hitAt(p).grab;
   switch (g) {
@@ -391,6 +392,8 @@ void Ruler::paint(PaintContext& ctx) {
 }
 
 bool Ruler::onPointer(const PointerEvent& e) {
+  // CB.2: a middle-button drag pans the arrangement from its ruler too (a strip in another view: that view's own).
+  if (view_ && strip_.empty() && view_->panPointer(e)) return true;
   const bool was = editing();
   const bool r = pointerImpl(e);
   if (view_ && editing() != was) view_->editor().dragStateChanged();  // SX.6: the clip popup hides while it runs

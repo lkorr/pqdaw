@@ -84,3 +84,66 @@ the drop's scene), and never per frame.
 - The cable being drawn out on the pointer stays a rope until it is dropped (what it is going to be is not known
   before it lands).
 - Routing round blocks.
+
+## CB.2 · thinner, three arrows, modules over cables, arrangement pan, `z5` in the node menu
+
+User 2026-12-09: "make the orthogonal cables a bit thinner"; "the arrows always happen directly in the center which
+looks weird since that's the inflection point; there should probably be two arrows in the 1/3 and 2/3 point as well as
+the halfway point"; "cables that move OVER modules; if you drag a module on top of the cable it should just sit on top
+of the cabling so you can choose to cover up or hide cabling if you want"; "in arrangement view, clicking the mouse
+button should let you drag the view around like you can in circuit view"; "typing in 'zX' in tab menu while hovering
+over a cable should give you the option to just append a z-x delay to that cable".
+
+### Look
+- Tube: `kOrthoTube` = 0.7 of a rope's width (4.5 → 3.15 world units at scale 1; never under 1 device px). Shadow, glow,
+  halo, twin-lead groove and lane grooves are in units of the tube, so they follow. Ribbon: × 1.7 as before. Lanes of a
+  bundle: `kOrthoLane` 7 → 5.5, `kOrthoLaneWide` 12 → 9.5 (the same gap between tubes). Plugs keep their size. The hit
+  width is the rope's (`cableReach`: ≥ 4 px each side). Ropes unchanged.
+- Level-of-detail thresholds (shadow from 3 px, grooves, badge) go by the width before the thinning (`CableDraw::ref`),
+  the lane grooves by the real ribbon width (≥ 4 px).
+
+### Arrows (`orthoArrows`, ortho.h — pure, unit-tested)
+- Three, at 1/3, 1/2, 2/3 of the path length; arrow half-width = tube/2 + 2.5 px, length 1.7 × that.
+- Only on straight stretches: at least the corner's radius + half an arrow from every bend, and clear of the plugs.
+- An arrow that lands on a bend slides to the nearest straight place (own segment or just past the corner; equally
+  near → away from the middle, so symmetric paths stay symmetric); if its segment has no straight stretch (a short
+  jog) it would go to the middle of the longer neighbour. A slid arrow is dropped when it lands on a segment that
+  already carries one or nearer than 3 arrow lengths to another: a Z with a short jog shows two (1/3, 2/3), an L two.
+- Shorter than 30 arrow lengths (≈ 200 px at zoom 1): one, in the middle of the longest straight stretch. Shorter than
+  7: none (as before).
+- A lane cable's count badge is placed by the same rule at 1/3 (`orthoStraightAt`) and replaces the arrow under it.
+- Arrows are static (they carry no state); the flow light runs through the whole tube as before.
+
+### Modules over cables
+- Paint order per nesting level (`SceneNode::level`; 0 = the canvas, + 1 inside a Math module's circuit area):
+  underlay (bands, opened group frames) → traces → **signal cables of the level** → bodies / faces of the level → …
+  next level … → ropes, loose cable, the under-cables' plugs → ports → overlays.
+- A signal cable's plugs are drawn after the blocks, on their ports; a plug whose port another block covers is left out.
+  A cable into a jack that sits inside its own block's face has that last stretch drawn over the face.
+- On top while held: the cable whose segment is being dragged; the cables of blocks being dragged (they go under at
+  the drop).
+- Hit test = picture: a covered stretch does not take the pointer (the block does); hover, selection, Tab / Z insert,
+  X-cut and the segment drag all go through `hitTest` / `cableAt`. A lifted block does not cover (Shift-drag splice
+  still finds the cable under it).
+- Selection / hover halo: part of the cable, so hidden under blocks too.
+- Modulation ropes: unchanged, over the blocks (they end on controls on the faces).
+- Opened group frames are backdrops: cables inside show on them, under the blocks inside; a cable merely crossing an
+  opened frame shows too (it is not a block). Closed groups / panels are blocks: they cover.
+- Cost: one cable batch per level in view + one plug batch; nothing per block. Far level of detail: unchanged (cables
+  are in the cached wire chunks, already under the node chunks and faces).
+
+### Arrangement pan
+- The circuit canvas pans with a middle-button drag (and Alt + left drag; cursor Move, no inertia). The arrangement
+  takes the middle-button drag: `ArrangementView::panPointer`, called first by `LaneCanvas`, `BottomLanes` and the
+  arrangement's own `Ruler` — horizontal through `scrollByPx` (the shared time window), vertical through the track
+  scroll view; whole device px, 1:1; the handled press captures the pointer; cursor Move while it runs; capture loss
+  ends it. No selection, no edit, no undo entry. Alt + left drag is NOT added there (Alt-drag copies clips).
+- Piano roll / clip editors: their own widgets (`NoteAreaWidget` …), no shared timeline base — not done here.
+
+### `z5` in the node menu
+- `NodeMenuOptions::typed / onTyped`: a query the opener understands is offered as the first row (unless an entry's
+  name is exactly the query, TM.1). The project patch view: `delayQuery` — `z5`, `z-5`, `z^-5`, `z⁻5` (superscript
+  digits too), 1 … `kMathMaxDelay`; row "Delay z^-5 (5 samples)", chip DELAY.
+- Chosen: a Math module added and `setMathEquation("A[-n]")` in the same composed step (`NodeChoice::equation`), then
+  exactly the menu's usual path — over a cable `insertOnEdge` (splice: one undo step; signal, lane and modulation
+  cables, inside groups / areas as any insert; not offered on a notes cable), else `spawnNode` at the pointer.

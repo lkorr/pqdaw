@@ -1089,6 +1089,38 @@ void ArrangementView::zoomAt(float anchorX, double factor) {
 
 void ArrangementView::scrollByPx(double devicePx) { setTimeView(originTick() + devicePx / devicePxPerTick(), pxPerTick_); }
 
+// CB.2: the pan drag. The costs are a scroll's: setTimeView for the time axis, the track scroll view for the rows.
+bool ArrangementView::panPointer(const PointerEvent& e) {
+  if (e.type == PointerType::Down && e.button == PointerButton::Middle) {
+    panOn_ = true;
+    panAnchored_ = false;
+    panPress_ = e.pos;
+    return true;
+  }
+  if (!panOn_) return false;
+  if (e.type == PointerType::Wheel) {  // (a wheel step mid-pan scrolls or zooms as ever: the pan goes on from there)
+    panAnchored_ = false;
+    panPress_ = e.pos;
+    return false;
+  }
+  if (e.type == PointerType::Move) {
+    if (!panAnchored_) {
+      panAnchored_ = true;
+      panOrigin_ = originTick();
+      panScrollY_ = scrollY();
+    }
+    const double dx = static_cast<double>(e.pos.x - panPress_.x);
+    const auto dy = static_cast<int32_t>(std::lround(e.pos.y - panPress_.y));
+    if (const double origin = std::max(0.0, panOrigin_ - dx / devicePxPerTick()); origin != originTick()) setTimeView(origin, pxPerTick_);
+    if (panScrollY_ - dy != scrollY()) scrollToY(panScrollY_ - dy);
+  } else if (e.type == PointerType::Up && e.button == PointerButton::Middle) {
+    panOn_ = false;
+  } else if (e.type == PointerType::Leave) {
+    return false;
+  }
+  return true;  // (another button during the pan: nothing)
+}
+
 int32_t ArrangementView::scrollY() const noexcept { return scroll_->scrollY(); }
 void ArrangementView::scrollToY(int32_t devicePx) { scroll_->scrollTo(0, devicePx); }
 

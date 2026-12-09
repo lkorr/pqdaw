@@ -3666,3 +3666,29 @@ Per display (how it was drawn → what was wrong → what changed):
   (4) The cable you are drawing out is still the hanging rope until you drop it. (5) A cable pushed aside by a drag
   keeps where it was pushed (so the bundle stays as arranged) — Tidy / double-click frees it again.
 - Not checked live in the app.
+
+## 2026-12-09 · CB.2 · thinner cables, three arrows, modules over cables, arrangement pan, `z5` 👁
+- **Thinner**: signal cables are 0.7 of their old width (glow, shadow, halo with them; lane ribbons too; bundles sit
+  5.5 apart instead of 7). They never go under 1 px, and the grab width is as generous as before. Modulation ropes
+  are unchanged.
+- **Arrows**: three per cable, at 1/3, 1/2 and 2/3 of its length, never on a bend and not hugging one (two arrow
+  lengths off the curve where there is room). Where the halfway point is a short jog or an L's corner, the middle arrow
+  is left out (two arrows). A cable under about 200 px gets one arrow, in the middle of its longest straight piece.
+  A lane ribbon's count badge takes the place of the arrow it would sit on.
+- **Modules over cables**: drag a module onto a signal cable and it covers it. The cable still visibly reaches the
+  jacks of the modules it connects (plugs are drawn on top of their own module). You cannot grab or hover a cable
+  through a module; a selected cable's glow is hidden under modules too. While you drag a cable segment, or a module
+  with its cables, those stay on top and go under when you let go. Inside a Math module's circuit area the cables lie
+  on the Math face, under the small blocks. Modulation ropes still hang over everything.
+- **Arrangement**: middle-button drag pans the view (time and tracks), like the circuit view; works on clips, empty
+  lanes, automation and the ruler, selects nothing.
+- **Node menu**: Tab, type `z5` (or `z-5`, `z^-5`) — first entry "Delay z^-5 (5 samples)": a Math module `A[-5]`.
+  Over a cable it is inserted into that cable (one undo step); elsewhere it is placed at the pointer.
+- Goldens to look at: ortho-under-module, ortho-arrows-2x (new); ortho-bundle, ortho-feedback, ortho-lanes-1x / -2x,
+  math-area-zoomed-2x, math-area-sketch-z3-1x (much cleaner: cables no longer run over the boxes), project-patch-overview.
+- Unsure, say what you prefer: (1) "the mouse button" — I took it as the middle button (what pans the circuit view).
+  Alt + left drag also pans the circuit view; I did not add that to the arrangement because Alt-drag copies clips.
+  The piano roll does not pan this way yet (separate code). (2) A cable crossing an OPENED group's frame still shows
+  on it (the frame is a backdrop, not a module); closed groups and panels cover. (3) A cable hidden completely under
+  a big module gives no hint it is there. (4) The delay entry's label is plain "z^-5", not superscripts.
+- Not checked live in the app.

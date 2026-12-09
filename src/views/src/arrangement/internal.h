@@ -979,7 +979,10 @@ public:
   explicit Ruler(std::unique_ptr<RulerAxis> axis, std::string name = "ruler");  // TL.1
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
-  void onCaptureLost() override { cancelDrag(); }
+  void onCaptureLost() override {
+    if (view_) view_->endPan();  // CB.2
+    cancelDrag();
+  }
   ui::Cursor cursorAt(ui::Vec2 p) const override;
   // Esc: drops a brace / locator drag (true when one ran).
   bool cancelDrag();

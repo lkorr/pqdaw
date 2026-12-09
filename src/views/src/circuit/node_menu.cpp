@@ -111,6 +111,7 @@ void NodeMenu::refresh() {
   rows_.clear();
   // A typed spec that names no entry exactly: offered first (Enter places it).
   specValid_ = false;
+  typed_.reset();
   if (!blank && tab_ != NodeTab::Recent) {
     std::string folded;
     for (const char ch : q)
@@ -118,6 +119,11 @@ void NodeMenu::refresh() {
     while (!folded.empty() && folded.back() == ' ') folded.pop_back();
     bool exact = false;
     for (const NodeHit& h : hits) exact = exact || c.entries[h.entry].foldedName == folded;
+    // CB.2: what the opener makes of the query, first (an exact name still ranks before it: no row then).
+    if (!exact && opt_.typed && opt_.onTyped) {
+      typed_ = opt_.typed(q);
+      if (typed_) rows_.push_back({Row::Kind::Typed, 0, NodeCategory::Atoms, true});
+    }
     if (!exact && nodeSpecValid(q, c.scope, opt_.callees)) {
       specValid_ = true;
       rows_.push_back({Row::Kind::Spec, 0, NodeCategory::Atoms, true});
@@ -183,8 +189,13 @@ bool NodeMenu::choose() {
   const std::shared_ptr<const NodeCatalog> keep = opt_.catalog;
   auto onPick = opt_.onPick;
   auto onSpec = opt_.onSpec;
+  auto onTyped = opt_.onTyped;
   const std::string spec = buf_.text();
   close();
+  if (r.kind == Row::Kind::Typed) {
+    if (onTyped) onTyped(spec);
+    return true;
+  }
   if (r.kind == Row::Kind::Spec) {
     if (onSpec) onSpec(spec);
     return true;
@@ -507,6 +518,11 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
     const bool hi = i == hi_;
     if (hi) menu_parts::rowHighlight(ctx, menu_parts::rowCell(ctx, rr));
     const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : row.compatible ? th->text.primary : th->text.disabled;
+    if (row.kind == Row::Kind::Typed && typed_) {  // CB.2
+      paint::text(ctx, f->body, rr, typed_->label, ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
+      paint::text(ctx, f->small, rr, typed_->chip, hi ? F.signal : F.ink, ui::TextAlign::Right, m.pad, m.pad + ctx.scale.px(10));
+      continue;
+    }
     if (row.kind == Row::Kind::Spec) {
       paint::text(ctx, f->body, rr, "Place  " + buf_.text(), ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
       paint::text(ctx, f->small, rr, "TYPED", hi ? F.signal : F.ink, ui::TextAlign::Right, m.pad, m.pad + ctx.scale.px(10));
@@ -558,6 +574,16 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
   ctx.dl.pushClip(pv.toRect());
   int32_t y = in.y;
   const int32_t line = ctx.scale.px(17);
+  if (hi_ >= 0 && rows_[static_cast<size_t>(hi_)].kind == Row::Kind::Typed && typed_) {  // CB.2
+    paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, typed_->label, th.text.primary, ui::TextAlign::Left);
+    y += ctx.scale.px(30);
+    for (const std::string& ln : wrap(ts, f.body, typed_->description, in.w)) {
+      paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.text.secondary, ui::TextAlign::Left);
+      y += line;
+    }
+    ctx.dl.popClip();
+    return;
+  }
   if (hi_ >= 0 && rows_[static_cast<size_t>(hi_)].kind == Row::Kind::Spec) {
     paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, buf_.text(), th.text.primary, ui::TextAlign::Left);
     y += ctx.scale.px(30);

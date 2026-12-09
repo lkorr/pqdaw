@@ -1067,6 +1067,7 @@ struct Builder {
         n.y = oy + r.y * k;
         n.frameScale = k;
         n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
+        n.level = static_cast<uint8_t>(o.level + 1);  // CB.2 (outer areas first: o's is set)
       }
       for (const uint32_t t : {o.areaIn, o.areaOut}) {
         Node& n = out.nodes[t];
@@ -1077,6 +1078,7 @@ struct Builder {
         n.h = o.areaH;
         n.scale = k;
         n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
+        n.level = static_cast<uint8_t>(o.level + 1);
         std::vector<Port>& ports = in ? n.outputs : n.inputs;
         for (size_t i = 0; i < ports.size(); ++i) ports[i].y = o.areaH * static_cast<float>(i + 1) / static_cast<float>(ports.size() + 1);
       }
