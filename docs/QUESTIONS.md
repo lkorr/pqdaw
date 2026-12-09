@@ -4550,3 +4550,14 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   which needs graph::infer to broadcast stereo → N (compiler, interpreter and JIT).
 - Choice: (a) for now — (b) reverses a decision the user made in FD.9, so it wants a yes first. Recommended: (b); about
   half a day (document + lowering + one playback case), nothing on the audio thread.
+
+## Q?-MX.16-a · `=` at the head of the last line
+Context: `name = expr` assigns on every line above the last; a single `=` is also the comparison (MX.6 alias of `==`).
+Options: (1) the last line assigns only for `out =`, so `A = B` alone stays a gate; (2) every `name =` assigns, and a
+one-line `A = B` changes meaning. Chosen (1): existing equations keep their meaning; reversible in the parser.
+
+## Q?-MX.16-b · plot of a program with a feedback line
+Context: the plot's transfer function is built from ONE expression with one `y`; a program whose line feeds back on
+itself (or loops across lines) is not one. Options: (1) no plot for such programs (as built; the circuit area shows);
+(2) extend the transfer builder to solve the lines' linear system (rational per line). Chosen (1) for now; (2) is the
+follow-up that gives the ticket's band-pass its z-plane.

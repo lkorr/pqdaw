@@ -3591,3 +3591,23 @@ Per display (how it was drawn → what was wrong → what changed):
   frequency axis (drag it = depth, Alt+click = polarity), like an EQ node's frequency; a band's dot shows its Gain's
   ring. No golden moved.
 - Not checked live in the app.
+
+## 2026-12-09 · MX.16 · Math programs (several lines), sr / nyquist, plot at display rate 👁
+- Program editor: hover a Math module's equation box: three bars appear at its right end. Click them (or press
+  Ctrl+Enter in the box): a bubble opens under the box with the whole text in a code field (line numbers, own undo).
+  Type lines `name = expression`, the last line is the output; Enter = new line, Ctrl+Enter or a click outside sets
+  it (one undo step), Esc cancels. A refused text stays open with the reason marked where it is wrong. Goldens
+  math-program-editor-1x (the bubble), math-program-face-{1x,2x} (a program's face).
+- A program's box shows its last line after "..." and keeps the bars lit; clicking anywhere on such a box opens the
+  bubble (one-line equations still type in the box). Moved goldens: math-face-typing-{1x,2x}, math-face-error-{1x,2x},
+  math-area-bypass-hover-1x (the bars show while typing / hovering).
+- Your band-pass from ticket 2026-12-08_20-51-34: opening that project now shows the module's program instead of
+  "? — a module inside feeds back on itself (y)". Its made-up names are W, m2 … m5 (your inner modules are all called
+  "Math"); rename an inner module and the line takes that name.
+- Decisions to check: (1) `A = B` on the last (or only) line is still the comparison; only `out = …` assigns there.
+  (2) Single letters are case-insensitive as before, so a line named `a` IS the letter A and cannot coexist with an
+  input A. (3) The z-plane / Response plot is shown only for programs that are one expression; a program with a
+  feedback line (your band-pass) has no plot yet.
+- `sr` and `nyquist` work in any equation (`2 * pi * A / sr`, `min(A, nyquist)`); they follow the module's Oversample.
+- Plot with cabled coefficients: now repaints every display frame the values move (orders up to 64).
+- Not checked live in the app.
