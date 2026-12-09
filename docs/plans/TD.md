@@ -198,3 +198,36 @@ alias. PolyBLEP is cheaper but audibly worse at high notes. The sine already has
   - Fallback for spectral morph and warp.
   - RtScope on the kernels; a parallel scenario if new tables are published.
 - Verification row: DSP kernels (`-Affected -Slow` + the ship link of pq_bench_dsp).
+
+## BP.1 Bypass button on every module (user 2026-12-08; after MB.2, same lane)
+User: "we need a bypass button on every module, probably in the top right".
+What exists: `Device::active` (deactivated = left out of the graph, structural, zero CPU), `SetDeviceActive`,
+`ops::setDevicesActive` / `toggleDevicesActive`, the Device Activator in the device chain's `BlockFrame` title bar, and
+the circuit view's "Device Activator" action (project_patch/view.cpp ~1934, no button). In a chain, an inactive device
+is skipped, so audio passes. In a **free circuit**, a reader of an inactive module gets `WireStatus::Inactive` and its
+own default, which is silence and not a bypass.
+- **Button.** A small power-style toggle at the **top right of every module's face** in the circuit view: stock
+  modules, user groups, meta modules, plugins, visualisers, note devices. Not on atoms. It is lit while the module is
+  active, uses the same `Toggle` Activator look as the device chain's, and has the tooltip "Bypass (on/off)". Click =
+  `toggleDevicesActive` on that module, or on the selection if the module is part of it. One undo step. It works on
+  nested modules inside an open group too.
+  - A bypassed module's face draws dimmed (the theme's disabled state). Its controls stay editable, and the button
+    stays at full strength.
+  - The device chain's activator stays where it is, so the two look and act the same.
+  - Folded or compact faces keep the button in the header's right end. Where a face has no header (compact
+    single-op Math faces), use a corner overlay that appears on hover.
+- **Semantics in a circuit (lowering).** A deactivated module whose main input and main output have the same signal
+  shape (audio → audio, stereo / lane shape included; notes → notes for note devices) **passes its main input to its
+  main output**. The readers of every other output (band jacks, Amount, Env, side outputs) get the inactive default,
+  as now. A module with no main input (oscillators, Envelope, LFO, Noise) outputs its default (silence or 0).
+  - It stays structural and zero CPU: the module is not lowered, and the wire reroutes. This is one general rule in
+    the lowering, keyed on the signal shape, not a list of module types.
+  - The Multiband Split bypassed is a pass-through on Out; its band jacks are silent.
+  - PDC: a bypassed module reports no latency.
+- Tests:
+  - Lowering: bypassed Compressor in a circuit = input to output bit-exact; bypassed oscillator = silence; bypassed
+    Multiband Split Out = input, band jacks silent; note device pass-through; nested group.
+  - Real-dispatch view test: click the top-right button on a module face → inactive, dimmed, undo restores it.
+  - Goldens for the button on a few faces (stock module, user group, compact Math).
+- Verification row: lowering plus views → `-Affected` (the lowering is shared). No `-Slow` unless the lowering's render
+  tests move. Short REVIEW.md entry.
