@@ -28,6 +28,11 @@
 //     The canonical text uses the index form: A * B + y[-1] * (1 - B), (C * A)[-1].
 //   CONSTANTS (MX.8): pi (π), tau (τ = 2π), e (Euler's number: the single letter e / E is the constant, never a
 //   variable — the 25 variables are A–D, F–Z; the canonical text prints it lower case), phi (φ, the golden ratio).
+//   MX.16: sr — the sample rate THE MODULE RUNS AT (its Oversample setting counted: 96000 in a 2× module at 48 kHz) —
+//   and nyquist = sr / 2. They are no numbers of the text: the engine reads the rate where the module runs (the `sr`
+//   atom, a constant after specialisation: it follows a device rate change and the Oversample setting), the reference
+//   reads MathExpr::rate (48000 unless set). Nothing is folded across them (A ^ sr is the general power).
+//   PROGRAMS (MX.16; docs/plans/MX.md "MX.16"): a text of several lines is a MathScript — below, "MX.16".
 //   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
 //   (2A, A(1-B), 2sin(A), (A+1)(B+1)); a constant counts as a number (2pi, 2e). Two adjacent letters (AB) are an error naming the fix (A*B).
 //   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb, and MX.8: sinh cosh
@@ -110,6 +115,9 @@ struct MathExpr {
   bool gate = false;       // the outermost operation is a comparison or logic: the output is a gate
   bool delays = false;     // MX.10: a delay (X[-n], z^-n) appears: the equation has state
   bool feedback = false;   // MX.10: y appears
+  // MX.16: what `sr` reads in the reference (mathExprReference, MathExprSimulator, the plot): the rate the module runs
+  // at. Not part of the equation (the text has no number for it; copies keep it).
+  double rate = 48000.0;
   bool uses(uint32_t letter) const noexcept { return (variables >> letter & 1u) != 0; }
 };
 
@@ -130,6 +138,12 @@ public:
   explicit MathExprSimulator(MathExpr e);
   double step(const std::array<double, kMathLetters>& values, double tolerance);
   void reset();
+  // MX.16: step() in two halves (a program's lines read each other: MathScriptSimulator) — eval() gives this sample's
+  // result from the delays' rings (a letter read only under a delay may hold anything); commit() then moves the rings
+  // on with every delay's operand of this sample (`values` complete; y = the result eval() gave).
+  double eval(const std::array<double, kMathLetters>& values, double tolerance);
+  void commit(const std::array<double, kMathLetters>& values, double tolerance);
+  void setRate(double rate) noexcept { e_.rate = rate; }
 
 private:
   MathExpr e_;
@@ -139,6 +153,7 @@ private:
   std::vector<uint32_t> at_;                   // by node: the ring's oldest slot
   std::vector<double> now_;                    // by node: this sample's delayed value
   std::vector<double> in_;                     // by delay node: its operand this sample (step's scratch)
+  double out_ = 0.0;                           // eval()'s result (commit()'s y)
 };
 
 // MX.15 (math_plot.h "transfer"): node `i`'s value from its operands' values `nodes` (by node index), under the
@@ -233,5 +248,68 @@ int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b);
 int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters);
 int32_t mathExprAddOutput(MathExpr& dst);
 void mathExprSetRoot(MathExpr& e, int32_t root);
+
+// ---- MX.16: programs (docs/plans/MX.md "MX.16") ------------------------------------------------------------------------
+// A Math module's text may have SEVERAL LINES. Every line but the last is `name = expression`; the last line is the
+// OUTPUT: an expression alone (or `out = expression`). A one-line text is the one-line program: the same parser, the
+// same lowering (a MathScript of one line is exactly its MathExpr).
+//   names     a letter followed by letters, digits or `_` (case-sensitive; a single letter is the letter A–Z, either
+//             case, as everywhere). Not a function, a constant, and / or / xor / not, e, y, z or out. A name is
+//             assigned once and must be read by a later line (or itself).
+//   reading   a name read in an expression is that line's value. An assigned name may be read as it is only BELOW its
+//             line; delayed (`name[-n]`, or anywhere under a delay) it may be read from any line — its own (feedback
+//             on that line) or one above its definition (a loop across lines: every loop holds a delay). A single
+//             letter that no line assigns is an INPUT of the module (a jack and a typed value), as in a one-line
+//             equation; a longer name nobody assigns is an error naming it. `y` is the module's Out — the last line's
+//             value — and, like any forward read, needs a delay.
+//   `=`       at the head of a line but the last, `name =` assigns; anywhere else — and on the last line unless the
+//             name is `out` — a single `=` is the comparison it always was (`A = B` alone is still a gate).
+//   lowering  modules.h "the Math module", MX.16: every line is one CHILD Math module named by its variable, holding
+//             that line's expression (MathScriptLine::expr: an ordinary MathExpr whose letters are that child's
+//             inputs — `reads` says which of them are other lines; its own name delayed is the child's `y`).
+//   text      mathScriptText: the lines as typed, canonical (each expression mathExprText with the names put back),
+//             joined by '\n'; the last line bare; parseMathScript(mathScriptText(s)) is s again.
+struct MathScriptLine {
+  std::string name;  // its variable ("" the last line: the output)
+  MathExpr expr;     // its expression as the equation of its child module
+  // Per letter of `expr`: −1 an input of the program (that same letter), else the index of the line it reads.
+  std::array<int32_t, kMathLetters> reads;
+  MathScriptLine() { reads.fill(-1); }
+};
+struct MathScript {
+  std::vector<MathScriptLine> lines;  // one or more; the last gives the output
+  uint32_t variables = 0;             // the program's inputs (bit i: letter 'A' + i)
+  bool tolerance = false, gate = false, delays = false, feedback = false;  // as MathExpr's, over all lines (gate: the last)
+  bool uses(uint32_t letter) const noexcept { return (variables >> letter & 1u) != 0; }
+  bool single() const noexcept { return lines.size() == 1; }  // a one-line equation: lines[0].expr is all of it
+  const MathExpr& output() const noexcept { return lines.back().expr; }
+};
+// `error->offset`: a byte offset into the whole text.
+std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* error = nullptr);
+std::string mathScriptText(const MathScript& s);
+// The last line of a (canonical) text, and how many lines it has.
+std::string_view mathScriptLastLine(std::string_view text) noexcept;
+size_t mathScriptLineCount(std::string_view text) noexcept;
+// The program as ONE expression (every name replaced by its line), or nullopt when it has none: a line but the last
+// feeds back on itself, or a line is read above its definition. (The plot, and a program printed inside another.)
+std::optional<MathExpr> mathScriptFlatten(const MathScript& s);
+// One line's expression with its letters printed as the names they read (`names[l]` empty: the letter) and its `y` as
+// `output` (empty: y) — the circuit's printer builds lines from parts (modules.cpp).
+std::string mathExprTextNamed(const MathExpr& e, const std::array<std::string, kMathLetters>& names, std::string_view output);
+// The reference of a program, one sample per step (MathExprSimulator per line: the same rules; a line read above its
+// definition is read from its last samples).
+class MathScriptSimulator {
+public:
+  explicit MathScriptSimulator(const MathScript& s);
+  double step(const std::array<double, kMathLetters>& values, double tolerance);
+  void reset();
+  void setRate(double rate) noexcept;
+  double line(size_t i) const noexcept { return now_[i]; }  // line i's value at the last step
+
+private:
+  std::vector<MathExprSimulator> sims_;
+  std::vector<std::array<int32_t, kMathLetters>> reads_;
+  std::vector<double> now_;
+};
 
 }  // namespace pq::doc

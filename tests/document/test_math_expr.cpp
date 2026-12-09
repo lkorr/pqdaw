@@ -725,3 +725,228 @@ TEST_CASE("MX.10 reference with state: the simulator is the difference equation 
   CHECK(ref("A[-1] + A", 2.0) == 2.0);
   CHECK(ref("A * B + y[-1] * (1 - B)", 2.0, 0.5) == 1.0);
 }
+
+// ---- MX.16: sr / nyquist; programs -----------------------------------------------------------------------------------
+namespace {
+std::array<double, kMathLetters> lettersOf(std::initializer_list<std::pair<char, double>> vs) {
+  std::array<double, kMathLetters> v{};
+  for (const auto& [l, x] : vs) v[static_cast<size_t>(l - 'A')] = x;
+  return v;
+}
+MathScript script(std::string_view text) {
+  MathExprError err;
+  const std::optional<MathScript> s = parseMathScript(text, &err);
+  REQUIRE_MESSAGE(s.has_value(), std::string(text) << ": " << err.message << " at " << err.offset);
+  return *s;
+}
+std::string scriptError(std::string_view text, size_t* at = nullptr) {
+  MathExprError err;
+  const std::optional<MathScript> s = parseMathScript(text, &err);
+  CHECK_MESSAGE(!s.has_value(), std::string(text));
+  if (at != nullptr) *at = err.offset;
+  return s ? std::string() : err.message;
+}
+// The band-pass of bug 2026-12-08_20-51-34 as its user would type it.
+constexpr const char* kBandpass =
+    "W = 2 * pi * A / sr\n"
+    "alpha = sin(W) / (2 * Q)\n"
+    "b1 = -2 * cos(W) / (1 + alpha)\n"
+    "a2 = (1 - alpha) / (1 + alpha)\n"
+    "ap = a2 * X + b1 * X[-1] + X[-2] - b1 * ap[-1] - a2 * ap[-2]\n"
+    "X - ap";
+}  // namespace
+
+TEST_CASE("MX.16 constants: sr is the rate the module runs at and nyquist half of it — read from MathExpr::rate by the "
+          "reference, an `sr` atom (nothing folded across it) in the compiled program; they print back") {
+  const MathExpr e = *parseMathExpr("2 * pi * A / sr");
+  CHECK(mathExprText(e) == "2 * pi * A / sr");
+  CHECK(mathExprReference(e, lettersOf({{'A', 1000.0}}), 0.0) == doctest::Approx(2.0 * std::numbers::pi * 1000.0 / 48000.0));
+  MathExpr at96 = e;
+  at96.rate = 96000.0;
+  CHECK(mathExprReference(at96, lettersOf({{'A', 1000.0}}), 0.0) == doctest::Approx(2.0 * std::numbers::pi * 1000.0 / 96000.0));
+  const MathExpr n = *parseMathExpr("min(A, nyquist)");
+  CHECK(mathExprText(n) == "min(A, nyquist)");
+  CHECK(mathExprReference(n, lettersOf({{'A', 30000.0}}), 0.0) == 24000.0);
+  at96 = n;
+  at96.rate = 96000.0;
+  CHECK(mathExprReference(at96, lettersOf({{'A', 30000.0}}), 0.0) == 30000.0);
+  // Either case is the constant (as pi is); S * R is still the product of two inputs.
+  CHECK(mathExprText(*parseMathExpr("A / SR")) == "A / sr");
+  CHECK(mathExprText(*parseMathExpr("S * R")) == "S * R");
+  CHECK(parseMathExpr("S * R")->uses('S' - 'A'));
+  CHECK_FALSE(parseMathExpr("A / sr")->uses('S' - 'A'));
+  // Compiled: one sr atom; 2 * pi folds, nothing folds with the rate; no guard on the division by it.
+  const MathProgram p = mathExprCompile(e);
+  CHECK(p.count("sr") == 1);
+  CHECK(p.count("div") == 1);
+  CHECK(p.atomCount() == 3);  // sr, mul (A × 2π), div
+  const MathProgram half = mathExprCompile(n);
+  CHECK(half.count("sr") == 1);
+  CHECK(half.count("mul") == 1);  // nyquist = sr × 0.5
+  // A constant expression of the rate alone is a program too (no letter: one module, no inputs).
+  const MathProgram alone = mathExprCompile(*parseMathExpr("1 / sr"));
+  CHECK(alone.count("sr") == 1);
+  // A ^ 2 is still the true power; A ^ sr the general one (the exponent is no constant of the text).
+  CHECK(mathExprCompile(*parseMathExpr("A ^ 2")).count("pow") == 0);
+  CHECK(mathExprCompile(*parseMathExpr("A ^ (sr / 24000)")).count("pow") == 1);
+  // One module per operation: the rate stays in its module's text, as pi does.
+  const MathModules m = mathExprModules(*parseMathExpr("sin(2 * pi * A / sr)"));
+  REQUIRE(m.nodes.size() == 3);
+  CHECK(mathExprText(m.nodes[0].equation) == "2 * pi * A");
+  CHECK(mathExprText(m.nodes[1].equation) == "A / sr");
+  CHECK(mathExprText(m.nodes[2].equation) == "sin(A)");
+  // The simulator follows its rate.
+  MathExprSimulator sim(e);
+  sim.setRate(44100.0);
+  CHECK(sim.step(lettersOf({{'A', 441.0}}), 0.0) == doctest::Approx(2.0 * std::numbers::pi / 100.0));
+}
+
+TEST_CASE("MX.16 programs: a text of several lines — name = expression, the last line the output; a one-line text is the "
+          "same thing as its equation; the canonical text parses to itself") {
+  {
+    const MathScript s = script("A * (1 - B)");
+    CHECK(s.single());
+    CHECK(mathScriptText(s) == "A * (1 - B)");
+    CHECK(mathExprText(s.output()) == "A * (1 - B)");
+    CHECK(s.variables == parseMathExpr("A * (1 - B)")->variables);
+  }
+  {
+    // `=` alone on the one (the last) line is the comparison it always was; out = … is the output written out.
+    const MathScript s = script("A = B");
+    CHECK(s.single());
+    CHECK(s.gate);
+    CHECK(s.tolerance);
+    CHECK(mathScriptText(s) == "A == B");
+    CHECK(mathScriptText(script("out = A * 2")) == "A * 2");
+  }
+  const MathScript s = script(kBandpass);
+  REQUIRE(s.lines.size() == 6);
+  CHECK(s.lines[0].name == "W");
+  CHECK(s.lines[1].name == "alpha");
+  CHECK(s.lines[4].name == "ap");
+  CHECK(s.lines[5].name.empty());
+  // The inputs: A (the cutoff), Q, X. W is a line, so no input.
+  CHECK(s.variables == ((1u << 0) | (1u << ('Q' - 'A')) | (1u << ('X' - 'A'))));
+  CHECK(s.delays);
+  CHECK(s.feedback);
+  CHECK_FALSE(s.gate);
+  // Each line is its child module's equation: its letters are that module's inputs.
+  CHECK(mathExprText(s.lines[0].expr) == "2 * pi * A / sr");
+  CHECK(mathExprText(s.lines[1].expr) == "sin(W) / (2 * Q)");
+  CHECK(s.lines[1].reads['W' - 'A'] == 0);
+  CHECK(s.lines[1].reads['Q' - 'A'] == -1);
+  CHECK(mathExprText(s.lines[2].expr) == "-2 * cos(W) / (1 + A)");  // alpha: its first letter, free on this line
+  CHECK(s.lines[2].reads[0] == 1);
+  CHECK(mathExprText(s.lines[4].expr) == "A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]");  // its own name: y
+  CHECK(s.lines[4].reads[0] == 3);
+  CHECK(s.lines[4].reads[1] == 2);
+  CHECK(s.lines[4].expr.feedback);
+  CHECK(mathExprText(s.lines[5].expr) == "X - A");
+  CHECK(s.lines[5].reads[0] == 4);
+  const std::string text = mathScriptText(s);
+  CHECK(text == std::string(kBandpass));
+  CHECK(mathScriptText(script(text)) == text);
+  CHECK(mathScriptLineCount(text) == 6);
+  CHECK(mathScriptLastLine(text) == "X - ap");
+  CHECK(mathScriptLineCount("A * B") == 1);
+  // Typed loosely: spaces, blank lines, lower-case single letters, a name taking a letter an input uses.
+  const MathScript loose = script("  w=2pi*a/sr \n\n gain_1 = g*w\r\nout = gain_1 + G[-1]");
+  CHECK(mathScriptText(loose) == "W = 2 * pi * A / sr\ngain_1 = G * W\ngain_1 + G[-1]");
+  CHECK(mathExprText(loose.lines[2].expr) == "A + G[-1]");  // gain_1 cannot be G here: A
+  CHECK(loose.lines[2].reads[0] == 1);
+  CHECK(loose.lines[2].reads['G' - 'A'] == -1);
+}
+
+TEST_CASE("MX.16 programs: what is refused, with the place") {
+  size_t at = 0;
+  CHECK(scriptError("x1 = A * 2\nfoo + x1", &at) == "'foo' is not defined: a line foo = ... above gives it a value");
+  CHECK(at == 11);
+  CHECK(scriptError("A * 2\nB", &at) == "a line above the last needs a name: name = ...");
+  CHECK(at == 0);
+  CHECK(scriptError("sin = A\nsin + 1").find("is a function") != std::string::npos);
+  CHECK(scriptError("pi = A\nA").find("is a constant") != std::string::npos);
+  CHECK(scriptError("sr = A\nA").find("is a constant") != std::string::npos);
+  CHECK(scriptError("y = A\nA").find("y is the module's output") != std::string::npos);
+  CHECK(scriptError("e = A\nA").find("Euler") != std::string::npos);
+  CHECK(scriptError("out = A\nout + 1").find("out is the last line") != std::string::npos);
+  CHECK(scriptError("g = A\ng = B\ng") == "'G' has a line already");
+  CHECK(scriptError("g = A\nB", &at) == "'G' is never read: nothing reaches the output from it");
+  CHECK(at == 0);
+  CHECK(scriptError("g = A + g\ng") == "'G' in its own line needs a delay (G[-1])");
+  CHECK(scriptError("u = v + A\nv = u * 2\nv", &at).find("'V' gets its value on a later line") != std::string::npos);
+  CHECK(at == 4);
+  CHECK(scriptError("u = y + A\nu").find("'y' gets its value on a later line") != std::string::npos);
+  CHECK(scriptError("g =\ng", &at) == "nothing after =");
+  CHECK(scriptError("g = A +\ng", &at).find("a value expected") != std::string::npos);
+  CHECK(at == 7);
+  CHECK(scriptError("\n \n") == "the equation is empty");
+}
+
+TEST_CASE("MX.16 programs: the reference — the band-pass program is the recurrence written out; a feed-forward program "
+          "is one expression (flatten); a line with feedback of its own has none") {
+  const MathScript s = script(kBandpass);
+  MathScriptSimulator sim(s);
+  double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0, worst = 0.0, peak = 0.0;
+  for (uint32_t n = 0; n < 4096; ++n) {
+    const double x = std::sin(2.0 * std::numbers::pi * 440.0 * n / 48000.0);
+    const double fc = 300.0 + 4000.0 * (0.5 + 0.5 * std::sin(2.0 * std::numbers::pi * 3.0 * n / 48000.0)), q = 2.0;
+    const double w = 2.0 * std::numbers::pi * fc / 48000.0, alpha = std::sin(w) / (2.0 * q);
+    const double b = -2.0 * std::cos(w) / (1.0 + alpha), a = (1.0 - alpha) / (1.0 + alpha);
+    const double ap = a * x + b * x1 + x2 - b * y1 - a * y2;
+    x2 = x1, x1 = x, y2 = y1, y1 = ap;
+    const double got = sim.step(lettersOf({{'A', fc}, {'Q', q}, {'X', x}}), 0.0);
+    worst = std::max(worst, std::fabs(got - (x - ap)));
+    peak = std::max(peak, std::fabs(got));
+    if (n == 100) CHECK(sim.line(0) == doctest::Approx(w));
+  }
+  CHECK(worst < 1e-12);
+  CHECK(peak > 0.1);
+  CHECK_FALSE(mathScriptFlatten(s).has_value());  // ap feeds back on itself: no single expression with one y
+  // sr follows the simulator's rate.
+  MathScriptSimulator at96(s);
+  at96.setRate(96000.0);
+  (void)at96.step(lettersOf({{'A', 1000.0}, {'Q', 1.0}, {'X', 0.0}}), 0.0);
+  CHECK(at96.line(0) == doctest::Approx(2.0 * std::numbers::pi * 1000.0 / 96000.0));
+  // Feed-forward: one expression.
+  const MathScript ff = script("g = A * 2\nh = g + B[-1]\nh * g - y[-1]");
+  const std::optional<MathExpr> flat = mathScriptFlatten(ff);
+  REQUIRE(flat.has_value());
+  CHECK(mathExprText(*flat) == "(A * 2 + B[-1]) * (A * 2) - y[-1]");
+  MathScriptSimulator a(ff);
+  MathExprSimulator b(*flat);
+  for (uint32_t n = 0; n < 64; ++n) {
+    const auto v = lettersOf({{'A', std::sin(0.3 * n)}, {'B', std::cos(0.7 * n)}});
+    CHECK(a.step(v, 0.0) == doctest::Approx(b.step(v, 0.0)).epsilon(1e-12));
+  }
+}
+
+TEST_CASE("MX.16 programs: lines that read each other delayed (a loop across lines) — the trapezoidal state-variable "
+          "filter, two states that feed each other, against the recurrence") {
+  // Simper's SVF: v1 the band-pass, v2 the low-pass; s1, s2 the two integrator states.
+  const MathScript s = script("g = tan(pi * A / sr)\n"
+                              "k = 1 / Q\n"
+                              "d = 1 / (1 + g * (g + k))\n"
+                              "v3 = X - s2[-1]\n"
+                              "v1 = d * (s1[-1] + g * v3)\n"
+                              "v2 = s2[-1] + g * v1\n"
+                              "s1 = 2 * v1 - s1[-1]\n"
+                              "s2 = 2 * v2 - s2[-1]\n"
+                              "v1");
+  CHECK(mathScriptText(script(mathScriptText(s))) == mathScriptText(s));
+  CHECK_FALSE(mathScriptFlatten(s).has_value());
+  MathScriptSimulator sim(s);
+  double s1 = 0.0, s2 = 0.0, worst = 0.0, peak = 0.0;
+  for (uint32_t n = 0; n < 4096; ++n) {
+    const double x = n % 97 == 0 ? 1.0 : 0.0;
+    const double fc = 200.0 + 18000.0 * (n % 16) / 16.0, q = 4.0;  // a new cutoff every sample, across the band
+    const double g = std::tan(std::numbers::pi * fc / 48000.0), k = 1.0 / q, d = 1.0 / (1.0 + g * (g + k));
+    const double v3 = x - s2, v1 = d * (s1 + g * v3), v2 = s2 + g * v1;
+    s1 = 2.0 * v1 - s1, s2 = 2.0 * v2 - s2;
+    const double got = sim.step(lettersOf({{'A', fc}, {'Q', q}, {'X', x}}), 0.0);
+    worst = std::max(worst, std::fabs(got - v1));
+    peak = std::max(peak, std::fabs(got));
+  }
+  CHECK(worst < 1e-12);
+  CHECK(peak > 0.05);
+  CHECK(peak < 4.0);  // (and it stays bounded under the every-sample jumps that blow the direct form up: bug 2026-12-08_20-35-18)
+}
