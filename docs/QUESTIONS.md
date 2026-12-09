@@ -4567,3 +4567,22 @@ Context: the plot's transfer function is built from ONE expression with one `y`;
 itself (or loops across lines) is not one. Options: (1) no plot for such programs (as built; the circuit area shows);
 (2) extend the transfer builder to solve the lines' linear system (rational per line). Chosen (1) for now; (2) is the
 follow-up that gives the ticket's band-pass its z-plane.
+
+## Q?-PF.9-a · keeping the audio path's memory resident
+Context: ticket 2026-12-08_20-53-17 (dropouts while dragging Fold, "CPU 12 %") did not reproduce: same project, same
+gesture, same device (FL Studio ASIO, 1024) → callback mean 0.11 ms, max 0.32 ms of 21.3 ms, no compile, no late
+buffer. The ticket's own numbers: gaps of up to 94 ms between callbacks with every buffer filled, and the process's
+working set at 76.6 MB of 1450 MB private (a fresh run holds ≈ 275 MB): the OS was trimming the process, i.e. the
+machine was short of memory, and the device thread stalls on page faults. Options: (1) nothing — the bug report now
+prints the callback statistics, so the next such ticket says whether the callback ran long or arrived late; (2) a hard
+working-set minimum while a stream runs (SetProcessWorkingSetSizeEx, e.g. 512 MB): the engine's pages stay resident,
+other processes page first; (3) VirtualLock on the engine's arenas, tables and JIT code only (precise, every allocator
+on the audio path has to take part). Chosen (1): (2) / (3) cannot be verified without reproducing the memory pressure,
+and they change what the rest of the machine gets; the user decides.
+
+## Q?-PF.9-b · a longer z1 chain inside feedback loops
+Context: optimise() writes a constant `delay_whole` of ≤ 4 samples as z1s. In a feedback loop the chain still wins at
+8 and 16 samples (0.71 vs 1.75, 0.89 vs 1.45 ns / sample: the loop runs per sample with its state in registers instead
+of in sub-blocks of n frames with a kernel call each); feed-forward the delay line wins from 5 up. Options: (1) one
+threshold, 4, where the feed-forward forms meet; (2) 16 for a delay inside a cycle — a loop that also holds kernel-call
+ops (filters, tables) would then run them per frame instead of per sub-block. Chosen (1): no loss anywhere.
