@@ -83,6 +83,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "widen",
       // TD.1: the transient detector (ST4b's).
       "transient",
+      // MB.1: the Multiband Split's crossover tree.
+      "crossover",
       // MX.7a: the n-signal analysis tap.
       "trace_tap",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).

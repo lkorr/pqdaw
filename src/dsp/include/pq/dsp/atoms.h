@@ -286,6 +286,17 @@
 //                                     Spl (read once per call). One lane only. State: TransientState (fixed size; the
 //                                     rate's coefficients from StateInit::sampleRate). Silence: a Memory atom whose
 //                                     state decays (hasDecayState): flushed, a silent input gives out 0, bang false.
+//   crossover (xL, xR, bands, slope, f1, f2, f3, f4) → (b1, b1r, b2, b2r, b3, b3r, b4, b4r, b5, b5r)
+//                                     MB.1 (kernels_crossover.cpp; pq/dsp/crossover.h, docs/plans/TD.md "MB.1"): the
+//                                     Multiband Split's phase-compensated crossover tree — `bands` (2 … 5) bands at
+//                                     f1 < … (bands − 1 of them, Hz; sanitised per sample: ≥ 1/6 octave apart in
+//                                     20 Hz … 20 kHz), `slope` 6 | 12 | 24 dB/oct (one-pole split | LR2 | LR4, Simper
+//                                     TPT SVF sections), L and R in one SSE2 double pair. Band b's pair is (bb, bbr);
+//                                     the pairs past `bands` are written 0. The bands sum to an allpass of the input
+//                                     (exactly the input at 6 dB/oct). xL, xR, f1 … f4 blocks; bands, slope Spl
+//                                     (structural consts). One lane only. State: CrossoverState (fixed size; a change
+//                                     of bands or slope restarts the sections at rest). Silence: a Memory atom whose
+//                                     state decays (hasDecayState).
 // Tuning (T2.6, SPEC §3.3; pq/dsp/tuning_table.h):
 //   tuning_hz (degree, equave, hz, cents, generator, period, stretch, reference) → (hz, cents)
 //                                     the pitch of Degree `degree` of equave `equave` in the resource's EDO / MOS
@@ -471,6 +482,8 @@ enum class Atom : uint16_t {
   TraceTap,
   // TD.1: the transient detector (see "Stereo" above; appended)
   Transient,
+  // MB.1: the Multiband Split's crossover tree (see "Stereo" above; appended)
+  Crossover,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

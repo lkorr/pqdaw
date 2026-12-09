@@ -155,6 +155,8 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     // TD.1 (kernels_transient.cpp): xL, xR blocks; threshold, retrigger (frames), focus (Hz) Spl → out, bang (1 lane only).
     {"transient", 5, 2, false, false, 0, kB1, 0, kB2 | kB3 | kB4, sizeof(TransientState), Resource::None, false, false,
      true},
+    // MB.1 (kernels_crossover.cpp): xL, xR blocks; bands, slope Spl (structural); f1 … f4 blocks → 5 stereo pairs (1 lane only).
+    {"crossover", 8, 10, false, false, 0, 0, 0, kB2 | kB3, sizeof(CrossoverState), Resource::None, false, false, true},
 };
 
 bool isDelay(Atom a) noexcept {
@@ -251,6 +253,7 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   if (KernelFn f = findConvolveKernel(a, lanes)) return f;  // CV.1
   if (KernelFn f = findWidenKernel(a, lanes, spec)) return f;  // SI.1
   if (KernelFn f = findTransientKernel(a, lanes)) return f;  // TD.1
+  if (KernelFn f = findCrossoverKernel(a, lanes)) return f;  // MB.1
   return findTableKernel(a, lanes, spec);
 }
 
@@ -310,6 +313,7 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::Convolve: return {LaneState::Whole, 0};  // CV.1: one lane only (its engine is the slot's)
     case Atom::Widen: return {LaneState::Whole, 0};     // SI.1: one lane only
     case Atom::Transient: return {LaneState::Whole, 0};  // TD.1: one lane only
+    case Atom::Crossover: return {LaneState::Whole, 0};  // MB.1: one lane only
     case Atom::TruePeak: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(TruePeakState))};  // DY.5: h[k·8 + lane]
     case Atom::OversampleUp:
     case Atom::OversampleDown:
@@ -385,6 +389,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Convolve: return {R::Memory, i0 | i1, 0};  // CV.1: its silence count (decayStateSmall)
     case Atom::Widen: return {R::Memory, i0 | i1, 0};     // SI.1: its lines decay (decayStateSmall), whatever g
     case Atom::Transient: return {R::Memory, i0 | i1, 0};  // TD.1: its envelopes decay; flushed, out 0 and no bang
+    case Atom::Crossover: return {R::Memory, i0 | i1, 0};  // MB.1: its sections decay; flushed, every band 0
     case Atom::Z1Read:
     case Atom::DelayReadLinear:
     case Atom::DelayReadCubic:
@@ -415,7 +420,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 
 bool hasDecayState(Atom a) noexcept {  // RT-safe
   return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve ||
-         a == Atom::Widen || a == Atom::Transient;
+         a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -427,6 +432,7 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Convolve: return detail::convolveStateSmall(state);  // CV.1: silent for the engine's tail
     case Atom::Widen: return detail::widenStateSmall(state, eps, historySmall);  // SI.1
     case Atom::Transient: return detail::transientStateSmall(state, eps);  // TD.1
+    case Atom::Crossover: return detail::crossoverStateSmall(state, eps);  // MB.1
     default: return false;
   }
 }
@@ -439,6 +445,7 @@ bool decayStateFlush(Atom a, void* state) noexcept {  // RT-safe
     case Atom::TruePeak: return detail::truePeakStateFlush(state);
     case Atom::Widen: return detail::widenStateFlush(state);  // SI.1
     case Atom::Transient: return detail::transientStateFlush(state);  // TD.1
+    case Atom::Crossover: return detail::crossoverStateFlush(state);  // MB.1
     default: return false;
   }
 }
@@ -727,6 +734,7 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     }
     case Atom::Widen: detail::widenStateInit(state, init.sampleRate); break;  // SI.1
     case Atom::Transient: detail::transientStateInit(state, init.sampleRate); break;  // TD.1
+    case Atom::Crossover: detail::crossoverStateInit(state, init.sampleRate); break;  // MB.1
     case Atom::WavetablePos: static_cast<WavetablePosState*>(state)->group = init.voiceGroup; break;
     case Atom::VoiceTap: static_cast<VoiceTapState*>(state)->group = init.voiceGroup; break;
     case Atom::SamplerWarp: static_cast<SamplerWarpState*>(state)->group = init.voiceGroup; break;  // SM.5

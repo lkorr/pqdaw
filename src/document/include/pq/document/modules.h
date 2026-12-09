@@ -66,7 +66,8 @@ enum class ModuleKind : uint8_t {
   EnvelopeFollower,                         // EF.1
   Convolution,                              // CV.1
   StereoImager,                             // SI.1
-  TransientDetector                         // TD.1
+  TransientDetector,                        // TD.1
+  MultibandSplit                            // MB.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -526,6 +527,56 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 // Focus; Amount (modsource + jack) and Bang (Out's jack); Lookahead chips; the Sidechain section. Sleep: the atom's state decays under silence and is flushed
 // (Amount exactly 0, no bang); with nothing reading the outputs nothing is scheduled.
 BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+// ---- MB.1: the Multiband Split (docs/plans/TD.md "MB.1"; pq/dsp/crossover.h) -----------------------------------------
+// module:multiband_split: a stereo input split into 2 … 5 bands (the group setting kMultibandBandsSetting; default 3),
+// each band an OUTPUT of its own — a pass-through child group whose main output is the band's jack on the panel and
+// whose members are the band's value blocks Gain (±24 dB), Mute and Solo (0 / 1 switches: params, automatable). A band
+// IS its child group (a stable id); its name is a label from its position for the count (2 bands: Low, High; 3: Low,
+// Mid, High; 4: Low, Low-Mid, High-Mid, High; 5: Low, Low-Mid, Mid, High-Mid, High), renamed when the count changes.
+// Inside, atom and value blocks only: channel L / R → the native `crossover` atom (pq/dsp/atoms.h "Stereo": the
+// phase-compensated LR tree, `bands` a const setting, `slope` the Slope value block (6 | 12 | 24 dB/oct, a structural
+// value: lower.h "Structural value blocks"), f1 … the Crossover value blocks (20 Hz … 20 kHz, octave law; the atom keeps
+// them ≥ 1/6 octave apart, clamped per sample) → per band pack(L, R) → `gain` (smoothed) by Gain · (1 − Mute) ·
+// (1 − any Solo · (1 − Solo)) → the band's child group. Every band's output also goes into Out (the group's main output
+// is their sum: the input through the crossovers' allpasses, shaped by the gains, mutes and solos). Stereo-bound
+// (stereoInput): on a cable of stereo lanes it runs once per lane (lane_replicate), every band jack carrying the lanes.
+// Roles (kMultibandRoleSetting, by POSITION; never by name): the Slope, the Crossover value blocks (Crossover + c, lowest
+// first), the band child groups (Band + b, lowest first) and their Gain / Mute / Solo.
+// ops::setMultibandBands changes the count without destroying work (one undo step; orchestrator, QUESTIONS Q?-MB.1-a):
+// ADDING a band splits the widest band (in octaves; the outer bands bounded at 20 Hz / 20 kHz) with a new crossover at
+// its log-centre — every band keeps its group (cables, Gain / Mute / Solo, automation) and every crossover its value;
+// the split band stays the lower half, the new band (a fresh group) is its upper half. REMOVING a band drops the TOP
+// band: its group with its cables and the highest crossover go, the band below extends to 20 kHz. The default
+// frequency tables (2: 500 Hz; 3: 200 / 2 kHz; 4: 125 / 450 / 3.5 kHz; 5: 100 / 400 / 1.5 k / 5 kHz) are a fresh
+// module's only.
+inline constexpr std::string_view kMultibandBandsSetting = "multibandBands";
+inline constexpr std::string_view kMultibandRoleSetting = "multibandRole";
+inline constexpr uint32_t kMultibandMaxBands = 5;
+enum class MultibandRole : uint8_t { None = 0, Slope = 1, Crossover = 10, Band = 20, Gain = 30, Mute = 31, Solo = 32 };
+// The name index (0 Low, 1 Low-Mid, 2 Mid, 3 High-Mid, 4 High) of band b (0 = lowest) of `bands`, and that name.
+uint32_t multibandNameIndex(uint32_t bands, uint32_t b) noexcept;
+std::string_view multibandName(uint32_t nameIndex) noexcept;
+std::string multibandCrossoverName(uint32_t c);  // "Crossover 1" …
+struct MultibandBand {
+  DeviceId group, gain, mute, solo;
+  bool valid() const noexcept { return group.valid(); }
+};
+struct MultibandInfo {
+  DeviceId group;
+  uint32_t bands = 3;
+  DeviceId slope;
+  std::array<DeviceId, kMultibandMaxBands - 1> crossover{};  // by position (lowest first)
+  std::array<MultibandBand, kMultibandMaxBands> band{};       // by position (lowest first)
+};
+std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group);
+// The inside for `bands` (without the group device): `keep` (may be null) names the Slope, crossovers and band groups
+// that stay, by their NEW position (not rebuilt, only wired; their roles and names are the caller's to update); a
+// crossover position without one is made at `hz[c]` (empty: the count's default); `roles` gets every role of the result.
+BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const MultibandInfo* keep, MultibandInfo& roles,
+                         std::span<const double> hz = {});
+Panel multibandPanel(const MultibandInfo& roles);
+BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 
 // ---- MX.2 / MX.6: the Math module (docs/plans/MX.md "Semantics", "MX.6 / MX.7"; pq/document/math_expr.h) ------------
 // A group computing ONE TYPED EQUATION of up to 26 inputs (math_expr.h: the grammar and what every operator and function

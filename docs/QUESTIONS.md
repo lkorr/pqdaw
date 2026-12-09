@@ -4499,3 +4499,18 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
   devices) opens on All, by the entries' compatibility (no per-filter rule). Recent drops atoms only while the query
   is empty. An exact name match (case-folded) comes first, atoms included (coordinator, 2026-12-08), after the
   compatible-first split.
+
+## Q?-MB.1-a · 2026-12-08 · MB.1 · Multiband Split: what Out carries, what a band-count change keeps
+- Context: the spec gives one output per band and nothing for the group's own main output; it says ports come and go
+  with the band count "like Math's" but not what happens to the bands and crossovers that exist.
+- Out (worker's choice, accepted by the orchestrator): the sum of the bands after Gain / Mute / Solo — on a chain the
+  module is a multiband gain stage, flat (an allpass) at its defaults.
+- Band count (DECIDED BY THE ORCHESTRATOR, 2026-12-08; it replaced the worker's keep-by-name rule): a change must not
+  destroy work. A band is its child group (a stable id); names are labels recomputed from position. Adding a band splits
+  the widest band (in octaves, the outer bands bounded at 20 Hz / 20 kHz) with a new crossover at its log-centre
+  (≥ 1/6 octave from its edges): every band keeps its group, cables, Gain / Mute / Solo and automation, every crossover
+  its frequency; the split band keeps its cables on the lower half, the new band is a fresh group (0 dB, unmuted) on the
+  upper. Removing a band drops the TOP band: the highest crossover goes, the band below reaches 20 kHz, the top band's
+  group goes with its cables (one undo step restores all). The default frequency tables are a fresh module's only.
+- The count is a group setting changed by the panel's chip (ops::setMultibandBands), not a value block: ports cannot
+  appear from a knob.

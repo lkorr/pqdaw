@@ -22,6 +22,7 @@
 #include <functional>
 
 #include "lanes_fixture.h"
+#include "pq/document/modules.h"
 #include "pq/meta/imager.h"
 
 using namespace pq;
@@ -97,6 +98,8 @@ struct Case {
   Make make;
   Edit edit;
   uint32_t blocks = 150;
+  // MB.1: the block whose main output is read (null: the module's): a Multiband Split's band jack.
+  std::function<DeviceId(const Circuit&, DeviceId)> output;
 };
 
 void run(Song& s, const ops::EditResult& e) {
@@ -137,7 +140,7 @@ Out onLanes(const Case& k, uint32_t lane, const std::function<void(Song&, const 
   for (uint32_t i = 0; i < n; ++i) c.wire(source(c, i), "out", p.lane[i], kMainPort);
   const DeviceId m = k.make(c);
   const WireId in = c.wire(p.group, kMainPort, m, kMainPort);
-  const LaneModuleRoles u = lanes(c, LaneModule::Unpack, n, true, m, kMainPort);
+  const LaneModuleRoles u = lanes(c, LaneModule::Unpack, n, true, k.output ? k.output(c, m) : m, kMainPort);
   c.out(u.lane[lane], "out");
   s.place(c.set);
   Out o;
@@ -157,7 +160,8 @@ Out alone(const Case& k, uint32_t lane, const std::function<void(Song&, const Ci
   Circuit c(ids);
   const DeviceId m = k.make(c);
   c.wire(source(c, lane), "out", m, kMainPort);
-  c.out(pair(c, channel(c, m, kMainPort, 0), channel(c, m, kMainPort, 1)), "out");
+  const DeviceId o0 = k.output ? k.output(c, m) : m;
+  c.out(pair(c, channel(c, o0, kMainPort, 0), channel(c, o0, kMainPort, 1)), "out");
   s.place(c.set);
   Out o;
   o.module = pastedOf(s, c, m);
@@ -234,6 +238,37 @@ Case convolutionCase() {
               stock<ConvolutionOptions>([](IdSource& i, const ConvolutionOptions& x) { return convolutionBlocks(i, x); }), {}, 220};
 }
 
+// MB.1: a Multiband Split (3 bands) with Mid soloed and High at +6 dB: its Out is Mid alone — the crossover tree, the
+// band groups and the solo logic per lane.
+Case multibandCase() {
+  Case k{"Multiband Split", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return multibandSplitBlocks(i, o); }), {}};
+  k.edit = [](Song& s, DeviceId mb) {
+    const std::optional<MultibandInfo> info = multibandInfo(*s.store.current(), mb);
+    REQUIRE(info.has_value());
+    run(s, ops::setDeviceParam(*s.store.current(), info->band[1].solo, std::string(kValueParam), 1.0));  // Mid
+    run(s, ops::setDeviceParam(*s.store.current(), info->band[2].gain, std::string(kValueParam), 0.75));  // High
+  };
+  return k;
+}
+// Its Low band's jack read instead of Out (lane_replicate gathers every band output per lane).
+Case multibandJackCase() {
+  Case k = multibandCase();
+  k.name = "Multiband Split (Low jack)";
+  k.edit = [](Song& s, DeviceId mb) {  // (no solo: Low at +12 dB; the lanes' tones are 140 … 785 Hz)
+    const std::optional<MultibandInfo> info = multibandInfo(*s.store.current(), mb);
+    REQUIRE(info.has_value());
+    run(s, ops::setDeviceParam(*s.store.current(), info->band[0].gain, std::string(kValueParam), 0.75));
+  };
+  k.output = [](const Circuit& c, DeviceId m) {
+    for (const DevicePtr& d : c.set.devices)
+      if (d->group == m && isGroupDevice(*d))
+        if (const DeviceValue* v = d->setting(kMultibandRoleSetting); v != nullptr && v->value == 20.0) return d->id;  // Low
+    FAIL("no Low band");
+    return DeviceId{};
+  };
+  return k;
+}
+
 // Lane k of the module on N lanes against the module alone on lane k's signal.
 void perLane(const Case& k) {
   CAPTURE(k.name);
@@ -261,6 +296,11 @@ TEST_CASE("SL.3 per lane: a Utility, a Compressor and a Limiter on 4 stereo lane
   perLane(utilityCase());
   perLane(compressorCase());
   perLane(limiterCase());
+}
+
+TEST_CASE("MB.1 per lane: a Multiband Split (Mid soloed) on 4 stereo lanes — lane k is the module alone on lane k") {
+  perLane(multibandCase());
+  perLane(multibandJackCase());
 }
 
 TEST_CASE("SL.3 per lane: an Envelope Follower on 4 stereo lanes follows each lane (its Env on both channels of the lane)") {

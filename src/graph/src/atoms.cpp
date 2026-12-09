@@ -224,6 +224,14 @@ constexpr PortSpec pTransient[] = {{"x", kGlobalRA},
                                    {"retrigger", kRParamBound, true, 0.03f},
                                    {"focus", kRParamBound, true, 1000.0f}};
 constexpr PortSpec pTransientOut[] = {{"out", kGlobalRA}, {"bang", portType(Kind::Bool, Rate::Audio, Poly::Global, kWidthMono)}};
+// MB.1: crossover (pq/dsp/atoms.h "Stereo"): a stereo pair in, five stereo pairs out (those past `bands` silent);
+// bands and slope structural, the frequencies any rate (smoothed params, or audio-rate modulation).
+constexpr PortSpec pCrossover[] = {{"x", kGlobalRA},          {"xr", kGlobalRA},          {"bands", kRConst, true, 3.0f},
+                                   {"slope", kRConst, true, 24.0f}, {"f1", kR, true, 100.0f},    {"f2", kR, true, 400.0f},
+                                   {"f3", kR, true, 1500.0f},      {"f4", kR, true, 5000.0f}};
+constexpr PortSpec pCrossoverOut[] = {{"b1", kGlobalRA}, {"b1r", kGlobalRA}, {"b2", kGlobalRA}, {"b2r", kGlobalRA},
+                                      {"b3", kGlobalRA}, {"b3r", kGlobalRA}, {"b4", kGlobalRA}, {"b4r", kGlobalRA},
+                                      {"b5", kGlobalRA}, {"b5r", kGlobalRA}};
 constexpr PortSpec pReduce[] = {{"x", kAny}};
 constexpr PortSpec pReduceOut[] = {{"out", kGlobalAny}};
 constexpr PortSpec pMulAdd[] = {{"a", kR}, {"b", kR}, {"c", kR}};
@@ -526,6 +534,8 @@ const AtomSignature kAtoms[] = {
      "stereo widener: out = x + g·D(mid), right = right − g·D(mid), D a delay through all-passes (the mono sum is kept)"},
     {"transient", C::Memory, pTransient, pTransientOut, sizeof(dsp::TransientState), kStateful, 0, {},
      "transient detector (ST4b's): out = the transient amount 0 … 1 of the louder channel, bang one sample at Threshold"},
+    {"crossover", C::Memory, pCrossover, pCrossoverOut, sizeof(dsp::CrossoverState), kStateful, 0, {},
+     "phase-compensated stereo crossover tree: 2 … 5 bands at f1 … f4, 6 | 12 | 24 dB/oct (LR), the bands sum to an allpass"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

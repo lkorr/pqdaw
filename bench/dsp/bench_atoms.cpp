@@ -39,6 +39,7 @@ void addPluginBenches(pq::bench::Runner& runner);      // bench_plugin.cpp (VP.4
 void addConvolveBenches(pq::bench::Runner& runner);    // bench_convolve.cpp (CV.1)
 void addImagerBenches(pq::bench::Runner& runner);      // bench_imager.cpp (SI.1)
 void addTransientBenches(pq::bench::Runner& runner);   // bench_transient.cpp (TD.1)
+void addCrossoverBenches(pq::bench::Runner& runner);   // bench_crossover.cpp (MB.1)
 void printOversampleTable();
 
 namespace {
@@ -368,6 +369,7 @@ int main(int argc, char** argv) {
   addConvolveBenches(runner);
   addImagerBenches(runner);
   addTransientBenches(runner);
+  addCrossoverBenches(runner);
   const int code = runner.main(static_cast<int>(args.size()), args.data());
   printOversampleTable();
   if (code != 0 || rows.empty()) return code;

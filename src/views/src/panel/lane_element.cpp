@@ -18,6 +18,8 @@
 // SL.2: on a cable of stereo lanes (the bound module's kLaneStereoSetting) the N chip offers 2 | 4 | 8 only: its 16
 // cell stays where it is (the cells do not move under the pointer when the kind changes), faint, and does nothing —
 // 16 stereo lanes would be 32 channels (doc::laneShapeValid; the op refuses it too).
+// MB.1: "bandcount" is the same chip for the Multiband Split's bands (2 | 3 | 4 | 5, a Setting binding on its
+// kMultibandBandsSetting; a click runs doc::ops::setMultibandBands).
 // UI thread only.
 
 #include <algorithm>
@@ -45,6 +47,8 @@ constexpr std::string_view kSlots[] = {"lanes"};
 constexpr size_t kCells = std::size(doc::kLaneCounts);
 constexpr uint32_t kStageCounts[] = {1, 2, 3, 4};
 static_assert(std::size(kStageCounts) == kCells && kStageCounts[kCells - 1] == doc::kMaxMatrixStages);
+constexpr uint32_t kBandCounts[] = {2, 3, 4, 5};  // MB.1
+static_assert(std::size(kBandCounts) == kCells && kBandCounts[kCells - 1] == doc::kMultibandMaxBands);
 constexpr float kChipPx = 7.5f;
 // FD.6: the Reverb's presets (the setting holds doc::ReverbPreset: 1 … 3).
 constexpr uint32_t kPresetCells = 3;
@@ -52,7 +56,7 @@ constexpr uint32_t kPresetCells = 3;
 // SL.1: the kind cells (the setting holds 1 for stereo lanes; none: mono).
 constexpr uint32_t kKindCells = 2;
 
-enum class Chip : uint8_t { Lanes, Stages, ReverbPreset, Stereo };
+enum class Chip : uint8_t { Lanes, Stages, ReverbPreset, Stereo, Bands };
 
 class LaneCount final : public Element {
 public:
@@ -61,6 +65,7 @@ public:
         stages_(chip == Chip::Stages),
         preset_(chip == Chip::ReverbPreset),
         kind_(chip == Chip::Stereo),
+        bands_(chip == Chip::Bands),
         cells_(preset_ ? kPresetCells : kind_ ? kKindCells : kCells) {}
 
   uint32_t staticLayerCount() const noexcept override { return 1; }
@@ -111,7 +116,8 @@ public:
         c.preset = static_cast<doc::ReverbPreset>(n);
         return doc::ops::setReverb(p, ids, group, c);
       });
-    } else if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
+    } else if (bands_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMultibandBands(p, ids, group, n); });
+    else if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
     else (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneCount(p, ids, group, n); });
     return true;
   }
@@ -129,6 +135,12 @@ public:
       title = "Preset: " + (n >= 1 && n <= kPresetCells ? cellText(n - 1) : std::string("-"));
       body = "Three reverbs behind the same knobs: another patch inside (sizes, diffusion, damping, modulation). Click to "
              "change; the knobs take the preset's values, Mix stays. Open the group to see and edit the modules.";
+      return;
+    }
+    if (bands_) {
+      title = "Bands: " + std::to_string(lanesOf(t));
+      body = "How many bands the Multiband Split makes (2 to 5), each an output of its own. Click to change: more bands "
+             "split the widest band in two; fewer remove the top band. Every other band keeps its cables and settings.";
       return;
     }
     if (stages_) {
@@ -151,7 +163,7 @@ public:
 private:
   uint32_t count(size_t k) const noexcept {
     if (kind_) return k == 0 ? 1u : 0u;  // Stereo | Mono
-    return preset_ ? static_cast<uint32_t>(k) + 1u : stages_ ? kStageCounts[k] : doc::kLaneCounts[k];
+    return preset_ ? static_cast<uint32_t>(k) + 1u : stages_ ? kStageCounts[k] : bands_ ? kBandCounts[k] : doc::kLaneCounts[k];
   }
   std::string cellText(size_t k) const {
     if (kind_) return k == 0 ? "Stereo" : "Mono";
@@ -172,7 +184,7 @@ private:
   }
   // SL.2: whether cell k can be chosen — the N chip's counts on the bound module's kind of lanes (the others: all).
   bool offered(const PanelTarget& t, size_t k) const {
-    if (stages_ || preset_ || kind_) return true;
+    if (stages_ || preset_ || kind_ || bands_) return true;
     (void)lanesOf(t);
     return doc::laneShapeValid(count(k), stereo_);
   }
@@ -203,6 +215,7 @@ private:
   bool stages_ = false;  // FD.4: the Matrix's Stages chip
   bool preset_ = false;  // FD.6: the Reverb's preset chip
   bool kind_ = false;    // SL.1: the Stereo | Mono cells (lanesOf: 1 stereo, 0 mono)
+  bool bands_ = false;   // MB.1: the Multiband Split's band count
   size_t cells_ = kCells;
 };
 
@@ -210,11 +223,13 @@ constexpr std::string_view kStageSlots[] = {"stages"};
 
 constexpr std::string_view kPresetSlots[] = {"preset"};
 constexpr std::string_view kKindSlots[] = {"stereo"};
+constexpr std::string_view kBandSlots[] = {"bands"};
 
 std::unique_ptr<Element> makeLaneCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Lanes); }
 std::unique_ptr<Element> makeStageCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Stages); }
 std::unique_ptr<Element> makeReverbPreset(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::ReverbPreset); }
 std::unique_ptr<Element> makeLaneStereo(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Stereo); }
+std::unique_ptr<Element> makeBandCount(const doc::PanelElement& d) { return std::make_unique<LaneCount>(d, Chip::Bands); }
 
 }  // namespace
 
@@ -224,6 +239,7 @@ void registerLaneElement(void (*reg)(std::string_view, std::string_view, std::sp
   reg("stagecount", "Stage Count", {}, kStageSlots, 48, 14, &makeStageCount);  // FD.4
   reg("reverbpreset", "Reverb Preset", {}, kPresetSlots, 138, 14, &makeReverbPreset);  // FD.6
   reg("lanestereo", "Stereo Lanes", {}, kKindSlots, 60, 14, &makeLaneStereo);  // SL.1
+  reg("bandcount", "Band Count", {}, kBandSlots, 76, 14, &makeBandCount);  // MB.1
 }
 
 }  // namespace pq::views::panel
