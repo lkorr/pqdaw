@@ -3725,6 +3725,6 @@ Per display (how it was drawn → what was wrong → what changed):
   blown-up signal reached and broke (a filter after it, the master) is cleared too; anything still healthy keeps its
   state (a reverb tail, a sibling delay).
 - **Any block's menu**: "Reset State" does the same for that block (the compact faces inside a Math module use this).
-- Golden to look at: math-face-reset-1x (new); 42 Math goldens moved only by the button (2 viewed).
+- Golden to look at: math-face-reset-1x (new); 45 Math goldens moved only by the button (4 viewed).
 - Unsure: (1) the button is always shown, never highlighted when stuck; (2) the caption "State" above "Reset".
 - Not checked live in the app.
