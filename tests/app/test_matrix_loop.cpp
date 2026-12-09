@@ -367,3 +367,161 @@ TEST_CASE("matrix loop: a Matrix whose N is not its cable's is refused where the
     CHECK(loopRatio(healed, true) > 1.3);
   }
 }
+
+// ---- BR.Z (bug 2026-12-07_07-32-17) --------------------------------------------------------------------------------
+// "if I add a Merge in the middle of a path with a matrix split cable, later matrix split cables become invalid …
+// deleting and recreating the cable fixes it". The user's loop: a mono source → Matrix (8) → Delay Tap → [Merge] → VCA →
+// back into the Matrix. What is refused is DERIVED from the circuit at every edit — the same in a link that lived
+// through the edits as in one made fresh on the document. (Before: a cable edit did not retry the cuts of its tracks, so
+// the cut on the Matrix's own inside outlived the cable that caused it, and the redrawn cable "worked" — the Matrix
+// played nothing.)
+#include "pq/views/view_context.h"
+
+namespace {
+
+struct MergeLoop {
+  Song s;
+  WireId back;  // VCA → Matrix
+  MergeLoop() {
+    IdSource ids;
+    Circuit c(ids);
+    const DeviceId quiet = c.atom("mul");  // a MONO source (it joins the lanes: broadcast)
+    c.wire(c.impulse(), "out", quiet, "a");
+    c.wire(c.konst(0.25), kValueOutput, quiet, "b");
+    MatrixOptions mo;
+    mo.inGroup = c.group;
+    mo.lanes = 8;
+    mo.stages = 2;
+    MatrixRoles m;
+    c.take(matrixBlocks(c.ids, mo, &m));
+    c.wire(quiet, "out", m.group, kMainPort);
+    const DelayTapRoles t = c.delayTap(m.group, kMainPort, 0.010);
+    const LaneModuleRoles mg = c.lanes(LaneModule::Merge, 8, t.group, kMainPort);
+    VcaOptions vo;
+    vo.inGroup = c.group;
+    vo.value = dsp::curvePosition(vcaCurve(), kGain, 0.7);
+    VcaRoles v;
+    c.take(vcaBlocks(c.ids, vo, &v));
+    c.wire(mg.group, kMainPort, v.group, kMainPort);
+    const WireId b = c.wire(v.group, kMainPort, m.group, kMainPort);
+    c.out(c.lanes(LaneModule::Merge, 8, m.group, kMainPort).group, kMainPort);
+    s.place(c.set);
+    back = s.idOf(b);
+  }
+};
+
+std::unique_ptr<app::ProjectLink> linkOn(const Snapshot& doc) {
+  app::LinkConfig cfg;
+  cfg.compileThread = false;
+  cfg.sleepAfterMs = 0.0f;
+  cfg.jit = false;
+  cfg.idleUnits = false;
+  cfg.sampleRate = kRate;
+  auto l = app::ProjectLink::create(cfg, doc);
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  return std::move(*l);
+}
+// The cut cables as the user sees them: "from.port > to.param: reason", sorted (ids left out: a redrawn cable is new).
+std::vector<std::string> cutsOf(app::ProjectLink& link, const Project& p) {
+  link.flush();
+  CHECK(link.lastError().empty());
+  std::vector<std::string> out;
+  for (const Wire& w : wiresOf(p))
+    if (const std::string m = link.wireError(w.id); !m.empty())
+      out.push_back(std::to_string(w.from.value) + "." + w.port + " > " + std::to_string(w.to.value) + "." + w.param + ": " + m);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("BR.Z: a Merge put into / taken out of a Matrix loop — the refused cables follow the circuit at every edit "
+          "(live link == fresh link), a redrawn cable is judged like the one before, lane shapes re-derived") {
+  MergeLoop m;
+  std::unique_ptr<app::ProjectLink> link = linkOn(m.s.store.current());
+  views::ViewContext ctx(*link);
+  ctx.store().reset(m.s.store.current());
+  link->attach(ctx);
+  struct Detach {
+    app::ProjectLink& l;
+    ~Detach() { l.detach(); }
+  } detach{*link};
+  auto live = [&] { return cutsOf(*link, *ctx.doc()); };
+  auto fresh = [&] { return cutsOf(*linkOn(ctx.doc()), *ctx.doc()); };
+  auto same = [&](const char* when) {
+    INFO(std::string(when));
+    const std::vector<std::string> a = live(), b = fresh();
+    CHECK(a == b);
+    return a;
+  };
+  auto run = [&](ops::EditResult e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+  };
+  auto shape = [&](WireId w) { return laneWidths(*ctx.doc()).shapeOf(w); };
+  const std::string refusal = "A stereo signal into a module set to 8 lanes: add a Lanes module before it and a Merge after it (its menu: "
+                              "Wrap in Lanes / Merge), or set its lane count to 2";
+  // The cable back into the Matrix and the two round the Merge, by their ends (a redrawn cable has a new id).
+  const Wire back = *findWire(*ctx.doc(), m.back);
+  Wire intoMerge, outOfMerge;
+  for (const Wire& w : wiresOf(*ctx.doc()))  // (Merge → VCA: the lane module wired into the VCA's main input)
+    if (w.to == back.from && w.param == kMainPort && w.port == kMainPort && laneModuleInfo(*ctx.doc(), w.from)) outOfMerge = w;
+  for (const Wire& w : wiresOf(*ctx.doc()))
+    if (outOfMerge.id.valid() && w.to == outOfMerge.from && w.param == kMainPort) intoMerge = w;
+  REQUIRE(intoMerge.id.valid());
+  REQUIRE(outOfMerge.id.valid());
+  const DeviceId matrix = back.to;
+  REQUIRE(matrixInfo(*ctx.doc(), matrix).has_value());
+  auto hasBack = [&](const std::vector<std::string>& cuts) {
+    const std::string want = std::to_string(back.from.value) + "." + back.port + " > " + std::to_string(back.to.value) + "." + back.param + ": " + refusal;
+    return std::find(cuts.begin(), cuts.end(), want) != cuts.end();
+  };
+  auto backNow = [&] {  // the cable VCA → Matrix as it is now
+    for (const Wire& w : wiresOf(*ctx.doc()))
+      if (w.from == back.from && w.to == back.to && w.port == back.port && w.param == back.param) return w.id;
+    return WireId{};
+  };
+
+  // As built (the ticket's shot): the Merge in the loop — what comes back into the Matrix is a stereo signal, and a
+  // Matrix of 8 lanes refuses that, on the cable the user sees.
+  const std::vector<std::string> merged = same("as built");
+  CHECK(hasBack(merged));
+  CHECK_FALSE(shape(m.back).valid());  // a plain cable after the Merge
+
+  // The Merge taken out (the user's circuit before: Delay Tap → VCA): the loop is one lane cable of 8, nothing refused.
+  const WireId round[2] = {intoMerge.id, outOfMerge.id};
+  run(ops::deleteWires(*ctx.doc(), round));
+  run(ops::connectWire(*ctx.doc(), ctx.store().ids(), intoMerge.from, intoMerge.port, outOfMerge.to, outOfMerge.param));
+  CHECK(same("Merge taken out").empty());
+  CHECK(shape(m.back) == LaneShape{8, false});
+  // … the lane-count chip on that loop: every cable of it at the new N in the same edit.
+  run(ops::setLaneCount(*ctx.doc(), ctx.store().ids(), matrix, 4));
+  CHECK(same("4 lanes").empty());
+  CHECK(shape(m.back) == LaneShape{4, false});
+  REQUIRE(ctx.store().undo());
+  CHECK(same("8 lanes again").empty());
+  CHECK(shape(m.back) == LaneShape{8, false});
+
+  // The Merge comes in (the user's edit: the undo of taking it out): the cable after it is a plain one in the same
+  // edit, and refused exactly as in the document loaded fresh.
+  REQUIRE(ctx.store().undo());
+  REQUIRE(ctx.store().undo());
+  CHECK(same("Merge put in") == merged);
+  CHECK_FALSE(shape(m.back).valid());
+
+  // "Deleting and recreating the cable": deleted, nothing is refused any more — nor stays cut inside the Matrix …
+  const WireId one[1] = {m.back};
+  run(ops::deleteWires(*ctx.doc(), one));
+  CHECK(same("cable deleted").empty());
+  // … and drawn again it is the same cable in the same circuit: refused as before, not silently accepted.
+  run(ops::connectWire(*ctx.doc(), ctx.store().ids(), back.from, back.port, back.to, back.param));
+  REQUIRE(backNow().valid());
+  CHECK(backNow() != m.back);
+  const std::vector<std::string> redrawn = same("cable drawn again");
+  CHECK(redrawn == merged);
+  REQUIRE(ctx.store().undo());
+  CHECK(same("redraw undone").empty());
+  REQUIRE(ctx.store().undo());
+  CHECK(same("delete undone") == merged);
+
+}
