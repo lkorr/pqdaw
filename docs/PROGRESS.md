@@ -2357,3 +2357,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker `./scripts/build.ps1 -Affected` once after its rebase: 24/25 → pq_tests_audio failed once (case not identified), passed alone twice 27/27; the diff touches no audio. Band-pass program + hand-built fixture match the analytic RBJ band-pass at (1 kHz, Q 2) and (5 kHz, Q 0.7); SVF program matches its reference impulse response.
 - Perf / CPU-efficiency check: nothing on the audio thread; the program transfer's cost per evaluation NOT measured and it runs the reference simulator to a settled state each time → MX.17b.
 - Notes: not done — an inner output dropped on the Out point still sums (no replace); the new edge point is placed last, not where released; orbiting main inputs still need W; `mathTextsRefreshed` at load kept (the face is a stored panel built from the text); goldens math-program-bandpass, -response, math-area-edge-input new; not checked live.
+
+## 2026-12-09 · MX.17b · task/MX.17b-program-plot-cost (merged)
+- Did: `mathPlotTransfer(MathScript)` runs no reference simulator per update when the program is linear in its signal (coefficient lines = plain evaluations at the held inputs); the simulator only for the small-signal case or a coefficient line with memory; `MathTransfer::settleSteps` records it.
+- Verified: worker `-Affected` 24/25 → pq_tests_document wavetable 20 ms wall-clock check (38 ms under load), 476/476 alone; "MX.17b" asserts settleSteps == 0 for the band-pass.
+- Perf / CPU-efficiency check (check preset, band-pass program, cutoff moving): transfer 17.4 → 7.6 µs (one-line biquad 2.2 µs); roots 2.2 µs; plot evaluate (mesh) 378 µs, project + sort 193 µs — 1.02× the biquad's update; the mesh dominates both.
+- Notes: skipped as not small — edge point where released (needs a stored position per point), output dropped on Out replacing (needs its own edit); not checked live.
