@@ -95,4 +95,57 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
   return out;
 }
 
+std::optional<uint32_t> mathFreeLetter(const Project& p, DeviceId math) {
+  const std::optional<MathInfo> info = mathInfo(p, math);
+  if (!info) return std::nullopt;
+  uint32_t taken = 1u << 4;  // E is the constant
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (info->roles.sides[l].in.valid() || info->roles.sides[l].value.valid()) taken |= 1u << l;
+  const DeviceLoc loc = findDevice(p, math);
+  for (const DevicePtr& d : loc.track->devices) {  // a module inside named by one letter is a line's variable
+    if (d->group != math || d->name.size() != 1 || !isGroupDevice(*d) || mathRole(*d) != 0) continue;
+    const char c = d->name[0];
+    if (c >= 'A' && c <= 'Z') taken |= 1u << (c - 'A');
+    if (c >= 'a' && c <= 'z' && c != 'y' && c != 'z') taken |= 1u << (c - 'a');
+  }
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if ((taken >> l & 1u) == 0) return l;
+  return std::nullopt;
+}
+
+EditResult addMathInput(const Project& p, IdSource& ids, DeviceId math, DeviceId to, std::string_view param, uint32_t* letter) {
+  const std::optional<MathInfo> info = mathInfo(p, math);
+  if (!info) return invalid("not a Math module");
+  const DeviceLoc target = findDevice(p, to);
+  if (target.device == nullptr) return invalid("no such input");
+  bool inside = false;
+  for (DeviceId at = target.device->group; at.valid() && !inside;) {
+    inside = at == math;
+    const Device* g = findDevice(p, at).device;
+    at = g != nullptr ? g->group : DeviceId{};
+  }
+  if (!inside) return invalid("not an input of a module inside this Math module");
+  const std::optional<uint32_t> free = mathFreeLetter(p, math);
+  if (!free) return invalid("every letter is an input already");
+  const DeviceLoc loc = findDevice(p, math);
+  Edit out = makeEdit("Math Input");
+  Steps k(p);
+  MathSide side;
+  const BlockSet set = mathSideBlocks(ids, math, *free, 0.0, side);
+  PQ_DOC_TRY(k.addBlocks(loc.track->id, set));
+  for (const DevicePtr& d : set.devices)
+    if (d->group == math) out.devices.push_back(d->id);
+  Wire w;
+  w.id = ids.wire();
+  w.from = side.in;
+  w.port = std::string(kMainPort);
+  w.to = to;
+  w.param = std::string(param);
+  out.wires.push_back(w.id);
+  PQ_DOC_TRY(k.add(AddWire{std::move(w)}));
+  if (letter != nullptr) *letter = *free;
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
 }  // namespace pq::doc::ops

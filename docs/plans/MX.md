@@ -410,3 +410,33 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   renders (interp + JIT, chaos pool) and the reference; the SVF program; `sr` at Oversample 1× / 2× / 4×. Views — the
   bubble by real dispatch; goldens.
 - **Verification row**: document model + lowering → `-Affected -Slow`.
+
+## MX.17 Plots for programs with feedback lines; inputs by cable at the area's edge (user 2026-12-09, bug 2026-12-08_20-57-19)
+- **A · H(z) of a program** (`math_plot.h` "MX.17": `mathPlotSetup(MathScript)`, `mathPlotTransfer(MathScript)`). A
+  program that is one expression plots as that expression (unchanged). Any other (a line feeding back on itself, lines
+  reading each other from above) is a RESPONSE setup of the first input read through a delay on any line (none: X
+  when read, else A, else the first input), and H is solved over the lines: a line the plotted input does not reach
+  (the coefficient lines) is a number — the program's reference run with x = 0 until it stands still; every line it
+  reaches is linearised as an expression is, with x, its own `y` and the lines it reads as sources (Exact when each is
+  affine in them, else SmallSignal at the settled rest, NoRest when the run does not settle): one row per line of a
+  linear system in sparse polynomials of z^-1, eliminated by cross-multiplication for the last line; num / den
+  normalised; common factors cancel as pole-zero pairs in `mathPlotRoots`. `mathPanel` gives every program with a setup
+  the plot element (its `equation` field the program's text when it is no single expression); the plot element parses
+  either. The hand-built nested circuit prints as a program, so it is the same path. Display-rate rule of MX.16 holds
+  (the coefficient lines are re-evaluated at every evaluation).
+- **Load step kept** (`mathTextsRefreshed`): the face is a document panel (rows, plot element, circuit area) built by
+  `mathPanel` from the text; deriving the text only where the face asks would leave the stored panel in the
+  no-equation shape (no plot element, no letters' strips) or mean rebuilding panels in the view on every revision —
+  a second `mathPanel` path. The refresh touches only modules stored in the no-equation state whose circuit prints.
+- **B · inputs by cable** (`ops::addMathInput`, `ops::mathFreeLetter`; `ProjectCanvas` "MX.17"). (1) A plain press on
+  an input pin that sits still draws a backwards cable (the W gesture without the key, in every circuit view; an
+  orbiting main input still slides, W draws its cable); released on an output / an edge point it connects as if drawn
+  the other way; released where pressed it is a click. (2) Inside a Math module's circuit area that cable taken to
+  the area's left edge (a strip of 14 px either side, where no edge point is) shows a ghost point with "+ C" and,
+  released, adds the input: the first of A, B, C, D, F … Z that is no input of the module and no single-letter name
+  of a module inside; its side (jack + typed value 0) and the cable; text and face follow (finishMath); one undo
+  step. The edge points are spaced evenly in member order (the new one last), not where the cable was released.
+  (3) NOT done: an inner output dropped on the right edge replacing what feeds Out (a drop on the Out point adds a
+  cable, as before: cables into one input sum). (4) An input nothing reads stays an input until the text is typed
+  again (`setMathEquation` drops unread letters' sides: the existing rule).
+- **Verification row**: document + views → `-Affected`.

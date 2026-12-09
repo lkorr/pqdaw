@@ -3628,3 +3628,19 @@ Per display (how it was drawn → what was wrong → what changed):
 - Side effect seen in a golden (lane-values-slider): an EQ on a lane cable fed from a stereo source now draws its
   response curve where it showed "no curve".
 - Not checked live in the app.
+
+## 2026-12-09 · MX.17 · plots for programs with feedback lines; inputs by cable 👁
+- Your band-pass (program or hand-built circuit) now has its plot: z-plane with the two poles and the zeros at 1 and
+  -1, Response with the +6 dB peak at the cutoff and the phase. Type another cutoff / Q or cable them: it follows.
+  Goldens math-program-bandpass-{1x,2x} (z-plane), math-program-bandpass-response-{1x,2x}.
+- Inside a Math module's circuit area (zoomed in far enough to edit): press on an inner module's INPUT jack and drag: a
+  cable comes out of it (no W key needed any more; W still works). Drop it on an output or on an edge point A, B, …
+  to connect. Take it to the area's left edge where no point is: a ringed ghost point with "+ D" appears; release:
+  the module gets input D (jack and value row on the face), cabled to that jack, and the text shows D. One undo step.
+  Golden math-area-edge-input-1x (the ghost).
+- To check: (1) the new edge point is placed with the others (evenly spaced, last), not exactly where you released.
+  (2) A plain press on any still input pin now draws a cable, in every circuit view; orbiting main inputs still slide
+  on a plain drag. (3) Dropping an inner output on the Out point still ADDS a cable (sums); "replace what feeds Out"
+  is not built. (4) An input that ends up read by nothing keeps its jack and row until the text is typed again.
+- The two math-face-error goldens re-recorded in MX.16 were viewed and are right (bars at the box's right end).
+- Not checked live in the app.

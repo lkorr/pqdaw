@@ -582,6 +582,30 @@ private:
   // TX.node-menu
   void finishBackWire(ui::Vec2 pos);
   bool pressBackWire(const ui::PointerEvent& e);  // W + a press on a param pin / control (true: a backwards cable)
+  // MX.17 (docs/plans/MX.md "MX.17"; bug 2026-12-08_20-57-19): a cable is also drawn BACKWARDS out of an INPUT PIN by a
+  // plain press on it (no W) — every circuit view's one rule for input pins that sit still (an orbiting main input
+  // still slides along its block's edge on a plain drag; W draws its cable). Released on an output or an edge point
+  // it connects as if drawn the other way (finishBackWire); released where it was pressed it was a click (nothing).
+  // Inside a Math module's circuit area such a cable taken to the area's LEFT EDGE where no input point is shows a
+  // ghost point "+ C" there, and released adds that input to the module (doc::ops::addMathInput: the next free
+  // letter, its jack and typed value on the face, cabled to the input the cable came from; the text follows; one
+  // undo step). Found from the documents' ids at every move: a face re-laid out under the drag changes nothing.
+public:
+  struct EdgeInput {
+    uint32_t node = kNone;      // the Math module's node (the area's owner)
+    doc::DeviceId group;        // … its device
+    graph::Point2 at{0, 0};     // the ghost point (world): on the area's left edge at the pointer's height
+    uint32_t letter = 0;        // the letter a release adds
+    bool valid() const noexcept { return node != kNone; }
+  };
+  EdgeInput edgeGhost() const noexcept { return edgeGhost_; }  // the ghost shown now (tests)
+
+private:
+  EdgeInput edgeInputAt(ui::Vec2 pos) const;
+  static constexpr float kEdgeInputPx = 14.0f;  // the strip either side of the edge (logical px)
+  EdgeInput edgeGhost_;                  // BackWire: the ghost point shown now (invalid: none)
+  doc::DeviceId backModule_;             // BackWire: the block the cable's pin is on
+  bool backPlain_ = false;               // BackWire begun by a plain press on an input pin (a click draws nothing)
   void updateSplice(ui::Vec2 pos);
   void endSplice(bool apply, ui::Vec2 pos);
   bool sticky_ = false;                  // a Ctrl-release keeps a cable on the pointer
@@ -908,6 +932,8 @@ public:
   // ---- edits (each one undo step through pq::doc::ops / commands; false and the reason in the status line when it
   // could not be done) ---------------------------------------------------------------------------------------------
   bool connect(doc::DeviceId from, const std::string& port, doc::DeviceId to, const std::string& param);
+  // MX.17: a new input of Math module `math` cabled into (to, param) inside it (doc::ops::addMathInput; one undo step).
+  bool addMathInput(doc::DeviceId math, doc::DeviceId to, const std::string& param);
   // TMM.10-fix2: MIDI track `track`'s note source, its note output `port` (doc::kNoteOutputs), into `to`.`param`.
   bool connectNotes(doc::TrackId track, const std::string& port, doc::DeviceId to, const std::string& param);
   // `track`'s output into `target`: a group or the master (its output), a return (its send to 0 dB).
