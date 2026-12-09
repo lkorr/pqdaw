@@ -343,6 +343,7 @@ void setFrom(Wire& w, DeviceId d, std::string_view port) {
   w.mixerOut = {};
   w.port = std::string(port);
   w.tap.reset();
+  w.route.clear();  // CB.1: a new end: its automatic path
 }
 void setFrom(Wire& w, const Wire& source) {
   w.from = source.from;
@@ -356,6 +357,7 @@ void setTo(Wire& w, DeviceId d, std::string_view param) {
   w.mixer = {};
   w.recordInput = {};
   w.param = std::string(param);
+  w.route.clear();  // CB.1
 }
 
 struct Rewire {

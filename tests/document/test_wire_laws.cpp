@@ -421,6 +421,57 @@ TEST_CASE("TL.1: a source wire's tap is a Meta edit, saved with the wire; a devi
   CHECK_FALSE(d.store.dispatch(SetWireTap{id, std::numeric_limits<float>::infinity()}).ok());
 }
 
+// CB.1 (model.h WireRoute; docs/plans/CB.md): a cable's route — the offsets of its orthogonal path's free segments, one
+// WireRoute per drawn stretch — is view-only state on the wire: SetWireRoute is a Meta edit of any number of wires in
+// one undo step, saved as "route" and read back, trimmed of trailing automatic stretches, refused when not finite.
+TEST_CASE("CB.1: a cable's route is a Meta edit of several wires at once, saved with the wire; automatic is no entry") {
+  Doc d;
+  std::vector<WireId> ids;
+  for (const Wire& w : wiresOf(*d.store.current())) ids.push_back(w.id);
+  REQUIRE(ids.size() >= 2);
+  const WireId a = ids[0], b = ids[1];
+  CHECK(findWire(*d.store.current(), a)->route.empty());
+  const size_t h0 = d.store.history().cursor();
+  const Snapshot before = d.store.current();
+  // Two wires, one command: one undo step, Meta only (never a compile).
+  REQUIRE(d.store.dispatch(SetWireRoute{{{a, {WireRoute{24.0f, 0.0f, 0.0f, 0.0f}}}, {b, {WireRoute{}, WireRoute{0.0f, 6.0f, -40.0f, -3.5f}}}}}).ok());
+  CHECK(d.store.lastChanges().metaOnly());
+  CHECK(d.store.history().cursor() == h0 + 1);
+  CHECK(d.store.lastChanges().wires.size() == 2);
+  CHECK(findWire(*d.store.current(), a)->route == std::vector<WireRoute>{WireRoute{24.0f, 0.0f, 0.0f, 0.0f}});
+  REQUIRE(findWire(*d.store.current(), b)->route.size() == 2);  // (its first stretch automatic, its second routed)
+  CHECK(findWire(*d.store.current(), b)->route[1].rail == -40.0f);
+  // Saved and read back.
+  auto text = serializeProject(*d.store.current(), d.store.view());
+  REQUIRE(text.ok());
+  CHECK(text->find("\"route\"") != std::string::npos);
+  LoadOptions lo;
+  lo.devices = &library();
+  auto back = parseProject(*text, lo);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
+  CHECK(findWire(*back->project, a)->route == findWire(*d.store.current(), a)->route);
+  CHECK(findWire(*back->project, b)->route == findWire(*d.store.current(), b)->route);
+  // The same routes again: no change, no step. Trailing automatic stretches are dropped; all automatic: no entry.
+  REQUIRE(d.store.dispatch(SetWireRoute{{{a, {WireRoute{24.0f, 0.0f, 0.0f, 0.0f}, WireRoute{}}}}}).ok());
+  CHECK(d.store.history().cursor() == h0 + 1);
+  REQUIRE(d.store.dispatch(SetWireRoute{{{b, {WireRoute{}, WireRoute{}}}}}).ok());
+  CHECK(findWire(*d.store.current(), b)->route.empty());
+  CHECK(d.store.history().cursor() == h0 + 2);
+  REQUIRE(d.store.undo());
+  REQUIRE(d.store.undo());
+  CHECK(d.store.current() == before);
+  auto plain = serializeProject(*d.store.current(), d.store.view());
+  REQUIRE(plain.ok());
+  CHECK(plain->find("\"route\"") == std::string::npos);
+  // Refused whole: an unknown wire, a non-finite or huge offset, too many stretches.
+  CHECK_FALSE(d.store.dispatch(SetWireRoute{{{a, {WireRoute{5.0f, 0.0f, 0.0f, 0.0f}}}, {WireId{0x7FFFFFF0u}, {WireRoute{1.0f, 0.0f, 0.0f, 0.0f}}}}}).ok());
+  CHECK(findWire(*d.store.current(), a)->route.empty());
+  CHECK_FALSE(d.store.dispatch(SetWireRoute{{{a, {WireRoute{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f}}}}}).ok());
+  CHECK_FALSE(d.store.dispatch(SetWireRoute{{{a, {WireRoute{0.0f, 0.0f, 2.0e5f, 0.0f}}}}}).ok());
+  CHECK_FALSE(d.store.dispatch(SetWireRoute{{{a, std::vector<WireRoute>(kMaxWireRouteHops + 1, WireRoute{1.0f, 0.0f, 0.0f, 0.0f})}}}).ok());
+  CHECK(d.store.history().cursor() == h0);
+}
+
 // MD.5 (audit #7): an atom block's output is bounded where its atom bounds it. The Phase Accumulator module's Out is
 // amp · frac(phasor + phase) — 0 … 1 — so a cable from it into a knob is unipolar over the whole depth (it was read as
 // ±1: a ring to both sides at half the span, for a source that only moves one way).

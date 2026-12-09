@@ -4586,3 +4586,16 @@ Context: optimise() writes a constant `delay_whole` of ≤ 4 samples as z1s. In 
 of in sub-blocks of n frames with a kernel call each); feed-forward the delay line wins from 5 up. Options: (1) one
 threshold, 4, where the feed-forward forms meet; (2) 16 for a delay inside a cycle — a loop that also holds kernel-call
 ops (filters, tables) would then run them per frame instead of per sub-block. Chosen (1): no loss anywhere.
+## Q?-CB.1-a · orbiting main ports and orthogonal cables
+Context: main ports slide round a block toward their cables' other ends (TX.orbit-ports); the confirmed design has a
+signal cable leave an output and enter an input horizontally. Options: (1) a port with a signal cable keeps its default
+side (input left, output right) unless the user pinned it; only modulation ropes turn ports; a pinned port's cable
+leaves along the axis nearest its normal; (2) ports keep turning toward signal cables and the cable leaves along the
+port's axis (cables then often leave from a block's top / bottom). Chosen (1): it is what "horizontally" says, and (2)
+is one rule away (drop the `quiet` filter in model.cpp `orbit()` and the canvas's `solveNode`).
+
+## Q?-CB.1-b · the cable being drawn out
+Context: a new connection on the pointer is a rope (the loose cable); whether it becomes a signal or a modulation cable
+is known only where it lands. Options: (1) it stays a rope until dropped, then the made cable is drawn as its kind
+(a small pop for a signal cable); (2) orthogonal while the pointer is over an input / empty canvas, a rope over a
+control. Chosen (1) for now (nothing to undo later); say if the pop bothers.

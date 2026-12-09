@@ -2546,6 +2546,29 @@ Res apply_(const Snapshot& s, const SetWireTap& c, ChangeSet& cs) {  // TL.1: vi
   return editWire(s, c.wire, cs, kChangeMeta, [&](Wire& x) { x.tap = c.x; });
 }
 
+Res apply_(const Snapshot& s, const SetWireRoute& c, ChangeSet& cs) {  // CB.1: view only (Meta)
+  WireList list = wiresOf(*s);
+  bool any = false;
+  for (const SetWireRoute::One& one : c.wires) {
+    Wire* w = nullptr;
+    for (Wire& x : list)
+      if (x.id == one.wire) w = &x;
+    if (w == nullptr) return notFound("wire not found");
+    std::vector<WireRoute> r = one.route;
+    while (!r.empty() && r.back().automatic()) r.pop_back();
+    if (r == w->route) continue;
+    w->route = std::move(r);
+    PQ_DOC_TRY(checkWire(*w));
+    cs.wires.push_back(one.wire);
+    any = true;
+  }
+  if (!any) return s;
+  auto np = copyOf(s);
+  np->wires = std::make_shared<const WireList>(std::move(list));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
 // ---- Meta modules (TMM.3) ------------------------------------------------------------------------------------------
 
 // The device's meta map with `f` applied to a copy of it (an empty result is stored as none).
@@ -2976,7 +2999,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
     "Rename Device", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
-    "Move Cable",
+    "Move Cable", "Route Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
     "Edit Meta Module Data", "Lane Data",
     "Batch"};
@@ -3275,6 +3298,7 @@ WireList ownWires(const Project& p, const Track& t) {
     if (ownedByFrozen(t, w)) {
       out.push_back(w);
       out.back().tap.reset();
+      out.back().route.clear();  // CB.1
     }
   return out;
 }

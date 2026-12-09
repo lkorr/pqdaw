@@ -96,6 +96,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     if ((bits & view_change::kWaveforms) && shown()) {  // an overview or a sample window arrived or grew
       damageLanes();
       canvas_->markDirty();  // WF.1: and the faces that draw a sample (a Sampler's well and editor)
+      canvas_->wakeFaces();  // CB.1: … whose elements compare their state when polled (nothing else may be running frames)
       for (panel::PanelWindow* w : windows_)
         if (w->visible()) w->markDirty();
     }
@@ -688,7 +689,7 @@ void ProjectPatchView::rebuild() {
     for (const uint32_t w : canvas_->selection().wires)
       if (w < scene_.modelEdge.size() && scene_.modelEdge[w] != kNone && scene_.modelEdge[w] < patch_.edges.size()) {
         const Edge& e = patch_.edges[scene_.modelEdge[w]];
-        if (e.kind == EdgeKind::Modulation) selWires.push_back(e.wire);
+        if (e.kind == EdgeKind::Modulation || (e.ortho && e.routable)) selWires.push_back(e.wire);  // (CB.1: a routed cable stays selected)
       }
   canvas_->beforeRebuild();  // TX.node-menu-fix1: a gesture's model indices, by identity
   // BR.H: the places the build gives (ModelCache::placed). A block whose stored place is in a group it left loses it
@@ -829,7 +830,8 @@ void ProjectPatchView::rebuild() {
   for (uint32_t w = 0; w < scene_.modelEdge.size(); ++w)
     if (scene_.modelEdge[w] != kNone) {
       const Edge& e = patch_.edges[scene_.modelEdge[w]];
-      if (e.kind == EdgeKind::Modulation && std::find(selWires.begin(), selWires.end(), e.wire) != selWires.end()) wires.push_back(w);
+      if ((e.kind == EdgeKind::Modulation || (e.ortho && e.routable)) && std::find(selWires.begin(), selWires.end(), e.wire) != selWires.end())
+        wires.push_back(w);
     }
   if (!nodes.empty() || !wires.empty()) canvas_->select(nodes, wires);
   canvas_->afterRebuild();
@@ -1370,6 +1372,97 @@ bool ProjectPatchView::setCableTap(doc::WireId wire, std::optional<float> worldX
   return done;
 }
 
+// ---- CB.1: orthogonal cables' routes ---------------------------------------------------------------------------------
+
+namespace {
+doc::WireRoute docRoute(const circuit::OrthoRoute& r) noexcept {
+  return {r.off[circuit::kOrthoMid], r.off[circuit::kOrthoFirst], r.off[circuit::kOrthoRail], r.off[circuit::kOrthoLast]};
+}
+}  // namespace
+
+// The document wires of the selected orthogonal cables (any kind: a chain link, a notes cable, a wire into an input).
+std::vector<doc::WireId> ProjectPatchView::selectedCables() const {
+  std::vector<doc::WireId> out;
+  if (!canvas_->scene()) return out;
+  for (const uint32_t w : canvas_->selection().wires)
+    if (w < scene_.modelEdge.size() && scene_.modelEdge[w] < patch_.edges.size()) {
+      const Edge& e = patch_.edges[scene_.modelEdge[w]];
+      if (e.ortho && e.routable && std::find(out.begin(), out.end(), e.wire) == out.end()) out.push_back(e.wire);
+    }
+  return out;
+}
+
+bool ProjectPatchView::routeCables(std::span<const circuit::CircuitCanvas::CableRouted> routed) {
+  const doc::Project& p = *ctx_.doc();
+  doc::SetWireRoute cmd;
+  for (const circuit::CircuitCanvas::CableRouted& r : routed) {
+    if (r.wire >= scene_.modelEdge.size() || scene_.modelEdge[r.wire] >= patch_.edges.size()) continue;
+    const Edge& e = patch_.edges[scene_.modelEdge[r.wire]];
+    if (!e.ortho || !e.routable || e.hop >= doc::kMaxWireRouteHops) continue;
+    const doc::Wire* w = doc::findWire(p, e.wire);
+    if (w == nullptr) continue;
+    doc::SetWireRoute::One* one = nullptr;
+    for (doc::SetWireRoute::One& x : cmd.wires)
+      if (x.wire == e.wire) one = &x;
+    if (one == nullptr) one = &cmd.wires.emplace_back(doc::SetWireRoute::One{e.wire, w->route});
+    if (one->route.size() <= e.hop) one->route.resize(static_cast<size_t>(e.hop) + 1);
+    one->route[e.hop] = docRoute(r.route);
+  }
+  if (cmd.wires.empty()) return false;
+  tapOnly_ = true;  // a view-only change: the lowering stays
+  const bool done = dispatch(std::move(cmd), "Route Cable");
+  tapOnly_ = false;
+  return done;
+}
+
+bool ProjectPatchView::resetCableRoute(uint32_t edge, uint8_t slot) {
+  if (edge >= patch_.edges.size() || slot >= circuit::kOrthoSlots) return false;
+  const Edge& e = patch_.edges[edge];
+  const doc::Wire* w = e.ortho && e.routable ? doc::findWire(*ctx_.doc(), e.wire) : nullptr;
+  if (w == nullptr || e.hop >= w->route.size()) return false;
+  circuit::OrthoRoute r = e.route;
+  if (r.off[slot] == 0.0f) return false;
+  r.off[slot] = 0.0f;
+  doc::SetWireRoute cmd;
+  cmd.wires.push_back({e.wire, w->route});
+  cmd.wires.back().route[e.hop] = docRoute(r);
+  tapOnly_ = true;
+  const bool done = dispatch(std::move(cmd), "Reset Cable Route");
+  tapOnly_ = false;
+  return done;
+}
+
+size_t ProjectPatchView::routedCables() const {
+  const std::vector<doc::WireId> sel = selectedCables();
+  std::vector<uint32_t> seen;
+  for (const Edge& e : patch_.edges) {
+    if (!e.ortho || !e.routable || e.route.automatic()) continue;
+    if (!sel.empty() && std::find(sel.begin(), sel.end(), e.wire) == sel.end()) continue;
+    if (std::find(seen.begin(), seen.end(), e.wire.value) == seen.end()) seen.push_back(e.wire.value);
+  }
+  return seen.size();
+}
+
+bool ProjectPatchView::tidyCables() {
+  const std::vector<doc::WireId> sel = selectedCables();
+  doc::SetWireRoute cmd;
+  for (const Edge& e : patch_.edges) {
+    if (!e.ortho || !e.routable || e.route.automatic()) continue;
+    if (!sel.empty() && std::find(sel.begin(), sel.end(), e.wire) == sel.end()) continue;
+    bool have = false;
+    for (const doc::SetWireRoute::One& x : cmd.wires) have = have || x.wire == e.wire;
+    if (!have) cmd.wires.push_back({e.wire, {}});
+  }
+  if (cmd.wires.empty()) {
+    ctx_.setStatus("Tidy Cables: every cable here is on its automatic path");
+    return false;
+  }
+  tapOnly_ = true;
+  const bool done = dispatch(doc::Batch{"Tidy Cables", {std::move(cmd)}}, "Tidy Cables");
+  tapOnly_ = false;
+  return done;
+}
+
 // FD.5: a module's lane mask (the lane dots).
 bool ProjectPatchView::setLaneMask(doc::DeviceId module, uint32_t off) {
   return apply(doc::ops::setLaneMask(*ctx_.doc(), module, off), "Lane Mask");
@@ -1814,6 +1907,9 @@ ui::Menu* ProjectPatchView::openRackMenu(Vec2 at) {
   items.push_back(std::move(add));
   items.push_back(ui::MenuItem::sep());
   items.push_back(ui::MenuItem::item("Zoom to Fit", [this] { fitEmbedded(); }, "F"));
+  ui::MenuItem tidy = ui::MenuItem::item("Tidy Cables", [this] { (void)tidyCables(); });  // CB.1
+  tidy.enabled = routedCables() != 0;
+  items.push_back(std::move(tidy));
   return ui::openContextMenu(*canvas_, at, std::move(items));
 }
 
@@ -2867,6 +2963,9 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
   ui::MenuItem reset = ui::MenuItem::item("Reset Layout", [this] { resetLayout(); });
   reset.enabled = !ctx_.store().view().patchNudges.empty();
   items.push_back(std::move(reset));
+  ui::MenuItem tidy = ui::MenuItem::item(selectedCables().empty() ? "Tidy Cables" : "Tidy Selected Cables", [this] { (void)tidyCables(); });  // CB.1
+  tidy.enabled = routedCables() != 0;
+  items.push_back(std::move(tidy));
   items.push_back(ui::MenuItem::sep());
   ui::MenuItem cost = ui::MenuItem::item("Show CPU Cost", [this] { setShowCosts(!showCosts_); });
   cost.checked = showCosts_;
@@ -3054,7 +3153,28 @@ ui::Menu* ProjectPatchView::openWireMenu(uint32_t edge, Vec2 at) {
     case EdgeKind::Route: label = "Sends Only"; break;
     default: break;
   }
-  if (label == nullptr) return nullptr;
+  // CB.1: an orthogonal cable's route (every signal cable, also a chain link or a notes cable, which have no other entry).
+  auto routeItems = [&](std::vector<ui::MenuItem>& items) {
+    if (!e.ortho || !e.routable) return;
+    if (!items.empty()) items.push_back(ui::MenuItem::sep());
+    ui::MenuItem reset = ui::MenuItem::item("Automatic Route", [this, wire = e.wire] {
+      doc::SetWireRoute cmd;
+      cmd.wires.push_back({wire, {}});
+      tapOnly_ = true;
+      (void)dispatch(std::move(cmd), "Reset Cable Route");
+      tapOnly_ = false;
+    });
+    reset.enabled = !e.route.automatic();
+    items.push_back(std::move(reset));
+    ui::MenuItem tidy = ui::MenuItem::item(selectedCables().empty() ? "Tidy Cables" : "Tidy Selected Cables", [this] { (void)tidyCables(); });
+    tidy.enabled = routedCables() != 0;
+    items.push_back(std::move(tidy));
+  };
+  if (label == nullptr) {
+    std::vector<ui::MenuItem> items;
+    routeItems(items);
+    return items.empty() ? nullptr : ui::openContextMenu(*canvas_, at, std::move(items));
+  }
   std::vector<ui::MenuItem> items;
   const Band from = patch_.bands[patch_.nodes[e.from].band];
   const Band to = patch_.bands[patch_.nodes[e.to].band];
@@ -3075,6 +3195,7 @@ ui::Menu* ProjectPatchView::openWireMenu(uint32_t edge, Vec2 at) {
     }
   }, "Delete"));
   if (kind == EdgeKind::Modulation) appendDepthItems(items, ctx_, wire);  // MD.1: Unipolar / Bipolar / Raw / Invert / Reset
+  routeItems(items);
   return ui::openContextMenu(*canvas_, at, std::move(items));
 }
 

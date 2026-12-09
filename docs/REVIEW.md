@@ -3644,3 +3644,25 @@ Per display (how it was drawn → what was wrong → what changed):
   is not built. (4) An input that ends up read by nothing keeps its jack and row until the text is typed again.
 - The two math-face-error goldens re-recorded in MX.16 were viewed and are right (bars at the box's right end).
 - Not checked live in the app.
+
+## 2026-12-09 · CB.1 · orthogonal cables for signal wires 👁
+- Every cable that does not end on a knob / parameter (audio, notes, lane ribbons, main-path links, group sockets) is now
+  a right-angled path: out of the output to the right, one vertical at the midpoint, into the input from the left; a
+  cable back to an earlier block goes out, round under (or over, or between) the two blocks, and in. No physics on
+  these: they are simply where the ports are. Cables onto knobs still hang and swing as before.
+- Try: hover a cable — the middle segment lights up and the cursor becomes a left/right (or up/down) resize arrow; drag
+  it. It snaps lightly to its automatic place and to one lane beside any other cable's segment (hold Alt while
+  dragging for no snap). Drag it across a neighbour: they swap order and stay a lane apart. Double-click a segment:
+  back to automatic. Right-click a cable: Automatic Route, Tidy Cables (selected ones, or all in the view); Tidy Cables
+  is also in the band / rack menu. One undo step per drag; saved with the project; the offset moves with the blocks.
+- Cables sharing a channel are spread into parallel lanes automatically so they never sit on top of each other.
+- Goldens to look at: ortho-bundle, ortho-feedback, ortho-lanes-1x / -2x (new); project-cables, project-patch-overview,
+  lanes-cable, math-area-zoomed-1x (re-recorded).
+- Unsure, say what you prefer: (1) the look — I kept the cable's colour, width, plugs, glow and shadow but made the
+  tube flat (lighter along the middle) since it turns corners; corner radius 5. Thinner / sharper / no shadow is a
+  constant away. (2) Main ports no longer swing round a block toward a signal cable (input stays left, output right,
+  unless you dragged the port); they still turn for modulation cables. A port you pinned on top / bottom makes its
+  cable leave vertically. (3) A feedback cable picks under / over by the shorter way; it does not avoid other blocks.
+  (4) The cable you are drawing out is still the hanging rope until you drop it. (5) A cable pushed aside by a drag
+  keeps where it was pushed (so the bundle stays as arranged) — Tidy / double-click frees it again.
+- Not checked live in the app.

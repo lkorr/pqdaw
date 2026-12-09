@@ -828,6 +828,11 @@ Status checkWire(const Wire& w) {
     return invalid("a normal is a Raw cable between two blocks (not a chain link, a mixer's or a note source's)");
   if (w.tap && (!w.fromNoteSource() || !(std::fabs(*w.tap) <= kMaxWireTap)))  // TL.1
     return invalid("only a cable from a track's lane has a tap (finite, within ±1e6)");
+  if (w.route.size() > kMaxWireRouteHops) return invalid("a cable's route has at most 16 stretches");  // CB.1
+  for (const WireRoute& r : w.route)
+    for (const float v : {r.mid, r.first, r.rail, r.last})
+      if (!(std::fabs(v) <= kMaxWireRoute)) return invalid("a cable's route offsets must be finite (within ±1e5)");
+  if (!w.route.empty() && w.route.back().automatic()) return invalid("a cable's route ends on a stretch that is routed");
   return ok();
 }
 

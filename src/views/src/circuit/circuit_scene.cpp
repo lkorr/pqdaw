@@ -229,6 +229,94 @@ graph::AutoLayoutStats tidy(graph::Patch& patch, const graph::AutoLayoutOptions&
   return graph::autoLayout(patch, geometryOf(patch, specs), options);
 }
 
+OrthoDir orbitDir(const Outline& o, float angle, bool input) noexcept {
+  Point2 nrm{1.0f, 0.0f};
+  (void)outlinePoint(o, angle, &nrm);
+  return input ? orthoDirOf(-nrm.x, -nrm.y) : orthoDirOf(nrm.x, nrm.y);
+}
+
+OrthoEnds orthoEndsOf(const CircuitScene& sc, const SceneWire& sw, Point2 a, Point2 b, Point2 shiftA, Point2 shiftB) noexcept {
+  OrthoEnds e;
+  e.a = a, e.b = b;
+  e.da = sw.dirA, e.db = sw.dirB;
+  e.wide = sw.style.lanes != 0;
+  float scale = 1.0f;
+  auto box = [&](uint32_t v, Point2 sh) {
+    OrthoBox bx;
+    if (v >= sc.nodes.size()) return bx;
+    const SceneNode& n = sc.nodes[v];
+    if (n.scale > 0.0f) scale = std::min(scale, n.scale);
+    if (n.hidden) return bx;
+    bx = {n.x + sh.x, n.y + sh.y, n.x + n.w + sh.x, n.y + n.h + sh.y};
+    return bx;
+  };
+  e.boxA = box(wireEndNode(sc, sw, false), shiftA);
+  e.boxB = box(wireEndNode(sc, sw, true), shiftB);
+  e.scale = scale;
+  return e;
+}
+
+void routeOrthoWires(CircuitScene& sc) {
+  std::vector<uint32_t> which;
+  std::vector<OrthoEnds> ends;
+  std::vector<OrthoRoute> manual, lanes;
+  for (uint32_t w = 0; w < sc.wires.size(); ++w) {
+    const SceneWire& sw = sc.wires[w];
+    if (!sw.ortho || sw.hidden || sw.pointCount < 2) continue;
+    which.push_back(w);
+    ends.push_back(orthoEndsOf(sc, sw, sc.points[sw.firstPoint], sc.points[sw.firstPoint + sw.pointCount - 1]));
+    manual.push_back(sw.route);
+  }
+  if (which.empty()) return;
+  OrthoLaneScratch scratch;
+  orthoLanes(ends, manual, lanes, scratch);
+  std::vector<Point2> points;
+  points.reserve(sc.points.size() + which.size() * 4);
+  std::vector<SceneSegment> segments;
+  segments.reserve(sc.segments.size() + which.size() * 4);
+  // The wires' points in the order they were (a wire's points are consecutive); the segments in theirs (an orthogonal
+  // wire's at its first).
+  std::vector<uint32_t> newFirst(sc.wires.size(), 0);
+  std::vector<uint8_t> done(sc.wires.size(), 0);
+  std::vector<uint32_t> byFirst(sc.wires.size());
+  for (uint32_t w = 0; w < byFirst.size(); ++w) byFirst[w] = w;
+  std::stable_sort(byFirst.begin(), byFirst.end(), [&](uint32_t x, uint32_t y) { return sc.wires[x].firstPoint < sc.wires[y].firstPoint; });
+  std::vector<int32_t> orthoAt(sc.wires.size(), -1);
+  for (size_t i = 0; i < which.size(); ++i) orthoAt[which[i]] = static_cast<int32_t>(i);
+  for (const uint32_t w : byFirst) {
+    SceneWire& sw = sc.wires[w];
+    newFirst[w] = static_cast<uint32_t>(points.size());
+    if (orthoAt[w] >= 0) {
+      const auto i = static_cast<size_t>(orthoAt[w]);
+      OrthoRoute r = manual[i];
+      for (uint8_t s = 0; s < kOrthoSlots; ++s) r.off[s] += lanes[i].off[s];
+      const OrthoPath path = orthoPath(ends[i], r);
+      points.insert(points.end(), path.p, path.p + path.n);
+      sw.x0 = sw.x1 = path.p[0].x, sw.y0 = sw.y1 = path.p[0].y;
+      for (uint32_t q = 0; q < path.n; ++q) {
+        sw.x0 = std::min(sw.x0, path.p[q].x), sw.x1 = std::max(sw.x1, path.p[q].x);
+        sw.y0 = std::min(sw.y0, path.p[q].y), sw.y1 = std::max(sw.y1, path.p[q].y);
+      }
+      sw.pointCount = path.n;
+    } else {
+      points.insert(points.end(), sc.points.begin() + sw.firstPoint, sc.points.begin() + sw.firstPoint + sw.pointCount);
+    }
+  }
+  for (const SceneSegment& sg : sc.segments) {
+    const SceneWire& sw = sc.wires[sg.wire];
+    if (orthoAt[sg.wire] >= 0) {
+      if (done[sg.wire]) continue;
+      done[sg.wire] = 1;
+      for (uint32_t q = 0; q + 1 < sw.pointCount; ++q) segments.push_back({sg.wire, newFirst[sg.wire] + q});
+    } else {
+      segments.push_back({sg.wire, newFirst[sg.wire] + (sg.point - sw.firstPoint)});
+    }
+  }
+  for (uint32_t w = 0; w < sc.wires.size(); ++w) sc.wires[w].firstPoint = newFirst[w];
+  sc.points = std::move(points);
+  sc.segments = std::move(segments);
+}
+
 void indexScene(CircuitScene& sc, const float* include, uint32_t junctionNetsFrom) {
   if (junctionNetsFrom == 0) {
     sc.junctions.clear();

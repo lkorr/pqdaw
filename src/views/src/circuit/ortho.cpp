@@ -1,0 +1,292 @@
+#include "pq/views/circuit/ortho.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+
+namespace pq::views::circuit {
+
+using graph::Point2;
+
+namespace ortho_detail {
+float invLen(float dx, float dy) noexcept {
+  const float l = std::sqrt(dx * dx + dy * dy);
+  return l > 1e-6f ? 1.0f / l : 0.0f;
+}
+void arcStep(float c, float s, float& x, float& y) noexcept {
+  const float nx = c * x - s * y, ny = s * x + c * y;
+  x = nx, y = ny;
+}
+}  // namespace ortho_detail
+
+Point2 orthoVector(OrthoDir d) noexcept {
+  switch (d) {
+    case OrthoDir::Right: return {1.0f, 0.0f};
+    case OrthoDir::Down: return {0.0f, 1.0f};
+    case OrthoDir::Left: return {-1.0f, 0.0f};
+    case OrthoDir::Up: return {0.0f, -1.0f};
+  }
+  return {1.0f, 0.0f};
+}
+
+OrthoDir orthoDirOf(float dx, float dy) noexcept {
+  if (std::fabs(dx) >= std::fabs(dy)) return dx >= 0.0f ? OrthoDir::Right : OrthoDir::Left;
+  return dy >= 0.0f ? OrthoDir::Down : OrthoDir::Up;
+}
+
+namespace {
+
+// The frame in which the cable leaves to the right: canonical (x', y') = (sx · u, sy · v), (u, v) = (x, y) or, swapped,
+// (y, x).
+struct Frame {
+  bool swap = false;
+  float sx = 1.0f, sy = 1.0f;
+  Point2 to(Point2 w) const noexcept { return swap ? Point2{sx * w.y, sy * w.x} : Point2{sx * w.x, sy * w.y}; }
+  Point2 from(Point2 c) const noexcept { return swap ? Point2{sy * c.y, sx * c.x} : Point2{sx * c.x, sy * c.y}; }
+};
+
+struct CanonFree {
+  uint8_t seg = kOrthoNone;
+  bool xFree = true;  // a vertical segment in the frame (free along x')
+  float pos = 0.0f, base = 0.0f, lo = 0.0f, hi = 0.0f, key = 0.0f;
+};
+
+constexpr float kBig = 1.0e9f;
+
+}  // namespace
+
+OrthoPath orthoPath(const OrthoEnds& e, const OrthoRoute& offsets) noexcept {
+  OrthoPath out;
+  const float k = std::max(e.scale, 1e-3f);
+  const float stub = kOrthoStub * k, minStub = kOrthoMinStub * k, clear = kOrthoClearance * k;
+  Frame f;
+  switch (e.da) {
+    case OrthoDir::Right: break;
+    case OrthoDir::Left: f.sx = -1.0f; break;
+    case OrthoDir::Down: f.swap = true; break;
+    case OrthoDir::Up: f.swap = true, f.sx = -1.0f; break;
+  }
+  Point2 db = f.to(orthoVector(e.db));
+  if (db.y < -0.5f) f.sy = -1.0f, db.y = 1.0f;
+  const Point2 a = f.to(e.a), b = f.to(e.b);
+  auto boxOf = [&](const OrthoBox& w, Point2 at, float& y0, float& y1) {
+    if (!w.valid()) {
+      y0 = y1 = at.y;
+      return;
+    }
+    const Point2 p = f.to({w.x0, w.y0}), q = f.to({w.x1, w.y1});
+    y0 = std::min(p.y, q.y), y1 = std::max(p.y, q.y);
+  };
+  // The cable's offset for a slot in the frame (world offsets are along world axes: the frame's sign for that axis).
+  auto off = [&](OrthoSlot s, bool xFree) { return offsets.off[s] * k * (xFree ? f.sx : f.sy); };
+  Point2 c[kOrthoMaxPoints];
+  uint32_t n = 0;
+  CanonFree fr[kOrthoSlots];
+  auto setFree = [&](OrthoSlot s, uint8_t seg, bool xFree, float base, float lo, float hi, float key) {
+    CanonFree& x = fr[s];
+    x.seg = seg, x.xFree = xFree, x.base = base, x.lo = lo, x.hi = hi, x.key = key;
+    x.pos = std::clamp(base + off(s, xFree), lo, hi);
+    return x.pos;
+  };
+  if (db.x > 0.5f) {  // entered the way it left
+    if (b.x - a.x >= 2.0f * minStub) {
+      if (std::fabs(b.y - a.y) < 1e-3f) {
+        out.shape = OrthoShape::Straight;
+        c[0] = a, c[1] = b, n = 2;
+      } else {
+        out.shape = OrthoShape::Z;
+        // Bundles of Zs do not cross when, going down, the one from further down turns first (and mirrored going up).
+        const float key = b.y > a.y ? -(a.y + b.y) : (a.y + b.y);
+        const float xm = setFree(kOrthoMid, 1, true, 0.5f * (a.x + b.x), a.x + minStub, b.x - minStub, key);
+        c[0] = a, c[1] = {xm, a.y}, c[2] = {xm, b.y}, c[3] = b, n = 4;
+      }
+    } else {
+      out.shape = OrthoShape::S;
+      float a0, a1, b0, b1;
+      boxOf(e.boxA, a, a0, a1);
+      boxOf(e.boxB, b, b0, b1);
+      float rail;
+      if (a1 + 2.0f * clear <= b0) rail = 0.5f * (a1 + b0);       // through the gap between the blocks
+      else if (b1 + 2.0f * clear <= a0) rail = 0.5f * (b1 + a0);
+      else {
+        const float below = std::max(a1, b1) + clear, above = std::min(a0, b0) - clear;
+        const float costBelow = std::fabs(below - a.y) + std::fabs(below - b.y), costAbove = std::fabs(above - a.y) + std::fabs(above - b.y);
+        rail = costAbove < costBelow - 1e-3f ? above : below;
+      }
+      const float x1 = setFree(kOrthoFirst, 1, true, a.x + stub, a.x + minStub, kBig, 0.0f);
+      const float x2 = setFree(kOrthoLast, 3, true, b.x - stub, -kBig, b.x - minStub, 0.0f);
+      const float yr = setFree(kOrthoRail, 2, false, rail, -kBig, kBig, 0.0f);
+      // Nested turns: the longer one further out.
+      fr[kOrthoFirst].key = std::fabs(yr - a.y);
+      fr[kOrthoLast].key = -std::fabs(yr - b.y);
+      fr[kOrthoRail].key = (yr >= a.y ? 1.0f : -1.0f) * std::fabs(x1 - x2);
+      c[0] = a, c[1] = {x1, a.y}, c[2] = {x1, yr}, c[3] = {x2, yr}, c[4] = {x2, b.y}, c[5] = b, n = 6;
+    }
+  } else if (db.x < -0.5f) {  // entered travelling back: out past both, round
+    out.shape = OrthoShape::U;
+    const float far = std::max(a.x, b.x);
+    const float xu = setFree(kOrthoMid, 1, true, far + stub, far + minStub, kBig, std::fabs(b.y - a.y));
+    c[0] = a, c[1] = {xu, a.y}, c[2] = {xu, b.y}, c[3] = b, n = 4;
+  } else {  // entered at a right angle (travelling +y' in the frame)
+    if (b.x - a.x >= minStub && b.y - a.y >= minStub) {
+      out.shape = OrthoShape::L;
+      c[0] = a, c[1] = {b.x, a.y}, c[2] = b, n = 3;
+    } else {
+      out.shape = OrthoShape::N;
+      const float base1 = b.x - a.x >= 2.0f * minStub ? 0.5f * (a.x + b.x) : a.x + stub;
+      const float x1 = setFree(kOrthoFirst, 1, true, base1, a.x + minStub, kBig, 0.0f);
+      const float y2 = setFree(kOrthoLast, 2, false, b.y - stub, -kBig, b.y - minStub, 0.0f);
+      c[0] = a, c[1] = {x1, a.y}, c[2] = {x1, y2}, c[3] = {b.x, y2}, c[4] = b, n = 5;
+    }
+  }
+  out.n = static_cast<uint8_t>(n);
+  for (uint32_t i = 0; i < n; ++i) out.p[i] = f.from(c[i]);
+  out.p[0] = e.a, out.p[n - 1] = e.b;  // exact
+  for (uint8_t s = 0; s < kOrthoSlots; ++s) {
+    const CanonFree& x = fr[s];
+    OrthoPath::Free& w = out.free[s];
+    if (x.seg == kOrthoNone) continue;
+    w.seg = x.seg;
+    // A segment free along x' is free along world x unless the frame swaps the axes.
+    w.vertical = x.xFree != f.swap;
+    const float sg = x.xFree ? f.sx : f.sy;
+    w.pos = sg * x.pos, w.base = sg * x.base, w.key = sg * x.key;
+    w.lo = sg > 0.0f ? x.lo : -x.hi;
+    w.hi = sg > 0.0f ? x.hi : -x.lo;
+  }
+  return out;
+}
+
+float orthoDistance(const OrthoPath& path, Point2 w, uint32_t* seg) noexcept {
+  float best = std::numeric_limits<float>::max();
+  for (uint32_t j = 0; j + 1 < path.n; ++j) {
+    const float ex = path.p[j + 1].x - path.p[j].x, ey = path.p[j + 1].y - path.p[j].y;
+    const float len2 = ex * ex + ey * ey;
+    const float t = len2 > 0.0f ? std::clamp(((w.x - path.p[j].x) * ex + (w.y - path.p[j].y) * ey) / len2, 0.0f, 1.0f) : 0.0f;
+    const float d = std::hypot(w.x - (path.p[j].x + ex * t), w.y - (path.p[j].y + ey * t));
+    if (d < best) {
+      best = d;
+      if (seg != nullptr) *seg = j;
+    }
+  }
+  return best;
+}
+
+void orthoLanes(std::span<const OrthoEnds> ends, std::span<const OrthoRoute> manual, std::vector<OrthoRoute>& lanes,
+                OrthoLaneScratch& sc, uint32_t pinned, uint8_t pinnedSlot) {
+  using Item = OrthoLaneScratch::Item;
+  lanes.assign(ends.size(), OrthoRoute{});
+  sc.items[0].clear();
+  sc.items[1].clear();
+  sc.pinnedGroup.clear();
+  for (uint32_t i = 0; i < ends.size(); ++i) {
+    const OrthoPath path = orthoPath(ends[i], i < manual.size() ? manual[i] : OrthoRoute{});
+    const float pitch = (ends[i].wide ? kOrthoLaneWide : kOrthoLane) * std::max(ends[i].scale, 1e-3f);
+    for (uint8_t s = 0; s < kOrthoSlots; ++s) {
+      const OrthoPath::Free& fr = path.free[s];
+      if (fr.seg == kOrthoNone) continue;
+      const Point2 p = path.p[fr.seg], q = path.p[fr.seg + 1];
+      Item it;
+      it.cable = i, it.slot = s, it.want = fr.pos, it.key = fr.key, it.pitch = pitch;
+      it.raw = fr.base + (i < manual.size() ? manual[i].off[s] : 0.0f) * std::max(ends[i].scale, 1e-3f);
+      it.lo = fr.vertical ? std::min(p.y, q.y) : std::min(p.x, q.x);
+      it.hi = fr.vertical ? std::max(p.y, q.y) : std::max(p.x, q.x);
+      sc.items[fr.vertical ? 0 : 1].push_back(it);
+    }
+  }
+  for (std::vector<Item>& items : sc.items) {
+    const auto n = static_cast<uint32_t>(items.size());
+    if (n < 2) continue;
+    // Ascending by where they want to be; at the same place by their key (then the cable: deterministic).
+    std::sort(items.begin(), items.end(), [](const Item& x, const Item& y) {
+      if (x.want != y.want) return x.want < y.want;
+      if (x.key != y.key) return x.key < y.key;
+      return x.cable != y.cable ? x.cable < y.cable : x.slot < y.slot;
+    });
+    // Groups of conflicting segments: nearer than a lane and sharing a stretch (union-find over the sorted window).
+    sc.parent.resize(n);
+    std::iota(sc.parent.begin(), sc.parent.end(), 0u);
+    auto find = [&](uint32_t x) {
+      while (sc.parent[x] != x) x = sc.parent[x] = sc.parent[sc.parent[x]];
+      return x;
+    };
+    bool any = false;
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t j = i + 1; j < n; ++j) {
+        const float gap = 0.5f * (items[i].pitch + items[j].pitch);
+        if (items[j].want - items[i].want >= gap - 0.01f) {
+          if (items[j].want - items[i].want >= std::max(kOrthoLane, kOrthoLaneWide)) break;  // (sorted: none further on)
+          continue;
+        }
+        if (items[i].cable == items[j].cable) continue;  // (a cable's own segments never push each other)
+        // A common stretch (more than a touch at an end).
+        const float margin = 0.25f * gap;
+        if (std::min(items[i].hi, items[j].hi) - std::max(items[i].lo, items[j].lo) <= margin) continue;
+        const uint32_t ri = find(i), rj = find(j);
+        if (ri != rj) sc.parent[rj] = ri, any = true;
+      }
+    if (!any) continue;
+    for (uint32_t i = 0; i < n; ++i) items[i].group = find(i);
+    // Each group in order: minimum separation with the group's places pooled (their mean kept; a pinned segment kept
+    // exactly). Members of a group are consecutive after a stable sort by group.
+    sc.order.resize(n);
+    std::iota(sc.order.begin(), sc.order.end(), 0u);
+    std::stable_sort(sc.order.begin(), sc.order.end(), [&](uint32_t x, uint32_t y) { return items[x].group < items[y].group; });
+    for (uint32_t g0 = 0; g0 < n;) {
+      uint32_t g1 = g0 + 1;
+      while (g1 < n && items[sc.order[g1]].group == items[sc.order[g0]].group) ++g1;
+      if (g1 - g0 >= 2) {
+        // Blocks of pooled neighbours: [first, last], the offset of each member from the block's start is the sum of
+        // the gaps before it; the block's start = mean(want − offset) — or what puts its pinned member in place.
+        struct Block {
+          uint32_t first, last;
+          double sum;       // Σ (want − offset)
+          float width;      // the offset of its last member
+          bool pin;
+          float pinStart;   // the start that puts the pinned member in place
+          float start() const { return pin ? pinStart : static_cast<float>(sum / static_cast<double>(last - first + 1)); }
+        };
+        std::vector<Block> blocks;  // (off the paint path: a scene build, a drag move)
+        blocks.reserve(g1 - g0);
+        for (uint32_t k = g0; k < g1; ++k) {
+          const Item& it = items[sc.order[k]];
+          Block b{k, k, static_cast<double>(it.want), 0.0f, it.cable == pinned && it.slot == pinnedSlot, it.want};
+          while (!blocks.empty()) {
+            Block& p = blocks.back();
+            const float gap = 0.5f * (items[sc.order[p.last]].pitch + items[sc.order[b.first]].pitch);
+            if (p.start() + p.width + gap <= b.start() + 0.01f) break;
+            // Merge b into p: b's members sit p.width + gap further on.
+            const float shift = p.width + gap;
+            const auto count = static_cast<double>(b.last - b.first + 1);
+            if (b.pin && !p.pin) p.pin = true, p.pinStart = b.pinStart - shift;
+            p.sum += b.sum - static_cast<double>(shift) * count;
+            p.width = shift + b.width;
+            p.last = b.last;
+            b = p;
+            blocks.pop_back();
+          }
+          blocks.push_back(b);
+        }
+        for (uint32_t k = g0; k < g1; ++k)
+          if (items[sc.order[k]].cable == pinned && items[sc.order[k]].slot == pinnedSlot) {
+            for (uint32_t q = g0; q < g1; ++q) sc.pinnedGroup.push_back(items[sc.order[q]]);
+            break;
+          }
+        for (const Block& b : blocks) {
+          float at = b.start();
+          for (uint32_t k = b.first; k <= b.last; ++k) {
+            Item& it = items[sc.order[k]];
+            it.at = at;
+            if (k < b.last) at += 0.5f * (it.pitch + items[sc.order[k + 1]].pitch);
+            const float scale = std::max(ends[it.cable].scale, 1e-3f);
+            lanes[it.cable].off[it.slot] = (it.at - it.raw) / scale;  // (from its unclamped place: orthoPath adds it there)
+          }
+        }
+      }
+      g0 = g1;
+    }
+  }
+}
+
+}  // namespace pq::views::circuit

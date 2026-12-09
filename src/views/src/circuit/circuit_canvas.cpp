@@ -33,13 +33,7 @@ namespace {
 
 constexpr uint32_t kTileBuildTexelsPerFrame = 1u << 20;
 
-// The scene node a wire's end moves with (TX.drag-grow: SceneWire::fromNode / toNode, else its pin's); UINT32_MAX: none.
-uint32_t wireEnd(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept {
-  const uint32_t n = to ? sw.toNode : sw.fromNode;
-  if (n != UINT32_MAX) return n;
-  const uint32_t p = to ? sw.toPin : sw.fromPin;
-  return p < sc.pins.size() ? sc.pins[p].node : UINT32_MAX;
-}
+uint32_t wireEnd(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept { return wireEndNode(sc, sw, to); }
 
 constexpr float kInactiveAlpha = 0.3f;  // T4.15: inactive parts shown with Show Inactive
 
@@ -835,8 +829,34 @@ struct CircuitCanvas::Impl final : FaceHost {
     uint32_t fromNode = UINT32_MAX, toNode = UINT32_MAX;  // the scene nodes of its ends (drag offsets, faces)
     Point2 restA, restB;  // the scene's ends (a control's centre at build time for a cable onto a control)
     float glow = 0.0f;    // 0 … 1, smoothed
+    bool ortho = false;   // CB.1: an orthogonal cable (SceneWire::ortho)
   };
   std::vector<CableRef> cables;  // sim index = cables index
+  // ---- CB.1: orthogonal cables (pq/views/circuit/ortho.h) ----
+  // Per cable (orthogonal ones): the user's offsets (the scene's; the segment being dragged: the drag's) and the lanes
+  // the bundle pass gave it. The lanes are worked out when the scene arrives and on each move of a segment drag —
+  // never per frame, and not while blocks are lifted (a lifted block's cables keep their lanes until the drop's scene).
+  std::vector<OrthoRoute> orthoManual, orthoLane;
+  std::vector<OrthoEnds> laneEnds;
+  std::vector<OrthoRoute> laneManual, laneOut;
+  std::vector<uint32_t> laneCable;
+  OrthoLaneScratch laneScratch;
+  uint64_t lanePasses = 0;
+  uint32_t laneSkip = UINT32_MAX;  // relane leaves this cable out (where the others sit without the dragged one)
+  struct RouteDrag {
+    bool on = false;
+    uint32_t cable = 0;
+    uint8_t slot = kOrthoNone;
+    bool vertical = false;
+    std::vector<float> snaps;  // the places it snaps to (the other segments' ± a lane, its own automatic place)
+  };
+  RouteDrag routeDrag;
+  struct HoverSeg {
+    uint32_t wire = UINT32_MAX;
+    uint8_t seg = 0, slot = kOrthoNone;
+    bool operator==(const HoverSeg&) const = default;
+  };
+  HoverSeg hoverSeg;
   std::vector<int32_t> cableOf;  // per scene wire: its cable (−1: none)
   CableSim sim;
   double simLast = -1.0;              // the frame time of the last advance (−1: none since it woke)
@@ -1040,6 +1060,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     bool poly = false, sel = false, hov = false;
     uint8_t lanes = 0;  // FD.2: a lane cable's lane count (WireStyle::lanes)
     bool lanesStereo = false;  // SL.2: … of stereo lanes (WireStyle::lanesStereo)
+    bool ortho = false;        // CB.1: an orthogonal cable (its normals are exact, its tube flat)
   };
   std::vector<CableDraw> cdraw;
   std::vector<Vec2> cpts, cnrm;
@@ -1069,6 +1090,88 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (oa < 0 && lifted(c.fromNode)) a = {a.x + shiftOf(c.fromNode).x, a.y + shiftOf(c.fromNode).y};
       if (ob < 0 && lifted(c.toNode)) b = {b.x + shiftOf(c.toNode).x, b.y + shiftOf(c.toNode).y};
     }
+  }
+
+  // CB.1: orthogonal cable c's ends as they are now: where its ports are (cableEnds), the way they face (an orbiting
+  // port: by where it sits now), its blocks' boxes where they are drawn (a lift's offset).
+  OrthoEnds orthoNow(const CableRef& c) const {
+    Point2 a, b;
+    cableEnds(c, a, b);
+    const SceneWire& sw = scene->wires[c.wire];
+    OrthoEnds e = orthoEndsOf(*scene, sw, a, b, c.fromNode != UINT32_MAX ? shiftOf(c.fromNode) : Point2{}, c.toNode != UINT32_MAX ? shiftOf(c.toNode) : Point2{});
+    if (const int32_t oa = orbitAt(sw.fromPin); oa >= 0) {
+      const OrbitRef& o = orbits[static_cast<size_t>(oa)];
+      e.da = orbitDir(scene->nodes[o.node].outline, o.cur, false);
+    }
+    if (const int32_t ob = orbitAt(sw.toPin); ob >= 0) {
+      const OrbitRef& o = orbits[static_cast<size_t>(ob)];
+      e.db = orbitDir(scene->nodes[o.node].outline, o.cur, true);
+    }
+    return e;
+  }
+  OrthoRoute orthoOffsets(uint32_t i) const noexcept {
+    OrthoRoute r = i < orthoManual.size() ? orthoManual[i] : OrthoRoute{};
+    if (i < orthoLane.size())
+      for (uint8_t k = 0; k < kOrthoSlots; ++k) r.off[k] += orthoLane[i].off[k];
+    return r;
+  }
+  // Cable i to where its ends are now (a rope: setEnds, swinging when `animate`; an orthogonal cable: its path, at
+  // once). Returns whether it moved (the caller damages it).
+  bool placeCable(uint32_t i, bool animate) {
+    const CableRef& c = cables[i];
+    if (c.ortho) return sim.setOrtho(i, orthoNow(c), orthoOffsets(i));
+    Point2 a, b;
+    cableEnds(c, a, b);
+    if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
+                  std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
+      return false;
+    sim.setEnds(i, a, b, animate);
+    return true;
+  }
+  // The bundle pass over the orthogonal cables as their ends are now (orthoLane), `pinned`: the dragged segment.
+  void relane() {
+    ++lanePasses;
+    laneEnds.clear();
+    laneManual.clear();
+    laneCable.clear();
+    uint32_t pin = UINT32_MAX;
+    for (uint32_t i = 0; i < cables.size(); ++i) {
+      if (!cables[i].ortho || i == laneSkip) continue;
+      if (routeDrag.on && routeDrag.cable == i) pin = static_cast<uint32_t>(laneCable.size());
+      laneCable.push_back(i);
+      laneEnds.push_back(orthoNow(cables[i]));
+      laneManual.push_back(orthoManual[i]);
+    }
+    orthoLane.assign(cables.size(), OrthoRoute{});
+    if (laneCable.empty()) return;
+    orthoLanes(laneEnds, laneManual, laneOut, laneScratch, pin, routeDrag.on ? routeDrag.slot : static_cast<uint8_t>(kOrthoNone));
+    for (size_t k = 0; k < laneCable.size(); ++k) orthoLane[laneCable[k]] = laneOut[k];
+  }
+  // Every orthogonal cable onto its path for the offsets as they are (after relane / a drag's move); damages those
+  // that changed.
+  void placeOrthos() {
+    bool any = false;
+    for (uint32_t i = 0; i < cables.size(); ++i)
+      if (cables[i].ortho && sim.setOrtho(i, orthoNow(cables[i]), orthoOffsets(i))) {
+        damageCable(i);
+        any = true;
+      }
+    if (any) cgVersion = ~0ull;
+  }
+  // The segment of orthogonal cable `wire` nearest world point w.
+  CableSegment segmentOf(uint32_t wire, Point2 w) const {
+    CableSegment out;
+    if (wire >= cableOf.size() || cableOf[wire] < 0) return out;
+    const auto i = static_cast<uint32_t>(cableOf[wire]);
+    if (!cables[i].ortho) return out;
+    const OrthoPath& path = sim.orthoPathOf(i);
+    uint32_t seg = 0;
+    (void)orthoDistance(path, w, &seg);
+    out.wire = wire;
+    out.seg = static_cast<uint8_t>(seg);
+    out.slot = path.slotOf(seg);
+    out.vertical = out.slot != kOrthoNone ? path.free[out.slot].vertical : path.p[seg].x == path.p[seg + 1].x;
+    return out;
   }
 
   // ---- TX.orbit-ports: orbiting main ports (pq/views/circuit/orbit.h) ----
@@ -1206,7 +1309,11 @@ struct CircuitCanvas::Impl final : FaceHost {
     for (int k = 0; k < 2; ++k) {
       if (idx[k] >= 0) {
         const OrbitRef& o = orbits[static_cast<size_t>(idx[k])];
-        for (uint32_t e = 0; e < o.endCount; ++e) {
+        // CB.1: a port with an orthogonal (signal) cable keeps its default side (an input left, an output right: the
+        // cable leaves and arrives horizontally); only modulation ropes turn a port toward their other ends.
+        bool quiet = false;
+        for (uint32_t e = 0; e < o.endCount; ++e) quiet = quiet || cables[orbitEnds[o.firstEnd + e]].ortho;
+        for (uint32_t e = 0; !quiet && e < o.endCount; ++e) {
           const CableRef& c = cables[orbitEnds[o.firstEnd + e]];
           const SceneWire& sw = scene->wires[c.wire];
           const bool fromHere = sw.fromPin == o.pin;
@@ -1320,12 +1427,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     for (const OrbitRef& o : orbits)
       for (uint32_t e = 0; e < o.endCount; ++e) {
         const uint32_t i = orbitEnds[o.firstEnd + e];
-        Point2 a, b;
-        cableEnds(cables[i], a, b);
-        if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
-                      std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
-          continue;
-        sim.setEnds(i, a, b, sim.animated());
+        if (!placeCable(i, sim.animated())) continue;
         damageCable(i);
         moved = true;
       }
@@ -1354,7 +1456,9 @@ struct CircuitCanvas::Impl final : FaceHost {
       c.restB = scene->points[sw.firstPoint + sw.pointCount - 1];
       c.fromNode = wireEnd(*scene, sw, false);
       c.toNode = wireEnd(*scene, sw, true);
+      c.ortho = sw.ortho;
       CableSim::Spec sp;
+      sp.ortho = sw.ortho;
       sp.key = sw.cableKey != 0 ? sw.cableKey : (0xC0FFEEull << 32 | w);
       sp.slack = sw.cableSlack;
       for (const auto& [k, g] : glowOf)
@@ -1365,6 +1469,18 @@ struct CircuitCanvas::Impl final : FaceHost {
       simKeys.push_back(sp.key);
       cables.push_back(c);
     }
+    // CB.1: the orthogonal cables' offsets (the scene's: a drag under way ends) and lanes, then their paths.
+    routeDrag = {};
+    hoverSeg = {};
+    orthoManual.assign(cables.size(), OrthoRoute{});
+    for (uint32_t i = 0; i < cables.size(); ++i)
+      if (cables[i].ortho) orthoManual[i] = scene->wires[cables[i].wire].route;
+    relane();
+    for (uint32_t i = 0; i < cables.size(); ++i)
+      if (cables[i].ortho) {
+        specs[i].oe = orthoNow(cables[i]);
+        specs[i].route = orthoOffsets(i);
+      }
     sim.sync(specs);
     cgVersion = ~0ull;
     adoptLoose(loose[0]);  // (the other slots: when dropped, dropLooseCable)
@@ -1492,12 +1608,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   void refreshCableEnds(bool animate) {
     bool any = false;
     for (uint32_t i = 0; i < cables.size(); ++i) {
-      Point2 a, b;
-      cableEnds(cables[i], a, b);
-      if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
-                    std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
-        continue;
-      sim.setEnds(i, a, b, animate);
+      if (!placeCable(i, animate)) continue;
       damageCable(i);
       any = true;
     }
@@ -2251,6 +2362,18 @@ void tubeProfile(Rgba col, float hw, float feather, float alpha, float* off, Rgb
   }
 }
 
+// CB.1: an orthogonal cable's cross-section — the same 7 lanes, symmetric (a flat lead, lighter along its middle: it
+// turns corners, so no side of it is "up").
+void leadProfile(Rgba col, float hw, float feather, float alpha, float* off, Rgba* cols) {
+  const Rgba rim = ui::scaleRgb(col, 0.55f), mid = ui::lerp(col, ui::rgba(255, 255, 255), 0.22f);
+  const float o[kTubeLanes] = {hw + feather, hw, 0.45f * hw, 0.0f, -0.45f * hw, -hw, -hw - feather};
+  const Rgba c[kTubeLanes] = {ui::withAlpha(rim, 0), rim, col, mid, col, rim, ui::withAlpha(rim, 0)};
+  for (uint32_t k = 0; k < kTubeLanes; ++k) {
+    off[k] = o[k];
+    cols[k] = ui::mulAlpha(c[k], alpha);
+  }
+}
+
 // A plug on a cable's end: a socket ring at the port and a sleeve with a coloured collar along the cable (device px; `dir`
 // from the port into the cable, unit).
 // `k` (≤ 1) shortens the plug on a short cable, so its rope still shows between the two.
@@ -2358,6 +2481,16 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     }
     cpts.push_back(dev[n - 1]);
   };
+  // CB.1: an orthogonal cable's device polyline: its corners rounded (kOrthoCorner at its scale; chords of ≈ 3 px), with
+  // exact normals (a corner too tight to round: a mitre).
+  auto rounded = [&](std::span<const Point2> P, float scale, float hw) {
+    const uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(P.size()), kOrthoMaxPoints);
+    for (uint32_t k = 0; k < n; ++k) dev[k] = {devX(P[k].x), devY(P[k].y)};
+    cnrm.resize(cpts.size());
+    const float r = std::max(kOrthoCorner * scale * s(), 1.1f * hw);
+    const uint32_t steps = std::clamp(static_cast<uint32_t>(std::ceil(r * 0.5f)), 2u, 6u);
+    orthoRounded(dev, n, r, steps, std::min(1.5f, 0.5f * hw), cpts, &cnrm);
+  };
   auto colourOf = [&](const WireStyle& ws, bool lit) {
     if (ws.error) return th.code.error;  // WI.2: cut from the compile
     if (ws.boolean) return lit ? C.wireBoolLit : C.wireBool;
@@ -2380,7 +2513,12 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     CableDraw d;
     d.cable = i;
     d.first = static_cast<uint32_t>(cpts.size());
-    spline(P);
+    d.ortho = c.ortho;
+    const float ka = nodeScale(c.fromNode), kb = nodeScale(c.toNode);
+    d.w = tubeOf(std::min(ka, kb));
+    if (sw.style.lanes != 0) d.w *= kLaneCableWidth;  // FD.2: a ribbon (its plugs stay a cable's)
+    if (c.ortho) rounded(P, sim.orthoEnds(i).scale, 0.5f * d.w);
+    else spline(P);
     d.count = static_cast<uint32_t>(cpts.size()) - d.first;
     const WireStyle& ws = sw.style;
     d.sel = c.wire < wireSel.size() && wireSel[c.wire] != 0;
@@ -2398,9 +2536,6 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
           break;
         }
     d.flip = P.back().x < P.front().x ? -1.0f : 1.0f;
-    const float ka = nodeScale(c.fromNode), kb = nodeScale(c.toNode);
-    d.w = tubeOf(std::min(ka, kb));
-    if (d.lanes != 0) d.w *= kLaneCableWidth;  // FD.2: a ribbon (its plugs stay a cable's)
     d.plugA = plugOf(ka);
     d.plugB = plugOf(kb);
     cdraw.push_back(d);
@@ -2433,7 +2568,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     for (uint32_t k = 0; k < d.count; ++k) {
       const Vec2 a = p[k > 0 ? k - 1 : 0], b = p[k + 1 < d.count ? k + 1 : d.count - 1];
       const float tx = b.x - a.x, ty = b.y - a.y, l = std::sqrt(tx * tx + ty * ty);
-      cnrm[d.first + k] = l > 1e-6f ? Vec2{ty / l * d.flip, -tx / l * d.flip} : Vec2{0.0f, -1.0f};
+      if (!d.ortho) cnrm[d.first + k] = l > 1e-6f ? Vec2{ty / l * d.flip, -tx / l * d.flip} : Vec2{0.0f, -1.0f};
       if (k > 0) arc += std::hypot(p[k].x - p[k - 1].x, p[k].y - p[k - 1].y);
       carc[d.first + k] = arc;
     }
@@ -2484,7 +2619,23 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
         const Rgba c4[4] = {ui::withAlpha(h, 0), h, h, ui::withAlpha(h, 0)};
         ribbon(dl, p, nr, d.count, o, c4, 4);
       }
-      tubeProfile(d.col, hw, feather, d.alpha, off, cols);
+      // CB.1: the free segment under the pointer (what a drag there moves), lit over the hover halo.
+      if (d.ortho && d.hov && hoverSeg.wire == cables[d.cable].wire && hoverSeg.slot != kOrthoNone && !routeDrag.on) {
+        const std::span<const Point2> P = sim.points(d.cable);
+        if (static_cast<size_t>(hoverSeg.seg) + 1 < P.size()) {
+          const Vec2 a{devX(P[hoverSeg.seg].x), devY(P[hoverSeg.seg].y)}, b{devX(P[hoverSeg.seg + 1].x), devY(P[hoverSeg.seg + 1].y)};
+          const float dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy);
+          if (l > 1e-3f) {
+            const Vec2 q[2] = {a, b}, nn[2] = {{dy / l, -dx / l}, {dy / l, -dx / l}};
+            const Rgba h = ui::withAlpha(C.selected, 255);
+            const float o[4] = {hw + 3.6f * us, hw + 2.0f * us, -hw - 2.0f * us, -hw - 3.6f * us};
+            const Rgba c4[4] = {ui::withAlpha(h, 0), h, h, ui::withAlpha(h, 0)};
+            ribbon(dl, q, nn, 2, o, c4, 4);
+          }
+        }
+      }
+      if (d.ortho) leadProfile(d.col, hw, feather, d.alpha, off, cols);
+      else tubeProfile(d.col, hw, feather, d.alpha, off, cols);
       ribbon(dl, p, nr, d.count, off, cols, kTubeLanes);
       if (d.poly && d.w >= 3.0f) {  // per voice: a twin-lead (a dark groove along the middle)
         const Rgba gr = ui::mulAlpha(ui::scaleRgb(d.col, 0.3f), d.alpha);
@@ -3321,6 +3472,7 @@ void CircuitCanvas::onTimer(uint32_t id) {
   m.settleTimer = 0;
   m.zooming = false;
   markDirty();  // the settled frame: stale tiles are wanted again (paint asks for the build)
+  requestFrame();  // CB.1: … and the faces prepare at the settled zoom (onFrame) whether or not anything else animates
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------
@@ -3437,6 +3589,14 @@ bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
         return true;
       }
       const CanvasHit hit = hitTest(e.pos);
+      // CB.1: the segment of an orthogonal cable under the pointer (lit when a drag there would move it).
+      Impl::HoverSeg hs;
+      if (hit.kind == CanvasHit::Kind::Wire)
+        if (const CableSegment sgm = m.segmentOf(hit.index, toWorld(e.pos)); sgm.wire != UINT32_MAX) hs = {sgm.wire, sgm.seg, sgm.slot};
+      if (!(hs == m.hoverSeg)) {
+        m.hoverSeg = hs;
+        markDirty();
+      }
       if (!(hit == m.hover)) {
         m.hover = hit;
         markDirty();
@@ -3453,6 +3613,7 @@ bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
       return true;
     }
     case ui::PointerType::Leave:
+      m.hoverSeg = {};
       if (m.hover.kind != CanvasHit::Kind::None) {
         m.hover = {};
         markDirty();
@@ -3740,6 +3901,140 @@ graph::Point2 CircuitCanvas::cableMidpoint(uint32_t wire) const noexcept {
   return p.back();
 }
 
+// ---- CB.1: orthogonal cables ----
+CircuitCanvas::CableSegment CircuitCanvas::cableSegmentAt(ui::Vec2 d) const {
+  const Impl& m = *impl_;
+  if (!m.scene || m.cables.empty() || m.lod() == Lod::Far || !rect().contains(d)) return {};
+  const CanvasHit hit = hitTest(d);
+  if (hit.kind != CanvasHit::Kind::Wire) return {};
+  return m.segmentOf(hit.index, toWorld(d));
+}
+
+const OrthoPath* CircuitCanvas::cablePath(uint32_t wire) const noexcept {
+  const Impl& m = *impl_;
+  if (wire >= m.cableOf.size() || m.cableOf[wire] < 0) return nullptr;
+  const auto i = static_cast<uint32_t>(m.cableOf[wire]);
+  return m.cables[i].ortho ? &m.sim.orthoPathOf(i) : nullptr;
+}
+
+OrthoRoute CircuitCanvas::cableLanes(uint32_t wire) const noexcept {
+  const Impl& m = *impl_;
+  if (wire >= m.cableOf.size() || m.cableOf[wire] < 0 || static_cast<size_t>(m.cableOf[wire]) >= m.orthoLane.size()) return {};
+  return m.orthoLane[static_cast<size_t>(m.cableOf[wire])];
+}
+
+uint64_t CircuitCanvas::cablePlaces() const noexcept { return impl_->sim.orthoPlaces(); }
+uint64_t CircuitCanvas::cableLanePasses() const noexcept { return impl_->lanePasses; }
+CircuitCanvas::CableSegment CircuitCanvas::hoveredCableSegment() const noexcept {
+  const Impl& m = *impl_;
+  CableSegment sgm;
+  if (m.hoverSeg.wire == UINT32_MAX) return sgm;
+  sgm.wire = m.hoverSeg.wire, sgm.seg = m.hoverSeg.seg, sgm.slot = m.hoverSeg.slot;
+  if (const OrthoPath* path = cablePath(sgm.wire); path != nullptr && sgm.slot != kOrthoNone) sgm.vertical = path->free[sgm.slot].vertical;
+  return sgm;
+}
+
+bool CircuitCanvas::beginCableRoute(uint32_t wire, uint8_t slot) {
+  Impl& m = *impl_;
+  if (m.routeDrag.on || wire >= m.cableOf.size() || m.cableOf[wire] < 0 || slot >= kOrthoSlots) return false;
+  const auto i = static_cast<uint32_t>(m.cableOf[wire]);
+  if (!m.cables[i].ortho) return false;
+  const OrthoPath& path = m.sim.orthoPathOf(i);
+  if (path.free[slot].seg == kOrthoNone) return false;
+  Impl::RouteDrag& rd = m.routeDrag;
+  rd.snaps.clear();
+  rd.vertical = path.free[slot].vertical;
+  // Where it snaps: its own automatic place, and a lane either side of every other segment running the same way — where
+  // those sit WITHOUT this cable (a bundle it is leaving closes up behind it: the lanes beside what remains).
+  rd.snaps.push_back(path.free[slot].base);
+  const float own = (m.sim.orthoEnds(i).wide ? kOrthoLaneWide : kOrthoLane) * m.sim.orthoEnds(i).scale;
+  m.laneSkip = i;
+  m.relane();
+  m.laneSkip = UINT32_MAX;
+  for (uint32_t j = 0; j < m.cables.size(); ++j) {
+    if (j == i || !m.cables[j].ortho) continue;
+    const OrthoPath other = orthoPath(m.orthoNow(m.cables[j]), m.orthoOffsets(j));
+    const float gap = 0.5f * (own + (m.sim.orthoEnds(j).wide ? kOrthoLaneWide : kOrthoLane) * m.sim.orthoEnds(j).scale);
+    for (uint8_t k = 0; k < kOrthoSlots; ++k)
+      if (other.free[k].seg != kOrthoNone && other.free[k].vertical == rd.vertical) {
+        rd.snaps.push_back(other.free[k].pos - gap);
+        rd.snaps.push_back(other.free[k].pos + gap);
+      }
+  }
+  rd.on = true;
+  rd.cable = i;
+  rd.slot = slot;
+  // The dragged segment starts where it is drawn (its lane becomes its own offset: nothing jumps under the pointer).
+  m.orthoManual[i].off[slot] = (path.free[slot].pos - path.free[slot].base) / std::max(m.sim.orthoEnds(i).scale, 1e-3f);
+  m.relane();
+  m.placeOrthos();
+  markDirty();
+  return true;
+}
+
+void CircuitCanvas::dragCableRoute(float world, bool snap) {
+  Impl& m = *impl_;
+  Impl::RouteDrag& rd = m.routeDrag;
+  if (!rd.on || rd.cable >= m.cables.size()) return;
+  const OrthoPath& path = m.sim.orthoPathOf(rd.cable);
+  const OrthoPath::Free& fr = path.free[rd.slot];
+  if (fr.seg == kOrthoNone) return;  // (its shape changed under the drag: nothing to move)
+  float at = world;
+  if (snap) {
+    const float reach = kCableSnapPx * m.uiScale() / std::max(m.s(), 1e-3f);
+    float best = reach;
+    for (const float q : rd.snaps)
+      if (std::fabs(q - world) <= best) best = std::fabs(q - world), at = q;
+  }
+  at = std::clamp(at, fr.lo, fr.hi);
+  const float off = (at - fr.base) / std::max(m.sim.orthoEnds(rd.cable).scale, 1e-3f);
+  if (off == m.orthoManual[rd.cable].off[rd.slot]) return;
+  m.orthoManual[rd.cable].off[rd.slot] = off;
+  m.relane();
+  m.placeOrthos();
+}
+
+std::vector<CircuitCanvas::CableRouted> CircuitCanvas::endCableRoute() {
+  Impl& m = *impl_;
+  std::vector<CableRouted> out;
+  Impl::RouteDrag& rd = m.routeDrag;
+  if (!rd.on) return out;
+  // The dragged cable's offset, and those of the segments that made room for it (their lanes become their own
+  // offsets: the bundle stays as it was arranged, whatever joins it later).
+  for (uint32_t i = 0; i < m.cables.size(); ++i) {
+    if (!m.cables[i].ortho) continue;
+    bool changed = i == rd.cable;
+    OrthoRoute r = m.orthoManual[i];
+    if (i != rd.cable)
+      for (const OrthoLaneScratch::Item& it : m.laneScratch.pinnedGroup)
+        if (it.cable < m.laneCable.size() && m.laneCable[it.cable] == i) {
+          r.off[it.slot] += m.orthoLane[i].off[it.slot];
+          changed = true;
+        }
+    if (!changed) continue;
+    out.push_back({m.cables[i].wire, r});
+    m.orthoManual[i] = r;
+  }
+  rd.on = false;
+  m.relane();
+  m.placeOrthos();
+  markDirty();
+  return out;
+}
+
+void CircuitCanvas::cancelCableRoute() {
+  Impl& m = *impl_;
+  if (m.scene == nullptr) return;
+  m.routeDrag.on = false;
+  for (uint32_t i = 0; i < m.cables.size(); ++i)
+    if (m.cables[i].ortho) m.orthoManual[i] = m.scene->wires[m.cables[i].wire].route;
+  m.relane();
+  m.placeOrthos();
+  markDirty();
+}
+
+bool CircuitCanvas::routingCable() const noexcept { return impl_->routeDrag.on; }
+
 void CircuitCanvas::setLooseCable(graph::Point2 from, graph::Point2 to, const WireStyle& style, bool snapped, uint32_t slot) {
   Impl& m = *impl_;
   if (slot >= kLooseSlots) return;
@@ -4000,6 +4295,10 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
       const bool used = i >= 0 && m.faces[static_cast<size_t>(i)].face->onPointer(m.pointerOf(i, e, K::Wheel));
       m.faceWheel = used ? i : -1;
       if (used && tree() != nullptr) tree()->setWheelRun(this);  // the next press or key ends it
+      // CB.1: a wheel a face used may have changed only its own view state (the Sampler editor's zoom: no document
+      // change, so no rebuild repaints it): the face is drawn again. (It used to be repainted only by whatever else
+      // was animating — a rope still swinging after the block grew; a still canvas showed the old picture.)
+      if (used) damageFace(m.faces[static_cast<size_t>(i)].node, nullptr);
       return used;
     }
     case ui::PointerType::Leave: {

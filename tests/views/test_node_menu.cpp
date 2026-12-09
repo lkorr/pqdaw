@@ -993,12 +993,13 @@ TEST_CASE("node menu: a new connection is the real cable on the pointer — snap
     CHECK(std::abs(end.x - pin.x) <= 0.01f);
     CHECK(std::abs(end.y - pin.y) <= 0.01f);
   }
-  // Released: connected; the new cable has the loose one's motion (awake now, not on its rest shape).
+  // Released: connected. CB.1: into an input it is a signal cable — orthogonal, on its path at once: the loose rope
+  // goes and nothing swings (a cable onto a control would take the rope's motion over: test_cable_source / wiring).
   const size_t h0 = u.history();
   u.d.up(satIn);
   CHECK(u.history() == h0 + 1);
   CHECK_FALSE(cv.looseCable());
-  CHECK(cv.cablesMoving());
+  CHECK_FALSE(cv.cablesMoving());
   // … and frames stop within 2 s.
   frames(1);
   u.d.advance(2.0);
@@ -1043,7 +1044,7 @@ TEST_CASE("node menu: a new connection is the real cable on the pointer — snap
   u.d.keyUp('w');
   CHECK(u.history() == h0 + 3);
   CHECK_FALSE(cv.looseCable());
-  CHECK(cv.cablesMoving());
+  CHECK_FALSE(cv.cablesMoving());  // CB.1: into the input `g`: a signal cable, still
   // Ctrl-release: the made connection's cable takes the motion, a new loose cable stays on the pointer; Esc drops it.
   u.d.advance(2.0);
   u.d.down(jack);
@@ -1053,7 +1054,7 @@ TEST_CASE("node menu: a new connection is the real cable on the pointer — snap
   CHECK(u.history() == h0 + 4);
   CHECK(u.view().canvas().stickyWire());
   CHECK(cv.looseCable());
-  CHECK(cv.cablesMoving());
+  CHECK(cv.looseCableMoving());  // (CB.1: the made cable is orthogonal and still; the new loose rope is what moves)
   u.d.move({jack.x + 60.0f, jack.y + 80.0f});
   u.d.step();
   CHECK(cv.looseCable());
@@ -1893,14 +1894,21 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
   const graph::Point2 a = e.points.front(), z = e.points.back();
   const float chord = std::hypot(z.x - a.x, z.y - a.y);
   CHECK(chord > 600.0f);  // it stretches across
-  // Nearly straight: its rest shape hangs a few tens of world units at most.
-  const uint32_t n = cablePointCount(chord);
-  std::vector<graph::Point2> rest(n);
-  cableRest(a, z, n, rest.data());
-  float sag = 0.0f;
-  for (const graph::Point2 q : rest) sag = std::max(sag, std::fabs((q.x - a.x) * (z.y - a.y) - (q.y - a.y) * (z.x - a.x)) / chord);
-  CHECK(sag < 45.0f);
-  CHECK(sag < 0.06f * chord);
+  // CB.1: a signal cable — orthogonal from the socket to the mixer's input (no rope, no sag): out to the right, one
+  // vertical, in from the left.
+  CHECK(e.ortho);
+  {
+    uint32_t sw = kNone;
+    for (uint32_t w = 0; w < u.view().scene().modelEdge.size(); ++w)
+      if (u.view().scene().modelEdge[w] == cable) sw = w;
+    REQUIRE(sw != kNone);
+    const std::span<const graph::Point2> pts = u.view().canvas().cablePoints(sw);
+    REQUIRE(pts.size() >= 2);
+    CHECK(pts.size() <= 4);
+    for (size_t k = 0; k + 1 < pts.size(); ++k) CHECK((pts[k].x == pts[k + 1].x || pts[k].y == pts[k + 1].y));
+    CHECK(pts.front() == a);
+    CHECK(pts.back() == z);
+  }
 
   // Z over that cable (real dispatch): an effect on the track's main path, between the lane's left end and the mixer.
   {
@@ -1921,8 +1929,13 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
   {
     const Edge& ce = u.pp().edges[cable];
     const float mx = (ce.points.front().x + ce.points.back().x) * 0.5f;
-    for (float y = ce.points.front().y - 80.0f; y <= ce.points.front().y + 80.0f && halfway.x < 0.0f; y += 1.0f)
-      if (const Vec2 p = u.dev({mx, y}); u.view().canvas().edgeAt(p) == cable && u.clear(p)) halfway = p;
+    // (CB.1: the cable is orthogonal — at its middle x it is the path's vertical: the point halfway down that, so the
+    // block placed at the pointer has room above and below it in the band.)
+    const float ya = std::min(ce.points.front().y, ce.points.back().y), yb = std::max(ce.points.front().y, ce.points.back().y);
+    std::vector<Vec2> on;
+    for (float y = ya - 80.0f; y <= yb + 80.0f; y += 1.0f)
+      if (const Vec2 p = u.dev({mx, y}); u.view().canvas().edgeAt(p) == cable && u.clear(p)) on.push_back(p);
+    if (!on.empty()) halfway = on[on.size() / 2];
   }
   REQUIRE(halfway.x >= 0.0f);
   const graph::Point2 pointer = u.view().canvas().toWorld(halfway);
@@ -1946,7 +1959,10 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
     CHECK(vca.y >= lb.y + metrics::kTitle);  // in its band (Z places it where the cable was, on the pointer)
     CHECK(vca.y + vca.h <= lb.laneY);
     CHECK(std::fabs(vca.x + vca.w * 0.5f - pointer.x) < 1.0f);  // nothing there: at the pointer
-    CHECK(std::fabs(vca.y + vca.h * 0.5f - pointer.y) < 1.0f);
+    // (CB.1: the cable's vertical is short and near the band's top: the block is kept inside the band, so it covers
+    // the pointer rather than being centred on it — the rope used to sag to where there was room)
+    CHECK(pointer.y >= vca.y);
+    CHECK(pointer.y <= vca.y + vca.h);
     // The lane's cable now into the VCA, still from the lane's left end.
     bool found = false;
     for (const Edge& f : q.edges)

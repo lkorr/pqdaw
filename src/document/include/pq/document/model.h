@@ -1179,6 +1179,18 @@ enum class WireReducer : uint8_t { Sum, Last, Highest, Lowest, Loudest };
 enum class WireLaw : uint8_t { Raw, Depth };  // MD.1 (above)
 inline constexpr double kDefaultWireAmount = 0.5;  // a new Depth cable's depth (half the knob's travel)
 inline constexpr float kMaxWireTap = 1.0e6f;       // TL.1: |Wire::tap| (world units)
+// CB.1 (user 2026-12-08: signal cables are orthogonal, "a clean easy intuitive way to shuffle and order the cabling
+// around"): where the user dragged the free segments of a signal cable's orthogonal path (the project patch view;
+// pq/views/circuit/ortho.h), as offsets from the automatic path — so they survive moving the blocks: `mid` the middle
+// segment of a forward cable (or of a U), `first` / `rail` / `last` the three of a feedback cable (out, along, back
+// in). World units at block scale 1, along the world axis the segment is free on. All zero: automatic. View only.
+inline constexpr float kMaxWireRoute = 1.0e5f;
+inline constexpr size_t kMaxWireRouteHops = 16;
+struct WireRoute {
+  float mid = 0.0f, first = 0.0f, rail = 0.0f, last = 0.0f;
+  bool automatic() const noexcept { return mid == 0.0f && first == 0.0f && rail == 0.0f && last == 0.0f; }
+  friend bool operator==(const WireRoute&, const WireRoute&) = default;
+};
 
 struct Wire {
   WireId id;
@@ -1213,6 +1225,10 @@ struct Wire {
   // project patch view's band lane) at this x: world units from the band's left edge (band-local, so it travels with the
   // band). None: TL.7 the lane's left end. View only — never lowered, a Meta change (SetWireTap).
   std::optional<float> tap;  // |tap| ≤ kMaxWireTap
+  // CB.1 (WireRoute above): its route, one per stretch it is drawn in (a wire crossing opened groups' frames is drawn
+  // socket to socket: stretch 0 leaves its source); empty, or no trailing automatic entries. View only — never
+  // lowered, a Meta change (SetWireRoute).
+  std::vector<WireRoute> route;
   TrackId recordInput;       // RT.1: valid: the target is this audio track's Audio In (see above)
   TrackId mixerOut;          // RT.1: valid: the source is this track's mixer output (see above)
   bool depth() const noexcept { return law == WireLaw::Depth; }  // MD.1: has a depth and a polarity
@@ -1356,7 +1372,7 @@ bool operator==(const Track& a, const Track& b) noexcept;
 // is re-made for those (D3), the track plays live meanwhile. A command that unfreezes the track (or freezes it) may
 // edit it in the same step: the rule compares the tracks frozen before AND after.
 // Track `t`'s own wires: both ends on it — from one of its blocks or its own source, into one of its blocks or its
-// mixer. Wires are compared without their view-only tap (SetWireTap stays allowed).
+// mixer. Wires are compared without their view-only tap and route (SetWireTap / SetWireRoute stay allowed).
 bool ownedByFrozen(const Track& t, const Wire& w) noexcept;
 // Whether the frozen content of `a` and `b` (the same track in two snapshots) is equal, wires aside (shared subtrees
 // are not descended into).

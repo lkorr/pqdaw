@@ -254,7 +254,7 @@ TEST_CASE("orbit ports: every block's main ports orbit its outline toward their 
   Ui u;
   const ProjectPatch& pp = u.pp();
   const circuit::CircuitScene& sc = u.scene();
-  uint32_t blocks = 0, single = 0;
+  uint32_t blocks = 0, single = 0, quiet = 0;
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     // GU.5b: an atom block's symbol keeps its leads. TX.ports-always: a block inside an opened group and a value block's
@@ -286,17 +286,26 @@ TEST_CASE("orbit ports: every block's main ports orbit its outline toward their 
       CHECK(sc.nodes[sn].outline.valid());
       // The shortest path: a port with one cable points at its other end (that end's block centre when it orbits too,
       // a control's centre, a pin), unless the spacing moved it.
+      // CB.1: only MODULATION cables (ropes) turn a port; a port with a signal cable (orthogonal: it leaves an output
+      // to the right and enters an input from the left) keeps its default side.
       std::vector<Point2> ends;
+      bool signalCable = false;
       for (const Edge& e : pp.edges) {
         if (!e.cable) continue;
         if (!input && e.from == i && e.fromPort == 0) {
           const Node& t = pp.nodes[e.to];
+          signalCable = signalCable || e.ortho;
           ends.push_back(portOrbits(t, e.toPort, true) ? t.outline.centre() : e.points.back());
         }
         if (input && e.to == i && static_cast<int32_t>(e.toPort) == n.mainIn) {
           const Node& f = pp.nodes[e.from];
+          signalCable = signalCable || e.ortho;
           ends.push_back(portOrbits(f, e.fromPort, false) ? f.outline.centre() : e.points.front());
         }
+      }
+      if (signalCable) {
+        ends.clear();
+        ++quiet;
       }
       if (ends.empty()) {
         CHECK(o.angle == doctest::Approx(input ? circuit::kOrbitDefaultIn : circuit::kOrbitDefaultOut).epsilon(0.2));
@@ -319,7 +328,8 @@ TEST_CASE("orbit ports: every block's main ports orbit its outline toward their 
       CHECK(dist(n.orbitIn.at, n.orbitOut.at) >= (2.0f * circuit::kOrbitPortR + circuit::kOrbitSpacing) * n.scale - 1e-3f);
   }
   CHECK(blocks >= 5);  // accumulator, wavetable, envelope, oscilloscope, VCA
-  CHECK(single >= 3);
+  CHECK(single >= 1);  // the VCA's output: its one cable is the rope onto the accumulator's frequency
+  CHECK(quiet >= 5);   // the path's ports: signal cables, default sides
   // The VCA's ports go round its outline (GU.5b: its module's panel is the round dial again: a round outline).
   const Node& vca = pp.nodes[u.faceNode("vca")];
   CHECK(vca.outline.round);
@@ -331,11 +341,18 @@ TEST_CASE("orbit ports: every block's main ports orbit its outline toward their 
 TEST_CASE("orbit ports: a lifted drag turns the ports toward where the blocks are drawn; they slide, then idle") {
   Ui u(true);
   const uint32_t vca = u.faceNode("vca"), env = u.faceNode("envelope");
-  const uint32_t vin = u.mainPin(vca, true), eout = u.mainPin(env, false);
-  const float vin0 = u.canvas().portAngle(vin), eout0 = u.canvas().portAngle(eout);
-  const Point2 envC = u.node(env).outline.centre();
-  // The VCA's input points at the envelope (its one cable, from an orbiting output: toward that block's centre).
-  CHECK(std::fabs(circuit::angleDelta(vin0, toward(u.node(vca).outline.centre(), envC))) < 1e-3f);
+  const uint32_t vin = u.mainPin(vca, true), vout = u.mainPin(vca, false), eout = u.mainPin(env, false);
+  const float vin0 = u.canvas().portAngle(vin), vout0 = u.canvas().portAngle(vout), eout0 = u.canvas().portAngle(eout);
+  // CB.1: the VCA's input (a signal cable from the envelope) and the envelope's output keep their default sides; the
+  // VCA's OUTPUT — its one cable is the modulation rope onto the accumulator's frequency — points at that control.
+  CHECK(std::fabs(circuit::angleDelta(vin0, circuit::kOrbitDefaultIn)) < 1e-3f);
+  CHECK(std::fabs(circuit::angleDelta(eout0, circuit::kOrbitDefaultOut)) < 1e-3f);
+  uint32_t rope = kNone;
+  for (uint32_t w = 0; w < u.scene().wires.size(); ++w)
+    if (u.scene().wires[w].cable && !u.scene().wires[w].ortho && u.scene().wires[w].fromPin == vout) rope = w;
+  REQUIRE(rope != kNone);
+  const Point2 knob = u.scene().points[u.scene().wires[rope].firstPoint + u.scene().wires[rope].pointCount - 1];
+  CHECK(std::fabs(circuit::angleDelta(vout0, toward(u.node(vca).outline.centre(), knob))) < 1e-3f);
   CHECK_FALSE(u.canvas().portsMoving());
   u.d.advance(0.5);
   CHECK_FALSE(u.d.tree().needsFrame());
@@ -353,10 +370,12 @@ TEST_CASE("orbit ports: a lifted drag turns the ports toward where the blocks ar
   CHECK(u.view().stats().relayouts == relayouts0);
   const Point2 off = u.canvas().nodeDragOffset();
   const Point2 vcaC{u.node(vca).outline.centre().x + off.x, u.node(vca).outline.centre().y + off.y};
-  // The targets: toward where the other block is drawn now.
-  CHECK(std::fabs(circuit::angleDelta(u.canvas().portTarget(vin), toward(vcaC, envC))) < 1e-3f);
-  CHECK(std::fabs(circuit::angleDelta(u.canvas().portTarget(vin), vin0)) > 0.3f);
-  CHECK(std::fabs(circuit::angleDelta(u.canvas().portTarget(eout), eout0)) > 0.01f);
+  // The targets: the rope's port toward where its other end is from the block as drawn now; the signal cables' ports
+  // stay where they were.
+  CHECK(std::fabs(circuit::angleDelta(u.canvas().portTarget(vout), toward(vcaC, knob))) < 1e-3f);
+  CHECK(std::fabs(circuit::angleDelta(u.canvas().portTarget(vout), vout0)) > 0.3f);
+  CHECK(u.canvas().portTarget(vin) == vin0);
+  CHECK(u.canvas().portTarget(eout) == eout0);
   // Only the ports on the lifted block and on its cables' other ends were solved (a few per move, not every block).
   const uint64_t perMove = (u.canvas().portSolves() - solves0) / 8;
   CHECK(perMove >= 2);
@@ -367,18 +386,24 @@ TEST_CASE("orbit ports: a lifted drag turns the ports toward where the blocks ar
   u.d.advance(0.05);
   CHECK(u.d.framesDrawn() > f0);
   for (int k = 0; k < 60; ++k) u.d.advance(1.0 / 144.0);
-  CHECK(std::fabs(circuit::angleDelta(u.canvas().portAngle(vin), u.canvas().portTarget(vin))) < 0.01f);
+  CHECK(std::fabs(circuit::angleDelta(u.canvas().portAngle(vout), u.canvas().portTarget(vout))) < 0.01f);
   for (uint32_t w = 0; w < u.scene().wires.size(); ++w) {
     const circuit::SceneWire& sw = u.scene().wires[w];
-    if (!sw.cable || sw.toPin != vin) continue;
-    const Point2 p = u.canvas().pinPoint(vin);
-    CHECK(dist(u.canvas().cablePoints(w).back(), {p.x + off.x, p.y + off.y}) < 0.01f);
+    if (!sw.cable) continue;
+    if (sw.toPin == vin) {  // the orthogonal cable into the lifted block: plugged into its input where it is drawn
+      const Point2 p = u.canvas().pinPoint(vin);
+      CHECK(dist(u.canvas().cablePoints(w).back(), {p.x + off.x, p.y + off.y}) < 0.01f);
+    }
+    if (sw.fromPin == vout) {  // the rope out of it
+      const Point2 p = u.canvas().pinPoint(vout);
+      CHECK(dist(u.canvas().cablePoints(w).front(), {p.x + off.x, p.y + off.y}) < 0.01f);
+    }
   }
   // The drop: one nudge (view state), the new scene settles the ports where the drag had them (no jump), then idle.
   const size_t h0 = u.history();
   u.d.up(to);
   CHECK(u.history() == h0);
-  const uint32_t vin2 = u.mainPin(u.faceNode("vca"), true);
+  const uint32_t vin2 = u.mainPin(u.faceNode("vca"), false);
   CHECK(std::fabs(circuit::angleDelta(u.canvas().portAngle(vin2), u.canvas().portTarget(vin2))) < 0.05f);
   CHECK(u.settle(5.0) <= 2.5);
   CHECK_FALSE(u.canvas().portsMoving());
@@ -434,14 +459,13 @@ TEST_CASE("orbit ports: a port dragged along its block's edge is pinned (view st
   const uint32_t vca2 = u.faceNode("vca");
   CHECK(u.node(vca2).orbitIn.angle == doctest::Approx(pin.inAngle));
   CHECK(u.canvas().portAngle(u.mainPin(vca2, true)) == doctest::Approx(pin.inAngle));
-  // A double-click on it: back to following its cable.
+  // A double-click on it: unpinned — CB.1: back on its default side (its cable is a signal cable: it does not turn it).
   u.d.doubleClick(u.dev(u.portAt(vca2, true)));
   u.settle();
   CHECK_FALSE(u.view().portPinned(vcaId, true));
   const uint32_t vca3 = u.faceNode("vca");
   CHECK_FALSE(u.node(vca3).orbitIn.pinned);
-  const Point2 envC = u.node(u.faceNode("envelope")).outline.centre();
-  CHECK(std::fabs(circuit::angleDelta(u.node(vca3).orbitIn.angle, toward(u.node(vca3).outline.centre(), envC))) < 1e-3f);
+  CHECK(std::fabs(circuit::angleDelta(u.node(vca3).orbitIn.angle, circuit::kOrbitDefaultIn)) < 1e-3f);
   CHECK(u.history() == h0);
 }
 

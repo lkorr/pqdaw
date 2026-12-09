@@ -291,7 +291,21 @@ void CableSim::sync(std::span<const Spec> specs) {
     c.slack = specs[i].slack;
     c.first = i * kCableMaxPoints;
     const auto it = std::lower_bound(order.begin(), order.end(), c.key, [&](uint32_t x, uint64_t k) { return old[x].key < k; });
-    if (it != order.end() && old[*it].key == c.key && old[*it].n != 0) {
+    if (specs[i].ortho) {  // CB.1: its path, at once (a kept one's old box for the damage)
+      c.ortho = true;
+      c.oe = specs[i].oe;
+      c.oe.a = specs[i].a, c.oe.b = specs[i].b;
+      c.route = specs[i].route;
+      c.a = specs[i].a, c.b = specs[i].b;
+      placeOrtho(c);
+      c.prevBox = c.box;
+      if (it != order.end() && old[*it].key == c.key && old[*it].n != 0) {
+        c.prevBox = old[*it].box;
+        old[*it].n = 0;
+      }
+      continue;
+    }
+    if (it != order.end() && old[*it].key == c.key && old[*it].n != 0 && !old[*it].ortho) {
       const Cable& o = old[*it];
       std::copy(oldPos.begin() + o.first, oldPos.begin() + o.first + o.n, pos_.begin() + c.first);
       std::copy(oldPrev.begin() + o.first, oldPrev.begin() + o.first + o.n, prev_.begin() + c.first);
@@ -315,8 +329,42 @@ void CableSim::sync(std::span<const Spec> specs) {
   ++version_;
 }
 
+namespace {
+bool sameBox(const OrthoBox& x, const OrthoBox& y) noexcept { return x.x0 == y.x0 && x.y0 == y.y0 && x.x1 == y.x1 && x.y1 == y.y1; }
+}  // namespace
+
+void CableSim::placeOrtho(Cable& c) {
+  c.path = orthoPath(c.oe, c.route);
+  c.n = c.path.n;
+  for (uint32_t k = 0; k < c.n; ++k) pos_[c.first + k] = prev_[c.first + k] = rest_[c.first + k] = c.path.p[k];
+  updateBox(c);
+  ++orthoPlaces_;
+}
+
+bool CableSim::setOrtho(uint32_t i, const OrthoEnds& oe, const OrthoRoute& route) {
+  Cable& c = cables_[i];
+  if (!c.ortho) return false;
+  if (std::max({std::fabs(oe.a.x - c.oe.a.x), std::fabs(oe.a.y - c.oe.a.y), std::fabs(oe.b.x - c.oe.b.x), std::fabs(oe.b.y - c.oe.b.y)}) < 1e-3f &&
+      oe.da == c.oe.da && oe.db == c.oe.db && sameBox(oe.boxA, c.oe.boxA) && sameBox(oe.boxB, c.oe.boxB) && oe.scale == c.oe.scale &&
+      oe.wide == c.oe.wide && route == c.route)
+    return false;
+  c.prevBox = c.box;
+  c.oe = oe;
+  c.route = route;
+  c.a = oe.a, c.b = oe.b;
+  placeOrtho(c);
+  ++version_;
+  return true;
+}
+
 void CableSim::setEnds(uint32_t i, Point2 a, Point2 b, bool animate) {
   Cable& c = cables_[i];
+  if (c.ortho) {  // CB.1: only its ends moved
+    OrthoEnds oe = c.oe;
+    oe.a = a, oe.b = b;
+    setOrtho(i, oe, c.route);
+    return;
+  }
   const float dax = a.x - c.a.x, day = a.y - c.a.y, dbx = b.x - c.b.x, dby = b.y - c.b.y;
   if (std::max({std::fabs(dax), std::fabs(day), std::fabs(dbx), std::fabs(dby)}) < 1e-3f) return;
   c.prevBox = c.box;
@@ -354,6 +402,7 @@ void CableSim::setEnds(uint32_t i, Point2 a, Point2 b, bool animate) {
 void CableSim::adopt(uint32_t i, const CableSim& from, uint32_t j, bool reversed) {
   if (!animated_ || i >= cables_.size() || j >= from.cables_.size()) return;
   Cable& c = cables_[i];
+  if (c.ortho) return;  // CB.1: no motion to take over
   const Cable& o = from.cables_[j];
   if (o.n < 2 || c.n < 2) return;
   c.prevBox = c.box;

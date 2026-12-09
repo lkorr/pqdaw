@@ -756,6 +756,13 @@ private:
         w_.key("tap");
         w_.number(PathSeg(&el, "tap"), *wr.tap);
       }
+      if (!wr.route.empty()) {  // CB.1: its orthogonal path's offsets, four per stretch (mid, first, rail, last; view only)
+        w_.key("route");
+        w_.beginArray(false);
+        for (const WireRoute& r : wr.route)
+          for (const float v : {r.mid, r.first, r.rail, r.last}) w_.number(PathSeg(&el, "route"), v);
+        w_.endArray();
+      }
       w_.endObject();
     }
     w_.endArray();
@@ -2856,7 +2863,7 @@ private:
       // instead of "from".
       static constexpr std::string_view K[] = {"id",     "from",    "port",  "to",  "param",   "amount",  "reducer", "notes",
                                                "law",    "chain",   "mixer", "single", "tap", "audioIn", "mixerOut",
-                                               "bipolar", "normal"};
+                                               "bipolar", "normal", "route"};
       Wire w;
       Members m(r_, el, K);
       for (int k; (k = m.next()) >= 0;) {
@@ -2879,6 +2886,14 @@ private:
           case 14: w.mixerOut = TrackId{ref(f)}; break;     // RT.1 (schema 23)
           case 15: w.bipolar = r_.readBool(f); break;       // MD.1
           case 16: w.normal = r_.readBool(f); break;        // MX.5
+          case 17: {                                         // CB.1 (checkWire: finite, ≤ 16 stretches)
+            std::vector<float> rv;
+            r_.beginArray(f);
+            for (size_t j = 0; r_.nextElement(f); ++j) rv.push_back(r_.readFloat(PathSeg(&f, j)));
+            if (rv.empty() || rv.size() % 4 != 0) r_.failValue(f, "a wire's route is four offsets per stretch (mid, first, rail, last)");
+            for (size_t j = 0; j + 3 < rv.size(); j += 4) w.route.push_back({rv[j], rv[j + 1], rv[j + 2], rv[j + 3]});
+            break;
+          }
         }
       }
       if (int{m.has(1)} + int{m.has(7)} + int{m.has(14)} > 1)

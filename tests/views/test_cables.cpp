@@ -377,7 +377,16 @@ TEST_CASE("cables: every connection between blocks is a cable from port to port;
     // From the source's pin to the target's pin (or control), its rest shape between; a key of its own.
     CHECK(sc.points[sw.firstPoint] == e.points.front());
     CHECK(sc.points[sw.firstPoint + sw.pointCount - 1] == e.points.back());
-    CHECK(sw.pointCount >= circuit::kCableMinPoints);
+    // CB.1: a signal cable (not into a parameter) is an orthogonal path of at most six corners; a modulation cable the
+    // hanging rope.
+    CHECK(sw.ortho == e.ortho);
+    if (sw.ortho) {
+      CHECK(sw.pointCount <= circuit::kOrthoMaxPoints);
+      for (uint32_t i = 0; i + 1 < sw.pointCount; ++i)
+        CHECK((sc.points[sw.firstPoint + i].x == sc.points[sw.firstPoint + i + 1].x || sc.points[sw.firstPoint + i].y == sc.points[sw.firstPoint + i + 1].y));
+    } else {
+      CHECK(sw.pointCount >= circuit::kCableMinPoints);
+    }
     CHECK(sw.cableKey != 0);
     for (uint32_t w2 = 0; w2 < w; ++w2) CHECK((!sc.wires[w2].cable || sc.wires[w2].cableKey != sw.cableKey));
     // The canvas's rope at rest is the scene's rest shape.

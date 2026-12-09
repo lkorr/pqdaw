@@ -93,6 +93,7 @@
 #include "pq/graph/project.h"
 #include "pq/meta/type.h"
 #include "pq/views/circuit/orbit.h"
+#include "pq/views/circuit/ortho.h"
 #include "pq/views/circuit/symbols.h"
 
 namespace pq::views::project_patch {
@@ -365,6 +366,17 @@ struct Edge {
   // like the chain (a grouped series reads as the audio it is).
   bool input = false;
   bool cable = false;  // TX.cables: isCable (a hanging cable between its two points), else an orthogonal trace
+  // CB.1 (pq/views/circuit/ortho.h; user 2026-12-08): a cable that does not end on a parameter is a SIGNAL cable and is
+  // ORTHOGONAL — straight segments and right angles from its source port to its target port, no physics; a cable into a
+  // parameter (its target port is a param, or lands on a control: Port::param / anchored) is a MODULATION cable and
+  // keeps the hanging rope. Derived from what the wire connects to, never from a module's type. `dirA` / `dirB`: the
+  // way it leaves its source and travels into its target (a port on a block's side: Right; an orbiting port: by where
+  // it sits; a lane's tap on its top edge: Up; into a tuning block's bottom: Up). `route`: the user's offsets for this
+  // stretch (doc::Wire::route[hop]); `routable`: it has a place to store them (a document wire's own stretch).
+  bool ortho = false;
+  circuit::OrthoDir dirA = circuit::OrthoDir::Right, dirB = circuit::OrthoDir::Right;
+  circuit::OrthoRoute route;
+  bool routable = false;
   // A trace (route / send): from pin … to pin (orthogonal). TX.cables: a cable has its two ends — the source pin and the
   // target pin, or an anchored param's control centre (n.x + ax, n.y + ay) — and hangs between them (cables.h).
   std::vector<graph::Point2> points;

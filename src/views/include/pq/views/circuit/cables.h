@@ -32,6 +32,12 @@
 //               within 2 s of the last move. Asleep cables cost nothing; the canvas runs frames only while some cable
 //               is awake.
 //
+//   orthogonal  CB.1 (pq/views/circuit/ortho.h): a SIGNAL cable is not a rope — Spec::ortho: its points are the corners
+//               of its orthogonal path (orthoPath of its ends and offsets), placed when its ends or offsets change
+//               (setOrtho; orthoPlaces() counts them) and never awake: no step, no frame, nothing while it is still.
+//               The sim holds both kinds so that everything that reads a cable's points, bounds and version (drawing,
+//               hit tests, damage) is one code path.
+//
 // Units: world units (the canvas's; logical px at zoom 1), seconds. UI thread only; plain data, no allocation per step
 // (the pools grow when cables are added).
 
@@ -40,6 +46,7 @@
 #include <vector>
 
 #include "pq/graph/types.h"
+#include "pq/views/circuit/ortho.h"
 
 namespace pq::views::circuit {
 
@@ -85,6 +92,11 @@ public:
     uint64_t key = 0;
     graph::Point2 a, b;
     float slack = 0.0f;  // BR.F: > 0 its rest length / chord (solved: any slack ≥ 1), else cableSlack(chord)
+    // CB.1: an orthogonal cable (no rope): its ends with their directions and boxes (oe.a / oe.b are a / b), its
+    // offsets (the user's + its lanes).
+    bool ortho = false;
+    OrthoEnds oe;
+    OrthoRoute route;
   };
   // The set of cables becomes `specs` (index i = specs[i]). A key seen before keeps its points and velocity and
   // moves its ends (setEnds: it swings when they moved); a new key starts asleep on its rest shape.
@@ -97,6 +109,16 @@ public:
   void setEnds(uint32_t i, graph::Point2 a, graph::Point2 b, bool animate = true);
   graph::Point2 endA(uint32_t i) const noexcept { return cables_[i].a; }
   graph::Point2 endB(uint32_t i) const noexcept { return cables_[i].b; }
+
+  // CB.1: orthogonal cable i's ends / offsets are these now: its path is placed again when anything differs (returns
+  // whether it did). Never animated, never awake.
+  bool setOrtho(uint32_t i, const OrthoEnds& oe, const OrthoRoute& route);
+  bool ortho(uint32_t i) const noexcept { return cables_[i].ortho; }
+  const OrthoPath& orthoPathOf(uint32_t i) const noexcept { return cables_[i].path; }
+  const OrthoEnds& orthoEnds(uint32_t i) const noexcept { return cables_[i].oe; }
+  const OrthoRoute& orthoRoute(uint32_t i) const noexcept { return cables_[i].route; }
+  // How many times an orthogonal cable's path was computed (tests: a still cable costs nothing).
+  uint64_t orthoPlaces() const noexcept { return orthoPlaces_; }
 
   // TX.node-menu-fix1: how much of an end's move the rope takes at once (default kCableCarry). The cable being drawn
   // out on the pointer takes less (kLooseCableCarry): it trails behind the pointer and swings after it.
@@ -143,7 +165,12 @@ private:
     bool awake = false;
     uint32_t calm = 0, awakeSteps = 0;
     Box box, prevBox;
+    bool ortho = false;  // CB.1
+    OrthoEnds oe;
+    OrthoRoute route;
+    OrthoPath path;
   };
+  void placeOrtho(Cable& c);    // CB.1: its path into pos_ / prev_ / rest_, its box
   void place(Cable& c);         // rest shape for its ends into rest_, seg
   void toRest(Cable& c);        // pos = prev = rest
   void step(Cable& c);
@@ -155,7 +182,7 @@ private:
   double pending_ = 0.0;
   float carry_ = kCableCarry;
   uint32_t awakeCount_ = 0;
-  uint64_t version_ = 0, steps_ = 0;
+  uint64_t version_ = 0, steps_ = 0, orthoPlaces_ = 0;
   bool animated_ = true;
 };
 
