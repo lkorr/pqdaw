@@ -121,6 +121,7 @@ private:
   std::unique_ptr<BugReporter> bug_;  // T5.x-bugreport (after shell_: destroyed first)
   // PQ_BUGREPORT_SCRIPT: the steps still to run (bug_reporter.h), one per timer tick.
   std::vector<std::string> bugScript_;
+  double bugScriptEvery_ = 0.6;  // PF.9: seconds between its steps ("every:<s>")
   void runBugScriptStep();
   views::ViewContext::Subscription titleSub_, tempoSub_;
   const void* tempoTimeline_ = nullptr;

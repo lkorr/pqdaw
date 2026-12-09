@@ -123,6 +123,10 @@ target_compile_definitions(pq_bench_playback PRIVATE PQ_TEST_DATA_DIR=pq_build_t
 # modes, a mixed session) through the playback path, and a sampling profile of each (PQ_BENCH_SAMPLE; the linker map
 # resolves its addresses: tools/bench/symbolize_samples.py).
 pq_add_bench(pq_bench_scenarios SOURCES app/bench_scenarios.cpp DEPS pq_app)
+# PF.9: the Math band-pass ticket's project (tests/app/fixtures/mx16_bandpass) steady and while a knob is dragged.
+pq_add_bench(pq_bench_math_drag SOURCES app/bench_math_drag.cpp app/bench_math_band.cpp DEPS pq_app)
+pq_use_build_paths(pq_bench_math_drag)
+target_compile_definitions(pq_bench_math_drag PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 target_link_options(pq_bench_scenarios PRIVATE /MAP)
 # OP.0: the same kind of profile of a RUNNING pqdaw (its UI thread, the device's audio thread): pq_sample_process <pid>
 # <seconds> <out file>; resolve with pqdaw's linker map (link pqdaw with /MAP for that run).

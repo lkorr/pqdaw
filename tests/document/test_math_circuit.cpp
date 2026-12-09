@@ -1257,16 +1257,28 @@ TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; 
   }
 }
 
-TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_whole (MX.15) and feedback no hidden atom — "
-          "the one-pole and the biquad schedule what the one-module compile places") {
+TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_whole (MX.15; PF.9: n z1 for a delay of n ≤ "
+          "graph::kSmallDelayChain samples) and feedback no hidden atom — the one-pole and the biquad schedule what the "
+          "one-module compile places") {
   struct Want {
     const char* text;
     Histogram atoms;
+    int small = 0;  // PF.9: the samples of its one small delay_whole (optimise() schedules that many z1 for it)
+  };
+  // What the one-module compile places, with each of its `lines` delay lines of `n` samples written as n z1.
+  auto chained = [](Histogram h, int lines, int n) {
+    if (lines == 0) return h;
+    h["delay_whole"] -= lines;
+    if (h["delay_whole"] == 0) h.erase("delay_whole");
+    h["z1"] += lines * n;
+    return h;
   };
   const Want wants[] = {
       {"A * B + y[-1] * (1 - B)", {{"muladd", 1}, {"mul", 1}, {"sub", 1}, {"z1", 1}}},
       {"A[-1]", {{"z1", 1}}},
-      {"A[-3]", {{"delay_whole", 1}}},
+      {"A[-3]", {{"z1", 3}}, 3},
+      {"A[-4]", {{"z1", 4}}, 4},
+      {"A[-5]", {{"delay_whole", 1}}},
       {"A[-1000]", {{"delay_whole", 1}}},
       {"A + 0.5 * y[-100]", {{"muladd", 1}, {"delay_whole", 1}}},
       {"y[-1] + A", {{"add", 1}, {"z1", 1}}},
@@ -1275,15 +1287,18 @@ TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_wh
     CAPTURE(w.text);
     const Histogram got = cost(w.text);
     CHECK_MESSAGE(got == w.atoms, shown(got));
-    CHECK_MESSAGE(got == program(w.text), shown(got) << " vs the one-module compile " << shown(program(w.text)));
+    const Histogram one = chained(program(w.text), w.small != 0 ? 1 : 0, w.small);
+    CHECK_MESSAGE(got == one, shown(got) << " vs the one-module compile " << shown(program(w.text)));
   }
-  // The biquad: 2 z1 (A[-1], y[-1]) and 2 delay_whole (A[-2], y[-2]) and the arithmetic the one-module compile places.
+  // The biquad: 2 z1 (A[-1], y[-1]) and 2 delays of two samples (A[-2], y[-2]: two z1 each, PF.9 — no ring, no kernel
+  // call in the loop) and the arithmetic the one-module compile places.
   const char* biquad = "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]";
   const Histogram got = cost(biquad);
   MESSAGE("biquad scheduled: " << shown(got) << "; one-module compile: " << shown(program(biquad)));
-  CHECK(got.at("z1") == 2);
-  CHECK(got.at("delay_whole") == 2);
-  CHECK(got == program(biquad));
+  CHECK(got.at("z1") == 6);
+  CHECK(got.count("delay_whole") == 0);
+  CHECK(program(biquad).at("delay_whole") == 2);
+  CHECK(got == chained(program(biquad), 2, 2));
 }
 
 // ---- MX.16: programs (several lines) ---------------------------------------------------------------------------------

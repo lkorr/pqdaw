@@ -708,6 +708,24 @@ int main(int argc, char** argv) {
       runBench("mx15 ff z1 x1", "patch F {\n  in x : audio\n  out y : audio\n  y = z1(x)\n}\n", 0);
       runBench("mx15 ff delay_whole 1", "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, 1smp, 0)\n}\n", 0);
     }
+    // PF.9: small constant delays, both forms, to place the scheduler's threshold (optimise() turns a constant
+    // delay_whole of up to graph::kSmallDelayChain samples into z1s, so the "delay_whole" rows here measure the chain
+    // up to that length; tools A/B with OptimiseOptions::smallDelayChains = false), and the hand-built band-pass's
+    // recursion (bug 2026-12-08_20-53-17) with its two-sample delays written as z1(z1(·)) and as delay_whole(·, 2smp).
+    for (const int n : {2, 3, 4, 8}) {
+      std::string chain = "x", loop = "c";
+      for (int i = 0; i < n; ++i) chain = "z1(" + chain + ")", loop = "z1(" + loop + ")";
+      const std::string N = std::to_string(n);
+      runBench(("pf9 ff z1 x" + N).c_str(), "patch F {\n  in x : audio\n  out y : audio\n  y = " + chain + "\n}\n", 0);
+      runBench(("pf9 ff delay_whole " + N).c_str(), "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, " + N + "smp, 0)\n}\n", 0);
+      runBench(("pf9 fb z1 x" + N).c_str(), "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * " + loop + "\n  y = c\n}\n", 0);
+      runBench(("pf9 fb delay_whole " + N).c_str(), "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * delay_whole(c, " + N + "smp, 0)\n  y = c\n}\n", 0);
+    }
+    runBench("pf9 biquad z1",
+             "patch Q {\n  in x : audio\n  out y : audio\n  c = 0.9 * x + -1.8 * z1(x) + z1(z1(x)) - -1.8 * z1(c) - 0.9 * z1(z1(c))\n  y = c\n}\n", 0);
+    runBench("pf9 biquad delay_whole",
+             "patch Q {\n  in x : audio\n  out y : audio\n  c = 0.9 * x + -1.8 * z1(x) + delay_whole(x, 2smp, 0) - -1.8 * z1(c) - 0.9 * "
+             "delay_whole(c, 2smp, 0)\n  y = c\n}\n", 0);
     // FD.1: delay bounds and the cut choice.
     runFd1("tap_lerp", kTapLerp);
     runFd1("tap_mod", kTapMod);

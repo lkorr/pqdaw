@@ -94,19 +94,25 @@ void checkInvariants(const TypedPatch& before, const TypedPatch& after) {
     }
   }
   // Stateful nodes: same multiset of (stateKey, atom) before and after, minus the dead ones (only removed, never
-  // re-keyed). Their output types are unchanged.
+  // re-keyed). Their output types are unchanged. PF.9: a small constant delay_whole is gone and z1s with NEW keys
+  // stand in its place (optimise.h pass 1), so a z1 may carry a key the input did not have — only a z1, and only
+  // when the input had a delay_whole.
   std::map<uint64_t, std::pair<AtomId, PortType>> statefulBefore;
   for (NodeIndex n = 0; n < before.patch.nodeCount(); ++n) {
     const Node& nd = before.patch.node(n);
     if (nd.kind == NodeKind::Atom && atomSignature(nd.atom).has(atom_flags::kStateful) && nd.numOutputs > 0)
       statefulBefore[before.stateKey[n]] = {nd.atom, before.outputType(n, 0)};
   }
+  bool hadSmallDelay = false;
+  for (NodeIndex n = 0; n < before.patch.nodeCount(); ++n)
+    hadSmallDelay = hadSmallDelay || (before.patch.node(n).kind == NodeKind::Atom && before.patch.node(n).atom == atomId("delay_whole"));
   std::set<uint64_t> keys;
   for (NodeIndex n = 0; n < p.nodeCount(); ++n) {
     const Node& nd = p.node(n);
     if (nd.kind != NodeKind::Atom || !atomSignature(nd.atom).has(atom_flags::kStateful)) continue;
     CHECK(keys.insert(after.stateKey[n]).second);  // never merged, never duplicated
     const auto it = statefulBefore.find(after.stateKey[n]);
+    if (it == statefulBefore.end() && hadSmallDelay && nd.atom == atomId("z1")) continue;  // PF.9: a delay's chain
     REQUIRE_MESSAGE(it != statefulBefore.end(), "a stateful node with a new state key: " << p.describe(n));
     CHECK(it->second.first == nd.atom);
     if (nd.numOutputs > 0) CHECK(it->second.second == after.outputType(n, 0));
@@ -1125,6 +1131,71 @@ TEST_CASE("optimise: select sinking runs bit-identically on the schedule") {
     REQUIRE(r1.size() == r0.size());
     for (size_t k = 0; k < r1.size(); ++k)
       for (size_t f = 0; f < 64; ++f) CHECK(std::bit_cast<uint32_t>(r1[k][f]) == std::bit_cast<uint32_t>(r0[k][f]));
+  }
+}
+
+// ---- PF.9: small constant delays --------------------------------------------------------------------------------------
+
+TEST_CASE("optimise: PF.9 — a delay_whole of 1 … kSmallDelayChain constant samples is that many z1; longer ones, a "
+          "modulated time, an explicit max and an unknown sample rate keep the delay line") {
+  auto counts = [](const char* expr, const OptimiseOptions& o = sr48k()) {
+    Run r;
+    const std::string src = std::string("patch D {\n  in x : audio\n  param t = 0.001 [0..1]\n  out y : audio\n  y = ") + expr + "\n}\n";
+    optimiseText(r, src, o);
+    checkInvariants(r.before, r.after);
+    return std::pair<uint32_t, uint32_t>{countAtom(r.after, "z1"), countAtom(r.after, "delay_whole")};
+  };
+  using P = std::pair<uint32_t, uint32_t>;
+  CHECK(counts("delay_whole(x, 1smp, 0)") == P{1, 0});
+  CHECK(counts("delay_whole(x, 2smp, 0)") == P{2, 0});
+  CHECK(counts("delay_whole(x, 4smp, 0)") == P{kSmallDelayChain, 0});
+  CHECK(counts("delay_whole(x, 5smp, 0)") == P{0, 1});
+  CHECK(counts("delay_whole(x, 3 / sr, 0)") == P{3, 0});     // the Math module's X[-3]: n / sr seconds, folded at 48 kHz
+  CHECK(counts("delay_whole(x, 2.4 / sr, 0)") == P{2, 0});   // the kernel's rounding: ⌊t + ½⌋
+  CHECK(counts("delay_whole(x, 2.6 / sr, 0)") == P{3, 0});
+  CHECK(counts("delay_whole(x, 0, 0)") == P{1, 0});          // (the read is at least one sample back)
+  CHECK(counts("delay_whole(x, t, 0)") == P{0, 1});          // a param time
+  CHECK(counts("delay_whole(x, 2smp, 0.01)") == P{0, 1});    // an explicit ring: the kernel's
+  CHECK(counts("delay(x, 2smp, 0)") == P{0, 0});             // (other delay lines interpolate: never)
+  OptimiseOptions unknown;
+  CHECK(counts("delay_whole(x, 3 / sr, 0)", unknown) == P{0, 1});  // seconds without a rate: not a sample count yet
+  CHECK(counts("delay_whole(x, 3smp, 0)", unknown) == P{3, 0});    // samples are samples at any rate
+  OptimiseOptions off = sr48k();
+  off.smallDelayChains = false;
+  CHECK(counts("delay_whole(x, 2smp, 0)", off) == P{0, 1});
+}
+
+TEST_CASE("optimise: PF.9 — small delays as z1 chains run the same samples as the delay lines, feed-forward and in a "
+          "feedback loop (the hand-built band-pass's recursion), on the schedule") {
+  for (const char* body : {"y = delay_whole(x, 1smp, 0) + 0.5 * delay_whole(x, 2smp, 0) - 0.25 * delay_whole(x, 3smp, 0) + delay_whole(x, 4smp, 0)",
+                           "c = 0.9 * x + -1.8 * z1(x) + delay_whole(x, 2smp, 0) - -1.7 * z1(c) - 0.9 * delay_whole(c, 2smp, 0)\n  y = c",
+                           "c = x + 0.5 * delay_whole(c, 3smp, 0) - 0.25 * delay_whole(c, 4 / sr, 0)\n  y = c"}) {
+    CAPTURE(body);
+    const std::string src = std::string("patch Q {\n  in x : audio\n  out y : audio\n  ") + body + "\n}\n";
+    Run on, off;
+    OptimiseOptions o = sr48k();
+    optimiseText(on, src, o);
+    o.smallDelayChains = false;
+    optimiseText(off, src, o);
+    CHECK(countAtom(on.after, "delay_whole") == 0);
+    CHECK(countAtom(off.after, "delay_whole") >= 2);
+    auto s1 = schedule(on.after), s0 = schedule(off.after);
+    REQUIRE(s1.ok());
+    REQUIRE(s0.ok());
+    REQUIRE(sched_exec::supported(on.after));
+    REQUIRE(sched_exec::supported(off.after));
+    sched_exec::Executor e1(s1.value(), 64), e0(s0.value(), 64);
+    float peak = 0.0f;
+    for (uint64_t b = 0; b < 16; ++b) {
+      const auto r1 = e1.block(b * 64), r0 = e0.block(b * 64);
+      REQUIRE(r1.size() == r0.size());
+      for (size_t k = 0; k < r1.size(); ++k)
+        for (size_t f = 0; f < 64; ++f) {
+          CHECK(std::bit_cast<uint32_t>(r1[k][f]) == std::bit_cast<uint32_t>(r0[k][f]));
+          peak = std::max(peak, std::fabs(r1[k][f]));
+        }
+    }
+    CHECK(peak > 0.1f);  // (a signal, not two silences)
   }
 }
 

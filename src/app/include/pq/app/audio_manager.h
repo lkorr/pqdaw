@@ -91,6 +91,8 @@ public:
   views::AudioStatus status() override;
   views::CpuLoad cpuLoad(views::CpuLoadCursor& reader) override;  // PX.1: per reader
   bool engineAwake() override;                                     // PX.1: ProjectLink::modulationLive
+  // PF.9: the running stream's callback statistics since it opened (the bug report's "audio callbacks" line).
+  engine::CallbackStats::Snapshot callbackStats() const { return output_->callbackStats(); }
   uint64_t diskUnderruns() override;  // T5.4: the link's sample pool
   uint64_t stretchFallbacks() override;  // T6.x-fix-warp: the link's clip player
   void setTestTone(bool on, float levelDb, float hz) override;

@@ -235,6 +235,17 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
                   as.bufferFrames, st.sampleRate, st.bufferFrames, stateName(as.state), as.inputLatencyMs, as.outputLatencyMs,
                   shell_.cpuText().empty() ? "?" : shell_.cpuText().c_str(), static_cast<unsigned long long>(audio_->diskUnderruns()));
     s += b;
+    {  // PF.9: whether the callback itself ran long (the engine's work) or merely arrived late (a starved or blocked device
+       // thread): the two look the same on the CPU meter and sound the same.
+      const engine::CallbackStats::Snapshot cs = audio_->callbackStats();
+      char c[400];
+      std::snprintf(c, sizeof c, "- audio callbacks since the stream opened: %llu; inside the callback mean %.3f ms, max %.3f ms of a %.2f ms period "
+                    "(%llu took longer than a period); longest gap between two callbacks %.2f ms; device underruns %llu, latest wake-up %.2f ms%s\n",
+                    static_cast<unsigned long long>(cs.callbacks), cs.meanDurationUs / 1000.0, cs.maxDurationUs / 1000.0, cs.periodUs / 1000.0,
+                    static_cast<unsigned long long>(cs.deadlineMisses), cs.maxIntervalUs / 1000.0,
+                    static_cast<unsigned long long>(cs.outputUnderflows), cs.maxLatenessUs / 1000.0, cs.timingReliable ? "" : " (TSC not invariant: times unreliable)");
+      s += c;
+    }
     if (!as.message.empty()) s += "- audio message: " + as.message + "\n";
     if (!audio_->lastError().empty()) s += "- audio last error: " + audio_->lastError() + "\n";
     s += streamTraceText(30.0, 160);
