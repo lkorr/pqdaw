@@ -3610,4 +3610,21 @@ Per display (how it was drawn → what was wrong → what changed):
   feedback line (your band-pass) has no plot yet.
 - `sr` and `nyquist` work in any equation (`2 * pi * A / sr`, `min(A, nyquist)`); they follow the module's Oversample.
 - Plot with cabled coefficients: now repaints every display frame the values move (orders up to 64).
+
+## 2026-12-09 · BR.Z2 + VC.1 · stereo cables fan out to lanes; the VCA's DC button 👁
+- VCA (VC.1): the dial has a small **DC** button under its chevron. Off (the default, grey): the VCA is what it was. On
+  (yellow) and nothing cabled into the VCA's input: the input reads a constant 1, so the VCA puts out its gain value —
+  the knob plus whatever is cabled into the gain (an offset / adder / DC source); on a lane cable one value per lane.
+  With a cable in the input the button stays lit but does nothing (the cable wins): say if it should dim instead. One
+  undo step; saved with the project. Goldens module-vca-panel (off), module-vca-panel-dc (on): look at the button's
+  place — it sits inside the dial's disc, close under the chevron, and the pointer line crosses it when the knob points
+  straight down. VCAs in projects saved before this have no button (no migration): place a new VCA.
+- Fan-out (BR.Z2, ticket 12-07_07-32-17): a plain stereo cable into a Matrix / Merge / Unpack set to N lanes, or joining
+  a lane cable anywhere (an adder in a feedback loop, a Delay Tap on the lanes), is no longer red: it plays, copied to
+  the lanes as the Lanes module would (L to the even lanes, R to the odd; on stereo lanes the pair to every lane), and
+  is drawn as a normal cable with no "!" and no lane-count badge. The ticket's project now plays its Merge → VCA →
+  Matrix feedback. Still red, with a reason: two different lane counts meeting, lanes into a mixer or a stereo-only
+  module. The block menu's "Wrap in Lanes / Merge" is still there (its Merge is what lanes need before the mixer).
+- Side effect seen in a golden (lane-values-slider): an EQ on a lane cable fed from a stereo source now draws its
+  response curve where it showed "no curve".
 - Not checked live in the app.

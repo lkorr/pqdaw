@@ -103,8 +103,19 @@ BlockSet phaseAccumulatorBlocks(IdSource& ids, const PhaseAccumulatorOptions& o 
 // The module's own control curves.
 dsp::Curve phaseAccumulatorCurve(std::string_view control);  // kPaFrequency …
 
+// VC.1 (user 2026-12-08: "a simple way to turn a vca into just an addition … a 1.0 dc signal already entered into a vca
+// by default"): DC IN. The VCA holds a constant 1 (`dc`: a value block on a flat curve, a literal) wired into the
+// multiplier's signal input as that input's NORMAL (model.h Wire::normal): it delivers only while no cable reaches the
+// VCA's input, and only while the block is switched ON — the face's "DC" toggle is the block's activator
+// (panel.h kActiveSetting: one undo step, structural). On and uncabled the VCA gives 1 × its gain: its knob plus
+// whatever is cabled into the gain (an offset, an adder, a DC source) — and since the 1 is a literal the compiler folds
+// the multiply away (the output IS the gain signal: no op per sample). Off (the default), or with a cable in the
+// input, nothing changes. Nothing VCA-specific in the lowering or the engine.
+inline constexpr std::string_view kVcaDcName = "DC";
+inline constexpr uint32_t kVcaDcElement = 2;  // the toggle's panel element id
 struct VcaRoles {
   DeviceId group, value, mul;
+  DeviceId dc;  // VC.1
 };
 struct VcaOptions {
   DeviceId id;
@@ -114,6 +125,7 @@ struct VcaOptions {
   std::optional<dsp::Curve> curve;  // none: the VCA's law (vcaCurve())
   bool plugged = true;              // the In terminal feeds the multiplier
   bool active = true;
+  bool dcIn = false;                // VC.1: DC in on
 };
 BlockSet vcaBlocks(IdSource& ids, const VcaOptions& o = {}, VcaRoles* roles = nullptr);
 // The VCA's curve: its law over [min, max] with fine zone `zone` (0: the default 0.4).

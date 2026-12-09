@@ -142,12 +142,28 @@ private:
 };
 
 // One module's panel in a plain tree (as Standalone does a panel): its golden at 2x (the PA's with its voices).
-Image modulePanelImage(bool vca) {
+// VC.1: the VCA's DC block (the constant its face's DC toggle switches), by its name.
+doc::DeviceId vcaDcBlock(const doc::Project& p, doc::DeviceId vca) {
+  doc::DeviceId out;
+  doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
+    if (d.group == vca && d.name == doc::kVcaDcName) out = d.id;
+  });
+  REQUIRE(out.valid());
+  return out;
+}
+
+Image modulePanelImage(bool vca, bool dcOn = false) {
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&devLib());
   const ModuleDoc m = buildModules(ctx.store());
   const doc::DeviceId g = vca ? m.vca.group : m.pa.group;
+  if (dcOn) {  // VC.1
+    const doc::DeviceId one[1] = {vcaDcBlock(*ctx.doc(), m.vca.group)};
+    auto e = doc::ops::setDevicesActive(*ctx.doc(), one, true);
+    REQUIRE(e.ok());
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+  }
   const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
   REQUIRE(p != nullptr);
   const float scale = 2.0f;
@@ -257,6 +273,54 @@ uint32_t pointOf(const dsp::Curve& c, double v) {
 TEST_CASE("render: module-phase-acc-panel and module-vca-panel (GU.5b: the old faces from rich elements, 2x)") {
   checkImage("module-phase-acc-panel", modulePanelImage(false));
   checkImage("module-vca-panel", modulePanelImage(true));
+  checkImage("module-vca-panel-dc", modulePanelImage(true, true));  // VC.1: DC in on
+}
+
+// VC.1 (user 2026-12-08; modules.h "DC IN"): the DC toggle on the VCA's dial through real dispatch.
+TEST_CASE("VC.1: a click on the VCA's DC toggle switches its DC block on — one undo step, structural, the knob untouched; "
+          "Ctrl+Z switches it off; the dial round it still turns") {
+  ModuleUi u(true);
+  const doc::DeviceId g = u.m.vca.group, dc = vcaDcBlock(*u.ctx.doc(), g);
+  CHECK_FALSE(u.dev(dc).active);  // off as placed
+  const double knob = u.position(u.m.vca.value);
+  const size_t h0 = u.history();
+  const Vec2 at = u.at(g, {60.0f, 95.5f});  // the toggle's middle (modules.cpp: 49, 90, 22 × 11)
+  u.d.move(at);
+  u.d.step();
+  u.d.click(at);
+  u.d.step();
+  CHECK(u.dev(dc).active);
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.structural == 1);
+  CHECK(u.position(u.m.vca.value) == knob);
+  // The normal it switches: the DC block's cable into the multiplier, the only one there while nothing feeds the VCA.
+  {
+    const doc::Wire* normal = nullptr;
+    for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+      if (w.from == dc && w.to == u.m.vca.mul) normal = &w;
+    REQUIRE(normal != nullptr);
+    CHECK(normal->normal);
+    CHECK_FALSE(doc::normalOverridden(*u.ctx.doc(), *normal));
+  }
+  REQUIRE(u.d.press("Ctrl+Z") == KeyResult::Action);
+  u.d.step();
+  CHECK_FALSE(u.dev(dc).active);
+  CHECK(u.history() == h0);
+  // A second click, then off again by a click (a toggle).
+  u.d.click(at);
+  u.d.step();
+  CHECK(u.dev(dc).active);
+  u.d.click(at);
+  u.d.step();
+  CHECK_FALSE(u.dev(dc).active);
+  // The dial itself is as before: a drag on its ring (left of the hub) turns the knob.
+  const size_t h1 = u.history();
+  const Vec2 ring = u.at(g, {60.0f - 46.5f, 61.0f});
+  u.d.drag(ring, {ring.x, ring.y - 30.0f}, 6);
+  u.d.step();
+  CHECK(u.position(u.m.vca.value) != knob);
+  CHECK(u.history() == h1 + 1);
+  CHECK_FALSE(u.dev(dc).active);
 }
 
 TEST_CASE("module faces: modules spawn closed as their panels; the VCA is round (its ports orbit the dial), the PA too") {
@@ -491,7 +555,7 @@ TEST_CASE("module faces: a double-click does not open a module; its menu's Open 
     CHECK(e.cable);
     CHECK(e.points.size() == 2);
   }
-  CHECK(cables == 3);  // In → ×, value → ×, × → Out
+  CHECK(cables == 4);  // In → ×, value → ×, × → Out, and (VC.1) the DC block's normal → ×
   // The title strip: a double-click closes it again (its panel).
   u.d.doubleClick(u.view().canvas().toDevice({cap.x + 40.0f, cap.y + metrics::kCapsuleTitle * 0.5f}));
   u.d.step();

@@ -176,6 +176,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_lane_mask.cpp  # FD.5: the lane mask renders (two filters on halves of one cable = 8 paths, passing lanes bit for bit, a mask change keeps state, per-lane controls keep their lane, the new refusals, Saturator per lane)
     app/test_loop_bounds.cpp  # FD.1b: loops through the stock Delay Tap run on run-time bounds (the per-sample schedule's bits: Time swept to 0 and back, mode / sync / tempo, an 8-lane FDN with a Spread and a Matrix, a modulator; interpreter and JIT, blocks 1 / 37 / 64 / 1024)
     app/test_matrix_loop.cpp  # FD.9: the Delay Tap → Matrix loop at every N / stage count (g² per round trip, sub-blocked == per sample == JIT), N set for the whole lane cable in one step, a Matrix off its cable's N refused and healed
+    app/test_vca_dc.cpp  # VC.1: the VCA DC in (uncabled + on == its gain signal bit for bit, folded; off silent; a cable overrides; per lane; interpreter == JIT)
     app/test_stereo_imager.cpp  # SI.1: the Stereo Imager through the link (bypass, reported latency, the EQ vs its curve, Swap, Wide, Pan, JIT, a curve change mid-play, sleep, thread oracle)
     app/effect_fixture.h  # CV.1 / SI.1: the impulse / noise / silence source group of the effect-module tests
     app/test_convolution.cpp  # CV.1: the Convolution Reverb through the link (silence, latency, built-in and sample IRs, prep, JIT, swap fade, sleep, thread oracle)

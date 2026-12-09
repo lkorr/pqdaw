@@ -409,12 +409,27 @@ BlockSet vcaBlocks(IdSource& ids, const VcaOptions& o, VcaRoles* roles) {
   if (o.plugged) b.wire(r.group, kGroupInPort, r.mul, "a");
   b.wire(r.value, kValueOutput, r.mul, "b");
   b.wire(r.mul, "out", r.group, kGroupOutPort);
+  // VC.1 (modules.h "DC IN"): the constant 1, the normal of the multiplier's signal input; switched off until wanted.
+  r.dc = b.value(std::string(kVcaDcName), dsp::curvePreset(dsp::CurvePreset::Linear, 1.0, 1.0), 1.0);
+  if (!o.dcIn) {
+    auto d = std::make_shared<Device>(*b.set.devices.back());
+    d->active = false;
+    b.set.devices.back() = std::move(d);
+  }
+  b.wire(r.dc, kValueOutput, r.mul, "a");
+  b.set.wires.back().normal = true;
   // The panel (GU.5b: the old face): the dial — a round 360° knob with its value inside, the curve's points as markers
   // on its track (±1, ±10, ±100: dragging one edits the curve) and its range and curve in a popup under the chevron.
   Panel panel;
   panel.width = 120.0f;
   panel.height = 120.0f;
   panel.elements = {element(1, "dial", 0, 0, 120, 120, controlBinding(r.value, std::string(kValueParam)))};
+  {  // VC.1: the DC toggle inside the dial's disc, under its chevron (the dial stays the first element: the round shape)
+    PanelElement dc = element(kVcaDcElement, "toggle", 49, 90, 22, 11, activeBinding(r.dc));
+    dc.setField(styleText("look", "button"));
+    dc.setField(styleText("text", "DC"));
+    panel.elements.push_back(std::move(dc));
+  }
   BlockSet out;
   out.devices.push_back(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("VCA") : o.name, o.active, std::move(panel)));
   for (DevicePtr& d : b.set.devices) out.devices.push_back(std::move(d));
