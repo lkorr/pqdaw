@@ -297,8 +297,8 @@ struct Node {
   // edge: one output per such member and port, keyed "<port>@<member id>", labelled by the member's name), the group's
   // Out through `areaOut` (on its right edge). (areaX, areaY, areaW, areaH): the area in world units.
   // LEVEL OF DETAIL from the on-screen scale of what is inside (canvas zoom × areaScale), the circuit canvas's steps:
-  // under metrics::kAreaDetailZoom its blocks are drawn as box outlines (no faces, cables, sockets or labels: nothing
-  // laid out or drawn), from it in full; from metrics::kAreaEditZoom they take the pointer (drag, wire, delete, Tab adds
+  // under metrics::kAreaDetailZoom its blocks are drawn without their faces (nothing of a face laid out or drawn: BR.Y —
+  // sketches with their cables and sockets, below, or bare box outlines far out), from it in full; from metrics::kAreaEditZoom they take the pointer (drag, wire, delete, Tab adds
   // into the group, a child's equation typed) — below that every press on the area is the face's. `minZoom` / `boxZoom`
   // on each node in an area (its kids and sockets, any depth): the canvas zooms where those steps begin (0: always).
   bool circuit = false;
@@ -306,6 +306,12 @@ struct Node {
   uint32_t areaIn = 0xFFFFFFFFu, areaOut = 0xFFFFFFFFu;
   std::vector<uint32_t> areaKids;
   float minZoom = 0.0f, boxZoom = 0.0f;
+  // BR.Y: between metrics::kAreaSketchZoom and kAreaDetailZoom (on-screen scale, as above) a block in an area is a
+  // SKETCH (circuit::SceneNode::sketch): its box with `sketch` — its panel's equation (a Math module: the text of its
+  // "equation" element), else its name — fitted legibly, its cables and sockets drawn; under kAreaSketchZoom the bare
+  // outline. `sketchZoom`: the canvas zoom where the sketch begins.
+  float sketchZoom = 0.0f;
+  std::string sketch;
   // TX.orbit-ports (pq/views/circuit/orbit.h): a closed device block's main input (inputs[mainIn]) and main output
   // (outputs[0]) orbit its outline (circle for a round face, the rounded rect of its face / panel / body otherwise): `at`
   // is the settled port (the angle that makes its cables shortest, or the pinned one: doc::PatchNudge's pins), where
@@ -484,7 +490,10 @@ inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a clos
 // MX.11 (Node "CIRCUIT AREAS"): the on-screen scales (canvas zoom × the area's scale) where an area's inside is drawn in
 // full (circuit::CircuitCanvas::kFarZoom's step) and edited (kNearZoom's: titles and pins); the margin round its blocks
 // inside the area, in the units of their places (the sockets' room left and right, a pad above and below).
-inline constexpr float kAreaDetailZoom = 0.3f, kAreaEditZoom = 0.75f;
+// (BR.Y: detail 0.3 → 0.75, the edit zoom: under it a face's own text is under 7 px and takes no pointer anyway — the
+// sketch, its equation at 8 … 16 px, reads better until the face can be used)
+inline constexpr float kAreaDetailZoom = 0.75f, kAreaEditZoom = 0.75f;
+inline constexpr float kAreaSketchZoom = 0.04f;  // BR.Y: from here a block in an area is a sketch (below: its outline)
 inline constexpr float kAreaSideRoom = 28.0f, kAreaPad = 12.0f;
 inline constexpr float kValueKnobW = 48.0f, kValueKnobH = 56.0f;      // GU.5b: a value block's knob
 inline constexpr float kEditorTitleH = 20.0f;  // VP.6: a node editor's title strip (above the editor's picture)

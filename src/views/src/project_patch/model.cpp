@@ -1006,6 +1006,14 @@ struct Builder {
       const uint32_t k = doc::isGroupDevice(*d) ? groupNode(band, *d, t, tp) : addNode(deviceNode(band, *d, tp));
       out.nodes[k].pendingScale = 1.0f;  // (its size is the area's: a stored scale is not read inside it)
       out.nodes[k].capsule = ci;
+      // BR.Y: what its sketch says while it is too small for its face: its equation (a panel's "equation" element), else its name.
+      out.nodes[k].sketch = d->name;
+      if (d->hasPanel())
+        for (const doc::PanelElement& pe : d->panel->elements)
+          if (pe.kind == doc::kMathEquationKind) {
+            if (const std::string_view eq = pe.text(doc::kMathEquationField, ""); !eq.empty()) out.nodes[k].sketch = std::string(eq);
+            break;
+          }
       kids.push_back(k);
     }
     --inArea;
@@ -1046,7 +1054,7 @@ struct Builder {
       o.areaScale = k;
       const float ox = o.areaX + (o.areaW - iw * k) * 0.5f + (m::kAreaSideRoom - x0) * k;
       const float oy = o.areaY + (o.areaH - ih * k) * 0.5f + (m::kAreaPad - y0) * k;
-      const float minZoom = m::kAreaEditZoom / k, boxZoom = m::kAreaDetailZoom / k;
+      const float minZoom = m::kAreaEditZoom / k, boxZoom = m::kAreaDetailZoom / k, sketchZoom = m::kAreaSketchZoom / k;
       for (const auto& [kid, r] : a.rel) {
         Node& n = out.nodes[kid];
         if (n.scale != 1.0f) {  // (a model built once: never; kept exact if a kid ever came here scaled)
@@ -1057,7 +1065,7 @@ struct Builder {
         n.x = ox + r.x * k;
         n.y = oy + r.y * k;
         n.frameScale = k;
-        n.minZoom = minZoom, n.boxZoom = boxZoom;
+        n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
       }
       for (const uint32_t t : {o.areaIn, o.areaOut}) {
         Node& n = out.nodes[t];
@@ -1067,7 +1075,7 @@ struct Builder {
         n.w = 0.0f;
         n.h = o.areaH;
         n.scale = k;
-        n.minZoom = minZoom, n.boxZoom = boxZoom;
+        n.minZoom = minZoom, n.boxZoom = boxZoom, n.sketchZoom = sketchZoom;
         std::vector<Port>& ports = in ? n.outputs : n.inputs;
         for (size_t i = 0; i < ports.size(); ++i) ports[i].y = o.areaH * static_cast<float>(i + 1) / static_cast<float>(ports.size() + 1);
       }

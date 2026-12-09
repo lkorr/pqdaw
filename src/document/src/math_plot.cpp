@@ -315,6 +315,35 @@ Cx scaledSum(const Poly& p, double lr, double th, uint32_t K) {
   return acc;
 }
 
+// The same sum for a SHORT polynomial (order ≤ kMathRootsInline), by Horner over the gaps between its terms (ascending
+// k): inside the unit circle Σ c · z^(order − k) in z, on and outside it Σ c · z^-k in 1 / z — the variable's magnitude
+// is ≤ 1 either way, so nothing overflows.
+Cx hornerSum(const Poly& p, Cx z, uint32_t order, bool inside) {
+  Cx acc(0.0, 0.0);
+  auto times = [&acc](Cx v, uint32_t n) {
+    for (; n > 0; --n) acc *= v;
+  };
+  if (inside) {  // the highest power of z first: k ascending
+    uint32_t at = 0;
+    for (const MathTerm& t : p) {
+      times(z, t.k - at);
+      acc += t.c;
+      at = t.k;
+    }
+    times(z, order - at);
+    return acc;
+  }
+  const Cx w = 1.0 / z;  // the highest power of 1 / z first: k descending
+  uint32_t at = p.empty() ? 0u : p.back().k;
+  for (size_t i = p.size(); i-- > 0;) {
+    times(w, at - p[i].k);
+    acc += p[i].c;
+    at = p[i].k;
+  }
+  times(w, at);
+  return acc;
+}
+
 }  // namespace
 
 void MathTransfer::at(Cx z, Cx& n, Cx& d) const noexcept {
@@ -326,6 +355,11 @@ void MathTransfer::at(Cx z, Cx& n, Cx& d) const noexcept {
     return;
   }
   const uint32_t K = r < 1.0 ? order : 0u;
+  if (order <= kMathRootsInline) {  // BR.Y: a short H by Horner (a complex product per power: no exp, cos or sin)
+    n = hornerSum(num, z, order, K != 0);
+    d = hornerSum(den, z, order, K != 0);
+    return;
+  }
   const double lr = std::log(r), th = std::arg(z);
   n = scaledSum(num, lr, th, K);
   d = scaledSum(den, lr, th, K);
@@ -511,7 +545,8 @@ MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::
 }
 
 MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values,
-                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db) {
+                              double tolerance, double sampleRate, std::span<const double> hz, std::span<double> db,
+                              std::span<double> phase) {
   MathResponse r;
   const MathTransfer t = mathPlotTransfer(e, s, values, tolerance);
   r.order = t.order;
@@ -533,8 +568,10 @@ MathResponse mathPlotResponse(const MathExpr& e, const MathPlotSetup& s, const s
   }
   const size_t m = std::min(hz.size(), db.size());
   for (size_t k = 0; k < m; ++k) {
-    const double mag = std::abs(t.at(std::polar(1.0, 2.0 * std::numbers::pi * hz[k] / sampleRate)));
+    const Cx h = t.at(std::polar(1.0, 2.0 * std::numbers::pi * hz[k] / sampleRate));
+    const double mag = std::abs(h);
     db[k] = mag > 0.0 ? 20.0 * std::log10(mag) : -std::numeric_limits<double>::infinity();
+    if (k < phase.size()) phase[k] = mag > 0.0 && std::isfinite(mag) ? std::arg(h) : std::numeric_limits<double>::quiet_NaN();
   }
   return r;
 }

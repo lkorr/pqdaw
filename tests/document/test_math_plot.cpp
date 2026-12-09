@@ -500,3 +500,95 @@ TEST_CASE("MX.15 z-plane: what it costs — the transfer at any order, the roots
                                     << std::chrono::duration<double, std::milli>(t2 - t1).count() << " ms, " << z.poles.size() << " poles");
   }
 }
+
+// ---- BR.Y: the response's phase --------------------------------------------------------------------------------------
+// Bug 2026-12-08_17-07-55: "A * X + X[-1] - A * y[-1]" (A = 0.97) — a first-order allpass, H = (A + z^-1) / (1 + A z^-1):
+// the magnitude is 0 dB everywhere (the flat line the face showed is right), all it does is turn the phase, 0 at DC to
+// −180° at Nyquist, −90° where tan(w / 2) = (1 + A) / (1 − A): 23.77 kHz at A = 0.97 (nothing audible below), 232 Hz at
+// A = −0.97. The response's phase says so; the simulator (the engine's oracle) plays exactly that filter.
+TEST_CASE("BR.Y response phase: the first-order allpass A * X + X[-1] - A * y[-1] — 0 dB everywhere, arg H the analytic "
+          "allpass's; the simulator's steady sine has that gain and phase; a pure delay's phase is -w n") {
+  const std::vector<double> hz = logGrid(96);
+  for (const double a : {0.97, -0.97, 0.5}) {
+    CAPTURE(a);
+    const MathExpr e = parse("A * X + X[-1] - A * y[-1]");
+    const MathPlotSetup s = mathPlotSetup(e);
+    REQUIRE(s.mode == MathPlotMode::Response);
+    CHECK(s.letter == static_cast<uint32_t>('X' - 'A'));
+    std::vector<double> db(hz.size()), ph(hz.size());
+    const MathResponse r = mathPlotResponse(e, s, letters({{'A', a}}), kMathDefaultTolerance, kRate, hz, db, ph);
+    REQUIRE(r.kind == MathResponseKind::Exact);
+    CHECK(r.order == 1);
+    for (size_t k = 0; k < hz.size(); ++k) {
+      const std::complex<double> z1 = std::polar(1.0, -2.0 * std::numbers::pi * hz[k] / kRate);
+      const double want = std::arg((a + z1) / (1.0 + a * z1));
+      CHECK(std::fabs(db[k]) < 1e-9);
+      CHECK(std::fabs(ph[k] - want) < 1e-9);
+      CHECK(ph[k] <= 1e-12);  // (a lag everywhere)
+    }
+    // The quarter turn: tan(w / 2) = (1 + a) / (1 − a).
+    const double quarter = std::atan((1.0 + a) / (1.0 - a)) / std::numbers::pi * kRate;
+    const std::vector<double> at{quarter};
+    std::vector<double> d1(1), p1(1);
+    (void)mathPlotResponse(e, s, letters({{'A', a}}), kMathDefaultTolerance, kRate, at, d1, p1);
+    CHECK(p1[0] == doctest::Approx(-std::numbers::pi / 2.0).epsilon(1e-9));
+    if (a == 0.97) CHECK(quarter == doctest::Approx(23767.0).epsilon(0.001));
+    if (a == -0.97) CHECK(quarter == doctest::Approx(232.7).epsilon(0.005));
+    // The simulator on a steady 1 kHz sine: the output is that sine at gain 1, turned by arg H(1 kHz).
+    MathExprSimulator sim(e);
+    std::array<double, kMathLetters> v = letters({{'A', a}});
+    const double w = 2.0 * std::numbers::pi * 1000.0 / kRate;
+    const std::complex<double> z1 = std::polar(1.0, -w);
+    const double turn = std::arg((a + z1) / (1.0 + a * z1));
+    double worst = 0.0;
+    for (uint32_t n = 0; n < 48000; ++n) {
+      v['X' - 'A'] = std::sin(w * n);
+      const double y = sim.step(v, kMathDefaultTolerance);
+      if (n >= 24000) worst = std::max(worst, std::fabs(y - std::sin(w * n + turn)));  // (the start's transient gone: |a|^n)
+    }
+    CHECK(worst < 1e-9);
+  }
+  {
+    // A pure delay of 3: |H| = 1, arg H = −3 w (the principal value).
+    const MathExpr e = parse("A[-3]");
+    const MathPlotSetup s = mathPlotSetup(e);
+    std::vector<double> db(hz.size()), ph(hz.size());
+    REQUIRE(mathPlotResponse(e, s, {}, kMathDefaultTolerance, kRate, hz, db, ph).kind == MathResponseKind::Exact);
+    for (size_t k = 0; k < hz.size(); ++k)
+      CHECK(std::abs(std::polar(1.0, ph[k]) - std::polar(1.0, -3.0 * 2.0 * std::numbers::pi * hz[k] / kRate)) < 1e-9);
+  }
+  {
+    // H = 0 (x never reaches Out through the held 0): −inf dB, no phase.
+    const MathExpr e = parse("B * A[-1]");
+    const MathPlotSetup s = mathPlotSetup(e);
+    std::vector<double> db(hz.size()), ph(hz.size(), 1.0);
+    (void)mathPlotResponse(e, s, letters({{'B', 0.0}}), kMathDefaultTolerance, kRate, hz, db, ph);
+    for (size_t k = 0; k < hz.size(); ++k) {
+      CHECK(db[k] == -std::numeric_limits<double>::infinity());
+      CHECK(std::isnan(ph[k]));
+    }
+  }
+}
+
+// MathTransfer::at of a short H is Horner's sum (BR.Y: no exp / cos / sin per term — a cabled coefficient moves the
+// z-plane's 3.5k-vertex mesh at every poll); the same value as the long form's power sums, inside, on and outside the
+// unit circle and at gaps between terms.
+TEST_CASE("BR.Y transfer: a short H's value by Horner equals the direct sum of its terms at any z") {
+  for (const char* text : {"0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]", "A[-3] + 0.5 * A[-17] - 0.4 * y[-9]",
+                           "A * 0.5 + A[-64] + 0.3 * y[-64]", "A[-5]"}) {
+    CAPTURE(std::string(text));
+    const MathExpr e = parse(text);
+    const MathTransfer t = mathPlotTransfer(e, mathPlotSetup(e), {}, kMathDefaultTolerance);
+    REQUIRE(t.kind == MathZKind::Exact);
+    REQUIRE(t.order <= kMathRootsInline);
+    for (const double radius : {0.05, 0.6, 0.999, 1.0, 1.001, 1.3, 4.0})
+      for (int a = 0; a < 16; ++a) {
+        const std::complex<double> z = std::polar(radius, 0.1 + 2.0 * std::numbers::pi * a / 16.0);
+        std::complex<double> n(0.0, 0.0), d(0.0, 0.0);
+        for (const MathTerm& x : t.num) n += x.c * std::pow(z, -static_cast<double>(x.k));
+        for (const MathTerm& x : t.den) d += x.c * std::pow(z, -static_cast<double>(x.k));
+        const std::complex<double> want = n / d, got = t.at(z);
+        CHECK(std::abs(got - want) <= 1e-9 * std::max(1.0, std::abs(want)));
+      }
+  }
+}
