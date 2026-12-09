@@ -700,51 +700,13 @@ int main(int argc, char** argv) {
     {
       std::string chain = "x", loop = "c";
       for (int i = 0; i < 16; ++i) chain = "z1(" + chain + ")", loop = "z1(" + loop + ")";
-      runBench("mx15 ff z1 x16", "patch F {
-  in x : audio
-  out y : audio
-  y = " + chain + "
-}
-", 0);
-      runBench("mx15 ff delay_whole 16", "patch F {
-  in x : audio
-  out y : audio
-  y = delay_whole(x, 16smp, 0)
-}
-", 0);
-      runBench("mx15 fb z1 x16", "patch B {
-  in x : audio
-  out y : audio
-  c = x + 0.5 * " + loop + "
-  y = c
-}
-", 0);
-      runBench("mx15 fb delay_whole 16", "patch B {
-  in x : audio
-  out y : audio
-  c = x + 0.5 * delay_whole(c, 16smp, 0)
-  y = c
-}
-", 0);
-      runBench("mx15 fb delay_whole 65536", "patch B {
-  in x : audio
-  out y : audio
-  c = x + 0.5 * delay_whole(c, 65536smp, 0)
-  y = c
-}
-", 0);
-      runBench("mx15 ff z1 x1", "patch F {
-  in x : audio
-  out y : audio
-  y = z1(x)
-}
-", 0);
-      runBench("mx15 ff delay_whole 1", "patch F {
-  in x : audio
-  out y : audio
-  y = delay_whole(x, 1smp, 0)
-}
-", 0);
+      runBench("mx15 ff z1 x16", "patch F {\n  in x : audio\n  out y : audio\n  y = " + chain + "\n}\n", 0);
+      runBench("mx15 ff delay_whole 16", "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, 16smp, 0)\n}\n", 0);
+      runBench("mx15 fb z1 x16", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * " + loop + "\n  y = c\n}\n", 0);
+      runBench("mx15 fb delay_whole 16", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * delay_whole(c, 16smp, 0)\n  y = c\n}\n", 0);
+      runBench("mx15 fb delay_whole 65536", "patch B {\n  in x : audio\n  out y : audio\n  c = x + 0.5 * delay_whole(c, 65536smp, 0)\n  y = c\n}\n", 0);
+      runBench("mx15 ff z1 x1", "patch F {\n  in x : audio\n  out y : audio\n  y = z1(x)\n}\n", 0);
+      runBench("mx15 ff delay_whole 1", "patch F {\n  in x : audio\n  out y : audio\n  y = delay_whole(x, 1smp, 0)\n}\n", 0);
     }
     // FD.1: delay bounds and the cut choice.
     runFd1("tap_lerp", kTapLerp);

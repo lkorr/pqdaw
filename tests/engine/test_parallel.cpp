@@ -1631,35 +1631,17 @@ TEST_CASE("MX.10 oracle: stateful Math (one-poles and biquads: z1 feedback on y 
 // for bit; no subnormal sample out.
 Result mathLongDelayScenario(eng::AudioWorkers* w) {
   auto unit = [](const char* name, const std::string& head) {
-    std::string t = std::string("patch ") + name + " {
-  param g = 0.5 [0..0.9]
-" + head;
-    t += "  y = x + g * delay_whole(y, 100smp, 0)
-";
-    t += "  q = x + 0.7 * delay_whole(q, 37smp, 0) + 0.25 * delay_whole(x, 3000smp, 0)
-";
-    t += "  out = pack(y, q)
-}
-";
+    std::string t = std::string("patch ") + name + " {\n  param g = 0.5 [0..0.9]\n" + head;
+    t += "  y = x + g * delay_whole(y, 100smp, 0)\n";
+    t += "  q = x + 0.7 * delay_whole(q, 37smp, 0) + 0.25 * delay_whole(x, 3000smp, 0)\n";
+    t += "  out = pack(y, q)\n}\n";
     return t;
   };
   const std::string text =
-      unit("LA", "  out out : audio global stereo
-  x = noise(seed: 81) * 0.3 * (phasor(30) < 0.3)
-") +
-      unit("LB", "  out out : audio global stereo
-  x = noise(seed: 82) * 0.3 * (phasor(45) < 0.3)
-") +
-      unit("LC", "  in in : audio global stereo
-  out out : audio global stereo
-  x = channel(in, 0) + channel(in, 1)
-") +
-      "patch M {
-  in in : audio global stereo
-  out out : audio global stereo
-  out = in
-}
-";
+      unit("LA", "  out out : audio global stereo\n  x = noise(seed: 81) * 0.3 * (phasor(30) < 0.3)\n") +
+      unit("LB", "  out out : audio global stereo\n  x = noise(seed: 82) * 0.3 * (phasor(45) < 0.3)\n") +
+      unit("LC", "  in in : audio global stereo\n  out out : audio global stereo\n  x = channel(in, 0) + channel(in, 1)\n") +
+      "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
   auto pr = graph::parseDetailed(text, "math_long_delays.pqp");
   REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
   std::vector<std::unique_ptr<graph::Patch>> patches;
