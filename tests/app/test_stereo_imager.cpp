@@ -739,7 +739,7 @@ TEST_CASE("SI.4 the same class inside a poly group: Multiband Split, Compressor:
   }
 }
 
-// KNOWN OPEN (docs/QUESTIONS.md Q?-SI.4-a): the Convolution Reverb's convolver runs once (the voices summed into it),
+// KNOWN OPEN (docs/QUESTIONS.md Q?-SI.4-b): the Convolution Reverb's convolver runs once (the voices summed into it),
 // but its Dry/Wet mix reads the module's In (per voice) as well, so it runs per note and the one wet signal is
 // broadcast into every voice's mix, then summed: N voices play N x the wet. Expected to fail until that is decided; it
 // flips (and must be updated) when it is fixed.
