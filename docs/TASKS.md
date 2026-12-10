@@ -1187,3 +1187,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## MX.23 / MX.24 · Math language + spawned Math UI (user tickets 2026-12-09_23-25-30, 23-32-46; "just do the tickets")
 - [ ] **MX.23 Math text as a DSP language: `name = expr` on every line, `y =` is Out, comparison only `==`, implicit multiplication after numbers (`2pi`), `samplerate`** (plan MX §MX.23; w2)
 - [ ] **MX.24 Insert Math = full face with `A` and the box focused; round face shows its equation above (click to edit) and input / output scopes when zoomed in; wheel / MMB pan-zoom work while a Math editor is focused** 👁 (plan MX §MX.24; w2 after MX.23)
+
+## MO · Math modules as fast as hand-written C++ (user 2026-12-09; plan docs/plans/MO.md; after MX.24, lane w2)
+- [ ] **MO.1 Filter corpus in Math text + hand-written C++ twins, correctness test, gap table + IR/asm diagnosis of the worst rows** (plan MO §MO.1)
+- [ ] **MO.2 General JIT optimisation passes chosen by MO.1's diagnosis (rate inference + hoisting, whole-program inlining, state in registers, CSE / reassociation of the feedback chain, voice-lane SIMD, vector transcendentals) — no idiom matching; target ≤ 1.1× the twins** (plan MO §MO.2; after MO.1; may split into MO.2a, b, …)
