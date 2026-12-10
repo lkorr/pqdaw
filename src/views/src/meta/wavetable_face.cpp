@@ -485,6 +485,7 @@ public:
   void liveRects(std::vector<Rect>& out) const override {
     out.push_back({kDisp.x0 - 10.0f, kDisp.y0 - 10.0f, kDisp.x1 + 10.0f, kDisp.y1 + 10.0f});
     out.push_back({kDisp.x0 - 4.0f, kPhaseY - 7.0f, kDisp.x1 + 4.0f, kPhaseY + 7.0f});
+    out.push_back({kPrintCell.x0 - 1.0f, kPrintCell.y0 - 1.0f, kMoreCell.x1 + 1.0f, kMoreCell.y1 + 1.0f});  // WT.4: the stack (lit states)
   }
 
   bool animating() const noexcept override { return voiceCount_ > 0 || !shown_.empty(); }
