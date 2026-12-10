@@ -2399,3 +2399,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected after rebase onto MX.19 (4/3 parallel): pq_tests_views failed only on 8 math-plot/-zplane goldens (diff = MX.19's Reset button only, viewed) → re-recorded, pq_tests_views 1/1; pq_tests_playback_s2 failed once in test_meta_wavetable generation check (untouched code, load) → re-run 1/1; rest 23/25 passed.
 - Perf / CPU-efficiency check: UI-thread only; re-linearisation gated on a 3 % level change, no per-frame recompute.
 - Notes/blockers: ticket 2026-12-09_09-27-16 closed; MX.21 (cabled input value box) pending in MX.18b's lane; not checked live.
+
+## 2026-12-09 · PF.9b · task/PF.9b-resident-working-set
+- Did: while a real device's stream runs, a hard working-set minimum (SetProcessWorkingSetSizeEx HARDWS_MIN): WS at start + max(64 MB, 1/8), 16 MB steps, cap min(1 GiB, RAM/8); raised only when WS outgrows it, lowered with hysteresis, released on stop; SeIncreaseWorkingSetPrivilege enabled; refusal logged once, retried 30 s; F12 memory line prints the held minimum.
+- Verified: pq_tests_audio PF.9b* 5/5 (87 assertions, fake OS + real process); -Affected whole default tier: all pass except pq_tests_document 476/477 (test_meta_wavetable.cpp:117 wall-clock 20 ms check under a concurrent build; exe doesn't link pq_app) → TS.1.
+- Perf / CPU-efficiency check: nothing on the audio thread; control thread reads WS once a second while a stream runs, sets only on target change.
+- Notes/blockers: dropout fix unproven without reproducing machine memory pressure; ticket 12-08_20-53-17 stays open until a run under pressure shows no gaps (F12 now shows whether the minimum held).
