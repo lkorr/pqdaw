@@ -737,10 +737,10 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o = {}, MathRoles* roles =
 // MX.9: the same for a parsed equation (`o.equation` unread).
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, MathRoles* roles = nullptr);
 // MX.16 (math_expr.h "MX.16"; docs/plans/MX.md "MX.16"): a PROGRAM — a text of several lines. Its circuit is MX.9's
-// container: every line is one CHILD Math module (compact face) NAMED BY ITS VARIABLE (the last line's is "out"),
+// container: every line is one CHILD Math module (compact face) NAMED BY ITS VARIABLE (the output line's — `y =`, else the last — is "out"),
 // holding that line's expression (itself one module per operation inside, as any equation); a name read on a line is a
 // cable from that line's child into the reading child's input of the letter the line gave it (MathScriptLine::reads),
-// an input letter a cable from the module's side; the last child feeds Out. A line's own name delayed is its child's y;
+// an input letter a cable from the module's side; the output line's child feeds Out. A line's own name delayed is its child's y;
 // a line read above its definition a cable back up (the delay is in the reading child: every loop holds one). The
 // module's sides are the program's inputs (MathScript::variables). A one-line script is exactly its equation's blocks.
 // Printed back (mathCircuitEquation): one line per inner Math module that is NAMED (anything but "Math"), feeds back on

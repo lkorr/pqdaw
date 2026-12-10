@@ -1692,3 +1692,36 @@ TEST_CASE("MX.18 the round face follows the equation both ways inside a Math mod
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), one, g)); });
   CHECK(mathPanelOp(*d.dev(one).panel));
 }
+
+TEST_CASE("MX.23 the ticket's program: `y =` on a middle line feeds Out, the lines after it read y; it prints back from "
+          "its circuit as typed; no more atoms than the hand-expanded line; lowers") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  auto atomsIn = [&](DeviceId g) {
+    size_t n = 0;
+    for (const Device* x : groupMembersDeep(findDevice(d.doc(), g).track->devices, g)) n += isAtomDevice(*x) ? 1 : 0;
+    return n;
+  };
+  const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "w = 2pi * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w")); });
+  const std::string typed = "W = 2 * pi * A / B\n(A * X + A * X[-1] + A * y[-1]) * W";  // (y = as the last line: bare)
+  CHECK(d.text(g) == typed);
+  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(typed));
+  const MathInfo gi = d.info(g);
+  for (uint32_t l = 0; l < kMathLetters; ++l) CHECK(gi.roles.sides[l].valid() == (l == 0 || l == 1 || l == 'X' - 'A'));
+  const size_t program = atomsIn(g);
+  (void)d.lowered();
+  const DeviceId h = test_blocks::addModule(d.store, d.track, "math", 1);
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, h, "(A * X + A * X[-1] + A * y[-1]) * (2 * pi * A / B)")); });
+  CHECK(program <= atomsIn(h));
+  MESSAGE("ticket program atoms " << program << ", hand-expanded line " << atomsIn(h));
+  // y above a line that reads it: Out is the y line's child; printed back in place.
+  const std::string mid = "G = A * 2\ny = G + S[-1]\nS = y * 0.5";
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, mid)); });
+  CHECK(d.text(g) == mid);
+  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(mid));
+  const std::vector<Wire> o = d.cablesInto(g, kGroupOutPort);
+  REQUIRE(o.size() == 1);
+  CHECK(d.text(o[0].from) == "G + S[-1]");
+  (void)d.lowered();
+}

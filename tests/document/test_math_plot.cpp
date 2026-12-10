@@ -714,7 +714,7 @@ TEST_CASE("MX.17 a program's H(z): the hand-built nested circuit of bug 2026-12-
   const MathScript s = program(*text);
   REQUIRE(s.lines.size() == 6);
   // (its inputs: A the cutoff in Hz, B the Q, X the signal; the rate is the literal 48000 its user typed)
-  CHECK(mathScriptLastLine(*text) == "m5 - X");  // (its user wired allpass − X: the band-pass inverted)
+  CHECK(mathScriptOutputLine(*text) == "m5 - X");  // (its user wired allpass − X: the band-pass inverted)
   checkBandpass(s, 'A', 'B', 1000.0, 2.0, -1.0);
   checkBandpass(s, 'A', 'B', 5000.0, 0.7, -1.0);
 }

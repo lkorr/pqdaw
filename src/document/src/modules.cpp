@@ -2702,7 +2702,7 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
     o.inGroup = roles.group;
     o.values.clear();
     o.compact = true;
-    o.name = s.lines[i].name.empty() ? std::string("out") : s.lines[i].name;
+    o.name = s.lines[i].name.empty() || s.lines[i].name == "y" ? std::string("out") : s.lines[i].name;
     BlockSet set = mathBlocks(ids, o, s.lines[i].expr, &childRoles[i]);
     child[i] = childRoles[i].group;
     for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
@@ -2718,7 +2718,7 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
     }
     if (line.expr.tolerance) k.b.wire(roles.toleranceIn, kMainPort, cr.toleranceIn, kMainPort);
   }
-  k.out(Sig{child.back(), std::string(kMainPort)});
+  k.out(Sig{child[s.out], std::string(kMainPort)});  // MX.23: the output line (y =, else the last)
   return taken(k);
 }
 
@@ -3495,10 +3495,27 @@ struct MathCircuits::Impl {
       for (const uint32_t i : order) t += lineText(w.builders[i], name[i]) + "\n";
       return t + lineText(last == Walk::kOutSlot ? w.builders[0] : w.builders[static_cast<size_t>(last)], {});
     };
+    // MX.23: the output line in its own place among the others (a typed program's `y =` above lines that read it).
+    auto textWithY = [&](const std::vector<uint32_t>& order) {
+      std::vector<uint32_t> all = order;
+      all.push_back(static_cast<uint32_t>(last));
+      std::sort(all.begin(), all.end(), [&](uint32_t x, uint32_t y) { return w.builders[x].child < w.builders[y].child; });
+      std::string t;
+      for (size_t k = 0; k < all.size(); ++k) {
+        if (k > 0) t += "\n";
+        const bool out = static_cast<int32_t>(all[k]) == last;
+        t += lineText(w.builders[all[k]], out ? (k + 1 == all.size() ? std::string() : std::string("y")) : name[all[k]]);
+      }
+      return t;
+    };
     // In the order of the modules' ids (the order a typed program's lines were made in) when that parses; else in the
     // order the walk finished them (operands first).
     MathExprError err;
     std::optional<MathScript> s = parseMathScript(textIn(byId), &err);
+    if (!s && last != Walk::kOutSlot) {
+      MathExprError again;
+      s = parseMathScript(textWithY(byId), &again);
+    }
     if (!s) {
       std::vector<uint32_t> finished;
       for (const uint32_t i : w.finished)

@@ -23,7 +23,7 @@
 //            equation (`fold(A, B)`), the same edit.
 //            The commit and the pick touch only the target and the group id after the edit (the scene rebuilds inside
 //            it: this element is gone by then).
-//   program  MX.16 (docs/plans/MX.md "MX.16"): a stored text of several lines shows its LAST line (the output) after
+//   program  MX.16 (docs/plans/MX.md "MX.16"): a stored text of several lines shows its OUTPUT line (MX.23: `y = …`, else the last) after
 //            an ellipsis, and the EXPAND MARK (three bars at the box's right end: always on a program, on a one-line
 //            box while hovered or typing). A click on the mark — or anywhere on a box that shows a program —, and
 //            Ctrl+Enter in the box (open or not), open the PROGRAM EDITOR bubble under the box with the whole text (the
@@ -248,8 +248,8 @@ public:
     }
     title = "Equation";
     body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants, sr and "
-           "nyquist the module's sample rate and half of it. Enter sets it, Esc cancels. Several lines (name = ..., the last line the "
-           "output): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
+           "nyquist the module's sample rate and half of it; == compares. Enter sets it, Esc cancels. Several lines (name = ..., y = ... the "
+           "output, else the last line): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
     if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now
       const std::string_view why = desc_.text(doc::kMathReasonField, "");
@@ -447,7 +447,7 @@ private:
     fittedReason_.assign(reason);
     // MX.16: a program shows its last line (the output) after an ellipsis.
     std::string lastLine;
-    if (program()) lastLine = "\xE2\x80\xA6 " + std::string(doc::mathScriptLastLine(all));
+    if (program()) lastLine = "\xE2\x80\xA6 " + std::string(doc::mathScriptOutputLine(all));
     const std::string_view text = lastLine.empty() ? all : std::string_view(lastLine);
     cut_ = false;
     if (text.empty()) {
