@@ -373,6 +373,14 @@ struct Shaper {
   }
 };
 
+// The calibration row: y = A (what an image costs around its program).
+struct Passthrough {
+  static constexpr int N = 1;
+  struct State {};
+  static void coef(const float*, float* c) noexcept { c[0] = 0.0f; }
+  static float tick(const float*, State&, float x) noexcept { return x; }
+};
+
 // ---- the programs (as a user types them) -------------------------------------------------------------------------------
 
 const char* const kRbjHead =
@@ -415,6 +423,7 @@ std::vector<Program> build() {
     p.twin = twin, p.tolerance = tol, p.moveTolerance = moveTol;
     v.push_back(std::move(p));
   };
+  add("passthrough", "y = A\n", {C1k}, 'C', 0.5, make<Passthrough>);
   add("onepole_lp", "gg = 1 - exp(-2pi * C / sr)\ny = y[-1] + gg * (A - y[-1])\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
   add("onepole_hp", "gg = 1 - exp(-2pi * C / sr)\nlp = lp[-1] + gg * (A - lp[-1])\ny = A - lp\n", {C1k}, 'C', 0.5,
       make<OnePoleHp>);

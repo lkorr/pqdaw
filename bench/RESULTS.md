@@ -1542,3 +1542,53 @@ the twin designs per sample). The gap is the 1-voice rows. Diagnosis (schedule d
    reads the ramps' buffers per frame; the twin ramps its coefficients in registers.
 Passes chosen (MO.2, in this order): (1) + (2) — reassociation of loop recurrences and z1 merging, in the optimiser
 (both backends); (3) — the global z1 vectorised in the JIT's fused runs; then what remains.
+
+### MO.2a / MO.2b gap table, after (ship, median of 3 runs, the other worktree building: ±20 % between runs)
+
+MO.2a: the optimiser's recurrence reassociation + z1 merging (optimise.h "Recurrences"); MO.2b: a global z1 in a JIT
+fused run is a lane shift with its state carried (no kernel call; mx15 ff z1 x16 3.7 → 1.27 ns / sample, chain32
+13.5 → 7.4, the 100-step chain's IR 1805 → 1660 instructions). `_v` rows: the same filters renamed, terms reordered and
+re-associated by hand (the no-idiom-matching check): the same speed (onepole_lp_v and ladder_linear_v compile to the
+same stage code as the originals: their compile is a cache hit).
+
+| program | 1v const | 1v moving | 1v audio | 8v worst | 16v worst |
+|---|---|---|---|---|---|
+| passthrough (y = A: an image's fixed cost) | 1.01 / 1.01 = 1.00× | 0.24× | 0.66× | 0.38× | 0.19× |
+| onepole_lp | 1.57 / 1.90 = 0.83× | 0.68× | 0.35× | 0.44× | 0.48× |
+| onepole_hp | 1.77 / 2.03 = 0.87× | 0.73× | 0.34× | 0.40× | 0.42× |
+| dc_blocker | 1.74 / 1.97 = 0.88× | 0.60× | 0.81× | 0.30× | 0.33× |
+| rbj_lp | 1.85 / 3.12 = 0.59× | 0.52× | 0.41× | 0.55× | 0.42× |
+| rbj_hp | 1.85 / 3.00 = 0.62× | 0.69× | 0.34× | 0.39× | 0.40× |
+| rbj_bp | 2.71 / 3.17 = 0.86× | 0.83× | 0.31× | 0.54× | 0.48× |
+| rbj_notch | 2.87 / 3.27 = 0.88× | 0.84× | 0.37× | 0.40× | 0.52× |
+| rbj_peak | 2.48 / 3.27 = 0.76× | 0.66× | 0.18× | 0.44× | 0.63× |
+| rbj_lowshelf | 2.93 / 3.15 = 0.93× | 0.85× | 0.16× | 0.69× | 0.58× |
+| rbj_highshelf | 2.75 / 3.32 = 0.83× | 0.87× | 0.21× | 0.60× | 0.60× |
+| svf_simper | 4.65 / 5.25 = 0.88× | 0.72× | 0.50× | 0.36× | 0.36× |
+| svf_chamberlin | 3.35 / 5.76 = 0.58× | 0.64× | 0.51× | 0.26× | 0.24× |
+| ladder_linear | 5.42 / 9.69 = 0.56× | 0.61× | 0.41× | 0.18× | 0.18× |
+| ladder_tanh | 74.4 / 66.3 = 1.12× | 1.20× (A/B: 1.01 – 1.03×) | 0.99× | 0.18× | 0.17× |
+| butter8_lp | 4.43 / 6.43 = 0.69× | 0.82× | 0.23× | 0.68× | 0.62× |
+| lr4_split | 4.34 / 5.45 = 0.80× | 0.69× | 0.35× | 0.23× | 0.31× |
+| phaser6 | 7.32 / 13.56 = 0.54× | 0.58× | 0.47× | 0.13× | 0.12× |
+| schroeder | 3.51 / 2.90 = 1.21× | 0.90× | 1.69× (A/B: 1.15 – 1.37×, before 1.28 – 1.40×) | 0.72× | 0.70× |
+| env_follower | 3.49 / 3.69 = 0.94× | 1.50× (A/B: 1.04 – 1.13×, before 1.09 – 1.13×) | 0.39× | 0.33× | 0.45× |
+| shaper | 3.46 / 21.08 = 0.16× | 0.13× | 0.11× | 0.09× | 0.10× |
+| rbj_lp_v / onepole_lp_v / svf_simper_v / ladder_linear_v | 0.86× / 1.01× / 0.82× / 0.49× | 0.77× / 0.77× / 0.68× / 0.54× | 0.35× / 0.40× / 0.50× / 0.39× | ≤ 0.54× | ≤ 0.54× |
+
+A/B = the suspicious rows run alternately against the MO.1 build (ship, 3 rounds each, quieter machine): no row is
+worse than before. Error against the double reference after the passes: 1e-7 … 6e-6 of max(1, peak) (before: 1e-7 …
+7e-6); the edge-stability test (every knob at both ends of its range, optimised vs written) passes.
+Rows still above the bar, and what would close them:
+- **schroeder (1v, 1.15 – 1.4×)**: its time is the delay lines' dsp kernel calls — five per block (comb read / write,
+  the allpass's feed-forward delay, its read / write), each a vectorised ring copy (SW.2) plus the call; the twin does
+  the same ring work in one loop. Closing it: delay_whole with a constant time inline in the JIT's fused runs (ring
+  read / write as vector loads / stores with a wrap test, ring indices strength-reduced, the read and write of one line
+  fused), the next pass after MO.2b's z1.
+- **env_follower moving (1v, ≈ 1.1×)**: the attack / release coefficients are Control values read through two param
+  ramps while the knob moves (ramp mode: the loop reads two ramp buffers per frame and selects between them); the twin
+  ramps two floats in registers. Closing it: ramps generated inline in the consuming loop (value + per-frame step in
+  registers) instead of param_ramp kernel buffers.
+- **ladder_tanh (1v, 1.0 – 1.2×, noise-level)**: five exact scalar tanh calls per frame on both sides (the CRT); only an
+  approximation tier (the plan's "transcendentals") would move it, and the error budget for a tanh inside a resonant
+  loop has to be measured first. The voice form is 0.17×.

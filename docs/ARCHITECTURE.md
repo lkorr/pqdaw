@@ -329,12 +329,17 @@ namespace pq::graph {
   // whole samples and no `max` (a Math module's `X[-2]`) becomes that many `z1` in series — new stateful nodes with keys
   // derived from the delay's; the same samples, state in a register instead of a ring (a ring in a feedback loop is a
   // kernel call per sub-block of n frames: 7.0 → 0.9 ns / sample at n = 2; OptimiseOptions::smallDelayChains).
+  // MO.2a: z1s of the same input merge (mergeDelays, exact), and in every feedback SCC each linear tree is rebuilt as
+  // early part + c1·l1 + c2·l2 … — coefficients and the early part outside the loop, the late (loop-carried) leaves
+  // one muladd each in arrival order — when that shortens the loop-carried chain (reassociateLoops; NOT value-exact,
+  // optimise.h "Recurrences": a biquad's y[-1] chain 12 → 4 cycles). Both backends run the rewritten graph.
   // Rates: a value is const / param (Control regions: once per block, memoised while its params rest, ramped where an
   // audio op reads it — schedule.h "Param ramps") or audio; a cable from an audio-rate source makes its target audio
   // rate whatever the source does (a phasor at 0 Hz is still an audio signal: no run-time uniformity, PF.9 notes).
   // Otherwise stateful nodes keep stateKey, atom and types; replacements never
   // change kind/width/poly (T1b.x-perf, Q132: a constant select / mux whose picked arm is a literal of another poly or width becomes a literal of the select's own type, so a structural switch's off section is dead). Errors: a folded channel index out of range; an `smp` literal through arithmetic into
-  // a duration input. OptimiseOptions: sampleRate (sr folds when known), maxPasses, fuseMulAdd.
+  // a duration input. OptimiseOptions: sampleRate (sr folds when known), maxPasses, fuseMulAdd, mergeDelays,
+  // reassociateLoops.
   Result<TypedPatch> optimise(TypedPatch, const OptimiseOptions& = {}, OptimiseStats* = nullptr);
   // pq/graph/schedule.h (T1.5). Tarjan SCCs on wires + implicit equation→unknown edges of solve blocks; feedback SCCs
   // become Loop regions with z1/delay split into read (in place) + write (loop end), run per sample or, when every

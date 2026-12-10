@@ -47,7 +47,8 @@
 //     - stateful atoms and table atoms are one direct call of the dsp kernel for the whole slice (those kernels
 //       are already vectorised per block; the call costs ~nothing per sample), except the simple stateful atoms
 //       of VOICE runs (T1b.2): one frame of voices per chunk, so they are inline like in a per-sample loop, their
-//       state carried in registers through the run's loop.
+//       state carried in registers through the run's loop; and (MO.2b) a GLOBAL z1: a lane shift of its input chunk,
+//       [state, x0 … x6], the state the chunk's last existing frame (a run holding one is not interleaved).
 //   Run-time bounded loops (FD.1b, graph::Region::numBounds; schedule.h "Run-time bounds"): a global Loop region whose
 //   sub-block is asked of its cut delay lines while it runs (a call of dsp::findDelayAge per line with the read op's
 //   own arguments, at most 16 times a block beyond once per 64 frames). The region is generated in BOTH forms — as
