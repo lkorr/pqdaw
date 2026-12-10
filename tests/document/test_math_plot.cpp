@@ -925,3 +925,183 @@ TEST_CASE("MX.20 z-plane: linear circuits do not depend on the level (exact, no 
   REQUIRE(cz.poles.size() == 1);
   CHECK(cz.unstable);
 }
+
+// ---- MX.22: the impulse response -----------------------------------------------------------------------------------------
+namespace {
+MathImpulse impulseOf(const MathExpr& e, const std::array<double, kMathLetters>& v, MathTransfer* tOut = nullptr) {
+  const MathPlotSetup s = mathPlotSetup(e);
+  REQUIRE(s.mode == MathPlotMode::Response);
+  const MathTransfer t = mathPlotTransfer(e, s, v, kMathDefaultTolerance);
+  if (tOut != nullptr) *tOut = t;
+  MathImpulse m;
+  mathPlotImpulse(e, s, v, kMathDefaultTolerance, t, m);
+  return m;
+}
+}  // namespace
+
+TEST_CASE("MX.22 impulse: exact from H — a one-pole A + y[-1] * B is B^n, a biquad its analytic r^n sin((n+1)θ) / sin θ "
+          "sum, a comb 0.5^k every 100 samples; the length ends after −60 dB; no simulation for a linear circuit") {
+  for (const double b : {0.7, -0.5, 0.95}) {
+    CAPTURE(b);
+    const MathImpulse m = impulseOf(parse("A + y[-1] * B"), letters({{'B', b}}));
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    CHECK(m.decayed);
+    CHECK(m.steps == 0);
+    REQUIRE(m.h.size() >= 16);
+    for (size_t n = 0; n < m.h.size(); ++n) CHECK(m.h[n] == doctest::Approx(std::pow(b, static_cast<double>(n))).epsilon(1e-12));
+    // The length: past the last sample above −60 dB (|b|^n ≥ 1e-3), by 10 % (≥ 4), at least 16.
+    const size_t last = static_cast<size_t>(std::floor(std::log(1e-3) / std::log(std::fabs(b)))) + 1;
+    CHECK(m.h.size() == std::max<size_t>(16, last + std::max<size_t>(4, last / 10)));
+  }
+  {  // The biquad: poles 0.9 e^{±jθ}, cos θ = 1.6 / 1.8; g[n] = r^n sin((n+1)θ) / sin θ, h = 0.2 g[n] + 0.3 g[n−1] + 0.2 g[n−2].
+    const MathImpulse m = impulseOf(parse("0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]"), {});
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    CHECK(m.decayed);
+    const double r = 0.9, th = std::acos(1.6 / 1.8);
+    auto g = [&](long n) { return n < 0 ? 0.0 : std::pow(r, static_cast<double>(n)) * std::sin((n + 1) * th) / std::sin(th); };
+    REQUIRE(m.h.size() > 60);  // (0.9^n · 2.2 under 1e-3 of the peak: ~ 80 samples)
+    double peak = 0.0;
+    for (size_t n = 0; n < m.h.size(); ++n) {
+      const long k = static_cast<long>(n);
+      const double want = 0.2 * g(k) + 0.3 * g(k - 1) + 0.2 * g(k - 2);
+      CHECK(std::fabs(m.h[n] - want) < 1e-12);
+      peak = std::max(peak, std::fabs(want));
+    }
+    // It ends where it has died away: the last 10 % under −60 dB of the peak, the samples before it not all.
+    CHECK(std::fabs(m.h.back()) < 1e-3 * peak);
+  }
+  {  // The comb A + 0.5 * y[-100]: 0.5^k at 100 k, 0 between; −60 dB at k = 10, so 1000 + samples.
+    const MathImpulse m = impulseOf(parse("A + 0.5 * y[-100]"), {});
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    CHECK(m.decayed);
+    REQUIRE(m.h.size() > 900);
+    for (size_t n = 0; n < m.h.size(); ++n) CHECK(m.h[n] == (n % 100 == 0 ? std::pow(0.5, static_cast<double>(n / 100)) : 0.0));
+    CHECK(m.h.size() == 901 + 90);  // (the last above −60 dB: 0.5^9 at 900 — 0.5^10 < 1e-3 —, then 10 % more)
+  }
+  {  // A pure delay: one sample at 1000.
+    const MathImpulse m = impulseOf(parse("A[-1000]"), {});
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    REQUIRE(m.h.size() > 1000);
+    CHECK(m.h[1000] == 1.0);
+    CHECK(std::count(m.h.begin(), m.h.end(), 0.0) == static_cast<long>(m.h.size()) - 1);
+  }
+  {  // Unstable: no h. A pole 0.99999: not died away within the cap — the first kMathImpulseCap samples, exact.
+    CHECK(impulseOf(parse("A + y[-1] * B"), letters({{'B', 1.1}})).kind == MathImpulseKind::Unstable);
+    CHECK(impulseOf(parse("A + y[-1]"), {}).kind == MathImpulseKind::Unstable);
+    const MathImpulse slow = impulseOf(parse("A + y[-1] * B"), letters({{'B', 0.99999}}));
+    REQUIRE(slow.kind == MathImpulseKind::Exact);
+    CHECK_FALSE(slow.decayed);
+    CHECK(slow.h.size() == kMathImpulseCap);
+  }
+}
+
+TEST_CASE("MX.22 impulse (ticket 2026-12-09_17-18-09): tanh(A) + y[-1] * B — current main linearises it at the operating "
+          "point (MX.20: small-signal, not \"no single curve\"); its impulse response RUN on the circuit at A's level is "
+          "tanh'(level) · B^n, labelled with the point") {
+  const MathExpr e = parse("tanh(A) + y[-1] * B");
+  for (const double level : {0.0, 0.5}) {
+    CAPTURE(level);
+    MathTransfer t;
+    const MathImpulse m = impulseOf(e, letters({{'A', level}, {'B', 0.93}}), &t);
+    // What the Response / z-plane show today: the local H = tanh'(level) / (1 − 0.93 z^-1).
+    REQUIRE(t.kind == MathZKind::SmallSignal);
+    REQUIRE(t.den.size() == 2);
+    CHECK(t.den[1].c == doctest::Approx(-0.93));
+    std::vector<double> db(1);
+    CHECK(mathPlotResponse(t, kRate, std::vector<double>{20.0}, db).kind == MathResponseKind::Local);
+    // The impulse: simulated (steps > 0), at that point.
+    REQUIRE(m.kind == MathImpulseKind::Local);
+    CHECK(m.steps > 0);
+    CHECK(m.decayed);
+    CHECK(m.level == level);
+    const double slope = 1.0 - std::tanh(level) * std::tanh(level);
+    CHECK(m.restY == doctest::Approx(std::tanh(level) / (1.0 - 0.93)).epsilon(1e-9));
+    REQUIRE(m.h.size() > 90);  // (0.93^n under 1e-3: 96 samples)
+    for (size_t n = 0; n < m.h.size(); ++n)
+      CHECK(std::fabs(m.h[n] - slope * std::pow(0.93, static_cast<double>(n))) < 1e-6);
+  }
+}
+
+TEST_CASE("MX.22 impulse: non-linear circuits run on the circuit — tanh in the loop matches its local H's impulse "
+          "response; a step at the point is Nonlinear; an unstable rest is Unstable; no rest is Runaway; a program "
+          "settles with X at its level") {
+  {  // tanh(A + 0.9 y[-1]) at A = 0.3: the run's h is the local H's (to the kick's second order).
+    MathTransfer t;
+    const MathImpulse m = impulseOf(parse("tanh(A + 0.9 * y[-1])"), letters({{'A', 0.3}}), &t);
+    REQUIRE(t.kind == MathZKind::SmallSignal);
+    REQUIRE(m.kind == MathImpulseKind::Local);
+    MathTransfer lin = t;
+    lin.kind = MathZKind::Exact;  // (its H as if exact: the reference)
+    MathImpulse want;
+    mathPlotImpulse(lin, want);
+    REQUIRE(want.kind == MathImpulseKind::Exact);
+    REQUIRE(m.h.size() >= 16);
+    CHECK(std::abs(static_cast<long>(m.h.size()) - static_cast<long>(want.h.size())) <= 1);  // (the same cut, to a sample)
+    for (size_t n = 0; n < std::min(m.h.size(), want.h.size()); ++n) CHECK(std::fabs(m.h[n] - want.h[n]) < 1e-6);
+    CHECK(m.restY == doctest::Approx(t.restY).epsilon(1e-9));
+  }
+  // A step at the operating point: no small-signal response.
+  CHECK(impulseOf(parse("(A > 0) + 0.5 * y[-1]"), {}).kind == MathImpulseKind::Nonlinear);
+  // The run stands on an unstable rest exactly (tanh(1.5 y) at y = 0): its poles say so.
+  CHECK(impulseOf(parse("tanh(A + 1.5 * y[-1])"), {}).kind == MathImpulseKind::Unstable);
+  // A + B y[-1]² with 4 B A > 1: no rest at this level.
+  CHECK(impulseOf(parse("A + y[-1] * B * y[-1]"), letters({{'A', 0.5}, {'B', 1.0}})).kind == MathImpulseKind::Runaway);
+  // ... and with a rest (A 0.2, B 0.5: y* = (1 − √(1 − 4 B A)) / (2 B), the pole 2 B y*): B y*-scaled geometric.
+  {
+    const MathImpulse m = impulseOf(parse("A + y[-1] * B * y[-1]"), letters({{'A', 0.2}, {'B', 0.5}}));
+    REQUIRE(m.kind == MathImpulseKind::Local);
+    const double ys = (1.0 - std::sqrt(1.0 - 4.0 * 0.5 * 0.2)) / (2.0 * 0.5), p = 2.0 * 0.5 * ys;
+    CHECK(m.restY == doctest::Approx(ys).epsilon(1e-9));
+    for (size_t n = 0; n < m.h.size(); ++n) CHECK(std::fabs(m.h[n] - std::pow(p, static_cast<double>(n))) < 1e-6);
+  }
+  {  // A program non-linear in X, X at 0.3: h = B (1 − g*²) · (0.5 (1 − g*²))^n.
+    const MathScript soft = program("g = tanh(X + 0.5 * g[-1])\ng * B");
+    const MathPlotSetup ss = mathPlotSetup(soft);
+    std::array<double, kMathLetters> sv = letters({{'B', 2.0}});
+    sv[ss.letter] = 0.3;
+    const MathTransfer st = mathPlotTransfer(soft, ss, sv, kMathDefaultTolerance);
+    MathImpulse m;
+    mathPlotImpulse(soft, ss, sv, kMathDefaultTolerance, st, m);
+    REQUIRE(m.kind == MathImpulseKind::Local);
+    double g = 0.0;
+    for (int i = 0; i < 4000; ++i) g = std::tanh(0.3 + 0.5 * g);
+    const double s = 1.0 - g * g;
+    REQUIRE(m.h.size() >= 16);
+    for (size_t n = 0; n < m.h.size(); ++n) CHECK(std::fabs(m.h[n] - 2.0 * s * std::pow(0.5 * s, static_cast<double>(n))) < 1e-6);
+    // The 2-cycle program: never settles — Runaway.
+    const MathScript cyc = program("g = tanh(X + 0.1 - 2 * g[-1])\ng * B");
+    const MathPlotSetup cs = mathPlotSetup(cyc);
+    const std::array<double, kMathLetters> cv = letters({{'B', 1.0}});
+    MathImpulse cm;
+    mathPlotImpulse(cyc, cs, cv, kMathDefaultTolerance, mathPlotTransfer(cyc, cs, cv, kMathDefaultTolerance), cm);
+    CHECK(cm.kind == MathImpulseKind::Runaway);
+  }
+  {  // The band-pass program (linear in X): from H, and equal to the program's own run to a unit impulse.
+    const MathScript bp = program(kBandpassText);
+    const MathPlotSetup ps = mathPlotSetup(bp);
+    const std::array<double, kMathLetters> v = letters({{'A', 1000.0}, {'Q', 2.0}});
+    MathImpulse m;
+    mathPlotImpulse(bp, ps, v, kMathDefaultTolerance, mathPlotTransfer(bp, ps, v, kMathDefaultTolerance), m);
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    CHECK(m.steps == 0);
+    MathScriptSimulator sim(bp);
+    std::array<double, kMathLetters> x = v;
+    for (size_t n = 0; n < m.h.size(); ++n) {
+      x[ps.letter] = n == 0 ? 1.0 : 0.0;
+      CHECK(std::fabs(m.h[n] - sim.step(x, kMathDefaultTolerance)) < 1e-9);
+    }
+  }
+}
+
+TEST_CASE("MX.22 impulse: what it costs (reported, not asserted: wall clock)") {
+  auto time = [](const char* what, const MathExpr& e, const std::array<double, kMathLetters>& v) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const MathImpulse m = impulseOf(e, v);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    MESSAGE(std::string(what) << ": " << m.h.size() << " samples, " << m.steps << " simulator steps, " << ms << " ms");
+  };
+  time("one-pole 0.999 (exact)", parse("A + y[-1] * B"), letters({{'B', 0.999}}));
+  time("biquad (exact)", parse("0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 1.6 * y[-1] - 0.81 * y[-2]"), {});
+  time("tanh(A) + y[-1] * B, B 0.93 (run)", parse("tanh(A) + y[-1] * B"), letters({{'A', 0.5}, {'B', 0.93}}));
+  time("0.5 * tanh(A) + 0.999 * y[-1] (run, slow settle and decay)", parse("0.5 * tanh(A) + 0.999 * y[-1]"), letters({{'A', 0.1}}));
+}

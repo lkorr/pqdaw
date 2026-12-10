@@ -4642,3 +4642,4 @@ Nothing essential is lost for a single operation (no feedback: a z⁻ⁿ flushes
 is not needed; Tolerance of A == B stays at its default). Options: (a) as built; (b) right-click opens the block menu
 with an "Equations…" entry that opens the radial; (c) the block menu on a right-click on the rim, the radial inside.
 Taken: (a), the reversible one.
+Resolved (MX.22b, 2026-12-09): (b) — the right-click opens the block menu; its "Equations…" opens the radial.

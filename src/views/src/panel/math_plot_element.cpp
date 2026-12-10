@@ -47,6 +47,14 @@
 //              at its first job): "computing poles …" until its result lands at a later paint (the plot animates
 //              while one runs), a newer evaluation cancels the running one (its flag, checked every 64 roots), the
 //              plot's end cancels and joins; above, "order N: too many poles to draw" (the surface still shows).
+//   impulse    (MX.22; the third chip, `Response | Impulse | z-plane`) h[n] from x to Out, doc::mathPlotImpulse: from the
+//              same H when the circuit is linear in x; else the circuit RUN (the reference simulator) to a small impulse
+//              on top of x held at its level — the point MX.20 names, labelled "small impulse at A = …, y = …" —, or the
+//              reason there is none (unstable, no rest, does not settle, a step there). Its length is automatic (until
+//              under −60 dB of its peak, 65536 samples at most: "first N samples: not died away"); x in samples, the
+//              whole length in ms at the module's rate at the right; stems up to 64 samples, a curve (a min / max band
+//              past 512) above. A simulated one is re-run as the z-plane is re-linearised (the 3 % level rule) and, for a
+//              cabled coefficient, at most 15 times a second.
 //   cost       a curve is computed in the paint that first needs it — when the equation (a new element), a typed
 //              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at EVERY poll
 //              of the tap that moved it (BR.Y, bug 2026-12-08_20-36-25: it was held to 15 a second — a coefficient
@@ -127,9 +135,15 @@ constexpr double kRim = 1.3;
 constexpr float kHeight = 0.75f;  // the clipped range's height (world units; the rim's radius 1.3)
 constexpr float kAz0 = -35.0f, kEl0 = 35.0f, kTurn = 0.5f;  // degrees; degrees per px of drag
 constexpr float kChipPx = 5.0f, kChipH = 8.0f;
-constexpr const char* kChipText[2] = {"Response", "z-plane"};
+// The views by index (the "view" view value; chip_ by index): laid out Response, Impulse, z-plane from the left.
+enum View : int { kViewResponse = 0, kViewZ = 1, kViewImpulse = 2, kViews = 3 };
+constexpr const char* kChipText[kViews] = {"Response", "z-plane", "Impulse"};
+constexpr int kChipOrder[kViews] = {kViewResponse, kViewImpulse, kViewZ};
 constexpr const char* kUnstableText = "unstable: the response does not decay";
 constexpr const char* kRunawayText = "no stable rest: unstable at this level";  // MX.20
+// MX.22: the Impulse view — up to this many samples drawn as stems (a lollipop each), longer as a curve; past
+// 2 × kImpulseColumns samples each column holds the min and the max of its samples (a band, as the Response's comb).
+constexpr size_t kImpulseStems = 64, kImpulseColumns = 256;
 bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 
 // An orthographic camera: azimuth about the height axis, elevation over the floor; `scale` world → element units.
@@ -218,7 +232,14 @@ public:
           p.polyline(all.subspan(phaseRuns_[i], phaseRuns_[i + 1] - phaseRuns_[i]), 1.1f, ui::mulAlpha(th.device.response, 0.9f));
       for (const float y : phaseTicks_) p.line({r.x1 - 3.0f, y}, {r.x1, y}, 0.8f, th.device.response);
     }
-    if (curve_ && pts_.size() >= 2) {
+    if (curve_ && stems_) {  // MX.22: a short impulse response, a stem per sample from the zero line
+      for (const Vec2 q : pts_) {
+        p.line({q.x, stemBase_}, q, 1.0f, c);
+        p.disc(q, 1.4f, c);
+      }
+    } else if (curve_ && bars_) {  // MX.22: a long one, a bar per column (its samples' range)
+      for (size_t i = 0; i + 1 < pts_.size(); i += 2) p.line(pts_[i], pts_[i + 1], 1.2f, c);
+    } else if (curve_ && pts_.size() >= 2) {
       // (a polyline, not a series: a step is two points at one x — a spline through them would overshoot)
       p.polyline(pts_, 4.0f, ui::mulAlpha(c, 0.1f));
       p.polyline(pts_, 1.4f, c);
@@ -249,7 +270,7 @@ public:
   // (the response view hits only on its chips — a press on the curve moves the block, as before; the z-plane turns)
   bool hit(Vec2 l) const noexcept override {
     if (!Element::hit(l) || setup_.mode != doc::MathPlotMode::Response) return false;
-    return zview_ || inside(chip_[0], l) || inside(chip_[1], l);
+    return view_ == kViewZ || inside(chip_[0], l) || inside(chip_[1], l) || inside(chip_[2], l);
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   bool dragging() const noexcept override { return drag_; }
@@ -259,13 +280,13 @@ public:
     if (setup_.mode != doc::MathPlotMode::Response) return false;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left) return false;
-      for (int c = 0; c < 2; ++c)
+      for (int c = 0; c < kViews; ++c)
         if (inside(chip_[c], e.local)) {
-          t.setViewValue(id(), "zplane", c == 1 ? 1.0 : 0.0);
+          t.setViewValue(id(), "view", c);
           drag_ = false;
           return true;
         }
-      if (!zview_) return false;
+      if (view_ != kViewZ) return false;
       if (e.clicks >= 2) {  // back to the default camera
         t.setViewValue(id(), "az", kAz0);
         t.setViewValue(id(), "el", kEl0);
@@ -311,7 +332,7 @@ public:
   // tap and repaints when a cabled value moved; a paint then computes the new curve (refresh). Nothing is computed
   // while the values stand still (a poll and a compare per frame).
   bool fast() const noexcept {
-    return target_ != nullptr && cabled_ && evaluated_ && hOrder_ <= doc::kMathRootsInline && tail_.held() && tail_.live() &&
+    return target_ != nullptr && cabled_ && evaluated_ && hOrder_ <= doc::kMathRootsInline && !heavy_ && tail_.held() && tail_.live() &&
            clock() - painted_ <= 0.5;
   }
   bool update(double /*now*/) override {
@@ -336,7 +357,14 @@ public:
 
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     const char x[2] = {static_cast<char>('A' + setup_.letter), 0};
-    if (setup_.mode == doc::MathPlotMode::Response && zview_) {
+    if (impulseShown()) {  // MX.22
+      title = "Plot: impulse response";
+      body = std::string("What one impulse into ") + x + " does at Out, sample by sample (the other letters held), until it has "
+             "died away (below -60 dB of its peak; the axis in samples, its length in ms at the module's rate). Exact while "
+             "the equation is linear in " + x + ". Else the response the circuit really gives to a small impulse on top of " +
+             x + " held at its level (a cabled " + x + ": its live RMS; else its typed value), after it settled there — the "
+             "label names the point; a step there has no small-signal response, and a circuit that does not settle says so.";
+    } else if (setup_.mode == doc::MathPlotMode::Response && view_ == kViewZ) {
       title = "Plot: z-plane";
       body = std::string("The poles (x) and zeros (o) of the transfer function from ") + x +
              " to Out (the other letters held), and its magnitude in dB as a surface over the complex plane; the unit "
@@ -344,7 +372,8 @@ public:
              "poles at its operating point: " + x + " held at its level (a cabled " + x + ": its live RMS; else its typed "
              "value) and y at the rest it settles to there (the label names both); with no rest at that level it says so "
              "and shows the poles where the loop comes closest to one. "
-             "Drag to turn (all the way up: the classic top-down plot), double-click to reset; Response shows the curve.";
+             "Drag to turn (all the way up: the classic top-down plot), double-click to reset; Response shows the curve, "
+             "Impulse the impulse response.";
     } else if (setup_.mode == doc::MathPlotMode::Response) {
       title = "Plot: frequency response";
       body = std::string("The equation has memory in ") + x +
@@ -380,7 +409,15 @@ public:
     s.zeros = zp_.zeros.size();
     s.az = az_, s.el = el_;
     s.projections = projections_;
-    s.chips[0] = chip_[0], s.chips[1] = chip_[1];
+    for (int c = 0; c < kViews; ++c) s.chips[c] = chip_[c];
+    s.impulse = impulseShown();
+    if (s.impulse) {
+      s.ikind = static_cast<uint8_t>(imp_.kind);
+      s.h = imp_.h;
+      s.decayed = imp_.decayed;
+      s.stems = curve_ && stems_;
+      s.steps = imp_.steps;
+    }
     for (const Label& l : labels_) s.labels.push_back(l.text);
     s.poleAt = poleP_;
     s.zeroAt = zeroP_;
@@ -458,6 +495,15 @@ private:
     if (h.kind == doc::MathZKind::SmallSignal && h.den.size() == 1 && (script_ || (expr_ && expr_->feedback))) out += ": no loop gain here";
     return out;
   }
+  // MX.22: where a non-linear circuit's impulse response was run — the same point, named as MX.20 names it.
+  std::string impulseText(const doc::MathImpulse& m) const {
+    char b[112];
+    const char x = static_cast<char>('A' + setup_.letter);
+    auto g = [](double v) { return std::fabs(v) < 5e-4 ? 0.0 : v; };
+    if (levelLive_) std::snprintf(b, sizeof b, "small impulse at %c level %.2g (live), y = %.2g", x, g(m.level), g(m.restY));
+    else std::snprintf(b, sizeof b, "small impulse at %c = %.2g, y = %.2g", x, g(m.level), g(m.restY));
+    return b;
+  }
 
   // The values now; a new curve when they moved (see the file comment).
   void refresh(PanelTarget& t) {
@@ -498,13 +544,13 @@ private:
     const double os = std::exp2(std::round(std::clamp(value(t, oversample_), 0.0, 3.0)));
     const double rate = t.sampleRate();
     // MX.14: the view and the camera (view state by element id: kept across the panel's rebuilds)
-    const bool z = setup_.mode == doc::MathPlotMode::Response && t.viewValue(id(), "zplane", 1.0) >= 0.5;
+    const int view = std::clamp(static_cast<int>(std::lround(t.viewValue(id(), "view", kViewZ))), 0, kViews - 1);
     if (!drag_) {
       az_ = static_cast<float>(t.viewValue(id(), "az", kAz0));
       el_ = static_cast<float>(t.viewValue(id(), "el", kEl0));
     }
-    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || z != zview_, moved = false;
-    zview_ = z;
+    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || view != view_, moved = false;
+    view_ = view;
     cabledLetter_ = live;
     levelLive_ = levelLive;
     cabled_ = std::any_of(live.begin(), live.end(), [](bool b) { return b; }) || (levelLive && byLevel_);
@@ -524,7 +570,9 @@ private:
       if (!moved) return;
       // BR.Y: a moved cabled value is a new curve now (this poll) — but for an H whose roots are a background job: never
       // while that job runs (a restart per poll would never land one), and at most kLiveInterval apart.
-      if (hOrder_ > doc::kMathRootsInline && (job_ != nullptr || now - evaluatedAt_ < kLiveInterval)) return;
+      // MX.22: a simulated impulse response (heavy_) likewise at most kLiveInterval apart.
+      const bool slow = hOrder_ > doc::kMathRootsInline;
+      if ((slow && job_ != nullptr) || ((slow || heavy_) && now - evaluatedAt_ < kLiveInterval)) return;
     }
     held_ = v, tol_ = tol, rate_ = rate, os_ = os;
     if (expr_) expr_->rate = rate * os;  // MX.16: what sr / nyquist read (the module's rate)
@@ -551,6 +599,9 @@ private:
     curve_ = false;
     surface_ = false;
     phase_ = false;
+    stems_ = false;
+    bars_ = false;
+    heavy_ = false;
     hOrder_ = 0;
     poleP_.clear();
     zeroP_.clear();
@@ -558,6 +609,10 @@ private:
     if (zShown()) {
       evaluateZ();
       hOrder_ = tf_.order;
+      return;
+    }
+    if (impulseShown()) {
+      evaluateImpulse();
       return;
     }
     if (setup_.mode == doc::MathPlotMode::Static) {
@@ -746,8 +801,96 @@ private:
     phase_ = true;
   }
 
+  // ---- MX.22: the impulse response ----
+  bool impulseShown() const noexcept { return setup_.mode == doc::MathPlotMode::Response && view_ == kViewImpulse; }
+
+  // h[n] (doc::mathPlotImpulse: from H when the circuit is linear in x, else the circuit run at its operating point) over
+  // its automatic length: stems up to kImpulseStems samples, else a curve (a min / max band per column when longer than
+  // 2 × kImpulseColumns); x in samples (ticks) with the whole length in ms at the module's rate; y fitted with 0 in.
+  void evaluateImpulse() {
+    const Rect r = plot();
+    const doc::MathTransfer h = transfer();
+    if (script_) doc::mathPlotImpulse(*script_, setup_, held_, tol_, h, imp_);
+    else doc::mathPlotImpulse(*expr_, setup_, held_, tol_, h, imp_);
+    byLevel_ = h.kind != doc::MathZKind::Exact;  // MX.20: run again when the level moves (an affine H: never)
+    opLevel_ = h.level;
+    opY_ = imp_.kind == doc::MathImpulseKind::Local ? imp_.restY : h.restY;
+    hOrder_ = h.order;
+    heavy_ = imp_.steps > 0;
+    using K = doc::MathImpulseKind;
+    lo_ = -1.0, hi_ = 1.0;
+    switch (imp_.kind) {
+      case K::Unstable: label_ = h.kind == doc::MathZKind::Exact ? kUnstableText : "unstable at this level: the response grows"; return;
+      case K::Runaway: label_ = kRunawayText; return;
+      case K::Unsettled: label_ = "does not settle at this level: no impulse response"; return;
+      case K::Nonlinear: label_ = "a step at this level: no small-signal impulse response"; return;
+      case K::Exact: case K::Local: case K::Unchecked: break;
+    }
+    const std::vector<double>& v = imp_.h;
+    const size_t n = v.size();
+    if (n == 0) {
+      label_ = "no impulse response";
+      return;
+    }
+    const bool local = imp_.kind == K::Local;
+    if (local) labels_.push_back({{r.x0 + 1.5f, r.y0 + 3.0f}, impulseText(imp_), 0.0f});
+    if (imp_.kind == K::Unchecked) {  // MX.15's job decides (takeRoots: the curve goes when they say unstable)
+      tf_ = h;
+      startJob();
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "checking stability ...", 1.0f});
+    } else if (!imp_.decayed) {
+      rootLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "first " + std::to_string(n) + " samples: not died away", 1.0f});
+    }
+    double lo = 0.0, hi = 0.0;
+    for (const double x : v) lo = std::min(lo, x), hi = std::max(hi, x);
+    if (hi - lo <= 1e-12) hi = 1.0, lo = -1.0;  // (H = 0: the zero line)
+    const double range = hi - lo, pad = 0.08 * range;
+    hi += pad + (local ? 0.12 * range : 0.0);  // (the operating-point label's row at the top)
+    lo -= pad + 0.1 * range;                  // (the time axis's labels' row at the bottom, under the zero line)
+    lo_ = lo, hi_ = hi;
+    stems_ = n <= kImpulseStems;
+    // Sample n's x: stems centred in n equal cells, a curve from the left edge (0) to the right (n − 1).
+    const double cells = stems_ ? static_cast<double>(n) : static_cast<double>(std::max<size_t>(n - 1, 1));
+    auto xAt = [&](double i) { return r.x0 + static_cast<float>((stems_ ? i + 0.5 : i) / cells) * r.width(); };
+    if (stems_ || n <= 2 * kImpulseColumns) {
+      for (size_t i = 0; i < n; ++i) pts_.push_back({xAt(static_cast<double>(i)), yOf(v[i])});
+    } else {  // BARS: each column a vertical bar over its samples' min … max (and the last sample before it: no gaps)
+      bars_ = true;
+      for (size_t c = 0; c < kImpulseColumns; ++c) {
+        const size_t a = c * n / kImpulseColumns, b = std::max(a + 1, (c + 1) * n / kImpulseColumns);
+        double mn = a > 0 ? v[a - 1] : v[a], mx = mn;
+        for (size_t i = a; i < b; ++i) mn = std::min(mn, v[i]), mx = std::max(mx, v[i]);
+        const float x = xAt(0.5 * static_cast<double>(a + b - 1)), y0 = yOf(mx), y1 = yOf(mn);
+        pts_.push_back({x, y0});
+        pts_.push_back({x, std::max(y1, y0 + 0.6f)});  // (a flat column: a short dash, still seen)
+      }
+    }
+    curve_ = true;
+    stemBase_ = yOf(0.0);
+    yZero_ = stemBase_;
+    // y: nice rules, labelled at the left.
+    const double step = niceStep(hi - lo);
+    for (double y = std::ceil(lo / step) * step; y <= hi + 1e-12 * step; y += step) {
+      if (std::fabs(y) < 1e-9 * step) continue;
+      yRules_.push_back(yOf(y));
+      if (yOf(y) < r.y1 - 8.0f && yOf(y) > r.y0 + (local ? 9.0f : 3.0f)) labels_.push_back({{r.x0 + 1.5f, yOf(y) - 2.5f}, numLabel(y), 0.0f});
+    }
+    // x: ticks at whole samples (1, 2 or 5 × 10^k), their counts under them; the length in samples and ms at the right.
+    const double rate = rate_ * os_;
+    char span[48];
+    std::snprintf(span, sizeof span, "%zu smp = %.3g ms", n, 1000.0 * static_cast<double>(n) / std::max(rate, 1.0));
+    labels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, span, 1.0f});
+    const double xs = std::max(1.0, niceStep(static_cast<double>(n)));
+    for (double i = xs; i < static_cast<double>(n) - 0.5; i += xs) {
+      const float x = xAt(i);
+      xRules_.push_back(x);
+      if (x < r.x1 - 62.0f) labels_.push_back({{x, r.y1 - 2.5f}, numLabel(i), 0.5f});
+    }
+    labels_.push_back({{xAt(0.0) + (stems_ ? 0.0f : 1.5f), r.y1 - 2.5f}, "0", stems_ ? 0.5f : 0.0f});
+  }
+
   // ---- MX.14: the z-plane ----
-  bool zShown() const noexcept { return setup_.mode == doc::MathPlotMode::Response && zview_; }
+  bool zShown() const noexcept { return setup_.mode == doc::MathPlotMode::Response && view_ == kViewZ; }
 
   // |H| over the polar grid, its range, heights and shading; the poles and zeros (here, or a job's) — on change only.
   void evaluateZ() {
@@ -1028,17 +1171,18 @@ private:
     }
   }
 
-  // `Response | z-plane` at the top right (their rects kept for the hit test).
+  // `Response | Impulse | z-plane` at the top right (their rects kept for the hit test).
   void paintChips(ui::FacePainter& p, const ui::Theme& th) {
     const Rect r = plot();
     float x = r.x1 - 1.0f;
-    for (int c = 1; c >= 0; --c) {
+    for (int k = kViews - 1; k >= 0; --k) {
+      const int c = kChipOrder[k];
       const float w = p.textWidth(kChipText[c], kChipPx) + 6.0f;
       chip_[c] = {x - w, r.y0 + 1.0f, x, r.y0 + 1.0f + kChipH};
       x -= w + 2.0f;
     }
-    const int on = zview_ ? 1 : 0;
-    for (int c = 0; c < 2; ++c) {
+    const int on = view_;
+    for (int c = 0; c < kViews; ++c) {
       const Rect& k = chip_[c];
       p.roundedRect(k, 2.0f, c == on ? ui::mulAlpha(th.device.curve, 0.22f) : ui::withAlpha(th.device.display, 200));
       p.textAligned({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f}, kChipText[c], kChipPx, c == on ? th.device.curve : th.device.displayText, 0.5f);
@@ -1097,8 +1241,14 @@ private:
   std::string label_;
   double lo_ = -1.0, hi_ = 1.0;
   bool curve_ = false;
+  // MX.22: the impulse response — h (kept: an evaluation reuses its storage), drawn as stems from stemBase_ (the zero
+  // line) or as pts_; heavy_: it was simulated (a cabled value's re-run at most kLiveInterval apart, not per frame).
+  doc::MathImpulse imp_;
+  bool stems_ = false, bars_ = false, heavy_ = false;
+  float stemBase_ = 0.0f;
   // MX.14: the z-plane — the view, the camera, the cached grid (sized once) and its projection.
-  bool zview_ = true, drag_ = false, surface_ = false, recolour_ = true;
+  int view_ = kViewZ;  // MX.14 / MX.22: the view shown (kViewResponse, kViewZ, kViewImpulse)
+  bool drag_ = false, surface_ = false, recolour_ = true;
   Vec2 from_{};
   float az_ = kAz0, el_ = kEl0, az0_ = 0.0f, el0_ = 0.0f;
   float camAz_ = std::numeric_limits<float>::quiet_NaN(), camEl_ = 0.0f;
@@ -1123,7 +1273,7 @@ private:
   std::array<Vec2, 4> axes_{};
   std::vector<std::array<float, 3>> poleW_, zeroW_;  // x, y on the floor; poles: 1 = on / outside the unit circle
   std::vector<Vec2> poleP_, poleFloorP_, zeroP_;
-  std::array<Rect, 2> chip_{};
+  std::array<Rect, kViews> chip_{};  // by view index
   bool dot_ = false;
   Vec2 dotAt_{};
 };

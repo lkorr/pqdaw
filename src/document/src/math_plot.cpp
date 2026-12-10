@@ -904,4 +904,218 @@ MathResponse mathPlotResponse(const MathTransfer& t, double sampleRate, std::spa
   return r;
 }
 
+
+// ---- MX.22: the impulse response (math_plot.h "MX.22") ------------------------------------------------------------------
+namespace {
+
+constexpr double kImpulseShown = 1e-3;   // −60 dB of the peak: the length shown ends after the last sample above
+constexpr double kImpulseQuiet = 1e-4;   // −80 dB: a sample this small is quiet
+constexpr double kKick = 1e-4;           // Local: the kick, × max(1, |level|)
+constexpr double kKickBent = 0.02;       // Local: the kick's second-order part over h's peak at most (+ kKickFloor)
+constexpr double kKickFloor = 1e-3;
+constexpr double kBlownUp = 1e30;        // a recursion past this: unstable
+
+// The length rule: fed sample by sample, says when h has decayed (quiet for `window` samples after a peak, or no peak
+// at all for that long) and where to cut it.
+struct DecayTracker {
+  uint32_t window = 64;
+  double peak = 0.0;
+  uint32_t quiet = 0;
+  size_t lastShown = 0;  // the last sample above kImpulseShown × peak, + 1 (0: none)
+  bool push(double v, size_t n) noexcept {
+    const double a = std::fabs(v);
+    if (a > peak) peak = a;
+    if (peak > 0.0 && a >= kImpulseShown * peak) lastShown = n + 1;
+    quiet = peak > 0.0 && a >= kImpulseQuiet * peak ? 0 : quiet + 1;
+    return quiet >= window;
+  }
+  size_t length(size_t computed) const noexcept {
+    if (lastShown == 0) return std::min<size_t>(computed, 16);
+    return std::min(computed, std::max<size_t>(16, lastShown + std::max<size_t>(4, lastShown / 10)));
+  }
+};
+
+uint32_t longestDelay(const MathExpr& e) {
+  uint32_t n = 0;
+  for (const MathNode& m : e.nodes)
+    if (m.op == MathOp::Delay) n = std::max(n, static_cast<uint32_t>(m.number));
+  return n;
+}
+uint32_t longestDelay(const MathScript& p) {
+  uint32_t n = 0;
+  for (const MathScriptLine& l : p.lines) n = std::max(n, longestDelay(l.expr));
+  return n;
+}
+
+// Whether the transfer's poles are known to be inside the unit circle (Σ|den| < 1, or found up to kMathRootsInline).
+bool knownStable(const MathTransfer& t) {
+  if (t.stableBound) return true;
+  if (t.order > kMathRootsInline) return false;
+  MathZPlane z;
+  return mathPlotRoots(t, z) && !z.unstable;
+}
+
+// Local: the circuit run (`sim` fresh) — settled at x's level, then the ± kicks (math_plot.h "MX.22").
+template <class Sim>
+void simulateImpulse(Sim sim, uint32_t letter, const std::array<double, kMathLetters>& values, double tolerance, uint32_t longest,
+                     const MathTransfer& t, uint32_t cap, MathImpulse& out) {
+  out.h.clear();
+  out.decayed = false;
+  out.steps = 0;
+  const double level = values[letter];
+  out.level = level;
+  out.restY = 0.0;
+  out.kick = kKick * std::max(1.0, std::fabs(level));
+  // Settle: Out unchanged (relative 1e-12) for longer than the longest delay.
+  double y = 0.0;
+  bool settled = false;
+  for (uint32_t step = 0, still = 0; step < kMathImpulseSettle && !settled; ++step) {
+    const double v = sim.step(values, tolerance);
+    ++out.steps;
+    if (!std::isfinite(v)) {
+      out.kind = MathImpulseKind::Runaway;
+      return;
+    }
+    still = std::fabs(v - y) <= 1e-12 * std::max(1.0, std::fabs(v)) ? still + 1 : 0;
+    y = v;
+    settled = still > longest + 1;
+  }
+  if (!settled) {
+    out.kind = t.kind == MathZKind::Runaway ? MathImpulseKind::Runaway : MathImpulseKind::Unsettled;
+    return;
+  }
+  out.restY = y;
+  // The transfer linearised at this same rest (Newton's y* is the rest the run reached): its poles may vouch for a long
+  // response — or say at once that this rest is unstable (a run can sit on an unstable rest exactly: tanh(1.5 y) at 0).
+  const bool sameRest = t.kind == MathZKind::SmallSignal && std::fabs(t.restY - y) <= 1e-6 * std::max(1.0, std::fabs(y));
+  const bool vouched = sameRest && knownStable(t);
+  if (sameRest && !vouched && (t.stableBound || t.order <= kMathRootsInline)) {
+    out.kind = MathImpulseKind::Unstable;  // (the poles were found: one is on or outside the unit circle)
+    return;
+  }
+  Sim base = sim, up = sim, down = std::move(sim);
+  std::array<double, kMathLetters> vu = values, vd = values;
+  vu[letter] = level + out.kick;
+  vd[letter] = level - out.kick;
+  DecayTracker dt;
+  dt.window = std::max(2u * longest, 64u);
+  double bent = 0.0;
+  for (size_t n = 0; n < cap; ++n) {
+    const double y0 = base.step(values, tolerance);
+    const double yu = up.step(n == 0 ? vu : values, tolerance);
+    const double yd = down.step(n == 0 ? vd : values, tolerance);
+    out.steps += 3;
+    const double h = (yu - yd) / (2.0 * out.kick);
+    if (!std::isfinite(h) || !std::isfinite(y0)) {
+      out.kind = MathImpulseKind::Unstable;
+      out.h.clear();
+      return;
+    }
+    bent = std::max(bent, std::fabs(yu + yd - 2.0 * y0) / (2.0 * out.kick));
+    out.h.push_back(h);
+    if (dt.push(h, n)) {
+      out.decayed = true;
+      break;
+    }
+  }
+  if (bent > kKickBent * dt.peak + kKickFloor) {
+    out.kind = MathImpulseKind::Nonlinear;
+    out.h.clear();
+    return;
+  }
+  if (!out.decayed && !vouched) {
+    // Not decayed by the cap and nothing vouches for the poles: unstable when its last window still holds half its peak
+    // (it grows, or rings on undamped), else long.
+    double tail = 0.0;
+    for (size_t i = out.h.size() > dt.window ? out.h.size() - dt.window : 0; i < out.h.size(); ++i) tail = std::max(tail, std::fabs(out.h[i]));
+    if (dt.peak > 0.0 && tail >= 0.5 * dt.peak) {
+      out.kind = MathImpulseKind::Unstable;
+      out.h.clear();
+      return;
+    }
+  }
+  if (out.decayed) out.h.resize(dt.length(out.h.size()));
+  out.kind = MathImpulseKind::Local;
+}
+
+}  // namespace
+
+void mathPlotImpulse(const MathTransfer& t, MathImpulse& out, uint32_t cap) {
+  out.h.clear();
+  out.decayed = false;
+  out.steps = 0;
+  out.level = t.level, out.restY = t.restY, out.kick = 0.0;
+  if (t.kind == MathZKind::Runaway) {
+    out.kind = MathImpulseKind::Runaway;
+    return;
+  }
+  if (t.kind != MathZKind::Exact) {
+    out.kind = MathImpulseKind::Nonlinear;
+    return;
+  }
+  out.kind = MathImpulseKind::Exact;
+  if (!t.stableBound) {
+    if (t.order <= kMathRootsInline) {
+      MathZPlane z;
+      (void)mathPlotRoots(t, z);
+      if (z.unstable) {
+        out.kind = MathImpulseKind::Unstable;
+        return;
+      }
+    } else {
+      out.kind = MathImpulseKind::Unchecked;
+    }
+  }
+  // h[n] = num_n − Σ_{k≥1} den_k h[n−k] (den[0] = 1; both ascending in k).
+  DecayTracker dt;
+  dt.window = std::max(2u * t.order, 64u);
+  out.h.reserve(std::min<size_t>(cap, 4096));
+  size_t ni = 0;
+  for (size_t n = 0; n < cap; ++n) {
+    double h = 0.0;
+    while (ni < t.num.size() && t.num[ni].k < n) ++ni;
+    if (ni < t.num.size() && t.num[ni].k == n) h = t.num[ni].c;
+    for (size_t j = 1; j < t.den.size() && t.den[j].k <= n; ++j) h -= t.den[j].c * out.h[n - t.den[j].k];
+    if (!std::isfinite(h) || std::fabs(h) > kBlownUp) {  // (an Unchecked one whose poles are outside: it blows up)
+      out.kind = MathImpulseKind::Unstable;
+      out.h.clear();
+      return;
+    }
+    out.h.push_back(h);
+    if (dt.push(h, n)) {
+      out.decayed = true;
+      break;
+    }
+  }
+  if (out.decayed) out.h.resize(dt.length(out.h.size()));
+}
+
+void mathPlotImpulse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
+                     const MathTransfer& t, MathImpulse& out, uint32_t cap) {
+  if (s.mode != MathPlotMode::Response || e.root < 0) {
+    out = {};
+    return;
+  }
+  if (t.kind == MathZKind::Exact || t.kind == MathZKind::None) {
+    mathPlotImpulse(t, out, cap);
+    return;
+  }
+  simulateImpulse(MathExprSimulator(e), s.letter, values, tolerance, longestDelay(e), t, cap, out);
+}
+
+void mathPlotImpulse(const MathScript& p, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
+                     const MathTransfer& t, MathImpulse& out, uint32_t cap) {
+  if (s.mode != MathPlotMode::Response || p.lines.empty()) {
+    out = {};
+    return;
+  }
+  if (t.kind == MathZKind::Exact || t.kind == MathZKind::None) {
+    mathPlotImpulse(t, out, cap);
+    return;
+  }
+  MathScriptSimulator sim(p);
+  sim.setRate(p.lines[0].expr.rate);
+  simulateImpulse(std::move(sim), s.letter, values, tolerance, longestDelay(p), t, cap, out);
+}
+
 }  // namespace pq::doc

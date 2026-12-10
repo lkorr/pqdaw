@@ -65,6 +65,14 @@ namespace {
 constexpr std::string_view kSlots[] = {"group"};
 constexpr StyleSpec kStyle[] = {{"text", StyleSpec::Type::Text, 0, ""}};
 
+// A leaf's key in the radial menu: its equation; a later template with the same equation (ring mod is A * B, as × is)
+// gets its label in front, so keys stay unique.
+std::string leafKey(std::span<const doc::MathTemplate> all, size_t i) {
+  for (size_t k = 0; k < i; ++k)
+    if (all[k].equation == all[i].equation) return std::string(all[i].label) + ": " + std::string(all[i].equation);
+  return std::string(all[i].equation);
+}
+
 class Equation final : public Element {
 public:
   using Element::Element;
@@ -169,39 +177,22 @@ public:
       if (!typing_) startTyping(std::string(stored()), &e);
       return true;
     }
-    if (e.button != ui::PointerButton::Right) return false;
+    // MX.22b (Q?-MX.18b-a): the round face's right-click is the block's — its menu, with "Equations…" for this radial.
+    if (e.button != ui::PointerButton::Right || op()) return false;
     const doc::Binding* b = binding();
     ui::Widget* host = t.menuHost();
     if (b == nullptr || host == nullptr) return true;
     typing_ = false;
-    std::vector<ui::RadialItem> cats;
-    std::string current;
-    const std::span<const doc::MathTemplate> all = doc::mathTemplates();
-    for (size_t i = 0; i < all.size(); ++i) {
-      const doc::MathTemplate& m = all[i];
-      if (cats.empty() || cats.back().label != m.category) cats.push_back(ui::RadialItem::category(std::string(m.category), {}));
-      cats.back().children.push_back(ui::RadialItem::leaf(leafKey(all, i), std::string(m.equation), std::string(m.label), std::string(m.words)));
-      if (current.empty() && m.equation == stored()) current = std::string(m.equation);
-    }
     // The press in the host's device px: the menu's rings centre on it.
     const float rd = 12.0f * e.pxPerUnit;
     const ui::IRect anchor{static_cast<int32_t>(std::lround(e.device.x - rd)), static_cast<int32_t>(std::lround(e.device.y - rd)),
                            static_cast<int32_t>(std::lround(2.0f * rd)), static_cast<int32_t>(std::lround(2.0f * rd))};
-    ui::RadialMenuOptions o;
-    o.current = std::move(current);
     PanelTarget* target = &t;
     const doc::DeviceId group = b->device;
-    o.onPick = [target, group](std::string_view key) {
-      const std::span<const doc::MathTemplate> ts = doc::mathTemplates();
-      for (size_t i = 0; i < ts.size(); ++i)
-        if (leafKey(ts, i) == key) {
-          (void)write(*target, group, std::string(ts[i].equation));
-          return;
-        }
-    };
     // (The menu can outlive the element — a pick rebuilds the panel: its onClosed holds the flag, not the element.)
-    o.onClosed = [open = open_] { *open = false; };
-    *open_ = ui::openRadialMenu(*host, anchor, std::move(cats), std::move(o)) != nullptr;
+    *open_ = openMathEquationRadial(
+                 *host, anchor, stored(), [target, group](std::string text) { (void)write(*target, group, std::move(text)); },
+                 [open = open_] { *open = false; }) != nullptr;
     return true;
   }
   bool dragging() const noexcept override { return text_.selecting(); }  // (the host captures a selecting drag)
@@ -252,7 +243,7 @@ public:
     if (op()) {  // MX.18
       title = std::string(stored());
       body = "One operation. Double-click to type another equation (Enter sets it): a longer one turns this into the full "
-             "Math face, with its circuit inside. Right-click: ready-made equations.";
+             "Math face, with its circuit inside. Right-click: the block menu; its Equations... opens the ready-made ones.";
       return;
     }
     title = "Equation";
@@ -442,13 +433,6 @@ private:
                            static_cast<int32_t>(std::ceil(boxDev_.x1 - boxDev_.x0)), static_cast<int32_t>(std::ceil(boxDev_.y1 - boxDev_.y0))};
     (void)openMathProgramEditor(*host, anchor, t, b->device, std::move(text), std::string(stored()), op());
   }
-  // A leaf's key in the radial menu: its equation; a later template with the same equation (ring mod is A * B, as × is)
-  // gets its label in front, so keys stay unique.
-  static std::string leafKey(std::span<const doc::MathTemplate> all, size_t i) {
-    for (size_t k = 0; k < i; ++k)
-      if (all[k].equation == all[i].equation) return std::string(all[i].label) + ": " + std::string(all[i].equation);
-    return std::string(all[i].equation);
-  }
   // The stored text as it is drawn while not typing: the largest size from kMaxPx down to kMinPx at which it fits `room`,
   // and at kMinPx cut at a glyph with an ellipsis. Once per scale, room and text (bug 2026-12-08_17-25-29: the element
   // outlives its text — a rewire passes through the no-equation state and back — so the text is part of the key).
@@ -552,6 +536,29 @@ private:
 std::unique_ptr<Element> makeEquation(const doc::PanelElement& d) { return std::make_unique<Equation>(d); }
 
 }  // namespace
+
+ui::RadialMenu* openMathEquationRadial(ui::Widget& host, const ui::IRect& anchor, std::string_view current,
+                                       std::function<void(std::string)> write, std::function<void()> onClosed) {
+  std::vector<ui::RadialItem> cats;
+  ui::RadialMenuOptions o;
+  const std::span<const doc::MathTemplate> all = doc::mathTemplates();
+  for (size_t i = 0; i < all.size(); ++i) {
+    const doc::MathTemplate& m = all[i];
+    if (cats.empty() || cats.back().label != m.category) cats.push_back(ui::RadialItem::category(std::string(m.category), {}));
+    cats.back().children.push_back(ui::RadialItem::leaf(leafKey(all, i), std::string(m.equation), std::string(m.label), std::string(m.words)));
+    if (o.current.empty() && m.equation == current) o.current = std::string(m.equation);
+  }
+  o.onPick = [write = std::move(write)](std::string_view key) {
+    const std::span<const doc::MathTemplate> ts = doc::mathTemplates();
+    for (size_t i = 0; i < ts.size(); ++i)
+      if (leafKey(ts, i) == key) {
+        write(std::string(ts[i].equation));
+        return;
+      }
+  };
+  o.onClosed = std::move(onClosed);
+  return ui::openRadialMenu(host, anchor, std::move(cats), std::move(o));
+}
 
 void registerMathElement(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                      float, float, ElementFactory)) {
