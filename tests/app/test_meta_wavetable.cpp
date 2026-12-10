@@ -984,9 +984,9 @@ TEST_CASE("meta wavetable: a baked drag is heard at >= 30 Hz through preview tab
                                                  << previewFrames << " frames; submitted " << st.submitted
                                                  << ", previews " << st.previews << " (" << st.focused << " focused), replaced "
                                                  << st.replaced << ", built " << st.built);
-  // TMM.16: the previews are focused (the full table's frames, the ones read rebuilt): as many frames as the table.
+  // WT.1: 64 baked frames build in full per step (parallel live-band bake): every table heard is the whole table.
   CHECK(previewFrames == meta::kWtDefaultFrames);
-  CHECK(st.focused > 0u);
+  CHECK(st.previews == 0u);
   // A drawn stroke on that baked table (a keyframe's cycle changed, as the face writes it): the preview is heard.
   auto stroke = [&](float level) {
     auto d = meta::parseWavetableData(*sawToSquare());
@@ -1005,7 +1005,7 @@ TEST_CASE("meta wavetable: a baked drag is heard at >= 30 Hz through preview tab
   REQUIRE(link->waitForMetaTables());
   double plain = 1e9;
   for (int i = 0; i < 3; ++i) plain = std::min(plain, stroke(-0.2f - 0.1f * static_cast<float>(i)));
-  MESSAGE("drawn stroke -> audible table: unbaked 64 frames " << plain << " ms, baked (fold 0.6, preview) " << baked << " ms");
+  MESSAGE("drawn stroke -> audible table: unbaked 64 frames " << plain << " ms, baked (fold 0.6, full parallel build) " << baked << " ms");
 #if PQ_OPTIMIZED
   CHECK(latency[latency.size() / 2] <= 33.0);  // ≥ 30 Hz
   CHECK(publishes / dragS >= 30.0);
@@ -1389,7 +1389,7 @@ void pictureMatchesSound(bool sweep) {
   for (int i = 0; i < 5; ++i) d.keyframes.push_back({0.25f * static_cast<float>(i), cycleOf(shapes[i])});
   for (uint32_t i = 0; i < 2048; ++i)
     d.keyframes[2].cycle[i] = (i % 512 < 180 ? 0.7f : -0.3f) + 0.2f * std::sin(0.01f * static_cast<float>(i));
-  d.frames = 16;  // (a bake of 16 dense frames builds in tens of ms in the check preset; previews still apply)
+  d.frames = meta::TableBuilder::kPreviewMinBakedFrames;  // WT.1: the fewest baked frames still previewed (focused)
   s.data(wt, meta::wavetableData(d));
   s.param(wt, "position", 0.6);
   s.param(wt, "fold", 0.55 / 3.0);  // (TMM.16's fold 0.55: θ = 2.2π — bug-wavetable tripled the range)

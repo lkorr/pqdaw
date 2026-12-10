@@ -44,7 +44,8 @@
 //    polygons stay on the table; the saw (one piece: the clamped identity) and the sine qualify. A bake, a spectral
 //    morph between different shapes, a non-polynomial or non-smooth keyframe, or more than kExactMaxPieces merged
 //    pieces leave the table without exact curves (every frame or none).
-// Build time (bench/RESULTS.md): 64 frames ≈ 10 ms, with a single baked control ≈ 65 ms (one thread).
+// Build time (bench/RESULTS.md): 64 frames ≈ 10 ms, with a single baked control ≈ 65 ms (one thread); the live-band
+// bake ≈ 70 ms (WT.1: eight frames per transform; it was ≈ 230 ms with one scalar transform per frame and level).
 
 #include <array>
 #include <complex>
@@ -158,6 +159,8 @@ public:
   // `out` is left as it was (a copy of an earlier table: FrameTable::clone). The listed frames equal a full build's
   // (to float rounding: the transforms pack frames in other groups). The sine path is switched off (the other frames'
   // spectra are unknown; their rows stay valid). Allocation-free once the arenas are sized, as buildInto.
+  // WT.1: several builders may build disjoint frame sets into one table at once (pq/meta/table_builder.h's parallel
+  // live-band bake): each writes only its frames' rows, and the table-wide sine flag only when it is set.
   Status buildFramesInto(const FrameTableSpec& spec, FrameTable& out, std::span<const uint32_t> frames);
 
   // The last successful build's dense-frame spectra (after bake and removeDc): c_h, h = 0 … 1023 (after

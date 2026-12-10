@@ -279,7 +279,7 @@ struct FrameTableBuilder::Impl {
   void prepareTaps(const FrameBake& b);
   void bakePair(const FrameBake& b, Cd* fa, Cd* fb);
   void jumps(const FrameBake& b, const Cd* c);
-  void levels(FrameTable& out, bool antiderivative);
+  void levels(FrameTable& out, bool antiderivative, bool compact = false);  // compact: row i is sel[i]'s
   void edges(FrameTable& out);
   void sines(FrameTable& out);
   void exacts(const FrameTableSpec& spec, FrameTable& out);
@@ -288,13 +288,13 @@ struct FrameTableBuilder::Impl {
   std::vector<uint8_t> keyHasExact;
   Status run(const FrameTableSpec& spec, FrameTable& out, bool all);  // TMM.16: the steps over `sel`
   // TMM.8-fix: the live-band bake (FrameTableSpec::liveBand).
-  Status ensureLive(const FrameTableSpec& spec);
+  Status ensureLive();  // (after selCount is set)
   void liveBandLevels(const FrameTableSpec& spec, FrameTable& out);
   FrameTable liveSrc;                    // the unbaked frames' own levels (the source the live read reads)
   std::vector<MixedFft> fftLive;         // per distinct level: 2·len_j
   std::vector<uint32_t> fftLiveOf;       // level → fftLive index
   std::vector<float> livePhase, liveY;   // 2·len_0
-  std::vector<Cd> liveIn, liveOut;       // 2·len_0
+  std::vector<detail::Cd4> live4In, live4Out;  // 2·len_0 (WT.1: eight frames per transform)
   std::vector<Cd> liveSpec;              // kBins: one level's harmonics
   std::vector<float> levelTop;           // per level: its representative increment e_j
 };
@@ -332,7 +332,7 @@ Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
     }
   }
   if (spec.liveBand && spec.bake.active() && !spec.antiderivative)
-    if (auto s = ensureLive(spec); !s) return s;
+    if (auto s = ensureLive(); !s) return s;
   const uint32_t keys = static_cast<uint32_t>(spec.keyframes.size());
   if (keys > capKeys) {
     capKeys = keys;
@@ -448,8 +448,8 @@ void FrameTableBuilder::Impl::denseFrames(const FrameTableSpec& spec) {
     for (uint32_t si = 0; si < selCount; ++si) dense[static_cast<std::size_t>(sel[si]) * kBins] = 0.0;
 }
 
-Status FrameTableBuilder::Impl::ensureLive(const FrameTableSpec& spec) {
-  // The FFT plans and buffers (sized once per rate) and the source table (per frame count).
+Status FrameTableBuilder::Impl::ensureLive() {
+  // The FFT plans and buffers (sized once per rate) and the source table (per selected frame count).
   if (fftLiveOf.size() != layout.levels || fftLive.empty() || liveSrc.layout().sampleRate != layout.sampleRate) {
     fftLive.clear();
     fftLiveOf.assign(layout.levels, 0);
@@ -465,13 +465,15 @@ Status FrameTableBuilder::Impl::ensureLive(const FrameTableSpec& spec) {
     }
     livePhase.resize(maxM);
     liveY.resize(maxM);
-    liveIn.resize(maxM);
-    liveOut.resize(maxM);
+    live4In.resize(maxM);
+    live4Out.resize(maxM);
     liveSpec.resize(kBins);
     liveSrc = FrameTable{};
   }
-  if (liveSrc.frames() != spec.denseFrames || liveSrc.layout().sampleRate != layout.sampleRate) {
-    auto t = FrameTable::allocate(layout, spec.denseFrames);
+  // WT.1: compact — frame i of liveSrc is the build's i-th selected frame (a focused or partial build holds only
+  // what it builds); grown when a build selects more frames than it holds.
+  if (liveSrc.frames() < selCount || liveSrc.layout().sampleRate != layout.sampleRate) {
+    auto t = FrameTable::allocate(layout, std::max<uint32_t>(selCount, 8));
     if (!t) return std::move(t).error();
     liveSrc = std::move(t.value());
     // e_j: the top of the last increment bucket holding level j (as the kernels' bucketTop).
@@ -483,6 +485,9 @@ Status FrameTableBuilder::Impl::ensureLive(const FrameTableSpec& spec) {
 }
 
 // Each level of each frame: the live read at the level's representative increment over the source levels.
+// WT.1: eight frames per transform, packed as levels() packs them (four Cd4 lanes, each a complex signal carrying two
+// real frames): the forward transform of the remainders and the inverse one of the rows run once per eight frames
+// (≈ 3× faster than one scalar transform per frame and level, which was 70 % of the build).
 void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTable& out) {
   const FrameBake& b = spec.bake;
   const LiveControls c{b.warpMode, b.warp, b.fold, b.sync};
@@ -492,80 +497,113 @@ void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTa
   const uint32_t numLiveBp = warpBreakpoints(b.warpMode, b.warp, b.sync, liveBp, kMaxBreakpoints);
   const FrameTableView& src = liveSrc.view();
   const uint32_t g = kFrameTableGuard;
-  for (uint32_t si = 0; si < selCount; ++si) {
-    const uint32_t d = sel[si];
+  double jv[8][kMaxBreakpoints], kv[8][kMaxBreakpoints];
+  for (uint32_t s0 = 0; s0 < selCount; s0 += 8) {
+    const uint32_t nf = std::min<uint32_t>(8, selCount - s0);
     for (uint32_t j = 0; j < layout.levels; ++j) {
       if (j > 0 && layout.offset[j] == layout.offset[j - 1]) continue;
       const uint32_t len = layout.length[j], top = layout.top[j], m = 2 * len;
       const float e = levelTop[j];
       for (uint32_t i = 0; i < m; ++i) livePhase[i] = static_cast<float>((i + 0.5) / m);
-      liveRenderStatic(src, d, c, e, livePhase.data(), m, liveY.data());
-      // The breakpoints' value and slope jumps (per unit φ), each side read at its own level speeds.
-      double jv[kMaxBreakpoints], kv[kMaxBreakpoints];
-      for (uint32_t q = 0; q < numLiveBp; ++q) {
-        const double phiB = liveBp[q] * s;
-        const bool start = std::fabs(phiB - std::round(phiB)) < 1e-9;  // a sub-period start (ψ wraps)
-        double left = start ? 1.0 : phiB - std::floor(phiB), right = start ? 0.0 : left;
-        if (start && liveBp[q] == 0.0) {  // φ = 0: the cycle's end reads ψ = frac(s) (a sync reset)
-          left = s - std::floor(s);
-          if (left == 0.0) left = 1.0;
-        }
-        double gl = 0, gr = 0;
-        // liveValueAtPsi reads frame 0 of a view: point it at frame d.
-        FrameTableView fv = src;
-        fv.data = src.data + static_cast<std::size_t>(d) * src.frameStride;
+      std::memset(static_cast<void*>(live4In.data()), 0, sizeof(detail::Cd4) * m);
+      for (uint32_t f = 0; f < nf; ++f) {
+        const uint32_t si = s0 + f;  // liveSrc is compact: frame si is the si-th selected frame
+        liveRenderStatic(src, si, c, e, livePhase.data(), m, liveY.data());
+        // The breakpoints' value and slope jumps (per unit φ), each side read at its own level speeds.
+        FrameTableView fv = src;  // liveValueAtPsi reads frame 0 of a view: point it at this frame
+        fv.data = src.data + static_cast<std::size_t>(si) * src.frameStride;
         fv.frames = 1;
-        auto sideF = [&](double psi, int sd, double& slope) {
-          const LiveTaps tp = liveTaps(b.warpMode, psi, b.warp, sd);
-          return liveValueAtPsi(fv, 0.0f, c, psi, e, sd, &slope, e * s * std::fabs(tp.da) * scale, e * s * scale);
-        };
-        const double yl = sideF(left, -1, gl), yr = sideF(right, +1, gr);
-        jv[q] = yr - yl;
-        kv[q] = (gr - gl) * s;
-      }
-      // The remainder (C1 at every breakpoint), transformed.
-      for (uint32_t i = 0; i < m; ++i) {
-        const double phi = (i + 0.5) / m;
-        double r = liveY[i];
         for (uint32_t q = 0; q < numLiveBp; ++q) {
-          double x = phi - liveBp[q];
-          x -= std::floor(x);
-          r -= jv[q] * (0.5 - x) - kv[q] * 0.5 * (x * x - x + 1.0 / 6.0);
-        }
-        liveIn[i] = Cd(r, 0.0);
-      }
-      fftLive[fftLiveOf[j]].forward(liveIn.data(), liveOut.data());
-      for (uint32_t h = 0; h <= top; ++h) {
-        Cd ch = liveOut[h] * std::polar(1.0 / m, -std::numbers::pi * h / m);
-        if (h > 0) {
-          const double w = 1.0 / (kTwoPi * h);  // 1/(2πih) = −i·w, 1/(2πih)² = −w²
-          for (uint32_t q = 0; q < numLiveBp; ++q) {
-            const Cd ph = std::polar(1.0, -kTwoPi * h * liveBp[q]);
-            ch += ph * Cd(-kv[q] * w * w, -jv[q] * w);
+          const double phiB = liveBp[q] * s;
+          const bool start = std::fabs(phiB - std::round(phiB)) < 1e-9;  // a sub-period start (ψ wraps)
+          double left = start ? 1.0 : phiB - std::floor(phiB), right = start ? 0.0 : left;
+          if (start && liveBp[q] == 0.0) {  // φ = 0: the cycle's end reads ψ = frac(s) (a sync reset)
+            left = s - std::floor(s);
+            if (left == 0.0) left = 1.0;
           }
-        } else {
-          ch = Cd(spec.removeDc ? 0.0 : ch.real(), 0.0);
+          double gl = 0, gr = 0;
+          auto sideF = [&](double psi, int sd, double& slope) {
+            const LiveTaps tp = liveTaps(b.warpMode, psi, b.warp, sd);
+            return liveValueAtPsi(fv, 0.0f, c, psi, e, sd, &slope, e * s * std::fabs(tp.da) * scale, e * s * scale);
+          };
+          const double yl = sideF(left, -1, gl), yr = sideF(right, +1, gr);
+          jv[f][q] = yr - yl;
+          kv[f][q] = (gr - gl) * s;
         }
-        liveSpec[h] = ch;
+        // The remainder (C1 at every breakpoint) into lane f / 2: real part (even f) or imaginary part (odd f).
+        const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);
+        for (uint32_t i = 0; i < m; ++i) {
+          const double phi = (i + 0.5) / m;
+          double r = liveY[i];
+          for (uint32_t q = 0; q < numLiveBp; ++q) {
+            double x = phi - liveBp[q];
+            x -= std::floor(x);
+            r -= jv[f][q] * (0.5 - x) - kv[f][q] * 0.5 * (x * x - x + 1.0 / 6.0);
+          }
+          reinterpret_cast<double*>(&live4In[i])[k] = r;
+        }
       }
-      if (j == 0) {  // frameSpectrum(): the frame after the bake (at the full band)
-        Cd* dd = dense.data() + static_cast<std::size_t>(d) * kBins;
-        for (uint32_t h = 0; h < kBins; ++h) dd[h] = h <= top ? liveSpec[h] : Cd(0.0);
-      }
-      // The row: harmonics pre-emphasised, one inverse transform of len_j.
+      fftLive[fftLiveOf[j]].forward(live4In.data(), live4Out.data());
+      std::memset(static_cast<void*>(buf4In.data()), 0, sizeof(detail::Cd4) * len);
       const double* em = preEmph[j].data();
-      std::fill(bufIn.begin(), bufIn.begin() + len, Cd(0.0));
-      bufIn[0] = liveSpec[0];
-      for (uint32_t h = 1; h <= top; ++h) {
-        bufIn[h] = liveSpec[h] * em[h];
-        bufIn[len - h] = std::conj(bufIn[h]);
+      for (uint32_t f = 0; f < nf; ++f) {
+        const uint32_t lane = f / 2;
+        const bool odd = f % 2 != 0;
+        // Frame f's spectrum from its lane Z = A + iB: A_h = (Z_h + conj Z_(m−h)) / 2, B_h = (Z_h − conj Z_(m−h)) / 2i.
+        auto bin = [&](uint32_t h) {
+          const double* z = reinterpret_cast<const double*>(&live4Out[h == 0 ? 0 : h]);
+          return Cd(z[lane], z[4 + lane]);
+        };
+        for (uint32_t h = 0; h <= top; ++h) {
+          const Cd z = bin(h), zc = std::conj(bin(h == 0 ? 0 : m - h));
+          const Cd x = odd ? (z - zc) * Cd(0.0, -0.5) : (z + zc) * 0.5;
+          Cd ch = x * std::polar(1.0 / m, -std::numbers::pi * h / m);
+          if (h > 0) {
+            const double w = 1.0 / (kTwoPi * h);  // 1/(2πih) = −i·w, 1/(2πih)² = −w²
+            for (uint32_t q = 0; q < numLiveBp; ++q) {
+              const Cd ph = std::polar(1.0, -kTwoPi * h * liveBp[q]);
+              ch += ph * Cd(-kv[f][q] * w * w, -jv[f][q] * w);
+            }
+          } else {
+            ch = Cd(spec.removeDc ? 0.0 : ch.real(), 0.0);
+          }
+          liveSpec[h] = ch;
+        }
+        if (j == 0) {  // frameSpectrum(): the frame after the bake (at the full band)
+          Cd* dd = dense.data() + static_cast<std::size_t>(sel[s0 + f]) * kBins;
+          for (uint32_t h = 0; h < kBins; ++h) dd[h] = h <= top ? liveSpec[h] : Cd(0.0);
+        }
+        // The row's harmonics pre-emphasised, two frames per lane as levels() packs them: bin h holds A + iB, bin
+        // len − h conj(A) + i·conj(B) (A the even frame's, B the odd frame's), so the inverse's real and imaginary
+        // parts are the two rows.
+        double* z0 = reinterpret_cast<double*>(&buf4In[0]);
+        z0[lane + (odd ? 4 : 0)] = liveSpec[0].real();
+        for (uint32_t h = 1; h <= top; ++h) {
+          const Cd v = liveSpec[h] * em[h];
+          double* zp = reinterpret_cast<double*>(&buf4In[h]);
+          double* zn = reinterpret_cast<double*>(&buf4In[len - h]);
+          if (!odd) {
+            zp[lane] += v.real();
+            zp[4 + lane] += v.imag();
+            zn[lane] += v.real();
+            zn[4 + lane] -= v.imag();
+          } else {
+            zp[lane] -= v.imag();
+            zp[4 + lane] += v.real();
+            zn[lane] += v.imag();
+            zn[4 + lane] += v.real();
+          }
+        }
       }
-      fftLevel[fftOfLevel[j]].inverse(bufIn.data(), bufOut.data());
-      float* row = out.mutableRow(d, j);
-      for (uint32_t n = 0; n < len; ++n) row[n] = static_cast<float>(bufOut[n].real());
-      for (uint32_t q = 0; q < g; ++q) {
-        row[-static_cast<int32_t>(g) + static_cast<int32_t>(q)] = row[len - g + q];
-        row[len + q] = row[q];
+      fftLevel[fftOfLevel[j]].inverse(buf4In.data(), buf4Out.data());
+      for (uint32_t f = 0; f < nf; ++f) {
+        float* row = out.mutableRow(sel[s0 + f], j);
+        const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);
+        for (uint32_t n = 0; n < len; ++n) row[n] = static_cast<float>(reinterpret_cast<const double*>(&buf4Out[n])[k]);
+        for (uint32_t q = 0; q < g; ++q) {
+          row[-static_cast<int32_t>(g) + static_cast<int32_t>(q)] = row[len - g + q];
+          row[len + q] = row[q];
+        }
       }
     }
   }
@@ -736,7 +774,7 @@ void FrameTableBuilder::Impl::bakePair(const FrameBake& b, Cd* fa, Cd* fb) {
 }
 
 // Eight frames per transform: four lanes of Cd4, each a complex signal carrying two frames (real and imaginary).
-void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative) {
+void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative, bool compact) {
   const uint32_t g = kFrameTableGuard;
   // Pass 0: the value rows; pass 1 (Shape mode): the antiderivative's periodic part, c_h / (2πih), DC 0.
   for (int pass = 0; pass < (antiderivative ? 2 : 1); ++pass)
@@ -771,7 +809,8 @@ void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative) {
       }
       fftLevel[fftOfLevel[j]].inverse(buf4In.data(), buf4Out.data());
       for (uint32_t f = 0; f < 8 && c[f]; ++f) {
-        float* row = pass == 0 ? out.mutableRow(sel[s0 + f], j) : out.mutableAdRow(sel[s0 + f], j);
+        const uint32_t d = compact ? s0 + f : sel[s0 + f];
+        float* row = pass == 0 ? out.mutableRow(d, j) : out.mutableAdRow(d, j);
         const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);  // lane, then real (even f) or imaginary (odd f)
         for (uint32_t n = 0; n < len; ++n) row[n] = static_cast<float>(reinterpret_cast<const double*>(&buf4Out[n])[k]);
         for (uint32_t q = 0; q < g; ++q) {
@@ -997,9 +1036,9 @@ Status FrameTableBuilder::validate(const FrameTableSpec& spec, const FrameTable&
 
 Status FrameTableBuilder::buildInto(const FrameTableSpec& spec, FrameTable& out) {
   if (auto s = validate(spec, out); !s) return s;
+  impl_->selCount = spec.denseFrames;  // (before ensure: the live-band source is sized by it)
   if (auto s = impl_->ensure(spec); !s) return s;
   for (uint32_t d = 0; d < spec.denseFrames; ++d) impl_->sel[d] = d;
-  impl_->selCount = spec.denseFrames;
   return impl_->run(spec, out, true);
 }
 
@@ -1010,9 +1049,9 @@ Status FrameTableBuilder::buildFramesInto(const FrameTableSpec& spec, FrameTable
     if (i > 0 && frames[i] <= frames[i - 1]) return invalid("buildFramesInto: frames must be ascending and distinct");
   }
   if (frames.empty()) return Ok{};
+  impl_->selCount = static_cast<uint32_t>(frames.size());  // (before ensure: the live-band source is sized by it)
   if (auto s = impl_->ensure(spec); !s) return s;
   std::copy(frames.begin(), frames.end(), impl_->sel.begin());
-  impl_->selCount = static_cast<uint32_t>(frames.size());
   return impl_->run(spec, out, frames.size() == spec.denseFrames);
 }
 
@@ -1021,13 +1060,16 @@ Status FrameTableBuilder::Impl::run(const FrameTableSpec& spec, FrameTable& out,
   denseFrames(spec);
   if (spec.liveBand && spec.bake.active() && !spec.antiderivative) {
     // TMM.8-fix: the unbaked frames' levels are the live read's source; each output level is the live read.
-    levels(liveSrc, false);
+    levels(liveSrc, false, true);
     liveBandLevels(spec, out);
-    out.setSine(false);  // the rows are the live read, not the dense spectra
+    // The rows are the live read, not the dense spectra. (Written only when set: WT.1's parallel builds of disjoint
+    // frames into one table, pq/meta/table_builder.h, then only read the flag.)
+    if (out.view().sine != nullptr) out.setSine(false);
   } else {
     levels(out, spec.antiderivative);
     if (all) sines(out);
-    else out.setSine(false);  // TMM.16: the other frames' spectra are not known here (their rows are right: read them)
+    else if (out.view().sine != nullptr) out.setSine(false);  // TMM.16: the other frames' spectra are not known here
+                                                               // (their rows are right: read them)
   }
   if (spec.antiderivative) {
     edges(out);

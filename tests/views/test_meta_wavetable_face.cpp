@@ -358,6 +358,40 @@ TEST_CASE("wavetable face model: a data change and a baked knob step cost little
 #endif
 }
 
+TEST_CASE("wavetable face (WT.1): a new heard table (a knob step) is drawn within a frame's budget (UI thread)" *
+          doctest::test_suite("perf")) {  // wall-clock bounds: load-sensitive
+  // The ticket's table (2026-12-09_17-16-07): saw at 0, square at 0.6, 64 frames, a baked fold. Per knob step the
+  // face gets a new table: every thumbnail of the stack, the gain and the highlighted frame are read again.
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {0.6f, sq.span()}};
+  dsp::FrameTableSpec spec;
+  spec.keyframes = keys;
+  spec.denseFrames = 64;
+  spec.liveBand = true;
+  dsp::FrameTableBuilder b;
+  wt::Heard h;
+  double worst = 0.0, total = 0.0;
+  std::vector<float> sound(wt::kSoundPoints + 1);
+  for (int i = 1; i <= 8; ++i) {
+    spec.bake.fold = 0.03f * static_cast<float>(i);
+    auto t = b.build(spec);
+    REQUIRE(t.ok());
+    auto table = std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+    const auto a = std::chrono::steady_clock::now();
+    REQUIRE(h.update(table, 0, {}));
+    for (uint32_t f = 0; f < 64; ++f) (void)h.frame(f);
+    (void)h.gain();
+    h.sounding(0.37f, sound);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    worst = std::max(worst, ms);
+    total += ms;
+  }
+  MESSAGE("heard table step (64 thumbnails, gain, the sounding frame): mean " << total / 8 << " ms, worst " << worst << " ms");
+#if PQ_OPTIMIZED
+  CHECK(total / 8 < 8.0);
+#endif
+}
+
 // ---- goldens and the canvas -------------------------------------------------------------------------------------
 
 TEST_CASE("wavetable face: golden at zoom 0.1 / 0.5 / 1 / 2, 1x and 2x") {

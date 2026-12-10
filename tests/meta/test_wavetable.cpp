@@ -33,8 +33,9 @@ std::vector<float> cycleOf(dsp::BasicCycle c) {
   return {b.span().begin(), b.span().end()};
 }
 
-WavetableData sawToSquare() {
+WavetableData sawToSquare(uint32_t frames = kWtDefaultFrames) {
   WavetableData d;
+  d.frames = frames;
   d.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
   d.keyframes.push_back({1.0f, cycleOf(dsp::BasicCycle::Square)});
   d.gaps = {dsp::GapMode::Crossfade};
@@ -444,9 +445,11 @@ TEST_CASE("wavetable: TableBuilder previews — newest wins, the full table last
     got.push_back({key, t->frames()});
     keep.push_back(std::move(t));
   });
-  const DataPtr two = wavetableData(sawToSquare());
+  // WT.1: a baked table of kPreviewMinBakedFrames frames or more is previewed (fewer build in full per step).
+  const DataPtr two = wavetableData(sawToSquare(128));
   CHECK_FALSE(TableBuilder::wantsPreview(jobFor(two, {}).spec));
   CHECK(TableBuilder::wantsPreview(jobFor(two, {0.0, 0.0, 0.3, 0.0, 0.0}).spec));
+  CHECK_FALSE(TableBuilder::wantsPreview(jobFor(wavetableData(sawToSquare()), {0.0, 0.0, 0.3, 0.0, 0.0}).spec));
   std::vector<uint64_t> sent;
   for (int i = 1; i <= 30; ++i) {
     TableJob j = jobFor(two, {0.0, 0.0, 0.02 * i, 0.0, 0.0});
@@ -457,12 +460,12 @@ TEST_CASE("wavetable: TableBuilder previews — newest wins, the full table last
   std::lock_guard lock(m);
   REQUIRE(!got.empty());
   CHECK(got.back().key == sent.back());
-  CHECK(got.back().frames == kWtDefaultFrames);   // the full table last
+  CHECK(got.back().frames == 128u);               // the full table last
   CHECK(tb.cached(sent.back()) == keep.back());   // only full tables are cached
   size_t previews = 0, full = 0;
   for (const Got& g : got) {
     previews += g.frames == TableBuilder::kPreviewFrames ? 1u : 0u;
-    full += g.frames == kWtDefaultFrames ? 1u : 0u;
+    full += g.frames == 128u ? 1u : 0u;
     CHECK(std::find(sent.begin(), sent.end(), g.key) != sent.end());
   }
   // Delivered in submission order (a key never comes back after a newer one).
@@ -587,8 +590,9 @@ TEST_CASE("wavetable: TableBuilder previews — a slow (baked) job is heard firs
     got.push_back({key, t->frames(), Clock::now()});
     keep.push_back(std::move(t));
   });
-  const DataPtr two = wavetableData(sawToSquare());
-  // Policy: unbaked 64 frames is fast enough (≈ 10 ms) to build in full; a bake is previewed; one keyframe never.
+  const DataPtr two = wavetableData(sawToSquare(128));
+  // Policy: unbaked 128 frames is fast enough (≈ 20 ms) to build in full; a bake of ≥ 96 frames (WT.1) is previewed;
+  // one keyframe never.
   CHECK_FALSE(TableBuilder::wantsPreview(jobFor(two, {}).spec));
   CHECK(TableBuilder::wantsPreview(jobFor(two, {0.0, 0.0, 0.3, 0.0, 0.0}).spec));
   // A fold drag at 60 Hz for ≈ 0.5 s: each step's preview arrives quickly; the full table follows the last step.
@@ -605,14 +609,14 @@ TEST_CASE("wavetable: TableBuilder previews — a slow (baked) job is heard firs
   for (int i = 0; i < 400; ++i) {
     {
       std::lock_guard lock(m);
-      if (!got.empty() && got.back().key == last && got.back().frames == kWtDefaultFrames) break;
+      if (!got.empty() && got.back().key == last && got.back().frames == 128u) break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   std::lock_guard lock(m);
   REQUIRE(!got.empty());
   CHECK(got.back().key == last);
-  CHECK(got.back().frames == kWtDefaultFrames);  // the full table last
+  CHECK(got.back().frames == 128u);  // the full table last
   CHECK(tb.cached(last) == keep.back());         // only full tables are cached
   // Latency per step: submit → first delivery of that key (a preview, or the full table).
   std::vector<double> lat;
@@ -653,6 +657,7 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
   const dsp::BasicCycle shapes[5] = {dsp::BasicCycle::Saw, dsp::BasicCycle::Square, dsp::BasicCycle::Triangle,
                                      dsp::BasicCycle::Pulse25, dsp::BasicCycle::Sine};
   for (int i = 0; i < 5; ++i) d.keyframes.push_back({0.25f * static_cast<float>(i), cycleOf(shapes[i])});
+  d.frames = 128;  // WT.1: previews are for baked tables of kPreviewMinBakedFrames or more
   const std::vector<double> params{0.0, 0.6, 0.55, -0.45, 0.0};
   const std::vector<double> settings{0.0, 1.0, 0.0};  // Phase mode, Mirror
   TableJob j0 = jobFor(wavetableData(d), params, settings);
@@ -668,8 +673,8 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
   TableJob j0again = jobFor(wavetableData(d), params, settings);
   std::vector<uint32_t> focus;
   TableBuilder::focusFrames(j1, &j0again, focus);
-  // 0.6·63 = 37.8: the reader's pair 37, 38; keyframe 2 at 0.5: 31, 32; one each side of the position: 36, 39.
-  CHECK(focus == std::vector<uint32_t>{31, 32, 36, 37, 38, 39});
+  // 0.6·127 = 76.2: the reader's pair 76, 77; keyframe 2 at 0.5 (63.5): 63, 64; one each side of the position: 75, 78.
+  CHECK(focus == std::vector<uint32_t>{63, 64, 75, 76, 77, 78});
   const uint64_t key1 = j1.key;
   tb.submit(1, std::move(j1));
   std::shared_ptr<const dsp::FrameTable> preview;
@@ -683,7 +688,7 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
   }
   REQUIRE(preview != nullptr);
   CHECK(tb.stats().focused == 1u);
-  CHECK(preview->frames() == kWtDefaultFrames);
+  CHECK(preview->frames() == 128u);
   // The full table of the new state, built directly.
   TableJob direct = jobFor(de, params, settings);
   dsp::FrameTableBuilder b;
@@ -691,7 +696,7 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
   REQUIRE(full.ok());
   // Read where the voices read (0.6) and on the redrawn keyframe (0.5): the preview is the full table there.
   double worst = 0.0;
-  for (const double u : {0.6, 0.5, 0.59, 0.61})
+  for (const double u : {0.6, 0.5, 0.596, 0.604})  // (within the frame each side: 75.7, 76.7 of 127)
     for (uint32_t level : {0u, 5u})
       for (int i = 0; i < 64; ++i) {
         const double ph = (i + 0.37) / 64.0;
@@ -706,7 +711,7 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
     std::lock_guard lock(m);
     REQUIRE(!got.empty());
     CHECK(got.back().key == key1);
-    CHECK(got.back().table->frames() == kWtDefaultFrames);
+    CHECK(got.back().table->frames() == 128u);
     got.clear();
   }
   // forget(): a later preview for the target never builds over an earlier instance's table (none to build over:
@@ -719,7 +724,7 @@ TEST_CASE("wavetable: focused previews (TMM.16) — over the last table, the fra
   std::lock_guard lock(m);
   REQUIRE(got.size() == 2u);
   CHECK(got[0].table->frames() == TableBuilder::kPreviewFrames);
-  CHECK(got[1].table->frames() == kWtDefaultFrames);
+  CHECK(got[1].table->frames() == 128u);
   CHECK(tb.stats().focused == 1u);
 }
 
@@ -762,4 +767,102 @@ TEST_CASE("wavetable: a standalone .pqp renders in pqc, bit-identical to the han
   }
   CHECK(peak > 0.9f);  // the engine's default table: a sine
   CHECK(diff == 0);
+}
+
+TEST_CASE("wavetable (WT.1): a live-band bake built in parallel over the helpers equals the one-thread build") {
+  std::mutex m;
+  std::shared_ptr<const dsp::FrameTable> got;
+  TableBuilder tb([&](uint32_t, uint64_t, std::shared_ptr<const dsp::FrameTable> t) {
+    std::lock_guard lock(m);
+    got = std::move(t);
+  });
+  WavetableData d;
+  d.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
+  d.keyframes.push_back({0.6f, cycleOf(dsp::BasicCycle::Square)});
+  d.keyframes.push_back({1.0f, cycleOf(dsp::BasicCycle::Triangle)});
+  d.frames = 61;  // not a multiple of eight: the last run is short
+  const DataPtr data = wavetableData(d);
+  const std::vector<double> params{0.0, 0.37, 0.2, 0.3, 0.1};
+  const std::vector<double> settings{0.0, 2.0, 0.0};  // Phase mode, pulse width
+  TableJob j = jobFor(data, params, settings);
+  REQUIRE(j.spec.liveBand);
+  REQUIRE_FALSE(TableBuilder::wantsPreview(j.spec));  // fewer than kPreviewMinBakedFrames: built in full per step
+  tb.submit(1, std::move(j));
+  REQUIRE(tb.waitIdle());
+  TableJob direct = jobFor(data, params, settings);
+  dsp::FrameTableBuilder b;
+  auto one = b.build(direct.spec);
+  REQUIRE(one.ok());
+  std::lock_guard lock(m);
+  REQUIRE(got != nullptr);
+  REQUIRE(got->frames() == 61u);
+  MESSAGE("helpers: " << tb.helpers());
+  double worst = 0.0;
+  const dsp::FrameTableLayout& L = got->layout();
+  for (uint32_t f = 0; f < 61; ++f)
+    for (uint32_t l = 0; l < L.levels; ++l) {
+      const auto a = got->row(f, l), r = one.value().row(f, l);
+      for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, static_cast<double>(std::fabs(a[i] - r[i])));
+    }
+  MESSAGE("parallel vs one thread, every row: " << worst);
+  CHECK(worst <= 1e-6);
+  CHECK_FALSE(got->isSine());
+}
+
+TEST_CASE("wavetable (WT.1): a fold drag on the ticket's table — every step a whole new table" * doctest::test_suite("perf")) {
+  using Clock = std::chrono::steady_clock;
+  // The ticket's instance (bug_reports 2026-12-09_17-16-07): two keyframes (saw at 0, a square at 0.6), 64 frames,
+  // read at position 0.37, fold dragged.
+  WavetableData d;
+  d.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
+  d.keyframes.push_back({0.6f, cycleOf(dsp::BasicCycle::Square)});
+  d.gaps = {dsp::GapMode::Spectral};
+  const DataPtr data = wavetableData(d);
+  auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+  {  // One thread: the builder alone.
+    dsp::FrameTableBuilder b;
+    TableJob j = jobFor(data, {0.0, 0.37, 0.27, 0.0, 0.0});
+    auto t = b.build(j.spec);
+    REQUIRE(t.ok());
+    const auto t0 = Clock::now();
+    REQUIRE(b.buildInto(j.spec, t.value()).ok());
+    MESSAGE("one thread: full 64-frame live-band bake (fold 0.27) " << ms(t0, Clock::now()) << " ms");
+  }
+  std::mutex m;
+  std::vector<std::pair<uint64_t, Clock::time_point>> got;
+  std::vector<std::shared_ptr<const dsp::FrameTable>> keep;
+  TableBuilder tb([&](uint32_t, uint64_t key, std::shared_ptr<const dsp::FrameTable> t) {
+    std::lock_guard lock(m);
+    CHECK(t->frames() == kWtDefaultFrames);  // never a preview: the whole table each time
+    got.emplace_back(key, Clock::now());
+    keep.push_back(std::move(t));
+  });
+  tb.submit(1, jobFor(data, {0.0, 0.37, 0.0, 0.0, 0.0}));
+  REQUIRE(tb.waitIdle());
+  std::vector<std::pair<uint64_t, Clock::time_point>> sent;
+  const auto t0 = Clock::now();
+  for (int i = 1; i <= 60; ++i) {
+    TableJob j = jobFor(data, {0.0, 0.37, 0.005 * i, 0.0, 0.0});
+    sent.emplace_back(j.key, Clock::now());
+    tb.submit(1, std::move(j));
+    std::this_thread::sleep_until(t0 + std::chrono::microseconds(16667 * i));
+  }
+  REQUIRE(tb.waitIdle());
+  std::lock_guard lock(m);
+  // Latency per step heard: submit → delivery of that key, or of a later step's (newest wins) for steps replaced.
+  std::vector<double> lat;
+  for (const auto& sn : sent)
+    for (const auto& g : got)
+      if (g.second >= sn.second) {
+        lat.push_back(ms(sn.second, g.second));
+        break;
+      }
+  std::sort(lat.begin(), lat.end());
+  REQUIRE(!lat.empty());
+  const TableBuilder::Stats st = tb.stats();
+  MESSAGE("fold drag, 60 steps at 60 Hz, " << tb.helpers() << " helpers: " << st.built - 1 << " whole tables delivered, "
+                                           << st.replaced << " steps replaced by a newer one; submit -> next table median "
+                                           << lat[lat.size() / 2] << " ms, max " << lat.back() << " ms; full build "
+                                           << st.lastBuildMs << " ms (max " << st.maxBuildMs << ")");
+  CHECK(got.back().first == sent.back().first);
 }
