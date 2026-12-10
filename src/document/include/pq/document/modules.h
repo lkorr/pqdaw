@@ -665,7 +665,8 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
 // across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
 // shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number
-// box), a strip scope of its signal —; the Out scope on the right, on a 0 / 1 scale while the equation gives a gate;
+// box; MX.21: it also names the trace tap — bindings 2 … and style `trace`, its slot — so while a cable replaces the
+// typed value it shows the cable's live value), a strip scope of its signal —; the Out scope on the right, on a 0 / 1 scale while the equation gives a gate;
 // below, Tolerance (only while the equation has == or !=), Oversample and the Out jack. ONE trace tap (panel.h "Trace
 // taps") carries every letter's side in letter order and then the group's output: each scope binds all of them and
 // draws its slot (style `slot`; the strips green, Out the accent: style `colour`), so every strip is sample-aligned with

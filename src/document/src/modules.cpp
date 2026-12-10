@@ -2932,7 +2932,13 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     const char name[2] = {static_cast<char>('A' + l), 0};
     p.elements.push_back(jack(id, 8, y + 6, inputBinding(l == 0 ? r.group : r.sides[l].in)));
     p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
-    p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+    // MX.21: the value box also names the face's trace tap (bindings 2 …, slot 1 unbound) and its letter's slot in it:
+    // while a cable replaces the typed value it shows the cable's live value (elements.cpp Number), read from the
+    // window the scopes share — no tap of its own.
+    PanelElement box = control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)});
+    box.bindings.emplace_back();
+    box.bindings.insert(box.bindings.end(), signals.begin(), signals.end());
+    p.elements.push_back(styled(std::move(box), {styleNumber("trace", static_cast<double>(i))}));
     p.elements.push_back(scope(kMathStripId + l, 100, y + 1, 50, 20, i, name, "first", false));
   }
   return p;

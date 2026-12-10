@@ -107,9 +107,17 @@ void PanelTarget::setFoldOpen(uint32_t id, bool open) {
   folds_.emplace_back(id, open);
 }
 
-uint64_t Element::liveKey(const PanelTarget& t) const {
+uint64_t Element::liveKey(const PanelTarget& t) const { return bindingsKey(t, desc_.bindings); }
+
+std::string PanelTarget::formatValue(const doc::Binding& /*b*/, double value) const {
+  char s[48];
+  std::snprintf(s, sizeof s, "%.2f", value);
+  return s;
+}
+
+uint64_t Element::bindingsKey(const PanelTarget& t, std::span<const doc::Binding> bs) const {
   uint64_t h = 0x4C495645ull;
-  for (const doc::Binding& b : desc_.bindings) {
+  for (const doc::Binding& b : bs) {
     if (!b.bound()) continue;
     if (b.kind != doc::BindingKind::Control && b.kind != doc::BindingKind::Setting) return kAnyChange;
     h = mix(h, t.info(b).generation);
@@ -1102,7 +1110,21 @@ private:
 
 class Number final : public ValueElement {
 public:
-  using ValueElement::ValueElement;
+  // MX.21 (style `trace` ≥ 0): bindings 2 … are a trace tap's signals (pq/document/panel.h "Trace taps": the Math face's
+  // one tap, the same signals as its scopes) and `trace` the slot of this number's own signal. While a cable replaces
+  // the bound normal (PanelTarget::replaced: the Math module's typed B while In B is cabled) the box shows that
+  // signal's LIVE value — the tap's newest sample, read from the window the face's scopes share (no read of its own) —
+  // instead of the knob's own value, which is not played. Unbound slot 1 keeps ValueElement's second slot empty.
+  explicit Number(const doc::PanelElement& d) : ValueElement(d) {
+    const double slot = d.number("trace", -1.0);
+    if (slot >= 0.0 && d.bindings.size() >= 4) {
+      twin_.kind = "scope";
+      twin_.bindings.assign(d.bindings.begin() + 2, d.bindings.end());
+      traceSlot_ = static_cast<size_t>(slot);
+      if (traceSlot_ >= twin_.bindings.size()) twin_.bindings.clear();
+    }
+  }
+  ~Number() override { tail_.letGo(); }
   static constexpr StyleSpec kStyle[] = {
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"label", StyleSpec::Type::Text, 0, ""},
@@ -1115,6 +1137,8 @@ public:
       // AP.6: the text shown for the value 0 ("" : the value): a count where 0 means "no limit" (∞), a reference where it
       // means "the lowest".
       {"zero", StyleSpec::Type::Text, 0, ""},
+      // MX.21: ≥ 0: the slot of the trace tap (bindings 2 …) whose live value the box shows while a cable replaces it.
+      {"trace", StyleSpec::Type::Number, -1.0, {}, {}, -1.0, 31.0},
   };
   // bug-mod-ghost: a number's value is its text, and a ghost draws no text: no ghost (its box would only dim the text).
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
@@ -1152,14 +1176,44 @@ public:
     if (layer == 0) p.roundedRect(r, 3.0f, ui::rgba(255, 255, 255));
     else outlineRect(p, r, 3.0f, 1.0f, ui::rgba(255, 255, 255));
   }
+  // MX.21: the cable's live value while it replaces the bound normal (nullopt: none — not cabled, no tap, nothing yet).
+  std::optional<double> liveValue(PanelTarget& t) const {
+    if (twin_.bindings.empty() || binding() == nullptr || drag_ || typing_ || !t.replaced(*binding())) return std::nullopt;
+    if (!tail_.held() && !tail_.hold(t, twin_)) return std::nullopt;
+    const float x = tail_.newest(traceSlot_);
+    if (!std::isfinite(x)) return std::nullopt;
+    return static_cast<double>(x);
+  }
+  std::string liveText(const PanelTarget& t, double value) const {
+    const double decimals = num("decimals", -1.0);
+    const std::string_view prefix = txt("prefix", ""), suffix = txt("suffix", "");
+    if (decimals < 0.0) return std::string(prefix) + t.formatValue(*binding(), value) + std::string(suffix);
+    char b[48];
+    std::snprintf(b, sizeof b, "%.*f", static_cast<int>(std::lround(decimals)), dsp::curveInput(bound(t).curve, value));
+    return std::string(prefix) + b + std::string(suffix);
+  }
+  // What the box draws (test::numberText): the live value, else the knob's.
+  std::string drawnText(PanelTarget& t) const {
+    if (const std::optional<double> v = liveValue(t)) return liveText(t, *v);
+    return shownText(t, pos(t));
+  }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
     PanelTarget& t = *env.target;
     const Rect r = box();
     const bool ok = editable(t);
     Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : th.face.ink;
+    // MX.21: a cabled input's live value, in the signal colour (what plays, not the typed value).
+    std::optional<double> live;
+    if (!twin_.bindings.empty()) {
+      painted_ = MetaFace::clockNow();
+      live = liveValue(t);
+      shown_ = live ? static_cast<float>(*live) : std::numeric_limits<float>::quiet_NaN();
+      if (tail_.held() && (binding() == nullptr || !t.replaced(*binding()))) tail_.letGo();  // (the cable went)
+    }
     // MX.5: a normal a cable replaces (the Math module's B while In B is cabled): the value dimmed, it is not played.
-    if (binding() != nullptr && t.replaced(*binding())) accent = ui::mulAlpha(th.face.ink, 0.35f);
+    if (live) accent = th.face.signal;
+    else if (binding() != nullptr && t.replaced(*binding())) accent = ui::mulAlpha(th.face.ink, 0.35f);
     if (env.hovered || drag_ || typing_) outlineRect(p, r, 3.0f, 1.25f, typing_ ? th.circuit.selected : th.face.hover);
     const float px = static_cast<float>(std::clamp(num("size", 8.5), 4.0, 32.0));
     Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};
@@ -1169,6 +1223,7 @@ public:
       const float h = (r.y1 - r.y0) * 0.5f;
       text_.paint(p, th, {r.x0, c.y - h, r.x1, c.y + h}, {.px = px, .ink = th.face.ink});
     }
+    else if (live) p.text(c, liveText(t, *live), px, accent);
     else if (binding() != nullptr) p.text(c, shownText(t, pos(t)), px, accent);
     const std::string& label = labelText(t);
     if (!label.empty() && r.y0 > 6.0f) p.textAligned({r.x0, 4.5f}, label, kLabelPx, th.face.ink, 0.0f);
@@ -1251,6 +1306,29 @@ public:
   bool update(double now) override { return text_.blink(now, typing_); }
   double nextWake() const noexcept override { return text_.blinkDue(typing_); }
   bool typing() const noexcept { return typing_; }
+  // MX.21: the live value is the tap's (the face polls it with its scopes: one poll and a compare per displayed frame,
+  // a repaint only when the shown value moved); let go when not painted lately (hidden, off screen).
+  bool pollVoices(PanelTarget& t) override {
+    if (!tail_.held()) return false;
+    if (MetaFace::clockNow() - painted_ > 0.5) {
+      tail_.letGo();
+      return false;
+    }
+    if (!tail_.poll(t, twin_)) return false;
+    const float x = tail_.newest(traceSlot_);
+    return std::bit_cast<uint32_t>(x) != std::bit_cast<uint32_t>(shown_);
+  }
+  VoiceTapReader* voiceReader(PanelTarget& t) const override {
+    if (twin_.bindings.empty() || binding() == nullptr || !t.replaced(*binding())) return nullptr;
+    return tail_.reader(t, twin_);
+  }
+  bool animating() const noexcept override { return tail_.live(); }
+  uint64_t liveKey(const PanelTarget& t) const override {
+    if (twin_.bindings.empty()) return ValueElement::liveKey(t);
+    // (the value slot as any number's; the tap's signals are not values: the shown live value instead)
+    const uint64_t h = bindingsKey(t, std::span<const doc::Binding>(desc_.bindings).first(1)) ^ (0x9E3779B97F4A7C15ull * std::bit_cast<uint32_t>(shown_));
+    return h == kAnyChange ? h - 1 : h;
+  }
 
 private:
   Rect box() const noexcept {
@@ -1305,6 +1383,13 @@ private:
   }
   bool typing_ = false;
   FaceTypeIn text_;  // SW-A-27
+  // MX.21: the trace tap (a scope bound to its signals: the face's scopes' twin), this number's slot in it, the value
+  // last drawn (NaN: the knob's) and when.
+  doc::PanelElement twin_;
+  size_t traceSlot_ = 0;
+  mutable TraceTail tail_;
+  mutable float shown_ = std::numeric_limits<float>::quiet_NaN();
+  mutable double painted_ = -1e9;
 };
 
 // ---- toggle / button ----------------------------------------------------------------------------------------------
@@ -2143,7 +2228,7 @@ const ElementSchema* elementSchema(std::string_view kind) {
 std::optional<std::string> test::numberText(const Element& e, const PanelTarget& t) {
   const auto* n = dynamic_cast<const Number*>(&e);
   if (n == nullptr || e.binding() == nullptr) return std::nullopt;
-  return n->shownText(t, t.position(*e.binding()));
+  return n->drawnText(const_cast<PanelTarget&>(t));  // (MX.21: a cabled input's live value, as drawn)
 }
 
 std::vector<std::string_view> elementKinds() {

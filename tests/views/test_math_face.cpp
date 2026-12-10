@@ -65,6 +65,7 @@
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/math_plot.h"
 #include "pq/views/panel/math_program_editor.h"
+#include "pq/views/panel/response_display.h"
 #include "pq/views/panel/trace_scope.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -254,6 +255,7 @@ public:
   const panel::BoundInfo& info(const doc::Binding& b) const override { return in_->info(b); }
   double position(const doc::Binding& b) const override { return in_->position(b); }
   std::string format(const doc::Binding& b, double p) const override { return in_->format(b, p); }
+  std::string formatValue(const doc::Binding& b, double v) const override { return in_->formatValue(b, v); }
   std::optional<double> parse(const doc::Binding& b, std::string_view t) const override { return in_->parse(b, t); }
   void begin(const doc::Binding& b, const char* l) override { in_->begin(b, l); }
   void setPosition(const doc::Binding& b, double p) override { in_->setPosition(b, p); }
@@ -1375,6 +1377,95 @@ TEST_CASE("MX.5 math face: the Envelope Follower's Out jack (its output is Env) 
   CHECK(d->depth());
   CHECK_FALSE(d->bipolar);
   CHECK(doc::depthInUnits(*u.ctx.doc(), *d));  // MX.5: in units on B's number curve
+}
+
+TEST_CASE("MX.21 math face on the canvas (real dispatch): a cable dragged onto In B — B's value box shows the cable's live "
+          "value (the trace tap's newest B, in the signal colour), not B's typed value; it follows the signal as the canvas "
+          "polls; the cable taken off (undo): the typed value again") {
+  MathUi u(true, false, kTwoOps);
+  REQUIRE(u.d.enableGpu().ok());
+  static TestDriver* gDriver = nullptr;
+  gDriver = &u.d;
+  MetaFace::setClock(+[]() -> double { return 100.0 + gDriver->now(); });
+  const doc::MathInfo mi = *doc::mathInfo(*u.ctx.doc(), u.g);
+  // The face's trace tap on a manual feed (as the app's hub gives it): the beat, A, B, Out.
+  auto tap = std::make_shared<TapRing>(4, 1u << 16, 4096);
+  auto feed = std::make_shared<devices::SpectrumFeed>(*tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
+  const std::vector<doc::PanelTap> taps = doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel);
+  REQUIRE(taps.size() == 1);
+  u.ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, kSr);
+  REQUIRE(u.ctx.analysisHub() != nullptr);
+  u.ctx.analysisHub()->setPathSource([tap](doc::DeviceId, std::string_view) { return tap; });
+  u.ctx.analysisHub()->adoptPath(taps[0].device, doc::traceTapPath(taps[0]), tap, feed);
+  // B's value box as the canvas's face draws it.
+  auto boxB = [&]() -> std::string {
+    const uint32_t v = u.view().scene().sceneNode[u.view().patch().nodeOf(u.g)];
+    auto* f = dynamic_cast<panel::GroupPanelFace*>(u.view().canvas().hostedFace(v));
+    REQUIRE(f != nullptr);
+    const int32_t i = f->indexOf(12 + 3 * 1);
+    REQUIRE(i >= 0);
+    const std::optional<std::string> s = panel::test::numberText(f->element(static_cast<size_t>(i)), f->target());
+    REQUIRE(s.has_value());
+    return *s;
+  };
+  uint64_t at = 0;
+  double clock = 1.0;
+  // `steps` × 50 ms of A = 0.5 and B = b(t), Out = A * B + 1.
+  auto stream = [&](int steps, const std::function<double(double)>& b) {
+    std::vector<float> beat(2400), xa(2400), xb(2400), out(2400);
+    for (int step = 0; step < steps; ++step) {
+      for (uint32_t j = 0; j < 2400; ++j) {
+        const double t = static_cast<double>(at + j) / kSr;
+        beat[j] = static_cast<float>(t * 2.0);
+        xa[j] = 0.5f;
+        xb[j] = static_cast<float>(b(t));
+        out[j] = xa[j] * xb[j] + 1.0f;
+      }
+      const float* ch[4] = {beat.data(), xa.data(), xb.data(), out.data()};
+      tap->write(ch, 4, 2400);
+      at += 2400;
+      (void)feed->step(clock += 0.05);
+      u.d.advance(0.05);
+    }
+  };
+  u.d.advance(0.1);
+  CHECK(boxB() == "1.00");  // B typed 1, no cable: the typed value
+  stream(4, [](double) { return 0.37; });
+  CHECK(boxB() == "1.00");  // (the tap streams, but nothing replaces B: still the typed value)
+  // A cable from the VCA's output onto In B (real dispatch).
+  bool docked = false;
+  std::optional<Vec2> vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  if (!vcaOut || !docked) {
+    u.view().fitAll(false);
+    u.d.tree().layoutNow();
+    u.d.step();
+    vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  }
+  REQUIRE(vcaOut);
+  REQUIRE(docked);
+  u.d.drag(*vcaOut, u.at(kJackB), 8);
+  u.d.step();
+  REQUIRE(wireFromTo(*u.ctx.doc(), u.vca, mi.roles.sides[1].in) != nullptr);
+  REQUIRE(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel).size() == 1);
+  CHECK(doc::traceTapPath(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel)[0]) == doc::traceTapPath(taps[0]));
+  stream(4, [](double) { return 0.37; });
+  CHECK(boxB() == "0.37");  // the cable's value, not B's typed 1
+  CHECK(u.view().canvas().animatingFaces());  // (polled while the tap streams)
+  // It follows the signal as the canvas polls (no poll of the test's own).
+  stream(4, [](double) { return -2.5; });
+  CHECK(boxB() == "-2.50");
+  stream(4, [](double t) { return 2.0 * t; });
+  {
+    const double want = 2.0 * static_cast<double>(at - 1) / kSr;
+    CHECK(std::stod(boxB()) == doctest::Approx(want).epsilon(0.01));
+  }
+  // Undo: no cable — the typed value again.
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  u.d.advance(0.1);
+  CHECK(wireFromTo(*u.ctx.doc(), u.vca, mi.roles.sides[1].in) == nullptr);
+  CHECK(boxB() == "1.00");
+  MetaFace::setClock(nullptr);
 }
 
 TEST_CASE("MX.7 math face: an equation typed with C adds a third jack on the closed face, and a cable dragged onto it is "
