@@ -229,6 +229,24 @@ struct MathUi {
     OverlayLayer* o = OverlayLayer::of(view().canvas());
     return o != nullptr ? dynamic_cast<RadialMenu*>(o->top()) : nullptr;
   }
+  Menu* blockMenu() const {
+    OverlayLayer* o = OverlayLayer::of(view().canvas());
+    return o != nullptr ? dynamic_cast<Menu*>(o->top()) : nullptr;
+  }
+  // Clicks the item labelled `label` of the open block menu (its rect, through the window).
+  void chooseItem(std::string_view label) {
+    Menu* bm = blockMenu();
+    REQUIRE(bm != nullptr);
+    int32_t item = -1;
+    for (int32_t i = 0; i < static_cast<int32_t>(bm->items().size()); ++i)
+      if (bm->items()[static_cast<size_t>(i)].label == label) item = i;
+    REQUIRE_MESSAGE(item >= 0, label);
+    const ui::IRect r = bm->itemRect(item);
+    d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+    d.step();
+  }
+  // The radial of ready-made equations: a right-click on the full face's box opens it; MX.22b: on the round face the
+  // right-click is the block's — its menu's "Equations…" opens it.
   RadialMenu& open() {
     d.click(at(equationAt()), mod::kNone, PointerButton::Right);
     if (round()) chooseItem("Equations\xE2\x80\xA6");
@@ -551,6 +569,42 @@ TEST_CASE("math face: a right-click on the equation box opens the radial menu of
   CHECK(u.equation() == "A * B");
   CHECK(doc::mathInfo(*u.ctx.doc(), u.g)->roles.op == before.roles.op);
   CHECK(u.history() == h0);
+}
+
+TEST_CASE("MX.22b math face: a right-click on the ROUND face opens the block menu (Copy, Reset State, Delete …) with "
+          "Equations…, which opens the radial of ready-made equations; a pick is one undo step — real dispatch") {
+  MathUi u;
+  REQUIRE(u.round());
+  const size_t h0 = u.history();
+  u.d.click(u.at(u.equationAt()), mod::kNone, PointerButton::Right);
+  CHECK(u.menu() == nullptr);  // (no radial at once: the block's menu)
+  Menu* bm = u.blockMenu();
+  REQUIRE(bm != nullptr);
+  std::vector<std::string> labels;
+  for (const MenuItem& it : bm->items()) labels.push_back(it.label);
+  for (const char* want : {"Equations\xE2\x80\xA6", "Copy", "Save as Group Preset", "Reset State", "Delete", "Dissolve"})
+    CHECK_MESSAGE(std::find(labels.begin(), labels.end(), want) != labels.end(), want);
+  u.chooseItem("Equations\xE2\x80\xA6");
+  CHECK(u.blockMenu() == nullptr);
+  RadialMenu* m = u.menu();
+  REQUIRE(m != nullptr);
+  u.d.advance(0.2);
+  CHECK(m->labelOf(m->openItem(0)) == "Arithmetic");  // (opened to the current A * B)
+  u.d.move(u.bubble("Range"));
+  const Vec2 max = u.bubble("max(A, B)");
+  u.d.move(max);
+  u.d.click(max);
+  u.d.step();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.equation() == "max(A, B)");
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.round());  // (still one operation)
+  // The full face: a right-click on its box still opens the radial directly (no block menu).
+  MathUi f(false, false, kTwoOps);
+  REQUIRE_FALSE(f.round());
+  f.d.click(f.at(kEquation), mod::kNone, PointerButton::Right);
+  CHECK(f.menu() != nullptr);
+  CHECK(f.blockMenu() == nullptr);
 }
 
 TEST_CASE("math face: typing filters the menu and Enter picks; the scene rebuilds inside the pick handler and the "

@@ -31,6 +31,7 @@
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
+#include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/panel_window.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -3043,6 +3044,19 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     } else if (const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at); !fh.param.empty())
       if (std::optional<ui::MenuItem> curve = knobCurveMenu(ctx_, d, fh.param)) {
         items.push_back(std::move(*curve));
+        items.push_back(ui::MenuItem::sep());
+      }
+    // MX.22b (Q?-MX.18b-a): a Math module's ready-made equations (the radial the equation box's right-click opens; the
+    // round face's right-click is this menu), centred where the menu was asked for; a pick is one undo step.
+    if (n.group && ctx_.doc() != nullptr)
+      if (const std::optional<doc::MathInfo> mi = doc::mathInfo(*ctx_.doc(), d)) {
+        items.push_back(ui::MenuItem::item("Equations\xE2\x80\xA6", [this, d, at, current = mi->equation] {
+          const int32_t rd = tree() != nullptr ? tree()->uiScale().px(16.0f) : 16;
+          const ui::IRect anchor{static_cast<int32_t>(std::lround(at.x)) - rd, static_cast<int32_t>(std::lround(at.y)) - rd, 2 * rd, 2 * rd};
+          (void)panel::openMathEquationRadial(*canvas_, anchor, current, [this, d](std::string text) {
+            (void)apply(doc::ops::setMathEquation(*ctx_.doc(), ctx_.store().ids(), d, text), "Set Equation");
+          });
+        }));
         items.push_back(ui::MenuItem::sep());
       }
     // TX.groups: Ctrl+G / Ctrl+Shift+G, and a group's capsule opened or closed.

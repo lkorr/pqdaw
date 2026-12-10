@@ -2,11 +2,28 @@
 
 // MX.7: test access to the Math face's EQUATION element (math_element.cpp).
 
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "pq/views/panel/element.h"
+
+namespace pq::ui {
+class RadialMenu;
+}
+
+namespace pq::views::panel {
+
+// MX.7 / MX.22b: the radial menu of ready-made equations (doc::mathTemplates by category), centred on `anchor` (device
+// px in `host`'s tree), opened to `current` when it is one of them; a pick calls `write` with that equation after the
+// menu closed (the caller's edit: one undo step), `onClosed` whenever it closes. The equation box's right-click opens it,
+// and the block menu's "Equations…" (every Math module: the round face's right-click is the block's).
+ui::RadialMenu* openMathEquationRadial(ui::Widget& host, const ui::IRect& anchor, std::string_view current,
+                                       std::function<void(std::string)> write, std::function<void()> onClosed = {});
+
+}  // namespace pq::views::panel
 
 namespace pq::views::panel::test {
 
