@@ -21,5 +21,7 @@ right edge); "print" is 6 px text in a narrow cell (`p.text(centreOf(kPrintCell)
    knobs at default, the near end is still a plain sine (test exactly that, data-level and rendered). Update the hover
    text ("Bakes the shaping into this frame …"). If the old whole-table print is still wanted it can be Shift+click —
    only if trivial; otherwise drop it (no compat).
+- **Layout (user 2026-12-09, overrides 1–2)**: a vertical stack at the right of the knob row — print on top, os
+  below, the shaping-panel toggle (arrow) below that — all three with button outlines, labels never clipped.
 - Verification row: views + meta logic → `-Affected` (no DSP kernel change expected; if one changes, `-Affected -Slow`
   + ship pq_bench_dsp link).
