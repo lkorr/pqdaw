@@ -3256,8 +3256,9 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
     const Device& g = *findDevice(*s, m).device;
     // MX.10: the face follows context — compact directly inside a Math module, full anywhere else.
     const bool compact = g.group.valid() && now.math.count(g.group.value) != 0;
-    // (MX.18: the round face of a single operation inside a Math module has no scope either — it counts as compact.)
-    const bool faced = g.hasPanel() && mathPanelCompact(*g.panel) == compact;
+    // (MX.18b: the round face of a single operation is the same in and out of a Math module — faced either way while
+    // the text stands; it has no scope, so it would read as compact.)
+    const bool faced = g.hasPanel() && (mathPanelOp(*g.panel) || mathPanelCompact(*g.panel) == compact);
     // MX.10 (modules.h "TWO-WAY"): not printable is the no-equation state — text "", the reason beside it; still Math.
     if (faced && (text ? *text == info->equation : info->equation.empty() && info->reason == why)) continue;
     const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;  // MX.16: a program's lines

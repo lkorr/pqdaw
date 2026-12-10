@@ -93,6 +93,7 @@ struct Doc {
   DeviceId math(std::string_view text) {
     const DeviceId g = module("math");
     edit(ops::setMathEquation(doc(), store.ids(), g, text));
+    probe(g);
     return g;
   }
   // Value block `value` typed `units`.
@@ -107,6 +108,31 @@ struct Doc {
     return *m;
   }
   const Device& dev(DeviceId d) const { return *findDevice(doc(), d).device; }
+  // MX.18b: a module of ONE operation has the round face everywhere — no scopes, so no trace tap. The sweeps read every
+  // module through a tap laid out as the full face's (every letter's side in letter order, then Out), so such a module
+  // gets one probe scope added to its face (a test probe: the face is unchanged otherwise, and finishMath keeps a round
+  // face while its text stands). A module with a tap of its own is left alone.
+  void probe(DeviceId g) {
+    const Device& m = dev(g);
+    REQUIRE(m.hasPanel());
+    for (const PanelElement& e : m.panel->elements)
+      if (!elementTraces(e).empty()) return;
+    REQUIRE(mathPanelOp(*m.panel));
+    const MathInfo mi = info(g);
+    PanelElement scope;
+    scope.id = 900;
+    scope.kind = "scope";
+    scope.w = 10;
+    scope.h = 10;
+    for (uint32_t l = 0; l < kMathLetters; ++l)
+      if (mi.roles.sides[l].valid()) scope.bindings.push_back(signalBinding(mi.roles.sides[l].in, "y"));
+    if (scope.bindings.empty()) scope.bindings.push_back(signalBinding(g, "y"));  // (as the full face: two signals or more)
+    scope.bindings.push_back(signalBinding(g, "y"));
+    Panel p = *m.panel;
+    p.elements.push_back(std::move(scope));
+    cmd(SetGroupPanel{g, std::make_shared<const Panel>(std::move(p))});
+    REQUIRE(panelTaps(*dev(g).panel).size() == 1);
+  }
   // A source stepping through `values` at audio rate: values[floor(phasor(hz) · n)] (a chain of two-input muxes).
   std::pair<DeviceId, std::string> stepper(double hz, const std::vector<double>& values) {
     const double n = static_cast<double>(values.size());
@@ -263,6 +289,7 @@ struct Sweep {
     if (e->uses(2)) d.type(mi.roles.sides[2].value, c);
     if (e->uses(3)) d.type(mi.roles.sides[3].value, dv);
     REQUIRE(d.info(g).equation == mi.equation);  // (cables into a module's own letters change no text)
+    d.probe(g);
     mods.push_back({mi.equation, std::move(*e), g});
   }
   void build(const std::vector<std::string>& equations, const std::vector<double>& values) {

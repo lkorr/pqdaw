@@ -2805,9 +2805,10 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     if (r.toleranceIn.valid()) c.bindings.push_back(dataBinding(r.toleranceIn));
     return c;
   };
-  // MX.18: a single operation with nothing inside, directly inside a Math module (where the compact face would be), is
-  // its round face. On a track it keeps the full face (scopes, typed values, plot; Q?-MX.18-a: one `compact &&` here).
-  if (const std::optional<MathSingleOp> op = compact && !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
+  // MX.18 / MX.18b: a single operation with nothing inside is its round face wherever it is — inside a Math module and
+  // on a track alike (Q?-MX.18-a: the user, round everywhere). Retyped into more than one operation it gets its full /
+  // compact face back (finishMath, the same undo step).
+  if (const std::optional<MathSingleOp> op = !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
     const float n = static_cast<float>(std::max<size_t>(1, letters.size()));
     const float d = kMathOpDiameter + kMathOpPitch * std::max(0.0f, n - 2.0f), m = kMathOpMargin;  // a jack pitch past two
     const float cx = m + d * 0.5f, cy = d * 0.5f, rad = d * 0.5f - 0.6f;

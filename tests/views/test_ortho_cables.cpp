@@ -1130,7 +1130,15 @@ TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the 
   const doc::DeviceId fan = u.place(u.spot(0, 2.6f), "lanes", "Lanes"), merge = u.place(u.spot(2, 3.2f), "merge", "Merge");
   const doc::WireId fm = u.cable(fan, merge);
   const size_t h1 = u.history();
+  {  // (the lane cable in the middle of the canvas: it lies near the band's foot, which may be under the canvas's edge)
+    circuit::CircuitCanvas::View v = u.view().canvas().view();
+    v.y = onCable(fm).y - 300.0;
+    u.view().canvas().setView(v);
+    u.settle();
+  }
   u.d.move(u.dev(onCable(fm)));
+  u.d.step();
+  REQUIRE(u.view().canvas().hovered().kind == circuit::CanvasHit::Kind::Wire);  // (Tab over the cable, not beside it)
   REQUIRE(u.d.press("Tab") == KeyResult::Widget);
   u.d.step();
   REQUIRE(u.menu() != nullptr);

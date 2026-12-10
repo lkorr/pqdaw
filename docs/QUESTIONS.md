@@ -4633,3 +4633,12 @@ level; (b) y* at A's mean, then the OUTPUT's RMS as a describing-function amplit
 B·y²'s describing function has no fundamental at all (an even non-linearity); (c) the instantaneous state (newest
 sample) — a pole that jitters at audio rate. Taken: (a). With A silent the plot stays flat (correctly) and says ": no
 loop gain here".
+
+## Q?-MX.18b-a · the round face on a track has no block menu
+Context: MX.18b makes one-operation Math modules round on tracks too. A right-click on the round face opens the radial
+menu of ready-made equations (MX.18, "as on the box"), and the whole face is the circle, so the block menu (Copy, Save as
+Group Preset, Panel Window, Reset State, Delete …) cannot be opened on it; Delete / Ctrl+C / Bypass (hover) still work.
+Nothing essential is lost for a single operation (no feedback: a z⁻ⁿ flushes a NaN by itself after n samples, so Reset
+is not needed; Tolerance of A == B stays at its default). Options: (a) as built; (b) right-click opens the block menu
+with an "Equations…" entry that opens the radial; (c) the block menu on a right-click on the rim, the radial inside.
+Taken: (a), the reversible one.
