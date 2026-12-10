@@ -573,3 +573,45 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   views "MX.22 …" (chips, stems at their values, re-evaluation rules, live level), "MX.22b …" (real dispatch: menu,
   Equations…, pick). Goldens math-plot-impulse / -impulse-long / -impulse-local (new); every Response / z-plane golden
   gains the third chip.
+
+## MX.23 Math text is a small DSP language: `=` assigns on every line, `y =` is Out (ticket 2026-12-09_23-32-46)
+User: "you should be able to properly code … declare variables … `=` to work, and `y =` to be the output … a single
+line like `a + b` means `y = a + b` … a full programming language for dsp that recompiles into the most efficient
+program". Today `y = X + C` on the last line parses as the comparison `y[-1] == X + C` (ticket 23-25-30 shot 4): a trap.
+- **`name = expr` assigns on every line, the last included.** `y = expr` defines Out (at most once; a second `y =` is
+  an error naming the line). Reading `y` follows the rule of every name: undelayed only below its line, delayed
+  (`y[-1]`) anywhere. `out =` goes (no compat).
+- **Out when no line assigns y**: the last line's value (a bare expression, or the last assignment). So `a + b` alone is
+  `y = a + b`, as before.
+- **Comparison is `==` only.** A single `=` anywhere but after a line's leading name is an error "use == to compare".
+  The canonical text already prints `==`; stock content, fixtures and tests that type `A = B` move to `==`.
+- **Implicit multiplication** after a number: `2pi`, `2a`, `2(a + b)`, `0.5sin(a)` are `2 * pi` … (same precedence as
+  `*`, so `e^2pi` is `e^2 * pi`; write `e^(2pi)`). Also a constant followed by `(`: `pi(a / sr)` = `pi * (a / sr)`.
+  Not between two letters (`ab` stays an error / a long name). The canonical text prints the explicit `*`.
+- `samplerate` is a spelling of `sr`.
+- Assigned names stay internal: they lower to the line children as MX.16 does, never jacks. Only unassigned single
+  letters are inputs (the ticket's `w = 2pi * a / b; y = (a*x + a*x[-1] + a*y[-1]) * w` has inputs A, B, X).
+- Errors point at the offending token (as today). Header `math_expr.h` comment block is the spec: update it.
+- Tests: document "MX.23 …" (y on a middle line with lines after, y twice, `=` as comparison error, `2pi`, `e^2pi`,
+  `pi(…)`, the ticket's program lowers with inputs A B X and runs the same as the hand-expanded single line).
+
+## MX.24 Spawned / simple Math modules: full face by default, equation always visible, scopes when zoomed; canvas works while typing 👁 (tickets 2026-12-09_23-25-30, 23-32-46)
+- **Insert Math** (Tab menu, Create menu, any "new Math" path) makes the FULL face with the identity equation `A`
+  (Out = A), the equation box focused with its text selected: typing replaces it, Escape keeps `A`. Never the round
+  `×` face of A * B that MX.18b's default produced.
+- **Round (one-operation) face**: its equation is ALWAYS shown as a small label above the circle ("A × B", the typed
+  text, at the face's LOD from the box level on), clearly editable: hover underline / caret cursor; a click on the
+  label (or selecting the module and pressing Enter, or the existing double-click) opens the one-line editor in place
+  over the label, anchored to the module.
+- **Zoomed in, the round face shows its signals**: from a "detail" on-screen scale on (a size where a scope is
+  legible), a small scope beside every input jack and one beside Out (the full face's look: same trace colours /
+  readout as its input rows and output scope). The taps exist only while that detail level is drawn (no per-block
+  cost for round modules at normal zoom); the full face's existing taps unchanged. Measure the tap cost with many
+  round modules on screen; state it.
+- **Canvas while editing**: with the equation box, the one-line bubble or the program editor focused, wheel,
+  Ctrl+wheel and middle-drag (over the canvas OR over the editor) pan / zoom the canvas as always; the editor stays
+  anchored to its module, keeps focus, text and caret. Today they are swallowed until the editor closes.
+- Tests: views "MX.24 …" through real window / overlay dispatch: Tab-insert Math → full face, box focused, type
+  `a + b` Enter; round face label click → editor; zoom past the detail level → scopes drawn with live values; Ctrl+wheel
+  and MMB drag while the editor is focused move the view and the editor follows. Goldens: round face with label, round
+  face at detail zoom.
