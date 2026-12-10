@@ -4579,6 +4579,7 @@ working-set minimum while a stream runs (SetProcessWorkingSetSizeEx, e.g. 512 MB
 other processes page first; (3) VirtualLock on the engine's arenas, tables and JIT code only (precise, every allocator
 on the audio path has to take part). Chosen (1): (2) / (3) cannot be verified without reproducing the memory pressure,
 and they change what the rest of the machine gets; the user decides.
+**User 2026-12-09: yes, keep it resident** → PF.9b (option 2).
 
 ## Q?-PF.9-b · a longer z1 chain inside feedback loops
 Context: optimise() writes a constant `delay_whole` of ≤ 4 samples as z1s. In a feedback loop the chain still wins at
@@ -4608,6 +4609,7 @@ a fresh Math module (A * B), and ~35 tests of the full face (test_math_face, tes
 need rewriting. Options: (a) round everywhere; (b) round directly inside a Math module (circuit areas, nested interiors,
 a delay module, a radial pick inside), the full face on a track. Taken: (b), the reversible one (`mathPanelOf`: one
 `compact &&`; the tests then need the rewrite above). Say if top-level single operations should be round too.
+**User 2026-12-09: round on tracks too** → MX.18b.
 
 ## Q?-MX.18-b · the typed values on the round face
 Context: "unconnected-input normal values appear on hover or selection". Built: shown on hover, read-only, inside the
