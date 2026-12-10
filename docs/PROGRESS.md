@@ -2465,3 +2465,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 497/497 (RD.1 7/7); pq_tests_views RD.1 3/3 real dispatch, default tier 1399/1402 → 3 stale fixtures re-recorded; -Affected after rebase 50/51 → playback_s3 fixture re-recorded, passes.
 - Perf / CPU-efficiency check: knob-only reset = param writes, no compile; otherwise one structural step.
 - Notes: absent on plugins (state outside undo), racks / chain groups, user groups; Q?-RD.1-a (nested reset = enclosing default; name / on-off kept); .pqd fixtures gained the "module" line only; not checked live.
+
+## 2026-12-10 · MO.2c · task/MO.2c-last-rows (merged)
+- Did: transcendental tier (exact tanh / exp inside a per-sample feedback SCC → inline fast_ forms, tanh 4e-7 abs, exp 2e-7 rel; Block / Control stay exact; sin / tan / log exact); inline delay-ring write / whole-sample reads in fused runs (gather / scatter only at a wrap; same bits); selects of loaded values frozen (LLVM had put compare → address → load on the loop chain); optimiser mux(gate_to_real(b)) → select.
+- Verified: -Affected -Slow 70/73 → playback s2 / s3 pass on rerun (load), test_math_circuit updated for select (document 490/490); ship pq_bench_dsp links.
+- Perf (ship, 1 voice JIT / twin, A/B vs MO.2b): ladder_tanh 0.99–1.20 → 0.70–0.74; schroeder 0.89–1.69 → 0.41–0.82; env follower moving 1.25–1.32 → 0.81–1.08. Errors vs double unchanged.
+- Notes: all under heavy load; onepole_lp const swings 0.75–1.18 (≈ 2 ns / frame both sides, the image's ≈ 35 ns per-block cost dominates) — not re-measured idle; next pass would be per-block host cost.
