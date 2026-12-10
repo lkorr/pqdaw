@@ -38,8 +38,9 @@
 //   below      the phase slider (the phase input's base value; per-voice ticks when the input is wired)
 //   bottom     fold / warp / sync knobs, the warp mode as a 3-glyph switch under the warp knob; WT.4: right of them a
 //              stack of outlined buttons — Print (WT.2: bakes the shaping into the frame the position reads,
-//              meta::wavetablePrint, and resets the shaping knobs, one undo step), the oversampling cell, and "Shape ▾"
-//              (WT.3: opens / closes the shaping panel; lit while it is open or one of its knobs is in use)
+//              meta::wavetablePrint, and resets the shaping knobs, one undo step) and the oversampling cell. WT.6: a
+//              second knob row under them, pd / drive / bias (WT.3's shapers; they were in a popup panel), the same
+//              knobs with a caption each — every knob takes cables and shows its modulation rings alike
 //
 // The EDITED KEYFRAME (harmonics, drawing, basic shapes) is the selected one (a marker click selects). Once the
 // position slider has been dragged, it is the keyframe at the position instead — and with the position between
@@ -58,7 +59,13 @@
 // in Shape mode the display's x axis is the input's table position u = (x + 1)/2 and the dots sit at it (the kernel's
 // voice tap). The stack's middle button cycles the `os` setting (auto, ×2, ×4, ×8, ×16).
 //
-// World units (204 × 248): see the layout constants below.
+// WT.6: keyframe markers — double-click deletes that keyframe (never the last), dragging one past a neighbour
+// REORDERS the keyframes (their cycles move between the slots, the positions stay; a drop line shows where it lands),
+// one undo step each. The stacked display (no draw tool) TILTS: a vertical drag raises the view up to +45° above the
+// default angle (the minimum), double-click resets (view state per face, not undoable; Draw / Nodes keep their own
+// gestures: the tilt is the stack's only).
+//
+// World units (204 × 292): see the layout constants below.
 
 #include <algorithm>
 #include <array>
@@ -89,7 +96,7 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float deg(float d) noexcept { return d * kPi / 180.0f; }
 
 // ---- layout (world units) ----
-constexpr float kW = 204.0f, kH = 248.0f;
+constexpr float kW = 204.0f, kH = 292.0f;  // WT.6: + the second knob row
 constexpr float kRadius = 12.0f;
 // top row: the mode switch by the input jack, the draw tools, the Basic Shapes chooser at the right
 constexpr float kRowY0 = 17.0f, kRowY1 = 31.0f;
@@ -124,6 +131,7 @@ constexpr float kKnobY = 212.0f, kKnobR = 12.0f, kKnobTrackW = 3.5f;
 constexpr float kKnobX[3] = {38.0f, 89.0f, 140.0f};
 constexpr float kKnobA0 = 135.0f, kKnobSweep = 270.0f;
 constexpr float kGlyphY = 233.0f;
+constexpr float kKnob2Y = 259.0f, kCaptionY = 280.5f;  // WT.6: the second knob row (pd / drive / bias), its captions
 constexpr float kWarpCellW = 13.0f, kWarpCellY0 = 227.0f, kWarpCellY1 = 239.0f;
 
 constexpr float kFade = 0.08f;  // voices fade in / out (seconds)
@@ -135,7 +143,7 @@ enum Part : int32_t {
   kFoldPart = 2,
   kWarpPart = 3,
   kSyncPart = 4,
-  kPdPart = 5,     // WT.3: the shaping panel's knobs (the parts are the params' indices, as above)
+  kPdPart = 5,     // WT.3 / WT.6: the second knob row (the parts are the params' indices, as above)
   kDrivePart = 6,
   kBiasPart = 7,
   kWarpMode0 = 10,  // + mode
@@ -158,8 +166,7 @@ enum Part : int32_t {
   kReversePart = 69,
   kShiftPart = 70,
   kPrintPart = 71,  // WT.2: print the shaping into the data, reset the shaping controls
-  kMorePart = 72,   // WT.3: opens / closes the shaping panel below the face
-  kPanelPart = 73,  // WT.3: the panel's body (no control)
+  kTiltPart = 74,   // WT.6: the stacked display (a vertical drag tilts it)
   kKeyBase = 1000,  // + keyframe
   kGapBase = 3000,  // + gap
 };
@@ -185,18 +192,19 @@ Rect warpCell(uint32_t i) noexcept {
   return {x0, kWarpCellY0, x0 + kWarpCellW, kWarpCellY1};
 }
 // WT.4: the BUTTON STACK right of the knob row — outlined buttons, their labels inside: Print (WT.2) on top, the
-// oversampling cell (TMM.8-fix) under it, the shaping panel's toggle (WT.3) at the bottom. Its own panel section
-// (engine_elements.cpp "wtbuttons") so the Wavetable module's panel and every embed of it show it.
+// oversampling cell (TMM.8-fix) under it. Its own panel section (engine_elements.cpp "wtbuttons") so the Wavetable
+// module's panel and every embed of it show it.
 constexpr Rect kPrintCell{161.0f, 196.0f, 199.0f, 209.0f};
 constexpr Rect kOsCell{161.0f, 211.5f, 199.0f, 224.5f};
-constexpr Rect kMoreCell{161.0f, 227.0f, 199.0f, 240.0f};
 constexpr float kButtonText = 8.0f;
-constexpr uint32_t kButtonLabels = 7;  // Print, the five oversampling texts, Shape
-// WT.3: the shaping panel: a floating strip under the face (over the face's bottom when the host has no room around
-// it) with a knob each for phase distortion, drive and bias, in the face's knob columns.
-constexpr float kPanelH = 56.0f, kPanelGap = 3.0f;
-constexpr float kPanelKnobDy = 22.0f, kPanelLabelDy = 45.0f;  // from the panel's top
+constexpr uint32_t kButtonLabels = 6;  // Print, the five oversampling texts
 constexpr bool isKnobPart(int32_t p) noexcept { return p >= kFoldPart && p <= kBiasPart; }
+// WT.6: a knob's centre: fold / warp / sync in the first row, pd / drive / bias in the second (the same columns).
+constexpr Vec2 knobCentre(int32_t p) noexcept {
+  return p <= kSyncPart ? Vec2{kKnobX[p - kFoldPart], kKnobY} : Vec2{kKnobX[p - kPdPart], kKnob2Y};
+}
+// WT.6: the tilt's range above the default view (degrees).
+constexpr float kTiltMax = 45.0f;
 
 bool inside(const Rect& r, Vec2 p, float slack = 0.0f) noexcept {
   return p.x >= r.x0 - slack && p.x <= r.x1 + slack && p.y >= r.y0 - slack && p.y <= r.y1 + slack;
@@ -440,7 +448,9 @@ public:
     refresh();
     const uint64_t view = (static_cast<uint64_t>(hFirst_) << 20) ^ (static_cast<uint64_t>(hCount_) << 8);
     switch (layer) {
-      case 3: return tool_ != wt::Tool::None ? (0xC2B2AE3D27D4EB4Full ^ (static_cast<uint64_t>(grid_) + 1)) | 1u : dispKey();
+      case 3:
+        return tool_ != wt::Tool::None ? (0xC2B2AE3D27D4EB4Full ^ (static_cast<uint64_t>(grid_) + 1)) | 1u
+                                       : mix(dispKey(), std::bit_cast<uint32_t>(tilt_)) | 1u;  // WT.6: the tilt
       case 4: return (view * 0x2545F4914F6CDD1Dull) | 1u;
       case 5: return (targetKey_ ^ view ^ (alt_ ? 0x9E3779B97F4A7C15ull : 0u)) | 1u;
       default: return (targetKey_ ^ view ^ 0x5851F42D4C957F2Dull) | 1u;
@@ -485,7 +495,7 @@ public:
   void liveRects(std::vector<Rect>& out) const override {
     out.push_back({kDisp.x0 - 10.0f, kDisp.y0 - 10.0f, kDisp.x1 + 10.0f, kDisp.y1 + 10.0f});
     out.push_back({kDisp.x0 - 4.0f, kPhaseY - 7.0f, kDisp.x1 + 4.0f, kPhaseY + 7.0f});
-    out.push_back({kPrintCell.x0 - 1.0f, kPrintCell.y0 - 1.0f, kMoreCell.x1 + 1.0f, kMoreCell.y1 + 1.0f});  // WT.4: the stack (lit states)
+    out.push_back({kPrintCell.x0 - 1.0f, kPrintCell.y0 - 1.0f, kOsCell.x1 + 1.0f, kOsCell.y1 + 1.0f});  // WT.4: the stack (lit states)
   }
 
   bool animating() const noexcept override { return voiceCount_ > 0 || !shown_.empty(); }
@@ -494,13 +504,6 @@ public:
   // Exact hits first; only where nothing is hit are the targets widened (at small zooms a few device px must still hit
   // a control, but a widened target must never shadow its exactly hit neighbour).
   int32_t hitTest(Vec2 l, float ppu) const noexcept override {
-    if (const std::optional<Rect> pr = popupRect(); pr && inside(*pr, l)) {  // WT.3: the shaping panel first
-      for (int32_t i = 0; i < 3; ++i) {
-        const float dx = l.x - kKnobX[i], dy = l.y - (pr->y0 + kPanelKnobDy);
-        if (dx * dx + dy * dy <= (kKnobR + 4.0f) * (kKnobR + 4.0f)) return kPdPart + i;
-      }
-      return kPanelPart;
-    }
     if (l.x < 0.0f || l.y < 0.0f || l.x > kW || l.y > kH) return kNone;
     refresh();  // the keyframes may have changed since the last paint (undo, another view)
     if (const int32_t d = depthHit(l, ppu); d != kNone) return d;  // MD.2: a depth arc first
@@ -532,9 +535,10 @@ public:
         if (gapShown(g) && std::fabs(l.y - gapY(g)) <= 4.5f + slack) return kGapBase + static_cast<int32_t>(g);
     if (l.y >= kPhaseY - 5.0f - slack && l.y <= kPhaseY + 5.0f + slack && l.x >= kDisp.x0 - 2.0f && l.x <= kDisp.x1 + 2.0f)
       return kPhasePart;
-    for (int i = 0; i < 3; ++i) {
-      const float dx = l.x - kKnobX[i], dy = l.y - kKnobY;
-      if (dx * dx + dy * dy <= (kKnobR + 4.0f + slack) * (kKnobR + 4.0f + slack)) return kFoldPart + i;
+    for (int32_t k = kFoldPart; k <= kBiasPart; ++k) {  // WT.6: both rows
+      const Vec2 c = knobCentre(k);
+      const float dx = l.x - c.x, dy = l.y - c.y;
+      if (dx * dx + dy * dy <= (kKnobR + 4.0f + slack) * (kKnobR + 4.0f + slack)) return k;
     }
     for (uint32_t i = 0; i < 3; ++i)
       if (inside(warpCell(i), l, slack * 0.5f)) return kWarpMode0 + static_cast<int32_t>(i);
@@ -542,7 +546,6 @@ public:
       if (inside(modeCell(i), l, slack * 0.5f)) return kModePhase + static_cast<int32_t>(i);
     if (inside(kOsCell, l, slack * 0.5f)) return kOsPart;
     if (inside(kPrintCell, l, slack * 0.5f)) return kPrintPart;
-    if (inside(kMoreCell, l, slack * 0.5f)) return kMorePart;
     for (uint32_t i = 0; i < kShapeCount; ++i)
       if (inside(shapeCell(i), l, slack * 0.5f)) return kShape0 + static_cast<int32_t>(i);
     for (uint32_t i = 0; i < kToolCount; ++i)
@@ -556,6 +559,8 @@ public:
       for (uint32_t i = 0; i < kOptCount; ++i)
         if (optShown(i) && inside(optCell(i), l, slack * 0.5f)) return optPart(i);
       if (inside(kDisp, l, 2.0f)) return kDrawPart;
+    } else if (inside(kDisp, l)) {
+      return kTiltPart;  // WT.6
     }
     return kFrame;
   }
@@ -575,6 +580,7 @@ public:
       case K::Up: {
         if (drag_ == kNone) return false;
         if (begun_) target().end();
+        if (reorder_) finishReorder();  // WT.6
         drag_ = kNone;
         begun_ = false;
         nodeDrag_ = NodeGrab::None;
@@ -590,6 +596,7 @@ public:
   void cancelDrag() override {
     cancelDepthDrag();
     if (drag_ != kNone && begun_) target().cancel();
+    reorder_ = false;
     drag_ = kNone;
     begun_ = false;
     nodeDrag_ = NodeGrab::None;
@@ -602,10 +609,6 @@ public:
       tool_ = wt::Tool::None;
       return true;
     }
-    if (e.key == ui::key::kEscape && panelOpen_ && drag_ == kNone) {  // WT.3: close the shaping panel
-      panelOpen_ = false;
-      return true;
-    }
     if ((e.key == ui::key::kDelete || e.key == ui::key::kBackspace) && !markerFocus_ && tool_ == wt::Tool::Nodes &&
         drag_ == kNone) {  // bug-wavetable: Delete removes the selected node
       ensureNodes();
@@ -614,14 +617,20 @@ public:
     }
     if (!markerFocus_ || (e.key != ui::key::kDelete && e.key != ui::key::kBackspace)) return false;
     refresh();
-    const meta::WavetableData& d = model_.data();
     if (!model_.ok() || !target().editable()) return false;
+    deleteKeyframe(static_cast<size_t>(std::max(selected_, 0)));
+    return true;
+  }
+  // Removes keyframe k (Delete, WT.6: a double-click on its marker) — never the last one. One undo step.
+  void deleteKeyframe(size_t k) {
+    const meta::WavetableData& d = model_.data();
+    if (!model_.ok() || !target().editable()) return;
     if (d.keyframes.size() <= 1) {
       target().notice("A wavetable keeps at least one keyframe");
-      return true;
+      return;
     }
     meta::WavetableData n = d;
-    const size_t k = std::min<size_t>(static_cast<size_t>(selected_), n.keyframes.size() - 1);
+    k = std::min<size_t>(k, n.keyframes.size() - 1);
     n.keyframes.erase(n.keyframes.begin() + static_cast<std::ptrdiff_t>(k));
     if (!n.gaps.empty()) {
       // The gaps either side of it become one, which keeps the earlier one's mode (the ends: their only gap goes).
@@ -631,14 +640,43 @@ public:
     }
     selected_ = static_cast<int32_t>(std::min(k, n.keyframes.size() - 1));
     commitData("Delete Keyframe", n);
-    return true;
+  }
+  // WT.6: a marker dragged past a neighbour: where keyframe k's cycle lands for a pointer at table position u — the
+  // number of the other keyframes below u (the order with k taken out).
+  static size_t reorderSlot(const meta::WavetableData& d, size_t k, float u) noexcept {
+    size_t j = 0;
+    for (size_t i = 0; i < d.keyframes.size(); ++i)
+      if (i != k && d.keyframes[i].position < u) ++j;
+    return j;
+  }
+  // The data with keyframe k's cycle (and nodes) moved to slot j: the cycles change places, the positions and the gaps
+  // stay where they are.
+  static meta::WavetableData reordered(const meta::WavetableData& d, size_t k, size_t j) {
+    meta::WavetableData n = d;
+    std::vector<size_t> order(d.keyframes.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    order.erase(order.begin() + static_cast<std::ptrdiff_t>(k));
+    order.insert(order.begin() + static_cast<std::ptrdiff_t>(j), k);
+    for (size_t i = 0; i < order.size(); ++i) {
+      n.keyframes[i].cycle = d.keyframes[order[i]].cycle;
+      n.keyframes[i].nodes = d.keyframes[order[i]].nodes;
+    }
+    return n;
+  }
+  void finishReorder() {
+    reorder_ = false;
+    const size_t k = static_cast<size_t>(drag_ - kKeyBase);
+    if (reorderTo_ == k || !target().editable()) return;
+    selected_ = static_cast<int32_t>(reorderTo_);
+    commitData("Reorder Keyframes", reordered(reorderBase_, k, reorderTo_));
   }
 
   ui::Cursor cursor(int32_t part) const noexcept override {
     if (isDepthPart(part))  // MD.2: an arc drags as its control does
       return (part - kDepthPart) / kDepthStride == kPhasePart ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
     if (part == kPhasePart) return ui::Cursor::ResizeEW;
-    if (part == kPositionPart || (part >= kKeyBase && part < kGapBase) || isKnobPart(part)) return ui::Cursor::ResizeNS;
+    if (part == kPositionPart || (part >= kKeyBase && part < kGapBase) || isKnobPart(part) || part == kTiltPart)
+      return ui::Cursor::ResizeNS;
     if (part == kDrawPart && tool_ == wt::Tool::Nodes) {
       const NodeGrab k = nodeDrag_ != NodeGrab::None ? nodeDrag_ : nodeHoverKind_;
       if (k == NodeGrab::Point) return ui::Cursor::Move;
@@ -652,48 +690,6 @@ public:
 
   void describe(int32_t part, std::string& title, std::string& body) const override;
 
-  // ---- WT.3: the shaping panel (a floating strip under the face) ----
-  std::optional<Rect> popupRect() const noexcept override {
-    if (!panelOpen_) return std::nullopt;
-    if (panelOver_) return Rect{0.0f, kH - kPanelH, kW, kH};
-    return Rect{0.0f, kH + kPanelGap, kW, kH + kPanelGap + kPanelH};
-  }
-  void setPopupOverFace(bool on) override { panelOver_ = on; }
-  std::optional<Vec2> popupOwner() const noexcept override { return centreOf(kMoreCell); }  // WT.4: the toggle
-  // A panel knob's centre while the panel is open.
-  std::optional<Vec2> panelKnob(int32_t part) const noexcept {
-    const std::optional<Rect> r = popupRect();
-    if (!r || part < kPdPart || part > kBiasPart) return std::nullopt;
-    return Vec2{kKnobX[part - kPdPart], r->y0 + kPanelKnobDy};
-  }
-  void paintPopup(ui::FacePainter& p, const FaceEnv& env) override {
-    const std::optional<Rect> r = popupRect();
-    if (!r || env.theme == nullptr) return;
-    const ui::Theme& th = *env.theme;
-    p.roundedRect(*r, kRadius, th.face.frame);  // a 1-unit rim in the frame colour, the body inside
-    p.roundedRect({r->x0 + 1.0f, r->y0 + 1.0f, r->x1 - 1.0f, r->y1 - 1.0f}, kRadius - 1.0f, th.face.body);
-    static constexpr std::string_view kNames[3] = {"pd", "drive", "bias"};
-    static constexpr const char* kLabels[3] = {"phase dist", "drive", "bias"};
-    for (int32_t i = 0; i < 3; ++i) {
-      const int32_t part = kPdPart + i;
-      paintKnob(p, env, part, {kKnobX[i], r->y0 + kPanelKnobDy}, kNames[i], part == kPdPart || part == kBiasPart);
-      p.text({kKnobX[i], r->y0 + kPanelLabelDy}, kLabels[i], 6.0f, th.face.handle);
-    }
-  }
-  // One knob (the face's look): its track, the value arc (from the centre when bipolar), the pointer.
-  void paintKnob(ui::FacePainter& p, const FaceEnv& env, int32_t part, Vec2 c, std::string_view name, bool bipolar) {
-    const ui::Theme& th = *env.theme;
-    const float t = travel(part);
-    const bool drv = driven(env, name);
-    const Rgba col = drv ? th.face.valueDriven : th.face.value;
-    p.arc(c, kKnobR, knobAngle(0.0f), knobAngle(1.0f), kKnobTrackW, hovered_ == part ? th.face.hover : th.face.track,
-          ui::LineCap::Round);
-    const float from = bipolar ? 0.5f : 0.0f;
-    p.arc(c, kKnobR, knobAngle(std::min(from, t)), knobAngle(std::max(from, t)), kKnobTrackW - 1.0f, col);
-    const float a = knobAngle(t);
-    p.line(polarAt(c, kKnobR * 0.3f, a), polarAt(c, kKnobR + kKnobTrackW * 0.5f + 1.0f, a), drag_ == part ? 2.5f : 2.0f,
-           drv ? th.face.valueDriven : th.face.handle);
-  }
   // TMM.10: where each param's control sits (the parts kPhasePart … kSyncPart are the params' indices).
   std::optional<Rect> paramRect(size_t param) const noexcept override {
     switch (static_cast<int32_t>(param)) {
@@ -701,16 +697,12 @@ public:
       case kPositionPart: return Rect{kPosX - 5.0f, kDisp.y0, kPosX + 5.0f, kDisp.y1};
       case kFoldPart:
       case kWarpPart:
-      case kSyncPart: {
-        const float x = kKnobX[param - kFoldPart];
-        return Rect{x - kKnobR - 2.0f, kKnobY - kKnobR - 2.0f, x + kKnobR + 2.0f, kKnobY + kKnobR + 2.0f};
-      }
+      case kSyncPart:
       case kPdPart:
       case kDrivePart:
-      case kBiasPart: {  // WT.3: in the panel while it is open, else the toggle
-        const std::optional<Vec2> c = panelKnob(static_cast<int32_t>(param));
-        if (!c) return kMoreCell;
-        return Rect{c->x - kKnobR - 2.0f, c->y - kKnobR - 2.0f, c->x + kKnobR + 2.0f, c->y + kKnobR + 2.0f};
+      case kBiasPart: {
+        const Vec2 c = knobCentre(static_cast<int32_t>(param));
+        return Rect{c.x - kKnobR - 2.0f, c.y - kKnobR - 2.0f, c.x + kKnobR + 2.0f, c.y + kKnobR + 2.0f};
       }
       default: return std::nullopt;
     }
@@ -729,13 +721,10 @@ public:
       case static_cast<int32_t>(meta::kWtFold):
       case static_cast<int32_t>(meta::kWtWarp):
       case static_cast<int32_t>(meta::kWtSync):
-        return ControlAnchor{{kKnobX[k - static_cast<int32_t>(meta::kWtFold)], kKnobY}, kKnobR};
-      case static_cast<int32_t>(meta::kWtPd):
+      case static_cast<int32_t>(meta::kWtPd):  // WT.6: the second row
       case static_cast<int32_t>(meta::kWtDrive):
-      case static_cast<int32_t>(meta::kWtBias): {  // WT.3: the panel's knob, or the toggle while it is closed
-        if (const std::optional<Vec2> c = panelKnob(k)) return ControlAnchor{*c, kKnobR};
-        return ControlAnchor{centreOf(kMoreCell), 6.0f};
-      }
+      case static_cast<int32_t>(meta::kWtBias):
+        return ControlAnchor{knobCentre(k), kKnobR};
       default: return std::nullopt;
     }
   }
@@ -752,16 +741,15 @@ protected:
         return DepthTrack::linear({kPosX, kDisp.y1}, {kPosX, kDisp.y0}, {1.0f, 0.0f}, kPosHalfW + 3.5f, 150.0f);
       case kFoldPart:
       case kWarpPart:
-      case kSyncPart: {
-        DepthTrack t = DepthTrack::rotary({kKnobX[p - kFoldPart], kKnobY}, kKnobR + kKnobTrackW * 0.5f + 3.0f, deg(kKnobA0),
-                                          deg(kKnobSweep), 150.0f);
+      case kSyncPart:
+      case kPdPart:  // WT.6: the second row, alike
+      case kDrivePart:
+      case kBiasPart: {
+        DepthTrack t = DepthTrack::rotary(knobCentre(static_cast<int32_t>(p)), kKnobR + kKnobTrackW * 0.5f + 3.0f,
+                                          deg(kKnobA0), deg(kKnobSweep), 150.0f);
         t.dragUnits = 60.0f;
         return t;
       }
-      case kPdPart:
-      case kDrivePart:
-      case kBiasPart:
-        return std::nullopt;  // WT.3: (the panel floats over the canvas: no depth arcs round its knobs)
       default: return std::nullopt;
     }
   }
@@ -930,7 +918,15 @@ private:
     if (dispFrames() <= 1) {
       return {kDisp.x0 + 4.0f, kDisp.x1 - kDisp.x0 - 8.0f, (kDisp.y0 + kDisp.y1) * 0.5f, 40.0f};
     }
-    constexpr float ox = 26.0f, oy = 30.0f, a = 29.0f;
+    // WT.6: a view from elevation φ = 30° + tilt above the frames' plane: a frame's amplitude projects by cos φ, the
+    // depth between the first and the last frame by sin φ (A = 29 / cos 30°, D = 30 / sin 30°: the old look at tilt 0),
+    // fitted to the display's height (2a + oy = 88).
+    constexpr float ox = 26.0f, kA = 33.486315f, kD = 60.0f, kFit = 88.0f;
+    const float phi = deg(30.0f + tilt_);
+    float a = kA * std::cos(phi), oy = kD * std::sin(phi);
+    const float fit = kFit / (2.0f * a + oy);
+    a *= fit;
+    oy *= fit;
     const float s = std::clamp(u, 0.0f, 1.0f);
     return {kDisp.x0 + 2.0f + ox * s, kDisp.x1 - kDisp.x0 - ox - 4.0f, kDisp.y1 - 3.0f - a - oy * s, a};
   }
@@ -1030,6 +1026,8 @@ public:
   bool shownHeard() const noexcept { return heard_.active(); }
   const dsp::FrameTable* shownTable() const noexcept { return heard_.table(); }
   float shownIdleAxis() const noexcept { return idleAxis_; }
+  float shownTilt() const noexcept { return tilt_; }
+  bool shownReordering() const noexcept { return reorder_; }
 
 private:
 
@@ -1064,7 +1062,8 @@ private:
     p.roundedRect({kDisp.x0 - 2.0f, kDisp.y0 - 2.0f, kDisp.x1 + 2.0f, kDisp.y1 + 2.0f}, 5.0f, ui::mulAlpha(w, 0.28f));
     p.roundedRect({kPosX - kPosHalfW, kDisp.y0, kPosX + kPosHalfW, kDisp.y1}, kPosHalfW, w);
     p.roundedRect({kDisp.x0, kPhaseY - kPhaseHalfH, kDisp.x1, kPhaseY + kPhaseHalfH}, kPhaseHalfH, w);
-    for (const float x : kKnobX) p.arc({x, kKnobY}, kKnobR, knobAngle(0.0f), knobAngle(1.0f), kKnobTrackW, w, ui::LineCap::Round);
+    for (int32_t k = kFoldPart; k <= kBiasPart; ++k)  // WT.6: both rows
+      p.arc(knobCentre(k), kKnobR, knobAngle(0.0f), knobAngle(1.0f), kKnobTrackW, w, ui::LineCap::Round);
   }
 
   void paintFrame(ui::FacePainter& p, Rgba w) const {
@@ -1076,8 +1075,10 @@ private:
       const float y = posY(0.25f * static_cast<float>(i));
       p.line({kPosX + kPosHalfW + 1.5f, y}, {kPosX + kPosHalfW + (i % 2 ? 3.0f : 4.0f), y}, 0.9f, ui::mulAlpha(w, 0.8f));
     }
-    const Vec2 top = polarAt({kKnobX[1], kKnobY}, kKnobR + kKnobTrackW * 0.5f + 1.0f, deg(270.0f));
-    p.line(top, {top.x, top.y - 2.0f}, 1.0f, w);
+    for (const int32_t k : {static_cast<int32_t>(kWarpPart), static_cast<int32_t>(kPdPart), static_cast<int32_t>(kBiasPart)}) {
+      const Vec2 top = polarAt(knobCentre(k), kKnobR + kKnobTrackW * 0.5f + 1.0f, deg(270.0f));  // bipolar: the centre
+      p.line(top, {top.x, top.y - 2.0f}, 1.0f, w);
+    }
     // The phase row's centre line (phase 0).
     p.line({kHarmX0, (kPhY0 + kPhY1) * 0.5f}, {kHarmX1, (kPhY0 + kPhY1) * 0.5f}, 0.5f, ui::mulAlpha(w, 0.5f));
   }
@@ -1138,7 +1139,7 @@ private:
     // WT.4: the button stack — an outline (brighter when hovered), the body inside, lit when on; the label's size
     // fitted to the button (never clipped), `extra` units beside it left for a glyph. Returns the label's right end.
     // The labels' widths are measured once per scale (a live layer: no text shaping per paint for them).
-    static constexpr std::string_view kLabels[kButtonLabels] = {"Print", "os auto", "os x2", "os x4", "os x8", "os x16", "Shape"};
+    static constexpr std::string_view kLabels[kButtonLabels] = {"Print", "os auto", "os x2", "os x4", "os x8", "os x16"};
     if (labelScale_ != p.transform().scale) {
       labelScale_ = p.transform().scale;
       for (uint32_t i = 0; i < kButtonLabels; ++i) labelW_[i] = p.textWidth(kLabels[i], kButtonText);
@@ -1162,17 +1163,6 @@ private:
     {  // TMM.8-fix: the oversampling setting ("os auto", else the factor)
       const auto os = static_cast<int32_t>(std::round(target().setting(meta::kWtOversampling)));
       (void)button(kOsCell, kOsPart, os > 0, 1u + static_cast<uint32_t>(std::clamp(os, 0, 4)), 0.0f);
-    }
-    {  // WT.3: the shaping panel's toggle, "Shape" and a chevron (down: opens below; up: closes), lit while the panel is
-       // open or one of its controls is away from its default
-      const bool shaped = param(meta::kWtPd) != 0.0 || param(meta::kWtDrive) != 0.0 || param(meta::kWtBias) != 0.0;
-      constexpr float kChevW = 6.0f, kChevGap = 3.0f;
-      const bool on = panelOpen_ || shaped;
-      const Vec2 e = button(kMoreCell, kMorePart, on, kButtonLabels - 1, kChevW + kChevGap);
-      const float cx = e.x + kChevGap + 0.5f * kChevW, dy = panelOpen_ ? -1.4f : 1.4f;
-      const Rgba col = on ? th.face.value : th.face.handle;
-      p.line({cx - 0.5f * kChevW, e.y - dy}, {cx, e.y + dy}, 1.3f, col);
-      p.line({cx, e.y + dy}, {cx + 0.5f * kChevW, e.y - dy}, 1.3f, col);
     }
     static constexpr Glyph kWarps[3] = {Glyph::Bend, Glyph::Mirror, Glyph::PulseWidth};
     const auto wm = static_cast<int32_t>(std::round(target().setting(meta::kWtWarpMode)));
@@ -1428,6 +1418,7 @@ private:
       p.line(a, b, 0.8f, gc);
       p.line(b, tip, 0.8f, gc);
     }
+    if (reorder_ && drag_ >= kKeyBase && drag_ < kGapBase) paintReorder(p, th);  // WT.6
     for (size_t k = 0; k < d.keyframes.size(); ++k) {
       const float y = posY(d.keyframes[k].position);
       const bool sel = static_cast<int32_t>(k) == selected_ && !virtual_;
@@ -1469,22 +1460,46 @@ private:
            phDriven ? th.face.valueDriven : th.face.handle);
   }
 
+  // WT.6: a reorder's drop line — across the markers and the track between the keyframes the cycle lands between (past
+  // the end one at an end) — and a hollow marker at the pointer.
+  void paintReorder(ui::FacePainter& p, const ui::Theme& th) const {
+    const auto& keys = reorderBase_.keyframes;
+    const size_t k = static_cast<size_t>(drag_ - kKeyBase);
+    std::vector<float> ys;
+    ys.reserve(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i)
+      if (i != k) ys.push_back(posY(keys[i].position));
+    if (ys.empty()) return;
+    const size_t j = std::min(reorderTo_, ys.size());
+    const float y = j == 0 ? ys.front() + 5.0f : (j == ys.size() ? ys.back() - 5.0f : 0.5f * (ys[j - 1] + ys[j]));
+    p.line({kMarkBaseX - 4.0f, y}, {kPosX + 5.0f, y}, 1.6f, th.face.value);
+    p.disc({kMarkBaseX - 4.0f, y}, 1.6f, th.face.value);
+    const float py = reorderY_;
+    const Vec2 tip{kMarkTipX, py}, a{kMarkBaseX, py - kMarkHalfH}, b{kMarkBaseX, py + kMarkHalfH};
+    p.line(tip, a, 0.9f, th.face.handle);
+    p.line(a, b, 0.9f, th.face.handle);
+    p.line(b, tip, 0.9f, th.face.handle);
+  }
+
   void paintKnobs(ui::FacePainter& p, const FaceEnv& env) {
     const ui::Theme& th = *env.theme;
-    static constexpr std::string_view kNames[3] = {"fold", "warp", "sync"};
-    for (int i = 0; i < 3; ++i) {
-      const int32_t part = kFoldPart + i;
-      const Vec2 c{kKnobX[i], kKnobY};
+    static constexpr std::string_view kNames[6] = {"fold", "warp", "sync", "pd", "drive", "bias"};
+    for (int32_t part = kFoldPart; part <= kBiasPart; ++part) {
+      const Vec2 c = knobCentre(part);
       const float t = travel(part);
-      const bool drv = driven(env, kNames[i]);
+      const bool drv = driven(env, kNames[part - kFoldPart]);
       const Rgba col = drv ? th.face.valueDriven : th.face.value;
       p.arc(c, kKnobR, knobAngle(0.0f), knobAngle(1.0f), kKnobTrackW, hovered_ == part ? th.face.hover : 0, ui::LineCap::Round);
-      const float from = part == kWarpPart ? 0.5f : 0.0f;  // warp is bipolar: from its centre
+      // warp, pd and bias are bipolar: from their centre
+      const float from = part == kWarpPart || part == kPdPart || part == kBiasPart ? 0.5f : 0.0f;
       p.arc(c, kKnobR, knobAngle(std::min(from, t)), knobAngle(std::max(from, t)), kKnobTrackW - 1.0f, col);
       const float a = knobAngle(t);
       p.line(polarAt(c, kKnobR * 0.3f, a), polarAt(c, kKnobR + kKnobTrackW * 0.5f + 1.0f, a), drag_ == part ? 2.5f : 2.0f,
              drv ? th.face.valueDriven : th.face.handle);
     }
+    // WT.6: the second row's captions (the first row has its glyphs and the warp-mode switch)
+    static constexpr std::string_view kCaptions[3] = {"pd", "drive", "bias"};
+    for (int32_t i = 0; i < 3; ++i) p.text({kKnobX[i], kCaptionY}, kCaptions[i], 7.0f, th.face.handle);
   }
 
   void paintOutputLead(ui::FacePainter& p, const FaceEnv& env) {
@@ -1512,10 +1527,11 @@ private:
     // WF.2: the curve's points are kept until what they are made of changes (the frame shown, the position, the gain,
     // the width in device px): a repaint for the voices' glow (60 a second while notes sound) re-traced 1024 samples.
     if (const float widthPx = g.w * scale; !(soundCurveKey_ == soundKey_ && soundCurveU_ == u && soundCurveW_ == widthPx &&
-                                              soundCurveGain_ == gk && !soundCurve_.empty())) {
+                                              soundCurveGain_ == gk && soundCurveTilt_ == tilt_ && !soundCurve_.empty())) {
       trace(soundCurve_, wt::kSoundPoints, widthPx, [&](uint32_t i) { return sound_[i]; },
             [&](float x, float v) { return Vec2{g.x0 + g.w * x, g.cy - gk * v}; });
       soundCurveKey_ = soundKey_;
+      soundCurveTilt_ = tilt_;
       soundCurveU_ = u;
       soundCurveW_ = widthPx;
       soundCurveGain_ = gk;
@@ -1710,7 +1726,13 @@ private:
   mutable std::vector<Vec2> curve_;
   std::vector<Vec2> soundCurve_;  // WF.2: the sounding frame's drawn points and what they were traced from
   uint64_t soundCurveKey_ = 0;
-  float soundCurveU_ = -1.0f, soundCurveW_ = 0.0f, soundCurveGain_ = 0.0f;
+  float soundCurveU_ = -1.0f, soundCurveW_ = 0.0f, soundCurveGain_ = 0.0f, soundCurveTilt_ = 0.0f;
+  float tilt_ = 0.0f;  // WT.6: the stacked display's tilt above the default view, 0 … kTiltMax degrees (view state)
+  // WT.6: a marker drag past its neighbours — the data it began with, the slot its cycle lands in, the pointer's y
+  bool reorder_ = false;
+  size_t reorderTo_ = 0;
+  float reorderY_ = 0.0f;
+  meta::WavetableData reorderBase_;
   mutable Glyphs glyphs_;
   std::vector<float> blend_;
   std::vector<float> sound_ = std::vector<float>(wt::kSoundPoints + 1, 0.0f);  // TMM.16: the sounding frame drawn
@@ -1730,8 +1752,6 @@ private:
   // drags
   int32_t drag_ = kNone;
   bool begun_ = false;
-  bool panelOpen_ = false;  // WT.3: the shaping panel (view state: not undoable)
-  bool panelOver_ = false;  // ... drawn over the face's bottom (the host has no room around it)
   float labelScale_ = -1.0f;                // WT.4: the button labels' widths (world units) at this scale
   std::array<float, kButtonLabels> labelW_{};
   bool keyFocus_ = false;     // the last press was on the face's position slider, markers or draw controls: it takes keys
@@ -1816,16 +1836,10 @@ bool WavetableFace::down(const FacePointer& e) {
   if (right && part != kHarmAmp && part != kHarmPhase) return false;  // the host's menu
   markerFocus_ = part == kPositionPart || (part >= kKeyBase && part < kGapBase);
   keyFocus_ = markerFocus_ || part == kDrawPart || (part >= kTool0 && part < kTool0 + static_cast<int32_t>(kToolCount)) ||
-              (part >= kGridPart && part <= kShiftPart) || part == kMorePart || part == kPanelPart ||
-              (part >= kPdPart && part <= kBiasPart);
+              (part >= kGridPart && part <= kShiftPart) || (part >= kPdPart && part <= kBiasPart);
   if (part < 0) return false;
   MetaTarget& tg = target();
   const meta::WavetableData& d = model_.data();
-  if (part == kPanelPart) return true;  // WT.3: the panel's body
-  if (part == kMorePart) {
-    panelOpen_ = !panelOpen_;
-    return true;
-  }
   if (part <= kBiasPart) {
     if (e.clicks >= 2) {
       if (part == kPositionPart) {
@@ -1859,8 +1873,15 @@ bool WavetableFace::down(const FacePointer& e) {
     atPosition_ = false;
     nodeSel_ = -1;  // (another keyframe's nodes)
     if (!model_.ok()) return true;
+    if (e.clicks >= 2) {  // WT.6: a double-click deletes it (never the last)
+      deleteKeyframe(static_cast<size_t>(part - kKeyBase));
+      drag_ = kNone;
+      return true;
+    }
     drag_ = part;
     dragData_ = d;
+    reorderBase_ = d;  // WT.6: what a reorder permutes
+    reorder_ = false;
     dragT_ = d.keyframes[static_cast<size_t>(selected_)].position;
     last_ = e.device;
     begun_ = false;
@@ -1970,6 +1991,16 @@ bool WavetableFace::down(const FacePointer& e) {
     return true;
   }
   if (part == kDrawPart) return drawDown(e);
+  if (part == kTiltPart) {  // WT.6: a vertical drag tilts the stack, a double-click resets (view state)
+    if (e.clicks >= 2) {
+      tilt_ = 0.0f;
+      return true;
+    }
+    drag_ = kTiltPart;
+    last_ = e.device;
+    begun_ = false;
+    return true;
+  }
   return false;  // the frame: the host's (select, move, open)
 }
 
@@ -2320,6 +2351,35 @@ bool WavetableFace::move(const FacePointer& e) {
     setView(static_cast<int64_t>(std::lround(at - scrollGrab_)), hCount_);
     return true;
   }
+  if (drag_ == kTiltPart) {  // WT.6: down tilts the view up (the full 45° over the display's height, ≥ 150 px)
+    const float dy = e.device.y - last_.y;
+    last_ = e.device;
+    const float span = std::max((kDisp.y1 - kDisp.y0) * e.pxPerUnit, 150.0f * e.uiScale);
+    tilt_ = std::clamp(tilt_ + dy / span * kTiltMax, 0.0f, kTiltMax);
+    return true;
+  }
+  if (drag_ >= kKeyBase && drag_ < kGapBase) {
+    // WT.6: the pointer past a neighbour's marker (by 4 units): a reorder — the keyframes as they were, a drop line
+    // where the cycle lands (on release, one undo step); back between them: a move again.
+    const size_t k = static_cast<size_t>(drag_ - kKeyBase);
+    const auto& keys = reorderBase_.keyframes;
+    const float u = (kDisp.y1 - e.local.y) / (kDisp.y1 - kDisp.y0);
+    constexpr float kPast = 4.0f / (kDisp.y1 - kDisp.y0);
+    const bool past = (k + 1 < keys.size() && u > keys[k + 1].position + kPast) || (k > 0 && u < keys[k - 1].position - kPast);
+    if (past && tg.editable()) {
+      if (!reorder_ && begun_) {  // the move so far is undone: the reorder is its own step
+        tg.cancel();
+        begun_ = false;
+        dragData_ = reorderBase_;
+      }
+      reorder_ = true;
+      reorderTo_ = reorderSlot(reorderBase_, k, u);
+      reorderY_ = std::clamp(e.local.y, kDisp.y0 - 6.0f, kDisp.y1 + 6.0f);
+      last_ = e.device;
+      return true;
+    }
+    reorder_ = false;
+  }
   const bool horizontal = drag_ == kPhasePart;
   const float dpx = horizontal ? e.device.x - last_.x : -(e.device.y - last_.y);
   last_ = e.device;
@@ -2409,19 +2469,19 @@ void WavetableFace::describe(int32_t part, std::string& title, std::string& body
                   value(meta::kWtPd));
   } else if (part == kDrivePart) {
     title = "Drive";
-    std::snprintf(buf, sizeof buf, "%.3f: tanh saturation after the fold, gain %.1f (+%.0f dB). Baked (live when "
-                                   "modulated). Double-click resets.",
-                  value(meta::kWtDrive), dsp::kDriveMaxGain * value(meta::kWtDrive),
-                  value(meta::kWtDrive) > 0.0 ? 20.0 * std::log10(dsp::kDriveMaxGain * value(meta::kWtDrive)) : 0.0);
+    std::snprintf(buf, sizeof buf, "%.3f: tanh saturation after the fold, gain %.1f, level-compensated (a sine keeps "
+                                   "its loudness: the knob changes the colour). Baked (live when modulated). "
+                                   "Double-click resets.",
+                  value(meta::kWtDrive), dsp::kDriveMaxGain * value(meta::kWtDrive));
   } else if (part == kBiasPart) {
     title = "Bias";
-    std::snprintf(buf, sizeof buf, "%+.3f: offsets the wave into the fold and the drive (their symmetry: even harmonics); "
-                                   "nothing while both are 0. Double-click resets.",
+    std::snprintf(buf, sizeof buf, "%+.3f: bends the wave asymmetrically (even harmonics: a sine gains its 2nd) and "
+                                   "offsets it into the fold and the drive. Baked (live when modulated). Double-click resets.",
                   value(meta::kWtBias));
-  } else if (part == kMorePart) {
-    title = "Shaping";
-    std::snprintf(buf, sizeof buf, "%s the panel with phase distortion, drive and bias (lit while it is open or one of "
-                                   "them is in use).", panelOpen_ ? "Closes" : "Opens");
+  } else if (part == kTiltPart) {
+    title = "Table";
+    std::snprintf(buf, sizeof buf, "Drag down to tilt the view (up to 45 degrees, now %.0f), up to lower it; "
+                                   "double-click resets.", static_cast<double>(tilt_));
   } else if (part == kPrintPart) {
     title = "Print";
     std::snprintf(buf, sizeof buf, "Bakes the shaping (fold, warp, sync, phase distortion, drive, bias) into this frame "
@@ -2566,6 +2626,8 @@ bool wavetableShown(const MetaFace& f, WavetableShown& out) {
   out.heard = w->shownHeard();
   out.table = w->shownTable();
   out.idleAxis = w->shownIdleAxis();
+  out.tilt = w->shownTilt();
+  out.reordering = w->shownReordering();
   out.stack.clear();
   for (uint32_t d = 0; d < w->stackFrames(); ++d) {
     const auto fr = w->stackFrame(d);

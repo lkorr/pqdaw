@@ -277,8 +277,7 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   s.bake.sync = live.sync ? 0.0f : param(kWtSync);
   s.bake.pd = live.pd ? 0.0f : param(kWtPd);  // WT.3
   s.bake.drive = live.value ? 0.0f : param(kWtDrive);
-  // (a bias without fold or drive changes nothing: 0, so the table is shared with the unbiased one)
-  s.bake.bias = live.value || (s.bake.fold == 0.0f && s.bake.drive == 0.0f) ? 0.0f : param(kWtBias);
+  s.bake.bias = live.value ? 0.0f : param(kWtBias);  // WT.6: the bias acts alone too
   s.antiderivative = adaa;  // (WT.5: every bake is full-band, so the table is pitch-independent and Print is exact)
   const double wm = kWtWarpMode < src.settings.size() ? src.settings[kWtWarpMode] : kSettings[kWtWarpMode].def;
   const auto mode = static_cast<uint32_t>(std::clamp(std::isfinite(wm) ? std::round(wm) : 0.0, 0.0, 2.0));

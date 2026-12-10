@@ -226,7 +226,7 @@ TEST_CASE("render: panel-rich-elements — every rich element alone on a panel, 
       el(1, "harmonics", 8, 8, 184, 42, doc::dataBinding(wt)),
       el(2, "drawtools", 8, 60, 188, 21, doc::dataBinding(wt)),
       el(3, "warpmode", 8, 90, 136, 16, doc::dataBinding(wt)),
-      el(10, "wtbuttons", 440, 12, 44, 48, doc::dataBinding(wt)),  // WT.4
+      el(10, "wtbuttons", 440, 12, 44, 33, doc::dataBinding(wt)),  // WT.4 (WT.6: Print and os)
       el(4, "wavetable", 8, 116, 192, 100, doc::dataBinding(wt)),
       el(5, "envelope", 212, 8, 178, 116, doc::dataBinding(env)),
       el(6, "meter", 400, 12, 24, 108, doc::signalBinding(wt, "out")),
@@ -661,18 +661,18 @@ TEST_CASE("engine elements: the Noise panel's Clock chip and Colour knob — rea
   CHECK(u.setting("clock") == 0.0);
 }
 
-TEST_CASE("engine elements (WT.4): the Wavetable module's button stack — Shape opens the shaping panel, its Drive knob "
-          "drags in one step, Print bakes it and resets it — real dispatch") {
+TEST_CASE("engine elements (WT.6): the Wavetable module's second knob row — its Drive knob drags in one step, Print "
+          "bakes it and resets it; the stack has no Shape button — real dispatch") {
   EngineUi u(doc::ModuleKind::Wavetable);
   const doc::EngineRoles& r = u.m.of(doc::ModuleKind::Wavetable);
   REQUIRE(u.node(r.group).groupPanel);
   const meta::Type& type = meta::wavetableType();
   auto drive = [&] { return doc::metaParamValue(u.dev(r.engine), "", type, meta::kWtDrive); };
   const size_t h0 = u.history();
-  u.d.click(u.at(r.group, {180.0f, 233.5f}));  // Shape (the bottom of the stack)
+  u.d.click(u.at(r.group, {180.0f, 233.5f}));  // where the Shape button was: nothing
   for (int i = 0; i < 3; ++i) u.d.step();
   CHECK(u.history() == h0);
-  const Vec2 k = u.at(r.group, {89.0f, 248.0f + 3.0f + 22.0f});  // the panel's Drive knob, under the module
+  const Vec2 k = u.at(r.group, {89.0f, 259.0f});  // the second row's Drive knob
   u.d.drag(k, {k.x, k.y - 30.0f}, 6);
   u.d.step();
   CHECK(u.history() == h0 + 1);

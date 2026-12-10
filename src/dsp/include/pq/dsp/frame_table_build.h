@@ -110,10 +110,9 @@ struct FrameBake {
   float sync = 0;   // [0, 1]
   float pd = 0;     // [−1, 1] (WT.3)
   float drive = 0;  // [0, 1]
-  float bias = 0;   // [−1, 1]: acts only with fold or drive
-  // WT.3: a bias without fold or drive changes nothing (shapeValue's identity): not active.
+  float bias = 0;   // [−1, 1] (WT.6: its own asymmetry, and the offset into fold / drive)
   bool active() const noexcept {
-    return warp != 0.0f || fold != 0.0f || sync != 0.0f || pd != 0.0f || drive != 0.0f;
+    return warp != 0.0f || fold != 0.0f || sync != 0.0f || pd != 0.0f || drive != 0.0f || bias != 0.0f;
   }
   Shaping shaping() const noexcept { return {warpMode, warp, fold, sync, pd, drive, bias}; }
 };

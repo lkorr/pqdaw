@@ -4710,6 +4710,7 @@ Context: MX.24: the canvas gestures work while an equation is edited, "over the 
 editor bubble (220 px tall) scrolls its own lines with the wheel. Options: (a) the plain wheel over the bubble pans the
 canvas always (a long program cannot be scrolled with the wheel); (b) it scrolls the bubble while its lines overflow,
 else pans the canvas; Ctrl+wheel and the middle button always go to the canvas. Taken: (b).
+
 ## Q?-SI.4-b · A one-signal engine mixed back into the voices (Convolution Reverb in a poly group)
 Context: SI.4 makes a member of an instrument group run once when it can only make one signal (the convolve, widen,
 crossover atoms: the voices are summed into it). A module built entirely of such members after that point (Stereo
@@ -4722,3 +4723,15 @@ modulation reaches it, e.g. an Envelope into a VCA after the mix); (b) per-voice
 exact, ~16x the CPU and memory); (c) refuse / warn when a one-signal engine sits inside an instrument group; (d) leave
 the broadcast rule (documented) and place reverbs after the group. Taken: none yet (d is the state), not decided by
 the worker because (a) changes the broadcast rule every instrument relies on.
+
+## Q?-WT.6-a · Wavetable markers: what a reorder moves, and the display drag
+Context: WT.6 (user 2026-12-10): "drag a marker past its neighbours to REORDER keyframes (sine – triangle – square: drag
+triangle past square → sine – square – triangle)". Keyframes are (position, cycle) pairs and the last one usually sits
+at position 1, so a marker cannot move past it by position. Options: (a) the CYCLES move between the slots, the
+positions and the gap modes stay where they are (the user's example exactly, the table's timing unchanged); (b) the
+dragged keyframe takes a new position beyond the neighbour (impossible past an end at 0 / 1). Taken: (a) — a reorder
+starts when the pointer passes a neighbour's marker by 4 units (the move so far is undone: the reorder is its own
+undo step), a drop line shows the slot, release commits; back between the neighbours it is a move again. Also: the
+stacked display (no draw tool) now takes a vertical drag as TILT (down raises the view, 0 … +45°, double-click resets,
+view state), so a press on the display no longer selects / moves the Wavetable module in the patch canvas (its frame,
+header and other empty face areas still do). Say if the drag direction should be reversed.

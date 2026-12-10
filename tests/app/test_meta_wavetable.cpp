@@ -1276,7 +1276,7 @@ TEST_CASE("meta faces: golden meta-wavetable-voices — eight engine voices, eac
   REQUIRE(tex.ok());
   const ui::PaintResources res = ui::paintResources(*tex);
   constexpr float kScale = 3.0f;  // zoom 1.5 at 2x
-  const auto w = static_cast<uint32_t>(std::ceil(204.0f * kScale + 32.0f)), h = static_cast<uint32_t>(std::ceil(248.0f * kScale + 32.0f));
+  const auto w = static_cast<uint32_t>(std::ceil(204.0f * kScale + 32.0f)), h = static_cast<uint32_t>(std::ceil(292.0f * kScale + 32.0f));  // WT.6: 204 × 292
   ui::DrawList dl;
   dl.reset(w, h);
   dl.addRectFilled({0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)}, res.theme->circuit.background);

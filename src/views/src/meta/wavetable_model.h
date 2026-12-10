@@ -157,7 +157,8 @@ private:
   double readAt(double u, double phase, uint32_t level) const noexcept;  // the read at u, live controls applied
   void curveAt(double u, std::span<float> out) const;  // the curve at u: 2048 reads at the level, smoothed
   bool liveActive() const noexcept {
-    return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f || live_.pd != 0.0f || live_.drive != 0.0f;
+    return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f || live_.pd != 0.0f || live_.drive != 0.0f ||
+           live_.bias != 0.0f;  // WT.6: the bias acts alone
   }
   std::span<const float> sharp(uint32_t frame);
   std::shared_ptr<const dsp::FrameTable> table_;

@@ -362,6 +362,31 @@ TEST_CASE("MD.4 rings everywhere: every built-in module's automatable controls t
   CHECK_MESSAGE(failed.empty(), failed.size() << " controls without a working range ring:" << s.str());
 }
 
+// WT.6 (docs/plans/WT.md "WT.6" 2): the Wavetable's second knob row — pd / drive / bias were in a popup panel and took
+// no cables; now each takes a cable dragged from an LFO (a Depth 0.5 cable into the engine's param: the audio-rate
+// response is the app's mod-all sweep) and shows its ring (drag = depth, Alt+click = polarity) at zoom 1 and 2.
+TEST_CASE("MD.4 rings (WT.6): the Wavetable's pd / drive / bias take a dropped LFO cable and show its ring — real dispatch") {
+  const doc::ModuleInfo* wt = nullptr;
+  for (const doc::ModuleInfo& m : doc::moduleInfos())
+    if (m.key == "wavetable") wt = &m;
+  REQUIRE(wt != nullptr);
+  std::vector<std::string> failed;
+  Probe p(*wt, failed);
+  const auto cs = p.controls();
+  int checked = 0;
+  for (const char* name : {"pd", "drive", "bias"}) {
+    CAPTURE(name);
+    const auto c = std::find_if(cs.begin(), cs.end(), [&](const auto& k) { return k.b.name == name; });
+    REQUIRE_MESSAGE(c != cs.end(), "no " << name << " control on the Wavetable's panel");
+    p.check(*c);
+    ++checked;
+  }
+  std::ostringstream s;
+  for (const std::string& f : failed) s << "; " << f;
+  CHECK_MESSAGE(failed.empty(), s.str());
+  CHECK(p.covered == checked);
+}
+
 namespace {
 
 // Module `key`'s panel alone (2×), Depth cables from an LFO into the controls `wire` picks, nothing selected (MD.3: the

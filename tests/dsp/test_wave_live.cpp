@@ -11,6 +11,7 @@
 // those measurements with a 2 dB margin (a regression shows), not the plan's targets where those are not reached.
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -61,6 +62,9 @@ const Static kStatics[] = {
     {"drive 0.3", WarpMode::Bend, 0, 0, 0, 0, 0.3},
     {"fold 0.05 + bias 0.4", WarpMode::Bend, 0, 0.05, 0, 0, 0, 0.4},
     {"mirror 0.5 + pd -0.5 + drive 0.15 + bias -0.3", WarpMode::Mirror, 0.5, 0, 0, -0.5, 0.15, -0.3},
+    // WT.6: the bias alone (its own bend), the level-compensated drive at full
+    {"bias 0.6", WarpMode::Bend, 0, 0, 0, 0, 0, 0.6},
+    {"drive 1", WarpMode::Bend, 0, 0, 0, 0, 1.0},
 };
 LiveRegion staticRegion(const Static& c, uint32_t os, double sr, bool corr) {
   LiveRegion r(os, sr, c.mode, corr, constant(c.warp), constant(c.fold), constant(c.sync));
@@ -106,8 +110,8 @@ std::vector<AliasCase> aliasCases(double fm) {
       {"sync", WarpMode::Bend, constant(0), constant(0), sine(0.5, 0.5, fm), true},
       // bug-wavetable: the whole new range (θ 0 … 12π) swept at audio rate
       {"fold 0-1", WarpMode::Bend, constant(0), sine(0.5, 0.5, fm), constant(0), false},
-      // WT.3: phase distortion swept over its whole range, the drive over 0 … 0.5 (g ≤ 8), the bias over ±1 into a
-      // fold of 1/30 (θ = 0.4π)
+      // WT.3: phase distortion swept over its whole range, the drive over 0 … 0.5 (WT.6: g ≤ 5), the bias over ±1
+      // into a fold of 1/30 (θ = 0.4π; WT.6: and its own quadratic bend)
       {"pd", WarpMode::Bend, constant(0), constant(0), constant(0), true, sine(1.0, 0.0, fm)},
       {"drive", WarpMode::Bend, constant(0), constant(0), constant(0), false, constant(0), sine(0.25, 0.25, fm)},
       {"bias", WarpMode::Bend, constant(0), constant(1.0 / 30.0), constant(0), false, constant(0), constant(0),
@@ -253,6 +257,48 @@ TEST_CASE("wavetable_live (WT.5): the full-band bake vs the live path for the fu
     }
 }
 
+// WT.6: each shaper changes a plain sine on its own (the user's criterion), and the drive changes the colour, not the
+// level: a sine table baked with one control, read at 750 Hz (bin-exact), its harmonics against the fundamental.
+TEST_CASE("wavetable (WT.6): pd, drive and bias each change a plain sine alone; the drive keeps the sine's level") {
+  constexpr uint32_t N = 1u << 14, k0 = 256;  // 750 Hz
+  auto harmonics = [&](FrameBake bake) {
+    const std::vector<double> a = bakedAmplitudes({ftfix::basic(BasicCycle::Sine)}, kSr, bake, k0, N);
+    double rms2 = 0.0;
+    for (uint32_t h = 1; h * k0 <= N / 2; ++h) rms2 += 0.5 * a[h * k0] * a[h * k0];
+    // the fundamental, harmonics 2 and 3 relative to it (dB), the RMS (dB re a full-scale sine), harmonic 7 (dB)
+    const double a1 = a[k0];
+    auto rel = [&](uint32_t h) { return 20.0 * std::log10(a[h * k0] / a1 + 1e-12); };
+    return std::array<double, 5>{a1, rel(2), rel(3), 10.0 * std::log10(rms2 / 0.5), rel(7)};
+  };
+  const auto dry = harmonics({});
+  CHECK(dry[1] < -100.0);
+  CHECK(dry[2] < -100.0);
+  FrameBake pd;
+  pd.pd = 0.5f;
+  const auto p = harmonics(pd);
+  MESSAGE("pd 0.5: H2 " << p[1] << " dB, H3 " << p[2] << " dB");
+  CHECK(p[1] > -20.0);  // the CZ squeeze: every harmonic, the 2nd strongly
+  FrameBake bias;
+  bias.bias = 0.5f;
+  const auto b = harmonics(bias);
+  MESSAGE("bias 0.5 alone: H2 " << b[1] << " dB, H3 " << b[2] << " dB");
+  CHECK(b[1] == doctest::Approx(20.0 * std::log10(0.25)).epsilon(0.01));  // exactly b/2: −12 dB at 0.5
+  CHECK(b[2] < -100.0);  // a quadratic: the 2nd harmonic only
+  double lastH7 = -400.0;
+  for (const float d : {0.1f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+    FrameBake drive;
+    drive.drive = d;
+    const auto r = harmonics(drive);
+    MESSAGE("drive " << d << ": H3 " << r[2] << " dB, H7 " << r[4] << " dB, level " << r[3] << " dB re the dry sine");
+    CHECK(r[4] > lastH7 + 1.0);         // richer at every step (the colour moves over the whole knob)
+    CHECK(std::fabs(r[3]) <= 0.3);      // the level stays (WT.3's peak-normalised tanh rose by up to 2.8 dB)
+    CHECK(r[1] < -100.0);               // odd: no even harmonics without a bias
+    lastH7 = r[4];
+  }
+  CHECK(lastH7 > -20.0);
+  CHECK(lastH7 < -17.0);  // rich, not a square (a square's 7th: −16.9 dB)
+}
+
 TEST_CASE("wavetable_live: the bake stays alias-free (bin-exact reads, ≤ −100 dBFS below 20 kHz)") {
   constexpr uint32_t N = 1u << 15;
   pq::test::AliasMeter meter(N);
@@ -330,10 +376,12 @@ TEST_CASE("wavetable_live: the alias proof against the 64x reference (48 kHz, 17
               // the reference sampled at ×4 / ×8 (−64 / −75 dBFS: that sampling's own folding — QUESTIONS
               // Q?-bug-wavetable-a); the bound guards the kernel against it
               {"fold 0-1", 4, -63}, {"fold 0-1", 8, -74},
-              // WT.3 (measured −63.8 / −71.2, −90.4 / −102.2, −95.7 / −110.1 dBFS): phase distortion swept over its
-              // whole range at 2 kHz is an FM of the read at full depth; its auto factor is ×16 (a live pd takes
-              // sync along), measured below
-              {"pd", 4, -62}, {"pd", 8, -70}, {"drive", 4, -89}, {"drive", 8, -100}, {"bias", 4, -94}, {"bias", 8, -108}});
+              // WT.3 (measured −63.8 / −71.2 dBFS): phase distortion swept over its whole range at 2 kHz is an FM of
+              // the read at full depth; its auto factor is ×16 (a live pd takes sync along), measured below. WT.6
+              // (measured): the level-compensated drive −95.2 / −110.7; the bias, now also bending the saw itself
+              // (a band ×2) while swept over ±1 at 2 kHz, −88.1 / −99.8 — what sampling the reference at ×4 / ×8
+              // folds (−88.1 / −99.8): the kernel adds nothing
+              {"pd", 4, -62}, {"pd", 8, -70}, {"drive", 4, -94}, {"drive", 8, -109}, {"bias", 4, -87}, {"bias", 8, -99}});
 }
 
 TEST_CASE("wavetable_live (WT.3): phase distortion swept at audio rate, at its auto factor x16") {

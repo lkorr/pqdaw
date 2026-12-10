@@ -303,7 +303,16 @@ double valueStageD(const ValueShape& vs, double v, double* dydv) noexcept {
     if (dydv) *dydv = 1.0;
     return v;
   }
-  double u = v + vs.bias, d = 1.0;
+  double u = v, d = 1.0;
+  if (vs.bias != 0.0) {  // WT.6: the bias's own asymmetry
+    d = (1.0 + 2.0 * vs.bias * v) * vs.biasNorm;
+    u = (v + vs.bias * (v * v - 0.5)) * vs.biasNorm;
+  }
+  if (!vs.core()) {
+    if (dydv) *dydv = d;
+    return u;
+  }
+  u += vs.bias;
   if (vs.fold.theta != 0.0) {
     d *= vs.fold.theta * std::cos(vs.fold.theta * u) * vs.fold.norm;
     u = std::sin(vs.fold.theta * u) * vs.fold.norm;
@@ -347,8 +356,8 @@ LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side, double pd) n
 
 double liveSpeedScale(double fold, double drive, double bias) noexcept {
   const double f = clampD(fold, 0.0, 1.0), g = kDriveMaxGain * clampD(drive, 0.0, 1.0);
-  const double b = f != 0.0 || g != 0.0 ? std::fabs(clampD(bias, -1.0, 1.0)) : 0.0;
-  return kLiveBandScale * (1.0 + kFoldMaxTheta * f * (1.0 + b)) * (1.0 + g);
+  const double b = std::fabs(clampD(bias, -1.0, 1.0));
+  return kLiveBandScale * (1.0 + kFoldMaxTheta * f * (1.0 + b)) * (1.0 + g) * (1.0 + b);  // WT.6: × the bias's 1 + |b|
 }
 
 float liveRepIncrement(const FrameTableView& t, float baseInc) noexcept {
@@ -434,24 +443,31 @@ __forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typ
     const F norm = S::select(soft, S::div(S::set(1.0f), S::exactSin(theta)), S::set(1.0f));
     u = S::select(S::eq(theta, S::zero()), u, S::mul(S::exactSin(S::mul(theta, u)), norm));
   }
-  if (driveOn) {
+  if (driveOn) {  // WT.6: k(g)·tanh(g·u), k(g) = √(1 + g²/2)/g (wave_warp.h driveNorm)
     const F off = S::eq(g, S::zero());
-    const F gn = S::div(S::set(1.0f), S::exactTanh(S::select(off, S::set(1.0f), g)));
+    const F gs = S::select(off, S::set(1.0f), g);
+    const F gn = S::div(S::sqrt(S::fma(S::mul(gs, gs), S::set(0.5f), S::set(1.0f))), gs);
     u = S::select(off, u, S::mul(S::exactTanh(S::mul(g, u)), gn));
   }
   return u;
 }
-// The whole value stage: core(v + bias) − core(bias) (the bias only with biasOn).
+// The whole value stage (wave_warp.h shapeValue): WT.6 the bias's asymmetry w = (v + b·(v² − ½))/(1 + |b|/2) (with
+// biasOn), then with fold or drive core(w + b) − core(b).
 template <class S>
 __forceinline typename S::F valueStageS(typename S::F v, typename S::F theta, typename S::F g, typename S::F bias,
                                         bool foldOn, bool driveOn, bool biasOn) noexcept {
   if (!biasOn) return valueCoreS<S>(v, theta, g, foldOn, driveOn);
-  return S::sub(valueCoreS<S>(S::add(v, bias), theta, g, foldOn, driveOn), valueCoreS<S>(bias, theta, g, foldOn, driveOn));
+  const auto norm = S::div(S::set(1.0f), S::fma(S::abs(bias), S::set(0.5f), S::set(1.0f)));
+  const auto w = S::mul(S::fma(bias, S::fma(v, v, S::set(-0.5f)), v), norm);
+  if (!foldOn && !driveOn) return w;
+  return S::sub(valueCoreS<S>(S::add(w, bias), theta, g, foldOn, driveOn), valueCoreS<S>(bias, theta, g, foldOn, driveOn));
 }
-// The value stage's band spread (wave_live.h liveSpeedScale without kLiveBandScale): (1 + θ·(1 + |bias|))·(1 + g).
+// The value stage's band spread (wave_live.h liveSpeedScale without kLiveBandScale):
+// (1 + θ·(1 + |bias|))·(1 + g)·(1 + |bias|) (WT.6: the bias's quadratic).
 template <class S>
 __forceinline typename S::F valueSpreadS(typename S::F theta, typename S::F g, typename S::F bias) noexcept {
-  return S::mul(S::fma(theta, S::add(S::set(1.0f), S::abs(bias)), S::set(1.0f)), S::add(S::set(1.0f), g));
+  const auto b1 = S::add(S::set(1.0f), S::abs(bias));
+  return S::mul(S::mul(S::fma(theta, b1, S::set(1.0f)), S::add(S::set(1.0f), g)), b1);
 }
 // Phase distortion of a tap: a + pd·sin(2πa)/(2π); *slope = 1 + pd·cos(2πa); *dadp = sin(2πa)/(2π).
 template <class S>
@@ -729,7 +745,7 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
       gain = S::mul(drive, S::set(static_cast<float>(kDriveMaxGain)));
     }
     if (a.biasOn) bias = control<S>(a.in[7], splBit(a.spl, 7), st.prevCtl[kCtlBias], primed, f, rampT, -1.0f, 1.0f);
-    if (a.foldOn || a.driveOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
+    if (a.foldOn || a.driveOn || a.biasOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
     const F incRep = S::gather(t.bucketTop, detail::ft::levelBucket<S>(S::mul(inc, osF)));
     const F rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));  // base-rate ψ per sample (signed)
@@ -748,7 +764,7 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
         v = S::fma(mix, S::sub(vb, v), v);
       }
     }
-    const F y = valueStageS<S>(v, theta, gain, bias, a.foldOn, a.driveOn, a.biasOn && (a.foldOn || a.driveOn));
+    const F y = valueStageS<S>(v, theta, gain, bias, a.foldOn, a.driveOn, a.biasOn);
     if constexpr (kCorr) {
       float* slot = st.ring[st.ringPos];
       S::store(slot, S::add(S::load(slot), y));

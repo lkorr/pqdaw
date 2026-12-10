@@ -172,7 +172,7 @@ TEST_CASE("Wavetable Synth: in the project patch view (closed at the notes), a c
   d.tree().setRoot(std::make_unique<Widget>());
 }
 
-TEST_CASE("Wavetable Synth (WT.4): in its embedded Wavetable panel the Shape button opens the shaping panel, a drag on its "
+TEST_CASE("Wavetable Synth (WT.4, WT.6): in its embedded Wavetable panel a drag on the second row's "
           "Drive knob is one step, Print bakes it into the frame and resets it — real dispatch") {
   FakeTransport port;
   ViewContext ctx{port};
@@ -226,12 +226,8 @@ TEST_CASE("Wavetable Synth (WT.4): in its embedded Wavetable panel the Shape but
   };
   CHECK_FALSE(f->popupRect().has_value());
   const size_t h0 = ctx.store().history().cursor();
-  d.click(at(180.0f, 233.5f));  // Shape (the bottom of the button stack)
-  for (int i = 0; i < 3; ++i) d.step();
-  CHECK(ctx.store().history().cursor() == h0);  // view state
-  REQUIRE(f->popupRect().has_value());
-  // Drive (the panel's middle knob, under the face): up 30 px — one step.
-  const Vec2 k = at(89.0f, 248.0f + 3.0f + 22.0f);
+  // Drive (WT.6: the second knob row's middle knob): up 30 px — one step.
+  const Vec2 k = at(89.0f, 259.0f);
   d.drag(k, {k.x, k.y - 30.0f}, 6);
   d.step();
   CHECK(ctx.store().history().cursor() == h0 + 1);

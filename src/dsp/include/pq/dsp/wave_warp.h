@@ -33,10 +33,13 @@
 //               each tap. Periodic and C∞ (a(0) = 0, a(½) = ½, a(1) = 1; slope 1 + pd·cos(2πa) ∈ [0, 2], the same
 //               at both ends), so it adds no breakpoint: pd > 0 hurries both ends of the cycle and lingers at its
 //               middle, pd < 0 the reverse.
-//   shapeValue  WT.3, the value stage: u = v + bias; u = fold(u) (below); u = tanh(g·u)/tanh(g), g = 16·drive (a
-//               saturation, ±1 → ±1, the identity at drive 0); out = u − (the same of `bias` alone), so the bias
-//               (−1 … 1, the folder's / saturator's symmetry: even harmonics) never adds DC at silence and does
-//               nothing while fold and drive are 0. Smooth: no breakpoint.
+//   shapeValue  WT.3 / WT.6, the value stage: w = (v + bias·(v² − ½)) / (1 + |bias|/2) (WT.6: the bias's own
+//               asymmetry on the wave — a quadratic bend: on a full-scale sine exactly a DC-free 2nd harmonic, −6 dB
+//               at |bias| = 1, peaks kept within ±1; it doubles the band at most); then, with fold or drive on,
+//               u = w + bias (the offset into them: their symmetry), u = fold(u) (below), u = k(g)·tanh(g·u)
+//               (WT.6: the drive, g = 10·drive, k(g) = √(1 + g²/2)/g keeps a full-scale sine's RMS within 0.3 dB of
+//               the dry one — the knob changes the colour, not the level; the identity as g → 0), and
+//               out = u − (the same of `bias` alone), so the offset never adds DC at silence. Smooth: no breakpoint.
 //   foldValue   fold ∈ [0, 1], θ = 12π·fold: v → sin(θ·v)/sin(θ) while θ < π/2 (a soft saturation that keeps ±1 at
 //               ±1 and tends to v as θ → 0), sin(θ·v) above (folding: up to 24 folds of a full-scale input at fold = 1;
 //               bug-wavetable: 3× TMM.1's 4π — the param's knob curve puts the old range in the lower half,
@@ -56,7 +59,7 @@ inline constexpr double kSyncMaxRatio = 16.0;      // s at sync = 1
 inline constexpr double kBendMaxSlope = 4.0;       // c at warp = −1 (1/c at +1)
 inline constexpr double kPulseMinWidth = 1.0 / 32.0;
 inline constexpr double kFoldMaxTheta = 12.0 * std::numbers::pi;
-inline constexpr double kDriveMaxGain = 16.0;  // WT.3: g at drive = 1 (+24 dB into tanh)
+inline constexpr double kDriveMaxGain = 10.0;  // WT.6: g at drive = 1 (+20 dB into tanh; WT.3 had 16, peak-normalised)
 
 template <class T>
 struct WarpTaps {
@@ -128,14 +131,22 @@ inline T pdPhase(T a, A pd) noexcept {
   return a + sin(a * T(k2Pi)) * T(static_cast<double>(pd) / k2Pi);
 }
 
+// WT.6: the drive's level compensation k(g) = √(1 + g²/2)/g (a full-scale sine's RMS through k·tanh(g·v) stays
+// within 0.3 dB of the sine's; → 1/g as g → 0). One sqrt and one divide: cheap enough per sample on the live path.
+inline double driveNorm(double g) noexcept { return std::sqrt(1.0 + 0.5 * g * g) / g; }
+// WT.6: the bias's own asymmetry's normalisation 1/(1 + |bias|/2) (the bent wave's peaks within ±1).
+inline double biasNorm(double bias) noexcept { return 1.0 / (1.0 + 0.5 * std::fabs(bias)); }
+
 // WT.3: the value stage's constants for an amount set (once per block / bake).
 struct ValueShape {
   FoldShape fold;        // θ = 0: no fold
   double gain = 0;       // g (0: no drive)
-  double gainNorm = 1;   // 1 / tanh(g)
+  double gainNorm = 1;   // k(g) (WT.6: driveNorm)
   double bias = 0;
-  double offset = 0;     // the stage's value at v = 0 (subtracted): 0 without a bias
-  bool identity() const noexcept { return fold.theta == 0.0 && gain == 0.0; }  // (a bias alone does nothing)
+  double biasNorm = 1;   // WT.6: 1/(1 + |bias|/2)
+  double offset = 0;     // the core's value at the bias alone (subtracted)
+  bool core() const noexcept { return fold.theta != 0.0 || gain != 0.0; }  // fold or drive on
+  bool identity() const noexcept { return !core() && bias == 0.0; }
 };
 template <class T>
 inline T shapeValueCore(T u, const ValueShape& s) noexcept {
@@ -149,17 +160,19 @@ inline ValueShape valueShape(double fold, double drive, double bias) noexcept {
   ValueShape s;
   s.fold = fold != 0.0 ? foldShape(fold) : FoldShape{};
   s.gain = kDriveMaxGain * drive;
-  s.gainNorm = s.gain != 0.0 ? 1.0 / std::tanh(s.gain) : 1.0;
-  if (!s.identity()) {
-    s.bias = bias;
-    s.offset = bias != 0.0 ? shapeValueCore(bias, s) : 0.0;
-  }
+  s.gainNorm = s.gain != 0.0 ? driveNorm(s.gain) : 1.0;
+  s.bias = bias;
+  s.biasNorm = biasNorm(bias);
+  s.offset = bias != 0.0 && s.core() ? shapeValueCore(bias, s) : 0.0;
   return s;
 }
 template <class T>
 inline T shapeValue(T v, const ValueShape& s) noexcept {
   if (s.identity()) return v;
-  return shapeValueCore(v + T(s.bias), s) - T(s.offset);
+  T w = v;
+  if (s.bias != 0.0) w = (v + T(s.bias) * (v * v - T(0.5))) * T(s.biasNorm);
+  if (!s.core()) return w;
+  return shapeValueCore(w + T(s.bias), s) - T(s.offset);
 }
 
 // WT.3: every control in one place, and the composed read's taps / value stage (the order at the top).

@@ -9,7 +9,8 @@
 //   ψ = frac(φ·s), s = 1 + 15·sync;  taps a (and b, Mirror) = warpPhase(mode, ψ, warp), then (WT.3) pdPhase(·, pd);
 //   v = (1 − m)·x(a) + m·x(b) (m = |warp| in Mirror, else 0);  y = shapeValue(v, valueShape(fold, drive, bias)).
 // WT.3: pd multiplies a tap's slope by 1 + pd·cos(2πa) (its level speed) and, modulated, moves the read by
-// ∂a/∂pd·Δpd; the value stage widens the band by (1 + θ·(1 + |bias|))·(1 + g) (liveSpeedScale). Each of pd, drive and
+// ∂a/∂pd·Δpd; the value stage widens the band by (1 + θ·(1 + |bias|))·(1 + g)·(1 + |bias|) (liveSpeedScale; WT.6: the
+// last factor is the bias's own quadratic). Each of pd, drive and
 // bias costs nothing in a block where it is a param that is 0 and was 0 (the fold's rule). Neither adds an event: the
 // corrections evaluate them through liveValueAtPsi.
 // Controls are clamped to their ranges (warp [−1, 1], fold and sync [0, 1]); `mode` is a const (0 Bend, 1 Mirror,
@@ -138,7 +139,7 @@ struct LiveTaps {
 LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side, double pd = 0.0) noexcept;
 // The factor a tap's base-rate speed is multiplied by before its level is chosen: kLiveBandScale times the value
 // stage's spread — the fold's 1 + θ·(1 + |bias|) (a sine folder widens its input's band about θ times its input's
-// range) times the drive's 1 + g (WT.3: tanh(g·u) about that much).
+// range) times the drive's 1 + g (WT.3: tanh(g·u) about that much) times the bias's 1 + |bias| (WT.6: its quadratic).
 inline constexpr double kLiveBandScale = 0.5;
 double liveSpeedScale(double fold, double drive = 0.0, double bias = 0.0) noexcept;
 inline double liveSpeedScale(const LiveControls& c) noexcept { return liveSpeedScale(c.fold, c.drive, c.bias); }

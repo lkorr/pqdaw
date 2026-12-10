@@ -6,8 +6,7 @@
 //   wavetable    the table display: the stacked frames, the highlighted frame and the voices' dots (draw mode's cycle and
 //                grid), the position slider with the keyframe markers and the gap glyphs
 //   warpmode     the warp-mode glyph switch (with the fold / sync glyphs of that row)
-//   wtbuttons    WT.4: the button stack right of the knobs: Print, the oversampling cell, the shaping panel's toggle
-//                (the shaping panel floats from this section: MetaFace::popupOwner)
+//   wtbuttons    WT.4: the button stack right of the knobs: Print, the oversampling cell
 //   envelope     the envelope editor: the shape, its breakpoints and bends, the voices' dots
 //   scope        the oscilloscope (chips, trace, measurement, settings sheet); bound to several signals: the trace scope
 //                (MX.3, trace_element.cpp)
@@ -135,7 +134,7 @@ constexpr Section kSections[] = {
     {"harmonics", "Harmonic Editor", "wavetable", {10.0f, 34.0f, 194.0f, 76.0f}},
     {"wavetable", "Table Display", "wavetable", {8.0f, 76.0f, 200.0f, 176.0f}},
     {"warpmode", "Warp Mode", "wavetable", {20.0f, 225.0f, 156.0f, 241.0f}},
-    {"wtbuttons", "Print / Oversampling / Shaping", "wavetable", {158.0f, 194.0f, 202.0f, 242.0f}},  // WT.4: the stack
+    {"wtbuttons", "Print / Oversampling", "wavetable", {158.0f, 194.0f, 202.0f, 227.0f}},  // WT.4: the stack
     {"envelope", "Envelope Editor", "envelope", {6.0f, 6.0f, 184.0f, 122.0f}},
     {"scope", "Oscilloscope", "oscilloscope", {0.0f, 0.0f, 260.0f, 160.0f}, true},
     {"spectrum", "Spectrum", "spectrum", {0.0f, 0.0f, 240.0f, 150.0f}, true},
@@ -301,14 +300,14 @@ public:
 
   // ---- the face's floating popup (an analyser's settings sheet beside it), at this section's fit ----
   std::optional<Rect> popupRect() const noexcept override {
-    if (!face_ || !ownsPopup()) return std::nullopt;
+    if (!face_) return std::nullopt;
     const std::optional<Rect> r = face_->popupRect();
     if (!r) return std::nullopt;
     const Fit f = fit();
     return Rect{f.ox + (r->x0 - r_.x0) * f.k, f.oy + (r->y0 - r_.y0) * f.k, f.ox + (r->x1 - r_.x0) * f.k, f.oy + (r->y1 - r_.y0) * f.k};
   }
   void paintPopup(ui::FacePainter& p, const ElementEnv& env) override {
-    if (!face_ || env.theme == nullptr || !ownsPopup()) return;
+    if (!face_ || env.theme == nullptr) return;
     const Fit f = fit();
     const ui::FaceTransform& t = p.transform();
     ui::FacePainter q = p.at({{t.origin.x + (f.ox - r_.x0 * f.k) * t.scale, t.origin.y + (f.oy - r_.y0 * f.k) * t.scale}, t.scale * f.k});
@@ -396,17 +395,12 @@ private:
   }
   Vec2 toFace(Vec2 l, const Fit& f) const noexcept { return {r_.x0 + (l.x - f.ox) / f.k, r_.y0 + (l.y - f.oy) / f.k}; }
   bool inside(Vec2 fl) const noexcept { return fl.x >= r_.x0 && fl.x <= r_.x1 && fl.y >= r_.y0 && fl.y <= r_.y1; }
-  // WT.4: the face's popup is this section's to show (its opener is inside it, or the face names none).
-  bool ownsPopup() const noexcept {
-    const std::optional<Vec2> o = face_->popupOwner();
-    return !o || inside(*o);
-  }
   // The face's part under element-local `l` inside the section (kNone: none of the section's; the frame counts only
   // for a display, whose plot is the frame of its face).
   int32_t part(Vec2 l, float ppu) const noexcept {
     if (!face_) return Face::kNone;
     const Vec2 fl = toFace(l, fit());
-    if (const std::optional<Rect> pop = face_->popupRect(); pop && ownsPopup() && fl.x >= pop->x0 && fl.x <= pop->x1 && fl.y >= pop->y0 && fl.y <= pop->y1)
+    if (const std::optional<Rect> pop = face_->popupRect(); pop && fl.x >= pop->x0 && fl.x <= pop->x1 && fl.y >= pop->y0 && fl.y <= pop->y1)
       return face_->hitTest(fl, ppu);  // (the face's open popup reaches outside the section)
     if (!inside(fl)) return Face::kNone;
     const int32_t p = face_->hitTest(fl, ppu);

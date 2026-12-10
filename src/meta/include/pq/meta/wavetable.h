@@ -13,9 +13,9 @@
 //            fold      0 … 1   ┐ bakeable: a static value is baked into the table (dsp/wave_warp.h formulas); a drag
 //            warp     −1 … 1   │ rebuilds the table off-thread and crossfades it in, never a compile. TMM.8: a
 //            sync      0 … 1   │ modulated one (a lane, a wire, a macro) runs on the live path (TX.mod-all: in
-//            pd       −1 … 1   │ either mode). WT.3, the face's shaping section: pd (phase distortion), drive
-//            drive     0 … 1   │ (tanh saturation) and bias (the fold's / drive's symmetry: even harmonics; nothing
-//            bias     −1 … 1   ┘ while fold and drive are 0) — wave_warp.h pdPhase / shapeValue; all bakeable
+//            pd       −1 … 1   │ either mode). WT.3 / WT.6, the face's second knob row: pd (phase distortion),
+//            drive     0 … 1   │ drive (level-compensated tanh saturation) and bias (an asymmetric bend of the wave:
+//            bias     −1 … 1   ┘ even harmonics; and the fold's / drive's offset) — wave_warp.h pdPhase / shapeValue
 //   settings mode      0 Phase, 1 Shape (TMM.8)
 //            warpMode  0 Bend, 1 Mirror, 2 Pulse width (dsp::WarpMode)
 //            os        TMM.8: the live path's / Shape mode's oversampling: 0 auto, 1 … 4 = ×2 / ×4 / ×8 / ×16
