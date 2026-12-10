@@ -158,6 +158,43 @@ bool mathPlotRoots(const MathTransfer& t, MathZPlane& out, const std::atomic<boo
 // The transfer and its roots at once (up to kMathMaxRoots).
 MathZPlane mathPlotZPlane(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance);
 
+// ---- MX.22: the impulse response h[n] (docs/plans/MX.md "MX.22") ----------------------------------------------------
+// The Math plot's Impulse view: what x → Out does to one impulse, sample by sample, over an automatic length.
+//   Exact      (an affine H, the transfer's Exact): h from H itself — the recursion h[n] = num_n − Σ_{k≥1} den_k h[n−k]
+//              (sparse: cost length × den's terms) —, the same H the Response view and the z-plane draw. Its stability as
+//              mathPlotResponse decides it: Σ|den_k| < 1, else the poles up to kMathRootsInline (Unstable: no h), above
+//              that Unchecked (h written; the caller finds the poles off the UI thread as for the Response).
+//   Local      a circuit NON-LINEAR in its signal: the response actually COMPUTED by running the circuit (the reference
+//              simulator, MathExprSimulator / MathScriptSimulator) — x held at its level (values[letter], the operating
+//              point MX.20 linearises at) until the circuit stands still (Unsettled when it does not within
+//              kMathImpulseSettle steps, Runaway when the transfer found no rest either; not finite: Runaway), then three
+//              copies of that state run on: x at its level, and with a kick of ±`kick` (1e-4 × max(1, |level|)) on the
+//              first sample; h = (out₊ − out₋) / (2 kick) (central: the curvature cancels), and the kick's second-order
+//              part (out₊ + out₋ − 2 out₀) / (2 kick) must stay under 2 % of h's peak + 1e-3, else Nonlinear (a step at
+//              the operating point: no small-signal response — the honest answer, not a curve). A response that does not
+//              decay is Unstable unless the transfer's poles at the same rest say it is stable (then it is long).
+//   Length     until |h| stays under −80 dB of its peak for max(2 × the longest delay, 64) samples; h is cut 10 % (≥ 4
+//              samples) after its last sample above −60 dB (at least 16 samples; H = 0: 16 zeros); at most `cap`
+//              (`decayed` false: the first `cap` samples).
+// Not RT code (UI thread, on change only). Costs: Exact length × terms (a one-pole of 0.999: 7·10³ × 2); Local (settle +
+// 3 × length) simulator steps — at most kMathImpulseSettle + 3 × cap.
+enum class MathImpulseKind : uint8_t { Exact, Local, Unstable, Unchecked, Runaway, Unsettled, Nonlinear };
+inline constexpr uint32_t kMathImpulseCap = 1u << 16, kMathImpulseSettle = 1u << 17;
+struct MathImpulse {
+  MathImpulseKind kind = MathImpulseKind::Nonlinear;
+  std::vector<double> h;   // h[0 … length) (Exact, Local, Unchecked; else empty)
+  bool decayed = false;    // fell under −80 dB of its peak before `cap`
+  uint32_t steps = 0;      // simulator steps run (Exact: 0)
+  double level = 0.0, restY = 0.0, kick = 0.0;  // Local: the operating point (x's level, Out at rest), the kick's size
+};
+// From the transfer alone (Exact; any other kind: `out` says why there is none — Runaway, Unstable or Nonlinear).
+void mathPlotImpulse(const MathTransfer& t, MathImpulse& out, uint32_t cap = kMathImpulseCap);
+// The expression's / program's (`t` its transfer at the same values: Exact → from H; else simulated, above).
+void mathPlotImpulse(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
+                     const MathTransfer& t, MathImpulse& out, uint32_t cap = kMathImpulseCap);
+void mathPlotImpulse(const MathScript& p, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
+                     const MathTransfer& t, MathImpulse& out, uint32_t cap = kMathImpulseCap);
+
 // The roots of a polynomial (descending coefficients, c[0] ≠ 0) by Aberth–Ehrlich: c.size() − 1 of them (exposed for the
 // tests).
 std::vector<std::complex<double>> mathPolyRoots(std::span<const double> c);

@@ -32,7 +32,8 @@ struct MathPlotState {
   size_t poles = 0, zeros = 0;    // all of them (on the floor: those within the rim, poleAt / zeroAt)
   float az = 0.0f, el = 0.0f;     // the camera (degrees)
   uint64_t projections = 0;       // re-projections of the cached grid so far (a turn: one per moved camera)
-  ui::Rect chips[2]{};            // Response, z-plane (element units; set at the first paint)
+  ui::Rect chips[3]{};            // Response, z-plane, Impulse (element units; set at the first paint; laid out Response,
+                                  // Impulse, z-plane from the left)
   std::vector<std::string> labels;
   std::vector<ui::Vec2> poleAt, zeroAt;  // the markers (element units)
   // MX.15: the roots of an order above doc::kMathRootsInline come from a background job.
@@ -52,6 +53,13 @@ struct MathPlotState {
   double level = 0.0, restY = 0.0;
   bool levelLive = false;
   std::vector<std::complex<double>> poleZ;
+  // MX.22: the Impulse view (shown: `impulse`) — doc::MathImpulseKind, h[n] as computed, whether it died away before the
+  // cap, drawn as stems (else `points` is the curve), the simulator steps it took (0: from H).
+  bool impulse = false;
+  uint8_t ikind = 0;
+  std::vector<double> h;
+  bool decayed = false, stems = false;
+  uint32_t steps = 0;
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
 // MX.15: blocks until the element's root job (if any) has finished; the next paint takes its result. False: not a plot.

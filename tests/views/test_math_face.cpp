@@ -231,6 +231,7 @@ struct MathUi {
   }
   RadialMenu& open() {
     d.click(at(equationAt()), mod::kNone, PointerButton::Right);
+    if (round()) chooseItem("Equations\xE2\x80\xA6");
     RadialMenu* m = menu();
     REQUIRE(m != nullptr);
     d.advance(0.2);  // (past the open animation)
@@ -2642,5 +2643,124 @@ TEST_CASE("render: math-zplane-square-loop / math-plot-square-loop (MX.20: the u
       CHECK(r.face->pollVoices());
       checkImage((view == 1 ? "math-zplane-square-loop" : "math-plot-square-loop") + sfx, r.render());
     }
+  }
+}
+
+// ---- MX.22: the Impulse view ------------------------------------------------------------------------------------------
+namespace {
+constexpr int kChipImpulse = 2;  // (chips by view: 0 Response, 1 z-plane, 2 Impulse; laid out Response, Impulse, z-plane)
+constexpr const char* kTicket = "tanh(A) + y[-1] * B";  // ticket 2026-12-09_17-18-09
+}  // namespace
+
+TEST_CASE("MX.22 math face: the Impulse chip (real dispatch) shows h[n] — a one-pole A + y[-1] * B is B^n, drawn as "
+          "stems at their values; computed once, not per paint; the chips laid out Response, Impulse, z-plane; an "
+          "unstable circuit says so") {
+  FaceRig r("A + y[-1] * B", 1.0f);
+  typeValue(r, 1, "0.7");
+  showView(r, kChipImpulse);
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  CHECK(s.chips[0].x1 < s.chips[2].x0);  // Response | Impulse | z-plane
+  CHECK(s.chips[2].x1 < s.chips[1].x0);
+  REQUIRE(s.impulse);
+  CHECK_FALSE(s.zplane);
+  CHECK(s.ikind == static_cast<uint8_t>(doc::MathImpulseKind::Exact));
+  CHECK(s.steps == 0);
+  CHECK(s.decayed);
+  REQUIRE(s.curve);
+  REQUIRE(s.stems);
+  REQUIRE(s.h.size() == 24);  // (0.7^19 ≥ −60 dB, 0.7^20 not: 20 samples and 4 more)
+  REQUIRE(s.points.size() == s.h.size());
+  for (size_t n = 0; n < s.h.size(); ++n) {
+    CHECK(s.h[n] == doctest::Approx(std::pow(0.7, static_cast<double>(n))).epsilon(1e-12));
+    CHECK(plotValue(r, s, s.points[n].y) == doctest::Approx(s.h[n]).epsilon(0.01).scale(1.0));
+    if (n > 0) CHECK(s.points[n].x > s.points[n - 1].x);
+  }
+  CHECK(std::find(s.labels.begin(), s.labels.end(), "24 smp = 0.5 ms") != s.labels.end());
+  const uint64_t ev = s.evaluations;
+  (void)r.render();
+  (void)r.render();
+  CHECK(plotOf(r).evaluations == ev);
+  // A new coefficient: a new response (the length follows: 0.95^n takes 148 samples — a curve, not stems).
+  typeValue(r, 1, "0.95");
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.evaluations == ev + 1);
+  CHECK(s.h.size() == 148);
+  CHECK_FALSE(s.stems);
+  CHECK(s.curve);
+  // Unstable: no curve, the reason.
+  typeValue(r, 1, "1.1");
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.ikind == static_cast<uint8_t>(doc::MathImpulseKind::Unstable));
+  CHECK_FALSE(s.curve);
+  CHECK(s.label == "unstable: the response does not decay");
+}
+
+TEST_CASE("MX.22 math face (ticket 2026-12-09_17-18-09): tanh(A) + y[-1] * B with A and B on cables — the Impulse view "
+          "RUNS the circuit at A's live level (tanh'(level) · B^n), labelled with the point; nothing re-run while the "
+          "level holds, run again when it moves by more than 3 %") {
+  FaceRig r(kTicket, 1.0f);
+  r.cabled = true;
+  squareSignals(r, 0.3, 0.93);  // (A: a 220 Hz sine of 0.3, B: 0.93)
+  (void)r.render();
+  showView(r, kChipImpulse);
+  // (a simulated response is re-run for a moved cabled value at most 15 times a second: past that before the check)
+  r.stream(kTicket, 0.2, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+  });
+  panel::test::MathPlotState s = plotOf(r);
+  REQUIRE(s.impulse);
+  REQUIRE(s.ikind == static_cast<uint8_t>(doc::MathImpulseKind::Local));
+  CHECK(s.levelLive);
+  CHECK(s.steps > 0);
+  REQUIRE(s.curve);
+  CHECK(s.level == doctest::Approx(0.3 / std::sqrt(2.0)).epsilon(0.03));
+  const double slope = 1.0 - std::tanh(s.level) * std::tanh(s.level);
+  REQUIRE(s.h.size() > 90);
+  for (size_t n = 0; n < s.h.size(); ++n) CHECK(std::fabs(s.h[n] - slope * std::pow(0.93, static_cast<double>(n))) < 1e-6);
+  char want[96];
+  std::snprintf(want, sizeof want, "small impulse at A level %.2g (live), y = %.2g", s.level, s.restY);
+  CHECK(std::find(s.labels.begin(), s.labels.end(), want) != s.labels.end());
+  // The level holds: polls and frame ticks run nothing.
+  const uint64_t ev = s.evaluations;
+  r.stream(kTicket, 0.3, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+    (void)r.face->update(Clock::now());
+  });
+  CHECK(plotOf(r).evaluations == ev);
+  // A louder A (0.3 → 0.6): run again at the new level.
+  squareSignals(r, 0.6, 0.93);
+  r.stream(kTicket, 0.3, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+  });
+  s = plotOf(r);
+  CHECK(s.evaluations > ev);
+  CHECK(s.level == doctest::Approx(0.6 / std::sqrt(2.0)).epsilon(0.03));
+  CHECK(s.h.front() == doctest::Approx(1.0 - std::tanh(s.level) * std::tanh(s.level)).epsilon(1e-6));
+}
+
+TEST_CASE("render: math-plot-impulse / -impulse-long / -impulse-local (MX.22: the biquad's ringing as stems' curve, a "
+          "comb's 100-sample echoes, the ticket's tanh(A) + y[-1] * B run at A's live level, labelled), 1x and 2x") {
+  for (const float sc : {1.0f, 2.0f}) {
+    const std::string sfx = sc == 1.0f ? "-1x" : "-2x";
+    checkImage("math-plot-impulse" + sfx, faceImage(kBiquad, sc, [](FaceRig& r) { showView(r, kChipImpulse); }));
+    checkImage("math-plot-impulse-long" + sfx, faceImage("A + 0.5 * y[-100]", sc, [](FaceRig& r) { showView(r, kChipImpulse); }));
+    FaceRig r(kTicket, sc);
+    r.cabled = true;
+    squareSignals(r, 0.3, 0.93);
+    (void)r.render();
+    showView(r, kChipImpulse);
+    r.stream(kTicket, 0.5, 800, [&] {  // (painted as the app paints it: the simulated response follows the live values)
+      (void)r.face->pollVoices();
+      (void)r.render();
+    });
+    CHECK(r.face->pollVoices());
+    CHECK(plotOf(r).levelLive);
+    checkImage("math-plot-impulse-local" + sfx, r.render());
   }
 }

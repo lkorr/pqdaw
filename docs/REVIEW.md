@@ -3755,3 +3755,17 @@ Per display (how it was drawn → what was wrong → what changed):
   colour instead of the typed value (it showed 0.00). Goldens moved by it: math-zplane-square-loop-1x/2x,
   math-plot-square-loop-1x/2x (MX.20's A and B are on cables: their boxes read −0.01 / 0.59). The compact face inside a
   Math module has no tap, so its boxes still show the (dimmed) typed value.
+
+## 2026-12-09 · MX.22 + MX.22b · Math impulse response; round face block menu (task/MX.22-math-impulse)
+- **Impulse** chip on the Math plot (Response | Impulse | z-plane): h[n] of the circuit from the plotted letter to Out.
+  Linear circuits: exact from the same H; non-linear ones (your `tanh(A) + y[-1] * B`): the circuit actually run with a
+  small impulse on top of A at its level, labelled "small impulse at A level 0.21 (live), y = 3". Length is automatic
+  (until −60 dB), axis in samples with the total in ms. Unstable / no rest / a step at the level say so instead.
+- Your ticket's circuit on current main (MX.20) already showed a local Response curve and z-plane pole, not "no single
+  curve".
+- **Round Math face right-click** now opens the normal block menu (Copy, Reset State, Delete …) with **Equations…** at
+  the top for the ready-made equations radial. Right-click on the full face's equation box still opens the radial
+  directly.
+- Goldens: math-plot-impulse, -impulse-long, -impulse-local (new, 1x/2x); all Response / z-plane goldens moved only by
+  the third chip.
+- Not checked live in the app.

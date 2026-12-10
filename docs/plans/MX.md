@@ -557,3 +557,19 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   steady level no evaluation, new level re-linearised, display-rate tick, linear circuit never reads it, Response the
   same H). Goldens: math-zplane-square-loop, math-plot-square-loop (new); math-zplane-smallsignal (label),
   math-plot-nocurve (now `(A > 0) + 0.5 * y[-1]`: tanh's loop has a local curve).
+
+## MX.22 Impulse view on the Math plot 👁 (ticket 2026-12-09_17-18-09) · MX.22b round face block menu (Q?-MX.18b-a)
+- Ticket: `tanh(A) + y[-1] * B` showed "nonlinear with memory: no single curve" (built before MX.20). Current main: the
+  transfer is SmallSignal at A's level (tanh'(level) / (1 − B z^-1)), the Response view draws its Local curve, the
+  z-plane its pole at B — no "no single curve" any more (tests/document/test_math_plot.cpp "MX.22 impulse (ticket …)").
+- Impulse view: the third chip; doc::mathPlotImpulse (math_plot.h "MX.22"): Exact → recursion on H; otherwise the
+  circuit run at the operating point with a ±kick (central difference), honest labels for unstable / no rest / does not
+  settle / a step there. Recomputed only on a changed program / typed value / view, on the MX.20 3 % level rule, and for
+  a cabled coefficient at most 15 / s while simulated (an Exact h is µs: per poll as before).
+- MX.22b: the round face passes a right-click to the block; the block menu of every Math module gains "Equations…"
+  (the radial, panel::openMathEquationRadial); the full face's box keeps its direct right-click.
+- Tests: document "MX.22 …" (B^n, the biquad's analytic h, comb, pure delay, unstable, slow pole to the cap; the ticket's
+  circuit at two levels; tanh loop vs its local H; step, unstable rest, runaway, square loop with a rest, programs);
+  views "MX.22 …" (chips, stems at their values, re-evaluation rules, live level), "MX.22b …" (real dispatch: menu,
+  Equations…, pick). Goldens math-plot-impulse / -impulse-long / -impulse-local (new); every Response / z-plane golden
+  gains the third chip.
