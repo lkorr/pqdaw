@@ -910,6 +910,14 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
       }
       // VP.6: a plugin's editor — off, in its own window, or projected into its block in the circuit.
       if (loc.device != nullptr && doc::isPluginDevice(*loc.device)) items.push_back(pluginEditorMenu(ctx_, id));
+      // RD.1: a module's values back to a freshly placed one's (ops::resetModule; absent where no definition holds it).
+      if (loc.device != nullptr && doc::ops::canResetModule(*ctx_.doc(), id)) {
+        DeviceChainView::Impl* im = &impl_;
+        ViewContext* c = &ctx_;
+        items.push_back(ui::MenuItem::item("Reset to Default", [im, c, id] {
+          (void)im->run(doc::ops::resetModule(*c->doc(), c->store().ids(), id), false);
+        }));
+      }
       items.push_back(ui::MenuItem::item(on ? "Deactivate" : "Activate", [v] { v->toggleSelectedActive(); }, "0"));
       items.push_back(ui::MenuItem::sep());
       items.push_back(ui::MenuItem::item("Cut", [v] { v->cutSelected(); }, "Ctrl+X"));

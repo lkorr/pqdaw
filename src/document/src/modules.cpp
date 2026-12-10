@@ -247,6 +247,30 @@ DevicePtr stereoInput(DevicePtr g) {
   return c;
 }
 
+// RD.1 (model.h Device::module): `s`'s group — its first device, every builder's — stamped with its definition's key.
+BlockSet stamped(BlockSet s, std::string_view key) {
+  if (!s.devices.empty() && isGroupDevice(*s.devices.front())) {
+    auto g = std::make_shared<Device>(*s.devices.front());
+    g->module = std::string(key);
+    s.devices.front() = std::move(g);
+  }
+  return s;
+}
+std::string_view keyOf(ModuleKind k) noexcept {
+  for (const ModuleInfo& m : kModules)
+    if (m.kind == k) return m.key;
+  return {};
+}
+BlockSet stamped(BlockSet s, ModuleKind k) { return stamped(std::move(s), keyOf(k)); }
+ModuleKind laneModuleKind(LaneModule k) noexcept {
+  switch (k) {
+    case LaneModule::Merge: return ModuleKind::Merge;
+    case LaneModule::Unpack: return ModuleKind::Unpack;
+    case LaneModule::Pack: return ModuleKind::Pack;
+    default: return ModuleKind::Lanes;
+  }
+}
+
 PanelElement element(uint32_t id, const char* kind, float x, float y, float w, float h, Binding b) {
   PanelElement e;
   e.id = id;
@@ -395,7 +419,7 @@ BlockSet phaseAccumulatorBlocks(IdSource& ids, const PhaseAccumulatorOptions& o,
   out.wires = std::move(b.set.wires);
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   if (roles != nullptr) *roles = r;
-  return out;
+  return stamped(std::move(out), ModuleKind::PhaseAccumulator);
 }
 
 dsp::Curve vcaCurve(double min, double max, double zone) { return dsp::curvePreset(dsp::CurvePreset::Vca, min, max, zone); }
@@ -436,7 +460,7 @@ BlockSet vcaBlocks(IdSource& ids, const VcaOptions& o, VcaRoles* roles) {
   out.wires = std::move(b.set.wires);
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   if (roles != nullptr) *roles = r;
-  return out;
+  return stamped(std::move(out), ModuleKind::Vca);
 }
 
 // ---- GU.7: engine modules -----------------------------------------------------------------------------------------
@@ -712,7 +736,7 @@ BlockSet engineModuleBlocks(IdSource& ids, ModuleKind k, const EngineModuleOptio
   for (DevicePtr& d : b.set.devices) out.devices.push_back(std::move(d));
   out.wires = std::move(b.set.wires);
   if (roles != nullptr) *roles = r;
-  return out;
+  return stamped(std::move(out), k);
 }
 
 // ---- GU.8: the Wavetable Synth -------------------------------------------------------------------------------------
@@ -834,7 +858,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     out.devices.front() = std::move(g);
   }
   if (roles != nullptr) *roles = r;
-  return out;
+  return stamped(std::move(out), ModuleKind::WavetableSynth);
 }
 
 BlockSet moduleBlocks(ModuleKind k) {
@@ -866,6 +890,23 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
   return engineModuleBlocks(ids, k);
+}
+
+bool hasModuleDefinition(std::string_view key) noexcept {
+  if (key.empty()) return false;
+  if (key == kDefaultInstrumentKey) return true;
+  return std::any_of(std::begin(kModules), std::end(kModules), [&](const ModuleInfo& m) { return m.key == key; });
+}
+
+std::optional<BlockSet> moduleDefinition(std::string_view key) {
+  if (key.empty()) return std::nullopt;
+  if (key == kDefaultInstrumentKey) {
+    IdSource ids;
+    return defaultInstrumentBlocks(ids);
+  }
+  for (const ModuleInfo& m : kModules)
+    if (m.key == key) return moduleBlocks(m.kind);
+  return std::nullopt;
 }
 
 // ---- GU.10: the stock devices as group presets --------------------------------------------------------------------
@@ -1067,7 +1108,7 @@ BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(control(10, "knob", 72, 92, 56, 58, balance));
   p.elements.push_back(control(11, "knob", 132, 8, 56, 58, gain));
   p.elements.push_back(button(control(12, "toggle", 132, 92, 56, 18, mute), "Mute"));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Utility") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Utility") : o.name, o.active, std::move(p))), ModuleKind::Utility);
 }
 
 BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
@@ -1144,7 +1185,7 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(button(control(5, "toggle", 76, 48, 88, 18, softClip), "Soft Clip"));
   p.elements.push_back(control(6, "knob", 76, 76, 42, 60, output));
   p.elements.push_back(control(7, "knob", 122, 76, 42, 60, dryWet));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Saturator") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Saturator") : o.name, o.active, std::move(p))), ModuleKind::Saturator);
 }
 
 BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o) {
@@ -1191,7 +1232,7 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(control(8, "knob", 144, 8, 56, 58, depth));
   p.elements.push_back(control(9, "knob", 144, 74, 56, 58, offset));
   p.elements.push_back(element(10, "modsource", 206, 54, 24, 32, signalBinding(lfo.dev, lfo.port)));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("LFO") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("LFO") : o.name, o.active, std::move(p))), ModuleKind::Lfo);
 }
 
 namespace {
@@ -1339,7 +1380,7 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   auto g = std::make_shared<Device>(*out.devices.front());
   g->panel = std::make_shared<const Panel>(std::move(p));
   out.devices.front() = std::move(g);
-  return out;
+  return stamped(std::move(out), ModuleKind::Operator);
 }
 
 BlockSet defaultInstrumentBlocks(IdSource& ids, const StockModuleOptions& o) {
@@ -1351,7 +1392,7 @@ BlockSet defaultInstrumentBlocks(IdSource& ids, const StockModuleOptions& o) {
   VoiceRoles r;
   append(out, voiceChain(ids, group, false, 0.25, r));
   sortWires(out);
-  return out;
+  return stamped(std::move(out), kDefaultInstrumentKey);
 }
 
 // ---- EQ.3: the band and the EQ (modules.h; docs/plans/EQ.md "Structure") ------------------------------------------
@@ -1563,7 +1604,7 @@ BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o) {
   // TX.group-oversample: a band placed alone oversamples itself (inside an EQ, the EQ's setting covers it).
   p.elements.push_back(menu(element(8, "menu", 174, kRow + 22, 58, 18, settingBinding(group, std::string(kGroupOversample))), kOversampleItems));
   p.elements.push_back(caption(9, 174, kRow + 42, 58, 12, "Oversample"));
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Band") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Band") : o.name, o.active, std::move(p))), ModuleKind::EqBand);
 }
 
 Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
@@ -1738,7 +1779,7 @@ BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(menu(element(10, "menu", 8, kStripTop + 138, 72, 18, settingBinding(group, std::string(kGroupOversample))),
                             kOversampleItems));
   p = layEqStrip(p, bands);
-  return k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("EQ") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("EQ") : o.name, o.active, std::move(p))), ModuleKind::Eq);
 }
 
 // ---- DT.1: the Delay Tap --------------------------------------------------------------------------------------------
@@ -1852,7 +1893,7 @@ BlockSet delayTapBlocks(IdSource& ids, const DelayTapOptions& o, DelayTapRoles* 
   s.bindings.push_back(controlBinding(glide.dev, std::string(kValueParam)));
   p.elements.push_back(std::move(s));
   if (roles != nullptr) *roles = r;
-  return k.finish(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Delay Tap") : o.name, o.active, std::move(p)));
+  return stamped(k.finish(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Delay Tap") : o.name, o.active, std::move(p))), ModuleKind::DelayTap);
 }
 
 // ---- DY.4: the Compressor (modules.h "the Compressor"; docs/plans/DY.md "DY.4") ------------------------------------
@@ -2130,7 +2171,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(15, kX0, 146, 100, detector, "Detector", "Peak|RMS");
   chips(29, kX0 + 106, 146, 106, law, "Law", "Compress|Expand");
   sidechainPanel(p, sc, 392.0f, 19);
-  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p))));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p)))), ModuleKind::Compressor);
 }
 
 // ---- DY.6: the Limiter (modules.h "the Limiter"; docs/plans/DY.md "DY.6") ------------------------------------------
@@ -2226,7 +2267,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(8, kX0, 90, 2 * kCol + 52, lookahead, "Lookahead", "1.5 ms|3 ms|6 ms");
   chips(10, kX0, 120, kCol + 52, link, "Link", "Stereo|L-R");
   chips(12, kX0 + 2 * kCol, 120, 52, truePeak, "True Peak", "Off|On");
-  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p))));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p)))), ModuleKind::Limiter);
 }
 
 // ---- EF.1: the Envelope Follower (modules.h "the Envelope Follower") ---------------------------------------------------
@@ -2290,7 +2331,7 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   // MX.5: the Out jack (panel.h "jack": the project patch puts the closed block's output pin on it) and its caption.
   p.elements.push_back(element(22, "jack", 279, 46, 10, 10, signalBinding(group, "y")));
   p.elements.push_back(styled(caption(23, 272, 57, 24, 10, "Out"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
-  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p))));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p)))), ModuleKind::EnvelopeFollower);
 }
 
 // ---- TD.1: the Transient Detector (modules.h "the Transient Detector") -------------------------------------------------
@@ -2356,7 +2397,7 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips.setField(styleText("items", "0 ms|1 ms|2 ms|5 ms|10 ms"));
   p.elements.push_back(std::move(chips));
   sidechainPanel(p, sc, 306.0f, 13);
-  return k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p))));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p)))), ModuleKind::TransientDetector);
 }
 
 // ---- MB.1: the Multiband Split (modules.h "the Multiband Split") -------------------------------------------------------
@@ -2553,7 +2594,7 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o) {
   out.devices.push_back(std::move(c));
   for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
   out.wires = std::move(inside.wires);
-  return out;
+  return stamped(std::move(out), ModuleKind::MultibandSplit);
 }
 
 }  // namespace pq::doc
@@ -3015,7 +3056,7 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, Ma
     g = std::move(gd);
   }
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(g));
+  return stamped(k.finish(std::move(g)), ModuleKind::Math);
 }
 
 namespace {
@@ -3950,7 +3991,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     out.devices.front() = std::move(g);
   }
   if (roles != nullptr) *roles = r;
-  return out;
+  return stamped(std::move(out), ModuleKind::Sampler);
 }
 
 // ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (modules.h "lane cables") -----------------------------------------
@@ -4158,7 +4199,7 @@ BlockSet laneModuleBlocks(IdSource& ids, LaneModule kind, const LaneModuleOption
   for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
   out.wires = std::move(inside.wires);
   if (roles != nullptr) *roles = std::move(r);
-  return out;
+  return stamped(std::move(out), laneModuleKind(kind));
 }
 
 std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group) {
@@ -4338,7 +4379,7 @@ BlockSet spreadBlocks(IdSource& ids, const SpreadOptions& o, SpreadRoles* roles)
   for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
   out.wires = std::move(inside.wires);
   if (roles != nullptr) *roles = std::move(r);
-  return out;
+  return stamped(std::move(out), ModuleKind::Spread);
 }
 
 std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group) {
@@ -4662,7 +4703,7 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o, MatrixRoles* roles)
   gd->settings.push_back(DeviceValue{std::string(kMatrixStagesSetting), static_cast<double>(stages)});
   std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(gd));
+  return stamped(k.finish(std::move(gd)), ModuleKind::Matrix);
 }
 
 std::optional<MatrixInfo> matrixInfo(const Project& p, DeviceId group) {
@@ -4892,7 +4933,7 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   gd->settings.push_back(DeviceValue{std::string(kReverbPresetSetting), static_cast<double>(preset)});
   std::sort(gd->settings.begin(), gd->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(gd));
+  return stamped(k.finish(std::move(gd)), ModuleKind::Reverb);
 }
 
 std::optional<ReverbInfo> reverbInfo(const Project& p, DeviceId group) {
@@ -5058,7 +5099,7 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
                                         convolutionPanel(r)));
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(g));
+  return stamped(k.finish(std::move(g)), ModuleKind::Convolution);
 }
 
 std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group) {
@@ -5260,7 +5301,7 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
                                         stereoImagerPanel(r)));
   if (roles != nullptr) *roles = r;
-  return k.finish(std::move(g));
+  return stamped(k.finish(std::move(g)), ModuleKind::StereoImager);
 }
 
 std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId group) {
