@@ -93,7 +93,7 @@ struct ResetUi {
     d.tree().layoutNow();
     d.tree().setFocus(&view().canvas());
   }
-  // The circuit framed at zoom 1 on block `g`; then a right-click on its top edge (its title strip): the block menu.
+  // The circuit framed at zoom 1 on block `g`; then a right-click on it: the block menu.
   Menu* blockMenu(doc::DeviceId g) {
     const uint32_t i = view().patch().nodeOf(g);
     REQUIRE(i != kNone);
@@ -105,9 +105,17 @@ struct ResetUi {
     view().canvas().setView(v);
     d.tree().layoutNow();
     d.step();
-    const Node& m = view().patch().nodes[view().patch().nodeOf(g)];
-    d.click(view().canvas().toDevice({m.x + m.w * 0.5f, m.y + 6.0f}), mod::kNone, PointerButton::Right);
-    return topMenu();
+    // Down from its top edge to the first point whose right-click opens the block's own menu (its title strip; a face
+    // control there has a menu of its own).
+    const Node m = view().patch().nodes[view().patch().nodeOf(g)];
+    for (float y = 2.0f; y < m.h; y += 3.0f) {
+      d.click(view().canvas().toDevice({m.x + m.w * 0.5f, m.y + y}), mod::kNone, PointerButton::Right);
+      d.step();
+      if (Menu* menu = topMenu(); menu != nullptr && offers(*menu, "Copy")) return menu;
+      if (topMenu() != nullptr || OverlayLayer::of(view().canvas())->top() != nullptr) d.press("Escape");
+      d.step();
+    }
+    return nullptr;
   }
   Menu* topMenu() const {
     for (size_t i = shell->overlay().childCount(); i-- > 0;)
@@ -122,7 +130,10 @@ struct ResetUi {
     int32_t item = -1;
     for (int32_t i = 0; i < static_cast<int32_t>(m.items().size()); ++i)
       if (m.items()[static_cast<size_t>(i)].label == label) item = i;
-    REQUIRE_MESSAGE(item >= 0, std::string(label));
+    std::string all;
+    for (const MenuItem& it : m.items()) all += it.label + " | ";
+    const std::string why = std::string(label) + " not in: " + all;
+    REQUIRE_MESSAGE(item >= 0, why);
     const IRect r = m.itemRect(item);
     d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
     d.step();

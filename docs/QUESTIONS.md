@@ -4739,3 +4739,13 @@ loop (stdlib filters written in patch text, envelopes built from atoms, user pat
 (a) on everywhere (one compiler, the same gain for every loop; outputs move by a few ulp per step); (b) only for units
 holding a Math module. Taken: (a) — the plan's "general case", bit exactness is not required (user, PX run); one switch
 (OptimiseOptions::reassociateLoops) turns it off.
+## Q?-RD.1-a · What a nested module, a user group preset and a plugin reset to
+Context: RD.1 resets a module group to its definition (Device::module, stamped by the builders). Open points:
+(1) a module inside another (the Wavetable Synth's Envelope, an EQ's band) — reset to what a fresh ENCLOSING module has
+there, or to a lone module's default; (2) a user's own group / saved group preset has no definition (only the built-in
+module it was saved from, if any: then that module's); (3) plugins — the host keeps their state outside the history
+(Q?-VP-e), so a reset could not be undone exactly; (4) the reset keeps the group's name and on/off state.
+Options: (1) enclosing / lone; (2) record a preset file as the definition / no item; (3) params to declared defaults +
+reload the instance / no item; (4) keep / reset too.
+Choice (most reversible): (1) enclosing (falls back to its own definition when the enclosing one does not hold it);
+(2) no item on a user group; (3) no item on plugins and racks' chain groups; (4) keep.

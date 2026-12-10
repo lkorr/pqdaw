@@ -72,7 +72,8 @@
               {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 9, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
               {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 18, "name": "out"}, {"kind": "control", "device": 10, "name": "value"}]}
             ]
-          }
+          },
+          "module": "phase_acc"
         },
         {"id": 8, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 7, "params": {"value": 0.0}, "default": 0.0, "curves": {
             "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -116,7 +117,8 @@
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 34}]},
               {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 34}]}
             ]
-          }
+          },
+          "module": "wavetable"
         },
         {"id": 34, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 33},
         {
@@ -133,10 +135,11 @@
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 38, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
               {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 38, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
-          }
+          },
+          "module": "envelope"
         },
         {"id": 38, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 37, "params": {"amount": 0.25}},
-        {"id": 6, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+        {"id": 6, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
       ],
       "clips": [
         {
@@ -189,7 +192,8 @@
               {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 51, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
               {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 60, "name": "out"}, {"kind": "control", "device": 52, "name": "value"}]}
             ]
-          }
+          },
+          "module": "phase_acc"
         },
         {"id": 50, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 49, "params": {"value": 0.0}, "default": 0.0, "curves": {
             "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -233,7 +237,8 @@
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 76}]},
               {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 76}]}
             ]
-          }
+          },
+          "module": "wavetable"
         },
         {"id": 76, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 75},
         {
@@ -250,10 +255,11 @@
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 80, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
               {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 80, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
-          }
+          },
+          "module": "envelope"
         },
         {"id": 80, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 79, "params": {"amount": 0.25}},
-        {"id": 48, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+        {"id": 48, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
       ],
       "clips": [
         {
@@ -317,7 +323,8 @@
                   {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 93, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
                   {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 102, "name": "out"}, {"kind": "control", "device": 94, "name": "value"}]}
                 ]
-              }
+              },
+              "module": "phase_acc"
             },
             {"id": 92, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 91, "params": {"value": 0.0}, "default": 0.0, "curves": {
                 "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -361,7 +368,8 @@
                   {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 118}]},
                   {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 118}]}
                 ]
-              }
+              },
+              "module": "wavetable"
             },
             {"id": 118, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 117},
             {
@@ -378,10 +386,11 @@
                   {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 122, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
                   {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 122, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
                 ]
-              }
+              },
+              "module": "envelope"
             },
             {"id": 122, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 121, "params": {"amount": 0.25}},
-            {"id": 90, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+            {"id": 90, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
           ],
           "clips": [
             {
@@ -438,7 +447,8 @@
                   {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 135, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
                   {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 144, "name": "out"}, {"kind": "control", "device": 136, "name": "value"}]}
                 ]
-              }
+              },
+              "module": "phase_acc"
             },
             {"id": 134, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 133, "params": {"value": 0.0}, "default": 0.0, "curves": {
                 "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -482,7 +492,8 @@
                   {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 160}]},
                   {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 160}]}
                 ]
-              }
+              },
+              "module": "wavetable"
             },
             {"id": 160, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 159},
             {
@@ -499,10 +510,11 @@
                   {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 164, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
                   {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 164, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
                 ]
-              }
+              },
+              "module": "envelope"
             },
             {"id": 164, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 163, "params": {"amount": 0.25}},
-            {"id": 132, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+            {"id": 132, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
           ],
           "clips": [
             {
@@ -552,7 +564,8 @@
               {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 177, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
               {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 186, "name": "out"}, {"kind": "control", "device": 178, "name": "value"}]}
             ]
-          }
+          },
+          "module": "phase_acc"
         },
         {"id": 176, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 175, "params": {"value": 0.0}, "default": 0.0, "curves": {
             "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -596,7 +609,8 @@
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 202}]},
               {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 202}]}
             ]
-          }
+          },
+          "module": "wavetable"
         },
         {"id": 202, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 201},
         {
@@ -613,10 +627,11 @@
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 206, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
               {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 206, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
-          }
+          },
+          "module": "envelope"
         },
         {"id": 206, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 205, "params": {"amount": 0.25}},
-        {"id": 174, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+        {"id": 174, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
       ],
       "clips": [
         {
