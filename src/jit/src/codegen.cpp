@@ -390,7 +390,10 @@ private:
         const bool voiceSlice = !pf && r.poly == g::Poly::Voice && op.lanes == 8;
         inline_[i] = kernel && !wideCall(op) &&
                      ((isElementwise(op.kernel) && (pf || exactOf(op.kernel) < 0 || (voiceSlice && o_.scalarLanes))) ||
-                      ((pf || voiceSlice) && isSimpleStateful(op.kernel)) || (r.poly == g::Poly::Global && inlineGain(i)));
+                      ((pf || voiceSlice) && isSimpleStateful(op.kernel)) || (r.poly == g::Poly::Global && inlineGain(i)) ||
+                     // MO.2b: a global z1 in a slice is a lane shift of its input with the state carried (Atom::Z1 in
+                     // emitInline), not a kernel call per block
+                     (!pf && r.poly == g::Poly::Global && op.lanes == 1 && op.kernel == Atom::Z1));
         if (pf) {
           grp_[i] = inline_[i] && !body_[i] ? regionGroup : -1;
           continue;
@@ -1990,6 +1993,20 @@ private:
         return;
       }
       case Atom::Z1: {
+        if (!voice_ && fr.w > 1) {  // MO.2b: a global z1 vectorised over time: [state, x0 … x(w−2)], state = the last frame
+          Vx s1(B_, 1);
+          Value* prev = B_.CreateInsertElement(llvm::PoisonValue::get(vecTy(fr.w)), ldF(sp, 0, s1), uint64_t{0});
+          llvm::SmallVector<int, 16> idx{0};
+          for (unsigned k = 0; k + 1 < fr.w; ++k) idx.push_back(static_cast<int>(fr.w + k));
+          out(B_.CreateShuffleVector(prev, a[0], idx));
+          Value* last = c32(fr.w - 1);
+          if (fr.mask) {  // a partial chunk: its last existing frame
+            Value* bits = B_.CreateBitCast(fr.mask, llvm::Type::getIntNTy(C_, fr.w));
+            last = B_.CreateSub(B_.CreateZExt(B_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, bits), i32_), c32(1));
+          }
+          st(sp, 0, B_.CreateExtractElement(a[0], last), s1);
+          return;
+        }
         out(ldF(sp, 0, v));
         st(sp, 0, a[0], v);
         return;
@@ -2869,7 +2886,17 @@ private:
     // latency-bound (the out-of-order window overlaps their iterations) and stay at one chunk: less code. Wide
     // runs get fewer chunks (interleaveFor): one chunk of them already holds enough independent work.
     // TX.smooth: a unit's ramp-mode copy (blocks in which a param moves) is not interleaved: less code for the rare case.
-    const unsigned u = rampMode_ ? 1u : interleaveFor(runCost(a, b), runDepth(a, b));
+    unsigned u = rampMode_ ? 1u : interleaveFor(runCost(a, b), runDepth(a, b));
+    // MO.2b: a 1-lane run with inline z1s (which carry a frame from chunk to chunk through their state) is not
+    // interleaved: such runs are longer than the call-split runs they replace (whose pieces were too short to
+    // interleave), and copies of a long run are code — compile time — that the carried values do not use (measured:
+    // the 100-step chain's runtime equal, its IR 1.6× at 2 chunks, 3.6× at 8).
+    if (lanes == 1 && u > 1)
+      for (uint32_t i = a; i < b; ++i)
+        if (s_.ops[i].kernel == Atom::Z1) {
+          u = 1;
+          break;
+        }
     const unsigned w = lanes == 8 ? vw_ : 8u;  // a voice run: one frame of the group's (pair's, lane's) voices
     auto bodyAt = [&](Value* t, unsigned chunks, Value* mask) {
       std::vector<Map> maps(chunks);

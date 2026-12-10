@@ -205,16 +205,18 @@ template <class V>
 struct Biquad {
   V s1{}, s2{};
   V tick(V x, const BiquadCoef<V>& c) {
+    // MO.2a (pq/graph/optimise.h "Recurrences"): the states' feedback terms −a·y are on the loop-carried chain, so
+    // the optimiser adds them last, one FMA each: s1 = (b1·x + s2) − a1·y, s2 = b2·x − a2·y as fma(−a, y, …).
     if (c.b2IsB0) {
       const V bx = c.b0 * x;
       const V y = bx + s1;
-      s1 = fma_(c.b1, x, s2) - c.a1 * y;
-      s2 = bx - c.a2 * y;
+      s1 = fma_(V(0.0f) - c.a1, y, fma_(c.b1, x, s2));
+      s2 = fma_(V(0.0f) - c.a2, y, bx);
       return y;
     }
     const V y = fma_(c.b0, x, s1);
-    s1 = fma_(c.b1, x, s2) - c.a1 * y;
-    s2 = c.b2 * x - c.a2 * y;
+    s1 = fma_(V(0.0f) - c.a1, y, fma_(c.b1, x, s2));
+    s2 = fma_(V(0.0f) - c.a2, y, c.b2 * x);
     return y;
   }
 };

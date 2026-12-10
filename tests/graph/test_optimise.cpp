@@ -797,7 +797,7 @@ TEST_CASE("optimise: a voice reducer of a global value passes it through") {
 
 // ---- CSE ------------------------------------------------------------------------------------------------------------
 
-TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones") {
+TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones (MO.2a: but z1s of one value)") {
   Run r;
   optimiseText(r, R"(patch C {
   in x : audio
@@ -813,7 +813,7 @@ TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones") {
 })");
   checkInvariants(r.before, r.after);
   CHECK(countAtom(r.after, "tanh") == 1);   // commutative inputs canonicalised
-  CHECK(countAtom(r.after, "z1") == 2);     // each holds its own state
+  CHECK(countAtom(r.after, "z1") == 1);     // MO.2a: two z1 of x hold the same sample at every frame: one register
   CHECK(countAtom(r.after, "noise") == 2);  // different seeds (state keys)
   CHECK(countAtom(r.after, "voice.hz") == 1);
   const NodeIndex o1 = driver(r.after, node(r.after, "o1"), 0);
@@ -825,8 +825,9 @@ TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones") {
     if (atomName(r.before, n) == "z1") z1Before.insert(r.before.stateKey[n]);
   for (NodeIndex n = 0; n < r.after.patch.nodeCount(); ++n)
     if (atomName(r.after, n) == "z1") z1After.insert(r.after.stateKey[n]);
-  CHECK(z1Before == z1After);
-  CHECK(z1After.size() == 2);
+  CHECK(z1Before.size() == 2);
+  REQUIRE(z1After.size() == 1);
+  CHECK(z1Before.count(*z1After.begin()) == 1);  // the survivor keeps its key
 }
 
 // ---- DCE ------------------------------------------------------------------------------------------------------------
@@ -1174,6 +1175,7 @@ TEST_CASE("optimise: PF.9 — small delays as z1 chains run the same samples as 
     const std::string src = std::string("patch Q {\n  in x : audio\n  out y : audio\n  ") + body + "\n}\n";
     Run on, off;
     OptimiseOptions o = sr48k();
+    o.reassociateLoops = false;  // (MO.2a reassociates the chain's loop and the delay line's differently: not this test's)
     optimiseText(on, src, o);
     o.smallDelayChains = false;
     optimiseText(off, src, o);

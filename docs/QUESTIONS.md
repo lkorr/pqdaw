@@ -4722,3 +4722,20 @@ modulation reaches it, e.g. an Envelope into a VCA after the mix); (b) per-voice
 exact, ~16x the CPU and memory); (c) refuse / warn when a one-signal engine sits inside an instrument group; (d) leave
 the broadcast rule (documented) and place reverbs after the group. Taken: none yet (d is the state), not decided by
 the worker because (a) changes the broadcast rule every instrument relies on.
+
+
+## Q?-MO.1-a · where the Math corpus enters the engine
+Context: MO.1 measures Math programs against C++ twins. Options: (a) through the whole document path (doc::lower,
+ProjectLink, a track around the module: realistic, but every row then carries the track's mixer / meters and is noisy);
+(b) at the graph level: the program's lines compiled by the document's own compiler (mathExprCompile per line: the atoms
+the lowering places) into one patch, letters as params, then infer / optimise / schedule / JIT. Taken: (b) for the
+corpus and its test (bench/math_corpus); the app-level band-pass rows (pq_bench_math_drag "bandpass/…", PF.9) stay the
+end-to-end check. Not covered by (b): the letters' value blocks (a `curve` per knob, Control rate) and the panel's trace
+tap.
+
+## Q?-MO.2-a · reassociation is on by default for every patch, not only Math modules
+Context: MO.2a's recurrence reassociation (optimise.h "Recurrences") changes float rounding in any per-sample feedback
+loop (stdlib filters written in patch text, envelopes built from atoms, user patches), not just Math programs. Options:
+(a) on everywhere (one compiler, the same gain for every loop; outputs move by a few ulp per step); (b) only for units
+holding a Math module. Taken: (a) — the plan's "general case", bit exactness is not required (user, PX run); one switch
+(OptimiseOptions::reassociateLoops) turns it off.

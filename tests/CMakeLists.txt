@@ -570,6 +570,14 @@ pq_add_test(pq_tests_jit PERF SHARDS 4 SLOW_SHARDS 8
     jit/test_jit_trace_tap.cpp  # MX.7a: trace_tap, n signals in one ring on both backends (aligned, Spl, unwatched)
   DEPS pq_jit pq_compile)
 
+# MO.1: the Math corpus (bench/math_corpus/: filters typed as Math programs) on both backends against hand-written C++
+# twins, every regime, global and voices: the regression guard of the MO compiler passes.
+pq_add_test(pq_tests_math_corpus
+  SOURCES
+    jit/test_math_corpus.cpp
+    ../bench/math_corpus/math_corpus.cpp
+  DEPS pq_jit pq_doc)
+
 # T1b.3: the stock subcircuits of stdlib/ (filters, envelopes, LFO, followers) against their hand-written C++
 # references (tests/stdlib/stdlib_reference.h, also the baseline of bench/jit/bench_stdlib.cpp), interpreter + JIT.
 pq_add_test(pq_tests_stdlib SHARDS 4 SLOW_SHARDS 4

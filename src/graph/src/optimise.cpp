@@ -209,6 +209,15 @@ public:
       }
     }
     refineRates();
+    if (opt_.reassociateLoops && reassociateLoops() > 0) {
+      eliminateDead();
+      for (uint32_t pass = 0; pass < cap; ++pass) {  // the new coefficients fold (1 − 0.2 → 0.8) and merge
+        const uint32_t changes = sweep();
+        eliminateDead();
+        if (changes == 0) break;
+      }
+      refineRates();
+    }
     if (opt_.fuseMulAdd && fuse() > 0) eliminateDead();
     if (Status s = checkChannels(); !s) return s.error();
     TypedPatch out = emit();
@@ -798,6 +807,9 @@ private:
       if ((nodes_[n].atom == a_.gain || nodes_[n].atom == a_.gainAdd) && simplify(n)) return;
       if (!isPure(sigOf(nodes_[n].atom))) {
         if (!cyclic_[n] && nodes_[n].nOut > 0) facts_[out(n)] = atomFacts(n);
+        // MO.2a: two z1 of the same value (and init) hold the same sample at every frame — from the first (both start
+        // at init) and at every reset (both reset to it): one register. (A Math program's y[-1] and y[-2] = z1(z1(y)).)
+        if (nodes_[n].atom == a_.z1 && opt_.mergeDelays) cse(n);
         return;
       }
       if (fold(n)) return;
@@ -1257,6 +1269,13 @@ private:
     if (e0 != d0 || e1 != d1) return;
     for (uint32_t i = 2; i < w.nIn; ++i)
       if (in(m, i) != in(n, i)) return;
+    // MO.2a: of two merged z1s the one with the smaller state key survives, whichever comes first in the patch, so a
+    // text edit that reorders lines keeps the same state entry (its key) and the transfer finds it.
+    if (w.atom == a_.z1 && w.nOut == 1 && nodes_[n].key < v.key && replace(out(m), out(n))) {
+      nodes_[m].replaced = true;
+      ++st_.merged;
+      return;
+    }
     for (uint32_t j = 0; j < w.nOut; ++j)
       if (!replace(out(n, j), out(m, j))) return;
     nodes_[n].replaced = true;
@@ -1387,6 +1406,313 @@ private:
       }
     }
     return fused;
+  }
+
+  // ---- pass 2b (MO.2a): recurrences -----------------------------------------------------------------------------------
+  // optimise.h "Recurrences". Per feedback SCC (every edge counted, delayed ones too): each value's ARRIVAL in an
+  // iteration of the loop (latency units: an arithmetic op 4, neg 1, a z1 0, anything else 12), a delayed input's
+  // output arriving one iteration period T before its input (pass 1 with those outputs at 0 gives T; pass 2 the
+  // arrivals), values from outside the SCC EARLY. Every maximal linear tree inside the SCC (add, sub, neg, mul and
+  // muladd with an early factor; a node is absorbed into its consumer when that is its only use, a linear op of the same
+  // SCC) is expanded to Σ ± (Π early factors) · leaf; the late leaves' coefficients and the early part are new nodes
+  // outside the loop (rate refinement puts them where their inputs are: Control for knobs, a vectorised Block for audio-
+  // rate inputs), and the late leaves are added last, one muladd each, in the order they arrive. Applied when that
+  // arrives earlier than the tree did.
+
+  static constexpr int32_t kEarly = std::numeric_limits<int32_t>::min() / 4;
+  struct Term {
+    int sign = 1;
+    uint32_t f[3] = {kNone, kNone, kNone};  // early factors (out-ports)
+    uint8_t nf = 0;
+    uint32_t leaf = kNone;                  // out-port
+  };
+
+  bool linearAtom(AtomId a) const noexcept { return a == a_.add || a == a_.sub || a == a_.neg || a == a_.mul || a == a_.muladd; }
+  int32_t latencyOf(uint32_t v) const noexcept {
+    const WNode& w = nodes_[v];
+    if (w.kind != NodeKind::Atom) return 0;
+    if (w.atom == a_.z1) return 0;
+    if (w.atom == a_.neg) return 1;
+    if (w.atom == a_.mul && fusedLater(v)) return 0;  // pass 3 makes it one muladd with its add
+    if (linearAtom(w.atom)) return 4;
+    return 12;
+  }
+  // Whether pass 3 (fuse) will fold this mul into its consumer: its only use, an add (or a sub of it by a literal
+  // factor), of the same type.
+  bool fusedLater(uint32_t v) const noexcept {
+    const uint32_t o = out(v);
+    if (!opt_.fuseMulAdd || o >= rcUses_.size() || rcUses_[o] != 1) return false;
+    const uint32_t u = rcUser_[o];
+    if (u >= nodes_.size() || nodes_[u].kind != NodeKind::Atom || !(outT_[out(u)] == outT_[o])) return false;
+    if (nodes_[u].atom == a_.add) return true;
+    if (nodes_[u].atom != a_.sub || nodes_[u].nIn < 2 || drv_[nodes_[u].firstIn + 1] != o) return false;
+    for (uint32_t k = 0; k < 2; ++k)
+      if (const uint32_t d = drv_[nodes_[v].firstIn + k]; d != kNone && nodes_[owner(d)].kind == NodeKind::Const) return true;
+    return false;
+  }
+  bool realMono(uint32_t port) const noexcept { return outT_[port].kind == Kind::Real && outT_[port].width == kWidthMono; }
+
+  // Tarjan over every edge (delayed ones too): rcScc_[v] = its SCC, rcLoop_[scc] = the SCC is a loop.
+  void loopSccs() {
+    const auto n = static_cast<uint32_t>(nodes_.size());
+    std::vector<uint32_t> begin(n + 1, 0), adj;
+    for (uint32_t v = 0; v < n; ++v)
+      if (nodes_[v].alive)
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone && nodes_[owner(d)].alive) ++begin[owner(d) + 1];
+    for (uint32_t v = 0; v < n; ++v) begin[v + 1] += begin[v];
+    adj.resize(begin[n]);
+    std::vector<uint32_t> fill(begin.begin(), begin.end() - 1);
+    std::vector<uint8_t> self(n, 0);
+    for (uint32_t v = 0; v < n; ++v)
+      if (nodes_[v].alive)
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone && nodes_[owner(d)].alive) {
+            adj[fill[owner(d)]++] = v;
+            if (owner(d) == v) self[v] = 1;
+          }
+    rcScc_.assign(n, kNone);
+    rcLoop_.clear();
+    std::vector<uint32_t> index(n, kNone), low(n, 0), stk, call;
+    std::vector<uint8_t> on(n, 0);
+    std::vector<uint32_t> edge(n, 0);
+    uint32_t next = 0;
+    for (uint32_t s = 0; s < n; ++s) {
+      if (!nodes_[s].alive || index[s] != kNone) continue;
+      call.push_back(s);
+      index[s] = low[s] = next++;
+      stk.push_back(s), on[s] = 1, edge[s] = begin[s];
+      while (!call.empty()) {
+        const uint32_t v = call.back();
+        if (edge[v] < begin[v + 1]) {
+          const uint32_t w = adj[edge[v]++];
+          if (index[w] == kNone) {
+            index[w] = low[w] = next++;
+            stk.push_back(w), on[w] = 1, edge[w] = begin[w];
+            call.push_back(w);
+          } else if (on[w]) {
+            low[v] = std::min(low[v], index[w]);
+          }
+          continue;
+        }
+        call.pop_back();
+        if (!call.empty()) low[call.back()] = std::min(low[call.back()], low[v]);
+        if (low[v] == index[v]) {
+          const auto id = static_cast<uint32_t>(rcLoop_.size());
+          uint32_t size = 0, w;
+          do {
+            w = stk.back();
+            stk.pop_back();
+            on[w] = 0;
+            rcScc_[w] = id;
+            ++size;
+          } while (w != v);
+          rcLoop_.push_back(size > 1 || self[v] ? 1 : 0);
+        }
+      }
+    }
+  }
+
+  bool late(uint32_t port, uint32_t scc) const noexcept {
+    const uint32_t v = owner(port);
+    return v < rcScc_.size() && rcScc_[v] == scc;
+  }
+
+  // Whether node v (a linear op of a loop) is absorbed into its single consumer, a linear op of the same SCC.
+  bool absorbed(uint32_t v) const noexcept {
+    const uint32_t o = out(v);
+    if (o >= rcUses_.size() || rcUses_[o] != 1) return false;
+    const uint32_t u = rcUser_[o];
+    return u < rcScc_.size() && rcScc_[u] == rcScc_[v] && nodes_[u].kind == NodeKind::Atom && linearAtom(nodes_[u].atom) &&
+           realMono(out(u)) && outT_[out(u)].poly == outT_[o].poly;
+  }
+
+  bool expand(uint32_t port, int sign, Term base, uint32_t root, uint32_t scc, std::vector<Term>& terms, int depth) {
+    if (terms.size() > 24 || depth > 48) return false;
+    const uint32_t v = owner(port);
+    const bool inTree = late(port, scc) && nodes_[v].kind == NodeKind::Atom && linearAtom(nodes_[v].atom) && realMono(port) &&
+                        nodes_[v].nOut == 1 && (v == root || absorbed(v));
+    auto leaf = [&](uint32_t p, int s) {
+      Term t = base;
+      t.sign = s, t.leaf = p;
+      terms.push_back(t);
+      return true;
+    };
+    if (!inTree) return leaf(port, sign);
+    const AtomId a = nodes_[v].atom;
+    const uint32_t x = in(v, 0), y = nodes_[v].nIn > 1 ? in(v, 1) : kNone;
+    if (x == kNone || (a != a_.neg && y == kNone)) return leaf(port, sign);
+    if (a == a_.add) return expand(x, sign, base, root, scc, terms, depth + 1) && expand(y, sign, base, root, scc, terms, depth + 1);
+    if (a == a_.sub) return expand(x, sign, base, root, scc, terms, depth + 1) && expand(y, -sign, base, root, scc, terms, depth + 1);
+    if (a == a_.neg) return expand(x, -sign, base, root, scc, terms, depth + 1);
+    // mul / muladd: the product part with an early factor distributes; two late factors are a leaf (of a mul; a muladd
+    // whose product is late is left as it is)
+    const bool ex = !late(x, scc), ey = !late(y, scc);
+    if (a == a_.muladd && in(v, 2) == kNone) return leaf(port, sign);
+    if (!ex && !ey) return a == a_.mul ? leaf(port, sign) : false;
+    if (base.nf >= 3) return false;
+    Term t = base;
+    t.f[t.nf++] = ex ? x : y;
+    if (ex && ey) {  // (a muladd's early product: one early term)
+      t.sign = sign, t.leaf = y;
+      terms.push_back(t);
+    } else if (!expand(ex ? y : x, sign, t, root, scc, terms, depth + 1)) {
+      return false;
+    }
+    return a == a_.mul || expand(in(v, 2), sign, base, root, scc, terms, depth + 1);
+  }
+
+  uint32_t mkOp(AtomId atom, std::initializer_list<uint32_t> ins, uint32_t root, uint32_t& salt) {
+    Rate r = Rate::Const;
+    Poly p = Poly::Global;
+    for (const uint32_t d : ins) {
+      r = maxRate(r, outT_[d].rate);
+      if (outT_[d].poly == Poly::Voice) p = Poly::Voice;
+    }
+    const std::vector<uint32_t> v(ins);
+    const uint32_t nn = addNode(NodeKind::Atom, atom, v, 1, portType(Kind::Real, r, p, kWidthMono),
+                                hashMix(nodes_[root].key, 0x4EA5 + salt++), nodes_[root].origin);
+    return out(nn);
+  }
+
+  uint32_t reassociateLoops() {
+    computeOrder();
+    loopSccs();
+    const auto n0 = static_cast<uint32_t>(nodes_.size());
+    rcUses_.assign(outT_.size(), 0);
+    rcUser_.assign(outT_.size(), kNone);
+    for (uint32_t v = 0; v < n0; ++v)
+      if (nodes_[v].alive)
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone) ++rcUses_[d], rcUser_[d] = v;
+    auto inLoop = [&](uint32_t v) { return v < rcScc_.size() && rcScc_[v] != kNone && rcLoop_[rcScc_[v]] != 0; };
+    bool any = false;
+    for (uint32_t v = 0; v < n0 && !any; ++v) any = nodes_[v].alive && inLoop(v) && nodes_[v].kind == NodeKind::Atom && linearAtom(nodes_[v].atom);
+    if (!any) return 0;
+    // Arrivals (two passes: the period T, then delayed outputs one period before their inputs).
+    std::vector<int32_t> arr(n0, kEarly);
+    auto delayedIn = [&](uint32_t v, uint32_t i) {
+      if (nodes_[v].kind != NodeKind::Atom) return false;
+      const AtomSignature& sig = sigOf(nodes_[v].atom);
+      return !sig.inputs.empty() && sig.inputs[specIndex(sig, i)].delayed;
+    };
+    int32_t period = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+      std::vector<int32_t> prev = arr;
+      for (const uint32_t v : order_) {
+        if (!nodes_[v].alive || !inLoop(v)) continue;
+        int32_t a = kEarly;
+        bool delayed = false;
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i) {
+          const uint32_t d = in(v, i);
+          if (d == kNone || rcScc_[owner(d)] != rcScc_[v]) continue;
+          if (delayedIn(v, i)) {
+            delayed = true;
+            const int32_t at = pass == 0 ? 0 : (prev[owner(d)] == kEarly ? kEarly : prev[owner(d)] - period);
+            a = std::max(a, std::min(at, 0) - latencyOf(v));
+            continue;
+          }
+          a = std::max(a, arr[owner(d)]);
+        }
+        arr[v] = a == kEarly ? (delayed ? kEarly : 0) : a + latencyOf(v);
+      }
+      if (pass == 0)
+        for (uint32_t v = 0; v < n0; ++v)
+          if (nodes_[v].alive && inLoop(v))
+            for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+              if (const uint32_t d = in(v, i); d != kNone && delayedIn(v, i) && rcScc_[owner(d)] == rcScc_[v])
+                period = std::max(period, arr[owner(d)]);
+    }
+    uint32_t rewritten = 0;
+    for (const uint32_t r : std::vector<uint32_t>(order_)) {
+      if (r >= n0 || !nodes_[r].alive || nodes_[r].replaced || !inLoop(r) || nodes_[r].kind != NodeKind::Atom) continue;
+      if (!linearAtom(nodes_[r].atom) || nodes_[r].nOut != 1 || !realMono(out(r)) || absorbed(r)) continue;
+      const uint32_t scc = rcScc_[r];
+      std::vector<Term> terms;
+      if (!expand(out(r), 1, Term{}, r, scc, terms, 0)) continue;
+      auto arrOf = [&](uint32_t port) { const uint32_t o = owner(port); return o < arr.size() ? arr[o] : 0; };
+      // Late leaves grouped (their coefficient terms), in arrival order; the early terms.
+      std::vector<uint32_t> leaves;
+      std::vector<Term> early;
+      for (const Term& t : terms) {
+        if (!late(t.leaf, scc)) {
+          early.push_back(t);
+          continue;
+        }
+        if (std::find(leaves.begin(), leaves.end(), t.leaf) == leaves.end()) leaves.push_back(t.leaf);
+      }
+      if (leaves.empty()) continue;
+      std::stable_sort(leaves.begin(), leaves.end(), [&](uint32_t a, uint32_t b) { return arrOf(a) < arrOf(b); });
+      int32_t now = kEarly;
+      for (const uint32_t l : leaves) now = std::max(now, arrOf(l)) + 4;
+      if (now >= arr[r]) continue;  // no shorter: left as written
+      uint32_t salt = 0;
+      auto product = [&](const Term& t) {
+        uint32_t p = t.f[0];
+        for (uint8_t k = 1; k < t.nf; ++k) p = mkOp(a_.mul, {p, t.f[k]}, r, salt);
+        return p;
+      };
+      // The early part (its order is free: nothing in it waits on the loop).
+      uint32_t acc = kNone;
+      for (const Term& t : early) {
+        if (t.nf == 0) {
+          acc = acc == kNone ? (t.sign > 0 ? t.leaf : mkOp(a_.neg, {t.leaf}, r, salt))
+                             : mkOp(t.sign > 0 ? a_.add : a_.sub, {acc, t.leaf}, r, salt);
+          continue;
+        }
+        uint32_t k = product(t);
+        if (t.sign < 0) k = mkOp(a_.neg, {k}, r, salt);
+        acc = acc == kNone ? mkOp(a_.mul, {k, t.leaf}, r, salt) : mkOp(a_.muladd, {k, t.leaf, acc}, r, salt);
+      }
+      for (const uint32_t l : leaves) {
+        // Its coefficient: the literal part summed, then the products.
+        double lit = 0.0;
+        uint32_t c = kNone;
+        for (const Term& t : terms) {
+          if (t.leaf != l) continue;
+          if (t.nf == 0) {
+            lit += t.sign;
+            continue;
+          }
+          const uint32_t p = product(t);
+          c = c == kNone ? (t.sign > 0 ? p : mkOp(a_.neg, {p}, r, salt)) : mkOp(t.sign > 0 ? a_.add : a_.sub, {c, p}, r, salt);
+        }
+        if (c == kNone) {
+          if (lit == 1.0) {
+            acc = acc == kNone ? l : mkOp(a_.add, {acc, l}, r, salt);
+            continue;
+          }
+          if (lit == -1.0) {
+            acc = acc == kNone ? mkOp(a_.neg, {l}, r, salt) : mkOp(a_.sub, {acc, l}, r, salt);
+            continue;
+          }
+          if (lit == 0.0) continue;
+          c = literal(Constant::real(lit), hashMix(nodes_[r].key, 0x4EA4), nodes_[r].origin);
+        } else if (lit != 0.0) {
+          c = mkOp(a_.add, {literal(Constant::real(lit), hashMix(nodes_[r].key, 0x4EA4), nodes_[r].origin), c}, r, salt);
+        }
+        acc = acc == kNone ? mkOp(a_.mul, {c, l}, r, salt) : mkOp(a_.muladd, {c, l, acc}, r, salt);
+      }
+      if (acc == kNone || !replaceNode(r, acc)) continue;
+      // The new nodes: early ones outside the loop, the chain in it (arrivals for the roots after this one).
+      rcScc_.resize(nodes_.size(), kNone);
+      arr.resize(nodes_.size(), kEarly);
+      int32_t at = kEarly;
+      for (uint32_t v = n0; v < nodes_.size(); ++v) {
+        if (rcScc_[v] != kNone || !nodes_[v].alive) continue;
+        bool isLate = false;
+        int32_t a = kEarly;
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone && late(d, scc)) isLate = true, a = std::max(a, arrOf(d));
+        if (!isLate) continue;
+        rcScc_[v] = scc;
+        arr[v] = at = a + latencyOf(v);
+      }
+      (void)at;
+      ++rewritten;
+      ++st_.reassociated;
+    }
+    return rewritten;
   }
 
   // ---- checks -------------------------------------------------------------------------------------------------------
@@ -1542,6 +1868,8 @@ private:
 
   std::vector<uint32_t> order_, indeg_, consBegin_, cons_, fill_, stack_;
   std::vector<uint8_t> cyclic_, live_;
+  std::vector<uint32_t> rcScc_, rcUses_, rcUser_;  // MO.2a: per node its SCC; per out-port its uses, its (last) user
+  std::vector<uint8_t> rcLoop_;                     // per SCC: a loop
   HashTable cse_;
 };
 

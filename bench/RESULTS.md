@@ -1481,3 +1481,114 @@ Rows appended by `tools/bench/append_results.py` from T1.11-fix1 on are baseline
 | 2026-12-10 | WT.5 (on 5997b714) | frametable/build 64 frames + bake3 | ship (LTCG), pq_bench_dsp, 64-frame drawn fixture, 48 kHz, one thread | 96.7 ms/build median (min 92.5, p99 98.9, n=15) | 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 18 %; runner (pq_bench.h); WT.5 full-band bake (8 frames per transform, 2048-point decimated transforms, direct value-stage path); machine shared with two workers. Same-session release A/B vs main (one thread): fold 0.5 Phase mode (live-band) 77 -> 33 ms, bake3 186 -> 109, fold 1 77 -> 50, the ticket's fold 0.27 70 -> 17; Shape-mode full-band 130 -> 33, 333 -> 109. Drag (5 helpers, release): submit -> table median 11-13 -> 6.3 ms, max 31-33 -> 15 |
 | 2026-12-10 | WT.5 (on 5997b714) | frametable/build 64 frames + bake (fold 0.27) | ship (LTCG), pq_bench_dsp, 64-frame drawn fixture, 48 kHz, one thread | 20.1 ms/build median (min 19.5, p99 20.9, n=15) | 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 12 %; runner (pq_bench.h); WT.5 full-band bake (8 frames per transform, 2048-point decimated transforms, direct value-stage path); machine shared with two workers. Same-session release A/B vs main (one thread): fold 0.5 Phase mode (live-band) 77 -> 33 ms, bake3 186 -> 109, fold 1 77 -> 50, the ticket's fold 0.27 70 -> 17; Shape-mode full-band 130 -> 33, 333 -> 109. Drag (5 helpers, release): submit -> table median 11-13 -> 6.3 ms, max 31-33 -> 15 |
 | 2026-12-10 | WT.5 (on 5997b714) | frametable/build 64 frames + bake (fold 1) | ship (LTCG), pq_bench_dsp, 64-frame drawn fixture, 48 kHz, one thread | 49.7 ms/build median (min 48.3, p99 51.2, n=15) | 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 17 %; runner (pq_bench.h); WT.5 full-band bake (8 frames per transform, 2048-point decimated transforms, direct value-stage path); machine shared with two workers. Same-session release A/B vs main (one thread): fold 0.5 Phase mode (live-band) 77 -> 33 ms, bake3 186 -> 109, fold 1 77 -> 50, the ticket's fold 0.27 70 -> 17; Shape-mode full-band 130 -> 33, 333 -> 109. Drag (5 helpers, release): submit -> table median 11-13 -> 6.3 ms, max 31-33 -> 15 |
+
+## MO: the Math corpus — Math programs vs hand-written C++ (docs/plans/MO.md)
+
+`pq_bench_math_corpus` (bench/math_corpus/): 20 filters typed as Math programs (the language the user types), each
+against a C++ twin (per-voice state struct in registers, coefficients recomputed only when their inputs change, the
+same algorithm in float32, compiled /O2 /arch:AVX2 /fp:contract: the compiler may fuse a·b + c, as a DSP engineer would
+let it). ns per frame per voice, block 64, 48 kHz; 1 voice = the global form (an effect), 8 / 16 voices = voice lanes.
+Regimes: knobs at rest (const), the cutoff knob written every block (moving: the engine's 20 ms ramps; the twin ramps
+its coefficients the same way), the cutoff an audio-rate input (audio: the twin designs its coefficients per sample).
+Correctness: tests/jit/test_math_corpus.cpp (default tier), every row on both backends vs the twin and vs the double
+reference (doc::MathScriptSimulator).
+
+### MO.1 gap table, before (ship, 2 runs, the other worktree building; JIT / twin ns, ratio)
+
+| program | 1v const | 1v moving | 1v audio | 8v worst | 16v worst |
+|---|---|---|---|---|---|
+| onepole_lp | 3.44 / 2.31 = 1.49× | 4.64 / 4.92 = 0.94× | 4.67 / 7.88 = 0.59× | 0.46× | 0.47× |
+| onepole_hp | 3.65 / 2.47 = 1.48× | 4.83 / 5.03 = 0.96× | 4.64 / 8.06 = 0.58× | 0.41× | 0.42× |
+| dc_blocker | 3.16 / 2.25 = 1.40× | 4.35 / 4.74 = 0.92× | 2.90 / 3.17 = 0.91× | 0.43× | 0.44× |
+| rbj_lp | 5.35 / 3.37 = 1.58× | 8.62 / 7.15 = 1.21× | 8.38 / 15.67 = 0.53× | 0.64× | 0.63× |
+| rbj_hp | 5.32 / 3.39 = 1.57× | 8.59 / 7.40 = 1.16× | 7.69 / 13.99 = 0.55× | 0.67× | 0.66× |
+| rbj_bp | 5.49 / 3.34 = 1.64× | 8.56 / 7.32 = 1.17× | 7.80 / 14.62 = 0.53× | 0.64× | 0.63× |
+| rbj_notch | 5.65 / 3.39 = 1.66× | 8.21 / 7.00 = 1.17× | 7.79 / 13.95 = 0.56× | 0.54× | 0.55× |
+| rbj_peak | 5.60 / 3.37 = 1.66× | 8.22 / 7.40 = 1.11× | 7.95 / 28.51 = 0.28× | 0.59× | 0.47× |
+| rbj_lowshelf | 5.58 / 3.60 = 1.55× | 9.69 / 7.72 = 1.25× | 8.52 / 32.11 = 0.27× | 0.75× | 0.80× |
+| rbj_highshelf | 5.63 / 3.36 = 1.67× | 9.25 / 7.56 = 1.22× | 8.08 / 31.16 = 0.26× | 0.74× | 0.71× |
+| svf_simper | 5.98 / 5.53 = 1.08× | 8.86 / 9.22 = 0.96× | 8.45 / 12.04 = 0.70× | 0.40× | 0.34× |
+| svf_chamberlin | 5.46 / 6.49 = 0.84× | 6.89 / 8.86 = 0.78× | 6.79 / 10.35 = 0.66× | 0.27× | 0.23× |
+| ladder_linear | 11.34 / 10.00 = 1.13× | 12.60 / 12.69 = 0.99× | 12.26 / 15.78 = 0.78× | 0.22× | 0.21× |
+| ladder_tanh | 83.8 / 73.0 = 1.15× | 89.5 / 72.0 = 1.24× | 88.2 / 75.4 = 1.17× | 0.20× | 0.20× |
+| butter8_lp | 16.23 / 10.74 = 1.51× | 26.26 / 20.80 = 1.26× | 18.48 / 29.99 = 0.62× | 0.65× | 0.64× |
+| lr4_split | 10.62 / 9.38 = 1.13× | 15.36 / 15.77 = 0.97× | 12.83 / 20.53 = 0.63× | 0.33× | 0.30× |
+| phaser6 | 14.11 / 14.18 = 1.00× | 15.51 / 16.70 = 0.93× | 15.45 / 19.08 = 0.81× | 0.17× | 0.16× |
+| schroeder | 4.40 / 2.53 = 1.74× | 6.06 / 4.80 = 1.26× | 4.08 / 3.35 = 1.22× | 0.84× | 0.89× |
+| env_follower | 3.76 / 3.78 = 0.99× | 5.20 / 5.16 = 1.01× | 3.62 / 10.36 = 0.35× | 0.46× | 0.40× |
+| shaper | 3.89 / 23.08 = 0.17× | 4.92 / 28.44 = 0.17× | 3.65 / 26.84 = 0.14× | 0.10× | 0.11× |
+
+Every voice row is already below 1.0× (one <8 x float> per voice group against a scalar loop per voice) and every
+audio-rate row but schroeder (the coefficient math is vectorised over time in Block regions: 8 frames per SVML call,
+the twin designs per sample). The gap is the 1-voice rows. Diagnosis (schedule dumps `PQ_MO_DUMP=1`, IR / asm
+`PQ_JIT_DUMP`), where the time goes:
+1. **The loop-carried chain.** A per-sample loop is latency-bound: its time is the chain from a state read back to its
+   write. The program is compiled as written: the biquad's `… − a1·y[-1] − a2·y[-2]` is `sub(sub(ff, mul(a1, y1)),
+   mul(a2, y2))`: mul + sub + sub = 12 cycles after y[-1] (the twin, contracted: 2 FMA = 8); the one-pole's
+   `y[-1] + g·(A − y[-1])` is sub + muladd = 8. Every IIR row (biquads, cascades, ladders, phaser) pays it per stage,
+   and a cascade (butter8, lr4) pays it four times over the out-of-order window.
+2. **Duplicate delays.** `y[-1]` is `z1(y)` and `y[-2]` is `z1(z1(y))` (PF.9's chain): two registers hold y[-1]
+   (the same for A[-1] / A[-2]): an extra state load / store per delay per sample.
+3. **Feed-forward delays are kernel calls.** A global `z1` outside the loop (A[-1], A[-2] of a direct form) is a dsp
+   kernel call per block in a Block region (3 calls per biquad: ≈ 0.5 – 0.8 ns / frame).
+4. **Fixed cost per block.** An image's host work (input / output copies, stage dispatch, ramp and memo checks) is
+   ≈ 23 ns / block (bench_jit "empty": 0.37 ns / frame); the twin has none. It is the gap of the cheapest rows
+   (one-pole, DC blocker: twin 2.3 ns / frame).
+5. **Delay lines** (schroeder): the comb and allpass rings are dsp kernel calls per sub-block (225 frames: the loop's
+   shortest tap) with their own ring arithmetic and ring writes, against the twin's masked index in one loop.
+6. **Exact transcendentals per sample** (ladder_tanh at 1 voice): 5 scalar CRT tanh per frame, as the twin; nothing
+   to gain without an approximation (the voice form already makes one 8-wide SVML call per voice group).
+7. **Moving knobs**: the ramp-mode code runs a param_ramp per Control output the loop reads (4 – 5 for a biquad) and
+   reads the ramps' buffers per frame; the twin ramps its coefficients in registers.
+Passes chosen (MO.2, in this order): (1) + (2) — reassociation of loop recurrences and z1 merging, in the optimiser
+(both backends); (3) — the global z1 vectorised in the JIT's fused runs; then what remains.
+
+### MO.2a / MO.2b gap table, after (ship, median of 3 runs, the other worktree building: ±20 % between runs)
+
+MO.2a: the optimiser's recurrence reassociation + z1 merging (optimise.h "Recurrences"); MO.2b: a global z1 in a JIT
+fused run is a lane shift with its state carried (no kernel call; mx15 ff z1 x16 3.7 → 1.27 ns / sample, chain32
+13.5 → 7.4, the 100-step chain's IR 1805 → 1660 instructions). `_v` rows: the same filters renamed, terms reordered and
+re-associated by hand (the no-idiom-matching check): the same speed (onepole_lp_v and ladder_linear_v compile to the
+same stage code as the originals: their compile is a cache hit).
+
+| program | 1v const | 1v moving | 1v audio | 8v worst | 16v worst |
+|---|---|---|---|---|---|
+| passthrough (y = A: an image's fixed cost) | 1.01 / 1.01 = 1.00× | 0.24× | 0.66× | 0.38× | 0.19× |
+| onepole_lp | 1.57 / 1.90 = 0.83× | 0.68× | 0.35× | 0.44× | 0.48× |
+| onepole_hp | 1.77 / 2.03 = 0.87× | 0.73× | 0.34× | 0.40× | 0.42× |
+| dc_blocker | 1.74 / 1.97 = 0.88× | 0.60× | 0.81× | 0.30× | 0.33× |
+| rbj_lp | 1.85 / 3.12 = 0.59× | 0.52× | 0.41× | 0.55× | 0.42× |
+| rbj_hp | 1.85 / 3.00 = 0.62× | 0.69× | 0.34× | 0.39× | 0.40× |
+| rbj_bp | 2.71 / 3.17 = 0.86× | 0.83× | 0.31× | 0.54× | 0.48× |
+| rbj_notch | 2.87 / 3.27 = 0.88× | 0.84× | 0.37× | 0.40× | 0.52× |
+| rbj_peak | 2.48 / 3.27 = 0.76× | 0.66× | 0.18× | 0.44× | 0.63× |
+| rbj_lowshelf | 2.93 / 3.15 = 0.93× | 0.85× | 0.16× | 0.69× | 0.58× |
+| rbj_highshelf | 2.75 / 3.32 = 0.83× | 0.87× | 0.21× | 0.60× | 0.60× |
+| svf_simper | 4.65 / 5.25 = 0.88× | 0.72× | 0.50× | 0.36× | 0.36× |
+| svf_chamberlin | 3.35 / 5.76 = 0.58× | 0.64× | 0.51× | 0.26× | 0.24× |
+| ladder_linear | 5.42 / 9.69 = 0.56× | 0.61× | 0.41× | 0.18× | 0.18× |
+| ladder_tanh | 74.4 / 66.3 = 1.12× | 1.20× (A/B: 1.01 – 1.03×) | 0.99× | 0.18× | 0.17× |
+| butter8_lp | 4.43 / 6.43 = 0.69× | 0.82× | 0.23× | 0.68× | 0.62× |
+| lr4_split | 4.34 / 5.45 = 0.80× | 0.69× | 0.35× | 0.23× | 0.31× |
+| phaser6 | 7.32 / 13.56 = 0.54× | 0.58× | 0.47× | 0.13× | 0.12× |
+| schroeder | 3.51 / 2.90 = 1.21× | 0.90× | 1.69× (A/B: 1.15 – 1.37×, before 1.28 – 1.40×) | 0.72× | 0.70× |
+| env_follower | 3.49 / 3.69 = 0.94× | 1.50× (A/B: 1.04 – 1.13×, before 1.09 – 1.13×) | 0.39× | 0.33× | 0.45× |
+| shaper | 3.46 / 21.08 = 0.16× | 0.13× | 0.11× | 0.09× | 0.10× |
+| rbj_lp_v / onepole_lp_v / svf_simper_v / ladder_linear_v | 0.86× / 1.01× / 0.82× / 0.49× | 0.77× / 0.77× / 0.68× / 0.54× | 0.35× / 0.40× / 0.50× / 0.39× | ≤ 0.54× | ≤ 0.54× |
+
+A/B = the suspicious rows run alternately against the MO.1 build (ship, 3 rounds each, quieter machine): no row is
+worse than before. Error against the double reference after the passes: 1e-7 … 6e-6 of max(1, peak) (before: 1e-7 …
+7e-6); the edge-stability test (every knob at both ends of its range, optimised vs written) passes.
+Rows still above the bar, and what would close them:
+- **schroeder (1v, 1.15 – 1.4×)**: its time is the delay lines' dsp kernel calls — five per block (comb read / write,
+  the allpass's feed-forward delay, its read / write), each a vectorised ring copy (SW.2) plus the call; the twin does
+  the same ring work in one loop. Closing it: delay_whole with a constant time inline in the JIT's fused runs (ring
+  read / write as vector loads / stores with a wrap test, ring indices strength-reduced, the read and write of one line
+  fused), the next pass after MO.2b's z1.
+- **env_follower moving (1v, ≈ 1.1×)**: the attack / release coefficients are Control values read through two param
+  ramps while the knob moves (ramp mode: the loop reads two ramp buffers per frame and selects between them); the twin
+  ramps two floats in registers. Closing it: ramps generated inline in the consuming loop (value + per-frame step in
+  registers) instead of param_ramp kernel buffers.
+- **ladder_tanh (1v, 1.0 – 1.2×, noise-level)**: five exact scalar tanh calls per frame on both sides (the CRT); only an
+  approximation tier (the plan's "transcendentals") would move it, and the error budget for a tanh inside a resonant
+  loop has to be measured first. The voice form is 0.17×.
