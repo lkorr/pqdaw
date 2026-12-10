@@ -35,6 +35,10 @@
 //      size, and a new rate that differs from the engine's makes the output play silence (the engine is not run at
 //      the wrong rate) and reports `rateMismatch` + the device's rate: the owner (AudioDeviceManager) then rebuilds
 //      the engine at that rate (ProjectLink::setSampleRate) and reopens.
+//   6. PF.9b: while a real device's stream runs, the process holds a hard working-set minimum (pq/app/resident_memory.h:
+//      the working set at the start + headroom, capped; re-sized every second as the project grows or shrinks; released
+//      when the stream stops), so machine memory pressure pages other processes before the engine (the device thread
+//      of ticket 12-08_20-53-17 stalled on page faults). Not for the NullDevice (nothing to drop out).
 // Every stream event (starts, stops, buffers, driver messages, pre-rolls, fades) goes to the process's flight recorder
 // (pq/engine/stream_trace.h); the control thread prints its notable events to stdout, the F12 report shows them.
 // Nothing here runs on the audio thread except onDevice / onEngine (RT-safe: no allocation, no locks, no syscalls).
@@ -49,6 +53,7 @@
 #include <string>
 #include <thread>
 
+#include "pq/app/resident_memory.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/result.h"
 #include "pq/dsp/tone_preview.h"
@@ -104,6 +109,10 @@ struct DeviceFactory {
   bool watchHardware = true;  // register a DeviceChangeNotifier (tests drive hardwareChanged() themselves)
   bool allowEnvDisable = true;  // PQ_NO_AUDIO_DEVICE=1 opens the NullDevice (CI, headless runs)
   double backgroundSuspendSeconds = kBackgroundSuspendSeconds;  // tests shorten it
+  // PF.9b: hold a hard working-set minimum while a real device's stream runs (tests over scripted devices turn it off,
+  // or give a fake `workingSet`; null: the process's own, osWorkingSet()).
+  bool keepResident = true;
+  WorkingSetApi* workingSet = nullptr;
 };
 
 class AudioOutput {
@@ -147,6 +156,8 @@ public:
   OutputConfig config() const;
   // The open device's callback statistics (zeros while closed). Any thread.
   engine::CallbackStats::Snapshot callbackStats() const;
+  // PF.9b: the resident working-set minimum (pq/app/resident_memory.h). Any thread.
+  ResidentMemory::State resident() const noexcept { return resident_.state(); }
   // The test tone: a sine at hz on outputs 1/2 at levelDb (clamped to ≤ kMaxToneDb). While on, the stream is not
   // suspended. Any thread.
   void setTestTone(bool on, float levelDb, float hz);
@@ -202,6 +213,7 @@ private:
 
   std::atomic<engine::Engine*> engine_;
   DeviceFactory factory_;
+  ResidentMemory resident_;  // PF.9b: control thread (state() any)
   // Device (control thread; adapter_ also from AsioDevice's control thread in onStreamChanged, while the driver's
   // audio thread is stopped).
   std::unique_ptr<engine::AudioDevice> device_;

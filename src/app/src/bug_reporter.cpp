@@ -82,6 +82,29 @@ std::string indent(const std::string& lines, const char* prefix) {
 
 const char* driverName(views::AudioDriverType t) { return views::audioDriverTypeName(t); }
 
+// PF.9b: the working-set minimum as the OS holds it (hard / soft), and the audio output's resident floor (why it is
+// held or not): under memory pressure a trimmed process sits at its minimum, so the next dropout ticket shows whether
+// the floor held.
+std::string residentText(const AudioDeviceManager* audio) {
+  std::string s;
+  SIZE_T lo = 0, hi = 0;
+  DWORD flags = 0;
+  if (GetProcessWorkingSetSizeEx(GetCurrentProcess(), &lo, &hi, &flags))
+    s += "; working-set minimum " + mb(static_cast<double>(lo)) + ((flags & QUOTA_LIMITS_HARDWS_MIN_ENABLE) != 0 ? " hard" : " soft");
+  if (audio != nullptr) {
+    const ResidentMemory::State r = audio->resident();
+    char b[160];
+    if (r.error != 0)
+      std::snprintf(b, sizeof b, " (keeping the audio path resident was refused: error %lu)", static_cast<unsigned long>(r.error));
+    else if (r.minimum != 0)
+      std::snprintf(b, sizeof b, " (held while the stream runs; %llu resizes)", static_cast<unsigned long long>(r.resizes));
+    else
+      std::snprintf(b, sizeof b, " (none held: %s)", r.active ? "not sized yet" : "no device stream running");
+    s += b;
+  }
+  return s;
+}
+
 // AU.stream: the stream's flight recorder (pq/engine/stream_trace.h) over the last `seconds`: starts, stops, driver
 // messages, pre-rolls, fades, and the buffers where something happened, as a code block (the last maxLines lines).
 std::string streamTraceText(double seconds, size_t maxLines) {
@@ -223,7 +246,7 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
   pm.cb = sizeof pm;
   if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm))
     s += "- memory: working set " + mb(static_cast<double>(pm.WorkingSetSize)) + ", private " + mb(static_cast<double>(pm.PrivateUsage)) +
-         ", peak working set " + mb(static_cast<double>(pm.PeakWorkingSetSize)) + "\n";
+         ", peak working set " + mb(static_cast<double>(pm.PeakWorkingSetSize)) + residentText(audio_) + "\n";
   std::snprintf(b, sizeof b, "- window: %ux%u device px, UI scale %.3g\n", info.width, info.height, static_cast<double>(info.uiScale));
   s += b;
   s += br::describeProject(shell_);

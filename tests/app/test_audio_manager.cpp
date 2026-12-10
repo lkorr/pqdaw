@@ -141,6 +141,7 @@ struct FakeHardware {
     };
     f.watchHardware = false;
     f.allowEnvDisable = false;
+    f.keepResident = false;  // PF.9b: no working-set floor on the test process (test_resident_memory.cpp tests it)
     return f;
   }
   ManagerHooks hooks(const std::string& settingsPath) {
@@ -768,6 +769,88 @@ TEST_CASE("MT.1 output: the stream start makes the engine's worker pool of the c
   CHECK(link->engine().workers() == nullptr);
 }
 
+// PF.9b: AudioOutput holds a hard working-set minimum (pq/app/resident_memory.h) exactly while a real device's stream
+// runs: set by the start (before Running is published), raised by the control thread when the working set grows,
+// released by a reconfigure's stop and set again by its start, never for the NullDevice, released by close().
+TEST_CASE("PF.9b output: a hard working-set minimum while a real stream runs, raised as it grows, released when it stops") {
+  struct Os final : WorkingSetApi {
+    std::atomic<uint64_t> ws{300 * kResidentMiB}, min{0};
+    std::atomic<bool> hard{false};
+    std::atomic<int> softs{0};
+    bool sample(uint64_t& w, uint64_t& r) override {
+      w = ws.load();
+      r = uint64_t{16} << 30;
+      return true;
+    }
+    uint32_t setHardMinimum(uint64_t lo, uint64_t) override {
+      min = lo;
+      hard = true;
+      return 0;
+    }
+    uint32_t setSoft(uint64_t lo, uint64_t) override {
+      min = lo;
+      hard = false;
+      ++softs;
+      return 0;
+    }
+    bool limits(uint64_t& lo, uint64_t& hi, bool& h) override {
+      lo = 200 * 1024;
+      hi = 1380 * 1024;
+      h = false;
+      return true;
+    }
+  } os;
+  FakeHardware hw;  // threaded devices: a manual one is not running, which the control thread takes for a lost device
+  auto link = makeLink(48000.0, 0.0f);
+  OutputConfig c;
+  c.bufferFrames = 256;
+  DeviceFactory f = hw.factory();
+  f.keepResident = true;
+  f.workingSet = &os;
+  AudioOutput out(link->engine(), c, f);
+  auto waitState = [&](OutputStatus::State s, uint64_t after) {
+    const auto end = clock_t_::now() + std::chrono::seconds(10);
+    while (!(out.status().state == s && out.status().revision > after) && clock_t_::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    REQUIRE(out.status().state == s);
+  };
+  waitState(OutputStatus::State::Running, 0);
+  CHECK(os.hard.load());
+  CHECK(os.min.load() == 368 * kResidentMiB);
+  CHECK(out.resident().active);
+  CHECK(out.resident().minimum == 368 * kResidentMiB);
+  // The project grew (a larger engine swapped in): the control thread raises it within about a second.
+  os.ws = 600 * kResidentMiB;
+  const auto end = clock_t_::now() + std::chrono::seconds(10);
+  while (os.min.load() == 368 * kResidentMiB && clock_t_::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(os.min.load() == 688 * kResidentMiB);  // 600 + 75 → 688
+  // A device restart: released by the stop, set again (from the working set now) by the start.
+  os.ws = 300 * kResidentMiB;
+  uint64_t rev = out.status().revision;
+  out.reconfigure(c);
+  waitState(OutputStatus::State::Running, rev);
+  CHECK(os.softs.load() == 1);
+  CHECK(os.hard.load());
+  CHECK(os.min.load() == 368 * kResidentMiB);
+  // The NullDevice (the configured device is missing): nothing to drop out, no floor.
+  OutputConfig missing = c;
+  missing.device = "{not-connected}";
+  rev = out.status().revision;
+  out.reconfigure(missing);
+  waitState(OutputStatus::State::Fallback, rev);
+  CHECK_FALSE(os.hard.load());
+  CHECK_FALSE(out.resident().active);
+  CHECK(out.resident().minimum == 0);
+  rev = out.status().revision;
+  out.reconfigure(c);
+  waitState(OutputStatus::State::Running, rev);
+  CHECK(os.hard.load());
+  out.close();
+  CHECK_FALSE(os.hard.load());
+  CHECK(os.min.load() == 200 * 1024);
+  CHECK_FALSE(out.resident().active);
+}
+
 TEST_CASE("manager: the stream keeps running while the app is in the foreground; it suspends only after the "
           "background idle (the CPU meter then reads 0); the foreground restarts it") {
   FakeHardware hw;
@@ -1086,6 +1169,7 @@ TEST_CASE("asio: a driver reset while audio sounds fades out and drains before t
   };
   f.watchHardware = false;
   f.allowEnvDisable = false;
+  f.keepResident = false;  // PF.9b: no working-set floor on the test process (test_resident_memory.cpp tests it)
   OutputConfig c;
   c.backend = engine::Backend::Asio;
   c.device = "Fake ASIO";

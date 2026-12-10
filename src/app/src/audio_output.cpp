@@ -19,6 +19,10 @@ namespace pq::app {
 
 namespace {
 
+double residentClock() {  // PF.9b: ResidentMemory's seconds
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 constexpr uint32_t kToneTableBits = 11;
 constexpr uint32_t kToneTableSize = 1u << kToneTableBits;
 constexpr uint32_t kToneFracBits = 32 - kToneTableBits;
@@ -50,7 +54,10 @@ std::string deviceError(engine::AudioDevice& d) {
 const float* toneSineTable() noexcept { return sineTable().data(); }
 
 AudioOutput::AudioOutput(engine::Engine& engine, OutputConfig config, DeviceFactory factory)
-    : engine_(&engine), factory_(std::move(factory)), config_(config) {
+    : engine_(&engine),
+      factory_(std::move(factory)),
+      resident_(factory_.workingSet != nullptr ? *factory_.workingSet : osWorkingSet()),
+      config_(config) {
   (void)sineTable();  // built here, never on the audio thread
   ticksPerUs_ = engine::tscFrequencyHz() / 1e6;  // calibrated by then (PX.2: started in main()); never on the audio thread
   traceCursor_ = engine::streamTrace().head();
@@ -698,6 +705,7 @@ void AudioOutput::closeDevice() {
   }
   streamRunning_.store(false, std::memory_order_relaxed);
   running_.store(false, std::memory_order_release);
+  resident_.release();  // PF.9b
   if (workers_) {  // MT.1: the pool goes with the device (a reopen makes one with the configured thread count)
     engine_.load()->setWorkers(nullptr);
     drainWorkerLogs();
@@ -742,6 +750,8 @@ bool AudioOutput::startStream(bool notifyUi) {
   }
   streamRunning_.store(true, std::memory_order_relaxed);
   running_.store(true, std::memory_order_release);
+  // PF.9b: keep the audio path resident while a real stream runs (the null device cannot drop out).
+  if (factory_.keepResident && !fallback_) resident_.start(residentClock());
   publish(fallback_ ? OutputStatus::State::Fallback : OutputStatus::State::Running, fallback_ ? status().message : std::string(),
           notifyUi);
   return true;
@@ -756,6 +766,7 @@ void AudioOutput::stopStream(bool prepareRestart) {
     if (auto* w = dynamic_cast<engine::WasapiDevice*>(device_.get())) (void)w->prepareRestart();
   streamRunning_.store(false, std::memory_order_relaxed);
   running_.store(false, std::memory_order_release);
+  resident_.release();  // PF.9b
 }
 
 void AudioOutput::controlMain() {
@@ -850,6 +861,11 @@ void AudioOutput::controlMain() {
                  [&] { return quit_ || closeRequest_ || pending_.has_value() || hwChanged_ || panelRequest_; });
     drainTrace(lock);
     drainWorkerLogs();
+    if (resident_.state().active) {  // PF.9b: re-sized as the project grows (a working-set read once a second)
+      lock.unlock();
+      resident_.tick(residentClock());
+      lock.lock();
+    }
     if (quit_ || closeRequest_ || pending_ || panelRequest_) continue;
     // The stream stopped on its own: the device was removed (WASAPI: the audio thread ended with an error) or an ASIO
     // driver's reset failed (AsioDevice closes the stream; during a successful reset it stays open).

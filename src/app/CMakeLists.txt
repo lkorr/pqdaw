@@ -35,6 +35,7 @@ pq_add_module(pq_app
     src/face_voices.cpp
     src/audio_output.cpp
     src/audio_manager.cpp
+    src/resident_memory.cpp  # PF.9b: a hard working-set minimum while a stream runs
     src/user_settings.cpp
     src/render_command.cpp
     src/export_render.cpp  # EX.1: the export render core (private link, passes, PDC trim, dither)
