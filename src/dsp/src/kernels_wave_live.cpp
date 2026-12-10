@@ -468,80 +468,9 @@ __forceinline typename S::F pdTapS(typename S::F a, typename S::F pd, typename S
   return S::fma(pd, d, a);
 }
 
-// The static live read for the bake (wave_live.h liveRenderStatic): the kernel's steps without state, 8 phases at a
-// time, frame `frame` of `t`, levels from the representative base increment.
-template <WarpMode M>
-void renderStaticT(const FrameTableView& t, uint32_t frame, const LiveControls& c, float incRep, const float* phase,
-                   uint32_t n, float* out) noexcept {
-  using S = S8;
-  using F = S::F;
-  const Pick<S> pk{S::seti(static_cast<int32_t>(frame * t.frameStride)), S::seti(0), S::zero(), false};
-  const F half = S::set(0.5f);
-  const F warp = S::set(static_cast<float>(clampD(c.warp, -1.0, 1.0)));
-  const float foldV = static_cast<float>(clampD(c.fold, 0.0, 1.0));
-  const float driveV = static_cast<float>(clampD(c.drive, 0.0, 1.0)), biasV = static_cast<float>(clampD(c.bias, -1.0, 1.0));
-  const float pdV = static_cast<float>(clampD(c.pd, -1.0, 1.0));
-  const F s = S::set(static_cast<float>(1.0 + (kSyncMaxRatio - 1.0) * clampD(c.sync, 0.0, 1.0)));
-  const F theta = S::set(foldV * static_cast<float>(kFoldMaxTheta));
-  const F gain = S::set(driveV * static_cast<float>(kDriveMaxGain));
-  const F biasF = S::set(biasV), pdF = S::set(pdV);
-  const bool foldOn = foldV != 0.0f, driveOn = driveV != 0.0f, biasOn = biasV != 0.0f && (foldOn || driveOn);
-  const F scale = S::set(static_cast<float>(liveSpeedScale(foldV, driveV, biasV)));
-  const F rate = S::mul(S::set(incRep), s);
-  for (uint32_t i = 0; i < n; i += 8) {
-    alignas(32) float ph[8];
-    for (uint32_t l = 0; l < 8; ++l) ph[l] = phase[i + l < n ? i + l : n - 1];
-    const F phi = S::load(ph);
-    const F prod = S::mul(phi, s);
-    const F err = S::fma(phi, s, S::neg(prod));
-    F psi = S::add(S::sub(prod, S::floor(prod)), err);
-    psi = S::sub(psi, S::floor(psi));
-    F ta = psi, tb = psi, mix = S::zero(), slopeA = S::set(1.0f);
-    if constexpr (M == WarpMode::Bend) {
-      const F cc = S::exactExp(S::mul(warp, S::set(static_cast<float>(-2.0 * std::numbers::ln2))));
-      const F den = S::fma(S::sub(S::set(1.0f), cc), psi, cc);
-      ta = S::div(psi, den);
-      slopeA = S::mul(cc, S::div(S::set(1.0f), S::mul(den, den)));
-    } else if constexpr (M == WarpMode::Mirror) {
-      const F fwd = S::bnot(S::bxor(S::lt(psi, half), S::gt(warp, S::zero())));
-      tb = S::select(fwd, psi, S::sub(S::set(1.0f), psi));
-      mix = S::abs(warp);
-    } else {
-      const F pw = S::fma(warp, S::set(static_cast<float>(-(0.5 - kPulseMinWidth))), half);
-      const F lo = S::lt(psi, pw);
-      slopeA = S::select(lo, S::div(half, pw), S::div(half, S::sub(S::set(1.0f), pw)));
-      ta = S::select(lo, S::mul(psi, slopeA), S::fma(S::sub(psi, pw), slopeA, half));
-    }
-    F slopeB = S::set(1.0f);
-    if (pdV != 0.0f) {  // WT.3: phase distortion on each tap
-      F g = S::zero();
-      ta = pdTapS<S>(ta, pdF, &g, nullptr);
-      slopeA = S::mul(slopeA, g);
-      if constexpr (M == WarpMode::Mirror) tb = pdTapS<S>(tb, pdF, &slopeB, nullptr);
-    }
-    F v = readPair<S>(t.data, levelsFor<S>(t, S::mul(S::mul(rate, slopeA), scale)), ta, pk);
-    if constexpr (M == WarpMode::Mirror)
-      if (S::any(S::ne(mix, S::zero()))) {
-        const F vb = readPair<S>(t.data, levelsFor<S>(t, S::mul(S::mul(rate, S::abs(slopeB)), scale)), tb, pk);
-        v = S::fma(mix, S::sub(vb, v), v);
-      }
-    const F y = valueStageS<S>(v, theta, gain, biasF, foldOn, driveOn, biasOn);
-    alignas(32) float res[8];
-    S::store(res, y);
-    for (uint32_t l = 0; l < 8 && i + l < n; ++l) out[i + l] = res[l];
-  }
-}
 
 }  // namespace
 
-void liveRenderStatic(const FrameTableView& t, uint32_t frame, const LiveControls& c, float incRep,
-                      const float* phase, uint32_t n, float* out) noexcept {  // RT-safe
-  switch (c.warp == 0.0 ? WarpMode::Bend : c.mode) {  // (WT.3: pd and the value stage in each)
-    case WarpMode::Bend: renderStaticT<WarpMode::Bend>(t, frame, c, incRep, phase, n, out); break;
-    case WarpMode::Mirror: renderStaticT<WarpMode::Mirror>(t, frame, c, incRep, phase, n, out); break;
-    default: renderStaticT<WarpMode::PulseWidth>(t, frame, c, incRep, phase, n, out); break;
-  }
-}
 
 namespace detail {
 namespace {

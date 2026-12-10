@@ -368,7 +368,6 @@ TEST_CASE("wavetable face (WT.1): a new heard table (a knob step) is drawn withi
   dsp::FrameTableSpec spec;
   spec.keyframes = keys;
   spec.denseFrames = 64;
-  spec.liveBand = true;
   dsp::FrameTableBuilder b;
   wt::Heard h;
   double worst = 0.0, total = 0.0;

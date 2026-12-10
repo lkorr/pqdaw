@@ -16,13 +16,12 @@
 //   - the dsp::FrameTableBuilder's arenas are kept between builds (sized once for the largest spec seen); each build
 //     allocates only the new table's storage (tables are immutable and shared by the slots that play them);
 //   - `done` runs on the worker thread, in submission order per target.
-//   - WT.1, PARALLEL BAKES: a live-band bake (the Wavetable's Phase mode with a static fold / warp / sync: ≈ 1.1 ms
-//     per dense frame since WT.1, eight frames per transform) is split over the worker and kHelpers helper threads
+//   - WT.1, PARALLEL BAKES: a bake (the Wavetable's Phase mode with a static fold / warp / sync; WT.5: the full-band
+//     bake, eight frames per transform pair) is split over the worker and kHelpers helper threads
 //     (FrameTableBuilder::buildFramesInto over disjoint, contiguous runs of frames of one table, each helper with its
-//     own builder and arenas), so a 64-frame table bakes in ≈ 15 ms: a drag of fold on the ticket's two-keyframe table
-//     (2026-12-09_17-16-07) rebuilds the whole table per step instead of after the drag (it took ≈ 0.1 s settle +
-//     230 ms). Helpers sleep between builds; only the live-band bake uses them (the full-band bake's arenas are tens
-//     of MB per builder).
+//     own builder and arenas), so a drag of fold on the ticket's two-keyframe table (2026-12-09_17-16-07) rebuilds
+//     the whole table per step instead of after the drag (it took ≈ 0.1 s settle + 230 ms). Helpers sleep between
+//     builds. Shape mode's bake (antiderivative arrays) stays on the worker alone.
 //   - PREVIEW BUILDS (TMM.9, Q173 9): a job whose full build is slow (kPreviewMinBakedFrames dense frames or more
 //     with a bake, or more than kPreviewMaxFullFrames frames) is first built as a preview and delivered under the
 //     job's key; the full build follows once no newer job has arrived for that target for kPreviewSettle seconds (a
@@ -169,7 +168,7 @@ private:
     TableJob job;
   };
   static void copyJob(const TableJob& from, TableJob& to);
-  // WT.1: a full build, over the helpers when the spec is a live-band bake of at least 16 frames. Worker thread only.
+  // WT.1: a full build, over the helpers when the spec is a Phase-mode bake of at least 16 frames. Worker thread only.
   Result<dsp::FrameTable> buildFull(const dsp::FrameTableSpec& spec);
   struct Helper;
   std::vector<std::unique_ptr<Helper>> helpers_;  // fixed after construction

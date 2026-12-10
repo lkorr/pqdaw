@@ -31,12 +31,11 @@ using TablePtr = std::shared_ptr<const FrameTable>;
 constexpr double kTwoPi = 2.0 * std::numbers::pi;
 
 inline TablePtr build(std::vector<ftfix::Cycle> cycles, double sr, FrameBake bake = {}, bool antiderivative = false,
-                      uint32_t dense = 64, bool liveBand = false) {
+                      uint32_t dense = 64) {
   FrameTableBuilder b;
   ftfix::SpecHolder s(std::move(cycles), sr, dense);
   s.spec.bake = bake;
   s.spec.antiderivative = antiderivative;
-  s.spec.liveBand = liveBand;
   auto t = b.build(s.spec);
   REQUIRE_MESSAGE(t.ok(), (t.ok() ? "" : t.error().message));
   return std::make_shared<const FrameTable>(std::move(t.value()));

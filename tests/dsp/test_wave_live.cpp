@@ -30,8 +30,8 @@ constexpr double kSr = 48000;
 
 // The baked path's output for the same controls: the table baked with them, read at the base rate.
 std::vector<double> bakedAmplitudes(std::vector<ftfix::Cycle> cycles, double sr, FrameBake bake, uint32_t k0,
-                                    uint32_t N, bool liveBand = true) {
-  const TablePtr t = build(std::move(cycles), sr, bake, false, 64, liveBand);
+                                    uint32_t N) {
+  const TablePtr t = build(std::move(cycles), sr, bake, false, 64);
   FrameReadState st{};
   std::vector<float> ph(N + 4096), y(N + 4096);
   rampPhase(0, N + 4096, k0, N, ph.data());
@@ -70,8 +70,8 @@ LiveRegion staticRegion(const Static& c, uint32_t os, double sr, bool corr) {
   return r;
 }
 
-double staticAgreement(const Static& c, const std::vector<ftfix::Cycle>& cycles, uint32_t os, uint32_t k0, uint32_t N,
-                       bool liveBand = true) {
+double staticAgreement(const Static& c, const std::vector<ftfix::Cycle>& cycles, uint32_t os, uint32_t k0,
+                       uint32_t N) {
   FrameBake bake;
   bake.warpMode = c.mode;
   bake.warp = static_cast<float>(c.warp);
@@ -80,7 +80,7 @@ double staticAgreement(const Static& c, const std::vector<ftfix::Cycle>& cycles,
   bake.pd = static_cast<float>(c.pd);
   bake.drive = static_cast<float>(c.drive);
   bake.bias = static_cast<float>(c.bias);
-  const std::vector<double> baked = bakedAmplitudes(cycles, kSr, bake, k0, N, liveBand);
+  const std::vector<double> baked = bakedAmplitudes(cycles, kSr, bake, k0, N);
   const TablePtr plain = build(cycles, kSr);
   FrameTableSlot slot(plain);
   LiveRegion r = staticRegion(c, os, kSr, true);
@@ -241,32 +241,19 @@ TEST_CASE("wavetable_live: static controls agree with the baked table below 20 k
     }
 }
 
-TEST_CASE("wavetable_live: the live-band bake agrees with the live path for the full saw (os 4 / 8 / 16)") {
-  // TMM.8-fix (b): the Wavetable's bake uses the live band limit (FrameTableSpec::liveBand), so a switch between the
-  // baked and the live path is seamless: ≤ −80 dB below 20 kHz for the full 1023-harmonic saw at every pitch tested,
-  // at the auto factors ×8 / ×16 (the band rule does not depend on the factor; at ×4 the live path's own aliasing of
-  // a combined pulse width + sync + fold at 4.4 kHz shows: −69 dB, reported). For contrast, the full-band bake (TMM.1)
-  // is measured too.
+TEST_CASE("wavetable_live (WT.5): the full-band bake vs the live path for the full saw — the baked <-> live jump") {
+  // WT.5: the bake is full-band (pitch-independent; Print exact), while the live path keeps its band rule (the
+  // shaping's spread lowers the level it reads), so moving a static control onto the live path (modulating it) may
+  // change the high notes. Measured, not bounded: the worst per-harmonic difference below 20 kHz at os 8.
   constexpr uint32_t N = 1u << 14;
-  for (const uint32_t os : {4u, 8u, 16u})
-    for (const uint32_t k0 : {37u, 151u, 601u, 1501u})
-      for (const Static& c : kStatics) {
-        if (os == 16 && k0 != 601) continue;  // ×16 once (it costs 4× ×4's time)
-        if (os == 4 && k0 != 601 && k0 != 1501) continue;
-        const double w = staticAgreement(c, {ftfix::basic(BasicCycle::Saw)}, os, k0, N);
-        CAPTURE(c.name);
-        CAPTURE(k0);
-        CAPTURE(os);
-        MESSAGE("live vs live-band bake (full saw): os " << os << " " << c.name << " at " << k0 * kSr / N << " Hz: " << w
-                                                        << " dB");
-        if (os >= 8) CHECK(w <= -80.0);
-        if (os == 4 && k0 == 601)
-          MESSAGE("  (the full-band bake: " << staticAgreement(c, {ftfix::basic(BasicCycle::Saw)}, os, k0, N, false)
-                                            << " dB)");
-      }
+  for (const uint32_t k0 : {37u, 151u, 601u, 1501u})
+    for (const Static& c : kStatics) {
+      const double w = staticAgreement(c, {ftfix::basic(BasicCycle::Saw)}, 8, k0, N);
+      MESSAGE("live (os 8) vs full-band bake, full saw: " << std::string(c.name) << " at " << k0 * kSr / N << " Hz: " << w << " dB");
+    }
 }
 
-TEST_CASE("wavetable_live: the live-band bake stays alias-free (bin-exact reads, ≤ −100 dBFS below 20 kHz)") {
+TEST_CASE("wavetable_live: the bake stays alias-free (bin-exact reads, ≤ −100 dBFS below 20 kHz)") {
   constexpr uint32_t N = 1u << 15;
   pq::test::AliasMeter meter(N);
   double worst = -400;
@@ -279,7 +266,7 @@ TEST_CASE("wavetable_live: the live-band bake stays alias-free (bin-exact reads,
     bake.pd = static_cast<float>(c.pd);
     bake.drive = static_cast<float>(c.drive);
     bake.bias = static_cast<float>(c.bias);
-    const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr, bake, false, 64, true);
+    const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr, bake, false, 64);
     for (const uint32_t k0 : {27u, 111u, 443u, 1777u, 5001u}) {  // 40 Hz … 7.3 kHz
       FrameReadState st{};
       std::vector<float> ph(N + 4096), y(N + 4096);
@@ -293,7 +280,7 @@ TEST_CASE("wavetable_live: the live-band bake stays alias-free (bin-exact reads,
       worst = std::max(worst, rep.worstAliasDb);
     }
   }
-  MESSAGE("live-band bake, static controls: worst alias " << worst << " dBFS");
+  MESSAGE("bake, static controls: worst alias " << worst << " dBFS");
 }
 
 namespace {

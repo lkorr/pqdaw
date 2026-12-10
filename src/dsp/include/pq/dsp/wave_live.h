@@ -18,7 +18,8 @@
 // sample — the compiler's param ramp, TX.smooth — so the end of a ramp never jumps back), so automation and macros
 // never step the waveform; an audio-rate one is used per sample.
 //
-// Level choice (TMM.8-fix: the same rule as the live-band bake, so baked and live agree): per sample from each tap's
+// Level choice (TMM.8-fix; since WT.5 the baked table is full-band, so a static control moved onto the live path may
+// change the high notes: tests/dsp/test_wave_live.cpp measures it): per sample from each tap's
 // instantaneous BASE-RATE speed |a′·ψ′ + ∂a/∂warp·Δwarp| with ψ′ = e·s + φ·Δs, where e is the representative
 // increment of the base level the phase increment falls in (FrameTableView::bucketTop of n × the region-rate
 // increment, the smaller of the last two |Δφ|; e is constant over a mip level, so within a level the band depends
@@ -143,10 +144,6 @@ double liveSpeedScale(double fold, double drive = 0.0, double bias = 0.0) noexce
 inline double liveSpeedScale(const LiveControls& c) noexcept { return liveSpeedScale(c.fold, c.drive, c.bias); }
 // The representative increment of the base mip level `baseInc` falls in (the top of its last bucket). RT-safe.
 float liveRepIncrement(const FrameTableView& t, float baseInc) noexcept;
-// The live read of frame `frame` at static controls with the levels of representative increment incRep, at n phases
-// (float, 8 at a time): what the live-band bake (FrameTableSpec::liveBand) samples. RT-safe.
-void liveRenderStatic(const FrameTableView& t, uint32_t frame, const LiveControls& c, float incRep,
-                      const float* phase, uint32_t n, float* out) noexcept;
 // Shape mode's band headroom at an oversampling factor: log2(n) (1 at n ≤ 2), on its region-rate held speed.
 float liveHeadroom(uint32_t factor) noexcept;
 // The oversampling factor a kernel runs at: its state's rate over the table's (1, 2, 4, 8, 16).

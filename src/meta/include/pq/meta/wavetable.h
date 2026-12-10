@@ -123,12 +123,12 @@ DataPtr wavetableDefaultData();
 //                                                                                         the first / after the last
 //                                                                                         keyframe: Spectral)
 // The printed cycle is the baked frame's spectrum (harmonics 0 … 1023: FrameTableBuilder::frameSpectrum, only that
-// frame built: buildFramesInto) as a 2048-sample cycle; `frames`, `removeDc` and `normalise` are kept (normalise then
-// scales the printed cycle to a peak of 1 like every keyframe: QUESTIONS Q?-WT.4-a). Built with the type's own table
-// job at `sampleRate`, all controls static. With the controls then at their defaults, the table built from the result
-// has frame f equal to the shaped table's frame f (Shape mode: at every level; Phase mode: at mip level 0 and within
-// the band-limit order above it — QUESTIONS Q?-WT.2-a), and every frame that no longer interpolates towards u_f (the
-// frames beyond the keyframes either side of it) equal to the unshaped table's.
+// frame built: buildFramesInto) as a 2048-sample cycle; `frames` and `removeDc` are kept. WT.5 (Q?-WT.4-a): with
+// `normalise` on, it is turned off and every keyframe's cycle (and node form) is scaled as Normalise scaled it, so the
+// printed level is the one heard. Built with the type's own table job at `sampleRate`, all controls static. With the
+// controls then at their defaults, the table built from the result has frame f equal to the shaped table's frame f at
+// every level (WT.5: every bake is full-band, Phase mode's too — QUESTIONS Q?-WT.2-a), and every frame that no longer
+// interpolates towards u_f (the frames beyond the keyframes either side of it) equal to the unshaped table's.
 // Error when no bakeable param is away from its default (nothing to print). Not RT; ≈ one frame's bake.
 struct WavetablePrinted {
   WavetableData data;

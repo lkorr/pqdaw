@@ -3805,3 +3805,13 @@ Per display (how it was drawn → what was wrong → what changed):
   pan; the editor follows its module and keeps the text.
 - Goldens: math-face-opened-1x (new); math-op-sheet, deep-zoom, math-area-* (labels, chevrons); math-face-* / math-plot-steps /
   math-program-face / math-face-reset (the plot's zoom chips, fixed ±1). Not checked live.
+
+## 2026-12-10 · WT.5 · task/WT.5-fullband-bake (audible, not visual)
+- Phase mode with static fold / warp / sync / pd / drive / bias now bakes the full-band shape: high notes keep the
+  shaping's brightness (before, each octave up shaped a duller source), and Print sounds identical at every pitch.
+- Modulating a shaping control (moving it onto the live path) can now change high notes, strongly for big folds
+  (fold 1: the worst harmonic differs by about its own level; fold 0.1: −12 … −38 dB) — listen to an LFO switching
+  on / off on fold.
+- Print with Normalise on: Normalise switches off and the keyframes keep the level they had (exact level printed).
+- Faster: a fold drag hears the whole new table ≈ 6 ms after each step (was ≈ 11–13).
+- Golden moved: audio wavetable_morph.wav (its baked warp / fold+sync segments only; the morph part is identical).
