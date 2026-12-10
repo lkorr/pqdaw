@@ -2411,3 +2411,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected after rebase onto 00b30dd0: 24/25; pq_tests_views failed only on 4 square-loop goldens MX.21 moves (viewed) → re-recorded, re-run 1/1. Goldens: math-face-gate-1x/2x, math-face-reset-1x, math-program-editor-1x, math-{zplane,plot}-square-loop-1x/2x.
 - Perf / CPU-efficiency check: round face has no tap (no audio-side cost); live box repaints only on value change.
 - Notes/blockers: round face lost the block menu (Q?-MX.18b-a) → MX.22b; compact faces inside Math still show typed values for cabled letters; not checked live.
+
+## 2026-12-09 · MX.22 + MX.22b · task/MX.22-math-impulse
+- Did: Math plot Impulse view (Response | Impulse | z-plane, `doc::mathPlotImpulse`): linear h[n] from the Response H; non-linear circuits settle at the input's operating level and take (out₊ − out₋)/2δ for a ±1e-4 kick, labelled local; auto length to −60 dB (cap 65536), stems / curve / min-max bars. MX.22b: the round face's right-click opens the block menu; every Math block menu has "Equations…".
+- Verified: test_math_plot 26/26, views test_math* 70/70, -Affected after rebase 25/25. Goldens: 6 new impulse, 28 Response/z-plane re-recorded (chip strip only).
+- Perf / CPU-efficiency check: UI thread only; 0.05–0.1 ms typical, worst ~6 ms at the 65536 cap; recompute on program/level(3 %)/view change, ≤ 15/s.
+- Notes/blockers: ticket 2026-12-09_17-18-09 closed (ticket circuit now draws a local curve + impulse); not checked live.
