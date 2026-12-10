@@ -1586,8 +1586,8 @@ TEST_CASE("MX.12 math face: a gate's plot steps cleanly (one vertical edge at th
 }
 
 TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response (a typed one-pole: 0 dB at 20 Hz, "
-          "falling); nonlinear with memory or unstable — no curve, the reason instead; no plot without an equation's "
-          "letter, none on the compact face") {
+          "falling); nonlinear with memory: MX.20's local curve at the operating point, none across a step; unstable — "
+          "no curve, the reason instead; no plot without an equation's letter, none on the compact face") {
   {
     FaceRig r("A * B + y[-1] * (1 - B)", 1.0f);
     typeValue(r, 1, "0.05");
@@ -1602,7 +1602,17 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
     for (size_t k = 0; k + 1 < s.points.size(); ++k) CHECK(s.points[k + 1].y >= s.points[k].y - 1e-3f);  // falling
   }
   {
+    // MX.20: the z-plane's linearisation (A typed 0: tanh's slope 1 at rest, the one-pole 0.9 — 20 dB at 20 Hz), named.
     FaceRig r("tanh(A + 0.9 * y[-1])", 1.0f);
+    showView(r, 0);
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    REQUIRE(s.curve);
+    CHECK(std::find(s.labels.begin(), s.labels.end(), "small-signal at A = 0, y = 0") != s.labels.end());
+    CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(20.0).epsilon(0.02));
+  }
+  {
+    FaceRig r("(A > 0) + 0.5 * y[-1]", 1.0f);  // (a step at the operating point: no slope to linearise)
     showView(r, 0);
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
@@ -1634,12 +1644,13 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
 }
 
 TEST_CASE("render: math-plot-steps / -response / -nocurve (MX.12: a staircase's clean edges, a one-pole's magnitude "
-          "response, nonlinear with memory's label; signals flowing), 1x and 2x") {
+          "response, nonlinear with memory's label — MX.20: a step at the operating point, tanh's loop has its local "
+          "curve now; signals flowing), 1x and 2x") {
   for (const float s : {1.0f, 2.0f}) {
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
     checkImage("math-plot-steps" + sfx, faceImage("floor(4 * A) / 4", s));
     checkImage("math-plot-response" + sfx, faceImage("0.1 * A + 0.9 * y[-1]", s, [](FaceRig& r) { showView(r, 0); }));
-    checkImage("math-plot-nocurve" + sfx, faceImage("tanh(A + 0.9 * y[-1])", s, [](FaceRig& r) { showView(r, 0); }));
+    checkImage("math-plot-nocurve" + sfx, faceImage("(A > 0) + 0.5 * y[-1]", s, [](FaceRig& r) { showView(r, 0); }));
   }
 }
 
@@ -1730,7 +1741,8 @@ TEST_CASE("MX.14 math face: a drag turns the z-plane (the cached grid re-project
   CHECK(s.el == doctest::Approx(35.0f));
 }
 
-TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point (MX.15: no fixed point); the user's filter of X "
+TEST_CASE("MX.14 math face: small-signal at the operating point (MX.20), unstable, no rest (MX.20: Runaway, its pole "
+          "drawn); the user's filter of X "
           "(bug 2026-12-08_17-25-29: plotted against X, exact)") {
   auto has = [](const panel::test::MathPlotState& s, std::string_view l) { return std::find(s.labels.begin(), s.labels.end(), l) != s.labels.end(); };
   {
@@ -1739,7 +1751,7 @@ TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point (MX.15
     const panel::test::MathPlotState s = plotOf(r);
     CHECK(s.surface);
     CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::SmallSignal));
-    CHECK(has(s, "small-signal at rest"));
+    CHECK(has(s, "small-signal at A = 0, y = 0"));
   }
   {
     FaceRig r("A + 1.1 * y[-1]", 1.0f);
@@ -1751,11 +1763,17 @@ TEST_CASE("MX.14 math face: small-signal at rest, unstable, no rest point (MX.15
     CHECK(has(s, "unstable"));
   }
   {
-    FaceRig r("softclip(A) + y[-1] + 1", 1.0f);  // (y = y + 1 at rest: no fixed point)
+    // y = y + 1 at rest: no fixed point. MX.20: the surface and the pole where the loop comes closest (z = 1), said so
+    // (it was an empty plot).
+    FaceRig r("softclip(A) + y[-1] + 1", 1.0f);
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
-    CHECK_FALSE(s.surface);
-    CHECK(s.label == "nonlinear, no rest point: no z-plane");
+    CHECK(s.surface);
+    CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::Runaway));
+    CHECK(has(s, "no stable rest: unstable at this level"));
+    CHECK_FALSE(has(s, "unstable"));  // (once is enough)
+    CHECK(s.unstable);
+    CHECK(s.poleAt.size() == 1);
   }
   {
     FaceRig r("X - (A * X + X[-1] - A * y[-1])", 1.0f);
@@ -2301,4 +2319,189 @@ TEST_CASE("MX.17b math face: the band-pass PROGRAM with its cutoff on a cable �
   }, be, bp);
   MESSAGE("z-plane update, median: band-pass program " << pe << " us evaluate + " << pp << " us project; one-line biquad " << be
                                                        << " us + " << bp << " us");
+}
+
+// ---- MX.20 (bug 2026-12-09_09-27-16): a circuit non-linear in its feedback, at its operating point --------------------
+namespace {
+constexpr const char* kSquareLoop = "A + y[-1] * B * y[-1]";  // the user's: y = A + B y[-1]²
+// The stable rest of y = a + b y² and its pole 2 b y*.
+double squareRest(double a, double b) { return (1.0 - std::sqrt(1.0 - 4.0 * b * a)) / (2.0 * b); }
+// A: a 220 Hz sine of `amp` (its level: the RMS amp / sqrt 2); B: `b` — both on cables.
+void squareSignals(FaceRig& r, double amp, double b) {
+  r.signal = [amp, b](uint32_t l, double t) { return l == 0 ? amp * std::sin(2.0 * std::numbers::pi * 220.0 * t) : b; };
+}
+// Streams `seconds` with a poll and a paint per 800 frames (60 a second).
+void flow(FaceRig& r, double seconds) {
+  r.stream(kSquareLoop, seconds, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+  });
+}
+}  // namespace
+
+TEST_CASE("MX.20 math face (bug 2026-12-09_09-27-16): A + y[-1] * B * y[-1] with A and B on cables — the z-plane is "
+          "linearised at A's live level (its RMS) and the rest there; moving B moves the drawn pole (2 B y*); a steady "
+          "level re-evaluates nothing, a new level re-linearises; past the rest's existence 'no stable rest'; the "
+          "Response view the same H; typed values when nothing is live; what an update costs (reported)") {
+  FaceRig r(kSquareLoop, 1.0f);
+  auto has = [](const panel::test::MathPlotState& s, std::string_view l) {
+    return std::any_of(s.labels.begin(), s.labels.end(), [&](const std::string& x) { return x.starts_with(l); });
+  };
+  {
+    // Nothing live (not cabled): the typed values — A 0.2, B 0.59.
+    typeValue(r, 0, "0.2");
+    typeValue(r, 1, "0.59");
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    REQUIRE(s.zkind == static_cast<uint8_t>(doc::MathZKind::SmallSignal));
+    CHECK_FALSE(s.levelLive);
+    CHECK(s.level == doctest::Approx(0.2));
+    REQUIRE(s.poleZ.size() == 1);
+    CHECK(s.poleZ[0].real() == doctest::Approx(2.0 * 0.59 * squareRest(0.2, 0.59)).epsilon(1e-6));
+    CHECK(has(s, "small-signal at A = 0.2, y = 0.23"));
+  }
+  r.cabled = true;
+  squareSignals(r, 0.3, 0.3);
+  (void)r.render();
+  flow(r, 0.1);
+  const double level = 0.3 / std::sqrt(2.0);
+  std::vector<float> drawn;
+  for (const double b : {0.3, 0.59, 0.8}) {
+    CAPTURE(b);
+    squareSignals(r, 0.3, b);
+    flow(r, 0.1);
+    const panel::test::MathPlotState s = plotOf(r);
+    REQUIRE(s.zkind == static_cast<uint8_t>(doc::MathZKind::SmallSignal));
+    CHECK(s.levelLive);
+    CHECK(s.level == doctest::Approx(level).epsilon(0.03));  // (the RMS over 2048 frames: within the 3 % it re-arms at)
+    REQUIRE(s.poleZ.size() == 1);
+    CHECK(s.poleZ[0].real() == doctest::Approx(2.0 * b * squareRest(s.level, b)).epsilon(1e-6));  // the analytic Jacobian
+    CHECK(has(s, "small-signal at A level 0.21 (live), y = "));
+    REQUIRE(s.poleAt.size() == 1);
+    drawn.push_back(s.poleAt[0].x);
+  }
+  CHECK(drawn[0] != drawn[1]);  // the drawn pole moves with B
+  CHECK(drawn[1] != drawn[2]);
+  {
+    // A steady level: polls and paints, no evaluation (the RMS wobbles well under 3 %).
+    const uint64_t still = plotOf(r).evaluations;
+    flow(r, 0.3);
+    CHECK(plotOf(r).evaluations == still);
+    // A new level (A at half the amplitude): linearised again, the pole moves.
+    const std::complex<double> was = plotOf(r).poleZ.at(0);
+    squareSignals(r, 0.15, 0.8);
+    std::vector<double> us;
+    r.stream(kSquareLoop, 0.2, 800, [&] {
+      (void)r.face->pollVoices();
+      const uint64_t before = plotOf(r).evaluations;
+      (void)r.render();
+      if (plotOf(r).evaluations != before) us.push_back(plotOf(r).evalMicros);
+    });
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.evaluations > still);
+    CHECK(s.level == doctest::Approx(0.15 / std::sqrt(2.0)).epsilon(0.03));
+    CHECK(s.poleZ.at(0).real() < was.real() - 0.05);
+    REQUIRE_FALSE(us.empty());
+    std::sort(us.begin(), us.end());
+    MESSAGE("re-linearised z-plane per level step: " << us.size() << " evaluations in 0.2 s, median " << us[us.size() / 2]
+                                                      << " us, worst " << us.back() << " us");
+  }
+  {
+    // The Response view: the same linearisation (one pole at 2 B y*: |H(1)| = 1 / (1 − p) at 20 Hz), named the same.
+    showView(r, 0);
+    flow(r, 0.05);
+    const panel::test::MathPlotState s = plotOf(r);
+    REQUIRE(s.curve);
+    const double p = 2.0 * 0.8 * squareRest(s.level, 0.8);
+    CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(-20.0 * std::log10(1.0 - p)).epsilon(0.02));
+    CHECK(has(s, "small-signal at A level"));
+    showView(r, 1);
+  }
+  {
+    // A level past the rest's existence (4 B A > 1): "no stable rest", the pole where the loop comes closest — z = 1.
+    squareSignals(r, 0.9, 0.8);
+    flow(r, 0.1);
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.zkind == static_cast<uint8_t>(doc::MathZKind::Runaway));
+    CHECK(s.surface);
+    CHECK(has(s, "no stable rest: unstable at this level"));
+    REQUIRE(s.poleZ.size() == 1);
+    CHECK(s.poleZ[0].real() == doctest::Approx(1.0).epsilon(1e-4));
+  }
+}
+
+TEST_CASE("MX.20 math face: the live level follows at display rate — the plot's own frame tick re-linearises when A's "
+          "level moves by more than 3 %, nothing while it holds; a LINEAR circuit never reads the level") {
+  {
+    FaceRig r(kSquareLoop, 1.0f);
+    r.cabled = true;
+    squareSignals(r, 0.3, 0.59);
+    (void)r.render();
+    r.stream(kSquareLoop, 0.05, 800);
+    (void)r.face->pollVoices();
+    (void)r.render();
+    // A swelling note (0.1 → 0.35 over 0.25 s): frame ticks only (no readout poll).
+    const double t0 = static_cast<double>(r.at) / kSr;
+    r.signal = [t0](uint32_t l, double t) {
+      const double amp = 0.1 + 0.25 * std::clamp((t - t0) / 0.25, 0.0, 1.0);
+      return l == 0 ? amp * std::sin(2.0 * std::numbers::pi * 220.0 * t) : 0.59;
+    };
+    const uint64_t ev = plotOf(r).evaluations, fu = plotOf(r).frameUpdates;
+    int frames = 0;
+    r.stream(kSquareLoop, 0.25, 200, [&] {
+      if (r.face->update(Clock::now())) (void)r.render();
+      ++frames;
+    });
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.frameUpdates > fu);
+    CHECK(s.evaluations > ev + 5);
+    CHECK(s.evaluations < ev + static_cast<uint64_t>(frames));  // (a 3 % step re-arms it: not one per frame)
+    // Held: nothing.
+    r.signal = [](uint32_t l, double t) { return l == 0 ? 0.35 * std::sin(2.0 * std::numbers::pi * 220.0 * t) : 0.59; };
+    r.stream(kSquareLoop, 0.1, 200, [&] {
+      if (r.face->update(Clock::now())) (void)r.render();
+    });
+    const uint64_t still = plotOf(r).evaluations;
+    r.stream(kSquareLoop, 0.2, 200, [&] {
+      if (r.face->update(Clock::now())) (void)r.render();
+    });
+    CHECK(plotOf(r).evaluations == still);
+  }
+  {
+    // Linear in A (a one-pole of A): A's level moving re-evaluates nothing (Exact: the level is never read).
+    constexpr const char* kOnePole = "0.1 * A + 0.9 * y[-1]";
+    FaceRig r(kOnePole, 1.0f);
+    r.cabled = true;
+    r.signal = [](uint32_t, double t) { return (0.1 + t) * std::sin(2.0 * std::numbers::pi * 220.0 * t); };
+    (void)r.render();
+    r.stream(kOnePole, 0.05, 800);
+    (void)r.face->pollVoices();
+    (void)r.render();
+    const uint64_t ev = plotOf(r).evaluations;
+    r.stream(kOnePole, 0.3, 800, [&] {
+      (void)r.face->pollVoices();
+      (void)r.render();
+      CHECK_FALSE(r.face->update(Clock::now()));
+    });
+    CHECK(plotOf(r).evaluations == ev);
+    CHECK(plotOf(r).zkind == static_cast<uint8_t>(doc::MathZKind::Exact));
+  }
+}
+
+TEST_CASE("render: math-zplane-square-loop / math-plot-square-loop (MX.20: the user's A + y[-1] * B * y[-1] with A a "
+          "220 Hz sine of 0.3 and B 0.59 on cables — the pole at 2 B y* labelled with the live operating point; the "
+          "Response view's local curve), 1x and 2x") {
+  for (const float sc : {1.0f, 2.0f}) {
+    const std::string sfx = sc == 1.0f ? "-1x" : "-2x";
+    for (const int view : {1, 0}) {
+      FaceRig r(kSquareLoop, sc);
+      r.cabled = true;
+      squareSignals(r, 0.3, 0.59);
+      (void)r.render();
+      if (view == 0) showView(r, 0);
+      r.stream(kSquareLoop, 0.5);
+      CHECK(r.face->pollVoices());
+      checkImage((view == 1 ? "math-zplane-square-loop" : "math-plot-square-loop") + sfx, r.render());
+    }
+  }
 }

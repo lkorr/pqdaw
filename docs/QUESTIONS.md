@@ -4624,3 +4624,12 @@ through a high zoom relative to the outer frame (capped at 1024) when the pointe
 the faces around the area are then drawn very large for a moment (their text is capped at 256 px). Options: (a) as
 built; (b) root earlier and draw the ancestors' faces from the rooted frame (they would need culling of huge faces).
 Taken: (a).
+
+## Q?-MX.20-a · the operating point of a non-linear z-plane
+Context: `A + y[-1] * B * y[-1]` was linearised at A = 0, y = 0 (no slope: flat for every B). It needs a non-zero
+point. Options: (a) the fixed point with A held at its LEVEL (a cabled A's live RMS, signed by its mean when clearly
+off 0; else its typed value) — a true equilibrium, pole 2·B·y*, "no stable rest" exactly when the loop cannot hold that
+level; (b) y* at A's mean, then the OUTPUT's RMS as a describing-function amplitude — no equilibrium behind it, and
+B·y²'s describing function has no fundamental at all (an even non-linearity); (c) the instantaneous state (newest
+sample) — a pole that jitters at audio rate. Taken: (a). With A silent the plot stays flat (correctly) and says ": no
+loop gain here".

@@ -3727,4 +3727,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Any block's menu**: "Reset State" does the same for that block (the compact faces inside a Math module use this).
 - Golden to look at: math-face-reset-1x (new); 45 Math goldens moved only by the button (4 viewed).
 - Unsure: (1) the button is always shown, never highlighted when stuck; (2) the caption "State" above "Reset".
+
+## MX.20 · z-plane of a circuit non-linear in its feedback (ticket 2026-12-09_09-27-16)
+- Your `A + y[-1] * B * y[-1]`: the plot was linearised at A = 0, y = 0, where B·y² has no slope, so it never moved.
+  Now it is linearised at A's live level (its RMS while audio flows; the typed value otherwise) and the rest y* there:
+  one pole at 2·B·y*, moving with B and with how loud A is. The label says where: "small-signal at A level 0.21
+  (live), y = 0.25". With A silent it is honestly flat and says ": no loop gain here".
+- Loud enough that the loop cannot settle (4·B·A > 1): "no stable rest: unstable at this level", the pole on the unit
+  circle (it was an empty plot for such cases).
+- Response view: the same linearisation drawn as a curve (it said "nonlinear with memory: no single curve").
+- Goldens to look at: math-zplane-square-loop-1x/-2x, math-plot-square-loop-1x/-2x (new); math-zplane-smallsignal
+  (label text), math-plot-nocurve (now a step equation; tanh's loop has a curve now).
 - Not checked live in the app.

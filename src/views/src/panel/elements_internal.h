@@ -241,6 +241,8 @@ public:
   bool held() const noexcept;
   bool live() const noexcept;
   float newest(size_t slot) const noexcept;  // NaN: none
+  // MX.20: the mean and RMS of slot's newest `frames` read (fewer when fewer are); false: none read.
+  bool level(size_t slot, uint32_t frames, double& mean, double& rms) const noexcept;
   VoiceTapReader* reader(PanelTarget& t, const doc::PanelElement& twin) const;  // Element::voiceReader
 
 private:
