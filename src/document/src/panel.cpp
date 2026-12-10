@@ -436,6 +436,12 @@ const SettingSpec& groupOversampleSetting() noexcept {
 
 const SettingSpec* groupSetting(std::string_view name) noexcept {
   if (name == kGroupOversample) return &groupOversampleSetting();
+  // MX.24: a Math group's face settings (model.h "Math faces")
+  static const SettingSpec kOpen{kMathOpenSetting, "Full Face", 0.0, 1.0, 1.0, 0.0, {}, ""};
+  static const SettingSpec kZoom{kMathPlotZoomSetting, "Plot Zoom", static_cast<double>(kMathPlotZoomMin),
+                                 static_cast<double>(kMathPlotZoomMax), 1.0, 0.0, {}, ""};
+  if (name == kMathOpenSetting) return &kOpen;
+  if (name == kMathPlotZoomSetting) return &kZoom;
   for (const SettingSpec& s : groupSettings())
     if (s.name == name) return &s;
   return nullptr;

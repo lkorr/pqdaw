@@ -183,6 +183,9 @@ public:
   MetaFace* faceOn(uint32_t node) const noexcept;
   // BR.ui: the face of any kind on scene node `node` (a meta face, a panel, a mixer face; null: none).
   Face* hostedFace(uint32_t node) const noexcept;
+  // MX.24: the face on scene node `node` takes the key focus with its element `element`'s text selected (Face::focusText;
+  // the canvas takes the tree's focus). False: no face there, or no such field.
+  bool focusFaceText(uint32_t node, uint32_t element);
   size_t faceCount() const noexcept;
   MetaFace& faceAt(size_t i) const noexcept;
   uint32_t faceNode(size_t i) const noexcept;

@@ -84,13 +84,30 @@ EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::
     }
   }
   {
-    const BlockSet blocks = mathEquationBlocks(ids, *e, roles);
+    const BlockSet blocks = mathEquationBlocks(ids, *e, roles, mathFaceOf(*loc.device).open);  // MX.24
     for (const DevicePtr& d : blocks.devices) roles.children = roles.children || (d->group == math && isGroupDevice(*d));
     PQ_DOC_TRY(place(blocks));
   }
   // The face follows context (modules.h mathPanel, MX.10): compact directly inside a Math module, full elsewhere.
   const bool compact = loc.device->group.valid() && mathInfo(p, loc.device->group).has_value();
-  PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles, compact))}));
+  PQ_DOC_TRY(k.add(SetGroupPanel{math, std::make_shared<const Panel>(mathPanel(*e, roles, compact, mathFaceOf(*loc.device)))}));
+  batchOf(out).commands = std::move(k.commands);
+  return out;
+}
+
+EditResult setMathOpen(const Project& p, IdSource& ids, DeviceId math, bool open) {
+  const std::optional<MathInfo> info = mathInfo(p, math);
+  if (!info) return invalid("not a Math module");
+  Edit out = makeEdit(open ? "Open Math Face" : "Close Math Face");
+  Steps k(p);
+  PQ_DOC_TRY(k.add(SetDeviceSetting{math, std::string(kMathOpenSetting), open ? std::optional<double>(1.0) : std::nullopt}));
+  // The inside again while the text is one operation (wrapped in one child module, or its atoms).
+  const std::optional<MathScript> s = info->equation.empty() ? std::nullopt : parseMathScript(info->equation);
+  if (s && s->single() && mathSingleOp(s->output())) {
+    const EditResult e = setMathEquation(k.doc(), ids, math, info->equation);
+    if (!e) return e;
+    PQ_DOC_TRY(k.add(e));
+  }
   batchOf(out).commands = std::move(k.commands);
   return out;
 }

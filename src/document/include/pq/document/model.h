@@ -1092,6 +1092,15 @@ uint32_t groupOversampleFactor(const Device& group) noexcept;  // 1, 2, 4 or 8 (
 // 1× 0, 2× 3.62, 4× 4.74, 8× 5.17.
 double groupOversampleLatency(uint32_t factor) noexcept;
 
+// ---- Math faces (MX.24; modules.h "the Math module") ----------------------------------------------------------------
+// Two settings of a Math group that only its face reads (SetDeviceSetting: one undo step, a META change — nothing
+// compiles; saved with the group; absent = 0): `mathOpen` 1 shows a single operation's FULL face instead of its round
+// one (the circuit area with the operation inside; a collapse control on the box returns it); `mathPlotZoom` k the
+// function plot's static view at ±2^k on both axes (−6 … 6; 0: ±1).
+inline constexpr std::string_view kMathOpenSetting = "mathOpen", kMathPlotZoomSetting = "mathPlotZoom";
+inline constexpr int32_t kMathPlotZoomMin = -6, kMathPlotZoomMax = 6;
+inline bool mathFaceSetting(std::string_view name) noexcept { return name == kMathOpenSetting || name == kMathPlotZoomSetting; }
+
 // ---- Racks (GU.9 v2; pq/document/racks.h) -----------------------------------------------------------------------
 // A rack is not stored: it is a set of PARALLEL GROUPS derived from the wiring (racks.h). These are the spawn ids the
 // menus and the browser offer (ops::addDevice / ops::addRack build the groups).

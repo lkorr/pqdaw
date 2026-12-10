@@ -51,7 +51,8 @@ struct OverlayOptions {
   std::function<void()> onClosed;   // called once when the popup closes, for any reason
   // Pointer moves and presses outside every popup while this one is open (T3.19: a menu bar switches menus as the
   // pointer moves over its titles, and a press on its own title closes the menu instead of reopening it). Return true
-  // to consume a press: the outside-click dismiss is then skipped. Newest popup first.
+  // to consume a press: the outside-click dismiss is then skipped. Newest popup first. MX.24: also the wheel and
+  // releases outside (true consumes them: a popup that lets the canvas under it pan and zoom).
   std::function<bool(const PointerEvent&)> onOutsidePointer;
 };
 

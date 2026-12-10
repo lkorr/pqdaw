@@ -3791,3 +3791,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - Goldens to look at: meta-wavetable-z1-1x / -2x, meta-wavetable-shaping-z2-1x, module-wavetable-panel,
   wavetable-synth-osc (2x), wavetable-synth-osc-1x (new: the embed at 1x), wavetable-synth-lfo1 (the 0.62-scale embed).
 - Check live: sine at both ends, warp up, position at the far end, Print → the near end stays a sine.
+
+## 2026-12-10 · MX.24 · spawned / simple Math modules, the plot's fixed view (task/MX.23-math-language)
+- Tab → Math (or Create): a FULL face with the equation `A`, its box already typing with `A` selected — just type
+  (`a + b`, Enter). No more round × on spawn.
+- A round one-operation module shows its equation as a small label above the circle; hover underlines it (text cursor),
+  a click opens the one-line editor over it.
+- Shift+click the circle, or click the small chevron at its bottom: the module opens into the full face (rows + scopes,
+  Out scope, plot, the operation as a small round module inside its circuit area). The up-chevron at the left end of
+  its equation box closes it again. Saved with the project; undoable.
+- Function plot (static curve): fixed −1 … 1 on both axes; `−` / `+` / `±R` chips at its top left zoom out / in / reset.
+- While the one-line or program editor is open: Ctrl+wheel and middle-drag (over the canvas or over the editor) zoom /
+  pan; the editor follows its module and keeps the text.
+- Goldens: math-face-opened-1x (new); math-op-sheet, deep-zoom, math-area-* (labels, chevrons); math-face-* / math-plot-steps /
+  math-program-face / math-face-reset (the plot's zoom chips, fixed ±1). Not checked live.

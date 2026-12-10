@@ -49,6 +49,7 @@ double rateScale(const MathNode& n) noexcept {
   return n.fn == "sr" ? 1.0 : n.fn == "nyquist" ? 0.5 : 0.0;
 }
 const Constant* findConstant(std::string_view name) noexcept {
+  if (name == "samplerate") name = "sr";  // MX.23: another spelling (the text prints sr)
   for (const Constant& c : kConstants)
     if (c.name == name) return &c;
   return nullptr;
@@ -279,10 +280,12 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err, c
         {"||", T::Or},  {"\xE2\x89\xA4", T::Le},            {"\xE2\x89\xA5", T::Ge},               {"\xE2\x89\xA0", T::Ne},
         {"\xC3\x97", T::Star},          {"\xC2\xB7", T::Star},                  {"\xC3\xB7", T::Slash},
         {"\xE2\x88\x92", T::Minus},
-        {"<", T::Lt},   {">", T::Gt},   {"=", T::Eq},       {"!", T::Not},      {"+", T::Plus},    {"-", T::Minus},
+        {"<", T::Lt},   {">", T::Gt},   {"!", T::Not},      {"+", T::Plus},    {"-", T::Minus},
         {"*", T::Star}, {"/", T::Slash}, {"%", T::Percent}, {"^", T::Caret},    {"(", T::LP},      {")", T::RP},
         {",", T::Comma}, {"[", T::LB},    {"]", T::RB},
     };
+    // MX.23: a single = is an assignment, only after a line's leading name (taken off before the expression is read).
+    if (c == '=' && !starts("==")) return fail("use == to compare", i);
     bool found = false;
     for (const Sym& sym : kSyms)
       if (starts(sym.text)) {
@@ -1801,7 +1804,6 @@ std::string reservedName(std::string_view name) {
   if (name == "y") return "y is the module's output";
   if (name == "z") return "z is the delay operator";
   if (low == "e") return "e is Euler's number";
-  if (low == "out") return "out is the last line";
   if (findConstant(low) != nullptr) return "'" + std::string(name) + "' is a constant";
   if (findFunction(low) != nullptr) return "'" + std::string(name) + "' is a function";
   if (low == "and" || low == "or" || low == "xor" || low == "not") return "'" + std::string(name) + "' is an operator";
@@ -1848,34 +1850,47 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
     at = end + 1;
   }
   if (raw.empty()) return failed("the equation is empty", 0);
+  // MX.23: `name =` at the head of any line assigns; `y =` (once) makes its line the output line, else the last is.
+  int32_t yLine = -1;
+  bool anyAssigns = false;
   for (size_t i = 0; i < raw.size(); ++i) {
     RawLine& l = raw[i];
-    const bool last = i + 1 == raw.size();
     std::string name;
     size_t nameAt = 0, rhs = 0;
-    const bool assigns = assignment(text, l.begin, l.end, name, nameAt, rhs);
-    if (last) {  // the output: an expression (`out =` in front allowed; any other `X = …` is the comparison)
-      if (assigns && name == "out") l.rhs = rhs;
-      continue;
+    if (!assignment(text, l.begin, l.end, name, nameAt, rhs)) continue;
+    anyAssigns = true;
+    if (name == "y") {
+      if (yLine >= 0)
+        return failed("y is assigned on line " + std::to_string(yLine + 1) + " already: the output has one line", nameAt);
+      yLine = static_cast<int32_t>(i);
+    } else {
+      if (std::string why = reservedName(name); !why.empty()) return failed(why + ": pick another name", nameAt);
+      if (name.size() == 1) name[0] = static_cast<char>(lower(name[0]) - 'a' + 'A');
+      for (size_t k = 0; k < i; ++k)
+        if (raw[k].name == name) return failed("'" + name + "' has a line already", nameAt);
     }
-    if (!assigns) return failed("a line above the last needs a name: name = ...", l.begin);
-    if (std::string why = reservedName(name); !why.empty()) return failed(why + ": pick another name", nameAt);
-    if (name.size() == 1) name[0] = static_cast<char>(lower(name[0]) - 'a' + 'A');
-    for (size_t k = 0; k < i; ++k)
-      if (raw[k].name == name) return failed("'" + name + "' has a line already", nameAt);
     l.name = std::move(name);
     l.nameAt = nameAt;
     l.rhs = rhs;
   }
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (!raw[i].name.empty()) continue;
+    if (i + 1 != raw.size()) return failed("a line above the last needs a name: name = ...", raw[i].begin);
+    if (yLine >= 0)
+      return failed("this line's value goes nowhere: y (line " + std::to_string(yLine + 1) + ") is the output; name it: name = ...",
+                    raw[i].begin);
+  }
   MathScript s;
   s.lines.resize(raw.size());
-  const size_t lastLine = raw.size() - 1;
+  const size_t lastLine = yLine >= 0 ? static_cast<size_t>(yLine) : raw.size() - 1;  // the output line
+  s.out = lastLine;
+  const bool named = raw.size() > 1 || anyAssigns;  // (a lone bare line reads no names)
   std::vector<char> read(raw.size(), 0);
   for (size_t i = 0; i < raw.size(); ++i) {
     const RawLine& l = raw[i];
     MathScriptLine& line = s.lines[i];
     line.name = l.name;
-    // What this line may name: every line's variable, and y (the last line) on a line above it.
+    // What this line may name: every line's variable, and y (the output line) — a line assigning y is named y.
     NameTable names;
     std::vector<int32_t> lineOf;
     for (size_t k = 0; k < raw.size(); ++k)
@@ -1883,7 +1898,7 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
         names.push_back(raw[k].name);
         lineOf.push_back(static_cast<int32_t>(k));
       }
-    if (i != lastLine) {
+    if (i != lastLine && yLine < 0) {
       names.emplace_back("y");
       lineOf.push_back(static_cast<int32_t>(lastLine));
     }
@@ -1891,8 +1906,8 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
     MathExprError err;
     auto shifted = [&](MathExprError e) { return failed(std::move(e.message), e.offset + l.rhs); };
     const std::string_view rhs = text.substr(l.rhs, l.end - l.rhs);
-    if (!tokenize(rhs, toks, err, raw.size() > 1 ? &names : nullptr)) return shifted(std::move(err));
-    if (toks.front().kind == T::End) return failed(raw.size() > 1 ? "nothing after =" : "the equation is empty", l.rhs);
+    if (!tokenize(rhs, toks, err, named ? &names : nullptr)) return shifted(std::move(err));
+    if (toks.front().kind == T::End) return failed(named ? "nothing after =" : "the equation is empty", l.rhs);
     // The letters: an input keeps its own; a single-letter name is its letter; a longer name takes a free one (its
     // first letter when free, else the first free from A).
     uint32_t taken = 0;
@@ -1935,7 +1950,7 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
     }
     std::optional<MathExpr> e = parseTokens(std::move(toks), &err);
     if (!e) {
-      if (err.message == "y needs a delay (y[-1])" && !l.name.empty())
+      if (err.message == "y needs a delay (y[-1])" && !l.name.empty() && l.name != "y")
         err.message = "'" + l.name + "' in its own line needs a delay (" + l.name + "[-1])";
       return shifted(std::move(err));
     }
@@ -1951,8 +1966,8 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
                     l.rhs + firstAt[static_cast<size_t>(x)]);
     }
   }
-  for (size_t i = 0; i + 1 < raw.size(); ++i)
-    if (read[i] == 0) return failed("'" + raw[i].name + "' is never read: nothing reaches the output from it", raw[i].nameAt);
+  for (size_t i = 0; i < raw.size(); ++i)
+    if (i != lastLine && read[i] == 0) return failed("'" + raw[i].name + "' is never read: nothing reaches the output from it", raw[i].nameAt);
   // A line that only feeds itself and nothing below is caught above only when nothing reads it at all; one that reaches
   // the output through others is fine. The program's own flags:
   for (const MathScriptLine& line : s.lines) {
@@ -1962,7 +1977,7 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
     s.delays = s.delays || line.expr.delays;
     s.feedback = s.feedback || line.expr.feedback;
   }
-  s.gate = s.lines.back().expr.gate;
+  s.gate = s.lines[lastLine].expr.gate;
   return s;
 }
 
@@ -1985,14 +2000,27 @@ std::string mathScriptText(const MathScript& s) {
         names[x] = n.empty() ? std::string("y") : n;
       }
     if (i > 0) out.push_back('\n');
-    if (!line.name.empty()) out += line.name + " = ";
+    // (MX.23: `y =` as the last line prints bare — the same program, the circuit prints it so)
+    if (!line.name.empty() && !(line.name == "y" && i + 1 == s.lines.size())) out += line.name + " = ";
     out += mathExprTextNamed(line.expr, names, line.name);
   }
   return out;
 }
 
-std::string_view mathScriptLastLine(std::string_view text) noexcept {
+std::string_view mathScriptOutputLine(std::string_view text) noexcept {
   while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
+  for (size_t at = 0; at < text.size();) {  // MX.23: the line assigning y
+    size_t end = text.find('\n', at);
+    if (end == std::string_view::npos) end = text.size();
+    std::string name;
+    size_t nameAt = 0, rhs = 0;
+    if (assignment(text, at, end, name, nameAt, rhs) && name == "y") {
+      std::string_view line = text.substr(nameAt, end - nameAt);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      return line;
+    }
+    at = end + 1;
+  }
   const size_t at = text.rfind('\n');
   return at == std::string_view::npos ? text : text.substr(at + 1);
 }
@@ -2013,7 +2041,7 @@ std::optional<MathExpr> mathScriptFlatten(const MathScript& s) {
   input.fill(-1);
   for (size_t i = 0; i < s.lines.size(); ++i) {
     const MathScriptLine& line = s.lines[i];
-    if (line.expr.feedback && i + 1 != s.lines.size()) return std::nullopt;
+    if (line.expr.feedback && i != s.out) return std::nullopt;
     std::array<int32_t, kMathLetters> letters;
     letters.fill(-1);
     for (uint32_t x = 0; x < kMathLetters; ++x) {
@@ -2028,7 +2056,7 @@ std::optional<MathExpr> mathScriptFlatten(const MathScript& s) {
     }
     rootOf[i] = mathExprAddCopy(out, line.expr, letters);
   }
-  mathExprSetRoot(out, rootOf.back());
+  mathExprSetRoot(out, rootOf[s.out]);
   return out;
 }
 
@@ -2038,6 +2066,7 @@ MathScriptSimulator::MathScriptSimulator(const MathScript& s) {
     reads_.push_back(l.reads);
   }
   now_.assign(s.lines.size(), 0.0);
+  out_ = s.out;
 }
 
 void MathScriptSimulator::reset() {
@@ -2060,7 +2089,7 @@ double MathScriptSimulator::step(const std::array<double, kMathLetters>& values,
   // read), then every ring moves on with this sample's values.
   for (size_t i = 0; i < sims_.size(); ++i) now_[i] = sims_[i].eval(valuesOf(i), tolerance);
   for (size_t i = 0; i < sims_.size(); ++i) sims_[i].commit(valuesOf(i), tolerance);
-  return now_.empty() ? 0.0 : now_.back();
+  return now_.empty() ? 0.0 : now_[out_];
 }
 
 }  // namespace pq::doc

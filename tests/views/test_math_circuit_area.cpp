@@ -152,7 +152,7 @@ struct AreaUi {
   }
   // MX.18: the middle of an inner module's round face (one operation): a press there is the block's, a double-click
   // opens its one-line bubble.
-  Vec2 mid(uint32_t n) const { return local(n, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpDiameter * 0.5f}); }
+  Vec2 mid(uint32_t n) const { return local(n, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpLabelH + doc::kMathOpDiameter * 0.5f}); }
   // MX.18: the bubble on inner module `n`'s equation (a double-click on its round face), the text erased, `eq` typed, Enter.
   void retype(uint32_t n, std::string_view eq) {
     d.doubleClick(mid(n));
@@ -343,7 +343,7 @@ TEST_CASE("MX.15 / MX.18 circuit area zoomed in: a delay module is the round fac
     CHECK(dv.panel->find(2)->text(doc::kMathOpAfterField, "") == "-1000");
   }
   // The circle's middle (the round face: kMathOpMargin + its radius across, its radius down).
-  const Vec2 mid = u.local(delay, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpDiameter * 0.5f});
+  const Vec2 mid = u.local(delay, {doc::kMathOpMargin + doc::kMathOpDiameter * 0.5f, doc::kMathOpLabelH + doc::kMathOpDiameter * 0.5f});
   u.d.doubleClick(mid);
   u.d.step();
   panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());

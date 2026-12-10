@@ -40,7 +40,7 @@ struct EquationState {
   // TI.1: the element-local x of every byte offset 0 … n of the text the box last laid out (the typed text, or the
   // closed box's text when it shows the stored one whole), for clicks at a glyph boundary; empty: none laid out.
   std::vector<float> stops;
-  // MX.16: the stored text's lines (1: an equation; more: a program — the box shows its last line) and the expand
+  // MX.16: the stored text's lines (1: an equation; more: a program — the box shows its output line) and the expand
   // mark's rect (element-local; a click there opens the program editor, pq/views/panel/math_program_editor.h).
   size_t lines = 0;
   ui::Rect mark{};

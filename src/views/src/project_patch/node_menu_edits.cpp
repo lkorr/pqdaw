@@ -400,6 +400,11 @@ void ProjectPatchView::finishSpawn(const std::vector<Place>& before, doc::Device
   placeAt(device, at, inPort, outPort, true);
   settleHeld_ = false;
   (void)settleOverlaps();  // what is left (a capsule the block went into grown into its neighbours)
+  // MX.24: a new block whose face has a text field to fill first (a new Math module's equation box) takes the keys with
+  // that text selected: typing replaces it.
+  sync();
+  if (const uint32_t n = patch_.nodeOf(device); n != kNone && n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone)
+    (void)canvas_->focusFaceText(scene_.sceneNode[n], 0);
 }
 
 void ProjectPatchView::placeAt(doc::DeviceId device, graph::Point2 at, std::string_view inPort, std::string_view outPort,

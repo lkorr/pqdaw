@@ -162,7 +162,7 @@ TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
   CHECK(canon("1e-3 + .5 + 2.50 + 1E2") == "0.001 + 0.5 + 2.5 + 100");
   CHECK(canon("pi*a") == "pi * A");
   // Every spelling of an operator.
-  CHECK(canon("a=b") == "A == B");
+  CHECK(errorOf("a=b").message == "use == to compare");  // MX.23: = assigns, only at a line's head
   CHECK(canon("a==b") == "A == B");
   CHECK(canon("a!=b") == "A != B");
   CHECK(canon("a<>b") == "A != B");
@@ -811,13 +811,13 @@ TEST_CASE("MX.16 programs: a text of several lines — name = expression, the la
     CHECK(s.variables == parseMathExpr("A * (1 - B)")->variables);
   }
   {
-    // `=` alone on the one (the last) line is the comparison it always was; out = … is the output written out.
-    const MathScript s = script("A = B");
+    // MX.23: comparison is ==; `y = …` on the one line is the output written out.
+    const MathScript s = script("A == B");
     CHECK(s.single());
     CHECK(s.gate);
     CHECK(s.tolerance);
     CHECK(mathScriptText(s) == "A == B");
-    CHECK(mathScriptText(script("out = A * 2")) == "A * 2");
+    CHECK(mathScriptText(script("y = A * 2")) == "A * 2");
   }
   const MathScript s = script(kBandpass);
   REQUIRE(s.lines.size() == 6);
@@ -847,10 +847,10 @@ TEST_CASE("MX.16 programs: a text of several lines — name = expression, the la
   CHECK(text == std::string(kBandpass));
   CHECK(mathScriptText(script(text)) == text);
   CHECK(mathScriptLineCount(text) == 6);
-  CHECK(mathScriptLastLine(text) == "X - ap");
+  CHECK(mathScriptOutputLine(text) == "X - ap");
   CHECK(mathScriptLineCount("A * B") == 1);
   // Typed loosely: spaces, blank lines, lower-case single letters, a name taking a letter an input uses.
-  const MathScript loose = script("  w=2pi*a/sr \n\n gain_1 = g*w\r\nout = gain_1 + G[-1]");
+  const MathScript loose = script("  w=2pi*a/sr \n\n gain_1 = g*w\r\ngain_1 + G[-1]");
   CHECK(mathScriptText(loose) == "W = 2 * pi * A / sr\ngain_1 = G * W\ngain_1 + G[-1]");
   CHECK(mathExprText(loose.lines[2].expr) == "A + G[-1]");  // gain_1 cannot be G here: A
   CHECK(loose.lines[2].reads[0] == 1);
@@ -866,9 +866,9 @@ TEST_CASE("MX.16 programs: what is refused, with the place") {
   CHECK(scriptError("sin = A\nsin + 1").find("is a function") != std::string::npos);
   CHECK(scriptError("pi = A\nA").find("is a constant") != std::string::npos);
   CHECK(scriptError("sr = A\nA").find("is a constant") != std::string::npos);
-  CHECK(scriptError("y = A\nA").find("y is the module's output") != std::string::npos);
+  CHECK(scriptError("y = A\nA") == "this line's value goes nowhere: y (line 1) is the output; name it: name = ...");
   CHECK(scriptError("e = A\nA").find("Euler") != std::string::npos);
-  CHECK(scriptError("out = A\nout + 1").find("out is the last line") != std::string::npos);
+  CHECK(mathScriptText(script("out = A\nout + 1")) == "out = A\nout + 1");  // (MX.23: out is an ordinary name)
   CHECK(scriptError("g = A\ng = B\ng") == "'G' has a line already");
   CHECK(scriptError("g = A\nB", &at) == "'G' is never read: nothing reaches the output from it");
   CHECK(at == 0);
@@ -949,4 +949,97 @@ TEST_CASE("MX.16 programs: lines that read each other delayed (a loop across lin
   CHECK(worst < 1e-12);
   CHECK(peak > 0.05);
   CHECK(peak < 4.0);  // (and it stays bounded under the every-sample jumps that blow the direct form up: bug 2026-12-08_20-35-18)
+}
+
+// ---- MX.23: the text is a small DSP language ---------------------------------------------------------------------------
+
+TEST_CASE("MX.23 language: `name =` assigns on every line, the last included; `y =` is Out wherever it stands") {
+  {
+    // A lone `y = …`, a lone assignment, a lone expression: the same one-line program.
+    const MathScript a = script("y = A + B"), b = script("c = A + B"), c = script("A + B");
+    CHECK(a.single());
+    CHECK(mathScriptText(a) == "A + B");
+    CHECK(mathScriptText(b) == "A + B");
+    CHECK(a.variables == c.variables);
+    CHECK(b.variables == c.variables);  // c is the line's name, not an input
+    // Its own name delayed is feedback, on one line too.
+    const MathScript fb = script("c = A + c[-1] * 0.5");
+    CHECK(fb.feedback);
+    CHECK(fb.variables == 1u);
+    CHECK(mathScriptText(fb) == "A + y[-1] * 0.5");
+  }
+  {
+    // y on a middle line, a line after it reading y (undelayed: it is above) and y reading that line delayed.
+    const MathScript s = script("g = A * 2\ny = g + s[-1]\ns = y * 0.5");
+    REQUIRE(s.lines.size() == 3);
+    CHECK(s.out == 1);
+    CHECK(s.lines[1].name == "y");
+    CHECK(s.variables == 1u);
+    CHECK(mathScriptText(s) == "G = A * 2\ny = G + S[-1]\nS = y * 0.5");
+    CHECK(mathScriptText(script(mathScriptText(s))) == mathScriptText(s));
+    CHECK(mathScriptOutputLine(mathScriptText(s)) == "y = G + S[-1]");
+    // The reference: y[n] = 2a + 0.5 y[n-1].
+    MathScriptSimulator sim(s);
+    double y = 0.0;
+    for (uint32_t n = 0; n < 32; ++n) {
+      const double a = std::sin(0.37 * n);
+      y = 2.0 * a + 0.5 * y;
+      CHECK(sim.step(lettersOf({{'A', a}}), 0.0) == doctest::Approx(y).epsilon(1e-12));
+    }
+  }
+  {
+    // With no y, the last line is Out, a bare expression or an assignment.
+    const MathScript s = script("w = A * 2\nv = w + 1");
+    CHECK(s.out == 1);
+    CHECK(mathExprReference(*mathScriptFlatten(s), lettersOf({{'A', 3.0}}), 0.0) == doctest::Approx(7.0));
+  }
+  // What is refused, with the place.
+  size_t at = 0;
+  CHECK(mathScriptText(script("A = B")) == "B");  // (no compat: a lone `A = B` assigns: Out = B, no gate)
+  CHECK_FALSE(script("A = B").gate);
+  CHECK(scriptError("y = A = B", &at) == "use == to compare");
+  CHECK(at == 6);
+  CHECK(scriptError("g = A\ny = g = 1", &at) == "use == to compare");
+  CHECK(at == 12);
+  CHECK(errorOf("A = B").message == "use == to compare");
+  CHECK(errorOf("A = B").offset == 2);
+  CHECK(scriptError("y = A + y", &at) == "y needs a delay (y[-1])");
+  CHECK(scriptError("u = y + A\ny = u", &at).find("'y' gets its value on a later line") != std::string::npos);
+}
+
+TEST_CASE("MX.23 language: implicit multiply after a number or a constant; samplerate is sr") {
+  CHECK(canon("2pi") == "2 * pi");
+  CHECK(canon("2A") == "2 * A");
+  CHECK(canon("2(A + B)") == "2 * (A + B)");
+  CHECK(canon("0.5sin(A)") == "0.5 * sin(A)");
+  CHECK(canon("pi(A / sr)") == "pi * (A / sr)");
+  CHECK(ref("pi(A / sr)", 4800.0) == doctest::Approx(std::numbers::pi * 0.1));
+  // The implied * binds as * does: e^2pi is e^2 · pi; e^(2pi) the other.
+  CHECK(canon("e^2pi") == "e ^ 2 * pi");
+  CHECK(ref("e^2pi") == doctest::Approx(std::exp(2.0) * std::numbers::pi));
+  CHECK(ref("e^(2pi)") == doctest::Approx(std::exp(2.0 * std::numbers::pi)));
+  CHECK(canon("2pi * A / samplerate") == "2 * pi * A / sr");
+  CHECK(canon("SampleRate") == "sr");
+  // Not between two letters.
+  CHECK(errorOf("AB").message.find("A*B") != std::string::npos);
+}
+
+TEST_CASE("MX.23 language: the ticket's program — inputs A, B, X; the same samples as the hand-expanded line; no bigger "
+          "when compiled") {
+  const MathScript s = script("w = 2pi * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w");
+  CHECK(s.variables == ((1u << 0) | (1u << 1) | (1u << ('X' - 'A'))));
+  CHECK(s.out == 1);
+  CHECK(mathScriptText(s) == "W = 2 * pi * A / B\n(A * X + A * X[-1] + A * y[-1]) * W");  // (y = as the last line: bare)
+  const MathExpr hand = parsed("(A * X + A * X[-1] + A * y[-1]) * (2 * pi * A / B)");
+  const std::optional<MathExpr> flat = mathScriptFlatten(s);
+  REQUIRE(flat.has_value());
+  CHECK(mathExprText(*flat) == mathExprText(hand));
+  MathScriptSimulator a(s);
+  MathExprSimulator b(hand);
+  for (uint32_t n = 0; n < 256; ++n) {
+    const auto v = lettersOf({{'A', 0.3 + 0.2 * std::sin(0.01 * n)}, {'B', 7.0 + std::cos(0.02 * n)}, {'X', std::sin(0.9 * n)}});
+    CHECK(a.step(v, 0.0) == doctest::Approx(b.step(v, 0.0)).epsilon(1e-12));
+  }
+  // The flattened program is the hand-written line exactly (the plot and a printed circuit read it): the same atoms.
+  CHECK(mathExprCompile(*flat).atomCount() == mathExprCompile(hand).atomCount());
 }

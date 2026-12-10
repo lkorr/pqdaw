@@ -50,6 +50,7 @@ public:
   // Opens with `text`, the caret after it (a new undo history; the caret shown).
   void start(std::string text = {});
   void clear() { buf_.setText({}); }
+  void selectAll() { buf_.selectAll(); }  // MX.24
   const std::string& text() const noexcept { return buf_.text(); }
   bool empty() const noexcept { return buf_.text().empty(); }
   uint32_t caret() const noexcept { return buf_.caret(); }

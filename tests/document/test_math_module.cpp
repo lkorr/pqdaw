@@ -98,8 +98,21 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
   CHECK(m->name == "Math");
   CHECK(moduleEngineType(ModuleKind::Math).empty());
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
+  {
+    // MX.24: spawned as the identity `A` (it passes its input), on the full face: no atom, A's side only, one tap.
+    const MathInfo fresh = d.info(g);
+    CHECK(fresh.equation == kMathDefaultEquation);
+    CHECK(fresh.equation == "A");
+    CHECK(fresh.roles.sides[0].valid());
+    for (uint32_t l = 1; l < kMathLetters; ++l) CHECK_FALSE(fresh.roles.sides[l].valid());
+    CHECK(valueBlockUnits(d.dev(fresh.roles.sides[0].value)) == doctest::Approx(0.0).epsilon(1e-12));
+    REQUIRE(d.dev(g).hasPanel());
+    CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
+    CHECK(panelTaps(*d.dev(g).panel).size() == 1);
+    d.lowered();
+  }
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A * B"));
   const MathInfo mi = d.info(g);
-  CHECK(mi.equation == kMathDefaultEquation);
   CHECK(mi.equation == "A * B");
   CHECK(d.dev(g).name == "Math");
   const MathSide a = mi.roles.sides[0], b = mi.roles.sides[1];
@@ -109,8 +122,8 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
   for (const MathSide& s : {a, b}) {
     CHECK(d.dev(s.in).group == g);
     CHECK(d.dev(s.value).group == g);  // MX.5: the sides' normals sit in the Math group
-    // MX.7: the default preset types B = 1 (a fresh A * B passes its input; a letter added later starts at 0: below).
-    CHECK(valueBlockUnits(d.dev(s.value)) == doctest::Approx(s.value == b.value ? 1.0 : 0.0).epsilon(1e-12));
+    // (a letter an equation adds starts at 0)
+    CHECK(valueBlockUnits(d.dev(s.value)) == doctest::Approx(0.0).epsilon(1e-12));
     // MX.5: each value is its side's NORMAL (a normal cable into the child group's main input), no add atom.
     const auto n = std::find_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == s.value; });
     REQUIRE(n != wiresOf(d.doc()).end());
@@ -184,17 +197,18 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
     }
   }
   for (const Wire& w : set.wires) CHECK_FALSE((w.from == r.group && w.port == kGroupInPort));  // no A: In unread
-  o.equation = "A +";  // one that does not parse: the default
+  o.equation = "A +";  // one that does not parse: the default (MX.24: `A`)
   const BlockSet def = mathBlocks(ids, o, &r);
   CHECK(r.sides[0].valid());
-  CHECK(r.sides[1].valid());
-  CHECK(r.op.size() == 1);
+  CHECK_FALSE(r.sides[1].valid());
+  CHECK(r.op.empty());
 }
 
 TEST_CASE("MX.6 setMathEquation: one undo step, save / load round trip; Tolerance, surviving letters and the outside wires "
           "stay; every template and function lowers; refusals") {
   Doc d;
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A * B"));  // (MX.24: spawned as `A`)
   const MathInfo before = d.info(g);
   // Outside wires: a value block into B's input, A's value block driven by another, the Out into a free VCA.
   const DeviceId src = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.track, std::string(kValueDevice), DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
@@ -305,6 +319,7 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
           "same undo step; surviving letters keep ids, values, cables and Depth cables; undo restores all") {
   Doc d;
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A * B"));  // (MX.24: spawned as `A`)
   const MathInfo ab = d.info(g);
   const MathSide a = ab.roles.sides[0], b = ab.roles.sides[1];
   // B typed 0.25; a cable into B's jack, a Depth cable into B's value, a Depth cable into A's value.
@@ -382,7 +397,7 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   // (MX.18b: A + C — one operation — is the round face, its two jacks on the circle; the rows of the full face went with
   // the circuit)
   CHECK(mathPanelOp(*d.dev(g).panel));
-  CHECK(d.dev(g).panel->height == kMathOpDiameter);
+  CHECK(d.dev(g).panel->height == kMathOpLabelH + kMathOpDiameter);  // (MX.24: the label strip)
   CHECK(d.dev(g).panel->height < tall);
   REQUIRE(d.store.undo());
   CHECK(*d.store.current() == *withB);

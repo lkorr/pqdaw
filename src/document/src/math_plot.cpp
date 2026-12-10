@@ -76,9 +76,10 @@ MathPlotSetup mathPlotSetup(const MathExpr& e) {
 }
 
 void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
-                    uint32_t points, std::vector<MathPlotPoint>& out) {
+                    uint32_t points, std::vector<MathPlotPoint>& out, double range) {
   out.clear();
   if (s.mode != MathPlotMode::Static) return;
+  if (!(range > 0.0) || !std::isfinite(range)) range = 1.0;
   points = std::max<uint32_t>(points, 2);
   // (Out once every held delay has its held value: the rest — a static setup's delays hold no x and no y, so that is
   // the simulator's output after `settle` steps, at the cost of one pass over the nodes whatever the delays' lengths)
@@ -93,7 +94,7 @@ void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<
   std::vector<MathPlotPoint> grid(points);
   double lo = std::numeric_limits<double>::infinity(), hi = -lo;
   for (uint32_t k = 0; k < points; ++k) {
-    const double x = -1.0 + 2.0 * static_cast<double>(k) / (points - 1);
+    const double x = range * (-1.0 + 2.0 * static_cast<double>(k) / (points - 1));
     grid[k] = {x, f(x)};
     if (std::isfinite(grid[k].y)) lo = std::min(lo, grid[k].y), hi = std::max(hi, grid[k].y);
   }
@@ -587,7 +588,7 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
       if (d) dep[i] = 1, more = true;
     }
   }
-  if (dep[n - 1] == 0) return finished({}, {{0, 1.0}}, MathZKind::Exact);  // x never reaches Out: H = 0
+  if (dep[s.out] == 0) return finished({}, {{0, 1.0}}, MathZKind::Exact);  // x never reaches Out: H = 0
   // The operating point. MX.17b: the lines x does not reach (the coefficient lines) are PLAIN EVALUATIONS at the held
   // inputs, in order — a delay there reads its operand's held value —; the lines x reaches rest at 0 for the exact
   // (affine) case, where the rest does not matter. Only a coefficient line with memory of its own (its own y, a read
@@ -639,14 +640,16 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
     }
   }
   if (!plain) simulate();
-  // The lines x reaches, in order (the last line last): their rows of the system.
+  // The lines x reaches, in order with the output line last (MX.23: y = may stand above other lines): their rows of the
+  // system; the last row's variable is the answer.
   std::vector<int32_t> index(n, -1);
   std::vector<size_t> rows;
-  for (size_t i = 0; i < n; ++i)
-    if (dep[i] != 0) {
-      index[i] = static_cast<int32_t>(rows.size());
-      rows.push_back(i);
-    }
+  for (size_t i = 0; i <= n; ++i) {
+    const size_t r = i < n ? i : s.out;
+    if (dep[r] == 0 || (i < n && i == s.out)) continue;
+    index[r] = static_cast<int32_t>(rows.size());
+    rows.push_back(r);
+  }
   const size_t m = rows.size();
   std::vector<std::vector<Poly>> A(m, std::vector<Poly>(m));
   std::vector<Poly> b(m);
@@ -719,7 +722,7 @@ MathTransfer mathPlotTransfer(const MathScript& s, const MathPlotSetup& setup, c
   MathTransfer out = finished(std::move(b[m - 1]), std::move(A[m - 1][m - 1]), kind);
   out.settleSteps = ran;
   out.level = v[setup.letter];
-  out.restY = at[n - 1];
+  out.restY = at[s.out];
   return out;
 }
 

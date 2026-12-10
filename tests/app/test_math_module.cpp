@@ -469,10 +469,11 @@ TEST_CASE("MX.9 Math: a circuit edited by hand plays the equation it prints — 
     d.wire(d.info(rewired).roles.sides[2].in, std::string(kMainPort), d.info(prod).roles.sides[1].in, std::string(kMainPort));
     CHECK(d.info(rewired).equation == "A * (1 - 0.25 + C) + sin(C)");
   }
-  // 4: a fresh module (A * B, B typed 1) added inside, fed A, summed into Out beside the result; its B typed.
+  // 4: a fresh module (MX.24: `A`; typed `A * B` here) added inside, fed A, summed into Out beside the result; its B typed.
   const DeviceId grown = d.math("A * (1 - B) + sin(C)");
   {
     const DeviceId extra = d.module("math");
+    d.edit(ops::setMathEquation(d.doc(), ids, extra, "A * B"));
     d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), extra, grown));
     d.wire(d.info(grown).roles.sides[0].in, std::string(kMainPort), extra, std::string(kMainPort));
     d.type(d.info(extra).roles.sides[1].value, -0.5);

@@ -113,6 +113,48 @@ bool MathProgramEditor::onKey(const ui::KeyEvent& e) {
   return true;  // the bubble holds the keys (none reaches the canvas under it)
 }
 
+bool MathProgramEditor::toCanvas(const ui::PointerEvent& e) {
+  if (canvas_ == nullptr) return false;
+  const bool ctrl = (e.mods & ui::mod::kChordMask & ui::mod::kCtrl) != 0;
+  bool go = false;
+  switch (e.type) {
+    case ui::PointerType::Wheel: {
+      // (over the field: its own scroll while it has more lines than it shows, unless Ctrl zooms the canvas)
+      const ui::IRect r = rect();
+      const bool over = e.pos.x >= static_cast<float>(r.x) && e.pos.y >= static_cast<float>(r.y) && e.pos.x < static_cast<float>(r.right()) &&
+                        e.pos.y < static_cast<float>(r.bottom());
+      go = ctrl || !over || !scrolls();
+      break;
+    }
+    case ui::PointerType::Down: go = panning_ = e.button == ui::PointerButton::Middle; break;
+    case ui::PointerType::Move: go = panning_; break;
+    case ui::PointerType::Up:
+      go = panning_ && e.button == ui::PointerButton::Middle;
+      if (go) panning_ = false;
+      break;
+    default: break;
+  }
+  if (!go) return false;
+  ui::Widget* keep = tree() != nullptr ? tree()->focus() : nullptr;
+  (void)canvas_->onPointer(e);
+  if (keep != nullptr && tree() != nullptr && tree()->focus() != keep) tree()->setFocus(keep);  // (the bubble keeps the keys)
+  return true;
+}
+
+bool MathProgramEditor::onPointer(const ui::PointerEvent& e) {
+  if (toCanvas(e)) return true;
+  return ui::CodeEditor::onPointer(e);
+}
+
+void MathProgramEditor::follow(const ui::Widget& host, const ui::IRect& anchor) {
+  if (anchor.x == at_.x && anchor.y == at_.y && anchor.w == at_.w && anchor.h == at_.h) return;
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(*this);
+  if (layer == nullptr) return;
+  at_ = anchor;
+  (void)layer->move(*this, ui::OverlayLayer::anchorRect(host, anchor), anchor_ == Anchor::Label ? ui::Placement::AtPoint : ui::Placement::Below);
+  markDirty();  // (the next frame lays it out where it now belongs)
+}
+
 void MathProgramEditor::paintOver(ui::PaintContext& ctx) {
   ui::CodeEditor::paintOver(ctx);
   if (ctx.res.theme == nullptr) return;  // the bubble's rim (the field has none of its own)
@@ -157,17 +199,19 @@ bool MathProgramEditor::commit() {
 }
 
 MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anchor, PanelTarget& target, doc::DeviceId group,
-                                         std::string text, std::string stored, bool oneLine) {
+                                         std::string text, std::string stored, bool oneLine, MathProgramEditor::Anchor where) {
   ui::OverlayLayer* layer = ui::OverlayLayer::of(host);
   if (layer == nullptr) return nullptr;
   auto editor = std::make_unique<MathProgramEditor>(target, group, std::move(text), std::move(stored), oneLine);
   MathProgramEditor* const raw = editor.get();
+  raw->opened(&host, where, anchor);
   ui::OverlayOptions o;
   o.anchor = ui::OverlayLayer::anchorRect(host, anchor);
-  o.placement = ui::Placement::Below;
+  o.placement = where == MathProgramEditor::Anchor::Label ? ui::Placement::AtPoint : ui::Placement::Below;
   // (a press outside commits: the handler takes the press, so the layer's own dismiss does not run and a refused text
-  // keeps the bubble open)
+  // keeps the bubble open. MX.24: the canvas gestures — the wheel, a middle-button drag — go to the canvas.)
   o.onOutsidePointer = [raw](const ui::PointerEvent& e) {
+    if (raw->toCanvas(e)) return true;
     if (e.type != ui::PointerType::Down) return false;
     (void)raw->commit();
     return true;

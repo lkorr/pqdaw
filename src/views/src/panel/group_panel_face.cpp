@@ -962,7 +962,8 @@ int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
       for (size_t k = elements_.size(); k-- > 0;) {
         if (!elements_[k]->interactive() || !shownNow(k, memo)) continue;
         const Rect r = elements_[k]->rect();
-        if (elements_[k]->altPress({l.x - r.x0, l.y - r.y0}, *target_, pxPerUnit) && elementAt(l) == static_cast<int32_t>(k))
+        if ((elements_[k]->pastPlate() || elements_[k]->altPress({l.x - r.x0, l.y - r.y0}, *target_, pxPerUnit)) &&
+            elementAt(l) == static_cast<int32_t>(k))
           return static_cast<int32_t>(k);
       }
     }
@@ -1144,6 +1145,17 @@ bool GroupPanelFace::onText(const ui::TextEvent& e) {
 }
 bool GroupPanelFace::wantsText() const noexcept {
   return focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->wantsText();
+}
+bool GroupPanelFace::focusText(uint32_t element) {
+  for (size_t i = 0; i < elements_.size(); ++i) {
+    if ((element != 0 && elements_[i]->desc().id != element) || !elements_[i]->focusText(*target_)) continue;
+    if (focus_ >= 0 && static_cast<size_t>(focus_) != i && static_cast<size_t>(focus_) < elements_.size())
+      elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+    focus_ = static_cast<int32_t>(i);
+    wakeFocused();
+    return true;
+  }
+  return false;
 }
 void GroupPanelFace::focusLost() {
   if (focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);

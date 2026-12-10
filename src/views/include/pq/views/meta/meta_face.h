@@ -423,6 +423,9 @@ public:
   virtual bool wantsText() const noexcept { return false; }
   // The key focus went elsewhere (a press outside the face): a type-in commits.
   virtual void focusLost() {}
+  // MX.24: element `element` (a panel element's id; 0: the first that has a text to type) takes the keys with its text
+  // selected (Element::focusText); the host then gives this face its key focus. False: no such field.
+  virtual bool focusText(uint32_t /*element*/) { return false; }
   virtual void cancelDrag() = 0;  // capture lost / Esc: the drag's edits are undone
   // GU.13: a run of wheel notches on a control ended (the host's timer after the last notch, or any press): one undo step.
   virtual void endWheel() {}

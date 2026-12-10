@@ -23,14 +23,21 @@
 //            equation (`fold(A, B)`), the same edit.
 //            The commit and the pick touch only the target and the group id after the edit (the scene rebuilds inside
 //            it: this element is gone by then).
-//   program  MX.16 (docs/plans/MX.md "MX.16"): a stored text of several lines shows its LAST line (the output) after
+//   program  MX.16 (docs/plans/MX.md "MX.16"): a stored text of several lines shows its OUTPUT line (MX.23: `y = …`, else the last) after
 //            an ellipsis, and the EXPAND MARK (three bars at the box's right end: always on a program, on a one-line
 //            box while hovered or typing). A click on the mark — or anywhere on a box that shows a program —, and
 //            Ctrl+Enter in the box (open or not), open the PROGRAM EDITOR bubble under the box with the whole text (the
 //            typed one when the box was open): pq/views/panel/math_program_editor.h.
 //   op       MX.18 (doc::kMathOpField set: a single operation's round face): the glyph in the circle; a double-click or
 //            Enter opens the one-line bubble; a single press is the block's. (A delay `X[-n]` is one: z⁻ⁿ, n typed with
-//            its equation — MX.15's "n samples" box is gone.)
+//            its equation — MX.15's "n samples" box is gone.) MX.24: the element is the LABEL strip above the circle
+//            (doc::kMathOpLabelH: the equation's text, small; hovered: underlined, a text cursor; a click opens the
+//            one-line bubble over it) and the circle; Shift+click on the circle or a click on its CHEVRON (the circle's
+//            bottom) sets the group's `mathOpen` (the full face). The full face of an opened operation
+//            (doc::kMathCollapseField) has the COLLAPSE control at the box's left end: a click clears `mathOpen`.
+//   bubble   MX.24: an open bubble of this module follows it at every paint (MathProgramEditor::follow), so the canvas
+//            pans and zooms under it (math_program_editor.h "canvas").
+//   focus    MX.24: focusText (a new module's box): typing starts with the stored text selected.
 // UI thread only.
 
 #include <algorithm>
@@ -97,11 +104,19 @@ public:
     const Rect r = box();
     const bool open = typing_ || *open_;
     if (env.hovered || open) outlineRect(p, r, kRadius, 1.4f, open ? th.circuit.selected : th.face.hover);
-    const bool prog = program();
-    const float room = r.x1 - r.x0 - 2.0f * kPad - (prog ? kMarkW : 0.0f), cy = (r.y0 + r.y1) * 0.5f;
+    const bool prog = program(), coll = collapsible();
+    const float room = r.x1 - r.x0 - 2.0f * kPad - (prog ? kMarkW : 0.0f) - (coll ? kMarkW : 0.0f), cy = (r.y0 + r.y1) * 0.5f;
     {  // (where the box is on screen: the program editor opens under it)
       const ui::FaceTransform& ft = p.transform();
       boxDev_ = {ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale, ft.origin.y + r.y1 * ft.scale};
+    }
+    follow(env);
+    if (coll && !typing_) {  // MX.24: the collapse control — a chevron pointing up, back to the round face
+      const Rect k = collapseRect();
+      const Rgba c = overCollapse_ ? th.face.hover : ui::mulAlpha(th.face.ink, 0.75f);
+      const float mx = (k.x0 + k.x1) * 0.5f;
+      p.line({mx - 3.5f, cy + 1.8f}, {mx, cy - 1.8f}, 1.3f, c);
+      p.line({mx, cy - 1.8f}, {mx + 3.5f, cy + 1.8f}, 1.3f, c);
     }
     if (prog || env.hovered || typing_) {  // MX.16: the expand mark
       const Rect m = mark();
@@ -110,7 +125,8 @@ public:
     }
     if (!typing_) {
       fit(p, room);
-      p.text({(r.x0 + r.x1 - (prog ? kMarkW : 0.0f)) * 0.5f, cy}, fitted_, fittedPx_, stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
+      p.text({(r.x0 + r.x1 - (prog ? kMarkW : 0.0f) + (coll ? kMarkW : 0.0f)) * 0.5f, cy}, fitted_, fittedPx_,
+             stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
       // TI.1: the layout of what is shown, so a click that opens the box puts the caret where it lands (only when it is
       // the stored text, whole, at the size typing then keeps).
       if (!cut_ && !stored().empty() && !prog) text_.layout(p, fitted_, r, look(th));
@@ -153,20 +169,46 @@ public:
   // ---- interaction ----
   bool interactive() const noexcept override { return true; }
   bool hit(Vec2 l) const noexcept override {
-    if (op()) {  // MX.18: the circle (its rim is the jacks')
-      const float dx = l.x - desc_.w * 0.5f, dy = l.y - desc_.h * 0.5f, r = std::min(desc_.w, desc_.h) * 0.5f - 3.0f;
+    if (op()) {  // MX.18: the circle (its rim is the jacks'); MX.24: and the label strip over it
+      if (onLabel(l)) return true;
+      const Vec2 c = opCentre();
+      const float dx = l.x - c.x, dy = l.y - c.y, r = opDiameter() * 0.5f - 3.0f;
       return dx * dx + dy * dy <= r * r;
     }
     return l.x >= 0.0f && l.y >= 0.0f && l.x <= desc_.w && l.y <= kBoxH;
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     if (typing_ && text_.pointer(e)) return true;  // TI.1: click / drag / double / triple click in the open box
+    if (e.kind == FacePointer::Kind::Move) {  // MX.24: the label's / chevron's hover
+      const bool label = op() && onLabel(e.local), chev = op() && onChevron(e.local), coll = collapsible() && onCollapse(e.local);
+      const bool changed = label != overLabel_ || chev != overChevron_ || coll != overCollapse_;
+      overLabel_ = label, overChevron_ = chev, overCollapse_ = coll;
+      return changed;
+    }
+    if (e.kind == FacePointer::Kind::Leave) {
+      const bool changed = overLabel_ || overChevron_ || overCollapse_;
+      overLabel_ = overChevron_ = overCollapse_ = false;
+      return changed;
+    }
     if (e.kind != FacePointer::Kind::Down) return false;
     if (e.button == ui::PointerButton::Left) {
       // MX.18: the round face — a press is the block's (select, drag); a double-click opens the one-line bubble.
+      // MX.24: a click on the label opens it too (over the label); Shift+click or the chevron opens the full face.
       if (op()) {
+        if (onLabel(e.local)) {
+          openEditor(t, std::string(stored()), &e);
+          return true;
+        }
+        if ((e.mods & ui::mod::kChordMask) == ui::mod::kShift || onChevron(e.local)) {
+          (void)setOpen(t, true);  // (`this` may be gone)
+          return true;
+        }
         if (e.clicks < 2) return false;
         openEditor(t, std::string(stored()), &e);
+        return true;
+      }
+      if (collapsible() && !typing_ && onCollapse(e.local)) {  // MX.24: back to the round face
+        (void)setOpen(t, false);
         return true;
       }
       // MX.16: the expand mark, or a box that shows a program: the editor bubble with the whole text.
@@ -238,18 +280,31 @@ public:
   void focusLost(PanelTarget& t) override {
     if (typing_) commit(t, false);
   }
-  ui::Cursor cursor() const noexcept override { return typing_ ? ui::Cursor::Text : op() ? ui::Cursor::Inherit : ui::Cursor::Pointer; }
+  bool pastPlate() const noexcept override { return op(); }  // MX.24: the label strip over the circle
+  bool focusText(PanelTarget& /*t*/) override {  // MX.24: a new module's box: typing replaces the stored text
+    if (op() || program()) return false;
+    startTyping(std::string(stored()));
+    text_.selectAll();
+    return true;
+  }
+  ui::Cursor cursor() const noexcept override {
+    if (typing_) return ui::Cursor::Text;
+    if (op()) return overLabel_ ? ui::Cursor::Text : overChevron_ ? ui::Cursor::Pointer : ui::Cursor::Inherit;
+    return ui::Cursor::Pointer;
+  }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     if (op()) {  // MX.18
       title = std::string(stored());
-      body = "One operation. Double-click to type another equation (Enter sets it): a longer one turns this into the full "
-             "Math face, with its circuit inside. Right-click: the block menu; its Equations... opens the ready-made ones.";
+      body = "One operation. Click its text above the circle (or double-click the circle) to type another equation (Enter sets "
+             "it): a longer one turns this into the full Math face, with its circuit inside. Shift+click or the chevron at the "
+             "bottom: the full face (scopes, plot) for this one too. Right-click: the block menu; its Equations... opens the "
+             "ready-made ones.";
       return;
     }
     title = "Equation";
     body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants, sr and "
-           "nyquist the module's sample rate and half of it. Enter sets it, Esc cancels. Several lines (name = ..., the last line the "
-           "output): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
+           "nyquist the module's sample rate and half of it; == compares. Enter sets it, Esc cancels. Several lines (name = ..., y = ... the "
+           "output, else the last line): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
     if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now
       const std::string_view why = desc_.text(doc::kMathReasonField, "");
@@ -338,13 +393,24 @@ private:
   }
   void paintOp(ui::FacePainter& p, const ElementEnv& env) {
     const ui::Theme& th = *env.theme;
-    const Vec2 c{desc_.w * 0.5f, desc_.h * 0.5f};
-    const float rad = std::min(desc_.w, desc_.h) * 0.5f;
+    const Vec2 c = opCentre();
+    const float rad = opDiameter() * 0.5f;
     {
       const ui::FaceTransform& ft = p.transform();
-      boxDev_ = {ft.origin.x, ft.origin.y, ft.origin.x + desc_.w * ft.scale, ft.origin.y + desc_.h * ft.scale};
+      const float top = doc::kMathOpLabelH;
+      boxDev_ = {ft.origin.x, ft.origin.y + top * ft.scale, ft.origin.x + desc_.w * ft.scale, ft.origin.y + desc_.h * ft.scale};
+      labelDev_ = {ft.origin.x, ft.origin.y, ft.origin.x + desc_.w * ft.scale, ft.origin.y + top * ft.scale};
     }
+    follow(env);
+    paintLabel(p, th);
     if (env.hovered || *open_) p.ring(c, rad - 0.6f, 1.5f, *open_ ? th.circuit.selected : th.face.hover);
+    {  // MX.24: the chevron at the circle's bottom (the full face): faint, lit while the pointer is on it
+      const Rect k = chevronRect();
+      const Rgba col = overChevron_ ? th.face.hover : ui::mulAlpha(th.face.ink, env.hovered ? 0.6f : 0.32f);
+      const float mx = (k.x0 + k.x1) * 0.5f, my = (k.y0 + k.y1) * 0.5f;
+      p.line({mx - 3.0f, my - 1.4f}, {mx, my + 1.4f}, 1.2f, col);
+      p.line({mx, my + 1.4f}, {mx + 3.0f, my - 1.4f}, 1.2f, col);
+    }
     // Hovered: each unconnected input's typed value ("A 0.50") on its jack's row, in place of the glyph (a value on the
     // middle row would sit on it; the operation is in the tooltip meanwhile).
     const size_t n = desc_.bindings.size() > 1 ? desc_.bindings.size() - 1 : 0;
@@ -415,6 +481,84 @@ private:
     const Rect r = box();
     return {r.x1 - kMarkW, r.y0, r.x1, r.y1};
   }
+  // ---- MX.24 ----
+  float opDiameter() const noexcept { return std::max(1.0f, desc_.h - doc::kMathOpLabelH); }
+  Vec2 opCentre() const noexcept { return {desc_.w * 0.5f, doc::kMathOpLabelH + opDiameter() * 0.5f}; }
+  bool onLabel(Vec2 l) const noexcept { return l.x >= 0.0f && l.x <= desc_.w && l.y >= 0.0f && l.y < doc::kMathOpLabelH; }
+  Rect chevronRect() const noexcept {
+    const Vec2 c = opCentre();
+    const float r = opDiameter() * 0.5f;
+    return {c.x - 6.0f, c.y + r - 9.0f, c.x + 6.0f, c.y + r - 2.0f};
+  }
+  bool onChevron(Vec2 l) const noexcept {
+    const Rect k = chevronRect();
+    return l.x >= k.x0 && l.x <= k.x1 && l.y >= k.y0 && l.y <= k.y1;
+  }
+  bool collapsible() const noexcept { return !op() && !desc_.text(doc::kMathCollapseField, "").empty(); }
+  Rect collapseRect() const noexcept {
+    const Rect r = box();
+    return {r.x0, r.y0, r.x0 + kMarkW, r.y1};
+  }
+  bool onCollapse(Vec2 l) const noexcept {
+    const Rect k = collapseRect();
+    return l.x >= k.x0 && l.x <= k.x1 && l.y >= k.y0 && l.y <= k.y1;
+  }
+  // The group's `mathOpen` (one undo step; the face is rebuilt: `this` is gone when it returns true).
+  static bool setOpenOf(PanelTarget& t, doc::DeviceId group, bool open) {
+    return t.run([group, open](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMathOpen(p, ids, group, open); });
+  }
+  bool setOpen(PanelTarget& t, bool open) {
+    const doc::Binding* b = binding();
+    return b != nullptr && setOpenOf(t, b->device, open);
+  }
+  // The label: the stored text, × and − for * and -, as large as fits the strip (7 down to 4.5), else cut.
+  void paintLabel(ui::FacePainter& p, const ui::Theme& th) {
+    const float scale = p.transform().scale;
+    if (labelAt_ != scale || labelText_ != stored()) {
+      labelAt_ = scale;
+      labelText_.assign(stored());
+      label_.clear();
+      for (const char ch : labelText_) {
+        if (ch == '*') label_ += "\xC3\x97";
+        else if (ch == '-') label_ += "\xE2\x88\x92";
+        else label_.push_back(ch);
+      }
+      const float room = desc_.w - 2.0f;
+      labelPx_ = 7.0f;
+      while (labelPx_ > 4.5f && p.textWidth(label_, labelPx_) > room) labelPx_ -= 0.25f;
+      while (label_.size() > 1 && p.textWidth(label_, labelPx_) > room) {
+        size_t n = label_.size() - 1;
+        while (n > 0 && (static_cast<unsigned char>(label_[n]) & 0xC0u) == 0x80u) --n;
+        if (label_.size() >= 3 && label_.compare(n, std::string::npos, "\xE2\x80\xA6") == 0) {  // drop the char before …
+          size_t m = n == 0 ? 0 : n - 1;
+          while (m > 0 && (static_cast<unsigned char>(label_[m]) & 0xC0u) == 0x80u) --m;
+          label_.erase(m, n - m);
+        } else {
+          label_.resize(n);
+          label_ += "\xE2\x80\xA6";
+        }
+      }
+    }
+    const Vec2 at{desc_.w * 0.5f, doc::kMathOpLabelH * 0.5f};
+    const Rgba ink = overLabel_ || *open_ ? th.face.value : ui::mulAlpha(th.face.value, 0.85f);
+    p.text(at, label_, labelPx_, ink);
+    if (overLabel_) {  // clearly editable: underlined while hovered
+      const float w = p.textWidth(label_, labelPx_);
+      p.line({at.x - w * 0.5f, at.y + labelPx_ * 0.62f}, {at.x + w * 0.5f, at.y + labelPx_ * 0.62f}, 0.8f, th.face.value);
+    }
+  }
+  // An open bubble of this module re-anchored to where it is painted now (the canvas moved under it).
+  void follow(const ElementEnv& env) {
+    if (env.target == nullptr || env.ghost) return;
+    ui::Widget* host = env.target->menuHost();
+    const doc::Binding* b = binding();
+    if (host == nullptr || b == nullptr) return;
+    MathProgramEditor* ed = mathProgramEditorOf(*host);
+    if (ed == nullptr || ed->group() != b->device) return;
+    const Rect r = ed->anchor() == MathProgramEditor::Anchor::Label ? labelDev_ : boxDev_;
+    ed->follow(*host, {static_cast<int32_t>(std::floor(r.x0)), static_cast<int32_t>(std::floor(r.y0)),
+                       static_cast<int32_t>(std::ceil(r.x1 - r.x0)), static_cast<int32_t>(std::ceil(r.y1 - r.y0))});
+  }
   // MX.16: the stored text is a program (several lines).
   bool program() const noexcept { return stored().find('\n') != std::string_view::npos; }
   // The program editor under the box (as it was last painted), on `text`.
@@ -428,10 +572,14 @@ private:
       const Rect r = box();
       const Vec2 o{press->device.x - press->local.x * k, press->device.y - press->local.y * k};
       boxDev_ = {o.x + r.x0 * k, o.y + r.y0 * k, o.x + r.x1 * k, o.y + r.y1 * k};
+      labelDev_ = {o.x, o.y, o.x + desc_.w * k, o.y + doc::kMathOpLabelH * k};
     }
-    const ui::IRect anchor{static_cast<int32_t>(std::floor(boxDev_.x0)), static_cast<int32_t>(std::floor(boxDev_.y0)),
-                           static_cast<int32_t>(std::ceil(boxDev_.x1 - boxDev_.x0)), static_cast<int32_t>(std::ceil(boxDev_.y1 - boxDev_.y0))};
-    (void)openMathProgramEditor(*host, anchor, t, b->device, std::move(text), std::string(stored()), op());
+    // MX.24: a round face's bubble opens over its label; a box's under the box.
+    const Rect a = op() ? labelDev_ : boxDev_;
+    const ui::IRect anchor{static_cast<int32_t>(std::floor(a.x0)), static_cast<int32_t>(std::floor(a.y0)),
+                           static_cast<int32_t>(std::ceil(a.x1 - a.x0)), static_cast<int32_t>(std::ceil(a.y1 - a.y0))};
+    (void)openMathProgramEditor(*host, anchor, t, b->device, std::move(text), std::string(stored()), op(),
+                                op() ? MathProgramEditor::Anchor::Label : MathProgramEditor::Anchor::Box);
   }
   // The stored text as it is drawn while not typing: the largest size from kMaxPx down to kMinPx at which it fits `room`,
   // and at kMinPx cut at a glyph with an ellipsis. Once per scale, room and text (bug 2026-12-08_17-25-29: the element
@@ -447,7 +595,7 @@ private:
     fittedReason_.assign(reason);
     // MX.16: a program shows its last line (the output) after an ellipsis.
     std::string lastLine;
-    if (program()) lastLine = "\xE2\x80\xA6 " + std::string(doc::mathScriptLastLine(all));
+    if (program()) lastLine = "\xE2\x80\xA6 " + std::string(doc::mathScriptOutputLine(all));
     const std::string_view text = lastLine.empty() ? all : std::string_view(lastLine);
     cut_ = false;
     if (text.empty()) {
@@ -529,7 +677,11 @@ private:
   std::string fittedText_, fittedReason_;  // … for this stored text (and reason)
   float fittedPx_ = kMaxPx, fittedAt_ = 0.0f, fittedRoom_ = 0.0f;
   bool cut_ = false;         // fitted_ is cut short
-  Rect boxDev_{};            // MX.16: the box in device px at the last paint
+  Rect boxDev_{};            // MX.16: the box in device px at the last paint (MX.18: the circle)
+  Rect labelDev_{};          // MX.24: the round face's label strip in device px at the last paint
+  bool overLabel_ = false, overChevron_ = false, overCollapse_ = false;  // MX.24: the pointer's hover
+  std::string label_, labelText_;  // MX.24: the label as drawn, for this stored text
+  float labelPx_ = 7.0f, labelAt_ = 0.0f;
   std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
 };
 

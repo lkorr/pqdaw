@@ -12,8 +12,10 @@
 //                      (mathEquationBlocks) places it as blocks.
 //
 // GRAMMAR, precedence low → high:
-//   or xor (also ||)  →  and (&&)  →  < > <= >= == != (also = ≤ ≥ ≠)  →  + -  →  * / %  →  unary - not !  →  ^ (right
+//   or xor (also ||)  →  and (&&)  →  < > <= >= == != (also ≤ ≥ ≠)  →  + -  →  * / %  →  unary - not !  →  ^ (right
 //   associative; its right side may be a unary: 2^-A)  →  primary
+//   MX.23: comparison is `==` only. A single `=` is an assignment, and only right after a line's leading name
+//   (`name = expr`: below, "MX.16 / MX.23"); anywhere else it is the error "use == to compare".
 //   primary: a number (1, .5, 1e-3), a letter A–Z except E (a VARIABLE, an input jack of the module; a–x lower case
 //   are the same letters, but lower-case e, y and z are reserved: below), a constant, (expr), name(args), y.
 //   DELAYS (MX.10; docs/plans/MX.md "MX.10"): an equation with delays has STATE (it is a difference equation).
@@ -31,10 +33,13 @@
 //   MX.16: sr — the sample rate THE MODULE RUNS AT (its Oversample setting counted: 96000 in a 2× module at 48 kHz) —
 //   and nyquist = sr / 2. They are no numbers of the text: the engine reads the rate where the module runs (the `sr`
 //   atom, a constant after specialisation: it follows a device rate change and the Oversample setting), the reference
-//   reads MathExpr::rate (48000 unless set). Nothing is folded across them (A ^ sr is the general power).
+//   reads MathExpr::rate (48000 unless set). Nothing is folded across them (A ^ sr is the general power). MX.23:
+//   `samplerate` is another spelling of sr (the canonical text prints sr).
 //   PROGRAMS (MX.16; docs/plans/MX.md "MX.16"): a text of several lines is a MathScript — below, "MX.16".
 //   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
-//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); a constant counts as a number (2pi, 2e). Two adjacent letters (AB) are an error naming the fix (A*B).
+//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); a constant counts as a number (2pi, 2e, pi(A / sr) = pi * (A / sr)). Two
+//   adjacent letters (AB) are an error naming the fix (A*B). The implied * binds as * does, so after ^ it ends the
+//   exponent: e^2pi is e^2 * pi (write e^(2pi)). The canonical text prints the explicit *.
 //   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb, and MX.8: sinh cosh
 //   asin acos atan ln log2 log10 exp2 trunc cbrt (1 argument);
 //   min max (2 or more); mod pow atan2 hypot avg absdiff wrap fold nand nor xnor (2); clip (2: ±|b|; 3: lo, hi);
@@ -266,49 +271,57 @@ int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int
 int32_t mathExprAddOutput(MathExpr& dst);
 void mathExprSetRoot(MathExpr& e, int32_t root);
 
-// ---- MX.16: programs (docs/plans/MX.md "MX.16") ------------------------------------------------------------------------
-// A Math module's text may have SEVERAL LINES. Every line but the last is `name = expression`; the last line is the
-// OUTPUT: an expression alone (or `out = expression`). A one-line text is the one-line program: the same parser, the
-// same lowering (a MathScript of one line is exactly its MathExpr).
+// ---- MX.16 / MX.23: programs (docs/plans/MX.md "MX.16", "MX.23") ---------------------------------------------------------
+// A Math module's text is a small DSP language: one or more lines, each `name = expression` or a bare expression. A
+// one-line text is the one-line program: the same parser, the same lowering (a MathScript of one line is exactly its
+// MathExpr; `y = A + B` alone and `A + B` are the same program).
+//   `=`       MX.23: `name =` at the head of ANY line (the last included) assigns that line's value to `name`. A single
+//             `=` anywhere else is the error "use == to compare" (comparison is `==`).
+//   y         the module's Out. `y = expression` (lower case, at most once: a second is an error naming the first's
+//             line) makes that line the OUTPUT LINE, wherever it stands; lines after it may read y like any name
+//             above them. When no line assigns y, the output line is the LAST line — a bare expression or the last
+//             assignment (so `A + B` alone is `y = A + B`). Every line but the output line is an assignment, and a bare
+//             line is only allowed last, when no line assigns y.
 //   names     a letter followed by letters, digits or `_` (case-sensitive; a single letter is the letter A–Z, either
-//             case, as everywhere). Not a function, a constant, and / or / xor / not, e, y, z or out. A name is
-//             assigned once and must be read by a later line (or itself).
+//             case, as everywhere). Not a function, a constant, and / or / xor / not, e or z (y only as the output). A
+//             name is assigned once and must be read by another line (or itself), unless its line is the output line.
+//             Names stay INTERNAL: they lower to the line's child module, never to a jack.
 //   reading   a name read in an expression is that line's value. An assigned name may be read as it is only BELOW its
 //             line; delayed (`name[-n]`, or anywhere under a delay) it may be read from any line — its own (feedback
-//             on that line) or one above its definition (a loop across lines: every loop holds a delay). A single
-//             letter that no line assigns is an INPUT of the module (a jack and a typed value), as in a one-line
-//             equation; a longer name nobody assigns is an error naming it. `y` is the module's Out — the last line's
-//             value — and, like any forward read, needs a delay.
-//   `=`       at the head of a line but the last, `name =` assigns; anywhere else — and on the last line unless the
-//             name is `out` — a single `=` is the comparison it always was (`A = B` alone is still a gate).
-//   lowering  modules.h "the Math module", MX.16: every line is one CHILD Math module named by its variable, holding
-//             that line's expression (MathScriptLine::expr: an ordinary MathExpr whose letters are that child's
-//             inputs — `reads` says which of them are other lines; its own name delayed is the child's `y`).
+//             on that line) or one above its definition (a loop across lines: every loop holds a delay). y follows the
+//             same rule (it names the output line). A single letter that no line assigns is an INPUT of the module (a
+//             jack and a typed value), as in a one-line equation; a longer name nobody assigns is an error naming it.
+//   lowering  modules.h "the Math module", MX.16: every line is one CHILD Math module named by its variable ("out" for
+//             the output line when it is bare or y), holding that line's expression (MathScriptLine::expr: an ordinary
+//             MathExpr whose letters are that child's inputs — `reads` says which of them are other lines; its own name
+//             delayed is the child's `y`); the group's Out is the output line's child.
 //   text      mathScriptText: the lines as typed, canonical (each expression mathExprText with the names put back),
-//             joined by '\n'; the last line bare; parseMathScript(mathScriptText(s)) is s again.
+//             joined by '\n'; a bare line bare, `y = …` kept above other lines (as the last line it
+//             prints bare: the same program); parseMathScript(mathScriptText(s)) is s again.
 struct MathScriptLine {
-  std::string name;  // its variable ("" the last line: the output)
+  std::string name;  // its variable ("" a bare last line; "y" the line that assigns the output)
   MathExpr expr;     // its expression as the equation of its child module
   // Per letter of `expr`: −1 an input of the program (that same letter), else the index of the line it reads.
   std::array<int32_t, kMathLetters> reads;
   MathScriptLine() { reads.fill(-1); }
 };
 struct MathScript {
-  std::vector<MathScriptLine> lines;  // one or more; the last gives the output
+  std::vector<MathScriptLine> lines;  // one or more, in the order typed
+  size_t out = 0;                     // MX.23: the output line (the one assigning y, else the last)
   uint32_t variables = 0;             // the program's inputs (bit i: letter 'A' + i)
-  bool tolerance = false, gate = false, delays = false, feedback = false;  // as MathExpr's, over all lines (gate: the last)
+  bool tolerance = false, gate = false, delays = false, feedback = false;  // as MathExpr's, over all lines (gate: Out's)
   bool uses(uint32_t letter) const noexcept { return (variables >> letter & 1u) != 0; }
   bool single() const noexcept { return lines.size() == 1; }  // a one-line equation: lines[0].expr is all of it
-  const MathExpr& output() const noexcept { return lines.back().expr; }
+  const MathExpr& output() const noexcept { return lines[out].expr; }
 };
 // `error->offset`: a byte offset into the whole text.
 std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* error = nullptr);
 std::string mathScriptText(const MathScript& s);
-// The last line of a (canonical) text, and how many lines it has.
-std::string_view mathScriptLastLine(std::string_view text) noexcept;
+// The output line of a text (MX.23: the line starting `y =`, else the last), and how many lines it has.
+std::string_view mathScriptOutputLine(std::string_view text) noexcept;
 size_t mathScriptLineCount(std::string_view text) noexcept;
-// The program as ONE expression (every name replaced by its line), or nullopt when it has none: a line but the last
-// feeds back on itself, or a line is read above its definition. (The plot, and a program printed inside another.)
+// The program as ONE expression (every name replaced by its line), or nullopt when it has none: a line but the output
+// line feeds back on itself, or a line is read above its definition. (The plot, and a program printed inside another.)
 std::optional<MathExpr> mathScriptFlatten(const MathScript& s);
 // One line's expression with its letters printed as the names they read (`names[l]` empty: the letter) and its `y` as
 // `output` (empty: y) — the circuit's printer builds lines from parts (modules.cpp).
@@ -327,6 +340,7 @@ private:
   std::vector<MathExprSimulator> sims_;
   std::vector<std::array<int32_t, kMathLetters>> reads_;
   std::vector<double> now_;
+  size_t out_ = 0;
 };
 
 }  // namespace pq::doc

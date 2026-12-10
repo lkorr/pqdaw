@@ -655,14 +655,14 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //            branch): for |x| ≤ 1 d is 0 and the result is x bit for bit; beyond, sign(x)·(1 + e / (1 + e)) with
 //            e = |x| − 1 — continuous with slope 1 at ±1 (C1), monotonic, |out| < 2.
 // The group's `oversample` setting (TX.group-oversample, 0 Off / 1 2× / 2 4× on the face) runs it in a region.
-// A FRESH module (the default MathOptions) is `A * B` with B typed 1: it passes its input. That 1 belongs to the default
-// preset's options, not to an operator: a letter an equation adds later starts at 0.
+// A FRESH module (the default MathOptions) is `A` (MX.24: the identity, on the full face): it passes its input; a letter an
+// equation adds later starts at 0.
 // A module INSIDE a Math module has the COMPACT face (MX.9; mathPanel `compact`, 180 wide): the equation, a row per
 // letter (jack, letter, typed value) and the Out jack with the same element ids, no scope — so no trace tap. The face
 // FOLLOWS CONTEXT (MX.10): a Math module directly inside a Math module has the compact face, anywhere else the full
 // one; finishMath re-faces a module whenever a command moves it in or out (Tab-add inside, paste, drag out), in the
-// same undo step. A module of ONE operation (A * B, sin(A) …; the fresh module too) has neither: its round face
-// (mathPanelOp, MX.18 / MX.18b) in and out of Math modules alike.
+// same undo step. A module of ONE operation (A * B, sin(A) …) has neither: its round face
+// (mathPanelOp, MX.18 / MX.18b) in and out of Math modules alike — unless its `mathOpen` setting asks for the full face (MX.24).
 // Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
 // across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
 // shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number
@@ -697,7 +697,7 @@ inline constexpr uint32_t kMathResetId = 98;
 inline constexpr size_t kMathPlotValueSlot = 2;  // the first letter's value block
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
-inline constexpr std::string_view kMathDefaultEquation = "A * B";
+inline constexpr std::string_view kMathDefaultEquation = "A";  // MX.24: a new Math module passes its input (full face)
 inline constexpr std::string_view kMathEquationKind = "equation", kMathEquationField = "text";  // the panel element, its field
 // MX.10: the equation element's field saying why a Math module has no equation (its text ""), absent otherwise; and
 // the equation it last had (a leaf's atoms are only recognised against a text: when they are that text's blocks again
@@ -726,8 +726,8 @@ struct MathOptions {
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Math"
   std::string_view equation = kMathDefaultEquation;  // (one that does not parse: the default)
-  // Typed values by letter ('A' …), in units; others 0. The default preset: B = 1, so a fresh `A * B` passes its input.
-  std::vector<std::pair<char, double>> values = {{'B', 1.0}};
+  // Typed values by letter ('A' …), in units; others 0. (MX.24: the fresh module is `A`: none.)
+  std::vector<std::pair<char, double>> values;
   double tolerance = kMathDefaultTolerance;
   uint32_t oversample = 0;  // the group's `oversample` exponent (0: none)
   bool active = true;
@@ -737,10 +737,10 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o = {}, MathRoles* roles =
 // MX.9: the same for a parsed equation (`o.equation` unread).
 BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathExpr& e, MathRoles* roles = nullptr);
 // MX.16 (math_expr.h "MX.16"; docs/plans/MX.md "MX.16"): a PROGRAM — a text of several lines. Its circuit is MX.9's
-// container: every line is one CHILD Math module (compact face) NAMED BY ITS VARIABLE (the last line's is "out"),
+// container: every line is one CHILD Math module (compact face) NAMED BY ITS VARIABLE (the output line's — `y =`, else the last — is "out"),
 // holding that line's expression (itself one module per operation inside, as any equation); a name read on a line is a
 // cable from that line's child into the reading child's input of the letter the line gave it (MathScriptLine::reads),
-// an input letter a cable from the module's side; the last child feeds Out. A line's own name delayed is its child's y;
+// an input letter a cable from the module's side; the output line's child feeds Out. A line's own name delayed is its child's y;
 // a line read above its definition a cable back up (the delay is in the reading child: every loop holds one). The
 // module's sides are the program's inputs (MathScript::variables). A one-line script is exactly its equation's blocks.
 // Printed back (mathCircuitEquation): one line per inner Math module that is NAMED (anything but "Math"), feeds back on
@@ -758,8 +758,9 @@ BlockSet mathToleranceBlocks(IdSource& ids, DeviceId group, DeviceId tolerance, 
 // The blocks of equation `e` inside `roles.group`, reading its sides and its Tolerance jack, the result wired into the
 // group's Out terminal: what mathBlocks and ops::setMathEquation place. A leaf's atoms, else the child Math modules and
 // the cables between them (MX.9, above).
-BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles);
-BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles);  // MX.16
+// MX.24 `wrap`: a single operation as one child Math module (an opened face: setMathOpen) instead of its atoms.
+BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles, bool wrap = false);
+BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles, bool wrap = false);  // MX.16
 // The face of a Math group with equation `e` (its canonical text stored on the equation element). `compact` (MX.9: a
 // module inside a Math module): the equation, a row per letter (jack, letter, typed value) and the Out jack — no scope,
 // so no trace tap: an equation's inside costs what its atoms cost. MX.10: `e` empty (root < 0) is the no-equation
@@ -768,9 +769,19 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
 // MX.16: of a program (the equation element's text is all its lines; the circuit area always). MX.17: the plot shows
 // for every program that has a setup (math_plot.h mathPlotSetup(MathScript)): its `equation` field is the program as
 // one expression where it is one, else the program's text.
-Panel mathPanel(const MathScript& s, const MathRoles& roles, bool compact = false);
+// MX.24: what the group's face settings (model.h "Math faces") ask of its face: `open` a single operation's full face
+// (with its circuit area, the operation inside, and kMathCollapseField on the equation element: the box's collapse
+// control) instead of the round one — the full face wherever the module is; `zoom` the plot's static view, ±2^zoom
+// (kMathPlotZoomField on the plot element while not 0).
+struct MathFace {
+  bool open = false;
+  int32_t zoom = 0;
+};
+MathFace mathFaceOf(const Device& group) noexcept;
+inline constexpr std::string_view kMathCollapseField = "collapse", kMathPlotZoomField = "zoom";
+Panel mathPanel(const MathScript& s, const MathRoles& roles, bool compact = false, const MathFace& face = {});
 Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false, std::string_view reason = {},
-                std::string_view last = {});
+                std::string_view last = {}, const MathFace& face = {});
 // Whether `panel` is a Math module's compact face (no scope on it; MX.18's round face has none either: mathPanelOp).
 bool mathPanelCompact(const Panel& panel) noexcept;
 // MX.18 (docs/plans/MX.md "MX.18"): the ROUND FACE of a single operation (math_expr.h mathSingleOp; no circuit inside)
@@ -782,7 +793,10 @@ bool mathPanelCompact(const Panel& panel) noexcept;
 // the letters' typed values in letter order (shown beside their jacks while hovered). The face follows the equation
 // both ways with every edit (apply.cpp finishMath: the same undo step as the text).
 inline constexpr std::string_view kMathOpField = "op", kMathOpBeforeField = "opBefore", kMathOpAfterField = "opAfter";
-inline constexpr float kMathOpDiameter = 40.0f, kMathOpPitch = 16.0f, kMathOpMargin = 6.0f;
+// MX.24: the round face's EQUATION LABEL — the text, small, in a strip kMathOpLabelH tall above the circle (the panel is
+// that much taller; the equation element covers strip and circle): a click on it types a new equation (the one-line
+// bubble). Shift+click on the circle, or its chevron (the circle's bottom), sets `mathOpen` (the full face).
+inline constexpr float kMathOpDiameter = 40.0f, kMathOpPitch = 16.0f, kMathOpMargin = 6.0f, kMathOpLabelH = 12.0f;
 bool mathPanelOp(const Panel& panel) noexcept;
 // MX.15: the letter a delay module's equation `X[-n]` delays (0 = A), or −1 when `e` is no such single delay.
 int32_t mathDelayLetter(const MathExpr& e) noexcept;

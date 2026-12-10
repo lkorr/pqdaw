@@ -48,10 +48,10 @@ MathPlotSetup mathPlotSetup(const MathExpr& e);
 struct MathPlotPoint {
   double x = 0.0, y = 0.0;
 };
-// STATIC: Out at x = −1 … 1 (`points` ≥ 2 uniform, plus two points at each step found), the other letters at `values`
-// (values[setup.letter] unread). `out` is replaced.
+// STATIC: Out at x = −range … range (MX.24: the plot's zoom; 1 by default; `points` ≥ 2 uniform, plus two points at each
+// step found), the other letters at `values` (values[setup.letter] unread). `out` is replaced.
 void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
-                    uint32_t points, std::vector<MathPlotPoint>& out);
+                    uint32_t points, std::vector<MathPlotPoint>& out, double range = 1.0);
 
 // MX.20: Local — the small-signal response at the operating point (a SmallSignal transfer: math_plot.h "transfer"),
 // written like Exact; Runaway — no rest at this level (no curve); Nonlinear — nothing to linearise (NoRest / None).

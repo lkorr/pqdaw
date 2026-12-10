@@ -4680,3 +4680,17 @@ fold that lowers it) prints a little louder than it sounded. Options: (a) keep N
 obeys it like every keyframe; exact whenever the shaped peak is 1: a warped / synced / pd sine, a full fold); (b) turn
 Normalise off and write every keyframe pre-scaled (exact, but touches every keyframe's data, dropping node forms);
 (c) store a per-keyframe gain. Taken: (a), the most reversible; Normalise off (the default) is exact.
+
+## Q?-MX.24-a · an opened round face inside a Math module: full face or compact?
+Context: MX.24 (user 2026-12-10): Shift+click / the chevron "expands" a round one-operation Math module to "the full Math
+face" (rows with their scopes, Out scope, plot, circuit area). Directly inside a Math module an ordinary module has the
+COMPACT face (MX.9/MX.10: no scopes, no tap). Options: (a) opened = the full face wherever it is (the user asked for the
+scopes; a tap only on modules the user opened); (b) opened = the face its context gives (compact inside a Math module:
+no scopes there). Taken: (a) — the reason to open is to see the signals; reversible in one place (modules.cpp
+mathPanelOf `opened`).
+
+## Q?-MX.24-b · the wheel over a program editor that has more lines than it shows
+Context: MX.24: the canvas gestures work while an equation is edited, "over the canvas OR over the editor". The program
+editor bubble (220 px tall) scrolls its own lines with the wheel. Options: (a) the plain wheel over the bubble pans the
+canvas always (a long program cannot be scrolled with the wheel); (b) it scrolls the bubble while its lines overflow,
+else pans the canvas; Ctrl+wheel and the middle button always go to the canvas. Taken: (b).
