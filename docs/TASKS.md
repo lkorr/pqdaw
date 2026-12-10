@@ -1190,8 +1190,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **MX.22 Math plot: an Impulse view next to Response / z-plane — the circuit's impulse response h[n] (IIR filters: the decaying ringing); for a circuit non-linear in its signal, the response actually computed at the input's operating level and labelled so (ticket 2026-12-09_17-18-09: `tanh(A) + y[-1] * B` shows "nonlinear with memory: no single curve")** 👁 (w2 after MX.18b / MX.21) *(merged; linear h[n] from H, non-linear by settled simulation ± kick at the operating level; not checked live)*
 
 ## MX.23 / MX.24 · Math language + spawned Math UI (user tickets 2026-12-09_23-25-30, 23-32-46; "just do the tickets")
-- [ ] **MX.23 Math text as a DSP language: `name = expr` on every line, `y =` is Out, comparison only `==`, implicit multiplication after numbers (`2pi`), `samplerate`** (plan MX §MX.23; w2)
-- [ ] **MX.24 Insert Math = full face with `A` and the box focused; round face shows its equation above (click to edit) and input / output scopes when zoomed in; wheel / MMB pan-zoom work while a Math editor is focused** 👁 (plan MX §MX.24; w2 after MX.23)
+- [x] **MX.23 Math text as a DSP language: `name = expr` on every line, `y =` is Out, comparison only `==`, implicit multiplication after numbers (`2pi`), `samplerate`** (plan MX §MX.23; w2) *(merged d28b361e; ticket's program 13 atoms = hand-expanded)*
+- [x] **MX.24 Insert Math = full face with `A` and the box focused; round face shows its equation above (click to edit) and input / output scopes when zoomed in; wheel / MMB pan-zoom work while a Math editor is focused** 👁 (plan MX §MX.24; w2 after MX.23) *(merged; user 12-10 spec: expand = full face (op wrapped in a child Math), plot fixed ±1 + zoom chips; Q?-MX.24-a/b; not checked live)*
 
 ## MO · Math modules as fast as hand-written C++ (user 2026-12-09; plan docs/plans/MO.md; after MX.24, lane w2)
 - [ ] **MO.1 Filter corpus in Math text + hand-written C++ twins, correctness test, gap table + IR/asm diagnosis of the worst rows** (plan MO §MO.1)

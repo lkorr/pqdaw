@@ -2429,3 +2429,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_meta 59/59 incl. the user's case (near keyframe bit-identical; far frame vs shaped table 6e-8; preview + engine table, real dispatch); real-dispatch tests standalone + Synth embed; pq_tests_views default 1392/1392; pq_tests_app pass; playback voices golden pass. -Affected killed twice by low memory (31/35 before; failures fixed or flaky); perf-label "live layer paint cost" fails on load (also without the stack, 1.74 vs 1.5 ms); BR.Z recording flake (passes alone).
 - Perf / CPU-efficiency check: one frame baked (buildFramesInto), label widths once per scale; stack +6 µs per face live layer.
 - Notes: 69 goldens moved by the stack (default instrument shows the Wavetable), new wavetable-synth-osc-1x; LFO embed labels ≈ 5 px at 1x; Q?-WT.4-a (Normalise rescales the printed keyframe); not checked live.
+
+## 2026-12-10 · MX.23 · task/MX.23-math-language (merged)
+- Did: `name =` on every line incl. the last; `y =` is Out wherever it stands (once), else the last line; single `=` elsewhere → "use == to compare"; `out` an ordinary name; `samplerate` = sr; implicit multiply (2pi, e^2pi, pi(…)) tested. `MathScript::out` through lowering, flatten, simulator, plot solve, circuit printer. Ticket 12-09_23-32-46.
+- Verified: worker pq_tests_document Math/MX 69/69; final -Affected after rebase (see MX.24).
+- Perf / CPU-efficiency check: parse-time only; the ticket's program lowers to 13 atoms = the hand-expanded line.
+- Notes: none.
+
+## 2026-12-10 · MX.24 · task/MX.23-math-language (merged)
+- Did: Insert Math = identity `A`, full face, text selected for typing; round face: equation label strip above (click → one-line bubble); Shift+click / chevron opens the full face (`mathOpen`, the op wrapped in one child Math module so the area shows it; undoable, saved), up-chevron closes; static plot fixed ±1 with per-module zoom chips (`mathPlotZoom`); wheel / Ctrl+wheel / MMB pan-zoom while a Math editor is open. Ticket 12-09_23-25-30.
+- Verified: pq_tests_views math/MX/deep/rings/BP.1 103/103 (real dispatch); -Affected 25/27 → playback_s1 fixed (3fc524d4, passes), pqdaw_idle_shell CPU 0.11 % vs 0.1 % under load (passes alone).
+- Perf / CPU-efficiency check: closed round face no tap (asserted); opened = the full face's one tap; wrapper adds no atoms.
+- Notes: Q?-MX.24-a (opened face full inside Math too), Q?-MX.24-b (plain wheel scrolls a long program editor); ~20 goldens re-recorded and inspected by the worker; not checked live.
