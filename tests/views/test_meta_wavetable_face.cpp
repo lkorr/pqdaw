@@ -29,6 +29,7 @@
 #include "pq/dsp/wave_live.h"
 #include "pq/dsp/wave_warp.h"
 #include "pq/meta/registry.h"
+#include "pq/meta/table_builder.h"
 #include "pq/meta/wavetable.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/image.h"
@@ -674,6 +675,75 @@ TEST_CASE("wavetable face: position, phase and knob drags at zoom 0.1 and 1.5 �
     REQUIRE(u.ctx.undo());
     CHECK(u.value("fold") > 0.0);
   }
+}
+
+TEST_CASE("wavetable face (WT.2): Print bakes the shaping into the data and resets the knobs — one undo step, the same "
+          "table") {
+  WtUi u;
+  u.frame(1.5);
+  // Shape the demo table (three keyframes): fold up, warp down, a little sync — each a drag on its knob.
+  Vec2 a = u.at(38.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6);
+  a = u.at(89.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y + 15.0f}, 6);
+  a = u.at(140.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y - 10.0f}, 6, mod::kShift);
+  const double fold = u.value("fold"), warp = u.value("warp"), sync = u.value("sync");
+  REQUIRE(fold > 0.0);
+  REQUIRE(warp != 0.0);
+  REQUIRE(sync > 0.0);
+  const meta::WavetableData before = u.data();
+  // The table as it plays before: the type's own job from the state.
+  auto tableOf = [&]() {
+    std::vector<double> params(wtType().params.size());
+    for (size_t i = 0; i < params.size(); ++i)
+      params[i] = doc::metaParamValue(u.dev(), "", wtType(), i);
+    const std::vector<double> settings = doc::metaSettings(u.dev(), "", wtType());
+    meta::TableSource src;
+    src.data = u.dev().metaAt("")->data;
+    src.dataHash = meta::dataHash(*src.data);
+    src.params = params;
+    src.settings = settings;
+    meta::TableJob j;
+    REQUIRE(wtType().frameTable(src, 0, j).ok());
+    dsp::FrameTableBuilder b;
+    auto t = b.build(j.spec);
+    REQUIRE(t.ok());
+    return std::move(t.value());
+  };
+  const dsp::FrameTable t0 = tableOf();
+  // Print: one click, one undo step.
+  const size_t h0 = u.history();
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.value("fold") == 0.0);
+  CHECK(u.value("warp") == 0.0);
+  CHECK(u.value("sync") == 0.0);
+  const meta::WavetableData after = u.data();
+  CHECK(after.keyframes.size() == meta::kWtDefaultFrames);  // a keyframe per dense frame
+  // What plays at the lowest level (and what the face draws with no voice) is the same table.
+  const dsp::FrameTable t1 = tableOf();
+  REQUIRE(t1.frames() == t0.frames());
+  double worst = 0.0;
+  for (uint32_t f = 0; f < t0.frames(); ++f) {
+    const auto x = t0.row(f, 0), y = t1.row(f, 0);
+    for (size_t i = 0; i < x.size(); ++i) worst = std::max(worst, static_cast<double>(std::fabs(x[i] - y[i])));
+  }
+  MESSAGE("print: level 0 before vs after " << worst);
+  CHECK(worst <= 2e-5);
+  // Undo: the shaping and the data back as they were.
+  REQUIRE(u.ctx.undo());
+  CHECK(u.value("fold") == fold);
+  CHECK(u.value("warp") == warp);
+  CHECK(u.value("sync") == sync);
+  CHECK(u.data().keyframes.size() == before.keyframes.size());
+  // Nothing to print at the defaults: no step.
+  u.d.doubleClick(u.at(38.0f, 212.0f));
+  u.d.doubleClick(u.at(89.0f, 212.0f));
+  u.d.doubleClick(u.at(140.0f, 212.0f));
+  const size_t h1 = u.history();
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h1);
 }
 
 TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode, basic shapes — one step each") {

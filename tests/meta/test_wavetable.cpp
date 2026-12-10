@@ -866,3 +866,86 @@ TEST_CASE("wavetable (WT.1): a fold drag on the ticket's table — every step a 
                                            << st.lastBuildMs << " ms (max " << st.maxBuildMs << ")");
   CHECK(got.back().first == sent.back().first);
 }
+
+TEST_CASE("wavetable (WT.2): Print bakes the shaping into the data — the same table with the controls at their defaults") {
+  // Tables built from (data, shaping) and from (printed data, defaults), compared row by row per level.
+  // perLevel: max |difference| per level; relDb: the difference's energy over the baked rows' per level (dB).
+  std::vector<double> relDb;
+  auto compare = [&relDb](const DataPtr& data, const std::vector<double>& params, const std::vector<double>& settings,
+                          std::vector<double>& perLevel) {
+    auto printed = wavetablePrint(data, params, settings, 48000.0);
+    REQUIRE(printed.ok());
+    std::vector<double> reset = params;
+    for (size_t i = 0; i < wavetableType().params.size(); ++i)
+      if (wavetableType().params[i].bakeable) reset[i] = wavetableType().params[i].def;
+    TableJob a = jobFor(data, params, settings), b = jobFor(wavetableData(*printed), reset, settings);
+    CHECK_FALSE(b.spec.bake.active());
+    REQUIRE(a.spec.denseFrames == b.spec.denseFrames);
+    dsp::FrameTableBuilder ba, bb;
+    auto ta = ba.build(a.spec), tb = bb.build(b.spec);
+    REQUIRE(ta.ok());
+    REQUIRE(tb.ok());
+    const dsp::FrameTableLayout& L = ta.value().layout();
+    perLevel.assign(L.levels, 0.0);
+    std::vector<double> se(L.levels, 0.0), sr(L.levels, 0.0);
+    for (uint32_t f = 0; f < a.spec.denseFrames; ++f)
+      for (uint32_t l = 0; l < L.levels; ++l) {
+        const auto x = ta.value().row(f, l), y = tb.value().row(f, l);
+        for (size_t i = 0; i < x.size(); ++i) {
+          perLevel[l] = std::max(perLevel[l], static_cast<double>(std::fabs(x[i] - y[i])));
+          se[l] += (x[i] - y[i]) * (x[i] - y[i]);
+          sr[l] += x[i] * x[i];
+        }
+      }
+    std::string db;
+    relDb.assign(L.levels, 0.0);
+    for (uint32_t l = 0; l < L.levels; ++l) {
+      relDb[l] = 10.0 * std::log10(std::max(se[l], 1e-30) / std::max(sr[l], 1e-30));
+      db += std::to_string(static_cast<int>(std::lround(relDb[l]))) + " ";
+    }
+    MESSAGE("relative error per level (dB): " << db);
+    return printed.value();
+  };
+  std::vector<double> err;
+  SUBCASE("one sine keyframe, folded / bent (the ticket's flow): the same table at level 0, within -80 dB to 1.5 kHz") {
+    const DataPtr sine = wavetableDefaultData();
+    for (const std::vector<double>& params : {std::vector<double>{0.0, 0.0, 0.3, 0.0, 0.0},
+                                              std::vector<double>{0.0, 0.0, 0.6, 0.0, 0.0},
+                                              std::vector<double>{0.0, 0.0, 0.2, 0.5, 0.0}}) {
+      const WavetableData p = compare(sine, params, {}, err);
+      CHECK(p.keyframes.size() == 1u);
+      // Level j holds fundamentals up to 27.4 Hz · 1.4^j at 48 kHz: level 12 ≈ 1.55 kHz. Higher, the live-band bake
+      // reads its source at a level chosen for the shaped read's spread (fold 0.6: ×11.8), so the source thins out
+      // and finally falls past the last level (silence) while a printed cycle keeps its harmonics (Q?-WT.2-a).
+      CHECK(err[0] <= 2e-5);
+      for (uint32_t l = 1; l <= 12 && l < relDb.size(); ++l) CHECK(relDb[l] <= -80.0);
+    }
+  }
+  SUBCASE("two keyframes, 64 frames, fold + mirror warp + sync: a keyframe per dense frame") {
+    const WavetableData p = compare(wavetableData(sawToSquare()), {0.0, 0.37, 0.2, 0.4, 0.15}, {0.0, 1.0, 0.0}, err);
+    CHECK(p.keyframes.size() == kWtDefaultFrames);
+    CHECK(p.frames == kWtDefaultFrames);
+    CHECK_FALSE(p.normalise);
+    double above = 0.0;
+    for (size_t l = 1; l < err.size(); ++l) above = std::max(above, err[l]);
+    MESSAGE("Phase mode, 64 frames: level 0 " << err[0] << ", worst above level 0 " << above);
+    CHECK(err[0] <= 2e-5);  // a rich source: the same at level 0 only (QUESTIONS Q?-WT.2-a)
+  }
+  SUBCASE("Shape mode (the full-band bake): the same table at every level") {
+    (void)compare(wavetableData(sawToSquare()), {0.0, 0.37, 0.25, -0.3, 0.0}, {1.0, 0.0, 0.0}, err);
+    double worst = 0.0;
+    for (const double e : err) worst = std::max(worst, e);
+    MESSAGE("Shape mode: worst over every level " << worst);
+    CHECK(worst <= 2e-5);
+  }
+  SUBCASE("a saw folded: the same at level 0; above, the live-band bake's darker source is not printed") {
+    WavetableData w;
+    w.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
+    (void)compare(wavetableData(w), {0.0, 0.0, 0.1, 0.0, 0.0}, {}, err);
+    CHECK(err[0] <= 2e-5);
+  }
+  SUBCASE("nothing to print: the controls at their defaults") {
+    const std::vector<double> rest{0.0, 0.0, 0.0, 0.0, 0.0};
+    CHECK_FALSE(wavetablePrint(wavetableDefaultData(), rest, {}, 48000.0).ok());
+  }
+}

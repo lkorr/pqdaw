@@ -102,4 +102,19 @@ std::string wavetableDataProblem(const DataValue& v);  // "" = valid
 // The default data: one sine keyframe at position 0.
 DataPtr wavetableDefaultData();
 
+// WT.2 "Print": the table as it plays with its static shaping (every bakeable param: fold / warp / sync, at `params`)
+// baked in, as data that needs none: one keyframe per dense frame, at the dense frame's position (one keyframe for a
+// one-frame table), each the baked frame's spectrum (harmonics 0 … 1023: FrameTableBuilder::frameSpectrum) as a
+// 2048-sample cycle; `frames` = the dense count, gaps Crossfade (unused: every dense frame sits on a keyframe),
+// `normalise` off (it was applied before the bake), `removeDc` kept. Built with the type's own table job at
+// `sampleRate`, all controls static. With the controls then at their defaults the table built from the result is:
+//   Shape mode (the full-band bake)      the same table (to float rounding);
+//   Phase mode (the live-band bake)      the same at mip level 0 (low notes; the face's picture with no voice), and
+//                                        within the band-limit order above it: the bake folds each level's own
+//                                        band-limited source, a printed cycle is the level-0 result band-limited
+//                                        (measured in tests/meta/test_wavetable.cpp; QUESTIONS Q?-WT.2-a).
+// Error when no bakeable param is away from its default (nothing to print). Not RT; ≈ the time of one table build.
+Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double> params, std::span<const double> settings,
+                                     double sampleRate);
+
 }  // namespace pq::meta

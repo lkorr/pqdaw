@@ -5,8 +5,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <string_view>
 
+#include "pq/dsp/tables.h"
 #include "pq/meta/table_builder.h"
 
 namespace pq::meta {
@@ -407,6 +409,55 @@ std::optional<dsp::Curve> wavetableNodeCurve(std::span<const float> f) noexcept 
   }
   if (c.points[0].t != 0.0 || c.points[n].t != 1.0 || c.points[0].y != c.points[n].y || !dsp::validCurve(c)) return std::nullopt;
   return c;
+}
+
+Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double> params,
+                                     std::span<const double> settings, double sampleRate) {
+  const DataPtr d = data ? data : wavetableDefaultData();
+  bool shaped = false;
+  for (size_t i = 0; i < kParams.size(); ++i)
+    if (kParams[i].bakeable && i < params.size() && std::isfinite(params[i]) && params[i] != kParams[i].def) shaped = true;
+  if (!shaped) return Error{ErrorCode::InvalidArgument, "nothing to print: the shaping controls are at their defaults", {}};
+  TableSource src;
+  src.data = d;
+  src.dataHash = dataHash(*d);
+  src.params = params;
+  src.settings = settings;
+  src.sampleRate = sampleRate;
+  TableJob job;
+  if (Status st = frameTable(src, 0, job); !st) return std::move(st).error();
+  dsp::FrameTableBuilder b;
+  auto table = b.build(job.spec);
+  if (!table) return std::move(table).error();
+  auto parsed = parseWavetableData(*d);
+  if (!parsed) return std::move(parsed).error();
+  WavetableData out;
+  const uint32_t frames = job.spec.denseFrames;
+  out.frames = frames == 1 ? parsed->frames : frames;  // one frame: one keyframe (any frame count builds it once)
+  out.removeDc = parsed->removeDc;
+  out.normalise = false;
+  constexpr uint32_t n = dsp::kKeyframeCycle;
+  std::vector<double> re(n), im(n);
+  for (uint32_t f = 0; f < frames; ++f) {
+    const std::span<const std::complex<double>> c = b.frameSpectrum(f);
+    std::fill(re.begin(), re.end(), 0.0);
+    std::fill(im.begin(), im.end(), 0.0);
+    re[0] = c[0].real();
+    for (uint32_t h = 1; h < c.size() && h < n / 2; ++h) {
+      re[h] = c[h].real();
+      im[h] = c[h].imag();
+      re[n - h] = c[h].real();
+      im[n - h] = -c[h].imag();
+    }
+    dsp::fftInPlace(re, im, true);  // x(i/n) = Σ_h c_h·e^(2πih·i/n) (unscaled inverse)
+    WavetableKeyframe k;
+    k.position = frames > 1 ? static_cast<float>(static_cast<double>(f) / (frames - 1)) : 0.0f;
+    k.cycle.resize(n);
+    for (uint32_t i = 0; i < n; ++i) k.cycle[i] = static_cast<float>(re[i]);
+    out.keyframes.push_back(std::move(k));
+  }
+  out.gaps.assign(out.keyframes.size() - 1, dsp::GapMode::Crossfade);
+  return out;
 }
 
 DataPtr wavetableDefaultData() {

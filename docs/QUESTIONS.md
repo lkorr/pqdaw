@@ -4643,3 +4643,16 @@ is not needed; Tolerance of A == B stays at its default). Options: (a) as built;
 with an "Equations…" entry that opens the radial; (c) the block menu on a right-click on the rim, the radial inside.
 Taken: (a), the reversible one.
 Resolved (MX.22b, 2026-12-09): (b) — the right-click opens the block menu; its "Equations…" opens the radial.
+
+## Q?-WT.2-a · Print in Phase mode: one cycle per frame cannot hold the live-band bake's pitch-dependent timbre
+Context: Phase mode bakes static fold / warp / sync with the LIVE band limit (TMM.8-fix): mip level j is the shaped read
+of the source at a level chosen for j's pitch × the shaping's spread (fold 0.6: × 11.8), so high notes shape a duller
+source — the timbre depends on the pitch, by design, so baked ↔ live switches are seamless. A printed cycle is one
+spectrum per frame (its level 0), mip-mapped by truncation, so after Print: level 0 (notes below ≈ 27 Hz, and the face's
+picture with no voice) is the same table (≤ 2e-6); a sine folded / bent stays within −80 dB up to ≈ 1.5 kHz
+fundamentals; a RICH source folded (a saw, fold 0.1) differs from level 1 up (−27 dB … −4 dB per level: after Print
+the high notes are brighter, the low-note waveform band-limited instead of the shaping of a duller source). Shape mode
+(the full-band bake) prints exactly at every level. Options: (a) as built — Print captures the waveform you see and hear
+at the bottom of the range; (b) Phase mode's static bake goes full-band (pitch-independent timbre, Print exact
+everywhere; a baked ↔ live switch then changes the high notes, and the bake is slower — 16 … 64× resolution); (c) Print
+writes the frame of the level the lowest sounding voice reads (exact around that note, duller below it). Taken: (a).

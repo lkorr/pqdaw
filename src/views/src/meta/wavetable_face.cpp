@@ -36,7 +36,9 @@
 //              double-click on the track adds a keyframe from the frame there, Delete removes the selected one but
 //              never the last) and a glyph per gap toggling spectral ↔ crossfade
 //   below      the phase slider (the phase input's base value; per-voice ticks when the input is wired)
-//   bottom     fold / warp / sync knobs, the warp mode as a 3-glyph switch under the warp knob
+//   bottom     fold / warp / sync knobs, the warp mode as a 3-glyph switch under the warp knob; WT.2: "print" bakes
+//              the shaping into the data (meta::wavetablePrint: a keyframe per dense frame) and resets the shaping
+//              knobs, one undo step
 //
 // The EDITED KEYFRAME (harmonics, drawing, basic shapes) is the selected one (a marker click selects). Once the
 // position slider has been dragged, it is the keyframe at the position instead — and with the position between
@@ -151,6 +153,7 @@ enum Part : int32_t {
   kInvertPart = 68,
   kReversePart = 69,
   kShiftPart = 70,
+  kPrintPart = 71,  // WT.2: print the shaping into the data, reset the shaping controls
   kKeyBase = 1000,  // + keyframe
   kGapBase = 3000,  // + gap
 };
@@ -177,6 +180,8 @@ Rect warpCell(uint32_t i) noexcept {
 }
 // TMM.8-fix: the oversampling cell, right of the sync knob's glyph.
 constexpr Rect kOsCell{156.0f, 227.0f, 172.0f, 239.0f};
+// WT.2: Print, right of the oversampling cell.
+constexpr Rect kPrintCell{175.0f, 227.0f, 198.0f, 239.0f};
 
 bool inside(const Rect& r, Vec2 p, float slack = 0.0f) noexcept {
   return p.x >= r.x0 - slack && p.x <= r.x1 + slack && p.y >= r.y0 - slack && p.y <= r.y1 + slack;
@@ -513,6 +518,7 @@ public:
     for (uint32_t i = 0; i < 2; ++i)
       if (inside(modeCell(i), l, slack * 0.5f)) return kModePhase + static_cast<int32_t>(i);
     if (inside(kOsCell, l, slack * 0.5f)) return kOsPart;
+    if (inside(kPrintCell, l, slack * 0.5f)) return kPrintPart;
     for (uint32_t i = 0; i < kShapeCount; ++i)
       if (inside(shapeCell(i), l, slack * 0.5f)) return kShape0 + static_cast<int32_t>(i);
     for (uint32_t i = 0; i < kToolCount; ++i)
@@ -1043,6 +1049,10 @@ private:
       static constexpr const char* kOsText[5] = {"os", "x2", "x4", "x8", "x16"};
       p.text(centreOf(kOsCell), kOsText[std::clamp(os, 0, 4)], 6.5f, os > 0 ? th.face.value : th.face.handle);
     }
+    {  // WT.2: Print
+      p.roundedRect(kPrintCell, 3.0f, hovered_ == kPrintPart ? th.face.hover : 0);
+      p.text(centreOf(kPrintCell), "print", 6.0f, th.face.handle);
+    }
     static constexpr Glyph kWarps[3] = {Glyph::Bend, Glyph::Mirror, Glyph::PulseWidth};
     const auto wm = static_cast<int32_t>(std::round(target().setting(meta::kWtWarpMode)));
     for (uint32_t i = 0; i < 3; ++i)
@@ -1541,6 +1551,31 @@ private:
   }
   void publishEdit() { target().setData(meta::wavetableData(dragData_)); }
 
+  // WT.2: Print — the table as it plays now, its shaping baked in (meta::wavetablePrint: a keyframe per dense frame),
+  // as the data, and every bakeable control (the shaping) back at its default: one undo step. Built at the rate of the
+  // table the audio side plays (the face's own model: 48 kHz).
+  void print() {
+    MetaTarget& tg = target();
+    if (!tg.editable()) return;
+    const meta::Type& t = type();
+    std::vector<double> params(t.params.size()), settings(t.settings.size());
+    for (size_t i = 0; i < params.size(); ++i) params[i] = param(static_cast<uint32_t>(i));
+    for (size_t i = 0; i < settings.size(); ++i) settings[i] = tg.setting(i);
+    const double rate = heard_.active() ? heard_.table()->layout().sampleRate : 48000.0;
+    auto printed = meta::wavetablePrint(tg.data(), params, settings, rate);
+    if (!printed) {
+      tg.notice("Nothing to print: fold, warp and sync are at their defaults");
+      return;
+    }
+    tg.begin("Print Wavetable");
+    tg.setData(meta::wavetableData(*printed));
+    for (size_t i = 0; i < t.params.size(); ++i)
+      if (t.params[i].bakeable && params[i] != t.params[i].def) tg.set(i, t.params[i].def);
+    tg.end();
+    selected_ = 0;
+    atPosition_ = true;  // edits follow the position (the printed table has a keyframe per frame)
+  }
+
   // State read from the target (mutable: refreshed from const paths such as the static layers and the tile key).
   mutable wt::Model model_;
   mutable wt::Heard heard_;  // TMM.16: the published table, when the host knows it
@@ -1733,6 +1768,10 @@ bool WavetableFace::down(const FacePointer& e) {
       tg.setSetting(meta::kWtMode, m);
       tg.end();
     }
+    return true;
+  }
+  if (part == kPrintPart) {
+    print();
     return true;
   }
   if (part == kOsPart) {  // TMM.8-fix: cycle auto → ×2 → ×4 → ×8 → ×16 → auto (one undo step, one compile)
@@ -2230,6 +2269,10 @@ void WavetableFace::describe(int32_t part, std::string& title, std::string& body
     title = "Shape mode";
     std::snprintf(buf, sizeof buf, "The input as a signal through the table (a waveshaper, anti-aliased): x from -1 to 1 "
                                    "reads the curve left to right.");
+  } else if (part == kPrintPart) {
+    title = "Print";
+    std::snprintf(buf, sizeof buf, "Bakes the shaping (fold, warp, sync) into the wavetable and resets those knobs, so the "
+                                   "printed wave can be shaped again from neutral. One undo step.");
   } else if (part == kOsPart) {
     title = "Oversampling";
     std::snprintf(buf, sizeof buf, "%s. Modulated fold / warp / sync and Shape mode run oversampled. Click to change.",
