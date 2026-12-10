@@ -6,13 +6,13 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <immintrin.h>
 #include <numbers>
 #include <string>
 #include <vector>
 
 #include "fft_mixed.h"
 #include "frame_table_ops.h"
-#include "pq/dsp/wave_live.h"
 
 namespace pq::dsp {
 
@@ -68,6 +68,10 @@ void interpWeights(double x, double* w) noexcept {
   w[4] = e[1] - o[1];
   w[5] = e[2] - o[2];
 }
+
+// WT.5: a bake of the value stage alone (no warp, sync or phase distortion) reads every sample at its grid phase:
+// bakeGroup's direct path.
+bool bakeDirect(const FrameBake& b) noexcept { return b.warp == 0.0f && b.sync == 0.0f && b.pd == 0.0f; }
 
 Error invalid(std::string msg) { return Error{ErrorCode::InvalidArgument, std::move(msg), {}}; }
 
@@ -258,14 +262,16 @@ struct FrameTableBuilder::Impl {
   std::vector<Cd> bufIn, bufOut;         // max transform length
   std::vector<detail::Cd4> buf4In, buf4Out;  // the longest level
 
-  // bake
+  // bake (step 3; WT.5: eight frames per transform, as levels())
   uint32_t bakeM = 0;
-  MixedFft fftBake[6];                   // resolutions 4 … 128
-  MixedFft* bakeFft = nullptr;
   std::vector<double> bakeEmph;          // 1 / H(h / M), h ≤ 1023
-  std::vector<double> xa, xb;            // M + 8 (4 guards each side)
-  std::vector<int32_t> tapIdx[2];        // M: index of y_{−2} in the guarded array
-  std::vector<double> tapW[2];           // M × 6
+  std::vector<Cd> bakeTw;                // [b][h]: e^(−2πihb/M), b < M / 2048, h ≤ 1023
+  // A Cd4 holds frames 0, 2, 4, 6 in its real lanes and 1, 3, 5, 7 in its imaginary ones. M + 2·guard: the eight
+  // cycles (wrap guards each side); M: the remainders, decimated ([b][a] = sample a·R + b); kBins: spectra (bins h and
+  // M − h).
+  std::vector<detail::Cd4> bake4X, bakeY, bakeSpP, bakeSpN, bakeAccP, bakeAccN;
+  std::vector<Cd> bakeHalf;              // e^(iπh/M), h ≤ 1023: the half-sample shift (the direct path)
+  std::vector<double> tapPos[2];         // M: each sample's read position in samples of the M-point cycle (taps a, b)
   bool tapsValid = false;
   FrameBake tapsFor{};
   uint32_t tapsM = 0;
@@ -274,16 +280,18 @@ struct FrameTableBuilder::Impl {
   double bp[kMaxBreakpoints]{};
   Jet bpOmega[kMaxBreakpoints][2][2]{};  // [breakpoint][left, right][tap a, b]: read phase jets at φ_b ∓ η
   double corr[kMaxBreakpoints][3]{};     // per frame: jumps of value, slope, curvature
-  double corrPair[2][kMaxBreakpoints][3]{};  // the two frames of a bakePair
+  double corr8[8][kMaxBreakpoints][3]{};  // the eight frames of a bakeGroup
   double piece[kMaxBreakpoints][4]{};    // per frame: the correction cubic on each piece
+  alignas(32) double piece8[kMaxBreakpoints][4][8]{};  // [piece][power][Cd4 slot]: the eight frames' cubics
+  Cd bpPhasor[kMaxBreakpoints]{};
 
   Status ensure(const FrameTableSpec& spec);
   void keyframeSpectra(const FrameTableSpec& spec);
   void denseFrames(const FrameTableSpec& spec);
   void prepareTaps(const FrameBake& b);
-  void bakePair(const FrameBake& b, Cd* fa, Cd* fb);
+  void bakeGroup(const FrameBake& b, Cd* const* fr);  // up to eight frames (null: none)
   void jumps(const FrameBake& b, const Cd* c);
-  void levels(FrameTable& out, bool antiderivative, bool compact = false);  // compact: row i is sel[i]'s
+  void levels(FrameTable& out, bool antiderivative);
   void edges(FrameTable& out);
   void sines(FrameTable& out);
   void exacts(const FrameTableSpec& spec, FrameTable& out);
@@ -291,16 +299,6 @@ struct FrameTableBuilder::Impl {
   std::vector<ExactCycle> keyExact;
   std::vector<uint8_t> keyHasExact;
   Status run(const FrameTableSpec& spec, FrameTable& out, bool all);  // TMM.16: the steps over `sel`
-  // TMM.8-fix: the live-band bake (FrameTableSpec::liveBand).
-  Status ensureLive();  // (after selCount is set)
-  void liveBandLevels(const FrameTableSpec& spec, FrameTable& out);
-  FrameTable liveSrc;                    // the unbaked frames' own levels (the source the live read reads)
-  std::vector<MixedFft> fftLive;         // per distinct level: 2·len_j
-  std::vector<uint32_t> fftLiveOf;       // level → fftLive index
-  std::vector<float> livePhase, liveY;   // 2·len_0
-  std::vector<detail::Cd4> live4In, live4Out;  // 2·len_0 (WT.1: eight frames per transform)
-  std::vector<Cd> liveSpec;              // kBins: one level's harmonics
-  std::vector<float> levelTop;           // per level: its representative increment e_j
 };
 
 Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
@@ -335,8 +333,6 @@ Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
       bufOut.resize(maxLen);
     }
   }
-  if (spec.liveBand && spec.bake.active() && !spec.antiderivative)
-    if (auto s = ensureLive(); !s) return s;
   const uint32_t keys = static_cast<uint32_t>(spec.keyframes.size());
   if (keys > capKeys) {
     capKeys = keys;
@@ -354,24 +350,30 @@ Status FrameTableBuilder::Impl::ensure(const FrameTableSpec& spec) {
   if (spec.bake.active()) {
     const uint32_t r = frameBakeResolution(spec);
     const uint32_t m = kKeyframeCycle * r;
-    MixedFft& fft = fftBake[std::countr_zero(r) - 2];  // one plan per resolution, kept
-    if (fft.size() != m && !fft.init(m)) return Error{ErrorCode::Unknown, "bake length not 7-smooth", {}};
-    if (xa.size() < m + 2 * kFrameTableGuard) {
-      xa.resize(m + 2 * kFrameTableGuard);
-      xb.resize(m + 2 * kFrameTableGuard);
-      for (auto& v : tapIdx) v.resize(m);
-      for (auto& v : tapW) v.resize(static_cast<std::size_t>(m) * 6);
+    if (!bakeDirect(spec.bake) && bake4X.size() < m + 2 * kFrameTableGuard) {  // (the direct path needs none)
+      bake4X.resize(m + 2 * kFrameTableGuard);
+      bakeY.resize(m);
+      for (auto& v : tapPos) v.resize(m);
+    }
+    if (bakeSpP.size() < kBins) {
+      for (auto* v : {&bakeSpP, &bakeSpN, &bakeAccP, &bakeAccN}) v->resize(kBins);
+      bakeHalf.resize(kBins);
+    }
+    if (buf4In.size() < kKeyframeCycle) {  // the decimated transforms' buffers (2048 points)
+      buf4In.resize(kKeyframeCycle);
+      buf4Out.resize(kKeyframeCycle);
     }
     if (m != bakeM) {
       bakeM = m;
-      bakeFft = &fft;
       bakeEmph.resize(kBins);
       for (uint32_t h = 0; h < kBins; ++h) bakeEmph[h] = 1.0 / frameInterpResponse(static_cast<double>(h) / m);
+      for (uint32_t h = 0; h < kBins; ++h) bakeHalf[h] = std::polar(1.0, std::numbers::pi * h / m);
+      bakeTw.resize(static_cast<std::size_t>(r) * kBins);
+      for (uint32_t bb = 0; bb < r; ++bb)
+        for (uint32_t h = 0; h < kBins; ++h)
+          bakeTw[static_cast<std::size_t>(bb) * kBins + h] =
+              std::polar(1.0, -kTwoPi * static_cast<double>(static_cast<uint64_t>(h) * bb % m) / m);
       tapsValid = false;
-    }
-    if (bufIn.size() < m) {
-      bufIn.resize(m);
-      bufOut.resize(m);
     }
   }
   return Ok{};
@@ -442,176 +444,16 @@ void FrameTableBuilder::Impl::denseFrames(const FrameTableSpec& spec) {
       out[h] = std::polar(m0 + t * (m1 - m0), p0 + t * dp);
     }
   }
-  if (spec.bake.active() && !(spec.liveBand && !spec.antiderivative)) {
-    for (uint32_t si = 0; si < selCount; si += 2) {  // a full build pairs (0, 1), (2, 3), ... as before
-      Cd* fa = dense.data() + static_cast<std::size_t>(sel[si]) * kBins;
-      bakePair(spec.bake, fa, si + 1 < selCount ? dense.data() + static_cast<std::size_t>(sel[si + 1]) * kBins : nullptr);
+  if (spec.bake.active()) {
+    for (uint32_t s0 = 0; s0 < selCount; s0 += 8) {  // eight frames per transform (WT.5)
+      Cd* fr[8];
+      for (uint32_t f = 0; f < 8; ++f)
+        fr[f] = s0 + f < selCount ? dense.data() + static_cast<std::size_t>(sel[s0 + f]) * kBins : nullptr;
+      bakeGroup(spec.bake, fr);
     }
   }
-  if (spec.removeDc && !(spec.bake.active() && spec.liveBand && !spec.antiderivative))
+  if (spec.removeDc)
     for (uint32_t si = 0; si < selCount; ++si) dense[static_cast<std::size_t>(sel[si]) * kBins] = 0.0;
-}
-
-Status FrameTableBuilder::Impl::ensureLive() {
-  // The FFT plans and buffers (sized once per rate) and the source table (per selected frame count).
-  if (fftLiveOf.size() != layout.levels || fftLive.empty() || liveSrc.layout().sampleRate != layout.sampleRate) {
-    fftLive.clear();
-    fftLiveOf.assign(layout.levels, 0);
-    uint32_t maxM = 0;
-    for (uint32_t j = 0; j < layout.levels; ++j) {
-      const uint32_t m = 2 * layout.length[j];
-      maxM = std::max(maxM, m);
-      if (j == 0 || layout.length[j] != layout.length[j - 1]) {
-        fftLive.emplace_back();
-        if (!fftLive.back().init(m)) return Error{ErrorCode::Unknown, "live-band bake length not 7-smooth", {}};
-      }
-      fftLiveOf[j] = static_cast<uint32_t>(fftLive.size() - 1);
-    }
-    livePhase.resize(maxM);
-    liveY.resize(maxM);
-    live4In.resize(maxM);
-    live4Out.resize(maxM);
-    liveSpec.resize(kBins);
-    liveSrc = FrameTable{};
-  }
-  // WT.1: compact — frame i of liveSrc is the build's i-th selected frame (a focused or partial build holds only
-  // what it builds); grown when a build selects more frames than it holds.
-  if (liveSrc.frames() < selCount || liveSrc.layout().sampleRate != layout.sampleRate) {
-    auto t = FrameTable::allocate(layout, std::max<uint32_t>(selCount, 8));
-    if (!t) return std::move(t).error();
-    liveSrc = std::move(t.value());
-    // e_j: the top of the last increment bucket holding level j (as the kernels' bucketTop).
-    levelTop.assign(layout.levels, 0.0f);
-    const FrameTableView& v = liveSrc.view();
-    for (uint32_t b = 0; b < kFrameLevelBuckets; ++b) levelTop[v.bucketLevel[b]] = v.bucketTop[b];
-  }
-  return Ok{};
-}
-
-// Each level of each frame: the live read at the level's representative increment over the source levels.
-// WT.1: eight frames per transform, packed as levels() packs them (four Cd4 lanes, each a complex signal carrying two
-// real frames): the forward transform of the remainders and the inverse one of the rows run once per eight frames
-// (≈ 3× faster than one scalar transform per frame and level, which was 70 % of the build).
-void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTable& out) {
-  const FrameBake& b = spec.bake;
-  const LiveControls c{b.warpMode, b.warp, b.fold, b.sync, b.pd, b.drive, b.bias};
-  const double s = 1.0 + (kSyncMaxRatio - 1.0) * static_cast<double>(b.sync);
-  const double scale = liveSpeedScale(c);
-  double liveBp[kMaxBreakpoints];
-  const uint32_t numLiveBp = warpBreakpoints(b.warpMode, b.warp, b.sync, liveBp, kMaxBreakpoints);
-  const FrameTableView& src = liveSrc.view();
-  const uint32_t g = kFrameTableGuard;
-  double jv[8][kMaxBreakpoints], kv[8][kMaxBreakpoints];
-  for (uint32_t s0 = 0; s0 < selCount; s0 += 8) {
-    const uint32_t nf = std::min<uint32_t>(8, selCount - s0);
-    for (uint32_t j = 0; j < layout.levels; ++j) {
-      if (j > 0 && layout.offset[j] == layout.offset[j - 1]) continue;
-      const uint32_t len = layout.length[j], top = layout.top[j], m = 2 * len;
-      const float e = levelTop[j];
-      for (uint32_t i = 0; i < m; ++i) livePhase[i] = static_cast<float>((i + 0.5) / m);
-      std::memset(static_cast<void*>(live4In.data()), 0, sizeof(detail::Cd4) * m);
-      for (uint32_t f = 0; f < nf; ++f) {
-        const uint32_t si = s0 + f;  // liveSrc is compact: frame si is the si-th selected frame
-        liveRenderStatic(src, si, c, e, livePhase.data(), m, liveY.data());
-        // The breakpoints' value and slope jumps (per unit φ), each side read at its own level speeds.
-        FrameTableView fv = src;  // liveValueAtPsi reads frame 0 of a view: point it at this frame
-        fv.data = src.data + static_cast<std::size_t>(si) * src.frameStride;
-        fv.frames = 1;
-        for (uint32_t q = 0; q < numLiveBp; ++q) {
-          const double phiB = liveBp[q] * s;
-          const bool start = std::fabs(phiB - std::round(phiB)) < 1e-9;  // a sub-period start (ψ wraps)
-          double left = start ? 1.0 : phiB - std::floor(phiB), right = start ? 0.0 : left;
-          if (start && liveBp[q] == 0.0) {  // φ = 0: the cycle's end reads ψ = frac(s) (a sync reset)
-            left = s - std::floor(s);
-            if (left == 0.0) left = 1.0;
-          }
-          double gl = 0, gr = 0;
-          auto sideF = [&](double psi, int sd, double& slope) {
-            const LiveTaps tp = liveTaps(b.warpMode, psi, b.warp, sd, b.pd);
-            return liveValueAtPsi(fv, 0.0f, c, psi, e, sd, &slope, e * s * std::fabs(tp.da) * scale,
-                                  e * s * std::fabs(tp.db) * scale);
-          };
-          const double yl = sideF(left, -1, gl), yr = sideF(right, +1, gr);
-          jv[f][q] = yr - yl;
-          kv[f][q] = (gr - gl) * s;
-        }
-        // The remainder (C1 at every breakpoint) into lane f / 2: real part (even f) or imaginary part (odd f).
-        const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);
-        for (uint32_t i = 0; i < m; ++i) {
-          const double phi = (i + 0.5) / m;
-          double r = liveY[i];
-          for (uint32_t q = 0; q < numLiveBp; ++q) {
-            double x = phi - liveBp[q];
-            x -= std::floor(x);
-            r -= jv[f][q] * (0.5 - x) - kv[f][q] * 0.5 * (x * x - x + 1.0 / 6.0);
-          }
-          reinterpret_cast<double*>(&live4In[i])[k] = r;
-        }
-      }
-      fftLive[fftLiveOf[j]].forward(live4In.data(), live4Out.data());
-      std::memset(static_cast<void*>(buf4In.data()), 0, sizeof(detail::Cd4) * len);
-      const double* em = preEmph[j].data();
-      for (uint32_t f = 0; f < nf; ++f) {
-        const uint32_t lane = f / 2;
-        const bool odd = f % 2 != 0;
-        // Frame f's spectrum from its lane Z = A + iB: A_h = (Z_h + conj Z_(m−h)) / 2, B_h = (Z_h − conj Z_(m−h)) / 2i.
-        auto bin = [&](uint32_t h) {
-          const double* z = reinterpret_cast<const double*>(&live4Out[h == 0 ? 0 : h]);
-          return Cd(z[lane], z[4 + lane]);
-        };
-        for (uint32_t h = 0; h <= top; ++h) {
-          const Cd z = bin(h), zc = std::conj(bin(h == 0 ? 0 : m - h));
-          const Cd x = odd ? (z - zc) * Cd(0.0, -0.5) : (z + zc) * 0.5;
-          Cd ch = x * std::polar(1.0 / m, -std::numbers::pi * h / m);
-          if (h > 0) {
-            const double w = 1.0 / (kTwoPi * h);  // 1/(2πih) = −i·w, 1/(2πih)² = −w²
-            for (uint32_t q = 0; q < numLiveBp; ++q) {
-              const Cd ph = std::polar(1.0, -kTwoPi * h * liveBp[q]);
-              ch += ph * Cd(-kv[f][q] * w * w, -jv[f][q] * w);
-            }
-          } else {
-            ch = Cd(spec.removeDc ? 0.0 : ch.real(), 0.0);
-          }
-          liveSpec[h] = ch;
-        }
-        if (j == 0) {  // frameSpectrum(): the frame after the bake (at the full band)
-          Cd* dd = dense.data() + static_cast<std::size_t>(sel[s0 + f]) * kBins;
-          for (uint32_t h = 0; h < kBins; ++h) dd[h] = h <= top ? liveSpec[h] : Cd(0.0);
-        }
-        // The row's harmonics pre-emphasised, two frames per lane as levels() packs them: bin h holds A + iB, bin
-        // len − h conj(A) + i·conj(B) (A the even frame's, B the odd frame's), so the inverse's real and imaginary
-        // parts are the two rows.
-        double* z0 = reinterpret_cast<double*>(&buf4In[0]);
-        z0[lane + (odd ? 4 : 0)] = liveSpec[0].real();
-        for (uint32_t h = 1; h <= top; ++h) {
-          const Cd v = liveSpec[h] * em[h];
-          double* zp = reinterpret_cast<double*>(&buf4In[h]);
-          double* zn = reinterpret_cast<double*>(&buf4In[len - h]);
-          if (!odd) {
-            zp[lane] += v.real();
-            zp[4 + lane] += v.imag();
-            zn[lane] += v.real();
-            zn[4 + lane] -= v.imag();
-          } else {
-            zp[lane] -= v.imag();
-            zp[4 + lane] += v.real();
-            zn[lane] += v.imag();
-            zn[4 + lane] += v.real();
-          }
-        }
-      }
-      fftLevel[fftOfLevel[j]].inverse(buf4In.data(), buf4Out.data());
-      for (uint32_t f = 0; f < nf; ++f) {
-        float* row = out.mutableRow(sel[s0 + f], j);
-        const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);
-        for (uint32_t n = 0; n < len; ++n) row[n] = static_cast<float>(reinterpret_cast<const double*>(&buf4Out[n])[k]);
-        for (uint32_t q = 0; q < g; ++q) {
-          row[-static_cast<int32_t>(g) + static_cast<int32_t>(q)] = row[len - g + q];
-          row[len + q] = row[q];
-        }
-      }
-    }
-  }
 }
 
 // Frame-independent part of a bake: the breakpoints, the read phases' jets beside them, and every sample's taps.
@@ -623,16 +465,12 @@ void FrameTableBuilder::Impl::prepareTaps(const FrameBake& b) {
   const uint32_t m = bakeM;
   const bool two = b.warpMode == WarpMode::Mirror && b.warp != 0.0f;
   mixB = 0;
-  for (uint32_t n = 0; n < m; ++n) {
+  for (uint32_t n = 0; n < (bakeDirect(b) ? 0u : m); ++n) {  // (the direct path reads no taps)
     const double phi = (n + 0.5) / m;  // half-sample grid: no sample sits on a breakpoint (φ = 0, k/s)
     const auto taps = shapedTaps(sh, phi);
     mixB = taps.mixB;
-    for (int t = 0; t < (two ? 2 : 1); ++t) {
-      const double pos = (t == 0 ? taps.a : taps.b) * m;
-      const double fi = std::floor(pos);
-      tapIdx[t][n] = static_cast<int32_t>(fi) + static_cast<int32_t>(kFrameTableGuard) - 2;
-      interpWeights(pos - fi, tapW[t].data() + static_cast<std::size_t>(n) * 6);
-    }
+    tapPos[0][n] = taps.a * m;
+    if (two) tapPos[1][n] = taps.b * m;
   }
   numBp = warpBreakpoints(b.warpMode, b.warp, b.sync, bp, kMaxBreakpoints);
   constexpr double kEta = 1e-9;
@@ -698,90 +536,210 @@ void FrameTableBuilder::Impl::jumps(const FrameBake& b, const Cd* c) {
   }
 }
 
-void FrameTableBuilder::Impl::bakePair(const FrameBake& b, Cd* fa, Cd* fb) {
+// WT.5: up to eight frames baked together (four Cd4 lanes × real and imaginary, as levels() packs them). The M-point
+// transforms (M = 2048·R) are done as R transforms of 2048 points over the decimated sequences n = a·R + b (their
+// buffers stay in L2; one M-point transform of eight frames was 80 % of the bake at R = 64): the cycles' samples
+// x(a·R + b) are the inverse 2048-point transform of the spectrum twiddled by e^(2πihb/M), and the remainder's
+// harmonics are Σ_b e^(−2πihb/M)·Y_b[h], Y_b the forward transform of its b-th decimated sequence (only h ≤ 1023 and
+// M − h are formed). Each sample's taps and interpolation weights are computed once for the eight frames, the value
+// stage runs on four frames per AVX2 register. (Before: two frames per scalar M-point transform pair.)
+void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
+  using detail::Cd4;
   prepareTaps(b);
   const ValueShape vs = valueShape(b.fold, b.drive, b.bias);
-  const uint32_t m = bakeM;
+  const uint32_t m = bakeM, g = kFrameTableGuard, n0 = kKeyframeCycle, R = m / n0;
   const bool two = mixB != 0.0;
-  // 1. Both frames' cycles at M points (pre-emphasised for the interpolator), one complex inverse FFT.
-  std::fill(bufIn.begin(), bufIn.begin() + m, Cd(0.0));
-  for (uint32_t h = 0; h < kBins; ++h) {
-    const Cd a = fa[h] * bakeEmph[h], bb = fb ? fb[h] * bakeEmph[h] : Cd(0.0);
-    if (h == 0) {
-      bufIn[0] = Cd(a.real(), bb.real());
-      continue;
+  // No warp, sync or phase distortion (the value stage alone: fold, drive, bias): every read is at a grid phase, so
+  // each decimated sequence is shaped and transformed straight from its inverse transform (at (n + ½)/M: no
+  // interpolation, no M-point buffers).
+  const bool direct = bakeDirect(b);
+  auto slot = [](uint32_t f) { return (f / 2) + (f % 2 ? 4u : 0u); };  // frame f's double within a Cd4
+  // z·t for a Cd4 z and a complex scalar t (each lane).
+  auto cmul = [](const Cd4& z, Cd t) {
+    const __m256d tr = _mm256_set1_pd(t.real()), ti = _mm256_set1_pd(t.imag());
+    return Cd4{_mm256_fmsub_pd(z.re, tr, _mm256_mul_pd(z.im, ti)), _mm256_fmadd_pd(z.re, ti, _mm256_mul_pd(z.im, tr))};
+  };
+  const Cd4 zero{_mm256_setzero_pd(), _mm256_setzero_pd()};
+  // 1. The eight spectra (pre-emphasised for the interpolator unless direct), packed: bin h holds A + iB, its mirror
+  // conj(A) + i·conj(B).
+  std::fill(bakeSpP.begin(), bakeSpP.end(), zero);
+  std::fill(bakeSpN.begin(), bakeSpN.end(), zero);
+  for (uint32_t lane = 0; lane < 4; ++lane) {
+    const Cd* ca = fr[2 * lane];
+    const Cd* cb = fr[2 * lane + 1];
+    if (!ca) continue;
+    double* z0 = reinterpret_cast<double*>(&bakeSpP[0]);
+    z0[lane] = ca[0].real();
+    z0[4 + lane] = cb ? cb[0].real() : 0.0;
+    for (uint32_t h = 1; h < kBins; ++h) {
+      const double e = direct ? 1.0 : bakeEmph[h];
+      const Cd A = ca[h] * e, B = cb ? cb[h] * e : Cd(0.0);
+      double* zp = reinterpret_cast<double*>(&bakeSpP[h]);
+      double* zn = reinterpret_cast<double*>(&bakeSpN[h]);
+      zp[lane] = A.real() - B.imag();
+      zp[4 + lane] = A.imag() + B.real();
+      zn[lane] = A.real() + B.imag();
+      zn[4 + lane] = B.real() - A.imag();
     }
-    bufIn[h] = a + Cd(0.0, 1.0) * bb;
-    bufIn[m - h] = std::conj(a) + Cd(0.0, 1.0) * std::conj(bb);
   }
-  bakeFft->inverse(bufIn.data(), bufOut.data());
-  const uint32_t g = kFrameTableGuard;
-  for (uint32_t n = 0; n < m; ++n) {
-    xa[g + n] = bufOut[n].real();
-    xb[g + n] = bufOut[n].imag();
+  // 2. Each frame's jumps and correction cubics (in the frames' Cd4 slots; an absent frame's are 0).
+  std::memset(piece8, 0, sizeof(piece8));
+  for (uint32_t f = 0; f < 8; ++f) {
+    if (!fr[f]) continue;
+    jumps(b, fr[f]);
+    std::memcpy(corr8[f], corr, sizeof(corr));
+    for (uint32_t i = 0; i < numBp; ++i)
+      for (int q = 0; q < 4; ++q) piece8[i][q][slot(f)] = piece[i][q];
   }
-  for (uint32_t k = 0; k < g; ++k) {
-    xa[k] = xa[m + k];
-    xb[k] = xb[m + k];
-    xa[g + m + k] = xa[g + k];
-    xb[g + m + k] = xb[g + k];
-  }
-  // 2. Sample y = fold(read(x)) − C at (n + ½)/M for each frame.
-  Cd* frames[2] = {fa, fb};
-  std::vector<double>* xs[2] = {&xa, &xb};
-  for (int f = 0; f < 2; ++f) {
-    if (!frames[f]) {
-      for (uint32_t n = 0; n < m; ++n) bufIn[n].imag(0.0);
-      continue;
+  // 3. y = shape(read(x)) − C at (n + ½)/M in order of n, four frames per register, stored decimated: y(a·R + b) at
+  // bakeY[b·2048 + a].
+  const bool identity = vs.identity();
+  const __m256d bias = _mm256_set1_pd(vs.bias), offset = _mm256_set1_pd(vs.offset);
+  const __m256d theta = _mm256_set1_pd(vs.fold.theta), norm = _mm256_set1_pd(vs.fold.norm);
+  const __m256d gain = _mm256_set1_pd(vs.gain), gainNorm = _mm256_set1_pd(vs.gainNorm);
+  const bool foldOn = vs.fold.theta != 0.0, driveOn = vs.gain != 0.0;
+  auto shape = [&](__m256d v) {
+    if (identity) return v;
+    __m256d u = _mm256_add_pd(v, bias);
+    if (foldOn) u = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(u, theta)), norm);
+    if (driveOn) u = _mm256_mul_pd(_mm256_tanh_pd(_mm256_mul_pd(u, gain)), gainNorm);
+    return _mm256_sub_pd(u, offset);
+  };
+  Cd4* x = bake4X.data();  // (empty on the direct path)
+  // The interpolated read of the eight cycles at a position (in samples of the M-point cycle).
+  auto read = [&](double pos, __m256d& lo, __m256d& hi) {
+    const double fi = std::floor(pos);
+    double w[6];
+    interpWeights(pos - fi, w);
+    const double* y = reinterpret_cast<const double*>(x + (static_cast<int64_t>(fi) + g - 2));
+    lo = _mm256_mul_pd(_mm256_set1_pd(w[0]), _mm256_loadu_pd(y));
+    hi = _mm256_mul_pd(_mm256_set1_pd(w[0]), _mm256_loadu_pd(y + 4));
+    for (int k = 1; k < 6; ++k) {
+      const __m256d wk = _mm256_set1_pd(w[k]);
+      lo = _mm256_fmadd_pd(wk, _mm256_loadu_pd(y + 8 * k), lo);
+      hi = _mm256_fmadd_pd(wk, _mm256_loadu_pd(y + 8 * k + 4), hi);
     }
-    jumps(b, frames[f]);
-    const double* x = xs[f]->data();
+  };
+  Cd4* dIn = buf4In.data();
+  Cd4* dOut = buf4Out.data();
+  // Step 4's sums: Σ_b e^(∓2πihb/M)·Y_b[h], Y_b[2048 − h] (Y_b in dOut) for h ≤ 1023 and M − h.
+  std::fill(bakeAccP.begin(), bakeAccP.end(), zero);
+  std::fill(bakeAccN.begin(), bakeAccN.end(), zero);
+  auto add = [](Cd4& a, const Cd4& v) {
+    a.re = _mm256_add_pd(a.re, v.re);
+    a.im = _mm256_add_pd(a.im, v.im);
+  };
+  auto accumulate = [&](const Cd* tw) {
+    add(bakeAccP[0], dOut[0]);
+    for (uint32_t h = 1; h < kBins; ++h) {
+      add(bakeAccP[h], cmul(dOut[h], tw[h]));
+      add(bakeAccN[h], cmul(dOut[n0 - h], std::conj(tw[h])));
+    }
+  };
+  if (direct) {
+    // Per b: x((a·R + b + ½)/M) from the spectrum twiddled by e^(2πih(b + ½)/M), shaped, transformed, accumulated.
+    const double(*p)[8] = piece8[0];  // one piece (the breakpoint at 0)
+    for (uint32_t bb = 0; bb < R; ++bb) {
+      const Cd* tw = bakeTw.data() + static_cast<std::size_t>(bb) * kBins;
+      dIn[0] = bakeSpP[0];
+      dIn[n0 / 2] = zero;
+      for (uint32_t h = 1; h < kBins; ++h) {
+        const Cd t = std::conj(tw[h]) * bakeHalf[h];  // e^(2πih(b + ½)/M)
+        dIn[h] = cmul(bakeSpP[h], t);
+        dIn[n0 - h] = cmul(bakeSpN[h], std::conj(t));
+      }
+      fftCycle.inverse(dIn, dOut);
+      for (uint32_t a = 0; a < n0; ++a) {
+        const __m256d u = _mm256_set1_pd((static_cast<double>(a) * R + bb + 0.5) / m - bp[0]);
+        auto cubic = [&](int o) {
+          __m256d c = _mm256_load_pd(p[3] + o);
+          c = _mm256_fmadd_pd(c, u, _mm256_load_pd(p[2] + o));
+          c = _mm256_fmadd_pd(c, u, _mm256_load_pd(p[1] + o));
+          return _mm256_fmadd_pd(c, u, _mm256_load_pd(p[0] + o));
+        };
+        dIn[a] = Cd4{_mm256_sub_pd(shape(dOut[a].re), cubic(0)), _mm256_sub_pd(shape(dOut[a].im), cubic(4))};
+      }
+      fftCycle.forward(dIn, dOut);
+      accumulate(tw);
+    }
+  } else {
+    // The cycles at M points: x(a·R + b) for each b from one inverse 2048-point transform.
+    for (uint32_t bb = 0; bb < R; ++bb) {
+      const Cd* tw = bakeTw.data() + static_cast<std::size_t>(bb) * kBins;  // e^(−2πih·bb/M)
+      dIn[0] = bakeSpP[0];
+      dIn[n0 / 2] = zero;
+      for (uint32_t h = 1; h < kBins; ++h) {
+        dIn[h] = cmul(bakeSpP[h], std::conj(tw[h]));
+        dIn[n0 - h] = cmul(bakeSpN[h], tw[h]);
+      }
+      fftCycle.inverse(dIn, dOut);
+      for (uint32_t a = 0; a < n0; ++a) x[g + a * R + bb] = dOut[a];
+    }
+    for (uint32_t k = 0; k < g; ++k) {
+      x[k] = x[m + k];
+      x[g + m + k] = x[g + k];
+    }
+    const __m256d mb = _mm256_set1_pd(mixB), ma = _mm256_set1_pd(1.0 - mixB);
+    Cd4* ys = bakeY.data();
     uint32_t pc = 0;
     for (uint32_t n = 0; n < m; ++n) {
       const double phi = (n + 0.5) / m;
       while (pc + 1 < numBp && phi >= bp[pc + 1]) ++pc;
-      const double* wa = tapW[0].data() + static_cast<std::size_t>(n) * 6;
-      const double* ya = x + tapIdx[0][n];
-      double v = wa[0] * ya[0] + wa[1] * ya[1] + wa[2] * ya[2] + wa[3] * ya[3] + wa[4] * ya[4] + wa[5] * ya[5];
+      __m256d lo, hi;
+      read(tapPos[0][n], lo, hi);
       if (two) {
-        const double* wb = tapW[1].data() + static_cast<std::size_t>(n) * 6;
-        const double* yb = x + tapIdx[1][n];
-        const double vb = wb[0] * yb[0] + wb[1] * yb[1] + wb[2] * yb[2] + wb[3] * yb[3] + wb[4] * yb[4] + wb[5] * yb[5];
-        v = v * (1.0 - mixB) + vb * mixB;
+        __m256d lb, hb;
+        read(tapPos[1][n], lb, hb);
+        lo = _mm256_fmadd_pd(lb, mb, _mm256_mul_pd(lo, ma));
+        hi = _mm256_fmadd_pd(hb, mb, _mm256_mul_pd(hi, ma));
       }
-      const double* p = piece[pc];
-      const double u = phi - bp[pc];
-      const double y = shapeValue(v, vs) - (p[0] + u * (p[1] + u * (p[2] + u * p[3])));
-      if (f == 0) bufIn[n] = Cd(y, 0.0);
-      else bufIn[n].imag(y);
+      const double(*p)[8] = piece8[pc];
+      const __m256d u = _mm256_set1_pd(phi - bp[pc]);
+      auto cubic = [&](int o) {
+        __m256d c = _mm256_load_pd(p[3] + o);
+        c = _mm256_fmadd_pd(c, u, _mm256_load_pd(p[2] + o));
+        c = _mm256_fmadd_pd(c, u, _mm256_load_pd(p[1] + o));
+        return _mm256_fmadd_pd(c, u, _mm256_load_pd(p[0] + o));
+      };
+      ys[static_cast<std::size_t>(n % R) * n0 + n / R] =
+          Cd4{_mm256_sub_pd(shape(lo), cubic(0)), _mm256_sub_pd(shape(hi), cubic(4))};
     }
-    std::memcpy(corrPair[f], corr, sizeof(corr));  // step 3 needs both frames' jumps
+    // 4. The remainders' harmonics.
+    for (uint32_t bb = 0; bb < R; ++bb) {
+      fftCycle.forward(ys + static_cast<std::size_t>(bb) * n0, dOut);
+      accumulate(bakeTw.data() + static_cast<std::size_t>(bb) * kBins);
+    }
   }
-  // 3. One forward FFT; separate the two real spectra; undo the half-sample shift; add the corrections exactly.
-  bakeFft->forward(bufIn.data(), bufOut.data());
-  for (int f = 0; f < 2; ++f) {
-    if (!frames[f]) continue;
-    Cd* c = frames[f];
-    const auto& jmp = corrPair[f];
-    for (uint32_t h = 0; h < kBins; ++h) {
-      const Cd z = bufOut[h], zc = std::conj(bufOut[(m - h) % m]);
-      Cd y = f == 0 ? (z + zc) * 0.5 : (z - zc) * Cd(0.0, -0.5);
-      y *= std::polar(1.0 / m, -std::numbers::pi * h / m);
+  bakeAccN[0] = bakeAccP[0];
+  // Separate each lane's two real spectra; undo the half-sample shift; add the corrections exactly (each breakpoint's
+  // phasor once per harmonic, for all eight frames).
+  for (uint32_t h = 0; h < kBins; ++h) {
+    const Cd shift = std::polar(1.0 / m, -std::numbers::pi * h / m);
+    const Cd i1(0.0, h > 0 ? -1.0 / (kTwoPi * h) : 0.0);  // 1 / (2πih)
+    const Cd i2 = i1 * i1, i3 = i2 * i1;
+    if (h > 0)
+      for (uint32_t i = 0; i < numBp; ++i) bpPhasor[i] = std::polar(1.0, -kTwoPi * h * bp[i]);
+    const double* zh = reinterpret_cast<const double*>(&bakeAccP[h]);
+    const double* zm = reinterpret_cast<const double*>(&bakeAccN[h]);
+    for (uint32_t f = 0; f < 8; ++f) {
+      if (!fr[f]) continue;
+      const uint32_t lane = f / 2;
+      const Cd z(zh[lane], zh[4 + lane]), zc = std::conj(Cd(zm[lane], zm[4 + lane]));
+      Cd y = f % 2 ? (z - zc) * Cd(0.0, -0.5) : (z + zc) * 0.5;
+      y *= shift;
       if (h > 0) {
-        const Cd i1(0.0, -1.0 / (kTwoPi * h));  // 1 / (2πih)
-        const Cd i2 = i1 * i1, i3 = i2 * i1;
-        for (uint32_t i = 0; i < numBp; ++i)
-          y += std::polar(1.0, -kTwoPi * h * bp[i]) * (jmp[i][0] * i1 + jmp[i][1] * i2 + jmp[i][2] * i3);
+        const auto& jmp = corr8[f];
+        for (uint32_t i = 0; i < numBp; ++i) y += bpPhasor[i] * (jmp[i][0] * i1 + jmp[i][1] * i2 + jmp[i][2] * i3);
       } else {
         y = Cd(y.real(), 0.0);
       }
-      c[h] = y;
+      fr[f][h] = y;
     }
   }
 }
 
 // Eight frames per transform: four lanes of Cd4, each a complex signal carrying two frames (real and imaginary).
-void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative, bool compact) {
+void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative) {
   const uint32_t g = kFrameTableGuard;
   // Pass 0: the value rows; pass 1 (Shape mode): the antiderivative's periodic part, c_h / (2πih), DC 0.
   for (int pass = 0; pass < (antiderivative ? 2 : 1); ++pass)
@@ -816,7 +774,7 @@ void FrameTableBuilder::Impl::levels(FrameTable& out, bool antiderivative, bool 
       }
       fftLevel[fftOfLevel[j]].inverse(buf4In.data(), buf4Out.data());
       for (uint32_t f = 0; f < 8 && c[f]; ++f) {
-        const uint32_t d = compact ? s0 + f : sel[s0 + f];
+        const uint32_t d = sel[s0 + f];
         float* row = pass == 0 ? out.mutableRow(d, j) : out.mutableAdRow(d, j);
         const uint32_t k = (f / 2) + (f % 2 ? 4 : 0);  // lane, then real (even f) or imaginary (odd f)
         for (uint32_t n = 0; n < len; ++n) row[n] = static_cast<float>(reinterpret_cast<const double*>(&buf4Out[n])[k]);
@@ -1047,7 +1005,7 @@ Status FrameTableBuilder::validate(const FrameTableSpec& spec, const FrameTable&
 
 Status FrameTableBuilder::buildInto(const FrameTableSpec& spec, FrameTable& out) {
   if (auto s = validate(spec, out); !s) return s;
-  impl_->selCount = spec.denseFrames;  // (before ensure: the live-band source is sized by it)
+  impl_->selCount = spec.denseFrames;
   if (auto s = impl_->ensure(spec); !s) return s;
   for (uint32_t d = 0; d < spec.denseFrames; ++d) impl_->sel[d] = d;
   return impl_->run(spec, out, true);
@@ -1060,7 +1018,7 @@ Status FrameTableBuilder::buildFramesInto(const FrameTableSpec& spec, FrameTable
     if (i > 0 && frames[i] <= frames[i - 1]) return invalid("buildFramesInto: frames must be ascending and distinct");
   }
   if (frames.empty()) return Ok{};
-  impl_->selCount = static_cast<uint32_t>(frames.size());  // (before ensure: the live-band source is sized by it)
+  impl_->selCount = static_cast<uint32_t>(frames.size());
   if (auto s = impl_->ensure(spec); !s) return s;
   std::copy(frames.begin(), frames.end(), impl_->sel.begin());
   return impl_->run(spec, out, frames.size() == spec.denseFrames);
@@ -1069,19 +1027,11 @@ Status FrameTableBuilder::buildFramesInto(const FrameTableSpec& spec, FrameTable
 Status FrameTableBuilder::Impl::run(const FrameTableSpec& spec, FrameTable& out, bool all) {
   keyframeSpectra(spec);
   denseFrames(spec);
-  if (spec.liveBand && spec.bake.active() && !spec.antiderivative) {
-    // TMM.8-fix: the unbaked frames' levels are the live read's source; each output level is the live read.
-    levels(liveSrc, false, true);
-    liveBandLevels(spec, out);
-    // The rows are the live read, not the dense spectra. (Written only when set: WT.1's parallel builds of disjoint
-    // frames into one table, pq/meta/table_builder.h, then only read the flag.)
-    if (out.view().sine != nullptr) out.setSine(false);
-  } else {
-    levels(out, spec.antiderivative);
-    if (all) sines(out);
-    else if (out.view().sine != nullptr) out.setSine(false);  // TMM.16: the other frames' spectra are not known here
-                                                               // (their rows are right: read them)
-  }
+  levels(out, spec.antiderivative);
+  if (all) sines(out);
+  else if (out.view().sine != nullptr) out.setSine(false);  // TMM.16: the other frames' spectra are not known here
+                                                             // (their rows are right: read them). WT.1: written
+                                                             // only when set (parallel builds into one table).
   if (spec.antiderivative) {
     edges(out);
     exacts(spec, out);
@@ -1107,6 +1057,15 @@ std::span<const std::complex<double>> FrameTableBuilder::frameSpectrum(uint32_t 
 
 uint32_t FrameTableBuilder::frames() const noexcept { return impl_->lastFrames; }
 
+void FrameTableBuilder::releaseLargeArenas() noexcept {
+  Impl& i = *impl_;
+  if (i.bake4X.size() <= kKeyframeCycle * 16 + 2 * kFrameTableGuard) return;
+  i.bake4X = {};  // (ensure sizes them again for the next bake that reads taps)
+  i.bakeY = {};
+  for (auto& v : i.tapPos) v = {};
+  i.tapsValid = false;
+}
+
 uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {
   // FNV-1a over 64-bit words, then a final avalanche (splitmix64).
   uint64_t h = 0xcbf29ce484222325ull;
@@ -1118,7 +1077,7 @@ uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {
   mix(std::bit_cast<uint64_t>(spec.sampleRate));
   mix(spec.denseFrames | (static_cast<uint64_t>(spec.bakeResolution) << 32));
   mix(static_cast<uint64_t>(spec.removeDc) | static_cast<uint64_t>(spec.normalise) << 1 |
-      static_cast<uint64_t>(spec.antiderivative) << 2 | static_cast<uint64_t>(spec.liveBand) << 3 |
+      static_cast<uint64_t>(spec.antiderivative) << 2 |
       static_cast<uint64_t>(spec.bake.warpMode) << 8);
   mix(bits(spec.bake.warp) | bits(spec.bake.fold) << 32);
   mix(bits(spec.bake.sync) | bits(spec.bake.pd) << 32);

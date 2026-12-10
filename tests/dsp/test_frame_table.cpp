@@ -351,7 +351,7 @@ TEST_CASE("frame table builder: bake sweeps of every control, and combinations" 
       {"mirror 0.5 + fold 0.3 + sync 0.3", {WarpMode::Mirror, 0.5f, 0.3f, 0.3f}, true},
       {"sync 1 + pw 1", {WarpMode::PulseWidth, 1.0f, 0, 1.0f}, false},
       // bug-wavetable: TMM.1's fold 1 (θ = 4π) is fold 1/3 now; fold 1 (12π) on a sync of 8.5× needs ≈ 320× (recorded
-      // only, as sync 1 + pw 1: the 64× cap; Phase mode bakes through the live band instead, not this path).
+      // only, as sync 1 + pw 1: the 64× cap; WT.5: Phase mode bakes through this path too).
       {"sync 0.5 + fold 1/3", {WarpMode::Bend, 0, 1.0f / 3.0f, 0.5f}, true},
       {"sync 0.5 + fold 1", {WarpMode::Bend, 0, 1.0f, 0.5f}, false},
   };
@@ -507,17 +507,17 @@ TEST_CASE("frame table builder: buildInto allocates nothing once sized; readers 
 TEST_CASE("frame table builder: buildFramesInto rebuilds only the frames listed over a clone (TMM.16 focused previews)") {
   // An earlier table A (one set of cycles) and the full build B of a later spec (one keyframe redrawn): rebuilding a
   // few frames of a clone of A from B's spec gives B's rows there (float rounding of the frame grouping) and A's
-  // rows elsewhere, bit for bit. Every path: plain, the live-band bake, the full-band bake, Shape mode's arrays.
+  // rows elsewhere, bit for bit. Every path: plain, the bake (two settings), Shape mode's arrays.
   auto fixture = ftfix::drawnFixture(5);
   struct Mode {
     const char* name;
     FrameBake bake;
-    bool liveBand, antiderivative;
+    bool antiderivative;
   };
-  const Mode modes[] = {{"plain", {}, false, false},
-                        {"live-band bake", {WarpMode::Mirror, -0.4f, 0.5f, 0.0f}, true, false},
-                        {"full-band bake", {WarpMode::Bend, 0.3f, 0.2f, 0.1f}, false, false},
-                        {"shape (antiderivative)", {WarpMode::Bend, 0.0f, 0.3f, 0.0f}, false, true}};
+  const Mode modes[] = {{"plain", {}, false},
+                        {"bake (mirror)", {WarpMode::Mirror, -0.4f, 0.5f, 0.0f}, false},
+                        {"bake (bend, sync)", {WarpMode::Bend, 0.3f, 0.2f, 0.1f}, false},
+                        {"shape (antiderivative)", {WarpMode::Bend, 0.0f, 0.3f, 0.0f}, true}};
   for (const Mode& m : modes) {
     const std::string name = m.name;
     CAPTURE(name);
@@ -526,7 +526,6 @@ TEST_CASE("frame table builder: buildFramesInto rebuilds only the frames listed 
     b.keys[3].cycle = b.cycles[3];
     for (ftfix::SpecHolder* h : {&a, &b}) {
       h->spec.bake = m.bake;
-      h->spec.liveBand = m.liveBand;
       h->spec.antiderivative = m.antiderivative;
     }
     FrameTableBuilder builder;

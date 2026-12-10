@@ -175,7 +175,7 @@ void dump(const char* name, const std::vector<float>& x) {
 }  // namespace
 
 TEST_CASE("AU.fold: a static fold through the Phase Accumulator does not alias (55 Hz … 2 kHz, fold 0.25 … 1)") {
-  // Ruled out as the click's cause: the baked fold (the live-band bake) leaves no non-harmonic content above the
+  // Ruled out as the click's cause: the baked fold leaves no non-harmonic content above the
   // window's floor — the largest non-harmonic bin below 20 kHz ≤ −100 dBFS (measured −109.7 at worst), so the PA's
   // phase wrap, the fold's own curve and the mip choice are clean at static values.
   for (const int32_t d : {-27, 21, 36}) {

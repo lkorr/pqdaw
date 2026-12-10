@@ -4656,6 +4656,18 @@ the high notes are brighter, the low-note waveform band-limited instead of the s
 at the bottom of the range; (b) Phase mode's static bake goes full-band (pitch-independent timbre, Print exact
 everywhere; a baked ↔ live switch then changes the high notes, and the bake is slower — 16 … 64× resolution); (c) Print
 writes the frame of the level the lowest sounding voice reads (exact around that note, duller below it). Taken: (a).
+**Closed by WT.5 (user 2026-12-10: "improve the table … just as fast as before, with the ability to print accurate
+shapes"): (b), with the speed kept.** Phase mode's static bake is the full-band one (every level is the one shaped
+spectrum truncated; FrameTableSpec::liveBand and the live-band bake are deleted), so the timbre no longer depends on the
+pitch and Print is exact at every level (tests/meta/test_wavetable.cpp: a saw folded 0.1 / 0.6, sync 0.4, bend 0.5,
+pd 0.6, drive 0.5, mirror + fold + bias between keyframes: −114 … −149 dB, every level). The bake was made ≈ 4–6×
+faster (eight frames per transform, the M-point transforms as 2048-point ones, the value stage alone read at grid
+phases with no interpolation) and runs over the helper threads, so it is faster than the live-band bake it replaces
+(bench/RESULTS.md WT.5). The cost: a static control moved onto the live path (modulated) now changes high notes —
+the live path's band rule still dulls the source by the shaping's spread (full saw, os 8: fold 0.1 −38 … −12 dB per
+harmonic at 108 Hz … 4.4 kHz, fold 1 −10 … −1 dB, drive 0.3 −47 … −17, sync 0.37 −66 … −36, mirror 0.6 −75 … −35,
+pd 0.7 −134 … −48, bend 0.6 / pw −0.6 −79 … −63 dB: the worst harmonic's level difference; tests/dsp/test_wave_live.cpp
+WT.5). Making the live path full-band too is not free (its band rule is what keeps it alias-free at os 4–16).
 
 ## Q?-WT.3-a · which extra wave shapers
 Context: "add more wave warping knobs beyond sync, fold and warp … a few more staple important waveshapers". Warp
@@ -4680,6 +4692,10 @@ fold that lowers it) prints a little louder than it sounded. Options: (a) keep N
 obeys it like every keyframe; exact whenever the shaped peak is 1: a warped / synced / pd sine, a full fold); (b) turn
 Normalise off and write every keyframe pre-scaled (exact, but touches every keyframe's data, dropping node forms);
 (c) store a per-keyframe gain. Taken: (a), the most reversible; Normalise off (the default) is exact.
+**Closed by WT.5: (b).** Print with Normalise on turns Normalise off and writes every keyframe as Normalise scaled it
+(cycle × 1 / peak; a node form scaled with it, every segment shape being affine in its end values; one that would
+leave ±1 is dropped), so the table built from the printed data equals what sounded (printed frame and the other
+keyframes ≤ 1.2e-7, tests/meta/test_wavetable.cpp WT.5). The Normalise toggle reads off afterwards; undo restores both.
 
 ## Q?-MX.24-a · an opened round face inside a Math module: full face or compact?
 Context: MX.24 (user 2026-12-10): Shift+click / the chevron "expands" a round one-operation Math module to "the full Math

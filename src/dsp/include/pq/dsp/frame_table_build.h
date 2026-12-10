@@ -19,7 +19,8 @@
 //    the first and after the last keyframe the frames hold that keyframe.
 // 3. Bake (when any of warp / fold / sync is non-zero): each dense frame's cycle is sampled through the shared
 //    formulas at M = 2048·R points on a half-sample grid (x read from an M-point upsampled copy through the same
-//    6-point interpolator), and its harmonics 0 … 1023 come from an M-point FFT. The composed read jumps or kinks at
+//    6-point interpolator), and its harmonics 0 … 1023 come from an M-point FFT (WT.5: eight frames per transform pair, the taps shared by them, the value stage four
+//    frames per AVX2 register). The composed read jumps or kinks at
 //    known phases (wave_warp.h warpBreakpoints); their value, slope and curvature jumps (from 2nd-order jets through
 //    the same formulas) are subtracted as periodic Bernoulli polynomials before the FFT and added back exactly after
 //    it, so the sampled remainder is C2 and its aliasing is negligible. R = frameBakeResolution(spec): 16 for any
@@ -31,7 +32,6 @@
 //    level's value at phase 0.
 // 6. Sine tables (TMM.12-fix1; frame_table.h "Sine tables"): when every dense frame is DC + harmonic 1 (the RMS of
 //    harmonics 2 … 1023 ≤ 1e-7 of the frame's peak), each frame's {dc, amplitude, θ} for the readers' sine path.
-//    Not with the live-band bake (its rows are the live read, not the spectra).
 // 7. Exact curves (WS.1; with `antiderivative` only: frame_table.h "Exact curves"). Each keyframe's exact description
 //    is its Keyframe::exact, else the basic cycle (BasicCycle except Noise) its samples are; either is used only when
 //    it reproduces every sample within 1e-6 of max(1, peak), and is scaled by `normalise`'s gain. A dense frame is
@@ -44,8 +44,11 @@
 //    polygons stay on the table; the saw (one piece: the clamped identity) and the sine qualify. A bake, a spectral
 //    morph between different shapes, a non-polynomial or non-smooth keyframe, or more than kExactMaxPieces merged
 //    pieces leave the table without exact curves (every frame or none).
-// Build time (bench/RESULTS.md): 64 frames ≈ 10 ms, with a single baked control ≈ 65 ms (one thread); the live-band
-// bake ≈ 70 ms (WT.1: eight frames per transform; it was ≈ 230 ms with one scalar transform per frame and level).
+// Every level of a baked frame is its one full-band spectrum truncated (WT.5: the Wavetable's Phase mode included; the
+// TMM.8-fix live-band bake, which shaped a duller source per level, is gone), so a baked table's timbre does not depend
+// on the pitch and a printed cycle (pq/meta/wavetable.h wavetablePrint) is the same table at every level.
+// Build time (bench/RESULTS.md WT.5): 64 frames ≈ 10 ms unbaked; baked, one thread, see RESULTS (the Wavetable's
+// TableBuilder splits a bake over its helper threads).
 
 #include <array>
 #include <complex>
@@ -128,14 +131,6 @@ struct FrameTableSpec {
   // allocated with them). Step 5 writes, per level, the rows of P (harmonics c_h / (2πih), pre-emphasised like the
   // value rows), the frame's DC and the level's value at phase 0.
   bool antiderivative = false;
-  // TMM.8-fix: bake with the LIVE band limit (the Wavetable's Phase mode, so a switch between baked and live is
-  // seamless). Instead of step 3's full-band bake, each mip level j of each frame is the live read itself
-  // (pq/dsp/wave_live.h liveRenderStatic) at the level's representative increment e_j, over the unbaked frame's own
-  // levels: sampled at 2·len_j points, its jumps and kinks (warpBreakpoints; one-sided values and slopes in double,
-  // each side at its own level speeds) subtracted as periodic Bernoulli terms and added back exactly, the harmonics up
-  // to H_j kept. Below 20 kHz the table then equals what wavetable_live plays at these static values (a pitch inside
-  // level j reads the same source levels in both). No effect without a bake or with `antiderivative`.
-  bool liveBand = false;
 };
 
 // The bake resolution actually used: spec.bakeResolution, doubled (up to kMaxAutoBakeResolution, never above what
@@ -168,8 +163,14 @@ public:
   // (to float rounding: the transforms pack frames in other groups). The sine path is switched off (the other frames'
   // spectra are unknown; their rows stay valid). Allocation-free once the arenas are sized, as buildInto.
   // WT.1: several builders may build disjoint frame sets into one table at once (pq/meta/table_builder.h's parallel
-  // live-band bake): each writes only its frames' rows, and the table-wide sine flag only when it is set.
+  // bake): each writes only its frames' rows, and the table-wide sine flag only when it is set.
   Status buildFramesInto(const FrameTableSpec& spec, FrameTable& out, std::span<const uint32_t> frames);
+
+  // WT.5: frees the bake's M-point arenas when sized for more than 16× (a 64× bake of warp / sync / pd holds ≈ 18 MB;
+  // a bake of fold / drive / bias alone needs none); the next such bake allocates them again. The parallel bake's
+  // helper builders (pq/meta/table_builder.h) call it after each build, so a helper keeps at most ≈ 4.5 MB of them.
+  // Not RT-safe (frees).
+  void releaseLargeArenas() noexcept;
 
   // The last successful build's dense-frame spectra (after bake and removeDc): c_h, h = 0 … 1023 (after
   // buildFramesInto: only the frames it built).

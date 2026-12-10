@@ -268,7 +268,7 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   s.denseFrames = out.keys.size() == 1 ? 1u : refs.frames;
   // TMM.8: Phase mode bakes only the controls its live path does not apply; Shape mode bakes all three into the curve
   // and builds the antiderivative arrays its ADAA reads. TX.mod-all: Shape mode with a live control reads through the
-  // live path, so its table is the live path's (the live band, the unmodulated controls baked, no antiderivative).
+  // live path, so its table is the live path's (the unmodulated controls baked, no antiderivative).
   const bool shape = kWtMode < src.settings.size() && src.settings[kWtMode] >= 0.5;
   const LiveSet live = liveSet(src.modulated);
   const bool adaa = shape && !live.any();
@@ -279,8 +279,7 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   s.bake.drive = live.value ? 0.0f : param(kWtDrive);
   // (a bias without fold or drive changes nothing: 0, so the table is shared with the unbiased one)
   s.bake.bias = live.value || (s.bake.fold == 0.0f && s.bake.drive == 0.0f) ? 0.0f : param(kWtBias);
-  s.antiderivative = adaa;
-  s.liveBand = !adaa;  // TMM.8-fix: baked with the live band limit, so baked <-> live switching is seamless
+  s.antiderivative = adaa;  // (WT.5: every bake is full-band, so the table is pitch-independent and Print is exact)
   const double wm = kWtWarpMode < src.settings.size() ? src.settings[kWtWarpMode] : kSettings[kWtWarpMode].def;
   const auto mode = static_cast<uint32_t>(std::clamp(std::isfinite(wm) ? std::round(wm) : 0.0, 0.0, 2.0));
   // The warp mode matters only with a warp: an unwarped table is the same in every mode (shared).
@@ -472,6 +471,33 @@ Result<WavetablePrinted> wavetablePrint(const DataPtr& data, std::span<const dou
 
   WavetablePrinted out;
   out.data = std::move(*parsed);
+  if (out.data.normalise) {
+    // WT.5 (Q?-WT.4-a): Normalise would scale the printed cycle (the shaped, already normalised frame) to a peak of 1
+    // again. Instead it is turned off and every keyframe holds what Normalise made of it (its cycle × 1 / peak, as
+    // FrameTableBuilder's step 1 scales it), so the table built from the result is the one that sounded. A node form
+    // is scaled with its cycle (every segment shape is affine in its end values); one that would leave ±1 (a node
+    // between samples above the sampled peak) is dropped.
+    out.data.normalise = false;
+    for (WavetableKeyframe& k : out.data.keyframes) {
+      float peak = 0.0f;
+      for (const float v : k.cycle) peak = std::max(peak, std::fabs(v));
+      if (!(peak > 0.0f) || peak == 1.0f) continue;
+      const double g = 1.0 / peak;
+      for (float& v : k.cycle) v = static_cast<float>(v * g);
+      if (std::optional<dsp::Curve> nc = wavetableNodeCurve(k.nodes)) {
+        bool inside = true;
+        for (uint32_t i = 0; i <= nc->segments; ++i) {
+          double& y = nc->points[i].y;  // value 2y − 1 (min −1, max 1)
+          y = ((2.0 * y - 1.0) * g + 1.0) * 0.5;
+          inside = inside && y >= 0.0 && y <= 1.0;
+        }
+        if (inside && dsp::validCurve(*nc)) k.nodes = wavetableNodeData(*nc);
+        else k.nodes.clear();
+      } else {
+        k.nodes.clear();
+      }
+    }
+  }
   std::vector<WavetableKeyframe>& keys = out.data.keyframes;
   if (out.data.gaps.size() + 1 != keys.size()) out.data.gaps.assign(keys.size() - 1, dsp::GapMode::Spectral);
   const auto u = frames > 1 ? static_cast<float>(static_cast<double>(f) / (frames - 1)) : keys.front().position;

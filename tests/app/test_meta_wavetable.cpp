@@ -365,9 +365,10 @@ double spectrumDiff(const std::vector<double>& a, const std::vector<double>& b, 
 }  // namespace
 
 TEST_CASE("meta wavetable: automating fold switches to the live path and back (one compile each), seamlessly") {
-  // TMM.10's Accept (Q175 10) with TMM.8-fix's criteria: the live path's table is built before the recompiled image
-  // plays (its own slot: baked and live never mix), and the live-band bake makes the two paths sound the same, so a
-  // lane holding the knob's value changes nothing audible in either direction.
+  // TMM.10's Accept (Q175 10): the live path's table is built before the recompiled image plays (its own slot: baked
+  // and live never mix), so neither switch clicks, and back on the baked path the sound is the one before. WT.5: the
+  // bake is full-band (pitch-independent, Print exact) while the live path keeps its band rule, so the live stretch's
+  // timbre differs (measured and reported: QUESTIONS Q?-WT.2-a) — no longer the TMM.8-fix "same sound" criterion.
   WtSong s;
   const DeviceId wt = s.track({{0, 64 * kPpq, 0}});
   s.data(wt, oneCycle(dsp::BasicCycle::Saw));
@@ -402,6 +403,7 @@ TEST_CASE("meta wavetable: automating fold switches to the live path and back (o
   CHECK(bakedSlot->table() == baked);     // the old image's table is untouched
   d.run(200);
   const double stepSwitch1 = maxStep(d.out, at1, at1 + 4096);
+  const double stepLive = maxStep(d.out, d.out.size() - 8192, d.out.size());
   const std::vector<double> live = spectrumDb(d.out, d.out.size() - 8192, 8192);
   // Back: the lane deleted, one compile to the baked path again.
   const app::LinkStats s1 = link->stats();
@@ -418,14 +420,14 @@ TEST_CASE("meta wavetable: automating fold switches to the live path and back (o
   const double stepSwitch2 = maxStep(d.out, at2, at2 + 4096);
   const std::vector<double> after = spectrumDb(d.out, d.out.size() - 8192, 8192);
   const double dLive = spectrumDiff(before, live, 48000.0), dBack = spectrumDiff(before, after, 48000.0);
-  MESSAGE("fold 0.4, baked -> live -> baked: largest step " << stepBaked << " / " << stepSwitch1 << " / " << stepSwitch2
-                                                           << "; spectrum difference live " << dLive << " dB, back "
-                                                           << dBack << " dB");
-  // No click: the switches' largest sample step stays within 5 % of the steady signal's own (the saw's edge); the
-  // spectra of the three steady stretches agree within 0.1 dB over every bin above −60 dBFS.
-  CHECK(stepSwitch1 <= 1.05 * stepBaked + 1e-3);
-  CHECK(stepSwitch2 <= 1.05 * stepBaked + 1e-3);
-  CHECK(dLive <= 0.1);
+  MESSAGE("fold 0.4, baked -> live -> baked: largest step " << stepBaked << " / " << stepSwitch1 << " (live " << stepLive
+                                                           << ") / " << stepSwitch2 << "; spectrum difference live "
+                                                           << dLive << " dB (WT.5: reported), back " << dBack << " dB");
+  // No click: a switch's largest sample step stays within 5 % of the larger of the two steady signals' own (the saw's
+  // edge); back on the baked path the spectrum agrees within 0.1 dB over every bin above −60 dBFS.
+  const double stepMax = std::max(stepBaked, stepLive);
+  CHECK(stepSwitch1 <= 1.05 * stepMax + 1e-3);
+  CHECK(stepSwitch2 <= 1.05 * stepMax + 1e-3);
   CHECK(dBack <= 0.1);
 }
 

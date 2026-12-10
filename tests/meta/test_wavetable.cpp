@@ -364,7 +364,6 @@ TEST_CASE("wavetable: table jobs — identity keys, dense frames, bake values, w
     REQUIRE(wavetableType().frameTable(src, 0, js).ok());
     CHECK(js.spec.bake.warp == 0.0f);
     CHECK_FALSE(js.spec.antiderivative);
-    CHECK(js.spec.liveBand);
     CHECK(js.key == j.key);
     CHECK(wavetableType().tableVariant(shapeSettings, mod) == wavetableType().tableVariant({}, mod));
     // Nothing modulated: Shape mode bakes all three and builds the antiderivative arrays.
@@ -769,7 +768,7 @@ TEST_CASE("wavetable: a standalone .pqp renders in pqc, bit-identical to the han
   CHECK(diff == 0);
 }
 
-TEST_CASE("wavetable (WT.1): a live-band bake built in parallel over the helpers equals the one-thread build") {
+TEST_CASE("wavetable (WT.1): a bake built in parallel over the helpers equals the one-thread build") {
   std::mutex m;
   std::shared_ptr<const dsp::FrameTable> got;
   TableBuilder tb([&](uint32_t, uint64_t, std::shared_ptr<const dsp::FrameTable> t) {
@@ -785,7 +784,8 @@ TEST_CASE("wavetable (WT.1): a live-band bake built in parallel over the helpers
   const std::vector<double> params{0.0, 0.37, 0.2, 0.3, 0.1};
   const std::vector<double> settings{0.0, 2.0, 0.0};  // Phase mode, pulse width
   TableJob j = jobFor(data, params, settings);
-  REQUIRE(j.spec.liveBand);
+  REQUIRE(j.spec.bake.active());
+  REQUIRE_FALSE(j.spec.antiderivative);
   REQUIRE_FALSE(TableBuilder::wantsPreview(j.spec));  // fewer than kPreviewMinBakedFrames: built in full per step
   tb.submit(1, std::move(j));
   REQUIRE(tb.waitIdle());
@@ -826,7 +826,7 @@ TEST_CASE("wavetable (WT.1): a fold drag on the ticket's table — every step a 
     REQUIRE(t.ok());
     const auto t0 = Clock::now();
     REQUIRE(b.buildInto(j.spec, t.value()).ok());
-    MESSAGE("one thread: full 64-frame live-band bake (fold 0.27) " << ms(t0, Clock::now()) << " ms");
+    MESSAGE("one thread: full 64-frame bake (fold 0.27) " << ms(t0, Clock::now()) << " ms");
   }
   std::mutex m;
   std::vector<std::pair<uint64_t, Clock::time_point>> got;
@@ -923,12 +923,7 @@ TEST_CASE("wavetable (WT.4): Print bakes the shaping into the frame the position
     const dsp::FrameTable plain = tableOf(data, reset(params), {});
     const uint32_t last = shaped.frames() - 1;
     REQUIRE(after.frames() == shaped.frames());
-    CHECK(diff(after, last, shaped, last, 0) <= 2e-5);
-    double rel = 0.0;
-    for (uint32_t l = 1; l <= 12 && l < shaped.layout().levels; ++l) {
-      (void)diff(after, last, shaped, last, l, &rel);
-      CHECK(rel <= -80.0);  // a sine bent: within -80 dB to 1.5 kHz (Q?-WT.2-a)
-    }
+    for (uint32_t l = 0; l < shaped.layout().levels; ++l) CHECK(diff(after, last, shaped, last, l) <= 2e-5);  // WT.5
     // The warped sine is not a sine; the near end did not change: frame 0 is the plain sine table's (every level).
     CHECK(diff(after, last, plain, last, 0) > 0.05);
     for (uint32_t l = 0; l < plain.layout().levels; ++l) CHECK(diff(after, 0, plain, 0, l) <= 2e-6);
@@ -953,7 +948,7 @@ TEST_CASE("wavetable (WT.4): Print bakes the shaping into the frame the position
     const dsp::FrameTable shaped = tableOf(data, params, settings);
     const dsp::FrameTable after = tableOf(wavetableData(p), reset(params), settings);
     const dsp::FrameTable plain = tableOf(data, reset(params), settings);
-    CHECK(diff(after, f, shaped, f, 0) <= 2e-5);  // a rich source: level 0 (Q?-WT.2-a)
+    for (uint32_t l = 0; l < shaped.layout().levels; ++l) CHECK(diff(after, f, shaped, f, l) <= 2e-5);  // WT.5: every level
     // The ends are the saw and the square as they were (unshaped).
     for (uint32_t l = 0; l < plain.layout().levels; ++l) {
       CHECK(diff(after, 0, plain, 0, l) <= 2e-6);
@@ -975,6 +970,73 @@ TEST_CASE("wavetable (WT.4): Print bakes the shaping into the frame the position
     for (uint32_t l = 0; l < shaped.layout().levels; ++l) worst = std::max(worst, diff(after, 0, shaped, 0, l));
     MESSAGE("Shape mode: worst over every level " << worst);
     CHECK(worst <= 2e-5);
+  }
+  SUBCASE("WT.5: Phase mode prints exactly at every level, rich sources included (Q?-WT.2-a)") {
+    // A saw (and a saw -> square table read between its keyframes) shaped by each control; the printed table against
+    // the shaped one, every mip level: the relative error energy ≤ −80 dB (float rounding: ≈ −130 dB).
+    struct Case {
+      const char* name;
+      std::vector<double> params;  // phase, position, fold, warp, sync, pd, drive, bias
+      double warpMode;
+    };
+    const Case cases[] = {
+        {"fold 0.1", {0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0}, 0.0},
+        {"fold 0.6", {0.0, 0.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0}, 0.0},
+        {"sync 0.4", {0.0, 0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0}, 0.0},
+        {"bend 0.5", {0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0}, 0.0},
+        {"pd 0.6", {0.0, 0.0, 0.0, 0.0, 0.0, 0.6, 0.0, 0.0}, 0.0},
+        {"drive 0.5", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0}, 0.0},
+        {"mirror 0.4 + fold 0.2 + bias 0.3, between keyframes", {0.0, 0.37, 0.2, 0.4, 0.0, 0.0, 0.0, 0.3}, 1.0},
+    };
+    WavetableData one;
+    one.keyframes.push_back({0.0f, cycleOf(dsp::BasicCycle::Saw)});
+    const DataPtr sawData = wavetableData(one), twoData = wavetableData(sawToSquare());
+    for (const Case& c : cases) {
+      const std::string name = c.name;
+      CAPTURE(name);
+      const DataPtr data = c.params[1] == 0.0 ? sawData : twoData;
+      const std::vector<double> settings{0.0, c.warpMode, 0.0};
+      auto printed = wavetablePrint(data, c.params, settings, 48000.0);
+      REQUIRE(printed.ok());
+      const dsp::FrameTable shaped = tableOf(data, c.params, settings);
+      const dsp::FrameTable after = tableOf(wavetableData(printed->data), reset(c.params), settings);
+      const uint32_t f = shaped.frames() > 1 ? static_cast<uint32_t>(std::lround(c.params[1] * (shaped.frames() - 1))) : 0u;
+      double worst = -400.0, rel = 0.0;
+      for (uint32_t l = 0; l < shaped.layout().levels; ++l) {
+        (void)diff(after, f, shaped, f, l, &rel);
+        worst = std::max(worst, rel);
+      }
+      MESSAGE("Phase mode Print, " << name << ": worst level " << worst << " dB");
+      CHECK(worst <= -80.0);
+    }
+  }
+  SUBCASE("WT.5: Print with Normalise on keeps the level heard (Q?-WT.4-a)") {
+    // A quiet saw (peak 0.5) and a square, Normalise on; drive 0.4 lowers nothing but reshapes, fold 0.05 lowers the
+    // peak (sin(θ·v)/sin θ) — either way the table built from the printed data is the shaped one.
+    WavetableData w = sawToSquare();
+    for (float& v : w.keyframes[0].cycle) v *= 0.5f;
+    w.normalise = true;
+    const DataPtr data = wavetableData(w);
+    for (const std::vector<double>& params : {std::vector<double>{0.0, 0.5, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0},
+                                              std::vector<double>{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.0}}) {
+      auto printed = wavetablePrint(data, params, {}, 48000.0);
+      REQUIRE(printed.ok());
+      CHECK_FALSE(printed->data.normalise);
+      const dsp::FrameTable shaped = tableOf(data, params, {});
+      const dsp::FrameTable after = tableOf(wavetableData(printed->data), reset(params), {});
+      const dsp::FrameTable plain = tableOf(data, reset(params), {});
+      // The printed frame is the shaped one; the ends (the other keyframes, scaled as Normalise scaled them) are the
+      // unshaped table's.
+      const uint32_t f = static_cast<uint32_t>(std::lround(params[1] * (kWtDefaultFrames - 1))), last = kWtDefaultFrames - 1;
+      double worst = 0.0;
+      for (uint32_t l = 0; l < shaped.layout().levels; ++l) {
+        worst = std::max(worst, diff(after, f, shaped, f, l));
+        if (f != 0) worst = std::max(worst, diff(after, 0, plain, 0, l));
+        worst = std::max(worst, diff(after, last, plain, last, l));
+      }
+      MESSAGE("Normalise on, the printed frame and the ends, every level: " << worst);
+      CHECK(worst <= 2e-5);
+    }
   }
   SUBCASE("one sine keyframe folded (the WT.2 ticket's flow): its cycle replaced, the same table at level 0") {
     const DataPtr sine = wavetableDefaultData();

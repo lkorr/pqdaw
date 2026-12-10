@@ -151,13 +151,11 @@ TEST_CASE("sine tables: the builder marks tables of DC + harmonic 1 and stores d
   CHECK_FALSE(build({ftfix::basic(BasicCycle::Sine), ftfix::basic(BasicCycle::Saw)}, 48000, 8).isSine());
   // Below it: harmonic 3 at −180 dB (under the float sine's own rounding) is still a sine.
   CHECK(build({ftfix::fromHarmonics({{1, {1.0, 0.0}}, {3, {1e-9, 0.0}}})}).isSine());
-  // A bake that makes harmonics (fold), and the live-band bake (its rows are the live read): not sines.
+  // A bake that makes harmonics (fold): not a sine.
   {
     FrameTableBuilder b;
     ftfix::SpecHolder s({ftfix::basic(BasicCycle::Sine)}, 48000, 1);
     s.spec.bake = {WarpMode::Bend, 0.0f, 0.5f, 0.0f};
-    CHECK_FALSE(buildOrFail(b, s.spec).isSine());
-    s.spec.liveBand = true;
     CHECK_FALSE(buildOrFail(b, s.spec).isSine());
   }
   // buildInto over a table that held a sine: the flag follows the latest build.

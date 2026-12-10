@@ -6,9 +6,10 @@
 //                                       position (a Spl pattern); ns per 8-voice frame
 //   frametable/read L8 (single frame)   the same voices, position 0
 //   frametable/build 64 frames          the 64-keyframe drawn fixture → 64 dense frames, no bake; ms per build
-//   frametable/build 64 frames + bake   the same with one baked control (fold 0.5; 16×); ms per build
-//   frametable/build 64 frames + bake3  Mirror 0.5, fold 0.3 and sync 0.3 together (the builder raises it to 32×)
-//   frametable/build … (fold 1)         bug-wavetable: the live-band bake at fold 1 (the knob's top)
+//   frametable/build 64 frames + bake   the same with one baked control (fold 0.5; θ = 6π: 32×); ms per build
+//   frametable/build 64 frames + bake3  Mirror 0.5, fold 0.3 and sync 0.3 together (the builder raises it to 64×)
+//   frametable/build … (fold 0.27)      WT.1's ticket: fold 0.27 (16×), the Wavetable's Phase-mode bake since WT.5
+//   frametable/build … (fold 1)         bug-wavetable: fold 1 (the knob's top, 64×)
 // Builds run on one thread (the caller's), into a preallocated table (the builder's arenas sized by a first build).
 // TMM.2: the atoms over a live slot, through findKernel as the interpreter calls them (64-frame blocks):
 //   atom/wavetable_pos L1 | L8           the reads above plus the slot's acquire load, the state copy and the tap test;
@@ -159,18 +160,8 @@ void addFrameTableBenches(pq::bench::Runner& runner) {
       spec.sampleRate = kRate;
       if (bake == 1) spec.bake = {pq::dsp::WarpMode::Bend, 0.0f, 0.5f, 0.0f};
       if (bake == 3) spec.bake = {pq::dsp::WarpMode::Mirror, 0.5f, 0.3f, 0.3f};
-      if (bake == 4) {  // TMM.8-fix: the live-band bake the Wavetable uses (one control)
-        spec.bake = {pq::dsp::WarpMode::Bend, 0.0f, 0.5f, 0.0f};
-        spec.liveBand = true;
-      }
-      if (bake == 5) {  // the live-band bake, three controls
-        spec.bake = {pq::dsp::WarpMode::Mirror, 0.5f, 0.3f, 0.3f};
-        spec.liveBand = true;
-      }
-      if (bake == 6) {  // bug-wavetable: the live-band bake at the fold knob's top (θ = 12π: the builder's 64×)
-        spec.bake = {pq::dsp::WarpMode::Bend, 0.0f, 1.0f, 0.0f};
-        spec.liveBand = true;
-      }
+      if (bake == 4) spec.bake = {pq::dsp::WarpMode::Bend, 0.0f, 0.27f, 0.0f};  // WT.1's ticket
+      if (bake == 6) spec.bake = {pq::dsp::WarpMode::Bend, 0.0f, 1.0f, 0.0f};   // bug-wavetable: θ = 12π, 64×
       pq::dsp::FrameTableBuilder b;
       auto t = b.build(spec).value();  // sizes the arenas
       std::vector<double> ms;
@@ -320,7 +311,6 @@ void addFrameTableBenches(pq::bench::Runner& runner) {
   runner.add("frametable/build 64 frames", build(0));
   runner.add("frametable/build 64 frames + bake", build(1));
   runner.add("frametable/build 64 frames + bake3", build(3));
-  runner.add("frametable/build 64 frames + live-band bake", build(4));
-  runner.add("frametable/build 64 frames + live-band bake3", build(5));
-  runner.add("frametable/build 64 frames + live-band bake (fold 1)", build(6));
+  runner.add("frametable/build 64 frames + bake (fold 0.27)", build(4));
+  runner.add("frametable/build 64 frames + bake (fold 1)", build(6));
 }

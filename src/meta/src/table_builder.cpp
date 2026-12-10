@@ -18,7 +18,7 @@
 
 namespace pq::meta {
 
-// WT.1: a helper thread of the parallel live-band bake: builds the frames it is handed into the worker's table.
+// WT.1: a helper thread of the parallel bake: builds the frames it is handed into the worker's table.
 struct TableBuilder::Helper {
   dsp::FrameTableBuilder builder;  // its own arenas
   std::thread thread;
@@ -51,6 +51,7 @@ TableBuilder::TableBuilder(Done done, bool lowPriority) : done_(std::move(done))
         if (h->quit) return;
         lock.unlock();
         const bool ok = h->builder.buildFramesInto(*h->spec, *h->table, h->frames).ok();
+        h->builder.releaseLargeArenas();  // WT.5: a helper keeps at most the 16× bake arenas between builds
         lock.lock();
         h->ok = ok;
         h->has = false;
@@ -80,7 +81,7 @@ TableBuilder::~TableBuilder() {
 }
 
 Result<dsp::FrameTable> TableBuilder::buildFull(const dsp::FrameTableSpec& spec) {
-  const bool parallel = !helpers_.empty() && spec.liveBand && spec.bake.active() && !spec.antiderivative &&
+  const bool parallel = !helpers_.empty() && spec.bake.active() && !spec.antiderivative &&
                         spec.denseFrames >= 16 && spec.denseFrames <= dsp::kFrameTableMaxFrames;
   if (!parallel) return builder_.build(spec);
   auto layout = dsp::frameTableLayout(spec.sampleRate);
