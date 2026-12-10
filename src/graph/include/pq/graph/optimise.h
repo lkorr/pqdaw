@@ -24,7 +24,7 @@
 //        x − y, x − (−y) → x + y, (−x)·(−y) → x·y, a gate read as a number and tested again (gate_to_real(b) > 0 → b,
 //        ≤ 0 → !b, min / max of two such > 0 → and / or), a comparison a known lower bound decides (|y| + 1 < 1e-9 is
 //        false), max(c, x) of an x never below the literal c — what a circuit of single-operation Math modules leaves between two operations —, select/mux with a
-//        literal selector, channel of a mono value or of a pack, a voice reducer of a global value; pow(x, 2) → x·x
+//        literal selector, MO.2c: mux(gate_to_real(b), x, y) → select(b, y, x) (Math's if(c, x, y)), channel of a mono value or of a pack, a voice reducer of a global value; pow(x, 2) → x·x
 //        is the one approximate-function (afn) rewrite.
 //      - select sinking: f(…, select(c, a, b), …) → select(c, f(…, a, …), f(…, b, …)), also through mux and nested
 //        selects (≤ 16 copies), when f is a pure stateless element-wise kernel at audio rate and every copy's inputs

@@ -1031,6 +1031,16 @@ private:
       return false;
     }
     if (at == A_.mux) {
+      // MO.2c: mux(gate_to_real(b), x, y) → select(b, y, x): the index is exactly 0 or 1, so the mux picks y where b
+      // holds and x elsewhere — one blend on the mask instead of a convert, a compare and a blend (Math's if(c, x, y)).
+      if (nodes_[n].nIn == 3 && ownerAtom(a, A_.gateToReal) && in(n, 1) != kNone && in(n, 2) != kNone) {
+        const uint32_t bb = in(owner(a), 0);
+        if (bb != kNone && outT_[bb].kind == Kind::Bool && outT_[bb].width == outT_[out(n)].width) {
+          const uint32_t x = in(n, 1), y = in(n, 2);
+          rewrite(n, A_.select, {bb, y, x});
+          return simplified(true);
+        }
+      }
       float idx;
       if (!lit(n, 0, idx)) return false;
       const uint32_t k = detail::muxPick(idx, nodes_[n].nIn - 1u);
