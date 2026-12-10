@@ -1269,6 +1269,13 @@ private:
     if (e0 != d0 || e1 != d1) return;
     for (uint32_t i = 2; i < w.nIn; ++i)
       if (in(m, i) != in(n, i)) return;
+    // MO.2a: of two merged z1s the one with the smaller state key survives, whichever comes first in the patch, so a
+    // text edit that reorders lines keeps the same state entry (its key) and the transfer finds it.
+    if (w.atom == a_.z1 && w.nOut == 1 && nodes_[n].key < v.key && replace(out(m), out(n))) {
+      nodes_[m].replaced = true;
+      ++st_.merged;
+      return;
+    }
     for (uint32_t j = 0; j < w.nOut; ++j)
       if (!replace(out(n, j), out(m, j))) return;
     nodes_[n].replaced = true;
