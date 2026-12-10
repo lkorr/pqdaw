@@ -2417,3 +2417,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: test_math_plot 26/26, views test_math* 70/70, -Affected after rebase 25/25. Goldens: 6 new impulse, 28 Response/z-plane re-recorded (chip strip only).
 - Perf / CPU-efficiency check: UI thread only; 0.05–0.1 ms typical, worst ~6 ms at the 65536 cap; recompute on program/level(3 %)/view change, ≤ 15/s.
 - Notes/blockers: ticket 2026-12-09_17-18-09 closed (ticket circuit now draws a local curve + impulse); not checked live.
+
+## 2026-12-09 · WT.1–WT.3 · task/WT.1-wavetable-live-shaping
+- Did: WT.1 the ~1 s lag was a 230 ms full bake started 0.1 s after the last step; now 8 frames per FFT (bit-identical) over up to 5 below-normal helper threads, tables < 96 frames rebuilt whole per drag step (27–33 ms), settle 0.05 s. WT.2 Print: shaped table → keyframes, shaping knobs reset, one undo step. WT.3 pd / drive / bias shapers (chevron panel), baked when static, live per sample when modulated, zero cost at 0, included by Print.
+- Verified (orchestrator, after rebase onto 2c0495dd): -Affected -Slow 85/85; ship pq_bench_dsp links. Worker: pq_tests_meta 59/59, views 1384/1384, parallel bake == serial (diff 0), live vs bake ≤ −80 dB. Goldens: 2 new (meta-wavetable-shaping-z2), 64 moved by the new face cells.
+- Perf / CPU-efficiency check: whole table reaches audio ≈ 16–18 ms after a drag step (max 41–49 ms loaded); face redraw 2.1–2.8 ms; shapers skipped per block at 0. Alias at 2 kHz full depth: pd −71, drive −102, bias −110 dBFS at ×8.
+- Notes/blockers: Q?-WT.2-a (Phase-mode Print not exact above level 0 for rich sources), Q?-WT.3-a (shaper choice); ticket 2026-12-09_17-16-07 closed; not checked live.
