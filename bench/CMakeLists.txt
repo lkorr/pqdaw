@@ -77,6 +77,10 @@ pq_add_bench(pq_bench_interpreter SOURCES engine/bench_interpreter.cpp DEPS pq_e
 pq_add_bench(pq_bench_shell SOURCES views/bench_shell.cpp DEPS pq_views)
 pq_add_bench(pq_bench_voices SOURCES engine/bench_voices.cpp DEPS pq_engine)
 pq_add_bench(pq_bench_jit SOURCES jit/bench_jit.cpp DEPS pq_jit)
+# MO.1: the Math corpus (filters typed as Math programs) on both backends against hand-written C++ twins.
+pq_add_bench(pq_bench_math_corpus SOURCES math_corpus/bench_math_corpus.cpp math_corpus/math_corpus.cpp DEPS pq_jit pq_doc)
+# The twins are the bar: compiled as a DSP engineer would let the compiler (a·b + c contracted to FMA).
+set_source_files_properties(math_corpus/math_corpus.cpp TARGET_DIRECTORY pq_bench_math_corpus PROPERTIES COMPILE_OPTIONS /fp:contract)
 # T1b.3: the stdlib subcircuits (JIT, interpreter) vs their hand-written C++ references (tests/stdlib/).
 pq_add_bench(pq_bench_stdlib SOURCES jit/bench_stdlib.cpp DEPS pq_jit)
 pq_use_build_paths(pq_bench_stdlib)
