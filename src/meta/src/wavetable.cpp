@@ -109,9 +109,9 @@ Status body(Builder& b) {
     const double wm = live.warp ? b.setting(kWtWarpMode) : 0.0;
     return b.atom("wavetable_live",
                   {ph, pos, live.warp ? b.param(kWtWarp) : zero, live.value ? b.param(kWtFold) : zero,
-                   live.sync ? b.param(kWtSync) : zero, b.slot(0), b.konst(wm, kModeK),
-                   b.konst(live.warp || live.sync ? 1.0 : 0.0, kCorrK), live.pd ? b.param(kWtPd) : zero,
-                   live.value ? b.param(kWtDrive) : zero, live.value ? b.param(kWtBias) : zero},
+                   live.sync ? b.param(kWtSync) : zero, live.pd ? b.param(kWtPd) : zero,
+                   live.value ? b.param(kWtDrive) : zero, live.value ? b.param(kWtBias) : zero, b.slot(0),
+                   b.konst(wm, kModeK), b.konst(live.warp || live.sync ? 1.0 : 0.0, kCorrK)},
                   kLive);
   };
   if (shape) {

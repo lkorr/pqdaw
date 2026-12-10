@@ -22,7 +22,8 @@
 //   output   Phase mode, static controls: out = wavetable_pos(frac(x + phase), clip(position + pos, 0, 1), table:
 //            <its slot>).
 //            TMM.8, the LIVE PATH (any of fold / warp / sync modulated): ph = frac(x + phase);
-//              oversample(n, phase: ph) { out = wavetable_live(ph, pos, warp?, fold?, sync?, table, mode, corr) }
+//              oversample(n, phase: ph) { out = wavetable_live(ph, pos, warp?, fold?, sync?, pd?, drive?, bias?, table, mode,
+//              corr) (WT.3: drive and bias with fold) }
 //            with the modulated controls wired (sync also whenever warp is: it comes first) and 0 for the others,
 //            which stay baked (fold always bakes; warp unless live; sync unless live). corr = warp or sync live.
 //            TMM.8, SHAPE MODE: oversample(n) { out = wavetable_shape(x + phase, pos, table) } over a table with its

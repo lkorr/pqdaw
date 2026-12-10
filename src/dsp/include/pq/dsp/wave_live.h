@@ -4,7 +4,7 @@
 // no aliasing"). Two atoms over a live frame-table slot (frame_table_slot.h; swaps crossfade over kFrameTableFadeSeconds and the
 // slot's voice tap is written exactly as wavetable_pos does), meant to run inside an `oversample(n)` region:
 //
-// ---- wavetable_live (phase, position, warp, fold, sync; table, mode, corr; pd, drive, bias) ----------------------
+// ---- wavetable_live (phase, position, warp, fold, sync, pd, drive, bias; table, mode, corr) ----------------------
 // Warp / fold / sync applied per sample with the shared formulas (wave_warp.h, evaluated in float):
 //   ψ = frac(φ·s), s = 1 + 15·sync;  taps a (and b, Mirror) = warpPhase(mode, ψ, warp), then (WT.3) pdPhase(·, pd);
 //   v = (1 − m)·x(a) + m·x(b) (m = |warp| in Mirror, else 0);  y = shapeValue(v, valueShape(fold, drive, bias)).

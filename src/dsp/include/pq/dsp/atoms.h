@@ -347,8 +347,7 @@
 //   voice_tap (x) → (nothing)         a sink: samples x into the VoiceTap resource (null: nothing) while a reader is
 //                                     registered; the record's increment is x's last difference, position 0.
 // The Wavetable's live path and Shape mode (TMM.8; kernels_wave_live.cpp; pq/dsp/wave_live.h has the formulas):
-//   wavetable_live (phase, position, warp, fold, sync, mode, corr, pd, drive, bias)   (WT.3: the last three; the
-//                                     kernel takes them as inputs 5 … 7 and mode, corr as 8, 9)
+//   wavetable_live (phase, position, warp, fold, sync, pd, drive, bias, mode, corr)   (WT.3: pd, drive, bias)
 //                                     the slot's frame table read through sync → warp → fold applied per sample
 //                                     (wave_warp.h), each tap at the level pair for its instantaneous speed
 //                                     (crossfaded), param-rate controls ramped over the block, jumps and kinks

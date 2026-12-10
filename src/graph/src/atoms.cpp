@@ -83,12 +83,12 @@ constexpr PortSpec pWavetableLive[] = {{"phase", kR},
                                        {"warp", kR, true, 0.0f},
                                        {"fold", kR, true, 0.0f},
                                        {"sync", kR, true, 0.0f},
-                                       {"table", kRConst, true, 0.0f},
-                                       {"mode", kRConst, true, 0.0f},
-                                       {"corr", kRConst, true, 0.0f},
                                        {"pd", kR, true, 0.0f},  // WT.3: phase distortion, drive, bias
                                        {"drive", kR, true, 0.0f},
-                                       {"bias", kR, true, 0.0f}};
+                                       {"bias", kR, true, 0.0f},
+                                       {"table", kRConst, true, 0.0f},
+                                       {"mode", kRConst, true, 0.0f},
+                                       {"corr", kRConst, true, 0.0f}};
 constexpr PortSpec pWavetableShape[] = {{"x", kR}, {"position", kR, true, 0.0f}, {"table", kRConst, true, 0.0f}};
 
 constexpr PortSpec pClip[] = {{"x", kR}, {"lo", kR}, {"hi", kR}};
