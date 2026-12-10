@@ -62,7 +62,8 @@
               {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 8, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
               {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 17, "name": "out"}, {"kind": "control", "device": 9, "name": "value"}]}
             ]
-          }
+          },
+          "module": "phase_acc"
         },
         {"id": 7, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 6, "params": {"value": 0.0}, "default": 0.0, "curves": {
             "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
@@ -106,7 +107,8 @@
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 33}]},
               {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 33}]}
             ]
-          }
+          },
+          "module": "wavetable"
         },
         {"id": 33, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 32},
         {
@@ -123,10 +125,11 @@
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 37, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
               {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 37, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
             ]
-          }
+          },
+          "module": "envelope"
         },
         {"id": 37, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 36, "params": {"amount": 0.25}},
-        {"id": 5, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}}
+        {"id": 5, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
       ],
       "clips": []
     },

@@ -306,6 +306,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_lane_edit.cpp  # TX.lane-edit: the lane windows as the arrangement's editing surface (gestures, keys, automation), golden, perf
     views/test_nested_groups_view.cpp  # GU.2: capsules in capsules, the instrument group's look, nest / unnest, copy / paste, group presets from the node menu (real dispatch), golden
     views/test_group_panels.cpp  # GU.3: element goldens, a group drawn as its panel (circuit, Device view + inspector), every element edit through real dispatch
+    views/test_reset_module_view.cpp  # RD.1: Reset to Default in the block / frame menus (real dispatch)
     views/test_math_reset.cpp  # MX.19: the Math face's Reset button and the block menu's Reset State (real dispatch, no undo step), golden
     views/test_math_face.cpp  # MX.3: the Math face (op circle → radial menu → op swap, typed values, visibility, one tap consumer) by real dispatch, goldens
     views/test_math_circuit_area.cpp  # MX.11: the circuit area on the Math face (inner modules as real blocks; LOD; edits inside by real dispatch), goldens
@@ -655,6 +656,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
 pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
+    document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp
     document/test_serialize.cpp

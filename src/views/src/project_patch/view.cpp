@@ -3129,6 +3129,12 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     // VP.6: a plugin's editor — off, in its own window, or projected into this block.
     if (const doc::Device* pd = doc::findDevice(*ctx_.doc(), d).device; pd != nullptr && doc::isPluginDevice(*pd))
       items.push_back(pluginEditorMenu(ctx_, d));
+    // RD.1: a module's values back to a freshly placed one's (ops::resetModule: cables kept, one undo step). Absent on
+    // a group no module definition holds (a user's own group), a rack's parts, a plugin and every non-group block.
+    if (n.group && ctx_.doc() != nullptr && doc::ops::canResetModule(*ctx_.doc(), d))
+      items.push_back(ui::MenuItem::item("Reset to Default", [this, d] {
+        (void)apply(doc::ops::resetModule(*ctx_.doc(), ctx_.store().ids(), d), "Reset to Default");
+      }));
     // MX.19: the block's running state (and everything inside it) back to a fresh compile's: no undo step.
     items.push_back(ui::MenuItem::item("Reset State", [this, d] {
       if (!ctx_.transport().resetDeviceState(d.value)) ctx_.setStatus("Reset State: nothing plays this block now.");

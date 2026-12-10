@@ -814,6 +814,24 @@ EditResult setDeviceParam(const Project& p, DeviceId device, std::string param, 
 EditResult setDeviceParamValue(const Project& p, const DeviceLibrary& lib, DeviceId device, std::string param, double value);
 // One structural setting (nullopt: the default).
 EditResult setDeviceSetting(const Project& p, DeviceId device, std::string setting, std::optional<double> value);
+// RD.1 (docs/plans/RD.md "RD.1"): RESET TO DEFAULT — module group `group` back to what a freshly placed module of its
+// kind has. Its definition (model.h Device::module, modules.h moduleDefinition) is the OUTERMOST group around it
+// (itself included) with one that holds it: a module made inside another (the Wavetable Synth's Envelope, an EQ's band)
+// goes back to what a fresh enclosing module has there; one the enclosing definition does not hold (a band added
+// later, a module the user put inside) to its own. Blocks are matched to the definition's by their place: under each
+// matched group, children of one patch, name and definition key in list order, then the rest by patch and key (a
+// renamed block). Matched blocks KEEP THEIR IDS — every cable, automation lane, mapping and position naming them stays —
+// and take the definition's block whole: params, settings, curves, meta-module state (a Wavetable's table, a Sampler's
+// sample, a Math circuit), panel, name, activation. Blocks the definition lacks go (with their cables); blocks it has
+// that are missing come back with fresh ids. The group keeps its id, name, activation, kind, outer group and place.
+// The cables inside become the definition's (one the group already has, by its ends, keeps its id and route); cables to
+// the outside stay while their inside end does. One undo step "Reset to Default": only param writes when nothing but
+// knobs moved (no compile), else one structural change (one compile). Already at its defaults: an empty edit.
+// Errors: NotFound, InvalidArgument (not a group, or no definition holds it — canResetModule).
+// canResetModule: whether resetModule can (a stamped group: one lookup; a group without a key inside a module: the
+// enclosing definitions are built and matched).
+bool canResetModule(const Project& p, DeviceId group) noexcept;
+EditResult resetModule(const Project& p, IdSource& ids, DeviceId group);
 // T4.17 (Live: Ctrl+R): the device's own name (Device::name; "" = the patch's default name). One Meta step; an unchanged
 // name is an empty edit.
 EditResult renameDevice(const Project& p, DeviceId device, std::string name);

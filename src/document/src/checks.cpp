@@ -658,6 +658,7 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
     std::sort(ids.begin(), ids.end());
     if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) return invalid("a configured param is listed once");
   }
+  if (!dev.module.empty() && !isGroupDevice(dev)) return invalid("only a group has a module definition");  // RD.1
   if (dev.defaultPosition) {  // TX.reset-default (model.h Device::defaultPosition)
     if (!isValueDevice(dev)) return invalid("only a value block has a default knob position");
     if (!(*dev.defaultPosition >= 0.0 && *dev.defaultPosition <= 1.0))

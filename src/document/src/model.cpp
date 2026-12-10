@@ -585,6 +585,7 @@ bool shallowDeviceEq(const Device& a, const Device& b) noexcept {
          a.defaultPosition == b.defaultPosition &&  // TX.reset-default
          a.editorW == b.editorW && a.editorH == b.editorH &&  // PB.5
          a.configured == b.configured &&                     // PB.7
+         a.module == b.module &&                             // RD.1
          deepEq(a.plugin, b.plugin);                // VP.4
 }
 

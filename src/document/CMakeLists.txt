@@ -31,6 +31,7 @@ pq_add_module(pq_doc
     src/edit_racks.cpp
     src/edit_eq.cpp
     src/edit_math.cpp
+    src/edit_reset.cpp  # RD.1: Reset to Default (a module group back to its definition)
     src/edit_multiband.cpp  # MB.1: the Multiband Split's band count
     src/math_expr.cpp
     src/math_plot.cpp  # MX.12: the Math face's plot (static curve, magnitude response)

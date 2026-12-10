@@ -278,6 +278,8 @@ struct StockModuleOptions {
   bool active = true;
 };
 inline constexpr std::string_view kDefaultInstrumentName = "Basic Synth";
+// RD.1: the default instrument's definition key (model.h Device::module; it is no catalogue module).
+inline constexpr std::string_view kDefaultInstrumentKey = "basic_synth";
 BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o = {});
 BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {});
@@ -1371,5 +1373,12 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
 // A module's default group preset with ids from 1 (the group first): what spawning it pastes (ops::pasteBlocks gives
 // fresh ids).
 BlockSet moduleBlocks(ModuleKind k);
+
+// RD.1 (model.h Device::module): every builder above stamps its group with its definition's key (a module built inside
+// another one too: the Wavetable Synth's Envelope is an "envelope"). The definition of `key` — a ModuleInfo::key (its
+// moduleBlocks) or kDefaultInstrumentKey (defaultInstrumentBlocks) — with ids from 1, the group first; nullopt: no such
+// definition. What ops::resetModule rebuilds a group's values from.
+std::optional<BlockSet> moduleDefinition(std::string_view key);
+bool hasModuleDefinition(std::string_view key) noexcept;  // moduleDefinition(key) would give one (nothing built)
 
 }  // namespace pq::doc

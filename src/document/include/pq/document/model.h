@@ -916,6 +916,10 @@ struct Device {
   // SetPluginParamConfigured each, Meta: it changes no sound). With the automated, wired and mapped ones they are the
   // params the node's parameter strip shows (pluginStripParams). Plugin devices only; unique ids.
   std::vector<uint32_t> configured;
+  // RD.1 (modules.h moduleDefinition): a GROUP's definition — the built-in module it was made as (ModuleInfo::key, or
+  // kDefaultInstrumentKey), stamped by the module's builder (nested modules too); "" none (a user's own group). It is
+  // what "Reset to default" rebuilds the group's values from (ops::resetModule). Meta (it changes no sound); groups only.
+  std::string module;
   bool hasPanel() const noexcept { return panel != nullptr && !panel->empty(); }
   const dsp::Curve* curve(std::string_view param) const noexcept;  // null: the declared curve
   const MetaInstance* metaAt(std::string_view path) const noexcept;  // nullptr: no entry
