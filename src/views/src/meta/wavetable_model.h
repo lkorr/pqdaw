@@ -23,6 +23,7 @@
 // Costs (measured in tests/views/test_meta_wavetable_face.cpp): a data change (64 frames, two keyframes) ≈ 1 ms, a
 // baked knob step ≈ 0.2 ms; nothing per paint. UI thread only.
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <cstdint>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "pq/dsp/frame_table.h"
+#include "pq/dsp/wave_warp.h"
 #include "pq/meta/wavetable.h"
 
 namespace pq::views::wt {
@@ -49,8 +51,13 @@ inline constexpr uint32_t kSoundPoints = 1024;      // TMM.16: phases of a sound
 
 struct Bake {
   float fold = 0.0f, warp = 0.0f, sync = 0.0f;
+  float pd = 0.0f, drive = 0.0f, bias = 0.0f;  // WT.3
   uint32_t warpMode = 0;  // dsp::WarpMode
   friend bool operator==(const Bake&, const Bake&) = default;
+  dsp::Shaping shaping() const noexcept {
+    return {static_cast<dsp::WarpMode>(std::min<uint32_t>(warpMode, dsp::kWarpModeCount - 1)), warp, fold, sync, pd,
+            drive, bias};
+  }
 };
 
 class Model {
@@ -149,7 +156,9 @@ public:
 private:
   double readAt(double u, double phase, uint32_t level) const noexcept;  // the read at u, live controls applied
   void curveAt(double u, std::span<float> out) const;  // the curve at u: 2048 reads at the level, smoothed
-  bool liveActive() const noexcept { return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f; }
+  bool liveActive() const noexcept {
+    return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f || live_.pd != 0.0f || live_.drive != 0.0f;
+  }
   std::span<const float> sharp(uint32_t frame);
   std::shared_ptr<const dsp::FrameTable> table_;
   uint32_t level_ = 0;

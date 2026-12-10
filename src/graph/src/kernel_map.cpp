@@ -36,8 +36,9 @@ constexpr ArgMap kSignalTap[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U
                                  {U::Resource, 0}};                                            // slot (TX.spectrum)
 constexpr ArgMap kTraceTap[] = {{U::Resource, 0}, {U::Input, 0}};                       // slot, x… (MX.7a)
 constexpr ArgMap kWavetableLive[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // phase, position,
-                                     {U::Input, 4}, {U::Resource, 0}, {U::Input, 5}, {U::Input, 6}};  // warp, fold,
-                                                                                        // sync, table, mode, corr
+                                     {U::Input, 4}, {U::Resource, 0}, {U::Input, 5}, {U::Input, 6},  // warp, fold,
+                                     {U::Input, 7}, {U::Input, 8}, {U::Input, 9}};  // sync, table, mode, corr,
+                                                                                    // pd, drive, bias (WT.3)
 constexpr ArgMap kWavetableShape[] = {{U::Input, 0}, {U::Input, 1}, {U::Resource, 0}};  // x, position, table
 constexpr ArgMap kNoise[] = {{U::InitSeed, 0}};                                         // seed
 constexpr ArgMap kSampleRead[] = {{U::Resource, 0}, {U::Input, 0}, {U::Input, 1},  // sample, rate, reset,

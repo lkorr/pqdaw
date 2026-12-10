@@ -98,13 +98,21 @@ struct Keyframe {
   const ExactCycle* exact = nullptr;  // WS.1: the cycle's exact form when the caller knows one (step 7; verified)
 };
 
-// Static warp / fold / sync baked into the table; 0 = not applied (wave_warp.h for the ranges).
+// Static warp / fold / sync (WT.3: and phase distortion, drive, bias) baked into the table; 0 = not applied
+// (wave_warp.h for the ranges and the order).
 struct FrameBake {
   WarpMode warpMode = WarpMode::Bend;
-  float warp = 0;  // [−1, 1]
-  float fold = 0;  // [0, 1]
-  float sync = 0;  // [0, 1]
-  bool active() const noexcept { return warp != 0.0f || fold != 0.0f || sync != 0.0f; }
+  float warp = 0;   // [−1, 1]
+  float fold = 0;   // [0, 1]
+  float sync = 0;   // [0, 1]
+  float pd = 0;     // [−1, 1] (WT.3)
+  float drive = 0;  // [0, 1]
+  float bias = 0;   // [−1, 1]: acts only with fold or drive
+  // WT.3: a bias without fold or drive changes nothing (shapeValue's identity): not active.
+  bool active() const noexcept {
+    return warp != 0.0f || fold != 0.0f || sync != 0.0f || pd != 0.0f || drive != 0.0f;
+  }
+  Shaping shaping() const noexcept { return {warpMode, warp, fold, sync, pd, drive, bias}; }
 };
 
 struct FrameTableSpec {

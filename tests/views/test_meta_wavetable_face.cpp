@@ -74,18 +74,18 @@ std::vector<float> basic(dsp::BasicCycle c) {
 // Fixed state (the goldens): phase 0.3, position 0.4, warp 0.25 (bend), the demo table.
 class WtTarget final : public MetaTarget {
 public:
-  double v[5] = {0.3, 0.4, 0.0, 0.25, 0.0};
+  double v[8] = {0.3, 0.4, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0};  // (WT.3: pd, drive, bias)
   double s[2] = {0.0, 0.0};
   meta::DataPtr d = project_patch::demoWavetableData();
-  double value(size_t p) const override { return p < 5 ? v[p] : 0.0; }
+  double value(size_t p) const override { return p < 8 ? v[p] : 0.0; }
   void begin(const char*) override {}
   void set(size_t p, double x) override {
-    if (p < 5) v[p] = x;
+    if (p < 8) v[p] = x;
   }
   void end() override {}
   void cancel() override {}
   void reset(size_t p) override {
-    if (p < 5) v[p] = wtType().params[p].def;
+    if (p < 8) v[p] = wtType().params[p].def;
   }
   double setting(size_t i) const override { return i < 2 ? s[i] : 0.0; }
   void setSetting(size_t i, double x) override {
@@ -420,6 +420,31 @@ TEST_CASE("wavetable face: golden with eight voices, each on its own frame (the 
   }
 }
 
+TEST_CASE("wavetable face (WT.3): golden meta-wavetable-shaping — the shaping panel open under the face, zoom 2") {
+  for (const float scale : {1.0f, 2.0f}) {
+    WtRig rig(rigW(2.0), rigH(2.0) + 260, scale, false);  // (centred on the face: half the extra is below it)
+    rig.centre(2.0);
+    rig.settle();
+    REQUIRE(rig.bound != nullptr);
+    rig.bound->v[meta::kWtFold] = 0.15;
+    rig.bound->v[meta::kWtPd] = 0.5;
+    rig.bound->v[meta::kWtDrive] = 0.25;
+    rig.bound->v[meta::kWtBias] = -0.3;
+    MetaFace& f = rig.canvas->faceAt(0);
+    FacePointer e;
+    e.kind = FacePointer::Kind::Down;
+    e.local = {187.0f, 209.0f};
+    REQUIRE(f.onPointer(e));
+    e.kind = FacePointer::Kind::Up;
+    (void)f.onPointer(e);
+    REQUIRE(f.popupRect().has_value());
+    rig.tree.invalidateAll();
+    rig.canvas->markDirty();
+    rig.settle();
+    checkImage("meta-wavetable-shaping-z2-" + zoomName(scale) + "x", rig.draw(rig.res));
+  }
+}
+
 TEST_CASE("wavetable face: the same primitives at every zoom; tiles equal direct drawing") {
   WtRig rig(500, 560, 1.0f, true, true);
   uint32_t prims[4] = {};
@@ -744,6 +769,53 @@ TEST_CASE("wavetable face (WT.2): Print bakes the shaping into the data and rese
   const size_t h1 = u.history();
   u.d.click(u.at(186.5f, 233.0f));
   CHECK(u.history() == h1);
+}
+
+TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, its knobs drag / reset in one step each, Print "
+          "includes them, Esc closes it") {
+  WtUi u;
+  u.frame(1.5);
+  project_patch::ProjectCanvas& c = u.view().canvas();
+  // Closed: the panel's knobs are not there.
+  const float knobY = 248.0f + 3.0f + 22.0f;  // the panel's top + its knob row
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) != "Drive");
+  // The toggle opens it (view state: no undo step).
+  size_t h0 = u.history();
+  u.d.click(u.at(187.0f, 209.0f));
+  CHECK(u.history() == h0);
+  for (int i = 0; i < 3; ++i) u.d.step();
+  CHECK(c.cursorAt(u.at(89.0f, knobY)) == Cursor::ResizeNS);
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) == "Drive");
+  // Drive: up 30 px — one step; pd: down 20 px (bipolar, from 0); bias: up with Shift.
+  Vec2 a = u.at(89.0f, knobY);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6);
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.value("drive") > 0.0);
+  a = u.at(38.0f, knobY);
+  u.d.drag(a, {a.x, a.y + 20.0f}, 6);
+  CHECK(u.value("pd") < 0.0);
+  a = u.at(140.0f, knobY);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6, mod::kShift);
+  CHECK(u.value("bias") > 0.0);
+  CHECK(u.history() == h0 + 3);
+  // Double-click resets one (one step).
+  u.d.doubleClick(u.at(140.0f, knobY));
+  CHECK(u.history() == h0 + 4);
+  CHECK(u.value("bias") == 0.0);
+  // Print bakes pd and drive too and resets them.
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h0 + 5);
+  CHECK(u.value("pd") == 0.0);
+  CHECK(u.value("drive") == 0.0);
+  // Esc (the face has the keys after a press on the panel) closes it.
+  u.d.click(u.at(170.0f, 248.0f + 3.0f + 50.0f));  // the panel's body
+  CHECK(u.d.keyDown(key::kEscape));
+  for (int i = 0; i < 3; ++i) u.d.step();
+  u.d.move(u.at(89.0f, knobY - 1.0f));
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) != "Drive");
 }
 
 TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode, basic shapes — one step each") {

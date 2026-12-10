@@ -4,10 +4,14 @@
 // no aliasing"). Two atoms over a live frame-table slot (frame_table_slot.h; swaps crossfade over kFrameTableFadeSeconds and the
 // slot's voice tap is written exactly as wavetable_pos does), meant to run inside an `oversample(n)` region:
 //
-// ---- wavetable_live (phase, position, warp, fold, sync; table, mode, corr) ------------------------------------------
+// ---- wavetable_live (phase, position, warp, fold, sync; table, mode, corr; pd, drive, bias) ----------------------
 // Warp / fold / sync applied per sample with the shared formulas (wave_warp.h, evaluated in float):
-//   ψ = frac(φ·s), s = 1 + 15·sync;  taps a (and b, Mirror) = warpPhase(mode, ψ, warp);
-//   v = (1 − m)·x(a) + m·x(b) (m = |warp| in Mirror, else 0);  y = foldValue(v, fold).
+//   ψ = frac(φ·s), s = 1 + 15·sync;  taps a (and b, Mirror) = warpPhase(mode, ψ, warp), then (WT.3) pdPhase(·, pd);
+//   v = (1 − m)·x(a) + m·x(b) (m = |warp| in Mirror, else 0);  y = shapeValue(v, valueShape(fold, drive, bias)).
+// WT.3: pd multiplies a tap's slope by 1 + pd·cos(2πa) (its level speed) and, modulated, moves the read by
+// ∂a/∂pd·Δpd; the value stage widens the band by (1 + θ·(1 + |bias|))·(1 + g) (liveSpeedScale). Each of pd, drive and
+// bias costs nothing in a block where it is a param that is 0 and was 0 (the fold's rule). Neither adds an event: the
+// corrections evaluate them through liveValueAtPsi.
 // Controls are clamped to their ranges (warp [−1, 1], fold and sync [0, 1]); `mode` is a const (0 Bend, 1 Mirror,
 // 2 Pulse width). A param-rate (Spl) control ramps linearly from its previous block's value over the block (a
 // lane's first block starts at the value; AU.fold: the previous block's LAST value, also when that block had it per
@@ -107,6 +111,7 @@ double liveRead(const FrameTableView& t, float position, const LiveLevels& lv, d
 struct LiveControls {
   WarpMode mode = WarpMode::Bend;
   double warp = 0, fold = 0, sync = 0;  // clamped by the functions
+  double pd = 0, drive = 0, bias = 0;   // WT.3 (wave_warp.h pdPhase, shapeValue)
 };
 
 // The live path's value at input phase φ ∈ [0, 1) in double (tests' reference, and what the kernel's corrections
@@ -126,12 +131,16 @@ double liveValueAtPsi(const FrameTableView& t, float position, const LiveControl
 struct LiveTaps {
   double a = 0, da = 1, b = 0, db = 1, m = 0;
   double dadw = 0;  // ∂a/∂warp (a modulated warp moves the read: part of its speed)
+  double dadp = 0;  // WT.3: ∂a/∂pd (a modulated phase distortion moves the read too)
 };
-LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side) noexcept;
-// The factor a tap's base-rate speed is multiplied by before its level is chosen: kLiveBandScale times the fold's
-// spread 1 + θ (a sine folder widens its input's band about that much).
+// WT.3: with phase distortion `pd` applied to each tap (its slope and ∂a/∂warp through pdPhase′).
+LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side, double pd = 0.0) noexcept;
+// The factor a tap's base-rate speed is multiplied by before its level is chosen: kLiveBandScale times the value
+// stage's spread — the fold's 1 + θ·(1 + |bias|) (a sine folder widens its input's band about θ times its input's
+// range) times the drive's 1 + g (WT.3: tanh(g·u) about that much).
 inline constexpr double kLiveBandScale = 0.5;
-double liveSpeedScale(double fold) noexcept;
+double liveSpeedScale(double fold, double drive = 0.0, double bias = 0.0) noexcept;
+inline double liveSpeedScale(const LiveControls& c) noexcept { return liveSpeedScale(c.fold, c.drive, c.bias); }
 // The representative increment of the base mip level `baseInc` falls in (the top of its last bucket). RT-safe.
 float liveRepIncrement(const FrameTableView& t, float baseInc) noexcept;
 // The live read of frame `frame` at static controls with the levels of representative increment incRep, at n phases

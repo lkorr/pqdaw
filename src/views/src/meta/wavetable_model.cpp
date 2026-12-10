@@ -223,6 +223,9 @@ bool Model::update(const meta::DataPtr& data, const Bake& bake) {
     h = fnv(h, &bake_.fold, sizeof(float));
     h = fnv(h, &bake_.warp, sizeof(float));
     h = fnv(h, &bake_.sync, sizeof(float));
+    h = fnv(h, &bake_.pd, sizeof(float));  // WT.3
+    h = fnv(h, &bake_.drive, sizeof(float));
+    h = fnv(h, &bake_.bias, sizeof(float));
     h = mix(h, bake_.warp != 0.0f ? bake_.warpMode : 0u);
     h = mix(h, data_.removeDc ? 1u : 0u);
     key_ = h | 1u;  // never 0 (0 = a layer shared by the type)
@@ -256,7 +259,8 @@ void Model::rebuildDense() const {
 
 void Model::rebake() const {
   bakedFrames_.assign(static_cast<size_t>(frames_) * (kPoints + 1), 0.0f);
-  const auto mode = static_cast<dsp::WarpMode>(std::min<uint32_t>(bake_.warpMode, dsp::kWarpModeCount - 1));
+  const dsp::Shaping sh = bake_.shaping();
+  const dsp::ValueShape vs = dsp::valueShape(sh.fold, sh.drive, sh.bias);
   float peak = 0.0f;
   for (uint32_t d = 0; d < frames_; ++d) {
     const float* x = dense_.data() + static_cast<size_t>(d) * kDisplayCycle;
@@ -271,11 +275,10 @@ void Model::rebake() const {
     double mean = 0.0;
     for (uint32_t i = 0; i < kPoints; ++i) {
       const double phi = static_cast<double>(i) / kPoints;
-      const double psi = dsp::syncPhase(phi, bake_.sync);
-      const dsp::WarpTaps<double> t = dsp::warpPhase(mode, psi, bake_.warp);
+      const dsp::WarpTaps<double> t = dsp::shapedTaps(sh, phi);
       double v = read(t.a);
       if (t.mixB != 0.0) v = (1.0 - t.mixB) * v + t.mixB * read(t.b);
-      v = dsp::foldValue(v, bake_.fold);
+      v = dsp::shapeValue(v, vs);
       out[i] = static_cast<float>(v);
       mean += v;
     }
@@ -341,8 +344,10 @@ std::span<const float> Model::soundFrame(uint32_t d) {
     sim_[kCycle - h] = -soundSpec_[h].imag();
   }
   dsp::fftInPlace(sre_, sim_, true);  // unscaled inverse: the cycle's 2048 samples
-  // Baked through the shared formulas (the table's own read: φ → sync → warp → x → fold), then removeDc.
-  const auto mode = static_cast<dsp::WarpMode>(std::min<uint32_t>(bake_.warpMode, dsp::kWarpModeCount - 1));
+  // Baked through the shared formulas (the table's own read: φ → sync → warp → pd → x → bias / fold / drive), then
+  // removeDc.
+  const dsp::Shaping sh = bake_.shaping();
+  const dsp::ValueShape vs = dsp::valueShape(sh.fold, sh.drive, sh.bias);
   const double* x = sre_.data();
   auto read = [&](double t) {
     t -= std::floor(t);
@@ -355,10 +360,10 @@ std::span<const float> Model::soundFrame(uint32_t d) {
   double mean = 0.0;
   for (uint32_t i = 0; i < kCycle; ++i) {
     const double phi = static_cast<double>(i) / kCycle;
-    const dsp::WarpTaps<double> t = dsp::warpPhase(mode, dsp::syncPhase(phi, bake_.sync), bake_.warp);
+    const dsp::WarpTaps<double> t = dsp::shapedTaps(sh, phi);
     double v = read(t.a);
     if (t.mixB != 0.0) v = (1.0 - t.mixB) * v + t.mixB * read(t.b);
-    v = dsp::foldValue(v, bake_.fold);
+    v = dsp::shapeValue(v, vs);
     bakeBuf_[i] = v;
     mean += v;
   }
@@ -484,11 +489,11 @@ bool Heard::update(std::shared_ptr<const dsp::FrameTable> table, uint32_t level,
 double Heard::readAt(double u, double phase, uint32_t level) const noexcept {
   const dsp::FrameTableView& v = table_->view();
   if (!liveActive()) return dsp::readFrameTableReference(v, phase, u, level);
-  const auto mode = static_cast<dsp::WarpMode>(std::min<uint32_t>(live_.warpMode, dsp::kWarpModeCount - 1));
-  const dsp::WarpTaps<double> t = dsp::warpPhase(mode, dsp::syncPhase(phase, live_.sync), live_.warp);
+  const dsp::Shaping sh = live_.shaping();
+  const dsp::WarpTaps<double> t = dsp::shapedTaps(sh, phase);
   double x = dsp::readFrameTableReference(v, t.a, u, level);
   if (t.mixB != 0.0) x = (1.0 - t.mixB) * x + t.mixB * dsp::readFrameTableReference(v, t.b, u, level);
-  return dsp::foldValue(x, live_.fold);
+  return dsp::shapeValue(x, dsp::valueShape(sh.fold, sh.drive, sh.bias));
 }
 
 std::span<const float> Heard::frame(uint32_t f) const {

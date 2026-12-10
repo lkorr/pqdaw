@@ -4656,3 +4656,18 @@ the high notes are brighter, the low-note waveform band-limited instead of the s
 at the bottom of the range; (b) Phase mode's static bake goes full-band (pitch-independent timbre, Print exact
 everywhere; a baked ↔ live switch then changes the high notes, and the bake is slower — 16 … 64× resolution); (c) Print
 writes the frame of the level the lowest sounding voice reads (exact around that note, duller below it). Taken: (a).
+
+## Q?-WT.3-a · which extra wave shapers
+Context: "add more wave warping knobs beyond sync, fold and warp … a few more staple important waveshapers". Warp
+already has bend, mirror and pulse width as modes. A shaper here must be baked off-thread, run per sample at audio
+rate (TX.mod-all), stay alias-sane in both, and show exactly as it sounds (TMM.16). Taken: (1) **phase distortion**
+`pd` −1 … 1 (Casio CZ's / Vital's "squeeze": a + pd·sin(2πa)/2π on each tap — smooth, periodic, no new breakpoint);
+(2) **drive** 0 … 1 (tanh saturation after the fold, gain 0 … 16: Serum's remap / every synth's distortion); (3) **bias**
+−1 … 1 (the offset into fold and drive — the Buchla folder's symmetry, even harmonics; DC-free at silence; does nothing
+while fold and drive are 0, so the TX.mod-all sweep lists it). Not taken: **quantise / bit-reduce** and **rectify /
+flip** — their steps and corners fall at phases that depend on the waveform, which neither the bake's analytic
+corrections nor the live residuals can place, so they would alias (a smooth "soft staircase" would be honest but is not
+what the names promise); **FM / AM / RM from another source** — needs a second table input (a structural change).
+Measured alias at a 2 kHz full-depth sweep (vs the 64× reference): pd −64 / −71 / −77 dBFS at ×4 / ×8 / ×16 (its auto
+×16), drive −90 / −102, bias −96 / −110 (×4 / ×8). Options: add quantise as a smooth staircase; FM later with a second
+input. Say if a different set is wanted.

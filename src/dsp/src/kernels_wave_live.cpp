@@ -249,7 +249,7 @@ double readPairD(const float* data, const PickD& pk, const LiveLevels& lv, doubl
 using Taps = LiveTaps;
 
 // The warp's taps at ψ ∈ [0, 1] with their slopes; side −1 / +1 picks the left / right branch at a breakpoint.
-Taps tapsAt(WarpMode mode, double psi, double warp, int side) noexcept {
+Taps warpTapsAt(WarpMode mode, double psi, double warp, int side) noexcept {
   Taps t;
   t.a = t.b = psi;
   if (warp == 0.0) return t;
@@ -282,6 +282,40 @@ Taps tapsAt(WarpMode mode, double psi, double warp, int side) noexcept {
   }
   return t;
 }
+// WT.3: then phase distortion on each tap (its slope multiplies the tap's slopes).
+Taps tapsAt(WarpMode mode, double psi, double warp, int side, double pd = 0.0) noexcept {
+  Taps t = warpTapsAt(mode, psi, warp, side);
+  if (pd == 0.0) return t;
+  constexpr double k2Pi = 2.0 * std::numbers::pi;
+  const double ga = 1.0 + pd * std::cos(k2Pi * t.a), gb = 1.0 + pd * std::cos(k2Pi * t.b);
+  t.dadp = std::sin(k2Pi * t.a) / k2Pi;
+  t.a = pdPhase(t.a, pd);
+  t.b = pdPhase(t.b, pd);
+  t.da *= ga;
+  t.dadw *= ga;
+  t.db *= gb;
+  return t;
+}
+
+// WT.3: the value stage (wave_warp.h shapeValue) with its derivative dy/dv.
+double valueStageD(const ValueShape& vs, double v, double* dydv) noexcept {
+  if (vs.identity()) {
+    if (dydv) *dydv = 1.0;
+    return v;
+  }
+  double u = v + vs.bias, d = 1.0;
+  if (vs.fold.theta != 0.0) {
+    d *= vs.fold.theta * std::cos(vs.fold.theta * u) * vs.fold.norm;
+    u = std::sin(vs.fold.theta * u) * vs.fold.norm;
+  }
+  if (vs.gain != 0.0) {
+    const double t = std::tanh(vs.gain * u);
+    d *= vs.gain * (1.0 - t * t) * vs.gainNorm;
+    u = t * vs.gainNorm;
+  }
+  if (dydv) *dydv = d;
+  return u - vs.offset;
+}
 
 double clampD(double v, double lo, double hi) noexcept { return v >= lo ? (v <= hi ? v : hi) : lo; }
 
@@ -307,11 +341,15 @@ double liveRead(const FrameTableView& t, float position, const LiveLevels& lv, d
   return readPairD(t.data, pickD(t, position), lv, phase, slope);
 }
 
-LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side) noexcept {
-  return tapsAt(mode, psi, clampD(warp, -1.0, 1.0), side);
+LiveTaps liveTaps(WarpMode mode, double psi, double warp, int side, double pd) noexcept {
+  return tapsAt(mode, psi, clampD(warp, -1.0, 1.0), side, clampD(pd, -1.0, 1.0));
 }
 
-double liveSpeedScale(double fold) noexcept { return kLiveBandScale * (1.0 + kFoldMaxTheta * clampD(fold, 0.0, 1.0)); }
+double liveSpeedScale(double fold, double drive, double bias) noexcept {
+  const double f = clampD(fold, 0.0, 1.0), g = kDriveMaxGain * clampD(drive, 0.0, 1.0);
+  const double b = f != 0.0 || g != 0.0 ? std::fabs(clampD(bias, -1.0, 1.0)) : 0.0;
+  return kLiveBandScale * (1.0 + kFoldMaxTheta * f * (1.0 + b)) * (1.0 + g);
+}
 
 float liveRepIncrement(const FrameTableView& t, float baseInc) noexcept {
   return _mm_cvtss_f32(S1::gather(t.bucketTop, detail::ft::levelBucket<S1>(_mm_set_ss(baseInc))));
@@ -321,12 +359,12 @@ double liveValueAtPsi(const FrameTableView& t, float position, const LiveControl
                       int side, double* dydpsi, double speedA, double speedB) noexcept {
   const double warp = clampD(c.warp, -1.0, 1.0), fold = clampD(c.fold, 0.0, 1.0), sync = clampD(c.sync, 0.0, 1.0);
   const double s = 1.0 + (kSyncMaxRatio - 1.0) * sync;
-  const Taps tp = tapsAt(c.mode, psi, warp, side);
+  const Taps tp = tapsAt(c.mode, psi, warp, side, clampD(c.pd, -1.0, 1.0));
   const PickD pk = pickD(t, position);
   double xa = 0, xb = 0;
-  const double lvInc = liveRepIncrement(t, static_cast<float>(inc)) * liveSpeedScale(fold);
+  const double lvInc = liveRepIncrement(t, static_cast<float>(inc)) * liveSpeedScale(c);
   if (speedA < 0.0) speedA = lvInc * s * std::fabs(tp.da);
-  if (speedB < 0.0) speedB = lvInc * s;
+  if (speedB < 0.0) speedB = lvInc * s * std::fabs(tp.db);  // (|db| = 1 without phase distortion)
   const double va = readPairD(t.data, pk, liveLevels(t, static_cast<float>(speedA)), tp.a, &xa);
   double v = va, dv = xa * tp.da;
   if (tp.m != 0.0) {
@@ -334,14 +372,9 @@ double liveValueAtPsi(const FrameTableView& t, float position, const LiveControl
     v = (1.0 - tp.m) * va + tp.m * vb;
     dv = (1.0 - tp.m) * xa * tp.da + tp.m * xb * tp.db;
   }
-  const double theta = kFoldMaxTheta * fold;
-  double y = v, dy = dv;
-  if (theta != 0.0) {
-    const double norm = theta < 0.5 * kPi ? 1.0 / std::sin(theta) : 1.0;
-    y = std::sin(theta * v) * norm;
-    dy = theta * std::cos(theta * v) * norm * dv;
-  }
-  if (dydpsi) *dydpsi = dy;
+  double g = 1.0;
+  const double y = valueStageD(valueShape(fold, clampD(c.drive, 0.0, 1.0), clampD(c.bias, -1.0, 1.0)), v, &g);
+  if (dydpsi) *dydpsi = g * dv;
   return y;
 }
 
@@ -360,13 +393,13 @@ double liveValue(const FrameTableView& t, float position, const LiveControls& c,
 double liveMirrorCrossing(const FrameTableView& t, float position, const LiveControls& c, double psi, bool toPositive,
                           double speedA, double speedB) noexcept {
   const PickD pk = pickD(t, position);
-  const double xa = readPairD(t.data, pk, liveLevels(t, static_cast<float>(speedA)), psi, nullptr);
+  const double pd = clampD(c.pd, -1.0, 1.0);  // WT.3: the taps through phase distortion
+  const double xa = readPairD(t.data, pk, liveLevels(t, static_cast<float>(speedA)), pdPhase(psi, pd), nullptr);
   const LiveLevels lb = liveLevels(t, static_cast<float>(speedB));
-  const double bPos = 0.5 - std::fabs(psi - 0.5), bNeg = 0.5 + std::fabs(psi - 0.5);
+  const double bPos = pdPhase(0.5 - std::fabs(psi - 0.5), pd), bNeg = pdPhase(0.5 + std::fabs(psi - 0.5), pd);
   const double xbp = readPairD(t.data, pk, lb, bPos, nullptr), xbn = readPairD(t.data, pk, lb, bNeg, nullptr);
-  const double theta = kFoldMaxTheta * clampD(c.fold, 0.0, 1.0);
-  double fp = 1.0;  // fold′ at v = x(a) (the mix is 0 at the crossing)
-  if (theta != 0.0) fp = theta * std::cos(theta * xa) * (theta < 0.5 * kPi ? 1.0 / std::sin(theta) : 1.0);
+  double fp = 1.0;  // the value stage's slope at v = x(a) (the mix is 0 at the crossing)
+  (void)valueStageD(valueShape(clampD(c.fold, 0.0, 1.0), clampD(c.drive, 0.0, 1.0), clampD(c.bias, -1.0, 1.0)), xa, &fp);
   return (toPositive ? 1.0 : -1.0) * (xbp + xbn - 2.0 * xa) * fp;
 }
 
@@ -390,6 +423,51 @@ double shapeCurve(const FrameTableView& t, float position, const LiveLevels& lv,
 
 namespace {
 
+// WT.3 (wave_warp.h): the value stage's core per lane — the fold (θ = 0: off) then the drive (g = 0: off). The norms:
+// 1/sin θ below θ = π/2 (the soft fold), 1/tanh g.
+template <class S>
+__forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typename S::F g, bool foldOn,
+                                       bool driveOn) noexcept {
+  using F = typename S::F;
+  if (foldOn) {
+    const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
+    const F norm = S::select(soft, S::div(S::set(1.0f), S::exactSin(theta)), S::set(1.0f));
+    u = S::select(S::eq(theta, S::zero()), u, S::mul(S::exactSin(S::mul(theta, u)), norm));
+  }
+  if (driveOn) {
+    const F off = S::eq(g, S::zero());
+    const F gn = S::div(S::set(1.0f), S::exactTanh(S::select(off, S::set(1.0f), g)));
+    u = S::select(off, u, S::mul(S::exactTanh(S::mul(g, u)), gn));
+  }
+  return u;
+}
+// The whole value stage: core(v + bias) − core(bias) (the bias only with biasOn).
+template <class S>
+__forceinline typename S::F valueStageS(typename S::F v, typename S::F theta, typename S::F g, typename S::F bias,
+                                        bool foldOn, bool driveOn, bool biasOn) noexcept {
+  if (!biasOn) return valueCoreS<S>(v, theta, g, foldOn, driveOn);
+  return S::sub(valueCoreS<S>(S::add(v, bias), theta, g, foldOn, driveOn), valueCoreS<S>(bias, theta, g, foldOn, driveOn));
+}
+// The value stage's band spread (wave_live.h liveSpeedScale without kLiveBandScale): (1 + θ·(1 + |bias|))·(1 + g).
+template <class S>
+__forceinline typename S::F valueSpreadS(typename S::F theta, typename S::F g, typename S::F bias) noexcept {
+  return S::mul(S::fma(theta, S::add(S::set(1.0f), S::abs(bias)), S::set(1.0f)), S::add(S::set(1.0f), g));
+}
+// Phase distortion of a tap: a + pd·sin(2πa)/(2π); *slope = 1 + pd·cos(2πa); *dadp = sin(2πa)/(2π).
+template <class S>
+__forceinline typename S::F pdTapS(typename S::F a, typename S::F pd, typename S::F* slope,
+                                   typename S::F* dadp) noexcept {
+  using F = typename S::F;
+  constexpr float k2Pi = static_cast<float>(2.0 * std::numbers::pi);
+  const F x = S::mul(a, S::set(k2Pi));
+  const F sn = S::exactSin(x);
+  const F cs = S::exactSin(S::add(x, S::set(static_cast<float>(0.5 * std::numbers::pi))));
+  *slope = S::fma(pd, cs, S::set(1.0f));
+  const F d = S::mul(sn, S::set(1.0f / k2Pi));
+  if (dadp != nullptr) *dadp = d;
+  return S::fma(pd, d, a);
+}
+
 // The static live read for the bake (wave_live.h liveRenderStatic): the kernel's steps without state, 8 phases at a
 // time, frame `frame` of `t`, levels from the representative base increment.
 template <WarpMode M>
@@ -401,9 +479,14 @@ void renderStaticT(const FrameTableView& t, uint32_t frame, const LiveControls& 
   const F half = S::set(0.5f);
   const F warp = S::set(static_cast<float>(clampD(c.warp, -1.0, 1.0)));
   const float foldV = static_cast<float>(clampD(c.fold, 0.0, 1.0));
+  const float driveV = static_cast<float>(clampD(c.drive, 0.0, 1.0)), biasV = static_cast<float>(clampD(c.bias, -1.0, 1.0));
+  const float pdV = static_cast<float>(clampD(c.pd, -1.0, 1.0));
   const F s = S::set(static_cast<float>(1.0 + (kSyncMaxRatio - 1.0) * clampD(c.sync, 0.0, 1.0)));
   const F theta = S::set(foldV * static_cast<float>(kFoldMaxTheta));
-  const F scale = S::set(static_cast<float>(liveSpeedScale(foldV)));
+  const F gain = S::set(driveV * static_cast<float>(kDriveMaxGain));
+  const F biasF = S::set(biasV), pdF = S::set(pdV);
+  const bool foldOn = foldV != 0.0f, driveOn = driveV != 0.0f, biasOn = biasV != 0.0f && (foldOn || driveOn);
+  const F scale = S::set(static_cast<float>(liveSpeedScale(foldV, driveV, biasV)));
   const F rate = S::mul(S::set(incRep), s);
   for (uint32_t i = 0; i < n; i += 8) {
     alignas(32) float ph[8];
@@ -429,17 +512,20 @@ void renderStaticT(const FrameTableView& t, uint32_t frame, const LiveControls& 
       slopeA = S::select(lo, S::div(half, pw), S::div(half, S::sub(S::set(1.0f), pw)));
       ta = S::select(lo, S::mul(psi, slopeA), S::fma(S::sub(psi, pw), slopeA, half));
     }
+    F slopeB = S::set(1.0f);
+    if (pdV != 0.0f) {  // WT.3: phase distortion on each tap
+      F g = S::zero();
+      ta = pdTapS<S>(ta, pdF, &g, nullptr);
+      slopeA = S::mul(slopeA, g);
+      if constexpr (M == WarpMode::Mirror) tb = pdTapS<S>(tb, pdF, &slopeB, nullptr);
+    }
     F v = readPair<S>(t.data, levelsFor<S>(t, S::mul(S::mul(rate, slopeA), scale)), ta, pk);
     if constexpr (M == WarpMode::Mirror)
       if (S::any(S::ne(mix, S::zero()))) {
-        const F vb = readPair<S>(t.data, levelsFor<S>(t, S::mul(rate, scale)), tb, pk);
+        const F vb = readPair<S>(t.data, levelsFor<S>(t, S::mul(S::mul(rate, S::abs(slopeB)), scale)), tb, pk);
         v = S::fma(mix, S::sub(vb, v), v);
       }
-    F y = v;
-    if (foldV != 0.0f) {
-      const F norm = foldV * kFoldMaxTheta < 0.5 * kPi ? S::div(S::set(1.0f), S::exactSin(theta)) : S::set(1.0f);
-      y = S::mul(S::exactSin(S::mul(theta, v)), norm);
-    }
+    const F y = valueStageS<S>(v, theta, gain, biasF, foldOn, driveOn, biasOn);
     alignas(32) float res[8];
     S::store(res, y);
     for (uint32_t l = 0; l < 8 && i + l < n; ++l) out[i + l] = res[l];
@@ -450,7 +536,7 @@ void renderStaticT(const FrameTableView& t, uint32_t frame, const LiveControls& 
 
 void liveRenderStatic(const FrameTableView& t, uint32_t frame, const LiveControls& c, float incRep,
                       const float* phase, uint32_t n, float* out) noexcept {  // RT-safe
-  switch (c.warp == 0.0 ? WarpMode::Bend : c.mode) {
+  switch (c.warp == 0.0 ? WarpMode::Bend : c.mode) {  // (WT.3: pd and the value stage in each)
     case WarpMode::Bend: renderStaticT<WarpMode::Bend>(t, frame, c, incRep, phase, n, out); break;
     case WarpMode::Mirror: renderStaticT<WarpMode::Mirror>(t, frame, c, incRep, phase, n, out); break;
     default: renderStaticT<WarpMode::PulseWidth>(t, frame, c, incRep, phase, n, out); break;
@@ -463,13 +549,21 @@ namespace {
 // ---- wavetable_live ---------------------------------------------------------------------------------------------
 constexpr uint32_t kFadeChunk = kFrameTableFadeChunk;
 
+// The kernel's inputs: phase 0, position 1, warp 2, fold 3, sync 4, mode 5, corr 6, pd 7, drive 8, bias 9 (WT.3).
+// The controls and their slots in WavetableLiveState::prevCtl:
+enum : uint32_t { kCtlWarp, kCtlFold, kCtlSync, kCtlPd, kCtlDrive, kCtlBias, kCtlCount };
+constexpr uint32_t kCtlIn[kCtlCount] = {2, 3, 4, 7, 8, 9};
+constexpr uint32_t kLiveInputs = 10;
+constexpr bool isConstInput(uint32_t i) noexcept { return i == 5 || i == 6; }
+
 struct LiveArgs {
-  const float* in[5];  // phase, position, warp, fold, sync (at the run's first frame)
-  uint32_t spl;        // Spl bits of in[0..4]
+  const float* in[kLiveInputs];  // at the run's first frame (the consts as given)
+  uint32_t spl;        // Spl bits of in[]
   uint32_t f0;         // the run's first frame in the block
   uint32_t total;      // the block's frames (the param ramps' length)
   bool last;           // the run ends the block: the controls' block values become the previous ones
   bool foldOn;         // fold may be non-zero this block
+  bool pdOn, driveOn, biasOn;  // WT.3: likewise (each costs its sines / tanh only then)
   float os;            // the region's factor (the base increment = os × the increment here)
 };
 
@@ -489,8 +583,8 @@ inline void stampEvent(WavetableLiveState& st, uint32_t lane, double d, double j
 void laneEvents(const FrameTableView& t, WavetableLiveState& st, uint32_t lane, WarpMode mode, float phi,
                 float prevPhi, float psi, float prevPsi, bool wrapped, float s, float warp, float fold, float inc,
                 float position, float psiRate, float speedA, float speedB, float prevSpeedA,
-                float prevSpeedB, float dW, float psiRate0) noexcept {
-  const LiveControls c{mode, warp, fold, (static_cast<double>(s) - 1.0) / (kSyncMaxRatio - 1.0)};
+                float prevSpeedB, float dW, float psiRate0, float pd, float drive, float bias) noexcept {
+  const LiveControls c{mode, warp, fold, (static_cast<double>(s) - 1.0) / (kSyncMaxRatio - 1.0), pd, drive, bias};
   const double sd = s;
   const double psiRateIn = psiRate;  // ψ per sample
   if (mode == WarpMode::Mirror && dW != 0.0f && (warp > 0.0f) != (warp - dW > 0.0f)) {
@@ -616,8 +710,9 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
   {
     // A lane without a previous sample ramps from its first value (its previous-block values are not its own).
     const F primed0 = S::load(st.primed);
-    for (int c = 0; c < 3; ++c)
-      if (splBit(a.spl, 2 + c)) S::store(st.prevCtl[c], S::select(primed0, S::load(st.prevCtl[c]), S::load(a.in[2 + c])));
+    for (uint32_t c = 0; c < kCtlCount; ++c)
+      if (splBit(a.spl, kCtlIn[c]))
+        S::store(st.prevCtl[c], S::select(primed0, S::load(st.prevCtl[c]), S::load(a.in[kCtlIn[c]])));
   }
   for (uint32_t f = 0; f < n; ++f) {
     const size_t o = static_cast<size_t>(f) * W;
@@ -625,8 +720,8 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
     const F phi = S::load(a.in[0] + (splBit(a.spl, 0) ? 0 : o));
     const F prevPhi = S::load(st.prevPhase);
     const float rampT = static_cast<float>(a.f0 + f + 1) / static_cast<float>(a.total);
-    const F warp = control<S>(a.in[2], splBit(a.spl, 2), st.prevCtl[0], primed, f, rampT, -1.0f, 1.0f);
-    const F sync = control<S>(a.in[4], splBit(a.spl, 4), st.prevCtl[2], primed, f, rampT, 0.0f, 1.0f);
+    const F warp = control<S>(a.in[2], splBit(a.spl, 2), st.prevCtl[kCtlWarp], primed, f, rampT, -1.0f, 1.0f);
+    const F sync = control<S>(a.in[4], splBit(a.spl, 4), st.prevCtl[kCtlSync], primed, f, rampT, 0.0f, 1.0f);
     // The increment estimate (as the readers): the smaller of the last two wrapped |Δφ|.
     const F dl = detail::ft::phaseDelta<S>(phi, prevPhi);
     const F inc = S::min(dl, S::load(st.prevDelta));
@@ -670,45 +765,60 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
                                 S::mul(S::sub(psi, S::set(1.0f)), S::mul(S::mul(slopeA, slopeA), S::set(2.0f))));
       dadw = S::mul(dadpw, S::set(static_cast<float>(-(0.5 - kPulseMinWidth))));
     }
+    // WT.3: phase distortion on each tap: a → a + pd·sin(2πa)/(2π); its slope multiplies a′ and ∂a/∂w, and a moving pd
+    // moves the read by ∂a/∂pd·Δpd.
+    F pd = S::zero(), dadp = S::zero(), slopeB = S::set(1.0f), dP = S::zero();
+    if (a.pdOn) {
+      pd = control<S>(a.in[7], splBit(a.spl, 7), st.prevCtl[kCtlPd], primed, f, rampT, -1.0f, 1.0f);
+      F g = S::zero();
+      ta = pdTapS<S>(ta, pd, &g, &dadp);
+      slopeA = S::mul(slopeA, g);
+      dadw = S::mul(dadw, g);
+      if constexpr (M == WarpMode::Mirror) tb = pdTapS<S>(tb, pd, &slopeB, nullptr);
+      dP = S::select(primed, S::sub(pd, S::load(st.prevP)), S::zero());
+      S::store(st.prevP, pd);
+    } else {
+      S::store(st.prevP, S::zero());  // (pd is 0 while off: a later block starts from there)
+    }
     // ψ per sample: φ's increment times s, plus what a moving s adds (φ·Δs), and the warp's own motion (∂a/∂w·Δw).
     const F dS = S::select(primed, S::sub(s, S::load(st.prevS)), S::zero());
     const F dW = S::select(primed, S::sub(warp, S::load(st.prevW)), S::zero());
     S::store(st.prevS, s);
     S::store(st.prevW, warp);
     const F rate = S::fma(phi, dS, S::mul(incDir, s));  // signed: ψ per sample
-    F fold = S::zero(), theta = S::zero();
+    F fold = S::zero(), theta = S::zero(), drive = S::zero(), gain = S::zero(), bias = S::zero();
     // The read's band (wave_live.h "Level choice"): base-rate speeds from the representative increment of the base
-    // level, scaled by kLiveBandScale and the fold's spread (1 + θ).
+    // level, scaled by kLiveBandScale and the value stage's spread ((1 + θ·(1 + |bias|))·(1 + g); WT.3).
     F lvScale = S::set(static_cast<float>(kLiveBandScale));
     if (a.foldOn) {
-      fold = control<S>(a.in[3], splBit(a.spl, 3), st.prevCtl[1], primed, f, rampT, 0.0f, 1.0f);
+      fold = control<S>(a.in[3], splBit(a.spl, 3), st.prevCtl[kCtlFold], primed, f, rampT, 0.0f, 1.0f);
       theta = S::mul(fold, S::set(static_cast<float>(kFoldMaxTheta)));
-      lvScale = S::mul(lvScale, S::add(S::set(1.0f), theta));
     }
+    if (a.driveOn) {
+      drive = control<S>(a.in[8], splBit(a.spl, 8), st.prevCtl[kCtlDrive], primed, f, rampT, 0.0f, 1.0f);
+      gain = S::mul(drive, S::set(static_cast<float>(kDriveMaxGain)));
+    }
+    if (a.biasOn) bias = control<S>(a.in[9], splBit(a.spl, 9), st.prevCtl[kCtlBias], primed, f, rampT, -1.0f, 1.0f);
+    if (a.foldOn || a.driveOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
     const F incRep = S::gather(t.bucketTop, detail::ft::levelBucket<S>(S::mul(inc, osF)));
     const F rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));  // base-rate ψ per sample (signed)
     // A tap's level speed: |a′·ψ′ + ∂a/∂w·Δw| (analytic: smooth except where a′ jumps, which the corrections
     // handle), scaled by the band headroom and the fold's spread.
-    const F speedA = S::mul(S::abs(S::fma(S::mul(dadw, dW), osF, S::mul(rateRep, slopeA))), lvScale);
+    const F speedA =
+        S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
     const Lv<S> lvA = levelsFor<S>(t, speedA);
     const Pick<S> pk = posSpl ? pkSpl : pickFrames<S>(t, S::load(a.in[1] + o));
     F v = readPair<S>(t.data, lvA, ta, pk);
     F speedB = S::zero();
     if constexpr (M == WarpMode::Mirror) {
-      speedB = S::mul(S::abs(rateRep), lvScale);
+      speedB = S::mul(S::abs(S::mul(rateRep, slopeB)), lvScale);
       if (S::any(S::ne(mix, S::zero()))) {
         const F vb = readPair<S>(t.data, levelsFor<S>(t, speedB), tb, pk);
         v = S::fma(mix, S::sub(vb, v), v);
       }
     }
-    F y = v;
-    if (a.foldOn) {
-      const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * kPi)));
-      const F norm = S::select(soft, S::div(S::set(1.0f), S::exactSin(theta)), S::set(1.0f));
-      const F folded = S::mul(S::exactSin(S::mul(theta, v)), norm);
-      y = S::select(S::eq(theta, S::zero()), v, folded);
-    }
+    const F y = valueStageS<S>(v, theta, gain, bias, a.foldOn, a.driveOn, a.biasOn && (a.foldOn || a.driveOn));
     if constexpr (kCorr) {
       float* slot = st.ring[st.ringPos];
       S::store(slot, S::add(S::load(slot), y));
@@ -730,7 +840,10 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
       if (S::any(ev)) {
         alignas(32) float m[8], vPhi[8], vPrevPhi[8], vPsi[8], vPrevPsi[8], vWrap[8], vS[8], vWarp[8], vFold[8], vInc[8],
             vPos[8], vSa[8], vSb[8];
-        alignas(32) float vRate[8], vPsa[8], vPsb[8], vDw[8], vDir[8];
+        alignas(32) float vRate[8], vPsa[8], vPsb[8], vDw[8], vDir[8], vPd[8], vDrive[8], vBias[8];
+        S::store(vPd, pd);
+        S::store(vDrive, drive);
+        S::store(vBias, bias);
         S::store(vDw, dW);
         S::store(vDir, S::mul(incDir, s));  // ψ's rate at φ = 0 (its sign: φ's direction)
         S::store(vSa, speedA);
@@ -753,7 +866,7 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
           if (std::bit_cast<uint32_t>(m[l]) != 0)
             laneEvents(t, st, l, M, vPhi[l], vPrevPhi[l], vPsi[l], vPrevPsi[l], std::bit_cast<uint32_t>(vWrap[l]) != 0,
                        vS[l], vWarp[l], vFold[l], vInc[l], vPos[l], vRate[l], vSa[l], vSb[l], vPsa[l], vPsb[l], vDw[l],
-                       vDir[l]);
+                       vDir[l], vPd[l], vDrive[l], vBias[l]);
       }
       float* outSlot = st.ring[(st.ringPos + kD) & (kRing - 1)];
       S::store(out + o, S::load(outSlot));
@@ -774,8 +887,8 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
     // param ramp, TX.smooth, feeds a moving param per sample, then the param itself again once it rests): the last
     // frame's value, so the next param-rate block continues from where the ramp ended instead of jumping back to the
     // value before it (a click at the end of every knob move or lane step on a live control).
-    for (int c = 0; c < 3; ++c)
-      S::store(st.prevCtl[c], S::load(a.in[2 + c] + (splBit(a.spl, 2 + c) ? 0 : static_cast<size_t>(n - 1) * W)));
+    for (uint32_t c = 0; c < kCtlCount; ++c)
+      S::store(st.prevCtl[c], S::load(a.in[kCtlIn[c]] + (splBit(a.spl, kCtlIn[c]) ? 0 : static_cast<size_t>(n - 1) * W)));
   }
 }
 
@@ -789,8 +902,8 @@ void liveSpan(const FrameTableSlot::Entry& newest, WavetableLiveState& s, const 
   while (f0 < n) {
     const FrameTableFade fd = frameTableFade(&newest, s, fadeFrames);
     LiveArgs a = a0;
-    for (int i = 0; i < 5; ++i)
-      if (!splBit(a.spl, static_cast<uint32_t>(i))) a.in[i] += static_cast<size_t>(f0) * W;
+    for (uint32_t i = 0; i < kLiveInputs; ++i)
+      if (!isConstInput(i) && !splBit(a.spl, i)) a.in[i] += static_cast<size_t>(f0) * W;
     a.f0 += f0;
     float* o = out + static_cast<size_t>(f0) * W;
     if (fd.from == nullptr) {
@@ -827,13 +940,17 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   const auto& slot = *static_cast<const FrameTableSlot*>(k.resource);
   const FrameTableSlot::Entry& e = *slot.acquire();
   LiveArgs a;
-  for (int i = 0; i < 5; ++i) a.in[i] = k.in[i];
+  for (uint32_t i = 0; i < kLiveInputs; ++i) a.in[i] = k.in[i];
   a.spl = k.splMask;
   a.f0 = 0;
   a.total = k.frames;
   a.last = true;
   // Fold costs two sines per sample: skipped while it is a param that is 0 now and was 0 before.
-  a.foldOn = !(splBit(k.splMask, 3) && allZero(k.in[3], L) && allZero(s.prevCtl[1], L));
+  a.foldOn = !(splBit(k.splMask, 3) && allZero(k.in[3], L) && allZero(s.prevCtl[kCtlFold], L));
+  // WT.3: phase distortion, drive and bias likewise: a shaper at 0 (a const 0 when it is not live) costs nothing.
+  a.pdOn = !(splBit(k.splMask, 7) && allZero(k.in[7], L) && allZero(s.prevCtl[kCtlPd], L));
+  a.driveOn = !(splBit(k.splMask, 8) && allZero(k.in[8], L) && allZero(s.prevCtl[kCtlDrive], L));
+  a.biasOn = !(splBit(k.splMask, 9) && allZero(k.in[9], L) && allZero(s.prevCtl[kCtlBias], L));
   const uint32_t os = liveFactor(s.sampleRate, e.view);
   a.os = static_cast<float>(os);
   const float modeF = k.in[5][0];

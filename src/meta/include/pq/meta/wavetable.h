@@ -12,8 +12,10 @@
 //            position  0 … 1: where between the keyframes the table is read (the vertical slider)
 //            fold      0 … 1   ┐ bakeable: a static value is baked into the table (dsp/wave_warp.h formulas); a drag
 //            warp     −1 … 1   │ rebuilds the table off-thread and crossfades it in, never a compile. TMM.8: a
-//            sync      0 … 1   ┘ modulated one (a lane, a wire, a macro) runs on the live path (TX.mod-all: in
-//                                  either mode)
+//            sync      0 … 1   │ modulated one (a lane, a wire, a macro) runs on the live path (TX.mod-all: in
+//            pd       −1 … 1   │ either mode). WT.3, the face's shaping section: pd (phase distortion), drive
+//            drive     0 … 1   │ (tanh saturation) and bias (the fold's / drive's symmetry: even harmonics; nothing
+//            bias     −1 … 1   ┘ while fold and drive are 0) — wave_warp.h pdPhase / shapeValue; all bakeable
 //   settings mode      0 Phase, 1 Shape (TMM.8)
 //            warpMode  0 Bend, 1 Mirror, 2 Pulse width (dsp::WarpMode)
 //            os        TMM.8: the live path's / Shape mode's oversampling: 0 auto, 1 … 4 = ×2 / ×4 / ×8 / ×16
@@ -58,17 +60,23 @@ const Type& wavetableType() noexcept;
 
 // Indices into the type's specs.
 enum WavetableInput : uint32_t { kWtInX = 0, kWtInPos = 1 };
-enum WavetableParam : uint32_t { kWtPhase = 0, kWtPosition = 1, kWtFold = 2, kWtWarp = 3, kWtSync = 4 };
+enum WavetableParam : uint32_t {
+  kWtPhase = 0, kWtPosition = 1, kWtFold = 2, kWtWarp = 3, kWtSync = 4,
+  kWtPd = 5, kWtDrive = 6, kWtBias = 7  // WT.3
+};
 enum WavetableSetting : uint32_t { kWtMode = 0, kWtWarpMode = 1, kWtOversampling = 2 };
 // TMM.8: the factor of the live path's / Shape mode's oversample region for these settings and modulated params:
 // the `os` setting (1 … 4 = ×2 … ×16), or auto (0): Shape mode ×2 with nothing modulated; otherwise ×16 with a
 // modulated warp or sync, ×8 for fold alone (measured: tests/dsp/test_wave_live.cpp, QUESTIONS TMM.8).
 uint32_t wavetableOversampling(std::span<const double> settings, std::span<const uint8_t> modulated) noexcept;
 inline constexpr uint32_t kWtDefaultFrames = 64;
-// TMM.16: which of fold / warp / sync the live path applies on top of the table (not baked into it) for these
-// settings and modulated params: bits kWtLiveFold | kWtLiveWarp | kWtLiveSync (sync whenever warp: it comes first),
-// in either mode (TX.mod-all). The face draws the table with these applied.
+// TMM.16: which shaping controls the live path applies on top of the table (not baked into it) for these settings
+// and modulated params, in either mode (TX.mod-all). The face draws the table with these applied. The live path reads
+// the table it is given, so a live stage takes every stage applied before it in the read (phase stages: sync → warp
+// → pd) or after it (the value stage: bias, fold, drive) along — the baked ones would otherwise be applied out of
+// order: a live warp takes sync along; WT.3: a live pd takes warp and sync; any live value control takes all three.
 inline constexpr uint8_t kWtLiveFold = 1, kWtLiveWarp = 2, kWtLiveSync = 4;
+inline constexpr uint8_t kWtLivePd = 8, kWtLiveDrive = 16, kWtLiveBias = 32;  // WT.3
 uint8_t wavetableLiveControls(std::span<const double> settings, std::span<const uint8_t> modulated) noexcept;
 
 // The data in C++ form (the face's editing tools build it; the file keeps it as a DataValue record):
@@ -102,7 +110,8 @@ std::string wavetableDataProblem(const DataValue& v);  // "" = valid
 // The default data: one sine keyframe at position 0.
 DataPtr wavetableDefaultData();
 
-// WT.2 "Print": the table as it plays with its static shaping (every bakeable param: fold / warp / sync, at `params`)
+// WT.2 "Print": the table as it plays with its static shaping (every bakeable param: fold / warp / sync / pd / drive /
+// bias, at `params`)
 // baked in, as data that needs none: one keyframe per dense frame, at the dense frame's position (one keyframe for a
 // one-frame table), each the baked frame's spectrum (harmonics 0 … 1023: FrameTableBuilder::frameSpectrum) as a
 // 2048-sample cycle; `frames` = the dense count, gaps Crossfade (unused: every dense frame sits on a keyframe),

@@ -47,6 +47,10 @@ Jet sin(Jet a) {
   const double s = std::sin(a.v), c = std::cos(a.v);
   return {s, c * a.d1, -s * a.d1 * a.d1 + c * a.d2};
 }
+Jet tanh(Jet a) {  // WT.3 (the drive): t′ = 1 − t², t″ = −2t·(1 − t²)
+  const double t = std::tanh(a.v), d = 1.0 - t * t;
+  return {t, d * a.d1, -2.0 * t * d * a.d1 * a.d1 + d * a.d2};
+}
 
 // The 6 weights of the interpolator at fraction x for y_{−2} … y_3 (frame_table_ops.h).
 void interpWeights(double x, double* w) noexcept {
@@ -490,9 +494,9 @@ Status FrameTableBuilder::Impl::ensureLive() {
 // (≈ 3× faster than one scalar transform per frame and level, which was 70 % of the build).
 void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTable& out) {
   const FrameBake& b = spec.bake;
-  const LiveControls c{b.warpMode, b.warp, b.fold, b.sync};
+  const LiveControls c{b.warpMode, b.warp, b.fold, b.sync, b.pd, b.drive, b.bias};
   const double s = 1.0 + (kSyncMaxRatio - 1.0) * static_cast<double>(b.sync);
-  const double scale = liveSpeedScale(b.fold);
+  const double scale = liveSpeedScale(c);
   double liveBp[kMaxBreakpoints];
   const uint32_t numLiveBp = warpBreakpoints(b.warpMode, b.warp, b.sync, liveBp, kMaxBreakpoints);
   const FrameTableView& src = liveSrc.view();
@@ -523,8 +527,9 @@ void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTa
           }
           double gl = 0, gr = 0;
           auto sideF = [&](double psi, int sd, double& slope) {
-            const LiveTaps tp = liveTaps(b.warpMode, psi, b.warp, sd);
-            return liveValueAtPsi(fv, 0.0f, c, psi, e, sd, &slope, e * s * std::fabs(tp.da) * scale, e * s * scale);
+            const LiveTaps tp = liveTaps(b.warpMode, psi, b.warp, sd, b.pd);
+            return liveValueAtPsi(fv, 0.0f, c, psi, e, sd, &slope, e * s * std::fabs(tp.da) * scale,
+                                  e * s * std::fabs(tp.db) * scale);
           };
           const double yl = sideF(left, -1, gl), yr = sideF(right, +1, gr);
           jv[f][q] = yr - yl;
@@ -612,14 +617,15 @@ void FrameTableBuilder::Impl::liveBandLevels(const FrameTableSpec& spec, FrameTa
 // Frame-independent part of a bake: the breakpoints, the read phases' jets beside them, and every sample's taps.
 void FrameTableBuilder::Impl::prepareTaps(const FrameBake& b) {
   if (tapsValid && tapsM == bakeM && tapsFor.warpMode == b.warpMode && tapsFor.warp == b.warp &&
-      tapsFor.sync == b.sync)
+      tapsFor.sync == b.sync && tapsFor.pd == b.pd)
     return;
+  const Shaping sh = b.shaping();
   const uint32_t m = bakeM;
   const bool two = b.warpMode == WarpMode::Mirror && b.warp != 0.0f;
   mixB = 0;
   for (uint32_t n = 0; n < m; ++n) {
     const double phi = (n + 0.5) / m;  // half-sample grid: no sample sits on a breakpoint (φ = 0, k/s)
-    const auto taps = warpPhase(b.warpMode, syncPhase(phi, b.sync), b.warp);
+    const auto taps = shapedTaps(sh, phi);
     mixB = taps.mixB;
     for (int t = 0; t < (two ? 2 : 1); ++t) {
       const double pos = (t == 0 ? taps.a : taps.b) * m;
@@ -634,7 +640,7 @@ void FrameTableBuilder::Impl::prepareTaps(const FrameBake& b) {
     for (int side = 0; side < 2; ++side) {
       double at = bp[i] + (side == 0 ? -kEta : kEta);
       if (at < 0.0) at += 1.0;
-      const auto taps = warpPhase(b.warpMode, syncPhase(Jet(at, 1.0, 0.0), b.sync), b.warp);
+      const auto taps = shapedTaps(sh, Jet(at, 1.0, 0.0));
       bpOmega[i][side][0] = taps.a;
       bpOmega[i][side][1] = taps.b;
     }
@@ -666,7 +672,7 @@ void FrameTableBuilder::Impl::jumps(const FrameBake& b, const Cd* c) {
     for (int side = 0; side < 2; ++side) {
       Jet v = xJet(bpOmega[i][side][0]);
       if (two) v = v * Jet(1.0 - mixB) + xJet(bpOmega[i][side][1]) * Jet(mixB);
-      const Jet y = foldValue(v, b.fold);
+      const Jet y = shapeValue(v, valueShape(b.fold, b.drive, b.bias));
       const double e = side == 0 ? kEta : -kEta;  // extrapolate from φ_b ∓ η to φ_b
       lim[side][0] = y.v + e * y.d1 + 0.5 * e * e * y.d2;
       lim[side][1] = y.d1 + e * y.d2;
@@ -694,6 +700,7 @@ void FrameTableBuilder::Impl::jumps(const FrameBake& b, const Cd* c) {
 
 void FrameTableBuilder::Impl::bakePair(const FrameBake& b, Cd* fa, Cd* fb) {
   prepareTaps(b);
+  const ValueShape vs = valueShape(b.fold, b.drive, b.bias);
   const uint32_t m = bakeM;
   const bool two = mixB != 0.0;
   // 1. Both frames' cycles at M points (pre-emphasised for the interpolator), one complex inverse FFT.
@@ -744,7 +751,7 @@ void FrameTableBuilder::Impl::bakePair(const FrameBake& b, Cd* fa, Cd* fb) {
       }
       const double* p = piece[pc];
       const double u = phi - bp[pc];
-      const double y = foldValue(v, b.fold) - (p[0] + u * (p[1] + u * (p[2] + u * p[3])));
+      const double y = shapeValue(v, vs) - (p[0] + u * (p[1] + u * (p[2] + u * p[3])));
       if (f == 0) bufIn[n] = Cd(y, 0.0);
       else bufIn[n].imag(y);
     }
@@ -993,7 +1000,10 @@ uint32_t frameBakeResolution(const FrameTableSpec& spec) noexcept {
       slope *= 0.5 / std::min(w, 1.0 - w);
     }
   }
-  const double spread = std::max(1.0, foldShape(b.fold).theta);
+  slope *= 1.0 + std::fabs(static_cast<double>(b.pd));  // WT.3: phase distortion's slope ≤ 1 + |pd|
+  // WT.3: the bias widens the folder's input range; the drive's tanh spreads about 1 + g.
+  const double spread = std::max(1.0, foldShape(b.fold).theta * (1.0 + std::fabs(static_cast<double>(b.bias)))) *
+                        (1.0 + kDriveMaxGain * static_cast<double>(b.drive));
   const double need = 2.0 * kFrameTableMaxHarmonic * slope * spread / kKeyframeCycle;
   uint32_t r = spec.bakeResolution;
   while (r < kMaxAutoBakeResolution && r < need) r *= 2;
@@ -1024,8 +1034,9 @@ Status FrameTableBuilder::validate(const FrameTableSpec& spec, const FrameTable&
   if (spec.denseFrames < 1 || spec.denseFrames > kFrameTableMaxFrames) return invalid("dense frames must be 1 to 256");
   const FrameBake& b = spec.bake;
   if (!(b.warp >= -1.0f && b.warp <= 1.0f) || !(b.fold >= 0.0f && b.fold <= 1.0f) ||
-      !(b.sync >= 0.0f && b.sync <= 1.0f) || static_cast<uint32_t>(b.warpMode) >= kWarpModeCount)
-    return invalid("bake values out of range (warp [−1, 1], fold and sync [0, 1])");
+      !(b.sync >= 0.0f && b.sync <= 1.0f) || !(b.pd >= -1.0f && b.pd <= 1.0f) || !(b.drive >= 0.0f && b.drive <= 1.0f) ||
+      !(b.bias >= -1.0f && b.bias <= 1.0f) || static_cast<uint32_t>(b.warpMode) >= kWarpModeCount)
+    return invalid("bake values out of range (warp, pd and bias [−1, 1], fold, sync and drive [0, 1])");
   if (spec.bakeResolution < 4 || spec.bakeResolution > 128 || !std::has_single_bit(spec.bakeResolution))
     return invalid("bake resolution must be a power of two in [4, 128]");
   if (out.frames() != spec.denseFrames || out.layout().sampleRate != spec.sampleRate ||
@@ -1110,7 +1121,8 @@ uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {
       static_cast<uint64_t>(spec.antiderivative) << 2 | static_cast<uint64_t>(spec.liveBand) << 3 |
       static_cast<uint64_t>(spec.bake.warpMode) << 8);
   mix(bits(spec.bake.warp) | bits(spec.bake.fold) << 32);
-  mix(bits(spec.bake.sync));
+  mix(bits(spec.bake.sync) | bits(spec.bake.pd) << 32);
+  mix(bits(spec.bake.drive) | bits(spec.bake.bias) << 32);
   mix(spec.keyframes.size());
   for (std::size_t g = 0; g < spec.gaps.size(); ++g) mix(static_cast<uint64_t>(spec.gaps[g]) + (g << 8));
   for (const Keyframe& k : spec.keyframes) {

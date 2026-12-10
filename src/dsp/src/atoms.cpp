@@ -15,7 +15,7 @@ namespace pq::dsp {
 namespace {
 
 constexpr uint32_t kB0 = 1u << 0, kB1 = 1u << 1, kB2 = 1u << 2, kB3 = 1u << 3, kB4 = 1u << 4, kB5 = 1u << 5,
-                   kB6 = 1u << 6;
+                   kB6 = 1u << 6, kB7 = 1u << 7, kB8 = 1u << 8, kB9 = 1u << 9;
 
 // name, numIn, numOut, variadicIn, variadicOut, boolIn, boolOut, splSpecMask, splRequired, stateSize, resource,
 // inPlaceOk
@@ -99,8 +99,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"oversample_hold", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     {"oversample_any", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     // TMM.8 (kernels_wave_live.cpp): every signal input may be Spl or Blk (the kernel reads splMask); mode, corr are
-    // consts.
-    {"wavetable_live", 7, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3 | kB4, kB5 | kB6, sizeof(WavetableLiveState),
+    // consts. WT.3: pd, drive, bias after them.
+    {"wavetable_live", 10, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3 | kB4 | kB7 | kB8 | kB9, kB5 | kB6,
+     sizeof(WavetableLiveState),
      Resource::FrameTable, false},
     {"wavetable_shape", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetableShapeState), Resource::FrameTable,
      false},

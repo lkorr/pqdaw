@@ -3768,4 +3768,15 @@ Per display (how it was drawn → what was wrong → what changed):
   directly.
 - Goldens: math-plot-impulse, -impulse-long, -impulse-local (new, 1x/2x); all Response / z-plane goldens moved only by
   the third chip.
+
+## 2026-12-09 · WT.1–WT.3 · Wavetable: live shaping drags, Print, the shaping panel (ticket 2026-12-09_17-16-07)
+- Fold / warp / sync drags: the whole table (all 64 frames) is rebuilt per drag step (≈ 15–30 ms, parallel) instead of
+  only the frames at the position, with the rest after the drag (≈ 0.1 s + 230 ms). Check that the stacked frames and
+  the sound follow the knob while you twist.
+- "print" (bottom right): bakes the shaping into the table (a keyframe per dense frame: the position slider then shows
+  64 markers) and resets the shaping knobs; one undo step. Low notes and the picture with no note are unchanged; in
+  Phase mode a rich wave (a folded saw) gets brighter high notes after Print (QUESTIONS Q?-WT.2-a).
+- The chevron above "print" opens a panel under the face: phase distortion, drive, bias (Q?-WT.3-a for the pick).
+  The chevron lights while one of them is set. Goldens: meta-wavetable-shaping-z2-1x/-2x (new); 61 faces / scenes with a
+  Wavetable moved by the two new cells (looked at: device-path-broken, meta-wavetable-z2-1x).
 - Not checked live in the app.
