@@ -481,6 +481,23 @@ std::vector<Program> build() {
       {{'T', 5.0, 0.1, 100.0}, {'R', 100.0, 1.0, 1000.0}}, 'R', 0.5, make<EnvFollow>);
   add("shaper", "d1 = tanh(D * A)\nd2 = d1 - d1^3 / 3\ny = clip(1.5 * d2, -0.8, 0.8)\n", {{'D', 4.0, 0.1, 20.0}}, 'D', 0.5,
       make<Shaper>);
+  // MO.2 review rule (docs/plans/MO.md "No idiom matching"): the same filters renamed, their terms reordered and
+  // re-associated by hand. Their speed must equal the originals' (no pass may depend on how a program is written).
+  add("rbj_lp_v",
+      "omega = 2pi * C / sr\nalpha = sin(omega) / (Q * 2)\ncosw = cos(omega)\nnorm = 1 / (alpha + 1)\n"
+      "fb2 = (1 - alpha) * norm\nfb1 = -2 * cosw * norm\nff1 = (1 - cosw) * norm\nff0 = ff1 * 0.5\n"
+      "y = (ff0 * A[-2] + ff1 * A[-1] + ff0 * A) - (fb2 * y[-2] + fb1 * y[-1])\n",
+      {C1k, Q}, 'C', 0.5, make<Biquad<0>>);
+  add("onepole_lp_v", "coef = 1 - exp(-2pi * C / sr)\ny = y[-1] - coef * (y[-1] - A)\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
+  add("svf_simper_v",
+      "tg = tan(pi * C / sr)\nden = 1 / (1 + tg * (tg + 1 / Q))\n"
+      "st1 = 2 * (den * st1[-1] + tg * den * (A - st2[-1])) - st1[-1]\n"
+      "out = st2[-1] + tg * den * st1[-1] + tg * tg * den * (A - st2[-1])\nst2 = 2 * out - st2[-1]\ny = out\n",
+      {C1k, Q2}, 'C', 0.5, make<SvfSimper>);
+  add("ladder_linear_v",
+      "g1 = 1 - exp(-2pi * C / sr)\nfb = R * 4 * sd[-1]\nsa = g1 * (A - fb) + sa[-1] - g1 * sa[-1]\n"
+      "sb = sb[-1] + (sa - sb[-1]) * g1\nsc = g1 * sb - g1 * sc[-1] + sc[-1]\nsd = sd[-1] * (1 - g1) + g1 * sc\ny = sd\n",
+      {C1k, {'R', 0.5, 0.0, 1.0}}, 'C', 0.5, make<LadderLinear>);
   return v;
 }
 
