@@ -2405,3 +2405,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_audio PF.9b* 5/5 (87 assertions, fake OS + real process); -Affected whole default tier: all pass except pq_tests_document 476/477 (test_meta_wavetable.cpp:117 wall-clock 20 ms check under a concurrent build; exe doesn't link pq_app) → TS.1.
 - Perf / CPU-efficiency check: nothing on the audio thread; control thread reads WS once a second while a stream runs, sets only on target change.
 - Notes/blockers: dropout fix unproven without reproducing machine memory pressure; ticket 12-08_20-53-17 stays open until a run under pressure shows no gaps (F12 now shows whether the minimum held).
+
+## 2026-12-09 · MX.18b + MX.21 · task/MX.18b-round-on-tracks
+- Did: one-op Math modules round everywhere incl. tracks (`mathPanelOf` unconditional; `finishMath` leaves a correct round panel alone); ~40 tests moved to `A * B + 1` full faces or the round face's own gestures, engine sweeps read single ops via a test-only probe scope; typing a longer equation into a round face gives the full face in one undo step. MX.21: a cabled letter's box shows the cable's live value (newest tap sample, signal colour; `PanelTarget::formatValue`).
+- Verified: -Affected after rebase onto 00b30dd0: 24/25; pq_tests_views failed only on 4 square-loop goldens MX.21 moves (viewed) → re-recorded, re-run 1/1. Goldens: math-face-gate-1x/2x, math-face-reset-1x, math-program-editor-1x, math-{zplane,plot}-square-loop-1x/2x.
+- Perf / CPU-efficiency check: round face has no tap (no audio-side cost); live box repaints only on value change.
+- Notes/blockers: round face lost the block menu (Q?-MX.18b-a) → MX.22b; compact faces inside Math still show typed values for cabled letters; not checked live.
