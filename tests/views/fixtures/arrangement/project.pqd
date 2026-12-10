@@ -99,9 +99,9 @@
           "name": "Wavetable",
           "group": 9,
           "panel": {
-            "size": [204.0, 248.0],
+            "size": [204.0, 286.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 248.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 37}]},
               {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 37}]},
               {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 37}]},
@@ -110,7 +110,13 @@
               {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 37, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 37, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 37}]},
-              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 37}]}
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 37}]},
+              {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 37, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+              {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 37, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+              {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 37, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
             ]
           }
         },
@@ -289,9 +295,9 @@
           "name": "Wavetable",
           "group": 51,
           "panel": {
-            "size": [204.0, 248.0],
+            "size": [204.0, 286.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 248.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 79}]},
               {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 79}]},
               {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 79}]},
@@ -300,7 +306,13 @@
               {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 79, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 79, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 79}]},
-              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 79}]}
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 79}]},
+              {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 79, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+              {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 79, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+              {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 79, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
             ]
           }
         },
@@ -579,9 +591,9 @@
               "name": "Wavetable",
               "group": 93,
               "panel": {
-                "size": [204.0, 248.0],
+                "size": [204.0, 286.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 248.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 121}]},
                   {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 121}]},
                   {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 121}]},
@@ -590,7 +602,13 @@
                   {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 121, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 121, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 121}]},
-                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 121}]}
+                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 121}]},
+                  {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 121, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+                  {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 121, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+                  {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 121, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
                 ]
               }
             },
@@ -745,9 +763,9 @@
                   "name": "Wavetable",
                   "group": 135,
                   "panel": {
-                    "size": [204.0, 248.0],
+                    "size": [204.0, 286.0],
                     "elements": [
-                      {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 248.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                      {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                       {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 163}]},
                       {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 163}]},
                       {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 163}]},
@@ -756,7 +774,13 @@
                       {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 163, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                       {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 163, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                       {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 163}]},
-                      {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 163}]}
+                      {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 163}]},
+                      {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 163, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                      {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+                      {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 163, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                      {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+                      {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 163, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                      {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
                     ]
                   }
                 },
@@ -893,9 +917,9 @@
               "name": "Wavetable",
               "group": 177,
               "panel": {
-                "size": [204.0, 248.0],
+                "size": [204.0, 286.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 248.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 205}]},
                   {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 205}]},
                   {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 205}]},
@@ -904,7 +928,13 @@
                   {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 205, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 205, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 205}]},
-                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 205}]}
+                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 205}]},
+                  {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 205, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+                  {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 205, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+                  {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 205, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+                  {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
                 ]
               }
             },

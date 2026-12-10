@@ -65,7 +65,7 @@
 // default angle (the minimum), double-click resets (view state per face, not undoable; Draw / Nodes keep their own
 // gestures: the tilt is the stack's only).
 //
-// World units (204 × 292): see the layout constants below.
+// World units (204 × 286): see the layout constants below.
 
 #include <algorithm>
 #include <array>
@@ -96,7 +96,7 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float deg(float d) noexcept { return d * kPi / 180.0f; }
 
 // ---- layout (world units) ----
-constexpr float kW = 204.0f, kH = 292.0f;  // WT.6: + the second knob row
+constexpr float kW = 204.0f, kH = 286.0f;  // WT.6: + the second knob row
 constexpr float kRadius = 12.0f;
 // top row: the mode switch by the input jack, the draw tools, the Basic Shapes chooser at the right
 constexpr float kRowY0 = 17.0f, kRowY1 = 31.0f;
@@ -131,7 +131,7 @@ constexpr float kKnobY = 212.0f, kKnobR = 12.0f, kKnobTrackW = 3.5f;
 constexpr float kKnobX[3] = {38.0f, 89.0f, 140.0f};
 constexpr float kKnobA0 = 135.0f, kKnobSweep = 270.0f;
 constexpr float kGlyphY = 233.0f;
-constexpr float kKnob2Y = 259.0f, kCaptionY = 280.5f;  // WT.6: the second knob row (pd / drive / bias), its captions
+constexpr float kKnob2Y = 256.0f, kCaptionY = 276.5f;  // WT.6: the second knob row (pd / drive / bias), its captions
 constexpr float kWarpCellW = 13.0f, kWarpCellY0 = 227.0f, kWarpCellY1 = 239.0f;
 
 constexpr float kFade = 0.08f;  // voices fade in / out (seconds)
@@ -2479,7 +2479,7 @@ void WavetableFace::describe(int32_t part, std::string& title, std::string& body
                                    "offsets it into the fold and the drive. Baked (live when modulated). Double-click resets.",
                   value(meta::kWtBias));
   } else if (part == kTiltPart) {
-    title = "Table";
+    title = "Table view";
     std::snprintf(buf, sizeof buf, "Drag down to tilt the view (up to 45 degrees, now %.0f), up to lower it; "
                                    "double-click resets.", static_cast<double>(tilt_));
   } else if (part == kPrintPart) {

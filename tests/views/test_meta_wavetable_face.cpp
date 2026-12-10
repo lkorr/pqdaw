@@ -177,7 +177,7 @@ struct WtRig {
     v.zoom = zoom;
     const double lw = canvas->rect().w / static_cast<double>(scale), lh = canvas->rect().h / static_cast<double>(scale);
     v.x = n.x + 102.0 - lw / zoom * 0.5;
-    v.y = n.y + 146.0 - lh / zoom * 0.5;
+    v.y = n.y + 143.0 - lh / zoom * 0.5;
     canvas->setView(v);
   }
   void settle() {
@@ -220,7 +220,7 @@ std::string zoomName(double z) {
 }
 
 uint32_t rigW(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(204.0 * zoom + 48.0))); }
-uint32_t rigH(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(292.0 * zoom + 48.0))); }
+uint32_t rigH(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(286.0 * zoom + 48.0))); }
 
 }  // namespace
 
@@ -404,7 +404,7 @@ TEST_CASE("wavetable face: golden at zoom 0.1 / 0.5 / 1 / 2, 1x and 2x") {
       CAPTURE(name);
       CHECK(rig.canvas->stats().facesPainted == 1u);
       // settled: body, tracks, frame, the stacked frames, the harmonic bars (2), their slots, the glyphs (TMM.13-fix2);
-      // WT.6: at 4 device px per unit the face (204 × 292) is taller than an atlas page: its whole-face layers draw
+      // WT.6: at 4 device px per unit the face (204 × 286) is taller than an atlas page: its whole-face layers draw
       // directly
       if (zoom * scale < 4.0) CHECK(rig.canvas->stats().faceLayersFromTiles == 8u);
       else CHECK(rig.canvas->stats().faceLayersFromTiles + rig.canvas->stats().faceLayersDirect == 8u);
@@ -625,7 +625,7 @@ struct WtUi {
     circuit::CircuitCanvas::View v;
     v.zoom = zoom;
     v.x = n.x + 102.0 - c.rect().w / (zoom * us) * 0.5;
-    v.y = n.y + 146.0 - c.rect().h / (zoom * us) * 0.5;
+    v.y = n.y + 143.0 - c.rect().h / (zoom * us) * 0.5;
     c.setView(v);
     for (int i = 0; i < 4; ++i) d.step();
   }
@@ -827,7 +827,7 @@ TEST_CASE("wavetable face (WT.6): pd / drive / bias are a second knob row — dr
   WtUi u;
   u.frame(1.5);
   project_patch::ProjectCanvas& c = u.view().canvas();
-  constexpr float knobY = 259.0f;
+  constexpr float knobY = 256.0f;
   u.d.move(u.at(89.0f, knobY));
   for (int i = 0; i < 3; ++i) u.d.step();
   CHECK(std::string(c.info().title) == "Drive");

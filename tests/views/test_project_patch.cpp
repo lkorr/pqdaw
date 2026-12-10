@@ -2626,7 +2626,7 @@ TEST_CASE("project patch (TX.mod-all): a wire into the Wavetable's warp ends on 
   REQUIRE(knob.has_value());
   CHECK(knob->at.x == doctest::Approx(port.ax));
   CHECK(knob->at.y == doctest::Approx(port.ay));
-  CHECK(knob->at.y > n.h * 0.75f);                           // bottom row
+  CHECK(knob->at.y > n.h * 0.7f);                            // the first knob row (WT.6: pd / drive / bias below it)
   CHECK(std::fabs(knob->at.x - n.w * 0.5f) < n.w * 0.1f);  // middle
   CHECK(knob->radius > 4.0f);
   // No pin: the scene's pin for it is invisible; the face's block is no taller than the face.
@@ -2647,9 +2647,18 @@ TEST_CASE("project patch (TX.mod-all): a wire into the Wavetable's warp ends on 
   const std::span<const graph::Point2> rope = v.canvas().cablePoints(w);
   REQUIRE(rope.size() >= 2);
   CHECK(std::hypot(rope.back().x - end.x, rope.back().y - end.y) == doctest::Approx(knob->radius).epsilon(0.02));
-  // Hover: the cable halfway along (off the face) is the wire.
+  // Hover: the cable halfway along (off the face) is the wire. (WT.6: the taller Wavetable panel moved the layout so the
+  // midpoint can lie over a block: then the rope's point nearest it that is over none.)
   const graph::Point2 half = v.canvas().cableMidpoint(w);
-  const Vec2 mid = u.dev(half.x, half.y);
+  Vec2 mid = u.dev(half.x, half.y);
+  if (v.canvas().nodeAt(mid) != kNone) {
+    float best = 1e9f;
+    for (const graph::Point2& q : rope) {
+      const Vec2 dq = u.dev(q.x, q.y);
+      const float dd = std::hypot(q.x - half.x, q.y - half.y);
+      if (dd < best && v.canvas().nodeAt(dq) == kNone && v.canvas().edgeAt(dq) == w) best = dd, mid = dq;
+    }
+  }
   u.d.move(mid);
   CHECK(v.canvas().hovered().kind == circuit::CanvasHit::Kind::Wire);
   CHECK(v.canvas().hovered().index == w);
@@ -3629,7 +3638,9 @@ TEST_CASE("lanes (TL.4): a click on a clip in a lane moves where Play starts —
   const Ticks want = clip.start() + beat;  // one beat into the clip
   // Stopped: a click into the clip's body (below its title strip).
   REQUIRE(u.ctx.startMarker() != want);
-  u.d.click(u.dev(xAt(want), pr.y1 - 3.0f));
+  // (3 units above the lane's bottom, at least 6 device px: WT.6's taller Wavetable panel zooms the band out to 0.38,
+  // where 3 units fell on the lane's bottom edge)
+  u.d.click(u.dev(xAt(want), pr.y1 - std::max(3.0f, 6.0f / static_cast<float>(v.canvas().view().zoom))));
   u.d.step();
   CHECK(u.ctx.startMarker() == want);
   CHECK(u.port.playhead().tick == want);

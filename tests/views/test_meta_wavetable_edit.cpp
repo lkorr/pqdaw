@@ -550,12 +550,12 @@ TEST_CASE("wavetable face: draw tools — pencil, line, curve on the selected ke
   CHECK(u.history() == h0 + 2);
   CHECK(u.data().normalise);
   CHECK(u.data().removeDc);
-  // The lit tool again (or Esc) leaves draw mode: the display is the block again.
+  // The lit tool again (or Esc) leaves draw mode: the display is the stacked table again (WT.6: its tilt).
   u.d.click(u.at(toolAt(2)));
-  CHECK(u.infoAt(drawAt(0.5f, 0.0f)).rfind("Wavetable |", 0) == 0);
+  CHECK(u.infoAt(drawAt(0.5f, 0.0f)).rfind("Table view |", 0) == 0);
   u.d.click(u.at(toolAt(0)));
   CHECK(u.d.keyDown(key::kEscape));
-  CHECK(u.infoAt(drawAt(0.5f, 0.0f)).rfind("Wavetable |", 0) == 0);
+  CHECK(u.infoAt(drawAt(0.5f, 0.0f)).rfind("Table view |", 0) == 0);
 }
 
 TEST_CASE("wavetable face: Smooth / Invert / Reverse / Shift — one undo step per click, exact, undone byte-equal") {

@@ -526,9 +526,9 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
   const Binding data = dataBinding(engine);
   auto rich = [&](uint32_t id, const char* kind, float x, float y, float w, float h) { return element(id, kind, x, y, w, h, data); };
   switch (k) {
-    case ModuleKind::Wavetable: {  // the old face: 204 × 292 (views wavetable_face.cpp; WT.6: + the second knob row)
+    case ModuleKind::Wavetable: {  // the old face: 204 × 286 (views wavetable_face.cpp; WT.6: + the second knob row)
       p.width = 204.0f;
-      p.height = 292.0f;
+      p.height = 286.0f;
       p.elements.push_back(plate(p.width, p.height, 12.0));
       p.elements.push_back(rich(2, "drawtools", 8, 13, 188, 21));
       p.elements.push_back(rich(3, "harmonics", 10, 34, 184, 42));
@@ -549,10 +549,10 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       // cables and show their rings alike), a caption under each.
       constexpr const char* kShapers[3] = {"pd", "drive", "bias"};
       for (uint32_t i = 0; i < 3; ++i) {
-        PanelElement kn = plainControl(11 + i, "knob", kKnobX[i] - 17.75f, 259.0f - 17.75f, 35.5f, 35.5f, engine, kShapers[i]);
+        PanelElement kn = plainControl(11 + i, "knob", kKnobX[i] - 17.75f, 256.0f - 17.75f, 35.5f, 35.5f, engine, kShapers[i]);
         kn.setField(styleNumber("track", 3.5));
         p.elements.push_back(std::move(kn));
-        PanelElement cap = element(14 + i, "label", kKnobX[i] - 20.0f, 276.0f, 40.0f, 10.0f, {});
+        PanelElement cap = element(14 + i, "label", kKnobX[i] - 20.0f, 271.5f, 40.0f, 10.0f, {});
         cap.bindings.clear();
         cap.setField(styleText("text", kShapers[i]));
         p.elements.push_back(std::move(cap));
@@ -813,7 +813,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
   // The panel: the tabs, the Pitch knob (always shown), each tab's child panels embedded.
   Panel panel;
   panel.width = 316.0f;
-  panel.height = 332.0f;  // WT.6: the Wavetable's panel is 292 tall
+  panel.height = 326.0f;  // WT.6: the Wavetable's panel is 286 tall
   panel.elements.push_back(plate(panel.width, panel.height, 12.0));
   r.tabs = 2;
   PanelElement tabs = element(r.tabs, "tabs", 8, 8, 232, 18, {});
@@ -830,12 +830,12 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
     panel.elements.push_back(std::move(e));
   };
   uint32_t id = 4;
-  onTab(element(id++, "panel", 8, 32, 204, 292, panelBinding(r.wavetable.group)), 0.0);
+  onTab(element(id++, "panel", 8, 32, 204, 286, panelBinding(r.wavetable.group)), 0.0);
   onTab(element(id++, "panel", 8, 40, 232, 143, panelBinding(r.envelope.group)), 1.0);
   for (int i = 0; i < 2; ++i) {
     const double tab = 2.0 + i;
     onTab(element(id++, "panel", 8, 40, 104, 104, panelBinding(r.lfo[i].group)), tab);
-    onTab(element(id++, "panel", 116, 32, 128, 183, panelBinding(r.lfoShape[i].group)), tab);  // (204 × 292 at 128 wide)
+    onTab(element(id++, "panel", 116, 32, 128, 180, panelBinding(r.lfoShape[i].group)), tab);  // (204 × 286 at 128 wide)
     PanelElement depth = element(id++, "knob", 32, 160, 56, 76, controlBinding(r.depth[i], vp));
     depth.setField(styleText("label", "Depth"));
     onTab(std::move(depth), tab);

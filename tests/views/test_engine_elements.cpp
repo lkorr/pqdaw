@@ -672,7 +672,7 @@ TEST_CASE("engine elements (WT.6): the Wavetable module's second knob row — it
   u.d.click(u.at(r.group, {180.0f, 233.5f}));  // where the Shape button was: nothing
   for (int i = 0; i < 3; ++i) u.d.step();
   CHECK(u.history() == h0);
-  const Vec2 k = u.at(r.group, {89.0f, 259.0f});  // the second row's Drive knob
+  const Vec2 k = u.at(r.group, {89.0f, 256.0f});  // the second row's Drive knob
   u.d.drag(k, {k.x, k.y - 30.0f}, 6);
   u.d.step();
   CHECK(u.history() == h0 + 1);

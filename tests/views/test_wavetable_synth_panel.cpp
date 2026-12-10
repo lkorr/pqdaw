@@ -227,7 +227,7 @@ TEST_CASE("Wavetable Synth (WT.4, WT.6): in its embedded Wavetable panel a drag 
   CHECK_FALSE(f->popupRect().has_value());
   const size_t h0 = ctx.store().history().cursor();
   // Drive (WT.6: the second knob row's middle knob): up 30 px — one step.
-  const Vec2 k = at(89.0f, 259.0f);
+  const Vec2 k = at(89.0f, 256.0f);
   d.drag(k, {k.x, k.y - 30.0f}, 6);
   d.step();
   CHECK(ctx.store().history().cursor() == h0 + 1);
