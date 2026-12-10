@@ -4710,3 +4710,15 @@ Context: MX.24: the canvas gestures work while an equation is edited, "over the 
 editor bubble (220 px tall) scrolls its own lines with the wheel. Options: (a) the plain wheel over the bubble pans the
 canvas always (a long program cannot be scrolled with the wheel); (b) it scrolls the bubble while its lines overflow,
 else pans the canvas; Ctrl+wheel and the middle button always go to the canvas. Taken: (b).
+## Q?-SI.4-b · A one-signal engine mixed back into the voices (Convolution Reverb in a poly group)
+Context: SI.4 makes a member of an instrument group run once when it can only make one signal (the convolve, widen,
+crossover atoms: the voices are summed into it). A module built entirely of such members after that point (Stereo
+Imager, Multiband Split) is now exact: N voices = each voice alone, summed. The Convolution Reverb is not: its Dry/Wet
+mix reads the module's In (per voice) AND the one wet signal, so it runs per note and the wet is broadcast into every
+voice's mix and then summed again: N voices play N x the wet (test "SI.4 open: ...", marked should_fail). The same
+holds for any per-note block that adds a one-signal value to a voice signal. Options: (a) a member that ADDS a
+single signal to voice signals with no voice state of its own runs once (exact for linear mixes; wrong where a voice
+modulation reaches it, e.g. an Envelope into a VCA after the mix); (b) per-voice engines (one convolver per voice:
+exact, ~16x the CPU and memory); (c) refuse / warn when a one-signal engine sits inside an instrument group; (d) leave
+the broadcast rule (documented) and place reverbs after the group. Taken: none yet (d is the state), not decided by
+the worker because (a) changes the broadcast rule every instrument relies on.
