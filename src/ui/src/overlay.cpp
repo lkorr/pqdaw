@@ -383,7 +383,9 @@ ISize Menu::contentExtent(ISize) const {
       shortcut = std::max(shortcut, measure ? res->text->measure(res->uiFonts->small, it.shortcut) : static_cast<int32_t>(it.shortcut.size()) * s.px(6));
     arrows = arrows || !it.submenu.empty();
   }
-  const int32_t w = m.gutter + label + (shortcut ? m.gap + shortcut : 0) + (arrows ? m.arrow : 0) + m.right;
+  // (+ 2: itemRect insets the items 1 px from either side of the frame; without it the widest label lost 2 px and
+  // was cut with an ellipsis — WT.7)
+  const int32_t w = 2 + m.gutter + label + (shortcut ? m.gap + shortcut : 0) + (arrows ? m.arrow : 0) + m.right;
   return {std::max(w, minWidth_), h};
 }
 
@@ -580,6 +582,24 @@ Menu* Menu::openSubmenu() {
   return child_;
 }
 
+Menu* Menu::openContext(int32_t i, Vec2 at) {
+  if (i < 0 || static_cast<size_t>(i) >= items_.size() || items_[static_cast<size_t>(i)].context.empty()) return nullptr;
+  OverlayLayer* layer = OverlayLayer::of(*this);
+  if (!layer) return nullptr;
+  closeSubmenu();
+  setHighlighted(i);
+  auto sub = std::make_unique<Menu>(items_[static_cast<size_t>(i)].context, layer->uniqueName("context-menu"));
+  sub->parent_ = this;
+  OverlayOptions o;
+  o.anchor = {static_cast<int32_t>(std::lround(at.x)), static_cast<int32_t>(std::lround(at.y)), 0, 0};
+  o.placement = Placement::AtPoint;
+  o.onClosed = [this] { child_ = nullptr; };  // (as openSubmenu: `this` outlives its child)
+  child_ = &static_cast<Menu&>(layer->open(std::move(sub), std::move(o)));
+  child_->setHighlighted(child_->step(-1, +1));
+  markDirty();
+  return child_;
+}
+
 void Menu::closeSubmenu() {
   if (!child_) return;
   if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*child_);
@@ -624,7 +644,10 @@ bool Menu::onPointer(const PointerEvent& e) {
     case PointerType::Down: return true;
     case PointerType::Up: {
       const int32_t i = itemAt(e.pos);
-      if (i >= 0 && selectable(i)) choose(i);
+      if (i >= 0 && selectable(i)) {
+        if (e.button == PointerButton::Right && !items_[static_cast<size_t>(i)].context.empty()) (void)openContext(i, e.pos);
+        else choose(i);
+      }
       return true;
     }
     case PointerType::Wheel: {  // SW.6: a menu taller than the window scrolls (three items a notch)

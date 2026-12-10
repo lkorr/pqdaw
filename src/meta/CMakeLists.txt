@@ -19,4 +19,5 @@ pq_add_module(pq_meta
     src/band_wave.cpp       # VZ.6: Band Levels, Waveform
     src/user_defaults.cpp   # VZ.1: saved defaults for new instances
     src/wavetable.cpp
+    src/wavetable_factory.cpp  # WT.7: the generated factory tables
   DEPS pq_core pq_graph pq_dsp)

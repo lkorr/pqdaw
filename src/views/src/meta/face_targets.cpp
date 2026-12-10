@@ -291,6 +291,7 @@ const dsp::Curve* DocTarget::curve(size_t param) const {  // GU.1
 }
 
 TonePort* DocTarget::tonePort() const { return ctx_.tonePort(); }
+Library* DocTarget::userLibrary() const { return &ctx_.library(); }
 
 const media::WaveformOverview* DocTarget::sampleOverview(uint32_t sample) const {
   return sample != 0 ? ctx_.waveforms().overview(doc::SampleId{sample}) : nullptr;

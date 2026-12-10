@@ -16,6 +16,10 @@
 //   .pqclip     {"format": "pqclip", "schemaVersion", "name", "clip": {a note or audio clip}, "samples"?: [one]}: a
 //               clip; an audio clip carries its sample's table entry (its path relative to the .pqclip's folder when
 //               the file lies below it, e.g. "Samples/Kick.wav", else absolute: resolvePath below).
+//   .pqwavetable  WT.7: {"format": "pqwavetable", "schemaVersion", "name", "table": {Wavetable data}}: a Wavetable's
+//               table (its keyframes, gaps, frames, flags: pq/meta/wavetable.h WavetableData, as a project embeds a
+//               Wavetable instance's data; checked by meta::wavetableDataProblem on read). The face's selector lists them
+//               under User (views::Library::userWavetables).
 //
 // Ids inside a file are the ones the entity had when it was saved; whoever loads it gives everything fresh ids
 // (ops::cloneDevice, ops::placeClip). Writing never fails except for values JSON cannot hold (as serializeProject).
@@ -36,6 +40,7 @@ namespace pq::doc {
 inline constexpr std::string_view kPresetExtension = ".pqpreset";
 inline constexpr std::string_view kTuningExtension = ".pqtuning";
 inline constexpr std::string_view kClipExtension = ".pqclip";
+inline constexpr std::string_view kWavetableExtension = ".pqwavetable";  // WT.7
 
 struct PresetFile {
   std::string name;
@@ -71,6 +76,14 @@ struct ClipFile {
 // no project tunings); `p` resolves it (nullptr: the assignment is dropped).
 Result<std::string> serializeClip(const ClipFile& f, const Project* p = nullptr);
 Result<ClipFile> parseClip(std::string_view text, std::string_view fileName = {});
+
+// WT.7: a Wavetable table file. `table` is a valid Wavetable data value (meta::wavetableDataProblem).
+struct WavetableFile {
+  std::string name;
+  meta::DataPtr table;
+};
+Result<std::string> serializeWavetable(const WavetableFile& f);
+Result<WavetableFile> parseWavetable(std::string_view text, std::string_view fileName = {});
 
 // Paths inside library files: `stored` relative to the library file's folder `baseDirUtf8` unless absolute ("C:/…",
 // "\\\\server\\…"). '/' separators either way.

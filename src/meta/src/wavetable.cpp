@@ -174,12 +174,14 @@ struct DataRefs {
   const DataValue* gaps = nullptr;
   uint32_t frames = kWtDefaultFrames;
   bool removeDc = false, normalise = false;
+  const DataValue* name = nullptr;  // WT.7: the table's name (a string; absent: none)
 };
 
 std::string readRefs(const DataValue& v, DataRefs& out) {
   if (v.kind != DataValue::Kind::Record) return "wavetable data must be a record";
   for (const auto& [name, _] : v.fields)
-    if (name != "keyframes" && name != "gaps" && name != "frames" && name != "removeDc" && name != "normalise")
+    if (name != "keyframes" && name != "gaps" && name != "frames" && name != "removeDc" && name != "normalise" &&
+        name != "name")
       return "wavetable data has an unknown field '" + name + "'";
   const DataValue* keys = v.field("keyframes");
   if (keys == nullptr || keys->kind != DataValue::Kind::List) return "wavetable data needs a 'keyframes' list";
@@ -220,6 +222,8 @@ std::string readRefs(const DataValue& v, DataRefs& out) {
     to = f->number != 0.0;
     return {};
   };
+  out.name = v.field("name");  // WT.7
+  if (out.name != nullptr && out.name->kind != DataValue::Kind::String) return "'name' is a string";
   if (std::string e = flag("removeDc", out.removeDc); !e.empty()) return e;
   if (std::string e = flag("normalise", out.normalise); !e.empty()) return e;
   if (const DataValue* f = v.field("frames")) {
@@ -359,6 +363,7 @@ DataPtr wavetableData(const WavetableData& d) {
   if (d.frames != kWtDefaultFrames) f.emplace_back("frames", DataValue::num(d.frames));
   if (d.removeDc) f.emplace_back("removeDc", DataValue::num(1));
   if (d.normalise) f.emplace_back("normalise", DataValue::num(1));
+  if (!d.name.empty()) f.emplace_back("name", DataValue::str(d.name));  // WT.7
   return std::make_shared<const DataValue>(DataValue::record(std::move(f)));
 }
 
@@ -378,6 +383,7 @@ Result<WavetableData> parseWavetableData(const DataValue& v) {
   d.frames = refs.frames;
   d.removeDc = refs.removeDc;
   d.normalise = refs.normalise;
+  if (refs.name != nullptr) d.name = refs.name->text;  // WT.7
   return d;
 }
 

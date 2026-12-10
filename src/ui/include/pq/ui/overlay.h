@@ -128,6 +128,9 @@ struct MenuItem {
   bool checked = false;
   bool separator = false;
   Rgba swatch = 0;                   // TU.3: a colour dot in the gutter (alpha 0: none), e.g. a tuning's colour
+  // WT.7: what a RIGHT-click on the item offers (e.g. "Delete"): a child menu at the pointer, the menu staying open
+  // under it; choosing one runs it and closes the whole chain. Empty: a right-click chooses the item, as a left one.
+  std::vector<MenuItem> context;
 
   static MenuItem item(std::string label, std::function<void()> onChoose = {}, std::string shortcut = {});
   static MenuItem sub(std::string label, std::vector<MenuItem> items);
@@ -150,6 +153,8 @@ public:
   void setHighlighted(int32_t i);
   // Opens the highlighted item's submenu (when it has one) and moves focus there. Returns it.
   Menu* openSubmenu();
+  // WT.7: item i's context items (MenuItem::context) as a child menu at device point `at` (null: it has none).
+  Menu* openContext(int32_t i, Vec2 at);
   void closeSubmenu();
   Menu* submenu() const noexcept { return child_; }
   Menu* parentMenu() const noexcept { return parent_; }

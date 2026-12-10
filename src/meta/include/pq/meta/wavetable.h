@@ -82,7 +82,7 @@ uint8_t wavetableLiveControls(std::span<const double> settings, std::span<const 
 
 // The data in C++ form (the face's editing tools build it; the file keeps it as a DataValue record):
 //   {"keyframes": [{"pos": 0.0, "cycle": {"$f32": …}[, "nodes": {"$f32": …}]}, …], "gaps": ["spectral" | "crossfade", …], "frames": 64,
-//    "removeDc": 0, "normalise": 0}
+//    "removeDc": 0, "normalise": 0[, "name": "Basic Shapes"]}
 struct WavetableKeyframe {
   float position = 0.0f;     // [0, 1], non-decreasing along the list
   std::vector<float> cycle;  // dsp::kKeyframeCycle samples
@@ -97,6 +97,9 @@ struct WavetableData {
   uint32_t frames = kWtDefaultFrames;        // dense frames, 1 … 256
   bool removeDc = false;
   bool normalise = false;
+  // WT.7: the table's name, shown in the face's selector bar (a factory table's, a user table's, the name it was saved
+  // under; "" = none: the bar reads "Init"). Edits keep it. Not read by the table job, but part of the data's hash.
+  std::string name;
 };
 DataPtr wavetableData(const WavetableData& d);
 // bug-wavetable: a keyframe's nodes — a dsp::Curve over [−1, 1] (t the phase, y the value's share (v + 1)/2, its first
