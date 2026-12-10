@@ -349,8 +349,10 @@ state global (64 B):
 
 TEST_CASE("schedule: feedback SCCs become loops with split kernels; delay loops run in sub-blocks") {
   // The echo loop's only cut is a delay of at least 1 ms (the param's range minimum) = 48 samples: sub-blocks of 48.
-  // The one-pole loop has a z1: per sample. The control region computes time · sr once per block.
-  CHECK(dumpOf(kFeedback) == R"(schedule 'Fb': 1 stages, 3 regions, 8 ops; buffers: 3 block, 1 pattern; state: 524800 B global, 0 B per voice group
+  // The one-pole loop has a z1: per sample. The control region computes time · sr once per block. MO.2a: the one-pole
+  // lp + 0.2 · (echo − lp) is reassociated to 0.8 · lp + (0.2 · echo): one muladd on its loop-carried chain, the
+  // product vectorised in a block region before it.
+  CHECK(dumpOf(kFeedback) == R"(schedule 'Fb': 1 stages, 4 regions, 8 ops; buffers: 3 block, 1 pattern; state: 524800 B global, 0 B per voice group
 params:
   p0 'fb' real = 0.5 [0..0.99]
   p1 'time' real = 0.25 [0.001..2]
@@ -359,15 +361,16 @@ externals:
 buffers: b0=pat b1=blk1 b2=blk1 b3=blk1
 stage 0 global
   region 0 control
-    #0 mul/8 (p1, 48000) -> b0  mul#9
+    #0 mul/8 (p1, 48000) -> b0  mul#8
   region 1 loop, sub-block 48
     #1 delay:read/1 (~b0) -> b1 [s0]  'echo'
-    #2 muladd/1 (b1, ~p0, e0) -> b2  muladd#12
+    #2 muladd/1 (b1, ~p0, e0) -> b2  muladd#13
     #3 delay:write/1 (b2) [s0]  'echo'
-  region 2 loop, sub-block 1
-    #4 z1:read/1 () -> b2 [s1]  'lp'
-    #5 sub/1 (b1, b2) -> b3  sub#6
-    #6 muladd/1 (b3, ~0.2, b2) -> b3  muladd#11
+  region 2 block
+    #4 mul/1 (~0.2, b1) -> b1  mul#10
+  region 3 loop, sub-block 1
+    #5 z1:read/1 () -> b2 [s1]  'lp'
+    #6 muladd/1 (~0.8, b2, b1) -> b3  muladd#11
     #7 z1:write/1 (b3) [s1]  'lp'
 outputs:
   out 'y' ch0 <- b2 (global)

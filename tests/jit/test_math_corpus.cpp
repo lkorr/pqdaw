@@ -116,3 +116,45 @@ TEST_CASE("MO.1 Math corpus: every program on both backends equals its C++ twin,
       }
 }
 
+// MO.2a (optimise.h "Recurrences"): the rewritten programs are as stable as the written ones at the ends of their knobs'
+// ranges — each knob at its low end and at its high end in turn, the others at rest: the output with the passes on is
+// finite exactly when the unoptimised program's is, and where both are bounded they agree.
+TEST_CASE("MO.2a Math corpus: every program at its knobs' edges is as stable optimised as written") {
+  DenormalGuard dg;
+  graph::OptimiseOptions off;
+  off.reassociateLoops = false;
+  off.mergeDelays = false;
+  auto run = [&](const mo::Program& p, const graph::OptimiseOptions& oo) {
+    const graph::Schedule s = mo::scheduleOf(mo::patchText(p, mo::Regime::Const, false), oo);
+    jit::CompileOptions jo;
+    jo.maxBlockFrames = mo::kBlock;
+    auto img = compiler().compile(s, jo);
+    REQUIRE(img);
+    mo::Feed f(p, mo::Regime::Const, 0, kBlocks);
+    std::vector<float> out;
+    for (uint32_t b = 0; b < kBlocks; ++b) f.run(**img, &out);
+    return out;
+  };
+  for (const mo::Program& base : mo::corpus())
+    for (size_t k = 0; k < base.knobs.size(); ++k)
+      for (const bool high : {false, true}) {
+        mo::Program p = base;
+        p.knobs[k].value = high ? p.knobs[k].hi : p.knobs[k].lo;
+        CAPTURE(p.name);
+        CAPTURE(p.knobs[k].letter);
+        CAPTURE(p.knobs[k].value);
+        const std::vector<float> on = run(p, {}), ref = run(p, off);
+        auto bounded = [](const std::vector<float>& v) {
+          for (const float x : v)
+            if (!std::isfinite(x) || std::fabs(x) > 1e6f) return false;
+          return true;
+        };
+        const bool bOn = bounded(on), bRef = bounded(ref);
+        CHECK(bOn == bRef);
+        if (bOn && bRef) {
+          const double e = relErr(on, ref);
+          CAPTURE(e);
+          CHECK(e <= 1e-3);
+        }
+      }
+}

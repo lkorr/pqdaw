@@ -495,7 +495,9 @@ TEST_CASE("jit: the scalar-lane baseline refuses a voice that calls kernels; a p
 })");
   jit::CompileStats st;
   REQUIRE(compiler().compile(osc.sched, {}, &st).ok());
-  CHECK(osc.sched.ramps.size() == 1);  // TX.smooth: g / (1 + g) into the voices' loop, one param_ramp per group
+  // TX.smooth: the coefficients into the voices' loop, one param_ramp each per group. MO.2a: the one-pole
+  // lp + (x − lp)·k is (1 − k)·lp + k·x (one muladd on the loop-carried chain), so two coefficients: 1 − k and k.
+  CHECK(osc.sched.ramps.size() == 2);
   CHECK(st.calledOps == osc.sched.ramps.size());
   CHECK(st.pairedStages == 1);
   jit::CompileOptions one;
@@ -591,8 +593,9 @@ TEST_CASE("jit: a per-sample loop takes the inline ops before and after it out o
   REQUIRE(compiler().compile(c.sched, {}, &st).ok());
   MESSAGE("Edge: " << st.inlinedOps << " inline ops, " << st.chainedOps << " in the chain, " << loopOps << " in the loop, "
                    << st.calledOps << " calls");
-  // Everything inline but the product after tanh.
-  CHECK(st.chainedOps == st.inlinedOps - 1);
+  // Everything inline but the product after tanh and (MO.2a) the Control region's 1 − rate: the reassociation of
+  // e + (g − e)·rate into (1 − rate)·e + rate·g (one muladd on the loop-carried chain) computes it once per block.
+  CHECK(st.chainedOps == st.inlinedOps - 2);
   CHECK(st.chainedOps >= loopOps + 6);
   CHECK(st.pairedStages == 1);
   CorpusStats cs;

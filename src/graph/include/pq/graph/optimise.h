@@ -37,13 +37,36 @@
 //        frames). Needs the time in samples: an `smp` literal, or durations lowered at a known sample rate.
 //      - common subexpression elimination: pure atoms with the same atom and inputs (commutative inputs sorted,
 //        except min/max whose NaN behaviour is order-dependent) and equal literals of the same unit are merged.
-//        Stateful atoms, params and inputs are never merged.
+//        Stateful atoms, params and inputs are never merged (MO.2a: except z1s of the same input and init, pass 2b).
 //      - dead-node elimination: nodes that reach no `out`, `export` or side effect (send) are removed. Params and
 //        root inputs are kept (they are the program's interface); a solve block lives or dies as a whole.
 //   2. Rate refinement (hoisting): the rate of every pure atom is recomputed as the max of its inputs' rates, so
 //      an expression whose audio-rate input was simplified away drops to param (once per block) or const. Inference
 //      already types `tan(π·cutoff/sr)` param when `cutoff` is unmodulated; this keeps that true after rewrites.
 //      Reassociation (`(x·a)·b` → `x·(a·b)`) would hoist more but is not exact in float32, so it is not done.
+//   2b. MO.2a, RECURRENCES (OptimiseOptions::reassociateLoops; NOT value-exact): the throughput of a feedback loop that
+//      runs per sample is its loop-carried chain — the latency from a state read (z1, a cut delay) through the ops that
+//      lead back to its write — not its op count. In every feedback SCC (every edge counted, delayed ones too) each
+//      value gets an arrival time in an iteration (latency units: an arithmetic op 4, neg 1, a z1 0, anything else 12;
+//      a delayed input's output arrives one iteration period T before its input — T from a first pass with those at
+//      0 — so y[-2] is earlier than y[-1]; values from outside the SCC are early). Every maximal LINEAR tree inside the
+//      SCC (add, sub, neg, mul and muladd with an early factor; a node is part of its consumer's tree when that is its
+//      only use and a linear op of the same SCC) is expanded to Σ ±(Π early factors)·leaf and rebuilt as
+//          early part  (every early leaf with its factors: outside the loop)
+//          + c₁·l₁ + c₂·l₂ + …   (one muladd per late leaf, in arrival order; each coefficient cᵢ the sum of that
+//                                 leaf's factor products: outside the loop, rate refinement puts it in the Control
+//                                 region for knobs, a vectorised Block region for audio-rate inputs)
+//      when that arrives earlier than the tree did (else the tree stays as written). A one-pole
+//      y[-1] + g·(x − y[-1]) becomes (1 − g)·y[-1] + g·x (one muladd on the chain instead of sub + muladd); a direct-
+//      form biquad's (ff − a1·y[-1]) − a2·y[-2] becomes ff' + (−a2)·y[-2] + (−a1)·y[-1] (one muladd after y[-1]
+//      instead of mul + sub + sub); a ladder or SVF stage the same. Nothing is matched by shape: any program, any
+//      names, any order of terms gives the same canonical form. Tolerance: the operations are reassociated and
+//      distributed (c·(a − b) → c·a − c·b), so each step's result differs from the written one by a few ulp of the
+//      terms; tests/jit/test_math_corpus.cpp measures the corpus against the double-precision reference
+//      (doc::MathScriptSimulator) and the stability of each program at its knobs' edges against the unoptimised form.
+//      Both backends run the rewritten graph (the interpreter and the JIT stay bit-identical).
+//      MO.2a also merges z1 nodes of the same input and init (OptimiseOptions::mergeDelays, exact): they hold the
+//      same sample at every frame (a Math program's y[-1] and its y[-2] = z1(z1(y))).
 //   3. Fusion (contract): add(mul(a, b), c) → muladd(a, b, c) when the mul has no other consumer and the same rate,
 //      poly and width as the add (a param-rate mul feeding an audio add stays hoisted); MX.10: sub(c, mul(x, K)) →
 //      muladd(x, −K, c) for a literal K, the same conditions (a Math circuit's `c − K·x` across two modules: what the
@@ -75,6 +98,8 @@ struct OptimiseOptions {
   bool fuseMulAdd = true;       // pass 3 (one rounding instead of two: the JIT's `contract` policy)
   bool sinkSelects = true;      // select sinking in the sweep (off: for comparisons and benchmarks)
   bool smallDelayChains = true; // PF.9: a constant delay_whole of ≤ kSmallDelayChain samples → z1s (off: A/B, benchmarks)
+  bool mergeDelays = true;      // MO.2a: z1 nodes of the same input and init merged (exact)
+  bool reassociateLoops = true; // MO.2a: pass 2b, recurrences (NOT value-exact: "Recurrences" above)
   uint32_t maxPasses = 16;      // cap of the sweep fixpoint
   // T4.5 (out, optional; pq/graph/inspect.h): per flat port of the INPUT patch, the flat output port of the result that
   // carries the same value (kNone: an input port, or the value has no node any more: dead, or fused into another op).
@@ -92,6 +117,7 @@ struct OptimiseStats {
   uint32_t removed = 0;         // dead nodes removed
   uint32_t ratesLowered = 0;    // outputs whose rate dropped in rate refinement
   uint32_t fused = 0;           // muladd fusions
+  uint32_t reassociated = 0;    // MO.2a: linear trees of feedback loops rewritten (pass 2b)
   uint32_t sunk = 0;            // ops sunk below a select/mux (select sinking)
   uint32_t durations = 0;       // `· sr` conversions inserted (or smp literals wired through)
 };
