@@ -113,7 +113,8 @@
               {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 34, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 34, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 34, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
-              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 168.0, 16.0], "bind": [{"kind": "data", "device": 34}]}
+              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 34}]},
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 34}]}
             ]
           }
         },
@@ -229,7 +230,8 @@
               {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 76, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 76, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 76, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
-              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 168.0, 16.0], "bind": [{"kind": "data", "device": 76}]}
+              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 76}]},
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 76}]}
             ]
           }
         },
@@ -356,7 +358,8 @@
                   {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 118, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 118, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 118, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
-                  {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 168.0, 16.0], "bind": [{"kind": "data", "device": 118}]}
+                  {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 118}]},
+                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 118}]}
                 ]
               }
             },
@@ -476,7 +479,8 @@
                   {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 160, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 160, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
                   {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 160, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
-                  {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 168.0, 16.0], "bind": [{"kind": "data", "device": 160}]}
+                  {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 160}]},
+                  {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 160}]}
                 ]
               }
             },
@@ -589,7 +593,8 @@
               {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 202, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 202, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
               {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 202, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
-              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 168.0, 16.0], "bind": [{"kind": "data", "device": 202}]}
+              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 202}]},
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 48.0], "bind": [{"kind": "data", "device": 202}]}
             ]
           }
         },

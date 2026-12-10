@@ -4671,3 +4671,12 @@ what the names promise); **FM / AM / RM from another source** — needs a second
 Measured alias at a 2 kHz full-depth sweep (vs the 64× reference): pd −64 / −71 / −77 dBFS at ×4 / ×8 / ×16 (its auto
 ×16), drive −90 / −102, bias −96 / −110 (×4 / ×8). Options: add quantise as a smooth staircase; FM later with a second
 input. Say if a different set is wanted.
+
+## Q?-WT.4-a · Print one frame with Normalise on
+Context: WT.4 prints the shaping into ONE keyframe and leaves the others' data untouched. With Normalise on, every
+keyframe is scaled to a peak of 1 before the morph and the bake, so the printed cycle (the shaped, already normalised
+frame) is scaled to a peak of 1 again when the table is built: a shaping that changes the peak (drive below full, a
+fold that lowers it) prints a little louder than it sounded. Options: (a) keep Normalise on (the printed keyframe
+obeys it like every keyframe; exact whenever the shaped peak is 1: a warped / synced / pd sine, a full fold); (b) turn
+Normalise off and write every keyframe pre-scaled (exact, but touches every keyframe's data, dropping node forms);
+(c) store a per-keyframe gain. Taken: (a), the most reversible; Normalise off (the default) is exact.

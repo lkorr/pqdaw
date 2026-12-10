@@ -361,6 +361,10 @@ public:
   // face closes it itself (its own control, Esc while it holds the keys, focusLost: a press anywhere else).
   virtual std::optional<ui::Rect> popupRect() const noexcept { return std::nullopt; }
   virtual void paintPopup(ui::FacePainter& /*p*/, const FaceEnv& /*env*/) {}
+  // WT.4: where the control that opens the popup sits (face-local). A host showing the face in SECTIONS (the panel's
+  // engine elements, each a view of one part of a shared face) shows and hit-tests the popup from the section holding
+  // that point only, once (nullopt: from every section).
+  virtual std::optional<ui::Vec2> popupOwner() const noexcept { return std::nullopt; }
   // The host has no room around the face (a Device-view panel clips to its body): the floating panel opens over the
   // face itself, inside worldSize.
   virtual void setPopupOverFace(bool /*on*/) {}

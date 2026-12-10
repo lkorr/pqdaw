@@ -543,7 +543,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
         kn.setField(styleNumber("track", 3.5));
         p.elements.push_back(std::move(kn));
       }
-      p.elements.push_back(rich(9, "warpmode", 20, 225, 168, 16));
+      p.elements.push_back(rich(9, "warpmode", 20, 225, 136, 16));
+      p.elements.push_back(rich(10, "wtbuttons", 158, 194, 44, 48));  // WT.4: Print, oversampling, the shaping toggle
       break;
     }
     case ModuleKind::Envelope: {  // 208 × 146 (views envelope_face.cpp; TD.2: + the Mode chips under the shape)

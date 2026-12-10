@@ -15,7 +15,9 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
+#include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/meta/wavetable.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
@@ -167,5 +169,110 @@ TEST_CASE("Wavetable Synth: in the project patch view (closed at the notes), a c
   CHECK_FALSE(face().shown(static_cast<size_t>(wt)));
   CHECK(face().shown(static_cast<size_t>(env)));
   CHECK(face().shown(static_cast<size_t>(pitch)));
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+TEST_CASE("Wavetable Synth (WT.4): in its embedded Wavetable panel the Shape button opens the shaping panel, a drag on its "
+          "Drive knob is one step, Print bakes it into the frame and resets it — real dispatch") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  TestDriver d{1600, 900};
+  const doc::DeviceId synth = buildSynth(ctx.store());
+  auto s = Shell::create(d.tree(), ctx);
+  REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+  std::unique_ptr<Shell> shell = std::move(*s);
+  d.tree().layoutNow();
+  ProjectPatchView* v = findProjectPatch(*shell);
+  REQUIRE(v != nullptr);
+  v->setPushAnimated(false);
+  v->setShown(true, false);
+  d.tree().layoutNow();
+  const uint32_t mn = v->patch().nodeOf(synth);
+  REQUIRE(mn != kNone);
+  {
+    const Node& n = v->patch().nodes[mn];
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = n.x - 40.0;
+    cv.y = n.y - 40.0;
+    v->canvas().setView(cv);
+  }
+  d.tree().layoutNow();
+  d.step();
+  Face* pf = v->canvas().panelOn(v->scene().sceneNode[mn]);
+  REQUIRE(pf != nullptr);
+  auto* f = dynamic_cast<panel::GroupPanelFace*>(pf);
+  REQUIRE(f != nullptr);
+  (void)f->sync();
+  const int32_t wt = embedOf(*f, *ctx.doc(), "Wavetable");
+  REQUIRE(f->shown(static_cast<size_t>(wt)));
+  // The Wavetable's engine (the meta device inside its group).
+  const doc::DeviceId wtGroup = doc::embeddedGroup(f->element(static_cast<size_t>(wt)).desc());
+  doc::DeviceId engine;
+  doc::forEachDevice(*ctx.doc(), [&](const doc::Device& dv, const doc::Track&) {
+    if (dv.group == wtGroup && doc::isMetaDevice(dv) && doc::metaDeviceType(dv) == "wavetable") engine = dv.id;
+  });
+  REQUIRE(engine.valid());
+  const meta::Type& type = meta::wavetableType();
+  auto value = [&](meta::WavetableParam p) {
+    return doc::metaParamValue(*doc::findDevice(*ctx.doc(), engine).device, "", type, static_cast<size_t>(p));
+  };
+  // A point of the embedded Wavetable face (its own units: the embed shows it 1:1) in device px.
+  const doc::PanelElement& e = f->element(static_cast<size_t>(wt)).desc();
+  auto at = [&](float x, float y) {
+    const Node& n = v->patch().nodes[mn];
+    return v->canvas().toDevice({n.x + (e.x + x) * n.scale, n.y + (e.y + y) * n.scale});
+  };
+  CHECK_FALSE(f->popupRect().has_value());
+  const size_t h0 = ctx.store().history().cursor();
+  d.click(at(180.0f, 233.5f));  // Shape (the bottom of the button stack)
+  for (int i = 0; i < 3; ++i) d.step();
+  CHECK(ctx.store().history().cursor() == h0);  // view state
+  REQUIRE(f->popupRect().has_value());
+  // Drive (the panel's middle knob, under the face): up 30 px — one step.
+  const Vec2 k = at(89.0f, 248.0f + 3.0f + 22.0f);
+  d.drag(k, {k.x, k.y - 30.0f}, 6);
+  d.step();
+  CHECK(ctx.store().history().cursor() == h0 + 1);
+  const double drive = value(meta::kWtDrive);
+  CHECK(drive > 0.0);
+  auto dataNow = [&]() -> meta::DataPtr {
+    const doc::MetaInstance* m = doc::findDevice(*ctx.doc(), engine).device->metaAt("");
+    return m != nullptr ? m->data : nullptr;
+  };
+  const meta::DataPtr before = dataNow();
+  // Print (the top of the stack): one step, drive back at 0, the one keyframe holds the driven wave.
+  d.click(at(180.0f, 202.5f));
+  d.step();
+  CHECK(ctx.store().history().cursor() == h0 + 2);
+  CHECK(value(meta::kWtDrive) == 0.0);
+  const meta::DataPtr after = dataNow();
+  REQUIRE(after != nullptr);
+  CHECK(after != before);
+  auto parsed = meta::parseWavetableData(*after);
+  REQUIRE(parsed.ok());
+  CHECK(parsed->keyframes.size() == 1u);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+TEST_CASE("render: wavetable-synth-osc-1x — the Osc tab at 1x: the Wavetable's button stack legible in the embed") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  const doc::DeviceId synth = buildSynth(ctx.store());
+  const doc::PanelPtr p = doc::findDevice(*ctx.doc(), synth).device->panel;
+  REQUIRE(p != nullptr);
+  TestDriver d(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
+  panel::PanelHost* host = nullptr;
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, synth),
+                                                      panel::makeDocPanelTarget(ctx, synth, [&host]() -> Widget* { return host; }));
+  host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
+  d.tree().layoutNow();
+  REQUIRE(d.enableGpu().ok());
+  d.advance(0.1);
+  auto img = d.render();
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  checkImage("wavetable-synth-osc-1x", *img);
   d.tree().setRoot(std::make_unique<Widget>());
 }

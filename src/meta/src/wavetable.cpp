@@ -428,13 +428,15 @@ std::optional<dsp::Curve> wavetableNodeCurve(std::span<const float> f) noexcept 
   return c;
 }
 
-Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double> params,
-                                     std::span<const double> settings, double sampleRate) {
+Result<WavetablePrinted> wavetablePrint(const DataPtr& data, std::span<const double> params,
+                                        std::span<const double> settings, double sampleRate) {
   const DataPtr d = data ? data : wavetableDefaultData();
   bool shaped = false;
   for (size_t i = 0; i < kParams.size(); ++i)
     if (kParams[i].bakeable && i < params.size() && std::isfinite(params[i]) && params[i] != kParams[i].def) shaped = true;
   if (!shaped) return Error{ErrorCode::InvalidArgument, "nothing to print: the shaping controls are at their defaults", {}};
+  auto parsed = parseWavetableData(*d);
+  if (!parsed) return std::move(parsed).error();
   TableSource src;
   src.data = d;
   src.dataHash = dataHash(*d);
@@ -443,37 +445,59 @@ Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double
   src.sampleRate = sampleRate;
   TableJob job;
   if (Status st = frameTable(src, 0, job); !st) return std::move(st).error();
-  dsp::FrameTableBuilder b;
-  auto table = b.build(job.spec);
-  if (!table) return std::move(table).error();
-  auto parsed = parseWavetableData(*d);
-  if (!parsed) return std::move(parsed).error();
-  WavetableData out;
+  // WT.4: only the frame the position reads is baked (one frame's bake, not the table's).
   const uint32_t frames = job.spec.denseFrames;
-  out.frames = frames == 1 ? parsed->frames : frames;  // one frame: one keyframe (any frame count builds it once)
-  out.removeDc = parsed->removeDc;
-  out.normalise = false;
+  const double pos = kWtPosition < params.size() && std::isfinite(params[kWtPosition]) ? std::clamp(params[kWtPosition], 0.0, 1.0) : 0.0;
+  const uint32_t f = frames > 1 ? static_cast<uint32_t>(std::lround(pos * (frames - 1))) : 0u;
+  auto layout = dsp::frameTableLayout(job.spec.sampleRate);
+  if (!layout) return std::move(layout).error();
+  auto table = dsp::FrameTable::allocate(layout.value(), frames, job.spec.antiderivative);
+  if (!table) return std::move(table).error();
+  dsp::FrameTableBuilder b;
+  const uint32_t one[1] = {f};
+  if (Status st = b.buildFramesInto(job.spec, table.value(), one); !st) return std::move(st).error();
   constexpr uint32_t n = dsp::kKeyframeCycle;
-  std::vector<double> re(n), im(n);
-  for (uint32_t f = 0; f < frames; ++f) {
-    const std::span<const std::complex<double>> c = b.frameSpectrum(f);
-    std::fill(re.begin(), re.end(), 0.0);
-    std::fill(im.begin(), im.end(), 0.0);
-    re[0] = c[0].real();
-    for (uint32_t h = 1; h < c.size() && h < n / 2; ++h) {
-      re[h] = c[h].real();
-      im[h] = c[h].imag();
-      re[n - h] = c[h].real();
-      im[n - h] = -c[h].imag();
-    }
-    dsp::fftInPlace(re, im, true);  // x(i/n) = Σ_h c_h·e^(2πih·i/n) (unscaled inverse)
-    WavetableKeyframe k;
-    k.position = frames > 1 ? static_cast<float>(static_cast<double>(f) / (frames - 1)) : 0.0f;
-    k.cycle.resize(n);
-    for (uint32_t i = 0; i < n; ++i) k.cycle[i] = static_cast<float>(re[i]);
-    out.keyframes.push_back(std::move(k));
+  std::vector<double> re(n, 0.0), im(n, 0.0);
+  const std::span<const std::complex<double>> c = b.frameSpectrum(f);
+  re[0] = c[0].real();
+  for (uint32_t h = 1; h < c.size() && h < n / 2; ++h) {
+    re[h] = c[h].real();
+    im[h] = c[h].imag();
+    re[n - h] = c[h].real();
+    im[n - h] = -c[h].imag();
   }
-  out.gaps.assign(out.keyframes.size() - 1, dsp::GapMode::Crossfade);
+  dsp::fftInPlace(re, im, true);  // x(i/n) = Σ_h c_h·e^(2πih·i/n) (unscaled inverse)
+  std::vector<float> cycle(n);
+  for (uint32_t i = 0; i < n; ++i) cycle[i] = static_cast<float>(re[i]);
+
+  WavetablePrinted out;
+  out.data = std::move(*parsed);
+  std::vector<WavetableKeyframe>& keys = out.data.keyframes;
+  if (out.data.gaps.size() + 1 != keys.size()) out.data.gaps.assign(keys.size() - 1, dsp::GapMode::Spectral);
+  const auto u = frames > 1 ? static_cast<float>(static_cast<double>(f) / (frames - 1)) : keys.front().position;
+  bool replaced = false;
+  for (size_t k = 0; k < keys.size(); ++k)
+    if (frames == 1 || std::fabs(keys[k].position - u) <= 1e-6f) {  // (equal positions: a jump; each side takes it)
+      keys[k].cycle = cycle;
+      keys[k].nodes.clear();
+      if (!replaced) out.keyframe = static_cast<uint32_t>(k);
+      replaced = true;
+    }
+  if (!replaced) {
+    if (keys.size() >= dsp::kMaxKeyframes) return Error{ErrorCode::InvalidArgument, "a wavetable holds at most 256 keyframes", {}};
+    const size_t at = static_cast<size_t>(std::upper_bound(keys.begin(), keys.end(), u,
+                                                           [](float v, const WavetableKeyframe& k) { return v < k.position; }) -
+                                          keys.begin());
+    // The gap the new keyframe splits keeps its mode on both sides; before the first / after the last: Spectral.
+    const dsp::GapMode mode = at > 0 && at < keys.size() ? out.data.gaps[at - 1] : dsp::GapMode::Spectral;
+    WavetableKeyframe k;
+    k.position = u;
+    k.cycle = std::move(cycle);
+    keys.insert(keys.begin() + static_cast<std::ptrdiff_t>(at), std::move(k));
+    if (at > 0 && at < keys.size() - 1) out.data.gaps.insert(out.data.gaps.begin() + static_cast<std::ptrdiff_t>(at - 1), mode);
+    else out.data.gaps.insert(at == 0 ? out.data.gaps.begin() : out.data.gaps.end(), mode);
+    out.keyframe = static_cast<uint32_t>(at);
+  }
   return out;
 }
 

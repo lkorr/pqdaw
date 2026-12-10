@@ -111,20 +111,30 @@ std::string wavetableDataProblem(const DataValue& v);  // "" = valid
 // The default data: one sine keyframe at position 0.
 DataPtr wavetableDefaultData();
 
-// WT.2 "Print": the table as it plays with its static shaping (every bakeable param: fold / warp / sync / pd / drive /
-// bias, at `params`)
-// baked in, as data that needs none: one keyframe per dense frame, at the dense frame's position (one keyframe for a
-// one-frame table), each the baked frame's spectrum (harmonics 0 … 1023: FrameTableBuilder::frameSpectrum) as a
-// 2048-sample cycle; `frames` = the dense count, gaps Crossfade (unused: every dense frame sits on a keyframe),
-// `normalise` off (it was applied before the bake), `removeDc` kept. Built with the type's own table job at
-// `sampleRate`, all controls static. With the controls then at their defaults the table built from the result is:
-//   Shape mode (the full-band bake)      the same table (to float rounding);
-//   Phase mode (the live-band bake)      the same at mip level 0 (low notes; the face's picture with no voice), and
-//                                        within the band-limit order above it: the bake folds each level's own
-//                                        band-limited source, a printed cycle is the level-0 result band-limited
-//                                        (measured in tests/meta/test_wavetable.cpp; QUESTIONS Q?-WT.2-a).
-// Error when no bakeable param is away from its default (nothing to print). Not RT; ≈ the time of one table build.
-Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double> params, std::span<const double> settings,
-                                     double sampleRate);
+// WT.2 / WT.4 "Print": bakes the static shaping (every bakeable param: fold / warp / sync / pd / drive / bias, at
+// `params`) into ONE frame — the dense frame the Position reads (params[kWtPosition] clipped to [0, 1], the nearest
+// dense frame u_f = f / (F − 1); a modulated position prints at its base value) — and leaves every other keyframe's
+// data untouched:
+//   a keyframe sits at u_f (|position − u_f| ≤ 1e-6; a one-frame table: its keyframe)  its cycle is replaced (and its
+//                                                                                         nodes dropped)
+//   none does                                                                            a keyframe is inserted at u_f,
+//                                                                                         the gap it splits keeps its
+//                                                                                         mode on both sides (before
+//                                                                                         the first / after the last
+//                                                                                         keyframe: Spectral)
+// The printed cycle is the baked frame's spectrum (harmonics 0 … 1023: FrameTableBuilder::frameSpectrum, only that
+// frame built: buildFramesInto) as a 2048-sample cycle; `frames`, `removeDc` and `normalise` are kept (normalise then
+// scales the printed cycle to a peak of 1 like every keyframe: QUESTIONS Q?-WT.4-a). Built with the type's own table
+// job at `sampleRate`, all controls static. With the controls then at their defaults, the table built from the result
+// has frame f equal to the shaped table's frame f (Shape mode: at every level; Phase mode: at mip level 0 and within
+// the band-limit order above it — QUESTIONS Q?-WT.2-a), and every frame that no longer interpolates towards u_f (the
+// frames beyond the keyframes either side of it) equal to the unshaped table's.
+// Error when no bakeable param is away from its default (nothing to print). Not RT; ≈ one frame's bake.
+struct WavetablePrinted {
+  WavetableData data;
+  uint32_t keyframe = 0;  // the printed keyframe's index in data.keyframes
+};
+Result<WavetablePrinted> wavetablePrint(const DataPtr& data, std::span<const double> params, std::span<const double> settings,
+                                        double sampleRate);
 
 }  // namespace pq::meta
