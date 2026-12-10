@@ -8,9 +8,11 @@
 //              of the lowered graph: no lowering is waited for, any letter can be the plotted one, and a cabled letter
 //              is just a value (the lowered transfer machinery, GroupTransfer, has none of these: it evaluates a
 //              group's In → Out, in dB, and gives no curve when a signal from outside drives the circuit).
-//   static     x = the plotted letter over −1 … 1, y = Out auto-fitted to the curve (8 % padding; a flat curve ± 1 about
-//              its value), a rule at 0 brighter on both axes, a step drawn as an edge (math_plot.h). The live dot: the
-//              newest (letter, Out) sample of the tap, while it falls inside the plot.
+//   static     x = the plotted letter, y = Out, both over a FIXED −R … R (MX.24: R = 2^zoom, the group's `mathPlotZoom`
+//              in the element's kMathPlotZoomField; ±1 by default — no fitting to the curve, so the view moves only when
+//              the user zooms), a rule at 0 brighter on both axes, a step drawn as an edge (math_plot.h). The ZOOM chips at
+//              the top left: `−` (out: R × 2), `+` (in: R / 2) and `±R` (back to ±1), each one undo step of the setting.
+//              The live dot: the newest (letter, Out) sample of the tap, while it falls inside the plot.
 //   response   (memory in x: a delay over it, y) |H| in dB over log frequency, 20 Hz … the base rate's Nyquist
 //              (evaluated at the module's oversampled rate), dB fitted in 6 dB steps (24 … 96 dB tall). BR.Y (bug
 //              2026-12-08_17-07-55: an allpass's magnitude is a flat line — the face gave no sign it does anything):
@@ -82,6 +84,7 @@
 #include <vector>
 
 #include "elements_internal.h"
+#include "pq/document/edit_ops.h"
 #include "pq/document/math_plot.h"
 #include "pq/document/modules.h"
 #include "pq/dsp/curve.h"
@@ -245,7 +248,8 @@ public:
       p.polyline(pts_, 1.4f, c);
       if (setup_.mode == doc::MathPlotMode::Static && tail_.held() && xSlot_ >= 0) {
         const float x = tail_.newest(static_cast<size_t>(xSlot_)), y = tail_.newest(static_cast<size_t>(outSlot_));
-        if (std::isfinite(x) && std::isfinite(y) && x >= -1.0f && x <= 1.0f && y >= lo_ && y <= hi_) {
+        const float rx = static_cast<float>(range());
+        if (std::isfinite(x) && std::isfinite(y) && x >= -rx && x <= rx && y >= lo_ && y <= hi_) {
           dotAt_ = {xOf(x), yOf(y)};
           dot_ = true;
           p.glow(dotAt_, 8.0f, ui::mulAlpha(c, 0.45f));
@@ -260,16 +264,20 @@ public:
     if (curve_ && phase_)
       for (const Label& l : phaseLabels_) p.textAligned(l.at, l.text, kLabelPx, th.device.response, l.align);
     if (setup_.mode == doc::MathPlotMode::Response) paintChips(p, th);
+    if (setup_.mode == doc::MathPlotMode::Static) paintZoomChips(p, th);
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
 
   // ---- MX.14: the chips, the camera ----
-  bool interactive() const noexcept override { return setup_.mode == doc::MathPlotMode::Response; }
-  // (the response view hits only on its chips — a press on the curve moves the block, as before; the z-plane turns)
+  bool interactive() const noexcept override { return setup_.mode == doc::MathPlotMode::Response || setup_.mode == doc::MathPlotMode::Static; }
+  // (the response view hits only on its chips — a press on the curve moves the block, as before; the z-plane turns;
+  // MX.24: the static view only on its zoom chips)
   bool hit(Vec2 l) const noexcept override {
-    if (!Element::hit(l) || setup_.mode != doc::MathPlotMode::Response) return false;
+    if (!Element::hit(l)) return false;
+    if (setup_.mode == doc::MathPlotMode::Static) return zoomChipAt(l) >= 0;
+    if (setup_.mode != doc::MathPlotMode::Response) return false;
     return view_ == kViewZ || inside(chip_[0], l) || inside(chip_[1], l) || inside(chip_[2], l);
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
@@ -277,6 +285,19 @@ public:
   void cancelDrag(PanelTarget& /*t*/) override { drag_ = false; }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
+    if (setup_.mode == doc::MathPlotMode::Static) {  // MX.24: the zoom chips (the group's mathPlotZoom: one undo step)
+      if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
+      const int c = zoomChipAt(e.local);
+      const doc::Binding* g = binding();
+      if (c < 0 || g == nullptr) return false;
+      const int32_t z = c == 0 ? zoom_ + 1 : c == 1 ? zoom_ - 1 : 0;
+      if (z < doc::kMathPlotZoomMin || z > doc::kMathPlotZoomMax || (c == 2 && zoom_ == 0)) return true;
+      const doc::DeviceId group = g->device;
+      (void)t.run([group, z](const doc::Project& p, doc::IdSource&) {
+        return doc::ops::setDeviceSetting(p, group, std::string(doc::kMathPlotZoomSetting), z == 0 ? std::nullopt : std::optional<double>(z));
+      });  // (`this` may be gone: the panel is rebuilt)
+      return true;
+    }
     if (setup_.mode != doc::MathPlotMode::Response) return false;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left) return false;
@@ -383,8 +404,9 @@ public:
              "turns only the phase.";
     } else {
       title = "Plot: Out over " + std::string(x);
-      body = std::string("Out as ") + x + " goes from -1 to 1, the other letters at their typed values (a cabled letter at its live "
-                                         "value). The dot is the live input and output.";
+      body = std::string("Out as ") + x + " goes across the view, the other letters at their typed values (a cabled letter at its live "
+                                         "value). The dot is the live input and output. The view is fixed (both axes -1 ... 1 until "
+                                         "zoomed): - and + at the top left zoom out and in, the range chip goes back to 1.";
     }
   }
 
@@ -397,6 +419,8 @@ public:
     s.label = label_;
     s.points = pts_;
     s.lo = lo_, s.hi = hi_;
+    s.range = range();
+    for (int c = 0; c < 3; ++c) s.zoomChips[c] = zoomChip_[c];
     s.letter = setup_.letter;
     s.evaluations = evaluations_;
     s.dot = dot_;
@@ -456,7 +480,7 @@ private:
   // Static: x −1 … 1; response: log frequency 20 Hz … Nyquist.
   float xOf(double x) const noexcept {
     const Rect r = plot();
-    const double u = setup_.mode == doc::MathPlotMode::Response ? std::log(x / kLowHz) / std::log(nyquist_ / kLowHz) : (x + 1.0) * 0.5;
+    const double u = setup_.mode == doc::MathPlotMode::Response ? std::log(x / kLowHz) / std::log(nyquist_ / kLowHz) : (x / range() + 1.0) * 0.5;
     return r.x0 + static_cast<float>(u) * r.width();
   }
   float yOf(double y) const noexcept {
@@ -549,7 +573,11 @@ private:
       az_ = static_cast<float>(t.viewValue(id(), "az", kAz0));
       el_ = static_cast<float>(t.viewValue(id(), "el", kEl0));
     }
-    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || view != view_, moved = false;
+    // MX.24: the static view's zoom (a field: the panel is rebuilt when the group's setting changes)
+    const int32_t zoom = std::clamp(static_cast<int32_t>(std::lround(desc_.number(doc::kMathPlotZoomField, 0.0))), doc::kMathPlotZoomMin,
+                                    doc::kMathPlotZoomMax);
+    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || view != view_ || zoom != zoom_, moved = false;
+    zoom_ = zoom;
     view_ = view;
     cabledLetter_ = live;
     levelLive_ = levelLive;
@@ -616,33 +644,29 @@ private:
       return;
     }
     if (setup_.mode == doc::MathPlotMode::Static) {
-      doc::mathPlotStatic(*expr_, setup_, held_, tol_, kStaticPoints, raw_);
-      double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+      // MX.24: a FIXED view, ±R on both axes (R = 2^zoom): the curve moves in it, the view never follows the curve.
+      const double R = range();
+      doc::mathPlotStatic(*expr_, setup_, held_, tol_, kStaticPoints, raw_, R);
+      const double lo = -R, hi = R;
+      lo_ = lo, hi_ = hi;
+      bool any = false;
       for (const doc::MathPlotPoint& q : raw_)
-        if (std::isfinite(q.y)) lo = std::min(lo, q.y), hi = std::max(hi, q.y);
-      if (!(hi >= lo)) {
+        if (std::isfinite(q.y)) {
+          pts_.push_back({xOf(q.x), yOf(q.y)});
+          any = true;
+        }
+      if (!any) {
         label_ = "no value";
         return;
       }
-      if (hi - lo <= 1e-12 * std::max(1.0, std::fabs(hi))) {
-        lo -= 1.0;
-        hi += 1.0;
-      } else {
-        const double pad = 0.08 * (hi - lo);
-        lo -= pad;
-        hi += pad;
-      }
-      lo_ = lo, hi_ = hi;
-      for (const doc::MathPlotPoint& q : raw_)
-        if (std::isfinite(q.y)) pts_.push_back({xOf(q.x), yOf(q.y)});
       curve_ = true;
-      // x: rules at ±0.5, 0 brighter; labels −1, 0, 1 and the letter.
-      for (const double x : {-0.5, 0.5}) xRules_.push_back(xOf(x));
+      // x: rules at ±R / 2, 0 brighter; labels −R, 0, R and the letter.
+      for (const double x : {-0.5 * R, 0.5 * R}) xRules_.push_back(xOf(x));
       xZero_ = xOf(0.0);
       const char name[2] = {static_cast<char>('A' + setup_.letter), 0};
-      labels_.push_back({{r.x0 + 1.5f, r.y1 - 2.5f}, "-1", 0.0f});
+      labels_.push_back({{r.x0 + 1.5f, r.y1 - 2.5f}, numLabel(-R), 0.0f});
       labels_.push_back({{xOf(0.0) + 1.5f, r.y1 - 2.5f}, "0", 0.0f});
-      labels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, std::string("1  ") + name, 1.0f});
+      labels_.push_back({{r.x1 - 1.5f, r.y1 - 2.5f}, numLabel(R) + "  " + name, 1.0f});
       // y: nice rules, 0 brighter, each labelled at the left.
       const double step = niceStep(hi - lo);
       for (double y = std::ceil(lo / step) * step; y <= hi + 1e-12 * step; y += step) {
@@ -1171,6 +1195,32 @@ private:
     }
   }
 
+  // ---- MX.24: the static view's zoom ----
+  double range() const noexcept { return std::exp2(static_cast<double>(zoom_)); }
+  // `−` `+` `±R` at the top left (their rects kept for the hit test): 0 out, 1 in, 2 back to ±1; −1: none.
+  int zoomChipAt(Vec2 l) const noexcept {
+    for (int c = 0; c < 3; ++c)
+      if (inside(zoomChip_[c], l)) return c;
+    return -1;
+  }
+  void paintZoomChips(ui::FacePainter& p, const ui::Theme& th) {
+    const Rect r = plot();
+    const std::string reset = "\xC2\xB1" + numLabel(range());  // ±R
+    const std::string_view text[3] = {"\xE2\x88\x92", "+", reset};
+    float x = r.x0 + 1.0f;
+    for (int c = 0; c < 3; ++c) {
+      const float w = std::max(kChipH, p.textWidth(text[c], kChipPx) + 6.0f);
+      zoomChip_[c] = {x, r.y0 + 1.0f, x + w, r.y0 + 1.0f + kChipH};
+      x += w + 2.0f;
+    }
+    for (int c = 0; c < 3; ++c) {
+      const Rect& k = zoomChip_[c];
+      const bool on = c == 2 && zoom_ != 0;  // (zoomed: the reset is lit)
+      p.roundedRect(k, 2.0f, on ? ui::mulAlpha(th.device.curve, 0.22f) : ui::withAlpha(th.device.display, 200));
+      p.textAligned({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f}, text[c], kChipPx, on ? th.device.curve : th.device.displayText, 0.5f);
+    }
+  }
+
   // `Response | Impulse | z-plane` at the top right (their rects kept for the hit test).
   void paintChips(ui::FacePainter& p, const ui::Theme& th) {
     const Rect r = plot();
@@ -1274,6 +1324,8 @@ private:
   std::vector<std::array<float, 3>> poleW_, zeroW_;  // x, y on the floor; poles: 1 = on / outside the unit circle
   std::vector<Vec2> poleP_, poleFloorP_, zeroP_;
   std::array<Rect, kViews> chip_{};  // by view index
+  std::array<Rect, 3> zoomChip_{};   // MX.24: − + ±R
+  int32_t zoom_ = 0;                 // MX.24: the static view is ±2^zoom_ (the element's kMathPlotZoomField)
   bool dot_ = false;
   Vec2 dotAt_{};
 };

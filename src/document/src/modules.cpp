@@ -2655,10 +2655,11 @@ BlockSet mathLeafBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles
 
 }  // namespace
 
-BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles) {
+BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& roles, bool wrap) {
   const MathModules modules = mathExprModules(e);
-  // (MX.10: an equation with y is always a circuit — y is a cable from the last module back in.)
-  if (modules.leaf() && !e.feedback) return mathLeafBlocks(ids, e, roles);
+  // (MX.10: an equation with y is always a circuit — y is a cable from the last module back in. MX.24: an opened single
+  // operation is one child module.)
+  if (modules.leaf() && !e.feedback && !(wrap && modules.nodes.size() == 1)) return mathLeafBlocks(ids, e, roles);
   // MX.9: one child Math module per operation (each a leaf), cabled sides → children → Out.
   Kit k(ids, roles.group);
   std::vector<DeviceId> child(modules.nodes.size());
@@ -2691,8 +2692,8 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
   return taken(k);
 }
 
-BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles) {
-  if (s.single()) return mathEquationBlocks(ids, s.lines[0].expr, roles);
+BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles& roles, bool wrap) {
+  if (s.single()) return mathEquationBlocks(ids, s.lines[0].expr, roles, wrap);
   // MX.16: one child Math module per line, named by its variable; cables as the lines read each other.
   Kit k(ids, roles.group);
   std::vector<DeviceId> child(s.lines.size());
@@ -2744,16 +2745,24 @@ bool mathPanelOp(const Panel& panel) noexcept {
 
 namespace {
 Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
-                  const std::string& text, bool program, bool plotOk, const std::string& plotText);
+                  const std::string& text, bool program, bool plotOk, const std::string& plotText, const MathFace& face);
 }
 
-Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last) {
+MathFace mathFaceOf(const Device& group) noexcept {
+  MathFace f;
+  if (const DeviceValue* v = group.setting(kMathOpenSetting)) f.open = v->value != 0.0;
+  if (const DeviceValue* v = group.setting(kMathPlotZoomSetting))
+    f.zoom = std::clamp(static_cast<int32_t>(std::lround(v->value)), kMathPlotZoomMin, kMathPlotZoomMax);
+  return f;
+}
+
+Panel mathPanel(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last, const MathFace& face) {
   const std::string text = mathExprText(e);
-  return mathPanelOf(e, r, compact, reason, last, text, false, e.root >= 0 && mathPlotSetup(e).mode != MathPlotMode::None, text);
+  return mathPanelOf(e, r, compact, reason, last, text, false, e.root >= 0 && mathPlotSetup(e).mode != MathPlotMode::None, text, face);
 }
 
-Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
-  if (s.single()) return mathPanel(s.lines[0].expr, r, compact);
+Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact, const MathFace& face) {
+  if (s.single()) return mathPanel(s.lines[0].expr, r, compact, {}, {}, face);
   // MX.16: a program. What the face asks of "the equation" — a gate? the Tolerance read? what the plot draws — from the
   // program as one expression where it is one (mathScriptFlatten), else from a stand-in that says "a circuit, no plot".
   std::optional<MathExpr> flat = mathScriptFlatten(s);
@@ -2771,12 +2780,12 @@ Panel mathPanel(const MathScript& s, const MathRoles& r, bool compact) {
   }
   e.tolerance = s.tolerance;
   e.gate = s.gate;
-  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk, plotText);
+  return mathPanelOf(e, r, compact, {}, {}, mathScriptText(s), true, plotOk, plotText, face);
 }
 
 namespace {
 Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::string_view reason, std::string_view last,
-                  const std::string& text, bool program, bool plotOk, const std::string& plotText) {
+                  const std::string& text, bool program, bool plotOk, const std::string& plotText, const MathFace& face) {
   // MX.10: no equation (e empty): the text "", why and the last equation beside it.
   const auto noEquation = [&](PanelElement& eq) {
     if (e.root >= 0) return;
@@ -2795,7 +2804,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   // MX.10 (Q?-MX.11-c): the area follows the circuit — child modules inside (an edit may leave one whose text reads as a
   // single operation; y[-1] alone is one delay module), and shows whatever is inside while there is no equation (so it
   // can be mended there).
-  const bool circuit = program || r.children || e.root < 0 || e.feedback || !mathExprModules(e).leaf();
+  bool circuit = program || r.children || e.root < 0 || e.feedback || !mathExprModules(e).leaf();
   auto circuitArea = [&](float x, float y, float w, float h) {
     PanelElement c = element(kMathCircuitId, kCircuitKind.data(), x, y, w, h, dataBinding(r.group));
     for (const uint32_t l : letters) {
@@ -2809,21 +2818,29 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   // MX.18 / MX.18b: a single operation with nothing inside is its round face wherever it is — inside a Math module and
   // on a track alike (Q?-MX.18-a: the user, round everywhere). Retyped into more than one operation it gets its full /
   // compact face back (finishMath, the same undo step).
-  if (const std::optional<MathSingleOp> op = !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
+  // MX.24: OPENED (the group's `mathOpen`, setMathOpen): a single operation's full face wherever it is, its circuit
+  // area showing the operation inside (one child module), and the box's collapse control (kMathCollapseField).
+  const bool opened = face.open && !program && e.root >= 0 && !e.feedback && mathSingleOp(e).has_value();
+  const std::optional<MathSingleOp> op = !opened && !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt;
+  if (opened) compact = false, circuit = true;
+  if (op) {
+    // MX.24: the equation's text in a strip above the circle (kMathOpLabelH): the circle, its jacks and the element
+    // under it.
     const float n = static_cast<float>(std::max<size_t>(1, letters.size()));
     const float d = kMathOpDiameter + kMathOpPitch * std::max(0.0f, n - 2.0f), m = kMathOpMargin;  // a jack pitch past two
-    const float cx = m + d * 0.5f, cy = d * 0.5f, rad = d * 0.5f - 0.6f;
+    const float top = kMathOpLabelH;
+    const float cx = m + d * 0.5f, cy = top + d * 0.5f, rad = d * 0.5f - 0.6f;
     Panel p;
     p.width = d + 2.0f * m;
-    p.height = d;
-    PanelElement body = element(1, "shape", m, 0, d, d, {});
+    p.height = top + d;
+    PanelElement body = element(1, "shape", m, top, d, d, {});
     body.bindings.clear();
     body.setField(styleText("shape", "circle"));
     body.setField(styleText("fill", "body"));
     body.setField(styleText("stroke", "frame"));
     body.setField(styleNumber("thickness", 1.25));
     p.elements.push_back(std::move(body));
-    PanelElement eq = element(2, "equation", m, 0, d, d, dataBinding(r.group));
+    PanelElement eq = element(2, "equation", 0, 0, p.width, top + d, dataBinding(r.group));
     eq.setField(styleText(std::string(kMathEquationField), text));
     eq.setField(styleText(std::string(kMathOpField), op->glyph));
     if (!op->before.empty()) eq.setField(styleText(std::string(kMathOpBeforeField), op->before));
@@ -2885,6 +2902,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   // (The element is taller than its box: the line under the box is where a refused equation's message shows.)
   PanelElement eq = element(2, "equation", 8, 8, 284, 35, dataBinding(r.group));
   eq.setField(styleText(std::string(kMathEquationField), text));
+  if (opened) eq.setField(styleText(std::string(kMathCollapseField), "on"));  // MX.24
   noEquation(eq);
   p.elements.push_back(std::move(eq));
   // ONE trace tap (panel.h "Trace taps"): every letter's side in letter order, then the group's output. Every scope of
@@ -2913,6 +2931,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     for (const Binding& b : signals) f.bindings.push_back(b);
     f.setField(styleText("equation", plotText));
     f.setField(styleText("letters", names));
+    if (face.zoom != 0) f.setField(styleNumber(std::string(kMathPlotZoomField), static_cast<double>(face.zoom)));  // MX.24
     p.elements.push_back(std::move(f));
   }
   if (e.root >= 0 ? e.tolerance : r.toleranceIn.valid())  // (no equation: while the module has a Tolerance jack)

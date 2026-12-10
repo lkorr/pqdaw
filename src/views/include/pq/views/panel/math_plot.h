@@ -60,6 +60,10 @@ struct MathPlotState {
   std::vector<double> h;
   bool decayed = false, stems = false;
   uint32_t steps = 0;
+  // MX.24: the static view's fixed range (±range on both axes) and its zoom chips (− + ±R; element units, at the first
+  // paint).
+  double range = 1.0;
+  ui::Rect zoomChips[3]{};
 };
 std::optional<MathPlotState> mathPlotState(const Element& e);
 // MX.15: blocks until the element's root job (if any) has finished; the next paint takes its result. False: not a plot.

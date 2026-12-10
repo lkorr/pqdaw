@@ -13,6 +13,11 @@
 //            a program: doc::ops::setMathEquation through PanelTarget::run (ONE undo step) and the bubble closes. A
 //            text that is the stored one: closes, no edit.
 //   cancel   Esc: closes, nothing changes.
+//   canvas   MX.24: the canvas under it keeps working while the bubble is open — Ctrl+wheel, a middle-button drag and
+//            (unless the field has more lines than it shows: then it scrolls them) the wheel, over the bubble or anywhere
+//            outside it, go to the widget it was opened from (`host`: the canvas pans and zooms as always); the bubble
+//            keeps the focus, its text and caret, and follows its module: the equation element re-anchors it at every
+//            paint (follow).
 // The bubble holds the target and the group id only (the scene and the face are rebuilt by the edit). UI thread.
 
 #include <cstdint>
@@ -21,6 +26,7 @@
 
 #include "pq/document/ids.h"
 #include "pq/ui/code_editor.h"
+#include "pq/ui/overlay.h"
 
 namespace pq::views::panel {
 
@@ -41,7 +47,19 @@ public:
   bool canUndo() const noexcept { return !undo_.empty(); }
 
   bool onKey(const ui::KeyEvent& e) override;
+  bool onPointer(const ui::PointerEvent& e) override;
   void paintOver(ui::PaintContext& ctx) override;
+
+  doc::DeviceId group() const noexcept { return group_; }
+  // MX.24: where it opened from (its anchor's kind: the box or the round face's label) and the widget the canvas
+  // gestures go to.
+  enum class Anchor : uint8_t { Box, Label };
+  Anchor anchor() const noexcept { return anchor_; }
+  // Re-places the bubble at `anchor` (device px of `host`'s tree) when that moved.
+  void follow(const ui::Widget& host, const ui::IRect& anchor);
+  // An event the canvas gets instead (true: it went there).
+  bool toCanvas(const ui::PointerEvent& e);
+  void opened(ui::Widget* canvas, Anchor where, const ui::IRect& at) noexcept { canvas_ = canvas, anchor_ = where, at_ = at; }
 
   static constexpr float kWidth = 460.0f, kHeight = 220.0f;  // logical px
   static constexpr float kLineWidth = 260.0f, kLineHeight = 64.0f;  // MX.18: the one-line bubble
@@ -56,6 +74,8 @@ private:
   void edited(uint32_t offset, uint32_t removed, std::string_view inserted, bool typing);
   void apply(const Step& s, bool forward);
   void close();
+  // The field has more lines than it shows (the wheel scrolls them).
+  bool scrolls() const noexcept { return static_cast<int64_t>(lineCount()) * lineHeight() > static_cast<int64_t>(rect().h); }
 
   PanelTarget* target_;
   doc::DeviceId group_;
@@ -65,11 +85,17 @@ private:
   std::string error_;
   size_t errorAt_ = 0;
   bool oneLine_ = false;
+  ui::Widget* canvas_ = nullptr;  // MX.24: the widget it opened from
+  Anchor anchor_ = Anchor::Box;
+  ui::IRect at_{};                // the anchor it is placed at (host tree, device px)
+  bool panning_ = false;          // a middle-button drag goes to the canvas
 };
 
 // Opens the editor on `host`'s overlay layer below `anchor` (a rect of host's tree, device px). Null: no layer.
+// MX.24: `where` Label: over the round face's label (its top-left at the anchor's), else under the box.
 MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anchor, PanelTarget& target, doc::DeviceId group,
-                                         std::string text, std::string stored, bool oneLine = false);
+                                         std::string text, std::string stored, bool oneLine = false,
+                                         MathProgramEditor::Anchor where = MathProgramEditor::Anchor::Box);
 // The open editor of `host`'s tree (the top popup), or null.
 MathProgramEditor* mathProgramEditorOf(const ui::Widget& host);
 

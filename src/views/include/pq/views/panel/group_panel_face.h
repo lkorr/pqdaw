@@ -107,6 +107,7 @@ public:
   bool onText(const ui::TextEvent& e) override;
   bool wantsText() const noexcept override;
   void focusLost() override;
+  bool focusText(uint32_t element) override;
   void cancelDrag() override;
   void endWheel() override;  // GU.13: every element's wheel run ends (one undo step each)
   ui::Cursor cursor(int32_t part) const noexcept override;

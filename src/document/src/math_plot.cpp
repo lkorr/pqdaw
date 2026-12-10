@@ -76,9 +76,10 @@ MathPlotSetup mathPlotSetup(const MathExpr& e) {
 }
 
 void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<double, kMathLetters>& values, double tolerance,
-                    uint32_t points, std::vector<MathPlotPoint>& out) {
+                    uint32_t points, std::vector<MathPlotPoint>& out, double range) {
   out.clear();
   if (s.mode != MathPlotMode::Static) return;
+  if (!(range > 0.0) || !std::isfinite(range)) range = 1.0;
   points = std::max<uint32_t>(points, 2);
   // (Out once every held delay has its held value: the rest — a static setup's delays hold no x and no y, so that is
   // the simulator's output after `settle` steps, at the cost of one pass over the nodes whatever the delays' lengths)
@@ -93,7 +94,7 @@ void mathPlotStatic(const MathExpr& e, const MathPlotSetup& s, const std::array<
   std::vector<MathPlotPoint> grid(points);
   double lo = std::numeric_limits<double>::infinity(), hi = -lo;
   for (uint32_t k = 0; k < points; ++k) {
-    const double x = -1.0 + 2.0 * static_cast<double>(k) / (points - 1);
+    const double x = range * (-1.0 + 2.0 * static_cast<double>(k) / (points - 1));
     grid[k] = {x, f(x)};
     if (std::isfinite(grid[k].y)) lo = std::min(lo, grid[k].y), hi = std::max(hi, grid[k].y);
   }

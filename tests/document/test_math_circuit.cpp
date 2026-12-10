@@ -373,7 +373,7 @@ TEST_CASE("MX.9 round trip: every equation of the MX.6 set is stored canonical a
           "leaf holds atoms, anything larger child Math modules (leaves, compact, no trace tap); every wire lowers") {
   Doc d;
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
-  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>("A * B"));  // (as spawned)
+  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>("A"));  // (as spawned: MX.24, the identity)
   size_t leaves = 0, nested = 0;
   for (const std::string& text : equationSet()) {
     CAPTURE(text);
@@ -636,7 +636,7 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
   }
   CHECK(d.text(g) == "A * (1 - (C + B)) + 0");
 
-  // ---- A child added (a fresh Math module: A * B, B typed 1): nothing changes until Out reads it.
+  // ---- A child added (a fresh Math module: A, MX.24): nothing changes until Out reads it.
   const DeviceId extra = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), extra, g)); });
   CHECK(d.text(g) == "A * (1 - (C + B)) + 0");
@@ -645,8 +645,10 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
   CHECK(d.text(g) == "A * (1 - (C + B)) + 0");
   const DeviceId sumB = d.info(sum).roles.sides[1].in;
   d.step([&] { d.wire(extra, kMainPort, sumB, kMainPort); });
-  CHECK(d.text(g) == "A * (1 - (C + B)) + A * 1");
-  // Its B typed: the text has the number.
+  CHECK(d.text(g) == "A * (1 - (C + B)) + A");
+  // Typed `A * B` (B starts at 0), then its B typed: the text has the number.
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, extra, "A * B")); });
+  CHECK(d.text(g) == "A * (1 - (C + B)) + A * 0");
   d.step([&] { d.type(d.info(extra).roles.sides[1].value, 0.5); });
   CHECK(d.text(g) == "A * (1 - (C + B)) + A * 0.5");
   // The circuit lowers with every wire; the file keeps circuit and text.
@@ -903,9 +905,12 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   CHECK(mathPanelCompact(*d.dev(sine).panel));
   CHECK(mathPanelOp(*d.dev(sine).panel));  // (MX.18: one operation inside a Math module — the round face)
   CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-  // A fresh module (A * B: one operation) is round on the track too (MX.18b); typed to two operations there: the full
-  // face, with its trace tap.
+  // A fresh module (MX.24: `A`, the full face); one operation is round on the track too (MX.18b); typed to two
+  // operations there: the full face, with its trace tap.
   const DeviceId fresh = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
+  CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
+  CHECK(d.text(fresh) == "A");
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A * B")); });
   CHECK(mathPanelOp(*d.dev(fresh).panel));
   CHECK(panelTaps(*d.dev(fresh).panel).empty());
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B * B")); });
@@ -1640,7 +1645,7 @@ TEST_CASE("MX.18 the round face follows the equation both ways inside a Math mod
   CHECK(jacks(one) == 3);
   CHECK_FALSE(has(one, "scope"));
   CHECK_FALSE(has(one, std::string(kCircuitKind)));
-  CHECK(d.dev(one).panel->height == kMathOpDiameter);
+  CHECK(d.dev(one).panel->height == kMathOpLabelH + kMathOpDiameter);  // (MX.24: the label strip over the circle)
   CHECK(d.dev(one).panel->width == kMathOpDiameter + 2.0f * kMathOpMargin);
   {
     const PanelElement* eq = d.dev(one).panel->find(2);
@@ -1678,7 +1683,7 @@ TEST_CASE("MX.18 the round face follows the equation both ways inside a Math mod
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "max(A, B, C, D)")); });
   REQUIRE(mathPanelOp(*d.dev(one).panel));
   CHECK(jacks(one) == 5);
-  CHECK(d.dev(one).panel->height == kMathOpDiameter + 2.0f * kMathOpPitch);
+  CHECK(d.dev(one).panel->height == kMathOpLabelH + kMathOpDiameter + 2.0f * kMathOpPitch);
   // A delay module is one: z with its n.
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A[-7]")); });
   REQUIRE(mathPanelOp(*d.dev(one).panel));
@@ -1723,5 +1728,83 @@ TEST_CASE("MX.23 the ticket's program: `y =` on a middle line feeds Out, the lin
   const std::vector<Wire> o = d.cablesInto(g, kGroupOutPort);
   REQUIRE(o.size() == 1);
   CHECK(d.text(o[0].from) == "G + S[-1]");
+  (void)d.lowered();
+}
+
+TEST_CASE("MX.24 a single operation opened (setMathOpen): the full face with its circuit area — the operation one child "
+          "module inside — and the collapse control, wherever it is; one undo step; saved; closed: round again, its atom "
+          "back; the plot's zoom is a field") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  auto has = [&](DeviceId g, std::string_view kind) {
+    for (const PanelElement& e : d.dev(g).panel->elements)
+      if (e.kind == kind) return true;
+    return false;
+  };
+  auto field = [&](DeviceId g, std::string_view kind, std::string_view name) {
+    for (const PanelElement& e : d.dev(g).panel->elements)
+      if (e.kind == kind) return e.text(name, "");
+    return std::string_view();
+  };
+  const DeviceId one = d.module("A * B", 0);
+  REQUIRE(mathPanelOp(*d.dev(one).panel));
+  REQUIRE(d.info(one).roles.op.size() == 1);
+  CHECK_FALSE(d.info(one).roles.children);  // (its mul atom)
+  d.step([&] { d.edit(ops::setMathOpen(d.doc(), ids, one, true)); });
+  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
+  CHECK_FALSE(mathPanelCompact(*d.dev(one).panel));
+  CHECK(has(one, std::string(kCircuitKind)));  // the operation inside, in the area
+  CHECK(has(one, "scope"));
+  CHECK(has(one, std::string(kMathPlotKind)));
+  CHECK(field(one, kMathEquationKind, kMathCollapseField) == "on");
+  CHECK(panelTaps(*d.dev(one).panel).size() == 1);
+  // Inside: one child Math module, round, holding the operation (the area draws modules' faces, not atom blocks).
+  REQUIRE(d.info(one).roles.op.size() == 1);
+  CHECK(d.info(one).roles.children);
+  CHECK(d.text(d.info(one).roles.op[0]) == "A * B");
+  CHECK(mathPanelOp(*d.dev(d.info(one).roles.op[0]).panel));
+  CHECK(d.text(one) == "A * B");
+  CHECK(mathCircuitEquation(d.doc(), one) == std::optional<std::string>("A * B"));
+  // Saved and loaded: still open.
+  {
+    pq::Result<std::string> text = serializeProject(d.doc());
+    REQUIRE(text.ok());
+    pq::Result<LoadedProject> back = parseProject(*text);
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(*back->project == d.doc());
+  }
+  (void)d.lowered();
+  // Typed to two operations: the ordinary full face (no collapse); back to one: still open.
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A * B + 1")); });
+  CHECK(field(one, kMathEquationKind, kMathCollapseField).empty());
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, one, "A - B")); });
+  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
+  CHECK(field(one, kMathEquationKind, kMathCollapseField) == "on");
+  // The plot's zoom: a field of the plot element while not 0.
+  d.step([&] { d.edit(ops::setDeviceSetting(d.doc(), one, std::string(kMathPlotZoomSetting), 2.0)); });
+  {
+    double zoom = 0.0;
+    for (const PanelElement& e : d.dev(one).panel->elements)
+      if (e.kind == kMathPlotKind) zoom = e.number(kMathPlotZoomField, 0.0);
+    CHECK(zoom == 2.0);
+  }
+  {
+    const auto bad = ops::setDeviceSetting(d.doc(), one, std::string(kMathPlotZoomSetting), 0.5);  // (whole steps only)
+    CHECK((!bad.ok() || !d.store.dispatch(bad->command).ok()));
+  }
+  // Closed: round again, its atom back.
+  d.step([&] { d.edit(ops::setMathOpen(d.doc(), ids, one, false)); });
+  CHECK(mathPanelOp(*d.dev(one).panel));
+  CHECK(panelTaps(*d.dev(one).panel).empty());
+  CHECK_FALSE(d.info(one).roles.children);
+  CHECK(d.text(one) == "A - B");
+  // Inside a Math module too: open → the full face there (not the compact one).
+  const DeviceId g = d.module("A * (1 - B)", 1);
+  const DeviceId inner = d.child(g, "1 - A");
+  REQUIRE(mathPanelOp(*d.dev(inner).panel));
+  d.step([&] { d.edit(ops::setMathOpen(d.doc(), ids, inner, true)); });
+  CHECK_FALSE(mathPanelOp(*d.dev(inner).panel));
+  CHECK_FALSE(mathPanelCompact(*d.dev(inner).panel));
+  CHECK(d.text(g) == "A * (1 - B)");
   (void)d.lowered();
 }

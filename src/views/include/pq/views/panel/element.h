@@ -355,6 +355,12 @@ public:
   virtual bool onText(const ui::TextEvent& /*e*/, PanelTarget& /*t*/) { return false; }
   virtual bool wantsText() const noexcept { return false; }
   virtual void focusLost(PanelTarget& /*t*/) {}
+  // MX.24: take the keys with its text selected, as a press that opens it for typing would (a new module's first field:
+  // typing replaces it). False: it has no text to type.
+  virtual bool focusText(PanelTarget& /*t*/) { return false; }
+  // MX.24: its hit area reaches past a round panel's plate (the round Math face's equation label over the circle): a
+  // pointer there is still its own.
+  virtual bool pastPlate() const noexcept { return false; }
   virtual ui::Cursor cursor() const noexcept { return interactive() ? ui::Cursor::Pointer : ui::Cursor::Inherit; }
   virtual void describe(const PanelTarget& t, std::string& title, std::string& body) const;
   // Its value as a visibility source (a tabs / menu element: the index; a toggle: 0 / 1; AP.8b: a number: its value in

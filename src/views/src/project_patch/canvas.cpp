@@ -622,7 +622,11 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         // Bypassed (deactivated, missing, on a deactivated track): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
         if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
-          dl.addCircleFilled({(nr.x0 + nr.x1) * 0.5f, (nr.y0 + nr.y1) * 0.5f}, (nr.y1 - nr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
+          // (MX.24: the circle under the label strip — the panel's round shape, not the block's rect)
+          const Rect cr = n.panelRound ? deviceRect(n.x + (n.roundX - n.roundR) * n.scale, n.y + (n.roundY - n.roundR) * n.scale,
+                                                     2.0f * n.roundR * n.scale, 2.0f * n.roundR * n.scale)
+                                       : nr;
+          dl.addCircleFilled({(cr.x0 + cr.x1) * 0.5f, (cr.y0 + cr.y1) * 0.5f}, (cr.y1 - cr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
           continue;
         }
         dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));

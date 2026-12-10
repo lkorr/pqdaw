@@ -55,6 +55,10 @@ doc::DeviceId placeEntry(Ui& u, graph::Point2 w, std::string_view name, std::str
     (void)u.d.press("Escape");
     settle(u);
   }
+  if (key == "module:math") {  // MX.24: a new Math module's box takes the keys (`A` selected): Esc keeps `A`
+    (void)u.d.press("Escape");
+    settle(u);
+  }
   REQUIRE_MESSAGE(u.history() == h0 + 1, "placing " << key << " made no edit");
   return u.newest();
 }

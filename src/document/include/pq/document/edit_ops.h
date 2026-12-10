@@ -1141,6 +1141,11 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // module, the texts of the modules around follow in the same step (apply.cpp finishMath). Refused where the children
 // would nest past kMaxGroupDepth. MX.10: delays (X[-n], z^-n) become delay modules, y a cable back (modules.h).
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
+// MX.24 (modules.h MathFace): a single operation's FULL face on or off — the group's `mathOpen` and, while the text is one
+// operation, its blocks built again: opened, the operation is ONE CHILD Math module inside (round; the circuit area draws
+// it — a leaf's atom blocks are not drawn inside an area, only modules' faces are), closed, its atoms again. One undo
+// step (a structural change only when the inside is rebuilt).
+EditResult setMathOpen(const Project& p, IdSource& ids, DeviceId math, bool open);
 
 // MX.17 (docs/plans/MX.md "MX.17"; bug 2026-12-08_20-57-19): programming inside a Math module by cables — a NEW INPUT
 // of Math module `math`, cabled into input (`to`, `param`) of a block inside it (an inner module's jack). The letter is

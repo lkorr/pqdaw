@@ -2115,6 +2115,11 @@ bool ProjectPatchView::bypassButton(const Node& n, LaneRect& out) const noexcept
     return true;
   }
   constexpr float kCorner = 14.0f, kInset = 2.0f;  // a face's top-right corner (no header: over its plate)
+  if (n.mathOp && n.panelRound) {  // MX.24: the round Math face's circle's corner (its label strip is above it)
+    const float cx1 = n.x + (n.roundX + n.roundR) * k, cy0 = n.y + (n.roundY - n.roundR) * k;
+    out = {cx1 - (kInset + kCorner) * k, cy0 + kInset * k, cx1 - kInset * k, cy0 + (kInset + kCorner) * k};
+    return true;
+  }
   out = {x1 - (kInset + kCorner) * k, y0 + kInset * k, x1 - kInset * k, y0 + (kInset + kCorner) * k};
   return true;
 }

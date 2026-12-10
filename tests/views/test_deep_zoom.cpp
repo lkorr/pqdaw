@@ -555,7 +555,7 @@ TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click
     const doc::DeviceId top = u.more[0];
     REQUIRE(u.node(top).mathOp);
     CHECK(u.node(top).panelRound);
-    CHECK(u.node(top).h == doctest::Approx(doc::kMathOpDiameter * u.node(top).scale));
+    CHECK(u.node(top).h == doctest::Approx((doc::kMathOpLabelH + doc::kMathOpDiameter) * u.node(top).scale));
     CHECK(u.node(top).inputs.size() >= 2);  // A and B
     CHECK(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), top).device->panel).empty());
     {
@@ -605,7 +605,7 @@ TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click
     REQUIRE(n.mathOp);
     CHECK(n.panelRound);
     CHECK_FALSE(n.circuit);
-    CHECK(n.h == doctest::Approx(doc::kMathOpDiameter * n.scale));
+    CHECK(n.h == doctest::Approx((doc::kMathOpLabelH + doc::kMathOpDiameter) * n.scale));
     CHECK(n.bypassHover);  // (BP.1: its Bypass button shows on hover)
     CHECK(n.inputs.size() >= 2);
   }

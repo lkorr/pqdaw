@@ -2271,8 +2271,13 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
   // GU.11: what checkList allows (model.h "Groups", racks.h): a group's polyphony and rack-chain settings, a value
   // block's rack-macro ones.
   if (c.value && isGroupDevice(*loc.device) && c.setting != kGroupVoices && c.setting != kGroupMono &&
-      c.setting != kGroupLegato && c.setting != kGroupGlide && c.setting != kGroupSteal && c.setting != kGroupOversample && !rackGroupSetting(c.setting))
+      c.setting != kGroupLegato && c.setting != kGroupGlide && c.setting != kGroupSteal && c.setting != kGroupOversample && !rackGroupSetting(c.setting) &&
+      !mathFaceSetting(c.setting))
     return invalid("a group's settings are its polyphony, its oversampling and its rack chain's");
+  if (c.value && c.setting == kMathOpenSetting && *c.value != 0.0 && *c.value != 1.0) return invalid("'mathOpen' is 0 or 1");
+  if (c.value && c.setting == kMathPlotZoomSetting &&
+      !(*c.value >= kMathPlotZoomMin && *c.value <= kMathPlotZoomMax && std::floor(*c.value) == *c.value))
+    return invalid("'mathPlotZoom' is a whole number -6 … 6");
   if (c.value && c.setting == kGroupOversample &&
       !(*c.value >= 0.0 && *c.value <= kMaxGroupOversample && std::floor(*c.value) == *c.value))
     return invalid("a group's 'oversample' is 0 … 3 (1×, 2×, 4×, 8×)");
@@ -2286,7 +2291,8 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
   if (!setValue(settings, c.setting, c.value)) return s;
   // SW-B-15: settings nothing compiles are Meta: a group's legato and glide (stored only, IG.4) and a plugin's pitch out
   // (PluginPool::sync applies it; the link syncs the pool on a Meta change of a plugin device).
-  const bool meta = (isGroupDevice(*loc.device) && (c.setting == kGroupLegato || c.setting == kGroupGlide)) ||
+  // MX.24: a Math face's settings too (finishMath rebuilds the face in the same step).
+  const bool meta = (isGroupDevice(*loc.device) && (c.setting == kGroupLegato || c.setting == kGroupGlide || mathFaceSetting(c.setting))) ||
                     (isPluginDevice(*loc.device) && c.setting == kPluginPitchOutSetting);
   return editDeviceAt(s, c.device, cs, meta ? kChangeMeta : kChangeStructural, [&](Device& d) {
     d.settings = std::move(settings);
@@ -3156,11 +3162,17 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
   // MX.16: a module inside a Math module RENAMED (no structural change): its name is its line's variable in the text
   // around it (modules.h mathBlocks "Printed back").
   bool renamed = false;
+  // MX.24: a Math group's face settings changed (meta): its face is rebuilt.
   if (!cs.structural())
     for (const DeviceId id : cs.devices) {
       const Device* a = findDevice(*before, id).device;
       const Device* b = findDevice(*s, id).device;
       renamed = renamed || (a != nullptr && b != nullptr && b->group.valid() && a->name != b->name);
+      if (a != nullptr && b != nullptr && isGroupDevice(*b))
+        for (const std::string_view n : {kMathOpenSetting, kMathPlotZoomSetting}) {
+          const DeviceValue *x = a->setting(n), *y = b->setting(n);
+          renamed = renamed || (x == nullptr) != (y == nullptr) || (x != nullptr && x->value != y->value);
+        }
     }
   if ((cs.structural() || renamed) && (!cs.devices.empty() || !cs.wires.empty())) {
     const auto holdsMath = [](const Track* t) {
@@ -3258,13 +3270,26 @@ Snapshot finishMath(const Snapshot& before, const Snapshot& s, ChangeSet& cs) {
     const bool compact = g.group.valid() && now.math.count(g.group.value) != 0;
     // (MX.18b: the round face of a single operation is the same in and out of a Math module — faced either way while
     // the text stands; it has no scope, so it would read as compact.)
-    const bool faced = g.hasPanel() && (mathPanelOp(*g.panel) || mathPanelCompact(*g.panel) == compact);
+    // MX.24: an opened single operation (its `mathOpen`) has the full face wherever it is, with the box's collapse
+    // control; the face is rebuilt when the setting and the face disagree.
+    const MathFace mf = mathFaceOf(g);
+    bool collapsible = false;
+    if (g.hasPanel())
+      for (const PanelElement& x : g.panel->elements)
+        collapsible = collapsible || (x.kind == kMathEquationKind && !x.text(kMathCollapseField, "").empty());
+    const bool opNow = g.hasPanel() && mathPanelOp(*g.panel);
+    bool zoomed = true;  // (the plot's zoom field says the setting's zoom)
+    if (g.hasPanel())
+      for (const PanelElement& x : g.panel->elements)
+        if (x.kind == kMathPlotKind) zoomed = static_cast<int32_t>(x.number(kMathPlotZoomField, 0.0)) == mf.zoom;
+    const bool faced = g.hasPanel() && zoomed && (opNow ? !mf.open : collapsible ? mf.open : mathPanelCompact(*g.panel) == compact);
     // MX.10 (modules.h "TWO-WAY"): not printable is the no-equation state — text "", the reason beside it; still Math.
     if (faced && (text ? *text == info->equation : info->equation.empty() && info->reason == why)) continue;
     const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;  // MX.16: a program's lines
     const std::string_view last = info->equation.empty() ? info->last : info->equation;
     const PanelPtr panel = std::make_shared<const Panel>(
-        e ? mathPanel(*e, info->roles, compact) : mathPanel(MathExpr{}, info->roles, compact, why, last));
+        e ? mathPanel(*e, info->roles, compact, mf) : mathPanel(MathExpr{}, info->roles, compact, why, last, mf));
+    if (g.panel && *panel == *g.panel) continue;
     const auto taps = [](const PanelPtr& x) { return x ? panelTaps(*x) : std::vector<PanelTap>{}; };
     const ChangeFlag cls = taps(panel) == taps(g.panel) ? kChangeMeta : kChangeStructural;
     if (Res r = editDeviceAt(cur, m, cs, cls, [&](Device& d) {
@@ -3414,7 +3439,7 @@ Snapshot mathTextsRefreshed(const Snapshot& s) {
     if (!e || !info) continue;
     const Device& dev = *findDevice(*s, g).device;
     const bool compact = dev.group.valid() && math.count(dev.group.value) != 0;
-    const PanelPtr panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, compact));
+    const PanelPtr panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, compact, mathFaceOf(dev)));
     if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& d) {
           d.panel = panel;
           return ok();

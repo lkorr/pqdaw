@@ -244,14 +244,13 @@ void OverlayLayer::arrange(LayoutPass& pass) {
 }
 
 bool OverlayLayer::onPointer(const PointerEvent& e) {
-  // Reached only when the event missed every popup (popups consume their own presses).
-  if (e.type == PointerType::Down || e.type == PointerType::Move) {
-    for (size_t i = entries_.size(); i-- > 0;) {
-      if (!entries_[i].options.onOutsidePointer) continue;
-      const std::function<bool(const PointerEvent&)> fn = entries_[i].options.onOutsidePointer;  // may close it
-      if (fn(e) && e.type == PointerType::Down) return true;
-      break;
-    }
+  // Reached only when the event missed every popup (popups consume their own presses). MX.24: the wheel and releases
+  // too (a popup that lets the widget under it pan: the newest handler may take them).
+  for (size_t i = entries_.size(); i-- > 0;) {
+    if (!entries_[i].options.onOutsidePointer) continue;
+    const std::function<bool(const PointerEvent&)> fn = entries_[i].options.onOutsidePointer;  // may close it
+    if (fn(e) && e.type != PointerType::Move) return true;
+    break;
   }
   if (e.type == PointerType::Down) {
     for (const Entry& en : entries_)

@@ -53,11 +53,14 @@
 #include "pq/document/math_expr.h"
 #include "pq/document/math_plot.h"
 #include "pq/document/modules.h"
+#include "pq/document/serialize.h"
 #include "pq/dsp/curve.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/radial_menu.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/circuit/node_catalog.h"
+#include "pq/views/circuit/node_menu.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
@@ -114,6 +117,7 @@ void checkImage(const std::string& name, const Image& img) {
   MESSAGE(name << ": " << pq::ui::test::describe(d));
 }
 
+constexpr std::string_view kFresh = "A * B";
 // A MIDI track with a Math module pasted (as the node menu does); its equation `equation`.
 doc::DeviceId buildMath(doc::DocumentStore& st, std::string_view equation) {
   auto run = [&](const doc::ops::EditResult& e) {
@@ -124,9 +128,13 @@ doc::DeviceId buildMath(doc::DocumentStore& st, std::string_view equation) {
   const doc::TrackId track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Math")).tracks.at(0);
   doc::IdSource local;
   doc::MathRoles l;
-  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, {}, &l)));
+  // (the module these tests were written on: `A * B` with B typed 1 — MX.24's fresh module is `A`)
+  doc::MathOptions o;
+  o.equation = kFresh;
+  o.values = {{'B', 1.0}};
+  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, o, &l)));
   const doc::DeviceId g = e.devices.at(l.group.value - 1);
-  if (equation != doc::kMathDefaultEquation) (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), g, equation));
+  if (equation != kFresh) (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), g, equation));
   return g;
 }
 
@@ -148,7 +156,7 @@ struct MathUi {
   doc::DeviceId vca;  // MX.4: a VCA off the path (withVca); MX.5: or an Envelope Follower (withEf)
 
   // `equation`: the module's (the fresh A * B: the round face; kTwoOps: the full one).
-  explicit MathUi(bool withVca = false, bool withEf = false, std::string_view equation = doc::kMathDefaultEquation) {
+  explicit MathUi(bool withVca = false, bool withEf = false, std::string_view equation = kFresh) {
     ctx.setDeviceLibrary(&devLib());
     g = buildMath(ctx.store(), equation);
     if (withVca || withEf)
@@ -1729,8 +1737,8 @@ TEST_CASE("MX.12 math face: the plot is Out over A from −1 to 1; a value typed
   CHECK(s.evaluations == 2);
   CHECK(plotValue(r, s, s.points.back().y) == doctest::Approx(0.25).epsilon(1e-3));
   CHECK(plotValue(r, s, s.points.front().y) == doctest::Approx(-0.25).epsilon(1e-3));
-  CHECK(s.hi > 0.25);  // (fitted to the curve, padded)
-  CHECK(s.hi < 0.35);
+  CHECK(s.hi == 1.0);  // (MX.24: the view is fixed at ±1 — never fitted to the curve)
+  CHECK(s.lo == -1.0);
   // The live dot: the tap's newest (A, Out) sample — B streamed at its typed 0.75 — on the curve.
   r.signal = [](uint32_t l, double t) { return l == 0 ? 0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t) : 0.75; };
   r.stream("A * (1 - B)", 0.2);
@@ -2817,4 +2825,321 @@ TEST_CASE("render: math-plot-impulse / -impulse-long / -impulse-local (MX.22: th
     CHECK(plotOf(r).levelLive);
     checkImage("math-plot-impulse-local" + sfx, r.render());
   }
+}
+
+// ---- MX.24: spawned / simple Math modules; the canvas while typing; the plot's fixed view -------------------------------
+namespace {
+// The Math groups on the tracks (not inside another group) but `except` (the module the node menu just placed).
+std::vector<doc::DeviceId> otherMath(const doc::Project& p, doc::DeviceId except) {
+  std::vector<doc::DeviceId> out;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::DevicePtr& d : t.devices)
+      if (d->id != except && !d->group.valid() && doc::isGroupDevice(*d) && doc::mathInfo(p, d->id)) out.push_back(d->id);
+  });
+  return out;
+}
+panel::GroupPanelFace* faceOn(MathUi& u, doc::DeviceId g) {
+  const uint32_t n = u.view().patch().nodeOf(g);
+  REQUIRE(n != kNone);
+  const uint32_t v = u.view().scene().sceneNode[n];
+  return dynamic_cast<panel::GroupPanelFace*>(u.view().canvas().hostedFace(v));
+}
+// The round face's label strip / circle centre / chevron (panel units: the equation element covers strip and circle).
+constexpr Vec2 kLabel{(doc::kMathOpDiameter + 2.0f * doc::kMathOpMargin) * 0.5f, doc::kMathOpLabelH * 0.5f};
+constexpr Vec2 kCircle{kLabel.x, doc::kMathOpLabelH + doc::kMathOpDiameter * 0.5f};
+constexpr Vec2 kChevron{kLabel.x, doc::kMathOpLabelH + doc::kMathOpDiameter - 5.5f};
+constexpr Vec2 kCollapse{8.0f + 6.5f, 8.0f + 13.0f};  // the full face's box, its left end
+bool opened(const doc::Project& p, doc::DeviceId g) {
+  const doc::DeviceValue* v = doc::findDevice(p, g).device->setting(doc::kMathOpenSetting);
+  return v != nullptr && v->value != 0.0;
+}
+}  // namespace
+
+TEST_CASE("MX.24 insert Math (real dispatch: Tab, the node menu, Return): the identity `A` on the full face, its box "
+          "typing with the text selected — `a + b` typed replaces it, Enter sets A + B") {
+  MathUi u(false, false, kTwoOps);
+  const Node& n = u.node();
+  const Vec2 spot = u.view().canvas().toDevice({n.x + n.w + 160.0f, n.y + 60.0f});
+  u.d.move(spot);
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  circuit::NodeMenu* m = nullptr;
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;) m = dynamic_cast<circuit::NodeMenu*>(&u.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  int32_t row = -1;
+  for (int32_t i = 0; i < static_cast<int32_t>(m->rows().size()) && row < 0; ++i) {
+    const circuit::NodeMenu::Row& r = m->rows()[static_cast<size_t>(i)];
+    if (r.kind == circuit::NodeMenu::Row::Kind::Entry && m->catalog().entries[r.entry].name == "Math") row = i;
+  }
+  REQUIRE(row >= 0);
+  m->setHighlighted(row);
+  const size_t h = u.history();
+  REQUIRE(u.d.press("Return") == KeyResult::Widget);
+  u.d.step();
+  CHECK(u.history() == h + 1);
+  const std::vector<doc::DeviceId> made = otherMath(*u.ctx.doc(), u.g);
+  REQUIRE(made.size() == 1);
+  const doc::DeviceId g = made[0];
+  CHECK(equationOf(*u.ctx.doc(), g) == "A");
+  const uint32_t node = u.view().patch().nodeOf(g);
+  REQUIRE(node != kNone);
+  CHECK_FALSE(u.view().patch().nodes[node].mathOp);  // the full face, never the round `×`
+  panel::GroupPanelFace* f = faceOn(u, g);
+  REQUIRE(f != nullptr);
+  {
+    const panel::test::EquationState s = *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
+    REQUIRE(s.typing);
+    CHECK(s.text == "A");
+    CHECK(std::min(s.caret, s.anchor) == 0);
+    CHECK(std::max(s.caret, s.anchor) == 1);  // all of it selected
+  }
+  u.d.type("a + b");
+  u.d.press("Return");
+  u.d.step();
+  CHECK(equationOf(*u.ctx.doc(), g) == "A + B");
+  CHECK(u.history() == h + 2);
+}
+
+TEST_CASE("MX.24 the round face's label (real dispatch): the equation over the circle, a text cursor while hovered; a "
+          "click on it opens the one-line bubble over it; Esc keeps the equation") {
+  MathUi u;
+  REQUIRE(u.round());
+  u.d.move(u.at(kLabel));
+  u.d.step();
+  CHECK(u.d.tree().cursor() == Cursor::Text);
+  u.d.move(u.at(kCircle));
+  u.d.step();
+  CHECK(u.d.tree().cursor() != Cursor::Text);
+  const size_t h = u.history();
+  u.d.click(u.at(kLabel));
+  u.d.step();
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.view().canvas());
+  REQUIRE(ed != nullptr);
+  CHECK(ed->oneLine());
+  CHECK(ed->anchor() == panel::MathProgramEditor::Anchor::Label);
+  CHECK(ed->text() == "A * B");
+  const Vec2 top = u.at({0.0f, 0.0f});
+  CHECK(std::abs(static_cast<float>(ed->rect().x) - top.x) <= 2.0f);  // over the label: its top-left there
+  CHECK(std::abs(static_cast<float>(ed->rect().y) - top.y) <= 2.0f);
+  u.d.press("Escape");
+  u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
+  CHECK(u.equation() == "A * B");
+  CHECK(u.history() == h);
+}
+
+TEST_CASE("MX.24 open / collapse (real dispatch): Shift+click on the round face, or its chevron, shows the full face (rows, "
+          "scopes, plot, the operation in its circuit area) — one undo step each; the box's collapse control returns it "
+          "to round; the flag is saved and loaded") {
+  MathUi u;
+  REQUIRE(u.round());
+  const size_t h = u.history();
+  u.d.click(u.at(kCircle), mod::kShift);
+  u.d.step();
+  CHECK(u.history() == h + 1);
+  CHECK(opened(*u.ctx.doc(), u.g));
+  CHECK_FALSE(u.round());
+  CHECK(u.node().circuit);  // its circuit area, the operation inside
+  CHECK(u.equation() == "A * B");
+  CHECK(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel).size() == 1);
+  {  // saved and loaded: still open, the same face
+    pq::Result<std::string> text = doc::serializeProject(*u.ctx.doc());
+    REQUIRE(text.ok());
+    pq::Result<doc::LoadedProject> back = doc::parseProject(*text);
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(opened(*back->project, u.g));
+    CHECK(*doc::findDevice(*back->project, u.g).device->panel == *doc::findDevice(*u.ctx.doc(), u.g).device->panel);
+  }
+  // The collapse control at the box's left end: round again.
+  u.frame();
+  u.d.click(u.at(kCollapse));
+  u.d.step();
+  CHECK(u.history() == h + 2);
+  CHECK_FALSE(opened(*u.ctx.doc(), u.g));
+  CHECK(u.round());
+  // The chevron at the circle's bottom: open.
+  u.frame();
+  u.d.click(u.at(kChevron));
+  u.d.step();
+  CHECK(u.history() == h + 3);
+  CHECK_FALSE(u.round());
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(u.round());
+  // A plain click on the circle is still the block's (no flag).
+  u.frame();
+  u.d.click(u.at(kCircle));
+  u.d.step();
+  CHECK(u.round());
+  CHECK_FALSE(opened(*u.ctx.doc(), u.g));
+}
+
+TEST_CASE("MX.24 the canvas while an equation is being typed (real dispatch): Ctrl+wheel and a middle-button drag — over "
+          "the canvas and over the bubble — zoom and pan the view; the bubble keeps the keys, its text, and follows its "
+          "module") {
+  MathUi u;
+  REQUIRE(u.round());
+  REQUIRE(u.d.enableGpu().ok());  // (faces paint — the bubble re-anchors at its module's paint)
+  u.d.advance(0.1);
+  u.d.doubleClick(u.at(kCircle));
+  u.d.step();
+  panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.view().canvas());
+  REQUIRE(ed != nullptr);
+  u.d.type(" + C");
+  REQUIRE(ed->text() == "A * B + C");
+  const Vec2 away = u.at({60.0f, 200.0f});  // the canvas, outside the bubble
+  // Ctrl+wheel over the canvas: zoomed; the bubble still open, focused, its text kept — and it moved with the module.
+  double z = u.view().canvas().view().zoom;
+  u.d.wheel(away, 1.0f, 0.0f, mod::kCtrl);
+  u.d.step();
+  u.d.step();
+  CHECK(u.view().canvas().view().zoom > z);
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  CHECK(u.d.tree().focus() == ed);
+  CHECK(ed->text() == "A * B + C");
+  auto anchoredAt = [&] {  // the bubble's top-left at the label's
+    u.d.step();  // (painted: it re-anchored; the next frame lays it out there)
+    u.d.tree().layoutNow();
+    const Vec2 top = u.at({0.0f, 0.0f});
+    return std::abs(static_cast<float>(ed->rect().x) - top.x) <= 2.0f && std::abs(static_cast<float>(ed->rect().y) - top.y) <= 2.0f;
+  };
+  CHECK(anchoredAt());
+  // Ctrl+wheel over the bubble itself.
+  z = u.view().canvas().view().zoom;
+  const ui::IRect er = ed->rect();
+  u.d.wheel({static_cast<float>(er.x + er.w / 2), static_cast<float>(er.y + er.h / 2)}, -1.0f, 0.0f, mod::kCtrl);
+  u.d.step();
+  u.d.step();
+  CHECK(u.view().canvas().view().zoom < z);
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  CHECK(anchoredAt());
+  // A middle-button drag over the canvas, then one that starts on the bubble: the view pans.
+  double x = u.view().canvas().view().x;
+  u.d.drag(away, {away.x + 80.0f, away.y + 30.0f}, 4, mod::kNone, PointerButton::Middle);
+  u.d.step();
+  u.d.step();
+  CHECK(u.view().canvas().view().x != doctest::Approx(x));
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  CHECK(anchoredAt());
+  x = u.view().canvas().view().x;
+  const ui::IRect er2 = ed->rect();
+  const Vec2 on{static_cast<float>(er2.x + er2.w / 2), static_cast<float>(er2.y + er2.h / 2)};
+  u.d.drag(on, {on.x - 60.0f, on.y}, 4, mod::kNone, PointerButton::Middle);
+  u.d.step();
+  u.d.step();
+  CHECK(u.view().canvas().view().x != doctest::Approx(x));
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) == ed);
+  CHECK(u.d.tree().focus() == ed);
+  CHECK(anchoredAt());
+  // Still typing into it: Enter sets.
+  u.d.type(" + 1");
+  u.d.press("Enter");
+  u.d.step();
+  CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
+  CHECK(u.equation() == "A * B + C + 1");
+}
+
+TEST_CASE("MX.24 the full face's box while typing (real dispatch): Ctrl+wheel and a middle-button drag move the view; "
+          "the box stays open with its text") {
+  MathUi u(false, false, kTwoOps);
+  u.d.click(u.at(kEquation));
+  u.d.step();
+  auto box = [&] {
+    panel::GroupPanelFace* f = faceOn(u, u.g);
+    REQUIRE(f != nullptr);
+    return *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
+  };
+  REQUIRE(box().typing);
+  u.d.type("+1");
+  const std::string typed = box().text;
+  const double z = u.view().canvas().view().zoom;
+  u.d.wheel(u.at({150.0f, 300.0f}), 1.0f, 0.0f, mod::kCtrl);
+  u.d.step();
+  CHECK(u.view().canvas().view().zoom > z);
+  CHECK(box().typing);
+  CHECK(box().text == typed);
+  const double x = u.view().canvas().view().x;
+  const Vec2 from = u.at({150.0f, 300.0f});
+  u.d.drag(from, {from.x + 50.0f, from.y}, 4, mod::kNone, PointerButton::Middle);
+  u.d.step();
+  CHECK(u.view().canvas().view().x != doctest::Approx(x));
+  CHECK(box().typing);
+  CHECK(box().text == typed);
+}
+
+TEST_CASE("MX.24 the function plot's static view is fixed at ±1 on both axes — a typed value moving the curve does not "
+          "move it; the zoom chips (real dispatch) halve / double it and the range chip resets it, each one undo step") {
+  FaceRig r("A * (1 - B) + 0.5", 1.0f);
+  (void)r.render();
+  auto plot = [&] { return *panel::test::mathPlotState(r.element(doc::kMathPlotId)); };
+  REQUIRE(plot().mode == panel::test::MathPlotState::Mode::Static);
+  CHECK(plot().lo == -1.0);
+  CHECK(plot().hi == 1.0);
+  // B typed 3: the curve moves (out of view at the top), the view stays.
+  {
+    const doc::MathInfo mi = *doc::mathInfo(*r.ctx.doc(), r.g);
+    const doc::DeviceId b = mi.roles.sides[1].value;
+    const dsp::Curve& c = *doc::findDevice(*r.ctx.doc(), b).device->curve(doc::kValueParam);
+    REQUIRE(r.ctx.store().dispatch(doc::SetDeviceParam{b, std::string(doc::kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, 3.0), 0.5)}).ok());
+  }
+  (void)r.render();
+  CHECK(plot().lo == -1.0);
+  CHECK(plot().hi == 1.0);
+  const size_t h = r.ctx.store().history().cursor();
+  auto chip = [&](int k) {
+    const doc::PanelElement& e = r.element(doc::kMathPlotId).desc();
+    const ui::Rect c = plot().zoomChips[k];
+    return r.px({e.x + (c.x0 + c.x1) * 0.5f, e.y + (c.y0 + c.y1) * 0.5f});
+  };
+  r.d->click(chip(1));  // + : in
+  (void)r.render();
+  CHECK(r.ctx.store().history().cursor() == h + 1);
+  CHECK(plot().range == 0.5);
+  CHECK(plot().lo == -0.5);
+  CHECK(plot().hi == 0.5);
+  r.d->click(chip(0));  // − : out
+  (void)r.render();
+  r.d->click(chip(0));
+  (void)r.render();
+  CHECK(plot().range == 2.0);
+  CHECK(r.ctx.store().history().cursor() == h + 3);
+  r.d->click(chip(2));  // ±2 → ±1
+  (void)r.render();
+  CHECK(plot().range == 1.0);
+  CHECK(plot().hi == 1.0);
+  CHECK(r.ctx.store().history().cursor() == h + 4);
+}
+
+TEST_CASE("render: math-face-opened-1x (MX.24: A * B opened by Shift+click on the project patch — the full face, its "
+          "rows and scopes, the plot, the operation's atom in its circuit area)") {
+  MathUi u;
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.click(u.at(kCircle), mod::kShift);
+  u.d.step();
+  REQUIRE_FALSE(u.round());
+  u.frame();
+  {
+    circuit::CircuitCanvas::View v = u.view().canvas().view();  // (zoomed: the operation inside its area legible)
+    v.zoom = 1.6;
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+  }
+  u.d.advance(0.3);
+  auto img = u.d.render();
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  const Node& n = u.node();
+  const Vec2 a = u.view().canvas().toDevice({n.x - 6.0f, n.y - 6.0f}), b = u.view().canvas().toDevice({n.x + n.w + 6.0f, n.y + n.h + 6.0f});
+  const ui::IRect cr = u.view().canvas().rect();
+  const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor(a.x)), cr.x, cr.right()), y0 = std::clamp(static_cast<int32_t>(std::floor(a.y)), cr.y, cr.bottom());
+  const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil(b.x)), x0 + 1, cr.right()), y1 = std::clamp(static_cast<int32_t>(std::ceil(b.y)), y0 + 1, cr.bottom());
+  Image out;
+  out.width = static_cast<uint32_t>(x1 - x0);
+  out.height = static_cast<uint32_t>(y1 - y0);
+  out.rgba.resize(size_t{out.width} * out.height * 4);
+  for (uint32_t y = 0; y < out.height; ++y)
+    for (uint32_t x = 0; x < out.width; ++x) {
+      const uint8_t* px = img->pixel(static_cast<uint32_t>(x0) + x, static_cast<uint32_t>(y0) + y);
+      std::copy(px, px + 4, out.pixel(x, y));
+    }
+  checkImage("math-face-opened-1x", out);
 }

@@ -39,6 +39,7 @@ const doc::DeviceLibrary& devLib() {
   return *lib;
 }
 
+constexpr std::string_view kFresh = "A * B";
 // A MIDI track with a Math module pasted (as the node menu does), its equation `equation`.
 doc::DeviceId buildMath(doc::DocumentStore& st, std::string_view equation) {
   auto run = [&](const doc::ops::EditResult& e) {
@@ -49,9 +50,13 @@ doc::DeviceId buildMath(doc::DocumentStore& st, std::string_view equation) {
   const doc::TrackId track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Math")).tracks.at(0);
   doc::IdSource local;
   doc::MathRoles l;
-  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, {}, &l)));
+  // (the module these tests were written on: `A * B` with B typed 1 — MX.24's fresh module is `A`)
+  doc::MathOptions o;
+  o.equation = kFresh;
+  o.values = {{'B', 1.0}};
+  const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), track, doc::mathBlocks(local, o, &l)));
   const doc::DeviceId g = e.devices.at(l.group.value - 1);
-  if (equation != doc::kMathDefaultEquation) (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), g, equation));
+  if (equation != kFresh) (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), g, equation));
   return g;
 }
 
@@ -78,7 +83,7 @@ struct MathUi {
   TestDriver d{1600, 900};
   std::unique_ptr<Shell> shell;
   doc::DeviceId g;
-  explicit MathUi(std::string_view equation = doc::kMathDefaultEquation) {
+  explicit MathUi(std::string_view equation = kFresh) {
     ctx.setDeviceLibrary(&devLib());
     g = buildMath(ctx.store(), equation);
     auto s = Shell::create(d.tree(), ctx);

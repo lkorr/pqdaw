@@ -595,23 +595,42 @@ program". Today `y = X + C` on the last line parses as the comparison `y[-1] == 
 - Tests: document "MX.23 …" (y on a middle line with lines after, y twice, `=` as comparison error, `2pi`, `e^2pi`,
   `pi(…)`, the ticket's program lowers with inputs A B X and runs the same as the hand-expanded single line).
 
-## MX.24 Spawned / simple Math modules: full face by default, equation always visible, scopes when zoomed; canvas works while typing 👁 (tickets 2026-12-09_23-25-30, 23-32-46)
-- **Insert Math** (Tab menu, Create menu, any "new Math" path) makes the FULL face with the identity equation `A`
-  (Out = A), the equation box focused with its text selected: typing replaces it, Escape keeps `A`. Never the round
-  `×` face of A * B that MX.18b's default produced.
-- **Round (one-operation) face**: its equation is ALWAYS shown as a small label above the circle ("A × B", the typed
-  text, at the face's LOD from the box level on), clearly editable: hover underline / caret cursor; a click on the
-  label (or selecting the module and pressing Enter, or the existing double-click) opens the one-line editor in place
-  over the label, anchored to the module.
-- **Zoomed in, the round face shows its signals**: from a "detail" on-screen scale on (a size where a scope is
-  legible), a small scope beside every input jack and one beside Out (the full face's look: same trace colours /
-  readout as its input rows and output scope). The taps exist only while that detail level is drawn (no per-block
-  cost for round modules at normal zoom); the full face's existing taps unchanged. Measure the tap cost with many
-  round modules on screen; state it.
-- **Canvas while editing**: with the equation box, the one-line bubble or the program editor focused, wheel,
-  Ctrl+wheel and middle-drag (over the canvas OR over the editor) pan / zoom the canvas as always; the editor stays
-  anchored to its module, keeps focus, text and caret. Today they are swallowed until the editor closes.
-- Tests: views "MX.24 …" through real window / overlay dispatch: Tab-insert Math → full face, box focused, type
-  `a + b` Enter; round face label click → editor; zoom past the detail level → scopes drawn with live values; Ctrl+wheel
-  and MMB drag while the editor is focused move the view and the editor follows. Goldens: round face with label, round
-  face at detail zoom.
+## MX.24 Spawned / simple Math modules: full face by default, equation always visible, opened on demand; fixed plot view; canvas works while typing 👁 (tickets 2026-12-09_23-25-30, 23-32-46; spec changed by the user twice on 2026-12-10)
+- **Insert Math** (Tab menu, Create menu, any "new Math path": `kMathDefaultEquation` = `A`, no typed values) makes the
+  FULL face with the identity `A` (Out = A); the equation box takes the keys with its text selected (typing replaces it,
+  Escape keeps `A`): `ProjectPatchView::finishSpawn` → `CircuitCanvas::focusFaceText` → `Face::focusText` →
+  `Element::focusText` (general: any new block's first text field; only the equation box has one today). Never the
+  round `×` face of A * B that MX.18b's default produced.
+- **Round (one-operation) face**: its equation is ALWAYS shown as a small label in a strip `kMathOpLabelH` (12 units)
+  above the circle (the panel is that much taller; the equation element covers strip and circle), `*` / `-` drawn as
+  × / −, fitted 7 … 4.5 units then cut. Hovered: underlined, a text cursor. A click on the label (or Enter on the selected
+  module, or the existing double-click) opens the one-line editor over the label, anchored to the module.
+- **Opening a round face** (user 2026-12-10, replacing "scopes when zoomed" and "scopes beside the jacks"): Shift+click
+  on the circle, or its CHEVRON at the circle's bottom, opens it: `doc::ops::setMathOpen` — the group's `mathOpen`
+  setting (model.h "Math faces": saved with the group) and, in the same undo step, its inside built again. Opened, a
+  single operation has the ordinary FULL face wherever it is (also inside a Math module, where an ordinary module is
+  compact — Q?-MX.24-a): equation strip, input rows with their scopes, the Out scope, the transfer plot, and the circuit
+  area with the operation inside as ONE CHILD Math module (its round face). A wrapper, because the full face could not
+  show a leaf's interior: a circuit area draws its members' FACES (modules), and a leaf's atom block has none — it is
+  drawn only at the canvas's top level, so the area showed its cables ending in a gap (checked by rendering). Closed,
+  the child goes and the atom comes back (setMathEquation `wrap` = the flag). The flag overrides MX.18b's "round
+  while the text is one operation"; a COLLAPSE control (an up-chevron at the box's left end, `kMathCollapseField` on the
+  equation element, only while the text is one operation) clears it. Taps follow the full face's rules (one trace tap
+  while opened; a closed round face has none: no per-block cost).
+- **Transfer-curve plot (static view)**: no auto-fit any more. A FIXED view, −R … R on BOTH axes, R = 2^`mathPlotZoom`
+  (the group's setting, −6 … 6, default 0: ±1; the plot element's `kMathPlotZoomField`). Chips at the plot's top left:
+  `−` (out, R × 2), `+` (in, R / 2), `±R` (back to ±1, lit while zoomed); each one undo step. The view moves only when the
+  user changes it. Response / z-plane / Impulse keep their own scaling.
+- **Canvas while editing**: with the equation box, the one-line bubble or the program editor focused, Ctrl+wheel, the
+  wheel and middle-drag (over the canvas OR over the bubble) pan / zoom the canvas as always: the bubble hands those to
+  the widget it was opened from (`MathProgramEditor::toCanvas`; outside it through the overlay's `onOutsidePointer`, which
+  now also sees the wheel and releases). The plain wheel over a program editor whose lines overflow still scrolls them
+  (Q?-MX.24-b). The bubble keeps the focus, text and caret; the equation element re-anchors it at every paint
+  (`MathProgramEditor::follow`). The face's own box was never blocked (the canvas gets the wheel; a press elsewhere
+  commits).
+- Tests: document "MX.24 …" (tests/document/test_math_circuit.cpp: open / collapse / saved / zoom field / inside a
+  module); views "MX.24 …" (tests/views/test_math_face.cpp, real window / overlay dispatch: Tab-insert Math → full face,
+  box typing with A selected, `a + b` Enter; label hover cursor + click → bubble over the label; Shift+click, chevron and
+  collapse, save / load; Ctrl+wheel and MMB drag over canvas and bubble while editing, the bubble follows; the box while
+  typing; the plot stays ±1 while a typed value moves the curve, the chips zoom and reset). Goldens: math-face-opened
+  (new), math-op-sheet (the label), the static plots (fixed ±1 view).

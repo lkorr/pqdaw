@@ -1842,6 +1842,13 @@ struct CircuitCanvas::Impl final : FaceHost {
     return true;
   }
 
+  // MX.24: whether world point w (on scene node `node`, unshifted) is on a part of its face — a round block's face may
+  // reach past its outline (the round Math face's equation label over its circle).
+  bool facePart(uint32_t node, Point2 w) const {
+    if (!facesShown || node >= faceOf.size() || faceOf[node] < 0) return false;
+    const Hosted& h = faces[static_cast<size_t>(faceOf[node])];
+    return h.face->hitTest(localOf(h, w), s() * h.scale) >= 0;
+  }
   // Whether device point d is on a face's control (a press there goes to it; cables there yield but for their ends).
   bool onFaceControl(Vec2 d) const {
     const int32_t i = faceUnder(d);
@@ -2346,7 +2353,8 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
     const uint32_t i = sc.grid.nodeItems[k];
     if (m.lifted(i) || m.inert(i)) continue;
     const SceneNode& n = sc.nodes[i];
-    if (!n.hidden && w.x >= n.x && w.x <= n.x + n.w && w.y >= n.y && w.y <= n.y + n.h && inRoundBody(n, w)) return {CanvasHit::Kind::Node, i};
+    if (!n.hidden && w.x >= n.x && w.x <= n.x + n.w && w.y >= n.y && w.y <= n.y + n.h && (inRoundBody(n, w) || m.facePart(i, w)))
+      return {CanvasHit::Kind::Node, i};
   }
   sc.grid.cellRange(w.x - wireR, w.y - wireR, w.x + wireR, w.y + wireR, c0, r0, c1, r1);
   float bestWire = wireR;
@@ -3999,6 +4007,22 @@ Face* CircuitCanvas::hostedFace(uint32_t node) const noexcept {
   const Impl& m = *impl_;
   return node < m.faceOf.size() && m.faceOf[node] >= 0 ? m.faces[static_cast<size_t>(m.faceOf[node])].face.get() : nullptr;
 }
+bool CircuitCanvas::focusFaceText(uint32_t node, uint32_t element) {
+  Impl& m = *impl_;
+  if (node >= m.faceOf.size() || m.faceOf[node] < 0) return false;
+  const int32_t i = m.faceOf[node];
+  if (m.faceFocus >= 0 && m.faceFocus != i) {
+    const int32_t before = m.faceFocus;
+    m.faceFocus = -1;
+    m.blurFace(before);
+  }
+  if (!m.faces[static_cast<size_t>(i)].face->focusText(element)) return false;
+  m.faceFocus = i;
+  if (tree() != nullptr) tree()->setFocus(this);
+  m.syncTextInput();
+  markDirty();
+  return true;
+}
 size_t CircuitCanvas::faceCount() const noexcept { return impl_->metaIdx.size(); }
 MetaFace& CircuitCanvas::faceAt(size_t i) const noexcept { return *impl_->faces[impl_->metaIdx[i]].meta(); }
 uint32_t CircuitCanvas::faceNode(size_t i) const noexcept { return impl_->faces[impl_->metaIdx[i]].node; }
@@ -4438,6 +4462,9 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
   }
   switch (e.type) {
     case ui::PointerType::Down: {
+      // MX.24: a middle press (the pan) is no press of a face: the key focus stays (a type-in stays open while the
+      // view moves under it).
+      if (e.button == ui::PointerButton::Middle) return false;
       // Any press moves the key focus; a face's control takes it below (TX.panel-faces: the old face's type-in commits).
       const int32_t before = m.faceFocus;
       m.faceFocus = -1;
