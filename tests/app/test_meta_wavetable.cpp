@@ -1378,7 +1378,7 @@ void pictureMatchesSound(bool sweep) {
   //   1. the face draws from the table the slot plays now (draw mode's curve, the stack's highlighted frame, the
   //      thumbnails behind), at the level it says (level 0 while nothing sounds), with the live path's controls
   //      applied on top: its curve equals that table read through the readers' interpolator (≤ 1e-5);
-  //   2. that table — the focused preview while the mouse is held, the full table after — equals a direct build of the
+  //   2. that table — WT.1: the full table per step (focused previews: tests/meta/test_wavetable.cpp) — equals a direct build of the
   //      document's state at that step where the face says it is heard (the position, or the edited keyframe's own
   //      position), at level 0 and at the shown level (≤ 1e-5): the audio follows every step, not only the release.
   WtSong s;
@@ -1389,7 +1389,7 @@ void pictureMatchesSound(bool sweep) {
   for (int i = 0; i < 5; ++i) d.keyframes.push_back({0.25f * static_cast<float>(i), cycleOf(shapes[i])});
   for (uint32_t i = 0; i < 2048; ++i)
     d.keyframes[2].cycle[i] = (i % 512 < 180 ? 0.7f : -0.3f) + 0.2f * std::sin(0.01f * static_cast<float>(i));
-  d.frames = meta::TableBuilder::kPreviewMinBakedFrames;  // WT.1: the fewest baked frames still previewed (focused)
+  d.frames = 16;  // (WT.1: a baked table under kPreviewMinBakedFrames builds in full per step: every table heard is whole)
   s.data(wt, meta::wavetableData(d));
   s.param(wt, "position", 0.6);
   s.param(wt, "fold", 0.55 / 3.0);  // (TMM.16's fold 0.55: θ = 2.2π — bug-wavetable tripled the range)
@@ -1673,7 +1673,7 @@ void pictureMatchesSound(bool sweep) {
                    << " focused), last " << st.lastPreviewMs << " ms (max " << st.maxPreviewMs << "), full "
                    << st.lastBuildMs << " ms; face paint (check, 2x zoom, 16 frames) with a new table median "
                    << median(paintNew) << " ms, otherwise " << median(paintSame) << " ms");
-    CHECK(st.focused > 0u);
+    CHECK(st.previews == 0u);  // WT.1
     return;
   }
   drag("harmonic phases", {phaseBarAt(1, 1.0f), phaseBarAt(2, -2.0f), phaseBarAt(4, 0.5f)});
@@ -1713,7 +1713,7 @@ void pictureMatchesSound(bool sweep) {
   MESSAGE(checks << " checks (" << previewChecks << " during gestures); face vs its table " << worst.face
                  << " (thumbnails " << worst.thumb << "), table vs the state " << worst.state << " (worst: " << worst.where << "); previews " << st.previews
                  << " (" << st.focused << " focused)");
-  CHECK(st.focused > 0u);
+  CHECK(st.previews == 0u);  // WT.1
 }
 
 }  // namespace

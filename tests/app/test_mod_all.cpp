@@ -534,12 +534,9 @@ std::vector<Dut> duts() {
 // Params that cannot respond to an audio-rate wire, and why (the sweep checks that each of them really does not, so a
 // fix shows up here).
 const std::map<std::string, std::string>& noResponse() {
-  // WT.3: the Wavetable's bias offsets the wave into the fold and the drive (their symmetry); it changes nothing while
-  // both are 0, as the sweep's default instance has them.
-  static const std::map<std::string, std::string> m = {
-      {"Wavetable (Phase mode) bias", "acts only through fold / drive, both 0 here"},
-      {"Wavetable (Shape mode) bias", "acts only through fold / drive, both 0 here"},
-  };
+  // (WT.3: the Wavetable's bias acts only through fold / drive, both 0 here, but a wire into it puts the read on the
+  // live path, which differs from the baked read: it answers, through the path rather than through itself.)
+  static const std::map<std::string, std::string> m = {};
   return m;
 }
 

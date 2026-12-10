@@ -16,7 +16,7 @@ patch Midi4 {
   _n14 = _n11 ? _n13 : max(z1(_n14) - 200 / sr, _n0)
   d52 = Group(voice_sum(d245 * _n14), d123)
   d46 = meta_envelope__d46__fdabef852246f95f()
-  d49 = meta_wavetable__d49__88b3f5e4926dcb56(d46)
+  d49 = meta_wavetable__d49__20202584f9ff6676(d46)
   d53 = Value(_n141)
   d54 = Value(_n141)
   d55 = Value(_n141)
@@ -107,12 +107,15 @@ patch Midi4 {
 
 }
 
-patch meta_wavetable__d49__88b3f5e4926dcb56 {
+patch meta_wavetable__d49__20202584f9ff6676 {
   param phase = 0 [0..1] @label("Phase") @wrap
   param position = 0 [0..1] @label("Position")
   param fold = 0 [0..1] @label("Fold") @curve(exponential, 1.3862943611198906)
   param warp = 0 [-1..1] @label("Warp")
   param sync = 0 [0..1] @label("Sync")
+  param pd = 0 [-1..1] @label("Phase distortion")
+  param drive = 0 [0..1] @label("Drive")
+  param bias = 0 [-1..1] @label("Bias")
   in x : audio = -0
   in pos : audio = -0
   out out : audio

@@ -549,12 +549,13 @@ namespace {
 // ---- wavetable_live ---------------------------------------------------------------------------------------------
 constexpr uint32_t kFadeChunk = kFrameTableFadeChunk;
 
-// The kernel's inputs: phase 0, position 1, warp 2, fold 3, sync 4, mode 5, corr 6, pd 7, drive 8, bias 9 (WT.3).
+// The kernel's inputs: phase 0, position 1, warp 2, fold 3, sync 4, pd 5, drive 6, bias 7 (WT.3), mode 8, corr 9 (the
+// Spl-specialisable inputs a prefix, the consts last: dsp/atoms.cpp).
 // The controls and their slots in WavetableLiveState::prevCtl:
 enum : uint32_t { kCtlWarp, kCtlFold, kCtlSync, kCtlPd, kCtlDrive, kCtlBias, kCtlCount };
-constexpr uint32_t kCtlIn[kCtlCount] = {2, 3, 4, 7, 8, 9};
+constexpr uint32_t kCtlIn[kCtlCount] = {2, 3, 4, 5, 6, 7};
 constexpr uint32_t kLiveInputs = 10;
-constexpr bool isConstInput(uint32_t i) noexcept { return i == 5 || i == 6; }
+constexpr bool isConstInput(uint32_t i) noexcept { return i == 8 || i == 9; }
 
 struct LiveArgs {
   const float* in[kLiveInputs];  // at the run's first frame (the consts as given)
@@ -769,7 +770,7 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
     // moves the read by ∂a/∂pd·Δpd.
     F pd = S::zero(), dadp = S::zero(), slopeB = S::set(1.0f), dP = S::zero();
     if (a.pdOn) {
-      pd = control<S>(a.in[7], splBit(a.spl, 7), st.prevCtl[kCtlPd], primed, f, rampT, -1.0f, 1.0f);
+      pd = control<S>(a.in[5], splBit(a.spl, 5), st.prevCtl[kCtlPd], primed, f, rampT, -1.0f, 1.0f);
       F g = S::zero();
       ta = pdTapS<S>(ta, pd, &g, &dadp);
       slopeA = S::mul(slopeA, g);
@@ -795,10 +796,10 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
       theta = S::mul(fold, S::set(static_cast<float>(kFoldMaxTheta)));
     }
     if (a.driveOn) {
-      drive = control<S>(a.in[8], splBit(a.spl, 8), st.prevCtl[kCtlDrive], primed, f, rampT, 0.0f, 1.0f);
+      drive = control<S>(a.in[6], splBit(a.spl, 6), st.prevCtl[kCtlDrive], primed, f, rampT, 0.0f, 1.0f);
       gain = S::mul(drive, S::set(static_cast<float>(kDriveMaxGain)));
     }
-    if (a.biasOn) bias = control<S>(a.in[9], splBit(a.spl, 9), st.prevCtl[kCtlBias], primed, f, rampT, -1.0f, 1.0f);
+    if (a.biasOn) bias = control<S>(a.in[7], splBit(a.spl, 7), st.prevCtl[kCtlBias], primed, f, rampT, -1.0f, 1.0f);
     if (a.foldOn || a.driveOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
     const F incRep = S::gather(t.bucketTop, detail::ft::levelBucket<S>(S::mul(inc, osF)));
@@ -948,14 +949,14 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   // Fold costs two sines per sample: skipped while it is a param that is 0 now and was 0 before.
   a.foldOn = !(splBit(k.splMask, 3) && allZero(k.in[3], L) && allZero(s.prevCtl[kCtlFold], L));
   // WT.3: phase distortion, drive and bias likewise: a shaper at 0 (a const 0 when it is not live) costs nothing.
-  a.pdOn = !(splBit(k.splMask, 7) && allZero(k.in[7], L) && allZero(s.prevCtl[kCtlPd], L));
-  a.driveOn = !(splBit(k.splMask, 8) && allZero(k.in[8], L) && allZero(s.prevCtl[kCtlDrive], L));
-  a.biasOn = !(splBit(k.splMask, 9) && allZero(k.in[9], L) && allZero(s.prevCtl[kCtlBias], L));
+  a.pdOn = !(splBit(k.splMask, 5) && allZero(k.in[5], L) && allZero(s.prevCtl[kCtlPd], L));
+  a.driveOn = !(splBit(k.splMask, 6) && allZero(k.in[6], L) && allZero(s.prevCtl[kCtlDrive], L));
+  a.biasOn = !(splBit(k.splMask, 7) && allZero(k.in[7], L) && allZero(s.prevCtl[kCtlBias], L));
   const uint32_t os = liveFactor(s.sampleRate, e.view);
   a.os = static_cast<float>(os);
-  const float modeF = k.in[5][0];
+  const float modeF = k.in[8][0];
   const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;
-  const bool corr = k.in[6][0] != 0.0f;
+  const bool corr = k.in[9][0] != 0.0f;
   float* out = k.out[0];
   switch (mode * 2 + (corr ? 1u : 0u)) {
     case 0: liveSpan<S, WarpMode::Bend, false>(e, s, a, k.frames, out); break;

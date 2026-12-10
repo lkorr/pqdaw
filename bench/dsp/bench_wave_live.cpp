@@ -98,8 +98,9 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
       Kernel phUp(Atom::OversamplePhase, 2u, kRate), down(Atom::OversampleDown, 2u, kRate);
       // what 0: warp + sync + fold per sample (Spl mask: position, mode, corr); 1: warp only; 2: fold only; 3: fold at 1;
       // WT.3, 4: pd + fold + drive + bias per sample. pd / drive / bias are a Spl 0 (off) except in 4.
-      const uint32_t mask = (1u << 1) | (1u << 5) | (1u << 6) | (what == 1 ? (1u << 3) | (1u << 4) : 0u) |
-                            (what >= 2 ? (1u << 2) | (1u << 4) : 0u) | (what == 4 ? 0u : (1u << 7) | (1u << 8) | (1u << 9));
+      // (Kernel inputs: phase, position, warp, fold, sync, pd, drive, bias, mode, corr.)
+      const uint32_t mask = (1u << 1) | (1u << 8) | (1u << 9) | (what == 1 ? (1u << 3) | (1u << 4) : 0u) |
+                            (what >= 2 ? (1u << 2) | (1u << 4) : 0u) | (what == 4 ? 0u : (1u << 5) | (1u << 6) | (1u << 7));
       Kernel live(Atom::WavetableLive, mask, kRate * os);
       const bool full = what == 0;
       uint32_t blk = 0;
@@ -112,8 +113,8 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
               phUp.fn(pq::dsp::KernelArgs{ui, uo, phUp.state.data(), nullptr, m, 2, 1, 2u});
             }
             const float* li[10] = {up.data(), pos, what >= 2 ? zero : w.data(), what == 1 ? zero : f.data(),
-                                   what == 0 ? s.data() : zero, modeV, corrV, what == 4 ? pd.data() : zero,
-                                   what == 4 ? dr.data() : zero, what == 4 ? bi.data() : zero};
+                                   what == 0 ? s.data() : zero, what == 4 ? pd.data() : zero,
+                                   what == 4 ? dr.data() : zero, what == 4 ? bi.data() : zero, modeV, corrV};
             float* lo[1] = {y.data()};
             live.fn(pq::dsp::KernelArgs{li, lo, live.state.data(), phaseSlot, m, 10, 1, mask});
             if (full) {

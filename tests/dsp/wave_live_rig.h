@@ -104,7 +104,7 @@ struct LiveRegion {
     alignas(32) float pos[8] = {}, wv[8], fv[8], sv[8], modeV[8], corrV[8], pv[8], dv[8], bv[8];
     std::fill(modeV, modeV + 8, static_cast<float>(mode));
     std::fill(corrV, corrV + 8, corr ? 1.0f : 0.0f);
-    uint32_t spl = (1u << 1) | (1u << 5) | (1u << 6);
+    uint32_t spl = (1u << 1) | (1u << 8) | (1u << 9);  // (kernel inputs: … sync, pd, drive, bias, mode, corr)
     if (splControls) {
       const double tEnd = static_cast<double>(time + frames) - 1.0;
       std::fill(wv, wv + 8, static_cast<float>(warp(tEnd)));
@@ -113,7 +113,7 @@ struct LiveRegion {
       std::fill(pv, pv + 8, static_cast<float>(pd(tEnd)));
       std::fill(dv, dv + 8, static_cast<float>(drive(tEnd)));
       std::fill(bv, bv + 8, static_cast<float>(bias(tEnd)));
-      spl |= (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7) | (1u << 8) | (1u << 9);
+      spl |= (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
     } else {
       for (uint32_t k = 0; k < frames; ++k)
         for (uint32_t j = 0; j < n; ++j) {
@@ -129,8 +129,8 @@ struct LiveRegion {
     }
     {
       const float* ins[10] = {ph.data(), pos, splControls ? wv : w.data(), splControls ? fv : f.data(),
-                              splControls ? sv : s.data(), modeV, corrV, splControls ? pv : pdv.data(),
-                              splControls ? dv : dr.data(), splControls ? bv : bi.data()};
+                              splControls ? sv : s.data(), splControls ? pv : pdv.data(),
+                              splControls ? dv : dr.data(), splControls ? bv : bi.data(), modeV, corrV};
       float* outs[1] = {y.data()};
       KernelArgs a{ins, outs, live.mem.data(), &slot, m, 10, 1, spl};
       const KernelFn fn = liveFn(spl);

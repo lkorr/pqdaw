@@ -99,8 +99,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"oversample_hold", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     {"oversample_any", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     // TMM.8 (kernels_wave_live.cpp): every signal input may be Spl or Blk (the kernel reads splMask); mode, corr are
-    // consts. WT.3: pd, drive, bias after them.
-    {"wavetable_live", 10, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3 | kB4 | kB7 | kB8 | kB9, kB5 | kB6,
+    // consts. WT.3: pd, drive, bias at kernel inputs 5 … 7, mode and corr moved to 8, 9 (the specialised inputs stay a
+    // prefix).
+    {"wavetable_live", 10, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3 | kB4 | kB5 | kB6 | kB7, kB8 | kB9,
      sizeof(WavetableLiveState),
      Resource::FrameTable, false},
     {"wavetable_shape", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetableShapeState), Resource::FrameTable,

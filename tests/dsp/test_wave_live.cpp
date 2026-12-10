@@ -180,14 +180,14 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
     std::fill(corrV, corrV + 8, 1.0f);
     auto run = [&](uint32_t lanes, const std::vector<float>* src, std::vector<float>& out, uint32_t chunk) {
       State st(Atom::WavetableLive, lanes, kSr);
-      const uint32_t mask = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);  // (WT.3: pd, drive, bias 0)
+      const uint32_t mask = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);  // (pd, drive, bias 0; mode, corr)
       const KernelFn fn = findKernel(Atom::WavetableLive, lanes, mask);
       REQUIRE(fn != nullptr);
       alignas(32) static const float zero8[8] = {};
       for (uint32_t f0 = 0; f0 < F; f0 += chunk) {
         const uint32_t n = std::min(chunk, F - f0);
         const float* ins[10] = {src[0].data() + f0 * lanes, src[1].data() + f0 * lanes, src[2].data() + f0 * lanes,
-                                src[3].data() + f0 * lanes, src[4].data() + f0 * lanes, modeV, corrV, zero8, zero8, zero8};
+                                src[3].data() + f0 * lanes, src[4].data() + f0 * lanes, zero8, zero8, zero8, modeV, corrV};
         float* outs[1] = {out.data() + f0 * lanes};
         KernelArgs a{ins, outs, st.mem.data(), &slot, n, 10, 1, mask};
         fn(a);
@@ -506,7 +506,7 @@ TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, 
         for (const float mode : {0.0f, 1.0f, 2.0f}) {
           alignas(32) float modeV[8] = {mode, mode, mode, mode, mode, mode, mode, mode};
           alignas(32) static const float zero8[8] = {};
-          const float* ins[10] = {ph.data(), pos.data(), w.data(), f.data(), s.data(), modeV, corr, zero8, zero8, zero8};
+          const float* ins[10] = {ph.data(), pos.data(), w.data(), f.data(), s.data(), zero8, zero8, zero8, modeV, corr};
           float* outs[1] = {out.data()};
           constexpr uint32_t kMask = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
           KernelArgs ka{ins, outs, lives[li].mem.data(), &slot, F, 10, 1, kMask};
@@ -886,13 +886,13 @@ TEST_CASE("wavetable_live: a control that turns param-rate after an audio-rate b
       std::vector<float> out(2 * F);
       for (int blk = 0; blk < 2; ++blk) {
         const bool p = blk == 1 && paramRate;
-        const uint32_t mask = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) |
+        const uint32_t mask = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) |  // (pd … corr)
                               (p ? (1u << 2) | (1u << 3) | (1u << 4) : 0u);
         alignas(32) static const float zero8[8] = {};
         const float* ins[10] = {phase.data() + blk * F, pos.data(),
                                 p ? spl[0] : (blk == 0 ? ramp[0] : hold[0]).data(),
                                 p ? spl[1] : (blk == 0 ? ramp[1] : hold[1]).data(),
-                                p ? spl[2] : (blk == 0 ? ramp[2] : hold[2]).data(), modeV, corrV, zero8, zero8, zero8};
+                                p ? spl[2] : (blk == 0 ? ramp[2] : hold[2]).data(), zero8, zero8, zero8, modeV, corrV};
         float* outs[1] = {out.data() + blk * F};
         KernelArgs a{ins, outs, st.mem.data(), &slot, F, 10, 1, mask};
         const KernelFn fn = findKernel(Atom::WavetableLive, 1, mask);
