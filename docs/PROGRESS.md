@@ -2459,3 +2459,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_math_corpus 3/3; -Affected -Slow after rebase 94/98 → engine_slow, stdlib_slow_s2 fixed; document 64-keyframe timing (TS.1) and MT.1b trial counts load-dependent.
 - Perf (ship, 1 voice JIT / twin, before → after): biquads 1.55–1.67 → 0.59–0.93; butter8 1.51 → 0.69; lr4 1.13 → 0.80; phaser 1.00 → 0.54; ladder lin 1.13 → 0.56; one-pole 1.49 → 0.83; DC 1.40 → 0.88; all 8/16-voice rows ≤ 0.72. Variants = originals (two byte-identical). Error vs double 1e-7…6e-6.
 - Notes: above the bar: schroeder 1.15–1.4 (delay ring kernel calls), env follower moving ≈ 1.1 (ramps), ladder_tanh 1.0–1.2 (CRT tanh) → MO.2c. Q?-MO.1-a, Q?-MO.2-a (reassociation on for every feedback patch).
+
+## 2026-12-10 · RD.1 · task/RD.1-reset-default (merged 4882aace)
+- Did: "Reset to Default" in the circuit block menu (canvas faces, embedded circuit views) and the Device view's frame menu. New `Device::module` (saved "module") records the built-in module a group was made as (every builder, nested ones, Basic Synth "basic_synth"); ops::resetModule rebuilds from that definition, no per-type code; nested modules reset to what a fresh enclosing module has there (else their own default); blocks matched by place keep ids (cables, automation, positions survive); name / on-off / place kept.
+- Verified: pq_tests_document 497/497 (RD.1 7/7); pq_tests_views RD.1 3/3 real dispatch, default tier 1399/1402 → 3 stale fixtures re-recorded; -Affected after rebase 50/51 → playback_s3 fixture re-recorded, passes.
+- Perf / CPU-efficiency check: knob-only reset = param writes, no compile; otherwise one structural step.
+- Notes: absent on plugins (state outside undo), racks / chain groups, user groups; Q?-RD.1-a (nested reset = enclosing default; name / on-off kept); .pqd fixtures gained the "module" line only; not checked live.
