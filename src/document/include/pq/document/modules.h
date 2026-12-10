@@ -136,7 +136,7 @@ dsp::Curve vcaCurve(double min = -20000.0, double max = 20000.0, double zone = 0
 // Loudness History; VZ.5 Stereo Field, Stereo Image, Phase Scope; VZ.7 Waterfall, Stereo Spectrogram) are groups holding one native
 // engine — a meta device (`meta:<type>`, a leaf: its expansion is its DSP; the analysers' is their tap) — wired
 // In → the engine's chain input, its `out` → Out, with a panel that reproduces the engine's old face from elements:
-//   Wavetable    the rich elements "drawtools" (mode switch, draw tools, basic shapes), "harmonics" (the harmonic
+//   Wavetable    the rich elements "drawtools" (mode switch, draw tools, the table selector), "harmonics" (the harmonic
 //                editor), "wavetable" (the table display with the position slider and its keyframe markers) and
 //                "warpmode" (the warp-mode glyphs) and WT.4 "wtbuttons" (Print, the oversampling cell), bound to
 //                the engine's DATA; the phase slider and the fold / warp / sync knobs (WT.6: and a second row, pd /

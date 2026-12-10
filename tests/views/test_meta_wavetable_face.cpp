@@ -3,7 +3,8 @@
 // 1 / 2 and 1x / 2x (and with eight synthetic voices spread over the frames), the same primitives at every zoom, tiles
 // equal to direct drawing, voice fades, taps → dots within one displayed frame, every gesture through the project patch
 // view as one undo step (position, phase, knobs, warp mode, keyframe select / move / snap / add / delete, gap mode,
-// basic shapes, the Phase / Shape switch and the oversampling cell), and the live layer's paint cost.
+// the Phase / Shape switch and the oversampling cell), WT.7's table selector (step, menu, Save to User, overwrite,
+// delete), and the live layer's paint cost.
 
 #include <doctest/doctest.h>
 
@@ -31,7 +32,9 @@
 #include "pq/meta/registry.h"
 #include "pq/meta/table_builder.h"
 #include "pq/meta/wavetable.h"
+#include "pq/meta/wavetable_factory.h"
 #include "pq/ui/face_painter.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
 #include "pq/ui/renderer.h"
@@ -42,6 +45,7 @@
 #include "pq/views/circuit/circuit_viewer.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/meta/face_targets.h"
+#include "pq/views/browser/library.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -57,7 +61,7 @@ namespace {
 
 const meta::Type& wtType() { return meta::wavetableType(); }
 
-const doc::DeviceLibrary& library() {
+const doc::DeviceLibrary& devLibrary() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
     auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
     REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
@@ -241,8 +245,6 @@ TEST_CASE("wavetable face model: dense frames follow the builder's rules; the ba
   for (uint32_t i = 0; i < wt::kPoints; i += 16)
     CHECK(f0[i] == doctest::Approx(std::sin(2.0 * std::numbers::pi * i / wt::kPoints)).epsilon(0.01).scale(1.0));
   CHECK(f0[wt::kPoints] == f0[0]);
-  CHECK(m.shapeOf(0) == static_cast<int32_t>(dsp::BasicCycle::Sine));
-  CHECK(m.shapeOf(1) == static_cast<int32_t>(dsp::BasicCycle::Square));
   // Spectral morph: the middle frame's fundamental magnitude is the average of the two keyframes'.
   float amp0[wt::kBars], amp1[wt::kBars], ph[wt::kBars];
   m.harmonics(0, amp0, ph);
@@ -577,7 +579,7 @@ struct WtUi {
   doc::DeviceId wave, pair;
 
   WtUi() {
-    ctx.setDeviceLibrary(&library());
+    ctx.setDeviceLibrary(&devLibrary());
     REQUIRE(project_patch::buildMetaWavetableProject(ctx.store(), &pair).ok());
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -969,7 +971,7 @@ TEST_CASE("wavetable face (WT.6): a vertical drag on the stacked display tilts i
   CHECK(shown().tilt == 0.0f);
 }
 
-TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode, basic shapes — one step each") {
+TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode — one step each") {
   WtUi u;
   u.frame(1.5);
   const double us = u.d.tree().scale();
@@ -1021,12 +1023,6 @@ TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / dele
   u.d.click(u.at(192.0f, 0.5f * (posY(d.keyframes[0].position) + posY(d.keyframes[1].position))));
   CHECK(u.history() == h0 + 1);
   CHECK(u.data().gaps.at(0) == dsp::GapMode::Crossfade);
-  // Basic shapes replace the selected keyframe's cycle: select keyframe 0, click the square (the fourth of six).
-  u.d.click(u.at(171.5f, posY(0.0f)));
-  h0 = u.history();
-  u.d.click(u.at(188.0f - 2.0f * 14.0f - 2.0f * 1.5f - 7.0f, 24.0f));
-  CHECK(u.history() == h0 + 1);
-  CHECK(u.data().keyframes[0].cycle == basic(dsp::BasicCycle::Square));
   // Delete down to one keyframe; the last is never removed.
   u.d.click(u.at(171.5f, posY(0.0f)));
   CHECK(u.d.keyDown(key::kDelete));
@@ -1052,6 +1048,277 @@ TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / dele
   CHECK(u.setting("os") == 1.0);
   for (int i = 0; i < 4; ++i) u.d.click(u.at(180.0f, 218.0f));
   CHECK(u.setting("os") == 0.0);
+}
+
+// ---- WT.7: the table selector -----------------------------------------------------------------------------------------
+
+namespace {
+
+ui::Menu* topMenu(Shell& shell) { return dynamic_cast<ui::Menu*>(shell.overlay().top()); }
+Vec2 centreOf(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
+int32_t itemNamed(const ui::Menu& m, std::string_view label) {
+  for (size_t i = 0; i < m.items().size(); ++i)
+    if (m.items()[i].label == label) return static_cast<int32_t>(i);
+  FAIL("no menu item " << label);
+  return -1;
+}
+meta::WavetableData factoryTable(std::string_view name) {
+  return meta::wavetableFactoryData(meta::wavetableFactoryIndex(name));
+}
+// The table data equal (keyframes bit for bit, gaps, frames, flags, name).
+bool sameTable(const meta::WavetableData& a, const meta::WavetableData& b) {
+  return meta::dataEqual(meta::wavetableData(a), meta::wavetableData(b));
+}
+std::string fileText(const fs::path& p) {
+  auto t = doc::readTextFile(p.string());
+  return t ? *t : std::string();
+}
+
+}  // namespace
+
+TEST_CASE("wavetable face (WT.7): the table selector — step, the menu, Save to User and back, overwrite asks, delete; "
+          "knobs kept, one undo step per load — real dispatch") {
+  WtUi u;
+  const std::string root = views::test::tempDir("wt7_selector");
+  u.ctx.library().setUserLibrary(root);
+  u.frame(1.5);
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  };
+  run(doc::ops::setMetaParamValue(*u.ctx.doc(), u.wave, "", "wavetable", "fold", 0.3));
+  run(doc::ops::setMetaParamValue(*u.ctx.doc(), u.wave, "", "wavetable", "position", 0.4));
+  for (int i = 0; i < 3; ++i) u.d.step();
+  REQUIRE(u.data().name.empty());  // the demo table: no name ("Init" in the bar)
+  const Vec2 prev = u.at(108.5f, 24.0f), bar = u.at(139.0f, 24.0f), next = u.at(169.5f, 24.0f), save = u.at(184.75f, 24.0f);
+  const double fold0 = u.value("fold"), pos0 = u.value("position");
+  REQUIRE(fold0 > 0.0);
+  REQUIRE(pos0 > 0.0);
+  auto knobsKept = [&] {
+    CHECK(u.value("fold") == fold0);
+    CHECK(u.value("position") == pos0);
+  };
+  auto openMenu = [&]() -> ui::Menu* {
+    u.d.click(bar);
+    u.d.step();
+    return topMenu(*u.shell);
+  };
+  auto openSub = [&](ui::Menu& m, std::string_view label) -> ui::Menu* {
+    u.d.click(centreOf(m.itemRect(itemNamed(m, label))));
+    u.d.step();
+    return m.submenu();
+  };
+
+  // ▶ from a table no entry names: the first factory table, one step; the knobs stay.
+  size_t h0 = u.history();
+  u.d.click(next);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(sameTable(u.data(), factoryTable("Basic Shapes")));
+  knobsKept();
+  u.d.click(next);
+  CHECK(u.data().name == "Pulse Width");
+  u.d.click(prev);
+  u.d.click(prev);  // wraps: the last table (no user tables yet)
+  CHECK(u.data().name == meta::wavetableFactory().back().name);
+  CHECK(u.history() == h0 + 4);
+  REQUIRE(u.ctx.undo());
+  CHECK(u.data().name == "Basic Shapes");
+
+  // The menu: Init, the categories, User; Formant -> Vowels loads it (one step) and closes the menu.
+  ui::Menu* m = openMenu();
+  REQUIRE(m != nullptr);
+  CHECK(m->items().at(0).label == "Init");
+  for (const std::string_view c : meta::wavetableFactoryCategories()) CHECK(itemNamed(*m, c) >= 0);
+  CHECK(itemNamed(*m, "User") >= 0);
+  ui::Menu* sub = openSub(*m, "Formant");
+  REQUIRE(sub != nullptr);
+  REQUIRE(sub->items().at(0).label == "Vowels");
+  h0 = u.history();
+  u.d.click(centreOf(sub->itemRect(0)));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.shell->overlay().openCount() == 0);
+  CHECK(sameTable(u.data(), factoryTable("Vowels")));
+  knobsKept();
+  // The User list is empty so far.
+  m = openMenu();
+  REQUIRE(m != nullptr);
+  sub = openSub(*m, "User");
+  REQUIRE(sub != nullptr);
+  CHECK_FALSE(sub->items().at(0).enabled);
+  u.d.press("Escape");
+  u.d.press("Escape");
+  u.d.step();
+  CHECK(u.shell->overlay().openCount() == 0);
+
+  // Save: the bar takes a name (the table's, selected: typing replaces it), Enter saves to User and names the table.
+  u.d.click(save);
+  u.d.step();
+  CHECK(u.d.type("My Vowels"));
+  h0 = u.history();
+  u.d.keyDown(key::kReturn);
+  u.d.step();
+  const fs::path file = fs::path(root) / "Wavetables" / "My Vowels.pqwavetable";
+  REQUIRE(fs::exists(file));
+  CHECK(u.data().name == "My Vowels");
+  CHECK(u.history() == h0 + 1);  // (the instance's table takes the saved name)
+  meta::WavetableData saved = factoryTable("Vowels");
+  saved.name = "My Vowels";
+  {
+    auto f = u.ctx.library().readWavetable(file.string());
+    REQUIRE(f.ok());
+    CHECK(f->name == "My Vowels");
+    CHECK(meta::dataEqual(f->table, meta::wavetableData(saved)));
+  }
+  // Esc cancels a save: nothing written.
+  u.d.click(save);
+  CHECK(u.d.type("Never"));
+  u.d.keyDown(key::kEscape);
+  u.d.step();
+  CHECK_FALSE(fs::exists(fs::path(root) / "Wavetables" / "Never.pqwavetable"));
+
+  // ▶ from the user table (the last entry) wraps to the first factory table; the menu's User list loads it back exactly.
+  u.d.click(next);
+  CHECK(u.data().name == "Basic Shapes");
+  m = openMenu();
+  REQUIRE(m != nullptr);
+  sub = openSub(*m, "User");
+  REQUIRE(sub != nullptr);
+  REQUIRE(sub->items().at(0).label == "My Vowels");
+  h0 = u.history();
+  u.d.click(centreOf(sub->itemRect(0)));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(sameTable(u.data(), saved));
+  CHECK(meta::dataEqual(u.dev().metaAt("")->data, meta::wavetableData(saved)));
+  knobsKept();
+
+  // Overwrite asks: ◀ to Stairs, Save as "My Vowels" -> a question under the bar; Cancel leaves the file alone.
+  u.d.click(prev);
+  CHECK(u.data().name == meta::wavetableFactory().back().name);
+  const std::string vowelsText = fileText(file);
+  auto saveAs = [&](std::string_view name) {
+    u.d.click(save);
+    u.d.step();
+    CHECK(u.d.type(name));
+    u.d.keyDown(key::kReturn);
+    u.d.step();
+  };
+  h0 = u.history();
+  saveAs("My Vowels");
+  m = topMenu(*u.shell);
+  REQUIRE(m != nullptr);
+  CHECK(itemNamed(*m, "Replace It") >= 0);
+  CHECK(fileText(file) == vowelsText);
+  u.d.click(centreOf(m->itemRect(itemNamed(*m, "Cancel"))));
+  u.d.step();
+  CHECK(fileText(file) == vowelsText);
+  CHECK(u.history() == h0);
+  CHECK(u.data().name == meta::wavetableFactory().back().name);
+  // ... Replace It writes the current table over it.
+  saveAs("My Vowels");
+  m = topMenu(*u.shell);
+  REQUIRE(m != nullptr);
+  u.d.click(centreOf(m->itemRect(itemNamed(*m, "Replace It"))));
+  u.d.step();
+  {
+    auto f = u.ctx.library().readWavetable(file.string());
+    REQUIRE(f.ok());
+    meta::WavetableData stairs = factoryTable(meta::wavetableFactory().back().name);
+    stairs.name = "My Vowels";
+    CHECK(meta::dataEqual(f->table, meta::wavetableData(stairs)));
+  }
+  CHECK(u.data().name == "My Vowels");
+
+  // Delete: right-click the user table in the menu, then its Delete item — the file goes, the menus close.
+  m = openMenu();
+  REQUIRE(m != nullptr);
+  sub = openSub(*m, "User");
+  REQUIRE(sub != nullptr);
+  REQUIRE(sub->items().at(0).label == "My Vowels");
+  h0 = u.history();
+  u.d.click(centreOf(sub->itemRect(0)), mod::kNone, PointerButton::Right);
+  u.d.step();
+  ui::Menu* ctx = sub->submenu();
+  REQUIRE(ctx != nullptr);
+  REQUIRE(ctx->items().at(0).label.starts_with("Delete"));
+  u.d.click(centreOf(ctx->itemRect(0)));
+  u.d.step();
+  CHECK_FALSE(fs::exists(file));
+  CHECK(u.shell->overlay().openCount() == 0);
+  CHECK(u.history() == h0);
+
+  // Init: the default table (one sine keyframe, no name), one step.
+  m = openMenu();
+  REQUIRE(m != nullptr);
+  h0 = u.history();
+  u.d.click(centreOf(m->itemRect(0)));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(meta::dataEqual(u.dev().metaAt("")->data, meta::wavetableDefaultData()));
+  knobsKept();
+
+  // Without a User Library Save says why and writes nothing.
+  u.ctx.library().setUserLibrary("");
+  u.d.click(save);
+  u.d.step();
+  CHECK(u.ctx.status().find("No User Library") != std::string::npos);
+  CHECK_FALSE(u.d.type("x"));
+}
+
+TEST_CASE("wavetable face (WT.7): golden — the selector bar with a factory table's name, zoom 3, 1x and 2x") {
+  for (const float scale : {1.0f, 2.0f}) {
+    WtRig rig(310, 56, scale, false);
+    rig.bound->d = meta::wavetableData(factoryTable("Formant Sweep"));
+    const circuit::SceneNode& n = rig.canvas->scene()->nodes[rig.canvas->faceNode(0)];
+    circuit::CircuitCanvas::View v;
+    v.zoom = 3.0;
+    v.x = n.x + 92.0;
+    v.y = n.y + 11.0;
+    rig.canvas->setView(v);
+    rig.settle();
+    checkImage("meta-wavetable-selector-" + zoomName(scale) + "x", rig.draw(rig.res));
+  }
+}
+
+TEST_CASE("wavetable face (WT.7): golden — the open table menu (Formant's tables showing, Vowels checked), 1x") {
+  WtUi u;
+  u.ctx.library().setUserLibrary(views::test::tempDir("wt7_menu_golden"));
+  u.frame(1.5);
+  REQUIRE(u.d.enableGpu().ok());
+  const meta::DataPtr vowels = meta::wavetableData(factoryTable("Vowels"));
+  REQUIRE(u.ctx.store().dispatch(doc::ops::setMetaData(*u.ctx.doc(), u.wave, "", "wavetable", vowels)->command).ok());
+  u.d.step();
+  u.d.click(u.at(139.0f, 24.0f));
+  u.d.step();
+  ui::Menu* m = topMenu(*u.shell);
+  REQUIRE(m != nullptr);
+  u.d.click(centreOf(m->itemRect(itemNamed(*m, "Formant"))));
+  u.d.advance(0.3);
+  ui::Menu* sub = m->submenu();
+  REQUIRE(sub != nullptr);
+  CHECK(sub->items().at(itemNamed(*sub, "Vowels")).checked);
+  auto img = u.d.render();
+  REQUIRE(img.ok());
+  // The bar, the menu under it and the submenu beside it.
+  const Vec2 barAt = u.at(104.0f, 14.0f);
+  const IRect mr = m->rect(), sr = sub->rect();
+  const int32_t x0 = std::max(0, std::min(static_cast<int32_t>(barAt.x), mr.x) - 8);
+  const int32_t y0 = std::max(0, static_cast<int32_t>(barAt.y) - 8);
+  const int32_t x1 = std::min(static_cast<int32_t>(img->width), std::max(mr.x + mr.w, sr.x + sr.w) + 8);
+  const int32_t y1 = std::min(static_cast<int32_t>(img->height), std::max(mr.y + mr.h, sr.y + sr.h) + 8);
+  REQUIRE(x1 > x0);
+  REQUIRE(y1 > y0);
+  Image crop;
+  crop.width = static_cast<uint32_t>(x1 - x0);
+  crop.height = static_cast<uint32_t>(y1 - y0);
+  crop.rgba.resize(static_cast<size_t>(crop.width) * crop.height * 4);
+  for (uint32_t y = 0; y < crop.height; ++y)
+    std::copy_n(img->pixel(static_cast<uint32_t>(x0), static_cast<uint32_t>(y0) + y), crop.width * 4, crop.pixel(0, y));
+  checkImage("meta-wavetable-table-menu-1x", crop);
+  u.d.press("Escape");
+  u.d.press("Escape");
 }
 
 TEST_CASE("wavetable face (BR.wt): with no voice the dot sits where the DSP reads x unwired, in both modes") {
@@ -1129,7 +1396,7 @@ TEST_CASE("render: project-meta-wavetable matches the golden image") {
   viewSceneDefaultSize("project-meta-wavetable", w, h);
   GpuOptions o;
   o.validation = true;
-  auto img = renderViewScene("project-meta-wavetable", {}, w, h, {}, o, &library());
+  auto img = renderViewScene("project-meta-wavetable", {}, w, h, {}, o, &devLibrary());
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
   checkImage("project-meta-wavetable", *img);
 }

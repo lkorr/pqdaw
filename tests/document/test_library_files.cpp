@@ -17,6 +17,8 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "pq/meta/wavetable.h"
+#include "pq/meta/wavetable_factory.h"
 #include "pq/tuning/scala.h"
 
 using namespace pq::doc;
@@ -272,4 +274,23 @@ TEST_CASE("library files: VP.7 a plugin device preset carries its state blob (ba
   other.id = DeviceId{3};
   other.patch = "atom:gain";
   CHECK_FALSE(serializePreset(other, "Gain", std::span<const uint8_t>(state.data(), 3)).ok());
+}
+
+TEST_CASE("library files: WT.7 a wavetable table round-trips exactly; a bad table is refused both ways") {
+  const pq::meta::WavetableData d = pq::meta::wavetableFactoryData(pq::meta::wavetableFactoryIndex("Vowels"));
+  const WavetableFile f{"My Vowels", pq::meta::wavetableData(d)};
+  const std::string text = must(serializeWavetable(f));
+  CHECK(text.find("\"format\": \"pqwavetable\"") != std::string::npos);
+  const WavetableFile back = must(parseWavetable(text));
+  CHECK(back.name == "My Vowels");
+  REQUIRE(back.table);
+  CHECK(*back.table == *f.table);  // the cycles bit for bit (base64 float32), the gaps, the name inside
+  // Not a Wavetable's data: refused when written and when read.
+  const pq::meta::DataPtr bad = std::make_shared<const pq::meta::DataValue>(pq::meta::DataValue::record({{"keyframes", pq::meta::DataValue::num(1)}}));
+  CHECK_FALSE(serializeWavetable({"x", bad}).ok());
+  std::string broken = text;
+  broken.replace(broken.find("\"keyframes\""), 11, "\"keyframez\"");
+  const auto r = parseWavetable(broken, "broken.pqwavetable");
+  REQUIRE_FALSE(r.ok());
+  CHECK(r.error().message.find("unknown field") != std::string::npos);
 }

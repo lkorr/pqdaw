@@ -199,6 +199,57 @@ Result<std::string> Library::saveTuning(const doc::TuningFile& f) {
   return path;
 }
 
+// ---- WT.7: user wavetables ----
+
+std::vector<Library::UserWavetable> Library::userWavetables() const {
+  std::vector<UserWavetable> out;
+  if (userLibrary_.empty()) return out;
+  std::error_code ec;
+  fs::directory_iterator it(pathOf(userPath("Wavetables")), ec), end;
+  for (; !ec && it != end; it.increment(ec)) {
+    const fs::path& p = it->path();
+    if (utf8Of(p.extension()) != doc::kWavetableExtension || !it->is_regular_file(ec)) continue;
+    out.push_back({utf8Of(p.stem()), utf8Of(p)});
+  }
+  auto fold = [](const std::string& x) {
+    std::string f(x);
+    for (char& c : f) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    return f;
+  };
+  std::sort(out.begin(), out.end(), [&](const UserWavetable& a, const UserWavetable& b) {
+    const std::string fa = fold(a.name), fb = fold(b.name);
+    return fa != fb ? fa < fb : a.name < b.name;
+  });
+  return out;
+}
+
+std::string Library::wavetablePath(std::string_view name) const {
+  if (userLibrary_.empty()) return {};
+  return join(userPath("Wavetables"), safeStem(name) + std::string(doc::kWavetableExtension));
+}
+
+Result<std::string> Library::saveWavetable(std::string_view name, const meta::DataPtr& table) {
+  if (userLibrary_.empty()) return noLibrary();
+  const std::string path = wavetablePath(name);
+  auto text = doc::serializeWavetable({utf8Of(pathOf(path).stem()), table});
+  if (!text) return std::move(text).error();
+  if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
+  return path;
+}
+
+Result<doc::WavetableFile> Library::readWavetable(std::string_view pathUtf8) const {
+  auto text = doc::readTextFile(pathUtf8);
+  if (!text) return std::move(text).error();
+  return doc::parseWavetable(*text, pathUtf8);
+}
+
+Status Library::deleteWavetable(std::string_view pathUtf8) {
+  std::error_code ec;
+  if (!fs::remove(pathOf(pathUtf8), ec))
+    return Error{ec ? ErrorCode::Io : ErrorCode::NotFound, ec ? ec.message() : "the wavetable file is gone", {std::string(pathUtf8), 0, 0}};
+  return Ok{};
+}
+
 Result<std::string> Library::saveClip(const doc::Project& p, const doc::ClipSlot& c, std::string_view sampleFile,
                                      std::string_view dirIn) {
   std::string dir(dirIn);

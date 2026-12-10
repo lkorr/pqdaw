@@ -644,6 +644,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
   SOURCES
     meta/test_meta.cpp
     meta/test_wavetable.cpp
+    meta/test_wavetable_factory.cpp  # WT.7: the generated factory tables, the data's name
     meta/test_envelope.cpp  # TMM.11: the Envelope (expansion, bit-identity with msenv, curves, VCA)
     meta/test_spectrum.cpp  # TX.spectrum: the Spectrum module (expansion, the tap, pass-through bit for bit on both backends)
     meta/test_oscilloscope.cpp  # TX.scope: the Oscilloscope module (expansion, the tap, data, pass-through bit for bit on both backends)

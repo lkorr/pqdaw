@@ -1,7 +1,7 @@
 // GU.7 (docs/plans/GU.md "Phases" 7): the RICH ELEMENTS of the native engines' faces — the Wavetable's, the Envelope's
 // and the analysers' faces split into registered element kinds, each working alone on any panel:
 //
-//   drawtools    the Wavetable's top row: the Phase / Shape mode switch, the draw tools, the Basic Shapes chooser
+//   drawtools    the Wavetable's top row: the Phase / Shape mode switch, the draw tools, the table selector (WT.7)
 //   harmonics    the harmonic editor: the edited keyframe's amplitude and phase bars, their scrollbar
 //   wavetable    the table display: the stacked frames, the highlighted frame and the voices' dots (draw mode's cycle and
 //                grid), the position slider with the keyframe markers and the gap glyphs

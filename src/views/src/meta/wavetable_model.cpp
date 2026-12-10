@@ -26,19 +26,6 @@ uint64_t fnv(uint64_t h, const void* p, size_t n) noexcept {
 }
 uint64_t mix(uint64_t h, uint64_t v) noexcept { return fnv(h, &v, sizeof v); }
 
-// The basic cycles a keyframe may be (the chooser lights the one it is), made once.
-const std::array<std::vector<float>, 6>& basics() {
-  static const std::array<std::vector<float>, 6> b = [] {
-    std::array<std::vector<float>, 6> out;
-    for (uint32_t s = 0; s < 6; ++s) {
-      const AlignedBuffer<float> c = dsp::basicCycle(static_cast<dsp::BasicCycle>(s));
-      out[s].assign(c.span().begin(), c.span().end());
-    }
-    return out;
-  }();
-  return b;
-}
-
 double wrapPi(double a) noexcept {
   a = std::remainder(a, 2.0 * kPi);
   return a <= -kPi ? a + 2.0 * kPi : a;
@@ -197,15 +184,6 @@ bool Model::update(const meta::DataPtr& data, const Bake& bake) {
       keys_.push_back(found);
     }
     // cache_ never reallocated above (reserved for every keyframe): the pointers hold.
-    shapes_.assign(data_.keyframes.size(), -1);
-    const auto& b = basics();
-    for (size_t i = 0; i < data_.keyframes.size(); ++i)
-      for (uint32_t s = 0; s < b.size(); ++s)
-        if (data_.keyframes[i].cycle.size() == b[s].size() &&
-            std::memcmp(data_.keyframes[i].cycle.data(), b[s].data(), b[s].size() * sizeof(float)) == 0) {
-          shapes_[i] = static_cast<int32_t>(s);
-          break;
-        }
     frames_ = data_.keyframes.size() == 1 ? 1u : std::clamp<uint32_t>(data_.frames, 1u, 256u);
     denseDirty_ = true;  // TMM.16: rendered when first drawn (a face drawing the published table never needs them)
     changed = true;

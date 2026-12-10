@@ -151,6 +151,7 @@ public:
   //   Presets/<Device>/*.pqpreset   block presets           Defaults/<Device>.pqpreset   default presets
   //   Racks/*.pqpreset              rack presets            Groups/*.pqpreset            group presets
   //   Tunings/*.pqtuning            tunings                 Clips/*.pqclip (+ Clips/Samples/)   clips
+  //   Wavetables/*.pqwavetable      WT.7: Wavetable tables
   // <Device> is the device's display name ("EQ Eight"). Every save goes through doc::writeTextFileAtomic; the
   // indexer's watcher puts the file in the browser (≤ 500 ms). Errors: no User Library (tests set one in %TEMP%), I/O.
   const std::string& userLibrary() const noexcept { return userLibrary_; }
@@ -181,6 +182,19 @@ public:
   // (samplesFolderSetting), the sample is copied into that folder instead (unless it already lies below it).
   Result<std::string> saveClip(const doc::Project& p, const doc::ClipSlot& c, std::string_view sampleFile = {},
                                std::string_view dir = {});
+  // WT.7: user wavetables, Wavetables/<name>.pqwavetable (doc::WavetableFile): what the Wavetable face's selector lists
+  // under User. userWavetables: the folder's files by name (the file stem; case-insensitive order; none without a User
+  // Library or folder) — a directory listing, no file read. wavetablePath: where `name` saves ("" without a User
+  // Library). saveWavetable writes that file, replacing one of the same name (the face asks first); readWavetable reads
+  // and checks one; deleteWavetable removes it (NotFound when it is gone).
+  struct UserWavetable {
+    std::string name, path;
+  };
+  std::vector<UserWavetable> userWavetables() const;
+  std::string wavetablePath(std::string_view name) const;
+  Result<std::string> saveWavetable(std::string_view name, const meta::DataPtr& table);
+  Result<doc::WavetableFile> readWavetable(std::string_view pathUtf8) const;
+  Status deleteWavetable(std::string_view pathUtf8);
   // A library clip file read back: its clip, with the sample path resolved against the file's folder.
   Result<doc::ClipFile> readClip(std::string_view pathUtf8) const;
   // The patch a preset file is for: its device's "patch" in the first 4 KiB ("" unreadable). Cached by path + write time.

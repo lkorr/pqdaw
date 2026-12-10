@@ -756,10 +756,12 @@ TEST_CASE("wavetable face: after a position drag, edits follow the position; bet
   REQUIRE(u.ctx.undo());
   REQUIRE(u.ctx.undo());
   CHECK(u.data().keyframes.size() == keys);
-  // A marker click selects again: edits go to the selected keyframe (basic shape on keyframe 3).
+  // A marker click selects again: edits go to the selected keyframe (a stroke on keyframe 3; WT.7: the basic-shape
+  // buttons this used are gone).
   u.d.click(u.at({171.5f, posY(1.0f)}));
-  u.d.click(u.at({188.0f - 6.5f, 24.0f}));  // noise, the last shape
-  CHECK(u.data().keyframes[2].cycle == basic(dsp::BasicCycle::Noise));
+  CHECK(u.infoAt(drawAt(0.5f, 0.0f)).rfind("Draw keyframe 3", 0) == 0);
+  u.d.drag(u.at(drawAt(0.2f, 0.5f)), u.at(drawAt(0.3f, 0.5f)), 4);
+  CHECK(u.data().keyframes[2].cycle[static_cast<size_t>(0.25 * 2048)] == doctest::Approx(0.5f));
   CHECK(u.data().keyframes.size() == keys);
 }
 

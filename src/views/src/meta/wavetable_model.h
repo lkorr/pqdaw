@@ -92,8 +92,6 @@ public:
   // The source cycle at position u (what the dense frames there blend to, before the bake), 2048 samples, full
   // resolution: a keyframe added "from the blended frame". One keyframe: its cycle.
   std::vector<float> sourceCycle(float u) const;
-  // Which basic shape keyframe k's cycle is exactly (dsp::basicCycle, seed 1), −1: none.
-  int32_t shapeOf(uint32_t k) const noexcept { return k < shapes_.size() ? shapes_[k] : -1; }
   // A hash of everything the displayed frames depend on (the data's hash and the bake): the stack layer's tile key.
   uint64_t key() const noexcept { return key_; }
 
@@ -118,7 +116,6 @@ private:
   uint32_t frames_ = 1;
   std::vector<Spectrum> cache_;                 // by cycle hash (kept across updates)
   std::vector<const Spectrum*> keys_;           // per keyframe
-  std::vector<int32_t> shapes_;                 // per keyframe
   mutable std::vector<float> dense_;            // frames_ × kDisplayCycle (smoothed, unbaked)
   mutable std::vector<float> bakedFrames_;      // frames_ × (kPoints + 1)
   mutable float gain_ = 1.0f;

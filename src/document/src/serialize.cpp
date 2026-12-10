@@ -30,6 +30,7 @@
 #include "json_io.h"
 #include "pq/meta/data.h"
 #include "pq/meta/registry.h"
+#include "pq/meta/wavetable.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/modules.h"
 
@@ -331,6 +332,14 @@ public:
     w_.string(root, colourText(f.colour));
     w_.key("def");
     tuningDef(PathSeg(&root, "def"), f.def);
+    w_.endObject();
+    out_ += "\n";
+  }
+  void wavetableFile(const WavetableFile& f) {  // WT.7
+    const PathSeg root;
+    libraryHead(root, "pqwavetable", f.name);
+    w_.key("table");
+    dataValue(PathSeg(&root, "table"), *f.table);
     w_.endObject();
     out_ += "\n";
   }
@@ -2031,6 +2040,23 @@ public:
       if (k == 4) out.def = tuningDef(f);
     }
     m.require({0, 1, 2, 3, 4});
+    finishLibrary(root);
+    return out;
+  }
+  WavetableFile wavetableFile() {  // WT.7
+    const PathSeg root;
+    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "table"};
+    WavetableFile out;
+    Members m(r_, root, K);
+    for (int k; (k = m.next()) >= 0;) {
+      const PathSeg f(&root, K[static_cast<size_t>(k)]);
+      if (k < 3) libraryKey(k, f, "pqwavetable", out.name);
+      if (k == 3) {
+        out.table = std::make_shared<const meta::DataValue>(dataValue(f, 0));
+        if (std::string p = meta::wavetableDataProblem(*out.table); !p.empty()) r_.failValue(f, p);
+      }
+    }
+    m.require({0, 1, 2, 3});
     finishLibrary(root);
     return out;
   }
@@ -5179,6 +5205,14 @@ Result<std::string> serializeTuning(const TuningFile& f) {
 }
 Result<TuningFile> parseTuning(std::string_view text, std::string_view fileName) {
   return decodeLibrary<TuningFile>(text, fileName, [](Decoder& d) { return d.tuningFile(); });
+}
+Result<std::string> serializeWavetable(const WavetableFile& f) {
+  if (!f.table) return Error{ErrorCode::InvalidArgument, "$.table: no table", {}};
+  if (std::string p = meta::wavetableDataProblem(*f.table); !p.empty()) return Error{ErrorCode::InvalidArgument, "$.table: " + p, {}};
+  return encodeLibrary([&](Encoder& e) { e.wavetableFile(f); });
+}
+Result<WavetableFile> parseWavetable(std::string_view text, std::string_view fileName) {
+  return decodeLibrary<WavetableFile>(text, fileName, [](Decoder& d) { return d.wavetableFile(); });
 }
 Result<std::string> serializeClip(const ClipFile& f, const Project* p) {
   ClipFile g = f;

@@ -3,7 +3,12 @@
 // body, quiet tracks and frame, values in the accent, voices as neon-blue glowing dots).
 //
 //   top        the Phase / Shape mode switch by the input jack; the draw tools (pencil, line, smooth curve: TMM.9;
-//              nodes: bug-wavetable); the Basic Shapes chooser (replaces the edited keyframe's cycle)
+//              nodes: bug-wavetable); WT.7: the TABLE SELECTOR — ◀, the table's name (a click opens the table menu:
+//              Init, the factory tables by category — pq/meta/wavetable_factory.h, all generated —, User: the User
+//              Library's Wavetables/*.pqwavetable, right-click one to delete it), ▶ (step through factory then user
+//              tables, wrapping), Save (types a name into the bar; Enter saves to User, asking before it replaces a
+//              table of that name; Esc or a press elsewhere cancels). Loading replaces the table data (keyframes,
+//              gaps, frames, flags) in one undo step and keeps every knob.
 //   harmonics  TMM.9, Serum-like: the edited keyframe's harmonics as two rows of bars — amplitude (linear, 1 = full
 //              height; Alt shows dB, −60 … 0) and phase about a centre line (relative to a sine) —, 32 visible at first;
 //              the wheel scrolls, Ctrl+wheel zooms (8 … all 1024: DC and harmonics 1 … 1023), a thin scrollbar below
@@ -42,7 +47,7 @@
 //              second knob row under them, pd / drive / bias (WT.3's shapers; they were in a popup panel), the same
 //              knobs with a caption each — every knob takes cables and shows its modulation rings alike
 //
-// The EDITED KEYFRAME (harmonics, drawing, basic shapes) is the selected one (a marker click selects). Once the
+// The EDITED KEYFRAME (harmonics, drawing) is the selected one (a marker click selects). Once the
 // position slider has been dragged, it is the keyframe at the position instead — and with the position between
 // keyframes, a hollow marker shows where the first edit creates one from the blended frame (the plan: "the first
 // stroke creates one there"). Drawing and the harmonic rows are two views of the same 2048 samples: viewing writes
@@ -73,6 +78,9 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -81,6 +89,10 @@
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/wave_live.h"
 #include "pq/meta/wavetable.h"
+#include "pq/meta/wavetable_factory.h"
+#include "pq/ui/overlay.h"
+#include "pq/views/browser/library.h"
+#include "pq/views/face_type_in.h"
 #include "wavetable_edit.h"
 #include "wavetable_model.h"
 
@@ -98,14 +110,18 @@ constexpr float deg(float d) noexcept { return d * kPi / 180.0f; }
 // ---- layout (world units) ----
 constexpr float kW = 204.0f, kH = 286.0f;  // WT.6: + the second knob row
 constexpr float kRadius = 12.0f;
-// top row: the mode switch by the input jack, the draw tools, the Basic Shapes chooser at the right
+// top row: the mode switch by the input jack, the draw tools, the table selector at the right (WT.7)
 constexpr float kRowY0 = 17.0f, kRowY1 = 31.0f;
 constexpr float kModeX0 = 14.0f, kCell = 14.0f, kCellGap = 1.5f;
-constexpr float kToolCell = 12.0f, kShapeCell = 12.5f;  // tools, shapes (bug-wavetable: four tools in the row)
+constexpr float kToolCell = 12.0f;  // tools (bug-wavetable: four tools in the row)
 constexpr float kToolX0 = 48.0f;
 constexpr uint32_t kToolCount = 4;
-constexpr float kShapeX1 = 188.0f;
-constexpr uint32_t kShapeCount = 6;
+// WT.7: the selector — ◀, the name bar, ▶, Save
+constexpr Rect kPrevCell{104.0f, kRowY0, 113.0f, kRowY1};
+constexpr Rect kNameCell{114.5f, kRowY0, 163.5f, kRowY1};
+constexpr Rect kNextCell{165.0f, kRowY0, 174.0f, kRowY1};
+constexpr Rect kSaveCell{175.5f, kRowY0, 194.0f, kRowY1};
+constexpr float kNameText = 7.0f, kNameMinText = 5.0f;
 // harmonic rows and their scrollbar
 constexpr float kHarmX0 = 16.0f, kHarmX1 = 188.0f;
 constexpr float kAmpY0 = 36.0f, kAmpY1 = 58.0f;
@@ -149,7 +165,10 @@ enum Part : int32_t {
   kWarpMode0 = 10,  // + mode
   kModePhase = 20,
   kModeShape = 21,
-  kShape0 = 30,  // + dsp::BasicCycle
+  kPrevPart = 30,  // WT.7: the selector — ◀, the name bar, ▶, Save
+  kNamePart = 31,
+  kNextPart = 32,
+  kSavePart = 33,
   kHarmAmp = 40,     // the amplitude row
   kHarmPhase = 41,   // the phase row
   kHarmScroll = 42,  // the harmonic view's scrollbar
@@ -175,11 +194,6 @@ Rect modeCell(uint32_t i) noexcept {
   const float x0 = kModeX0 + static_cast<float>(i) * (kCell + kCellGap);
   return {x0, kRowY0, x0 + kCell, kRowY1};
 }
-Rect shapeCell(uint32_t i) noexcept {
-  const float x0 =
-      kShapeX1 - static_cast<float>(kShapeCount - i) * kShapeCell - static_cast<float>(kShapeCount - 1 - i) * kCellGap;
-  return {x0, kRowY0, x0 + kShapeCell, kRowY1};
-}
 Rect toolCell(uint32_t i) noexcept {
   const float x0 = kToolX0 + static_cast<float>(i) * (kToolCell + kCellGap);
   return {x0, kRowY0, x0 + kToolCell, kRowY1};
@@ -197,7 +211,7 @@ Rect warpCell(uint32_t i) noexcept {
 constexpr Rect kPrintCell{161.0f, 196.0f, 199.0f, 209.0f};
 constexpr Rect kOsCell{161.0f, 211.5f, 199.0f, 224.5f};
 constexpr float kButtonText = 8.0f;
-constexpr uint32_t kButtonLabels = 6;  // Print, the five oversampling texts
+constexpr uint32_t kButtonLabels = 7;  // Print, the five oversampling texts, Save (WT.7)
 constexpr bool isKnobPart(int32_t p) noexcept { return p >= kFoldPart && p <= kBiasPart; }
 // WT.6: a knob's centre: fold / warp / sync in the first row, pd / drive / bias in the second (the same columns).
 constexpr Vec2 knobCentre(int32_t p) noexcept {
@@ -223,7 +237,7 @@ struct FrameGeom {
 
 // ---- glyphs (drawn into a cell: centre c, half-width hw, half-height hh) ----
 enum class Glyph : uint8_t {
-  Sine, Triangle, Saw, Square, Pulse, Noise, PhaseMode, ShapeMode, Bend, Mirror, PulseWidth, Fold, Sync,
+  Sine, Prev, Next, PhaseMode, ShapeMode, Bend, Mirror, PulseWidth, Fold, Sync,
   Pencil, Line, Curve, Normalise, RemoveDc,  // TMM.9 (the grid glyph: gridGlyph)
   Nodes, SmoothNow, Invert, Reverse, Shift    // bug-wavetable (smoothing and symmetry: smoothGlyph, symmetryGlyph)
 };
@@ -237,15 +251,8 @@ public:
       case Glyph::Sine:
         for (int i = 0; i <= 16; ++i) at(i / 16.0f, std::sin(2.0f * kPi * i / 16.0f));
         break;
-      case Glyph::Triangle: at(0, 0), at(0.25f, 1), at(0.75f, -1), at(1, 0); break;
-      case Glyph::Saw: at(0, -1), at(1, 1), at(1, -1); break;
-      case Glyph::Square: at(0, 1), at(0.5f, 1), at(0.5f, -1), at(1, -1); break;
-      case Glyph::Pulse: at(0, 1), at(0.25f, 1), at(0.25f, -1), at(1, -1); break;
-      case Glyph::Noise: {
-        static constexpr float kN[] = {0.1f, 0.8f, -0.5f, 0.4f, -0.9f, 0.6f, -0.2f, 1.0f, -0.7f, 0.2f, -0.4f};
-        for (int i = 0; i < 11; ++i) at(i / 10.0f, kN[i]);
-        break;
-      }
+      case Glyph::Prev: at(0.7f, 1), at(0.3f, 0), at(0.7f, -1); break;  // WT.7: the selector's arrows
+      case Glyph::Next: at(0.3f, 1), at(0.7f, 0), at(0.3f, -1); break;
       case Glyph::PhaseMode: at(0, -1), at(0.5f, 1), at(0.5f, -1), at(1, 1), at(1, -1); break;  // phase ramps, wrapping
       case Glyph::ShapeMode:  // a transfer curve
         for (int i = 0; i <= 12; ++i) {
@@ -546,8 +553,10 @@ public:
       if (inside(modeCell(i), l, slack * 0.5f)) return kModePhase + static_cast<int32_t>(i);
     if (inside(kOsCell, l, slack * 0.5f)) return kOsPart;
     if (inside(kPrintCell, l, slack * 0.5f)) return kPrintPart;
-    for (uint32_t i = 0; i < kShapeCount; ++i)
-      if (inside(shapeCell(i), l, slack * 0.5f)) return kShape0 + static_cast<int32_t>(i);
+    if (inside(kNameCell, l, slack * 0.25f)) return kNamePart;  // WT.7: the selector
+    if (inside(kPrevCell, l, slack * 0.25f)) return kPrevPart;
+    if (inside(kNextCell, l, slack * 0.25f)) return kNextPart;
+    if (inside(kSaveCell, l, slack * 0.25f)) return kSavePart;
     for (uint32_t i = 0; i < kToolCount; ++i)
       if (inside(toolCell(i), l, slack * 0.5f)) return kTool0 + static_cast<int32_t>(i);
     if (l.x >= kHarmX0 - 1.0f && l.x <= kHarmX1 + 1.0f) {
@@ -574,6 +583,7 @@ public:
   bool onPointer(const FacePointer& e) override {
     using K = FacePointer::Kind;
     if (depthPointer(e)) return true;  // MD.2
+    if (typing_ && e.kind != K::Down && typed_.selecting() && typed_.pointer(e)) return true;  // WT.7: selecting the name
     switch (e.kind) {
       case K::Down: return down(e);
       case K::Move: return move(e);
@@ -592,7 +602,7 @@ public:
     return false;
   }
 
-  bool dragging() const noexcept override { return drag_ != kNone || depthDragging(); }
+  bool dragging() const noexcept override { return drag_ != kNone || depthDragging() || typed_.selecting(); }
   void cancelDrag() override {
     cancelDepthDrag();
     if (drag_ != kNone && begun_) target().cancel();
@@ -603,6 +613,13 @@ public:
   }
 
   bool onKey(const ui::KeyEvent& e) override {
+    if (typing_ && e.down) {  // WT.7: the name being saved holds the keys
+      if (e.key == ui::key::kEscape) cancelSave();
+      else if (e.key == ui::key::kReturn) commitSave();
+      else (void)typed_.key(e, FaceTypeIn::clipboardOf(host_ != nullptr ? host_->hostWidget() : nullptr));
+      wakeTyping();
+      return true;
+    }
     if (!e.down || !keyFocus_) return false;
     if ((e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
     if (e.key == ui::key::kEscape && tool_ != wt::Tool::None && drag_ == kNone) {  // leave draw mode
@@ -1055,7 +1072,7 @@ private:
   void paintTracks(ui::FacePainter& p, Rgba w) const {
     // Cells: the mode switch, the shapes, the warp modes.
     for (uint32_t i = 0; i < 2; ++i) p.roundedRect(modeCell(i), 3.0f, ui::mulAlpha(w, 0.8f));
-    for (uint32_t i = 0; i < kShapeCount; ++i) p.roundedRect(shapeCell(i), 3.0f, ui::mulAlpha(w, 0.8f));
+    for (const Rect& r : {kPrevCell, kNameCell, kNextCell}) p.roundedRect(r, 3.0f, ui::mulAlpha(w, 0.8f));  // WT.7
     for (uint32_t i = 0; i < 3; ++i) p.roundedRect(warpCell(i), 3.0f, ui::mulAlpha(w, 0.8f));
     for (uint32_t i = 0; i < kToolCount; ++i) p.roundedRect(toolCell(i), 3.0f, ui::mulAlpha(w, 0.8f));
     // (The harmonic rows' slots follow the harmonic view: paintSlots.) The display's well, the sliders' tracks, the knobs' arcs.
@@ -1086,10 +1103,10 @@ private:
   // TMM.13-fix2 (MM review contrast table): the glyphs in their own layer, in face.ink.
   void paintGlyphs(ui::FacePainter& p, Rgba w) const {
     // Glyphs: the modes, the shapes, the warp modes, fold and sync.
-    static constexpr Glyph kShapes[kShapeCount] = {Glyph::Sine, Glyph::Triangle, Glyph::Saw, Glyph::Square, Glyph::Pulse, Glyph::Noise};
     glyphs_.draw(p, Glyph::PhaseMode, centreOf(modeCell(0)), 4.0f, 3.5f, 1.0f, w);
     glyphs_.draw(p, Glyph::ShapeMode, centreOf(modeCell(1)), 4.0f, 3.5f, 1.0f, w);
-    for (uint32_t i = 0; i < kShapeCount; ++i) glyphs_.draw(p, kShapes[i], centreOf(shapeCell(i)), 3.7f, 3.5f, 1.0f, w);
+    glyphs_.draw(p, Glyph::Prev, centreOf(kPrevCell), 2.4f, 3.2f, 1.1f, w);  // WT.7
+    glyphs_.draw(p, Glyph::Next, centreOf(kNextCell), 2.4f, 3.2f, 1.1f, w);
     static constexpr Glyph kTools[kToolCount] = {Glyph::Pencil, Glyph::Line, Glyph::Curve, Glyph::Nodes};
     for (uint32_t i = 0; i < kToolCount; ++i) glyphs_.draw(p, kTools[i], centreOf(toolCell(i)), 3.6f, 3.6f, 1.0f, w);
     static constexpr Glyph kWarps[3] = {Glyph::Bend, Glyph::Mirror, Glyph::PulseWidth};
@@ -1129,17 +1146,15 @@ private:
     const bool shape = target().setting(meta::kWtMode) >= 0.5;
     cell(modeCell(0), !shape, kModePhase, Glyph::PhaseMode, 4.0f, 3.5f);
     cell(modeCell(1), shape, kModeShape, Glyph::ShapeMode, 4.0f, 3.5f);
-    static constexpr Glyph kShapes[kShapeCount] = {Glyph::Sine, Glyph::Triangle, Glyph::Saw, Glyph::Square, Glyph::Pulse, Glyph::Noise};
-    const int32_t sh = virtual_ ? -1 : model_.shapeOf(static_cast<uint32_t>(selected_));
-    for (uint32_t i = 0; i < kShapeCount; ++i)
-      cell(shapeCell(i), sh == static_cast<int32_t>(i), kShape0 + static_cast<int32_t>(i), kShapes[i], 3.7f, 3.5f);
+    cell(kPrevCell, false, kPrevPart, Glyph::Prev, 2.4f, 3.2f);  // WT.7: the selector's arrows
+    cell(kNextCell, false, kNextPart, Glyph::Next, 2.4f, 3.2f);
     static constexpr Glyph kTools[kToolCount] = {Glyph::Pencil, Glyph::Line, Glyph::Curve, Glyph::Nodes};
     for (uint32_t i = 0; i < kToolCount; ++i)
       cell(toolCell(i), static_cast<uint32_t>(tool_) == i + 1, kTool0 + static_cast<int32_t>(i), kTools[i], 3.6f, 3.6f);
     // WT.4: the button stack — an outline (brighter when hovered), the body inside, lit when on; the label's size
     // fitted to the button (never clipped), `extra` units beside it left for a glyph. Returns the label's right end.
     // The labels' widths are measured once per scale (a live layer: no text shaping per paint for them).
-    static constexpr std::string_view kLabels[kButtonLabels] = {"Print", "os auto", "os x2", "os x4", "os x8", "os x16"};
+    static constexpr std::string_view kLabels[kButtonLabels] = {"Print", "os auto", "os x2", "os x4", "os x8", "os x16", "Save"};
     if (labelScale_ != p.transform().scale) {
       labelScale_ = p.transform().scale;
       for (uint32_t i = 0; i < kButtonLabels; ++i) labelW_[i] = p.textWidth(kLabels[i], kButtonText);
@@ -1160,6 +1175,8 @@ private:
       return Vec2{x0 + tw, c.y};
     };
     (void)button(kPrintCell, kPrintPart, false, 0, 0.0f);
+    (void)button(kSaveCell, kSavePart, typing_, 6, 0.0f);  // WT.7: lit while its name is typed
+    paintName(p, th);
     {  // TMM.8-fix: the oversampling setting ("os auto", else the factor)
       const auto os = static_cast<int32_t>(std::round(target().setting(meta::kWtOversampling)));
       (void)button(kOsCell, kOsPart, os > 0, 1u + static_cast<uint32_t>(std::clamp(os, 0, 4)), 0.0f);
@@ -1714,6 +1731,284 @@ private:
     selected_ = static_cast<int32_t>(printed->keyframe);
   }
 
+  // ---- WT.7: the table selector ----
+  void attach(FaceHost* host) override { host_ = host; }
+  bool wantsText() const noexcept override { return typing_; }
+  bool onText(const ui::TextEvent& e) override {
+    if (!typing_) return false;
+    typed_.insert(e.text());
+    wakeTyping();
+    return true;
+  }
+  void focusLost() override { cancelSave(); }  // (a press elsewhere: the save is not made)
+  // The caret's blink while the name is typed: only the name bar repaints (with the live rects).
+  bool update(double now) override {
+    const bool b = typed_.blink(now, typing_);
+    blinked_ = blinked_ || b;
+    return b;
+  }
+  double nextWake() const noexcept override { return typed_.blinkDue(typing_); }
+  bool movedRects(std::vector<Rect>& out) override {
+    if (!blinked_) return false;
+    blinked_ = false;
+    liveRects(out);
+    out.push_back(kNameCell);
+    return true;
+  }
+  void wakeTyping() {
+    if (host_ != nullptr && typing_) host_->faceNeedsUpdate(*this);
+  }
+
+  std::string shownName() const {
+    refresh();
+    return model_.data().name.empty() ? std::string("Init") : model_.data().name;
+  }
+
+  // The name in the bar: its size fitted to the bar (never below kNameMinText; a longer name is cut with "…"), measured
+  // once per name and scale.
+  void paintName(ui::FacePainter& p, const ui::Theme& th) {
+    const bool hov = hovered_ == kNamePart;
+    const Rect box{kNameCell.x0 + 1.5f, kNameCell.y0, kNameCell.x1 - 1.5f, kNameCell.y1};
+    if (typing_) {
+      p.roundedRect(kNameCell, 3.0f, ui::mulAlpha(th.face.value, 0.22f));
+      typed_.paint(p, th, box, {.px = kNameText, .ink = th.face.ink});
+      return;
+    }
+    if (hov) p.roundedRect(kNameCell, 3.0f, th.face.hover);
+    const std::string name = shownName();
+    if (name != nameOf_ || p.transform().scale != nameScale_) {
+      nameOf_ = name;
+      nameScale_ = p.transform().scale;
+      const float room = box.x1 - box.x0 - 1.0f;
+      const float w = p.textWidth(name, kNameText);
+      namePx_ = w > room && w > 0.0f ? kNameText * room / w : kNameText;
+      nameFit_ = name;
+      if (namePx_ < kNameMinText) {
+        namePx_ = kNameMinText;
+        std::string cut = name;
+        while (!cut.empty()) {
+          while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back();  // UTF-8 whole
+          if (!cut.empty()) cut.pop_back();
+          if (p.textWidth(cut + "\xE2\x80\xA6", kNameMinText) <= room) break;
+        }
+        nameFit_ = cut + "\xE2\x80\xA6";
+      }
+    }
+    p.text(centreOf(box), nameFit_, namePx_, hov ? th.face.value : th.face.ink);
+  }
+
+  // The bar's place in the host's device px, from a press on the selector (where the menus open).
+  void rememberBar(const FacePointer& e) {
+    const float k = e.pxPerUnit;
+    barDev_ = {static_cast<int32_t>(std::lround(e.device.x + (kNameCell.x0 - e.local.x) * k)),
+               static_cast<int32_t>(std::lround(e.device.y + (kNameCell.y0 - e.local.y) * k)),
+               std::max(1, static_cast<int32_t>(std::lround((kNameCell.x1 - kNameCell.x0) * k))),
+               std::max(1, static_cast<int32_t>(std::lround((kNameCell.y1 - kNameCell.y0) * k)))};
+  }
+  // A menu under the bar (false: no host with an overlay layer).
+  bool openBarMenu(std::vector<ui::MenuItem> items) {
+    ui::Widget* host = host_ != nullptr ? host_->hostWidget() : nullptr;
+    ui::OverlayLayer* layer = host != nullptr ? ui::OverlayLayer::of(*host) : nullptr;
+    if (layer == nullptr) return false;
+    ui::OverlayOptions o;
+    o.anchor = ui::OverlayLayer::anchorRect(*host, barDev_);
+    o.placement = ui::Placement::Below;
+    auto menu = std::make_unique<ui::Menu>(std::move(items), layer->uniqueName("wavetable-tables"));
+    menu->setMinWidthPx(barDev_.w);
+    (void)layer->open(std::move(menu), std::move(o));
+    return true;
+  }
+  // A menu callback that runs `fn` only while this face lives (a menu may outlive the face that opened it).
+  std::function<void()> guarded(std::function<void(WavetableFace&)> fn) {
+    return [alive = std::weak_ptr<char>(alive_), self = this, fn = std::move(fn)] {
+      if (!alive.expired()) fn(*self);
+    };
+  }
+
+  // What ◀ ▶ step through: the factory tables in order, then the user's.
+  struct Entry {
+    bool user = false;
+    size_t factory = 0;
+    std::string name, path;
+  };
+  std::vector<Entry> entries() const {
+    std::vector<Entry> out;
+    const auto f = meta::wavetableFactory();
+    for (size_t i = 0; i < f.size(); ++i) out.push_back({false, i, std::string(f[i].name), {}});
+    if (Library* lib = target().userLibrary())
+      for (Library::UserWavetable& u : lib->userWavetables()) out.push_back({true, 0, std::move(u.name), std::move(u.path)});
+    return out;
+  }
+  // The entry the instance's table is (the last one loaded while its name still matches, else the first of that name);
+  // −1: none (Init, or a name no entry has).
+  int64_t currentEntry(const std::vector<Entry>& list) const {
+    const std::string& name = model_.data().name;
+    if (name.empty()) return -1;
+    for (size_t i = 0; i < list.size(); ++i)
+      if (list[i].name == name && list[i].user == lastUser_) return static_cast<int64_t>(i);
+    for (size_t i = 0; i < list.size(); ++i)
+      if (list[i].name == name) return static_cast<int64_t>(i);
+    return -1;
+  }
+  void stepTable(int dir) {
+    refresh();
+    if (!target().editable()) return;
+    const std::vector<Entry> list = entries();
+    if (list.empty()) return;
+    const auto n = static_cast<int64_t>(list.size());
+    const int64_t at = currentEntry(list);
+    const int64_t next = at < 0 ? (dir > 0 ? 0 : n - 1) : ((at + dir) % n + n) % n;
+    loadEntry(list[static_cast<size_t>(next)]);
+  }
+  void loadEntry(const Entry& e) {
+    meta::WavetableData d;
+    if (!e.user) {
+      d = meta::wavetableFactoryData(e.factory);
+    } else {
+      Library* lib = target().userLibrary();
+      if (lib == nullptr) return;
+      auto f = lib->readWavetable(e.path);
+      auto parsed = f ? meta::parseWavetableData(*f->table) : Result<meta::WavetableData>(f.error());
+      if (!parsed) {
+        target().notice("Could not load " + e.name + ": " + parsed.error().message);
+        return;
+      }
+      d = std::move(*parsed);
+      d.name = e.name;  // (the file's name: what the User list shows)
+    }
+    lastUser_ = e.user;
+    loadTable(d);
+  }
+  // Loading replaces the table data in one undo step; the knobs, settings and the position stay.
+  void loadTable(const meta::WavetableData& d) {
+    if (!target().editable()) return;
+    commitData("Load Wavetable", d);
+    selected_ = 0;
+    atPosition_ = false;
+    nodeSel_ = -1;
+  }
+
+  // The table menu: Init, the factory categories, User (each saved table: right-click deletes it).
+  std::vector<ui::MenuItem> tableMenu() {
+    refresh();
+    const std::string& cur = model_.data().name;
+    std::vector<ui::MenuItem> items;
+    ui::MenuItem init = ui::MenuItem::item("Init", guarded([](WavetableFace& f) {
+      auto d = meta::parseWavetableData(*meta::wavetableDefaultData());
+      if (d) f.loadTable(*d);
+    }));
+    init.checked = cur.empty();
+    items.push_back(std::move(init));
+    items.push_back(ui::MenuItem::sep());
+    const auto factory = meta::wavetableFactory();
+    for (const std::string_view cat : meta::wavetableFactoryCategories()) {
+      std::vector<ui::MenuItem> sub;
+      for (size_t i = 0; i < factory.size(); ++i) {
+        if (factory[i].category != cat) continue;
+        ui::MenuItem it = ui::MenuItem::item(std::string(factory[i].name), guarded([i](WavetableFace& f) {
+          f.loadEntry({false, i, std::string(meta::wavetableFactory()[i].name), {}});
+        }));
+        it.checked = !lastUser_ && cur == factory[i].name;
+        sub.push_back(std::move(it));
+      }
+      items.push_back(ui::MenuItem::sub(std::string(cat), std::move(sub)));
+    }
+    items.push_back(ui::MenuItem::sep());
+    std::vector<ui::MenuItem> user;
+    Library* lib = target().userLibrary();
+    if (lib == nullptr || lib->userLibrary().empty()) {
+      ui::MenuItem none = ui::MenuItem::item("No User Library folder");
+      none.enabled = false;
+      user.push_back(std::move(none));
+    } else {
+      for (Library::UserWavetable& u : lib->userWavetables()) {
+        Entry e{true, 0, u.name, u.path};
+        ui::MenuItem it = ui::MenuItem::item(u.name, guarded([e](WavetableFace& f) { f.loadEntry(e); }));
+        it.checked = lastUser_ && cur == u.name;
+        it.context.push_back(ui::MenuItem::item("Delete \xE2\x80\x9C" + u.name + "\xE2\x80\x9D",
+                                                guarded([e](WavetableFace& f) { f.deleteUser(e); })));
+        user.push_back(std::move(it));
+      }
+      if (user.empty()) {
+        ui::MenuItem none = ui::MenuItem::item("Nothing saved yet (Save adds the table)");
+        none.enabled = false;
+        user.push_back(std::move(none));
+      }
+    }
+    items.push_back(ui::MenuItem::sub("User", std::move(user)));
+    return items;
+  }
+  void openTableMenu(const FacePointer& e) {
+    rememberBar(e);
+    if (!openBarMenu(tableMenu())) target().notice("The table menu needs a window");
+  }
+  void deleteUser(const Entry& e) {
+    Library* lib = target().userLibrary();
+    if (lib == nullptr) return;
+    if (Status st = lib->deleteWavetable(e.path); !st) target().notice("Could not delete " + e.name + ": " + st.error().message);
+    else target().notice("Deleted the user table \xE2\x80\x9C" + e.name + "\xE2\x80\x9D");
+  }
+
+  // Save: the bar takes a name (the table's, all selected); Enter saves.
+  void startSave() {
+    refresh();
+    Library* lib = target().userLibrary();
+    if (lib == nullptr || lib->userLibrary().empty()) {
+      target().notice("No User Library folder to save to: choose one in Preferences, Library");
+      return;
+    }
+    if (!model_.ok()) return;
+    typing_ = true;
+    typed_.start(model_.data().name.empty() ? std::string("My Table") : model_.data().name);
+    typed_.selectAll();
+    wakeTyping();
+  }
+  void cancelSave() {
+    typing_ = false;
+    typed_.clear();
+  }
+  void commitSave() {
+    std::string name = typed_.text();
+    cancelSave();
+    while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+    while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+    Library* lib = target().userLibrary();
+    if (name.empty() || lib == nullptr) return;
+    const std::string path = lib->wavetablePath(name);
+    std::error_code ec;
+    if (!path.empty() && std::filesystem::exists(std::filesystem::path(std::u8string(path.begin(), path.end())), ec)) {
+      // Overwrite asks: a menu under the bar.
+      std::vector<ui::MenuItem> ask;
+      ui::MenuItem q = ui::MenuItem::item("\xE2\x80\x9C" + name + "\xE2\x80\x9D is already under User");
+      q.enabled = false;
+      ask.push_back(std::move(q));
+      ask.push_back(ui::MenuItem::sep());
+      ask.push_back(ui::MenuItem::item("Replace It", guarded([name](WavetableFace& f) { f.saveAs(name); })));
+      ask.push_back(ui::MenuItem::item("Cancel"));
+      if (!openBarMenu(std::move(ask))) target().notice("A user table of that name exists: not replaced");
+      return;
+    }
+    saveAs(name);
+  }
+  // Writes the table to User as `name` (replacing a file of that name) and names the instance's table after it.
+  void saveAs(const std::string& name) {
+    refresh();
+    Library* lib = target().userLibrary();
+    if (lib == nullptr || !model_.ok()) return;
+    const std::string path = lib->wavetablePath(name);
+    const std::u8string stemU8 = std::filesystem::path(std::u8string(path.begin(), path.end())).stem().u8string();
+    meta::WavetableData d = model_.data();
+    d.name.assign(stemU8.begin(), stemU8.end());
+    auto r = lib->saveWavetable(d.name, meta::wavetableData(d));
+    if (!r) {
+      target().notice("Could not save " + d.name + ": " + r.error().message);
+      return;
+    }
+    lastUser_ = true;
+    if (d.name != model_.data().name) commitData("Name Wavetable", d);
+    target().notice("Saved \xE2\x80\x9C" + d.name + "\xE2\x80\x9D under User");
+  }
+
   // State read from the target (mutable: refreshed from const paths such as the static layers and the tile key).
   mutable wt::Model model_;
   mutable wt::Heard heard_;  // TMM.16: the published table, when the host knows it
@@ -1787,6 +2082,16 @@ private:
   float startDevY_ = 0.0f;
   double startBend_ = 0.0;
   float scrollGrab_ = 0.0f;  // the scrollbar drag: where on the thumb it was taken (in harmonics)
+  // WT.7: the selector
+  FaceHost* host_ = nullptr;
+  std::shared_ptr<char> alive_ = std::make_shared<char>(0);  // menus' callbacks check it (guarded)
+  bool typing_ = false;     // Save: the bar takes the name
+  FaceTypeIn typed_{nullptr, 120};
+  bool blinked_ = false;    // the caret blinked since the last movedRects
+  bool lastUser_ = false;   // the last table loaded (or saved) is a user table (which entry a shared name is)
+  ui::IRect barDev_{0, 0, 1, 1};  // the name bar in the host's device px at the last press on the selector
+  std::string nameOf_, nameFit_;   // the name shown, as fitted (paintName)
+  float nameScale_ = -1.0f, namePx_ = kNameText;
 };
 
 bool WavetableFace::voicesPolled(bool changed) {
@@ -1833,6 +2138,18 @@ bool WavetableFace::down(const FacePointer& e) {
   refresh();
   const int32_t part = hitTest(e.local, e.pxPerUnit);
   const bool right = e.button == ui::PointerButton::Right;
+  if (part == kNamePart || part == kSavePart || part == kPrevPart || part == kNextPart) rememberBar(e);  // WT.7
+  if (typing_) {  // WT.7: a press in the name being typed edits it; Save again saves; anywhere else cancels
+    if (!right && typed_.pointer(e)) {
+      wakeTyping();
+      return true;
+    }
+    if (part == kSavePart && !right) {
+      commitSave();
+      return true;
+    }
+    cancelSave();
+  }
   if (right && part != kHarmAmp && part != kHarmPhase) return false;  // the host's menu
   markerFocus_ = part == kPositionPart || (part >= kKeyBase && part < kGapBase);
   keyFocus_ = markerFocus_ || part == kDrawPart || (part >= kTool0 && part < kTool0 + static_cast<int32_t>(kToolCount)) ||
@@ -1896,13 +2213,16 @@ bool WavetableFace::down(const FacePointer& e) {
     commitData(gm == dsp::GapMode::Crossfade ? "Crossfade Gap" : "Spectral Gap", n);
     return true;
   }
-  if (part >= kShape0 && part < kShape0 + static_cast<int32_t>(kShapeCount)) {
-    if (!beginEdit("Basic Shape")) return true;
-    const AlignedBuffer<float> c = dsp::basicCycle(static_cast<dsp::BasicCycle>(part - kShape0));
-    dragData_.keyframes[editK_].cycle.assign(c.span().begin(), c.span().end());
-    publishEdit();
-    tg.end();
-    begun_ = false;
+  if (part == kPrevPart || part == kNextPart) {  // WT.7: step through the tables
+    stepTable(part == kNextPart ? 1 : -1);
+    return true;
+  }
+  if (part == kNamePart) {
+    openTableMenu(e);
+    return true;
+  }
+  if (part == kSavePart) {
+    startSave();
     return true;
   }
   if (part >= kWarpMode0 && part < kWarpMode0 + 3) {
@@ -2493,10 +2813,18 @@ void WavetableFace::describe(int32_t part, std::string& title, std::string& body
                   std::round(target().setting(meta::kWtOversampling)) == 0.0
                       ? "auto (x8 when fold is modulated, x16 with warp or sync, x2 in Shape mode)"
                       : "fixed");
-  } else if (part >= kShape0 && part < kShape0 + static_cast<int32_t>(kShapeCount)) {
-    static constexpr const char* kNames[] = {"Sine", "Triangle", "Saw", "Square", "Pulse 25 %", "Noise"};
-    title = std::string("Basic shape: ") + kNames[part - kShape0];
-    std::snprintf(buf, sizeof buf, "Replaces keyframe %d's cycle.", selected_ + 1);
+  } else if (part == kNamePart) {  // WT.7
+    title = "Wavetable: " + shownName();
+    std::snprintf(buf, sizeof buf, "Click for the tables: Init, the factory tables by category, your saved ones under User "
+                                   "(right-click one to delete it). Loading keeps every knob.");
+  } else if (part == kPrevPart || part == kNextPart) {
+    title = part == kPrevPart ? "Previous table" : "Next table";
+    std::snprintf(buf, sizeof buf, "Loads the %s table (the factory tables, then yours), keeping every knob.",
+                  part == kPrevPart ? "previous" : "next");
+  } else if (part == kSavePart) {
+    title = "Save table";
+    std::snprintf(buf, sizeof buf, "Type a name and press Enter: saved to the User Library's Wavetables folder, listed "
+                                   "under User. Esc cancels.");
   } else if (part == kHarmAmp || part == kHarmPhase || part == kHarmScroll) {
     const uint32_t h = hoverBar_;
     const float a = wt::harmonicAmp(targetSpec_, h);

@@ -1150,6 +1150,38 @@ TEST_CASE("context menu: mouse hover opens a submenu after a rest; a click choos
   f.d.press("Escape");
 }
 
+// WT.7: an item's context items open at a right-click on it as a child menu at the pointer (the menu stays open
+// under it); choosing one runs it and closes the chain. An item without any chooses on a right-click as before.
+TEST_CASE("context menu (WT.7): a right-click on an item opens its context items at the pointer; choosing one closes all") {
+  Fixture f;
+  auto& host = f.add<Widget>(300, 220, "host");
+  int chosen = 0, deleted = 0;
+  MenuItem a = MenuItem::item("Alpha", [&] { ++chosen; });
+  a.context.push_back(MenuItem::item("Delete Alpha", [&] { ++deleted; }));
+  Menu* m = openContextMenu(host, {20, 20}, {std::move(a), MenuItem::item("Beta", [&] { chosen += 10; })});
+  REQUIRE(m);
+  f.d.tree().layoutNow();
+  const Vec2 at = centre(m->itemRect(0));
+  f.d.click(at, mod::kNone, PointerButton::Right);
+  REQUIRE(m->submenu() != nullptr);
+  CHECK(f.overlay->openCount() == 2);
+  CHECK(chosen == 0);
+  Menu* ctx = m->submenu();
+  CHECK(ctx->items().at(0).label == "Delete Alpha");
+  f.d.tree().layoutNow();
+  CHECK(std::abs(ctx->rect().x - static_cast<int32_t>(at.x)) <= 1);  // at the pointer
+  f.d.click(centre(ctx->itemRect(0)));
+  CHECK(deleted == 1);
+  CHECK(chosen == 0);
+  CHECK(f.overlay->openCount() == 0);
+  // Beta has none: a right-click chooses it.
+  m = openContextMenu(host, {20, 20}, {MenuItem::item("Alpha"), MenuItem::item("Beta", [&] { chosen += 10; })});
+  f.d.tree().layoutNow();
+  f.d.click(centre(m->itemRect(1)), mod::kNone, PointerButton::Right);
+  CHECK(chosen == 10);
+  CHECK(f.overlay->openCount() == 0);
+}
+
 // SW.6 (SW-A-32): a menu taller than the window is placed at the window's height and scrolls: the wheel, and the arrow
 // keys keep the highlight in view; a click chooses the item under the pointer after a scroll.
 TEST_CASE("context menu (SW.6): taller than the window it scrolls by wheel and keys; a click picks what is under it") {

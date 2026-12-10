@@ -66,6 +66,7 @@ struct PitchGuide {
 
 // What a face reads and edits: one instance's params (in meta::Type::params order).
 class TonePort;
+class Library;  // pq/views/browser/library.h (WT.7)
 
 class MetaTarget : public DepthGestures {
 public:
@@ -103,6 +104,9 @@ public:
   // Inside begin / end they join the gesture (one undo step); false (with a notice): not done. Default: nothing.
   virtual bool sliceSample(int /*by*/, double /*amount*/) { return false; }
   virtual bool sliceToNotes() { return false; }
+  // WT.7: the User Library a face saves to and lists from (the Wavetable's selector: Library::userWavetables /
+  // saveWavetable; null: none — the selector then lists the factory tables only and Save says why).
+  virtual Library* userLibrary() const { return nullptr; }
   // VZ.3: where a display's tone preview plays (null: nowhere — the play surface does nothing; pq/views/tone_port.h).
   virtual TonePort* tonePort() const { return nullptr; }
   // SM.10: the overview of project sample `sample` (a SampleId value) a face draws (pq/views/waveforms.h; null: none,
